@@ -1051,6 +1051,47 @@ RenderPerspectiveCameraSpec make_hd2d_camera_preset(Hd2dCameraPresetId id) noexc
     return RenderPerspectiveCameraSpec{};
 }
 
+bool infer_hd2d_camera_preset(
+    const RenderPerspectiveCameraSpec& spec,
+    Hd2dCameraPresetId& out_id) noexcept {
+    const RenderPerspectiveCameraSpec clean = sanitize_render_perspective_camera(spec);
+    if (!is_hd2d_camera_active(clean)) {
+        out_id = Hd2dCameraPresetId::classic_flat;
+        return true;
+    }
+    const Hd2dCameraPresetId kCandidates[] = {
+        Hd2dCameraPresetId::hd2d_diorama,
+        Hd2dCameraPresetId::hd2d_broadcast,
+        Hd2dCameraPresetId::hd2d_duel_closeup,
+        Hd2dCameraPresetId::hd2d_night_rain
+    };
+    auto eq_f = [](float a, float b) noexcept {
+        return std::fabs(a - b) < 1e-4f;
+    };
+    for (const Hd2dCameraPresetId id : kCandidates) {
+        const RenderPerspectiveCameraSpec p = make_hd2d_camera_preset(id);
+        if (eq_f(clean.pitch_tilt_deg, p.pitch_tilt_deg) &&
+            eq_f(clean.fov_deg, p.fov_deg) &&
+            eq_f(clean.camera_height, p.camera_height) &&
+            eq_f(clean.dof_focal_distance, p.dof_focal_distance) &&
+            eq_f(clean.dof_strength, p.dof_strength) &&
+            eq_f(clean.horizon_fog_density, p.horizon_fog_density) &&
+            eq_f(clean.ground_shadow_strength, p.ground_shadow_strength)) {
+            out_id = id;
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string_view infer_hd2d_camera_preset_label(const RenderPerspectiveCameraSpec& spec) noexcept {
+    Hd2dCameraPresetId id = Hd2dCameraPresetId::classic_flat;
+    if (infer_hd2d_camera_preset(spec, id)) {
+        return hd2d_camera_preset_name(id);
+    }
+    return "custom";
+}
+
 AmbientLightRigPreset interpolate_ambient_light_rig(
     const AmbientLightRigPreset& from,
     const AmbientLightRigPreset& to,
@@ -1485,6 +1526,8 @@ void PresentationEcsWorld::reset() noexcept {
     camera_override_ = CameraDirectorOverride{};
     hd2d_camera_ = RenderPerspectiveCameraSpec{};
     hd2d_camera_morph_ = Hd2dCameraMorphState{};
+    hd2d_camera_preset_ = Hd2dCameraPresetId::classic_flat;
+    hd2d_camera_preset_custom_ = false;
     render_layers_ = RenderLayerMask{};
     shader_tuning_ = ShaderUniformTuning{};
     shader_morph_ = ShaderUniformMorphState{};
@@ -1731,6 +1774,8 @@ void PresentationEcsWorld::sync_from_simulation(
         shader_morph_ = ShaderUniformMorphState{};
         hd2d_camera_ = RenderPerspectiveCameraSpec{};
         hd2d_camera_morph_ = Hd2dCameraMorphState{};
+        hd2d_camera_preset_ = Hd2dCameraPresetId::classic_flat;
+        hd2d_camera_preset_custom_ = false;
         active_ambient_rig_ = make_ambient_light_rig_preset(AmbientLightRigPresetId::daylight);
         start_ambient_rig_ = active_ambient_rig_;
         target_ambient_rig_ = active_ambient_rig_;
@@ -2985,6 +3030,14 @@ void PresentationEcsWorld::set_hd2d_camera(
         return;
     }
     const RenderPerspectiveCameraSpec clean = sanitize_render_perspective_camera(spec);
+    Hd2dCameraPresetId inferred = Hd2dCameraPresetId::classic_flat;
+    if (infer_hd2d_camera_preset(clean, inferred)) {
+        hd2d_camera_preset_ = inferred;
+        hd2d_camera_preset_custom_ = false;
+    } else {
+        hd2d_camera_preset_ = Hd2dCameraPresetId::classic_flat;
+        hd2d_camera_preset_custom_ = true;
+    }
     const std::uint32_t clamped_frames = std::min(morph_frames, kMaxHd2dCameraMorphFrames);
     if (clamped_frames == 0u) {
         hd2d_camera_ = clean;
@@ -2997,6 +3050,16 @@ void PresentationEcsWorld::set_hd2d_camera(
     hd2d_camera_morph_.start_camera = hd2d_camera_;
     hd2d_camera_morph_.target_camera = clean;
     hd2d_camera_morph_.tick_accum_sec = 0.0f;
+}
+
+void PresentationEcsWorld::set_hd2d_camera_preset(
+    Hd2dCameraPresetId preset_id,
+    bool allow_rebirth_fx,
+    std::uint32_t morph_frames) noexcept {
+    if (!allow_rebirth_fx) {
+        return;
+    }
+    set_hd2d_camera(make_hd2d_camera_preset(preset_id), true, morph_frames);
 }
 
 Hd2dCameraMorphSummary PresentationEcsWorld::hd2d_camera_morph_summary() const noexcept {
@@ -3579,6 +3642,8 @@ PresentationEcsEntitySummary PresentationEcsWorld::entity_summary(
     s.ambient_rig = active_ambient_rig_;
     s.hd2d_camera = hd2d_camera_;
     s.hd2d_camera_morph = hd2d_camera_morph_summary();
+    s.hd2d_camera_preset = hd2d_camera_preset_;
+    s.hd2d_camera_preset_custom = hd2d_camera_preset_custom_;
     s.fx_scene_digest = compute_fx_scene_digest(custom_shader_id, custom_shader_hash);
     s.camera_zoom = camera_zoom_bias();
     s.weather_preset_id = static_cast<std::uint8_t>(weather_.kind);

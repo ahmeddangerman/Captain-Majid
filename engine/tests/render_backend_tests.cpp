@@ -1315,6 +1315,73 @@ void test_real_hardware_gpu_opengl33_if_available() {
         verify_gl33_sprint14_wave_b_ambient_rig_convergence_live(gpu, scratch);
         verify_gl33_sprint14_wave_c_event_triggered_rig_morph_live(gpu, scratch);
 
+        // Sprint 16 Wave A: Live GPU billboard ground shadows + Y-depth overlap occlusion + 2D bypass.
+        {
+            const std::string chunk = emit_hd2d_ground_shadow_shader_chunk();
+            check(chunk.find("uHd2dShadowCount") != std::string::npos &&
+                  chunk.find("uHd2dShadows[24]") != std::string::npos &&
+                  chunk.find("uHd2dShadowOpacities[24]") != std::string::npos &&
+                  chunk.find("evalHd2dGroundShadowOcclusion") != std::string::npos,
+                "HD-2D ground shadow shader chunk exposes expected uniforms and evaluator");
+
+            auto build_overlap_scene = [&](RenderCommandList& cmds, const RenderPerspectiveCameraSpec* cam) {
+                cmds.push_clear(ClassicRgbaColor{90u, 150u, 90u, 255u});
+                if (cam != nullptr) {
+                    cmds.push_perspective_camera(*cam);
+                }
+                // Near sprite (feet y=96, red) pushed FIRST; far sprite (feet y=84, green) pushed SECOND.
+                cmds.push_sprite_quad(RenderSpriteQuadPayload{
+                    64.0f, 88.0f, 16.0f, 16.0f, 8.0f, 8.0f, 1u,
+                    ClassicRgbaColor{230u, 30u, 30u, 255u}, 0u, false, false}, 2u);
+                cmds.push_sprite_quad(RenderSpriteQuadPayload{
+                    64.0f, 76.0f, 16.0f, 16.0f, 8.0f, 8.0f, 2u,
+                    ClassicRgbaColor{30u, 210u, 40u, 255u}, 1u, false, false}, 2u);
+                // Isolated sprite for contact shadow darkness check right below feet (x=32, feet bottom=96).
+                cmds.push_sprite_quad(RenderSpriteQuadPayload{
+                    32.0f, 88.0f, 16.0f, 16.0f, 8.0f, 8.0f, 3u,
+                    ClassicRgbaColor{240u, 240u, 240u, 255u}, 0u, false, false}, 2u);
+            };
+
+            scratch.begin_frame();
+            RenderCommandList cmds_flat(scratch);
+            build_overlap_scene(cmds_flat, nullptr);
+            check(gpu.execute(cmds_flat) && gpu.last_gl_error() == 0u && gpu.present_surface() != nullptr,
+                "real GPU renders classic_flat overlap scene cleanly");
+            const std::vector<std::uint8_t> px_flat = gpu.present_surface()->pixels;
+            const ClassicRgbaColor overlap_flat = gpu.present_surface()->get_pixel(64, 82);
+            const ClassicRgbaColor foot_ground_flat = gpu.present_surface()->get_pixel(32, 97);
+
+            const RenderPerspectiveCameraSpec cam_shadow_only{
+                0.0f, 45.0f, 180.0f, 180.0f, 0.0f, 0.0f, 0.90f};
+            scratch.begin_frame();
+            RenderCommandList cmds_sh(scratch);
+            build_overlap_scene(cmds_sh, &cam_shadow_only);
+            check(gpu.execute(cmds_sh) && gpu.last_gl_error() == 0u && gpu.present_surface() != nullptr,
+                "real GPU renders HD-2D contact shadows cleanly");
+            const ClassicRgbaColor foot_ground_sh = gpu.present_surface()->get_pixel(32, 97);
+
+            const RenderPerspectiveCameraSpec cam_tilt_only{
+                24.0f, 45.0f, 180.0f, 180.0f, 0.0f, 0.0f, 0.0f};
+            scratch.begin_frame();
+            RenderCommandList cmds_tilt(scratch);
+            build_overlap_scene(cmds_tilt, &cam_tilt_only);
+            check(gpu.execute(cmds_tilt) && gpu.last_gl_error() == 0u && gpu.present_surface() != nullptr,
+                "real GPU renders Y-depth sorted HD-2D overlap scene cleanly");
+            const ClassicRgbaColor overlap_sorted = gpu.present_surface()->get_pixel(64, 82);
+
+            scratch.begin_frame();
+            RenderCommandList cmds_restored(scratch);
+            build_overlap_scene(cmds_restored, nullptr);
+            check(gpu.execute(cmds_restored) && gpu.last_gl_error() == 0u,
+                "real GPU restores classic_flat cleanly after HD-2D shadow/sort pass");
+
+            check(overlap_flat.g > overlap_flat.r &&
+                  overlap_sorted.r > overlap_sorted.g &&
+                  foot_ground_sh.g < foot_ground_flat.g &&
+                  gpu.present_surface()->pixels == px_flat,
+                "real GPU enforces Y-depth occlusion when tilted, darkens feet contact shadows, and restores bit-identical classic_flat");
+        }
+
         std::cout << "[GPU_GL33_PASS] " << gpu.capabilities().diagnostic << "\n";
         scratch.end_frame();
     }
@@ -1640,6 +1707,75 @@ void test_sprint14_wave_d_hd2d_camera_command_2d_identity_and_gl33_parity() {
     scratch.end_frame();
 }
 
+void test_sprint16_wave_a_billboard_shadow_and_y_depth_order() {
+    auto sw_ref = std::make_unique<SoftwareRenderBackend>();
+    auto sw_hd = std::make_unique<SoftwareRenderBackend>();
+    check(sw_ref->initialize(128, 128, ClassicPixelFormat::rgba8888) &&
+          sw_hd->initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "Sprint 16 A SW backends initialize cleanly");
+
+    const RenderSpriteQuadPayload near_sp{
+        64.0f, 88.0f, 16.0f, 16.0f, 8.0f, 8.0f, 1u,
+        ClassicRgbaColor{220u, 30u, 30u, 255u}, 0u, false, false};
+    const RenderSpriteQuadPayload far_sp{
+        64.0f, 76.0f, 16.0f, 16.0f, 8.0f, 8.0f, 2u,
+        ClassicRgbaColor{30u, 200u, 40u, 255u}, 1u, false, false};
+    const RenderSpriteQuadPayload feet_sp{
+        32.0f, 88.0f, 16.0f, 16.0f, 8.0f, 8.0f, 3u,
+        ClassicRgbaColor{240u, 240u, 240u, 255u}, 0u, false, false};
+
+    const RenderPerspectiveCameraSpec active_cam{
+        24.0f, 40.0f, 180.0f, 180.0f, 0.0f, 0.0f, 0.85f};
+    const RenderBillboardShadowSpec sh = compute_hd2d_billboard_shadow(feet_sp, 2u, active_cam);
+    check(sh.opacity > 0.0f &&
+          sh.radius_x >= 2.0f &&
+          sh.radius_y >= 1.5f &&
+          sh.tilt_skew > 0.0f &&
+          sh.ground_y > 95.0f,
+        "compute_hd2d_billboard_shadow derives bounded contact ellipse from quad + camera");
+
+    FrameScratchArena scratch(64u * 1024u);
+    auto fill_scene = [&](RenderCommandList& cmds, const RenderPerspectiveCameraSpec* cam) {
+        cmds.push_clear(ClassicRgbaColor{90u, 150u, 90u, 255u});
+        if (cam != nullptr) {
+            cmds.push_perspective_camera(*cam);
+        }
+        cmds.push_sprite_quad(near_sp, 2u);
+        cmds.push_sprite_quad(far_sp, 2u);
+        cmds.push_sprite_quad(feet_sp, 2u);
+    };
+
+    scratch.begin_frame();
+    RenderCommandList cmds_flat(scratch);
+    fill_scene(cmds_flat, nullptr);
+    check(sw_ref->execute(cmds_flat) && sw_hd->execute(cmds_flat) &&
+          sw_ref->present_surface()->pixels == sw_hd->present_surface()->pixels,
+        "classic_flat preserves bit-identical submission-order base geometry");
+    const ClassicRgbaColor sw_flat_overlap = sw_ref->present_surface()->get_pixel(64, 82);
+    const ClassicRgbaColor sw_flat_ground = sw_ref->present_surface()->get_pixel(32, 97);
+    scratch.end_frame();
+
+    scratch.begin_frame();
+    RenderCommandList cmds_hd(scratch);
+    fill_scene(cmds_hd, &active_cam);
+    check(sw_hd->execute(cmds_hd), "SW executes HD-2D Y-sort + billboard shadows cleanly");
+    const ClassicRgbaColor sw_hd_overlap = sw_hd->present_surface()->get_pixel(64, 82);
+    const ClassicRgbaColor sw_hd_ground = sw_hd->present_surface()->get_pixel(32, 97);
+    check(sw_flat_overlap.g > sw_flat_overlap.r &&
+          sw_hd_overlap.r > sw_hd_overlap.g &&
+          sw_hd_ground.g < sw_flat_ground.g,
+        "SW HD-2D sorts sprites back-to-front by ground Y and projects feet contact shadow");
+    scratch.end_frame();
+
+    scratch.begin_frame();
+    RenderCommandList cmds_restore(scratch);
+    fill_scene(cmds_restore, nullptr);
+    check(sw_hd->execute(cmds_restore) &&
+          sw_hd->present_surface()->pixels == sw_ref->present_surface()->pixels,
+        "SW restoring classic_flat recovers byte-identical 2D output");
+    scratch.end_frame();
+}
+
 } // namespace
 
 int main() {
@@ -1652,6 +1788,7 @@ int main() {
         test_sprint13_wave_c_sw_gl33_cross_backend_digest_and_crossfade_parity();
         test_sprint14_wave_a_sw_gl33_shader_morph_and_ambient_rig_parity();
         test_sprint14_wave_d_hd2d_camera_command_2d_identity_and_gl33_parity();
+        test_sprint16_wave_a_billboard_shadow_and_y_depth_order();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

@@ -295,6 +295,30 @@ std::string emit_glsl_330_particle_fragment_shader() {
         "}\n";
 }
 
+std::string emit_hd2d_ground_shadow_shader_chunk() {
+    return
+        "uniform int uHd2dShadowCount = 0;\n"
+        "uniform vec4 uHd2dShadows[24];\n"
+        "uniform float uHd2dShadowOpacities[24];\n\n"
+        "float evalHd2dGroundShadowOcclusion(vec2 uv) {\n"
+        "    if (uHd2dGroundShadowStrength <= 0.0001 || uHd2dShadowCount <= 0) {\n"
+        "        return 0.0;\n"
+        "    }\n"
+        "    float occ = 0.0;\n"
+        "    for (int i = 0; i < uHd2dShadowCount && i < 24; ++i) {\n"
+        "        vec2 rad = max(uHd2dShadows[i].zw, vec2(0.002));\n"
+        "        vec2 delta = (uv - uHd2dShadows[i].xy) / rad;\n"
+        "        delta.x -= delta.y * 0.22;\n"
+        "        float d2 = dot(delta, delta);\n"
+        "        if (d2 < 1.0) {\n"
+        "            float w = (1.0 - d2) * clamp(uHd2dShadowOpacities[i], 0.0, 0.85);\n"
+        "            occ = max(occ, w);\n"
+        "        }\n"
+        "    }\n"
+        "    return clamp(occ, 0.0, 0.75);\n"
+        "}\n\n";
+}
+
 std::string emit_hd2d_postprocess_fragment_shader(const ClassicShaderPreset& preset) {
     std::string src = emit_glsl_330_fragment_shader(preset);
     const std::string_view main_hdr = "void main() {\n";
@@ -311,7 +335,8 @@ std::string emit_hd2d_postprocess_fragment_shader(const ClassicShaderPreset& pre
             "uniform float uHd2dDofFocalDistance = 180.0;\n"
             "uniform float uHd2dDofStrength = 0.0;\n"
             "uniform float uHd2dHorizonFogDensity = 0.0;\n"
-            "uniform float uHd2dGroundShadowStrength = 0.0;\n\n");
+            "uniform float uHd2dGroundShadowStrength = 0.0;\n\n" +
+                emit_hd2d_ground_shadow_shader_chunk());
     }
     const std::size_t pos_sc = src.find(src_coord_line);
     if (pos_sc != std::string::npos) {
@@ -355,7 +380,8 @@ std::string emit_hd2d_postprocess_fragment_shader(const ClassicShaderPreset& pre
             "    if (uHd2dGroundShadowStrength > 0.0001) {\n"
             "        float shadowBand = smoothstep(0.0, 0.65, 1.0 - uv.y);\n"
             "        float shadowFactor = 1.0 - clamp(uHd2dGroundShadowStrength, 0.0, 1.0) * 0.28 * shadowBand;\n"
-            "        col *= shadowFactor;\n"
+            "        float contactOcc = evalHd2dGroundShadowOcclusion(uv);\n"
+            "        col *= shadowFactor * (1.0 - contactOcc);\n"
             "    }\n"
             "    if (uHd2dHorizonFogDensity > 0.0001) {\n"
             "        float fogWeight = smoothstep(0.25, 1.0, uv.y) * clamp(uHd2dHorizonFogDensity, 0.0, 1.0) * 0.55;\n"
@@ -1039,9 +1065,6 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
     if (fallback_active_) {
         return software_backend_.execute(commands);
     }
-    if (!software_backend_.execute_base_geometry_only(commands)) {
-        return false;
-    }
 
     EnvironmentLightingState env{};
     float cam_x = 0.0f;
@@ -1071,6 +1094,26 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
             particles.push_back(cmd.particle);
         }
     });
+
+    std::array<RenderBillboardShadowSpec, kMaxGpuBillboardShadows> billboard_shadows{};
+    std::size_t billboard_shadow_count = 0u;
+    const bool hd2d_sorted =
+        perspective_cam.pitch_tilt_deg > 0.0001f ||
+        perspective_cam.ground_shadow_strength > 0.0001f;
+    if (hd2d_sorted) {
+        if (!software_backend_.execute_base_geometry_sorted_hd2d(
+                commands,
+                perspective_cam,
+                billboard_shadows.data(),
+                billboard_shadows.size(),
+                billboard_shadow_count,
+                false)) {
+            return false;
+        }
+    } else if (!software_backend_.execute_base_geometry_only(commands)) {
+        return false;
+    }
+
     if (!has_custom_uniforms) {
         custom_uniforms.camera_shake_x = cam_x;
         custom_uniforms.camera_shake_y = cam_y;
@@ -1211,6 +1254,33 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
     set_opt_f("uHd2dDofStrength", perspective_cam.dof_strength);
     set_opt_f("uHd2dHorizonFogDensity", perspective_cam.horizon_fog_density);
     set_opt_f("uHd2dGroundShadowStrength", perspective_cam.ground_shadow_strength);
+    if (gl_.glGetUniformLocation && gl_.glUniform1i) {
+        const int shadow_cnt_loc = gl_.glGetUniformLocation(active_post_prog, "uHd2dShadowCount");
+        if (shadow_cnt_loc >= 0) {
+            gl_.glUniform1i(shadow_cnt_loc, static_cast<int>(billboard_shadow_count));
+        }
+        if (billboard_shadow_count > 0u && width_ > 0 && height_ > 0) {
+            const float inv_w = 1.0f / static_cast<float>(width_);
+            const float inv_h = 1.0f / static_cast<float>(height_);
+            for (std::size_t si = 0u; si < billboard_shadow_count; ++si) {
+                const RenderBillboardShadowSpec& sh = billboard_shadows[si];
+                char sh_name[32];
+                char op_name[36];
+                std::snprintf(sh_name, sizeof(sh_name), "uHd2dShadows[%u]", static_cast<unsigned>(si));
+                std::snprintf(op_name, sizeof(op_name), "uHd2dShadowOpacities[%u]", static_cast<unsigned>(si));
+                const int sh_loc = gl_.glGetUniformLocation(active_post_prog, sh_name);
+                if (sh_loc >= 0 && gl_.glUniform4f) {
+                    const float u = sh.ground_x * inv_w;
+                    const float v = 1.0f - (sh.ground_y * inv_h);
+                    gl_.glUniform4f(sh_loc, u, v, sh.radius_x * inv_w, sh.radius_y * inv_h);
+                }
+                const int op_loc = gl_.glGetUniformLocation(active_post_prog, op_name);
+                if (op_loc >= 0 && gl_.glUniform1f) {
+                    gl_.glUniform1f(op_loc, sh.opacity);
+                }
+            }
+        }
+    }
     if (use_custom_shader) {
         if (u_time_sec_loc_ >= 0) {
             gl_.glUniform1f(u_time_sec_loc_, custom_uniforms.time_sec);

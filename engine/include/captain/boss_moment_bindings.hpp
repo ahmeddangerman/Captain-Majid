@@ -607,6 +607,9 @@ struct BossEventRule {
     std::uint32_t hd2d_camera_morph_frames = 0u;
     bool has_hd2d_camera_morph = false;
     Hd2dCameraMorphSummary hd2d_camera_morph{};
+    bool has_hd2d_camera_preset = false;
+    bool hd2d_camera_preset_custom = false;
+    Hd2dCameraPresetId hd2d_camera_preset = Hd2dCameraPresetId::classic_flat;
 };
 
 struct PitchTriggerZone {
@@ -1348,6 +1351,9 @@ struct BossEventPackSceneSummary {
     std::uint32_t hd2d_camera_morph_frames = 0u;
     bool has_hd2d_camera_morph = false;
     Hd2dCameraMorphSummary hd2d_camera_morph{};
+    bool has_hd2d_camera_preset = false;
+    bool hd2d_camera_preset_custom = false;
+    Hd2dCameraPresetId hd2d_camera_preset = Hd2dCameraPresetId::classic_flat;
 };
 
 namespace scene_detail {
@@ -1996,7 +2002,8 @@ inline bool parse_boss_event_rules_json(
             kv.first != "ambient_rig" &&
             kv.first != "shader_morph" &&
             kv.first != "hd2d_camera" &&
-            kv.first != "hd2d_camera_morph") {
+            kv.first != "hd2d_camera_morph" &&
+            kv.first != "hd2d_camera_preset") {
             out_error = "Unknown top-level key in boss_events.json: " + kv.first;
             return false;
         }
@@ -2013,6 +2020,30 @@ inline bool parse_boss_event_rules_json(
         if (cd_val->type != ClassicJsonType::null_value &&
             !scene_detail::parse_scene_camera_director(*cd_val, staged_summary, out_error)) {
             return false;
+        }
+    }
+    if (const ClassicJsonValue* hp_val = parsed.root.find("hd2d_camera_preset")) {
+        if (hp_val->type != ClassicJsonType::null_value) {
+            if (hp_val->type != ClassicJsonType::string) {
+                out_error = "boss_events.json hd2d_camera_preset must be a preset string";
+                return false;
+            }
+            if (hp_val->string_value == "custom") {
+                staged_summary.has_hd2d_camera_preset = true;
+                staged_summary.hd2d_camera_preset_custom = true;
+            } else {
+                Hd2dCameraPresetId preset_id = Hd2dCameraPresetId::classic_flat;
+                if (!parse_hd2d_camera_preset(hp_val->string_value, preset_id)) {
+                    out_error =
+                        "boss_events.json unknown hd2d_camera_preset: " + hp_val->string_value;
+                    return false;
+                }
+                staged_summary.has_hd2d_camera_preset = true;
+                staged_summary.hd2d_camera_preset_custom = false;
+                staged_summary.hd2d_camera_preset = preset_id;
+                staged_summary.has_hd2d_camera = true;
+                staged_summary.hd2d_camera = make_hd2d_camera_preset(preset_id);
+            }
         }
     }
     if (const ClassicJsonValue* hd2d_val = parsed.root.find("hd2d_camera")) {
@@ -2992,7 +3023,8 @@ inline std::string serialize_boss_event_pack_json(
     const AmbientLightRigPreset* ambient_rig = nullptr,
     const ShaderUniformMorphSummary* shader_morph = nullptr,
     const RenderPerspectiveCameraSpec* hd2d_camera = nullptr,
-    const Hd2dCameraMorphSummary* hd2d_camera_morph = nullptr) {
+    const Hd2dCameraMorphSummary* hd2d_camera_morph = nullptr,
+    std::string_view hd2d_camera_preset_label = {}) {
     const ParticleEmitterProfileTable& emitters =
         (emitter_profiles_override != nullptr && emitter_profiles_override->count > 0u)
             ? *emitter_profiles_override
@@ -3212,6 +3244,11 @@ inline std::string serialize_boss_event_pack_json(
     }
     if (hd2d_camera != nullptr) {
         detail::append_hd2d_camera_json(out, *hd2d_camera);
+        const std::string_view preset_lbl = hd2d_camera_preset_label.empty()
+            ? infer_hd2d_camera_preset_label(*hd2d_camera)
+            : hd2d_camera_preset_label;
+        out += ",\"hd2d_camera_preset\":";
+        out += detail::escape_boss_pack_json_string(preset_lbl);
     }
     if (hd2d_camera_morph != nullptr) {
         detail::append_morph_summary_json(
@@ -3249,7 +3286,8 @@ inline std::string serialize_boss_event_pack_json(
         &rig,
         &morph,
         &hd2d,
-        &hd2d_morph);
+        &hd2d_morph,
+        ecs.hd2d_camera_preset_label());
 }
 
 } // namespace captain::agy

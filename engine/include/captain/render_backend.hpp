@@ -23,6 +23,7 @@ namespace captain {
 inline constexpr std::size_t kDefaultRenderCommandChunkCapacity = 128u;
 inline constexpr std::size_t kMaxGpuPointLights = 16u;
 inline constexpr std::size_t kMaxGpuSpotLights = 8u;
+inline constexpr std::size_t kMaxGpuBillboardShadows = 24u;
 inline constexpr std::size_t kMaxCustomGlslBytes = 64u * 1024u;
 
 enum class RenderCommandType : std::uint8_t {
@@ -151,6 +152,23 @@ struct RenderCustomUniformsPayload {
     float grade_warmth = 0.0f;
     bool custom_shader_enabled = true;
 };
+
+struct RenderBillboardShadowSpec {
+    float ground_x = 0.0f;
+    float ground_y = 0.0f;
+    float radius_x = 6.0f;
+    float radius_y = 3.0f;
+    float opacity = 0.0f;
+    float tilt_skew = 0.0f;
+    std::uint16_t sort_layer = 0u;
+};
+
+RenderBillboardShadowSpec compute_hd2d_billboard_shadow(
+    const RenderSpriteQuadPayload& quad,
+    std::uint16_t sort_layer,
+    const RenderPerspectiveCameraSpec& cam,
+    float cam_x = 0.0f,
+    float cam_y = 0.0f) noexcept;
 
 struct RenderCommand {
     RenderCommandType type = RenderCommandType::clear;
@@ -287,6 +305,13 @@ public:
     bool set_shader_preset(const ClassicShaderPreset& preset) override;
     bool execute(const RenderCommandList& commands) override;
     bool execute_base_geometry_only(const RenderCommandList& commands);
+    bool execute_base_geometry_sorted_hd2d(
+        const RenderCommandList& commands,
+        const RenderPerspectiveCameraSpec& cam,
+        RenderBillboardShadowSpec* out_shadows,
+        std::size_t max_shadows,
+        std::size_t& out_shadow_count,
+        bool rasterize_shadows = true);
     const ClassicRgbaSurface* present_surface() const noexcept override;
     std::uint64_t compiled_shader_count() const noexcept override { return 0u; }
 
@@ -315,6 +340,7 @@ private:
     ClassicRgbaSurface surface_{};
     ClassicRgbaSurface post_surface_{};
     std::vector<ClassicRgbaColor> lighting_row_scratch_{};
+    std::vector<const RenderCommand*> hd2d_sprite_scratch_{};
     bool post_surface_active_ = false;
     ClassicShaderPreset shader_preset_{};
     RenderCustomUniformsPayload last_custom_uniforms_{};
@@ -389,6 +415,7 @@ std::string emit_glsl_330_lighting_vertex_shader();
 std::string emit_glsl_330_lighting_fragment_shader();
 std::string emit_glsl_330_particle_vertex_shader();
 std::string emit_glsl_330_particle_fragment_shader();
+std::string emit_hd2d_ground_shadow_shader_chunk();
 
 // Validates a mod-supplied GLSL 330 Core fragment shader against strict sandbox
 // bounds (<=64 KiB, #version 330 core, no #include/#extension/image/compute/buffer/while/do loops;
@@ -422,6 +449,13 @@ public:
     bool has_custom_fragment_shader() const noexcept override { return using_custom_fragment_shader_; }
     bool execute(const RenderCommandList& commands) override;
     bool execute_base_geometry_only(const RenderCommandList& commands);
+    bool execute_base_geometry_sorted_hd2d(
+        const RenderCommandList& commands,
+        const RenderPerspectiveCameraSpec& cam,
+        RenderBillboardShadowSpec* out_shadows,
+        std::size_t max_shadows,
+        std::size_t& out_shadow_count,
+        bool rasterize_shadows = true);
     const ClassicRgbaSurface* present_surface() const noexcept override;
     std::uint64_t compiled_shader_count() const noexcept override { return compiled_shader_count_; }
 
@@ -504,6 +538,9 @@ static_assert(std::is_trivially_copyable<RenderShaderParamsPayload>::value &&
 static_assert(std::is_trivially_copyable<RenderCustomUniformsPayload>::value &&
                   sizeof(RenderCustomUniformsPayload) <= 48u,
     "RenderCustomUniformsPayload must remain trivially copyable and <= 48B");
+static_assert(std::is_trivially_copyable<RenderBillboardShadowSpec>::value &&
+                  sizeof(RenderBillboardShadowSpec) <= 32u,
+    "RenderBillboardShadowSpec must remain trivially copyable and <= 32B");
 static_assert(std::is_trivially_copyable<RenderSpotLightPayload>::value &&
                   sizeof(RenderSpotLightPayload) <= 64u,
     "RenderSpotLightPayload must remain trivially copyable and <= 64B");

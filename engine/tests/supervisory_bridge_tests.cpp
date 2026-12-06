@@ -4646,6 +4646,125 @@ void test_sprint15_wave_d_presets_and_event_trace_parity() {
     bridge.stop();
 }
 
+void test_sprint16_wave_a_preset_persistence_and_atomic_rollback() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto disp = std::make_unique<agy::BossEventRuleDispatcher>();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    check(backend->initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "Sprint 16 A backend initialized");
+    ClassicShaderPreset shader{};
+
+    auto st = std::make_unique<MatchRuntimeState>();
+    FrameScratchArena scratch(64u * 1024u);
+    MatchPersistentArena persistent(64u * 1024u);
+
+    SupervisoryBridge bridge(static_cast<std::uint16_t>(0u), false);
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(disp.get());
+    bridge.update_telemetry(make_supervisory_telemetry_snapshot(
+        *st, scratch, persistent, *ecs, backend.get(), shader, 60.0, false));
+
+    auto drain_apply = [&]() {
+        for (const auto& cmd : bridge.drain_commands()) {
+            check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+                "Sprint 16 A bridge command applies cleanly");
+        }
+        bridge.update_telemetry(make_supervisory_telemetry_snapshot(
+            *st, scratch, persistent, *ecs, backend.get(), shader, 60.0, false));
+    };
+
+    const ClassicJsonParseResult p_diorama = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"set_hd2d_camera\",\"params\":{\"preset\":\"hd2d_diorama\"}}"));
+    check(p_diorama.ok && p_diorama.root.find("result")->find("accepted")->bool_value == true,
+        "Sprint 16 A set_hd2d_camera hd2d_diorama accepted");
+    drain_apply();
+
+    const ClassicJsonParseResult p_tel = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"get_telemetry\",\"params\":{}}"));
+    const ClassicJsonParseResult p_sum = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"get_ecs_entity_summary\",\"params\":{}}"));
+    const ClassicJsonParseResult p_exp = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"export_fx_scene_json\",\"params\":{}}"));
+    check(p_tel.ok && p_tel.root.find("result")->find("hd2d_camera_preset")->string_value == "hd2d_diorama" &&
+          p_sum.ok && p_sum.root.find("result")->find("hd2d_camera_preset")->string_value == "hd2d_diorama" &&
+          p_exp.ok && p_exp.root.find("result")->find("hd2d_camera_preset")->string_value == "hd2d_diorama",
+        "Sprint 16 A telemetry, entity_summary, and export report hd2d_diorama preset");
+
+    const std::string diorama_scene = p_exp.root.find("result")->find("json")->string_value;
+    const ClassicJsonParseResult p_diorama_raw = parse_classic_json(diorama_scene);
+    check(p_diorama_raw.ok &&
+          p_diorama_raw.root.find("hd2d_camera_preset") != nullptr &&
+          p_diorama_raw.root.find("hd2d_camera_preset")->string_value == "hd2d_diorama",
+        "Sprint 16 A exported boss_events scene JSON contains hd2d_camera_preset");
+
+    // Tweaking a single float puts preset into "custom" and diff_fx_scene flags hd2d_camera_preset_changed.
+    const ClassicJsonParseResult p_custom = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"set_hd2d_camera\",\"params\":{\"pitch_tilt_deg\":21.0}}"));
+    check(p_custom.ok && p_custom.root.find("result")->find("accepted")->bool_value == true,
+        "Sprint 16 A pitch_tilt_deg override accepted");
+    drain_apply();
+
+    const ClassicJsonParseResult p_tel_custom = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"get_telemetry\",\"params\":{}}"));
+    const std::string esc_diorama = agy::detail::escape_boss_pack_json_string(diorama_scene);
+    const ClassicJsonParseResult p_diff_custom = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":" +
+        esc_diorama + "}}"));
+    check(p_tel_custom.ok &&
+          p_tel_custom.root.find("result")->find("hd2d_camera_preset")->string_value == "custom" &&
+          p_diff_custom.ok &&
+          p_diff_custom.root.find("result")->find("hd2d_camera_preset_changed")->bool_value == true,
+        "Sprint 16 A field override switches preset to custom and triggers diff hd2d_camera_preset_changed");
+
+    // Reset -> classic_flat, test invalid hd2d_camera_preset atomic rollback (-32602), then restore hd2d_diorama.
+    const ClassicJsonParseResult p_rst = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"reset_fx_scene\",\"params\":{}}"));
+    check(p_rst.ok && p_rst.root.find("result")->find("reset")->bool_value == true,
+        "Sprint 16 A reset_fx_scene accepted");
+    drain_apply();
+    const ClassicJsonParseResult p_sum_flat = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"get_ecs_entity_summary\",\"params\":{}}"));
+    check(p_sum_flat.ok &&
+          p_sum_flat.root.find("result")->find("hd2d_camera_preset")->string_value == "classic_flat",
+        "Sprint 16 A reset_fx_scene restores classic_flat");
+
+    const std::string bad_scene = agy::detail::escape_boss_pack_json_string(
+        "{\"schema_version\":1,\"hd2d_camera_preset\":\"ultrawide_fake\",\"rules\":[]}");
+    const ClassicJsonParseResult p_bad = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":" +
+        bad_scene + "}}"));
+    const ClassicJsonParseResult p_sum_after_bad = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"get_ecs_entity_summary\",\"params\":{}}"));
+    check(p_bad.ok && p_bad.root.find("error") != nullptr &&
+          p_bad.root.find("error")->find("code")->int_value == kJsonRpcInvalidParams &&
+          p_sum_after_bad.ok &&
+          p_sum_after_bad.root.find("result")->find("hd2d_camera_preset")->string_value == "classic_flat",
+        "Sprint 16 A invalid hd2d_camera_preset returns -32602 with atomic state preservation");
+
+    const ClassicJsonParseResult p_imp = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":" +
+        esc_diorama + "}}"));
+    check(p_imp.ok && p_imp.root.find("result")->find("accepted")->bool_value == true,
+        "Sprint 16 A exported diorama scene re-imports cleanly");
+    drain_apply();
+    const ClassicJsonParseResult p_diff_eq = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":" +
+        esc_diorama + "}}"));
+    check(p_diff_eq.ok &&
+          p_diff_eq.root.find("result")->find("digest_match")->bool_value == true &&
+          p_diff_eq.root.find("result")->find("hd2d_camera_preset_changed")->bool_value == false,
+        "Sprint 16 A diff_fx_scene confirms round-trip preset parity");
+
+    bridge.set_original_rules_locked(true);
+    const ClassicJsonParseResult p_locked = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"get_telemetry\",\"params\":{}}"));
+    check(p_locked.ok &&
+          p_locked.root.find("result")->find("hd2d_camera_preset")->string_value == "classic_flat",
+        "Sprint 16 A Classic Original lockout forces telemetry hd2d_camera_preset to classic_flat");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -4692,6 +4811,7 @@ int main() {
         test_sprint15_wave_b_hd2d_fog_shadow_and_zone_camera_rpc();
         test_sprint15_wave_c_hd2d_camera_morph_rpc_and_diff();
         test_sprint15_wave_d_presets_and_event_trace_parity();
+        test_sprint16_wave_a_preset_persistence_and_atomic_rollback();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

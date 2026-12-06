@@ -1113,6 +1113,55 @@ void test_sprint15_wave_d_hd2d_presets_and_morph_pod_abi() {
         "hd2d_night_rain preset morph settles bit-identically");
 }
 
+void test_sprint16_wave_a_hd2d_preset_persistence_and_lockout() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    check(ecs->hd2d_camera_preset() == Hd2dCameraPresetId::classic_flat &&
+          !ecs->hd2d_camera_preset_is_custom() &&
+          ecs->hd2d_camera_preset_label() == "classic_flat" &&
+          ecs->entity_summary().hd2d_camera_preset == Hd2dCameraPresetId::classic_flat &&
+          !ecs->entity_summary().hd2d_camera_preset_custom,
+        "default PresentationEcsWorld HD-2D preset is classic_flat");
+
+    ecs->set_hd2d_camera_preset(Hd2dCameraPresetId::hd2d_diorama, true);
+    check(ecs->hd2d_camera_preset() == Hd2dCameraPresetId::hd2d_diorama &&
+          !ecs->hd2d_camera_preset_is_custom() &&
+          ecs->hd2d_camera_preset_label() == "hd2d_diorama" &&
+          ecs->entity_summary().hd2d_camera_preset == Hd2dCameraPresetId::hd2d_diorama,
+        "set_hd2d_camera_preset sets named preset deterministically");
+
+    RenderPerspectiveCameraSpec custom_cam = ecs->hd2d_camera();
+    custom_cam.pitch_tilt_deg = 21.0f;
+    ecs->set_hd2d_camera(custom_cam, true);
+    check(ecs->hd2d_camera_preset_is_custom() &&
+          ecs->hd2d_camera_preset_label() == "custom" &&
+          ecs->entity_summary().hd2d_camera_preset_custom,
+        "modifying HD-2D camera fields off preset switches preset label to custom");
+
+    ecs->set_hd2d_camera_preset(Hd2dCameraPresetId::hd2d_broadcast, true, 10u);
+    for (int i = 0; i < 10; ++i) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    check(!ecs->hd2d_camera_morph().active &&
+          ecs->hd2d_camera_preset() == Hd2dCameraPresetId::hd2d_broadcast &&
+          !ecs->hd2d_camera_preset_is_custom() &&
+          ecs->hd2d_camera_preset_label() == "hd2d_broadcast",
+        "morphed set_hd2d_camera_preset settles onto target preset");
+
+    ecs->reset_hd2d_camera();
+    check(ecs->hd2d_camera_preset() == Hd2dCameraPresetId::classic_flat &&
+          !ecs->hd2d_camera_preset_is_custom() &&
+          ecs->hd2d_camera_preset_label() == "classic_flat",
+        "reset_hd2d_camera restores classic_flat");
+
+    ecs->set_hd2d_camera_preset(Hd2dCameraPresetId::hd2d_duel_closeup, true);
+    MatchRuntimeState st{};
+    ecs->sync_from_simulation(st, {}, 1.0f / 60.0f, false);
+    check(ecs->hd2d_camera_preset() == Hd2dCameraPresetId::classic_flat &&
+          !ecs->hd2d_camera_preset_is_custom() &&
+          !is_hd2d_camera_active(ecs->hd2d_camera()),
+        "Classic Original (!allow_rebirth_fx) restores classic_flat and zeroes HD-2D camera");
+}
+
 } // namespace
 
 int main() {
@@ -1134,6 +1183,7 @@ int main() {
         test_sprint14_wave_a_shader_morph_and_ambient_light_rig();
         test_sprint14_wave_d_hd2d_camera_pod_seam_and_lockout();
         test_sprint15_wave_d_hd2d_presets_and_morph_pod_abi();
+        test_sprint16_wave_a_hd2d_preset_persistence_and_lockout();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

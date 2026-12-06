@@ -509,6 +509,19 @@ std::string serialize_hd2d_camera_spec(
     return out;
 }
 
+std::string_view hd2d_preset_label_for(
+    Hd2dCameraPresetId id,
+    bool custom,
+    bool original_rules_locked) noexcept {
+    if (original_rules_locked) {
+        return "classic_flat";
+    }
+    if (custom) {
+        return "custom";
+    }
+    return hd2d_camera_preset_name(id);
+}
+
 std::string serialize_telemetry_snapshot_json(
     const SupervisoryTelemetrySnapshot& s,
     bool original_rules_locked,
@@ -584,6 +597,13 @@ std::string serialize_telemetry_snapshot_json(
         ? RenderPerspectiveCameraSpec{}
         : ((external_ecs != nullptr) ? external_ecs->hd2d_camera() : s.hd2d_camera);
     snap += ",\"hd2d_camera\":" + serialize_hd2d_camera_spec(hd2d, original_rules_locked);
+    const std::string_view hd2d_preset_lbl = original_rules_locked
+        ? std::string_view("classic_flat")
+        : ((external_ecs != nullptr)
+               ? external_ecs->hd2d_camera_preset_label()
+               : hd2d_preset_label_for(
+                     s.hd2d_camera_preset, s.hd2d_camera_preset_custom, false));
+    snap += ",\"hd2d_camera_preset\":" + json_escape(hd2d_preset_lbl);
     const Hd2dCameraMorphSummary hd2dm = original_rules_locked
         ? Hd2dCameraMorphSummary{}
         : ((external_ecs != nullptr) ? external_ecs->hd2d_camera_morph_summary() : s.hd2d_camera_morph);
@@ -927,6 +947,8 @@ std::string format_get_ecs_entity_summary_result(
     const ShaderUniformMorphSummary& latest_shader_morph,
     const AmbientLightRigPreset& latest_ambient_rig,
     const RenderPerspectiveCameraSpec& latest_hd2d_camera,
+    Hd2dCameraPresetId latest_hd2d_camera_preset,
+    bool latest_hd2d_camera_preset_custom,
     const Hd2dCameraMorphSummary& latest_hd2d_camera_morph) {
     PresentationEcsEntitySummary summary{};
     std::array<char, 17> digest_hex{};
@@ -1064,6 +1086,13 @@ std::string format_get_ecs_entity_summary_result(
         ? RenderPerspectiveCameraSpec{}
         : ((external_ecs != nullptr) ? external_ecs->hd2d_camera() : latest_hd2d_camera);
     res += ",\"hd2d_camera\":" + serialize_hd2d_camera_spec(hd2d_summary, original_rules_locked);
+    const std::string_view hd2d_preset_lbl = original_rules_locked
+        ? std::string_view("classic_flat")
+        : ((external_ecs != nullptr)
+               ? external_ecs->hd2d_camera_preset_label()
+               : hd2d_preset_label_for(
+                     latest_hd2d_camera_preset, latest_hd2d_camera_preset_custom, false));
+    res += ",\"hd2d_camera_preset\":" + json_escape(hd2d_preset_lbl);
     const Hd2dCameraMorphSummary hd2d_morph_summary = original_rules_locked
         ? Hd2dCameraMorphSummary{}
         : ((external_ecs != nullptr) ? external_ecs->hd2d_camera_morph_summary() : latest_hd2d_camera_morph);
@@ -1376,6 +1405,8 @@ std::string handle_import_fx_scene_json_rpc(
     RenderLayerMask& latest_render_layers,
     ShaderUniformTuning& latest_shader_tuning,
     RenderPerspectiveCameraSpec& latest_hd2d_camera,
+    Hd2dCameraPresetId& latest_hd2d_camera_preset,
+    bool& latest_hd2d_camera_preset_custom,
     std::vector<SupervisoryCommand>& pending_commands,
     std::uint64_t& dry_run_passed_count,
     std::uint64_t& dry_run_rejected_count) {
@@ -1474,6 +1505,11 @@ std::string handle_import_fx_scene_json_rpc(
     }
     if (payload->summary.has_hd2d_camera) {
         latest_hd2d_camera = payload->summary.hd2d_camera;
+        latest_hd2d_camera_preset_custom =
+            !infer_hd2d_camera_preset(latest_hd2d_camera, latest_hd2d_camera_preset);
+    } else if (payload->summary.has_hd2d_camera_preset) {
+        latest_hd2d_camera_preset = payload->summary.hd2d_camera_preset;
+        latest_hd2d_camera_preset_custom = payload->summary.hd2d_camera_preset_custom;
     }
 
     SupervisoryCommand cmd;
@@ -2179,6 +2215,8 @@ std::string handle_set_hd2d_camera_rpc(
     const PresentationEcsWorld* external_ecs,
     std::vector<SupervisoryCommand>& pending_commands,
     RenderPerspectiveCameraSpec& latest_hd2d_camera,
+    Hd2dCameraPresetId& latest_hd2d_camera_preset,
+    bool& latest_hd2d_camera_preset_custom,
     Hd2dCameraMorphSummary& latest_hd2d_camera_morph,
     std::uint64_t& dry_run_passed_count,
     std::uint64_t& dry_run_rejected_count) {
@@ -2275,8 +2313,12 @@ std::string handle_set_hd2d_camera_rpc(
                 cam_json + ",\"morph_frames\":" + std::to_string(morph_frames) + preset_suffix + "}");
     }
 
+    Hd2dCameraPresetId resolved_preset = Hd2dCameraPresetId::classic_flat;
+    const bool resolved_custom = !infer_hd2d_camera_preset(next, resolved_preset);
     if (morph_frames == 0u) {
         latest_hd2d_camera = next;
+        latest_hd2d_camera_preset = resolved_preset;
+        latest_hd2d_camera_preset_custom = resolved_custom;
         latest_hd2d_camera_morph = Hd2dCameraMorphSummary{};
     } else {
         latest_hd2d_camera_morph.active = true;
@@ -2287,6 +2329,8 @@ std::string handle_set_hd2d_camera_rpc(
     SupervisoryCommand cmd;
     cmd.kind = SupervisoryCommandKind::set_hd2d_camera;
     cmd.hd2d_camera = next;
+    cmd.has_hd2d_preset = has_preset && !resolved_custom;
+    cmd.hd2d_preset = resolved_preset;
     cmd.hd2d_morph_frames = morph_frames;
     pending_commands.push_back(std::move(cmd));
 
@@ -2543,6 +2587,12 @@ SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
     snap.hd2d_camera = original_rules_locked
         ? RenderPerspectiveCameraSpec{}
         : ecs.hd2d_camera();
+    snap.hd2d_camera_preset = original_rules_locked
+        ? Hd2dCameraPresetId::classic_flat
+        : ecs.hd2d_camera_preset();
+    snap.hd2d_camera_preset_custom = original_rules_locked
+        ? false
+        : ecs.hd2d_camera_preset_is_custom();
     snap.hd2d_camera_morph = original_rules_locked
         ? Hd2dCameraMorphSummary{}
         : ecs.hd2d_camera_morph_summary();
@@ -2590,6 +2640,9 @@ void apply_boss_scene_summary_to_ecs(
     }
     if (summary.has_hd2d_camera) {
         ecs.set_hd2d_camera(summary.hd2d_camera, true, summary.hd2d_camera_morph_frames);
+    } else if (summary.has_hd2d_camera_preset && !summary.hd2d_camera_preset_custom) {
+        ecs.set_hd2d_camera_preset(
+            summary.hd2d_camera_preset, true, summary.hd2d_camera_morph_frames);
     }
     if (summary.has_lights) {
         ecs.point_lights().clear();
@@ -2867,6 +2920,8 @@ std::string handle_diff_fx_scene_rpc(
     const RenderPerspectiveCameraSpec& lh = live_ecs.hd2d_camera();
     const RenderPerspectiveCameraSpec& ch = cand_ecs->hd2d_camera();
     const bool hd2d_camera_changed = hd2d_cameras_differ(lh, ch);
+    const bool hd2d_camera_preset_changed =
+        (live_ecs.hd2d_camera_preset_label() != cand_ecs->hd2d_camera_preset_label());
     const Hd2dCameraMorphSummary lhm = live_ecs.hd2d_camera_morph_summary();
     const Hd2dCameraMorphSummary chm = payload->summary.has_hd2d_camera_morph
         ? payload->summary.hd2d_camera_morph
@@ -2904,6 +2959,7 @@ std::string handle_diff_fx_scene_rpc(
     res += ",\"ambient_rig_changed\":" + std::string(ambient_rig_changed ? "true" : "false");
     res += ",\"shader_morph_changed\":" + std::string(shader_morph_changed ? "true" : "false");
     res += ",\"hd2d_camera_changed\":" + std::string(hd2d_camera_changed ? "true" : "false");
+    res += ",\"hd2d_camera_preset_changed\":" + std::string(hd2d_camera_preset_changed ? "true" : "false");
     res += ",\"hd2d_camera_morph_changed\":" + std::string(hd2d_camera_morph_changed ? "true" : "false");
     res += ",\"candidate_rules_count\":" + std::to_string(payload->rule_count);
     res += ",\"candidate_emitters_count\":" + std::to_string(payload->particle_emitters.count);
@@ -3088,7 +3144,12 @@ bool apply_supervisory_command(
             ecs.clear_camera_override();
             return true;
         case SupervisoryCommandKind::set_hd2d_camera:
-            ecs.set_hd2d_camera(cmd.hd2d_camera, true, cmd.hd2d_morph_frames);
+            if (cmd.has_hd2d_preset &&
+                !hd2d_cameras_differ(cmd.hd2d_camera, make_hd2d_camera_preset(cmd.hd2d_preset))) {
+                ecs.set_hd2d_camera_preset(cmd.hd2d_preset, true, cmd.hd2d_morph_frames);
+            } else {
+                ecs.set_hd2d_camera(cmd.hd2d_camera, true, cmd.hd2d_morph_frames);
+            }
             return true;
         case SupervisoryCommandKind::reset_fx_scene: {
             ecs.point_lights().clear();
@@ -3672,6 +3733,8 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             latest_telemetry.shader_morph,
             latest_telemetry.ambient_rig,
             latest_telemetry.hd2d_camera,
+            latest_telemetry.hd2d_camera_preset,
+            latest_telemetry.hd2d_camera_preset_custom,
             latest_telemetry.hd2d_camera_morph);
         return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
     }
@@ -3839,11 +3902,15 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             const RenderPerspectiveCameraSpec hc = original_rules_locked
                 ? RenderPerspectiveCameraSpec{}
                 : latest_telemetry.hd2d_camera;
+            const std::string_view hp = hd2d_preset_label_for(
+                latest_telemetry.hd2d_camera_preset,
+                latest_telemetry.hd2d_camera_preset_custom,
+                original_rules_locked);
             const Hd2dCameraMorphSummary hm = original_rules_locked
                 ? Hd2dCameraMorphSummary{}
                 : latest_telemetry.hd2d_camera_morph;
             return agy::serialize_boss_event_pack_json(
-                disp, nullptr, nullptr, &w, &env, &su, &ar, &sm, &hc, &hm);
+                disp, nullptr, nullptr, &w, &env, &su, &ar, &sm, &hc, &hm, hp);
         };
         const std::string exported = build_export();
         std::array<char, 17> digest_hex{};
@@ -3876,6 +3943,14 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
                 : (original_rules_locked
                        ? RenderPerspectiveCameraSpec{}
                        : latest_telemetry.hd2d_camera);
+        const std::string_view exp_hd2d_preset = original_rules_locked
+            ? std::string_view("classic_flat")
+            : ((external_ecs_ != nullptr)
+                   ? external_ecs_->hd2d_camera_preset_label()
+                   : hd2d_preset_label_for(
+                         latest_telemetry.hd2d_camera_preset,
+                         latest_telemetry.hd2d_camera_preset_custom,
+                         false));
         const Hd2dCameraMorphSummary exp_hd2d_morph =
             (!original_rules_locked && external_ecs_ != nullptr)
                 ? external_ecs_->hd2d_camera_morph_summary()
@@ -3891,6 +3966,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         res += ",\"ambient_rig\":" + serialize_ambient_light_rig_preset(exp_rig, original_rules_locked);
         res += ",\"shader_morph\":" + serialize_shader_morph_summary(exp_morph, original_rules_locked);
         res += ",\"hd2d_camera\":" + serialize_hd2d_camera_spec(exp_hd2d, original_rules_locked);
+        res += ",\"hd2d_camera_preset\":" + json_escape(exp_hd2d_preset);
         res += ",\"hd2d_camera_morph\":" +
             serialize_hd2d_camera_morph_summary(exp_hd2d_morph, original_rules_locked);
         res += ",\"json\":";
@@ -4465,6 +4541,8 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             external_ecs_,
             pending_commands,
             latest_telemetry.hd2d_camera,
+            latest_telemetry.hd2d_camera_preset,
+            latest_telemetry.hd2d_camera_preset_custom,
             latest_telemetry.hd2d_camera_morph,
             bridge_dry_run_passed_count_,
             bridge_dry_run_rejected_count_);
@@ -4512,6 +4590,8 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         latest_telemetry.shader_morph = ShaderUniformMorphSummary{};
         latest_telemetry.ambient_rig = make_ambient_light_rig_preset(AmbientLightRigPresetId::daylight);
         latest_telemetry.hd2d_camera = RenderPerspectiveCameraSpec{};
+        latest_telemetry.hd2d_camera_preset = Hd2dCameraPresetId::classic_flat;
+        latest_telemetry.hd2d_camera_preset_custom = false;
         latest_telemetry.hd2d_camera_morph = Hd2dCameraMorphSummary{};
 
         SupervisoryCommand cmd;
@@ -4788,6 +4868,8 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             latest_telemetry.render_layers,
             latest_telemetry.shader_tuning,
             latest_telemetry.hd2d_camera,
+            latest_telemetry.hd2d_camera_preset,
+            latest_telemetry.hd2d_camera_preset_custom,
             pending_commands,
             bridge_dry_run_passed_count_,
             bridge_dry_run_rejected_count_);

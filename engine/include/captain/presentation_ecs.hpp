@@ -181,6 +181,8 @@ struct RenderPerspectiveCameraSpec {
 std::string_view hd2d_camera_preset_name(Hd2dCameraPresetId id) noexcept;
 bool parse_hd2d_camera_preset(std::string_view name, Hd2dCameraPresetId& out_id) noexcept;
 RenderPerspectiveCameraSpec make_hd2d_camera_preset(Hd2dCameraPresetId id) noexcept;
+bool infer_hd2d_camera_preset(const RenderPerspectiveCameraSpec& spec, Hd2dCameraPresetId& out_id) noexcept;
+std::string_view infer_hd2d_camera_preset_label(const RenderPerspectiveCameraSpec& spec) noexcept;
 
 inline bool is_hd2d_camera_active(const RenderPerspectiveCameraSpec& spec) noexcept {
     return spec.pitch_tilt_deg > 0.0001f ||
@@ -739,8 +741,10 @@ struct PresentationEcsEntitySummary {
     Hd2dCameraMorphSummary hd2d_camera_morph{};
     std::uint64_t fx_scene_digest = 0u;
     float camera_zoom = 1.0f;
+    Hd2dCameraPresetId hd2d_camera_preset = Hd2dCameraPresetId::classic_flat;
     std::uint8_t weather_preset_id = 0u;
     bool custom_glsl_active = false;
+    bool hd2d_camera_preset_custom = false;
 };
 
 struct PresentationPoolCaps {
@@ -849,13 +853,26 @@ public:
         const RenderPerspectiveCameraSpec& spec,
         bool allow_rebirth_fx,
         std::uint32_t morph_frames) noexcept;
+    void set_hd2d_camera_preset(
+        Hd2dCameraPresetId preset_id,
+        bool allow_rebirth_fx,
+        std::uint32_t morph_frames = 0u) noexcept;
     void reset_hd2d_camera() noexcept {
         hd2d_camera_ = RenderPerspectiveCameraSpec{};
         hd2d_camera_morph_ = Hd2dCameraMorphState{};
+        hd2d_camera_preset_ = Hd2dCameraPresetId::classic_flat;
+        hd2d_camera_preset_custom_ = false;
     }
     const RenderPerspectiveCameraSpec& hd2d_camera() const noexcept { return hd2d_camera_; }
     const Hd2dCameraMorphState& hd2d_camera_morph() const noexcept { return hd2d_camera_morph_; }
     Hd2dCameraMorphSummary hd2d_camera_morph_summary() const noexcept;
+    Hd2dCameraPresetId hd2d_camera_preset() const noexcept { return hd2d_camera_preset_; }
+    bool hd2d_camera_preset_is_custom() const noexcept { return hd2d_camera_preset_custom_; }
+    std::string_view hd2d_camera_preset_label() const noexcept {
+        return hd2d_camera_preset_custom_
+            ? std::string_view("custom")
+            : hd2d_camera_preset_name(hd2d_camera_preset_);
+    }
     void set_render_layers(const RenderLayerMask& mask, bool allow_rebirth_fx) noexcept;
     void reset_render_layers() noexcept { render_layers_ = RenderLayerMask{}; }
     void reset_goalpost_sweep() noexcept {
@@ -987,6 +1004,8 @@ private:
     CameraDirectorOverride camera_override_{};
     RenderPerspectiveCameraSpec hd2d_camera_{};
     Hd2dCameraMorphState hd2d_camera_morph_{};
+    Hd2dCameraPresetId hd2d_camera_preset_ = Hd2dCameraPresetId::classic_flat;
+    bool hd2d_camera_preset_custom_ = false;
     RenderLayerMask render_layers_{};
     ShaderUniformTuning shader_tuning_{};
     ShaderUniformMorphState shader_morph_{};

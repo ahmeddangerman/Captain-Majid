@@ -143,7 +143,98 @@ bool draw_base_geometry_command(
     }
 }
 
+void draw_ground_shadow_on_surface(
+    ClassicRgbaSurface& surface,
+    const RenderBillboardShadowSpec& shadow) noexcept {
+    if (shadow.opacity <= 0.001f || surface.empty()) {
+        return;
+    }
+    const int rx = std::max(1, static_cast<int>(std::ceil(shadow.radius_x)));
+    const int ry = std::max(1, static_cast<int>(std::ceil(shadow.radius_y)));
+    const int cx = static_cast<int>(std::round(shadow.ground_x));
+    const int cy = static_cast<int>(std::round(shadow.ground_y));
+    const float inv_rx = 1.0f / std::max(1.0f, shadow.radius_x);
+    const float inv_ry = 1.0f / std::max(1.0f, shadow.radius_y);
+    const int w = surface.width;
+    const int h = surface.height;
+
+    for (int dy = -ry; dy <= ry; ++dy) {
+        const int py = cy + dy;
+        if (py < 0 || py >= h) {
+            continue;
+        }
+        const float ny = static_cast<float>(dy) * inv_ry;
+        for (int dx = -rx; dx <= rx; ++dx) {
+            const int px = cx + dx;
+            if (px < 0 || px >= w) {
+                continue;
+            }
+            const float nx = static_cast<float>(dx) * inv_rx - ny * shadow.tilt_skew;
+            const float d2 = nx * nx + ny * ny;
+            if (d2 >= 1.0f) {
+                continue;
+            }
+            const float alpha_f = (1.0f - d2) * shadow.opacity;
+            const std::uint8_t alpha_u8 = clamp_u8(alpha_f * 255.0f);
+            if (alpha_u8 > 0u) {
+                surface.blend_pixel(px, py, ClassicRgbaColor{8u, 14u, 10u, alpha_u8});
+            }
+        }
+    }
+}
+
+void insertion_sort_hd2d_sprites(
+    const RenderCommand** items,
+    std::size_t count) noexcept {
+    auto sprite_ground_y = [](const RenderCommand* c) noexcept -> float {
+        const RenderSpriteQuadPayload& q = c->sprite_quad;
+        return q.y + (std::max(2.0f, q.h) - q.anchor_y);
+    };
+    for (std::size_t i = 1u; i < count; ++i) {
+        const RenderCommand* key = items[i];
+        const std::uint16_t key_layer = key->sort_layer;
+        const float key_y = sprite_ground_y(key);
+        std::size_t j = i;
+        while (j > 0u) {
+            const RenderCommand* prev = items[j - 1u];
+            const float prev_y = sprite_ground_y(prev);
+            const bool prev_after =
+                (prev->sort_layer > key_layer) ||
+                (prev->sort_layer == key_layer && prev_y > key_y);
+            if (!prev_after) {
+                break;
+            }
+            items[j] = prev;
+            --j;
+        }
+        items[j] = key;
+    }
+}
+
 } // namespace
+
+RenderBillboardShadowSpec compute_hd2d_billboard_shadow(
+    const RenderSpriteQuadPayload& quad,
+    std::uint16_t sort_layer,
+    const RenderPerspectiveCameraSpec& cam,
+    float cam_x,
+    float cam_y) noexcept {
+    RenderBillboardShadowSpec s{};
+    const float w = std::max(2.0f, quad.w);
+    const float h = std::max(2.0f, quad.h);
+    const float feet_y = quad.y + (h - quad.anchor_y) + cam_y + 1.0f;
+    const float center_x = quad.x + (0.5f * w - quad.anchor_x) + cam_x;
+    const float tilt_norm = std::max(0.0f, std::min(1.0f, cam.pitch_tilt_deg / 45.0f));
+    const float strength = std::max(0.0f, std::min(1.0f, cam.ground_shadow_strength));
+    s.ground_x = center_x;
+    s.ground_y = feet_y;
+    s.radius_x = std::max(2.0f, w * 0.42f);
+    s.radius_y = std::max(1.5f, h * (0.16f + 0.14f * tilt_norm));
+    s.opacity = strength * 0.55f;
+    s.tilt_skew = tilt_norm * 0.25f;
+    s.sort_layer = sort_layer;
+    return s;
+}
 
 // ---------------------------------------------------------------------------
 // RenderCommandList (FrameScratchArena-backed)
@@ -749,6 +840,83 @@ bool SoftwareRenderBackend::execute_base_geometry_only(const RenderCommandList& 
     return true;
 }
 
+bool SoftwareRenderBackend::execute_base_geometry_sorted_hd2d(
+    const RenderCommandList& commands,
+    const RenderPerspectiveCameraSpec& cam,
+    RenderBillboardShadowSpec* out_shadows,
+    std::size_t max_shadows,
+    std::size_t& out_shadow_count,
+    bool rasterize_shadows) {
+    out_shadow_count = 0u;
+    if (surface_.empty()) {
+        return false;
+    }
+    const bool need_sort = cam.pitch_tilt_deg > 0.0001f;
+    const bool need_shadows = cam.ground_shadow_strength > 0.0001f;
+    if (!need_sort && !need_shadows) {
+        return execute_base_geometry_only(commands);
+    }
+
+    constexpr std::size_t kMaxInlineSprites = 64u;
+    std::array<const RenderCommand*, kMaxInlineSprites> inline_sprites{};
+    std::size_t inline_count = 0u;
+    bool using_overflow = false;
+
+    float cam_x = 0.0f;
+    float cam_y = 0.0f;
+    commands.for_each([&](const RenderCommand& cmd) {
+        if (cmd.type == RenderCommandType::draw_sprite_quad) {
+            if (!using_overflow) {
+                if (inline_count < kMaxInlineSprites) {
+                    inline_sprites[inline_count++] = &cmd;
+                } else {
+                    hd2d_sprite_scratch_.assign(inline_sprites.begin(), inline_sprites.end());
+                    hd2d_sprite_scratch_.push_back(&cmd);
+                    using_overflow = true;
+                }
+            } else {
+                hd2d_sprite_scratch_.push_back(&cmd);
+            }
+            return;
+        }
+        (void)draw_base_geometry_command(surface_, cmd, cam_x, cam_y);
+    });
+
+    const RenderCommand** sprite_ptr =
+        using_overflow ? hd2d_sprite_scratch_.data() : inline_sprites.data();
+    const std::size_t sprite_count =
+        using_overflow ? hd2d_sprite_scratch_.size() : inline_count;
+
+    if (need_sort && sprite_count > 1u) {
+        insertion_sort_hd2d_sprites(sprite_ptr, sprite_count);
+    }
+
+    if (need_shadows) {
+        for (std::size_t i = 0u; i < sprite_count; ++i) {
+            const RenderBillboardShadowSpec sh = compute_hd2d_billboard_shadow(
+                sprite_ptr[i]->sprite_quad,
+                sprite_ptr[i]->sort_layer,
+                cam,
+                cam_x,
+                cam_y);
+            if (out_shadows != nullptr && out_shadow_count < max_shadows) {
+                out_shadows[out_shadow_count++] = sh;
+            }
+            if (rasterize_shadows) {
+                draw_ground_shadow_on_surface(surface_, sh);
+            }
+        }
+    }
+
+    for (std::size_t i = 0u; i < sprite_count; ++i) {
+        (void)draw_base_geometry_command(surface_, *sprite_ptr[i], cam_x, cam_y);
+    }
+
+    post_surface_active_ = false;
+    last_perspective_camera_ = cam;
+    return true;
+}
+
 bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
     if (surface_.empty()) {
         return false;
@@ -760,15 +928,39 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
     RenderCustomUniformsPayload custom_uniforms{};
     RenderPerspectiveCameraSpec perspective_cam{};
     bool has_custom_uniforms = false;
+    commands.for_each([&](const RenderCommand& cmd) {
+        if (cmd.type == RenderCommandType::set_perspective_camera) {
+            perspective_cam = sanitize_render_perspective_camera(cmd.perspective_camera);
+        }
+    });
+    const bool hd2d_sorted =
+        perspective_cam.pitch_tilt_deg > 0.0001f ||
+        perspective_cam.ground_shadow_strength > 0.0001f;
+    std::array<RenderBillboardShadowSpec, kMaxGpuBillboardShadows> sw_shadows{};
+    std::size_t sw_shadow_count = 0u;
+    if (hd2d_sorted) {
+        (void)execute_base_geometry_sorted_hd2d(
+            commands,
+            perspective_cam,
+            sw_shadows.data(),
+            sw_shadows.size(),
+            sw_shadow_count,
+            true);
+    }
+
     std::vector<RenderPointLightPayload> lights;
     std::vector<RenderSpotLightPayload> spot_lights;
     std::vector<RenderParticlePayload> particles;
 
     commands.for_each([&](const RenderCommand& cmd) {
-        if (draw_base_geometry_command(surface_, cmd, cam_x, cam_y)) {
+        if (!hd2d_sorted && draw_base_geometry_command(surface_, cmd, cam_x, cam_y)) {
             return;
         }
         switch (cmd.type) {
+            case RenderCommandType::set_camera_offset:
+                cam_x = cmd.camera_offset.offset_x;
+                cam_y = cmd.camera_offset.offset_y;
+                break;
             case RenderCommandType::set_environment_lighting:
                 env = cmd.lighting;
                 break;
@@ -777,7 +969,6 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
                 has_custom_uniforms = true;
                 break;
             case RenderCommandType::set_perspective_camera:
-                perspective_cam = sanitize_render_perspective_camera(cmd.perspective_camera);
                 break;
             case RenderCommandType::add_point_light:
                 if (lights.size() < kMaxGpuPointLights) {

@@ -163,6 +163,8 @@ struct SupervisoryTelemetrySnapshot {
     AmbientLightRigPreset ambient_rig{};
     RenderPerspectiveCameraSpec hd2d_camera{};
     Hd2dCameraMorphSummary hd2d_camera_morph{};
+    Hd2dCameraPresetId hd2d_camera_preset = Hd2dCameraPresetId::classic_flat;
+    bool hd2d_camera_preset_custom = false;
 };
 
 SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
@@ -298,6 +300,8 @@ struct SupervisoryCommand {
     std::uint32_t lighting_morph_frames = 0u;
     RenderPerspectiveCameraSpec hd2d_camera{};
     std::uint32_t hd2d_morph_frames = 0u;
+    bool has_hd2d_preset = false;
+    Hd2dCameraPresetId hd2d_preset = Hd2dCameraPresetId::classic_flat;
 };
 
 // Applies validated BossEventPackSceneSummary overrides (weather, environment,
