@@ -1,0 +1,1206 @@
+#include "captain/classic_cinematic_choreography.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace captain {
+namespace {
+
+constexpr std::uint64_t kFnv1aOffsetBasis = 14695981039346656037ULL;
+constexpr std::uint64_t kFnv1aPrime = 1099511628211ULL;
+
+constexpr ClassicChoreoBeatSpec make_beat_spec(
+    ClassicChoreoBeatKind kind,
+    ClassicChoreoCameraMode camera_mode,
+    ClassicChoreoBannerKind banner_kind,
+    ClassicChoreoSpriteClip primary_clip,
+    ClassicChoreoSpriteClip secondary_clip,
+    ClassicChoreoPortraitExpression primary_expr,
+    ClassicChoreoPortraitExpression secondary_expr,
+    ClassicChoreoBeatKind default_next_beat,
+    std::uint16_t default_duration_frames,
+    std::uint16_t intro_end_frame,
+    std::uint16_t hitstop_start_frame,
+    std::uint16_t hitstop_end_frame,
+    std::uint16_t follow_through_start_frame,
+    std::uint8_t peak_flash_alpha,
+    std::uint8_t peak_shake_px,
+    std::uint8_t stride_cycle_frames,
+    std::uint8_t net_ripple_waves,
+    float camera_zoom_target,
+    std::uint8_t flags) noexcept {
+    ClassicChoreoBeatSpec s{};
+    s.kind = kind;
+    s.camera_mode = camera_mode;
+    s.banner_kind = banner_kind;
+    s.primary_clip = primary_clip;
+    s.secondary_clip = secondary_clip;
+    s.primary_expr = primary_expr;
+    s.secondary_expr = secondary_expr;
+    s.default_next_beat = default_next_beat;
+    s.default_duration_frames = default_duration_frames;
+    s.intro_end_frame = intro_end_frame;
+    s.hitstop_start_frame = hitstop_start_frame;
+    s.hitstop_end_frame = hitstop_end_frame;
+    s.follow_through_start_frame = follow_through_start_frame;
+    s.peak_flash_alpha = peak_flash_alpha;
+    s.peak_shake_px = peak_shake_px;
+    s.stride_cycle_frames = stride_cycle_frames;
+    s.net_ripple_waves = net_ripple_waves;
+    s.camera_zoom_target = camera_zoom_target;
+    s.flags = flags;
+    return s;
+}
+
+constexpr std::array<ClassicChoreoBeatSpec, kClassicChoreoBeatKindCount> kBeatSpecs = {{
+    make_beat_spec(
+        ClassicChoreoBeatKind::none,
+        ClassicChoreoCameraMode::fit_pitch,
+        ClassicChoreoBannerKind::none,
+        ClassicChoreoSpriteClip::idle,
+        ClassicChoreoSpriteClip::idle,
+        ClassicChoreoPortraitExpression::neutral,
+        ClassicChoreoPortraitExpression::neutral,
+        ClassicChoreoBeatKind::none,
+        0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 1.0f, 0u),
+    make_beat_spec(
+        ClassicChoreoBeatKind::dribble_stride,
+        ClassicChoreoCameraMode::follow_ball,
+        ClassicChoreoBannerKind::none,
+        ClassicChoreoSpriteClip::dribble,
+        ClassicChoreoSpriteClip::run,
+        ClassicChoreoPortraitExpression::determined,
+        ClassicChoreoPortraitExpression::neutral,
+        ClassicChoreoBeatKind::none,
+        16u, 2u, 0u, 0u, 14u, 0u, 0u, 16u, 0u, 1.25f,
+        kClassicChoreoBeatFlagLooping),
+    make_beat_spec(
+        ClassicChoreoBeatKind::duel_clash,
+        ClassicChoreoCameraMode::split_duel,
+        ClassicChoreoBannerKind::duel_clash,
+        ClassicChoreoSpriteClip::dribble,
+        ClassicChoreoSpriteClip::tackle,
+        ClassicChoreoPortraitExpression::determined,
+        ClassicChoreoPortraitExpression::shouting,
+        ClassicChoreoBeatKind::none,
+        26u, 5u, 10u, 14u, 18u, 160u, 3u, 0u, 0u, 1.45f,
+        kClassicChoreoBeatFlagIsCutIn | kClassicChoreoBeatFlagHasBanner),
+    make_beat_spec(
+        ClassicChoreoBeatKind::special_shot_windup,
+        ClassicChoreoCameraMode::zoom_actor,
+        ClassicChoreoBannerKind::special_shot,
+        ClassicChoreoSpriteClip::shoot,
+        ClassicChoreoSpriteClip::block,
+        ClassicChoreoPortraitExpression::shouting,
+        ClassicChoreoPortraitExpression::determined,
+        ClassicChoreoBeatKind::special_shot_launch,
+        34u, 8u, 24u, 28u, 29u, 180u, 2u, 0u, 0u, 1.85f,
+        kClassicChoreoBeatFlagIsCutIn | kClassicChoreoBeatFlagAllowAutoChain | kClassicChoreoBeatFlagHasBanner),
+    make_beat_spec(
+        ClassicChoreoBeatKind::special_shot_launch,
+        ClassicChoreoCameraMode::zoom_actor,
+        ClassicChoreoBannerKind::special_shot,
+        ClassicChoreoSpriteClip::shoot,
+        ClassicChoreoSpriteClip::block,
+        ClassicChoreoPortraitExpression::shouting,
+        ClassicChoreoPortraitExpression::shocked,
+        ClassicChoreoBeatKind::special_shot_flight,
+        18u, 2u, 3u, 8u, 12u, 220u, 5u, 0u, 0u, 1.70f,
+        kClassicChoreoBeatFlagIsCutIn | kClassicChoreoBeatFlagHasTrail | kClassicChoreoBeatFlagAllowAutoChain),
+    make_beat_spec(
+        ClassicChoreoBeatKind::special_shot_flight,
+        ClassicChoreoCameraMode::follow_ball,
+        ClassicChoreoBannerKind::none,
+        ClassicChoreoSpriteClip::shoot,
+        ClassicChoreoSpriteClip::intercept,
+        ClassicChoreoPortraitExpression::determined,
+        ClassicChoreoPortraitExpression::shocked,
+        ClassicChoreoBeatKind::special_shot_impact,
+        28u, 3u, 0u, 0u, 22u, 96u, 2u, 0u, 0u, 1.50f,
+        kClassicChoreoBeatFlagIsCutIn | kClassicChoreoBeatFlagHasTrail | kClassicChoreoBeatFlagAllowAutoChain),
+    make_beat_spec(
+        ClassicChoreoBeatKind::special_shot_impact,
+        ClassicChoreoCameraMode::split_duel,
+        ClassicChoreoBannerKind::none,
+        ClassicChoreoSpriteClip::shoot,
+        ClassicChoreoSpriteClip::block,
+        ClassicChoreoPortraitExpression::shouting,
+        ClassicChoreoPortraitExpression::shocked,
+        ClassicChoreoBeatKind::keeper_dive,
+        18u, 2u, 3u, 9u, 12u, 240u, 6u, 0u, 0u, 1.65f,
+        kClassicChoreoBeatFlagIsCutIn | kClassicChoreoBeatFlagHasTrail | kClassicChoreoBeatFlagAllowAutoChain),
+    make_beat_spec(
+        ClassicChoreoBeatKind::keeper_dive,
+        ClassicChoreoCameraMode::goal_mouth,
+        ClassicChoreoBannerKind::keeper_save,
+        ClassicChoreoSpriteClip::block,
+        ClassicChoreoSpriteClip::shoot,
+        ClassicChoreoPortraitExpression::shouting,
+        ClassicChoreoPortraitExpression::determined,
+        ClassicChoreoBeatKind::keeper_catch,
+        24u, 4u, 10u, 14u, 17u, 120u, 2u, 0u, 0u, 1.60f,
+        kClassicChoreoBeatFlagIsCutIn | kClassicChoreoBeatFlagAllowAutoChain),
+    make_beat_spec(
+        ClassicChoreoBeatKind::keeper_catch,
+        ClassicChoreoCameraMode::goal_mouth,
+        ClassicChoreoBannerKind::keeper_save,
+        ClassicChoreoSpriteClip::intercept,
+        ClassicChoreoSpriteClip::idle,
+        ClassicChoreoPortraitExpression::smiling,
+        ClassicChoreoPortraitExpression::shocked,
+        ClassicChoreoBeatKind::none,
+        22u, 3u, 4u, 8u, 15u, 140u, 2u, 0u, 0u, 1.55f,
+        kClassicChoreoBeatFlagIsCutIn | kClassicChoreoBeatFlagHasBanner),
+    make_beat_spec(
+        ClassicChoreoBeatKind::keeper_punch,
+        ClassicChoreoCameraMode::goal_mouth,
+        ClassicChoreoBannerKind::keeper_save,
+        ClassicChoreoSpriteClip::block,
+        ClassicChoreoSpriteClip::run,
+        ClassicChoreoPortraitExpression::shouting,
+        ClassicChoreoPortraitExpression::determined,
+        ClassicChoreoBeatKind::none,
+        20u, 2u, 4u, 8u, 13u, 180u, 4u, 0u, 0u, 1.55f,
+        kClassicChoreoBeatFlagIsCutIn | kClassicChoreoBeatFlagHasTrail | kClassicChoreoBeatFlagHasBanner),
+    make_beat_spec(
+        ClassicChoreoBeatKind::keeper_blow_away,
+        ClassicChoreoCameraMode::goal_mouth,
+        ClassicChoreoBannerKind::none,
+        ClassicChoreoSpriteClip::stunned,
+        ClassicChoreoSpriteClip::shoot,
+        ClassicChoreoPortraitExpression::shocked,
+        ClassicChoreoPortraitExpression::shouting,
+        ClassicChoreoBeatKind::net_ripple,
+        32u, 3u, 5u, 11u, 18u, 255u, 7u, 0u, 0u, 1.75f,
+        kClassicChoreoBeatFlagIsCutIn | kClassicChoreoBeatFlagHasTrail | kClassicChoreoBeatFlagAllowAutoChain),
+    make_beat_spec(
+        ClassicChoreoBeatKind::net_ripple,
+        ClassicChoreoCameraMode::goal_mouth,
+        ClassicChoreoBannerKind::goal,
+        ClassicChoreoSpriteClip::celebrate,
+        ClassicChoreoSpriteClip::stunned,
+        ClassicChoreoPortraitExpression::smiling,
+        ClassicChoreoPortraitExpression::exhausted,
+        ClassicChoreoBeatKind::none,
+        30u, 4u, 5u, 9u, 20u, 200u, 4u, 0u, 4u, 1.65f,
+        kClassicChoreoBeatFlagIsCutIn | kClassicChoreoBeatFlagHasNetRipple | kClassicChoreoBeatFlagHasBanner),
+    make_beat_spec(
+        ClassicChoreoBeatKind::kickoff_beat,
+        ClassicChoreoCameraMode::center_circle,
+        ClassicChoreoBannerKind::kickoff,
+        ClassicChoreoSpriteClip::idle,
+        ClassicChoreoSpriteClip::idle,
+        ClassicChoreoPortraitExpression::determined,
+        ClassicChoreoPortraitExpression::determined,
+        ClassicChoreoBeatKind::none,
+        42u, 8u, 0u, 0u, 32u, 64u, 0u, 0u, 0u, 1.15f,
+        kClassicChoreoBeatFlagHasBanner),
+    make_beat_spec(
+        ClassicChoreoBeatKind::halftime_beat,
+        ClassicChoreoCameraMode::fit_pitch,
+        ClassicChoreoBannerKind::halftime,
+        ClassicChoreoSpriteClip::idle,
+        ClassicChoreoSpriteClip::idle,
+        ClassicChoreoPortraitExpression::neutral,
+        ClassicChoreoPortraitExpression::neutral,
+        ClassicChoreoBeatKind::none,
+        48u, 10u, 0u, 0u, 38u, 48u, 0u, 0u, 0u, 1.0f,
+        kClassicChoreoBeatFlagHasBanner),
+    make_beat_spec(
+        ClassicChoreoBeatKind::fulltime_beat,
+        ClassicChoreoCameraMode::fit_pitch,
+        ClassicChoreoBannerKind::fulltime,
+        ClassicChoreoSpriteClip::celebrate,
+        ClassicChoreoSpriteClip::stunned,
+        ClassicChoreoPortraitExpression::smiling,
+        ClassicChoreoPortraitExpression::exhausted,
+        ClassicChoreoBeatKind::none,
+        60u, 12u, 0u, 0u, 48u, 96u, 0u, 0u, 0u, 1.0f,
+        kClassicChoreoBeatFlagHasBanner),
+    make_beat_spec(
+        ClassicChoreoBeatKind::pk_beat,
+        ClassicChoreoCameraMode::pk_spot,
+        ClassicChoreoBannerKind::penalty_shootout,
+        ClassicChoreoSpriteClip::shoot,
+        ClassicChoreoSpriteClip::block,
+        ClassicChoreoPortraitExpression::determined,
+        ClassicChoreoPortraitExpression::determined,
+        ClassicChoreoBeatKind::none,
+        36u, 8u, 18u, 22u, 27u, 128u, 2u, 0u, 0u, 1.50f,
+        kClassicChoreoBeatFlagIsCutIn | kClassicChoreoBeatFlagHasBanner)
+}};
+
+constexpr float clamp_f(float v, float lo, float hi) noexcept {
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+constexpr float normalize_zero_f(float v) noexcept {
+    return v == 0.0f ? 0.0f : v;
+}
+
+void fnv1a_byte(std::uint64_t& h, std::uint8_t b) noexcept {
+    h ^= static_cast<std::uint64_t>(b);
+    h *= kFnv1aPrime;
+}
+
+void fnv1a_u16(std::uint64_t& h, std::uint16_t v) noexcept {
+    fnv1a_byte(h, static_cast<std::uint8_t>(v & 0xFFu));
+    fnv1a_byte(h, static_cast<std::uint8_t>((v >> 8u) & 0xFFu));
+}
+
+void fnv1a_i16(std::uint64_t& h, std::int16_t v) noexcept {
+    fnv1a_u16(h, static_cast<std::uint16_t>(v));
+}
+
+void fnv1a_u32(std::uint64_t& h, std::uint32_t v) noexcept {
+    fnv1a_byte(h, static_cast<std::uint8_t>(v & 0xFFu));
+    fnv1a_byte(h, static_cast<std::uint8_t>((v >> 8u) & 0xFFu));
+    fnv1a_byte(h, static_cast<std::uint8_t>((v >> 16u) & 0xFFu));
+    fnv1a_byte(h, static_cast<std::uint8_t>((v >> 24u) & 0xFFu));
+}
+
+void fnv1a_f32(std::uint64_t& h, float v) noexcept {
+    const float clean = normalize_zero_f(v);
+    std::uint32_t bits = 0u;
+    std::memcpy(&bits, &clean, sizeof(bits));
+    fnv1a_u32(h, bits);
+}
+
+void fnv1a_cmd(std::uint64_t& h, const ClassicChoreoCommand& cmd) noexcept {
+    fnv1a_byte(h, static_cast<std::uint8_t>(cmd.beat_kind));
+    fnv1a_byte(h, static_cast<std::uint8_t>(cmd.phase_category));
+    fnv1a_byte(h, static_cast<std::uint8_t>(cmd.override_primary_clip));
+    fnv1a_byte(h, static_cast<std::uint8_t>(cmd.override_secondary_clip));
+    fnv1a_byte(h, static_cast<std::uint8_t>(cmd.override_primary_expr));
+    fnv1a_byte(h, static_cast<std::uint8_t>(cmd.override_secondary_expr));
+    fnv1a_byte(h, cmd.primary_actor_id);
+    fnv1a_byte(h, cmd.secondary_actor_id);
+    fnv1a_byte(h, cmd.primary_team_id);
+    fnv1a_byte(h, cmd.secondary_team_id);
+    fnv1a_byte(h, cmd.primary_stamina_pct);
+    fnv1a_byte(h, cmd.secondary_stamina_pct);
+    fnv1a_byte(h, cmd.special_move_id);
+    fnv1a_byte(h, cmd.flags);
+    fnv1a_u16(h, cmd.duration_override_frames);
+    fnv1a_f32(h, cmd.target_x_px);
+    fnv1a_f32(h, cmd.target_y_px);
+    fnv1a_f32(h, cmd.velocity_x);
+    fnv1a_f32(h, cmd.velocity_y);
+    fnv1a_f32(h, cmd.intensity);
+}
+
+std::uint16_t effective_duration_for(
+    const ClassicChoreoBeatSpec& spec,
+    const ClassicChoreoCommand& cmd) noexcept {
+    if (cmd.duration_override_frames > 0u) {
+        return cmd.duration_override_frames;
+    }
+    return spec.default_duration_frames > 0u ? spec.default_duration_frames : std::uint16_t{1u};
+}
+
+ClassicChoreoSubPhase compute_sub_phase(
+    const ClassicChoreoBeatSpec& spec,
+    std::uint16_t elapsed,
+    std::uint16_t total) noexcept {
+    if (spec.kind == ClassicChoreoBeatKind::none || total == 0u) {
+        return ClassicChoreoSubPhase::inactive;
+    }
+    if (elapsed >= total) {
+        return ClassicChoreoSubPhase::complete;
+    }
+    const std::uint16_t spec_total = spec.default_duration_frames > 0u ? spec.default_duration_frames : total;
+    const std::uint16_t scaled_intro = static_cast<std::uint16_t>(
+        (static_cast<std::uint32_t>(spec.intro_end_frame) * total) / spec_total);
+    const std::uint16_t scaled_hit_start = static_cast<std::uint16_t>(
+        (static_cast<std::uint32_t>(spec.hitstop_start_frame) * total) / spec_total);
+    const std::uint16_t scaled_hit_end = static_cast<std::uint16_t>(
+        (static_cast<std::uint32_t>(spec.hitstop_end_frame) * total) / spec_total);
+    const std::uint16_t scaled_follow = static_cast<std::uint16_t>(
+        (static_cast<std::uint32_t>(spec.follow_through_start_frame) * total) / spec_total);
+
+    if (scaled_hit_end > scaled_hit_start &&
+        elapsed >= scaled_hit_start &&
+        elapsed < scaled_hit_end) {
+        return ClassicChoreoSubPhase::hitstop;
+    }
+    if (elapsed < scaled_intro) {
+        return ClassicChoreoSubPhase::intro;
+    }
+    if (scaled_follow > 0u && elapsed >= scaled_follow) {
+        return ClassicChoreoSubPhase::follow_through;
+    }
+    return ClassicChoreoSubPhase::active;
+}
+
+void begin_beat_internal(
+    ClassicChoreographyState& state,
+    const ClassicChoreoCommand& cmd) noexcept {
+    const ClassicChoreoBeatSpec& spec = classic_choreo_beat_spec(cmd.beat_kind);
+    state.active_beat = cmd.beat_kind;
+    state.active_phase_category = cmd.phase_category;
+    state.active_cmd = cmd;
+    state.elapsed_frames = 0u;
+    state.total_frames = effective_duration_for(spec, cmd);
+    state.sub_phase = compute_sub_phase(spec, 0u, state.total_frames);
+    state.ball_x_px = clamp_f(cmd.target_x_px, 0.0f, kClassicChoreoPitchWidthPx);
+    state.ball_y_px = clamp_f(cmd.target_y_px, 0.0f, kClassicChoreoPitchHeightPx);
+    if (spec.camera_mode == ClassicChoreoCameraMode::fit_pitch) {
+        state.camera_x_px = 128.0f;
+        state.camera_y_px = 120.0f;
+    } else if (spec.camera_mode == ClassicChoreoCameraMode::center_circle) {
+        state.camera_x_px = 128.0f;
+        state.camera_y_px = 120.0f;
+    }
+    state.dribble_stride_phase = 0u;
+    state.net_ripple_phase = 0u;
+    state.streak_phase = 0u;
+}
+
+bool validate_state_integrity(const ClassicChoreographyState& state) noexcept {
+    if (static_cast<std::size_t>(state.active_beat) >= kClassicChoreoBeatKindCount) {
+        return false;
+    }
+    if (static_cast<std::size_t>(state.sub_phase) >= kClassicChoreoSubPhaseCount) {
+        return false;
+    }
+    if (static_cast<std::size_t>(state.speed_mode) >= kClassicChoreoSpeedModeCount) {
+        return false;
+    }
+    if (static_cast<std::size_t>(state.active_phase_category) >= kClassicChoreoMatchPhaseCategoryCount) {
+        return false;
+    }
+    if (state.queue_count > kClassicChoreoMaxQueuedBeats ||
+        state.queue_head >= kClassicChoreoMaxQueuedBeats) {
+        return false;
+    }
+    if (state.active_beat != ClassicChoreoBeatKind::none &&
+        (state.total_frames < kClassicChoreoMinDurationFrames ||
+         state.total_frames > kClassicChoreoMaxDurationFrames)) {
+        return false;
+    }
+    if (!std::isfinite(state.camera_x_px) || !std::isfinite(state.camera_y_px) ||
+        !std::isfinite(state.camera_zoom) || !std::isfinite(state.ball_x_px) ||
+        !std::isfinite(state.ball_y_px)) {
+        return false;
+    }
+    return true;
+}
+
+ClassicChoreoStatus step_active_beat_once(ClassicChoreographyState& state) noexcept {
+    if (state.active_beat == ClassicChoreoBeatKind::none) {
+        if (state.queue_count > 0u) {
+            const ClassicChoreoCommand next_cmd = state.queue[state.queue_head];
+            state.queue_head = static_cast<std::uint8_t>((state.queue_head + 1u) % kClassicChoreoMaxQueuedBeats);
+            state.queue_count = static_cast<std::uint8_t>(state.queue_count - 1u);
+            begin_beat_internal(state, next_cmd);
+        }
+        return ClassicChoreoStatus::ok;
+    }
+
+    const ClassicChoreoBeatSpec& spec = classic_choreo_beat_spec(state.active_beat);
+    std::uint16_t step_delta = 1u;
+    if (state.speed_mode == ClassicChoreoSpeedMode::fast_2x) {
+        step_delta = 2u;
+    } else if (state.speed_mode == ClassicChoreoSpeedMode::instant) {
+        step_delta = state.total_frames;
+    }
+
+    const std::uint32_t next_elapsed_u32 =
+        static_cast<std::uint32_t>(state.elapsed_frames) + step_delta;
+    const std::uint16_t next_elapsed = next_elapsed_u32 >= state.total_frames
+        ? state.total_frames
+        : static_cast<std::uint16_t>(next_elapsed_u32);
+    state.elapsed_frames = next_elapsed;
+    state.sub_phase = compute_sub_phase(spec, next_elapsed, state.total_frames);
+
+    // Deterministic camera convergence toward active beat target & zoom.
+    float target_cam_x = state.active_cmd.target_x_px;
+    float target_cam_y = state.active_cmd.target_y_px;
+    if (spec.camera_mode == ClassicChoreoCameraMode::fit_pitch ||
+        spec.camera_mode == ClassicChoreoCameraMode::center_circle) {
+        target_cam_x = 128.0f;
+        target_cam_y = 120.0f;
+    } else if (spec.camera_mode == ClassicChoreoCameraMode::pk_spot) {
+        target_cam_x = 128.0f;
+        target_cam_y = 96.0f;
+    }
+    const float cam_lerp = (state.speed_mode == ClassicChoreoSpeedMode::instant) ? 1.0f : 0.25f;
+    state.camera_x_px = clamp_f(
+        state.camera_x_px + (target_cam_x - state.camera_x_px) * cam_lerp,
+        0.0f,
+        kClassicChoreoPitchWidthPx);
+    state.camera_y_px = clamp_f(
+        state.camera_y_px + (target_cam_y - state.camera_y_px) * cam_lerp,
+        0.0f,
+        kClassicChoreoPitchHeightPx);
+    state.camera_zoom = clamp_f(
+        state.camera_zoom + (spec.camera_zoom_target - state.camera_zoom) * cam_lerp,
+        kClassicChoreoMinZoom,
+        kClassicChoreoMaxZoom);
+
+    // Ball motion (paused during hitstop freeze frames).
+    if (state.sub_phase != ClassicChoreoSubPhase::hitstop) {
+        const float dt = static_cast<float>(step_delta);
+        state.ball_x_px = clamp_f(
+            state.ball_x_px + state.active_cmd.velocity_x * dt,
+            0.0f,
+            kClassicChoreoPitchWidthPx);
+        state.ball_y_px = clamp_f(
+            state.ball_y_px + state.active_cmd.velocity_y * dt,
+            0.0f,
+            kClassicChoreoPitchHeightPx);
+    }
+
+    if (spec.stride_cycle_frames > 0u) {
+        const std::uint16_t quarter = std::max<std::uint16_t>(
+            1u,
+            static_cast<std::uint16_t>(spec.stride_cycle_frames / 4u));
+        state.dribble_stride_phase = static_cast<std::uint8_t>((state.elapsed_frames / quarter) % 4u);
+    }
+    if ((spec.flags & kClassicChoreoBeatFlagHasNetRipple) != 0u) {
+        state.net_ripple_phase = static_cast<std::uint8_t>((state.elapsed_frames / 3u) % 8u);
+    }
+    if ((spec.flags & kClassicChoreoBeatFlagHasTrail) != 0u) {
+        state.streak_phase = static_cast<std::uint8_t>((state.elapsed_frames / 2u) % 8u);
+    }
+
+    if (state.elapsed_frames >= state.total_frames) {
+        ++state.completed_beats;
+        if (state.queue_count > 0u) {
+            const ClassicChoreoCommand next_cmd = state.queue[state.queue_head];
+            state.queue_head = static_cast<std::uint8_t>((state.queue_head + 1u) % kClassicChoreoMaxQueuedBeats);
+            state.queue_count = static_cast<std::uint8_t>(state.queue_count - 1u);
+            begin_beat_internal(state, next_cmd);
+        } else if ((spec.flags & kClassicChoreoBeatFlagLooping) != 0u &&
+                   (state.active_cmd.flags & kClassicChoreoCmdFlagLoopStride) != 0u) {
+            state.elapsed_frames = 0u;
+            state.sub_phase = compute_sub_phase(spec, 0u, state.total_frames);
+        } else if ((spec.flags & kClassicChoreoBeatFlagAllowAutoChain) != 0u &&
+                   (state.active_cmd.flags & kClassicChoreoCmdFlagAutoChain) != 0u &&
+                   spec.default_next_beat != ClassicChoreoBeatKind::none) {
+            ClassicChoreoCommand chained = state.active_cmd;
+            chained.beat_kind = spec.default_next_beat;
+            chained.duration_override_frames = 0u;
+            chained.target_x_px = state.ball_x_px;
+            chained.target_y_px = state.ball_y_px;
+            chained.flags = static_cast<std::uint8_t>(
+                chained.flags & ~kClassicChoreoCmdFlagValidatePhaseMatch);
+            begin_beat_internal(state, chained);
+        } else {
+            state.active_beat = ClassicChoreoBeatKind::none;
+            state.sub_phase = ClassicChoreoSubPhase::complete;
+        }
+    }
+
+    return ClassicChoreoStatus::ok;
+}
+
+void resolve_dynamic_clips_and_expressions(
+    const ClassicChoreographyState& state,
+    const ClassicChoreoBeatSpec& spec,
+    ClassicChoreoSpriteClip& primary_clip,
+    ClassicChoreoSpriteClip& secondary_clip,
+    ClassicChoreoPortraitExpression& primary_expr,
+    ClassicChoreoPortraitExpression& secondary_expr) noexcept {
+    primary_clip = spec.primary_clip;
+    secondary_clip = spec.secondary_clip;
+    primary_expr = spec.primary_expr;
+    secondary_expr = spec.secondary_expr;
+
+    switch (state.active_beat) {
+    case ClassicChoreoBeatKind::dribble_stride:
+        primary_clip = ClassicChoreoSpriteClip::dribble;
+        secondary_clip = ClassicChoreoSpriteClip::run;
+        primary_expr = (state.active_cmd.primary_stamina_pct < 25u)
+            ? ClassicChoreoPortraitExpression::exhausted
+            : ClassicChoreoPortraitExpression::determined;
+        break;
+    case ClassicChoreoBeatKind::duel_clash:
+        if (state.sub_phase == ClassicChoreoSubPhase::intro) {
+            primary_clip = ClassicChoreoSpriteClip::dribble;
+            secondary_clip = ClassicChoreoSpriteClip::run;
+            primary_expr = ClassicChoreoPortraitExpression::determined;
+            secondary_expr = ClassicChoreoPortraitExpression::determined;
+        } else if (state.sub_phase == ClassicChoreoSubPhase::follow_through) {
+            primary_clip = (state.active_cmd.primary_stamina_pct < 20u)
+                ? ClassicChoreoSpriteClip::stunned
+                : ClassicChoreoSpriteClip::dribble;
+            secondary_clip = ClassicChoreoSpriteClip::tackle;
+            primary_expr = (state.active_cmd.primary_stamina_pct < 25u)
+                ? ClassicChoreoPortraitExpression::exhausted
+                : ClassicChoreoPortraitExpression::determined;
+        } else {
+            primary_clip = ClassicChoreoSpriteClip::dribble;
+            secondary_clip = ClassicChoreoSpriteClip::tackle;
+            primary_expr = ClassicChoreoPortraitExpression::shouting;
+            secondary_expr = ClassicChoreoPortraitExpression::shouting;
+        }
+        break;
+    case ClassicChoreoBeatKind::special_shot_windup:
+        if (state.sub_phase == ClassicChoreoSubPhase::intro) {
+            primary_clip = ClassicChoreoSpriteClip::run;
+            primary_expr = ClassicChoreoPortraitExpression::determined;
+        } else {
+            primary_clip = ClassicChoreoSpriteClip::shoot;
+            primary_expr = ClassicChoreoPortraitExpression::shouting;
+        }
+        break;
+    case ClassicChoreoBeatKind::keeper_dive:
+        if (state.sub_phase == ClassicChoreoSubPhase::intro) {
+            primary_expr = ClassicChoreoPortraitExpression::determined;
+        } else {
+            primary_expr = ClassicChoreoPortraitExpression::shouting;
+        }
+        break;
+    case ClassicChoreoBeatKind::keeper_catch:
+        if (state.sub_phase == ClassicChoreoSubPhase::follow_through) {
+            primary_clip = ClassicChoreoSpriteClip::idle;
+            primary_expr = (state.active_cmd.primary_stamina_pct < 20u)
+                ? ClassicChoreoPortraitExpression::exhausted
+                : ClassicChoreoPortraitExpression::smiling;
+        } else {
+            primary_clip = ClassicChoreoSpriteClip::intercept;
+            primary_expr = ClassicChoreoPortraitExpression::shouting;
+        }
+        break;
+    case ClassicChoreoBeatKind::keeper_blow_away:
+        primary_clip = ClassicChoreoSpriteClip::stunned;
+        primary_expr = (state.sub_phase == ClassicChoreoSubPhase::follow_through)
+            ? ClassicChoreoPortraitExpression::exhausted
+            : ClassicChoreoPortraitExpression::shocked;
+        secondary_clip = ClassicChoreoSpriteClip::shoot;
+        secondary_expr = ClassicChoreoPortraitExpression::shouting;
+        break;
+    case ClassicChoreoBeatKind::net_ripple:
+        primary_clip = ClassicChoreoSpriteClip::celebrate;
+        secondary_clip = ClassicChoreoSpriteClip::stunned;
+        primary_expr = (state.sub_phase == ClassicChoreoSubPhase::intro)
+            ? ClassicChoreoPortraitExpression::shouting
+            : ClassicChoreoPortraitExpression::smiling;
+        secondary_expr = (state.sub_phase == ClassicChoreoSubPhase::intro)
+            ? ClassicChoreoPortraitExpression::shocked
+            : ClassicChoreoPortraitExpression::exhausted;
+        break;
+    case ClassicChoreoBeatKind::halftime_beat:
+        primary_clip = ClassicChoreoSpriteClip::idle;
+        secondary_clip = ClassicChoreoSpriteClip::idle;
+        primary_expr = (state.active_cmd.primary_stamina_pct < 40u)
+            ? ClassicChoreoPortraitExpression::exhausted
+            : ClassicChoreoPortraitExpression::neutral;
+        secondary_expr = (state.active_cmd.secondary_stamina_pct < 40u)
+            ? ClassicChoreoPortraitExpression::exhausted
+            : ClassicChoreoPortraitExpression::neutral;
+        break;
+    case ClassicChoreoBeatKind::pk_beat:
+        primary_clip = (state.sub_phase == ClassicChoreoSubPhase::intro)
+            ? ClassicChoreoSpriteClip::idle
+            : ClassicChoreoSpriteClip::shoot;
+        secondary_clip = ClassicChoreoSpriteClip::block;
+        primary_expr = (state.sub_phase == ClassicChoreoSubPhase::hitstop ||
+                        state.sub_phase == ClassicChoreoSubPhase::follow_through)
+            ? ClassicChoreoPortraitExpression::shouting
+            : ClassicChoreoPortraitExpression::determined;
+        break;
+    default:
+        break;
+    }
+
+    if ((state.active_cmd.flags & kClassicChoreoCmdFlagUseOverrides) != 0u) {
+        primary_clip = state.active_cmd.override_primary_clip;
+        secondary_clip = state.active_cmd.override_secondary_clip;
+        primary_expr = state.active_cmd.override_primary_expr;
+        secondary_expr = state.active_cmd.override_secondary_expr;
+    }
+}
+
+} // namespace
+
+std::string_view classic_choreo_sprite_clip_key(ClassicChoreoSpriteClip clip) noexcept {
+    switch (clip) {
+    case ClassicChoreoSpriteClip::idle: return "idle";
+    case ClassicChoreoSpriteClip::run: return "run";
+    case ClassicChoreoSpriteClip::dribble: return "dribble";
+    case ClassicChoreoSpriteClip::shoot: return "shoot";
+    case ClassicChoreoSpriteClip::pass: return "pass";
+    case ClassicChoreoSpriteClip::tackle: return "tackle";
+    case ClassicChoreoSpriteClip::block: return "block";
+    case ClassicChoreoSpriteClip::intercept: return "intercept";
+    case ClassicChoreoSpriteClip::stunned: return "stunned";
+    case ClassicChoreoSpriteClip::celebrate: return "celebrate";
+    }
+    return "idle";
+}
+
+bool parse_classic_choreo_sprite_clip_key(
+    std::string_view key,
+    ClassicChoreoSpriteClip& out_clip) noexcept {
+    for (std::size_t i = 0u; i < kClassicChoreoSpriteClipCount; ++i) {
+        const auto candidate = static_cast<ClassicChoreoSpriteClip>(i);
+        if (key == classic_choreo_sprite_clip_key(candidate)) {
+            out_clip = candidate;
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string_view classic_choreo_portrait_expression_key(
+    ClassicChoreoPortraitExpression expr) noexcept {
+    switch (expr) {
+    case ClassicChoreoPortraitExpression::neutral: return "neutral";
+    case ClassicChoreoPortraitExpression::determined: return "determined";
+    case ClassicChoreoPortraitExpression::shocked: return "shocked";
+    case ClassicChoreoPortraitExpression::shouting: return "shouting";
+    case ClassicChoreoPortraitExpression::smiling: return "smiling";
+    case ClassicChoreoPortraitExpression::exhausted: return "exhausted";
+    }
+    return "neutral";
+}
+
+bool parse_classic_choreo_portrait_expression_key(
+    std::string_view key,
+    ClassicChoreoPortraitExpression& out_expr) noexcept {
+    for (std::size_t i = 0u; i < kClassicChoreoPortraitExpressionCount; ++i) {
+        const auto candidate = static_cast<ClassicChoreoPortraitExpression>(i);
+        if (key == classic_choreo_portrait_expression_key(candidate)) {
+            out_expr = candidate;
+            return true;
+        }
+    }
+    return false;
+}
+
+const char* classic_choreo_status_name(ClassicChoreoStatus status) noexcept {
+    switch (status) {
+    case ClassicChoreoStatus::ok: return "ok";
+    case ClassicChoreoStatus::invalid_enum: return "invalid_enum";
+    case ClassicChoreoStatus::out_of_bounds: return "out_of_bounds";
+    case ClassicChoreoStatus::non_finite_value: return "non_finite_value";
+    case ClassicChoreoStatus::invalid_phase: return "invalid_phase";
+    case ClassicChoreoStatus::invalid_sequence: return "invalid_sequence";
+    case ClassicChoreoStatus::queue_full: return "queue_full";
+    case ClassicChoreoStatus::no_active_beat: return "no_active_beat";
+    }
+    return "unknown";
+}
+
+const char* classic_choreo_beat_name(ClassicChoreoBeatKind kind) noexcept {
+    switch (kind) {
+    case ClassicChoreoBeatKind::none: return "none";
+    case ClassicChoreoBeatKind::dribble_stride: return "dribble_stride";
+    case ClassicChoreoBeatKind::duel_clash: return "duel_clash";
+    case ClassicChoreoBeatKind::special_shot_windup: return "special_shot_windup";
+    case ClassicChoreoBeatKind::special_shot_launch: return "special_shot_launch";
+    case ClassicChoreoBeatKind::special_shot_flight: return "special_shot_flight";
+    case ClassicChoreoBeatKind::special_shot_impact: return "special_shot_impact";
+    case ClassicChoreoBeatKind::keeper_dive: return "keeper_dive";
+    case ClassicChoreoBeatKind::keeper_catch: return "keeper_catch";
+    case ClassicChoreoBeatKind::keeper_punch: return "keeper_punch";
+    case ClassicChoreoBeatKind::keeper_blow_away: return "keeper_blow_away";
+    case ClassicChoreoBeatKind::net_ripple: return "net_ripple";
+    case ClassicChoreoBeatKind::kickoff_beat: return "kickoff_beat";
+    case ClassicChoreoBeatKind::halftime_beat: return "halftime_beat";
+    case ClassicChoreoBeatKind::fulltime_beat: return "fulltime_beat";
+    case ClassicChoreoBeatKind::pk_beat: return "pk_beat";
+    }
+    return "unknown";
+}
+
+const char* classic_choreo_sub_phase_name(ClassicChoreoSubPhase sub_phase) noexcept {
+    switch (sub_phase) {
+    case ClassicChoreoSubPhase::inactive: return "inactive";
+    case ClassicChoreoSubPhase::intro: return "intro";
+    case ClassicChoreoSubPhase::active: return "active";
+    case ClassicChoreoSubPhase::hitstop: return "hitstop";
+    case ClassicChoreoSubPhase::follow_through: return "follow_through";
+    case ClassicChoreoSubPhase::complete: return "complete";
+    }
+    return "unknown";
+}
+
+const char* classic_choreo_camera_mode_name(ClassicChoreoCameraMode mode) noexcept {
+    switch (mode) {
+    case ClassicChoreoCameraMode::fit_pitch: return "fit_pitch";
+    case ClassicChoreoCameraMode::follow_ball: return "follow_ball";
+    case ClassicChoreoCameraMode::zoom_actor: return "zoom_actor";
+    case ClassicChoreoCameraMode::split_duel: return "split_duel";
+    case ClassicChoreoCameraMode::goal_mouth: return "goal_mouth";
+    case ClassicChoreoCameraMode::center_circle: return "center_circle";
+    case ClassicChoreoCameraMode::pk_spot: return "pk_spot";
+    }
+    return "unknown";
+}
+
+const char* classic_choreo_banner_name(ClassicChoreoBannerKind banner) noexcept {
+    switch (banner) {
+    case ClassicChoreoBannerKind::none: return "none";
+    case ClassicChoreoBannerKind::kickoff: return "kickoff";
+    case ClassicChoreoBannerKind::halftime: return "halftime";
+    case ClassicChoreoBannerKind::fulltime: return "fulltime";
+    case ClassicChoreoBannerKind::penalty_shootout: return "penalty_shootout";
+    case ClassicChoreoBannerKind::special_shot: return "special_shot";
+    case ClassicChoreoBannerKind::duel_clash: return "duel_clash";
+    case ClassicChoreoBannerKind::goal: return "goal";
+    case ClassicChoreoBannerKind::keeper_save: return "keeper_save";
+    }
+    return "unknown";
+}
+
+const std::array<ClassicChoreoBeatSpec, kClassicChoreoBeatKindCount>&
+classic_choreo_beat_table() noexcept {
+    return kBeatSpecs;
+}
+
+const ClassicChoreoBeatSpec& classic_choreo_beat_spec(ClassicChoreoBeatKind kind) noexcept {
+    const auto idx = static_cast<std::size_t>(kind);
+    if (idx < kBeatSpecs.size()) {
+        return kBeatSpecs[idx];
+    }
+    return kBeatSpecs[0u];
+}
+
+bool classic_choreo_phase_allows_beat(
+    ClassicChoreoMatchPhaseCategory phase,
+    ClassicChoreoBeatKind beat) noexcept {
+    switch (phase) {
+    case ClassicChoreoMatchPhaseCategory::field_dribble:
+        return beat == ClassicChoreoBeatKind::dribble_stride;
+    case ClassicChoreoMatchPhaseCategory::field_pass:
+        return beat == ClassicChoreoBeatKind::dribble_stride ||
+               beat == ClassicChoreoBeatKind::duel_clash ||
+               beat == ClassicChoreoBeatKind::special_shot_flight;
+    case ClassicChoreoMatchPhaseCategory::field_duel:
+        return beat == ClassicChoreoBeatKind::duel_clash;
+    case ClassicChoreoMatchPhaseCategory::shot_windup:
+        return beat == ClassicChoreoBeatKind::special_shot_windup ||
+               beat == ClassicChoreoBeatKind::special_shot_launch;
+    case ClassicChoreoMatchPhaseCategory::shot_flight:
+        return beat == ClassicChoreoBeatKind::special_shot_flight;
+    case ClassicChoreoMatchPhaseCategory::shot_impact:
+        return beat == ClassicChoreoBeatKind::special_shot_impact ||
+               beat == ClassicChoreoBeatKind::duel_clash;
+    case ClassicChoreoMatchPhaseCategory::keeper_save:
+        return beat == ClassicChoreoBeatKind::keeper_dive ||
+               beat == ClassicChoreoBeatKind::keeper_catch ||
+               beat == ClassicChoreoBeatKind::keeper_punch ||
+               beat == ClassicChoreoBeatKind::keeper_blow_away;
+    case ClassicChoreoMatchPhaseCategory::goal_scored:
+        return beat == ClassicChoreoBeatKind::net_ripple ||
+               beat == ClassicChoreoBeatKind::keeper_blow_away;
+    case ClassicChoreoMatchPhaseCategory::kickoff:
+        return beat == ClassicChoreoBeatKind::kickoff_beat;
+    case ClassicChoreoMatchPhaseCategory::halftime:
+        return beat == ClassicChoreoBeatKind::halftime_beat;
+    case ClassicChoreoMatchPhaseCategory::fulltime:
+        return beat == ClassicChoreoBeatKind::fulltime_beat;
+    case ClassicChoreoMatchPhaseCategory::penalty_kick:
+        return beat == ClassicChoreoBeatKind::pk_beat ||
+               beat == ClassicChoreoBeatKind::keeper_dive ||
+               beat == ClassicChoreoBeatKind::keeper_catch ||
+               beat == ClassicChoreoBeatKind::keeper_punch ||
+               beat == ClassicChoreoBeatKind::net_ripple;
+    }
+    return false;
+}
+
+ClassicChoreoBeatKind classic_choreo_default_beat_for_phase(
+    ClassicChoreoMatchPhaseCategory phase,
+    bool is_special_move) noexcept {
+    switch (phase) {
+    case ClassicChoreoMatchPhaseCategory::field_dribble:
+        return ClassicChoreoBeatKind::dribble_stride;
+    case ClassicChoreoMatchPhaseCategory::field_pass:
+        return is_special_move
+            ? ClassicChoreoBeatKind::special_shot_flight
+            : ClassicChoreoBeatKind::dribble_stride;
+    case ClassicChoreoMatchPhaseCategory::field_duel:
+        return ClassicChoreoBeatKind::duel_clash;
+    case ClassicChoreoMatchPhaseCategory::shot_windup:
+        return is_special_move
+            ? ClassicChoreoBeatKind::special_shot_windup
+            : ClassicChoreoBeatKind::special_shot_launch;
+    case ClassicChoreoMatchPhaseCategory::shot_flight:
+        return ClassicChoreoBeatKind::special_shot_flight;
+    case ClassicChoreoMatchPhaseCategory::shot_impact:
+        return ClassicChoreoBeatKind::special_shot_impact;
+    case ClassicChoreoMatchPhaseCategory::keeper_save:
+        return ClassicChoreoBeatKind::keeper_dive;
+    case ClassicChoreoMatchPhaseCategory::goal_scored:
+        return ClassicChoreoBeatKind::net_ripple;
+    case ClassicChoreoMatchPhaseCategory::kickoff:
+        return ClassicChoreoBeatKind::kickoff_beat;
+    case ClassicChoreoMatchPhaseCategory::halftime:
+        return ClassicChoreoBeatKind::halftime_beat;
+    case ClassicChoreoMatchPhaseCategory::fulltime:
+        return ClassicChoreoBeatKind::fulltime_beat;
+    case ClassicChoreoMatchPhaseCategory::penalty_kick:
+        return ClassicChoreoBeatKind::pk_beat;
+    }
+    return ClassicChoreoBeatKind::none;
+}
+
+ClassicChoreoStatus validate_classic_choreo_command(const ClassicChoreoCommand& cmd) noexcept {
+    const auto beat_idx = static_cast<std::size_t>(cmd.beat_kind);
+    if (beat_idx == 0u || beat_idx >= kClassicChoreoBeatKindCount) {
+        return ClassicChoreoStatus::invalid_enum;
+    }
+    if (static_cast<std::size_t>(cmd.phase_category) >= kClassicChoreoMatchPhaseCategoryCount) {
+        return ClassicChoreoStatus::invalid_enum;
+    }
+    if (static_cast<std::size_t>(cmd.override_primary_clip) >= kClassicChoreoSpriteClipCount ||
+        static_cast<std::size_t>(cmd.override_secondary_clip) >= kClassicChoreoSpriteClipCount) {
+        return ClassicChoreoStatus::invalid_enum;
+    }
+    if (static_cast<std::size_t>(cmd.override_primary_expr) >= kClassicChoreoPortraitExpressionCount ||
+        static_cast<std::size_t>(cmd.override_secondary_expr) >= kClassicChoreoPortraitExpressionCount) {
+        return ClassicChoreoStatus::invalid_enum;
+    }
+    if (cmd.primary_team_id >= kClassicChoreoMaxTeamCount ||
+        cmd.secondary_team_id >= kClassicChoreoMaxTeamCount) {
+        return ClassicChoreoStatus::out_of_bounds;
+    }
+    if (cmd.primary_stamina_pct > kClassicChoreoMaxStaminaPct ||
+        cmd.secondary_stamina_pct > kClassicChoreoMaxStaminaPct) {
+        return ClassicChoreoStatus::out_of_bounds;
+    }
+    if (cmd.duration_override_frames > kClassicChoreoMaxDurationFrames) {
+        return ClassicChoreoStatus::out_of_bounds;
+    }
+    if (!std::isfinite(cmd.target_x_px) || !std::isfinite(cmd.target_y_px) ||
+        !std::isfinite(cmd.velocity_x) || !std::isfinite(cmd.velocity_y) ||
+        !std::isfinite(cmd.intensity)) {
+        return ClassicChoreoStatus::non_finite_value;
+    }
+    if (cmd.target_x_px < 0.0f || cmd.target_x_px > kClassicChoreoPitchWidthPx ||
+        cmd.target_y_px < 0.0f || cmd.target_y_px > kClassicChoreoPitchHeightPx) {
+        return ClassicChoreoStatus::out_of_bounds;
+    }
+    if (cmd.velocity_x < -kClassicChoreoMaxVelocityPxPerFrame ||
+        cmd.velocity_x > kClassicChoreoMaxVelocityPxPerFrame ||
+        cmd.velocity_y < -kClassicChoreoMaxVelocityPxPerFrame ||
+        cmd.velocity_y > kClassicChoreoMaxVelocityPxPerFrame) {
+        return ClassicChoreoStatus::out_of_bounds;
+    }
+    if (cmd.intensity < 0.0f || cmd.intensity > kClassicChoreoMaxIntensity) {
+        return ClassicChoreoStatus::out_of_bounds;
+    }
+    if ((cmd.flags & kClassicChoreoCmdFlagValidatePhaseMatch) != 0u &&
+        !classic_choreo_phase_allows_beat(cmd.phase_category, cmd.beat_kind)) {
+        return ClassicChoreoStatus::invalid_phase;
+    }
+    return ClassicChoreoStatus::ok;
+}
+
+void classic_choreo_reset(ClassicChoreographyState& state) noexcept {
+    state = ClassicChoreographyState{};
+}
+
+ClassicChoreoStatus classic_choreo_set_speed_mode(
+    ClassicChoreographyState& state,
+    ClassicChoreoSpeedMode mode) noexcept {
+    if (static_cast<std::size_t>(mode) >= kClassicChoreoSpeedModeCount) {
+        return ClassicChoreoStatus::invalid_enum;
+    }
+    state.speed_mode = mode;
+    return ClassicChoreoStatus::ok;
+}
+
+ClassicChoreoStatus classic_choreo_trigger(
+    ClassicChoreographyState& state,
+    const ClassicChoreoCommand& cmd) noexcept {
+    if (!validate_state_integrity(state)) {
+        return ClassicChoreoStatus::invalid_phase;
+    }
+    const ClassicChoreoStatus validation = validate_classic_choreo_command(cmd);
+    if (validation != ClassicChoreoStatus::ok) {
+        return validation;
+    }
+    state.queue_head = 0u;
+    state.queue_count = 0u;
+    state.queue = {};
+    begin_beat_internal(state, cmd);
+    return ClassicChoreoStatus::ok;
+}
+
+ClassicChoreoStatus classic_choreo_enqueue(
+    ClassicChoreographyState& state,
+    const ClassicChoreoCommand& cmd) noexcept {
+    if (!validate_state_integrity(state)) {
+        return ClassicChoreoStatus::invalid_phase;
+    }
+    const ClassicChoreoStatus validation = validate_classic_choreo_command(cmd);
+    if (validation != ClassicChoreoStatus::ok) {
+        return validation;
+    }
+    if (state.active_beat == ClassicChoreoBeatKind::none) {
+        begin_beat_internal(state, cmd);
+        return ClassicChoreoStatus::ok;
+    }
+    if (state.queue_count >= kClassicChoreoMaxQueuedBeats) {
+        return ClassicChoreoStatus::queue_full;
+    }
+    const std::size_t tail = (static_cast<std::size_t>(state.queue_head) + state.queue_count) %
+                             kClassicChoreoMaxQueuedBeats;
+    state.queue[tail] = cmd;
+    state.queue_count = static_cast<std::uint8_t>(state.queue_count + 1u);
+    return ClassicChoreoStatus::ok;
+}
+
+ClassicChoreoStatus classic_choreo_trigger_sequence(
+    ClassicChoreographyState& state,
+    const ClassicChoreoCommand* cmds,
+    std::size_t count) noexcept {
+    if (!validate_state_integrity(state)) {
+        return ClassicChoreoStatus::invalid_phase;
+    }
+    if (cmds == nullptr || count == 0u) {
+        return ClassicChoreoStatus::invalid_sequence;
+    }
+    if (count > kClassicChoreoMaxChainLength) {
+        return ClassicChoreoStatus::out_of_bounds;
+    }
+    for (std::size_t i = 0u; i < count; ++i) {
+        const ClassicChoreoStatus st = validate_classic_choreo_command(cmds[i]);
+        if (st != ClassicChoreoStatus::ok) {
+            return st;
+        }
+    }
+    state.queue_head = 0u;
+    state.queue_count = 0u;
+    state.queue = {};
+    begin_beat_internal(state, cmds[0u]);
+    for (std::size_t i = 1u; i < count; ++i) {
+        state.queue[i - 1u] = cmds[i];
+        state.queue_count = static_cast<std::uint8_t>(state.queue_count + 1u);
+    }
+    return ClassicChoreoStatus::ok;
+}
+
+ClassicChoreoStatus classic_choreo_advance_frame(
+    ClassicChoreographyState& state,
+    std::uint16_t frames) noexcept {
+    if (!validate_state_integrity(state)) {
+        return ClassicChoreoStatus::invalid_phase;
+    }
+    if (frames < kClassicChoreoMinDurationFrames || frames > kClassicChoreoMaxDurationFrames) {
+        return ClassicChoreoStatus::out_of_bounds;
+    }
+    for (std::uint16_t f = 0u; f < frames; ++f) {
+        ++state.total_ticks;
+        const ClassicChoreoStatus st = step_active_beat_once(state);
+        if (st != ClassicChoreoStatus::ok) {
+            return st;
+        }
+    }
+    return ClassicChoreoStatus::ok;
+}
+
+ClassicChoreoStatus classic_choreo_skip_active(ClassicChoreographyState& state) noexcept {
+    if (!validate_state_integrity(state)) {
+        return ClassicChoreoStatus::invalid_phase;
+    }
+    if (state.active_beat == ClassicChoreoBeatKind::none) {
+        return ClassicChoreoStatus::no_active_beat;
+    }
+    ++state.completed_beats;
+    if (state.queue_count > 0u) {
+        const ClassicChoreoCommand next_cmd = state.queue[state.queue_head];
+        state.queue_head = static_cast<std::uint8_t>((state.queue_head + 1u) % kClassicChoreoMaxQueuedBeats);
+        state.queue_count = static_cast<std::uint8_t>(state.queue_count - 1u);
+        begin_beat_internal(state, next_cmd);
+    } else {
+        state.active_beat = ClassicChoreoBeatKind::none;
+        state.sub_phase = ClassicChoreoSubPhase::complete;
+        state.elapsed_frames = state.total_frames;
+    }
+    return ClassicChoreoStatus::ok;
+}
+
+ClassicChoreographyFrameOutput classic_choreo_sample_frame(
+    const ClassicChoreographyState& state) noexcept {
+    ClassicChoreographyFrameOutput out{};
+    out.camera_x_px = state.camera_x_px;
+    out.camera_y_px = state.camera_y_px;
+    out.camera_zoom = state.camera_zoom;
+    out.ball_x_px = state.ball_x_px;
+    out.ball_y_px = state.ball_y_px;
+    out.rtl_layout = (state.active_cmd.flags & kClassicChoreoCmdFlagRtlLayout) != 0u;
+
+    if (state.active_beat == ClassicChoreoBeatKind::none ||
+        static_cast<std::size_t>(state.active_beat) >= kClassicChoreoBeatKindCount ||
+        state.total_frames == 0u) {
+        out.active = false;
+        out.sub_phase = state.sub_phase;
+        return out;
+    }
+
+    const ClassicChoreoBeatSpec& spec = classic_choreo_beat_spec(state.active_beat);
+    out.active = true;
+    out.beat_kind = state.active_beat;
+    out.sub_phase = state.sub_phase;
+    out.hitstop_active = (state.sub_phase == ClassicChoreoSubPhase::hitstop);
+    out.trail_active = (spec.flags & kClassicChoreoBeatFlagHasTrail) != 0u;
+    out.net_ripple_active = (spec.flags & kClassicChoreoBeatFlagHasNetRipple) != 0u;
+    out.banner_visible = (spec.flags & kClassicChoreoBeatFlagHasBanner) != 0u &&
+                         spec.banner_kind != ClassicChoreoBannerKind::none;
+    out.camera_mode = spec.camera_mode;
+    out.banner_kind = spec.banner_kind;
+    out.primary_actor_id = state.active_cmd.primary_actor_id;
+    out.secondary_actor_id = state.active_cmd.secondary_actor_id;
+    out.primary_flip_x = (state.active_cmd.flags & kClassicChoreoCmdFlagPrimaryFacingLeft) != 0u;
+    out.secondary_flip_x = !out.primary_flip_x;
+    out.elapsed_frames = state.elapsed_frames;
+    out.total_frames = state.total_frames;
+    out.progress_pct = static_cast<std::uint8_t>(std::min<std::uint32_t>(
+        100u,
+        (static_cast<std::uint32_t>(state.elapsed_frames) * 100u) / state.total_frames));
+    out.stride_phase = state.dribble_stride_phase;
+    out.net_ripple_phase = state.net_ripple_phase;
+    out.streak_phase = state.streak_phase;
+
+    resolve_dynamic_clips_and_expressions(
+        state,
+        spec,
+        out.primary_clip,
+        out.secondary_clip,
+        out.primary_expr,
+        out.secondary_expr);
+
+    // Flash & shake envelope (deterministic scaled by intensity).
+    const float intensity = clamp_f(state.active_cmd.intensity, 0.0f, kClassicChoreoMaxIntensity);
+    if (spec.peak_flash_alpha > 0u) {
+        float flash_factor = 0.0f;
+        if (out.hitstop_active) {
+            flash_factor = 1.0f;
+        } else if (state.sub_phase == ClassicChoreoSubPhase::active) {
+            flash_factor = 0.45f;
+        } else if (state.sub_phase == ClassicChoreoSubPhase::intro) {
+            flash_factor = 0.25f;
+        }
+        const float scaled_alpha = static_cast<float>(spec.peak_flash_alpha) * flash_factor * intensity;
+        out.flash_alpha = static_cast<std::uint8_t>(std::min<int>(255, static_cast<int>(scaled_alpha)));
+    }
+
+    if (spec.peak_shake_px > 0u &&
+        (out.hitstop_active || state.sub_phase == ClassicChoreoSubPhase::active)) {
+        const int mag = std::max(
+            0,
+            static_cast<int>(static_cast<float>(spec.peak_shake_px) * intensity));
+        const int sign_x = ((state.elapsed_frames % 2u) == 0u) ? 1 : -1;
+        const int sign_y = (((state.elapsed_frames / 2u) % 2u) == 0u) ? 1 : -1;
+        out.shake_offset_x = static_cast<std::int16_t>(sign_x * mag);
+        out.shake_offset_y = static_cast<std::int16_t>(sign_y * (mag / 2));
+    }
+
+    // Banner slide envelope (0 -> 100 during intro, 100 during active, 100 -> 0 during follow_through).
+    if (out.banner_visible) {
+        if (state.sub_phase == ClassicChoreoSubPhase::intro && out.progress_pct < 25u) {
+            out.banner_slide_pct = static_cast<std::uint8_t>(std::min<int>(100, out.progress_pct * 4));
+        } else if (state.sub_phase == ClassicChoreoSubPhase::follow_through && out.progress_pct > 75u) {
+            out.banner_slide_pct = static_cast<std::uint8_t>(std::max<int>(0, (100 - out.progress_pct) * 4));
+        } else {
+            out.banner_slide_pct = 100u;
+        }
+    }
+
+    // Per-beat actor displacement & net ripple amplitude.
+    if (state.active_beat == ClassicChoreoBeatKind::dribble_stride) {
+        out.primary_offset_y = static_cast<std::int16_t>((out.stride_phase == 1u || out.stride_phase == 3u) ? -1 : 0);
+    } else if (state.active_beat == ClassicChoreoBeatKind::keeper_dive) {
+        const int dir = out.primary_flip_x ? -1 : 1;
+        out.primary_offset_x = static_cast<std::int16_t>(dir * static_cast<int>((out.progress_pct * 12u) / 100u));
+        out.primary_offset_y = static_cast<std::int16_t>(out.hitstop_active ? -2 : -1);
+    } else if (state.active_beat == ClassicChoreoBeatKind::keeper_blow_away) {
+        const int dir = out.primary_flip_x ? 1 : -1;
+        out.primary_offset_x = static_cast<std::int16_t>(dir * static_cast<int>((out.progress_pct * 18u) / 100u));
+        out.primary_offset_y = static_cast<std::int16_t>(-3);
+    }
+
+    if (out.net_ripple_active) {
+        const float progress_norm = static_cast<float>(state.elapsed_frames) /
+                                    static_cast<float>(state.total_frames);
+        const float decay = 1.0f - progress_norm;
+        const float angle = progress_norm *
+            static_cast<float>(spec.net_ripple_waves) * 6.2831853f;
+        out.net_ripple_amplitude = clamp_f(std::sin(angle) * decay * intensity, -2.0f, 2.0f);
+    }
+
+    return out;
+}
+
+std::uint64_t classic_choreography_state_digest(
+    const ClassicChoreographyState& state) noexcept {
+    std::uint64_t h = kFnv1aOffsetBasis;
+    fnv1a_byte(h, static_cast<std::uint8_t>(state.active_beat));
+    fnv1a_byte(h, static_cast<std::uint8_t>(state.sub_phase));
+    fnv1a_byte(h, static_cast<std::uint8_t>(state.speed_mode));
+    fnv1a_byte(h, static_cast<std::uint8_t>(state.active_phase_category));
+    fnv1a_byte(h, state.queue_head);
+    fnv1a_byte(h, state.queue_count);
+    fnv1a_u16(h, state.elapsed_frames);
+    fnv1a_u16(h, state.total_frames);
+    fnv1a_u32(h, state.total_ticks);
+    fnv1a_u32(h, state.completed_beats);
+    fnv1a_cmd(h, state.active_cmd);
+    const std::size_t q_count = std::min<std::size_t>(state.queue_count, kClassicChoreoMaxQueuedBeats);
+    for (std::size_t i = 0u; i < q_count; ++i) {
+        const std::size_t idx = (static_cast<std::size_t>(state.queue_head) + i) % kClassicChoreoMaxQueuedBeats;
+        fnv1a_cmd(h, state.queue[idx]);
+    }
+    fnv1a_f32(h, state.camera_x_px);
+    fnv1a_f32(h, state.camera_y_px);
+    fnv1a_f32(h, state.camera_zoom);
+    fnv1a_f32(h, state.ball_x_px);
+    fnv1a_f32(h, state.ball_y_px);
+    fnv1a_byte(h, state.dribble_stride_phase);
+    fnv1a_byte(h, state.net_ripple_phase);
+    fnv1a_byte(h, state.streak_phase);
+    return h;
+}
+
+std::uint64_t classic_choreography_frame_digest(
+    const ClassicChoreographyFrameOutput& frame) noexcept {
+    std::uint64_t h = kFnv1aOffsetBasis;
+    fnv1a_byte(h, frame.active ? 1u : 0u);
+    fnv1a_byte(h, frame.hitstop_active ? 1u : 0u);
+    fnv1a_byte(h, frame.trail_active ? 1u : 0u);
+    fnv1a_byte(h, frame.net_ripple_active ? 1u : 0u);
+    fnv1a_byte(h, frame.banner_visible ? 1u : 0u);
+    fnv1a_byte(h, frame.primary_flip_x ? 1u : 0u);
+    fnv1a_byte(h, frame.secondary_flip_x ? 1u : 0u);
+    fnv1a_byte(h, frame.rtl_layout ? 1u : 0u);
+    fnv1a_byte(h, static_cast<std::uint8_t>(frame.beat_kind));
+    fnv1a_byte(h, static_cast<std::uint8_t>(frame.sub_phase));
+    fnv1a_byte(h, static_cast<std::uint8_t>(frame.camera_mode));
+    fnv1a_byte(h, static_cast<std::uint8_t>(frame.banner_kind));
+    fnv1a_byte(h, static_cast<std::uint8_t>(frame.primary_clip));
+    fnv1a_byte(h, static_cast<std::uint8_t>(frame.secondary_clip));
+    fnv1a_byte(h, static_cast<std::uint8_t>(frame.primary_expr));
+    fnv1a_byte(h, static_cast<std::uint8_t>(frame.secondary_expr));
+    fnv1a_byte(h, frame.primary_actor_id);
+    fnv1a_byte(h, frame.secondary_actor_id);
+    fnv1a_byte(h, frame.flash_alpha);
+    fnv1a_byte(h, frame.progress_pct);
+    fnv1a_byte(h, frame.stride_phase);
+    fnv1a_byte(h, frame.net_ripple_phase);
+    fnv1a_byte(h, frame.streak_phase);
+    fnv1a_byte(h, frame.banner_slide_pct);
+    fnv1a_i16(h, frame.shake_offset_x);
+    fnv1a_i16(h, frame.shake_offset_y);
+    fnv1a_i16(h, frame.primary_offset_x);
+    fnv1a_i16(h, frame.primary_offset_y);
+    fnv1a_i16(h, frame.secondary_offset_x);
+    fnv1a_i16(h, frame.secondary_offset_y);
+    fnv1a_u16(h, frame.elapsed_frames);
+    fnv1a_u16(h, frame.total_frames);
+    fnv1a_f32(h, frame.camera_x_px);
+    fnv1a_f32(h, frame.camera_y_px);
+    fnv1a_f32(h, frame.camera_zoom);
+    fnv1a_f32(h, frame.ball_x_px);
+    fnv1a_f32(h, frame.ball_y_px);
+    fnv1a_f32(h, frame.net_ripple_amplitude);
+    return h;
+}
+
+} // namespace captain
