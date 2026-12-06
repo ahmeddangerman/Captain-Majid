@@ -31,6 +31,9 @@
 #include "captain/classic_match_completion.hpp"
 #include "captain/classic_original_roster_progression.hpp"
 #include "captain/approach_session.hpp"
+#include "captain/attack_clock.hpp"
+#include "captain/boundary_restart_session.hpp"
+#include "captain/classic_agy_match_stats.hpp"
 #include "captain/classic_direct_keeper_result.hpp"
 #include "captain/classic_direct_keeper_session.hpp"
 #include "captain/complete_prepared_shot.hpp"
@@ -39,6 +42,7 @@
 #include "captain/field_player_profile.hpp"
 #include "captain/foul_wall_session.hpp"
 #include "captain/goal_foul_session.hpp"
+#include "captain/prepared_field_shot.hpp"
 #include "captain/prepared_keeper.hpp"
 #include "captain/selected_dispatch.hpp"
 #include "captain/shot_content.hpp"
@@ -1261,6 +1265,397 @@ int run_stage_pursuit_batch(const captain::ShotContent& content) {
     return std::cin.bad() ? 1 : 0;
 }
 
+int run_wall_block_batch(const captain::ShotContent& content) {
+    if (!content.boundary_foul_wall || !content.world_step) return 2;
+    auto shot_in = std::make_unique<captain::PreparedFieldShotInput>();
+    auto shot_res = std::make_unique<captain::PreparedFieldShotResult>();
+    auto recovery = std::make_unique<captain::BallRecoveryInput>();
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        std::istringstream stream(line);
+        std::string cmd;
+        if (!(stream >> cmd)) return 1;
+        try {
+            if (cmd == "blockshot") {
+                std::array<std::uint32_t, 21> v{};
+                if (!read_fields(stream, v, v.size())) return 1;
+                if ((v[0] != 0u && v[0] != 11u) || v[6] > 3u || v[10] > 6u || v[20] > 2u) return 1;
+                *shot_in = captain::PreparedFieldShotInput{};
+                const auto side = static_cast<std::uint8_t>(v[0]);
+                const auto opp_first = static_cast<std::uint8_t>(side == 0u ? 12u : 1u);
+                const auto atk_slot = static_cast<std::uint8_t>(side == 0u ? 10u : 20u);
+                const auto keeper_slot = static_cast<std::uint8_t>(side ^ 11u);
+                shot_in->roster.fill({4u, 20u, 300u});
+                shot_in->roster[atk_slot] = {
+                    static_cast<std::uint8_t>(v[1]), static_cast<std::uint8_t>(v[3]),
+                    static_cast<std::uint16_t>(v[2])};
+                shot_in->roster[keeper_slot] = {20u, 15u, 400u};
+                shot_in->ball_owner = atk_slot;
+                shot_in->context.side = side;
+                shot_in->context.attack_action = 0u;
+                shot_in->context.attack_subtype = static_cast<std::uint8_t>(v[4]);
+                shot_in->context.incoming_power = static_cast<std::uint16_t>(v[5]);
+                shot_in->context.comparison_content = content.field_comparison;
+                if (v[14] != 0u) {
+                    captain::FieldInterruptionContext inter{};
+                    inter.ball_x = static_cast<std::uint8_t>(v[15]);
+                    inter.ball_y = static_cast<std::uint8_t>(v[16]);
+                    shot_in->context.interruption = inter;
+                }
+                for (std::uint32_t i = 0; i < v[6]; ++i) {
+                    const auto did = static_cast<std::uint8_t>(opp_first + i);
+                    shot_in->roster[did] = {
+                        static_cast<std::uint8_t>(v[7]), static_cast<std::uint8_t>(v[9]),
+                        static_cast<std::uint16_t>(v[8])};
+                    captain::FieldDefenseChoice ch{};
+                    ch.player_id = did;
+                    ch.action = static_cast<std::uint8_t>(v[10]);
+                    ch.situation = 0u;
+                    ch.subtype = static_cast<std::uint8_t>(v[11]);
+                    ch.comparison.random_first = static_cast<std::uint8_t>(v[17] != 0u && i == 0u ? v[17] : v[12]);
+                    ch.comparison.random_second = static_cast<std::uint8_t>(v[13]);
+                    shot_in->choices.push_back(ch);
+                }
+                if (v[18] != 0u) {
+                    *recovery = captain::BallRecoveryInput{};
+                    recovery->ball_x = static_cast<std::uint8_t>(v[15]);
+                    recovery->ball_y = static_cast<std::uint8_t>(v[16]);
+                    recovery->ball_owner = atk_slot;
+                    recovery->opposing_player = opp_first;
+                    recovery->players.fill({0u, 0u, true});
+                    // Active recovery candidates outside excluded actor & opposing defender
+                    const auto same_cand = static_cast<std::uint8_t>(side + 4u);
+                    const auto opp_cand = static_cast<std::uint8_t>((side ^ 11u) + 5u);
+                    recovery->players[same_cand < 11u ? same_cand - 1u : same_cand - 2u] = {recovery->ball_x, recovery->ball_y, false};
+                    recovery->players[opp_cand < 11u ? opp_cand - 1u : opp_cand - 2u] = {recovery->ball_x, recovery->ball_y, false};
+                    recovery->random_e2 = static_cast<std::uint8_t>(v[19]);
+                    shot_in->recovery = *recovery;
+                }
+                auto& cont = shot_in->continuation;
+                cont.keeper.roll.random_first = static_cast<std::uint8_t>(v[12]);
+                cont.keeper.roll.random_second = static_cast<std::uint8_t>(v[13]);
+                cont.keeper.roll.range = content.keeper_range;
+                cont.keeper.roll.offset = content.keeper_offset;
+                cont.keeper.roll.context = 3u;
+                cont.keeper.roll.defender_slot = keeper_slot;
+                cont.keeper.roll.base = 48u;
+                cont.keeper.roll.subtype = 0u;
+                cont.keeper.thresholds = content.keeper_thresholds;
+                cont.outcome.defense_action = static_cast<std::uint8_t>(v[20]);
+                cont.outcome.punch_intervals = content.punch_intervals;
+
+                *shot_res = captain::resolve_prepared_field_shot(*shot_in, content.field_players, content.defense);
+                const unsigned inter_res = (!shot_res->field.contacts.empty() && shot_res->field.contacts.back().interruption)
+                    ? (shot_res->field.contacts.back().interruption->triggered ? 1u : 0u) : 255u;
+                const unsigned rec_owner = shot_res->field_outcome.recovery
+                    ? static_cast<unsigned>(shot_res->field_outcome.recovery->ball_owner) : 255u;
+                const unsigned def0_stam = v[6] > 0u ? shot_res->field.roster[opp_first].stamina : 0u;
+                const unsigned def1_stam = v[6] > 1u ? shot_res->field.roster[static_cast<std::size_t>(opp_first + 1u)].stamina : 0u;
+                const unsigned kres = (shot_res->continuation && shot_res->continuation->keeper)
+                    ? shot_res->continuation->keeper->result_code : 255u;
+                const unsigned ev = (shot_res->continuation && shot_res->continuation->outcome)
+                    ? static_cast<unsigned>(shot_res->continuation->outcome->event) : 255u;
+                std::cout << shot_res->field.contacts.size() << ' '
+                          << static_cast<unsigned>(shot_res->field.result_code) << ' '
+                          << shot_res->field.remaining_power << ' '
+                          << (shot_res->field.stopped ? 1u : 0u) << ' '
+                          << inter_res << ' '
+                          << static_cast<unsigned>(shot_res->field_outcome.route) << ' '
+                          << static_cast<unsigned>(shot_res->field_outcome.possession_side) << ' '
+                          << static_cast<unsigned>(shot_res->field_outcome.ball_owner) << ' '
+                          << rec_owner << ' '
+                          << def0_stam << ' '
+                          << def1_stam << ' '
+                          << (shot_res->continuation ? 1u : 0u) << ' '
+                          << kres << ' '
+                          << ev << '\n';
+            } else if (cmd == "wallclear") {
+                std::array<std::uint32_t, 15> v{};
+                if (!read_fields(stream, v, v.size())) return 1;
+                if (v[0] != 0u && v[0] != 11u) return 1;
+                const auto side = static_cast<std::uint8_t>(v[0]);
+                const auto first = static_cast<std::uint8_t>(v[8]);
+                const auto second = static_cast<std::uint8_t>(v[9]);
+                const auto style = static_cast<std::uint8_t>(v[10]);
+                const auto atk_id = static_cast<std::uint8_t>(v[1]);
+                const auto wall_id = captain::select_foul_wall_defender(side, first);
+                const captain::FieldPlayerRecord actor{
+                    atk_id, static_cast<std::uint8_t>(v[2]),
+                    static_cast<std::uint8_t>(v[3] & 255u), static_cast<std::uint8_t>(v[3] >> 8u),
+                    static_cast<std::uint8_t>(v[4])};
+                const captain::FieldPlayerRecord wall{
+                    wall_id, static_cast<std::uint8_t>(v[5]),
+                    static_cast<std::uint8_t>(v[6] & 255u), static_cast<std::uint8_t>(v[6] >> 8u),
+                    static_cast<std::uint8_t>(v[7])};
+                const auto prep = captain::prepare_foul_wall(
+                    actor, wall, side, first, second, content.field_players, content.attack, content.defense);
+                const auto cmp = captain::compare_foul_wall(
+                    {prep.attack.action_power.power, prep.defense.base_strength, side, first, second, style,
+                     prep.attack.energy.weakened},
+                    *content.boundary_foul_wall);
+                std::optional<captain::BallRecoveryInput> opt_rec;
+                if (cmp.result_code == 2u) {
+                    *recovery = captain::BallRecoveryInput{};
+                    recovery->ball_x = static_cast<std::uint8_t>(v[11]);
+                    recovery->ball_y = static_cast<std::uint8_t>(v[12]);
+                    recovery->ball_owner = atk_id;
+                    recovery->opposing_player = wall_id;
+                    recovery->players.fill({0u, 0u, true});
+                    const auto same_cand = static_cast<std::uint8_t>(side + 6u);
+                    const auto opp_cand = static_cast<std::uint8_t>((side ^ 11u) + 7u);
+                    recovery->players[same_cand < 11u ? same_cand - 1u : same_cand - 2u] = {recovery->ball_x, recovery->ball_y, false};
+                    recovery->players[opp_cand < 11u ? opp_cand - 1u : opp_cand - 2u] = {recovery->ball_x, recovery->ball_y, false};
+                    recovery->random_e2 = static_cast<std::uint8_t>(v[14]);
+                    opt_rec = *recovery;
+                }
+                const auto outcome = captain::resolve_defender_outcome(
+                    {cmp.result_code, side, atk_id, wall_id, 0u, opt_rec});
+                std::cout << static_cast<unsigned>(wall_id) << ' '
+                          << static_cast<unsigned>(prep.attack.energy.stamina) << ' '
+                          << static_cast<unsigned>(cmp.result_code) << ' '
+                          << static_cast<unsigned>(cmp.incoming_power) << ' '
+                          << static_cast<unsigned>(outcome.route) << ' '
+                          << static_cast<unsigned>(outcome.possession_side) << ' '
+                          << static_cast<unsigned>(outcome.ball_owner) << '\n';
+            } else {
+                return 1;
+            }
+        } catch (const std::invalid_argument&) {
+            std::cout << "reject\n";
+        } catch (const std::out_of_range&) {
+            std::cout << "reject\n";
+        }
+    }
+    return std::cin.bad() ? 1 : 0;
+}
+
+int run_added_time_batch(const captain::ShotContent& content) {
+    if (!content.contact || !content.world_step || !content.classic_result_routes) return 2;
+    auto sess = std::make_unique<captain::PhaseSessionState>();
+    auto field = std::make_unique<captain::FieldPhaseState>();
+    auto res_out = std::make_unique<captain::StagedShotResult>(captain::StagedShotResult{*sess});
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        std::istringstream stream(line);
+        std::string cmd;
+        if (!(stream >> cmd)) return 1;
+        try {
+            if (cmd == "attackclock") {
+                std::array<std::uint32_t, 12> v{};
+                if (!read_fields(stream, v, v.size())) return 1;
+                if ((v[0] != 0u && v[0] != 11u) || v[1] > 65535u || v[2] > 255u) return 1;
+                *sess = captain::PhaseSessionState{};
+                sess->phase = captain::FieldSessionPhase::selected_attack_presentation;
+                sess->experience = captain::ExperienceState{};
+                sess->recovery = captain::RecoveryContext{};
+                sess->control = captain::ControlContext{};
+                sess->control->controlled_player = 1u;
+                sess->scheduling = captain::SchedulingContext{};
+                sess->action = captain::ActionContext{};
+                sess->shot_progress = captain::ShotContactProgress{
+                    static_cast<std::uint8_t>(v[9] ? 1u : 0u),
+                    0u,
+                    static_cast<std::uint8_t>(v[9] ? v[8] : 0u),
+                    static_cast<std::uint8_t>(v[9] ? v[10] : 0u),
+                    0u};
+                sess->current.field.side = static_cast<std::uint8_t>(v[0]);
+                sess->current.field.ball_owner = static_cast<std::uint8_t>(v[0] + 9u);
+                sess->current.field.ball_x = 120u;
+                sess->current.field.ball_y = 100u;
+                sess->current.field.selected_defenders = v[9] ? 1u : 0u;
+                sess->scheduling->selected_ids = {static_cast<std::uint8_t>(v[9] ? v[8] : 0u), 0u, 0u, 0u, 0u};
+                sess->recovery->opposing_player = static_cast<std::uint8_t>(v[8]);
+                sess->current.clock.remaining = static_cast<std::uint16_t>(v[1]);
+                sess->current.clock.extra_time = static_cast<std::uint8_t>(v[2]);
+                sess->current.clock.flags = static_cast<std::uint8_t>(v[3]);
+                sess->current.clock.script_flags = static_cast<std::uint8_t>(v[4]);
+                sess->current.clock.ball_mode = static_cast<std::uint8_t>(v[5]);
+                sess->current.field.random_first = static_cast<std::uint8_t>(v[6]);
+                sess->current.field.elapsed = static_cast<std::uint8_t>(v[7]);
+                std::optional<std::uint8_t> unopposed;
+                if (!v[9]) unopposed = static_cast<std::uint8_t>(v[11]);
+
+                *res_out = captain::continue_prepared_session_attack(*sess, *content.contact, unopposed);
+                unsigned resumed_phase = 0u;
+                if (res_out->state.phase == captain::FieldSessionPhase::attack_clock_added_time) {
+                    resumed_phase = static_cast<unsigned>(
+                        captain::resume_session_attack_clock(res_out->state).phase);
+                }
+                const auto& clk = *res_out->clock;
+                std::cout << static_cast<unsigned>(res_out->state.phase) << ' '
+                          << clk.state.remaining << ' '
+                          << static_cast<unsigned>(clk.state.extra_time) << ' '
+                          << static_cast<unsigned>(clk.continuation) << ' '
+                          << (clk.continuation == captain::ClockContinuation::added_time_presentation ? 1u : 0u) << ' '
+                          << (clk.request_warning_cue ? 1u : 0u) << ' '
+                          << resumed_phase << ' '
+                          << static_cast<unsigned>(res_out->state.current.field.elapsed) << '\n';
+            } else if (cmd == "periodend") {
+                std::array<std::uint32_t, 7> v{};
+                if (!read_fields(stream, v)) return 1;
+                if (v[0] > 3u || v[3] >= 34u || (v[5] != 0u && v[5] != 11u)) return 1;
+                const auto period = static_cast<captain::ClassicMatchPeriod>(v[0]);
+                const captain::MatchScoreContext score{static_cast<std::uint8_t>(v[1]), static_cast<std::uint8_t>(v[2])};
+                const captain::ClassicOriginalPeriodContext orig{
+                    static_cast<std::uint8_t>(v[3]),
+                    static_cast<std::uint8_t>(v[4]),
+                    static_cast<std::uint8_t>(v[5]),
+                    static_cast<std::uint8_t>(v[6])};
+                const auto decision = captain::resolve_original_classic_period_end(period, score, orig);
+                unsigned next_clk = 0u;
+                unsigned next_side = 255u;
+                unsigned home_stam = 0u;
+                unsigned motion_clr = 1u;
+                if (decision.action == captain::ClassicPeriodActionKind::start_next_period) {
+                    *field = captain::FieldPhaseState{};
+                    for (std::uint8_t s = 0u; s < 22u; ++s) {
+                        field->roster[s] = {static_cast<std::uint8_t>((s % 11u) + 1u), 5u, 40u};
+                    }
+                    field->motion[0].status = 4u;
+                    field->motion[15].status = 9u;
+                    const auto next = captain::prepare_classic_next_period_field(
+                        *field, decision, content.field_players, content.goalkeepers,
+                        *content.world_step, orig, 0u);
+                    next_clk = decision.next_clock_remaining;
+                    next_side = next.side;
+                    home_stam = next.roster[5].stamina;
+                    for (const auto& m : next.motion) {
+                        if (m.status != 0u) { motion_clr = 0u; break; }
+                    }
+                }
+                std::cout << static_cast<unsigned>(decision.action) << ' '
+                          << (decision.next_period ? static_cast<unsigned>(*decision.next_period) : 255u) << ' '
+                          << decision.next_clock_remaining << ' '
+                          << static_cast<unsigned>(decision.next_kickoff_side) << ' '
+                          << static_cast<unsigned>(decision.stamina_recovery_index) << ' '
+                          << (decision.outcome ? static_cast<unsigned>(*decision.outcome) : 255u) << ' '
+                          << next_clk << ' '
+                          << next_side << ' '
+                          << home_stam << ' '
+                          << motion_clr << '\n';
+            } else {
+                return 1;
+            }
+        } catch (const std::invalid_argument&) {
+            std::cout << "reject\n";
+        } catch (const std::out_of_range&) {
+            std::cout << "reject\n";
+        }
+    }
+    return std::cin.bad() ? 1 : 0;
+}
+
+int run_xp_stats_batch(const captain::ShotContent& content) {
+    if (!content.experience || !content.classic_progression) return 2;
+    auto xp = std::make_unique<captain::ExperienceState>();
+    auto roster = std::make_unique<captain::FieldRoster>();
+    auto stats = std::make_unique<captain::ClassicMatchStats>();
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        std::istringstream stream(line);
+        std::string cmd;
+        if (!(stream >> cmd)) return 1;
+        try {
+            if (cmd == "xpaward") {
+                std::array<std::uint32_t, 6> v{};
+                if (!read_fields(stream, v, v.size())) return 1;
+                if (v[0] >= 3u || v[1] >= 34u || v[2] > 255u || v[3] >= 8u || v[4] > 65535u || v[5] > 255u) return 1;
+                *xp = captain::ExperienceState{};
+                xp->campaign = static_cast<std::uint8_t>(v[0]);
+                xp->opponent_stage = static_cast<std::uint8_t>(v[1]);
+                const auto ptype = static_cast<std::uint8_t>(v[2]);
+                const auto sel = static_cast<std::uint8_t>(v[3]);
+                for (auto& t : xp->totals) t = static_cast<std::uint16_t>(v[4]);
+                const auto res = captain::award_player_experience(*xp, ptype, sel, *content.experience);
+                const unsigned slot = res.slot ? static_cast<unsigned>(*res.slot) : 255u;
+                const std::uint16_t new_total = res.slot ? res.state.totals[*res.slot] : static_cast<std::uint16_t>(v[4]);
+                const auto lvl = captain::assign_classic_level(
+                    static_cast<std::uint8_t>(v[5]), new_total, content.classic_progression->levels);
+                std::cout << (res.slot ? 1u : 0u) << ' '
+                          << slot << ' '
+                          << static_cast<unsigned>(res.award) << ' '
+                          << (res.saturated ? 1u : 0u) << ' '
+                          << new_total << ' '
+                          << static_cast<unsigned>(lvl.level) << ' '
+                          << (lvl.changed ? 1u : 0u) << '\n';
+            } else if (cmd == "postlevels") {
+                std::array<std::uint32_t, 35> v{};
+                if (!read_fields(stream, v, v.size())) return 1;
+                if (v[0] >= 3u || v[1] >= 34u) return 1;
+                *xp = captain::ExperienceState{};
+                xp->campaign = static_cast<std::uint8_t>(v[0]);
+                xp->opponent_stage = static_cast<std::uint8_t>(v[1]);
+                *roster = captain::FieldRoster{};
+                for (std::size_t i = 0; i < 11u; ++i) {
+                    (*roster)[i] = {static_cast<std::uint8_t>(v[2u + 2u * i]),
+                                    static_cast<std::uint8_t>(v[3u + 2u * i]), 200u};
+                    xp->totals[i] = static_cast<std::uint16_t>(v[24u + i]);
+                }
+                captain::ClassicLevelCurve curve{};
+                curve.thresholds.assign(
+                    content.classic_progression->levels.thresholds.begin() + 1,
+                    content.classic_progression->levels.thresholds.end());
+                const auto res = captain::apply_classic_post_match_levels(
+                    *roster, *xp, *content.experience, curve);
+                for (std::size_t i = 0; i < 11u; ++i) {
+                    std::cout << static_cast<unsigned>(res.roster[i].level) << ' ';
+                }
+                std::cout << res.level_ups.size() << '\n';
+            } else if (cmd == "statsevents") {
+                std::array<std::uint32_t, 9> v{};
+                if (!read_fields(stream, v, v.size())) return 1;
+                *stats = captain::ClassicMatchStats{};
+                for (std::uint32_t i = 0; i < v[0]; ++i) {
+                    *stats = captain::record_classic_stat_event(*stats, {captain::ClassicStatEventKind::possession_tick, 0u, 0u, 0u, captain::ClassicMatchPeriod::first_half, 400u});
+                }
+                for (std::uint32_t i = 0; i < v[1]; ++i) {
+                    *stats = captain::record_classic_stat_event(*stats, {captain::ClassicStatEventKind::possession_tick, 11u, 0u, 0u, captain::ClassicMatchPeriod::first_half, 400u});
+                }
+                for (std::uint32_t i = 0; i < v[2]; ++i) {
+                    *stats = captain::record_classic_stat_event(*stats, {captain::ClassicStatEventKind::pass_complete, 0u, 9u, 1u, captain::ClassicMatchPeriod::first_half, 350u});
+                }
+                for (std::uint32_t i = 0; i < v[3]; ++i) {
+                    *stats = captain::record_classic_stat_event(*stats, {captain::ClassicStatEventKind::pass_attempt, 0u, 9u, 1u, captain::ClassicMatchPeriod::first_half, 340u});
+                }
+                for (std::uint32_t i = 0; i < v[4]; ++i) {
+                    *stats = captain::record_classic_stat_event(*stats, {captain::ClassicStatEventKind::shot_on_target, 0u, 10u, 1u, captain::ClassicMatchPeriod::first_half, 300u});
+                }
+                for (std::uint32_t i = 0; i < v[5]; ++i) {
+                    *stats = captain::record_classic_stat_event(*stats, {captain::ClassicStatEventKind::goal, 0u, 10u, 1u, captain::ClassicMatchPeriod::first_half, 280u});
+                }
+                for (std::uint32_t i = 0; i < v[6]; ++i) {
+                    *stats = captain::record_classic_stat_event(*stats, {captain::ClassicStatEventKind::keeper_save, 11u, 11u, 20u, captain::ClassicMatchPeriod::first_half, 260u});
+                }
+                for (std::uint32_t i = 0; i < v[7]; ++i) {
+                    *stats = captain::record_classic_stat_event(*stats, {captain::ClassicStatEventKind::interception, 11u, 14u, 4u, captain::ClassicMatchPeriod::second_half, 200u});
+                }
+                for (std::uint32_t i = 0; i < v[8]; ++i) {
+                    *stats = captain::record_classic_stat_event(*stats, {captain::ClassicStatEventKind::special_move, 0u, 10u, 1u, captain::ClassicMatchPeriod::second_half, 180u});
+                }
+                const captain::MatchScoreContext score{static_cast<std::uint8_t>(v[5]), 0u};
+                captain::verify_classic_stats_against_score(*stats, score);
+                std::cout << static_cast<unsigned>(captain::classic_possession_percent(*stats, 0u)) << ' '
+                          << static_cast<unsigned>(captain::classic_possession_percent(*stats, 11u)) << ' '
+                          << stats->teams[0].passes_attempted << ' '
+                          << stats->teams[0].passes_completed << ' '
+                          << stats->teams[0].shots << ' '
+                          << stats->teams[0].shots_on_target << ' '
+                          << stats->teams[0].goals << ' '
+                          << stats->teams[1].keeper_saves << ' '
+                          << stats->teams[1].interceptions << ' '
+                          << stats->teams[0].special_moves << '\n';
+            } else {
+                return 1;
+            }
+        } catch (const std::invalid_argument&) {
+            std::cout << "reject\n";
+        } catch (const std::out_of_range&) {
+            std::cout << "reject\n";
+        }
+    }
+    return std::cin.bad() ? 1 : 0;
+}
+
 int run_foul_and_clock_pack_batch(const char* mode, const char* pack_path) {
     if (!mode || !pack_path) return 2;
     const std::string mode_str(mode);
@@ -2158,6 +2553,9 @@ int run_foul_and_clock_pack_batch(const char* mode, const char* pack_path) {
     if (mode_str == "aerialloose") return run_aerial_loose_batch(*content);
     if (mode_str == "directkeeper") return run_direct_keeper_batch(*content);
     if (mode_str == "stagepursuit") return run_stage_pursuit_batch(*content);
+    if (mode_str == "wallblock") return run_wall_block_batch(*content);
+    if (mode_str == "addedtime") return run_added_time_batch(*content);
+    if (mode_str == "xpstats") return run_xp_stats_batch(*content);
     return 2;
 }
 }

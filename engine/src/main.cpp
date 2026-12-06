@@ -143,6 +143,15 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--stage-pursuit-batch") {
         return captain::research::run_foul_and_clock_pack_batch("stagepursuit", argv[2]);
     }
+    if (argc == 3 && std::string(argv[1]) == "--wall-block-batch") {
+        return captain::research::run_foul_and_clock_pack_batch("wallblock", argv[2]);
+    }
+    if (argc == 3 && std::string(argv[1]) == "--added-time-batch") {
+        return captain::research::run_foul_and_clock_pack_batch("addedtime", argv[2]);
+    }
+    if (argc == 3 && std::string(argv[1]) == "--xp-stats-batch") {
+        return captain::research::run_foul_and_clock_pack_batch("xpstats", argv[2]);
+    }
     if (argc == 3 && std::string(argv[1]) == "--foul-region-batch") {
         return captain::research::run_foul_and_clock_pack_batch("foulregion", argv[2]);
     }
