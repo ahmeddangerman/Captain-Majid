@@ -818,6 +818,111 @@ void test_zone_scoped_boss_event_rule_and_diagnostics() {
         "reset() clears total_rule_fires, zone_filtered_skips, per_rule_fires, and last_fired_rule_id");
 }
 
+void test_adversarial_boss_events_json_schema_fuzz() {
+    // Establish baseline valid state so every malformed payload must fail atomically.
+    const std::string seed_json =
+        "{"
+        "\"schema_version\":1,"
+        "\"pitch_zones\":[{\"id\":\"seed_zone\",\"min_x\":40,\"max_x\":200,\"min_y\":32,\"max_y\":200,\"archetype\":\"floodlight_surge\"}],"
+        "\"rules\":[{\"id\":\"seed_rule\",\"event_kind\":\"goal_scored\",\"archetype\":\"floodlight_surge\",\"required_zone\":\"seed_zone\"}]"
+        "}";
+    auto rules_ptr = std::make_unique<std::array<BossEventRule, kMaxBossEventRules>>();
+    auto& rules = *rules_ptr;
+    std::size_t rule_count = 0u;
+    PitchTriggerZoneTable zones{};
+    std::string err;
+    check(parse_boss_event_rules_json(seed_json, rules, rule_count, nullptr, nullptr, &zones, err) &&
+          rule_count == 1u && zones.count == 1u,
+        "fuzz baseline loads valid seed rule + zone");
+
+    auto check_atomic_reject = [&](const std::string& bad_json, const char* label) {
+        std::string parse_err;
+        const bool ok = parse_boss_event_rules_json(
+            bad_json, rules, rule_count, nullptr, nullptr, &zones, parse_err);
+        check(!ok && !parse_err.empty() &&
+              rule_count == 1u &&
+              std::string_view(rules[0].id.data()) == "seed_rule" &&
+              std::string_view(rules[0].required_zone.data()) == "seed_zone" &&
+              zones.count == 1u &&
+              std::string_view(zones.zones[0].id.data()) == "seed_zone",
+            label);
+    };
+
+    // 1. Truncated prefixes
+    check_atomic_reject("", "rejects empty input atomically");
+    check_atomic_reject("{", "rejects single opening brace atomically");
+    check_atomic_reject("{\"schema_version\":1,\"rules\":[{\"id\":\"cut\"", "rejects truncated rules JSON atomically");
+    check_atomic_reject("{\"schema_version\":1,\"pitch_zones\":[{\"id\":\"z\",\"min_x\":10", "rejects truncated pitch_zones JSON atomically");
+
+    // 2. Oversized arrays (> kMaxBossEventRules and > kMaxPitchTriggerZones)
+    {
+        std::string many_rules = "{\"schema_version\":1,\"rules\":[";
+        for (std::size_t i = 0u; i <= kMaxBossEventRules; ++i) {
+            if (i > 0u) {
+                many_rules += ",";
+            }
+            many_rules += "{\"id\":\"r" + std::to_string(i) + "\",\"event_kind\":\"goal_scored\",\"archetype\":\"floodlight_surge\"}";
+        }
+        many_rules += "]}";
+        check_atomic_reject(many_rules, "rejects oversized rules array (>16) atomically");
+    }
+    {
+        std::string many_zones = "{\"schema_version\":1,\"rules\":[],\"pitch_zones\":[";
+        for (std::size_t i = 0u; i <= kMaxPitchTriggerZones; ++i) {
+            if (i > 0u) {
+                many_zones += ",";
+            }
+            many_zones += "{\"id\":\"z" + std::to_string(i) + "\",\"min_x\":10,\"max_x\":20,\"min_y\":10,\"max_y\":20,\"archetype\":\"floodlight_surge\"}";
+        }
+        many_zones += "]}";
+        check_atomic_reject(many_zones, "rejects oversized pitch_zones array (>16) atomically");
+    }
+
+    // 3. Invalid UTF-8 & control characters
+    check_atomic_reject(
+        std::string("{\"schema_version\":1,\"rules\":[{\"id\":\"bad\xFF\xFE\",\"event_kind\":\"goal_scored\",\"archetype\":\"floodlight_surge\"}]}"),
+        "rejects invalid UTF-8 bytes in rule id atomically");
+    check_atomic_reject(
+        std::string("{\"schema_version\":1,\"rules\":[{\"id\":\"ok\",\"event_kind\":\"goal_scored\",\"archetype\":\"floodlight_surge\",\"required_zone\":\"ctrl\x07zone\"}]}"),
+        "rejects ASCII control char in required_zone atomically");
+    check_atomic_reject(
+        std::string("{\"schema_version\":1,\"rules\":[],\"pitch_zones\":[{\"id\":\"bad\x1Bz\",\"min_x\":10,\"max_x\":20,\"min_y\":10,\"max_y\":20,\"archetype\":\"floodlight_surge\"}]}"),
+        "rejects ESC control char in pitch_zone id atomically");
+
+    // 4. Negative coords / radius / reversed axis bounds / reversed clock & score bounds
+    check_atomic_reject(
+        "{\"schema_version\":1,\"rules\":[],\"pitch_zones\":[{\"id\":\"neg_x\",\"min_x\":-10,\"max_x\":50,\"min_y\":10,\"max_y\":50,\"archetype\":\"floodlight_surge\"}]}",
+        "rejects negative pitch_zone coordinate atomically");
+    check_atomic_reject(
+        "{\"schema_version\":1,\"rules\":[],\"pitch_zones\":[{\"id\":\"flip_y\",\"min_x\":10,\"max_x\":50,\"min_y\":200,\"max_y\":100,\"archetype\":\"floodlight_surge\"}]}",
+        "rejects inverted pitch_zone min_y > max_y atomically");
+    check_atomic_reject(
+        "{\"schema_version\":1,\"rules\":[],\"particle_emitters\":[{\"id\":\"neg_rad\",\"speed_min\":-5,\"speed_max\":10}]}",
+        "rejects negative particle_emitters speed_min atomically");
+    check_atomic_reject(
+        "{\"schema_version\":1,\"rules\":[{\"event_kind\":\"goal_scored\",\"archetype\":\"floodlight_surge\",\"min_clock\":90,\"max_clock\":10}]}",
+        "rejects reversed min_clock > max_clock atomically");
+    check_atomic_reject(
+        "{\"schema_version\":1,\"rules\":[{\"event_kind\":\"goal_scored\",\"archetype\":\"floodlight_surge\",\"min_score_diff\":2,\"max_score_diff\":-2}]}",
+        "rejects reversed min_score_diff > max_score_diff atomically");
+
+    // 5. Boundary check on required_zone (31 chars valid vs 32 chars rejected)
+    const std::string zone31(31u, 'k');
+    const std::string zone32(32u, 'k');
+    check_atomic_reject(
+        "{\"schema_version\":1,\"rules\":[{\"id\":\"z32\",\"event_kind\":\"goal_scored\",\"archetype\":\"floodlight_surge\",\"required_zone\":\"" + zone32 + "\"}]}",
+        "rejects 32-char required_zone boundary atomically");
+
+    std::array<BossEventRule, kMaxBossEventRules> ok31_rules{};
+    std::size_t ok31_cnt = 0u;
+    check(parse_boss_event_rules_json(
+              "{\"schema_version\":1,\"rules\":[{\"id\":\"z31\",\"event_kind\":\"goal_scored\",\"archetype\":\"floodlight_surge\",\"required_zone\":\"" + zone31 + "\"}]}",
+              ok31_rules, ok31_cnt, err) &&
+          ok31_cnt == 1u &&
+          std::string_view(ok31_rules[0].required_zone.data()) == zone31,
+        "accepts exact 31-char required_zone boundary cleanly");
+}
+
 } // namespace
 
 int main() {
@@ -832,6 +937,7 @@ int main() {
         test_scene_extended_lights_camera_layers_shader_validation();
         test_cooldown_priority_tiebreak_half_expiry_and_reset_hardening();
         test_zone_scoped_boss_event_rule_and_diagnostics();
+        test_adversarial_boss_events_json_schema_fuzz();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

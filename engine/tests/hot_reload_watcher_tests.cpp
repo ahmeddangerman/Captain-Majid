@@ -499,13 +499,15 @@ void test_rebirth_showcase_kit_night_stadium_bloom_attach() {
     }
     check(has_night && has_snow && has_sunset,
         "rebirth_showcase_kit scripts.json exposes night_championship, stadium_snow, and dusk_sunset");
-    check(snap->has_boss_events && snap->boss_event_rule_count == 7u &&
+    check(snap->has_boss_events && snap->boss_event_rule_count == 8u &&
           std::string_view(snap->boss_event_rules[6].id.data()) == "late_clutch_overdrive" &&
           snap->boss_event_rules[6].min_clock == 0 &&
           snap->boss_event_rules[6].max_clock == 45 &&
           snap->boss_event_rules[6].min_score_diff == -10 &&
-          snap->boss_event_rules[6].max_score_diff == -1,
-        "rebirth_showcase_kit loads all 7 showcase rules including conditional late_clutch_overdrive");
+          snap->boss_event_rules[6].max_score_diff == -1 &&
+          std::string_view(snap->boss_event_rules[7].id.data()) == "penalty_box_special_flare" &&
+          std::string_view(snap->boss_event_rules[7].required_zone.data()) == "penalty_box_surge",
+        "rebirth_showcase_kit loads all 8 showcase rules including late_clutch_overdrive and zone-scoped penalty_box_special_flare");
     check(snap->lighting_schedule.enabled && snap->lighting_schedule.count == 4u &&
           snap->lighting_schedule.keyframes[0].progress_pct == 0u &&
           snap->lighting_schedule.keyframes[3].progress_pct == 100u,
@@ -672,6 +674,43 @@ void test_discover_validated_mod_shaders() {
         "HotReloadWatcher rolls back whitespace-bypassed #include leaving last-good GLSL intact");
 }
 
+void test_poll_if_due_interval_gating_and_debounce() {
+    TempModDir dir("poll_if_due");
+    populate_full_mod_pack(dir.path);
+
+    HotReloadWatcherConfig cfg;
+    cfg.debounce_ms = 100u;
+    HotReloadWatcher w(cfg);
+
+    HotReloadResult unattached{};
+    check(!w.poll_if_due(1000u, 250u, false, false, &unattached) && !unattached.ok,
+        "poll_if_due returns false with diagnostic error when unattached");
+
+    std::string err;
+    check(w.attach(dir.path, err, 1000u, false) && err.empty(),
+        "HotReloadWatcher attaches at t=1000ms for poll_if_due test");
+
+    HotReloadResult res{};
+    check(!w.poll_if_due(1100u, 250u, false, false, &res),
+        "poll_if_due skips filesystem poll before interval elapses");
+    check(w.poll_if_due(1250u, 250u, false, false, &res) && res.ok && !res.reloaded,
+        "poll_if_due runs filesystem poll once interval elapses");
+    check(!w.poll_if_due(1400u, 250u, false, false, &res),
+        "poll_if_due updates last_poll_ms_ after running poll");
+    check(w.poll_if_due(1410u, 250u, true, false, &res) && res.ok && res.reloaded && w.generation() == 2u,
+        "poll_if_due respects force=true inside interval and increments generation to 2");
+
+    // Trigger a change; pending debounce must allow poll_if_due to complete debounce cleanly!
+    write_text_file(dir.path / "shader_preset.json", make_valid_shader_json("0.35"));
+    check(w.poll_if_due(1700u, 250u, false, false, &res) && res.ok && res.debouncing,
+        "poll_if_due starts debounce window when file changes on due tick");
+    check(w.poll_if_due(1750u, 250u, false, false, &res) && res.ok && res.debouncing && !res.reloaded,
+        "poll_if_due stays active during debounce window even inside poll_interval_ms");
+    check(w.poll_if_due(1820u, 250u, false, false, &res) && res.ok && res.reloaded && !res.debouncing &&
+          w.generation() == 3u,
+        "poll_if_due finishes debounced reload cleanly and advances generation");
+}
+
 } // namespace
 
 int main() {
@@ -683,6 +722,7 @@ int main() {
         test_rebirth_showcase_kit_night_stadium_bloom_attach();
         test_boss_events_json_hot_reload_and_malformed_rollback();
         test_discover_validated_mod_shaders();
+        test_poll_if_due_interval_gating_and_debounce();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

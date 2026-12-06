@@ -473,11 +473,11 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
     const auto showcase_snap = watcher->active_snapshot();
     check(showcase_snap != nullptr && showcase_snap->custom_glsl_source.has_value() &&
           showcase_snap->custom_glsl_relative_path == "shaders/night_stadium_bloom.glsl" &&
-          showcase_snap->has_boss_events && showcase_snap->boss_event_rule_count == 7u &&
+          showcase_snap->has_boss_events && showcase_snap->boss_event_rule_count == 8u &&
           showcase_snap->lighting_schedule.enabled && showcase_snap->lighting_schedule.count == 4u &&
           showcase_snap->particle_emitters.count == 2u &&
           showcase_snap->pitch_zones.count == 2u,
-        "showcase kit supplies sandboxed night_stadium_bloom.glsl, 7 boss_events.json rules, 4 lighting_schedule keyframes, 2 particle_emitters, and 2 pitch_zones");
+        "showcase kit supplies sandboxed night_stadium_bloom.glsl, 8 boss_events.json rules, 4 lighting_schedule keyframes, 2 particle_emitters, and 2 pitch_zones");
 
     auto scratch = std::make_unique<FrameScratchArena>(128u * 1024u);
     auto persistent = std::make_unique<MatchPersistentArena>(256u * 1024u);
@@ -488,8 +488,8 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
     auto replay_fx = std::make_unique<MatchReplayFxRecorder>();
     auto boss_dispatcher = std::make_unique<agy::BossEventRuleDispatcher>();
     check(boss_dispatcher->set_rules(
-              showcase_snap->boss_event_rules.data(), showcase_snap->boss_event_rule_count) == 7u,
-        "benchmark loads all 7 boss_events.json rules cleanly");
+              showcase_snap->boss_event_rules.data(), showcase_snap->boss_event_rule_count) == 8u,
+        "benchmark loads all 8 boss_events.json rules cleanly");
     boss_dispatcher->set_emitter_profiles(showcase_snap->particle_emitters);
     boss_dispatcher->set_pitch_zones(showcase_snap->pitch_zones);
 
@@ -525,9 +525,9 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
         const auto rt_cmds = roundtrip_bridge.drain_commands();
         check(rt_cmds.size() == 1u &&
               apply_supervisory_command(rt_cmds[0], *ecs, &rt_sw, rt_shader, false, boss_dispatcher.get()) &&
-              boss_dispatcher->rule_count() == 7u &&
+              boss_dispatcher->rule_count() == 8u &&
               boss_dispatcher->pitch_zones().count == 2u,
-            "round-tripped import_fx_scene_json restores all 7 showcase rules and 2 pitch zones");
+            "round-tripped import_fx_scene_json restores all 8 showcase rules and 2 pitch zones");
         roundtrip_bridge.stop();
     }
 
@@ -961,8 +961,8 @@ void test_20000_frame_deterministic_soak_and_capacity_bounds() {
     check(watcher->attach(showcase_dir, watch_err, 0u, false),
         "HotReloadWatcher attaches showcase pack for 20k soak");
     const auto showcase_snap = watcher->active_snapshot();
-    check(showcase_snap != nullptr && showcase_snap->boss_event_rule_count == 7u,
-        "20k soak sees all 7 conditional showcase rules");
+    check(showcase_snap != nullptr && showcase_snap->boss_event_rule_count == 8u,
+        "20k soak sees all 8 conditional showcase rules");
 
     struct SoakDigest {
         std::uint64_t triggers_fired = 0u;
@@ -1295,6 +1295,121 @@ void test_50_cycle_original_rebirth_zero_alloc_mode_switch() {
         "Cycle #1 and Cycle #50 match bit-identically across fx_scene_digest and ArenaBudgetSnapshot");
 }
 
+void test_20000_frame_watch_tick_and_replay_fx_zero_alloc_benchmark() {
+    std::filesystem::path showcase_dir;
+    for (const auto& candidate : {
+             std::filesystem::path("examples/rebirth_showcase_kit"),
+             std::filesystem::path("../examples/rebirth_showcase_kit"),
+             std::filesystem::path("../../examples/rebirth_showcase_kit")}) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(candidate, ec)) {
+            showcase_dir = candidate;
+            break;
+        }
+    }
+    check(!showcase_dir.empty(), "examples/rebirth_showcase_kit located for watch-tick benchmark");
+
+    ClassicFoundationHostConfig cfg{};
+    cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+    cfg.original_rules_locked = false;
+    cfg.supervisory_port.reset();
+    auto runtime = std::make_unique<ClassicHostFoundationRuntime>();
+    check(runtime->initialize(cfg), "ClassicHostFoundationRuntime initializes for watch-tick benchmark");
+
+    std::string attach_err;
+    check(runtime->attach_mod_pack(showcase_dir, attach_err, 1000u) && attach_err.empty(),
+        "ClassicHostFoundationRuntime attaches showcase kit for watch-tick benchmark");
+    check(runtime->boss_event_dispatcher().rule_count() == 8u,
+        "watch-tick benchmark sees all 8 showcase rules");
+
+    auto st = std::make_unique<MatchRuntimeState>();
+    MatchStepResult step{};
+    st->session.phase = FieldSessionPhase::shot_flight_pending;
+    st->session.current.clock.remaining = 25u;
+    st->session.score = MatchScoreContext{1u, 1u, 0u};
+    st->session.current.field.ball_owner = 10u;
+    st->session.current.field.ball_x = 212u; // inside penalty_box_surge
+    st->session.current.field.ball_y = 120u;
+    SpecialMoveSessionContext sm{};
+    sm.move_cost43f = static_cast<std::uint16_t>(220u);
+    st->session.special_move_context = sm;
+
+    // Warmup verifies zone-scoped showcase rule firing and settles Replay-FX & ECS buffers.
+    for (std::uint64_t w = 1u; w <= 60u; ++w) {
+        st->last_sequence = w;
+        st->session.phase =
+            (w % 2u == 0u) ? FieldSessionPhase::field : FieldSessionPhase::shot_flight_pending;
+        runtime->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, true);
+    }
+    const std::uint64_t warmup_rule_fires =
+        runtime->boss_event_dispatcher().telemetry().total_rule_fires;
+    check(warmup_rule_fires > 0u,
+        "watch-tick benchmark warmup fires showcase zone-scoped rules cleanly");
+    runtime->boss_event_dispatcher().reset();
+
+    HotReloadWatcher& watcher = runtime->hot_reload_watcher();
+    const std::uint64_t initial_gen = watcher.generation();
+
+    // Steady field loop keeps step allocations deterministic across ECS, zones, and Replay-FX.
+    st->session.phase = FieldSessionPhase::field;
+
+    // Phase A: 20,000 steady frames within poll interval -> strictly 0 due polls & 0 heap allocations.
+    g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+    g_track_thread_heap_allocs = true;
+    const auto t_start = std::chrono::steady_clock::now();
+    std::size_t unexpected_due = 0u;
+    for (std::uint64_t f = 1u; f <= 20000u; ++f) {
+        st->last_sequence = 100u + f;
+        st->session.current.field.ball_x = static_cast<std::uint8_t>((f % 180u) + 40u);
+        if (watcher.poll_if_due(1000u + (f % 400u), 500u, false, false, nullptr)) {
+            ++unexpected_due;
+        }
+        runtime->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, true);
+    }
+    const auto t_end = std::chrono::steady_clock::now();
+    g_track_thread_heap_allocs = false;
+
+    const std::size_t phase_a_allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+    const auto phase_a_us =
+        std::chrono::duration_cast<std::chrono::microseconds>(t_end - t_start).count();
+    check(unexpected_due == 0u && watcher.generation() == initial_gen && watcher.rollback_count() == 0u,
+        "20k steady intra-interval frames perform 0 filesystem polls and 0 unexpected reloads");
+    check(phase_a_allocs == 0u,
+        "20k steady HotReloadWatcher::poll_if_due + consume_match_step performs strictly 0 heap allocations");
+
+    // Phase B: 20,000 simulated 60Hz frames (+16ms/frame) with 500ms watch cadence -> ~640 actual polls.
+    std::size_t due_polls = 0u;
+    std::size_t non_due_allocs = 0u;
+    for (std::uint64_t f = 1u; f <= 20000u; ++f) {
+        const std::uint64_t now_ms = 1000u + f * 16u;
+        const bool ran_poll = watcher.poll_if_due(now_ms, 500u, false, false, nullptr);
+        if (ran_poll) {
+            ++due_polls;
+        } else {
+            g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+            g_track_thread_heap_allocs = true;
+        }
+        st->last_sequence = 30000u + f;
+        st->session.current.field.ball_x = static_cast<std::uint8_t>((f % 180u) + 40u);
+        runtime->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, true);
+        if (!ran_poll) {
+            g_track_thread_heap_allocs = false;
+            non_due_allocs += g_tracked_heap_allocs.load(std::memory_order_relaxed);
+        }
+    }
+    check(due_polls >= 600u && due_polls <= 650u &&
+          watcher.generation() == initial_gen &&
+          watcher.rollback_count() == 0u &&
+          non_due_allocs == 0u,
+        "20k 60Hz stepped watch-tick cadence runs ~640 polls with 0 unexpected reloads and 0 steady allocs");
+
+    std::cout << "[BENCH_WATCH_TICK] 20k_steady_us=" << phase_a_us
+              << " due_polls=" << due_polls
+              << " phase_a_allocs=" << phase_a_allocs
+              << " warmup_rule_fires=" << warmup_rule_fires
+              << "\n";
+}
+
 } // namespace
 
 int main() {
@@ -1307,6 +1422,7 @@ int main() {
         test_sprint4_architecture_invariants_and_original_lockout();
         test_20000_frame_deterministic_soak_and_capacity_bounds();
         test_50_cycle_original_rebirth_zero_alloc_mode_switch();
+        test_20000_frame_watch_tick_and_replay_fx_zero_alloc_benchmark();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

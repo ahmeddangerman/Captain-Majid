@@ -687,6 +687,9 @@ void ClassicHostFoundationRuntime::consume_match_step(
 
     if (last_rebirth_fx_allowed_ &&
         effective_registry != nullptr &&
+        (emitted_sim_events > 0u ||
+         !step_result.events.empty() ||
+         state.session.phase != FieldSessionPhase::field) &&
         schema_matches_boss_moment(effective_registry->variables())) {
         agy::ScriptContext ctx;
         agy::ScriptError err;

@@ -160,6 +160,16 @@ public:
         bool force = false,
         bool original_rules_locked = false);
 
+    // Polls only when poll_interval_ms has elapsed since the previous poll (or when
+    // force is true or a debounced change batch is actively pending). Returns true
+    // if a filesystem poll ran, or false with zero heap allocations when skipped.
+    bool poll_if_due(
+        std::uint64_t now_ms,
+        std::uint64_t poll_interval_ms,
+        bool force = false,
+        bool original_rules_locked = false,
+        HotReloadResult* out_result = nullptr);
+
     HotReloadResult reload_now(
         const std::optional<std::filesystem::path>& path_override,
         bool force,
@@ -202,6 +212,8 @@ private:
     std::uint64_t pending_last_change_ms_ = 0u;
     std::uint64_t last_failed_batch_hash_ = 0u;
     bool has_failed_batch_ = false;
+    std::uint64_t last_poll_ms_ = 0u;
+    bool has_last_poll_ms_ = false;
 };
 
 struct DiscoveredModShaderEntry {

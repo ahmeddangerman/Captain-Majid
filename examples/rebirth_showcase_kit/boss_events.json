@@ -78,6 +78,19 @@
       "max_score_diff": -1,
       "emitter_id": "gold_spark_burst",
       "enabled": true
+    },
+    {
+      "id": "penalty_box_special_flare",
+      "event_kind": "special_shot_launch",
+      "min_intensity_x100": 100,
+      "cooldown_frames": 30,
+      "once_per_half": false,
+      "archetype": "floodlight_surge",
+      "weather_override": "golden_overdrive",
+      "camera_trauma_boost": 0.18,
+      "required_zone": "penalty_box_surge",
+      "emitter_id": "goal_fountain_gold",
+      "enabled": true
     }
   ],
   "lighting_schedule": [

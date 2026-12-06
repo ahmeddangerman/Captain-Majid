@@ -904,6 +904,8 @@ bool HotReloadWatcher::attach(
     pending_last_change_ms_ = now_ms;
     has_failed_batch_ = false;
     last_failed_batch_hash_ = 0u;
+    last_poll_ms_ = now_ms;
+    has_last_poll_ms_ = true;
     out_error.clear();
     return true;
 }
@@ -920,6 +922,8 @@ void HotReloadWatcher::detach() noexcept {
     pending_last_change_ms_ = 0u;
     has_failed_batch_ = false;
     last_failed_batch_hash_ = 0u;
+    last_poll_ms_ = 0u;
+    has_last_poll_ms_ = false;
 }
 
 HotReloadResult HotReloadWatcher::poll(
@@ -940,6 +944,9 @@ HotReloadResult HotReloadWatcher::poll_internal(
         result.error = "No mod pack attached to HotReloadWatcher";
         return result;
     }
+
+    last_poll_ms_ = now_ms;
+    has_last_poll_ms_ = true;
 
     result.generation = generation_;
     result.pack_id = last_good_->manifest.pack_id;
@@ -1067,6 +1074,33 @@ HotReloadResult HotReloadWatcher::poll_steady(bool force, bool original_rules_lo
     return poll(steady_clock_ms(), force, original_rules_locked);
 }
 
+bool HotReloadWatcher::poll_if_due(
+    std::uint64_t now_ms,
+    std::uint64_t poll_interval_ms,
+    bool force,
+    bool original_rules_locked,
+    HotReloadResult* out_result) {
+    if (!last_good_) {
+        if (out_result != nullptr) {
+            *out_result = HotReloadResult{};
+            out_result->ok = false;
+            out_result->error = "No mod pack attached to HotReloadWatcher";
+        }
+        return false;
+    }
+
+    if (!force && !pending_dirty_ && has_last_poll_ms_ && poll_interval_ms > 0u &&
+        now_ms >= last_poll_ms_ && (now_ms - last_poll_ms_) < poll_interval_ms) {
+        return false;
+    }
+
+    HotReloadResult res = poll(now_ms, force, original_rules_locked);
+    if (out_result != nullptr) {
+        *out_result = std::move(res);
+    }
+    return true;
+}
+
 HotReloadResult HotReloadWatcher::reload_now(
     const std::optional<std::filesystem::path>& path_override,
     bool force,
@@ -1166,6 +1200,8 @@ HotReloadResult HotReloadWatcher::reload_now(
     pending_last_change_ms_ = now_ms;
     has_failed_batch_ = false;
     last_failed_batch_hash_ = 0u;
+    last_poll_ms_ = now_ms;
+    has_last_poll_ms_ = true;
 
     HotReloadResult res{};
     res.ok = true;
