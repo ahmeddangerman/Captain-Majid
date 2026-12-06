@@ -8161,6 +8161,91 @@ class QtSmokeTests(unittest.TestCase):
                 sw.disconnect_client()
                 srv.close()
 
+    def test_qt_sprint5_wave_a_showcase_launch_preset_and_original_mode(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+
+        # 1. Classic Original mode via UI selectors (showcase_preset_check unchecked)
+        sw.showcase_preset_check.setChecked(False)
+        sw.host_kind_combo.setCurrentIndex(sw.host_kind_combo.findData("win32"))
+        sw.renderer_combo.setCurrentIndex(sw.renderer_combo.findData("sw"))
+        sw.difficulty_combo.setCurrentIndex(sw.difficulty_combo.findData("original"))
+        orig_dry = sw.launch_and_connect(dry_run=True)
+        self.assertTrue(orig_dry["ok"])
+        self.assertFalse(orig_dry["showcase_preset"])
+        self.assertEqual(orig_dry["difficulty"], "original")
+        self.assertIn("original", orig_dry["command"])
+        self.assertIn("--supervisory-port", orig_dry["command"])
+
+        # 2. Rebirth Showcase Preset (+ --renderer gl) via Showcase button helper
+        sw.renderer_combo.setCurrentIndex(sw.renderer_combo.findData("gl"))
+        sc_dry = sw.launch_showcase(host="sdl", dry_run=True)
+        self.assertTrue(sc_dry["ok"])
+        self.assertTrue(sc_dry["showcase_preset"])
+        self.assertTrue(sw.showcase_preset_check.isChecked())
+        self.assertEqual(sc_dry["difficulty"], "story")
+        self.assertEqual(sc_dry["renderer"], "gl")
+        self.assertTrue(sc_dry["mod_pack_dir"].endswith("rebirth_showcase_kit"))
+        self.assertIn("gl", sc_dry["command"])
+        self.assertIn("story", sc_dry["command"])
+
+        # 3. Live stub-spawner Showcase launch + auto-connect + auto-attach telemetry refresh
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        spawned_cmds = []
+
+        class _ShowcaseStubProc:
+            def __init__(self, cmd, cwd=None):
+                spawned_cmds.append(list(cmd))
+                self.returncode = None
+
+            def poll(self):
+                return self.returncode
+
+            def terminate(self):
+                self.returncode = 0
+
+            def kill(self):
+                self.returncode = -9
+
+            def wait(self, timeout=None):
+                return 0
+
+        try:
+            res = sw.launch_showcase(
+                host="win32",
+                renderer="gl",
+                port=srv.port,
+                spawner=lambda cmd, cwd=None: _ShowcaseStubProc(cmd, cwd=cwd),
+                connect_timeout_s=2.0,
+            )
+            self.assertTrue(res["ok"], res)
+            self.assertTrue(res["launched"])
+            self.assertTrue(res["showcase_preset"])
+            self.assertEqual(len(spawned_cmds), 1)
+            self.assertTrue(any("rebirth_showcase_kit" in part for part in spawned_cmds[0]))
+            self.assertIn("--renderer", spawned_cmds[0])
+            self.assertIn("gl", spawned_cmds[0])
+            self.assertIn("--difficulty", spawned_cmds[0])
+            self.assertIn("story", spawned_cmds[0])
+            self.assertTrue(sw.client.connected)
+            self.assertTrue(sw.controls_group.isEnabled())
+            self.assertIn("rules=6", sw.script_hooks_label.text())
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.showcase_preset_check.setChecked(False)
+            sw.disconnect_client()
+            srv.close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -878,6 +878,70 @@ def verify_live_host(
             proc2.kill()
             proc2.wait(timeout=2.0)
 
+    # 3. Direct Rebirth Showcase auto-attach mode (--mod-pack examples/rebirth_showcase_kit --difficulty story)
+    showcase_dir = REPO_ROOT / "examples" / "rebirth_showcase_kit"
+    if showcase_dir.is_dir():
+        port_sc = _reserve_loopback_port()
+        cmd_sc = [
+            str(exe_path),
+            str(pack_path),
+            "--resume",
+            str(save_path),
+            "--difficulty",
+            "story",
+            "--mod-pack",
+            str(showcase_dir),
+            "--no-audio",
+            "--supervisory-port",
+            str(port_sc),
+        ]
+        proc_sc = subprocess.Popen(cmd_sc, cwd=build_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        client_sc: studio.LiveEngineSupervisorClient | None = None
+        try:
+            client_sc = _connect_with_retry(port_sc, proc_sc)
+            ping_sc = client_sc.ping()
+            if ping_sc.get("original_rules_locked", True):
+                raise AssertionError(f"{exe_path.name} Showcase boot expected original_rules_locked=False, got {ping_sc}")
+            snap_sc = client_sc.get_telemetry()
+            sh_sc = snap_sc.get("script_hooks") or {}
+            rules_sc = int(sh_sc.get("rules_loaded", 0) or 0)
+            if rules_sc < 6:
+                raise AssertionError(f"{exe_path.name} Showcase boot expected rules_loaded >= 6, got {snap_sc}")
+            em_sc = client_sc.list_emitter_profiles()
+            em_profs_sc = em_sc.get("profiles") or []
+            if len(em_profs_sc) < 2:
+                raise AssertionError(f"{exe_path.name} Showcase boot expected >=2 emitter profiles, got {em_sc}")
+            pz_sc = client_sc.list_pitch_zones()
+            pz_list_sc = pz_sc.get("zones") or []
+            if len(pz_list_sc) < 2:
+                raise AssertionError(f"{exe_path.name} Showcase boot expected >=2 pitch zones, got {pz_sc}")
+            trace_sc = client_sc.get_event_trace(since_sequence=0)
+            if not trace_sc or "events" not in trace_sc:
+                raise AssertionError(f"{exe_path.name} Showcase boot invalid get_event_trace: {trace_sc}")
+            uni_sc = client_sc.get_active_shader_uniforms()
+            if not uni_sc or "u_boss_intensity" not in uni_sc:
+                raise AssertionError(f"{exe_path.name} Showcase boot invalid get_active_shader_uniforms: {uni_sc}")
+            exp_sc = client_sc.export_fx_scene_json()
+            doc_sc = json.loads(str(exp_sc.get("json") or "{}"))
+            if doc_sc.get("schema_version") != 1 or len(doc_sc.get("pitch_zones") or []) < 2:
+                raise AssertionError(f"{exe_path.name} Showcase boot export_fx_scene_json missing showcase zones: {doc_sc}")
+            imp_sc = client_sc.import_fx_scene_json(json.dumps(doc_sc))
+            if not imp_sc.get("accepted") or int(imp_sc.get("pitch_zones_count", 0) or 0) < 2:
+                raise AssertionError(f"{exe_path.name} Showcase boot import_fx_scene_json round-trip failed: {imp_sc}")
+            results["showcase_direct_auto_attach"] = True
+            results["showcase_direct_rules_loaded"] = rules_sc
+            results["showcase_direct_emitters"] = len(em_profs_sc)
+            results["showcase_direct_zones"] = len(pz_list_sc)
+        finally:
+            if client_sc is not None:
+                client_sc.disconnect()
+            proc_sc.terminate()
+            try:
+                proc_sc.wait(timeout=3.0)
+            except subprocess.TimeoutExpired:
+                proc_sc.kill()
+                proc_sc.wait(timeout=2.0)
+
     return results
 
 
@@ -1353,6 +1417,25 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
         finally:
             client.disconnect()
             srv.close()
+
+    def test_sprint5_wave_a_showcase_launch_profile_contract(self):
+        showcase_dir = REPO_ROOT / "examples" / "rebirth_showcase_kit"
+        self.assertTrue(showcase_dir.is_dir())
+        gl_cmd = studio.build_supervisory_launch_command(
+            showcase_dir,
+            port=47820,
+            host="win32",
+            renderer="gl",
+            difficulty="story",
+            repo_root=REPO_ROOT,
+            allow_missing_binaries=True,
+        )
+        self.assertEqual(gl_cmd["difficulty"], "story")
+        self.assertEqual(gl_cmd["renderer"], "gl")
+        self.assertIn("--renderer", gl_cmd["command"])
+        self.assertIn("gl", gl_cmd["command"])
+        self.assertIn("--mod-pack", gl_cmd["command"])
+        self.assertIn(str(showcase_dir), gl_cmd["command"])
 
 
 def main(argv: list[str] | None = None) -> int:

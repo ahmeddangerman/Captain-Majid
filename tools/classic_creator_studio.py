@@ -24240,8 +24240,16 @@ def _qt_types():
             self.difficulty_combo = QComboBox()
             for diff in SUPERVISORY_DIFFICULTIES:
                 self.difficulty_combo.addItem(diff, diff)
+            self.showcase_preset_check = QCheckBox("Showcase Preset")
+            self.showcase_preset_check.setToolTip(
+                "Boot examples/rebirth_showcase_kit (--difficulty story) with the selected Host & Renderer (e.g. gl)"
+            )
+            self.showcase_preset_check.toggled.connect(self._on_showcase_preset_toggled)
             self.launch_button = QPushButton("Launch Live Engine && Connect")
             self.launch_button.clicked.connect(lambda: self.launch_and_connect())
+            self.launch_showcase_button = QPushButton("Launch Showcase")
+            self.launch_showcase_button.setToolTip("Launch examples/rebirth_showcase_kit (--difficulty story)")
+            self.launch_showcase_button.clicked.connect(lambda: self.launch_showcase())
             self.stop_engine_button = QPushButton("Stop Engine")
             self.stop_engine_button.setEnabled(False)
             self.stop_engine_button.clicked.connect(self.stop_launched_engine)
@@ -24260,9 +24268,11 @@ def _qt_types():
             launch_opts.addWidget(self.host_kind_combo, 1)
             launch_opts.addWidget(self.renderer_combo)
             launch_opts.addWidget(self.difficulty_combo)
+            launch_opts.addWidget(self.showcase_preset_check)
             conn_form.addLayout(launch_opts, 2, 0, 1, 4)
             launch_btns = QHBoxLayout()
             launch_btns.addWidget(self.launch_button, 1)
+            launch_btns.addWidget(self.launch_showcase_button)
             launch_btns.addWidget(self.stop_engine_button)
             conn_form.addLayout(launch_btns, 3, 0, 1, 4)
             root.addWidget(conn_box)
@@ -24665,9 +24675,29 @@ def _qt_types():
                 self._sync_controls_lock_state(connected=False, locked=True)
                 return None
 
-        def _resolve_launch_mod_pack(self, repo_root: Path, mod_pack_dir: str | Path | None = None) -> tuple[Path, tempfile.TemporaryDirectory[str] | None]:
+        def _on_showcase_preset_toggled(self, checked: bool) -> None:
+            if checked:
+                story_idx = self.difficulty_combo.findData("story")
+                if story_idx >= 0:
+                    self.difficulty_combo.setCurrentIndex(story_idx)
+                if not self.client.connected:
+                    self.status_label.setText(
+                        "Showcase Preset armed · Launch uses examples/rebirth_showcase_kit (--difficulty story)"
+                    )
+
+        def _resolve_launch_mod_pack(
+            self,
+            repo_root: Path,
+            mod_pack_dir: str | Path | None = None,
+            *,
+            showcase_preset: bool = False,
+        ) -> tuple[Path, tempfile.TemporaryDirectory[str] | None]:
             if mod_pack_dir is not None:
                 return Path(mod_pack_dir), None
+            if showcase_preset:
+                showcase = repo_root / "examples" / "rebirth_showcase_kit"
+                if showcase.is_dir():
+                    return showcase, None
             win = self.parent()
             if win is not None and hasattr(win, "exporter_tab"):
                 last_pack = getattr(win.exporter_tab, "last_exported_pack", None)
@@ -24702,6 +24732,7 @@ def _qt_types():
             difficulty: str | None = None,
             language: str = "ar",
             mod_pack_dir: str | Path | None = None,
+            showcase_preset: bool | None = None,
             port: int | None = None,
             dry_run: bool = False,
             spawner: Callable[..., Any] | None = None,
@@ -24710,14 +24741,19 @@ def _qt_types():
         ) -> dict[str, Any]:
             self.disconnect_client()
             root_repo = Path(repo_root) if repo_root else Path(__file__).resolve().parent.parent
+            use_showcase = self.showcase_preset_check.isChecked() if showcase_preset is None else bool(showcase_preset)
             eff_host = str(host or self.host_kind_combo.currentData() or "sdl")
             eff_renderer = str(renderer or self.renderer_combo.currentData() or "sw")
-            eff_difficulty = str(difficulty or self.difficulty_combo.currentData() or "story")
+            eff_difficulty = str(difficulty or ("story" if use_showcase else (self.difficulty_combo.currentData() or "story")))
             eff_port = int(port) if port is not None else reserve_supervisory_loopback_port()
 
             tmp_dir_obj: tempfile.TemporaryDirectory[str] | None = None
             try:
-                eff_mod_dir, tmp_dir_obj = self._resolve_launch_mod_pack(root_repo, mod_pack_dir)
+                eff_mod_dir, tmp_dir_obj = self._resolve_launch_mod_pack(
+                    root_repo,
+                    mod_pack_dir,
+                    showcase_preset=use_showcase,
+                )
                 launch = build_supervisory_launch_command(
                     eff_mod_dir,
                     port=eff_port,
@@ -24734,7 +24770,7 @@ def _qt_types():
                     if tmp_dir_obj is not None:
                         tmp_dir_obj.cleanup()
                     self.status_label.setText(f"Dry-run launch ready on 127.0.0.1:{eff_port}")
-                    return {"ok": True, "dry_run": True, "launched": False, **launch}
+                    return {"ok": True, "dry_run": True, "launched": False, "showcase_preset": use_showcase, **launch}
 
                 if spawner is None and not launch["ready_to_launch"]:
                     if tmp_dir_obj is not None:
@@ -24783,6 +24819,7 @@ def _qt_types():
                     "ok": True,
                     "dry_run": False,
                     "launched": True,
+                    "showcase_preset": use_showcase,
                     "ping": ping_res,
                     **launch,
                 }
@@ -24797,6 +24834,33 @@ def _qt_types():
                 self.status_label.setText(f"Launch failed: {exc}")
                 self._sync_controls_lock_state(connected=False, locked=True)
                 return {"ok": False, "dry_run": dry_run, "launched": False, "error": str(exc), "port": eff_port}
+
+        def launch_showcase(
+            self,
+            *,
+            host: str | None = None,
+            renderer: str | None = None,
+            language: str = "ar",
+            port: int | None = None,
+            dry_run: bool = False,
+            spawner: Callable[..., Any] | None = None,
+            repo_root: str | Path | None = None,
+            connect_timeout_s: float = 5.0,
+        ) -> dict[str, Any]:
+            if not self.showcase_preset_check.isChecked():
+                self.showcase_preset_check.setChecked(True)
+            return self.launch_and_connect(
+                host=host,
+                renderer=renderer,
+                difficulty="story",
+                language=language,
+                showcase_preset=True,
+                port=port,
+                dry_run=dry_run,
+                spawner=spawner,
+                repo_root=repo_root,
+                connect_timeout_s=connect_timeout_s,
+            )
 
         def disconnect_client(self) -> None:
             self.poll_timer.stop()
