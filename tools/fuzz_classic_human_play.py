@@ -2691,6 +2691,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "check_special_combos_original.py",
             "check_movement_and_intercept_original.py",
             "check_shot_and_duel_timings_original.py",
+            "check_restarts_and_formations_original.py",
         ):
             rom_diff_script = repo_root / "tools" / script_name
             if rom_diff_script.is_file():

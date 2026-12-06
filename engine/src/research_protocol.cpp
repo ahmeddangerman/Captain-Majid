@@ -20,6 +20,7 @@
 #include "captain/special_move_selection.hpp"
 #include "captain/special_move_session.hpp"
 #include "captain/contact_prelude.hpp"
+#include "captain/kickoff_formation.hpp"
 
 #include <array>
 #include <charconv>
@@ -694,6 +695,50 @@ bool research_output(const std::string& command, std::istringstream& stream, std
                 r.clock.state.script_flags,
                 r.clock.state.ball_mode,
                 r.state.field.elapsed});
+            return true;
+        } catch (const std::invalid_argument&) { return false; }
+    }
+    if (command == "restartformation") {
+        // 3 header fields + 220 cell bytes (10x22) + 10 taker_cells + 44 position words (22x2) = 277 ints.
+        std::uint32_t side = 0, taker = 0, selection = 0;
+        if (!next_number(stream, side) || !next_number(stream, taker) || !next_number(stream, selection)) {
+            return false;
+        }
+        auto content = std::make_unique<captain::RestartFormationContent>();
+        content->extended_corner_cells.emplace();
+        content->extended_corner_taker_cells.emplace();
+        std::uint32_t val = 0;
+        for (std::size_t row = 0; row < 10u; ++row) {
+            for (std::size_t slot = 0; slot < 22u; ++slot) {
+                if (!next_number(stream, val)) return false;
+                if (row < 8u) content->cells[row][slot] = static_cast<std::uint8_t>(val);
+                else (*content->extended_corner_cells)[row - 8u][slot] = static_cast<std::uint8_t>(val);
+            }
+        }
+        for (std::size_t row = 0; row < 10u; ++row) {
+            if (!next_number(stream, val)) return false;
+            if (row < 8u) content->taker_cells[row] = static_cast<std::uint8_t>(val);
+            else (*content->extended_corner_taker_cells)[row - 8u] = static_cast<std::uint8_t>(val);
+        }
+        std::array<captain::KickoffPosition, 22> positions{};
+        for (auto& pos : positions) {
+            std::uint32_t x16 = 0, y16 = 0;
+            if (!next_number(stream, x16, 65535u) || !next_number(stream, y16, 65535u)) return false;
+            pos = {static_cast<std::uint16_t>(x16), static_cast<std::uint16_t>(y16)};
+        }
+        std::string extra;
+        if (stream >> extra) return false;
+        try {
+            const auto placed = captain::place_restart_formation(
+                positions, static_cast<std::uint8_t>(side), static_cast<std::uint8_t>(taker),
+                static_cast<std::uint8_t>(selection), *content);
+            output.clear();
+            for (std::size_t i = 0; i < 22u; ++i) {
+                if (i) output += ' ';
+                output += std::to_string(placed[i].x);
+                output += ' ';
+                output += std::to_string(placed[i].y);
+            }
             return true;
         } catch (const std::invalid_argument&) { return false; }
     }

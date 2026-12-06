@@ -103,6 +103,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--penalty-round-batch") return research_batch("penaltyround");
     if (argc == 2 && std::string(argv[1]) == "--special-menu-batch") return research_batch("specialmenu");
     if (argc == 2 && std::string(argv[1]) == "--contact-prelude-batch") return research_batch("contactprelude");
+    if (argc == 2 && std::string(argv[1]) == "--restart-formation-batch") return research_batch("restartformation");
     if (argc == 3 && std::string(argv[1]) == "--special-selection-batch") {
         return captain::research::run_special_selection_batch(argv[2]);
     }
