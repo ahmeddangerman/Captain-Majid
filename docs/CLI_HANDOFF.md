@@ -1,5 +1,14 @@
 # Codex CLI handoff
 
+## 2026-12-06 - Sprint 12B–14D / 41-Gate Verified Swarm Checkpoint (`2a23f54`..`c21c100`)
+
+Advanced all 4 `/swarm` tracks cleanly on branch `work` through `c21c100`:
+- **Vanilla Classic Core (`f4ede9a`, `866d12f`)**: Added `check_postmatch_and_special_encounters_original.py` (`19/19` C++ suites, XP/growth/special legality/weakened) and `check_post_bar_and_boundary_edges_original.py` (`16/16` C++ suites, post/crossbar/touchline/0..3-blocker shot chains, `22.90M`-step 5-seed soak with `0` stops/`0` stalls, `0` `C6262`).
+- **Classic Hosts & UX (`eed6ec0`, `b204e34`)**: Shipped Penalty Shootout Scoreboard & Set-Piece strip (`6/6` `sw` Original `--render-check` parity) + opt-in `--ct2-cinematic` Wave 1 PoC (bypassed by default; per user feedback, procedural CT2 cartoon art is paused while Track 2 focuses on non-art sprite-sheet animation clips, HD-2D morph ticking, and SFX/camera polish).
+- **C++17 Engine Foundations (`b646059`, `1fd878a`)**: Added event-triggered `ambient_rig`/`morph_frames` overrides on `BossEventRule`/`PitchTriggerZone`, zero-alloc POD `RenderPerspectiveCameraSpec <= 48B`, `RenderCommandType::set_perspective_camera`, `set_hd2d_camera` RPC (Original `-32001` locked), and `30.6k` full-stack soak (`allocs=0` in `/MD` & `/MDd`, `[GPU_GL33_PASS]`).
+- **Creator Studio & QA (`3046a59`, `c21c100`)**: Wired **Gates 40–41**, surfaced `stage_cache`, `poll_count`/`reload_count`, `morph_frames_spin`, `ambient_rig_combo`, and `diff_fx_scene` `ambient_rig_changed`/`shader_morph_changed` (`window.tabs.count() == 7`, `26/26` self-tests PASS).
+- **Full Milestone Verification (`c21c100`)**: Release **`221/221` PASS** & Debug **`221/221` PASS (`145.41s`)** at C++ HEAD `1fd878a`, `verify_all_offline.py --skip-ctest` **`40/40` non-CTest gates (`41/41` total gates) PASS (`1316.97s`)**, live Gate 42 PASS (`9.98s`), portable bundle `..\Captain-Majid-analysis\portable-release-20261206-sprint14` **`valid=True files=33 errors=0`**. Unmeasured overall progress; next: cherry-pick audited `1fc5ea1`, `86db7b5`, `22b16f0` (skipping unmerged CT2 cartoon Wave 2/3 commits `1e70702`/`b32e9d8`) and continue Sprint 12C / 7C / 9A / 15C. Suggested model: Gemini 4 Neon (High).
+
 ## 2026-12-06 - Sprint 11C–14B / 39-Gate Verified Swarm Checkpoint (`90f17d9`..`e75597e`)
 
 Advanced all 4 `/swarm` tracks cleanly on branch `work` through `e75597e`:
