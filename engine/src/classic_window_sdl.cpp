@@ -3582,11 +3582,29 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             SDL_RenderFillRect(renderer,&pitch);
             SDL_SetRenderDrawBlendMode(renderer,SDL_BLENDMODE_NONE);
         }
+        const bool clash_rebirth_fx=match.extras.difficulty().id!=agy::DifficultyProfileId::original;
         if(cutin.active) {
             const bool has_spec=cutin.is_special_move && !cutin.special_move_badge.empty();
             const bool has_tact=!cutin.tactical_badge.empty();
             const auto lay=compute_classic_duel_cutin_layout(
                 pitch.x,pitch.y,pitch.w,pitch.h,rtl,has_spec,has_tact);
+            ClassicDuelClashOutcomeInput clash_in{};
+            clash_in.active=clash_rebirth_fx;
+            clash_in.is_keeper_duel=cutin.is_keeper_beat || cutin.is_keeper_dive_freeze;
+            clash_in.is_special_move=cutin.is_special_move;
+            clash_in.goal_celebration=(cutin.beat_kind==ClassicDuelCutInBeatKind::goal_celebration || cutin.is_goal_flash);
+            clash_in.is_keeper_outlet=(cutin.beat_kind==ClassicDuelCutInBeatKind::keeper_outlet);
+            clash_in.is_stunned_keeper=(cutin.beat_kind==ClassicDuelCutInBeatKind::stunned_keeper);
+            clash_in.attacker_on_display_left=cutin.attacker_on_display_left;
+            clash_in.left_is_home=cutin.display_left.is_home;
+            clash_in.attacker_power=cutin.attacker_on_display_left ? cutin.display_left.power : cutin.display_right.power;
+            clash_in.defender_power=cutin.attacker_on_display_left ? cutin.display_right.power : cutin.display_left.power;
+            clash_in.left_power_pct=cutin.left_power_pct;
+            clash_in.stage_zero_based=match.extras.selected_campaign_stage();
+            clash_in.beat_kind=cutin.beat_kind;
+            clash_in.sprite_pack=match.sprite_renderer ? &*match.sprite_renderer : nullptr;
+            clash_in.language=match.language;
+            const auto clash_view=build_classic_duel_clash_outcome_view(clash_in);
             const int bx=lay.card.x,by=lay.card.y,bw=lay.card.w,bh=lay.card.h;
             SDL_Color bcol=gold;
             SDL_Color in_col{76,120,140,255};
@@ -3645,6 +3663,12 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             }
             outline(renderer,{bx,by,bw,bh},bcol);
             outline(renderer,{bx+3,by+3,bw-6,bh-6},cutin.hitstop_active ? SDL_Color{255,252,232,255} : in_col);
+            if(clash_view.active) {
+                const SDL_Color acc_col{clash_view.accent_color.r,clash_view.accent_color.g,clash_view.accent_color.b,255};
+                const int ew=static_cast<int>(clash_view.active_edge_thickness_px);
+                const int ex=clash_view.active_edge_on_right ? (bx+bw-1-ew) : (bx+1);
+                fill(renderer,ex,by+4,ew,std::max(8,bh-8),acc_col);
+            }
 
             fill(renderer,lay.beat_badge.x,lay.beat_badge.y,lay.beat_badge.w,lay.beat_badge.h,badge_bg);
             outline(renderer,{lay.beat_badge.x,lay.beat_badge.y,lay.beat_badge.w,lay.beat_badge.h},bcol);
@@ -3732,10 +3756,48 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
 
             const SDL_Color l_col=cutin.display_left.is_home ? SDL_Color{132,212,252,255} : SDL_Color{255,164,152,255};
             const SDL_Color r_col=cutin.display_right.is_home ? SDL_Color{132,212,252,255} : SDL_Color{255,164,152,255};
-            cache.draw_label(renderer,cutin.display_left.name,"Player",
-                             lay.left_actor_name.x,lay.left_actor_name.y,lay.left_actor_name.w,lay.left_actor_name.h,11,l_col,true,rtl,false,false);
-            cache.draw_label(renderer,cutin.display_right.name,"Rival",
-                             lay.right_actor_name.x,lay.right_actor_name.y,lay.right_actor_name.w,lay.right_actor_name.h,11,r_col,true,rtl,false,false);
+            if(clash_view.active && lay.left_actor_name.w>=68 && lay.right_actor_name.w>=68) {
+                auto draw_kit_chip=[&](int kx,int ky,const ClassicTeamKit& k) {
+                    fill(renderer,kx,ky,8,10,SDL_Color{k.jersey_primary.r,k.jersey_primary.g,k.jersey_primary.b,255});
+                    fill(renderer,kx+8,ky,4,10,SDL_Color{k.jersey_secondary.r,k.jersey_secondary.g,k.jersey_secondary.b,255});
+                    outline(renderer,{kx,ky,12,10},SDL_Color{214,226,236,255});
+                };
+                draw_kit_chip(lay.left_actor_name.x,lay.left_actor_name.y+2,clash_view.display_left_kit);
+                draw_kit_chip(lay.right_actor_name.right()-12,lay.right_actor_name.y+2,clash_view.display_right_kit);
+                const int chev_cx=lay.left_actor_name.right()+(lay.right_actor_name.x-lay.left_actor_name.right())/2;
+                const int chev_x=chev_cx-9;
+                const int chev_y=lay.left_actor_name.y+1;
+                const SDL_Color acc_col{clash_view.accent_color.r,clash_view.accent_color.g,clash_view.accent_color.b,255};
+                fill(renderer,chev_x,chev_y,18,14,SDL_Color{22,46,66,255});
+                outline(renderer,{chev_x,chev_y,18,14},acc_col);
+                cache.draw_label(renderer,clash_view.direction_chevron,cutin.attacker_on_display_left ? ">" : "<",
+                                 chev_x+1,chev_y+1,16,12,10,acc_col,true,false,true,false);
+                cache.draw_label(renderer,cutin.display_left.name,"Player",
+                                 lay.left_actor_name.x+15,lay.left_actor_name.y,lay.left_actor_name.w-25,lay.left_actor_name.h,11,l_col,true,rtl,false,false);
+                cache.draw_label(renderer,cutin.display_right.name,"Rival",
+                                 lay.right_actor_name.x+10,lay.right_actor_name.y,lay.right_actor_name.w-25,lay.right_actor_name.h,11,r_col,true,rtl,false,false);
+            } else {
+                cache.draw_label(renderer,cutin.display_left.name,"Player",
+                                 lay.left_actor_name.x,lay.left_actor_name.y,lay.left_actor_name.w,lay.left_actor_name.h,11,l_col,true,rtl,false,false);
+                cache.draw_label(renderer,cutin.display_right.name,"Rival",
+                                 lay.right_actor_name.x,lay.right_actor_name.y,lay.right_actor_name.w,lay.right_actor_name.h,11,r_col,true,rtl,false,false);
+            }
+            if(clash_view.active) {
+                const int sub_y=lay.left_portrait.bottom()+20;
+                if(sub_y+16<=lay.progress_bar.y-2) {
+                    const SDL_Color acc_col{clash_view.accent_color.r,clash_view.accent_color.g,clash_view.accent_color.b,255};
+                    const auto& atk_r=cutin.attacker_on_display_left ? lay.left_portrait : lay.right_portrait;
+                    const auto& def_r=cutin.attacker_on_display_left ? lay.right_portrait : lay.left_portrait;
+                    fill(renderer,atk_r.x,sub_y,atk_r.w,15,SDL_Color{24,52,72,255});
+                    outline(renderer,{atk_r.x,sub_y,atk_r.w,15},gold);
+                    cache.draw_label(renderer,clash_view.move_power_pill,ascii_text(clash_view.move_power_pill),
+                                     atk_r.x+2,sub_y+1,std::max(12,atk_r.w-4),13,9,gold,true,rtl,true,false);
+                    fill(renderer,def_r.x,sub_y,def_r.w,15,SDL_Color{20,44,62,255});
+                    outline(renderer,{def_r.x,sub_y,def_r.w,15},acc_col);
+                    cache.draw_label(renderer,clash_view.clash_delta_tag,ascii_text(clash_view.clash_delta_tag),
+                                     def_r.x+2,sub_y+1,std::max(12,def_r.w-4),13,9,acc_col,true,rtl,true,false);
+                }
+            }
             const std::wstring l_st=cutin.display_left.lv_label+L" \u00B7 "+cutin.display_left.guts_label;
             const std::wstring r_st=cutin.display_right.lv_label+L" \u00B7 "+cutin.display_right.guts_label;
             cache.draw_label(renderer,l_st,"Lv/Guts",
@@ -3862,11 +3924,36 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                              lay.controls_hint.x,lay.controls_hint.y,lay.controls_hint.w,lay.controls_hint.h,
                              10,SDL_Color{187,212,198,255},false,rtl,false,false);
         } else if(duel.active) {
-            const int bx=pitch.x+14,by=pitch.y+10,bw=pitch.w-28,bh=134;
-            const SDL_Color bcol=(duel.goal_celebration || duel.is_special_move) ? gold : paper;
+            ClassicDuelClashOutcomeInput clash_in{};
+            clash_in.active=clash_rebirth_fx;
+            clash_in.is_keeper_duel=duel.is_keeper_duel;
+            clash_in.is_special_move=duel.is_special_move;
+            clash_in.goal_celebration=duel.goal_celebration;
+            clash_in.attacker_on_display_left=duel.display_left.is_attacker;
+            clash_in.left_is_home=duel.display_left.is_home;
+            clash_in.attacker_power=duel.display_left.is_attacker ? duel.display_left.power : duel.display_right.power;
+            clash_in.defender_power=duel.display_left.is_attacker ? duel.display_right.power : duel.display_left.power;
+            clash_in.left_power_pct=duel.left_power_pct;
+            clash_in.stage_zero_based=match.extras.selected_campaign_stage();
+            clash_in.sprite_pack=match.sprite_renderer ? &*match.sprite_renderer : nullptr;
+            clash_in.language=match.language;
+            const auto clash_view=build_classic_duel_clash_outcome_view(clash_in);
+
+            const int bx=pitch.x+14,by=pitch.y+10,bw=pitch.w-28,bh=clash_view.active ? 158 : 134;
+            const SDL_Color bcol=(duel.goal_celebration || duel.is_special_move)
+                ? gold
+                : (clash_view.active
+                    ? SDL_Color{clash_view.accent_color.r,clash_view.accent_color.g,clash_view.accent_color.b,255}
+                    : paper);
             fill(renderer,bx,by,bw,bh,ink);
             outline(renderer,{bx,by,bw,bh},bcol);
             outline(renderer,{bx+3,by+3,bw-6,bh-6},duel.is_special_move ? away : SDL_Color{76,120,140,255});
+            if(clash_view.active) {
+                const SDL_Color acc_col{clash_view.accent_color.r,clash_view.accent_color.g,clash_view.accent_color.b,255};
+                const int ew=static_cast<int>(clash_view.active_edge_thickness_px);
+                const int ex=clash_view.active_edge_on_right ? (bx+bw-1-ew) : (bx+1);
+                fill(renderer,ex,by+4,ew,std::max(8,bh-8),acc_col);
+            }
             int top_y=by+6;
             if(duel.goal_celebration && !duel.goal_header.empty()) {
                 fill(renderer,bx+12,top_y,bw-24,20,SDL_Color{128,42,32,255});
@@ -3880,6 +3967,16 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             const auto surf_r=match.story.render_portrait_surface(duel.display_right.portrait,ClassicPixelFormat::bgra8888,2,spr);
             cache.draw_portrait_surface(renderer,2u,surf_l,bx+10,top_y+6,p_size);
             cache.draw_portrait_surface(renderer,3u,surf_r,bx+bw-10-p_size,top_y+6,p_size);
+            if(clash_view.active) {
+                const int role_y=top_y+6+p_size+3;
+                auto draw_role=[&](int rx,const std::wstring& rtxt) {
+                    fill(renderer,rx,role_y,p_size,15,SDL_Color{20,46,64,255});
+                    outline(renderer,{rx,role_y,p_size,15},SDL_Color{92,152,180,255});
+                    cache.draw_label(renderer,rtxt,ascii_text(rtxt),rx+2,role_y+1,p_size-4,13,9,paper,true,rtl,true,false);
+                };
+                draw_role(bx+10,clash_view.left_role_badge);
+                draw_role(bx+bw-10-p_size,clash_view.right_role_badge);
+            }
 
             const int mid_x=bx+10+p_size+10;
             const int mid_w=std::max(140,bw-20-(p_size+10)*2);
@@ -3901,19 +3998,57 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             const int row_y=top_y+25;
             const SDL_Color l_col=duel.display_left.is_home ? SDL_Color{132,212,252,255} : SDL_Color{255,164,152,255};
             const SDL_Color r_col=duel.display_right.is_home ? SDL_Color{132,212,252,255} : SDL_Color{255,164,152,255};
-            cache.draw_label(renderer,duel.display_left.name,"Player",mid_x,row_y,half_w,18,12,l_col,true,rtl,false,false);
-            cache.draw_label(renderer,duel.display_right.name,"Rival",mid_x+half_w+8,row_y,half_w,18,12,r_col,true,rtl,false,false);
+            if(clash_view.active && half_w>=68) {
+                auto draw_kit_chip=[&](int kx,int ky,const ClassicTeamKit& k) {
+                    fill(renderer,kx,ky,8,10,SDL_Color{k.jersey_primary.r,k.jersey_primary.g,k.jersey_primary.b,255});
+                    fill(renderer,kx+8,ky,4,10,SDL_Color{k.jersey_secondary.r,k.jersey_secondary.g,k.jersey_secondary.b,255});
+                    outline(renderer,{kx,ky,12,10},SDL_Color{214,226,236,255});
+                };
+                draw_kit_chip(mid_x,row_y+2,clash_view.display_left_kit);
+                draw_kit_chip(mid_x+mid_w-12,row_y+2,clash_view.display_right_kit);
+                const int chev_x=mid_x+half_w-5;
+                const SDL_Color acc_col{clash_view.accent_color.r,clash_view.accent_color.g,clash_view.accent_color.b,255};
+                fill(renderer,chev_x,row_y+1,18,14,SDL_Color{22,46,66,255});
+                outline(renderer,{chev_x,row_y+1,18,14},acc_col);
+                cache.draw_label(renderer,clash_view.direction_chevron,duel.display_left.is_attacker ? ">" : "<",
+                                 chev_x+1,row_y+2,16,12,10,acc_col,true,false,true,false);
+                cache.draw_label(renderer,duel.display_left.name,"Player",mid_x+15,row_y,half_w-25,18,12,l_col,true,rtl,false,false);
+                cache.draw_label(renderer,duel.display_right.name,"Rival",mid_x+half_w+16,row_y,half_w-25,18,12,r_col,true,rtl,false,false);
+            } else {
+                cache.draw_label(renderer,duel.display_left.name,"Player",mid_x,row_y,half_w,18,12,l_col,true,rtl,false,false);
+                cache.draw_label(renderer,duel.display_right.name,"Rival",mid_x+half_w+8,row_y,half_w,18,12,r_col,true,rtl,false,false);
+            }
             const std::wstring l_st=duel.display_left.lv_label+L" \u00B7 "+duel.display_left.guts_label;
             const std::wstring r_st=duel.display_right.lv_label+L" \u00B7 "+duel.display_right.guts_label;
             cache.draw_label(renderer,l_st,"Lv/Guts",mid_x,row_y+18,half_w,16,11,paper,false,rtl,false,false);
             cache.draw_label(renderer,r_st,"Lv/Guts",mid_x+half_w+8,row_y+18,half_w,16,11,paper,false,rtl,false,false);
-            const int bar_y=by+bh-36,bar_h=10;
+            const int bar_y=clash_view.active ? (by+bh-54) : (by+bh-36);
+            const int bar_h=10;
             fill(renderer,mid_x,bar_y,mid_w,bar_h,SDL_Color{24,44,58,255});
             const int l_w=(mid_w*static_cast<int>(duel.left_power_pct))/100;
             fill(renderer,mid_x,bar_y,l_w,bar_h,duel.display_left.is_home ? home : away);
             fill(renderer,mid_x+l_w,bar_y,mid_w-l_w,bar_h,duel.display_right.is_home ? home : away);
             outline(renderer,{mid_x,bar_y,mid_w,bar_h},gold);
-            cache.draw_label(renderer,duel.power_clash_label,"Power Clash",mid_x,bar_y+12,mid_w,16,11,gold,true,rtl,true,false);
+            cache.draw_label(renderer,duel.power_clash_label,"Power Clash",mid_x,bar_y+11,mid_w,15,11,gold,true,rtl,true,false);
+            if(clash_view.active) {
+                const int rib_y=by+bh-25;
+                const int rib_h=18;
+                const int pwr_w=std::clamp((mid_w*38)/100,64,std::max(64,mid_w-88));
+                const int out_w=std::max(60,mid_w-pwr_w-6);
+                const int pwr_x=rtl ? (mid_x+out_w+6) : mid_x;
+                const int out_x=rtl ? mid_x : (mid_x+pwr_w+6);
+                const SDL_Color acc_col{clash_view.accent_color.r,clash_view.accent_color.g,clash_view.accent_color.b,255};
+                fill(renderer,pwr_x,rib_y,pwr_w,rib_h,SDL_Color{24,52,72,255});
+                outline(renderer,{pwr_x,rib_y,pwr_w,rib_h},gold);
+                cache.draw_label(renderer,clash_view.move_power_pill,ascii_text(clash_view.move_power_pill),
+                                 pwr_x+4,rib_y+2,std::max(12,pwr_w-8),rib_h-4,10,gold,true,rtl,true,false);
+
+                fill(renderer,out_x,rib_y,out_w,rib_h,SDL_Color{22,42,60,255});
+                outline(renderer,{out_x,rib_y,out_w,rib_h},acc_col);
+                fill(renderer,rtl ? (out_x+out_w-4) : (out_x+2),rib_y+2,2,rib_h-4,acc_col);
+                cache.draw_label(renderer,clash_view.outcome_pill,ascii_text(clash_view.outcome_pill),
+                                 out_x+5,rib_y+2,std::max(12,out_w-10),rib_h-4,10,acc_col,true,rtl,true,false);
+            }
         }
         const auto pbanner=match.extras.build_period_banner(state,match.flow,match.language);
         const auto pk_card=match.extras.build_penalty_shootout_view(
@@ -6752,7 +6887,8 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             match.foundation.active_backend_kind()==RenderBackendKind::opengl_33_core;
         const auto tv=build_classic_live_hud_toast_view(
             wk,bm_chk.active,bm_chk.title_line,shd_on,match.extras.shader_label(match.language),match.language);
-        if(tv.active && !match.duel_cutin.active()) {
+        if(tv.active && !match.duel_cutin.active() &&
+           !match.extras.duel_overlay().build_snapshot(state,match.language).active) {
             const auto tr=compute_classic_live_hud_toast_rect(
                 pitch.x,pitch.y,pitch.w,tv.right_to_left,et_chk.active,bm_chk.active,
                 halo_chk.active && !halo_chk.ticker_text.empty());

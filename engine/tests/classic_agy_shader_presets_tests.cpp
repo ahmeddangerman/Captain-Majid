@@ -6740,6 +6740,67 @@ void test_sprint10_wave_a_live_hud_carrier_and_toast_stack() {
     CHECK(t_boss.y > t_clr.y + 80);
 }
 
+void test_sprint10_wave_b_duel_clash_and_keeper_reaction() {
+    ++g_groups;
+    captain::ClassicDuelClashOutcomeInput in{};
+    in.active = true;
+    in.is_keeper_duel = true;
+    in.is_special_move = true;
+    in.attacker_on_display_left = true;
+    in.left_is_home = true;
+    in.attacker_power = 210u;
+    in.defender_power = 240u;
+    in.left_power_pct = 46u;
+    in.stage_zero_based = 4u;
+    in.beat_kind = captain::ClassicDuelCutInBeatKind::keeper_duel;
+
+    const auto en_saved = captain::build_classic_duel_clash_outcome_view(in);
+    CHECK(en_saved.active && !en_saved.right_to_left && !en_saved.active_edge_on_right);
+    CHECK(en_saved.active_edge_thickness_px == 3u);
+    CHECK(en_saved.kind == captain::ClassicDuelClashOutcomeKind::saved);
+    CHECK(en_saved.direction_chevron == L"\u25B6");
+    CHECK(en_saved.move_power_pill == L"PWR 210");
+    CHECK(en_saved.outcome_pill == L"SAVED");
+    CHECK(en_saved.clash_delta_tag == L"-30");
+    CHECK(en_saved.display_left_kit.jersey_primary.r == captain::default_team_kit(0u, false).jersey_primary.r);
+    CHECK(en_saved.display_right_kit.jersey_primary.r == captain::default_team_kit(7u, false).jersey_primary.r);
+
+    in.attacker_on_display_left = false;
+    in.left_is_home = false;
+    in.attacker_power = 260u;
+    in.defender_power = 180u;
+    in.left_power_pct = 38u;
+    in.language = captain::ClassicLanguage::arabic;
+    const auto ar_defl = captain::build_classic_duel_clash_outcome_view(in);
+    CHECK(ar_defl.active && ar_defl.right_to_left && ar_defl.active_edge_on_right);
+    CHECK(ar_defl.kind == captain::ClassicDuelClashOutcomeKind::deflected);
+    CHECK(ar_defl.direction_chevron == L"\u25C0");
+    CHECK(ar_defl.move_power_pill.find(L"\u202A260\u202C") != std::wstring::npos);
+    CHECK(ar_defl.clash_delta_tag == L"\u202A+80\u202C");
+    CHECK(ar_defl.outcome_pill == L"\u0625\u0628\u0639\u0627\u062F \u0645\u0631\u062A\u062F");
+    CHECK(ar_defl.display_left_kit.jersey_primary.r == captain::default_team_kit(7u, false).jersey_primary.r);
+    CHECK(ar_defl.display_right_kit.jersey_primary.r == captain::default_team_kit(0u, false).jersey_primary.r);
+
+    in.goal_celebration = true;
+    in.beat_kind = captain::ClassicDuelCutInBeatKind::goal_celebration;
+    in.language = captain::ClassicLanguage::japanese;
+    const auto ja_goal = captain::build_classic_duel_clash_outcome_view(in);
+    CHECK(ja_goal.kind == captain::ClassicDuelClashOutcomeKind::goal);
+    CHECK(ja_goal.move_power_pill == L"\u5A01\u529B 260");
+    CHECK(ja_goal.outcome_pill == L"\u30B4\u30FC\u30EB\uFF01");
+
+    in.goal_celebration = false;
+    in.is_keeper_duel = false;
+    in.is_special_move = false;
+    in.attacker_on_display_left = true;
+    in.left_power_pct = 62u;
+    in.beat_kind = captain::ClassicDuelCutInBeatKind::defender_clash;
+    in.language = captain::ClassicLanguage::english;
+    const auto en_brk = captain::build_classic_duel_clash_outcome_view(in);
+    CHECK(en_brk.kind == captain::ClassicDuelClashOutcomeKind::breakthrough);
+    CHECK(en_brk.outcome_pill == L"BREAKTHROUGH");
+}
+
 } // namespace
 
 int main() {
@@ -6830,6 +6891,7 @@ int main() {
         test_sprint9_wave_c_title_mode_selector_and_pills();
         test_sprint9_wave_d_replay_scrubber_and_save_browser_actions();
         test_sprint10_wave_a_live_hud_carrier_and_toast_stack();
+        test_sprint10_wave_b_duel_clash_and_keeper_reaction();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

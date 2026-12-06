@@ -5860,4 +5860,163 @@ inline ClassicLiveHudToastView build_classic_live_hud_toast_view(
     return out;
 }
 
+enum class ClassicDuelClashOutcomeKind : std::uint8_t {
+    clash = 0u,
+    saved = 1u,
+    deflected = 2u,
+    goal = 3u,
+    breakthrough = 4u,
+};
+
+struct ClassicDuelClashOutcomeInput {
+    bool active{false};
+    bool is_keeper_duel{false};
+    bool is_special_move{false};
+    bool goal_celebration{false};
+    bool is_keeper_outlet{false};
+    bool is_stunned_keeper{false};
+    bool attacker_on_display_left{true};
+    bool left_is_home{true};
+    std::uint16_t attacker_power{200u};
+    std::uint16_t defender_power{180u};
+    std::uint8_t left_power_pct{50u};
+    std::uint8_t stage_zero_based{0u};
+    std::optional<ClassicDuelCutInBeatKind> beat_kind{};
+    const ClassicSpritePackRenderer* sprite_pack{nullptr};
+    ClassicLanguage language{ClassicLanguage::english};
+};
+
+struct ClassicDuelClashOutcomeView {
+    bool active{false};
+    bool right_to_left{false};
+    bool active_edge_on_right{false};
+    std::uint8_t active_edge_thickness_px{3u};
+    ClassicDuelClashOutcomeKind kind{ClassicDuelClashOutcomeKind::clash};
+    ClassicTeamKit display_left_kit{};
+    ClassicTeamKit display_right_kit{};
+    ClassicTeamKit attacker_kit{};
+    ClassicTeamKit defender_kit{};
+    ClassicRgbaColor accent_color{242u, 202u, 82u, 255u};
+    std::wstring direction_chevron{};
+    std::wstring move_power_pill{};
+    std::wstring outcome_pill{};
+    std::wstring clash_delta_tag{};
+    std::wstring left_role_badge{};
+    std::wstring right_role_badge{};
+};
+
+inline ClassicDuelClashOutcomeView build_classic_duel_clash_outcome_view(
+    const ClassicDuelClashOutcomeInput& input) {
+    ClassicDuelClashOutcomeView out{};
+    const ClassicLanguage lang = input.language;
+    const bool rtl = is_classic_rtl(lang);
+    out.right_to_left = rtl;
+    out.active_edge_on_right = rtl;
+    out.active_edge_thickness_px = 3u;
+    if (!input.active) {
+        return out;
+    }
+
+    out.active = true;
+    const std::uint8_t stage0 = std::min<std::uint8_t>(input.stage_zero_based, 33u);
+    const std::uint8_t away_id = static_cast<std::uint8_t>(
+        (static_cast<unsigned>(stage0) + 3u) % classic_team_kit_count);
+    const ClassicTeamKit home_kit = input.sprite_pack
+        ? input.sprite_pack->team_kit(0u, false)
+        : default_team_kit(0u, false);
+    const ClassicTeamKit away_kit = input.sprite_pack
+        ? input.sprite_pack->team_kit(away_id, away_id == 0u)
+        : default_team_kit(away_id, away_id == 0u);
+
+    out.display_left_kit = input.left_is_home ? home_kit : away_kit;
+    out.display_right_kit = input.left_is_home ? away_kit : home_kit;
+    out.attacker_kit = input.attacker_on_display_left ? out.display_left_kit : out.display_right_kit;
+    out.defender_kit = input.attacker_on_display_left ? out.display_right_kit : out.display_left_kit;
+
+    out.direction_chevron = input.attacker_on_display_left ? L"\u25B6" : L"\u25C0";
+
+    const std::uint8_t atk_pwr_pct = input.attacker_on_display_left
+        ? input.left_power_pct
+        : static_cast<std::uint8_t>(100u - std::min<unsigned>(100u, input.left_power_pct));
+
+    const auto beat = input.beat_kind.value_or(ClassicDuelCutInBeatKind::none);
+    if (input.goal_celebration || beat == ClassicDuelCutInBeatKind::goal_celebration) {
+        out.kind = ClassicDuelClashOutcomeKind::goal;
+        out.accent_color = ClassicRgbaColor{242u, 202u, 82u, 255u};
+        out.outcome_pill = std::wstring(classic_cutin_pick(
+            lang, L"GOAL!", L"\u0647\u062F\u0641!", L"\u30B4\u30FC\u30EB\uFF01"));
+    } else if (input.is_stunned_keeper || beat == ClassicDuelCutInBeatKind::stunned_keeper) {
+        out.kind = ClassicDuelClashOutcomeKind::deflected;
+        out.accent_color = ClassicRgbaColor{246u, 162u, 72u, 255u};
+        out.outcome_pill = std::wstring(classic_cutin_pick(
+            lang, L"DEFLECTED", L"\u0625\u0628\u0639\u0627\u062F \u0645\u0631\u062A\u062F", L"\u5F3E\u304D\u8FD4\u3057"));
+    } else if (input.is_keeper_outlet || beat == ClassicDuelCutInBeatKind::keeper_outlet) {
+        out.kind = ClassicDuelClashOutcomeKind::saved;
+        out.accent_color = ClassicRgbaColor{110u, 235u, 168u, 255u};
+        out.outcome_pill = std::wstring(classic_cutin_pick(
+            lang, L"SAVED", L"\u062A\u0635\u062F\u0651\u064A \u062D\u0627\u0633\u0645", L"\u30BB\u30FC\u30D6\uFF01"));
+    } else if (input.is_keeper_duel || beat == ClassicDuelCutInBeatKind::keeper_duel) {
+        if (atk_pwr_pct < 55u) {
+            out.kind = ClassicDuelClashOutcomeKind::saved;
+            out.accent_color = ClassicRgbaColor{110u, 235u, 168u, 255u};
+            out.outcome_pill = std::wstring(classic_cutin_pick(
+                lang, L"SAVED", L"\u062A\u0635\u062F\u0651\u064A \u062D\u0627\u0633\u0645", L"\u30BB\u30FC\u30D6\uFF01"));
+        } else {
+            out.kind = ClassicDuelClashOutcomeKind::deflected;
+            out.accent_color = ClassicRgbaColor{246u, 162u, 72u, 255u};
+            out.outcome_pill = std::wstring(classic_cutin_pick(
+                lang, L"DEFLECTED", L"\u0625\u0628\u0639\u0627\u062F \u0645\u0631\u062A\u062F", L"\u5F3E\u304D\u8FD4\u3057"));
+        }
+    } else if (beat == ClassicDuelCutInBeatKind::defender_clash ||
+               (!input.is_special_move && atk_pwr_pct >= 55u)) {
+        out.kind = ClassicDuelClashOutcomeKind::breakthrough;
+        out.accent_color = ClassicRgbaColor{112u, 226u, 246u, 255u};
+        out.outcome_pill = std::wstring(classic_cutin_pick(
+            lang, L"BREAKTHROUGH", L"\u0627\u062E\u062A\u0631\u0627\u0642", L"\u7A81\u7834\uFF01"));
+    } else if (input.is_special_move) {
+        out.kind = ClassicDuelClashOutcomeKind::clash;
+        out.accent_color = ClassicRgbaColor{236u, 88u, 88u, 255u};
+        out.outcome_pill = std::wstring(classic_cutin_pick(
+            lang, L"SPECIAL CLASH", L"\u0635\u062F\u0627\u0645 \u062E\u0627\u0635", L"\u5FC5\u6BBA\u5BFE\u6C7A"));
+    } else {
+        out.kind = ClassicDuelClashOutcomeKind::clash;
+        out.accent_color = ClassicRgbaColor{242u, 202u, 82u, 255u};
+        out.outcome_pill = std::wstring(classic_cutin_pick(
+            lang, L"DUEL CLASH", L"\u0645\u0648\u0627\u062C\u0647\u0629", L"\u4E00\u5BFE\u4E00"));
+    }
+
+    auto wrap_num = [rtl](std::wstring_view raw) -> std::wstring {
+        if (!rtl) {
+            return std::wstring(raw);
+        }
+        return L"\u202A" + std::wstring(raw) + L"\u202C";
+    };
+
+    const std::wstring atk_pw_str = wrap_num(std::to_wstring(input.attacker_power));
+    out.move_power_pill = std::wstring(classic_cutin_pick(
+        lang, L"PWR ", L"\u0627\u0644\u0642\u0648\u0629 ", L"\u5A01\u529B ")) + atk_pw_str;
+
+    const int delta = static_cast<int>(input.attacker_power) - static_cast<int>(input.defender_power);
+    const std::wstring sign = (delta >= 0) ? L"+" : L"-";
+    const std::wstring abs_str = std::to_wstring(std::abs(delta));
+    out.clash_delta_tag = wrap_num(sign + abs_str);
+
+    const auto role_for = [&](bool is_atk) -> std::wstring {
+        if (is_atk) {
+            return std::wstring(classic_cutin_pick(
+                lang, L"ATK", L"\u0645\u0647\u0627\u062C\u0645", L"\u653B\u6483"));
+        }
+        if (input.is_keeper_duel || input.is_keeper_outlet || input.is_stunned_keeper) {
+            return std::wstring(classic_cutin_pick(
+                lang, L"GK", L"\u062D\u0627\u0631\u0633", L"\u30AD\u30FC\u30D1\u30FC"));
+        }
+        return std::wstring(classic_cutin_pick(
+            lang, L"DEF", L"\u0645\u062F\u0627\u0641\u0639", L"\u5B88\u5099"));
+    };
+    out.left_role_badge = role_for(input.attacker_on_display_left);
+    out.right_role_badge = role_for(!input.attacker_on_display_left);
+
+    return out;
+}
+
 } // namespace captain

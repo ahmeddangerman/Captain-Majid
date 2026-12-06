@@ -3527,6 +3527,85 @@ void check_sprint10_wave_a_live_hud_carrier_and_toasts_gl33(SDL_Renderer* render
         gl_ctx.reset();
     }
 }
+
+void check_sprint10_wave_b_duel_clash_and_keeper_gl33(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+    Options wb_opts=options;
+    wb_opts.difficulty="story";
+    wb_opts.mod_pack=kit_dir;
+
+    // 1. AR(RTL) Keeper Duel Clash Card: 3px right active edge + kit swatches + outcome ribbon.
+    {
+        Options ar_opts=wb_opts;
+        ar_opts.duel_preview=true;
+        auto m=std::make_unique<Match>();
+        load(*m,ar_opts);
+        m->language=ClassicLanguage::arabic;
+        m->state.session.current.field.ball_owner=10u;
+        m->state.session.action=ActionContext{};
+        m->state.session.action->action=0u;
+        m->state.session.action->power=220u;
+        m->state.session.area_contact=AreaContactContext{};
+        m->state.session.area_contact->defender_power=260u;
+        present(renderer,960,*m,false,{},false);
+        // RTL pitch x=359, w=575 -> duel card bx=373, by=154, bw=547, bh=158 -> right edge strip x=916..918.
+        require(any_pixel_color(surface,915,160,920,308,SDL_Color{110,235,168,255}) ||
+                any_pixel_color(surface,915,160,920,308,SDL_Color{246,162,72,255}),
+                "Sprint 10 Wave B AR Duel Card missing right 3px clash active edge strip");
+        // Outcome ribbon around rib_y=by+bh-25 = 287..305.
+        require(any_pixel_color(surface,460,287,840,305,gold),
+                "Sprint 10 Wave B AR Duel Card missing move power pill border");
+    }
+
+    // 2. Live OpenGL 3.3 Core Showcase EN Special Move Clash / Keeper Reaction card.
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=wb_opts;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->extras.set_render_check_active(true);
+        gm->language=ClassicLanguage::english;
+        gm->state.session.current.field.ball_owner=10u;
+        gm->state.session.action=ActionContext{};
+        gm->state.session.action->action=0u;
+        gm->state.session.action->power=270u;
+        gm->state.session.action->move_flags=1u;
+        gm->state.session.area_contact=AreaContactContext{};
+        gm->state.session.area_contact->defender_power=195u;
+        gm->duel_cutin.set_preview_beat(ClassicDuelCutInBeatKind::keeper_duel,gm->state,true);
+
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+
+        const auto lay_en=compute_classic_duel_cutin_layout(26,144,575,345,false,true,false);
+        // Left 3px active edge strip at lay_en.card.x + 1..3.
+        require(any_pixel_color(surface,lay_en.card.x+1,lay_en.card.y+6,lay_en.card.x+4,lay_en.card.bottom()-6,
+                                SDL_Color{110,235,168,255}) ||
+                any_pixel_color(surface,lay_en.card.x+1,lay_en.card.y+6,lay_en.card.x+4,lay_en.card.bottom()-6,
+                                SDL_Color{246,162,72,255}),
+                "Sprint 10 Wave B GL33 EN Cut-In missing left 3px active edge strip");
+        // Move power pill under left attacker portrait.
+        require(any_pixel_color(surface,lay_en.left_portrait.x,lay_en.left_portrait.bottom()+20,
+                                lay_en.left_portrait.right(),lay_en.left_portrait.bottom()+36,gold),
+                "Sprint 10 Wave B GL33 EN Cut-In missing attacker move power pill");
+
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 10 Wave B GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave B Sprint 10 Duel Clash & Keeper Reaction overlays active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 10 Wave B shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -3635,6 +3714,7 @@ int main(int argc,char** argv) {
         check_sprint9_wave_c_title_mode_selector_gl33(renderer.get(),surface.get(),options);
         check_sprint9_wave_d_replay_and_save_browser_gl33(renderer.get(),surface.get(),options);
         check_sprint10_wave_a_live_hud_carrier_and_toasts_gl33(renderer.get(),surface.get(),options);
+        check_sprint10_wave_b_duel_clash_and_keeper_gl33(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

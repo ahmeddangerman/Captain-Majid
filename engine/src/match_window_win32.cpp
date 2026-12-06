@@ -2430,16 +2430,38 @@ void step_classic_win32_tactics_tab(App& app,int physical_delta,bool is_cycle) {
 void render_classic_duel_action_card(HDC dc,const App& app,const MatchRuntimeState& state,ClassicLanguage language,int pitch_left) {
  const auto duel=app.extras.duel_overlay().build_snapshot(state,language,app.mod_manager.name_overrides(language));
  if(!duel.active)return;
+ const bool rebirth_fx=app.extras.difficulty().id!=agy::DifficultyProfileId::original;
+ ClassicDuelClashOutcomeInput clash_in{};
+ clash_in.active=rebirth_fx;
+ clash_in.is_keeper_duel=duel.is_keeper_duel;
+ clash_in.is_special_move=duel.is_special_move;
+ clash_in.goal_celebration=duel.goal_celebration;
+ clash_in.attacker_on_display_left=duel.display_left.is_attacker;
+ clash_in.left_is_home=duel.display_left.is_home;
+ clash_in.attacker_power=duel.display_left.is_attacker ? duel.display_left.power : duel.display_right.power;
+ clash_in.defender_power=duel.display_left.is_attacker ? duel.display_right.power : duel.display_left.power;
+ clash_in.left_power_pct=duel.left_power_pct;
+ clash_in.stage_zero_based=app.extras.selected_campaign_stage();
+ clash_in.sprite_pack=app.sprite_renderer ? &*app.sprite_renderer : nullptr;
+ clash_in.language=language;
+ const auto clash_view=build_classic_duel_clash_outcome_view(clash_in);
+
  const bool rtl=duel.right_to_left;
  const UINT reading=rtl ? DT_RTLREADING : 0;
  const UINT left_align=DT_TOP|reading|DT_LEFT;
  const UINT right_align=DT_TOP|reading|DT_RIGHT;
  const UINT centered=DT_TOP|DT_CENTER|reading;
- const int bx=pitch_left+26,by=pitch_y+14,bw=pitch_w-52,bh=154;
- const COLORREF border_col=(duel.goal_celebration || duel.is_special_move) ? gold : paper;
+ const int bx=pitch_left+26,by=pitch_y+14,bw=pitch_w-52,bh=clash_view.active ? 178 : 154;
+ const COLORREF acc_col=RGB(clash_view.accent_color.r,clash_view.accent_color.g,clash_view.accent_color.b);
+ const COLORREF border_col=(duel.goal_celebration || duel.is_special_move) ? gold : (clash_view.active ? acc_col : paper);
  fill(dc,bx,by,bw,bh,ink);
  outline(dc,bx,by,bw,bh,border_col,3);
  outline(dc,bx+4,by+4,bw-8,bh-8,duel.is_special_move ? away : RGB(76,120,140),1);
+ if(clash_view.active) {
+  const int ew=static_cast<int>(clash_view.active_edge_thickness_px);
+  const int ex=clash_view.active_edge_on_right ? (bx+bw-3-ew) : (bx+3);
+  fill(dc,ex,by+4,ew,std::max(8,bh-8),acc_col);
+ }
 
  int top_y=by+8;
  if(duel.goal_celebration && !duel.goal_header.empty()) {
@@ -2454,6 +2476,16 @@ void render_classic_duel_action_card(HDC dc,const App& app,const MatchRuntimeSta
  const int rx=bx+bw-14-p_size;
  render_classic_story_portrait_card(dc,app,duel.display_left.portrait,lx,top_y+4,p_size);
  render_classic_story_portrait_card(dc,app,duel.display_right.portrait,rx,top_y+4,p_size);
+ if(clash_view.active) {
+  const int role_y=top_y+4+p_size+3;
+  auto draw_role=[&](int px,const std::wstring& rtxt) {
+   fill(dc,px,role_y,p_size,16,RGB(20,46,64));
+   outline(dc,px,role_y,p_size,16,RGB(92,152,180),1);
+   label(dc,rtxt,px+2,role_y+1,p_size-4,14,10,paper,true,centered,true);
+  };
+  draw_role(lx,clash_view.left_role_badge);
+  draw_role(rx,clash_view.right_role_badge);
+ }
 
  const int mid_x=lx+p_size+12;
  const int mid_w=std::max(160,rx-mid_x-12);
@@ -2480,8 +2512,24 @@ void render_classic_duel_action_card(HDC dc,const App& app,const MatchRuntimeSta
  const int row_y=top_y+30;
  const COLORREF l_col=duel.display_left.is_home ? RGB(132,212,252) : RGB(255,164,152);
  const COLORREF r_col=duel.display_right.is_home ? RGB(132,212,252) : RGB(255,164,152);
- label(dc,duel.display_left.name,mid_x,row_y,half_w,22,15,l_col,true,left_align,true);
- label(dc,duel.display_right.name,mid_x+half_w+12,row_y,half_w,22,15,r_col,true,right_align,true);
+ if(clash_view.active && half_w>=80) {
+  auto draw_kit=[&](int kx,int ky,const ClassicTeamKit& k) {
+   fill(dc,kx,ky,9,12,RGB(k.jersey_primary.r,k.jersey_primary.g,k.jersey_primary.b));
+   fill(dc,kx+9,ky,5,12,RGB(k.jersey_secondary.r,k.jersey_secondary.g,k.jersey_secondary.b));
+   outline(dc,kx,ky,14,12,RGB(214,226,236),1);
+  };
+  draw_kit(mid_x,row_y+4,clash_view.display_left_kit);
+  draw_kit(mid_x+mid_w-14,row_y+4,clash_view.display_right_kit);
+  const int chev_x=mid_x+half_w-4;
+  fill(dc,chev_x,row_y+2,20,16,RGB(22,46,66));
+  outline(dc,chev_x,row_y+2,20,16,acc_col,1);
+  label(dc,clash_view.direction_chevron,chev_x+1,row_y+3,18,14,11,acc_col,true,DT_TOP|DT_CENTER,true);
+  label(dc,duel.display_left.name,mid_x+18,row_y,half_w-26,22,15,l_col,true,left_align,true);
+  label(dc,duel.display_right.name,mid_x+half_w+20,row_y,half_w-38,22,15,r_col,true,right_align,true);
+ } else {
+  label(dc,duel.display_left.name,mid_x,row_y,half_w,22,15,l_col,true,left_align,true);
+  label(dc,duel.display_right.name,mid_x+half_w+12,row_y,half_w,22,15,r_col,true,right_align,true);
+ }
 
  const std::wstring l_stats=duel.display_left.lv_label+L"  \u00B7  "+duel.display_left.guts_label;
  const std::wstring r_stats=duel.display_right.lv_label+L"  \u00B7  "+duel.display_right.guts_label;
@@ -2489,14 +2537,31 @@ void render_classic_duel_action_card(HDC dc,const App& app,const MatchRuntimeSta
  label(dc,r_stats,mid_x+half_w+12,row_y+22,half_w,20,13,paper,false,right_align,true);
 
  // Live Guts / Power Clash Bar
- const int bar_y=by+bh-44;
+ const int bar_y=clash_view.active ? (by+bh-64) : (by+bh-44);
  const int bar_h=12;
  fill(dc,mid_x,bar_y,mid_w,bar_h,RGB(24,44,58));
  const int l_w=(mid_w*static_cast<int>(duel.left_power_pct))/100;
  fill(dc,mid_x,bar_y,l_w,bar_h,duel.display_left.is_home ? home : away);
  fill(dc,mid_x+l_w,bar_y,mid_w-l_w,bar_h,duel.display_right.is_home ? home : away);
  outline(dc,mid_x,bar_y,mid_w,bar_h,gold,1);
- label(dc,duel.power_clash_label,mid_x,bar_y+14,mid_w,20,13,gold,true,centered,true);
+ label(dc,duel.power_clash_label,mid_x,bar_y+13,mid_w,18,13,gold,true,centered,true);
+
+ if(clash_view.active) {
+  const int rib_y=by+bh-28;
+  const int rib_h=20;
+  const int pwr_w=std::clamp((mid_w*38)/100,72,std::max(72,mid_w-96));
+  const int out_w=std::max(70,mid_w-pwr_w-8);
+  const int pwr_x=rtl ? (mid_x+out_w+8) : mid_x;
+  const int out_x=rtl ? mid_x : (mid_x+pwr_w+8);
+  fill(dc,pwr_x,rib_y,pwr_w,rib_h,RGB(24,52,72));
+  outline(dc,pwr_x,rib_y,pwr_w,rib_h,gold,1);
+  label(dc,clash_view.move_power_pill,pwr_x+4,rib_y+2,std::max(16,pwr_w-8),rib_h-4,11,gold,true,centered,true);
+
+  fill(dc,out_x,rib_y,out_w,rib_h,RGB(22,42,60));
+  outline(dc,out_x,rib_y,out_w,rib_h,acc_col,1);
+  fill(dc,rtl ? (out_x+out_w-4) : (out_x+2),rib_y+2,2,rib_h-4,acc_col);
+  label(dc,clash_view.outcome_pill,out_x+6,rib_y+2,std::max(16,out_w-12),rib_h-4,11,acc_col,true,centered,true);
+ }
 }
 void render_classic_duel_cutin_card(HDC dc,const App& app,ClassicLanguage language,int pitch_left) {
  const auto view=app.duel_cutin.build_view(language,app.mod_manager.name_overrides(language));
@@ -2512,6 +2577,25 @@ void render_classic_duel_cutin_card(HDC dc,const App& app,ClassicLanguage langua
  const bool has_tact=!view.tactical_badge.empty();
  const auto lay=compute_classic_duel_cutin_layout(
   pitch_left,pitch_y,pitch_w,pitch_h,rtl,has_spec,has_tact);
+ const bool rebirth_fx=app.extras.difficulty().id!=agy::DifficultyProfileId::original;
+ ClassicDuelClashOutcomeInput clash_in{};
+ clash_in.active=rebirth_fx;
+ clash_in.is_keeper_duel=view.is_keeper_beat || view.is_keeper_dive_freeze;
+ clash_in.is_special_move=view.is_special_move;
+ clash_in.goal_celebration=(view.beat_kind==ClassicDuelCutInBeatKind::goal_celebration || view.is_goal_flash);
+ clash_in.is_keeper_outlet=(view.beat_kind==ClassicDuelCutInBeatKind::keeper_outlet);
+ clash_in.is_stunned_keeper=(view.beat_kind==ClassicDuelCutInBeatKind::stunned_keeper);
+ clash_in.attacker_on_display_left=view.attacker_on_display_left;
+ clash_in.left_is_home=view.display_left.is_home;
+ clash_in.attacker_power=view.attacker_on_display_left ? view.display_left.power : view.display_right.power;
+ clash_in.defender_power=view.attacker_on_display_left ? view.display_right.power : view.display_left.power;
+ clash_in.left_power_pct=view.left_power_pct;
+ clash_in.stage_zero_based=app.extras.selected_campaign_stage();
+ clash_in.beat_kind=view.beat_kind;
+ clash_in.sprite_pack=app.sprite_renderer ? &*app.sprite_renderer : nullptr;
+ clash_in.language=language;
+ const auto clash_view=build_classic_duel_clash_outcome_view(clash_in);
+ const COLORREF clash_acc=RGB(clash_view.accent_color.r,clash_view.accent_color.g,clash_view.accent_color.b);
  const int bx=lay.card.x,by=lay.card.y,bw=lay.card.w,bh=lay.card.h;
 
  COLORREF border_col=gold;
@@ -2577,6 +2661,11 @@ void render_classic_duel_cutin_card(HDC dc,const App& app,ClassicLanguage langua
 
  outline(dc,bx,by,bw,bh,border_col,view.hitstop_active ? 4 : 3);
  outline(dc,bx+4,by+4,bw-8,bh-8,inner_col,1);
+ if(clash_view.active) {
+  const int ew=static_cast<int>(clash_view.active_edge_thickness_px);
+  const int ex=clash_view.active_edge_on_right ? (bx+bw-3-ew) : (bx+3);
+  fill(dc,ex,by+4,ew,std::max(8,bh-8),clash_acc);
+ }
 
  fill(dc,lay.beat_badge.x,lay.beat_badge.y,lay.beat_badge.w,lay.beat_badge.h,badge_bg);
  outline(dc,lay.beat_badge.x,lay.beat_badge.y,lay.beat_badge.w,lay.beat_badge.h,border_col,1);
@@ -2651,8 +2740,39 @@ void render_classic_duel_cutin_card(HDC dc,const App& app,ClassicLanguage langua
 
  const COLORREF l_col=view.display_left.is_home ? RGB(132,212,252) : RGB(255,164,152);
  const COLORREF r_col=view.display_right.is_home ? RGB(132,212,252) : RGB(255,164,152);
- label(dc,view.display_left.name,lay.left_actor_name.x,lay.left_actor_name.y,lay.left_actor_name.w,lay.left_actor_name.h,14,l_col,true,left_align,true);
- label(dc,view.display_right.name,lay.right_actor_name.x,lay.right_actor_name.y,lay.right_actor_name.w,lay.right_actor_name.h,14,r_col,true,right_align,true);
+ if(clash_view.active && lay.left_actor_name.w>=80 && lay.right_actor_name.w>=80) {
+  auto draw_kit=[&](int kx,int ky,const ClassicTeamKit& k) {
+   fill(dc,kx,ky,9,12,RGB(k.jersey_primary.r,k.jersey_primary.g,k.jersey_primary.b));
+   fill(dc,kx+9,ky,5,12,RGB(k.jersey_secondary.r,k.jersey_secondary.g,k.jersey_secondary.b));
+   outline(dc,kx,ky,14,12,RGB(214,226,236),1);
+  };
+  draw_kit(lay.left_actor_name.x,lay.left_actor_name.y+3,clash_view.display_left_kit);
+  draw_kit(lay.right_actor_name.right()-14,lay.right_actor_name.y+3,clash_view.display_right_kit);
+  const int chev_cx=lay.left_actor_name.right()+(lay.right_actor_name.x-lay.left_actor_name.right())/2;
+  const int chev_x=chev_cx-10;
+  const int chev_y=lay.left_actor_name.y+1;
+  fill(dc,chev_x,chev_y,20,16,RGB(22,46,66));
+  outline(dc,chev_x,chev_y,20,16,clash_acc,1);
+  label(dc,clash_view.direction_chevron,chev_x+1,chev_y+1,18,14,11,clash_acc,true,DT_TOP|DT_CENTER,true);
+  label(dc,view.display_left.name,lay.left_actor_name.x+18,lay.left_actor_name.y,lay.left_actor_name.w-28,lay.left_actor_name.h,14,l_col,true,left_align,true);
+  label(dc,view.display_right.name,lay.right_actor_name.x+10,lay.right_actor_name.y,lay.right_actor_name.w-28,lay.right_actor_name.h,14,r_col,true,right_align,true);
+ } else {
+  label(dc,view.display_left.name,lay.left_actor_name.x,lay.left_actor_name.y,lay.left_actor_name.w,lay.left_actor_name.h,14,l_col,true,left_align,true);
+  label(dc,view.display_right.name,lay.right_actor_name.x,lay.right_actor_name.y,lay.right_actor_name.w,lay.right_actor_name.h,14,r_col,true,right_align,true);
+ }
+ if(clash_view.active) {
+  const int sub_y=lay.left_portrait.bottom()+22;
+  if(sub_y+16<=lay.progress_bar.y-2) {
+   const auto& atk_r=view.attacker_on_display_left ? lay.left_portrait : lay.right_portrait;
+   const auto& def_r=view.attacker_on_display_left ? lay.right_portrait : lay.left_portrait;
+   fill(dc,atk_r.x,sub_y,atk_r.w,16,RGB(24,52,72));
+   outline(dc,atk_r.x,sub_y,atk_r.w,16,gold,1);
+   label(dc,clash_view.move_power_pill,atk_r.x+2,sub_y+1,std::max(12,atk_r.w-4),14,10,gold,true,centered,true);
+   fill(dc,def_r.x,sub_y,def_r.w,16,RGB(20,44,62));
+   outline(dc,def_r.x,sub_y,def_r.w,16,clash_acc,1);
+   label(dc,clash_view.clash_delta_tag,def_r.x+2,sub_y+1,std::max(12,def_r.w-4),14,10,clash_acc,true,centered,true);
+  }
+ }
 
  const std::wstring l_stats=view.display_left.lv_label+L"  \u00B7  "+view.display_left.guts_label;
  const std::wstring r_stats=view.display_right.lv_label+L"  \u00B7  "+view.display_right.guts_label;
@@ -6003,7 +6123,8 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
    app.foundation.active_backend_kind()==RenderBackendKind::opengl_33_core;
   const auto tv=build_classic_live_hud_toast_view(
    wk,bm_chk.active,bm_chk.title_line,shd_on,app.extras.shader_label(language),language);
-  if(tv.active && !app.duel_cutin.active()) {
+  if(tv.active && !app.duel_cutin.active() &&
+     !app.extras.duel_overlay().build_snapshot(state,language).active) {
    const auto tr=compute_classic_live_hud_toast_rect(
     pitch_left,pitch_y,pitch_w,tv.right_to_left,et_chk.active,bm_chk.active,
     halo_chk.active && !halo_chk.ticker_text.empty());
