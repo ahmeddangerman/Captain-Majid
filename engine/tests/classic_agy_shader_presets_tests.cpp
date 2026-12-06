@@ -6078,17 +6078,18 @@ void test_sprint7_wave_a_mod_browser_audio_and_shader_cycle() {
             "examples" / "rebirth_showcase_kit";
     }
     CHECK(std::filesystem::exists(kit_dir / "shaders" / "retro_scanlines_vignette.glsl"));
+    CHECK(std::filesystem::exists(kit_dir / "shaders" / "stadium_golden_hour.glsl"));
 
-    // 1. Mod card inspection discovers 2 validated shaders cleanly across EN/AR/JA.
+    // 1. Mod card inspection discovers 3 validated shaders cleanly across EN/AR/JA.
     const auto ins_en = captain::build_classic_mod_pack_card_inspect_decor(kit_dir, captain::ClassicLanguage::english);
     const auto ins_ar = captain::build_classic_mod_pack_card_inspect_decor(kit_dir, captain::ClassicLanguage::arabic);
     const auto ins_ja = captain::build_classic_mod_pack_card_inspect_decor(kit_dir, captain::ClassicLanguage::japanese);
-    CHECK(ins_en.validated_shader_count == 2u && !ins_en.has_audio_pack && ins_en.shader_count_badge == L"2 Shaders");
-    CHECK(ins_ar.shader_count_badge.find(L"2") != std::wstring::npos &&
+    CHECK(ins_en.validated_shader_count == 3u && !ins_en.has_audio_pack && ins_en.shader_count_badge == L"3 Shaders");
+    CHECK(ins_ar.shader_count_badge.find(L"3") != std::wstring::npos &&
           ins_ar.shader_count_badge.find(L"\u0645\u0638\u0644\u0651\u0644") != std::wstring::npos);
-    CHECK(ins_ja.shader_count_badge == L"2\u30B7\u30A7\u30FC\u30C0\u30FC");
+    CHECK(ins_ja.shader_count_badge == L"3\u30B7\u30A7\u30FC\u30C0\u30FC");
 
-    // 2. Audio source & GLSL summary strip + cyclic night_stadium_bloom <-> retro_scanlines_vignette swap.
+    // 2. Audio source & GLSL summary strip + cyclic night_stadium_bloom -> retro_scanlines_vignette -> stadium_golden_hour swap.
     captain::ClassicAudioMixer mixer{};
     captain::ClassicHostFoundationRuntime rt{};
     captain::ClassicFoundationHostConfig cfg{};
@@ -6116,7 +6117,9 @@ void test_sprint7_wave_a_mod_browser_audio_and_shader_cycle() {
         CHECK(sum1_en.active_shader_badge == L"GLSL: retro_scanlines_vignette");
 
         const auto cyc2 = captain::cycle_classic_mod_custom_shader(rt, kit_dir, captain::ClassicLanguage::english);
-        CHECK(cyc2.switched && cyc2.shader_name == "night_stadium_bloom");
+        CHECK(cyc2.switched && cyc2.shader_name == "stadium_golden_hour");
+        const auto cyc3 = captain::cycle_classic_mod_custom_shader(rt, kit_dir, captain::ClassicLanguage::english);
+        CHECK(cyc3.switched && cyc3.shader_name == "night_stadium_bloom");
     }
 
     // 3. Original lockout strictly suppresses custom mod shader cycling & marks summary locked.
