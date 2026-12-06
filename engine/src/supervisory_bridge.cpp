@@ -365,6 +365,7 @@ std::string serialize_telemetry_snapshot_json(
     snap += ",\"recent_sim_events\":" + serialize_sim_events_summary(s.recent_sim_events);
     snap += ",\"script_hooks\":" + serialize_script_hooks_telemetry(s.script_hooks);
     snap += ",\"weather_blend_pct\":" + format_double(original_rules_locked ? 0.0 : s.weather_blend_pct);
+    snap += ",\"tension_scalar\":" + format_double(original_rules_locked ? 1.0 : s.tension_scalar);
     snap += "}";
     return snap;
 }
@@ -656,6 +657,7 @@ SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
         snap.script_hooks = *script_hooks;
     }
     snap.weather_blend_pct = original_rules_locked ? 0.0 : static_cast<double>(ecs.weather_blend_pct());
+    snap.tension_scalar = original_rules_locked ? 1.0 : static_cast<double>(ecs.tension_scalar());
     return snap;
 }
 
@@ -1267,6 +1269,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         float contrast = 0.0f;
         float sched_pct = 0.0f;
         std::size_t active_emitters = 0u;
+        double tension_val = 1.0;
         if (external_ecs_ != nullptr) {
             u_time_sec = static_cast<float>(external_ecs_->sync_count()) / 60.0f;
             if (const auto ball_tx = external_ecs_->transforms().read(kBallEntityId)) {
@@ -1288,6 +1291,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
                 chromatic = env.chromatic_pulse;
                 contrast = env.contrast_boost;
                 sched_pct = external_ecs_->last_lighting_schedule_progress_pct();
+                tension_val = static_cast<double>(external_ecs_->tension_scalar());
                 const auto& ems = external_ecs_->emitters();
                 for (std::size_t i = 0u; i < ems.size(); ++i) {
                     if (ems.active[i] != 0u) {
@@ -1305,6 +1309,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         res += ",\"chromatic_pulse\":" + format_double(chromatic);
         res += ",\"contrast_boost\":" + format_double(contrast);
         res += ",\"lighting_schedule_progress_pct\":" + format_double(sched_pct);
+        res += ",\"tension_scalar\":" + format_double(tension_val);
         res += ",\"active_emitter_count\":" + std::to_string(active_emitters);
         res += "}";
         return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};

@@ -109,6 +109,11 @@ public:
     bool trigger_weather_effect(
         StadiumWeatherKind kind,
         float intensity = 1.0f);
+    bool trigger_audio_cutin_pulse(
+        float intensity,
+        SimTeamSide team_side = SimTeamSide::unknown,
+        float player_x = 128.0f,
+        float player_y = 120.0f) noexcept;
     std::optional<agy::BossMomentBannerText> active_boss_banner() const noexcept {
         return active_boss_banner_;
     }

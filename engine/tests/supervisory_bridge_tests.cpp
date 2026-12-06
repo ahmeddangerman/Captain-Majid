@@ -1110,11 +1110,21 @@ void test_export_fx_scene_json_and_telemetry_fields() {
     const std::string orig_tel = bridge.process_json_rpc_line(
         "{\"jsonrpc\":\"2.0\",\"id\":142,\"method\":\"get_telemetry\",\"params\":{}}");
     check(orig_tel.find("\"weather_blend_pct\":0.0000") != std::string::npos &&
+          orig_tel.find("\"tension_scalar\":1.0000") != std::string::npos &&
           orig_tel.find("\"last_triggered_pitch_zone\":\"none\"") != std::string::npos,
-        "Original mode get_telemetry reports weather_blend_pct=0 and last_triggered_pitch_zone=none");
+        "Original mode get_telemetry reports weather_blend_pct=0, tension_scalar=1, and last_triggered_pitch_zone=none");
 
-    // Rebirth: trigger center_zone, then start snow cross-fade and step 15 frames (50%), check telemetry!
+    // Rebirth: escalate clutch tension, trigger center_zone, then start snow cross-fade and step 15 frames (50%).
     bridge.set_original_rules_locked(false);
+    state->session.current.clock.remaining = 10u;
+    state->session.score = MatchScoreContext{1u, 1u, 0u};
+    state->session.current.field.ball_owner = 9u;
+    state->session.current.field.roster[9].level = 10u;
+    state->session.current.field.roster[9].stamina = 60u;
+    std::vector<MatchEvent> empty_ev;
+    for (int f = 0; f < 10; ++f) {
+        ecs->sync_from_simulation(*state, empty_ev, 1.0f / 60.0f, true);
+    }
     check(dispatcher->evaluate_pitch_zones(128u, 120u, 9u, *ecs, kBallEntityId, true) == 1u,
         "center_zone triggers in Rebirth mode");
     check(ecs->apply_weather_effect(StadiumWeatherKind::stadium_snow, 1.0f, true),
@@ -1128,9 +1138,15 @@ void test_export_fx_scene_json_and_telemetry_fields() {
         nullptr, nullptr, nullptr, nullptr, &sim_hooks));
     const std::string reb_tel = bridge.process_json_rpc_line(
         "{\"jsonrpc\":\"2.0\",\"id\":143,\"method\":\"get_telemetry\",\"params\":{}}");
+    const std::string reb_uniforms = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":144,\"method\":\"get_active_shader_uniforms\",\"params\":{}}");
     check(reb_tel.find("\"weather_blend_pct\":50.0000") != std::string::npos &&
+          reb_tel.find("\"tension_scalar\":1.") != std::string::npos &&
+          reb_tel.find("\"tension_scalar\":1.0000") == std::string::npos &&
+          reb_uniforms.find("\"tension_scalar\":1.") != std::string::npos &&
+          reb_uniforms.find("\"tension_scalar\":1.0000") == std::string::npos &&
           reb_tel.find("\"last_triggered_pitch_zone\":\"center_zone\"") != std::string::npos,
-        "Rebirth get_telemetry reports weather_blend_pct=50.0000 and last_triggered_pitch_zone=center_zone");
+        "Rebirth get_telemetry and get_active_shader_uniforms report weather_blend_pct=50.0000, escalated tension_scalar, and last_triggered_pitch_zone=center_zone");
 
     bridge.stop();
 }

@@ -513,6 +513,37 @@ void test_match_tension_presentation_modulator() {
         "match tension modulator scales shot shockwave radius_end cleanly in Rebirth mode");
 }
 
+void test_audio_cutin_pulse_hook() {
+    auto orig_ecs = std::make_unique<PresentationEcsWorld>();
+    check(!orig_ecs->trigger_audio_cutin_pulse(0.95f, SimTeamSide::home, 160.0f, 110.0f, false),
+        "Original mode bypasses trigger_audio_cutin_pulse");
+    check(orig_ecs->active_environment_lighting().flash_alpha == 0.0f &&
+          orig_ecs->active_camera_impulse().trauma == 0.0f &&
+          !orig_ecs->point_lights().contains(kAudioCutinPointLightEntityId),
+        "Original mode leaves flash, camera trauma, and cut-in light untouched");
+
+    auto reb_ecs = std::make_unique<PresentationEcsWorld>();
+    check(reb_ecs->trigger_audio_cutin_pulse(1.0f, SimTeamSide::home, 160.0f, 110.0f, true),
+        "Rebirth mode triggers trigger_audio_cutin_pulse cleanly");
+    const EnvironmentLightingState env = reb_ecs->active_environment_lighting();
+    const auto pt = reb_ecs->point_lights().read(kAudioCutinPointLightEntityId);
+    const auto pt_tx = reb_ecs->transforms().read(kAudioCutinPointLightEntityId);
+    check(env.flash_alpha > 0.0f && env.flash_alpha <= 0.0801f &&
+          reb_ecs->active_camera_impulse().trauma > 0.0f &&
+          pt.has_value() && pt->active && pt->intensity > 0.4f &&
+          pt_tx.has_value() && std::fabs(pt_tx->x - 160.0f) < 1e-3f &&
+          std::fabs(pt_tx->y - 110.0f) < 1e-3f,
+        "trigger_audio_cutin_pulse sets <=0.08 rim flash, trauma, and carrier PointLight2D");
+
+    for (int f = 0; f < 30; ++f) {
+        reb_ecs->step_presentation(1.0f / 60.0f);
+    }
+    const auto pt_after = reb_ecs->point_lights().read(kAudioCutinPointLightEntityId);
+    check(reb_ecs->active_environment_lighting().flash_alpha == 0.0f &&
+          pt_after.has_value() && !pt_after->active,
+        "cut-in rim flash and transient carrier PointLight2D decay automatically over step_presentation");
+}
+
 } // namespace
 
 int main() {
@@ -524,6 +555,7 @@ int main() {
         test_player_attached_lights_auras_chromatic_decay_and_camera_override();
         test_weather_cross_fade_interpolator();
         test_match_tension_presentation_modulator();
+        test_audio_cutin_pulse_hook();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

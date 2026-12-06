@@ -406,6 +406,44 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
     boss_dispatcher->set_emitter_profiles(showcase_snap->particle_emitters);
     boss_dispatcher->set_pitch_zones(showcase_snap->pitch_zones);
 
+    // Exercise live export_fx_scene_json -> import_fx_scene_json round-trip before steady loop.
+    {
+        SupervisoryBridge roundtrip_bridge(0u, false);
+        check(roundtrip_bridge.start(), "roundtrip bridge starts for benchmark invariant");
+        roundtrip_bridge.set_presentation_ecs(ecs.get());
+        roundtrip_bridge.set_boss_event_dispatcher(boss_dispatcher.get());
+        const std::string exp_rpc = roundtrip_bridge.process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"export_fx_scene_json\",\"params\":{}}");
+        const ClassicJsonParseResult exp_parsed = parse_classic_json(exp_rpc);
+        const ClassicJsonValue* exp_res = exp_parsed.ok ? exp_parsed.root.find("result") : nullptr;
+        const ClassicJsonValue* exp_json = exp_res != nullptr ? exp_res->find("json") : nullptr;
+        check(exp_json != nullptr && exp_json->type == ClassicJsonType::string,
+            "benchmark export_fx_scene_json extracts valid showcase pack JSON");
+
+        std::string esc_json = "\"";
+        for (const char ch : exp_json->string_value) {
+            if (ch == '\"') esc_json += "\\\"";
+            else if (ch == '\\') esc_json += "\\\\";
+            else if (ch == '\n') esc_json += "\\n";
+            else esc_json.push_back(ch);
+        }
+        esc_json.push_back('\"');
+
+        const std::string imp_rpc = roundtrip_bridge.process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":" + esc_json + "}}");
+        check(imp_rpc.find("\"accepted\":true") != std::string::npos,
+            "benchmark import_fx_scene_json accepts round-tripped showcase pack");
+        SoftwareRenderBackend rt_sw;
+        ClassicShaderPreset rt_shader{};
+        const auto rt_cmds = roundtrip_bridge.drain_commands();
+        check(rt_cmds.size() == 1u &&
+              apply_supervisory_command(rt_cmds[0], *ecs, &rt_sw, rt_shader, false, boss_dispatcher.get()) &&
+              boss_dispatcher->rule_count() == 6u &&
+              boss_dispatcher->pitch_zones().count == 2u,
+            "round-tripped import_fx_scene_json restores all 6 showcase rules and 2 pitch zones");
+        roundtrip_bridge.stop();
+    }
+
     auto state_kick = std::make_unique<MatchRuntimeState>();
     auto state_shot = std::make_unique<MatchRuntimeState>();
     auto state_goal = std::make_unique<MatchRuntimeState>();
@@ -458,8 +496,13 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
             bus->last_step_events_data(), kick_ev, 0u, *ecs, kBallEntityId, true);
     }
 
-    // Also reserve transient point light / spotlight / pitch zone emitter entities with warmup.
+    // Also reserve transient point light / spotlight / pitch zone / cut-in entities with warmup.
     state_goal->last_sequence = 20u;
+    state_goal->session.current.clock.remaining = 18u;
+    state_goal->session.score = MatchScoreContext{2u, 2u, 0u};
+    state_goal->session.current.field.ball_owner = 9u;
+    state_goal->session.current.field.roster[9].level = 12u;
+    state_goal->session.current.field.roster[9].stamina = 70u;
     const std::size_t goal_ev = bus->observe_step(*state_goal, step, true);
     ecs->sync_from_simulation(*state_goal, step.events, 1.0f / 60.0f, true);
     ecs->apply_sim_presentation_events(bus->last_step_events_data(), goal_ev, true);
@@ -468,6 +511,7 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
     (void)boss_dispatcher->evaluate_pitch_zones(210u, 120u, 9u, *ecs, kBallEntityId, true);
     (void)boss_dispatcher->evaluate_pitch_zones(128u, 120u, 0u, *ecs, kBallEntityId, true);
     (void)boss_dispatcher->evaluate_pitch_zones(40u, 40u, 0u, *ecs, kBallEntityId, true);
+    (void)ecs->trigger_audio_cutin_pulse(0.85f, SimTeamSide::home, 140.0f, 110.0f, true);
     (void)ecs->apply_weather_effect(StadiumWeatherKind::stadium_snow, 1.0f, true);
     boss_dispatcher->reset();
 
@@ -477,8 +521,8 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
     ecs->shockwave_rings().clear();
 
     // Run 10,000 consecutive steady-state frames: MemoryArena + SimPresentationEventBus +
-    // PresentationEcsWorld + WeatherCrossFade + PitchTriggerZone + SpotLight2D +
-    // ShockwaveRing + RenderCommandList + ArenaBudgetSnapshot.
+    // PresentationEcsWorld + MatchTension + AudioCutinPulse + WeatherCrossFade +
+    // PitchTriggerZone + SpotLight2D + ShockwaveRing + RenderCommandList + ArenaBudgetSnapshot.
     g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
     g_track_thread_heap_allocs = true;
 
@@ -490,6 +534,9 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
                 ? StadiumWeatherKind::stadium_snow
                 : StadiumWeatherKind::golden_overdrive;
             (void)ecs->apply_weather_effect(next_w, 1.0f, true);
+        }
+        if (frame % 30u == 0u) {
+            (void)ecs->trigger_audio_cutin_pulse(0.75f, SimTeamSide::home, 140.0f, 110.0f, true);
         }
 
         const std::uint64_t mod = frame % 3u;
@@ -769,6 +816,8 @@ void test_sprint4_architecture_invariants_and_original_lockout() {
     state->session.score = MatchScoreContext{1u, 0u, 0u};
     auto step = std::make_unique<MatchStepResult>();
     rt->consume_match_step(*state, *step, nullptr, true, 1.0f / 60.0f, true);
+    check(!rt->trigger_audio_cutin_pulse(1.0f, SimTeamSide::home, 128.0f, 120.0f),
+        "trigger_audio_cutin_pulse is strictly bypassed in Classic Original mode");
     const EnvironmentLightingState orig_env = rt->ecs().active_environment_lighting();
     check(rt->sim_event_bus().summary().total_emitted == 0u &&
           rt->boss_event_dispatcher().telemetry().triggers_fired == 0u &&

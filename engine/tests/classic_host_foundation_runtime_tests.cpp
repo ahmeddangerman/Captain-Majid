@@ -575,9 +575,20 @@ void test_runtime_custom_shader_rpc_rollback_and_sim_events_stream() {
         "runtime import_fx_scene_json swaps active pitch_zones atomically");
 
     rt->set_original_rules_locked(true);
-    check(rt->tension_scalar() == 1.0f,
-        "runtime tension_scalar locks strictly to 1.0f in Classic Original mode");
+    check(rt->tension_scalar() == 1.0f &&
+          !rt->trigger_audio_cutin_pulse(0.9f, SimTeamSide::home, 140.0f, 110.0f),
+        "runtime tension_scalar locks to 1.0f and trigger_audio_cutin_pulse is locked out in Classic Original mode");
     rt->set_original_rules_locked(false);
+
+    check(rt->trigger_audio_cutin_pulse(0.9f, SimTeamSide::home, 140.0f, 110.0f) &&
+          rt->ecs().active_environment_lighting().flash_alpha <= 0.0801f &&
+          rt->ecs().point_lights().contains(kAudioCutinPointLightEntityId),
+        "runtime trigger_audio_cutin_pulse pulses rim flash <= 0.08 and carrier PointLight2D in Rebirth mode");
+    const std::string reb_uni = rt->supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":112,\"method\":\"get_active_shader_uniforms\",\"params\":{}}");
+    check(reb_uni.find("\"tension_scalar\":1.") != std::string::npos &&
+          reb_uni.find("\"tension_scalar\":1.0000") == std::string::npos,
+        "runtime get_active_shader_uniforms exposes live tension_scalar");
 
     check(rt->supervisory_bridge()->process_json_rpc_line(
               "{\"jsonrpc\":\"2.0\",\"id\":107,\"method\":\"clear_pitch_zones\",\"params\":{}}")

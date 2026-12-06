@@ -145,6 +145,7 @@ struct SupervisoryTelemetrySnapshot {
     SimPresentationEventSummary recent_sim_events{};
     agy::BossScriptHooksTelemetry script_hooks{};
     double weather_blend_pct = 0.0;
+    double tension_scalar = 1.0;
 };
 
 SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(

@@ -1370,6 +1370,7 @@ void PresentationEcsWorld::sync_from_simulation(
         goalpost_sweep_phase_sec_ = 0.0f;
         tension_scalar_ = 1.0f;
         point_lights_.remove(kBallEntityId);
+        point_lights_.remove(kAudioCutinPointLightEntityId);
         spot_lights_.clear();
         emitters_.clear();
         boss_auras_.clear();
@@ -2015,12 +2016,15 @@ void PresentationEcsWorld::step_presentation(float dt_sec) {
         ++sr;
     }
 
-    // 8. Decay transient simulation event focus flash / spotlight without touching static stadium beams.
-    if (const auto flash_idx = point_lights_.find_index(kSimEventFlashPointLightEntityId)) {
-        const std::size_t fi = *flash_idx;
-        point_lights_.intensity[fi] = std::max(0.0f, point_lights_.intensity[fi] - 2.4f * dt_sec);
-        if (point_lights_.intensity[fi] <= 0.02f) {
-            point_lights_.active[fi] = 0u;
+    // 8. Decay transient simulation event & cut-in focus flash / spotlight without touching static beams.
+    for (const EntityId transient_pt_id :
+         {kSimEventFlashPointLightEntityId, kAudioCutinPointLightEntityId}) {
+        if (const auto flash_idx = point_lights_.find_index(transient_pt_id)) {
+            const std::size_t fi = *flash_idx;
+            point_lights_.intensity[fi] = std::max(0.0f, point_lights_.intensity[fi] - 2.4f * dt_sec);
+            if (point_lights_.intensity[fi] <= 0.02f) {
+                point_lights_.active[fi] = 0u;
+            }
         }
     }
     for (std::size_t slot = 0u; slot < 4u; ++slot) {
@@ -2138,6 +2142,75 @@ void PresentationEcsWorld::trigger_goalpost_celebration(
             particles_.gravity.push_back(0.0f);
         }
     }
+}
+
+bool PresentationEcsWorld::trigger_audio_cutin_pulse(
+    float intensity,
+    SimTeamSide team_side,
+    float player_x,
+    float player_y,
+    bool allow_rebirth_fx) noexcept {
+    if (!allow_rebirth_fx) {
+        return false;
+    }
+    const float clamped = std::clamp(std::isfinite(intensity) ? intensity : 0.0f, 0.0f, 1.0f);
+    if (clamped <= 0.001f) {
+        return true;
+    }
+    const float safe_x = std::clamp(std::isfinite(player_x) ? player_x : 128.0f, -256.0f, 512.0f);
+    const float safe_y = std::clamp(std::isfinite(player_y) ? player_y : 120.0f, -256.0f, 512.0f);
+
+    float r = 1.0f;
+    float g = 0.94f;
+    float b = 0.78f;
+    if (team_side == SimTeamSide::home) {
+        r = 0.78f;
+        g = 0.92f;
+        b = 1.0f;
+    } else if (team_side == SimTeamSide::away) {
+        r = 1.0f;
+        g = 0.78f;
+        b = 0.72f;
+    }
+
+    const float rim_flash = std::min(0.08f, 0.08f * clamped);
+    if (const auto env_idx = environment_lights_.find_index(kEnvironmentEntityId)) {
+        const std::size_t ei = *env_idx;
+        environment_lights_.flash_alpha[ei] = std::max(environment_lights_.flash_alpha[ei], rim_flash);
+        environment_lights_.flash_r[ei] = r;
+        environment_lights_.flash_g[ei] = g;
+        environment_lights_.flash_b[ei] = b;
+        environment_lights_.chromatic_pulse[ei] =
+            std::max(environment_lights_.chromatic_pulse[ei], 0.14f * clamped);
+        environment_lights_.contrast_boost[ei] =
+            std::max(environment_lights_.contrast_boost[ei], 0.10f * clamped);
+    } else {
+        EnvironmentLightingState env = active_environment_lighting();
+        env.flash_alpha = std::max(env.flash_alpha, rim_flash);
+        env.flash_r = r;
+        env.flash_g = g;
+        env.flash_b = b;
+        env.chromatic_pulse = std::max(env.chromatic_pulse, 0.14f * clamped);
+        env.contrast_boost = std::max(env.contrast_boost, 0.10f * clamped);
+        environment_lights_.upsert(kEnvironmentEntityId, env);
+    }
+
+    transforms_.upsert(
+        kAudioCutinPointLightEntityId,
+        Transform2D{safe_x, safe_y, 1.0f, 1.0f, 0.0f, 15u});
+    point_lights_.upsert(
+        kAudioCutinPointLightEntityId,
+        PointLight2D{0.0f, 0.0f, 44.0f + 16.0f * clamped, 0.55f * clamped, r, g, b, true});
+
+    if (const auto cam_idx = camera_impulses_.find_index(kCameraEntityId)) {
+        const std::size_t ci = *cam_idx;
+        camera_impulses_.trauma[ci] = clamp01(std::max(camera_impulses_.trauma[ci], 0.16f * clamped));
+    } else {
+        CameraImpulse cam = active_camera_impulse();
+        cam.trauma = clamp01(std::max(cam.trauma, 0.16f * clamped));
+        camera_impulses_.upsert(kCameraEntityId, cam);
+    }
+    return true;
 }
 
 void PresentationEcsWorld::apply_sim_presentation_events(

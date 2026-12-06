@@ -886,6 +886,17 @@ bool ClassicHostFoundationRuntime::trigger_weather_effect(
     return true;
 }
 
+bool ClassicHostFoundationRuntime::trigger_audio_cutin_pulse(
+    float intensity,
+    SimTeamSide team_side,
+    float player_x,
+    float player_y) noexcept {
+    if (!initialized_ || config_.original_rules_locked) {
+        return false;
+    }
+    return ecs_.trigger_audio_cutin_pulse(intensity, team_side, player_x, player_y, true);
+}
+
 bool ClassicHostFoundationRuntime::render_fx_and_lighting(
     ClassicRgbaSurface& target_surface,
     const ClassicPresentViewport& viewport,
@@ -1205,6 +1216,7 @@ SupervisoryTelemetrySnapshot ClassicHostFoundationRuntime::current_telemetry_sna
     snap.recent_sim_events = sim_event_bus_.summary();
     snap.script_hooks = boss_event_dispatcher_.telemetry();
     snap.weather_blend_pct = config_.original_rules_locked ? 0.0 : static_cast<double>(ecs_.weather_blend_pct());
+    snap.tension_scalar = config_.original_rules_locked ? 1.0 : static_cast<double>(ecs_.tension_scalar());
     return snap;
 }
 

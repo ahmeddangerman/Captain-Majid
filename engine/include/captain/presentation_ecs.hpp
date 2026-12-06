@@ -23,6 +23,7 @@ inline constexpr EntityId kDynamicFxEntityBase = 1000u;
 inline constexpr EntityId kStadiumFloodlightEntityBase = 2000u;
 inline constexpr EntityId kSimEventSpotLightEntityBase = 50000u;
 inline constexpr EntityId kSimEventFlashPointLightEntityId = 50010u;
+inline constexpr EntityId kAudioCutinPointLightEntityId = 50011u;
 inline constexpr EntityId kGoalpostSweepSpotLeftId = 50020u;
 inline constexpr EntityId kGoalpostSweepSpotRightId = 50021u;
 inline constexpr EntityId kBossEventEmitterEntityBase = 50040u;
@@ -573,6 +574,13 @@ public:
         SimTeamSide team_side,
         float intensity,
         bool allow_rebirth_fx);
+
+    bool trigger_audio_cutin_pulse(
+        float intensity,
+        SimTeamSide team_side,
+        float player_x,
+        float player_y,
+        bool allow_rebirth_fx = true) noexcept;
 
     EnvironmentLightingState active_environment_lighting() const noexcept;
     CameraImpulse active_camera_impulse() const noexcept;
