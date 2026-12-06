@@ -134,6 +134,15 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--tactics-subs-batch") {
         return captain::research::run_foul_and_clock_pack_batch("tacticssubs", argv[2]);
     }
+    if (argc == 3 && std::string(argv[1]) == "--aerial-loose-batch") {
+        return captain::research::run_foul_and_clock_pack_batch("aerialloose", argv[2]);
+    }
+    if (argc == 3 && std::string(argv[1]) == "--direct-keeper-batch") {
+        return captain::research::run_foul_and_clock_pack_batch("directkeeper", argv[2]);
+    }
+    if (argc == 3 && std::string(argv[1]) == "--stage-pursuit-batch") {
+        return captain::research::run_foul_and_clock_pack_batch("stagepursuit", argv[2]);
+    }
     if (argc == 3 && std::string(argv[1]) == "--foul-region-batch") {
         return captain::research::run_foul_and_clock_pack_batch("foulregion", argv[2]);
     }
