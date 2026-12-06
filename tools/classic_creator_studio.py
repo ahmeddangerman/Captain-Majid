@@ -16200,11 +16200,15 @@ class LiveEngineSupervisorClient:
             params["dry_run"] = bool(dry_run)
         return self.call("import_fx_scene_json", params, timeout=timeout)
 
-    def export_replay_fx_json(
+    def _call_export_replay_fx(
         self,
+        method: str,
         *,
         since_sequence: int | None = None,
         limit: int | None = None,
+        min_frame: int | None = None,
+        max_frame: int | None = None,
+        kind: str | None = None,
         timeout: float = 1.5,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {}
@@ -16212,12 +16216,78 @@ class LiveEngineSupervisorClient:
             params["since_sequence"] = int(since_sequence)
         if limit is not None:
             params["limit"] = int(limit)
+        if min_frame is not None:
+            params["min_frame"] = int(min_frame)
+        if max_frame is not None:
+            params["max_frame"] = int(max_frame)
+        if kind is not None and str(kind).strip():
+            params["kind"] = str(kind).strip()
         try:
-            return self.call("export_replay_fx_json", params, timeout=timeout)
+            return self.call(method, params, timeout=timeout)
         except SupervisoryRpcError as exc:
             if exc.code == -32601:
                 return {}
             raise
+
+    def export_replay_fx_json(
+        self,
+        *,
+        since_sequence: int | None = None,
+        limit: int | None = None,
+        min_frame: int | None = None,
+        max_frame: int | None = None,
+        kind: str | None = None,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        return self._call_export_replay_fx(
+            "export_replay_fx_json",
+            since_sequence=since_sequence,
+            limit=limit,
+            min_frame=min_frame,
+            max_frame=max_frame,
+            kind=kind,
+            timeout=timeout,
+        )
+
+    def export_replay_fx(
+        self,
+        *,
+        since_sequence: int | None = None,
+        limit: int | None = None,
+        min_frame: int | None = None,
+        max_frame: int | None = None,
+        kind: str | None = None,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        return self._call_export_replay_fx(
+            "export_replay_fx",
+            since_sequence=since_sequence,
+            limit=limit,
+            min_frame=min_frame,
+            max_frame=max_frame,
+            kind=kind,
+            timeout=timeout,
+        )
+
+    def set_shader_uniforms(
+        self,
+        *,
+        bloom_boost: float | None = None,
+        vignette_strength: float | None = None,
+        grade_warmth: float | None = None,
+        dry_run: bool | None = None,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if bloom_boost is not None:
+            params["bloom_boost"] = float(bloom_boost)
+        if vignette_strength is not None:
+            params["vignette_strength"] = float(vignette_strength)
+        if grade_warmth is not None:
+            params["grade_warmth"] = float(grade_warmth)
+        if dry_run is not None:
+            params["dry_run"] = bool(dry_run)
+        return self.call("set_shader_uniforms", params, timeout=timeout)
 
     def set_render_layers(
         self,
@@ -24614,6 +24684,25 @@ def _qt_types():
             tl_hdr.addWidget(self.auto_timeline_check)
             tl_hdr.addWidget(self.timeline_status_label, 1)
             tl_layout.addLayout(tl_hdr)
+
+            rfx_filter_row = QHBoxLayout()
+            self.replay_min_frame_spin = QSpinBox()
+            self.replay_min_frame_spin.setRange(-1, 999999)
+            self.replay_min_frame_spin.setValue(-1)
+            self.replay_min_frame_spin.setSpecialValueText("any")
+            self.replay_max_frame_spin = QSpinBox()
+            self.replay_max_frame_spin.setRange(-1, 999999)
+            self.replay_max_frame_spin.setValue(-1)
+            self.replay_max_frame_spin.setSpecialValueText("any")
+            self.replay_kind_combo = QComboBox()
+            for rfx_kind in ("all", "weather_change", "boss_moment", "custom_glsl_reload", "major_sim_event"):
+                self.replay_kind_combo.addItem(rfx_kind, rfx_kind)
+            rfx_filter_row.addWidget(QLabel("Replay Filter min/max/kind"))
+            rfx_filter_row.addWidget(self.replay_min_frame_spin)
+            rfx_filter_row.addWidget(self.replay_max_frame_spin)
+            rfx_filter_row.addWidget(self.replay_kind_combo)
+            rfx_filter_row.addStretch(1)
+            tl_layout.addLayout(rfx_filter_row)
             self.event_timeline_list = QListWidget()
             self.event_timeline_list.setMinimumHeight(76)
             self.event_timeline_list.setMaximumHeight(132)
@@ -24783,6 +24872,19 @@ def _qt_types():
             mod_shader_row.addWidget(self.dry_run_shader_button)
             mod_shader_row.addWidget(self.reset_profiler_button)
             ctrl_layout.addLayout(mod_shader_row)
+
+            shader_tune_row = QHBoxLayout()
+            self.bloom_boost_spin = self._make_float_spin(0.0, 2.0, 0.0, 0.1)
+            self.vignette_strength_spin = self._make_float_spin(0.0, 1.0, 0.0, 0.05)
+            self.grade_warmth_spin = self._make_float_spin(-1.0, 1.0, 0.0, 0.1)
+            self.apply_shader_uniforms_button = QPushButton("Apply Shader Uniforms")
+            self.apply_shader_uniforms_button.clicked.connect(lambda: self.apply_shader_uniforms())
+            shader_tune_row.addWidget(QLabel("Uniforms bloom/vig/warm"))
+            shader_tune_row.addWidget(self.bloom_boost_spin)
+            shader_tune_row.addWidget(self.vignette_strength_spin)
+            shader_tune_row.addWidget(self.grade_warmth_spin)
+            shader_tune_row.addWidget(self.apply_shader_uniforms_button)
+            ctrl_layout.addLayout(shader_tune_row)
 
             boss_row = QHBoxLayout()
             self.boss_archetype_combo = QComboBox()
@@ -25251,6 +25353,12 @@ def _qt_types():
             self.emitter_x_spin.setValue(-1.0)
             self.emitter_y_spin.setValue(-1.0)
             self.emitter_intensity_spin.setValue(1.0)
+            self.bloom_boost_spin.setValue(0.0)
+            self.vignette_strength_spin.setValue(0.0)
+            self.grade_warmth_spin.setValue(0.0)
+            self.replay_min_frame_spin.setValue(-1)
+            self.replay_max_frame_spin.setValue(-1)
+            self.replay_kind_combo.setCurrentIndex(0)
             self.shader_uniforms_label.setText("Uniforms & Emitters: -")
             self.pitch_zones_label.setText("PitchZones: -")
             self.health_summary_label.setText("Health: -")
@@ -25755,9 +25863,16 @@ def _qt_types():
             contrast = float(uni.get("contrast_boost", 0.0) or 0.0)
             sched_pct = float(uni.get("lighting_schedule_progress_pct", 0.0) or 0.0)
             emitters = int(uni.get("active_emitter_count", 0) or 0)
+            tune_suffix = ""
+            if any(k in uni for k in ("u_bloom_boost", "u_vignette_strength", "u_grade_warmth")):
+                tune_suffix = (
+                    f" | tune(b={float(uni.get('u_bloom_boost', 0.0) or 0.0):.2f},"
+                    f"v={float(uni.get('u_vignette_strength', 0.0) or 0.0):.2f},"
+                    f"w={float(uni.get('u_grade_warmth', 0.0) or 0.0):.2f})"
+                )
             self.shader_uniforms_label.setText(
                 f"Uniforms & Emitters: u_ball_uv=({bu:.2f},{bv:.2f}) | boss={boss_int:.2f} | "
-                f"chroma={chroma:.2f} | contrast={contrast:.2f} | day={sched_pct:.0f}% | emitters={emitters}"
+                f"chroma={chroma:.2f} | contrast={contrast:.2f} | day={sched_pct:.0f}% | emitters={emitters}{tune_suffix}"
             )
 
         def _update_emitter_deck(self, res: dict[str, Any] | None) -> None:
@@ -26174,14 +26289,53 @@ def _qt_types():
                 "result": res,
             }
 
-        def pull_replay_fx_delta(self, *, limit: int = 64) -> dict[str, Any]:
+        def _current_replay_fx_filters(
+            self,
+            *,
+            min_frame: int | None = None,
+            max_frame: int | None = None,
+            kind: str | None = None,
+        ) -> tuple[int | None, int | None, str | None]:
+            eff_min = (
+                (None if self.replay_min_frame_spin.value() < 0 else int(self.replay_min_frame_spin.value()))
+                if min_frame is None
+                else int(min_frame)
+            )
+            eff_max = (
+                (None if self.replay_max_frame_spin.value() < 0 else int(self.replay_max_frame_spin.value()))
+                if max_frame is None
+                else int(max_frame)
+            )
+            raw_kind = str(self.replay_kind_combo.currentData() or "all") if kind is None else str(kind).strip()
+            eff_kind = None if (not raw_kind or raw_kind == "all") else raw_kind
+            return eff_min, eff_max, eff_kind
+
+        def pull_replay_fx_delta(
+            self,
+            *,
+            limit: int = 64,
+            min_frame: int | None = None,
+            max_frame: int | None = None,
+            kind: str | None = None,
+        ) -> dict[str, Any]:
             if not self.client.connected:
                 msg = "Pull Replay FX Delta: not connected"
                 self.status_label.setText(msg)
                 return {"ok": False, "error": msg, "added_count": 0}
             since_seq = self._last_replay_fx_sequence
+            eff_min, eff_max, eff_kind = self._current_replay_fx_filters(
+                min_frame=min_frame,
+                max_frame=max_frame,
+                kind=kind,
+            )
             try:
-                res = self.client.export_replay_fx_json(since_sequence=since_seq, limit=limit)
+                res = self.client.export_replay_fx(
+                    since_sequence=since_seq,
+                    limit=limit,
+                    min_frame=eff_min,
+                    max_frame=eff_max,
+                    kind=eff_kind,
+                )
             except SupervisoryRpcError as exc:
                 self.last_error_text = str(exc)
                 self.status_label.setText(str(exc))
@@ -26245,6 +26399,34 @@ def _qt_types():
 
         def reset_profiler_metrics(self) -> dict[str, Any] | None:
             res = self._run_mutation("reset_profiler_metrics", self.client.reset_profiler_metrics)
+            if res is not None:
+                self.refresh_telemetry()
+            return res
+
+        def apply_shader_uniforms(
+            self,
+            *,
+            bloom_boost: float | None = None,
+            vignette_strength: float | None = None,
+            grade_warmth: float | None = None,
+            dry_run: bool | None = None,
+        ) -> dict[str, Any] | None:
+            eff_bloom = self.bloom_boost_spin.value() if bloom_boost is None else float(bloom_boost)
+            eff_vig = self.vignette_strength_spin.value() if vignette_strength is None else float(vignette_strength)
+            eff_warm = self.grade_warmth_spin.value() if grade_warmth is None else float(grade_warmth)
+            eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
+            res = self._run_mutation(
+                "set_shader_uniforms",
+                lambda: self.client.set_shader_uniforms(
+                    bloom_boost=eff_bloom,
+                    vignette_strength=eff_vig,
+                    grade_warmth=eff_warm,
+                    dry_run=True if eff_dry else None,
+                ),
+            )
+            if eff_dry:
+                self._record_universal_dry_run_result("ShaderUniforms", res)
+                return res
             if res is not None:
                 self.refresh_telemetry()
             return res

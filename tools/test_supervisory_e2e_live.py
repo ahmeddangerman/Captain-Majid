@@ -472,6 +472,8 @@ def verify_live_host(
             ("spot_light_dry_run_original_lockout", lambda: client.set_spot_light(x=128.0, y=32.0, dry_run=True)),
             ("weather_dry_run_original_lockout", lambda: client.set_weather("stadium_rain", intensity=0.8, dry_run=True)),
             ("trigger_emitter_dry_run_original_lockout", lambda: client.trigger_emitter("gold_spark_burst", x=128.0, y=120.0, intensity=1.5, dry_run=True)),
+            ("shader_uniforms_original_lockout", lambda: client.set_shader_uniforms(bloom_boost=0.8)),
+            ("shader_uniforms_dry_run_original_lockout", lambda: client.set_shader_uniforms(bloom_boost=0.8, dry_run=True)),
         ):
             locked_ok = True
             try:
@@ -1239,7 +1241,54 @@ def verify_live_host(
             if not em_live.get("accepted") or abs(float(em_live.get("intensity", 0.0)) - 2.0) > 1e-3:
                 raise AssertionError(f"{exe_path.name} parameterized trigger_emitter failed: {em_live}")
 
+            # Sprint 7 Wave C: set_shader_uniforms + filtered export_replay_fx live parity
+            digest_s0 = str(client_sc.get_ecs_entity_summary().get("fx_scene_digest") or "")
+            su_dr = client_sc.set_shader_uniforms(
+                bloom_boost=0.8,
+                vignette_strength=0.4,
+                grade_warmth=0.35,
+                dry_run=True,
+            )
+            if not su_dr.get("dry_run") or su_dr.get("accepted") is not False:
+                raise AssertionError(f"{exe_path.name} set_shader_uniforms(dry_run=True) unexpected: {su_dr}")
+            if str(client_sc.get_ecs_entity_summary().get("fx_scene_digest") or "") != digest_s0:
+                raise AssertionError(f"{exe_path.name} set_shader_uniforms(dry_run=True) mutated fx_scene_digest")
+            for bad_su_label, bad_su_fn in (
+                ("out_of_range_bloom", lambda: client_sc.set_shader_uniforms(bloom_boost=3.5)),
+                ("empty_uniforms", lambda: client_sc.set_shader_uniforms()),
+            ):
+                try:
+                    bad_su_fn()
+                except studio.SupervisoryRpcError as exc:
+                    if exc.code != -32602:
+                        raise AssertionError(f"{exe_path.name} {bad_su_label} expected -32602, got {exc}") from exc
+                else:
+                    raise AssertionError(f"{exe_path.name} accepted invalid {bad_su_label}")
+            if str(client_sc.get_ecs_entity_summary().get("fx_scene_digest") or "") != digest_s0:
+                raise AssertionError(f"{exe_path.name} rejected set_shader_uniforms mutated fx_scene_digest")
+
+            su_live = client_sc.set_shader_uniforms(bloom_boost=0.8, vignette_strength=0.4, grade_warmth=0.35)
+            if not su_live.get("accepted"):
+                raise AssertionError(f"{exe_path.name} live set_shader_uniforms rejected: {su_live}")
+            uni_after = client_sc.get_active_shader_uniforms()
+            if abs(float(uni_after.get("u_bloom_boost", -1.0)) - 0.8) > 1e-3 or abs(float(uni_after.get("u_grade_warmth", -9.0)) - 0.35) > 1e-3:
+                raise AssertionError(f"{exe_path.name} get_active_shader_uniforms mismatch after set_shader_uniforms: {uni_after}")
+            if str(client_sc.get_ecs_entity_summary().get("fx_scene_digest") or "") == digest_s0:
+                raise AssertionError(f"{exe_path.name} live set_shader_uniforms did not update fx_scene_digest")
+
+            rfx_filt = client_sc.export_replay_fx(min_frame=0, max_frame=1000, kind="boss_moment", limit=8)
+            if not rfx_filt or not rfx_filt.get("recorder_attached"):
+                raise AssertionError(f"{exe_path.name} export_replay_fx filtered call failed: {rfx_filt}")
+            try:
+                client_sc.export_replay_fx(min_frame=50, max_frame=10)
+            except studio.SupervisoryRpcError as exc:
+                if exc.code != -32602:
+                    raise AssertionError(f"{exe_path.name} invalid min_frame>max_frame expected -32602, got {exc}") from exc
+            else:
+                raise AssertionError(f"{exe_path.name} accepted min_frame > max_frame")
+
             client_sc.reset_fx_scene()
+            results["shader_uniforms_and_replay_filter_verified"] = True
             results["universal_dry_run_and_emitter_overrides_verified"] = True
             results["dry_run_counters_verified"] = True
             results["dry_run_validation_supported"] = True
@@ -1685,6 +1734,9 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             "check_ai_and_outlet_original.py",
             "check_tactics_and_formations_original.py",
             "check_collisions_and_stuns_original.py",
+            "check_stamina_and_fatigue_original.py",
+            "check_penalty_and_campaign_original.py",
+            "check_special_combos_original.py",
         ):
             proc = subprocess.run(
                 [sys.executable, str(REPO_ROOT / "tools" / script_name), "--rom", str(missing_rom)],
@@ -1985,6 +2037,39 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             live_em = client.trigger_emitter("gold_spark_burst", x=180.0, y=96.0, intensity=2.0)
             self.assertTrue(live_em["accepted"])
             self.assertGreater(srv.ecs_particle_count, pt0)
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint7_wave_c_shader_uniforms_and_replay_fx_filtering_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            d0 = client.get_ecs_entity_summary()["fx_scene_digest"]
+            dr_su = client.set_shader_uniforms(bloom_boost=1.0, vignette_strength=0.4, grade_warmth=-0.2, dry_run=True)
+            self.assertTrue(dr_su["dry_run"])
+            self.assertEqual(client.get_ecs_entity_summary()["fx_scene_digest"], d0)
+
+            ok_su = client.set_shader_uniforms(bloom_boost=1.0, vignette_strength=0.4, grade_warmth=-0.2)
+            self.assertTrue(ok_su["accepted"])
+            self.assertAlmostEqual(client.get_active_shader_uniforms()["u_bloom_boost"], 1.0, places=2)
+            self.assertNotEqual(client.get_ecs_entity_summary()["fx_scene_digest"], d0)
+
+            rfx = client.export_replay_fx(min_frame=10, max_frame=35, kind="boss_moment")
+            self.assertEqual([k["sequence"] for k in json.loads(rfx["json"])["keyframes"]], [10, 30])
+            with self.assertRaises(studio.SupervisoryRpcError) as bad_rfx:
+                client.export_replay_fx(min_frame=40, max_frame=10)
+            self.assertEqual(bad_rfx.exception.code, -32602)
         finally:
             client.disconnect()
             srv.close()

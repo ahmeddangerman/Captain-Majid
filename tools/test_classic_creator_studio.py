@@ -4211,6 +4211,7 @@ class _MockSupervisoryRpcServer:
         self.profiler_reset_active = False
         self.dry_run_passed_count = 0
         self.dry_run_rejected_count = 0
+        self.shader_tuning = {"bloom_boost": 0.0, "vignette_strength": 0.0, "grade_warmth": 0.0}
         self.active_weather = "clear"
         self.render_layers = {
             "lights": True,
@@ -4238,6 +4239,7 @@ class _MockSupervisoryRpcServer:
                 "weather": self.active_weather,
                 "render_layers": self.render_layers,
                 "custom_shader": self.custom_shader_path if self.custom_shader_active else "",
+                "shader_tuning": self.shader_tuning,
                 "spots": self.ecs_spot_lights,
                 "cam": [self.camera_override_active, self.camera_zoom, self.camera_pan_x, self.camera_pan_y],
             },
@@ -4565,6 +4567,11 @@ class _MockSupervisoryRpcServer:
                                             else 0
                                         ),
                                         "camera_zoom": 1.0 if self.original_rules_locked else float(self.camera_zoom),
+                                        "shader_uniforms": (
+                                            {"bloom_boost": 0.0, "vignette_strength": 0.0, "grade_warmth": 0.0}
+                                            if self.original_rules_locked
+                                            else dict(self.shader_tuning)
+                                        ),
                                     } if self.include_wave_d else {}),
                                 }}
                         elif method == "get_replay_fx_keyframes":
@@ -4631,7 +4638,7 @@ class _MockSupervisoryRpcServer:
                                     "contrast_boost": 0.0,
                                     "lighting_schedule_progress_pct": 0.0,
                                     "active_emitter_count": 0,
-                                    **({"tension_scalar": 1.0} if self.include_wave_d else {}),
+                                    **({"tension_scalar": 1.0, "u_bloom_boost": 0.0, "u_vignette_strength": 0.0, "u_grade_warmth": 0.0} if self.include_wave_d else {}),
                                 }}
                             else:
                                 resp = {"jsonrpc": "2.0", "id": rid, "result": {
@@ -4644,7 +4651,12 @@ class _MockSupervisoryRpcServer:
                                     "contrast_boost": 0.18,
                                     "lighting_schedule_progress_pct": 52.0,
                                     "active_emitter_count": 2,
-                                    **({"tension_scalar": 1.24} if self.include_wave_d else {}),
+                                    **({
+                                        "tension_scalar": 1.24,
+                                        "u_bloom_boost": self.shader_tuning["bloom_boost"],
+                                        "u_vignette_strength": self.shader_tuning["vignette_strength"],
+                                        "u_grade_warmth": self.shader_tuning["grade_warmth"],
+                                    } if self.include_wave_d else {}),
                                 }}
                         elif method == "list_emitter_profiles":
                             if not self.supports_sprint3_wave_b:
@@ -4683,20 +4695,23 @@ class _MockSupervisoryRpcServer:
                                     "ecs_attached": True,
                                     "json": payload,
                                 }}
-                        elif method == "export_replay_fx_json":
+                        elif method in ("export_replay_fx_json", "export_replay_fx"):
                             if not self.supports_sprint3_wave_b:
                                 resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
                             else:
-                                allowed_rfx_keys = {"since_sequence", "limit"}
+                                allowed_rfx_keys = {"since_sequence", "limit", "min_frame", "max_frame", "kind"}
                                 bad_rfx_err = ""
                                 if not isinstance(params, dict):
-                                    bad_rfx_err = "export_replay_fx_json params must be an object"
+                                    bad_rfx_err = f"{method} params must be an object"
                                 else:
                                     extra_keys = set(params.keys()) - allowed_rfx_keys
                                     if extra_keys:
-                                        bad_rfx_err = f"Unknown export_replay_fx_json parameter(s): {sorted(extra_keys)}"
+                                        bad_rfx_err = f"Unknown {method} parameter(s): {sorted(extra_keys)}"
                                 since_seq = None
                                 limit_val = None
+                                min_f = None
+                                max_f = None
+                                kind_val = None
                                 if not bad_rfx_err and "since_sequence" in params and params["since_sequence"] is not None:
                                     sv = params["since_sequence"]
                                     if isinstance(sv, bool) or not isinstance(sv, int) or sv < 0:
@@ -4709,6 +4724,26 @@ class _MockSupervisoryRpcServer:
                                         bad_rfx_err = "limit must be an integer in 1..128"
                                     else:
                                         limit_val = int(lv)
+                                if not bad_rfx_err and "min_frame" in params and params["min_frame"] is not None:
+                                    mfv = params["min_frame"]
+                                    if isinstance(mfv, bool) or not isinstance(mfv, int) or mfv < 0:
+                                        bad_rfx_err = "min_frame must be an unsigned integer"
+                                    else:
+                                        min_f = int(mfv)
+                                if not bad_rfx_err and "max_frame" in params and params["max_frame"] is not None:
+                                    mxv = params["max_frame"]
+                                    if isinstance(mxv, bool) or not isinstance(mxv, int) or mxv < 0:
+                                        bad_rfx_err = "max_frame must be an unsigned integer"
+                                    else:
+                                        max_f = int(mxv)
+                                if not bad_rfx_err and min_f is not None and max_f is not None and min_f > max_f:
+                                    bad_rfx_err = "min_frame cannot exceed max_frame"
+                                if not bad_rfx_err and "kind" in params and params["kind"] is not None:
+                                    kv = params["kind"]
+                                    if not isinstance(kv, str) or kv not in ("all", "weather_change", "boss_moment", "custom_glsl_reload", "major_sim_event"):
+                                        bad_rfx_err = f"Unsupported kind: {kv}"
+                                    elif kv != "all":
+                                        kind_val = kv
                                 if bad_rfx_err:
                                     resp = {"jsonrpc": "2.0", "id": rid, "error": {
                                         "code": -32602,
@@ -4732,7 +4767,10 @@ class _MockSupervisoryRpcServer:
                                     ]
                                     kfs = [
                                         kf for kf in all_kfs
-                                        if since_seq is None or kf["sequence"] > since_seq
+                                        if (since_seq is None or kf["sequence"] > since_seq)
+                                        and (min_f is None or kf["sequence"] >= min_f)
+                                        and (max_f is None or kf["sequence"] <= max_f)
+                                        and (kind_val is None or kind_val in kf["reasons"])
                                     ]
                                     if limit_val is not None:
                                         kfs = kfs[:limit_val]
@@ -4883,6 +4921,7 @@ class _MockSupervisoryRpcServer:
                             "trigger_particle_burst",
                             "set_shader_preset",
                             "set_custom_shader",
+                            "set_shader_uniforms",
                             "clear_custom_shader",
                             "trigger_boss_moment",
                             "set_camera_override",
@@ -5155,6 +5194,48 @@ class _MockSupervisoryRpcServer:
                                             "accepted": True,
                                             "validation_ok": True,
                                             "path": cpath,
+                                        }}
+                            elif method == "set_shader_uniforms":
+                                if "dry_run" in params and not isinstance(params.get("dry_run"), bool):
+                                    self.dry_run_rejected_count += 1
+                                    resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "set_shader_uniforms dry_run must be a boolean"}}
+                                else:
+                                    is_dry_run = bool(params.get("dry_run", False))
+                                    su_keys = {"bloom_boost", "vignette_strength", "grade_warmth"}
+                                    unknown_su = set(params.keys()) - (su_keys | {"dry_run"})
+                                    provided_su = [k for k in su_keys if k in params]
+                                    su_err = ""
+                                    if unknown_su:
+                                        su_err = f"Unknown set_shader_uniforms parameter(s): {sorted(unknown_su)}"
+                                    elif not provided_su:
+                                        su_err = "set_shader_uniforms requires at least one of bloom_boost, vignette_strength, grade_warmth"
+                                    next_tuning = dict(self.shader_tuning)
+                                    bounds = {"bloom_boost": (0.0, 2.0), "vignette_strength": (0.0, 1.0), "grade_warmth": (-1.0, 1.0)}
+                                    if not su_err:
+                                        for k in provided_su:
+                                            v = params[k]
+                                            lo, hi = bounds[k]
+                                            if isinstance(v, bool) or not isinstance(v, (int, float)) or not (lo <= float(v) <= hi):
+                                                su_err = f"Invalid {k} ({v})"
+                                                break
+                                            next_tuning[k] = float(v)
+                                    if su_err:
+                                        if is_dry_run or "dry_run" in params:
+                                            self.dry_run_rejected_count += 1
+                                        resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": su_err}}
+                                    elif is_dry_run:
+                                        self.dry_run_passed_count += 1
+                                        resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                            "ok": True,
+                                            "accepted": False,
+                                            "dry_run": True,
+                                            **next_tuning,
+                                        }}
+                                    else:
+                                        self.shader_tuning = next_tuning
+                                        resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                            "accepted": True,
+                                            **next_tuning,
                                         }}
                             elif method == "reset_profiler_metrics":
                                 if isinstance(params, dict) and params:
@@ -9681,6 +9762,88 @@ class QtSmokeTests(unittest.TestCase):
             sw.disconnect_client()
             self.assertFalse(sw.dry_run_fx_toggle.isChecked())
             self.assertEqual(sw.emitter_x_spin.value(), -1.0)
+            srv.close()
+
+    def test_qt_sprint7_wave_c_shader_uniform_tuning_and_replay_fx_filters(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+
+        # Classic Original lockout on set_shader_uniforms & range/kind filter allowed read-only
+        srv_orig = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client_orig = studio.LiveEngineSupervisorClient()
+        try:
+            client_orig.connect("127.0.0.1", srv_orig.port)
+            with self.assertRaises(studio.SupervisoryRpcError) as lock_su:
+                client_orig.set_shader_uniforms(bloom_boost=0.8)
+            self.assertTrue(lock_su.exception.is_original_locked_out)
+            rfx_o = client_orig.export_replay_fx(min_frame=10, max_frame=30, kind="boss_moment")
+            self.assertEqual([k["sequence"] for k in json.loads(rfx_o["json"])["keyframes"]], [10, 30])
+        finally:
+            client_orig.disconnect()
+            srv_orig.close()
+
+        # Modern Rebirth host -> uniform spinboxes, dry-run non-mutation, live tuning & replay filters
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            self.app.processEvents()
+
+            digest0 = srv._fx_scene_digest()
+            sw.dry_run_fx_toggle.setChecked(True)
+            sw.bloom_boost_spin.setValue(1.2)
+            sw.vignette_strength_spin.setValue(0.45)
+            sw.grade_warmth_spin.setValue(-0.3)
+            dr_res = sw.apply_shader_uniforms()
+            self.assertTrue(dr_res and dr_res["dry_run"])
+            self.assertEqual(srv._fx_scene_digest(), digest0)
+            self.assertIn("Dry-Run ShaderUniforms PASS", sw.dry_run_status_label.text())
+
+            sw.dry_run_fx_toggle.setChecked(False)
+            live_res = sw.apply_shader_uniforms()
+            self.assertTrue(live_res and live_res["accepted"])
+            self.assertNotEqual(srv._fx_scene_digest(), digest0)
+            self.assertIn("tune(b=1.20,v=0.45,w=-0.30)", sw.shader_uniforms_label.text())
+
+            with self.assertRaises(studio.SupervisoryRpcError) as bad_su:
+                sw.client.set_shader_uniforms(bloom_boost=3.5)
+            self.assertEqual(bad_su.exception.code, -32602)
+
+            # Replay FX range & kind filtering inside widget + invalid min>max check
+            sw.replay_min_frame_spin.setValue(10)
+            sw.replay_max_frame_spin.setValue(35)
+            sw.replay_kind_combo.setCurrentIndex(sw.replay_kind_combo.findData("boss_moment"))
+            delta = sw.pull_replay_fx_delta(limit=64)
+            self.assertTrue(delta["ok"])
+            self.assertEqual([k["sequence"] for k in delta["keyframes"]], [10, 30])
+
+            with self.assertRaises(studio.SupervisoryRpcError) as bad_rfx:
+                sw.client.export_replay_fx(min_frame=50, max_frame=10)
+            self.assertEqual(bad_rfx.exception.code, -32602)
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            self.assertEqual(sw.bloom_boost_spin.value(), 0.0)
+            self.assertEqual(sw.replay_min_frame_spin.value(), -1)
+            self.assertEqual(sw.replay_kind_combo.currentData(), "all")
             srv.close()
 
 
