@@ -393,6 +393,18 @@ def run_boundary_corners_differential_if_available(repo_root: pathlib.Path, buil
     return _run_optional_6502_script(repo_root, build_dir, "check_boundary_and_corners_original.py")
 
 
+def run_aerial_cancellations_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_aerial_and_cancellations_original.py")
+
+
+def run_subs_fouls_xp_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_subs_fouls_xp_original.py")
+
+
+def run_keeper_special_power_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_keeper_and_special_power_original.py")
+
+
 def run_period_pk_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
     return _run_optional_6502_script(repo_root, build_dir, "check_period_and_pk_original.py")
 
@@ -802,6 +814,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return summary
 
     record("24. Rebirth Showcase & Supervisory E2E", gate_rebirth_supervisory)
+
+    # 25-27. Optional Aerial/Cancellations, Subs/Fouls/XP, and Keeper/Special Power 6502 Parity
+    for gate_title, gate_runner in (
+        ("25. Aerial & Cancellations 6502 Parity", run_aerial_cancellations_differential_if_available),
+        ("26. Subs/Fouls/XP 6502 Parity", run_subs_fouls_xp_differential_if_available),
+        ("27. Keeper & Shot Power 6502 Parity", run_keeper_special_power_differential_if_available),
+    ):
+        t0 = time.monotonic()
+        try:
+            status, detail = gate_runner(repo_root, build_dir)
+            summary_rows.append((gate_title, status, time.monotonic() - t0, detail))
+            print(f"  [diff] {gate_title}: {status} ({detail})")
+        except Exception as exc:
+            overall_ok = False
+            summary_rows.append((gate_title, "FAIL", time.monotonic() - t0, str(exc).splitlines()[0]))
+            print(f"ERROR in {gate_title}: {exc}", file=sys.stderr)
 
     elapsed = time.monotonic() - started
     print("\n--- Offline QA Summary ---")

@@ -5212,6 +5212,27 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
             client.disconnect()
             srv.close()
 
+    def test_sprint4_wave_c_verify_all_offline_wires_new_6502_gates(self):
+        import importlib.util
+        vao_path = Path(__file__).resolve().parent / "verify_all_offline.py"
+        spec = importlib.util.spec_from_file_location("verify_all_offline", vao_path)
+        vao = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(vao)
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_root = Path(tmp) / "repo"
+            fake_root.mkdir()
+            fake_build = Path(tmp) / "build"
+            fake_build.mkdir()
+            for fn_name in (
+                "run_aerial_cancellations_differential_if_available",
+                "run_subs_fouls_xp_differential_if_available",
+                "run_keeper_special_power_differential_if_available",
+            ):
+                status, detail = getattr(vao, fn_name)(fake_root, fake_build)
+                self.assertEqual(status, "SKIPPED")
+                self.assertIn("SKIPPED" if "SKIPPED" in detail else "Captain-Majid-analysis", detail)
+
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
@@ -7883,6 +7904,44 @@ class QtSmokeTests(unittest.TestCase):
             finally:
                 sw.disconnect_client()
                 srv.close()
+
+    def test_qt_sprint4_wave_c_health_summary_and_showcase_validator(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+
+        # Offline 1-click Validate Showcase Kit diagnostics
+        sw.validate_showcase_button.click()
+        self.app.processEvents()
+        self.assertIn("VALID", sw.hot_reload_status_label.text())
+        self.assertIn("rebirth_showcase_kit", sw.hot_reload_status_label.text())
+
+        # Modern host -> Health & Memory Arena Summary populated
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            self.app.processEvents()
+            ht = sw.health_summary_label.text()
+            self.assertIn("BudgetOK", ht)
+            self.assertIn("Scratch 8192/65536 B", ht)
+            self.assertIn("Persist 262144/1048576 B", ht)
+            self.assertIn("Rollbacks=1", ht)
+            self.assertIn("ReplayFX=4", ht)
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            srv.close()
 
 
 if __name__ == "__main__":

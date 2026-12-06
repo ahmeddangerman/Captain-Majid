@@ -1238,6 +1238,23 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             client.disconnect()
             srv.close()
 
+    def test_sprint4_wave_c_6502_diff_scripts_skip_cleanly_offline(self):
+        missing_rom = REPO_ROOT / "nonexistent_offline_rom_check.nes"
+        for script_name in (
+            "check_aerial_and_cancellations_original.py",
+            "check_subs_fouls_xp_original.py",
+            "check_keeper_and_special_power_original.py",
+        ):
+            proc = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "tools" / script_name), "--rom", str(missing_rom)],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f"{script_name} failed offline skip: {proc.stdout}\n{proc.stderr}")
+            self.assertIn("SKIPPED:", proc.stdout)
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)

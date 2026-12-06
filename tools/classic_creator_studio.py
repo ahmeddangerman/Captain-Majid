@@ -24189,6 +24189,7 @@ def _qt_types():
             self._emitter_profiles: list[dict[str, Any]] = []
             self._pitch_zones: list[dict[str, Any]] = []
             self._last_weather_blend_pct: float | None = None
+            self._last_telemetry_snap: dict[str, Any] | None = None
 
             outer = QVBoxLayout(self)
             outer.setContentsMargins(0, 0, 0, 0)
@@ -24325,6 +24326,10 @@ def _qt_types():
             self.pitch_zones_label = QLabel("PitchZones: -")
             self.pitch_zones_label.setWordWrap(True)
             telem_layout.addWidget(self.pitch_zones_label)
+
+            self.health_summary_label = QLabel("Health: -")
+            self.health_summary_label.setWordWrap(True)
+            telem_layout.addWidget(self.health_summary_label)
             root.addWidget(telem_box)
 
             timeline_box = QGroupBox("Live Sim Event Timeline (<=12 recent)")
@@ -24347,11 +24352,16 @@ def _qt_types():
 
             pack_box = QGroupBox("Active Mod Pack Hot-Reload")
             pack_layout = QVBoxLayout(pack_box)
+            pack_btns = QHBoxLayout()
             self.hot_reload_button = QPushButton("Hot-Reload Active Mod Pack")
             self.hot_reload_button.clicked.connect(lambda: self.hot_reload_active_mod_pack())
+            self.validate_showcase_button = QPushButton("Validate Showcase Kit")
+            self.validate_showcase_button.clicked.connect(lambda: self.validate_showcase_kit_diagnostics())
+            pack_btns.addWidget(self.hot_reload_button, 1)
+            pack_btns.addWidget(self.validate_showcase_button)
             self.hot_reload_status_label = QLabel("Ready: sends reload_mod_pack RPC or falls back to export + re-validate.")
             self.hot_reload_status_label.setWordWrap(True)
-            pack_layout.addWidget(self.hot_reload_button)
+            pack_layout.addLayout(pack_btns)
             pack_layout.addWidget(self.hot_reload_status_label)
             root.addWidget(pack_box)
 
@@ -24796,6 +24806,7 @@ def _qt_types():
             self._emitter_profiles = []
             self._pitch_zones = []
             self._last_weather_blend_pct = None
+            self._last_telemetry_snap = None
             self.emitter_combo.blockSignals(True)
             self.emitter_combo.clear()
             self.emitter_combo.addItem("(no emitter profiles)", None)
@@ -24806,6 +24817,7 @@ def _qt_types():
             self.ecs_inspector_label.setText("ECS Scene & Manifest: -")
             self.shader_uniforms_label.setText("Uniforms & Emitters: -")
             self.pitch_zones_label.setText("PitchZones: -")
+            self.health_summary_label.setText("Health: -")
             self._set_camera_inputs(1.0, 0.0, 0.0)
             self.connect_button.setText("Connect")
             self.status_label.setText("Disconnected")
@@ -24835,6 +24847,7 @@ def _qt_types():
                 self.status_label.setText(f"Stream error: {exc}")
 
         def apply_telemetry(self, snap: dict[str, Any]) -> None:
+            self._last_telemetry_snap = dict(snap) if isinstance(snap, dict) else None
             locked = bool(snap.get("original_rules_locked", True))
             self.match_label.setText(
                 f"Frame: {snap.get('frame_index', 0)} | FPS: {float(snap.get('fps', 0.0)):.1f} | "
@@ -24945,7 +24958,53 @@ def _qt_types():
                     f"Profiler: legacy telemetry (no profiler keys) | "
                     f"Scratch {prof_summary['latest_fs_pct']:.1f}% | Persist {prof_summary['latest_mp_pct']:.1f}%"
                 )
+            self._update_health_summary_label()
             self._sync_controls_lock_state(connected=self.client.connected, locked=locked)
+
+        def _update_health_summary_label(self) -> None:
+            snap = self._last_telemetry_snap
+            if not isinstance(snap, dict):
+                self.health_summary_label.setText("Health: -")
+                return
+            arenas = snap.get("arenas") or {}
+            fs = arenas.get("frame_scratch") or {}
+            mp = arenas.get("match_persistent") or {}
+            ab = snap.get("arena_telemetry") if isinstance(snap.get("arena_telemetry"), dict) else {}
+            hr = snap.get("hot_reload") if isinstance(snap.get("hot_reload"), dict) else {}
+            cs = snap.get("custom_shader") if isinstance(snap.get("custom_shader"), dict) else {}
+            overruns = int(ab.get("frame_budget_overrun_count", 0) or 0)
+            overflows = int(ab.get("overflow_count", 0) or 0)
+            budget_txt = "BudgetOK" if (overruns == 0 and overflows == 0) else f"Overruns={overruns} Overflows={overflows}"
+            fs_peak = int(ab.get("scratch_peak_bytes", fs.get("peak_bytes", 0)) or 0)
+            fs_cap = int(ab.get("scratch_capacity_bytes", fs.get("capacity_bytes", 0)) or 0)
+            mp_used = int(ab.get("match_arena_used_bytes", mp.get("used_bytes", 0)) or 0)
+            mp_cap = int(ab.get("match_arena_capacity_bytes", mp.get("capacity_bytes", 0)) or 0)
+            rollbacks = int(hr.get("rollback_count", 0) or 0) + int(cs.get("rollback_count", 0) or 0)
+            self.health_summary_label.setText(
+                f"Health: {budget_txt} | Scratch {fs_peak}/{fs_cap} B | Persist {mp_used}/{mp_cap} B | "
+                f"Rollbacks={rollbacks} | ReplayFX={self._last_replay_kf_count}"
+            )
+
+        def validate_showcase_kit_diagnostics(self, pack_dir: str | Path | None = None) -> dict[str, Any]:
+            repo_root = Path(__file__).resolve().parent.parent
+            target = Path(pack_dir) if pack_dir is not None else (repo_root / "examples" / "rebirth_showcase_kit")
+            try:
+                report = inspect_classic_mod_pack(target)
+            except Exception as exc:
+                msg = f"Showcase Kit error: {exc}"
+                self.hot_reload_status_label.setText(msg)
+                self.status_label.setText(msg)
+                return {"valid": False, "path": str(target), "errors": [str(exc)], "summary": msg}
+            valid = bool(report.get("valid", False))
+            sha_short = str(report.get("sha256") or "")[:12]
+            files_cnt = len(report.get("files") or [])
+            if valid:
+                msg = f"Showcase Kit VALID ({target.name}: {files_cnt} files · sha256={sha_short})"
+            else:
+                msg = f"Showcase Kit INVALID ({target.name}): {report.get('summary', 'errors found')}"
+            self.hot_reload_status_label.setText(msg)
+            self.status_label.setText(msg)
+            return report
 
         def _apply_script_hooks_label(
             self,
@@ -25158,6 +25217,7 @@ def _qt_types():
             self._update_shader_uniforms_label()
             self._update_emitter_deck(emitter_res)
             self._update_pitch_zones_label(zones_res)
+            self._update_health_summary_label()
             return {
                 "manifest": self._manifest_cache or {},
                 "ecs": self._last_ecs_snapshot or {},
