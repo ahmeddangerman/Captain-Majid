@@ -25,9 +25,11 @@ inline constexpr EntityId kSimEventSpotLightEntityBase = 50000u;
 inline constexpr EntityId kSimEventFlashPointLightEntityId = 50010u;
 inline constexpr EntityId kGoalpostSweepSpotLeftId = 50020u;
 inline constexpr EntityId kGoalpostSweepSpotRightId = 50021u;
+inline constexpr EntityId kBossEventEmitterEntityBase = 50040u;
 inline constexpr std::size_t kMaxActivePresentationParticles = 1024u;
 inline constexpr std::size_t kMaxActiveShockwaveRings = 32u;
 inline constexpr std::size_t kMaxLightingKeyframes = 8u;
+inline constexpr std::size_t kMaxParticleEmitterProfiles = 8u;
 inline constexpr std::uint8_t kUnboundAttachedPlayerId = 0xFFu;
 
 struct Transform2D {
@@ -70,6 +72,7 @@ struct ParticleEmitter2D {
     std::uint32_t color_end_rgba = 0xFF401000u;
     bool additive = true;
     bool active = false;
+    float gravity = 0.0f;
 };
 
 struct PointLight2D {
@@ -181,6 +184,28 @@ struct LightingSchedule {
     LightingKeyframe sample(float progress_pct) const noexcept;
 };
 
+struct ParticleEmitterProfile {
+    std::array<char, 48> id{};
+    float emit_rate = 0.0f;
+    std::uint32_t burst_count = 16u;
+    float speed_min = 18.0f;
+    float speed_max = 64.0f;
+    float spread_half_angle_rad = 3.14159265f;
+    float gravity = 0.0f;
+    std::uint16_t lifetime_frames = 36u;
+    float size_px = 2.0f;
+    std::uint32_t color_start_rgba = 0xFFE860FFu;
+    std::uint32_t color_end_rgba = 0xFF602000u;
+    bool additive = true;
+};
+
+struct ParticleEmitterProfileTable {
+    std::array<ParticleEmitterProfile, kMaxParticleEmitterProfiles> profiles{};
+    std::size_t count = 0u;
+
+    const ParticleEmitterProfile* find_by_id(std::string_view target_id) const noexcept;
+};
+
 struct Transform2DPool {
     std::vector<EntityId> entities{};
     std::vector<float> x{};
@@ -252,6 +277,7 @@ struct ParticleEmitter2DPool {
     std::vector<std::uint32_t> color_end_rgba{};
     std::vector<std::uint8_t> additive{};
     std::vector<std::uint8_t> active{};
+    std::vector<float> gravity{};
     std::unordered_map<EntityId, std::size_t> index_by_entity{};
 
     std::size_t size() const noexcept { return entities.size(); }
@@ -387,6 +413,7 @@ struct ParticlePoolSoA {
     std::vector<std::uint32_t> color_start_rgba{};
     std::vector<std::uint32_t> color_end_rgba{};
     std::vector<std::uint8_t> additive{};
+    std::vector<float> gravity{};
 
     std::size_t size() const noexcept { return x.size(); }
     std::size_t capacity() const noexcept { return x.capacity(); }
@@ -452,6 +479,12 @@ public:
         std::uint32_t count,
         const ParticleEmitter2D& spec);
 
+    void spawn_particle_profile_burst(
+        float origin_x,
+        float origin_y,
+        const ParticleEmitterProfile& profile,
+        bool allow_rebirth_fx);
+
     void spawn_shockwave_ring(
         float origin_x,
         float origin_y,
@@ -472,6 +505,14 @@ public:
     void set_lighting_schedule(const LightingSchedule& schedule, bool allow_rebirth_fx) noexcept;
     const LightingSchedule& lighting_schedule() const noexcept { return lighting_schedule_; }
     void apply_lighting_schedule_progress(float progress_pct, bool allow_rebirth_fx) noexcept;
+    float last_lighting_schedule_progress_pct() const noexcept { return last_lighting_schedule_progress_pct_; }
+
+    void set_particle_emitter_profiles(
+        const ParticleEmitterProfileTable& table,
+        bool allow_rebirth_fx) noexcept;
+    const ParticleEmitterProfileTable& particle_emitter_profiles() const noexcept {
+        return particle_emitter_profiles_;
+    }
 
     void set_camera_override(float zoom, float pan_x, float pan_y, bool allow_rebirth_fx) noexcept;
     void clear_camera_override() noexcept;
@@ -545,7 +586,9 @@ private:
     ShockwaveRingPoolSoA shockwave_rings_{};
     StadiumWeatherState weather_{};
     LightingSchedule lighting_schedule_{};
+    ParticleEmitterProfileTable particle_emitter_profiles_{};
     CameraDirectorOverride camera_override_{};
+    float last_lighting_schedule_progress_pct_ = 0.0f;
     float goalpost_sweep_remaining_sec_ = 0.0f;
     float goalpost_sweep_phase_sec_ = 0.0f;
     float goalpost_sweep_base_dir_left_ = 1.5707963f;

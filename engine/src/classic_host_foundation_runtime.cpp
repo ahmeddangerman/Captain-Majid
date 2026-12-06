@@ -975,10 +975,13 @@ bool ClassicHostFoundationRuntime::apply_mod_snapshot(
     if (snap->has_boss_events) {
         (void)boss_event_dispatcher_.set_rules(
             snap->boss_event_rules.data(), snap->boss_event_rule_count);
+        boss_event_dispatcher_.set_emitter_profiles(snap->particle_emitters);
         ecs_.set_lighting_schedule(snap->lighting_schedule, !config_.original_rules_locked);
+        ecs_.set_particle_emitter_profiles(snap->particle_emitters, !config_.original_rules_locked);
     } else {
         boss_event_dispatcher_.load_default_rebirth_rules();
         ecs_.set_lighting_schedule(LightingSchedule{}, !config_.original_rules_locked);
+        ecs_.set_particle_emitter_profiles(ParticleEmitterProfileTable{}, !config_.original_rules_locked);
     }
     active_mod_snapshot_ = snap;
     if (!config_.original_rules_locked && snap->custom_glsl_source.has_value()) {

@@ -90,6 +90,7 @@ struct ValidatedModPackSnapshot {
     std::array<agy::BossEventRule, agy::kMaxBossEventRules> boss_event_rules{};
     std::size_t boss_event_rule_count = 0u;
     LightingSchedule lighting_schedule{};
+    ParticleEmitterProfileTable particle_emitters{};
     std::optional<ClassicStoryScript> story_script{};
     std::optional<ClassicEventTriggerGraph> trigger_graph{};
     std::optional<ClassicShaderPreset> shader_preset{};

@@ -321,6 +321,59 @@ void test_parse_boss_event_rules_json_validation_and_bounds() {
         "{\"schema_version\":1,\"rules\":[],\"lighting_schedule\":[{\"progress_pct\":0,\"bogus_kf\":1}]}";
     check(!parse_boss_event_rules_json(bad_kf_key, rules_buf, rules_cnt, &sched, err),
         "unknown lighting_schedule keyframe field rejected cleanly");
+
+    // Verify optional particle_emitters + emitter_id binding, bounds, and Original bypass.
+    const std::string emit_json =
+        "{\n"
+        "  \"schema_version\": 1,\n"
+        "  \"particle_emitters\": [\n"
+        "    {\"id\":\"gold_spark\",\"emit_rate\":12.0,\"burst_count\":16,\"speed_min\":20,\"speed_max\":80,"
+        "\"spread_half_angle_rad\":1.5,\"gravity\":60.0,\"lifetime_frames\":30,\"size_px\":2.5,"
+        "\"color_start_rgba\":\"#FFE860FF\",\"color_end_rgba\":\"#FF602000\",\"additive\":true}\n"
+        "  ],\n"
+        "  \"rules\": [\n"
+        "    {\"event_kind\":\"goal_scored\",\"archetype\":\"floodlight_surge\",\"emitter_id\":\"gold_spark\"}\n"
+        "  ]\n"
+        "}";
+    BossEventRuleDispatcher emit_disp;
+    check(parse_boss_event_rules_json(emit_json, emit_disp, err) && err.empty(),
+        "particle_emitters + emitter_id rule parses cleanly");
+    check(emit_disp.emitter_profiles().count == 1u &&
+          emit_disp.emitter_profiles().find_by_id("gold_spark") != nullptr &&
+          std::string_view(emit_disp.rules()[0].emitter_id.data()) == "gold_spark",
+        "parsed ParticleEmitterProfile and rule emitter_id match JSON");
+
+    // Unknown emitter_id or duplicate emitter ID or invalid bounds reject atomically.
+    const std::string missing_eid =
+        "{\"schema_version\":1,\"particle_emitters\":[],"
+        "\"rules\":[{\"event_kind\":\"goal_scored\",\"archetype\":\"floodlight_surge\",\"emitter_id\":\"missing\"}]}";
+    check(!parse_boss_event_rules_json(missing_eid, emit_disp, err),
+        "rule referencing unknown emitter_id rejects atomically");
+    check(emit_disp.emitter_profiles().count == 1u,
+        "failed particle_emitters parse keeps active emitter profile table untouched");
+
+    const std::string bad_speed =
+        "{\"schema_version\":1,\"particle_emitters\":[{\"id\":\"p\",\"speed_min\":90,\"speed_max\":20}],\"rules\":[]}";
+    check(!parse_boss_event_rules_json(bad_speed, emit_disp, err),
+        "speed_max < speed_min rejects atomically");
+
+    // Evaluating rule spawns showcase burst + emitter in Rebirth, zero in Original!
+    PresentationEcsWorld ecs_rebirth;
+    SimPresentationEvent goal_ev{};
+    goal_ev.kind = SimPresentationEventKind::goal_scored;
+    goal_ev.canvas_x = 220.0f;
+    goal_ev.canvas_y = 120.0f;
+    goal_ev.intensity = 1.0f;
+    check(emit_disp.evaluate_events(&goal_ev, 1u, 0u, ecs_rebirth, kBallEntityId, true) == 1u &&
+          ecs_rebirth.particles().size() >= 16u &&
+          ecs_rebirth.emitters().size() >= 1u,
+        "Rebirth rule evaluation triggers particle_emitters burst and continuous emitter");
+
+    PresentationEcsWorld ecs_orig;
+    check(emit_disp.evaluate_events(&goal_ev, 1u, 0u, ecs_orig, kBallEntityId, false) == 0u &&
+          ecs_orig.particles().size() == 0u &&
+          ecs_orig.emitters().size() == 0u,
+        "Original mode strictly bypasses data-driven particle_emitters");
 }
 
 } // namespace

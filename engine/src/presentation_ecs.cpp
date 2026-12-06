@@ -492,7 +492,7 @@ std::optional<ParticleEmitter2D> ParticleEmitter2DPool::read(EntityId entity) co
     return ParticleEmitter2D{
         spawn_rate_hz[i], burst_remaining[i], lifetime_sec[i], speed_min[i],
         speed_max[i], spread_rad[i], size_px[i], color_start_rgba[i],
-        color_end_rgba[i], additive[i] != 0u, active[i] != 0u
+        color_end_rgba[i], additive[i] != 0u, active[i] != 0u, gravity[i]
     };
 }
 
@@ -514,6 +514,7 @@ void ParticleEmitter2DPool::upsert(EntityId entity, const ParticleEmitter2D& val
         color_end_rgba[i] = value.color_end_rgba;
         additive[i] = value.additive ? 1u : 0u;
         active[i] = value.active ? 1u : 0u;
+        gravity[i] = value.gravity;
         return;
     }
     const std::size_t i = entities.size();
@@ -529,6 +530,7 @@ void ParticleEmitter2DPool::upsert(EntityId entity, const ParticleEmitter2D& val
     color_end_rgba.push_back(value.color_end_rgba);
     additive.push_back(value.additive ? 1u : 0u);
     active.push_back(value.active ? 1u : 0u);
+    gravity.push_back(value.gravity);
     index_by_entity.emplace(entity, i);
 }
 
@@ -551,6 +553,7 @@ bool ParticleEmitter2DPool::remove(EntityId entity) noexcept {
     swap_pop(color_end_rgba, i);
     swap_pop(additive, i);
     swap_pop(active, i);
+    swap_pop(gravity, i);
     if (i < entities.size()) {
         index_by_entity[last_entity] = i;
     }
@@ -571,6 +574,7 @@ void ParticleEmitter2DPool::clear() noexcept {
     color_end_rgba.clear();
     additive.clear();
     active.clear();
+    gravity.clear();
     index_by_entity.clear();
 }
 
@@ -1133,6 +1137,7 @@ void ParticlePoolSoA::reserve(std::size_t cap) {
     color_start_rgba.reserve(cap);
     color_end_rgba.reserve(cap);
     additive.reserve(cap);
+    gravity.reserve(cap);
 }
 
 void ParticlePoolSoA::clear() noexcept {
@@ -1146,6 +1151,7 @@ void ParticlePoolSoA::clear() noexcept {
     color_start_rgba.clear();
     color_end_rgba.clear();
     additive.clear();
+    gravity.clear();
 }
 
 void ShockwaveRingPoolSoA::reserve(std::size_t cap) {
@@ -1196,7 +1202,9 @@ void PresentationEcsWorld::reset() noexcept {
     shockwave_rings_.clear();
     weather_ = StadiumWeatherState{};
     lighting_schedule_ = LightingSchedule{};
+    particle_emitter_profiles_ = ParticleEmitterProfileTable{};
     camera_override_ = CameraDirectorOverride{};
+    last_lighting_schedule_progress_pct_ = 0.0f;
     goalpost_sweep_remaining_sec_ = 0.0f;
     goalpost_sweep_phase_sec_ = 0.0f;
     base_floodlight_intensities_ = {0.85f, 0.85f, 1.15f, 1.15f};
@@ -1250,6 +1258,33 @@ void PresentationEcsWorld::spawn_particle_burst(
         particles_.color_start_rgba.push_back(spec.color_start_rgba);
         particles_.color_end_rgba.push_back(spec.color_end_rgba);
         particles_.additive.push_back(spec.additive ? 1u : 0u);
+        particles_.gravity.push_back(spec.gravity);
+    }
+}
+
+void PresentationEcsWorld::spawn_particle_profile_burst(
+    float origin_x,
+    float origin_y,
+    const ParticleEmitterProfile& profile,
+    bool allow_rebirth_fx) {
+    if (!allow_rebirth_fx) {
+        return;
+    }
+    const float life_sec = std::max(0.05f, static_cast<float>(profile.lifetime_frames) / 60.0f);
+    ParticleEmitter2D spec{};
+    spec.spawn_rate_hz = profile.emit_rate;
+    spec.lifetime_sec = life_sec;
+    spec.speed_min = profile.speed_min;
+    spec.speed_max = std::max(profile.speed_min, profile.speed_max);
+    spec.spread_rad = std::clamp(profile.spread_half_angle_rad * 2.0f, 0.0f, 6.2831853f);
+    spec.size_px = std::max(1.0f, profile.size_px);
+    spec.color_start_rgba = profile.color_start_rgba;
+    spec.color_end_rgba = profile.color_end_rgba;
+    spec.additive = profile.additive;
+    spec.active = true;
+    spec.gravity = profile.gravity;
+    if (profile.burst_count > 0u) {
+        spawn_particle_burst(origin_x, origin_y, profile.burst_count, spec);
     }
 }
 
@@ -1319,10 +1354,12 @@ void PresentationEcsWorld::sync_from_simulation(
         environment_lights_.upsert(kEnvironmentEntityId, EnvironmentLightingState{});
         camera_impulses_.upsert(kCameraEntityId, CameraImpulse{});
         camera_override_ = CameraDirectorOverride{};
+        last_lighting_schedule_progress_pct_ = 0.0f;
         goalpost_sweep_remaining_sec_ = 0.0f;
         goalpost_sweep_phase_sec_ = 0.0f;
         point_lights_.remove(kBallEntityId);
         spot_lights_.clear();
+        emitters_.clear();
         boss_auras_.clear();
         shockwave_rings_.clear();
         weather_ = StadiumWeatherState{};
@@ -1581,6 +1618,7 @@ bool PresentationEcsWorld::apply_weather_effect(
                 particles_.color_start_rgba.push_back(0x90C8FFFFu);
                 particles_.color_end_rgba.push_back(0x5088D880u);
                 particles_.additive.push_back(0u);
+                particles_.gravity.push_back(0.0f);
             }
             break;
         case StadiumWeatherKind::dusk_floodlights:
@@ -1620,6 +1658,7 @@ bool PresentationEcsWorld::apply_weather_effect(
                 particles_.color_start_rgba.push_back(0xF4FAFFFFu);
                 particles_.color_end_rgba.push_back(0xC8E4FF60u);
                 particles_.additive.push_back(0u);
+                particles_.gravity.push_back(0.0f);
             }
             break;
         case StadiumWeatherKind::dusk_sunset:
@@ -1681,6 +1720,7 @@ void PresentationEcsWorld::step_presentation(float dt_sec) {
             particles_.color_start_rgba.push_back(0x90C8FFFFu);
             particles_.color_end_rgba.push_back(0x5088D880u);
             particles_.additive.push_back(0u);
+            particles_.gravity.push_back(0.0f);
         }
     } else if (weather_.kind == StadiumWeatherKind::stadium_snow && weather_.intensity > 0.01f) {
         weather_.phase_sec += dt_sec;
@@ -1700,6 +1740,7 @@ void PresentationEcsWorld::step_presentation(float dt_sec) {
             particles_.color_start_rgba.push_back(0xF4FAFFFFu);
             particles_.color_end_rgba.push_back(0xC8E4FF60u);
             particles_.additive.push_back(0u);
+            particles_.gravity.push_back(0.0f);
         }
     }
 
@@ -1735,7 +1776,8 @@ void PresentationEcsWorld::step_presentation(float dt_sec) {
                 emitters_.spawn_rate_hz[i], emitters_.burst_remaining[i],
                 emitters_.lifetime_sec[i], emitters_.speed_min[i], emitters_.speed_max[i],
                 emitters_.spread_rad[i], emitters_.size_px[i], emitters_.color_start_rgba[i],
-                emitters_.color_end_rgba[i], emitters_.additive[i] != 0u, true
+                emitters_.color_end_rgba[i], emitters_.additive[i] != 0u, true,
+                emitters_.gravity[i]
             };
             spawn_particle_burst(ox, oy, emit_count, spec);
         }
@@ -1756,8 +1798,10 @@ void PresentationEcsWorld::step_presentation(float dt_sec) {
             swap_pop(particles_.color_start_rgba, p);
             swap_pop(particles_.color_end_rgba, p);
             swap_pop(particles_.additive, p);
+            swap_pop(particles_.gravity, p);
             continue;
         }
+        particles_.vy[p] += particles_.gravity[p] * dt_sec;
         if ((weather_.kind == StadiumWeatherKind::stadium_snow ||
              weather_.kind == StadiumWeatherKind::stadium_rain) &&
             particles_.additive[p] == 0u) {
@@ -1942,6 +1986,7 @@ void PresentationEcsWorld::trigger_goalpost_celebration(
             particles_.color_start_rgba.push_back(col_start);
             particles_.color_end_rgba.push_back(col_end);
             particles_.additive.push_back(1u);
+            particles_.gravity.push_back(0.0f);
         }
     }
 }
@@ -2155,16 +2200,46 @@ LightingKeyframe LightingSchedule::sample(float progress_pct) const noexcept {
     return keyframes[n - 1u];
 }
 
+const ParticleEmitterProfile* ParticleEmitterProfileTable::find_by_id(
+    std::string_view target_id) const noexcept {
+    if (target_id.empty()) {
+        return nullptr;
+    }
+    const std::size_t n = std::min<std::size_t>(count, kMaxParticleEmitterProfiles);
+    for (std::size_t i = 0u; i < n; ++i) {
+        const std::string_view candidate(profiles[i].id.data());
+        if (candidate == target_id) {
+            return &profiles[i];
+        }
+    }
+    return nullptr;
+}
+
 void PresentationEcsWorld::set_lighting_schedule(
     const LightingSchedule& schedule,
     bool allow_rebirth_fx) noexcept {
     if (!allow_rebirth_fx) {
         lighting_schedule_.enabled = false;
+        last_lighting_schedule_progress_pct_ = 0.0f;
         return;
     }
     lighting_schedule_ = schedule;
     if (lighting_schedule_.count == 0u) {
         lighting_schedule_.enabled = false;
+        last_lighting_schedule_progress_pct_ = 0.0f;
+    }
+}
+
+void PresentationEcsWorld::set_particle_emitter_profiles(
+    const ParticleEmitterProfileTable& table,
+    bool allow_rebirth_fx) noexcept {
+    if (!allow_rebirth_fx) {
+        particle_emitter_profiles_ = ParticleEmitterProfileTable{};
+        return;
+    }
+    particle_emitter_profiles_ = table;
+    if (particle_emitter_profiles_.count > kMaxParticleEmitterProfiles) {
+        particle_emitter_profiles_.count = kMaxParticleEmitterProfiles;
     }
 }
 
@@ -2174,6 +2249,7 @@ void PresentationEcsWorld::apply_lighting_schedule_progress(
     if (!allow_rebirth_fx || !lighting_schedule_.enabled || lighting_schedule_.count == 0u) {
         return;
     }
+    last_lighting_schedule_progress_pct_ = std::clamp(progress_pct, 0.0f, 100.0f);
     const LightingKeyframe kf = lighting_schedule_.sample(progress_pct);
     EnvironmentLightingState env = active_environment_lighting();
     const float w = clamp01(kf.weather_tint_weight);

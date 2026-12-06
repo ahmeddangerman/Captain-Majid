@@ -387,19 +387,22 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
     check(showcase_snap != nullptr && showcase_snap->custom_glsl_source.has_value() &&
           showcase_snap->custom_glsl_relative_path == "shaders/night_stadium_bloom.glsl" &&
           showcase_snap->has_boss_events && showcase_snap->boss_event_rule_count == 6u &&
-          showcase_snap->lighting_schedule.enabled && showcase_snap->lighting_schedule.count == 4u,
-        "showcase kit supplies sandboxed night_stadium_bloom.glsl, 6 boss_events.json rules, and 4 lighting_schedule keyframes");
+          showcase_snap->lighting_schedule.enabled && showcase_snap->lighting_schedule.count == 4u &&
+          showcase_snap->particle_emitters.count == 2u,
+        "showcase kit supplies sandboxed night_stadium_bloom.glsl, 6 boss_events.json rules, 4 lighting_schedule keyframes, and 2 particle_emitters");
 
     auto scratch = std::make_unique<FrameScratchArena>(128u * 1024u);
     auto persistent = std::make_unique<MatchPersistentArena>(256u * 1024u);
     auto ecs = std::make_unique<PresentationEcsWorld>();
     ecs->set_lighting_schedule(showcase_snap->lighting_schedule, true);
+    ecs->set_particle_emitter_profiles(showcase_snap->particle_emitters, true);
     auto bus = std::make_unique<SimPresentationEventBus>();
     auto replay_fx = std::make_unique<MatchReplayFxRecorder>();
     auto boss_dispatcher = std::make_unique<agy::BossEventRuleDispatcher>();
     check(boss_dispatcher->set_rules(
               showcase_snap->boss_event_rules.data(), showcase_snap->boss_event_rule_count) == 6u,
         "benchmark loads all 6 boss_events.json rules cleanly");
+    boss_dispatcher->set_emitter_profiles(showcase_snap->particle_emitters);
 
     auto state_kick = std::make_unique<MatchRuntimeState>();
     auto state_shot = std::make_unique<MatchRuntimeState>();

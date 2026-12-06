@@ -9,6 +9,7 @@
       "archetype": "overdrive_aura",
       "weather_override": "night_championship",
       "camera_trauma_boost": 0.12,
+      "emitter_id": "gold_spark_burst",
       "enabled": true
     },
     {
@@ -19,6 +20,7 @@
       "archetype": "floodlight_surge",
       "weather_override": "night_championship",
       "camera_trauma_boost": 0.15,
+      "emitter_id": "goal_fountain_gold",
       "enabled": true
     },
     {
@@ -98,6 +100,36 @@
       "ambient_intensity": 0.72,
       "floodlight_scalar": 1.35,
       "weather_tint_weight": 0.50
+    }
+  ],
+  "particle_emitters": [
+    {
+      "id": "gold_spark_burst",
+      "emit_rate": 0.0,
+      "burst_count": 24,
+      "speed_min": 32.0,
+      "speed_max": 96.0,
+      "spread_half_angle_rad": 3.1415,
+      "gravity": 28.0,
+      "lifetime_frames": 30,
+      "size_px": 2.4,
+      "color_start_rgba": "#FFE860FF",
+      "color_end_rgba": "#FF702020",
+      "additive": true
+    },
+    {
+      "id": "goal_fountain_gold",
+      "emit_rate": 16.0,
+      "burst_count": 32,
+      "speed_min": 42.0,
+      "speed_max": 115.0,
+      "spread_half_angle_rad": 0.65,
+      "gravity": 75.0,
+      "lifetime_frames": 48,
+      "size_px": 2.6,
+      "color_start_rgba": "#FFF280FF",
+      "color_end_rgba": "#48D8FF30",
+      "additive": true
     }
   ]
 }

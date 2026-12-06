@@ -820,6 +820,61 @@ void test_inspect_ecs_entities_and_reset_fx_scene_rpc() {
     bridge.stop();
 }
 
+void test_get_active_shader_uniforms_rpc() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto state = std::make_unique<MatchRuntimeState>();
+    state->session.current.field.ball_x = 192u;
+    state->session.current.field.ball_y = 60u;
+    state->session.phase = FieldSessionPhase::goal_celebration_pending;
+
+    LightingSchedule sched{};
+    sched.enabled = true;
+    sched.count = 2u;
+    sched.keyframes[0] = LightingKeyframe{0u, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f};
+    sched.keyframes[1] = LightingKeyframe{100u, 0.5f, 0.5f, 0.8f, 0.7f, 1.4f, 0.5f};
+    ecs->set_lighting_schedule(sched, true);
+
+    std::vector<MatchEvent> empty_events;
+    ecs->sync_from_simulation(*state, empty_events, 1.0f / 60.0f, true);
+    ecs->emitters().upsert(
+        kBossEventEmitterEntityBase,
+        ParticleEmitter2D{10.0f, 0.0f, 0.5f, 10.0f, 30.0f, 1.0f, 2.0f, 0xFFFFFFFFu, 0xFFFFFF00u, true, true, 0.0f});
+
+    SupervisoryBridge bridge(0u, false);
+    check(bridge.start(), "bridge starts for active shader uniforms RPC check");
+    bridge.set_presentation_ecs(ecs.get());
+
+    const std::string uniforms = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":117,\"method\":\"get_active_shader_uniforms\",\"params\":{}}");
+    check(uniforms.find("\"ecs_attached\":true") != std::string::npos &&
+          uniforms.find("\"u_time_sec\":") != std::string::npos &&
+          uniforms.find("\"u_ball_uv\":[0.7500,0.7500]") != std::string::npos &&
+          uniforms.find("\"u_camera_shake\":[") != std::string::npos &&
+          uniforms.find("\"u_boss_intensity\":") != std::string::npos &&
+          uniforms.find("\"chromatic_pulse\":0.8") != std::string::npos &&
+          uniforms.find("\"contrast_boost\":0.5") != std::string::npos &&
+          uniforms.find("\"lighting_schedule_progress_pct\":100.0000") != std::string::npos &&
+          uniforms.find("\"active_emitter_count\":1") != std::string::npos,
+        "get_active_shader_uniforms reports live Rebirth uniforms and emitter count");
+
+    // In Classic Original, read-only RPC stays allowed and reports neutral FX uniforms (0).
+    bridge.set_original_rules_locked(true);
+    const std::string orig_uniforms = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":118,\"method\":\"get_active_shader_uniforms\",\"params\":{}}");
+    check(orig_uniforms.find("\"chromatic_pulse\":0.0000") != std::string::npos &&
+          orig_uniforms.find("\"contrast_boost\":0.0000") != std::string::npos &&
+          orig_uniforms.find("\"lighting_schedule_progress_pct\":0.0000") != std::string::npos &&
+          orig_uniforms.find("\"active_emitter_count\":0") != std::string::npos,
+        "get_active_shader_uniforms stays allowed in Original mode with zeroed Rebirth FX uniforms");
+
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":119,\"method\":\"get_active_shader_uniforms\",\"params\":{\"bad\":1}}")
+              .find("-32602") != std::string::npos,
+        "get_active_shader_uniforms rejects unexpected params with -32602");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -833,6 +888,7 @@ int main() {
         test_get_replay_fx_keyframes_rpc();
         test_camera_director_override_rpc();
         test_inspect_ecs_entities_and_reset_fx_scene_rpc();
+        test_get_active_shader_uniforms_rpc();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

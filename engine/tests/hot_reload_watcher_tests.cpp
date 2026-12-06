@@ -505,6 +505,10 @@ void test_rebirth_showcase_kit_night_stadium_bloom_attach() {
           snap->lighting_schedule.keyframes[0].progress_pct == 0u &&
           snap->lighting_schedule.keyframes[3].progress_pct == 100u,
         "rebirth_showcase_kit loads 4 lighting_schedule keyframes from boss_events.json");
+    check(snap->particle_emitters.count == 2u &&
+          snap->particle_emitters.find_by_id("gold_spark_burst") != nullptr &&
+          snap->particle_emitters.find_by_id("goal_fountain_gold") != nullptr,
+        "rebirth_showcase_kit loads 2 particle_emitters profiles from boss_events.json");
 }
 
 void test_boss_events_json_hot_reload_and_malformed_rollback() {
@@ -553,6 +557,16 @@ void test_boss_events_json_hot_reload_and_malformed_rollback() {
           watcher.rollback_count() == 1u &&
           watcher.active_snapshot()->boss_event_rule_count == 2u,
         "malformed boss_events.json rolls back atomically without losing last-good rules");
+
+    // Malformed particle_emitters bounds -> rolls back atomically as well!
+    write_text_file(
+        dir.path / "boss_events.json",
+        "{\"schema_version\":1,\"particle_emitters\":[{\"id\":\"bad\",\"burst_count\":999}],\"rules\":[]}");
+    const HotReloadResult bad_pe = watcher.poll(300u, false, true);
+    check(!bad_pe.ok && bad_pe.rolled_back && watcher.generation() == 2u &&
+          watcher.rollback_count() == 2u &&
+          watcher.active_snapshot()->boss_event_rule_count == 2u,
+        "out-of-bounds particle_emitters rolls back atomically without losing last-good pack");
 }
 
 } // namespace

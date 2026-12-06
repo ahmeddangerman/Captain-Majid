@@ -7,8 +7,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string_view>
 #include <vector>
 
@@ -581,6 +583,7 @@ struct BossEventRule {
     StadiumWeatherKind weather_override = StadiumWeatherKind::clear;
     float camera_trauma_boost = 0.0f;
     bool enabled = true;
+    std::array<char, 48> emitter_id{};
 };
 
 struct BossScriptHooksTelemetry {
@@ -611,8 +614,17 @@ public:
     void clear_rules() noexcept {
         rules_.fill(BossEventRule{});
         rule_count_ = 0u;
+        emitter_profiles_ = ParticleEmitterProfileTable{};
         reset();
     }
+
+    void set_emitter_profiles(const ParticleEmitterProfileTable& profiles) noexcept {
+        emitter_profiles_ = profiles;
+        if (emitter_profiles_.count > kMaxParticleEmitterProfiles) {
+            emitter_profiles_.count = kMaxParticleEmitterProfiles;
+        }
+    }
+    const ParticleEmitterProfileTable& emitter_profiles() const noexcept { return emitter_profiles_; }
 
     void reset_half_latches() noexcept {
         fired_this_half_.fill(0u);
@@ -729,6 +741,31 @@ public:
                         cam.trauma = (std::min)(1.0f, cam.trauma + rule.camera_trauma_boost);
                         ecs.camera_impulses().upsert(kCameraEntityId, cam);
                     }
+                    if (rule.emitter_id[0] != '\0') {
+                        if (const ParticleEmitterProfile* prof =
+                                emitter_profiles_.find_by_id(std::string_view(rule.emitter_id.data()))) {
+                            const auto tx = ecs.transforms().read(target_entity);
+                            const float ox = tx.has_value() ? tx->x : ev.canvas_x;
+                            const float oy = tx.has_value() ? tx->y : ev.canvas_y;
+                            ecs.spawn_particle_profile_burst(ox, oy, *prof, true);
+                            if (prof->emit_rate > 0.0f) {
+                                ParticleEmitter2D em{};
+                                em.spawn_rate_hz = prof->emit_rate;
+                                em.lifetime_sec = (std::max)(0.05f, static_cast<float>(prof->lifetime_frames) / 60.0f);
+                                em.speed_min = prof->speed_min;
+                                em.speed_max = (std::max)(prof->speed_min, prof->speed_max);
+                                em.spread_rad = std::clamp(prof->spread_half_angle_rad * 2.0f, 0.0f, 6.2831853f);
+                                em.size_px = (std::max)(1.0f, prof->size_px);
+                                em.color_start_rgba = prof->color_start_rgba;
+                                em.color_end_rgba = prof->color_end_rgba;
+                                em.additive = prof->additive;
+                                em.active = true;
+                                em.gravity = prof->gravity;
+                                ecs.emitters().upsert(
+                                    kBossEventEmitterEntityBase + static_cast<EntityId>(r), em);
+                            }
+                        }
+                    }
                     last_fired_frame_[r] = frame_counter_;
                     if (rule.once_per_half) {
                         fired_this_half_[r] = 1u;
@@ -769,16 +806,58 @@ private:
     bool has_last_trigger_ = false;
     BossMomentArchetype last_archetype_ = BossMomentArchetype::overdrive_aura;
     SimPresentationEventKind last_event_kind_ = SimPresentationEventKind::ball_kick;
+    ParticleEmitterProfileTable emitter_profiles_{};
 };
 
+inline bool parse_emitter_rgba_value(const ClassicJsonValue* val, std::uint32_t& out_rgba) noexcept {
+    if (val == nullptr) {
+        return true;
+    }
+    if (val->type == ClassicJsonType::number && val->is_unsigned_integer &&
+        val->uint_value <= 0xFFFFFFFFull) {
+        out_rgba = static_cast<std::uint32_t>(val->uint_value);
+        return true;
+    }
+    if (val->type == ClassicJsonType::string) {
+        std::string_view s = val->string_value;
+        if (!s.empty() && s[0] == '#') {
+            s.remove_prefix(1u);
+        } else if (s.size() >= 2u && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+            s.remove_prefix(2u);
+        }
+        if (s.size() != 8u) {
+            return false;
+        }
+        std::uint32_t acc = 0u;
+        for (const char ch : s) {
+            const unsigned char uch = static_cast<unsigned char>(ch);
+            std::uint32_t nib = 0u;
+            if (uch >= '0' && uch <= '9') {
+                nib = static_cast<std::uint32_t>(uch - '0');
+            } else if (uch >= 'a' && uch <= 'f') {
+                nib = static_cast<std::uint32_t>(10u + (uch - 'a'));
+            } else if (uch >= 'A' && uch <= 'F') {
+                nib = static_cast<std::uint32_t>(10u + (uch - 'A'));
+            } else {
+                return false;
+            }
+            acc = (acc << 4u) | nib;
+        }
+        out_rgba = acc;
+        return true;
+    }
+    return false;
+}
+
 // Atomically parses and validates a boss_events.json manifest into a fixed-capacity
-// array/dispatcher (max kMaxBossEventRules = 16) plus optional lighting_schedule (<= 8).
-// Leaves output unmodified on error.
+// array/dispatcher (max kMaxBossEventRules = 16) plus optional lighting_schedule (<= 8)
+// and optional particle_emitters (<= 8). Leaves outputs unmodified on error.
 inline bool parse_boss_event_rules_json(
     std::string_view json_text,
     std::array<BossEventRule, kMaxBossEventRules>& out_rules,
     std::size_t& out_count,
     LightingSchedule* out_schedule,
+    ParticleEmitterProfileTable* out_emitters,
     std::string& out_error) {
     const ClassicJsonParseResult parsed = parse_classic_json(json_text);
     if (!parsed.ok || parsed.root.type != ClassicJsonType::object) {
@@ -798,9 +877,118 @@ inline bool parse_boss_event_rules_json(
     for (const auto& kv : parsed.root.object_value) {
         if (kv.first != "schema_version" &&
             kv.first != "rules" &&
-            kv.first != "lighting_schedule") {
+            kv.first != "lighting_schedule" &&
+            kv.first != "particle_emitters") {
             out_error = "Unknown top-level key in boss_events.json: " + kv.first;
             return false;
+        }
+    }
+
+    ParticleEmitterProfileTable staged_emitters{};
+    if (const ClassicJsonValue* em_val = parsed.root.find("particle_emitters")) {
+        if (em_val->type != ClassicJsonType::array) {
+            out_error = "boss_events.json particle_emitters must be an array";
+            return false;
+        }
+        if (em_val->array_value.size() > kMaxParticleEmitterProfiles) {
+            out_error = "boss_events.json particle_emitters exceeds kMaxParticleEmitterProfiles (8) limit";
+            return false;
+        }
+        for (std::size_t i = 0u; i < em_val->array_value.size(); ++i) {
+            const ClassicJsonValue& obj = em_val->array_value[i];
+            if (obj.type != ClassicJsonType::object) {
+                out_error = "particle_emitters entry must be an object";
+                return false;
+            }
+            for (const auto& kv : obj.object_value) {
+                if (kv.first != "id" &&
+                    kv.first != "emit_rate" &&
+                    kv.first != "burst_count" &&
+                    kv.first != "speed_min" &&
+                    kv.first != "speed_max" &&
+                    kv.first != "spread_half_angle_rad" &&
+                    kv.first != "gravity" &&
+                    kv.first != "lifetime_frames" &&
+                    kv.first != "size_px" &&
+                    kv.first != "color_start_rgba" &&
+                    kv.first != "color_end_rgba" &&
+                    kv.first != "additive") {
+                    out_error = "Unknown field in particle_emitters entry: " + kv.first;
+                    return false;
+                }
+            }
+
+            ParticleEmitterProfile prof{};
+            const ClassicJsonValue* id_val = obj.find("id");
+            if (id_val == nullptr || id_val->type != ClassicJsonType::string ||
+                id_val->string_value.empty() ||
+                id_val->string_value.size() >= prof.id.size()) {
+                out_error = "particle_emitters entry requires string id of 1..47 chars";
+                return false;
+            }
+            if (staged_emitters.find_by_id(id_val->string_value) != nullptr) {
+                out_error = "Duplicate particle_emitters id: " + id_val->string_value;
+                return false;
+            }
+            std::memcpy(prof.id.data(), id_val->string_value.data(), id_val->string_value.size());
+            prof.id[id_val->string_value.size()] = '\0';
+
+            auto read_em_float = [&](const char* key, float min_v, float max_v, float& dst) -> bool {
+                const ClassicJsonValue* fv = obj.find(key);
+                if (fv == nullptr) {
+                    return true;
+                }
+                if (fv->type != ClassicJsonType::number ||
+                    fv->number_value < static_cast<double>(min_v) ||
+                    fv->number_value > static_cast<double>(max_v)) {
+                    out_error = std::string("particle_emitters invalid range for ") + key;
+                    return false;
+                }
+                dst = static_cast<float>(fv->number_value);
+                return true;
+            };
+            if (!read_em_float("emit_rate", 0.0f, 240.0f, prof.emit_rate) ||
+                !read_em_float("speed_min", 0.0f, 400.0f, prof.speed_min) ||
+                !read_em_float("speed_max", 0.0f, 500.0f, prof.speed_max) ||
+                !read_em_float("spread_half_angle_rad", 0.0f, 3.1416f, prof.spread_half_angle_rad) ||
+                !read_em_float("gravity", -400.0f, 400.0f, prof.gravity) ||
+                !read_em_float("size_px", 1.0f, 16.0f, prof.size_px)) {
+                return false;
+            }
+            if (prof.speed_max < prof.speed_min) {
+                out_error = "particle_emitters speed_max must be >= speed_min";
+                return false;
+            }
+            if (const ClassicJsonValue* bc_val = obj.find("burst_count")) {
+                if (bc_val->type != ClassicJsonType::number || !bc_val->is_integer ||
+                    bc_val->int_value < 0 || bc_val->int_value > 256) {
+                    out_error = "particle_emitters burst_count must be integer in 0..256";
+                    return false;
+                }
+                prof.burst_count = static_cast<std::uint32_t>(bc_val->int_value);
+            }
+            if (const ClassicJsonValue* lf_val = obj.find("lifetime_frames")) {
+                if (lf_val->type != ClassicJsonType::number || !lf_val->is_integer ||
+                    lf_val->int_value < 1 || lf_val->int_value > 600) {
+                    out_error = "particle_emitters lifetime_frames must be integer in 1..600";
+                    return false;
+                }
+                prof.lifetime_frames = static_cast<std::uint16_t>(lf_val->int_value);
+            }
+            if (!parse_emitter_rgba_value(obj.find("color_start_rgba"), prof.color_start_rgba) ||
+                !parse_emitter_rgba_value(obj.find("color_end_rgba"), prof.color_end_rgba)) {
+                out_error = "particle_emitters color_start_rgba/color_end_rgba must be #RRGGBBAA hex or u32";
+                return false;
+            }
+            if (const ClassicJsonValue* add_val = obj.find("additive")) {
+                if (add_val->type != ClassicJsonType::boolean) {
+                    out_error = "particle_emitters additive must be a boolean";
+                    return false;
+                }
+                prof.additive = add_val->bool_value;
+            }
+            staged_emitters.profiles[staged_emitters.count] = prof;
+            ++staged_emitters.count;
         }
     }
 
@@ -830,7 +1018,8 @@ inline bool parse_boss_event_rules_json(
                 kv.first != "archetype" &&
                 kv.first != "weather_override" &&
                 kv.first != "camera_trauma_boost" &&
-                kv.first != "enabled") {
+                kv.first != "enabled" &&
+                kv.first != "emitter_id") {
                 out_error = "Unknown field in boss_events.json rule: " + kv.first;
                 return false;
             }
@@ -900,6 +1089,21 @@ inline bool parse_boss_event_rules_json(
                 return false;
             }
             r.enabled = en_val->bool_value;
+        }
+
+        if (const ClassicJsonValue* eid_val = obj.find("emitter_id")) {
+            if (eid_val->type != ClassicJsonType::string ||
+                eid_val->string_value.empty() ||
+                eid_val->string_value.size() >= r.emitter_id.size()) {
+                out_error = "boss_events.json rule emitter_id must be a string of 1..47 chars";
+                return false;
+            }
+            if (staged_emitters.find_by_id(eid_val->string_value) == nullptr) {
+                out_error = "boss_events.json rule references unknown emitter_id: " + eid_val->string_value;
+                return false;
+            }
+            std::memcpy(r.emitter_id.data(), eid_val->string_value.data(), eid_val->string_value.size());
+            r.emitter_id[eid_val->string_value.size()] = '\0';
         }
 
         staged[staged_count] = r;
@@ -982,6 +1186,9 @@ inline bool parse_boss_event_rules_json(
     if (out_schedule != nullptr) {
         *out_schedule = staged_schedule;
     }
+    if (out_emitters != nullptr) {
+        *out_emitters = staged_emitters;
+    }
     out_error.clear();
     return true;
 }
@@ -990,8 +1197,19 @@ inline bool parse_boss_event_rules_json(
     std::string_view json_text,
     std::array<BossEventRule, kMaxBossEventRules>& out_rules,
     std::size_t& out_count,
+    LightingSchedule* out_schedule,
     std::string& out_error) {
-    return parse_boss_event_rules_json(json_text, out_rules, out_count, nullptr, out_error);
+    return parse_boss_event_rules_json(
+        json_text, out_rules, out_count, out_schedule, nullptr, out_error);
+}
+
+inline bool parse_boss_event_rules_json(
+    std::string_view json_text,
+    std::array<BossEventRule, kMaxBossEventRules>& out_rules,
+    std::size_t& out_count,
+    std::string& out_error) {
+    return parse_boss_event_rules_json(
+        json_text, out_rules, out_count, nullptr, nullptr, out_error);
 }
 
 inline bool parse_boss_event_rules_json(
@@ -1000,10 +1218,13 @@ inline bool parse_boss_event_rules_json(
     std::string& out_error) {
     std::array<BossEventRule, kMaxBossEventRules> staged{};
     std::size_t staged_count = 0u;
-    if (!parse_boss_event_rules_json(json_text, staged, staged_count, nullptr, out_error)) {
+    ParticleEmitterProfileTable staged_emitters{};
+    if (!parse_boss_event_rules_json(
+            json_text, staged, staged_count, nullptr, &staged_emitters, out_error)) {
         return false;
     }
     (void)out_dispatcher.set_rules(staged.data(), staged_count);
+    out_dispatcher.set_emitter_profiles(staged_emitters);
     return true;
 }
 

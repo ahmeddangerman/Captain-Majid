@@ -171,50 +171,50 @@ void test_lighting_schedule_wind_drift_and_camera_getters() {
           std::fabs(mid.weather_tint_weight - 0.2f) < 1e-4f,
         "LightingSchedule::sample interpolates keyframes accurately");
 
-    PresentationEcsWorld world;
-    check(world.apply_weather_effect(StadiumWeatherKind::night_championship, 1.0f, true),
+    auto world = std::make_unique<PresentationEcsWorld>();
+    check(world->apply_weather_effect(StadiumWeatherKind::night_championship, 1.0f, true),
         "night_championship initializes 4 floodlights for schedule scaling");
-    world.set_lighting_schedule(sched, true);
-    world.apply_lighting_schedule_progress(100.0f, true);
-    const EnvironmentLightingState env100 = world.active_environment_lighting();
+    world->set_lighting_schedule(sched, true);
+    world->apply_lighting_schedule_progress(100.0f, true);
+    const EnvironmentLightingState env100 = world->active_environment_lighting();
     const float expected_int = 0.72f * 0.8f + 0.6f * 0.2f;
     const float expected_b = 0.76f * 0.8f + 0.8f * 0.2f;
     check(std::fabs(env100.ambient_intensity - expected_int) < 1e-3f &&
           std::fabs(env100.ambient_b - expected_b) < 1e-3f,
         "apply_lighting_schedule_progress blends environment lighting in Rebirth mode");
-    const auto sl0 = world.spot_lights().read(kStadiumFloodlightEntityBase);
+    const auto sl0 = world->spot_lights().read(kStadiumFloodlightEntityBase);
     check(sl0.has_value() && std::fabs(sl0->intensity - (1.35f * 1.5f)) < 1e-3f,
         "LightingSchedule scales weather floodlights relative to baseline without compounding");
 
     // Repeated application at 100% does NOT compound floodlight intensity.
-    world.apply_lighting_schedule_progress(100.0f, true);
-    const auto sl0_again = world.spot_lights().read(kStadiumFloodlightEntityBase);
+    world->apply_lighting_schedule_progress(100.0f, true);
+    const auto sl0_again = world->spot_lights().read(kStadiumFloodlightEntityBase);
     check(sl0_again.has_value() && std::fabs(sl0_again->intensity - (1.35f * 1.5f)) < 1e-3f,
         "repeated LightingSchedule application does not compound floodlight intensity");
 
     // Original mode clears/bypasses LightingSchedule and locks camera getters to neutral.
-    world.set_lighting_schedule(sched, false);
-    check(!world.lighting_schedule().enabled,
+    world->set_lighting_schedule(sched, false);
+    check(!world->lighting_schedule().enabled,
         "set_lighting_schedule with allow_rebirth_fx=false disables schedule");
 
     // Verify deterministic wind-field drift for stadium_snow and stadium_rain.
-    PresentationEcsWorld snow_world;
-    check(snow_world.apply_weather_effect(StadiumWeatherKind::stadium_snow, 1.0f, true),
+    auto snow_world = std::make_unique<PresentationEcsWorld>();
+    check(snow_world->apply_weather_effect(StadiumWeatherKind::stadium_snow, 1.0f, true),
         "stadium_snow spawns initial particles for wind test");
-    check(snow_world.particles().size() > 0u, "snow particle pool populated");
+    check(snow_world->particles().size() > 0u, "snow particle pool populated");
     double sum_x_before = 0.0;
     double sum_y_before = 0.0;
-    const std::size_t n_snow = snow_world.particles().size();
+    const std::size_t n_snow = snow_world->particles().size();
     for (std::size_t i = 0u; i < n_snow; ++i) {
-        sum_x_before += snow_world.particles().x[i];
-        sum_y_before += snow_world.particles().y[i];
+        sum_x_before += snow_world->particles().x[i];
+        sum_y_before += snow_world->particles().y[i];
     }
-    snow_world.step_presentation(0.10f);
+    snow_world->step_presentation(0.10f);
     double sum_x_after = 0.0;
     double sum_y_after = 0.0;
-    for (std::size_t i = 0u; i < snow_world.particles().size(); ++i) {
-        sum_x_after += snow_world.particles().x[i];
-        sum_y_after += snow_world.particles().y[i];
+    for (std::size_t i = 0u; i < snow_world->particles().size(); ++i) {
+        sum_x_after += snow_world->particles().x[i];
+        sum_y_after += snow_world->particles().y[i];
     }
     check(sum_x_after != sum_x_before && sum_y_after != sum_y_before,
         "stadium_snow wind-field drives horizontal and vertical particle drift");
@@ -226,23 +226,23 @@ void test_lighting_schedule_wind_drift_and_camera_getters() {
     goal_ev.canvas_y = 120.0f;
     goal_ev.intensity = 1.0f;
     goal_ev.step_sequence = 50u;
-    PresentationEcsWorld cam_rebirth;
-    cam_rebirth.apply_sim_presentation_events(&goal_ev, 1u, true);
-    check(cam_rebirth.camera_zoom_bias() > 1.0f,
+    auto cam_rebirth = std::make_unique<PresentationEcsWorld>();
+    cam_rebirth->apply_sim_presentation_events(&goal_ev, 1u, true);
+    check(cam_rebirth->camera_zoom_bias() > 1.0f,
         "goal_scored presentation event in Rebirth exposes positive camera_zoom_bias()");
-    cam_rebirth.step_presentation(1.0f / 60.0f);
-    check(std::fabs(cam_rebirth.camera_shake_x()) >= 0.0f &&
-          std::fabs(cam_rebirth.camera_shake_y()) >= 0.0f,
+    cam_rebirth->step_presentation(1.0f / 60.0f);
+    check(std::fabs(cam_rebirth->camera_shake_x()) >= 0.0f &&
+          std::fabs(cam_rebirth->camera_shake_y()) >= 0.0f,
         "camera_shake_x() and camera_shake_y() return finite offsets after trauma step");
 
     auto state = std::make_unique<MatchRuntimeState>();
     state->session.phase = FieldSessionPhase::goal_celebration_pending;
     std::vector<MatchEvent> empty_events;
-    PresentationEcsWorld cam_orig;
-    cam_orig.sync_from_simulation(*state, empty_events, 1.0f / 60.0f, false);
-    check(cam_orig.camera_shake_x() == 0.0f &&
-          cam_orig.camera_shake_y() == 0.0f &&
-          cam_orig.camera_zoom_bias() == 1.0f,
+    auto cam_orig = std::make_unique<PresentationEcsWorld>();
+    cam_orig->sync_from_simulation(*state, empty_events, 1.0f / 60.0f, false);
+    check(cam_orig->camera_shake_x() == 0.0f &&
+          cam_orig->camera_shake_y() == 0.0f &&
+          cam_orig->camera_zoom_bias() == 1.0f,
         "Original mode keeps camera getters strictly neutral (0, 0, 1.0)");
 }
 
@@ -254,33 +254,33 @@ void test_player_attached_lights_auras_chromatic_decay_and_camera_override() {
     state->session.current.field.motion[8].x = static_cast<std::uint16_t>(90u * 256u);
     state->session.current.field.motion[8].y = static_cast<std::uint16_t>(100u * 256u);
 
-    PresentationEcsWorld world;
+    auto world = std::make_unique<PresentationEcsWorld>();
     std::vector<MatchEvent> empty_events;
-    world.sync_from_simulation(*state, empty_events, 1.0f / 60.0f, true);
+    world->sync_from_simulation(*state, empty_events, 1.0f / 60.0f, true);
 
     PointLight2D p_light{};
     p_light.radius = 40.0f;
     p_light.intensity = 1.2f;
     p_light.attached_player_id = 9u;
-    world.point_lights().upsert(kDynamicFxEntityBase + 10u, p_light);
+    world->point_lights().upsert(kDynamicFxEntityBase + 10u, p_light);
 
     SpotLight2D s_light{};
     s_light.range = 100.0f;
     s_light.intensity = 1.4f;
     s_light.attached_player_id = 9u;
-    world.spot_lights().upsert(kDynamicFxEntityBase + 11u, s_light);
+    world->spot_lights().upsert(kDynamicFxEntityBase + 11u, s_light);
 
     BossMomentAura aura{};
     aura.active = true;
     aura.actor_id = 9u;
     aura.intensity = 1.0f;
     aura.attached_player_id = 9u;
-    world.boss_auras().upsert(kDynamicFxEntityBase + 12u, aura);
+    world->boss_auras().upsert(kDynamicFxEntityBase + 12u, aura);
 
-    world.sync_from_simulation(*state, empty_events, 1.0f / 60.0f, true);
-    const auto p0 = world.transforms().read(kDynamicFxEntityBase + 10u);
-    const auto s0 = world.transforms().read(kDynamicFxEntityBase + 11u);
-    const auto a0 = world.transforms().read(kDynamicFxEntityBase + 12u);
+    world->sync_from_simulation(*state, empty_events, 1.0f / 60.0f, true);
+    const auto p0 = world->transforms().read(kDynamicFxEntityBase + 10u);
+    const auto s0 = world->transforms().read(kDynamicFxEntityBase + 11u);
+    const auto a0 = world->transforms().read(kDynamicFxEntityBase + 12u);
     check(p0.has_value() && std::fabs(p0->x - 90.0f) < 1e-3f &&
           s0.has_value() && std::fabs(s0->x - 90.0f) < 1e-3f &&
           a0.has_value() && std::fabs(a0->x - 90.0f) < 1e-3f,
@@ -289,10 +289,10 @@ void test_player_attached_lights_auras_chromatic_decay_and_camera_override() {
     // Advance player 9 right & down and verify followers track smoothly in pitch space.
     state->session.current.field.motion[8].x = static_cast<std::uint16_t>(150u * 256u);
     state->session.current.field.motion[8].y = static_cast<std::uint16_t>(140u * 256u);
-    world.sync_from_simulation(*state, empty_events, 1.0f / 60.0f, true);
-    const auto p1 = world.transforms().read(kDynamicFxEntityBase + 10u);
-    const auto s1 = world.transforms().read(kDynamicFxEntityBase + 11u);
-    const auto a1 = world.transforms().read(kDynamicFxEntityBase + 12u);
+    world->sync_from_simulation(*state, empty_events, 1.0f / 60.0f, true);
+    const auto p1 = world->transforms().read(kDynamicFxEntityBase + 10u);
+    const auto s1 = world->transforms().read(kDynamicFxEntityBase + 11u);
+    const auto a1 = world->transforms().read(kDynamicFxEntityBase + 12u);
     check(p1.has_value() && p1->x > 90.0f && p1->x <= 150.0f && p1->y > 100.0f &&
           s1.has_value() && s1->x > 90.0f &&
           a1.has_value() && a1->x > 90.0f,
@@ -304,57 +304,57 @@ void test_player_attached_lights_auras_chromatic_decay_and_camera_override() {
     goal_ev.canvas_x = 230.0f;
     goal_ev.canvas_y = 120.0f;
     goal_ev.intensity = 1.0f;
-    world.apply_sim_presentation_events(&goal_ev, 1u, true);
-    const EnvironmentLightingState peak_env = world.active_environment_lighting();
+    world->apply_sim_presentation_events(&goal_ev, 1u, true);
+    const EnvironmentLightingState peak_env = world->active_environment_lighting();
     check(peak_env.chromatic_pulse > 0.5f && peak_env.contrast_boost > 0.3f,
         "goal_scored activates chromatic_pulse and contrast_boost");
-    world.step_presentation(0.25f);
-    const EnvironmentLightingState decayed_env = world.active_environment_lighting();
+    world->step_presentation(0.25f);
+    const EnvironmentLightingState decayed_env = world->active_environment_lighting();
     check(decayed_env.chromatic_pulse < peak_env.chromatic_pulse &&
           decayed_env.contrast_boost < peak_env.contrast_boost,
         "chromatic_pulse and contrast_boost decay smoothly in step_presentation");
 
     // Supervisory camera override clamps safely and resets cleanly when cleared or locked.
-    world.set_camera_override(1.30f, 24.0f, -18.0f, true);
-    check(world.has_camera_override() &&
-          std::fabs(world.camera_zoom_bias() - (1.30f + world.active_camera_impulse().zoom_bias)) < 1e-4f &&
-          std::fabs(world.camera_pan_x() - 24.0f) < 1e-4f &&
-          std::fabs(world.camera_pan_y() - (-18.0f)) < 1e-4f,
+    world->set_camera_override(1.30f, 24.0f, -18.0f, true);
+    check(world->has_camera_override() &&
+          std::fabs(world->camera_zoom_bias() - (1.30f + world->active_camera_impulse().zoom_bias)) < 1e-4f &&
+          std::fabs(world->camera_pan_x() - 24.0f) < 1e-4f &&
+          std::fabs(world->camera_pan_y() - (-18.0f)) < 1e-4f,
         "set_camera_override updates zoom and pan getters in Rebirth mode");
-    world.clear_camera_override();
-    check(!world.has_camera_override() && world.camera_pan_x() == 0.0f && world.camera_pan_y() == 0.0f,
+    world->clear_camera_override();
+    check(!world->has_camera_override() && world->camera_pan_x() == 0.0f && world->camera_pan_y() == 0.0f,
         "clear_camera_override restores neutral pan and inactive flag");
 
     // Original mode strictly bypasses attached lights/auras, chromatic_pulse, contrast_boost, and camera override.
-    world.set_camera_override(1.25f, 16.0f, 8.0f, true);
-    world.sync_from_simulation(*state, empty_events, 1.0f / 60.0f, false);
-    const EnvironmentLightingState orig_env = world.active_environment_lighting();
-    check(!world.has_camera_override() &&
-          world.spot_lights().size() == 0u &&
-          world.boss_auras().size() == 0u &&
+    world->set_camera_override(1.25f, 16.0f, 8.0f, true);
+    world->sync_from_simulation(*state, empty_events, 1.0f / 60.0f, false);
+    const EnvironmentLightingState orig_env = world->active_environment_lighting();
+    check(!world->has_camera_override() &&
+          world->spot_lights().size() == 0u &&
+          world->boss_auras().size() == 0u &&
           orig_env.chromatic_pulse == 0.0f &&
           orig_env.contrast_boost == 0.0f,
         "Original mode strictly clears camera override, attached FX, chromatic_pulse, and contrast_boost");
 
     // Verify goalpost celebration sweep spotlights & rising team-tinted fountains on goal_scored.
-    PresentationEcsWorld celeb;
+    auto celeb = std::make_unique<PresentationEcsWorld>();
     SimPresentationEvent right_goal{};
     right_goal.kind = SimPresentationEventKind::goal_scored;
     right_goal.team_side = SimTeamSide::home;
     right_goal.canvas_x = 242.0f;
     right_goal.canvas_y = 120.0f;
     right_goal.intensity = 1.4f;
-    celeb.apply_sim_presentation_events(&right_goal, 1u, true);
+    celeb->apply_sim_presentation_events(&right_goal, 1u, true);
 
-    const auto gp_left0 = celeb.spot_lights().read(kGoalpostSweepSpotLeftId);
-    const auto gp_right0 = celeb.spot_lights().read(kGoalpostSweepSpotRightId);
+    const auto gp_left0 = celeb->spot_lights().read(kGoalpostSweepSpotLeftId);
+    const auto gp_right0 = celeb->spot_lights().read(kGoalpostSweepSpotRightId);
     check(gp_left0.has_value() && gp_left0->active &&
           gp_right0.has_value() && gp_right0->active,
         "goal_scored activates dual goalpost celebration sweep SpotLight2D beams");
     bool has_rising_fountain = false;
-    for (std::size_t pi = 0u; pi < celeb.particles().size(); ++pi) {
-        if (celeb.particles().vy[pi] < -20.0f &&
-            celeb.particles().color_start_rgba[pi] == 0x48D8FFFFu) {
+    for (std::size_t pi = 0u; pi < celeb->particles().size(); ++pi) {
+        if (celeb->particles().vy[pi] < -20.0f &&
+            celeb->particles().color_start_rgba[pi] == 0x48D8FFFFu) {
             has_rising_fountain = true;
             break;
         }
@@ -363,10 +363,32 @@ void test_player_attached_lights_auras_chromatic_decay_and_camera_override() {
         "goal_scored spawns rising home team-tinted celebration fountain particles");
 
     const float dir0 = gp_left0->direction_rad;
-    celeb.step_presentation(0.15f);
-    const auto gp_left1 = celeb.spot_lights().read(kGoalpostSweepSpotLeftId);
+    celeb->step_presentation(0.15f);
+    const auto gp_left1 = celeb->spot_lights().read(kGoalpostSweepSpotLeftId);
     check(gp_left1.has_value() && std::fabs(gp_left1->direction_rad - dir0) > 0.05f,
         "goalpost sweep SpotLight2D beams oscillate smoothly across step_presentation");
+
+    // Verify ParticleEmitterProfile burst respects gravity acceleration & Original lock bypass.
+    ParticleEmitterProfile grav_prof{};
+    grav_prof.id = {'t', 'e', 's', 't', '\0'};
+    grav_prof.burst_count = 8u;
+    grav_prof.speed_min = 0.0f;
+    grav_prof.speed_max = 0.0f;
+    grav_prof.gravity = 120.0f;
+    grav_prof.lifetime_frames = 30u;
+
+    auto grav_world = std::make_unique<PresentationEcsWorld>();
+    grav_world->spawn_particle_profile_burst(100.0f, 50.0f, grav_prof, true);
+    check(grav_world->particles().size() == 8u,
+        "spawn_particle_profile_burst emits profile burst_count particles");
+    grav_world->step_presentation(0.25f);
+    check(grav_world->particles().vy[0] > 20.0f && grav_world->particles().y[0] > 50.0f,
+        "particle gravity accelerates vy and displaces y downward in step_presentation");
+
+    auto grav_orig = std::make_unique<PresentationEcsWorld>();
+    grav_orig->spawn_particle_profile_burst(100.0f, 50.0f, grav_prof, false);
+    check(grav_orig->particles().size() == 0u,
+        "Original mode bypasses spawn_particle_profile_burst cleanly");
 }
 
 } // namespace

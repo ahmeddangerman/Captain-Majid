@@ -755,6 +755,7 @@ bool apply_supervisory_command(
         case SupervisoryCommandKind::reset_fx_scene: {
             ecs.point_lights().clear();
             ecs.spot_lights().clear();
+            ecs.emitters().clear();
             ecs.boss_auras().clear();
             ecs.particles().clear();
             ecs.shockwave_rings().clear();
@@ -1150,6 +1151,64 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         res += ",\"pan_x\":" + format_double(cam_ovr.pan_x);
         res += ",\"pan_y\":" + format_double(cam_ovr.pan_y);
         res += "}}";
+        return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
+    }
+
+    if (method == "get_active_shader_uniforms") {
+        if (!params->object_value.empty()) {
+            return make_jsonrpc_error(
+                id_val, kJsonRpcInvalidParams, "get_active_shader_uniforms does not accept parameters");
+        }
+        float u_time_sec = 0.0f;
+        float ball_u = 0.5f;
+        float ball_v = 0.5f;
+        float shake_x = 0.0f;
+        float shake_y = 0.0f;
+        float boss_intensity = 0.0f;
+        float chromatic = 0.0f;
+        float contrast = 0.0f;
+        float sched_pct = 0.0f;
+        std::size_t active_emitters = 0u;
+        if (external_ecs_ != nullptr) {
+            u_time_sec = static_cast<float>(external_ecs_->sync_count()) / 60.0f;
+            if (const auto ball_tx = external_ecs_->transforms().read(kBallEntityId)) {
+                ball_u = std::clamp(ball_tx->x / kClassicPitchWidthPx, 0.0f, 1.0f);
+                ball_v = std::clamp(1.0f - (ball_tx->y / kClassicPitchHeightPx), 0.0f, 1.0f);
+            }
+            if (!original_rules_locked) {
+                shake_x = external_ecs_->camera_shake_x();
+                shake_y = external_ecs_->camera_shake_y();
+                const EnvironmentLightingState env = external_ecs_->active_environment_lighting();
+                float max_aura = 0.0f;
+                const auto& auras = external_ecs_->boss_auras();
+                for (std::size_t i = 0u; i < auras.size(); ++i) {
+                    if (auras.active[i] != 0u) {
+                        max_aura = std::max(max_aura, auras.intensity[i]);
+                    }
+                }
+                boss_intensity = std::clamp(std::max(max_aura * 0.5f, env.flash_alpha), 0.0f, 1.0f);
+                chromatic = env.chromatic_pulse;
+                contrast = env.contrast_boost;
+                sched_pct = external_ecs_->last_lighting_schedule_progress_pct();
+                const auto& ems = external_ecs_->emitters();
+                for (std::size_t i = 0u; i < ems.size(); ++i) {
+                    if (ems.active[i] != 0u) {
+                        ++active_emitters;
+                    }
+                }
+            }
+        }
+        std::string res = "{\"ecs_attached\":";
+        res += (external_ecs_ != nullptr ? "true" : "false");
+        res += ",\"u_time_sec\":" + format_double(u_time_sec);
+        res += ",\"u_ball_uv\":[" + format_double(ball_u) + "," + format_double(ball_v) + "]";
+        res += ",\"u_camera_shake\":[" + format_double(shake_x) + "," + format_double(shake_y) + "]";
+        res += ",\"u_boss_intensity\":" + format_double(boss_intensity);
+        res += ",\"chromatic_pulse\":" + format_double(chromatic);
+        res += ",\"contrast_boost\":" + format_double(contrast);
+        res += ",\"lighting_schedule_progress_pct\":" + format_double(sched_pct);
+        res += ",\"active_emitter_count\":" + std::to_string(active_emitters);
+        res += "}";
         return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
     }
 

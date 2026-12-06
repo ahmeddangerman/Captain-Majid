@@ -588,6 +588,7 @@ std::shared_ptr<const ValidatedModPackSnapshot> load_and_validate_snapshot(
                     snap->boss_event_rules,
                     snap->boss_event_rule_count,
                     &snap->lighting_schedule,
+                    &snap->particle_emitters,
                     be_err)) {
                 out_error = "Invalid boss_events.json: " + be_err;
                 return nullptr;

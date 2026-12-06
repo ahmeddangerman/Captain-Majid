@@ -249,21 +249,21 @@ void test_runtime_profiler_and_live_mod_reload_tcp() {
     cfg.canvas_width = 128;
     cfg.canvas_height = 128;
 
-    ClassicHostFoundationRuntime rt;
-    check(rt.initialize(cfg), "runtime initializes for profiler and hot-reload test");
+    auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+    check(rt->initialize(cfg), "runtime initializes for profiler and hot-reload test");
 
     // Pump 130 frames to verify 120-frame rolling profiler history and p95/avg calculation.
     for (int f = 1; f <= 130; ++f) {
-        rt.begin_frame();
-        rt.record_frame_phases_us(
+        rt->begin_frame();
+        rt->record_frame_phases_us(
             100u + static_cast<std::uint64_t>(f),
             40u,
             180u,
             20u,
             static_cast<std::uint64_t>(f) * 100u);
-        rt.end_frame(60.0);
+        rt->end_frame(60.0);
     }
-    const FrameProfilerSnapshot prof = rt.profiler_snapshot();
+    const FrameProfilerSnapshot prof = rt->profiler_snapshot();
     check(prof.sample_count == kFrameProfilerHistoryCapacity, "runtime profiler keeps 120 samples");
     check(prof.frame_history_us[0] == 1100u && prof.frame_history_us[119] == 13000u,
         "runtime profiler window slides cleanly over frames 11..130");
@@ -285,8 +285,8 @@ void test_runtime_profiler_and_live_mod_reload_tcp() {
         "{\"schema_version\":1,\"preset\":\"original\"}");
 
     std::string err;
-    check(rt.attach_mod_pack(dir.path, err, 0u), "runtime attaches mod pack");
-    check(rt.active_shader().name == "rt_crt_1", "attached mod shader preset applied");
+    check(rt->attach_mod_pack(dir.path, err, 0u), "runtime attaches mod pack");
+    check(rt->active_shader().name == "rt_crt_1", "attached mod shader preset applied");
 
     // Edit shader_preset.json and trigger reload_mod_pack via TCP loopback.
     write_runtime_test_file(
@@ -305,7 +305,7 @@ void test_runtime_profiler_and_live_mod_reload_tcp() {
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = htons(rt.supervisory_bound_port());
+    addr.sin_port = htons(rt->supervisory_bound_port());
     check(::connect(sock, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0,
         "connected to supervisory port");
 
@@ -323,7 +323,7 @@ void test_runtime_profiler_and_live_mod_reload_tcp() {
         return first != std::string::npos && resp_acc.find('\n', first + 1u) != std::string::npos;
     };
     for (int i = 0; i < 60 && !has_two_lines(); ++i) {
-        rt.poll_supervisory();
+        rt->poll_supervisory();
 #ifdef _WIN32
         fd_set rfds;
         FD_ZERO(&rfds);
@@ -349,8 +349,8 @@ void test_runtime_profiler_and_live_mod_reload_tcp() {
           resp_acc.find("\"profiler\":{") != std::string::npos &&
           resp_acc.find("\"hot_reload\":{\"attached\":true") != std::string::npos,
         "get_telemetry streams profiler and hot_reload status");
-    check(rt.active_shader().name == "rt_ntsc_2" &&
-          rt.hot_reload_watcher().generation() == 2u,
+    check(rt->active_shader().name == "rt_ntsc_2" &&
+          rt->hot_reload_watcher().generation() == 2u,
         "runtime updated active_shader from hot-reloaded mod pack");
 
 #ifdef _WIN32
@@ -359,34 +359,34 @@ void test_runtime_profiler_and_live_mod_reload_tcp() {
 #else
     ::close(sock);
 #endif
-    rt.shutdown();
+    rt->shutdown();
 }
 
 void test_runtime_custom_shader_rpc_rollback_and_sim_events_stream() {
-    ClassicHostFoundationRuntime rt;
+    auto rt = std::make_unique<ClassicHostFoundationRuntime>();
     ClassicFoundationHostConfig cfg;
     cfg.renderer_mode = ClassicFoundationRendererMode::auto_select;
     cfg.original_rules_locked = false;
     cfg.supervisory_port = static_cast<std::uint16_t>(0u);
-    check(rt.initialize(cfg), "runtime initializes for Wave C custom shader + sim events");
+    check(rt->initialize(cfg), "runtime initializes for Wave C custom shader + sim events");
 
     auto state = std::make_unique<MatchRuntimeState>();
     state->last_sequence = 11u;
     state->session.phase = FieldSessionPhase::goal_celebration_pending;
     state->session.score = MatchScoreContext{1u, 0u, 0u};
-    MatchStepResult step{};
-    rt.consume_match_step(*state, step, nullptr, true, 1.0f / 60.0f, false);
-    check(rt.camera_zoom_bias() > 1.0f,
+    auto step = std::make_unique<MatchStepResult>();
+    rt->consume_match_step(*state, *step, nullptr, true, 1.0f / 60.0f, false);
+    check(rt->camera_zoom_bias() > 1.0f,
         "host camera_zoom_bias() reflects goal celebration zoom bias in Rebirth mode");
 
     // Trigger sandbox rejection via SupervisoryBridge line handler and sync through poll_supervisory.
-    const std::string bad_resp = rt.supervisory_bridge()->process_json_rpc_line(
+    const std::string bad_resp = rt->supervisory_bridge()->process_json_rpc_line(
         "{\"jsonrpc\":\"2.0\",\"id\":91,\"method\":\"set_custom_shader\",\"params\":{\"source\":\"#version 330 core\\nimageStore(x);\"}}");
     check(bad_resp.find("-32602") != std::string::npos,
         "runtime supervisory rejects forbidden GLSL keyword");
-    (void)rt.poll_supervisory();
+    (void)rt->poll_supervisory();
 
-    const std::string tel_json = rt.supervisory_bridge()->process_json_rpc_line(
+    const std::string tel_json = rt->supervisory_bridge()->process_json_rpc_line(
         "{\"jsonrpc\":\"2.0\",\"id\":92,\"method\":\"get_telemetry\",\"params\":{}}");
     check(tel_json.find("\"rollback_count\":1") != std::string::npos &&
           tel_json.find("\"validation_ok\":false") != std::string::npos &&
@@ -397,27 +397,27 @@ void test_runtime_custom_shader_rpc_rollback_and_sim_events_stream() {
         "runtime telemetry retains custom_shader rollback_count, recent_sim_events, and script_hooks");
 
     // Classic Original mode bypasses BossEventRuleDispatcher completely (0 triggers fired).
-    rt.set_original_rules_locked(true);
+    rt->set_original_rules_locked(true);
     state->last_sequence = 12u;
     state->session.phase = FieldSessionPhase::shot_flight_pending;
     SpecialMoveSessionContext sm{};
     sm.move_cost43f = static_cast<std::uint16_t>(220u);
     state->session.special_move_context = sm;
-    rt.consume_match_step(*state, step, nullptr, true, 1.0f / 60.0f, true);
-    check(rt.boss_event_dispatcher().triggers_fired() == 1u,
+    rt->consume_match_step(*state, *step, nullptr, true, 1.0f / 60.0f, true);
+    check(rt->boss_event_dispatcher().triggers_fired() == 1u,
         "Original mode lock keeps boss_event_dispatcher triggers_fired unchanged");
-    rt.set_original_rules_locked(false);
+    rt->set_original_rules_locked(false);
 
     // Clear custom shader back to built-in preset cleanly.
-    const std::string clr_resp = rt.supervisory_bridge()->process_json_rpc_line(
+    const std::string clr_resp = rt->supervisory_bridge()->process_json_rpc_line(
         "{\"jsonrpc\":\"2.0\",\"id\":93,\"method\":\"clear_custom_shader\",\"params\":{}}");
     check(clr_resp.find("\"cleared\":true") != std::string::npos,
         "clear_custom_shader succeeds");
-    (void)rt.poll_supervisory();
-    check(!rt.custom_shader_status().active && rt.custom_shader_status().validation_ok,
+    (void)rt->poll_supervisory();
+    check(!rt->custom_shader_status().active && rt->custom_shader_status().validation_ok,
         "runtime clear_custom_shader restores clean built-in shader status");
 
-    const std::string trace_resp = rt.supervisory_bridge()->process_json_rpc_line(
+    const std::string trace_resp = rt->supervisory_bridge()->process_json_rpc_line(
         "{\"jsonrpc\":\"2.0\",\"id\":94,\"method\":\"get_event_trace\",\"params\":{}}");
     check(trace_resp.find("\"returned_count\":1") != std::string::npos &&
           trace_resp.find("\"sequence\":11") != std::string::npos &&
@@ -425,25 +425,25 @@ void test_runtime_custom_shader_rpc_rollback_and_sim_events_stream() {
         "runtime wired get_event_trace serves full ring event timeline");
 
     // Verify host camera getters strictly neutral when Original locked, plus manifest RPC.
-    rt.set_original_rules_locked(true);
-    check(rt.camera_shake_x() == 0.0f &&
-          rt.camera_shake_y() == 0.0f &&
-          rt.camera_zoom_bias() == 1.0f,
+    rt->set_original_rules_locked(true);
+    check(rt->camera_shake_x() == 0.0f &&
+          rt->camera_shake_y() == 0.0f &&
+          rt->camera_zoom_bias() == 1.0f,
         "host camera getters return strictly neutral 0.0f / 0.0f / 1.0f when Original locked");
 
     // Verify host replay_fx_recorder() captured the Rebirth goal/boss keyframe, skipped
     // the locked Original step, and serves get_replay_fx_keyframes cleanly.
-    const std::size_t kf_before_lock = rt.replay_fx_recorder().keyframe_count();
+    const std::size_t kf_before_lock = rt->replay_fx_recorder().keyframe_count();
     check(kf_before_lock >= 1u,
         "runtime replay_fx_recorder captures Rebirth goal/boss keyframe");
 
-    const std::string manifest_resp = rt.supervisory_bridge()->process_json_rpc_line(
+    const std::string manifest_resp = rt->supervisory_bridge()->process_json_rpc_line(
         "{\"jsonrpc\":\"2.0\",\"id\":95,\"method\":\"get_foundation_manifest\",\"params\":{}}");
     check(manifest_resp.find("\"max_lighting_keyframes\":8") != std::string::npos &&
           manifest_resp.find("\"max_boss_event_rules\":16") != std::string::npos,
         "runtime wired get_foundation_manifest returns foundation capabilities");
 
-    const std::string replay_resp = rt.supervisory_bridge()->process_json_rpc_line(
+    const std::string replay_resp = rt->supervisory_bridge()->process_json_rpc_line(
         "{\"jsonrpc\":\"2.0\",\"id\":96,\"method\":\"get_replay_fx_keyframes\",\"params\":{}}");
     check(replay_resp.find("\"returned_count\":") != std::string::npos &&
           replay_resp.find("\"step_sequence\":11") != std::string::npos &&
@@ -451,41 +451,47 @@ void test_runtime_custom_shader_rpc_rollback_and_sim_events_stream() {
         "runtime wired get_replay_fx_keyframes serves recorded FX timeline even when Original locked");
 
     // Supervisory camera director RPCs: -32001 when Original locked, active when unlocked!
-    check(rt.supervisory_bridge()->process_json_rpc_line(
+    check(rt->supervisory_bridge()->process_json_rpc_line(
               "{\"jsonrpc\":\"2.0\",\"id\":97,\"method\":\"set_camera_override\",\"params\":{\"zoom\":1.15,\"pan_x\":12,\"pan_y\":-8}}")
               .find("-32001") != std::string::npos,
         "runtime locks out set_camera_override with -32001 in Original mode");
-    rt.set_original_rules_locked(false);
-    check(rt.supervisory_bridge()->process_json_rpc_line(
+    rt->set_original_rules_locked(false);
+    check(rt->supervisory_bridge()->process_json_rpc_line(
               "{\"jsonrpc\":\"2.0\",\"id\":98,\"method\":\"set_camera_override\",\"params\":{\"zoom\":1.25,\"pan_x\":16,\"pan_y\":-10}}")
               .find("\"accepted\":true") != std::string::npos,
         "runtime accepts set_camera_override in Rebirth mode");
-    (void)rt.poll_supervisory();
-    check(rt.has_camera_override() &&
-          std::fabs(rt.camera_zoom_bias() - 1.25f) < 0.10f &&
-          std::fabs(rt.camera_pan_x() - 16.0f) < 1e-4f &&
-          std::fabs(rt.camera_pan_y() - (-10.0f)) < 1e-4f,
+    (void)rt->poll_supervisory();
+    check(rt->has_camera_override() &&
+          std::fabs(rt->camera_zoom_bias() - 1.25f) < 0.10f &&
+          std::fabs(rt->camera_pan_x() - 16.0f) < 1e-4f &&
+          std::fabs(rt->camera_pan_y() - (-10.0f)) < 1e-4f,
         "runtime camera director override reflects in host getters");
-    check(rt.supervisory_bridge()->process_json_rpc_line(
+    check(rt->supervisory_bridge()->process_json_rpc_line(
               "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"clear_camera_override\",\"params\":{}}")
               .find("\"cleared\":true") != std::string::npos,
         "runtime accepts clear_camera_override");
-    (void)rt.poll_supervisory();
-    check(!rt.has_camera_override() && rt.camera_pan_x() == 0.0f && rt.camera_pan_y() == 0.0f,
+    (void)rt->poll_supervisory();
+    check(!rt->has_camera_override() && rt->camera_pan_x() == 0.0f && rt->camera_pan_y() == 0.0f,
         "runtime clear_camera_override restores neutral host camera getters");
 
     // Runtime inspect_ecs_entities + reset_fx_scene verify end-to-end scene cleanup!
-    const std::string pre_reset_inspect = rt.supervisory_bridge()->process_json_rpc_line(
+    const std::string pre_reset_inspect = rt->supervisory_bridge()->process_json_rpc_line(
         "{\"jsonrpc\":\"2.0\",\"id\":100,\"method\":\"inspect_ecs_entities\",\"params\":{}}");
     check(pre_reset_inspect.find("\"ecs_attached\":true") != std::string::npos &&
           pre_reset_inspect.find("\"boss_auras\":[") != std::string::npos,
         "runtime inspect_ecs_entities reflects live ECS state before reset");
-    check(rt.supervisory_bridge()->process_json_rpc_line(
+    const std::string pre_uniforms = rt->supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":103,\"method\":\"get_active_shader_uniforms\",\"params\":{}}");
+    check(pre_uniforms.find("\"ecs_attached\":true") != std::string::npos &&
+          pre_uniforms.find("\"lighting_schedule_progress_pct\":") != std::string::npos &&
+          pre_uniforms.find("\"active_emitter_count\":") != std::string::npos,
+        "runtime wired get_active_shader_uniforms returns live ECS uniforms");
+    check(rt->supervisory_bridge()->process_json_rpc_line(
               "{\"jsonrpc\":\"2.0\",\"id\":101,\"method\":\"reset_fx_scene\",\"params\":{}}")
               .find("\"reset\":true") != std::string::npos,
         "runtime accepts reset_fx_scene in Rebirth mode");
-    (void)rt.poll_supervisory();
-    const std::string post_reset_inspect = rt.supervisory_bridge()->process_json_rpc_line(
+    (void)rt->poll_supervisory();
+    const std::string post_reset_inspect = rt->supervisory_bridge()->process_json_rpc_line(
         "{\"jsonrpc\":\"2.0\",\"id\":102,\"method\":\"inspect_ecs_entities\",\"params\":{}}");
     check(post_reset_inspect.find("\"point_lights\":[]") != std::string::npos &&
           post_reset_inspect.find("\"spot_lights\":[]") != std::string::npos &&
@@ -494,7 +500,7 @@ void test_runtime_custom_shader_rpc_rollback_and_sim_events_stream() {
           post_reset_inspect.find("\"particle_count\":0") != std::string::npos &&
           post_reset_inspect.find("\"camera_override_active\":false") != std::string::npos,
         "runtime reset_fx_scene cleanly empties all ECS FX pools and camera override");
-    rt.shutdown();
+    rt->shutdown();
 }
 
 } // namespace
