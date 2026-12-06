@@ -1379,6 +1379,8 @@ struct BossEventPackSceneSummary {
     Hd2dCameraPresetId hd2d_camera_preset = Hd2dCameraPresetId::classic_flat;
     bool has_sprite_rim = false;
     RenderSpriteRimSpec sprite_rim{};
+    bool has_look_bundle = false;
+    std::string look_bundle_name{};
 };
 
 namespace scene_detail {
@@ -1828,6 +1830,328 @@ inline bool parse_sprite_rim_object(
     return true;
 }
 
+inline bool parse_environment_lighting_fields(
+    const ClassicJsonValue& env_val,
+    EnvironmentLightingState& out_env,
+    std::string& out_error,
+    const char* context,
+    bool allow_ambient_rig_field,
+    bool* out_has_rig = nullptr,
+    AmbientLightRigPresetId* out_rig = nullptr) {
+    if (env_val.type != ClassicJsonType::object) {
+        out_error = std::string(context) + " must be an object";
+        return false;
+    }
+    for (const auto& kv : env_val.object_value) {
+        if (kv.first != "ambient_r" &&
+            kv.first != "ambient_g" &&
+            kv.first != "ambient_b" &&
+            kv.first != "ambient_intensity" &&
+            kv.first != "flash_alpha" &&
+            kv.first != "vignette_boost" &&
+            kv.first != "desaturate" &&
+            kv.first != "chromatic_pulse" &&
+            kv.first != "contrast_boost" &&
+            !(allow_ambient_rig_field && kv.first == "ambient_rig")) {
+            out_error = std::string("Unknown field in ") + context + ": " + kv.first;
+            return false;
+        }
+        if (kv.first != "ambient_rig" && kv.second.type != ClassicJsonType::number) {
+            out_error = std::string(context) + " fields must be numeric";
+            return false;
+        }
+    }
+    EnvironmentLightingState env_st = out_env;
+    if (allow_ambient_rig_field) {
+        if (const ClassicJsonValue* rig_v = env_val.find("ambient_rig")) {
+            if (rig_v->type != ClassicJsonType::null_value) {
+                AmbientLightRigPresetId rid = AmbientLightRigPresetId::daylight;
+                if (rig_v->type != ClassicJsonType::string ||
+                    !parse_ambient_light_rig_preset(rig_v->string_value, rid)) {
+                    out_error = std::string(context) + " invalid ambient_rig preset";
+                    return false;
+                }
+                const AmbientLightRigPreset rp = make_ambient_light_rig_preset(rid);
+                env_st.ambient_r = rp.ambient_r;
+                env_st.ambient_g = rp.ambient_g;
+                env_st.ambient_b = rp.ambient_b;
+                env_st.ambient_intensity = rp.ambient_intensity;
+                env_st.desaturate = rp.desaturate;
+                env_st.vignette_boost = rp.vignette_boost;
+                if (out_has_rig != nullptr) {
+                    *out_has_rig = true;
+                }
+                if (out_rig != nullptr) {
+                    *out_rig = rid;
+                }
+            }
+        }
+    }
+    auto read_sum_env = [&](const char* key, float min_v, float max_v, float& dst) -> bool {
+        const ClassicJsonValue* fv = env_val.find(key);
+        if (fv == nullptr) {
+            return true;
+        }
+        if (fv->type != ClassicJsonType::number ||
+            !std::isfinite(fv->number_value) ||
+            fv->number_value < static_cast<double>(min_v) ||
+            fv->number_value > static_cast<double>(max_v)) {
+            out_error = std::string(context) + " invalid range for " + key;
+            return false;
+        }
+        dst = static_cast<float>(fv->number_value);
+        return true;
+    };
+    if (!read_sum_env("ambient_r", 0.0f, 4.0f, env_st.ambient_r) ||
+        !read_sum_env("ambient_g", 0.0f, 4.0f, env_st.ambient_g) ||
+        !read_sum_env("ambient_b", 0.0f, 4.0f, env_st.ambient_b) ||
+        !read_sum_env("ambient_intensity", 0.0f, 4.0f, env_st.ambient_intensity) ||
+        !read_sum_env("flash_alpha", 0.0f, 1.0f, env_st.flash_alpha) ||
+        !read_sum_env("vignette_boost", 0.0f, 1.0f, env_st.vignette_boost) ||
+        !read_sum_env("desaturate", 0.0f, 1.0f, env_st.desaturate) ||
+        !read_sum_env("chromatic_pulse", 0.0f, 1.0f, env_st.chromatic_pulse) ||
+        !read_sum_env("contrast_boost", 0.0f, 1.0f, env_st.contrast_boost)) {
+        return false;
+    }
+    out_env = env_st;
+    return true;
+}
+
+inline bool parse_scene_hd2d_look_bundle(
+    const ClassicJsonValue& val,
+    BossEventPackSceneSummary& out_summary,
+    std::string& out_error) {
+    if (val.type != ClassicJsonType::object || val.object_value.empty()) {
+        out_error = "boss_events.json hd2d_look_bundle must be a non-empty object";
+        return false;
+    }
+    for (const auto& kv : val.object_value) {
+        if (kv.first != "name" &&
+            kv.first != "hd2d_camera_preset" &&
+            kv.first != "hd2d_camera" &&
+            kv.first != "sprite_rim" &&
+            kv.first != "env_lighting" &&
+            kv.first != "ambient_rig") {
+            out_error = "Unknown field in boss_events.json hd2d_look_bundle: " + kv.first;
+            return false;
+        }
+    }
+    if (const ClassicJsonValue* name_val = val.find("name")) {
+        if (name_val->type != ClassicJsonType::string ||
+            name_val->string_value.empty() ||
+            name_val->string_value.size() >= 48u ||
+            contains_scene_control_chars(name_val->string_value)) {
+            out_error = "boss_events.json hd2d_look_bundle.name must be printable string (1..47 chars)";
+            return false;
+        }
+        out_summary.look_bundle_name = name_val->string_value;
+    }
+
+    auto diff_f = [](float a, float b) noexcept {
+        return std::fabs(a - b) > 0.001f;
+    };
+    const bool had_top_cam = out_summary.has_hd2d_camera;
+    const RenderPerspectiveCameraSpec top_cam = out_summary.hd2d_camera;
+    const bool had_top_preset = out_summary.has_hd2d_camera_preset;
+    const Hd2dCameraPresetId top_preset = out_summary.hd2d_camera_preset;
+    const bool top_preset_custom = out_summary.hd2d_camera_preset_custom;
+
+    RenderPerspectiveCameraSpec bundle_cam = had_top_cam
+        ? top_cam
+        : RenderPerspectiveCameraSpec{};
+    bool bundle_has_cam = false;
+    bool bundle_has_preset = false;
+    bool bundle_preset_custom = false;
+    Hd2dCameraPresetId bundle_preset = Hd2dCameraPresetId::classic_flat;
+
+    if (const ClassicJsonValue* bp_val = val.find("hd2d_camera_preset")) {
+        if (bp_val->type != ClassicJsonType::null_value) {
+            if (bp_val->type != ClassicJsonType::string) {
+                out_error = "boss_events.json hd2d_look_bundle.hd2d_camera_preset must be a string";
+                return false;
+            }
+            if (bp_val->string_value == "custom") {
+                bundle_has_preset = true;
+                bundle_preset_custom = true;
+            } else if (parse_hd2d_camera_preset(bp_val->string_value, bundle_preset)) {
+                bundle_has_preset = true;
+                bundle_preset_custom = false;
+                bundle_cam = make_hd2d_camera_preset(bundle_preset);
+                bundle_has_cam = true;
+            } else {
+                out_error = "boss_events.json hd2d_look_bundle unknown hd2d_camera_preset: " + bp_val->string_value;
+                return false;
+            }
+        }
+    }
+    if (const ClassicJsonValue* bc_val = val.find("hd2d_camera")) {
+        if (bc_val->type != ClassicJsonType::null_value) {
+            std::uint16_t mf = 0u;
+            bool has_mf = false;
+            Hd2dCameraPresetId np = Hd2dCameraPresetId::classic_flat;
+            bool has_np = false;
+            RenderPerspectiveCameraSpec next_cam = bundle_has_cam
+                ? bundle_cam
+                : RenderPerspectiveCameraSpec{};
+            if (!parse_hd2d_camera_object(
+                    *bc_val,
+                    next_cam,
+                    out_error,
+                    "boss_events.json hd2d_look_bundle",
+                    &mf,
+                    &has_mf,
+                    &np,
+                    &has_np,
+                    bundle_has_cam ? &bundle_cam : nullptr)) {
+                return false;
+            }
+            bundle_cam = next_cam;
+            bundle_has_cam = true;
+            if (has_mf && mf > 0u) {
+                if (out_summary.hd2d_camera_morph_frames > 0u &&
+                    out_summary.hd2d_camera_morph_frames != static_cast<std::uint32_t>(mf)) {
+                    out_error = "boss_events.json conflicting morph_frames with hd2d_look_bundle";
+                    return false;
+                }
+                out_summary.hd2d_camera_morph_frames = static_cast<std::uint32_t>(mf);
+            }
+            if (has_np) {
+                bundle_has_preset = true;
+                bundle_preset_custom = !infer_hd2d_camera_preset(bundle_cam, bundle_preset);
+            }
+        }
+    }
+    if (bundle_has_cam) {
+        if (had_top_cam &&
+            (diff_f(top_cam.pitch_tilt_deg, bundle_cam.pitch_tilt_deg) ||
+             diff_f(top_cam.fov_deg, bundle_cam.fov_deg) ||
+             diff_f(top_cam.camera_height, bundle_cam.camera_height) ||
+             diff_f(top_cam.dof_focal_distance, bundle_cam.dof_focal_distance) ||
+             diff_f(top_cam.dof_strength, bundle_cam.dof_strength) ||
+             diff_f(top_cam.horizon_fog_density, bundle_cam.horizon_fog_density) ||
+             diff_f(top_cam.ground_shadow_strength, bundle_cam.ground_shadow_strength) ||
+             diff_f(top_cam.shadow_softness, bundle_cam.shadow_softness) ||
+             diff_f(top_cam.ambient_contrast, bundle_cam.ambient_contrast))) {
+            out_error = "boss_events.json conflicting top-level and hd2d_look_bundle hd2d_camera values";
+            return false;
+        }
+        out_summary.has_hd2d_camera = true;
+        out_summary.hd2d_camera = bundle_cam;
+        if (!had_top_preset) {
+            out_summary.has_hd2d_camera_preset = true;
+            if (bundle_has_preset) {
+                out_summary.hd2d_camera_preset = bundle_preset;
+                out_summary.hd2d_camera_preset_custom = bundle_preset_custom;
+            } else {
+                out_summary.hd2d_camera_preset_custom =
+                    !infer_hd2d_camera_preset(bundle_cam, out_summary.hd2d_camera_preset);
+            }
+        }
+    } else if (bundle_has_preset) {
+        if (had_top_preset &&
+            (top_preset_custom != bundle_preset_custom ||
+             (!bundle_preset_custom && top_preset != bundle_preset))) {
+            out_error = "boss_events.json conflicting top-level and hd2d_look_bundle hd2d_camera_preset";
+            return false;
+        }
+        out_summary.has_hd2d_camera_preset = true;
+        out_summary.hd2d_camera_preset = bundle_preset;
+        out_summary.hd2d_camera_preset_custom = bundle_preset_custom;
+    }
+
+    if (const ClassicJsonValue* rim_val = val.find("sprite_rim")) {
+        if (rim_val->type != ClassicJsonType::null_value) {
+            RenderSpriteRimSpec b_rim{};
+            std::uint16_t b_mf = 0u;
+            bool has_b_mf = false;
+            if (!parse_sprite_rim_object(
+                    *rim_val, b_rim, out_error, "boss_events.json hd2d_look_bundle", &b_mf, &has_b_mf)) {
+                return false;
+            }
+            if (out_summary.has_sprite_rim &&
+                (diff_f(out_summary.sprite_rim.intensity, b_rim.intensity) ||
+                 diff_f(out_summary.sprite_rim.thickness_px, b_rim.thickness_px) ||
+                 diff_f(out_summary.sprite_rim.r, b_rim.r) ||
+                 diff_f(out_summary.sprite_rim.g, b_rim.g) ||
+                 diff_f(out_summary.sprite_rim.b, b_rim.b) ||
+                 diff_f(out_summary.sprite_rim.angle_deg, b_rim.angle_deg))) {
+                out_error = "boss_events.json conflicting top-level and hd2d_look_bundle sprite_rim values";
+                return false;
+            }
+            if (has_b_mf && b_mf > 0u) {
+                if (out_summary.hd2d_camera_morph_frames > 0u &&
+                    out_summary.hd2d_camera_morph_frames != static_cast<std::uint32_t>(b_mf)) {
+                    out_error = "boss_events.json conflicting morph_frames in hd2d_look_bundle.sprite_rim";
+                    return false;
+                }
+                out_summary.hd2d_camera_morph_frames = static_cast<std::uint32_t>(b_mf);
+            }
+            out_summary.has_sprite_rim = true;
+            out_summary.sprite_rim = b_rim;
+        }
+    }
+
+    if (const ClassicJsonValue* rig_v = val.find("ambient_rig")) {
+        if (rig_v->type != ClassicJsonType::null_value) {
+            AmbientLightRigPresetId rid = AmbientLightRigPresetId::daylight;
+            if (rig_v->type != ClassicJsonType::string ||
+                !parse_ambient_light_rig_preset(rig_v->string_value, rid)) {
+                out_error = "boss_events.json hd2d_look_bundle invalid ambient_rig preset";
+                return false;
+            }
+            if (out_summary.has_ambient_rig && out_summary.ambient_rig_id != rid) {
+                out_error = "boss_events.json conflicting top-level and hd2d_look_bundle ambient_rig";
+                return false;
+            }
+            out_summary.has_ambient_rig = true;
+            out_summary.ambient_rig_id = rid;
+        }
+    }
+
+    if (const ClassicJsonValue* env_v = val.find("env_lighting")) {
+        if (env_v->type != ClassicJsonType::null_value) {
+            EnvironmentLightingState b_env{};
+            bool b_has_rig = false;
+            AmbientLightRigPresetId b_rig = AmbientLightRigPresetId::daylight;
+            if (!parse_environment_lighting_fields(
+                    *env_v,
+                    b_env,
+                    out_error,
+                    "boss_events.json hd2d_look_bundle.env_lighting",
+                    true,
+                    &b_has_rig,
+                    &b_rig)) {
+                return false;
+            }
+            if (b_has_rig) {
+                if (out_summary.has_ambient_rig && out_summary.ambient_rig_id != b_rig) {
+                    out_error = "boss_events.json conflicting top-level and hd2d_look_bundle.env_lighting.ambient_rig";
+                    return false;
+                }
+                out_summary.has_ambient_rig = true;
+                out_summary.ambient_rig_id = b_rig;
+            }
+            if (out_summary.has_environment &&
+                (diff_f(out_summary.environment.ambient_r, b_env.ambient_r) ||
+                 diff_f(out_summary.environment.ambient_g, b_env.ambient_g) ||
+                 diff_f(out_summary.environment.ambient_b, b_env.ambient_b) ||
+                 diff_f(out_summary.environment.ambient_intensity, b_env.ambient_intensity) ||
+                 diff_f(out_summary.environment.flash_alpha, b_env.flash_alpha) ||
+                 diff_f(out_summary.environment.vignette_boost, b_env.vignette_boost) ||
+                 diff_f(out_summary.environment.desaturate, b_env.desaturate) ||
+                 diff_f(out_summary.environment.chromatic_pulse, b_env.chromatic_pulse) ||
+                 diff_f(out_summary.environment.contrast_boost, b_env.contrast_boost))) {
+                out_error = "boss_events.json conflicting top-level and hd2d_look_bundle.env_lighting values";
+                return false;
+            }
+            out_summary.has_environment = true;
+            out_summary.environment = b_env;
+        }
+    }
+    out_summary.has_look_bundle = true;
+    return true;
+}
+
 inline bool parse_scene_lights(
     const ClassicJsonValue& val,
     BossEventPackSceneSummary& out_summary,
@@ -2221,7 +2545,8 @@ inline bool parse_boss_event_rules_json(
             kv.first != "hd2d_camera" &&
             kv.first != "hd2d_camera_morph" &&
             kv.first != "hd2d_camera_preset" &&
-            kv.first != "sprite_rim") {
+            kv.first != "sprite_rim" &&
+            kv.first != "hd2d_look_bundle") {
             out_error = "Unknown top-level key in boss_events.json: " + kv.first;
             return false;
         }
@@ -2476,57 +2801,19 @@ inline bool parse_boss_event_rules_json(
 
     if (const ClassicJsonValue* env_val = parsed.root.find("environment")) {
         if (env_val->type != ClassicJsonType::null_value) {
-            if (env_val->type != ClassicJsonType::object) {
-                out_error = "boss_events.json environment must be an object";
-                return false;
-            }
-            for (const auto& kv : env_val->object_value) {
-                if (kv.first != "ambient_r" &&
-                    kv.first != "ambient_g" &&
-                    kv.first != "ambient_b" &&
-                    kv.first != "ambient_intensity" &&
-                    kv.first != "flash_alpha" &&
-                    kv.first != "vignette_boost" &&
-                    kv.first != "desaturate" &&
-                    kv.first != "chromatic_pulse" &&
-                    kv.first != "contrast_boost") {
-                    out_error = "Unknown field in boss_events.json environment: " + kv.first;
-                    return false;
-                }
-                if (kv.second.type != ClassicJsonType::number) {
-                    out_error = "boss_events.json environment fields must be numeric";
-                    return false;
-                }
-            }
-            auto read_sum_env = [&](const char* key, float min_v, float max_v, float& dst) -> bool {
-                const ClassicJsonValue* fv = env_val->find(key);
-                if (fv == nullptr) {
-                    return true;
-                }
-                if (fv->type != ClassicJsonType::number ||
-                    !std::isfinite(fv->number_value) ||
-                    fv->number_value < static_cast<double>(min_v) ||
-                    fv->number_value > static_cast<double>(max_v)) {
-                    out_error = std::string("boss_events.json environment invalid range for ") + key;
-                    return false;
-                }
-                dst = static_cast<float>(fv->number_value);
-                return true;
-            };
             EnvironmentLightingState env_st{};
-            if (!read_sum_env("ambient_r", 0.0f, 4.0f, env_st.ambient_r) ||
-                !read_sum_env("ambient_g", 0.0f, 4.0f, env_st.ambient_g) ||
-                !read_sum_env("ambient_b", 0.0f, 4.0f, env_st.ambient_b) ||
-                !read_sum_env("ambient_intensity", 0.0f, 4.0f, env_st.ambient_intensity) ||
-                !read_sum_env("flash_alpha", 0.0f, 1.0f, env_st.flash_alpha) ||
-                !read_sum_env("vignette_boost", 0.0f, 1.0f, env_st.vignette_boost) ||
-                !read_sum_env("desaturate", 0.0f, 1.0f, env_st.desaturate) ||
-                !read_sum_env("chromatic_pulse", 0.0f, 1.0f, env_st.chromatic_pulse) ||
-                !read_sum_env("contrast_boost", 0.0f, 1.0f, env_st.contrast_boost)) {
+            if (!scene_detail::parse_environment_lighting_fields(
+                    *env_val, env_st, out_error, "boss_events.json environment", false)) {
                 return false;
             }
             staged_summary.environment = env_st;
             staged_summary.has_environment = true;
+        }
+    }
+    if (const ClassicJsonValue* bundle_val = parsed.root.find("hd2d_look_bundle")) {
+        if (bundle_val->type != ClassicJsonType::null_value &&
+            !scene_detail::parse_scene_hd2d_look_bundle(*bundle_val, staged_summary, out_error)) {
+            return false;
         }
     }
 
@@ -3274,6 +3561,48 @@ inline void append_morph_summary_json(
     out += ",\"progress_pct\":" + format_boss_pack_float(progress_pct) + "}";
 }
 
+inline void append_hd2d_look_bundle_json(
+    std::string& out,
+    std::string_view bundle_name,
+    std::string_view preset_label,
+    const RenderPerspectiveCameraSpec& hd2d,
+    const RenderSpriteRimSpec& rim,
+    const EnvironmentLightingState* environment,
+    const AmbientLightRigPreset* ambient_rig) {
+    const std::string_view eff_name = bundle_name.empty() ? preset_label : bundle_name;
+    out += ",\"hd2d_look_bundle\":{\"name\":";
+    out += escape_boss_pack_json_string(eff_name);
+    out += ",\"hd2d_camera_preset\":";
+    out += escape_boss_pack_json_string(preset_label);
+    append_hd2d_camera_json(out, hd2d);
+    append_sprite_rim_json(out, rim);
+    if (environment != nullptr || ambient_rig != nullptr) {
+        const EnvironmentLightingState env = environment != nullptr
+            ? *environment
+            : EnvironmentLightingState{};
+        out += ",\"env_lighting\":{";
+        bool has_field = false;
+        if (ambient_rig != nullptr) {
+            out += "\"ambient_rig\":" +
+                escape_boss_pack_json_string(ambient_light_rig_preset_name(ambient_rig->id));
+            has_field = true;
+        }
+        if (environment != nullptr) {
+            out += std::string(has_field ? "," : "") +
+                "\"ambient_r\":" + format_boss_pack_float(env.ambient_r) +
+                ",\"ambient_g\":" + format_boss_pack_float(env.ambient_g) +
+                ",\"ambient_b\":" + format_boss_pack_float(env.ambient_b) +
+                ",\"ambient_intensity\":" + format_boss_pack_float(env.ambient_intensity) +
+                ",\"vignette_boost\":" + format_boss_pack_float(env.vignette_boost) +
+                ",\"desaturate\":" + format_boss_pack_float(env.desaturate) +
+                ",\"chromatic_pulse\":" + format_boss_pack_float(env.chromatic_pulse) +
+                ",\"contrast_boost\":" + format_boss_pack_float(env.contrast_boost);
+        }
+        out += "}";
+    }
+    out += "}";
+}
+
 } // namespace detail
 
 // Serializes the live BossEventRuleDispatcher + optional LightingSchedule,
@@ -3292,7 +3621,8 @@ inline std::string serialize_boss_event_pack_json(
     const RenderPerspectiveCameraSpec* hd2d_camera = nullptr,
     const Hd2dCameraMorphSummary* hd2d_camera_morph = nullptr,
     std::string_view hd2d_camera_preset_label = {},
-    const RenderSpriteRimSpec* sprite_rim = nullptr) {
+    const RenderSpriteRimSpec* sprite_rim = nullptr,
+    std::string_view look_bundle_name = {}) {
     const ParticleEmitterProfileTable& emitters =
         (emitter_profiles_override != nullptr && emitter_profiles_override->count > 0u)
             ? *emitter_profiles_override
@@ -3544,6 +3874,23 @@ inline std::string serialize_boss_event_pack_json(
     if (sprite_rim != nullptr) {
         detail::append_sprite_rim_json(out, *sprite_rim);
     }
+    if (hd2d_camera != nullptr || sprite_rim != nullptr) {
+        const RenderPerspectiveCameraSpec b_cam =
+            hd2d_camera != nullptr ? *hd2d_camera : RenderPerspectiveCameraSpec{};
+        const RenderSpriteRimSpec b_rim =
+            sprite_rim != nullptr ? *sprite_rim : RenderSpriteRimSpec{};
+        const std::string_view b_preset = hd2d_camera_preset_label.empty()
+            ? infer_hd2d_camera_preset_label(b_cam)
+            : hd2d_camera_preset_label;
+        detail::append_hd2d_look_bundle_json(
+            out,
+            look_bundle_name,
+            b_preset,
+            b_cam,
+            b_rim,
+            environment,
+            ambient_rig);
+    }
 
     out.push_back('}');
     return out;
@@ -3574,7 +3921,8 @@ inline std::string serialize_boss_event_pack_json(
         &hd2d,
         &hd2d_morph,
         ecs.hd2d_camera_preset_label(),
-        &sprite_rim);
+        &sprite_rim,
+        ecs.effective_look_bundle_name());
 }
 
 } // namespace captain::agy

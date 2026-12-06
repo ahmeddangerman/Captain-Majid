@@ -1475,6 +1475,7 @@ std::string handle_import_fx_scene_json_rpc(
     Hd2dCameraPresetId& latest_hd2d_camera_preset,
     bool& latest_hd2d_camera_preset_custom,
     RenderSpriteRimSpec& latest_sprite_rim,
+    std::string& latest_look_bundle_name,
     std::vector<SupervisoryCommand>& pending_commands,
     std::uint64_t& dry_run_passed_count,
     std::uint64_t& dry_run_rejected_count) {
@@ -1583,6 +1584,11 @@ std::string handle_import_fx_scene_json_rpc(
         latest_sprite_rim = payload->summary.sprite_rim;
     } else {
         latest_sprite_rim = RenderSpriteRimSpec{};
+    }
+    if (payload->summary.has_look_bundle && !payload->summary.look_bundle_name.empty()) {
+        latest_look_bundle_name = payload->summary.look_bundle_name;
+    } else {
+        latest_look_bundle_name.clear();
     }
 
     SupervisoryCommand cmd;
@@ -2294,6 +2300,7 @@ std::string handle_set_hd2d_camera_rpc(
     bool& latest_hd2d_camera_preset_custom,
     Hd2dCameraMorphSummary& latest_hd2d_camera_morph,
     RenderSpriteRimSpec& latest_sprite_rim,
+    std::string& latest_look_bundle_name,
     std::uint64_t& dry_run_passed_count,
     std::uint64_t& dry_run_rejected_count) {
     bool dry_run = false;
@@ -2311,6 +2318,7 @@ std::string handle_set_hd2d_camera_rpc(
 
     bool has_hd2d_field = false;
     bool has_sprite_rim_param = false;
+    bool has_bundle_name_param = false;
     for (const auto& kv : params.object_value) {
         if (kv.first == "preset" ||
             kv.first == "pitch_tilt_deg" ||
@@ -2325,12 +2333,25 @@ std::string handle_set_hd2d_camera_rpc(
             has_hd2d_field = true;
         } else if (kv.first == "sprite_rim") {
             has_sprite_rim_param = true;
+        } else if (kv.first == "look_bundle_name") {
+            has_bundle_name_param = true;
         } else if (kv.first != "dry_run" && kv.first != "morph_frames") {
             return fail_hd2d("Unknown set_hd2d_camera parameter: " + kv.first);
         }
     }
-    if (!has_hd2d_field && !has_sprite_rim_param) {
-        return fail_hd2d("set_hd2d_camera requires preset, sprite_rim, or at least one camera parameter");
+    if (!has_hd2d_field && !has_sprite_rim_param && !has_bundle_name_param) {
+        return fail_hd2d("set_hd2d_camera requires preset, sprite_rim, look_bundle_name, or camera parameter");
+    }
+
+    std::string next_bundle_name;
+    if (const ClassicJsonValue* bn_val = params.find("look_bundle_name")) {
+        if (bn_val->type != ClassicJsonType::string ||
+            bn_val->string_value.empty() ||
+            bn_val->string_value.size() >= 48u ||
+            contains_control_chars(bn_val->string_value)) {
+            return fail_hd2d("Invalid set_hd2d_camera look_bundle_name (expected printable string 1..47 chars)");
+        }
+        next_bundle_name = bn_val->string_value;
     }
 
     bool has_preset = false;
@@ -2427,6 +2448,9 @@ std::string handle_set_hd2d_camera_rpc(
     const std::string preset_suffix = has_preset
         ? (",\"preset\":" + json_escape(hd2d_camera_preset_name(preset_id)))
         : std::string{};
+    const std::string bundle_suffix = has_bundle_name_param
+        ? (",\"look_bundle_name\":" + json_escape(next_bundle_name))
+        : std::string{};
     if (dry_run) {
         ++dry_run_passed_count;
         if (id_val == nullptr) {
@@ -2436,7 +2460,7 @@ std::string handle_set_hd2d_camera_rpc(
             id_val,
             "{\"ok\":true,\"accepted\":false,\"dry_run\":true,\"hd2d_camera\":" +
                 cam_json + ",\"sprite_rim\":" + rim_json +
-                ",\"morph_frames\":" + std::to_string(morph_frames) + preset_suffix + "}");
+                ",\"morph_frames\":" + std::to_string(morph_frames) + preset_suffix + bundle_suffix + "}");
     }
 
     Hd2dCameraPresetId resolved_preset = Hd2dCameraPresetId::classic_flat;
@@ -2457,6 +2481,11 @@ std::string handle_set_hd2d_camera_rpc(
         latest_hd2d_camera_morph.total_frames = static_cast<std::uint16_t>(morph_frames);
         latest_hd2d_camera_morph.progress_pct = 0.0f;
     }
+    if (has_bundle_name_param) {
+        latest_look_bundle_name = next_bundle_name;
+    } else if (has_preset) {
+        latest_look_bundle_name.clear();
+    }
     SupervisoryCommand cmd;
     cmd.kind = SupervisoryCommandKind::set_hd2d_camera;
     cmd.has_hd2d_camera = has_hd2d_field;
@@ -2466,6 +2495,14 @@ std::string handle_set_hd2d_camera_rpc(
     cmd.hd2d_morph_frames = morph_frames;
     cmd.has_sprite_rim = has_sprite_rim_param;
     cmd.sprite_rim = next_rim;
+    cmd.has_look_bundle_name = has_bundle_name_param || has_preset;
+    if (has_bundle_name_param) {
+        const std::size_t n = (next_bundle_name.size() < cmd.look_bundle_name.size())
+            ? next_bundle_name.size()
+            : (cmd.look_bundle_name.size() - 1u);
+        std::memcpy(cmd.look_bundle_name.data(), next_bundle_name.data(), n);
+        cmd.look_bundle_name[n] = '\0';
+    }
     pending_commands.push_back(std::move(cmd));
 
     if (id_val == nullptr) {
@@ -2805,6 +2842,11 @@ void apply_boss_scene_summary_to_ecs(
             true,
             eff_morph_frames);
     }
+    if (summary.has_look_bundle) {
+        ecs.set_look_bundle_name(summary.look_bundle_name, true);
+    } else {
+        ecs.set_look_bundle_name({}, true);
+    }
     if (summary.has_lights) {
         ecs.point_lights().clear();
         ecs.spot_lights().clear();
@@ -3098,6 +3140,15 @@ std::string handle_diff_fx_scene_rpc(
         chm.active, chm.remaining_frames, chm.total_frames, chm.progress_pct);
     const bool sprite_rim_changed = sprite_rims_differ(
         live_ecs.sprite_rim(), cand_ecs->sprite_rim());
+    const bool look_bundle_name_changed =
+        (live_ecs.effective_look_bundle_name() != cand_ecs->effective_look_bundle_name());
+    const bool look_bundle_changed =
+        look_bundle_name_changed ||
+        hd2d_camera_changed ||
+        hd2d_camera_preset_changed ||
+        sprite_rim_changed ||
+        environment_changed ||
+        ambient_rig_changed;
     const bool digest_match = (live_digest_val == cand_digest_val);
 
     if (id_val == nullptr) {
@@ -3125,11 +3176,425 @@ std::string handle_diff_fx_scene_rpc(
     res += ",\"hd2d_camera_preset_changed\":" + std::string(hd2d_camera_preset_changed ? "true" : "false");
     res += ",\"hd2d_camera_morph_changed\":" + std::string(hd2d_camera_morph_changed ? "true" : "false");
     res += ",\"sprite_rim_changed\":" + std::string(sprite_rim_changed ? "true" : "false");
+    res += ",\"look_bundle_changed\":" + std::string(look_bundle_changed ? "true" : "false");
+    res += ",\"look_bundle_name_changed\":" + std::string(look_bundle_name_changed ? "true" : "false");
     res += ",\"candidate_rules_count\":" + std::to_string(payload->rule_count);
     res += ",\"candidate_emitters_count\":" + std::to_string(payload->particle_emitters.count);
     res += ",\"candidate_zones_count\":" + std::to_string(payload->pitch_zones.count);
     res += ",\"candidate_lights_count\":" +
         std::to_string(cand_ecs->point_lights().size() + cand_ecs->spot_lights().size());
+    res += "}";
+    return make_jsonrpc_result(id_val, res);
+}
+
+#if defined(_MSC_VER)
+__declspec(noinline)
+#endif
+std::string handle_export_fx_scene_json_rpc(
+    const ClassicJsonValue* id_val,
+    const std::string& method,
+    const ClassicJsonValue& params,
+    bool original_rules_locked,
+    const PresentationEcsWorld* external_ecs,
+    const agy::BossEventRuleDispatcher* external_dispatcher,
+    const SupervisoryTelemetrySnapshot& latest_telemetry,
+    const std::string& latest_look_bundle_name) {
+    if (!params.object_value.empty()) {
+        return make_jsonrpc_error(
+            id_val, kJsonRpcInvalidParams, method + " does not accept parameters");
+    }
+    auto build_export = [&]() -> std::string {
+        auto empty_disp = std::make_unique<agy::BossEventRuleDispatcher>();
+        const agy::BossEventRuleDispatcher& disp =
+            external_dispatcher != nullptr ? *external_dispatcher : *empty_disp;
+        if (external_ecs != nullptr) {
+            return agy::serialize_boss_event_pack_json(disp, *external_ecs);
+        }
+        const StadiumWeatherState w{};
+        const EnvironmentLightingState env{};
+        const ShaderUniformTuning su{};
+        const AmbientLightRigPreset ar = original_rules_locked
+            ? make_ambient_light_rig_preset(AmbientLightRigPresetId::daylight)
+            : latest_telemetry.ambient_rig;
+        const ShaderUniformMorphSummary sm = original_rules_locked
+            ? ShaderUniformMorphSummary{}
+            : latest_telemetry.shader_morph;
+        const RenderPerspectiveCameraSpec hc = original_rules_locked
+            ? RenderPerspectiveCameraSpec{}
+            : latest_telemetry.hd2d_camera;
+        const std::string_view hp = hd2d_preset_label_for(
+            latest_telemetry.hd2d_camera_preset,
+            latest_telemetry.hd2d_camera_preset_custom,
+            original_rules_locked);
+        const Hd2dCameraMorphSummary hm = original_rules_locked
+            ? Hd2dCameraMorphSummary{}
+            : latest_telemetry.hd2d_camera_morph;
+        const RenderSpriteRimSpec sr = original_rules_locked
+            ? RenderSpriteRimSpec{}
+            : latest_telemetry.sprite_rim;
+        const std::string_view bn = original_rules_locked
+            ? std::string_view("classic_flat")
+            : (latest_look_bundle_name.empty() ? hp : std::string_view(latest_look_bundle_name));
+        return agy::serialize_boss_event_pack_json(
+            disp, nullptr, nullptr, &w, &env, &su, &ar, &sm, &hc, &hm, hp, &sr, bn);
+    };
+    const std::string exported = build_export();
+    std::array<char, 17> digest_hex{};
+    const std::uint64_t digest_val =
+        (!original_rules_locked && external_ecs != nullptr)
+            ? external_ecs->compute_fx_scene_digest(
+                  latest_telemetry.custom_shader.active
+                      ? std::string_view(latest_telemetry.custom_shader.path)
+                      : std::string_view{},
+                  latest_telemetry.custom_shader.active
+                      ? latest_telemetry.custom_shader.source_hash
+                      : 0u)
+            : PresentationEcsWorld::baseline_fx_scene_digest();
+    format_fx_scene_digest_hex(digest_val, digest_hex);
+    const AmbientLightRigPreset exp_rig =
+        (!original_rules_locked && external_ecs != nullptr)
+            ? external_ecs->ambient_light_rig()
+            : (original_rules_locked
+                   ? make_ambient_light_rig_preset(AmbientLightRigPresetId::daylight)
+                   : latest_telemetry.ambient_rig);
+    const ShaderUniformMorphSummary exp_morph =
+        (!original_rules_locked && external_ecs != nullptr)
+            ? external_ecs->shader_morph_summary()
+            : (original_rules_locked
+                   ? ShaderUniformMorphSummary{}
+                   : latest_telemetry.shader_morph);
+    const RenderPerspectiveCameraSpec exp_hd2d =
+        (!original_rules_locked && external_ecs != nullptr)
+            ? external_ecs->hd2d_camera()
+            : (original_rules_locked
+                   ? RenderPerspectiveCameraSpec{}
+                   : latest_telemetry.hd2d_camera);
+    const std::string_view exp_hd2d_preset = original_rules_locked
+        ? std::string_view("classic_flat")
+        : ((external_ecs != nullptr)
+               ? external_ecs->hd2d_camera_preset_label()
+               : hd2d_preset_label_for(
+                     latest_telemetry.hd2d_camera_preset,
+                     latest_telemetry.hd2d_camera_preset_custom,
+                     false));
+    const Hd2dCameraMorphSummary exp_hd2d_morph =
+        (!original_rules_locked && external_ecs != nullptr)
+            ? external_ecs->hd2d_camera_morph_summary()
+            : (original_rules_locked
+                   ? Hd2dCameraMorphSummary{}
+                   : latest_telemetry.hd2d_camera_morph);
+    const RenderSpriteRimSpec exp_rim =
+        (!original_rules_locked && external_ecs != nullptr)
+            ? external_ecs->sprite_rim()
+            : (original_rules_locked
+                   ? RenderSpriteRimSpec{}
+                   : latest_telemetry.sprite_rim);
+    const std::string_view exp_bundle_name = original_rules_locked
+        ? std::string_view("classic_flat")
+        : ((external_ecs != nullptr)
+               ? external_ecs->effective_look_bundle_name()
+               : (latest_look_bundle_name.empty() ? exp_hd2d_preset : std::string_view(latest_look_bundle_name)));
+    const EnvironmentLightingState exp_env =
+        (!original_rules_locked && external_ecs != nullptr)
+            ? external_ecs->active_environment_lighting()
+            : EnvironmentLightingState{};
+    std::string res = "{\"schema_version\":1,\"dispatcher_attached\":";
+    res += (external_dispatcher != nullptr ? "true" : "false");
+    res += ",\"ecs_attached\":";
+    res += (external_ecs != nullptr ? "true" : "false");
+    res += ",\"fx_scene_digest\":";
+    res += json_escape(std::string_view(digest_hex.data()));
+    res += ",\"ambient_rig\":" + serialize_ambient_light_rig_preset(exp_rig, original_rules_locked);
+    res += ",\"shader_morph\":" + serialize_shader_morph_summary(exp_morph, original_rules_locked);
+    res += ",\"hd2d_camera\":" + serialize_hd2d_camera_spec(exp_hd2d, original_rules_locked);
+    res += ",\"hd2d_camera_preset\":" + json_escape(exp_hd2d_preset);
+    res += ",\"hd2d_camera_morph\":" +
+        serialize_hd2d_camera_morph_summary(exp_hd2d_morph, original_rules_locked);
+    res += ",\"sprite_rim\":" + serialize_sprite_rim_spec(exp_rim, original_rules_locked);
+    res += ",\"hd2d_look_bundle\":{\"name\":" + json_escape(exp_bundle_name);
+    res += ",\"hd2d_camera_preset\":" + json_escape(exp_hd2d_preset);
+    res += ",\"hd2d_camera\":" + serialize_hd2d_camera_spec(exp_hd2d, original_rules_locked);
+    res += ",\"sprite_rim\":" + serialize_sprite_rim_spec(exp_rim, original_rules_locked);
+    res += ",\"env_lighting\":{\"ambient_rig\":" + json_escape(ambient_light_rig_preset_name(exp_rig.id));
+    res += ",\"ambient_r\":" + format_double(exp_env.ambient_r);
+    res += ",\"ambient_g\":" + format_double(exp_env.ambient_g);
+    res += ",\"ambient_b\":" + format_double(exp_env.ambient_b);
+    res += ",\"ambient_intensity\":" + format_double(exp_env.ambient_intensity);
+    res += ",\"vignette_boost\":" + format_double(exp_env.vignette_boost);
+    res += ",\"desaturate\":" + format_double(exp_env.desaturate);
+    res += ",\"chromatic_pulse\":" + format_double(exp_env.chromatic_pulse);
+    res += ",\"contrast_boost\":" + format_double(exp_env.contrast_boost);
+    res += "}}";
+    res += ",\"json\":";
+    res += json_escape(exported);
+    res += "}";
+    return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
+}
+
+#if defined(_MSC_VER)
+__declspec(noinline)
+#endif
+std::string handle_set_pitch_zone_rpc(
+    const ClassicJsonValue* id_val,
+    const std::string& method,
+    const ClassicJsonValue& params,
+    const PresentationEcsWorld* external_ecs,
+    const agy::BossEventRuleDispatcher* external_boss_dispatcher,
+    std::vector<SupervisoryCommand>& pending_commands,
+    std::uint64_t& dry_run_passed_count,
+    std::uint64_t& dry_run_rejected_count) {
+    bool dry_run = false;
+    if (!read_bool_opt(params, "dry_run", dry_run)) {
+        ++dry_run_rejected_count;
+        return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, method + " dry_run must be a boolean");
+    }
+    auto fail_zone = [&](const std::string& msg) {
+        if (dry_run || params.find("dry_run") != nullptr) {
+            ++dry_run_rejected_count;
+        }
+        return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, msg);
+    };
+    for (const auto& kv : params.object_value) {
+        if (kv.first != "id" &&
+            kv.first != "min_x" &&
+            kv.first != "max_x" &&
+            kv.first != "min_y" &&
+            kv.first != "max_y" &&
+            kv.first != "require_possession" &&
+            kv.first != "cooldown_frames" &&
+            kv.first != "archetype" &&
+            kv.first != "emitter_id" &&
+            kv.first != "enabled" &&
+            kv.first != "priority" &&
+            kv.first != "ambient_rig" &&
+            kv.first != "morph_frames" &&
+            kv.first != "hd2d_morph_frames" &&
+            kv.first != "shader_uniforms" &&
+            kv.first != "hd2d_camera" &&
+            kv.first != "hd2d_camera_preset" &&
+            kv.first != "sprite_rim" &&
+            kv.first != "dry_run") {
+            return fail_zone("Unknown " + method + " parameter: " + kv.first);
+        }
+    }
+
+    agy::PitchTriggerZone z{};
+    const ClassicJsonValue* id_param = params.find("id");
+    if (id_param == nullptr || id_param->type != ClassicJsonType::string ||
+        id_param->string_value.empty() ||
+        id_param->string_value.size() >= z.id.size() ||
+        contains_control_chars(id_param->string_value)) {
+        return fail_zone("set_pitch_zone requires id string (1..47 chars)");
+    }
+    std::memcpy(z.id.data(), id_param->string_value.data(), id_param->string_value.size());
+    z.id[id_param->string_value.size()] = '\0';
+
+    auto read_required_coord = [&](const char* key, std::uint8_t& dst) -> bool {
+        const ClassicJsonValue* cv = params.find(key);
+        if (cv == nullptr || cv->type != ClassicJsonType::number || !cv->is_integer ||
+            cv->int_value < 0 || cv->int_value > 255) {
+            return false;
+        }
+        dst = static_cast<std::uint8_t>(cv->int_value);
+        return true;
+    };
+    if (!read_required_coord("min_x", z.min_x) ||
+        !read_required_coord("max_x", z.max_x) ||
+        !read_required_coord("min_y", z.min_y) ||
+        !read_required_coord("max_y", z.max_y) ||
+        z.min_x > z.max_x ||
+        z.min_y > z.max_y) {
+        return fail_zone(
+            "set_pitch_zone requires integer min_x<=max_x and min_y<=max_y in 0..255");
+    }
+
+    const ClassicJsonValue* arch_val = params.find("archetype");
+    if (arch_val == nullptr || arch_val->type != ClassicJsonType::string ||
+        !agy::parse_boss_moment_archetype(arch_val->string_value, z.archetype)) {
+        return fail_zone("set_pitch_zone requires valid archetype string");
+    }
+
+    if (!read_bool_opt(params, "require_possession", z.require_possession) ||
+        !read_bool_opt(params, "enabled", z.enabled)) {
+        return fail_zone("set_pitch_zone require_possession/enabled must be booleans");
+    }
+    if (!read_u32_opt(params, "cooldown_frames", 0u, 6000u, z.cooldown_frames)) {
+        return fail_zone("set_pitch_zone cooldown_frames must be integer in 0..6000");
+    }
+    if (const ClassicJsonValue* prio_val = params.find("priority")) {
+        if (prio_val->type != ClassicJsonType::number || !prio_val->is_integer ||
+            prio_val->int_value < -1000 || prio_val->int_value > 1000) {
+            return fail_zone("set_pitch_zone priority must be integer in -1000..1000");
+        }
+        z.priority = static_cast<std::int16_t>(prio_val->int_value);
+    }
+
+    if (const ClassicJsonValue* rig_val = params.find("ambient_rig")) {
+        if (rig_val->type != ClassicJsonType::null_value) {
+            if (rig_val->type != ClassicJsonType::string ||
+                !parse_ambient_light_rig_preset(rig_val->string_value, z.ambient_rig_override)) {
+                return fail_zone(
+                    "set_pitch_zone invalid ambient_rig (expected daylight|floodlight_night|sunset_amber|overcast_fog)");
+            }
+            z.has_ambient_rig = true;
+        }
+    }
+    std::uint64_t zone_mf = 0u;
+    if (!read_u64_opt(params, "morph_frames", 0u, kMaxShaderUniformMorphFrames, zone_mf)) {
+        return fail_zone("set_pitch_zone morph_frames must be integer in 0..300");
+    }
+    z.morph_frames = static_cast<std::uint16_t>(zone_mf);
+    std::uint64_t zone_hd2d_mf = 0u;
+    if (!read_u64_opt(params, "hd2d_morph_frames", 0u, kMaxHd2dCameraMorphFrames, zone_hd2d_mf)) {
+        return fail_zone("set_pitch_zone hd2d_morph_frames must be integer in 0..300");
+    }
+    z.hd2d_morph_frames = static_cast<std::uint16_t>(zone_hd2d_mf);
+    const bool has_top_zone_hd2d_mf = (params.find("hd2d_morph_frames") != nullptr);
+    if (const ClassicJsonValue* su_val = params.find("shader_uniforms")) {
+        if (su_val->type != ClassicJsonType::null_value) {
+            if (su_val->type != ClassicJsonType::object) {
+                return fail_zone("set_pitch_zone shader_uniforms must be an object");
+            }
+            bool any_key = false;
+            for (const auto& kv : su_val->object_value) {
+                if (kv.first != "bloom_boost" &&
+                    kv.first != "vignette_strength" &&
+                    kv.first != "grade_warmth") {
+                    return fail_zone("set_pitch_zone unknown shader_uniforms field: " + kv.first);
+                }
+                any_key = true;
+            }
+            if (!any_key ||
+                !read_float_opt(*su_val, "bloom_boost", 0.0f, 2.0f, z.shader_uniforms.bloom_boost) ||
+                !read_float_opt(*su_val, "vignette_strength", 0.0f, 1.0f, z.shader_uniforms.vignette_strength) ||
+                !read_float_opt(*su_val, "grade_warmth", -1.0f, 1.0f, z.shader_uniforms.grade_warmth)) {
+                return fail_zone(
+                    "set_pitch_zone shader_uniforms invalid values (bloom_boost [0..2], vignette_strength [0..1], grade_warmth [-1..1])");
+            }
+            z.has_shader_uniforms = true;
+        }
+    }
+    if (const ClassicJsonValue* hp_val = params.find("hd2d_camera_preset")) {
+        if (hp_val->type != ClassicJsonType::null_value) {
+            if (hp_val->type != ClassicJsonType::string ||
+                !parse_hd2d_camera_preset(hp_val->string_value, z.hd2d_camera_preset)) {
+                return fail_zone(
+                    "set_pitch_zone invalid hd2d_camera_preset (expected classic_flat|hd2d_diorama|hd2d_broadcast|hd2d_duel_closeup|hd2d_night_rain)");
+            }
+            z.has_hd2d_preset = true;
+            z.hd2d_camera = make_hd2d_camera_preset(z.hd2d_camera_preset);
+            z.has_hd2d_camera = true;
+        }
+    }
+    if (const ClassicJsonValue* hd2d_val = params.find("hd2d_camera")) {
+        if (hd2d_val->type != ClassicJsonType::null_value) {
+            std::string hd2d_err;
+            std::uint16_t nested_mf = 0u;
+            bool has_nested_mf = false;
+            Hd2dCameraPresetId nested_preset = Hd2dCameraPresetId::classic_flat;
+            bool has_nested_preset = false;
+            if (!agy::scene_detail::parse_hd2d_camera_object(
+                    *hd2d_val,
+                    z.hd2d_camera,
+                    hd2d_err,
+                    "set_pitch_zone",
+                    &nested_mf,
+                    &has_nested_mf,
+                    &nested_preset,
+                    &has_nested_preset,
+                    z.has_hd2d_preset ? &z.hd2d_camera : nullptr)) {
+                return fail_zone(hd2d_err);
+            }
+            if (has_nested_preset) {
+                if (z.has_hd2d_preset && z.hd2d_camera_preset != nested_preset) {
+                    return fail_zone(
+                        "set_pitch_zone conflicting hd2d_camera_preset and hd2d_camera.preset values");
+                }
+                z.has_hd2d_preset = true;
+                z.hd2d_camera_preset = nested_preset;
+            }
+            if (has_nested_mf) {
+                if (has_top_zone_hd2d_mf && z.hd2d_morph_frames != nested_mf) {
+                    return fail_zone(
+                        "set_pitch_zone conflicting hd2d_morph_frames and hd2d_camera.morph_frames values");
+                }
+                z.hd2d_morph_frames = nested_mf;
+            }
+            z.has_hd2d_camera = true;
+        }
+    }
+    if (const ClassicJsonValue* rim_val = params.find("sprite_rim")) {
+        if (rim_val->type != ClassicJsonType::null_value) {
+            std::string rim_err;
+            RenderSpriteRimSpec parsed_rim{};
+            std::uint16_t rim_mf = 0u;
+            bool has_rim_mf = false;
+            if (!agy::scene_detail::parse_sprite_rim_object(
+                    *rim_val, parsed_rim, rim_err, "set_pitch_zone", &rim_mf, &has_rim_mf)) {
+                return fail_zone(rim_err);
+            }
+            if (has_rim_mf) {
+                if ((has_top_zone_hd2d_mf || z.hd2d_morph_frames > 0u) &&
+                    z.hd2d_morph_frames != rim_mf) {
+                    return fail_zone(
+                        "set_pitch_zone conflicting hd2d_morph_frames and sprite_rim.morph_frames values");
+                }
+                z.hd2d_morph_frames = rim_mf;
+            }
+            z.has_sprite_rim = true;
+            z.sprite_rim = pack_sprite_rim(parsed_rim);
+        }
+    }
+
+    if (const ClassicJsonValue* eid_val = params.find("emitter_id")) {
+        if (eid_val->type != ClassicJsonType::null_value) {
+            if (eid_val->type != ClassicJsonType::string ||
+                eid_val->string_value.size() >= z.emitter_id.size() ||
+                contains_control_chars(eid_val->string_value)) {
+                return fail_zone("set_pitch_zone emitter_id must be string (<48 chars)");
+            }
+            if (!eid_val->string_value.empty()) {
+                if (external_ecs != nullptr &&
+                    external_ecs->particle_emitter_profiles().find_by_id(eid_val->string_value) == nullptr) {
+                    return fail_zone("Unknown emitter_id: " + eid_val->string_value);
+                }
+                std::memcpy(
+                    z.emitter_id.data(),
+                    eid_val->string_value.data(),
+                    eid_val->string_value.size());
+                z.emitter_id[eid_val->string_value.size()] = '\0';
+            }
+        }
+    }
+
+    if (external_boss_dispatcher != nullptr) {
+        const auto& table = external_boss_dispatcher->pitch_zones();
+        if (table.find_by_id(id_param->string_value) == nullptr &&
+            table.count >= agy::kMaxPitchTriggerZones) {
+            return fail_zone("Maximum 8 pitch trigger zones reached");
+        }
+    }
+
+    if (dry_run) {
+        ++dry_run_passed_count;
+        return id_val != nullptr
+            ? make_jsonrpc_result(
+                  id_val,
+                  "{\"ok\":true,\"accepted\":false,\"dry_run\":true,\"id\":" +
+                      json_escape(id_param->string_value) + "}")
+            : std::string{};
+    }
+
+    SupervisoryCommand cmd;
+    cmd.kind = SupervisoryCommandKind::set_pitch_zone;
+    cmd.pitch_zone = z;
+    pending_commands.push_back(std::move(cmd));
+
+    if (id_val == nullptr) {
+        return std::string{};
+    }
+    std::string res = "{\"accepted\":true,\"id\":";
+    res += json_escape(id_param->string_value);
     res += "}";
     return make_jsonrpc_result(id_val, res);
 }
@@ -3319,6 +3784,9 @@ bool apply_supervisory_command(
                 cmd.has_sprite_rim ? &cmd.sprite_rim : nullptr,
                 true,
                 cmd.hd2d_morph_frames);
+            if (cmd.has_look_bundle_name) {
+                ecs.set_look_bundle_name(std::string_view(cmd.look_bundle_name.data()), true);
+            }
             return true;
         }
         case SupervisoryCommandKind::reset_fx_scene: {
@@ -3334,6 +3802,7 @@ bool apply_supervisory_command(
             ecs.clear_camera_override();
             ecs.reset_hd2d_camera();
             ecs.reset_sprite_rim();
+            ecs.set_look_bundle_name({}, true);
             ecs.reset_render_layers();
             ecs.reset_shader_tuning();
             ecs.reset_goalpost_sweep();
@@ -3465,6 +3934,7 @@ struct SupervisoryBridge::Impl {
     std::vector<SupervisoryClientConn> clients{};
     SupervisoryTelemetrySnapshot latest_telemetry{};
     std::vector<SupervisoryCommand> pending_commands{};
+    std::string latest_look_bundle_name_{};
     std::array<char, 4096> recv_scratch{};
     HotReloadWatcher owned_watcher_{};
     HotReloadWatcher* external_watcher_ = nullptr;
@@ -4080,110 +4550,15 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
     }
 
     if (method == "export_fx_scene_json" || method == "export_fx_scene") {
-        if (!params->object_value.empty()) {
-            return make_jsonrpc_error(
-                id_val, kJsonRpcInvalidParams, method + " does not accept parameters");
-        }
-        auto build_export = [&]() -> std::string {
-            auto empty_disp = std::make_unique<agy::BossEventRuleDispatcher>();
-            const agy::BossEventRuleDispatcher& disp =
-                external_boss_dispatcher_ != nullptr ? *external_boss_dispatcher_ : *empty_disp;
-            if (external_ecs_ != nullptr) {
-                return agy::serialize_boss_event_pack_json(disp, *external_ecs_);
-            }
-            const StadiumWeatherState w{};
-            const EnvironmentLightingState env{};
-            const ShaderUniformTuning su{};
-            const AmbientLightRigPreset ar = original_rules_locked
-                ? make_ambient_light_rig_preset(AmbientLightRigPresetId::daylight)
-                : latest_telemetry.ambient_rig;
-            const ShaderUniformMorphSummary sm = original_rules_locked
-                ? ShaderUniformMorphSummary{}
-                : latest_telemetry.shader_morph;
-            const RenderPerspectiveCameraSpec hc = original_rules_locked
-                ? RenderPerspectiveCameraSpec{}
-                : latest_telemetry.hd2d_camera;
-            const std::string_view hp = hd2d_preset_label_for(
-                latest_telemetry.hd2d_camera_preset,
-                latest_telemetry.hd2d_camera_preset_custom,
-                original_rules_locked);
-            const Hd2dCameraMorphSummary hm = original_rules_locked
-                ? Hd2dCameraMorphSummary{}
-                : latest_telemetry.hd2d_camera_morph;
-            const RenderSpriteRimSpec sr = original_rules_locked
-                ? RenderSpriteRimSpec{}
-                : latest_telemetry.sprite_rim;
-            return agy::serialize_boss_event_pack_json(
-                disp, nullptr, nullptr, &w, &env, &su, &ar, &sm, &hc, &hm, hp, &sr);
-        };
-        const std::string exported = build_export();
-        std::array<char, 17> digest_hex{};
-        const std::uint64_t digest_val =
-            (!original_rules_locked && external_ecs_ != nullptr)
-                ? external_ecs_->compute_fx_scene_digest(
-                      latest_telemetry.custom_shader.active
-                          ? std::string_view(latest_telemetry.custom_shader.path)
-                          : std::string_view{},
-                      latest_telemetry.custom_shader.active
-                          ? latest_telemetry.custom_shader.source_hash
-                          : 0u)
-                : PresentationEcsWorld::baseline_fx_scene_digest();
-        format_fx_scene_digest_hex(digest_val, digest_hex);
-        const AmbientLightRigPreset exp_rig =
-            (!original_rules_locked && external_ecs_ != nullptr)
-                ? external_ecs_->ambient_light_rig()
-                : (original_rules_locked
-                       ? make_ambient_light_rig_preset(AmbientLightRigPresetId::daylight)
-                       : latest_telemetry.ambient_rig);
-        const ShaderUniformMorphSummary exp_morph =
-            (!original_rules_locked && external_ecs_ != nullptr)
-                ? external_ecs_->shader_morph_summary()
-                : (original_rules_locked
-                       ? ShaderUniformMorphSummary{}
-                       : latest_telemetry.shader_morph);
-        const RenderPerspectiveCameraSpec exp_hd2d =
-            (!original_rules_locked && external_ecs_ != nullptr)
-                ? external_ecs_->hd2d_camera()
-                : (original_rules_locked
-                       ? RenderPerspectiveCameraSpec{}
-                       : latest_telemetry.hd2d_camera);
-        const std::string_view exp_hd2d_preset = original_rules_locked
-            ? std::string_view("classic_flat")
-            : ((external_ecs_ != nullptr)
-                   ? external_ecs_->hd2d_camera_preset_label()
-                   : hd2d_preset_label_for(
-                         latest_telemetry.hd2d_camera_preset,
-                         latest_telemetry.hd2d_camera_preset_custom,
-                         false));
-        const Hd2dCameraMorphSummary exp_hd2d_morph =
-            (!original_rules_locked && external_ecs_ != nullptr)
-                ? external_ecs_->hd2d_camera_morph_summary()
-                : (original_rules_locked
-                       ? Hd2dCameraMorphSummary{}
-                       : latest_telemetry.hd2d_camera_morph);
-        const RenderSpriteRimSpec exp_rim =
-            (!original_rules_locked && external_ecs_ != nullptr)
-                ? external_ecs_->sprite_rim()
-                : (original_rules_locked
-                       ? RenderSpriteRimSpec{}
-                       : latest_telemetry.sprite_rim);
-        std::string res = "{\"schema_version\":1,\"dispatcher_attached\":";
-        res += (external_boss_dispatcher_ != nullptr ? "true" : "false");
-        res += ",\"ecs_attached\":";
-        res += (external_ecs_ != nullptr ? "true" : "false");
-        res += ",\"fx_scene_digest\":";
-        res += json_escape(std::string_view(digest_hex.data()));
-        res += ",\"ambient_rig\":" + serialize_ambient_light_rig_preset(exp_rig, original_rules_locked);
-        res += ",\"shader_morph\":" + serialize_shader_morph_summary(exp_morph, original_rules_locked);
-        res += ",\"hd2d_camera\":" + serialize_hd2d_camera_spec(exp_hd2d, original_rules_locked);
-        res += ",\"hd2d_camera_preset\":" + json_escape(exp_hd2d_preset);
-        res += ",\"hd2d_camera_morph\":" +
-            serialize_hd2d_camera_morph_summary(exp_hd2d_morph, original_rules_locked);
-        res += ",\"sprite_rim\":" + serialize_sprite_rim_spec(exp_rim, original_rules_locked);
-        res += ",\"json\":";
-        res += json_escape(exported);
-        res += "}";
-        return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
+        return handle_export_fx_scene_json_rpc(
+            id_val,
+            method,
+            *params,
+            original_rules_locked,
+            external_ecs_,
+            external_boss_dispatcher_,
+            latest_telemetry,
+            latest_look_bundle_name_);
     }
 
     if (method == "diff_fx_scene") {
@@ -4756,6 +5131,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             latest_telemetry.hd2d_camera_preset_custom,
             latest_telemetry.hd2d_camera_morph,
             latest_telemetry.sprite_rim,
+            latest_look_bundle_name_,
             bridge_dry_run_passed_count_,
             bridge_dry_run_rejected_count_);
     }
@@ -4807,6 +5183,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         latest_telemetry.hd2d_camera_morph = Hd2dCameraMorphSummary{};
         latest_telemetry.hd2d_shadow_count = 0u;
         latest_telemetry.sprite_rim = RenderSpriteRimSpec{};
+        latest_look_bundle_name_.clear();
 
         SupervisoryCommand cmd;
         cmd.kind = SupervisoryCommandKind::reset_fx_scene;
@@ -4851,282 +5228,15 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
     }
 
     if (method == "set_pitch_zone" || method == "add_pitch_zone") {
-        bool dry_run = false;
-        if (!read_bool_opt(*params, "dry_run", dry_run)) {
-            ++bridge_dry_run_rejected_count_;
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, method + " dry_run must be a boolean");
-        }
-        auto fail_zone = [&](const std::string& msg) {
-            if (dry_run || params->find("dry_run") != nullptr) {
-                ++bridge_dry_run_rejected_count_;
-            }
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, msg);
-        };
-        for (const auto& kv : params->object_value) {
-            if (kv.first != "id" &&
-                kv.first != "min_x" &&
-                kv.first != "max_x" &&
-                kv.first != "min_y" &&
-                kv.first != "max_y" &&
-                kv.first != "require_possession" &&
-                kv.first != "cooldown_frames" &&
-                kv.first != "archetype" &&
-                kv.first != "emitter_id" &&
-                kv.first != "enabled" &&
-                kv.first != "priority" &&
-                kv.first != "ambient_rig" &&
-                kv.first != "morph_frames" &&
-                kv.first != "hd2d_morph_frames" &&
-                kv.first != "shader_uniforms" &&
-                kv.first != "hd2d_camera" &&
-                kv.first != "hd2d_camera_preset" &&
-                kv.first != "sprite_rim" &&
-                kv.first != "dry_run") {
-                return fail_zone("Unknown " + method + " parameter: " + kv.first);
-            }
-        }
-
-        agy::PitchTriggerZone z{};
-        const ClassicJsonValue* id_param = params->find("id");
-        if (id_param == nullptr || id_param->type != ClassicJsonType::string ||
-            id_param->string_value.empty() ||
-            id_param->string_value.size() >= z.id.size() ||
-            contains_control_chars(id_param->string_value)) {
-            return fail_zone("set_pitch_zone requires id string (1..47 chars)");
-        }
-        std::memcpy(z.id.data(), id_param->string_value.data(), id_param->string_value.size());
-        z.id[id_param->string_value.size()] = '\0';
-
-        auto read_required_coord = [&](const char* key, std::uint8_t& dst) -> bool {
-            const ClassicJsonValue* cv = params->find(key);
-            if (cv == nullptr || cv->type != ClassicJsonType::number || !cv->is_integer ||
-                cv->int_value < 0 || cv->int_value > 255) {
-                return false;
-            }
-            dst = static_cast<std::uint8_t>(cv->int_value);
-            return true;
-        };
-        if (!read_required_coord("min_x", z.min_x) ||
-            !read_required_coord("max_x", z.max_x) ||
-            !read_required_coord("min_y", z.min_y) ||
-            !read_required_coord("max_y", z.max_y) ||
-            z.min_x > z.max_x ||
-            z.min_y > z.max_y) {
-            return fail_zone(
-                "set_pitch_zone requires integer min_x<=max_x and min_y<=max_y in 0..255");
-        }
-
-        const ClassicJsonValue* arch_val = params->find("archetype");
-        if (arch_val == nullptr || arch_val->type != ClassicJsonType::string ||
-            !agy::parse_boss_moment_archetype(arch_val->string_value, z.archetype)) {
-            return fail_zone("set_pitch_zone requires valid archetype string");
-        }
-
-        if (!read_bool_opt(*params, "require_possession", z.require_possession) ||
-            !read_bool_opt(*params, "enabled", z.enabled)) {
-            return fail_zone("set_pitch_zone require_possession/enabled must be booleans");
-        }
-        if (!read_u32_opt(*params, "cooldown_frames", 0u, 6000u, z.cooldown_frames)) {
-            return fail_zone("set_pitch_zone cooldown_frames must be integer in 0..6000");
-        }
-        if (const ClassicJsonValue* prio_val = params->find("priority")) {
-            if (prio_val->type != ClassicJsonType::number || !prio_val->is_integer ||
-                prio_val->int_value < -1000 || prio_val->int_value > 1000) {
-                return fail_zone("set_pitch_zone priority must be integer in -1000..1000");
-            }
-            z.priority = static_cast<std::int16_t>(prio_val->int_value);
-        }
-
-        if (const ClassicJsonValue* rig_val = params->find("ambient_rig")) {
-            if (rig_val->type != ClassicJsonType::null_value) {
-                if (rig_val->type != ClassicJsonType::string ||
-                    !parse_ambient_light_rig_preset(rig_val->string_value, z.ambient_rig_override)) {
-                    return fail_zone(
-                        "set_pitch_zone invalid ambient_rig (expected daylight|floodlight_night|sunset_amber|overcast_fog)");
-                }
-                z.has_ambient_rig = true;
-            }
-        }
-        std::uint64_t zone_mf = 0u;
-        if (!read_u64_opt(*params, "morph_frames", 0u, kMaxShaderUniformMorphFrames, zone_mf)) {
-            return fail_zone("set_pitch_zone morph_frames must be integer in 0..300");
-        }
-        z.morph_frames = static_cast<std::uint16_t>(zone_mf);
-        std::uint64_t zone_hd2d_mf = 0u;
-        if (!read_u64_opt(*params, "hd2d_morph_frames", 0u, kMaxHd2dCameraMorphFrames, zone_hd2d_mf)) {
-            return fail_zone("set_pitch_zone hd2d_morph_frames must be integer in 0..300");
-        }
-        z.hd2d_morph_frames = static_cast<std::uint16_t>(zone_hd2d_mf);
-        const bool has_top_zone_hd2d_mf = (params->find("hd2d_morph_frames") != nullptr);
-        if (const ClassicJsonValue* su_val = params->find("shader_uniforms")) {
-            if (su_val->type != ClassicJsonType::null_value) {
-                if (su_val->type != ClassicJsonType::object) {
-                    return fail_zone("set_pitch_zone shader_uniforms must be an object");
-                }
-                bool any_key = false;
-                for (const auto& kv : su_val->object_value) {
-                    if (kv.first != "bloom_boost" &&
-                        kv.first != "vignette_strength" &&
-                        kv.first != "grade_warmth") {
-                        return fail_zone("set_pitch_zone unknown shader_uniforms field: " + kv.first);
-                    }
-                    any_key = true;
-                }
-                if (!any_key ||
-                    !read_float_opt(*su_val, "bloom_boost", 0.0f, 2.0f, z.shader_uniforms.bloom_boost) ||
-                    !read_float_opt(*su_val, "vignette_strength", 0.0f, 1.0f, z.shader_uniforms.vignette_strength) ||
-                    !read_float_opt(*su_val, "grade_warmth", -1.0f, 1.0f, z.shader_uniforms.grade_warmth)) {
-                    return fail_zone(
-                        "set_pitch_zone shader_uniforms invalid values (bloom_boost [0..2], vignette_strength [0..1], grade_warmth [-1..1])");
-                }
-                z.has_shader_uniforms = true;
-            }
-        }
-        if (const ClassicJsonValue* hp_val = params->find("hd2d_camera_preset")) {
-            if (hp_val->type != ClassicJsonType::null_value) {
-                if (hp_val->type != ClassicJsonType::string ||
-                    !parse_hd2d_camera_preset(hp_val->string_value, z.hd2d_camera_preset)) {
-                    return fail_zone(
-                        "set_pitch_zone invalid hd2d_camera_preset (expected classic_flat|hd2d_diorama|hd2d_broadcast|hd2d_duel_closeup|hd2d_night_rain)");
-                }
-                z.has_hd2d_preset = true;
-                z.hd2d_camera = make_hd2d_camera_preset(z.hd2d_camera_preset);
-                z.has_hd2d_camera = true;
-            }
-        }
-        if (const ClassicJsonValue* rim_val = params->find("sprite_rim")) {
-            if (rim_val->type != ClassicJsonType::null_value) {
-                std::string rim_err;
-                RenderSpriteRimSpec parsed_rim{};
-                std::uint16_t rim_mf = 0u;
-                bool has_rim_mf = false;
-                if (!agy::scene_detail::parse_sprite_rim_object(
-                        *rim_val, parsed_rim, rim_err, "set_pitch_zone", &rim_mf, &has_rim_mf)) {
-                    return fail_zone(rim_err);
-                }
-                if (has_rim_mf) {
-                    if ((has_top_zone_hd2d_mf || z.hd2d_morph_frames > 0u) &&
-                        z.hd2d_morph_frames != rim_mf) {
-                        return fail_zone(
-                            "set_pitch_zone conflicting hd2d_morph_frames and sprite_rim.morph_frames values");
-                    }
-                    z.hd2d_morph_frames = rim_mf;
-                }
-                z.has_sprite_rim = true;
-                z.sprite_rim = pack_sprite_rim(parsed_rim);
-            }
-        }
-        if (const ClassicJsonValue* hd2d_val = params->find("hd2d_camera")) {
-            if (hd2d_val->type != ClassicJsonType::null_value) {
-                std::string hd2d_err;
-                std::uint16_t nested_mf = 0u;
-                bool has_nested_mf = false;
-                Hd2dCameraPresetId nested_preset = Hd2dCameraPresetId::classic_flat;
-                bool has_nested_preset = false;
-                if (!agy::scene_detail::parse_hd2d_camera_object(
-                        *hd2d_val,
-                        z.hd2d_camera,
-                        hd2d_err,
-                        "set_pitch_zone",
-                        &nested_mf,
-                        &has_nested_mf,
-                        &nested_preset,
-                        &has_nested_preset,
-                        z.has_hd2d_preset ? &z.hd2d_camera : nullptr)) {
-                    return fail_zone(hd2d_err);
-                }
-                if (has_nested_preset) {
-                    if (z.has_hd2d_preset && z.hd2d_camera_preset != nested_preset) {
-                        return fail_zone(
-                            "set_pitch_zone conflicting hd2d_camera_preset and hd2d_camera.preset values");
-                    }
-                    z.has_hd2d_preset = true;
-                    z.hd2d_camera_preset = nested_preset;
-                }
-                if (has_nested_mf) {
-                    if (has_top_zone_hd2d_mf && z.hd2d_morph_frames != nested_mf) {
-                        return fail_zone(
-                            "set_pitch_zone conflicting hd2d_morph_frames and hd2d_camera.morph_frames values");
-                    }
-                    z.hd2d_morph_frames = nested_mf;
-                }
-                z.has_hd2d_camera = true;
-            }
-        }
-        if (const ClassicJsonValue* rim_val = params->find("sprite_rim")) {
-            if (rim_val->type != ClassicJsonType::null_value) {
-                std::string rim_err;
-                RenderSpriteRimSpec parsed_rim{};
-                std::uint16_t rim_mf = 0u;
-                bool has_rim_mf = false;
-                if (!agy::scene_detail::parse_sprite_rim_object(
-                        *rim_val, parsed_rim, rim_err, "set_pitch_zone", &rim_mf, &has_rim_mf)) {
-                    return fail_zone(rim_err);
-                }
-                if (has_rim_mf) {
-                    if ((has_top_zone_hd2d_mf || z.hd2d_morph_frames > 0u) &&
-                        z.hd2d_morph_frames != rim_mf) {
-                        return fail_zone(
-                            "set_pitch_zone conflicting hd2d_morph_frames and sprite_rim.morph_frames values");
-                    }
-                    z.hd2d_morph_frames = rim_mf;
-                }
-                z.has_sprite_rim = true;
-                z.sprite_rim = pack_sprite_rim(parsed_rim);
-            }
-        }
-
-        if (const ClassicJsonValue* eid_val = params->find("emitter_id")) {
-            if (eid_val->type != ClassicJsonType::null_value) {
-                if (eid_val->type != ClassicJsonType::string ||
-                    eid_val->string_value.size() >= z.emitter_id.size() ||
-                    contains_control_chars(eid_val->string_value)) {
-                    return fail_zone("set_pitch_zone emitter_id must be string (<48 chars)");
-                }
-                if (!eid_val->string_value.empty()) {
-                    if (external_ecs_ != nullptr &&
-                        external_ecs_->particle_emitter_profiles().find_by_id(eid_val->string_value) == nullptr) {
-                        return fail_zone("Unknown emitter_id: " + eid_val->string_value);
-                    }
-                    std::memcpy(
-                        z.emitter_id.data(),
-                        eid_val->string_value.data(),
-                        eid_val->string_value.size());
-                    z.emitter_id[eid_val->string_value.size()] = '\0';
-                }
-            }
-        }
-
-        if (external_boss_dispatcher_ != nullptr) {
-            const auto& table = external_boss_dispatcher_->pitch_zones();
-            if (table.find_by_id(id_param->string_value) == nullptr &&
-                table.count >= agy::kMaxPitchTriggerZones) {
-                return fail_zone("Maximum 8 pitch trigger zones reached");
-            }
-        }
-
-        if (dry_run) {
-            ++bridge_dry_run_passed_count_;
-            return id_val != nullptr
-                ? make_jsonrpc_result(
-                      id_val,
-                      "{\"ok\":true,\"accepted\":false,\"dry_run\":true,\"id\":" +
-                          json_escape(id_param->string_value) + "}")
-                : std::string{};
-        }
-
-        SupervisoryCommand cmd;
-        cmd.kind = SupervisoryCommandKind::set_pitch_zone;
-        cmd.pitch_zone = z;
-        pending_commands.push_back(std::move(cmd));
-
-        if (id_val == nullptr) {
-            return std::string{};
-        }
-        std::string res = "{\"accepted\":true,\"id\":";
-        res += json_escape(id_param->string_value);
-        res += "}";
-        return make_jsonrpc_result(id_val, res);
+        return handle_set_pitch_zone_rpc(
+            id_val,
+            method,
+            *params,
+            external_ecs_,
+            external_boss_dispatcher_,
+            pending_commands,
+            bridge_dry_run_passed_count_,
+            bridge_dry_run_rejected_count_);
     }
 
     if (method == "clear_pitch_zones") {
@@ -5161,6 +5271,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             latest_telemetry.hd2d_camera_preset,
             latest_telemetry.hd2d_camera_preset_custom,
             latest_telemetry.sprite_rim,
+            latest_look_bundle_name_,
             pending_commands,
             bridge_dry_run_passed_count_,
             bridge_dry_run_rejected_count_);

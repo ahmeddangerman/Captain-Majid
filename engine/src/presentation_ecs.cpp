@@ -1531,6 +1531,7 @@ void PresentationEcsWorld::reset() noexcept {
     hd2d_camera_preset_ = Hd2dCameraPresetId::classic_flat;
     hd2d_camera_preset_custom_ = false;
     sprite_rim_ = RenderSpriteRimSpec{};
+    custom_look_bundle_name_.fill('\0');
     render_layers_ = RenderLayerMask{};
     shader_tuning_ = ShaderUniformTuning{};
     shader_morph_ = ShaderUniformMorphState{};
@@ -1780,6 +1781,7 @@ void PresentationEcsWorld::sync_from_simulation(
         hd2d_camera_preset_ = Hd2dCameraPresetId::classic_flat;
         hd2d_camera_preset_custom_ = false;
         sprite_rim_ = RenderSpriteRimSpec{};
+        custom_look_bundle_name_.fill('\0');
         active_ambient_rig_ = make_ambient_light_rig_preset(AmbientLightRigPresetId::daylight);
         start_ambient_rig_ = active_ambient_rig_;
         target_ambient_rig_ = active_ambient_rig_;

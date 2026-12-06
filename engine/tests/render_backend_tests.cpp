@@ -1629,6 +1629,63 @@ void test_real_hardware_gpu_opengl33_if_available() {
                       r_down.bottom.r > r_down.top.r,
                     "real GPU applies directional uHd2dRim* across horizontal/vertical edges and preserves neutral 2D parity");
             }
+
+            // Sprint 17 Wave D: Look-Dev Bundle snapshot parity & bit-exact 2D Classic restore on live GL 3.3 Core.
+            {
+                auto run_bundle_gpu = [&](bool active_lookdev, bool push_neutral) -> std::vector<std::uint8_t> {
+                    scratch.begin_frame();
+                    RenderCommandList cb(scratch);
+                    cb.push_clear(ClassicRgbaColor{52u, 118u, 58u, 255u});
+                    if (active_lookdev) {
+                        RenderPerspectiveCameraSpec cam = make_hd2d_camera_preset(Hd2dCameraPresetId::hd2d_diorama);
+                        cam.shadow_softness = 0.72f;
+                        cam.ambient_contrast = 1.24f;
+                        RenderSpriteRimSpec rim{};
+                        rim.intensity = 0.75f;
+                        rim.thickness_px = 2.5f;
+                        rim.r = 1.0f;
+                        rim.g = 0.86f;
+                        rim.b = 0.28f;
+                        rim.angle_deg = 45.0f;
+                        EnvironmentLightingState env{};
+                        env.ambient_r = 1.04f;
+                        env.ambient_g = 0.96f;
+                        env.ambient_b = 0.88f;
+                        env.ambient_intensity = 1.08f;
+                        cb.push_perspective_camera(cam);
+                        cb.push_sprite_rim(rim);
+                        cb.push_environment_lighting(env);
+                    } else if (push_neutral) {
+                        cb.push_perspective_camera(RenderPerspectiveCameraSpec{});
+                        cb.push_sprite_rim(RenderSpriteRimSpec{});
+                        cb.push_environment_lighting(EnvironmentLightingState{});
+                    }
+                    for (int idx = 0; idx < 4; ++idx) {
+                        cb.push_sprite_quad(RenderSpriteQuadPayload{
+                            28.0f + static_cast<float>(idx) * 24.0f,
+                            44.0f + static_cast<float>(idx) * 16.0f,
+                            16.0f, 18.0f, 8.0f, 9.0f,
+                            static_cast<std::uint32_t>(10 + idx),
+                            ClassicRgbaColor{140u, 160u, 200u, 255u},
+                            static_cast<std::uint8_t>(idx & 1), false, false}, 2u);
+                    }
+                    check(gpu.execute(cb) && gpu.last_gl_error() == 0u && gpu.present_surface() != nullptr,
+                        "real GPU renders Sprint 17 D Look-Dev bundle snapshot");
+                    std::vector<std::uint8_t> px = gpu.present_surface()->pixels;
+                    scratch.end_frame();
+                    return px;
+                };
+                const std::vector<std::uint8_t> g_pure2d = run_bundle_gpu(false, false);
+                const std::vector<std::uint8_t> g_neutral = run_bundle_gpu(false, true);
+                const std::vector<std::uint8_t> g_look1 = run_bundle_gpu(true, false);
+                const std::vector<std::uint8_t> g_look2 = run_bundle_gpu(true, false);
+                const std::vector<std::uint8_t> g_restore = run_bundle_gpu(false, true);
+                check(g_neutral == g_pure2d &&
+                      g_look1 == g_look2 &&
+                      g_look1 != g_pure2d &&
+                      g_restore == g_pure2d,
+                    "real GPU Sprint 17 D Look-Dev bundle is deterministic and restores bit-exact 2D Classic");
+            }
         }
 
         std::cout << "[GPU_GL33_PASS] " << gpu.capabilities().diagnostic << "\n";
@@ -2340,6 +2397,74 @@ void test_sprint17_wave_b_sprite_rim_sw_and_gl33_parity() {
     }
 }
 
+void test_sprint17_wave_d_lookdev_dual_backend_snapshot_parity() {
+    auto sw = std::make_unique<SoftwareRenderBackend>();
+    auto gl_fallback = std::make_unique<OpenGl33RenderBackend>();
+    check(sw->initialize(128, 128, ClassicPixelFormat::rgba8888) &&
+          gl_fallback->initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "Sprint 17 D SW and GL33 fallback backends initialize cleanly");
+
+    FrameScratchArena scratch(64u * 1024u);
+    for (IRenderBackend* be : {static_cast<IRenderBackend*>(sw.get()), static_cast<IRenderBackend*>(gl_fallback.get())}) {
+        auto eval_bundle = [&](bool active_lookdev, bool push_neutral) -> std::vector<std::uint8_t> {
+            scratch.begin_frame();
+            RenderCommandList c(scratch);
+            c.push_clear(ClassicRgbaColor{52u, 118u, 58u, 255u});
+            if (active_lookdev) {
+                RenderPerspectiveCameraSpec cam = make_hd2d_camera_preset(Hd2dCameraPresetId::hd2d_diorama);
+                cam.shadow_softness = 0.72f;
+                cam.ambient_contrast = 1.24f;
+                RenderSpriteRimSpec rim{};
+                rim.intensity = 0.75f;
+                rim.thickness_px = 2.5f;
+                rim.r = 1.0f;
+                rim.g = 0.86f;
+                rim.b = 0.28f;
+                rim.angle_deg = 45.0f;
+                EnvironmentLightingState env{};
+                env.ambient_r = 1.04f;
+                env.ambient_g = 0.96f;
+                env.ambient_b = 0.88f;
+                env.ambient_intensity = 1.08f;
+                c.push_perspective_camera(cam);
+                c.push_sprite_rim(rim);
+                c.push_environment_lighting(env);
+            } else if (push_neutral) {
+                c.push_perspective_camera(RenderPerspectiveCameraSpec{});
+                c.push_sprite_rim(RenderSpriteRimSpec{});
+                c.push_environment_lighting(EnvironmentLightingState{});
+            }
+            for (int idx = 0; idx < 4; ++idx) {
+                c.push_sprite_quad(RenderSpriteQuadPayload{
+                    28.0f + static_cast<float>(idx) * 24.0f,
+                    44.0f + static_cast<float>(idx) * 16.0f,
+                    16.0f, 18.0f, 8.0f, 9.0f,
+                    static_cast<std::uint32_t>(10 + idx),
+                    ClassicRgbaColor{140u, 160u, 200u, 255u},
+                    static_cast<std::uint8_t>(idx & 1), false, false}, 2u);
+            }
+            check(be->execute(c) && be->present_surface() != nullptr,
+                "Sprint 17 D Look-Dev bundle snapshot executes cleanly");
+            std::vector<std::uint8_t> px = be->present_surface()->pixels;
+            scratch.end_frame();
+            return px;
+        };
+
+        const std::vector<std::uint8_t> pure2d = eval_bundle(false, false);
+        const std::vector<std::uint8_t> neutral = eval_bundle(false, true);
+        const std::vector<std::uint8_t> look1 = eval_bundle(true, false);
+        const std::vector<std::uint8_t> look2 = eval_bundle(true, false);
+        const std::vector<std::uint8_t> restore = eval_bundle(false, true);
+        check(neutral == pure2d &&
+              look1 == look2 &&
+              look1 != pure2d &&
+              restore == pure2d &&
+              !is_sprite_rim_active(be->last_sprite_rim()) &&
+              be->last_hd2d_shadow_count() == 0u,
+            "Sprint 17 D SW and GL33 fallback Look-Dev snapshot is deterministic and restores bit-exact 2D Classic");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2358,6 +2483,7 @@ int main() {
         test_sprint16_wave_d_sw_gl33_determinism_regression();
         test_sprint17_wave_a_shadow_softness_and_ambient_contrast();
         test_sprint17_wave_b_sprite_rim_sw_and_gl33_parity();
+        test_sprint17_wave_d_lookdev_dual_backend_snapshot_parity();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

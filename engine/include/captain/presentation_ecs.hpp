@@ -1001,6 +1001,25 @@ public:
             ? std::string_view("custom")
             : hd2d_camera_preset_name(hd2d_camera_preset_);
     }
+    void set_look_bundle_name(std::string_view name, bool allow_rebirth_fx) noexcept {
+        if (!allow_rebirth_fx) {
+            return;
+        }
+        custom_look_bundle_name_.fill('\0');
+        if (!name.empty()) {
+            const std::size_t n = (name.size() < custom_look_bundle_name_.size())
+                ? name.size()
+                : (custom_look_bundle_name_.size() - 1u);
+            for (std::size_t i = 0u; i < n; ++i) {
+                custom_look_bundle_name_[i] = name[i];
+            }
+        }
+    }
+    std::string_view effective_look_bundle_name() const noexcept {
+        return custom_look_bundle_name_[0] != '\0'
+            ? std::string_view(custom_look_bundle_name_.data())
+            : hd2d_camera_preset_label();
+    }
     void set_render_layers(const RenderLayerMask& mask, bool allow_rebirth_fx) noexcept;
     void reset_render_layers() noexcept { render_layers_ = RenderLayerMask{}; }
     void reset_goalpost_sweep() noexcept {
@@ -1135,6 +1154,7 @@ private:
     Hd2dCameraPresetId hd2d_camera_preset_ = Hd2dCameraPresetId::classic_flat;
     bool hd2d_camera_preset_custom_ = false;
     RenderSpriteRimSpec sprite_rim_{};
+    std::array<char, 48> custom_look_bundle_name_{};
     RenderLayerMask render_layers_{};
     ShaderUniformTuning shader_tuning_{};
     ShaderUniformMorphState shader_morph_{};

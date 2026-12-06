@@ -307,6 +307,8 @@ struct SupervisoryCommand {
     bool has_hd2d_camera = true;
     bool has_sprite_rim = false;
     RenderSpriteRimSpec sprite_rim{};
+    bool has_look_bundle_name = false;
+    std::array<char, 48> look_bundle_name{};
 };
 
 // Applies validated BossEventPackSceneSummary overrides (weather, environment,

@@ -5353,6 +5353,85 @@ void test_sprint17_wave_c_timed_rim_morph_replay_fx_rpc() {
     bridge.stop();
 }
 
+void test_sprint17_wave_d_lookdev_bundle_rpc_and_diff() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto disp = std::make_unique<agy::BossEventRuleDispatcher>();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    check(backend->initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "Sprint 17 D backend initializes cleanly");
+    ClassicShaderPreset shader{};
+
+    SupervisoryBridge bridge(static_cast<std::uint16_t>(0u), false);
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(disp.get());
+
+    const ClassicJsonParseResult p_bad_name = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"set_hd2d_camera\",\"params\":{\"look_bundle_name\":\"\"}}"));
+    check(p_bad_name.ok && p_bad_name.root.find("error")->find("code")->int_value == kJsonRpcInvalidParams,
+        "Sprint 17 D empty look_bundle_name rejected with -32602");
+
+    const ClassicJsonParseResult p_imp = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":"
+        "\"{\\\"schema_version\\\":1,\\\"rules\\\":[],\\\"hd2d_look_bundle\\\":{\\\"name\\\":\\\"sunset_derby_look\\\",\\\"hd2d_camera_preset\\\":\\\"hd2d_diorama\\\",\\\"hd2d_camera\\\":{\\\"shadow_softness\\\":0.74,\\\"ambient_contrast\\\":1.22},\\\"sprite_rim\\\":{\\\"intensity\\\":0.70,\\\"angle_deg\\\":60.0},\\\"env_lighting\\\":{\\\"ambient_rig\\\":\\\"sunset_amber\\\",\\\"contrast_boost\\\":0.12}}}\"}}"));
+    check(p_imp.ok && p_imp.root.find("result")->find("accepted")->bool_value == true,
+        "Sprint 17 D import_fx_scene_json accepts named hd2d_look_bundle");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "Sprint 17 D bundle import applies cleanly");
+    }
+    check(ecs->effective_look_bundle_name() == "sunset_derby_look" &&
+          std::abs(ecs->hd2d_camera().shadow_softness - 0.74f) < 1e-4f &&
+          std::abs(ecs->sprite_rim().intensity - 0.70f) < 1e-4f &&
+          ecs->ambient_light_rig().id == AmbientLightRigPresetId::sunset_amber,
+        "Sprint 17 D ECS applies named bundle camera, rim, and env_lighting");
+
+    const ClassicJsonParseResult p_exp = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"export_fx_scene_json\",\"params\":{}}"));
+    const ClassicJsonValue* exp_res = p_exp.ok ? p_exp.root.find("result") : nullptr;
+    check(exp_res != nullptr &&
+          exp_res->find("hd2d_look_bundle") != nullptr &&
+          exp_res->find("hd2d_look_bundle")->find("name")->string_value == "sunset_derby_look" &&
+          exp_res->find("hd2d_look_bundle")->find("env_lighting")->find("ambient_rig")->string_value == "sunset_amber",
+        "Sprint 17 D export_fx_scene_json emits named hd2d_look_bundle");
+
+    const std::string esc_same = agy::detail::escape_boss_pack_json_string(
+        exp_res->find("json")->string_value);
+    const ClassicJsonParseResult p_diff_same = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":" + esc_same + "}}"));
+    const ClassicJsonParseResult p_diff_rename = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":"
+        "\"{\\\"schema_version\\\":1,\\\"rules\\\":[],\\\"hd2d_look_bundle\\\":{\\\"name\\\":\\\"night_cup_look\\\",\\\"hd2d_camera_preset\\\":\\\"hd2d_diorama\\\"}}\"}}"));
+    check(p_diff_same.ok &&
+          p_diff_same.root.find("result")->find("look_bundle_changed")->bool_value == false &&
+          p_diff_same.root.find("result")->find("look_bundle_name_changed")->bool_value == false &&
+          p_diff_rename.ok &&
+          p_diff_rename.root.find("result")->find("look_bundle_changed")->bool_value == true &&
+          p_diff_rename.root.find("result")->find("look_bundle_name_changed")->bool_value == true,
+        "Sprint 17 D diff_fx_scene detects look_bundle_changed and look_bundle_name_changed accurately");
+
+    // Atomic bad import rollback leaves active bundle intact.
+    const ClassicJsonParseResult p_bad_imp = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":"
+        "\"{\\\"schema_version\\\":1,\\\"rules\\\":[],\\\"hd2d_look_bundle\\\":{\\\"name\\\":\\\"bad\\\",\\\"unknown\\\":1}}\"}}"));
+    check(p_bad_imp.ok && p_bad_imp.root.find("error")->find("code")->int_value == kJsonRpcInvalidParams &&
+          ecs->effective_look_bundle_name() == "sunset_derby_look",
+        "Sprint 17 D invalid hd2d_look_bundle fails atomically with -32602");
+
+    // Classic Original lockout forces classic_flat export and returns -32001 on bundle import.
+    bridge.set_original_rules_locked(true);
+    const ClassicJsonParseResult p_lock_exp = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"export_fx_scene_json\",\"params\":{}}"));
+    const ClassicJsonParseResult p_lock_imp = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":" + esc_same + "}}"));
+    check(p_lock_exp.ok &&
+          p_lock_exp.root.find("result")->find("hd2d_look_bundle")->find("name")->string_value == "classic_flat" &&
+          p_lock_imp.ok &&
+          p_lock_imp.root.find("error")->find("code")->int_value == kJsonRpcOriginalLockedOut,
+        "Sprint 17 D Classic Original exports classic_flat bundle and locks out import with -32001");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -5405,6 +5484,7 @@ int main() {
         test_sprint17_wave_a_shadow_softness_and_contrast_rpc();
         test_sprint17_wave_b_sprite_rim_rpc_and_diff();
         test_sprint17_wave_c_timed_rim_morph_replay_fx_rpc();
+        test_sprint17_wave_d_lookdev_bundle_rpc_and_diff();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

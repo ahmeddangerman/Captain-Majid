@@ -2134,6 +2134,91 @@ void test_sprint17_wave_c_rule_zone_sprite_rim_morph_roundtrip() {
         "Sprint 17 C atomically rejects conflicting hd2d_morph_frames and sprite_rim.morph_frames");
 }
 
+void test_sprint17_wave_d_lookdev_bundle_roundtrip() {
+    static_assert(sizeof(RenderPerspectiveCameraSpec) <= 48u, "RenderPerspectiveCameraSpec must stay <= 48B");
+    static_assert(sizeof(Hd2dCameraMorphState) <= 128u, "Hd2dCameraMorphState must stay <= 128B");
+    static_assert(sizeof(BossEventRule) <= 320u, "BossEventRule must stay <= 320B");
+    static_assert(sizeof(PitchTriggerZone) <= 192u, "PitchTriggerZone must stay <= 192B");
+
+    const char* bundle_pack = R"({
+        "schema_version": 1,
+        "hd2d_look_bundle": {
+            "name": "golden_cup_final",
+            "hd2d_camera_preset": "hd2d_duel_closeup",
+            "hd2d_camera": {
+                "shadow_softness": 0.78,
+                "ambient_contrast": 1.26
+            },
+            "sprite_rim": {
+                "intensity": 0.72,
+                "thickness_px": 2.5,
+                "r": 1.0,
+                "g": 0.85,
+                "b": 0.30,
+                "angle_deg": 120.0
+            },
+            "env_lighting": {
+                "ambient_rig": "sunset_amber",
+                "vignette_boost": 0.25,
+                "contrast_boost": 0.15
+            }
+        },
+        "rules": []
+    })";
+    auto rules = std::make_unique<std::array<BossEventRule, kMaxBossEventRules>>();
+    std::size_t rcount = 0u;
+    auto zones = std::make_unique<PitchTriggerZoneTable>();
+    auto scene = std::make_unique<BossEventPackSceneSummary>();
+    std::string err;
+    check(parse_boss_event_rules_json(bundle_pack, *rules, rcount, nullptr, nullptr, zones.get(), scene.get(), err) &&
+          scene->has_look_bundle &&
+          scene->look_bundle_name == "golden_cup_final" &&
+          scene->has_hd2d_camera &&
+          std::abs(scene->hd2d_camera.shadow_softness - 0.78f) < 1e-4f &&
+          std::abs(scene->hd2d_camera.ambient_contrast - 1.26f) < 1e-4f &&
+          scene->has_sprite_rim &&
+          std::abs(scene->sprite_rim.intensity - 0.72f) < 1e-4f &&
+          scene->has_ambient_rig &&
+          scene->ambient_rig_id == AmbientLightRigPresetId::sunset_amber &&
+          scene->has_environment &&
+          std::abs(scene->environment.vignette_boost - 0.25f) < 1e-4f,
+        "Sprint 17 D parses named hd2d_look_bundle cleanly");
+
+    auto disp = std::make_unique<BossEventRuleDispatcher>();
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    ecs->set_hd2d_camera(scene->hd2d_camera, true);
+    ecs->set_sprite_rim(scene->sprite_rim, true);
+    ecs->set_ambient_light_rig(scene->ambient_rig_id, true, false);
+    ecs->environment_lights().upsert(kEnvironmentEntityId, scene->environment);
+    ecs->set_look_bundle_name(scene->look_bundle_name, true);
+    const std::string exported = serialize_boss_event_pack_json(*disp, *ecs);
+
+    auto scene2 = std::make_unique<BossEventPackSceneSummary>();
+    std::string rerr;
+    check(parse_boss_event_rules_json(exported, *rules, rcount, nullptr, nullptr, zones.get(), scene2.get(), rerr) &&
+          scene2->has_look_bundle &&
+          scene2->look_bundle_name == "golden_cup_final" &&
+          std::abs(scene2->hd2d_camera.shadow_softness - 0.78f) < 1e-4f &&
+          std::abs(scene2->sprite_rim.intensity - 0.72f) < 1e-4f &&
+          scene2->ambient_rig_id == AmbientLightRigPresetId::sunset_amber,
+        "Sprint 17 D serialize/parse round-trips named hd2d_look_bundle losslessly");
+
+    const char* bad_bundles[] = {
+        "{\"schema_version\":1,\"hd2d_look_bundle\":{},\"rules\":[]}",
+        "{\"schema_version\":1,\"hd2d_look_bundle\":{\"name\":\"\",\"hd2d_camera_preset\":\"hd2d_diorama\"},\"rules\":[]}",
+        "{\"schema_version\":1,\"hd2d_look_bundle\":{\"bogus\":1},\"rules\":[]}",
+        "{\"schema_version\":1,\"hd2d_camera\":{\"shadow_softness\":0.1},\"hd2d_look_bundle\":{\"hd2d_camera\":{\"shadow_softness\":0.9}},\"rules\":[]}",
+        "{\"schema_version\":1,\"sprite_rim\":{\"intensity\":0.2},\"hd2d_look_bundle\":{\"sprite_rim\":{\"intensity\":0.8}},\"rules\":[]}"
+    };
+    for (const char* bad : bad_bundles) {
+        std::string berr;
+        check(!parse_boss_event_rules_json(bad, *rules, rcount, nullptr, nullptr, zones.get(), scene2.get(), berr) &&
+              !berr.empty() &&
+              scene2->look_bundle_name == "golden_cup_final",
+            "Sprint 17 D atomically rejects malformed or conflicting hd2d_look_bundle");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2162,6 +2247,7 @@ int main() {
         test_sprint17_wave_a_shadow_softness_and_contrast_rules_zones();
         test_sprint17_wave_b_sprite_rim_scene_roundtrip();
         test_sprint17_wave_c_rule_zone_sprite_rim_morph_roundtrip();
+        test_sprint17_wave_d_lookdev_bundle_roundtrip();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";
