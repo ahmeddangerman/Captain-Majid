@@ -250,6 +250,7 @@ struct EpisodeCounters {
     std::uint64_t goals_scored = 0;
     std::uint64_t save_resume_checks = 0;
     std::uint64_t cmjsession_resume_checks = 0;
+    std::uint64_t save_corruption_checks = 0;
     std::uint64_t replay_lockstep_checks = 0;
     std::uint64_t replay_steps_verified = 0;
     std::uint64_t password_checks = 0;
@@ -263,6 +264,7 @@ struct EpisodeCounters {
     std::uint64_t osc_one_two_cancel = 0;
     std::uint64_t osc_pass_cancel = 0;
     std::array<std::uint64_t, 9> save_by_category{};
+    std::array<std::uint64_t, 9> corrupt_by_category{};
     std::set<std::uint16_t> phases_seen{};
 };
 
@@ -781,6 +783,134 @@ std::string serialize_session_bytes(const PhaseSessionState& s) {
     return out.str();
 }
 
+void verify_save_corruption_atomicity(
+    const MatchRuntimeState& baseline_rt,
+    const std::string& raw1,
+    const std::string& sraw1,
+    const MatchContentIdentity& identity,
+    std::size_t cat,
+    std::uint32_t prng,
+    EpisodeCounters& totals,
+    std::map<std::string, std::uint64_t>& exceptions) {
+    auto target_rt = std::make_unique<MatchRuntimeState>(baseline_rt);
+    auto target_sess = std::make_unique<PhaseSessionState>(baseline_rt.session);
+
+    auto expect_match_reject = [&](const std::string& label, const std::string& bad, const MatchContentIdentity& id) {
+        std::istringstream in(bad, std::ios::binary);
+        bool rejected = false;
+        try {
+            *target_rt = load_match_save(in, id);
+        } catch (const std::exception&) {
+            rejected = true;
+        }
+        if (!rejected) {
+            ++exceptions["CORRUPT_CMJMATCH_accepted_" + label];
+            return false;
+        }
+        std::ostringstream check_out(std::ios::binary);
+        write_match_save(check_out, *target_rt, identity);
+        if (check_out.str() != raw1) {
+            ++exceptions["CORRUPT_CMJMATCH_mutated_state_" + label];
+            return false;
+        }
+        ++totals.save_corruption_checks;
+        return true;
+    };
+
+    auto expect_sess_reject = [&](const std::string& label, const std::string& bad) {
+        std::istringstream in(bad, std::ios::binary);
+        bool rejected = false;
+        try {
+            auto loaded = load_phase_session(in);
+            if (in.peek() != std::char_traits<char>::eof()) {
+                throw std::invalid_argument("Trailing session bytes");
+            }
+            *target_sess = std::move(loaded);
+        } catch (const std::exception&) {
+            rejected = true;
+        }
+        if (!rejected) {
+            ++exceptions["CORRUPT_CMJSESSION_accepted_" + label];
+            return false;
+        }
+        if (serialize_session_bytes(*target_sess) != sraw1) {
+            ++exceptions["CORRUPT_CMJSESSION_mutated_state_" + label];
+            return false;
+        }
+        ++totals.save_corruption_checks;
+        return true;
+    };
+
+    // 1) CMJMATCH structural + arbitrary byte-offset mutations (all protected by header + CRC32)
+    if (raw1.size() >= 32u) {
+        {
+            std::string bad = raw1; bad[0] ^= 0x13u; // Magic
+            if (!expect_match_reject("magic", bad, identity)) return;
+        }
+        {
+            std::string bad = raw1; bad[8] = static_cast<char>(255); // Version
+            if (!expect_match_reject("version", bad, identity)) return;
+        }
+        {
+            std::string bad = raw1; bad[13] ^= 0xFFu; // Checksum CRC32
+            if (!expect_match_reject("checksum", bad, identity)) return;
+        }
+        {
+            std::string bad = raw1; bad[9] ^= 0x01u; // Payload length
+            if (!expect_match_reject("length", bad, identity)) return;
+        }
+        {
+            MatchContentIdentity wrong_id = identity; wrong_id[0] ^= 0x01u;
+            if (!expect_match_reject("identity", raw1, wrong_id)) return;
+        }
+        for (const std::size_t cut : {std::size_t{0}, std::size_t{16}, raw1.size() / 2u, raw1.size() - 1u}) {
+            if (!expect_match_reject("trunc_" + std::to_string(cut), raw1.substr(0, cut), identity)) return;
+        }
+        if (!expect_match_reject("trailing", raw1 + std::string(1, '\x5a'), identity)) return;
+        for (int probe = 0; probe < 6; ++probe) {
+            const std::uint8_t step = xorshift_step(prng);
+            const std::size_t off = (static_cast<std::size_t>(prng) ^ (static_cast<std::size_t>(step) << 8u)) % raw1.size();
+            std::string bad = raw1;
+            bad[off] ^= static_cast<char>((step | 1u) & 0xFFu);
+            if (!expect_match_reject("offset_" + std::to_string(off), bad, identity)) return;
+        }
+    }
+
+    // 2) CMJSESSION envelope, magic, version, truncation, trailing & inner version/flag mutations
+    if (sraw1.size() >= 32u) {
+        {
+            std::string bad = sraw1; bad[0] ^= 0x07u;
+            if (!expect_sess_reject("magic", bad)) return;
+        }
+        {
+            std::string bad = sraw1; bad[10] = static_cast<char>(255);
+            if (!expect_sess_reject("version_255", bad)) return;
+        }
+        {
+            std::string bad = sraw1; bad[10] = static_cast<char>(0);
+            if (!expect_sess_reject("version_0", bad)) return;
+        }
+        for (const std::size_t cut : {std::size_t{0}, std::size_t{11}, sraw1.size() / 2u, sraw1.size() - 1u}) {
+            if (!expect_sess_reject("trunc_" + std::to_string(cut), sraw1.substr(0, cut))) return;
+        }
+        if (!expect_sess_reject("trailing", sraw1 + std::string(1, '\x00'))) return;
+        const auto inner = sraw1.rfind("CMJSESSION");
+        if (inner != std::string::npos && inner + 11u < sraw1.size()) {
+            std::string bad_magic = sraw1; bad_magic[inner] ^= 0x01u;
+            if (!expect_sess_reject("inner_magic", bad_magic)) return;
+            std::string bad_ver = sraw1; bad_ver[inner + 10u] = static_cast<char>(254);
+            if (!expect_sess_reject("inner_version", bad_ver)) return;
+        }
+        const auto fld = sraw1.rfind("CMJFIELD");
+        if (fld != std::string::npos && fld + 9u < sraw1.size()) {
+            std::string bad_fld = sraw1; bad_fld[fld] ^= 0x01u;
+            if (!expect_sess_reject("field_magic", bad_fld)) return;
+        }
+    }
+
+    if (cat < totals.corrupt_by_category.size()) ++totals.corrupt_by_category[cat];
+}
+
 void verify_mid_duel_save_resume(
     const MatchRuntimeState& rt,
     const MatchContent& content,
@@ -813,6 +943,10 @@ void verify_mid_duel_save_resume(
         if (sraw2 != sraw1) {
             ++exceptions["CMJSESSION_roundtrip_mismatch_phase_" + std::to_string(unsigned(rt.session.phase))];
             return;
+        }
+        if (cat < totals.corrupt_by_category.size() &&
+            (totals.corrupt_by_category[cat] == 0u || (totals.save_resume_checks % 32u) == 0u)) {
+            verify_save_corruption_atomicity(rt, raw1, sraw1, identity, cat, prng, totals, exceptions);
         }
         auto loaded_from_sess = std::make_unique<MatchRuntimeState>(rt);
         loaded_from_sess->session = std::move(*loaded_session);
@@ -2024,6 +2158,10 @@ int main(int argc, char** argv) try {
     for (auto cnt : totals.save_by_category) {
         if (cnt > 0u) ++categories_verified;
     }
+    std::size_t corrupt_categories_verified = 0;
+    for (auto cnt : totals.corrupt_by_category) {
+        if (cnt > 0u) ++corrupt_categories_verified;
+    }
 
     std::cout << "{\n";
     std::cout << "  \"mode\": \"" << json_escape(mode) << "\",\n";
@@ -2051,6 +2189,8 @@ int main(int argc, char** argv) try {
     std::cout << "  \"goals_scored\": " << totals.goals_scored << ",\n";
     std::cout << "  \"save_resume_checks\": " << totals.save_resume_checks << ",\n";
     std::cout << "  \"cmjsession_resume_checks\": " << totals.cmjsession_resume_checks << ",\n";
+    std::cout << "  \"save_corruption_checks\": " << totals.save_corruption_checks << ",\n";
+    std::cout << "  \"save_corruption_categories_verified\": " << corrupt_categories_verified << ",\n";
     std::cout << "  \"replay_lockstep_checks\": " << totals.replay_lockstep_checks << ",\n";
     std::cout << "  \"replay_steps_verified\": " << totals.replay_steps_verified << ",\n";
     std::cout << "  \"save_categories_verified\": " << categories_verified << ",\n";
@@ -2425,7 +2565,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         f"pk5={report['pk_episodes_5pair']}, pksd={report['pk_episodes_sudden_death']}, "
         f"goals={report['goals_scored']}, specials_sel={report['special_moves_selected']}, "
         f"aerial_box={report['aerial_box_actions']}, saves={report['save_resume_checks']} "
-        f"(cmjsession={report.get('cmjsession_resume_checks', 0)}, cats={report.get('save_categories_verified', 0)}/9), "
+        f"(cmjsession={report.get('cmjsession_resume_checks', 0)}, cats={report.get('save_categories_verified', 0)}/9, "
+        f"corrupt_ok={report.get('save_corruption_checks', 0)}/{report.get('save_corruption_categories_verified', 0)}cats), "
         f"replays={report.get('replay_lockstep_checks', 0)} ({report.get('replay_steps_verified', 0)} steps), "
         f"pwds={report['password_checks']}, camp_cleared={report['campaign_stages_cleared']}"
     )
@@ -2461,6 +2602,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "check_aerial_and_cancellations_original.py",
             "check_subs_fouls_xp_original.py",
             "check_keeper_and_special_power_original.py",
+            "check_ai_and_outlet_original.py",
         ):
             rom_diff_script = repo_root / "tools" / script_name
             if rom_diff_script.is_file():
