@@ -233,6 +233,7 @@ private:
     std::uint64_t last_replay_step_sequence_ = 0u;
     float last_replay_progress_pct_ = 0.0f;
     std::uint32_t custom_glsl_revision_ = 0u;
+    HotReloadResult scratch_hot_reload_result_{};
 };
 
 } // namespace captain

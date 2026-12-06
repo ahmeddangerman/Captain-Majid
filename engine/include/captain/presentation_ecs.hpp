@@ -547,6 +547,16 @@ struct PresentationEcsEntitySummary {
     std::uint64_t fx_scene_digest = 0u;
 };
 
+struct PresentationPoolCaps {
+    std::size_t point_lights = 16u;
+    std::size_t spot_lights = 8u;
+    std::size_t particles = kMaxActivePresentationParticles;
+    std::size_t shockwaves = kMaxActiveShockwaveRings;
+    std::size_t auras = kMaxActiveBossMomentAuras;
+    std::size_t emitters = kMaxParticleEmitterProfiles;
+    std::size_t lighting_keyframes = kMaxLightingKeyframes;
+};
+
 // Strictly read-only consumer of Classic simulation states/events.
 // Never mutates MatchRuntimeState or gameplay rules.
 class PresentationEcsWorld {
@@ -689,6 +699,7 @@ public:
     PresentationEcsEntitySummary entity_summary(
         std::string_view custom_shader_id = {},
         std::uint64_t custom_shader_hash = 0u) const noexcept;
+    static PresentationPoolCaps pool_caps() noexcept;
     void update_peak_counters() noexcept;
     void add_dispatched_events(std::uint64_t count) noexcept { total_events_dispatched_ += count; }
     void reset_peak_counters() noexcept;

@@ -647,6 +647,7 @@ void test_get_foundation_manifest_rpc() {
           manifest.find("\"max_lighting_keyframes\":8") != std::string::npos &&
           manifest.find("\"rule_count\":0") != std::string::npos &&
           manifest.find("\"required_zone_rule_count\":0") != std::string::npos &&
+          manifest.find("\"pool_caps\":{\"point_lights\":16,\"spot_lights\":8,\"particles\":1024,\"shockwaves\":32,\"auras\":32,\"emitters\":8,\"trigger_zones\":8,\"boss_rules\":16}") != std::string::npos &&
           manifest.find("\"supported_weather\":[\"clear\",") != std::string::npos &&
           manifest.find("\"night_championship\"") != std::string::npos &&
           manifest.find("\"supported_archetypes\":[\"overdrive_aura\",") != std::string::npos &&

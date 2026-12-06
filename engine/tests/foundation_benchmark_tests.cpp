@@ -4,6 +4,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <new>
@@ -1410,6 +1412,194 @@ void test_20000_frame_watch_tick_and_replay_fx_zero_alloc_benchmark() {
               << "\n";
 }
 
+void test_30000_frame_full_combined_zero_alloc_benchmark() {
+    std::filesystem::path showcase_dir;
+    for (const auto& candidate : {
+             std::filesystem::path("examples/rebirth_showcase_kit"),
+             std::filesystem::path("../examples/rebirth_showcase_kit"),
+             std::filesystem::path("../../examples/rebirth_showcase_kit")}) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(candidate, ec)) {
+            showcase_dir = candidate;
+            break;
+        }
+    }
+    check(!showcase_dir.empty(), "examples/rebirth_showcase_kit located for 30k combined benchmark");
+
+    const std::filesystem::path temp_root =
+        std::filesystem::temp_directory_path() /
+        ("cmj_bench_30k_" + std::to_string(static_cast<unsigned long long>(
+                                std::chrono::steady_clock::now().time_since_epoch().count())));
+    struct TempDirCleanup {
+        std::filesystem::path dir;
+        ~TempDirCleanup() {
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+    } cleanup{temp_root};
+    std::filesystem::create_directories(temp_root);
+
+    {
+        std::ofstream mf(temp_root / "manifest.json", std::ios::binary | std::ios::trunc);
+        mf << "{\"schema_version\":1,\"pack_id\":\"bench.combined.30k\",\"version\":\"1.0.0\","
+              "\"title\":{\"en\":\"Bench 30k\",\"ar\":\"اختبار\",\"ja\":\"テスト\"},"
+              "\"author\":\"QA\",\"license\":\"MIT\",\"target_engine_api\":\"1.0.0\","
+              "\"layers\":{\"shader\":\"shader_preset.json\",\"rules\":\"rules.json\"}}";
+        std::ofstream rf(temp_root / "rules.json", std::ios::binary | std::ios::trunc);
+        rf << "{\"schema_version\":1,\"preset\":\"original\"}";
+        std::ofstream sf(temp_root / "shader_preset.json", std::ios::binary | std::ios::trunc);
+        sf << "{\"id\":\"crt_scanlines\",\"name\":\"bench_crt\",\"scanline_strength\":0.25}";
+    }
+    std::filesystem::copy_file(
+        showcase_dir / "boss_events.json",
+        temp_root / "boss_events.json",
+        std::filesystem::copy_options::overwrite_existing);
+
+    struct CombinedRunSnapshot {
+        std::string manifest_json{};
+        std::string summary_json{};
+        std::string trace_json{};
+        std::array<char, 17> digest_hex{};
+        std::uint64_t rule_fires = 0u;
+        std::size_t allocs = 0u;
+        long long elapsed_us = 0;
+    };
+
+    const auto run_30k_combined = [&]() -> CombinedRunSnapshot {
+        ClassicFoundationHostConfig cfg{};
+        cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+        cfg.original_rules_locked = false;
+        cfg.hot_reload_poll_interval_ms = 250u;
+        cfg.auto_poll_hot_reload_on_end_frame = false;
+
+        auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+        check(rt->initialize(cfg), "30k runtime initializes");
+        std::string aerr;
+        check(rt->attach_mod_pack(temp_root, aerr, 1000u) && aerr.empty(),
+            "30k runtime attaches combined showcase boss_events pack");
+        check(rt->boss_event_dispatcher().rule_count() == 8u,
+            "30k runtime loads all 8 showcase rules including penalty_box_special_flare");
+
+        auto st = std::make_unique<MatchRuntimeState>();
+        MatchStepResult step{};
+        st->session.current.clock.remaining = 25u;
+        st->session.score = MatchScoreContext{0u, 1u, 0u};
+        st->session.current.field.ball_owner = 10u;
+        st->session.current.field.ball_x = 212u; // inside penalty_box_surge
+        st->session.current.field.ball_y = 120u;
+        SpecialMoveSessionContext sm{};
+        sm.move_cost43f = static_cast<std::uint16_t>(220u);
+        st->session.special_move_context = sm;
+
+        const char* kLayerPresets[4] = {"full", "lights_only", "particles_only", "full"};
+        const ParticleEmitterProfile* fountain =
+            rt->boss_event_dispatcher().emitter_profiles().find_by_id("goal_fountain_gold");
+        check(fountain != nullptr, "goal_fountain_gold emitter profile present for 30k combined test");
+
+        // Warmup settles ECS pools, Replay-FX keyframes, and EventBus buffers before alloc tracking.
+        for (std::uint64_t w = 1u; w <= 120u; ++w) {
+            st->last_sequence = w;
+            st->session.phase =
+                (w % 30u == 1u) ? FieldSessionPhase::shot_flight_pending : FieldSessionPhase::field;
+            rt->begin_frame();
+            rt->tick(1000u + (w % 150u));
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, true);
+            rt->ecs().spot_lights().upsert(
+                kSimEventSpotLightEntityBase,
+                SpotLight2D{0.0f, 0.0f, 0.25f, 0.35f, 0.30f, 120.0f, 1.25f, 1.0f, 0.88f, 0.55f, true, 10u});
+            rt->ecs().spawn_particle_profile_burst(180.0f, 120.0f, *fountain, true);
+            RenderLayerMask lm{};
+            (void)parse_render_layer_preset(kLayerPresets[w % 4u], lm);
+            rt->ecs().set_render_layers(lm, true);
+            rt->end_frame(60.0);
+        }
+
+        rt->boss_event_dispatcher().reset();
+        rt->ecs().particles().clear();
+        rt->ecs().shockwave_rings().clear();
+        rt->ecs().reset_peak_counters();
+
+        g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+        g_track_thread_heap_allocs = true;
+        const auto t_start = std::chrono::steady_clock::now();
+
+        for (std::uint64_t f = 1u; f <= 30000u; ++f) {
+            rt->begin_frame();
+            rt->tick(1000u + (f % 200u));
+
+            if (f % 500u == 0u) {
+                RenderLayerMask lm{};
+                (void)parse_render_layer_preset(kLayerPresets[(f / 500u) % 4u], lm);
+                rt->ecs().set_render_layers(lm, true);
+            }
+            if (f % 120u == 0u) {
+                rt->ecs().spot_lights().upsert(
+                    kSimEventSpotLightEntityBase,
+                    SpotLight2D{0.0f, 0.0f, 0.25f, 0.35f, 0.30f, 120.0f, 1.25f, 1.0f, 0.88f, 0.55f, true, 10u});
+                rt->ecs().spawn_particle_profile_burst(180.0f, 120.0f, *fountain, true);
+            }
+
+            st->last_sequence = 200u + f;
+            st->session.phase =
+                (f % 60u == 1u) ? FieldSessionPhase::shot_flight_pending : FieldSessionPhase::field;
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, true);
+            rt->end_frame(60.0);
+        }
+
+        const auto t_end = std::chrono::steady_clock::now();
+        g_track_thread_heap_allocs = false;
+
+        CombinedRunSnapshot out{};
+        out.allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+        out.elapsed_us =
+            std::chrono::duration_cast<std::chrono::microseconds>(t_end - t_start).count();
+        out.digest_hex = rt->current_telemetry_snapshot().arena_telemetry.fx_scene_digest;
+        out.rule_fires = rt->boss_event_dispatcher().telemetry().total_rule_fires;
+        check(rt->hot_reload_watcher().generation() == 1u &&
+              rt->hot_reload_watcher().rollback_count() == 0u &&
+              rt->current_telemetry_snapshot().arena_telemetry.overflow_count == 0u,
+            "30k combined pipeline maintains generation=1, zero rollbacks, and zero arena overflow");
+
+        SupervisoryBridge bridge(0u, false);
+        bridge.set_presentation_ecs(&rt->ecs());
+        bridge.set_boss_event_dispatcher(&rt->boss_event_dispatcher());
+        bridge.set_sim_event_bus(&rt->sim_event_bus());
+        out.manifest_json = bridge.process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"get_foundation_manifest\",\"params\":{}}");
+        out.summary_json = bridge.process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"get_ecs_entity_summary\",\"params\":{}}");
+        out.trace_json = bridge.process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"get_event_trace\",\"params\":{}}");
+        rt->shutdown();
+        return out;
+    };
+
+    const CombinedRunSnapshot r1 = run_30k_combined();
+    const CombinedRunSnapshot r2 = run_30k_combined();
+
+    check(r1.allocs == 0u && r2.allocs == 0u,
+        "30k full combined pipeline (tick + consume_match_step + required_zone + ParticleEmitter + SpotLight2D + RenderLayerMask) performs strictly 0 heap allocations");
+    check(r1.rule_fires > 0u && r1.rule_fires == r2.rule_fires,
+        "30k combined pipeline fires required_zone/showcase rules deterministically");
+    check(r1.digest_hex == r2.digest_hex &&
+          r1.manifest_json == r2.manifest_json &&
+          r1.summary_json == r2.summary_json &&
+          r1.trace_json == r2.trace_json &&
+          r1.manifest_json.find("\"pool_caps\":{") != std::string::npos &&
+          r1.manifest_json.find("\"rule_count\":8") != std::string::npos &&
+          r1.manifest_json.find("\"required_zone_rule_count\":1") != std::string::npos &&
+          r1.summary_json.find("\"fx_scene_digest\":\"") != std::string::npos &&
+          r1.trace_json.find("\"rule_diagnostics\":{") != std::string::npos,
+        "30k combined benchmark produces bit-identical manifest, entity summary, digest, and event trace across runs");
+
+    std::cout << "[BENCH_30K_COMBINED] run1_us=" << r1.elapsed_us
+              << " run2_us=" << r2.elapsed_us
+              << " allocs=" << r1.allocs
+              << " rule_fires=" << r1.rule_fires
+              << " digest=" << r1.digest_hex.data()
+              << "\n";
+}
+
 } // namespace
 
 int main() {
@@ -1423,6 +1613,7 @@ int main() {
         test_20000_frame_deterministic_soak_and_capacity_bounds();
         test_50_cycle_original_rebirth_zero_alloc_mode_switch();
         test_20000_frame_watch_tick_and_replay_fx_zero_alloc_benchmark();
+        test_30000_frame_full_combined_zero_alloc_benchmark();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

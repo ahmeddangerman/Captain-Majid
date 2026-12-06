@@ -1751,6 +1751,16 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         }
         res += ",\"rule_count\":" + std::to_string(active_rule_count);
         res += ",\"required_zone_rule_count\":" + std::to_string(active_zone_rule_count);
+        const PresentationPoolCaps caps = PresentationEcsWorld::pool_caps();
+        res += ",\"pool_caps\":{\"point_lights\":" + std::to_string(kMaxGpuPointLights);
+        res += ",\"spot_lights\":" + std::to_string(kMaxGpuSpotLights);
+        res += ",\"particles\":" + std::to_string(caps.particles);
+        res += ",\"shockwaves\":" + std::to_string(caps.shockwaves);
+        res += ",\"auras\":" + std::to_string(caps.auras);
+        res += ",\"emitters\":" + std::to_string(caps.emitters);
+        res += ",\"trigger_zones\":" + std::to_string(agy::kMaxPitchTriggerZones);
+        res += ",\"boss_rules\":" + std::to_string(agy::kMaxBossEventRules);
+        res += "}";
         res += ",\"supported_weather\":[";
         for (std::size_t w = 0u; w < 7u; ++w) {
             if (w > 0u) res.push_back(',');

@@ -2799,4 +2799,16 @@ PresentationEcsEntitySummary PresentationEcsWorld::entity_summary(
     return s;
 }
 
+PresentationPoolCaps PresentationEcsWorld::pool_caps() noexcept {
+    PresentationPoolCaps caps{};
+    caps.point_lights = 16u;
+    caps.spot_lights = 8u;
+    caps.particles = kMaxActivePresentationParticles;
+    caps.shockwaves = kMaxActiveShockwaveRings;
+    caps.auras = kMaxActiveBossMomentAuras;
+    caps.emitters = kMaxParticleEmitterProfiles;
+    caps.lighting_keyframes = kMaxLightingKeyframes;
+    return caps;
+}
+
 } // namespace captain

@@ -4,6 +4,7 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <utility>
 
@@ -35,18 +36,24 @@ bool parse_port_u16(std::string_view text, std::uint16_t& out_port) noexcept {
     return true;
 }
 
-std::string phase_display_name(FieldSessionPhase phase) {
+void assign_phase_display_name(FieldSessionPhase phase, std::string& out_name) {
     switch (phase) {
-        case FieldSessionPhase::field: return "field";
-        case FieldSessionPhase::player_control: return "player_control";
-        case FieldSessionPhase::ball_recovery: return "ball_recovery";
-        case FieldSessionPhase::added_time: return "added_time";
-        case FieldSessionPhase::period_end: return "period_end";
-        case FieldSessionPhase::boundary_restart: return "boundary_restart";
-        case FieldSessionPhase::keeper_interaction: return "keeper_interaction";
-        case FieldSessionPhase::goal_celebration_pending: return "goal_celebration_pending";
-        case FieldSessionPhase::match_result_pending: return "match_result_pending";
-        default: return "phase_" + std::to_string(static_cast<unsigned>(phase));
+        case FieldSessionPhase::field: out_name.assign("field"); break;
+        case FieldSessionPhase::player_control: out_name.assign("player_control"); break;
+        case FieldSessionPhase::ball_recovery: out_name.assign("ball_recovery"); break;
+        case FieldSessionPhase::added_time: out_name.assign("added_time"); break;
+        case FieldSessionPhase::period_end: out_name.assign("period_end"); break;
+        case FieldSessionPhase::boundary_restart: out_name.assign("boundary_restart"); break;
+        case FieldSessionPhase::keeper_interaction: out_name.assign("keeper_interaction"); break;
+        case FieldSessionPhase::goal_celebration_pending: out_name.assign("goal_celebration_pending"); break;
+        case FieldSessionPhase::match_result_pending: out_name.assign("match_result_pending"); break;
+        default: {
+            char buf[32]{};
+            const int n = std::snprintf(
+                buf, sizeof(buf), "phase_%u", static_cast<unsigned>(phase));
+            out_name.assign(buf, n > 0 ? static_cast<std::size_t>(n) : 0u);
+            break;
+        }
     }
 }
 
@@ -513,6 +520,9 @@ bool ClassicHostFoundationRuntime::initialize(const ClassicFoundationHostConfig&
     initialized_ = true;
     frame_active_ = false;
     last_rebirth_fx_allowed_ = !config.original_rules_locked;
+    last_phase_name_.reserve(64u);
+    last_phase_id_ = static_cast<std::uint16_t>(FieldSessionPhase::field);
+    last_phase_name_.assign("field");
     active_boss_banner_.reset();
     return true;
 }
@@ -608,8 +618,11 @@ void ClassicHostFoundationRuntime::consume_match_step(
     }
     const auto ecs_start = std::chrono::steady_clock::now();
     last_rebirth_fx_allowed_ = allow_rebirth_fx && !config_.original_rules_locked;
-    last_phase_id_ = static_cast<std::uint16_t>(state.session.phase);
-    last_phase_name_ = phase_display_name(state.session.phase);
+    const std::uint16_t phase_id = static_cast<std::uint16_t>(state.session.phase);
+    if (phase_id != last_phase_id_ || last_phase_name_.empty()) {
+        last_phase_id_ = phase_id;
+        assign_phase_display_name(state.session.phase, last_phase_name_);
+    }
     last_match_clock_ = state.session.current.clock.remaining;
     if (state.session.score.has_value()) {
         last_home_goals_ = state.session.score->left_goals;
@@ -1179,23 +1192,26 @@ bool ClassicHostFoundationRuntime::poll_hot_reload_if_due(
         }
         return false;
     }
-    HotReloadResult res{};
     if (!hot_reload_watcher_.poll_if_due(
             now_ms,
             config_.hot_reload_poll_interval_ms,
             force,
             config_.original_rules_locked,
-            &res)) {
+            &scratch_hot_reload_result_)) {
         return false;
     }
-    if (res.ok && res.reloaded) {
-        (void)apply_mod_snapshot(hot_reload_watcher_.active_snapshot(), res.affects_rules);
+    if (scratch_hot_reload_result_.ok && scratch_hot_reload_result_.reloaded) {
+        (void)apply_mod_snapshot(
+            hot_reload_watcher_.active_snapshot(), scratch_hot_reload_result_.affects_rules);
     }
-    if (supervisory_ && (res.reloaded || res.rolled_back || res.locked_out)) {
+    if (supervisory_ &&
+        (scratch_hot_reload_result_.reloaded ||
+         scratch_hot_reload_result_.rolled_back ||
+         scratch_hot_reload_result_.locked_out)) {
         supervisory_->update_telemetry(current_telemetry_snapshot());
     }
     if (out_result != nullptr) {
-        *out_result = std::move(res);
+        *out_result = scratch_hot_reload_result_;
     }
     return true;
 }
