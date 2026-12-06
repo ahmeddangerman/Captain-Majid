@@ -1,4 +1,5 @@
 #include "research_protocol.hpp"
+#include "captain/action_strength.hpp"
 #include "captain/defender_contact.hpp"
 #include "captain/shot_power.hpp"
 #include "captain/goalkeeper.hpp"
@@ -3331,6 +3332,208 @@ int run_ai_movement_stats_batch(const captain::ShotContent& content) {
     return std::cin.bad() ? 1 : 0;
 }
 
+int run_keeper_combo_batch(const captain::ShotContent& content) {
+    if (!content.approach || !content.special_moves) return 2;
+    auto selected = std::make_unique<captain::ShotContent>();
+    auto pk_in = std::make_unique<captain::PreparedKeeperInput>();
+    auto snap = std::make_unique<captain::KeeperRecoverySnapshot>();
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        std::istringstream stream(line);
+        std::string cmd;
+        if (!(stream >> cmd)) return 1;
+        try {
+            if (cmd == "keeperstage") {
+                std::array<std::uint32_t, 14> v{};
+                if (!read_fields(stream, v, v.size())) return 1;
+                if (v[0] >= 34u || v[1] > 255u || v[2] > 255u || v[3] > 255u ||
+                    v[4] > 65535u || v[5] > 255u || v[6] > 255u || v[7] > 255u ||
+                    v[8] > 65535u || v[9] > 255u || v[10] > 255u || v[11] > 255u ||
+                    v[12] > 255u || v[13] > 255u) {
+                    return 1;
+                }
+                captain::select_classic_fixture_content_into(content, static_cast<std::uint8_t>(v[0]), *selected);
+                *pk_in = captain::PreparedKeeperInput{};
+                pk_in->player = {
+                    static_cast<std::uint8_t>(v[2]),
+                    static_cast<std::uint8_t>(v[3]),
+                    static_cast<std::uint8_t>(v[4] & 255u),
+                    static_cast<std::uint8_t>(v[4] >> 8u),
+                    static_cast<std::uint8_t>(v[5])};
+                pk_in->side = static_cast<std::uint8_t>(v[1]);
+                pk_in->defense_action = static_cast<std::uint8_t>(v[6]);
+                pk_in->defense_subtype = static_cast<std::uint8_t>(v[7]);
+                pk_in->attack_action = 0u;
+                pk_in->attack_subtype = 0u;
+                pk_in->incoming_energy_carry = false;
+                pk_in->comparison = captain::GoalkeeperInput{
+                    static_cast<std::uint16_t>(v[8]),
+                    {0u, static_cast<std::uint8_t>(v[12]), static_cast<std::uint8_t>(v[13]),
+                     selected->keeper_range, selected->keeper_offset,
+                     false, false, 3u, static_cast<std::uint8_t>(v[2]), static_cast<std::uint8_t>(v[7])},
+                    0u, static_cast<std::uint8_t>(v[9]), static_cast<std::uint8_t>(v[10]),
+                    static_cast<std::uint8_t>(v[11]), selected->keeper_thresholds};
+                const auto prep = captain::prepare_goalkeeper(*pk_in, selected->goalkeepers, selected->keeper);
+                std::cout << static_cast<unsigned>(prep.profile.effective_type) << ' '
+                          << static_cast<unsigned>(prep.profile.profile_id) << ' '
+                          << static_cast<unsigned>(prep.preparation.base_strength) << ' '
+                          << (prep.energy.weakened ? 1u : 0u) << ' '
+                          << static_cast<unsigned>(prep.comparison.ratio) << ' '
+                          << static_cast<unsigned>(prep.comparison.state_adjustment) << ' '
+                          << static_cast<unsigned>(prep.comparison.score) << ' '
+                          << static_cast<unsigned>(prep.comparison.result_code) << ' '
+                          << static_cast<unsigned>(prep.comparison.subtype) << ' '
+                          << (prep.comparison.special ? 1u : 0u) << '\n';
+            } else if (cmd == "keeperdirect") {
+                std::array<std::uint32_t, 13> v{};
+                if (!read_fields(stream, v, v.size())) return 1;
+                if (v[0] >= 34u || v[1] > 255u || v[2] > 255u || v[3] > 255u ||
+                    v[4] > 65535u || v[5] > 255u || v[6] > 255u || v[7] > 255u ||
+                    v[8] > 65535u || v[9] > 255u || v[10] > 255u || v[11] > 255u || v[12] > 255u) {
+                    return 1;
+                }
+                captain::select_classic_fixture_content_into(content, static_cast<std::uint8_t>(v[0]), *selected);
+                if (!selected->direct_keeper_challenge) return 2;
+                const captain::FieldPlayerRecord rec{
+                    static_cast<std::uint8_t>(v[2]), static_cast<std::uint8_t>(v[3]),
+                    static_cast<std::uint8_t>(v[4] & 255u), static_cast<std::uint8_t>(v[4] >> 8u),
+                    static_cast<std::uint8_t>(v[5])};
+                const auto prep = captain::prepare_direct_keeper_action(
+                    rec, static_cast<std::uint8_t>(v[6]), static_cast<std::uint8_t>(v[7]),
+                    selected->goalkeepers, selected->direct_keeper_challenge->moves,
+                    selected->keeper.strength_curve);
+                const auto& row = selected->direct_keeper_challenge->shot_comparisons.at(v[6] - 5u);
+                captain::GoalkeeperInput gi{
+                    static_cast<std::uint16_t>(v[8]),
+                    {prep.base_strength, static_cast<std::uint8_t>(v[11]), static_cast<std::uint8_t>(v[12]),
+                     row.range, row.offset,
+                     false, row.eligible, 4u, static_cast<std::uint8_t>(v[2]), static_cast<std::uint8_t>(v[7])},
+                    0u,
+                    static_cast<std::uint8_t>(v[9]), 0u, static_cast<std::uint8_t>(v[10]),
+                    row.thresholds};
+                const auto cmp = captain::calculate_direct_keeper_challenge(gi);
+                std::cout << static_cast<unsigned>(prep.base_strength) << ' '
+                          << prep.stamina_cost << ' '
+                          << static_cast<unsigned>(cmp.ratio) << ' '
+                          << static_cast<unsigned>(cmp.state_adjustment) << ' '
+                          << static_cast<unsigned>(cmp.score) << ' '
+                          << static_cast<unsigned>(cmp.result_code) << '\n';
+            } else if (cmd == "keeperstun") {
+                std::array<std::uint32_t, 10> v{};
+                if (!read_fields(stream, v, v.size())) return 1;
+                if (v[9] == 0u || v[9] > 16u) return 1;
+                *snap = captain::KeeperRecoverySnapshot{};
+                snap->keepers[0] = {0u, static_cast<std::uint8_t>(v[2]), static_cast<std::uint8_t>(v[1]), static_cast<std::uint8_t>(v[0])};
+                snap->keepers[1] = {0u, static_cast<std::uint8_t>(v[5]), static_cast<std::uint8_t>(v[4]), static_cast<std::uint8_t>(v[3])};
+                snap->shared_flags = static_cast<std::uint8_t>(v[6]);
+                snap->shared_timer = static_cast<std::uint8_t>(v[7]);
+                const auto el = static_cast<std::uint8_t>(v[8]);
+                for (std::uint32_t i = 0; i < v[9]; ++i) {
+                    *snap = captain::advance_keeper_recovery(*snap, el);
+                }
+                std::cout << static_cast<unsigned>(snap->keepers[0].stun) << ' '
+                          << static_cast<unsigned>(snap->keepers[0].penalty) << ' '
+                          << static_cast<unsigned>(snap->keepers[0].penalty_duration) << ' '
+                          << static_cast<unsigned>(snap->keepers[1].stun) << ' '
+                          << static_cast<unsigned>(snap->keepers[1].penalty) << ' '
+                          << static_cast<unsigned>(snap->keepers[1].penalty_duration) << ' '
+                          << static_cast<unsigned>(snap->shared_flags) << ' '
+                          << static_cast<unsigned>(snap->shared_timer) << '\n';
+            } else if (cmd == "shotdecay") {
+                std::array<std::uint32_t, 10> v{};
+                if (!read_fields(stream, v, v.size())) return 1;
+                if (v[0] > 255u || v[1] > 255u || v[2] > 255u || v[3] > 255u || v[4] > 255u ||
+                    v[5] > 65535u || v[6] > 255u || v[7] > 255u || v[9] > 255u) {
+                    return 1;
+                }
+                const auto app = captain::calculate_shot_approach(
+                    {static_cast<std::uint8_t>(v[0]), static_cast<std::uint8_t>(v[1]),
+                     static_cast<std::uint8_t>(v[2]), static_cast<std::uint8_t>(v[3]),
+                     static_cast<std::uint8_t>(v[4])},
+                    *content.approach);
+                const auto pwr = captain::calculate_action_power({
+                    static_cast<std::uint16_t>(v[5]), static_cast<std::uint8_t>(v[6]),
+                    static_cast<std::uint8_t>(v[7]), v[8] != 0u,
+                    static_cast<std::uint8_t>(v[3]), false});
+                const auto dec = captain::reduce_action_strength(pwr.power, static_cast<std::uint8_t>(v[9]));
+                std::cout << static_cast<unsigned>(app.distance_adjustment) << ' '
+                          << static_cast<unsigned>(app.destination_cell) << ' '
+                          << static_cast<unsigned>(app.target_x) << ' '
+                          << static_cast<unsigned>(app.target_y) << ' '
+                          << static_cast<unsigned>(app.random_first) << ' '
+                          << (app.loose_ball ? 1u : 0u) << ' '
+                          << pwr.power << ' '
+                          << dec << ' '
+                          << static_cast<unsigned>(pwr.subtype) << '\n';
+            } else if (cmd == "combomenu") {
+                std::array<std::uint32_t, 22> v{};
+                if (!read_fields(stream, v, v.size())) return 1;
+                if (v[0] > 255u || v[1] > 2u || v[2] > 10u || v[3] > 255u || v[4] > 255u ||
+                    v[5] > 255u || v[6] > 255u || v[7] > 255u || v[8] > 255u || v[9] > 255u ||
+                    v[10] > 65535u || v[11] > 255u) {
+                    return 1;
+                }
+                captain::SpecialMoveSelectionInput sel{};
+                sel.name_space = static_cast<captain::SpecialMoveNamespace>(v[1]);
+                sel.action = static_cast<std::uint8_t>(v[2]);
+                sel.raw_type = static_cast<std::uint8_t>(v[3]);
+                sel.ball_variant = static_cast<std::uint8_t>(v[4]);
+                sel.mode446 = static_cast<std::uint8_t>(v[5]);
+                sel.route621 = static_cast<std::uint8_t>(v[6]);
+                sel.story2b = static_cast<std::uint8_t>(v[7]);
+                sel.flags448 = static_cast<std::uint8_t>(v[8]);
+                sel.flags449 = static_cast<std::uint8_t>(v[9]);
+                for (std::size_t i = 0; i < 10u; ++i) {
+                    sel.home_types[i] = static_cast<std::uint8_t>(v[12u + i]);
+                }
+                const auto opts = captain::select_special_move_options(sel, *content.special_moves);
+                if (sel.name_space == captain::SpecialMoveNamespace::keeper) {
+                    std::cout << opts.size() << ' ' << (opts.empty() ? 0u : unsigned(opts[0])) << " 0 0 0 0 0\n";
+                    continue;
+                }
+                auto st = opts.empty()
+                    ? captain::begin_ordinary_move_inspection(static_cast<std::uint8_t>(v[0]), sel.action)
+                    : captain::begin_special_move_menu(static_cast<std::uint8_t>(v[0]), sel, *content.special_moves);
+                const auto press = static_cast<std::uint8_t>(v[11]);
+                if (st.uses_chooser && press != 0u) {
+                    if (press & 4u) {
+                        st = captain::poll_special_move_menu(st, 4u);
+                    }
+                    if ((press & 192u) && st.stage == captain::SpecialMoveMenuStage::choosing) {
+                        st = captain::poll_special_move_menu(st, static_cast<std::uint8_t>(press & 192u));
+                    }
+                }
+                if (st.stage == captain::SpecialMoveMenuStage::raw_returned) {
+                    const auto& rows = (sel.name_space == captain::SpecialMoveNamespace::field_attack)
+                        ? content.attack.moves.at(sel.action)
+                        : content.defense.moves.at(sel.action);
+                    st = captain::inspect_special_move_menu(st, static_cast<std::uint16_t>(v[10]), rows);
+                    if (st.stage == captain::SpecialMoveMenuStage::inspected &&
+                        sel.name_space == captain::SpecialMoveNamespace::field_attack &&
+                        sel.action == 0u) {
+                        st = captain::normalize_special_move_attack(st, sel.ball_variant);
+                    }
+                }
+                const unsigned raw_res = st.chooser.result ? unsigned(*st.chooser.result) : 255u;
+                const unsigned sel_sub = st.selected_raw_subtype ? unsigned(*st.selected_raw_subtype) : 255u;
+                const unsigned cost = st.inspection ? unsigned(st.inspection->raw_cost) : 0u;
+                const unsigned aff = st.inspection ? (st.inspection->affordable ? 1u : 0u) : 0u;
+                const unsigned norm_sub = st.normalized_subtype ? unsigned(*st.normalized_subtype) : 255u;
+                std::cout << opts.size() << ' '
+                          << static_cast<unsigned>(st.stage) << ' '
+                          << raw_res << ' ' << sel_sub << ' ' << cost << ' ' << aff << ' ' << norm_sub << '\n';
+            } else {
+                return 1;
+            }
+        } catch (const std::invalid_argument&) {
+            std::cout << "reject\n";
+        } catch (const std::out_of_range&) {
+            std::cout << "reject\n";
+        }
+    }
+    return std::cin.bad() ? 1 : 0;
+}
+
 int run_foul_and_clock_pack_batch(const char* mode, const char* pack_path) {
     if (!mode || !pack_path) return 2;
     const std::string mode_str(mode);
@@ -4243,6 +4446,7 @@ int run_foul_and_clock_pack_batch(const char* mode, const char* pack_path) {
     if (mode_str == "passwordedges") return run_password_edges_batch(*content);
     if (mode_str == "latewhistle") return run_late_whistle_batch(*content);
     if (mode_str == "aimovementstats") return run_ai_movement_stats_batch(*content);
+    if (mode_str == "keepercombo") return run_keeper_combo_batch(*content);
     return 2;
 }
 }
