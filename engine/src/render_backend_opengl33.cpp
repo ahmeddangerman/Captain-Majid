@@ -524,6 +524,7 @@ void OpenGl33RenderBackend::release_gl_resources() noexcept {
         lighting_program_ = 0u;
         particle_program_ = 0u;
         postprocess_program_ = 0u;
+        custom_postprocess_program_ = 0u;
         quad_vao_ = 0u;
         quad_vbo_ = 0u;
         particle_vao_ = 0u;
@@ -547,6 +548,10 @@ void OpenGl33RenderBackend::release_gl_resources() noexcept {
     if (postprocess_program_ != 0u) {
         gl_.glDeleteProgram(postprocess_program_);
         postprocess_program_ = 0u;
+    }
+    if (custom_postprocess_program_ != 0u) {
+        gl_.glDeleteProgram(custom_postprocess_program_);
+        custom_postprocess_program_ = 0u;
     }
     if (quad_vbo_ != 0u) {
         gl_.glDeleteBuffers(1, &quad_vbo_);
@@ -691,17 +696,18 @@ bool OpenGl33RenderBackend::compile_all_pipelines() {
 }
 
 void OpenGl33RenderBackend::refresh_postprocess_uniform_locations() noexcept {
-    if (fallback_active_ || postprocess_program_ == 0u || !gl_.glGetUniformLocation) {
+    if (fallback_active_ || !using_custom_fragment_shader_ ||
+        custom_postprocess_program_ == 0u || !gl_.glGetUniformLocation) {
         u_time_sec_loc_ = -1;
         u_ball_uv_loc_ = -1;
         u_camera_shake_loc_ = -1;
         u_boss_intensity_loc_ = -1;
         return;
     }
-    u_time_sec_loc_ = gl_.glGetUniformLocation(postprocess_program_, "u_time_sec");
-    u_ball_uv_loc_ = gl_.glGetUniformLocation(postprocess_program_, "u_ball_uv");
-    u_camera_shake_loc_ = gl_.glGetUniformLocation(postprocess_program_, "u_camera_shake");
-    u_boss_intensity_loc_ = gl_.glGetUniformLocation(postprocess_program_, "u_boss_intensity");
+    u_time_sec_loc_ = gl_.glGetUniformLocation(custom_postprocess_program_, "u_time_sec");
+    u_ball_uv_loc_ = gl_.glGetUniformLocation(custom_postprocess_program_, "u_ball_uv");
+    u_camera_shake_loc_ = gl_.glGetUniformLocation(custom_postprocess_program_, "u_camera_shake");
+    u_boss_intensity_loc_ = gl_.glGetUniformLocation(custom_postprocess_program_, "u_boss_intensity");
 }
 
 RenderBackendKind OpenGl33RenderBackend::kind() const noexcept {
@@ -829,6 +835,10 @@ bool OpenGl33RenderBackend::set_shader_preset(const ClassicShaderPreset& preset)
         activate_software_fallback("GLSL 330 preset shader compilation failed; falling back to software");
         return true;
     }
+    if (custom_postprocess_program_ != 0u) {
+        gl_.glDeleteProgram(custom_postprocess_program_);
+        custom_postprocess_program_ = 0u;
+    }
     if (postprocess_program_ != 0u) {
         gl_.glDeleteProgram(postprocess_program_);
     }
@@ -866,13 +876,19 @@ bool OpenGl33RenderBackend::set_custom_fragment_shader(
                 postprocess_program_ = builtin_post;
             }
         }
+        if (custom_postprocess_program_ != 0u) {
+            gl_.glDeleteProgram(custom_postprocess_program_);
+            custom_postprocess_program_ = 0u;
+        }
+        custom_glsl_source_.clear();
         using_custom_fragment_shader_ = false;
+        refresh_postprocess_uniform_locations();
         return false;
     }
-    if (postprocess_program_ != 0u) {
-        gl_.glDeleteProgram(postprocess_program_);
+    if (custom_postprocess_program_ != 0u) {
+        gl_.glDeleteProgram(custom_postprocess_program_);
     }
-    postprocess_program_ = new_post;
+    custom_postprocess_program_ = new_post;
     custom_glsl_source_.assign(glsl_source);
     using_custom_fragment_shader_ = true;
     refresh_postprocess_uniform_locations();
@@ -884,17 +900,20 @@ void OpenGl33RenderBackend::clear_custom_fragment_shader() {
     using_custom_fragment_shader_ = false;
     custom_glsl_source_.clear();
     if (!fallback_active_ && gl_.is_complete()) {
-        unsigned int builtin_post = 0u;
-        if (compile_program(
-                emit_glsl_330_vertex_shader(),
-                emit_glsl_330_fragment_shader(shader_preset_),
-                builtin_post)) {
-            if (postprocess_program_ != 0u) {
-                gl_.glDeleteProgram(postprocess_program_);
-            }
-            postprocess_program_ = builtin_post;
-            refresh_postprocess_uniform_locations();
+        if (custom_postprocess_program_ != 0u) {
+            gl_.glDeleteProgram(custom_postprocess_program_);
+            custom_postprocess_program_ = 0u;
         }
+        if (postprocess_program_ == 0u) {
+            unsigned int builtin_post = 0u;
+            if (compile_program(
+                    emit_glsl_330_vertex_shader(),
+                    emit_glsl_330_fragment_shader(shader_preset_),
+                    builtin_post)) {
+                postprocess_program_ = builtin_post;
+            }
+        }
+        refresh_postprocess_uniform_locations();
     }
 }
 
@@ -1021,43 +1040,51 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
         ++particle_pass_count_;
     }
 
-    // Pass 3: ClassicShaderPreset GLSL 330 post-processing pass from lit_texture_ into post_fbo_.
+    // Pass 3: ClassicShaderPreset / custom GLSL 330 post-processing pass from lit_texture_ into post_fbo_.
+    const bool use_custom_shader =
+        using_custom_fragment_shader_ &&
+        custom_postprocess_program_ != 0u &&
+        custom_uniforms.custom_shader_enabled;
+    const unsigned int active_post_prog =
+        use_custom_shader ? custom_postprocess_program_ : postprocess_program_;
     gl_.glBindFramebuffer(kGlFramebuffer, post_fbo_);
     gl_.glBindTexture(kGlTexture2D, lit_texture_);
     gl_.glBindVertexArray(quad_vao_);
-    gl_.glUseProgram(postprocess_program_);
-    gl_.glUniform1i(gl_.glGetUniformLocation(postprocess_program_, "uTexture"), 0);
-    gl_.glUniform2f(gl_.glGetUniformLocation(postprocess_program_, "uSourceSize"),
+    gl_.glUseProgram(active_post_prog);
+    gl_.glUniform1i(gl_.glGetUniformLocation(active_post_prog, "uTexture"), 0);
+    gl_.glUniform2f(gl_.glGetUniformLocation(active_post_prog, "uSourceSize"),
         static_cast<float>(width_), static_cast<float>(height_));
-    gl_.glUniform2f(gl_.glGetUniformLocation(postprocess_program_, "uOutputSize"),
+    gl_.glUniform2f(gl_.glGetUniformLocation(active_post_prog, "uOutputSize"),
         static_cast<float>(width_), static_cast<float>(height_));
-    gl_.glUniform1f(gl_.glGetUniformLocation(postprocess_program_, "uScanlineStrength"),
+    gl_.glUniform1f(gl_.glGetUniformLocation(active_post_prog, "uScanlineStrength"),
         shader_preset_.scanline_strength);
-    gl_.glUniform1f(gl_.glGetUniformLocation(postprocess_program_, "uMaskStrength"),
+    gl_.glUniform1f(gl_.glGetUniformLocation(active_post_prog, "uMaskStrength"),
         shader_preset_.mask_strength);
-    gl_.glUniform1f(gl_.glGetUniformLocation(postprocess_program_, "uCurvature"),
+    gl_.glUniform1f(gl_.glGetUniformLocation(active_post_prog, "uCurvature"),
         shader_preset_.curvature);
-    gl_.glUniform1f(gl_.glGetUniformLocation(postprocess_program_, "uBloomStrength"),
+    gl_.glUniform1f(gl_.glGetUniformLocation(active_post_prog, "uBloomStrength"),
         shader_preset_.bloom_strength);
-    gl_.glUniform1f(gl_.glGetUniformLocation(postprocess_program_, "uGamma"),
+    gl_.glUniform1f(gl_.glGetUniformLocation(active_post_prog, "uGamma"),
         shader_preset_.gamma);
-    gl_.glUniform1f(gl_.glGetUniformLocation(postprocess_program_, "uSaturation"),
+    gl_.glUniform1f(gl_.glGetUniformLocation(active_post_prog, "uSaturation"),
         shader_preset_.saturation);
-    gl_.glUniform1f(gl_.glGetUniformLocation(postprocess_program_, "uWarmth"),
+    gl_.glUniform1f(gl_.glGetUniformLocation(active_post_prog, "uWarmth"),
         shader_preset_.warmth);
-    gl_.glUniform1f(gl_.glGetUniformLocation(postprocess_program_, "uVignetteStrength"),
+    gl_.glUniform1f(gl_.glGetUniformLocation(active_post_prog, "uVignetteStrength"),
         shader_preset_.vignette_strength);
-    if (u_time_sec_loc_ >= 0) {
-        gl_.glUniform1f(u_time_sec_loc_, custom_uniforms.time_sec);
-    }
-    if (u_ball_uv_loc_ >= 0) {
-        gl_.glUniform2f(u_ball_uv_loc_, custom_uniforms.ball_u, custom_uniforms.ball_v);
-    }
-    if (u_camera_shake_loc_ >= 0) {
-        gl_.glUniform2f(u_camera_shake_loc_, custom_uniforms.camera_shake_x, custom_uniforms.camera_shake_y);
-    }
-    if (u_boss_intensity_loc_ >= 0) {
-        gl_.glUniform1f(u_boss_intensity_loc_, custom_uniforms.boss_intensity);
+    if (use_custom_shader) {
+        if (u_time_sec_loc_ >= 0) {
+            gl_.glUniform1f(u_time_sec_loc_, custom_uniforms.time_sec);
+        }
+        if (u_ball_uv_loc_ >= 0) {
+            gl_.glUniform2f(u_ball_uv_loc_, custom_uniforms.ball_u, custom_uniforms.ball_v);
+        }
+        if (u_camera_shake_loc_ >= 0) {
+            gl_.glUniform2f(u_camera_shake_loc_, custom_uniforms.camera_shake_x, custom_uniforms.camera_shake_y);
+        }
+        if (u_boss_intensity_loc_ >= 0) {
+            gl_.glUniform1f(u_boss_intensity_loc_, custom_uniforms.boss_intensity);
+        }
     }
     gl_.glDrawArrays(kGlTriangles, 0, 6);
     ++postprocess_pass_count_;

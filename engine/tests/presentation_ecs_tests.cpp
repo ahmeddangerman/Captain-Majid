@@ -544,6 +544,34 @@ void test_audio_cutin_pulse_hook() {
         "cut-in rim flash and transient carrier PointLight2D decay automatically over step_presentation");
 }
 
+void test_render_layer_mask_isolation_and_original_lockout() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    check(ecs->render_layers().all_enabled(),
+        "PresentationEcsWorld RenderLayerMask defaults to all layers enabled");
+
+    RenderLayerMask hidden{};
+    hidden.lights = false;
+    hidden.particles = false;
+    hidden.shockwaves = false;
+    hidden.weather = false;
+    hidden.custom_shader = false;
+    ecs->set_render_layers(hidden, false);
+    check(ecs->render_layers().all_enabled(),
+        "set_render_layers keeps all layers enabled in Classic Original mode");
+
+    ecs->set_render_layers(hidden, true);
+    check(!ecs->render_layers().lights &&
+          !ecs->render_layers().particles &&
+          !ecs->render_layers().shockwaves &&
+          !ecs->render_layers().weather &&
+          !ecs->render_layers().custom_shader,
+        "set_render_layers toggles individual layers cleanly in Rebirth mode");
+
+    ecs->reset();
+    check(ecs->render_layers().all_enabled(),
+        "PresentationEcsWorld::reset restores RenderLayerMask to all enabled");
+}
+
 } // namespace
 
 int main() {
@@ -556,6 +584,7 @@ int main() {
         test_weather_cross_fade_interpolator();
         test_match_tension_presentation_modulator();
         test_audio_cutin_pulse_hook();
+        test_render_layer_mask_isolation_and_original_lockout();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

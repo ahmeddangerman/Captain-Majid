@@ -366,6 +366,18 @@ std::string serialize_telemetry_snapshot_json(
     snap += ",\"script_hooks\":" + serialize_script_hooks_telemetry(s.script_hooks);
     snap += ",\"weather_blend_pct\":" + format_double(original_rules_locked ? 0.0 : s.weather_blend_pct);
     snap += ",\"tension_scalar\":" + format_double(original_rules_locked ? 1.0 : s.tension_scalar);
+    const RenderLayerMask rl = original_rules_locked ? RenderLayerMask{} : s.render_layers;
+    snap += ",\"render_layers\":{\"lights\":";
+    snap += (rl.lights ? "true" : "false");
+    snap += ",\"particles\":";
+    snap += (rl.particles ? "true" : "false");
+    snap += ",\"shockwaves\":";
+    snap += (rl.shockwaves ? "true" : "false");
+    snap += ",\"weather\":";
+    snap += (rl.weather ? "true" : "false");
+    snap += ",\"custom_shader\":";
+    snap += (rl.custom_shader ? "true" : "false");
+    snap += "}";
     snap += "}";
     return snap;
 }
@@ -658,6 +670,7 @@ SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
     }
     snap.weather_blend_pct = original_rules_locked ? 0.0 : static_cast<double>(ecs.weather_blend_pct());
     snap.tension_scalar = original_rules_locked ? 1.0 : static_cast<double>(ecs.tension_scalar());
+    snap.render_layers = original_rules_locked ? RenderLayerMask{} : ecs.render_layers();
     return snap;
 }
 
@@ -790,6 +803,7 @@ bool apply_supervisory_command(
             (void)ecs.apply_weather_effect(StadiumWeatherKind::clear, 0.0f, true);
             ecs.cancel_weather_cross_fade();
             ecs.clear_camera_override();
+            ecs.reset_render_layers();
             ecs.environment_lights().upsert(kEnvironmentEntityId, EnvironmentLightingState{});
             ecs.camera_impulses().upsert(kCameraEntityId, CameraImpulse{});
             const ClassicShaderPreset crisp =
@@ -801,6 +815,9 @@ bool apply_supervisory_command(
             active_shader = crisp;
             return true;
         }
+        case SupervisoryCommandKind::set_render_layers:
+            ecs.set_render_layers(cmd.render_layers, true);
+            return true;
         case SupervisoryCommandKind::trigger_particle_emitter: {
             const ParticleEmitterProfile* prof =
                 ecs.particle_emitter_profiles().find_by_id(cmd.particle_emitter.emitter_id);
@@ -1513,7 +1530,8 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         method == "trigger_particle_emitter" ||
         method == "set_pitch_zone" ||
         method == "clear_pitch_zones" ||
-        method == "import_fx_scene_json";
+        method == "import_fx_scene_json" ||
+        method == "set_render_layers";
 
     if (!is_mutation_method) {
         return make_jsonrpc_error(id_val, kJsonRpcMethodNotFound, "Method not found");
@@ -1877,6 +1895,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         latest_telemetry.custom_shader.path.clear();
         latest_telemetry.custom_shader.validation_ok = true;
         latest_telemetry.custom_shader.last_error.clear();
+        latest_telemetry.render_layers = RenderLayerMask{};
 
         SupervisoryCommand cmd;
         cmd.kind = SupervisoryCommandKind::reset_fx_scene;
@@ -1884,6 +1903,65 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         return id_val != nullptr
             ? make_jsonrpc_result(id_val, "{\"accepted\":true,\"reset\":true}")
             : std::string{};
+    }
+
+    if (method == "set_render_layers") {
+        if (params->object_value.empty()) {
+            return make_jsonrpc_error(
+                id_val, kJsonRpcInvalidParams, "set_render_layers requires at least one layer boolean");
+        }
+        for (const auto& kv : params->object_value) {
+            if (kv.first != "lights" &&
+                kv.first != "particles" &&
+                kv.first != "shockwaves" &&
+                kv.first != "weather" &&
+                kv.first != "custom_shader") {
+                return make_jsonrpc_error(
+                    id_val, kJsonRpcInvalidParams, "Unknown set_render_layers parameter: " + kv.first);
+            }
+        }
+        RenderLayerMask next = latest_telemetry.render_layers;
+        if (external_ecs_ != nullptr && pending_commands.empty()) {
+            next = external_ecs_->render_layers();
+        }
+        const auto read_layer_opt = [&](std::string_view key, bool& target, std::string& err) -> bool {
+            if (const ClassicJsonValue* v = params->find(key)) {
+                if (v->type != ClassicJsonType::boolean) {
+                    err = std::string("set_render_layers ") + std::string(key) + " must be a boolean";
+                    return false;
+                }
+                target = v->bool_value;
+            }
+            return true;
+        };
+        std::string param_err;
+        if (!read_layer_opt("lights", next.lights, param_err) ||
+            !read_layer_opt("particles", next.particles, param_err) ||
+            !read_layer_opt("shockwaves", next.shockwaves, param_err) ||
+            !read_layer_opt("weather", next.weather, param_err) ||
+            !read_layer_opt("custom_shader", next.custom_shader, param_err)) {
+            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, param_err);
+        }
+        latest_telemetry.render_layers = next;
+        SupervisoryCommand cmd;
+        cmd.kind = SupervisoryCommandKind::set_render_layers;
+        cmd.render_layers = next;
+        pending_commands.push_back(std::move(cmd));
+        if (id_val == nullptr) {
+            return std::string{};
+        }
+        std::string res = "{\"accepted\":true,\"render_layers\":{\"lights\":";
+        res += (next.lights ? "true" : "false");
+        res += ",\"particles\":";
+        res += (next.particles ? "true" : "false");
+        res += ",\"shockwaves\":";
+        res += (next.shockwaves ? "true" : "false");
+        res += ",\"weather\":";
+        res += (next.weather ? "true" : "false");
+        res += ",\"custom_shader\":";
+        res += (next.custom_shader ? "true" : "false");
+        res += "}}";
+        return make_jsonrpc_result(id_val, res);
     }
 
     if (method == "trigger_particle_emitter") {

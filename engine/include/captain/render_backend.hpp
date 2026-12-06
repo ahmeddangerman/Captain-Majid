@@ -144,6 +144,7 @@ struct RenderCustomUniformsPayload {
     float camera_shake_x = 0.0f;
     float camera_shake_y = 0.0f;
     float boss_intensity = 0.0f;
+    bool custom_shader_enabled = true;
 };
 
 struct RenderCommand {
@@ -438,6 +439,7 @@ private:
     unsigned int lighting_program_ = 0u;
     unsigned int particle_program_ = 0u;
     unsigned int postprocess_program_ = 0u;
+    unsigned int custom_postprocess_program_ = 0u;
     unsigned int quad_vao_ = 0u;
     unsigned int quad_vbo_ = 0u;
     unsigned int particle_vao_ = 0u;

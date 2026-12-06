@@ -600,6 +600,59 @@ void test_runtime_custom_shader_rpc_rollback_and_sim_events_stream() {
     rt->shutdown();
 }
 
+void test_runtime_conditional_rule_and_render_layers_reset() {
+    auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+    ClassicFoundationHostConfig cfg;
+    cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+    cfg.original_rules_locked = false;
+    cfg.supervisory_port = static_cast<std::uint16_t>(0u);
+    check(rt->initialize(cfg), "Rebirth runtime initializes for conditional rule & layer test");
+
+    const std::string imp_resp = rt->supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":\""
+        "{\\\"schema_version\\\":1,\\\"rules\\\":[{\\\"id\\\":\\\"runtime_comeback\\\",\\\"event_kind\\\":\\\"special_shot_launch\\\",\\\"min_intensity_x100\\\":0,\\\"cooldown_frames\\\":5,\\\"once_per_half\\\":false,\\\"archetype\\\":\\\"overdrive_aura\\\",\\\"weather_override\\\":\\\"golden_overdrive\\\",\\\"camera_trauma_boost\\\":0.2,\\\"min_clock\\\":0,\\\"max_clock\\\":45,\\\"min_score_diff\\\":-10,\\\"max_score_diff\\\":-1,\\\"enabled\\\":true}]}\"}}");
+    check(imp_resp.find("\"accepted\":true") != std::string::npos,
+        "runtime accepts conditional BossEventRule via import_fx_scene_json");
+    (void)rt->poll_supervisory();
+    check(rt->boss_event_dispatcher().rule_count() == 1u,
+        "runtime installed 1 conditional BossEventRule");
+
+    auto st = std::make_unique<MatchRuntimeState>();
+    auto step = std::make_unique<MatchStepResult>();
+    st->last_sequence = 1u;
+    st->session.phase = FieldSessionPhase::shot_flight_pending;
+    SpecialMoveSessionContext sm{};
+    sm.move_cost43f = static_cast<std::uint16_t>(220u);
+    st->session.special_move_context = sm;
+    st->session.current.clock.remaining = 25u;
+    st->session.score = MatchScoreContext{0u, 1u, 0u};
+    st->session.current.field.ball_x = 180u;
+    st->session.current.field.ball_y = 110u;
+    st->session.current.field.ball_owner = 10u;
+    rt->consume_match_step(*st, *step, nullptr, true, 1.0f / 60.0f, false);
+    check(rt->boss_event_dispatcher().telemetry().triggers_fired >= 1u,
+        "runtime live clock=25 and score_diff=-1 triggers conditional comeback BossEventRule");
+
+    check(rt->supervisory_bridge()->process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"set_render_layers\",\"params\":{\"lights\":false,\"custom_shader\":false}}")
+              .find("\"lights\":false") != std::string::npos,
+        "runtime set_render_layers RPC toggles lights and custom_shader off");
+    (void)rt->poll_supervisory();
+    check(!rt->ecs().render_layers().lights &&
+          !rt->ecs().render_layers().custom_shader &&
+          rt->ecs().render_layers().particles,
+        "runtime poll_supervisory applies RenderLayerMask onto ECS");
+
+    check(rt->supervisory_bridge()->process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"reset_fx_scene\",\"params\":{}}")
+              .find("\"reset\":true") != std::string::npos,
+        "runtime reset_fx_scene succeeds after set_render_layers");
+    (void)rt->poll_supervisory();
+    check(rt->ecs().render_layers().all_enabled(),
+        "runtime reset_fx_scene restores all RenderLayerMask flags to true");
+    rt->shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -609,6 +662,7 @@ int main() {
         test_gl_fallback_boss_moments_and_supervisory_roundtrip();
         test_runtime_profiler_and_live_mod_reload_tcp();
         test_runtime_custom_shader_rpc_rollback_and_sim_events_stream();
+        test_runtime_conditional_rule_and_render_layers_reset();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

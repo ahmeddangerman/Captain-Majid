@@ -134,6 +134,18 @@ struct CameraDirectorOverride {
     float pan_y = 0.0f;
 };
 
+struct RenderLayerMask {
+    bool lights = true;
+    bool particles = true;
+    bool shockwaves = true;
+    bool weather = true;
+    bool custom_shader = true;
+
+    bool all_enabled() const noexcept {
+        return lights && particles && shockwaves && weather && custom_shader;
+    }
+};
+
 struct BossMomentAura {
     bool active = false;
     std::uint8_t actor_id = 0u;
@@ -567,6 +579,9 @@ public:
     void set_camera_override(float zoom, float pan_x, float pan_y, bool allow_rebirth_fx) noexcept;
     void clear_camera_override() noexcept;
     const CameraDirectorOverride& camera_override() const noexcept { return camera_override_; }
+    void set_render_layers(const RenderLayerMask& mask, bool allow_rebirth_fx) noexcept;
+    void reset_render_layers() noexcept { render_layers_ = RenderLayerMask{}; }
+    const RenderLayerMask& render_layers() const noexcept { return render_layers_; }
     float tension_scalar() const noexcept { return tension_scalar_; }
 
     void trigger_goalpost_celebration(
@@ -647,6 +662,7 @@ private:
     LightingSchedule lighting_schedule_{};
     ParticleEmitterProfileTable particle_emitter_profiles_{};
     CameraDirectorOverride camera_override_{};
+    RenderLayerMask render_layers_{};
     float last_lighting_schedule_progress_pct_ = 0.0f;
     float goalpost_sweep_remaining_sec_ = 0.0f;
     float goalpost_sweep_phase_sec_ = 0.0f;

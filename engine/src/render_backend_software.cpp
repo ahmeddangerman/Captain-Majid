@@ -310,8 +310,17 @@ void populate_render_commands(
     ClassicRgbaColor pitch_clear_color) {
     out_commands.push_clear(pitch_clear_color);
 
+    const RenderLayerMask layers = ecs.render_layers();
     const CameraImpulse cam = ecs.active_camera_impulse();
-    const EnvironmentLightingState env = ecs.active_environment_lighting();
+    EnvironmentLightingState env = ecs.active_environment_lighting();
+    if (!layers.weather) {
+        env.ambient_r = 1.0f;
+        env.ambient_g = 1.0f;
+        env.ambient_b = 1.0f;
+        env.ambient_intensity = 1.0f;
+        env.desaturate = 0.0f;
+        env.vignette_boost = 0.0f;
+    }
     const float cam_total_x = cam.shake_x + ecs.camera_pan_x();
     const float cam_total_y = cam.shake_y + ecs.camera_pan_y();
     out_commands.push_camera_offset(cam_total_x, cam_total_y, ecs.camera_zoom_bias() - 1.0f);
@@ -330,16 +339,17 @@ void populate_render_commands(
             max_aura_intensity = std::max(max_aura_intensity, boss_auras_for_uniform.intensity[i]);
         }
     }
-    const float boss_intensity = std::max(
-        0.0f,
-        std::min(1.0f, std::max(max_aura_intensity * 0.5f, env.flash_alpha)));
+    const float boss_intensity = layers.custom_shader
+        ? std::max(0.0f, std::min(1.0f, std::max(max_aura_intensity * 0.5f, env.flash_alpha)))
+        : 0.0f;
     out_commands.push_custom_uniforms(RenderCustomUniformsPayload{
         static_cast<float>(ecs.sync_count()) / 60.0f,
         ball_u,
         ball_v,
         cam.shake_x,
         cam.shake_y,
-        boss_intensity
+        boss_intensity,
+        layers.custom_shader
     });
 
     // Pitch chalk lines (visual presentation geometry).
@@ -388,82 +398,99 @@ void populate_render_commands(
         }, tx->z_layer);
     }
 
-    const auto& lights = ecs.point_lights();
-    for (std::size_t i = 0u; i < lights.size(); ++i) {
-        if (lights.active[i] == 0u) {
-            continue;
+    if (layers.lights) {
+        const auto& lights = ecs.point_lights();
+        for (std::size_t i = 0u; i < lights.size(); ++i) {
+            if (lights.active[i] == 0u) {
+                continue;
+            }
+            const auto tx = ecs.transforms().read(lights.entities[i]);
+            const float base_x = tx.has_value() ? tx->x : 0.0f;
+            const float base_y = tx.has_value() ? tx->y : 0.0f;
+            out_commands.push_point_light(RenderPointLightPayload{
+                base_x + lights.offset_x[i],
+                base_y + lights.offset_y[i],
+                lights.radius[i],
+                lights.intensity[i],
+                lights.r[i],
+                lights.g[i],
+                lights.b[i]
+            });
         }
-        const auto tx = ecs.transforms().read(lights.entities[i]);
-        const float base_x = tx.has_value() ? tx->x : 0.0f;
-        const float base_y = tx.has_value() ? tx->y : 0.0f;
-        out_commands.push_point_light(RenderPointLightPayload{
-            base_x + lights.offset_x[i],
-            base_y + lights.offset_y[i],
-            lights.radius[i],
-            lights.intensity[i],
-            lights.r[i],
-            lights.g[i],
-            lights.b[i]
-        });
-    }
 
-    const auto& spots = ecs.spot_lights();
-    for (std::size_t i = 0u; i < spots.size(); ++i) {
-        if (spots.active[i] == 0u) {
-            continue;
+        const auto& spots = ecs.spot_lights();
+        for (std::size_t i = 0u; i < spots.size(); ++i) {
+            if (spots.active[i] == 0u) {
+                continue;
+            }
+            if (!layers.weather &&
+                spots.entities[i] >= kStadiumFloodlightEntityBase &&
+                spots.entities[i] < (kStadiumFloodlightEntityBase + 4u)) {
+                continue;
+            }
+            const auto tx = ecs.transforms().read(spots.entities[i]);
+            const float base_x = tx.has_value() ? tx->x : 0.0f;
+            const float base_y = tx.has_value() ? tx->y : 0.0f;
+            const float outer_angle = std::max(0.02f, std::min(1.55f, spots.cone_half_angle_rad[i]));
+            const float soft = std::max(0.0f, std::min(1.0f, spots.softness[i]));
+            const float inner_angle = outer_angle * (1.0f - soft * 0.65f);
+            out_commands.push_spot_light(RenderSpotLightPayload{
+                base_x + spots.offset_x[i],
+                base_y + spots.offset_y[i],
+                std::cos(spots.direction_rad[i]),
+                std::sin(spots.direction_rad[i]),
+                std::cos(inner_angle),
+                std::cos(outer_angle),
+                spots.range[i],
+                spots.intensity[i],
+                spots.r[i],
+                spots.g[i],
+                spots.b[i]
+            });
         }
-        const auto tx = ecs.transforms().read(spots.entities[i]);
-        const float base_x = tx.has_value() ? tx->x : 0.0f;
-        const float base_y = tx.has_value() ? tx->y : 0.0f;
-        const float outer_angle = std::max(0.02f, std::min(1.55f, spots.cone_half_angle_rad[i]));
-        const float soft = std::max(0.0f, std::min(1.0f, spots.softness[i]));
-        const float inner_angle = outer_angle * (1.0f - soft * 0.65f);
-        out_commands.push_spot_light(RenderSpotLightPayload{
-            base_x + spots.offset_x[i],
-            base_y + spots.offset_y[i],
-            std::cos(spots.direction_rad[i]),
-            std::sin(spots.direction_rad[i]),
-            std::cos(inner_angle),
-            std::cos(outer_angle),
-            spots.range[i],
-            spots.intensity[i],
-            spots.r[i],
-            spots.g[i],
-            spots.b[i]
-        });
     }
 
-    const auto& rings = ecs.shockwave_rings();
-    for (std::size_t i = 0u; i < rings.size(); ++i) {
-        const float life = std::max(rings.lifetime_sec[i], 0.001f);
-        const float t = std::max(0.0f, std::min(1.0f, rings.age_sec[i] / life));
-        const float radius = rings.radius_start[i] + (rings.radius_end[i] - rings.radius_start[i]) * t;
-        ClassicRgbaColor col = unpack_rrggbbaa(rings.color_rgba[i], 1.0f - t);
-        out_commands.push_shockwave_ring(RenderShockwaveRingPayload{
-            rings.x[i],
-            rings.y[i],
-            radius,
-            rings.thickness_px[i],
-            col,
-            rings.additive[i] != 0u
-        });
+    if (layers.shockwaves) {
+        const auto& rings = ecs.shockwave_rings();
+        for (std::size_t i = 0u; i < rings.size(); ++i) {
+            const float life = std::max(rings.lifetime_sec[i], 0.001f);
+            const float t = std::max(0.0f, std::min(1.0f, rings.age_sec[i] / life));
+            const float radius = rings.radius_start[i] + (rings.radius_end[i] - rings.radius_start[i]) * t;
+            ClassicRgbaColor col = unpack_rrggbbaa(rings.color_rgba[i], 1.0f - t);
+            out_commands.push_shockwave_ring(RenderShockwaveRingPayload{
+                rings.x[i],
+                rings.y[i],
+                radius,
+                rings.thickness_px[i],
+                col,
+                rings.additive[i] != 0u
+            });
+        }
     }
 
-    const auto& parts = ecs.particles();
-    for (std::size_t i = 0u; i < parts.size(); ++i) {
-        const float life = std::max(parts.lifetime_sec[i], 0.001f);
-        const float t = std::max(0.0f, std::min(1.0f, parts.age_sec[i] / life));
-        ClassicRgbaColor color = lerp_rgba(parts.color_start_rgba[i], parts.color_end_rgba[i], t);
-        color = unpack_rrggbbaa(color.to_rgba32_u32(), 1.0f - t);
-        // Re-pack explicitly because lerp_rgba returns RGBA components.
-        color.a = clamp_u8(255.0f * (1.0f - t));
-        out_commands.push_particle(RenderParticlePayload{
-            parts.x[i],
-            parts.y[i],
-            parts.size_px[i],
-            color,
-            parts.additive[i] != 0u
-        });
+    if (layers.particles) {
+        const StadiumWeatherKind wkind = ecs.weather_state().kind;
+        const bool weather_has_ambient_drops =
+            (wkind == StadiumWeatherKind::stadium_rain || wkind == StadiumWeatherKind::stadium_snow);
+        const auto& parts = ecs.particles();
+        for (std::size_t i = 0u; i < parts.size(); ++i) {
+            if (!layers.weather && weather_has_ambient_drops && parts.additive[i] == 0u) {
+                continue;
+            }
+            const float life = std::max(parts.lifetime_sec[i], 0.001f);
+            const float t = std::max(0.0f, std::min(1.0f, parts.age_sec[i] / life));
+            ClassicRgbaColor color = lerp_rgba(parts.color_start_rgba[i], parts.color_end_rgba[i], t);
+            color = unpack_rrggbbaa(color.to_rgba32_u32(), 1.0f - t);
+            // Re-pack explicitly because lerp_rgba returns RGBA components.
+            color.a = clamp_u8(255.0f * (1.0f - t));
+            out_commands.push_particle(RenderParticlePayload{
+                parts.x[i],
+                parts.y[i],
+                parts.size_px[i],
+                color,
+                parts.additive[i] != 0u
+            });
+        }
     }
 }
 

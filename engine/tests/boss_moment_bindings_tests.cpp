@@ -231,7 +231,8 @@ void test_boss_event_rule_dispatcher_cooldown_half_intensity_and_lockout() {
 }
 
 void test_parse_boss_event_rules_json_validation_and_bounds() {
-    BossEventRuleDispatcher dispatcher;
+    auto dispatcher_ptr = std::make_unique<BossEventRuleDispatcher>();
+    auto& dispatcher = *dispatcher_ptr;
     dispatcher.load_default_rebirth_rules();
     const std::size_t baseline_count = dispatcher.rule_count();
 
@@ -296,7 +297,8 @@ void test_parse_boss_event_rules_json_validation_and_bounds() {
         "  ]\n"
         "}";
     LightingSchedule sched{};
-    std::array<BossEventRule, kMaxBossEventRules> rules_buf{};
+    auto rules_buf_ptr = std::make_unique<std::array<BossEventRule, kMaxBossEventRules>>();
+    auto& rules_buf = *rules_buf_ptr;
     std::size_t rules_cnt = 0u;
     check(parse_boss_event_rules_json(schedule_json, rules_buf, rules_cnt, &sched, err) && err.empty(),
         "lighting_schedule parses cleanly alongside rules");
@@ -335,7 +337,8 @@ void test_parse_boss_event_rules_json_validation_and_bounds() {
         "    {\"event_kind\":\"goal_scored\",\"archetype\":\"floodlight_surge\",\"emitter_id\":\"gold_spark\"}\n"
         "  ]\n"
         "}";
-    BossEventRuleDispatcher emit_disp;
+    auto emit_disp_ptr = std::make_unique<BossEventRuleDispatcher>();
+    auto& emit_disp = *emit_disp_ptr;
     check(parse_boss_event_rules_json(emit_json, emit_disp, err) && err.empty(),
         "particle_emitters + emitter_id rule parses cleanly");
     check(emit_disp.emitter_profiles().count == 1u &&
@@ -532,6 +535,84 @@ void test_serialize_boss_event_pack_json_roundtrip() {
         "parse(serialize(pack)) == pack across rules, lighting_schedule, particle_emitters, and pitch_zones");
 }
 
+void test_conditional_match_state_predicates_and_roundtrip() {
+    auto rules_ptr = std::make_unique<std::array<BossEventRule, kMaxBossEventRules>>();
+    auto& rules = *rules_ptr;
+    std::size_t rule_count = 0u;
+    LightingSchedule sched{};
+    ParticleEmitterProfileTable emitters{};
+    PitchTriggerZoneTable zones{};
+    std::string err;
+
+    // Invalid bounds (min_clock > max_clock and min_score_diff > max_score_diff) must fail cleanly.
+    check(!parse_boss_event_rules_json(
+              R"({"schema_version":1,"rules":[{"event_kind":"special_shot_launch","archetype":"overdrive_aura","min_clock":60,"max_clock":20}]})",
+              rules, rule_count, &sched, &emitters, &zones, err),
+        "parse_boss_event_rules_json rejects min_clock > max_clock");
+    check(!parse_boss_event_rules_json(
+              R"({"schema_version":1,"rules":[{"event_kind":"special_shot_launch","archetype":"overdrive_aura","min_score_diff":2,"max_score_diff":-1}]})",
+              rules, rule_count, &sched, &emitters, &zones, err),
+        "parse_boss_event_rules_json rejects min_score_diff > max_score_diff");
+
+    const char* kCondPack =
+        R"({"schema_version":1,"rules":[{"id":"comeback_surge","event_kind":"special_shot_launch","min_intensity_x100":100,"cooldown_frames":10,"once_per_half":false,"archetype":"overdrive_aura","weather_override":"golden_overdrive","camera_trauma_boost":0.2,"min_clock":0,"max_clock":45,"min_score_diff":-10,"max_score_diff":-1,"enabled":true}]})";
+    check(parse_boss_event_rules_json(kCondPack, rules, rule_count, &sched, &emitters, &zones, err) &&
+          err.empty(),
+        "parse_boss_event_rules_json accepts conditional clock + score_diff comeback rule");
+    check(rule_count == 1u &&
+          std::string_view(rules[0].id.data()) == "comeback_surge" &&
+          rules[0].min_clock == 0 &&
+          rules[0].max_clock == 45 &&
+          rules[0].min_score_diff == -10 &&
+          rules[0].max_score_diff == -1,
+        "conditional BossEventRule stores id, min/max_clock, and min/max_score_diff");
+
+    auto dispatcher_ptr = std::make_unique<BossEventRuleDispatcher>();
+    auto& dispatcher = *dispatcher_ptr;
+    check(dispatcher.set_rules(rules.data(), rule_count) == 1u,
+        "BossEventRuleDispatcher loads conditional comeback rule");
+
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    SimPresentationEvent ev{};
+    ev.kind = SimPresentationEventKind::special_shot_launch;
+    ev.intensity = 1.2f;
+    ev.actor_id = 10u;
+    ev.canvas_x = 180.0f;
+    ev.canvas_y = 110.0f;
+
+    // Clock out of range (90 > 45) -> must not fire.
+    check(dispatcher.evaluate_events(&ev, 1u, 0u, *ecs, kBallEntityId, true, nullptr, 90, -1) == 0u,
+        "conditional rule suppressed when match_clock_remaining > max_clock");
+    // Tied game (0 > -1) -> must not fire.
+    check(dispatcher.evaluate_events(&ev, 1u, 0u, *ecs, kBallEntityId, true, nullptr, 30, 0) == 0u,
+        "conditional rule suppressed when score_diff > max_score_diff");
+    // Classic Original bypass even inside predicate window.
+    check(dispatcher.evaluate_events(&ev, 1u, 0u, *ecs, kBallEntityId, false, nullptr, 30, -1) == 0u,
+        "conditional rule bypassed when allow_rebirth_fx == false");
+    // Inside clutch window (clock=30, score_diff=-1, Rebirth allowed) -> fires!
+    check(dispatcher.evaluate_events(&ev, 1u, 0u, *ecs, kBallEntityId, true, nullptr, 30, -1) == 1u &&
+          dispatcher.telemetry().triggers_fired == 1u,
+        "conditional rule fires cleanly when clock and score_diff satisfy predicates in Rebirth");
+
+    const std::string exported = serialize_boss_event_pack_json(dispatcher, *ecs);
+    auto rt_rules_ptr = std::make_unique<std::array<BossEventRule, kMaxBossEventRules>>();
+    auto& rt_rules = *rt_rules_ptr;
+    std::size_t rt_count = 0u;
+    LightingSchedule roundtrip_sched{};
+    ParticleEmitterProfileTable roundtrip_emit{};
+    PitchTriggerZoneTable roundtrip_zones{};
+    check(parse_boss_event_rules_json(
+              exported, rt_rules, rt_count, &roundtrip_sched, &roundtrip_emit, &roundtrip_zones, err) &&
+          err.empty() &&
+          rt_count == 1u &&
+          std::string_view(rt_rules[0].id.data()) == "comeback_surge" &&
+          rt_rules[0].min_clock == 0 &&
+          rt_rules[0].max_clock == 45 &&
+          rt_rules[0].min_score_diff == -10 &&
+          rt_rules[0].max_score_diff == -1,
+        "serialize/parse round-trip preserves conditional rule id and predicates");
+}
+
 } // namespace
 
 int main() {
@@ -542,6 +623,7 @@ int main() {
         test_parse_boss_event_rules_json_validation_and_bounds();
         test_pitch_trigger_zones_parsing_and_evaluation();
         test_serialize_boss_event_pack_json_roundtrip();
+        test_conditional_match_state_predicates_and_roundtrip();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

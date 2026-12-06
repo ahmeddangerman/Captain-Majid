@@ -633,6 +633,10 @@ void ClassicHostFoundationRuntime::consume_match_step(
          state.session.current.field.ball_owner <= 21u)
             ? (kFieldPlayerEntityBase + static_cast<EntityId>(state.session.current.field.ball_owner))
             : kBallEntityId;
+    const std::int32_t match_clock_remaining =
+        static_cast<std::int32_t>(state.session.current.clock.remaining);
+    const std::int32_t score_diff =
+        static_cast<std::int32_t>(last_home_goals_) - static_cast<std::int32_t>(last_away_goals_);
     agy::BossMomentBannerText triggered_banner{};
     const std::size_t fired_rules = boss_event_dispatcher_.evaluate_events(
         sim_event_bus_.last_step_events_data(),
@@ -641,7 +645,9 @@ void ClassicHostFoundationRuntime::consume_match_step(
         ecs_,
         default_target_entity,
         last_rebirth_fx_allowed_,
-        &triggered_banner);
+        &triggered_banner,
+        match_clock_remaining,
+        score_diff);
     if (fired_rules > 0u && last_rebirth_fx_allowed_) {
         active_boss_banner_ = triggered_banner;
     }
@@ -1217,6 +1223,7 @@ SupervisoryTelemetrySnapshot ClassicHostFoundationRuntime::current_telemetry_sna
     snap.script_hooks = boss_event_dispatcher_.telemetry();
     snap.weather_blend_pct = config_.original_rules_locked ? 0.0 : static_cast<double>(ecs_.weather_blend_pct());
     snap.tension_scalar = config_.original_rules_locked ? 1.0 : static_cast<double>(ecs_.tension_scalar());
+    snap.render_layers = config_.original_rules_locked ? RenderLayerMask{} : ecs_.render_layers();
     return snap;
 }
 

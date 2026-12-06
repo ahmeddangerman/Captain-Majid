@@ -1261,6 +1261,78 @@ void test_import_fx_scene_json_atomic_and_roundtrip() {
     bridge.stop();
 }
 
+void test_set_render_layers_rpc_telemetry_and_reset_fx_scene() {
+    SupervisoryBridge orig_bridge(0u, true);
+    check(orig_bridge.start(), "Original bridge starts for set_render_layers lockout check");
+    check(orig_bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"set_render_layers\",\"params\":{\"lights\":false}}")
+              .find("-32001") != std::string::npos,
+        "set_render_layers locked out with -32001 in Classic Original mode");
+    orig_bridge.stop();
+
+    SupervisoryBridge bridge(0u, false);
+    check(bridge.start(), "Rebirth bridge starts for set_render_layers tests");
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    bridge.set_presentation_ecs(ecs.get());
+
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"set_render_layers\",\"params\":{}}")
+              .find("-32602") != std::string::npos,
+        "set_render_layers rejects empty params with -32602");
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"set_render_layers\",\"params\":{\"bogus\":false}}")
+              .find("-32602") != std::string::npos,
+        "set_render_layers rejects unknown layer key with -32602");
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"set_render_layers\",\"params\":{\"lights\":\"nope\"}}")
+              .find("-32602") != std::string::npos,
+        "set_render_layers rejects non-boolean layer value with -32602");
+
+    const std::string r1 = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"set_render_layers\",\"params\":{\"lights\":false,\"weather\":false}}");
+    check(r1.find("\"accepted\":true") != std::string::npos &&
+          r1.find("\"lights\":false") != std::string::npos &&
+          r1.find("\"particles\":true") != std::string::npos &&
+          r1.find("\"weather\":false") != std::string::npos,
+        "set_render_layers accepts partial layer updates and preserves omitted layers");
+
+    const std::string r2 = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"set_render_layers\",\"params\":{\"custom_shader\":false}}");
+    check(r2.find("\"lights\":false") != std::string::npos &&
+          r2.find("\"custom_shader\":false") != std::string::npos,
+        "sequential set_render_layers accumulates partial toggles accurately");
+
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    ClassicShaderPreset shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+    for (const auto& c : bridge.drain_commands()) {
+        check(apply_supervisory_command(c, *ecs, backend.get(), shader, false),
+            "apply_supervisory_command applies set_render_layers cleanly");
+    }
+    check(!ecs->render_layers().lights &&
+          ecs->render_layers().particles &&
+          !ecs->render_layers().weather &&
+          !ecs->render_layers().custom_shader,
+        "ECS render_layers reflects applied set_render_layers RPC state");
+
+    const std::string tel = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"get_telemetry\",\"params\":{}}");
+    check(tel.find("\"render_layers\":{\"lights\":false,\"particles\":true,\"shockwaves\":true,\"weather\":false,\"custom_shader\":false}") != std::string::npos,
+        "get_telemetry exposes live render_layers mask");
+
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"reset_fx_scene\",\"params\":{}}")
+              .find("\"reset\":true") != std::string::npos,
+        "reset_fx_scene succeeds after set_render_layers");
+    for (const auto& c : bridge.drain_commands()) {
+        check(apply_supervisory_command(c, *ecs, backend.get(), shader, false),
+            "apply_supervisory_command applies reset_fx_scene cleanly");
+    }
+    check(ecs->render_layers().all_enabled(),
+        "reset_fx_scene restores all RenderLayerMask flags back to true");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -1279,6 +1351,7 @@ int main() {
         test_pitch_zone_rpcs_and_original_lockout();
         test_export_fx_scene_json_and_telemetry_fields();
         test_import_fx_scene_json_atomic_and_roundtrip();
+        test_set_render_layers_rpc_telemetry_and_reset_fx_scene();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

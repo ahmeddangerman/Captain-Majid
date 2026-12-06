@@ -1214,6 +1214,7 @@ void PresentationEcsWorld::reset() noexcept {
     lighting_schedule_ = LightingSchedule{};
     particle_emitter_profiles_ = ParticleEmitterProfileTable{};
     camera_override_ = CameraDirectorOverride{};
+    render_layers_ = RenderLayerMask{};
     last_lighting_schedule_progress_pct_ = 0.0f;
     goalpost_sweep_remaining_sec_ = 0.0f;
     goalpost_sweep_phase_sec_ = 0.0f;
@@ -1365,6 +1366,7 @@ void PresentationEcsWorld::sync_from_simulation(
         environment_lights_.upsert(kEnvironmentEntityId, EnvironmentLightingState{});
         camera_impulses_.upsert(kCameraEntityId, CameraImpulse{});
         camera_override_ = CameraDirectorOverride{};
+        render_layers_ = RenderLayerMask{};
         last_lighting_schedule_progress_pct_ = 0.0f;
         goalpost_sweep_remaining_sec_ = 0.0f;
         goalpost_sweep_phase_sec_ = 0.0f;
@@ -2356,6 +2358,16 @@ CameraImpulse PresentationEcsWorld::active_camera_impulse() const noexcept {
         return *cam;
     }
     return CameraImpulse{};
+}
+
+void PresentationEcsWorld::set_render_layers(
+    const RenderLayerMask& mask,
+    bool allow_rebirth_fx) noexcept {
+    if (!allow_rebirth_fx) {
+        render_layers_ = RenderLayerMask{};
+        return;
+    }
+    render_layers_ = mask;
 }
 
 void PresentationEcsWorld::set_camera_override(

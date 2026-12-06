@@ -679,6 +679,28 @@ void test_real_hardware_gpu_opengl33_if_available() {
             const ClassicRgbaSurface* gpu_pulse_surf = gpu.present_surface();
             check(gpu_pulse_surf != nullptr && !gpu_pulse_surf->empty(),
                 "real GPU chromatic_pulse + contrast_boost readback valid");
+
+            RenderLayerMask disable_custom{};
+            disable_custom.custom_shader = false;
+            PresentationEcsWorld layer_ecs;
+            layer_ecs.set_render_layers(disable_custom, true);
+            std::string glsl_err;
+            const char* kBypassTestShader =
+                "#version 330 core\n"
+                "in vec2 vTexCoord;\n"
+                "out vec4 FragColor;\n"
+                "uniform sampler2D uTexture;\n"
+                "void main() { FragColor = texture(uTexture, vTexCoord); }\n";
+            check(gpu.set_custom_fragment_shader(kBypassTestShader, glsl_err) &&
+                  gpu.has_custom_fragment_shader(),
+                "real GPU compiles custom shader before custom_shader layer bypass test");
+            RenderCommandList suppressed_shader_cmds(scratch);
+            populate_render_commands(layer_ecs, suppressed_shader_cmds, 128, 128);
+            check(gpu.execute(suppressed_shader_cmds) &&
+                  gpu.last_gl_error() == 0u &&
+                  gpu.has_custom_fragment_shader(),
+                "disabling custom_shader layer bypasses custom pass without unloading compiled shader");
+            gpu.clear_custom_fragment_shader();
         }
 
         std::cout << "[GPU_GL33_PASS] " << gpu.capabilities().diagnostic << "\n";
@@ -695,6 +717,78 @@ void test_real_hardware_gpu_opengl33_if_available() {
 #endif
 }
 
+void test_render_layer_mask_command_filtering() {
+    FrameScratchArena scratch(64u * 1024u);
+    PresentationEcsWorld ecs;
+    (void)ecs.apply_weather_effect(StadiumWeatherKind::stadium_rain, 1.0f, true);
+    for (int f = 0; f < 30; ++f) {
+        ecs.step_presentation(1.0f / 60.0f);
+    }
+    ecs.point_lights().upsert(kBallEntityId, PointLight2D{0.0f, 0.0f, 32.0f, 1.0f, 1.0f, 1.0f, 1.0f, true});
+    ecs.spot_lights().upsert(kStadiumFloodlightEntityBase, SpotLight2D{0.0f, 0.0f, 0.0f, 0.4f, 0.5f, 100.0f, 1.0f, 1.0f, 1.0f, 1.0f, true});
+    ecs.spot_lights().upsert(kDynamicFxEntityBase, SpotLight2D{0.0f, 0.0f, 0.0f, 0.4f, 0.5f, 80.0f, 1.0f, 1.0f, 0.9f, 0.4f, true});
+    ecs.spawn_shockwave_ring(100.0f, 100.0f, 4.0f, 24.0f, 0.5f, 0xFFFFFFFFu);
+    ParticleEmitter2D burst{};
+    burst.additive = true;
+    ecs.spawn_particle_burst(128.0f, 120.0f, 4u, burst);
+
+    const auto count_cmds = [](const RenderCommandList& list,
+                               std::size_t& lights,
+                               std::size_t& spots,
+                               std::size_t& rings,
+                               std::size_t& parts,
+                               bool& custom_enabled,
+                               float& env_r) {
+        lights = spots = rings = parts = 0u;
+        custom_enabled = false;
+        env_r = 0.0f;
+        list.for_each([&](const RenderCommand& cmd) {
+            if (cmd.type == RenderCommandType::add_point_light) ++lights;
+            else if (cmd.type == RenderCommandType::add_spot_light) ++spots;
+            else if (cmd.type == RenderCommandType::draw_shockwave_ring) ++rings;
+            else if (cmd.type == RenderCommandType::draw_particle) ++parts;
+            else if (cmd.type == RenderCommandType::set_custom_uniforms) custom_enabled = cmd.custom_uniforms.custom_shader_enabled;
+            else if (cmd.type == RenderCommandType::set_environment_lighting) env_r = cmd.lighting.ambient_r;
+        });
+    };
+
+    scratch.begin_frame();
+    RenderCommandList full_cmds(scratch);
+    populate_render_commands(ecs, full_cmds, 256, 240);
+    std::size_t lights = 0u, spots = 0u, rings = 0u, parts = 0u;
+    bool custom_en = false;
+    float env_r = 0.0f;
+    count_cmds(full_cmds, lights, spots, rings, parts, custom_en, env_r);
+    check(lights == 1u && spots == 2u && rings == 1u && parts > 4u && custom_en && env_r < 0.99f,
+        "all enabled RenderLayerMask emits lights, spots, shockwaves, weather+burst particles, weather tint, and custom_shader");
+    scratch.end_frame();
+
+    RenderLayerMask weather_off{};
+    weather_off.weather = false;
+    weather_off.shockwaves = false;
+    weather_off.custom_shader = false;
+    ecs.set_render_layers(weather_off, true);
+    scratch.begin_frame();
+    RenderCommandList woff_cmds(scratch);
+    populate_render_commands(ecs, woff_cmds, 256, 240);
+    count_cmds(woff_cmds, lights, spots, rings, parts, custom_en, env_r);
+    check(lights == 1u && spots == 1u && rings == 0u && parts == 4u && !custom_en && std::fabs(env_r - 1.0f) < 1e-4f,
+        "disabling weather/shockwaves/custom_shader filters weather drops, floodlight, rings, weather tint, and custom shader while keeping burst sparks & player spotlights");
+    scratch.end_frame();
+
+    RenderLayerMask lp_off{};
+    lp_off.lights = false;
+    lp_off.particles = false;
+    ecs.set_render_layers(lp_off, true);
+    scratch.begin_frame();
+    RenderCommandList lpoff_cmds(scratch);
+    populate_render_commands(ecs, lpoff_cmds, 256, 240);
+    count_cmds(lpoff_cmds, lights, spots, rings, parts, custom_en, env_r);
+    check(lights == 0u && spots == 0u && parts == 0u,
+        "disabling lights and particles suppresses all light and particle commands");
+    scratch.end_frame();
+}
+
 } // namespace
 
 int main() {
@@ -702,6 +796,7 @@ int main() {
         test_render_command_list_and_software_lighting_particles();
         test_opengl33_graceful_fallback_and_mock_gl33_passes();
         test_real_hardware_gpu_opengl33_if_available();
+        test_render_layer_mask_command_filtering();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

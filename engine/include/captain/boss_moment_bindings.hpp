@@ -587,6 +587,11 @@ struct BossEventRule {
     float camera_trauma_boost = 0.0f;
     bool enabled = true;
     std::array<char, 48> emitter_id{};
+    std::array<char, 48> id{};
+    std::int16_t min_clock = -128;
+    std::int16_t max_clock = 255;
+    std::int8_t min_score_diff = -99;
+    std::int8_t max_score_diff = 99;
 };
 
 struct PitchTriggerZone {
@@ -772,7 +777,9 @@ public:
         PresentationEcsWorld& ecs,
         EntityId default_target_entity,
         bool allow_rebirth_fx,
-        BossMomentBannerText* out_banner = nullptr) noexcept {
+        BossMomentBannerText* out_banner = nullptr,
+        std::int32_t match_clock_remaining = 0,
+        std::int32_t score_diff = 0) noexcept {
         ++frame_counter_;
         if (period_bucket != last_period_bucket_) {
             reset_half_latches();
@@ -801,6 +808,14 @@ public:
                     continue;
                 }
                 if (intensity_x100 < rule.min_intensity_x100) {
+                    continue;
+                }
+                if (match_clock_remaining < static_cast<std::int32_t>(rule.min_clock) ||
+                    match_clock_remaining > static_cast<std::int32_t>(rule.max_clock)) {
+                    continue;
+                }
+                if (score_diff < static_cast<std::int32_t>(rule.min_score_diff) ||
+                    score_diff > static_cast<std::int32_t>(rule.max_score_diff)) {
                     continue;
                 }
                 if (rule.once_per_half && fired_this_half_[r] != 0u) {
@@ -1292,13 +1307,18 @@ inline bool parse_boss_event_rules_json(
             return false;
         }
         for (const auto& kv : obj.object_value) {
-            if (kv.first != "event_kind" &&
+            if (kv.first != "id" &&
+                kv.first != "event_kind" &&
                 kv.first != "min_intensity_x100" &&
                 kv.first != "cooldown_frames" &&
                 kv.first != "once_per_half" &&
                 kv.first != "archetype" &&
                 kv.first != "weather_override" &&
                 kv.first != "camera_trauma_boost" &&
+                kv.first != "min_clock" &&
+                kv.first != "max_clock" &&
+                kv.first != "min_score_diff" &&
+                kv.first != "max_score_diff" &&
                 kv.first != "enabled" &&
                 kv.first != "emitter_id") {
                 out_error = "Unknown field in boss_events.json rule: " + kv.first;
@@ -1370,6 +1390,63 @@ inline bool parse_boss_event_rules_json(
                 return false;
             }
             r.enabled = en_val->bool_value;
+        }
+
+        if (const ClassicJsonValue* id_val = obj.find("id")) {
+            if (id_val->type != ClassicJsonType::string ||
+                id_val->string_value.empty() ||
+                id_val->string_value.size() >= r.id.size()) {
+                out_error = "boss_events.json rule id must be a string of 1..47 chars";
+                return false;
+            }
+            std::memcpy(r.id.data(), id_val->string_value.data(), id_val->string_value.size());
+            r.id[id_val->string_value.size()] = '\0';
+        }
+
+        if (const ClassicJsonValue* min_clk_val = obj.find("min_clock")) {
+            if (min_clk_val->type != ClassicJsonType::number || !min_clk_val->is_integer ||
+                min_clk_val->int_value < -128 || min_clk_val->int_value > 255) {
+                out_error = "boss_events.json rule min_clock must be integer in -128..255";
+                return false;
+            }
+            r.min_clock = static_cast<std::int16_t>(min_clk_val->int_value);
+        }
+
+        if (const ClassicJsonValue* max_clk_val = obj.find("max_clock")) {
+            if (max_clk_val->type != ClassicJsonType::number || !max_clk_val->is_integer ||
+                max_clk_val->int_value < -128 || max_clk_val->int_value > 255) {
+                out_error = "boss_events.json rule max_clock must be integer in -128..255";
+                return false;
+            }
+            r.max_clock = static_cast<std::int16_t>(max_clk_val->int_value);
+        }
+
+        if (r.min_clock > r.max_clock) {
+            out_error = "boss_events.json rule min_clock cannot exceed max_clock";
+            return false;
+        }
+
+        if (const ClassicJsonValue* min_sd_val = obj.find("min_score_diff")) {
+            if (min_sd_val->type != ClassicJsonType::number || !min_sd_val->is_integer ||
+                min_sd_val->int_value < -99 || min_sd_val->int_value > 99) {
+                out_error = "boss_events.json rule min_score_diff must be integer in -99..99";
+                return false;
+            }
+            r.min_score_diff = static_cast<std::int8_t>(min_sd_val->int_value);
+        }
+
+        if (const ClassicJsonValue* max_sd_val = obj.find("max_score_diff")) {
+            if (max_sd_val->type != ClassicJsonType::number || !max_sd_val->is_integer ||
+                max_sd_val->int_value < -99 || max_sd_val->int_value > 99) {
+                out_error = "boss_events.json rule max_score_diff must be integer in -99..99";
+                return false;
+            }
+            r.max_score_diff = static_cast<std::int8_t>(max_sd_val->int_value);
+        }
+
+        if (r.min_score_diff > r.max_score_diff) {
+            out_error = "boss_events.json rule min_score_diff cannot exceed max_score_diff";
+            return false;
         }
 
         if (const ClassicJsonValue* eid_val = obj.find("emitter_id")) {
@@ -1739,6 +1816,10 @@ inline std::string serialize_boss_event_pack_json(
         }
         const BossEventRule& r = rlist[i];
         out += "{";
+        if (r.id[0] != '\0') {
+            out += "\"id\":" +
+                detail::escape_boss_pack_json_string(std::string_view(r.id.data())) + ",";
+        }
         out += "\"event_kind\":" +
             detail::escape_boss_pack_json_string(sim_presentation_event_kind_name(r.event_kind));
         out += ",\"min_intensity_x100\":" + std::to_string(r.min_intensity_x100);
@@ -1749,6 +1830,14 @@ inline std::string serialize_boss_event_pack_json(
         out += ",\"weather_override\":" +
             detail::escape_boss_pack_json_string(stadium_weather_kind_name(r.weather_override));
         out += ",\"camera_trauma_boost\":" + detail::format_boss_pack_float(r.camera_trauma_boost);
+        if (r.min_clock != -128 || r.max_clock != 255) {
+            out += ",\"min_clock\":" + std::to_string(static_cast<int>(r.min_clock));
+            out += ",\"max_clock\":" + std::to_string(static_cast<int>(r.max_clock));
+        }
+        if (r.min_score_diff != -99 || r.max_score_diff != 99) {
+            out += ",\"min_score_diff\":" + std::to_string(static_cast<int>(r.min_score_diff));
+            out += ",\"max_score_diff\":" + std::to_string(static_cast<int>(r.max_score_diff));
+        }
         if (r.emitter_id[0] != '\0') {
             out += ",\"emitter_id\":" +
                 detail::escape_boss_pack_json_string(std::string_view(r.emitter_id.data()));

@@ -499,8 +499,13 @@ void test_rebirth_showcase_kit_night_stadium_bloom_attach() {
     }
     check(has_night && has_snow && has_sunset,
         "rebirth_showcase_kit scripts.json exposes night_championship, stadium_snow, and dusk_sunset");
-    check(snap->has_boss_events && snap->boss_event_rule_count == 6u,
-        "rebirth_showcase_kit loads all 6 showcase rules from boss_events.json");
+    check(snap->has_boss_events && snap->boss_event_rule_count == 7u &&
+          std::string_view(snap->boss_event_rules[6].id.data()) == "late_clutch_overdrive" &&
+          snap->boss_event_rules[6].min_clock == 0 &&
+          snap->boss_event_rules[6].max_clock == 45 &&
+          snap->boss_event_rules[6].min_score_diff == -10 &&
+          snap->boss_event_rules[6].max_score_diff == -1,
+        "rebirth_showcase_kit loads all 7 showcase rules including conditional late_clutch_overdrive");
     check(snap->lighting_schedule.enabled && snap->lighting_schedule.count == 4u &&
           snap->lighting_schedule.keyframes[0].progress_pct == 0u &&
           snap->lighting_schedule.keyframes[3].progress_pct == 100u,

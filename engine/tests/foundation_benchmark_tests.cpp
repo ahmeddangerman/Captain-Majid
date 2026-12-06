@@ -386,11 +386,11 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
     const auto showcase_snap = watcher->active_snapshot();
     check(showcase_snap != nullptr && showcase_snap->custom_glsl_source.has_value() &&
           showcase_snap->custom_glsl_relative_path == "shaders/night_stadium_bloom.glsl" &&
-          showcase_snap->has_boss_events && showcase_snap->boss_event_rule_count == 6u &&
+          showcase_snap->has_boss_events && showcase_snap->boss_event_rule_count == 7u &&
           showcase_snap->lighting_schedule.enabled && showcase_snap->lighting_schedule.count == 4u &&
           showcase_snap->particle_emitters.count == 2u &&
           showcase_snap->pitch_zones.count == 2u,
-        "showcase kit supplies sandboxed night_stadium_bloom.glsl, 6 boss_events.json rules, 4 lighting_schedule keyframes, 2 particle_emitters, and 2 pitch_zones");
+        "showcase kit supplies sandboxed night_stadium_bloom.glsl, 7 boss_events.json rules, 4 lighting_schedule keyframes, 2 particle_emitters, and 2 pitch_zones");
 
     auto scratch = std::make_unique<FrameScratchArena>(128u * 1024u);
     auto persistent = std::make_unique<MatchPersistentArena>(256u * 1024u);
@@ -401,8 +401,8 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
     auto replay_fx = std::make_unique<MatchReplayFxRecorder>();
     auto boss_dispatcher = std::make_unique<agy::BossEventRuleDispatcher>();
     check(boss_dispatcher->set_rules(
-              showcase_snap->boss_event_rules.data(), showcase_snap->boss_event_rule_count) == 6u,
-        "benchmark loads all 6 boss_events.json rules cleanly");
+              showcase_snap->boss_event_rules.data(), showcase_snap->boss_event_rule_count) == 7u,
+        "benchmark loads all 7 boss_events.json rules cleanly");
     boss_dispatcher->set_emitter_profiles(showcase_snap->particle_emitters);
     boss_dispatcher->set_pitch_zones(showcase_snap->pitch_zones);
 
@@ -438,9 +438,9 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
         const auto rt_cmds = roundtrip_bridge.drain_commands();
         check(rt_cmds.size() == 1u &&
               apply_supervisory_command(rt_cmds[0], *ecs, &rt_sw, rt_shader, false, boss_dispatcher.get()) &&
-              boss_dispatcher->rule_count() == 6u &&
+              boss_dispatcher->rule_count() == 7u &&
               boss_dispatcher->pitch_zones().count == 2u,
-            "round-tripped import_fx_scene_json restores all 6 showcase rules and 2 pitch zones");
+            "round-tripped import_fx_scene_json restores all 7 showcase rules and 2 pitch zones");
         roundtrip_bridge.stop();
     }
 
@@ -771,7 +771,7 @@ void test_sprint4_architecture_invariants_and_original_lockout() {
             "all 10 read-only introspection RPCs succeed in Classic Original mode");
     }
 
-    // 2. All 18 Rebirth presentation mutation RPCs return -32001 when original_rules_locked == true.
+    // 2. All 19 Rebirth presentation mutation RPCs return -32001 when original_rules_locked == true.
     const char* mutation_rpcs[] = {
         "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"set_environment_lighting\",\"params\":{\"flash_alpha\":0.5}}",
         "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"spawn_point_light\",\"params\":{\"x\":100,\"y\":100}}",
@@ -790,7 +790,8 @@ void test_sprint4_architecture_invariants_and_original_lockout() {
         "{\"jsonrpc\":\"2.0\",\"id\":25,\"method\":\"reset_fx_scene\",\"params\":{}}",
         "{\"jsonrpc\":\"2.0\",\"id\":26,\"method\":\"set_pitch_zone\",\"params\":{\"id\":\"box\",\"min_x\":196,\"max_x\":248,\"min_y\":64,\"max_y\":176,\"archetype\":\"floodlight_surge\"}}",
         "{\"jsonrpc\":\"2.0\",\"id\":27,\"method\":\"clear_pitch_zones\",\"params\":{}}",
-        "{\"jsonrpc\":\"2.0\",\"id\":28,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":\"{\\\"schema_version\\\":1,\\\"rules\\\":[]}\"}}"
+        "{\"jsonrpc\":\"2.0\",\"id\":28,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":\"{\\\"schema_version\\\":1,\\\"rules\\\":[]}\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":29,\"method\":\"set_render_layers\",\"params\":{\"lights\":false}}"
     };
     for (const char* req : mutation_rpcs) {
         const std::string resp = rt->supervisory_bridge()->process_json_rpc_line(req);
