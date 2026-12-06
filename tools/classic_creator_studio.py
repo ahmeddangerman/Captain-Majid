@@ -16151,6 +16151,8 @@ class LiveEngineSupervisorClient:
         camera_height: float | None = None,
         dof_focal_distance: float | None = None,
         dof_strength: float | None = None,
+        horizon_fog_density: float | None = None,
+        ground_shadow_strength: float | None = None,
         dry_run: bool | None = None,
         timeout: float = 1.5,
     ) -> dict[str, Any]:
@@ -16161,6 +16163,8 @@ class LiveEngineSupervisorClient:
             ("camera_height", camera_height),
             ("dof_focal_distance", dof_focal_distance),
             ("dof_strength", dof_strength),
+            ("horizon_fog_density", horizon_fog_density),
+            ("ground_shadow_strength", ground_shadow_strength),
         ):
             if v is not None:
                 params[k] = float(v)
@@ -16279,6 +16283,10 @@ class LiveEngineSupervisorClient:
         require_possession: bool = True,
         cooldown_frames: int = 180,
         priority: int | None = None,
+        ambient_rig: str | None = None,
+        morph_frames: int | None = None,
+        shader_uniforms: dict[str, Any] | None = None,
+        hd2d_camera: dict[str, Any] | None = None,
         enabled: bool = True,
         dry_run: bool | None = None,
         timeout: float = 1.5,
@@ -16298,6 +16306,14 @@ class LiveEngineSupervisorClient:
             params["emitter_id"] = str(emitter_id)
         if priority is not None:
             params["priority"] = int(priority)
+        if ambient_rig is not None:
+            params["ambient_rig"] = str(ambient_rig)
+        if morph_frames is not None:
+            params["morph_frames"] = int(morph_frames)
+        if shader_uniforms is not None:
+            params["shader_uniforms"] = dict(shader_uniforms)
+        if hd2d_camera is not None:
+            params["hd2d_camera"] = dict(hd2d_camera)
         return self._call_mutation_rpc(method, params, dry_run=dry_run, timeout=timeout)
 
     def set_pitch_zone(
@@ -16313,6 +16329,10 @@ class LiveEngineSupervisorClient:
         require_possession: bool = True,
         cooldown_frames: int = 180,
         priority: int | None = None,
+        ambient_rig: str | None = None,
+        morph_frames: int | None = None,
+        shader_uniforms: dict[str, Any] | None = None,
+        hd2d_camera: dict[str, Any] | None = None,
         enabled: bool = True,
         dry_run: bool | None = None,
         timeout: float = 1.5,
@@ -16329,6 +16349,10 @@ class LiveEngineSupervisorClient:
             require_possession=require_possession,
             cooldown_frames=cooldown_frames,
             priority=priority,
+            ambient_rig=ambient_rig,
+            morph_frames=morph_frames,
+            shader_uniforms=shader_uniforms,
+            hd2d_camera=hd2d_camera,
             enabled=enabled,
             dry_run=dry_run,
             timeout=timeout,
@@ -16347,6 +16371,10 @@ class LiveEngineSupervisorClient:
         require_possession: bool = True,
         cooldown_frames: int = 180,
         priority: int | None = None,
+        ambient_rig: str | None = None,
+        morph_frames: int | None = None,
+        shader_uniforms: dict[str, Any] | None = None,
+        hd2d_camera: dict[str, Any] | None = None,
         enabled: bool = True,
         dry_run: bool | None = None,
         timeout: float = 1.5,
@@ -16363,6 +16391,10 @@ class LiveEngineSupervisorClient:
             require_possession=require_possession,
             cooldown_frames=cooldown_frames,
             priority=priority,
+            ambient_rig=ambient_rig,
+            morph_frames=morph_frames,
+            shader_uniforms=shader_uniforms,
+            hd2d_camera=hd2d_camera,
             enabled=enabled,
             dry_run=dry_run,
             timeout=timeout,
@@ -25229,6 +25261,10 @@ def _qt_types():
             self.hd2d_dof_dist_spin.setToolTip("HD-2D DoF focal distance (50..500)")
             self.hd2d_dof_strength_spin = self._make_float_spin(0.0, 1.0, 0.0, 0.05)
             self.hd2d_dof_strength_spin.setToolTip("HD-2D DoF blur strength (0..1)")
+            self.hd2d_horizon_fog_spin = self._make_float_spin(0.0, 1.0, 0.0, 0.05)
+            self.hd2d_horizon_fog_spin.setToolTip("HD-2D atmospheric horizon fog density (0..1)")
+            self.hd2d_ground_shadow_spin = self._make_float_spin(0.0, 1.0, 0.0, 0.05)
+            self.hd2d_ground_shadow_spin.setToolTip("HD-2D ground contact shadow strength (0..1)")
             self.apply_hd2d_camera_button = QPushButton("Apply HD-2D Camera")
             self.apply_hd2d_camera_button.clicked.connect(lambda: self.apply_hd2d_camera())
             cam_grid.addWidget(QLabel("HD2D Tilt/FOV/H"), 3, 0)
@@ -25238,7 +25274,10 @@ def _qt_types():
             cam_grid.addWidget(QLabel("DoF Dist/Str"), 4, 0)
             cam_grid.addWidget(self.hd2d_dof_dist_spin, 4, 1)
             cam_grid.addWidget(self.hd2d_dof_strength_spin, 4, 2)
-            cam_grid.addWidget(self.apply_hd2d_camera_button, 4, 3)
+            cam_grid.addWidget(QLabel("Fog / Shadow"), 5, 0)
+            cam_grid.addWidget(self.hd2d_horizon_fog_spin, 5, 1)
+            cam_grid.addWidget(self.hd2d_ground_shadow_spin, 5, 2)
+            cam_grid.addWidget(self.apply_hd2d_camera_button, 5, 3)
             ctrl_layout.addWidget(cam_box)
 
             zones_box = QGroupBox("Pitch Trigger Zones (NES 0..255)")
@@ -25273,6 +25312,10 @@ def _qt_types():
             zones_grid.addWidget(QLabel("Y0/Y1"), 2, 0)
             zones_grid.addWidget(self.zone_min_y_spin, 2, 1)
             zones_grid.addWidget(self.zone_max_y_spin, 2, 2)
+            self.zone_attach_hd2d_check = QCheckBox("Attach HD-2D Cam")
+            self.zone_attach_hd2d_check.setChecked(False)
+            self.zone_attach_hd2d_check.setToolTip("Attach active HD-2D Camera spinbox override onto this PitchTriggerZone")
+            zones_grid.addWidget(self.zone_attach_hd2d_check, 2, 3)
             zones_btns = QHBoxLayout()
             zones_btns.addWidget(self.apply_zone_button)
             zones_btns.addWidget(self.clear_zones_button)
@@ -25665,6 +25708,9 @@ def _qt_types():
             self.hd2d_height_spin.setValue(180.0)
             self.hd2d_dof_dist_spin.setValue(180.0)
             self.hd2d_dof_strength_spin.setValue(0.0)
+            self.hd2d_horizon_fog_spin.setValue(0.0)
+            self.hd2d_ground_shadow_spin.setValue(0.0)
+            self.zone_attach_hd2d_check.setChecked(False)
             self.connect_button.setText("Connect")
             self.status_label.setText("Disconnected")
             self._sync_controls_lock_state(connected=False, locked=True)
@@ -25958,11 +26004,17 @@ def _qt_types():
             rule_prio = int(rd.get("last_fired_rule_priority", 0) or 0)
             zone_prio = int(rd.get("last_triggered_zone_priority", 0) or 0)
             extra_diag = ""
-            if "ambient_rig_transitions" in rd or "shader_morph_triggers" in rd:
+            if (
+                "ambient_rig_transitions" in rd
+                or "shader_morph_triggers" in rd
+                or "hd2d_camera_triggers" in rd
+            ):
                 extra_diag = (
                     f" | rig_trans={int(rd.get('ambient_rig_transitions', 0) or 0)}"
                     f" | morph_trig={int(rd.get('shader_morph_triggers', 0) or 0)}"
                 )
+                if "hd2d_camera_triggers" in rd:
+                    extra_diag += f" | hd2d_trig={int(rd.get('hd2d_camera_triggers', 0) or 0)}"
             raw_per_rule = rd.get("per_rule_fires") if isinstance(rd.get("per_rule_fires"), list) else []
             ranked = sorted(
                 ((idx, int(val or 0)) for idx, val in enumerate(raw_per_rule) if int(val or 0) > 0),
@@ -26264,6 +26316,8 @@ def _qt_types():
                     f"HD2D: active={'true' if hd_active else 'false'}"
                     f" tilt={float(hd2d_src.get('pitch_tilt_deg', 0.0) or 0.0):.1f}"
                     f" dof={float(hd2d_src.get('dof_strength', 0.0) or 0.0):.2f}"
+                    f" fog={float(hd2d_src.get('horizon_fog_density', 0.0) or 0.0):.2f}"
+                    f" shadow={float(hd2d_src.get('ground_shadow_strength', 0.0) or 0.0):.2f}"
                 )
                 tooltip_parts.append(f"hd2d_camera: {json.dumps(hd2d_src, sort_keys=True)}")
                 self._apply_hd2d_camera_label(hd2d_src)
@@ -26328,10 +26382,12 @@ def _qt_types():
             h = float(hd.get("camera_height", 180.0) or 180.0)
             dist = float(hd.get("dof_focal_distance", 180.0) or 180.0)
             strength = float(hd.get("dof_strength", 0.0) or 0.0)
+            fog = float(hd.get("horizon_fog_density", 0.0) or 0.0)
+            shadow = float(hd.get("ground_shadow_strength", 0.0) or 0.0)
             self.hd2d_camera_label.setText(
                 f"HD2D Camera: active={'true' if active else 'false'} | "
                 f"tilt={tilt:.1f}deg | fov={fov:.1f} | h={h:.0f} | "
-                f"dof_dist={dist:.0f} | dof={strength:.2f}"
+                f"dof_dist={dist:.0f} | dof={strength:.2f} | fog={fog:.2f} | shadow={shadow:.2f}"
             )
 
         def _update_shader_uniforms_label(self) -> None:
@@ -26426,7 +26482,8 @@ def _qt_types():
                 (
                     f"{z['id']}({int(z.get('min_x', 0))}..{int(z.get('max_x', 0))},"
                     f"{int(z.get('min_y', 0))}..{int(z.get('max_y', 0))}"
-                    f"{(',prio=' + str(int(z['priority']))) if int(z.get('priority', 0) or 0) != 0 else ''})"
+                    f"{(',prio=' + str(int(z['priority']))) if int(z.get('priority', 0) or 0) != 0 else ''}"
+                    f"{',hd2d' if isinstance(z.get('hd2d_camera'), dict) else ''})"
                 )
                 for z in valid_zones[:4]
             ]
@@ -27074,6 +27131,8 @@ def _qt_types():
             camera_height: float | None = None,
             dof_focal_distance: float | None = None,
             dof_strength: float | None = None,
+            horizon_fog_density: float | None = None,
+            ground_shadow_strength: float | None = None,
             dry_run: bool | None = None,
         ) -> dict[str, Any] | None:
             eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
@@ -27082,6 +27141,8 @@ def _qt_types():
             eff_h = self.hd2d_height_spin.value() if camera_height is None else float(camera_height)
             eff_dist = self.hd2d_dof_dist_spin.value() if dof_focal_distance is None else float(dof_focal_distance)
             eff_str = self.hd2d_dof_strength_spin.value() if dof_strength is None else float(dof_strength)
+            eff_fog = self.hd2d_horizon_fog_spin.value() if horizon_fog_density is None else float(horizon_fog_density)
+            eff_shd = self.hd2d_ground_shadow_spin.value() if ground_shadow_strength is None else float(ground_shadow_strength)
             res = self._run_mutation(
                 "set_hd2d_camera",
                 lambda: self.client.set_hd2d_camera(
@@ -27090,6 +27151,8 @@ def _qt_types():
                     camera_height=eff_h,
                     dof_focal_distance=eff_dist,
                     dof_strength=eff_str,
+                    horizon_fog_density=eff_fog,
+                    ground_shadow_strength=eff_shd,
                     dry_run=True if eff_dry else None,
                 ),
             )
@@ -27105,6 +27168,7 @@ def _qt_types():
             self,
             *,
             priority: int | None = None,
+            hd2d_camera: dict[str, Any] | None = None,
             dry_run: bool | None = None,
         ) -> dict[str, Any] | None:
             zid = self.zone_id_edit.text().strip() or "custom_box_zone"
@@ -27115,6 +27179,17 @@ def _qt_types():
             arch = str(self.boss_archetype_combo.currentData() or "overdrive_aura")
             eid = self.emitter_combo.currentData()
             eff_prio = self.zone_priority_spin.value() if priority is None else int(priority)
+            eff_hd2d = hd2d_camera
+            if eff_hd2d is None and self.zone_attach_hd2d_check.isChecked():
+                eff_hd2d = {
+                    "pitch_tilt_deg": self.hd2d_pitch_tilt_spin.value(),
+                    "fov_deg": self.hd2d_fov_spin.value(),
+                    "camera_height": self.hd2d_height_spin.value(),
+                    "dof_focal_distance": self.hd2d_dof_dist_spin.value(),
+                    "dof_strength": self.hd2d_dof_strength_spin.value(),
+                    "horizon_fog_density": self.hd2d_horizon_fog_spin.value(),
+                    "ground_shadow_strength": self.hd2d_ground_shadow_spin.value(),
+                }
             eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
             res = self._run_mutation(
                 "set_pitch_zone",
@@ -27127,6 +27202,7 @@ def _qt_types():
                     archetype=arch,
                     emitter_id=str(eid) if eid else None,
                     priority=eff_prio if (eff_prio != 0 or priority is not None) else None,
+                    hd2d_camera=eff_hd2d,
                     dry_run=True if eff_dry else None,
                 ),
             )
@@ -27186,11 +27262,28 @@ def _qt_types():
             exp_morph = res.get("shader_morph") if isinstance(res.get("shader_morph"), dict) else (
                 parsed.get("shader_morph") if isinstance(parsed.get("shader_morph"), dict) else None
             )
+            exp_hd2d = res.get("hd2d_camera") if isinstance(res.get("hd2d_camera"), dict) else (
+                parsed.get("hd2d_camera") if isinstance(parsed.get("hd2d_camera"), dict) else None
+            )
+            rule_hd2d_ids = [
+                str(r.get("id") or "rule")
+                for r in (parsed.get("rules") or [])
+                if isinstance(r, dict) and isinstance(r.get("hd2d_camera"), dict)
+            ]
+            zone_hd2d_ids = [
+                str(z.get("id") or "zone")
+                for z in (parsed.get("pitch_zones") or [])
+                if isinstance(z, dict) and isinstance(z.get("hd2d_camera"), dict)
+            ]
             tip_parts = [f"export_fx_scene_json: {out_path.name} ({len(raw_json)} B)"]
             if exp_rig is not None:
                 tip_parts.append(f"ambient_rig: {json.dumps(exp_rig, sort_keys=True)}")
             if exp_morph is not None:
                 tip_parts.append(f"shader_morph: {json.dumps(exp_morph, sort_keys=True)}")
+            if exp_hd2d is not None:
+                tip_parts.append(f"hd2d_camera: {json.dumps(exp_hd2d, sort_keys=True)}")
+            if rule_hd2d_ids or zone_hd2d_ids:
+                tip_parts.append(f"rule_hd2d={rule_hd2d_ids} | zone_hd2d={zone_hd2d_ids}")
             self.export_fx_scene_button.setToolTip("\n".join(tip_parts))
             self.status_label.setText(f"Exported live FX JSON -> {out_path.name} ({len(raw_json)} B)")
             return {
@@ -27200,6 +27293,9 @@ def _qt_types():
                 "schema_version": int(res.get("schema_version", parsed.get("schema_version", 1)) or 1),
                 **({"ambient_rig": exp_rig} if exp_rig is not None else {}),
                 **({"shader_morph": exp_morph} if exp_morph is not None else {}),
+                **({"hd2d_camera": exp_hd2d} if exp_hd2d is not None else {}),
+                "rule_hd2d_count": len(rule_hd2d_ids),
+                "zone_hd2d_count": len(zone_hd2d_ids),
             }
 
         def diff_fx_scene(
@@ -27276,6 +27372,7 @@ def _qt_types():
                     "environment_changed",
                     "ambient_rig_changed",
                     "shader_morph_changed",
+                    "hd2d_camera_changed",
                 )
                 if bool(res.get(k, False))
             ]
@@ -27290,7 +27387,8 @@ def _qt_types():
                 f"live_digest={res.get('live_digest', '')}\n"
                 f"candidate_digest={res.get('candidate_digest', '')}\n"
                 f"ambient_rig_changed={bool(res.get('ambient_rig_changed', False))} | "
-                f"shader_morph_changed={bool(res.get('shader_morph_changed', False))}\n"
+                f"shader_morph_changed={bool(res.get('shader_morph_changed', False))} | "
+                f"hd2d_camera_changed={bool(res.get('hd2d_camera_changed', False))}\n"
                 f"changed_flags=[{flags_txt}]"
             )
             self.status_label.setText(badge)
@@ -27476,6 +27574,9 @@ def _qt_types():
                 self.hd2d_height_spin.setValue(180.0)
                 self.hd2d_dof_dist_spin.setValue(180.0)
                 self.hd2d_dof_strength_spin.setValue(0.0)
+                self.hd2d_horizon_fog_spin.setValue(0.0)
+                self.hd2d_ground_shadow_spin.setValue(0.0)
+                self.zone_attach_hd2d_check.setChecked(False)
                 self._set_render_layer_inputs(None)
                 self.refresh_telemetry()
                 self.boss_banner_label.setText("FX Scene Reset: clean Rebirth baseline.")
