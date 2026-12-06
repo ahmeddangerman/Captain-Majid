@@ -401,6 +401,96 @@ void test_serialize_replay_fx_keyframes_json_determinism() {
         "serialize_replay_fx_keyframes_json_filtered honors min_frame, max_frame, and kind reason bitmask");
 }
 
+void test_incremental_replay_fx_cursor_concatenation_and_range_parity() {
+    auto rec = std::make_unique<MatchReplayFxRecorder>();
+    struct KfSpec {
+        std::uint64_t seq;
+        std::uint8_t weather;
+        bool boss;
+        bool glsl_active;
+        std::uint32_t glsl_rev;
+        bool major;
+    };
+    const KfSpec specs[] = {
+        {10u, 1u, false, false, 0u, false}, // weather_change
+        {20u, 1u, true,  false, 0u, false}, // boss_moment
+        {30u, 1u, false, true,  1u, false}, // custom_glsl_reload
+        {40u, 1u, false, true,  1u, true},  // major_sim_event
+        {50u, 2u, false, true,  1u, false}, // weather_change
+        {60u, 2u, true,  true,  2u, true},  // boss_moment + custom_glsl_reload + major_sim_event
+        {70u, 0u, false, false, 2u, false}, // weather_change + custom_glsl_reload
+    };
+    for (const KfSpec& sp : specs) {
+        ReplayFxObserveInputs in{};
+        in.step_sequence = sp.seq;
+        in.weather_kind_id = sp.weather;
+        in.boss_moment_triggered = sp.boss;
+        in.boss_archetype_id = sp.boss ? 2u : kReplayFxBossArchetypeNone;
+        in.custom_glsl_active = sp.glsl_active;
+        in.custom_glsl_revision = sp.glsl_rev;
+        in.has_major_sim_event = sp.major;
+        check(rec->record_if_triggered(in, true), "recorded cursor parity keyframe");
+    }
+
+    auto collect_seqs = [&](std::optional<std::uint64_t> min_frame,
+                            std::optional<std::uint64_t> max_frame,
+                            std::optional<std::uint8_t> mask,
+                            std::size_t page_limit) {
+        std::vector<std::uint64_t> out;
+        std::optional<std::uint64_t> cursor;
+        for (int guard = 0; guard < 16; ++guard) {
+            std::size_t cnt = 0u;
+            const std::string page_json = serialize_replay_fx_keyframes_json_filtered(
+                *rec, cursor, page_limit, &cnt, min_frame, max_frame, mask);
+            const ClassicJsonParseResult p = parse_classic_json(page_json);
+            const ClassicJsonValue* arr = p.ok ? p.root.find("keyframes") : nullptr;
+            check(p.ok && arr != nullptr && arr->array_value.size() == cnt,
+                "cursor page parses cleanly with matching count");
+            if (arr == nullptr || cnt == 0u) {
+                break;
+            }
+            for (const ClassicJsonValue& item : arr->array_value) {
+                const ClassicJsonValue* sv = item.find("sequence");
+                check(sv != nullptr && sv->is_integer, "page keyframe contains integer sequence");
+                if (sv == nullptr) {
+                    throw std::runtime_error("page keyframe missing sequence");
+                }
+                const std::uint64_t s = static_cast<std::uint64_t>(sv->int_value);
+                out.push_back(s);
+                cursor = s;
+            }
+            if (cnt < page_limit) {
+                break;
+            }
+        }
+        return out;
+    };
+
+    const std::vector<std::uint64_t> full_unfiltered =
+        collect_seqs(std::nullopt, std::nullopt, std::nullopt, kReplayFxKeyframeCapacity);
+    const std::vector<std::uint64_t> paged_limit2 =
+        collect_seqs(std::nullopt, std::nullopt, std::nullopt, 2u);
+    check(full_unfiltered == std::vector<std::uint64_t>({10u, 20u, 30u, 40u, 50u, 60u, 70u}) &&
+          paged_limit2 == full_unfiltered,
+        "cursor-paged limit=2 concatenation matches unfiltered stream losslessly");
+
+    const std::vector<std::uint64_t> win_full =
+        collect_seqs(20ull, 60ull, std::nullopt, kReplayFxKeyframeCapacity);
+    const std::vector<std::uint64_t> win_paged =
+        collect_seqs(20ull, 60ull, std::nullopt, 2u);
+    check(win_full == std::vector<std::uint64_t>({20u, 30u, 40u, 50u, 60u}) &&
+          win_paged == win_full,
+        "window-constrained [20, 60] cursor pagination matches unfiltered window losslessly");
+
+    const std::vector<std::uint64_t> boss_paged =
+        collect_seqs(std::nullopt, std::nullopt, kReplayFxReasonBossMoment, 1u);
+    const std::vector<std::uint64_t> glsl_paged =
+        collect_seqs(std::nullopt, std::nullopt, kReplayFxReasonCustomGlslReload, 2u);
+    check(boss_paged == std::vector<std::uint64_t>({20u, 60u}) &&
+          glsl_paged == std::vector<std::uint64_t>({30u, 60u, 70u}),
+        "kind-filtered cursor pagination isolates boss_moment and custom_glsl_reload losslessly");
+}
+
 } // namespace
 
 int main() {
@@ -410,6 +500,7 @@ int main() {
         test_rebirth_runtime_triggers_particles_rings_spotlights_and_shake();
         test_match_replay_fx_recorder_ring_triggers_and_original_lock();
         test_serialize_replay_fx_keyframes_json_determinism();
+        test_incremental_replay_fx_cursor_concatenation_and_range_parity();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

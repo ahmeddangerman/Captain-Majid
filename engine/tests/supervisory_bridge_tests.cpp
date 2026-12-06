@@ -2726,6 +2726,183 @@ void test_multi_pack_reload_mod_pack_atomic_rollback_and_digest_invariance() {
     bridge.stop();
 }
 
+void test_incremental_export_replay_fx_cursor_parity_across_shader_and_rollback() {
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() /
+        ("cmj_sb_cursor_" + std::to_string(static_cast<unsigned long long>(
+                                 std::chrono::steady_clock::now().time_since_epoch().count())));
+    struct Cleanup {
+        std::filesystem::path p;
+        ~Cleanup() {
+            std::error_code ec;
+            std::filesystem::remove_all(p, ec);
+        }
+    } cleanup{root};
+    const std::filesystem::path good_pack = root / "good";
+    const std::filesystem::path bad_pack = root / "bad";
+    std::filesystem::create_directories(good_pack / "shaders");
+    std::filesystem::create_directories(bad_pack / "shaders");
+
+    auto write_text = [](const std::filesystem::path& p, const std::string& s) {
+        std::ofstream f(p, std::ios::binary | std::ios::trunc);
+        f << s;
+    };
+    const char* valid_glsl =
+        "#version 330 core\nin vec2 vTexCoord; out vec4 FragColor;\nuniform sampler2D uTexture;\n"
+        "uniform float u_bloom_boost;\nvoid main(){ FragColor = texture(uTexture, vTexCoord); }\n";
+    write_text(good_pack / "manifest.json",
+        "{\"schema_version\":1,\"pack_id\":\"cursor.good\",\"version\":\"1.0.0\","
+        "\"title\":{\"en\":\"G\",\"ar\":\"ج\",\"ja\":\"G\"},"
+        "\"author\":\"QA\",\"license\":\"MIT\",\"target_engine_api\":\"1.0.0\","
+        "\"layers\":{\"rules\":\"rules.json\",\"shader\":\"shader_preset.json\"}}");
+    write_text(good_pack / "rules.json", "{\"schema_version\":1,\"preset\":\"original\"}");
+    write_text(good_pack / "shader_preset.json",
+        "{\"id\":\"custom_external\",\"name\":\"good_sh\",\"shader_language\":\"glsl_330\","
+        "\"external_shader_path\":\"shaders/fx.glsl\",\"bloom_strength\":0.3}");
+    write_text(good_pack / "shaders" / "fx.glsl", valid_glsl);
+    write_text(good_pack / "boss_events.json", "{\"schema_version\":1,\"rules\":[]}");
+
+    write_text(bad_pack / "manifest.json",
+        "{\"schema_version\":1,\"pack_id\":\"cursor.bad\",\"version\":\"1.0.0\","
+        "\"title\":{\"en\":\"B\",\"ar\":\"ب\",\"ja\":\"B\"},"
+        "\"author\":\"QA\",\"license\":\"MIT\",\"target_engine_api\":\"1.0.0\","
+        "\"layers\":{\"rules\":\"rules.json\",\"shader\":\"shader_preset.json\"}}");
+    write_text(bad_pack / "rules.json", "{\"schema_version\":1,\"preset\":\"original\"}");
+    write_text(bad_pack / "shader_preset.json",
+        "{\"id\":\"custom_external\",\"name\":\"bad_sh\",\"shader_language\":\"glsl_330\","
+        "\"external_shader_path\":\"shaders/fx.glsl\",\"bloom_strength\":0.3}");
+    write_text(bad_pack / "shaders" / "fx.glsl",
+        "#version 330 core\nout vec4 FragColor; void main(){ while(true){} FragColor=vec4(1.0); }\n");
+
+    HotReloadWatcher watcher;
+    std::string err;
+    check(watcher.attach(good_pack, err, 0u, false), "attach good_pack for cursor parity test");
+
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto disp = std::make_unique<agy::BossEventRuleDispatcher>();
+    auto rec = std::make_unique<MatchReplayFxRecorder>();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    ClassicShaderPreset shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+
+    SupervisoryBridge bridge(0u, false);
+    bridge.set_original_rules_locked(false);
+    bridge.set_hot_reload_watcher(&watcher);
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(disp.get());
+    bridge.set_replay_fx_recorder(rec.get());
+    check(bridge.start(), "bridge starts for incremental cursor parity test");
+
+    // Record 5 replay FX keyframes interleaved with live shader/uniform tuning and rejected reload_mod_pack.
+    auto record_step = [&](std::uint64_t seq, std::uint8_t weather, bool boss, bool glsl_active, std::uint32_t glsl_rev, bool major) {
+        ReplayFxObserveInputs in{};
+        in.step_sequence = seq;
+        in.weather_kind_id = weather;
+        in.boss_moment_triggered = boss;
+        in.boss_archetype_id = boss ? 1u : kReplayFxBossArchetypeNone;
+        in.custom_glsl_active = glsl_active;
+        in.custom_glsl_revision = glsl_rev;
+        in.has_major_sim_event = major;
+        check(rec->record_if_triggered(in, true), "cursor parity recorded keyframe");
+    };
+    record_step(12u, 1u, false, false, 0u, false);
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":950,\"method\":\"set_custom_shader\",\"params\":{\"shader_name\":\"fx\"}}")
+              .find("\"accepted\":true") != std::string::npos,
+        "cursor parity live set_custom_shader accepted");
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":951,\"method\":\"set_shader_uniforms\",\"params\":{\"bloom_boost\":1.3,\"grade_warmth\":0.4}}")
+              .find("\"accepted\":true") != std::string::npos,
+        "cursor parity live set_shader_uniforms accepted");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, nullptr, shader, false, disp.get()),
+            "cursor parity applies shader & uniform commands");
+    }
+    record_step(24u, 1u, false, true, 1u, false);
+    record_step(36u, 1u, true, true, 1u, false);
+
+    // Rejected reload_mod_pack (while loop) must NOT alter buffered keyframes or digest!
+    const std::uint64_t pre_rb_digest = ecs->compute_fx_scene_digest();
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":952,\"method\":\"reload_mod_pack\",\"params\":{\"path\":" +
+              escape_rpc_string(bad_pack.u8string()) + "}}")
+              .find("\"rolled_back\":true") != std::string::npos &&
+          rec->keyframe_count() == 3u &&
+          ecs->compute_fx_scene_digest() == pre_rb_digest,
+        "rejected reload_mod_pack leaves replay FX buffer and digest untouched");
+
+    record_step(48u, 2u, false, true, 1u, true);
+    record_step(60u, 2u, true, true, 2u, true);
+
+    auto collect_rpc_cursor = [&](std::optional<std::uint64_t> min_f,
+                                  std::optional<std::uint64_t> max_f,
+                                  const char* kind_str,
+                                  std::size_t limit) {
+        std::vector<std::uint64_t> seqs;
+        std::optional<std::uint64_t> cursor;
+        for (int guard = 0; guard < 16; ++guard) {
+            std::string p = "{\"limit\":" + std::to_string(limit);
+            if (cursor.has_value()) {
+                p += ",\"since_sequence\":" + std::to_string(*cursor);
+            }
+            if (min_f.has_value()) {
+                p += ",\"min_frame\":" + std::to_string(*min_f);
+            }
+            if (max_f.has_value()) {
+                p += ",\"max_frame\":" + std::to_string(*max_f);
+            }
+            if (kind_str != nullptr) {
+                p += ",\"kind\":\"" + std::string(kind_str) + "\"";
+            }
+            p += "}";
+            const std::string rpc = bridge.process_json_rpc_line(
+                "{\"jsonrpc\":\"2.0\",\"id\":960,\"method\":\"export_replay_fx\",\"params\":" + p + "}");
+            const ClassicJsonParseResult outer = parse_classic_json(rpc);
+            const ClassicJsonValue* res = outer.ok ? outer.root.find("result") : nullptr;
+            const ClassicJsonValue* inner_str = (res != nullptr) ? res->find("json") : nullptr;
+            const ClassicJsonValue* kcount = (res != nullptr) ? res->find("keyframe_count") : nullptr;
+            check(outer.ok && res != nullptr && inner_str != nullptr && kcount != nullptr,
+                "export_replay_fx cursor page returned valid JSON result");
+            const std::size_t cnt = static_cast<std::size_t>(kcount->int_value);
+            if (cnt == 0u) {
+                break;
+            }
+            const ClassicJsonParseResult inner = parse_classic_json(inner_str->string_value);
+            const ClassicJsonValue* arr = inner.ok ? inner.root.find("keyframes") : nullptr;
+            check(inner.ok && arr != nullptr && arr->array_value.size() == cnt,
+                "inner replay FX JSON keyframes array matches keyframe_count");
+            for (const ClassicJsonValue& item : arr->array_value) {
+                const std::uint64_t s = static_cast<std::uint64_t>(item.find("sequence")->int_value);
+                seqs.push_back(s);
+                cursor = s;
+            }
+            if (cnt < limit) {
+                break;
+            }
+        }
+        return seqs;
+    };
+
+    const std::vector<std::uint64_t> full_all = collect_rpc_cursor(std::nullopt, std::nullopt, "all", 128u);
+    const std::vector<std::uint64_t> paged_all = collect_rpc_cursor(std::nullopt, std::nullopt, "all", 2u);
+    check(full_all == std::vector<std::uint64_t>({12u, 24u, 36u, 48u, 60u}) &&
+          paged_all == full_all,
+        "export_replay_fx limit=2 cursor streaming matches unfiltered export losslessly");
+
+    const std::vector<std::uint64_t> paged_win = collect_rpc_cursor(24ull, 55ull, nullptr, 1u);
+    const std::vector<std::uint64_t> paged_boss = collect_rpc_cursor(std::nullopt, std::nullopt, "boss_moment", 1u);
+    check(paged_win == std::vector<std::uint64_t>({24u, 36u, 48u}) &&
+          paged_boss == std::vector<std::uint64_t>({36u, 60u}),
+        "windowed & boss_moment cursor streaming isolate exact subsequences");
+
+    // Read-only cursor streaming stays allowed in Classic Original mode.
+    bridge.set_original_rules_locked(true);
+    const std::vector<std::uint64_t> orig_paged = collect_rpc_cursor(24ull, 55ull, "all", 2u);
+    check(orig_paged == std::vector<std::uint64_t>({24u, 36u, 48u}),
+        "incremental export_replay_fx cursor streaming remains allowed read-only in Original mode");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -2755,6 +2932,7 @@ int main() {
         test_universal_dry_run_spot_light_weather_and_emitter_parity();
         test_replay_fx_window_filtering_and_set_shader_uniforms();
         test_multi_pack_reload_mod_pack_atomic_rollback_and_digest_invariance();
+        test_incremental_export_replay_fx_cursor_parity_across_shader_and_rollback();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

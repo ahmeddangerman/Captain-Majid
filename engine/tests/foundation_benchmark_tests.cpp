@@ -2546,6 +2546,251 @@ void test_sprint11_wave_c_multi_pack_rollback_30k_benchmark() {
               << "\n";
 }
 
+void test_sprint11_wave_d_30k_incremental_export_benchmark() {
+    std::filesystem::path showcase_dir;
+    for (const auto& cand : {
+             std::filesystem::path("examples/rebirth_showcase_kit"),
+             std::filesystem::path("../examples/rebirth_showcase_kit"),
+             std::filesystem::path("../../examples/rebirth_showcase_kit"),
+             std::filesystem::path("../../../examples/rebirth_showcase_kit")}) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(cand, ec)) {
+            showcase_dir = cand;
+            break;
+        }
+    }
+    check(!showcase_dir.empty(), "examples/rebirth_showcase_kit located for Sprint 11 D benchmark");
+
+    const std::filesystem::path temp_root =
+        std::filesystem::temp_directory_path() /
+        ("cmj_bench_s11d_" + std::to_string(static_cast<unsigned long long>(
+                                 std::chrono::steady_clock::now().time_since_epoch().count())));
+    struct TempCleanup {
+        std::filesystem::path p;
+        ~TempCleanup() {
+            std::error_code ec;
+            std::filesystem::remove_all(p, ec);
+        }
+    } cleanup{temp_root};
+    const std::filesystem::path good_pack = temp_root / "good";
+    const std::filesystem::path bad_pack = temp_root / "bad";
+    std::filesystem::create_directories(good_pack / "shaders");
+    std::filesystem::create_directories(bad_pack / "shaders");
+
+    auto write_text = [](const std::filesystem::path& p, const std::string& s) {
+        std::ofstream f(p, std::ios::binary | std::ios::trunc);
+        f << s;
+    };
+    write_text(good_pack / "manifest.json",
+        "{\"schema_version\":1,\"pack_id\":\"bench.s11d\",\"version\":\"1.0.0\","
+        "\"title\":{\"en\":\"S11D\",\"ar\":\"اختبار\",\"ja\":\"テスト\"},"
+        "\"author\":\"QA\",\"license\":\"MIT\",\"target_engine_api\":\"1.0.0\","
+        "\"layers\":{\"rules\":\"rules.json\",\"shader\":\"shader_preset.json\"}}");
+    write_text(good_pack / "rules.json", "{\"schema_version\":1,\"preset\":\"original\"}");
+    write_text(good_pack / "shader_preset.json",
+        "{\"id\":\"custom_external\",\"name\":\"s11d_fx\",\"shader_language\":\"glsl_330\","
+        "\"external_shader_path\":\"shaders/night_stadium_bloom.glsl\",\"bloom_strength\":0.42}");
+    for (const char* sh : {"night_stadium_bloom.glsl", "retro_scanlines_vignette.glsl", "stadium_golden_hour.glsl"}) {
+        std::filesystem::copy_file(
+            showcase_dir / "shaders" / sh,
+            good_pack / "shaders" / sh,
+            std::filesystem::copy_options::overwrite_existing);
+    }
+    std::filesystem::copy_file(
+        showcase_dir / "boss_events.json",
+        good_pack / "boss_events.json",
+        std::filesystem::copy_options::overwrite_existing);
+
+    write_text(bad_pack / "manifest.json",
+        "{\"schema_version\":1,\"pack_id\":\"bench.s11d.bad\",\"version\":\"1.0.0\","
+        "\"title\":{\"en\":\"Bad\",\"ar\":\"خطأ\",\"ja\":\"エラー\"},"
+        "\"author\":\"QA\",\"license\":\"MIT\",\"target_engine_api\":\"1.0.0\","
+        "\"layers\":{\"rules\":\"rules.json\",\"shader\":\"shader_preset.json\"}}");
+    write_text(bad_pack / "rules.json", "{\"schema_version\":1,\"preset\":\"original\"}");
+    write_text(bad_pack / "shader_preset.json",
+        "{\"id\":\"custom_external\",\"name\":\"bad_sh\",\"shader_language\":\"glsl_330\","
+        "\"external_shader_path\":\"shaders/bad.glsl\",\"bloom_strength\":0.42}");
+    write_text(bad_pack / "shaders" / "bad.glsl",
+        "#version 330 core\nout vec4 FragColor; void main(){ while(true){} FragColor=vec4(1.0); }\n");
+
+    struct Sprint11DOutcome {
+        std::size_t allocs = 0u;
+        long long elapsed_us = 0;
+        std::uint64_t rule_fires = 0u;
+        std::array<char, 17> digest_hex{};
+        bool cursor_parity_ok = false;
+    };
+
+    auto run_sprint11d = [&]() -> Sprint11DOutcome {
+        ClassicFoundationHostConfig cfg{};
+        cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+        cfg.original_rules_locked = false;
+        cfg.supervisory_port.reset();
+        cfg.hot_reload_poll_interval_ms = 250u;
+        cfg.auto_poll_hot_reload_on_end_frame = false;
+
+        auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+        check(rt->initialize(cfg), "Sprint 11 D runtime initializes");
+        std::string err;
+        check(rt->attach_mod_pack(good_pack, err, 1000u) && err.empty(),
+            "Sprint 11 D attaches showcase pack");
+
+        SupervisoryBridge bridge(0u, false);
+        bridge.set_original_rules_locked(false);
+        bridge.set_hot_reload_watcher(&rt->hot_reload_watcher());
+        bridge.set_presentation_ecs(&rt->ecs());
+        bridge.set_boss_event_dispatcher(&rt->boss_event_dispatcher());
+        bridge.set_sim_event_bus(&rt->sim_event_bus());
+        bridge.set_replay_fx_recorder(&rt->replay_fx_recorder());
+        check(bridge.start(), "Sprint 11 D bridge starts");
+        ClassicShaderPreset active_shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+
+        // Exercise shader swap + uniform tuning + rejected reload rollback before steady 30k loop.
+        check(bridge.process_json_rpc_line(
+                  "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"set_custom_shader\",\"params\":{\"shader_name\":\"stadium_golden_hour\"}}")
+                  .find("\"accepted\":true") != std::string::npos,
+            "Sprint 11 D switches to stadium_golden_hour");
+        check(bridge.process_json_rpc_line(
+                  "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"set_shader_uniforms\",\"params\":{\"bloom_boost\":1.2,\"vignette_strength\":0.5,\"grade_warmth\":0.3}}")
+                  .find("\"accepted\":true") != std::string::npos,
+            "Sprint 11 D applies live shader uniforms");
+        for (const auto& cmd : bridge.drain_commands()) {
+            check(apply_supervisory_command(
+                      cmd, rt->ecs(), nullptr, active_shader, false, &rt->boss_event_dispatcher()),
+                "Sprint 11 D applies pre-loop commands");
+        }
+        const std::uint64_t digest_before_rb = rt->ecs().compute_fx_scene_digest();
+        check(bridge.process_json_rpc_line(
+                  "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"reload_mod_pack\",\"params\":{\"path\":\"" +
+                  bad_pack.generic_string() + "\"}}")
+                  .find("\"rolled_back\":true") != std::string::npos &&
+              bridge.drain_commands().empty() &&
+              rt->ecs().compute_fx_scene_digest() == digest_before_rb,
+            "Sprint 11 D rejected reload_mod_pack preserves digest cleanly");
+
+        auto st = std::make_unique<MatchRuntimeState>();
+        MatchStepResult step{};
+        st->session.current.clock.remaining = 28u;
+        st->session.score = MatchScoreContext{1u, 2u, 0u};
+        st->session.current.field.ball_owner = 10u;
+        st->session.current.field.ball_x = 208u;
+        st->session.current.field.ball_y = 114u;
+        SpecialMoveSessionContext sm{};
+        sm.move_cost43f = static_cast<std::uint16_t>(220u);
+        st->session.special_move_context = sm;
+
+        const std::uint64_t t_base = HotReloadWatcher::steady_clock_ms() + 1000u;
+        rt->poll_hot_reload(t_base, false);
+        for (std::uint64_t w = 1u; w <= 240u; ++w) {
+            st->last_sequence = w;
+            st->session.phase =
+                (w % 45u == 1u) ? FieldSessionPhase::shot_flight_pending : FieldSessionPhase::field;
+            rt->begin_frame();
+            rt->tick(t_base + 1u + (w % 199u));
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, true);
+            rt->end_frame(60.0);
+        }
+        rt->boss_event_dispatcher().reset();
+
+        g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+        g_track_thread_heap_allocs = true;
+        const auto t0 = std::chrono::steady_clock::now();
+
+        for (std::uint64_t f = 1u; f <= 30000u; ++f) {
+            st->last_sequence = 300u + f;
+            st->session.phase =
+                (f % 45u == 1u) ? FieldSessionPhase::shot_flight_pending : FieldSessionPhase::field;
+            const ShaderUniformTuning step_tuning{
+                0.6f + 0.4f * static_cast<float>(f % 3u),
+                0.2f * static_cast<float>(f % 4u),
+                (f % 2u == 0u) ? 0.25f : -0.15f};
+            rt->set_shader_tuning(step_tuning);
+            rt->begin_frame();
+            rt->tick(t_base + 1u + (f % 199u));
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, true);
+            const PresentationEcsEntitySummary pod_sum =
+                rt->ecs().entity_summary("shaders/stadium_golden_hour.glsl", 0x11223344ULL);
+            check(pod_sum.custom_glsl_active && pod_sum.shader_tuning.bloom_boost >= 0.6f,
+                "Sprint 11 D POD entity_summary zero-alloc check");
+            rt->end_frame(60.0);
+        }
+
+        const auto t1 = std::chrono::steady_clock::now();
+        g_track_thread_heap_allocs = false;
+        const std::size_t loop_allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+
+        // Verify incremental export_replay_fx cursor streaming parity vs unfiltered export post-loop.
+        auto fetch_seqs = [&](std::size_t page_limit) {
+            std::vector<std::uint64_t> seqs;
+            std::optional<std::uint64_t> cursor;
+            for (int guard = 0; guard < 64; ++guard) {
+                std::string req = "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"export_replay_fx\",\"params\":{\"limit\":" +
+                    std::to_string(page_limit);
+                if (cursor.has_value()) {
+                    req += ",\"since_sequence\":" + std::to_string(*cursor);
+                }
+                req += "}}";
+                const std::string resp = bridge.process_json_rpc_line(req);
+                const ClassicJsonParseResult outer = parse_classic_json(resp);
+                const ClassicJsonValue* res = outer.ok ? outer.root.find("result") : nullptr;
+                const ClassicJsonValue* inner_j = (res != nullptr) ? res->find("json") : nullptr;
+                const ClassicJsonValue* kc = (res != nullptr) ? res->find("keyframe_count") : nullptr;
+                if (!outer.ok || res == nullptr || inner_j == nullptr || kc == nullptr) {
+                    return std::vector<std::uint64_t>{};
+                }
+                const std::size_t cnt = static_cast<std::size_t>(kc->int_value);
+                if (cnt == 0u) {
+                    break;
+                }
+                const ClassicJsonParseResult inner = parse_classic_json(inner_j->string_value);
+                const ClassicJsonValue* arr = inner.ok ? inner.root.find("keyframes") : nullptr;
+                if (!inner.ok || arr == nullptr || arr->array_value.size() != cnt) {
+                    return std::vector<std::uint64_t>{};
+                }
+                for (const ClassicJsonValue& it : arr->array_value) {
+                    const std::uint64_t s = static_cast<std::uint64_t>(it.find("sequence")->int_value);
+                    seqs.push_back(s);
+                    cursor = s;
+                }
+                if (cnt < page_limit) {
+                    break;
+                }
+            }
+            return seqs;
+        };
+        const std::vector<std::uint64_t> unfilt = fetch_seqs(kReplayFxKeyframeCapacity);
+        const std::vector<std::uint64_t> paged = fetch_seqs(5u);
+
+        const SupervisoryTelemetrySnapshot snap = rt->current_telemetry_snapshot();
+        Sprint11DOutcome out{};
+        out.allocs = loop_allocs;
+        out.elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+        out.rule_fires = rt->boss_event_dispatcher().telemetry().total_rule_fires;
+        out.digest_hex = snap.arena_telemetry.fx_scene_digest;
+        out.cursor_parity_ok = !unfilt.empty() && unfilt == paged;
+
+        bridge.stop();
+        rt->shutdown();
+        return out;
+    };
+
+    const Sprint11DOutcome d1 = run_sprint11d();
+    const Sprint11DOutcome d2 = run_sprint11d();
+    check(d1.allocs == 0u && d2.allocs == 0u,
+        "Sprint 11 Wave D 30k steady loop performs strictly 0 heap allocations");
+    check(d1.cursor_parity_ok && d2.cursor_parity_ok &&
+          d1.rule_fires > 0u && d1.rule_fires == d2.rule_fires &&
+          d1.digest_hex == d2.digest_hex,
+        "Sprint 11 Wave D confirms lossless cursor export parity and bit-identical digests across runs");
+
+    std::cout << "[BENCH_SPRINT11_D_30K] run1_us=" << d1.elapsed_us
+              << " run2_us=" << d2.elapsed_us
+              << " allocs=" << d1.allocs
+              << " rule_fires=" << d1.rule_fires
+              << " digest=" << d1.digest_hex.data()
+              << "\n";
+}
+
 } // namespace
 
 int main() {
@@ -2564,6 +2809,7 @@ int main() {
         test_sprint10_wave_d_30k_stress_benchmark();
         test_sprint11_wave_b_30k_zero_alloc_benchmark();
         test_sprint11_wave_c_multi_pack_rollback_30k_benchmark();
+        test_sprint11_wave_d_30k_incremental_export_benchmark();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";
