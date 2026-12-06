@@ -2701,6 +2701,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "check_tactics_subs_and_condition_edges_original.py",
             "check_aerial_volleys_and_keeper_charge_original.py",
             "check_wall_block_and_added_time_original.py",
+            "check_keeper_catch_crit_and_fatigue_decay_original.py",
         ):
             rom_diff_script = repo_root / "tools" / script_name
             if rom_diff_script.is_file():

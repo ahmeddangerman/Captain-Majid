@@ -152,6 +152,15 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--xp-stats-batch") {
         return captain::research::run_foul_and_clock_pack_batch("xpstats", argv[2]);
     }
+    if (argc == 3 && std::string(argv[1]) == "--keeper-crit-batch") {
+        return captain::research::run_foul_and_clock_pack_batch("keepercrit", argv[2]);
+    }
+    if (argc == 3 && std::string(argv[1]) == "--energy-fatigue-batch") {
+        return captain::research::run_foul_and_clock_pack_batch("energyfatigue", argv[2]);
+    }
+    if (argc == 3 && std::string(argv[1]) == "--restart-placement-batch") {
+        return captain::research::run_foul_and_clock_pack_batch("restartplacement", argv[2]);
+    }
     if (argc == 3 && std::string(argv[1]) == "--foul-region-batch") {
         return captain::research::run_foul_and_clock_pack_batch("foulregion", argv[2]);
     }
