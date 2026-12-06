@@ -230,12 +230,22 @@ std::string serialize_arena_budget_snapshot(const ArenaBudgetSnapshot& b) {
     return out;
 }
 
-std::string serialize_hot_reload_status(const SupervisoryHotReloadStatus& hr) {
+std::string serialize_hot_reload_status(
+    const SupervisoryHotReloadStatus& hr,
+    std::uint64_t passed_override = 0u,
+    std::uint64_t rejected_override = 0u,
+    bool use_dry_run_overrides = false) {
+    const std::uint64_t passed =
+        use_dry_run_overrides ? passed_override : hr.dry_run_passed_count;
+    const std::uint64_t rejected =
+        use_dry_run_overrides ? rejected_override : hr.dry_run_rejected_count;
     std::string out = "{";
     out += "\"attached\":" + std::string(hr.attached ? "true" : "false");
     out += ",\"pack_id\":" + json_escape(hr.pack_id);
     out += ",\"generation\":" + std::to_string(hr.generation);
     out += ",\"rollback_count\":" + std::to_string(hr.rollback_count);
+    out += ",\"dry_run_passed_count\":" + std::to_string(passed);
+    out += ",\"dry_run_rejected_count\":" + std::to_string(rejected);
     out += ",\"last_error\":" + json_escape(hr.last_error);
     out += "}";
     return out;
@@ -359,7 +369,10 @@ std::string_view backend_kind_name(RenderBackendKind kind) noexcept {
 
 std::string serialize_telemetry_snapshot_json(
     const SupervisoryTelemetrySnapshot& s,
-    bool original_rules_locked) {
+    bool original_rules_locked,
+    std::uint64_t passed_override = 0u,
+    std::uint64_t rejected_override = 0u,
+    bool use_dry_run_overrides = false) {
     std::string snap = "{";
     snap += "\"frame_index\":" + std::to_string(s.frame_index);
     snap += ",\"fps\":" + format_double(s.fps);
@@ -387,7 +400,8 @@ std::string serialize_telemetry_snapshot_json(
     snap += "}";
     snap += ",\"profiler\":" + serialize_profiler_telemetry(s.profiler);
     snap += ",\"arena_telemetry\":" + serialize_arena_budget_snapshot(s.arena_telemetry);
-    snap += ",\"hot_reload\":" + serialize_hot_reload_status(s.hot_reload);
+    snap += ",\"hot_reload\":" + serialize_hot_reload_status(
+        s.hot_reload, passed_override, rejected_override, use_dry_run_overrides);
     snap += ",\"custom_shader\":" + serialize_custom_shader_status(s.custom_shader);
     snap += ",\"recent_sim_events\":" + serialize_sim_events_summary(s.recent_sim_events);
     snap += ",\"script_hooks\":" + serialize_script_hooks_telemetry(s.script_hooks);
@@ -791,15 +805,21 @@ std::string handle_import_fx_scene_json_rpc(
     const HotReloadWatcher* external_watcher,
     SupervisoryCustomShaderStatus& custom_status,
     RenderLayerMask& latest_render_layers,
-    std::vector<SupervisoryCommand>& pending_commands) {
+    std::vector<SupervisoryCommand>& pending_commands,
+    std::uint64_t& dry_run_passed_count,
+    std::uint64_t& dry_run_rejected_count) {
     for (const auto& kv : params.object_value) {
         if (kv.first != "json" && kv.first != "dry_run") {
+            if (params.find("dry_run") != nullptr) {
+                ++dry_run_rejected_count;
+            }
             return make_jsonrpc_error(
                 id_val, kJsonRpcInvalidParams, "Unknown import_fx_scene_json parameter: " + kv.first);
         }
     }
     bool dry_run = false;
     if (!read_bool_opt(params, "dry_run", dry_run)) {
+        ++dry_run_rejected_count;
         return make_jsonrpc_error(
             id_val, kJsonRpcInvalidParams, "import_fx_scene_json dry_run must be a boolean");
     }
@@ -807,6 +827,9 @@ std::string handle_import_fx_scene_json_rpc(
     if (json_val == nullptr || json_val->type != ClassicJsonType::string ||
         json_val->string_value.empty() ||
         json_val->string_value.size() > 65536u) {
+        if (dry_run) {
+            ++dry_run_rejected_count;
+        }
         return make_jsonrpc_error(
             id_val,
             kJsonRpcInvalidParams,
@@ -823,6 +846,9 @@ std::string handle_import_fx_scene_json_rpc(
             &payload->pitch_zones,
             &payload->summary,
             parse_err)) {
+        if (dry_run) {
+            ++dry_run_rejected_count;
+        }
         return make_jsonrpc_error(
             id_val,
             kJsonRpcInvalidParams,
@@ -833,6 +859,9 @@ std::string handle_import_fx_scene_json_rpc(
         auto& summary = payload->summary;
         if (summary.custom_shader_source.empty() && !summary.custom_shader_name.empty()) {
             if (external_watcher == nullptr || !external_watcher->is_attached()) {
+                if (dry_run) {
+                    ++dry_run_rejected_count;
+                }
                 return make_jsonrpc_error(
                     id_val,
                     kJsonRpcInvalidParams,
@@ -845,11 +874,17 @@ std::string handle_import_fx_scene_json_rpc(
                     summary.custom_shader_path,
                     summary.custom_shader_source,
                     lookup_err)) {
+                if (dry_run) {
+                    ++dry_run_rejected_count;
+                }
                 return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, lookup_err);
             }
         }
         if (summary.custom_shader_source.empty()) {
             if (summary.custom_shader_path.empty()) {
+                if (dry_run) {
+                    ++dry_run_rejected_count;
+                }
                 return make_jsonrpc_error(
                     id_val,
                     kJsonRpcInvalidParams,
@@ -858,6 +893,9 @@ std::string handle_import_fx_scene_json_rpc(
             std::error_code fs_ec;
             const std::filesystem::path fs_path(summary.custom_shader_path);
             if (!std::filesystem::is_regular_file(fs_path, fs_ec)) {
+                if (dry_run) {
+                    ++dry_run_rejected_count;
+                }
                 return make_jsonrpc_error(
                     id_val,
                     kJsonRpcInvalidParams,
@@ -865,6 +903,9 @@ std::string handle_import_fx_scene_json_rpc(
             }
             const auto sz = std::filesystem::file_size(fs_path, fs_ec);
             if (fs_ec || sz == 0u || sz > 65536u) {
+                if (dry_run) {
+                    ++dry_run_rejected_count;
+                }
                 return make_jsonrpc_error(
                     id_val,
                     kJsonRpcInvalidParams,
@@ -872,6 +913,9 @@ std::string handle_import_fx_scene_json_rpc(
             }
             std::ifstream in(fs_path, std::ios::binary);
             if (!in.is_open()) {
+                if (dry_run) {
+                    ++dry_run_rejected_count;
+                }
                 return make_jsonrpc_error(
                     id_val,
                     kJsonRpcInvalidParams,
@@ -884,6 +928,9 @@ std::string handle_import_fx_scene_json_rpc(
         std::string sandbox_err;
         if (!validate_sandboxed_glsl_330_fragment_shader(
                 summary.custom_shader_source, sandbox_err)) {
+            if (dry_run) {
+                ++dry_run_rejected_count;
+            }
             return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, sandbox_err);
         }
         if (summary.custom_shader_path.empty()) {
@@ -893,6 +940,7 @@ std::string handle_import_fx_scene_json_rpc(
     }
 
     if (dry_run) {
+        ++dry_run_passed_count;
         if (id_val == nullptr) {
             return std::string{};
         }
@@ -953,7 +1001,9 @@ std::string handle_set_custom_shader_rpc(
     const ClassicJsonValue& params,
     const HotReloadWatcher* external_watcher,
     SupervisoryCustomShaderStatus& custom_status,
-    std::vector<SupervisoryCommand>& pending_commands) {
+    std::vector<SupervisoryCommand>& pending_commands,
+    std::uint64_t& dry_run_passed_count,
+    std::uint64_t& dry_run_rejected_count) {
     for (const auto& kv : params.object_value) {
         if (kv.first != "source" && kv.first != "path" &&
             kv.first != "shader_name" && kv.first != "dry_run") {
@@ -962,12 +1012,15 @@ std::string handle_set_custom_shader_rpc(
                 ++custom_status.rollback_count;
                 custom_status.validation_ok = false;
                 custom_status.last_error = err_msg;
+            } else {
+                ++dry_run_rejected_count;
             }
             return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, err_msg);
         }
     }
     bool dry_run = false;
     if (!read_bool_opt(params, "dry_run", dry_run)) {
+        ++dry_run_rejected_count;
         return make_jsonrpc_error(
             id_val, kJsonRpcInvalidParams, "set_custom_shader dry_run must be a boolean");
     }
@@ -977,6 +1030,8 @@ std::string handle_set_custom_shader_rpc(
             ++custom_status.rollback_count;
             custom_status.validation_ok = false;
             custom_status.last_error = msg;
+        } else {
+            ++dry_run_rejected_count;
         }
         return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, msg);
     };
@@ -1049,6 +1104,7 @@ std::string handle_set_custom_shader_rpc(
     }
     const std::string display_path = shader_path.empty() ? std::string("<inline>") : shader_path;
     if (dry_run) {
+        ++dry_run_passed_count;
         return id_val != nullptr
             ? make_jsonrpc_result(
                   id_val,
@@ -1616,6 +1672,8 @@ struct SupervisoryBridge::Impl {
     const agy::BossEventRuleDispatcher* external_boss_dispatcher_ = nullptr;
     std::array<SimPresentationEvent, kSimEventRingCapacity> trace_scratch_{};
     std::array<ReplayFxKeyframe, kReplayFxKeyframeCapacity> replay_scratch_{};
+    std::uint64_t bridge_dry_run_passed_count_ = 0u;
+    std::uint64_t bridge_dry_run_rejected_count_ = 0u;
 
     HotReloadWatcher* active_watcher() noexcept {
         return external_watcher_ != nullptr ? external_watcher_ : &owned_watcher_;
@@ -1691,9 +1749,14 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
     }
 
     if (method == "get_telemetry") {
-        const std::string snap = serialize_telemetry_snapshot_json(
-            latest_telemetry, original_rules_locked);
-        return id_val != nullptr ? make_jsonrpc_result(id_val, snap) : std::string{};
+        const HotReloadWatcher* w = active_watcher();
+        const std::uint64_t passed =
+            (w != nullptr ? w->dry_run_passed_count() : 0u) + bridge_dry_run_passed_count_;
+        const std::uint64_t rejected =
+            (w != nullptr ? w->dry_run_rejected_count() : 0u) + bridge_dry_run_rejected_count_;
+        const std::string res = serialize_telemetry_snapshot_json(
+            latest_telemetry, original_rules_locked, passed, rejected, true);
+        return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
     }
 
     if (method == "get_event_trace") {
@@ -1815,6 +1878,13 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         }
         res += ",\"rule_count\":" + std::to_string(active_rule_count);
         res += ",\"required_zone_rule_count\":" + std::to_string(active_zone_rule_count);
+        const HotReloadWatcher* w_manifest = active_watcher();
+        res += ",\"dry_run_passed_count\":" +
+            std::to_string((w_manifest != nullptr ? w_manifest->dry_run_passed_count() : 0u) +
+                           bridge_dry_run_passed_count_);
+        res += ",\"dry_run_rejected_count\":" +
+            std::to_string((w_manifest != nullptr ? w_manifest->dry_run_rejected_count() : 0u) +
+                           bridge_dry_run_rejected_count_);
         const PresentationPoolCaps caps = PresentationEcsWorld::pool_caps();
         res += ",\"pool_caps\":{\"point_lights\":" + std::to_string(kMaxGpuPointLights);
         res += ",\"spot_lights\":" + std::to_string(kMaxGpuSpotLights);
@@ -2390,6 +2460,10 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
     }
 
     if (original_rules_locked) {
+        if ((method == "import_fx_scene_json" || method == "set_custom_shader") &&
+            params->find("dry_run") != nullptr) {
+            ++bridge_dry_run_rejected_count_;
+        }
         return make_jsonrpc_error(
             id_val,
             kJsonRpcOriginalLockedOut,
@@ -2561,7 +2635,13 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
 
     if (method == "set_custom_shader") {
         return handle_set_custom_shader_rpc(
-            id_val, *params, external_watcher_, latest_telemetry.custom_shader, pending_commands);
+            id_val,
+            *params,
+            external_watcher_,
+            latest_telemetry.custom_shader,
+            pending_commands,
+            bridge_dry_run_passed_count_,
+            bridge_dry_run_rejected_count_);
     }
 
     if (method == "clear_custom_shader") {
@@ -2889,7 +2969,9 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             external_watcher_,
             latest_telemetry.custom_shader,
             latest_telemetry.render_layers,
-            pending_commands);
+            pending_commands,
+            bridge_dry_run_passed_count_,
+            bridge_dry_run_rejected_count_);
     }
 
     if (method == "reset_profiler_metrics") {

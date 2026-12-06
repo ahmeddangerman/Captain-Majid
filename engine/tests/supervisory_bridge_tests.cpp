@@ -1955,6 +1955,36 @@ void test_dry_run_scene_shader_and_reload_validation() {
           bridge.drain_commands().empty(),
         "reload_mod_pack dry_run validates target pack cleanly without queueing command or attaching");
 
+    // Verify invalid dry_run weather / camera_director / render_layers reject cleanly & track counters.
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":409,\"method\":\"import_fx_scene_json\",\"params\":{\"dry_run\":true,\"json\":" +
+              escape_rpc_string("{\"schema_version\":1,\"weather\":{\"weather\":\"storm_bogus\"}}") + "}}")
+              .find("-32602") != std::string::npos &&
+          bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":410,\"method\":\"import_fx_scene_json\",\"params\":{\"dry_run\":true,\"json\":" +
+              escape_rpc_string("{\"schema_version\":1,\"camera_director\":{\"zoom\":99.0}}") + "}}")
+              .find("-32602") != std::string::npos &&
+          bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":411,\"method\":\"import_fx_scene_json\",\"params\":{\"dry_run\":true,\"json\":" +
+              escape_rpc_string("{\"schema_version\":1,\"render_layers\":\"bogus_layer\"}") + "}}")
+              .find("-32602") != std::string::npos &&
+          bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":412,\"method\":\"reload_mod_pack\",\"params\":{\"dry_run\":true,\"path\":" +
+              escape_rpc_string((tmp_pack / "missing_pack_dir").u8string()) + "}}")
+              .find("-32602") != std::string::npos,
+        "dry_run rejects invalid weather, out-of-range camera_director zoom, unknown render_layers, and missing pack with -32602");
+
+    // Expected counters from above: passed=3 (id 403, 406, 408), rejected=7 (401, 405, 407, 409, 410, 411, 412).
+    const std::string tel_dry = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":413,\"method\":\"get_telemetry\",\"params\":{}}");
+    const std::string man_dry = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":414,\"method\":\"get_foundation_manifest\",\"params\":{}}");
+    check(tel_dry.find("\"dry_run_passed_count\":3") != std::string::npos &&
+          tel_dry.find("\"dry_run_rejected_count\":7") != std::string::npos &&
+          man_dry.find("\"dry_run_passed_count\":3") != std::string::npos &&
+          man_dry.find("\"dry_run_rejected_count\":7") != std::string::npos,
+        "get_telemetry and get_foundation_manifest report dry_run_passed_count and dry_run_rejected_count accurately");
+
     bridge.stop();
 }
 

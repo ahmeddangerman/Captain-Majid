@@ -923,6 +923,72 @@ void test_adversarial_boss_events_json_schema_fuzz() {
         "accepts exact 31-char required_zone boundary cleanly");
 }
 
+void test_overlapping_pitch_zones_and_concurrent_emitter_bounds() {
+    const std::string overlap_pack =
+        "{"
+        "\"schema_version\":1,"
+        "\"pitch_zones\":["
+        "{\"id\":\"zone_a\",\"min_x\":160,\"max_x\":240,\"min_y\":60,\"max_y\":180,\"archetype\":\"floodlight_surge\",\"emitter_id\":\"burst_a\"},"
+        "{\"id\":\"zone_b\",\"min_x\":180,\"max_x\":255,\"min_y\":80,\"max_y\":160,\"archetype\":\"overdrive_aura\",\"emitter_id\":\"burst_b\"}"
+        "],"
+        "\"particle_emitters\":["
+        "{\"id\":\"burst_a\",\"emit_rate\":0,\"burst_count\":200,\"lifetime_frames\":30,\"size_px\":2},"
+        "{\"id\":\"burst_b\",\"emit_rate\":0,\"burst_count\":200,\"lifetime_frames\":30,\"size_px\":3}"
+        "],"
+        "\"rules\":["
+        "{\"id\":\"rule_a\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"floodlight_surge\",\"required_zone\":\"zone_a\",\"emitter_id\":\"burst_a\"},"
+        "{\"id\":\"rule_b\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"overdrive_aura\",\"required_zone\":\"zone_b\",\"emitter_id\":\"burst_b\"}"
+        "]"
+        "}";
+    auto disp = std::make_unique<BossEventRuleDispatcher>();
+    std::string err;
+    check(parse_boss_event_rules_json(overlap_pack, *disp, err) &&
+          disp->rule_count() == 2u &&
+          disp->pitch_zones().count == 2u,
+        "parses overlapping PitchTriggerZone rectangles and multi-emitter burst definitions cleanly");
+
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    SimPresentationEvent ev{};
+    ev.kind = SimPresentationEventKind::special_shot_launch;
+    ev.actor_id = 10u;
+    ev.intensity = 1.2f;
+
+    // Point (170, 120) hits ONLY zone_a -> fires rule_a, skips rule_b.
+    check(disp->evaluate_events(&ev, 1u, 0u, *ecs, kBallEntityId, true, nullptr, 100, 0, {}, true, 170u, 120u, 10u) == 1u &&
+          disp->telemetry().per_rule_fires[0] == 1u &&
+          disp->telemetry().per_rule_fires[1] == 0u &&
+          disp->telemetry().zone_filtered_skips == 1u,
+        "single-zone point fires only matching rule_a and skips rule_b");
+
+    // Overlapping point (200, 120) hits BOTH zone_a and zone_b deterministically!
+    check(disp->evaluate_events(&ev, 1u, 0u, *ecs, kBallEntityId, true, nullptr, 100, 0, {}, true, 200u, 120u, 10u) == 2u &&
+          disp->telemetry().per_rule_fires[0] == 2u &&
+          disp->telemetry().per_rule_fires[1] == 1u &&
+          std::string_view(disp->telemetry().last_fired_rule_id.data()) == "rule_b",
+        "overlapping PitchTriggerZone point deterministically fires both rule_a and rule_b");
+
+    // Overlapping spatial zone entry fires both zones cleanly in insertion order and holds hysteresis.
+    check(disp->evaluate_pitch_zones(200u, 120u, 10u, *ecs, kBallEntityId, true) == 2u &&
+          std::string_view(disp->telemetry().last_triggered_pitch_zone.data()) == "zone_b",
+        "overlapping evaluate_pitch_zones fires both zone_a and zone_b cleanly");
+    check(disp->evaluate_pitch_zones(200u, 120u, 10u, *ecs, kBallEntityId, true) == 0u,
+        "overlapping zone hysteresis suppresses re-fire until ball exits zones");
+
+    // Concurrent particle emitter bursts reaching pool cap clamp gracefully at kMaxActivePresentationParticles.
+    const ParticleEmitterProfile* prof_a = disp->emitter_profiles().find_by_id("burst_a");
+    const ParticleEmitterProfile* prof_b = disp->emitter_profiles().find_by_id("burst_b");
+    check(prof_a != nullptr && prof_b != nullptr, "concurrent emitter profiles resolved");
+    if (prof_a == nullptr || prof_b == nullptr) {
+        return;
+    }
+    for (int i = 0; i < 10; ++i) {
+        ecs->spawn_particle_profile_burst(128.0f, 120.0f, *prof_a, true);
+        ecs->spawn_particle_profile_burst(140.0f, 120.0f, *prof_b, true);
+    }
+    check(ecs->particles().size() == kMaxActivePresentationParticles,
+        "concurrent ParticleEmitterProfile bursts saturate and clamp gracefully at kMaxActivePresentationParticles");
+}
+
 } // namespace
 
 int main() {
@@ -938,6 +1004,7 @@ int main() {
         test_cooldown_priority_tiebreak_half_expiry_and_reset_hardening();
         test_zone_scoped_boss_event_rule_and_diagnostics();
         test_adversarial_boss_events_json_schema_fuzz();
+        test_overlapping_pitch_zones_and_concurrent_emitter_bounds();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

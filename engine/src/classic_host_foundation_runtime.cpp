@@ -1350,6 +1350,8 @@ SupervisoryTelemetrySnapshot ClassicHostFoundationRuntime::current_telemetry_sna
     snap.hot_reload.pack_id = hr_status.pack_id;
     snap.hot_reload.generation = hr_status.generation;
     snap.hot_reload.rollback_count = hr_status.rollback_count;
+    snap.hot_reload.dry_run_passed_count = hr_status.dry_run_passed_count;
+    snap.hot_reload.dry_run_rejected_count = hr_status.dry_run_rejected_count;
     snap.hot_reload.last_error = hr_status.last_error;
     snap.custom_shader = custom_shader_status_;
     snap.recent_sim_events = sim_event_bus_.summary();

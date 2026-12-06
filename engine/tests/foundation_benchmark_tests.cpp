@@ -1588,6 +1588,8 @@ void test_30000_frame_full_combined_zero_alloc_benchmark() {
           r1.manifest_json.find("\"pool_caps\":{") != std::string::npos &&
           r1.manifest_json.find("\"rule_count\":8") != std::string::npos &&
           r1.manifest_json.find("\"required_zone_rule_count\":1") != std::string::npos &&
+          r1.manifest_json.find("\"dry_run_passed_count\":0") != std::string::npos &&
+          r1.manifest_json.find("\"dry_run_rejected_count\":0") != std::string::npos &&
           r1.summary_json.find("\"fx_scene_digest\":\"") != std::string::npos &&
           r1.trace_json.find("\"rule_diagnostics\":{") != std::string::npos,
         "30k combined benchmark produces bit-identical manifest, entity summary, digest, and event trace across runs");

@@ -110,6 +110,8 @@ struct SupervisoryHotReloadStatus {
     std::string pack_id{};
     std::uint64_t generation = 0u;
     std::uint64_t rollback_count = 0u;
+    std::uint64_t dry_run_passed_count = 0u;
+    std::uint64_t dry_run_rejected_count = 0u;
     std::string last_error{};
 };
 

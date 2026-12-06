@@ -916,6 +916,8 @@ void HotReloadWatcher::detach() noexcept {
     last_good_.reset();
     generation_ = 0u;
     rollback_count_ = 0u;
+    dry_run_passed_count_ = 0u;
+    dry_run_rejected_count_ = 0u;
     last_error_.clear();
     pending_dirty_ = false;
     pending_batch_hash_ = 0u;
@@ -1227,6 +1229,7 @@ HotReloadResult HotReloadWatcher::validate_pack_dry_run(
     } else if (last_good_) {
         target = last_good_->manifest_path;
     } else {
+        ++dry_run_rejected_count_;
         res.ok = false;
         res.error = "No active mod pack attached";
         return res;
@@ -1237,6 +1240,7 @@ HotReloadResult HotReloadWatcher::validate_pack_dry_run(
     std::string manifest_rel;
     std::string resolve_err;
     if (!resolve_pack_entry_paths(target, root, manifest_path, manifest_rel, resolve_err)) {
+        ++dry_run_rejected_count_;
         res.ok = false;
         res.error = resolve_err;
         if (last_good_) {
@@ -1250,6 +1254,7 @@ HotReloadResult HotReloadWatcher::validate_pack_dry_run(
     auto candidate = load_and_validate_snapshot(
         root, manifest_path, manifest_rel, config_.max_tracked_file_bytes, val_error);
     if (!candidate) {
+        ++dry_run_rejected_count_;
         res.ok = false;
         res.error = val_error;
         if (last_good_) {
@@ -1281,12 +1286,14 @@ HotReloadResult HotReloadWatcher::validate_pack_dry_run(
     res.deltas = std::move(deltas);
 
     if (original_rules_locked && affects_rules) {
+        ++dry_run_rejected_count_;
         res.ok = false;
         res.locked_out = true;
         res.error = "Mod reload affects gameplay rules and is locked out in Classic Original mode";
         return res;
     }
 
+    ++dry_run_passed_count_;
     res.ok = true;
     res.reloaded = false;
     res.rolled_back = false;
@@ -1299,6 +1306,8 @@ HotReloadStatus HotReloadWatcher::status() const {
     st.pack_root = pack_root_.u8string();
     st.generation = generation_;
     st.rollback_count = rollback_count_;
+    st.dry_run_passed_count = dry_run_passed_count_;
+    st.dry_run_rejected_count = dry_run_rejected_count_;
     st.last_error = last_error_;
     if (last_good_) {
         st.pack_id = last_good_->manifest.pack_id;
