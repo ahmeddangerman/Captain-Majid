@@ -2624,7 +2624,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=1800,
+            timeout=3600,
         )
         if proc.returncode != 0:
             print(f"ERROR: fuzzer exited {proc.returncode}:\n{proc.stderr}", file=sys.stderr)
@@ -2712,6 +2712,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "check_shot_block_rebound_and_ai_counter_original.py",
             "check_one_two_interceptions_and_halftime_flow_original.py",
             "check_campaign_password_edges_and_late_whistle_original.py",
+            "check_cpu_ai_movement_and_match_stats_original.py",
         ):
             rom_diff_script = repo_root / "tools" / script_name
             if rom_diff_script.is_file():
