@@ -15821,6 +15821,23 @@ class LiveEngineSupervisorClient:
             timeout=timeout,
         )
 
+    def set_custom_shader(
+        self,
+        *,
+        path: str | Path | None = None,
+        source: str | None = None,
+        timeout: float = 2.0,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if path is not None and str(path).strip():
+            params["path"] = str(Path(path))
+        if source is not None and str(source).strip():
+            params["source"] = str(source)
+        return self.call("set_custom_shader", params, timeout=timeout)
+
+    def clear_custom_shader(self, *, timeout: float = 1.5) -> dict[str, Any]:
+        return self.call("clear_custom_shader", {}, timeout=timeout)
+
     def trigger_particle_burst(
         self,
         *,
@@ -24112,6 +24129,18 @@ def _qt_types():
             self.hot_reload_telemetry_label = QLabel("Hot-Reload & GLSL: awaiting telemetry...")
             self.hot_reload_telemetry_label.setWordWrap(True)
             telem_layout.addWidget(self.hot_reload_telemetry_label)
+
+            self.arena_budget_label = QLabel("ArenaBudget: -")
+            self.arena_budget_label.setWordWrap(True)
+            telem_layout.addWidget(self.arena_budget_label)
+
+            self.custom_shader_label = QLabel("CustomShader: -")
+            self.custom_shader_label.setWordWrap(True)
+            telem_layout.addWidget(self.custom_shader_label)
+
+            self.sim_events_label = QLabel("SimEvents: -")
+            self.sim_events_label.setWordWrap(True)
+            telem_layout.addWidget(self.sim_events_label)
             root.addWidget(telem_box)
 
             pack_box = QGroupBox("Active Mod Pack Hot-Reload")
@@ -24216,6 +24245,16 @@ def _qt_types():
             sh_row.addWidget(self.shader_preset_combo, 1)
             sh_row.addWidget(self.apply_shader_button)
             ctrl_layout.addLayout(sh_row)
+
+            glsl_row = QHBoxLayout()
+            self.load_night_bloom_button = QPushButton("Load Night Bloom GLSL")
+            self.load_night_bloom_button.clicked.connect(lambda: self.load_night_bloom_shader())
+            self.clear_custom_shader_button = QPushButton("Clear Custom Shader")
+            self.clear_custom_shader_button.clicked.connect(self.clear_custom_shader)
+            glsl_row.addWidget(QLabel("Custom GLSL"))
+            glsl_row.addWidget(self.load_night_bloom_button, 1)
+            glsl_row.addWidget(self.clear_custom_shader_button)
+            ctrl_layout.addLayout(glsl_row)
 
             boss_row = QHBoxLayout()
             self.boss_archetype_combo = QComboBox()
@@ -24550,6 +24589,39 @@ def _qt_types():
                 self.hot_reload_telemetry_label.setText(
                     f"Hot-Reload: legacy telemetry (no hot_reload keys) | shader={shader_txt}"
                 )
+
+            ab = snap.get("arena_telemetry") if isinstance(snap.get("arena_telemetry"), dict) else None
+            if ab is not None:
+                self.arena_budget_label.setText(
+                    f"ArenaBudget: scratch_peak={ab.get('scratch_peak_bytes', 0)}/{ab.get('scratch_capacity_bytes', 0)} B | "
+                    f"overflows={ab.get('overflow_count', 0)} | >16.7ms={ab.get('frame_budget_overrun_count', 0)}"
+                )
+            else:
+                self.arena_budget_label.setText("ArenaBudget: - (legacy telemetry)")
+
+            cs = snap.get("custom_shader") if isinstance(snap.get("custom_shader"), dict) else None
+            if cs is not None:
+                cs_active = bool(cs.get("active", False))
+                cs_path = Path(str(cs.get("path") or "-")).name if cs.get("path") else "-"
+                cs_rb = int(cs.get("rollback_count", 0) or 0)
+                cs_err = str(cs.get("last_error") or "").strip()
+                cs_line = f"CustomShader: active={cs_active} | path={cs_path} | rollbacks={cs_rb}"
+                if cs_err:
+                    cs_line += f" | err={cs_err}"
+                self.custom_shader_label.setText(cs_line)
+            else:
+                self.custom_shader_label.setText("CustomShader: - (legacy telemetry)")
+
+            se = snap.get("recent_sim_events") if isinstance(snap.get("recent_sim_events"), dict) else None
+            if se is not None:
+                recent_list = se.get("recent") if isinstance(se.get("recent"), list) else []
+                latest_kind = str(recent_list[-1].get("kind") or "-") if recent_list and isinstance(recent_list[-1], dict) else "-"
+                self.sim_events_label.setText(
+                    f"SimEvents: total={se.get('total_emitted', 0)} | "
+                    f"step={se.get('last_step_count', 0)} | latest={latest_kind}"
+                )
+            else:
+                self.sim_events_label.setText("SimEvents: - (legacy telemetry)")
             prof_summary = self.sparkline_widget.push_telemetry(snap)
             if prof_summary["has_profiler"]:
                 self.profiler_label.setText(
@@ -24689,6 +24761,22 @@ def _qt_types():
         def apply_shader_preset(self) -> dict[str, Any] | None:
             preset = str(self.shader_preset_combo.currentData() or "crisp_pixel")
             return self._run_mutation("set_shader_preset", lambda: self.client.set_shader_preset(preset))
+
+        def load_night_bloom_shader(self, shader_path: str | Path | None = None) -> dict[str, Any] | None:
+            repo_root = Path(__file__).resolve().parent.parent
+            target = Path(shader_path) if shader_path is not None else (
+                repo_root / "examples" / "rebirth_showcase_kit" / "shaders" / "night_stadium_bloom.glsl"
+            )
+            res = self._run_mutation("set_custom_shader", lambda: self.client.set_custom_shader(path=target))
+            if res is not None:
+                self.refresh_telemetry()
+            return res
+
+        def clear_custom_shader(self) -> dict[str, Any] | None:
+            res = self._run_mutation("clear_custom_shader", self.client.clear_custom_shader)
+            if res is not None:
+                self.refresh_telemetry()
+            return res
 
         def _format_boss_banner_text(self, archetype: str, banner: dict[str, Any] | None = None) -> str:
             fallback = SUPERVISORY_BOSS_ARCHETYPE_BANNERS.get(archetype, {})

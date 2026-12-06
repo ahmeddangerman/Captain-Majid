@@ -254,8 +254,25 @@ def verify_live_host(
                     raise AssertionError(f"Expected -32001 lockout for Wave B RPC, got {exc}") from exc
             else:
                 raise AssertionError(f"{exe_path.name} failed to reject Wave B mutation in Original mode")
+        wave_c_locked_ok = True
+        for cfn in (
+            lambda: client.set_custom_shader(
+                path=REPO_ROOT / "examples" / "rebirth_showcase_kit" / "shaders" / "night_stadium_bloom.glsl"
+            ),
+            lambda: client.clear_custom_shader(),
+        ):
+            try:
+                cfn()
+            except studio.SupervisoryRpcError as exc:
+                if exc.code == -32601 and not probe_wave2_rpc:
+                    wave_c_locked_ok = False
+                elif not exc.is_original_locked_out:
+                    raise AssertionError(f"Expected -32001 lockout for custom shader RPC, got {exc}") from exc
+            else:
+                raise AssertionError(f"{exe_path.name} failed to reject custom shader mutation in Original mode")
         results["original_lockout"] = True
         results["wave_b_original_lockout"] = wave_b_locked_ok
+        results["wave_c_original_lockout"] = wave_c_locked_ok
     finally:
         if client is not None:
             client.disconnect()
@@ -360,6 +377,63 @@ def verify_live_host(
             if not client2.trigger_weather("clear", intensity=0.0).get("accepted"):
                 raise AssertionError("trigger_weather('clear') not accepted")
         results["wave_b_fx_supported"] = wave_b_fx_supported
+
+        arena_tel = snap2.get("arena_telemetry")
+        if arena_tel is not None:
+            for ak in (
+                "scratch_peak_bytes",
+                "scratch_capacity_bytes",
+                "match_arena_used_bytes",
+                "match_arena_capacity_bytes",
+                "overflow_count",
+                "frame_budget_overrun_count",
+            ):
+                if ak not in arena_tel:
+                    raise AssertionError(f"arena_telemetry missing '{ak}': {arena_tel}")
+            results["arena_telemetry_detected"] = True
+        elif probe_wave2_rpc:
+            raise AssertionError(f"{exe_path.name} missing Wave D `arena_telemetry`: {snap2}")
+        else:
+            results["arena_telemetry_detected"] = False
+
+        sim_ev = snap2.get("recent_sim_events")
+        if sim_ev is not None:
+            for sk in ("total_emitted", "last_step_count", "counts_by_kind", "recent"):
+                if sk not in sim_ev:
+                    raise AssertionError(f"recent_sim_events missing '{sk}': {sim_ev}")
+            results["sim_events_detected"] = True
+        elif probe_wave2_rpc:
+            raise AssertionError(f"{exe_path.name} missing Wave C `recent_sim_events`: {snap2}")
+        else:
+            results["sim_events_detected"] = False
+
+        cs_obj = snap2.get("custom_shader")
+        if cs_obj is not None:
+            for ck in ("active", "path", "rollback_count", "validation_ok", "last_error"):
+                if ck not in cs_obj:
+                    raise AssertionError(f"custom_shader telemetry missing '{ck}': {cs_obj}")
+            results["custom_shader_telemetry_detected"] = True
+        elif probe_wave2_rpc:
+            raise AssertionError(f"{exe_path.name} missing Wave C `custom_shader`: {snap2}")
+        else:
+            results["custom_shader_telemetry_detected"] = False
+
+        bloom_shader = REPO_ROOT / "examples" / "rebirth_showcase_kit" / "shaders" / "night_stadium_bloom.glsl"
+        custom_shader_supported = True
+        try:
+            cs_set = client2.set_custom_shader(path=bloom_shader)
+        except studio.SupervisoryRpcError as exc:
+            if exc.code == -32601 and not probe_wave2_rpc:
+                custom_shader_supported = False
+            else:
+                raise AssertionError(f"{exe_path.name} set_custom_shader failed: {exc}") from exc
+        else:
+            if not cs_set.get("accepted") or not cs_set.get("validation_ok"):
+                raise AssertionError(f"set_custom_shader rejected: {cs_set}")
+            cs_clr = client2.clear_custom_shader()
+            if not cs_clr.get("accepted") or not cs_clr.get("cleared"):
+                raise AssertionError(f"clear_custom_shader rejected: {cs_clr}")
+        results["custom_shader_rpc_supported"] = custom_shader_supported
 
         sub = client2.subscribe_telemetry(interval_frames=1)
         if not sub.get("subscribed"):
@@ -568,6 +642,50 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
                 self.assertEqual(wres["weather"], wmode)
             self.assertTrue(client.spawn_spot_light(entity_id=100002, x=64.0, y=24.0, range=220.0)["accepted"])
             self.assertTrue(client.clear_spot_lights()["accepted"])
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_wave_d_custom_shader_arena_and_sim_events_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        bloom = REPO_ROOT / "examples" / "rebirth_showcase_kit" / "shaders" / "night_stadium_bloom.glsl"
+        try:
+            client.connect("127.0.0.1", srv.port)
+            snap = client.get_telemetry()
+            for ak in ("scratch_peak_bytes", "scratch_capacity_bytes", "overflow_count", "frame_budget_overrun_count"):
+                self.assertIn(ak, snap["arena_telemetry"])
+            for ck in ("active", "path", "rollback_count", "validation_ok", "last_error"):
+                self.assertIn(ck, snap["custom_shader"])
+            for sk in ("total_emitted", "last_step_count", "counts_by_kind", "recent"):
+                self.assertIn(sk, snap["recent_sim_events"])
+
+            for fn in (
+                lambda: client.set_custom_shader(path=bloom),
+                lambda: client.clear_custom_shader(),
+            ):
+                with self.assertRaises(studio.SupervisoryRpcError) as ctx:
+                    fn()
+                self.assertTrue(ctx.exception.is_original_locked_out)
+                self.assertEqual(ctx.exception.code, -32001)
+
+            srv.original_rules_locked = False
+            sres = client.set_custom_shader(path=bloom)
+            self.assertTrue(sres["accepted"])
+            self.assertTrue(sres["validation_ok"])
+            snap2 = client.get_telemetry()
+            self.assertTrue(snap2["custom_shader"]["active"])
+            self.assertIn("night_stadium_bloom.glsl", snap2["custom_shader"]["path"])
+            cres = client.clear_custom_shader()
+            self.assertTrue(cres["accepted"])
+            self.assertTrue(cres["cleared"])
         finally:
             client.disconnect()
             srv.close()

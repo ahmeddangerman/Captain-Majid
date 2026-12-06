@@ -4119,6 +4119,7 @@ class _MockSupervisoryRpcServer:
         original_rules_locked: bool = True,
         include_profiler: bool = False,
         include_hot_reload: bool | None = None,
+        include_wave_d: bool | None = None,
         supports_reload_mod_pack: bool = True,
         reload_response: dict | None = None,
         reload_lockout_when_locked: bool = True,
@@ -4128,12 +4129,18 @@ class _MockSupervisoryRpcServer:
         self.original_rules_locked = original_rules_locked
         self.include_profiler = include_profiler
         self.include_hot_reload = include_profiler if include_hot_reload is None else bool(include_hot_reload)
+        self.include_wave_d = include_profiler if include_wave_d is None else bool(include_wave_d)
         self.supports_reload_mod_pack = supports_reload_mod_pack
         self.reload_response = reload_response
         self.reload_lockout_when_locked = reload_lockout_when_locked
         self.hot_reload_generation = 2
         self.hot_reload_rollbacks = 1
         self.hot_reload_last_error = ""
+        self.custom_shader_active = False
+        self.custom_shader_path = ""
+        self.custom_shader_rollbacks = 0
+        self.custom_shader_last_error = ""
+        self.sim_events_total = 7
         self.received_requests: list[dict] = []
         self.frame_index = 10
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -4207,6 +4214,40 @@ class _MockSupervisoryRpcServer:
                 "generation": self.hot_reload_generation,
                 "rollback_count": self.hot_reload_rollbacks,
                 "last_error": self.hot_reload_last_error,
+            }
+        if self.include_wave_d:
+            snap["arena_telemetry"] = {
+                "scratch_peak_bytes": 8192,
+                "scratch_capacity_bytes": 65536,
+                "match_arena_used_bytes": 262144,
+                "match_arena_capacity_bytes": 1048576,
+                "overflow_count": 0,
+                "frame_budget_overrun_count": 0,
+            }
+            snap["custom_shader"] = {
+                "active": self.custom_shader_active,
+                "path": self.custom_shader_path,
+                "rollback_count": self.custom_shader_rollbacks,
+                "validation_ok": not bool(self.custom_shader_last_error),
+                "last_error": self.custom_shader_last_error,
+            }
+            snap["recent_sim_events"] = {
+                "total_emitted": self.sim_events_total,
+                "last_step_sequence": self.frame_index,
+                "last_step_count": 2,
+                "counts_by_kind": {
+                    "ball_kick": 4,
+                    "special_shot_launch": 2,
+                    "goal_scored": 1,
+                    "keeper_save_or_deflect": 0,
+                    "tackle_duel_impact": 0,
+                    "halftime_or_fulltime_whistle": 0,
+                    "pk_shot_launch": 0,
+                },
+                "recent": [
+                    {"kind": "ball_kick", "team_side": "home", "actor_id": 10, "step_sequence": self.frame_index - 1},
+                    {"kind": "special_shot_launch", "team_side": "home", "actor_id": 10, "step_sequence": self.frame_index},
+                ],
             }
         return snap
 
@@ -4296,12 +4337,32 @@ class _MockSupervisoryRpcServer:
                             "trigger_weather",
                             "trigger_particle_burst",
                             "set_shader_preset",
+                            "set_custom_shader",
+                            "clear_custom_shader",
                             "trigger_boss_moment",
                         ):
                             if self.original_rules_locked:
                                 resp = {"jsonrpc": "2.0", "id": rid, "error": {
                                     "code": -32001,
                                     "message": "Locked out in Classic Original gameplay rules mode",
+                                }}
+                            elif method == "set_custom_shader":
+                                cpath = str(params.get("path") or "<inline>")
+                                self.custom_shader_active = True
+                                self.custom_shader_path = cpath
+                                self.custom_shader_last_error = ""
+                                resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                    "accepted": True,
+                                    "validation_ok": True,
+                                    "path": cpath,
+                                }}
+                            elif method == "clear_custom_shader":
+                                self.custom_shader_active = False
+                                self.custom_shader_path = ""
+                                self.custom_shader_last_error = ""
+                                resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                    "accepted": True,
+                                    "cleared": True,
                                 }}
                             elif method == "trigger_weather":
                                 wkind = str(params.get("weather") or "clear")
@@ -4551,6 +4612,33 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
                 )["accepted"]
             )
             self.assertTrue(client.clear_spot_lights()["accepted"])
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_wave_d_custom_shader_rpc_and_lockout(self):
+        srv = _MockSupervisoryRpcServer(original_rules_locked=True)
+        client = studio.LiveEngineSupervisorClient()
+        bloom = Path(__file__).resolve().parent.parent / "examples" / "rebirth_showcase_kit" / "shaders" / "night_stadium_bloom.glsl"
+        try:
+            client.connect("127.0.0.1", srv.port)
+            for fn in (
+                lambda: client.set_custom_shader(path=bloom),
+                lambda: client.clear_custom_shader(),
+            ):
+                with self.assertRaises(studio.SupervisoryRpcError) as ctx:
+                    fn()
+                self.assertTrue(ctx.exception.is_original_locked_out)
+                self.assertEqual(ctx.exception.code, -32001)
+
+            srv.original_rules_locked = False
+            set_res = client.set_custom_shader(path=bloom)
+            self.assertTrue(set_res["accepted"])
+            self.assertTrue(set_res["validation_ok"])
+            self.assertIn("night_stadium_bloom.glsl", set_res["path"])
+            clr_res = client.clear_custom_shader()
+            self.assertTrue(clr_res["accepted"])
+            self.assertTrue(clr_res["cleared"])
         finally:
             client.disconnect()
             srv.close()
@@ -6779,6 +6867,72 @@ class QtSmokeTests(unittest.TestCase):
             self.assertIn("trigger_weather", methods)
             self.assertIn("spawn_spot_light", methods)
             self.assertIn("clear_spot_lights", methods)
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            srv.close()
+
+    def test_qt_sprint2_wave_d_arena_shader_and_sim_events(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+
+        # Legacy payload without Wave D fields renders graceful fallback
+        srv_legacy = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=False,
+            include_hot_reload=False,
+            include_wave_d=False,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv_legacy.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertIn("legacy", sw.arena_budget_label.text().lower())
+            self.assertIn("legacy", sw.custom_shader_label.text().lower())
+            self.assertIn("legacy", sw.sim_events_label.text().lower())
+            self.assertFalse(sw.load_night_bloom_button.isEnabled())
+            self.assertFalse(sw.clear_custom_shader_button.isEnabled())
+        finally:
+            sw.disconnect_client()
+            srv_legacy.close()
+
+        # Wave D payload + Load Night Bloom GLSL / Clear Custom Shader + -32001 lockout
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertIn("scratch_peak=8192/65536", sw.arena_budget_label.text())
+            self.assertIn("overflows=0", sw.arena_budget_label.text())
+            self.assertIn(">16.7ms=0", sw.arena_budget_label.text())
+            self.assertIn("active=False", sw.custom_shader_label.text())
+            self.assertIn("total=7", sw.sim_events_label.text())
+            self.assertIn("latest=special_shot_launch", sw.sim_events_label.text())
+
+            self.assertTrue(sw.load_night_bloom_button.isEnabled())
+            sw.load_night_bloom_button.click()
+            self.app.processEvents()
+            self.assertIn("active=True", sw.custom_shader_label.text())
+            self.assertIn("night_stadium_bloom.glsl", sw.custom_shader_label.text())
+
+            sw.clear_custom_shader_button.click()
+            self.app.processEvents()
+            self.assertIn("active=False", sw.custom_shader_label.text())
+
+            srv.original_rules_locked = True
+            self.assertIsNone(sw.load_night_bloom_shader())
+            self.assertIn("-32001", sw.status_label.text())
+            self.assertFalse(sw.load_night_bloom_button.isEnabled())
             self.assertEqual(window.tabs.count(), 7)
         finally:
             sw.disconnect_client()
