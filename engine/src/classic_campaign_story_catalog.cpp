@@ -2075,6 +2075,116 @@ std::string make_beat_id(std::uint8_t stage, StoryBeatKind kind, StoryScoreCondi
     return id;
 }
 
+bool is_known_bgm_theme(std::string_view theme) noexcept {
+    static constexpr std::string_view kThemes[] = {
+        "title_theme", "password_menu", "sao_paulo_match", "japan_youth_match",
+        "world_youth_match", "brazil_final_match", "rival_duel_tension",
+        "special_shot_climax", "halftime_tactics", "victory_fanfare",
+        "defeat_reflect", "penalty_shootout"
+    };
+    for (const auto t : kThemes) {
+        if (theme == t) return true;
+    }
+    return false;
+}
+
+bool is_known_sfx_cue(std::string_view cue) noexcept {
+    static constexpr std::string_view kCues[] = {
+        "cursor", "confirm", "cancel", "whistle_short", "whistle_long",
+        "dribble", "pass", "tackle_clash", "special_charge", "shot_launch",
+        "keeper_catch", "keeper_dive", "goal_roar", "post_clang",
+        "trophy_fanfare", "menu_error"
+    };
+    for (const auto c : kCues) {
+        if (cue == c) return true;
+    }
+    return false;
+}
+
+std::string_view arc_match_bgm_theme(std::uint8_t stage, CampaignStoryArc arc) noexcept {
+    if (stage == 34u) {
+        return "brazil_final_match";
+    }
+    switch (arc) {
+    case CampaignStoryArc::sao_paulo: return "sao_paulo_match";
+    case CampaignStoryArc::japan_youth: return "japan_youth_match";
+    case CampaignStoryArc::world_youth: return "world_youth_match";
+    }
+    return "sao_paulo_match";
+}
+
+std::string_view resolve_beat_bgm_theme(
+    std::uint8_t stage,
+    CampaignStoryArc arc,
+    StoryBeatKind kind,
+    StoryScoreCondition cond) noexcept {
+    switch (kind) {
+    case StoryBeatKind::pre_match:
+        return arc_match_bgm_theme(stage, arc);
+    case StoryBeatKind::halftime:
+        return (cond == StoryScoreCondition::trailing)
+            ? std::string_view("rival_duel_tension")
+            : std::string_view("halftime_tactics");
+    case StoryBeatKind::rival_showdown:
+        return (stage == 6u || stage == 12u || stage == 15u || stage == 16u ||
+                stage == 22u || stage == 32u || stage == 33u || stage == 34u)
+            ? std::string_view("special_shot_climax")
+            : std::string_view("rival_duel_tension");
+    case StoryBeatKind::post_match:
+        if (cond == StoryScoreCondition::defeat_retry) {
+            return "defeat_reflect";
+        }
+        return "victory_fanfare";
+    }
+    return "sao_paulo_match";
+}
+
+std::string_view resolve_beat_sfx_cue(
+    std::uint8_t stage,
+    StoryBeatKind kind,
+    StoryScoreCondition cond,
+    StoryPortraitExpression expr) noexcept {
+    switch (kind) {
+    case StoryBeatKind::pre_match:
+        return "whistle_short";
+    case StoryBeatKind::halftime:
+        if (cond == StoryScoreCondition::trailing) {
+            return (expr == StoryPortraitExpression::shocked) ? "menu_error" : "tackle_clash";
+        }
+        return (cond == StoryScoreCondition::leading) ? "confirm" : "whistle_short";
+    case StoryBeatKind::rival_showdown:
+        return (expr == StoryPortraitExpression::shouting) ? "special_charge" : "shot_launch";
+    case StoryBeatKind::post_match:
+        if (cond == StoryScoreCondition::defeat_retry) {
+            return "whistle_long";
+        }
+        if (stage == 6u || stage == 12u || stage == 22u || stage == 34u) {
+            return (cond == StoryScoreCondition::victory) ? "trophy_fanfare" : "goal_roar";
+        }
+        return (cond == StoryScoreCondition::victory) ? "goal_roar" : "confirm";
+    }
+    return "confirm";
+}
+
+std::uint16_t compute_dwell_frames(
+    std::string_view en_text,
+    StoryBeatKind kind,
+    std::uint8_t stage,
+    bool is_milestone = false) noexcept {
+    std::uint16_t base = is_milestone ? 195u : 180u;
+    if (kind == StoryBeatKind::rival_showdown || kind == StoryBeatKind::post_match) {
+        base = static_cast<std::uint16_t>(base + 15u);
+    }
+    if (stage == 6u || stage == 12u || stage == 33u || stage == 34u) {
+        base = static_cast<std::uint16_t>(base + 15u);
+    }
+    const std::size_t extra = en_text.size() / 2u;
+    const std::size_t raw = static_cast<std::size_t>(base) + (extra > 90u ? 90u : extra);
+    if (raw < kMinStoryDwellFrames) return kMinStoryDwellFrames;
+    if (raw > kMaxStoryDwellFrames) return kMaxStoryDwellFrames;
+    return static_cast<std::uint16_t>(raw);
+}
+
 std::vector<CampaignStageStory> build_default_catalog();
 
 struct StageExtrasSeed {
@@ -2428,6 +2538,20 @@ std::vector<CampaignMilestoneScene> build_default_milestone_scenes() {
             page.speaker_id = pseed.speaker_id;
             page.speaker_name = to_story_text(speaker->name);
             page.portrait_expression = pseed.expression;
+            page.bgm_theme = std::string(
+                (p + 1u == seed.page_count && seed.stage == 34u)
+                    ? std::string_view("victory_fanfare")
+                    : (pseed.expression == StoryPortraitExpression::shouting
+                        ? std::string_view("rival_duel_tension")
+                        : arc_match_bgm_theme(seed.stage, seed.arc)));
+            page.sfx_cue = std::string(
+                (pseed.expression == StoryPortraitExpression::shouting)
+                    ? std::string_view("special_charge")
+                    : ((p + 1u == seed.page_count)
+                        ? std::string_view("whistle_short")
+                        : std::string_view("confirm")));
+            page.dwell_frames = compute_dwell_frames(
+                pseed.text.en, StoryBeatKind::pre_match, seed.stage, true);
             page.text = to_story_text(pseed.text);
             scene.pages.push_back(std::move(page));
         }
@@ -2847,6 +2971,12 @@ std::vector<CampaignStageStory> build_default_catalog() {
             beat.speaker_id = bseed.speaker_id;
             beat.speaker_name = to_story_text(speaker->name);
             beat.portrait_expression = bseed.expression;
+            beat.bgm_theme = std::string(resolve_beat_bgm_theme(
+                seed.stage, seed.arc, bseed.kind, bseed.score_condition));
+            beat.sfx_cue = std::string(resolve_beat_sfx_cue(
+                seed.stage, bseed.kind, bseed.score_condition, bseed.expression));
+            beat.dwell_frames = compute_dwell_frames(
+                bseed.text.en, bseed.kind, seed.stage, false);
             beat.text = to_story_text(bseed.text);
             stage_story.beats.push_back(std::move(beat));
         }
@@ -3149,6 +3279,11 @@ const CampaignMilestoneScenePage* ClassicCampaignScenePlayer::current_page() con
     return &scene_->pages[page_index_];
 }
 
+std::uint16_t ClassicCampaignScenePlayer::current_page_dwell_frames() const noexcept {
+    const auto* page = current_page();
+    return page ? page->dwell_frames : 0u;
+}
+
 const CampaignStageStory& get_campaign_stage_story(std::uint8_t stage) {
     if (!is_valid_campaign_stage(stage)) {
         throw std::invalid_argument("Campaign stage must be in 1..34");
@@ -3323,6 +3458,17 @@ CampaignStoryOverridePack parse_campaign_story_override_json(std::string_view js
                     ov.portrait_expression = *parsed_expr;
                 }
             }
+            if (const auto* bgm = item.find("bgm_theme"); bgm && bgm->kind == JsonNode::Kind::string_v && !bgm->str_val.empty()) {
+                ov.bgm_theme = bgm->str_val;
+            }
+            if (const auto* sfx = item.find("sfx_cue"); sfx && sfx->kind == JsonNode::Kind::string_v && !sfx->str_val.empty()) {
+                ov.sfx_cue = sfx->str_val;
+            }
+            if (const auto* dw = item.find("dwell_frames"); dw && dw->kind == JsonNode::Kind::int_v) {
+                if (dw->int_val >= kMinStoryDwellFrames && dw->int_val <= kMaxStoryDwellFrames) {
+                    ov.dwell_frames = static_cast<std::uint16_t>(dw->int_val);
+                }
+            }
             if (const auto txt = read_trilingual_node(item.find("text"))) {
                 ov.text = *txt;
             }
@@ -3363,6 +3509,12 @@ CampaignStoryOverridePack parse_campaign_story_override_json(std::string_view js
             if (const auto spk = read_trilingual_node(line0.find("speaker"))) {
                 ov.speaker_name = *spk;
             }
+            if (const auto* bgm = line0.find("bgm_cue"); bgm && bgm->kind == JsonNode::Kind::string_v && !bgm->str_val.empty()) {
+                ov.bgm_theme = bgm->str_val;
+            }
+            if (const auto* sfx = line0.find("sfx_cue"); sfx && sfx->kind == JsonNode::Kind::string_v && !sfx->str_val.empty()) {
+                ov.sfx_cue = sfx->str_val;
+            }
             if (const auto body = read_trilingual_node(line0.find("body"))) {
                 ov.text = *body;
             }
@@ -3395,6 +3547,17 @@ CampaignStoryBeat resolve_campaign_beat_with_override(
         }
         if (ov.portrait_expression) {
             resolved.portrait_expression = *ov.portrait_expression;
+        }
+        if (ov.bgm_theme && is_known_bgm_theme(*ov.bgm_theme)) {
+            resolved.bgm_theme = *ov.bgm_theme;
+        }
+        if (ov.sfx_cue && is_known_sfx_cue(*ov.sfx_cue)) {
+            resolved.sfx_cue = *ov.sfx_cue;
+        }
+        if (ov.dwell_frames &&
+            *ov.dwell_frames >= kMinStoryDwellFrames &&
+            *ov.dwell_frames <= kMaxStoryDwellFrames) {
+            resolved.dwell_frames = *ov.dwell_frames;
         }
         if (ov.speaker_name) {
             merge_trilingual_with_fallback(
@@ -3538,6 +3701,15 @@ void validate_campaign_story_catalog(const std::vector<CampaignStageStory>& stag
             if (beat.speaker_id.empty()) {
                 throw std::invalid_argument(stage_ctx + ": speaker_id must not be empty");
             }
+            if (!is_known_bgm_theme(beat.bgm_theme)) {
+                throw std::invalid_argument(beat.beat_id + ": invalid bgm_theme " + beat.bgm_theme);
+            }
+            if (!is_known_sfx_cue(beat.sfx_cue)) {
+                throw std::invalid_argument(beat.beat_id + ": invalid sfx_cue " + beat.sfx_cue);
+            }
+            if (beat.dwell_frames < kMinStoryDwellFrames || beat.dwell_frames > kMaxStoryDwellFrames) {
+                throw std::invalid_argument(beat.beat_id + ": dwell_frames out of range");
+            }
             const auto expr_idx = static_cast<unsigned>(beat.portrait_expression);
             if (expr_idx >= 6u) {
                 throw std::invalid_argument(stage_ctx + ": invalid portrait_expression");
@@ -3610,6 +3782,15 @@ void validate_campaign_milestone_scenes(const std::vector<CampaignMilestoneScene
             if (static_cast<unsigned>(page.portrait_expression) >= 6u) {
                 throw std::invalid_argument(sc.scene_id + ": invalid portrait_expression");
             }
+            if (!is_known_bgm_theme(page.bgm_theme)) {
+                throw std::invalid_argument(sc.scene_id + ": invalid page bgm_theme " + page.bgm_theme);
+            }
+            if (!is_known_sfx_cue(page.sfx_cue)) {
+                throw std::invalid_argument(sc.scene_id + ": invalid page sfx_cue " + page.sfx_cue);
+            }
+            if (page.dwell_frames < kMinStoryDwellFrames || page.dwell_frames > kMaxStoryDwellFrames) {
+                throw std::invalid_argument(sc.scene_id + ": page dwell_frames out of range");
+            }
             const std::string pctx = sc.scene_id + ".page_" + std::to_string(p);
             validate_trilingual_field(page.speaker_name, pctx + ".speaker_name", kMaxStoryTitleDisplayColumns);
             validate_trilingual_field(page.text, pctx + ".text", kMaxStoryBeatDisplayColumns);
@@ -3634,7 +3815,7 @@ std::string export_campaign_story_catalog_json(const std::vector<CampaignStageSt
 
     std::string out;
     out.reserve(163840u);
-    out += "{\"schema_version\":3,\"catalog_id\":\"classic_campaign_story_34_stages\",\"total_stages\":34,\"stages\":[";
+    out += "{\"schema_version\":4,\"catalog_id\":\"classic_campaign_story_34_stages\",\"total_stages\":34,\"stages\":[";
 
     for (std::size_t i = 0u; i < stages.size(); ++i) {
         if (i > 0u) {
@@ -3692,6 +3873,12 @@ std::string export_campaign_story_catalog_json(const std::vector<CampaignStageSt
             append_json_trilingual(out, beat.speaker_name);
             out += ",\"portrait_expression\":";
             append_json_escaped(out, to_string(beat.portrait_expression));
+            out += ",\"bgm_theme\":";
+            append_json_escaped(out, beat.bgm_theme);
+            out += ",\"sfx_cue\":";
+            append_json_escaped(out, beat.sfx_cue);
+            out += ",\"dwell_frames\":";
+            out += std::to_string(static_cast<unsigned>(beat.dwell_frames));
             out += ",\"text\":";
             append_json_trilingual(out, beat.text);
             out.push_back('}');
@@ -3728,11 +3915,80 @@ std::string export_campaign_story_catalog_json(const std::vector<CampaignStageSt
             append_json_trilingual(out, pg.speaker_name);
             out += ",\"portrait_expression\":";
             append_json_escaped(out, to_string(pg.portrait_expression));
+            out += ",\"bgm_theme\":";
+            append_json_escaped(out, pg.bgm_theme);
+            out += ",\"sfx_cue\":";
+            append_json_escaped(out, pg.sfx_cue);
+            out += ",\"dwell_frames\":";
+            out += std::to_string(static_cast<unsigned>(pg.dwell_frames));
             out += ",\"text\":";
             append_json_trilingual(out, pg.text);
             out.push_back('}');
         }
         out += "]}";
+    }
+
+    out += "]}";
+    return out;
+}
+
+std::string export_mod_kit_story_template_json(std::uint8_t stage_start, std::uint8_t stage_end) {
+    if (!is_valid_campaign_stage(stage_start) || !is_valid_campaign_stage(stage_end) ||
+        stage_start > stage_end) {
+        throw std::invalid_argument("Invalid stage range for mod kit story template export");
+    }
+
+    const auto pad2 = [](std::uint8_t n) -> std::string {
+        std::string s;
+        if (n < 10u) s.push_back('0');
+        s += std::to_string(static_cast<unsigned>(n));
+        return s;
+    };
+
+    std::string out;
+    out.reserve(32768u);
+    out += "{\"schema_version\":1,\"pack_id\":\"mod_kit_story_template_";
+    out += pad2(stage_start);
+    out.push_back('_');
+    out += pad2(stage_end);
+    out += "\",\"stage_start\":";
+    out += std::to_string(static_cast<unsigned>(stage_start));
+    out += ",\"stage_end\":";
+    out += std::to_string(static_cast<unsigned>(stage_end));
+    out += ",\"overrides\":[";
+
+    bool first = true;
+    for (std::uint8_t s = stage_start; s <= stage_end; ++s) {
+        const auto& st = get_campaign_stage_story(s);
+        for (const auto& beat : st.beats) {
+            if (!first) {
+                out.push_back(',');
+            }
+            first = false;
+            out += "{\"beat_id\":";
+            append_json_escaped(out, beat.beat_id);
+            out += ",\"stage\":";
+            out += std::to_string(static_cast<unsigned>(st.stage));
+            out += ",\"kind\":";
+            append_json_escaped(out, to_string(beat.kind));
+            out += ",\"score_condition\":";
+            append_json_escaped(out, to_string(beat.score_condition));
+            out += ",\"speaker_id\":";
+            append_json_escaped(out, beat.speaker_id);
+            out += ",\"speaker_name\":";
+            append_json_trilingual(out, beat.speaker_name);
+            out += ",\"portrait_expression\":";
+            append_json_escaped(out, to_string(beat.portrait_expression));
+            out += ",\"bgm_theme\":";
+            append_json_escaped(out, beat.bgm_theme);
+            out += ",\"sfx_cue\":";
+            append_json_escaped(out, beat.sfx_cue);
+            out += ",\"dwell_frames\":";
+            out += std::to_string(static_cast<unsigned>(beat.dwell_frames));
+            out += ",\"text\":";
+            append_json_trilingual(out, beat.text);
+            out.push_back('}');
+        }
     }
 
     out += "]}";

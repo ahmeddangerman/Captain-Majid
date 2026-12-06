@@ -22,6 +22,9 @@ inline constexpr std::size_t kMaxStoryBeatDisplayColumns = 132u;
 inline constexpr std::size_t kMaxSpecialCueDisplayColumns = 72u;
 inline constexpr std::size_t kMaxStoryTitleDisplayColumns = 64u;
 
+inline constexpr std::uint16_t kMinStoryDwellFrames = 90u;
+inline constexpr std::uint16_t kMaxStoryDwellFrames = 360u;
+
 enum class CampaignStoryArc : std::uint8_t {
     sao_paulo = 0,   // Stages 1..6 (Rio Cup)
     japan_youth = 1, // Stages 7..15 (High School Nationals & Japan Cup)
@@ -74,6 +77,9 @@ struct CampaignStoryBeat {
     std::string speaker_id{};
     CampaignStoryText speaker_name{};
     StoryPortraitExpression portrait_expression = StoryPortraitExpression::neutral;
+    std::string bgm_theme{};
+    std::string sfx_cue{};
+    std::uint16_t dwell_frames = 180u;
     CampaignStoryText text{};
 };
 
@@ -104,6 +110,9 @@ struct CampaignMilestoneScenePage {
     std::string speaker_id{};
     CampaignStoryText speaker_name{};
     StoryPortraitExpression portrait_expression = StoryPortraitExpression::neutral;
+    std::string bgm_theme{};
+    std::string sfx_cue{};
+    std::uint16_t dwell_frames = 180u;
     CampaignStoryText text{};
 };
 
@@ -132,6 +141,9 @@ struct CampaignStoryBeatOverride {
     std::optional<std::string> speaker_id{};
     std::optional<CampaignStoryText> speaker_name{};
     std::optional<StoryPortraitExpression> portrait_expression{};
+    std::optional<std::string> bgm_theme{};
+    std::optional<std::string> sfx_cue{};
+    std::optional<std::uint16_t> dwell_frames{};
     std::optional<CampaignStoryText> text{};
 };
 
@@ -160,6 +172,7 @@ public:
     std::size_t page_count() const noexcept { return scene_ ? scene_->pages.size() : 0u; }
     const CampaignMilestoneScene* current_scene() const noexcept { return scene_; }
     const CampaignMilestoneScenePage* current_page() const noexcept;
+    std::uint16_t current_page_dwell_frames() const noexcept;
 
 private:
     const CampaignMilestoneScene* scene_ = nullptr;
@@ -283,5 +296,10 @@ void validate_campaign_milestone_scenes(const std::vector<CampaignMilestoneScene
 // Deterministic canonical JSON export of the 34-stage catalog + milestone scenes.
 std::string export_campaign_story_catalog_json();
 std::string export_campaign_story_catalog_json(const std::vector<CampaignStageStory>& stages);
+
+// Exports a creator starter template JSON slice for stages [stage_start..stage_end] (1..34)
+// compatible with parse_campaign_story_override_json(...) round-trip.
+// Throws std::invalid_argument if stage_start < 1, stage_end > 34, or stage_start > stage_end.
+std::string export_mod_kit_story_template_json(std::uint8_t stage_start, std::uint8_t stage_end);
 
 } // namespace captain

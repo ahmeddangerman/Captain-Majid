@@ -24,6 +24,44 @@ CATALOG_TESTS_CPP = ROOT / "engine" / "tests" / "classic_campaign_story_catalog_
 VALID_EXPRESSIONS = frozenset(
     {"neutral", "determined", "shocked", "shouting", "smiling", "exhausted"}
 )
+VALID_BGM_THEMES = frozenset(
+    {
+        "title_theme",
+        "password_menu",
+        "sao_paulo_match",
+        "japan_youth_match",
+        "world_youth_match",
+        "brazil_final_match",
+        "rival_duel_tension",
+        "special_shot_climax",
+        "halftime_tactics",
+        "victory_fanfare",
+        "defeat_reflect",
+        "penalty_shootout",
+    }
+)
+VALID_SFX_CUES = frozenset(
+    {
+        "cursor",
+        "confirm",
+        "cancel",
+        "whistle_short",
+        "whistle_long",
+        "dribble",
+        "pass",
+        "tackle_clash",
+        "special_charge",
+        "shot_launch",
+        "keeper_catch",
+        "keeper_dive",
+        "goal_roar",
+        "post_clang",
+        "trophy_fanfare",
+        "menu_error",
+    }
+)
+MIN_DWELL_FRAMES = 90
+MAX_DWELL_FRAMES = 360
 REQUIRED_BEAT_SLOTS = frozenset(
     {
         ("pre_match", "any"),
@@ -88,6 +126,22 @@ def measure_display_columns(text: str) -> int:
             continue
         cols += 2 if is_cjk_wide(ord(ch)) else 1
     return cols
+
+
+def check_audio_and_dwell(entry: dict[str, Any], location: str, errors: list[str]) -> None:
+    bgm = entry.get("bgm_theme")
+    if bgm not in VALID_BGM_THEMES:
+        errors.append(f"{location}: invalid bgm_theme {bgm!r}")
+    sfx = entry.get("sfx_cue")
+    if sfx not in VALID_SFX_CUES:
+        errors.append(f"{location}: invalid sfx_cue {sfx!r}")
+    dwell = entry.get("dwell_frames")
+    if not isinstance(dwell, int) or isinstance(dwell, bool) or not (
+        MIN_DWELL_FRAMES <= dwell <= MAX_DWELL_FRAMES
+    ):
+        errors.append(
+            f"{location}: dwell_frames {dwell!r} outside {MIN_DWELL_FRAMES}..{MAX_DWELL_FRAMES}"
+        )
 
 
 def validate_arabic_isolation(text: str, location: str, errors: list[str]) -> None:
@@ -160,7 +214,9 @@ def find_prebuilt_executable() -> pathlib.Path | None:
     return None
 
 
-def run_export_from_exe(exe: pathlib.Path, verify_tests: bool = True) -> tuple[str, str]:
+def run_export_from_exe(
+    exe: pathlib.Path, verify_tests: bool = True
+) -> tuple[str, str, list[tuple[int, int, str]]]:
     if verify_tests:
         subprocess.run(
             [str(exe)],
@@ -186,10 +242,21 @@ def run_export_from_exe(exe: pathlib.Path, verify_tests: bool = True) -> tuple[s
         encoding="utf-8",
         check=True,
     )
-    return proc1.stdout.strip(), proc2.stdout.strip()
+    templates: list[tuple[int, int, str]] = []
+    for s_start, s_end in ((1, 6), (7, 15), (16, 34)):
+        t_proc = subprocess.run(
+            [str(exe), "--export-template", str(s_start), str(s_end)],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+        templates.append((s_start, s_end, t_proc.stdout.strip()))
+    return proc1.stdout.strip(), proc2.stdout.strip(), templates
 
 
-def compile_and_export_in_temp() -> tuple[str, str]:
+def compile_and_export_in_temp() -> tuple[str, str, list[tuple[int, int, str]]]:
     with tempfile.TemporaryDirectory(prefix="story-catalog-audit-") as tmp_str:
         tmp = pathlib.Path(tmp_str)
         exe_name = "story-catalog-tests.exe" if os.name == "nt" else "story-catalog-tests"
@@ -281,8 +348,8 @@ def audit_catalog_json(
     if not isinstance(data, dict):
         return 0, 0, 0, 0, ["Root JSON value must be an object"]
 
-    if data.get("schema_version") != 3:
-        errors.append(f"schema_version expected 3, got {data.get('schema_version')!r}")
+    if data.get("schema_version") != 4:
+        errors.append(f"schema_version expected 4, got {data.get('schema_version')!r}")
     if data.get("total_stages") != 34:
         errors.append(f"total_stages expected 34, got {data.get('total_stages')!r}")
 
@@ -438,6 +505,7 @@ def audit_catalog_json(
             else:
                 seen_expressions.add(expr)
 
+            check_audio_and_dwell(beat, b_loc, errors)
             check_trilingual_obj(
                 beat.get("speaker_name"),
                 f"{b_loc} speaker_name",
@@ -512,6 +580,7 @@ def audit_catalog_json(
                 p_expr = pg.get("portrait_expression")
                 if p_expr not in VALID_EXPRESSIONS:
                     errors.append(f"{p_loc}: invalid portrait_expression {p_expr!r}")
+                check_audio_and_dwell(pg, p_loc, errors)
                 check_trilingual_obj(
                     pg.get("speaker_name"),
                     f"{p_loc} speaker_name",
@@ -544,6 +613,41 @@ def audit_catalog_json(
     return len(seen_stages), total_beats, total_cues, total_milestones, errors
 
 
+def audit_template_exports(templates: list[tuple[int, int, str]], errors: list[str]) -> int:
+    covered_stages: set[int] = set()
+    total_entries = 0
+    for s_start, s_end, raw_tpl in templates:
+        loc = f"template[{s_start}..{s_end}]"
+        try:
+            tdata = json.loads(raw_tpl)
+        except json.JSONDecodeError as exc:
+            errors.append(f"{loc}: invalid JSON: {exc}")
+            continue
+        if tdata.get("stage_start") != s_start or tdata.get("stage_end") != s_end:
+            errors.append(f"{loc}: mismatched stage bounds in header")
+        overrides = tdata.get("overrides")
+        expected_count = (s_end - s_start + 1) * 8
+        if not isinstance(overrides, list) or len(overrides) != expected_count:
+            errors.append(f"{loc}: expected {expected_count} override entries")
+            continue
+        for idx, ov in enumerate(overrides):
+            total_entries += 1
+            o_loc = f"{loc}.overrides[{idx}]"
+            if not isinstance(ov, dict):
+                errors.append(f"{o_loc}: must be object")
+                continue
+            stg = ov.get("stage")
+            if not isinstance(stg, int) or not (s_start <= stg <= s_end):
+                errors.append(f"{o_loc}: stage {stg!r} outside {s_start}..{s_end}")
+            else:
+                covered_stages.add(stg)
+            check_audio_and_dwell(ov, o_loc, errors)
+            check_trilingual_obj(ov.get("text"), f"{o_loc}.text", MAX_BEAT_DISPLAY_COLUMNS, errors)
+    if templates and len(covered_stages) != 34:
+        errors.append(f"Template slices covered {len(covered_stages)}/34 stages")
+    return total_entries
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", type=pathlib.Path, help="Audit an existing exported JSON file")
@@ -552,21 +656,23 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    templates: list[tuple[int, int, str]] = []
     if args.json:
         raw_json = args.json.read_text(encoding="utf-8")
         second_json = None
     elif args.exe:
-        raw_json, second_json = run_export_from_exe(args.exe)
+        raw_json, second_json, templates = run_export_from_exe(args.exe)
     else:
         prebuilt = find_prebuilt_executable()
         if prebuilt is not None:
-            raw_json, second_json = run_export_from_exe(prebuilt)
+            raw_json, second_json, templates = run_export_from_exe(prebuilt)
         else:
-            raw_json, second_json = compile_and_export_in_temp()
+            raw_json, second_json, templates = compile_and_export_in_temp()
 
     stages_ok, total_beats, total_cues, total_milestones, errors = audit_catalog_json(
         raw_json, second_json
     )
+    tpl_entries = audit_template_exports(templates, errors)
     if errors:
         for err in errors:
             print(f"ERROR: {err}", file=sys.stderr)
@@ -580,7 +686,8 @@ def main() -> int:
     print(
         f"PASS: {stages_ok}/34 stages, {total_beats} conditional beats (8/stage), "
         f"{total_cues} rival special cues, {total_milestones} milestone scenes, "
-        "6/6 expressions, AR/EN/JA + RTL isolates + UI box budgets + override fallback verified, 0 errors"
+        f"{tpl_entries} template overrides, 6/6 expressions, audio/dwell + RTL isolates "
+        "+ UI box budgets verified, 0 errors"
     )
     return 0
 

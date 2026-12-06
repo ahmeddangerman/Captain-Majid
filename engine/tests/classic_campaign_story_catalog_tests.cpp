@@ -1,12 +1,57 @@
 #include "captain/classic_campaign_story_catalog.hpp"
 
+#include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
+#include <new>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace {
+std::atomic<bool> g_track_allocs{false};
+std::atomic<std::size_t> g_alloc_count{0u};
+} // namespace
+
+#ifdef _MSC_VER
+_NODISCARD _Ret_notnull_ _Post_writable_byte_size_(size) _VCRT_ALLOCATOR
+#endif
+void* operator new(std::size_t size) {
+    if (g_track_allocs.load(std::memory_order_relaxed)) {
+        g_alloc_count.fetch_add(1u, std::memory_order_relaxed);
+    }
+    void* ptr = std::malloc(size == 0u ? 1u : size);
+    if (!ptr) {
+        throw std::bad_alloc();
+    }
+    return ptr;
+}
+
+void operator delete(void* ptr) noexcept {
+    std::free(ptr);
+}
+
+void operator delete(void* ptr, std::size_t) noexcept {
+    std::free(ptr);
+}
+
+#ifdef _MSC_VER
+_NODISCARD _Ret_notnull_ _Post_writable_byte_size_(size) _VCRT_ALLOCATOR
+#endif
+void* operator new[](std::size_t size) {
+    return ::operator new(size);
+}
+
+void operator delete[](void* ptr) noexcept {
+    std::free(ptr);
+}
+
+void operator delete[](void* ptr, std::size_t) noexcept {
+    std::free(ptr);
+}
 
 namespace {
 
@@ -225,6 +270,9 @@ void test_conditional_resolution_and_coverage() {
 
         for (const auto& beat : all_beats) {
             CHECK(seen_beat_ids.insert(beat.beat_id).second);
+            CHECK(!beat.bgm_theme.empty());
+            CHECK(!beat.sfx_cue.empty());
+            CHECK(beat.dwell_frames >= kMinStoryDwellFrames && beat.dwell_frames <= kMaxStoryDwellFrames);
             CHECK(measure_story_display_columns(beat.text.en) <= kMaxStoryBeatDisplayColumns);
             CHECK(measure_story_display_columns(beat.text.ar) <= kMaxStoryBeatDisplayColumns);
             CHECK(measure_story_display_columns(beat.text.ja) <= kMaxStoryBeatDisplayColumns);
@@ -404,6 +452,12 @@ void test_milestone_scenes_and_player() {
             CHECK(&get_campaign_milestone_scene(ms) == ptr);
             CHECK(find_campaign_milestone_scene_by_id(ptr->scene_id) == ptr);
             CHECK(ptr->pages.size() >= 2u && ptr->pages.size() <= 4u);
+            for (std::size_t i = 0u; i < ptr->pages.size(); ++i) {
+                CHECK(!ptr->pages[i].bgm_theme.empty());
+                CHECK(!ptr->pages[i].sfx_cue.empty());
+                CHECK(ptr->pages[i].dwell_frames >= kMinStoryDwellFrames &&
+                      ptr->pages[i].dwell_frames <= kMaxStoryDwellFrames);
+            }
             for (std::size_t i = 1u; i < ptr->pages.size(); ++i) {
                 CHECK(ptr->pages[i].text.en != ptr->pages[i - 1u].text.en);
                 CHECK(ptr->pages[i].text.ar != ptr->pages[i - 1u].text.ar);
@@ -431,6 +485,7 @@ void test_milestone_scenes_and_player() {
     CHECK(player.page_count() == 3u);
     CHECK(player.current_page_index() == 0u);
     CHECK(player.current_page() != nullptr);
+    CHECK(player.current_page_dwell_frames() >= kMinStoryDwellFrames);
 
     // Atomic rejection on missing milestone stage must preserve current player state.
     CHECK(!player.start_scene(2u));
@@ -463,6 +518,80 @@ void test_milestone_scenes_and_player() {
     CHECK(!player.skipped());
     CHECK(player.current_stage() == 0u);
     CHECK(player.page_count() == 0u);
+    CHECK(player.current_page_dwell_frames() == 0u);
+}
+
+void test_zero_alloc_hot_paths() {
+    using namespace captain;
+
+    // Warm up immutable catalogs prior to zero-alloc check.
+    CHECK(classic_campaign_story_catalog().size() == 34u);
+    CHECK(classic_campaign_milestone_scenes().size() == 8u);
+
+    ClassicCampaignScenePlayer player;
+    g_alloc_count.store(0u, std::memory_order_relaxed);
+    g_track_allocs.store(true, std::memory_order_relaxed);
+
+    for (std::uint8_t ms : {std::uint8_t{1u}, std::uint8_t{6u}, std::uint8_t{16u}, std::uint8_t{34u}}) {
+        const bool started = player.start_scene(ms);
+        const std::uint16_t dw = player.current_page_dwell_frames();
+        const bool adv1 = player.advance_page();
+        const bool skipped = player.skip_scene();
+        if (!started || dw < kMinStoryDwellFrames || !adv1 || !skipped) {
+            g_track_allocs.store(false, std::memory_order_relaxed);
+            CHECK(false);
+        }
+    }
+
+    for (std::uint8_t s = 1u; s <= 34u; ++s) {
+        const auto& pre = resolve_campaign_story_beat(s, StoryBeatKind::pre_match, 0u, 0u);
+        const auto& ht_l = resolve_campaign_story_beat(s, StoryBeatKind::halftime, 2u, 0u);
+        const auto& ht_t = resolve_campaign_story_beat(s, StoryBeatKind::halftime, 1u, 1u);
+        const auto& ht_b = resolve_campaign_story_beat(s, StoryBeatKind::halftime, 0u, 2u);
+        const auto& riv = resolve_campaign_story_beat(s, StoryBeatKind::rival_showdown, 0u, 0u);
+        const auto& pm_v = resolve_campaign_story_beat(s, StoryBeatKind::post_match, 3u, 0u);
+        const auto& pm_n = resolve_campaign_story_beat(s, StoryBeatKind::post_match, 2u, 1u);
+        const auto& pm_d = resolve_campaign_story_beat(s, StoryBeatKind::post_match, 0u, 2u);
+        if (pre.beat_id.empty() || ht_l.beat_id.empty() || ht_t.beat_id.empty() ||
+            ht_b.beat_id.empty() || riv.beat_id.empty() || pm_v.beat_id.empty() ||
+            pm_n.beat_id.empty() || pm_d.beat_id.empty()) {
+            g_track_allocs.store(false, std::memory_order_relaxed);
+            CHECK(false);
+        }
+    }
+
+    g_track_allocs.store(false, std::memory_order_relaxed);
+    CHECK(g_alloc_count.load(std::memory_order_relaxed) == 0u);
+}
+
+void test_mod_kit_story_template_roundtrip() {
+    using namespace captain;
+
+    CHECK_THROWS(export_mod_kit_story_template_json(0u, 1u));
+    CHECK_THROWS(export_mod_kit_story_template_json(1u, 35u));
+    CHECK_THROWS(export_mod_kit_story_template_json(10u, 5u));
+
+    const std::string tpl_act1 = export_mod_kit_story_template_json(1u, 6u);
+    const std::string tpl_act1_b = export_mod_kit_story_template_json(1u, 6u);
+    CHECK(tpl_act1 == tpl_act1_b);
+    const auto parsed_act1 = parse_campaign_story_override_json(tpl_act1);
+    CHECK(parsed_act1.pack_id == "mod_kit_story_template_01_06");
+    CHECK(parsed_act1.overrides.size() == 6u * 8u);
+
+    const std::string tpl_all = export_mod_kit_story_template_json(1u, 34u);
+    const auto parsed_all = parse_campaign_story_override_json(tpl_all);
+    CHECK(parsed_all.pack_id == "mod_kit_story_template_01_34");
+    CHECK(parsed_all.overrides.size() == 34u * 8u);
+
+    // Round-trip resolution preserves audio/dwell & trilingual fields identically.
+    const auto& orig = resolve_campaign_story_beat(34u, StoryBeatKind::post_match, 3u, 0u);
+    const auto roundtrip = resolve_campaign_beat_with_override(
+        {34u, StoryBeatKind::post_match, 3u, 0u, false}, &parsed_all);
+    CHECK(roundtrip.beat_id == orig.beat_id);
+    CHECK(roundtrip.bgm_theme == orig.bgm_theme);
+    CHECK(roundtrip.sfx_cue == orig.sfx_cue);
+    CHECK(roundtrip.dwell_frames == orig.dwell_frames);
+    CHECK(roundtrip.text == orig.text);
 }
 
 void test_custom_story_pack_override_fallback() {
@@ -526,8 +655,8 @@ void test_json_export_determinism() {
 
     CHECK(!json1.empty());
     CHECK(json1 == json2);
-    CHECK(json1.rfind("{\"schema_version\":3,\"catalog_id\":\"classic_campaign_story_34_stages\",\"total_stages\":34,\"stages\":[", 0) == 0);
-    CHECK(json1.size() > 60000u);
+    CHECK(json1.rfind("{\"schema_version\":4,\"catalog_id\":\"classic_campaign_story_34_stages\",\"total_stages\":34,\"stages\":[", 0) == 0);
+    CHECK(json1.size() > 70000u);
     CHECK(json1.substr(json1.size() - 2u) == "]}");
 
     for (unsigned s = 1u; s <= 34u; ++s) {
@@ -546,6 +675,9 @@ void test_json_export_determinism() {
     CHECK(json1.find("\"halftime_tactical_hint\":{") != std::string::npos);
     CHECK(json1.find("\"next_stage_teaser\":{") != std::string::npos);
     CHECK(json1.find("\"milestone_scenes\":[") != std::string::npos);
+    CHECK(json1.find("\"bgm_theme\":") != std::string::npos);
+    CHECK(json1.find("\"sfx_cue\":") != std::string::npos);
+    CHECK(json1.find("\"dwell_frames\":") != std::string::npos);
 }
 
 } // namespace
@@ -555,11 +687,22 @@ int main(int argc, char** argv) {
         std::cout << captain::export_campaign_story_catalog_json() << '\n';
         return 0;
     }
+    if (argc >= 4 && std::string_view(argv[1]) == "--export-template") {
+        const unsigned start_s = static_cast<unsigned>(std::strtoul(argv[2], nullptr, 10));
+        const unsigned end_s = static_cast<unsigned>(std::strtoul(argv[3], nullptr, 10));
+        std::cout << captain::export_mod_kit_story_template_json(
+                         static_cast<std::uint8_t>(start_s),
+                         static_cast<std::uint8_t>(end_s))
+                  << '\n';
+        return 0;
+    }
 
     test_stage_bounds_and_arcs();
     test_enum_roundtrips();
     test_conditional_resolution_and_coverage();
     test_milestone_scenes_and_player();
+    test_zero_alloc_hot_paths();
+    test_mod_kit_story_template_roundtrip();
     test_custom_story_pack_override_fallback();
     test_validation_rejects_corrupt_catalogs();
     test_json_export_determinism();
