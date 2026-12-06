@@ -415,6 +415,17 @@ def verify_live_host(
         results["import_fx_scene_original_lockout"] = imp_orig_locked
         if "tension_scalar" in snap and float(snap["tension_scalar"]) != 1.0:
             raise AssertionError(f"{exe_path.name} Original tension_scalar expected 1.0, got {snap['tension_scalar']}")
+        rl_orig_locked = True
+        try:
+            client.set_render_layers(lights=False)
+        except studio.SupervisoryRpcError as exc:
+            if exc.code == -32601 and not probe_wave2_rpc:
+                rl_orig_locked = False
+            elif not exc.is_original_locked_out:
+                raise AssertionError(f"Expected -32001 lockout for set_render_layers, got {exc}") from exc
+        else:
+            raise AssertionError(f"{exe_path.name} failed to reject set_render_layers in Original mode")
+        results["render_layers_original_lockout"] = rl_orig_locked
     finally:
         if client is not None:
             client.disconnect()
@@ -905,8 +916,8 @@ def verify_live_host(
             snap_sc = client_sc.get_telemetry()
             sh_sc = snap_sc.get("script_hooks") or {}
             rules_sc = int(sh_sc.get("rules_loaded", 0) or 0)
-            if rules_sc < 6:
-                raise AssertionError(f"{exe_path.name} Showcase boot expected rules_loaded >= 6, got {snap_sc}")
+            if rules_sc < 7:
+                raise AssertionError(f"{exe_path.name} Showcase boot expected rules_loaded >= 7 (incl. late_clutch_overdrive), got {snap_sc}")
             em_sc = client_sc.list_emitter_profiles()
             em_profs_sc = em_sc.get("profiles") or []
             if len(em_profs_sc) < 2:
@@ -923,11 +934,35 @@ def verify_live_host(
                 raise AssertionError(f"{exe_path.name} Showcase boot invalid get_active_shader_uniforms: {uni_sc}")
             exp_sc = client_sc.export_fx_scene_json()
             doc_sc = json.loads(str(exp_sc.get("json") or "{}"))
+            rule_ids_sc = [str(r.get("id") or "") for r in (doc_sc.get("rules") or []) if isinstance(r, dict)]
+            if "late_clutch_overdrive" not in rule_ids_sc:
+                raise AssertionError(f"{exe_path.name} Showcase boot missing conditional rule 'late_clutch_overdrive': {rule_ids_sc}")
             if doc_sc.get("schema_version") != 1 or len(doc_sc.get("pitch_zones") or []) < 2:
                 raise AssertionError(f"{exe_path.name} Showcase boot export_fx_scene_json missing showcase zones: {doc_sc}")
             imp_sc = client_sc.import_fx_scene_json(json.dumps(doc_sc))
             if not imp_sc.get("accepted") or int(imp_sc.get("pitch_zones_count", 0) or 0) < 2:
                 raise AssertionError(f"{exe_path.name} Showcase boot import_fx_scene_json round-trip failed: {imp_sc}")
+            # set_render_layers mask toggle + -32602 empty validation + reset_fx_scene restore
+            try:
+                client_sc.set_render_layers()
+            except studio.SupervisoryRpcError as exc:
+                if exc.code != -32602:
+                    raise AssertionError(f"{exe_path.name} empty set_render_layers expected -32602, got {exc}") from exc
+            else:
+                raise AssertionError(f"{exe_path.name} accepted empty set_render_layers")
+            rl_set = client_sc.set_render_layers(lights=False, custom_shader=False)
+            rl_obj = rl_set.get("render_layers") or {}
+            if not rl_set.get("accepted") or rl_obj.get("lights") is not False or rl_obj.get("custom_shader") is not False:
+                raise AssertionError(f"{exe_path.name} set_render_layers unexpected result: {rl_set}")
+            snap_rl = client_sc.get_telemetry()
+            if (snap_rl.get("render_layers") or {}).get("lights") is not False:
+                raise AssertionError(f"{exe_path.name} telemetry.render_layers did not reflect lights=false: {snap_rl}")
+            client_sc.reset_fx_scene()
+            snap_rl_reset = client_sc.get_telemetry()
+            expected_all_true = {"lights": True, "particles": True, "shockwaves": True, "weather": True, "custom_shader": True}
+            if snap_rl_reset.get("render_layers") != expected_all_true:
+                raise AssertionError(f"{exe_path.name} reset_fx_scene did not restore render_layers: {snap_rl_reset}")
+            results["render_layers_supported"] = True
             results["showcase_direct_auto_attach"] = True
             results["showcase_direct_rules_loaded"] = rules_sc
             results["showcase_direct_emitters"] = len(em_profs_sc)
@@ -1436,6 +1471,35 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
         self.assertIn("gl", gl_cmd["command"])
         self.assertIn("--mod-pack", gl_cmd["command"])
         self.assertIn(str(showcase_dir), gl_cmd["command"])
+
+    def test_sprint5_wave_b_render_layers_and_conditional_rules_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            res = client.set_render_layers(lights=False, weather=False)
+            self.assertTrue(res["accepted"])
+            self.assertEqual(
+                res["render_layers"],
+                {"lights": False, "particles": True, "shockwaves": True, "weather": False, "custom_shader": True},
+            )
+            with self.assertRaises(studio.SupervisoryRpcError) as bad_ctx:
+                client.set_render_layers()
+            self.assertEqual(bad_ctx.exception.code, -32602)
+            client.reset_fx_scene()
+            self.assertTrue(all(client.get_telemetry()["render_layers"].values()))
+        finally:
+            client.disconnect()
+            srv.close()
 
 
 def main(argv: list[str] | None = None) -> int:

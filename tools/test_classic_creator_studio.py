@@ -4198,6 +4198,13 @@ class _MockSupervisoryRpcServer:
             },
         ]
         self.received_requests: list[dict] = []
+        self.render_layers = {
+            "lights": True,
+            "particles": True,
+            "shockwaves": True,
+            "weather": True,
+            "custom_shader": True,
+        }
         self.frame_index = 10
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._sock.bind(("127.0.0.1", 0))
@@ -4317,6 +4324,11 @@ class _MockSupervisoryRpcServer:
             }
             snap["weather_blend_pct"] = 0.0 if self.original_rules_locked else 85.0
             snap["tension_scalar"] = 1.0 if self.original_rules_locked else 1.24
+            snap["render_layers"] = (
+                {"lights": True, "particles": True, "shockwaves": True, "weather": True, "custom_shader": True}
+                if self.original_rules_locked
+                else dict(self.render_layers)
+            )
         return snap
 
     def _serve(self):
@@ -4624,13 +4636,14 @@ class _MockSupervisoryRpcServer:
                             "trigger_particle_emitter",
                             "set_pitch_zone",
                             "clear_pitch_zones",
+                            "set_render_layers",
                         ):
                             if self.original_rules_locked:
                                 resp = {"jsonrpc": "2.0", "id": rid, "error": {
                                     "code": -32001,
                                     "message": "Locked out in Classic Original gameplay rules mode",
                                 }}
-                            elif method in ("set_camera_override", "clear_camera_override", "reset_fx_scene", "trigger_particle_emitter", "set_pitch_zone", "clear_pitch_zones") and not self.supports_sprint3_wave_b:
+                            elif method in ("set_camera_override", "clear_camera_override", "reset_fx_scene", "trigger_particle_emitter", "set_pitch_zone", "clear_pitch_zones", "set_render_layers") and not self.supports_sprint3_wave_b:
                                 resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
                             elif method == "set_pitch_zone":
                                 zid = str(params.get("id") or "")
@@ -4702,7 +4715,42 @@ class _MockSupervisoryRpcServer:
                                 self.custom_shader_active = False
                                 self.custom_shader_path = ""
                                 self.custom_shader_last_error = ""
+                                self.render_layers = {
+                                    "lights": True,
+                                    "particles": True,
+                                    "shockwaves": True,
+                                    "weather": True,
+                                    "custom_shader": True,
+                                }
                                 resp = {"jsonrpc": "2.0", "id": rid, "result": {"accepted": True, "reset": True}}
+                            elif method == "set_render_layers":
+                                if not self.supports_sprint3_wave_b:
+                                    resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
+                                else:
+                                    allowed_keys = ("lights", "particles", "shockwaves", "weather", "custom_shader")
+                                    if not isinstance(params, dict) or not params:
+                                        resp = {"jsonrpc": "2.0", "id": rid, "error": {
+                                            "code": -32602,
+                                            "message": "set_render_layers requires at least one layer boolean",
+                                        }}
+                                    else:
+                                        bad_err = ""
+                                        for pk, pv in params.items():
+                                            if pk not in allowed_keys:
+                                                bad_err = f"Unknown set_render_layers parameter: {pk}"
+                                                break
+                                            if not isinstance(pv, bool):
+                                                bad_err = f"set_render_layers {pk} must be a boolean"
+                                                break
+                                        if bad_err:
+                                            resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": bad_err}}
+                                        else:
+                                            for pk, pv in params.items():
+                                                self.render_layers[pk] = pv
+                                            resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                                "accepted": True,
+                                                "render_layers": dict(self.render_layers),
+                                            }}
                             elif method == "set_custom_shader":
                                 cpath = str(params.get("path") or "<inline>")
                                 self.custom_shader_active = True
@@ -5338,6 +5386,60 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
             self.assertEqual(imp["pitch_zones_count"], 2)
             zids = [z["id"] for z in client.list_pitch_zones()["zones"]]
             self.assertIn("wave_d_imported_zone", zids)
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint5_wave_b_set_render_layers_rpc_lockout_and_validation(self):
+        srv_locked = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_wave_d=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv_locked.port)
+            with self.assertRaises(studio.SupervisoryRpcError) as ctx:
+                client.set_render_layers(lights=False)
+            self.assertTrue(ctx.exception.is_original_locked_out)
+        finally:
+            client.disconnect()
+            srv_locked.close()
+
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_wave_d=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            client.connect("127.0.0.1", srv.port)
+            for bad_kwargs in (
+                {},
+                {"lights": "false"},
+            ):
+                with self.assertRaises(studio.SupervisoryRpcError) as bad_ctx:
+                    client.set_render_layers(**bad_kwargs)
+                self.assertEqual(bad_ctx.exception.code, -32602)
+
+            res = client.set_render_layers(lights=False, custom_shader=False)
+            self.assertTrue(res["accepted"])
+            self.assertFalse(res["render_layers"]["lights"])
+            self.assertFalse(res["render_layers"]["custom_shader"])
+            self.assertTrue(res["render_layers"]["particles"])
+
+            snap = client.get_telemetry()
+            self.assertFalse(snap["render_layers"]["lights"])
+            self.assertFalse(snap["render_layers"]["custom_shader"])
+            self.assertTrue(snap["render_layers"]["weather"])
+
+            client.reset_fx_scene()
+            snap_after = client.get_telemetry()
+            self.assertEqual(
+                snap_after["render_layers"],
+                {"lights": True, "particles": True, "shockwaves": True, "weather": True, "custom_shader": True},
+            )
         finally:
             client.disconnect()
             srv.close()
@@ -8243,6 +8345,72 @@ class QtSmokeTests(unittest.TestCase):
             self.assertEqual(window.tabs.count(), 7)
         finally:
             sw.showcase_preset_check.setChecked(False)
+            sw.disconnect_client()
+            srv.close()
+
+    def test_qt_sprint5_wave_b_render_layer_checkboxes_and_reset(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+
+        # Classic Original lockout -> controls_group disabled & set_render_layers (-32001) reverts checks
+        srv_locked = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv_locked.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertFalse(sw.controls_group.isEnabled())
+            for chk in sw.render_layer_checks.values():
+                self.assertTrue(chk.isChecked())
+                self.assertFalse(chk.isEnabled())
+            self.assertIsNone(sw.apply_render_layers(lights=False))
+            self.assertTrue(sw.layer_lights_check.isChecked())
+        finally:
+            sw.disconnect_client()
+            srv_locked.close()
+
+        # Rebirth unlocked -> toggling checkboxes drives set_render_layers RPC & reset_fx_scene restores all True
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertTrue(sw.controls_group.isEnabled())
+            for chk in sw.render_layer_checks.values():
+                self.assertTrue(chk.isChecked())
+                self.assertTrue(chk.isEnabled())
+
+            sw.layer_lights_check.setChecked(False)
+            sw.layer_custom_shader_check.setChecked(False)
+            self.app.processEvents()
+            self.assertFalse(srv.render_layers["lights"])
+            self.assertFalse(srv.render_layers["custom_shader"])
+            self.assertTrue(srv.render_layers["particles"])
+
+            sw.reset_fx_scene()
+            self.app.processEvents()
+            self.assertTrue(all(srv.render_layers.values()))
+            self.assertTrue(all(chk.isChecked() for chk in sw.render_layer_checks.values()))
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
             sw.disconnect_client()
             srv.close()
 

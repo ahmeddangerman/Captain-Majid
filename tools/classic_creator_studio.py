@@ -16006,6 +16006,28 @@ class LiveEngineSupervisorClient:
     def import_fx_scene_json(self, json_text: str, *, timeout: float = 1.5) -> dict[str, Any]:
         return self.call("import_fx_scene_json", {"json": str(json_text)}, timeout=timeout)
 
+    def set_render_layers(
+        self,
+        *,
+        lights: bool | None = None,
+        particles: bool | None = None,
+        shockwaves: bool | None = None,
+        weather: bool | None = None,
+        custom_shader: bool | None = None,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        for key, val in (
+            ("lights", lights),
+            ("particles", particles),
+            ("shockwaves", shockwaves),
+            ("weather", weather),
+            ("custom_shader", custom_shader),
+        ):
+            if val is not None:
+                params[key] = val
+        return self.call("set_render_layers", params, timeout=timeout)
+
     def trigger_particle_burst(
         self,
         *,
@@ -24603,6 +24625,27 @@ def _qt_types():
             zones_grid.addLayout(zones_btns, 3, 0, 1, 4)
             ctrl_layout.addWidget(zones_box)
 
+            layers_box = QGroupBox("Debug Render Layer Mask (Rebirth)")
+            layers_row = QHBoxLayout(layers_box)
+            self.layer_lights_check = QCheckBox("Lights")
+            self.layer_particles_check = QCheckBox("Particles")
+            self.layer_shockwaves_check = QCheckBox("Shockwaves")
+            self.layer_weather_check = QCheckBox("Weather")
+            self.layer_custom_shader_check = QCheckBox("CustomGLSL")
+            self.render_layer_checks = {
+                "lights": self.layer_lights_check,
+                "particles": self.layer_particles_check,
+                "shockwaves": self.layer_shockwaves_check,
+                "weather": self.layer_weather_check,
+                "custom_shader": self.layer_custom_shader_check,
+            }
+            for layer_key, chk in self.render_layer_checks.items():
+                chk.setChecked(True)
+                chk.toggled.connect(lambda _checked, k=layer_key: self._on_render_layer_toggled(k))
+                layers_row.addWidget(chk)
+            layers_row.addStretch(1)
+            ctrl_layout.addWidget(layers_box)
+
             root.addWidget(self.controls_group)
 
             self.boss_banner_label = QLabel("Boss/Weather Banner: idle (select a preset in Rebirth mode)")
@@ -25044,6 +25087,11 @@ def _qt_types():
                     f"Scratch {prof_summary['latest_fs_pct']:.1f}% | Persist {prof_summary['latest_mp_pct']:.1f}%"
                 )
             self._update_health_summary_label()
+            rl = snap.get("render_layers") if isinstance(snap.get("render_layers"), dict) else None
+            if rl is not None:
+                self._set_render_layer_inputs(rl)
+            elif locked:
+                self._set_render_layer_inputs(None)
             self._sync_controls_lock_state(connected=self.client.connected, locked=locked)
 
         def _update_health_summary_label(self) -> None:
@@ -25665,12 +25713,59 @@ def _qt_types():
             if res is not None:
                 self.last_boss_banner = None
                 self._set_camera_inputs(1.0, 0.0, 0.0)
+                self._set_render_layer_inputs(None)
                 self.refresh_telemetry()
                 self.boss_banner_label.setText("FX Scene Reset: clean Rebirth baseline.")
                 self.boss_banner_label.setStyleSheet(
                     "padding: 6px; border: 1px solid #355267; background: #101b28;"
                 )
             return res
+
+        def _set_render_layer_inputs(self, layers: dict[str, Any] | None) -> None:
+            src = layers if isinstance(layers, dict) else {}
+            for key, chk in self.render_layer_checks.items():
+                chk.blockSignals(True)
+                try:
+                    chk.setChecked(bool(src.get(key, True)))
+                finally:
+                    chk.blockSignals(False)
+
+        def apply_render_layers(
+            self,
+            *,
+            lights: bool | None = None,
+            particles: bool | None = None,
+            shockwaves: bool | None = None,
+            weather: bool | None = None,
+            custom_shader: bool | None = None,
+        ) -> dict[str, Any] | None:
+            payload = {
+                "lights": self.layer_lights_check.isChecked() if lights is None else bool(lights),
+                "particles": self.layer_particles_check.isChecked() if particles is None else bool(particles),
+                "shockwaves": self.layer_shockwaves_check.isChecked() if shockwaves is None else bool(shockwaves),
+                "weather": self.layer_weather_check.isChecked() if weather is None else bool(weather),
+                "custom_shader": (
+                    self.layer_custom_shader_check.isChecked() if custom_shader is None else bool(custom_shader)
+                ),
+            }
+            res = self._run_mutation("set_render_layers", lambda: self.client.set_render_layers(**payload))
+            if res is not None:
+                if isinstance(res.get("render_layers"), dict):
+                    self._set_render_layer_inputs(res["render_layers"])
+                self.refresh_telemetry()
+            else:
+                prev_layers = (
+                    self._last_telemetry_snap.get("render_layers")
+                    if isinstance(self._last_telemetry_snap, dict)
+                    else None
+                )
+                self._set_render_layer_inputs(prev_layers if isinstance(prev_layers, dict) else None)
+            return res
+
+        def _on_render_layer_toggled(self, layer_key: str) -> None:
+            if not self.client.connected:
+                return
+            self.apply_render_layers(**{layer_key: self.render_layer_checks[layer_key].isChecked()})
 
         def _format_boss_banner_text(self, archetype: str, banner: dict[str, Any] | None = None) -> str:
             fallback = SUPERVISORY_BOSS_ARCHETYPE_BANNERS.get(archetype, {})
