@@ -4424,6 +4424,33 @@ class _MockSupervisoryRpcServer:
                                         "pan_y": self.camera_pan_y,
                                     },
                                 }}
+                        elif method == "get_active_shader_uniforms":
+                            if not self.supports_sprint3_wave_b:
+                                resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
+                            elif self.original_rules_locked:
+                                resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                    "ecs_attached": True,
+                                    "u_time_sec": round(self.frame_index / 60.0, 4),
+                                    "u_ball_uv": [0.5, 0.5],
+                                    "u_camera_shake": [0.0, 0.0],
+                                    "u_boss_intensity": 0.0,
+                                    "chromatic_pulse": 0.0,
+                                    "contrast_boost": 0.0,
+                                    "lighting_schedule_progress_pct": 0.0,
+                                    "active_emitter_count": 0,
+                                }}
+                            else:
+                                resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                    "ecs_attached": True,
+                                    "u_time_sec": round(self.frame_index / 60.0, 4),
+                                    "u_ball_uv": [0.64, 0.42],
+                                    "u_camera_shake": [1.5, -0.5],
+                                    "u_boss_intensity": 0.85,
+                                    "chromatic_pulse": 0.35,
+                                    "contrast_boost": 0.18,
+                                    "lighting_schedule_progress_pct": 52.0,
+                                    "active_emitter_count": 2,
+                                }}
                         elif method == "subscribe_telemetry":
                             subscribed = True
                             self.frame_index += 1
@@ -4901,6 +4928,44 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
             self.assertEqual(len(ecs_after["point_lights"]), 0)
             self.assertEqual(len(ecs_after["spot_lights"]), 0)
             self.assertEqual(ecs_after["particle_count"], 0)
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint3_wave_c_shader_uniforms_and_fallback(self):
+        # Legacy host (-32601) returns {}
+        srv_legacy = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_wave_d=False,
+            supports_sprint3_wave_b=False,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv_legacy.port)
+            self.assertEqual(client.get_active_shader_uniforms(), {})
+        finally:
+            client.disconnect()
+            srv_legacy.close()
+
+        # Modern host: neutral zeroed uniforms in Original mode, live values in Rebirth mode
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_wave_d=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            client.connect("127.0.0.1", srv.port)
+            u_orig = client.get_active_shader_uniforms()
+            self.assertEqual(u_orig["active_emitter_count"], 0)
+            self.assertAlmostEqual(u_orig["chromatic_pulse"], 0.0, places=4)
+            self.assertAlmostEqual(u_orig["u_boss_intensity"], 0.0, places=4)
+
+            srv.original_rules_locked = False
+            u_mod = client.get_active_shader_uniforms()
+            self.assertEqual(u_mod["active_emitter_count"], 2)
+            self.assertAlmostEqual(u_mod["u_ball_uv"][0], 0.64, places=2)
+            self.assertAlmostEqual(u_mod["chromatic_pulse"], 0.35, places=2)
+            self.assertAlmostEqual(u_mod["lighting_schedule_progress_pct"], 52.0, places=1)
         finally:
             client.disconnect()
             srv.close()
@@ -7331,6 +7396,58 @@ class QtSmokeTests(unittest.TestCase):
             self.assertIn("active=False", sw.custom_shader_label.text())
             self.assertIn("ECS: pl=0 sl=0 auras=0 particles=0", sw.ecs_inspector_label.text())
             self.assertIn("Reset", sw.boss_banner_label.text())
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            srv.close()
+
+    def test_qt_sprint3_wave_c_shader_uniforms_and_emitters_monitor(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+
+        # Legacy host fallback
+        srv_legacy = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=False,
+            include_hot_reload=False,
+            include_wave_d=False,
+            supports_event_trace=False,
+            supports_sprint3_wave_b=False,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv_legacy.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertIn("legacy", sw.shader_uniforms_label.text().lower())
+        finally:
+            sw.disconnect_client()
+            srv_legacy.close()
+
+        # Modern Rebirth host -> live shader uniforms & emitters monitor readout
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            self.app.processEvents()
+            txt = sw.shader_uniforms_label.text()
+            self.assertIn("u_ball_uv=(0.64,0.42)", txt)
+            self.assertIn("boss=0.85", txt)
+            self.assertIn("chroma=0.35", txt)
+            self.assertIn("contrast=0.18", txt)
+            self.assertIn("day=52%", txt)
+            self.assertIn("emitters=2", txt)
             self.assertEqual(window.tabs.count(), 7)
         finally:
             sw.disconnect_client()

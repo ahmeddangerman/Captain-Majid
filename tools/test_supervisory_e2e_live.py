@@ -313,6 +313,33 @@ def verify_live_host(
             )
         else:
             results["sprint3_wave_b_readonly_allowed"] = False
+
+        uni_orig = client.get_active_shader_uniforms()
+        if uni_orig:
+            for uk in (
+                "ecs_attached",
+                "u_time_sec",
+                "u_ball_uv",
+                "u_camera_shake",
+                "u_boss_intensity",
+                "chromatic_pulse",
+                "contrast_boost",
+                "lighting_schedule_progress_pct",
+                "active_emitter_count",
+            ):
+                if uk not in uni_orig:
+                    raise AssertionError(f"Original get_active_shader_uniforms missing '{uk}': {uni_orig}")
+            if (
+                float(uni_orig.get("chromatic_pulse", 0.0)) != 0.0
+                or float(uni_orig.get("contrast_boost", 0.0)) != 0.0
+                or int(uni_orig.get("active_emitter_count", 0)) != 0
+            ):
+                raise AssertionError(f"Original get_active_shader_uniforms must report zeroed Rebirth FX: {uni_orig}")
+            results["shader_uniforms_original_allowed"] = True
+        elif probe_wave2_rpc:
+            raise AssertionError(f"{exe_path.name} missing get_active_shader_uniforms RPC in Original mode")
+        else:
+            results["shader_uniforms_original_allowed"] = False
     finally:
         if client is not None:
             client.disconnect()
@@ -534,6 +561,13 @@ def verify_live_host(
             ecs_cam = client2.inspect_ecs_entities()
             if not ecs_cam.get("camera_override_active"):
                 raise AssertionError(f"inspect_ecs_entities did not reflect camera_override_active=True: {ecs_cam}")
+            cam_obj = ecs_cam.get("camera_override") or {}
+            if (
+                abs(float(cam_obj.get("zoom", 0.0)) - 1.25) > 0.01
+                or abs(float(cam_obj.get("pan_x", 0.0)) - 12.0) > 0.01
+                or abs(float(cam_obj.get("pan_y", 0.0)) + 8.0) > 0.01
+            ):
+                raise AssertionError(f"inspect_ecs_entities camera_override values mismatch: {ecs_cam}")
             cam_clr = client2.clear_camera_override()
             if not cam_clr.get("accepted") or not cam_clr.get("cleared"):
                 raise AssertionError(f"clear_camera_override rejected: {cam_clr}")
@@ -566,6 +600,46 @@ def verify_live_host(
             if not rst_res.get("accepted") or not rst_res.get("reset"):
                 raise AssertionError(f"reset_fx_scene rejected: {rst_res}")
         results["reset_fx_scene_supported"] = reset_ok
+
+        uni_mod = client2.get_active_shader_uniforms()
+        if uni_mod:
+            for uk in (
+                "ecs_attached",
+                "u_time_sec",
+                "u_ball_uv",
+                "u_camera_shake",
+                "u_boss_intensity",
+                "chromatic_pulse",
+                "contrast_boost",
+                "lighting_schedule_progress_pct",
+                "active_emitter_count",
+            ):
+                if uk not in uni_mod:
+                    raise AssertionError(f"Rebirth get_active_shader_uniforms missing '{uk}': {uni_mod}")
+            results["shader_uniforms_supported"] = True
+        elif probe_wave2_rpc:
+            raise AssertionError(f"{exe_path.name} missing `get_active_shader_uniforms` RPC")
+        else:
+            results["shader_uniforms_supported"] = False
+
+        showcase_kit = REPO_ROOT / "examples" / "rebirth_showcase_kit"
+        if showcase_kit.is_dir():
+            try:
+                sh_reload = client2.reload_mod_pack(showcase_kit, force=True)
+            except studio.SupervisoryRpcError as exc:
+                if exc.code == -32601 and not probe_wave2_rpc:
+                    results["showcase_emitter_reload_supported"] = False
+                else:
+                    raise AssertionError(f"{exe_path.name} reload_mod_pack(rebirth_showcase_kit) failed: {exc}") from exc
+            else:
+                if not sh_reload.get("reloaded") or sh_reload.get("rolled_back"):
+                    raise AssertionError(f"{exe_path.name} rebirth_showcase_kit reload rejected/rolled back: {sh_reload}")
+                snap_after_reload = client2.get_telemetry()
+                sh_after = snap_after_reload.get("script_hooks") or {}
+                if int(sh_after.get("rules_loaded", 0) or 0) < 6:
+                    raise AssertionError(f"{exe_path.name} expected >=6 boss_events rules after showcase reload: {snap_after_reload}")
+                results["showcase_emitter_reload_supported"] = True
+                results["showcase_rules_loaded"] = int(sh_after.get("rules_loaded", 0) or 0)
 
         sub = client2.subscribe_telemetry(interval_frames=1)
         if not sub.get("subscribed"):
@@ -882,6 +956,34 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             self.assertTrue(client.clear_camera_override()["cleared"])
             self.assertFalse(client.inspect_ecs_entities()["camera_override_active"])
             self.assertTrue(client.reset_fx_scene()["reset"])
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint3_wave_c_shader_uniforms_and_emitter_reload_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            u_orig = client.get_active_shader_uniforms()
+            self.assertEqual(u_orig["active_emitter_count"], 0)
+            self.assertEqual(u_orig["chromatic_pulse"], 0.0)
+            srv.original_rules_locked = False
+            u_mod = client.get_active_shader_uniforms()
+            self.assertEqual(u_mod["active_emitter_count"], 2)
+            self.assertAlmostEqual(u_mod["u_boss_intensity"], 0.85, places=2)
+            showcase_kit = REPO_ROOT / "examples" / "rebirth_showcase_kit"
+            r_res = client.reload_mod_pack(showcase_kit, force=True)
+            self.assertTrue(r_res["reloaded"])
         finally:
             client.disconnect()
             srv.close()

@@ -15910,6 +15910,14 @@ class LiveEngineSupervisorClient:
     def reset_fx_scene(self, *, timeout: float = 1.5) -> dict[str, Any]:
         return self.call("reset_fx_scene", {}, timeout=timeout)
 
+    def get_active_shader_uniforms(self, *, timeout: float = 1.5) -> dict[str, Any]:
+        try:
+            return self.call("get_active_shader_uniforms", {}, timeout=timeout)
+        except SupervisoryRpcError as exc:
+            if exc.code == -32601:
+                return {}
+            raise
+
     def trigger_particle_burst(
         self,
         *,
@@ -24102,6 +24110,7 @@ def _qt_types():
             self._manifest_cache: dict[str, Any] | None = None
             self._last_ecs_snapshot: dict[str, Any] | None = None
             self._last_replay_kf_count: int = 0
+            self._last_shader_uniforms: dict[str, Any] | None = None
 
             outer = QVBoxLayout(self)
             outer.setContentsMargins(0, 0, 0, 0)
@@ -24230,6 +24239,10 @@ def _qt_types():
             ecs_insp_hdr.addWidget(self.refresh_ecs_button)
             ecs_insp_hdr.addWidget(self.ecs_inspector_label, 1)
             telem_layout.addLayout(ecs_insp_hdr)
+
+            self.shader_uniforms_label = QLabel("Uniforms & Emitters: -")
+            self.shader_uniforms_label.setWordWrap(True)
+            telem_layout.addWidget(self.shader_uniforms_label)
             root.addWidget(telem_box)
 
             timeline_box = QGroupBox("Live Sim Event Timeline (<=12 recent)")
@@ -24648,10 +24661,12 @@ def _qt_types():
             self._manifest_cache = None
             self._last_ecs_snapshot = None
             self._last_replay_kf_count = 0
+            self._last_shader_uniforms = None
             self.event_timeline_list.clear()
             self.timeline_status_label.setText("Disconnected")
             self.script_hooks_label.setText("ScriptHooks: -")
             self.ecs_inspector_label.setText("ECS Scene & Manifest: -")
+            self.shader_uniforms_label.setText("Uniforms & Emitters: -")
             self._set_camera_inputs(1.0, 0.0, 0.0)
             self.connect_button.setText("Connect")
             self.status_label.setText("Disconnected")
@@ -24900,9 +24915,29 @@ def _qt_types():
                 )
             self.ecs_inspector_label.setText(" | ".join(parts))
 
+        def _update_shader_uniforms_label(self) -> None:
+            uni = self._last_shader_uniforms
+            if not uni:
+                self.shader_uniforms_label.setText(
+                    "Uniforms & Emitters: legacy host (get_active_shader_uniforms unavailable)"
+                )
+                return
+            buv = uni.get("u_ball_uv") if isinstance(uni.get("u_ball_uv"), (list, tuple)) and len(uni.get("u_ball_uv")) >= 2 else [0.5, 0.5]
+            bu, bv = float(buv[0] or 0.0), float(buv[1] or 0.0)
+            boss_int = float(uni.get("u_boss_intensity", 0.0) or 0.0)
+            chroma = float(uni.get("chromatic_pulse", 0.0) or 0.0)
+            contrast = float(uni.get("contrast_boost", 0.0) or 0.0)
+            sched_pct = float(uni.get("lighting_schedule_progress_pct", 0.0) or 0.0)
+            emitters = int(uni.get("active_emitter_count", 0) or 0)
+            self.shader_uniforms_label.setText(
+                f"Uniforms & Emitters: u_ball_uv=({bu:.2f},{bv:.2f}) | boss={boss_int:.2f} | "
+                f"chroma={chroma:.2f} | contrast={contrast:.2f} | day={sched_pct:.0f}% | emitters={emitters}"
+            )
+
         def refresh_scene_inspector(self, *, force_manifest: bool = False) -> dict[str, Any]:
             if not self.client.connected:
                 self.ecs_inspector_label.setText("ECS Scene & Manifest: not connected")
+                self.shader_uniforms_label.setText("Uniforms & Emitters: not connected")
                 return {}
             try:
                 if force_manifest or self._manifest_cache is None:
@@ -24911,15 +24946,18 @@ def _qt_types():
                 replay_res = self.client.get_replay_fx_keyframes()
                 if isinstance(replay_res, dict) and replay_res:
                     self._last_replay_kf_count = int(replay_res.get("total_recorded", len(replay_res.get("keyframes") or [])) or 0)
+                self._last_shader_uniforms = self.client.get_active_shader_uniforms() or None
             except Exception as exc:
                 self.last_error_text = str(exc)
                 self.ecs_inspector_label.setText(f"ECS Scene error: {exc}")
                 return {}
             self._update_ecs_inspector_label()
+            self._update_shader_uniforms_label()
             return {
                 "manifest": self._manifest_cache or {},
                 "ecs": self._last_ecs_snapshot or {},
                 "replay_keyframes": self._last_replay_kf_count,
+                "shader_uniforms": self._last_shader_uniforms or {},
             }
 
         def refresh_telemetry(self) -> dict[str, Any] | None:
@@ -24955,6 +24993,14 @@ def _qt_types():
                     if now - self._last_timeline_poll_ts >= 0.5:
                         self._last_timeline_poll_ts = now
                         self.refresh_event_trace()
+                        if self._last_shader_uniforms is not None:
+                            try:
+                                uni = self.client.get_active_shader_uniforms()
+                                if uni:
+                                    self._last_shader_uniforms = uni
+                                    self._update_shader_uniforms_label()
+                            except Exception:
+                                pass
             return updates
 
         def _run_mutation(self, label: str, fn: Callable[[], dict[str, Any]]) -> dict[str, Any] | None:
