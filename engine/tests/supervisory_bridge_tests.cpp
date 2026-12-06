@@ -3590,6 +3590,122 @@ void test_sprint13_wave_c_stage_cache_and_hot_reload_telemetry_exposure() {
     bridge.stop();
 }
 
+void test_sprint13_wave_d_combined_telemetry_and_diff_symmetry() {
+    auto state = std::make_unique<MatchRuntimeState>();
+    FrameScratchArena scratch(4096u);
+    MatchPersistentArena persistent(256u * 1024u);
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto disp = std::make_unique<agy::BossEventRuleDispatcher>();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    ClassicShaderPreset shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+
+    auto content = std::make_unique<MatchContent>();
+    content->data.emplace();
+    auto catalog = std::make_shared<ClassicFixtureCatalog>();
+    for (std::size_t s = 0u; s < kMatchStageSliceCount; ++s) {
+        catalog->team_records[s] = std::vector<std::uint8_t>{static_cast<std::uint8_t>(s + 1u)};
+    }
+    content->data->classic_fixtures = catalog;
+    check(persistent.build_stage_slice_cache(*content) != nullptr &&
+          persistent.find_stage_slice(20u) != nullptr &&
+          persistent.find_stage_slice(99u) == nullptr,
+        "Wave D bridge test records stage_cache hits/misses cleanly");
+
+    scratch.begin_frame();
+    check(scratch.allocate(2048u, 64u) != nullptr, "Wave D scratch allocates 2048 bytes (50%)");
+    scratch.end_frame();
+
+    const std::string pack_json =
+        "{"
+        "\"schema_version\":1,"
+        "\"weather\":{\"kind\":\"fog_derby\",\"intensity\":0.9},"
+        "\"shader_uniforms\":{\"bloom_boost\":1.1,\"vignette_strength\":0.45,\"grade_warmth\":-0.15},"
+        "\"rules\":["
+        "{\"id\":\"wd_lo\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"overdrive_aura\",\"priority\":5,\"cooldown_frames\":4},"
+        "{\"id\":\"wd_hi\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"keeper_iron_wall\",\"priority\":45,\"once_per_half\":true}"
+        "]"
+        "}";
+    std::string err;
+    check(agy::parse_boss_event_rules_json(pack_json, *disp, err),
+        "Wave D parses combined fog_derby + prioritized rule pack cleanly");
+    (void)ecs->apply_weather_effect(StadiumWeatherKind::fog_derby, 0.9f, true);
+    ecs->set_shader_tuning(ShaderUniformTuning{1.1f, 0.45f, -0.15f}, true);
+
+    SimPresentationEvent ev{};
+    ev.kind = SimPresentationEventKind::special_shot_launch;
+    ev.actor_id = 10u;
+    ev.intensity = 1.25f;
+    check(disp->evaluate_events(&ev, 1u, 0u, *ecs, kBallEntityId, true) == 2u &&
+          disp->evaluate_events(&ev, 1u, 0u, *ecs, kBallEntityId, true) == 0u,
+        "Wave D exercises preemption and cooldown suppression before telemetry snapshot");
+
+    SupervisoryBridge bridge(0u, false);
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(disp.get());
+    bridge.set_match_persistent_arena(&persistent);
+    const agy::BossScriptHooksTelemetry sh_snap = disp->telemetry();
+    bridge.update_telemetry(make_supervisory_telemetry_snapshot(
+        *state, scratch, persistent, *ecs, backend.get(), shader, 60.0, false,
+        nullptr, nullptr, nullptr, nullptr, &sh_snap));
+
+    const ClassicJsonParseResult p_tel = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"get_telemetry\",\"params\":{}}"));
+    const ClassicJsonParseResult p_sum = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"get_ecs_entity_summary\",\"params\":{}}"));
+    const ClassicJsonValue* r_tel = p_tel.ok ? p_tel.root.find("result") : nullptr;
+    const ClassicJsonValue* r_sum = p_sum.ok ? p_sum.root.find("result") : nullptr;
+    check(r_tel != nullptr && r_sum != nullptr &&
+          r_tel->find("arena_telemetry")->find("scratch_high_water_pct")->number_value >= 49.9 &&
+          r_tel->find("arena_telemetry")->find("match_arena_peak_bytes")->int_value > 0 &&
+          r_tel->find("rule_diagnostics")->find("priority_preempt_count")->int_value == 1 &&
+          r_tel->find("rule_diagnostics")->find("suppressed_cooldown_count")->int_value == 2 &&
+          r_sum->find("rule_diagnostics")->find("priority_preempt_count")->int_value == 1 &&
+          r_tel->find("stage_cache")->find("active_stage_id")->int_value == 20 &&
+          r_sum->find("stage_cache")->find("active_stage_id")->int_value == 20,
+        "Wave D get_telemetry and get_ecs_entity_summary report identical high-water, rule_diagnostics, and stage_cache state");
+
+    const std::string exp_rep = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"export_fx_scene_json\",\"params\":{}}");
+    const ClassicJsonParseResult p_exp = parse_classic_json(exp_rep);
+    const ClassicJsonValue* exp_json =
+        (p_exp.ok && p_exp.root.find("result") != nullptr)
+            ? p_exp.root.find("result")->find("json")
+            : nullptr;
+    check(exp_json != nullptr, "Wave D export_fx_scene_json valid");
+    if (exp_json != nullptr) {
+        std::string esc = "\"";
+        for (const char c : exp_json->string_value) {
+            if (c == '"') {
+                esc += "\\\"";
+            } else if (c == '\\') {
+                esc += "\\\\";
+            } else {
+                esc.push_back(c);
+            }
+        }
+        esc.push_back('"');
+        const ClassicJsonParseResult p_diff = parse_classic_json(bridge.process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":" +
+            esc + "}}"));
+        check(p_diff.ok &&
+              p_diff.root.find("result") != nullptr &&
+              p_diff.root.find("result")->find("digest_match")->bool_value == true,
+            "Wave D diff_fx_scene verifies zero-delta match against live fog_derby + rule pack scene");
+    }
+
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"reset_profiler_metrics\",\"params\":{}}")
+              .find("\"reset\":true") != std::string::npos,
+        "Wave D reset_profiler_metrics succeeds");
+    const ClassicJsonParseResult p_post = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"get_telemetry\",\"params\":{}}"));
+    check(p_post.ok &&
+          p_post.root.find("result")->find("arena_telemetry")->find("scratch_high_water_pct")->number_value == 0.0,
+        "Wave D reset_profiler_metrics zeroes scratch_high_water_pct cleanly");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -3627,6 +3743,7 @@ int main() {
         test_sprint13_wave_a_arena_high_water_and_diff_fx_scene_rpc();
         test_sprint13_wave_b_rule_preemption_telemetry_exposure();
         test_sprint13_wave_c_stage_cache_and_hot_reload_telemetry_exposure();
+        test_sprint13_wave_d_combined_telemetry_and_diff_symmetry();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

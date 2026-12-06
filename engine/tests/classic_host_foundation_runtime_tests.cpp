@@ -1150,6 +1150,60 @@ void test_runtime_period_bucket_sticky_rearm_1h_ht_2h_et1_et2_pk() {
     rt->shutdown();
 }
 
+void test_sprint13_wave_d_runtime_full_stack_lifecycle() {
+    ClassicFoundationHostConfig cfg{};
+    cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+    cfg.original_rules_locked = false;
+    cfg.supervisory_port = static_cast<std::uint16_t>(0u);
+
+    auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+    check(rt->initialize(cfg), "Wave D runtime initializes cleanly");
+
+    auto content = std::make_unique<MatchContent>();
+    content->data.emplace();
+    auto catalog = std::make_shared<ClassicFixtureCatalog>();
+    for (std::size_t s = 0u; s < kMatchStageSliceCount; ++s) {
+        catalog->team_records[s] = std::vector<std::uint8_t>{static_cast<std::uint8_t>(s + 1u)};
+    }
+    content->data->classic_fixtures = catalog;
+    check(rt->cache_match_content(*content), "Wave D runtime populates 34-stage cache");
+    auto stage_out = std::make_unique<MatchContent>();
+    check(rt->resolve_cached_stage_content(16u, *content, *stage_out),
+        "Wave D runtime resolves cached stage 16 cleanly");
+
+    rt->begin_frame();
+    check(rt->frame_scratch().allocate(2048u, 64u) != nullptr, "Wave D runtime allocates frame scratch");
+    rt->end_frame(60.0);
+
+    const std::string tel_rep = rt->supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"get_telemetry\",\"params\":{}}");
+    const std::string sum_rep = rt->supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"get_ecs_entity_summary\",\"params\":{}}");
+    const ClassicJsonParseResult p_tel = parse_classic_json(tel_rep);
+    const ClassicJsonParseResult p_sum = parse_classic_json(sum_rep);
+    const ClassicJsonValue* r_tel = p_tel.ok ? p_tel.root.find("result") : nullptr;
+    const ClassicJsonValue* r_sum = p_sum.ok ? p_sum.root.find("result") : nullptr;
+    const ClassicJsonValue* tel_sc = (r_tel != nullptr) ? r_tel->find("stage_cache") : nullptr;
+    const ClassicJsonValue* sum_sc = (r_sum != nullptr) ? r_sum->find("stage_cache") : nullptr;
+    const ClassicJsonValue* tel_at = (r_tel != nullptr) ? r_tel->find("arena_telemetry") : nullptr;
+    const ClassicJsonValue* tel_sid = (tel_sc != nullptr) ? tel_sc->find("active_stage_id") : nullptr;
+    const ClassicJsonValue* sum_sid = (sum_sc != nullptr) ? sum_sc->find("active_stage_id") : nullptr;
+    const ClassicJsonValue* tel_pct = (tel_at != nullptr) ? tel_at->find("scratch_high_water_pct") : nullptr;
+    check(tel_sid != nullptr && tel_sid->int_value == 16 &&
+          sum_sid != nullptr && sum_sid->int_value == 16 &&
+          tel_pct != nullptr && tel_pct->number_value > 0.0,
+        "Wave D runtime exposes synchronized stage_cache and arena high-water telemetry across RPC endpoints");
+
+    const ClassicJsonParseResult p_diff = parse_classic_json(rt->supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":\"{\\\"schema_version\\\":1,\\\"rules\\\":[]}\"}}"));
+    const ClassicJsonValue* r_diff = p_diff.ok ? p_diff.root.find("result") : nullptr;
+    const ClassicJsonValue* dm_diff = (r_diff != nullptr) ? r_diff->find("digest_match") : nullptr;
+    check(dm_diff != nullptr && dm_diff->bool_value == true,
+        "Wave D runtime diff_fx_scene verifies baseline match read-only");
+
+    rt->shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -1165,6 +1219,7 @@ int main() {
         test_runtime_multi_pack_swap_rollback_and_boss_scene_recovery();
         test_runtime_arena_high_water_telemetry_and_profiler_reset();
         test_runtime_period_bucket_sticky_rearm_1h_ht_2h_et1_et2_pk();
+        test_sprint13_wave_d_runtime_full_stack_lifecycle();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

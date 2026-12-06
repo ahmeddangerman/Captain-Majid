@@ -481,5 +481,17 @@ static_assert(std::is_trivially_copyable<RenderCommand>::value && sizeof(RenderC
     "RenderCommand must remain trivially copyable and <= 64B");
 static_assert(sizeof(RenderCommandList) <= 64u,
     "RenderCommandList must remain <= 64B");
+static_assert(std::is_trivially_copyable<RenderShaderParamsPayload>::value &&
+                  sizeof(RenderShaderParamsPayload) <= 48u,
+    "RenderShaderParamsPayload must remain trivially copyable and <= 48B");
+static_assert(std::is_trivially_copyable<RenderCustomUniformsPayload>::value &&
+                  sizeof(RenderCustomUniformsPayload) <= 48u,
+    "RenderCustomUniformsPayload must remain trivially copyable and <= 48B");
+static_assert(std::is_trivially_copyable<RenderSpotLightPayload>::value &&
+                  sizeof(RenderSpotLightPayload) <= 64u,
+    "RenderSpotLightPayload must remain trivially copyable and <= 64B");
+static_assert(std::is_trivially_copyable<RenderShockwaveRingPayload>::value &&
+                  sizeof(RenderShockwaveRingPayload) <= 32u,
+    "RenderShockwaveRingPayload must remain trivially copyable and <= 32B");
 
 } // namespace captain

@@ -3949,6 +3949,266 @@ void test_sprint13_wave_c_30k_stage_cache_lighting_uniforms_fog_derby_benchmark(
               << "\n";
 }
 
+void test_sprint13_wave_d_full_stack_30k_soak() {
+    struct Sprint13DOutcome {
+        std::size_t allocs = 0u;
+        long long elapsed_us = 0;
+        std::uint64_t cache_hits = 0u;
+        std::uint64_t stage_switches = 0u;
+        std::uint64_t rule_fires = 0u;
+        std::uint64_t suppressed = 0u;
+        std::uint64_t preempts = 0u;
+        std::size_t match_peak = 0u;
+        std::array<char, 17> digest_hex{};
+        bool bridge_sync_ok = false;
+    };
+
+    auto content = std::make_unique<MatchContent>();
+    content->data.emplace();
+    auto catalog = std::make_shared<ClassicFixtureCatalog>();
+    for (std::size_t s = 0u; s < kMatchStageSliceCount; ++s) {
+        catalog->team_records[s] = std::vector<std::uint8_t>{
+            static_cast<std::uint8_t>(s + 1u),
+            static_cast<std::uint8_t>(s * 5u),
+            0x9Du
+        };
+    }
+    content->data->classic_fixtures = catalog;
+
+    auto run_s13d_30k = [&]() -> Sprint13DOutcome {
+        ClassicFoundationHostConfig cfg{};
+        cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+        cfg.original_rules_locked = false;
+
+        auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+        check(rt->initialize(cfg), "Sprint 13 D runtime initializes");
+        check(rt->cache_match_content(*content), "Sprint 13 D caches all 34 stage slices");
+
+        LightingSchedule sched{};
+        sched.enabled = true;
+        sched.count = 3u;
+        sched.keyframes[0] = LightingKeyframe{0u, 1.0f, 0.96f, 0.90f, 1.0f, 0.8f, 0.0f};
+        sched.keyframes[1] = LightingKeyframe{50u, 0.90f, 0.72f, 0.56f, 0.88f, 1.15f, 0.35f};
+        sched.keyframes[2] = LightingKeyframe{100u, 0.52f, 0.60f, 0.84f, 0.72f, 1.45f, 0.70f};
+        rt->ecs().set_lighting_schedule(sched, true);
+
+        const std::string pack_json =
+            "{"
+            "\"schema_version\":1,"
+            "\"pitch_zones\":["
+            "{\"id\":\"wd_z_lo\",\"min_x\":90,\"max_x\":230,\"min_y\":60,\"max_y\":180,\"archetype\":\"floodlight_surge\",\"priority\":5,\"cooldown_frames\":10},"
+            "{\"id\":\"wd_z_hi\",\"min_x\":120,\"max_x\":220,\"min_y\":80,\"max_y\":160,\"archetype\":\"night_championship\",\"priority\":40,\"cooldown_frames\":10}"
+            "],"
+            "\"rules\":["
+            "{\"id\":\"wd_r_lo\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"overdrive_aura\",\"priority\":10,\"cooldown_frames\":6},"
+            "{\"id\":\"wd_r_hi\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"keeper_iron_wall\",\"weather_override\":\"fog_derby\",\"priority\":45,\"cooldown_frames\":8,\"once_per_half\":true}"
+            "]"
+            "}";
+        std::string err;
+        check(agy::parse_boss_event_rules_json(pack_json, rt->boss_event_dispatcher(), err),
+            "Sprint 13 D full-stack rule & zone pack parsed");
+
+        // Pre-construct POD supervisory commands & saturate ECS pools cleanly before 0-alloc window.
+        SupervisoryCommand su_cmd{};
+        su_cmd.kind = SupervisoryCommandKind::set_shader_uniforms;
+        SupervisoryCommand reset_cmd{};
+        reset_cmd.kind = SupervisoryCommandKind::reset_fx_scene;
+        ClassicShaderPreset dummy_shader = rt->active_shader();
+
+        ParticleEmitter2D pre_burst{};
+        pre_burst.lifetime_sec = 1.0f;
+        pre_burst.size_px = 2.0f;
+        pre_burst.additive = true;
+        rt->ecs().spawn_particle_burst(128.0f, 120.0f, 1024u, pre_burst);
+        for (int s = 0; s < 32; ++s) {
+            rt->ecs().spawn_shockwave_ring(128.0f, 120.0f, 4.0f, 32.0f, 1.0f, 0xFFFFFFFFu);
+        }
+
+        auto cur_st = std::make_unique<MatchRuntimeState>();
+        SpecialMoveSessionContext sm{};
+        sm.move_cost43f = static_cast<std::uint16_t>(220u);
+        cur_st->session.special_move_context = sm;
+        cur_st->session.current.clock.remaining = 120u;
+        cur_st->session.current.field.ball_owner = 10u;
+        MatchStepResult step{};
+
+        // Warmup covering all 8 weathers, 34 stage slice lookups, priority dispatch, period transitions, and reset_fx_scene.
+        for (std::uint64_t w = 1u; w <= 80u; ++w) {
+            cur_st->last_sequence = w;
+            (void)rt->persistent_arena().find_stage_slice(static_cast<std::uint8_t>(w % kMatchStageSliceCount));
+            const StadiumWeatherKind wk = static_cast<StadiumWeatherKind>(w % kStadiumWeatherKindCount);
+            (void)rt->ecs().apply_weather_effect(wk, 0.9f, true);
+            rt->ecs().apply_lighting_schedule_progress(static_cast<float>(w % 101u), true);
+            cur_st->session.phase =
+                ((w % 2u) == 0u) ? FieldSessionPhase::shot_flight_pending : FieldSessionPhase::field;
+            cur_st->session.current.field.ball_x =
+                static_cast<std::uint8_t>((w % 4u == 0u) ? 160u : 40u);
+            cur_st->session.current.field.ball_y = 120u;
+            if ((w % 20u) == 0u) {
+                step.period_resolution = ClassicPeriodResolution{};
+                step.period_resolution->action = ClassicPeriodActionKind::start_next_period;
+                step.period_resolution->next_period =
+                    static_cast<ClassicMatchPeriod>((w / 20u) % 4u);
+            } else {
+                step.period_resolution.reset();
+            }
+            rt->begin_frame();
+            (void)rt->frame_scratch().allocate(1024u, 64u);
+            rt->consume_match_step(*cur_st, step, nullptr, true, 1.0f / 60.0f, false);
+            rt->end_frame(60.0);
+        }
+        step.period_resolution.reset();
+        (void)apply_supervisory_command(reset_cmd, rt->ecs(), nullptr, dummy_shader, false);
+        rt->frame_scratch().reset();
+        rt->frame_scratch().reset_peak_telemetry();
+        rt->persistent_arena().reset_stage_cache_telemetry();
+        rt->persistent_arena().reset_match();
+        check(rt->persistent_arena().build_stage_slice_cache(*content) != nullptr,
+            "Sprint 13 D warmup rebuilds 34-stage slice cache cleanly");
+
+        g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+        g_track_thread_heap_allocs = true;
+        const auto t0 = std::chrono::steady_clock::now();
+
+        for (std::uint64_t f = 1u; f <= 30600u; ++f) {
+            cur_st->last_sequence = 200u + f;
+            (void)rt->persistent_arena().find_stage_slice(
+                static_cast<std::uint8_t>(f % kMatchStageSliceCount));
+            if ((f % 360u) == 0u) {
+                const StadiumWeatherKind wk =
+                    static_cast<StadiumWeatherKind>((f / 360u) % kStadiumWeatherKindCount);
+                (void)rt->ecs().apply_weather_effect(wk, 0.85f, true);
+            }
+            rt->ecs().apply_lighting_schedule_progress(static_cast<float>(f % 101u), true);
+            su_cmd.shader_tuning.bloom_boost = 0.35f + 0.01f * static_cast<float>(f % 100u);
+            su_cmd.shader_tuning.vignette_strength = 0.30f;
+            su_cmd.shader_tuning.grade_warmth = -0.10f;
+            (void)apply_supervisory_command(su_cmd, rt->ecs(), nullptr, dummy_shader, false);
+
+            cur_st->session.phase =
+                ((f % 4u) == 1u) ? FieldSessionPhase::shot_flight_pending : FieldSessionPhase::field;
+            cur_st->session.current.field.ball_x =
+                static_cast<std::uint8_t>(((f % 40u) < 20u) ? 160u : 40u);
+            cur_st->session.current.field.ball_y = 120u;
+            if ((f % 6120u) == 0u) {
+                const std::uint8_t p_idx = static_cast<std::uint8_t>((f / 6120u) % 5u);
+                step.period_resolution = ClassicPeriodResolution{};
+                if (p_idx == 4u) {
+                    step.period_resolution->action = ClassicPeriodActionKind::start_penalty_shootout;
+                } else {
+                    step.period_resolution->action = ClassicPeriodActionKind::start_next_period;
+                    step.period_resolution->next_period = static_cast<ClassicMatchPeriod>(p_idx);
+                }
+            } else {
+                step.period_resolution.reset();
+            }
+
+            rt->begin_frame();
+            (void)rt->frame_scratch().allocate(1024u, 64u);
+            rt->consume_match_step(*cur_st, step, nullptr, true, 1.0f / 60.0f, false);
+            rt->end_frame(60.0);
+
+            if ((f % 1500u) == 0u) {
+                (void)apply_supervisory_command(reset_cmd, rt->ecs(), nullptr, dummy_shader, false);
+                rt->frame_scratch().reset();
+                rt->frame_scratch().reset_peak_telemetry();
+                rt->persistent_arena().reset_match();
+                (void)rt->persistent_arena().build_stage_slice_cache(*content);
+                (void)make_arena_budget_snapshot(rt->frame_scratch(), rt->persistent_arena(), 0u);
+            }
+        }
+
+        const auto t1 = std::chrono::steady_clock::now();
+        g_track_thread_heap_allocs = false;
+
+        const SupervisoryTelemetrySnapshot snap = rt->current_telemetry_snapshot();
+        SupervisoryBridge bridge(0u, false);
+        bridge.set_presentation_ecs(&rt->ecs());
+        bridge.set_boss_event_dispatcher(&rt->boss_event_dispatcher());
+        bridge.set_match_persistent_arena(&rt->persistent_arena());
+        bridge.update_telemetry(snap);
+
+        const ClassicJsonParseResult p_tel = parse_classic_json(bridge.process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"get_telemetry\",\"params\":{}}"));
+        const ClassicJsonParseResult p_sum = parse_classic_json(bridge.process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"get_ecs_entity_summary\",\"params\":{}}"));
+        const ClassicJsonParseResult p_exp = parse_classic_json(bridge.process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"export_fx_scene_json\",\"params\":{}}"));
+        bool sync_ok = false;
+        if (p_tel.ok && p_sum.ok && p_exp.ok) {
+            const ClassicJsonValue* rt_res = p_tel.root.find("result");
+            const ClassicJsonValue* rs_res = p_sum.root.find("result");
+            const ClassicJsonValue* re_res = p_exp.root.find("result");
+            const ClassicJsonValue* exp_j = re_res != nullptr ? re_res->find("json") : nullptr;
+            if (rt_res != nullptr && rs_res != nullptr && exp_j != nullptr) {
+                std::string esc = "\"";
+                for (const char c : exp_j->string_value) {
+                    if (c == '"') {
+                        esc += "\\\"";
+                    } else if (c == '\\') {
+                        esc += "\\\\";
+                    } else {
+                        esc.push_back(c);
+                    }
+                }
+                esc.push_back('"');
+                const ClassicJsonParseResult p_diff = parse_classic_json(bridge.process_json_rpc_line(
+                    "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":" +
+                    esc + "}}"));
+                sync_ok = p_diff.ok &&
+                          p_diff.root.find("result") != nullptr &&
+                          p_diff.root.find("result")->find("digest_match")->bool_value == true &&
+                          rt_res->find("stage_cache")->find("cache_hits")->int_value == 30600 &&
+                          rs_res->find("stage_cache")->find("cache_hits")->int_value == 30600;
+            }
+        }
+
+        Sprint13DOutcome out{};
+        out.allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+        out.elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+        out.cache_hits = snap.stage_cache.cache_hits;
+        out.stage_switches = snap.stage_cache.stage_switches;
+        out.rule_fires = snap.script_hooks.total_rule_fires;
+        out.suppressed = snap.script_hooks.suppressed_cooldown_count;
+        out.preempts = snap.script_hooks.priority_preempt_count;
+        out.match_peak = snap.arena_telemetry.match_arena_peak_bytes;
+        out.digest_hex = snap.arena_telemetry.fx_scene_digest;
+        out.bridge_sync_ok = sync_ok;
+
+        bridge.stop();
+        rt->shutdown();
+        return out;
+    };
+
+    const Sprint13DOutcome d1 = run_s13d_30k();
+    const Sprint13DOutcome d2 = run_s13d_30k();
+    check(d1.allocs == 0u && d2.allocs == 0u,
+        "Sprint 13 Wave D full-stack 30,600-frame soak executes strictly 0 heap allocations");
+    check(d1.cache_hits == 30600u && d1.stage_switches == 30600u &&
+          d1.rule_fires > 0u && d1.suppressed > 0u && d1.preempts > 0u &&
+          d1.match_peak > 0u &&
+          d1.bridge_sync_ok && d2.bridge_sync_ok &&
+          d1.cache_hits == d2.cache_hits &&
+          d1.stage_switches == d2.stage_switches &&
+          d1.rule_fires == d2.rule_fires &&
+          d1.suppressed == d2.suppressed &&
+          d1.preempts == d2.preempts &&
+          d1.match_peak == d2.match_peak &&
+          d1.digest_hex == d2.digest_hex,
+        "Sprint 13 Wave D full-stack 30,600-frame soak yields bit-identical stage_cache, rule_diagnostics, arena peak, diff parity, and digest");
+
+    std::cout << "[BENCH_SPRINT13_D_30K] run1_us=" << d1.elapsed_us
+              << " run2_us=" << d2.elapsed_us
+              << " allocs=" << d1.allocs
+              << " cache_hits=" << d1.cache_hits
+              << " rule_fires=" << d1.rule_fires
+              << " suppressed=" << d1.suppressed
+              << " preempts=" << d1.preempts
+              << " match_peak=" << d1.match_peak
+              << " digest=" << d1.digest_hex.data()
+              << "\n";
+}
+
 } // namespace
 
 int main() {
@@ -3975,6 +4235,7 @@ int main() {
         test_sprint13_wave_a_30k_arena_high_water_and_scene_diff_benchmark();
         test_sprint13_wave_b_30k_preemption_and_arena_snapshot_reset_benchmark();
         test_sprint13_wave_c_30k_stage_cache_lighting_uniforms_fog_derby_benchmark();
+        test_sprint13_wave_d_full_stack_30k_soak();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";
