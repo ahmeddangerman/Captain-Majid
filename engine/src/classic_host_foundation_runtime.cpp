@@ -861,6 +861,11 @@ std::size_t ClassicHostFoundationRuntime::poll_supervisory() {
                     false);
             } else if (cmd.kind == SupervisoryCommandKind::reset_profiler_metrics) {
                 profiler_.reset();
+                if (!frame_active_) {
+                    frame_scratch_.reset();
+                }
+                frame_scratch_.reset_peak_telemetry();
+                persistent_arena_.reset_peak_telemetry();
             } else if (cmd.kind == SupervisoryCommandKind::import_fx_scene) {
                 if (cmd.scene_import && cmd.scene_import->summary.has_custom_shader) {
                     if (cmd.scene_import->summary.custom_shader_active) {
@@ -1375,10 +1380,14 @@ SupervisoryTelemetrySnapshot ClassicHostFoundationRuntime::current_telemetry_sna
     snap.arena_telemetry = make_arena_budget_snapshot(
         frame_scratch_, persistent_arena_, snap.profiler.frame_budget_overrun_count);
     const PresentationEcsBudgetMetrics ecs_metrics = ecs_.budget_metrics();
-    snap.arena_telemetry.peak_lights = config_.original_rules_locked ? 0u : ecs_metrics.peak_lights;
-    snap.arena_telemetry.peak_particles = config_.original_rules_locked ? 0u : ecs_metrics.peak_particles;
-    snap.arena_telemetry.peak_shockwaves = config_.original_rules_locked ? 0u : ecs_metrics.peak_shockwaves;
-    snap.arena_telemetry.peak_auras = config_.original_rules_locked ? 0u : ecs_metrics.peak_auras;
+    snap.arena_telemetry.peak_lights =
+        config_.original_rules_locked ? 0u : static_cast<std::uint32_t>(ecs_metrics.peak_lights);
+    snap.arena_telemetry.peak_particles =
+        config_.original_rules_locked ? 0u : static_cast<std::uint32_t>(ecs_metrics.peak_particles);
+    snap.arena_telemetry.peak_shockwaves =
+        config_.original_rules_locked ? 0u : static_cast<std::uint32_t>(ecs_metrics.peak_shockwaves);
+    snap.arena_telemetry.peak_auras =
+        config_.original_rules_locked ? 0u : static_cast<std::uint32_t>(ecs_metrics.peak_auras);
     snap.arena_telemetry.total_events_dispatched =
         config_.original_rules_locked ? 0u : ecs_metrics.total_events_dispatched;
     snap.arena_telemetry.pool_eviction_count =

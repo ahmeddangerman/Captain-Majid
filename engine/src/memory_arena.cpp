@@ -242,6 +242,13 @@ void FrameScratchArena::reset() noexcept {
     arena_.reset();
 }
 
+void FrameScratchArena::reset_peak_telemetry() noexcept {
+    peak_frame_bytes_ = arena_.used();
+    frame_overflow_count_ = 0u;
+    failed_at_frame_start_ = 0u;
+    arena_.reset_peak_telemetry();
+}
+
 void* FrameScratchArena::allocate(std::size_t size_bytes, std::size_t alignment) noexcept {
     return arena_.allocate(size_bytes, alignment);
 }
@@ -266,6 +273,10 @@ MatchPersistentArena::MatchPersistentArena(std::size_t capacity_bytes)
 void MatchPersistentArena::reset_match() noexcept {
     arena_.reset();
     cached_slices_ = nullptr;
+}
+
+void MatchPersistentArena::reset_peak_telemetry() noexcept {
+    arena_.reset_peak_telemetry();
 }
 
 const MatchStageSliceCache* MatchPersistentArena::build_stage_slice_cache(
@@ -382,9 +393,15 @@ ArenaBudgetSnapshot make_arena_budget_snapshot(
     out.scratch_capacity_bytes = scratch_t.arena.capacity_bytes;
     out.match_arena_used_bytes = persistent_t.used_bytes;
     out.match_arena_capacity_bytes = persistent_t.capacity_bytes;
+    out.match_arena_peak_bytes = persistent_t.peak_bytes;
     out.overflow_count = scratch_overflows + static_cast<std::uint64_t>(persistent_t.failed_allocations);
     out.frame_budget_overrun_count = frame_budget_overrun_count;
-    out.replay_fx_capacity = kDefaultReplayFxCapacity;
+    out.replay_fx_capacity = static_cast<std::uint32_t>(kDefaultReplayFxCapacity);
+    const float raw_pct = (scratch_t.arena.capacity_bytes > 0u)
+        ? (100.0f * static_cast<float>(scratch_peak) /
+           static_cast<float>(scratch_t.arena.capacity_bytes))
+        : 0.0f;
+    out.scratch_high_water_pct = (std::min)(100.0f, (std::max)(0.0f, raw_pct));
     return out;
 }
 

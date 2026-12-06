@@ -236,6 +236,50 @@ void test_pod_footprint_and_win32_stack_bounds() {
         "ArenaBudgetSnapshot and MatchStageSliceCache remain trivially copyable");
 }
 
+void test_match_arena_peak_and_scratch_high_water_reset() {
+    FrameScratchArena scratch(1024u);
+    MatchPersistentArena persistent(4096u);
+
+    scratch.begin_frame();
+    void* scratch_block = scratch.allocate(256u, 64u);
+    check(scratch_block != nullptr, "256-byte scratch allocation succeeds");
+    scratch.end_frame();
+
+    void* persistent_block = persistent.allocate(512u, 64u);
+    check(persistent_block != nullptr, "512-byte match persistent allocation succeeds");
+
+    const ArenaBudgetSnapshot peak_snap = make_arena_budget_snapshot(scratch, persistent, 1u);
+    check(peak_snap.scratch_peak_bytes >= 256u &&
+          peak_snap.scratch_high_water_pct >= 24.9f &&
+          peak_snap.scratch_high_water_pct <= 100.0f &&
+          peak_snap.match_arena_peak_bytes >= 512u &&
+          peak_snap.match_arena_used_bytes == peak_snap.match_arena_peak_bytes,
+        "ArenaBudgetSnapshot tracks scratch_high_water_pct and match_arena_peak_bytes");
+
+    scratch.begin_frame();
+    check(scratch.allocate(8192u, 64u) == nullptr, "oversized scratch allocation fails cleanly");
+    scratch.end_frame();
+    const ArenaBudgetSnapshot pre_reset = make_arena_budget_snapshot(scratch, persistent, 0u);
+    check(pre_reset.overflow_count == 1u, "overflow recorded prior to peak reset");
+
+    scratch.reset_peak_telemetry();
+    persistent.reset_peak_telemetry();
+    const ArenaBudgetSnapshot post_reset = make_arena_budget_snapshot(scratch, persistent, 0u);
+    check(post_reset.scratch_peak_bytes == 0u &&
+          post_reset.scratch_high_water_pct == 0.0f &&
+          post_reset.overflow_count == 0u &&
+          post_reset.match_arena_peak_bytes == post_reset.match_arena_used_bytes &&
+          post_reset.match_arena_used_bytes >= 512u,
+        "reset_peak_telemetry clears scratch peak/pct/overflows while preserving live persistent high-water floor");
+
+    persistent.reset_match();
+    persistent.reset_peak_telemetry();
+    const ArenaBudgetSnapshot empty_reset = make_arena_budget_snapshot(scratch, persistent, 0u);
+    check(empty_reset.match_arena_used_bytes == 0u &&
+          empty_reset.match_arena_peak_bytes == 0u,
+        "reset_match + reset_peak_telemetry zeroes persistent arena peak cleanly");
+}
+
 } // namespace
 
 int main() {
@@ -245,5 +289,6 @@ int main() {
     test_arena_budget_snapshot_and_overflow_accounting();
     test_50_cycle_arena_reset_budget_stability();
     test_pod_footprint_and_win32_stack_bounds();
+    test_match_arena_peak_and_scratch_high_water_reset();
     return g_checks > 0u ? 0 : 1;
 }

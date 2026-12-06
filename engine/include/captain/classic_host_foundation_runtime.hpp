@@ -179,7 +179,9 @@ public:
 
     const MatchStageSliceCache* stage_cache() const noexcept;
     const FrameScratchArena& frame_scratch() const noexcept { return frame_scratch_; }
+    FrameScratchArena& frame_scratch() noexcept { return frame_scratch_; }
     const MatchPersistentArena& persistent_arena() const noexcept { return persistent_arena_; }
+    MatchPersistentArena& persistent_arena() noexcept { return persistent_arena_; }
     const PresentationEcsWorld& ecs() const noexcept { return ecs_; }
     PresentationEcsWorld& ecs() noexcept { return ecs_; }
     float camera_shake_x() const noexcept;

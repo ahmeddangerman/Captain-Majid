@@ -3197,6 +3197,195 @@ void test_sprint12_wave_d_all_22_mutation_rpcs_dry_run_matrix() {
     bridge.stop();
 }
 
+void test_sprint13_wave_a_arena_high_water_and_diff_fx_scene_rpc() {
+    auto state = std::make_unique<MatchRuntimeState>();
+    FrameScratchArena scratch(4096u);
+    MatchPersistentArena persistent(8192u);
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto dispatcher = std::make_unique<agy::BossEventRuleDispatcher>();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    ClassicShaderPreset shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+
+    (void)ecs->apply_weather_effect(StadiumWeatherKind::night_championship, 0.85f, true);
+    ShaderUniformTuning tu{};
+    tu.bloom_boost = 0.65f;
+    tu.vignette_strength = 0.40f;
+    tu.grade_warmth = -0.10f;
+    ecs->set_shader_tuning(tu, true);
+
+    agy::BossEventRule rule{};
+    std::snprintf(rule.id.data(), rule.id.size(), "s13_rule");
+    rule.event_kind = SimPresentationEventKind::special_shot_launch;
+    rule.archetype = agy::BossMomentArchetype::overdrive_aura;
+    rule.cooldown_frames = 30u;
+    check(dispatcher->add_rule(rule), "dispatcher adds initial rule");
+
+    ParticleEmitterProfile pf{};
+    std::snprintf(pf.id.data(), pf.id.size(), "s13_em");
+    pf.emit_rate = 18.0f;
+    ParticleEmitterProfileTable ptable{};
+    ptable.profiles[0] = pf;
+    ptable.count = 1u;
+    ecs->set_particle_emitter_profiles(ptable, true);
+    dispatcher->set_emitter_profiles(ptable);
+
+    agy::PitchTriggerZone pz{};
+    std::snprintf(pz.id.data(), pz.id.size(), "s13_zone");
+    pz.min_x = 180u;
+    pz.max_x = 240u;
+    pz.min_y = 60u;
+    pz.max_y = 180u;
+    pz.archetype = agy::BossMomentArchetype::floodlight_surge;
+    check(dispatcher->upsert_pitch_zone(pz), "dispatcher adds initial pitch zone");
+
+    scratch.begin_frame();
+    check(scratch.allocate(1024u, 64u) != nullptr, "scratch allocates 1024 bytes");
+    scratch.end_frame();
+    check(persistent.allocate(256u, 64u) != nullptr, "persistent allocates 256 bytes");
+
+    SupervisoryBridge bridge(0u, false);
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(dispatcher.get());
+
+    bridge.update_telemetry(make_supervisory_telemetry_snapshot(
+        *state, scratch, persistent, *ecs, backend.get(), shader, 60.0, false));
+
+    const std::string tel = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"get_telemetry\",\"params\":{}}");
+    check(tel.find("\"scratch_high_water_pct\":25.0") != std::string::npos &&
+          tel.find("\"match_arena_peak_bytes\":") != std::string::npos,
+        "get_telemetry exposes deterministic scratch_high_water_pct and match_arena_peak_bytes");
+
+    const std::string exp_rep = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"export_fx_scene_json\",\"params\":{}}");
+    const ClassicJsonParseResult exp_parsed = parse_classic_json(exp_rep);
+    const ClassicJsonValue* exp_res = exp_parsed.ok ? exp_parsed.root.find("result") : nullptr;
+    const ClassicJsonValue* exp_json = (exp_res != nullptr) ? exp_res->find("json") : nullptr;
+    const ClassicJsonValue* exp_dig = (exp_res != nullptr) ? exp_res->find("fx_scene_digest") : nullptr;
+    check(exp_parsed.ok && exp_json != nullptr && exp_dig != nullptr,
+        "export_fx_scene_json returns valid JSON + digest");
+
+    const std::string live_digest_before = exp_dig->string_value;
+    const std::size_t pre_point_lights = ecs->point_lights().size();
+    const std::size_t pre_spot_lights = ecs->spot_lights().size();
+
+    // Escape exported json via a compact helper string construction:
+    auto make_diff_req = [](int id, const std::string& raw_scene_json) -> std::string {
+        std::string esc = "\"";
+        for (const char c : raw_scene_json) {
+            if (c == '"') {
+                esc += "\\\"";
+            } else if (c == '\\') {
+                esc += "\\\\";
+            } else if (c == '\n') {
+                esc += "\\n";
+            } else {
+                esc.push_back(c);
+            }
+        }
+        esc.push_back('"');
+        return "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(id) +
+            ",\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":" + esc + "}}";
+    };
+
+    const std::string same_rep = bridge.process_json_rpc_line(
+        make_diff_req(3, exp_json->string_value));
+    const ClassicJsonParseResult same_parsed = parse_classic_json(same_rep);
+    const ClassicJsonValue* same_res = same_parsed.ok ? same_parsed.root.find("result") : nullptr;
+    check(same_parsed.ok && same_res != nullptr &&
+          same_res->find("digest_match")->bool_value == true &&
+          same_res->find("live_digest")->string_value == live_digest_before &&
+          same_res->find("candidate_digest")->string_value == live_digest_before &&
+          !same_res->find("rules_changed")->bool_value &&
+          !same_res->find("emitters_changed")->bool_value &&
+          !same_res->find("zones_changed")->bool_value &&
+          !same_res->find("weather_changed")->bool_value &&
+          !same_res->find("shader_changed")->bool_value &&
+          !same_res->find("uniforms_changed")->bool_value &&
+          !same_res->find("lights_changed")->bool_value &&
+          !same_res->find("camera_changed")->bool_value &&
+          !same_res->find("render_layers_changed")->bool_value,
+        "diff_fx_scene reports exact match when candidate equals exported live scene");
+
+    // Candidate changing all tracked scene dimensions reports every delta without mutating live ECS/dispatcher!
+    const std::string cand_scene =
+        "{\"schema_version\":1,"
+        "\"rules\":[{\"id\":\"r_alt\",\"event_kind\":\"goal_scored\",\"archetype\":\"keeper_iron_wall\",\"cooldown_frames\":10,\"enabled\":true}],"
+        "\"particle_emitters\":[{\"id\":\"em_alt\",\"emit_rate\":40.0,\"burst_count\":12,\"speed_min\":10.0,\"speed_max\":30.0,\"gravity\":0.0,\"lifetime_frames\":30,\"size_px\":2.0,\"additive\":true}],"
+        "\"pitch_zones\":[{\"id\":\"z_alt\",\"min_x\":10,\"max_x\":50,\"min_y\":10,\"max_y\":50,\"archetype\":\"stadium_snow\",\"enabled\":true}],"
+        "\"weather\":{\"kind\":\"fog_derby\",\"intensity\":0.9},"
+        "\"shader_uniforms\":{\"bloom_boost\":1.4,\"vignette_strength\":0.2,\"grade_warmth\":0.3},"
+        "\"render_layers\":{\"preset\":\"lights_only\"},"
+        "\"camera_director\":{\"active\":true,\"zoom\":1.2,\"pan_x\":6.0,\"pan_y\":-3.0},"
+        "\"lights\":[{\"entity_id\":9001,\"kind\":\"spot\",\"x\":120.0,\"y\":110.0,\"intensity\":1.5,\"range\":72.0,\"active\":true}],"
+        "\"custom_shader\":{\"active\":true,\"source\":\"#version 330 core\\nin vec2 vTexCoord; out vec4 FragColor;\\nuniform sampler2D uTexture;\\nvoid main() { FragColor = texture(uTexture, vTexCoord); }\"}}";
+    const std::string delta_rep = bridge.process_json_rpc_line(make_diff_req(4, cand_scene));
+    const ClassicJsonParseResult delta_parsed = parse_classic_json(delta_rep);
+    const ClassicJsonValue* dr = delta_parsed.ok ? delta_parsed.root.find("result") : nullptr;
+    check(delta_parsed.ok && dr != nullptr &&
+          !dr->find("digest_match")->bool_value &&
+          dr->find("live_digest")->string_value == live_digest_before &&
+          dr->find("candidate_digest")->string_value != live_digest_before &&
+          dr->find("rules_changed")->bool_value &&
+          dr->find("emitters_changed")->bool_value &&
+          dr->find("zones_changed")->bool_value &&
+          dr->find("weather_changed")->bool_value &&
+          dr->find("shader_changed")->bool_value &&
+          dr->find("uniforms_changed")->bool_value &&
+          dr->find("lights_changed")->bool_value &&
+          dr->find("camera_changed")->bool_value &&
+          dr->find("render_layers_changed")->bool_value,
+        "diff_fx_scene accurately flags all changed subsystems and computes candidate_digest");
+
+    // Verify 0 mutations occurred on live ECS/dispatcher/commands.
+    check(bridge.drain_commands().empty() &&
+          ecs->weather_state().kind == StadiumWeatherKind::night_championship &&
+          ecs->point_lights().size() == pre_point_lights &&
+          ecs->spot_lights().size() == pre_spot_lights &&
+          !ecs->has_camera_override() &&
+          dispatcher->rule_count() == 1u &&
+          dispatcher->pitch_zones().count == 1u,
+        "diff_fx_scene performs strictly zero mutations on live ECS, dispatcher, or pending commands");
+
+    // Validation failures (-32602): malformed JSON, bad GLSL sandbox, unknown params, conflicting keys.
+    check(bridge.process_json_rpc_line(make_diff_req(5, "{bad")).find("-32602") != std::string::npos &&
+          bridge.process_json_rpc_line(make_diff_req(6,
+              "{\"schema_version\":1,\"rules\":[],\"custom_shader\":{\"active\":true,\"source\":\"#version 330 core\\nvoid main() { while (true) {} }\"}}"))
+              .find("-32602") != std::string::npos &&
+          bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":\"{}\",\"extra\":1}}")
+              .find("-32602") != std::string::npos &&
+          bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":\"{}\",\"json\":\"{}\"}}")
+              .find("-32602") != std::string::npos,
+        "diff_fx_scene rejects malformed JSON, unsafe shaders, unknown params, and dual keys with -32602");
+
+    // Classic Original mode keeps diff_fx_scene allowed read-only vs Classic baseline.
+    bridge.set_original_rules_locked(true);
+    const std::string orig_base = bridge.process_json_rpc_line(
+        make_diff_req(9, "{\"schema_version\":1,\"rules\":[]}"));
+    const ClassicJsonParseResult ob_parsed = parse_classic_json(orig_base);
+    const ClassicJsonValue* ob_res = ob_parsed.ok ? ob_parsed.root.find("result") : nullptr;
+    check(ob_parsed.ok && ob_res != nullptr &&
+          ob_res->find("original_rules_locked")->bool_value == true &&
+          ob_res->find("digest_match")->bool_value == true &&
+          !ob_res->find("rules_changed")->bool_value,
+        "diff_fx_scene stays allowed read-only in Classic Original mode and matches Classic baseline");
+
+    const std::string orig_cand = bridge.process_json_rpc_line(make_diff_req(10, cand_scene));
+    const ClassicJsonParseResult oc_parsed = parse_classic_json(orig_cand);
+    const ClassicJsonValue* oc_res = oc_parsed.ok ? oc_parsed.root.find("result") : nullptr;
+    check(oc_parsed.ok && oc_res != nullptr &&
+          oc_res->find("original_rules_locked")->bool_value == true &&
+          !oc_res->find("digest_match")->bool_value &&
+          oc_res->find("rules_changed")->bool_value &&
+          oc_res->find("weather_changed")->bool_value &&
+          oc_res->find("shader_changed")->bool_value,
+        "diff_fx_scene diffs Rebirth candidate cleanly against Classic Original baseline");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -3231,6 +3420,7 @@ int main() {
         test_sprint12_wave_b_weather_crossfade_and_lighting_dry_run_parity();
         test_sprint12_wave_c_universal_dry_run_and_add_pitch_zone_parity();
         test_sprint12_wave_d_all_22_mutation_rpcs_dry_run_matrix();
+        test_sprint13_wave_a_arena_high_water_and_diff_fx_scene_rpc();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

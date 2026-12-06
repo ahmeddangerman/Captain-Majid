@@ -1030,6 +1030,47 @@ void test_runtime_multi_pack_swap_rollback_and_boss_scene_recovery() {
     rt->shutdown();
 }
 
+void test_runtime_arena_high_water_telemetry_and_profiler_reset() {
+    ClassicFoundationHostConfig cfg{};
+    cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+    cfg.original_rules_locked = false;
+    cfg.supervisory_port = static_cast<std::uint16_t>(0u);
+
+    auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+    check(rt->initialize(cfg), "runtime initializes for arena high-water telemetry check");
+
+    rt->begin_frame();
+    void* scratch_bytes = rt->frame_scratch().allocate(4096u, 64u);
+    check(scratch_bytes != nullptr, "runtime frame_scratch allocates 4096 bytes");
+    rt->end_frame(60.0);
+
+    const SupervisoryTelemetrySnapshot before = rt->current_telemetry_snapshot();
+    check(before.arena_telemetry.scratch_peak_bytes >= 4096u &&
+          before.arena_telemetry.scratch_high_water_pct > 0.0f &&
+          before.arena_telemetry.scratch_high_water_pct <= 100.0f &&
+          before.arena_telemetry.match_arena_peak_bytes >= before.arena_telemetry.match_arena_used_bytes,
+        "runtime telemetry records scratch_high_water_pct and match_arena_peak_bytes");
+
+    const std::string tel_json = rt->supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":801,\"method\":\"get_telemetry\",\"params\":{}}");
+    check(tel_json.find("\"scratch_high_water_pct\":") != std::string::npos &&
+          tel_json.find("\"match_arena_peak_bytes\":") != std::string::npos,
+        "get_telemetry JSON exposes scratch_high_water_pct and match_arena_peak_bytes");
+
+    const std::string reset_rep = rt->supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":802,\"method\":\"reset_profiler_metrics\",\"params\":{}}");
+    check(reset_rep.find("\"reset\":true") != std::string::npos,
+        "reset_profiler_metrics accepted on runtime");
+    (void)rt->poll_supervisory();
+    const SupervisoryTelemetrySnapshot after = rt->current_telemetry_snapshot();
+    check(after.arena_telemetry.scratch_peak_bytes == 0u &&
+          after.arena_telemetry.scratch_high_water_pct == 0.0f &&
+          after.arena_telemetry.match_arena_peak_bytes == after.arena_telemetry.match_arena_used_bytes,
+        "reset_profiler_metrics clears live runtime arena scratch peak and high_water_pct cleanly");
+
+    rt->shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -1043,6 +1084,7 @@ int main() {
         test_runtime_50_cycle_original_rebirth_determinism_and_lockout();
         test_runtime_tick_poll_if_due_and_20k_steady_zero_alloc();
         test_runtime_multi_pack_swap_rollback_and_boss_scene_recovery();
+        test_runtime_arena_high_water_telemetry_and_profiler_reset();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

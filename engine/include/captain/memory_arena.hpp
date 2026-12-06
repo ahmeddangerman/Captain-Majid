@@ -130,6 +130,7 @@ public:
     void begin_frame() noexcept;
     void end_frame() noexcept;
     void reset() noexcept;
+    void reset_peak_telemetry() noexcept;
 
     void* allocate(std::size_t size_bytes, std::size_t alignment = kCacheLineBytes) noexcept;
     void* allocate_zeroed(std::size_t size_bytes, std::size_t alignment = kCacheLineBytes) noexcept;
@@ -202,6 +203,7 @@ public:
     explicit MatchPersistentArena(std::size_t capacity_bytes = kDefaultMatchPersistentBytes);
 
     void reset_match() noexcept;
+    void reset_peak_telemetry() noexcept;
 
     void* allocate(std::size_t size_bytes, std::size_t alignment = kCacheLineBytes) noexcept {
         return arena_.allocate(size_bytes, alignment);
@@ -241,13 +243,15 @@ struct ArenaBudgetSnapshot {
     std::size_t scratch_capacity_bytes = 0u;
     std::size_t match_arena_used_bytes = 0u;
     std::size_t match_arena_capacity_bytes = 0u;
+    std::size_t match_arena_peak_bytes = 0u;
     std::uint64_t overflow_count = 0u;
     std::uint64_t frame_budget_overrun_count = 0u;
-    std::size_t peak_lights = 0u;
-    std::size_t peak_particles = 0u;
-    std::size_t peak_shockwaves = 0u;
-    std::size_t peak_auras = 0u;
-    std::size_t replay_fx_capacity = kDefaultReplayFxCapacity;
+    std::uint32_t peak_lights = 0u;
+    std::uint32_t peak_particles = 0u;
+    std::uint32_t peak_shockwaves = 0u;
+    std::uint32_t peak_auras = 0u;
+    std::uint32_t replay_fx_capacity = static_cast<std::uint32_t>(kDefaultReplayFxCapacity);
+    float scratch_high_water_pct = 0.0f;
     std::uint64_t total_events_dispatched = 0u;
     std::uint64_t pool_eviction_count = 0u;
     std::array<char, 17> fx_scene_digest{
