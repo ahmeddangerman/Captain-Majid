@@ -15854,6 +15854,62 @@ class LiveEngineSupervisorClient:
                 return {}
             raise
 
+    def get_foundation_manifest(self, *, timeout: float = 1.5) -> dict[str, Any]:
+        try:
+            return self.call("get_foundation_manifest", {}, timeout=timeout)
+        except SupervisoryRpcError as exc:
+            if exc.code == -32601:
+                return {}
+            raise
+
+    def get_replay_fx_keyframes(
+        self,
+        since_sequence: int = 0,
+        *,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if since_sequence is not None and int(since_sequence) > 0:
+            params["since_sequence"] = int(since_sequence)
+        try:
+            return self.call("get_replay_fx_keyframes", params, timeout=timeout)
+        except SupervisoryRpcError as exc:
+            if exc.code == -32601:
+                return {}
+            raise
+
+    def inspect_ecs_entities(self, *, timeout: float = 1.5) -> dict[str, Any]:
+        try:
+            return self.call("inspect_ecs_entities", {}, timeout=timeout)
+        except SupervisoryRpcError as exc:
+            if exc.code == -32601:
+                return {}
+            raise
+
+    def set_camera_override(
+        self,
+        *,
+        zoom: float = 1.0,
+        pan_x: float = 0.0,
+        pan_y: float = 0.0,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        return self.call(
+            "set_camera_override",
+            {
+                "zoom": float(zoom),
+                "pan_x": float(pan_x),
+                "pan_y": float(pan_y),
+            },
+            timeout=timeout,
+        )
+
+    def clear_camera_override(self, *, timeout: float = 1.5) -> dict[str, Any]:
+        return self.call("clear_camera_override", {}, timeout=timeout)
+
+    def reset_fx_scene(self, *, timeout: float = 1.5) -> dict[str, Any]:
+        return self.call("reset_fx_scene", {}, timeout=timeout)
+
     def trigger_particle_burst(
         self,
         *,
@@ -24043,6 +24099,9 @@ def _qt_types():
             self.last_boss_banner: dict[str, Any] | None = None
             self.last_hot_reload_result: dict[str, Any] | None = None
             self._last_timeline_poll_ts: float = 0.0
+            self._manifest_cache: dict[str, Any] | None = None
+            self._last_ecs_snapshot: dict[str, Any] | None = None
+            self._last_replay_kf_count: int = 0
 
             outer = QVBoxLayout(self)
             outer.setContentsMargins(0, 0, 0, 0)
@@ -24162,6 +24221,15 @@ def _qt_types():
             self.script_hooks_label = QLabel("ScriptHooks: -")
             self.script_hooks_label.setWordWrap(True)
             telem_layout.addWidget(self.script_hooks_label)
+
+            ecs_insp_hdr = QHBoxLayout()
+            self.refresh_ecs_button = QPushButton("Inspect ECS & Manifest")
+            self.refresh_ecs_button.clicked.connect(lambda: self.refresh_scene_inspector(force_manifest=True))
+            self.ecs_inspector_label = QLabel("ECS Scene & Manifest: -")
+            self.ecs_inspector_label.setWordWrap(True)
+            ecs_insp_hdr.addWidget(self.refresh_ecs_button)
+            ecs_insp_hdr.addWidget(self.ecs_inspector_label, 1)
+            telem_layout.addLayout(ecs_insp_hdr)
             root.addWidget(telem_box)
 
             timeline_box = QGroupBox("Live Sim Event Timeline (<=12 recent)")
@@ -24329,6 +24397,35 @@ def _qt_types():
                 weather_grid.addWidget(wbtn, idx // 3, idx % 3)
             ctrl_layout.addWidget(weather_box)
 
+            cam_box = QGroupBox("Camera Director & FX Reset")
+            cam_grid = QGridLayout(cam_box)
+            self.camera_zoom_spin = self._make_float_spin(0.85, 1.50, 1.00, 0.05)
+            self.camera_zoom_slider = QSlider(Qt.Horizontal)
+            self.camera_zoom_slider.setRange(85, 150)
+            self.camera_zoom_slider.setValue(100)
+            self.camera_zoom_slider.valueChanged.connect(self._on_zoom_slider_changed)
+            self.camera_zoom_spin.valueChanged.connect(self._on_zoom_spin_changed)
+            self.camera_pan_x_spin = self._make_float_spin(-64.0, 64.0, 0.0, 4.0)
+            self.camera_pan_y_spin = self._make_float_spin(-64.0, 64.0, 0.0, 4.0)
+            self.apply_camera_button = QPushButton("Apply Camera")
+            self.apply_camera_button.clicked.connect(self.apply_camera_override)
+            self.clear_camera_button = QPushButton("Clear Camera")
+            self.clear_camera_button.clicked.connect(self.clear_camera_override)
+            self.reset_fx_scene_button = QPushButton("Reset FX Scene")
+            self.reset_fx_scene_button.clicked.connect(self.reset_fx_scene)
+            cam_grid.addWidget(QLabel("Zoom"), 0, 0)
+            cam_grid.addWidget(self.camera_zoom_slider, 0, 1, 1, 2)
+            cam_grid.addWidget(self.camera_zoom_spin, 0, 3)
+            cam_grid.addWidget(QLabel("Pan X/Y"), 1, 0)
+            cam_grid.addWidget(self.camera_pan_x_spin, 1, 1)
+            cam_grid.addWidget(self.camera_pan_y_spin, 1, 2)
+            cam_grid.addWidget(self.apply_camera_button, 1, 3)
+            cam_btns = QHBoxLayout()
+            cam_btns.addWidget(self.clear_camera_button)
+            cam_btns.addWidget(self.reset_fx_scene_button)
+            cam_grid.addLayout(cam_btns, 2, 0, 1, 4)
+            ctrl_layout.addWidget(cam_box)
+
             root.addWidget(self.controls_group)
 
             self.boss_banner_label = QLabel("Boss/Weather Banner: idle (select a preset in Rebirth mode)")
@@ -24356,6 +24453,7 @@ def _qt_types():
             self.refresh_button.setEnabled(connected)
             self.subscribe_check.setEnabled(connected)
             self.refresh_timeline_button.setEnabled(connected)
+            self.refresh_ecs_button.setEnabled(connected)
             self.controls_group.setEnabled(can_mutate)
             if not connected:
                 self.lock_banner.setText("Disconnected: connect to inspect live engine telemetry.")
@@ -24547,9 +24645,14 @@ def _qt_types():
                 self._hot_reload_temp_dir = None
             self.last_boss_banner = None
             self._last_timeline_poll_ts = 0.0
+            self._manifest_cache = None
+            self._last_ecs_snapshot = None
+            self._last_replay_kf_count = 0
             self.event_timeline_list.clear()
             self.timeline_status_label.setText("Disconnected")
             self.script_hooks_label.setText("ScriptHooks: -")
+            self.ecs_inspector_label.setText("ECS Scene & Manifest: -")
+            self._set_camera_inputs(1.0, 0.0, 0.0)
             self.connect_button.setText("Connect")
             self.status_label.setText("Disconnected")
             self._sync_controls_lock_state(connected=False, locked=True)
@@ -24734,6 +24837,91 @@ def _qt_types():
             )
             return trace
 
+        def _on_zoom_slider_changed(self, value: int) -> None:
+            target = round(float(value) / 100.0, 2)
+            if abs(self.camera_zoom_spin.value() - target) >= 0.005:
+                self.camera_zoom_spin.blockSignals(True)
+                self.camera_zoom_spin.setValue(target)
+                self.camera_zoom_spin.blockSignals(False)
+
+        def _on_zoom_spin_changed(self, value: float) -> None:
+            target = max(85, min(150, int(round(float(value) * 100.0))))
+            if self.camera_zoom_slider.value() != target:
+                self.camera_zoom_slider.blockSignals(True)
+                self.camera_zoom_slider.setValue(target)
+                self.camera_zoom_slider.blockSignals(False)
+
+        def _set_camera_inputs(self, zoom: float, pan_x: float, pan_y: float) -> None:
+            z = max(0.85, min(1.50, float(zoom)))
+            self.camera_zoom_spin.blockSignals(True)
+            self.camera_zoom_slider.blockSignals(True)
+            self.camera_zoom_spin.setValue(z)
+            self.camera_zoom_slider.setValue(max(85, min(150, int(round(z * 100.0)))))
+            self.camera_zoom_spin.blockSignals(False)
+            self.camera_zoom_slider.blockSignals(False)
+            self.camera_pan_x_spin.setValue(max(-64.0, min(64.0, float(pan_x))))
+            self.camera_pan_y_spin.setValue(max(-64.0, min(64.0, float(pan_y))))
+
+        def _update_ecs_inspector_label(self) -> None:
+            ecs_snap = self._last_ecs_snapshot
+            manifest = self._manifest_cache
+            if not ecs_snap and not manifest:
+                self.ecs_inspector_label.setText("ECS Scene & Manifest: legacy host (RPCs unavailable)")
+                return
+            parts: list[str] = []
+            if ecs_snap:
+                pls = ecs_snap.get("point_lights") if isinstance(ecs_snap.get("point_lights"), list) else []
+                sls = ecs_snap.get("spot_lights") if isinstance(ecs_snap.get("spot_lights"), list) else []
+                aus = ecs_snap.get("boss_auras") if isinstance(ecs_snap.get("boss_auras"), list) else []
+                cam = ecs_snap.get("camera_override") if isinstance(ecs_snap.get("camera_override"), dict) else {}
+                cam_active = bool(ecs_snap.get("camera_override_active", False))
+                cam_txt = (
+                    f"{float(cam.get('zoom', 1.0)):.2f}x({float(cam.get('pan_x', 0.0)):.0f},{float(cam.get('pan_y', 0.0)):.0f})"
+                    if cam_active
+                    else "off"
+                )
+                parts.append(
+                    f"ECS: pl={len(pls)} sl={len(sls)} auras={len(aus)} "
+                    f"particles={int(ecs_snap.get('particle_count', 0) or 0)} "
+                    f"cam={cam_txt} kf={self._last_replay_kf_count}"
+                )
+            else:
+                parts.append(f"ECS: - | kf={self._last_replay_kf_count}")
+            if manifest:
+                w_cnt = len(manifest.get("supported_weather") or [])
+                u_cnt = len(manifest.get("supported_shader_uniforms") or [])
+                parts.append(
+                    f"Manifest: max_pl={int(manifest.get('max_point_lights', 0) or 0)} "
+                    f"max_sl={int(manifest.get('max_spot_lights', 0) or 0)} "
+                    f"max_pt={int(manifest.get('max_particles', 0) or 0)} "
+                    f"rules={int(manifest.get('max_boss_event_rules', 0) or 0)} "
+                    f"kf_cap={int(manifest.get('max_lighting_keyframes', 0) or 0)} "
+                    f"w={w_cnt} u={u_cnt}"
+                )
+            self.ecs_inspector_label.setText(" | ".join(parts))
+
+        def refresh_scene_inspector(self, *, force_manifest: bool = False) -> dict[str, Any]:
+            if not self.client.connected:
+                self.ecs_inspector_label.setText("ECS Scene & Manifest: not connected")
+                return {}
+            try:
+                if force_manifest or self._manifest_cache is None:
+                    self._manifest_cache = self.client.get_foundation_manifest() or None
+                self._last_ecs_snapshot = self.client.inspect_ecs_entities() or None
+                replay_res = self.client.get_replay_fx_keyframes()
+                if isinstance(replay_res, dict) and replay_res:
+                    self._last_replay_kf_count = int(replay_res.get("total_recorded", len(replay_res.get("keyframes") or [])) or 0)
+            except Exception as exc:
+                self.last_error_text = str(exc)
+                self.ecs_inspector_label.setText(f"ECS Scene error: {exc}")
+                return {}
+            self._update_ecs_inspector_label()
+            return {
+                "manifest": self._manifest_cache or {},
+                "ecs": self._last_ecs_snapshot or {},
+                "replay_keyframes": self._last_replay_kf_count,
+            }
+
         def refresh_telemetry(self) -> dict[str, Any] | None:
             if not self.client.connected:
                 return None
@@ -24742,6 +24930,7 @@ def _qt_types():
                 self.apply_telemetry(snap)
                 if self.auto_timeline_check.isChecked():
                     self.refresh_event_trace()
+                self.refresh_scene_inspector()
                 return snap
             except Exception as exc:
                 self.last_error_text = str(exc)
@@ -24880,6 +25069,38 @@ def _qt_types():
             res = self._run_mutation("clear_custom_shader", self.client.clear_custom_shader)
             if res is not None:
                 self.refresh_telemetry()
+            return res
+
+        def apply_camera_override(self) -> dict[str, Any] | None:
+            res = self._run_mutation(
+                "set_camera_override",
+                lambda: self.client.set_camera_override(
+                    zoom=self.camera_zoom_spin.value(),
+                    pan_x=self.camera_pan_x_spin.value(),
+                    pan_y=self.camera_pan_y_spin.value(),
+                ),
+            )
+            if res is not None:
+                self.refresh_scene_inspector()
+            return res
+
+        def clear_camera_override(self) -> dict[str, Any] | None:
+            res = self._run_mutation("clear_camera_override", self.client.clear_camera_override)
+            if res is not None:
+                self._set_camera_inputs(1.0, 0.0, 0.0)
+                self.refresh_scene_inspector()
+            return res
+
+        def reset_fx_scene(self) -> dict[str, Any] | None:
+            res = self._run_mutation("reset_fx_scene", self.client.reset_fx_scene)
+            if res is not None:
+                self.last_boss_banner = None
+                self._set_camera_inputs(1.0, 0.0, 0.0)
+                self.refresh_telemetry()
+                self.boss_banner_label.setText("FX Scene Reset: clean Rebirth baseline.")
+                self.boss_banner_label.setStyleSheet(
+                    "padding: 6px; border: 1px solid #355267; background: #101b28;"
+                )
             return res
 
         def _format_boss_banner_text(self, archetype: str, banner: dict[str, Any] | None = None) -> str:

@@ -283,6 +283,36 @@ def verify_live_host(
             raise AssertionError(f"{exe_path.name} missing get_event_trace RPC in Original mode")
         else:
             results["event_trace_original_allowed"] = False
+
+        sprint3_b_locked_ok = True
+        for bfn in (
+            lambda: client.set_camera_override(zoom=1.20, pan_x=12.0, pan_y=-8.0),
+            lambda: client.clear_camera_override(),
+            lambda: client.reset_fx_scene(),
+        ):
+            try:
+                bfn()
+            except studio.SupervisoryRpcError as exc:
+                if exc.code == -32601 and not probe_wave2_rpc:
+                    sprint3_b_locked_ok = False
+                elif not exc.is_original_locked_out:
+                    raise AssertionError(f"Expected -32001 lockout for Sprint 3 Wave B RPC, got {exc}") from exc
+            else:
+                raise AssertionError(f"{exe_path.name} failed to reject Sprint 3 Wave B mutation in Original mode")
+        results["sprint3_wave_b_original_lockout"] = sprint3_b_locked_ok
+
+        manifest_orig = client.get_foundation_manifest()
+        ecs_orig = client.inspect_ecs_entities()
+        replay_orig = client.get_replay_fx_keyframes()
+        if manifest_orig and ecs_orig and replay_orig:
+            results["sprint3_wave_b_readonly_allowed"] = True
+        elif probe_wave2_rpc:
+            raise AssertionError(
+                f"{exe_path.name} missing read-only Sprint 3 Wave B RPCs in Original mode: "
+                f"manifest={bool(manifest_orig)} ecs={bool(ecs_orig)} replay={bool(replay_orig)}"
+            )
+        else:
+            results["sprint3_wave_b_readonly_allowed"] = False
     finally:
         if client is not None:
             client.disconnect()
@@ -466,6 +496,76 @@ def verify_live_host(
             raise AssertionError(f"{exe_path.name} missing Sprint 3 `get_event_trace` RPC")
         else:
             results["event_trace_supported"] = False
+
+        manifest_mod = client2.get_foundation_manifest()
+        if manifest_mod:
+            for mk in (
+                "scratch_capacity_bytes",
+                "match_arena_capacity_bytes",
+                "max_point_lights",
+                "max_spot_lights",
+                "max_particles",
+                "max_boss_event_rules",
+                "max_lighting_keyframes",
+                "supported_weather",
+                "supported_archetypes",
+                "supported_shader_uniforms",
+                "supported_event_kinds",
+            ):
+                if mk not in manifest_mod:
+                    raise AssertionError(f"get_foundation_manifest missing '{mk}': {manifest_mod}")
+            results["foundation_manifest_supported"] = True
+        elif probe_wave2_rpc:
+            raise AssertionError(f"{exe_path.name} missing `get_foundation_manifest` RPC")
+        else:
+            results["foundation_manifest_supported"] = False
+
+        cam_director_ok = True
+        try:
+            cam_set = client2.set_camera_override(zoom=1.25, pan_x=12.0, pan_y=-8.0)
+        except studio.SupervisoryRpcError as exc:
+            if exc.code == -32601 and not probe_wave2_rpc:
+                cam_director_ok = False
+            else:
+                raise AssertionError(f"{exe_path.name} set_camera_override failed: {exc}") from exc
+        else:
+            if not cam_set.get("accepted"):
+                raise AssertionError(f"set_camera_override rejected: {cam_set}")
+            ecs_cam = client2.inspect_ecs_entities()
+            if not ecs_cam.get("camera_override_active"):
+                raise AssertionError(f"inspect_ecs_entities did not reflect camera_override_active=True: {ecs_cam}")
+            cam_clr = client2.clear_camera_override()
+            if not cam_clr.get("accepted") or not cam_clr.get("cleared"):
+                raise AssertionError(f"clear_camera_override rejected: {cam_clr}")
+            ecs_clr = client2.inspect_ecs_entities()
+            if ecs_clr.get("camera_override_active"):
+                raise AssertionError(f"inspect_ecs_entities did not clear camera_override_active: {ecs_clr}")
+        results["camera_director_supported"] = cam_director_ok
+
+        replay_kfs = client2.get_replay_fx_keyframes()
+        if replay_kfs:
+            for rk in ("since_sequence", "total_recorded", "returned_count", "keyframes"):
+                if rk not in replay_kfs:
+                    raise AssertionError(f"get_replay_fx_keyframes missing '{rk}': {replay_kfs}")
+            results["replay_fx_keyframes_supported"] = True
+            results["replay_fx_total_recorded"] = int(replay_kfs.get("total_recorded", 0) or 0)
+        elif probe_wave2_rpc:
+            raise AssertionError(f"{exe_path.name} missing `get_replay_fx_keyframes` RPC")
+        else:
+            results["replay_fx_keyframes_supported"] = False
+
+        reset_ok = True
+        try:
+            rst_res = client2.reset_fx_scene()
+        except studio.SupervisoryRpcError as exc:
+            if exc.code == -32601 and not probe_wave2_rpc:
+                reset_ok = False
+            else:
+                raise AssertionError(f"{exe_path.name} reset_fx_scene failed: {exc}") from exc
+        else:
+            if not rst_res.get("accepted") or not rst_res.get("reset"):
+                raise AssertionError(f"reset_fx_scene rejected: {rst_res}")
+        results["reset_fx_scene_supported"] = reset_ok
 
         sub = client2.subscribe_telemetry(interval_frames=1)
         if not sub.get("subscribed"):
@@ -748,6 +848,40 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             trace_tail = client.get_event_trace(since_sequence=12)
             self.assertEqual(trace_tail["returned_count"], 4)
             self.assertEqual([e["sequence"] for e in trace_tail["events"]], [13, 14, 15, 16])
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint3_wave_b_camera_ecs_manifest_and_reset_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            manifest = client.get_foundation_manifest()
+            self.assertIn("max_lighting_keyframes", manifest)
+            ecs = client.inspect_ecs_entities()
+            self.assertFalse(ecs["camera_override_active"])
+            kfs = client.get_replay_fx_keyframes()
+            self.assertEqual(kfs["total_recorded"], 4)
+            with self.assertRaises(studio.SupervisoryRpcError) as ctx:
+                client.set_camera_override(zoom=1.2, pan_x=10.0, pan_y=-5.0)
+            self.assertEqual(ctx.exception.code, -32001)
+
+            srv.original_rules_locked = False
+            self.assertTrue(client.set_camera_override(zoom=1.25, pan_x=12.0, pan_y=-8.0)["accepted"])
+            self.assertTrue(client.inspect_ecs_entities()["camera_override_active"])
+            self.assertTrue(client.clear_camera_override()["cleared"])
+            self.assertFalse(client.inspect_ecs_entities()["camera_override_active"])
+            self.assertTrue(client.reset_fx_scene()["reset"])
         finally:
             client.disconnect()
             srv.close()

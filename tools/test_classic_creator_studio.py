@@ -4122,6 +4122,7 @@ class _MockSupervisoryRpcServer:
         include_wave_d: bool | None = None,
         supports_reload_mod_pack: bool = True,
         supports_event_trace: bool | None = None,
+        supports_sprint3_wave_b: bool | None = None,
         reload_response: dict | None = None,
         reload_lockout_when_locked: bool = True,
     ):
@@ -4133,6 +4134,7 @@ class _MockSupervisoryRpcServer:
         self.include_wave_d = include_profiler if include_wave_d is None else bool(include_wave_d)
         self.supports_reload_mod_pack = supports_reload_mod_pack
         self.supports_event_trace = self.include_wave_d if supports_event_trace is None else bool(supports_event_trace)
+        self.supports_sprint3_wave_b = self.include_wave_d if supports_sprint3_wave_b is None else bool(supports_sprint3_wave_b)
         self.reload_response = reload_response
         self.reload_lockout_when_locked = reload_lockout_when_locked
         self.hot_reload_generation = 2
@@ -4143,6 +4145,20 @@ class _MockSupervisoryRpcServer:
         self.custom_shader_rollbacks = 0
         self.custom_shader_last_error = ""
         self.sim_events_total = 7
+        self.camera_override_active = False
+        self.camera_zoom = 1.0
+        self.camera_pan_x = 0.0
+        self.camera_pan_y = 0.0
+        self.ecs_point_lights = [
+            {"entity_id": 100001, "attached_player_id": 10, "x": 128.0, "y": 112.0, "intensity": 1.25, "radius": 96.0, "active": True},
+        ]
+        self.ecs_spot_lights = [
+            {"entity_id": 50020, "attached_player_id": None, "x": 24.0, "y": 96.0, "intensity": 1.4, "range": 220.0, "active": True},
+        ]
+        self.ecs_boss_auras = [
+            {"entity_id": 60001, "attached_player_id": 10, "x": 128.0, "y": 112.0, "intensity": 1.0, "actor_id": 10, "tier": 2, "active": True},
+        ]
+        self.ecs_particle_count = 18
         self.received_requests: list[dict] = []
         self.frame_index = 10
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -4341,6 +4357,73 @@ class _MockSupervisoryRpcServer:
                                         "last_event_kind": "special_shot_launch",
                                     },
                                 }}
+                        elif method == "get_foundation_manifest":
+                            if not self.supports_sprint3_wave_b:
+                                resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
+                            else:
+                                resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                    "scratch_capacity_bytes": 65536,
+                                    "match_arena_capacity_bytes": 1048576,
+                                    "max_point_lights": 32,
+                                    "max_spot_lights": 16,
+                                    "max_particles": 1024,
+                                    "max_boss_event_rules": 16,
+                                    "max_lighting_keyframes": 8,
+                                    "supported_weather": ["clear", "stadium_rain", "stadium_snow", "night_championship", "spotlight_haze", "heat_shimmer", "overcast"],
+                                    "supported_archetypes": ["none", "overdrive_aura", "floodlight_surge", "keeper_iron_wall", "tactical_freeze", "halftime_hype", "comeback_spark"],
+                                    "supported_shader_uniforms": ["u_time_sec", "u_ball_uv", "u_camera_shake", "u_boss_intensity"],
+                                    "supported_event_kinds": ["ball_kick", "special_shot_launch", "goal_scored", "keeper_save_or_deflect", "tackle_duel_impact", "halftime_or_fulltime_whistle", "pk_shot_launch"],
+                                }}
+                        elif method == "get_replay_fx_keyframes":
+                            if not self.supports_sprint3_wave_b:
+                                resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
+                            else:
+                                since_seq = int(params.get("since_sequence", 0) or 0)
+                                has_since = "since_sequence" in params and params["since_sequence"] is not None
+                                all_kfs = [
+                                    {
+                                        "step_sequence": (i + 1) * 10,
+                                        "period_progress_pct": 12.5 * (i + 1),
+                                        "weather": "stadium_snow" if i >= 2 else "clear",
+                                        "boss_archetype": "overdrive_aura" if (i % 2 == 0) else "none",
+                                        "wind_x": 18.0 if i >= 2 else 0.0,
+                                        "camera_trauma": 0.45 if (i % 2 == 0) else 0.0,
+                                        "ball_x": 128.0 + 6.0 * i,
+                                        "ball_y": 112.0,
+                                        "custom_glsl_active": bool(i >= 1),
+                                        "reasons": ["boss_moment"] if (i % 2 == 0) else ["weather_change"],
+                                    }
+                                    for i in range(4)
+                                ]
+                                filtered_kfs = [
+                                    kf for kf in all_kfs
+                                    if (not has_since) or kf["step_sequence"] > since_seq
+                                ]
+                                resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                    "since_sequence": since_seq,
+                                    "total_recorded": len(all_kfs),
+                                    "returned_count": len(filtered_kfs),
+                                    "keyframes": filtered_kfs,
+                                }}
+                        elif method == "inspect_ecs_entities":
+                            if not self.supports_sprint3_wave_b:
+                                resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
+                            else:
+                                resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                    "ecs_attached": True,
+                                    "original_rules_locked": self.original_rules_locked,
+                                    "point_lights": list(self.ecs_point_lights),
+                                    "spot_lights": list(self.ecs_spot_lights),
+                                    "boss_auras": list(self.ecs_boss_auras),
+                                    "shockwave_count": 1,
+                                    "particle_count": self.ecs_particle_count,
+                                    "camera_override_active": self.camera_override_active,
+                                    "camera_override": {
+                                        "zoom": self.camera_zoom,
+                                        "pan_x": self.camera_pan_x,
+                                        "pan_y": self.camera_pan_y,
+                                    },
+                                }}
                         elif method == "subscribe_telemetry":
                             subscribed = True
                             self.frame_index += 1
@@ -4382,12 +4465,53 @@ class _MockSupervisoryRpcServer:
                             "set_custom_shader",
                             "clear_custom_shader",
                             "trigger_boss_moment",
+                            "set_camera_override",
+                            "clear_camera_override",
+                            "reset_fx_scene",
                         ):
                             if self.original_rules_locked:
                                 resp = {"jsonrpc": "2.0", "id": rid, "error": {
                                     "code": -32001,
                                     "message": "Locked out in Classic Original gameplay rules mode",
                                 }}
+                            elif method in ("set_camera_override", "clear_camera_override", "reset_fx_scene") and not self.supports_sprint3_wave_b:
+                                resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
+                            elif method == "set_camera_override":
+                                z = float(params.get("zoom", 1.0))
+                                px = float(params.get("pan_x", 0.0))
+                                py = float(params.get("pan_y", 0.0))
+                                if not (0.85 <= z <= 1.50 and -64.0 <= px <= 64.0 and -64.0 <= py <= 64.0):
+                                    resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "Invalid camera override parameters"}}
+                                else:
+                                    self.camera_override_active = True
+                                    self.camera_zoom = z
+                                    self.camera_pan_x = px
+                                    self.camera_pan_y = py
+                                    resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                        "accepted": True,
+                                        "zoom": z,
+                                        "pan_x": px,
+                                        "pan_y": py,
+                                    }}
+                            elif method == "clear_camera_override":
+                                self.camera_override_active = False
+                                self.camera_zoom = 1.0
+                                self.camera_pan_x = 0.0
+                                self.camera_pan_y = 0.0
+                                resp = {"jsonrpc": "2.0", "id": rid, "result": {"accepted": True, "cleared": True}}
+                            elif method == "reset_fx_scene":
+                                self.camera_override_active = False
+                                self.camera_zoom = 1.0
+                                self.camera_pan_x = 0.0
+                                self.camera_pan_y = 0.0
+                                self.ecs_point_lights = []
+                                self.ecs_spot_lights = []
+                                self.ecs_boss_auras = []
+                                self.ecs_particle_count = 0
+                                self.custom_shader_active = False
+                                self.custom_shader_path = ""
+                                self.custom_shader_last_error = ""
+                                resp = {"jsonrpc": "2.0", "id": rid, "result": {"accepted": True, "reset": True}}
                             elif method == "set_custom_shader":
                                 cpath = str(params.get("path") or "<inline>")
                                 self.custom_shader_active = True
@@ -4709,6 +4833,74 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
             self.assertEqual(filtered["since_sequence"], 10)
             self.assertEqual(filtered["returned_count"], 6)
             self.assertEqual([e["sequence"] for e in filtered["events"]], [11, 12, 13, 14, 15, 16])
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint3_wave_b_camera_ecs_manifest_and_reset_rpc(self):
+        # Legacy host (-32601) returns {} for read-only Wave B/C/D discovery RPCs
+        srv_legacy = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_wave_d=False,
+            supports_sprint3_wave_b=False,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv_legacy.port)
+            self.assertEqual(client.get_foundation_manifest(), {})
+            self.assertEqual(client.get_replay_fx_keyframes(), {})
+            self.assertEqual(client.inspect_ecs_entities(), {})
+        finally:
+            client.disconnect()
+            srv_legacy.close()
+
+        # Modern host: Original allows read-only manifest/keyframes/ECS inspect, locks mutations (-32001)
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_wave_d=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            client.connect("127.0.0.1", srv.port)
+            manifest = client.get_foundation_manifest()
+            self.assertEqual(manifest["max_point_lights"], 32)
+            self.assertEqual(manifest["max_lighting_keyframes"], 8)
+            self.assertIn("u_time_sec", manifest["supported_shader_uniforms"])
+            kfs = client.get_replay_fx_keyframes(since_sequence=20)
+            self.assertEqual(kfs["returned_count"], 2)
+            self.assertEqual([k["step_sequence"] for k in kfs["keyframes"]], [30, 40])
+            ecs_orig = client.inspect_ecs_entities()
+            self.assertEqual(len(ecs_orig["point_lights"]), 1)
+            self.assertFalse(ecs_orig["camera_override_active"])
+
+            for fn in (
+                lambda: client.set_camera_override(zoom=1.25, pan_x=16.0, pan_y=-12.0),
+                lambda: client.clear_camera_override(),
+                lambda: client.reset_fx_scene(),
+            ):
+                with self.assertRaises(studio.SupervisoryRpcError) as ctx:
+                    fn()
+                self.assertEqual(ctx.exception.code, -32001)
+
+            # Rebirth unlocked -> camera director + ECS inspector + reset_fx_scene work end-to-end
+            srv.original_rules_locked = False
+            cam_res = client.set_camera_override(zoom=1.25, pan_x=16.0, pan_y=-12.0)
+            self.assertTrue(cam_res["accepted"])
+            self.assertAlmostEqual(cam_res["zoom"], 1.25, places=3)
+            ecs_cam = client.inspect_ecs_entities()
+            self.assertTrue(ecs_cam["camera_override_active"])
+            self.assertAlmostEqual(ecs_cam["camera_override"]["pan_x"], 16.0, places=3)
+
+            clr_res = client.clear_camera_override()
+            self.assertTrue(clr_res["cleared"])
+            self.assertFalse(client.inspect_ecs_entities()["camera_override_active"])
+
+            rst_res = client.reset_fx_scene()
+            self.assertTrue(rst_res["reset"])
+            ecs_after = client.inspect_ecs_entities()
+            self.assertEqual(len(ecs_after["point_lights"]), 0)
+            self.assertEqual(len(ecs_after["spot_lights"]), 0)
+            self.assertEqual(ecs_after["particle_count"], 0)
         finally:
             client.disconnect()
             srv.close()
@@ -7060,6 +7252,85 @@ class QtSmokeTests(unittest.TestCase):
             self.app.processEvents()
             self.assertIn("total=16", sw.timeline_status_label.text())
             self.assertIn("shown=12", sw.timeline_status_label.text())
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            srv.close()
+
+    def test_qt_sprint3_wave_b_camera_director_ecs_inspector_and_reset(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+
+        # Legacy fallback shows graceful text without crashing
+        srv_legacy = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=False,
+            include_hot_reload=False,
+            include_wave_d=False,
+            supports_event_trace=False,
+            supports_sprint3_wave_b=False,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv_legacy.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertIn("legacy", sw.ecs_inspector_label.text().lower())
+        finally:
+            sw.disconnect_client()
+            srv_legacy.close()
+
+        # Modern host: Original keeps Inspector enabled while locking Camera Director & Reset FX Scene
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertTrue(sw.refresh_ecs_button.isEnabled())
+            self.assertFalse(sw.controls_group.isEnabled())
+            self.assertIn("ECS: pl=1 sl=1 auras=1", sw.ecs_inspector_label.text())
+            self.assertIn("kf=4", sw.ecs_inspector_label.text())
+            self.assertIn("max_pl=32", sw.ecs_inspector_label.text())
+
+            # Unlock Rebirth -> Camera Director slider/spin sync + Apply / Clear + Reset FX Scene
+            srv.original_rules_locked = False
+            sw.refresh_telemetry()
+            self.app.processEvents()
+            self.assertTrue(sw.controls_group.isEnabled())
+
+            sw.camera_zoom_slider.setValue(125)
+            self.assertAlmostEqual(sw.camera_zoom_spin.value(), 1.25, places=2)
+            sw.camera_pan_x_spin.setValue(16.0)
+            sw.camera_pan_y_spin.setValue(-12.0)
+            sw.apply_camera_button.click()
+            self.app.processEvents()
+            self.assertIn("cam=1.25x(16,-12)", sw.ecs_inspector_label.text())
+
+            sw.clear_camera_button.click()
+            self.app.processEvents()
+            self.assertIn("cam=off", sw.ecs_inspector_label.text())
+            self.assertAlmostEqual(sw.camera_zoom_spin.value(), 1.00, places=2)
+
+            sw.load_night_bloom_button.click()
+            self.app.processEvents()
+            self.assertIn("active=True", sw.custom_shader_label.text())
+
+            sw.reset_fx_scene_button.click()
+            self.app.processEvents()
+            self.assertIn("active=False", sw.custom_shader_label.text())
+            self.assertIn("ECS: pl=0 sl=0 auras=0 particles=0", sw.ecs_inspector_label.text())
+            self.assertIn("Reset", sw.boss_banner_label.text())
             self.assertEqual(window.tabs.count(), 7)
         finally:
             sw.disconnect_client()
