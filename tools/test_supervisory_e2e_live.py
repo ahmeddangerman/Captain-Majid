@@ -476,6 +476,8 @@ def verify_live_host(
             ("shader_uniforms_dry_run_original_lockout", lambda: client.set_shader_uniforms(bloom_boost=0.8, dry_run=True)),
             ("shader_uniforms_morph_original_lockout", lambda: client.set_shader_uniforms(bloom_boost=0.8, morph_frames=30)),
             ("shader_uniforms_morph_dry_run_original_lockout", lambda: client.set_shader_uniforms(bloom_boost=0.8, morph_frames=30, dry_run=True)),
+            ("env_lighting_rig_original_lockout", lambda: client.set_environment_lighting(ambient_rig="floodlight_night", morph_frames=30)),
+            ("env_lighting_rig_dry_run_original_lockout", lambda: client.set_environment_lighting(ambient_rig="floodlight_night", morph_frames=30, dry_run=True)),
             ("camera_director_original_lockout", lambda: client.set_camera_director(camera_zoom=1.2, pan_x=8.0)),
             ("camera_director_dry_run_original_lockout", lambda: client.set_camera_director(camera_zoom=1.2, pan_x=8.0, dry_run=True)),
             ("add_pitch_zone_original_lockout", lambda: client.add_pitch_zone("orig_prio", 40, 100, 60, 140, priority=200)),
@@ -1561,6 +1563,62 @@ def verify_live_host(
             if ((client_sc.get_telemetry().get("ambient_rig") or {}).get("id")) != "daylight":
                 raise AssertionError(f"{exe_path.name} reset_fx_scene did not restore daylight ambient_rig")
             results["sprint8_wave_c_verified"] = True
+
+            # Sprint 8 Wave D (14B): set_environment_lighting(ambient_rig, morph_frames) +
+            # export_fx_scene_json / diff_fx_scene ambient_rig_changed & shader_morph_changed
+            for bad_env_label, bad_env_call in (
+                ("invalid_rig", lambda: client_sc.set_environment_lighting(ambient_rig="invalid_rig", dry_run=True)),
+                ("over_max_morph", lambda: client_sc.set_environment_lighting(ambient_rig="sunset_amber", morph_frames=301, dry_run=True)),
+            ):
+                try:
+                    bad_env_call()
+                except studio.SupervisoryRpcError as exc:
+                    if exc.code != -32602:
+                        raise AssertionError(f"{exe_path.name} env_{bad_env_label} expected -32602, got {exc}") from exc
+                else:
+                    raise AssertionError(f"{exe_path.name} accepted invalid set_environment_lighting {bad_env_label}")
+
+            digest_w8d0 = str(client_sc.get_ecs_entity_summary().get("fx_scene_digest") or "")
+            env_dr = client_sc.set_environment_lighting(ambient_rig="sunset_amber", morph_frames=24, dry_run=True)
+            if (
+                not env_dr.get("dry_run")
+                or env_dr.get("accepted") is not False
+                or env_dr.get("ambient_rig") != "sunset_amber"
+                or env_dr.get("morph_frames") != 24
+            ):
+                raise AssertionError(f"{exe_path.name} set_environment_lighting(dry_run=True) unexpected: {env_dr}")
+            if str(client_sc.get_ecs_entity_summary().get("fx_scene_digest") or "") != digest_w8d0:
+                raise AssertionError(f"{exe_path.name} set_environment_lighting(dry_run=True) mutated fx_scene_digest")
+
+            env_live = client_sc.set_environment_lighting(ambient_rig="sunset_amber", morph_frames=0)
+            if not env_live.get("accepted") or env_live.get("ambient_rig") != "sunset_amber" or env_live.get("morph_frames") != 0:
+                raise AssertionError(f"{exe_path.name} live set_environment_lighting(sunset_amber) failed: {env_live}")
+            time.sleep(0.05)
+            exp_w8d = client_sc.export_fx_scene_json()
+            if (exp_w8d.get("ambient_rig") or {}).get("id") != "sunset_amber":
+                raise AssertionError(f"{exe_path.name} export_fx_scene_json missing sunset_amber ambient_rig: {exp_w8d}")
+            live_w8d_json = str(exp_w8d.get("json") or "")
+            diff_w8d_match = client_sc.diff_fx_scene(live_w8d_json)
+            if (
+                not diff_w8d_match.get("digest_match")
+                or diff_w8d_match.get("ambient_rig_changed")
+                or diff_w8d_match.get("shader_morph_changed")
+            ):
+                raise AssertionError(f"{exe_path.name} diff_fx_scene roundtrip expected match: {diff_w8d_match}")
+
+            cand_w8d = json.loads(live_w8d_json)
+            cand_w8d["ambient_rig"] = "floodlight_night"
+            cand_w8d["shader_morph"] = {"active": True, "remaining_frames": 20, "total_frames": 24, "progress_pct": 16.7}
+            diff_w8d_delta = client_sc.diff_fx_scene(json.dumps(cand_w8d))
+            if (
+                diff_w8d_delta.get("digest_match")
+                or not diff_w8d_delta.get("ambient_rig_changed")
+                or not diff_w8d_delta.get("shader_morph_changed")
+            ):
+                raise AssertionError(f"{exe_path.name} diff_fx_scene expected ambient_rig_changed & shader_morph_changed: {diff_w8d_delta}")
+            client_sc.reset_fx_scene()
+            time.sleep(0.05)
+            results["sprint8_wave_d_verified"] = True
             results["universal_dry_run_and_emitter_overrides_verified"] = True
             results["dry_run_counters_verified"] = True
             results["dry_run_validation_supported"] = True
@@ -2016,6 +2074,7 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             "check_keeper_clearance_and_flow_original.py",
             "check_ai_strategy_and_half_end_original.py",
             "check_keeper_rebound_and_cross_stage_original.py",
+            "check_postmatch_and_special_encounters_original.py",
         ):
             proc = subprocess.run(
                 [sys.executable, str(REPO_ROOT / "tools" / script_name), "--rom", str(missing_rom)],
@@ -2586,6 +2645,78 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             client.reset_fx_scene()
             self.assertFalse(client.get_telemetry()["shader_morph"]["active"])
             self.assertEqual(client.get_telemetry()["ambient_rig"]["id"], "daylight")
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint8_wave_d_ambient_rig_lighting_morph_and_diff_fx_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv_orig = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        c_orig = studio.LiveEngineSupervisorClient()
+        try:
+            c_orig.connect("127.0.0.1", srv_orig.port)
+            for fn in (
+                lambda: c_orig.set_environment_lighting(ambient_rig="floodlight_night", morph_frames=30),
+                lambda: c_orig.set_environment_lighting(ambient_rig="floodlight_night", morph_frames=30, dry_run=True),
+            ):
+                with self.assertRaises(studio.SupervisoryRpcError) as lock_ctx:
+                    fn()
+                self.assertEqual(lock_ctx.exception.code, -32001)
+        finally:
+            c_orig.disconnect()
+            srv_orig.close()
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            for bad_kw in (
+                {"ambient_rig": "unknown_rig"},
+                {"ambient_rig": "sunset_amber", "morph_frames": 301},
+            ):
+                with self.assertRaises(studio.SupervisoryRpcError) as bad_ctx:
+                    client.set_environment_lighting(dry_run=True, **bad_kw)
+                self.assertEqual(bad_ctx.exception.code, -32602)
+
+            dr_res = client.set_environment_lighting(ambient_rig="sunset_amber", morph_frames=24, dry_run=True)
+            self.assertTrue(dr_res["dry_run"])
+            self.assertFalse(dr_res["accepted"])
+            self.assertEqual(dr_res["ambient_rig"], "sunset_amber")
+            self.assertEqual(dr_res["morph_frames"], 24)
+            self.assertEqual(client.get_telemetry()["ambient_rig"]["id"], "daylight")
+
+            live_res = client.set_environment_lighting(ambient_rig="sunset_amber", morph_frames=0)
+            self.assertTrue(live_res["accepted"])
+            self.assertEqual(live_res["ambient_rig"], "sunset_amber")
+            exp = client.export_fx_scene_json()
+            self.assertEqual(exp["ambient_rig"]["id"], "sunset_amber")
+            d_match = client.diff_fx_scene(exp["json"])
+            self.assertTrue(d_match["digest_match"])
+            self.assertFalse(d_match["ambient_rig_changed"])
+            self.assertFalse(d_match["shader_morph_changed"])
+
+            cand = json.loads(exp["json"])
+            cand["ambient_rig"] = "floodlight_night"
+            cand["shader_morph"] = {"active": True, "remaining_frames": 15, "total_frames": 30, "progress_pct": 50.0}
+            d_delta = client.diff_fx_scene(json.dumps(cand))
+            self.assertFalse(d_delta["digest_match"])
+            self.assertTrue(d_delta["ambient_rig_changed"])
+            self.assertTrue(d_delta["shader_morph_changed"])
         finally:
             client.disconnect()
             srv.close()

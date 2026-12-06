@@ -4226,6 +4226,7 @@ class _MockSupervisoryRpcServer:
         }
         self.shader_tuning = {"bloom_boost": 0.0, "vignette_strength": 0.0, "grade_warmth": 0.0}
         self.shader_morph = {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
+        self.ambient_rig_override: str | None = None
         self.active_weather = "clear"
         self.render_layers = {
             "lights": True,
@@ -4256,6 +4257,7 @@ class _MockSupervisoryRpcServer:
                 "shader_tuning": self.shader_tuning,
                 "spots": self.ecs_spot_lights,
                 "cam": [self.camera_override_active, self.camera_zoom, self.camera_pan_x, self.camera_pan_y],
+                "ambient_rig": self._current_ambient_rig()["id"],
             },
             sort_keys=True,
         )
@@ -4408,15 +4410,18 @@ class _MockSupervisoryRpcServer:
                 if self.original_rules_locked
                 else dict(self.shader_morph)
             )
-            snap["ambient_rig"] = self._ambient_rig_for_weather(
-                "clear" if self.original_rules_locked else self.active_weather
-            )
+            snap["ambient_rig"] = self._current_ambient_rig()
         return snap
 
+    def _current_ambient_rig(self) -> dict:
+        if not self.original_rules_locked and self.ambient_rig_override:
+            return self._ambient_rig_by_name(self.ambient_rig_override)
+        return self._ambient_rig_for_weather("clear" if self.original_rules_locked else self.active_weather)
+
     @staticmethod
-    def _ambient_rig_for_weather(weather_kind: str) -> dict:
-        w = str(weather_kind or "clear")
-        if w in ("dusk_floodlights", "night_championship", "golden_overdrive"):
+    def _ambient_rig_by_name(rig_id: str) -> dict:
+        rid = str(rig_id or "daylight")
+        if rid == "floodlight_night":
             return {
                 "id": "floodlight_night",
                 "floodlight_count": 4,
@@ -4428,7 +4433,7 @@ class _MockSupervisoryRpcServer:
                 "desaturate": 0.04,
                 "vignette_boost": 0.34,
             }
-        if w == "dusk_sunset":
+        if rid == "sunset_amber":
             return {
                 "id": "sunset_amber",
                 "floodlight_count": 2,
@@ -4440,7 +4445,7 @@ class _MockSupervisoryRpcServer:
                 "desaturate": 0.05,
                 "vignette_boost": 0.28,
             }
-        if w in ("stadium_rain", "stadium_snow", "fog_derby"):
+        if rid == "overcast_fog":
             return {
                 "id": "overcast_fog",
                 "floodlight_count": 0,
@@ -4463,6 +4468,17 @@ class _MockSupervisoryRpcServer:
             "desaturate": 0.0,
             "vignette_boost": 0.0,
         }
+
+    @classmethod
+    def _ambient_rig_for_weather(cls, weather_kind: str) -> dict:
+        w = str(weather_kind or "clear")
+        if w in ("dusk_floodlights", "night_championship", "golden_overdrive"):
+            return cls._ambient_rig_by_name("floodlight_night")
+        if w == "dusk_sunset":
+            return cls._ambient_rig_by_name("sunset_amber")
+        if w in ("stadium_rain", "stadium_snow", "fog_derby"):
+            return cls._ambient_rig_by_name("overcast_fog")
+        return cls._ambient_rig_by_name("daylight")
 
     def _serve(self):
         import socket
@@ -4671,9 +4687,7 @@ class _MockSupervisoryRpcServer:
                                             if self.original_rules_locked
                                             else dict(self.shader_morph)
                                         ),
-                                        "ambient_rig": self._ambient_rig_for_weather(
-                                            "clear" if self.original_rules_locked else self.active_weather
-                                        ),
+                                        "ambient_rig": self._current_ambient_rig(),
                                         "stage_cache": dict(self.stage_cache),
                                         "hot_reload": {
                                             "attached": True,
@@ -4804,6 +4818,12 @@ class _MockSupervisoryRpcServer:
                             if not self.supports_sprint3_wave_b:
                                 resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
                             else:
+                                cur_rig = self._current_ambient_rig()
+                                cur_morph = (
+                                    {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
+                                    if self.original_rules_locked
+                                    else dict(self.shader_morph)
+                                )
                                 payload = json.dumps({
                                     "schema_version": 1,
                                     "rules": [],
@@ -4812,11 +4832,16 @@ class _MockSupervisoryRpcServer:
                                     "pitch_zones": list(self.pitch_zones),
                                     "weather": {"kind": self.active_weather, "intensity": 0.0 if self.active_weather == "clear" else 0.85},
                                     "environment": {"ambient_r": 1.0, "ambient_g": 1.0, "ambient_b": 1.0, "ambient_intensity": 1.0},
+                                    "shader_uniforms": dict(self.shader_tuning),
+                                    "ambient_rig": cur_rig,
+                                    "shader_morph": cur_morph,
                                 })
                                 resp = {"jsonrpc": "2.0", "id": rid, "result": {
                                     "schema_version": 1,
                                     "dispatcher_attached": True,
                                     "ecs_attached": True,
+                                    "ambient_rig": cur_rig,
+                                    "shader_morph": cur_morph,
                                     "json": payload,
                                 }}
                         elif method in ("export_replay_fx_json", "export_replay_fx"):
@@ -5026,12 +5051,65 @@ class _MockSupervisoryRpcServer:
                                         cand_emitters = [dict(e) for e in (doc_sc.get("particle_emitters") or []) if isinstance(e, dict)]
                                         cand_rules = [dict(r) for r in (doc_sc.get("rules") or []) if isinstance(r, dict)]
                                         cand_rl = doc_sc.get("render_layers") if isinstance(doc_sc.get("render_layers"), dict) else self.render_layers
-                                        cand_su = doc_sc.get("shader_uniforms") if isinstance(doc_sc.get("shader_uniforms"), dict) else self.shader_tuning
+                                        cand_su_raw = doc_sc.get("shader_uniforms") if isinstance(doc_sc.get("shader_uniforms"), dict) else self.shader_tuning
+                                        cand_su = {k: cand_su_raw[k] for k in ("bloom_boost", "vignette_strength", "grade_warmth") if k in cand_su_raw}
+                                        if len(cand_su) < 3:
+                                            cand_su = {**self.shader_tuning, **cand_su}
                                         live_w = "clear" if self.original_rules_locked else self.active_weather
                                         live_z = [] if self.original_rules_locked else self.pitch_zones
                                         live_e = [] if self.original_rules_locked else self.emitter_profiles
                                         live_rl = {"lights": True, "particles": True, "shockwaves": True, "weather": True, "custom_shader": True} if self.original_rules_locked else self.render_layers
                                         live_su = {"bloom_boost": 0.0, "vignette_strength": 0.0, "grade_warmth": 0.0} if self.original_rules_locked else self.shader_tuning
+                                        live_rig = self._current_ambient_rig()
+                                        live_morph = {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0} if self.original_rules_locked else dict(self.shader_morph)
+                                        cand_rig = live_rig
+                                        rig_err = ""
+                                        if "ambient_rig" in doc_sc and doc_sc["ambient_rig"] is not None:
+                                            ar_v = doc_sc["ambient_rig"]
+                                            if isinstance(ar_v, str):
+                                                if ar_v not in studio.SUPERVISORY_AMBIENT_RIG_PRESETS:
+                                                    rig_err = f"Unknown ambient_rig preset: {ar_v}"
+                                                else:
+                                                    cand_rig = self._ambient_rig_by_name(ar_v)
+                                            elif isinstance(ar_v, dict):
+                                                ar_id = str(ar_v.get("id") or "")
+                                                if ar_id not in studio.SUPERVISORY_AMBIENT_RIG_PRESETS:
+                                                    rig_err = f"Unknown ambient_rig id: {ar_id}"
+                                                else:
+                                                    cand_rig = self._ambient_rig_by_name(ar_id)
+                                            else:
+                                                rig_err = "ambient_rig must be string or object"
+                                        elif w_node is not None and str((w_node or {}).get("kind") or "clear") != live_w:
+                                            cand_rig = self._ambient_rig_for_weather(cand_weather)
+                                        cand_morph = live_morph if ("shader_morph" not in doc_sc and "morph_frames" not in cand_su_raw) else {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
+                                        if not rig_err and isinstance(doc_sc.get("shader_morph"), dict):
+                                            sm_v = doc_sc["shader_morph"]
+                                            rem_v = int(sm_v.get("remaining_frames", 0) or 0)
+                                            tot_v = int(sm_v.get("total_frames", 0) or 0)
+                                            if not (0 <= rem_v <= 300) or not (0 <= tot_v <= 300):
+                                                rig_err = "shader_morph frames out of range 0..300"
+                                            else:
+                                                cand_morph = {
+                                                    "active": bool(sm_v.get("active", False)),
+                                                    "remaining_frames": rem_v,
+                                                    "total_frames": tot_v,
+                                                    "progress_pct": float(sm_v.get("progress_pct", 0.0) or 0.0),
+                                                }
+                                        elif not rig_err and "morph_frames" in cand_su_raw:
+                                            mf_s = cand_su_raw["morph_frames"]
+                                            if isinstance(mf_s, bool) or not isinstance(mf_s, int) or not (0 <= mf_s <= 300):
+                                                rig_err = "shader_uniforms.morph_frames out of range 0..300"
+                                            elif mf_s > 0:
+                                                cand_morph = {
+                                                    "active": True,
+                                                    "remaining_frames": mf_s,
+                                                    "total_frames": mf_s,
+                                                    "progress_pct": 0.0,
+                                                }
+                                        if rig_err:
+                                            resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": rig_err}}
+                                            conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+                                            continue
                                         live_d = self._fx_scene_digest()
                                         cand_mat = json.dumps({
                                             "weather": cand_weather,
@@ -5040,6 +5118,7 @@ class _MockSupervisoryRpcServer:
                                             "shader_tuning": cand_su,
                                             "spots": [] if self.original_rules_locked else self.ecs_spot_lights,
                                             "cam": [False, 1.0, 0.0, 0.0] if self.original_rules_locked else [self.camera_override_active, self.camera_zoom, self.camera_pan_x, self.camera_pan_y],
+                                            "ambient_rig": cand_rig["id"],
                                             "zones": cand_zones,
                                             "rules": cand_rules,
                                         }, sort_keys=True)
@@ -5049,7 +5128,13 @@ class _MockSupervisoryRpcServer:
                                         r_ch = len(cand_rules) > 0
                                         rl_ch = cand_rl != live_rl
                                         su_ch = cand_su != live_su
-                                        any_ch = w_ch or z_ch or e_ch or r_ch or rl_ch or su_ch
+                                        rig_ch = cand_rig["id"] != live_rig["id"]
+                                        morph_ch = (
+                                            bool(cand_morph["active"]) != bool(live_morph["active"])
+                                            or int(cand_morph["remaining_frames"]) != int(live_morph["remaining_frames"])
+                                            or int(cand_morph["total_frames"]) != int(live_morph["total_frames"])
+                                        )
+                                        any_ch = w_ch or z_ch or e_ch or r_ch or rl_ch or su_ch or rig_ch or morph_ch
                                         cand_d = live_d if not any_ch else hashlib.sha1(cand_mat.encode("utf-8")).hexdigest()[:16]
                                         resp = {"jsonrpc": "2.0", "id": rid, "result": {
                                             "schema_version": 1,
@@ -5068,6 +5153,8 @@ class _MockSupervisoryRpcServer:
                                             "render_layers_changed": rl_ch,
                                             "lighting_schedule_changed": bool(doc_sc.get("lighting_schedule")),
                                             "environment_changed": False,
+                                            "ambient_rig_changed": rig_ch,
+                                            "shader_morph_changed": morph_ch,
                                         }}
                         elif method == "subscribe_telemetry":
                             subscribed = True
@@ -5358,6 +5445,7 @@ class _MockSupervisoryRpcServer:
                                     self.custom_shader_last_error = ""
                                     self.shader_tuning = {"bloom_boost": 0.0, "vignette_strength": 0.0, "grade_warmth": 0.0}
                                     self.shader_morph = {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
+                                    self.ambient_rig_override = None
                                     self.active_weather = "clear"
                                     self.render_layers = {
                                         "lights": True,
@@ -5601,6 +5689,7 @@ class _MockSupervisoryRpcServer:
                                         }}
                                     else:
                                         self.active_weather = wkind
+                                        self.ambient_rig_override = None
                                         resp = {"jsonrpc": "2.0", "id": rid, "result": {
                                             "accepted": True,
                                             "weather": wkind,
@@ -5631,7 +5720,56 @@ class _MockSupervisoryRpcServer:
                                                 "ar_is_rtl": banner["ar_is_rtl"],
                                             },
                                         }}
-                            elif method in ("set_environment_lighting", "spawn_point_light", "trigger_particle_burst", "set_shader_preset"):
+                            elif method == "set_environment_lighting":
+                                if "dry_run" in params and not isinstance(params.get("dry_run"), bool):
+                                    self.dry_run_rejected_count += 1
+                                    resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "set_environment_lighting dry_run must be a boolean"}}
+                                else:
+                                    is_dry_run = bool(params.get("dry_run", False))
+                                    allowed_env = {
+                                        "dry_run", "ambient_rig", "morph_frames",
+                                        "ambient_r", "ambient_g", "ambient_b", "ambient_intensity",
+                                        "flash_alpha", "flash_r", "flash_g", "flash_b",
+                                        "vignette_boost", "desaturate", "chromatic_pulse", "contrast_boost",
+                                    }
+                                    env_err = ""
+                                    unknown_env = set(params.keys()) - allowed_env
+                                    if unknown_env:
+                                        env_err = f"Unknown set_environment_lighting parameter: {sorted(unknown_env)[0]}"
+                                    has_rig = False
+                                    rig_str = "daylight"
+                                    if not env_err and "ambient_rig" in params:
+                                        rv = params["ambient_rig"]
+                                        if not isinstance(rv, str) or rv not in studio.SUPERVISORY_AMBIENT_RIG_PRESETS:
+                                            env_err = "Invalid set_environment_lighting ambient_rig (expected daylight|floodlight_night|sunset_amber|overcast_fog)"
+                                        else:
+                                            has_rig = True
+                                            rig_str = rv
+                                    eff_morph = 0
+                                    if not env_err and "morph_frames" in params:
+                                        mv = params["morph_frames"]
+                                        if isinstance(mv, bool) or not isinstance(mv, int) or not (0 <= mv <= 300):
+                                            env_err = "Invalid set_environment_lighting morph_frames (expected integer in 0..300)"
+                                        else:
+                                            eff_morph = int(mv)
+                                    if env_err:
+                                        if is_dry_run or "dry_run" in params:
+                                            self.dry_run_rejected_count += 1
+                                        resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": env_err}}
+                                    elif is_dry_run:
+                                        self.dry_run_passed_count += 1
+                                        out_dr = {"ok": True, "accepted": False, "dry_run": True, "morph_frames": eff_morph}
+                                        if has_rig:
+                                            out_dr["ambient_rig"] = rig_str
+                                        resp = {"jsonrpc": "2.0", "id": rid, "result": out_dr}
+                                    else:
+                                        if has_rig:
+                                            self.ambient_rig_override = rig_str
+                                        out_ok = {"accepted": True, "morph_frames": eff_morph}
+                                        if has_rig:
+                                            out_ok["ambient_rig"] = rig_str
+                                        resp = {"jsonrpc": "2.0", "id": rid, "result": out_ok}
+                            elif method in ("spawn_point_light", "trigger_particle_burst", "set_shader_preset"):
                                 if "dry_run" in params and not isinstance(params.get("dry_run"), bool):
                                     self.dry_run_rejected_count += 1
                                     resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"{method} dry_run must be a boolean"}}
@@ -10552,6 +10690,121 @@ class QtSmokeTests(unittest.TestCase):
             self.app.processEvents()
             self.assertIn("AmbientRig: floodlight_night (floodlights=4, intensity=0.72)", sw.shader_morph_label.text())
             self.assertIn("Rig: floodlight_night", sw.ecs_inspector_label.text())
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            srv.close()
+
+    def test_qt_sprint8_wave_d_ambient_rig_lighting_morph_and_diff_fx_scene(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+
+        # Classic Original lockout on ambient_rig + morph_frames
+        srv_orig = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv_orig.port)
+            sw.connect_client()
+            with self.assertRaises(studio.SupervisoryRpcError) as ctx_o:
+                sw.client.set_environment_lighting(ambient_rig="floodlight_night", morph_frames=30)
+            self.assertEqual(ctx_o.exception.code, -32001)
+            with self.assertRaises(studio.SupervisoryRpcError) as ctx_odr:
+                sw.client.set_environment_lighting(ambient_rig="floodlight_night", morph_frames=30, dry_run=True)
+            self.assertEqual(ctx_odr.exception.code, -32001)
+        finally:
+            sw.disconnect_client()
+            self.assertEqual(sw.ambient_rig_combo.currentData(), "")
+            self.assertEqual(sw.diff_fx_scene_label.toolTip(), "")
+            self.assertEqual(sw.export_fx_scene_button.toolTip(), "")
+            srv_orig.close()
+
+        # Rebirth mode: set_environment_lighting ambient_rig + morph_frames, export_fx_scene_json tooltip, diff_fx_scene flags
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            sw.refresh_scene_inspector(force_manifest=True)
+            self.app.processEvents()
+            self.assertIn("ambient_rig=", sw.export_fx_scene_button.toolTip())
+            self.assertIn("shader_morph=", sw.export_fx_scene_button.toolTip())
+
+            for bad_kwargs in (
+                {"ambient_rig": "bad_rig"},
+                {"ambient_rig": "sunset_amber", "morph_frames": 301},
+            ):
+                with self.assertRaises(studio.SupervisoryRpcError) as bad_ctx:
+                    sw.client.set_environment_lighting(dry_run=True, **bad_kwargs)
+                self.assertEqual(bad_ctx.exception.code, -32602)
+
+            idx_sn = sw.ambient_rig_combo.findData("sunset_amber")
+            self.assertGreaterEqual(idx_sn, 0)
+            sw.ambient_rig_combo.setCurrentIndex(idx_sn)
+            sw.morph_frames_spin.setValue(24)
+            dr_env = sw.apply_lighting(dry_run=True)
+            self.assertIsNotNone(dr_env)
+            self.assertTrue(dr_env["dry_run"])
+            self.assertEqual(dr_env["ambient_rig"], "sunset_amber")
+            self.assertEqual(dr_env["morph_frames"], 24)
+            self.assertIsNone(srv.ambient_rig_override)
+
+            live_env = sw.apply_lighting()
+            self.assertIsNotNone(live_env)
+            self.assertTrue(live_env["accepted"])
+            self.assertEqual(live_env["ambient_rig"], "sunset_amber")
+            self.assertEqual(live_env["morph_frames"], 24)
+            self.assertEqual(srv.ambient_rig_override, "sunset_amber")
+            self.app.processEvents()
+            self.assertIn("AmbientRig: sunset_amber", sw.shader_morph_label.text())
+
+            with tempfile.TemporaryDirectory() as tmp:
+                out_json = Path(tmp) / "exported_scene.json"
+                exp_info = sw.export_fx_scene_to_path(out_json)
+                self.assertTrue(exp_info["ok"])
+                self.assertEqual(exp_info["ambient_rig"]["id"], "sunset_amber")
+                self.assertIn("sunset_amber", sw.export_fx_scene_button.toolTip())
+
+                d_match = sw.diff_fx_scene(out_json)
+                self.assertTrue(d_match["ok"])
+                self.assertTrue(d_match["digest_match"])
+                self.assertFalse(d_match["ambient_rig_changed"])
+                self.assertFalse(d_match["shader_morph_changed"])
+
+            cand_res = sw.diff_fx_scene(json_text=json.dumps({
+                "schema_version": 1,
+                "rules": [],
+                "lighting_schedule": [],
+                "particle_emitters": srv.emitter_profiles,
+                "pitch_zones": srv.pitch_zones,
+                "weather": {"kind": "clear", "intensity": 0.0},
+                "ambient_rig": "floodlight_night",
+                "shader_morph": {"active": True, "remaining_frames": 15, "total_frames": 30, "progress_pct": 50.0},
+            }))
+            self.assertTrue(cand_res["ok"])
+            self.assertFalse(cand_res["digest_match"])
+            self.assertTrue(cand_res["ambient_rig_changed"])
+            self.assertTrue(cand_res["shader_morph_changed"])
+            self.assertIn("ambient_rig_changed", sw.diff_fx_scene_label.text())
+            self.assertIn("shader_morph_changed", sw.diff_fx_scene_label.text())
+            self.assertIn("ambient_rig_changed=True", sw.diff_fx_scene_label.toolTip())
+            self.assertIn("shader_morph_changed=True", sw.diff_fx_scene_label.toolTip())
             self.assertEqual(window.tabs.count(), 7)
         finally:
             sw.disconnect_client()

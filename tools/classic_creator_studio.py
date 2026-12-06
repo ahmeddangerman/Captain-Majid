@@ -15300,6 +15300,12 @@ SUPERVISORY_WEATHER_MODES = (
     "night_championship",
     "fog_derby",
 )
+SUPERVISORY_AMBIENT_RIG_PRESETS = (
+    "daylight",
+    "floodlight_night",
+    "sunset_amber",
+    "overcast_fog",
+)
 SUPERVISORY_BOSS_ARCHETYPE_BANNERS: dict[str, dict[str, Any]] = {
     "overdrive_aura": {
         "label": "Overdrive Aura",
@@ -15731,33 +15737,57 @@ class LiveEngineSupervisorClient:
     def set_environment_lighting(
         self,
         *,
-        ambient_r: float = 1.0,
-        ambient_g: float = 1.0,
-        ambient_b: float = 1.0,
-        ambient_intensity: float = 1.0,
-        flash_alpha: float = 0.0,
-        flash_r: float = 1.0,
-        flash_g: float = 1.0,
-        flash_b: float = 1.0,
-        vignette_boost: float = 0.0,
-        desaturate: float = 0.0,
+        ambient_rig: str | None = None,
+        morph_frames: int | None = None,
+        ambient_r: float | None = None,
+        ambient_g: float | None = None,
+        ambient_b: float | None = None,
+        ambient_intensity: float | None = None,
+        flash_alpha: float | None = None,
+        flash_r: float | None = None,
+        flash_g: float | None = None,
+        flash_b: float | None = None,
+        vignette_boost: float | None = None,
+        desaturate: float | None = None,
         chromatic_pulse: float | None = None,
         contrast_boost: float | None = None,
         dry_run: bool | None = None,
         timeout: float = 1.5,
     ) -> dict[str, Any]:
-        params: dict[str, Any] = {
-            "ambient_r": float(ambient_r),
-            "ambient_g": float(ambient_g),
-            "ambient_b": float(ambient_b),
-            "ambient_intensity": float(ambient_intensity),
-            "flash_alpha": float(flash_alpha),
-            "flash_r": float(flash_r),
-            "flash_g": float(flash_g),
-            "flash_b": float(flash_b),
-            "vignette_boost": float(vignette_boost),
-            "desaturate": float(desaturate),
-        }
+        params: dict[str, Any] = {}
+        if ambient_rig is not None:
+            params["ambient_rig"] = str(ambient_rig)
+            for k, val in (
+                ("ambient_r", ambient_r),
+                ("ambient_g", ambient_g),
+                ("ambient_b", ambient_b),
+                ("ambient_intensity", ambient_intensity),
+                ("flash_alpha", flash_alpha),
+                ("flash_r", flash_r),
+                ("flash_g", flash_g),
+                ("flash_b", flash_b),
+                ("vignette_boost", vignette_boost),
+                ("desaturate", desaturate),
+            ):
+                if val is not None:
+                    params[k] = float(val)
+        else:
+            params.update(
+                {
+                    "ambient_r": 1.0 if ambient_r is None else float(ambient_r),
+                    "ambient_g": 1.0 if ambient_g is None else float(ambient_g),
+                    "ambient_b": 1.0 if ambient_b is None else float(ambient_b),
+                    "ambient_intensity": 1.0 if ambient_intensity is None else float(ambient_intensity),
+                    "flash_alpha": 0.0 if flash_alpha is None else float(flash_alpha),
+                    "flash_r": 1.0 if flash_r is None else float(flash_r),
+                    "flash_g": 1.0 if flash_g is None else float(flash_g),
+                    "flash_b": 1.0 if flash_b is None else float(flash_b),
+                    "vignette_boost": 0.0 if vignette_boost is None else float(vignette_boost),
+                    "desaturate": 0.0 if desaturate is None else float(desaturate),
+                }
+            )
+        if morph_frames is not None:
+            params["morph_frames"] = int(morph_frames)
         if chromatic_pulse is not None:
             params["chromatic_pulse"] = float(chromatic_pulse)
         if contrast_boost is not None:
@@ -24937,9 +24967,15 @@ def _qt_types():
             amb_grid.addWidget(self.ambient_intensity_spin, 1, 1)
             amb_grid.addWidget(self.vignette_boost_spin, 1, 2)
             amb_grid.addWidget(self.desaturate_spin, 1, 3)
+            self.ambient_rig_combo = QComboBox()
+            self.ambient_rig_combo.addItem("(custom / spin)", "")
+            for rig_name in SUPERVISORY_AMBIENT_RIG_PRESETS:
+                self.ambient_rig_combo.addItem(rig_name, rig_name)
+            amb_grid.addWidget(QLabel("Amb Rig Preset"), 2, 0)
+            amb_grid.addWidget(self.ambient_rig_combo, 2, 1, 1, 3)
             self.apply_lighting_button = QPushButton("Apply Ambient Lighting")
-            self.apply_lighting_button.clicked.connect(self.apply_lighting)
-            amb_grid.addWidget(self.apply_lighting_button, 2, 0, 1, 4)
+            self.apply_lighting_button.clicked.connect(lambda: self.apply_lighting())
+            amb_grid.addWidget(self.apply_lighting_button, 3, 0, 1, 4)
             ctrl_layout.addLayout(amb_grid)
 
             # Point Light
@@ -25554,6 +25590,9 @@ def _qt_types():
             self.ecs_inspector_label.setToolTip("")
             self.dry_run_status_label.setText("Dry-Run: -")
             self.diff_fx_scene_label.setText("Diff FX: -")
+            self.diff_fx_scene_label.setToolTip("")
+            self.export_fx_scene_button.setToolTip("")
+            self.ambient_rig_combo.setCurrentIndex(0)
             self.dry_run_fx_toggle.setChecked(False)
             self.emitter_x_spin.setValue(-1.0)
             self.emitter_y_spin.setValue(-1.0)
@@ -26143,6 +26182,19 @@ def _qt_types():
                     f"(fl={int(ar_src.get('floodlight_count', 0) or 0)},"
                     f"int={float(ar_src.get('ambient_intensity', 1.0) or 1.0):.2f})"
                 )
+                tooltip_parts.append(f"ambient_rig: {json.dumps(ar_src, sort_keys=True)}")
+            if sm_src is not None:
+                tooltip_parts.append(f"shader_morph: {json.dumps(sm_src, sort_keys=True)}")
+            if ar_src is not None or sm_src is not None:
+                exp_tips: list[str] = []
+                if isinstance(ar_src, dict):
+                    exp_tips.append(f"ambient_rig={ar_src.get('id', 'daylight')}")
+                if isinstance(sm_src, dict):
+                    exp_tips.append(
+                        f"shader_morph=active:{bool(sm_src.get('active', False))}"
+                        f"({int(sm_src.get('remaining_frames', 0) or 0)}/{int(sm_src.get('total_frames', 0) or 0)})"
+                    )
+                self.export_fx_scene_button.setToolTip("Export Live FX JSON (" + " | ".join(exp_tips) + ")")
             self.ecs_inspector_label.setText(" | ".join(parts))
             self.ecs_inspector_label.setToolTip("\n".join(tooltip_parts))
 
@@ -26408,22 +26460,45 @@ def _qt_types():
                 self.status_label.setText(f"{label} failed: {exc}")
                 return None
 
-        def apply_lighting(self, *, dry_run: bool | None = None) -> dict[str, Any] | None:
+        def apply_lighting(
+            self,
+            *,
+            ambient_rig: str | None = None,
+            morph_frames: int | None = None,
+            dry_run: bool | None = None,
+        ) -> dict[str, Any] | None:
             eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
-            res = self._run_mutation(
-                "set_environment_lighting",
-                lambda: self.client.set_environment_lighting(
-                    ambient_r=self.ambient_r_spin.value(),
-                    ambient_g=self.ambient_g_spin.value(),
-                    ambient_b=self.ambient_b_spin.value(),
-                    ambient_intensity=self.ambient_intensity_spin.value(),
-                    vignette_boost=self.vignette_boost_spin.value(),
-                    desaturate=self.desaturate_spin.value(),
-                    dry_run=True if eff_dry else None,
-                ),
-            )
+            eff_rig = str(self.ambient_rig_combo.currentData() or "") if ambient_rig is None else str(ambient_rig or "")
+            eff_morph = self.morph_frames_spin.value() if morph_frames is None else int(morph_frames)
+            use_morph = eff_morph if (eff_morph != 0 or morph_frames is not None) else None
+            if eff_rig:
+                res = self._run_mutation(
+                    "set_environment_lighting",
+                    lambda: self.client.set_environment_lighting(
+                        ambient_rig=eff_rig,
+                        morph_frames=use_morph,
+                        dry_run=True if eff_dry else None,
+                    ),
+                )
+            else:
+                res = self._run_mutation(
+                    "set_environment_lighting",
+                    lambda: self.client.set_environment_lighting(
+                        morph_frames=use_morph,
+                        ambient_r=self.ambient_r_spin.value(),
+                        ambient_g=self.ambient_g_spin.value(),
+                        ambient_b=self.ambient_b_spin.value(),
+                        ambient_intensity=self.ambient_intensity_spin.value(),
+                        vignette_boost=self.vignette_boost_spin.value(),
+                        desaturate=self.desaturate_spin.value(),
+                        dry_run=True if eff_dry else None,
+                    ),
+                )
             if eff_dry:
                 self._record_universal_dry_run_result("Lighting", res)
+                return res
+            if res is not None:
+                self.refresh_telemetry()
             return res
 
         def spawn_point_light(self, *, dry_run: bool | None = None) -> dict[str, Any] | None:
@@ -26972,12 +27047,26 @@ def _qt_types():
             out_path = Path(path)
             out_path.parent.mkdir(parents=True, exist_ok=True)
             out_path.write_text(raw_json, encoding="utf-8")
+            exp_rig = res.get("ambient_rig") if isinstance(res.get("ambient_rig"), dict) else (
+                parsed.get("ambient_rig") if isinstance(parsed.get("ambient_rig"), dict) else None
+            )
+            exp_morph = res.get("shader_morph") if isinstance(res.get("shader_morph"), dict) else (
+                parsed.get("shader_morph") if isinstance(parsed.get("shader_morph"), dict) else None
+            )
+            tip_parts = [f"export_fx_scene_json: {out_path.name} ({len(raw_json)} B)"]
+            if exp_rig is not None:
+                tip_parts.append(f"ambient_rig: {json.dumps(exp_rig, sort_keys=True)}")
+            if exp_morph is not None:
+                tip_parts.append(f"shader_morph: {json.dumps(exp_morph, sort_keys=True)}")
+            self.export_fx_scene_button.setToolTip("\n".join(tip_parts))
             self.status_label.setText(f"Exported live FX JSON -> {out_path.name} ({len(raw_json)} B)")
             return {
                 "ok": True,
                 "path": str(out_path),
                 "bytes": len(raw_json),
                 "schema_version": int(res.get("schema_version", parsed.get("schema_version", 1)) or 1),
+                **({"ambient_rig": exp_rig} if exp_rig is not None else {}),
+                **({"shader_morph": exp_morph} if exp_morph is not None else {}),
             }
 
         def diff_fx_scene(
@@ -27052,6 +27141,8 @@ def _qt_types():
                     "render_layers_changed",
                     "lighting_schedule_changed",
                     "environment_changed",
+                    "ambient_rig_changed",
+                    "shader_morph_changed",
                 )
                 if bool(res.get(k, False))
             ]
@@ -27062,6 +27153,13 @@ def _qt_types():
             flags_txt = ", ".join(changed_flags) if changed_flags else "none"
             badge = f"Diff FX ({source_name}): {state_tag} [{flags_txt}] | live={live_d} cand={cand_d}"
             self.diff_fx_scene_label.setText(badge)
+            self.diff_fx_scene_label.setToolTip(
+                f"live_digest={res.get('live_digest', '')}\n"
+                f"candidate_digest={res.get('candidate_digest', '')}\n"
+                f"ambient_rig_changed={bool(res.get('ambient_rig_changed', False))} | "
+                f"shader_morph_changed={bool(res.get('shader_morph_changed', False))}\n"
+                f"changed_flags=[{flags_txt}]"
+            )
             self.status_label.setText(badge)
             return {"ok": True, "changed_flags": changed_flags, **res}
 
