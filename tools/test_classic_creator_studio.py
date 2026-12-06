@@ -4273,10 +4273,34 @@ class _MockSupervisoryRpcServer:
                 "cam": [self.camera_override_active, self.camera_zoom, self.camera_pan_x, self.camera_pan_y],
                 "ambient_rig": self._current_ambient_rig()["id"],
                 "hd2d": self.hd2d_camera,
+                "hd2d_preset": self._current_hd2d_preset_label(),
             },
             sort_keys=True,
         )
         return hashlib.sha1(material.encode("utf-8")).hexdigest()[:16]
+
+    @staticmethod
+    def _infer_hd2d_preset_label(cam: dict) -> str:
+        for pname, spec in studio.SUPERVISORY_HD2D_CAMERA_PRESET_SPECS.items():
+            if all(
+                abs(float(cam.get(k, spec[k])) - float(spec[k])) <= 1e-3
+                for k in (
+                    "pitch_tilt_deg",
+                    "fov_deg",
+                    "camera_height",
+                    "dof_focal_distance",
+                    "dof_strength",
+                    "horizon_fog_density",
+                    "ground_shadow_strength",
+                )
+            ):
+                return pname
+        return "custom"
+
+    def _current_hd2d_preset_label(self) -> str:
+        if self.original_rules_locked:
+            return "classic_flat"
+        return self._infer_hd2d_preset_label(self.hd2d_camera)
 
     def _snapshot(self) -> dict:
         snap = {
@@ -4443,6 +4467,7 @@ class _MockSupervisoryRpcServer:
                 if self.original_rules_locked
                 else dict(self.hd2d_camera)
             )
+            snap["hd2d_camera_preset"] = self._current_hd2d_preset_label()
             snap["hd2d_camera_morph"] = (
                 {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
                 if self.original_rules_locked
@@ -4609,6 +4634,9 @@ class _MockSupervisoryRpcServer:
                                             "last_fired_rule_id": "none" if self.original_rules_locked else "late_clutch_overdrive",
                                             "last_fired_rule_priority": 0 if self.original_rules_locked else 500,
                                             "last_triggered_zone_priority": 0 if self.original_rules_locked else 250,
+                                            "ambient_rig_transitions": 0 if self.original_rules_locked else self.ambient_rig_transitions,
+                                            "shader_morph_triggers": 0 if self.original_rules_locked else self.shader_morph_triggers,
+                                            "hd2d_camera_triggers": 0 if self.original_rules_locked else self.hd2d_camera_triggers,
                                             "per_rule_fires": [0] * 6 if self.original_rules_locked else [1, 1, 0, 0, 0, 1],
                                         }
                                     } if self.include_wave_d else {}),
@@ -4739,6 +4767,7 @@ class _MockSupervisoryRpcServer:
                                             if self.original_rules_locked
                                             else dict(self.hd2d_camera)
                                         ),
+                                        "hd2d_camera_preset": self._current_hd2d_preset_label(),
                                         "hd2d_camera_morph": (
                                             {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
                                             if self.original_rules_locked
@@ -4902,6 +4931,7 @@ class _MockSupervisoryRpcServer:
                                     if self.original_rules_locked
                                     else dict(self.hd2d_camera_morph)
                                 )
+                                cur_hd2d_preset = self._current_hd2d_preset_label()
                                 payload = json.dumps({
                                     "schema_version": 1,
                                     "rules": [],
@@ -4914,6 +4944,7 @@ class _MockSupervisoryRpcServer:
                                     "ambient_rig": cur_rig,
                                     "shader_morph": cur_morph,
                                     "hd2d_camera": cur_hd2d,
+                                    "hd2d_camera_preset": cur_hd2d_preset,
                                     "hd2d_camera_morph": cur_hd2d_morph,
                                 })
                                 resp = {"jsonrpc": "2.0", "id": rid, "result": {
@@ -4923,6 +4954,7 @@ class _MockSupervisoryRpcServer:
                                     "ambient_rig": cur_rig,
                                     "shader_morph": cur_morph,
                                     "hd2d_camera": cur_hd2d,
+                                    "hd2d_camera_preset": cur_hd2d_preset,
                                     "hd2d_camera_morph": cur_hd2d_morph,
                                     "json": payload,
                                 }}
@@ -5064,6 +5096,15 @@ class _MockSupervisoryRpcServer:
                                         if list_key in doc and not isinstance(doc.get(list_key), list):
                                             invalid_reason = f"'{list_key}' must be an array"
                                             break
+                                imp_preset_hd = None
+                                if not invalid_reason and "hd2d_camera_preset" in doc and doc.get("hd2d_camera_preset") is not None:
+                                    hp_imp = doc.get("hd2d_camera_preset")
+                                    if not isinstance(hp_imp, str):
+                                        invalid_reason = "boss_events.json hd2d_camera_preset must be a preset string"
+                                    elif hp_imp != "custom" and hp_imp not in studio.SUPERVISORY_HD2D_CAMERA_PRESETS:
+                                        invalid_reason = f"boss_events.json unknown hd2d_camera_preset: {hp_imp}"
+                                    elif hp_imp in studio.SUPERVISORY_HD2D_CAMERA_PRESET_SPECS:
+                                        imp_preset_hd = dict(studio.SUPERVISORY_HD2D_CAMERA_PRESET_SPECS[hp_imp])
                                 if invalid_reason:
                                     if is_dry_run:
                                         self.dry_run_rejected_count += 1
@@ -5090,6 +5131,17 @@ class _MockSupervisoryRpcServer:
                                         self.pitch_zones = [dict(z) for z in doc["pitch_zones"] if isinstance(z, dict)]
                                     if isinstance(doc.get("particle_emitters"), list):
                                         self.emitter_profiles = [dict(e) for e in doc["particle_emitters"] if isinstance(e, dict)]
+                                    if isinstance(doc.get("hd2d_camera"), dict):
+                                        next_imp_hd = dict(studio.SUPERVISORY_HD2D_CAMERA_PRESET_SPECS["classic_flat"])
+                                        for hk in ("pitch_tilt_deg", "fov_deg", "camera_height", "dof_focal_distance", "dof_strength", "horizon_fog_density", "ground_shadow_strength"):
+                                            if hk in doc["hd2d_camera"]:
+                                                next_imp_hd[hk] = float(doc["hd2d_camera"][hk])
+                                        next_imp_hd["active"] = any(
+                                            next_imp_hd[k] > 0.0 for k in ("pitch_tilt_deg", "dof_strength", "horizon_fog_density", "ground_shadow_strength")
+                                        )
+                                        self.hd2d_camera = next_imp_hd
+                                    elif imp_preset_hd is not None:
+                                        self.hd2d_camera = imp_preset_hd
                                     resp = {"jsonrpc": "2.0", "id": rid, "result": {
                                         "accepted": True,
                                         "rules_count": len(doc.get("rules") or []),
@@ -5208,7 +5260,20 @@ class _MockSupervisoryRpcServer:
                                             else dict(self.hd2d_camera_morph)
                                         )
                                         cand_hd2d = dict(live_hd2d)
+                                        live_hd2d_preset = self._current_hd2d_preset_label()
+                                        cand_hd2d_preset = live_hd2d_preset
                                         cand_hd2d_morph = {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
+                                        if not rig_err and "hd2d_camera_preset" in doc_sc and doc_sc["hd2d_camera_preset"] is not None:
+                                            hp_sc = doc_sc["hd2d_camera_preset"]
+                                            if not isinstance(hp_sc, str):
+                                                rig_err = "boss_events.json hd2d_camera_preset must be a preset string"
+                                            elif hp_sc == "custom":
+                                                cand_hd2d_preset = "custom"
+                                            elif hp_sc not in studio.SUPERVISORY_HD2D_CAMERA_PRESETS:
+                                                rig_err = f"boss_events.json unknown hd2d_camera_preset: {hp_sc}"
+                                            else:
+                                                cand_hd2d_preset = hp_sc
+                                                cand_hd2d = dict(studio.SUPERVISORY_HD2D_CAMERA_PRESET_SPECS[hp_sc])
                                         if not rig_err and "hd2d_camera" in doc_sc and doc_sc["hd2d_camera"] is not None:
                                             hc_v = doc_sc["hd2d_camera"]
                                             hc_bounds = {
@@ -5261,6 +5326,7 @@ class _MockSupervisoryRpcServer:
                                                         or cand_hd2d["horizon_fog_density"] > 0.0
                                                         or cand_hd2d["ground_shadow_strength"] > 0.0
                                                     )
+                                                    cand_hd2d_preset = self._infer_hd2d_preset_label(cand_hd2d)
                                         if not rig_err and "hd2d_camera_morph" in doc_sc and doc_sc["hd2d_camera_morph"] is not None:
                                             hm_v = doc_sc["hd2d_camera_morph"]
                                             if not isinstance(hm_v, dict):
@@ -5314,12 +5380,13 @@ class _MockSupervisoryRpcServer:
                                                 for k in ("pitch_tilt_deg", "fov_deg", "camera_height", "dof_focal_distance", "dof_strength", "horizon_fog_density", "ground_shadow_strength")
                                             )
                                         )
+                                        hd2d_preset_ch = (cand_hd2d_preset != live_hd2d_preset)
                                         hd2d_morph_ch = (
                                             bool(cand_hd2d_morph["active"]) != bool(live_hd2d_morph["active"])
                                             or int(cand_hd2d_morph["remaining_frames"]) != int(live_hd2d_morph["remaining_frames"])
                                             or int(cand_hd2d_morph["total_frames"]) != int(live_hd2d_morph["total_frames"])
                                         )
-                                        any_ch = w_ch or z_ch or e_ch or r_ch or rl_ch or su_ch or rig_ch or morph_ch or hd2d_ch or hd2d_morph_ch
+                                        any_ch = w_ch or z_ch or e_ch or r_ch or rl_ch or su_ch or rig_ch or morph_ch or hd2d_ch or hd2d_preset_ch or hd2d_morph_ch
                                         cand_d = live_d if not any_ch else hashlib.sha1(cand_mat.encode("utf-8")).hexdigest()[:16]
                                         resp = {"jsonrpc": "2.0", "id": rid, "result": {
                                             "schema_version": 1,
@@ -5341,6 +5408,7 @@ class _MockSupervisoryRpcServer:
                                             "ambient_rig_changed": rig_ch,
                                             "shader_morph_changed": morph_ch,
                                             "hd2d_camera_changed": hd2d_ch,
+                                            "hd2d_camera_preset_changed": hd2d_preset_ch,
                                             "hd2d_camera_morph_changed": hd2d_morph_ch,
                                         }}
                         elif method == "subscribe_telemetry":
@@ -5660,22 +5728,33 @@ class _MockSupervisoryRpcServer:
                                         "horizon_fog_density": (0.0, 1.0),
                                         "ground_shadow_strength": (0.0, 1.0),
                                     }
-                                    unknown_hd = set(params.keys()) - (set(hd_bounds.keys()) | {"dry_run", "morph_frames"})
-                                    provided_hd = [k for k in hd_bounds if k in params]
+                                    unknown_hd = set(params.keys()) - (set(hd_bounds.keys()) | {"dry_run", "morph_frames", "preset"})
+                                    provided_hd = [k for k in (set(hd_bounds.keys()) | {"preset"}) if k in params]
                                     hd_err = ""
                                     if unknown_hd:
                                         hd_err = f"Unknown set_hd2d_camera parameter: {sorted(unknown_hd)[0]}"
                                     elif not provided_hd:
-                                        hd_err = "set_hd2d_camera requires at least one camera parameter"
+                                        hd_err = "set_hd2d_camera requires preset or at least one camera parameter"
+                                    has_hd_preset = False
+                                    preset_str = "classic_flat"
                                     next_hd = dict(self.hd2d_camera)
+                                    if not hd_err and "preset" in params:
+                                        pv = params["preset"]
+                                        if not isinstance(pv, str) or pv not in studio.SUPERVISORY_HD2D_CAMERA_PRESETS:
+                                            hd_err = "Unsupported set_hd2d_camera preset (expected classic_flat|hd2d_diorama|hd2d_broadcast|hd2d_duel_closeup|hd2d_night_rain)"
+                                        else:
+                                            has_hd_preset = True
+                                            preset_str = pv
+                                            next_hd = dict(studio.SUPERVISORY_HD2D_CAMERA_PRESET_SPECS[pv])
                                     if not hd_err:
-                                        for k in provided_hd:
-                                            v = params[k]
-                                            lo, hi = hd_bounds[k]
-                                            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)) or not (lo <= float(v) <= hi):
-                                                hd_err = "Invalid set_hd2d_camera parameters"
-                                                break
-                                            next_hd[k] = float(v)
+                                        for k in hd_bounds:
+                                            if k in params:
+                                                v = params[k]
+                                                lo, hi = hd_bounds[k]
+                                                if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)) or not (lo <= float(v) <= hi):
+                                                    hd_err = "Invalid set_hd2d_camera parameters"
+                                                    break
+                                                next_hd[k] = float(v)
                                     eff_hd2d_morph = 0
                                     if not hd_err and "morph_frames" in params:
                                         mf_hd = params["morph_frames"]
@@ -5696,13 +5775,16 @@ class _MockSupervisoryRpcServer:
                                         )
                                         if is_dry_run:
                                             self.dry_run_passed_count += 1
-                                            resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                            dr_res = {
                                                 "ok": True,
                                                 "accepted": False,
                                                 "dry_run": True,
                                                 "hd2d_camera": next_hd,
                                                 "morph_frames": eff_hd2d_morph,
-                                            }}
+                                            }
+                                            if has_hd_preset:
+                                                dr_res["preset"] = preset_str
+                                            resp = {"jsonrpc": "2.0", "id": rid, "result": dr_res}
                                         else:
                                             if eff_hd2d_morph == 0:
                                                 self.hd2d_camera = next_hd
@@ -5714,11 +5796,14 @@ class _MockSupervisoryRpcServer:
                                                     "total_frames": eff_hd2d_morph,
                                                     "progress_pct": 0.0,
                                                 }
-                                            resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                            ok_res = {
                                                 "accepted": True,
                                                 "hd2d_camera": next_hd,
                                                 "morph_frames": eff_hd2d_morph,
-                                            }}
+                                            }
+                                            if has_hd_preset:
+                                                ok_res["preset"] = preset_str
+                                            resp = {"jsonrpc": "2.0", "id": rid, "result": ok_res}
                             elif method in ("clear_camera_override", "clear_point_lights", "clear_spot_lights", "reset_fx_scene", "clear_custom_shader", "reset_profiler_metrics"):
                                 if "dry_run" in params and not isinstance(params.get("dry_run"), bool):
                                     self.dry_run_rejected_count += 1
@@ -11488,6 +11573,138 @@ class QtSmokeTests(unittest.TestCase):
             self.assertEqual(window.tabs.count(), 7)
         finally:
             sw.disconnect_client()
+            srv.close()
+
+    def test_qt_sprint9_wave_d_hd2d_preset_persistence_and_trace_diag_ui(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+
+        # Classic Original lockout on set_hd2d_camera preset & classic_flat telemetry/trace parity
+        srv_orig = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv_orig.port)
+            sw.connect_client()
+            tr_o = sw.refresh_event_trace()
+            self.app.processEvents()
+            self.assertEqual(tr_o["rule_diagnostics"]["hd2d_camera_triggers"], 0)
+            self.assertIn("preset=classic_flat", sw.hd2d_camera_label.text())
+            self.assertIn("preset=classic_flat", sw.ecs_inspector_label.text())
+            for fn in (
+                lambda: sw.client.set_hd2d_camera(preset="hd2d_diorama"),
+                lambda: sw.client.set_hd2d_camera(preset="hd2d_diorama", dry_run=True),
+            ):
+                with self.assertRaises(studio.SupervisoryRpcError) as ctx_o:
+                    fn()
+                self.assertEqual(ctx_o.exception.code, -32001)
+        finally:
+            sw.disconnect_client()
+            self.assertEqual(sw.hd2d_preset_combo.currentData(), "classic_flat")
+            srv_orig.close()
+
+        # Rebirth mode: hd2d_preset_combo, set_hd2d_camera preset+override, get_event_trace RuleDiag, export/import/diff preset
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            sw.refresh_scene_inspector(force_manifest=True)
+            tr_r = sw.refresh_event_trace()
+            self.app.processEvents()
+            self.assertEqual(tr_r["rule_diagnostics"]["ambient_rig_transitions"], 2)
+            self.assertEqual(tr_r["rule_diagnostics"]["shader_morph_triggers"], 4)
+            self.assertEqual(tr_r["rule_diagnostics"]["hd2d_camera_triggers"], 3)
+            self.assertIn("hd2d_trig=3", sw.rule_diagnostics_label.text())
+
+            with self.assertRaises(studio.SupervisoryRpcError) as bad_p:
+                sw.client.set_hd2d_camera(preset="unknown_preset", dry_run=True)
+            self.assertEqual(bad_p.exception.code, -32602)
+
+            idx_dio = sw.hd2d_preset_combo.findData("hd2d_diorama")
+            self.assertGreaterEqual(idx_dio, 0)
+            sw.hd2d_preset_combo.setCurrentIndex(idx_dio)
+            self.assertAlmostEqual(sw.hd2d_pitch_tilt_spin.value(), 28.0, places=2)
+            live_p = sw.apply_hd2d_camera()
+            self.assertIsNotNone(live_p)
+            self.assertTrue(live_p["accepted"])
+            self.assertEqual(live_p.get("preset"), "hd2d_diorama")
+            self.app.processEvents()
+            self.assertIn("preset=hd2d_diorama", sw.hd2d_camera_label.text())
+            self.assertIn("preset=hd2d_diorama", sw.ecs_inspector_label.text())
+
+            with tempfile.TemporaryDirectory() as tmp:
+                exp_path = Path(tmp) / "hd2d_preset_scene.json"
+                exp_info = sw.export_fx_scene_to_path(exp_path)
+                self.assertTrue(exp_info["ok"])
+                self.assertEqual(exp_info["hd2d_camera_preset"], "hd2d_diorama")
+                self.assertIn("hd2d_camera_preset: hd2d_diorama", sw.export_fx_scene_button.toolTip())
+
+                d_match = sw.diff_fx_scene(exp_path)
+                self.assertTrue(d_match["ok"])
+                self.assertTrue(d_match["digest_match"])
+                self.assertFalse(d_match["hd2d_camera_preset_changed"])
+
+                bad_imp = sw.diff_fx_scene(json_text='{"schema_version": 1, "rules": [], "hd2d_camera_preset": "bogus"}')
+                self.assertFalse(bad_imp["ok"])
+                self.assertEqual(bad_imp.get("code"), -32602)
+
+            cand_res = sw.diff_fx_scene(json_text=json.dumps({
+                "schema_version": 1,
+                "rules": [],
+                "lighting_schedule": [],
+                "particle_emitters": srv.emitter_profiles,
+                "pitch_zones": srv.pitch_zones,
+                "weather": {"kind": "clear", "intensity": 0.0},
+                "hd2d_camera_preset": "hd2d_night_rain",
+            }))
+            self.assertTrue(cand_res["ok"])
+            self.assertFalse(cand_res["digest_match"])
+            self.assertTrue(cand_res["hd2d_camera_preset_changed"])
+            self.assertIn("hd2d_camera_preset_changed", sw.diff_fx_scene_label.text())
+            self.assertIn("hd2d_camera_preset_changed=True", sw.diff_fx_scene_label.toolTip())
+
+            # Import valid preset JSON directly and verify rollback on invalid preset import
+            imp_bad = sw._run_import_fx_scene_payload(
+                '{"schema_version": 1, "rules": [], "hd2d_camera_preset": "bogus_preset"}',
+                source_name="bad_preset.json",
+            )
+            self.assertFalse(imp_bad["ok"])
+            self.assertEqual(imp_bad.get("code"), -32602)
+            self.assertAlmostEqual(srv.hd2d_camera["pitch_tilt_deg"], 28.0, places=2)
+
+            imp_ok = sw._run_import_fx_scene_payload(
+                '{"schema_version": 1, "rules": [], "hd2d_camera_preset": "hd2d_night_rain"}',
+                source_name="night_rain_preset.json",
+            )
+            self.assertTrue(imp_ok["ok"])
+            sw.refresh_scene_inspector()
+            self.assertIn("preset=hd2d_night_rain", sw.hd2d_camera_label.text())
+
+            sw.reset_fx_scene()
+            self.app.processEvents()
+            self.assertEqual(sw.hd2d_preset_combo.currentData(), "classic_flat")
+            self.assertIn("preset=classic_flat", sw.hd2d_camera_label.text())
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            self.assertEqual(sw.hd2d_preset_combo.currentData(), "classic_flat")
             srv.close()
 
 

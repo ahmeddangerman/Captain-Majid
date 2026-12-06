@@ -473,6 +473,10 @@ def run_aerial_volleys_keeper_charge_differential_if_available(repo_root: pathli
     return _run_optional_6502_script(repo_root, build_dir, "check_aerial_volleys_and_keeper_charge_original.py")
 
 
+def run_wall_block_added_time_xp_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_wall_block_and_added_time_original.py")
+
+
 def _resolve_editor_python(repo_root: pathlib.Path, explicit: Optional[pathlib.Path] = None) -> Optional[pathlib.Path]:
     if explicit is not None:
         resolved = explicit.resolve()
@@ -953,6 +957,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ("42. Post/Crossbar, Boundary Edges & Shot-Chain 6502", run_post_bar_boundary_edges_differential_if_available),
         ("43. Boundary Edges, Tactics/Subs & Sudden-Death PK 6502", run_tactics_subs_condition_edges_differential_if_available),
         ("44. Aerial Volleys, Keeper Charge & 34-Stage Pursuit 6502", run_aerial_volleys_keeper_charge_differential_if_available),
+        ("45. Wall-Block, Added-Time & 34-Stage XP/Stats 6502", run_wall_block_added_time_xp_differential_if_available),
     ):
         t0 = time.monotonic()
         try:

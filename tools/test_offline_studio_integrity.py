@@ -3165,6 +3165,40 @@ with tempfile.TemporaryDirectory(prefix="captain_cleanup_sub_") as tmp:
             self.assertEqual(proc.returncode, 0, msg=f"{script_name}: {proc.stdout}\n{proc.stderr}")
             self.assertIn("SKIPPED:", proc.stdout)
 
+    def test_sprint9_wave_d_gate45_wire_and_skip_offline(self):
+        import importlib.util
+        repo_root = Path(__file__).resolve().parent.parent
+        vao_path = repo_root / "tools" / "verify_all_offline.py"
+        spec = importlib.util.spec_from_file_location("verify_all_offline", vao_path)
+        vao = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(vao)
+
+        vao_src = vao_path.read_text(encoding="utf-8")
+        self.assertIn("45. Wall-Block, Added-Time & 34-Stage XP/Stats 6502", vao_src)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_repo = Path(tmp) / "repo"
+            fake_repo.mkdir()
+            fake_build = Path(tmp) / "build"
+            fake_build.mkdir()
+            missing_rom = Path(tmp) / "missing_rom.nes"
+            runner_name = "run_wall_block_added_time_xp_differential_if_available"
+            script_name = "check_wall_block_and_added_time_original.py"
+            status, detail = getattr(vao, runner_name)(fake_repo, fake_build)
+            self.assertEqual(status, "SKIPPED")
+            self.assertTrue("SKIPPED" in detail or "Captain-Majid-analysis" in detail)
+
+            proc = subprocess.run(
+                [sys.executable, str(repo_root / "tools" / script_name), "--rom", str(missing_rom)],
+                cwd=repo_root,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f"{script_name}: {proc.stdout}\n{proc.stderr}")
+            self.assertIn("SKIPPED:", proc.stdout)
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT
