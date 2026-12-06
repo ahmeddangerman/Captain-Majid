@@ -566,6 +566,7 @@ public:
     void set_camera_override(float zoom, float pan_x, float pan_y, bool allow_rebirth_fx) noexcept;
     void clear_camera_override() noexcept;
     const CameraDirectorOverride& camera_override() const noexcept { return camera_override_; }
+    float tension_scalar() const noexcept { return tension_scalar_; }
 
     void trigger_goalpost_celebration(
         float canvas_x,
@@ -643,6 +644,7 @@ private:
     float goalpost_sweep_phase_sec_ = 0.0f;
     float goalpost_sweep_base_dir_left_ = 1.5707963f;
     float goalpost_sweep_base_dir_right_ = -1.5707963f;
+    float tension_scalar_ = 1.0f;
     std::array<float, 4u> base_floodlight_intensities_{0.85f, 0.85f, 1.15f, 1.15f};
     std::uint32_t visual_rng_state_ = 0x9E3779B9u;
     std::uint64_t sync_count_ = 0u;

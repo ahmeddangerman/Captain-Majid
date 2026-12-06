@@ -296,7 +296,18 @@ void test_frame_profiler_rolling_history_and_reload_mod_pack_rpc() {
         "profiler history orders oldest to newest across wraparound");
     check(std::abs(prof.avg_frame_us - 905.0) < 0.01, "avg_frame_us matches rolling mean");
     // 95% of 120 = index 113 (114th item) -> 310 + 113*10 = 1440.
+    // 99% of 120 = index 118 (119th item) -> 310 + 118*10 = 1490.
     check(prof.p95_frame_us == 1440u, "p95_frame_us matches exact 95th percentile");
+    check(prof.p99_frame_us == 1490u && std::abs(prof.within_60hz_budget_pct - 100.0) < 0.01,
+        "p99_frame_us matches 99th percentile and within_60hz_budget_pct is 100.0 for fast frames");
+
+    // Verify 60 Hz budget compliance drops and p99 rises when 2 overrun samples are pushed (rank 119 of 120).
+    FrameProfiler budget_check = profiler;
+    budget_check.push_completed_sample(100u, 50u, 200u, 25u, kFrameBudget60HzUs + 5000u);
+    budget_check.push_completed_sample(100u, 50u, 200u, 25u, kFrameBudget60HzUs + 5000u);
+    check(budget_check.snapshot().within_60hz_budget_pct < 99.0 &&
+          budget_check.snapshot().p99_frame_us == kFrameBudget60HzUs + 5000u,
+        "p99_frame_us and within_60hz_budget_pct track 60 Hz frame budget overruns");
 
     auto state = std::make_unique<MatchRuntimeState>();
     FrameScratchArena scratch(16384u);
@@ -319,8 +330,10 @@ void test_frame_profiler_rolling_history_and_reload_mod_pack_rpc() {
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"get_telemetry\",\"params\":{}}");
     check(tel_resp.find("\"profiler\":{\"sim_us\":250") != std::string::npos &&
           tel_resp.find("\"p95_frame_us\":1440") != std::string::npos &&
+          tel_resp.find("\"p99_frame_us\":1490") != std::string::npos &&
+          tel_resp.find("\"within_60hz_budget_pct\":100.0000") != std::string::npos &&
           tel_resp.find("\"frame_history_us\":[310,") != std::string::npos,
-        "get_telemetry includes full profiler breakdown and 120-frame history");
+        "get_telemetry includes full profiler breakdown, p99_frame_us, within_60hz_budget_pct, and 120-frame history");
 
     LoopbackTestClient client(bridge.bound_port());
     bridge.poll();
@@ -1122,6 +1135,116 @@ void test_export_fx_scene_json_and_telemetry_fields() {
     bridge.stop();
 }
 
+std::string escape_rpc_string(std::string_view s) {
+    std::string out = "\"";
+    for (const char ch : s) {
+        switch (ch) {
+            case '\"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default: out.push_back(ch); break;
+        }
+    }
+    out.push_back('\"');
+    return out;
+}
+
+void test_import_fx_scene_json_atomic_and_roundtrip() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto dispatcher = std::make_unique<agy::BossEventRuleDispatcher>();
+    const std::string seed_pack =
+        "{\"schema_version\":1,"
+        "\"particle_emitters\":[{\"id\":\"seed_spark\",\"burst_count\":12,\"gravity\":20.0}],"
+        "\"rules\":[{\"event_kind\":\"goal_scored\",\"archetype\":\"floodlight_surge\",\"emitter_id\":\"seed_spark\"}],"
+        "\"pitch_zones\":[{\"id\":\"seed_box\",\"min_x\":180,\"max_x\":240,\"min_y\":60,\"max_y\":180,\"archetype\":\"overdrive_aura\"}]}";
+    std::string err;
+    check(agy::parse_boss_event_rules_json(seed_pack, *dispatcher, err), "seed pack parses");
+    ecs->set_particle_emitter_profiles(dispatcher->emitter_profiles(), true);
+
+    SupervisoryBridge bridge(0u, true);
+    check(bridge.start(), "bridge starts for import_fx_scene_json tests");
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(dispatcher.get());
+
+    const std::string alt_pack =
+        "{\"schema_version\":1,"
+        "\"lighting_schedule\":[{\"progress_pct\":0,\"ambient_r\":0.9,\"ambient_g\":0.85,\"ambient_b\":1.0,\"ambient_intensity\":0.9,\"floodlight_scalar\":1.0,\"weather_tint_weight\":0.3}],"
+        "\"particle_emitters\":[{\"id\":\"new_fountain\",\"emit_rate\":12.0,\"burst_count\":20,\"gravity\":65.0}],"
+        "\"rules\":[{\"event_kind\":\"special_shot_launch\",\"archetype\":\"night_championship\",\"emitter_id\":\"new_fountain\"}],"
+        "\"pitch_zones\":[{\"id\":\"new_zone_a\",\"min_x\":100,\"max_x\":150,\"min_y\":90,\"max_y\":140,\"archetype\":\"stadium_snow\",\"emitter_id\":\"new_fountain\"}]}";
+
+    // Locked -32001 in Classic Original.
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":150,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":" +
+              escape_rpc_string(alt_pack) + "}}")
+              .find("-32001") != std::string::npos,
+        "import_fx_scene_json locked out with -32001 in Classic Original mode");
+
+    // Unlock Rebirth, reject malformed / out-of-range JSON with -32602 preserving prior state byte-identical.
+    bridge.set_original_rules_locked(false);
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":151,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":\"{malformed\"}}")
+              .find("-32602") != std::string::npos,
+        "malformed import_fx_scene_json rejected with -32602");
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":152,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":" +
+              escape_rpc_string("{\"schema_version\":1,\"rules\":[],\"pitch_zones\":[{\"id\":\"bad\",\"min_x\":220,\"max_x\":100,\"min_y\":0,\"max_y\":50,\"archetype\":\"overdrive_aura\"}]}") +
+              "}}")
+              .find("-32602") != std::string::npos,
+        "out-of-bounds pitch_zone inside import_fx_scene_json rejected atomically with -32602");
+    check(bridge.drain_commands().empty() &&
+          dispatcher->rule_count() == 1u &&
+          dispatcher->pitch_zones().count == 1u &&
+          std::string_view(dispatcher->pitch_zones().zones[0].id.data()) == "seed_box",
+        "rejected import_fx_scene_json leaves dispatcher rules, emitters, schedule, and pitch zones untouched");
+
+    // Export seed pack, import alt_pack, verify mutation, then round-trip re-import seed export!
+    const std::string exported_seed_rpc = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":153,\"method\":\"export_fx_scene_json\",\"params\":{}}");
+    const ClassicJsonParseResult parsed_exp = parse_classic_json(exported_seed_rpc);
+    const ClassicJsonValue* res_obj = parsed_exp.ok ? parsed_exp.root.find("result") : nullptr;
+    const ClassicJsonValue* exported_json_val = res_obj != nullptr ? res_obj->find("json") : nullptr;
+    check(exported_json_val != nullptr && exported_json_val->type == ClassicJsonType::string,
+        "export_fx_scene_json returns valid JSON string before import");
+
+    const std::string imp_ok = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":154,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":" +
+        escape_rpc_string(alt_pack) + "}}");
+    check(imp_ok.find("\"accepted\":true") != std::string::npos &&
+          imp_ok.find("\"rules_count\":1") != std::string::npos &&
+          imp_ok.find("\"pitch_zones_count\":1") != std::string::npos &&
+          imp_ok.find("\"emitters_count\":1") != std::string::npos &&
+          imp_ok.find("\"keyframes_count\":1") != std::string::npos,
+        "import_fx_scene_json accepts valid scene pack in Rebirth mode");
+
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    ClassicShaderPreset shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+    auto cmds = bridge.drain_commands();
+    check(cmds.size() == 1u &&
+          apply_supervisory_command(cmds[0], *ecs, backend.get(), shader, false, dispatcher.get()) &&
+          dispatcher->pitch_zones().find_by_id("new_zone_a") != nullptr &&
+          ecs->lighting_schedule().enabled &&
+          ecs->particle_emitter_profiles().find_by_id("new_fountain") != nullptr,
+        "apply_supervisory_command atomically installs imported rules, schedule, emitters, and zones");
+
+    const std::string reimport_seed = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":155,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":" +
+        escape_rpc_string(exported_json_val->string_value) + "}}");
+    check(reimport_seed.find("\"accepted\":true") != std::string::npos,
+        "exported scene JSON re-imports cleanly via import_fx_scene_json");
+    cmds = bridge.drain_commands();
+    check(cmds.size() == 1u &&
+          apply_supervisory_command(cmds[0], *ecs, backend.get(), shader, false, dispatcher.get()) &&
+          dispatcher->pitch_zones().find_by_id("seed_box") != nullptr &&
+          dispatcher->pitch_zones().find_by_id("new_zone_a") == nullptr &&
+          ecs->particle_emitter_profiles().find_by_id("seed_spark") != nullptr,
+        "round-tripped import_fx_scene_json restores exact original exported scene");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -1139,6 +1262,7 @@ int main() {
         test_list_emitter_profiles_and_trigger_particle_emitter_rpc();
         test_pitch_zone_rpcs_and_original_lockout();
         test_export_fx_scene_json_and_telemetry_fields();
+        test_import_fx_scene_json_atomic_and_roundtrip();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

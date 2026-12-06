@@ -40,6 +40,8 @@ struct FrameProfilerSnapshot {
     std::uint64_t frame_total_us = 0u;
     double avg_frame_us = 0.0;
     std::uint64_t p95_frame_us = 0u;
+    std::uint64_t p99_frame_us = 0u;
+    double within_60hz_budget_pct = 100.0;
     std::uint64_t frame_budget_overrun_count = 0u;
     std::size_t sample_count = 0u;
     std::array<std::uint64_t, kFrameProfilerHistoryCapacity> frame_history_us{};
@@ -90,6 +92,8 @@ private:
     std::uint64_t last_frame_total_us_ = 0u;
     double avg_frame_us_ = 0.0;
     std::uint64_t p95_frame_us_ = 0u;
+    std::uint64_t p99_frame_us_ = 0u;
+    double within_60hz_budget_pct_ = 100.0;
     std::uint64_t frame_budget_overrun_count_ = 0u;
 
     std::array<std::uint64_t, kFrameProfilerHistoryCapacity> history_{};
@@ -176,7 +180,17 @@ enum class SupervisoryCommandKind : std::uint8_t {
     reset_fx_scene = 14,
     trigger_particle_emitter = 15,
     set_pitch_zone = 16,
-    clear_pitch_zones = 17
+    clear_pitch_zones = 17,
+    import_fx_scene = 18
+};
+
+struct SupervisorySceneImportPayload {
+    std::array<agy::BossEventRule, agy::kMaxBossEventRules> rules{};
+    std::size_t rule_count = 0u;
+    LightingSchedule lighting_schedule{};
+    ParticleEmitterProfileTable particle_emitters{};
+    agy::PitchTriggerZoneTable pitch_zones{};
+    agy::BossEventPackSceneSummary summary{};
 };
 
 struct SupervisoryParticleEmitterCommand {
@@ -250,6 +264,7 @@ struct SupervisoryCommand {
     SupervisoryCameraOverrideCommand camera_override{};
     SupervisoryParticleEmitterCommand particle_emitter{};
     agy::PitchTriggerZone pitch_zone{};
+    std::shared_ptr<const SupervisorySceneImportPayload> scene_import{};
 };
 
 // Applies a presentation command ONLY when original_rules_locked == false.

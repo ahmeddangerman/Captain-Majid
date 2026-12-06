@@ -163,6 +163,7 @@ public:
     float camera_pan_x() const noexcept;
     float camera_pan_y() const noexcept;
     bool has_camera_override() const noexcept;
+    float tension_scalar() const noexcept { return config_.original_rules_locked ? 1.0f : ecs_.tension_scalar(); }
     const ClassicShaderPreset& active_shader() const noexcept { return active_shader_; }
     const SimPresentationEventBus& sim_event_bus() const noexcept { return sim_event_bus_; }
     const MatchReplayFxRecorder& replay_fx_recorder() const noexcept { return *replay_fx_recorder_; }

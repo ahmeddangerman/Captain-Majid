@@ -184,6 +184,8 @@ std::string serialize_profiler_telemetry(const FrameProfilerSnapshot& p) {
     out += ",\"frame_total_us\":" + std::to_string(p.frame_total_us);
     out += ",\"avg_frame_us\":" + format_double(p.avg_frame_us);
     out += ",\"p95_frame_us\":" + std::to_string(p.p95_frame_us);
+    out += ",\"p99_frame_us\":" + std::to_string(p.p99_frame_us);
+    out += ",\"within_60hz_budget_pct\":" + format_double(p.within_60hz_budget_pct);
     out += ",\"frame_budget_overrun_count\":" + std::to_string(p.frame_budget_overrun_count);
     out += ",\"sample_count\":" + std::to_string(p.sample_count);
     out += ",\"frame_history_us\":[";
@@ -472,6 +474,8 @@ void FrameProfiler::reset() noexcept {
     last_frame_total_us_ = 0u;
     avg_frame_us_ = 0.0;
     p95_frame_us_ = 0u;
+    p99_frame_us_ = 0u;
+    within_60hz_budget_pct_ = 100.0;
     frame_budget_overrun_count_ = 0u;
     history_.fill(0u);
     head_ = 0u;
@@ -544,23 +548,34 @@ void FrameProfiler::push_completed_sample(
     if (count_ == 0u) {
         avg_frame_us_ = 0.0;
         p95_frame_us_ = 0u;
+        p99_frame_us_ = 0u;
+        within_60hz_budget_pct_ = 100.0;
         return;
     }
 
     std::uint64_t sum = 0u;
+    std::size_t within_budget = 0u;
     std::array<std::uint64_t, kFrameProfilerHistoryCapacity> sorted{};
     const std::size_t oldest =
         (count_ == kFrameProfilerHistoryCapacity) ? head_ : 0u;
     for (std::size_t i = 0u; i < count_; ++i) {
         const std::uint64_t sample = history_[(oldest + i) % kFrameProfilerHistoryCapacity];
         sum += sample;
+        if (sample <= kFrameBudget60HzUs) {
+            ++within_budget;
+        }
         sorted[i] = sample;
     }
     avg_frame_us_ = static_cast<double>(sum) / static_cast<double>(count_);
+    within_60hz_budget_pct_ =
+        (static_cast<double>(within_budget) * 100.0) / static_cast<double>(count_);
     std::sort(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(count_));
     const std::size_t rank_1_based = (95u * count_ + 99u) / 100u;
     const std::size_t p95_idx = rank_1_based > 0u ? (rank_1_based - 1u) : 0u;
     p95_frame_us_ = sorted[std::min(p95_idx, count_ - 1u)];
+    const std::size_t rank99_1_based = (99u * count_ + 99u) / 100u;
+    const std::size_t p99_idx = rank99_1_based > 0u ? (rank99_1_based - 1u) : 0u;
+    p99_frame_us_ = sorted[std::min(p99_idx, count_ - 1u)];
 }
 
 FrameProfilerSnapshot FrameProfiler::snapshot() const noexcept {
@@ -572,6 +587,8 @@ FrameProfilerSnapshot FrameProfiler::snapshot() const noexcept {
     snap.frame_total_us = last_frame_total_us_;
     snap.avg_frame_us = avg_frame_us_;
     snap.p95_frame_us = p95_frame_us_;
+    snap.p99_frame_us = p99_frame_us_;
+    snap.within_60hz_budget_pct = within_60hz_budget_pct_;
     snap.frame_budget_overrun_count = frame_budget_overrun_count_;
     snap.sample_count = count_;
     const std::size_t oldest =
@@ -829,6 +846,28 @@ bool apply_supervisory_command(
             }
             boss_dispatcher->clear_pitch_zones();
             return true;
+        case SupervisoryCommandKind::import_fx_scene: {
+            if (boss_dispatcher == nullptr || !cmd.scene_import) {
+                return false;
+            }
+            const auto& imp = *cmd.scene_import;
+            (void)boss_dispatcher->set_rules(imp.rules.data(), imp.rule_count);
+            boss_dispatcher->set_emitter_profiles(imp.particle_emitters);
+            boss_dispatcher->set_pitch_zones(imp.pitch_zones);
+            ecs.set_lighting_schedule(imp.lighting_schedule, true);
+            ecs.set_particle_emitter_profiles(imp.particle_emitters, true);
+            if (imp.summary.has_weather) {
+                (void)ecs.apply_weather_effect(
+                    imp.summary.weather_kind, imp.summary.weather_intensity, true);
+            }
+            if (imp.summary.has_environment) {
+                if (!imp.summary.has_weather) {
+                    ecs.cancel_weather_cross_fade();
+                }
+                ecs.environment_lights().upsert(kEnvironmentEntityId, imp.summary.environment);
+            }
+            return true;
+        }
     }
     return false;
 }
@@ -1468,7 +1507,8 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         method == "reset_fx_scene" ||
         method == "trigger_particle_emitter" ||
         method == "set_pitch_zone" ||
-        method == "clear_pitch_zones";
+        method == "clear_pitch_zones" ||
+        method == "import_fx_scene_json";
 
     if (!is_mutation_method) {
         return make_jsonrpc_error(id_val, kJsonRpcMethodNotFound, "Method not found");
@@ -2033,6 +2073,55 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         return id_val != nullptr
             ? make_jsonrpc_result(id_val, "{\"accepted\":true,\"cleared\":true}")
             : std::string{};
+    }
+
+    if (method == "import_fx_scene_json") {
+        for (const auto& kv : params->object_value) {
+            if (kv.first != "json") {
+                return make_jsonrpc_error(
+                    id_val, kJsonRpcInvalidParams, "Unknown import_fx_scene_json parameter: " + kv.first);
+            }
+        }
+        const ClassicJsonValue* json_val = params->find("json");
+        if (json_val == nullptr || json_val->type != ClassicJsonType::string ||
+            json_val->string_value.empty() ||
+            json_val->string_value.size() > 65536u) {
+            return make_jsonrpc_error(
+                id_val,
+                kJsonRpcInvalidParams,
+                "import_fx_scene_json requires non-empty 'json' string <= 64 KiB");
+        }
+        auto payload = std::make_shared<SupervisorySceneImportPayload>();
+        std::string parse_err;
+        if (!agy::parse_boss_event_rules_json(
+                json_val->string_value,
+                payload->rules,
+                payload->rule_count,
+                &payload->lighting_schedule,
+                &payload->particle_emitters,
+                &payload->pitch_zones,
+                &payload->summary,
+                parse_err)) {
+            return make_jsonrpc_error(
+                id_val,
+                kJsonRpcInvalidParams,
+                parse_err.empty() ? "Invalid boss_events JSON payload" : parse_err);
+        }
+        SupervisoryCommand cmd;
+        cmd.kind = SupervisoryCommandKind::import_fx_scene;
+        cmd.scene_import = payload;
+        pending_commands.push_back(std::move(cmd));
+
+        if (id_val == nullptr) {
+            return std::string{};
+        }
+        std::string res = "{\"accepted\":true";
+        res += ",\"rules_count\":" + std::to_string(payload->rule_count);
+        res += ",\"pitch_zones_count\":" + std::to_string(payload->pitch_zones.count);
+        res += ",\"emitters_count\":" + std::to_string(payload->particle_emitters.count);
+        res += ",\"keyframes_count\":" + std::to_string(payload->lighting_schedule.count);
+        res += "}";
+        return make_jsonrpc_result(id_val, res);
     }
 
     return make_jsonrpc_error(id_val, kJsonRpcMethodNotFound, "Method not found");

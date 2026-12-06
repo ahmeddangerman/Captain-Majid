@@ -467,6 +467,52 @@ void test_weather_cross_fade_interpolator() {
         "clear cross-fade returns cleanly to neutral ambient, vignette, and zero wind");
 }
 
+void test_match_tension_presentation_modulator() {
+    std::vector<MatchEvent> empty_events;
+
+    // Original mode stays strictly 1.0f even in extreme late-game clutch state.
+    auto orig_ecs = std::make_unique<PresentationEcsWorld>();
+    auto clutch_state = std::make_unique<MatchRuntimeState>();
+    clutch_state->session.phase = FieldSessionPhase::shot_flight_pending;
+    clutch_state->session.current.clock.remaining = 10u;
+    clutch_state->session.score = MatchScoreContext{1u, 1u, 0u};
+    clutch_state->session.current.field.ball_owner = 9u;
+    clutch_state->session.current.field.roster[9].level = 12u;
+    clutch_state->session.current.field.roster[9].stamina = 60u;
+    orig_ecs->sync_from_simulation(*clutch_state, empty_events, 1.0f / 60.0f, false);
+    check(orig_ecs->tension_scalar() == 1.0f,
+        "Original mode locks tension_scalar strictly to 1.0f");
+
+    // Relaxed early Rebirth state keeps tension_scalar == 1.0f.
+    auto reb_ecs = std::make_unique<PresentationEcsWorld>();
+    auto calm_state = std::make_unique<MatchRuntimeState>();
+    calm_state->session.phase = FieldSessionPhase::field;
+    calm_state->session.current.clock.remaining = 200u;
+    calm_state->session.score = MatchScoreContext{3u, 0u, 0u};
+    calm_state->session.current.field.ball_owner = 9u;
+    calm_state->session.current.field.roster[9].level = 12u;
+    calm_state->session.current.field.roster[9].stamina = 900u;
+    reb_ecs->sync_from_simulation(*calm_state, empty_events, 1.0f / 60.0f, true);
+    check(std::fabs(reb_ecs->tension_scalar() - 1.0f) < 1e-4f,
+        "calm wide-margin early match state keeps Rebirth tension_scalar at 1.0f");
+
+    // Clutch late tied low-stamina state smoothly raises tension_scalar in (1.20f, 1.35f]
+    // and scales shockwave radius_end > 44.0f without allocations.
+    clutch_state->session.phase = FieldSessionPhase::field;
+    for (int f = 0; f < 30; ++f) {
+        reb_ecs->sync_from_simulation(*clutch_state, empty_events, 1.0f / 60.0f, true);
+    }
+    const float clutch_tension = reb_ecs->tension_scalar();
+    check(clutch_tension > 1.20f && clutch_tension <= 1.3501f,
+        "clutch clock/score/stamina state raises Rebirth tension_scalar smoothly within [1.0, 1.35]");
+
+    clutch_state->session.phase = FieldSessionPhase::shot_flight_pending;
+    reb_ecs->sync_from_simulation(*clutch_state, empty_events, 1.0f / 60.0f, true);
+    check(reb_ecs->shockwave_rings().size() >= 1u &&
+          reb_ecs->shockwave_rings().radius_end.back() > 44.0f,
+        "match tension modulator scales shot shockwave radius_end cleanly in Rebirth mode");
+}
+
 } // namespace
 
 int main() {
@@ -477,6 +523,7 @@ int main() {
         test_lighting_schedule_wind_drift_and_camera_getters();
         test_player_attached_lights_auras_chromatic_decay_and_camera_override();
         test_weather_cross_fade_interpolator();
+        test_match_tension_presentation_modulator();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

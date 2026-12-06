@@ -1029,10 +1029,18 @@ inline bool parse_emitter_rgba_value(const ClassicJsonValue* val, std::uint32_t&
     return false;
 }
 
+struct BossEventPackSceneSummary {
+    bool has_weather = false;
+    StadiumWeatherKind weather_kind = StadiumWeatherKind::clear;
+    float weather_intensity = 0.0f;
+    bool has_environment = false;
+    EnvironmentLightingState environment{};
+};
+
 // Atomically parses and validates a boss_events.json manifest into a fixed-capacity
 // array/dispatcher (max kMaxBossEventRules = 16), optional lighting_schedule (<= 8),
-// optional particle_emitters (<= 8), and optional pitch_zones (<= 8).
-// Leaves outputs unmodified on error.
+// optional particle_emitters (<= 8), optional pitch_zones (<= 8), and optional
+// weather/environment summary. Leaves outputs unmodified on error.
 inline bool parse_boss_event_rules_json(
     std::string_view json_text,
     std::array<BossEventRule, kMaxBossEventRules>& out_rules,
@@ -1040,6 +1048,7 @@ inline bool parse_boss_event_rules_json(
     LightingSchedule* out_schedule,
     ParticleEmitterProfileTable* out_emitters,
     PitchTriggerZoneTable* out_zones,
+    BossEventPackSceneSummary* out_summary,
     std::string& out_error) {
     const ClassicJsonParseResult parsed = parse_classic_json(json_text);
     if (!parsed.ok || parsed.root.type != ClassicJsonType::object) {
@@ -1069,6 +1078,7 @@ inline bool parse_boss_event_rules_json(
         }
     }
 
+    BossEventPackSceneSummary staged_summary{};
     if (const ClassicJsonValue* w_val = parsed.root.find("weather")) {
         if (w_val->type != ClassicJsonType::null_value) {
             if (w_val->type != ClassicJsonType::object) {
@@ -1082,19 +1092,21 @@ inline bool parse_boss_event_rules_json(
                 }
             }
             const ClassicJsonValue* wk = w_val->find("kind");
-            StadiumWeatherKind dummy_kind = StadiumWeatherKind::clear;
             if (wk == nullptr || wk->type != ClassicJsonType::string ||
-                !parse_stadium_weather_kind(wk->string_value, dummy_kind)) {
+                !parse_stadium_weather_kind(wk->string_value, staged_summary.weather_kind)) {
                 out_error = "boss_events.json weather requires valid kind string";
                 return false;
             }
+            staged_summary.weather_intensity = 1.0f;
             if (const ClassicJsonValue* wi = w_val->find("intensity")) {
                 if (wi->type != ClassicJsonType::number ||
                     wi->number_value < 0.0 || wi->number_value > 1.0) {
                     out_error = "boss_events.json weather intensity must be number in 0.0..1.0";
                     return false;
                 }
+                staged_summary.weather_intensity = static_cast<float>(wi->number_value);
             }
+            staged_summary.has_weather = true;
         }
     }
 
@@ -1122,6 +1134,34 @@ inline bool parse_boss_event_rules_json(
                     return false;
                 }
             }
+            auto read_sum_env = [&](const char* key, float min_v, float max_v, float& dst) -> bool {
+                const ClassicJsonValue* fv = env_val->find(key);
+                if (fv == nullptr) {
+                    return true;
+                }
+                if (fv->type != ClassicJsonType::number ||
+                    fv->number_value < static_cast<double>(min_v) ||
+                    fv->number_value > static_cast<double>(max_v)) {
+                    out_error = std::string("boss_events.json environment invalid range for ") + key;
+                    return false;
+                }
+                dst = static_cast<float>(fv->number_value);
+                return true;
+            };
+            EnvironmentLightingState env_st{};
+            if (!read_sum_env("ambient_r", 0.0f, 4.0f, env_st.ambient_r) ||
+                !read_sum_env("ambient_g", 0.0f, 4.0f, env_st.ambient_g) ||
+                !read_sum_env("ambient_b", 0.0f, 4.0f, env_st.ambient_b) ||
+                !read_sum_env("ambient_intensity", 0.0f, 4.0f, env_st.ambient_intensity) ||
+                !read_sum_env("flash_alpha", 0.0f, 1.0f, env_st.flash_alpha) ||
+                !read_sum_env("vignette_boost", 0.0f, 1.0f, env_st.vignette_boost) ||
+                !read_sum_env("desaturate", 0.0f, 1.0f, env_st.desaturate) ||
+                !read_sum_env("chromatic_pulse", 0.0f, 1.0f, env_st.chromatic_pulse) ||
+                !read_sum_env("contrast_boost", 0.0f, 1.0f, env_st.contrast_boost)) {
+                return false;
+            }
+            staged_summary.environment = env_st;
+            staged_summary.has_environment = true;
         }
     }
 
@@ -1561,8 +1601,23 @@ inline bool parse_boss_event_rules_json(
     if (out_zones != nullptr) {
         *out_zones = staged_zones;
     }
+    if (out_summary != nullptr) {
+        *out_summary = staged_summary;
+    }
     out_error.clear();
     return true;
+}
+
+inline bool parse_boss_event_rules_json(
+    std::string_view json_text,
+    std::array<BossEventRule, kMaxBossEventRules>& out_rules,
+    std::size_t& out_count,
+    LightingSchedule* out_schedule,
+    ParticleEmitterProfileTable* out_emitters,
+    PitchTriggerZoneTable* out_zones,
+    std::string& out_error) {
+    return parse_boss_event_rules_json(
+        json_text, out_rules, out_count, out_schedule, out_emitters, out_zones, nullptr, out_error);
 }
 
 inline bool parse_boss_event_rules_json(

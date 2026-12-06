@@ -1217,6 +1217,7 @@ void PresentationEcsWorld::reset() noexcept {
     last_lighting_schedule_progress_pct_ = 0.0f;
     goalpost_sweep_remaining_sec_ = 0.0f;
     goalpost_sweep_phase_sec_ = 0.0f;
+    tension_scalar_ = 1.0f;
     base_floodlight_intensities_ = {0.85f, 0.85f, 1.15f, 1.15f};
     visual_rng_state_ = 0x9E3779B9u;
     sync_count_ = 0u;
@@ -1367,6 +1368,7 @@ void PresentationEcsWorld::sync_from_simulation(
         last_lighting_schedule_progress_pct_ = 0.0f;
         goalpost_sweep_remaining_sec_ = 0.0f;
         goalpost_sweep_phase_sec_ = 0.0f;
+        tension_scalar_ = 1.0f;
         point_lights_.remove(kBallEntityId);
         spot_lights_.clear();
         emitters_.clear();
@@ -1424,6 +1426,41 @@ void PresentationEcsWorld::sync_from_simulation(
         }
     }
 
+    // Compute read-only Rebirth match-tension modulator (1.0f..1.35f) from clock urgency,
+    // close score, and low-stamina clutch situations (0 heap allocations).
+    {
+        float clock_urgency = 0.0f;
+        const std::uint16_t rem_clock = state.session.current.clock.remaining;
+        if (rem_clock <= 60u) {
+            clock_urgency = ((60.0f - static_cast<float>(rem_clock)) / 60.0f) * 0.15f;
+        }
+        float score_clutch = 0.0f;
+        if (state.session.score.has_value()) {
+            const int diff = std::abs(
+                static_cast<int>(state.session.score->left_goals) -
+                static_cast<int>(state.session.score->right_goals));
+            if (diff == 0) {
+                score_clutch = 0.12f;
+            } else if (diff == 1) {
+                score_clutch = 0.07f;
+            }
+        }
+        float stamina_clutch = 0.0f;
+        if (field.ball_owner >= 1u && field.ball_owner <= 21u) {
+            const FieldPlayerState& ps = field.roster[field.ball_owner];
+            if ((ps.stamina > 0u || ps.level > 0u || ps.type > 0u) && ps.stamina < 250u) {
+                stamina_clutch = ((250.0f - static_cast<float>(ps.stamina)) / 250.0f) * 0.08f;
+            }
+        }
+        const float target_tension =
+            std::clamp(1.0f + clock_urgency + score_clutch + stamina_clutch, 1.0f, 1.35f);
+        const float tension_alpha = std::clamp(dt_sec > 0.0f ? (dt_sec * 4.0f) : 1.0f, 0.05f, 1.0f);
+        tension_scalar_ = std::clamp(
+            tension_scalar_ + (target_tension - tension_scalar_) * tension_alpha,
+            1.0f,
+            1.35f);
+    }
+
     // Dynamic ball-follow glow (Rebirth only).
     const bool ball_in_flight =
         (state.pass_trajectory.has_value() && state.pass_stage >= MatchPassStage::flight_ready) ||
@@ -1445,14 +1482,14 @@ void PresentationEcsWorld::sync_from_simulation(
         state.pass_stage >= MatchPassStage::flight_ready &&
         (!prev_pass_stage_.has_value() || *prev_pass_stage_ < MatchPassStage::flight_ready);
     if (pass_launched) {
-        spawn_shockwave_ring(ball_x, ball_y, 4.0f, 26.0f, 0.32f, 0x80F0FFFFu, 1.5f, true);
+        spawn_shockwave_ring(ball_x, ball_y, 4.0f, 26.0f * tension_scalar_, 0.32f, 0x80F0FFFFu, 1.5f, true);
     }
 
     // Shot flight launch shockwave ring.
     bool spawned_shot_ring = false;
     if (state.session.phase == FieldSessionPhase::shot_flight_pending &&
         prev_phase_ != std::optional<FieldSessionPhase>(FieldSessionPhase::shot_flight_pending)) {
-        spawn_shockwave_ring(ball_x, ball_y, 6.0f, 44.0f, 0.45f, 0xFFD040FFu, 2.0f, true);
+        spawn_shockwave_ring(ball_x, ball_y, 6.0f, 44.0f * tension_scalar_, 0.45f, 0xFFD040FFu, 2.0f, true);
         spawned_shot_ring = true;
         EnvironmentLightingState env = active_environment_lighting();
         env.chromatic_pulse = std::max(env.chromatic_pulse, 0.48f);
@@ -1492,7 +1529,7 @@ void PresentationEcsWorld::sync_from_simulation(
 
                 if (!spawned_shot_ring && (script_id == 50u || script_id == 10u || script_id == 12u)) {
                     spawn_shockwave_ring(
-                        ball_x, ball_y, 6.0f, 44.0f, 0.45f,
+                        ball_x, ball_y, 6.0f, 44.0f * tension_scalar_, 0.45f,
                         script_id == 12u ? 0xFFE860FFu : 0xFFA840FFu, 2.0f, true);
                     spawned_shot_ring = true;
                 }
@@ -1516,7 +1553,7 @@ void PresentationEcsWorld::sync_from_simulation(
         environment_lights_.upsert(kEnvironmentEntityId, env);
 
         if (prev_phase_ != std::optional<FieldSessionPhase>(FieldSessionPhase::goal_celebration_pending)) {
-            spawn_shockwave_ring(ball_x, ball_y, 8.0f, 64.0f, 0.65f, 0xFFE860FFu, 2.5f, true);
+            spawn_shockwave_ring(ball_x, ball_y, 8.0f, 64.0f * tension_scalar_, 0.65f, 0xFFE860FFu, 2.5f, true);
         }
 
         ParticleEmitter2D goal_burst{};
@@ -1535,6 +1572,24 @@ void PresentationEcsWorld::sync_from_simulation(
         const float denom = rem > 180.0f ? 210.0f : 180.0f;
         const float pct = std::clamp(((denom - rem) / denom) * 100.0f, 0.0f, 100.0f);
         apply_lighting_schedule_progress(pct, true);
+    }
+
+    // Gently pulse stadium floodlight SpotLight2Ds when match tension rises > 1.0 (non-compounding).
+    if (tension_scalar_ > 1.001f) {
+        const float pulse =
+            1.0f + (tension_scalar_ - 1.0f) * (0.5f + 0.5f * std::sin(static_cast<float>(sync_count_) * 0.25f));
+        const float sched_mult = lighting_schedule_.enabled ? 1.0f : 1.0f;
+        (void)sched_mult;
+        for (std::uint32_t slot = 0u; slot < 4u; ++slot) {
+            const EntityId fid = kStadiumFloodlightEntityBase + slot;
+            if (const auto idx = spot_lights_.find_index(fid)) {
+                if (lighting_schedule_.enabled) {
+                    spot_lights_.intensity[*idx] = std::max(0.0f, spot_lights_.intensity[*idx] * pulse);
+                } else {
+                    spot_lights_.intensity[*idx] = std::max(0.0f, base_floodlight_intensities_[slot] * pulse);
+                }
+            }
+        }
     }
 
     prev_pass_stage_ = state.pass_stage;

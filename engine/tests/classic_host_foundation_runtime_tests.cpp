@@ -548,6 +548,37 @@ void test_runtime_custom_shader_rpc_rollback_and_sim_events_stream() {
           export_resp.find("runtime_box") != std::string::npos,
         "runtime export_fx_scene_json returns serialized level/FX pack containing runtime_box");
 
+    // Verify match-tension modulator rises on clutch state in Rebirth and locks to 1.0f in Original.
+    zone_state->session.current.clock.remaining = 12u;
+    zone_state->session.score = MatchScoreContext{2u, 2u, 0u};
+    zone_state->session.current.field.roster[9].level = 10u;
+    zone_state->session.current.field.roster[9].stamina = 75u;
+    for (int f = 0; f < 20; ++f) {
+        rt->consume_match_step(*zone_state, *zone_step, nullptr, true, 1.0f / 60.0f, false);
+    }
+    check(rt->tension_scalar() > 1.15f && rt->tension_scalar() <= 1.3501f,
+        "runtime tension_scalar modulates smoothly on clutch clock/score/stamina");
+
+    // Verify import_fx_scene_json updates live runtime atomically and rejects malformed payloads.
+    check(rt->supervisory_bridge()->process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":110,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":\"{bad\"}}")
+              .find("-32602") != std::string::npos,
+        "runtime import_fx_scene_json rejects malformed payload with -32602");
+    check(rt->supervisory_bridge()->process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":111,\"method\":\"import_fx_scene_json\","
+              "\"params\":{\"json\":\"{\\\"schema_version\\\":1,\\\"rules\\\":[],\\\"pitch_zones\\\":[{\\\"id\\\":\\\"imported_box\\\",\\\"min_x\\\":10,\\\"max_x\\\":50,\\\"min_y\\\":10,\\\"max_y\\\":50,\\\"archetype\\\":\\\"overdrive_aura\\\"}]}\"}}")
+              .find("\"accepted\":true") != std::string::npos,
+        "runtime import_fx_scene_json accepts valid scene payload");
+    (void)rt->poll_supervisory();
+    check(rt->boss_event_dispatcher().pitch_zones().find_by_id("imported_box") != nullptr &&
+          rt->boss_event_dispatcher().pitch_zones().find_by_id("runtime_box") == nullptr,
+        "runtime import_fx_scene_json swaps active pitch_zones atomically");
+
+    rt->set_original_rules_locked(true);
+    check(rt->tension_scalar() == 1.0f,
+        "runtime tension_scalar locks strictly to 1.0f in Classic Original mode");
+    rt->set_original_rules_locked(false);
+
     check(rt->supervisory_bridge()->process_json_rpc_line(
               "{\"jsonrpc\":\"2.0\",\"id\":107,\"method\":\"clear_pitch_zones\",\"params\":{}}")
               .find("\"cleared\":true") != std::string::npos,

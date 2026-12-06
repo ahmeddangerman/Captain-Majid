@@ -724,7 +724,7 @@ void test_sprint4_architecture_invariants_and_original_lockout() {
             "all 10 read-only introspection RPCs succeed in Classic Original mode");
     }
 
-    // 2. All 17 Rebirth presentation mutation RPCs return -32001 when original_rules_locked == true.
+    // 2. All 18 Rebirth presentation mutation RPCs return -32001 when original_rules_locked == true.
     const char* mutation_rpcs[] = {
         "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"set_environment_lighting\",\"params\":{\"flash_alpha\":0.5}}",
         "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"spawn_point_light\",\"params\":{\"x\":100,\"y\":100}}",
@@ -742,7 +742,8 @@ void test_sprint4_architecture_invariants_and_original_lockout() {
         "{\"jsonrpc\":\"2.0\",\"id\":24,\"method\":\"clear_camera_override\",\"params\":{}}",
         "{\"jsonrpc\":\"2.0\",\"id\":25,\"method\":\"reset_fx_scene\",\"params\":{}}",
         "{\"jsonrpc\":\"2.0\",\"id\":26,\"method\":\"set_pitch_zone\",\"params\":{\"id\":\"box\",\"min_x\":196,\"max_x\":248,\"min_y\":64,\"max_y\":176,\"archetype\":\"floodlight_surge\"}}",
-        "{\"jsonrpc\":\"2.0\",\"id\":27,\"method\":\"clear_pitch_zones\",\"params\":{}}"
+        "{\"jsonrpc\":\"2.0\",\"id\":27,\"method\":\"clear_pitch_zones\",\"params\":{}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":28,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":\"{\\\"schema_version\\\":1,\\\"rules\\\":[]}\"}}"
     };
     for (const char* req : mutation_rpcs) {
         const std::string resp = rt->supervisory_bridge()->process_json_rpc_line(req);
@@ -780,6 +781,7 @@ void test_sprint4_architecture_invariants_and_original_lockout() {
           orig_env.chromatic_pulse == 0.0f &&
           orig_env.contrast_boost == 0.0f &&
           rt->camera_zoom_bias() == 1.0f &&
+          rt->tension_scalar() == 1.0f &&
           rt->camera_shake_x() == 0.0f &&
           rt->camera_shake_y() == 0.0f,
         "Classic Original invariant emits zero FX, zero pulses, zero events, and neutral camera");
