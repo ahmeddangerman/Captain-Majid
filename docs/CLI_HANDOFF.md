@@ -1,5 +1,14 @@
 # Codex CLI handoff
 
+## 2026-12-06 - Sprint 7 / Early Sprint 8 Verified 29-Gate Swarm Checkpoint (`3cef211`..`1b95157`)
+
+Advanced all 4 `/swarm` tracks cleanly on branch `work` through `1b95157`:
+- **Vanilla Classic Core (`347776d`)**: Closed Sprint 3 Wave D (`prepare_own_area_clearance` cursor reset, `$05FE` cell tolerance on `period_end`, `provisional_demo` keeper event low-byte defaults, and `!input.session.lifecycle` legacy guard) verified over **`21,420,515` steps / `3,027` episodes / `7` seeds (`34/34` campaign stages, `108,655` saves, `3,026` replays, `277,719` SOCD chords, `0` stops, `0` legacy hits, `0` stalls)**. Track 1 now executing Sprint 4 Wave A (`check_collisions_and_stuns_original.py` + Policy 13).
+- **Classic Hosts & UX (`1765d26`, `3489959`, `7ee2232`)**: Shipped Special Shot ★ & Keeper Dive outcome ribbons w/ net/post framing, `PK5`/`PKSD` shootout pip strip w/ keeper headline dedup, Goal celebration ribbon, and RTL-mirrored Field Action Menu & Special Move Picker sidebars (`6/6` `sw` Original `--render-check` byte-identical; `[GPU_GL33_PASS]`).
+- **C++17 Engine Foundations (`9bda9b2`..`1b95157`)**: Shipped `HotReloadWatcher::poll_if_due`, `penalty_box_special_flare` (`8` showcase rules), MSVC Debug `/MDd` `0`-alloc fixes (`30k` combined frame proof `allocs=0` in Release & Debug), `pool_caps` & `sandbox_shader_uniforms` in manifest, filtered `export_replay_fx_json`, `dry_run` atomic validation across scene/shader/pack reloads + `dry_run_passed_count`/`dry_run_rejected_count` telemetry.
+- **Creator Studio & QA (`fedca73`, `a0b18cf`)**: Added `get_ecs_entity_summary`, manifest preset syncing, `fx_scene_digest` readout, Event-Trace rule diagnostics, and wired **Gate 29** (`check_tactics_and_formations_original.py`) into `verify_all_offline.py`.
+- **Full Milestone Verification (`1b95157`)**: Release **`221/221` PASS**, Debug **`221/221` PASS (`128.01s`)**, `verify_all_offline.py --skip-ctest` **`28/28` non-CTest gates (Gates 2-29) PASS (`1431.61s`)**, `audit_cross_platform_safety.py` **`0` violations**, `audit_trilingual_coverage.py` **`0` Hard errors**, `test_repo_docs_and_audio_integrity.py` **`6/6 OK`**, `test_supervisory_e2e_live.py --require-live-hosts --probe-wave2-rpc` **PASS** (Win32 & SDL2, `showcase_rules_loaded: 8`), portable bundle `..\Captain-Majid-analysis\portable-release-20261206-sprint8` **`valid=True files=32 errors=0`**. Unmeasured overall progress; next: cherry-pick Sprint 9D/10A Foundation, Sprint 8 Wave B/C UX, Sprint 6 Wave C/D Studio, and Sprint 4 Wave A Classic simulation. Suggested model: Gemini 4 Neon (High).
+
 ## 2026-12-06 - Sprint 6 / Early Sprint 7 Verified 4-Track Swarm Checkpoint (`937c9a5`..`33012bc`)
 
 Advanced all 4 `/swarm` tracks (`vanilla-core-2`, `vanilla-ux-2`, `foundation-engine-2`, `studio-qa-2`) cleanly on branch `work` through `33012bc`:
