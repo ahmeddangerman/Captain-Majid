@@ -15,6 +15,8 @@
 #include "captain/field_interruption.hpp"
 #include "captain/keeper_outcome_session.hpp"
 #include "captain/classic_agy_tactics.hpp"
+#include "captain/classic_penalty_round.hpp"
+#include "captain/classic_result.hpp"
 
 #include <array>
 #include <charconv>
@@ -508,6 +510,54 @@ bool research_output(const std::string& command, std::istringstream& stream, std
             output = format_fields(std::array<unsigned, 7>{
                 eligible ? 1u : 0u, 0u, 0u, 0u, 0u, 0u, 0u});
         }
+        return true;
+    }
+    if (command == "perioddispatch") {
+        std::array<std::uint32_t, 7> v{};
+        if (!read_fields(stream, v)) return false;
+        if (v[0] > 3u || v[3] >= 34u || (v[5] != 0u && v[5] != 11u)) return false;
+        const auto period = static_cast<captain::ClassicMatchPeriod>(v[0]);
+        const captain::MatchScoreContext score{static_cast<std::uint8_t>(v[1]), static_cast<std::uint8_t>(v[2])};
+        const captain::ClassicOriginalPeriodContext original{
+            static_cast<std::uint8_t>(v[3]),
+            static_cast<std::uint8_t>(v[4]),
+            static_cast<std::uint8_t>(v[5]),
+            static_cast<std::uint8_t>(v[6])};
+        const auto res = captain::resolve_original_classic_period_end(period, score, original);
+        const auto reg_clock = captain::original_classic_regulation_half_clock(original.opponent_team);
+        output = format_fields(std::array<unsigned, 9>{
+            static_cast<unsigned>(res.action),
+            res.next_period ? static_cast<unsigned>(*res.next_period) : 255u,
+            res.next_clock_remaining,
+            res.next_kickoff_side,
+            res.stamina_recovery_index,
+            res.outcome ? static_cast<unsigned>(*res.outcome) : 255u,
+            res.result_route ? static_cast<unsigned>(*res.result_route) : 255u,
+            res.penalty_first_kicker_side ? static_cast<unsigned>(*res.penalty_first_kicker_side) : 255u,
+            reg_clock});
+        return true;
+    }
+    if (command == "penaltyround") {
+        std::array<std::uint32_t, 7> v{};
+        if (!read_fields(stream, v) || (v[1] != 0u && v[1] != 11u) || v[4] > 2u) return false;
+        const captain::ClassicPenaltyRoundState before{
+            static_cast<std::uint8_t>(v[0]),
+            static_cast<std::uint8_t>(v[1]),
+            {static_cast<std::uint8_t>(v[2]), static_cast<std::uint8_t>(v[3])}};
+        const auto credited = captain::credit_classic_penalty_result(before, static_cast<std::uint8_t>(v[4]));
+        const auto adv = captain::advance_classic_penalty_round(credited);
+        const auto merged = captain::merge_classic_penalty_scores(
+            {static_cast<std::uint8_t>(v[5]), static_cast<std::uint8_t>(v[6])},
+            adv.state.goals610);
+        output = format_fields(std::array<unsigned, 8>{
+            adv.state.counter616,
+            adv.state.current_side,
+            adv.state.goals610[0],
+            adv.state.goals610[1],
+            adv.remaining_bound3a,
+            adv.continues ? 1u : 0u,
+            merged[0],
+            merged[1]});
         return true;
     }
     if (command == "skill") {
