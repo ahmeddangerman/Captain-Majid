@@ -24850,6 +24850,7 @@ def _qt_types():
             self._last_replay_kf_count: int = 0
             self._last_replay_fx_sequence: int | None = None
             self._replay_fx_delta_keyframes: list[dict[str, Any]] = []
+            self._last_replay_keyframes: list[dict[str, Any]] = []
             self._last_shader_uniforms: dict[str, Any] | None = None
             self._emitter_profiles: list[dict[str, Any]] = []
             self._pitch_zones: list[dict[str, Any]] = []
@@ -25355,6 +25356,15 @@ def _qt_types():
             self.hd2d_preset_combo.currentIndexChanged.connect(self._on_hd2d_preset_changed)
             self.apply_hd2d_camera_button = QPushButton("Apply HD-2D Camera")
             self.apply_hd2d_camera_button.clicked.connect(lambda: self.apply_hd2d_camera())
+            self.copy_hd2d_look_button = QPushButton("Copy HD-2D Look JSON")
+            self.copy_hd2d_look_button.setToolTip("Copy portable HD-2D Look Preset JSON to clipboard")
+            self.copy_hd2d_look_button.clicked.connect(self.copy_hd2d_look_json)
+            self.save_hd2d_look_button = QPushButton("Save HD-2D Look JSON...")
+            self.save_hd2d_look_button.setToolTip("Save portable HD-2D Look Preset JSON file")
+            self.save_hd2d_look_button.clicked.connect(self._on_save_hd2d_look_clicked)
+            self.import_hd2d_look_button = QPushButton("Import HD-2D Look JSON...")
+            self.import_hd2d_look_button.setToolTip("Import portable HD-2D Look Preset JSON and apply to live host")
+            self.import_hd2d_look_button.clicked.connect(self._on_import_hd2d_look_clicked)
             cam_grid.addWidget(QLabel("HD2D Tilt/FOV/H"), 3, 0)
             cam_grid.addWidget(self.hd2d_pitch_tilt_spin, 3, 1)
             cam_grid.addWidget(self.hd2d_fov_spin, 3, 2)
@@ -25369,6 +25379,12 @@ def _qt_types():
             cam_grid.addWidget(self.apply_hd2d_camera_button, 5, 3)
             cam_grid.addWidget(QLabel("HD2D Preset"), 6, 0)
             cam_grid.addWidget(self.hd2d_preset_combo, 6, 1, 1, 3)
+            cam_look_row = QHBoxLayout()
+            cam_look_row.addWidget(self.copy_hd2d_look_button)
+            cam_look_row.addWidget(self.save_hd2d_look_button)
+            cam_look_row.addWidget(self.import_hd2d_look_button)
+            cam_grid.addWidget(QLabel("Look Preset JSON"), 7, 0)
+            cam_grid.addLayout(cam_look_row, 7, 1, 1, 3)
             ctrl_layout.addWidget(cam_box)
 
             zones_box = QGroupBox("Pitch Trigger Zones (NES 0..255)")
@@ -25759,6 +25775,7 @@ def _qt_types():
             self._last_replay_kf_count = 0
             self._last_replay_fx_sequence = None
             self._replay_fx_delta_keyframes = []
+            self._last_replay_keyframes = []
             self._last_shader_uniforms = None
             self._emitter_profiles = []
             self._pitch_zones = []
@@ -26510,6 +26527,20 @@ def _qt_types():
                     f" ({float(hd2d_morph_src.get('progress_pct', 0.0) or 0.0):.1f}%)"
                 )
                 tooltip_parts.append(f"hd2d_camera_morph: {json.dumps(hd2d_morph_src, sort_keys=True)}")
+            replay_hd2d_diag = self._summarize_replay_hd2d_keyframes()
+            if replay_hd2d_diag["hd2d_camera_change_count"] > 0 or replay_hd2d_diag["latest"] is not None:
+                hd_chg = int(replay_hd2d_diag["hd2d_camera_change_count"])
+                latest_r = replay_hd2d_diag["latest"] or {}
+                r_preset = str(latest_r.get("hd2d_camera_preset") or latest_r.get("hd2d_preset_id") or "-")
+                r_tilt = latest_r.get("hd2d_pitch_tilt_deg")
+                r_dof = latest_r.get("hd2d_dof_strength")
+                r_seg = f" hd2d_kf={hd_chg} replay_hd2d={r_preset}"
+                if isinstance(r_tilt, (int, float)) and not isinstance(r_tilt, bool) and isinstance(r_dof, (int, float)) and not isinstance(r_dof, bool):
+                    r_seg += f"(tilt={float(r_tilt):.1f},dof={float(r_dof):.2f})"
+                parts.append(r_seg.strip())
+                tooltip_parts.append(
+                    f"replay_hd2d_changes: {hd_chg} | latest_replay_hd2d: {json.dumps(latest_r, sort_keys=True)}"
+                )
             if hd2d_src is not None or hd2d_morph_src is not None or hd2d_preset_src is not None or hd2d_shadow_src is not None:
                 self._apply_hd2d_camera_label(hd2d_src, hd2d_morph_src, hd2d_preset_src, hd2d_shadow_src)
             if ar_src is not None or sm_src is not None or hd2d_morph_src is not None or hd2d_preset_src is not None or hd2d_shadow_src is not None:
@@ -26769,6 +26800,8 @@ def _qt_types():
                 replay_res = self.client.get_replay_fx_keyframes()
                 if isinstance(replay_res, dict) and replay_res:
                     self._last_replay_kf_count = int(replay_res.get("total_recorded", len(replay_res.get("keyframes") or [])) or 0)
+                    if isinstance(replay_res.get("keyframes"), list):
+                        self._last_replay_keyframes = [dict(k) for k in replay_res["keyframes"] if isinstance(k, dict)]
                 self._last_shader_uniforms = self.client.get_active_shader_uniforms() or None
                 emitter_res = self.client.list_emitter_profiles()
                 zones_res = self.client.list_pitch_zones()
@@ -27280,7 +27313,12 @@ def _qt_types():
                 if "hd2d_camera_change" in (k.get("reasons") or [])
                 or (isinstance(k.get("hd2d_camera_preset"), str) and k.get("hd2d_camera_preset"))
             )
+            r_diag = self._summarize_replay_hd2d_keyframes()
             hd2d_chg_suffix = f" | hd2d_chg={hd2d_chg_count}" if hd2d_chg_count > 0 else ""
+            if r_diag["latest"] is not None:
+                self.pull_replay_fx_delta_button.setToolTip(
+                    f"hd2d_chg={hd2d_chg_count} | latest={json.dumps(r_diag['latest'], sort_keys=True)}"
+                )
             self.status_label.setText(
                 f"Pulled {len(added)} Replay FX delta keyframes "
                 f"(since={since_seq}, last_seq={self._last_replay_fx_sequence}, "
@@ -27295,6 +27333,7 @@ def _qt_types():
                 "total_buffered": total_buf,
                 "replay_fx_capacity": cap,
                 "hd2d_camera_change_count": hd2d_chg_count,
+                "latest_hd2d_keyframe": r_diag["latest"],
                 "keyframes": added,
             }
 
@@ -27466,6 +27505,225 @@ def _qt_types():
                 self.refresh_telemetry()
                 self.refresh_scene_inspector()
             return res
+
+        def _summarize_replay_hd2d_keyframes(self, keyframes: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+            if keyframes is not None:
+                pool = [dict(k) for k in keyframes if isinstance(k, dict)]
+            else:
+                merged_by_seq: dict[int, dict[str, Any]] = {}
+                extras: list[dict[str, Any]] = []
+                for kf in self._last_replay_keyframes + self._replay_fx_delta_keyframes:
+                    if not isinstance(kf, dict):
+                        continue
+                    s = kf.get("step_sequence", kf.get("sequence"))
+                    if isinstance(s, int) and not isinstance(s, bool):
+                        merged_by_seq[s] = dict(kf)
+                    else:
+                        extras.append(dict(kf))
+                pool = [merged_by_seq[k] for k in sorted(merged_by_seq)] + extras
+            hd_kfs = [
+                k
+                for k in pool
+                if "hd2d_camera_change" in (k.get("reasons") or [])
+                or (isinstance(k.get("hd2d_camera_preset"), str) and k.get("hd2d_camera_preset"))
+            ]
+            latest = dict(hd_kfs[-1]) if hd_kfs else None
+            return {
+                "hd2d_camera_change_count": len(hd_kfs),
+                "latest": latest,
+            }
+
+        def current_hd2d_look_payload(self) -> dict[str, Any]:
+            preset_name = str(self.hd2d_preset_combo.currentData() or "classic_flat").strip() or "classic_flat"
+            if not self._hd2d_spins_match_preset(preset_name):
+                preset_name = "custom"
+            return {
+                "schema_version": 1,
+                "preset": preset_name,
+                "pitch_tilt_deg": round(float(self.hd2d_pitch_tilt_spin.value()), 4),
+                "fov_deg": round(float(self.hd2d_fov_spin.value()), 4),
+                "camera_height": round(float(self.hd2d_height_spin.value()), 4),
+                "dof_focal_distance": round(float(self.hd2d_dof_dist_spin.value()), 4),
+                "dof_strength": round(float(self.hd2d_dof_strength_spin.value()), 4),
+                "horizon_fog_density": round(float(self.hd2d_horizon_fog_spin.value()), 4),
+                "ground_shadow_strength": round(float(self.hd2d_ground_shadow_spin.value()), 4),
+                "morph_frames": int(self.hd2d_morph_frames_spin.value()),
+            }
+
+        def copy_hd2d_look_json(self) -> str:
+            payload = self.current_hd2d_look_payload()
+            raw_json = json.dumps(payload, indent=2) + "\n"
+            cb = QApplication.clipboard()
+            if cb is not None:
+                cb.setText(raw_json)
+            self.status_label.setText(
+                f"Copied HD-2D Look JSON (preset={payload['preset']}, tilt={payload['pitch_tilt_deg']:.1f}, morph={payload['morph_frames']}f)"
+            )
+            return raw_json
+
+        def save_hd2d_look_json_to_path(self, path: str | Path) -> dict[str, Any]:
+            payload = self.current_hd2d_look_payload()
+            raw_json = json.dumps(payload, indent=2) + "\n"
+            out_path = Path(path)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(raw_json, encoding="utf-8")
+            self.status_label.setText(
+                f"Saved HD-2D Look JSON -> {out_path.name} (preset={payload['preset']}, morph={payload['morph_frames']}f)"
+            )
+            return {"ok": True, "path": str(out_path), "bytes": len(raw_json), "look": payload}
+
+        def _on_save_hd2d_look_clicked(self) -> None:
+            chosen, _ = QFileDialog.getSaveFileName(
+                self,
+                "Save HD-2D Look Preset JSON",
+                "hd2d_look_preset.json",
+                "JSON Files (*.json)",
+            )
+            if chosen:
+                self.save_hd2d_look_json_to_path(chosen)
+
+        @staticmethod
+        def _validate_hd2d_look_payload(raw_obj: Any) -> tuple[dict[str, Any] | None, str]:
+            if not isinstance(raw_obj, dict):
+                return None, "HD-2D Look JSON must be a JSON object"
+            bounds: dict[str, tuple[float, float]] = {
+                "pitch_tilt_deg": (0.0, 45.0),
+                "fov_deg": (20.0, 75.0),
+                "camera_height": (60.0, 400.0),
+                "dof_focal_distance": (50.0, 500.0),
+                "dof_strength": (0.0, 1.0),
+                "horizon_fog_density": (0.0, 1.0),
+                "ground_shadow_strength": (0.0, 1.0),
+            }
+            allowed_keys = set(bounds.keys()) | {"schema_version", "preset", "morph_frames"}
+            unknown = sorted(set(raw_obj.keys()) - allowed_keys)
+            if unknown:
+                return None, f"Unknown HD-2D Look JSON key(s): {', '.join(unknown)}"
+            if "schema_version" in raw_obj:
+                sv = raw_obj["schema_version"]
+                if isinstance(sv, bool) or not isinstance(sv, int) or sv != 1:
+                    return None, "HD-2D Look JSON schema_version must be integer 1"
+            preset = raw_obj.get("preset")
+            if preset is not None:
+                if not isinstance(preset, str) or (preset != "custom" and preset not in SUPERVISORY_HD2D_CAMERA_PRESETS):
+                    return None, f"Unsupported HD-2D Look preset: {preset!r}"
+            parsed: dict[str, Any] = {}
+            if preset and preset != "custom":
+                parsed.update(SUPERVISORY_HD2D_CAMERA_PRESET_SPECS[preset])
+                parsed["preset"] = preset
+            else:
+                parsed.update(SUPERVISORY_HD2D_CAMERA_PRESET_SPECS["classic_flat"])
+                parsed["preset"] = "custom"
+            has_numeric = False
+            for k, (lo, hi) in bounds.items():
+                if k in raw_obj:
+                    val = raw_obj[k]
+                    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+                        return None, f"HD-2D Look JSON '{k}' must be a finite number"
+                    fval = float(val)
+                    if not (lo <= fval <= hi):
+                        return None, f"HD-2D Look JSON '{k}'={fval} out of bounds ({lo}..{hi})"
+                    parsed[k] = fval
+                    has_numeric = True
+            if not has_numeric and not (isinstance(preset, str) and preset in SUPERVISORY_HD2D_CAMERA_PRESETS):
+                return None, "HD-2D Look JSON requires a named preset or camera parameter fields"
+            mf = raw_obj.get("morph_frames", 0)
+            if isinstance(mf, bool) or not isinstance(mf, int) or not (0 <= mf <= 300):
+                return None, "HD-2D Look JSON 'morph_frames' must be an integer in 0..300"
+            parsed["morph_frames"] = int(mf)
+            return parsed, ""
+
+        def import_hd2d_look_json(
+            self,
+            source: str | Path | dict[str, Any],
+            *,
+            dry_run: bool | None = None,
+        ) -> dict[str, Any]:
+            if isinstance(source, dict):
+                raw_obj: Any = source
+            elif isinstance(source, Path) or (isinstance(source, str) and not source.lstrip().startswith("{")):
+                try:
+                    raw_text = Path(source).read_text(encoding="utf-8")
+                    raw_obj = json.loads(raw_text)
+                except Exception as exc:
+                    self.last_error_text = str(exc)
+                    msg = f"Import HD-2D Look JSON failed: {exc}"
+                    self.status_label.setText(msg)
+                    return {"ok": False, "error": str(exc)}
+            else:
+                try:
+                    raw_obj = json.loads(str(source))
+                except Exception as exc:
+                    self.last_error_text = str(exc)
+                    msg = f"Import HD-2D Look JSON failed: {exc}"
+                    self.status_label.setText(msg)
+                    return {"ok": False, "error": str(exc)}
+
+            parsed, err = self._validate_hd2d_look_payload(raw_obj)
+            if parsed is None:
+                self.last_error_text = err
+                self.status_label.setText(err)
+                return {"ok": False, "error": err, "code": -32602}
+
+            if not self.client.connected:
+                msg = "Import HD-2D Look JSON: not connected"
+                self.status_label.setText(msg)
+                return {"ok": False, "error": msg}
+
+            eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
+            prev_payload = self.current_hd2d_look_payload()
+            prev_preset_data = str(self.hd2d_preset_combo.currentData() or "classic_flat")
+
+            preset_arg = parsed["preset"] if parsed["preset"] in SUPERVISORY_HD2D_CAMERA_PRESETS else None
+            res = self.apply_hd2d_camera(
+                preset=preset_arg,
+                pitch_tilt_deg=float(parsed["pitch_tilt_deg"]),
+                fov_deg=float(parsed["fov_deg"]),
+                camera_height=float(parsed["camera_height"]),
+                dof_focal_distance=float(parsed["dof_focal_distance"]),
+                dof_strength=float(parsed["dof_strength"]),
+                horizon_fog_density=float(parsed["horizon_fog_density"]),
+                ground_shadow_strength=float(parsed["ground_shadow_strength"]),
+                morph_frames=int(parsed["morph_frames"]),
+                dry_run=eff_dry,
+            )
+            if res is None:
+                return {"ok": False, "error": self.last_error_text or "Import HD-2D Look JSON failed"}
+            if eff_dry:
+                return {"ok": True, "dry_run": True, "look": parsed, "result": res}
+            # Sync UI spins/combo to the validated Look payload after host accepts
+            target_combo = parsed["preset"] if (preset_arg and self._hd2d_spins_match_preset(preset_arg)) else prev_preset_data
+            self._set_hd2d_preset_combo(target_combo, sync_spins=False)
+            for spin, key in (
+                (self.hd2d_pitch_tilt_spin, "pitch_tilt_deg"),
+                (self.hd2d_fov_spin, "fov_deg"),
+                (self.hd2d_height_spin, "camera_height"),
+                (self.hd2d_dof_dist_spin, "dof_focal_distance"),
+                (self.hd2d_dof_strength_spin, "dof_strength"),
+                (self.hd2d_horizon_fog_spin, "horizon_fog_density"),
+                (self.hd2d_ground_shadow_spin, "ground_shadow_strength"),
+            ):
+                spin.blockSignals(True)
+                try:
+                    spin.setValue(float(parsed[key]))
+                finally:
+                    spin.blockSignals(False)
+            self.hd2d_morph_frames_spin.setValue(int(parsed["morph_frames"]))
+            self.status_label.setText(
+                f"Imported HD-2D Look JSON (preset={parsed['preset']}, tilt={parsed['pitch_tilt_deg']:.1f}, morph={parsed['morph_frames']}f)"
+            )
+            _ = prev_payload
+            return {"ok": True, "look": parsed, "result": res}
+
+        def _on_import_hd2d_look_clicked(self) -> None:
+            chosen, _ = QFileDialog.getOpenFileName(
+                self,
+                "Import HD-2D Look Preset JSON",
+                "",
+                "JSON Files (*.json)",
+            )
+            if chosen:
+                self.import_hd2d_look_json(chosen)
 
         def apply_pitch_zone(
             self,
@@ -28018,14 +28276,18 @@ def _qt_types():
             out_path.parent.mkdir(parents=True, exist_ok=True)
             out_path.write_text(raw_json, encoding="utf-8")
             kf_count = int(res.get("keyframe_count", parsed.get("keyframe_count", len(parsed["keyframes"]))) or 0)
-            hd2d_chg_count = sum(
-                1
-                for kf in parsed["keyframes"]
-                if isinstance(kf, dict)
-                and (
-                    "hd2d_camera_change" in (kf.get("reasons") or [])
-                    or (isinstance(kf.get("hd2d_camera_preset"), str) and kf.get("hd2d_camera_preset"))
-                )
+            r_diag = self._summarize_replay_hd2d_keyframes(parsed["keyframes"])
+            hd2d_chg_count = int(r_diag["hd2d_camera_change_count"])
+            latest_r = r_diag["latest"]
+            latest_preset = (
+                str(latest_r.get("hd2d_camera_preset") or latest_r.get("hd2d_preset_id"))
+                if isinstance(latest_r, dict) and (latest_r.get("hd2d_camera_preset") or latest_r.get("hd2d_preset_id"))
+                else None
+            )
+            self.export_replay_fx_button.setToolTip(
+                f"Export Replay FX JSON (keyframes={kf_count}, hd2d_chg={hd2d_chg_count}"
+                + (f", latest_preset={latest_preset}" if latest_preset else "")
+                + ")"
             )
             self.status_label.setText(
                 f"Exported replay FX JSON -> {out_path.name} (keyframes={kf_count}, hd2d_chg={hd2d_chg_count}, {len(raw_json)} B)"
@@ -28036,6 +28298,22 @@ def _qt_types():
                 "bytes": len(raw_json),
                 "keyframe_count": kf_count,
                 "hd2d_camera_change_count": hd2d_chg_count,
+                **({"latest_hd2d_preset": latest_preset} if latest_preset is not None else {}),
+                **(
+                    {"latest_hd2d_pitch_tilt_deg": float(latest_r["hd2d_pitch_tilt_deg"])}
+                    if isinstance(latest_r, dict) and isinstance(latest_r.get("hd2d_pitch_tilt_deg"), (int, float))
+                    else {}
+                ),
+                **(
+                    {"latest_hd2d_dof_strength": float(latest_r["hd2d_dof_strength"])}
+                    if isinstance(latest_r, dict) and isinstance(latest_r.get("hd2d_dof_strength"), (int, float))
+                    else {}
+                ),
+                **(
+                    {"latest_hd2d_ground_shadow_strength": float(latest_r["hd2d_ground_shadow_strength"])}
+                    if isinstance(latest_r, dict) and isinstance(latest_r.get("hd2d_ground_shadow_strength"), (int, float))
+                    else {}
+                ),
                 "schema_version": int(res.get("schema_version", parsed.get("schema_version", 1)) or 1),
             }
 

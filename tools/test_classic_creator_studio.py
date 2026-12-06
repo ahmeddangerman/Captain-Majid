@@ -4830,6 +4830,9 @@ class _MockSupervisoryRpcServer:
                                         "reasons": ["boss_moment"] if (i % 2 == 0) else ["weather_change"],
                                     }
                                     for i in range(4)
+                                ] + [
+                                    {**k, "step_sequence": k.get("sequence", 50)}
+                                    for k in self.replay_fx_hd2d_kfs
                                 ]
                                 filtered_kfs = [
                                     kf for kf in all_kfs
@@ -11875,6 +11878,122 @@ class QtSmokeTests(unittest.TestCase):
             self.assertEqual(sw.zone_hd2d_preset_combo.currentData(), "")
             srv_orig.close()
             srv_rebirth.close()
+
+    def test_qt_sprint10_wave_b_replay_hd2d_inspector_and_look_json_roundtrip_ui(self):
+        srv_orig = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+        try:
+            # Verify Look Preset JSON helper buttons exist inside Camera box without adding tabs
+            self.assertTrue(hasattr(sw, "copy_hd2d_look_button"))
+            self.assertTrue(hasattr(sw, "save_hd2d_look_button"))
+            self.assertTrue(hasattr(sw, "import_hd2d_look_button"))
+
+            # Classic Original mode locks out import_hd2d_look_button and preserves telemetry untouched
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv_orig.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertFalse(sw.import_hd2d_look_button.isEnabled())
+            bad_lock = sw.import_hd2d_look_json(
+                json.dumps({"schema_version": 1, "preset": "hd2d_diorama", "morph_frames": 18})
+            )
+            self.assertFalse(bad_lock["ok"])
+            self.assertIn("-32001", sw.last_error_text)
+            sw.disconnect_client()
+
+            # Rebirth mode: configure custom Look + copy/save/import round-trip + Replay FX inspector details
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertTrue(sw.import_hd2d_look_button.isEnabled())
+
+            sw.hd2d_pitch_tilt_spin.setValue(24.5)
+            sw.hd2d_fov_spin.setValue(33.5)
+            sw.hd2d_height_spin.setValue(245.0)
+            sw.hd2d_dof_dist_spin.setValue(215.0)
+            sw.hd2d_dof_strength_spin.setValue(0.55)
+            sw.hd2d_horizon_fog_spin.setValue(0.32)
+            sw.hd2d_ground_shadow_spin.setValue(0.68)
+            sw.hd2d_morph_frames_spin.setValue(24)
+            copied_raw = sw.copy_hd2d_look_json()
+            copied_doc = json.loads(copied_raw)
+            self.assertEqual(copied_doc["schema_version"], 1)
+            self.assertEqual(copied_doc["preset"], "custom")
+            self.assertAlmostEqual(copied_doc["pitch_tilt_deg"], 24.5, places=2)
+            self.assertEqual(copied_doc["morph_frames"], 24)
+            self.assertIn("Copied HD-2D Look JSON", sw.status_label.text())
+
+            with tempfile.TemporaryDirectory() as tmp:
+                look_path = Path(tmp) / "resolve_look.json"
+                save_res = sw.save_hd2d_look_json_to_path(look_path)
+                self.assertTrue(save_res["ok"])
+                self.assertTrue(look_path.is_file())
+
+                # Validation rejection must be strictly atomic (leave spinboxes/host untouched)
+                bad_look_path = Path(tmp) / "bad_look.json"
+                bad_look_path.write_text('{"schema_version": 1, "pitch_tilt_deg": 95.0}', encoding="utf-8")
+                bad_imp = sw.import_hd2d_look_json(bad_look_path)
+                self.assertFalse(bad_imp["ok"])
+                self.assertEqual(bad_imp.get("code"), -32602)
+                self.assertAlmostEqual(sw.hd2d_pitch_tilt_spin.value(), 24.5, places=2)
+                self.assertEqual(srv.hd2d_camera["pitch_tilt_deg"], 0.0)
+
+                # Reset UI spins, then import saved Look JSON with morph_frames=0 so immediate apply commits to host
+                sw._set_hd2d_preset_combo("classic_flat", sync_spins=True)
+                sw.hd2d_morph_frames_spin.setValue(0)
+                saved_doc = json.loads(look_path.read_text(encoding="utf-8"))
+                saved_doc["morph_frames"] = 0
+                look_path.write_text(json.dumps(saved_doc, indent=2), encoding="utf-8")
+                imp_res = sw.import_hd2d_look_json(look_path)
+                self.assertTrue(imp_res["ok"])
+                self.app.processEvents()
+                self.assertAlmostEqual(srv.hd2d_camera["pitch_tilt_deg"], 24.5, places=2)
+                self.assertAlmostEqual(srv.hd2d_camera["dof_strength"], 0.55, places=2)
+                self.assertAlmostEqual(srv.hd2d_camera["horizon_fog_density"], 0.32, places=2)
+                self.assertAlmostEqual(srv.hd2d_camera["ground_shadow_strength"], 0.68, places=2)
+                self.assertAlmostEqual(sw.hd2d_pitch_tilt_spin.value(), 24.5, places=2)
+
+                # Verify Replay FX Inspector label + tooltip + export_replay_fx_to_path expose Sprint 16C/16D HD-2D details
+                sw.refresh_scene_inspector()
+                self.app.processEvents()
+                self.assertIn("hd2d_kf=", sw.ecs_inspector_label.text())
+                self.assertIn("replay_hd2d=", sw.ecs_inspector_label.text())
+                self.assertIn("replay_hd2d_changes:", sw.ecs_inspector_label.toolTip())
+                self.assertIn("latest_replay_hd2d:", sw.ecs_inspector_label.toolTip())
+
+                rfx_out = Path(tmp) / "replay_wave_b.json"
+                exp_rfx = sw.export_replay_fx_to_path(rfx_out)
+                self.assertTrue(exp_rfx["ok"])
+                self.assertGreaterEqual(exp_rfx["hd2d_camera_change_count"], 1)
+                self.assertEqual(exp_rfx.get("latest_hd2d_preset"), "custom")
+                self.assertAlmostEqual(float(exp_rfx.get("latest_hd2d_pitch_tilt_deg", 0.0)), 24.5, places=2)
+                self.assertAlmostEqual(float(exp_rfx.get("latest_hd2d_dof_strength", 0.0)), 0.55, places=2)
+                self.assertIn("latest_preset=custom", sw.export_replay_fx_button.toolTip())
+
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            srv_orig.close()
+            srv.close()
 
 
 if __name__ == "__main__":

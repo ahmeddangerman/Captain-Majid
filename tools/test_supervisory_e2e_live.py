@@ -1980,6 +1980,31 @@ def verify_live_host(
             client_sc.reset_fx_scene()
             time.sleep(0.05)
             results["sprint10_wave_a_verified"] = True
+
+            # Sprint 10 Wave B: 16C/16D Replay FX hd2d_camera_change keyframe fields & Look Preset round-trip
+            look_live = client_sc.set_hd2d_camera(
+                pitch_tilt_deg=24.5,
+                fov_deg=33.5,
+                camera_height=245.0,
+                dof_focal_distance=215.0,
+                dof_strength=0.55,
+                horizon_fog_density=0.32,
+                ground_shadow_strength=0.68,
+            )
+            if not look_live.get("accepted"):
+                raise AssertionError(f"{exe_path.name} Wave B custom look apply failed: {look_live}")
+            time.sleep(0.06)
+            rfx_w10b = client_sc.export_replay_fx(kind="hd2d_camera_change")
+            rfx_w10b_doc = json.loads(str(rfx_w10b.get("json") or "{}"))
+            hd_kfs_b = [
+                k for k in (rfx_w10b_doc.get("keyframes") or [])
+                if isinstance(k, dict) and "hd2d_camera_change" in (k.get("reasons") or [])
+            ]
+            if not hd_kfs_b or abs(float(hd_kfs_b[-1].get("hd2d_pitch_tilt_deg", 0.0)) - 24.5) > 0.05:
+                raise AssertionError(f"{exe_path.name} Wave B replay hd2d_camera_change keyframe missing custom look tilt=24.5: {hd_kfs_b}")
+            client_sc.reset_fx_scene()
+            time.sleep(0.05)
+            results["sprint10_wave_b_verified"] = True
             results["universal_dry_run_and_emitter_overrides_verified"] = True
             results["dry_run_counters_verified"] = True
             results["dry_run_validation_supported"] = True
@@ -2441,6 +2466,7 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             "check_aerial_volleys_and_keeper_charge_original.py",
             "check_wall_block_and_added_time_original.py",
             "check_keeper_catch_crit_and_fatigue_decay_original.py",
+            "check_shot_block_rebound_and_ai_counter_original.py",
         ):
             proc = subprocess.run(
                 [sys.executable, str(REPO_ROOT / "tools" / script_name), "--rom", str(missing_rom)],
@@ -3426,6 +3452,40 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             self.assertGreaterEqual(len(doc["keyframes"]), 1)
             self.assertIn("hd2d_camera_change", doc["keyframes"][-1]["reasons"])
             self.assertEqual(doc["keyframes"][-1]["hd2d_camera_preset"], "hd2d_diorama")
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint10_wave_b_look_json_schema_and_replay_inspector_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            res = client.set_hd2d_camera(
+                pitch_tilt_deg=24.5,
+                fov_deg=33.5,
+                camera_height=245.0,
+                dof_focal_distance=215.0,
+                dof_strength=0.55,
+                horizon_fog_density=0.32,
+                ground_shadow_strength=0.68,
+            )
+            self.assertTrue(res["accepted"])
+            kfs = client.get_replay_fx_keyframes()
+            hd_kfs = [k for k in kfs["keyframes"] if "hd2d_camera_change" in (k.get("reasons") or [])]
+            self.assertGreaterEqual(len(hd_kfs), 1)
+            self.assertAlmostEqual(float(hd_kfs[-1]["hd2d_pitch_tilt_deg"]), 24.5, places=2)
+            self.assertAlmostEqual(float(hd_kfs[-1]["hd2d_dof_strength"]), 0.55, places=2)
+            self.assertAlmostEqual(float(hd_kfs[-1]["hd2d_ground_shadow_strength"]), 0.68, places=2)
         finally:
             client.disconnect()
             srv.close()
