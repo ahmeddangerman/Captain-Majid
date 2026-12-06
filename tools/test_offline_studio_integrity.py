@@ -3335,6 +3335,42 @@ with tempfile.TemporaryDirectory(prefix="captain_cleanup_sub_") as tmp:
             self.assertEqual(proc.returncode, 0, msg=f"{script_name}: {proc.stdout}\n{proc.stderr}")
             self.assertIn("SKIPPED:", proc.stdout)
 
+    def test_sprint11_wave_a_live_e2e_wire_and_audio_self_check_contract(self):
+        import importlib.util
+        repo_root = Path(__file__).resolve().parent.parent
+        e2e_path = repo_root / "tools" / "test_supervisory_e2e_live.py"
+        e2e_src = e2e_path.read_text(encoding="utf-8")
+        for needle in (
+            "sprint11_wave_a_verified",
+            "audio_pack_self_check_parity",
+            "--audio-pack-self-check",
+            "sprite_rim_intensity",
+        ):
+            self.assertIn(needle, e2e_src)
+
+        spec = importlib.util.spec_from_file_location("test_supervisory_e2e_live", e2e_path)
+        e2e_mod = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(e2e_mod)
+        sample_doc = {
+            "total_cue_count": 26,
+            "bgm_cue_count": 10,
+            "sfx_cue_count": 16,
+            "custom_wav_cue_count": 0,
+            "synth_fallback_cue_count": 26,
+            "unresolved_cue_count": 0,
+            "sample_rate": 44100,
+            "peak_pcm_abs": 32767,
+            "peak_limit_valid": True,
+            "deterministic_pcm_match": True,
+            "pcm_digest": "1f88e69ca3d32a2e",
+        }
+        e2e_mod._validate_audio_pack_self_check_doc(sample_doc, "integrity_test")
+        with self.assertRaises(AssertionError):
+            e2e_mod._validate_audio_pack_self_check_doc({**sample_doc, "total_cue_count": 12}, "integrity_bad_cnt")
+        with self.assertRaises(AssertionError):
+            e2e_mod._validate_audio_pack_self_check_doc({**sample_doc, "peak_limit_valid": False}, "integrity_bad_peak")
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT

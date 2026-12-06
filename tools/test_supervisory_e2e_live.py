@@ -488,6 +488,7 @@ def verify_live_host(
             ("pitch_zone_hd2d_original_lockout", lambda: client.set_pitch_zone("orig_hd2d_zone", 60, 120, 60, 140, hd2d_camera={"pitch_tilt_deg": 18.0, "horizon_fog_density": 0.3}, dry_run=True)),
             ("pitch_zone_hd2d_preset_original_lockout", lambda: client.set_pitch_zone("orig_hd2d_preset_zone", 60, 120, 60, 140, hd2d_camera_preset="hd2d_diorama", dry_run=True)),
             ("pitch_zone_hd2d_morph_original_lockout", lambda: client.set_pitch_zone("orig_hd2d_morph_zone", 60, 120, 60, 140, hd2d_camera={"pitch_tilt_deg": 18.0, "horizon_fog_density": 0.3}, hd2d_morph_frames=30, dry_run=True)),
+            ("pitch_zone_rim_morph_original_lockout", lambda: client.set_pitch_zone("orig_rim_morph_zone", 60, 120, 60, 140, sprite_rim={"intensity": 0.65, "thickness_px": 2.5, "angle_deg": 120.0}, hd2d_morph_frames=24, dry_run=True)),
             ("camera_director_original_lockout", lambda: client.set_camera_director(camera_zoom=1.2, pan_x=8.0)),
             ("camera_director_dry_run_original_lockout", lambda: client.set_camera_director(camera_zoom=1.2, pan_x=8.0, dry_run=True)),
             ("add_pitch_zone_original_lockout", lambda: client.add_pitch_zone("orig_prio", 40, 100, 60, 140, priority=200)),
@@ -2142,6 +2143,98 @@ def verify_live_host(
                     raise AssertionError(f"{exe_path.name} --sprite-pack-self-check character_assets missing '{req_sc_key}': {sc_doc}")
             results["sprite_pack_self_check_json"] = sc_proc.stdout.strip().splitlines()[-1]
             results["sprint10_wave_d_verified"] = True
+
+            # Sprint 11 Wave A (17C + 15A): timed rim/look-dev morph on PitchZone + Replay FX keyframe fields + --audio-pack-self-check parity
+            try:
+                client_sc.set_pitch_zone(
+                    "bad_rim_morph_conflict",
+                    40,
+                    100,
+                    50,
+                    140,
+                    sprite_rim={"intensity": 0.65, "morph_frames": 20},
+                    hd2d_morph_frames=10,
+                    dry_run=True,
+                )
+            except studio.SupervisoryRpcError as exc:
+                if exc.code != -32602:
+                    raise AssertionError(f"{exe_path.name} pitch_zone sprite_rim.morph_frames conflict expected -32602, got {exc}") from exc
+            else:
+                raise AssertionError(f"{exe_path.name} accepted conflicting pitch_zone sprite_rim.morph_frames vs hd2d_morph_frames")
+
+            pz_rim_live = client_sc.set_pitch_zone(
+                "e2e_rim_morph_zone",
+                48,
+                128,
+                48,
+                148,
+                hd2d_camera={"shadow_softness": 0.45, "ambient_contrast": 1.18, "pitch_tilt_deg": 18.0},
+                sprite_rim={"intensity": 0.72, "thickness_px": 2.6, "r": 1.0, "g": 0.9, "b": 0.55, "angle_deg": 135.0},
+                hd2d_morph_frames=24,
+            )
+            if not pz_rim_live.get("accepted"):
+                raise AssertionError(f"{exe_path.name} live Sprint 17C set_pitch_zone failed: {pz_rim_live}")
+            pz_list_11a = client_sc.list_pitch_zones().get("zones") or []
+            matched_11a = [z for z in pz_list_11a if isinstance(z, dict) and z.get("id") == "e2e_rim_morph_zone"]
+            if (
+                not matched_11a
+                or int(matched_11a[0].get("hd2d_morph_frames", 0) or 0) != 24
+                or abs(float((matched_11a[0].get("sprite_rim") or {}).get("intensity", -1.0)) - 0.72) > 0.02
+            ):
+                raise AssertionError(f"{exe_path.name} list_pitch_zones missing Sprint 17C rim/morph fields: {matched_11a}")
+
+            cam_morph_11a = client_sc.set_hd2d_camera(
+                shadow_softness=0.45,
+                ambient_contrast=1.18,
+                sprite_rim={"intensity": 0.72, "thickness_px": 2.6, "r": 1.0, "g": 0.9, "b": 0.55, "angle_deg": 135.0},
+                morph_frames=24,
+            )
+            if not cam_morph_11a.get("accepted") or int(cam_morph_11a.get("morph_frames", 0) or 0) != 24:
+                raise AssertionError(f"{exe_path.name} live Sprint 17C morph set_hd2d_camera failed: {cam_morph_11a}")
+            time.sleep(0.06)
+            rfx_11a = client_sc.get_replay_fx_keyframes()
+            kfs_11a = rfx_11a.get("keyframes") if isinstance(rfx_11a, dict) and isinstance(rfx_11a.get("keyframes"), list) else []
+            if not kfs_11a or not any(
+                all(
+                    fk in kf
+                    for fk in (
+                        "hd2d_shadow_softness",
+                        "hd2d_ambient_contrast",
+                        "sprite_rim_intensity",
+                        "sprite_rim_thickness_px",
+                        "sprite_rim_angle_deg",
+                    )
+                )
+                for kf in kfs_11a
+                if isinstance(kf, dict)
+            ):
+                raise AssertionError(f"{exe_path.name} Replay FX keyframes missing Sprint 17C lookdev/rim fields: {kfs_11a[-2:] if kfs_11a else []}")
+            client_sc.reset_fx_scene()
+
+            ac_proc = subprocess.run(
+                [
+                    str(exe_path),
+                    str(pack_path),
+                    "--resume",
+                    str(save_path),
+                    "--mod-pack",
+                    str(showcase_dir),
+                    "--no-audio",
+                    "--audio-pack-self-check",
+                ],
+                cwd=build_dir,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if ac_proc.returncode != 0:
+                raise AssertionError(f"{exe_path.name} --audio-pack-self-check failed ({ac_proc.returncode}): {ac_proc.stderr}")
+            ac_line = ac_proc.stdout.strip().splitlines()[-1]
+            ac_doc = json.loads(ac_line)
+            _validate_audio_pack_self_check_doc(ac_doc, exe_path.name)
+            results["audio_pack_self_check_json"] = ac_line
+            results["sprint11_wave_a_verified"] = True
             results["universal_dry_run_and_emitter_overrides_verified"] = True
             results["dry_run_counters_verified"] = True
             results["dry_run_validation_supported"] = True
@@ -2163,6 +2256,38 @@ def verify_live_host(
                 proc_sc.wait(timeout=2.0)
 
     return results
+
+
+def _validate_audio_pack_self_check_doc(doc: Any, label: str = "host") -> None:
+    if not isinstance(doc, dict):
+        raise AssertionError(f"{label} --audio-pack-self-check output not a JSON object: {doc}")
+    for req_key in (
+        "total_cue_count",
+        "bgm_cue_count",
+        "sfx_cue_count",
+        "custom_wav_cue_count",
+        "synth_fallback_cue_count",
+        "unresolved_cue_count",
+        "sample_rate",
+        "peak_pcm_abs",
+        "peak_limit_valid",
+        "deterministic_pcm_match",
+        "pcm_digest",
+    ):
+        if req_key not in doc:
+            raise AssertionError(f"{label} --audio-pack-self-check missing '{req_key}': {doc}")
+    if int(doc["total_cue_count"]) != 26:
+        raise AssertionError(f"{label} --audio-pack-self-check expected total_cue_count==26, got {doc['total_cue_count']}")
+    if int(doc["bgm_cue_count"]) + int(doc["sfx_cue_count"]) != 26:
+        raise AssertionError(f"{label} --audio-pack-self-check cue split != 26: {doc}")
+    if not doc.get("peak_limit_valid") or not doc.get("deterministic_pcm_match"):
+        raise AssertionError(f"{label} --audio-pack-self-check validity/determinism failed: {doc}")
+    peak = int(doc["peak_pcm_abs"])
+    if not (0 < peak <= 32767):
+        raise AssertionError(f"{label} --audio-pack-self-check peak_pcm_abs out of bounds: {peak}")
+    digest = str(doc["pcm_digest"])
+    if len(digest) != 16 or any(ch not in "0123456789abcdef" for ch in digest):
+        raise AssertionError(f"{label} --audio-pack-self-check invalid pcm_digest: {digest!r}")
 
 
 def run_supervisory_e2e(
@@ -2221,6 +2346,12 @@ def run_supervisory_e2e(
                 raise AssertionError(f"Cross-host --sprite-pack-self-check parity mismatch:\n{sc_jsons[0]}\nvs\n{sc_jsons[1]}")
             for r in live_results:
                 r["sprite_pack_self_check_parity"] = True
+        ac_jsons = [str(r.pop("audio_pack_self_check_json", "") or "") for r in live_results]
+        if len([s for s in ac_jsons if s]) == 2:
+            if ac_jsons[0] != ac_jsons[1]:
+                raise AssertionError(f"Cross-host --audio-pack-self-check parity mismatch:\n{ac_jsons[0]}\nvs\n{ac_jsons[1]}")
+            for r in live_results:
+                r["audio_pack_self_check_parity"] = True
 
     return {
         "ok": True,
@@ -3736,6 +3867,117 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
         finally:
             client.disconnect()
             srv.close()
+
+    def test_sprint11_wave_a_morph_rim_zone_replay_and_audio_self_check_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv_orig = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        c_orig = studio.LiveEngineSupervisorClient()
+        try:
+            c_orig.connect("127.0.0.1", srv_orig.port)
+            with self.assertRaises(studio.SupervisoryRpcError) as lock_ctx:
+                c_orig.set_pitch_zone(
+                    "orig_rim_morph",
+                    40,
+                    100,
+                    50,
+                    140,
+                    sprite_rim={"intensity": 0.65, "thickness_px": 2.5, "angle_deg": 120.0},
+                    hd2d_morph_frames=24,
+                    dry_run=True,
+                )
+            self.assertEqual(lock_ctx.exception.code, -32001)
+        finally:
+            c_orig.disconnect()
+            srv_orig.close()
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            with self.assertRaises(studio.SupervisoryRpcError) as conf_ctx:
+                client.set_pitch_zone(
+                    "bad_rim_morph",
+                    40,
+                    100,
+                    50,
+                    140,
+                    sprite_rim={"intensity": 0.65, "morph_frames": 20},
+                    hd2d_morph_frames=10,
+                    dry_run=True,
+                )
+            self.assertEqual(conf_ctx.exception.code, -32602)
+
+            pz = client.set_pitch_zone(
+                "wave_a_z",
+                48,
+                128,
+                48,
+                148,
+                hd2d_camera={"shadow_softness": 0.45, "ambient_contrast": 1.18},
+                sprite_rim={"intensity": 0.72, "thickness_px": 2.6, "angle_deg": 135.0},
+                hd2d_morph_frames=24,
+            )
+            self.assertTrue(pz["accepted"])
+            zones = client.list_pitch_zones()["zones"]
+            zmatch = [z for z in zones if z.get("id") == "wave_a_z"][0]
+            self.assertEqual(int(zmatch["hd2d_morph_frames"]), 24)
+            self.assertAlmostEqual(float(zmatch["sprite_rim"]["intensity"]), 0.72, places=2)
+
+            cam = client.set_hd2d_camera(
+                shadow_softness=0.45,
+                ambient_contrast=1.18,
+                sprite_rim={"intensity": 0.72, "thickness_px": 2.6, "angle_deg": 135.0},
+                morph_frames=24,
+            )
+            self.assertTrue(cam["accepted"])
+            self.assertEqual(int(cam["morph_frames"]), 24)
+            kfs = client.get_replay_fx_keyframes()["keyframes"]
+            latest_hd = [k for k in kfs if "hd2d_camera_change" in (k.get("reasons") or [])][-1]
+            self.assertAlmostEqual(float(latest_hd["hd2d_shadow_softness"]), 0.45, places=2)
+            self.assertAlmostEqual(float(latest_hd["hd2d_ambient_contrast"]), 1.18, places=2)
+            self.assertAlmostEqual(float(latest_hd["sprite_rim_intensity"]), 0.72, places=2)
+            self.assertAlmostEqual(float(latest_hd["sprite_rim_thickness_px"]), 2.6, places=2)
+            self.assertAlmostEqual(float(latest_hd["sprite_rim_angle_deg"]), 135.0, places=1)
+        finally:
+            client.disconnect()
+            srv.close()
+
+        valid_ac = {
+            "total_cue_count": 26,
+            "bgm_cue_count": 10,
+            "sfx_cue_count": 16,
+            "custom_wav_cue_count": 0,
+            "synth_fallback_cue_count": 26,
+            "unresolved_cue_count": 0,
+            "sample_rate": 44100,
+            "peak_pcm_abs": 32767,
+            "peak_limit_valid": True,
+            "deterministic_pcm_match": True,
+            "pcm_digest": "1f88e69ca3d32a2e",
+            "pack_name": "",
+        }
+        _validate_audio_pack_self_check_doc(valid_ac, "self_test")
+        with self.assertRaises(AssertionError):
+            _validate_audio_pack_self_check_doc({**valid_ac, "total_cue_count": 25}, "bad_count")
+        with self.assertRaises(AssertionError):
+            _validate_audio_pack_self_check_doc({**valid_ac, "peak_limit_valid": False}, "bad_peak")
+        with self.assertRaises(AssertionError):
+            _validate_audio_pack_self_check_doc({**valid_ac, "deterministic_pcm_match": False}, "bad_det")
 
 
 def main(argv: list[str] | None = None) -> int:
