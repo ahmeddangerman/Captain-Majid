@@ -1,5 +1,19 @@
 # Codex CLI handoff
 
+## 2026-12-06 - Sprint 8C–17A / 47-Gate Verified Swarm Checkpoint (`b26ef1c`)
+
+- **Current Verified Tip (`work`)**: `b26ef1c` (+ milestone doc update) on branch `work`. Clean `git fsck --no-dangling`; user's local unstaged edits in `docs/ROADMAP.md` and `examples/classic_mod_kit/arabic_dub_template.csv` remain untouched outside commits, and `Sprites/` + `..\Captain-Majid-analysis\` stay outside Git.
+- **Recent Merged Sprints**: Sprint 16D (`1055f09`), Sprint 14A (`9fd6ede`), Sprint 8B (`c832d4a`), Sprint 10A (`038ee6d`), Sprint 14B (`64739f4`), Sprint 17A (`3352a5a`), Sprint 14C (`ae2310e`), Sprint 10B (`e315fcd`), and Sprint 8C (`b26ef1c`).
+- **Verification Summary on `b26ef1c`**:
+  - MSVC Release `ctest --test-dir build\task013-msvc-final -j 2`: **`221/221` PASS (`82.26 sec`)**.
+  - MSVC Debug `ctest --test-dir build\task013-debug-final -j 2`: **`221/221` PASS (`266.80 sec`)**.
+  - Rel/Dbg `foundation-benchmark-tests.exe`: **`allocs=0`** + **`[GPU_GL33_PASS]`** through `BENCH_SPRINT17_A_30K` (`digest=49fa4abef8e4ac0e` identical Rel/Dbg).
+  - `.\.venv\Scripts\python.exe tools\verify_all_offline.py --build-dir build\task013-msvc-final --skip-ctest`: **`Overall: PASS` (`46/46` non-CTest gates in `1637.74s`; `47/47` total)** + standalone live Gate 48 `tools\check_one_two_interceptions_and_halftime_flow_original.py` (`2.06s` PASS).
+  - Zero-ROM portable bundle validated outside Git at `..\Captain-Majid-analysis\portable-release-20261206-sprint17` (`valid=True files=33 errors=0`).
+- **Active Swarm & Holds**:
+  - 4 swarm workers remain active across Tracks 1–4 (`vanilla-core-2` Sprint 9A queued/running, `vanilla-ux-2` Sprint 15B running, `foundation-engine-2` Sprint 17C running, `studio-qa-2` Sprint 10D running; audited commits `3d54cac`, `d3aa3d0`, and `ed20315` queued for next batch merge after this push).
+  - Procedural CT2 cartoon art (`1e70702`, `b32e9d8`) & Phase 1B auto-Resolve timeline stay ON HOLD per user; cron `task-8440` (`0 9 7 12 *`) remains active for tomorrow's 9:00 AM Resolve reminder. `PracticeMatch` remains frozen for features.
+
 ## 2026-12-06 - Sprint 8A–16C / 45-Gate Verified Swarm Checkpoint (`a1ffea5`..`5a3c682`)
 
 Advanced all 4 `/swarm` tracks cleanly on branch `work` through `5a3c682`:
