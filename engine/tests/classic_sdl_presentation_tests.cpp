@@ -4201,6 +4201,89 @@ void check_sprint12_wave_a_kickoff_and_gl33(
         gl_ctx.reset();
     }
 }
+
+void check_sprint12_wave_b_penalty_scoreboard_and_gl33(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+
+    const char* argv_p[]={
+        "captain-classic-sdl",
+        "pack",
+        "--resume","save",
+        "--preview-penalty-scoreboard",
+        "--lang","ar"
+    };
+    const Options parsed=parse(static_cast<int>(std::size(argv_p)),const_cast<char**>(argv_p));
+    require(parsed.penalty_scoreboard_preview && parsed.language==ClassicLanguage::arabic,
+            "Sprint 12 Wave B failed to parse --preview-penalty-scoreboard");
+
+    Options p_opts=options;
+    p_opts.difficulty="story";
+    p_opts.mod_pack=kit_dir;
+    p_opts.penalty_scoreboard_preview=true;
+
+    // 1. AR(RTL) Penalty Shootout Scoreboard & Kick-Order Card + Settings/Pause Suppression.
+    {
+        auto m=std::make_unique<Match>();
+        load(*m,p_opts);
+        m->language=ClassicLanguage::arabic;
+        present(renderer,960,*m,false,{},false);
+        // AR pitch x=359, y=144, w=575, h=345 -> bx=367, bw=559 -> right 3px gold edge at x=922..924.
+        require(any_pixel_color(surface,921,160,926,470,gold),
+                "Sprint 12 Wave B AR PK Scoreboard missing right 3px gold edge");
+        // Quick-aim pill bordered in gold near bottom (by=150, bh=333 -> hint_y=460..478).
+        require(any_pixel_color(surface,460,458,820,480,SDL_Color{20,56,46,255}),
+                "Sprint 12 Wave B AR PK Scoreboard missing quick-aim hint pill");
+        // Scored mint O-ring and active gold pip present.
+        require(any_pixel_color(surface,380,175,910,208,SDL_Color{190,255,212,255}),
+                "Sprint 12 Wave B AR PK Scoreboard missing scored mint O-ring pip");
+
+        // Pause / Settings / F1 cleanly suppress PK Scoreboard card.
+        m->extras.mutable_settings_card().open();
+        present(renderer,960,*m,false,{},false);
+        require(!any_pixel_color(surface,460,458,820,480,SDL_Color{20,56,46,255}),
+                "Sprint 12 Wave B leaked PK Scoreboard quick-aim pill while Settings open");
+        m->extras.mutable_settings_card().close();
+        present(renderer,960,*m,true,{},false);
+        require(!any_pixel_color(surface,460,458,820,480,SDL_Color{20,56,46,255}),
+                "Sprint 12 Wave B leaked PK Scoreboard quick-aim pill while Pause modal open");
+    }
+
+    // 2. Live OpenGL 3.3 Core Showcase EN Penalty Shootout Scoreboard & Kick-Order Card.
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=p_opts;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        gl_opts.language=ClassicLanguage::english;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->extras.set_render_check_active(true);
+
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+
+        // EN pitch x=26, y=144, w=575, h=345 -> bx=34 -> left 3px gold edge at x=35..37.
+        require(any_pixel_color(surface,34,160,39,470,gold),
+                "Sprint 12 Wave B GL33 EN PK Scoreboard missing left 3px gold edge");
+        // Quick-aim hint pill near bottom of EN card (x=130..490, y=458..480).
+        require(any_pixel_color(surface,130,458,490,480,SDL_Color{20,56,46,255}),
+                "Sprint 12 Wave B GL33 EN PK Scoreboard missing quick-aim hint pill");
+
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 12 Wave B GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave B Sprint 12 Penalty Shootout Scoreboard & Kick-Order Card active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 12 Wave B shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -4317,6 +4400,7 @@ int main(int argc,char** argv) {
         check_sprint11_wave_c_side_rail_and_gl33(renderer.get(),surface.get(),options);
         check_sprint11_wave_d_period_stats_and_gl33(renderer.get(),surface.get(),options);
         check_sprint12_wave_a_kickoff_and_gl33(renderer.get(),surface.get(),options);
+        check_sprint12_wave_b_penalty_scoreboard_and_gl33(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

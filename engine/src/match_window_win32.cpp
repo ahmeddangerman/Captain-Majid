@@ -405,7 +405,7 @@ struct App {
  ClassicHostModManager mod_manager{};
  ClassicFoundationHostConfig foundation_config{};
  mutable ClassicHostFoundationRuntime foundation{};
- bool foundation_boss_preview=false;bool perf_hud_visible=false;bool preview_special_picker=false;bool preview_pause_menu=false;bool preview_result_xp=false;bool preview_kickoff=false;std::string preview_weather_id{};bool codex_open=false;std::uint8_t pause_menu_cursor=0u;ClassicSetPieceSelectorKind preview_restart_kind=ClassicSetPieceSelectorKind::none;
+ bool foundation_boss_preview=false;bool perf_hud_visible=false;bool preview_special_picker=false;bool preview_pause_menu=false;bool preview_result_xp=false;bool preview_kickoff=false;bool preview_penalty_scoreboard=false;std::string preview_weather_id{};bool codex_open=false;std::uint8_t pause_menu_cursor=0u;ClassicSetPieceSelectorKind preview_restart_kind=ClassicSetPieceSelectorKind::none;
  std::optional<StadiumWeatherKind> foundation_weather_preview{};std::optional<std::filesystem::path> foundation_mod_pack_path{};
  std::chrono::steady_clock::time_point last_foundation_frame_ts{};std::uint64_t pending_render_us=0u;
  std::optional<ClassicModHookResult> mod_hook_banner{};
@@ -5132,6 +5132,7 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
    fill(dc,bx,by,bw,bh,ink);
    outline(dc,bx,by,bw,bh,bd_col,2);
    outline(dc,bx+3,by+3,bw-6,bh-6,RGB(64,104,124),1);
+   fill(dc,rtl ? (bx+bw-5) : (bx+2),by+3,3,bh-6,bd_col);
 
    constexpr int badge_w=138,own_w=76;
    const int badge_x=rtl ? (bx+bw-10-badge_w) : (bx+10);
@@ -5847,10 +5848,44 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
    }
   }
   {
+   const bool pk_suppressed_by_modal=
+    app.extras.settings_card().active() || app.extras.keybind_help().active() ||
+    app.extras.stats_drawer().active() || app.extras.save_browser().active() ||
+    app.extras.replay_theater().active() || app.extras.mod_browser().active() ||
+    app.preview_pause_menu ||
+    (app.paused && (app.extras.focus_loss_paused() || !app.extras.render_check_active()));
+   ClassicPenaltyScoreboardDecorInput ps_in{};
+   ps_in.active=pk_card.active;
+   ps_in.suppressed_by_modal=pk_suppressed_by_modal;
+   ps_in.suppress_on_original_render_check=
+    app.extras.render_check_active() &&
+    app.extras.difficulty().id==agy::DifficultyProfileId::original &&
+    !app.preview_penalty_scoreboard && !app.extras.preview_pk_shootout();
+   ps_in.sudden_death=pk_card.sudden_death;
+   ps_in.home_kicking=pk_card.home_kicking;
+   ps_in.stage0=app.classic_flow.original.stage<34u ? app.classic_flow.original.stage : std::uint8_t{0};
+   ps_in.round_number=pk_card.round_number;
+   ps_in.home_scored=pk_card.home_scored;
+   ps_in.away_scored=pk_card.away_scored;
+   auto to_tally=[](ClassicPkPipKind pk) noexcept {
+    return pk==ClassicPkPipKind::scored ? ClassicPkTallyState::scored
+     : (pk==ClassicPkPipKind::missed ? ClassicPkTallyState::missed : ClassicPkTallyState::pending);
+   };
+   for(std::size_t i=0u;i<5u;++i) {
+    ps_in.home_pips_logical[i]=to_tally(pk_card.home_pips_logical[i]);
+    ps_in.away_pips_logical[i]=to_tally(pk_card.away_pips_logical[i]);
+   }
+   ps_in.kicker_stamina=field.roster[pk_card.kicker_slot<22u ? pk_card.kicker_slot : 10u].stamina;
+   ps_in.kicker_accuracy_pct=pk_card.accuracy_pct;
+   ps_in.keeper_stamina=field.roster[pk_card.keeper_slot<22u ? pk_card.keeper_slot : 11u].stamina;
+   ps_in.keeper_read_pct=pk_card.keeper_read_pct;
+   ps_in.sprite_pack=app.sprite_renderer ? &*app.sprite_renderer : nullptr;
+   ps_in.language=language;
+   const auto ps_decor=build_classic_penalty_scoreboard_decor_view(ps_in);
    if(!duel_active && !app.extras.preview_period_banner() && !app.extras.preview_set_piece() && !spb.active &&
       !app.extras.preview_xp_card() && !app.extras.preview_match_stats() && !app.extras.preview_subs() &&
       !app.extras.preview_tactics() && !app.extras.preview_lineup() && !app.extras.preview_action_menu() &&
-      pk_card.active) {
+      ps_decor.active) {
     const bool rtl=pk_card.right_to_left;
     const UINT reading=rtl ? DT_RTLREADING : 0;
     const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
@@ -5859,6 +5894,8 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
     fill(dc,bx,by,bw,bh,ink);
     outline(dc,bx,by,bw,bh,pk_card.sudden_death ? RGB(246,118,108) : gold,2);
     outline(dc,bx+3,by+3,bw-6,bh-6,RGB(78,128,148),1);
+    fill(dc,ps_decor.active_edge_on_right ? (bx+bw-5) : (bx+2),by+3,3,bh-6,
+         pk_card.sudden_death ? RGB(246,118,108) : gold);
 
     const auto pk_decor=build_classic_pk_shootout_decor_view(
      true,pk_card.sudden_death,pk_card.round_number,
@@ -5868,7 +5905,7 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
     const int mode_x=rtl ? (rnd_x+rnd_w+6) : (rnd_x-6-mode_w);
     const int hdr_x=rtl ? (mode_x+mode_w+8) : (bx+14);
     const int hdr_w=std::max(160,bw-28-rnd_w-mode_w-14);
-    label(dc,pk_card.title,hdr_x,by+8,hdr_w,22,15,gold,true,aligned,true);
+    label(dc,ps_decor.header_title,hdr_x,by+8,hdr_w,22,15,gold,true,aligned,true);
     const COLORREF mbg=pk_card.sudden_death ? RGB(124,32,40) : RGB(20,76,58);
     const COLORREF mbd=pk_card.sudden_death ? RGB(246,118,108) : gold;
     fill(dc,mode_x,by+7,mode_w,22,mbg);
@@ -5881,49 +5918,57 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
     label(dc,pk_card.round_badge,rnd_x+4,by+10,rnd_w-8,16,12,paper,true,centered,true);
     fill(dc,bx+12,by+33,bw-24,1,RGB(62,102,122));
 
-    // 5-Pip Scorecard Bar
+    // 5-Pip Scorecard Bar + Mirrored Team Kit Swatches
     const int pk_y=by+38,pk_h=38;
     fill(dc,bx+14,pk_y,bw-28,pk_h,RGB(16,38,52));
     outline(dc,bx+14,pk_y,bw-28,pk_h,RGB(68,112,136),1);
-    constexpr int score_w=120,tag_w=74,pip_s=24,pip_gap=5;
+    constexpr int score_w=120,tag_w=58,pip_s=24,pip_gap=5;
     const int score_x=bx+(bw-score_w)/2;
     fill(dc,score_x,pk_y+5,score_w,28,RGB(28,58,76));
     outline(dc,score_x,pk_y+5,score_w,28,gold,1);
-    label(dc,pk_card.score_line,score_x+4,pk_y+9,score_w-8,20,14,gold,true,centered,true);
+    label(dc,ps_decor.running_score_badge,score_x+4,pk_y+9,score_w-8,20,14,gold,true,centered,true);
 
-    const int l_tag_x=bx+22;
-    const int l_pips_x=l_tag_x+tag_w+8;
+    auto draw_pk_kit=[&](int xk,int yk,const ClassicTeamKit& kit) {
+     fill(dc,xk,yk,9,14,RGB(kit.jersey_primary.r,kit.jersey_primary.g,kit.jersey_primary.b));
+     fill(dc,xk+9,yk,5,14,RGB(kit.jersey_secondary.r,kit.jersey_secondary.g,kit.jersey_secondary.b));
+     outline(dc,xk,yk,14,14,paper,1);
+    };
+    draw_pk_kit(bx+18,pk_y+12,ps_decor.display_left_kit);
+    const int l_tag_x=bx+35;
+    const int l_pips_x=l_tag_x+tag_w+6;
     label(dc,pk_card.left_team_tag,l_tag_x,pk_y+10,tag_w,18,13,
           rtl ? RGB(255,168,156) : RGB(142,218,255),true,centered,true);
-    const auto draw_pip=[&](int px_p,int py_p,ClassicPkPipKind pk,bool is_active_slot) {
-     const auto tst=(pk==ClassicPkPipKind::scored) ? ClassicPkTallyState::scored
-      : (pk==ClassicPkPipKind::missed ? ClassicPkTallyState::missed : ClassicPkTallyState::pending);
-     const COLORREF pbg=pk==ClassicPkPipKind::scored ? RGB(22,82,56)
-                      : (pk==ClassicPkPipKind::missed ? RGB(96,28,34) : RGB(22,42,56));
-     const COLORREF pbd=(pk==ClassicPkPipKind::pending && is_active_slot) ? gold
-                      : (pk==ClassicPkPipKind::scored ? RGB(96,224,152)
-                      : (pk==ClassicPkPipKind::missed ? RGB(240,108,104) : RGB(84,124,144)));
-     const COLORREF pfg=pk==ClassicPkPipKind::scored ? RGB(190,255,212)
-                      : (pk==ClassicPkPipKind::missed ? RGB(255,196,196) : RGB(165,192,204));
+    const auto draw_pip=[&](int px_p,int py_p,ClassicPkTallyState tst,bool is_active_slot) {
+     const COLORREF pbg=tst==ClassicPkTallyState::scored ? RGB(22,82,56)
+                      : (tst==ClassicPkTallyState::missed ? RGB(96,28,34) : RGB(22,42,56));
+     const COLORREF pbd=(tst==ClassicPkTallyState::pending && is_active_slot) ? gold
+                      : (tst==ClassicPkTallyState::scored ? RGB(96,224,152)
+                      : (tst==ClassicPkTallyState::missed ? RGB(240,108,104) : RGB(84,124,144)));
+     const COLORREF pfg=tst==ClassicPkTallyState::scored ? RGB(190,255,212)
+                      : (tst==ClassicPkTallyState::missed ? RGB(255,196,196)
+                      : (is_active_slot ? gold : RGB(165,192,204)));
      fill(dc,px_p,py_p,pip_s,pip_s,pbg);
      outline(dc,px_p,py_p,pip_s,pip_s,pbd,1);
-     if(pk==ClassicPkPipKind::scored) {
+     if(tst==ClassicPkTallyState::scored) {
       disc(dc,px_p+pip_s/2,py_p+pip_s/2,6,pfg);
       disc(dc,px_p+pip_s/2,py_p+pip_s/2,2,pbg);
+     } else if(tst==ClassicPkTallyState::pending && is_active_slot) {
+      label(dc,ps_decor.active_pip_glyph,px_p+1,py_p+1,pip_s-2,pip_s-2,15,pfg,true,DT_CENTER|DT_TOP,true);
      }
      else label(dc,std::wstring(1u,classic_pk_dot_glyph(tst)),px_p+1,py_p+2,pip_s-2,pip_s-4,14,pfg,true,DT_CENTER|DT_TOP,true);
     };
     for(std::size_t i=0u;i<5u;++i) {
      draw_pip(l_pips_x+static_cast<int>(i)*(pip_s+pip_gap),pk_y+7,
-              pk_card.display_left_pips[i],i==pk_decor.active_round_pip_index);
+              ps_decor.display_left_pips[i],i==ps_decor.active_pip_index);
     }
-    const int r_tag_x=bx+bw-22-tag_w;
-    const int r_pips_x=r_tag_x-8-(5*pip_s+4*pip_gap);
+    draw_pk_kit(bx+bw-32,pk_y+12,ps_decor.display_right_kit);
+    const int r_tag_x=bx+bw-35-tag_w;
+    const int r_pips_x=r_tag_x-6-(5*pip_s+4*pip_gap);
     label(dc,pk_card.right_team_tag,r_tag_x,pk_y+10,tag_w,18,13,
           rtl ? RGB(142,218,255) : RGB(255,168,156),true,centered,true);
     for(std::size_t i=0u;i<5u;++i) {
      draw_pip(r_pips_x+static_cast<int>(i)*(pip_s+pip_gap),pk_y+7,
-              pk_card.display_right_pips[i],i==pk_decor.active_round_pip_index);
+              ps_decor.display_right_pips[i],i==ps_decor.active_pip_index);
     }
 
     // Kicker vs Rival Keeper Clash Boxes
@@ -5989,13 +6034,13 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
      label(dc,lbl,dx+8,dir_y+18,btn_w-16,26,16,sel ? gold : paper,true,centered,true);
     }
 
-    // Pressure & Accuracy Banner Box
-    const int pr_y=by+272,pr_h=126;
+    // Pressure, Stamina/Tech Pills & Accuracy Banner Box
+    const int pr_y=by+268,pr_h=130;
     fill(dc,bx+18,pr_y,bw-36,pr_h,RGB(16,36,50));
     outline(dc,bx+18,pr_y,bw-36,pr_h,RGB(68,112,136),1);
-    label(dc,pk_card.pressure_banner,bx+28,pr_y+16,bw-56,22,13,paper,true,centered,true);
+    label(dc,pk_card.pressure_banner,bx+28,pr_y+10,bw-56,20,13,paper,true,centered,true);
 
-    const int bar_x=bx+34,bar_y=pr_y+54,bar_w=bw-68,bar_h=20;
+    const int bar_x=bx+34,bar_y=pr_y+36,bar_w=bw-68,bar_h=16;
     const unsigned left_v=rtl ? pk_card.keeper_read_pct : pk_card.accuracy_pct;
     const unsigned tot_v=std::max<unsigned>(1u,unsigned(pk_card.accuracy_pct)+unsigned(pk_card.keeper_read_pct));
     const int left_fill=std::clamp(static_cast<int>((unsigned(bar_w)*left_v)/tot_v),20,bar_w-20);
@@ -6004,10 +6049,25 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
     fill(dc,bar_x+left_fill,bar_y,bar_w-left_fill,bar_h,rtl ? kick_c : keep_c);
     outline(dc,bar_x,bar_y,bar_w,bar_h,RGB(178,208,224),1);
     fill(dc,bar_x+left_fill-1,bar_y-2,2,bar_h+4,paper);
-    label(dc,pk_decor.aim_zone_summary,bx+28,pr_y+88,bw-56,20,12,gold,true,centered,true);
+    const int st_y=pr_y+60,st_h=26,st_gap=12;
+    const int st_w=(bw-68-st_gap)/2;
+    const int st_lx=bx+34,st_rx=st_lx+st_w+st_gap;
+    const int kick_px=rtl ? st_rx : st_lx;
+    const int keep_px=rtl ? st_lx : st_rx;
+    fill(dc,kick_px,st_y,st_w,st_h,RGB(18,52,72));
+    outline(dc,kick_px,st_y,st_w,st_h,RGB(96,196,246),1);
+    label(dc,ps_decor.kicker_stamina_tech_pill,kick_px+6,st_y+4,st_w-12,18,11,RGB(164,230,255),true,centered,true);
+    fill(dc,keep_px,st_y,st_w,st_h,RGB(62,26,34));
+    outline(dc,keep_px,st_y,st_w,st_h,RGB(236,118,112),1);
+    label(dc,ps_decor.keeper_stamina_tech_pill,keep_px+6,st_y+4,st_w-12,18,11,RGB(255,188,182),true,centered,true);
+    label(dc,pk_decor.aim_zone_summary,bx+28,pr_y+95,bw-56,20,12,gold,true,centered,true);
 
-    fill(dc,bx+12,by+bh-24,bw-24,18,RGB(14,32,44));
-    label(dc,pk_decor.aim_footer_hint,bx+16,by+bh-22,bw-32,16,11,RGB(187,212,198),false,centered,true);
+    const int hint_w=std::min(bw-36,440);
+    const int hint_x=bx+(bw-hint_w)/2;
+    const int hint_y=by+bh-28;
+    fill(dc,hint_x,hint_y,hint_w,22,RGB(20,56,46));
+    outline(dc,hint_x,hint_y,hint_w,22,gold,1);
+    label(dc,ps_decor.quick_aim_hint_pill,hint_x+8,hint_y+3,hint_w-16,16,11,gold,true,centered,true);
    }
   }
   {
@@ -9280,7 +9340,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
   bool launch_muted_preview=false,launch_stats_compare_preview=false,launch_keybinds_preview=false;
   bool launch_save_browser_preview=false,launch_mod_browser_preview=false,launch_frontend_preview=false,launch_campaign_bracket_preview=false,launch_codex_preview=false,launch_password_preview=false;
-  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_special_picker_preview=false,launch_pause_menu_preview=false,launch_pk_shootout_preview=false,launch_story_cutscene_preview=false,launch_result_xp_preview=false,launch_perf_hud_preview=false,launch_debug_overlay_preview=false;
+  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_special_picker_preview=false,launch_pause_menu_preview=false,launch_pk_shootout_preview=false,launch_penalty_scoreboard_preview=false,launch_story_cutscene_preview=false,launch_result_xp_preview=false,launch_perf_hud_preview=false,launch_debug_overlay_preview=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -9367,6 +9427,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
     launch_restart_preview=*parsed;
    }
    else if(option==L"--preview-pk-shootout" && !launch_pk_shootout_preview)launch_pk_shootout_preview=true;
+   else if(option==L"--preview-penalty-scoreboard" && !launch_penalty_scoreboard_preview)launch_penalty_scoreboard_preview=true;
    else if(option==L"--preview-pause-menu" && !launch_pause_menu_preview)launch_pause_menu_preview=true;
    else if(option==L"--preview-story-cutscene" && !launch_story_cutscene_preview)launch_story_cutscene_preview=true;
    else if(option==L"--preview-result-xp" && !launch_result_xp_preview)launch_result_xp_preview=true;
@@ -9581,7 +9642,10 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   if(launch_action_menu_preview)app->extras.set_preview_action_menu(true);
   if(launch_special_picker_preview)app->preview_special_picker=true;
   if(launch_pause_menu_preview){app->paused=true;app->preview_pause_menu=true;}
-  if(launch_pk_shootout_preview)app->extras.set_preview_pk_shootout(true);
+  if(launch_pk_shootout_preview || launch_penalty_scoreboard_preview) {
+   app->extras.set_preview_pk_shootout(true);
+   if(launch_penalty_scoreboard_preview)app->preview_penalty_scoreboard=true;
+  }
   if(launch_story_cutscene_preview){app->extras.set_preview_story_cutscene(true);app->host_audio.trigger_bgm_duck(45u,2662,12u);}
   if(launch_result_xp_preview) {
    app->preview_result_xp=true;

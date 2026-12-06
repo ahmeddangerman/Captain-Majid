@@ -6887,6 +6887,23 @@ struct ClassicPeriodBannerDecorView {
     std::array<ClassicPeriodBannerFooterPill, 3> footer_pills{};
 };
 
+struct ClassicStageKitPair {
+    ClassicTeamKit home_kit{};
+    ClassicTeamKit away_kit{};
+};
+
+inline ClassicStageKitPair resolve_classic_stage_kits(
+    std::uint8_t stage0,
+    const ClassicSpritePackRenderer* sprite_pack) noexcept {
+    const std::uint8_t stg0 = std::min<std::uint8_t>(stage0, 33u);
+    const std::uint8_t away_id = static_cast<std::uint8_t>(
+        (static_cast<unsigned>(stg0) + 3u) % classic_team_kit_count);
+    ClassicStageKitPair out{};
+    out.home_kit = sprite_pack ? sprite_pack->team_kit(0u, false) : default_team_kit(0u, false);
+    out.away_kit = sprite_pack ? sprite_pack->team_kit(away_id, away_id == 0u) : default_team_kit(away_id, away_id == 0u);
+    return out;
+}
+
 inline ClassicPeriodBannerDecorView build_classic_period_banner_decor_view(
     const ClassicPeriodBannerDecorInput& input) {
     ClassicPeriodBannerDecorView out{};
@@ -6929,14 +6946,9 @@ inline ClassicPeriodBannerDecorView build_classic_period_banner_decor_view(
         break;
     }
 
-    const std::uint8_t away_id = static_cast<std::uint8_t>(
-        (static_cast<unsigned>(stg0) + 3u) % classic_team_kit_count);
-    out.home_kit = input.sprite_pack
-        ? input.sprite_pack->team_kit(0u, false)
-        : default_team_kit(0u, false);
-    out.away_kit = input.sprite_pack
-        ? input.sprite_pack->team_kit(away_id, away_id == 0u)
-        : default_team_kit(away_id, away_id == 0u);
+    const auto kits = resolve_classic_stage_kits(stg0, input.sprite_pack);
+    out.home_kit = kits.home_kit;
+    out.away_kit = kits.away_kit;
     out.display_left_kit = rtl ? out.away_kit : out.home_kit;
     out.display_right_kit = rtl ? out.home_kit : out.away_kit;
 
@@ -7086,14 +7098,9 @@ inline ClassicKickoffDecorView build_classic_kickoff_decor_view(
     out.cup_index = cup_idx;
     out.keeper_rating = static_cast<std::uint8_t>(std::min<unsigned>(99u, 64u + stg0));
 
-    const std::uint8_t away_id = static_cast<std::uint8_t>(
-        (static_cast<unsigned>(stg0) + 3u) % classic_team_kit_count);
-    out.home_kit = input.sprite_pack
-        ? input.sprite_pack->team_kit(0u, false)
-        : default_team_kit(0u, false);
-    out.away_kit = input.sprite_pack
-        ? input.sprite_pack->team_kit(away_id, away_id == 0u)
-        : default_team_kit(away_id, away_id == 0u);
+    const auto kits = resolve_classic_stage_kits(stg0, input.sprite_pack);
+    out.home_kit = kits.home_kit;
+    out.away_kit = kits.away_kit;
     out.display_left_kit = rtl ? out.away_kit : out.home_kit;
     out.display_right_kit = rtl ? out.home_kit : out.away_kit;
 
@@ -7191,6 +7198,126 @@ inline ClassicKickoffDecorView build_classic_kickoff_decor_view(
 
     out.bottom_controls_hint = std::wstring(classic_cutin_pick(
         lang, L"T: Tactics  \u00B7  F6: Shader", L"\u202AT\u202C: \u0627\u0644\u062E\u0637\u0637  \u00B7  \u202AF6\u202C: \u0627\u0644\u0645\u0638\u0647\u0631", L"T: \u4F5C\u6226  \u00B7  F6: \u63CF\u753B"));
+
+    return out;
+}
+
+struct ClassicPenaltyScoreboardDecorInput {
+    bool active = false;
+    bool suppressed_by_modal = false;
+    bool suppress_on_original_render_check = false;
+    bool sudden_death = false;
+    bool home_kicking = true;
+    std::uint8_t stage0 = 0u;
+    std::uint8_t round_number = 1u;
+    std::uint8_t home_scored = 0u;
+    std::uint8_t away_scored = 0u;
+    std::array<ClassicPkTallyState, 5> home_pips_logical{};
+    std::array<ClassicPkTallyState, 5> away_pips_logical{};
+    std::uint16_t kicker_stamina = 720u;
+    std::uint8_t kicker_accuracy_pct = 74u;
+    std::uint16_t keeper_stamina = 720u;
+    std::uint8_t keeper_read_pct = 48u;
+    const ClassicSpritePackRenderer* sprite_pack{nullptr};
+    ClassicLanguage language = ClassicLanguage::english;
+};
+
+struct ClassicPenaltyScoreboardDecorView {
+    bool active = false;
+    bool right_to_left = false;
+    bool active_edge_on_right = false;
+    bool sudden_death = false;
+    std::uint8_t active_pip_index = 0u;
+    ClassicTeamKit home_kit{};
+    ClassicTeamKit away_kit{};
+    ClassicTeamKit display_left_kit{};
+    ClassicTeamKit display_right_kit{};
+    std::array<ClassicPkTallyState, 5> display_left_pips{};
+    std::array<ClassicPkTallyState, 5> display_right_pips{};
+    std::wstring header_title{};
+    std::wstring running_score_badge{};
+    std::wstring active_pip_glyph{};
+    std::wstring kicker_stamina_tech_pill{};
+    std::wstring keeper_stamina_tech_pill{};
+    std::wstring quick_aim_hint_pill{};
+    std::wstring set_piece_tactical_pill{};
+};
+
+inline ClassicPenaltyScoreboardDecorView build_classic_penalty_scoreboard_decor_view(
+    const ClassicPenaltyScoreboardDecorInput& input) {
+    ClassicPenaltyScoreboardDecorView out{};
+    if (!input.active || input.suppressed_by_modal || input.suppress_on_original_render_check) {
+        return out;
+    }
+
+    const ClassicLanguage lang = input.language;
+    const bool rtl = is_classic_rtl(lang);
+    const auto wrap_bidi = [&](const std::wstring& s) -> std::wstring {
+        return rtl ? (L"\u202A" + s + L"\u202C") : s;
+    };
+
+    out.active = true;
+    out.right_to_left = rtl;
+    out.active_edge_on_right = rtl;
+    out.sudden_death = input.sudden_death;
+
+    const std::uint8_t logical_pip = static_cast<std::uint8_t>(std::min<unsigned>(
+        4u, input.round_number > 0u ? static_cast<unsigned>(input.round_number - 1u) : 0u));
+    out.active_pip_index = rtl ? static_cast<std::uint8_t>(4u - logical_pip) : logical_pip;
+
+    const auto matchup = resolve_classic_stage_kits(input.stage0, input.sprite_pack);
+    out.home_kit = matchup.home_kit;
+    out.away_kit = matchup.away_kit;
+    out.display_left_kit = rtl ? matchup.away_kit : matchup.home_kit;
+    out.display_right_kit = rtl ? matchup.home_kit : matchup.away_kit;
+
+    for (std::size_t i = 0u; i < 5u; ++i) {
+        if (rtl) {
+            out.display_left_pips[i] = input.away_pips_logical[4u - i];
+            out.display_right_pips[i] = input.home_pips_logical[4u - i];
+        } else {
+            out.display_left_pips[i] = input.home_pips_logical[i];
+            out.display_right_pips[i] = input.away_pips_logical[i];
+        }
+    }
+
+    if (input.sudden_death) {
+        out.header_title = std::wstring(classic_cutin_pick(
+            lang, L"SUDDEN DEATH", L"\u0627\u0644\u062D\u0633\u0645 \u0627\u0644\u0645\u0628\u0627\u0634\u0631", L"\u30B5\u30C9\u30F3\u30C7\u30B9"));
+    } else {
+        out.header_title = std::wstring(classic_cutin_pick(
+            lang, L"PENALTY SHOOTOUT", L"\u0631\u0643\u0644\u0627\u062A \u0627\u0644\u062A\u0631\u062C\u064A\u062D", L"\uFF30\uFF2B\u6226"));
+    }
+
+    const std::wstring score_pair = rtl
+        ? (std::to_wstring(input.away_scored) + L" : " + std::to_wstring(input.home_scored))
+        : (std::to_wstring(input.home_scored) + L" : " + std::to_wstring(input.away_scored));
+    out.running_score_badge = std::wstring(classic_cutin_pick(
+        lang, L"PK ", L"\u062A\u0631\u062C\u064A\u062D ", L"\uFF30\uFF2B\u6226 ")) + wrap_bidi(score_pair);
+
+    out.active_pip_glyph = L"\u00B7";
+
+    out.kicker_stamina_tech_pill = std::wstring(classic_cutin_pick(
+        lang, L"Kicker \u00B7 Acc ", L"\u0627\u0644\u0645\u0633\u062F\u062F \u00B7 \u062F\u0642\u0629 ", L"\u30AD\u30C3\u30AB\u30FC \u00B7 \u7CBE\u5EA6 ")) +
+        wrap_bidi(std::to_wstring(input.kicker_accuracy_pct) + L"%") +
+        std::wstring(classic_cutin_pick(lang, L" \u00B7 Guts ", L" \u00B7 \u0637\u0627\u0642\u0629 ", L" \u00B7 \u30AC\u30C3\u30C4 ")) +
+        wrap_bidi(std::to_wstring(input.kicker_stamina));
+
+    out.keeper_stamina_tech_pill = std::wstring(classic_cutin_pick(
+        lang, L"Keeper \u00B7 Dive ", L"\u0627\u0644\u062D\u0627\u0631\u0633 \u00B7 \u062A\u0648\u0642\u0639 ", L"\u30AD\u30FC\u30D1\u30FC \u00B7 \u8AAD\u307F ")) +
+        wrap_bidi(std::to_wstring(input.keeper_read_pct) + L"%") +
+        std::wstring(classic_cutin_pick(lang, L" \u00B7 Guts ", L" \u00B7 \u0637\u0627\u0642\u0629 ", L" \u00B7 \u30AC\u30C3\u30C4 ")) +
+        wrap_bidi(std::to_wstring(input.keeper_stamina));
+
+    out.quick_aim_hint_pill = std::wstring(classic_cutin_pick(
+        lang,
+        L"Select Aim [Arrows + Z/Enter]",
+        L"\u0627\u062E\u062A\u0631 \u0627\u0644\u0632\u0627\u0648\u064A\u0629  \u00B7  \u0627\u0644\u0623\u0633\u0647\u0645 + \u202A[Z/Enter]\u202C",
+        L"\u72D9\u3044\u3092\u6C7A\u5B9A [\u77E2\u5370 + Z/Enter]"));
+
+    out.set_piece_tactical_pill = std::wstring(classic_cutin_pick(
+        lang, L"Kick Order ", L"\u062A\u0631\u062A\u064A\u0628 \u0627\u0644\u062A\u0633\u062F\u064A\u062F ", L"\u8E74\u308B\u9806\u756A ")) +
+        wrap_bidi(std::to_wstring(std::max<unsigned>(1u, input.round_number)) + (input.sudden_death ? L" SD" : L"/5"));
 
     return out;
 }

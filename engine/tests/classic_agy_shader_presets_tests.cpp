@@ -7129,6 +7129,83 @@ void test_sprint12_wave_a_kickoff_decor() {
     }
 }
 
+void test_sprint12_wave_b_penalty_scoreboard_decor() {
+    ++g_groups;
+
+    // 1. Inactive, modal-suppressed & Original render-check bypass.
+    {
+        captain::ClassicPenaltyScoreboardDecorInput off_in{};
+        off_in.active = false;
+        CHECK(!captain::build_classic_penalty_scoreboard_decor_view(off_in).active);
+
+        captain::ClassicPenaltyScoreboardDecorInput mod_in{};
+        mod_in.active = true;
+        mod_in.suppressed_by_modal = true;
+        CHECK(!captain::build_classic_penalty_scoreboard_decor_view(mod_in).active);
+
+        captain::ClassicPenaltyScoreboardDecorInput orig_in{};
+        orig_in.active = true;
+        orig_in.suppress_on_original_render_check = true;
+        CHECK(!captain::build_classic_penalty_scoreboard_decor_view(orig_in).active);
+    }
+
+    // 2. EN/AR(RTL)/JA Penalty Shootout & Sudden Death + mirrored kits/pips + stamina/tech & quick-aim pills.
+    {
+        captain::ClassicPenaltyScoreboardDecorInput in{};
+        in.active = true;
+        in.stage0 = 1u;
+        in.round_number = 4u;
+        in.home_scored = 2u;
+        in.away_scored = 1u;
+        in.home_pips_logical = {
+            captain::ClassicPkTallyState::scored, captain::ClassicPkTallyState::missed,
+            captain::ClassicPkTallyState::scored, captain::ClassicPkTallyState::pending,
+            captain::ClassicPkTallyState::pending};
+        in.away_pips_logical = {
+            captain::ClassicPkTallyState::scored, captain::ClassicPkTallyState::missed,
+            captain::ClassicPkTallyState::missed, captain::ClassicPkTallyState::pending,
+            captain::ClassicPkTallyState::pending};
+        in.kicker_stamina = 680u;
+        in.kicker_accuracy_pct = 78u;
+        in.keeper_stamina = 710u;
+        in.keeper_read_pct = 46u;
+
+        in.language = captain::ClassicLanguage::english;
+        const auto en = captain::build_classic_penalty_scoreboard_decor_view(in);
+        CHECK(en.active && !en.right_to_left && !en.active_edge_on_right);
+        CHECK(en.active_pip_index == 3u);
+        CHECK(en.header_title == L"PENALTY SHOOTOUT");
+        CHECK(en.display_left_pips[2] == captain::ClassicPkTallyState::scored);
+        CHECK(en.display_right_pips[2] == captain::ClassicPkTallyState::missed);
+        CHECK(en.display_left_kit.jersey_primary.r == en.home_kit.jersey_primary.r &&
+              en.display_left_kit.jersey_primary.b == en.home_kit.jersey_primary.b);
+        CHECK(en.kicker_stamina_tech_pill.find(L"78%") != std::wstring::npos);
+        CHECK(en.keeper_stamina_tech_pill.find(L"710") != std::wstring::npos);
+        CHECK(en.quick_aim_hint_pill.find(L"[Arrows + Z/Enter]") != std::wstring::npos);
+
+        in.language = captain::ClassicLanguage::arabic;
+        const auto ar = captain::build_classic_penalty_scoreboard_decor_view(in);
+        CHECK(ar.active && ar.right_to_left && ar.active_edge_on_right);
+        CHECK(ar.active_pip_index == 1u);
+        CHECK(ar.display_left_pips[2] == captain::ClassicPkTallyState::missed);
+        CHECK(ar.display_right_pips[2] == captain::ClassicPkTallyState::scored);
+        CHECK(ar.display_left_kit.jersey_primary.r == ar.away_kit.jersey_primary.r &&
+              ar.display_left_kit.jersey_primary.b == ar.away_kit.jersey_primary.b);
+        CHECK(ar.running_score_badge.find(L'\u202A') != std::wstring::npos);
+        CHECK(ar.running_score_badge.find(L"1 : 2") != std::wstring::npos);
+        CHECK(ar.quick_aim_hint_pill.find(L"\u202A[Z/Enter]\u202C") != std::wstring::npos);
+
+        in.sudden_death = true;
+        in.round_number = 6u;
+        in.language = captain::ClassicLanguage::japanese;
+        const auto ja_sd = captain::build_classic_penalty_scoreboard_decor_view(in);
+        CHECK(ja_sd.active && ja_sd.sudden_death);
+        CHECK(ja_sd.active_pip_index == 4u);
+        CHECK(ja_sd.header_title == L"\u30B5\u30C9\u30F3\u30C7\u30B9");
+        CHECK(ja_sd.quick_aim_hint_pill.find(L"Z/Enter") != std::wstring::npos);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -7227,6 +7304,7 @@ int main() {
         test_sprint11_wave_c_widescreen_side_rail_decor();
         test_sprint11_wave_d_period_banner_decor();
         test_sprint12_wave_a_kickoff_decor();
+        test_sprint12_wave_b_penalty_scoreboard_decor();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;
