@@ -9386,6 +9386,97 @@ class QtSmokeTests(unittest.TestCase):
             self.assertEqual(sw.dry_run_status_label.text(), "Dry-Run: -")
             srv.close()
 
+    def test_qt_sprint6_wave_d_dry_run_shader_and_replay_fx_delta_pull(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+
+        # Classic Original mode -> Dry-Run Shader locks (-32001), Pull Replay FX Delta stays allowed read-only
+        srv_orig = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv_orig.port)
+            sw.connect_client()
+            self.app.processEvents()
+            res_lock = sw.dry_run_selected_mod_shader("night_stadium_bloom.glsl")
+            self.assertFalse(res_lock["ok"])
+            self.assertEqual(res_lock["code"], -32001)
+            self.assertIn("-32001", sw.dry_run_status_label.text())
+            self.assertTrue(sw.pull_replay_fx_delta_button.isEnabled())
+            orig_delta = sw.pull_replay_fx_delta(limit=2)
+            self.assertTrue(orig_delta["ok"])
+            self.assertEqual(orig_delta["added_count"], 2)
+            self.assertEqual(orig_delta["last_sequence"], 20)
+        finally:
+            sw.disconnect_client()
+            self.assertIsNone(sw._last_replay_fx_sequence)
+            self.assertEqual(sw._replay_fx_delta_keyframes, [])
+            srv_orig.close()
+
+        # Modern Rebirth host -> Dry-Run Shader button + invalid reject counters + multi-batch Replay FX Delta pull
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertFalse(srv.custom_shader_active)
+
+            # Click Dry-Run Shader button -> validates selected mod shader without activating it
+            sw.dry_run_shader_button.click()
+            self.app.processEvents()
+            self.assertIn("Dry-Run Shader PASS", sw.dry_run_status_label.text())
+            self.assertIn("no live shader mutated", sw.dry_run_status_label.text())
+            self.assertFalse(srv.custom_shader_active)
+            self.assertGreaterEqual(srv.dry_run_passed_count, 1)
+
+            bad_sh = sw.dry_run_selected_mod_shader("../invalid_shader.glsl")
+            self.assertFalse(bad_sh["ok"])
+            self.assertEqual(bad_sh["code"], -32602)
+            self.assertIn("Dry-Run Shader FAIL (-32602)", sw.dry_run_status_label.text())
+            self.assertFalse(srv.custom_shader_active)
+            self.assertGreaterEqual(srv.dry_run_rejected_count, 1)
+            self.assertIn(f"pass={srv.dry_run_passed_count},reject={srv.dry_run_rejected_count}", sw.hot_reload_telemetry_label.text())
+
+            # Incremental Pull Replay FX Delta batches: [10, 20] -> [30, 40] -> []
+            d1 = sw.pull_replay_fx_delta(limit=2)
+            self.assertTrue(d1["ok"])
+            self.assertEqual([k["sequence"] for k in d1["keyframes"]], [10, 20])
+            self.assertEqual(sw._last_replay_fx_sequence, 20)
+
+            d2 = sw.pull_replay_fx_delta(limit=2)
+            self.assertTrue(d2["ok"])
+            self.assertEqual([k["sequence"] for k in d2["keyframes"]], [30, 40])
+            self.assertEqual(d2["total_merged"], 4)
+            self.assertEqual(sw._last_replay_fx_sequence, 40)
+
+            d3 = sw.pull_replay_fx_delta(limit=64)
+            self.assertTrue(d3["ok"])
+            self.assertEqual(d3["added_count"], 0)
+            self.assertEqual(d3["total_merged"], 4)
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            self.assertIsNone(sw._last_replay_fx_sequence)
+            self.assertEqual(sw._replay_fx_delta_keyframes, [])
+            srv.close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

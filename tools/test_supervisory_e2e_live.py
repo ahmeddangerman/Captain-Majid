@@ -468,6 +468,7 @@ def verify_live_host(
         for lock_fn_name, lock_fn in (
             ("reset_profiler_original_lockout", lambda: client.reset_profiler_metrics()),
             ("shader_name_original_lockout", lambda: client.set_custom_shader(shader_name="retro_scanlines_vignette.glsl")),
+            ("shader_name_dry_run_original_lockout", lambda: client.set_custom_shader(shader_name="retro_scanlines_vignette.glsl", dry_run=True)),
         ):
             locked_ok = True
             try:
@@ -1167,7 +1168,30 @@ def verify_live_host(
             if int((client_sc.get_telemetry().get("hot_reload") or {}).get("generation", 0) or 0) != hr_gen_before:
                 raise AssertionError(f"{exe_path.name} reload_mod_pack(dry_run=True) mutated hot_reload.generation")
 
+            # Sprint 6 Wave D: live dry_run_passed_count / dry_run_rejected_count telemetry & manifest counters
+            hr_dr = (client_sc.get_telemetry().get("hot_reload") or {})
+            mf_dr = client_sc.get_foundation_manifest()
+            pass_cnt = int(hr_dr.get("dry_run_passed_count", -1))
+            rej_before = int(hr_dr.get("dry_run_rejected_count", -1))
+            if pass_cnt < 3 or rej_before < 1:
+                raise AssertionError(f"{exe_path.name} expected dry_run_passed_count>=3 & dry_run_rejected_count>=1, got {hr_dr}")
+            if int(mf_dr.get("dry_run_passed_count", -1)) != pass_cnt or int(mf_dr.get("dry_run_rejected_count", -1)) != rej_before:
+                raise AssertionError(f"{exe_path.name} manifest dry_run counters mismatch hot_reload: mf={mf_dr} hr={hr_dr}")
+            try:
+                client_sc.set_custom_shader(shader_name="../escape_dry_run.glsl", dry_run=True)
+            except studio.SupervisoryRpcError as exc:
+                if exc.code != -32602:
+                    raise AssertionError(f"{exe_path.name} bad shader dry_run expected -32602, got {exc}") from exc
+            else:
+                raise AssertionError(f"{exe_path.name} accepted traversal shader dry_run")
+            rej_after = int(((client_sc.get_telemetry().get("hot_reload") or {}).get("dry_run_rejected_count", -1)))
+            if rej_after != rej_before + 1:
+                raise AssertionError(f"{exe_path.name} expected dry_run_rejected_count to increment to {rej_before + 1}, got {rej_after}")
+            if (client_sc.get_telemetry().get("custom_shader") or {}).get("path") != cs_before:
+                raise AssertionError(f"{exe_path.name} rejected shader dry_run mutated active shader")
+
             client_sc.reset_fx_scene()
+            results["dry_run_counters_verified"] = True
             results["dry_run_validation_supported"] = True
             results["ecs_entity_summary_supported"] = True
             results["fx_scene_digest_verified"] = True
@@ -1844,6 +1868,34 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             rl_dr = client.reload_mod_pack(REPO_ROOT / "examples" / "rebirth_showcase_kit", dry_run=True)
             self.assertTrue(rl_dr["dry_run"])
             self.assertEqual(client.get_telemetry()["hot_reload"]["generation"], gen0)
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint6_wave_d_dry_run_counters_and_delta_pull_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            sh_ok = client.set_custom_shader(shader_name="night_stadium_bloom.glsl", dry_run=True)
+            self.assertTrue(sh_ok["dry_run"])
+            self.assertTrue(sh_ok["validation_ok"])
+            with self.assertRaises(studio.SupervisoryRpcError) as bad_ctx:
+                client.set_custom_shader(shader_name="../escape.glsl", dry_run=True)
+            self.assertEqual(bad_ctx.exception.code, -32602)
+            hr = client.get_telemetry()["hot_reload"]
+            self.assertEqual(hr["dry_run_passed_count"], 1)
+            self.assertEqual(hr["dry_run_rejected_count"], 1)
+            self.assertFalse(client.get_telemetry()["custom_shader"]["active"])
         finally:
             client.disconnect()
             srv.close()

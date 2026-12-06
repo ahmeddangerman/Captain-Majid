@@ -24280,6 +24280,8 @@ def _qt_types():
             self._last_ecs_snapshot: dict[str, Any] | None = None
             self._last_ecs_summary: dict[str, Any] | None = None
             self._last_replay_kf_count: int = 0
+            self._last_replay_fx_sequence: int | None = None
+            self._replay_fx_delta_keyframes: list[dict[str, Any]] = []
             self._last_shader_uniforms: dict[str, Any] | None = None
             self._emitter_profiles: list[dict[str, Any]] = []
             self._pitch_zones: list[dict[str, Any]] = []
@@ -24442,10 +24444,13 @@ def _qt_types():
             tl_hdr = QHBoxLayout()
             self.refresh_timeline_button = QPushButton("Refresh Event Trace")
             self.refresh_timeline_button.clicked.connect(lambda: self.refresh_event_trace())
+            self.pull_replay_fx_delta_button = QPushButton("Pull Replay FX Delta")
+            self.pull_replay_fx_delta_button.clicked.connect(lambda: self.pull_replay_fx_delta())
             self.auto_timeline_check = QCheckBox("Auto")
             self.auto_timeline_check.setChecked(True)
             self.timeline_status_label = QLabel("Idle")
             tl_hdr.addWidget(self.refresh_timeline_button)
+            tl_hdr.addWidget(self.pull_replay_fx_delta_button)
             tl_hdr.addWidget(self.auto_timeline_check)
             tl_hdr.addWidget(self.timeline_status_label, 1)
             tl_layout.addLayout(tl_hdr)
@@ -24588,11 +24593,14 @@ def _qt_types():
             self.mod_shader_combo.addItem("(no mod shaders)", "")
             self.apply_mod_shader_button = QPushButton("Apply Mod Shader")
             self.apply_mod_shader_button.clicked.connect(lambda: self.apply_selected_mod_shader())
+            self.dry_run_shader_button = QPushButton("Dry-Run Shader")
+            self.dry_run_shader_button.clicked.connect(lambda: self.dry_run_selected_mod_shader())
             self.reset_profiler_button = QPushButton("Reset Profiler")
             self.reset_profiler_button.clicked.connect(lambda: self.reset_profiler_metrics())
             mod_shader_row.addWidget(QLabel("Mod Shader Catalog"))
             mod_shader_row.addWidget(self.mod_shader_combo, 1)
             mod_shader_row.addWidget(self.apply_mod_shader_button)
+            mod_shader_row.addWidget(self.dry_run_shader_button)
             mod_shader_row.addWidget(self.reset_profiler_button)
             ctrl_layout.addLayout(mod_shader_row)
 
@@ -24781,6 +24789,7 @@ def _qt_types():
             self.refresh_button.setEnabled(connected)
             self.subscribe_check.setEnabled(connected)
             self.refresh_timeline_button.setEnabled(connected)
+            self.pull_replay_fx_delta_button.setEnabled(connected)
             self.refresh_ecs_button.setEnabled(connected)
             self.controls_group.setEnabled(can_mutate)
             has_emitters = len(self._emitter_profiles) > 0
@@ -25035,6 +25044,8 @@ def _qt_types():
             self._last_ecs_summary = None
             self._sync_manifest_presets(None)
             self._last_replay_kf_count = 0
+            self._last_replay_fx_sequence = None
+            self._replay_fx_delta_keyframes = []
             self._last_shader_uniforms = None
             self._emitter_profiles = []
             self._pitch_zones = []
@@ -25847,6 +25858,148 @@ def _qt_types():
             if res is not None:
                 self.refresh_telemetry()
             return res
+
+        def dry_run_selected_mod_shader(self, shader_name: str | None = None) -> dict[str, Any]:
+            if not self.client.connected:
+                msg = "Dry-Run Shader: not connected"
+                self.status_label.setText(msg)
+                self.dry_run_status_label.setText(f"Dry-Run Shader FAIL: {msg}")
+                return {"ok": False, "error": msg, "dry_run": True}
+            eff_name = str(shader_name if shader_name is not None else (self.mod_shader_combo.currentData() or "")).strip()
+            if not eff_name:
+                msg = "no mod shader selected"
+                self.status_label.setText(f"Dry-Run Shader FAIL: {msg}")
+                self.dry_run_status_label.setText(f"Dry-Run Shader FAIL: {msg}")
+                return {"ok": False, "error": msg, "dry_run": True}
+            try:
+                res = self.client.set_custom_shader(shader_name=eff_name, dry_run=True)
+            except SupervisoryRpcError as exc:
+                self.last_error_text = str(exc)
+                self.status_label.setText(str(exc))
+                if exc.is_original_locked_out:
+                    self._sync_controls_lock_state(connected=True, locked=True)
+                else:
+                    self.refresh_telemetry()
+                hr_fail = (
+                    self._last_telemetry_snap.get("hot_reload")
+                    if isinstance(self._last_telemetry_snap, dict)
+                    and isinstance(self._last_telemetry_snap.get("hot_reload"), dict)
+                    else {}
+                )
+                self.dry_run_status_label.setText(f"Dry-Run Shader FAIL ({exc.code}): {exc}")
+                return {
+                    "ok": False,
+                    "dry_run": True,
+                    "shader_name": eff_name,
+                    "code": exc.code,
+                    "error": str(exc),
+                    "dry_run_passed_count": hr_fail.get("dry_run_passed_count"),
+                    "dry_run_rejected_count": hr_fail.get("dry_run_rejected_count"),
+                }
+            except Exception as exc:
+                self.last_error_text = str(exc)
+                msg = f"Dry-Run Shader FAIL: {exc}"
+                self.status_label.setText(msg)
+                self.dry_run_status_label.setText(msg)
+                return {"ok": False, "dry_run": True, "shader_name": eff_name, "error": str(exc)}
+
+            self.refresh_telemetry()
+            hr_after = (
+                self._last_telemetry_snap.get("hot_reload")
+                if isinstance(self._last_telemetry_snap, dict)
+                and isinstance(self._last_telemetry_snap.get("hot_reload"), dict)
+                else {}
+            )
+            counters = ""
+            if "dry_run_passed_count" in hr_after or "dry_run_rejected_count" in hr_after:
+                counters = (
+                    f", pass={int(hr_after.get('dry_run_passed_count', 0) or 0)}, "
+                    f"reject={int(hr_after.get('dry_run_rejected_count', 0) or 0)}"
+                )
+            badge = (
+                f"Dry-Run Shader PASS <- {eff_name} "
+                f"(valid={bool(res.get('validation_ok', True))}, no live shader mutated{counters})"
+            )
+            self.dry_run_status_label.setText(badge)
+            self.status_label.setText(badge)
+            return {
+                "ok": True,
+                "dry_run": True,
+                "shader_name": eff_name,
+                "validation_ok": bool(res.get("validation_ok", True)),
+                "dry_run_passed_count": hr_after.get("dry_run_passed_count"),
+                "dry_run_rejected_count": hr_after.get("dry_run_rejected_count"),
+                "result": res,
+            }
+
+        def pull_replay_fx_delta(self, *, limit: int = 64) -> dict[str, Any]:
+            if not self.client.connected:
+                msg = "Pull Replay FX Delta: not connected"
+                self.status_label.setText(msg)
+                return {"ok": False, "error": msg, "added_count": 0}
+            since_seq = self._last_replay_fx_sequence
+            try:
+                res = self.client.export_replay_fx_json(since_sequence=since_seq, limit=limit)
+            except SupervisoryRpcError as exc:
+                self.last_error_text = str(exc)
+                self.status_label.setText(str(exc))
+                return {"ok": False, "error": str(exc), "code": exc.code, "added_count": 0}
+            except Exception as exc:
+                self.last_error_text = str(exc)
+                msg = f"Pull Replay FX Delta failed: {exc}"
+                self.status_label.setText(msg)
+                return {"ok": False, "error": str(exc), "added_count": 0}
+            if not res:
+                msg = "Pull Replay FX Delta: legacy host (RPC unavailable)"
+                self.status_label.setText(msg)
+                return {"ok": False, "legacy": True, "error": msg, "added_count": 0}
+            raw_json = str(res.get("json") or "")
+            try:
+                parsed = json.loads(raw_json) if raw_json.strip() else {}
+            except Exception as exc:
+                self.last_error_text = str(exc)
+                msg = f"Pull Replay FX Delta invalid JSON: {exc}"
+                self.status_label.setText(msg)
+                return {"ok": False, "error": str(exc), "added_count": 0}
+            raw_kfs = parsed.get("keyframes") if isinstance(parsed, dict) and isinstance(parsed.get("keyframes"), list) else []
+            added: list[dict[str, Any]] = []
+            max_seq = self._last_replay_fx_sequence
+            for kf in raw_kfs:
+                if not isinstance(kf, dict):
+                    continue
+                seq_raw = kf.get("step_sequence", kf.get("sequence"))
+                seq_val = int(seq_raw) if isinstance(seq_raw, int) and not isinstance(seq_raw, bool) else None
+                if seq_val is not None and self._last_replay_fx_sequence is not None and seq_val <= self._last_replay_fx_sequence:
+                    continue
+                self._replay_fx_delta_keyframes.append(dict(kf))
+                added.append(dict(kf))
+                if seq_val is not None and (max_seq is None or seq_val > max_seq):
+                    max_seq = seq_val
+            if max_seq is not None:
+                self._last_replay_fx_sequence = max_seq
+            cap = int(res.get("replay_fx_capacity", 128) or 128)
+            total_buf = int(res.get("total_buffered", len(self._replay_fx_delta_keyframes)) or 0)
+            self._last_replay_kf_count = max(
+                self._last_replay_kf_count,
+                len(self._replay_fx_delta_keyframes),
+                total_buf,
+            )
+            self._update_ecs_inspector_label()
+            self.status_label.setText(
+                f"Pulled {len(added)} Replay FX delta keyframes "
+                f"(since={since_seq}, last_seq={self._last_replay_fx_sequence}, "
+                f"merged={len(self._replay_fx_delta_keyframes)}, cap={cap})"
+            )
+            return {
+                "ok": True,
+                "since_sequence": since_seq,
+                "last_sequence": self._last_replay_fx_sequence,
+                "added_count": len(added),
+                "total_merged": len(self._replay_fx_delta_keyframes),
+                "total_buffered": total_buf,
+                "replay_fx_capacity": cap,
+                "keyframes": added,
+            }
 
         def reset_profiler_metrics(self) -> dict[str, Any] | None:
             res = self._run_mutation("reset_profiler_metrics", self.client.reset_profiler_metrics)
