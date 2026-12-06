@@ -5815,6 +5815,77 @@ void test_sprint5_wave_c_cutin_audio_pulse_and_tactics_stats_nudge() {
     rt.shutdown();
 }
 
+void test_sprint5_wave_d_audio_mixer_decor_and_save_browser_header_stats() {
+    ++g_groups;
+
+    // 1. Audio settings mixer decor (4-Ch synth vs duck vs mute across EN/AR/JA).
+    captain::ClassicAudioMixer mixer;
+    mixer.set_bgm_volume(0.80f);
+    mixer.set_sfx_volume(0.65f);
+    mixer.set_muted(false);
+    captain::ClassicHostAudioEngine host_audio;
+    host_audio.synth().set_bgm_track(captain::ClassicChiptuneBgmTrack::boss_overdrive);
+    host_audio.trigger_bgm_duck(30u, 2662, 6u);
+
+    const auto en = captain::build_classic_audio_settings_mixer_decor(
+        mixer, host_audio, captain::ClassicLanguage::english);
+    const auto ar = captain::build_classic_audio_settings_mixer_decor(
+        mixer, host_audio, captain::ClassicLanguage::arabic);
+    const auto ja = captain::build_classic_audio_settings_mixer_decor(
+        mixer, host_audio, captain::ClassicLanguage::japanese);
+
+    CHECK(!en.muted && !en.pack_override && en.duck_active);
+    CHECK(en.bgm_pct == 80u && en.sfx_pct == 65u && en.duck_level_pct == 65u);
+    CHECK(en.engine_badge.find(L"4-Ch NES Synth") != std::wstring::npos);
+    CHECK(en.engine_badge.find(L"Boss Overdrive") != std::wstring::npos);
+    CHECK(en.duck_badge.find(L"Duck 65%") != std::wstring::npos);
+    CHECK(ar.right_to_left && ar.engine_badge.find(L"\u0645\u0648\u0644\u0651\u062F \u0635\u0648\u062A \u0631\u0628\u0627\u0639\u064A") != std::wstring::npos);
+    CHECK(ar.duck_badge.find(L"\u200e") != std::wstring::npos);
+    CHECK(ja.engine_badge.find(L"4ch\u30B7\u30F3\u30BB") != std::wstring::npos);
+
+    mixer.set_muted(true);
+    const auto muted_d = captain::build_classic_audio_settings_mixer_decor(
+        mixer, host_audio, captain::ClassicLanguage::english);
+    CHECK(muted_d.muted);
+
+    // 2. Save browser 8-slot header occupancy/error summary & stage progress pct.
+    std::array<captain::ClassicSaveSlotSummary, 8> slots{};
+    const auto empty_hdr = captain::build_classic_save_browser_header_stats(
+        slots, captain::ClassicLanguage::english);
+    CHECK(empty_hdr.occupied_count == 0u && empty_hdr.corrupted_count == 0u);
+    CHECK(empty_hdr.summary_pill.find(L"0/8") != std::wstring::npos);
+
+    slots[0].occupied = true;
+    slots[0].has_match_file = true;
+    slots[0].loadable = true;
+    slots[0].match_stage = 0u;
+    slots[1].occupied = true;
+    slots[1].has_match_file = true;
+    slots[1].loadable = true;
+    slots[1].match_stage = 33u;
+    slots[2].occupied = true;
+    slots[2].has_match_file = true;
+    slots[2].loadable = false; // corrupted
+
+    const auto mixed_en = captain::build_classic_save_browser_header_stats(
+        slots, captain::ClassicLanguage::english);
+    const auto mixed_ar = captain::build_classic_save_browser_header_stats(
+        slots, captain::ClassicLanguage::arabic);
+    const auto mixed_ja = captain::build_classic_save_browser_header_stats(
+        slots, captain::ClassicLanguage::japanese);
+    CHECK(mixed_en.occupied_count == 3u && mixed_en.corrupted_count == 1u);
+    CHECK(mixed_en.summary_pill.find(L"3/8") != std::wstring::npos);
+    CHECK(mixed_en.summary_pill.find(L"1 Err") != std::wstring::npos);
+    CHECK(mixed_ar.summary_pill.find(L"\u202A3/8\u202C") != std::wstring::npos);
+    CHECK(mixed_ar.summary_pill.find(L"\u062A\u0627\u0644\u0641") != std::wstring::npos);
+    CHECK(mixed_ja.summary_pill.find(L"\u7834\u640D") != std::wstring::npos);
+
+    CHECK(captain::classic_save_slot_campaign_progress_pct(false, false, 10u) == 0u);
+    CHECK(captain::classic_save_slot_campaign_progress_pct(true, true, 10u) == 0u);
+    CHECK(captain::classic_save_slot_campaign_progress_pct(true, false, 0u) >= 2u);
+    CHECK(captain::classic_save_slot_campaign_progress_pct(true, false, 33u) == 100u);
+}
+
 } // namespace
 
 int main() {
@@ -5887,6 +5958,7 @@ int main() {
         test_sprint5_wave_a_kit_tactics_links_and_contrast();
         test_sprint5_wave_b_p99_tension_perf_hud_and_modal_layer();
         test_sprint5_wave_c_cutin_audio_pulse_and_tactics_stats_nudge();
+        test_sprint5_wave_d_audio_mixer_decor_and_save_browser_header_stats();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

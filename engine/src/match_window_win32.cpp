@@ -2048,12 +2048,21 @@ void render_classic_save_browser_overlay(HDC dc,const App& app,ClassicLanguage l
  fill(dc,bx,by,bw,bh,ink);
  outline(dc,bx,by,bw,bh,gold,3);
  outline(dc,bx+4,by+4,bw-8,bh-8,paper,1);
- const int title_x=rtl ? (bx+200) : (bx+18);
- const int badge_x=rtl ? (bx+18) : (bx+bw-188);
- label(dc,browser.title_text(language),title_x,by+12,bw-224,28,20,gold,true,aligned);
- fill(dc,badge_x,by+12,170,26,RGB(28,62,82));
- outline(dc,badge_x,by+12,170,26,gold,1);
- label(dc,browser.mode_badge_text(language),badge_x+4,by+16,162,20,14,gold,true,centered);
+ const auto sb_stats=build_classic_save_browser_header_stats(browser.slots(),language);
+ constexpr int mode_w=150,sum_w=160;
+ const int badge_x=rtl ? (bx+18) : (bx+bw-18-mode_w);
+ const int sum_x=rtl ? (badge_x+mode_w+8) : (badge_x-8-sum_w);
+ const int title_x=rtl ? (sum_x+sum_w+10) : (bx+18);
+ const int title_w=std::max(140,bw-36-mode_w-sum_w-18);
+ label(dc,browser.title_text(language),title_x,by+12,title_w,28,20,gold,true,aligned,true);
+ const bool is_load=(browser.action()==ClassicSaveBrowserAction::load);
+ fill(dc,badge_x,by+12,mode_w,26,is_load ? RGB(20,76,66) : RGB(62,48,22));
+ outline(dc,badge_x,by+12,mode_w,26,is_load ? RGB(104,224,178) : gold,1);
+ label(dc,browser.mode_badge_text(language),badge_x+4,by+16,mode_w-8,20,13,is_load ? RGB(198,255,228) : gold,true,centered,true);
+ fill(dc,sum_x,by+12,sum_w,26,RGB(22,46,64));
+ outline(dc,sum_x,by+12,sum_w,26,sb_stats.corrupted_count>0u ? RGB(236,112,104) : RGB(96,164,196),1);
+ label(dc,sb_stats.summary_pill,sum_x+4,by+16,sum_w-8,20,12,
+       sb_stats.corrupted_count>0u ? RGB(255,198,194) : RGB(188,232,244),true,centered,true);
  int list_top=by+46;
  if(!app.extras.has_save_directory() && !browser.preview_samples_active()) {
   fill(dc,bx+18,list_top,bw-36,22,RGB(78,36,34));
@@ -2063,16 +2072,17 @@ void render_classic_save_browser_overlay(HDC dc,const App& app,ClassicLanguage l
  const int avail_h=(by+bh-52)-list_top;
  const int row_step=std::max(36,avail_h/8);
  const int row_h=row_step-4;
+ const auto& slots_arr=browser.slots();
  for(std::size_t i=0;i<ClassicSaveBrowserOverlay::kSlotCount;++i) {
   const int ry=list_top+static_cast<int>(i)*row_step;
   const auto card=browser.slot_card_view(i,app.mod_manager.has_mod(),language);
   const bool sel=card.selected;
-  const COLORREF row_bg=sel ? RGB(34,74,98) : (card.occupied ? RGB(20,52,66) : RGB(16,32,44));
+  const COLORREF row_bg=sel ? RGB(34,74,98) : (card.has_error ? RGB(48,22,28) : (card.occupied ? RGB(20,52,66) : RGB(16,32,44)));
   fill(dc,bx+18,ry,bw-36,row_h,row_bg);
-  outline(dc,bx+18,ry,bw-36,row_h,sel ? gold : (card.occupied ? RGB(78,122,140) : RGB(44,64,76)),sel ? 2 : 1);
-  constexpr int slot_w=36,stat_w=84,score_w=58,mod_w=46,pad=4;
+  outline(dc,bx+18,ry,bw-36,row_h,sel ? gold : (card.has_error ? RGB(216,96,92) : (card.occupied ? RGB(78,122,140) : RGB(44,64,76))),sel ? 2 : 1);
+  constexpr int slot_w=36,stat_w=96,score_w=58,mod_w=46,pad=4;
   const int sx=rtl ? (bx+bw-22-slot_w) : (bx+22);
-  fill(dc,sx,ry+3,slot_w,row_h-6,sel ? gold : (card.occupied ? RGB(30,82,102) : RGB(24,38,48)));
+  fill(dc,sx,ry+3,slot_w,row_h-6,sel ? gold : (card.has_error ? RGB(104,34,40) : (card.occupied ? RGB(30,82,102) : RGB(24,38,48))));
   label(dc,card.slot_badge,sx+2,ry+6,slot_w-4,row_h-12,13,sel ? ink : (card.occupied ? paper : RGB(150,170,166)),true,centered,true);
   int trail_x=rtl ? (bx+22) : (bx+bw-22-stat_w);
   const COLORREF st_bg=card.has_error ? RGB(108,32,36) : (card.occupied ? RGB(20,82,58) : RGB(24,38,48));
@@ -2086,7 +2096,7 @@ void render_classic_save_browser_overlay(HDC dc,const App& app,ClassicLanguage l
   if(card.occupied) {
    const int sc_x=rtl ? inner_left : (inner_right-score_w);
    fill(dc,sc_x,ry+4,score_w,row_h-8,RGB(16,38,52));
-   outline(dc,sc_x,ry+4,score_w,row_h-8,gold,1);
+   outline(dc,sc_x,ry+4,score_w,row_h-8,card.has_error ? RGB(160,84,84) : gold,1);
    label(dc,card.score_pill,sc_x+3,ry+6,score_w-6,row_h-12,13,gold,true,centered,true);
    if(rtl)inner_left=sc_x+score_w+pad;
    else inner_right=sc_x-pad;
@@ -2100,9 +2110,21 @@ void render_classic_save_browser_overlay(HDC dc,const App& app,ClassicLanguage l
    }
   }
   const int tw=std::max(80,inner_right-inner_left);
-  label(dc,card.stage_cup_text,inner_left+2,ry+2,tw-4,17,13,sel ? gold : (card.occupied ? paper : RGB(155,175,168)),
+  label(dc,card.stage_cup_text,inner_left+2,ry+2,tw-4,17,13,
+        card.has_error ? RGB(255,198,194) : (sel ? gold : (card.occupied ? paper : RGB(155,175,168))),
         sel || card.occupied,aligned,true);
-  label(dc,card.meta_line,inner_left+2,ry+19,tw-4,14,11,RGB(168,204,196),false,aligned,true);
+  label(dc,card.meta_line,inner_left+2,ry+18,tw-4,14,11,
+        card.has_error ? RGB(232,164,160) : RGB(168,204,196),false,aligned,true);
+  const std::uint8_t prog_pct=classic_save_slot_campaign_progress_pct(
+   card.occupied,card.has_error,slots_arr[i].match_stage);
+  if(prog_pct>0u && tw>28) {
+   const int pb_w=tw-6;
+   const int pb_fill=std::max(2,(pb_w*static_cast<int>(prog_pct))/100);
+   const int pb_x=inner_left+3;
+   const int pb_fx=rtl ? (pb_x+pb_w-pb_fill) : pb_x;
+   fill(dc,pb_x,ry+row_h-3,pb_w,2,RGB(18,40,52));
+   fill(dc,pb_fx,ry+row_h-3,pb_fill,2,sel ? gold : RGB(96,214,158));
+  }
  }
  if(!browser.status_message().empty()) {
   label(dc,browser.status_message(),bx+18,by+bh-52,bw-36,20,13,RGB(168,232,184),true,centered,true);
@@ -2529,9 +2551,10 @@ void render_classic_settings_card_overlay(HDC dc,const App& app,ClassicLanguage 
  label(dc,scard.title_text(language),bx+18,by+12,bw-36,28,20,gold,true,centered);
  fill(dc,bx+22,by+44,bw-44,1,RGB(80,104,116));
  const auto rows=scard.build_rows(app.extras,app.audio_mixer,language);
- const int row_h=34,val_w=210;
+ const auto mdecor=build_classic_audio_settings_mixer_decor(app.audio_mixer,app.host_audio,language);
+ const int row_h=32,val_w=228;
  for(std::size_t idx=0;idx<rows.size() && idx<ClassicSettingsOverlay::kRowCount;++idx) {
-  const int ry=by+52+static_cast<int>(idx)*row_h;
+  const int ry=by+50+static_cast<int>(idx)*row_h;
   const bool sel=rows[idx].selected;
   fill(dc,bx+22,ry+1,bw-44,row_h-4,sel ? RGB(36,74,94) : RGB(22,48,64));
   if(sel)outline(dc,bx+22,ry+1,bw-44,row_h-4,gold,1);
@@ -2539,17 +2562,51 @@ void render_classic_settings_card_overlay(HDC dc,const App& app,ClassicLanguage 
   const int lx=rtl ? (vx+val_w+12) : (bx+30);
   const int lw=bw-60-val_w-12;
   const auto ltxt=classic_menu_item_text(rows[idx].label,sel,language);
-  label(dc,ltxt,lx,ry+6,lw,row_h-12,15,sel ? gold : paper,sel,aligned);
-  fill(dc,vx,ry+4,val_w,row_h-10,sel ? RGB(44,88,112) : RGB(28,62,82));
-  outline(dc,vx,ry+4,val_w,row_h-10,sel ? gold : RGB(130,214,178),sel ? 2 : 1);
-  label(dc,rows[idx].value,vx+6,ry+6,val_w-12,row_h-12,14,sel ? gold : RGB(185,240,214),true,centered);
+  label(dc,ltxt,lx,ry+5,lw,row_h-10,15,sel ? gold : paper,sel,aligned,true);
+  const bool is_mute_row=(idx==2u);
+  const COLORREF box_bg=(is_mute_row && mdecor.muted) ? RGB(88,28,34) : (sel ? RGB(24,52,70) : RGB(18,40,56));
+  const COLORREF box_bd=(is_mute_row && mdecor.muted) ? RGB(240,120,112) : (sel ? gold : RGB(110,196,164));
+  fill(dc,vx,ry+3,val_w,row_h-8,box_bg);
+  if(idx==0u || idx==1u) {
+   const int pct=static_cast<int>(idx==0u ? mdecor.bgm_pct : mdecor.sfx_pct);
+   const int inner_w=val_w-4;
+   const int fill_w=(inner_w*pct)/100;
+   if(fill_w>0) {
+    const int fx=rtl ? (vx+2+inner_w-fill_w) : (vx+2);
+    const COLORREF bar_col=mdecor.muted ? RGB(90,104,116) : (idx==0u ? RGB(38,142,102) : RGB(48,136,168));
+    fill(dc,fx,ry+4,fill_w,row_h-10,bar_col);
+    const int thumb_x=rtl ? fx : std::min(vx+val_w-4,fx+fill_w-2);
+    fill(dc,thumb_x,ry+4,2,row_h-10,sel ? gold : RGB(202,248,224));
+   }
+  }
+  outline(dc,vx,ry+3,val_w,row_h-8,box_bd,sel ? 2 : 1);
+  label(dc,rows[idx].value,vx+6,ry+5,val_w-12,row_h-10,14,
+        (is_mute_row && mdecor.muted) ? RGB(255,214,208) : (sel ? gold : RGB(220,248,232)),true,centered,true);
  }
  {
   const auto apill=app.extras.build_audio_status_pill(app.audio_mixer,language);
-  const int badge_y=by+332;
-  fill(dc,bx+22,badge_y,bw-44,28,apill.muted ? RGB(92,28,32) : RGB(22,52,66));
-  outline(dc,bx+22,badge_y,bw-44,28,apill.muted ? gold : RGB(96,214,152),1);
-  label(dc,apill.settings_mix_summary,bx+28,badge_y+4,bw-56,20,13,apill.muted ? gold : RGB(185,240,214),true,centered,true);
+  const int badge_y=by+286;
+  fill(dc,bx+22,badge_y,bw-44,24,apill.muted ? RGB(92,28,32) : RGB(22,52,66));
+  outline(dc,bx+22,badge_y,bw-44,24,apill.muted ? gold : RGB(96,214,152),1);
+  label(dc,apill.settings_mix_summary,bx+28,badge_y+3,bw-56,18,12,apill.muted ? gold : RGB(185,240,214),true,centered,true);
+
+  const int strip_y=by+314,duck_w=216,gap_w=10;
+  const int eng_w=std::max(180,bw-44-duck_w-gap_w);
+  const int eng_x=rtl ? (bx+22+duck_w+gap_w) : (bx+22);
+  const int dk_x=rtl ? (bx+22) : (eng_x+eng_w+gap_w);
+  fill(dc,eng_x,strip_y,eng_w,26,mdecor.pack_override ? RGB(48,36,84) : RGB(20,48,64));
+  outline(dc,eng_x,strip_y,eng_w,26,mdecor.pack_override ? RGB(186,154,242) : RGB(96,178,214),1);
+  label(dc,mdecor.engine_badge,eng_x+8,strip_y+4,eng_w-16,18,12,
+        mdecor.pack_override ? RGB(224,208,255) : RGB(188,234,252),true,centered,true);
+
+  fill(dc,dk_x,strip_y,duck_w,26,RGB(18,40,56));
+  const int dk_fill_w=std::max(2,((duck_w-8)*static_cast<int>(mdecor.duck_level_pct))/100);
+  const int dk_fx=rtl ? (dk_x+4+(duck_w-8)-dk_fill_w) : (dk_x+4);
+  fill(dc,dk_x+4,strip_y+19,duck_w-8,4,RGB(14,28,38));
+  fill(dc,dk_fx,strip_y+19,dk_fill_w,4,mdecor.duck_active ? gold : RGB(96,214,158));
+  outline(dc,dk_x,strip_y,duck_w,26,mdecor.duck_active ? gold : RGB(96,178,196),1);
+  label(dc,mdecor.duck_badge,dk_x+6,strip_y+2,duck_w-12,16,11,
+        mdecor.duck_active ? gold : RGB(194,242,216),true,centered,true);
  }
  if(!scard.status_message().empty()) {
   label(dc,scard.status_message(),bx+20,by+bh-52,bw-40,20,13,RGB(168,232,184),true,centered);
@@ -4230,7 +4287,7 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
        fill(dc,cx,ry,col_w,rh,bg);
        outline(dc,cx,ry,col_w,rh,bd,hi ? 2 : 1);
 
-       constexpr int pos_w=42,num_w=30,tag_w=78;
+       constexpr int pos_w=44,num_w=30,tag_w=86;
        const int pos_x=rtl ? (cx+col_w-4-pos_w) : (cx+4);
        const int num_x=rtl ? (pos_x-2-num_w) : (pos_x+pos_w+2);
        const int tag_x=rtl ? (cx+4) : (cx+col_w-4-tag_w);

@@ -2116,6 +2116,73 @@ void check_sprint5_wave_c_cutin_audio_pulse_and_tactics_perf_hud_nudge(
         gl_ctx.reset();
     }
 }
+
+void check_sprint5_wave_d_save_browser_audio_settings_and_lineup_scouting(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+    require(fs::exists(kit_dir/"boss_events.json"),"Missing showcase boss_events.json for Sprint 5 Wave D");
+
+    Options wd_opts=options;
+    wd_opts.difficulty="story";
+    wd_opts.mod_pack=kit_dir;
+
+    // 1. English Audio Settings Card renders BGM/SFX mixer fill bars + 4-Ch Synth / Duck strip.
+    {
+        auto m=std::make_unique<Match>();
+        load(*m,wd_opts);
+        m->language=ClassicLanguage::english;
+        m->audio_mixer.set_bgm_volume(0.80f);
+        m->audio_mixer.set_sfx_volume(0.65f);
+        m->host_audio.synth().set_bgm_track(ClassicChiptuneBgmTrack::boss_overdrive);
+        m->host_audio.trigger_bgm_duck(30u,2662,6u);
+        m->extras.mutable_settings_card().open();
+        present(renderer,960,*m,false,{},false);
+        // Pitch x=26, y=144, w=575, h=345; Audio settings bx=42, by=154, bw=543; vx=42+543-20-182=383, strip_y=154+232=386
+        require(any_pixel_color(surface,385,190,460,210,SDL_Color{38,142,102,255}),
+                "Sprint 5 Wave D expected emerald BGM slider fill bar in Audio Settings");
+        require(any_pixel_color(surface,420,400,568,412,gold),
+                "Sprint 5 Wave D expected gold active Duck % micro-bar in Audio Settings");
+    }
+
+    // 2. Arabic RTL F10 8-Slot Save Browser renders occupancy summary pill cleanly.
+    {
+        auto m=std::make_unique<Match>();
+        load(*m,wd_opts);
+        m->language=ClassicLanguage::arabic;
+        m->extras.mutable_save_browser().open_preview(m->extras,m->identity,ClassicLanguage::arabic);
+        present(renderer,960,*m,false,{},false);
+        // Pitch in RTL: x=359, y=144, w=575; bx=375, by=152; sum_x=375+14+126+6=521
+        const SDL_Color sum_bg=pixel(surface,530,166);
+        require(sum_bg.b>40,
+                "Sprint 5 Wave D expected Save Browser occupancy summary pill in RTL header");
+    }
+
+    // 3. Live GL 3.3 Core pass with Arabic Starting XI Scouting + Rival Intro alignment.
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=wd_opts;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->language=ClassicLanguage::arabic;
+        gm->extras.set_preview_lineup(true);
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 5 Wave D GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave D Audio Settings, Save Browser & Scouting polish active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 5 Wave D shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -2206,6 +2273,7 @@ int main(int argc,char** argv) {
         check_sprint5_wave_a_kit_tactics_stats_and_xp_gauges(renderer.get(),surface.get(),options);
         check_sprint5_wave_b_modal_zorder_and_p99_tension_hud(renderer.get(),surface.get(),options);
         check_sprint5_wave_c_cutin_audio_pulse_and_tactics_perf_hud_nudge(renderer.get(),surface.get(),options);
+        check_sprint5_wave_d_save_browser_audio_settings_and_lineup_scouting(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

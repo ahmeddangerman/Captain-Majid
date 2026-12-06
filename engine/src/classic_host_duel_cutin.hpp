@@ -2984,4 +2984,140 @@ inline std::vector<ClassicFormationLink> build_classic_tactics_formation_links(
     return links;
 }
 
+struct ClassicAudioSettingsMixerDecor {
+    bool right_to_left = false;
+    bool muted = false;
+    bool pack_override = false;
+    bool duck_active = false;
+    std::uint8_t bgm_pct = 100u;
+    std::uint8_t sfx_pct = 100u;
+    std::uint8_t duck_level_pct = 100u;
+    std::wstring engine_badge{};
+    std::wstring duck_badge{};
+};
+
+inline std::wstring localized_classic_bgm_track_label(
+    ClassicChiptuneBgmTrack track,
+    ClassicLanguage lang) {
+    switch (track) {
+    case ClassicChiptuneBgmTrack::play_first_half:
+        return std::wstring(classic_cutin_pick(
+            lang, L"1st Half", L"\u0627\u0644\u0634\u0648\u0637 1", L"\u524D\u534A"));
+    case ClassicChiptuneBgmTrack::second_half:
+        return std::wstring(classic_cutin_pick(
+            lang, L"2nd Half", L"\u0627\u0644\u0634\u0648\u0637 2", L"\u5F8C\u534A"));
+    case ClassicChiptuneBgmTrack::halftime:
+        return std::wstring(classic_cutin_pick(
+            lang, L"Halftime", L"\u0627\u0633\u062A\u0631\u0627\u062D\u0629", L"\u30CF\u30FC\u30D5"));
+    case ClassicChiptuneBgmTrack::et_pk:
+        return std::wstring(classic_cutin_pick(
+            lang, L"ET / PK", L"\u0625\u0636\u0627\u0641\u064A/\u062C\u0632\u0627\u0621", L"\u5EF6\u9577/PK"));
+    case ClassicChiptuneBgmTrack::boss_overdrive:
+        return std::wstring(classic_cutin_pick(
+            lang, L"Boss Overdrive", L"\u0627\u0646\u062F\u0641\u0627\u0639 \u0627\u0644\u0632\u0639\u064A\u0645", L"\u30DC\u30B9\u899A\u9192"));
+    case ClassicChiptuneBgmTrack::victory:
+        return std::wstring(classic_cutin_pick(
+            lang, L"Victory", L"\u0641\u0648\u0632", L"\u52DD\u5229"));
+    case ClassicChiptuneBgmTrack::defeat:
+        return std::wstring(classic_cutin_pick(
+            lang, L"Full-Time", L"\u0646\u0647\u0627\u064A\u0629", L"\u8A66\u5408\u7D42\u4E86"));
+    case ClassicChiptuneBgmTrack::none:
+    default:
+        return std::wstring(classic_cutin_pick(
+            lang, L"Standby", L"\u062C\u0627\u0647\u0632", L"\u5F85\u6A5F"));
+    }
+}
+
+inline ClassicAudioSettingsMixerDecor build_classic_audio_settings_mixer_decor(
+    const ClassicAudioMixer& mixer,
+    const ClassicHostAudioEngine& host_audio,
+    ClassicLanguage lang) {
+    ClassicAudioSettingsMixerDecor out{};
+    const bool rtl = is_classic_rtl(lang);
+    out.right_to_left = rtl;
+    out.muted = mixer.is_muted();
+    out.bgm_pct = static_cast<std::uint8_t>(std::clamp<int>(
+        static_cast<int>(mixer.bgm_volume() * 100.0f + 0.5f), 0, 100));
+    out.sfx_pct = static_cast<std::uint8_t>(std::clamp<int>(
+        static_cast<int>(mixer.sfx_volume() * 100.0f + 0.5f), 0, 100));
+    const int duck_pct = std::clamp(classic_audio_duck_pct(host_audio), 0, 100);
+    out.duck_level_pct = static_cast<std::uint8_t>(duck_pct);
+    out.duck_active = host_audio.is_bgm_duck_active() || (duck_pct < 99);
+
+    const auto pack_info = mixer.loaded_pack_info();
+    const auto track_lbl = localized_classic_bgm_track_label(host_audio.synth().current_bgm_track(), lang);
+    if (pack_info && !pack_info->pack_name.empty()) {
+        out.pack_override = true;
+        std::wstring pname{};
+        for (const unsigned char ch : pack_info->pack_name) {
+            pname.push_back(ch >= 32u && ch < 127u ? static_cast<wchar_t>(ch) : L'?');
+        }
+        const std::wstring wrapped = rtl ? (L"\u202A" + pname + L"\u202C") : pname;
+        out.engine_badge = std::wstring(classic_cutin_pick(
+            lang, L"WAV Pack: ", L"\u062D\u0632\u0645\u0629 \u0635\u0648\u062A: ", L"WAV\u30D1\u30C3\u30AF: ")) +
+            wrapped + L" \u00B7 " + track_lbl;
+    } else {
+        out.pack_override = false;
+        out.engine_badge = std::wstring(classic_cutin_pick(
+            lang,
+            L"4-Ch NES Synth \u00B7 ",
+            L"\u0645\u0648\u0644\u0651\u062F \u0635\u0648\u062A \u0631\u0628\u0627\u0639\u064A \u00B7 ",
+            L"4ch\u30B7\u30F3\u30BB \u00B7 ")) + track_lbl;
+    }
+
+    const std::wstring duck_num = classic_cutin_rtl_num(static_cast<std::uint64_t>(duck_pct), rtl) + L"%";
+    if (out.duck_active) {
+        out.duck_badge = std::wstring(classic_cutin_pick(
+            lang, L"Duck ", L"\u062E\u0641\u0636 ", L"\u30C0\u30C3\u30AF ")) + duck_num;
+    } else {
+        out.duck_badge = std::wstring(classic_cutin_pick(
+            lang, L"Full ", L"\u0643\u0627\u0645\u0644 ", L"\u901A\u5E38 ")) + duck_num;
+    }
+    return out;
+}
+
+struct ClassicSaveBrowserHeaderStats {
+    std::size_t occupied_count = 0u;
+    std::size_t corrupted_count = 0u;
+    std::wstring summary_pill{};
+};
+
+template <typename SlotArray>
+inline ClassicSaveBrowserHeaderStats build_classic_save_browser_header_stats(
+    const SlotArray& slots,
+    ClassicLanguage lang) {
+    ClassicSaveBrowserHeaderStats out{};
+    const bool rtl = is_classic_rtl(lang);
+    for (const auto& s : slots) {
+        if (s.occupied) {
+            ++out.occupied_count;
+            if (s.has_match_file && !s.loadable) {
+                ++out.corrupted_count;
+            }
+        }
+    }
+    const std::wstring ratio = rtl
+        ? (L"\u202A" + std::to_wstring(out.occupied_count) + L"/" + std::to_wstring(slots.size()) + L"\u202C")
+        : (std::to_wstring(out.occupied_count) + L"/" + std::to_wstring(slots.size()));
+    out.summary_pill = ratio + L" " + std::wstring(classic_cutin_pick(
+        lang, L"Used", L"\u0645\u062D\u0641\u0648\u0638", L"\u4F7F\u7528"));
+    if (out.corrupted_count > 0u) {
+        const std::wstring err_n = classic_cutin_rtl_num(static_cast<std::uint64_t>(out.corrupted_count), rtl);
+        out.summary_pill += L" \u00B7 " + err_n + L" " + std::wstring(classic_cutin_pick(
+            lang, L"Err", L"\u062A\u0627\u0644\u0641", L"\u7834\u640D"));
+    }
+    return out;
+}
+
+inline std::uint8_t classic_save_slot_campaign_progress_pct(
+    bool occupied,
+    bool has_error,
+    std::uint8_t match_stage) noexcept {
+    if (!occupied || has_error) {
+        return 0u;
+    }
+    const unsigned stg1 = static_cast<unsigned>(std::min<std::uint8_t>(match_stage, 33u)) + 1u;
+    return static_cast<std::uint8_t>(std::min<unsigned>(100u, (stg1 * 100u) / 34u));
+}
+
 } // namespace captain

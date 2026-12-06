@@ -3978,7 +3978,7 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                             fill(renderer,cx,ry,col_w,rh,bg);
                             outline(renderer,{cx,ry,col_w,rh},bd);
 
-                            constexpr int pos_w=38,num_w=24,tag_w=60;
+                            constexpr int pos_w=40,num_w=24,tag_w=72;
                             const int pos_x=rtl ? (cx+col_w-3-pos_w) : (cx+3);
                             const int num_x=rtl ? (pos_x-2-num_w) : (pos_x+pos_w+2);
                             const int tag_x=rtl ? (cx+3) : (cx+col_w-3-tag_w);
@@ -4697,14 +4697,24 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         fill(renderer,bx,by,bw,bh,ink);
         outline(renderer,{bx,by,bw,bh},gold);
         outline(renderer,{bx+3,by+3,bw-6,bh-6},paper);
-        const int title_x=rtl ? (bx+166) : (bx+14);
-        const int badge_x=rtl ? (bx+14) : (bx+bw-156);
-        cache.draw_label(renderer,browser.title_text(match.language),"Save Slots (1-8)",title_x,by+10,std::max(100,bw-184),24,18,gold,true,rtl,false,false);
-        fill(renderer,badge_x,by+10,142,22,SDL_Color{28,62,82,255});
-        outline(renderer,{badge_x,by+10,142,22},gold);
+        const auto sb_stats=build_classic_save_browser_header_stats(browser.slots(),match.language);
+        constexpr int mode_w=126,sum_w=134;
+        const int badge_x=rtl ? (bx+14) : (bx+bw-14-mode_w);
+        const int sum_x=rtl ? (badge_x+mode_w+6) : (badge_x-6-sum_w);
+        const int title_x=rtl ? (sum_x+sum_w+8) : (bx+14);
+        const int title_w=std::max(100,bw-28-mode_w-sum_w-14);
+        cache.draw_label(renderer,browser.title_text(match.language),"Save Slots (1-8)",title_x,by+10,title_w,24,17,gold,true,rtl,false,false);
+        const bool is_load=(browser.action()==ClassicSaveBrowserAction::load);
+        fill(renderer,badge_x,by+10,mode_w,22,is_load ? SDL_Color{20,76,66,255} : SDL_Color{62,48,22,255});
+        outline(renderer,{badge_x,by+10,mode_w,22},is_load ? SDL_Color{104,224,178,255} : gold);
         cache.draw_label(renderer,browser.mode_badge_text(match.language),
-                         browser.action()==ClassicSaveBrowserAction::load ? "MODE: LOAD" : "MODE: SAVE",
-                         badge_x+4,by+13,134,18,13,gold,true,false,true,false);
+                         is_load ? "MODE: LOAD" : "MODE: SAVE",
+                         badge_x+4,by+12,mode_w-8,18,12,is_load ? SDL_Color{198,255,228,255} : gold,true,rtl,true,false);
+        fill(renderer,sum_x,by+10,sum_w,22,SDL_Color{22,46,64,255});
+        outline(renderer,{sum_x,by+10,sum_w,22},sb_stats.corrupted_count>0u ? SDL_Color{236,112,104,255} : SDL_Color{96,164,196,255});
+        cache.draw_label(renderer,sb_stats.summary_pill,ascii_text(sb_stats.summary_pill),
+                         sum_x+4,by+12,sum_w-8,18,11,
+                         sb_stats.corrupted_count>0u ? SDL_Color{255,198,194,255} : SDL_Color{188,232,244,255},true,rtl,true,false);
         int list_top=by+32;
         if(!match.extras.has_save_directory() && !browser.preview_samples_active()) {
             fill(renderer,bx+14,list_top,bw-28,20,SDL_Color{78,36,34,255});
@@ -4716,20 +4726,21 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         const int avail_h=(by+bh-bottom_reserved)-list_top;
         const int row_step=std::max(27,avail_h/8);
         const int row_h=row_step-3;
+        const auto& slots_arr=browser.slots();
         for(std::size_t idx=0;idx<ClassicSaveBrowserOverlay::kSlotCount;++idx) {
             const int ry=list_top+static_cast<int>(idx)*row_step;
             const auto card=browser.slot_card_view(idx,match.mod_manager.has_mod(),match.language);
             const bool sel=card.selected;
             const SDL_Color row_bg=sel
                 ? SDL_Color{34,74,98,255}
-                : (card.occupied ? SDL_Color{20,52,66,255} : SDL_Color{16,32,44,255});
+                : (card.has_error ? SDL_Color{48,22,28,255} : (card.occupied ? SDL_Color{20,52,66,255} : SDL_Color{16,32,44,255}));
             fill(renderer,bx+14,ry,bw-28,row_h,row_bg);
             outline(renderer,{bx+14,ry,bw-28,row_h},
-                    sel ? gold : (card.occupied ? SDL_Color{72,112,128,255} : SDL_Color{44,64,76,255}));
-            constexpr int slot_w=28,stat_w=78,score_w=46,mod_w=40,pad=4;
+                    sel ? gold : (card.has_error ? SDL_Color{216,96,92,255} : (card.occupied ? SDL_Color{72,112,128,255} : SDL_Color{44,64,76,255})));
+            constexpr int slot_w=28,stat_w=88,score_w=46,mod_w=40,pad=4;
             const int sx=rtl ? (bx+bw-18-slot_w) : (bx+18);
             fill(renderer,sx,ry+2,slot_w,row_h-4,
-                 sel ? gold : (card.occupied ? SDL_Color{30,82,102,255} : SDL_Color{24,38,48,255}));
+                 sel ? gold : (card.has_error ? SDL_Color{104,34,40,255} : (card.occupied ? SDL_Color{30,82,102,255} : SDL_Color{24,38,48,255})));
             if(sel) {
                 outline(renderer,{bx+14,ry,bw-28,row_h},gold);
             }
@@ -4756,7 +4767,7 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             if(card.occupied) {
                 const int sc_x=rtl ? inner_left : (inner_right-score_w);
                 fill(renderer,sc_x,ry+4,score_w,row_h-8,SDL_Color{16,38,52,255});
-                outline(renderer,{sc_x,ry+4,score_w,row_h-8},gold);
+                outline(renderer,{sc_x,ry+4,score_w,row_h-8},card.has_error ? SDL_Color{160,84,84,255} : gold);
                 cache.draw_label(renderer,card.score_pill,ascii_text(card.score_pill),
                                  sc_x+2,ry+6,score_w-4,row_h-12,11,gold,true,false,true,false);
                 if(rtl)inner_left=sc_x+score_w+pad;
@@ -4772,14 +4783,24 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                 }
             }
             const int tw=std::max(60,inner_right-inner_left);
-            const int line_h=std::max(12,(row_h-3)/2);
+            const int line_h=std::max(11,(row_h-6)/2);
             cache.draw_label(renderer,card.stage_cup_text,"Stage Cup",
                              inner_left+2,ry+1,tw-4,line_h,11,
-                             sel ? gold : (card.occupied ? paper : SDL_Color{155,175,168,255}),
+                             card.has_error ? SDL_Color{255,198,194,255} : (sel ? gold : (card.occupied ? paper : SDL_Color{155,175,168,255})),
                              sel || card.occupied,rtl,false,false);
             cache.draw_label(renderer,card.meta_line,"Half Clock Diff",
                              inner_left+2,ry+1+line_h,tw-4,line_h,10,
-                             SDL_Color{168,204,196,255},false,rtl,false,false);
+                             card.has_error ? SDL_Color{232,164,160,255} : SDL_Color{168,204,196,255},false,rtl,false,false);
+            const std::uint8_t prog_pct=classic_save_slot_campaign_progress_pct(
+                card.occupied,card.has_error,slots_arr[idx].match_stage);
+            if(prog_pct>0u && tw>24) {
+                const int pb_w=tw-6;
+                const int pb_fill=std::max(2,(pb_w*static_cast<int>(prog_pct))/100);
+                const int pb_x=inner_left+3;
+                const int pb_fx=rtl ? (pb_x+pb_w-pb_fill) : pb_x;
+                fill(renderer,pb_x,ry+row_h-3,pb_w,2,SDL_Color{18,40,52,255});
+                fill(renderer,pb_fx,ry+row_h-3,pb_fill,2,sel ? gold : SDL_Color{96,214,158,255});
+            }
         }
         if(!browser.status_message().empty()) {
             cache.draw_label(renderer,browser.status_message(),"Status",bx+14,by+bh-44,bw-28,18,13,SDL_Color{168,232,184,255},true,rtl,true,false);
@@ -5151,9 +5172,11 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         cache.draw_label(renderer,scard.title_text(match.language),"AUDIO & CLASSIC SETTINGS",
                          bx+14,by+10,bw-28,24,17,gold,true,rtl,true,false);
         const auto rows=scard.build_rows(match.extras,match.audio_mixer,match.language);
-        const int row_h=25,val_w=172;
+        const auto mdecor=build_classic_audio_settings_mixer_decor(
+            match.audio_mixer,match.host_audio,match.language);
+        const int row_h=24,val_w=182;
         for(std::size_t idx=0;idx<rows.size() && idx<ClassicSettingsOverlay::kRowCount;++idx) {
-            const int ry=by+36+static_cast<int>(idx)*row_h;
+            const int ry=by+33+static_cast<int>(idx)*row_h;
             const bool sel=rows[idx].selected;
             fill(renderer,bx+16,ry+1,bw-32,row_h-3,sel ? SDL_Color{36,74,94,255} : SDL_Color{22,48,64,255});
             if(sel)outline(renderer,{bx+16,ry+1,bw-32,row_h-3},gold);
@@ -5162,18 +5185,58 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             const int lw=bw-48-val_w-10;
             const auto ltxt=classic_menu_item_text(rows[idx].label,sel,match.language);
             cache.draw_label(renderer,ltxt,"Setting",lx,ry+3,lw,row_h-7,12,sel ? gold : paper,sel,rtl,false,false);
-            fill(renderer,vx,ry+3,val_w,row_h-6,sel ? SDL_Color{44,88,112,255} : SDL_Color{28,62,82,255});
-            outline(renderer,{vx,ry+3,val_w,row_h-6},sel ? gold : SDL_Color{130,214,178,255});
+            const bool is_mute_row=(idx==2u);
+            const SDL_Color box_bg=(is_mute_row && mdecor.muted)
+                ? SDL_Color{88,28,34,255}
+                : (sel ? SDL_Color{24,52,70,255} : SDL_Color{18,40,56,255});
+            const SDL_Color box_bd=(is_mute_row && mdecor.muted)
+                ? SDL_Color{240,120,112,255}
+                : (sel ? gold : SDL_Color{110,196,164,255});
+            fill(renderer,vx,ry+3,val_w,row_h-6,box_bg);
+            if(idx==0u || idx==1u) {
+                const int pct=static_cast<int>(idx==0u ? mdecor.bgm_pct : mdecor.sfx_pct);
+                const int inner_w=val_w-4;
+                const int fill_w=(inner_w*pct)/100;
+                if(fill_w>0) {
+                    const int fx=rtl ? (vx+2+inner_w-fill_w) : (vx+2);
+                    const SDL_Color bar_col=mdecor.muted
+                        ? SDL_Color{90,104,116,255}
+                        : (idx==0u ? SDL_Color{38,142,102,255} : SDL_Color{48,136,168,255});
+                    fill(renderer,fx,ry+4,fill_w,row_h-8,bar_col);
+                    const int thumb_x=rtl ? fx : std::min(vx+val_w-4,fx+fill_w-2);
+                    fill(renderer,thumb_x,ry+4,2,row_h-8,sel ? gold : SDL_Color{202,248,224,255});
+                }
+            }
+            outline(renderer,{vx,ry+3,val_w,row_h-6},box_bd);
             cache.draw_label(renderer,rows[idx].value,"Value",vx+4,ry+3,val_w-8,row_h-7,11,
-                             sel ? gold : SDL_Color{185,240,214,255},true,rtl,true,false);
+                             (is_mute_row && mdecor.muted) ? SDL_Color{255,214,208,255} : (sel ? gold : SDL_Color{220,248,232,255}),
+                             true,rtl,true,false);
         }
         {
             const auto apill=match.extras.build_audio_status_pill(match.audio_mixer,match.language);
-            const int badge_y=by+242;
+            const int badge_y=by+206;
             fill(renderer,bx+16,badge_y,bw-32,22,apill.muted ? SDL_Color{92,28,32,255} : SDL_Color{22,52,66,255});
             outline(renderer,{bx+16,badge_y,bw-32,22},apill.muted ? gold : SDL_Color{96,214,152,255});
             cache.draw_label(renderer,apill.settings_mix_summary,"Audio Mix",bx+22,badge_y+3,bw-44,16,11,
                              apill.muted ? gold : SDL_Color{185,240,214,255},true,rtl,true,false);
+
+            const int strip_y=by+232,duck_w=172,gap_w=8;
+            const int eng_w=std::max(140,bw-32-duck_w-gap_w);
+            const int eng_x=rtl ? (bx+16+duck_w+gap_w) : (bx+16);
+            const int dk_x=rtl ? (bx+16) : (eng_x+eng_w+gap_w);
+            fill(renderer,eng_x,strip_y,eng_w,24,mdecor.pack_override ? SDL_Color{48,36,84,255} : SDL_Color{20,48,64,255});
+            outline(renderer,{eng_x,strip_y,eng_w,24},mdecor.pack_override ? SDL_Color{186,154,242,255} : SDL_Color{96,178,214,255});
+            cache.draw_label(renderer,mdecor.engine_badge,"4-Ch Synth",eng_x+6,strip_y+4,eng_w-12,16,10,
+                             mdecor.pack_override ? SDL_Color{224,208,255,255} : SDL_Color{188,234,252,255},true,rtl,true,false);
+
+            fill(renderer,dk_x,strip_y,duck_w,24,SDL_Color{18,40,56,255});
+            const int dk_fill_w=std::max(2,((duck_w-6)*static_cast<int>(mdecor.duck_level_pct))/100);
+            const int dk_fx=rtl ? (dk_x+3+(duck_w-6)-dk_fill_w) : (dk_x+3);
+            fill(renderer,dk_x+3,strip_y+18,duck_w-6,4,SDL_Color{14,28,38,255});
+            fill(renderer,dk_fx,strip_y+18,dk_fill_w,4,mdecor.duck_active ? gold : SDL_Color{96,214,158,255});
+            outline(renderer,{dk_x,strip_y,duck_w,24},mdecor.duck_active ? gold : SDL_Color{96,178,196,255});
+            cache.draw_label(renderer,mdecor.duck_badge,"Duck",dk_x+4,strip_y+2,duck_w-8,15,10,
+                             mdecor.duck_active ? gold : SDL_Color{194,242,216,255},true,rtl,true,false);
         }
         if(!scard.status_message().empty()) {
             cache.draw_label(renderer,scard.status_message(),"Status",bx+14,by+bh-44,bw-28,16,12,
