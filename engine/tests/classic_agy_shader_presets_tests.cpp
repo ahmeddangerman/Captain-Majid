@@ -6154,6 +6154,108 @@ void test_sprint7_wave_b_structured_f1_controls_card() {
     CHECK(ja_orig.rebirth_debug_section.title.find(L"\u539F\u4F5C") != std::wstring::npos);
 }
 
+void test_sprint7_wave_c_cutin_banner_and_keeper_dive_telemetry() {
+    ++g_groups;
+
+    // 1. CLI preview option helper handles special_shot cleanly while preserving regular tokens.
+    {
+        captain::ClassicDuelCutInBeatKind kind = captain::ClassicDuelCutInBeatKind::none;
+        bool force_spec = false;
+        CHECK(captain::parse_classic_duel_cutin_beat_option("special_shot", kind, force_spec));
+        CHECK(kind == captain::ClassicDuelCutInBeatKind::shot_windup && force_spec);
+
+        CHECK(captain::parse_classic_duel_cutin_beat_option("keeper_duel", kind, force_spec));
+        CHECK(kind == captain::ClassicDuelCutInBeatKind::keeper_duel && !force_spec);
+    }
+
+    // 2. Layout rects for telemetry_ribbon / outcome_pill / stamina_strip never overlap portraits, power_line, or progress_bar.
+    for (bool rtl : {false, true}) {
+        for (const auto& dim : std::array<std::pair<int, int>, 3>{{{960, 540}, {575, 345}, {400, 220}}}) {
+            const auto lay = captain::compute_classic_duel_cutin_layout(
+                16, 24, dim.first, dim.second, rtl, true, true);
+            CHECK(lay.telemetry_ribbon.valid() && lay.outcome_pill.valid() && lay.stamina_strip.valid());
+            CHECK(lay.telemetry_ribbon.y >= lay.power_line.bottom());
+            CHECK(lay.telemetry_ribbon.bottom() <= lay.progress_bar.y);
+            CHECK(lay.telemetry_ribbon.x >= lay.left_portrait.right());
+            CHECK(lay.telemetry_ribbon.right() <= lay.right_portrait.x);
+            if (rtl) {
+                CHECK(lay.stamina_strip.right() <= lay.outcome_pill.x);
+            } else {
+                CHECK(lay.outcome_pill.right() <= lay.stamina_strip.x);
+            }
+        }
+    }
+
+    // 3. Special Shot wind-up banner (JA/EN/AR) & Keeper Dive Catch/Punch/Parry telemetry checks.
+    auto make_state = [](std::uint16_t atk_stam, std::uint16_t gk_stam, std::uint16_t atk_pwr, std::uint16_t def_pwr) {
+        captain::MatchRuntimeState st{};
+        st.session.phase = captain::FieldSessionPhase::control_ready;
+        st.session.current.field.ball_owner = 10u;
+        st.session.current.field.side = 0u;
+        st.session.current.field.roster[10].level = 8u;
+        st.session.current.field.roster[10].stamina = atk_stam;
+        st.session.current.field.roster[11].level = 6u;
+        st.session.current.field.roster[11].stamina = gk_stam;
+        st.session.action = captain::ActionContext{};
+        st.session.action->power = atk_pwr;
+        st.session.area_contact = captain::AreaContactContext{};
+        st.session.area_contact->defender_power = def_pwr;
+        return st;
+    };
+
+    {
+        captain::ClassicDuelCutInPresenter presenter;
+        const auto st = make_state(720u, 360u, 320u, 180u);
+        presenter.set_preview_beat(captain::ClassicDuelCutInBeatKind::shot_windup, st, true);
+        const auto view_ja = presenter.build_view(captain::ClassicLanguage::japanese);
+        CHECK(view_ja.is_special_move && !view_ja.special_move_badge.empty());
+        const auto rib_ja = captain::build_classic_duel_cutin_telemetry_ribbon_view(
+            view_ja, captain::ClassicLanguage::japanese);
+        CHECK(rib_ja.visible && rib_ja.outcome_kind == captain::ClassicDuelCutInOutcomeKind::special_charge);
+        CHECK(!rib_ja.keeper_goalpost_frame && !rib_ja.special_pill_label.empty());
+        CHECK(rib_ja.outcome_badge.find(L"\u5FC5\u6BBA") != std::wstring::npos);
+        CHECK(rib_ja.attacker_stamina_pct + rib_ja.defender_stamina_pct == 100u);
+        CHECK(rib_ja.attacker_stamina_pct > rib_ja.defender_stamina_pct);
+        CHECK(rib_ja.stamina_comparison_label.find(L"\u653B") != std::wstring::npos);
+    }
+
+    // Keeper Dive outcomes: Catch (<50), Punch (50..67), Parry (>=68), plus RTL keeper_on_left!
+    {
+        captain::ClassicDuelCutInPresenter presenter;
+        const auto st_catch = make_state(400u, 600u, 140u, 260u);
+        presenter.set_preview_beat(captain::ClassicDuelCutInBeatKind::keeper_duel, st_catch, false);
+        const auto v_ar = presenter.build_view(captain::ClassicLanguage::arabic);
+        const auto r_ar = captain::build_classic_duel_cutin_telemetry_ribbon_view(v_ar, captain::ClassicLanguage::arabic);
+        CHECK(r_ar.visible && r_ar.keeper_goalpost_frame && r_ar.keeper_on_left);
+        CHECK(r_ar.outcome_kind == captain::ClassicDuelCutInOutcomeKind::keeper_catch);
+        CHECK(r_ar.outcome_badge.find(L"\u0625\u0645\u0633\u0627\u0643") != std::wstring::npos);
+        CHECK(r_ar.stamina_comparison_label.find(L"\u0627\u0644\u062D\u0627\u0631\u0633") != std::wstring::npos);
+
+        const auto st_punch = make_state(520u, 480u, 220u, 180u);
+        presenter.set_preview_beat(captain::ClassicDuelCutInBeatKind::keeper_duel, st_punch, false);
+        const auto v_en = presenter.build_view(captain::ClassicLanguage::english);
+        const auto r_en = captain::build_classic_duel_cutin_telemetry_ribbon_view(v_en, captain::ClassicLanguage::english);
+        CHECK(r_en.visible && r_en.keeper_goalpost_frame && !r_en.keeper_on_left);
+        CHECK(r_en.outcome_kind == captain::ClassicDuelCutInOutcomeKind::keeper_punch);
+        CHECK(r_en.outcome_badge.find(L"PUNCH") != std::wstring::npos);
+
+        const auto st_parry = make_state(760u, 320u, 420u, 120u);
+        presenter.set_preview_beat(captain::ClassicDuelCutInBeatKind::keeper_duel, st_parry, false);
+        const auto v_parry = presenter.build_view(captain::ClassicLanguage::english);
+        const auto r_parry = captain::build_classic_duel_cutin_telemetry_ribbon_view(
+            v_parry, captain::ClassicLanguage::english);
+        CHECK(r_parry.outcome_kind == captain::ClassicDuelCutInOutcomeKind::keeper_parry);
+        CHECK(r_parry.outcome_badge.find(L"PARRY") != std::wstring::npos);
+
+        // Goal celebration keeps net_ripple exclusive from keeper_goalpost_frame.
+        presenter.set_preview_beat(captain::ClassicDuelCutInBeatKind::goal_celebration, st_parry, false);
+        const auto v_goal = presenter.build_view(captain::ClassicLanguage::english);
+        const auto r_goal = captain::build_classic_duel_cutin_telemetry_ribbon_view(
+            v_goal, captain::ClassicLanguage::english);
+        CHECK(r_goal.outcome_kind == captain::ClassicDuelCutInOutcomeKind::goal && !r_goal.keeper_goalpost_frame);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -6233,6 +6335,7 @@ int main() {
         test_sprint6_wave_d_replay_scrubber_password_and_mod_pill();
         test_sprint7_wave_a_mod_browser_audio_and_shader_cycle();
         test_sprint7_wave_b_structured_f1_controls_card();
+        test_sprint7_wave_c_cutin_banner_and_keeper_dive_telemetry();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

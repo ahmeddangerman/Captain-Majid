@@ -91,6 +91,9 @@ struct ClassicDuelCutInLayout {
     ClassicCutInRect power_line{};
     ClassicCutInRect progress_bar{};
     ClassicCutInRect controls_hint{};
+    ClassicCutInRect telemetry_ribbon{};
+    ClassicCutInRect outcome_pill{};
+    ClassicCutInRect stamina_strip{};
 };
 
 inline ClassicDuelCutInLayout compute_classic_duel_cutin_layout(
@@ -209,6 +212,24 @@ inline ClassicDuelCutInLayout compute_classic_duel_cutin_layout(
     const int prog_y = hint_y - (compact ? 3 : 5) - prog_h;
     out.progress_bar = ClassicCutInRect{bx + margin, prog_y, inner_w, prog_h};
     out.controls_hint = ClassicCutInRect{bx + margin, hint_y, inner_w, hint_h};
+
+    const int rib_y = out.power_line.bottom() + 2;
+    const int rib_max_bottom = out.progress_bar.y - (compact ? 2 : 3);
+    const int rib_h = std::max(0, rib_max_bottom - rib_y);
+    if (rib_h >= 12) {
+        const int clamped_h = std::min(compact ? 14 : 16, rib_h);
+        out.telemetry_ribbon = ClassicCutInRect{mid_x, rib_y, mid_w, clamped_h};
+        const int pill_gap = compact ? 4 : 6;
+        const int out_w = std::clamp((mid_w * 54) / 100, 60, std::max(60, mid_w - 60 - pill_gap));
+        const int stam_w = std::max(0, mid_w - out_w - pill_gap);
+        if (rtl) {
+            out.stamina_strip = ClassicCutInRect{mid_x, rib_y, stam_w, clamped_h};
+            out.outcome_pill = ClassicCutInRect{mid_x + stam_w + pill_gap, rib_y, out_w, clamped_h};
+        } else {
+            out.outcome_pill = ClassicCutInRect{mid_x, rib_y, out_w, clamped_h};
+            out.stamina_strip = ClassicCutInRect{mid_x + out_w + pill_gap, rib_y, stam_w, clamped_h};
+        }
+    }
     return out;
 }
 
@@ -350,6 +371,29 @@ inline std::optional<ClassicDuelCutInBeatKind> parse_classic_duel_cutin_beat_wid
         ascii.push_back(static_cast<char>(ch));
     }
     return parse_classic_duel_cutin_beat(ascii);
+}
+
+inline bool parse_classic_duel_cutin_beat_option(
+    std::string_view token,
+    ClassicDuelCutInBeatKind& out_kind,
+    bool& out_force_special) {
+    std::string lower;
+    lower.reserve(token.size());
+    for (unsigned char ch : token) {
+        lower.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    if (lower == "special_shot" || lower == "special" || lower == "special_windup") {
+        out_kind = ClassicDuelCutInBeatKind::shot_windup;
+        out_force_special = true;
+        return true;
+    }
+    const auto parsed = parse_classic_duel_cutin_beat(token);
+    if (!parsed) {
+        return false;
+    }
+    out_kind = *parsed;
+    out_force_special = false;
+    return true;
 }
 
 inline ClassicDuelCutInBeatKind classify_classic_duel_cutin_beat(
@@ -586,13 +630,20 @@ public:
     }
 
     void set_preview_beat(ClassicDuelCutInBeatKind kind,
-                          const MatchRuntimeState& state) {
+                          const MatchRuntimeState& state,
+                          bool force_special_move = false) {
         if (kind == ClassicDuelCutInBeatKind::none) {
             clear_preview();
             return;
         }
-        const std::uint8_t script_id = default_script_for_beat(kind);
+        std::uint8_t script_id = default_script_for_beat(kind);
+        if (force_special_move && kind == ClassicDuelCutInBeatKind::shot_windup) {
+            script_id = 49u;
+        }
         BeatRecord rec = capture_beat(kind, script_id, false, state, state);
+        if (force_special_move) {
+            rec.is_special_move = true;
+        }
         rec.elapsed_frames = std::min<std::uint16_t>(
             kPreviewShowcaseFrame,
             rec.total_frames > 0u ? static_cast<std::uint16_t>(rec.total_frames - 1u) : std::uint16_t{0u});
@@ -4033,6 +4084,154 @@ inline ClassicF1ControlsCardDecorView build_classic_f1_controls_card_decor_view(
              lang, L"Instant Replay", L"\u0625\u0639\u0627\u062F\u0629 \u0641\u0648\u0631\u064A\u0629", L"\u5373\u6642\u30EA\u30D7\u30EC\u30A4")),
          false},
     }};
+    return out;
+}
+
+enum class ClassicDuelCutInOutcomeKind : std::uint8_t {
+    none = 0u,
+    special_charge = 1u,
+    ball_flight = 2u,
+    breakthrough = 3u,
+    keeper_catch = 4u,
+    keeper_punch = 5u,
+    keeper_parry = 6u,
+    goal = 7u,
+};
+
+struct ClassicDuelCutInTelemetryRibbonView {
+    bool visible = false;
+    ClassicDuelCutInOutcomeKind outcome_kind = ClassicDuelCutInOutcomeKind::none;
+    bool keeper_goalpost_frame = false;
+    bool keeper_on_left = false;
+    std::uint8_t attacker_stamina_pct = 50u;
+    std::uint8_t defender_stamina_pct = 50u;
+    std::wstring outcome_badge{};
+    std::wstring special_pill_label{};
+    std::wstring stamina_comparison_label{};
+};
+
+inline ClassicDuelCutInTelemetryRibbonView build_classic_duel_cutin_telemetry_ribbon_view(
+    const ClassicDuelCutInView& cutin,
+    ClassicLanguage lang) {
+    ClassicDuelCutInTelemetryRibbonView out{};
+    if (!cutin.active) {
+        return out;
+    }
+
+    const bool rtl = cutin.right_to_left;
+    const std::uint8_t atk_pwr_pct = cutin.attacker_on_display_left
+        ? cutin.left_power_pct
+        : static_cast<std::uint8_t>(100u - std::min<unsigned>(100u, cutin.left_power_pct));
+    const std::uint8_t atk_guts_pct = cutin.attacker_on_display_left
+        ? cutin.left_guts_pct
+        : static_cast<std::uint8_t>(100u - std::min<unsigned>(100u, cutin.left_guts_pct));
+    const std::uint8_t def_guts_pct = static_cast<std::uint8_t>(100u - atk_guts_pct);
+    const bool def_is_gk = cutin.is_keeper_beat || cutin.is_keeper_dive_freeze ||
+        (cutin.beat_kind == ClassicDuelCutInBeatKind::shot_approach);
+
+    out.visible = true;
+    out.attacker_stamina_pct = atk_guts_pct;
+    out.defender_stamina_pct = def_guts_pct;
+    out.keeper_goalpost_frame = (cutin.is_keeper_beat || cutin.is_keeper_dive_freeze) && !cutin.has_net_ripple;
+    out.keeper_on_left = cutin.display_left.visible && !cutin.display_left.is_attacker;
+
+    if (cutin.is_special_move && !cutin.special_move_badge.empty()) {
+        out.special_pill_label = L"\u2605 " + cutin.special_move_badge;
+    }
+
+    if (cutin.beat_kind == ClassicDuelCutInBeatKind::goal_celebration || cutin.is_goal_flash) {
+        out.outcome_kind = ClassicDuelCutInOutcomeKind::goal;
+        out.outcome_badge = std::wstring(classic_cutin_pick(
+            lang,
+            L"GOAL! NET BLAST",
+            L"\u0647\u062F\u0641! \u0647\u0632\u0651 \u0627\u0644\u0634\u0628\u0627\u0643",
+            L"\u30B4\u30FC\u30EB\uFF01\u30CD\u30C3\u30C8\u63FA\u3089\u3059"));
+    } else if (cutin.beat_kind == ClassicDuelCutInBeatKind::stunned_keeper) {
+        out.outcome_kind = ClassicDuelCutInOutcomeKind::keeper_parry;
+        out.outcome_badge = std::wstring(classic_cutin_pick(
+            lang,
+            L"PARRY \u00B7 KEEPER STUN",
+            L"\u062A\u0635\u062F\u0651\u064A \u0645\u0631\u062A\u062F \u00B7 \u0625\u0631\u0628\u0627\u0643",
+            L"\u5F3E\u304D\u98DB\u3070\u3057\u30FB\u5439\u304D\u98DB\u3073"));
+    } else if (cutin.beat_kind == ClassicDuelCutInBeatKind::keeper_outlet) {
+        out.outcome_kind = ClassicDuelCutInOutcomeKind::keeper_catch;
+        out.outcome_badge = std::wstring(classic_cutin_pick(
+            lang,
+            L"CATCH \u00B7 OUTLET READY",
+            L"\u0625\u0645\u0633\u0627\u0643 \u00B7 \u062A\u0645\u0631\u064A\u0631\u0629 \u0633\u0631\u064A\u0639\u0629",
+            L"\u30AD\u30E3\u30C3\u30C1\u30FB\u914D\u7403\u6E96\u5099"));
+    } else if (cutin.beat_kind == ClassicDuelCutInBeatKind::keeper_duel) {
+        if (atk_pwr_pct < 50u) {
+            out.outcome_kind = ClassicDuelCutInOutcomeKind::keeper_catch;
+            out.outcome_badge = std::wstring(classic_cutin_pick(
+                lang,
+                L"DIVE \u00B7 CATCH SAVE",
+                L"\u0627\u0631\u062A\u0645\u0627\u0621 \u00B7 \u0625\u0645\u0633\u0627\u0643 \u0627\u0644\u0643\u0631\u0629",
+                L"\u30C0\u30A4\u30D6\u30FB\u30AD\u30E3\u30C3\u30C1"));
+        } else if (atk_pwr_pct < 68u) {
+            out.outcome_kind = ClassicDuelCutInOutcomeKind::keeper_punch;
+            out.outcome_badge = std::wstring(classic_cutin_pick(
+                lang,
+                L"DIVE \u00B7 PUNCH CLEAR",
+                L"\u0627\u0631\u062A\u0645\u0627\u0621 \u00B7 \u0625\u0628\u0639\u0627\u062F \u0628\u0627\u0644\u0642\u0628\u0636\u0629",
+                L"\u30C0\u30A4\u30D6\u30FB\u30D1\u30F3\u30C1\u30F3\u30B0"));
+        } else {
+            out.outcome_kind = ClassicDuelCutInOutcomeKind::keeper_parry;
+            out.outcome_badge = std::wstring(classic_cutin_pick(
+                lang,
+                L"DIVE \u00B7 FINGERTIP PARRY",
+                L"\u0627\u0631\u062A\u0645\u0627\u0621 \u00B7 \u062A\u0635\u062F\u0651\u064A \u0645\u0631\u062A\u062F",
+                L"\u30C0\u30A4\u30D6\u30FB\u30D1\u30EA\u30F3\u30B0"));
+        }
+    } else if (cutin.beat_kind == ClassicDuelCutInBeatKind::defender_clash) {
+        out.outcome_kind = ClassicDuelCutInOutcomeKind::breakthrough;
+        out.outcome_badge = (atk_pwr_pct >= 55u)
+            ? std::wstring(classic_cutin_pick(
+                lang,
+                L"BREAKTHROUGH",
+                L"\u0627\u062E\u062A\u0631\u0627\u0642 \u0627\u0644\u062F\u0641\u0627\u0639",
+                L"\u30C9\u30EA\u30D6\u30EB\u7A81\u7834\uFF01"))
+            : std::wstring(classic_cutin_pick(
+                lang,
+                L"DEFENSE HOLD",
+                L"\u062A\u0636\u064A\u064A\u0642 \u062F\u0641\u0627\u0639\u064A",
+                L"\u30D6\u30ED\u30C3\u30AF\u653B\u9632"));
+    } else if (!out.special_pill_label.empty()) {
+        out.outcome_kind = ClassicDuelCutInOutcomeKind::special_charge;
+        out.outcome_badge = out.special_pill_label + L" \u00B7 " + std::wstring(classic_cutin_pick(
+            lang,
+            L"SPECIAL SHOT",
+            L"\u0636\u0631\u0628\u0629 \u062E\u0627\u0635\u0629",
+            L"\u5FC5\u6BBA\u30B7\u30E5\u30FC\u30C8"));
+    } else if (cutin.is_ball_flight_beat) {
+        out.outcome_kind = ClassicDuelCutInOutcomeKind::ball_flight;
+        out.outcome_badge = std::wstring(classic_cutin_pick(
+            lang,
+            L"SHOT TRAJECTORY",
+            L"\u0645\u0633\u0627\u0631 \u0627\u0644\u062A\u0633\u062F\u064A\u062F\u0629",
+            L"\u5F3E\u9053\u30B3\u30FC\u30B9"));
+    } else {
+        out.outcome_kind = ClassicDuelCutInOutcomeKind::special_charge;
+        out.outcome_badge = std::wstring(classic_cutin_pick(
+            lang,
+            L"SHOT WIND-UP",
+            L"\u062A\u062D\u0636\u064A\u0631 \u0627\u0644\u062A\u0633\u062F\u064A\u062F",
+            L"\u30B7\u30E5\u30FC\u30C8\u4F53\u52E2"));
+    }
+
+    const std::wstring atk_pct_str = classic_cutin_rtl_num(atk_guts_pct, rtl) + L"%";
+    const std::wstring def_pct_str = classic_cutin_rtl_num(def_guts_pct, rtl) + L"%";
+    if (lang == ClassicLanguage::arabic) {
+        const std::wstring def_lbl = def_is_gk ? L"\u0627\u0644\u062D\u0627\u0631\u0633 " : L"\u0627\u0644\u0645\u062F\u0627\u0641\u0639 ";
+        out.stamina_comparison_label = L"\u0627\u0644\u0645\u0647\u0627\u062C\u0645 " + atk_pct_str + L" \u00B7 " + def_lbl + def_pct_str;
+    } else if (lang == ClassicLanguage::japanese) {
+        const std::wstring def_lbl = def_is_gk ? L"\u5B88GK " : L"\u5B88DF ";
+        out.stamina_comparison_label = L"\u653B " + atk_pct_str + L" \u00B7 " + def_lbl + def_pct_str;
+    } else {
+        const std::wstring def_lbl = def_is_gk ? L"GK " : L"DEF ";
+        out.stamina_comparison_label = L"ATK " + atk_pct_str + L" \u00B7 " + def_lbl + def_pct_str;
+    }
+
     return out;
 }
 

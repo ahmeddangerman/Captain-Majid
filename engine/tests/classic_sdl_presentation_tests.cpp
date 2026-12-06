@@ -2601,6 +2601,97 @@ void check_sprint7_wave_b_structured_f1_controls_card(
         gl_ctx.reset();
     }
 }
+
+void check_sprint7_wave_c_cutin_banner_and_keeper_dive(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    const std::string pack_s=options.pack.u8string();
+    const std::string res_s=options.resume->u8string();
+
+    // Verify CLI parsing for --preview-cutin-beat special_shot.
+    {
+        std::array<std::string,8> cli_args{
+            "captain-classic-sdl",pack_s,"--resume",res_s,
+            "--preview-cutin-beat","special_shot","--lang","ja"
+        };
+        std::vector<char*> argv;
+        for(auto& s:cli_args)argv.push_back(s.data());
+        const auto parsed=parse(static_cast<int>(argv.size()),argv.data());
+        require(parsed.cutin_preview==ClassicDuelCutInBeatKind::shot_windup && parsed.cutin_preview_special,
+                "Sprint 7 Wave C expected special_shot CLI preview flag");
+    }
+
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+        if(!fs::exists(kit_dir/"manifest.json")) {
+            kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+        }
+
+        Options gl_opts=options;
+        gl_opts.difficulty="story";
+        gl_opts.mod_pack=kit_dir;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+
+        const auto row_pair_match=[&](int x,int y0,auto pred) {
+            return pred(pixel(surface,x,y0)) || pred(pixel(surface,x,y0+1));
+        };
+
+        // 1. Japanese Special Shot duel cut-in on GL 3.3 Core.
+        gm->language=ClassicLanguage::japanese;
+        gm->state.session.current.field.roster[10].stamina=740u;
+        gm->state.session.current.field.roster[11].stamina=370u;
+        gm->duel_cutin.set_preview_beat(ClassicDuelCutInBeatKind::shot_windup,gm->state,true);
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+
+        const auto lay_ja=compute_classic_duel_cutin_layout(26,144,575,345,false,true,false);
+        require(row_pair_match(lay_ja.special_badge.x+2,lay_ja.special_badge.y+4,
+                               [](SDL_Color c){return c.r>200 && c.g>160 && c.b<140;}),
+                "Sprint 7 Wave C expected Special Shot leading gold accent in JA");
+        require(row_pair_match(lay_ja.outcome_pill.x+2,lay_ja.outcome_pill.y+4,
+                               [](SDL_Color c){return c.r>200 && c.g>130;}),
+                "Sprint 7 Wave C expected Special Shot outcome pill accent in JA");
+        require(row_pair_match(lay_ja.stamina_strip.x+4,lay_ja.stamina_strip.bottom()-3,
+                               [](SDL_Color c){return c.g>150 && c.b>90;}),
+                "Sprint 7 Wave C expected stamina comparison split bar in JA");
+
+        // 2. Arabic RTL Keeper Dive card + goalpost/net framing on GL 3.3 Core.
+        gm->language=ClassicLanguage::arabic;
+        gm->state.session.current.field.ball_owner=10u;
+        gm->state.session.action=ActionContext{};
+        gm->state.session.action->power=220u;
+        gm->state.session.area_contact=AreaContactContext{};
+        gm->state.session.area_contact->defender_power=180u;
+        gm->duel_cutin.set_preview_beat(ClassicDuelCutInBeatKind::keeper_duel,gm->state,false);
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+
+        const auto lay_ar=compute_classic_duel_cutin_layout(359,144,575,345,true,false,false);
+        require(row_pair_match(lay_ar.card.x+6,lay_ar.left_portrait.y+8,
+                               [](SDL_Color c){return c.r>200 && c.g>200 && c.b>200;}),
+                "Sprint 7 Wave C expected Arabic RTL keeper goalpost upright along left goal frame");
+        require(row_pair_match(lay_ar.outcome_pill.right()-3,lay_ar.outcome_pill.y+4,
+                               [](SDL_Color c){return c.r>180 && c.g>150;}),
+                "Sprint 7 Wave C expected Arabic RTL keeper dive outcome pill accent");
+        require(row_pair_match(lay_ar.stamina_strip.x+4,lay_ar.stamina_strip.bottom()-3,
+                               [](SDL_Color c){return c.g>150 && c.b>90;}),
+                "Sprint 7 Wave C expected Arabic RTL stamina comparison strip");
+
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 7 Wave C GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave C Sprint 7 Special Shot banner and Keeper Dive telemetry active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 7 Wave C shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -2698,6 +2789,7 @@ int main(int argc,char** argv) {
         check_sprint6_wave_d_replay_scrubber_password_and_mod_pill(renderer.get(),surface.get(),options);
         check_sprint7_wave_a_mod_browser_and_crt_shader_cycle(renderer.get(),surface.get(),options);
         check_sprint7_wave_b_structured_f1_controls_card(renderer.get(),surface.get(),options);
+        check_sprint7_wave_c_cutin_banner_and_keeper_dive(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

@@ -2420,6 +2420,8 @@ void render_classic_duel_cutin_card(HDC dc,const App& app,ClassicLanguage langua
    fill(dc,rtl ? (sx+sw-44) : sx,sy+2,44,1,RGB(244,148,54));
   }
  }
+ fill(dc,lay.headline.x-4,lay.headline.y-1,lay.headline.w+8,lay.left_actor_stats.bottom()-lay.headline.y+2,ink);
+ fill(dc,lay.power_line.x-4,lay.power_line.y,lay.power_line.w+8,lay.power_line.h,ink);
  // Animated goal-net ripple arcs along the goal-side edge during goal / save beats
  if(view.has_net_ripple) {
   const int net_w=46;
@@ -2455,12 +2457,32 @@ void render_classic_duel_cutin_card(HDC dc,const App& app,ClassicLanguage langua
  if(has_spec && lay.special_badge.valid()) {
   fill(dc,lay.special_badge.x,lay.special_badge.y,lay.special_badge.w,lay.special_badge.h,RGB(118,38,34));
   outline(dc,lay.special_badge.x,lay.special_badge.y,lay.special_badge.w,lay.special_badge.h,gold,1);
-  label(dc,view.special_move_badge,lay.special_badge.x+4,lay.special_badge.y+3,lay.special_badge.w-8,lay.special_badge.h-6,12,gold,true,centered,true);
+  const int sp_bar_x=rtl ? (lay.special_badge.right()-4) : (lay.special_badge.x+2);
+  fill(dc,sp_bar_x,lay.special_badge.y+2,2,std::max(4,lay.special_badge.h-4),RGB(255,214,102));
+  label(dc,view.special_move_badge,lay.special_badge.x+6,lay.special_badge.y+3,std::max(12,lay.special_badge.w-12),lay.special_badge.h-6,12,gold,true,centered,true);
  }
 
  fill(dc,lay.speed_badge.x,lay.speed_badge.y,lay.speed_badge.w,lay.speed_badge.h,RGB(24,58,76));
  outline(dc,lay.speed_badge.x,lay.speed_badge.y,lay.speed_badge.w,lay.speed_badge.h,gold,1);
  label(dc,view.speed_badge,lay.speed_badge.x+4,lay.speed_badge.y+3,lay.speed_badge.w-8,lay.speed_badge.h-6,11,gold,true,centered,true);
+
+ const auto ribbon=build_classic_duel_cutin_telemetry_ribbon_view(view,language);
+ if(ribbon.keeper_goalpost_frame) {
+  const auto& kr=ribbon.keeper_on_left ? lay.left_portrait : lay.right_portrait;
+  const int post_x=ribbon.keeper_on_left ? (bx+5) : (bx+bw-9);
+  const int post_y=std::max(by+24,kr.y-4);
+  const int post_h=std::min(bh-36,kr.h+6);
+  const int bar_w=16;
+  const int bar_x=ribbon.keeper_on_left ? post_x : (post_x+3-bar_w);
+  fill(dc,post_x,post_y,3,post_h,RGB(238,246,250));
+  fill(dc,bar_x,post_y,bar_w,3,RGB(238,246,250));
+  for(int r=0;r<5;++r) {
+   const int ny=kr.y+4+r*14;
+   if(ny>=kr.bottom())break;
+   const int nx=ribbon.keeper_on_left ? (post_x+3) : (post_x-2);
+   fill(dc,nx,ny,2,1,RGB(142,206,200));
+  }
+ }
 
  render_classic_story_portrait_card(dc,app,view.display_left.portrait,lay.left_portrait.x,lay.left_portrait.y,lay.left_portrait.w);
  render_classic_story_portrait_card(dc,app,view.display_right.portrait,lay.right_portrait.x,lay.right_portrait.y,lay.right_portrait.w);
@@ -2542,6 +2564,64 @@ void render_classic_duel_cutin_card(HDC dc,const App& app,ClassicLanguage langua
   ? (view.power_line+L"  \u00B7  "+view.guts_clash_line)
   : (view.power_line+L"  \u00B7  "+view.impact_callout);
  label(dc,clash_summary,lay.power_line.x,lay.power_line.y,lay.power_line.w,lay.power_line.h,12,gold,true,centered,true);
+
+ if(ribbon.visible && lay.telemetry_ribbon.valid() && lay.outcome_pill.valid() && lay.stamina_strip.valid()) {
+  COLORREF out_bg=RGB(20,60,84);
+  COLORREF out_bd=RGB(112,226,246);
+  COLORREF out_acc=RGB(112,226,246);
+  COLORREF out_fg=paper;
+  switch(ribbon.outcome_kind) {
+  case ClassicDuelCutInOutcomeKind::keeper_catch:
+   out_bg=RGB(18,74,56);
+   out_bd=RGB(110,235,168);
+   out_acc=RGB(110,235,168);
+   out_fg=RGB(214,255,232);
+   break;
+  case ClassicDuelCutInOutcomeKind::keeper_punch:
+   out_bg=RGB(84,60,20);
+   out_bd=gold;
+   out_acc=RGB(255,218,110);
+   out_fg=gold;
+   break;
+  case ClassicDuelCutInOutcomeKind::keeper_parry:
+   out_bg=RGB(104,40,32);
+   out_bd=RGB(255,186,86);
+   out_acc=RGB(255,186,86);
+   out_fg=RGB(255,228,178);
+   break;
+  case ClassicDuelCutInOutcomeKind::special_charge:
+   out_bg=RGB(110,34,30);
+   out_bd=gold;
+   out_acc=RGB(255,182,58);
+   out_fg=gold;
+   break;
+  case ClassicDuelCutInOutcomeKind::goal:
+   out_bg=RGB(126,38,30);
+   out_bd=gold;
+   out_acc=RGB(255,244,188);
+   out_fg=gold;
+   break;
+  case ClassicDuelCutInOutcomeKind::breakthrough:
+  case ClassicDuelCutInOutcomeKind::ball_flight:
+  case ClassicDuelCutInOutcomeKind::none:
+  default:
+   break;
+  }
+  const auto& op=lay.outcome_pill;
+  fill(dc,op.x,op.y,op.w,op.h,out_bg);
+  outline(dc,op.x,op.y,op.w,op.h,out_bd,1);
+  const int acc_x=rtl ? (op.right()-4) : (op.x+2);
+  fill(dc,acc_x,op.y+2,2,std::max(4,op.h-4),out_acc);
+  label(dc,ribbon.outcome_badge,op.x+5,op.y+1,std::max(12,op.w-10),std::max(8,op.h-2),11,out_fg,true,centered,true);
+
+  const auto& ss=lay.stamina_strip;
+  fill(dc,ss.x,ss.y,ss.w,ss.h,RGB(18,34,48));
+  const int split_w=(std::max(4,ss.w-2)*static_cast<int>(view.left_guts_pct))/100;
+  fill(dc,ss.x+1,ss.bottom()-3,split_w,2,RGB(54,196,136));
+  fill(dc,ss.x+1+split_w,ss.bottom()-3,std::max(0,ss.w-2-split_w),2,RGB(224,148,54));
+  outline(dc,ss.x,ss.y,ss.w,ss.h,RGB(88,144,166),1);
+  label(dc,ribbon.stamina_comparison_label,ss.x+4,ss.y+1,std::max(12,ss.w-8),std::max(8,ss.h-4),10,paper,true,centered,true);
+ }
 
  fill(dc,lay.progress_bar.x,lay.progress_bar.y,lay.progress_bar.w,lay.progress_bar.h,RGB(18,36,50));
  const int fill_w=(lay.progress_bar.w*static_cast<int>(view.progress_pct))/100;
@@ -7541,6 +7621,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_mod_browser=false,launch_tactics_preview=false,launch_settings_card=false;
   bool launch_duel_preview=false,launch_campaign_intro=false;
   std::optional<ClassicDuelCutInBeatKind> launch_cutin_preview{};
+  bool launch_cutin_preview_special=false;
   bool launch_focus_pause_preview=false,launch_low_guts_preview=false,launch_pass_target_preview=false;
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
   bool launch_muted_preview=false,launch_stats_compare_preview=false,launch_keybinds_preview=false;
@@ -7580,8 +7661,19 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--duel-preview" && !launch_duel_preview)launch_duel_preview=true;
    else if(option==L"--preview-duel-cutin" && !launch_cutin_preview)launch_cutin_preview=ClassicDuelCutInBeatKind::shot_windup;
    else if(option==L"--preview-cutin-beat" && i<argc && !launch_cutin_preview) {
-    launch_cutin_preview=parse_classic_duel_cutin_beat_wide(std::wstring_view(argv[i++]));
-    if(!launch_cutin_preview)throw std::invalid_argument("Invalid --preview-cutin-beat value");
+    const std::wstring tok=argv[i++];
+    std::string ascii_tok;
+    ascii_tok.reserve(tok.size());
+    for(wchar_t ch:tok) {
+     if(ch<0 || ch>127)throw std::invalid_argument("Invalid --preview-cutin-beat value");
+     ascii_tok.push_back(static_cast<char>(ch));
+    }
+    ClassicDuelCutInBeatKind beat{};
+    bool force_spec=false;
+    if(!parse_classic_duel_cutin_beat_option(ascii_tok,beat,force_spec))
+     throw std::invalid_argument("Invalid --preview-cutin-beat value");
+    launch_cutin_preview=beat;
+    launch_cutin_preview_special=force_spec;
    }
    else if(option==L"--campaign-intro" && !launch_campaign_intro)launch_campaign_intro=true;
    else if(option==L"--preview-focus-pause" && !launch_focus_pause_preview)launch_focus_pause_preview=true;
@@ -7781,7 +7873,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   else if(launch_settings_card)app->extras.mutable_settings_card().open();
   if(launch_tactics_preview)app->tactics_overlay=true;
   if(launch_duel_preview)app->extras.mutable_duel_overlay().set_preview_enabled(true);
-  if(launch_cutin_preview){app->duel_cutin.set_preview_beat(*launch_cutin_preview,app->state);app->host_audio.trigger_bgm_duck(45u,2662,8u);}
+  if(launch_cutin_preview){app->duel_cutin.set_preview_beat(*launch_cutin_preview,app->state,launch_cutin_preview_special);app->host_audio.trigger_bgm_duck(45u,2662,8u);}
   if(launch_low_guts_preview)app->extras.set_preview_low_guts(true);
   if(launch_pass_target_preview)app->extras.set_preview_pass_target(true);
   if(launch_period_banner_preview)app->extras.set_preview_period_banner(true);

@@ -99,6 +99,7 @@ struct Options {
     bool settings_card=false;
     bool duel_preview=false;
     std::optional<ClassicDuelCutInBeatKind> cutin_preview{};
+    bool cutin_preview_special=false;
     bool campaign_intro=false;
     bool focus_pause_preview=false;
     bool low_guts_preview=false;
@@ -346,8 +347,12 @@ Options parse(int argc,char** argv) {
         else if(option=="--mod-shader" && !result.mod_shader)result.mod_shader=std::string(value);
         else if(option=="--difficulty" && !result.difficulty)result.difficulty=std::string(value);
         else if(option=="--preview-cutin-beat" && !result.cutin_preview) {
-            result.cutin_preview=parse_classic_duel_cutin_beat(value);
-            if(!result.cutin_preview)throw std::invalid_argument("Invalid --preview-cutin-beat value");
+            ClassicDuelCutInBeatKind beat{};
+            bool force_spec=false;
+            if(!parse_classic_duel_cutin_beat_option(value,beat,force_spec))
+                throw std::invalid_argument("Invalid --preview-cutin-beat value");
+            result.cutin_preview=beat;
+            result.cutin_preview_special=force_spec;
         }
         else if(option=="--preview-weather" && !result.weather_preview) {
             StadiumWeatherKind wk=StadiumWeatherKind::clear;
@@ -798,7 +803,7 @@ void load(Match& match,const Options& options) {
         match.extras.mutable_duel_overlay().set_preview_enabled(true);
     }
     if(options.cutin_preview) {
-        match.duel_cutin.set_preview_beat(*options.cutin_preview,match.state);
+        match.duel_cutin.set_preview_beat(*options.cutin_preview,match.state,options.cutin_preview_special);
         match.host_audio.trigger_bgm_duck(45u,2662,8u);
     }
     if(options.story_preview || options.story_cutscene_preview) {
@@ -3307,6 +3312,9 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                     fill(renderer,rtl ? (sx+sw-34) : sx,sy+2,34,1,SDL_Color{244,148,54,255});
                 }
             }
+            // Keep central text rows crisp over background speed/flame streaks while keeping portrait wings vivid.
+            fill(renderer,lay.headline.x-4,lay.headline.y-1,lay.headline.w+8,lay.left_actor_stats.bottom()-lay.headline.y+2,ink);
+            fill(renderer,lay.power_line.x-4,lay.power_line.y,lay.power_line.w+8,lay.power_line.h,ink);
             if(cutin.has_net_ripple) {
                 const int net_w=36;
                 const int net_x=rtl ? (bx+6) : (bx+bw-6-net_w);
@@ -3346,8 +3354,10 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             if(has_spec && lay.special_badge.valid()) {
                 fill(renderer,lay.special_badge.x,lay.special_badge.y,lay.special_badge.w,lay.special_badge.h,SDL_Color{118,38,34,255});
                 outline(renderer,{lay.special_badge.x,lay.special_badge.y,lay.special_badge.w,lay.special_badge.h},gold);
+                const int sp_bar_x=rtl ? (lay.special_badge.right()-4) : (lay.special_badge.x+2);
+                fill(renderer,sp_bar_x,lay.special_badge.y+2,2,std::max(4,lay.special_badge.h-4),SDL_Color{255,214,102,255});
                 cache.draw_label(renderer,cutin.special_move_badge,"Special",
-                                 lay.special_badge.x+3,lay.special_badge.y+2,lay.special_badge.w-6,lay.special_badge.h-4,
+                                 lay.special_badge.x+6,lay.special_badge.y+2,std::max(12,lay.special_badge.w-12),lay.special_badge.h-4,
                                  10,gold,true,rtl,true,false);
             }
 
@@ -3356,6 +3366,24 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             cache.draw_label(renderer,cutin.speed_badge,"1x",
                              lay.speed_badge.x+3,lay.speed_badge.y+2,lay.speed_badge.w-6,lay.speed_badge.h-4,
                              10,gold,true,rtl,true,false);
+
+            const auto ribbon=build_classic_duel_cutin_telemetry_ribbon_view(cutin,match.language);
+            if(ribbon.keeper_goalpost_frame) {
+                const auto& kr=ribbon.keeper_on_left ? lay.left_portrait : lay.right_portrait;
+                const int post_x=ribbon.keeper_on_left ? (bx+5) : (bx+bw-8);
+                const int post_y=std::max(by+24,kr.y-4);
+                const int post_h=std::min(bh-36,kr.h+6);
+                const int bar_w=16;
+                const int bar_x=ribbon.keeper_on_left ? post_x : (post_x+3-bar_w);
+                fill(renderer,post_x,post_y,3,post_h,SDL_Color{238,246,250,255});
+                fill(renderer,bar_x,post_y,bar_w,3,SDL_Color{238,246,250,255});
+                for(int r=0;r<5;++r) {
+                    const int ny=kr.y+4+r*14;
+                    if(ny>=kr.bottom())break;
+                    const int nx=ribbon.keeper_on_left ? (post_x+3) : (post_x-2);
+                    fill(renderer,nx,ny,2,1,SDL_Color{142,206,200,255});
+                }
+            }
 
             const auto* spr=match.sprite_renderer ? &*match.sprite_renderer : nullptr;
             const auto surf_l=match.story.render_portrait_surface(cutin.display_left.portrait,ClassicPixelFormat::bgra8888,2,spr);
@@ -3445,6 +3473,68 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                 : (cutin.power_line+L" \u00B7 "+cutin.impact_callout);
             cache.draw_label(renderer,clash_summary,"Clash Power",
                              lay.power_line.x,lay.power_line.y,lay.power_line.w,lay.power_line.h,10,gold,true,rtl,true,false);
+
+            if(ribbon.visible && lay.telemetry_ribbon.valid() && lay.outcome_pill.valid() && lay.stamina_strip.valid()) {
+                SDL_Color out_bg{20,60,84,255};
+                SDL_Color out_bd{112,226,246,255};
+                SDL_Color out_acc{112,226,246,255};
+                SDL_Color out_fg=paper;
+                switch(ribbon.outcome_kind) {
+                case ClassicDuelCutInOutcomeKind::keeper_catch:
+                    out_bg=SDL_Color{18,74,56,255};
+                    out_bd=SDL_Color{110,235,168,255};
+                    out_acc=SDL_Color{110,235,168,255};
+                    out_fg=SDL_Color{214,255,232,255};
+                    break;
+                case ClassicDuelCutInOutcomeKind::keeper_punch:
+                    out_bg=SDL_Color{84,60,20,255};
+                    out_bd=gold;
+                    out_acc=SDL_Color{255,218,110,255};
+                    out_fg=gold;
+                    break;
+                case ClassicDuelCutInOutcomeKind::keeper_parry:
+                    out_bg=SDL_Color{104,40,32,255};
+                    out_bd=SDL_Color{255,186,86,255};
+                    out_acc=SDL_Color{255,186,86,255};
+                    out_fg=SDL_Color{255,228,178,255};
+                    break;
+                case ClassicDuelCutInOutcomeKind::special_charge:
+                    out_bg=SDL_Color{110,34,30,255};
+                    out_bd=gold;
+                    out_acc=SDL_Color{255,182,58,255};
+                    out_fg=gold;
+                    break;
+                case ClassicDuelCutInOutcomeKind::goal:
+                    out_bg=SDL_Color{126,38,30,255};
+                    out_bd=gold;
+                    out_acc=SDL_Color{255,244,188,255};
+                    out_fg=gold;
+                    break;
+                case ClassicDuelCutInOutcomeKind::breakthrough:
+                case ClassicDuelCutInOutcomeKind::ball_flight:
+                case ClassicDuelCutInOutcomeKind::none:
+                default:
+                    break;
+                }
+                const auto& op=lay.outcome_pill;
+                fill(renderer,op.x,op.y,op.w,op.h,out_bg);
+                outline(renderer,{op.x,op.y,op.w,op.h},out_bd);
+                const int acc_x=rtl ? (op.right()-4) : (op.x+2);
+                fill(renderer,acc_x,op.y+2,2,std::max(4,op.h-4),out_acc);
+                cache.draw_label(renderer,ribbon.outcome_badge,ascii_text(ribbon.outcome_badge),
+                                 op.x+5,op.y+1,std::max(12,op.w-10),std::max(8,op.h-2),
+                                 10,out_fg,true,rtl,true,false);
+
+                const auto& ss=lay.stamina_strip;
+                fill(renderer,ss.x,ss.y,ss.w,ss.h,SDL_Color{18,34,48,255});
+                const int split_w=(std::max(4,ss.w-2)*static_cast<int>(cutin.left_guts_pct))/100;
+                fill(renderer,ss.x+1,ss.bottom()-3,split_w,2,SDL_Color{54,196,136,255});
+                fill(renderer,ss.x+1+split_w,ss.bottom()-3,std::max(0,ss.w-2-split_w),2,SDL_Color{224,148,54,255});
+                outline(renderer,{ss.x,ss.y,ss.w,ss.h},SDL_Color{88,144,166,255});
+                cache.draw_label(renderer,ribbon.stamina_comparison_label,"ATK 50% · GK 50%",
+                                 ss.x+4,ss.y+1,std::max(12,ss.w-8),std::max(8,ss.h-4),
+                                 10,paper,true,rtl,true,false);
+            }
 
             fill(renderer,lay.progress_bar.x,lay.progress_bar.y,lay.progress_bar.w,lay.progress_bar.h,SDL_Color{18,36,50,255});
             const int fill_w=(lay.progress_bar.w*static_cast<int>(cutin.progress_pct))/100;
