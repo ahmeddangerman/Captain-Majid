@@ -471,16 +471,33 @@ void SpriteQuadPool::clear() noexcept {
 // ParticleEmitter2DPool
 // ---------------------------------------------------------------------------
 
+void ParticleEmitter2DPool::reserve(std::size_t cap) {
+    entities.reserve(cap);
+    spawn_rate_hz.reserve(cap);
+    burst_remaining.reserve(cap);
+    lifetime_sec.reserve(cap);
+    speed_min.reserve(cap);
+    speed_max.reserve(cap);
+    spread_rad.reserve(cap);
+    size_px.reserve(cap);
+    color_start_rgba.reserve(cap);
+    color_end_rgba.reserve(cap);
+    additive.reserve(cap);
+    active.reserve(cap);
+    gravity.reserve(cap);
+}
+
 bool ParticleEmitter2DPool::contains(EntityId entity) const noexcept {
-    return index_by_entity.find(entity) != index_by_entity.end();
+    return find_index(entity).has_value();
 }
 
 std::optional<std::size_t> ParticleEmitter2DPool::find_index(EntityId entity) const noexcept {
-    const auto it = index_by_entity.find(entity);
-    if (it == index_by_entity.end()) {
-        return std::nullopt;
+    for (std::size_t i = 0u; i < entities.size(); ++i) {
+        if (entities[i] == entity) {
+            return i;
+        }
     }
-    return it->second;
+    return std::nullopt;
 }
 
 std::optional<ParticleEmitter2D> ParticleEmitter2DPool::read(EntityId entity) const noexcept {
@@ -500,9 +517,8 @@ void ParticleEmitter2DPool::upsert(EntityId entity, const ParticleEmitter2D& val
     if (entity == kInvalidEntityId) {
         return;
     }
-    const auto it = index_by_entity.find(entity);
-    if (it != index_by_entity.end()) {
-        const std::size_t i = it->second;
+    if (const auto existing = find_index(entity)) {
+        const std::size_t i = *existing;
         spawn_rate_hz[i] = value.spawn_rate_hz;
         burst_remaining[i] = value.burst_remaining;
         lifetime_sec[i] = value.lifetime_sec;
@@ -517,7 +533,6 @@ void ParticleEmitter2DPool::upsert(EntityId entity, const ParticleEmitter2D& val
         gravity[i] = value.gravity;
         return;
     }
-    const std::size_t i = entities.size();
     entities.push_back(entity);
     spawn_rate_hz.push_back(value.spawn_rate_hz);
     burst_remaining.push_back(value.burst_remaining);
@@ -531,16 +546,14 @@ void ParticleEmitter2DPool::upsert(EntityId entity, const ParticleEmitter2D& val
     additive.push_back(value.additive ? 1u : 0u);
     active.push_back(value.active ? 1u : 0u);
     gravity.push_back(value.gravity);
-    index_by_entity.emplace(entity, i);
 }
 
 bool ParticleEmitter2DPool::remove(EntityId entity) noexcept {
-    const auto it = index_by_entity.find(entity);
-    if (it == index_by_entity.end()) {
+    const auto found = find_index(entity);
+    if (!found.has_value()) {
         return false;
     }
-    const std::size_t i = it->second;
-    const EntityId last_entity = entities.back();
+    const std::size_t i = *found;
     swap_pop(entities, i);
     swap_pop(spawn_rate_hz, i);
     swap_pop(burst_remaining, i);
@@ -554,10 +567,6 @@ bool ParticleEmitter2DPool::remove(EntityId entity) noexcept {
     swap_pop(additive, i);
     swap_pop(active, i);
     swap_pop(gravity, i);
-    if (i < entities.size()) {
-        index_by_entity[last_entity] = i;
-    }
-    index_by_entity.erase(it);
     return true;
 }
 
@@ -575,23 +584,36 @@ void ParticleEmitter2DPool::clear() noexcept {
     additive.clear();
     active.clear();
     gravity.clear();
-    index_by_entity.clear();
 }
 
 // ---------------------------------------------------------------------------
 // PointLight2DPool
 // ---------------------------------------------------------------------------
 
+void PointLight2DPool::reserve(std::size_t cap) {
+    entities.reserve(cap);
+    offset_x.reserve(cap);
+    offset_y.reserve(cap);
+    radius.reserve(cap);
+    intensity.reserve(cap);
+    r.reserve(cap);
+    g.reserve(cap);
+    b.reserve(cap);
+    active.reserve(cap);
+    attached_player_id.reserve(cap);
+}
+
 bool PointLight2DPool::contains(EntityId entity) const noexcept {
-    return index_by_entity.find(entity) != index_by_entity.end();
+    return find_index(entity).has_value();
 }
 
 std::optional<std::size_t> PointLight2DPool::find_index(EntityId entity) const noexcept {
-    const auto it = index_by_entity.find(entity);
-    if (it == index_by_entity.end()) {
-        return std::nullopt;
+    for (std::size_t i = 0u; i < entities.size(); ++i) {
+        if (entities[i] == entity) {
+            return i;
+        }
     }
-    return it->second;
+    return std::nullopt;
 }
 
 std::optional<PointLight2D> PointLight2DPool::read(EntityId entity) const noexcept {
@@ -610,9 +632,8 @@ void PointLight2DPool::upsert(EntityId entity, const PointLight2D& value) {
     if (entity == kInvalidEntityId) {
         return;
     }
-    const auto it = index_by_entity.find(entity);
-    if (it != index_by_entity.end()) {
-        const std::size_t i = it->second;
+    if (const auto existing = find_index(entity)) {
+        const std::size_t i = *existing;
         offset_x[i] = value.offset_x;
         offset_y[i] = value.offset_y;
         radius[i] = value.radius;
@@ -624,7 +645,6 @@ void PointLight2DPool::upsert(EntityId entity, const PointLight2D& value) {
         attached_player_id[i] = value.attached_player_id;
         return;
     }
-    const std::size_t i = entities.size();
     entities.push_back(entity);
     offset_x.push_back(value.offset_x);
     offset_y.push_back(value.offset_y);
@@ -635,16 +655,14 @@ void PointLight2DPool::upsert(EntityId entity, const PointLight2D& value) {
     b.push_back(value.b);
     active.push_back(value.active ? 1u : 0u);
     attached_player_id.push_back(value.attached_player_id);
-    index_by_entity.emplace(entity, i);
 }
 
 bool PointLight2DPool::remove(EntityId entity) noexcept {
-    const auto it = index_by_entity.find(entity);
-    if (it == index_by_entity.end()) {
+    const auto found = find_index(entity);
+    if (!found.has_value()) {
         return false;
     }
-    const std::size_t i = it->second;
-    const EntityId last_entity = entities.back();
+    const std::size_t i = *found;
     swap_pop(entities, i);
     swap_pop(offset_x, i);
     swap_pop(offset_y, i);
@@ -655,10 +673,6 @@ bool PointLight2DPool::remove(EntityId entity) noexcept {
     swap_pop(b, i);
     swap_pop(active, i);
     swap_pop(attached_player_id, i);
-    if (i < entities.size()) {
-        index_by_entity[last_entity] = i;
-    }
-    index_by_entity.erase(it);
     return true;
 }
 
@@ -673,7 +687,6 @@ void PointLight2DPool::clear() noexcept {
     b.clear();
     active.clear();
     attached_player_id.clear();
-    index_by_entity.clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -1035,16 +1048,31 @@ void CameraImpulsePool::clear() noexcept {
 // BossMomentAuraPool
 // ---------------------------------------------------------------------------
 
+void BossMomentAuraPool::reserve(std::size_t cap) {
+    entities.reserve(cap);
+    active.reserve(cap);
+    actor_id.reserve(cap);
+    tier.reserve(cap);
+    intensity.reserve(cap);
+    pulse_hz.reserve(cap);
+    phase_sec.reserve(cap);
+    radius.reserve(cap);
+    primary_rgba.reserve(cap);
+    secondary_rgba.reserve(cap);
+    attached_player_id.reserve(cap);
+}
+
 bool BossMomentAuraPool::contains(EntityId entity) const noexcept {
-    return index_by_entity.find(entity) != index_by_entity.end();
+    return find_index(entity).has_value();
 }
 
 std::optional<std::size_t> BossMomentAuraPool::find_index(EntityId entity) const noexcept {
-    const auto it = index_by_entity.find(entity);
-    if (it == index_by_entity.end()) {
-        return std::nullopt;
+    for (std::size_t i = 0u; i < entities.size(); ++i) {
+        if (entities[i] == entity) {
+            return i;
+        }
     }
-    return it->second;
+    return std::nullopt;
 }
 
 std::optional<BossMomentAura> BossMomentAuraPool::read(EntityId entity) const noexcept {
@@ -1064,9 +1092,8 @@ void BossMomentAuraPool::upsert(EntityId entity, const BossMomentAura& value) {
     if (entity == kInvalidEntityId) {
         return;
     }
-    const auto it = index_by_entity.find(entity);
-    if (it != index_by_entity.end()) {
-        const std::size_t i = it->second;
+    if (const auto existing = find_index(entity)) {
+        const std::size_t i = *existing;
         active[i] = value.active ? 1u : 0u;
         actor_id[i] = value.actor_id;
         tier[i] = value.tier;
@@ -1079,7 +1106,6 @@ void BossMomentAuraPool::upsert(EntityId entity, const BossMomentAura& value) {
         attached_player_id[i] = value.attached_player_id;
         return;
     }
-    const std::size_t i = entities.size();
     entities.push_back(entity);
     active.push_back(value.active ? 1u : 0u);
     actor_id.push_back(value.actor_id);
@@ -1091,16 +1117,14 @@ void BossMomentAuraPool::upsert(EntityId entity, const BossMomentAura& value) {
     primary_rgba.push_back(value.primary_rgba);
     secondary_rgba.push_back(value.secondary_rgba);
     attached_player_id.push_back(value.attached_player_id);
-    index_by_entity.emplace(entity, i);
 }
 
 bool BossMomentAuraPool::remove(EntityId entity) noexcept {
-    const auto it = index_by_entity.find(entity);
-    if (it == index_by_entity.end()) {
+    const auto found = find_index(entity);
+    if (!found.has_value()) {
         return false;
     }
-    const std::size_t i = it->second;
-    const EntityId last_entity = entities.back();
+    const std::size_t i = *found;
     swap_pop(entities, i);
     swap_pop(active, i);
     swap_pop(actor_id, i);
@@ -1112,10 +1136,6 @@ bool BossMomentAuraPool::remove(EntityId entity) noexcept {
     swap_pop(primary_rgba, i);
     swap_pop(secondary_rgba, i);
     swap_pop(attached_player_id, i);
-    if (i < entities.size()) {
-        index_by_entity[last_entity] = i;
-    }
-    index_by_entity.erase(it);
     return true;
 }
 
@@ -1131,7 +1151,6 @@ void BossMomentAuraPool::clear() noexcept {
     primary_rgba.clear();
     secondary_rgba.clear();
     attached_player_id.clear();
-    index_by_entity.clear();
 }
 
 void ParticlePoolSoA::reserve(std::size_t cap) {

@@ -645,6 +645,31 @@ void test_discover_validated_mod_shaders() {
           catalog[0].path == "shaders/bad_include.glsl" && !catalog[0].valid && !catalog[0].error.empty() &&
           catalog[1].path == "shaders/good_crt.glsl" && catalog[1].valid && catalog[1].error.empty(),
         "discover_validated_mod_shaders sorts deterministically and distinguishes valid vs sandbox-rejected .glsl files");
+
+    // Whitespace-padded #include and version mismatch in hot-reloaded GLSL must roll back cleanly!
+    write_text_file(
+        dir.path / "shaders" / "good_crt.glsl",
+        "#version 330 core\n#   include \"sneaky.glsl\"\nin vec2 vTexCoord; out vec4 FragColor; void main() { FragColor = vec4(1.0); }\n");
+    write_text_file(
+        dir.path / "shader_preset.json",
+        "{\"id\":\"custom_external\",\"name\":\"good\",\"shader_language\":\"glsl_330\",\"external_shader_path\":\"shaders/good_crt.glsl\"}");
+    HotReloadWatcherConfig cfg;
+    cfg.debounce_ms = 0u;
+    HotReloadWatcher w(cfg);
+    std::string werr;
+    // Revert good_crt cleanly first so attach passes, then mutate to sneaky #include -> verifies rollback!
+    const std::string clean_crt =
+        "#version 330 core\nin vec2 vTexCoord;\nout vec4 FragColor;\nuniform sampler2D uTexture;\n"
+        "void main() { FragColor = texture(uTexture, vTexCoord); }\n";
+    write_text_file(dir.path / "shaders" / "good_crt.glsl", clean_crt);
+    check(w.attach(dir.path, werr, 0u, false), "HotReloadWatcher attaches clean GLSL shader pack");
+    write_text_file(
+        dir.path / "shaders" / "good_crt.glsl",
+        "#version 330 core\n#   include \"sneaky.glsl\"\nin vec2 vTexCoord; out vec4 FragColor; void main() { FragColor = vec4(1.0); }\n");
+    const HotReloadResult rb_ws = w.poll(100u, false, true);
+    check(!rb_ws.ok && rb_ws.rolled_back &&
+          w.active_snapshot()->custom_glsl_source == std::optional<std::string>(clean_crt),
+        "HotReloadWatcher rolls back whitespace-bypassed #include leaving last-good GLSL intact");
 }
 
 } // namespace

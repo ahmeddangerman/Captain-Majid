@@ -351,9 +351,9 @@ struct ParticleEmitter2DPool {
     std::vector<std::uint8_t> additive{};
     std::vector<std::uint8_t> active{};
     std::vector<float> gravity{};
-    std::unordered_map<EntityId, std::size_t> index_by_entity{};
 
     std::size_t size() const noexcept { return entities.size(); }
+    void reserve(std::size_t cap);
     bool contains(EntityId entity) const noexcept;
     std::optional<std::size_t> find_index(EntityId entity) const noexcept;
     std::optional<ParticleEmitter2D> read(EntityId entity) const noexcept;
@@ -373,9 +373,9 @@ struct PointLight2DPool {
     std::vector<float> b{};
     std::vector<std::uint8_t> active{};
     std::vector<std::uint8_t> attached_player_id{};
-    std::unordered_map<EntityId, std::size_t> index_by_entity{};
 
     std::size_t size() const noexcept { return entities.size(); }
+    void reserve(std::size_t cap);
     bool contains(EntityId entity) const noexcept;
     std::optional<std::size_t> find_index(EntityId entity) const noexcept;
     std::optional<PointLight2D> read(EntityId entity) const noexcept;
@@ -464,9 +464,9 @@ struct BossMomentAuraPool {
     std::vector<std::uint32_t> primary_rgba{};
     std::vector<std::uint32_t> secondary_rgba{};
     std::vector<std::uint8_t> attached_player_id{};
-    std::unordered_map<EntityId, std::size_t> index_by_entity{};
 
     std::size_t size() const noexcept { return entities.size(); }
+    void reserve(std::size_t cap);
     bool contains(EntityId entity) const noexcept;
     std::optional<std::size_t> find_index(EntityId entity) const noexcept;
     std::optional<BossMomentAura> read(EntityId entity) const noexcept;
@@ -622,6 +622,10 @@ public:
     const CameraDirectorOverride& camera_override() const noexcept { return camera_override_; }
     void set_render_layers(const RenderLayerMask& mask, bool allow_rebirth_fx) noexcept;
     void reset_render_layers() noexcept { render_layers_ = RenderLayerMask{}; }
+    void reset_goalpost_sweep() noexcept {
+        goalpost_sweep_remaining_sec_ = 0.0f;
+        goalpost_sweep_phase_sec_ = 0.0f;
+    }
     const RenderLayerMask& render_layers() const noexcept { return render_layers_; }
     float tension_scalar() const noexcept { return tension_scalar_; }
 

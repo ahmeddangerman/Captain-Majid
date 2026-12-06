@@ -601,6 +601,14 @@ void test_real_hardware_gpu_opengl33_if_available() {
         std::string custom_err;
         check(gpu.set_custom_fragment_shader(gpu_custom_glsl, custom_err) && gpu.has_custom_fragment_shader(),
             "real GPU compiles and activates sandboxed custom GLSL 330 fragment shader");
+
+        // Adversarial sandbox rejection while custom shader is active preserves prior valid GLSL program,
+        // without changing rollback semantics for actual GL compile failure tested immediately below.
+        check(!gpu.set_custom_fragment_shader("#version 330 core\n#   include \"bad.glsl\"\nin vec2 vTexCoord; out vec4 FragColor; void main() { FragColor = vec4(1.0); }\n", custom_err) &&
+              gpu.has_custom_fragment_shader() &&
+              gpu.custom_shader_rollback_count() == 1u,
+            "real GPU sandbox rejection rolls back atomically preserving prior valid custom GLSL program");
+
         check(gpu.execute(waveb_cmds) && gpu.last_gl_error() == 0u,
             "real GPU executes SpotLight2D + stadium_snow + ShockwaveRing + custom GLSL with glGetError() == 0");
 
@@ -617,7 +625,7 @@ void test_real_hardware_gpu_opengl33_if_available() {
         check(!gpu.set_custom_fragment_shader("#version 330 core\nvoid main(){ FragColor = syntax_error_xyz; }", custom_err),
             "real GPU rejects invalid GLSL syntax cleanly");
         check(!gpu.is_using_software_fallback() && !gpu.has_custom_fragment_shader() &&
-              gpu.custom_shader_rollback_count() == 1u,
+              gpu.custom_shader_rollback_count() == 2u,
             "real GPU rolls back to built-in shader on GLSL compile failure");
         check(gpu.execute(waveb_cmds) && gpu.last_gl_error() == 0u,
             "real GPU continues rendering with glGetError() == 0 after custom shader rollback");
@@ -789,6 +797,57 @@ void test_render_layer_mask_command_filtering() {
     scratch.end_frame();
 }
 
+void test_glsl_330_sandbox_adversarial_edge_cases() {
+    std::string err;
+    const std::string oversized =
+        "#version 330 core\nin vec2 vTexCoord; out vec4 FragColor; void main() { FragColor = vec4(1.0); }\n" +
+        std::string(66000u, ' ');
+    check(!validate_sandboxed_glsl_330_fragment_shader(oversized, err) && !err.empty(),
+        "sandbox rejects > 64 KiB oversized GLSL payload");
+
+    std::string too_many_lines = "#version 330 core\nin vec2 vTexCoord; out vec4 FragColor;\n";
+    for (int i = 0; i < 1030; ++i) {
+        too_many_lines += "// line\n";
+    }
+    too_many_lines += "void main() { FragColor = vec4(1.0); }\n";
+    check(!validate_sandboxed_glsl_330_fragment_shader(too_many_lines, err),
+        "sandbox rejects > 1024-line GLSL shader");
+
+    const char* adversarial[] = {
+        "",
+        "   \n\t  ",
+        "#version 450 core\nvoid main() { FragColor = vec4(1.0); }\n",
+        "#version 330 coreevil\nin vec2 vTexCoord; out vec4 FragColor; void main() { FragColor = vec4(1.0); }\n",
+        "#version 330 core\n#version 120\nvoid main() { gl_FragColor = vec4(1.0); }\n",
+        "#version 330 core\n#  include \"secret.glsl\"\nout vec4 FragColor; void main() { FragColor = vec4(1.0); }\n",
+        "#version 330 core\n#\tpragma optimize(off)\nout vec4 FragColor; void main() { FragColor = vec4(1.0); }\n",
+        "#version 330 core\n#define BAD_DIVE 1\n#extension GL_ARB_compute_shader : enable\nout vec4 FragColor; void main() { FragColor = vec4(1.0); }\n",
+        "#version 330 core\nuniform image2D uSecret;\nout vec4 FragColor; void main() { imageStore(uSecret, ivec2(0), vec4(1.0)); FragColor = vec4(1.0); }\n",
+        "#version 330 core\nout vec4 FragColor; void main() { gl_FragDepth = 0.5; FragColor = vec4(1.0); }\n",
+        "#version 330 core\nint foo__bar = 0; out vec4 FragColor; void main() { FragColor = vec4(1.0); }\n",
+        "#version 330 core\nout vec4 FragColor;\nvoid main() {\n  FragColor = vec4(1.0);\n}\x07\n"
+    };
+    for (const char* bad : adversarial) {
+        std::string bad_err;
+        check(!validate_sandboxed_glsl_330_fragment_shader(bad, bad_err) && !bad_err.empty(),
+            "sandbox rejects adversarial GLSL edge case cleanly");
+    }
+
+    // Standard layout(location = 0) and built-in uniforms must continue passing sandbox.
+    const char* valid_with_layout =
+        "#version 330 core\n"
+        "in vec2 vTexCoord;\n"
+        "layout(location = 0) out vec4 FragColor;\n"
+        "uniform sampler2D uTexture;\n"
+        "uniform float u_time_sec;\n"
+        "uniform vec2 u_ball_uv;\n"
+        "uniform vec2 u_camera_shake;\n"
+        "uniform float u_boss_intensity;\n"
+        "void main() { FragColor = texture(uTexture, vTexCoord); }\n";
+    check(validate_sandboxed_glsl_330_fragment_shader(valid_with_layout, err) && err.empty(),
+        "sandbox allows clean #version 330 core shader with layout(location=0) and built-in uniforms");
+}
+
 } // namespace
 
 int main() {
@@ -797,6 +856,7 @@ int main() {
         test_opengl33_graceful_fallback_and_mock_gl33_passes();
         test_real_hardware_gpu_opengl33_if_available();
         test_render_layer_mask_command_filtering();
+        test_glsl_330_sandbox_adversarial_edge_cases();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

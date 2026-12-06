@@ -686,6 +686,94 @@ void test_runtime_conditional_rule_and_render_layers_reset() {
     rt->shutdown();
 }
 
+void test_runtime_50_cycle_original_rebirth_determinism_and_lockout() {
+    auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+    ClassicFoundationHostConfig cfg;
+    cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+    cfg.original_rules_locked = true;
+    cfg.supervisory_port = static_cast<std::uint16_t>(0u);
+    check(rt->initialize(cfg), "runtime initializes for 50-cycle Original<->Rebirth mode switch proof");
+
+    const std::string baseline_digest =
+        rt->current_telemetry_snapshot().arena_telemetry.fx_scene_digest.data();
+    SupervisoryTelemetrySnapshot cycle1_rebirth{};
+    SupervisoryTelemetrySnapshot cycle50_rebirth{};
+
+    auto st = std::make_unique<MatchRuntimeState>();
+    auto step = std::make_unique<MatchStepResult>();
+    st->session.current.field.ball_x = 160u;
+    st->session.current.field.ball_y = 112u;
+    st->session.current.field.ball_owner = 9u;
+    st->session.current.clock.remaining = 120u;
+    st->session.score = MatchScoreContext{2u, 0u, 0u};
+    st->session.phase = FieldSessionPhase::field;
+    st->last_sequence = 0u;
+    // Prime SimPresentationEventBus prev_ snapshot so every cycle #1..#50 runs identical transitions.
+    rt->consume_match_step(*st, *step, nullptr, true, 1.0f / 60.0f, true);
+
+    const std::string cycle_scene_rpc =
+        "{\"jsonrpc\":\"2.0\",\"id\":401,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":"
+        "\"{\\\"schema_version\\\":1,\\\"rules\\\":[],\\\"weather\\\":{\\\"kind\\\":\\\"night_championship\\\",\\\"intensity\\\":0.85},"
+        "\\\"render_layers\\\":\\\"lights_only\\\",\\\"camera_director\\\":{\\\"active\\\":true,\\\"zoom\\\":1.16,\\\"pan_x\\\":6.0,\\\"pan_y\\\":-3.0},"
+        "\\\"lights\\\":[{\\\"kind\\\":\\\"spot\\\",\\\"entity_id\\\":1042,\\\"x\\\":160.0,\\\"y\\\":112.0,\\\"intensity\\\":1.4}],"
+        "\\\"custom_shader\\\":{\\\"active\\\":true,\\\"source\\\":\\\"#version 330 core\\\\nin vec2 vTexCoord; out vec4 FragColor;\\\\nuniform sampler2D uTexture;\\\\nvoid main() { FragColor = texture(uTexture, vTexCoord); }\\\"}}\"}}";
+
+    for (int cycle = 0; cycle < 50; ++cycle) {
+        // Phase A: Rebirth active showcase FX + simulation step
+        rt->set_original_rules_locked(false);
+        st->last_sequence = static_cast<std::uint64_t>(cycle * 4 + 1);
+        st->session.phase = FieldSessionPhase::field;
+        rt->consume_match_step(*st, *step, nullptr, true, 1.0f / 60.0f, false);
+        check(rt->supervisory_bridge()->process_json_rpc_line(
+                  "{\"jsonrpc\":\"2.0\",\"id\":400,\"method\":\"reset_profiler_metrics\",\"params\":{}}")
+                  .find("\"reset\":true") != std::string::npos,
+            "50-cycle Rebirth reset_profiler_metrics accepted");
+        check(rt->supervisory_bridge()->process_json_rpc_line(cycle_scene_rpc).find("\"accepted\":true") != std::string::npos,
+            "50-cycle Rebirth scene import accepted");
+        (void)rt->poll_supervisory();
+        (void)rt->trigger_audio_cutin_pulse(0.8f, SimTeamSide::home, 160.0f, 112.0f);
+        st->last_sequence = static_cast<std::uint64_t>(cycle * 4 + 2);
+        st->session.phase = FieldSessionPhase::goal_celebration_pending;
+        rt->consume_match_step(*st, *step, nullptr, true, 1.0f / 60.0f, false);
+        const SupervisoryTelemetrySnapshot reb = rt->current_telemetry_snapshot();
+        check(reb.arena_telemetry.overflow_count == 0u &&
+              reb.arena_telemetry.scratch_peak_bytes <= reb.arena_telemetry.scratch_capacity_bytes &&
+              std::string_view(reb.arena_telemetry.fx_scene_digest.data()) != baseline_digest,
+            "Rebirth cycle maintains bounded arenas and non-baseline digest");
+        if (cycle == 0) {
+            cycle1_rebirth = reb;
+        } else if (cycle == 49) {
+            cycle50_rebirth = reb;
+        }
+
+        // Phase B: Reset FX scene + lock back to Classic Original
+        check(rt->supervisory_bridge()->process_json_rpc_line(
+                  "{\"jsonrpc\":\"2.0\",\"id\":402,\"method\":\"reset_fx_scene\",\"params\":{}}")
+                  .find("\"reset\":true") != std::string::npos,
+            "50-cycle reset_fx_scene succeeds");
+        (void)rt->poll_supervisory();
+        rt->set_original_rules_locked(true);
+        check(rt->supervisory_bridge()->process_json_rpc_line(cycle_scene_rpc).find("-32001") != std::string::npos,
+            "returning to Classic Original locks out mutations with -32001");
+        st->last_sequence = static_cast<std::uint64_t>(cycle * 4 + 3);
+        st->session.phase = FieldSessionPhase::field;
+        rt->consume_match_step(*st, *step, nullptr, true, 1.0f / 60.0f, true);
+        const SupervisoryTelemetrySnapshot orig = rt->current_telemetry_snapshot();
+        check(std::string_view(orig.arena_telemetry.fx_scene_digest.data()) == baseline_digest &&
+              orig.arena_telemetry.overflow_count == 0u &&
+              rt->camera_zoom_bias() == 1.0f &&
+              rt->tension_scalar() == 1.0f,
+            "Classic Original cycle restores baseline digest, neutral camera, and zero overflow");
+    }
+
+    check(cycle1_rebirth.arena_telemetry.fx_scene_digest == cycle50_rebirth.arena_telemetry.fx_scene_digest &&
+          cycle1_rebirth.ecs_point_lights == cycle50_rebirth.ecs_point_lights &&
+          cycle1_rebirth.ecs_spot_lights == cycle50_rebirth.ecs_spot_lights &&
+          cycle1_rebirth.arena_telemetry.match_arena_used_bytes == cycle50_rebirth.arena_telemetry.match_arena_used_bytes,
+        "50-cycle Original<->Rebirth switching preserves identical fx_scene_digest and POD bounds between cycle #1 and #50");
+    rt->shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -696,6 +784,7 @@ int main() {
         test_runtime_profiler_and_live_mod_reload_tcp();
         test_runtime_custom_shader_rpc_rollback_and_sim_events_stream();
         test_runtime_conditional_rule_and_render_layers_reset();
+        test_runtime_50_cycle_original_rebirth_determinism_and_lockout();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

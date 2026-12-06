@@ -193,6 +193,37 @@ void test_arena_budget_snapshot_and_overflow_accounting() {
         "ArenaBudgetSnapshot POD peak fields and capacity invariants preserve exact values");
 }
 
+void test_50_cycle_arena_reset_budget_stability() {
+    FrameScratchArena scratch(4096u);
+    MatchPersistentArena persistent(8192u);
+    ArenaBudgetSnapshot first_snap{};
+    for (int cycle = 0; cycle < 50; ++cycle) {
+        scratch.begin_frame();
+        void* block = scratch.allocate(512u, 64u);
+        check(block != nullptr, "50-cycle scratch allocation succeeds cleanly");
+        scratch.end_frame();
+
+        ArenaBudgetSnapshot cur = make_arena_budget_snapshot(scratch, persistent, 0u);
+        cur.fx_scene_digest = std::array<char, 17>{
+            'a','b','c','d','0','1','2','3','4','5','6','7','8','9','e','f','\0'};
+        scratch.begin_frame();
+        check(cur.overflow_count == 0u &&
+              cur.scratch_peak_bytes <= cur.scratch_capacity_bytes &&
+              scratch.raw_arena().used() == 0u,
+            "50-cycle arena reset preserves bounded scratch peak and zero overflow");
+        scratch.end_frame();
+        if (cycle == 0) {
+            first_snap = cur;
+        } else if (cycle == 49) {
+            check(cur.scratch_peak_bytes == first_snap.scratch_peak_bytes &&
+                  cur.match_arena_used_bytes == first_snap.match_arena_used_bytes &&
+                  cur.overflow_count == first_snap.overflow_count &&
+                  cur.fx_scene_digest == first_snap.fx_scene_digest,
+                "ArenaBudgetSnapshot matches identically between cycle #1 and cycle #50");
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -200,5 +231,6 @@ int main() {
     test_frame_scratch_arena_o1_reset_and_watermark();
     test_match_persistent_arena_34_stage_slice_cache();
     test_arena_budget_snapshot_and_overflow_accounting();
+    test_50_cycle_arena_reset_budget_stability();
     return g_checks > 0u ? 0 : 1;
 }

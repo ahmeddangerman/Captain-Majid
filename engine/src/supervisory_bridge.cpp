@@ -1373,6 +1373,7 @@ bool apply_supervisory_command(
             ecs.cancel_weather_cross_fade();
             ecs.clear_camera_override();
             ecs.reset_render_layers();
+            ecs.reset_goalpost_sweep();
             ecs.environment_lights().upsert(kEnvironmentEntityId, EnvironmentLightingState{});
             ecs.camera_impulses().upsert(kCameraEntityId, CameraImpulse{});
             const ClassicShaderPreset crisp =

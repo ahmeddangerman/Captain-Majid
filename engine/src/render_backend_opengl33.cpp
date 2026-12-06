@@ -332,6 +332,47 @@ bool validate_sandboxed_glsl_330_fragment_shader(
         out_error = "Custom GLSL shader must begin with '#version 330 core'";
         return false;
     }
+    const std::size_t after_ver = first_non_ws + 17u;
+    if (after_ver < stripped.size() &&
+        stripped[after_ver] != '\n' &&
+        stripped[after_ver] != '\r' &&
+        stripped[after_ver] != ' ' &&
+        stripped[after_ver] != '\t') {
+        out_error = "Custom GLSL shader '#version 330 core' directive must end cleanly at whitespace/newline";
+        return false;
+    }
+    if (stripped.find("#version", after_ver) != std::string::npos) {
+        out_error = "Duplicate '#version' directive disallowed in sandboxed GLSL";
+        return false;
+    }
+    {
+        std::size_t line_start = after_ver;
+        while (line_start < stripped.size()) {
+            std::size_t line_end = stripped.find('\n', line_start);
+            if (line_end == std::string::npos) {
+                line_end = stripped.size();
+            }
+            const std::string_view line = std::string_view(stripped).substr(line_start, line_end - line_start);
+            const std::size_t ls = line.find_first_not_of(" \t\r");
+            if (ls != std::string_view::npos && line[ls] == '#') {
+                std::size_t kw = line.find_first_not_of(" \t", ls + 1u);
+                if (kw != std::string_view::npos) {
+                    std::size_t ke = kw;
+                    while (ke < line.size() && is_glsl_ident_char(line[ke])) {
+                        ++ke;
+                    }
+                    const std::string_view dir_kw = line.substr(kw, ke - kw);
+                    if (dir_kw == "include" || dir_kw == "extension" ||
+                        dir_kw == "pragma" || dir_kw == "line" ||
+                        dir_kw == "version" || dir_kw == "undef") {
+                        out_error = std::string("Forbidden GLSL preprocessor directive: #") + std::string(dir_kw);
+                        return false;
+                    }
+                }
+            }
+            line_start = (line_end < stripped.size()) ? (line_end + 1u) : stripped.size();
+        }
+    }
     if (stripped.find("void main") == std::string::npos) {
         out_error = "Custom GLSL shader must define 'void main()'";
         return false;

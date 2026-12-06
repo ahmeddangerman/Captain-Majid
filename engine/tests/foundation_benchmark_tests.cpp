@@ -1168,6 +1168,133 @@ void test_20000_frame_deterministic_soak_and_capacity_bounds() {
         "20,000-frame soak reproduces bit-identical triggers, peaks, commands, fx_scene_digest, and replay_fx JSON across two independent runs");
 }
 
+void test_50_cycle_original_rebirth_zero_alloc_mode_switch() {
+    auto scratch = std::make_unique<FrameScratchArena>(128u * 1024u);
+    auto persistent = std::make_unique<MatchPersistentArena>(512u * 1024u);
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto bus = std::make_unique<SimPresentationEventBus>();
+    auto dispatcher = std::make_unique<agy::BossEventRuleDispatcher>();
+    auto replay_fx = std::make_unique<MatchReplayFxRecorder>();
+    dispatcher->load_default_rebirth_rules();
+    ecs->particles().reserve(kMaxActivePresentationParticles);
+    ecs->shockwave_rings().reserve(kMaxActiveShockwaveRings);
+    ecs->spot_lights().reserve(16u);
+    ecs->point_lights().reserve(16u);
+    ecs->emitters().reserve(32u);
+    ecs->boss_auras().reserve(32u);
+
+    auto st_shot = std::make_unique<MatchRuntimeState>();
+    auto st_field = std::make_unique<MatchRuntimeState>();
+    MatchStepResult step{};
+    st_shot->session.phase = FieldSessionPhase::shot_flight_pending;
+    st_shot->session.current.clock.remaining = 30u;
+    st_shot->session.score = MatchScoreContext{0u, 1u, 0u};
+    st_shot->session.current.field.ball_owner = 10u;
+    SpecialMoveSessionContext sm{};
+    sm.move_cost43f = static_cast<std::uint16_t>(220u);
+    st_shot->session.special_move_context = sm;
+    st_field->session.phase = FieldSessionPhase::field;
+    st_field->session.current.clock.remaining = 90u;
+    st_field->session.score = MatchScoreContext{1u, 1u, 0u};
+
+    auto run_one_cycle = [&](bool record_cycle,
+                             std::array<char, 17>& out_reb_digest,
+                             std::array<char, 17>& out_orig_digest,
+                             ArenaBudgetSnapshot& out_reb_ab) {
+        // Rebirth active phase
+        (void)ecs->apply_weather_effect(StadiumWeatherKind::night_championship, 1.0f, true);
+        ecs->set_render_layers(RenderLayerMask{true, true, false, true, true}, true);
+        ecs->set_camera_override(1.18f, 8.0f, -4.0f, true);
+        for (int f = 0; f < 10; ++f) {
+            scratch->begin_frame();
+            st_shot->last_sequence = static_cast<std::uint64_t>(f + 1);
+            const std::size_t ev_cnt = bus->observe_step(*st_shot, step, true);
+            ecs->sync_from_simulation(*st_shot, step.events, 1.0f / 60.0f, true);
+            if (ev_cnt > 0u) {
+                ecs->apply_sim_presentation_events(bus->last_step_events_data(), ev_cnt, true);
+            }
+            (void)dispatcher->evaluate_events(
+                bus->last_step_events_data(), ev_cnt, 0u, *ecs, kBallEntityId, true);
+            RenderCommandList cmds(*scratch);
+            populate_render_commands(*ecs, cmds, 256, 240);
+            scratch->end_frame();
+        }
+        const PresentationEcsEntitySummary reb_sum =
+            ecs->entity_summary("shaders/night_stadium_bloom.glsl", 0xBEEFULL);
+        if (record_cycle) {
+            out_reb_ab = make_arena_budget_snapshot(*scratch, *persistent, 0u);
+            format_fx_scene_digest_hex(reb_sum.fx_scene_digest, out_reb_digest);
+        }
+
+        // Clean mode reset back to Classic Original with flat SoA pools retaining pre-reserved capacities.
+        ecs->point_lights().clear();
+        ecs->emitters().clear();
+        ecs->boss_auras().clear();
+        ecs->spot_lights().clear();
+        ecs->particles().clear();
+        ecs->shockwave_rings().clear();
+        (void)ecs->apply_weather_effect(StadiumWeatherKind::clear, 0.0f, false);
+        ecs->cancel_weather_cross_fade();
+        ecs->clear_camera_override();
+        ecs->reset_render_layers();
+        dispatcher->reset();
+        bus->reset();
+        replay_fx->reset();
+
+        scratch->begin_frame();
+        st_field->last_sequence = 100u;
+        const std::size_t orig_ev = bus->observe_step(*st_field, step, false);
+        ecs->sync_from_simulation(*st_field, step.events, 1.0f / 60.0f, false);
+        const std::size_t orig_trig = dispatcher->evaluate_events(
+            bus->last_step_events_data(), orig_ev, 0u, *ecs, kBallEntityId, false);
+        RenderCommandList ocmds(*scratch);
+        populate_render_commands(*ecs, ocmds, 256, 240);
+        scratch->end_frame();
+        check(orig_ev == 0u && orig_trig == 0u && ecs->particles().size() == 0u &&
+              ecs->spot_lights().size() == 0u,
+            "50-cycle Original lockout suppresses all Rebirth FX");
+        if (record_cycle) {
+            format_fx_scene_digest_hex(PresentationEcsWorld::baseline_fx_scene_digest(), out_orig_digest);
+        }
+    };
+
+    // Warmup pass settles container capacities so all 50 cycles execute with 0 heap allocations.
+    std::array<char, 17> warm_r{}, warm_o{};
+    ArenaBudgetSnapshot warm_ab{};
+    run_one_cycle(false, warm_r, warm_o, warm_ab);
+
+    std::array<char, 17> c1_reb{}, c50_reb{}, c1_orig{}, c50_orig{};
+    ArenaBudgetSnapshot c1_ab{}, c50_ab{};
+    g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+    g_track_thread_heap_allocs = true;
+    for (int cycle = 0; cycle < 50; ++cycle) {
+        std::array<char, 17> cur_r{}, cur_o{};
+        ArenaBudgetSnapshot cur_ab{};
+        run_one_cycle(true, cur_r, cur_o, cur_ab);
+        check(cur_ab.overflow_count == 0u &&
+              cur_ab.scratch_peak_bytes <= cur_ab.scratch_capacity_bytes,
+            "every cycle obeys scratch capacity and zero overflow");
+        if (cycle == 0) {
+            c1_reb = cur_r;
+            c1_orig = cur_o;
+            c1_ab = cur_ab;
+        } else if (cycle == 49) {
+            c50_reb = cur_r;
+            c50_orig = cur_o;
+            c50_ab = cur_ab;
+        }
+    }
+    g_track_thread_heap_allocs = false;
+
+    const std::size_t allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+    check(allocs == 0u,
+        "50-cycle Original<->Rebirth mode-switch loop performs strictly 0 steady-state heap allocations");
+    check(c1_reb == c50_reb && c1_orig == c50_orig && c1_reb != c1_orig &&
+          c1_ab.scratch_peak_bytes == c50_ab.scratch_peak_bytes &&
+          c1_ab.overflow_count == c50_ab.overflow_count,
+        "Cycle #1 and Cycle #50 match bit-identically across fx_scene_digest and ArenaBudgetSnapshot");
+}
+
 } // namespace
 
 int main() {
@@ -1179,6 +1306,7 @@ int main() {
         test_combined_10000_frame_multi_system_stress_and_gpu();
         test_sprint4_architecture_invariants_and_original_lockout();
         test_20000_frame_deterministic_soak_and_capacity_bounds();
+        test_50_cycle_original_rebirth_zero_alloc_mode_switch();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";
