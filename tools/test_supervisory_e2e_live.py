@@ -485,6 +485,7 @@ def verify_live_host(
             ("hd2d_camera_morph_original_lockout", lambda: client.set_hd2d_camera(pitch_tilt_deg=20.0, horizon_fog_density=0.35, morph_frames=45)),
             ("hd2d_camera_morph_dry_run_original_lockout", lambda: client.set_hd2d_camera(pitch_tilt_deg=20.0, horizon_fog_density=0.35, morph_frames=45, dry_run=True)),
             ("pitch_zone_hd2d_original_lockout", lambda: client.set_pitch_zone("orig_hd2d_zone", 60, 120, 60, 140, hd2d_camera={"pitch_tilt_deg": 18.0, "horizon_fog_density": 0.3}, dry_run=True)),
+            ("pitch_zone_hd2d_preset_original_lockout", lambda: client.set_pitch_zone("orig_hd2d_preset_zone", 60, 120, 60, 140, hd2d_camera_preset="hd2d_diorama", dry_run=True)),
             ("pitch_zone_hd2d_morph_original_lockout", lambda: client.set_pitch_zone("orig_hd2d_morph_zone", 60, 120, 60, 140, hd2d_camera={"pitch_tilt_deg": 18.0, "horizon_fog_density": 0.3}, hd2d_morph_frames=30, dry_run=True)),
             ("camera_director_original_lockout", lambda: client.set_camera_director(camera_zoom=1.2, pan_x=8.0)),
             ("camera_director_dry_run_original_lockout", lambda: client.set_camera_director(camera_zoom=1.2, pan_x=8.0, dry_run=True)),
@@ -524,6 +525,8 @@ def verify_live_host(
                 raise AssertionError(f"Original hd2d_camera expected active=False: {snap.get('hd2d_camera')} / {ecs_sum_orig.get('hd2d_camera')}")
             if snap.get("hd2d_camera_preset") != "classic_flat" or ecs_sum_orig.get("hd2d_camera_preset") != "classic_flat":
                 raise AssertionError(f"Original hd2d_camera_preset expected classic_flat: {snap.get('hd2d_camera_preset')} / {ecs_sum_orig.get('hd2d_camera_preset')}")
+            if int(snap.get("hd2d_shadow_count", -1)) != 0 or int(ecs_sum_orig.get("hd2d_shadow_count", -1)) != 0:
+                raise AssertionError(f"Original hd2d_shadow_count expected 0: {snap.get('hd2d_shadow_count')} / {ecs_sum_orig.get('hd2d_shadow_count')}")
             if (snap.get("hd2d_camera_morph") or {}).get("active") is not False or (ecs_sum_orig.get("hd2d_camera_morph") or {}).get("active") is not False:
                 raise AssertionError(f"Original hd2d_camera_morph expected active=False: {snap.get('hd2d_camera_morph')} / {ecs_sum_orig.get('hd2d_camera_morph')}")
             orig_trace = client.get_event_trace()
@@ -1922,6 +1925,61 @@ def verify_live_host(
             if client_sc.get_telemetry().get("hd2d_camera_preset") != "classic_flat":
                 raise AssertionError(f"{exe_path.name} reset_fx_scene did not restore classic_flat preset")
             results["sprint9_wave_d_verified"] = True
+
+            # Sprint 10 Wave A (16B + 16C): hd2d_shadow_count, pitch_zone hd2d_camera_preset, and replay hd2d_camera_change
+            tel_w10_flat = client_sc.get_telemetry()
+            sum_w10_flat = client_sc.get_ecs_entity_summary()
+            if int(tel_w10_flat.get("hd2d_shadow_count", -1)) != 0 or int(sum_w10_flat.get("hd2d_shadow_count", -1)) != 0:
+                raise AssertionError(f"{exe_path.name} classic_flat hd2d_shadow_count expected 0: tel={tel_w10_flat.get('hd2d_shadow_count')} sum={sum_w10_flat.get('hd2d_shadow_count')}")
+
+            client_sc.set_hd2d_camera(preset="hd2d_diorama")
+            time.sleep(0.08)
+            tel_w10_dio = client_sc.get_telemetry()
+            sum_w10_dio = client_sc.get_ecs_entity_summary()
+            sc_dio = tel_w10_dio.get("hd2d_shadow_count")
+            sc_dio_sum = sum_w10_dio.get("hd2d_shadow_count")
+            if isinstance(sc_dio, bool) or not isinstance(sc_dio, int) or not (0 <= sc_dio <= 24) or sc_dio != sc_dio_sum:
+                raise AssertionError(f"{exe_path.name} hd2d_diorama hd2d_shadow_count invalid: tel={sc_dio} sum={sc_dio_sum}")
+
+            for bad_zp_fn_name, bad_zp_fn in (
+                ("unknown_zone_preset", lambda: client_sc.set_pitch_zone("bad_zp", 40, 100, 50, 140, hd2d_camera_preset="bogus_preset", dry_run=True)),
+                ("conflict_zone_preset", lambda: client_sc.set_pitch_zone("bad_zc", 40, 100, 50, 140, hd2d_camera={"preset": "hd2d_diorama"}, hd2d_camera_preset="hd2d_night_rain", dry_run=True)),
+            ):
+                try:
+                    bad_zp_fn()
+                except studio.SupervisoryRpcError as exc:
+                    if exc.code != -32602:
+                        raise AssertionError(f"{exe_path.name} {bad_zp_fn_name} expected -32602, got {exc}") from exc
+                else:
+                    raise AssertionError(f"{exe_path.name} accepted invalid {bad_zp_fn_name}")
+
+            zp_w10 = client_sc.add_pitch_zone(
+                "w10a_preset_zone", 48, 120, 60, 160,
+                priority=420,
+                hd2d_camera_preset="hd2d_night_rain",
+                hd2d_morph_frames=24,
+            )
+            if not zp_w10.get("accepted"):
+                raise AssertionError(f"{exe_path.name} add_pitch_zone(hd2d_camera_preset='hd2d_night_rain') failed: {zp_w10}")
+            zones_w10 = client_sc.list_pitch_zones().get("zones") or []
+            if not any(isinstance(z, dict) and z.get("id") == "w10a_preset_zone" and z.get("hd2d_camera_preset") == "hd2d_night_rain" for z in zones_w10):
+                raise AssertionError(f"{exe_path.name} list_pitch_zones missing w10a_preset_zone hd2d_camera_preset: {zones_w10}")
+
+            rfx_hd2d = client_sc.export_replay_fx(kind="hd2d_camera_change")
+            rfx_doc = json.loads(str(rfx_hd2d.get("json") or "{}"))
+            hd2d_kfs = [
+                k for k in (rfx_doc.get("keyframes") or [])
+                if isinstance(k, dict) and "hd2d_camera_change" in (k.get("reasons") or [])
+            ]
+            if not hd2d_kfs or hd2d_kfs[-1].get("hd2d_camera_preset") != "hd2d_diorama":
+                raise AssertionError(f"{exe_path.name} export_replay_fx(kind='hd2d_camera_change') missing hd2d_diorama keyframe: {rfx_doc}")
+            for req_k in ("hd2d_pitch_tilt_deg", "hd2d_dof_strength", "hd2d_ground_shadow_strength"):
+                if req_k not in hd2d_kfs[-1]:
+                    raise AssertionError(f"{exe_path.name} replay hd2d_camera_change keyframe missing {req_k}: {hd2d_kfs[-1]}")
+
+            client_sc.reset_fx_scene()
+            time.sleep(0.05)
+            results["sprint10_wave_a_verified"] = True
             results["universal_dry_run_and_emitter_overrides_verified"] = True
             results["dry_run_counters_verified"] = True
             results["dry_run_validation_supported"] = True
@@ -2382,6 +2440,7 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             "check_tactics_subs_and_condition_edges_original.py",
             "check_aerial_volleys_and_keeper_charge_original.py",
             "check_wall_block_and_added_time_original.py",
+            "check_keeper_catch_crit_and_fatigue_decay_original.py",
         ):
             proc = subprocess.run(
                 [sys.executable, str(REPO_ROOT / "tools" / script_name), "--rom", str(missing_rom)],
@@ -3307,6 +3366,66 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
 
             self.assertTrue(client.import_fx_scene_json('{"schema_version": 1, "rules": [], "hd2d_camera_preset": "hd2d_night_rain"}')["accepted"])
             self.assertEqual(client.get_telemetry()["hd2d_camera_preset"], "hd2d_night_rain")
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint10_wave_a_shadows_zone_preset_and_replay_hd2d_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv_orig = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        c_orig = studio.LiveEngineSupervisorClient()
+        try:
+            c_orig.connect("127.0.0.1", srv_orig.port)
+            self.assertEqual(c_orig.get_telemetry()["hd2d_shadow_count"], 0)
+            self.assertEqual(c_orig.get_ecs_entity_summary()["hd2d_shadow_count"], 0)
+            with self.assertRaises(studio.SupervisoryRpcError) as lock_ctx:
+                c_orig.set_pitch_zone("orig_zp", 40, 100, 50, 140, hd2d_camera_preset="hd2d_diorama", dry_run=True)
+            self.assertEqual(lock_ctx.exception.code, -32001)
+        finally:
+            c_orig.disconnect()
+            srv_orig.close()
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            self.assertEqual(client.get_telemetry()["hd2d_shadow_count"], 0)
+            client.set_hd2d_camera(preset="hd2d_diorama")
+            self.assertGreater(client.get_telemetry()["hd2d_shadow_count"], 0)
+            self.assertEqual(client.get_telemetry()["hd2d_shadow_count"], client.get_ecs_entity_summary()["hd2d_shadow_count"])
+
+            with self.assertRaises(studio.SupervisoryRpcError) as bad_ctx:
+                client.set_pitch_zone(
+                    "bad_conflict", 40, 100, 50, 140,
+                    hd2d_camera={"preset": "hd2d_diorama"},
+                    hd2d_camera_preset="hd2d_night_rain",
+                    dry_run=True,
+                )
+            self.assertEqual(bad_ctx.exception.code, -32602)
+
+            self.assertTrue(client.add_pitch_zone("z_p", 48, 120, 60, 160, hd2d_camera_preset="hd2d_night_rain", hd2d_morph_frames=24)["accepted"])
+            self.assertEqual(client.list_pitch_zones()["zones"][-1]["hd2d_camera_preset"], "hd2d_night_rain")
+
+            rfx = client.export_replay_fx(kind="hd2d_camera_change")
+            doc = json.loads(rfx["json"])
+            self.assertGreaterEqual(len(doc["keyframes"]), 1)
+            self.assertIn("hd2d_camera_change", doc["keyframes"][-1]["reasons"])
+            self.assertEqual(doc["keyframes"][-1]["hd2d_camera_preset"], "hd2d_diorama")
         finally:
             client.disconnect()
             srv.close()

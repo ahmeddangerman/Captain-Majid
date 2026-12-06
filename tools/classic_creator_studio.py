@@ -16353,6 +16353,7 @@ class LiveEngineSupervisorClient:
         hd2d_morph_frames: int | None = None,
         shader_uniforms: dict[str, Any] | None = None,
         hd2d_camera: dict[str, Any] | None = None,
+        hd2d_camera_preset: str | None = None,
         enabled: bool = True,
         dry_run: bool | None = None,
         timeout: float = 1.5,
@@ -16382,6 +16383,8 @@ class LiveEngineSupervisorClient:
             params["shader_uniforms"] = dict(shader_uniforms)
         if hd2d_camera is not None:
             params["hd2d_camera"] = dict(hd2d_camera)
+        if isinstance(hd2d_camera_preset, str) and hd2d_camera_preset.strip():
+            params["hd2d_camera_preset"] = str(hd2d_camera_preset).strip()
         return self._call_mutation_rpc(method, params, dry_run=dry_run, timeout=timeout)
 
     def set_pitch_zone(
@@ -16402,6 +16405,7 @@ class LiveEngineSupervisorClient:
         hd2d_morph_frames: int | None = None,
         shader_uniforms: dict[str, Any] | None = None,
         hd2d_camera: dict[str, Any] | None = None,
+        hd2d_camera_preset: str | None = None,
         enabled: bool = True,
         dry_run: bool | None = None,
         timeout: float = 1.5,
@@ -16423,6 +16427,7 @@ class LiveEngineSupervisorClient:
             hd2d_morph_frames=hd2d_morph_frames,
             shader_uniforms=shader_uniforms,
             hd2d_camera=hd2d_camera,
+            hd2d_camera_preset=hd2d_camera_preset,
             enabled=enabled,
             dry_run=dry_run,
             timeout=timeout,
@@ -16446,6 +16451,7 @@ class LiveEngineSupervisorClient:
         hd2d_morph_frames: int | None = None,
         shader_uniforms: dict[str, Any] | None = None,
         hd2d_camera: dict[str, Any] | None = None,
+        hd2d_camera_preset: str | None = None,
         enabled: bool = True,
         dry_run: bool | None = None,
         timeout: float = 1.5,
@@ -16467,6 +16473,7 @@ class LiveEngineSupervisorClient:
             hd2d_morph_frames=hd2d_morph_frames,
             shader_uniforms=shader_uniforms,
             hd2d_camera=hd2d_camera,
+            hd2d_camera_preset=hd2d_camera_preset,
             enabled=enabled,
             dry_run=dry_run,
             timeout=timeout,
@@ -25045,7 +25052,7 @@ def _qt_types():
             self.replay_max_frame_spin.setValue(-1)
             self.replay_max_frame_spin.setSpecialValueText("any")
             self.replay_kind_combo = QComboBox()
-            for rfx_kind in ("all", "weather_change", "boss_moment", "custom_glsl_reload", "major_sim_event"):
+            for rfx_kind in ("all", "weather_change", "boss_moment", "custom_glsl_reload", "hd2d_camera_change", "major_sim_event"):
                 self.replay_kind_combo.addItem(rfx_kind, rfx_kind)
             rfx_filter_row.addWidget(QLabel("Replay Filter min/max/kind"))
             rfx_filter_row.addWidget(self.replay_min_frame_spin)
@@ -25400,6 +25407,13 @@ def _qt_types():
             self.zone_attach_hd2d_check.setChecked(False)
             self.zone_attach_hd2d_check.setToolTip("Attach active HD-2D Camera spinbox override onto this PitchTriggerZone")
             zones_grid.addWidget(self.zone_attach_hd2d_check, 2, 3)
+            self.zone_hd2d_preset_combo = QComboBox()
+            self.zone_hd2d_preset_combo.addItem("(none)", "")
+            for preset_name in SUPERVISORY_HD2D_CAMERA_PRESETS:
+                self.zone_hd2d_preset_combo.addItem(preset_name, preset_name)
+            self.zone_hd2d_preset_combo.setToolTip("Optional named HD-2D camera preset attached to this PitchTriggerZone")
+            zones_grid.addWidget(QLabel("Zone HD2D Preset"), 3, 0)
+            zones_grid.addWidget(self.zone_hd2d_preset_combo, 3, 1, 1, 3)
             zones_btns = QHBoxLayout()
             zones_btns.addWidget(self.apply_zone_button)
             zones_btns.addWidget(self.clear_zones_button)
@@ -25412,10 +25426,10 @@ def _qt_types():
             self.dry_run_fx_scene_button = QPushButton("Validate FX Scene (Dry-Run)")
             self.dry_run_fx_scene_button.clicked.connect(lambda: self.dry_run_current_fx_scene())
             zones_btns.addWidget(self.dry_run_fx_scene_button)
-            zones_grid.addLayout(zones_btns, 3, 0, 1, 4)
+            zones_grid.addLayout(zones_btns, 4, 0, 1, 4)
             self.dry_run_status_label = QLabel("Dry-Run: -")
             self.dry_run_status_label.setWordWrap(True)
-            zones_grid.addWidget(self.dry_run_status_label, 4, 0, 1, 4)
+            zones_grid.addWidget(self.dry_run_status_label, 5, 0, 1, 4)
             ctrl_layout.addWidget(zones_box)
 
             layers_box = QGroupBox("Debug Render Layer Mask (Rebirth)")
@@ -25790,6 +25804,7 @@ def _qt_types():
             self._set_hd2d_preset_combo("classic_flat", sync_spins=True)
             self.hd2d_morph_frames_spin.setValue(0)
             self.zone_attach_hd2d_check.setChecked(False)
+            self.zone_hd2d_preset_combo.setCurrentIndex(0)
             self.connect_button.setText("Connect")
             self.status_label.setText("Disconnected")
             self._sync_controls_lock_state(connected=False, locked=True)
@@ -25954,6 +25969,7 @@ def _qt_types():
                 snap.get("hd2d_camera") if isinstance(snap.get("hd2d_camera"), dict) else None,
                 snap.get("hd2d_camera_morph") if isinstance(snap.get("hd2d_camera_morph"), dict) else None,
                 snap.get("hd2d_camera_preset") if isinstance(snap.get("hd2d_camera_preset"), str) else None,
+                snap.get("hd2d_shadow_count") if isinstance(snap.get("hd2d_shadow_count"), (int, float)) and not isinstance(snap.get("hd2d_shadow_count"), bool) else None,
             )
             prof_summary = self.sparkline_widget.push_telemetry(snap)
             if prof_summary["has_profiler"]:
@@ -26452,6 +26468,18 @@ def _qt_types():
                     else None
                 )
             )
+            hd2d_shadow_raw = (
+                ecs_sum.get("hd2d_shadow_count")
+                if isinstance(ecs_sum, dict) and isinstance(ecs_sum.get("hd2d_shadow_count"), (int, float)) and not isinstance(ecs_sum.get("hd2d_shadow_count"), bool)
+                else (
+                    self._last_telemetry_snap.get("hd2d_shadow_count")
+                    if isinstance(self._last_telemetry_snap, dict)
+                    and isinstance(self._last_telemetry_snap.get("hd2d_shadow_count"), (int, float))
+                    and not isinstance(self._last_telemetry_snap.get("hd2d_shadow_count"), bool)
+                    else None
+                )
+            )
+            hd2d_shadow_src = int(hd2d_shadow_raw) if hd2d_shadow_raw is not None else None
             if hd2d_src is not None:
                 hd_active = bool(hd2d_src.get("active", False))
                 hd_preset_seg = (
@@ -26459,17 +26487,20 @@ def _qt_types():
                     if isinstance(hd2d_preset_src, str) and hd2d_preset_src.strip()
                     else ""
                 )
+                hd_shadow_seg = f" Shadows={hd2d_shadow_src}" if hd2d_shadow_src is not None else ""
                 parts.append(
                     f"HD2D: active={'true' if hd_active else 'false'}"
                     f" tilt={float(hd2d_src.get('pitch_tilt_deg', 0.0) or 0.0):.1f}"
                     f" dof={float(hd2d_src.get('dof_strength', 0.0) or 0.0):.2f}"
                     f" fog={float(hd2d_src.get('horizon_fog_density', 0.0) or 0.0):.2f}"
                     f" shadow={float(hd2d_src.get('ground_shadow_strength', 0.0) or 0.0):.2f}"
-                    f"{hd_preset_seg}"
+                    f"{hd_preset_seg}{hd_shadow_seg}"
                 )
                 tooltip_parts.append(f"hd2d_camera: {json.dumps(hd2d_src, sort_keys=True)}")
             if isinstance(hd2d_preset_src, str) and hd2d_preset_src.strip():
                 tooltip_parts.append(f"hd2d_camera_preset: {hd2d_preset_src.strip()}")
+            if hd2d_shadow_src is not None:
+                tooltip_parts.append(f"hd2d_shadow_count: {hd2d_shadow_src}")
             if hd2d_morph_src is not None:
                 hm_active = bool(hd2d_morph_src.get("active", False))
                 parts.append(
@@ -26479,9 +26510,9 @@ def _qt_types():
                     f" ({float(hd2d_morph_src.get('progress_pct', 0.0) or 0.0):.1f}%)"
                 )
                 tooltip_parts.append(f"hd2d_camera_morph: {json.dumps(hd2d_morph_src, sort_keys=True)}")
-            if hd2d_src is not None or hd2d_morph_src is not None or hd2d_preset_src is not None:
-                self._apply_hd2d_camera_label(hd2d_src, hd2d_morph_src, hd2d_preset_src)
-            if ar_src is not None or sm_src is not None or hd2d_morph_src is not None or hd2d_preset_src is not None:
+            if hd2d_src is not None or hd2d_morph_src is not None or hd2d_preset_src is not None or hd2d_shadow_src is not None:
+                self._apply_hd2d_camera_label(hd2d_src, hd2d_morph_src, hd2d_preset_src, hd2d_shadow_src)
+            if ar_src is not None or sm_src is not None or hd2d_morph_src is not None or hd2d_preset_src is not None or hd2d_shadow_src is not None:
                 exp_tips: list[str] = []
                 if isinstance(ar_src, dict):
                     exp_tips.append(f"ambient_rig={ar_src.get('id', 'daylight')}")
@@ -26492,6 +26523,8 @@ def _qt_types():
                     )
                 if isinstance(hd2d_preset_src, str) and hd2d_preset_src.strip():
                     exp_tips.append(f"hd2d_camera_preset={hd2d_preset_src.strip()}")
+                if hd2d_shadow_src is not None:
+                    exp_tips.append(f"Shadows={hd2d_shadow_src}")
                 if isinstance(hd2d_morph_src, dict):
                     exp_tips.append(
                         f"hd2d_camera_morph=active:{bool(hd2d_morph_src.get('active', False))}"
@@ -26544,10 +26577,16 @@ def _qt_types():
             hd: dict[str, Any] | None,
             hd_morph: dict[str, Any] | None = None,
             hd_preset: str | None = None,
+            hd_shadow_count: int | None = None,
         ) -> None:
             preset_suffix = (
                 f" | preset={hd_preset.strip()}"
                 if isinstance(hd_preset, str) and hd_preset.strip()
+                else ""
+            )
+            shadow_suffix = (
+                f" | Shadows={int(hd_shadow_count)}"
+                if isinstance(hd_shadow_count, (int, float)) and not isinstance(hd_shadow_count, bool)
                 else ""
             )
             if not isinstance(hd, dict):
@@ -26558,10 +26597,10 @@ def _qt_types():
                     m_pct = float(hd_morph.get("progress_pct", 0.0) or 0.0)
                     self.hd2d_camera_label.setText(
                         f"HD2D Camera: -{preset_suffix} | morph=active:{'true' if m_active else 'false'} "
-                        f"{m_rem}/{m_tot} ({m_pct:.1f}%)"
+                        f"{m_rem}/{m_tot} ({m_pct:.1f}%){shadow_suffix}"
                     )
                 else:
-                    self.hd2d_camera_label.setText("HD2D Camera: - (legacy telemetry)")
+                    self.hd2d_camera_label.setText(f"HD2D Camera: - (legacy telemetry){shadow_suffix}")
                 return
             active = bool(hd.get("active", False))
             tilt = float(hd.get("pitch_tilt_deg", 0.0) or 0.0)
@@ -26585,7 +26624,7 @@ def _qt_types():
                 f"HD2D Camera: active={'true' if active else 'false'} | "
                 f"tilt={tilt:.1f}deg | fov={fov:.1f} | h={h:.0f} | "
                 f"dof_dist={dist:.0f} | dof={strength:.2f} | fog={fog:.2f} | shadow={shadow:.2f}"
-                f"{preset_suffix}{morph_suffix}"
+                f"{preset_suffix}{morph_suffix}{shadow_suffix}"
             )
 
         def _update_shader_uniforms_label(self) -> None:
@@ -26679,11 +26718,12 @@ def _qt_types():
             summary_items = []
             for z in valid_zones[:4]:
                 hmf = int(z.get("hd2d_morph_frames", 0) or 0)
-                hd2d_tag = (
-                    (f",hd2d({hmf}f)" if hmf > 0 else ",hd2d")
-                    if isinstance(z.get("hd2d_camera"), dict)
-                    else (f",hd2d_morph={hmf}f" if hmf > 0 else "")
-                )
+                zpreset = str(z.get("hd2d_camera_preset") or "").strip()
+                if zpreset or isinstance(z.get("hd2d_camera"), dict):
+                    base_hd2d = f",hd2d[{zpreset}]" if zpreset else ",hd2d"
+                    hd2d_tag = f"{base_hd2d}({hmf}f)" if hmf > 0 else base_hd2d
+                else:
+                    hd2d_tag = f",hd2d_morph={hmf}f" if hmf > 0 else ""
                 summary_items.append(
                     f"{z['id']}({int(z.get('min_x', 0))}..{int(z.get('max_x', 0))},"
                     f"{int(z.get('min_y', 0))}..{int(z.get('max_y', 0))}"
@@ -27234,10 +27274,17 @@ def _qt_types():
                 total_buf,
             )
             self._update_ecs_inspector_label()
+            hd2d_chg_count = sum(
+                1
+                for k in self._replay_fx_delta_keyframes
+                if "hd2d_camera_change" in (k.get("reasons") or [])
+                or (isinstance(k.get("hd2d_camera_preset"), str) and k.get("hd2d_camera_preset"))
+            )
+            hd2d_chg_suffix = f" | hd2d_chg={hd2d_chg_count}" if hd2d_chg_count > 0 else ""
             self.status_label.setText(
                 f"Pulled {len(added)} Replay FX delta keyframes "
                 f"(since={since_seq}, last_seq={self._last_replay_fx_sequence}, "
-                f"merged={len(self._replay_fx_delta_keyframes)}, cap={cap})"
+                f"merged={len(self._replay_fx_delta_keyframes)}, cap={cap}){hd2d_chg_suffix}"
             )
             return {
                 "ok": True,
@@ -27247,6 +27294,7 @@ def _qt_types():
                 "total_merged": len(self._replay_fx_delta_keyframes),
                 "total_buffered": total_buf,
                 "replay_fx_capacity": cap,
+                "hd2d_camera_change_count": hd2d_chg_count,
                 "keyframes": added,
             }
 
@@ -27424,6 +27472,7 @@ def _qt_types():
             *,
             priority: int | None = None,
             hd2d_camera: dict[str, Any] | None = None,
+            hd2d_camera_preset: str | None = None,
             hd2d_morph_frames: int | None = None,
             dry_run: bool | None = None,
         ) -> dict[str, Any] | None:
@@ -27436,6 +27485,11 @@ def _qt_types():
             eid = self.emitter_combo.currentData()
             eff_prio = self.zone_priority_spin.value() if priority is None else int(priority)
             eff_hd2d = hd2d_camera
+            eff_hd2d_preset = (
+                hd2d_camera_preset
+                if hd2d_camera_preset is not None
+                else (str(self.zone_hd2d_preset_combo.currentData() or "").strip() or None)
+            )
             eff_hd2d_morph = hd2d_morph_frames
             if eff_hd2d is None and self.zone_attach_hd2d_check.isChecked():
                 eff_hd2d = {
@@ -27447,8 +27501,8 @@ def _qt_types():
                     "horizon_fog_density": self.hd2d_horizon_fog_spin.value(),
                     "ground_shadow_strength": self.hd2d_ground_shadow_spin.value(),
                 }
-                if eff_hd2d_morph is None and self.hd2d_morph_frames_spin.value() > 0:
-                    eff_hd2d_morph = int(self.hd2d_morph_frames_spin.value())
+            if (eff_hd2d is not None or eff_hd2d_preset) and eff_hd2d_morph is None and self.hd2d_morph_frames_spin.value() > 0:
+                eff_hd2d_morph = int(self.hd2d_morph_frames_spin.value())
             eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
             res = self._run_mutation(
                 "set_pitch_zone",
@@ -27462,6 +27516,7 @@ def _qt_types():
                     emitter_id=str(eid) if eid else None,
                     priority=eff_prio if (eff_prio != 0 or priority is not None) else None,
                     hd2d_camera=eff_hd2d,
+                    hd2d_camera_preset=eff_hd2d_preset,
                     hd2d_morph_frames=eff_hd2d_morph,
                     dry_run=True if eff_dry else None,
                 ),
@@ -27862,6 +27917,7 @@ def _qt_types():
                 self._set_hd2d_preset_combo("classic_flat", sync_spins=True)
                 self.hd2d_morph_frames_spin.setValue(0)
                 self.zone_attach_hd2d_check.setChecked(False)
+                self.zone_hd2d_preset_combo.setCurrentIndex(0)
                 self._set_render_layer_inputs(None)
                 self.refresh_telemetry()
                 self.boss_banner_label.setText("FX Scene Reset: clean Rebirth baseline.")
@@ -27962,14 +28018,24 @@ def _qt_types():
             out_path.parent.mkdir(parents=True, exist_ok=True)
             out_path.write_text(raw_json, encoding="utf-8")
             kf_count = int(res.get("keyframe_count", parsed.get("keyframe_count", len(parsed["keyframes"]))) or 0)
+            hd2d_chg_count = sum(
+                1
+                for kf in parsed["keyframes"]
+                if isinstance(kf, dict)
+                and (
+                    "hd2d_camera_change" in (kf.get("reasons") or [])
+                    or (isinstance(kf.get("hd2d_camera_preset"), str) and kf.get("hd2d_camera_preset"))
+                )
+            )
             self.status_label.setText(
-                f"Exported replay FX JSON -> {out_path.name} (keyframes={kf_count}, {len(raw_json)} B)"
+                f"Exported replay FX JSON -> {out_path.name} (keyframes={kf_count}, hd2d_chg={hd2d_chg_count}, {len(raw_json)} B)"
             )
             return {
                 "ok": True,
                 "path": str(out_path),
                 "bytes": len(raw_json),
                 "keyframe_count": kf_count,
+                "hd2d_camera_change_count": hd2d_chg_count,
                 "schema_version": int(res.get("schema_version", parsed.get("schema_version", 1)) or 1),
             }
 
