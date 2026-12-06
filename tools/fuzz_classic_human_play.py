@@ -16,6 +16,7 @@ drives live Classic lifecycle matches across all 34 stages and human policies:
   9: aerial_volley_header    (box crosses/passes aiming into penalty area -> volley/header shots)
  10: special_moves_tactics   (heavy Tiger/Drive/Twin/specials + defense specials + tactical subs)
  11: adversarial_oscillation (rapid A/B special-menu & target confirm/cancel oscillations + tactics)
+ 12: socd_multi_chord        (opposing L+R / U+D SOCD + Start+Select+A+B chords across field, specials, tactics & PK)
 
 Modes (--mode):
   - full-match              : Deep play (e.g. --steps 15000) reaching 521 match_result_pending across 1..34
@@ -140,6 +141,7 @@ const char* policy_name(int idx) {
         case 9: return "aerial_volley_header";
         case 10: return "special_moves_tactics";
         case 11: return "adversarial_oscillation";
+        case 12: return "socd_multi_chord";
         default: return "unknown";
     }
 }
@@ -263,6 +265,7 @@ struct EpisodeCounters {
     std::uint64_t osc_away_area_defense = 0;
     std::uint64_t osc_one_two_cancel = 0;
     std::uint64_t osc_pass_cancel = 0;
+    std::uint64_t socd_chord_inputs = 0;
     std::array<std::uint64_t, 9> save_by_category{};
     std::array<std::uint64_t, 9> corrupt_by_category{};
     std::set<std::uint16_t> phases_seen{};
@@ -444,7 +447,12 @@ std::uint8_t choose_policy_button(
             return 128u;
         }
         if (policy == 8 && (r % 5u) == 0u) return 64u;
-        if ((policy == 3 || policy == 4 || policy == 9 || policy == 10) &&
+        if (policy == 12 && (step_idx % 4u) == 0u) {
+            static constexpr std::array<std::uint8_t, 4> menu_chords{0x0Cu, 0xF0u, 0xC0u, 0x0Fu};
+            if (totals) ++totals->socd_chord_inputs;
+            return menu_chords[(step_idx >> 2u) % menu_chords.size()];
+        }
+        if ((policy == 3 || policy == 4 || policy == 9 || policy == 10 || policy == 12) &&
             !menu.chooser.special_options.empty()) {
             const std::size_t bucket = std::size_t(step_idx >> 3u);
             const std::size_t wanted = (bucket % 4u) == 3u
@@ -461,6 +469,10 @@ std::uint8_t choose_policy_button(
     if (s.original_penalty && classic_original_penalty_needs_buttons(s)) {
         if (policy == 11 && totals) ++totals->osc_penalty_kick;
         if (s.original_penalty->stage == ClassicOriginalPenaltyStage::order_menu) {
+            if (policy == 12 && (step_idx % 4u) == 0u) {
+                if (totals) ++totals->socd_chord_inputs;
+                return static_cast<std::uint8_t>((step_idx % 8u) == 0u ? 0x0Cu : 0xF0u);
+            }
             if ((policy == 8 || policy == 11) && (r % 4u) == 0u) return 4u;
             return 128u;
         }
@@ -481,6 +493,11 @@ std::uint8_t choose_policy_button(
                         break;
                     }
                 }
+            }
+            if (policy == 12 && (step_idx % 3u) == 0u) {
+                if (totals) ++totals->socd_chord_inputs;
+                const std::uint8_t socd = static_cast<std::uint8_t>((step_idx & 1u) ? 0x0Cu : 0x03u);
+                return static_cast<std::uint8_t>(0xF0u | socd | dir);
             }
             if (dir) return static_cast<std::uint8_t>(128u | dir);
         }
@@ -660,7 +677,11 @@ std::uint8_t choose_policy_button(
                 desired = ((f.ball_x >= 176u || (s.recovery && s.recovery->ball_variant != 0u)) &&
                            (r % 4u) != 0u && carrier_stamina >= 120u) ? 0u : 1u;
             }
-            else if (policy == 10 || policy == 11) {
+            else if (policy == 10 || policy == 11 || policy == 12) {
+                if (policy == 12 && (step_idx % 5u) == 0u) {
+                    if (totals) ++totals->socd_chord_inputs;
+                    return static_cast<std::uint8_t>((step_idx % 10u) == 0u ? 0xF3u : 0xCCu);
+                }
                 if (policy == 11 && adv && adv->menu_cancels > 0u && adv->menu_cancels < 2u) {
                     desired = adv->desired_attack;
                 } else if (f.ball_x >= 176u && (r % 4u) != 0u && carrier_stamina >= 120u) desired = 0u;
@@ -721,6 +742,17 @@ std::uint8_t choose_policy_button(
         }
         if ((policy == 10 || policy == 11) && f.ball_x >= 112u && (step_idx % 20u) == 10u) {
             return 64u;
+        }
+        if (policy == 12) {
+            if ((step_idx % 4u) == 2u) {
+                static constexpr std::array<std::uint8_t, 6> socd_chords{
+                    0x03u, 0x0Cu, 0x0Fu, 0xF0u, 0xF3u, 0xFFu};
+                if (totals) ++totals->socd_chord_inputs;
+                return socd_chords[(r + step_idx) % socd_chords.size()];
+            }
+            if (f.ball_x >= 136u && (step_idx % 12u) == 6u) {
+                return 64u;
+            }
         }
         if (policy == 0 && (step_idx % 20u) == 10u) {
             return 64u;
@@ -1542,7 +1574,7 @@ void run_single_episode(
             ++totals.halftimes;
             if (!counted_halftime) { counted_halftime = true; ++totals.episodes_halftime; }
             did_halftime_sub = true;
-            if (policy == 7 || policy == 10 || policy == 11) {
+            if (policy == 7 || policy == 10 || policy == 11 || policy == 12) {
                 apply_halftime_tactics_and_subs(*rt, policy, static_cast<std::uint8_t>(step_i + seed), totals, exceptions);
             }
         }
@@ -1551,7 +1583,7 @@ void run_single_episode(
             try {
                 auto shape = rt.get()->session.current.field.teams[0];
                 shape.defense_tactic = static_cast<std::uint8_t>((shape.defense_tactic + 1u) % 3u);
-                if (policy == 10 || policy == 11) {
+                if (policy == 10 || policy == 11 || policy == 12) {
                     shape.formation = static_cast<std::uint8_t>((shape.formation + 1u) % 4u);
                 }
                 rt->session = complete_classic_restart_tactics(rt->session, shape, false);
@@ -1995,7 +2027,7 @@ int main(int argc, char** argv) try {
     std::vector<int> stages;
     int max_steps = 2500;
     int num_seeds = 3;
-    std::vector<int> policies = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+    std::vector<int> policies = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12};
     bool verify_saves = false;
     int save_interval = 250;
 
@@ -2138,11 +2170,19 @@ int main(int argc, char** argv) try {
                 fixtures[stage0], *content, identity,
                 stops, legacy_hits, stalls, exceptions, totals);
 
+            // Policy 12 SOCD + multi-button chord multi-seed stress + Replay Theater lockstep
+            ++episodes;
+            const std::uint32_t seed_socd = static_cast<std::uint32_t>(0x50C0D12Cu ^ (unsigned(stage1) * 1664525u));
+            run_single_episode(
+                stage1, 12, seed_socd, adv_steps, (stage1 % 2) == 0, true, adv_save_interval,
+                fixtures[stage0], *content, identity,
+                stops, legacy_hits, stalls, exceptions, totals);
+
             // Dedicated full kickoff Replay Theater -> seek -> mid-replay CMJMATCH resume lockstep
             ++episodes;
             const std::uint32_t seed_rep = static_cast<std::uint32_t>(0x5245504Cu ^ (unsigned(stage1) * 2246822519u));
             auto rep_start = init_stage_match(fixtures[stage0], seed_rep);
-            const int rep_policy = (stage1 % 4 == 0) ? 10 : (stage1 % 4 == 1) ? 9 : (stage1 % 4 == 2) ? 3 : 11;
+            const int rep_policy = (stage1 % 5 == 0) ? 12 : (stage1 % 4 == 0) ? 10 : (stage1 % 4 == 1) ? 9 : (stage1 % 4 == 2) ? 3 : 11;
             verify_replay_theater_lockstep(*rep_start, *content, identity, rep_policy, seed_rep, 900, totals, exceptions);
         }
     }
@@ -2208,7 +2248,8 @@ int main(int argc, char** argv) try {
               << "\"penalty_kick\": " << totals.osc_penalty_kick << ", "
               << "\"away_area_defense\": " << totals.osc_away_area_defense << ", "
               << "\"one_two_cancel\": " << totals.osc_one_two_cancel << ", "
-              << "\"pass_cancel\": " << totals.osc_pass_cancel
+              << "\"pass_cancel\": " << totals.osc_pass_cancel << ", "
+              << "\"socd_chord_inputs\": " << totals.socd_chord_inputs
               << "},\n";
     std::cout << "  \"password_checks\": " << totals.password_checks << ",\n";
     std::cout << "  \"campaign_stages_cleared\": " << totals.campaign_stages_cleared << ",\n";
@@ -2469,7 +2510,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--stages", default="1-34", help="Stage range/list 1..34 (default: 1-34)")
     parser.add_argument("--steps", type=int, default=2500, help="Max steps per episode (default: 2500)")
     parser.add_argument("--seeds", type=int, default=4, help="Seeds per (stage, policy) (default: 4)")
-    parser.add_argument("--policies", default="0,1,2,3,4,5,6,7,8,9,10", help="Comma-separated policy IDs 0..11")
+    parser.add_argument("--policies", default="0,1,2,3,4,5,6,7,8,9,10,12", help="Comma-separated policy IDs 0..12")
     parser.add_argument("--verify-saves", action="store_true", help="Verify CMJMATCH + CMJSESSION binary save/resume determinism mid-match")
     parser.add_argument("--save-interval", type=int, default=250, help="Step interval for periodic save/resume checks")
     parser.add_argument("--offline", action="store_true", help="Skip external 6502 ROM differential subprocess checks")
@@ -2576,7 +2617,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             f"aerial_hi={osc.get('aerial_high', 0)}, aerial_lo={osc.get('aerial_low', 0)}, "
             f"corner={osc.get('corner_kick', 0)}, fk={osc.get('free_kick', 0)}, pk={osc.get('penalty_kick', 0)}, "
             f"away_def={osc.get('away_area_defense', 0)}, one_two_cancel={osc.get('one_two_cancel', 0)}, "
-            f"pass_cancel={osc.get('pass_cancel', 0)}"
+            f"pass_cancel={osc.get('pass_cancel', 0)}, socd_chords={osc.get('socd_chord_inputs', 0)}"
         )
     print(f"Deduplicated UnsupportedCapability stops: {len(stops)}")
     for idx, stop in enumerate(sorted(stops, key=lambda x: -x["count"]), 1):
@@ -2603,6 +2644,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "check_subs_fouls_xp_original.py",
             "check_keeper_and_special_power_original.py",
             "check_ai_and_outlet_original.py",
+            "check_tactics_and_formations_original.py",
         ):
             rom_diff_script = repo_root / "tools" / script_name
             if rom_diff_script.is_file():

@@ -381,8 +381,12 @@ PhaseSessionState continue_session_area_action4(const PhaseSessionState& input,s
   state.experience=award_player_experience(*input.experience,input.current.field.roster[input.current.field.ball_owner].type,1,*experience).state;
  }
  std::array<std::uint8_t,5> filtered{};unsigned count=0;
- for(unsigned i=0;i<input.current.field.selected_defenders;++i)
-  if(input.area_defense->actions[i]==5)filtered[count++]=input.scheduling->selected_ids[i];
+ for(unsigned i=0;i<input.current.field.selected_defenders;++i) {
+  if(i>=4u && !input.human_defense_choices)
+   throw std::invalid_argument("Area action4 slot requires 5-defender choice storage");
+  const auto act=(i<4u)?input.area_defense->actions[i]:input.human_defense_choices->actions[4];
+  if(act==5 && count<filtered.size())filtered[count++]=input.scheduling->selected_ids[i];
+ }
  if(count){state.current.field.selected_defenders=static_cast<std::uint8_t>(count);state.scheduling->selected_ids=filtered;}
  state.recovery->ball_variant=0;state.control->facing=facing;state.control->motion_requested=motion;
  state.keeper_area.reset();
@@ -555,7 +559,10 @@ ActionMenuResult skip_session_area_defender(const PhaseSessionState& input) {
   throw std::invalid_argument("Normal opponent area shots require their verified defender step");
  if(input.phase!=FieldSessionPhase::keeper_area_defenders_announced && input.phase!=FieldSessionPhase::keeper_area_defender_next)
   throw std::invalid_argument("Area skip requires the next selected defender");
- const auto action=input.area_defense->actions[input.area_defender_cursor];
+ const auto cursor=input.area_defender_cursor;
+ if(cursor>=4u && !input.human_defense_choices)
+  throw std::invalid_argument("Selected area defense requires 5-defender choice storage");
+ const auto action=cursor<4u?input.area_defense->actions[cursor]:input.human_defense_choices->actions[4];
  if(action!=5 && action!=6)throw std::invalid_argument("Selected area defense requires a contact calculation");
  ActionMenuResult result{input};auto& state=result.state;
  state.recovery->opposing_player=state.scheduling->selected_ids[state.area_defender_cursor];
@@ -591,8 +598,11 @@ PhaseSessionState resolve_session_area_defender(const PhaseSessionState& input,c
  validate_phase_session(input);
  if(input.phase!=FieldSessionPhase::keeper_area_defenders_announced && input.phase!=FieldSessionPhase::keeper_area_defender_next)throw std::invalid_argument("Area contact requires the next announced defender");
  const auto cursor=input.area_defender_cursor;const auto id=input.scheduling->selected_ids[cursor];const auto& p=input.current.field.roster[id];
- const auto defense=input.area_defense->actions[cursor];
- const auto result=compare_area_defender({id,p.type,static_cast<std::uint8_t>(p.stamina),static_cast<std::uint8_t>(p.stamina>>8),p.level},input.action->action,input.recovery->attack_subtype,input.recovery->ball_variant,defense,input.area_defense->subtypes[cursor],input.action->power,input.current.field.random_first,input.current.field.random_second,content);
+ if(cursor>=4u && !input.human_defense_choices)
+  throw std::invalid_argument("Area contact slot requires 5-defender choice storage");
+ const auto defense=cursor<4u?input.area_defense->actions[cursor]:input.human_defense_choices->actions[4];
+ const auto subtype=cursor<4u?input.area_defense->subtypes[cursor]:input.human_defense_choices->subtypes[4];
+ const auto result=compare_area_defender({id,p.type,static_cast<std::uint8_t>(p.stamina),static_cast<std::uint8_t>(p.stamina>>8),p.level},input.action->action,input.recovery->attack_subtype,input.recovery->ball_variant,defense,subtype,input.action->power,input.current.field.random_first,input.current.field.random_second,content);
  auto state=input;state.current.field.roster[id].stamina=result.defender.energy.stamina;
  state.recovery->opposing_player=id;const auto& c=result.comparison;
  state.area_sequence_result=c.result_code;
@@ -604,7 +614,9 @@ ActionMenuResult announce_prepared_area_defenders(const PhaseSessionState& input
  if(input.phase!=FieldSessionPhase::keeper_area_defense_entry || (facing!=0 && facing!=64))throw std::invalid_argument("Defender announcements require prepared entry and captured facing");
  ActionMenuResult result{input};auto& state=result.state;
  for(unsigned slot=0;slot<state.current.field.selected_defenders;++slot) {
-  const auto action=state.area_defense->actions[slot];
+  if(slot>=4u && !state.human_defense_choices)
+   throw std::invalid_argument("Area defender presentation slot requires 5-defender choice storage");
+  const auto action=slot<4u?state.area_defense->actions[slot]:state.human_defense_choices->actions[4];
   if(action!=2 && action!=4 && action!=5 && action!=6)throw std::invalid_argument("Unrepresented area defender presentation action");
   if(action==6)continue;
   state.recovery->opposing_player=state.scheduling->selected_ids[slot];
@@ -640,17 +652,17 @@ PhaseSessionState prepare_session_area_attack(const PhaseSessionState& input,con
 PreparedAttackResult prepare_opponent_area_action(const FieldPlayerRecord& player,
  std::uint8_t action,std::uint8_t variant,std::uint8_t subtype,std::uint8_t first,
  std::uint8_t second,const ShotContent& content) {
- const bool home_clearance=action==6 && player.player_id>=1 && player.player_id<=10;
- if((!home_clearance && (player.player_id<12 || player.player_id>21)) || (variant!=1 && variant!=2) ||
+ const bool home_area=(action==4 || action==6) && player.player_id>=1 && player.player_id<=10;
+ if((!home_area && (player.player_id<12 || player.player_id>21)) || (variant!=1 && variant!=2) ||
     (action!=1 && action!=4 && action!=5 && action!=6) ||
-    (action==6 ? subtype>(home_clearance ? 0u : 1u) : subtype!=0))
+    (action==6 ? subtype>(home_area ? 0u : 1u) : subtype!=0))
   throw std::invalid_argument("Unsupported opponent area attack preparation");
  if(action==6 && !content.area_attack6)throw std::invalid_argument("Missing private area attack6 content");
  if(action==5 && !content.area_attack5)throw std::invalid_argument("Missing private area attack5 content");
- if(action==5 && variant!=1)throw std::invalid_argument("Unverified area attack5 ball variant");
+ if(action==5 && variant!=1 && variant!=2)throw std::invalid_argument("Unverified area attack5 ball variant");
  // Action6 uses its private selectors/moves in slot0 of the shared numeric loader.
  // Supported subtypes0/1 do not trigger the ordinary-shot subtype override.
- const auto side=static_cast<std::uint8_t>(home_clearance?0:11);
+ const auto side=static_cast<std::uint8_t>(home_area?0:11);
  return prepare_attacking_action({player,static_cast<std::uint8_t>(action==5 || action==6?0:action),variant,subtype,side,0,first,second,false},
   content.field_players,action==5?*content.area_attack5:action==6?*content.area_attack6:content.attack);
 }

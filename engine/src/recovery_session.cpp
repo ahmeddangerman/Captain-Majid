@@ -414,12 +414,14 @@ RecoverySessionResult advance_session_selected_recovery(const PhaseSessionState&
 RecoverySessionResult advance_session_area_action6_recovery(const PhaseSessionState& input,
  const PlayerProfileMappings& primary,const FieldPhaseContent& movement) {
  validate_phase_session(input);
+ const unsigned max_def=input.human_defense_choices?5u:4u;
  if(input.phase!=FieldSessionPhase::area_action6_race_timeout ||
-    (input.current.field.selected_defenders && (!input.area_defense || input.current.field.selected_defenders>4u)))
+    (input.current.field.selected_defenders && (!input.area_defense || input.current.field.selected_defenders>max_def)))
   throw std::invalid_argument("Area action6 recovery needs retained defender choices after timeout");
  std::vector<RecoveryDefender> selected;selected.reserve(input.current.field.selected_defenders);
  for(unsigned i=0;i<input.current.field.selected_defenders;++i){
-  const auto action=input.area_defense->actions[i];if(action>6)throw std::invalid_argument("Area action6 recovery needs every selected choice");
+  const auto action=i<4u?input.area_defense->actions[i]:input.human_defense_choices->actions[4];
+  if(action>6)throw std::invalid_argument("Area action6 recovery needs every selected choice");
   selected.push_back({input.scheduling->selected_ids[i],action});
  }
  auto prepared=input;prepared.phase=FieldSessionPhase::ball_recovery;prepared.action=ActionContext{};

@@ -59,8 +59,11 @@ bool supports_tracked_home_keeper_y(const MatchRuntimeState& state) {
  // These are the immediate outputs of the executed DC07 placement, followed
  // only by receiver/ball setup. Here the formation is fresh operation output;
  // elsewhere it is historical and cannot establish or contradict current Y.
- if(s.phase>=FieldSessionPhase::kickoff_formation_placed && s.phase<=FieldSessionPhase::kickoff_control_pending)
+ if(s.phase>=FieldSessionPhase::kickoff_formation_placed && s.phase<=FieldSessionPhase::kickoff_control_pending) {
+  if(s.phase==FieldSessionPhase::kickoff_formation_placed && s.boundary_restart && s.boundary_restart->scored_goal)
+   return true;
   return s.kickoff_formation && *state.home_keeper_y==s.kickoff_formation->keeper_y[0];
+ }
  return true;
 }
 namespace {
@@ -4048,7 +4051,10 @@ bool home_area_shot_tail_operation(const PhaseSessionState& s) {
  case FieldSessionPhase::selected_defense_animation:case FieldSessionPhase::capture_clearance_flight:
  case FieldSessionPhase::clearance_race_timeout:case FieldSessionPhase::clearance_recovery_ready:
  case FieldSessionPhase::restart_area_entry:case FieldSessionPhase::restart_possession_pending:
- case FieldSessionPhase::restart_control_entry:case FieldSessionPhase::ordinary_pass_flight_target:return true;
+ case FieldSessionPhase::restart_control_entry:case FieldSessionPhase::ordinary_pass_flight_target:
+ case FieldSessionPhase::area_action4_control_pending:case FieldSessionPhase::area_action4_encounters_pending:
+ case FieldSessionPhase::keeper_event_pending:case FieldSessionPhase::keeper_event_projection_pending:
+ case FieldSessionPhase::keeper_event_projected:return true;
  default:return false;
  }
 }
@@ -4071,7 +4077,8 @@ FieldEncounterAdvance map_special_flight_contact(GeneralPassContactAdvance resul
 }
 bool is_action6_area_sequence_state(const PhaseSessionState& s) noexcept {
  const auto p=s.phase;
- return s.action && s.action->action==6 && s.area_ai_target &&
+ return s.action && (s.action->action==6 || (s.lifecycle && !s.current.field.side && s.action->menu_route==2 && s.action->action==4)) &&
+  s.area_ai_target &&
   p>=FieldSessionPhase::keeper_area_ai_chosen &&
   p<=FieldSessionPhase::keeper_area_recovery_ready;
 }
@@ -4175,7 +4182,7 @@ void prepare_human_field_attack(MatchRuntimeState& state,const ShotContent& cont
  retire_restart_for_field_attack(state,target);
  auto& s=state.session;s.current.clock.ball_mode=0;if(!preserve_subtype)s.recovery->attack_subtype=0;
  if(content.special_moves && s.action->menu_route==1 &&
-    (!s.action->action || (s.lifecycle && s.action->action==1))) {
+    (!s.action->action || (s.lifecycle && (s.action->action==1 || s.action->action==4 || s.action->action==5)))) {
   s.human_defense_choices=s.human_defense_choices.value_or(HumanDefenseChoices{});
   if(!s.special_move_context) {
    if(!s.lifecycle || !s.lifecycle->opponent2b)
@@ -4256,23 +4263,30 @@ SpecialMoveChoice choose_own_area_clearance_defense(const PhaseSessionState& s,s
  return {2,options.empty()?std::uint8_t{0}:options.front()};
 }
 void prepare_own_area_clearance(MatchRuntimeState& next,const ShotContent& data) {
- auto& s=next.session;const auto& f=s.current.field;
+ auto& s=next.session;const auto& f=s.current.field;const auto action=s.action?s.action->action:std::uint8_t{255};
  if(f.side!=0 || f.ball_owner<1 || f.ball_owner>10 || !s.keeper_area ||
-    !s.action || s.action->menu_route!=2 || s.action->action!=6)
-  throw std::invalid_argument("Own-area clearance requires side0 route2 action6 and keeper-area context");
+    !s.action || s.action->menu_route!=2 || (action!=4 && action!=6))
+  throw std::invalid_argument("Own-area clearance requires side0 route2 action4/6 and keeper-area context");
  if(s.recovery->ball_variant!=1 && s.recovery->ball_variant!=2)
   throw std::invalid_argument("Own-area clearance requires nonzero ball variant");
- if(!data.area_attack6 || !data.capture_clearance)
+ if(action==6 && (!data.area_attack6 || !data.capture_clearance))
   throw std::invalid_argument("Own-area clearance requires private area attack6 and capture-clearance content");
- if(f.selected_defenders>4)
+ if(f.selected_defenders>5)
   throw std::invalid_argument("Own-area clearance awaits 5-defender capacity in phase_session");
- s.keeper_menu_action.reset();s.human_defense_choices.reset();
+ s.keeper_menu_action.reset();
+ if(f.selected_defenders<=4u) {
+  s.human_defense_choices.reset();
+ } else {
+  s.human_defense_choices=s.human_defense_choices.value_or(HumanDefenseChoices{});
+  s.human_defense_choices->actions.fill(255);s.human_defense_choices->subtypes.fill(0);
+ }
  if(s.special_move_context){s.special_move_context->menu.reset();s.special_move_context->prepared_strength32.reset();}
  KeeperAreaDefenseContext defense{};defense.actions.fill(255);defense.subtypes.fill(0);defense.pressed=0;
  for(unsigned slot=0;slot<f.selected_defenders;++slot) {
   const auto id=s.scheduling->selected_ids[slot];
   const auto choice=choose_own_area_clearance_defense(s,id,data);
-  defense.actions[slot]=choice.action;defense.subtypes[slot]=choice.raw_subtype;
+  if(slot<4u){defense.actions[slot]=choice.action;defense.subtypes[slot]=choice.raw_subtype;}
+  if(s.human_defense_choices){s.human_defense_choices->actions[slot]=choice.action;s.human_defense_choices->subtypes[slot]=choice.raw_subtype;}
   s.recovery->opposing_player=id;
  }
  s.area_defense=defense;s.action->cursor=f.selected_defenders;
@@ -4281,7 +4295,7 @@ void prepare_own_area_clearance(MatchRuntimeState& next,const ShotContent& data)
  const auto& player=f.roster[f.ball_owner];
  const auto prepared=prepare_opponent_area_action(
   {f.ball_owner,player.type,static_cast<std::uint8_t>(player.stamina),static_cast<std::uint8_t>(player.stamina>>8),player.level},
-  6,s.recovery->ball_variant,0,f.random_first,f.random_second,data);
+  action,s.recovery->ball_variant,0,f.random_first,f.random_second,data);
  s.current.field.roster[f.ball_owner].stamina=prepared.energy.stamina;
  s.action->power=prepared.action_power.power;
  s.action->move_effect=prepared.preparation.move_effect;
@@ -4293,10 +4307,10 @@ void prepare_own_area_clearance(MatchRuntimeState& next,const ShotContent& data)
 void dispatch_selected_human_field_action(MatchRuntimeState& next,const ShotContent& data,
  std::vector<MatchEvent>& events,bool preserve_subtype) {
  auto& s=next.session;
- if(s.action->action==6 && s.action->menu_route==2 && s.keeper_area && !s.current.field.side) {
+ if((s.action->action==6 || s.action->action==4) && s.action->menu_route==2 && s.keeper_area && !s.current.field.side) {
   prepare_own_area_clearance(next,data);return;
  }
- if(s.action->action>=4)
+ if(s.action->action>=4 && !(s.lifecycle && s.action->menu_route==1 && (s.action->action==4 || s.action->action==5)))
   throw std::invalid_argument("Home field or own-area action >= 4 (area clearance) awaits its represented continuation");
  if(s.action->action==1)s=begin_ordinary_human_pass_target(s,next.home_keeper_y);
  else if(s.action->action==3 && (!preserve_subtype || !(s.recovery->attack_subtype&63u))) {
@@ -4961,10 +4975,11 @@ MatchStepResult step_saved_classic_away_area_menu_runtime(const MatchRuntimeStat
 bool keeper_event_scan_reads_random(const PhaseSessionState& s) {
  const auto count=s.current.field.selected_defenders;
  if(!count)return false;
- if(!s.scheduling || count>4 || s.area_defender_cursor>count || (!s.area_defense && !s.human_defense_choices))return true;
+ const unsigned max_def=s.human_defense_choices?5u:4u;
+ if(!s.scheduling || count>max_def || s.area_defender_cursor>count || (!s.area_defense && !s.human_defense_choices))return true;
  for(unsigned n=s.area_defender_cursor;n<count;++n) {
   const auto id=s.scheduling->selected_ids[n];
-  const auto intent=s.area_defense?s.area_defense->actions[n]:s.human_defense_choices->actions[n];
+  const auto intent=(n<4u && s.area_defense)?s.area_defense->actions[n]:s.human_defense_choices->actions[n];
   if(id!=0 && id!=11 && intent==5)return true;
  }
  return false;
@@ -5164,7 +5179,7 @@ bool step_general_field_opponent_area_branch(MatchRuntimeState& next,const Match
   }
   advanced=acknowledge_opponent_area_shot_attack(s,presentation,data,
    s.current.field.selected_defenders?std::nullopt:next.retained_defense_action);break;
- case FieldSessionPhase::attack_clock_added_time:advanced=resume_opponent_area_shot_attack_clock(s);break;
+ case FieldSessionPhase::attack_clock_added_time:advanced=resume_opponent_area_shot_attack_clock(s,capture_clearance_provider(content));break;
  case FieldSessionPhase::keeper_event_pending:case FieldSessionPhase::keeper_event_projection_pending: {
   if(!next.action5_projection || !content.ball_velocity)
    throw std::invalid_argument("Keeper event requires retained direction and velocity LOW bytes plus velocity content");
@@ -5304,15 +5319,20 @@ void step_general_field_action6_area_branch(MatchRuntimeState& next,const MatchI
    s.phase=FieldSessionPhase::keeper_area_prefix_done;advanced.state=std::move(s);
   } else advanced=announce_prepared_area_defenders(s,presentation.facing);
   break;
- case FieldSessionPhase::keeper_area_defenders_announced:case FieldSessionPhase::keeper_area_defender_next:
-  if(s.area_defense->actions[s.area_defender_cursor]==5 || s.area_defense->actions[s.area_defender_cursor]==6)
+ case FieldSessionPhase::keeper_area_defenders_announced:case FieldSessionPhase::keeper_area_defender_next: {
+  if(s.area_defender_cursor>=4u && !s.human_defense_choices)
+   throw std::invalid_argument("Fifth area defense slot requires human_defense_choices");
+  const auto action=s.area_defender_cursor<4u?
+   s.area_defense->actions[s.area_defender_cursor]:s.human_defense_choices->actions[4];
+  if(action==5 || action==6)
    advanced=skip_session_area_defender(s);
   else {
-   next.retained_defense_action=s.area_defense->actions[s.area_defender_cursor];
+   next.retained_defense_action=action;
    if(s.lifecycle && s.keeper_menu_action)s.keeper_menu_action.reset();
    advanced.state=resolve_session_area_defender(s,data);
   }
   break;
+ }
  case FieldSessionPhase::keeper_area_defender_compared: {
   if(!data.contact)throw std::invalid_argument("Missing contact prelude content");
   const auto clocked=advance_session_area_contact_clock(s,*data.contact);
@@ -5354,6 +5374,12 @@ void step_general_field_action6_area_branch(MatchRuntimeState& next,const MatchI
   break;
  }
  case FieldSessionPhase::keeper_area_attack_continuation: {
+  if(s.action->action==4) {
+   advanced.state=continue_session_area_action4(s,presentation.facing,presentation.motion,data.experience?&*data.experience:nullptr);
+   if(advanced.state.phase==FieldSessionPhase::area_action4_encounters_pending)
+    advanced.presentation.push_back({ControlPresentationKind::script,46});
+   break;
+  }
   if(!data.capture_clearance)
    throw std::invalid_argument("Area action6 requires private capture-clearance destinations");
   const AreaAction6DestinationContent dest{data.capture_clearance->destinations};
@@ -5948,13 +5974,18 @@ void step_general_field_runtime_into(const MatchRuntimeState& input,const MatchI
  const bool keeper_recovery=is_classic_keeper_event_recovery(input.session);
  const bool keeper_control=is_classic_keeper_control(input.session);
  const bool opponent_tail=is_opponent_area_shot_session_continuation(input.session);
+ const bool home_tail=home_area_shot_tail_operation(input.session);
+ const bool home_area_tail_event=home_tail &&
+  (p==FieldSessionPhase::keeper_event_pending || p==FieldSessionPhase::keeper_event_projection_pending ||
+   p==FieldSessionPhase::keeper_event_projected || p==FieldSessionPhase::area_action4_control_pending ||
+   p==FieldSessionPhase::area_action4_encounters_pending);
  const bool opponent_area=is_opponent_area_shot_session_state(input.session) ||
   (is_opponent_area_shot_session_continuation(input.session) &&
    (p==FieldSessionPhase::attack_clock_added_time || p==FieldSessionPhase::shot_approach_ready ||
     p==FieldSessionPhase::shot_flight_pending || p==FieldSessionPhase::keeper_event_pending ||
     p==FieldSessionPhase::keeper_event_projection_pending || p==FieldSessionPhase::keeper_event_projected ||
-    p==FieldSessionPhase::area_action4_control_pending || p==FieldSessionPhase::area_action4_encounters_pending));
- const bool home_tail=home_area_shot_tail_operation(input.session);
+    p==FieldSessionPhase::area_action4_control_pending || p==FieldSessionPhase::area_action4_encounters_pending)) ||
+  home_area_tail_event;
  const bool area_open=input.session.lifecycle && !input.session.boundary_restart &&
   p==FieldSessionPhase::keeper_area_prepared && !input.session.current.field.side &&
   input.session.action && (input.session.action->menu_route==1 || input.session.action->menu_route==2);
@@ -6005,17 +6036,20 @@ void step_general_field_runtime_into(const MatchRuntimeState& input,const MatchI
  if(special)random_needed=special->stage==SpecialMoveMenuStage::normalized || special->stage==SpecialMoveMenuStage::story_pending ||
   (special->stage==SpecialMoveMenuStage::inspected && special->name_space==SpecialMoveNamespace::field_attack &&
    (special->action==2 || (special->action==3 && special->selected_raw_subtype && *special->selected_raw_subtype)));
- if((home_area || home_tail) && !flight_tail && !opponent_tail)random_needed=home_area_shot_consumes_random(input.session);
- if(opponent_area || opponent_tail)random_needed=opponent_area_shot_consumes_random(input.session);
+ if((home_area || home_tail) && !flight_tail && !opponent_tail && !opponent_area)random_needed=home_area_shot_consumes_random(input.session);
+ if(opponent_area || opponent_tail)random_needed=home_area_tail_event?false:opponent_area_shot_consumes_random(input.session);
  if(action6_area) {
+  const auto action6_choice=(input.session.area_defense && input.session.area_defender_cursor<input.session.current.field.selected_defenders)?
+   ((input.session.area_defender_cursor<4u || !input.session.human_defense_choices)?
+    input.session.area_defense->actions[input.session.area_defender_cursor]:
+    input.session.human_defense_choices->actions[4]):std::uint8_t{255};
   random_needed=p==FieldSessionPhase::keeper_area_ai_chosen ||
    p==FieldSessionPhase::keeper_area_defender_compared || p==FieldSessionPhase::keeper_area_prefix_done ||
    p==FieldSessionPhase::keeper_area_terminal_result || p==FieldSessionPhase::keeper_area_prefix_clock_done ||
    p==FieldSessionPhase::keeper_area_attack_continuation || p==FieldSessionPhase::keeper_area_recovery_ready ||
    ((p==FieldSessionPhase::keeper_area_defenders_announced || p==FieldSessionPhase::keeper_area_defender_next) &&
     input.session.area_defense && input.session.area_defender_cursor<input.session.current.field.selected_defenders &&
-    input.session.area_defense->actions[input.session.area_defender_cursor]!=5 &&
-    input.session.area_defense->actions[input.session.area_defender_cursor]!=6);
+    action6_choice!=5 && action6_choice!=6);
  }
  if(area_action6) {
   random_needed=p==FieldSessionPhase::area_action6_race_timeout || p==FieldSessionPhase::area_action6_control_ready;
@@ -6426,7 +6460,7 @@ static bool try_step_lifecycle_keeper_area_recovered_owner(const MatchRuntimeSta
  if(event.sequence<=input.last_sequence)return reject_step(result,UnsupportedCapability::input_sequence);
  if(event.kind!=MatchInputKind::tick || event.held || event.pressed ||
     event.action!=MatchAction::none || event.target)
-  return reject_step(result,UnsupportedCapability::action);
+  return reject_step(result,UnsupportedCapability::action,"Area recovered owner continuation requires neutral tick input");
  const auto& field=input.session.current.field;
  const auto capture=content.field_encounter_observation.value_or(FieldEncounterObservation{});
  if(in_field_goal_area(field.ball_x,field.ball_y)) {

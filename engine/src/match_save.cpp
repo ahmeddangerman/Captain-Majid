@@ -326,7 +326,7 @@ void validate_runtime(const MatchRuntimeState& s) {
    (phase>=FieldSessionPhase::area_action6_race_winner && phase<=FieldSessionPhase::area_action6_recovered_control) ||
    phase==FieldSessionPhase::area_action6_control_ready;
   const bool known_area_action6=s.session.lifecycle && s.session.action &&
-   s.session.action->menu_route==2 && s.session.action->action==6 && area_action6_phase &&
+   s.session.action->menu_route==2 && (s.session.action->action==6 || (s.session.action->action==4 && !f.side)) && area_action6_phase &&
    *s.retained_defense_action<=6 &&
    (!s.session.area_contact || *s.retained_defense_action==s.session.area_contact->defense_action);
   const bool inactive_pre_contact=s.session.lifecycle && !s.session.area_contact && !s.session.keeper_decision;

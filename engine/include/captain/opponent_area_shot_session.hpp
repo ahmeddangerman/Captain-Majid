@@ -32,7 +32,8 @@ OpponentAreaShotAdvance dispatch_opponent_area_shot(const PhaseSessionState&,con
     std::optional<std::uint8_t> observed_motion={});
 OpponentAreaShotAdvance acknowledge_opponent_area_shot_attack(const PhaseSessionState&,const FieldEncounterPresentation&,
     const ShotContent&,std::optional<std::uint8_t> unopposed_defense_action={});
-OpponentAreaShotAdvance resume_opponent_area_shot_attack_clock(const PhaseSessionState&);
+OpponentAreaShotAdvance resume_opponent_area_shot_attack_clock(const PhaseSessionState&,
+    const CaptureClearanceContent* =nullptr);
 struct OpponentAreaKeeperEventProjection {
     // Bank20:8796 seeds its accumulators from639/63B, the LOW velocity
     // bytes. These are separate observations from634/636 ball fractions.

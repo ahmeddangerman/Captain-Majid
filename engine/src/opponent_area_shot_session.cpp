@@ -716,13 +716,16 @@ OpponentAreaShotAdvance acknowledge_opponent_area_shot_attack(const PhaseSession
     }
     return attack_ready(std::move(out),content.capture_clearance?&*content.capture_clearance:nullptr);
 }
-OpponentAreaShotAdvance resume_opponent_area_shot_attack_clock(const PhaseSessionState& input) {
-    validate_opponent_area_shot_session_continuation(input);if(input.phase!=P::attack_clock_added_time)invalid();return attack_ready({input},nullptr);
+OpponentAreaShotAdvance resume_opponent_area_shot_attack_clock(const PhaseSessionState& input,
+    const CaptureClearanceContent* clearance) {
+    validate_opponent_area_shot_session_continuation(input);if(input.phase!=P::attack_clock_added_time)invalid();return attack_ready({input},clearance);
 }
 OpponentAreaShotAdvance project_opponent_area_keeper_event(const PhaseSessionState& input,
     std::optional<FieldEncounterPresentation> after66,std::optional<OpponentAreaKeeperEventProjection> projection,
     const BallVelocityContent& velocity) {
-    validate_opponent_area_shot_session_continuation(input);
+    const bool home_continuation=is_home_area_shot_continuation_state(input);
+    if(home_continuation)validate_home_area_shot_continuation_state(input);
+    else validate_opponent_area_shot_session_continuation(input);
     if(!input.lifecycle || input.action->action!=5 ||
         (input.phase!=P::keeper_event_pending && input.phase!=P::keeper_event_projection_pending) ||
         bool(after66)!=(input.phase==P::keeper_event_pending) || !projection ||
@@ -740,7 +743,10 @@ OpponentAreaShotAdvance project_opponent_area_keeper_event(const PhaseSessionSta
     s.current.field.ball_x=point.x;s.current.field.ball_y=point.y;
     // E5CC has not called8CA4 or E5E9 yet: keep stale5FE and the actual
     // fractions, velocity facts, prefix/HDC, time and keeper records unchanged.
-    s.phase=P::keeper_event_projected;validate_opponent_area_shot_session_continuation(s);return out;
+    s.phase=P::keeper_event_projected;
+    if(home_continuation)validate_home_area_shot_continuation_state(s);
+    else validate_opponent_area_shot_session_continuation(s);
+    return out;
 }
 SessionApproachResult prepare_opponent_area_shot_approach(const PhaseSessionState& input,const ShotApproachContent& content) {
     validate_opponent_area_shot_session_continuation(input);if(input.phase!=P::shot_approach_ready)invalid();

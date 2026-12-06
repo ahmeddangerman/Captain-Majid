@@ -67,6 +67,14 @@ void test_lifecycle_client_isolation_and_held_keys() {
  area_prep->session.area_ai_target=PhaseSessionState::AreaAiTarget{};
  if(client_input(*area_prep,0,0,true).kind!=MatchInputKind::tick)
   throw std::runtime_error("Lifecycle keeper_area_attack_prepared falsely emitted presentation_complete");
+
+ auto rec=std::make_unique<MatchRuntimeState>();
+ rec->last_sequence=41;rec->mode=MatchTimingMode::provisional_demo;
+ rec->session.lifecycle=ClassicMatchLifecycleContext{};
+ rec->session.phase=FieldSessionPhase::keeper_area_recovered_owner;
+ const auto cleaned_rec=client_input(*rec,15,128,true);
+ if(cleaned_rec.kind!=MatchInputKind::tick || cleaned_rec.held || cleaned_rec.pressed || cleaned_rec.sequence!=42)
+  throw std::runtime_error("Lifecycle keeper_area_recovered_owner leaked held/pressed buttons");
 }
 }
 

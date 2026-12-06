@@ -1249,6 +1249,20 @@ void away_keeper_goal_mouth_outlet_position() {
     bad=s;bad.current.field.ball_cell=41;
     rejects([&]{validate_home_area_shot_continuation_state(bad);});
 }
+void action5_keeper_catch_terminal_preserves_continuation_and_roundtrips() {
+    auto s=pass_terminal(3,11,3);
+    s.action->action=5;s.action->menu_route=1;s.area_ai_target.reset();
+    s.recovery->attack_subtype=128;
+    const auto caught=dispatch_home_area_shot(s,dispatch_content()).state;
+    require(caught.phase==FieldSessionPhase::keeper_possession &&
+        caught.current.field.side==11 && caught.current.field.ball_owner==11 &&
+        caught.action->action==5 && caught.area_contact && caught.area_contact->result==3,
+        "Action5 keeper catch lost keeper_possession continuation");
+    validate_home_area_shot_continuation_state(caught);
+    (void)roundtrip(caught);
+    auto bad=caught;bad.current.field.ball_owner=12;
+    rejects([&]{validate_home_area_shot_continuation_state(bad);});
+}
 }
 int main() {
     const std::pair<const char*,void(*)()> tests[]={
@@ -1302,7 +1316,8 @@ int main() {
         {"lifecycle_restart_area_retirement",home_area_restart_entry_retires_logical_operations_only_for_lifecycle},
         {"lifecycle_retained_5fe",lifecycle_home_area_shot_preserves_retained_5fe_cell_across_prefix},
         {"unopposed_keeper_overflow",unopposed_retained_keeper_actions_seven_to_nine},
-        {"away_goal_mouth_outlet",away_keeper_goal_mouth_outlet_position}};
+        {"away_goal_mouth_outlet",away_keeper_goal_mouth_outlet_position},
+        {"action5_keeper_catch_terminal",action5_keeper_catch_terminal_preserves_continuation_and_roundtrips}};
     unsigned failed=0;for(const auto& test:tests)try{test.second();std::cout<<"PASS "<<test.first<<'\n';}
         catch(const std::exception& e){++failed;std::cerr<<"FAIL "<<test.first<<": "<<e.what()<<'\n';}
     return failed?1:0;

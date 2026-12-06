@@ -4532,6 +4532,61 @@ void direct_keeper_story_shots_17_and_18_lifecycle() {
         }
     }
 }
+void home_route2_action6_five_defenders_clearance() {
+    auto c_ptr=std::make_unique<ShotContent>();dk_res_rules_into(*c_ptr,5);auto& c=*c_ptr;
+    c.area_attack6=FieldDefenseContent{};
+    c.area_attack6->skill_selectors[0]={255,1,1};
+    c.area_attack6->moves[0]={{0,7,80,0},{252,14,0,0}};
+    c.area_attack6->strength_curve.fill(10);
+    c.capture_clearance=CaptureClearanceContent{};
+    for(auto& pair:c.capture_clearance->destinations)pair={76,84};
+    c.capture_clearance->distance_adjustment=4;
+    c.home_area_defense_profile_rows=std::vector<std::uint8_t>(20,std::uint8_t{0});
+    c.ai_pass_defense=AiPassDefenseContent{};
+    c.ai_pass_defense->rows.resize(1);
+    c.ai_pass_defense->rows[0].fill(0); // candidate 0 -> action 5 (skip)
+    c.ai_area_choice=AiAreaChoiceContent{};
+    c.ai_area_choice->cells[0]={static_cast<std::uint8_t>(((72u-48u)/8u)*12u+(112u-80u)/8u),0};
+
+    auto distance_ptr=std::make_unique<PassDistanceContent>();distance_ptr->values.fill(7);
+    auto velocity_ptr=std::make_unique<BallVelocityContent>();velocity_ptr->quarter_wave.fill(256);
+
+    auto m_ptr=std::make_unique<MatchRuntimeState>();auto& m=*m_ptr;
+    m.mode=MatchTimingMode::provisional_demo;m.demo_rng=1565946979u;m.random_values_known=false;
+    m.retained_defense_action=std::uint8_t{1};m.ball_fraction=MatchBallFraction{0,0};
+    auto& s=m.session;
+    s.phase=FieldSessionPhase::attack_choice_pending;
+    s.lifecycle=ClassicMatchLifecycleContext{};
+    s.lifecycle->period27=std::uint8_t{0};s.lifecycle->opening44f=std::uint8_t{0};s.lifecycle->opponent2b=std::uint8_t{3};
+    s.action=ActionContext{6,2,227,12,1,0,0,4};
+    s.recovery=RecoveryContext{0,0,1,2,0,0};
+    s.control=ControlContext{10,0,4,128,0,7,3};
+    s.scheduling=SchedulingContext{};s.scheduling->selected_ids={12,13,14,15,16};
+    s.experience=ExperienceState{};s.score=MatchScoreContext{2,1,4};
+    s.keeper_area=KeeperAreaContext{255};
+    s.current.clock={1,1,128,0,0};
+    auto& f=s.current.field;
+    f.side=0;f.ball_owner=1;f.ball_x=72;f.ball_y=112;f.ball_cell=field_cell_at(72,112);
+    f.selected_defenders=5;
+    for(auto& p:f.roster)p={2,0,300};
+    for(auto& p:f.motion){p.x=128u<<8;p.y=128u<<8;p.status=0;}
+    f.motion[field_motion_index(1)]={static_cast<std::uint16_t>(72u<<8),static_cast<std::uint16_t>(112u<<8),0};
+    m.last_sequence=2105;project_field_random_memory(f,m.random_memory);
+
+    auto mc_ptr=std::make_unique<MatchContent>();
+    mc_ptr->data=c;mc_ptr->pass_distance=*distance_ptr;mc_ptr->ball_velocity=*velocity_ptr;
+    auto step_ptr=std::make_unique<MatchStepResult>();
+    step_into(*step_ptr,m,{MatchInputKind::tick,m.last_sequence+1,0,0},*mc_ptr);
+    require(!step_ptr->unsupported && step_ptr->state.session.phase==FieldSessionPhase::keeper_area_attack_prepared &&
+        step_ptr->state.session.current.field.selected_defenders==5 &&
+        step_ptr->state.session.human_defense_choices &&
+        step_ptr->state.session.human_defense_choices->actions[4]==5 &&
+        step_ptr->state.session.area_defense &&
+        step_ptr->state.session.area_defense->actions[3]==5,
+        step_ptr->diagnostic.empty()?"5-defender own-area clearance failed to prepare phase 79":step_ptr->diagnostic.c_str());
+    auto rt_ptr=std::make_unique<MatchRuntimeState>();
+    direct_codecs_into(*rt_ptr,step_ptr->state);
+}
 }
 
 int main() {
@@ -4568,7 +4623,8 @@ int main() {
         {"mr_pre_hoisted_period_dispatch",keeper_runtime::mr_pre_hoisted_legacy_period_dispatch},
         {"route3_pass_menu_cancel_denial_and_target_flight",keeper_runtime::route3_directions_and_pass_menu_cancel_denial_and_target_flight},
         {"away_direct_keeper_pass_flight_bypasses_keeper_challenge",keeper_runtime::away_direct_keeper_pass_flight_bypasses_keeper_challenge},
-        {"direct_keeper_story_shots_17_and_18_lifecycle",keeper_runtime::direct_keeper_story_shots_17_and_18_lifecycle}};
+        {"direct_keeper_story_shots_17_and_18_lifecycle",keeper_runtime::direct_keeper_story_shots_17_and_18_lifecycle},
+        {"home_route2_action6_five_defenders_clearance",keeper_runtime::home_route2_action6_five_defenders_clearance}};
     unsigned failed=0;
     for(const auto& test:tests)try{test.second();std::cout<<"PASS "<<test.first<<'\n';}
         catch(const std::exception& e){++failed;std::cerr<<"FAIL "<<test.first<<": "<<e.what()<<'\n';}

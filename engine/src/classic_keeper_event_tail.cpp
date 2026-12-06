@@ -2,6 +2,7 @@
 #include "captain/classic_campaign_session.hpp"
 #include "captain/defender_selection.hpp"
 #include "captain/general_pass_session.hpp"
+#include "captain/home_area_shot_session.hpp"
 #include "captain/opponent_area_shot_session.hpp"
 #include <algorithm>
 #include <stdexcept>
@@ -12,7 +13,7 @@ namespace {
 using Phase=FieldSessionPhase;
 [[noreturn]] void invalid() {throw std::invalid_argument("Invalid saved classic keeper event tail");}
 std::uint8_t intent(const PhaseSessionState& s,unsigned cursor) {
-    return s.area_defense?s.area_defense->actions[cursor]:s.human_defense_choices->actions[cursor];
+    return (cursor<4u && s.area_defense)?s.area_defense->actions[cursor]:s.human_defense_choices->actions[cursor];
 }
 void choice_aliases(const PhaseSessionState& s) {
     if(s.area_defense && s.human_defense_choices)for(unsigned n=0;n<4;++n)
@@ -47,8 +48,9 @@ ClassicKeeperEventContactAdvance continue_contact_tail(PhaseSessionState state,c
 }
 bool is_classic_keeper_event_tail(const PhaseSessionState& s) noexcept {
     if(!s.lifecycle || !s.special_move_context || !s.keeper_area || !s.action || s.action->menu_route!=1)return false;
-    if(s.phase==Phase::keeper_event_intercepted)return s.current.field.side==0;
-    if(s.current.field.side!=11)return false;
+    if(s.current.field.side!=0 && s.current.field.side!=11)return false;
+    if(s.phase==Phase::keeper_event_intercepted)return true;
+    if(s.current.field.side==0 && (s.current.field.ball_owner<1 || s.current.field.ball_owner>10))return false;
     if(s.phase==Phase::keeper_event_race_pending)return true;
     if(s.phase>=Phase::keeper_event_contacts_ready && s.phase<=Phase::keeper_event_recovery_pending)return true;
     // A stopped9095 keeps its original caller's physical contact. It has not
@@ -61,12 +63,12 @@ void validate_classic_keeper_event_tail(const PhaseSessionState& s) {
     const bool intercepted=s.phase==Phase::keeper_event_intercepted;
     const bool scan=s.phase==Phase::keeper_event_contacts_ready || s.phase==Phase::keeper_event_race_pending;
     const bool empty_scan=scan && !s.current.field.selected_defenders;
+    const auto max_def=s.human_defense_choices?5u:4u;
     if(!is_classic_keeper_event_tail(s) || !s.recovery || !s.control || !s.scheduling || !s.experience ||
         (s.action->action!=1 && s.action->action!=5) || s.special_move_context->menu ||
         s.keeper_area->selection_counter!=255 ||
-        (intercepted?(s.current.field.ball_owner<1 || s.current.field.ball_owner>10):
-            (s.current.field.ball_owner<12 || s.current.field.ball_owner>21)) ||
-        s.current.field.selected_defenders>4 || (recovered?(s.current.field.selected_defenders || s.area_defender_cursor>=4):
+        s.current.field.ball_owner<=s.current.field.side || s.current.field.ball_owner>s.current.field.side+10u ||
+        s.current.field.selected_defenders>max_def || (recovered?(s.current.field.selected_defenders || s.area_defender_cursor>=max_def):
             (!empty_scan && s.area_defender_cursor>s.current.field.selected_defenders)) ||
         ((s.current.field.selected_defenders || recovered) && !s.area_defense && !s.human_defense_choices) ||
         s.current.field.ball_cell>=240 || s.recovery->opposing_player>21 || s.recovery->game_mode>5 ||
@@ -77,10 +79,11 @@ void validate_classic_keeper_event_tail(const PhaseSessionState& s) {
     validate_session_lifecycle(s);validate_session_campaign(s);validate_experience_state(*s.experience);choice_aliases(s);
     const auto& f=s.current.field;
     for(const auto& team:f.teams)if(team.formation>=4 || team.defense_tactic>=3)invalid();
-    std::array<bool,11> seen{};
+    const auto defender_side=static_cast<std::uint8_t>(intercepted?f.side:(f.side^11u));
+    std::array<bool,22> seen{};
     for(unsigned n=0;n<f.selected_defenders;++n) {
         const auto id=s.scheduling->selected_ids[n];
-        if(id>10 || seen[id] || (!id && n))invalid();seen[id]=true;
+        if(id<defender_side || id>defender_side+10u || seen[id] || (id==defender_side && n))invalid();seen[id]=true;
     }
     // Slots past600 and all raw606 history are not read by the E5F6 intent
     // scan. An optional full HDC view does not make its fifth byte active.
@@ -104,7 +107,8 @@ void validate_classic_keeper_event_tail(const PhaseSessionState& s) {
         return;
     }
     if(!s.area_contact || s.action->action!=1 || (!recovered && s.area_defender_cursor>=f.selected_defenders) ||
-        s.scheduling->selected_ids[s.area_defender_cursor]<1 || s.scheduling->selected_ids[s.area_defender_cursor]>10 ||
+        s.scheduling->selected_ids[s.area_defender_cursor]<=defender_side ||
+        s.scheduling->selected_ids[s.area_defender_cursor]>defender_side+10u ||
         intent(s,s.area_defender_cursor)!=5 || s.recovery->opposing_player!=s.scheduling->selected_ids[s.area_defender_cursor] ||
         s.keeper_menu_action!=std::optional<std::uint8_t>{std::uint8_t{2}})invalid();
     const auto& c=*s.area_contact;
@@ -123,7 +127,8 @@ void validate_classic_keeper_event_tail(const PhaseSessionState& s) {
     if(s.phase==Phase::period_end && (s.current.clock.remaining || (s.current.clock.extra_time&128u)))invalid();
 }
 PhaseSessionState begin_keeper_event_contacts(const PhaseSessionState& input) {
-    validate_opponent_area_shot_session_continuation(input);
+    if(is_home_area_shot_continuation_state(input))validate_home_area_shot_continuation_state(input);
+    else validate_opponent_area_shot_session_continuation(input);
     if(input.phase!=Phase::keeper_event_projected || !input.lifecycle || input.action->action!=5)
         throw std::invalid_argument("Keeper event contacts require their actual projected598 caller");
     const auto cell=field_cell_at(input.current.field.ball_x,input.current.field.ball_y);

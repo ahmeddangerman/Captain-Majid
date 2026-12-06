@@ -32,10 +32,11 @@ ControlSetupResult begin_classic_keeper_control(const PhaseSessionState& input) 
     validate_classic_keeper_control(out.state);
     std::uint8_t script=44;
     if(direct_interception(input))script=30;
-    else if(input.clearance_race && input.clearance_race->remaining)
-        // This keeper-event race starts with away possession. DEF5 selects62
-        // on a turnover; DEE7's retained-possession caller selects28.
-        script=static_cast<std::uint8_t>(input.current.field.side==11?28:62);
+    else if(input.clearance_race && input.clearance_race->remaining) {
+        // Defender-side turnover selects 62; retained attacker side selects 28.
+        const bool same_side=(input.current.field.side<11u)==(input.clearance_race->active_candidate<11u);
+        script=static_cast<std::uint8_t>(same_side?28:62);
+    }
     out.presentation.push_back({ControlPresentationKind::script,script});return out;
 }
 ControlSetupResult prepare_classic_keeper_control(const PhaseSessionState& input,

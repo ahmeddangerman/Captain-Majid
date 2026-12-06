@@ -11,7 +11,7 @@ namespace {
 using Phase=FieldSessionPhase;
 [[noreturn]] void invalid() {throw std::invalid_argument("Invalid saved classic keeper event recovery");}
 std::uint8_t intent(const PhaseSessionState& s,unsigned cursor) {
-    return s.area_defense?s.area_defense->actions[cursor]:s.human_defense_choices->actions[cursor];
+    return (cursor<4u && s.area_defense)?s.area_defense->actions[cursor]:s.human_defense_choices->actions[cursor];
 }
 void retire_prepared_strength(PhaseSessionState& s) {
     if(!s.special_move_context)return;
@@ -33,9 +33,10 @@ bool is_classic_keeper_event_recovery(const PhaseSessionState& s) noexcept {
         s.phase>=Phase::keeper_event_race_timeout && s.phase<=Phase::keeper_event_field_pending;
 }
 void validate_classic_keeper_event_recovery(const PhaseSessionState& s) {
+    const auto max_def=s.human_defense_choices?5u:4u;
     if(!is_classic_keeper_event_recovery(s) || !s.recovery || !s.control || !s.scheduling || !s.experience ||
         (s.action->action!=1 && s.action->action!=5) || s.action->menu_route!=1 ||
-        s.keeper_area->selection_counter!=255 || s.current.field.selected_defenders>4 ||
+        s.keeper_area->selection_counter!=255 || s.current.field.selected_defenders>max_def ||
         ((s.current.field.selected_defenders || s.area_contact) && !s.area_defense && !s.human_defense_choices) ||
         s.current.field.ball_cell>=240 || s.recovery->opposing_player>21 || s.recovery->game_mode>5 ||
         s.recovery->ball_variant>2 || (s.recovery->attack_subtype&127u) ||
@@ -46,10 +47,14 @@ void validate_classic_keeper_event_recovery(const PhaseSessionState& s) {
     const auto& f=s.current.field;
     if((f.side!=0 && f.side!=11) || f.ball_owner<=f.side || f.ball_owner>f.side+10u)invalid();
     for(const auto& team:f.teams)if(team.formation>=4 || team.defense_tactic>=3)invalid();
-    std::array<bool,11> seen{};
+    const auto defender_side=static_cast<std::uint8_t>(
+        s.clearance_race?(s.clearance_race->active_candidate<11?11:0):
+        (s.area_contact && s.area_contact->result==3)?f.side:
+        s.area_contact?(s.recovery->opposing_player<11?0:11):(f.side^11u));
+    std::array<bool,22> seen{};
     for(unsigned n=0;n<f.selected_defenders;++n) {
         const auto id=s.scheduling->selected_ids[n];
-        if(id>10 || seen[id] || (!id && n))invalid();seen[id]=true;
+        if(id<defender_side || id>defender_side+10u || seen[id] || (id==defender_side && n))invalid();seen[id]=true;
     }
     if(s.pending || s.original_penalty || s.boundary_restart || s.shot_progress || s.shot_flight || s.ball_trajectory ||
         s.clearance_flight || s.restart_options || s.sampled_field_pass || s.human_pass_cursor || s.human_pass_steps ||
@@ -71,21 +76,25 @@ void validate_classic_keeper_event_recovery(const PhaseSessionState& s) {
     if((inside || before_recovery) && s.special_move_context && s.special_move_context->prepared_strength32)invalid();
     if(s.clearance_race) {
         const auto& r=*s.clearance_race;
-        if(s.area_contact || r.remaining>4 || r.active_candidate<12 || r.active_candidate>21 ||
-            r.opposing_candidate<1 || r.opposing_candidate>10 ||
+        const bool away_start=r.active_candidate>=12 && r.active_candidate<=21 &&
+            r.opposing_candidate>=1 && r.opposing_candidate<=10;
+        const bool home_start=r.active_candidate>=1 && r.active_candidate<=10 &&
+            r.opposing_candidate>=12 && r.opposing_candidate<=21;
+        if(s.area_contact || r.remaining>4 || (!away_start && !home_start) ||
             (f.selected_defenders && s.area_defender_cursor!=f.selected_defenders))invalid();
         if(before_recovery) {
-            if(r.remaining || f.side!=11 || f.elapsed!=1)invalid();
+            if(r.remaining || f.side!=(home_start?0:11) || f.elapsed!=1)invalid();
         } else if(r.remaining) {
             if(f.elapsed!=1 || (f.ball_owner!=r.active_candidate && f.ball_owner!=r.opposing_candidate))invalid();
         } else if(f.elapsed)invalid();
     } else if(before_recovery || !s.area_contact)invalid();
     if(s.area_contact) {
         const auto& c=*s.area_contact;
-        if(s.area_defender_cursor>=4 || c.cursor!=s.area_defender_cursor || c.defense_action!=2 ||
+        if(s.area_defender_cursor>=max_def || c.cursor!=s.area_defender_cursor || c.defense_action!=2 ||
             (c.defense_subtype&127u) || c.weakened || c.defender_power>255 || c.cost>1023 || c.loss!=c.strength/4u ||
             c.result!=s.area_sequence_result || (c.result!=2 && c.result!=3) || s.action->action!=1 ||
-            s.scheduling->selected_ids[s.area_defender_cursor]<1 || s.scheduling->selected_ids[s.area_defender_cursor]>10 ||
+            s.scheduling->selected_ids[s.area_defender_cursor]<=defender_side ||
+            s.scheduling->selected_ids[s.area_defender_cursor]>defender_side+10u ||
             s.recovery->opposing_player!=s.scheduling->selected_ids[s.area_defender_cursor] || intent(s,s.area_defender_cursor)!=5 ||
             s.keeper_menu_action!=std::optional<std::uint8_t>{std::uint8_t{2}} || !s.special_move_context)invalid();
         const auto& a=*s.special_move_context;

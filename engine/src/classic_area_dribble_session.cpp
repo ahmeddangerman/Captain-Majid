@@ -2,6 +2,7 @@
 #include "captain/classic_campaign_session.hpp"
 #include "captain/classic_control_history.hpp"
 #include "captain/defender_selection.hpp"
+#include "captain/home_area_shot_session.hpp"
 #include "captain/opponent_area_shot_session.hpp"
 #include <array>
 #include <stdexcept>
@@ -12,8 +13,10 @@ using Phase=FieldSessionPhase;
 [[noreturn]] void invalid() {throw std::invalid_argument("Invalid saved classic area dribble control");}
 }
 bool is_classic_area_dribble_control(const PhaseSessionState& s) noexcept {
-    if(!s.lifecycle || s.boundary_restart || !s.action || s.current.field.side!=11 || s.action->action!=4 ||
-       (s.action->menu_route!=1 && s.action->menu_route!=2) || s.area_contact)return false;
+    if(!s.lifecycle || s.boundary_restart || !s.action ||
+       (s.current.field.side!=0 && s.current.field.side!=11) ||
+       (s.current.field.side==0 && (s.current.field.ball_owner<1 || s.current.field.ball_owner>10)) ||
+       s.action->action!=4 || (s.action->menu_route!=1 && s.action->menu_route!=2) || s.area_contact)return false;
     switch(s.phase) {
     case Phase::control_ready:case Phase::control_clock_pending:case Phase::field_round_pending:
     case Phase::ai_cell_decision:case Phase::action_menu_pending:case Phase::field_contact_pending:return true;
@@ -22,7 +25,8 @@ bool is_classic_area_dribble_control(const PhaseSessionState& s) noexcept {
 }
 void validate_classic_area_dribble_control(const PhaseSessionState& s) {
     if(!is_classic_area_dribble_control(s) || !s.recovery || !s.control || !s.scheduling || !s.experience ||
-        s.current.field.ball_owner<12 || s.current.field.ball_owner>21 || s.current.field.selected_defenders>4 ||
+        s.current.field.ball_owner<=s.current.field.side || s.current.field.ball_owner>s.current.field.side+10u ||
+        s.current.field.selected_defenders>(s.current.field.side?4u:5u) ||
         s.recovery->opposing_player>21 || s.recovery->ball_variant || s.recovery->game_mode>5 ||
         s.control->controlled_player<1 || s.control->controlled_player>10 || s.control->decision_timer>10 ||
         (s.control->facing!=0 && s.control->facing!=64) || s.saved_ball_flight_flag>1 ||
@@ -33,10 +37,11 @@ void validate_classic_area_dribble_control(const PhaseSessionState& s) {
     for(const auto& team:s.current.field.teams)if(team.formation>=4 || team.defense_tactic>=3)invalid();
     //600 alone owns whether601 is an active field selection. Old HDC and
     //616/612/043C-D-E remain uninterpreted until the next action/menu owner.
-    std::array<bool,11> seen{};
+    const auto opposing=static_cast<std::uint8_t>(s.current.field.side^11u);
+    std::array<bool,22> seen{};
     for(unsigned n=0;n<s.current.field.selected_defenders;++n) {
         const auto id=s.scheduling->selected_ids[n];
-        if(id<1 || id>10 || seen[id])invalid();seen[id]=true;
+        if(id<=opposing || id>opposing+10u || seen[id])invalid();seen[id]=true;
     }
     if(s.area_defense && s.human_defense_choices)for(unsigned n=0;n<4;++n)
         if(s.area_defense->actions[n]!=s.human_defense_choices->actions[n] ||
@@ -58,7 +63,8 @@ ControlSetupResult prepare_classic_area_dribble_control(const PhaseSessionState&
     std::optional<FieldEncounterPresentation> observation) {
     if(input.phase!=Phase::area_action4_control_pending || !input.lifecycle || !input.action || input.action->action!=4)
         throw std::invalid_argument("Classic area dribble entry requires its actual103 caller");
-    validate_opponent_area_shot_session_continuation(input);
+    if(is_home_area_shot_continuation_state(input))validate_home_area_shot_continuation_state(input);
+    else validate_opponent_area_shot_session_continuation(input);
     if(!observation || (observation->facing!=0 && observation->facing!=64) ||
         observation->effect_random_first || observation->result_effect_random_first)
         throw std::invalid_argument("Classic area dribble entry requires actual coalesced post-fieldmap/E233 P without effect samples");
@@ -70,7 +76,8 @@ PhaseSessionState acknowledge_classic_area_dribble_encounters(const PhaseSession
     std::optional<FieldEncounterPresentation> observation) {
     if(input.phase!=Phase::area_action4_encounters_pending || !input.lifecycle || !input.action || input.action->action!=4)
         throw std::invalid_argument("Classic dribble field handoff requires its actual LIFE102 caller");
-    validate_opponent_area_shot_session_continuation(input);
+    if(is_home_area_shot_continuation_state(input))validate_home_area_shot_continuation_state(input);
+    else validate_opponent_area_shot_session_continuation(input);
     if(!input.human_defense_choices)
         throw std::invalid_argument("Classic dribble field handoff requires full retained HDC without a fabricated fifth byte");
     if(!observation || (observation->facing!=0 && observation->facing!=64) ||

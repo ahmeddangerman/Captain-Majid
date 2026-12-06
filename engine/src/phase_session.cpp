@@ -1294,7 +1294,8 @@ bool is_retained_defense_action_inactive(const PhaseSessionState& s) noexcept {
  // skipped/post-contact continuation, destination race, timeout recovery, and area recovery.
  if(s.lifecycle && p==FieldSessionPhase::keeper_area_recovered_owner &&
     !s.pending && !s.area_contact && !s.keeper_decision && !s.shot_progress)return true;
- if(s.lifecycle && s.action && s.action->menu_route==2 && s.action->action==6 &&
+ if(s.lifecycle && s.action && s.action->menu_route==2 &&
+    (s.action->action==6 || (s.action->action==4 && !s.current.field.side)) &&
     !s.pending && !s.area_contact && !s.keeper_decision && !s.shot_progress &&
     ((p>=FieldSessionPhase::keeper_area_ai_chosen && p<=FieldSessionPhase::keeper_area_recovery_ready) ||
      p==FieldSessionPhase::area_action6_destination_pending ||
@@ -2236,7 +2237,8 @@ void validate_phase_session(const PhaseSessionState& state) {
     }
     if(((phase>=70 && phase<=92) || phase==94) && !empty_attacking_area && !(goal_restart_area && state.action->action==1 && !state.current.field.selected_defenders)) {
         const auto count=state.current.field.selected_defenders;
-        const bool own_area_action6=state.action && state.action->menu_route==2 && state.action->action==6 && !state.current.field.side;
+        const bool own_area_action6=state.action && state.action->menu_route==2 &&
+            (state.action->action==6 || (state.action->action==4 && state.lifecycle)) && !state.current.field.side;
         const bool own_area_pass_terminal=state.action && state.action->menu_route==2 && state.action->action==1 && !state.current.field.side &&
             (phase==83 || phase==84 || phase==86 || phase==89 || phase==94);
         const unsigned max_count=(own_area_action6 || own_area_pass_terminal) ? 5u : 4u;
@@ -2469,7 +2471,7 @@ void validate_phase_session(const PhaseSessionState& state) {
            (state.action->action!=0 && state.action->action!=1 && state.action->action!=3 && state.action->action!=4 && state.action->action!=5 && state.action->action!=6) ||
            (state.recovery->ball_variant!=1 && state.recovery->ball_variant!=2) ||
            (state.action->action==1 && !goal_restart_area ? ((home_area_pass ? ((target.recipient<1 || target.recipient>10) && target.recipient!=255) : (target.recipient<12 || target.recipient>21)) || subtype) :
-            (target.recipient || (target.cell && !(state.action->action==6 && state.action->menu_route==2 && target.cell==state.current.field.ball_cell)) ||
+            (target.recipient || (target.cell && !((state.action->action==6 || (state.action->action==4 && !state.current.field.side)) && state.action->menu_route==2 && target.cell==state.current.field.ball_cell)) ||
              ((state.action->action==4 || (state.action->action==6 && !state.current.field.side)) ? subtype!=0 : subtype>1))))
             throw std::invalid_argument("Unsupported saved area AI choice");
         if(state.action->action==1 && !home_area_pass && !goal_restart_area) {
@@ -2558,7 +2560,7 @@ void validate_phase_session(const PhaseSessionState& state) {
     // Area choice/preparation precedes82B8. With an empty prefix82A5 skips
     // that initializer altogether, preserving the incoming pass or ground-contact cursor.
     const bool inactive_lifecycle_action6_cursor=state.lifecycle && state.action &&
-        state.action->menu_route==2 && state.action->action==6 &&
+        state.action->menu_route==2 && (state.action->action==6 || (state.action->action==4 && !state.current.field.side)) &&
         !state.current.field.selected_defenders && state.saved_ball_flight_flag<=1 &&
         ((phase>=65 && phase<=79) || empty_action6_area);
     const bool inactive_area_pass_cursor=((((phase>=65 && phase<=79) ||
@@ -2587,7 +2589,8 @@ void validate_phase_session(const PhaseSessionState& state) {
     const bool player5_dribble_terminal=player5_dribble_contact && state.area_sequence_result==3 &&
         (state.current.field.elapsed==2 || (state.current.field.elapsed==0 && state.current.field.movement_region==129));
     bool area_action6_defense_choices=(area_action6 || (phase>=78 && phase<=94)) &&
-       state.lifecycle && state.action && state.action->menu_route==2 && state.action->action==6 &&
+       state.lifecycle && state.action && state.action->menu_route==2 &&
+       (state.action->action==6 || (state.action->action==4 && !state.current.field.side)) &&
        state.human_defense_choices;
     if(area_action6_defense_choices && state.area_defense) {
        for(unsigned i=0;i<4;++i) {
@@ -2638,11 +2641,17 @@ void validate_phase_session(const PhaseSessionState& state) {
         throw std::invalid_argument("Invalid sampled player5 dribble defender comparison");
     if(state.area_contact && !((phase==508 || phase==509 || phase==510 || phase==511 || phase==512 || phase==513 || phase==514 || phase==515 || phase==516 || phase==517) || (phase>=488 && phase<=490) || (phase>=461 && phase<=466) || (phase>=421 && phase<=426) || (phase>=409 && phase<=414) || (phase>=336 && phase<=344) || phase==357 || phase==358 || phase==359 || phase==360 || phase==361 || phase==362 || phase==363 || phase==364 || phase==369 || phase==370 || phase==371 || phase==372 || phase==373 || phase==374 || phase==375 || phase==376 || phase==377 || phase==378 || phase==379 || phase==380 || phase==381 || phase==382 || phase==383 || phase==384 || phase==385 || phase==386 || phase==387 || phase==388 || (phase==389 || phase==390 || phase==391) || player5_dribble_contact || player7_shot_contact || player3_one_two_contact || score23_defender || (phase>=315 && phase<=326) || (phase>=305 && phase<=309) || (phase==111 || phase==112) || (phase>=117 && phase<=122) || (phase>=124 && phase<=149) || shot_pass_compared || phase==171 || phase==172 || phase==173 || phase==174 || phase==175 || phase==176 || phase==177 || phase==178 || phase==179 || phase==180 || phase==181 || phase==182 || phase==183 || phase==184 || phase==185 || phase==186 || phase==187 || phase==189 || phase==190 || phase==191 || phase==192 || phase==193 || (phase>=252 && phase<=255))) {
         const auto& c=*state.area_contact;
-        if(c.cursor!=state.area_defender_cursor || c.cursor>=state.current.field.selected_defenders || c.cursor>=4u ||
-           state.recovery->opposing_player!=state.scheduling->selected_ids[c.cursor] ||
-           c.defense_action!=state.area_defense->actions[c.cursor] ||
+        const bool area_five_def=state.lifecycle && state.action && state.action->menu_route==2 &&
+            (state.action->action==6 || (state.action->action==4 && !state.current.field.side)) &&
+            state.human_defense_choices;
+        if(c.cursor!=state.area_defender_cursor || c.cursor>=state.current.field.selected_defenders || c.cursor>=(area_five_def?5u:4u))
+            throw std::invalid_argument("Invalid saved area comparison");
+        const auto defense_action=c.cursor<4u?state.area_defense->actions[c.cursor]:state.human_defense_choices->actions[4];
+        const auto defense_subtype=c.cursor<4u?state.area_defense->subtypes[c.cursor]:state.human_defense_choices->subtypes[4];
+        if(state.recovery->opposing_player!=state.scheduling->selected_ids[c.cursor] ||
+           c.defense_action!=defense_action ||
            (c.defense_action < 2 || c.defense_action > 4) ||
-           (c.defense_subtype&127u)!=state.area_defense->subtypes[c.cursor] ||
+           (c.defense_subtype&127u)!=defense_subtype ||
            c.result>3 || c.cost>1534 || c.loss!=c.strength/4)
             throw std::invalid_argument("Invalid saved area comparison");
     }

@@ -1250,6 +1250,10 @@ void route2_prepare_compare_clock_and_dispatch() {
         *tmp=*s;tmp->phase=FieldSessionPhase::attack_clock_added_time;
         tmp->current.clock.remaining=0;tmp->current.clock.extra_time=5;tmp->current.field.elapsed=1;
         rejects([&]{(void)resume_opponent_area_shot_attack_clock(*tmp);});
+        const auto resumed=resume_opponent_area_shot_attack_clock(*tmp,&*c->capture_clearance).state;
+        require(resumed.phase==FieldSessionPhase::area_action6_destination_pending &&
+            resumed.current.field.ball_x==179 && resumed.physical_ball_distance62b==std::uint8_t{4},
+            "Route2 action6 added-time resume with capture_clearance failed");
         require(bytes(*s)==old,"Rejected route2 action6 mutated input");
     }
 

@@ -25,7 +25,8 @@ bool is_saved_home_area_opening_pending(const PhaseSessionState& state) noexcept
 }
 bool is_action6_area_sequence_pending(const PhaseSessionState& state) noexcept {
  const auto phase=state.phase;
- return !state.boundary_restart && state.action && state.action->action==6 &&
+ return !state.boundary_restart && state.action &&
+  (state.action->action==6 || (state.action->action==4 && state.lifecycle && !state.current.field.side)) &&
   state.action->menu_route==2 && state.area_ai_target &&
   phase>=FieldSessionPhase::keeper_area_ai_chosen &&
   phase<=FieldSessionPhase::keeper_area_recovery_ready;
@@ -182,7 +183,7 @@ bool is_placeholder_presentation_pending(const PhaseSessionState& state) {
  if(is_classic_keeper_control(state))return true;
  if(state.lifecycle && (state.phase==FieldSessionPhase::area_action4_control_pending ||
     state.phase==FieldSessionPhase::area_action4_encounters_pending) &&
-    is_opponent_area_shot_session_continuation(state))return true;
+    (is_opponent_area_shot_session_continuation(state) || is_home_area_shot_continuation_state(state)))return true;
  if(is_classic_keeper_event_recovery(state))return state.phase==FieldSessionPhase::keeper_event_race_timeout;
  if(is_classic_keeper_event_tail(state))return state.phase==FieldSessionPhase::keeper_event_contact_compared ||
   state.phase==FieldSessionPhase::keeper_event_contact_added_time;
@@ -225,6 +226,11 @@ MatchInput client_input(const MatchRuntimeState& state,std::uint8_t held,std::ui
   if(is_placeholder_presentation_pending(state.session) && acknowledge_placeholder)
    input.kind=MatchInputKind::presentation_complete;
   return input;
+ }
+ if(state.session.lifecycle && phase==FieldSessionPhase::keeper_area_recovered_owner &&
+    !state.session.boundary_restart && !state.session.ball_trajectory &&
+    !state.session.area_contact && !state.session.area_defense && !state.session.keeper_area) {
+  input.held=input.pressed=0;return input;
  }
  if(state.session.lifecycle && phase==FieldSessionPhase::recovered_owner &&
     is_session_keeper_outcome_handoff(state.session) &&
@@ -292,8 +298,9 @@ MatchInput client_input(const MatchRuntimeState& state,std::uint8_t held,std::ui
       phase==FieldSessionPhase::keeper_event_control_presentation))input.kind=MatchInputKind::presentation_complete;
   return input;
  }
- if(state.session.lifecycle && phase==FieldSessionPhase::area_action4_control_pending &&
-    is_opponent_area_shot_session_continuation(state.session)) {
+ if(state.session.lifecycle && (phase==FieldSessionPhase::area_action4_control_pending ||
+    phase==FieldSessionPhase::area_action4_encounters_pending) &&
+    (is_opponent_area_shot_session_continuation(state.session) || is_home_area_shot_continuation_state(state.session))) {
   input.held=input.pressed=0;
   if(acknowledge_placeholder)input.kind=MatchInputKind::presentation_complete;
   return input;
@@ -304,6 +311,13 @@ MatchInput client_input(const MatchRuntimeState& state,std::uint8_t held,std::ui
      phase!=FieldSessionPhase::period_end && phase!=FieldSessionPhase::boundary_restart)) {
   input.held=input.pressed=0;
   if(opponent_area_shot_needs_acknowledgement(state.session))input.kind=MatchInputKind::presentation_complete;
+  return input;
+ }
+ if(is_home_area_shot_continuation_state(state.session) &&
+    (phase==FieldSessionPhase::keeper_event_pending || phase==FieldSessionPhase::keeper_event_projection_pending ||
+     phase==FieldSessionPhase::keeper_event_projected)) {
+  input.held=input.pressed=0;
+  if(phase==FieldSessionPhase::keeper_event_pending)input.kind=MatchInputKind::presentation_complete;
   return input;
  }
  if(is_special_flight_session_state(state.session) || (is_special_flight_terminal_state(state.session) &&

@@ -167,6 +167,37 @@ void test_placed_goal_kick_requires_matching_position() {
     }
     throw std::runtime_error("Placed goal kick accepted a mismatching keeper Y");
 }
+
+void test_scored_goal_kickoff_formation_preserves_tracked_keeper_y() {
+    auto state = std::make_unique<MatchRuntimeState>(opponent_shot(17, 67, 118, 45, 140));
+    auto& session = state->session;
+    session.lifecycle.emplace();
+    session.lifecycle->stage = ClassicMatchLifecycleStage::timed_match;
+    session.lifecycle->opponent2b = std::uint8_t{3};
+    session.boundary_restart.emplace();
+    session.boundary_restart->caller = BoundaryRestartCaller::scored_goal;
+    session.boundary_restart->scored_goal = true;
+    session.phase = FieldSessionPhase::goal_kickoff_pending;
+    session.score = MatchScoreContext{3, 2, 4};
+    session.current.field.ball_owner = 2;
+    session.recovery->opposing_player = 11;
+    session.recovery->attack_subtype = 18;
+    session.special_move_context.emplace();
+    session.special_move_context->flags448 = std::uint8_t{1};
+    KickoffFormationContent formation{};
+    formation.on_ball.fill(0);
+    formation.off_ball.fill(13);
+    // Before DC07 runs on scored_goal, DB24/DC03 retains pre-goal tracked Y even without kickoff_formation.
+    session = prepare_session_kickoff_formation(session, 0, formation, true);
+    require(session.phase == FieldSessionPhase::kickoff_formation_placed && !session.kickoff_formation,
+            "Scored-goal kickoff unexpectedly ran DC07 before receiver setup");
+    require(supports_tracked_home_keeper_y(*state),
+            "Scored-goal kickoff_formation_placed rejected valid pre-DC07 home keeper Y");
+    (void)checkpoint(*state);
+    state->home_keeper_y = std::uint8_t{79};
+    require(!supports_tracked_home_keeper_y(*state),
+            "Scored-goal kickoff accepted out-of-range keeper Y");
+}
 }
 
 int main() {
@@ -176,6 +207,7 @@ int main() {
         test_home_pass_preservation();
         test_kickoff_rejects_previous_keeper_y();
         test_placed_goal_kick_requires_matching_position();
+        test_scored_goal_kickoff_formation_preserves_tracked_keeper_y();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
