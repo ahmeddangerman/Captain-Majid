@@ -503,7 +503,7 @@ Path('playtest.cmjpractice').write_bytes(b'never publish review output')
             self.assertEqual(window.target.value(), 7)
             self.assertTrue(window.isWindowModified())
 
-            self.launch_helper(window, window.review_button, "import time; time.sleep(10)")
+            self.launch_helper(window, window.review_button, "import time; time.sleep(60)")
             self.assertTrue(window.process.waitForStarted(5000))
             window.stop_button.click()
             window.process.kill()
@@ -576,7 +576,7 @@ from pathlib import Path
 import sys
 import time
 Path(sys.argv[sys.argv.index('--input-log') + 1]).write_bytes(b'partial')
-time.sleep(10)
+time.sleep(60)
 """
             self.launch_helper(window, window.resume_button, helper)
             partial = Path(window.preview_dir.name) / "playtest.cmjpractice"
