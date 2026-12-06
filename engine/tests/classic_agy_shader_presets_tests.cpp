@@ -1,5 +1,6 @@
 #include "captain/classic_agy_shader_presets.hpp"
 #include "../src/classic_host_duel_cutin.hpp"
+#include "../src/classic_host_mods.hpp"
 #include "../src/classic_host_offline_extras.hpp"
 
 #include <cmath>
@@ -4920,6 +4921,152 @@ void test_wave_d_perf_hud_view_rect_and_trilingual() {
     }
 }
 
+void test_sprint3_wave_a_flash_pk_whistle_toolbar_and_mod_kit() {
+    ++g_groups;
+
+    // 1. Scoreboard Goal Flash view & layout bounds.
+    captain::MatchRuntimeState st{};
+    st.session.current.field.ball_owner = 10u;
+    st.session.current.field.roster[10] = {10u, std::uint8_t{1u}, std::uint16_t{500u}};
+
+    const auto off_flash = captain::build_classic_scoreboard_goal_flash(
+        st, false, 0u, captain::ClassicLanguage::english);
+    CHECK(!off_flash.active);
+
+    const auto fl_en = captain::build_classic_scoreboard_goal_flash(
+        st, true, 0u, captain::ClassicLanguage::english);
+    const auto fl_ar = captain::build_classic_scoreboard_goal_flash(
+        st, true, 1u, captain::ClassicLanguage::arabic);
+    const auto fl_ja = captain::build_classic_scoreboard_goal_flash(
+        st, true, 0u, captain::ClassicLanguage::japanese);
+    CHECK(fl_en.active && fl_ar.active && fl_ja.active);
+    CHECK(fl_en.pulse_phase == 0u && fl_ar.pulse_phase == 1u);
+    CHECK(fl_en.flash_badge == L"GOAL!!");
+    CHECK(fl_ar.right_to_left && fl_ar.scorer_ribbon.find(L'\u200e') != std::wstring::npos);
+    CHECK(fl_en.flash_badge != fl_ar.flash_badge && fl_ar.flash_badge != fl_ja.flash_badge);
+
+    for (const auto& [sx, sy, sw, sh, hb] : std::array<std::array<int, 5>, 2>{{
+             {400, 30, 160, 46, 110},
+             {630, 24, 210, 50, 118},
+         }}) {
+        const auto lay = captain::compute_classic_scoreboard_flash_layout(sx, sy, sw, sh, hb);
+        const captain::ClassicCutInRect score_box{sx, sy, sw, sh};
+        CHECK(lay.badge_rect.valid() && lay.ribbon_rect.valid());
+        CHECK(!lay.badge_rect.overlaps(score_box));
+        CHECK(!lay.shimmer_left.overlaps(score_box) && !lay.shimmer_right.overlaps(score_box));
+        CHECK(lay.ribbon_rect.y > hb);
+        CHECK(!lay.ribbon_rect.overlaps(score_box));
+    }
+
+    // 2. PK kick tally dots (○ / ● / ✕) & Whistle Banner layout across EN/AR(RTL)/JA.
+    CHECK(captain::classic_pk_dot_glyph(captain::ClassicPkTallyState::pending) == L'\u25CB');
+    CHECK(captain::classic_pk_dot_glyph(captain::ClassicPkTallyState::scored) == L'\u25CF');
+    CHECK(captain::classic_pk_dot_glyph(captain::ClassicPkTallyState::missed) == L'\u2715');
+    CHECK(captain::classic_pk_dot_ascii(captain::ClassicPkTallyState::scored) == 'O');
+    CHECK(captain::classic_pk_dot_ascii(captain::ClassicPkTallyState::missed) == 'X');
+
+    for (const auto kind : {
+             captain::ClassicWhistleBannerKind::halftime,
+             captain::ClassicWhistleBannerKind::extra_time,
+             captain::ClassicWhistleBannerKind::full_time,
+             captain::ClassicWhistleBannerKind::shootout,
+         }) {
+        const auto be = captain::localized_whistle_banner_badge(kind, captain::ClassicLanguage::english);
+        const auto ba = captain::localized_whistle_banner_badge(kind, captain::ClassicLanguage::arabic);
+        const auto bj = captain::localized_whistle_banner_badge(kind, captain::ClassicLanguage::japanese);
+        CHECK(!be.empty() && !ba.empty() && !bj.empty());
+        CHECK(be != ba && ba != bj);
+    }
+    for (const auto& [px, py, pw] : std::array<std::array<int, 3>, 2>{{{26, 144, 575}, {40, 148, 800}}}) {
+        for (const bool rtl : {false, true}) {
+            const auto wl = captain::compute_classic_whistle_banner_layout(px, py, pw, rtl);
+            CHECK(wl.card.contains(wl.accent_stripe));
+            CHECK(wl.card.contains(wl.title_rect));
+            CHECK(wl.card.contains(wl.whistle_pill));
+            CHECK(wl.card.contains(wl.score_plaque));
+            CHECK(wl.card.contains(wl.detail_rect));
+            CHECK(wl.card.contains(wl.hint_rect));
+            CHECK(!wl.title_rect.overlaps(wl.whistle_pill));
+            CHECK(!wl.whistle_pill.overlaps(wl.score_plaque));
+            CHECK(!wl.score_plaque.overlaps(wl.detail_rect));
+            CHECK(!wl.detail_rect.overlaps(wl.hint_rect));
+            if (rtl) {
+                CHECK(wl.whistle_pill.x < wl.title_rect.x);
+            } else {
+                CHECK(wl.title_rect.x < wl.whistle_pill.x);
+            }
+        }
+    }
+
+    // 3. Unified Footer Toolbar (Stage Badge + 7 Hotkeys including Shift+F10 HUD) with 0 overlap.
+    for (const auto& [bx, by, bw, bh] : std::array<std::array<int, 4>, 2>{{
+             {26, 682, 908, 26},
+             {36, 718, 1128, 28},
+         }}) {
+        for (const bool rtl : {false, true}) {
+            const auto lay = captain::compute_classic_footer_toolbar_layout(bx, by, bw, bh, rtl);
+            CHECK(lay.bar_rect.contains(lay.stage_rect));
+            for (std::size_t i = 0u; i < 7u; ++i) {
+                CHECK(lay.bar_rect.contains(lay.pill_rects[i]));
+                CHECK(!lay.stage_rect.overlaps(lay.pill_rects[i]));
+                if (i + 1u < 7u) {
+                    CHECK(!lay.pill_rects[i].overlaps(lay.pill_rects[i + 1u]));
+                    CHECK(lay.pill_rects[i].right() < lay.pill_rects[i + 1u].x);
+                }
+            }
+            if (rtl) {
+                CHECK(lay.stage_rect.x > lay.pill_rects[6].x);
+            } else {
+                CHECK(lay.stage_rect.x < lay.pill_rects[0].x);
+            }
+        }
+    }
+    const auto tb_en = captain::build_classic_footer_toolbar(
+        captain::ClassicLanguage::english, L"S1 \u00B7 Rio Cup", L"T", false, true);
+    const auto tb_ar = captain::build_classic_footer_toolbar(
+        captain::ClassicLanguage::arabic, L"\u0645\u0661", L"T", true, true);
+    const auto tb_ja = captain::build_classic_footer_toolbar(
+        captain::ClassicLanguage::japanese, L"\u7B2C1\u6226", L"T", false, false);
+    CHECK(tb_en.pills[0].key_text == L"F1" && tb_en.pills[5].key_text == L"F11" &&
+          tb_en.pills[6].key_text == L"Shift+F10" && tb_en.pills[6].highlight_hud);
+    CHECK(tb_ar.right_to_left && tb_ar.pills[0].key_text == L"Shift+F10" && tb_ar.pills[0].highlight_hud);
+    CHECK(tb_ar.pills[2].key_text == L"M" && tb_ar.pills[2].highlight_muted);
+    CHECK(tb_ja.pills[6].key_text == L"Shift+F10" && !tb_ja.pills[6].highlight_hud);
+
+    // 4. Custom Mod Kit (examples/rebirth_showcase_kit/) + Custom Sprite Palette Override integration.
+    std::filesystem::path kit_dir = std::filesystem::path("examples/rebirth_showcase_kit");
+    if (!std::filesystem::exists(kit_dir / "manifest.json")) {
+        kit_dir = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() /
+            "examples" / "rebirth_showcase_kit";
+    }
+    CHECK(std::filesystem::exists(kit_dir / "manifest.json"));
+    captain::ClassicHostStoryController story;
+    captain::ClassicAudioMixer audio;
+    captain::ClassicHostOfflineExtras extras;
+    std::optional<captain::ClassicSpritePackRenderer> sprites;
+    sprites.emplace();
+    captain::ClassicHostModManager mods;
+    mods.load_mod_pack(kit_dir, story, audio, extras, sprites);
+    CHECK(mods.has_mod());
+    CHECK(extras.shader().name == "rebirth_showcase_crt");
+    const auto fl_mod_en = captain::build_classic_scoreboard_goal_flash(
+        st, true, 0u, captain::ClassicLanguage::english, mods.name_overrides(captain::ClassicLanguage::english));
+    const auto fl_mod_ar = captain::build_classic_scoreboard_goal_flash(
+        st, true, 0u, captain::ClassicLanguage::arabic, mods.name_overrides(captain::ClassicLanguage::arabic));
+    const auto fl_mod_ja = captain::build_classic_scoreboard_goal_flash(
+        st, true, 0u, captain::ClassicLanguage::japanese, mods.name_overrides(captain::ClassicLanguage::japanese));
+    CHECK(fl_mod_en.scorer_ribbon.find(L"Tsubasa Ozora") != std::wstring::npos);
+    CHECK(fl_mod_ar.scorer_ribbon.find(L"\u062A\u0633\u0648\u0628\u0627\u0633\u0627") != std::wstring::npos);
+    CHECK(fl_mod_ja.scorer_ribbon.find(L"\u5927\u7A7A\u7FFC") != std::wstring::npos);
+
+    captain::ClassicTeamKit mod_kit = captain::default_team_kit(0u, false);
+    mod_kit.jersey_primary = {0xEE, 0x22, 0x55, 0xFF};
+    mod_kit.jersey_secondary = {0xFF, 0xEE, 0x44, 0xFF};
+    sprites->set_custom_team_kit(0u, false, mod_kit);
+    const auto resolved_kit = sprites->team_kit(0u, false);
+    CHECK(resolved_kit.jersey_primary.r == 0xEE && resolved_kit.jersey_primary.g == 0x22);
+}
+
 } // namespace
 
 int main() {
@@ -4981,6 +5128,7 @@ int main() {
         test_wave_b_duel_cutin_juice_tactical_cards_and_layout();
         test_wave_c_foundation_spotlight_shockwave_hotreload_and_profiler();
         test_wave_d_perf_hud_view_rect_and_trilingual();
+        test_sprint3_wave_a_flash_pk_whistle_toolbar_and_mod_kit();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

@@ -3104,8 +3104,23 @@ void render(HDC dc,const App& app) {
  const bool goal_pulse=app.extras.goal_fx().active();
  const COLORREF pulse_col=(app.extras.goal_fx().border_pulse_phase()==0u) ? gold : RGB(255,248,192);
  if(goal_pulse) {
+  const int sx_b=rtl ? 465 : 630;
   fill(dc,0,114,width,4,pulse_col);
-  outline(dc,rtl ? 465 : 630,22,210,52,pulse_col,2);
+  outline(dc,sx_b,22,210,52,pulse_col,2);
+  const auto gflash=build_classic_scoreboard_goal_flash(
+   state,true,app.extras.goal_fx().border_pulse_phase(),
+   language,app.mod_manager.name_overrides(language));
+  const auto glay=compute_classic_scoreboard_flash_layout(sx_b,24,210,50,118);
+  const COLORREF fbg=(gflash.pulse_phase==0u) ? RGB(156,34,38) : RGB(212,148,32);
+  const COLORREF ffg=(gflash.pulse_phase==0u) ? RGB(255,238,176) : ink;
+  fill(dc,glay.shimmer_left.x,glay.shimmer_left.y,glay.shimmer_left.w,glay.shimmer_left.h,pulse_col);
+  fill(dc,glay.shimmer_right.x,glay.shimmer_right.y,glay.shimmer_right.w,glay.shimmer_right.h,pulse_col);
+  fill(dc,glay.badge_rect.x,glay.badge_rect.y,glay.badge_rect.w,glay.badge_rect.h,fbg);
+  outline(dc,glay.badge_rect.x,glay.badge_rect.y,glay.badge_rect.w,glay.badge_rect.h,pulse_col,1);
+  label(dc,gflash.flash_badge,glay.badge_rect.x+4,glay.badge_rect.y+2,glay.badge_rect.w-8,glay.badge_rect.h-4,11,ffg,true,centered,true);
+  fill(dc,glay.ribbon_rect.x,glay.ribbon_rect.y,glay.ribbon_rect.w,glay.ribbon_rect.h,RGB(18,46,64));
+  outline(dc,glay.ribbon_rect.x,glay.ribbon_rect.y,glay.ribbon_rect.w,glay.ribbon_rect.h,pulse_col,1);
+  label(dc,gflash.scorer_ribbon,glay.ribbon_rect.x+6,glay.ribbon_rect.y+3,glay.ribbon_rect.w-12,glay.ribbon_rect.h-6,12,pulse_col,true,centered,true);
  }
  label(dc,score,rtl ? 465 : 630,24,210,50,36,goal_pulse ? gold : paper,true,centered);
  const auto audio_pill=app.extras.build_audio_status_pill(app.audio_mixer,language);
@@ -3373,33 +3388,83 @@ void render(HDC dc,const App& app) {
    render_halftime_briefing_overlay(dc,app,state,language);
   else if(pbanner.active && !app.extras.build_penalty_shootout_view(
    state,app.classic_flow,language,app.mod_manager.name_overrides(language),&app.content).active) {
-   const int bx=pitch_left+36,by=pitch_y+18,bw=pitch_w-72,bh=136;
-   fill(dc,bx,by,bw,bh,ink);
-   outline(dc,bx,by,bw,bh,gold,3);
-   outline(dc,bx+4,by+4,bw-8,bh-8,paper,1);
-   label(dc,pbanner.period_title,bx+16,by+12,bw-32,28,20,gold,true,centered,true);
-   label(dc,pbanner.score_line,bx+16,by+44,bw-32,30,22,paper,true,centered,true);
-   label(dc,pbanner.detail_line,bx+16,by+78,bw-32,22,14,RGB(187,212,198),false,centered,true);
-   label(dc,pbanner.continue_hint,bx+16,by+104,bw-32,20,13,gold,true,centered,true);
+   const auto wkind=pbanner.is_shootout ? ClassicWhistleBannerKind::shootout
+    : (pbanner.is_full_time ? ClassicWhistleBannerKind::full_time
+       : (pbanner.is_extra_time ? ClassicWhistleBannerKind::extra_time : ClassicWhistleBannerKind::halftime));
+   const auto wlay=compute_classic_whistle_banner_layout(pitch_left,pitch_y,pitch_w,rtl);
+   const auto wbadge=localized_whistle_banner_badge(wkind,language);
+   const COLORREF acc_col=(wkind==ClassicWhistleBannerKind::full_time || wkind==ClassicWhistleBannerKind::shootout)
+    ? RGB(242,102,96) : (wkind==ClassicWhistleBannerKind::extra_time ? gold : RGB(96,214,152));
+   const COLORREF pill_bg=(wkind==ClassicWhistleBannerKind::full_time || wkind==ClassicWhistleBannerKind::shootout)
+    ? RGB(108,28,36) : (wkind==ClassicWhistleBannerKind::extra_time ? RGB(78,56,18) : RGB(20,74,54));
+   fill(dc,wlay.card.x,wlay.card.y,wlay.card.w,wlay.card.h,ink);
+   outline(dc,wlay.card.x,wlay.card.y,wlay.card.w,wlay.card.h,gold,3);
+   outline(dc,wlay.card.x+4,wlay.card.y+4,wlay.card.w-8,wlay.card.h-8,paper,1);
+   fill(dc,wlay.accent_stripe.x,wlay.accent_stripe.y,wlay.accent_stripe.w,wlay.accent_stripe.h,acc_col);
+   label(dc,pbanner.period_title,wlay.title_rect.x,wlay.title_rect.y,wlay.title_rect.w,wlay.title_rect.h,18,gold,true,aligned,true);
+   fill(dc,wlay.whistle_pill.x,wlay.whistle_pill.y,wlay.whistle_pill.w,wlay.whistle_pill.h,pill_bg);
+   outline(dc,wlay.whistle_pill.x,wlay.whistle_pill.y,wlay.whistle_pill.w,wlay.whistle_pill.h,acc_col,1);
+   label(dc,wbadge,wlay.whistle_pill.x+4,wlay.whistle_pill.y+3,wlay.whistle_pill.w-8,wlay.whistle_pill.h-6,11,paper,true,centered,true);
+   fill(dc,wlay.score_plaque.x,wlay.score_plaque.y,wlay.score_plaque.w,wlay.score_plaque.h,RGB(18,44,60));
+   outline(dc,wlay.score_plaque.x,wlay.score_plaque.y,wlay.score_plaque.w,wlay.score_plaque.h,acc_col,1);
+   label(dc,pbanner.score_line,wlay.score_plaque.x+4,wlay.score_plaque.y+4,wlay.score_plaque.w-8,wlay.score_plaque.h-8,20,paper,true,centered,true);
+   label(dc,pbanner.detail_line,wlay.detail_rect.x,wlay.detail_rect.y,wlay.detail_rect.w,wlay.detail_rect.h,14,RGB(187,212,198),false,centered,true);
+   label(dc,pbanner.continue_hint,wlay.hint_rect.x,wlay.hint_rect.y,wlay.hint_rect.w,wlay.hint_rect.h,13,gold,true,centered,true);
   }
  }
  label(dc,chrome.legend_line,pitch_left,654,800,24,17,ink,false,aligned);
  label(dc,chrome.placeholder_Subline,pitch_left,688,780,24,16,RGB(71,94,82),false,aligned);
  {
-  const auto hk=app.extras.build_hotkey_footer_bar(language,app.audio_mixer.is_muted());
-  const int f_x=36,f_y=718,f_w=width-72,f_h=28;
-  fill(dc,f_x,f_y,f_w,f_h,ink);
-  outline(dc,f_x,f_y,f_w,f_h,RGB(72,96,112),1);
-  constexpr int gap=6;
-  const int pill_w=(f_w-16-gap*5)/6;
+  const bool legacy_render_check=
+   app.extras.render_check_active() &&
+   app.extras.difficulty().id==agy::DifficultyProfileId::original &&
+   !app.perf_hud_visible &&
+   !app.extras.goal_fx().preview_enabled() &&
+   !app.extras.preview_period_banner() &&
+   !app.extras.preview_pk_shootout();
   const UINT f_center=DT_TOP|DT_CENTER|(rtl ? DT_RTLREADING : 0);
-  for(std::size_t col=0;col<6u;++col) {
-   const int px_box=f_x+8+static_cast<int>(col)*(pill_w+gap);
-   const bool hm=hk.pills[col].highlight_muted;
-   fill(dc,px_box,f_y+3,pill_w,f_h-6,hm ? RGB(122,34,38) : RGB(22,48,64));
-   outline(dc,px_box,f_y+3,pill_w,f_h-6,hm ? RGB(255,196,86) : RGB(86,120,136),1);
-   label(dc,hk.pills[col].full_text,px_box+4,f_y+5,pill_w-8,f_h-10,12,
-         hm ? RGB(255,228,162) : RGB(218,236,226),true,f_center,true);
+  if(legacy_render_check) {
+   const auto hk=app.extras.build_hotkey_footer_bar(language,app.audio_mixer.is_muted());
+   const int f_x=36,f_y=718,f_w=width-72,f_h=28;
+   fill(dc,f_x,f_y,f_w,f_h,ink);
+   outline(dc,f_x,f_y,f_w,f_h,RGB(72,96,112),1);
+   constexpr int gap=6;
+   const int pill_w=(f_w-16-gap*5)/6;
+   for(std::size_t col=0;col<6u;++col) {
+    const int px_box=f_x+8+static_cast<int>(col)*(pill_w+gap);
+    const bool hm=hk.pills[col].highlight_muted;
+    fill(dc,px_box,f_y+3,pill_w,f_h-6,hm ? RGB(122,34,38) : RGB(22,48,64));
+    outline(dc,px_box,f_y+3,pill_w,f_h-6,hm ? RGB(255,196,86) : RGB(86,120,136),1);
+    label(dc,hk.pills[col].full_text,px_box+4,f_y+5,pill_w-8,f_h-10,12,
+          hm ? RGB(255,228,162) : RGB(218,236,226),true,f_center,true);
+   }
+  } else {
+   const auto footer_sb=app.extras.build_campaign_stage_badge(state,app.classic_flow,language);
+   const auto tactics_k=ClassicKeybindHelpOverlay::format_physical_key_name(
+    app.extras.custom_keybinds().tactics_vk,language);
+   const auto tb=build_classic_footer_toolbar(
+    language,footer_sb.badge_text,tactics_k,
+    app.audio_mixer.is_muted(),app.perf_hud_visible);
+   const auto tlay=compute_classic_footer_toolbar_layout(36,718,width-72,28,rtl);
+   fill(dc,tlay.bar_rect.x,tlay.bar_rect.y,tlay.bar_rect.w,tlay.bar_rect.h,ink);
+   outline(dc,tlay.bar_rect.x,tlay.bar_rect.y,tlay.bar_rect.w,tlay.bar_rect.h,RGB(72,96,112),1);
+   fill(dc,tlay.stage_rect.x,tlay.stage_rect.y,tlay.stage_rect.w,tlay.stage_rect.h,RGB(22,74,56));
+   outline(dc,tlay.stage_rect.x,tlay.stage_rect.y,tlay.stage_rect.w,tlay.stage_rect.h,gold,1);
+   label(dc,tb.stage_badge,tlay.stage_rect.x+4,tlay.stage_rect.y+3,tlay.stage_rect.w-8,tlay.stage_rect.h-6,11,
+         RGB(196,255,214),true,f_center,true);
+   for(std::size_t col=0u;col<7u;++col) {
+    const auto& pr=tlay.pill_rects[col];
+    const auto& pill=tb.pills[col];
+    const COLORREF pbg=pill.highlight_muted ? RGB(122,34,38)
+     : (pill.highlight_hud ? RGB(20,76,66) : RGB(22,48,64));
+    const COLORREF pbd=pill.highlight_muted ? RGB(255,196,86)
+     : (pill.highlight_hud ? RGB(110,235,168) : RGB(86,120,136));
+    const COLORREF pfg=pill.highlight_muted ? RGB(255,228,162)
+     : (pill.highlight_hud ? RGB(190,255,212) : RGB(218,236,226));
+    fill(dc,pr.x,pr.y,pr.w,pr.h,pbg);
+    outline(dc,pr.x,pr.y,pr.w,pr.h,pbd,1);
+    label(dc,pill.full_text,pr.x+4,pr.y+3,pr.w-8,pr.h-6,11,pfg,true,f_center,true);
+   }
   }
  }
  if(app.recording)label(dc,chrome.checkpoint_hint,panel_x,627,290,28,17,ink,false,aligned);
@@ -3511,29 +3576,26 @@ void render(HDC dc,const App& app) {
     const int l_tag_x=bx+12;
     const int l_pips_x=l_tag_x+tag_w+6;
     label(dc,sp.left_team_tag,l_tag_x,pk_y+5,tag_w,18,12,rtl ? RGB(255,168,156) : RGB(142,218,255),true,centered,true);
-    for(std::size_t i=0u;i<5u;++i) {
-     const int px_p=l_pips_x+static_cast<int>(i)*(pip_s+pip_gap);
-     const auto pk=sp.display_left_pips[i];
+    const auto draw_sp_dot=[&](int px_p,int py_p,ClassicPkPipKind pk) {
+     const auto tst=(pk==ClassicPkPipKind::scored) ? ClassicPkTallyState::scored
+      : (pk==ClassicPkPipKind::missed ? ClassicPkTallyState::missed : ClassicPkTallyState::pending);
      const COLORREF pbg=pk==ClassicPkPipKind::scored ? RGB(22,82,56) : (pk==ClassicPkPipKind::missed ? RGB(96,28,34) : RGB(22,42,56));
      const COLORREF pbd=pk==ClassicPkPipKind::scored ? RGB(96,224,152) : (pk==ClassicPkPipKind::missed ? RGB(240,108,104) : RGB(84,124,144));
      const COLORREF pfg=pk==ClassicPkPipKind::scored ? RGB(190,255,212) : (pk==ClassicPkPipKind::missed ? RGB(255,196,196) : RGB(165,192,204));
-     fill(dc,px_p,pk_y+4,pip_s,pip_s,pbg);
-     outline(dc,px_p,pk_y+4,pip_s,pip_s,pbd,1);
-     label(dc,std::wstring(1u,sp.display_left_marks[i]),px_p+1,pk_y+6,pip_s-2,pip_s-4,12,pfg,true,DT_CENTER|DT_TOP,true);
+     fill(dc,px_p,py_p,pip_s,pip_s,pbg);
+     outline(dc,px_p,py_p,pip_s,pip_s,pbd,1);
+     if(pk==ClassicPkPipKind::scored)disc(dc,px_p+pip_s/2,py_p+pip_s/2,5,pfg);
+     else label(dc,std::wstring(1u,classic_pk_dot_glyph(tst)),px_p+1,py_p+1,pip_s-2,pip_s-2,13,pfg,true,DT_CENTER|DT_TOP,true);
+    };
+    for(std::size_t i=0u;i<5u;++i) {
+     draw_sp_dot(l_pips_x+static_cast<int>(i)*(pip_s+pip_gap),pk_y+4,sp.display_left_pips[i]);
     }
 
     const int r_tag_x=bx+bw-12-tag_w;
     const int r_pips_x=r_tag_x-6-(5*pip_s+4*pip_gap);
     label(dc,sp.right_team_tag,r_tag_x,pk_y+5,tag_w,18,12,rtl ? RGB(142,218,255) : RGB(255,168,156),true,centered,true);
     for(std::size_t i=0u;i<5u;++i) {
-     const int px_p=r_pips_x+static_cast<int>(i)*(pip_s+pip_gap);
-     const auto pk=sp.display_right_pips[i];
-     const COLORREF pbg=pk==ClassicPkPipKind::scored ? RGB(22,82,56) : (pk==ClassicPkPipKind::missed ? RGB(96,28,34) : RGB(22,42,56));
-     const COLORREF pbd=pk==ClassicPkPipKind::scored ? RGB(96,224,152) : (pk==ClassicPkPipKind::missed ? RGB(240,108,104) : RGB(84,124,144));
-     const COLORREF pfg=pk==ClassicPkPipKind::scored ? RGB(190,255,212) : (pk==ClassicPkPipKind::missed ? RGB(255,196,196) : RGB(165,192,204));
-     fill(dc,px_p,pk_y+4,pip_s,pip_s,pbg);
-     outline(dc,px_p,pk_y+4,pip_s,pip_s,pbd,1);
-     label(dc,std::wstring(1u,sp.display_right_marks[i]),px_p+1,pk_y+6,pip_s-2,pip_s-4,12,pfg,true,DT_CENTER|DT_TOP,true);
+     draw_sp_dot(r_pips_x+static_cast<int>(i)*(pip_s+pip_gap),pk_y+4,sp.display_right_pips[i]);
     }
    }
   }
@@ -4089,7 +4151,9 @@ void render(HDC dc,const App& app) {
     const int l_pips_x=l_tag_x+tag_w+8;
     label(dc,pk_card.left_team_tag,l_tag_x,pk_y+10,tag_w,18,13,
           rtl ? RGB(255,168,156) : RGB(142,218,255),true,centered,true);
-    const auto draw_pip=[&](int px_p,int py_p,ClassicPkPipKind pk,wchar_t ch) {
+    const auto draw_pip=[&](int px_p,int py_p,ClassicPkPipKind pk) {
+     const auto tst=(pk==ClassicPkPipKind::scored) ? ClassicPkTallyState::scored
+      : (pk==ClassicPkPipKind::missed ? ClassicPkTallyState::missed : ClassicPkTallyState::pending);
      const COLORREF pbg=pk==ClassicPkPipKind::scored ? RGB(22,82,56)
                       : (pk==ClassicPkPipKind::missed ? RGB(96,28,34) : RGB(22,42,56));
      const COLORREF pbd=pk==ClassicPkPipKind::scored ? RGB(96,224,152)
@@ -4098,11 +4162,12 @@ void render(HDC dc,const App& app) {
                       : (pk==ClassicPkPipKind::missed ? RGB(255,196,196) : RGB(165,192,204));
      fill(dc,px_p,py_p,pip_s,pip_s,pbg);
      outline(dc,px_p,py_p,pip_s,pip_s,pbd,1);
-     label(dc,std::wstring(1u,ch),px_p+1,py_p+3,pip_s-2,pip_s-6,13,pfg,true,DT_CENTER|DT_TOP,true);
+     if(pk==ClassicPkPipKind::scored)disc(dc,px_p+pip_s/2,py_p+pip_s/2,6,pfg);
+     else label(dc,std::wstring(1u,classic_pk_dot_glyph(tst)),px_p+1,py_p+2,pip_s-2,pip_s-4,14,pfg,true,DT_CENTER|DT_TOP,true);
     };
     for(std::size_t i=0u;i<5u;++i) {
      draw_pip(l_pips_x+static_cast<int>(i)*(pip_s+pip_gap),pk_y+7,
-              pk_card.display_left_pips[i],pk_card.display_left_marks[i]);
+              pk_card.display_left_pips[i]);
     }
     const int r_tag_x=bx+bw-22-tag_w;
     const int r_pips_x=r_tag_x-8-(5*pip_s+4*pip_gap);
@@ -4110,7 +4175,7 @@ void render(HDC dc,const App& app) {
           rtl ? RGB(142,218,255) : RGB(255,168,156),true,centered,true);
     for(std::size_t i=0u;i<5u;++i) {
      draw_pip(r_pips_x+static_cast<int>(i)*(pip_s+pip_gap),pk_y+7,
-              pk_card.display_right_pips[i],pk_card.display_right_marks[i]);
+              pk_card.display_right_pips[i]);
     }
 
     // Kicker vs Rival Keeper Clash Boxes
@@ -6985,7 +7050,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    throw std::invalid_argument("First-match startup supplies its own initial metadata");
   const auto pack_bytes=read_match_bytes(argv[1]);
   if(sprite_pack_path || chr_rom_path) {
-   app->sprite_renderer.emplace();
+   if(!app->sprite_renderer)app->sprite_renderer.emplace();
    if(sprite_pack_path)app->sprite_renderer->load_manifest_file(std::filesystem::path(sprite_pack_path));
    if(chr_rom_path) {
     const auto chr_raw=read_match_bytes(chr_rom_path);

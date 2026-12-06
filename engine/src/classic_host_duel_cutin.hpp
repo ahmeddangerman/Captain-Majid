@@ -1706,4 +1706,305 @@ inline ClassicPerfHudView build_classic_perf_hud_view(
     return out;
 }
 
+// ---------------------------------------------------------------------------
+// Sprint 3 Wave A: Scoreboard Goal Flash, PK Tally Dots, Whistle Banner &
+// Unified EN / AR(RTL) / JA Bottom Toolbar Layout
+// ---------------------------------------------------------------------------
+
+enum class ClassicPkTallyState : std::uint8_t {
+    pending = 0,
+    scored = 1,
+    missed = 2
+};
+
+inline wchar_t classic_pk_dot_glyph(ClassicPkTallyState state) noexcept {
+    switch (state) {
+    case ClassicPkTallyState::scored:
+        return L'\u25CF'; // ●
+    case ClassicPkTallyState::missed:
+        return L'\u2715'; // ✕
+    case ClassicPkTallyState::pending:
+    default:
+        return L'\u25CB'; // ○
+    }
+}
+
+inline char classic_pk_dot_ascii(ClassicPkTallyState state) noexcept {
+    switch (state) {
+    case ClassicPkTallyState::scored:
+        return 'O';
+    case ClassicPkTallyState::missed:
+        return 'X';
+    case ClassicPkTallyState::pending:
+    default:
+        return 'o';
+    }
+}
+
+struct ClassicScoreboardGoalFlashView {
+    bool active = false;
+    bool right_to_left = false;
+    std::uint8_t pulse_phase = 0u;
+    bool home_scored = true;
+    std::wstring flash_badge{};
+    std::wstring scorer_ribbon{};
+};
+
+struct ClassicScoreboardFlashLayout {
+    ClassicCutInRect badge_rect{};
+    ClassicCutInRect shimmer_left{};
+    ClassicCutInRect shimmer_right{};
+    ClassicCutInRect ribbon_rect{};
+};
+
+inline ClassicScoreboardFlashLayout compute_classic_scoreboard_flash_layout(
+    int score_x,
+    int score_y,
+    int score_w,
+    int score_h,
+    int header_bottom_y) noexcept {
+    ClassicScoreboardFlashLayout out{};
+    const int badge_w = std::clamp(score_w - 32, 108, 136);
+    out.badge_rect = ClassicCutInRect{
+        score_x + (score_w - badge_w) / 2,
+        std::max(2, score_y - 21),
+        badge_w,
+        18};
+    out.shimmer_left = ClassicCutInRect{
+        score_x - 14,
+        score_y + 4,
+        8,
+        std::max(12, score_h - 8)};
+    out.shimmer_right = ClassicCutInRect{
+        score_x + score_w + 6,
+        score_y + 4,
+        8,
+        std::max(12, score_h - 8)};
+    const int ribbon_w = 248;
+    out.ribbon_rect = ClassicCutInRect{
+        score_x + (score_w - ribbon_w) / 2,
+        header_bottom_y + 4,
+        ribbon_w,
+        22};
+    return out;
+}
+
+inline ClassicScoreboardGoalFlashView build_classic_scoreboard_goal_flash(
+    const MatchRuntimeState& state,
+    bool active,
+    std::uint8_t pulse_phase,
+    ClassicLanguage language,
+    const ClassicNameBankOverride* name_overrides = nullptr) {
+    ClassicScoreboardGoalFlashView out{};
+    if (!active) {
+        return out;
+    }
+    const bool rtl = is_classic_rtl(language);
+    const auto& field = state.session.current.field;
+    const std::uint8_t slot = (field.ball_owner < 22u && field.ball_owner != 0u && field.ball_owner != 11u)
+        ? field.ball_owner
+        : std::uint8_t{10u};
+    const bool home_scored = (slot < 11u);
+    const auto& player = field.roster[slot];
+    const unsigned shirt = (slot == 0u || slot == 11u) ? 1u : (slot < 11u ? unsigned(slot) : unsigned(slot - 10u));
+    const std::wstring scorer_name = (player.type != 0u)
+        ? classic_player_type_name(player.type, language, name_overrides)
+        : classic_player_slot_text(slot, language);
+
+    out.active = true;
+    out.right_to_left = rtl;
+    out.pulse_phase = static_cast<std::uint8_t>(pulse_phase & 1u);
+    out.home_scored = home_scored;
+    out.flash_badge = std::wstring(classic_cutin_pick(
+        language,
+        L"GOAL!!",
+        L"\u0647\u062F\u0641!!",
+        L"\u30B4\u30FC\u30EB\uFF01\uFF01"));
+    const std::wstring tag_prefix = home_scored
+        ? std::wstring(classic_cutin_pick(language, L"HOME", L"\u0641\u0631\u064A\u0642\u0643", L"\u81EA"))
+        : std::wstring(classic_cutin_pick(language, L"AWAY", L"\u0627\u0644\u062E\u0635\u0645", L"\u6575"));
+    out.scorer_ribbon = tag_prefix + L" #" + classic_cutin_rtl_num(shirt, rtl) + L" " + scorer_name;
+    return out;
+}
+
+enum class ClassicWhistleBannerKind : std::uint8_t {
+    halftime = 0,
+    extra_time = 1,
+    full_time = 2,
+    shootout = 3
+};
+
+struct ClassicWhistleBannerLayout {
+    ClassicCutInRect card{};
+    ClassicCutInRect accent_stripe{};
+    ClassicCutInRect title_rect{};
+    ClassicCutInRect whistle_pill{};
+    ClassicCutInRect score_plaque{};
+    ClassicCutInRect detail_rect{};
+    ClassicCutInRect hint_rect{};
+};
+
+inline ClassicWhistleBannerLayout compute_classic_whistle_banner_layout(
+    int pitch_x,
+    int pitch_y,
+    int pitch_w,
+    bool rtl) noexcept {
+    ClassicWhistleBannerLayout out{};
+    out.card = ClassicCutInRect{pitch_x + 24, pitch_y + 14, std::max(320, pitch_w - 48), 140};
+    out.accent_stripe = ClassicCutInRect{out.card.x + 6, out.card.y + 6, out.card.w - 12, 4};
+    constexpr int pill_w = 138;
+    constexpr int pad = 12;
+    const int header_y = out.card.y + 14;
+    out.whistle_pill = ClassicCutInRect{
+        rtl ? (out.card.x + pad) : (out.card.right() - pad - pill_w),
+        header_y,
+        pill_w,
+        22};
+    out.title_rect = ClassicCutInRect{
+        rtl ? (out.whistle_pill.right() + 10) : (out.card.x + pad),
+        header_y - 1,
+        std::max(120, out.card.w - pad * 2 - pill_w - 10),
+        24};
+    const int plaque_w = std::min(184, out.card.w - 40);
+    out.score_plaque = ClassicCutInRect{
+        out.card.x + (out.card.w - plaque_w) / 2,
+        out.card.y + 44,
+        plaque_w,
+        30};
+    out.detail_rect = ClassicCutInRect{
+        out.card.x + 16,
+        out.card.y + 80,
+        out.card.w - 32,
+        22};
+    out.hint_rect = ClassicCutInRect{
+        out.card.x + 16,
+        out.card.y + 106,
+        out.card.w - 32,
+        20};
+    return out;
+}
+
+inline std::wstring localized_whistle_banner_badge(
+    ClassicWhistleBannerKind kind,
+    ClassicLanguage language) {
+    switch (kind) {
+    case ClassicWhistleBannerKind::shootout:
+        return std::wstring(classic_cutin_pick(
+            language, L"PK SHOOTOUT", L"\u0631\u0643\u0644\u0627\u062A \u0627\u0644\u062A\u0631\u062C\u064A\u062D", L"PK\u6C7A\u7740"));
+    case ClassicWhistleBannerKind::full_time:
+        return std::wstring(classic_cutin_pick(
+            language, L"FT WHISTLE", L"\u0635\u0627\u0641\u0631\u0629 \u0627\u0644\u0646\u0647\u0627\u064A\u0629", L"\u8A66\u5408\u7D42\u4E86\u7B1B"));
+    case ClassicWhistleBannerKind::extra_time:
+        return std::wstring(classic_cutin_pick(
+            language, L"ET WHISTLE", L"\u0635\u0627\u0641\u0631\u0629 \u0627\u0644\u0625\u0636\u0627\u0641\u064A", L"\u5EF6\u9577\u30DB\u30A4\u30C3\u30B9\u30EB"));
+    case ClassicWhistleBannerKind::halftime:
+    default:
+        return std::wstring(classic_cutin_pick(
+            language, L"HT WHISTLE", L"\u0635\u0627\u0641\u0631\u0629 \u0627\u0644\u0634\u0648\u0637", L"\u524D\u534A\u7D42\u4E86\u7B1B"));
+    }
+}
+
+struct ClassicFooterToolbarPill {
+    std::wstring key_text{};
+    std::wstring action_text{};
+    std::wstring full_text{};
+    bool highlight_muted = false;
+    bool highlight_hud = false;
+};
+
+struct ClassicFooterToolbarView {
+    bool right_to_left = false;
+    bool audio_muted = false;
+    bool perf_hud_active = false;
+    std::wstring stage_badge{};
+    std::array<ClassicFooterToolbarPill, 7> pills{};
+};
+
+struct ClassicFooterToolbarLayout {
+    ClassicCutInRect bar_rect{};
+    ClassicCutInRect stage_rect{};
+    std::array<ClassicCutInRect, 7> pill_rects{};
+};
+
+inline ClassicFooterToolbarLayout compute_classic_footer_toolbar_layout(
+    int bar_x,
+    int bar_y,
+    int bar_w,
+    int bar_h,
+    bool rtl) noexcept {
+    ClassicFooterToolbarLayout out{};
+    out.bar_rect = ClassicCutInRect{bar_x, bar_y, bar_w, bar_h};
+    constexpr int pad_x = 6;
+    constexpr int pad_y = 3;
+    constexpr int gap = 4;
+    const int stage_w = std::clamp((bar_w * 15) / 100, 120, 168);
+    const int inner_h = std::max(14, bar_h - pad_y * 2);
+    const int inner_y = bar_y + pad_y;
+    const int pills_avail = std::max(140, bar_w - pad_x * 2 - stage_w - gap * 7);
+    const int pill_w = pills_avail / 7;
+
+    if (rtl) {
+        const int pills_total_w = pill_w * 7 + gap * 6;
+        const int stage_x = bar_x + bar_w - pad_x - stage_w;
+        out.stage_rect = ClassicCutInRect{stage_x, inner_y, stage_w, inner_h};
+        const int pills_start_x = stage_x - gap - pills_total_w;
+        for (std::size_t col = 0u; col < 7u; ++col) {
+            const int px = pills_start_x + static_cast<int>(col) * (pill_w + gap);
+            out.pill_rects[col] = ClassicCutInRect{px, inner_y, pill_w, inner_h};
+        }
+    } else {
+        out.stage_rect = ClassicCutInRect{bar_x + pad_x, inner_y, stage_w, inner_h};
+        const int pills_start_x = out.stage_rect.right() + gap;
+        for (std::size_t col = 0u; col < 7u; ++col) {
+            const int px = pills_start_x + static_cast<int>(col) * (pill_w + gap);
+            out.pill_rects[col] = ClassicCutInRect{px, inner_y, pill_w, inner_h};
+        }
+    }
+    return out;
+}
+
+inline ClassicFooterToolbarView build_classic_footer_toolbar(
+    ClassicLanguage language,
+    std::wstring_view stage_badge,
+    std::wstring_view tactics_key,
+    bool muted,
+    bool perf_hud_active) {
+    ClassicFooterToolbarView out{};
+    const bool rtl = is_classic_rtl(language);
+    out.right_to_left = rtl;
+    out.audio_muted = muted;
+    out.perf_hud_active = perf_hud_active;
+    out.stage_badge = std::wstring(stage_badge);
+
+    const std::wstring_view mute_lbl = muted
+        ? classic_cutin_pick(language, L"Unmute", L"\u0625\u0644\u063A\u0627\u0621 \u0627\u0644\u0643\u062A\u0645", L"\u97F3\u518D\u958B")
+        : classic_cutin_pick(language, L"Mute", L"\u0643\u062A\u0645", L"\u6D88\u97F3");
+    const std::wstring_view hud_lbl = perf_hud_active
+        ? classic_cutin_pick(language, L"HUD On", L"\u0627\u0644\u0623\u062F\u0627\u0621 HUD", L"HUD\u8868\u793A")
+        : classic_cutin_pick(language, L"HUD", L"\u0623\u062F\u0627\u0621 HUD", L"HUD\u8A08\u6E2C");
+
+    const std::array<std::pair<std::wstring, std::wstring_view>, 7> items{{
+        {L"F1", classic_cutin_pick(language, L"Controls", L"\u0627\u0644\u062A\u062D\u0643\u0645", L"\u64CD\u4F5C")},
+        {L"F2", classic_cutin_pick(language, L"Lang", L"\u0627\u0644\u0644\u063A\u0629", L"\u8A00\u8A9E")},
+        {L"F6", classic_cutin_pick(language, L"Shader", L"\u0627\u0644\u0645\u0638\u0647\u0631", L"\u63CF\u753B")},
+        {std::wstring(tactics_key), classic_cutin_pick(language, L"Tactics", L"\u0627\u0644\u062E\u0637\u0637", L"\u4F5C\u6226")},
+        {L"M", mute_lbl},
+        {L"F11", classic_cutin_pick(language, L"Replay", L"\u0627\u0644\u0625\u0639\u0627\u062F\u0629", L"\u30EA\u30D7\u30EC\u30A4")},
+        {L"Shift+F10", hud_lbl},
+    }};
+
+    for (std::size_t col = 0u; col < 7u; ++col) {
+        const std::size_t src = rtl ? (6u - col) : col;
+        auto& pill = out.pills[col];
+        pill.key_text = items[src].first;
+        pill.action_text = std::wstring(items[src].second);
+        pill.highlight_muted = muted && (src == 4u);
+        pill.highlight_hud = perf_hud_active && (src == 6u);
+        pill.full_text = rtl
+            ? (pill.action_text + L" \u202A" + pill.key_text + L"\u202C")
+            : (pill.key_text + L" " + pill.action_text);
+    }
+    return out;
+}
+
 } // namespace captain

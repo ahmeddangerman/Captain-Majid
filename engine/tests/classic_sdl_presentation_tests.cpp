@@ -1162,6 +1162,140 @@ void check_wave_d_perf_hud_overlay_and_parity(
     require(any_pixel_color(surface,580,440,940,520,SDL_Color{96,178,224,255}),
             "SDL Wave D perf HUD pill border did not mirror to bottom-right in AR(RTL)");
 }
+
+void check_sprint3_wave_a_scoreboard_pk_toolbar_and_mod_palette(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    // 1. Unflagged render_check keeps baseline 6-pill footer; live mode shows Stage Badge + 7 pills (Shift+F10 HUD).
+    {
+        auto m=std::make_unique<Match>();
+        load(*m,options);
+        m->extras.set_render_check_active(true);
+        m->language=ClassicLanguage::english;
+        present(renderer,960,*m,false,{},false);
+        require(!any_pixel_color(surface,30,683,168,707,SDL_Color{22,74,56,255}),
+                "Unflagged Original --render-check must preserve legacy 6-pill footer without emerald stage badge");
+
+        m->extras.set_render_check_active(false);
+        m->perf_hud_visible=true;
+        m->audio_mixer.set_muted(true);
+        for(const auto lang:{ClassicLanguage::english,ClassicLanguage::japanese,ClassicLanguage::arabic}) {
+            m->language=lang;
+            present(renderer,960,*m,false,{},false);
+            const bool rtl=(lang==ClassicLanguage::arabic);
+            if(rtl) {
+                require(any_pixel_color(surface,760,683,932,707,SDL_Color{22,74,56,255}),
+                        "AR(RTL) footer stage badge did not align to right edge");
+                require(any_pixel_color(surface,28,683,760,707,SDL_Color{20,76,66,255}),
+                        "AR(RTL) footer Shift+F10 HUD pill did not highlight on left");
+            } else {
+                require(any_pixel_color(surface,28,683,180,707,SDL_Color{22,74,56,255}),
+                        "EN/JA footer stage badge did not align to left edge");
+                require(any_pixel_color(surface,180,683,932,707,SDL_Color{20,76,66,255}),
+                        "EN/JA footer Shift+F10 HUD pill did not highlight on right");
+            }
+            require(any_pixel_color(surface,120,683,840,707,SDL_Color{122,34,38,255}),
+                    "Muted footer pill highlight missing");
+        }
+    }
+
+    // 2. Animated Scoreboard Goal Flash + Whistle Banner Card + PK Kick Tally Dots.
+    {
+        auto m=std::make_unique<Match>();
+        load(*m,options);
+        m->extras.set_render_check_active(false);
+        m->extras.goal_fx().set_preview(true);
+        m->language=ClassicLanguage::english;
+        present(renderer,960,*m,false,{},false);
+        require(any_pixel_color(surface,400,6,560,28,SDL_Color{156,34,38,255}) ||
+                any_pixel_color(surface,400,6,560,28,SDL_Color{212,148,32,255}),
+                "Scoreboard GOAL!! flash badge did not render above scoreboard");
+        require(any_pixel_color(surface,340,112,620,138,SDL_Color{18,46,64,255}),
+                "Scoreboard goal scorer ribbon did not render below header");
+
+        m->extras.goal_fx().clear();
+        m->extras.set_preview_period_banner(true);
+        for(const auto lang:{ClassicLanguage::english,ClassicLanguage::arabic,ClassicLanguage::japanese}) {
+            m->language=lang;
+            present(renderer,960,*m,false,{},false);
+            require(any_pixel_color(surface,48,150,590,290,SDL_Color{20,74,54,255}) ||
+                    any_pixel_color(surface,340,150,920,290,SDL_Color{20,74,54,255}),
+                    "Whistle Banner Card HT pill missing");
+        }
+        m->flow.period=ClassicMatchPeriod::extra_first_half;
+        m->language=ClassicLanguage::english;
+        present(renderer,960,*m,false,{},false);
+        require(any_pixel_color(surface,400,150,590,200,SDL_Color{78,56,18,255}),
+                "Extra-Time Whistle Banner pill did not render");
+
+        m->extras.set_preview_period_banner(false);
+        m->extras.set_preview_pk_shootout(true);
+        for(const auto lang:{ClassicLanguage::english,ClassicLanguage::arabic}) {
+            m->language=lang;
+            present(renderer,960,*m,false,{},false);
+            require(any_pixel_color(surface,30,170,920,220,SDL_Color{190,255,212,255}),
+                    "PK scored tally dot missing");
+            require(any_pixel_color(surface,30,170,920,220,SDL_Color{96,28,34,255}),
+                    "PK missed tally dot missing");
+            require(any_pixel_color(surface,30,170,920,220,SDL_Color{22,42,56,255}),
+                    "PK pending tally dot missing");
+        }
+    }
+
+    // 3. Custom Mod Kit (examples/rebirth_showcase_kit/) + Mod Sprite Pack & Custom Palette Override.
+    {
+        fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+        if(!fs::exists(kit_dir/"manifest.json")) {
+            kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+        }
+        require(fs::exists(kit_dir/"manifest.json"),"Missing examples/rebirth_showcase_kit/manifest.json");
+
+        Options kit_opts=options;
+        kit_opts.difficulty="story";
+        kit_opts.mod_pack=kit_dir;
+        auto km=std::make_unique<Match>();
+        load(*km,kit_opts);
+        require(km->mod_manager.has_mod() && km->extras.shader().name=="rebirth_showcase_crt",
+                "rebirth_showcase_kit failed to mount CRT shader in SDL host");
+        km->sprite_renderer.emplace();
+        km->sprite_renderer->set_team_kits(0u,3u,false);
+        ClassicTeamKit custom_home=default_team_kit(0u,false);
+        custom_home.jersey_primary={0xE8,0x24,0x72,0xFF};
+        custom_home.jersey_secondary={0xFF,0xF4,0xB8,0xFF};
+        km->sprite_renderer->set_custom_team_kit(0u,false,custom_home);
+        km->extras.set_render_check_active(false);
+        km->extras.goal_fx().set_preview(true);
+        km->state.session.current.field.ball_owner=10u;
+        km->state.session.current.field.roster[10]={10u,std::uint8_t{1u},std::uint16_t{640u}};
+        km->language=ClassicLanguage::arabic;
+        present(renderer,960,*km,false,{},false);
+        require(any_pixel_color(surface,350,144,930,490,SDL_Color{0xE8,0x24,0x72,255}),
+                "Custom team kit palette override did not render onto SDL pitch sprites");
+
+        // Verify --mod-pack with layers.sprites survives Match load() without being reset.
+        const fs::path smod_dir=fs::temp_directory_path()/"captain_sdl_wavea_sprite_mod";
+        std::error_code ec;
+        fs::remove_all(smod_dir,ec);
+        fs::create_directories(smod_dir,ec);
+        {
+            std::ofstream sf(smod_dir/"sprites.json",std::ios::binary);
+            sf<<"{\"schema_version\":1,\"pack_name\":\"wavea_palette_mod\",\"sprites\":{}}";
+        }
+        {
+            std::ofstream mf(smod_dir/"manifest.json",std::ios::binary);
+            mf<<"{\"schema_version\":1,\"pack_id\":\"wavea.sdl.sprites\",\"version\":\"1.0.0\","
+                "\"title\":{\"en\":\"Wave A Sprites\",\"ar\":\"\\u0623\\u0644\\u0648\\u0627\\u0646\",\"ja\":\"\\u30B9\\u30D7\\u30E9\\u30A4\\u30C8\"},"
+                "\"author\":\"qa\",\"license\":\"MIT\",\"target_engine_api\":\"1.0.0\","
+                "\"layers\":{\"sprites\":\"sprites.json\"}}";
+        }
+        Options sp_opts=options;
+        sp_opts.mod_pack=smod_dir;
+        auto sm=std::make_unique<Match>();
+        load(*sm,sp_opts);
+        require(sm->sprite_renderer.has_value() && sm->sprite_renderer->pack_name()==std::optional<std::string>{"wavea_palette_mod"},
+                "SDL load() reset mod-loaded sprite_renderer");
+        fs::remove_all(smod_dir,ec);
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -1241,6 +1375,7 @@ int main(int argc,char** argv) {
         check_wave_b_duel_cutin_tactical_and_fx_rendering(renderer.get(),surface.get(),options);
         check_wave_c_opengl33_spotlight_hotreload_and_profiler(renderer.get(),surface.get(),options);
         check_wave_d_perf_hud_overlay_and_parity(renderer.get(),surface.get(),options);
+        check_sprint3_wave_a_scoreboard_pk_toolbar_and_mod_palette(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {
