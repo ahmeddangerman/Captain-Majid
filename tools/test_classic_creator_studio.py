@@ -4226,6 +4226,16 @@ class _MockSupervisoryRpcServer:
         }
         self.shader_tuning = {"bloom_boost": 0.0, "vignette_strength": 0.0, "grade_warmth": 0.0}
         self.shader_morph = {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
+        self.hd2d_camera = {
+            "active": False,
+            "pitch_tilt_deg": 0.0,
+            "fov_deg": 45.0,
+            "camera_height": 180.0,
+            "dof_focal_distance": 180.0,
+            "dof_strength": 0.0,
+        }
+        self.ambient_rig_transitions = 2
+        self.shader_morph_triggers = 4
         self.ambient_rig_override: str | None = None
         self.active_weather = "clear"
         self.render_layers = {
@@ -4396,6 +4406,8 @@ class _MockSupervisoryRpcServer:
                 "last_fired_rule_id": "none" if self.original_rules_locked else "late_clutch_overdrive",
                 "last_fired_rule_priority": 0 if self.original_rules_locked else 500,
                 "last_triggered_zone_priority": 0 if self.original_rules_locked else 250,
+                "ambient_rig_transitions": 0 if self.original_rules_locked else self.ambient_rig_transitions,
+                "shader_morph_triggers": 0 if self.original_rules_locked else self.shader_morph_triggers,
             }
             snap["weather_blend_pct"] = 0.0 if self.original_rules_locked else 85.0
             snap["tension_scalar"] = 1.0 if self.original_rules_locked else 1.24
@@ -4411,6 +4423,18 @@ class _MockSupervisoryRpcServer:
                 else dict(self.shader_morph)
             )
             snap["ambient_rig"] = self._current_ambient_rig()
+            snap["hd2d_camera"] = (
+                {
+                    "active": False,
+                    "pitch_tilt_deg": 0.0,
+                    "fov_deg": 45.0,
+                    "camera_height": 180.0,
+                    "dof_focal_distance": 180.0,
+                    "dof_strength": 0.0,
+                }
+                if self.original_rules_locked
+                else dict(self.hd2d_camera)
+            )
         return snap
 
     def _current_ambient_rig(self) -> dict:
@@ -4688,6 +4712,18 @@ class _MockSupervisoryRpcServer:
                                             else dict(self.shader_morph)
                                         ),
                                         "ambient_rig": self._current_ambient_rig(),
+                                        "hd2d_camera": (
+                                            {
+                                                "active": False,
+                                                "pitch_tilt_deg": 0.0,
+                                                "fov_deg": 45.0,
+                                                "camera_height": 180.0,
+                                                "dof_focal_distance": 180.0,
+                                                "dof_strength": 0.0,
+                                            }
+                                            if self.original_rules_locked
+                                            else dict(self.hd2d_camera)
+                                        ),
                                         "stage_cache": dict(self.stage_cache),
                                         "hot_reload": {
                                             "attached": True,
@@ -4709,6 +4745,8 @@ class _MockSupervisoryRpcServer:
                                             "last_fired_rule_id": "none" if self.original_rules_locked else "late_clutch_overdrive",
                                             "last_fired_rule_priority": 0 if self.original_rules_locked else 500,
                                             "last_triggered_zone_priority": 0 if self.original_rules_locked else 250,
+                                            "ambient_rig_transitions": 0 if self.original_rules_locked else self.ambient_rig_transitions,
+                                            "shader_morph_triggers": 0 if self.original_rules_locked else self.shader_morph_triggers,
                                         },
                                     } if self.include_wave_d else {}),
                                 }}
@@ -5216,6 +5254,7 @@ class _MockSupervisoryRpcServer:
                             "trigger_boss_moment",
                             "set_camera_override",
                             "set_camera_director",
+                            "set_hd2d_camera",
                             "clear_camera_override",
                             "reset_fx_scene",
                             "trigger_particle_emitter",
@@ -5413,6 +5452,56 @@ class _MockSupervisoryRpcServer:
                                             "pan_x": self.camera_pan_x,
                                             "pan_y": self.camera_pan_y,
                                         }}
+                            elif method == "set_hd2d_camera":
+                                import math
+                                if "dry_run" in params and not isinstance(params.get("dry_run"), bool):
+                                    self.dry_run_rejected_count += 1
+                                    resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "set_hd2d_camera dry_run must be a boolean"}}
+                                else:
+                                    is_dry_run = bool(params.get("dry_run", False))
+                                    hd_bounds = {
+                                        "pitch_tilt_deg": (0.0, 45.0),
+                                        "fov_deg": (20.0, 75.0),
+                                        "camera_height": (60.0, 400.0),
+                                        "dof_focal_distance": (50.0, 500.0),
+                                        "dof_strength": (0.0, 1.0),
+                                    }
+                                    unknown_hd = set(params.keys()) - (set(hd_bounds.keys()) | {"dry_run"})
+                                    provided_hd = [k for k in hd_bounds if k in params]
+                                    hd_err = ""
+                                    if unknown_hd:
+                                        hd_err = f"Unknown set_hd2d_camera parameter: {sorted(unknown_hd)[0]}"
+                                    elif not provided_hd:
+                                        hd_err = "set_hd2d_camera requires at least one camera parameter"
+                                    next_hd = dict(self.hd2d_camera)
+                                    if not hd_err:
+                                        for k in provided_hd:
+                                            v = params[k]
+                                            lo, hi = hd_bounds[k]
+                                            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)) or not (lo <= float(v) <= hi):
+                                                hd_err = "Invalid set_hd2d_camera parameters"
+                                                break
+                                            next_hd[k] = float(v)
+                                    if hd_err:
+                                        if is_dry_run or "dry_run" in params:
+                                            self.dry_run_rejected_count += 1
+                                        resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": hd_err}}
+                                    else:
+                                        next_hd["active"] = (float(next_hd["pitch_tilt_deg"]) > 0.0) or (float(next_hd["dof_strength"]) > 0.0)
+                                        if is_dry_run:
+                                            self.dry_run_passed_count += 1
+                                            resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                                "ok": True,
+                                                "accepted": False,
+                                                "dry_run": True,
+                                                "hd2d_camera": next_hd,
+                                            }}
+                                        else:
+                                            self.hd2d_camera = next_hd
+                                            resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                                "accepted": True,
+                                                "hd2d_camera": dict(self.hd2d_camera),
+                                            }}
                             elif method in ("clear_camera_override", "clear_point_lights", "clear_spot_lights", "reset_fx_scene", "clear_custom_shader", "reset_profiler_metrics"):
                                 if "dry_run" in params and not isinstance(params.get("dry_run"), bool):
                                     self.dry_run_rejected_count += 1
@@ -5445,6 +5534,14 @@ class _MockSupervisoryRpcServer:
                                     self.custom_shader_last_error = ""
                                     self.shader_tuning = {"bloom_boost": 0.0, "vignette_strength": 0.0, "grade_warmth": 0.0}
                                     self.shader_morph = {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
+                                    self.hd2d_camera = {
+                                        "active": False,
+                                        "pitch_tilt_deg": 0.0,
+                                        "fov_deg": 45.0,
+                                        "camera_height": 180.0,
+                                        "dof_focal_distance": 180.0,
+                                        "dof_strength": 0.0,
+                                    }
                                     self.ambient_rig_override = None
                                     self.active_weather = "clear"
                                     self.render_layers = {
@@ -10805,6 +10902,102 @@ class QtSmokeTests(unittest.TestCase):
             self.assertIn("shader_morph_changed", sw.diff_fx_scene_label.text())
             self.assertIn("ambient_rig_changed=True", sw.diff_fx_scene_label.toolTip())
             self.assertIn("shader_morph_changed=True", sw.diff_fx_scene_label.toolTip())
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            srv.close()
+
+    def test_qt_sprint9_wave_a_hd2d_camera_and_rule_diag_rig_morph_ui(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+
+        # Classic Original lockout on set_hd2d_camera + neutral hd2d_camera & zeroed RuleDiag counters
+        srv_orig = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv_orig.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertIn("rig_trans=0", sw.rule_diagnostics_label.text())
+            self.assertIn("morph_trig=0", sw.rule_diagnostics_label.text())
+            self.assertIn("HD2D Camera: active=false", sw.hd2d_camera_label.text())
+            for fn in (
+                lambda: sw.client.set_hd2d_camera(pitch_tilt_deg=18.0, dof_strength=0.45),
+                lambda: sw.client.set_hd2d_camera(pitch_tilt_deg=18.0, dof_strength=0.45, dry_run=True),
+            ):
+                with self.assertRaises(studio.SupervisoryRpcError) as ctx_o:
+                    fn()
+                self.assertEqual(ctx_o.exception.code, -32001)
+        finally:
+            sw.disconnect_client()
+            self.assertEqual(sw.hd2d_camera_label.text(), "HD2D Camera: -")
+            self.assertAlmostEqual(sw.hd2d_pitch_tilt_spin.value(), 0.0, places=2)
+            srv_orig.close()
+
+        # Rebirth mode: RuleDiag ambient_rig_transitions/shader_morph_triggers + set_hd2d_camera validation/dry_run/live/reset
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            sw.refresh_scene_inspector(force_manifest=True)
+            self.app.processEvents()
+            self.assertIn("rig_trans=2", sw.rule_diagnostics_label.text())
+            self.assertIn("morph_trig=4", sw.rule_diagnostics_label.text())
+            self.assertIn("HD2D: active=false", sw.ecs_inspector_label.text())
+
+            for bad_payload in (
+                {"dry_run": True},
+                {"pitch_tilt_deg": 60.0, "dry_run": True},
+                {"fov_deg": 10.0, "dry_run": True},
+                {"dof_strength": 1.5, "dry_run": True},
+                {"bogus": 1.0, "dry_run": True},
+            ):
+                with self.assertRaises(studio.SupervisoryRpcError) as bad_ctx:
+                    sw.client.call("set_hd2d_camera", bad_payload)
+                self.assertEqual(bad_ctx.exception.code, -32602)
+            self.assertFalse(srv.hd2d_camera["active"])
+
+            sw.hd2d_pitch_tilt_spin.setValue(18.0)
+            sw.hd2d_fov_spin.setValue(36.0)
+            sw.hd2d_height_spin.setValue(220.0)
+            sw.hd2d_dof_dist_spin.setValue(200.0)
+            sw.hd2d_dof_strength_spin.setValue(0.45)
+            dr_hd = sw.apply_hd2d_camera(dry_run=True)
+            self.assertIsNotNone(dr_hd)
+            self.assertTrue(dr_hd["dry_run"])
+            self.assertTrue(dr_hd["hd2d_camera"]["active"])
+            self.assertFalse(srv.hd2d_camera["active"])
+
+            live_hd = sw.apply_hd2d_camera()
+            self.assertIsNotNone(live_hd)
+            self.assertTrue(live_hd["accepted"])
+            self.assertTrue(srv.hd2d_camera["active"])
+            self.app.processEvents()
+            self.assertIn("HD2D Camera: active=true | tilt=18.0deg | fov=36.0 | h=220 | dof_dist=200 | dof=0.45", sw.hd2d_camera_label.text())
+            self.assertIn("HD2D: active=true tilt=18.0 dof=0.45", sw.ecs_inspector_label.text())
+
+            sw.reset_fx_scene()
+            self.app.processEvents()
+            self.assertFalse(srv.hd2d_camera["active"])
+            self.assertIn("HD2D Camera: active=false", sw.hd2d_camera_label.text())
             self.assertEqual(window.tabs.count(), 7)
         finally:
             sw.disconnect_client()

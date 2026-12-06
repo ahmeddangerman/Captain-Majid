@@ -16143,6 +16143,29 @@ class LiveEngineSupervisorClient:
     def clear_camera_override(self, *, dry_run: bool | None = None, timeout: float = 1.5) -> dict[str, Any]:
         return self._call_mutation_rpc("clear_camera_override", {}, dry_run=dry_run, timeout=timeout)
 
+    def set_hd2d_camera(
+        self,
+        *,
+        pitch_tilt_deg: float | None = None,
+        fov_deg: float | None = None,
+        camera_height: float | None = None,
+        dof_focal_distance: float | None = None,
+        dof_strength: float | None = None,
+        dry_run: bool | None = None,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        for k, v in (
+            ("pitch_tilt_deg", pitch_tilt_deg),
+            ("fov_deg", fov_deg),
+            ("camera_height", camera_height),
+            ("dof_focal_distance", dof_focal_distance),
+            ("dof_strength", dof_strength),
+        ):
+            if v is not None:
+                params[k] = float(v)
+        return self._call_mutation_rpc("set_hd2d_camera", params, dry_run=dry_run, timeout=timeout)
+
     def reset_fx_scene(self, *, dry_run: bool | None = None, timeout: float = 1.5) -> dict[str, Any]:
         return self._call_mutation_rpc("reset_fx_scene", {}, dry_run=dry_run, timeout=timeout)
 
@@ -24875,6 +24898,10 @@ def _qt_types():
             self.shader_morph_label.setWordWrap(True)
             telem_layout.addWidget(self.shader_morph_label)
 
+            self.hd2d_camera_label = QLabel("HD2D Camera: -")
+            self.hd2d_camera_label.setWordWrap(True)
+            telem_layout.addWidget(self.hd2d_camera_label)
+
             self.pitch_zones_label = QLabel("PitchZones: -")
             self.pitch_zones_label.setWordWrap(True)
             telem_layout.addWidget(self.pitch_zones_label)
@@ -25191,6 +25218,27 @@ def _qt_types():
             cam_btns.addWidget(self.clear_camera_button)
             cam_btns.addWidget(self.reset_fx_scene_button)
             cam_grid.addLayout(cam_btns, 2, 0, 1, 4)
+
+            self.hd2d_pitch_tilt_spin = self._make_float_spin(0.0, 45.0, 0.0, 2.5)
+            self.hd2d_pitch_tilt_spin.setToolTip("HD-2D pitch tilt degrees (0..45, 0 = 2D identity)")
+            self.hd2d_fov_spin = self._make_float_spin(20.0, 75.0, 45.0, 2.5)
+            self.hd2d_fov_spin.setToolTip("HD-2D FOV degrees (20..75)")
+            self.hd2d_height_spin = self._make_float_spin(60.0, 400.0, 180.0, 10.0)
+            self.hd2d_height_spin.setToolTip("HD-2D camera height (60..400)")
+            self.hd2d_dof_dist_spin = self._make_float_spin(50.0, 500.0, 180.0, 10.0)
+            self.hd2d_dof_dist_spin.setToolTip("HD-2D DoF focal distance (50..500)")
+            self.hd2d_dof_strength_spin = self._make_float_spin(0.0, 1.0, 0.0, 0.05)
+            self.hd2d_dof_strength_spin.setToolTip("HD-2D DoF blur strength (0..1)")
+            self.apply_hd2d_camera_button = QPushButton("Apply HD-2D Camera")
+            self.apply_hd2d_camera_button.clicked.connect(lambda: self.apply_hd2d_camera())
+            cam_grid.addWidget(QLabel("HD2D Tilt/FOV/H"), 3, 0)
+            cam_grid.addWidget(self.hd2d_pitch_tilt_spin, 3, 1)
+            cam_grid.addWidget(self.hd2d_fov_spin, 3, 2)
+            cam_grid.addWidget(self.hd2d_height_spin, 3, 3)
+            cam_grid.addWidget(QLabel("DoF Dist/Str"), 4, 0)
+            cam_grid.addWidget(self.hd2d_dof_dist_spin, 4, 1)
+            cam_grid.addWidget(self.hd2d_dof_strength_spin, 4, 2)
+            cam_grid.addWidget(self.apply_hd2d_camera_button, 4, 3)
             ctrl_layout.addWidget(cam_box)
 
             zones_box = QGroupBox("Pitch Trigger Zones (NES 0..255)")
@@ -25607,10 +25655,16 @@ def _qt_types():
             self.replay_kind_combo.setCurrentIndex(0)
             self.shader_uniforms_label.setText("Uniforms & Emitters: -")
             self.shader_morph_label.setText("ShaderMorph & AmbientRig: -")
+            self.hd2d_camera_label.setText("HD2D Camera: -")
             self.pitch_zones_label.setText("PitchZones: -")
             self.health_summary_label.setText("Health: -")
             self.health_summary_label.setToolTip("")
             self._set_camera_inputs(1.0, 0.0, 0.0)
+            self.hd2d_pitch_tilt_spin.setValue(0.0)
+            self.hd2d_fov_spin.setValue(45.0)
+            self.hd2d_height_spin.setValue(180.0)
+            self.hd2d_dof_dist_spin.setValue(180.0)
+            self.hd2d_dof_strength_spin.setValue(0.0)
             self.connect_button.setText("Connect")
             self.status_label.setText("Disconnected")
             self._sync_controls_lock_state(connected=False, locked=True)
@@ -25771,6 +25825,9 @@ def _qt_types():
                 snap.get("shader_morph") if isinstance(snap.get("shader_morph"), dict) else None,
                 snap.get("ambient_rig") if isinstance(snap.get("ambient_rig"), dict) else None,
             )
+            self._apply_hd2d_camera_label(
+                snap.get("hd2d_camera") if isinstance(snap.get("hd2d_camera"), dict) else None
+            )
             prof_summary = self.sparkline_widget.push_telemetry(snap)
             if prof_summary["has_profiler"]:
                 prof_src = snap.get("profiler") if isinstance(snap.get("profiler"), dict) else {}
@@ -25900,6 +25957,12 @@ def _qt_types():
             last_rule = str(rd.get("last_fired_rule_id") or "none")
             rule_prio = int(rd.get("last_fired_rule_priority", 0) or 0)
             zone_prio = int(rd.get("last_triggered_zone_priority", 0) or 0)
+            extra_diag = ""
+            if "ambient_rig_transitions" in rd or "shader_morph_triggers" in rd:
+                extra_diag = (
+                    f" | rig_trans={int(rd.get('ambient_rig_transitions', 0) or 0)}"
+                    f" | morph_trig={int(rd.get('shader_morph_triggers', 0) or 0)}"
+                )
             raw_per_rule = rd.get("per_rule_fires") if isinstance(rd.get("per_rule_fires"), list) else []
             ranked = sorted(
                 ((idx, int(val or 0)) for idx, val in enumerate(raw_per_rule) if int(val or 0) > 0),
@@ -25908,7 +25971,7 @@ def _qt_types():
             top_str = ", ".join(f"#{idx}:{cnt}" for idx, cnt in ranked[:4]) if ranked else "none"
             summary = (
                 f"RuleDiag: fires={fires_cnt} | cool_skip={cool_cnt} | preempt={preempt_cnt} | "
-                f"zskips={zskips_cnt} | last_rule={last_rule}(p={rule_prio}) | zone_p={zone_prio}"
+                f"zskips={zskips_cnt} | last_rule={last_rule}(p={rule_prio}) | zone_p={zone_prio}{extra_diag}"
             )
             self.rule_diagnostics_label.setText(summary)
             self.rule_diagnostics_label.setToolTip(f"{summary} | top=[{top_str}]")
@@ -26185,6 +26248,25 @@ def _qt_types():
                 tooltip_parts.append(f"ambient_rig: {json.dumps(ar_src, sort_keys=True)}")
             if sm_src is not None:
                 tooltip_parts.append(f"shader_morph: {json.dumps(sm_src, sort_keys=True)}")
+            hd2d_src = (
+                ecs_sum.get("hd2d_camera")
+                if isinstance(ecs_sum, dict) and isinstance(ecs_sum.get("hd2d_camera"), dict)
+                else (
+                    self._last_telemetry_snap.get("hd2d_camera")
+                    if isinstance(self._last_telemetry_snap, dict)
+                    and isinstance(self._last_telemetry_snap.get("hd2d_camera"), dict)
+                    else None
+                )
+            )
+            if hd2d_src is not None:
+                hd_active = bool(hd2d_src.get("active", False))
+                parts.append(
+                    f"HD2D: active={'true' if hd_active else 'false'}"
+                    f" tilt={float(hd2d_src.get('pitch_tilt_deg', 0.0) or 0.0):.1f}"
+                    f" dof={float(hd2d_src.get('dof_strength', 0.0) or 0.0):.2f}"
+                )
+                tooltip_parts.append(f"hd2d_camera: {json.dumps(hd2d_src, sort_keys=True)}")
+                self._apply_hd2d_camera_label(hd2d_src)
             if ar_src is not None or sm_src is not None:
                 exp_tips: list[str] = []
                 if isinstance(ar_src, dict):
@@ -26235,6 +26317,22 @@ def _qt_types():
             else:
                 seg.append("AmbientRig: -")
             self.shader_morph_label.setText(" | ".join(seg))
+
+        def _apply_hd2d_camera_label(self, hd: dict[str, Any] | None) -> None:
+            if not isinstance(hd, dict):
+                self.hd2d_camera_label.setText("HD2D Camera: - (legacy telemetry)")
+                return
+            active = bool(hd.get("active", False))
+            tilt = float(hd.get("pitch_tilt_deg", 0.0) or 0.0)
+            fov = float(hd.get("fov_deg", 45.0) or 45.0)
+            h = float(hd.get("camera_height", 180.0) or 180.0)
+            dist = float(hd.get("dof_focal_distance", 180.0) or 180.0)
+            strength = float(hd.get("dof_strength", 0.0) or 0.0)
+            self.hd2d_camera_label.setText(
+                f"HD2D Camera: active={'true' if active else 'false'} | "
+                f"tilt={tilt:.1f}deg | fov={fov:.1f} | h={h:.0f} | "
+                f"dof_dist={dist:.0f} | dof={strength:.2f}"
+            )
 
         def _update_shader_uniforms_label(self) -> None:
             uni = self._last_shader_uniforms
@@ -26968,6 +27066,41 @@ def _qt_types():
                 self.refresh_scene_inspector()
             return res
 
+        def apply_hd2d_camera(
+            self,
+            *,
+            pitch_tilt_deg: float | None = None,
+            fov_deg: float | None = None,
+            camera_height: float | None = None,
+            dof_focal_distance: float | None = None,
+            dof_strength: float | None = None,
+            dry_run: bool | None = None,
+        ) -> dict[str, Any] | None:
+            eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
+            eff_tilt = self.hd2d_pitch_tilt_spin.value() if pitch_tilt_deg is None else float(pitch_tilt_deg)
+            eff_fov = self.hd2d_fov_spin.value() if fov_deg is None else float(fov_deg)
+            eff_h = self.hd2d_height_spin.value() if camera_height is None else float(camera_height)
+            eff_dist = self.hd2d_dof_dist_spin.value() if dof_focal_distance is None else float(dof_focal_distance)
+            eff_str = self.hd2d_dof_strength_spin.value() if dof_strength is None else float(dof_strength)
+            res = self._run_mutation(
+                "set_hd2d_camera",
+                lambda: self.client.set_hd2d_camera(
+                    pitch_tilt_deg=eff_tilt,
+                    fov_deg=eff_fov,
+                    camera_height=eff_h,
+                    dof_focal_distance=eff_dist,
+                    dof_strength=eff_str,
+                    dry_run=True if eff_dry else None,
+                ),
+            )
+            if eff_dry:
+                self._record_universal_dry_run_result("Hd2dCamera", res)
+                return res
+            if res is not None:
+                self.refresh_telemetry()
+                self.refresh_scene_inspector()
+            return res
+
         def apply_pitch_zone(
             self,
             *,
@@ -27338,6 +27471,11 @@ def _qt_types():
             if res is not None:
                 self.last_boss_banner = None
                 self._set_camera_inputs(1.0, 0.0, 0.0)
+                self.hd2d_pitch_tilt_spin.setValue(0.0)
+                self.hd2d_fov_spin.setValue(45.0)
+                self.hd2d_height_spin.setValue(180.0)
+                self.hd2d_dof_dist_spin.setValue(180.0)
+                self.hd2d_dof_strength_spin.setValue(0.0)
                 self._set_render_layer_inputs(None)
                 self.refresh_telemetry()
                 self.boss_banner_label.setText("FX Scene Reset: clean Rebirth baseline.")

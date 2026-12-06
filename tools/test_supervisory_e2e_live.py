@@ -478,6 +478,8 @@ def verify_live_host(
             ("shader_uniforms_morph_dry_run_original_lockout", lambda: client.set_shader_uniforms(bloom_boost=0.8, morph_frames=30, dry_run=True)),
             ("env_lighting_rig_original_lockout", lambda: client.set_environment_lighting(ambient_rig="floodlight_night", morph_frames=30)),
             ("env_lighting_rig_dry_run_original_lockout", lambda: client.set_environment_lighting(ambient_rig="floodlight_night", morph_frames=30, dry_run=True)),
+            ("hd2d_camera_original_lockout", lambda: client.set_hd2d_camera(pitch_tilt_deg=18.0, dof_strength=0.45)),
+            ("hd2d_camera_dry_run_original_lockout", lambda: client.set_hd2d_camera(pitch_tilt_deg=18.0, dof_strength=0.45, dry_run=True)),
             ("camera_director_original_lockout", lambda: client.set_camera_director(camera_zoom=1.2, pan_x=8.0)),
             ("camera_director_dry_run_original_lockout", lambda: client.set_camera_director(camera_zoom=1.2, pan_x=8.0, dry_run=True)),
             ("add_pitch_zone_original_lockout", lambda: client.add_pitch_zone("orig_prio", 40, 100, 60, 140, priority=200)),
@@ -509,9 +511,11 @@ def verify_live_host(
                 ("get_telemetry", snap.get("rule_diagnostics") or {}),
                 ("get_ecs_entity_summary", ecs_sum_orig.get("rule_diagnostics") or {}),
             ):
-                for dk in ("suppressed_cooldown_count", "priority_preempt_count", "last_fired_rule_priority", "last_triggered_zone_priority"):
+                for dk in ("suppressed_cooldown_count", "priority_preempt_count", "last_fired_rule_priority", "last_triggered_zone_priority", "ambient_rig_transitions", "shader_morph_triggers"):
                     if dk not in diag_src or int(diag_src.get(dk, -1)) != 0:
                         raise AssertionError(f"Original {diag_src_name} rule_diagnostics {dk} expected 0: {diag_src}")
+            if (snap.get("hd2d_camera") or {}).get("active") is not False or (ecs_sum_orig.get("hd2d_camera") or {}).get("active") is not False:
+                raise AssertionError(f"Original hd2d_camera expected active=False: {snap.get('hd2d_camera')} / {ecs_sum_orig.get('hd2d_camera')}")
             diff_orig = client.diff_fx_scene(json.dumps({
                 "schema_version": 1,
                 "rules": [],
@@ -1619,6 +1623,71 @@ def verify_live_host(
             client_sc.reset_fx_scene()
             time.sleep(0.05)
             results["sprint8_wave_d_verified"] = True
+
+            # Sprint 9 Wave A (14C-14D): rule_diagnostics rig/morph counters & set_hd2d_camera
+            telem_w9a = client_sc.get_telemetry()
+            ecs_w9a = client_sc.get_ecs_entity_summary()
+            for rd_src_name, rd_obj in (
+                ("get_telemetry", telem_w9a.get("rule_diagnostics") or {}),
+                ("get_ecs_entity_summary", ecs_w9a.get("rule_diagnostics") or {}),
+            ):
+                for rk in ("ambient_rig_transitions", "shader_morph_triggers"):
+                    if rk not in rd_obj:
+                        raise AssertionError(f"{exe_path.name} {rd_src_name} rule_diagnostics missing '{rk}': {rd_obj}")
+
+            for bad_hd_label, bad_hd_payload in (
+                ("empty", {"dry_run": True}),
+                ("tilt_over_max", {"pitch_tilt_deg": 60.0, "dry_run": True}),
+                ("fov_below_min", {"fov_deg": 10.0, "dry_run": True}),
+                ("dof_over_max", {"dof_strength": 1.5, "dry_run": True}),
+                ("unknown_key", {"unknown_cam_key": 1.0, "dry_run": True}),
+            ):
+                try:
+                    client_sc.call("set_hd2d_camera", bad_hd_payload)
+                except studio.SupervisoryRpcError as exc:
+                    if exc.code != -32602:
+                        raise AssertionError(f"{exe_path.name} set_hd2d_camera({bad_hd_label}) expected -32602, got {exc}") from exc
+                else:
+                    raise AssertionError(f"{exe_path.name} accepted invalid set_hd2d_camera({bad_hd_label})")
+
+            digest_hd0 = str(ecs_w9a.get("fx_scene_digest") or "")
+            hd_dr = client_sc.set_hd2d_camera(
+                pitch_tilt_deg=18.0,
+                fov_deg=36.0,
+                camera_height=220.0,
+                dof_focal_distance=200.0,
+                dof_strength=0.45,
+                dry_run=True,
+            )
+            if not hd_dr.get("dry_run") or hd_dr.get("accepted") is not False or not (hd_dr.get("hd2d_camera") or {}).get("active"):
+                raise AssertionError(f"{exe_path.name} set_hd2d_camera(dry_run=True) unexpected: {hd_dr}")
+            if (client_sc.get_telemetry().get("hd2d_camera") or {}).get("active"):
+                raise AssertionError(f"{exe_path.name} set_hd2d_camera(dry_run=True) activated hd2d_camera")
+            if str(client_sc.get_ecs_entity_summary().get("fx_scene_digest") or "") != digest_hd0:
+                raise AssertionError(f"{exe_path.name} set_hd2d_camera(dry_run=True) mutated fx_scene_digest")
+
+            hd_live = client_sc.set_hd2d_camera(
+                pitch_tilt_deg=18.0,
+                fov_deg=36.0,
+                camera_height=220.0,
+                dof_focal_distance=200.0,
+                dof_strength=0.45,
+            )
+            if not hd_live.get("accepted") or not (hd_live.get("hd2d_camera") or {}).get("active"):
+                raise AssertionError(f"{exe_path.name} live set_hd2d_camera failed: {hd_live}")
+            time.sleep(0.05)
+            for hd_src_name, hd_obj in (
+                ("get_telemetry", (client_sc.get_telemetry().get("hd2d_camera") or {})),
+                ("get_ecs_entity_summary", (client_sc.get_ecs_entity_summary().get("hd2d_camera") or {})),
+            ):
+                if not hd_obj.get("active") or abs(float(hd_obj.get("pitch_tilt_deg", 0.0)) - 18.0) > 0.01:
+                    raise AssertionError(f"{exe_path.name} {hd_src_name} hd2d_camera mismatch: {hd_obj}")
+
+            client_sc.reset_fx_scene()
+            time.sleep(0.05)
+            if (client_sc.get_telemetry().get("hd2d_camera") or {}).get("active"):
+                raise AssertionError(f"{exe_path.name} reset_fx_scene did not clear hd2d_camera")
+            results["sprint9_wave_a_verified"] = True
             results["universal_dry_run_and_emitter_overrides_verified"] = True
             results["dry_run_counters_verified"] = True
             results["dry_run_validation_supported"] = True
@@ -2075,6 +2144,7 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             "check_ai_strategy_and_half_end_original.py",
             "check_keeper_rebound_and_cross_stage_original.py",
             "check_postmatch_and_special_encounters_original.py",
+            "check_post_bar_and_boundary_edges_original.py",
         ):
             proc = subprocess.run(
                 [sys.executable, str(REPO_ROOT / "tools" / script_name), "--rom", str(missing_rom)],
@@ -2717,6 +2787,78 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             self.assertFalse(d_delta["digest_match"])
             self.assertTrue(d_delta["ambient_rig_changed"])
             self.assertTrue(d_delta["shader_morph_changed"])
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint9_wave_a_hd2d_camera_and_rule_diag_rig_morph_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv_orig = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        c_orig = studio.LiveEngineSupervisorClient()
+        try:
+            c_orig.connect("127.0.0.1", srv_orig.port)
+            t_o = c_orig.get_telemetry()
+            e_o = c_orig.get_ecs_entity_summary()
+            self.assertFalse(t_o["hd2d_camera"]["active"])
+            self.assertFalse(e_o["hd2d_camera"]["active"])
+            self.assertEqual(t_o["rule_diagnostics"]["ambient_rig_transitions"], 0)
+            self.assertEqual(t_o["rule_diagnostics"]["shader_morph_triggers"], 0)
+            for fn in (
+                lambda: c_orig.set_hd2d_camera(pitch_tilt_deg=18.0, dof_strength=0.45),
+                lambda: c_orig.set_hd2d_camera(pitch_tilt_deg=18.0, dof_strength=0.45, dry_run=True),
+            ):
+                with self.assertRaises(studio.SupervisoryRpcError) as lock_ctx:
+                    fn()
+                self.assertEqual(lock_ctx.exception.code, -32001)
+        finally:
+            c_orig.disconnect()
+            srv_orig.close()
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            t_r = client.get_telemetry()
+            self.assertEqual(t_r["rule_diagnostics"]["ambient_rig_transitions"], 2)
+            self.assertEqual(t_r["rule_diagnostics"]["shader_morph_triggers"], 4)
+            for bad_payload in (
+                {"dry_run": True},
+                {"pitch_tilt_deg": 60.0, "dry_run": True},
+                {"dof_strength": 1.5, "dry_run": True},
+                {"unknown_param": 1.0, "dry_run": True},
+            ):
+                with self.assertRaises(studio.SupervisoryRpcError) as bad_ctx:
+                    client.call("set_hd2d_camera", bad_payload)
+                self.assertEqual(bad_ctx.exception.code, -32602)
+
+            dr_res = client.set_hd2d_camera(pitch_tilt_deg=18.0, fov_deg=36.0, dof_strength=0.45, dry_run=True)
+            self.assertTrue(dr_res["dry_run"])
+            self.assertFalse(dr_res["accepted"])
+            self.assertTrue(dr_res["hd2d_camera"]["active"])
+            self.assertFalse(client.get_telemetry()["hd2d_camera"]["active"])
+
+            live_res = client.set_hd2d_camera(pitch_tilt_deg=18.0, fov_deg=36.0, camera_height=220.0, dof_focal_distance=200.0, dof_strength=0.45)
+            self.assertTrue(live_res["accepted"])
+            self.assertTrue(client.get_telemetry()["hd2d_camera"]["active"])
+            self.assertAlmostEqual(client.get_ecs_entity_summary()["hd2d_camera"]["pitch_tilt_deg"], 18.0, places=2)
+
+            client.reset_fx_scene()
+            self.assertFalse(client.get_telemetry()["hd2d_camera"]["active"])
         finally:
             client.disconnect()
             srv.close()

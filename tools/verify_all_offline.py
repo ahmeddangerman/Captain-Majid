@@ -461,6 +461,10 @@ def run_postmatch_special_encounters_differential_if_available(repo_root: pathli
     return _run_optional_6502_script(repo_root, build_dir, "check_postmatch_and_special_encounters_original.py")
 
 
+def run_post_bar_boundary_edges_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_post_bar_and_boundary_edges_original.py")
+
+
 def _resolve_editor_python(repo_root: pathlib.Path, explicit: Optional[pathlib.Path] = None) -> Optional[pathlib.Path]:
     if explicit is not None:
         resolved = explicit.resolve()
@@ -919,7 +923,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     record("24. Rebirth Showcase & Supervisory E2E", gate_rebirth_supervisory)
 
-    # 25-41. Optional 6502 Parity Suites
+    # 25-42. Optional 6502 Parity Suites
     for gate_title, gate_runner in (
         ("25. Aerial & Cancellations 6502 Parity", run_aerial_cancellations_differential_if_available),
         ("26. Subs/Fouls/XP 6502 Parity", run_subs_fouls_xp_differential_if_available),
@@ -938,6 +942,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ("39. AI Strategy & Half End 6502", run_ai_strategy_half_end_differential_if_available),
         ("40. Keeper Punch/Rebound & 34-Stage XP/Pwd 6502", run_keeper_rebound_cross_stage_differential_if_available),
         ("41. Post-Match XP/Routes & Special Encounters 6502", run_postmatch_special_encounters_differential_if_available),
+        ("42. Post/Crossbar, Boundary Edges & Shot-Chain 6502", run_post_bar_boundary_edges_differential_if_available),
     ):
         t0 = time.monotonic()
         try:
