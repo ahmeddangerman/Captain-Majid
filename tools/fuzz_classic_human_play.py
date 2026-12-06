@@ -2419,8 +2419,15 @@ def compile_harness(repo_root: pathlib.Path, build_dir: pathlib.Path, scratch: p
             f'/Fe:"{exe_path}" /link /STACK:8388608'
         )
         if shutil.which("cl"):
+            cl_args = [
+                "cl", "/nologo", "/std:c++17", "/EHsc", "/W4", "/WX",
+                opt_flag, crt_flag, "/utf-8",
+                "/I", str(include_dir), "/I", str(src_dir),
+                str(cpp_path), str(playback_cpp), str(lib_path),
+                f"/Fe:{exe_path}", "/link", "/STACK:8388608",
+            ]
             proc = subprocess.run(
-                ["cmd", "/c", cl_cmd],
+                cl_args,
                 cwd=str(scratch),
                 capture_output=True,
                 text=True,
