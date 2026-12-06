@@ -4909,6 +4909,89 @@ void check_sprint13_wave_c_ping_pong_depth_and_cam_telemetry_gl33(
         gl_ctx.reset();
     }
 }
+
+void check_sprint13_wave_d_error_recovery_clip_validation_gl33(
+    SDL_Renderer* renderer,SDL_Surface* /*surface*/,const Options& options) {
+    const fs::path tmp_dir=fs::temp_directory_path()/"cmj_sdl_sprint13_wave_d";
+    std::error_code ec;
+    fs::remove_all(tmp_dir,ec);
+    fs::create_directories(tmp_dir,ec);
+
+    std::vector<std::uint8_t> rgba_raw(4u*4u*4u,0xFFu);
+    {
+        std::ofstream raw_out(tmp_dir/"s.raw",std::ios::binary);
+        raw_out.write(reinterpret_cast<const char*>(rgba_raw.data()),static_cast<std::streamsize>(rgba_raw.size()));
+    }
+    const fs::path manifest_path=tmp_dir/"manifest.json";
+    auto write_manifest=[&](const std::string& json) {
+        std::ofstream out(manifest_path,std::ios::binary|std::ios::trunc);
+        out.write(json.data(),static_cast<std::streamsize>(json.size()));
+    };
+    write_manifest(R"({
+        "format_version":1,
+        "pack_name":"Sprint13WaveDMiss",
+        "sheets":{"main":{"image":"s.raw","format":"raw_rgba","width":4,"height":4}},
+        "sprites":{"v1_ok":{"sheet":"main","x":0,"y":0,"w":4,"h":4,"palette_swap":false}},
+        "animations":{"dribble":{"frames":["v1_ok","missing_key"],"frame_duration_ms":64,"loop":true}}
+    })");
+
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=options;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        gl_opts.sprite_pack=manifest_path;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+
+        const std::wstring dbg0=build_classic_debug_foundation_suffix(
+            gm->foundation,&*gm->sprite_renderer,&gm->audio_mixer);
+        require(dbg0.find(L"ClipMiss=1")!=std::wstring::npos &&
+                dbg0.find(L"SprErr=")==std::wstring::npos,
+                "Sprint 13 Wave D initial ClipMiss/SprErr state unexpected");
+
+        // Trigger failed reload -> SprErr= surfaces while Sprint13WaveDMiss remains intact
+        write_manifest("{ broken_json");
+        require(!reload_classic_sdl_sprite_pack(*gm),"Sprint 13 Wave D broken reload unexpectedly succeeded");
+        require(gm->sprite_renderer->pack_name().value_or("")=="Sprint13WaveDMiss",
+                "Sprint 13 Wave D broken reload corrupted existing pack");
+        const std::wstring dbg_err=build_classic_debug_foundation_suffix(
+            gm->foundation,&*gm->sprite_renderer,&gm->audio_mixer);
+        require(dbg_err.find(L"SprErr=")!=std::wstring::npos &&
+                dbg_err.find(L"Rld=0/1")!=std::wstring::npos,
+                "Sprint 13 Wave D debug HUD missing SprErr= after failed reload");
+
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+
+        // Recover with valid manifest -> SprErr= and ClipMiss= both clear cleanly!
+        write_manifest(R"({
+            "format_version":1,
+            "pack_name":"Sprint13WaveDRecovered",
+            "sheets":{"main":{"image":"s.raw","format":"raw_rgba","width":4,"height":4}},
+            "sprites":{"v2_ok":{"sheet":"main","x":0,"y":0,"w":4,"h":4,"palette_swap":false}},
+            "animations":{"dribble":{"frames":["v2_ok"],"frame_duration_ms":64,"loop":true}}
+        })");
+        require(reload_classic_sdl_sprite_pack(*gm),"Sprint 13 Wave D recovery reload failed");
+        const std::wstring dbg_rec=build_classic_debug_foundation_suffix(
+            gm->foundation,&*gm->sprite_renderer,&gm->audio_mixer);
+        require(dbg_rec.find(L"SprErr=")==std::wstring::npos &&
+                dbg_rec.find(L"ClipMiss=")==std::wstring::npos &&
+                dbg_rec.find(L"Rld=1/1")!=std::wstring::npos,
+                "Sprint 13 Wave D recovery failed to clear SprErr=/ClipMiss=");
+
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 13 Wave D GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave D Sprint 13 Error Summary, Clip Validation & Recovery HUD active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 13 Wave D shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+    fs::remove_all(tmp_dir,ec);
+}
 }
 
 int main(int argc,char** argv) {
@@ -5032,6 +5115,7 @@ int main(int argc,char** argv) {
         check_sprint13_wave_a_portrait_action_diagnostics_and_fx_preservation_gl33(renderer.get(),surface.get(),options);
         check_sprint13_wave_b_kit_overrides_and_diagnostic_hud_gl33(renderer.get(),surface.get(),options);
         check_sprint13_wave_c_ping_pong_depth_and_cam_telemetry_gl33(renderer.get(),surface.get(),options);
+        check_sprint13_wave_d_error_recovery_clip_validation_gl33(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

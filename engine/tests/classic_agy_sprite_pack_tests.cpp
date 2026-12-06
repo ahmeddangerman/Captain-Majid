@@ -1497,6 +1497,105 @@ void test_sprint13_wave_c_ping_pong_shadow_hints_and_y_depth_sort() {
     REQUIRE(renderer.pack_name().value_or("") == "WaveCPingPongPack");
 }
 
+void test_sprint13_wave_d_validation_diagnostics_and_error_recovery() {
+    ClassicVirtualFileMap vfiles;
+    vfiles["atlas.png"] = make_test_png_rgba(4, 4, std::vector<ClassicRgbaColor>(16u, {0x40, 0xC0, 0xF0, 0xFF}));
+
+    const std::string json_with_missing = R"({
+        "format_version": 1,
+        "pack_name": "WaveDValidationPack",
+        "sheets": { "main": "atlas.png" },
+        "sprites": {
+            "f0": { "sheet": "main", "x": 0, "y": 0, "w": 4, "h": 4, "palette_swap": false }
+        },
+        "animations": {
+            "run": { "frames": ["f0"], "frame_duration_ms": 80, "loop": true },
+            "builtin": { "frames": ["player_run_0"], "frame_duration_ms": 80, "loop": true },
+            "dribble": { "frames": ["f0", "typo_missing"], "frame_duration_ms": 80, "loop": true },
+            "kick": { "frames": ["bad_kick_frame"], "frame_duration_ms": 80, "loop": true }
+        }
+    })";
+
+    ClassicSpritePackRenderer renderer;
+    renderer.load_manifest_memory(json_with_missing, vfiles);
+
+    const auto issues = renderer.validate_animation_clip_references();
+    REQUIRE(issues.size() == 2u);
+    REQUIRE(issues[0].clip_name == "dribble" && issues[0].missing_frame_key == "typo_missing");
+    REQUIRE(issues[1].clip_name == "kick" && issues[1].missing_frame_key == "bad_kick_frame");
+    REQUIRE(renderer.reload_telemetry().unresolved_clip_frame_count == 2u);
+    REQUIRE(renderer.reload_telemetry().last_reload_error.empty());
+
+    // Fast-path render without actor_* overrides executes cleanly across all 22 entities
+    const ClassicViewportSpec spec{ClassicViewportAspect::aspect_4_3, ClassicCameraMode::fit_pitch, 1, false, false, false};
+    MatchRuntimeState st{};
+    st.session.current.field.ball_owner = 10u;
+    st.session.current.field.ball_x = 128u;
+    st.session.current.field.ball_y = 128u;
+    ClassicRgbaSurface surf = renderer.create_surface_for_viewport(spec);
+    renderer.render_match_frame(surf, st, spec, 0u);
+
+    // Bounded error capture (<= 128 bytes) & clear-on-recovery over disk reloads
+    const std::filesystem::path tmp_dir =
+        std::filesystem::temp_directory_path() / "cmj_sprint13_wave_d_diag";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp_dir, ec);
+    std::filesystem::create_directories(tmp_dir, ec);
+    {
+        std::ofstream raw_out(tmp_dir / "sheet.raw", std::ios::binary);
+        std::vector<std::uint8_t> raw(4u * 4u * 4u, 0xFFu);
+        raw_out.write(reinterpret_cast<const char*>(raw.data()), static_cast<std::streamsize>(raw.size()));
+    }
+    const std::filesystem::path manifest_path = tmp_dir / "manifest.json";
+    auto write_manifest = [&](const std::string& content) {
+        std::ofstream out(manifest_path, std::ios::binary | std::ios::trunc);
+        out.write(content.data(), static_cast<std::streamsize>(content.size()));
+    };
+
+    write_manifest(R"({
+        "format_version": 1,
+        "pack_name": "WaveDV1",
+        "sheets": { "main": { "image": "sheet.raw", "format": "raw_rgba", "width": 4, "height": 4 } },
+        "sprites": { "s0": { "sheet": "main", "x": 0, "y": 0, "w": 4, "h": 4, "palette_swap": false } },
+        "animations": { "run": { "frames": ["s0"], "frame_duration_ms": 80, "loop": true } }
+    })");
+
+    ClassicSpritePackRenderer disk_renderer;
+    std::string err;
+    REQUIRE(disk_renderer.try_reload_manifest_file_atomic(manifest_path, &err));
+    REQUIRE(disk_renderer.reload_telemetry().reload_ok_count == 1u);
+    REQUIRE(disk_renderer.reload_telemetry().unresolved_clip_frame_count == 0u);
+    REQUIRE(disk_renderer.reload_telemetry().last_reload_error.empty());
+
+    // Very long bad key triggers bounded <= 128-byte error summary & atomic preservation of WaveDV1
+    const std::string long_missing(200u, 'x');
+    write_manifest("{\"format_version\":1,\"sprites\":{\"s\":{\"sheet\":\"" + long_missing + "\",\"x\":0,\"y\":0,\"w\":1,\"h\":1}}}");
+    REQUIRE(!disk_renderer.try_reload_manifest_file_atomic(manifest_path, &err));
+    const auto fail_tel = disk_renderer.reload_telemetry();
+    REQUIRE(fail_tel.reload_fail_count == 1u);
+    REQUIRE(!fail_tel.last_reload_error.empty());
+    REQUIRE(fail_tel.last_reload_error.size() <= classic_max_reload_error_bytes);
+    REQUIRE(disk_renderer.pack_name().value_or("") == "WaveDV1");
+    REQUIRE(disk_renderer.has_external_sprite("s0"));
+
+    // Valid V2 reload clears last_reload_error cleanly
+    write_manifest(R"({
+        "format_version": 1,
+        "pack_name": "WaveDV2",
+        "sheets": { "main": { "image": "sheet.raw", "format": "raw_rgba", "width": 4, "height": 4 } },
+        "sprites": { "s1": { "sheet": "main", "x": 0, "y": 0, "w": 4, "h": 4, "palette_swap": false } },
+        "animations": { "run": { "frames": ["s1"], "frame_duration_ms": 80, "loop": true } }
+    })");
+    REQUIRE(disk_renderer.try_reload_manifest_file_atomic(manifest_path, &err));
+    const auto rec_tel = disk_renderer.reload_telemetry();
+    REQUIRE(rec_tel.reload_ok_count == 2u);
+    REQUIRE(rec_tel.reload_fail_count == 1u);
+    REQUIRE(rec_tel.last_reload_error.empty());
+    REQUIRE(disk_renderer.pack_name().value_or("") == "WaveDV2");
+
+    std::filesystem::remove_all(tmp_dir, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1513,6 +1612,7 @@ int main() {
         test_sprint13_wave_a_portrait_action_clips_and_reload_counters();
         test_sprint13_wave_b_team_and_actor_kit_overrides();
         test_sprint13_wave_c_ping_pong_shadow_hints_and_y_depth_sort();
+        test_sprint13_wave_d_validation_diagnostics_and_error_recovery();
         std::cout << "classic_agy_sprite_pack_tests: PASS (" << g_assertions_passed << " assertions)\n";
         return 0;
     } catch (const std::exception& ex) {

@@ -2981,8 +2981,55 @@ ClassicSpritePackRenderer::ClassicSpritePackRenderer() {
     };
 }
 
+namespace {
+
+std::string sanitize_reload_error_summary(std::string_view raw) {
+    std::string out;
+    out.reserve(std::min(raw.size(), classic_max_reload_error_bytes));
+    for (const char ch : raw) {
+        if (out.size() >= classic_max_reload_error_bytes) break;
+        const unsigned char u = static_cast<unsigned char>(ch);
+        if (u == '\r' || u == '\n' || u == '\t') {
+            if (!out.empty() && out.back() != ' ') out.push_back(' ');
+        } else if (u >= 0x20u && u < 0x7Fu) {
+            out.push_back(ch);
+        } else {
+            out.push_back('?');
+        }
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    if (out.empty()) out = "Reload failed";
+    return out;
+}
+
+} // namespace
+
+void ClassicSpritePackRenderer::refresh_manifest_cache_flags() noexcept {
+    has_any_actor_overrides_ = false;
+    auto has_actor_prefix = [](const auto& map) noexcept {
+        for (const auto& kv : map) {
+            if (kv.first.rfind("actor_", 0) == 0) return true;
+        }
+        return false;
+    };
+    if (has_actor_prefix(chr_sprites_)) {
+        has_any_actor_overrides_ = true;
+    } else if (manifest_) {
+        has_any_actor_overrides_ = has_actor_prefix(manifest_->animations) ||
+                                   has_actor_prefix(manifest_->sprites) ||
+                                   has_actor_prefix(manifest_->chr_metasprites);
+    }
+    try {
+        unresolved_clip_frame_count_ = validate_animation_clip_references().size();
+    } catch (...) {
+        unresolved_clip_frame_count_ = 0u;
+    }
+}
+
 void ClassicSpritePackRenderer::clear_external_pack() noexcept {
     manifest_.reset();
+    last_reload_error_.clear();
+    refresh_manifest_cache_flags();
 }
 
 void ClassicSpritePackRenderer::load_manifest_json(
@@ -2990,6 +3037,8 @@ void ClassicSpritePackRenderer::load_manifest_json(
     const std::filesystem::path& asset_root) {
     ClassicSpritePackManifest parsed = parse_sprite_pack_manifest_json(json_text, asset_root);
     manifest_ = std::move(parsed);
+    last_reload_error_.clear();
+    refresh_manifest_cache_flags();
 }
 
 void ClassicSpritePackRenderer::load_manifest_file(const std::filesystem::path& manifest_path) {
@@ -3011,21 +3060,25 @@ bool ClassicSpritePackRenderer::try_reload_manifest_file_atomic(
     std::string* out_error) noexcept {
     if (manifest_path.empty()) {
         ++reload_fail_count_;
-        if (out_error) *out_error = "Sprite manifest path is empty";
+        last_reload_error_ = sanitize_reload_error_summary("Sprite manifest path is empty");
+        if (out_error) *out_error = last_reload_error_;
         return false;
     }
     try {
         load_manifest_file(manifest_path);
         ++reload_ok_count_;
+        last_reload_error_.clear();
         if (out_error) out_error->clear();
         return true;
     } catch (const std::exception& ex) {
         ++reload_fail_count_;
-        if (out_error) *out_error = ex.what();
+        last_reload_error_ = sanitize_reload_error_summary(ex.what());
+        if (out_error) *out_error = last_reload_error_;
         return false;
     } catch (...) {
         ++reload_fail_count_;
-        if (out_error) *out_error = "Unknown error reloading sprite manifest";
+        last_reload_error_ = sanitize_reload_error_summary("Unknown error reloading sprite manifest");
+        if (out_error) *out_error = last_reload_error_;
         return false;
     }
 }
@@ -3035,33 +3088,42 @@ void ClassicSpritePackRenderer::load_manifest_memory(
     const ClassicVirtualFileMap& virtual_files) {
     ClassicSpritePackManifest parsed = parse_sprite_pack_manifest_memory(json_text, virtual_files);
     manifest_ = std::move(parsed);
+    last_reload_error_.clear();
+    refresh_manifest_cache_flags();
 }
 
 void ClassicSpritePackRenderer::set_manifest(ClassicSpritePackManifest manifest) {
     manifest_ = std::move(manifest);
+    last_reload_error_.clear();
+    refresh_manifest_cache_flags();
 }
 
 void ClassicSpritePackRenderer::clear_chr_tiles() noexcept {
     chr_tiles_.clear();
     chr_sprites_.clear();
+    refresh_manifest_cache_flags();
 }
 
 void ClassicSpritePackRenderer::set_chr_tiles(std::vector<ChrTile> tiles) {
     chr_tiles_ = std::move(tiles);
+    refresh_manifest_cache_flags();
 }
 
 void ClassicSpritePackRenderer::load_chr_bytes(const std::uint8_t* bytes, std::size_t size) {
     chr_tiles_ = decode_chr_tiles(bytes, size);
+    refresh_manifest_cache_flags();
 }
 
 void ClassicSpritePackRenderer::load_ines_chr_rom(const std::uint8_t* rom_bytes, std::size_t rom_size) {
     const InesChrRom extracted = extract_ines_chr_rom(rom_bytes, rom_size);
     chr_tiles_ = decode_chr_tiles(extracted.chr_bytes.data(), extracted.chr_bytes.size());
+    refresh_manifest_cache_flags();
 }
 
 void ClassicSpritePackRenderer::register_chr_sprite(std::string key, ClassicChrSprite sprite) {
     if (key.empty()) throw std::invalid_argument("CHR sprite key cannot be empty");
     chr_sprites_[std::move(key)] = std::move(sprite);
+    refresh_manifest_cache_flags();
 }
 
 void ClassicSpritePackRenderer::set_chr_palettes(const std::array<ChrPalette, 4>& palettes) noexcept {
@@ -3202,6 +3264,7 @@ bool ClassicSpritePackRenderer::has_actor_animation_override(
     std::uint8_t actor_id,
     std::string_view clip_name,
     std::string_view fallback_key) const {
+    if (!has_any_actor_overrides_) return false;
     const std::string prefix = "actor_" + std::to_string(static_cast<unsigned>(actor_id)) + "_";
     if (!clip_name.empty()) {
         const std::string actor_clip = prefix + std::string(clip_name);
@@ -3312,12 +3375,34 @@ std::size_t ClassicSpritePackRenderer::active_clip_count() const noexcept {
     return count;
 }
 
+std::vector<ClassicSpriteAnimationIssue> ClassicSpritePackRenderer::validate_animation_clip_references() const {
+    std::vector<ClassicSpriteAnimationIssue> issues;
+    if (!manifest_) return issues;
+    std::vector<std::string> clip_names;
+    clip_names.reserve(manifest_->animations.size());
+    for (const auto& kv : manifest_->animations) {
+        clip_names.push_back(kv.first);
+    }
+    std::sort(clip_names.begin(), clip_names.end());
+    for (const std::string& clip_name : clip_names) {
+        const auto& clip = manifest_->animations.at(clip_name);
+        for (const std::string& frame_key : clip.frames) {
+            if (has_external_sprite(frame_key) || has_chr_sprite(frame_key)) continue;
+            if (build_procedural_sprite(frame_key).has_value()) continue;
+            issues.push_back(ClassicSpriteAnimationIssue{clip_name, frame_key});
+        }
+    }
+    return issues;
+}
+
 ClassicSpritePackReloadTelemetry ClassicSpritePackRenderer::reload_telemetry() const noexcept {
     return ClassicSpritePackReloadTelemetry{
         reload_ok_count_,
         reload_fail_count_,
         external_sprite_count(),
-        active_clip_count()};
+        active_clip_count(),
+        unresolved_clip_frame_count_,
+        last_reload_error_};
 }
 
 std::wstring classic_sprite_pack_reload_toast_label(
@@ -3976,8 +4061,11 @@ void ClassicSpritePackRenderer::render_match_frame(
         return a.id < b.id;
     });
 
-    const std::uint8_t run_frame = anim_tick & 3u;
-    const std::string run_key = "player_run_" + std::to_string(static_cast<unsigned>(run_frame));
+    static constexpr std::array<std::string_view, 4> kRunKeys{
+        "player_run_0", "player_run_1", "player_run_2", "player_run_3"};
+    static constexpr std::array<std::string_view, 4> kBallSpinKeys{
+        "ball_spin_0", "ball_spin_1", "ball_spin_2", "ball_spin_3"};
+    const std::string_view run_key = kRunKeys[anim_tick & 3u];
     const std::uint64_t elapsed_ms =
         (static_cast<std::uint64_t>(anim_tick) + static_cast<std::uint64_t>(field.elapsed)) * 16u;
     const bool shot_phase = state.session.phase == FieldSessionPhase::route1_shot_presentation_pending ||
@@ -4014,13 +4102,25 @@ void ClassicSpritePackRenderer::render_match_frame(
         }
         const std::uint8_t ptype = field.roster[ent.id].type;
         const std::uint8_t resolved_actor =
-            (ptype != 0u && has_actor_animation_override(ptype, clip_name, fallback_key))
+            (has_any_actor_overrides_ && ptype != 0u && has_actor_animation_override(ptype, clip_name, fallback_key))
                 ? ptype
                 : ent.id;
-        const ClassicSpriteAnimationClip* active_clip =
-            find_animation_clip("actor_" + std::to_string(static_cast<unsigned>(resolved_actor)) + "_" + std::string(clip_name));
-        if (!active_clip) {
+        const ClassicSpriteAnimationClip* active_clip = nullptr;
+        std::string_view fast_sprite_key = fallback_key;
+        std::string actor_sprite_key_buf;
+        if (has_any_actor_overrides_) {
+            active_clip = find_animation_clip(
+                "actor_" + std::to_string(static_cast<unsigned>(resolved_actor)) + "_" + std::string(clip_name));
+            if (!active_clip) {
+                active_clip = find_animation_clip(clip_name);
+            }
+            actor_sprite_key_buf = resolve_actor_animation_frame(resolved_actor, clip_name, elapsed_ms, fallback_key);
+            fast_sprite_key = actor_sprite_key_buf;
+        } else if (manifest_) {
             active_clip = find_animation_clip(clip_name);
+            fast_sprite_key = active_clip
+                ? resolve_sprite_animation_frame(&*manifest_, clip_name, elapsed_ms, fallback_key)
+                : fallback_key;
         }
         const int shadow_rx = (active_clip && active_clip->shadow_radius_x > 0) ? (active_clip->shadow_radius_x * s) : (6 * s);
         const int shadow_ry = (active_clip && active_clip->shadow_radius_y > 0) ? (active_clip->shadow_radius_y * s) : (2 * s);
@@ -4036,8 +4136,6 @@ void ClassicSpritePackRenderer::render_match_frame(
             surface.stroke_rect(ent.sx - 9 * s, ent.sy - 20 * s + ground_off_y, 18 * s, 24 * s, {0xF5, 0xF7, 0xEB, 0xFF}, std::max(1, s));
         }
 
-        const std::string sprite_key =
-            resolve_actor_animation_frame(resolved_actor, clip_name, elapsed_ms, fallback_key);
         const std::uint8_t tid = ent.away ? away_team_id_ : home_team_id_;
         const bool away_alt = ent.away && away_uses_alternate_kit_;
         std::optional<ClassicTeamKit> actor_override;
@@ -4046,7 +4144,7 @@ void ClassicSpritePackRenderer::render_match_frame(
         const ClassicTeamKit active_kit = actor_override ? *actor_override : team_kit(tid, away_alt);
         draw_sprite_with_kit(
             surface,
-            sprite_key,
+            fast_sprite_key,
             ent.sx,
             ent.sy + ground_off_y,
             ent.flip_x,
@@ -4083,7 +4181,7 @@ void ClassicSpritePackRenderer::render_match_frame(
                 2 * s,
                 {0x0A, 0x1A, 0x14, 0x7A});
         }
-        const std::string ball_fallback = "ball_spin_" + std::to_string(static_cast<unsigned>(anim_tick & 3u));
+        const std::string_view ball_fallback = kBallSpinKeys[anim_tick & 3u];
         const std::string_view ball_key = resolve_animation_frame("ball_spin", elapsed_ms, ball_fallback);
         draw_sprite(surface, ball_key, bp.x, bp.y - (ball.in_flight ? 2 * s : 0), false, false, s);
     }

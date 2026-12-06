@@ -318,11 +318,20 @@ std::string_view resolve_sprite_animation_frame(
     std::uint64_t elapsed_ms,
     std::string_view fallback_key) noexcept;
 
+inline constexpr std::size_t classic_max_reload_error_bytes = 128u;
+
+struct ClassicSpriteAnimationIssue {
+    std::string clip_name{};
+    std::string missing_frame_key{};
+};
+
 struct ClassicSpritePackReloadTelemetry {
     std::uint64_t reload_ok_count = 0;
     std::uint64_t reload_fail_count = 0;
     std::size_t last_loaded_sprite_count = 0;
     std::size_t active_clip_count = 0;
+    std::size_t unresolved_clip_frame_count = 0;
+    std::string last_reload_error{};
 };
 
 std::wstring classic_sprite_pack_reload_toast_label(
@@ -455,6 +464,7 @@ public:
     std::optional<std::string> pack_name() const;
     std::size_t external_sprite_count() const noexcept;
     std::size_t active_clip_count() const noexcept;
+    std::vector<ClassicSpriteAnimationIssue> validate_animation_clip_references() const;
     ClassicSpritePackReloadTelemetry reload_telemetry() const noexcept;
     std::size_t chr_tile_count() const noexcept { return chr_tiles_.size(); }
 
@@ -585,6 +595,8 @@ public:
         std::optional<std::uint16_t> focus_x_override = std::nullopt) const;
 
 private:
+    void refresh_manifest_cache_flags() noexcept;
+
     std::optional<ClassicSpritePackManifest> manifest_{};
     std::vector<ChrTile> chr_tiles_{};
     std::unordered_map<std::string, ClassicChrSprite> chr_sprites_{};
@@ -595,8 +607,11 @@ private:
     std::uint8_t home_team_id_ = 0;
     std::uint8_t away_team_id_ = 3;
     bool away_uses_alternate_kit_ = false;
+    bool has_any_actor_overrides_ = false;
     std::uint64_t reload_ok_count_ = 0;
     std::uint64_t reload_fail_count_ = 0;
+    std::size_t unresolved_clip_frame_count_ = 0;
+    std::string last_reload_error_{};
 };
 
 } // namespace captain

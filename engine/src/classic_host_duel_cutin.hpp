@@ -2393,12 +2393,27 @@ inline std::wstring build_classic_debug_foundation_suffix(
     if (sprite_pack != nullptr) {
         const auto stel = sprite_pack->reload_telemetry();
         if (stel.last_loaded_sprite_count > 0u || stel.active_clip_count > 0u ||
-            stel.reload_ok_count > 0u || stel.reload_fail_count > 0u) {
+            stel.reload_ok_count > 0u || stel.reload_fail_count > 0u ||
+            stel.unresolved_clip_frame_count > 0u) {
             extra_part +=
                 L" Spr=" + std::to_wstring(stel.last_loaded_sprite_count) +
                 L"/" + std::to_wstring(stel.active_clip_count) +
                 L" Rld=" + std::to_wstring(stel.reload_ok_count) +
                 L"/" + std::to_wstring(stel.reload_fail_count);
+            if (stel.unresolved_clip_frame_count > 0u) {
+                extra_part += L" ClipMiss=" + std::to_wstring(stel.unresolved_clip_frame_count);
+            }
+            if (stel.reload_fail_count > 0u && !stel.last_reload_error.empty()) {
+                constexpr std::size_t kMaxHudErr = 40u;
+                const std::string_view err_sv(stel.last_reload_error);
+                const std::string_view clipped = err_sv.size() > kMaxHudErr ? err_sv.substr(0u, kMaxHudErr) : err_sv;
+                std::wstring werr;
+                werr.reserve(clipped.size());
+                for (const char ch : clipped) {
+                    werr.push_back(static_cast<wchar_t>(static_cast<unsigned char>(ch)));
+                }
+                extra_part += L" SprErr=" + werr;
+            }
         }
     }
     if (audio_mixer != nullptr) {
