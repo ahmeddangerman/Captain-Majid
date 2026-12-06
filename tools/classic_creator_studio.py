@@ -15837,6 +15837,7 @@ class LiveEngineSupervisorClient:
         path: str | Path | None = None,
         source: str | None = None,
         shader_name: str | None = None,
+        dry_run: bool | None = None,
         timeout: float = 2.0,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {}
@@ -15846,6 +15847,8 @@ class LiveEngineSupervisorClient:
             params["source"] = str(source)
         if shader_name is not None and str(shader_name).strip():
             params["shader_name"] = str(shader_name).strip()
+        if dry_run is not None:
+            params["dry_run"] = bool(dry_run)
         return self.call("set_custom_shader", params, timeout=timeout)
 
     def clear_custom_shader(self, *, timeout: float = 1.5) -> dict[str, Any]:
@@ -16025,12 +16028,32 @@ class LiveEngineSupervisorClient:
                 return {}
             raise
 
-    def import_fx_scene_json(self, json_text: str, *, timeout: float = 1.5) -> dict[str, Any]:
-        return self.call("import_fx_scene_json", {"json": str(json_text)}, timeout=timeout)
+    def import_fx_scene_json(
+        self,
+        json_text: str,
+        *,
+        dry_run: bool | None = None,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"json": str(json_text)}
+        if dry_run is not None:
+            params["dry_run"] = bool(dry_run)
+        return self.call("import_fx_scene_json", params, timeout=timeout)
 
-    def export_replay_fx_json(self, *, timeout: float = 1.5) -> dict[str, Any]:
+    def export_replay_fx_json(
+        self,
+        *,
+        since_sequence: int | None = None,
+        limit: int | None = None,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if since_sequence is not None:
+            params["since_sequence"] = int(since_sequence)
+        if limit is not None:
+            params["limit"] = int(limit)
         try:
-            return self.call("export_replay_fx_json", {}, timeout=timeout)
+            return self.call("export_replay_fx_json", params, timeout=timeout)
         except SupervisoryRpcError as exc:
             if exc.code == -32601:
                 return {}
@@ -16130,11 +16153,14 @@ class LiveEngineSupervisorClient:
         path: str | Path | None = None,
         *,
         force: bool = False,
+        dry_run: bool | None = None,
         timeout: float = 2.0,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {"force": bool(force)}
         if path is not None and str(path).strip():
             params["path"] = str(Path(path))
+        if dry_run is not None:
+            params["dry_run"] = bool(dry_run)
         return self.call("reload_mod_pack", params, timeout=timeout)
 
 
@@ -24681,7 +24707,13 @@ def _qt_types():
             self.import_fx_scene_button = QPushButton("Import Live FX JSON...")
             self.import_fx_scene_button.clicked.connect(self._on_import_fx_scene_clicked)
             zones_btns.addWidget(self.import_fx_scene_button)
+            self.dry_run_fx_scene_button = QPushButton("Validate FX Scene (Dry-Run)")
+            self.dry_run_fx_scene_button.clicked.connect(lambda: self.dry_run_current_fx_scene())
+            zones_btns.addWidget(self.dry_run_fx_scene_button)
             zones_grid.addLayout(zones_btns, 3, 0, 1, 4)
+            self.dry_run_status_label = QLabel("Dry-Run: -")
+            self.dry_run_status_label.setWordWrap(True)
+            zones_grid.addWidget(self.dry_run_status_label, 4, 0, 1, 4)
             ctrl_layout.addWidget(zones_box)
 
             layers_box = QGroupBox("Debug Render Layer Mask (Rebirth)")
@@ -25019,6 +25051,7 @@ def _qt_types():
             self.script_hooks_label.setToolTip("")
             self.ecs_inspector_label.setText("ECS Scene & Manifest: -")
             self.ecs_inspector_label.setToolTip("")
+            self.dry_run_status_label.setText("Dry-Run: -")
             self.shader_uniforms_label.setText("Uniforms & Emitters: -")
             self.pitch_zones_label.setText("PitchZones: -")
             self.health_summary_label.setText("Health: -")
@@ -25103,6 +25136,11 @@ def _qt_types():
                 last_err = str(hr.get("last_error") or "").strip()
                 if last_err:
                     hr_line += f" | err={last_err}"
+                if "dry_run_passed_count" in hr or "dry_run_rejected_count" in hr:
+                    hr_line += (
+                        f" | dry_run(pass={int(hr.get('dry_run_passed_count', 0) or 0)},"
+                        f"reject={int(hr.get('dry_run_rejected_count', 0) or 0)})"
+                    )
                 self.hot_reload_telemetry_label.setText(hr_line)
             else:
                 self.hot_reload_telemetry_label.setText(
@@ -25431,10 +25469,20 @@ def _qt_types():
                     f"{float(occ.get('point_lights', 0.0) or 0.0):.0f}% "
                     f"digest={sum_digest_full[:8] if sum_digest_full else '-'}"
                 )
+            tooltip_parts: list[str] = []
+            if sum_digest_full:
+                tooltip_parts.append(f"fx_scene_digest: {sum_digest_full}")
             if manifest:
                 w_cnt = len(manifest.get("supported_weather") or [])
                 u_cnt = len(manifest.get("supported_shader_uniforms") or [])
-                parts.append(
+                sandbox_uniforms = [
+                    str(u) for u in (manifest.get("sandbox_shader_uniforms") or []) if str(u).strip()
+                ]
+                pool_caps = manifest.get("pool_caps") if isinstance(manifest.get("pool_caps"), dict) else {}
+                replay_cap = int(manifest.get("replay_fx_capacity", 0) or 0)
+                active_rules = int(manifest.get("rule_count", 0) or 0)
+                req_zone_rules = int(manifest.get("required_zone_rule_count", 0) or 0)
+                manifest_line = (
                     f"Manifest: max_pl={int(manifest.get('max_point_lights', 0) or 0)} "
                     f"max_sl={int(manifest.get('max_spot_lights', 0) or 0)} "
                     f"max_pt={int(manifest.get('max_particles', 0) or 0)} "
@@ -25442,8 +25490,46 @@ def _qt_types():
                     f"kf_cap={int(manifest.get('max_lighting_keyframes', 0) or 0)} "
                     f"w={w_cnt} u={u_cnt}"
                 )
+                if replay_cap > 0 or "replay_fx_capacity" in manifest:
+                    manifest_line += f" replay_cap={replay_cap}"
+                if "rule_count" in manifest or "required_zone_rule_count" in manifest:
+                    manifest_line += f" active_rules={active_rules} req_zone={req_zone_rules}"
+                if sandbox_uniforms or "sandbox_shader_uniforms" in manifest:
+                    manifest_line += f" sandbox_u={len(sandbox_uniforms)}"
+                if pool_caps:
+                    caps_summary = "/".join(
+                        f"{k}:{int(v or 0)}"
+                        for k, v in (
+                            ("pl", pool_caps.get("point_lights")),
+                            ("sl", pool_caps.get("spot_lights")),
+                            ("pt", pool_caps.get("particles")),
+                            ("sw", pool_caps.get("shockwaves")),
+                            ("au", pool_caps.get("auras")),
+                            ("em", pool_caps.get("emitters")),
+                            ("tz", pool_caps.get("trigger_zones")),
+                            ("br", pool_caps.get("boss_rules")),
+                        )
+                        if v is not None
+                    )
+                    if caps_summary:
+                        manifest_line += f" caps({caps_summary})"
+                hr_snap = (
+                    self._last_telemetry_snap.get("hot_reload")
+                    if isinstance(self._last_telemetry_snap, dict)
+                    and isinstance(self._last_telemetry_snap.get("hot_reload"), dict)
+                    else {}
+                )
+                dr_pass = manifest.get("dry_run_passed_count", hr_snap.get("dry_run_passed_count"))
+                dr_fail = manifest.get("dry_run_rejected_count", hr_snap.get("dry_run_rejected_count"))
+                if dr_pass is not None or dr_fail is not None:
+                    manifest_line += f" dry_run={int(dr_pass or 0)}/{int(dr_fail or 0)}"
+                parts.append(manifest_line)
+                if sandbox_uniforms:
+                    tooltip_parts.append(f"sandbox_shader_uniforms: {', '.join(sandbox_uniforms)}")
+                if pool_caps:
+                    tooltip_parts.append(f"pool_caps: {json.dumps(pool_caps, sort_keys=True)}")
             self.ecs_inspector_label.setText(" | ".join(parts))
-            self.ecs_inspector_label.setToolTip(f"fx_scene_digest: {sum_digest_full}" if sum_digest_full else "")
+            self.ecs_inspector_label.setToolTip("\n".join(tooltip_parts))
 
         def _update_shader_uniforms_label(self) -> None:
             uni = self._last_shader_uniforms
@@ -25866,54 +25952,138 @@ def _qt_types():
             if chosen:
                 self.export_fx_scene_to_path(chosen)
 
-        def import_fx_scene_from_path(self, path: str | Path) -> dict[str, Any]:
-            if not self.client.connected:
-                msg = "Import Live FX JSON: not connected"
+        def _run_import_fx_scene_payload(
+            self,
+            raw_json: str,
+            *,
+            source_name: str,
+            path_str: str = "",
+            dry_run: bool = False,
+        ) -> dict[str, Any]:
+            action_label = "Dry-Run FX JSON" if dry_run else "Import Live FX JSON"
+            if not raw_json.strip():
+                msg = f"{action_label} failed: payload is empty"
                 self.status_label.setText(msg)
-                return {"ok": False, "error": msg}
+                if dry_run:
+                    self.dry_run_status_label.setText(f"Dry-Run FAIL: {msg}")
+                return {"ok": False, "error": msg, "dry_run": bool(dry_run)}
+            try:
+                res = self.client.import_fx_scene_json(raw_json, dry_run=True if dry_run else None)
+            except SupervisoryRpcError as exc:
+                self.last_error_text = str(exc)
+                self.status_label.setText(str(exc))
+                if dry_run:
+                    self.dry_run_status_label.setText(f"Dry-Run FAIL ({exc.code}): {exc}")
+                if exc.is_original_locked_out:
+                    self._sync_controls_lock_state(connected=True, locked=True)
+                return {"ok": False, "error": str(exc), "code": exc.code, "dry_run": bool(dry_run)}
+            except Exception as exc:
+                self.last_error_text = str(exc)
+                msg = f"{action_label} failed: {exc}"
+                self.status_label.setText(msg)
+                if dry_run:
+                    self.dry_run_status_label.setText(f"Dry-Run FAIL: {exc}")
+                return {"ok": False, "error": str(exc), "dry_run": bool(dry_run)}
+            zones_cnt = int(res.get("pitch_zones_count", 0) or 0)
+            emitters_cnt = int(res.get("emitters_count", 0) or 0)
+            rules_cnt = int(res.get("rules_count", 0) or 0)
+            keyframes_cnt = int(res.get("keyframes_count", 0) or 0)
+            would_lights = int(res.get("would_apply_lights", res.get("lights_count", 0)) or 0)
+            if dry_run:
+                badge = (
+                    f"Dry-Run PASS <- {source_name} "
+                    f"(rules={rules_cnt}, zones={zones_cnt}, emitters={emitters_cnt}, "
+                    f"would_lights={would_lights}, no live state mutated)"
+                )
+                self.dry_run_status_label.setText(badge)
+                self.status_label.setText(badge)
+            else:
+                self.refresh_telemetry()
+                self.status_label.setText(
+                    f"Imported live FX JSON <- {source_name} "
+                    f"(rules={rules_cnt}, zones={zones_cnt}, emitters={emitters_cnt})"
+                )
+            return {
+                "ok": True,
+                "dry_run": bool(dry_run),
+                "path": path_str,
+                "bytes": len(raw_json.encode("utf-8")),
+                "rules_count": rules_cnt,
+                "pitch_zones_count": zones_cnt,
+                "emitters_count": emitters_cnt,
+                "keyframes_count": keyframes_cnt,
+                "would_apply_lights": would_lights,
+                "result": res,
+            }
+
+        def import_fx_scene_from_path(
+            self,
+            path: str | Path,
+            *,
+            dry_run: bool = False,
+        ) -> dict[str, Any]:
+            action_label = "Dry-Run FX JSON" if dry_run else "Import Live FX JSON"
+            if not self.client.connected:
+                msg = f"{action_label}: not connected"
+                self.status_label.setText(msg)
+                if dry_run:
+                    self.dry_run_status_label.setText(f"Dry-Run FAIL: {msg}")
+                return {"ok": False, "error": msg, "dry_run": bool(dry_run)}
             in_path = Path(path)
             try:
                 raw_json = in_path.read_text(encoding="utf-8")
             except Exception as exc:
                 self.last_error_text = str(exc)
-                msg = f"Import Live FX JSON failed: {exc}"
+                msg = f"{action_label} failed: {exc}"
                 self.status_label.setText(msg)
-                return {"ok": False, "error": str(exc)}
-            if not raw_json.strip():
-                msg = "Import Live FX JSON failed: file is empty"
+                if dry_run:
+                    self.dry_run_status_label.setText(f"Dry-Run FAIL: {exc}")
+                return {"ok": False, "error": str(exc), "dry_run": bool(dry_run)}
+            return self._run_import_fx_scene_payload(
+                raw_json,
+                source_name=in_path.name,
+                path_str=str(in_path),
+                dry_run=dry_run,
+            )
+
+        def dry_run_current_fx_scene(
+            self,
+            path: str | Path | None = None,
+            *,
+            json_text: str | None = None,
+        ) -> dict[str, Any]:
+            if json_text is not None:
+                if not self.client.connected:
+                    msg = "Dry-Run FX JSON: not connected"
+                    self.status_label.setText(msg)
+                    self.dry_run_status_label.setText(f"Dry-Run FAIL: {msg}")
+                    return {"ok": False, "error": msg, "dry_run": True}
+                return self._run_import_fx_scene_payload(
+                    str(json_text),
+                    source_name="<inline>",
+                    dry_run=True,
+                )
+            if path is not None and str(path).strip():
+                return self.import_fx_scene_from_path(path, dry_run=True)
+            if not self.client.connected:
+                msg = "Dry-Run FX JSON: not connected"
                 self.status_label.setText(msg)
-                return {"ok": False, "error": msg}
+                self.dry_run_status_label.setText(f"Dry-Run FAIL: {msg}")
+                return {"ok": False, "error": msg, "dry_run": True}
             try:
-                res = self.client.import_fx_scene_json(raw_json)
-            except SupervisoryRpcError as exc:
-                self.last_error_text = str(exc)
-                self.status_label.setText(str(exc))
-                if exc.is_original_locked_out:
-                    self._sync_controls_lock_state(connected=True, locked=True)
-                return {"ok": False, "error": str(exc), "code": exc.code}
+                exported = self.client.export_fx_scene_json()
             except Exception as exc:
                 self.last_error_text = str(exc)
-                msg = f"Import Live FX JSON failed: {exc}"
+                msg = f"Dry-Run FX JSON failed: {exc}"
                 self.status_label.setText(msg)
-                return {"ok": False, "error": str(exc)}
-            self.refresh_telemetry()
-            zones_cnt = int(res.get("pitch_zones_count", 0) or 0)
-            emitters_cnt = int(res.get("emitters_count", 0) or 0)
-            rules_cnt = int(res.get("rules_count", 0) or 0)
-            self.status_label.setText(
-                f"Imported live FX JSON <- {in_path.name} "
-                f"(rules={rules_cnt}, zones={zones_cnt}, emitters={emitters_cnt})"
+                self.dry_run_status_label.setText(f"Dry-Run FAIL: {exc}")
+                return {"ok": False, "error": str(exc), "dry_run": True}
+            raw_json = str(exported.get("json") or "")
+            return self._run_import_fx_scene_payload(
+                raw_json,
+                source_name="live_scene",
+                dry_run=True,
             )
-            return {
-                "ok": True,
-                "path": str(in_path),
-                "bytes": len(raw_json.encode("utf-8")),
-                "rules_count": rules_cnt,
-                "pitch_zones_count": zones_cnt,
-                "emitters_count": emitters_cnt,
-                "keyframes_count": int(res.get("keyframes_count", 0) or 0),
-                "result": res,
-            }
 
         def _on_import_fx_scene_clicked(self) -> None:
             chosen, _ = QFileDialog.getOpenFileName(

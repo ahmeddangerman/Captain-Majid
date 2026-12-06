@@ -107,7 +107,7 @@ def _prepare_synthetic_match(build_dir: pathlib.Path, scratch: pathlib.Path) -> 
     return pack_path, save_path
 
 
-def _connect_with_retry(port: int, proc: subprocess.Popen[str], timeout_s: float = 5.0) -> studio.LiveEngineSupervisorClient:
+def _connect_with_retry(port: int, proc: subprocess.Popen[str], timeout_s: float = 10.0) -> studio.LiveEngineSupervisorClient:
     deadline = time.monotonic() + timeout_s
     client = studio.LiveEngineSupervisorClient()
     last_err: Exception | None = None
@@ -413,6 +413,17 @@ def verify_live_host(
         else:
             raise AssertionError(f"{exe_path.name} failed to reject import_fx_scene_json in Original mode")
         results["import_fx_scene_original_lockout"] = imp_orig_locked
+        dr_orig_locked = True
+        try:
+            client.import_fx_scene_json('{"schema_version": 1, "pitch_zones": []}', dry_run=True)
+        except studio.SupervisoryRpcError as exc:
+            if exc.code == -32601 and not probe_wave2_rpc:
+                dr_orig_locked = False
+            elif not exc.is_original_locked_out:
+                raise AssertionError(f"Expected -32001 lockout for import_fx_scene_json(dry_run=True), got {exc}") from exc
+        else:
+            raise AssertionError(f"{exe_path.name} failed to reject import_fx_scene_json(dry_run=True) in Original mode")
+        results["import_fx_scene_dry_run_original_lockout"] = dr_orig_locked
         if "tension_scalar" in snap and float(snap["tension_scalar"]) != 1.0:
             raise AssertionError(f"{exe_path.name} Original tension_scalar expected 1.0, got {snap['tension_scalar']}")
         rl_orig_locked = True
@@ -972,8 +983,8 @@ def verify_live_host(
             snap_sc = client_sc.get_telemetry()
             sh_sc = snap_sc.get("script_hooks") or {}
             rules_sc = int(sh_sc.get("rules_loaded", 0) or 0)
-            if rules_sc < 7:
-                raise AssertionError(f"{exe_path.name} Showcase boot expected rules_loaded >= 7 (incl. late_clutch_overdrive), got {snap_sc}")
+            if rules_sc < 8:
+                raise AssertionError(f"{exe_path.name} Showcase boot expected rules_loaded >= 8 (incl. late_clutch_overdrive & penalty_box_special_flare), got {snap_sc}")
             em_sc = client_sc.list_emitter_profiles()
             em_profs_sc = em_sc.get("profiles") or []
             if len(em_profs_sc) < 2:
@@ -991,8 +1002,8 @@ def verify_live_host(
             exp_sc = client_sc.export_fx_scene_json()
             doc_sc = json.loads(str(exp_sc.get("json") or "{}"))
             rule_ids_sc = [str(r.get("id") or "") for r in (doc_sc.get("rules") or []) if isinstance(r, dict)]
-            if "late_clutch_overdrive" not in rule_ids_sc:
-                raise AssertionError(f"{exe_path.name} Showcase boot missing conditional rule 'late_clutch_overdrive': {rule_ids_sc}")
+            if "late_clutch_overdrive" not in rule_ids_sc or "penalty_box_special_flare" not in rule_ids_sc:
+                raise AssertionError(f"{exe_path.name} Showcase boot missing conditional showcase rules: {rule_ids_sc}")
             if doc_sc.get("schema_version") != 1 or len(doc_sc.get("pitch_zones") or []) < 2:
                 raise AssertionError(f"{exe_path.name} Showcase boot export_fx_scene_json missing showcase zones: {doc_sc}")
             imp_sc = client_sc.import_fx_scene_json(json.dumps(doc_sc))
@@ -1041,9 +1052,23 @@ def verify_live_host(
             rfx_doc_sc = json.loads(str(rfx_sc.get("json") or "{}"))
             if rfx_doc_sc.get("schema_version") != 1 or not isinstance(rfx_doc_sc.get("keyframes"), list):
                 raise AssertionError(f"{exe_path.name} export_replay_fx_json invalid JSON payload: {rfx_doc_sc}")
+            if int(rfx_sc.get("replay_fx_capacity", 0) or 0) != 128:
+                raise AssertionError(f"{exe_path.name} export_replay_fx_json missing replay_fx_capacity=128: {rfx_sc}")
+            rfx_inc = client_sc.export_replay_fx_json(since_sequence=0, limit=2)
+            rfx_inc_kfs = json.loads(str(rfx_inc.get("json") or "{}")).get("keyframes") or []
+            if len(rfx_inc_kfs) > 2 or int(rfx_inc.get("replay_fx_capacity", 0) or 0) != 128:
+                raise AssertionError(f"{exe_path.name} filtered export_replay_fx_json(limit=2) failed: {rfx_inc}")
+            try:
+                client_sc.export_replay_fx_json(limit=0)
+            except studio.SupervisoryRpcError as exc:
+                if exc.code != -32602:
+                    raise AssertionError(f"{exe_path.name} export_replay_fx_json(limit=0) expected -32602, got {exc}") from exc
+            else:
+                raise AssertionError(f"{exe_path.name} accepted export_replay_fx_json(limit=0)")
             results["render_layers_supported"] = True
             results["render_layer_presets_supported"] = True
             results["export_replay_fx_supported"] = True
+            results["export_replay_fx_filtered_supported"] = True
 
             # Sprint 7 Wave A + Sprint 6 Wave C: list_mod_shaders, atomic shader_name swap, peak ECS + reset_profiler_metrics
             ms_sc = client_sc.list_mod_shaders()
@@ -1106,7 +1131,44 @@ def verify_live_host(
                 raise AssertionError(f"{exe_path.name} accepted malformed import_fx_scene_json")
             if str(client_sc.get_ecs_entity_summary().get("fx_scene_digest") or "") != digest_sc1:
                 raise AssertionError(f"{exe_path.name} malformed import_fx_scene_json altered fx_scene_digest")
+
+            # Sprint 6 Wave C: Manifest pool_caps/sandbox_shader_uniforms/rule_count + atomic dry_run RPC checks
+            if int(mf_sc.get("replay_fx_capacity", 0) or 0) != 128 or int(mf_sc.get("rule_count", 0) or 0) < 8 or int(mf_sc.get("required_zone_rule_count", 0) or 0) < 1:
+                raise AssertionError(f"{exe_path.name} manifest missing Sprint 8/9 counts: {mf_sc}")
+            if not isinstance(mf_sc.get("pool_caps"), dict) or not isinstance(mf_sc.get("sandbox_shader_uniforms"), list):
+                raise AssertionError(f"{exe_path.name} manifest missing pool_caps or sandbox_shader_uniforms: {mf_sc}")
+
+            dr_scene_res = client_sc.import_fx_scene_json(json.dumps(doc_sc), dry_run=True)
+            if not dr_scene_res.get("dry_run") or dr_scene_res.get("accepted") is not False:
+                raise AssertionError(f"{exe_path.name} import_fx_scene_json(dry_run=True) unexpected result: {dr_scene_res}")
+            if str(client_sc.get_ecs_entity_summary().get("fx_scene_digest") or "") != digest_sc1:
+                raise AssertionError(f"{exe_path.name} import_fx_scene_json(dry_run=True) mutated fx_scene_digest")
+            try:
+                client_sc.import_fx_scene_json("{broken_dry_run", dry_run=True)
+            except studio.SupervisoryRpcError as exc:
+                if exc.code != -32602:
+                    raise AssertionError(f"{exe_path.name} malformed dry_run import expected -32602, got {exc}") from exc
+            else:
+                raise AssertionError(f"{exe_path.name} accepted malformed dry_run import")
+            if str(client_sc.get_ecs_entity_summary().get("fx_scene_digest") or "") != digest_sc1:
+                raise AssertionError(f"{exe_path.name} malformed dry_run import altered fx_scene_digest")
+
+            cs_before = (client_sc.get_telemetry().get("custom_shader") or {}).get("path")
+            sh_dr = client_sc.set_custom_shader(shader_name="night_stadium_bloom.glsl", dry_run=True)
+            if not sh_dr.get("dry_run") or sh_dr.get("accepted") is not False or not sh_dr.get("validation_ok"):
+                raise AssertionError(f"{exe_path.name} set_custom_shader(dry_run=True) unexpected: {sh_dr}")
+            if (client_sc.get_telemetry().get("custom_shader") or {}).get("path") != cs_before:
+                raise AssertionError(f"{exe_path.name} set_custom_shader(dry_run=True) mutated active shader")
+
+            hr_gen_before = int((client_sc.get_telemetry().get("hot_reload") or {}).get("generation", 0) or 0)
+            rl_dr = client_sc.reload_mod_pack(showcase_dir, dry_run=True)
+            if not rl_dr.get("dry_run") or rl_dr.get("reloaded"):
+                raise AssertionError(f"{exe_path.name} reload_mod_pack(dry_run=True) unexpected: {rl_dr}")
+            if int((client_sc.get_telemetry().get("hot_reload") or {}).get("generation", 0) or 0) != hr_gen_before:
+                raise AssertionError(f"{exe_path.name} reload_mod_pack(dry_run=True) mutated hot_reload.generation")
+
             client_sc.reset_fx_scene()
+            results["dry_run_validation_supported"] = True
             results["ecs_entity_summary_supported"] = True
             results["fx_scene_digest_verified"] = True
             results["manifest_presets_discovered"] = True
@@ -1737,6 +1799,51 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             trace = client.get_event_trace()
             self.assertIn("rule_diagnostics", trace)
             self.assertEqual(trace["rule_diagnostics"]["last_fired_rule_id"], "late_clutch_overdrive")
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint6_wave_c_dry_run_replay_fx_and_manifest_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            mf = client.get_foundation_manifest()
+            self.assertEqual(mf["replay_fx_capacity"], 128)
+            self.assertEqual(mf["rule_count"], 8)
+            self.assertEqual(mf["required_zone_rule_count"], 1)
+            self.assertIsInstance(mf["pool_caps"], dict)
+            self.assertIsInstance(mf["sandbox_shader_uniforms"], list)
+
+            rfx = client.export_replay_fx_json(since_sequence=10, limit=1)
+            self.assertEqual(rfx["replay_fx_capacity"], 128)
+            self.assertEqual(rfx["keyframe_count"], 1)
+            self.assertEqual(json.loads(rfx["json"])["keyframes"][0]["sequence"], 20)
+
+            d0 = client.get_ecs_entity_summary()["fx_scene_digest"]
+            dr_sc = client.import_fx_scene_json('{"schema_version": 1, "pitch_zones": []}', dry_run=True)
+            self.assertTrue(dr_sc["dry_run"])
+            self.assertFalse(dr_sc["accepted"])
+            self.assertEqual(client.get_ecs_entity_summary()["fx_scene_digest"], d0)
+
+            sh_dr = client.set_custom_shader(shader_name="night_stadium_bloom.glsl", dry_run=True)
+            self.assertTrue(sh_dr["dry_run"])
+            self.assertFalse(sh_dr["accepted"])
+            self.assertFalse(client.get_telemetry()["custom_shader"]["active"])
+
+            gen0 = client.get_telemetry()["hot_reload"]["generation"]
+            rl_dr = client.reload_mod_pack(REPO_ROOT / "examples" / "rebirth_showcase_kit", dry_run=True)
+            self.assertTrue(rl_dr["dry_run"])
+            self.assertEqual(client.get_telemetry()["hot_reload"]["generation"], gen0)
         finally:
             client.disconnect()
             srv.close()

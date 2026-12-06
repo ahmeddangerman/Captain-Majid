@@ -4208,6 +4208,8 @@ class _MockSupervisoryRpcServer:
         self.peak_auras = 1
         self.total_events_dispatched = 12
         self.profiler_reset_active = False
+        self.dry_run_passed_count = 0
+        self.dry_run_rejected_count = 0
         self.active_weather = "clear"
         self.render_layers = {
             "lights": True,
@@ -4309,6 +4311,10 @@ class _MockSupervisoryRpcServer:
                 "generation": self.hot_reload_generation,
                 "rollback_count": self.hot_reload_rollbacks,
                 "last_error": self.hot_reload_last_error,
+                **({
+                    "dry_run_passed_count": self.dry_run_passed_count,
+                    "dry_run_rejected_count": self.dry_run_rejected_count,
+                } if self.include_wave_d else {}),
             }
         if self.include_wave_d:
             snap["arena_telemetry"] = {
@@ -4473,6 +4479,20 @@ class _MockSupervisoryRpcServer:
                                     **({
                                         "available_weather_presets": ["clear", "stadium_rain", "stadium_snow", "night_championship", "spotlight_haze", "heat_shimmer", "overcast"],
                                         "available_render_layer_presets": ["full", "lights_only", "clean_fx", "particles_only"],
+                                        "replay_fx_capacity": 128,
+                                        "rule_count": 8,
+                                        "required_zone_rule_count": 1,
+                                        "pool_caps": {
+                                            "point_lights": 32,
+                                            "spot_lights": 16,
+                                            "particles": 1024,
+                                            "shockwaves": 64,
+                                            "auras": 32,
+                                            "emitters": 16,
+                                            "trigger_zones": 16,
+                                            "boss_rules": 16,
+                                        },
+                                        "sandbox_shader_uniforms": ["u_time_sec", "u_ball_uv", "u_camera_shake", "u_boss_intensity"],
                                     } if self.include_wave_d else {}),
                                     "supported_archetypes": ["none", "overdrive_aura", "floodlight_surge", "keeper_iron_wall", "tactical_freeze", "halftime_hype", "comeback_spark"],
                                     "supported_shader_uniforms": ["u_time_sec", "u_ball_uv", "u_camera_shake", "u_boss_intensity"],
@@ -4656,38 +4676,69 @@ class _MockSupervisoryRpcServer:
                         elif method == "export_replay_fx_json":
                             if not self.supports_sprint3_wave_b:
                                 resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
-                            elif isinstance(params, dict) and params:
-                                resp = {"jsonrpc": "2.0", "id": rid, "error": {
-                                    "code": -32602,
-                                    "message": "export_replay_fx_json does not accept parameters",
-                                }}
                             else:
-                                kfs = [
-                                    {
-                                        "sequence": (i + 1) * 10,
-                                        "period_progress_pct": 12.5 * (i + 1),
-                                        "weather": "stadium_snow" if i >= 2 else "clear",
-                                        "boss_archetype": "overdrive_aura" if (i % 2 == 0) else "none",
-                                        "wind_x": 18.0 if i >= 2 else 0.0,
-                                        "camera_trauma": 0.45 if (i % 2 == 0) else 0.0,
-                                        "ball_x": 128.0 + 6.0 * i,
-                                        "ball_y": 112.0,
-                                        "custom_glsl_active": bool(i >= 1),
-                                        "reasons": ["boss_moment"] if (i % 2 == 0) else ["weather_change"],
-                                    }
-                                    for i in range(4)
-                                ]
-                                payload = json.dumps({
-                                    "schema_version": 1,
-                                    "keyframe_count": len(kfs),
-                                    "keyframes": kfs,
-                                })
-                                resp = {"jsonrpc": "2.0", "id": rid, "result": {
-                                    "schema_version": 1,
-                                    "recorder_attached": True,
-                                    "keyframe_count": len(kfs),
-                                    "json": payload,
-                                }}
+                                allowed_rfx_keys = {"since_sequence", "limit"}
+                                bad_rfx_err = ""
+                                if not isinstance(params, dict):
+                                    bad_rfx_err = "export_replay_fx_json params must be an object"
+                                else:
+                                    extra_keys = set(params.keys()) - allowed_rfx_keys
+                                    if extra_keys:
+                                        bad_rfx_err = f"Unknown export_replay_fx_json parameter(s): {sorted(extra_keys)}"
+                                since_seq = None
+                                limit_val = None
+                                if not bad_rfx_err and "since_sequence" in params and params["since_sequence"] is not None:
+                                    sv = params["since_sequence"]
+                                    if isinstance(sv, bool) or not isinstance(sv, int) or sv < 0:
+                                        bad_rfx_err = "since_sequence must be a non-negative integer"
+                                    else:
+                                        since_seq = int(sv)
+                                if not bad_rfx_err and "limit" in params and params["limit"] is not None:
+                                    lv = params["limit"]
+                                    if isinstance(lv, bool) or not isinstance(lv, int) or not (1 <= lv <= 128):
+                                        bad_rfx_err = "limit must be an integer in 1..128"
+                                    else:
+                                        limit_val = int(lv)
+                                if bad_rfx_err:
+                                    resp = {"jsonrpc": "2.0", "id": rid, "error": {
+                                        "code": -32602,
+                                        "message": bad_rfx_err,
+                                    }}
+                                else:
+                                    all_kfs = [
+                                        {
+                                            "sequence": (i + 1) * 10,
+                                            "period_progress_pct": 12.5 * (i + 1),
+                                            "weather": "stadium_snow" if i >= 2 else "clear",
+                                            "boss_archetype": "overdrive_aura" if (i % 2 == 0) else "none",
+                                            "wind_x": 18.0 if i >= 2 else 0.0,
+                                            "camera_trauma": 0.45 if (i % 2 == 0) else 0.0,
+                                            "ball_x": 128.0 + 6.0 * i,
+                                            "ball_y": 112.0,
+                                            "custom_glsl_active": bool(i >= 1),
+                                            "reasons": ["boss_moment"] if (i % 2 == 0) else ["weather_change"],
+                                        }
+                                        for i in range(4)
+                                    ]
+                                    kfs = [
+                                        kf for kf in all_kfs
+                                        if since_seq is None or kf["sequence"] > since_seq
+                                    ]
+                                    if limit_val is not None:
+                                        kfs = kfs[:limit_val]
+                                    payload = json.dumps({
+                                        "schema_version": 1,
+                                        "keyframe_count": len(kfs),
+                                        "keyframes": kfs,
+                                    })
+                                    resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                        "schema_version": 1,
+                                        "recorder_attached": True,
+                                        "keyframe_count": len(kfs),
+                                        "total_buffered": len(all_kfs),
+                                        "replay_fx_capacity": 128,
+                                        "json": payload,
+                                    }}
                         elif method == "list_mod_shaders":
                             if not self.supports_sprint3_wave_b:
                                 resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
@@ -4704,6 +4755,9 @@ class _MockSupervisoryRpcServer:
                         elif method == "import_fx_scene_json":
                             if not self.supports_sprint3_wave_b:
                                 resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
+                            elif "dry_run" in params and not isinstance(params.get("dry_run"), bool):
+                                self.dry_run_rejected_count += 1
+                                resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "import_fx_scene_json dry_run must be a boolean"}}
                             elif self.original_rules_locked:
                                 resp = {"jsonrpc": "2.0", "id": rid, "error": {
                                     "code": -32001,
@@ -4711,9 +4765,11 @@ class _MockSupervisoryRpcServer:
                                 }}
                             else:
                                 raw = params.get("json")
+                                is_dry_run = bool(params.get("dry_run", False))
                                 invalid_reason = ""
                                 doc = None
-                                if set(params.keys()) != {"json"} or not isinstance(raw, str) or not (1 <= len(raw.encode("utf-8")) <= 65536):
+                                unknown_keys = set(params.keys()) - {"json", "dry_run"}
+                                if unknown_keys or not isinstance(raw, str) or not (1 <= len(raw.encode("utf-8")) <= 65536):
                                     invalid_reason = "Expected params.json string (1..65536 bytes)"
                                 else:
                                     try:
@@ -4730,7 +4786,26 @@ class _MockSupervisoryRpcServer:
                                             invalid_reason = f"'{list_key}' must be an array"
                                             break
                                 if invalid_reason:
+                                    if is_dry_run:
+                                        self.dry_run_rejected_count += 1
                                     resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": invalid_reason}}
+                                elif is_dry_run:
+                                    self.dry_run_passed_count += 1
+                                    doc_zones = [dict(z) for z in (doc.get("pitch_zones") or []) if isinstance(z, dict)] if isinstance(doc.get("pitch_zones"), list) else self.pitch_zones
+                                    doc_emitters = [dict(e) for e in (doc.get("particle_emitters") or []) if isinstance(e, dict)] if isinstance(doc.get("particle_emitters"), list) else self.emitter_profiles
+                                    lights_cnt = len(self.ecs_point_lights) + len(self.ecs_spot_lights)
+                                    resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                        "ok": True,
+                                        "accepted": False,
+                                        "dry_run": True,
+                                        "rules_count": len(doc.get("rules") or []),
+                                        "pitch_zones_count": len(doc_zones),
+                                        "emitters_count": len(doc_emitters),
+                                        "keyframes_count": len(doc.get("lighting_schedule") or []),
+                                        "would_apply_lights": lights_cnt,
+                                        "lights_count": lights_cnt,
+                                        "shader_valid": True,
+                                    }}
                                 else:
                                     if isinstance(doc.get("pitch_zones"), list):
                                         self.pitch_zones = [dict(z) for z in doc["pitch_zones"] if isinstance(z, dict)]
@@ -4758,14 +4833,28 @@ class _MockSupervisoryRpcServer:
                         elif method == "reload_mod_pack":
                             if not self.supports_reload_mod_pack:
                                 resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
+                            elif "dry_run" in params and not isinstance(params.get("dry_run"), bool):
+                                self.dry_run_rejected_count += 1
+                                resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "reload_mod_pack dry_run must be a boolean"}}
                             elif self.original_rules_locked and self.reload_lockout_when_locked:
                                 resp = {"jsonrpc": "2.0", "id": rid, "error": {
                                     "code": -32001,
                                     "message": "Locked out in Classic Original gameplay rules mode",
                                 }}
+                            elif bool(params.get("dry_run", False)):
+                                self.dry_run_passed_count += 1
+                                resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                    "ok": True,
+                                    "dry_run": True,
+                                    "reloaded": False,
+                                    "rolled_back": False,
+                                    "error": "",
+                                    "changed_files": ["manifest.json", "shader_preset.json"],
+                                }}
                             elif self.reload_response is not None:
                                 resp = {"jsonrpc": "2.0", "id": rid, "result": dict(self.reload_response)}
                             else:
+                                self.hot_reload_generation += 1
                                 resp = {"jsonrpc": "2.0", "id": rid, "result": {
                                     "reloaded": True,
                                     "rolled_back": False,
@@ -4925,7 +5014,11 @@ class _MockSupervisoryRpcServer:
                                                 "render_layers": dict(self.render_layers),
                                             }}
                             elif method == "set_custom_shader":
-                                if "shader_name" in params:
+                                if "dry_run" in params and not isinstance(params.get("dry_run"), bool):
+                                    self.dry_run_rejected_count += 1
+                                    resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "set_custom_shader dry_run must be a boolean"}}
+                                elif "shader_name" in params:
+                                    is_dry_run = bool(params.get("dry_run", False))
                                     sname = str(params.get("shader_name") or "")
                                     stem = sname[:-5] if len(sname) > 5 and sname.endswith(".glsl") else sname
                                     bad_name = (not stem) or ("/" in sname) or ("\\" in sname) or (".." in sname)
@@ -4934,9 +5027,21 @@ class _MockSupervisoryRpcServer:
                                         None,
                                     )
                                     if match is None:
+                                        if is_dry_run:
+                                            self.dry_run_rejected_count += 1
                                         resp = {"jsonrpc": "2.0", "id": rid, "error": {
                                             "code": -32602,
                                             "message": f"Invalid mod shader_name: {sname}",
+                                        }}
+                                    elif is_dry_run:
+                                        self.dry_run_passed_count += 1
+                                        resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                            "ok": True,
+                                            "accepted": False,
+                                            "dry_run": True,
+                                            "validation_ok": True,
+                                            "shader_valid": True,
+                                            "path": str(match["path"]),
                                         }}
                                     else:
                                         self.custom_shader_active = True
@@ -4948,15 +5053,27 @@ class _MockSupervisoryRpcServer:
                                             "path": self.custom_shader_path,
                                         }}
                                 else:
+                                    is_dry_run = bool(params.get("dry_run", False))
                                     cpath = str(params.get("path") or "<inline>")
-                                    self.custom_shader_active = True
-                                    self.custom_shader_path = cpath
-                                    self.custom_shader_last_error = ""
-                                    resp = {"jsonrpc": "2.0", "id": rid, "result": {
-                                        "accepted": True,
-                                        "validation_ok": True,
-                                        "path": cpath,
-                                    }}
+                                    if is_dry_run:
+                                        self.dry_run_passed_count += 1
+                                        resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                            "ok": True,
+                                            "accepted": False,
+                                            "dry_run": True,
+                                            "validation_ok": True,
+                                            "shader_valid": True,
+                                            "path": cpath,
+                                        }}
+                                    else:
+                                        self.custom_shader_active = True
+                                        self.custom_shader_path = cpath
+                                        self.custom_shader_last_error = ""
+                                        resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                            "accepted": True,
+                                            "validation_ok": True,
+                                            "path": cpath,
+                                        }}
                             elif method == "reset_profiler_metrics":
                                 if isinstance(params, dict) and params:
                                     resp = {"jsonrpc": "2.0", "id": rid, "error": {
@@ -5862,6 +5979,100 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
             trace = client.get_event_trace()
             self.assertEqual(trace["rule_diagnostics"]["last_fired_rule_id"], "late_clutch_overdrive")
             self.assertGreater(trace["rule_diagnostics"]["total_rule_fires"], 0)
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint6_wave_c_dry_run_incremental_replay_fx_and_manifest_contract(self):
+        srv_orig = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv_orig.port)
+            rfx_orig = client.export_replay_fx_json(since_sequence=10, limit=2)
+            self.assertEqual(rfx_orig["replay_fx_capacity"], 128)
+            self.assertEqual(rfx_orig["total_buffered"], 4)
+            self.assertEqual(rfx_orig["keyframe_count"], 2)
+            doc_orig = json.loads(rfx_orig["json"])
+            self.assertEqual([kf["sequence"] for kf in doc_orig["keyframes"]], [20, 30])
+            with self.assertRaises(studio.SupervisoryRpcError) as lock_dr:
+                client.import_fx_scene_json('{"schema_version": 1}', dry_run=True)
+            self.assertTrue(lock_dr.exception.is_original_locked_out)
+        finally:
+            client.disconnect()
+            srv_orig.close()
+
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            client.connect("127.0.0.1", srv.port)
+            mf = client.get_foundation_manifest()
+            self.assertEqual(mf["replay_fx_capacity"], 128)
+            self.assertEqual(mf["rule_count"], 8)
+            self.assertEqual(mf["required_zone_rule_count"], 1)
+            self.assertEqual(mf["pool_caps"]["particles"], 1024)
+            self.assertIn("u_boss_intensity", mf["sandbox_shader_uniforms"])
+
+            with self.assertRaises(studio.SupervisoryRpcError) as bad_rfx:
+                client.export_replay_fx_json(limit=0)
+            self.assertEqual(bad_rfx.exception.code, -32602)
+
+            d0 = client.get_ecs_entity_summary()["fx_scene_digest"]
+            before_zones = list(srv.pitch_zones)
+            scene_doc = json.loads(client.export_fx_scene_json()["json"])
+            scene_doc["pitch_zones"].append({
+                "id": "dry_run_only_zone",
+                "min_x": 16,
+                "max_x": 64,
+                "min_y": 32,
+                "max_y": 96,
+                "require_possession": False,
+                "cooldown_frames": 20,
+                "archetype": "overdrive_aura",
+                "emitter_id": "gold_spark_burst",
+                "enabled": True,
+            })
+            dr_ok = client.import_fx_scene_json(json.dumps(scene_doc), dry_run=True)
+            self.assertTrue(dr_ok["ok"])
+            self.assertFalse(dr_ok["accepted"])
+            self.assertTrue(dr_ok["dry_run"])
+            self.assertEqual(srv.pitch_zones, before_zones)
+            self.assertEqual(client.get_ecs_entity_summary()["fx_scene_digest"], d0)
+
+            with self.assertRaises(studio.SupervisoryRpcError) as dr_bad:
+                client.import_fx_scene_json("{malformed_dry_run", dry_run=True)
+            self.assertEqual(dr_bad.exception.code, -32602)
+            self.assertEqual(srv.pitch_zones, before_zones)
+            self.assertEqual(client.get_ecs_entity_summary()["fx_scene_digest"], d0)
+
+            shader_before = client.get_telemetry()["custom_shader"]
+            sh_dr = client.set_custom_shader(shader_name="night_stadium_bloom.glsl", dry_run=True)
+            self.assertTrue(sh_dr["dry_run"])
+            self.assertFalse(sh_dr["accepted"])
+            self.assertTrue(sh_dr["validation_ok"])
+            self.assertEqual(client.get_telemetry()["custom_shader"]["active"], shader_before["active"])
+            self.assertEqual(client.get_telemetry()["custom_shader"]["path"], shader_before["path"])
+
+            gen_before = client.get_telemetry()["hot_reload"]["generation"]
+            rl_dr = client.reload_mod_pack(Path("examples") / "rebirth_showcase_kit", dry_run=True)
+            self.assertTrue(rl_dr["dry_run"])
+            self.assertFalse(rl_dr["reloaded"])
+            self.assertEqual(client.get_telemetry()["hot_reload"]["generation"], gen_before)
+            hr_after = client.get_telemetry()["hot_reload"]
+            self.assertGreaterEqual(hr_after["dry_run_passed_count"], 3)
+            self.assertGreaterEqual(hr_after["dry_run_rejected_count"], 1)
         finally:
             client.disconnect()
             srv.close()
@@ -9085,6 +9296,94 @@ class QtSmokeTests(unittest.TestCase):
             sw.disconnect_client()
             self.assertEqual(sw.timeline_status_label.toolTip(), "")
             self.assertEqual(sw.script_hooks_label.toolTip(), "")
+            srv.close()
+
+    def test_qt_sprint6_wave_c_dry_run_button_badge_and_manifest_inspector(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            self.app.processEvents()
+
+            ecs_txt = sw.ecs_inspector_label.text()
+            self.assertIn("replay_cap=128", ecs_txt)
+            self.assertIn("active_rules=8", ecs_txt)
+            self.assertIn("req_zone=1", ecs_txt)
+            self.assertIn("sandbox_u=4", ecs_txt)
+            self.assertIn("caps(pl:32/", ecs_txt)
+            self.assertIn("sandbox_shader_uniforms:", sw.ecs_inspector_label.toolTip())
+            self.assertIn("pool_caps:", sw.ecs_inspector_label.toolTip())
+
+            digest_before = srv._fx_scene_digest()
+            before_zones = list(srv.pitch_zones)
+
+            # Clicking the new Validate FX Scene (Dry-Run) button validates without mutating live FX
+            sw.dry_run_fx_scene_button.click()
+            self.app.processEvents()
+            self.assertIn("Dry-Run PASS", sw.dry_run_status_label.text())
+            self.assertIn("no live state mutated", sw.dry_run_status_label.text())
+            self.assertEqual(srv._fx_scene_digest(), digest_before)
+            self.assertEqual(srv.pitch_zones, before_zones)
+
+            # File-based dry-run via import_fx_scene_from_path(..., dry_run=True) & malformed reject
+            with tempfile.TemporaryDirectory() as tmp:
+                good_file = Path(tmp) / "valid_scene.json"
+                bad_file = Path(tmp) / "broken_scene.json"
+                good_file.write_text(
+                    json.dumps({
+                        "schema_version": 1,
+                        "pitch_zones": [
+                            {
+                                "id": "temporary_preview_only",
+                                "min_x": 32,
+                                "max_x": 96,
+                                "min_y": 32,
+                                "max_y": 96,
+                                "require_possession": False,
+                                "cooldown_frames": 24,
+                                "archetype": "overdrive_aura",
+                                "emitter_id": "gold_spark_burst",
+                                "enabled": True,
+                            }
+                        ],
+                    }),
+                    encoding="utf-8",
+                )
+                bad_file.write_text("{invalid_fx_json", encoding="utf-8")
+
+                res_ok = sw.import_fx_scene_from_path(good_file, dry_run=True)
+                self.assertTrue(res_ok["ok"])
+                self.assertTrue(res_ok["dry_run"])
+                self.assertEqual(srv.pitch_zones, before_zones)
+                self.assertEqual(srv._fx_scene_digest(), digest_before)
+
+                res_bad = sw.import_fx_scene_from_path(bad_file, dry_run=True)
+                self.assertFalse(res_bad["ok"])
+                self.assertEqual(res_bad["code"], -32602)
+                self.assertIn("Dry-Run FAIL (-32602)", sw.dry_run_status_label.text())
+                self.assertEqual(srv._fx_scene_digest(), digest_before)
+
+            sw.refresh_telemetry()
+            self.app.processEvents()
+            self.assertIn("dry_run(pass=", sw.hot_reload_telemetry_label.text())
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            self.assertEqual(sw.dry_run_status_label.text(), "Dry-Run: -")
             srv.close()
 
 
