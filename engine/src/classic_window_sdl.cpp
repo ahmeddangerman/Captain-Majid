@@ -2517,13 +2517,27 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                                     match.tactics_ui.tab==ClassicTacticsTab::substitution)
             ? match.tactics_ui.cursor_slot
             : (field.ball_owner<=10u ? field.ball_owner : std::uint8_t{10});
-        for(const auto& d : classic_formation_diagram_dots(form,rtl)) {
+        const auto& dots=classic_formation_diagram_dots(form,rtl);
+        const auto kits=resolve_classic_active_team_kits(match.sprite_renderer,state);
+        const auto links=build_classic_tactics_formation_links(dots);
+        for(const auto& lk:links) {
+            const int x0=p_x+4+static_cast<int>(dots[lk.from_index].nx*static_cast<float>(p_w-8));
+            const int y0=p_y+4+static_cast<int>(dots[lk.from_index].ny*static_cast<float>(p_h-8));
+            const int x1=p_x+4+static_cast<int>(dots[lk.to_index].nx*static_cast<float>(p_w-8));
+            const int y1=p_y+4+static_cast<int>(dots[lk.to_index].ny*static_cast<float>(p_h-8));
+            if(lk.spine_link)SDL_SetRenderDrawColor(renderer,214,204,132,255);
+            else SDL_SetRenderDrawColor(renderer,124,214,176,255);
+            SDL_RenderDrawLine(renderer,x0,y0,x1,y1);
+        }
+        const auto to_sdl=[](ClassicRgbaColor c) { return SDL_Color{c.r,c.g,c.b,255}; };
+        for(const auto& d : dots) {
             const int dx=p_x+4+static_cast<int>(d.nx*static_cast<float>(p_w-8));
             const int dy=p_y+4+static_cast<int>(d.ny*static_cast<float>(p_h-8));
             const bool hi=(d.slot==hi_slot);
-            const SDL_Color fcol=hi ? gold : (d.is_gk ? SDL_Color{72,216,174,255} : SDL_Color{88,188,246,255});
-            disc(renderer,dx,dy,hi ? 6 : 5,hi ? paper : ink);
-            disc(renderer,dx,dy,hi ? 5 : 4,fcol);
+            const ClassicRgbaColor kit_fill=d.is_gk ? kits.home.keeper_jersey : kits.home.jersey_primary;
+            const ClassicRgbaColor kit_trim=d.is_gk ? kits.home.keeper_accent : kits.home.jersey_secondary;
+            disc(renderer,dx,dy,hi ? 7 : 6,hi ? gold : to_sdl(kit_trim));
+            disc(renderer,dx,dy,hi ? 5 : 4,to_sdl(kit_fill));
         }
         cache.draw_label(renderer,pick_wide(match.language,L"Formation",L"\u0627\u0644\u062E\u0637\u0629",L"\u9663\u5F62"),
                          "Form",info_x,my+16,info_w,18,12,gold,true,rtl,true,false);
@@ -2707,6 +2721,10 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             fill(renderer,fx,bar_y,fw,bar_h,xp_v.leveled_up ? SDL_Color{72,216,148,255} : SDL_Color{84,192,232,255});
             const int tip_x=rtl ? fx : (fx+fw-std::min(3,fw));
             fill(renderer,tip_x,bar_y,std::min(3,fw),bar_h,gold);
+        }
+        for(const int pct_mark:{25,50,75}) {
+            const int tx=bar_x+(bar_w*pct_mark)/100;
+            fill(renderer,tx,bar_y+1,1,bar_h-2,SDL_Color{210,228,236,160});
         }
         outline(renderer,{bar_x,bar_y,bar_w,bar_h},bd_col);
 
@@ -3577,16 +3595,26 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                 if(!ms.display_left_shot_accuracy_badge.empty()) {
                     const int la_x=l_x+side_w-acc_w;
                     fill(renderer,la_x,hdr_y,acc_w,16,SDL_Color{20,44,60,255});
+                    if(const auto lacc=rtl ? ms.away_shot_accuracy_pct : ms.home_shot_accuracy_pct) {
+                        const int aw=(std::max(0,acc_w-4)*static_cast<int>(std::min<std::uint8_t>(*lacc,100u)))/100;
+                        const int ax=rtl ? (la_x+acc_w-2-aw) : (la_x+2);
+                        fill(renderer,ax,hdr_y+13,aw,2,lh_c);
+                    }
                     outline(renderer,{la_x,hdr_y,acc_w,16},lh_c);
                     cache.draw_label(renderer,ms.display_left_shot_accuracy_badge,ascii_text(ms.display_left_shot_accuracy_badge),
-                                     la_x+2,hdr_y+1,acc_w-4,14,10,lh_c,true,rtl,true,false);
+                                     la_x+2,hdr_y+1,acc_w-4,13,10,lh_c,true,rtl,true,false);
                 }
                 cache.draw_label(renderer,ms.shot_accuracy_section_label,"Shot Acc",m_x,hdr_y+1,mid_w,14,10,gold,true,rtl,true,false);
                 if(!ms.display_right_shot_accuracy_badge.empty()) {
                     fill(renderer,r_x,hdr_y,acc_w,16,SDL_Color{20,44,60,255});
+                    if(const auto racc=rtl ? ms.home_shot_accuracy_pct : ms.away_shot_accuracy_pct) {
+                        const int aw=(std::max(0,acc_w-4)*static_cast<int>(std::min<std::uint8_t>(*racc,100u)))/100;
+                        const int ax=rtl ? (r_x+acc_w-2-aw) : (r_x+2);
+                        fill(renderer,ax,hdr_y+13,aw,2,rh_c);
+                    }
                     outline(renderer,{r_x,hdr_y,acc_w,16},rh_c);
                     cache.draw_label(renderer,ms.display_right_shot_accuracy_badge,ascii_text(ms.display_right_shot_accuracy_badge),
-                                     r_x+2,hdr_y+1,acc_w-4,14,10,rh_c,true,rtl,true,false);
+                                     r_x+2,hdr_y+1,acc_w-4,13,10,rh_c,true,rtl,true,false);
                 }
                 cache.draw_label(renderer,ms.display_right_header,"RIGHT",r_x+acc_w+4,hdr_y,hdr_w,16,12,rh_c,true,rtl,true,false);
                 fill(renderer,sx,hdr_y+18,sw,1,SDL_Color{80,104,116,255});
@@ -3779,16 +3807,37 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                     outline(renderer,{p_x+p_w/2-26,body_y+pitch_box_h/2-26,52,52},SDL_Color{190,224,204,255});
                     outline(renderer,{p_x+2,body_y+pitch_box_h/4,38,pitch_box_h/2},SDL_Color{190,224,204,255});
                     outline(renderer,{p_x+p_w-40,body_y+pitch_box_h/4,38,pitch_box_h/2},SDL_Color{190,224,204,255});
+                    const auto kits=resolve_classic_active_team_kits(match.sprite_renderer,state);
+                    const auto links=build_classic_tactics_formation_links(tv.markers);
+                    for(const auto& lk:links) {
+                        const int x0=p_x+14+static_cast<int>(tv.markers[lk.from_index].nx*static_cast<float>(p_w-28));
+                        const int y0=body_y+14+static_cast<int>(tv.markers[lk.from_index].ny*static_cast<float>(pitch_box_h-28));
+                        const int x1=p_x+14+static_cast<int>(tv.markers[lk.to_index].nx*static_cast<float>(p_w-28));
+                        const int y1=body_y+14+static_cast<int>(tv.markers[lk.to_index].ny*static_cast<float>(pitch_box_h-28));
+                        if(lk.spine_link)SDL_SetRenderDrawColor(renderer,214,204,132,255);
+                        else SDL_SetRenderDrawColor(renderer,124,214,176,255);
+                        SDL_RenderDrawLine(renderer,x0,y0,x1,y1);
+                    }
+                    const auto to_sdl=[](ClassicRgbaColor c) { return SDL_Color{c.r,c.g,c.b,255}; };
                     for(const auto& mk:tv.markers) {
                         const int mx=p_x+14+static_cast<int>(mk.nx*static_cast<float>(p_w-28));
                         const int my=body_y+14+static_cast<int>(mk.ny*static_cast<float>(pitch_box_h-28));
                         const int r=mk.is_gk ? 10 : (mk.is_captain ? 10 : 9);
+                        const ClassicRgbaColor kit_fill=mk.is_gk ? kits.home.keeper_jersey : kits.home.jersey_primary;
+                        const ClassicRgbaColor kit_trim=mk.is_gk ? kits.home.keeper_accent : kits.home.jersey_secondary;
+                        const SDL_Color txt_col=classic_rgba_is_light(kit_fill) ? ink : SDL_Color{255,255,255,255};
                         if(mk.is_captain)disc(renderer,mx,my,r+3,gold);
-                        disc(renderer,mx,my,r+1,paper);
-                        disc(renderer,mx,my,r,mk.is_gk ? SDL_Color{38,208,166,255} : SDL_Color{48,124,224,255});
+                        disc(renderer,mx,my,r+1,to_sdl(kit_trim));
+                        disc(renderer,mx,my,r,to_sdl(kit_fill));
                         cache.draw_label(renderer,mk.shirt_label,ascii_text(mk.shirt_label),mx-r,my-6,r*2,12,9,
-                                         SDL_Color{255,255,255,255},true,rtl,true,false);
+                                         txt_col,true,rtl,true,false);
                     }
+                    const int sw_x=rtl ? (p_x+5) : (p_x+p_w-31);
+                    const int sw_y=body_y+4;
+                    fill(renderer,sw_x,sw_y,10,10,to_sdl(kits.home.jersey_primary));
+                    outline(renderer,{sw_x,sw_y,10,10},paper);
+                    fill(renderer,sw_x+12,sw_y,10,10,to_sdl(kits.home.jersey_secondary));
+                    outline(renderer,{sw_x+12,sw_y,10,10},paper);
                     fill(renderer,p_x,body_y+pitch_box_h+4,p_w,17,SDL_Color{18,46,60,255});
                     outline(renderer,{p_x,body_y+pitch_box_h+4,p_w,17},SDL_Color{88,164,148,255});
                     cache.draw_label(renderer,tv.attack_direction_label,"ATTACK DIRECTION",p_x+4,body_y+pitch_box_h+5,p_w-8,15,10,
@@ -4977,44 +5026,69 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
     }
     if(match.extras.stats_drawer().active()) {
         const auto snap=match.extras.stats_drawer().build_snapshot(state,match.stats,match.flow,match.language);
+        const auto xp_sd=match.extras.build_xp_progression_card(
+            state,match.flow,match.content,match.language,match.mod_manager.name_overrides(match.language));
         const int bx=pitch.x+16,by=pitch.y+10,bw=pitch.w-32,bh=pitch.h-20;
         fill(renderer,bx,by,bw,bh,ink);
         outline(renderer,{bx,by,bw,bh},gold);
         outline(renderer,{bx+3,by+3,bw-6,bh-6},paper);
         cache.draw_label(renderer,snap.title,"MATCH STATS & CAMPAIGN (F12)",
-                         bx+14,by+6,bw-28,20,14,gold,true,rtl,true,false);
+                         bx+14,by+6,bw-28,18,13,gold,true,rtl,true,false);
         cache.draw_label(renderer,snap.campaign_line,"Stage Campaign",
-                         bx+16,by+26,bw-32,16,11,paper,true,rtl,true,false);
+                         bx+16,by+24,bw-32,14,10,paper,true,rtl,true,false);
+        {
+            const int xbar_x=bx+18,xbar_y=by+39,xbar_w=bw-36,xbar_h=6;
+            fill(renderer,xbar_x,xbar_y,xbar_w,xbar_h,SDL_Color{16,38,52,255});
+            const int xfw=(xbar_w*static_cast<int>(xp_sd.progress_pct))/100;
+            if(xfw>0) {
+                const int xfx=rtl ? (xbar_x+xbar_w-xfw) : xbar_x;
+                fill(renderer,xfx,xbar_y,xfw,xbar_h,SDL_Color{72,216,148,255});
+                fill(renderer,rtl ? xfx : (xfx+xfw-std::min(3,xfw)),xbar_y,std::min(3,xfw),xbar_h,gold);
+            }
+            outline(renderer,{xbar_x,xbar_y,xbar_w,xbar_h},SDL_Color{88,168,142,255});
+        }
         const int col_w=104;
         const int hx=rtl ? (bx+bw-18-col_w) : (bx+18);
         const int ax=rtl ? (bx+18) : (bx+bw-18-col_w);
         const int mid_x=bx+18+col_w+6;
         const int mid_w=bw-36-col_w*2-12;
-        cache.draw_label(renderer,snap.home_header,"HOME",hx,by+44,col_w,16,11,SDL_Color{122,208,248,255},true,rtl,true,false);
-        cache.draw_label(renderer,snap.away_header,"AWAY",ax,by+44,col_w,16,11,SDL_Color{255,156,144,255},true,rtl,true,false);
+        cache.draw_label(renderer,snap.home_header,"HOME",hx,by+47,col_w,14,10,SDL_Color{122,208,248,255},true,rtl,true,false);
+        cache.draw_label(renderer,snap.away_header,"AWAY",ax,by+47,col_w,14,10,SDL_Color{255,156,144,255},true,rtl,true,false);
         const std::string avg_s=std::to_string(snap.home_avg_stamina)+" vs "+std::to_string(snap.away_avg_stamina);
         cache.draw_label(renderer,std::wstring(avg_s.begin(),avg_s.end()),avg_s,
-                         mid_x,by+44,mid_w,16,10,paper,false,false,true,false);
+                         mid_x,by+47,mid_w,14,10,paper,false,false,true,false);
+        {
+            const int sy=by+62,sbh=5;
+            const int hsw=(col_w*static_cast<int>(snap.home_stamina_pct))/100;
+            const int asw=(col_w*static_cast<int>(snap.away_stamina_pct))/100;
+            fill(renderer,hx,sy,col_w,sbh,SDL_Color{24,44,58,255});
+            fill(renderer,rtl ? (hx+col_w-hsw) : hx,sy,hsw,sbh,SDL_Color{84,196,154,255});
+            outline(renderer,{hx,sy,col_w,sbh},gold);
+            fill(renderer,ax,sy,col_w,sbh,SDL_Color{24,44,58,255});
+            fill(renderer,rtl ? (ax+col_w-asw) : ax,sy,asw,sbh,SDL_Color{224,112,96,255});
+            outline(renderer,{ax,sy,col_w,sbh},gold);
+        }
         const int row_h=16;
         for(std::size_t idx=0;idx<snap.rows.size() && idx<6u;++idx) {
-            const int ry=by+64+static_cast<int>(idx)*row_h;
-            fill(renderer,bx+16,ry,bw-32,row_h-2,SDL_Color{22,48,64,255});
-            const int bar_y=ry+row_h-4;
+            const int ry=by+70+static_cast<int>(idx)*row_h;
+            fill(renderer,bx+16,ry,bw-32,row_h-1,SDL_Color{22,48,64,255});
+            const int bar_y=ry+row_h-5;
             const int bar_w=bw-40;
             const int h_bw=(bar_w*static_cast<int>(snap.rows[idx].home_pct))/100;
             if(rtl) {
-                fill(renderer,bx+20,bar_y,bar_w-h_bw,2,SDL_Color{218,108,94,255});
-                fill(renderer,bx+20+(bar_w-h_bw),bar_y,h_bw,2,SDL_Color{92,196,240,255});
+                fill(renderer,bx+20,bar_y,bar_w-h_bw,4,SDL_Color{218,108,94,255});
+                fill(renderer,bx+20+(bar_w-h_bw),bar_y,h_bw,4,SDL_Color{92,196,240,255});
             } else {
-                fill(renderer,bx+20,bar_y,h_bw,2,SDL_Color{92,196,240,255});
-                fill(renderer,bx+20+h_bw,bar_y,bar_w-h_bw,2,SDL_Color{218,108,94,255});
+                fill(renderer,bx+20,bar_y,h_bw,4,SDL_Color{92,196,240,255});
+                fill(renderer,bx+20+h_bw,bar_y,bar_w-h_bw,4,SDL_Color{218,108,94,255});
             }
+            fill(renderer,bx+20+bar_w/2,bar_y-1,1,6,gold);
             cache.draw_label(renderer,snap.rows[idx].home_val,ascii_text(snap.rows[idx].home_val),
-                             hx,ry,col_w,13,10,SDL_Color{142,218,255,255},true,false,true,false);
+                             hx,ry,col_w,11,9,SDL_Color{142,218,255,255},true,false,true,false);
             cache.draw_label(renderer,snap.rows[idx].label,"Stat",
-                             mid_x,ry,mid_w,13,10,paper,false,rtl,true,false);
+                             mid_x,ry,mid_w,11,9,paper,false,rtl,true,false);
             cache.draw_label(renderer,snap.rows[idx].away_val,ascii_text(snap.rows[idx].away_val),
-                             ax,ry,col_w,13,10,SDL_Color{255,168,156,255},true,false,true,false);
+                             ax,ry,col_w,11,9,SDL_Color{255,168,156,255},true,false,true,false);
         }
         {
             const std::uint8_t h_slot=field.ball_owner<11u ? field.ball_owner : std::uint8_t{10u};

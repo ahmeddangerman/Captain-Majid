@@ -5646,6 +5646,42 @@ void test_sprint4_wave_d_pitch_clip_and_weather_zone_telemetry() {
     rt.shutdown();
 }
 
+void test_sprint5_wave_a_kit_tactics_links_and_contrast() {
+    ++g_groups;
+
+    captain::MatchRuntimeState st{};
+    const auto def_kits = captain::resolve_classic_active_team_kits(std::nullopt, st);
+    CHECK(def_kits.home.team_id == 0u);
+    CHECK(def_kits.away.team_id == 3u);
+    CHECK(captain::classic_rgba_is_light(def_kits.home.jersey_primary));
+    CHECK(!captain::classic_rgba_is_light(def_kits.home.jersey_secondary));
+
+    std::optional<captain::ClassicSpritePackRenderer> sr;
+    sr.emplace();
+    captain::ClassicTeamKit custom = def_kits.home;
+    custom.jersey_primary = captain::ClassicRgbaColor{240u, 130u, 40u, 255u};
+    custom.jersey_secondary = captain::ClassicRgbaColor{24u, 36u, 52u, 255u};
+    custom.keeper_jersey = captain::ClassicRgbaColor{224u, 67u, 62u, 255u};
+    sr->set_custom_team_kit(0u, false, custom);
+    const auto loaded_kits = captain::resolve_classic_active_team_kits(sr, st);
+    CHECK(loaded_kits.home.jersey_primary.r == 240u && loaded_kits.home.jersey_primary.g == 130u);
+    CHECK(loaded_kits.home.keeper_jersey.r == 224u);
+
+    for (std::uint8_t form = 0u; form < 4u; ++form) {
+        for (const bool rtl : {false, true}) {
+            const auto dots = captain::classic_formation_diagram_dots(form, rtl);
+            const auto links = captain::build_classic_tactics_formation_links(dots);
+            CHECK(links.size() >= 8u);
+            std::size_t spine_cnt = 0u;
+            for (const auto& lk : links) {
+                CHECK(lk.from_index < 11u && lk.to_index < 11u);
+                if (lk.spine_link) ++spine_cnt;
+            }
+            CHECK(spine_cnt == 3u);
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -5715,6 +5751,7 @@ int main() {
         test_sprint4_wave_b_chromatic_emitters_and_duck_bar();
         test_sprint4_wave_c_balanced_lighting_wireframes_and_hud_badge();
         test_sprint4_wave_d_pitch_clip_and_weather_zone_telemetry();
+        test_sprint5_wave_a_kit_tactics_links_and_contrast();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

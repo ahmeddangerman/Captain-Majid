@@ -2700,4 +2700,82 @@ inline bool attach_classic_mod_pack_with_showcase_glsl(
     return true;
 }
 
+struct ClassicActiveTeamKits {
+    ClassicTeamKit home{};
+    ClassicTeamKit away{};
+};
+
+inline ClassicActiveTeamKits resolve_classic_active_team_kits(
+    const std::optional<ClassicSpritePackRenderer>& sprite_renderer,
+    const MatchRuntimeState& state) {
+    const std::uint8_t stage = state.session.experience
+        ? state.session.experience->opponent_stage
+        : std::uint8_t{0u};
+    const std::uint8_t away_id = static_cast<std::uint8_t>(
+        (static_cast<unsigned>(stage) + 3u) % classic_team_kit_count);
+    ClassicActiveTeamKits kits{};
+    if (sprite_renderer.has_value()) {
+        kits.home = sprite_renderer->team_kit(0u, false);
+        kits.away = sprite_renderer->team_kit(away_id, away_id == 0u);
+    } else {
+        kits.home = default_team_kit(0u, false);
+        kits.away = default_team_kit(away_id, away_id == 0u);
+    }
+    return kits;
+}
+
+inline bool classic_rgba_is_light(ClassicRgbaColor c) noexcept {
+    const unsigned luma = (static_cast<unsigned>(c.r) * 299u +
+                           static_cast<unsigned>(c.g) * 587u +
+                           static_cast<unsigned>(c.b) * 114u) / 1000u;
+    return luma >= 150u;
+}
+
+struct ClassicFormationLink {
+    std::size_t from_index = 0u;
+    std::size_t to_index = 0u;
+    bool spine_link = false;
+};
+
+template <typename MarkerContainer>
+inline std::vector<ClassicFormationLink> build_classic_tactics_formation_links(
+    const MarkerContainer& markers) {
+    std::vector<ClassicFormationLink> links;
+    if (markers.size() < 2u) {
+        return links;
+    }
+    std::vector<std::vector<std::size_t>> tiers;
+    for (std::size_t i = 0u; i < markers.size(); ++i) {
+        const float nx = markers[i].nx;
+        std::size_t found = tiers.size();
+        for (std::size_t t = 0u; t < tiers.size(); ++t) {
+            const std::size_t rep = tiers[t].front();
+            if (std::fabs(markers[rep].nx - nx) < 0.06f) {
+                found = t;
+                break;
+            }
+        }
+        if (found == tiers.size()) {
+            tiers.push_back({i});
+        } else {
+            tiers[found].push_back(i);
+        }
+    }
+    for (auto& tier : tiers) {
+        std::sort(tier.begin(), tier.end(), [&](std::size_t a, std::size_t b) {
+            return markers[a].ny < markers[b].ny;
+        });
+        for (std::size_t k = 1u; k < tier.size(); ++k) {
+            links.push_back(ClassicFormationLink{tier[k - 1u], tier[k], false});
+        }
+    }
+    for (std::size_t t = 1u; t < tiers.size(); ++t) {
+        const auto& prev_t = tiers[t - 1u];
+        const auto& cur_t = tiers[t];
+        links.push_back(ClassicFormationLink{
+            prev_t[prev_t.size() / 2u], cur_t[cur_t.size() / 2u], true});
+    }
+    return links;
+}
+
 } // namespace captain

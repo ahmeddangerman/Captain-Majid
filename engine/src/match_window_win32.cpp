@@ -1302,14 +1302,35 @@ void render_classic_tactics_panel(HDC dc,const App& app,const MatchRuntimeState&
    outline(dc,p_x+1,p_y+p_h/4,22,p_h/2,RGB(190,224,204),1);
    outline(dc,p_x+p_w-23,p_y+p_h/4,22,p_h/2,RGB(190,224,204),1);
    const auto dots=classic_formation_diagram_dots(shape.formation,rtl);
+   const auto kits=resolve_classic_active_team_kits(app.sprite_renderer,state);
+   const auto links=build_classic_tactics_formation_links(dots);
+   {
+    const auto lp_spine=CreatePen(PS_SOLID,1,RGB(214,204,132));
+    const auto lp_tier=CreatePen(PS_SOLID,1,RGB(124,214,176));
+    const auto op=SelectObject(dc,lp_tier);
+    for(const auto& lk:links) {
+     SelectObject(dc,lk.spine_link ? lp_spine : lp_tier);
+     const int x0=p_x+4+static_cast<int>(dots[lk.from_index].nx*static_cast<float>(p_w-8));
+     const int y0=p_y+4+static_cast<int>(dots[lk.from_index].ny*static_cast<float>(p_h-8));
+     const int x1=p_x+4+static_cast<int>(dots[lk.to_index].nx*static_cast<float>(p_w-8));
+     const int y1=p_y+4+static_cast<int>(dots[lk.to_index].ny*static_cast<float>(p_h-8));
+     MoveToEx(dc,x0,y0,nullptr);
+     LineTo(dc,x1,y1);
+    }
+    SelectObject(dc,op);
+    DeleteObject(lp_spine);
+    DeleteObject(lp_tier);
+   }
+   const auto to_rgb=[](ClassicRgbaColor c) { return RGB(c.r,c.g,c.b); };
    for(const auto& d : dots) {
     const int dx=p_x+4+static_cast<int>(d.nx*static_cast<float>(p_w-8));
     const int dy=p_y+4+static_cast<int>(d.ny*static_cast<float>(p_h-8));
     const bool hi=(d.slot==inspect_slot);
     const int r=hi ? 5 : 4;
-    const COLORREF fill_col=hi ? gold : (d.is_gk ? RGB(72,216,174) : RGB(88,188,246));
+    const COLORREF fill_col=to_rgb(d.is_gk ? kits.home.keeper_jersey : kits.home.jersey_primary);
+    const COLORREF trim_col=hi ? gold : to_rgb(d.is_gk ? kits.home.keeper_accent : kits.home.jersey_secondary);
     fill(dc,dx-r,dy-r,r*2,r*2,fill_col);
-    outline(dc,dx-r,dy-r,r*2,r*2,hi ? RGB(255,255,255) : ink,1);
+    outline(dc,dx-r,dy-r,r*2,r*2,trim_col,1);
    }
    const UINT mp_center=DT_TOP|DT_CENTER|(rtl ? DT_RTLREADING : 0);
    label(dc,classic_pick(language,L"Formation",L"الخطة",L"陣形"),info_x,my+10,info_w,18,12,gold,true,mp_center);
@@ -1529,14 +1550,24 @@ void render_classic_match_stats_table(HDC dc,const ClassicMatchStatsSummaryView&
  if(!ms.display_left_shot_accuracy_badge.empty()) {
   const int la_x=left_x+side_w-acc_w;
   fill(dc,la_x,y,acc_w,17,RGB(20,44,60));
+  if(const auto lacc=rtl ? ms.away_shot_accuracy_pct : ms.home_shot_accuracy_pct) {
+   const int aw=(std::max(0,acc_w-4)*static_cast<int>(std::min<std::uint8_t>(*lacc,100u)))/100;
+   const int ax=rtl ? (la_x+acc_w-2-aw) : (la_x+2);
+   fill(dc,ax,y+14,aw,2,l_hdr_col);
+  }
   outline(dc,la_x,y,acc_w,17,l_hdr_col,1);
-  label(dc,ms.display_left_shot_accuracy_badge,la_x+3,y+1,acc_w-6,15,10,l_hdr_col,true,centered,true);
+  label(dc,ms.display_left_shot_accuracy_badge,la_x+3,y+1,acc_w-6,13,10,l_hdr_col,true,centered,true);
  }
  label(dc,ms.shot_accuracy_section_label,mid_x,y+1,mid_w,16,11,gold,true,centered,true);
  if(!ms.display_right_shot_accuracy_badge.empty()) {
   fill(dc,right_x,y,acc_w,17,RGB(20,44,60));
+  if(const auto racc=rtl ? ms.home_shot_accuracy_pct : ms.away_shot_accuracy_pct) {
+   const int aw=(std::max(0,acc_w-4)*static_cast<int>(std::min<std::uint8_t>(*racc,100u)))/100;
+   const int ax=rtl ? (right_x+acc_w-2-aw) : (right_x+2);
+   fill(dc,ax,y+14,aw,2,r_hdr_col);
+  }
   outline(dc,right_x,y,acc_w,17,r_hdr_col,1);
-  label(dc,ms.display_right_shot_accuracy_badge,right_x+3,y+1,acc_w-6,15,10,r_hdr_col,true,centered,true);
+  label(dc,ms.display_right_shot_accuracy_badge,right_x+3,y+1,acc_w-6,13,10,r_hdr_col,true,centered,true);
  }
  label(dc,ms.display_right_header,right_x+acc_w+6,y,hdr_w,18,13,r_hdr_col,true,centered,true);
  y+=19;
@@ -3029,6 +3060,10 @@ void render_classic_xp_card_box(HDC dc,const ClassicXpProgressionView& xp,int bx
   const int tip_x=rtl ? fx : (fx+fw-std::min(4,fw));
   fill(dc,tip_x,bar_y,std::min(4,fw),bar_h,gold);
  }
+ for(const int pct_mark:{25,50,75}) {
+  const int tx=bar_x+(bar_w*pct_mark)/100;
+  fill(dc,tx,bar_y+1,1,bar_h-2,RGB(210,228,236));
+ }
  outline(dc,bar_x,bar_y,bar_w,bar_h,bd_col,1);
 
  label(dc,xp.progress_bar_label,col1_x,by+79,half_w,17,12,paper,true,aligned,true);
@@ -4027,15 +4062,45 @@ void render(HDC dc,const App& app) {
      }
      outline(dc,p_x+2,body_y+pitch_box_h/4,48,pitch_box_h/2,RGB(190,224,204),1);
      outline(dc,p_x+p_w-50,body_y+pitch_box_h/4,48,pitch_box_h/2,RGB(190,224,204),1);
+     const auto kits=resolve_classic_active_team_kits(app.sprite_renderer,state);
+     const auto links=build_classic_tactics_formation_links(tv.markers);
+     {
+      const auto lp_spine=CreatePen(PS_SOLID,1,RGB(214,204,132));
+      const auto lp_tier=CreatePen(PS_SOLID,1,RGB(124,214,176));
+      const auto op=SelectObject(dc,lp_tier);
+      for(const auto& lk:links) {
+       SelectObject(dc,lk.spine_link ? lp_spine : lp_tier);
+       const int x0=p_x+16+static_cast<int>(tv.markers[lk.from_index].nx*static_cast<float>(p_w-32));
+       const int y0=body_y+16+static_cast<int>(tv.markers[lk.from_index].ny*static_cast<float>(pitch_box_h-32));
+       const int x1=p_x+16+static_cast<int>(tv.markers[lk.to_index].nx*static_cast<float>(p_w-32));
+       const int y1=body_y+16+static_cast<int>(tv.markers[lk.to_index].ny*static_cast<float>(pitch_box_h-32));
+       MoveToEx(dc,x0,y0,nullptr);
+       LineTo(dc,x1,y1);
+      }
+      SelectObject(dc,op);
+      DeleteObject(lp_spine);
+      DeleteObject(lp_tier);
+     }
+     const auto to_rgb=[](ClassicRgbaColor c) { return RGB(c.r,c.g,c.b); };
      for(const auto& mk:tv.markers) {
       const int mx=p_x+16+static_cast<int>(mk.nx*static_cast<float>(p_w-32));
       const int my=body_y+16+static_cast<int>(mk.ny*static_cast<float>(pitch_box_h-32));
       const int r=mk.is_gk ? 12 : (mk.is_captain ? 12 : 10);
+      const ClassicRgbaColor kit_fill=mk.is_gk ? kits.home.keeper_jersey : kits.home.jersey_primary;
+      const ClassicRgbaColor kit_trim=mk.is_gk ? kits.home.keeper_accent : kits.home.jersey_secondary;
+      const COLORREF txt_col=classic_rgba_is_light(kit_fill) ? ink : RGB(255,255,255);
       if(mk.is_captain)disc(dc,mx,my,r+3,gold);
-      disc(dc,mx,my,r,mk.is_gk ? RGB(38,208,166) : RGB(48,124,224));
-      outline(dc,mx-r,my-r,r*2,r*2,paper,1);
-      label(dc,mk.shirt_label,mx-r,my-7,r*2,14,10,RGB(255,255,255),true,centered,true);
+      disc(dc,mx,my,r+1,to_rgb(kit_trim));
+      disc(dc,mx,my,r,to_rgb(kit_fill));
+      outline(dc,mx-r,my-r,r*2,r*2,to_rgb(kit_trim),1);
+      label(dc,mk.shirt_label,mx-r,my-7,r*2,14,10,txt_col,true,centered,true);
      }
+     const int sw_x=rtl ? (p_x+6) : (p_x+p_w-36);
+     const int sw_y=body_y+5;
+     fill(dc,sw_x,sw_y,12,12,to_rgb(kits.home.jersey_primary));
+     outline(dc,sw_x,sw_y,12,12,paper,1);
+     fill(dc,sw_x+14,sw_y,12,12,to_rgb(kits.home.jersey_secondary));
+     outline(dc,sw_x+14,sw_y,12,12,paper,1);
      fill(dc,p_x,body_y+pitch_box_h+4,p_w,20,RGB(18,46,60));
      outline(dc,p_x,body_y+pitch_box_h+4,p_w,20,RGB(88,164,148),1);
      label(dc,tv.attack_direction_label,p_x+6,body_y+pitch_box_h+6,p_w-12,16,11,gold,true,centered,true);
@@ -4658,14 +4723,30 @@ void render(HDC dc,const App& app) {
  }
  if(app.extras.stats_drawer().active()) {
   const auto snap=app.extras.stats_drawer().build_snapshot(state,app.classic_stats,app.classic_flow,language);
+  const auto xp_sd=app.extras.build_xp_progression_card(
+   state,app.classic_flow,app.content,language,app.mod_manager.name_overrides(language));
   const int bx=pitch_left+26,by=pitch_y+14,bw=pitch_w-52,bh=pitch_h-28;
   fill(dc,bx,by,bw,bh,ink);
   outline(dc,bx,by,bw,bh,gold,3);
   outline(dc,bx+4,by+4,bw-8,bh-8,paper,1);
-  label(dc,snap.title,bx+18,by+12,bw-36,26,19,gold,true,centered);
-  label(dc,snap.campaign_line,bx+20,by+40,bw-40,22,14,paper,true,centered);
-  label(dc,snap.xp_line,bx+20,by+62,bw-40,20,13,RGB(185,224,202),false,centered);
-  fill(dc,bx+22,by+86,bw-44,1,RGB(80,104,116));
+  label(dc,snap.title,bx+18,by+10,bw-36,24,19,gold,true,centered);
+  label(dc,snap.campaign_line,bx+20,by+36,bw-40,20,14,paper,true,centered);
+  label(dc,snap.xp_line,bx+20,by+56,bw-40,18,12,RGB(185,224,202),false,centered);
+  {
+   const int xbar_x=bx+24,xbar_y=by+76,xbar_w=bw-48,xbar_h=7;
+   fill(dc,xbar_x,xbar_y,xbar_w,xbar_h,RGB(16,38,52));
+   const int xfw=(xbar_w*static_cast<int>(xp_sd.progress_pct))/100;
+   if(xfw>0) {
+    const int xfx=rtl ? (xbar_x+xbar_w-xfw) : xbar_x;
+    fill(dc,xfx,xbar_y,xfw,xbar_h,RGB(72,216,148));
+    fill(dc,rtl ? xfx : (xfx+xfw-std::min(3,xfw)),xbar_y,std::min(3,xfw),xbar_h,gold);
+   }
+   for(const int pct_mark:{25,50,75}) {
+    fill(dc,xbar_x+(xbar_w*pct_mark)/100,xbar_y+1,1,xbar_h-2,RGB(210,228,236));
+   }
+   outline(dc,xbar_x,xbar_y,xbar_w,xbar_h,RGB(88,168,142),1);
+  }
+  fill(dc,bx+22,by+87,bw-44,1,RGB(80,104,116));
   const int col_w=136;
   const int hx=rtl ? (bx+bw-24-col_w) : (bx+24);
   const int ax=rtl ? (bx+24) : (bx+bw-24-col_w);
@@ -4675,11 +4756,13 @@ void render(HDC dc,const App& app) {
   label(dc,snap.away_header,ax,by+92,col_w,22,14,RGB(255,156,144),true,centered);
   label(dc,snap.stamina_label,mid_x,by+92,mid_w,22,13,gold,true,centered);
   const int sy=by+116,bar_h=10;
+  const int h_sw=(col_w*static_cast<int>(snap.home_stamina_pct))/100;
+  const int a_sw=(col_w*static_cast<int>(snap.away_stamina_pct))/100;
   fill(dc,hx,sy,col_w,bar_h,RGB(24,44,58));
-  fill(dc,hx,sy,(col_w*static_cast<int>(snap.home_stamina_pct))/100,bar_h,RGB(84,196,154));
+  fill(dc,rtl ? (hx+col_w-h_sw) : hx,sy,h_sw,bar_h,RGB(84,196,154));
   outline(dc,hx,sy,col_w,bar_h,gold,1);
   fill(dc,ax,sy,col_w,bar_h,RGB(24,44,58));
-  fill(dc,ax,sy,(col_w*static_cast<int>(snap.away_stamina_pct))/100,bar_h,RGB(224,112,96));
+  fill(dc,rtl ? (ax+col_w-a_sw) : ax,sy,a_sw,bar_h,RGB(224,112,96));
   outline(dc,ax,sy,col_w,bar_h,gold,1);
   label(dc,std::to_wstring(snap.home_avg_stamina)+std::wstring(classic_pick(language,L" vs ",L" \u0645\u0642\u0627\u0628\u0644 ",L" \u5BFE "))+std::to_wstring(snap.away_avg_stamina),
    mid_x,sy-4,mid_w,18,12,paper,false,centered);
@@ -4687,19 +4770,20 @@ void render(HDC dc,const App& app) {
   for(std::size_t idx=0;idx<snap.rows.size() && idx<6u;++idx) {
    const int ry=by+134+static_cast<int>(idx)*row_h;
    fill(dc,bx+22,ry,bw-44,row_h-3,RGB(22,48,64));
-   const int bar_y=ry+row_h-6;
+   const int bar_y=ry+row_h-7;
    const int bar_w=bw-52;
    const int h_bw=(bar_w*static_cast<int>(snap.rows[idx].home_pct))/100;
    if(rtl) {
-    fill(dc,bx+26,bar_y,bar_w-h_bw,2,RGB(218,108,94));
-    fill(dc,bx+26+(bar_w-h_bw),bar_y,h_bw,2,RGB(92,196,240));
+    fill(dc,bx+26,bar_y,bar_w-h_bw,5,RGB(218,108,94));
+    fill(dc,bx+26+(bar_w-h_bw),bar_y,h_bw,5,RGB(92,196,240));
    } else {
-    fill(dc,bx+26,bar_y,h_bw,2,RGB(92,196,240));
-    fill(dc,bx+26+h_bw,bar_y,bar_w-h_bw,2,RGB(218,108,94));
+    fill(dc,bx+26,bar_y,h_bw,5,RGB(92,196,240));
+    fill(dc,bx+26+h_bw,bar_y,bar_w-h_bw,5,RGB(218,108,94));
    }
-   label(dc,snap.rows[idx].home_val,hx,ry+1,col_w,15,12,RGB(142,218,255),true,centered,true);
-   label(dc,snap.rows[idx].label,mid_x,ry+1,mid_w,15,12,paper,false,centered,true);
-   label(dc,snap.rows[idx].away_val,ax,ry+1,col_w,15,12,RGB(255,168,156),true,centered,true);
+   fill(dc,bx+26+bar_w/2,bar_y-1,1,7,gold);
+   label(dc,snap.rows[idx].home_val,hx,ry,col_w,14,11,RGB(142,218,255),true,centered,true);
+   label(dc,snap.rows[idx].label,mid_x,ry,mid_w,14,11,paper,false,centered,true);
+   label(dc,snap.rows[idx].away_val,ax,ry,col_w,14,11,RGB(255,168,156),true,centered,true);
   }
   {
    const std::uint8_t h_slot=field.ball_owner<11u ? field.ball_owner : std::uint8_t{10u};

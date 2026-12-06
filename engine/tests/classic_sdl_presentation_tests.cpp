@@ -1896,6 +1896,59 @@ void check_sprint4_wave_d_pitch_clip_and_zone_blend_telemetry(
         gl_ctx.reset();
     }
 }
+
+void check_sprint5_wave_a_kit_tactics_stats_and_xp_gauges(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    // 1. Tactics Formation card renders custom active ClassicTeamKit + formation link lines in EN & AR(RTL).
+    auto m=std::make_unique<Match>();
+    load(*m,options);
+    if(!m->sprite_renderer)m->sprite_renderer.emplace();
+    ClassicTeamKit custom_kit=default_team_kit(0u,false);
+    custom_kit.jersey_primary=ClassicRgbaColor{240u,130u,40u,255u};
+    custom_kit.jersey_secondary=ClassicRgbaColor{72u,216u,255u,255u};
+    custom_kit.keeper_jersey=ClassicRgbaColor{224u,67u,62u,255u};
+    m->sprite_renderer->set_custom_team_kit(0u,false,custom_kit);
+    m->extras.set_preview_tactics(true);
+    for(const auto lang:{ClassicLanguage::english,ClassicLanguage::arabic}) {
+        m->language=lang;
+        draw(renderer,960,*m,false,{},false);
+        SDL_RenderPresent(renderer);
+        const bool is_rtl=(lang==ClassicLanguage::arabic);
+        const int px0=is_rtl ? 359 : 26;
+        require(any_pixel_color(surface,px0,144,px0+575,489,SDL_Color{240,130,40,255}),
+                "Sprint 5 Wave A Tactics pitch missing custom home jersey_primary tokens");
+        require(any_pixel_color(surface,px0,144,px0+575,489,SDL_Color{224,67,62,255}),
+                "Sprint 5 Wave A Tactics pitch missing custom keeper_jersey token");
+        require(any_pixel_color(surface,px0,144,px0+575,489,SDL_Color{124,214,176,255}),
+                "Sprint 5 Wave A Tactics pitch missing formation tier link lines");
+    }
+    m->extras.set_preview_tactics(false);
+
+    // 2. F12 Stats Drawer renders stamina bars, XP campaign gauge, and 5px comparison bars in EN & AR(RTL).
+    for(auto& rp : m->state.session.current.field.roster) {
+        rp.stamina=480u;
+    }
+    m->extras.mutable_stats_drawer().open();
+    for(const auto lang:{ClassicLanguage::english,ClassicLanguage::arabic}) {
+        m->language=lang;
+        draw(renderer,960,*m,false,{},false);
+        SDL_RenderPresent(renderer);
+        const bool is_rtl=(lang==ClassicLanguage::arabic);
+        const int px0=is_rtl ? 359 : 26;
+        require(any_pixel_color(surface,px0+16,154,px0+559,479,SDL_Color{84,196,154,255}),
+                "Sprint 5 Wave A F12 Stats Drawer missing stamina bar");
+        require(any_pixel_color(surface,px0+16,154,px0+559,479,SDL_Color{92,196,240,255}),
+                "Sprint 5 Wave A F12 Stats Drawer missing comparison split bar");
+    }
+    m->extras.mutable_stats_drawer().close();
+
+    // 3. Post-Match XP card renders cleanly with segmented bar ticks.
+    m->extras.set_preview_xp_card(true);
+    draw(renderer,960,*m,false,{},false);
+    SDL_RenderPresent(renderer);
+    require(any_pixel_color(surface,26,300,600,489,gold),
+            "Sprint 5 Wave A XP card missing gold frame/tip");
+}
 }
 
 int main(int argc,char** argv) {
@@ -1983,6 +2036,7 @@ int main(int argc,char** argv) {
         check_sprint4_wave_b_chromatic_emitters_and_duck_bar(renderer.get(),surface.get(),options);
         check_sprint4_wave_c_balanced_lighting_wireframes_and_perf_hud(renderer.get(),surface.get(),options);
         check_sprint4_wave_d_pitch_clip_and_zone_blend_telemetry(renderer.get(),surface.get(),options);
+        check_sprint5_wave_a_kit_tactics_stats_and_xp_gauges(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {
