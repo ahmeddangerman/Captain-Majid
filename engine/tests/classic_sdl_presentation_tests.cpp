@@ -3442,6 +3442,91 @@ void check_sprint9_wave_d_replay_and_save_browser_gl33(SDL_Renderer* renderer,SD
         gl_ctx.reset();
     }
 }
+
+void check_sprint10_wave_a_live_hud_carrier_and_toasts_gl33(SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    fs::path kit_dir=fs::path("examples")/"rebirth_showcase_kit";
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        const fs::path alt=options.pack.parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+        if(fs::exists(alt/"manifest.json"))kit_dir=alt;
+    }
+    Options wa_opts=options;
+    wa_opts.difficulty="story";
+    wa_opts.weather_preview=StadiumWeatherKind::stadium_rain;
+    if(fs::exists(kit_dir/"manifest.json"))wa_opts.mod_pack=kit_dir;
+
+    // 1. EN(LTR): Top-left Weather/Shader toast + bottom-left Carrier Stamina Pill + left scoreboard gold strip.
+    {
+        auto m=std::make_unique<Match>();
+        load(*m,wa_opts);
+        m->language=ClassicLanguage::english;
+        m->state.session.current.field.ball_owner=10u;
+        m->state.session.current.field.roster[10]={1u,7u,720u};
+        present(renderer,960,*m,false,{},false);
+        // Scoreboard left gold edge strip (x=0..2, y=10..90).
+        require(any_pixel_color(surface,0,20,3,80,gold),
+                "Sprint 10 Wave A EN Rebirth scoreboard missing left gold edge strip");
+        // Carrier Pill bottom-left (pitch x=26, y=144, w=575, h=345 -> cr.x=34, cr.y=445) has left gold edge + emerald bar.
+        require(any_pixel_color(surface,34,445,38,482,gold),
+                "Sprint 10 Wave A EN Carrier Stamina Pill missing left gold accent strip");
+        require(any_pixel_color(surface,40,466,140,476,SDL_Color{72,214,148,255}),
+                "Sprint 10 Wave A EN Carrier Stamina Pill missing emerald stamina fill bar");
+        // Weather/Shader Toast top-left (tr.x=36, tr.y=152) has left cyan strip.
+        require(any_pixel_color(surface,36,152,40,188,SDL_Color{96,214,255,255}),
+                "Sprint 10 Wave A EN Weather/Shader Toast missing left cyan accent strip");
+    }
+
+    // 2. AR(RTL) Low-Guts + Overdrive: mirrors Carrier Pill & Weather Toast + low-guts coral red strip.
+    {
+        Options ar_opts=wa_opts;
+        ar_opts.weather_preview=StadiumWeatherKind::golden_overdrive;
+        ar_opts.low_guts_preview=true;
+        auto m=std::make_unique<Match>();
+        load(*m,ar_opts);
+        m->language=ClassicLanguage::arabic;
+        m->state.session.current.field.ball_owner=10u;
+        m->state.session.current.field.roster[10]={1u,7u,55u};
+        present(renderer,960,*m,false,{},false);
+        // Scoreboard right gold edge strip (x=957..959).
+        require(any_pixel_color(surface,956,20,960,80,gold),
+                "Sprint 10 Wave A AR Rebirth scoreboard missing right gold edge strip");
+        // RTL pitch x=359, w=575 -> cr right edge = 359+575-8 = 926; low-guts coral red strip {242,102,96}.
+        require(any_pixel_color(surface,922,445,927,482,SDL_Color{242,102,96,255}),
+                "Sprint 10 Wave A AR Low-Guts Carrier Pill missing right coral-red strip");
+        // RTL toast right edge = 359+575-10 = 924 -> right cyan accent strip.
+        require(any_pixel_color(surface,920,152,925,188,SDL_Color{96,214,255,255}),
+                "Sprint 10 Wave A AR Weather/Shader Toast missing right cyan accent strip");
+    }
+
+    // 3. Live OpenGL 3.3 Core JA Showcase Live HUD pass.
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=wa_opts;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->extras.set_render_check_active(true);
+        gm->language=ClassicLanguage::japanese;
+        gm->state.session.current.field.ball_owner=10u;
+        gm->state.session.current.field.roster[10]={1u,7u,810u};
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        require(any_pixel_color(surface,34,445,38,482,gold),
+                "Sprint 10 Wave A GL33 JA Carrier Pill missing left gold strip");
+        require(any_pixel_color(surface,36,152,40,188,SDL_Color{96,214,255,255}),
+                "Sprint 10 Wave A GL33 JA Weather Toast missing left cyan strip");
+
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 10 Wave A GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave A Sprint 10 Live Carrier Guts pill & Weather/Shader toast active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 10 Wave A shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -3549,6 +3634,7 @@ int main(int argc,char** argv) {
         check_sprint9_wave_b_result_xp_and_campaign_advance(renderer.get(),surface.get(),options);
         check_sprint9_wave_c_title_mode_selector_gl33(renderer.get(),surface.get(),options);
         check_sprint9_wave_d_replay_and_save_browser_gl33(renderer.get(),surface.get(),options);
+        check_sprint10_wave_a_live_hud_carrier_and_toasts_gl33(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

@@ -5687,4 +5687,177 @@ inline ClassicSaveBrowserDecorView build_classic_save_browser_decor_view(
     return out;
 }
 
+struct ClassicLiveHudCarrierInput {
+    std::uint8_t stage_zero_based = 0u;
+    std::uint8_t carrier_slot = 255u;
+    std::uint8_t side = 0u;
+    std::uint8_t player_type = 0u;
+    std::uint16_t stamina = 0u;
+    std::uint16_t max_stamina = 999u;
+    bool low_guts_preview = false;
+    std::wstring carrier_name{};
+};
+
+struct ClassicLiveHudCarrierView {
+    bool active = false;
+    bool right_to_left = false;
+    bool home_possession = true;
+    bool low_guts = false;
+    std::uint8_t stamina_pct = 0u;
+    ClassicTeamKit carrier_kit{};
+    std::wstring role_tag{};
+    std::wstring name_line{};
+    std::wstring guts_badge{};
+};
+
+struct ClassicLiveHudToastView {
+    bool active = false;
+    bool right_to_left = false;
+    bool boss_active = false;
+    bool weather_active = false;
+    bool shader_active = false;
+    std::wstring badge_pill{};
+    std::wstring primary_line{};
+    std::wstring secondary_line{};
+};
+
+inline ClassicCutInRect compute_classic_live_hud_carrier_rect(
+    int pitch_x,
+    int pitch_y,
+    int pitch_w,
+    int pitch_h,
+    bool rtl,
+    bool avoid_perf_hud = false) noexcept {
+    const int cw = std::min(220, std::max(168, (pitch_w * 34) / 100));
+    const int ch = 36;
+    const int margin = 8;
+    const int x = rtl ? (pitch_x + pitch_w - margin - cw) : (pitch_x + margin);
+    const int y = pitch_y + std::max(margin, pitch_h - margin - ch - (avoid_perf_hud ? 28 : 0));
+    return ClassicCutInRect{x, y, cw, ch};
+}
+
+inline ClassicCutInRect compute_classic_live_hud_toast_rect(
+    int pitch_x,
+    int pitch_y,
+    int pitch_w,
+    bool rtl,
+    bool has_etoast = false,
+    bool has_boss_banner = false,
+    bool has_ticker = false) noexcept {
+    const int tw = std::min(248, std::max(180, (pitch_w * 36) / 100));
+    const int th = 36;
+    const int margin = 10;
+    const int x = rtl ? (pitch_x + pitch_w - margin - tw) : (pitch_x + margin);
+    int y = pitch_y + 8;
+    if (has_boss_banner) {
+        y = has_ticker ? (pitch_y + 108) : (pitch_y + 68);
+    } else if (has_etoast) {
+        y = pitch_y + 36;
+    }
+    return ClassicCutInRect{x, y, tw, th};
+}
+
+inline ClassicLiveHudCarrierView build_classic_live_hud_carrier_view(
+    const std::optional<ClassicSpritePackRenderer>& sprite_pack,
+    const ClassicLiveHudCarrierInput& input,
+    ClassicLanguage lang) {
+    ClassicLiveHudCarrierView out{};
+    const bool rtl = is_classic_rtl(lang);
+    out.active = true;
+    out.right_to_left = rtl;
+    out.home_possession = (input.carrier_slot < 11u) || (input.carrier_slot >= 22u && input.side == 0u);
+    const bool is_gk = (input.carrier_slot == 0u || input.carrier_slot == 11u);
+
+    const auto kits = resolve_classic_stage_team_kits(sprite_pack, input.stage_zero_based);
+    out.carrier_kit = out.home_possession ? kits.home : kits.away;
+
+    auto wrap_bidi = [rtl](std::wstring_view raw) -> std::wstring {
+        if (!rtl) {
+            return std::wstring(raw);
+        }
+        return L"\u202A" + std::wstring(raw) + L"\u202C";
+    };
+
+    if (is_gk) {
+        out.role_tag = std::wstring(classic_cutin_pick(
+            lang, L"GK", L"\u062D\u0627\u0631\u0633", L"GK"));
+    } else if (out.home_possession) {
+        out.role_tag = std::wstring(classic_cutin_pick(
+            lang, L"HOME", L"\u0641\u0631\u064A\u0642\u0643", L"\u5473\u65B9"));
+    } else {
+        out.role_tag = std::wstring(classic_cutin_pick(
+            lang, L"AWAY", L"\u0627\u0644\u062E\u0635\u0645", L"\u76F8\u624B"));
+    }
+
+    const std::uint16_t eff_stam = input.low_guts_preview
+        ? std::min<std::uint16_t>(input.stamina > 0u ? input.stamina : std::uint16_t{64u}, std::uint16_t{64u})
+        : input.stamina;
+    const std::uint16_t cap = std::max<std::uint16_t>(input.max_stamina, 1u);
+    const unsigned pct_u = std::clamp<unsigned>((static_cast<unsigned>(eff_stam) * 100u) / cap, 0u, 100u);
+    out.stamina_pct = static_cast<std::uint8_t>(pct_u);
+    out.low_guts = input.low_guts_preview || (out.stamina_pct <= 25u);
+
+    if (!input.carrier_name.empty()) {
+        out.name_line = input.carrier_name;
+    } else {
+        const std::wstring num_s = wrap_bidi(L"#" + std::to_wstring(static_cast<unsigned>(input.player_type)));
+        out.name_line = std::wstring(classic_cutin_pick(
+                            lang, L"Player ", L"\u0644\u0627\u0639\u0628 ", L"\u9078\u624B ")) +
+                        num_s;
+    }
+
+    const std::wstring guts_s = wrap_bidi(std::to_wstring(static_cast<unsigned>(eff_stam)));
+    out.guts_badge = std::wstring(classic_cutin_pick(
+                         lang, L"GUTS ", L"\u0627\u0644\u0637\u0627\u0642\u0629 ", L"\u30AC\u30C3\u30C4 ")) +
+                     guts_s;
+    return out;
+}
+
+inline ClassicLiveHudToastView build_classic_live_hud_toast_view(
+    StadiumWeatherKind weather_kind,
+    bool boss_active,
+    std::wstring_view boss_title,
+    bool custom_shader_active,
+    std::wstring_view shader_label,
+    ClassicLanguage lang) {
+    ClassicLiveHudToastView out{};
+    const bool rtl = is_classic_rtl(lang);
+    out.right_to_left = rtl;
+    out.boss_active = boss_active;
+    out.weather_active = (weather_kind != StadiumWeatherKind::clear);
+    out.shader_active = custom_shader_active && !shader_label.empty();
+    out.active = out.boss_active || out.weather_active || out.shader_active;
+    if (!out.active) {
+        return out;
+    }
+
+    const std::wstring wlbl = localized_stadium_weather_label(weather_kind, lang);
+    if (out.boss_active) {
+        out.badge_pill = std::wstring(classic_cutin_pick(
+            lang, L"BOSS FX", L"\u0644\u062D\u0638\u0629 \u062D\u0627\u0633\u0645\u0629", L"\u30DC\u30B9\u6F14\u51FA"));
+        out.primary_line = boss_title.empty() ? wlbl : std::wstring(boss_title);
+    } else if (out.weather_active) {
+        out.badge_pill = std::wstring(classic_cutin_pick(
+            lang, L"WEATHER", L"\u0627\u0644\u0637\u0642\u0633", L"\u5929\u5019"));
+        out.primary_line = wlbl;
+    } else {
+        out.badge_pill = std::wstring(classic_cutin_pick(
+            lang, L"SHADER", L"\u0627\u0644\u0645\u0638\u0647\u0631", L"\u30B7\u30A7\u30FC\u30C0\u30FC"));
+        out.primary_line = std::wstring(shader_label);
+    }
+
+    if (out.weather_active && out.shader_active) {
+        out.secondary_line = wlbl + L" \u00B7 " + std::wstring(shader_label);
+    } else if (out.weather_active) {
+        out.secondary_line = std::wstring(classic_cutin_pick(
+            lang, L"Stadium FX Active", L"\u0645\u0624\u062B\u0631\u0627\u062A \u0627\u0644\u0645\u0644\u0639\u0628 \u0645\u0641\u0639\u0651\u0644\u0629", L"\u30B9\u30BF\u30B8\u30A2\u30E0\u6F14\u51FA"));
+    } else if (out.shader_active) {
+        out.secondary_line = std::wstring(shader_label);
+    } else {
+        out.secondary_line = std::wstring(classic_cutin_pick(
+            lang, L"Rebirth Overdrive", L"\u0646\u0638\u0627\u0645 \u0627\u0644\u062A\u0637\u0648\u064A\u0631", L"\u30EA\u30D0\u30FC\u30B9\u6F14\u51FA"));
+    }
+    return out;
+}
+
 } // namespace captain

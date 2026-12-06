@@ -3778,6 +3778,10 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
  const auto clock_hud=app.extras.build_clock_hud(state,app.classic_flow,language);
  const bool goal_pulse=app.extras.goal_fx().active();
  const COLORREF pulse_col=(app.extras.goal_fx().border_pulse_phase()==0u) ? gold : RGB(255,248,192);
+ if(!goal_pulse && app.extras.difficulty().id!=agy::DifficultyProfileId::original) {
+  fill(dc,rtl ? (width-3) : 0,0,3,116,gold);
+  fill(dc,0,116,width,2,gold);
+ }
  if(goal_pulse) {
   const int sx_b=rtl ? 465 : 630;
   fill(dc,0,114,width,4,pulse_col);
@@ -3833,6 +3837,10 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
        paper,true,show_clock_pill ? centered : (DT_RIGHT|DT_TOP|reading));
  fill(dc,pitch_left,pitch_y,pitch_w,pitch_h,grass);
  outline(dc,pitch_left,pitch_y,pitch_w,pitch_h,goal_pulse ? pulse_col : paper,goal_pulse ? 4 : 3);
+ if(!goal_pulse && app.extras.difficulty().id!=agy::DifficultyProfileId::original) {
+  fill(dc,rtl ? (width-3) : 0,0,3,116,gold);
+  fill(dc,0,116,width,2,gold);
+ }
  if(goal_pulse) {
   outline(dc,pitch_left+4,pitch_y+4,pitch_w-8,pitch_h-8,gold,2);
  }
@@ -5922,6 +5930,97 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
   fill(dc,tx,ty,tw,th,bg);
   outline(dc,tx,ty,tw,th,bd,2);
   label(dc,etoast.label,tx+8,ty+5,tw-16,16,12,fg,true,centered,true);
+ }
+ if(app.extras.difficulty().id!=agy::DifficultyProfileId::original &&
+    !app.password_ui.active && !(app.paused && (app.preview_pause_menu || app.extras.focus_loss_paused())) && !app.story.active() &&
+    !app.extras.frontend_active() && !app.extras.mod_browser().active() &&
+    !app.extras.save_browser().active() && !app.extras.keybind_help().active() &&
+    !app.extras.stats_drawer().active() && !app.extras.settings_card().active() &&
+    !app.extras.campaign_loop().intro_active() && !app.extras.replay_theater().active() &&
+    !is_classic_tactics_active(app) && !app.extras.preview_tactics() &&
+    !app.extras.preview_subs() && !app.extras.preview_lineup() &&
+    !app.extras.preview_action_menu() && !app.extras.preview_pk_shootout() &&
+    !app.extras.preview_story_cutscene() && !app.extras.preview_xp_card() &&
+    !app.extras.preview_match_stats() && !is_classic_result_overlay_active(app,state)) {
+  const bool rtl=is_classic_rtl(language);
+  const UINT reading=rtl ? DT_RTLREADING : 0;
+  const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
+  const UINT centered=DT_TOP|DT_CENTER|reading;
+  const std::uint8_t carrier_slot=field.ball_owner<22u
+   ? field.ball_owner
+   : (field.side==0u ? std::uint8_t{10u} : std::uint8_t{20u});
+  const auto& cp=field.roster[carrier_slot];
+  ClassicLiveHudCarrierInput cin{};
+  cin.stage_zero_based=state.session.experience ? state.session.experience->opponent_stage : app.classic_flow.original.stage;
+  cin.carrier_slot=carrier_slot;
+  cin.side=field.side;
+  cin.player_type=cp.type;
+  cin.stamina=cp.stamina;
+  cin.low_guts_preview=app.extras.preview_low_guts();
+  cin.carrier_name=cp.type>0u
+   ? classic_player_type_name(cp.type,language,app.mod_manager.name_overrides(language))
+   : std::wstring{};
+  const auto cv=build_classic_live_hud_carrier_view(app.sprite_renderer,cin,language);
+  if(cv.active) {
+   const bool perf_bottom=app.perf_hud_visible && app.foundation.is_initialized() &&
+    !should_nudge_classic_perf_hud_above_pitch(false,false,false,false,false,app.extras.goal_fx().active(),app.debug_overlay);
+   const auto cr=compute_classic_live_hud_carrier_rect(pitch_left,pitch_y,pitch_w,pitch_h,cv.right_to_left,perf_bottom);
+   const COLORREF acc=cv.low_guts ? RGB(242,102,96) : (cv.home_possession ? gold : RGB(236,112,108));
+   fill(dc,cr.x,cr.y,cr.w,cr.h,ink);
+   outline(dc,cr.x,cr.y,cr.w,cr.h,acc,1);
+   fill(dc,rtl ? (cr.x+cr.w-3) : cr.x,cr.y,3,cr.h,acc);
+   const int sw_x=rtl ? (cr.x+cr.w-16) : (cr.x+7);
+   fill(dc,sw_x,cr.y+5,7,12,RGB(cv.carrier_kit.jersey_primary.r,cv.carrier_kit.jersey_primary.g,cv.carrier_kit.jersey_primary.b));
+   outline(dc,sw_x,cr.y+5,7,12,paper,1);
+   constexpr int role_w=48;
+   const int role_x=rtl ? (cr.x+6) : (cr.x+cr.w-6-role_w);
+   const int name_x=rtl ? (cr.x+6+role_w+4) : (sw_x+10);
+   const int name_w=std::max(60,cr.w-28-role_w);
+   fill(dc,role_x,cr.y+3,role_w,14,cv.home_possession ? RGB(20,74,54) : RGB(84,28,36));
+   outline(dc,role_x,cr.y+3,role_w,14,acc,1);
+   label(dc,cv.role_tag,role_x+2,cr.y+3,role_w-4,13,9,acc,true,centered,true);
+   label(dc,cv.name_line,name_x,cr.y+2,name_w,15,10,paper,true,aligned,true);
+   const int bar_x=cr.x+7,bar_w=std::max(54,cr.w-84),bar_y=cr.y+22,bar_h=7;
+   const int g_x=rtl ? (cr.x+6) : (cr.x+cr.w-74);
+   const int b_x=rtl ? (cr.x+78) : bar_x;
+   fill(dc,b_x,bar_y,bar_w,bar_h,RGB(16,38,52));
+   const int fw=(bar_w*static_cast<int>(cv.stamina_pct))/100;
+   if(fw>0) {
+    const int fx=rtl ? (b_x+bar_w-fw) : b_x;
+    fill(dc,fx,bar_y,fw,bar_h,cv.low_guts ? RGB(242,102,96) : RGB(72,214,148));
+   }
+   outline(dc,b_x,bar_y,bar_w,bar_h,acc,1);
+   label(dc,cv.guts_badge,g_x,cr.y+18,68,15,9,cv.low_guts ? RGB(255,196,192) : gold,true,centered,true);
+  }
+  const auto bm_chk=build_classic_boss_moment_banner_view(
+   app.foundation,state,language,true,app.mod_manager.name_overrides(language));
+  const auto halo_chk=build_classic_boss_carrier_halo_view(
+   app.foundation,state,language,true,app.extras.goal_fx().active(),app.mod_manager.name_overrides(language));
+  const auto et_chk=app.extras.build_event_toast_view(state,app.classic_flow,language);
+  const StadiumWeatherKind wk=app.foundation.is_initialized()
+   ? app.foundation.ecs().weather_state().kind : StadiumWeatherKind::clear;
+  const bool shd_on=app.mod_manager.has_mod() ||
+   app.foundation.active_backend_kind()==RenderBackendKind::opengl_33_core;
+  const auto tv=build_classic_live_hud_toast_view(
+   wk,bm_chk.active,bm_chk.title_line,shd_on,app.extras.shader_label(language),language);
+  if(tv.active && !app.duel_cutin.active()) {
+   const auto tr=compute_classic_live_hud_toast_rect(
+    pitch_left,pitch_y,pitch_w,tv.right_to_left,et_chk.active,bm_chk.active,
+    halo_chk.active && !halo_chk.ticker_text.empty());
+   const COLORREF tbd=tv.boss_active ? gold : RGB(96,214,255);
+   fill(dc,tr.x,tr.y,tr.w,tr.h,RGB(20,24,48));
+   outline(dc,tr.x,tr.y,tr.w,tr.h,tbd,1);
+   fill(dc,rtl ? (tr.x+tr.w-3) : tr.x,tr.y,3,tr.h,tbd);
+   constexpr int tbw=76;
+   const int tbx=rtl ? (tr.x+tr.w-6-tbw) : (tr.x+6);
+   const int tpx=rtl ? (tr.x+6) : (tbx+tbw+6);
+   const int tpw=std::max(60,tr.w-18-tbw);
+   fill(dc,tbx,tr.y+4,tbw,14,RGB(42,32,78));
+   outline(dc,tbx,tr.y+4,tbw,14,tbd,1);
+   label(dc,tv.badge_pill,tbx+2,tr.y+4,tbw-4,13,9,gold,true,centered,true);
+   label(dc,tv.primary_line,tpx,tr.y+3,tpw,15,10,paper,true,aligned,true);
+   label(dc,tv.secondary_line,tr.x+7,tr.y+19,tr.w-14,14,9,RGB(178,228,248),false,aligned,true);
+  }
  }
  if(app.extras.is_rewinding()) {
   const bool rtl=is_classic_rtl(language);

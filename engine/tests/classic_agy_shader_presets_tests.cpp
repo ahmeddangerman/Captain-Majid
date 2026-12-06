@@ -6692,6 +6692,54 @@ void test_sprint9_wave_d_replay_scrubber_and_save_browser_actions() {
           sb_save_ar.footer_actions[2].key_tag == L"\u202AF5\u202C");
 }
 
+void test_sprint10_wave_a_live_hud_carrier_and_toast_stack() {
+    ++g_groups;
+    captain::ClassicLiveHudCarrierInput in{};
+    in.stage_zero_based = 2u;
+    in.carrier_slot = 10u;
+    in.side = 0u;
+    in.player_type = 1u;
+    in.stamina = 640u;
+    in.max_stamina = 999u;
+    in.carrier_name = L"Tsubasa";
+
+    const auto en = captain::build_classic_live_hud_carrier_view(std::nullopt, in, captain::ClassicLanguage::english);
+    CHECK(en.active && !en.right_to_left && en.home_possession && !en.low_guts);
+    CHECK(en.role_tag == L"HOME" && en.name_line == L"Tsubasa" && en.guts_badge == L"GUTS 640");
+    CHECK(en.stamina_pct == 64u);
+
+    in.carrier_slot = 11u;
+    in.low_guts_preview = true;
+    in.carrier_name.clear();
+    const auto ar = captain::build_classic_live_hud_carrier_view(std::nullopt, in, captain::ClassicLanguage::arabic);
+    CHECK(ar.active && ar.right_to_left && !ar.home_possession && ar.low_guts);
+    CHECK(ar.role_tag == L"\u062D\u0627\u0631\u0633");
+    CHECK(ar.name_line.find(L"\u202A#1\u202C") != std::wstring::npos);
+    CHECK(ar.guts_badge.find(L"\u202A64\u202C") != std::wstring::npos);
+
+    const auto ja = captain::build_classic_live_hud_carrier_view(std::nullopt, in, captain::ClassicLanguage::japanese);
+    CHECK(ja.active && !ja.right_to_left && ja.role_tag == L"GK");
+    CHECK(ja.guts_badge == L"\u30AC\u30C3\u30C4 64");
+
+    const auto tv_rain = captain::build_classic_live_hud_toast_view(
+        captain::StadiumWeatherKind::stadium_rain, false, L"", true, L"Night Bloom", captain::ClassicLanguage::arabic);
+    CHECK(tv_rain.active && tv_rain.right_to_left && tv_rain.weather_active && tv_rain.shader_active && !tv_rain.boss_active);
+    CHECK(tv_rain.badge_pill == L"\u0627\u0644\u0637\u0642\u0633" && tv_rain.primary_line == L"\u0645\u0637\u0631");
+    CHECK(tv_rain.secondary_line.find(L"Night Bloom") != std::wstring::npos);
+
+    const auto tv_boss = captain::build_classic_live_hud_toast_view(
+        captain::StadiumWeatherKind::clear, true, L"Drive Shot Surge", false, L"", captain::ClassicLanguage::japanese);
+    CHECK(tv_boss.active && tv_boss.boss_active && tv_boss.badge_pill == L"\u30DC\u30B9\u6F14\u51FA");
+
+    // Layout separation against Perf HUD & Boss Banner.
+    const auto perf_r = captain::compute_classic_perf_hud_rect(26, 144, 575, 345, false, false);
+    const auto car_r = captain::compute_classic_live_hud_carrier_rect(26, 144, 575, 345, false, true);
+    CHECK(car_r.y + car_r.h <= perf_r.y);
+    const auto t_clr = captain::compute_classic_live_hud_toast_rect(26, 144, 575, false, false, false, false);
+    const auto t_boss = captain::compute_classic_live_hud_toast_rect(26, 144, 575, false, false, true, true);
+    CHECK(t_boss.y > t_clr.y + 80);
+}
+
 } // namespace
 
 int main() {
@@ -6781,6 +6829,7 @@ int main() {
         test_sprint9_wave_b_result_scoreboard_and_xp_actions();
         test_sprint9_wave_c_title_mode_selector_and_pills();
         test_sprint9_wave_d_replay_scrubber_and_save_browser_actions();
+        test_sprint10_wave_a_live_hud_carrier_and_toast_stack();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;
