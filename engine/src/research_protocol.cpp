@@ -28,6 +28,7 @@
 #include "captain/classic_level_progression.hpp"
 #include "captain/classic_match_completion.hpp"
 #include "captain/classic_original_roster_progression.hpp"
+#include "captain/complete_prepared_shot.hpp"
 #include "captain/control_tick.hpp"
 #include "captain/field_player_profile.hpp"
 #include "captain/foul_wall_session.hpp"
@@ -1475,6 +1476,110 @@ int run_foul_and_clock_pack_batch(const char* mode, const char* pack_path) {
                           << ' ' << static_cast<unsigned>(cmp.strength)
                           << ' ' << (cmp.special ? 1u : 0u)
                           << '\n';
+            } catch (const std::invalid_argument&) {
+                std::cout << "reject\n";
+            } catch (const std::out_of_range&) {
+                std::cout << "reject\n";
+            }
+        }
+        return std::cin.bad() ? 1 : 0;
+    }
+    if (mode_str == "shotchain") {
+        auto in = std::make_unique<captain::CompletePreparedShotInput>();
+        std::string line;
+        while (std::getline(std::cin, line)) {
+            std::istringstream stream(line);
+            std::array<std::uint32_t, 23> v{};
+            std::string token;
+            for (std::size_t i = 0; i < v.size(); ++i) {
+                const std::uint32_t max_val = (i == 3u || i == 10u || i == 11u || i == 17u) ? 65535u : 255u;
+                if (!(stream >> token) || !number(token, v[i]) || v[i] > max_val) return 1;
+            }
+            if (stream >> token) return 1;
+            if ((v[0] != 0u && v[0] != 11u) || v[8] > 3u) { std::cout << "reject\n"; continue; }
+            try {
+                *in = captain::CompletePreparedShotInput{};
+                const auto side = static_cast<std::uint8_t>(v[0]);
+                const auto atk_slot = static_cast<std::uint8_t>(v[1]);
+                const auto opp_first = static_cast<std::uint8_t>(side == 0u ? 12u : 1u);
+                const auto keeper_slot = static_cast<std::uint8_t>(side ^ 11u);
+                for (auto& p : in->field.roster) p = {4u, 20u, 200u};
+                if (atk_slot <= 21u) {
+                    in->field.roster[atk_slot] = {static_cast<std::uint8_t>(v[2]), static_cast<std::uint8_t>(v[4]),
+                                                  static_cast<std::uint16_t>(v[3])};
+                }
+                in->field.roster[keeper_slot] = {static_cast<std::uint8_t>(v[16]), static_cast<std::uint8_t>(v[18]),
+                                                 static_cast<std::uint16_t>(v[17])};
+                in->field.context.side = side;
+                in->field.context.attack_action = 0u;
+                in->field.context.attack_subtype = static_cast<std::uint8_t>(v[5]);
+                in->field.context.comparison_content = content->field_comparison;
+                in->field.ball_owner = atk_slot;
+                in->attack_situation = 0u;
+                in->attack_random_first = static_cast<std::uint8_t>(v[6]);
+                in->attack_random_second = static_cast<std::uint8_t>(v[7]);
+                in->attack_carry = false;
+                for (std::uint32_t i = 0; i < v[8]; ++i) {
+                    const auto did = static_cast<std::uint8_t>(opp_first + i);
+                    const auto dstam = static_cast<std::uint16_t>(i == 1u ? v[11] : v[10]);
+                    in->field.roster[did] = {static_cast<std::uint8_t>(v[9]), static_cast<std::uint8_t>(v[12]), dstam};
+                    captain::FieldDefenseChoice ch{};
+                    ch.player_id = did;
+                    ch.action = static_cast<std::uint8_t>(v[13]);
+                    ch.situation = 0u;
+                    ch.subtype = 0u;
+                    ch.comparison.random_first = static_cast<std::uint8_t>(v[14]);
+                    ch.comparison.random_second = static_cast<std::uint8_t>(v[15]);
+                    in->field.choices.push_back(ch);
+                }
+                in->keeper_action = static_cast<std::uint8_t>(v[19]);
+                in->keeper_subtype = static_cast<std::uint8_t>(v[20]);
+                in->keeper_energy_carry = false;
+                auto& cont = in->field.continuation;
+                cont.keeper.roll.random_first = static_cast<std::uint8_t>(v[21]);
+                cont.keeper.roll.random_second = static_cast<std::uint8_t>(v[22]);
+                cont.keeper.roll.range = content->keeper_range;
+                cont.keeper.roll.offset = content->keeper_offset;
+                cont.keeper.roll.context = 3u;
+                cont.keeper.roll.defender_slot = keeper_slot;
+                cont.keeper.roll.subtype = in->keeper_subtype;
+                cont.keeper.thresholds = content->keeper_thresholds;
+                cont.outcome.punch_intervals = content->punch_intervals;
+
+                const auto r = captain::resolve_complete_prepared_shot(
+                    *in, content->field_players, content->attack, content->defense,
+                    content->goalkeepers, content->keeper);
+                const unsigned kc = r.keeper ? 1u : 0u;
+                const unsigned kb = r.keeper ? r.keeper->preparation.base_strength : 0u;
+                const unsigned kcost = r.keeper ? r.keeper->energy.cost : 0u;
+                const unsigned kstam = r.keeper ? r.keeper->energy.stamina : 0u;
+                const unsigned kweak = (r.keeper && r.keeper->energy.weakened) ? 1u : 0u;
+                const unsigned kres = (r.flow.continuation && r.flow.continuation->keeper)
+                    ? r.flow.continuation->keeper->result_code : 255u;
+                const unsigned ev = (r.flow.continuation && r.flow.continuation->outcome)
+                    ? static_cast<unsigned>(r.flow.continuation->outcome->event) : 255u;
+                const unsigned gdelta = (r.flow.continuation && r.flow.continuation->outcome)
+                    ? (side == 0u ? r.flow.continuation->outcome->left_goals
+                                  : r.flow.continuation->outcome->right_goals) : 0u;
+                const unsigned bx = (r.flow.continuation && r.flow.continuation->outcome)
+                    ? r.flow.continuation->outcome->ball_x : 0u;
+                const unsigned by = (r.flow.continuation && r.flow.continuation->outcome)
+                    ? r.flow.continuation->outcome->ball_y : 0u;
+                const unsigned d0s = in->field.choices.size() >= 1u
+                    ? r.flow.field.roster[in->field.choices[0].player_id].stamina : 0u;
+                const unsigned d1s = in->field.choices.size() >= 2u
+                    ? r.flow.field.roster[in->field.choices[1].player_id].stamina : 0u;
+                std::cout << static_cast<unsigned>(r.attack.action_power.power) << ' '
+                          << static_cast<unsigned>(r.attack.action_power.subtype) << ' '
+                          << static_cast<unsigned>(r.attack.energy.stamina) << ' '
+                          << (r.attack.energy.weakened ? 1u : 0u) << ' '
+                          << static_cast<unsigned>(r.flow.field.result_code) << ' '
+                          << static_cast<unsigned>(r.flow.field.remaining_power) << ' '
+                          << r.flow.field.contacts.size() << ' '
+                          << (r.flow.field.stopped ? 1u : 0u) << ' '
+                          << kc << ' ' << kb << ' ' << kcost << ' ' << kstam << ' ' << kweak << ' '
+                          << kres << ' ' << ev << ' ' << gdelta << ' ' << bx << ' ' << by << ' '
+                          << d0s << ' ' << d1s << '\n';
             } catch (const std::invalid_argument&) {
                 std::cout << "reject\n";
             } catch (const std::out_of_range&) {

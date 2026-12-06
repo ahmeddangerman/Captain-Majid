@@ -124,6 +124,9 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--special-encounter-batch") {
         return captain::research::run_foul_and_clock_pack_batch("specialencounter", argv[2]);
     }
+    if (argc == 3 && std::string(argv[1]) == "--shot-chain-batch") {
+        return captain::research::run_foul_and_clock_pack_batch("shotchain", argv[2]);
+    }
     if (argc == 3 && std::string(argv[1]) == "--foul-region-batch") {
         return captain::research::run_foul_and_clock_pack_batch("foulregion", argv[2]);
     }
