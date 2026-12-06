@@ -2842,6 +2842,26 @@ void ClassicSpritePackRenderer::load_manifest_file(const std::filesystem::path& 
     load_manifest_json(json_text, manifest_path.parent_path());
 }
 
+bool ClassicSpritePackRenderer::try_reload_manifest_file_atomic(
+    const std::filesystem::path& manifest_path,
+    std::string* out_error) noexcept {
+    if (manifest_path.empty()) {
+        if (out_error) *out_error = "Sprite manifest path is empty";
+        return false;
+    }
+    try {
+        load_manifest_file(manifest_path);
+        if (out_error) out_error->clear();
+        return true;
+    } catch (const std::exception& ex) {
+        if (out_error) *out_error = ex.what();
+        return false;
+    } catch (...) {
+        if (out_error) *out_error = "Unknown error reloading sprite manifest";
+        return false;
+    }
+}
+
 void ClassicSpritePackRenderer::load_manifest_memory(
     const std::string& json_text,
     const ClassicVirtualFileMap& virtual_files) {
@@ -2953,6 +2973,69 @@ std::string_view ClassicSpritePackRenderer::resolve_animation_frame(
         clip_name,
         elapsed_ms,
         fallback_key);
+}
+
+bool ClassicSpritePackRenderer::has_actor_animation_override(
+    std::uint8_t actor_id,
+    std::string_view clip_name,
+    std::string_view fallback_key) const {
+    const std::string prefix = "actor_" + std::to_string(static_cast<unsigned>(actor_id)) + "_";
+    if (!clip_name.empty()) {
+        const std::string actor_clip = prefix + std::string(clip_name);
+        if (has_animation_clip(actor_clip) || has_external_sprite(actor_clip) || has_chr_sprite(actor_clip)) {
+            return true;
+        }
+    }
+    if (!fallback_key.empty()) {
+        const std::string actor_fallback = prefix + std::string(fallback_key);
+        if (has_external_sprite(actor_fallback) || has_chr_sprite(actor_fallback)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string ClassicSpritePackRenderer::resolve_actor_animation_frame(
+    std::uint8_t actor_id,
+    std::string_view clip_name,
+    std::uint64_t elapsed_ms,
+    std::string_view fallback_key) const {
+    const std::string prefix = "actor_" + std::to_string(static_cast<unsigned>(actor_id)) + "_";
+    if (!clip_name.empty()) {
+        const std::string actor_clip = prefix + std::string(clip_name);
+        if (has_animation_clip(actor_clip)) {
+            return std::string(resolve_animation_frame(actor_clip, elapsed_ms, fallback_key));
+        }
+        if (has_external_sprite(actor_clip) || has_chr_sprite(actor_clip)) {
+            return actor_clip;
+        }
+    }
+    if (!fallback_key.empty()) {
+        const std::string actor_fallback = prefix + std::string(fallback_key);
+        if (has_external_sprite(actor_fallback) || has_chr_sprite(actor_fallback)) {
+            return actor_fallback;
+        }
+    }
+    if (!clip_name.empty() && has_animation_clip(clip_name)) {
+        return std::string(resolve_animation_frame(clip_name, elapsed_ms, fallback_key));
+    }
+    return std::string(fallback_key);
+}
+
+std::wstring classic_sprite_pack_reload_toast_label(bool ok, ClassicLanguage language) {
+    switch (language) {
+    case ClassicLanguage::arabic:
+        return ok
+            ? L"\u062A\u0645 \u062A\u062D\u0645\u064A\u0644 \u062D\u0632\u0645\u0629 \u0627\u0644\u0631\u0633\u0648\u0645"
+            : L"\u0641\u0634\u0644 \u062A\u062D\u0645\u064A\u0644 \u062D\u0632\u0645\u0629 \u0627\u0644\u0631\u0633\u0648\u0645";
+    case ClassicLanguage::japanese:
+        return ok
+            ? L"\u30B0\u30E9\u30D5\u30A3\u30C3\u30AF\u30D1\u30C3\u30AF\u3092\u8AAD\u307F\u8FBC\u307F\u307E\u3057\u305F"
+            : L"\u30B0\u30E9\u30D5\u30A3\u30C3\u30AF\u30D1\u30C3\u30AF\u306E\u8AAD\u8FBC\u306B\u5931\u6557\u3057\u307E\u3057\u305F";
+    case ClassicLanguage::english:
+    default:
+        return ok ? L"Sprites reloaded" : L"Sprite reload failed";
+    }
 }
 
 std::optional<std::string> ClassicSpritePackRenderer::pack_name() const {
@@ -3535,7 +3618,15 @@ void ClassicSpritePackRenderer::render_match_frame(
         const ClassicScreenPoint sp = vp.project_8_8(p.x, p.y);
         if (!sp.visible) continue;
         const bool is_away = id >= 12u;
-        const bool face_left = is_away ? (ball.x <= wx) : (ball.x < wx);
+        bool face_left = is_away ? (ball.x <= wx) : (ball.x < wx);
+        if (p.target_cell > 0u && p.target_cell < 240u) {
+            const int target_x = static_cast<int>((p.target_cell / 12u) * 8u + 52u);
+            if (target_x < static_cast<int>(wx)) face_left = true;
+            else if (target_x > static_cast<int>(wx)) face_left = false;
+            else if (id == field.ball_owner) face_left = is_away;
+        } else if (id == field.ball_owner) {
+            face_left = is_away;
+        }
         entities.push_back({id, sp.x, sp.y, false, is_away, face_left});
     }
 
@@ -3571,23 +3662,31 @@ void ClassicSpritePackRenderer::render_match_frame(
             surface.stroke_rect(ent.sx - 9 * s, ent.sy - 20 * s, 18 * s, 24 * s, {0xF5, 0xF7, 0xEB, 0xFF}, std::max(1, s));
         }
 
-        std::string_view sprite_key = run_key;
+        std::string_view clip_name = "run";
+        std::string_view fallback_key = run_key;
         if (ent.is_keeper) {
-            sprite_key = resolve_animation_frame(
-                shot_phase ? "keeper_dive" : "keeper_idle",
-                elapsed_ms,
-                shot_phase ? "keeper_dive" : "keeper_idle");
+            clip_name = shot_phase ? "keeper_dive" : "keeper_idle";
+            fallback_key = clip_name;
         } else if (goal_phase && ((field.side == 0u) == !ent.away)) {
-            sprite_key = resolve_animation_frame("celebrate", elapsed_ms, run_key);
+            clip_name = "celebrate";
+            fallback_key = run_key;
         } else if (shot_phase && ent.id == field.ball_owner) {
-            sprite_key = resolve_animation_frame("kick", elapsed_ms, "player_shot");
+            clip_name = "kick";
+            fallback_key = "player_shot";
         } else if (tackle_phase && ent.id != field.ball_owner) {
-            sprite_key = resolve_animation_frame("tackle", elapsed_ms, "player_tackle");
+            clip_name = "tackle";
+            fallback_key = "player_tackle";
         } else if (ent.id == field.ball_owner) {
-            sprite_key = resolve_animation_frame("dribble", elapsed_ms, run_key);
-        } else {
-            sprite_key = resolve_animation_frame("run", elapsed_ms, run_key);
+            clip_name = "dribble";
+            fallback_key = run_key;
         }
+        const std::uint8_t ptype = field.roster[ent.id].type;
+        const std::uint8_t resolved_actor =
+            (ptype != 0u && has_actor_animation_override(ptype, clip_name, fallback_key))
+                ? ptype
+                : ent.id;
+        const std::string sprite_key =
+            resolve_actor_animation_frame(resolved_actor, clip_name, elapsed_ms, fallback_key);
         const std::uint8_t tid = ent.away ? away_team_id_ : home_team_id_;
         const bool away_alt = ent.away && away_uses_alternate_kit_;
         draw_sprite(
@@ -3630,7 +3729,8 @@ void ClassicSpritePackRenderer::render_match_frame(
                 2 * s,
                 {0x0A, 0x1A, 0x14, 0x7A});
         }
-        const std::string ball_key = "ball_spin_" + std::to_string(static_cast<unsigned>(anim_tick & 3u));
+        const std::string ball_fallback = "ball_spin_" + std::to_string(static_cast<unsigned>(anim_tick & 3u));
+        const std::string_view ball_key = resolve_animation_frame("ball_spin", elapsed_ms, ball_fallback);
         draw_sprite(surface, ball_key, bp.x, bp.y - (ball.in_flight ? 2 * s : 0), false, false, s);
     }
 

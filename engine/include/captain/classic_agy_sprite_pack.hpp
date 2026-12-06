@@ -1,6 +1,7 @@
 #pragma once
 
 #include "captain/chr_tile.hpp"
+#include "captain/classic_localization.hpp"
 #include "captain/match_runtime.hpp"
 
 #include <array>
@@ -312,6 +313,10 @@ std::string_view resolve_sprite_animation_frame(
     std::uint64_t elapsed_ms,
     std::string_view fallback_key) noexcept;
 
+std::wstring classic_sprite_pack_reload_toast_label(
+    bool ok,
+    ClassicLanguage language);
+
 using ClassicVirtualFileMap = std::unordered_map<std::string, std::vector<std::uint8_t>>;
 
 ClassicSpritePackManifest parse_sprite_pack_manifest_json(
@@ -384,6 +389,9 @@ public:
     void clear_external_pack() noexcept;
     void load_manifest_json(const std::string& json_text, const std::filesystem::path& asset_root);
     void load_manifest_file(const std::filesystem::path& manifest_path);
+    bool try_reload_manifest_file_atomic(
+        const std::filesystem::path& manifest_path,
+        std::string* out_error = nullptr) noexcept;
     void load_manifest_memory(const std::string& json_text, const ClassicVirtualFileMap& virtual_files);
     void set_manifest(ClassicSpritePackManifest manifest);
 
@@ -416,6 +424,15 @@ public:
         std::string_view clip_name,
         std::uint64_t elapsed_ms,
         std::string_view fallback_key) const noexcept;
+    bool has_actor_animation_override(
+        std::uint8_t actor_id,
+        std::string_view clip_name,
+        std::string_view fallback_key = {}) const;
+    std::string resolve_actor_animation_frame(
+        std::uint8_t actor_id,
+        std::string_view clip_name,
+        std::uint64_t elapsed_ms,
+        std::string_view fallback_key) const;
     std::optional<std::string> pack_name() const;
     std::size_t external_sprite_count() const noexcept;
     std::size_t chr_tile_count() const noexcept { return chr_tiles_.size(); }

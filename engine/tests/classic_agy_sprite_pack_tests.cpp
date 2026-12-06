@@ -1023,6 +1023,153 @@ void test_animation_clips_manifest_and_frame_resolution() {
     REQUIRE_THROWS(parse_sprite_pack_manifest_memory("{\"animations\": {\"run\": {\"frames\": [\"a\"], \"frame_duration_ms\": 0}}}", vfiles));
 }
 
+void test_wave_d_actor_overrides_facing_ball_spin_and_atomic_reload() {
+    ClassicVirtualFileMap vfiles;
+    // 16x4 RGBA sheet: 4 4x4 tiles with distinct asymmetric halves for directional flip testing.
+    std::vector<ClassicRgbaColor> sheet_pixels(16u * 4u, ClassicRgbaColor{0x00, 0x00, 0x00, 0xFF});
+    for (int y = 0; y < 4; ++y) {
+        for (int x = 0; x < 4; ++x) {
+            // Tile 0 (x=0..3): asymmetric left red, right cyan
+            sheet_pixels[static_cast<std::size_t>(y * 16 + x)] =
+                (x < 2) ? ClassicRgbaColor{0xE8, 0x30, 0x30, 0xFF} : ClassicRgbaColor{0x20, 0xE0, 0xE8, 0xFF};
+            // Tile 1 (x=4..7): gold
+            sheet_pixels[static_cast<std::size_t>(y * 16 + (x + 4))] = ClassicRgbaColor{0xFA, 0xCE, 0x5F, 0xFF};
+            // Tile 2 (x=8..11): green ball frame 0
+            sheet_pixels[static_cast<std::size_t>(y * 16 + (x + 8))] = ClassicRgbaColor{0x30, 0xD8, 0x50, 0xFF};
+            // Tile 3 (x=12..15): magenta ball frame 1
+            sheet_pixels[static_cast<std::size_t>(y * 16 + (x + 12))] = ClassicRgbaColor{0xE0, 0x40, 0xD0, 0xFF};
+        }
+    }
+    vfiles["atlas.png"] = make_test_png_rgba(16, 4, sheet_pixels);
+
+    const std::string json = R"({
+        "format_version": 1,
+        "pack_name": "WaveDActorPack",
+        "sheets": { "main": "atlas.png" },
+        "sprites": {
+            "a10_0": { "sheet": "main", "x": 0, "y": 0, "w": 4, "h": 4, "palette_swap": false },
+            "a10_1": { "sheet": "main", "x": 4, "y": 0, "w": 4, "h": 4, "palette_swap": false },
+            "g_0": { "sheet": "main", "x": 0, "y": 0, "w": 4, "h": 4, "palette_swap": false },
+            "g_1": { "sheet": "main", "x": 4, "y": 0, "w": 4, "h": 4, "palette_swap": false },
+            "actor_10_kick": { "sheet": "main", "x": 4, "y": 0, "w": 4, "h": 4, "palette_swap": false },
+            "actor_10_player_tackle": { "sheet": "main", "x": 0, "y": 0, "w": 4, "h": 4, "palette_swap": false },
+            "b_0": { "sheet": "main", "x": 8, "y": 0, "w": 4, "h": 4, "palette_swap": false },
+            "b_1": { "sheet": "main", "x": 12, "y": 0, "w": 4, "h": 4, "palette_swap": false }
+        },
+        "animations": {
+            "actor_10_dribble": { "frames": ["a10_0", "a10_1"], "frame_duration_ms": 80, "loop": true },
+            "dribble": { "frames": ["g_0", "g_1"], "frame_duration_ms": 80, "loop": true },
+            "run": { "frames": ["g_0", "g_1"], "frame_duration_ms": 80, "loop": true },
+            "ball_spin": { "frames": ["b_0", "b_1"], "frame_duration_ms": 64, "loop": true }
+        }
+    })";
+
+    ClassicSpritePackRenderer renderer;
+    renderer.load_manifest_memory(json, vfiles);
+
+    // 1. Priority: actor_<id>_<clip> -> actor_<id> static -> <clip> -> fallback_key
+    REQUIRE(renderer.has_actor_animation_override(10u, "dribble", "player_run_0"));
+    REQUIRE(!renderer.has_actor_animation_override(9u, "dribble", "player_run_0"));
+    REQUIRE(renderer.resolve_actor_animation_frame(10u, "dribble", 0u, "player_run_0") == "a10_0");
+    REQUIRE(renderer.resolve_actor_animation_frame(10u, "dribble", 80u, "player_run_0") == "a10_1");
+    REQUIRE(renderer.resolve_actor_animation_frame(9u, "dribble", 80u, "player_run_0") == "g_1");
+    REQUIRE(renderer.resolve_actor_animation_frame(10u, "kick", 0u, "player_shot") == "actor_10_kick");
+    REQUIRE(renderer.resolve_actor_animation_frame(10u, "tackle", 0u, "player_tackle") == "actor_10_player_tackle");
+    REQUIRE(renderer.resolve_actor_animation_frame(7u, "missing", 0u, "player_shot") == "player_shot");
+
+    // 2. Directional flip_x from target_cell + ball_spin sync in render_match_frame
+    const ClassicViewportSpec spec{ClassicViewportAspect::aspect_4_3, ClassicCameraMode::fit_pitch, 1, false, false, false};
+    MatchRuntimeState st_right{};
+    st_right.session.current.field.ball_owner = 10u;
+    st_right.session.current.field.ball_x = 128u;
+    st_right.session.current.field.ball_y = 128u;
+    st_right.session.current.field.motion[field_motion_index(9)].x = static_cast<std::uint16_t>(140u << 8u);
+    st_right.session.current.field.motion[field_motion_index(9)].y = static_cast<std::uint16_t>(120u << 8u);
+    st_right.session.current.field.motion[field_motion_index(9)].target_cell = 200u; // target_x = 180 > 140 (right)
+
+    MatchRuntimeState st_left = st_right;
+    st_left.session.current.field.motion[field_motion_index(9)].target_cell = 60u; // target_x = 92 < 140 (left)
+
+    ClassicRgbaSurface surf_right = renderer.create_surface_for_viewport(spec);
+    ClassicRgbaSurface surf_left = renderer.create_surface_for_viewport(spec);
+    renderer.render_match_frame(surf_right, st_right, spec, 0u);
+    renderer.render_match_frame(surf_left, st_left, spec, 0u);
+    REQUIRE(surf_right.pixels != surf_left.pixels);
+
+    // Ball-spin animation advances between anim_tick 0 (0ms -> b_0) and anim_tick 4 (64ms -> b_1)
+    ClassicRgbaSurface surf_ball0 = renderer.create_surface_for_viewport(spec);
+    ClassicRgbaSurface surf_ball1 = renderer.create_surface_for_viewport(spec);
+    st_right.session.current.field.motion[field_motion_index(10)].x = static_cast<std::uint16_t>(128u << 8u);
+    st_right.session.current.field.motion[field_motion_index(10)].y = static_cast<std::uint16_t>(128u << 8u);
+    renderer.render_match_frame(surf_ball0, st_right, spec, 0u);
+    renderer.render_match_frame(surf_ball1, st_right, spec, 4u);
+    REQUIRE(surf_ball0.pixels != surf_ball1.pixels);
+
+    // 3. Atomic reload + rollback preserving old pack byte-for-byte on error + trilingual labels
+    const std::filesystem::path tmp_dir =
+        std::filesystem::temp_directory_path() / "cmj_wave_d_atomic_reload_tests";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp_dir, ec);
+    std::filesystem::create_directories(tmp_dir, ec);
+
+    const std::filesystem::path raw_path = tmp_dir / "sheet.raw";
+    {
+        std::ofstream raw_out(raw_path, std::ios::binary);
+        std::vector<std::uint8_t> raw(4u * 4u * 4u, 0xFFu);
+        raw_out.write(reinterpret_cast<const char*>(raw.data()), static_cast<std::streamsize>(raw.size()));
+    }
+    const std::filesystem::path manifest_path = tmp_dir / "manifest.json";
+    auto write_manifest = [&](const std::string& content) {
+        std::ofstream out(manifest_path, std::ios::binary | std::ios::trunc);
+        out.write(content.data(), static_cast<std::streamsize>(content.size()));
+    };
+
+    write_manifest(R"({
+        "format_version": 1,
+        "pack_name": "WaveD_V1",
+        "sheets": { "main": { "image": "sheet.raw", "format": "raw_rgba", "width": 4, "height": 4 } },
+        "sprites": { "hero_v1": { "sheet": "main", "x": 0, "y": 0, "w": 4, "h": 4, "palette_swap": false } }
+    })");
+
+    ClassicSpritePackRenderer disk_renderer;
+    std::string err;
+    REQUIRE(disk_renderer.try_reload_manifest_file_atomic(manifest_path, &err));
+    REQUIRE(err.empty());
+    REQUIRE(disk_renderer.pack_name().value_or("") == "WaveD_V1");
+    REQUIRE(disk_renderer.has_external_sprite("hero_v1"));
+
+    write_manifest(R"({
+        "format_version": 1,
+        "pack_name": "WaveD_V2",
+        "sheets": { "main": { "image": "sheet.raw", "format": "raw_rgba", "width": 4, "height": 4 } },
+        "sprites": { "hero_v2": { "sheet": "main", "x": 0, "y": 0, "w": 4, "h": 4, "palette_swap": false } }
+    })");
+    REQUIRE(disk_renderer.try_reload_manifest_file_atomic(manifest_path, &err));
+    REQUIRE(disk_renderer.pack_name().value_or("") == "WaveD_V2");
+    REQUIRE(disk_renderer.has_external_sprite("hero_v2"));
+    REQUIRE(!disk_renderer.has_external_sprite("hero_v1"));
+
+    // Malformed JSON must fail cleanly AND keep WaveD_V2 untouched
+    write_manifest("{ invalid_json: [ ");
+    REQUIRE(!disk_renderer.try_reload_manifest_file_atomic(manifest_path, &err));
+    REQUIRE(!err.empty());
+    REQUIRE(disk_renderer.pack_name().value_or("") == "WaveD_V2");
+    REQUIRE(disk_renderer.has_external_sprite("hero_v2"));
+
+    // Missing or empty path also leaves WaveD_V2 untouched
+    REQUIRE(!disk_renderer.try_reload_manifest_file_atomic(tmp_dir / "nonexistent.json", &err));
+    REQUIRE(disk_renderer.pack_name().value_or("") == "WaveD_V2");
+    REQUIRE(!disk_renderer.try_reload_manifest_file_atomic(std::filesystem::path{}, &err));
+    REQUIRE(disk_renderer.pack_name().value_or("") == "WaveD_V2");
+
+    for (const ClassicLanguage lang : {ClassicLanguage::english, ClassicLanguage::arabic, ClassicLanguage::japanese}) {
+        REQUIRE(!classic_sprite_pack_reload_toast_label(true, lang).empty());
+        REQUIRE(!classic_sprite_pack_reload_toast_label(false, lang).empty());
+    }
+
+    std::filesystem::remove_all(tmp_dir, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1035,6 +1182,7 @@ int main() {
         test_resolution_priority_overrides_and_blitting();
         test_viewport_and_scene_rendering();
         test_animation_clips_manifest_and_frame_resolution();
+        test_wave_d_actor_overrides_facing_ball_spin_and_atomic_reload();
         std::cout << "classic_agy_sprite_pack_tests: PASS (" << g_assertions_passed << " assertions)\n";
         return 0;
     } catch (const std::exception& ex) {

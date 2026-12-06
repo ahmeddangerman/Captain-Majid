@@ -386,6 +386,7 @@ struct App {
  std::optional<std::uint64_t> painted_placeholder_sequence;
  std::wstring checkpoint_message;
  mutable std::optional<ClassicSpritePackRenderer> sprite_renderer{};
+ std::optional<std::filesystem::path> sprite_pack_path{};
  ClassicCameraMode camera_mode=ClassicCameraMode::fit_pitch;
  mutable std::uint16_t smoothed_follow_x_8_8=static_cast<std::uint16_t>(128u<<8u);
  mutable bool has_smoothed_follow_x=false;
@@ -692,6 +693,18 @@ void refresh_classic_flow(App& app,const MatchRuntimeState& runtime) {
  try {
   sync_classic_match_flow(runtime,app.classic_flow);
  } catch(const std::exception&) {}
+}
+bool reload_classic_win32_sprite_pack(App& app) {
+ if(!app.sprite_pack_path)return false;
+ if(!app.sprite_renderer)app.sprite_renderer.emplace();
+ std::string err;
+ const bool ok=app.sprite_renderer->try_reload_manifest_file_atomic(*app.sprite_pack_path,&err);
+ const std::wstring toast=classic_sprite_pack_reload_toast_label(ok,app.classic_language);
+ app.checkpoint_message=toast;
+ app.extras.trigger_action_toast(ClassicEventToastKind::shader_switched,toast);
+ if(ok)ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer,&app.host_audio);
+ else ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer,&app.host_audio);
+ return ok;
 }
 bool is_classic_halftime_interval(const PhaseSessionState& s) noexcept {
  return s.lifecycle && s.lifecycle->stage==ClassicMatchLifecycleStage::interval &&
@@ -8337,6 +8350,12 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    return 0;
   }
   if(wparam==VK_F9 && !repeated && !app->practice && !app->practice_setup && !app->playback && !app->classic_playback &&
+     ((GetKeyState(VK_SHIFT)&0x8000)!=0 || !app->extras.has_save_directory()) && app->sprite_pack_path) {
+   (void)reload_classic_win32_sprite_pack(*app);
+   InvalidateRect(window,nullptr,FALSE);
+   return 0;
+  }
+  if(wparam==VK_F9 && !repeated && !app->practice && !app->practice_setup && !app->playback && !app->classic_playback &&
      app->extras.has_save_directory()) {
    app->checkpoint_message=app->extras.quick_load_slot(0u,app->state,app->identity,app->classic_language);
    app->extras.clear_goal_log();
@@ -9000,6 +9019,9 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    {
     const auto hr=app->foundation.poll_hot_reload_steady(false);
     if(hr.ok && hr.reloaded) {
+     if(app->sprite_pack_path) {
+      (void)reload_classic_win32_sprite_pack(*app);
+     }
      foundation_ticked=true;
     }
    }
@@ -9696,7 +9718,10 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   const auto pack_bytes=read_match_bytes(argv[1]);
   if(sprite_pack_path || chr_rom_path) {
    if(!app->sprite_renderer)app->sprite_renderer.emplace();
-   if(sprite_pack_path)app->sprite_renderer->load_manifest_file(std::filesystem::path(sprite_pack_path));
+   if(sprite_pack_path) {
+    app->sprite_pack_path=std::filesystem::path(sprite_pack_path);
+    app->sprite_renderer->load_manifest_file(*app->sprite_pack_path);
+   }
    if(chr_rom_path) {
     const auto chr_raw=read_match_bytes(chr_rom_path);
     std::vector<std::uint8_t> chr_bytes(chr_raw.begin(),chr_raw.end());

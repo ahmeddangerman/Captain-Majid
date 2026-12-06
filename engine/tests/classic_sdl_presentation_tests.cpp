@@ -4459,6 +4459,123 @@ void check_sprint12_wave_c_sprite_anims_camera_damping_and_gl33(
         gl_ctx.reset();
     }
 }
+
+void check_sprint12_wave_d_actor_anims_ball_spin_and_atomic_reload_gl33(
+    SDL_Renderer* renderer,SDL_Surface* /*surface*/,const Options& options) {
+    const fs::path tmp_dir=fs::temp_directory_path()/"cmj_sdl_wave_d_live_reload";
+    std::error_code ec;
+    fs::remove_all(tmp_dir,ec);
+    fs::create_directories(tmp_dir,ec);
+
+    // 8x4 RGBA sheet: left 4x4 bright cyan (V1), right 4x4 bright crimson (V2).
+    std::vector<std::uint8_t> rgba_raw(8u*4u*4u,0u);
+    for(int y=0;y<4;++y) {
+        for(int x=0;x<8;++x) {
+            const std::size_t off=(static_cast<std::size_t>(y)*8u+static_cast<std::size_t>(x))*4u;
+            rgba_raw[off+0]=(x<4) ? 20u : 240u;
+            rgba_raw[off+1]=(x<4) ? 230u : 40u;
+            rgba_raw[off+2]=(x<4) ? 240u : 60u;
+            rgba_raw[off+3]=255u;
+        }
+    }
+    {
+        std::ofstream raw_out(tmp_dir/"sheet.raw",std::ios::binary);
+        raw_out.write(reinterpret_cast<const char*>(rgba_raw.data()),static_cast<std::streamsize>(rgba_raw.size()));
+    }
+    const fs::path manifest_path=tmp_dir/"manifest.json";
+    auto write_manifest=[&](const std::string& json) {
+        std::ofstream out(manifest_path,std::ios::binary|std::ios::trunc);
+        out.write(json.data(),static_cast<std::streamsize>(json.size()));
+    };
+    write_manifest(R"({
+        "format_version":1,
+        "pack_name":"WaveDHostV1",
+        "sheets":{"main":{"image":"sheet.raw","format":"raw_rgba","width":8,"height":4}},
+        "sprites":{
+            "a10_drib_v1":{"sheet":"main","x":0,"y":0,"w":4,"h":4,"palette_swap":false},
+            "bspin_0":{"sheet":"main","x":0,"y":0,"w":4,"h":4,"palette_swap":false},
+            "bspin_1":{"sheet":"main","x":4,"y":0,"w":4,"h":4,"palette_swap":false}
+        },
+        "animations":{
+            "actor_10_dribble":{"frames":["a10_drib_v1"],"frame_duration_ms":64,"loop":true},
+            "ball_spin":{"frames":["bspin_0","bspin_1"],"frame_duration_ms":64,"loop":true}
+        }
+    })");
+
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=options;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        gl_opts.sprite_pack=manifest_path;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->language=ClassicLanguage::english;
+        require(gm->sprite_pack_path && *gm->sprite_pack_path==manifest_path,
+                "Wave D failed to record sprite_pack_path on SDL host Match");
+        require(gm->sprite_renderer && gm->sprite_renderer->pack_name().value_or("")=="WaveDHostV1",
+                "Wave D initial sprite pack did not load");
+
+        gm->state.session.current.field.ball_owner=10u;
+        gm->state.session.current.field.ball_x=128u;
+        gm->state.session.current.field.ball_y=128u;
+        gm->state.session.current.field.motion[field_motion_index(10)].x=static_cast<std::uint16_t>(128u<<8u);
+        gm->state.session.current.field.motion[field_motion_index(10)].y=static_cast<std::uint16_t>(128u<<8u);
+
+        ClassicSdlRenderCache cache{};
+        gm->sprite_anim_tick=0u;
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        const auto pixels_v1=gm->sprite_surface.pixels;
+
+        // Swap manifest on disk to V2 (crimson sprite) and trigger atomic host reload!
+        write_manifest(R"({
+            "format_version":1,
+            "pack_name":"WaveDHostV2",
+            "sheets":{"main":{"image":"sheet.raw","format":"raw_rgba","width":8,"height":4}},
+            "sprites":{
+                "a10_drib_v2":{"sheet":"main","x":4,"y":0,"w":4,"h":4,"palette_swap":false},
+                "bspin_0":{"sheet":"main","x":4,"y":0,"w":4,"h":4,"palette_swap":false},
+                "bspin_1":{"sheet":"main","x":0,"y":0,"w":4,"h":4,"palette_swap":false}
+            },
+            "animations":{
+                "actor_10_dribble":{"frames":["a10_drib_v2"],"frame_duration_ms":64,"loop":true},
+                "ball_spin":{"frames":["bspin_0","bspin_1"],"frame_duration_ms":64,"loop":true}
+            }
+        })");
+        require(reload_classic_sdl_sprite_pack(*gm),"Wave D live atomic sprite-pack reload failed");
+        require(gm->sprite_renderer->pack_name().value_or("")=="WaveDHostV2",
+                "Wave D atomic reload did not activate WaveDHostV2");
+        const auto toast_ok=gm->extras.build_event_toast_view(gm->state,gm->flow,gm->language);
+        require(toast_ok.active && toast_ok.label==L"Sprites reloaded",
+                "Wave D reload success toast missing");
+
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        require(gm->sprite_surface.pixels!=pixels_v1,
+                "Wave D reloaded sprite pack did not update rendered frame");
+
+        // Corrupt manifest on disk & confirm atomic rollback keeps WaveDHostV2 alive + failure toast!
+        write_manifest("{ bad_json ");
+        require(!reload_classic_sdl_sprite_pack(*gm),"Wave D corrupted manifest unexpectedly succeeded");
+        require(gm->sprite_renderer->pack_name().value_or("")=="WaveDHostV2",
+                "Wave D failed reload corrupted previous loaded pack");
+        const auto toast_fail=gm->extras.build_event_toast_view(gm->state,gm->flow,gm->language);
+        require(toast_fail.active && toast_fail.label==L"Sprite reload failed",
+                "Wave D reload failure toast missing");
+
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 12 Wave D GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave D Sprint 12 Per-Actor Animations, Ball Spin & Atomic Live Reload active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 12 Wave D shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+    fs::remove_all(tmp_dir,ec);
+}
 }
 
 int main(int argc,char** argv) {
@@ -4578,6 +4695,7 @@ int main(int argc,char** argv) {
         check_sprint12_wave_b_penalty_scoreboard_and_gl33(renderer.get(),surface.get(),options);
         check_ct2_cinematic_poc_wave1_gl33(renderer.get(),surface.get(),options);
         check_sprint12_wave_c_sprite_anims_camera_damping_and_gl33(renderer.get(),surface.get(),options);
+        check_sprint12_wave_d_actor_anims_ball_spin_and_atomic_reload_gl33(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

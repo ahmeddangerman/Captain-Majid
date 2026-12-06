@@ -536,6 +536,7 @@ struct Match {
     ClassicOriginalCampaignContinueState campaign_continue{};
     ClassicPasswordUiState password_ui{};
     mutable std::optional<ClassicSpritePackRenderer> sprite_renderer{};
+    std::optional<std::filesystem::path> sprite_pack_path{};
     ClassicCameraMode camera_mode=ClassicCameraMode::fit_pitch;
     mutable std::uint16_t smoothed_follow_x_8_8=static_cast<std::uint16_t>(128u<<8u);
     mutable bool has_smoothed_follow_x=false;
@@ -809,6 +810,7 @@ void load(Match& match,const Options& options) {
         match.extras.set_selected_campaign_stage(static_cast<std::uint8_t>(*options.frontend_stage-1u));
     }
     match.sprite_renderer.reset();
+    match.sprite_pack_path.reset();
     if(options.mod_pack)match.mod_manager.load_mod_pack(*options.mod_pack,match.story,match.audio_mixer,match.extras,match.sprite_renderer);
     if(options.frontend || options.frontend_preview || options.campaign_bracket_preview || options.codex_preview) {
         match.extras.enable_frontend_shell(match.language);
@@ -819,7 +821,10 @@ void load(Match& match,const Options& options) {
     }
     if(options.sprite_pack || options.chr_rom) {
         if(!match.sprite_renderer)match.sprite_renderer.emplace();
-        if(options.sprite_pack)match.sprite_renderer->load_manifest_file(*options.sprite_pack);
+        if(options.sprite_pack) {
+            match.sprite_pack_path=*options.sprite_pack;
+            match.sprite_renderer->load_manifest_file(*options.sprite_pack);
+        }
         if(options.chr_rom) {
             const auto raw=bytes(*options.chr_rom);
             std::vector<std::uint8_t> chr(raw.begin(),raw.end());
@@ -1121,6 +1126,19 @@ void init_classic_sdl_foundation(Match& match,const Options& options) {
             match.extras.trigger_action_toast(ClassicEventToastKind::shader_switched,mres.toast_label);
         }
     }
+}
+
+bool reload_classic_sdl_sprite_pack(Match& match) {
+    if(!match.sprite_pack_path)return false;
+    if(!match.sprite_renderer)match.sprite_renderer.emplace();
+    std::string err;
+    const bool ok=match.sprite_renderer->try_reload_manifest_file_atomic(*match.sprite_pack_path,&err);
+    match.extras.trigger_action_toast(
+        ClassicEventToastKind::shader_switched,
+        classic_sprite_pack_reload_toast_label(ok,match.language));
+    if(ok)ClassicAudioEventRouter::play_menu_confirm(match.audio_mixer,&match.host_audio);
+    else ClassicAudioEventRouter::play_menu_cancel(match.audio_mixer,&match.host_audio);
+    return ok;
 }
 
 void sync_classic_sdl_audio(
@@ -8953,6 +8971,10 @@ int play(const Options& options,Match& match) {
                         input.paused=false;
                         clear_classic_sdl_keys(match,input);
                     }
+                } else if(scancode==SDL_SCANCODE_F9 &&
+                          ((SDL_GetModState() & KMOD_SHIFT)!=0 || !match.extras.has_save_directory()) &&
+                          match.sprite_pack_path) {
+                    (void)reload_classic_sdl_sprite_pack(match);
                 } else if(scancode==SDL_SCANCODE_F9 && match.extras.has_save_directory()) {
                     (void)match.extras.quick_load_slot(0u,match.state,match.identity,match.language);
                     sync_telemetry_on_load(match);
@@ -9329,6 +9351,9 @@ int play(const Options& options,Match& match) {
         {
             const auto hr=match.foundation.poll_hot_reload_steady(false);
             if(hr.ok && hr.reloaded) {
+                if(match.sprite_pack_path) {
+                    (void)reload_classic_sdl_sprite_pack(match);
+                }
                 redraw=true;
             }
         }
