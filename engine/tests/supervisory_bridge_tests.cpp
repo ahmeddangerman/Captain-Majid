@@ -4156,6 +4156,89 @@ void test_sprint14_wave_d_hd2d_camera_rpc_and_telemetry() {
     bridge.stop();
 }
 
+void test_sprint15_wave_a_hd2d_camera_scene_export_import_diff_roundtrip() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto disp = std::make_unique<agy::BossEventRuleDispatcher>();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    check(backend->initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "Sprint 15 A backend initializes");
+    ClassicShaderPreset shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+
+    SupervisoryBridge bridge(0u, false);
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(disp.get());
+    check(bridge.start(), "Sprint 15 A bridge starts");
+
+    // 1. Set HD-2D camera -> export_fx_scene_json -> diff_fx_scene matches!
+    (void)bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"set_hd2d_camera\","
+        "\"params\":{\"pitch_tilt_deg\":26.0,\"fov_deg\":40.0,\"camera_height\":230.0,\"dof_focal_distance\":200.0,\"dof_strength\":0.65}}");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "Sprint 15 A set_hd2d_camera applied");
+    }
+
+    const ClassicJsonParseResult p_exp = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"export_fx_scene_json\",\"params\":{}}"));
+    const ClassicJsonValue* r_exp = p_exp.ok ? p_exp.root.find("result") : nullptr;
+    const ClassicJsonValue* exp_hd2d = (r_exp != nullptr) ? r_exp->find("hd2d_camera") : nullptr;
+    const ClassicJsonValue* exp_json = (r_exp != nullptr) ? r_exp->find("json") : nullptr;
+    check(exp_hd2d != nullptr &&
+          exp_hd2d->find("active")->bool_value == true &&
+          std::abs(exp_hd2d->find("pitch_tilt_deg")->number_value - 26.0) < 1e-4 &&
+          exp_json != nullptr && exp_json->type == ClassicJsonType::string,
+        "Sprint 15 A export_fx_scene_json includes hd2d_camera");
+
+    const std::string exp_str = (exp_json != nullptr) ? exp_json->string_value : std::string{};
+    const ClassicJsonParseResult p_diff_eq = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":" +
+        escape_rpc_string(exp_str) + "}}"));
+    const ClassicJsonValue* r_eq = p_diff_eq.ok ? p_diff_eq.root.find("result") : nullptr;
+    check(r_eq != nullptr &&
+          r_eq->find("digest_match")->bool_value == true &&
+          r_eq->find("hd2d_camera_changed")->bool_value == false,
+        "Sprint 15 A diff_fx_scene round-trips exported hd2d_camera with hd2d_camera_changed=false");
+
+    const std::string alt_scene =
+        "{\"schema_version\":1,\"rules\":[],\"hd2d_camera\":{\"pitch_tilt_deg\":12.0,\"dof_strength\":0.2}}";
+    const ClassicJsonParseResult p_diff_alt = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":" +
+        escape_rpc_string(alt_scene) + "}}"));
+    const ClassicJsonValue* r_alt = p_diff_alt.ok ? p_diff_alt.root.find("result") : nullptr;
+    check(r_alt != nullptr &&
+          r_alt->find("digest_match")->bool_value == false &&
+          r_alt->find("hd2d_camera_changed")->bool_value == true,
+        "Sprint 15 A diff_fx_scene flags hd2d_camera_changed=true on modified hd2d_camera");
+
+    // 2. Atomic invalid import_fx_scene_json leaves live hd2d_camera intact; valid import updates it cleanly.
+    const std::string bad_imp =
+        "{\"schema_version\":1,\"rules\":[],\"hd2d_camera\":{\"pitch_tilt_deg\":88.0}}";
+    const ClassicJsonParseResult p_bad_imp = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":" +
+        escape_rpc_string(bad_imp) + "}}"));
+    check(p_bad_imp.ok &&
+          p_bad_imp.root.find("error") != nullptr &&
+          p_bad_imp.root.find("error")->find("code")->int_value == kJsonRpcInvalidParams &&
+          ecs->hd2d_camera().pitch_tilt_deg == 26.0f,
+        "Sprint 15 A invalid hd2d_camera in import_fx_scene_json rolls back atomically");
+
+    const ClassicJsonParseResult p_good_imp = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":" +
+        escape_rpc_string(alt_scene) + "}}"));
+    check(p_good_imp.ok &&
+          p_good_imp.root.find("result")->find("accepted")->bool_value == true,
+        "Sprint 15 A valid hd2d_camera import_fx_scene_json accepted");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "Sprint 15 A import_fx_scene_json applies hd2d_camera cleanly");
+    }
+    check(ecs->hd2d_camera().pitch_tilt_deg == 12.0f &&
+          std::abs(ecs->hd2d_camera().dof_strength - 0.2f) < 1e-4f,
+        "Sprint 15 A live ECS hd2d_camera updated after import_fx_scene_json");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -4198,6 +4281,7 @@ int main() {
         test_sprint14_wave_b_env_rig_rpc_diff_and_roundtrip();
         test_sprint14_wave_c_zone_rig_morph_rpc_and_diff();
         test_sprint14_wave_d_hd2d_camera_rpc_and_telemetry();
+        test_sprint15_wave_a_hd2d_camera_scene_export_import_diff_roundtrip();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

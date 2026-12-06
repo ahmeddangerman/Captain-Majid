@@ -745,6 +745,7 @@ bool SoftwareRenderBackend::execute_base_geometry_only(const RenderCommandList& 
         (void)draw_base_geometry_command(surface_, cmd, cam_x, cam_y);
     });
     post_surface_active_ = false;
+    last_perspective_camera_ = RenderPerspectiveCameraSpec{};
     return true;
 }
 

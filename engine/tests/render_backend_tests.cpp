@@ -1131,14 +1131,48 @@ void test_real_hardware_gpu_opengl33_if_available() {
             "real GPU continues rendering with glGetError() == 0 after custom shader rollback");
 
         {
-            const RenderPerspectiveCameraSpec gpu_hd2d{22.5f, 36.0f, 210.0f, 185.0f, 0.40f};
-            RenderCommandList hd2d_cmds(scratch);
-            hd2d_cmds.push_clear(ClassicRgbaColor{60u, 110u, 70u, 255u});
-            hd2d_cmds.push_perspective_camera(gpu_hd2d);
-            check(gpu.execute(hd2d_cmds) && gpu.last_gl_error() == 0u &&
-                  gpu.last_perspective_camera().pitch_tilt_deg == 22.5f &&
-                  gpu.last_perspective_camera().dof_strength == 0.40f,
-                "real GPU processes RenderCommandType::set_perspective_camera with glGetError() == 0");
+            const RenderPerspectiveCameraSpec gpu_ident{};
+            auto render_hd2d_scene = [&](const RenderPerspectiveCameraSpec* opt_cam) {
+                scratch.begin_frame();
+                RenderCommandList hd2d_cmds(scratch);
+                hd2d_cmds.push_clear(ClassicRgbaColor{60u, 110u, 70u, 255u});
+                hd2d_cmds.push_rect(12, 16, 104, 96, ClassicRgbaColor{240u, 240u, 240u, 255u}, false, true);
+                hd2d_cmds.push_rect(63, 16, 2, 96, ClassicRgbaColor{240u, 240u, 240u, 255u}, true, true);
+                hd2d_cmds.push_environment_lighting(EnvironmentLightingState{});
+                hd2d_cmds.push_point_light(RenderPointLightPayload{64.0f, 64.0f, 44.0f, 1.4f, 1.0f, 0.95f, 0.85f});
+                if (opt_cam != nullptr) {
+                    hd2d_cmds.push_perspective_camera(*opt_cam);
+                }
+                check(gpu.execute(hd2d_cmds) && gpu.last_gl_error() == 0u,
+                    "real GPU executes HD-2D DoF post-pass with glGetError() == 0");
+                const ClassicRgbaSurface* s = gpu.present_surface();
+                check(s != nullptr && !s->empty(), "real GPU HD-2D readback surface valid");
+                std::vector<std::uint8_t> out = s ? s->pixels : std::vector<std::uint8_t>{};
+                scratch.end_frame();
+                return out;
+            };
+
+            const std::vector<std::uint8_t> px_unflagged = render_hd2d_scene(nullptr);
+            const std::vector<std::uint8_t> px_ident = render_hd2d_scene(&gpu_ident);
+            check(px_unflagged == px_ident,
+                "real GPU 2D identity RenderPerspectiveCameraSpec is byte-identical to unflagged 2D");
+
+            const RenderPerspectiveCameraSpec gpu_hd2d{28.0f, 42.0f, 200.0f, 180.0f, 0.75f};
+            const std::vector<std::uint8_t> px_tilted = render_hd2d_scene(&gpu_hd2d);
+            check(gpu.last_perspective_camera().pitch_tilt_deg == 28.0f &&
+                  gpu.last_perspective_camera().dof_strength == 0.75f &&
+                  px_tilted != px_unflagged,
+                "real GPU GLSL 3.3 Core HD-2D foreshortening + DoF produces distinct valid output vs 2D");
+            // Top-left corner (x=2, y=2) falls outside the foreshortened trapezoid (uv.y near 1.0), yielding black border.
+            const std::size_t corner_idx = (static_cast<std::size_t>(2) * 128u + 2u) * 4u;
+            check(px_tilted[corner_idx] == 0u &&
+                  px_tilted[corner_idx + 1u] == 0u &&
+                  px_tilted[corner_idx + 2u] == 0u,
+                "real GPU HD-2D trapezoidal perspective clips top-left outside horizon cleanly");
+
+            const std::vector<std::uint8_t> px_restored = render_hd2d_scene(nullptr);
+            check(px_restored == px_unflagged,
+                "real GPU restoring unflagged 2D recovers byte-identical 2D pixels");
         }
 
         // Wave C Real GPU verification: SimPresentationEventBus -> PresentationEcsWorld -> OpenGl33RenderBackend!

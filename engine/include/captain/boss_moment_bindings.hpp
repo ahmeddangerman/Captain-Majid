@@ -1317,6 +1317,8 @@ struct BossEventPackSceneSummary {
     AmbientLightRigPresetId ambient_rig_id = AmbientLightRigPresetId::daylight;
     bool has_shader_morph = false;
     ShaderUniformMorphSummary shader_morph{};
+    bool has_hd2d_camera = false;
+    RenderPerspectiveCameraSpec hd2d_camera{};
 };
 
 namespace scene_detail {
@@ -1468,6 +1470,58 @@ inline bool parse_scene_camera_director(
     out_summary.camera_zoom = zoom;
     out_summary.camera_pan_x = pan_x;
     out_summary.camera_pan_y = pan_y;
+    return true;
+}
+
+inline bool parse_scene_hd2d_camera(
+    const ClassicJsonValue& val,
+    BossEventPackSceneSummary& out_summary,
+    std::string& out_error) {
+    if (val.type != ClassicJsonType::object) {
+        out_error = "boss_events.json hd2d_camera must be an object";
+        return false;
+    }
+    bool any_field = false;
+    for (const auto& kv : val.object_value) {
+        if (kv.first != "active" &&
+            kv.first != "pitch_tilt_deg" &&
+            kv.first != "fov_deg" &&
+            kv.first != "camera_height" &&
+            kv.first != "dof_focal_distance" &&
+            kv.first != "dof_strength") {
+            out_error = "Unknown field in boss_events.json hd2d_camera: " + kv.first;
+            return false;
+        }
+        any_field = true;
+    }
+    if (!any_field) {
+        out_error = "boss_events.json hd2d_camera requires at least one camera field";
+        return false;
+    }
+    bool has_active_flag = false;
+    bool active_flag = true;
+    if (const ClassicJsonValue* act_val = val.find("active")) {
+        if (act_val->type != ClassicJsonType::boolean) {
+            out_error = "boss_events.json hd2d_camera active must be a boolean";
+            return false;
+        }
+        has_active_flag = true;
+        active_flag = act_val->bool_value;
+    }
+    RenderPerspectiveCameraSpec cam{};
+    if (!read_scene_float_opt(val, "pitch_tilt_deg", kHd2dMinPitchTiltDeg, kHd2dMaxPitchTiltDeg, cam.pitch_tilt_deg, out_error, "boss_events.json hd2d_camera") ||
+        !read_scene_float_opt(val, "fov_deg", kHd2dMinFovDeg, kHd2dMaxFovDeg, cam.fov_deg, out_error, "boss_events.json hd2d_camera") ||
+        !read_scene_float_opt(val, "camera_height", kHd2dMinCameraHeight, kHd2dMaxCameraHeight, cam.camera_height, out_error, "boss_events.json hd2d_camera") ||
+        !read_scene_float_opt(val, "dof_focal_distance", kHd2dMinDofFocalDistance, kHd2dMaxDofFocalDistance, cam.dof_focal_distance, out_error, "boss_events.json hd2d_camera") ||
+        !read_scene_float_opt(val, "dof_strength", kHd2dMinDofStrength, kHd2dMaxDofStrength, cam.dof_strength, out_error, "boss_events.json hd2d_camera")) {
+        return false;
+    }
+    if (has_active_flag && !active_flag) {
+        cam.pitch_tilt_deg = 0.0f;
+        cam.dof_strength = 0.0f;
+    }
+    out_summary.has_hd2d_camera = true;
+    out_summary.hd2d_camera = cam;
     return true;
 }
 
@@ -1782,7 +1836,8 @@ inline bool parse_boss_event_rules_json(
             kv.first != "custom_shader" &&
             kv.first != "shader_uniforms" &&
             kv.first != "ambient_rig" &&
-            kv.first != "shader_morph") {
+            kv.first != "shader_morph" &&
+            kv.first != "hd2d_camera") {
             out_error = "Unknown top-level key in boss_events.json: " + kv.first;
             return false;
         }
@@ -1798,6 +1853,12 @@ inline bool parse_boss_event_rules_json(
     if (const ClassicJsonValue* cd_val = parsed.root.find("camera_director")) {
         if (cd_val->type != ClassicJsonType::null_value &&
             !scene_detail::parse_scene_camera_director(*cd_val, staged_summary, out_error)) {
+            return false;
+        }
+    }
+    if (const ClassicJsonValue* hd2d_val = parsed.root.find("hd2d_camera")) {
+        if (hd2d_val->type != ClassicJsonType::null_value &&
+            !scene_detail::parse_scene_hd2d_camera(*hd2d_val, staged_summary, out_error)) {
             return false;
         }
     }
@@ -2754,7 +2815,8 @@ inline std::string serialize_boss_event_pack_json(
     const EnvironmentLightingState* environment = nullptr,
     const ShaderUniformTuning* shader_uniforms = nullptr,
     const AmbientLightRigPreset* ambient_rig = nullptr,
-    const ShaderUniformMorphSummary* shader_morph = nullptr) {
+    const ShaderUniformMorphSummary* shader_morph = nullptr,
+    const RenderPerspectiveCameraSpec* hd2d_camera = nullptr) {
     const ParticleEmitterProfileTable& emitters =
         (emitter_profiles_override != nullptr && emitter_profiles_override->count > 0u)
             ? *emitter_profiles_override
@@ -2958,6 +3020,16 @@ inline std::string serialize_boss_event_pack_json(
             ",\"total_frames\":" + std::to_string(shader_morph->total_frames) +
             ",\"progress_pct\":" + detail::format_boss_pack_float(shader_morph->progress_pct) + "}";
     }
+    if (hd2d_camera != nullptr) {
+        const RenderPerspectiveCameraSpec hc = sanitize_render_perspective_camera(*hd2d_camera);
+        out += ",\"hd2d_camera\":{\"active\":" +
+            std::string(is_hd2d_camera_active(hc) ? "true" : "false") +
+            ",\"pitch_tilt_deg\":" + detail::format_boss_pack_float(hc.pitch_tilt_deg) +
+            ",\"fov_deg\":" + detail::format_boss_pack_float(hc.fov_deg) +
+            ",\"camera_height\":" + detail::format_boss_pack_float(hc.camera_height) +
+            ",\"dof_focal_distance\":" + detail::format_boss_pack_float(hc.dof_focal_distance) +
+            ",\"dof_strength\":" + detail::format_boss_pack_float(hc.dof_strength) + "}";
+    }
 
     out.push_back('}');
     return out;
@@ -2973,6 +3045,7 @@ inline std::string serialize_boss_event_pack_json(
     const ShaderUniformTuning& tuning = ecs.shader_tuning();
     const AmbientLightRigPreset& rig = ecs.ambient_light_rig();
     const ShaderUniformMorphSummary morph = ecs.shader_morph_summary();
+    const RenderPerspectiveCameraSpec& hd2d = ecs.hd2d_camera();
     return serialize_boss_event_pack_json(
         dispatcher,
         sched.enabled ? &sched : nullptr,
@@ -2981,7 +3054,8 @@ inline std::string serialize_boss_event_pack_json(
         &env,
         &tuning,
         &rig,
-        &morph);
+        &morph,
+        &hd2d);
 }
 
 } // namespace captain::agy

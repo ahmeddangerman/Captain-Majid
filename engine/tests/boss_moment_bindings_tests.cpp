@@ -1408,6 +1408,77 @@ void test_sprint14_wave_c_rule_zone_ambient_rig_morph_and_preemption() {
     }
 }
 
+void test_sprint15_wave_a_hd2d_camera_scene_parse_serialize_roundtrip() {
+    const std::string pack_json =
+        "{"
+        "\"schema_version\":1,"
+        "\"rules\":[{\"id\":\"r1\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"overdrive_aura\"}],"
+        "\"hd2d_camera\":{\"active\":true,\"pitch_tilt_deg\":24.0,\"fov_deg\":38.0,\"camera_height\":220.0,\"dof_focal_distance\":195.0,\"dof_strength\":0.60}"
+        "}";
+    std::array<BossEventRule, kMaxBossEventRules> rules{};
+    std::size_t rcount = 0u;
+    LightingSchedule sched{};
+    ParticleEmitterProfileTable emitters{};
+    PitchTriggerZoneTable zones{};
+    BossEventPackSceneSummary sum{};
+    std::string err;
+    check(parse_boss_event_rules_json(
+              pack_json, rules, rcount, &sched, &emitters, &zones, &sum, err) &&
+          err.empty() &&
+          sum.has_hd2d_camera &&
+          is_hd2d_camera_active(sum.hd2d_camera) &&
+          sum.hd2d_camera.pitch_tilt_deg == 24.0f &&
+          sum.hd2d_camera.fov_deg == 38.0f &&
+          sum.hd2d_camera.camera_height == 220.0f &&
+          sum.hd2d_camera.dof_focal_distance == 195.0f &&
+          std::abs(sum.hd2d_camera.dof_strength - 0.60f) < 1e-4f,
+        "Sprint 15 A parses boss_events.json hd2d_camera cleanly");
+
+    auto disp1 = std::make_unique<BossEventRuleDispatcher>();
+    auto ecs1 = std::make_unique<PresentationEcsWorld>();
+    (void)disp1->set_rules(rules.data(), rcount);
+    ecs1->set_hd2d_camera(sum.hd2d_camera, true);
+    const std::string ser1 = serialize_boss_event_pack_json(*disp1, *ecs1);
+
+    std::array<BossEventRule, kMaxBossEventRules> rules2{};
+    std::size_t rcount2 = 0u;
+    BossEventPackSceneSummary sum2{};
+    check(parse_boss_event_rules_json(
+              ser1, rules2, rcount2, &sched, &emitters, &zones, &sum2, err) &&
+          sum2.has_hd2d_camera &&
+          sum2.hd2d_camera.pitch_tilt_deg == 24.0f &&
+          std::abs(sum2.hd2d_camera.dof_strength - 0.60f) < 1e-4f,
+        "Sprint 15 A serialize -> parse preserves hd2d_camera");
+
+    auto disp2 = std::make_unique<BossEventRuleDispatcher>();
+    auto ecs2 = std::make_unique<PresentationEcsWorld>();
+    (void)disp2->set_rules(rules2.data(), rcount2);
+    ecs2->set_hd2d_camera(sum2.hd2d_camera, true);
+    const std::string ser2 = serialize_boss_event_pack_json(*disp2, *ecs2);
+    check(ser1 == ser2 && ecs1->compute_fx_scene_digest() == ecs2->compute_fx_scene_digest(),
+        "Sprint 15 A hd2d_camera scene round-trip yields byte-identical JSON and digest");
+
+    const char* bad_hd2d[] = {
+        "{\"schema_version\":1,\"rules\":[],\"hd2d_camera\":{}}",
+        "{\"schema_version\":1,\"rules\":[],\"hd2d_camera\":{\"unknown_k\":1}}",
+        "{\"schema_version\":1,\"rules\":[],\"hd2d_camera\":{\"pitch_tilt_deg\":46.0}}",
+        "{\"schema_version\":1,\"rules\":[],\"hd2d_camera\":{\"fov_deg\":19.0}}",
+        "{\"schema_version\":1,\"rules\":[],\"hd2d_camera\":{\"camera_height\":405.0}}",
+        "{\"schema_version\":1,\"rules\":[],\"hd2d_camera\":{\"dof_focal_distance\":45.0}}",
+        "{\"schema_version\":1,\"rules\":[],\"hd2d_camera\":{\"dof_strength\":1.2}}",
+        "{\"schema_version\":1,\"rules\":[],\"hd2d_camera\":{\"active\":\"true\"}}"
+    };
+    for (const char* bad : bad_hd2d) {
+        std::string berr;
+        check(!parse_boss_event_rules_json(
+                  bad, rules2, rcount2, &sched, &emitters, &zones, &sum2, berr) &&
+              !berr.empty() &&
+              rcount2 == 1u &&
+              sum2.hd2d_camera.pitch_tilt_deg == 24.0f,
+            "Sprint 15 A rejects invalid hd2d_camera scene payloads atomically");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1429,6 +1500,7 @@ int main() {
         test_sprint13_wave_b_preemption_cooldown_and_pk_rearm();
         test_sprint14_wave_b_ambient_rig_and_shader_morph_scene_roundtrip();
         test_sprint14_wave_c_rule_zone_ambient_rig_morph_and_preemption();
+        test_sprint15_wave_a_hd2d_camera_scene_parse_serialize_roundtrip();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

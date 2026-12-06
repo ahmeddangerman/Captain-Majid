@@ -295,6 +295,65 @@ std::string emit_glsl_330_particle_fragment_shader() {
         "}\n";
 }
 
+std::string emit_hd2d_postprocess_fragment_shader(const ClassicShaderPreset& preset) {
+    std::string src = emit_glsl_330_fragment_shader(preset);
+    const std::string_view main_hdr = "void main() {\n";
+    const std::string_view src_coord_line = "    vec2 srcCoord = uv * uSourceSize;\n";
+    const std::string_view col_base_line = "    vec3 col = base.rgb;\n";
+
+    const std::size_t pos_main = src.find(main_hdr);
+    if (pos_main != std::string::npos) {
+        src.insert(
+            pos_main,
+            "uniform float uHd2dPitchTiltDeg = 0.0;\n"
+            "uniform float uHd2dFovDeg = 45.0;\n"
+            "uniform float uHd2dCameraHeight = 180.0;\n"
+            "uniform float uHd2dDofFocalDistance = 180.0;\n"
+            "uniform float uHd2dDofStrength = 0.0;\n\n");
+    }
+    const std::size_t pos_sc = src.find(src_coord_line);
+    if (pos_sc != std::string::npos) {
+        src.insert(
+            pos_sc,
+            "    float hd2dBlurRadius = 0.0;\n"
+            "    float hd2dFocalDiff = 0.0;\n"
+            "    if (uHd2dPitchTiltDeg > 0.0001) {\n"
+            "        float tilt = clamp(uHd2dPitchTiltDeg / 45.0, 0.0, 1.0);\n"
+            "        float fovScale = clamp(uHd2dFovDeg / 45.0, 0.4, 1.7);\n"
+            "        float hScale = clamp(180.0 / max(uHd2dCameraHeight, 60.0), 0.45, 3.0);\n"
+            "        float persp = mix(1.0 - 0.18 * tilt * fovScale, 1.0 + 0.38 * tilt * fovScale * hScale, uv.y);\n"
+            "        uv.x = 0.5 + (uv.x - 0.5) * persp;\n"
+            "        uv.y = mix(uv.y, pow(clamp(uv.y, 0.0, 1.0), 1.0 + 0.30 * tilt), 0.65 * tilt);\n"
+            "        if (uv.x < 0.0 || uv.x >= 1.0 || uv.y < 0.0 || uv.y >= 1.0) {\n"
+            "            FragColor = vec4(0.0, 0.0, 0.0, 1.0);\n"
+            "            return;\n"
+            "        }\n"
+            "    }\n"
+            "    if (uHd2dDofStrength > 0.0001) {\n"
+            "        float focalY = clamp((uHd2dDofFocalDistance - 50.0) / 450.0, 0.0, 1.0);\n"
+            "        hd2dFocalDiff = abs(uv.y - focalY);\n"
+            "        hd2dBlurRadius = clamp(hd2dFocalDiff * 2.2, 0.0, 1.0) * clamp(uHd2dDofStrength, 0.0, 1.0) * 3.0;\n"
+            "    }\n");
+    }
+    const std::size_t pos_col = src.find(col_base_line);
+    if (pos_col != std::string::npos) {
+        src.insert(
+            pos_col + col_base_line.size(),
+            "    if (hd2dBlurRadius > 0.05) {\n"
+            "        vec2 dofTexel = (1.0 / max(uSourceSize, vec2(1.0))) * hd2dBlurRadius;\n"
+            "        vec3 dofTap = 0.20 * (\n"
+            "            base.rgb +\n"
+            "            texture(uTexture, clamp(crispUv + vec2(dofTexel.x, 0.0), 0.0, 1.0)).rgb +\n"
+            "            texture(uTexture, clamp(crispUv - vec2(dofTexel.x, 0.0), 0.0, 1.0)).rgb +\n"
+            "            texture(uTexture, clamp(crispUv + vec2(0.0, dofTexel.y), 0.0, 1.0)).rgb +\n"
+            "            texture(uTexture, clamp(crispUv - vec2(0.0, dofTexel.y), 0.0, 1.0)).rgb);\n"
+            "        float dofBlend = clamp(uHd2dDofStrength * smoothstep(0.03, 0.45, hd2dFocalDiff), 0.0, 1.0);\n"
+            "        col = mix(col, dofTap, dofBlend);\n"
+            "    }\n");
+    }
+    return src;
+}
+
 bool validate_sandboxed_glsl_330_fragment_shader(
     std::string_view source,
     std::string& out_error) {
@@ -713,7 +772,7 @@ bool OpenGl33RenderBackend::compile_all_pipelines() {
     }
     if (!compile_program(
             emit_glsl_330_vertex_shader(),
-            emit_glsl_330_fragment_shader(shader_preset_),
+            emit_hd2d_postprocess_fragment_shader(shader_preset_),
             new_post)) {
         gl_.glDeleteProgram(new_lighting);
         gl_.glDeleteProgram(new_particle);
@@ -878,7 +937,7 @@ bool OpenGl33RenderBackend::set_shader_preset(const ClassicShaderPreset& preset)
     unsigned int new_post = 0u;
     if (!compile_program(
             emit_glsl_330_vertex_shader(),
-            emit_glsl_330_fragment_shader(shader_preset_),
+            emit_hd2d_postprocess_fragment_shader(shader_preset_),
             new_post)) {
         activate_software_fallback("GLSL 330 preset shader compilation failed; falling back to software");
         return true;
@@ -919,7 +978,7 @@ bool OpenGl33RenderBackend::set_custom_fragment_shader(
             unsigned int builtin_post = 0u;
             if (compile_program(
                     emit_glsl_330_vertex_shader(),
-                    emit_glsl_330_fragment_shader(shader_preset_),
+                    emit_hd2d_postprocess_fragment_shader(shader_preset_),
                     builtin_post)) {
                 postprocess_program_ = builtin_post;
             }
@@ -956,7 +1015,7 @@ void OpenGl33RenderBackend::clear_custom_fragment_shader() {
             unsigned int builtin_post = 0u;
             if (compile_program(
                     emit_glsl_330_vertex_shader(),
-                    emit_glsl_330_fragment_shader(shader_preset_),
+                    emit_hd2d_postprocess_fragment_shader(shader_preset_),
                     builtin_post)) {
                 postprocess_program_ = builtin_post;
             }
@@ -1125,6 +1184,20 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
         shader_preset_.warmth);
     gl_.glUniform1f(gl_.glGetUniformLocation(active_post_prog, "uVignetteStrength"),
         shader_preset_.vignette_strength);
+    auto set_opt_f = [&](const char* name, float v) noexcept {
+        if (!gl_.glGetUniformLocation || !gl_.glUniform1f) {
+            return;
+        }
+        const int loc = gl_.glGetUniformLocation(active_post_prog, name);
+        if (loc >= 0) {
+            gl_.glUniform1f(loc, v);
+        }
+    };
+    set_opt_f("uHd2dPitchTiltDeg", perspective_cam.pitch_tilt_deg);
+    set_opt_f("uHd2dFovDeg", perspective_cam.fov_deg);
+    set_opt_f("uHd2dCameraHeight", perspective_cam.camera_height);
+    set_opt_f("uHd2dDofFocalDistance", perspective_cam.dof_focal_distance);
+    set_opt_f("uHd2dDofStrength", perspective_cam.dof_strength);
     if (use_custom_shader) {
         if (u_time_sec_loc_ >= 0) {
             gl_.glUniform1f(u_time_sec_loc_, custom_uniforms.time_sec);

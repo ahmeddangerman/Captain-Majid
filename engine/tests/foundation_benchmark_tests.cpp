@@ -4953,6 +4953,152 @@ void test_sprint14_wave_d_full_stack_30k_soak() {
               << "\n";
 }
 
+void test_sprint15_wave_a_hd2d_dof_pipeline_30k() {
+    struct Sprint15AOutcome {
+        std::size_t allocs = 0u;
+        long long elapsed_us = 0;
+        std::uint64_t hd2d_frames = 0u;
+        std::uint64_t rig_transitions = 0u;
+        std::array<char, 17> digest_hex{};
+        bool gl_verified = false;
+    };
+
+    const std::string pack_json =
+        "{"
+        "\"schema_version\":1,"
+        "\"rules\":["
+        "  {\"id\":\"s15_shot\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"overdrive_aura\",\"cooldown_frames\":10,\"priority\":30,\"ambient_rig\":\"floodlight_night\",\"morph_frames\":16,\"shader_uniforms\":{\"bloom_boost\":1.3}}"
+        "],"
+        "\"hd2d_camera\":{\"active\":true,\"pitch_tilt_deg\":24.0,\"fov_deg\":40.0,\"camera_height\":210.0,\"dof_focal_distance\":185.0,\"dof_strength\":0.65}"
+        "}";
+
+    auto run_s15a_30k = [&]() -> Sprint15AOutcome {
+        ClassicFoundationHostConfig cfg{};
+        cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+        cfg.original_rules_locked = false;
+
+        auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+        check(rt->initialize(cfg), "Sprint 15 A runtime initializes cleanly");
+
+        auto rules = std::make_unique<std::array<agy::BossEventRule, agy::kMaxBossEventRules>>();
+        std::size_t rcount = 0u;
+        auto sched = std::make_unique<LightingSchedule>();
+        auto emitters = std::make_unique<ParticleEmitterProfileTable>();
+        auto zones = std::make_unique<agy::PitchTriggerZoneTable>();
+        auto sum = std::make_unique<agy::BossEventPackSceneSummary>();
+        std::string err;
+        check(agy::parse_boss_event_rules_json(
+                  pack_json, *rules, rcount, sched.get(), emitters.get(), zones.get(), sum.get(), err),
+            "Sprint 15 A parses rule + hd2d_camera pack cleanly");
+        (void)rt->boss_event_dispatcher().set_rules(rules->data(), rcount);
+        apply_boss_scene_summary_to_ecs(*sum, rt->ecs(), true);
+
+        const RenderPerspectiveCameraSpec active_cam = sum->hd2d_camera;
+        const RenderPerspectiveCameraSpec ident_cam{};
+        auto st = std::make_unique<MatchRuntimeState>();
+        st->session.phase = FieldSessionPhase::field;
+        st->session.current.clock.remaining = 60u;
+        MatchStepResult step{};
+        SpecialMoveSessionContext sm{};
+        sm.move_cost43f = static_cast<std::uint16_t>(220u);
+
+        // Warmup 120 frames covering all 4 (last_sequence % 4) spotlight slots and HD-2D toggles.
+        for (std::uint64_t w = 1u; w <= 120u; ++w) {
+            st->last_sequence = w;
+            const bool fire_shot = (w <= 60u) ? ((w % 2u) == 0u) : ((w % 2u) == 1u);
+            st->session.phase = fire_shot ? FieldSessionPhase::shot_flight_pending : FieldSessionPhase::field;
+            if (st->session.phase == FieldSessionPhase::shot_flight_pending) {
+                st->session.special_move_context = sm;
+            } else {
+                st->session.special_move_context.reset();
+            }
+            rt->ecs().set_hd2d_camera(((w % 3u) == 0u) ? active_cam : ident_cam, true);
+            rt->begin_frame();
+            RenderCommandList cmds(rt->frame_scratch());
+            populate_render_commands(rt->ecs(), cmds, 256, 240);
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+            rt->end_frame(60.0);
+        }
+        st->session.special_move_context.reset();
+        rt->boss_event_dispatcher().reset();
+
+        std::uint64_t hd2d_frames = 0u;
+        g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+        g_track_thread_heap_allocs = true;
+        const auto t0 = std::chrono::steady_clock::now();
+
+        for (std::uint64_t f = 1u; f <= 30000u; ++f) {
+            st->last_sequence = 200u + f;
+            const std::uint64_t slot = (f - 1u) % 60u;
+            const bool want_hd2d = (slot < 30u);
+            if (slot == 0u || slot == 30u) {
+                rt->ecs().set_hd2d_camera(want_hd2d ? active_cam : ident_cam, true);
+            }
+            if (want_hd2d) {
+                ++hd2d_frames;
+            }
+            st->session.phase = (slot == 0u) ? FieldSessionPhase::shot_flight_pending : FieldSessionPhase::field;
+            if (slot == 0u) {
+                st->session.special_move_context = sm;
+            } else {
+                st->session.special_move_context.reset();
+            }
+            rt->begin_frame();
+            RenderCommandList cmds(rt->frame_scratch());
+            populate_render_commands(rt->ecs(), cmds, 256, 240);
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+            rt->end_frame(60.0);
+        }
+
+        const auto t1 = std::chrono::steady_clock::now();
+        g_track_thread_heap_allocs = false;
+
+        auto gl_be = std::make_unique<OpenGl33RenderBackend>();
+        check(gl_be->initialize(128, 128, ClassicPixelFormat::rgba8888),
+            "Sprint 15 A GL33 backend initializes cleanly");
+        rt->ecs().set_hd2d_camera(active_cam, true);
+        rt->begin_frame();
+        RenderCommandList gl_cmds(rt->frame_scratch());
+        populate_render_commands(rt->ecs(), gl_cmds, 128, 128);
+        check(gl_be->execute(gl_cmds) &&
+              gl_be->last_perspective_camera().pitch_tilt_deg == 24.0f &&
+              gl_be->last_perspective_camera().dof_strength == 0.65f,
+            "Sprint 15 A GL33 backend renders active HD-2D camera cleanly");
+        rt->end_frame(60.0);
+
+        auto snap = std::make_unique<SupervisoryTelemetrySnapshot>(rt->current_telemetry_snapshot());
+        Sprint15AOutcome out{};
+        out.allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+        out.elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+        out.hd2d_frames = hd2d_frames;
+        out.rig_transitions = snap->script_hooks.ambient_rig_transitions;
+        out.digest_hex = snap->arena_telemetry.fx_scene_digest;
+        out.gl_verified = (gl_be->last_perspective_camera().pitch_tilt_deg == 24.0f);
+
+        rt->shutdown();
+        return out;
+    };
+
+    const Sprint15AOutcome a1 = run_s15a_30k();
+    const Sprint15AOutcome a2 = run_s15a_30k();
+    check(a1.allocs == 0u && a2.allocs == 0u,
+        "Sprint 15 Wave A 30k HD-2D + DoF pipeline soak executes strictly 0 heap allocations");
+    check(a1.gl_verified && a2.gl_verified &&
+          a1.hd2d_frames == 15000u &&
+          a1.rig_transitions > 0u &&
+          a1.rig_transitions == a2.rig_transitions &&
+          a1.digest_hex == a2.digest_hex,
+        "Sprint 15 Wave A 30k soak yields bit-identical telemetry and digest across runs");
+
+    std::cout << "[BENCH_SPRINT15_A_30K] run1_us=" << a1.elapsed_us
+              << " run2_us=" << a2.elapsed_us
+              << " allocs=" << a1.allocs
+              << " hd2d_frames=" << a1.hd2d_frames
+              << " rig_transitions=" << a1.rig_transitions
+              << " digest=" << a1.digest_hex.data()
+              << "\n";
+}
+
 } // namespace
 
 int main() {
@@ -4984,6 +5130,7 @@ int main() {
         test_sprint14_wave_b_ambient_rig_morph_scene_roundtrip_30k();
         test_sprint14_wave_c_event_triggered_rig_morph_30k();
         test_sprint14_wave_d_full_stack_30k_soak();
+        test_sprint15_wave_a_hd2d_dof_pipeline_30k();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";
