@@ -48,7 +48,10 @@ bool has_conflicting_adapter_or_menu(const PhaseSessionState& s) noexcept {
         s.shot_flight || s.sampled_field_pass || s.human_pass_cursor || s.human_pass_steps != 0 ||
         s.ordinary_pass_candidates || s.ordinary_pass_recipient || s.ordinary_pass_defenses ||
         s.ball_trajectory || s.keeper_decision || s.kickoff_receiver || s.keeper_area ||
-        s.area_special_option || s.area_special_cursor != 0 || s.area_special_pressed != 0 ||
+        s.area_special_option ||
+        (s.lifecycle ? (s.area_special_cursor > 8u && s.area_special_cursor != 64u && s.area_special_cursor != 65u)
+                     : s.area_special_cursor != 0) ||
+        s.area_special_pressed != 0 ||
         s.area_special_decision || s.area_ai_target || s.area_action4_restart ||
         s.area_action4_restart_power || s.area_action4_restart_pass_counter || s.area_pass_contact ||
         s.original_penalty || (s.special_move_context && s.special_move_context->menu);
@@ -287,6 +290,23 @@ void apply_direct_shot_callback(PhaseSessionState& s, std::uint8_t op) {
     }
 }
 
+void apply_goal_85e3(ClassicDirectKeeperResultAdvance& out, std::uint8_t script_id) {
+    auto& s = out.state;
+    if (!s.score) {
+        invalid_result("Direct keeper goal outcome requires score context");
+    }
+    if (s.current.field.side == 11u && (s.scheduling->special_flags & 128u)) {
+        // $1A:904E clears away team special state, tactic, and stamina low bytes.
+        s.scheduling->special_flags = 0;
+        s.current.field.teams[1].defense_tactic = 0;
+        for (unsigned id = 12; id <= 21; ++id) s.current.field.roster[id].stamina &= 0xff00u;
+    }
+    auto& goals = s.current.field.side ? s.score->right_goals : s.score->left_goals;
+    goals = static_cast<std::uint8_t>(unsigned(goals) + 1u);
+    s.phase = Phase::goal_celebration_pending;
+    out.presentation.push_back({ControlPresentationKind::script, script_id});
+}
+
 void apply_goal_outcome(ClassicDirectKeeperResultAdvance& out, const ShotContent& content) {
     auto& s = out.state;
     if (!content.experience || !s.score) {
@@ -295,10 +315,7 @@ void apply_goal_outcome(ClassicDirectKeeperResultAdvance& out, const ShotContent
     const auto scorer = s.current.field.ball_owner;
     s.experience = award_player_experience(*s.experience, s.current.field.roster[scorer].type,
         0, *content.experience).state;
-    auto& goals = s.current.field.side ? s.score->right_goals : s.score->left_goals;
-    goals = static_cast<std::uint8_t>(unsigned(goals) + 1u);
-    s.phase = Phase::goal_celebration_pending;
-    out.presentation.push_back({ControlPresentationKind::script, 48});
+    apply_goal_85e3(out, 48u);
 }
 } // namespace
 
@@ -513,17 +530,19 @@ ClassicDirectKeeperResultAdvance acknowledge_classic_direct_keeper_dribble_finis
     }
     validate_result_observation_common(observation, false, false);
 
-    if (input.area_sequence_result < 2u &&
-        (input.recovery->special_owner_flags & 128u) && input.current.field.ball_owner == 20u) {
-        invalid_result("Direct script13 044C/owner20 script71 branch remains a separate capability");
-    }
-
     ClassicDirectKeeperResultAdvance out{input};
     auto& s = out.state;
     apply_presentation_and_random(s, observation);
 
     if (s.area_sequence_result < 2u) {
-        apply_goal_outcome(out, content);
+        if ((s.recovery->special_owner_flags & 128u) && s.current.field.ball_owner == 20u) {
+            // $1A:8955..896C: JSR $9070 clears $044C/$03F1, JSR $85E3 scores without $8BD4 XP, runs script 71 ($47).
+            s.recovery->special_owner_flags = 0;
+            s.current.field.roster[20u].stamina &= 0xff00u;
+            apply_goal_85e3(out, 71u);
+        } else {
+            apply_goal_outcome(out, content);
+        }
     } else if (s.area_sequence_result == 2u) {
         s.phase = Phase::direct_keeper_recovery_pending;
     } else {

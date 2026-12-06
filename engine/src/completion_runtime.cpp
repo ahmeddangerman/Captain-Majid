@@ -80,6 +80,7 @@ void step_classic_completion_into(const MatchRuntimeState& input,const MatchInpu
                 session->scheduling->selected_ids.fill(0);
                 session->keeper_menu_action=source.keeper_menu_action; // Inactive physical043D survives the software clear.
                 session->area_sequence_result=0;session->saved_ball_flight_flag=0;session->score=MatchScoreContext{};
+                session->physical_ball_distance62b=std::uint8_t{0}; // CF32 also clears physical $062B at match entry.
                 session->special_move_context=source.special_move_context.value_or(SpecialMoveSessionContext{});
                 session->special_move_context->retained_area_counter61a.reset();
                 session->special_move_context->story_stage2b=team;session->special_move_context->cursor622=std::uint8_t{0};

@@ -230,13 +230,17 @@ DefenseMenuPollResult poll_defense_menu(const DefenseMenuPollState& input,std::u
   return result;
  }
  auto directions=static_cast<unsigned>(pressed&15u);
+ const auto row=field ? 0u : (opponent_area ? 1u : 2u);
+ const auto resolve_direction_action=[&](std::uint8_t id) {
+  unsigned direction=0;while(direction<3u && !(directions&(1u<<direction)))++direction;
+  if(id==0 && !content.home_keeper_directions)
+   throw std::invalid_argument(menu.cursor==count?
+    "Full field prefix needs its observed keeper direction row":"Missing goalkeeper defensive directions");
+  return direction<4u?(id==0?(*content.home_keeper_directions)[direction]:content.directions[row][direction]):std::uint8_t{255};
+ };
  if(menu.cursor==count) {
   if(directions) {
-   if(!field)throw std::invalid_argument("Full defensive prefix direction scratch slots are not represented");
-   unsigned direction=0;while(!(directions&(1u<<direction)))++direction;
-   if(selected_ids[count]==0 && !content.home_keeper_directions)
-    throw std::invalid_argument("Full field prefix needs its observed keeper direction row");
-   const auto action=selected_ids[count]==0?(*content.home_keeper_directions)[direction]:content.directions[0][direction];
+   const auto action=resolve_direction_action(selected_ids[count]);
    if(action!=255) {
     if(action>6)throw std::invalid_argument("Unsupported full field prefix scratch action");
     if(count==defense.actions.size() && !fifth_raw_choice)
@@ -252,11 +256,7 @@ DefenseMenuPollResult poll_defense_menu(const DefenseMenuPollState& input,std::u
   return result;
  }
  if(directions) {
-  unsigned direction=0;while(direction<3u && !(directions&(1u<<direction)))++direction;
-  const auto id=selected_ids[menu.cursor];
-  const auto row=field ? 0u : (opponent_area ? 1u : 2u);
-  if(id==0 && !content.home_keeper_directions)throw std::invalid_argument("Missing goalkeeper defensive directions");
-  const auto action=direction<4u?(id==0 ? (*content.home_keeper_directions)[direction] : content.directions[row][direction]):std::uint8_t{255};
+  const auto action=resolve_direction_action(selected_ids[menu.cursor]);
   if(action!=255) {
    if(action>6)throw std::invalid_argument("Unsupported defensive menu action");
    if(action!=defense.actions[menu.cursor]) {

@@ -388,6 +388,33 @@ void route2_dribble_control_accepted_and_area_contact_excluded() {
     auto with_contact=s;with_contact.area_contact=AreaContactContext{};
     rejects([&]{validate_classic_area_dribble_control(with_contact);});
 }
+void restart_control_entry_with_retired_route2_action4_strips_boundary_cleanly() {
+    auto s=ready();s.action->menu_route=2;s.action->cursor=120;
+    s.keeper_area.reset();s.area_defense.reset();s.human_defense_choices.reset();
+    s.current.field.elapsed=0;s.current.clock.ball_mode=0;s.recovery->x_jitter_control=0;s.recovery->attack_subtype=0;
+    s.current.field.ball_x=132;s.current.field.ball_y=84;s.current.field.ball_cell=120;
+    s.current.field.motion[field_motion_index(19)].x=static_cast<std::uint16_t>(132u<<8);
+    s.current.field.motion[field_motion_index(19)].y=static_cast<std::uint16_t>(84u<<8);
+    s.phase=FieldSessionPhase::restart_control_entry;
+    s.boundary_restart=BoundaryRestartContext{};
+    s.boundary_restart->caller=BoundaryRestartCaller::throw_in;
+    s.boundary_restart->cursor624=std::uint8_t{120};
+    s.boundary_restart->raw626=std::uint8_t{0};
+    s.boundary_restart->depth627=std::uint8_t{0};
+    s.boundary_restart->recipient5fc=std::uint8_t{19};
+    s.area_ai_target=PhaseSessionState::AreaAiTarget{19,120,0};
+    s.shot_flight=ShotFlightContext{0,120,0,false};
+    s.ball_trajectory=BallTrajectoryContext{static_cast<std::uint16_t>(132u<<8),static_cast<std::uint16_t>(84u<<8),0,0,0,1};
+    s.saved_ball_flight_flag=1;
+    s.area_special_cursor=0;
+    require(!is_classic_area_dribble_control(s),"Boundary restart entry claimed by dribble control");
+    const auto ctrl=prepare_session_control(s);
+    require(ctrl.state.phase==FieldSessionPhase::control_ready && ctrl.state.boundary_restart.has_value(),
+        "Restart control return lost its boundary context before validation");
+    require(!is_classic_area_dribble_control(ctrl.state),
+        "Boundary restart control_ready bypassed strip_retired_restart_control_bytes");
+    validate_phase_session(ctrl.state);
+}
 }
 int main() {
     const std::pair<const char*,void(*)()> tests[]{
@@ -409,7 +436,8 @@ int main() {
         {"post46_atomic",post46_rejects_partial_hdc_invalid_sources_and_replayed_entries_atomically},
         {"post46_codecs",post46_both_codecs_retain_outer043d_and_raw620_until_the_real_field_opener},
         {"post46_stale5fe",post46_preserves_valid_source_stale5fe_without_normalizing_ball_or_carrier_coordinates},
-        {"route2_dribble_control",route2_dribble_control_accepted_and_area_contact_excluded}};
+        {"route2_dribble_control",route2_dribble_control_accepted_and_area_contact_excluded},
+        {"restart_control_route2_dribble",restart_control_entry_with_retired_route2_action4_strips_boundary_cleanly}};
     unsigned failed=0;for(const auto& test:tests)try{test.second();std::cout<<"PASS "<<test.first<<'\n';}
         catch(const std::exception& e){++failed;std::cerr<<"FAIL "<<test.first<<": "<<e.what()<<'\n';}
     return failed?1:0;

@@ -12,7 +12,7 @@ using Phase=FieldSessionPhase;
 [[noreturn]] void invalid() {throw std::invalid_argument("Invalid saved classic area dribble control");}
 }
 bool is_classic_area_dribble_control(const PhaseSessionState& s) noexcept {
-    if(!s.lifecycle || !s.action || s.current.field.side!=11 || s.action->action!=4 ||
+    if(!s.lifecycle || s.boundary_restart || !s.action || s.current.field.side!=11 || s.action->action!=4 ||
        (s.action->menu_route!=1 && s.action->menu_route!=2) || s.area_contact)return false;
     switch(s.phase) {
     case Phase::control_ready:case Phase::control_clock_pending:case Phase::field_round_pending:

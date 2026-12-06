@@ -16,9 +16,26 @@ FieldLooseBallRaceResult resolve_field_loose_ball_race(const FieldPhaseState& in
     for(std::size_t i=0;i<field.motion.size();++i) {
         const auto& p=field.motion[i];nearest.players[i]={static_cast<std::uint8_t>(p.x>>8),static_cast<std::uint8_t>(p.y>>8),p.status!=0};
     }
-    const auto active=find_nearest_field_player(nearest).player_id;
+    auto has_avail = [&](std::uint8_t search_side) {
+        for (std::size_t i = 0; i < nearest.players.size(); ++i) {
+            const auto id = static_cast<std::uint8_t>(i < 10 ? i + 1 : i + 2);
+            const bool on_side = search_side == 0 ? id < 11 : id >= 12;
+            if (on_side && id != nearest.ball_owner && id != nearest.opposing_player && !nearest.players[i].unavailable)
+                return true;
+        }
+        return false;
+    };
+    const bool any_avail = has_avail(0) || has_avail(11);
+    auto nearest_or_fallback = [&](NearestFieldPlayerInput query) {
+        if (has_avail(query.side) || !any_avail) {
+            return find_nearest_field_player(query).player_id;
+        }
+        for (auto& p : query.players) p.unavailable = false;
+        return find_nearest_field_player(query).player_id;
+    };
+    const auto active=nearest_or_fallback(nearest);
     nearest.side ^= 11u;
-    const auto other=find_nearest_field_player(nearest).player_id;
+    const auto other=nearest_or_fallback(nearest);
     field.motion[field_motion_index(active)].target_cell=field.ball_cell;
     field.motion[field_motion_index(other)].target_cell=field.ball_cell;
     auto remaining=distance;

@@ -1,4 +1,5 @@
 #include "captain/keeper_outcome_session.hpp"
+#include "captain/keeper_session.hpp"
 #include "captain/match_save.hpp"
 #include "opponent_area_shot_session_tests.hpp"
 
@@ -575,6 +576,36 @@ void action2_side0_and_stunned_outlet_checks() {
     validate_phase_session(outlet);
     roundtrip(outlet);
 }
+void lifecycle_retained_0625_and_stunned_cached_setup() {
+    const auto content=outcome_content();
+    auto dec=decision(0,3,0);
+    dec.lifecycle=ClassicMatchLifecycleContext{ClassicMatchLifecycleStage::timed_match,std::uint8_t{1},std::uint8_t{0},std::uint8_t{3},std::nullopt};
+    dec.area_special_cursor=65;
+    auto nonlife=dec;nonlife.lifecycle.reset();
+    rejects_unchanged(nonlife,[&]{(void)acknowledge_session_keeper_outcome(nonlife,*nonlife.score,content,std::nullopt);});
+    const auto handoff=acknowledge_session_keeper_outcome(dec,*dec.score,content,std::nullopt);
+    require(handoff.state.phase==FieldSessionPhase::keeper_possession && handoff.state.area_special_cursor==65,
+        "Lifecycle keeper outcome dropped or rejected retained 0625 cursor");
+    roundtrip(handoff.state);
+
+    auto shot=decision(11,0,0,true);
+    shot.lifecycle=ClassicMatchLifecycleContext{ClassicMatchLifecycleStage::timed_match,std::uint8_t{1},std::uint8_t{0},std::uint8_t{3},std::nullopt};
+    shot.phase=FieldSessionPhase::shot_keeper_entry;
+    shot.keeper_decision.reset();
+    shot.human_defense_choices=HumanDefenseChoices{};
+    shot.shot_flight=ShotFlightContext{0,6,255,false};
+    shot.current.field.selected_defenders=0;shot.scheduling->selected_ids.fill(0);
+    shot.current.field.ball_x=63;shot.current.field.ball_y=121;
+    shot.ball_trajectory->x=static_cast<std::uint16_t>((63u<<8)|(shot.ball_trajectory->x&255u));
+    shot.ball_trajectory->y=static_cast<std::uint16_t>((121u<<8)|(shot.ball_trajectory->y&255u));
+    shot.current.field.ball_cell=6;shot.shot_flight->destination=6;
+    const auto pending=prepare_session_keeper_entry(shot);
+    require(pending.phase==FieldSessionPhase::stunned_keeper_pending,
+        "Lifecycle stunned keeper entry rejected un-snapped arrival coordinates");
+    const auto decided=resolve_session_stunned_keeper(pending,{100,0});
+    require(decided.phase==FieldSessionPhase::stunned_keeper_decided,"Stunned keeper cached_setup failed validation");
+    roundtrip(decided);
+}
 }
 
 int main(int argc, char** argv) {
@@ -594,6 +625,7 @@ int main(int argc, char** argv) {
         lifecycle_keeper_outcome_retains_full_inactive_defender_history();
         lifecycle_home_area_shot_flight_retires_61a_without_duplicate_error();
         action2_side0_and_stunned_outlet_checks();
+        lifecycle_retained_0625_and_stunned_cached_setup();
         std::cout << "General keeper outcome checks passed\n";
         return 0;
     } catch (const std::exception& error) {

@@ -687,6 +687,23 @@ int main() {
      throw std::runtime_error("Lifecycle period_end or sub-module *_period_end did not emit neutral tick");
    }
   }
+  {
+   MatchRuntimeState away_special{};away_special.last_sequence=41;
+   away_special.session.phase=FieldSessionPhase::keeper_area_defense_preparation;
+   away_special.session.lifecycle=ClassicMatchLifecycleContext{};
+   away_special.session.current.field.side=11;
+   away_special.session.action=ActionContext{};away_special.session.action->menu_route=1;
+   away_special.session.special_move_context=SpecialMoveSessionContext{};
+   away_special.session.special_move_context->menu=SpecialMoveMenuState{};
+   away_special.session.special_move_context->menu->stage=SpecialMoveMenuStage::choosing;
+   const auto choosing=client_input(away_special,4,4,false);
+   if(choosing.kind!=MatchInputKind::tick || choosing.held!=4 || choosing.pressed!=4)
+    throw std::runtime_error("Away-area special move chooser swallowed human navigation buttons");
+   away_special.session.special_move_context->menu->stage=SpecialMoveMenuStage::denied;
+   const auto denied=client_input(away_special,4,4,false);
+   if(denied.kind!=MatchInputKind::presentation_complete || denied.held || denied.pressed)
+    throw std::runtime_error("Away-area denied special move did not emit neutral presentation_complete");
+  }
   test_lifecycle_client_isolation_and_held_keys();
  }catch(const std::exception& error) {
   std::fputs(error.what(),stderr);std::fputc('\n',stderr);return 1;

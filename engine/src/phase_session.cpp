@@ -466,7 +466,7 @@ void validate_scored_restart(const PhaseSessionState& s) {
     (!options && !kickoff && p!=FieldSessionPhase::goal_celebration_pending) ||
     !s.score || !s.action || !s.control || !s.recovery || !s.scheduling || !s.experience ||
     (f.side!=0 && f.side!=11) || f.ball_owner>21 || f.selected_defenders>5 || s.current.clock.ball_mode ||
-    s.action->menu_route>=6 || (s.recovery->attack_subtype&(general?64u:127u)) || s.recovery->opposing_player>21 || s.recovery->ball_variant>2 ||
+    s.action->menu_route>=6 || (s.recovery->attack_subtype&(mini?127u:64u)) || s.recovery->opposing_player>21 || s.recovery->ball_variant>2 ||
     ((direct_keeper && !attack_side)?s.control->controlled_player>10:(s.control->controlled_player<1 || s.control->controlled_player>10)) ||
     (s.control->facing!=0 && s.control->facing!=64) ||
     s.pending || s.shot_progress || s.keeper_area || (!direct_keeper && s.area_defense) ||
@@ -961,6 +961,7 @@ void validate_field_shot_session(const PhaseSessionState& s) {
  const bool cached_setup=s.lifecycle && (p==FieldSessionPhase::shot_approach_ready ||
   p==FieldSessionPhase::shot_flight_pending || p==FieldSessionPhase::ball_advance_ready ||
   p==FieldSessionPhase::ball_already_arrived || p==FieldSessionPhase::shot_keeper_entry ||
+  p==FieldSessionPhase::stunned_keeper_pending || p==FieldSessionPhase::stunned_keeper_decided ||
   p==FieldSessionPhase::keeper_presentation_pending || p==FieldSessionPhase::keeper_decided);
  const bool decided=p==FieldSessionPhase::stunned_keeper_decided || p==FieldSessionPhase::keeper_decided;
  const bool keeper_prefix=p==FieldSessionPhase::keeper_presentation_pending || p==FieldSessionPhase::keeper_decided;
@@ -1416,7 +1417,8 @@ void validate_phase_session(const PhaseSessionState& state) {
                (menu.uses_chooser && (!context.cursor622 || *context.cursor622!=menu.chooser.cursor)) ||
                menu.actor_slot<1 || menu.actor_slot>10 ||
                (menu.name_space==SpecialMoveNamespace::field_attack?
-                (state.phase!=FieldSessionPhase::attack_choice_pending || state.current.field.side ||
+                (((state.boundary_restart?state.phase!=FieldSessionPhase::restart_action_poll:
+                   state.phase!=FieldSessionPhase::attack_choice_pending)) || state.current.field.side ||
                  menu.actor_slot!=state.current.field.ball_owner || menu.action!=state.action->action):
                 ((state.phase!=FieldSessionPhase::field_contact_pending &&
                   !(state.phase==FieldSessionPhase::keeper_area_defense_preparation &&
@@ -1510,12 +1512,12 @@ void validate_phase_session(const PhaseSessionState& state) {
         validate_experience_state(*state.experience);return;
     }
     if(state.boundary_restart && !state.keeper_menu_action && !state.keeper_decision &&
-       !state.area_contact && !state.human_defense_choices && is_session_keeper_outcome_handoff(state)) {
+       !state.area_contact && (!state.human_defense_choices || state.lifecycle) && is_session_keeper_outcome_handoff(state)) {
         auto active=state;active.boundary_restart.reset();
         validate_session_keeper_outcome_handoff(active);return;
     }
     if(state.boundary_restart && !state.shot_flight && !state.area_ai_target && !state.area_contact &&
-       !state.keeper_decision && !state.keeper_menu_action && !state.human_defense_choices &&
+       !state.keeper_decision && !state.keeper_menu_action && (!state.human_defense_choices || state.lifecycle) &&
        (state.phase==FieldSessionPhase::restart_area_entry || state.phase==FieldSessionPhase::restart_possession_pending ||
         state.phase==FieldSessionPhase::restart_control_entry)) {
         auto active=state;active.boundary_restart.reset();active.phase=FieldSessionPhase::recovered_owner;

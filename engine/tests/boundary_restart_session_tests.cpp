@@ -1599,7 +1599,57 @@ static void throw_in_target_and_flight_roundtrip() {
    "Original8CEA caller bit0 did not transfer possession while retaining the old owner before taker choice");
  }
 }
+static void lifecycle_corner_shot_keeper_save_retains_hdc_across_handoff() {
+ auto content=corner_content();
+ content.movement->profiles.speeds.resize(1);content.movement->geometry.direction_thresholds.fill(65535);
+ content.punch_intervals=std::array<std::uint8_t,8>{};
+ for(const auto code:{std::uint8_t{1},std::uint8_t{2}}) {
+  PhaseSessionState s{};s.phase=FieldSessionPhase::keeper_decided;
+  s.lifecycle=ClassicMatchLifecycleContext{ClassicMatchLifecycleStage::timed_match,std::uint8_t{0},std::uint8_t{0},std::uint8_t{3},std::nullopt};
+  s.boundary_restart=BoundaryRestartContext{};
+  s.boundary_restart->caller=BoundaryRestartCaller::corner;
+  s.boundary_restart->cursor624=std::uint8_t{0};s.boundary_restart->raw626=std::uint8_t{19};
+  s.boundary_restart->recipient5fc=std::uint8_t{19};
+  auto& f=s.current.field;f.side=0;f.ball_owner=1;f.ball_x=204;f.ball_y=124;f.ball_cell=field_cell_at(204,124);
+  f.selected_defenders=1;f.random_first=17;f.random_second=43;
+  for(auto& p:f.roster)p={4,0,400};
+  for(auto& p:f.motion){p.x=(180u<<8)|17u;p.y=(124u<<8)|211u;}
+  f.keepers[1]={0,204,124,0};
+  s.current.clock.remaining=129;s.action=ActionContext{};s.action->menu_route=4;s.action->action=0;s.action->cursor=6;
+  s.recovery=RecoveryContext{};s.recovery->opposing_player=11;s.recovery->attack_subtype=code==1?std::uint8_t{3}:std::uint8_t{0};
+  s.control=ControlContext{};s.control->controlled_player=1;s.experience=ExperienceState{};
+  s.scheduling=SchedulingContext{};s.scheduling->selected_ids[0]=11;
+  s.score=MatchScoreContext{};
+  s.human_defense_choices=HumanDefenseChoices{};s.human_defense_choices->actions={4,3,255,255,0};
+  s.shot_flight=ShotFlightContext{7,f.ball_cell,102,false};
+  s.ball_trajectory=BallTrajectoryContext{static_cast<std::uint16_t>(204u<<8),static_cast<std::uint16_t>(124u<<8),0,0,0,0};
+  s.keeper_decision=KeeperDecisionContext{0,code,0,0,0};
+  auto check_match_roundtrip=[](const PhaseSessionState& st) {
+   std::ostringstream first(std::ios::binary);write_phase_session(first,st);
+   std::istringstream in(first.str(),std::ios::binary);const auto loaded=load_phase_session(in);
+   std::ostringstream second(std::ios::binary);write_phase_session(second,loaded);
+   require(first.str()==second.str(),"Lifecycle corner keeper save failed CMJSESSION roundtrip");
+   MatchRuntimeState m{};m.session=st;m.mode=MatchTimingMode::original_backed;
+   m.retained_defense_action=std::uint8_t{0};
+   MatchContentIdentity id{};id[0]=1;
+   std::ostringstream o1(std::ios::binary);write_match_save(o1,m,id);
+   std::istringstream m_in(o1.str(),std::ios::binary);const auto m_loaded=load_match_save(m_in,id);
+   std::ostringstream o2(std::ios::binary);write_match_save(o2,m_loaded,id);
+   require(o1.str()==o2.str(),"Lifecycle corner keeper save failed CMJMATCH roundtrip");
+  };
+  check_match_roundtrip(s);
+  const auto ack=acknowledge_session_keeper_outcome(s,*s.score,content,std::nullopt);
+  check_match_roundtrip(ack.state);
+  require(ack.state.human_defense_choices.has_value() && ack.state.human_defense_choices->actions[0]==4,
+   "Lifecycle corner keeper save lost retained physical HDC");
+  if(code==2 && (ack.state.phase==FieldSessionPhase::ball_recovery || ack.state.phase==FieldSessionPhase::keeper_punch_recovery)) {
+   const auto rec=advance_session_keeper_recovery(ack.state,content,0);
+   check_match_roundtrip(rec.recovery.state);
+  }
+ }
+}
 int main(){try {
+ lifecycle_corner_shot_keeper_save_retains_hdc_across_handoff();
  keeper_outlet_ack_prepares_the_actual_pass_without_another_clock();
  corner_actions_prepare_once_and_use_actual_delivery_tails();
  corner_shot_contacts_use_flag_zero_then_the_actual_keeper_dispatch();

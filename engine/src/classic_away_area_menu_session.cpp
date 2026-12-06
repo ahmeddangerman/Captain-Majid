@@ -218,10 +218,16 @@ ActionMenuResult poll_saved_classic_away_area_menu(const PhaseSessionState& inpu
         !content.area_defense_menu)throw std::invalid_argument("Away defensive input requires its ready/poll menu");
     const DefenseMenuPollState menu{input.action->cursor,input.action->flash_counter,*input.area_defense};
     const auto poll=poll_defense_menu(menu,input.current.field.selected_defenders,
-        input.scheduling->selected_ids,false,pressed,*content.area_defense_menu,input.action->menu_route==1);
+        input.scheduling->selected_ids,false,pressed,*content.area_defense_menu,input.action->menu_route==1,
+        input.human_defense_choices?std::optional<std::uint8_t>{input.human_defense_choices->actions[4]}:std::nullopt);
     ActionMenuResult result{input};auto& s=result.state;
     s.action->cursor=poll.state.cursor;s.action->flash_counter=poll.state.flash_counter;
-    s.area_defense=poll.state.defense;result.presentation=poll.presentation;synchronize_choices(s);
+    s.area_defense=poll.state.defense;result.presentation=poll.presentation;
+    if(poll.scratch_write && poll.scratch_write->address==0x60fu && s.human_defense_choices) {
+        s.human_defense_choices->actions[4]=poll.scratch_write->value;
+        s.human_defense_choices->subtypes[4]=0;
+    }
+    synchronize_choices(s);
     if(poll.boundary==DefenseMenuBoundary::complete) {
         s.phase=Phase::keeper_area_defense_complete;result.confirmed=true;
     } else if(poll.boundary==DefenseMenuBoundary::choice_confirmed) {

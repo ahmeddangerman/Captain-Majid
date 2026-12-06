@@ -46,10 +46,15 @@ void validate_saved_classic_control(const PhaseSessionState& s) {
         s.control->decision_timer>10 || (s.control->facing!=0 && s.control->facing!=64) || s.saved_ball_flight_flag>1 ||
         s.current.field.ball_cell>=240 || field_cell_at(s.current.field.ball_x,s.current.field.ball_y)==255 ||
         (s.phase!=Phase::field_contact_pending &&
+         !(s.lifecycle && !s.current.clock.ball_mode && !s.current.clock.script_flags &&
+           s.action->action==2 &&
+           (s.phase==Phase::control_clock_pending || s.phase==Phase::control_added_time ||
+            s.phase==Phase::field_round_pending || s.phase==Phase::period_end ||
+            s.phase==Phase::goal_area_action || s.phase==Phase::control_ready)) &&
          field_cell_at(s.current.field.ball_x,s.current.field.ball_y)!=s.current.field.ball_cell))
         invalid();
-    //8044/C600 enters the field prompt before an owning E6EC cell refresh.
-    // This contact boundary retains5FE; later low-control states own coherence.
+    //8044/C600 enters the field prompt before an owning E6EC cell refresh, and
+    //E1B2->E1E7 (action2) keeps that un-refreshed 05FE until E186/E6EC runs.
     validate_session_lifecycle(s);validate_session_campaign(s);validate_experience_state(*s.experience);
     if(s.phase==Phase::control_added_time && (s.current.field.elapsed!=1 || s.current.clock.remaining))invalid();
     if(s.phase==Phase::period_end && s.current.clock.remaining)invalid();

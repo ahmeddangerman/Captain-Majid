@@ -158,6 +158,8 @@ void win_and_summary_are_once_only() {
     require(f->c.data->selected_classic_stage==0 && f->c.data->field_players.team_types==*f->catalog->team_records[0],
         "Completion mutated its source provider while selecting the next fixture");
     no_stale_field_owners(*out);
+    require(s.physical_ball_distance62b==std::uint8_t{0},
+        "CF32 new-fixture transition did not clear physical 062B");
     const auto duplicate=std::make_unique<MatchStepResult>(step_match(*out,MatchInput{MatchInputKind::presentation_complete,out->last_sequence+1},f->c));
     require(duplicate->unsupported && bytes(duplicate->state)==bytes(*out),
         "Duplicate result ACK repeated continuation after leaving the result owner");

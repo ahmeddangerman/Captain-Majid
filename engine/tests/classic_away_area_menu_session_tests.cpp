@@ -214,9 +214,13 @@ void completed_cursor_requires_another_a_and_backtracking_preserves_history() {
     }
     require(s.action->cursor==2 && s.phase==FieldSessionPhase::keeper_area_defense_poll,
         "Final registration skipped the original completed-prefix input boundary");
-    const auto before=stamp(s);rejects([&]{(void)poll_saved_classic_away_area_menu(s,1,c);});
-    require(stamp(s)==before,"Unsupported full-prefix scratch direction changed its input");
-    const auto back=poll_saved_classic_away_area_menu(s,64,c).state;
+    // $1F:D45F..$D49F writes trailing $060B+count/$0606+count when cursor==count on direction input.
+    const auto trailing=poll_saved_classic_away_area_menu(s,1,c).state;
+    require(trailing.action->cursor==2 && trailing.area_defense->actions[2]==3 &&
+        trailing.area_defense->subtypes[2]==0 && trailing.human_defense_choices->actions[2]==3 &&
+        trailing.action->flash_counter==0 && trailing.human_defense_choices->actions[4]==6 &&
+        trailing.human_defense_choices->subtypes[4]==154,"Trailing confirm-slot direction disagreed with 1F:D45F");
+    const auto back=poll_saved_classic_away_area_menu(trailing,64,c).state;
     require(back.action->cursor==1 && back.human_defense_choices->actions[4]==6 &&
         back.human_defense_choices->subtypes[4]==154,"B backtracking erased fifth-slot history");
     const auto done=poll_saved_classic_away_area_menu(s,128,c).state;

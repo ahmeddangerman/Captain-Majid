@@ -642,6 +642,7 @@ BoundaryRestartAdvance advance_boundary_restart(const PhaseSessionState& input,c
    const auto recipient=actual_restart_recipient(s);
    if(recipient==255 && !s.area_ai_target)throw std::invalid_argument("Free foul pass requires its actual selected0638");
    const auto cell=recipient==255?s.area_ai_target->cell:current_pass_receiver_position(f,recipient).cell;
+   f.ball_cell=field_cell_at(f.ball_x,f.ball_y);synchronize_restart_ball_position(s);
    s.area_ai_target=PhaseSessionState::AreaAiTarget{recipient,cell,0};s.action->auxiliary=0;
    retire_session_area_counter_history(s);
    s.shot_flight=ShotFlightContext{calculate_pass_distance(f.ball_x,f.ball_y,cell,*distance),cell,255,false};
@@ -753,11 +754,27 @@ BoundaryRestartAdvance advance_boundary_restart(const PhaseSessionState& input,c
   }
   if((pressed&128u) && (s.action->cursor&128u)) {
    s.recovery->attack_subtype=0;
-   if(s.action->action) {require_ordinary_restart_pass(s,content);s.phase=FieldSessionPhase::restart_target_opening;
-    out.presentation.push_back({ControlPresentationKind::script,56});}
-   else {require_ordinary_restart_shot(s,content);s.current.clock.ball_mode=0;
+   if(s.action->action) {
+    if(!content.special_moves)require_ordinary_restart_pass(s,content);
+    s.phase=FieldSessionPhase::restart_target_opening;
+    out.presentation.push_back({ControlPresentationKind::script,56});
+   } else if(content.special_moves && caller.caller==BoundaryRestartCaller::corner) {
+    if(s.lifecycle && s.lifecycle->opponent2b) {
+     if(!s.special_move_context)s.special_move_context=SpecialMoveSessionContext{};
+     if(!s.special_move_context->story_stage2b)s.special_move_context->story_stage2b=s.lifecycle->opponent2b;
+    }
+    if(!session_special_move_options(s,f.ball_owner,SpecialMoveNamespace::field_attack,0,content).empty()) {
+     s=begin_session_special_move_menu(s,f.ball_owner,SpecialMoveNamespace::field_attack,0,content);
+    } else {
+     s.current.clock.ball_mode=0;
+     s.phase=FieldSessionPhase::restart_attack_prepare;
+    }
+   } else {
+    if(!content.special_moves)require_ordinary_restart_shot(s,content);
+    s.current.clock.ball_mode=0;
     if(caller.caller==BoundaryRestartCaller::field_foul)open_foul_style(out,2);
-    else s.phase=FieldSessionPhase::restart_attack_prepare;}
+    else s.phase=FieldSessionPhase::restart_attack_prepare;
+   }
   } else if(s.action->cursor&128u) {
    if(!(s.action->cursor&32u)){s.action->cursor|=32u;s.action->flash_counter=0;}
    if(s.action->flash_counter)--s.action->flash_counter;
@@ -786,8 +803,9 @@ BoundaryRestartAdvance advance_boundary_restart(const PhaseSessionState& input,c
    if(s.action->action) {
     const auto recipient=random_regional_foul_recipient(f.ball_owner,f.random_first,f.random_second);
     const auto receiver=current_pass_receiver_position(f,recipient);caller.recipient5fc=recipient;
-    s.area_ai_target=PhaseSessionState::AreaAiTarget{recipient,receiver.cell,0};require_ordinary_restart_pass(s,content);
-   } else require_ordinary_restart_shot(s,content);
+    s.area_ai_target=PhaseSessionState::AreaAiTarget{recipient,receiver.cell,0};
+    if(!content.special_moves)require_ordinary_restart_pass(s,content);
+   } else if(!content.special_moves)require_ordinary_restart_shot(s,content);
   }
   s.area_sequence_result^=static_cast<std::uint8_t>(f.random_second&1u);
   s.phase=FieldSessionPhase::restart_foul_attack_pending;

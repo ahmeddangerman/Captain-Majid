@@ -135,7 +135,10 @@ void validate_session_keeper_outcome_handoff(const PhaseSessionState& state) {
         state.clearance_flight || state.clearance_race || state.restart_options || state.sampled_field_pass ||
         (state.human_defense_choices && !state.lifecycle) || state.human_pass_cursor || state.human_pass_steps ||
         state.ordinary_pass_candidates || state.ordinary_pass_recipient || state.ordinary_pass_defenses ||
-        state.kickoff_receiver || state.area_special_option || state.area_special_cursor>8 || state.area_special_pressed ||
+        state.kickoff_receiver || state.area_special_option ||
+        (state.lifecycle ? (state.area_special_cursor > 8 && state.area_special_cursor != 64 && state.area_special_cursor != 65)
+                         : state.area_special_cursor > 8) ||
+        state.area_special_pressed ||
         state.area_special_decision || state.area_action4_restart || state.area_action4_restart_power ||
         state.area_action4_restart_pass_counter || state.area_pass_contact)
         throw std::invalid_argument("Keeper outcome requires its ball and current match contexts");
@@ -246,7 +249,10 @@ KeeperSaveResult resolve_session_keeper_outcome(const PhaseSessionState& input,
         auto& goals = side == 0 ? baseline.left_goals : baseline.right_goals;
         goals = static_cast<std::uint8_t>(unsigned(goals) + 1u);
         state.score = baseline;
-        if(state.boundary_restart)state.boundary_restart->scored_goal=true;
+        if(state.boundary_restart) {
+            state.boundary_restart->scored_goal=true;
+            state.keeper_area.reset();state.area_defense.reset();
+        }
         else if(content.special_moves) {
             state.boundary_restart=BoundaryRestartContext{};
             state.boundary_restart->caller=BoundaryRestartCaller::scored_goal;

@@ -256,7 +256,8 @@ MatchInput client_input(const MatchRuntimeState& state,std::uint8_t held,std::ui
   if(is_placeholder_presentation_pending(state.session) && acknowledge_placeholder)input.kind=MatchInputKind::presentation_complete;
   return input;
  }
- if(is_saved_classic_away_area_menu(state.session)) {
+ if(is_saved_classic_away_area_menu(state.session) &&
+    !(state.session.special_move_context && state.session.special_move_context->menu)) {
   if(phase==FieldSessionPhase::keeper_area_prepared) {
    input.held=input.pressed=0;
    if(acknowledge_placeholder)input.kind=MatchInputKind::presentation_complete;

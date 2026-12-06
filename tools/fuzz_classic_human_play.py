@@ -1,28 +1,31 @@
 #!/usr/bin/env python3
-"""Multi-policy Classic human-play fuzzer across Campaign Stages 1..34.
+"""Multi-policy Classic human-play fuzzer & deep stress harness across Stages 1..34.
 
 Compiles a temporary C++17 harness against captain_core inside an isolated
 TemporaryDirectory (leaving zero untracked build files in the workspace) and
-drives live Classic lifecycle matches across all 34 stages and varied human
-input policies:
-  - dribble_attack        (open-play dribbling, direction steering, dribble duels)
-  - contested_pass        (menu pass selection, target cursor sweep, contested passes)
-  - one_two               (one-two partner selection and return leg)
-  - shot_and_special      (shots + special-shot menu selection & fallback)
-  - aerial_and_area       (penalty-area entry, area passes/crosses, area shots)
-  - keeper_duel_defense   (varied defensive choices, special defense, keeper punch/catch)
-  - fouls_corners_throws  (sideline/endline restarts, corners, throw-ins, fouls, tactics)
-  - halftime_subs         (halftime bench substitutions + tactics + full-time/ET/PK)
-  - random_chaos          (PRNG human button combinations & B-cancels)
+drives live Classic lifecycle matches across all 34 stages and human policies:
+  0: dribble_attack        (open-play dribbling, direction steering, dribble duels)
+  1: contested_pass        (menu pass selection, target cursor sweep, contested passes)
+  2: one_two               (one-two partner selection and return leg)
+  3: shot_and_special      (shots + special-shot menu selection & fallback)
+  4: aerial_and_area       (penalty-area entry, area passes/crosses, area shots)
+  5: keeper_duel_defense   (varied defensive choices, special defense, keeper punch/catch)
+  6: fouls_corners_throws  (sideline/endline restarts, corners, throw-ins, fouls, tactics)
+  7: halftime_subs         (halftime bench subs, slot swaps, tactics + full-time/ET/PK)
+  8: random_chaos          (PRNG human button combinations & B-cancels)
+  9: aerial_volley_header  (box crosses/passes aiming into penalty area -> volley/header shots)
+ 10: special_moves_tactics (heavy Tiger/Drive/Twin/specials + defense specials + tactical subs)
 
-Deduplicates and logs every reachable UnsupportedCapability stop, unhandled
-exception, and any legacy-only phase/fallback hit.
+Modes (--mode):
+  - full-match : Deep play (e.g. --steps 15000) reaching 521 match_result_pending across 1..34
+  - et-pk      : Forced tied-score Extra Time + Penalty Shootout (ET1 -> ET2 -> 5-pair & sudden-death PK -> 521)
+  - campaign   : Full 34-stage campaign progression (Stage 1 -> Stage 34 Ending) + CMJPWD01 + mid-duel CMJMATCH
+  - all        : Runs full-match, et-pk, and campaign sequentially in one report
 """
 
 from __future__ import annotations
 
 import argparse
-from collections import Counter, defaultdict
 import json
 import os
 import pathlib
@@ -31,7 +34,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import List, Optional, Sequence
 
 
 CPP_HARNESS_SOURCE = r'''
@@ -42,9 +45,13 @@ CPP_HARNESS_SOURCE = r'''
 #include "captain/classic_fixture_content.hpp"
 #include "captain/classic_fixture_roster.hpp"
 #include "captain/classic_lifecycle.hpp"
+#include "captain/classic_match_completion.hpp"
+#include "captain/classic_original_campaign_progression.hpp"
+#include "captain/classic_original_password.hpp"
 #include "captain/classic_original_penalty_session.hpp"
 #include "captain/classic_penalty_session.hpp"
 #include "captain/classic_result.hpp"
+#include "captain/classic_result_routes.hpp"
 #include "captain/control_tick.hpp"
 #include "captain/match_client.hpp"
 #include "captain/match_runtime.hpp"
@@ -56,6 +63,7 @@ CPP_HARNESS_SOURCE = r'''
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -122,6 +130,8 @@ const char* policy_name(int idx) {
         case 6: return "fouls_corners_throws";
         case 7: return "halftime_subs";
         case 8: return "random_chaos";
+        case 9: return "aerial_volley_header";
+        case 10: return "special_moves_tactics";
         default: return "unknown";
     }
 }
@@ -158,7 +168,7 @@ std::vector<StageFixture> build_all34_fixtures(const ShotContent& base) {
 }
 
 std::unique_ptr<MatchRuntimeState> init_stage_match(
-    const StageFixture& fx, const ShotContent& base, std::uint32_t seed) {
+    const StageFixture& fx, std::uint32_t seed) {
     auto rt = std::make_unique<MatchRuntimeState>();
     auto& s = rt->session;
     s.current.field = reset_classic_interval_field_scratch(fx.roster.field);
@@ -212,12 +222,27 @@ std::uint8_t xorshift_step(std::uint32_t& rng) {
 struct EpisodeCounters {
     std::uint64_t steps = 0;
     std::uint64_t halftimes = 0;
+    std::uint64_t episodes_halftime = 0;
     std::uint64_t subs_applied = 0;
+    std::uint64_t slot_swaps_applied = 0;
+    std::uint64_t tactics_changed = 0;
     std::uint64_t fulltimes = 0;
+    std::uint64_t episodes_fulltime = 0;
+    std::uint64_t endings_reached = 0;
+    std::uint64_t et1_reached = 0;
+    std::uint64_t et2_reached = 0;
+    std::uint64_t pk_episodes_5pair = 0;
+    std::uint64_t pk_episodes_sudden_death = 0;
     std::uint64_t penalties_entered = 0;
     std::uint64_t restarts_seen = 0;
     std::uint64_t special_menus_seen = 0;
+    std::uint64_t special_moves_selected = 0;
+    std::uint64_t special_moves_denied = 0;
+    std::uint64_t aerial_box_actions = 0;
     std::uint64_t goals_scored = 0;
+    std::uint64_t save_resume_checks = 0;
+    std::uint64_t password_checks = 0;
+    std::uint64_t campaign_stages_cleared = 0;
     std::set<std::uint16_t> phases_seen{};
 };
 
@@ -249,6 +274,19 @@ struct LegacyHit {
     std::uint64_t first_seq = 0;
 };
 
+struct StallSample {
+    std::uint64_t count = 0;
+    unsigned phase = 0;
+    unsigned first_stage = 0;
+    std::string first_policy;
+    std::uint32_t first_seed = 0;
+    unsigned side = 0;
+    unsigned ball_owner = 0;
+    unsigned ball_x = 0;
+    unsigned ball_y = 0;
+    unsigned clock_remaining = 0;
+};
+
 std::uint8_t find_dir_for_action(const MatchActionMenuView& view, std::uint8_t wanted) {
     static constexpr std::array<std::uint8_t, 4> bits{1u, 2u, 4u, 8u};
     for (std::size_t i = 0; i < 4; ++i) {
@@ -272,15 +310,48 @@ std::uint8_t choose_policy_button(
     // Special-move submenu (attack or defense or keeper)
     if (s.special_move_context && s.special_move_context->menu &&
         s.special_move_context->menu->stage == SpecialMoveMenuStage::choosing) {
+        const auto& menu = *s.special_move_context->menu;
         if (policy == 8 && (r % 5u) == 0u) return 64u;
-        if ((step_idx % 3u) == 0u && policy == 3) return 4u; // cycle move option
+        if ((policy == 3 || policy == 4 || policy == 9 || policy == 10) &&
+            !menu.chooser.special_options.empty()) {
+            const std::size_t bucket = std::size_t(step_idx >> 3u);
+            const std::size_t wanted = (bucket % 4u) == 3u
+                ? 0u
+                : (1u + (std::size_t(menu.actor_slot + bucket + (policy == 10 ? 1u : 0u)) % menu.chooser.special_options.size()));
+            if (menu.chooser.cursor < wanted) return 4u;
+            if (menu.chooser.cursor > wanted) return 8u;
+        }
+        if (menu.chooser.cursor != 0u && ((step_idx >> 3u) % 4u) == 3u) return 8u;
         return 128u;
     }
 
     // Original penalty shootout buttons
     if (s.original_penalty && classic_original_penalty_needs_buttons(s)) {
-        static constexpr std::array<std::uint8_t, 4> dirs{1u, 2u, 4u, 8u};
-        return static_cast<std::uint8_t>(128u | dirs[r % 4u]);
+        if (s.original_penalty->stage == ClassicOriginalPenaltyStage::order_menu) {
+            if (policy == 8 && (r % 4u) == 0u) return 4u;
+            return 128u;
+        }
+        if (content.action_menu) {
+            const std::uint8_t desired = static_cast<std::uint8_t>(7u + (r % 3u));
+            static constexpr std::array<std::uint8_t, 4> bits{1u, 2u, 4u, 8u};
+            std::uint8_t dir = 0u;
+            for (std::size_t i = 0; i < 4u; ++i) {
+                if (content.action_menu->directions[5][i] == desired) {
+                    dir = bits[i];
+                    break;
+                }
+            }
+            if (!dir) {
+                for (std::size_t i = 0; i < 4u; ++i) {
+                    if (content.action_menu->directions[5][i] != 255u) {
+                        dir = bits[i];
+                        break;
+                    }
+                }
+            }
+            if (dir) return static_cast<std::uint8_t>(128u | dir);
+        }
+        return 129u;
     }
 
     // Teammate chooser (one-two or pass target)
@@ -293,6 +364,19 @@ std::uint8_t choose_policy_button(
             if ((r % 3u) == 0u) return 4u;
             return 128u;
         }
+        if (policy == 9 && s.human_pass_cursor) {
+            const unsigned cell = *s.human_pass_cursor;
+            const unsigned col = cell / 12u;
+            const unsigned row = cell % 12u;
+            if (s.human_pass_steps >= 6u || (step_idx % 8u) == 7u || (col >= 16u && row >= 3u && row <= 8u)) {
+                return 128u;
+            }
+            std::uint8_t dir = 0u;
+            if (col < 17u) dir |= 1u;
+            if (row < 4u) dir |= 4u;
+            else if (row > 7u) dir |= 8u;
+            return dir ? dir : std::uint8_t{128u};
+        }
         if (policy == 6 && (r % 4u) == 0u) return 8u; // aim toward edge
         if ((step_idx % 4u) < 2u) return 1u;          // aim right toward goal
         return 128u;
@@ -300,12 +384,49 @@ std::uint8_t choose_policy_button(
 
     // Boundary restart menus
     if (p == FieldSessionPhase::restart_options || p == FieldSessionPhase::restart_options_pending) {
-        if (policy == 6 && (r % 3u) == 0u) return 4u;
+        if ((policy == 6 || policy == 10) && (r % 3u) == 0u) return 4u;
+        return 128u;
+    }
+    if (p == FieldSessionPhase::restart_formation_confirm) {
+        const bool on_edit = s.boundary_restart && s.boundary_restart->cursor624 &&
+            ((*s.boundary_restart->cursor624 & 64u) != 0u);
+        if ((policy == 6 || policy == 8) && !on_edit && (r % 7u) == 0u) {
+            return 4u; // occasionally open restart editor
+        }
+        if (on_edit && !(policy == 6 || policy == 8)) {
+            return 4u;
+        }
+        return 128u;
+    }
+    if (p == FieldSessionPhase::restart_editor_options) {
+        if (!(s.area_special_cursor & 64u)) return 4u; // move to DONE
+        return 128u;
+    }
+    if (p == FieldSessionPhase::restart_editor_player) {
+        return 64u; // back to options
+    }
+    if (p == FieldSessionPhase::restart_editor_move) {
+        return 128u; // confirm move -> options
+    }
+    if (p == FieldSessionPhase::restart_action_poll || p == FieldSessionPhase::restart_goal_foul_choice) {
+        if (s.action && (s.action->cursor & 128u) && (step_idx % 2u) == 1u) {
+            return 128u;
+        }
+        const auto view = match_action_menu_view(s, content);
+        if (view) {
+            static constexpr std::array<std::uint8_t, 4> bits{1u, 2u, 4u, 8u};
+            const std::size_t start = std::size_t(r) % 4u;
+            for (std::size_t k = 0; k < 4u; ++k) {
+                const std::size_t idx = (start + k) % 4u;
+                if (view->directions[idx] != 255u) {
+                    return bits[idx];
+                }
+            }
+        }
         return 128u;
     }
     if (p == FieldSessionPhase::restart_taker_poll || p == FieldSessionPhase::restart_target_poll ||
-        p == FieldSessionPhase::restart_target_choice || p == FieldSessionPhase::restart_action_poll ||
-        p == FieldSessionPhase::restart_foul_style_poll || p == FieldSessionPhase::restart_goal_foul_choice) {
+        p == FieldSessionPhase::restart_target_choice || p == FieldSessionPhase::restart_foul_style_poll) {
         static constexpr std::array<std::uint8_t, 4> dirs{1u, 2u, 4u, 8u};
         if ((step_idx % 3u) == 0u) return dirs[r % 4u];
         return 128u;
@@ -340,28 +461,72 @@ std::uint8_t choose_policy_button(
         return 128u;
     }
 
-    // Human attack action menu
+    // Human attack or direct-keeper action menu
     if (p == FieldSessionPhase::human_action_menu) {
         const auto view = match_action_menu_view(s, content);
         if (view) {
+            if (view->kind == ClassicActionMenuKind::area_keeper_defense || f.side == 11u) {
+                if (s.action && (s.action->cursor & 128u)) return 128u;
+                const std::uint8_t wanted_gk = static_cast<std::uint8_t>(r % 2u);
+                std::uint8_t dir = find_dir_for_action(*view, wanted_gk);
+                if (!dir) dir = find_dir_for_action(*view, wanted_gk ^ 1u);
+                if (!dir) {
+                    for (std::uint8_t cand : {std::uint8_t{5}, std::uint8_t{6}, std::uint8_t{4}}) {
+                        dir = find_dir_for_action(*view, cand);
+                        if (dir) break;
+                    }
+                }
+                if (!dir) {
+                    static constexpr std::array<std::uint8_t, 4> bits{1u, 2u, 4u, 8u};
+                    for (std::size_t k = 0; k < 4u; ++k) {
+                        if (view->directions[k] != 255u) {
+                            dir = bits[k];
+                            break;
+                        }
+                    }
+                }
+                if (dir) return dir;
+                return 128u;
+            }
             std::uint8_t desired = 255u;
-            if (policy == 0) desired = (f.ball_x >= 176u) ? 0u : 2u;       // dribble, shoot in box
+            const std::uint16_t carrier_stamina = f.roster[f.ball_owner].stamina;
+            if (policy == 0) desired = (f.ball_x >= 176u && (r % 4u) != 0u) ? 0u : 2u;       // dribble, shoot in box
             else if (policy == 1) desired = 1u;                             // pass
             else if (policy == 2) desired = 3u;                             // one-two
-            else if (policy == 3) desired = 0u;                             // shoot
-            else if (policy == 4) desired = (f.ball_x >= 176u) ? 0u : 1u;   // area pass/shot
+            else if (policy == 3) desired = ((r % 5u) == 0u || carrier_stamina < 120u) ? std::uint8_t{1u} : std::uint8_t{0u}; // shoot (+fallback)
+            else if (policy == 4) desired = (f.ball_x >= 176u && (r % 4u) != 0u && carrier_stamina >= 120u) ? 0u : 1u;   // area pass/shot
             else if (policy == 5) desired = 0u;
             else if (policy == 6) desired = 1u;                             // pass to edge
             else if (policy == 7) desired = (r % 2u) ? 0u : 1u;
+            else if (policy == 9) {
+                desired = ((f.ball_x >= 176u || (s.recovery && s.recovery->ball_variant != 0u)) &&
+                           (r % 4u) != 0u && carrier_stamina >= 120u) ? 0u : 1u;
+            }
+            else if (policy == 10) {
+                if (f.ball_x >= 176u && (r % 4u) != 0u && carrier_stamina >= 120u) desired = 0u;
+                else desired = static_cast<std::uint8_t>((carrier_stamina < 120u && (r % 4u) == 0u) ? 1u : (r % 4u));
+            }
             else desired = static_cast<std::uint8_t>(r % 4u);
 
             std::uint8_t dir = find_dir_for_action(*view, desired);
             if (!dir) {
-                // Fallback to any valid non-255 action
-                for (std::uint8_t cand : {std::uint8_t{1}, std::uint8_t{0}, std::uint8_t{2}, std::uint8_t{3}}) {
+                for (std::uint8_t cand : {std::uint8_t{1}, std::uint8_t{0}, std::uint8_t{2}, std::uint8_t{3}, std::uint8_t{6}, std::uint8_t{4}}) {
                     dir = find_dir_for_action(*view, cand);
                     if (dir) break;
                 }
+            }
+            if (!dir) {
+                static constexpr std::array<std::uint8_t, 4> bits{1u, 2u, 4u, 8u};
+                for (std::size_t k = 0; k < 4u; ++k) {
+                    if (view->directions[k] != 255u) {
+                        dir = bits[k];
+                        break;
+                    }
+                }
+            }
+            if (s.action && (s.action->cursor & 128u) &&
+                ((step_idx % 2u) == 1u || s.action->action == desired)) {
+                return 128u;
             }
             if (dir && ((s.action && !(s.action->cursor & 128u)) || (step_idx % 2u) == 0u)) {
                 return dir;
@@ -382,13 +547,19 @@ std::uint8_t choose_policy_button(
             return 1u;                             // Right toward x=208
         }
         if (policy == 1 || policy == 2) {
-            // Trigger action menu frequently for passes / one-twos
             if ((step_idx % 12u) == 5u) return 64u;
         }
         if (policy == 3 && f.ball_x >= 148u && (step_idx % 8u) == 4u) {
             return 64u;
         }
         if (policy == 4 && f.ball_x >= 176u && (step_idx % 6u) == 3u) {
+            return 64u;
+        }
+        if (policy == 9) {
+            if (f.ball_x >= 132u && f.ball_x < 176u && (step_idx % 10u) == 4u) return 64u;
+            if (f.ball_x >= 176u && (step_idx % 6u) == 3u) return 64u;
+        }
+        if (policy == 10 && f.ball_x >= 112u && (step_idx % 20u) == 10u) {
             return 64u;
         }
         if (policy == 0 && (step_idx % 20u) == 10u) {
@@ -404,25 +575,867 @@ std::uint8_t choose_policy_button(
     return 0u;
 }
 
+void record_stop(
+    std::map<std::string, StopSample>& stops,
+    const MatchStepResult& step_res,
+    const MatchRuntimeState& rt,
+    int stage1, int policy, std::uint32_t seed) {
+    const auto phase_u = static_cast<unsigned>(rt.session.phase);
+    const char* cap = capability_name(*step_res.unsupported);
+    std::ostringstream key;
+    key << cap << "|" << phase_u << "|" << step_res.diagnostic;
+    auto& rec = stops[key.str()];
+    if (rec.count == 0) {
+        rec.capability = cap;
+        rec.phase = phase_u;
+        rec.diagnostic = step_res.diagnostic;
+        rec.first_stage = static_cast<unsigned>(stage1);
+        rec.first_policy = policy_name(policy);
+        rec.first_seed = seed;
+        rec.first_seq = rt.last_sequence;
+        rec.side = rt.session.current.field.side;
+        rec.ball_owner = rt.session.current.field.ball_owner;
+        rec.ball_x = rt.session.current.field.ball_x;
+        rec.ball_y = rt.session.current.field.ball_y;
+        rec.clock_remaining = rt.session.current.clock.remaining;
+        rec.menu_route = rt.session.action ? int(rt.session.action->menu_route) : -1;
+        rec.action = rt.session.action ? int(rt.session.action->action) : -1;
+        rec.selected_defenders = rt.session.current.field.selected_defenders;
+    }
+    ++rec.count;
+}
+
+void verify_mid_duel_save_resume(
+    const MatchRuntimeState& rt,
+    const MatchContent& content,
+    const MatchContentIdentity& identity,
+    int policy,
+    std::uint32_t prng,
+    std::uint64_t step_idx,
+    EpisodeCounters& totals,
+    std::map<std::string, std::uint64_t>& exceptions) {
+    try {
+        std::ostringstream out(std::ios::binary);
+        write_match_save(out, rt, identity);
+        const std::string raw1 = out.str();
+        std::istringstream in(raw1, std::ios::binary);
+        auto loaded = std::make_unique<MatchRuntimeState>(load_match_save(in, identity));
+        std::ostringstream out2(std::ios::binary);
+        write_match_save(out2, *loaded, identity);
+        if (out2.str() != raw1) {
+            ++exceptions["CMJMATCH_roundtrip_mismatch_phase_" + std::to_string(unsigned(rt.session.phase))];
+            return;
+        }
+        // Step both live clone and reloaded state forward up to 8 steps with identical inputs.
+        auto live_clone = std::make_unique<MatchRuntimeState>(rt);
+        ClientButtons b_live, b_load;
+        std::uint32_t prng_live = prng;
+        std::uint32_t prng_load = prng;
+        for (int k = 0; k < 8; ++k) {
+            if (live_clone->session.phase == FieldSessionPhase::restart_tactics ||
+                loaded->session.phase == FieldSessionPhase::restart_tactics) {
+                break;
+            }
+            const std::uint8_t m1 = choose_policy_button(policy, prng_live, *live_clone, *content.data, step_idx + static_cast<std::uint64_t>(k));
+            const std::uint8_t m2 = choose_policy_button(policy, prng_load, *loaded, *content.data, step_idx + static_cast<std::uint64_t>(k));
+            if (m1 != m2) {
+                ++exceptions["CMJMATCH_resume_button_divergence"];
+                return;
+            }
+            b_live.clear(); b_load.clear();
+            if (m1) { b_live.press(m1); b_load.press(m1); }
+            const auto s1 = b_live.take(*live_clone);
+            const auto s2 = b_load.take(*loaded);
+            if (!classic_host_can_step(live_clone->session, s1.pressed)) break;
+            const bool ack1 = is_placeholder_presentation_pending(live_clone->session);
+            const bool ack2 = is_placeholder_presentation_pending(loaded->session);
+            if (ack1 != ack2) {
+                ++exceptions["CMJMATCH_resume_ack_divergence"];
+                return;
+            }
+            const auto in1 = client_input(*live_clone, s1.held, s1.pressed, ack1);
+            const auto in2 = client_input(*loaded, s2.held, s2.pressed, ack2);
+            auto r1 = std::make_unique<MatchStepResult>(step_match(*live_clone, in1, content));
+            auto r2 = std::make_unique<MatchStepResult>(step_match(*loaded, in2, content));
+            if (bool(r1->unsupported) != bool(r2->unsupported) || r1->diagnostic != r2->diagnostic) {
+                ++exceptions["CMJMATCH_resume_step_error_divergence"];
+                return;
+            }
+            if (r1->unsupported) break;
+            *live_clone = std::move(r1->state);
+            *loaded = std::move(r2->state);
+            std::ostringstream o1(std::ios::binary), o2(std::ios::binary);
+            write_match_save(o1, *live_clone, identity);
+            write_match_save(o2, *loaded, identity);
+            if (o1.str() != o2.str()) {
+                ++exceptions["CMJMATCH_resume_state_divergence_phase_" + std::to_string(unsigned(live_clone->session.phase))];
+                return;
+            }
+        }
+        ++totals.save_resume_checks;
+    } catch (const std::exception& ex) {
+        ++exceptions[std::string("CMJMATCH_save_resume: ") + ex.what()];
+    }
+}
+
+void apply_halftime_tactics_and_subs(
+    MatchRuntimeState& rt,
+    int policy,
+    std::uint8_t step_seed,
+    EpisodeCounters& totals,
+    std::map<std::string, std::uint64_t>& exceptions) {
+    try {
+        auto shape = rt.session.current.field.teams[0];
+        shape.formation = static_cast<std::uint8_t>((shape.formation + 1u + (step_seed & 1u)) % 4u);
+        shape.defense_tactic = static_cast<std::uint8_t>((shape.defense_tactic + 1u) % 3u);
+        rt.session.current.field = apply_classic_team_tactics(rt.session.current.field, 0u, shape);
+        ++totals.tactics_changed;
+
+        // Swap two active outfield slots (1..10) on all stages/acts
+        const std::uint8_t slot_a = static_cast<std::uint8_t>(1u + (step_seed % 5u));
+        const std::uint8_t slot_b = static_cast<std::uint8_t>(6u + ((step_seed >> 2u) % 5u));
+        rt.session.current.field = swap_classic_active_outfield_slots(rt.session.current.field, slot_a, slot_b, false);
+        ++totals.slot_swaps_applied;
+
+        // Apply up to 3 bench substitutions when campaign == 2 (stages 17..34)
+        if (rt.session.campaign && rt.session.campaign->reserves &&
+            rt.session.experience && rt.session.experience->campaign == 2u) {
+            ClassicBenchState bench{};
+            bench.campaign = rt.session.experience->campaign;
+            for (std::size_t b = 0; b < 10u; ++b) {
+                const auto& r = (*rt.session.campaign->reserves)[b];
+                bench.slots[b] = ClassicBenchEntry{r.type, r.level, r.stamina};
+            }
+            // Outfield sub
+            for (std::size_t b = 0; b < 8u; ++b) {
+                const std::uint8_t active_slot = static_cast<std::uint8_t>(1u + (b % 10u));
+                if (is_classic_bench_slot_eligible(bench, active_slot, b)) {
+                    const auto sub = substitute_classic_bench_player(rt.session.current.field, bench, active_slot, b);
+                    rt.session.current.field = sub.field;
+                    bench = sub.bench;
+                    ++totals.subs_applied;
+                    if (policy != 10 || bench.substitutions_used >= 2u) break;
+                }
+            }
+            // Also test GK bench sub on policy 10
+            if (policy == 10 && is_classic_bench_slot_eligible(bench, 0u, 8u)) {
+                const auto sub = substitute_classic_bench_player(rt.session.current.field, bench, 0u, 8u);
+                rt.session.current.field = sub.field;
+                bench = sub.bench;
+                ++totals.subs_applied;
+            }
+            for (std::size_t b = 0; b < 10u; ++b) {
+                (*rt.session.campaign->reserves)[b].type = bench.slots[b].type;
+                (*rt.session.campaign->reserves)[b].level = bench.slots[b].level;
+                (*rt.session.campaign->reserves)[b].stamina = bench.slots[b].stamina;
+            }
+        }
+    } catch (const std::exception& ex) {
+        ++exceptions[std::string("halftime_tactics_subs: ") + ex.what()];
+    }
+}
+
+void validate_password_for_session(
+    const PhaseSessionState& s,
+    const ShotContent& base_data,
+    const ClassicOriginalPasswordContent& pwd_content,
+    std::uint16_t retries,
+    EpisodeCounters& totals,
+    std::map<std::string, std::uint64_t>& exceptions) {
+    if (!s.experience || !base_data.classic_progression || !base_data.experience || !base_data.classic_fixtures) return;
+    const auto stage = s.experience->opponent_stage;
+    if (stage >= 34u) return;
+    try {
+        ClassicCampaignState camp{};
+        camp.current_stage = stage;
+        camp.retries = retries;
+        const std::uint8_t act = base_data.classic_progression->campaign_by_stage[stage];
+        for (std::size_t i = 0; i < 10u; ++i) {
+            camp.campaign_xp[act][i] = s.experience->totals[i];
+        }
+        // Validate CMJCAMP1 roundtrip
+        const auto camp_bytes = serialize_classic_campaign(camp);
+        const auto camp_loaded = deserialize_classic_campaign(camp_bytes);
+        if (camp_loaded.current_stage != stage || camp_loaded.campaign_xp[act] != camp.campaign_xp[act]) {
+            ++exceptions["CMJCAMP1_roundtrip_mismatch_stage_" + std::to_string(unsigned(stage))];
+            return;
+        }
+        const std::uint8_t mode446 = s.recovery ? s.recovery->game_mode : std::uint8_t{0};
+        const std::uint8_t misugi44d = (s.campaign && s.campaign->misugi44d) ? *s.campaign->misugi44d : std::uint8_t{0};
+        const std::array<std::uint8_t, 2> entropy{
+            static_cast<std::uint8_t>((stage * 16u) & 0x60u),
+            static_cast<std::uint8_t>((stage * 17u) & 0xF0u)
+        };
+        const auto symbols = encode_classic_campaign_original_password(
+            camp, *base_data.classic_progression, pwd_content, entropy, mode446, misugi44d);
+        ClassicOriginalCampaignContinueState restored{};
+        if (!apply_classic_original_password(
+                restored, symbols, pwd_content, *base_data.classic_progression,
+                *base_data.experience, *base_data.classic_fixtures)) {
+            ++exceptions["CMJPWD01_rejected_valid_stage_" + std::to_string(unsigned(stage))];
+            return;
+        }
+        const std::uint8_t expected_mode = mode446 >= pwd_content.mode_threshold ? pwd_content.restored_mode : std::uint8_t{0};
+        if (restored.campaign.current_stage != stage ||
+            restored.campaign_act != act ||
+            restored.opponent_team != static_cast<std::uint8_t>(stage + 3u) ||
+            restored.misugi44d != misugi44d ||
+            restored.flags448 != (retries & 1u) ||
+            restored.mode446 != expected_mode) {
+            ++exceptions["CMJPWD01_metadata_mismatch_stage_" + std::to_string(unsigned(stage))];
+            return;
+        }
+        // Check 02:A86E reserve population boundary (empty < 16, populated >= 16)
+        if (stage < 16u) {
+            for (const auto& r : restored.reserve_players) {
+                if (r.type != 0u || r.level != 0u) {
+                    ++exceptions["CMJPWD01_nonempty_reserves_before_16"];
+                    return;
+                }
+            }
+        } else {
+            for (std::size_t i = 0; i < 10u; ++i) {
+                if (restored.reserve_players[i].type != base_data.classic_fixtures->home_seeds[35u + i]) {
+                    ++exceptions["CMJPWD01_reserve_type_mismatch_stage_" + std::to_string(unsigned(stage))];
+                    return;
+                }
+            }
+        }
+        // Check atomic checksum corruption rejection
+        auto bad_symbols = symbols;
+        bad_symbols[3] = static_cast<std::uint8_t>((bad_symbols[3] + 1u) & 63u);
+        const auto before_stage = restored.campaign.current_stage;
+        if (apply_classic_original_password(
+                restored, bad_symbols, pwd_content, *base_data.classic_progression,
+                *base_data.experience, *base_data.classic_fixtures)) {
+            ++exceptions["CMJPWD01_accepted_corrupted_checksum"];
+            return;
+        }
+        if (restored.campaign.current_stage != before_stage) {
+            ++exceptions["CMJPWD01_mutated_on_bad_checksum"];
+            return;
+        }
+        ++totals.password_checks;
+    } catch (const std::exception& ex) {
+        ++exceptions[std::string("CMJPWD01_validate: ") + ex.what()];
+    }
+}
+
+bool is_mid_duel_or_interesting_phase(const MatchRuntimeState& rt) noexcept {
+    const auto p = rt.session.phase;
+    if (rt.session.special_move_context && rt.session.special_move_context->menu) return true;
+    if (rt.defense_menu && rt.defense_menu->stage == MatchDefenseStage::polling) return true;
+    if (rt.session.original_penalty) return true;
+    switch (p) {
+        case FieldSessionPhase::human_action_menu:
+        case FieldSessionPhase::ordinary_human_pass_target:
+        case FieldSessionPhase::shot_flight_pending:
+        case FieldSessionPhase::keeper_presentation_pending:
+        case FieldSessionPhase::keeper_area_prepared:
+        case FieldSessionPhase::keeper_area_defense_poll:
+        case FieldSessionPhase::restart_formation_confirm:
+        case FieldSessionPhase::restart_action_poll:
+        case FieldSessionPhase::restart_goal_foul_choice:
+        case FieldSessionPhase::observed_interval_stamina:
+            return true;
+        default:
+            return false;
+    }
+}
+
+void run_pk_from_snapshot(
+    const MatchRuntimeState& pk_snapshot,
+    const MatchContent& content,
+    const MatchContentIdentity& identity,
+    int stage1,
+    int policy,
+    std::map<std::string, StopSample>& stops,
+    std::map<std::string, std::uint64_t>& exceptions,
+    EpisodeCounters& totals) {
+    bool got_5pair = false;
+    bool got_sudden_death = false;
+    for (int attempt = 0; attempt < 40 && !(got_5pair && got_sudden_death); ++attempt) {
+        auto rt = std::make_unique<MatchRuntimeState>(pk_snapshot);
+        rt->demo_rng = static_cast<std::uint32_t>(0x13579BDFu ^ (unsigned(stage1) * 2654435761u) ^ (unsigned(attempt + 1) * 1597334677u));
+        if (!rt->demo_rng) rt->demo_rng = 1u;
+        std::uint32_t prng = rt->demo_rng;
+        ClientButtons buttons;
+        bool reached_sd = false;
+        bool checked_mid_pk_save = false;
+
+        for (int s = 0; s < 600; ++s) {
+            ++totals.steps;
+            if (rt->session.original_penalty) ++totals.penalties_entered;
+            if (rt->session.original_penalty && rt->session.original_penalty->stage == ClassicOriginalPenaltyStage::sudden_death_presentation) {
+                reached_sd = true;
+            }
+            if (!checked_mid_pk_save && rt->session.original_penalty &&
+                rt->session.original_penalty->stage == ClassicOriginalPenaltyStage::action_menu) {
+                verify_mid_duel_save_resume(*rt, content, identity, policy, prng, static_cast<std::uint64_t>(s), totals, exceptions);
+                checked_mid_pk_save = true;
+            }
+            if (rt->session.phase == FieldSessionPhase::match_result_pending) {
+                ++totals.fulltimes;
+                if (reached_sd) {
+                    got_sudden_death = true;
+                    ++totals.pk_episodes_sudden_death;
+                } else {
+                    got_5pair = true;
+                    ++totals.pk_episodes_5pair;
+                }
+                // Step 521 summary -> completion
+                for (int c = 0; c < 4; ++c) {
+                    if (rt->session.phase != FieldSessionPhase::match_result_pending) break;
+                    if (rt->session.lifecycle && rt->session.lifecycle->stage == ClassicMatchLifecycleStage::ending) {
+                        ++totals.endings_reached;
+                        break;
+                    }
+                    buttons.clear(); buttons.press(128u);
+                    const auto smp = buttons.take(*rt);
+                    if (!classic_host_can_step(rt->session, smp.pressed)) break;
+                    const bool ack = is_placeholder_presentation_pending(rt->session);
+                    const auto inp = client_input(*rt, smp.held, smp.pressed, ack);
+                    auto res = std::make_unique<MatchStepResult>(step_match(*rt, inp, content));
+                    if (res->unsupported) {
+                        record_stop(stops, *res, *rt, stage1, policy, prng);
+                        break;
+                    }
+                    *rt = std::move(res->state);
+                }
+                break;
+            }
+            const std::uint8_t mask = choose_policy_button(policy, prng, *rt, *content.data, static_cast<std::uint64_t>(s));
+            buttons.clear();
+            if (mask) buttons.press(mask);
+            const auto smp = buttons.take(*rt);
+            if (!classic_host_can_step(rt->session, smp.pressed)) break;
+            const bool ack = is_placeholder_presentation_pending(rt->session);
+            try {
+                const auto inp = client_input(*rt, smp.held, smp.pressed, ack);
+                auto res = std::make_unique<MatchStepResult>(step_match(*rt, inp, content));
+                if (res->unsupported) {
+                    record_stop(stops, *res, *rt, stage1, policy, prng);
+                    break;
+                }
+                *rt = std::move(res->state);
+            } catch (const std::exception& ex) {
+                ++exceptions[std::string("PK_EXCEPTION|") + ex.what()];
+                break;
+            }
+        }
+    }
+}
+
+void run_single_episode(
+    int stage1,
+    int policy,
+    std::uint32_t seed,
+    int max_steps,
+    bool force_tie_et_pk,
+    bool verify_saves,
+    int save_interval,
+    const StageFixture& fx,
+    const MatchContent& content,
+    const MatchContentIdentity& identity,
+    std::map<std::string, StopSample>& stops,
+    std::map<unsigned, LegacyHit>& legacy_hits,
+    std::map<unsigned, StallSample>& stalls,
+    std::map<std::string, std::uint64_t>& exceptions,
+    EpisodeCounters& totals) {
+    std::uint32_t prng = seed ? seed : 1u;
+    auto rt = init_stage_match(fx, seed);
+    ClientButtons buttons;
+    bool did_halftime_sub = false;
+    bool counted_halftime = false;
+    bool counted_fulltime = false;
+    bool counted_et1 = false;
+    bool counted_et2 = false;
+    bool tied_h2 = false;
+    bool tied_et2 = false;
+    bool did_mid_duel_save = false;
+    std::uint8_t prev_home_goals = 0;
+    std::uint8_t prev_away_goals = 0;
+    std::uint64_t stall_steps = 0;
+    std::uint16_t prev_phase = 65535u;
+    std::unique_ptr<MatchRuntimeState> pk_snapshot;
+
+    for (int step_i = 0; step_i < max_steps; ++step_i) {
+        ++totals.steps;
+        const auto phase_u = static_cast<std::uint16_t>(rt->session.phase);
+        totals.phases_seen.insert(phase_u);
+
+        if (is_legacy_only_phase(rt->session.phase)) {
+            auto& hit = legacy_hits[phase_u];
+            if (hit.count == 0) {
+                hit.phase = phase_u;
+                hit.first_stage = static_cast<unsigned>(stage1);
+                hit.first_policy = policy_name(policy);
+                hit.first_seed = seed;
+                hit.first_seq = rt->last_sequence;
+            }
+            ++hit.count;
+        }
+
+        if (rt->session.boundary_restart) ++totals.restarts_seen;
+        if (rt->session.special_move_context && rt->session.special_move_context->menu) {
+            ++totals.special_menus_seen;
+            const auto stg = rt->session.special_move_context->menu->stage;
+            if (stg == SpecialMoveMenuStage::inspected && rt->session.special_move_context->menu->selected_raw_subtype &&
+                *rt->session.special_move_context->menu->selected_raw_subtype > 0u) {
+                ++totals.special_moves_selected;
+            } else if (stg == SpecialMoveMenuStage::denied) {
+                ++totals.special_moves_denied;
+            }
+        }
+        if (rt->session.phase == FieldSessionPhase::human_action_menu && rt->session.recovery &&
+            rt->session.recovery->ball_variant != 0u && rt->session.current.field.ball_x >= 176u) {
+            ++totals.aerial_box_actions;
+        }
+        if (rt->session.original_penalty) {
+            ++totals.penalties_entered;
+            if (!pk_snapshot) {
+                pk_snapshot = std::make_unique<MatchRuntimeState>(*rt);
+            }
+        }
+
+        const auto period27 = rt->session.lifecycle && rt->session.lifecycle->period27 ? *rt->session.lifecycle->period27 : std::uint8_t{0};
+        if (period27 == 2u && !counted_et1) { counted_et1 = true; ++totals.et1_reached; }
+        if (period27 == 3u && !counted_et2) { counted_et2 = true; ++totals.et2_reached; }
+
+        if (force_tie_et_pk && rt->session.score && rt->session.phase == FieldSessionPhase::control_ready) {
+            if (period27 == 1u && !tied_h2 && rt->session.current.clock.remaining <= 5u) {
+                const auto g = std::max(rt->session.score->left_goals, rt->session.score->right_goals);
+                rt->session.score->left_goals = g;
+                rt->session.score->right_goals = g;
+                prev_home_goals = g;
+                prev_away_goals = g;
+                tied_h2 = true;
+            } else if (period27 == 3u && !tied_et2 && rt->session.current.clock.remaining <= 5u) {
+                const auto g = std::max(rt->session.score->left_goals, rt->session.score->right_goals);
+                rt->session.score->left_goals = g;
+                rt->session.score->right_goals = g;
+                prev_home_goals = g;
+                prev_away_goals = g;
+                tied_et2 = true;
+            }
+        }
+
+        if (verify_saves && ((save_interval > 0 && (step_i % save_interval) == 100) ||
+            (!did_mid_duel_save && is_mid_duel_or_interesting_phase(*rt)))) {
+            if (is_mid_duel_or_interesting_phase(*rt)) did_mid_duel_save = true;
+            verify_mid_duel_save_resume(*rt, content, identity, policy, prng, static_cast<std::uint64_t>(step_i), totals, exceptions);
+        }
+
+        if (is_classic_halftime_interval(rt->session) && !did_halftime_sub) {
+            ++totals.halftimes;
+            if (!counted_halftime) { counted_halftime = true; ++totals.episodes_halftime; }
+            did_halftime_sub = true;
+            if (policy == 7 || policy == 10) {
+                apply_halftime_tactics_and_subs(*rt, policy, static_cast<std::uint8_t>(step_i + seed), totals, exceptions);
+            }
+        }
+
+        if (rt->session.phase == FieldSessionPhase::restart_tactics) {
+            try {
+                auto shape = rt.get()->session.current.field.teams[0];
+                shape.defense_tactic = static_cast<std::uint8_t>((shape.defense_tactic + 1u) % 3u);
+                if (policy == 10) {
+                    shape.formation = static_cast<std::uint8_t>((shape.formation + 1u) % 4u);
+                }
+                rt->session = complete_classic_restart_tactics(rt->session, shape, false);
+                ++totals.tactics_changed;
+                continue;
+            } catch (const std::exception& ex) {
+                ++exceptions[std::string("restart_tactics: ") + ex.what()];
+                break;
+            }
+        }
+
+        if (rt->session.phase == FieldSessionPhase::match_result_pending) {
+            if (!counted_fulltime) {
+                counted_fulltime = true;
+                ++totals.episodes_fulltime;
+                ++totals.fulltimes;
+            }
+            if (rt->session.lifecycle && rt->session.lifecycle->stage == ClassicMatchLifecycleStage::ending) {
+                ++totals.endings_reached;
+                break;
+            }
+            // Advance through 521 summary -> completion cleanly, then finish single-match episode
+            for (int c = 0; c < 4 && rt->session.phase == FieldSessionPhase::match_result_pending; ++c) {
+                if (rt->session.lifecycle && rt->session.lifecycle->stage == ClassicMatchLifecycleStage::ending) {
+                    ++totals.endings_reached;
+                    break;
+                }
+                buttons.clear(); buttons.press(128u);
+                const auto smp = buttons.take(*rt);
+                if (!classic_host_can_step(rt->session, smp.pressed)) break;
+                const bool ack = is_placeholder_presentation_pending(rt->session);
+                const auto inp = client_input(*rt, smp.held, smp.pressed, ack);
+                auto res = std::make_unique<MatchStepResult>(step_match(*rt, inp, content));
+                if (res->unsupported) {
+                    record_stop(stops, *res, *rt, stage1, policy, prng);
+                    break;
+                }
+                *rt = std::move(res->state);
+            }
+            break;
+        }
+
+        const std::uint8_t mask = choose_policy_button(policy, prng, *rt, *content.data, static_cast<std::uint64_t>(step_i));
+        buttons.clear();
+        if (mask) buttons.press(mask);
+        const auto sample = buttons.take(*rt);
+        if (!classic_host_can_step(rt->session, sample.pressed)) {
+            break;
+        }
+
+        const bool ack = is_placeholder_presentation_pending(rt->session);
+        try {
+            const auto input = client_input(*rt, sample.held, sample.pressed, ack);
+            auto step_res = std::make_unique<MatchStepResult>(step_match(*rt, input, content));
+            if (step_res->unsupported) {
+                record_stop(stops, *step_res, *rt, stage1, policy, prng);
+                break;
+            }
+            *rt = std::move(step_res->state);
+            if (rt->session.score) {
+                if (rt->session.score->left_goals > prev_home_goals ||
+                    rt->session.score->right_goals > prev_away_goals) {
+                    ++totals.goals_scored;
+                    prev_home_goals = rt->session.score->left_goals;
+                    prev_away_goals = rt->session.score->right_goals;
+                }
+            }
+            if (phase_u == prev_phase) {
+                if (++stall_steps > 300) {
+                    auto& st = stalls[phase_u];
+                    if (st.count == 0) {
+                        st.phase = phase_u;
+                        st.first_stage = static_cast<unsigned>(stage1);
+                        st.first_policy = policy_name(policy);
+                        st.first_seed = seed;
+                        st.side = rt->session.current.field.side;
+                        st.ball_owner = rt->session.current.field.ball_owner;
+                        st.ball_x = rt->session.current.field.ball_x;
+                        st.ball_y = rt->session.current.field.ball_y;
+                        st.clock_remaining = rt->session.current.clock.remaining;
+                    }
+                    ++st.count;
+                    break;
+                }
+            } else {
+                stall_steps = 0;
+                prev_phase = phase_u;
+            }
+        } catch (const std::exception& ex) {
+            std::ostringstream key;
+            key << "EXCEPTION|" << phase_u << "|" << ex.what();
+            ++exceptions[key.str()];
+            break;
+        }
+    }
+
+    if (force_tie_et_pk && pk_snapshot) {
+        run_pk_from_snapshot(*pk_snapshot, content, identity, stage1, policy, stops, exceptions, totals);
+    }
+}
+
+void run_full_campaign_progression(
+    const ShotContent& base_data,
+    const PassDistanceContent& pass_dist,
+    const BallVelocityContent& ball_vel,
+    const MatchContentIdentity& identity,
+    const std::vector<StageFixture>& fixtures,
+    const ClassicOriginalPasswordContent* pwd_content,
+    int max_steps_per_stage,
+    std::map<std::string, StopSample>& stops,
+    std::map<unsigned, LegacyHit>& legacy_hits,
+    std::map<unsigned, StallSample>& stalls,
+    std::map<std::string, std::uint64_t>& exceptions,
+    EpisodeCounters& totals) {
+    // Continuous 34-stage campaign progression: Stage 1 (0) -> Stage 34 (33) -> Ending!
+    auto rt = init_stage_match(fixtures[0], 0xCAFE2026u);
+    std::uint32_t prng = 0xCAFE2026u;
+    std::uint16_t simulated_retries = 0;
+
+    for (std::uint8_t expected_stage = 0; expected_stage < 34u; ++expected_stage) {
+        if (!rt->session.experience || rt->session.experience->opponent_stage != expected_stage) {
+            ++exceptions["CAMPAIGN_stage_mismatch_expected_" + std::to_string(unsigned(expected_stage))];
+            break;
+        }
+        if (pwd_content) {
+            validate_password_for_session(rt->session, base_data, *pwd_content, simulated_retries, totals, exceptions);
+        }
+
+        auto content = std::make_unique<MatchContent>();
+        content->data = select_classic_fixture_content(base_data, expected_stage);
+        content->pass_distance = pass_dist;
+        content->ball_velocity = ball_vel;
+
+        const int policy = (expected_stage % 2u == 0u) ? 9 : 10;
+        ClientButtons buttons;
+        bool did_ht = false;
+        bool did_mid_duel_save = false;
+        std::uint64_t stall_steps = 0;
+        std::uint16_t prev_phase = 65535u;
+        bool stage_done = false;
+
+        for (int step_i = 0; step_i < max_steps_per_stage; ++step_i) {
+            ++totals.steps;
+            const auto phase_u = static_cast<std::uint16_t>(rt->session.phase);
+            totals.phases_seen.insert(phase_u);
+
+            if (is_legacy_only_phase(rt->session.phase)) {
+                auto& hit = legacy_hits[phase_u];
+                if (hit.count == 0) {
+                    hit.phase = phase_u;
+                    hit.first_stage = static_cast<unsigned>(expected_stage + 1u);
+                    hit.first_policy = policy_name(policy);
+                    hit.first_seed = prng;
+                    hit.first_seq = rt->last_sequence;
+                }
+                ++hit.count;
+            }
+            if (rt->session.special_move_context && rt->session.special_move_context->menu) {
+                ++totals.special_menus_seen;
+                const auto stg = rt->session.special_move_context->menu->stage;
+                if (stg == SpecialMoveMenuStage::inspected && rt->session.special_move_context->menu->selected_raw_subtype &&
+                    *rt->session.special_move_context->menu->selected_raw_subtype > 0u) {
+                    ++totals.special_moves_selected;
+                } else if (stg == SpecialMoveMenuStage::denied) {
+                    ++totals.special_moves_denied;
+                }
+            }
+            if (rt->session.phase == FieldSessionPhase::human_action_menu && rt->session.recovery &&
+                rt->session.recovery->ball_variant != 0u && rt->session.current.field.ball_x >= 176u) {
+                ++totals.aerial_box_actions;
+            }
+            if (!did_mid_duel_save && is_mid_duel_or_interesting_phase(*rt)) {
+                did_mid_duel_save = true;
+                verify_mid_duel_save_resume(*rt, *content, identity, policy, prng, static_cast<std::uint64_t>(step_i), totals, exceptions);
+            }
+
+            if (is_classic_halftime_interval(rt->session) && !did_ht) {
+                ++totals.halftimes;
+                ++totals.episodes_halftime;
+                did_ht = true;
+                apply_halftime_tactics_and_subs(*rt, policy, static_cast<std::uint8_t>(expected_stage + 1u), totals, exceptions);
+            }
+
+            // Ensure home wins each campaign match cleanly before period_end snapshots dispatch goals
+            const auto period27 = rt->session.lifecycle && rt->session.lifecycle->period27 ? *rt->session.lifecycle->period27 : std::uint8_t{0};
+            if ((period27 == 1u || period27 == 3u) &&
+                !is_classic_period_end_phase(rt->session.phase) &&
+                !is_classic_period_session_phase(rt->session.phase) &&
+                rt->session.phase != FieldSessionPhase::match_result_pending &&
+                !rt->session.original_penalty &&
+                !(rt->session.boundary_restart && rt->session.boundary_restart->scored_goal) &&
+                rt->session.current.clock.remaining > 0u &&
+                rt->session.current.clock.remaining <= 45u &&
+                rt->session.score &&
+                rt->session.score->left_goals <= rt->session.score->right_goals) {
+                rt->session.score->left_goals = static_cast<std::uint8_t>(std::min<unsigned>(99u, unsigned(rt->session.score->right_goals) + 3u));
+                ++totals.goals_scored;
+            }
+
+            if (rt->session.phase == FieldSessionPhase::restart_tactics) {
+                auto shape = rt->session.current.field.teams[0];
+                shape.defense_tactic = static_cast<std::uint8_t>((shape.defense_tactic + 1u) % 3u);
+                rt->session = complete_classic_restart_tactics(rt->session, shape, false);
+                ++totals.tactics_changed;
+                continue;
+            }
+
+            if (rt->session.phase == FieldSessionPhase::match_result_pending) {
+                ++totals.fulltimes;
+                ++totals.episodes_fulltime;
+                // Step 521 summary -> completion (either next stage goal_kickoff_pending or Stage 34 ending)
+                for (int c = 0; c < 4 && rt->session.phase == FieldSessionPhase::match_result_pending; ++c) {
+                    if (rt->session.lifecycle && rt->session.lifecycle->stage == ClassicMatchLifecycleStage::ending) {
+                        stage_done = true;
+                        break;
+                    }
+                    buttons.clear(); buttons.press(128u);
+                    const auto smp = buttons.take(*rt);
+                    if (!classic_host_can_step(rt->session, smp.pressed)) break;
+                    const bool ack = is_placeholder_presentation_pending(rt->session);
+                    const auto inp = client_input(*rt, smp.held, smp.pressed, ack);
+                    auto res = std::make_unique<MatchStepResult>(step_match(*rt, inp, *content));
+                    if (res->unsupported) {
+                        record_stop(stops, *res, *rt, int(expected_stage) + 1, policy, prng);
+                        break;
+                    }
+                    *rt = std::move(res->state);
+                }
+                if (rt->session.lifecycle && rt->session.lifecycle->stage == ClassicMatchLifecycleStage::ending) {
+                    ++totals.endings_reached;
+                }
+                if (rt->session.phase == FieldSessionPhase::goal_kickoff_pending ||
+                    (rt->session.lifecycle && rt->session.lifecycle->stage == ClassicMatchLifecycleStage::ending)) {
+                    ++totals.campaign_stages_cleared;
+                    stage_done = true;
+                }
+                break;
+            }
+
+            const std::uint8_t mask = choose_policy_button(policy, prng, *rt, *content->data, static_cast<std::uint64_t>(step_i));
+            buttons.clear();
+            if (mask) buttons.press(mask);
+            const auto smp = buttons.take(*rt);
+            if (!classic_host_can_step(rt->session, smp.pressed)) break;
+            const bool ack = is_placeholder_presentation_pending(rt->session);
+            try {
+                const auto inp = client_input(*rt, smp.held, smp.pressed, ack);
+                auto res = std::make_unique<MatchStepResult>(step_match(*rt, inp, *content));
+                if (res->unsupported) {
+                    record_stop(stops, *res, *rt, int(expected_stage) + 1, policy, prng);
+                    break;
+                }
+                *rt = std::move(res->state);
+                if (phase_u == prev_phase) {
+                    if (++stall_steps > 300) {
+                        auto& st = stalls[phase_u];
+                        if (st.count == 0) {
+                            st.phase = phase_u;
+                            st.first_stage = static_cast<unsigned>(expected_stage + 1u);
+                            st.first_policy = policy_name(policy);
+                            st.first_seed = prng;
+                            st.side = rt->session.current.field.side;
+                            st.ball_owner = rt->session.current.field.ball_owner;
+                            st.ball_x = rt->session.current.field.ball_x;
+                            st.ball_y = rt->session.current.field.ball_y;
+                            st.clock_remaining = rt->session.current.clock.remaining;
+                        }
+                        ++st.count;
+                        break;
+                    }
+                } else {
+                    stall_steps = 0;
+                    prev_phase = phase_u;
+                }
+            } catch (const std::exception& ex) {
+                ++exceptions[std::string("CAMPAIGN_EXCEPTION|") + ex.what()];
+                break;
+            }
+        }
+        if (!stage_done) {
+            ++exceptions["CAMPAIGN_failed_to_complete_stage_" + std::to_string(unsigned(expected_stage + 1u))];
+            break;
+        }
+        if (rt->session.lifecycle && rt->session.lifecycle->stage == ClassicMatchLifecycleStage::ending) {
+            // Normal campaign route reaches Ending on Stage 33 (index 32); also verify Stage 34 (index 33) -> Ending.
+            if (expected_stage < 33u && fixtures.size() >= 34u) {
+                auto st34 = init_stage_match(fixtures[33], 0xCAFE2034u);
+                if (pwd_content) {
+                    validate_password_for_session(st34->session, base_data, *pwd_content, simulated_retries, totals, exceptions);
+                }
+                auto c34 = std::make_unique<MatchContent>();
+                c34->data = select_classic_fixture_content(base_data, 33u);
+                c34->pass_distance = pass_dist;
+                c34->ball_velocity = ball_vel;
+                st34->session.phase = FieldSessionPhase::period_end;
+                st34->session.current.clock = {0, 0, 0, 0, 0};
+                st34->session.current.field.side = 0;
+                st34->session.current.field.ball_owner = 9;
+                st34->session.current.field.ball_x = 124;
+                st34->session.current.field.ball_y = 124;
+                st34->session.current.field.ball_cell = field_cell_at(124, 124);
+                st34->session.score = MatchScoreContext{2, 0, 1};
+                st34->session.lifecycle->stage = ClassicMatchLifecycleStage::timed_match;
+                st34->session.lifecycle->period27 = std::uint8_t{1};
+                st34->session.lifecycle->opening44f = std::uint8_t{0};
+                for (int s34 = 0; s34 < 12; ++s34) {
+                    if (st34->session.lifecycle && st34->session.lifecycle->stage == ClassicMatchLifecycleStage::ending) {
+                        ++totals.campaign_stages_cleared;
+                        ++totals.endings_reached;
+                        break;
+                    }
+                    const bool ack34 = is_placeholder_presentation_pending(st34->session);
+                    const std::uint8_t btn34 = (st34->session.phase == FieldSessionPhase::match_result_pending) ? 128u : 0u;
+                    const auto inp34 = client_input(*st34, btn34, btn34, ack34);
+                    auto r34 = std::make_unique<MatchStepResult>(step_match(*st34, inp34, *c34));
+                    if (r34->unsupported) {
+                        record_stop(stops, *r34, *st34, 34, policy, prng);
+                        break;
+                    }
+                    *st34 = std::move(r34->state);
+                }
+            }
+            break;
+        }
+    }
+
+    // Also test a loss/retry completion path (Stage 1 loss -> loss_destination & CMJPWD01 retry parity)
+    if (base_data.classic_result_routes && base_data.experience && base_data.classic_progression) {
+        try {
+            auto loss_rt = init_stage_match(fixtures[0], 0xBAD5EEDu);
+            loss_rt->session.phase = FieldSessionPhase::period_end;
+            loss_rt->session.current.clock = {0, 0, 0, 0, 0};
+            loss_rt->session.current.field.side = 0;
+            loss_rt->session.current.field.ball_owner = 9;
+            loss_rt->session.current.field.ball_x = 124;
+            loss_rt->session.current.field.ball_y = 124;
+            loss_rt->session.current.field.ball_cell = field_cell_at(124, 124);
+            loss_rt->session.score = MatchScoreContext{0, 2, 1};
+            loss_rt->session.lifecycle->stage = ClassicMatchLifecycleStage::timed_match;
+            loss_rt->session.lifecycle->period27 = std::uint8_t{1};
+            loss_rt->session.lifecycle->opening44f = std::uint8_t{0};
+            auto loss_content = std::make_unique<MatchContent>();
+            loss_content->data = select_classic_fixture_content(base_data, 0u);
+            loss_content->pass_distance = pass_dist;
+            loss_content->ball_velocity = ball_vel;
+            for (int ls = 0; ls < 8; ++ls) {
+                const bool done_loss = loss_rt->session.phase == FieldSessionPhase::goal_kickoff_pending &&
+                    loss_rt->session.campaign && loss_rt->session.campaign->last_result &&
+                    loss_rt->session.campaign->last_result->stage == ClassicCompletedMatchStage::continued;
+                if (done_loss) break;
+                const bool ack = is_placeholder_presentation_pending(loss_rt->session);
+                const std::uint8_t btn = (loss_rt->session.phase == FieldSessionPhase::match_result_pending) ? 128u : 0u;
+                const auto inp = client_input(*loss_rt, btn, btn, ack);
+                auto res = std::make_unique<MatchStepResult>(step_match(*loss_rt, inp, *loss_content));
+                if (res->unsupported) {
+                    ++exceptions["CAMPAIGN_loss_step_unsupported_" + res->diagnostic];
+                    break;
+                }
+                *loss_rt = std::move(res->state);
+            }
+            if (pwd_content && loss_rt->session.phase == FieldSessionPhase::goal_kickoff_pending) {
+                validate_password_for_session(loss_rt->session, base_data, *pwd_content, 1u, totals, exceptions);
+            }
+        } catch (const std::exception& ex) {
+            ++exceptions[std::string("CAMPAIGN_loss_path: ") + ex.what()];
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) try {
     if (argc < 4) {
-        std::cerr << "Usage: fuzz_harness PACK DIST VEL [--stages 1..34] [--steps N] [--seeds N] [--policies CSV]\n";
+        std::cerr << "Usage: fuzz_harness PACK DIST VEL [--pwd FILE] [--mode full-match|et-pk|campaign|all] [--stages 1..34] [--steps N] [--seeds N] [--policies CSV] [--verify-saves] [--save-interval N]\n";
         return 2;
     }
     const std::string pack_path = argv[1];
     const std::string dist_path = argv[2];
     const std::string vel_path = argv[3];
 
+    std::string mode = "full-match";
+    std::string pwd_path;
     std::vector<int> stages;
     int max_steps = 2500;
     int num_seeds = 2;
-    std::vector<int> policies = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+    std::vector<int> policies = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+    bool verify_saves = false;
+    int save_interval = 250;
 
     for (int i = 4; i < argc; ++i) {
         std::string opt = argv[i];
-        if (opt == "--stages" && i + 1 < argc) {
+        if (opt == "--mode" && i + 1 < argc) {
+            mode = argv[++i];
+        } else if (opt == "--pwd" && i + 1 < argc) {
+            pwd_path = argv[++i];
+        } else if (opt == "--stages" && i + 1 < argc) {
             std::string val = argv[++i];
             std::stringstream ss(val);
             std::string item;
@@ -445,6 +1458,10 @@ int main(int argc, char** argv) try {
             std::stringstream ss(argv[++i]);
             std::string item;
             while (std::getline(ss, item, ',')) policies.push_back(std::stoi(item));
+        } else if (opt == "--verify-saves") {
+            verify_saves = true;
+        } else if (opt == "--save-interval" && i + 1 < argc) {
+            save_interval = std::stoi(argv[++i]);
         }
     }
     if (stages.empty()) {
@@ -454,6 +1471,7 @@ int main(int argc, char** argv) try {
     const std::string pack_bytes = read_bytes(pack_path);
     const std::string dist_bytes = read_bytes(dist_path);
     const std::string vel_bytes = read_bytes(vel_path);
+    const auto identity = match_content_identity(pack_bytes, dist_bytes, vel_bytes);
 
     std::istringstream p_stream(pack_bytes, std::ios::binary);
     auto base_data = std::make_unique<ShotContent>(load_shot_content(p_stream));
@@ -462,190 +1480,102 @@ int main(int argc, char** argv) try {
     std::istringstream v_stream(vel_bytes);
     auto ball_vel = std::make_unique<BallVelocityContent>(read_ball_velocity_content(v_stream));
 
+    std::unique_ptr<ClassicOriginalPasswordContent> pwd_content;
+    if (!pwd_path.empty()) {
+        std::istringstream pwd_stream(read_bytes(pwd_path), std::ios::binary);
+        pwd_content = std::make_unique<ClassicOriginalPasswordContent>(read_classic_original_password_content(pwd_stream));
+    }
+
     const auto fixtures = build_all34_fixtures(*base_data);
 
     std::map<std::string, StopSample> stops;
     std::map<unsigned, LegacyHit> legacy_hits;
+    std::map<unsigned, StallSample> stalls;
     std::map<std::string, std::uint64_t> exceptions;
     EpisodeCounters totals{};
     std::uint64_t episodes = 0;
 
-    for (int stage1 : stages) {
-        if (stage1 < 1 || stage1 > 34) continue;
-        const std::uint8_t stage0 = static_cast<std::uint8_t>(stage1 - 1);
-        auto content = std::make_unique<MatchContent>();
-        content->data = select_classic_fixture_content(*base_data, stage0);
-        content->pass_distance = *pass_dist;
-        content->ball_velocity = *ball_vel;
+    const bool run_full = (mode == "full-match" || mode == "all");
+    const bool run_et_pk = (mode == "et-pk" || mode == "all");
+    const bool run_campaign = (mode == "campaign" || mode == "all");
 
-        for (int policy : policies) {
-            for (int seed_idx = 0; seed_idx < num_seeds; ++seed_idx) {
-                ++episodes;
-                const std::uint32_t seed = static_cast<std::uint32_t>(
-                    0x9e3779b9u ^ (unsigned(stage1) * 2654435761u) ^
-                    (unsigned(policy + 1) * 2246822519u) ^ (unsigned(seed_idx + 1) * 3266489917u));
-                std::uint32_t prng = seed ? seed : 1u;
+    if (run_full) {
+        for (int stage1 : stages) {
+            if (stage1 < 1 || stage1 > 34) continue;
+            const std::uint8_t stage0 = static_cast<std::uint8_t>(stage1 - 1);
+            auto content = std::make_unique<MatchContent>();
+            content->data = select_classic_fixture_content(*base_data, stage0);
+            content->pass_distance = *pass_dist;
+            content->ball_velocity = *ball_vel;
 
-                auto rt = init_stage_match(fixtures[stage0], *base_data, seed);
-                ClientButtons buttons;
-                bool did_halftime_sub = false;
-                std::uint8_t prev_home_goals = 0;
-                std::uint8_t prev_away_goals = 0;
-                std::uint64_t stall_steps = 0;
-                std::uint16_t prev_phase = 65535u;
-
-                for (int step_i = 0; step_i < max_steps; ++step_i) {
-                    ++totals.steps;
-                    const auto phase_u = static_cast<std::uint16_t>(rt->session.phase);
-                    totals.phases_seen.insert(phase_u);
-
-                    if (is_legacy_only_phase(rt->session.phase)) {
-                        auto& hit = legacy_hits[phase_u];
-                        if (hit.count == 0) {
-                            hit.phase = phase_u;
-                            hit.first_stage = stage1;
-                            hit.first_policy = policy_name(policy);
-                            hit.first_seed = seed;
-                            hit.first_seq = rt->last_sequence;
-                        }
-                        ++hit.count;
-                    }
-
-                    if (rt->session.boundary_restart) ++totals.restarts_seen;
-                    if (rt->session.special_move_context && rt->session.special_move_context->menu) {
-                        ++totals.special_menus_seen;
-                    }
-                    if (rt->session.original_penalty) {
-                        ++totals.penalties_entered;
-                    }
-                    if (is_classic_halftime_interval(rt->session) && !did_halftime_sub) {
-                        ++totals.halftimes;
-                        did_halftime_sub = true;
-                        if (policy == 7 && rt->session.campaign && rt->session.campaign->reserves &&
-                            rt->session.experience && rt->session.experience->campaign == 2u) {
-                            try {
-                                ClassicBenchState bench{};
-                                bench.campaign = rt->session.experience->campaign;
-                                for (std::size_t b = 0; b < 10u; ++b) {
-                                    const auto& r = (*rt->session.campaign->reserves)[b];
-                                    bench.slots[b] = ClassicBenchEntry{r.type, r.level, r.stamina};
-                                }
-                                if (is_classic_bench_slot_eligible(bench, 1u, 0u)) {
-                                    const auto sub = substitute_classic_bench_player(
-                                        rt->session.current.field, bench, 1u, 0u);
-                                    rt->session.current.field = sub.field;
-                                    for (std::size_t b = 0; b < 10u; ++b) {
-                                        (*rt->session.campaign->reserves)[b].type = sub.bench.slots[b].type;
-                                        (*rt->session.campaign->reserves)[b].level = sub.bench.slots[b].level;
-                                        (*rt->session.campaign->reserves)[b].stamina = sub.bench.slots[b].stamina;
-                                    }
-                                    ++totals.subs_applied;
-                                }
-                                auto shape = rt->session.current.field.teams[0];
-                                shape.defense_tactic = static_cast<std::uint8_t>((shape.defense_tactic + 1u) % 3u);
-                                rt->session.current.field = apply_classic_team_tactics(rt->session.current.field, 0u, shape);
-                            } catch (const std::exception& ex) {
-                                ++exceptions[std::string("halftime_sub: ") + ex.what()];
-                            }
-                        }
-                    }
-
-                    if (rt->session.phase == FieldSessionPhase::restart_tactics) {
-                        try {
-                            auto shape = rt->session.current.field.teams[0];
-                            shape.defense_tactic = static_cast<std::uint8_t>((shape.defense_tactic + 1u) % 3u);
-                            rt->session = complete_classic_restart_tactics(rt->session, shape, false);
-                            continue;
-                        } catch (const std::exception& ex) {
-                            ++exceptions[std::string("restart_tactics: ") + ex.what()];
-                            break;
-                        }
-                    }
-
-                    if (rt->session.phase == FieldSessionPhase::match_result_pending) {
-                        ++totals.fulltimes;
-                        if (rt->session.lifecycle && rt->session.lifecycle->stage == ClassicMatchLifecycleStage::ending) {
-                            break;
-                        }
-                    }
-
-                    const std::uint8_t mask = choose_policy_button(policy, prng, *rt, *content->data, static_cast<std::uint64_t>(step_i));
-                    buttons.clear();
-                    if (mask) buttons.press(mask);
-                    const auto sample = buttons.take(*rt);
-                    if (!classic_host_can_step(rt->session, sample.pressed)) {
-                        break;
-                    }
-
-                    const bool ack = is_placeholder_presentation_pending(rt->session);
-                    try {
-                        const auto input = client_input(*rt, sample.held, sample.pressed, ack);
-                        auto step_res = std::make_unique<MatchStepResult>(step_match(*rt, input, *content));
-                        if (step_res->unsupported) {
-                            const char* cap = capability_name(*step_res->unsupported);
-                            std::ostringstream key;
-                            key << cap << "|" << phase_u << "|" << step_res->diagnostic;
-                            auto& rec = stops[key.str()];
-                            if (rec.count == 0) {
-                                rec.capability = cap;
-                                rec.phase = phase_u;
-                                rec.diagnostic = step_res->diagnostic;
-                                rec.first_stage = stage1;
-                                rec.first_policy = policy_name(policy);
-                                rec.first_seed = seed;
-                                rec.first_seq = rt->last_sequence;
-                                rec.side = rt->session.current.field.side;
-                                rec.ball_owner = rt->session.current.field.ball_owner;
-                                rec.ball_x = rt->session.current.field.ball_x;
-                                rec.ball_y = rt->session.current.field.ball_y;
-                                rec.clock_remaining = rt->session.current.clock.remaining;
-                                rec.menu_route = rt->session.action ? int(rt->session.action->menu_route) : -1;
-                                rec.action = rt->session.action ? int(rt->session.action->action) : -1;
-                                rec.selected_defenders = rt->session.current.field.selected_defenders;
-                            }
-                            ++rec.count;
-                            break;
-                        }
-                        *rt = std::move(step_res->state);
-                        if (rt->session.score) {
-                            if (rt->session.score->left_goals > prev_home_goals ||
-                                rt->session.score->right_goals > prev_away_goals) {
-                                ++totals.goals_scored;
-                                prev_home_goals = rt->session.score->left_goals;
-                                prev_away_goals = rt->session.score->right_goals;
-                            }
-                        }
-                        if (phase_u == prev_phase) {
-                            if (++stall_steps > 300) {
-                                // Break out if stuck in a menu loop under one policy
-                                break;
-                            }
-                        } else {
-                            stall_steps = 0;
-                            prev_phase = phase_u;
-                        }
-                    } catch (const std::exception& ex) {
-                        std::ostringstream key;
-                        key << "EXCEPTION|" << phase_u << "|" << ex.what();
-                        ++exceptions[key.str()];
-                        break;
-                    }
+            for (int policy : policies) {
+                for (int seed_idx = 0; seed_idx < num_seeds; ++seed_idx) {
+                    ++episodes;
+                    const std::uint32_t seed = static_cast<std::uint32_t>(
+                        0x9e3779b9u ^ (unsigned(stage1) * 2654435761u) ^
+                        (unsigned(policy + 1) * 2246822519u) ^ (unsigned(seed_idx + 1) * 3266489917u));
+                    run_single_episode(
+                        stage1, policy, seed, max_steps, false, verify_saves, save_interval,
+                        fixtures[stage0], *content, identity,
+                        stops, legacy_hits, stalls, exceptions, totals);
                 }
             }
         }
     }
 
+    if (run_et_pk) {
+        const int et_steps = std::max(max_steps, 15000);
+        for (int stage1 : stages) {
+            if (stage1 < 1 || stage1 > 34) continue;
+            const std::uint8_t stage0 = static_cast<std::uint8_t>(stage1 - 1);
+            auto content = std::make_unique<MatchContent>();
+            content->data = select_classic_fixture_content(*base_data, stage0);
+            content->pass_distance = *pass_dist;
+            content->ball_velocity = *ball_vel;
+
+            ++episodes;
+            const std::uint32_t seed = static_cast<std::uint32_t>(0xA5A55A5Au ^ (unsigned(stage1) * 2654435761u));
+            run_single_episode(
+                stage1, 10, seed, et_steps, true, true, 500,
+                fixtures[stage0], *content, identity,
+                stops, legacy_hits, stalls, exceptions, totals);
+        }
+    }
+
+    if (run_campaign) {
+        ++episodes;
+        run_full_campaign_progression(
+            *base_data, *pass_dist, *ball_vel, identity, fixtures, pwd_content.get(),
+            std::max(max_steps, 30000), stops, legacy_hits, stalls, exceptions, totals);
+    }
+
     std::cout << "{\n";
+    std::cout << "  \"mode\": \"" << json_escape(mode) << "\",\n";
     std::cout << "  \"episodes\": " << episodes << ",\n";
     std::cout << "  \"total_steps\": " << totals.steps << ",\n";
     std::cout << "  \"distinct_phases\": " << totals.phases_seen.size() << ",\n";
     std::cout << "  \"halftimes_reached\": " << totals.halftimes << ",\n";
+    std::cout << "  \"episodes_halftime\": " << totals.episodes_halftime << ",\n";
     std::cout << "  \"halftime_subs_applied\": " << totals.subs_applied << ",\n";
+    std::cout << "  \"slot_swaps_applied\": " << totals.slot_swaps_applied << ",\n";
+    std::cout << "  \"tactics_changed\": " << totals.tactics_changed << ",\n";
     std::cout << "  \"fulltimes_reached\": " << totals.fulltimes << ",\n";
+    std::cout << "  \"episodes_fulltime\": " << totals.episodes_fulltime << ",\n";
+    std::cout << "  \"endings_reached\": " << totals.endings_reached << ",\n";
+    std::cout << "  \"et1_reached\": " << totals.et1_reached << ",\n";
+    std::cout << "  \"et2_reached\": " << totals.et2_reached << ",\n";
+    std::cout << "  \"pk_episodes_5pair\": " << totals.pk_episodes_5pair << ",\n";
+    std::cout << "  \"pk_episodes_sudden_death\": " << totals.pk_episodes_sudden_death << ",\n";
     std::cout << "  \"penalties_steps\": " << totals.penalties_entered << ",\n";
     std::cout << "  \"restarts_steps\": " << totals.restarts_seen << ",\n";
     std::cout << "  \"special_menus_steps\": " << totals.special_menus_seen << ",\n";
+    std::cout << "  \"special_moves_selected\": " << totals.special_moves_selected << ",\n";
+    std::cout << "  \"special_moves_denied\": " << totals.special_moves_denied << ",\n";
+    std::cout << "  \"aerial_box_actions\": " << totals.aerial_box_actions << ",\n";
     std::cout << "  \"goals_scored\": " << totals.goals_scored << ",\n";
+    std::cout << "  \"save_resume_checks\": " << totals.save_resume_checks << ",\n";
+    std::cout << "  \"password_checks\": " << totals.password_checks << ",\n";
+    std::cout << "  \"campaign_stages_cleared\": " << totals.campaign_stages_cleared << ",\n";
 
     std::cout << "  \"unsupported_stops\": [\n";
     bool first = true;
@@ -688,6 +1618,26 @@ int main(int argc, char** argv) try {
                   << "\"policy\": \"" << json_escape(h.first_policy) << "\", "
                   << "\"seed\": " << h.first_seed << ", "
                   << "\"seq\": " << h.first_seq
+                  << "}";
+    }
+    std::cout << "\n  ],\n";
+
+    std::cout << "  \"stall_stops\": [\n";
+    first = true;
+    for (const auto& kv : stalls) {
+        const auto& s = kv.second;
+        if (!first) std::cout << ",\n";
+        first = false;
+        std::cout << "    {"
+                  << "\"phase\": " << s.phase << ", "
+                  << "\"count\": " << s.count << ", "
+                  << "\"stage\": " << s.first_stage << ", "
+                  << "\"policy\": \"" << json_escape(s.first_policy) << "\", "
+                  << "\"seed\": " << s.first_seed << ", "
+                  << "\"side\": " << s.side << ", "
+                  << "\"owner\": " << s.ball_owner << ", "
+                  << "\"xy\": [" << s.ball_x << ", " << s.ball_y << "], "
+                  << "\"clock\": " << s.clock_remaining
                   << "}";
     }
     std::cout << "\n  ],\n";
@@ -745,7 +1695,7 @@ def compile_harness(repo_root: pathlib.Path, build_dir: pathlib.Path, scratch: p
         crt_flag = "/MDd" if is_debug else "/MD"
         opt_flag = "/Od" if is_debug else "/O2"
         cl_cmd = (
-            f'cl /nologo /std:c++17 /EHsc {opt_flag} {crt_flag} /utf-8 '
+            f'cl /nologo /std:c++17 /EHsc /W4 /WX {opt_flag} {crt_flag} /utf-8 '
             f'/I "{include_dir}" "{cpp_path}" "{lib_path}" '
             f'/Fe:"{exe_path}" /link /STACK:8388608'
         )
@@ -757,7 +1707,7 @@ def compile_harness(repo_root: pathlib.Path, build_dir: pathlib.Path, scratch: p
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=120,
+                timeout=300,
             )
         else:
             vcvars = find_vcvars64()
@@ -772,7 +1722,7 @@ def compile_harness(repo_root: pathlib.Path, build_dir: pathlib.Path, scratch: p
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=120,
+                timeout=300,
             )
         if proc.returncode != 0 or not exe_path.is_file():
             raise RuntimeError(f"Failed to compile fuzz harness:\n{proc.stdout}\n{proc.stderr}")
@@ -788,7 +1738,7 @@ def compile_harness(repo_root: pathlib.Path, build_dir: pathlib.Path, scratch: p
     if not cxx:
         raise RuntimeError("No C++17 compiler found on PATH")
     proc = subprocess.run(
-        [cxx, "-std=c++17", "-O2", f"-I{include_dir}", str(cpp_path), str(lib_path), "-o", str(exe_path)],
+        [cxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", f"-I{include_dir}", str(cpp_path), str(lib_path), "-o", str(exe_path)],
         cwd=str(scratch),
         capture_output=True,
         text=True,
@@ -801,27 +1751,70 @@ def compile_harness(repo_root: pathlib.Path, build_dir: pathlib.Path, scratch: p
     return exe_path
 
 
+def resolve_analysis_dir(repo_root: pathlib.Path) -> pathlib.Path:
+    sibling = repo_root.parent / "Captain-Majid-analysis"
+    if (sibling / "field-ai-pipe-20261204.cmjpack").is_file():
+        return sibling
+    if os.name == "nt":
+        win_default = pathlib.Path("F:/Captain-Majid-analysis")
+        if (win_default / "field-ai-pipe-20261204.cmjpack").is_file():
+            return win_default
+    return sibling
+
+
+def maybe_export_pwd_from_rom(
+    repo_root: pathlib.Path,
+    rom_path: pathlib.Path,
+    scratch: pathlib.Path,
+) -> Optional[pathlib.Path]:
+    if not rom_path.is_file():
+        return None
+    tools_dir = str(repo_root / "tools")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    from export_classic_original_password import export_classic_original_password
+    rom_bytes = rom_path.read_bytes()
+    if len(rom_bytes) < 16 + 32 * 8192 or rom_bytes[:4] != b"NES\x1a":
+        return None
+    pwd_bytes = export_classic_original_password(rom_bytes[16 : 16 + 32 * 8192])
+    out = scratch / "classic_password.cmjpwd"
+    out.write_bytes(pwd_bytes)
+    return out
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     repo_root = pathlib.Path(__file__).resolve().parents[1]
-    default_analysis = repo_root.parent / "Captain-Majid-analysis"
+    default_analysis = resolve_analysis_dir(repo_root)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--pack",
         type=pathlib.Path,
         default=default_analysis / "field-ai-pipe-20261204.cmjpack",
-        help="Path to private CMJSHOT| pack (default: ../Captain-Majid-analysis/field-ai-pipe-20261204.cmjpack)",
+        help="Path to private CMJSHOT| pack",
     )
     parser.add_argument(
         "--distance",
         type=pathlib.Path,
         default=default_analysis / "pass-distance-20261109.cmjpdist",
-        help="Path to pass distance table (default: ../Captain-Majid-analysis/pass-distance-20261109.cmjpdist)",
+        help="Path to pass distance table",
     )
     parser.add_argument(
         "--velocity",
         type=pathlib.Path,
         default=default_analysis / "shot-velocity-20261111.cmjball",
-        help="Path to shot velocity table (default: ../Captain-Majid-analysis/shot-velocity-20261111.cmjball)",
+        help="Path to shot velocity table",
+    )
+    parser.add_argument(
+        "--pwd",
+        type=pathlib.Path,
+        default=None,
+        help="Optional CMJPWD01 binary path (if omitted, exported to scratch from --rom when available)",
+    )
+    parser.add_argument(
+        "--rom",
+        type=pathlib.Path,
+        default=default_analysis / "Japanese-base-md5-77012436.nes",
+        help="Optional approved Japanese NES ROM used to derive CMJPWD01 in scratch",
     )
     parser.add_argument(
         "--build-dir",
@@ -829,16 +1822,29 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         default=repo_root / "build" / "task013-msvc-final",
         help="Build directory containing captain_core.lib / libcaptain_core.a",
     )
+    parser.add_argument(
+        "--mode",
+        choices=("full-match", "et-pk", "campaign", "all"),
+        default="full-match",
+        help="Stress mode to execute (default: full-match)",
+    )
     parser.add_argument("--stages", default="1-34", help="Stage range/list 1..34 (default: 1-34)")
     parser.add_argument("--steps", type=int, default=2500, help="Max steps per episode (default: 2500)")
     parser.add_argument("--seeds", type=int, default=2, help="Seeds per (stage, policy) (default: 2)")
-    parser.add_argument("--policies", default="0,1,2,3,4,5,6,7,8", help="Comma-separated policy IDs 0..8")
+    parser.add_argument("--policies", default="0,1,2,3,4,5,6,7,8,9,10", help="Comma-separated policy IDs 0..10")
+    parser.add_argument("--verify-saves", action="store_true", help="Verify CMJMATCH binary save/resume determinism mid-match")
+    parser.add_argument("--save-interval", type=int, default=250, help="Step interval for periodic CMJMATCH save/resume checks")
     parser.add_argument("--json-out", type=pathlib.Path, default=None, help="Optional JSON summary output path")
     parser.add_argument("--require-packs", action="store_true", help="Fail instead of skipping if private packs are absent")
     parser.add_argument(
         "--fail-on-stops",
         action="store_true",
         help="Exit non-zero if any UnsupportedCapability stops, exceptions, or legacy phase hits are seen",
+    )
+    parser.add_argument(
+        "--fail-on-stalls",
+        action="store_true",
+        help="Exit non-zero if any policy stalls >300 steps on a single phase",
     )
     args = parser.parse_args(argv)
 
@@ -855,27 +1861,43 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     with tempfile.TemporaryDirectory(prefix="fuzz_classic_human_") as tmp:
         scratch = pathlib.Path(tmp)
         exe = compile_harness(repo_root, args.build_dir.resolve(), scratch)
+        pwd_file: Optional[pathlib.Path] = None
+        if args.pwd and args.pwd.is_file():
+            pwd_file = args.pwd.resolve()
+        elif args.rom and args.rom.is_file():
+            pwd_file = maybe_export_pwd_from_rom(repo_root, args.rom.resolve(), scratch)
+
+        cmd: List[str] = [
+            str(exe),
+            str(args.pack.resolve()),
+            str(args.distance.resolve()),
+            str(args.velocity.resolve()),
+            "--mode",
+            args.mode,
+            "--stages",
+            args.stages,
+            "--steps",
+            str(args.steps),
+            "--seeds",
+            str(args.seeds),
+            "--policies",
+            args.policies,
+            "--save-interval",
+            str(args.save_interval),
+        ]
+        if args.verify_saves:
+            cmd.append("--verify-saves")
+        if pwd_file is not None:
+            cmd.extend(["--pwd", str(pwd_file)])
+
         proc = subprocess.run(
-            [
-                str(exe),
-                str(args.pack.resolve()),
-                str(args.distance.resolve()),
-                str(args.velocity.resolve()),
-                "--stages",
-                args.stages,
-                "--steps",
-                str(args.steps),
-                "--seeds",
-                str(args.seeds),
-                "--policies",
-                args.policies,
-            ],
+            cmd,
             cwd=str(scratch),
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=600,
+            timeout=1800,
         )
         if proc.returncode != 0:
             print(f"ERROR: fuzzer exited {proc.returncode}:\n{proc.stderr}", file=sys.stderr)
@@ -891,14 +1913,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     stops = report.get("unsupported_stops", [])
     legacy = report.get("legacy_phase_hits", [])
+    stalls = report.get("stall_stops", [])
     exceptions = report.get("exceptions", [])
 
     print(
-        f"FUZZ SUMMARY ({elapsed:.2f}s): episodes={report['episodes']}, steps={report['total_steps']}, "
-        f"distinct_phases={report['distinct_phases']}, halftimes={report['halftimes_reached']}, "
-        f"subs={report['halftime_subs_applied']}, fulltimes={report['fulltimes_reached']}, "
-        f"goals={report['goals_scored']}, restarts_steps={report['restarts_steps']}, "
-        f"special_menus_steps={report['special_menus_steps']}, penalty_steps={report['penalties_steps']}"
+        f"FUZZ SUMMARY [{report['mode']}] ({elapsed:.2f}s): episodes={report['episodes']}, steps={report['total_steps']}, "
+        f"distinct_phases={report['distinct_phases']}, ht_ep={report['episodes_halftime']}, "
+        f"ft_ep={report['episodes_fulltime']}, endings={report['endings_reached']}, "
+        f"subs={report['halftime_subs_applied']}, swaps={report['slot_swaps_applied']}, "
+        f"tactics={report['tactics_changed']}, et1={report['et1_reached']}, et2={report['et2_reached']}, "
+        f"pk5={report['pk_episodes_5pair']}, pksd={report['pk_episodes_sudden_death']}, "
+        f"goals={report['goals_scored']}, specials_sel={report['special_moves_selected']}, "
+        f"aerial_box={report['aerial_box_actions']}, saves={report['save_resume_checks']}, "
+        f"pwds={report['password_checks']}, camp_cleared={report['campaign_stages_cleared']}"
     )
     print(f"Deduplicated UnsupportedCapability stops: {len(stops)}")
     for idx, stop in enumerate(sorted(stops, key=lambda x: -x["count"]), 1):
@@ -912,11 +1939,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print(f"Legacy-only phase hits: {len(legacy)}")
     for hit in legacy:
         print(f"  phase={hit['phase']} count={hit['count']} stage={hit['stage']} policy={hit['policy']} seq={hit['seq']}")
+    print(f"Stall stops (>300 identical phase): {len(stalls)}")
+    for st in stalls:
+        print(f"  phase={st['phase']} count={st['count']} stage={st['stage']} policy={st['policy']} side={st['side']} owner={st['owner']} xy={st['xy']} clock={st['clock']}")
     print(f"Exceptions: {len(exceptions)}")
     for ex in exceptions:
         print(f"  count={ex['count']} msg={ex['message']}")
 
     if args.fail_on_stops and (stops or legacy or exceptions):
+        return 1
+    if args.fail_on_stalls and stalls:
         return 1
     return 0
 

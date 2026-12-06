@@ -211,12 +211,14 @@ ControlSetupResult prepare_session_control(const PhaseSessionState& input) {
     }
     status_requests(field.side);
     if(keeper_control || (state.lifecycle && retained_flight)) {
-        retain_session_area_counter(state);
-        state.area_contact.reset();state.area_ai_target.reset();state.clearance_race.reset();state.keeper_decision.reset();
+        // Retire consumed flight/area wrappers before moving physical $061A so
+        // special flight states with retained keeper_area transfer uniquely.
         if(retained_flight) {
             state.shot_flight.reset();state.ball_trajectory.reset();state.area_defense.reset();
             state.clearance_flight.reset();state.area_pass_contact.reset();
         }
+        retain_session_area_counter(state);
+        state.area_contact.reset();state.area_ai_target.reset();state.clearance_race.reset();state.keeper_decision.reset();
         // HDC, four-known-only area history,043D and601/616/612 are physical
         // history. E0DF/E233 do not clear those bytes with these adapters.
     }

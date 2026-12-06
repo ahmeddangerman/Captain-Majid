@@ -56,7 +56,8 @@ PhaseSessionState begin_session_special_move_menu(const PhaseSessionState& input
        (name_space!=SpecialMoveNamespace::field_attack && name_space!=SpecialMoveNamespace::field_defense))
         throw std::invalid_argument("Special field menu needs a fresh owning caller");
     if(name_space==SpecialMoveNamespace::field_attack) {
-        if(input.phase!=FieldSessionPhase::attack_choice_pending || input.current.field.side ||
+        const bool restart_corner_or_foul=input.boundary_restart && input.phase==FieldSessionPhase::restart_action_poll && action<=1;
+        if((input.phase!=FieldSessionPhase::attack_choice_pending && !restart_corner_or_foul) || input.current.field.side ||
            actor!=input.current.field.ball_owner || !input.action || input.action->action!=action)
             throw std::invalid_argument("Special attack menu disagrees with its selected field action");
         if(action==2 && !input.current.field.selected_defenders)

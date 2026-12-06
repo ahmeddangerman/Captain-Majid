@@ -749,6 +749,7 @@ MatchStepResult recover_after_keeper_save(const MatchRuntimeState& input,const M
   }
   if(!result.state.session.lifecycle && input.session.phase==FieldSessionPhase::keeper_punch_recovery && result.state.session.phase!=FieldSessionPhase::boundary_restart)
    result.state.ball_fraction.reset();
+  if(result.state.session.lifecycle)sync_action5_jitter_direction(input.session,result.state);
   result.state.last_sequence=event.sequence;project_field_random_memory(result.state.session.current.field,result.state.random_memory);return result;
  } catch(const std::invalid_argument&) {result.state=input;result.unsupported=UnsupportedCapability::action;return result;}
 }
@@ -763,6 +764,7 @@ MatchStepResult continue_keeper_save_recovery(const MatchRuntimeState& input,con
    source.ball_trajectory.reset();source.shot_flight.reset();source.keeper_decision.reset();
   }
   result.state.session=continue_session_recovery(source);result.state.last_sequence=event.sequence;
+  if(result.state.session.lifecycle)sync_action5_jitter_direction(input.session,result.state);
   project_field_random_memory(result.state.session.current.field,result.state.random_memory);return result;
  } catch(const std::invalid_argument&) {result.unsupported=UnsupportedCapability::action;return result;}
 }
@@ -4169,7 +4171,7 @@ void prepare_human_field_attack(MatchRuntimeState& state,const ShotContent& cont
  const PhaseSessionState* selection_context=nullptr) {
  const bool target=state.session.action->action==1 || state.session.action->action==3;
  retire_restart_for_field_attack(state,target);
- auto& s=state.session;if(!preserve_subtype)s.recovery->attack_subtype=0;
+ auto& s=state.session;s.current.clock.ball_mode=0;if(!preserve_subtype)s.recovery->attack_subtype=0;
  if(content.special_moves && s.action->menu_route==1 &&
     (!s.action->action || (s.lifecycle && s.action->action==1))) {
   s.human_defense_choices=s.human_defense_choices.value_or(HumanDefenseChoices{});
@@ -4551,6 +4553,7 @@ void step_classic_direct_keeper_runtime_into(const MatchRuntimeState& input,
   } else if(acknowledgement && !capture.random_values)
    invalidate_unmodeled_random_frame_inputs(next->random_memory,next->random_index,next->random_values_known);
   next->last_sequence=event.sequence;
+  if(next->session.lifecycle)sync_action5_jitter_direction(input.session,*next);
   project_field_random_memory(next->session.current.field,next->random_memory);
   validate_match_runtime(*next);
   commit_runtime_state(result,std::move(next),event.sequence,false);
@@ -4596,6 +4599,7 @@ void step_classic_direct_keeper_foul_branch(const MatchRuntimeState& input,
  next->session.boundary_restart->caller=BoundaryRestartCaller::goal_foul;
  next->session.phase=FieldSessionPhase::restart_options_pending;
  next->last_sequence=event.sequence;
+ if(next->session.lifecycle)sync_action5_jitter_direction(input.session,*next);
  project_field_random_memory(next->session.current.field,next->random_memory);
  validate_match_runtime(*next);
  commit_runtime_state(result,std::move(next),event.sequence,false);
@@ -4634,6 +4638,7 @@ void step_classic_direct_keeper_goal_branch(const MatchRuntimeState& input,
  next->session.current.clock.ball_mode=0;
  if(next->session.control)next->session.control->motion_requested=0;
  next->last_sequence=event.sequence;
+ if(next->session.lifecycle)sync_action5_jitter_direction(input.session,*next);
  project_field_random_memory(next->session.current.field,next->random_memory);
  validate_match_runtime(*next);
  commit_runtime_state(result,std::move(next),event.sequence,false);
@@ -4697,6 +4702,7 @@ void step_classic_direct_keeper_outlet_entry_branch(const MatchRuntimeState& inp
   next->session=std::move(outlet.state);
  }
  next->last_sequence=event.sequence;
+ if(next->session.lifecycle)sync_action5_jitter_direction(input.session,*next);
  project_field_random_memory(next->session.current.field,next->random_memory);
  validate_match_runtime(*next);
  commit_runtime_state(result,std::move(next),event.sequence,false);
@@ -4812,7 +4818,9 @@ void step_classic_direct_keeper_recovery_branch(const MatchRuntimeState& input,
   s.phase=FieldSessionPhase::recovered_owner;
   result.events.push_back({{ControlPresentationKind::script,44}});
  }
- next->last_sequence=event.sequence;project_field_random_memory(f,next->random_memory);
+ next->last_sequence=event.sequence;
+ if(next->session.lifecycle)sync_action5_jitter_direction(input.session,*next);
+ project_field_random_memory(f,next->random_memory);
  validate_match_runtime(*next);commit_runtime_state(result,std::move(next),event.sequence,false);
 }
 void step_classic_direct_keeper_finish_branch(const MatchRuntimeState& input,
@@ -4849,6 +4857,7 @@ void step_classic_direct_keeper_finish_branch(const MatchRuntimeState& input,
   acknowledge_classic_direct_keeper_dribble_finish(next->session,*content.data,observation);
  next->session=std::move(advanced.state);
  next->last_sequence=event.sequence;
+ if(next->session.lifecycle)sync_action5_jitter_direction(input.session,*next);
  project_field_random_memory(next->session.current.field,next->random_memory);
  validate_match_runtime(*next);
  commit_runtime_state(result,std::move(next),event.sequence,false);
@@ -5041,7 +5050,10 @@ void step_general_field_special_branch(MatchRuntimeState& next,const MatchInput&
  } else if(special->stage==SpecialMoveMenuStage::canceled || special->stage==SpecialMoveMenuStage::denied) {
   const auto name_space=special->name_space;const bool denied=special->stage==SpecialMoveMenuStage::denied;
   s.special_move_context->menu.reset();
-  if(name_space==SpecialMoveNamespace::field_attack){s.action->cursor=0;s.phase=FieldSessionPhase::human_action_menu;}
+  if(name_space==SpecialMoveNamespace::field_attack){
+   s.action->cursor=0;
+   s.phase=s.boundary_restart?FieldSessionPhase::restart_action_poll:FieldSessionPhase::human_action_menu;
+  }
   else if(!next.defense_menu && is_saved_classic_away_area_menu(s)) {
    if(denied)s.special_move_context->prepared_strength32.reset();
    s.area_defense->pressed=0;s.phase=FieldSessionPhase::keeper_area_defense_poll;
@@ -5101,7 +5113,13 @@ void step_general_field_special_branch(MatchRuntimeState& next,const MatchInput&
     s.special_move_context->prepared_strength32.reset();
    }
   } else {
-   s.special_move_context->menu.reset();dispatch_selected_human_field_action(next,data,result.events,true);
+   s.special_move_context->menu.reset();
+   if(s.boundary_restart) {
+    s.current.clock.ball_mode=0;
+    s.phase=FieldSessionPhase::restart_attack_prepare;
+   } else {
+    dispatch_selected_human_field_action(next,data,result.events,true);
+   }
   }
  } else throw std::invalid_argument("Special move is waiting for its owning scripted continuation");
 }
@@ -6122,8 +6140,11 @@ void step_general_pass_runtime_into(const MatchRuntimeState& input,const MatchIn
  else if(p==FieldSessionPhase::pass_contact_added_time)result=resolve_pass_flight_contact(*observed,event,content);
  else result=resolve_external_pass_arrival(*observed,event,content);
  if(result.unsupported)result.state=input;
- else if(input.mode==MatchTimingMode::provisional_demo && event.kind==MatchInputKind::presentation_complete)
-  invalidate_unmodeled_random_frame_inputs(result.state.random_memory,result.state.random_index,result.state.random_values_known);
+ else {
+  if(result.state.session.lifecycle)sync_action5_jitter_direction(input.session,result.state);
+  if(input.mode==MatchTimingMode::provisional_demo && event.kind==MatchInputKind::presentation_complete)
+   invalidate_unmodeled_random_frame_inputs(result.state.random_memory,result.state.random_index,result.state.random_values_known);
+ }
 }
 MatchStepResult step_general_pass_runtime(const MatchRuntimeState& input,const MatchInput& event,const MatchContent& content) {
  auto result=make_step_result(input);
@@ -6207,6 +6228,7 @@ void step_general_area_shot_into(const MatchRuntimeState& input,const MatchInput
      !is_supported_session_keeper_choice(next->session.current.field.side,*next->retained_defense_action,0))
    next->retained_defense_action.reset();
   next->last_sequence=event.sequence;project_field_random_memory(next->session.current.field,next->random_memory);
+  if(next->session.lifecycle)sync_action5_jitter_direction(input.session,*next);
   if(next->session.lifecycle)validate_match_runtime(*next);
   commit_runtime_state(result,std::move(next),event.sequence,false);
  }catch(const std::invalid_argument& error){reject_step(result,UnsupportedCapability::opponent_execution,error.what());}
@@ -6320,6 +6342,7 @@ static bool try_step_lifecycle_goal_area_handoff(const MatchRuntimeState& input,
   // the retained5FE, including a stale cell, without another C606 or RNG frame.
   next->session=continue_session_recovery(input.session);
   next->session=prepare_session_keeper_area(next->session);next->last_sequence=event.sequence;
+  if(next->session.lifecycle)sync_action5_jitter_direction(input.session,*next);
   validate_match_runtime(*next);commit_runtime_state(result,std::move(next),event.sequence,false);return true;
  }catch(const std::invalid_argument& error){return reject_step(result,UnsupportedCapability::action,error.what());}
 }
@@ -6352,6 +6375,7 @@ static bool try_step_lifecycle_clearance_handoff(const MatchRuntimeState& input,
   auto prepared=prepare_session_control(next->session);
   next->session=apply_field_encounter_presentation(prepared.state,*presentation);
   next->last_sequence=event.sequence;
+  if(next->session.lifecycle)sync_action5_jitter_direction(input.session,*next);
   project_field_random_memory(next->session.current.field,next->random_memory);
   validate_match_runtime(*next);
   commit_runtime_state(result,std::move(next),event.sequence,false);
@@ -6385,6 +6409,7 @@ static bool try_step_lifecycle_original_recovery_handoff(const MatchRuntimeState
   next->session=continue_session_recovery(next->session);
   next->session=apply_field_encounter_presentation(next->session,*presentation);
   next->last_sequence=event.sequence;
+  if(next->session.lifecycle)sync_action5_jitter_direction(input.session,*next);
   project_field_random_memory(next->session.current.field,next->random_memory);
   validate_match_runtime(*next);
   commit_runtime_state(result,std::move(next),event.sequence,false);return true;
@@ -6419,7 +6444,8 @@ static bool try_step_lifecycle_keeper_area_recovered_owner(const MatchRuntimeSta
    next->session=continue_session_recovery(next->session);
    next->session=prepare_session_keeper_area(next->session);
    next->last_sequence=event.sequence;
-   project_field_random_memory(next->session.current.field,next->random_memory);
+   if(next->session.lifecycle)sync_action5_jitter_direction(input.session,*next);
+  project_field_random_memory(next->session.current.field,next->random_memory);
    validate_match_runtime(*next);
    commit_runtime_state(result,std::move(next),event.sequence,false);return true;
   }catch(const std::invalid_argument& error){return reject_step(result,UnsupportedCapability::action,error.what());}
@@ -6451,6 +6477,7 @@ static bool try_step_lifecycle_keeper_area_recovered_owner(const MatchRuntimeSta
    for(const auto& request:prepared.presentation)result.events.push_back({request});
   }
   next->last_sequence=event.sequence;
+  if(next->session.lifecycle)sync_action5_jitter_direction(input.session,*next);
   project_field_random_memory(next->session.current.field,next->random_memory);
   validate_match_runtime(*next);
   commit_runtime_state(result,std::move(next),event.sequence,false);return true;
@@ -6478,7 +6505,8 @@ static bool try_step_lifecycle_recovery_or_area_routes(const MatchRuntimeState& 
   try {
    validate_match_runtime(input);auto next=clone_runtime_state(input);
    next->session=begin_classic_direct_keeper(input.session);next->last_sequence=event.sequence;
-   project_field_random_memory(next->session.current.field,next->random_memory);
+   if(next->session.lifecycle)sync_action5_jitter_direction(input.session,*next);
+  project_field_random_memory(next->session.current.field,next->random_memory);
    validate_match_runtime(*next);commit_runtime_state(result,std::move(next),event.sequence,false);return true;
   }catch(const std::invalid_argument& error){return reject_step(result,UnsupportedCapability::action,error.what());}
  }
@@ -6489,7 +6517,9 @@ static bool try_step_classic_sub_runtimes_part1(const MatchRuntimeState& input,c
  if(is_saved_classic_away_area_menu(input.session) &&
     (!input.session.special_move_context || !input.session.special_move_context->menu) &&
     input.session.phase!=FieldSessionPhase::keeper_area_choices_done && input.session.phase!=FieldSessionPhase::keeper_area_defense_complete) {
-  result=step_saved_classic_away_area_menu_runtime(input,event,content);return true;
+  result=step_saved_classic_away_area_menu_runtime(input,event,content);
+  if(!result.unsupported && result.state.session.lifecycle)sync_action5_jitter_direction(input.session,result.state);
+  return true;
  }
  if(input.session.lifecycle && input.session.phase==FieldSessionPhase::keeper_interaction) {
   result=prepare_keeper_save_area(input,event);return true;
@@ -6931,6 +6961,7 @@ static void step_active_boundary_restart_into(const MatchRuntimeState& input,con
   if(next->session.ball_trajectory)next->ball_fraction=MatchBallFraction{
    static_cast<std::uint8_t>(next->session.ball_trajectory->x),static_cast<std::uint8_t>(next->session.ball_trajectory->y)};
   for(const auto& request:advanced->presentation)result.events.push_back({request});
+  if(next->session.lifecycle)sync_action5_jitter_direction(input.session,*next);
   project_field_random_memory(next->session.current.field,next->random_memory);
   commit_runtime_state(result,std::move(next),event.sequence,false);
  }catch(const std::invalid_argument& error){reject_step(result,UnsupportedCapability::action,error.what());}
@@ -6956,6 +6987,7 @@ static void step_boundary_restart_entry_into(const MatchRuntimeState& input,cons
    next->session.boundary_restart.reset();next->session.phase=FieldSessionPhase::player21_corner_setup;
    validate_phase_session(next->session);
   } else for(const auto& request:entered.presentation)result.events.push_back({request});
+  if(next->session.lifecycle)sync_action5_jitter_direction(input.session,*next);
   project_field_random_memory(next->session.current.field,next->random_memory);
   commit_runtime_state(result,std::move(next),event.sequence,false);
  }catch(const std::invalid_argument& error){reject_step(result,UnsupportedCapability::action,error.what());}
@@ -6969,6 +7001,7 @@ static void step_field_restart_pending_into(const MatchRuntimeState& input,const
   const auto script=static_cast<std::uint8_t>(routed.restart.route==FieldRestartRoute::goal_area_restart?31:43);
   result.events.push_back({{ControlPresentationKind::script,script}});
   result.events.push_back({{ControlPresentationKind::script,55}});
+  if(next->session.lifecycle)sync_action5_jitter_direction(input.session,*next);
   project_field_random_memory(next->session.current.field,next->random_memory);
   commit_runtime_state(result,std::move(next),event.sequence,false);
  }catch(const std::invalid_argument& error){reject_step(result,UnsupportedCapability::action,error.what());}
@@ -7017,7 +7050,8 @@ static void step_match_selected_into(const MatchRuntimeState& input,const MatchI
  if(try_step_classic_sub_runtimes_part3(input,event,content,result))return;
  if(try_step_original_penalty_runtime(input,event,content,result))return;
  if(input.session.boundary_restart && has_general_field_content(content) &&
-    (input.session.phase==FieldSessionPhase::action_menu_pending || input.session.phase==FieldSessionPhase::human_action_menu ||
+    ((input.session.special_move_context && input.session.special_move_context->menu) ||
+     input.session.phase==FieldSessionPhase::action_menu_pending || input.session.phase==FieldSessionPhase::human_action_menu ||
      input.session.phase==FieldSessionPhase::attack_choice_pending || input.session.phase==FieldSessionPhase::field_contact_pending ||
      input.session.phase==FieldSessionPhase::ai_cell_decision || input.session.phase==FieldSessionPhase::ordinary_human_pass_target ||
      input.session.phase==FieldSessionPhase::ordinary_human_pass_confirmed || input.session.phase==FieldSessionPhase::field_one_two_partner)) {

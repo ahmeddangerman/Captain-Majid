@@ -82,14 +82,34 @@ BallRecoveryResult recover_stationary_ball(const BallRecoveryInput& input) {
         }
     }
 
-    const auto left = find_nearest_field_player({0, ball_x, ball_y, input.ball_owner,
-        input.opposing_player, input.players});
-    const auto right = find_nearest_field_player({11, ball_x, ball_y, input.ball_owner,
-        input.opposing_player, input.players});
-    const auto owner = left.radius < right.radius ||
-            (left.radius == right.radius && (input.random_e2 & 0x80) == 0)
-        ? left.player_id
-        : right.player_id;
+    const auto has_available = [&](std::uint8_t search_side) {
+        for (std::size_t index = 0; index < input.players.size(); ++index) {
+            const auto id = player_id_for_index(index);
+            const bool on_side = search_side == 0 ? id < 11 : id >= 12;
+            if (!on_side || id == input.ball_owner || id == input.opposing_player) continue;
+            if (!input.players[index].unavailable) return true;
+        }
+        return false;
+    };
+    const bool left_ok = has_available(0);
+    const bool right_ok = has_available(11);
+    std::uint8_t owner = 0;
+    if (!left_ok && right_ok) {
+        owner = find_nearest_field_player({11, ball_x, ball_y, input.ball_owner,
+            input.opposing_player, input.players}).player_id;
+    } else if (left_ok && !right_ok) {
+        owner = find_nearest_field_player({0, ball_x, ball_y, input.ball_owner,
+            input.opposing_player, input.players}).player_id;
+    } else {
+        const auto left = find_nearest_field_player({0, ball_x, ball_y, input.ball_owner,
+            input.opposing_player, input.players});
+        const auto right = find_nearest_field_player({11, ball_x, ball_y, input.ball_owner,
+            input.opposing_player, input.players});
+        owner = left.radius < right.radius ||
+                (left.radius == right.radius && (input.random_e2 & 0x80) == 0)
+            ? left.player_id
+            : right.player_id;
+    }
     const std::uint8_t side = owner < 11 ? 0 : 11;
     return {ball_x, ball_y, owner, side, 0, false};
 }

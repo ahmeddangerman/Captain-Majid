@@ -347,17 +347,21 @@ void validate_runtime(const MatchRuntimeState& s) {
    phase<=FieldSessionPhase::shot_pass_period_end && s.session.action && !s.session.action->action;
   const bool known_shot_pass_action=shot_pass_defenders && *s.retained_defense_action<=6 &&
    (!s.session.area_contact || *s.retained_defense_action==s.session.area_contact->defense_action);
-  const bool known_keeper_outcome_action=is_session_keeper_outcome_handoff(s.session) &&
+  const bool unedited_keeper_outlet_action=s.session.lifecycle && !s.session.keeper_decision && !s.session.keeper_menu_action &&
+   *s.retained_defense_action<=9u &&
+   (phase==FieldSessionPhase::keeper_possession || phase==FieldSessionPhase::keeper_outlet_entry ||
+    phase==FieldSessionPhase::keeper_outlet_pending);
+  const bool known_keeper_outcome_action=unedited_keeper_outlet_action || (is_session_keeper_outcome_handoff(s.session) &&
    is_supported_session_keeper_choice(static_cast<std::uint8_t>(
     phase==FieldSessionPhase::keeper_possession || phase==FieldSessionPhase::keeper_outlet_entry?f.side^11u:f.side),
     *s.retained_defense_action,0) &&
    (phase!=FieldSessionPhase::goal_celebration_pending ||
-    (s.session.keeper_decision && *s.retained_defense_action==s.session.keeper_decision->defense_action));
+    (s.session.keeper_decision && *s.retained_defense_action==s.session.keeper_decision->defense_action)));
   const bool known_field_residue=*s.retained_defense_action<=(s.session.lifecycle?9u:6u) &&
    s.session.action && s.session.action->action<=3 &&
    f.ball_owner>f.side && f.ball_owner<=f.side+10 && s.session.control && s.session.recovery &&
    s.session.scheduling && s.session.experience && s.session.saved_ball_flight_flag<=1 && s.session.area_defender_cursor<=5 &&
-   !s.session.area_contact && !s.session.human_defense_choices && !s.session.keeper_area && !s.session.area_defense &&
+   !s.session.area_contact && (!s.session.lifecycle ? !s.session.human_defense_choices : true) && !s.session.keeper_area && !s.session.area_defense &&
    !s.session.shot_progress && !s.session.shot_flight && !s.session.ball_trajectory &&
    !(phase==FieldSessionPhase::player_control && s.session.area_sequence_result==3 &&
      s.session.area_defender_cursor<f.selected_defenders &&
@@ -398,7 +402,7 @@ void validate_runtime(const MatchRuntimeState& s) {
    (phase==FieldSessionPhase::ordinary_human_pass_target || ((phase==FieldSessionPhase::ordinary_human_pass_confirmed || phase==FieldSessionPhase::ordinary_pass_prepared) &&
     s.session.ordinary_pass_recipient && *s.session.ordinary_pass_recipient==255));
   const bool observed_home_player3_area=(s.session.phase==FieldSessionPhase::keeper_interaction || s.session.phase==FieldSessionPhase::keeper_area_prepared || s.session.phase==FieldSessionPhase::human_action_menu || s.session.phase==FieldSessionPhase::attack_choice_pending) && s.session.current.field.side==0 && s.session.current.field.ball_owner==3 && s.session.current.field.ball_x==76 && s.session.current.field.ball_y==132 && s.session.current.clock.remaining==119 && *s.retained_defense_action==0;
-  if((s.mode!=MatchTimingMode::provisional_demo && !known_pass_action) || (retained>6 && !known_restart_action && !pre_restart_oob && !known_penalty_action && !inactive_raw_action) || !(known_pass_action || observed_home_player3_area || shot || goal || kickoff || control || single_interception || pass || retained_after_pass || caught_defense || retained_catch_after_outlet(s) || unopposed_ai || defense_skip || skip_return || opponent_shot_keeper || player8_goal_area_keeper || player4_goal_area_keeper || player3_goal_area_keeper || direct_player8_keeper || observed_pass_defense || player15_goal_area || player21_goal_area || player17_recovered_area || retry_blocked_recovery || live_player9_block_recovery || live_player2_block_recovery || live_player4_block_recovery || live_player7_block_recovery || late_player8_block_recovery || late_player2_block_recovery || late_home_block_control || late_skipped_shot_continuation || late_player2_area))throw std::invalid_argument("Invalid retained defensive action provenance");
+  if((s.mode!=MatchTimingMode::provisional_demo && !known_pass_action) || (retained>(s.session.lifecycle?9u:6u) && !known_restart_action && !pre_restart_oob && !known_penalty_action && !inactive_raw_action) || !(known_pass_action || observed_home_player3_area || shot || goal || kickoff || control || single_interception || pass || retained_after_pass || caught_defense || retained_catch_after_outlet(s) || unopposed_ai || defense_skip || skip_return || opponent_shot_keeper || player8_goal_area_keeper || player4_goal_area_keeper || player3_goal_area_keeper || direct_player8_keeper || observed_pass_defense || player15_goal_area || player21_goal_area || player17_recovered_area || retry_blocked_recovery || live_player9_block_recovery || live_player2_block_recovery || live_player4_block_recovery || live_player7_block_recovery || late_player8_block_recovery || late_player2_block_recovery || late_home_block_control || late_skipped_shot_continuation || late_player2_area))throw std::invalid_argument("Invalid retained defensive action provenance");
  }
  const bool target=static_cast<unsigned>(s.pass_stage)>=static_cast<unsigned>(MatchPassStage::target_ready);
  const bool flight=static_cast<unsigned>(s.pass_stage)>=static_cast<unsigned>(MatchPassStage::flight_ready);

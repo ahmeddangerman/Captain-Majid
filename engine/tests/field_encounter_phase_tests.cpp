@@ -48,8 +48,15 @@ void full_field_prefix_keeps_unused_choice_write() {
   require(complete.boundary==DefenseMenuBoundary::complete && !complete.scratch_write,"Confirm must precede a full-prefix direction");
   const auto back=poll_defense_menu(state,static_cast<std::uint8_t>(count),selected,true,65,menu_content());
   require(back.state.cursor==count-1 && !back.scratch_write,"Back must precede a full-prefix direction");
-  if(count==4)rejects([&]{poll_defense_menu(state,4,selected,true,1,menu_content());});
-  rejects([&]{poll_defense_menu(state,static_cast<std::uint8_t>(count),selected,false,1,menu_content());});
+  auto area_content=menu_content();area_content.directions[2]={0,2,6,1};
+  if(count==4) {
+   rejects([&]{poll_defense_menu(state,4,selected,true,1,menu_content());});
+   rejects([&]{poll_defense_menu(state,4,selected,false,1,area_content);});
+  }
+  const auto area_changed=poll_defense_menu(state,static_cast<std::uint8_t>(count),selected,false,
+                                            1,area_content,false,255);
+  require(area_changed.scratch_write && area_changed.scratch_write->address==0x60bu+count &&
+          area_changed.scratch_write->value==4,"1F:D45F area confirm-slot direction lost trailing scratch write");
  }
  for(unsigned count=1;count<=4;++count)for(const auto unused:{7u,255u})for(unsigned direction=0;direction<4;++direction) {
   DefenseMenuPollState state{};state.cursor=static_cast<std::uint8_t>(count);state.flash_counter=192;

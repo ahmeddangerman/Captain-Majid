@@ -337,6 +337,36 @@ void followup_observations_reject_unused_effects_and_wrong_saved_stages_atomical
     rejects([&]{(void)acknowledge_classic_direct_keeper_dribble_finish(shot,c,result_observation());});
     require(bytes(shot)==a && bytes(dribble)==b,"Rejected followup fabricated P/effects or changed archived comparison aliases");
 }
+void retained_0625_and_owner20_script71() {
+    const auto c=result_content();
+    auto rec=result_source(11,1);rec.area_special_cursor=65;
+    const auto rec_out=acknowledge_classic_direct_keeper_result(rec,c,observed_for(rec));
+    require(rec_out.state.phase==Phase::direct_keeper_recovery_pending && rec_out.state.area_special_cursor==65,
+        "Retained physical 0625 was rejected across direct keeper 8BDF handoff");
+    auto bad_cursor=rec_out.state;bad_cursor.area_special_cursor=9;
+    rejects([&]{validate_classic_direct_keeper_result(bad_cursor);});
+    (void)codecs_and_constructor(rec_out.state);
+
+    auto s71=declared_after10(11,0,2,180);
+    s71.current.field.ball_owner=20;
+    s71.recovery->special_owner_flags=128;
+    s71.current.field.roster[20].stamina=0x1234;
+    s71.scheduling->special_flags=128;
+    s71.current.field.teams[1].defense_tactic=2;
+    const auto xp_before=s71.experience->totals;
+    const auto goals_before=s71.score->right_goals;
+    const auto out71=acknowledge_classic_direct_keeper_dribble_finish(s71,c,result_observation());
+    requests_are(out71,std::uint8_t{71});
+    require(out71.state.phase==Phase::goal_celebration_pending &&
+        out71.state.recovery->special_owner_flags==0 &&
+        out71.state.current.field.roster[20].stamina==0x1200 &&
+        out71.state.scheduling->special_flags==0 &&
+        out71.state.current.field.teams[1].defense_tactic==0 &&
+        out71.state.score->right_goals==static_cast<std::uint8_t>(goals_before+1u) &&
+        out71.state.experience->totals==xp_before,
+        "Direct script13 044C/owner20 branch did not match 1A:8955 script71 semantics");
+    (void)codecs_and_constructor(out71.state);
+}
 }
 int main() {
     const std::pair<const char*,void(*)()> tests[]{
@@ -354,7 +384,8 @@ int main() {
         {"owner_rejects",classifier_excludes_legacy_and_rejects_active_adapters_without_reinterpreting_history},
         {"dependencies",consumed_content_is_required_only_by_its_actual_result_branch},
         {"atomic_replay",missing_observations_and_replays_are_atomic_and_cannot_repeat_effect_or_rewards},
-        {"followup_atomic",followup_observations_reject_unused_effects_and_wrong_saved_stages_atomically}
+        {"followup_atomic",followup_observations_reject_unused_effects_and_wrong_saved_stages_atomically},
+        {"script71_0625",retained_0625_and_owner20_script71}
     };
     unsigned failed=0;for(const auto& test:tests)try{test.second();std::cout<<test.first<<": PASS\n";}
         catch(const std::exception& e){++failed;std::cerr<<test.first<<": FAIL: "<<e.what()<<'\n';}
