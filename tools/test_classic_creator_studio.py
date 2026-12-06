@@ -4310,7 +4310,9 @@ class _MockSupervisoryRpcServer:
                 "triggers_fired": 3,
                 "last_triggered_archetype": "overdrive_aura",
                 "last_event_kind": "special_shot_launch",
+                "last_triggered_pitch_zone": "penalty_box_surge",
             }
+            snap["weather_blend_pct"] = 0.0 if self.original_rules_locked else 85.0
         return snap
 
     def _serve(self):
@@ -4393,6 +4395,7 @@ class _MockSupervisoryRpcServer:
                                         "triggers_fired": 3,
                                         "last_triggered_archetype": "overdrive_aura",
                                         "last_event_kind": "special_shot_launch",
+                                        "last_triggered_pitch_zone": "penalty_box_surge",
                                     },
                                 }}
                         elif method == "get_foundation_manifest":
@@ -4506,6 +4509,25 @@ class _MockSupervisoryRpcServer:
                                     "dispatcher_attached": True,
                                     "count": len(self.pitch_zones),
                                     "zones": list(self.pitch_zones),
+                                }}
+                        elif method == "export_fx_scene_json":
+                            if not self.supports_sprint3_wave_b:
+                                resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
+                            else:
+                                payload = json.dumps({
+                                    "schema_version": 1,
+                                    "rules": [],
+                                    "lighting_schedule": [],
+                                    "particle_emitters": list(self.emitter_profiles),
+                                    "pitch_zones": list(self.pitch_zones),
+                                    "weather": "clear",
+                                    "environment": {"ambient_r": 1.0, "ambient_g": 1.0, "ambient_b": 1.0, "ambient_intensity": 1.0},
+                                })
+                                resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                    "schema_version": 1,
+                                    "dispatcher_attached": True,
+                                    "ecs_attached": True,
+                                    "json": payload,
                                 }}
                         elif method == "subscribe_telemetry":
                             subscribed = True
@@ -5154,6 +5176,38 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
             clr_res = client.clear_pitch_zones()
             self.assertTrue(clr_res["cleared"])
             self.assertEqual(client.list_pitch_zones()["count"], 0)
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint4_wave_b_export_fx_scene_json_and_fallback(self):
+        srv_legacy = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_wave_d=False,
+            supports_sprint3_wave_b=False,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv_legacy.port)
+            self.assertEqual(client.export_fx_scene_json(), {})
+        finally:
+            client.disconnect()
+            srv_legacy.close()
+
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_wave_d=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            client.connect("127.0.0.1", srv.port)
+            exp = client.export_fx_scene_json()
+            self.assertEqual(exp["schema_version"], 1)
+            parsed = json.loads(exp["json"])
+            self.assertEqual(parsed["pitch_zones"][0]["id"], "penalty_box_surge")
+            snap = client.get_telemetry()
+            self.assertEqual(snap["weather_blend_pct"], 0.0)
+            self.assertEqual(snap["script_hooks"]["last_triggered_pitch_zone"], "penalty_box_surge")
         finally:
             client.disconnect()
             srv.close()
@@ -7766,6 +7820,69 @@ class QtSmokeTests(unittest.TestCase):
         finally:
             sw.disconnect_client()
             srv.close()
+
+    def test_qt_sprint4_wave_b_export_fx_scene_to_path_and_telemetry_labels(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+
+        # Legacy host fallback: export_fx_scene_to_path does not write empty/invalid file
+        srv_legacy = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=False,
+            include_hot_reload=False,
+            include_wave_d=False,
+            supports_event_trace=False,
+            supports_sprint3_wave_b=False,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            legacy_out = Path(tmp) / "legacy_should_not_exist.json"
+            try:
+                sw.host_edit.setText("127.0.0.1")
+                sw.port_spin.setValue(srv_legacy.port)
+                sw.connect_client()
+                self.app.processEvents()
+                self.assertIn("WeatherBlend=-", sw.script_hooks_label.text())
+                self.assertIn("LastZone=-", sw.script_hooks_label.text())
+                res_bad = sw.export_fx_scene_to_path(legacy_out)
+                self.assertFalse(res_bad["ok"])
+                self.assertFalse(legacy_out.exists())
+            finally:
+                sw.disconnect_client()
+                srv_legacy.close()
+
+            # Modern Rebirth host -> WeatherBlend + LastZone readout & real file export
+            srv = _MockSupervisoryRpcServer(
+                original_rules_locked=False,
+                include_profiler=True,
+                include_hot_reload=True,
+                include_wave_d=True,
+                supports_event_trace=True,
+                supports_sprint3_wave_b=True,
+            )
+            modern_out = Path(tmp) / "exported_boss_events.json"
+            try:
+                sw.host_edit.setText("127.0.0.1")
+                sw.port_spin.setValue(srv.port)
+                sw.connect_client()
+                self.app.processEvents()
+                txt = sw.script_hooks_label.text()
+                self.assertIn("WeatherBlend=85%", txt)
+                self.assertIn("LastZone=penalty_box_surge", txt)
+                self.assertTrue(sw.export_fx_scene_button.isEnabled())
+
+                res_ok = sw.export_fx_scene_to_path(modern_out)
+                self.assertTrue(res_ok["ok"])
+                self.assertTrue(modern_out.is_file())
+                exported_doc = json.loads(modern_out.read_text(encoding="utf-8"))
+                self.assertEqual(exported_doc["schema_version"], 1)
+                self.assertEqual(exported_doc["pitch_zones"][0]["id"], "penalty_box_surge")
+                self.assertEqual(window.tabs.count(), 7)
+            finally:
+                sw.disconnect_client()
+                srv.close()
 
 
 if __name__ == "__main__":

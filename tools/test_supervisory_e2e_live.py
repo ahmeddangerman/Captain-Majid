@@ -390,6 +390,17 @@ def verify_live_host(
             else:
                 raise AssertionError(f"{exe_path.name} failed to reject PitchZone mutation in Original mode")
         results["pitch_zones_original_lockout"] = pz_lock_ok
+
+        exp_orig = client.export_fx_scene_json()
+        if exp_orig:
+            parsed_orig = json.loads(str(exp_orig.get("json") or "{}"))
+            if exp_orig.get("schema_version") != 1 or parsed_orig.get("schema_version") != 1:
+                raise AssertionError(f"Original export_fx_scene_json invalid schema: {exp_orig}")
+            results["export_fx_scene_original_allowed"] = True
+        elif probe_wave2_rpc:
+            raise AssertionError(f"{exe_path.name} missing export_fx_scene_json RPC in Original mode")
+        else:
+            results["export_fx_scene_original_allowed"] = False
     finally:
         if client is not None:
             client.disconnect()
@@ -554,14 +565,23 @@ def verify_live_host(
 
         sh_obj = snap2.get("script_hooks")
         if sh_obj is not None:
-            for shk in ("rules_loaded", "triggers_fired", "last_triggered_archetype", "last_event_kind"):
+            for shk in ("rules_loaded", "triggers_fired", "last_triggered_archetype", "last_event_kind", "last_triggered_pitch_zone"):
                 if shk not in sh_obj:
                     raise AssertionError(f"script_hooks telemetry missing '{shk}': {sh_obj}")
             results["script_hooks_detected"] = True
+            results["last_zone_detected"] = True
         elif probe_wave2_rpc:
             raise AssertionError(f"{exe_path.name} missing Sprint 3 `script_hooks`: {snap2}")
         else:
             results["script_hooks_detected"] = False
+            results["last_zone_detected"] = False
+
+        if "weather_blend_pct" in snap2 and isinstance(snap2["weather_blend_pct"], (int, float)):
+            results["weather_blend_detected"] = True
+        elif probe_wave2_rpc:
+            raise AssertionError(f"{exe_path.name} missing Sprint 5 Wave B `weather_blend_pct`: {snap2}")
+        else:
+            results["weather_blend_detected"] = False
 
         trace_mod = client2.get_event_trace()
         if trace_mod:
@@ -739,6 +759,14 @@ def verify_live_host(
             zids_after = [str(z.get("id") or "") for z in (pz_after.get("zones") or []) if isinstance(z, dict)]
             if "e2e_midfield_zone" not in zids_after:
                 raise AssertionError(f"{exe_path.name} list_pitch_zones missing newly added zone: {pz_after}")
+            exp_mod = client2.export_fx_scene_json()
+            if not exp_mod:
+                raise AssertionError(f"{exe_path.name} export_fx_scene_json returned empty in Rebirth mode")
+            parsed_mod = json.loads(str(exp_mod.get("json") or "{}"))
+            exp_zids = [str(z.get("id") or "") for z in (parsed_mod.get("pitch_zones") or []) if isinstance(z, dict)]
+            if parsed_mod.get("schema_version") != 1 or "e2e_midfield_zone" not in exp_zids:
+                raise AssertionError(f"{exe_path.name} exported FX JSON missing e2e_midfield_zone: {parsed_mod}")
+            results["export_fx_scene_supported"] = True
             clr_z = client2.clear_pitch_zones()
             if not clr_z.get("accepted") or not clr_z.get("cleared"):
                 raise AssertionError(f"{exe_path.name} clear_pitch_zones rejected: {clr_z}")
@@ -751,6 +779,16 @@ def verify_live_host(
             raise AssertionError(f"{exe_path.name} missing `list_pitch_zones` / `set_pitch_zone` RPC")
         else:
             results["pitch_zones_supported"] = False
+            exp_fallback = client2.export_fx_scene_json()
+            if exp_fallback:
+                parsed_fb = json.loads(str(exp_fallback.get("json") or "{}"))
+                if parsed_fb.get("schema_version") != 1:
+                    raise AssertionError(f"{exe_path.name} invalid export_fx_scene_json schema: {parsed_fb}")
+                results["export_fx_scene_supported"] = True
+            elif probe_wave2_rpc:
+                raise AssertionError(f"{exe_path.name} missing `export_fx_scene_json` RPC")
+            else:
+                results["export_fx_scene_supported"] = False
 
         # Smooth WeatherCrossFadeState preset transition checks
         for w_next in ("stadium_snow", "dusk_sunset", "night_championship", "clear"):
@@ -1171,6 +1209,31 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
                 self.assertTrue(client.trigger_weather(w_next, intensity=0.8 if w_next != "clear" else 0.0)["accepted"])
             self.assertTrue(client.clear_pitch_zones()["cleared"])
             self.assertEqual(client.list_pitch_zones()["count"], 0)
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint4_wave_b_export_fx_scene_and_weather_blend_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            snap = client.get_telemetry()
+            self.assertAlmostEqual(float(snap["weather_blend_pct"]), 85.0, places=1)
+            self.assertEqual(snap["script_hooks"]["last_triggered_pitch_zone"], "penalty_box_surge")
+            exp = client.export_fx_scene_json()
+            doc = json.loads(exp["json"])
+            self.assertEqual(doc["schema_version"], 1)
+            self.assertEqual(doc["pitch_zones"][0]["id"], "penalty_box_surge")
         finally:
             client.disconnect()
             srv.close()

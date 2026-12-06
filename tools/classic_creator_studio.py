@@ -15985,6 +15985,14 @@ class LiveEngineSupervisorClient:
     def clear_pitch_zones(self, *, timeout: float = 1.5) -> dict[str, Any]:
         return self.call("clear_pitch_zones", {}, timeout=timeout)
 
+    def export_fx_scene_json(self, *, timeout: float = 1.5) -> dict[str, Any]:
+        try:
+            return self.call("export_fx_scene_json", {}, timeout=timeout)
+        except SupervisoryRpcError as exc:
+            if exc.code == -32601:
+                return {}
+            raise
+
     def trigger_particle_burst(
         self,
         *,
@@ -24180,6 +24188,7 @@ def _qt_types():
             self._last_shader_uniforms: dict[str, Any] | None = None
             self._emitter_profiles: list[dict[str, Any]] = []
             self._pitch_zones: list[dict[str, Any]] = []
+            self._last_weather_blend_pct: float | None = None
 
             outer = QVBoxLayout(self)
             outer.setContentsMargins(0, 0, 0, 0)
@@ -24552,6 +24561,9 @@ def _qt_types():
             zones_btns = QHBoxLayout()
             zones_btns.addWidget(self.apply_zone_button)
             zones_btns.addWidget(self.clear_zones_button)
+            self.export_fx_scene_button = QPushButton("Export Live FX JSON...")
+            self.export_fx_scene_button.clicked.connect(self._on_export_fx_scene_clicked)
+            zones_btns.addWidget(self.export_fx_scene_button)
             zones_grid.addLayout(zones_btns, 3, 0, 1, 4)
             ctrl_layout.addWidget(zones_box)
 
@@ -24783,6 +24795,7 @@ def _qt_types():
             self._last_shader_uniforms = None
             self._emitter_profiles = []
             self._pitch_zones = []
+            self._last_weather_blend_pct = None
             self.emitter_combo.blockSignals(True)
             self.emitter_combo.clear()
             self.emitter_combo.addItem("(no emitter profiles)", None)
@@ -24914,7 +24927,11 @@ def _qt_types():
                 self.sim_events_label.setText("SimEvents: - (legacy telemetry)")
 
             sh = snap.get("script_hooks") if isinstance(snap.get("script_hooks"), dict) else None
-            self._apply_script_hooks_label(sh)
+            if isinstance(snap.get("weather_blend_pct"), (int, float)):
+                self._last_weather_blend_pct = float(snap["weather_blend_pct"])
+            else:
+                self._last_weather_blend_pct = None
+            self._apply_script_hooks_label(sh, weather_blend_pct=self._last_weather_blend_pct)
             prof_summary = self.sparkline_widget.push_telemetry(snap)
             if prof_summary["has_profiler"]:
                 self.profiler_label.setText(
@@ -24930,15 +24947,25 @@ def _qt_types():
                 )
             self._sync_controls_lock_state(connected=self.client.connected, locked=locked)
 
-        def _apply_script_hooks_label(self, sh: dict[str, Any] | None) -> None:
+        def _apply_script_hooks_label(
+            self,
+            sh: dict[str, Any] | None,
+            *,
+            weather_blend_pct: Any = None,
+        ) -> None:
+            wb_txt = f"{float(weather_blend_pct):.0f}%" if isinstance(weather_blend_pct, (int, float)) else "-"
             if isinstance(sh, dict):
+                lz = str(sh.get("last_triggered_pitch_zone") or "-")
                 self.script_hooks_label.setText(
                     f"ScriptHooks: rules={int(sh.get('rules_loaded', 0) or 0)} | "
                     f"fired={int(sh.get('triggers_fired', 0) or 0)} | "
-                    f"last={sh.get('last_triggered_archetype', 'none')} ({sh.get('last_event_kind', 'none')})"
+                    f"last={sh.get('last_triggered_archetype', 'none')} ({sh.get('last_event_kind', 'none')}) | "
+                    f"WeatherBlend={wb_txt} | LastZone={lz}"
                 )
             else:
-                self.script_hooks_label.setText("ScriptHooks: - (legacy telemetry)")
+                self.script_hooks_label.setText(
+                    f"ScriptHooks: - (legacy telemetry) | WeatherBlend={wb_txt} | LastZone=-"
+                )
 
         def _populate_event_timeline(self, events: list[dict[str, Any]]) -> None:
             self.event_timeline_list.clear()
@@ -24970,7 +24997,10 @@ def _qt_types():
                 self.timeline_status_label.setText("Legacy host (no get_event_trace)")
                 return {}
             if isinstance(trace.get("script_hooks"), dict):
-                self._apply_script_hooks_label(trace["script_hooks"])
+                self._apply_script_hooks_label(
+                    trace["script_hooks"],
+                    weather_blend_pct=self._last_weather_blend_pct,
+                )
             events = trace.get("events") if isinstance(trace.get("events"), list) else []
             self._populate_event_timeline(events)
             self.timeline_status_label.setText(
@@ -25369,6 +25399,54 @@ def _qt_types():
             if res is not None:
                 self.refresh_scene_inspector()
             return res
+
+        def export_fx_scene_to_path(self, path: str | Path) -> dict[str, Any]:
+            if not self.client.connected:
+                msg = "Export Live FX JSON: not connected"
+                self.status_label.setText(msg)
+                return {"ok": False, "error": msg}
+            try:
+                res = self.client.export_fx_scene_json()
+            except Exception as exc:
+                self.last_error_text = str(exc)
+                msg = f"Export Live FX JSON failed: {exc}"
+                self.status_label.setText(msg)
+                return {"ok": False, "error": str(exc)}
+            raw_json = res.get("json") if isinstance(res, dict) else None
+            if not isinstance(raw_json, str) or not raw_json.strip():
+                msg = "Export Live FX JSON: host returned empty payload (legacy host?)"
+                self.status_label.setText(msg)
+                return {"ok": False, "error": msg}
+            try:
+                parsed = json.loads(raw_json)
+            except Exception as exc:
+                msg = f"Export Live FX JSON invalid JSON payload: {exc}"
+                self.status_label.setText(msg)
+                return {"ok": False, "error": str(exc)}
+            if not isinstance(parsed, dict):
+                msg = "Export Live FX JSON: expected JSON object payload"
+                self.status_label.setText(msg)
+                return {"ok": False, "error": msg}
+            out_path = Path(path)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(raw_json, encoding="utf-8")
+            self.status_label.setText(f"Exported live FX JSON -> {out_path.name} ({len(raw_json)} B)")
+            return {
+                "ok": True,
+                "path": str(out_path),
+                "bytes": len(raw_json),
+                "schema_version": int(res.get("schema_version", parsed.get("schema_version", 1)) or 1),
+            }
+
+        def _on_export_fx_scene_clicked(self) -> None:
+            chosen, _ = QFileDialog.getSaveFileName(
+                self,
+                "Export Live FX Scene JSON",
+                "boss_events.json",
+                "JSON Files (*.json)",
+            )
+            if chosen:
+                self.export_fx_scene_to_path(chosen)
 
         def reset_fx_scene(self) -> dict[str, Any] | None:
             res = self._run_mutation("reset_fx_scene", self.client.reset_fx_scene)
