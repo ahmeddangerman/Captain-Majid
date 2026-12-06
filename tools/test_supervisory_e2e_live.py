@@ -469,6 +469,19 @@ def verify_live_host(
             else:
                 raise AssertionError(f"{exe_path.name} failed to reject {lock_fn_name} in Original mode")
             results[lock_fn_name] = locked_ok
+
+        ecs_sum_orig = client.get_ecs_entity_summary()
+        if ecs_sum_orig:
+            for sk in ("ecs_attached", "original_rules_locked", "light_slots", "emitters", "occupancy_pct", "counts", "render_layers", "fx_scene_digest"):
+                if sk not in ecs_sum_orig:
+                    raise AssertionError(f"Original get_ecs_entity_summary missing '{sk}': {ecs_sum_orig}")
+            if (snap.get("arena_telemetry") or {}).get("fx_scene_digest") != ecs_sum_orig.get("fx_scene_digest"):
+                raise AssertionError(f"Original fx_scene_digest mismatch between telemetry and ecs summary")
+            results["ecs_entity_summary_original_allowed"] = True
+        elif probe_wave2_rpc:
+            raise AssertionError(f"{exe_path.name} missing get_ecs_entity_summary RPC in Original mode")
+        else:
+            results["ecs_entity_summary_original_allowed"] = False
     finally:
         if client is not None:
             client.disconnect()
@@ -1069,6 +1082,34 @@ def verify_live_host(
             results["mod_shaders_supported"] = True
             results["mod_shaders_count"] = len(ms_names)
             results["reset_profiler_metrics_supported"] = True
+
+            # Sprint 7 Wave B/C & Sprint 8 Wave A: manifest presets, get_ecs_entity_summary, fx_scene_digest & rule_diagnostics
+            mf_sc = client_sc.get_foundation_manifest()
+            if len(mf_sc.get("available_weather_presets") or []) < 7 or mf_sc.get("available_render_layer_presets") != ["full", "lights_only", "clean_fx", "particles_only"]:
+                raise AssertionError(f"{exe_path.name} manifest missing preset arrays: {mf_sc}")
+            if "rule_diagnostics" not in trace_sc:
+                raise AssertionError(f"{exe_path.name} get_event_trace missing rule_diagnostics: {trace_sc}")
+            sum_sc0 = client_sc.get_ecs_entity_summary()
+            digest_sc0 = str(sum_sc0.get("fx_scene_digest") or "")
+            if len(digest_sc0) != 16 or (client_sc.get_telemetry().get("arena_telemetry") or {}).get("fx_scene_digest") != digest_sc0:
+                raise AssertionError(f"{exe_path.name} fx_scene_digest mismatch: {sum_sc0}")
+            client_sc.set_render_layers(preset="lights_only")
+            digest_sc1 = str(client_sc.get_ecs_entity_summary().get("fx_scene_digest") or "")
+            if digest_sc1 == digest_sc0:
+                raise AssertionError(f"{exe_path.name} fx_scene_digest did not change after set_render_layers")
+            try:
+                client_sc.import_fx_scene_json("{broken_fx_scene")
+            except studio.SupervisoryRpcError as exc:
+                if exc.code != -32602:
+                    raise AssertionError(f"{exe_path.name} malformed import_fx_scene_json expected -32602, got {exc}") from exc
+            else:
+                raise AssertionError(f"{exe_path.name} accepted malformed import_fx_scene_json")
+            if str(client_sc.get_ecs_entity_summary().get("fx_scene_digest") or "") != digest_sc1:
+                raise AssertionError(f"{exe_path.name} malformed import_fx_scene_json altered fx_scene_digest")
+            client_sc.reset_fx_scene()
+            results["ecs_entity_summary_supported"] = True
+            results["fx_scene_digest_verified"] = True
+            results["manifest_presets_discovered"] = True
             results["showcase_direct_auto_attach"] = True
             results["showcase_direct_rules_loaded"] = rules_sc
             results["showcase_direct_emitters"] = len(em_profs_sc)
@@ -1665,6 +1706,36 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             snap = client.get_telemetry()
             self.assertEqual(snap["arena_telemetry"]["peak_lights"], 0)
             self.assertEqual(snap["profiler"]["min_frame_us"], 0)
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint6_wave_a_ecs_summary_digest_and_manifest_presets_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            mf = client.get_foundation_manifest()
+            self.assertEqual(len(mf["available_weather_presets"]), 7)
+            self.assertEqual(mf["available_render_layer_presets"], ["full", "lights_only", "clean_fx", "particles_only"])
+            s0 = client.get_ecs_entity_summary()
+            d0 = s0["fx_scene_digest"]
+            self.assertEqual(client.get_telemetry()["arena_telemetry"]["fx_scene_digest"], d0)
+            client.set_render_layers(preset="clean_fx")
+            d1 = client.get_ecs_entity_summary()["fx_scene_digest"]
+            self.assertNotEqual(d1, d0)
+            trace = client.get_event_trace()
+            self.assertIn("rule_diagnostics", trace)
+            self.assertEqual(trace["rule_diagnostics"]["last_fired_rule_id"], "late_clutch_overdrive")
         finally:
             client.disconnect()
             srv.close()

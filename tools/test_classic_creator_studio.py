@@ -4208,6 +4208,7 @@ class _MockSupervisoryRpcServer:
         self.peak_auras = 1
         self.total_events_dispatched = 12
         self.profiler_reset_active = False
+        self.active_weather = "clear"
         self.render_layers = {
             "lights": True,
             "particles": True,
@@ -4224,6 +4225,22 @@ class _MockSupervisoryRpcServer:
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._serve, daemon=True)
         self._thread.start()
+
+    def _fx_scene_digest(self) -> str:
+        if self.original_rules_locked:
+            return "cbf29ce484222325"
+        import hashlib
+        material = json.dumps(
+            {
+                "weather": self.active_weather,
+                "render_layers": self.render_layers,
+                "custom_shader": self.custom_shader_path if self.custom_shader_active else "",
+                "spots": self.ecs_spot_lights,
+                "cam": [self.camera_override_active, self.camera_zoom, self.camera_pan_x, self.camera_pan_y],
+            },
+            sort_keys=True,
+        )
+        return hashlib.sha1(material.encode("utf-8")).hexdigest()[:16]
 
     def _snapshot(self) -> dict:
         snap = {
@@ -4306,6 +4323,7 @@ class _MockSupervisoryRpcServer:
                 "peak_shockwaves": 0 if self.original_rules_locked else self.peak_shockwaves,
                 "peak_auras": 0 if self.original_rules_locked else self.peak_auras,
                 "total_events_dispatched": 0 if self.original_rules_locked else self.total_events_dispatched,
+                "fx_scene_digest": self._fx_scene_digest(),
             }
             snap["custom_shader"] = {
                 "active": self.custom_shader_active,
@@ -4430,6 +4448,14 @@ class _MockSupervisoryRpcServer:
                                         "last_event_kind": "special_shot_launch",
                                         "last_triggered_pitch_zone": "penalty_box_surge",
                                     },
+                                    **({
+                                        "rule_diagnostics": {
+                                            "total_rule_fires": 0 if self.original_rules_locked else 3,
+                                            "zone_filtered_skips": 0 if self.original_rules_locked else 1,
+                                            "last_fired_rule_id": "none" if self.original_rules_locked else "late_clutch_overdrive",
+                                            "per_rule_fires": [0] * 6 if self.original_rules_locked else [1, 1, 0, 0, 0, 1],
+                                        }
+                                    } if self.include_wave_d else {}),
                                 }}
                         elif method == "get_foundation_manifest":
                             if not self.supports_sprint3_wave_b:
@@ -4444,9 +4470,72 @@ class _MockSupervisoryRpcServer:
                                     "max_boss_event_rules": 16,
                                     "max_lighting_keyframes": 8,
                                     "supported_weather": ["clear", "stadium_rain", "stadium_snow", "night_championship", "spotlight_haze", "heat_shimmer", "overcast"],
+                                    **({
+                                        "available_weather_presets": ["clear", "stadium_rain", "stadium_snow", "night_championship", "spotlight_haze", "heat_shimmer", "overcast"],
+                                        "available_render_layer_presets": ["full", "lights_only", "clean_fx", "particles_only"],
+                                    } if self.include_wave_d else {}),
                                     "supported_archetypes": ["none", "overdrive_aura", "floodlight_surge", "keeper_iron_wall", "tactical_freeze", "halftime_hype", "comeback_spark"],
                                     "supported_shader_uniforms": ["u_time_sec", "u_ball_uv", "u_camera_shake", "u_boss_intensity"],
                                     "supported_event_kinds": ["ball_kick", "special_shot_launch", "goal_scored", "keeper_save_or_deflect", "tackle_duel_impact", "halftime_or_fulltime_whistle", "pk_shot_launch"],
+                                }}
+                        elif method == "get_ecs_entity_summary":
+                            if not self.supports_sprint3_wave_b:
+                                resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
+                            elif isinstance(params, dict) and params:
+                                resp = {"jsonrpc": "2.0", "id": rid, "error": {
+                                    "code": -32602,
+                                    "message": "get_ecs_entity_summary does not accept parameters",
+                                }}
+                            else:
+                                active_pl = 0 if self.original_rules_locked else len(self.ecs_point_lights)
+                                active_sl = 0 if self.original_rules_locked else len(self.ecs_spot_lights)
+                                pt_cnt = 0 if self.original_rules_locked else self.ecs_particle_count
+                                resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                    "ecs_attached": True,
+                                    "original_rules_locked": self.original_rules_locked,
+                                    "light_slots": {
+                                        "active_point_lights": active_pl,
+                                        "max_point_lights": 16,
+                                        "active_spot_lights": active_sl,
+                                        "max_spot_lights": 8,
+                                        "point_occupancy_pct": round(100.0 * active_pl / 16.0, 2),
+                                        "spot_occupancy_pct": round(100.0 * active_sl / 8.0, 2),
+                                        "point_slots": [] if self.original_rules_locked else [
+                                            {"entity_id": pl["entity_id"], "attached_player_id": None, "intensity": pl.get("intensity", 1.0)}
+                                            for pl in self.ecs_point_lights
+                                        ],
+                                        "spot_slots": [] if self.original_rules_locked else [
+                                            {"entity_id": sl["entity_id"], "attached_player_id": None, "intensity": sl.get("intensity", 1.0)}
+                                            for sl in self.ecs_spot_lights
+                                        ],
+                                    },
+                                    "emitters": {
+                                        "total_emitters": 0 if self.original_rules_locked else 2,
+                                        "active_emitters": 0 if self.original_rules_locked else 2,
+                                        "player_attached_count": 0 if self.original_rules_locked else 1,
+                                        "unbound_count": 0 if self.original_rules_locked else 1,
+                                        "attached_player_ids": [] if self.original_rules_locked else [10],
+                                    },
+                                    "occupancy_pct": {
+                                        "particles": 0.0 if self.original_rules_locked else round(100.0 * pt_cnt / 1024.0, 2),
+                                        "shockwaves": 0.0 if self.original_rules_locked else 1.56,
+                                        "auras": 0.0 if self.original_rules_locked else round(100.0 * len(self.ecs_boss_auras) / 32.0, 2),
+                                        "point_lights": round(100.0 * active_pl / 16.0, 2),
+                                        "spot_lights": round(100.0 * active_sl / 8.0, 2),
+                                    },
+                                    "counts": {
+                                        "transforms": 24,
+                                        "particles": pt_cnt,
+                                        "shockwaves": 0 if self.original_rules_locked else 1,
+                                        "auras": 0 if self.original_rules_locked else len(self.ecs_boss_auras),
+                                        "emitters": 0 if self.original_rules_locked else 2,
+                                    },
+                                    "render_layers": (
+                                        {"lights": True, "particles": True, "shockwaves": True, "weather": True, "custom_shader": True}
+                                        if self.original_rules_locked
+                                        else dict(self.render_layers)
+                                    ),
+                                    "fx_scene_digest": self._fx_scene_digest(),
                                 }}
                         elif method == "get_replay_fx_keyframes":
                             if not self.supports_sprint3_wave_b:
@@ -4781,6 +4870,7 @@ class _MockSupervisoryRpcServer:
                                 self.custom_shader_active = False
                                 self.custom_shader_path = ""
                                 self.custom_shader_last_error = ""
+                                self.active_weather = "clear"
                                 self.render_layers = {
                                     "lights": True,
                                     "particles": True,
@@ -4894,6 +4984,7 @@ class _MockSupervisoryRpcServer:
                                 }}
                             elif method == "trigger_weather":
                                 wkind = str(params.get("weather") or "clear")
+                                self.active_weather = wkind
                                 resp = {"jsonrpc": "2.0", "id": rid, "result": {
                                     "accepted": True,
                                     "weather": wkind,
@@ -5696,6 +5787,80 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
             self.assertEqual(snap["arena_telemetry"]["peak_lights"], 0)
             self.assertEqual(snap["arena_telemetry"]["peak_particles"], 0)
             self.assertEqual(snap["profiler"]["min_frame_us"], 0)
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint6_wave_a_ecs_summary_digest_and_manifest_presets(self):
+        srv_legacy = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_wave_d=False,
+            supports_sprint3_wave_b=False,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv_legacy.port)
+            self.assertEqual(client.get_ecs_entity_summary(), {})
+        finally:
+            client.disconnect()
+            srv_legacy.close()
+
+        srv_orig = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            client.connect("127.0.0.1", srv_orig.port)
+            sum_orig = client.get_ecs_entity_summary()
+            self.assertTrue(sum_orig["original_rules_locked"])
+            self.assertEqual(sum_orig["fx_scene_digest"], "cbf29ce484222325")
+            snap_orig = client.get_telemetry()
+            self.assertEqual(snap_orig["arena_telemetry"]["fx_scene_digest"], sum_orig["fx_scene_digest"])
+            trace_orig = client.get_event_trace()
+            self.assertEqual(trace_orig["rule_diagnostics"]["total_rule_fires"], 0)
+        finally:
+            client.disconnect()
+            srv_orig.close()
+
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            client.connect("127.0.0.1", srv.port)
+            manifest = client.get_foundation_manifest()
+            self.assertEqual(len(manifest["available_weather_presets"]), 7)
+            self.assertEqual(
+                manifest["available_render_layer_presets"],
+                ["full", "lights_only", "clean_fx", "particles_only"],
+            )
+            ecs_sum = client.get_ecs_entity_summary()
+            digest0 = ecs_sum["fx_scene_digest"]
+            self.assertEqual(client.get_telemetry()["arena_telemetry"]["fx_scene_digest"], digest0)
+
+            client.set_render_layers(preset="lights_only")
+            digest1 = client.get_ecs_entity_summary()["fx_scene_digest"]
+            self.assertNotEqual(digest1, digest0)
+
+            with self.assertRaises(studio.SupervisoryRpcError) as bad_ctx:
+                client.import_fx_scene_json("{broken")
+            self.assertEqual(bad_ctx.exception.code, -32602)
+            self.assertEqual(client.get_ecs_entity_summary()["fx_scene_digest"], digest1)
+
+            client.reset_fx_scene()
+            digest2 = client.get_ecs_entity_summary()["fx_scene_digest"]
+            self.assertNotEqual(digest2, digest1)
+            client.reset_fx_scene()
+            self.assertEqual(client.get_ecs_entity_summary()["fx_scene_digest"], digest2)
+            trace = client.get_event_trace()
+            self.assertEqual(trace["rule_diagnostics"]["last_fired_rule_id"], "late_clutch_overdrive")
+            self.assertGreater(trace["rule_diagnostics"]["total_rule_fires"], 0)
         finally:
             client.disconnect()
             srv.close()
@@ -8822,6 +8987,68 @@ class QtSmokeTests(unittest.TestCase):
             self.app.processEvents()
             self.assertIn("Peaks(L/P/S/A)=0/0/0/0", sw.health_summary_label.text())
             self.assertIn("min 0us | max 0us", sw.profiler_label.text())
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            srv.close()
+
+    def test_qt_sprint6_wave_a_ecs_summary_digest_tooltip_and_manifest_presets(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+
+        # Legacy host -> '-' Digest & default preset lists preserved
+        srv_legacy = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=False,
+            include_hot_reload=False,
+            include_wave_d=False,
+            supports_event_trace=False,
+            supports_sprint3_wave_b=False,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv_legacy.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertIn("Digest=-", sw.health_summary_label.text())
+            self.assertEqual(sw.weather_preset_combo.count(), len(studio.SUPERVISORY_WEATHER_MODES))
+            self.assertEqual(sw.render_layer_preset_combo.count(), 4)
+        finally:
+            sw.disconnect_client()
+            srv_legacy.close()
+
+        # Modern Rebirth host -> digest prefix + full tooltip + ECS summary occupancy/attachment + rule_diagnostics
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            self.app.processEvents()
+            full_digest = srv._fx_scene_digest()
+            self.assertIn(f"Digest={full_digest[:8]}", sw.health_summary_label.text())
+            self.assertIn(full_digest, sw.health_summary_label.toolTip())
+            self.assertIn("Summary: att=1/2", sw.ecs_inspector_label.text())
+            self.assertIn(f"digest={full_digest[:8]}", sw.ecs_inspector_label.text())
+            self.assertIn("fires=3 zskips=1 last_rule=late_clutch_overdrive", sw.timeline_status_label.text())
+            self.assertEqual(sw.weather_preset_combo.count(), 7)
+            self.assertEqual(sw.render_layer_preset_combo.count(), 4)
+
+            # Mutating layer preset updates digest cleanly
+            sw.apply_render_layer_preset("lights_only")
+            self.app.processEvents()
+            mutated_digest = srv._fx_scene_digest()
+            self.assertNotEqual(mutated_digest, full_digest)
+            self.assertIn(f"Digest={mutated_digest[:8]}", sw.health_summary_label.text())
             self.assertEqual(window.tabs.count(), 7)
         finally:
             sw.disconnect_client()

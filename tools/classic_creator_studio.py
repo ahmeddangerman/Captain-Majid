@@ -15886,6 +15886,14 @@ class LiveEngineSupervisorClient:
                 return {}
             raise
 
+    def get_ecs_entity_summary(self, *, timeout: float = 1.5) -> dict[str, Any]:
+        try:
+            return self.call("get_ecs_entity_summary", {}, timeout=timeout)
+        except SupervisoryRpcError as exc:
+            if exc.code == -32601:
+                return {}
+            raise
+
     def get_replay_fx_keyframes(
         self,
         since_sequence: int = 0,
@@ -24244,6 +24252,7 @@ def _qt_types():
             self._last_timeline_poll_ts: float = 0.0
             self._manifest_cache: dict[str, Any] | None = None
             self._last_ecs_snapshot: dict[str, Any] | None = None
+            self._last_ecs_summary: dict[str, Any] | None = None
             self._last_replay_kf_count: int = 0
             self._last_shader_uniforms: dict[str, Any] | None = None
             self._emitter_profiles: list[dict[str, Any]] = []
@@ -24593,6 +24602,18 @@ def _qt_types():
                 wbtn.clicked.connect(lambda checked=False, w=wmode: self.trigger_weather_preset(w))
                 self.weather_preset_buttons[wmode] = wbtn
                 weather_grid.addWidget(wbtn, idx // 3, idx % 3)
+            weather_combo_row = QHBoxLayout()
+            weather_combo_row.addWidget(QLabel("Weather Preset"))
+            self.weather_preset_combo = QComboBox()
+            for wmode in SUPERVISORY_WEATHER_MODES:
+                self.weather_preset_combo.addItem(wmode, wmode)
+            self.apply_weather_preset_button = QPushButton("Apply Weather")
+            self.apply_weather_preset_button.clicked.connect(
+                lambda: self.trigger_weather_preset(str(self.weather_preset_combo.currentData() or "clear"))
+            )
+            weather_combo_row.addWidget(self.weather_preset_combo, 1)
+            weather_combo_row.addWidget(self.apply_weather_preset_button)
+            weather_grid.addLayout(weather_combo_row, (len(SUPERVISORY_WEATHER_MODES) + 2) // 3, 0, 1, 3)
             ctrl_layout.addWidget(weather_box)
 
             cam_box = QGroupBox("Camera Director & FX Reset")
@@ -24979,6 +25000,8 @@ def _qt_types():
             self._last_timeline_poll_ts = 0.0
             self._manifest_cache = None
             self._last_ecs_snapshot = None
+            self._last_ecs_summary = None
+            self._sync_manifest_presets(None)
             self._last_replay_kf_count = 0
             self._last_shader_uniforms = None
             self._emitter_profiles = []
@@ -24993,9 +25016,11 @@ def _qt_types():
             self.timeline_status_label.setText("Disconnected")
             self.script_hooks_label.setText("ScriptHooks: -")
             self.ecs_inspector_label.setText("ECS Scene & Manifest: -")
+            self.ecs_inspector_label.setToolTip("")
             self.shader_uniforms_label.setText("Uniforms & Emitters: -")
             self.pitch_zones_label.setText("PitchZones: -")
             self.health_summary_label.setText("Health: -")
+            self.health_summary_label.setToolTip("")
             self._set_camera_inputs(1.0, 0.0, 0.0)
             self.connect_button.setText("Connect")
             self.status_label.setText("Disconnected")
@@ -25187,11 +25212,18 @@ def _qt_types():
                 )
             else:
                 peaks_txt = "-"
+            digest_full = str(
+                ab.get("fx_scene_digest")
+                or ((self._last_ecs_summary or {}).get("fx_scene_digest") if isinstance(self._last_ecs_summary, dict) else "")
+                or ""
+            ).strip()
+            digest_short = digest_full[:8] if digest_full else "-"
             self.health_summary_label.setText(
                 f"Health: {budget_txt} | P99={p99_txt} | 60Hz={b60_txt} | Tension={tension_txt} | "
                 f"Peaks(L/P/S/A)={peaks_txt} | Scratch {fs_peak}/{fs_cap} B | Persist {mp_used}/{mp_cap} B | "
-                f"Rollbacks={rollbacks} | ReplayFX={self._last_replay_kf_count}"
+                f"Rollbacks={rollbacks} | ReplayFX={self._last_replay_kf_count} | Digest={digest_short}"
             )
+            self.health_summary_label.setToolTip(f"fx_scene_digest: {digest_full}" if digest_full else "")
 
         def validate_showcase_kit_diagnostics(self, pack_dir: str | Path | None = None) -> dict[str, Any]:
             repo_root = Path(__file__).resolve().parent.parent
@@ -25270,8 +25302,16 @@ def _qt_types():
                 )
             events = trace.get("events") if isinstance(trace.get("events"), list) else []
             self._populate_event_timeline(events)
+            rd = trace.get("rule_diagnostics") if isinstance(trace.get("rule_diagnostics"), dict) else None
+            diag_txt = (
+                f" | fires={int(rd.get('total_rule_fires', 0) or 0)} "
+                f"zskips={int(rd.get('zone_filtered_skips', 0) or 0)} "
+                f"last_rule={str(rd.get('last_fired_rule_id') or 'none')}"
+                if rd is not None
+                else ""
+            )
             self.timeline_status_label.setText(
-                f"total={int(trace.get('total_emitted', len(events)) or 0)} | shown={self.event_timeline_list.count()}"
+                f"total={int(trace.get('total_emitted', len(events)) or 0)} | shown={self.event_timeline_list.count()}{diag_txt}"
             )
             return trace
 
@@ -25300,11 +25340,47 @@ def _qt_types():
             self.camera_pan_x_spin.setValue(max(-64.0, min(64.0, float(pan_x))))
             self.camera_pan_y_spin.setValue(max(-64.0, min(64.0, float(pan_y))))
 
+        def _sync_manifest_presets(self, manifest: dict[str, Any] | None) -> None:
+            m = manifest if isinstance(manifest, dict) else {}
+            raw_weather = m.get("available_weather_presets")
+            weather_items = [str(w).strip() for w in raw_weather if isinstance(w, str) and w.strip()] if isinstance(raw_weather, list) else []
+            if not weather_items:
+                weather_items = list(SUPERVISORY_WEATHER_MODES)
+            cur_w = str(self.weather_preset_combo.currentData() or "")
+            self.weather_preset_combo.blockSignals(True)
+            try:
+                self.weather_preset_combo.clear()
+                for wmode in weather_items:
+                    self.weather_preset_combo.addItem(wmode, wmode)
+                widx = self.weather_preset_combo.findData(cur_w)
+                if widx >= 0:
+                    self.weather_preset_combo.setCurrentIndex(widx)
+            finally:
+                self.weather_preset_combo.blockSignals(False)
+
+            raw_layers = m.get("available_render_layer_presets")
+            layer_items = [str(lp).strip() for lp in raw_layers if isinstance(lp, str) and lp.strip()] if isinstance(raw_layers, list) else []
+            if not layer_items:
+                layer_items = ["full", "lights_only", "clean_fx", "particles_only"]
+            cur_lp = str(self.render_layer_preset_combo.currentData() or "")
+            self.render_layer_preset_combo.blockSignals(True)
+            try:
+                self.render_layer_preset_combo.clear()
+                for lp in layer_items:
+                    self.render_layer_preset_combo.addItem(lp, lp)
+                lidx = self.render_layer_preset_combo.findData(cur_lp)
+                if lidx >= 0:
+                    self.render_layer_preset_combo.setCurrentIndex(lidx)
+            finally:
+                self.render_layer_preset_combo.blockSignals(False)
+
         def _update_ecs_inspector_label(self) -> None:
             ecs_snap = self._last_ecs_snapshot
+            ecs_sum = self._last_ecs_summary
             manifest = self._manifest_cache
-            if not ecs_snap and not manifest:
+            if not ecs_snap and not ecs_sum and not manifest:
                 self.ecs_inspector_label.setText("ECS Scene & Manifest: legacy host (RPCs unavailable)")
+                self.ecs_inspector_label.setToolTip("")
                 return
             parts: list[str] = []
             if ecs_snap:
@@ -25325,6 +25401,18 @@ def _qt_types():
                 )
             else:
                 parts.append(f"ECS: - | kf={self._last_replay_kf_count}")
+            sum_digest_full = ""
+            if ecs_sum:
+                occ = ecs_sum.get("occupancy_pct") if isinstance(ecs_sum.get("occupancy_pct"), dict) else {}
+                em = ecs_sum.get("emitters") if isinstance(ecs_sum.get("emitters"), dict) else {}
+                sum_digest_full = str(ecs_sum.get("fx_scene_digest") or "").strip()
+                parts.append(
+                    f"Summary: att={int(em.get('player_attached_count', 0) or 0)}/{int(em.get('active_emitters', 0) or 0)} "
+                    f"occ(pt/sw/pl)={float(occ.get('particles', 0.0) or 0.0):.0f}%/"
+                    f"{float(occ.get('shockwaves', 0.0) or 0.0):.0f}%/"
+                    f"{float(occ.get('point_lights', 0.0) or 0.0):.0f}% "
+                    f"digest={sum_digest_full[:8] if sum_digest_full else '-'}"
+                )
             if manifest:
                 w_cnt = len(manifest.get("supported_weather") or [])
                 u_cnt = len(manifest.get("supported_shader_uniforms") or [])
@@ -25337,6 +25425,7 @@ def _qt_types():
                     f"w={w_cnt} u={u_cnt}"
                 )
             self.ecs_inspector_label.setText(" | ".join(parts))
+            self.ecs_inspector_label.setToolTip(f"fx_scene_digest: {sum_digest_full}" if sum_digest_full else "")
 
         def _update_shader_uniforms_label(self) -> None:
             uni = self._last_shader_uniforms
@@ -25428,7 +25517,9 @@ def _qt_types():
             try:
                 if force_manifest or self._manifest_cache is None:
                     self._manifest_cache = self.client.get_foundation_manifest() or None
+                    self._sync_manifest_presets(self._manifest_cache)
                 self._last_ecs_snapshot = self.client.inspect_ecs_entities() or None
+                self._last_ecs_summary = self.client.get_ecs_entity_summary() or None
                 replay_res = self.client.get_replay_fx_keyframes()
                 if isinstance(replay_res, dict) and replay_res:
                     self._last_replay_kf_count = int(replay_res.get("total_recorded", len(replay_res.get("keyframes") or [])) or 0)
@@ -25449,6 +25540,7 @@ def _qt_types():
             return {
                 "manifest": self._manifest_cache or {},
                 "ecs": self._last_ecs_snapshot or {},
+                "ecs_summary": self._last_ecs_summary or {},
                 "replay_keyframes": self._last_replay_kf_count,
                 "shader_uniforms": self._last_shader_uniforms or {},
                 "emitter_profiles": list(self._emitter_profiles),
