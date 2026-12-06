@@ -15944,6 +15944,47 @@ class LiveEngineSupervisorClient:
             params["attached_player_id"] = int(attached_player_id)
         return self.call("trigger_particle_emitter", params, timeout=timeout)
 
+    def list_pitch_zones(self, *, timeout: float = 1.5) -> dict[str, Any]:
+        try:
+            return self.call("list_pitch_zones", {}, timeout=timeout)
+        except SupervisoryRpcError as exc:
+            if exc.code == -32601:
+                return {}
+            raise
+
+    def set_pitch_zone(
+        self,
+        zone_id: str,
+        min_x: int,
+        max_x: int,
+        min_y: int,
+        max_y: int,
+        *,
+        archetype: str = "overdrive_aura",
+        emitter_id: str | None = None,
+        require_possession: bool = True,
+        cooldown_frames: int = 180,
+        enabled: bool = True,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {
+            "id": str(zone_id),
+            "min_x": int(min_x),
+            "max_x": int(max_x),
+            "min_y": int(min_y),
+            "max_y": int(max_y),
+            "archetype": str(archetype),
+            "require_possession": bool(require_possession),
+            "cooldown_frames": int(cooldown_frames),
+            "enabled": bool(enabled),
+        }
+        if emitter_id:
+            params["emitter_id"] = str(emitter_id)
+        return self.call("set_pitch_zone", params, timeout=timeout)
+
+    def clear_pitch_zones(self, *, timeout: float = 1.5) -> dict[str, Any]:
+        return self.call("clear_pitch_zones", {}, timeout=timeout)
+
     def trigger_particle_burst(
         self,
         *,
@@ -24138,6 +24179,7 @@ def _qt_types():
             self._last_replay_kf_count: int = 0
             self._last_shader_uniforms: dict[str, Any] | None = None
             self._emitter_profiles: list[dict[str, Any]] = []
+            self._pitch_zones: list[dict[str, Any]] = []
 
             outer = QVBoxLayout(self)
             outer.setContentsMargins(0, 0, 0, 0)
@@ -24270,6 +24312,10 @@ def _qt_types():
             self.shader_uniforms_label = QLabel("Uniforms & Emitters: -")
             self.shader_uniforms_label.setWordWrap(True)
             telem_layout.addWidget(self.shader_uniforms_label)
+
+            self.pitch_zones_label = QLabel("PitchZones: -")
+            self.pitch_zones_label.setWordWrap(True)
+            telem_layout.addWidget(self.pitch_zones_label)
             root.addWidget(telem_box)
 
             timeline_box = QGroupBox("Live Sim Event Timeline (<=12 recent)")
@@ -24475,6 +24521,39 @@ def _qt_types():
             cam_btns.addWidget(self.reset_fx_scene_button)
             cam_grid.addLayout(cam_btns, 2, 0, 1, 4)
             ctrl_layout.addWidget(cam_box)
+
+            zones_box = QGroupBox("Pitch Trigger Zones (NES 0..255)")
+            zones_grid = QGridLayout(zones_box)
+            self.zone_id_edit = QLineEdit("custom_box_zone")
+            self.zone_min_x_spin = QSpinBox()
+            self.zone_min_x_spin.setRange(0, 255)
+            self.zone_min_x_spin.setValue(96)
+            self.zone_max_x_spin = QSpinBox()
+            self.zone_max_x_spin.setRange(0, 255)
+            self.zone_max_x_spin.setValue(160)
+            self.zone_min_y_spin = QSpinBox()
+            self.zone_min_y_spin.setRange(0, 255)
+            self.zone_min_y_spin.setValue(72)
+            self.zone_max_y_spin = QSpinBox()
+            self.zone_max_y_spin.setRange(0, 255)
+            self.zone_max_y_spin.setValue(168)
+            self.apply_zone_button = QPushButton("Add/Update Pitch Zone")
+            self.apply_zone_button.clicked.connect(self.apply_pitch_zone)
+            self.clear_zones_button = QPushButton("Clear Zones")
+            self.clear_zones_button.clicked.connect(self.clear_pitch_zones)
+            zones_grid.addWidget(QLabel("Zone ID"), 0, 0)
+            zones_grid.addWidget(self.zone_id_edit, 0, 1, 1, 3)
+            zones_grid.addWidget(QLabel("X0/X1"), 1, 0)
+            zones_grid.addWidget(self.zone_min_x_spin, 1, 1)
+            zones_grid.addWidget(self.zone_max_x_spin, 1, 2)
+            zones_grid.addWidget(QLabel("Y0/Y1"), 2, 0)
+            zones_grid.addWidget(self.zone_min_y_spin, 2, 1)
+            zones_grid.addWidget(self.zone_max_y_spin, 2, 2)
+            zones_btns = QHBoxLayout()
+            zones_btns.addWidget(self.apply_zone_button)
+            zones_btns.addWidget(self.clear_zones_button)
+            zones_grid.addLayout(zones_btns, 3, 0, 1, 4)
+            ctrl_layout.addWidget(zones_box)
 
             root.addWidget(self.controls_group)
 
@@ -24703,6 +24782,7 @@ def _qt_types():
             self._last_replay_kf_count = 0
             self._last_shader_uniforms = None
             self._emitter_profiles = []
+            self._pitch_zones = []
             self.emitter_combo.blockSignals(True)
             self.emitter_combo.clear()
             self.emitter_combo.addItem("(no emitter profiles)", None)
@@ -24712,6 +24792,7 @@ def _qt_types():
             self.script_hooks_label.setText("ScriptHooks: -")
             self.ecs_inspector_label.setText("ECS Scene & Manifest: -")
             self.shader_uniforms_label.setText("Uniforms & Emitters: -")
+            self.pitch_zones_label.setText("PitchZones: -")
             self._set_camera_inputs(1.0, 0.0, 0.0)
             self.connect_button.setText("Connect")
             self.status_label.setText("Disconnected")
@@ -25002,10 +25083,31 @@ def _qt_types():
             self.emitter_combo.setEnabled(can_emit)
             self.fire_emitter_button.setEnabled(can_emit)
 
+        def _update_pitch_zones_label(self, res: dict[str, Any] | None) -> None:
+            if not res:
+                self._pitch_zones = []
+                self.pitch_zones_label.setText("PitchZones: legacy host (list_pitch_zones unavailable)")
+                return
+            zones = res.get("zones") if isinstance(res.get("zones"), list) else []
+            valid_zones = [z for z in zones if isinstance(z, dict) and z.get("id")]
+            self._pitch_zones = valid_zones
+            if not valid_zones:
+                self.pitch_zones_label.setText("PitchZones: count=0 (none)")
+                return
+            summary_items = [
+                f"{z['id']}({int(z.get('min_x', 0))}..{int(z.get('max_x', 0))},{int(z.get('min_y', 0))}..{int(z.get('max_y', 0))})"
+                for z in valid_zones[:4]
+            ]
+            more = f" +{len(valid_zones) - 4}" if len(valid_zones) > 4 else ""
+            self.pitch_zones_label.setText(
+                f"PitchZones: count={len(valid_zones)} [{', '.join(summary_items)}{more}]"
+            )
+
         def refresh_scene_inspector(self, *, force_manifest: bool = False) -> dict[str, Any]:
             if not self.client.connected:
                 self.ecs_inspector_label.setText("ECS Scene & Manifest: not connected")
                 self.shader_uniforms_label.setText("Uniforms & Emitters: not connected")
+                self.pitch_zones_label.setText("PitchZones: not connected")
                 self._update_emitter_deck(None)
                 return {}
             try:
@@ -25017,6 +25119,7 @@ def _qt_types():
                     self._last_replay_kf_count = int(replay_res.get("total_recorded", len(replay_res.get("keyframes") or [])) or 0)
                 self._last_shader_uniforms = self.client.get_active_shader_uniforms() or None
                 emitter_res = self.client.list_emitter_profiles()
+                zones_res = self.client.list_pitch_zones()
             except Exception as exc:
                 self.last_error_text = str(exc)
                 self.ecs_inspector_label.setText(f"ECS Scene error: {exc}")
@@ -25024,12 +25127,14 @@ def _qt_types():
             self._update_ecs_inspector_label()
             self._update_shader_uniforms_label()
             self._update_emitter_deck(emitter_res)
+            self._update_pitch_zones_label(zones_res)
             return {
                 "manifest": self._manifest_cache or {},
                 "ecs": self._last_ecs_snapshot or {},
                 "replay_keyframes": self._last_replay_kf_count,
                 "shader_uniforms": self._last_shader_uniforms or {},
                 "emitter_profiles": list(self._emitter_profiles),
+                "pitch_zones": list(self._pitch_zones),
             }
 
         def refresh_telemetry(self) -> dict[str, Any] | None:
@@ -25232,6 +25337,36 @@ def _qt_types():
             res = self._run_mutation("clear_camera_override", self.client.clear_camera_override)
             if res is not None:
                 self._set_camera_inputs(1.0, 0.0, 0.0)
+                self.refresh_scene_inspector()
+            return res
+
+        def apply_pitch_zone(self) -> dict[str, Any] | None:
+            zid = self.zone_id_edit.text().strip() or "custom_box_zone"
+            x0 = self.zone_min_x_spin.value()
+            x1 = max(x0, self.zone_max_x_spin.value())
+            y0 = self.zone_min_y_spin.value()
+            y1 = max(y0, self.zone_max_y_spin.value())
+            arch = str(self.boss_archetype_combo.currentData() or "overdrive_aura")
+            eid = self.emitter_combo.currentData()
+            res = self._run_mutation(
+                "set_pitch_zone",
+                lambda: self.client.set_pitch_zone(
+                    zid,
+                    x0,
+                    x1,
+                    y0,
+                    y1,
+                    archetype=arch,
+                    emitter_id=str(eid) if eid else None,
+                ),
+            )
+            if res is not None:
+                self.refresh_scene_inspector()
+            return res
+
+        def clear_pitch_zones(self) -> dict[str, Any] | None:
+            res = self._run_mutation("clear_pitch_zones", self.client.clear_pitch_zones)
+            if res is not None:
                 self.refresh_scene_inspector()
             return res
 

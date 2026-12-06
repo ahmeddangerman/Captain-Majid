@@ -363,6 +363,33 @@ def verify_live_host(
         else:
             raise AssertionError(f"{exe_path.name} failed to reject trigger_particle_emitter in Original mode")
         results["emitter_trigger_original_lockout"] = em_lock_ok
+
+        pz_orig = client.list_pitch_zones()
+        if pz_orig:
+            for pk in ("dispatcher_attached", "count", "zones"):
+                if pk not in pz_orig:
+                    raise AssertionError(f"Original list_pitch_zones missing '{pk}': {pz_orig}")
+            results["pitch_zones_original_allowed"] = True
+        elif probe_wave2_rpc:
+            raise AssertionError(f"{exe_path.name} missing list_pitch_zones RPC in Original mode")
+        else:
+            results["pitch_zones_original_allowed"] = False
+
+        pz_lock_ok = True
+        for zfn in (
+            lambda: client.set_pitch_zone("orig_zone", 96, 160, 72, 168),
+            lambda: client.clear_pitch_zones(),
+        ):
+            try:
+                zfn()
+            except studio.SupervisoryRpcError as exc:
+                if exc.code == -32601 and not probe_wave2_rpc:
+                    pz_lock_ok = False
+                elif not exc.is_original_locked_out:
+                    raise AssertionError(f"Expected -32001 lockout for PitchZone RPC, got {exc}") from exc
+            else:
+                raise AssertionError(f"{exe_path.name} failed to reject PitchZone mutation in Original mode")
+        results["pitch_zones_original_lockout"] = pz_lock_ok
     finally:
         if client is not None:
             client.disconnect()
@@ -689,6 +716,52 @@ def verify_live_host(
         else:
             results["emitter_profiles_supported"] = False
             results["emitter_trigger_supported"] = False
+
+        pz_list = client2.list_pitch_zones()
+        if pz_list:
+            zids = [str(z.get("id") or "") for z in (pz_list.get("zones") or []) if isinstance(z, dict)]
+            if "penalty_box_surge" not in zids or "center_circle_spark" not in zids:
+                raise AssertionError(f"{exe_path.name} missing showcase pitch_zones after reload: {pz_list}")
+            set_z = client2.set_pitch_zone(
+                "e2e_midfield_zone",
+                96,
+                160,
+                72,
+                168,
+                archetype="overdrive_aura",
+                emitter_id="gold_spark_burst",
+                require_possession=True,
+                cooldown_frames=120,
+            )
+            if not set_z.get("accepted") or set_z.get("id") != "e2e_midfield_zone":
+                raise AssertionError(f"{exe_path.name} set_pitch_zone rejected: {set_z}")
+            pz_after = client2.list_pitch_zones()
+            zids_after = [str(z.get("id") or "") for z in (pz_after.get("zones") or []) if isinstance(z, dict)]
+            if "e2e_midfield_zone" not in zids_after:
+                raise AssertionError(f"{exe_path.name} list_pitch_zones missing newly added zone: {pz_after}")
+            clr_z = client2.clear_pitch_zones()
+            if not clr_z.get("accepted") or not clr_z.get("cleared"):
+                raise AssertionError(f"{exe_path.name} clear_pitch_zones rejected: {clr_z}")
+            pz_cleared = client2.list_pitch_zones()
+            if int(pz_cleared.get("count", -1)) != 0:
+                raise AssertionError(f"{exe_path.name} clear_pitch_zones did not clear zones: {pz_cleared}")
+            results["pitch_zones_supported"] = True
+            results["pitch_zones_showcase_count"] = len(zids)
+        elif probe_wave2_rpc:
+            raise AssertionError(f"{exe_path.name} missing `list_pitch_zones` / `set_pitch_zone` RPC")
+        else:
+            results["pitch_zones_supported"] = False
+
+        # Smooth WeatherCrossFadeState preset transition checks
+        for w_next in ("stadium_snow", "dusk_sunset", "night_championship", "clear"):
+            wres = client2.trigger_weather(w_next, intensity=0.85 if w_next != "clear" else 0.0)
+            if not wres.get("accepted"):
+                raise AssertionError(f"{exe_path.name} weather cross-fade trigger failed for {w_next}: {wres}")
+        snap_xfade = client2.get_telemetry()
+        arena_xfade = snap_xfade.get("arena_telemetry") or {}
+        if int(arena_xfade.get("overflow_count", 0) or 0) != 0:
+            raise AssertionError(f"{exe_path.name} reported arena overflow during weather cross-fade: {arena_xfade}")
+        results["weather_crossfade_transition_ok"] = True
 
         sub = client2.subscribe_telemetry(interval_frames=1)
         if not sub.get("subscribed"):
@@ -1064,6 +1137,40 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             with self.assertRaises(studio.SupervisoryRpcError) as ctx2:
                 client.trigger_particle_emitter("unknown_id")
             self.assertEqual(ctx2.exception.code, -32602)
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint4_wave_a_pitch_zones_and_weather_crossfade_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            self.assertEqual(client.list_pitch_zones()["count"], 1)
+            with self.assertRaises(studio.SupervisoryRpcError) as ctx:
+                client.set_pitch_zone("z1", 96, 160, 72, 168)
+            self.assertEqual(ctx.exception.code, -32001)
+
+            srv.original_rules_locked = False
+            self.assertTrue(
+                client.set_pitch_zone(
+                    "z1", 96, 160, 72, 168, archetype="overdrive_aura", emitter_id="gold_spark_burst"
+                )["accepted"]
+            )
+            self.assertEqual(client.list_pitch_zones()["count"], 2)
+            for w_next in ("stadium_snow", "dusk_sunset", "night_championship", "clear"):
+                self.assertTrue(client.trigger_weather(w_next, intensity=0.8 if w_next != "clear" else 0.0)["accepted"])
+            self.assertTrue(client.clear_pitch_zones()["cleared"])
+            self.assertEqual(client.list_pitch_zones()["count"], 0)
         finally:
             client.disconnect()
             srv.close()

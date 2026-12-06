@@ -4183,6 +4183,20 @@ class _MockSupervisoryRpcServer:
                 "additive": True,
             },
         ]
+        self.pitch_zones = [
+            {
+                "id": "penalty_box_surge",
+                "min_x": 196,
+                "max_x": 248,
+                "min_y": 64,
+                "max_y": 176,
+                "require_possession": True,
+                "cooldown_frames": 60,
+                "archetype": "floodlight_surge",
+                "emitter_id": "goal_fountain_gold",
+                "enabled": True,
+            },
+        ]
         self.received_requests: list[dict] = []
         self.frame_index = 10
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -4484,6 +4498,15 @@ class _MockSupervisoryRpcServer:
                                     "count": len(self.emitter_profiles),
                                     "profiles": list(self.emitter_profiles),
                                 }}
+                        elif method == "list_pitch_zones":
+                            if not self.supports_sprint3_wave_b:
+                                resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
+                            else:
+                                resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                    "dispatcher_attached": True,
+                                    "count": len(self.pitch_zones),
+                                    "zones": list(self.pitch_zones),
+                                }}
                         elif method == "subscribe_telemetry":
                             subscribed = True
                             self.frame_index += 1
@@ -4529,14 +4552,40 @@ class _MockSupervisoryRpcServer:
                             "clear_camera_override",
                             "reset_fx_scene",
                             "trigger_particle_emitter",
+                            "set_pitch_zone",
+                            "clear_pitch_zones",
                         ):
                             if self.original_rules_locked:
                                 resp = {"jsonrpc": "2.0", "id": rid, "error": {
                                     "code": -32001,
                                     "message": "Locked out in Classic Original gameplay rules mode",
                                 }}
-                            elif method in ("set_camera_override", "clear_camera_override", "reset_fx_scene", "trigger_particle_emitter") and not self.supports_sprint3_wave_b:
+                            elif method in ("set_camera_override", "clear_camera_override", "reset_fx_scene", "trigger_particle_emitter", "set_pitch_zone", "clear_pitch_zones") and not self.supports_sprint3_wave_b:
                                 resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
+                            elif method == "set_pitch_zone":
+                                zid = str(params.get("id") or "")
+                                x0, x1 = int(params.get("min_x", -1)), int(params.get("max_x", -1))
+                                y0, y1 = int(params.get("min_y", -1)), int(params.get("max_y", -1))
+                                if not zid or not (0 <= x0 <= x1 <= 255 and 0 <= y0 <= y1 <= 255):
+                                    resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "Invalid pitch zone parameters"}}
+                                else:
+                                    entry = {
+                                        "id": zid,
+                                        "min_x": x0,
+                                        "max_x": x1,
+                                        "min_y": y0,
+                                        "max_y": y1,
+                                        "require_possession": bool(params.get("require_possession", True)),
+                                        "cooldown_frames": int(params.get("cooldown_frames", 180)),
+                                        "archetype": str(params.get("archetype") or "overdrive_aura"),
+                                        "emitter_id": str(params.get("emitter_id") or ""),
+                                        "enabled": bool(params.get("enabled", True)),
+                                    }
+                                    self.pitch_zones = [z for z in self.pitch_zones if z["id"] != zid] + [entry]
+                                    resp = {"jsonrpc": "2.0", "id": rid, "result": {"accepted": True, "id": zid}}
+                            elif method == "clear_pitch_zones":
+                                self.pitch_zones = []
+                                resp = {"jsonrpc": "2.0", "id": rid, "result": {"accepted": True, "cleared": True}}
                             elif method == "trigger_particle_emitter":
                                 eid = str(params.get("emitter_id") or "")
                                 known = {str(pf["id"]) for pf in self.emitter_profiles}
@@ -5052,6 +5101,59 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
             with self.assertRaises(studio.SupervisoryRpcError) as ctx2:
                 client.trigger_particle_emitter("unknown_emitter_id")
             self.assertEqual(ctx2.exception.code, -32602)
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint4_wave_a_pitch_zones_rpc_and_fallback(self):
+        srv_legacy = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_wave_d=False,
+            supports_sprint3_wave_b=False,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv_legacy.port)
+            self.assertEqual(client.list_pitch_zones(), {})
+        finally:
+            client.disconnect()
+            srv_legacy.close()
+
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_wave_d=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            client.connect("127.0.0.1", srv.port)
+            zones_orig = client.list_pitch_zones()
+            self.assertEqual(zones_orig["count"], 1)
+            self.assertEqual(zones_orig["zones"][0]["id"], "penalty_box_surge")
+            for fn in (
+                lambda: client.set_pitch_zone("z_new", 96, 160, 72, 168),
+                lambda: client.clear_pitch_zones(),
+            ):
+                with self.assertRaises(studio.SupervisoryRpcError) as ctx:
+                    fn()
+                self.assertEqual(ctx.exception.code, -32001)
+
+            srv.original_rules_locked = False
+            set_res = client.set_pitch_zone(
+                "center_zone",
+                96,
+                160,
+                72,
+                168,
+                archetype="overdrive_aura",
+                emitter_id="gold_spark_burst",
+            )
+            self.assertTrue(set_res["accepted"])
+            self.assertEqual(set_res["id"], "center_zone")
+            self.assertEqual(client.list_pitch_zones()["count"], 2)
+
+            clr_res = client.clear_pitch_zones()
+            self.assertTrue(clr_res["cleared"])
+            self.assertEqual(client.list_pitch_zones()["count"], 0)
         finally:
             client.disconnect()
             srv.close()
@@ -7594,6 +7696,72 @@ class QtSmokeTests(unittest.TestCase):
             self.app.processEvents()
             self.assertIn("goal_fountain_gold", sw.status_label.text())
             self.assertIn("particles=42", sw.ecs_inspector_label.text())
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            srv.close()
+
+    def test_qt_sprint4_wave_a_pitch_zones_authoring_and_lockout(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+
+        # Legacy host fallback
+        srv_legacy = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=False,
+            include_hot_reload=False,
+            include_wave_d=False,
+            supports_event_trace=False,
+            supports_sprint3_wave_b=False,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv_legacy.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertIn("legacy", sw.pitch_zones_label.text().lower())
+        finally:
+            sw.disconnect_client()
+            srv_legacy.close()
+
+        # Original -> readout populated while controls locked; Rebirth -> Add/Update & Clear work
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertIn("penalty_box_surge(196..248,64..176)", sw.pitch_zones_label.text())
+            self.assertFalse(sw.controls_group.isEnabled())
+
+            srv.original_rules_locked = False
+            sw.refresh_telemetry()
+            self.app.processEvents()
+            self.assertTrue(sw.controls_group.isEnabled())
+
+            sw.zone_id_edit.setText("qa_midfield_zone")
+            sw.zone_min_x_spin.setValue(80)
+            sw.zone_max_x_spin.setValue(176)
+            sw.zone_min_y_spin.setValue(60)
+            sw.zone_max_y_spin.setValue(180)
+            sw.apply_zone_button.click()
+            self.app.processEvents()
+            self.assertIn("count=2", sw.pitch_zones_label.text())
+            self.assertIn("qa_midfield_zone(80..176,60..180)", sw.pitch_zones_label.text())
+
+            sw.clear_zones_button.click()
+            self.app.processEvents()
+            self.assertIn("count=0", sw.pitch_zones_label.text())
             self.assertEqual(window.tabs.count(), 7)
         finally:
             sw.disconnect_client()
