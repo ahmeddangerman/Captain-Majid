@@ -4674,11 +4674,20 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
     outline(dc,bx,by,bw,bh,pk_card.sudden_death ? RGB(246,118,108) : gold,2);
     outline(dc,bx+3,by+3,bw-6,bh-6,RGB(78,128,148),1);
 
-    constexpr int rnd_w=172;
-    const int hdr_x=rtl ? (bx+14+rnd_w+8) : (bx+14);
-    const int hdr_w=std::max(180,bw-28-rnd_w-8);
+    const auto pk_decor=build_classic_pk_shootout_decor_view(
+     true,pk_card.sudden_death,pk_card.round_number,
+     pk_card.selected_direction,pk_card.home_kicking,language);
+    constexpr int rnd_w=156,mode_w=56;
     const int rnd_x=rtl ? (bx+14) : (bx+bw-14-rnd_w);
+    const int mode_x=rtl ? (rnd_x+rnd_w+6) : (rnd_x-6-mode_w);
+    const int hdr_x=rtl ? (mode_x+mode_w+8) : (bx+14);
+    const int hdr_w=std::max(160,bw-28-rnd_w-mode_w-14);
     label(dc,pk_card.title,hdr_x,by+8,hdr_w,22,15,gold,true,aligned,true);
+    const COLORREF mbg=pk_card.sudden_death ? RGB(124,32,40) : RGB(20,76,58);
+    const COLORREF mbd=pk_card.sudden_death ? RGB(246,118,108) : gold;
+    fill(dc,mode_x,by+7,mode_w,22,mbg);
+    outline(dc,mode_x,by+7,mode_w,22,mbd,1);
+    label(dc,pk_decor.mode_chip,mode_x+3,by+10,mode_w-6,16,12,gold,true,centered,true);
     const COLORREF rbg=pk_card.sudden_death ? RGB(108,28,36) : RGB(22,74,56);
     const COLORREF rbd=pk_card.sudden_death ? RGB(246,118,108) : gold;
     fill(dc,rnd_x,by+7,rnd_w,22,rbg);
@@ -4700,23 +4709,27 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
     const int l_pips_x=l_tag_x+tag_w+8;
     label(dc,pk_card.left_team_tag,l_tag_x,pk_y+10,tag_w,18,13,
           rtl ? RGB(255,168,156) : RGB(142,218,255),true,centered,true);
-    const auto draw_pip=[&](int px_p,int py_p,ClassicPkPipKind pk) {
+    const auto draw_pip=[&](int px_p,int py_p,ClassicPkPipKind pk,bool is_active_slot) {
      const auto tst=(pk==ClassicPkPipKind::scored) ? ClassicPkTallyState::scored
       : (pk==ClassicPkPipKind::missed ? ClassicPkTallyState::missed : ClassicPkTallyState::pending);
      const COLORREF pbg=pk==ClassicPkPipKind::scored ? RGB(22,82,56)
                       : (pk==ClassicPkPipKind::missed ? RGB(96,28,34) : RGB(22,42,56));
-     const COLORREF pbd=pk==ClassicPkPipKind::scored ? RGB(96,224,152)
-                      : (pk==ClassicPkPipKind::missed ? RGB(240,108,104) : RGB(84,124,144));
+     const COLORREF pbd=(pk==ClassicPkPipKind::pending && is_active_slot) ? gold
+                      : (pk==ClassicPkPipKind::scored ? RGB(96,224,152)
+                      : (pk==ClassicPkPipKind::missed ? RGB(240,108,104) : RGB(84,124,144)));
      const COLORREF pfg=pk==ClassicPkPipKind::scored ? RGB(190,255,212)
                       : (pk==ClassicPkPipKind::missed ? RGB(255,196,196) : RGB(165,192,204));
      fill(dc,px_p,py_p,pip_s,pip_s,pbg);
      outline(dc,px_p,py_p,pip_s,pip_s,pbd,1);
-     if(pk==ClassicPkPipKind::scored)disc(dc,px_p+pip_s/2,py_p+pip_s/2,6,pfg);
+     if(pk==ClassicPkPipKind::scored) {
+      disc(dc,px_p+pip_s/2,py_p+pip_s/2,6,pfg);
+      disc(dc,px_p+pip_s/2,py_p+pip_s/2,2,pbg);
+     }
      else label(dc,std::wstring(1u,classic_pk_dot_glyph(tst)),px_p+1,py_p+2,pip_s-2,pip_s-4,14,pfg,true,DT_CENTER|DT_TOP,true);
     };
     for(std::size_t i=0u;i<5u;++i) {
      draw_pip(l_pips_x+static_cast<int>(i)*(pip_s+pip_gap),pk_y+7,
-              pk_card.display_left_pips[i]);
+              pk_card.display_left_pips[i],i==pk_decor.active_round_pip_index);
     }
     const int r_tag_x=bx+bw-22-tag_w;
     const int r_pips_x=r_tag_x-8-(5*pip_s+4*pip_gap);
@@ -4724,7 +4737,7 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
           rtl ? RGB(142,218,255) : RGB(255,168,156),true,centered,true);
     for(std::size_t i=0u;i<5u;++i) {
      draw_pip(r_pips_x+static_cast<int>(i)*(pip_s+pip_gap),pk_y+7,
-              pk_card.display_right_pips[i]);
+              pk_card.display_right_pips[i],i==pk_decor.active_round_pip_index);
     }
 
     // Kicker vs Rival Keeper Clash Boxes
@@ -4732,7 +4745,8 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
     const int side_w=(bw-44)/2;
     const int lx=bx+14,rx=bx+bw-14-side_w;
     const auto draw_actor=[&](int sx,bool is_kicker_box,bool port_left,
-                              const std::wstring& badge,const std::wstring& name,const std::wstring& stats,
+                              const std::wstring& badge,const std::wstring& stance,
+                              const std::wstring& name,const std::wstring& stats,
                               const ClassicStoryPortraitSlotView& port) {
      const COLORREF bg=is_kicker_box ? RGB(18,46,66) : RGB(56,26,34);
      const COLORREF bd=is_kicker_box ? RGB(96,196,246) : RGB(236,118,112);
@@ -4743,14 +4757,27 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
      render_classic_story_portrait_card(dc,app,port,px,clash_y+10,p_sz);
      const int tx=port_left ? (px+p_sz+10) : (sx+8);
      const int tw=std::max(80,side_w-p_sz-26);
-     label(dc,badge,tx,clash_y+8,tw,16,11,is_kicker_box ? RGB(142,218,255) : RGB(255,176,168),true,aligned,true);
-     label(dc,name,tx,clash_y+27,tw,20,14,paper,true,aligned,true);
+     const int st_w=std::min(112,tw/2);
+     const int b_w=std::max(44,tw-st_w-6);
+     const int b_x=rtl ? (tx+st_w+6) : tx;
+     const int st_x=rtl ? tx : (tx+b_w+6);
+     label(dc,badge,b_x,clash_y+8,b_w,16,11,is_kicker_box ? RGB(142,218,255) : RGB(255,176,168),true,aligned,true);
+     const COLORREF st_bg=is_kicker_box ? RGB(22,74,98) : RGB(86,32,40);
+     const COLORREF st_bd=is_kicker_box ? RGB(96,196,246) : RGB(246,118,108);
+     fill(dc,st_x,clash_y+7,st_w,17,st_bg);
+     outline(dc,st_x,clash_y+7,st_w,17,st_bd,1);
+     label(dc,stance,st_x+3,clash_y+8,std::max(10,st_w-6),15,10,paper,true,centered,true);
+     label(dc,name,tx,clash_y+28,tw,20,14,paper,true,aligned,true);
      label(dc,stats,tx,clash_y+51,tw,16,12,gold,false,aligned,true);
     };
     draw_actor(lx,pk_card.display_left_is_kicker,true,
-               pk_card.display_left_badge,pk_card.display_left_name,pk_card.display_left_stats,pk_card.display_left_portrait);
+               pk_card.display_left_badge,
+               pk_card.display_left_is_kicker ? pk_decor.shooter_stance_badge : pk_decor.keeper_stance_badge,
+               pk_card.display_left_name,pk_card.display_left_stats,pk_card.display_left_portrait);
     draw_actor(rx,!pk_card.display_left_is_kicker,false,
-               pk_card.display_right_badge,pk_card.display_right_name,pk_card.display_right_stats,pk_card.display_right_portrait);
+               pk_card.display_right_badge,
+               !pk_card.display_left_is_kicker ? pk_decor.shooter_stance_badge : pk_decor.keeper_stance_badge,
+               pk_card.display_right_name,pk_card.display_right_stats,pk_card.display_right_portrait);
 
     // 3-Column Shot / Dive Direction Selector
     const int dir_hdr_y=by+170;
@@ -4762,6 +4789,16 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
      const int dx=bx+18+static_cast<int>(idx)*(btn_w+dir_gap);
      fill(dc,dx,dir_y,btn_w,dir_h,sel ? RGB(26,74,58) : RGB(16,38,52));
      outline(dc,dx,dir_y,btn_w,dir_h,sel ? gold : RGB(62,102,122),sel ? 2 : 1);
+     const COLORREF gcol=sel ? gold : RGB(84,128,150);
+     if(idx==0u) {
+      fill(dc,dx+6,dir_y+6,16,2,gcol);
+      fill(dc,dx+6,dir_y+6,2,10,gcol);
+     } else if(idx==1u) {
+      fill(dc,dx+btn_w/2-11,dir_y+6,22,2,gcol);
+     } else {
+      fill(dc,dx+btn_w-22,dir_y+6,16,2,gcol);
+      fill(dc,dx+btn_w-8,dir_y+6,2,10,gcol);
+     }
      const std::wstring lbl=(sel ? L"\u25B6 " : L"") + pk_card.direction_labels[idx];
      label(dc,lbl,dx+8,dir_y+18,btn_w-16,26,16,sel ? gold : paper,true,centered,true);
     }
@@ -4781,9 +4818,10 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
     fill(dc,bar_x+left_fill,bar_y,bar_w-left_fill,bar_h,rtl ? kick_c : keep_c);
     outline(dc,bar_x,bar_y,bar_w,bar_h,RGB(178,208,224),1);
     fill(dc,bar_x+left_fill-1,bar_y-2,2,bar_h+4,paper);
-    label(dc,pk_card.round_badge,bx+28,pr_y+88,bw-56,20,12,gold,true,centered,true);
+    label(dc,pk_decor.aim_zone_summary,bx+28,pr_y+88,bw-56,20,12,gold,true,centered,true);
 
-    label(dc,pk_card.controls_hint,bx+16,by+bh-21,bw-32,16,11,RGB(187,212,198),false,centered,true);
+    fill(dc,bx+12,by+bh-24,bw-24,18,RGB(14,32,44));
+    label(dc,pk_decor.aim_footer_hint,bx+16,by+bh-22,bw-32,16,11,RGB(187,212,198),false,centered,true);
    }
   }
   {

@@ -1449,9 +1449,21 @@ private:
         case ClassicDuelCutInBeatKind::defender_clash:
             return atk + std::wstring(classic_cutin_pick(
                 lang, L" clashes with ", L" \u0641\u064A \u0645\u0648\u0627\u062C\u0647\u0629 ", L" \u5BFE ")) + def + L"!";
-        case ClassicDuelCutInBeatKind::keeper_duel:
+        case ClassicDuelCutInBeatKind::keeper_duel: {
+            const bool def_mentions_keeper =
+                (def.find(L"Keeper") != std::wstring::npos) ||
+                (def.find(L"keeper") != std::wstring::npos) ||
+                (def.find(L"\u062D\u0627\u0631\u0633") != std::wstring::npos) ||
+                (def.find(L"\u30AD\u30FC\u30D1\u30FC") != std::wstring::npos);
+            if (def_mentions_keeper) {
+                return atk + std::wstring(classic_cutin_pick(
+                    lang, L" challenges ", L" \u0641\u064A \u0645\u0648\u0627\u062C\u0647\u0629 ", L" \u5BFE ")) + def +
+                    std::wstring(classic_cutin_pick(lang, L"!", L"!", L"\uFF01"));
+            }
             return atk + std::wstring(classic_cutin_pick(
-                lang, L" challenges keeper ", L" \u064A\u0648\u0627\u062C\u0647 \u0627\u0644\u062D\u0627\u0631\u0633 ", L" \u5BFE \u30AD\u30FC\u30D1\u30FC ")) + def + L"!";
+                lang, L" challenges keeper ", L" \u064A\u0648\u0627\u062C\u0647 \u0627\u0644\u062D\u0627\u0631\u0633 ", L" \u5BFE \u30AD\u30FC\u30D1\u30FC ")) + def +
+                std::wstring(classic_cutin_pick(lang, L"!", L"!", L"\uFF01"));
+        }
         case ClassicDuelCutInBeatKind::stunned_keeper:
             return def + std::wstring(classic_cutin_pick(
                 lang, L" is stunned by the blast!", L" \u064A\u0631\u062A\u0628\u0643 \u0645\u0646 \u0642\u0648\u0629 \u0627\u0644\u062A\u0633\u062F\u064A\u062F\u0629!", L"\u304C\u5F37\u70C8\u306A\u5A01\u529B\u306B\u5439\u304D\u98DB\u3070\u3055\u308C\u308B\uFF01"));
@@ -4231,6 +4243,81 @@ inline ClassicDuelCutInTelemetryRibbonView build_classic_duel_cutin_telemetry_ri
         const std::wstring def_lbl = def_is_gk ? L"GK " : L"DEF ";
         out.stamina_comparison_label = L"ATK " + atk_pct_str + L" \u00B7 " + def_lbl + def_pct_str;
     }
+
+    return out;
+}
+
+struct ClassicPkShootoutDecorView {
+    bool active = false;
+    bool right_to_left = false;
+    bool sudden_death = false;
+    std::uint8_t active_round_pip_index = 0u;
+    std::wstring mode_chip{};
+    std::wstring shooter_stance_badge{};
+    std::wstring keeper_stance_badge{};
+    std::wstring aim_zone_summary{};
+    std::wstring aim_footer_hint{};
+};
+
+inline ClassicPkShootoutDecorView build_classic_pk_shootout_decor_view(
+    bool active,
+    bool sudden_death,
+    std::uint8_t round_number,
+    std::uint8_t selected_direction,
+    bool home_kicking,
+    ClassicLanguage lang) {
+    ClassicPkShootoutDecorView out{};
+    if (!active) {
+        return out;
+    }
+
+    const bool rtl = is_classic_rtl(lang);
+    out.active = true;
+    out.right_to_left = rtl;
+    out.sudden_death = sudden_death;
+
+    const std::uint8_t logical_pip = static_cast<std::uint8_t>(std::min<unsigned>(
+        4u, round_number > 0u ? static_cast<unsigned>(round_number - 1u) : 0u));
+    out.active_round_pip_index = rtl ? static_cast<std::uint8_t>(4u - logical_pip) : logical_pip;
+
+    const std::wstring raw_mode = sudden_death ? L"PKSD" : L"PK5";
+    out.mode_chip = rtl ? (L"\u202A" + raw_mode + L"\u202C") : raw_mode;
+
+    out.shooter_stance_badge = std::wstring(classic_cutin_pick(
+        lang,
+        L"READY \u00B7 AIM",
+        L"\u0627\u0633\u062A\u0639\u062F\u0627\u062F \u0627\u0644\u062A\u0633\u062F\u064A\u062F",
+        L"\u30B7\u30E5\u30FC\u30C8\u69CB\u3048"));
+    out.keeper_stance_badge = std::wstring(classic_cutin_pick(
+        lang,
+        L"DIVE READY",
+        L"\u0627\u0633\u062A\u0639\u062F\u0627\u062F \u0627\u0644\u062A\u0635\u062F\u064A",
+        L"\u30BB\u30FC\u30D6\u69CB\u3048"));
+
+    const std::uint8_t dir = static_cast<std::uint8_t>(selected_direction % 3u);
+    std::wstring corner_lbl;
+    if (dir == 0u) {
+        corner_lbl = std::wstring(classic_cutin_pick(
+            lang, L"LEFT CORNER", L"\u0627\u0644\u0632\u0627\u0648\u064A\u0629 \u0627\u0644\u064A\u0633\u0631\u0649", L"\u5DE6\u30B3\u30FC\u30CA\u30FC"));
+    } else if (dir == 1u) {
+        corner_lbl = std::wstring(classic_cutin_pick(
+            lang, L"CENTER LANE", L"\u0648\u0633\u0637 \u0627\u0644\u0645\u0631\u0645\u0649", L"\u4E2D\u592E\u30B3\u30FC\u30B9"));
+    } else {
+        corner_lbl = std::wstring(classic_cutin_pick(
+            lang, L"RIGHT CORNER", L"\u0627\u0644\u0632\u0627\u0648\u064A\u0629 \u0627\u0644\u064A\u0645\u0646\u0649", L"\u53F3\u30B3\u30FC\u30CA\u30FC"));
+    }
+    const std::wstring zone_prefix = home_kicking
+        ? std::wstring(classic_cutin_pick(
+            lang, L"Target Zone: ", L"\u0645\u0646\u0637\u0642\u0629 \u0627\u0644\u062A\u0635\u0648\u064A\u0628: ", L"\u72D9\u3044\u30B3\u30FC\u30B9: "))
+        : std::wstring(classic_cutin_pick(
+            lang, L"Dive Zone: ", L"\u062C\u0647\u0629 \u0627\u0644\u0627\u0631\u062A\u0645\u0627\u0621: ", L"\u30C0\u30A4\u30D6\u65B9\u5411: "));
+    out.aim_zone_summary = zone_prefix + corner_lbl + L"  \u00B7  " + out.mode_chip;
+
+    out.aim_footer_hint = std::wstring(classic_cutin_pick(
+        lang,
+        L"\u25C0 / \u25B6 Aim Zone (Left / Center / Right)  \u00B7  Z/Enter: Confirm",
+        L"\u25C0 / \u25B6 \u062A\u062D\u062F\u064A\u062F \u0627\u0644\u0632\u0627\u0648\u064A\u0629 (\u064A\u0633\u0627\u0631 / \u0648\u0633\u0637 / \u064A\u0645\u064A\u0646)  \u00B7  \u202AZ/Enter\u202C \u0644\u0644\u062A\u0646\u0641\u064A\u0630",
+        L"\u25C0 / \u25B6 \u30B3\u30FC\u30B9\u9078\u629E (\u5DE6 / \u4E2D\u592E / \u53F3)  \u00B7  Z/Enter: \u6C7A\u5B9A"));
 
     return out;
 }

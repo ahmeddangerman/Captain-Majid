@@ -2692,6 +2692,66 @@ void check_sprint7_wave_c_cutin_banner_and_keeper_dive(
         gl_ctx.reset();
     }
 }
+
+void check_sprint7_wave_d_pk_shootout_and_goal_celebration(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+        if(!fs::exists(kit_dir/"manifest.json")) {
+            kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+        }
+        Options gl_opts=options;
+        gl_opts.difficulty="story";
+        gl_opts.mod_pack=kit_dir;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+
+        const auto row_pair_match=[&](int x,int y0,auto pred) {
+            return pred(pixel(surface,x,y0)) || pred(pixel(surface,x,y0+1));
+        };
+
+        // 1. Arabic RTL Penalty Shootout PK card on GL 3.3 Core.
+        gm->language=ClassicLanguage::arabic;
+        gm->extras.set_preview_pk_shootout(true);
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+
+        // Arabic pitch_x=359, pitch_y=144, pitch_w=575, pitch_h=345 -> bx=367, by=150, bw=559.
+        const int bx=359+8,by=144+6;
+        // mode_chip at rnd_x + rnd_w + 5 = bx + 10 + 120 + 5 = bx + 135; emerald bg {20,76,58} + gold border.
+        require(row_pair_match(bx+136,by+4,[](SDL_Color c){return c.r>180 && c.g>140;}),
+                "Sprint 7 Wave D expected PK5 mode chip gold border in AR");
+        // PK scored O-ring mint dot + active pending gold pip outline in pip bar (pk_y=by+28).
+        require(any_pixel_color(surface,bx+16,by+28,bx+540,by+58,SDL_Color{190,255,212,255}),
+                "Sprint 7 Wave D expected PK scored O-ring mint pixels");
+
+        // 2. Japanese Goal Celebration cut-in + net ripple on GL 3.3 Core.
+        gm->extras.set_preview_pk_shootout(false);
+        gm->language=ClassicLanguage::japanese;
+        gm->duel_cutin.set_preview_beat(ClassicDuelCutInBeatKind::goal_celebration,gm->state,false);
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+
+        const auto lay_ja=compute_classic_duel_cutin_layout(26,144,575,345,false,false,false);
+        require(row_pair_match(lay_ja.outcome_pill.x+2,lay_ja.outcome_pill.y+4,
+                               [](SDL_Color c){return c.r>200 && c.g>160;}),
+                "Sprint 7 Wave D expected Goal celebration outcome pill accent in JA");
+
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 7 Wave D GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave D Sprint 7 PK Shootout cards and Goal celebration active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 7 Wave D shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -2790,6 +2850,7 @@ int main(int argc,char** argv) {
         check_sprint7_wave_a_mod_browser_and_crt_shader_cycle(renderer.get(),surface.get(),options);
         check_sprint7_wave_b_structured_f1_controls_card(renderer.get(),surface.get(),options);
         check_sprint7_wave_c_cutin_banner_and_keeper_dive(renderer.get(),surface.get(),options);
+        check_sprint7_wave_d_pk_shootout_and_goal_celebration(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

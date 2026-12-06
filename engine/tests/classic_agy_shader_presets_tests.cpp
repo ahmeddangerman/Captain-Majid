@@ -6256,6 +6256,55 @@ void test_sprint7_wave_c_cutin_banner_and_keeper_dive_telemetry() {
     }
 }
 
+void test_sprint7_wave_d_pk_shootout_card_and_keeper_headline_dedup() {
+    ++g_groups;
+
+    // 1. Keeper duel headline avoids doubling "keeper Goalkeeper" / "الحارس حارس المرمى" / "キーパー ゴールキーパー".
+    {
+        captain::MatchRuntimeState st{};
+        st.session.phase = captain::FieldSessionPhase::control_ready;
+        st.session.current.field.ball_owner = 10u;
+        st.session.current.field.side = 0u;
+        captain::ClassicDuelCutInPresenter presenter;
+        presenter.set_preview_beat(captain::ClassicDuelCutInBeatKind::keeper_duel, st, false);
+
+        const auto v_ar = presenter.build_view(captain::ClassicLanguage::arabic);
+        CHECK(v_ar.headline.find(L"\u0627\u0644\u062D\u0627\u0631\u0633 \u062D\u0627\u0631\u0633") == std::wstring::npos);
+        CHECK(v_ar.headline.find(L"\u0641\u064A \u0645\u0648\u0627\u062C\u0647\u0629") != std::wstring::npos);
+
+        const auto v_en = presenter.build_view(captain::ClassicLanguage::english);
+        CHECK(v_en.headline.find(L"keeper Goalkeeper") == std::wstring::npos);
+
+        const auto v_ja = presenter.build_view(captain::ClassicLanguage::japanese);
+        CHECK(v_ja.headline.find(L"\u30AD\u30FC\u30D1\u30FC \u30B4\u30FC\u30EB\u30AD\u30FC\u30D1\u30FC") == std::wstring::npos);
+    }
+
+    // 2. PK Shootout UI decor helper covers PK5 vs PKSD, RTL pip index mirroring, stances & aim zone hint.
+    {
+        const auto en_pk5 = captain::build_classic_pk_shootout_decor_view(
+            true, false, 4u, 2u, true, captain::ClassicLanguage::english);
+        CHECK(en_pk5.active && !en_pk5.right_to_left && !en_pk5.sudden_death);
+        CHECK(en_pk5.mode_chip == L"PK5" && en_pk5.active_round_pip_index == 3u);
+        CHECK(en_pk5.aim_zone_summary.find(L"RIGHT CORNER") != std::wstring::npos);
+        CHECK(en_pk5.shooter_stance_badge.find(L"READY") != std::wstring::npos);
+        CHECK(en_pk5.keeper_stance_badge.find(L"DIVE") != std::wstring::npos);
+
+        const auto ar_pk5 = captain::build_classic_pk_shootout_decor_view(
+            true, false, 4u, 0u, true, captain::ClassicLanguage::arabic);
+        CHECK(ar_pk5.active && ar_pk5.right_to_left && ar_pk5.active_round_pip_index == 1u);
+        CHECK(ar_pk5.mode_chip == L"\u202APK5\u202C");
+        CHECK(ar_pk5.aim_zone_summary.find(L"\u0627\u0644\u0632\u0627\u0648\u064A\u0629 \u0627\u0644\u064A\u0633\u0631\u0649") != std::wstring::npos);
+        CHECK(ar_pk5.aim_footer_hint.find(L"\u062A\u062D\u062F\u064A\u062F \u0627\u0644\u0632\u0627\u0648\u064A\u0629") != std::wstring::npos);
+
+        const auto ja_pksd = captain::build_classic_pk_shootout_decor_view(
+            true, true, 6u, 1u, false, captain::ClassicLanguage::japanese);
+        CHECK(ja_pksd.active && ja_pksd.sudden_death && ja_pksd.mode_chip == L"PKSD");
+        CHECK(ja_pksd.active_round_pip_index == 4u);
+        CHECK(ja_pksd.aim_zone_summary.find(L"\u4E2D\u592E\u30B3\u30FC\u30B9") != std::wstring::npos);
+        CHECK(ja_pksd.aim_footer_hint.find(L"\u30B3\u30FC\u30B9\u9078\u629E") != std::wstring::npos);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -6336,6 +6385,7 @@ int main() {
         test_sprint7_wave_a_mod_browser_audio_and_shader_cycle();
         test_sprint7_wave_b_structured_f1_controls_card();
         test_sprint7_wave_c_cutin_banner_and_keeper_dive_telemetry();
+        test_sprint7_wave_d_pk_shootout_card_and_keeper_headline_dedup();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;
