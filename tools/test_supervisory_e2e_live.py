@@ -469,6 +469,9 @@ def verify_live_host(
             ("reset_profiler_original_lockout", lambda: client.reset_profiler_metrics()),
             ("shader_name_original_lockout", lambda: client.set_custom_shader(shader_name="retro_scanlines_vignette.glsl")),
             ("shader_name_dry_run_original_lockout", lambda: client.set_custom_shader(shader_name="retro_scanlines_vignette.glsl", dry_run=True)),
+            ("spot_light_dry_run_original_lockout", lambda: client.set_spot_light(x=128.0, y=32.0, dry_run=True)),
+            ("weather_dry_run_original_lockout", lambda: client.set_weather("stadium_rain", intensity=0.8, dry_run=True)),
+            ("trigger_emitter_dry_run_original_lockout", lambda: client.trigger_emitter("gold_spark_burst", x=128.0, y=120.0, intensity=1.5, dry_run=True)),
         ):
             locked_ok = True
             try:
@@ -1190,7 +1193,52 @@ def verify_live_host(
             if (client_sc.get_telemetry().get("custom_shader") or {}).get("path") != cs_before:
                 raise AssertionError(f"{exe_path.name} rejected shader dry_run mutated active shader")
 
+            # Sprint 7 Wave A: enriched get_ecs_entity_summary + parameterized trigger_emitter + universal dry_run parity
+            sum_wave_a = client_sc.get_ecs_entity_summary()
+            for ek in ("custom_glsl_active", "weather_preset_id", "camera_zoom"):
+                if ek not in sum_wave_a:
+                    raise AssertionError(f"{exe_path.name} get_ecs_entity_summary missing '{ek}': {sum_wave_a}")
+            digest_u0 = str(sum_wave_a.get("fx_scene_digest") or "")
+            weather_u0 = str(client_sc.get_telemetry().get("active_weather") or "")
+            pass_u0 = int((client_sc.get_telemetry().get("hot_reload") or {}).get("dry_run_passed_count", 0))
+            rej_u0 = int((client_sc.get_telemetry().get("hot_reload") or {}).get("dry_run_rejected_count", 0))
+
+            dr_sl = client_sc.set_spot_light(entity_id=100099, x=144.0, y=40.0, intensity=2.0, dry_run=True)
+            dr_wt = client_sc.set_weather("stadium_snow", intensity=0.7, dry_run=True)
+            dr_em = client_sc.trigger_emitter("gold_spark_burst", x=180.0, y=96.0, intensity=2.0, dry_run=True)
+            if not (dr_sl.get("dry_run") and dr_wt.get("dry_run") and dr_em.get("dry_run")):
+                raise AssertionError(f"{exe_path.name} universal dry_run missing dry_run=True: sl={dr_sl} wt={dr_wt} em={dr_em}")
+            if str(client_sc.get_telemetry().get("active_weather") or "") != weather_u0:
+                raise AssertionError(f"{exe_path.name} set_weather(dry_run=True) mutated active_weather")
+            if str(client_sc.get_ecs_entity_summary().get("fx_scene_digest") or "") != digest_u0:
+                raise AssertionError(f"{exe_path.name} universal dry_run mutated fx_scene_digest")
+            pass_u1 = int((client_sc.get_telemetry().get("hot_reload") or {}).get("dry_run_passed_count", 0))
+            if pass_u1 != pass_u0 + 3:
+                raise AssertionError(f"{exe_path.name} expected +3 universal dry_run passes ({pass_u0}->{pass_u1})")
+
+            for bad_label, bad_call in (
+                ("bad_spot_intensity", lambda: client_sc.set_spot_light(intensity=99.0, dry_run=True)),
+                ("bad_weather_kind", lambda: client_sc.set_weather("invalid_storm", dry_run=True)),
+                ("bad_emitter_x", lambda: client_sc.trigger_emitter("gold_spark_burst", x=300.0, y=100.0, dry_run=True)),
+                ("bad_emitter_intensity", lambda: client_sc.trigger_emitter("gold_spark_burst", x=100.0, y=100.0, intensity=9.9, dry_run=True)),
+            ):
+                try:
+                    bad_call()
+                except studio.SupervisoryRpcError as exc:
+                    if exc.code != -32602:
+                        raise AssertionError(f"{exe_path.name} {bad_label} expected -32602, got {exc}") from exc
+                else:
+                    raise AssertionError(f"{exe_path.name} accepted invalid {bad_label}")
+            rej_u1 = int((client_sc.get_telemetry().get("hot_reload") or {}).get("dry_run_rejected_count", 0))
+            if rej_u1 != rej_u0 + 4:
+                raise AssertionError(f"{exe_path.name} expected +4 universal dry_run rejections ({rej_u0}->{rej_u1})")
+
+            em_live = client_sc.trigger_emitter("gold_spark_burst", x=200.0, y=112.0, intensity=2.0)
+            if not em_live.get("accepted") or abs(float(em_live.get("intensity", 0.0)) - 2.0) > 1e-3:
+                raise AssertionError(f"{exe_path.name} parameterized trigger_emitter failed: {em_live}")
+
             client_sc.reset_fx_scene()
+            results["universal_dry_run_and_emitter_overrides_verified"] = True
             results["dry_run_counters_verified"] = True
             results["dry_run_validation_supported"] = True
             results["ecs_entity_summary_supported"] = True
@@ -1896,6 +1944,42 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             self.assertEqual(hr["dry_run_passed_count"], 1)
             self.assertEqual(hr["dry_run_rejected_count"], 1)
             self.assertFalse(client.get_telemetry()["custom_shader"]["active"])
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint7_wave_a_emitter_overrides_and_universal_dry_run_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            ecs_sum = client.get_ecs_entity_summary()
+            for key in ("custom_glsl_active", "weather_preset_id", "camera_zoom"):
+                self.assertIn(key, ecs_sum)
+            pt0 = srv.ecs_particle_count
+            dr_sl = client.set_spot_light(x=128.0, y=32.0, dry_run=True)
+            dr_wt = client.set_weather("stadium_snow", intensity=0.6, dry_run=True)
+            dr_em = client.trigger_emitter("gold_spark_burst", x=180.0, y=96.0, intensity=2.0, dry_run=True)
+            self.assertTrue(dr_sl["dry_run"] and dr_wt["dry_run"] and dr_em["dry_run"])
+            self.assertEqual(srv.ecs_particle_count, pt0)
+            self.assertEqual(srv.active_weather, "clear")
+
+            with self.assertRaises(studio.SupervisoryRpcError) as bad_em:
+                client.trigger_emitter("gold_spark_burst", x=300.0, y=100.0, dry_run=True)
+            self.assertEqual(bad_em.exception.code, -32602)
+
+            live_em = client.trigger_emitter("gold_spark_burst", x=180.0, y=96.0, intensity=2.0)
+            self.assertTrue(live_em["accepted"])
+            self.assertGreater(srv.ecs_particle_count, pt0)
         finally:
             client.disconnect()
             srv.close()

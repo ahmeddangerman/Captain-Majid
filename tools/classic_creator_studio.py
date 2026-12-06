@@ -15779,6 +15779,43 @@ class LiveEngineSupervisorClient:
     def clear_point_lights(self, *, timeout: float = 1.5) -> dict[str, Any]:
         return self.call("clear_point_lights", {}, timeout=timeout)
 
+    def _call_spot_light(
+        self,
+        method: str,
+        *,
+        entity_id: int = 100000,
+        x: float = 128.0,
+        y: float = 24.0,
+        direction_rad: float = 1.5708,
+        cone_half_angle_rad: float = 0.45,
+        softness: float = 0.35,
+        range: float = 240.0,
+        intensity: float = 1.5,
+        r: float = 1.0,
+        g: float = 0.96,
+        b: float = 0.85,
+        active: bool = True,
+        dry_run: bool | None = None,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {
+            "entity_id": int(entity_id),
+            "x": float(x),
+            "y": float(y),
+            "direction_rad": float(direction_rad),
+            "cone_half_angle_rad": float(cone_half_angle_rad),
+            "softness": float(softness),
+            "range": float(range),
+            "intensity": float(intensity),
+            "r": float(r),
+            "g": float(g),
+            "b": float(b),
+            "active": bool(active),
+        }
+        if dry_run is not None:
+            params["dry_run"] = bool(dry_run)
+        return self.call(method, params, timeout=timeout)
+
     def spawn_spot_light(
         self,
         *,
@@ -15794,40 +15831,109 @@ class LiveEngineSupervisorClient:
         g: float = 0.96,
         b: float = 0.85,
         active: bool = True,
+        dry_run: bool | None = None,
         timeout: float = 1.5,
     ) -> dict[str, Any]:
-        return self.call(
+        return self._call_spot_light(
             "spawn_spot_light",
-            {
-                "entity_id": int(entity_id),
-                "x": float(x),
-                "y": float(y),
-                "direction_rad": float(direction_rad),
-                "cone_half_angle_rad": float(cone_half_angle_rad),
-                "softness": float(softness),
-                "range": float(range),
-                "intensity": float(intensity),
-                "r": float(r),
-                "g": float(g),
-                "b": float(b),
-                "active": bool(active),
-            },
+            entity_id=entity_id,
+            x=x,
+            y=y,
+            direction_rad=direction_rad,
+            cone_half_angle_rad=cone_half_angle_rad,
+            softness=softness,
+            range=range,
+            intensity=intensity,
+            r=r,
+            g=g,
+            b=b,
+            active=active,
+            dry_run=dry_run,
+            timeout=timeout,
+        )
+
+    def set_spot_light(
+        self,
+        *,
+        entity_id: int = 100000,
+        x: float = 128.0,
+        y: float = 24.0,
+        direction_rad: float = 1.5708,
+        cone_half_angle_rad: float = 0.45,
+        softness: float = 0.35,
+        range: float = 240.0,
+        intensity: float = 1.5,
+        r: float = 1.0,
+        g: float = 0.96,
+        b: float = 0.85,
+        active: bool = True,
+        dry_run: bool | None = None,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        return self._call_spot_light(
+            "set_spot_light",
+            entity_id=entity_id,
+            x=x,
+            y=y,
+            direction_rad=direction_rad,
+            cone_half_angle_rad=cone_half_angle_rad,
+            softness=softness,
+            range=range,
+            intensity=intensity,
+            r=r,
+            g=g,
+            b=b,
+            active=active,
+            dry_run=dry_run,
             timeout=timeout,
         )
 
     def clear_spot_lights(self, *, timeout: float = 1.5) -> dict[str, Any]:
         return self.call("clear_spot_lights", {}, timeout=timeout)
 
+    def _call_weather(
+        self,
+        method: str,
+        weather: str = "stadium_rain",
+        *,
+        intensity: float = 1.0,
+        dry_run: bool | None = None,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"weather": str(weather), "intensity": float(intensity)}
+        if dry_run is not None:
+            params["dry_run"] = bool(dry_run)
+        return self.call(method, params, timeout=timeout)
+
     def trigger_weather(
         self,
         weather: str = "stadium_rain",
         *,
         intensity: float = 1.0,
+        dry_run: bool | None = None,
         timeout: float = 1.5,
     ) -> dict[str, Any]:
-        return self.call(
+        return self._call_weather(
             "trigger_weather",
-            {"weather": str(weather), "intensity": float(intensity)},
+            weather=weather,
+            intensity=intensity,
+            dry_run=dry_run,
+            timeout=timeout,
+        )
+
+    def set_weather(
+        self,
+        weather: str = "stadium_rain",
+        *,
+        intensity: float = 1.0,
+        dry_run: bool | None = None,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        return self._call_weather(
+            "set_weather",
+            weather=weather,
+            intensity=intensity,
+            dry_run=dry_run,
             timeout=timeout,
         )
 
@@ -15961,23 +16067,77 @@ class LiveEngineSupervisorClient:
                 return {}
             raise
 
+    def _call_trigger_emitter(
+        self,
+        method: str,
+        emitter_id: str,
+        *,
+        id_key: str,
+        x: float | None = None,
+        y: float | None = None,
+        intensity: float | None = None,
+        attached_player_id: int | None = None,
+        dry_run: bool | None = None,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {id_key: str(emitter_id)}
+        if x is not None:
+            params["x"] = float(x)
+        if y is not None:
+            params["y"] = float(y)
+        if intensity is not None:
+            params["intensity"] = float(intensity)
+        if attached_player_id is not None:
+            params["attached_player_id"] = int(attached_player_id)
+        if dry_run is not None:
+            params["dry_run"] = bool(dry_run)
+        return self.call(method, params, timeout=timeout)
+
     def trigger_particle_emitter(
         self,
         emitter_id: str,
         *,
         x: float = 128.0,
         y: float = 120.0,
+        intensity: float | None = None,
         attached_player_id: int | None = None,
+        dry_run: bool | None = None,
         timeout: float = 1.5,
     ) -> dict[str, Any]:
-        params: dict[str, Any] = {
-            "emitter_id": str(emitter_id),
-            "x": float(x),
-            "y": float(y),
-        }
-        if attached_player_id is not None:
-            params["attached_player_id"] = int(attached_player_id)
-        return self.call("trigger_particle_emitter", params, timeout=timeout)
+        return self._call_trigger_emitter(
+            "trigger_particle_emitter",
+            emitter_id,
+            id_key="emitter_id",
+            x=x,
+            y=y,
+            intensity=intensity,
+            attached_player_id=attached_player_id,
+            dry_run=dry_run,
+            timeout=timeout,
+        )
+
+    def trigger_emitter(
+        self,
+        emitter_id: str,
+        *,
+        x: float | None = None,
+        y: float | None = None,
+        intensity: float | None = None,
+        attached_player_id: int | None = None,
+        dry_run: bool | None = None,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        return self._call_trigger_emitter(
+            "trigger_emitter",
+            emitter_id,
+            id_key="id",
+            x=x,
+            y=y,
+            intensity=intensity,
+            attached_player_id=attached_player_id,
+            dry_run=dry_run,
+            timeout=timeout,
+        )
 
     def list_pitch_zones(self, *, timeout: float = 1.5) -> dict[str, Any]:
         try:
@@ -24561,10 +24721,30 @@ def _qt_types():
             self.emitter_combo.addItem("(no emitter profiles)", None)
             self.fire_emitter_button = QPushButton("Fire Emitter")
             self.fire_emitter_button.clicked.connect(lambda: self.fire_selected_emitter())
+            self.dry_run_emitter_button = QPushButton("Dry-Run Emitter")
+            self.dry_run_emitter_button.clicked.connect(lambda: self.fire_selected_emitter(dry_run=True))
+            self.dry_run_fx_toggle = QCheckBox("Dry-Run FX")
+            self.dry_run_fx_toggle.setToolTip(
+                "Validate SpotLight2D, Weather, and Emitter actions with dry_run=true without mutating live FX."
+            )
             emitter_row.addWidget(QLabel("Emitter"))
             emitter_row.addWidget(self.emitter_combo, 1)
             emitter_row.addWidget(self.fire_emitter_button)
+            emitter_row.addWidget(self.dry_run_emitter_button)
+            emitter_row.addWidget(self.dry_run_fx_toggle)
             ctrl_layout.addLayout(emitter_row)
+
+            emitter_ovr_row = QHBoxLayout()
+            self.emitter_x_spin = self._make_float_spin(-1.0, 255.0, -1.0, 4.0)
+            self.emitter_x_spin.setSpecialValueText("default")
+            self.emitter_y_spin = self._make_float_spin(-1.0, 255.0, -1.0, 4.0)
+            self.emitter_y_spin.setSpecialValueText("default")
+            self.emitter_intensity_spin = self._make_float_spin(0.1, 4.0, 1.0, 0.1)
+            emitter_ovr_row.addWidget(QLabel("Override X/Y/Int"))
+            emitter_ovr_row.addWidget(self.emitter_x_spin)
+            emitter_ovr_row.addWidget(self.emitter_y_spin)
+            emitter_ovr_row.addWidget(self.emitter_intensity_spin)
+            ctrl_layout.addLayout(emitter_ovr_row)
 
             # Shader Preset & Boss Moment Archetype
             sh_row = QHBoxLayout()
@@ -24795,6 +24975,10 @@ def _qt_types():
             has_emitters = len(self._emitter_profiles) > 0
             self.emitter_combo.setEnabled(can_mutate and has_emitters)
             self.fire_emitter_button.setEnabled(can_mutate and has_emitters)
+            self.dry_run_emitter_button.setEnabled(can_mutate and has_emitters)
+            self.emitter_x_spin.setEnabled(can_mutate and has_emitters)
+            self.emitter_y_spin.setEnabled(can_mutate and has_emitters)
+            self.emitter_intensity_spin.setEnabled(can_mutate and has_emitters)
             if not connected:
                 self.lock_banner.setText("Disconnected: connect to inspect live engine telemetry.")
                 self.lock_banner.setStyleSheet("padding: 4px; border: 1px solid #555; background: #1d2228;")
@@ -25063,6 +25247,10 @@ def _qt_types():
             self.ecs_inspector_label.setText("ECS Scene & Manifest: -")
             self.ecs_inspector_label.setToolTip("")
             self.dry_run_status_label.setText("Dry-Run: -")
+            self.dry_run_fx_toggle.setChecked(False)
+            self.emitter_x_spin.setValue(-1.0)
+            self.emitter_y_spin.setValue(-1.0)
+            self.emitter_intensity_spin.setValue(1.0)
             self.shader_uniforms_label.setText("Uniforms & Emitters: -")
             self.pitch_zones_label.setText("PitchZones: -")
             self.health_summary_label.setText("Health: -")
@@ -25473,12 +25661,23 @@ def _qt_types():
                 occ = ecs_sum.get("occupancy_pct") if isinstance(ecs_sum.get("occupancy_pct"), dict) else {}
                 em = ecs_sum.get("emitters") if isinstance(ecs_sum.get("emitters"), dict) else {}
                 sum_digest_full = str(ecs_sum.get("fx_scene_digest") or "").strip()
+                extra_sum = ""
+                if (
+                    "custom_glsl_active" in ecs_sum
+                    or "weather_preset_id" in ecs_sum
+                    or "camera_zoom" in ecs_sum
+                ):
+                    extra_sum = (
+                        f" glsl={1 if bool(ecs_sum.get('custom_glsl_active', False)) else 0}"
+                        f" wp={int(ecs_sum.get('weather_preset_id', 0) or 0)}"
+                        f" cz={float(ecs_sum.get('camera_zoom', 1.0) or 1.0):.2f}"
+                    )
                 parts.append(
                     f"Summary: att={int(em.get('player_attached_count', 0) or 0)}/{int(em.get('active_emitters', 0) or 0)} "
                     f"occ(pt/sw/pl)={float(occ.get('particles', 0.0) or 0.0):.0f}%/"
                     f"{float(occ.get('shockwaves', 0.0) or 0.0):.0f}%/"
                     f"{float(occ.get('point_lights', 0.0) or 0.0):.0f}% "
-                    f"digest={sum_digest_full[:8] if sum_digest_full else '-'}"
+                    f"digest={sum_digest_full[:8] if sum_digest_full else '-'}{extra_sum}"
                 )
             tooltip_parts: list[str] = []
             if sum_digest_full:
@@ -25583,6 +25782,10 @@ def _qt_types():
             can_emit = self.controls_group.isEnabled() and len(valid_profiles) > 0
             self.emitter_combo.setEnabled(can_emit)
             self.fire_emitter_button.setEnabled(can_emit)
+            self.dry_run_emitter_button.setEnabled(can_emit)
+            self.emitter_x_spin.setEnabled(can_emit)
+            self.emitter_y_spin.setEnabled(can_emit)
+            self.emitter_intensity_spin.setEnabled(can_emit)
 
         def _update_pitch_zones_label(self, res: dict[str, Any] | None) -> None:
             if not res:
@@ -25753,8 +25956,19 @@ def _qt_types():
         def clear_point_lights(self) -> dict[str, Any] | None:
             return self._run_mutation("clear_point_lights", self.client.clear_point_lights)
 
-        def spawn_spot_light_preset(self) -> dict[str, Any] | None:
-            return self._run_mutation(
+        def _record_universal_dry_run_result(self, label: str, res: dict[str, Any] | None) -> None:
+            if res is not None:
+                self.refresh_telemetry()
+                self.dry_run_status_label.setText(
+                    f"Dry-Run {label} PASS (accepted={bool(res.get('accepted', False))}, no live state mutated)"
+                )
+            elif self.last_error_text:
+                self.refresh_telemetry()
+                self.dry_run_status_label.setText(f"Dry-Run {label} FAIL: {self.last_error_text}")
+
+        def spawn_spot_light_preset(self, *, dry_run: bool | None = None) -> dict[str, Any] | None:
+            eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
+            res = self._run_mutation(
                 "spawn_spot_light",
                 lambda: self.client.spawn_spot_light(
                     entity_id=self.pl_entity_spin.value(),
@@ -25765,19 +25979,37 @@ def _qt_types():
                     softness=0.35,
                     range=max(120.0, self.pl_radius_spin.value() * 2.0),
                     intensity=self.pl_intensity_spin.value(),
+                    dry_run=True if eff_dry else None,
                 ),
             )
+            if eff_dry:
+                self._record_universal_dry_run_result("SpotLight2D", res)
+            return res
 
         def clear_spot_lights(self) -> dict[str, Any] | None:
             return self._run_mutation("clear_spot_lights", self.client.clear_spot_lights)
 
-        def trigger_weather_preset(self, weather: str = "stadium_rain", *, intensity: float = 1.0) -> dict[str, Any] | None:
+        def trigger_weather_preset(
+            self,
+            weather: str = "stadium_rain",
+            *,
+            intensity: float = 1.0,
+            dry_run: bool | None = None,
+        ) -> dict[str, Any] | None:
             wmode = str(weather or "clear")
             eff_int = 0.0 if wmode == "clear" else float(intensity)
+            eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
             res = self._run_mutation(
                 "trigger_weather",
-                lambda: self.client.trigger_weather(wmode, intensity=eff_int),
+                lambda: self.client.trigger_weather(
+                    wmode,
+                    intensity=eff_int,
+                    dry_run=True if eff_dry else None,
+                ),
             )
+            if eff_dry:
+                self._record_universal_dry_run_result(f"Weather ({wmode})", res)
+                return res
             if res is not None and res.get("accepted"):
                 self.boss_banner_label.setText(f"Weather active: {res.get('weather', wmode)} (intensity={eff_int:.2f})")
                 self.boss_banner_label.setStyleSheet(
@@ -25805,23 +26037,33 @@ def _qt_types():
             *,
             x: float | None = None,
             y: float | None = None,
+            intensity: float | None = None,
             attached_player_id: int | None = None,
+            dry_run: bool | None = None,
         ) -> dict[str, Any] | None:
             eid = self.emitter_combo.currentData()
             if not eid:
-                self.status_label.setText("trigger_particle_emitter: no emitter profile loaded")
+                self.status_label.setText("trigger_emitter: no emitter profile loaded")
                 return None
-            ex = self.pb_x_spin.value() if x is None else float(x)
-            ey = self.pb_y_spin.value() if y is None else float(y)
+            eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
+            eff_x = (None if self.emitter_x_spin.value() < 0.0 else float(self.emitter_x_spin.value())) if x is None else float(x)
+            eff_y = (None if self.emitter_y_spin.value() < 0.0 else float(self.emitter_y_spin.value())) if y is None else float(y)
+            spin_int = float(self.emitter_intensity_spin.value())
+            eff_int = (None if abs(spin_int - 1.0) < 1e-6 else spin_int) if intensity is None else float(intensity)
             res = self._run_mutation(
-                "trigger_particle_emitter",
-                lambda: self.client.trigger_particle_emitter(
+                "trigger_emitter",
+                lambda: self.client.trigger_emitter(
                     str(eid),
-                    x=ex,
-                    y=ey,
+                    x=eff_x,
+                    y=eff_y,
+                    intensity=eff_int,
                     attached_player_id=attached_player_id,
+                    dry_run=True if eff_dry else None,
                 ),
             )
+            if eff_dry:
+                self._record_universal_dry_run_result(f"Emitter ({eid})", res)
+                return res
             if res is not None:
                 self.refresh_scene_inspector()
             return res

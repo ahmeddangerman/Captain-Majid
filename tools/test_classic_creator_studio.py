@@ -4556,6 +4556,15 @@ class _MockSupervisoryRpcServer:
                                         else dict(self.render_layers)
                                     ),
                                     "fx_scene_digest": self._fx_scene_digest(),
+                                    **({
+                                        "custom_glsl_active": False if self.original_rules_locked else bool(self.custom_shader_active),
+                                        "weather_preset_id": 0 if self.original_rules_locked else (
+                                            ["clear", "stadium_rain", "dusk_floodlights", "golden_overdrive", "stadium_snow", "dusk_sunset", "night_championship"].index(self.active_weather)
+                                            if self.active_weather in ("clear", "stadium_rain", "dusk_floodlights", "golden_overdrive", "stadium_snow", "dusk_sunset", "night_championship")
+                                            else 0
+                                        ),
+                                        "camera_zoom": 1.0 if self.original_rules_locked else float(self.camera_zoom),
+                                    } if self.include_wave_d else {}),
                                 }}
                         elif method == "get_replay_fx_keyframes":
                             if not self.supports_sprint3_wave_b:
@@ -4866,8 +4875,10 @@ class _MockSupervisoryRpcServer:
                             "spawn_point_light",
                             "clear_point_lights",
                             "spawn_spot_light",
+                            "set_spot_light",
                             "clear_spot_lights",
                             "trigger_weather",
+                            "set_weather",
                             "trigger_particle_burst",
                             "set_shader_preset",
                             "set_custom_shader",
@@ -4877,6 +4888,7 @@ class _MockSupervisoryRpcServer:
                             "clear_camera_override",
                             "reset_fx_scene",
                             "trigger_particle_emitter",
+                            "trigger_emitter",
                             "set_pitch_zone",
                             "clear_pitch_zones",
                             "set_render_layers",
@@ -4887,7 +4899,7 @@ class _MockSupervisoryRpcServer:
                                     "code": -32001,
                                     "message": "Locked out in Classic Original gameplay rules mode",
                                 }}
-                            elif method in ("set_camera_override", "clear_camera_override", "reset_fx_scene", "trigger_particle_emitter", "set_pitch_zone", "clear_pitch_zones", "set_render_layers", "reset_profiler_metrics") and not self.supports_sprint3_wave_b:
+                            elif method in ("set_camera_override", "clear_camera_override", "reset_fx_scene", "trigger_particle_emitter", "trigger_emitter", "set_pitch_zone", "clear_pitch_zones", "set_render_layers", "reset_profiler_metrics") and not self.supports_sprint3_wave_b:
                                 resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
                             elif method == "set_pitch_zone":
                                 zid = str(params.get("id") or "")
@@ -4913,17 +4925,86 @@ class _MockSupervisoryRpcServer:
                             elif method == "clear_pitch_zones":
                                 self.pitch_zones = []
                                 resp = {"jsonrpc": "2.0", "id": rid, "result": {"accepted": True, "cleared": True}}
-                            elif method == "trigger_particle_emitter":
-                                eid = str(params.get("emitter_id") or "")
-                                known = {str(pf["id"]) for pf in self.emitter_profiles}
-                                if not eid or eid not in known:
-                                    resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"Unknown emitter_id: {eid}"}}
+                            elif method in ("trigger_particle_emitter", "trigger_emitter"):
+                                if "dry_run" in params and not isinstance(params.get("dry_run"), bool):
+                                    self.dry_run_rejected_count += 1
+                                    resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"{method} dry_run must be a boolean"}}
                                 else:
-                                    self.ecs_particle_count += 24
-                                    resp = {"jsonrpc": "2.0", "id": rid, "result": {
-                                        "accepted": True,
-                                        "emitter_id": eid,
-                                    }}
+                                    is_dry_run = bool(params.get("dry_run", False))
+                                    bounded_pitch = method == "trigger_emitter"
+                                    min_c, max_c = (0.0, 255.0) if bounded_pitch else (-4096.0, 4096.0)
+                                    eid = str(params.get("id") or params.get("emitter_id") or "")
+                                    known = {str(pf["id"]) for pf in self.emitter_profiles}
+                                    em_err = ""
+                                    if not eid or eid not in known:
+                                        em_err = f"Unknown emitter_id: {eid}"
+                                    for ckey in ("x", "y"):
+                                        if not em_err and ckey in params and params[ckey] is not None:
+                                            cv = params[ckey]
+                                            if isinstance(cv, bool) or not isinstance(cv, (int, float)) or not (min_c <= float(cv) <= max_c):
+                                                em_err = f"{method} {ckey} out of range"
+                                    eff_int = 1.0
+                                    if not em_err and "intensity" in params and params["intensity"] is not None:
+                                        iv = params["intensity"]
+                                        if isinstance(iv, bool) or not isinstance(iv, (int, float)) or not (0.1 <= float(iv) <= 4.0):
+                                            em_err = f"{method} intensity must be number in 0.1..4.0"
+                                        else:
+                                            eff_int = float(iv)
+                                    if em_err:
+                                        if is_dry_run or "dry_run" in params:
+                                            self.dry_run_rejected_count += 1
+                                        resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": em_err}}
+                                    elif is_dry_run:
+                                        self.dry_run_passed_count += 1
+                                        resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                            "ok": True,
+                                            "accepted": False,
+                                            "dry_run": True,
+                                            "id": eid,
+                                            "emitter_id": eid,
+                                            "intensity": eff_int,
+                                        }}
+                                    else:
+                                        self.ecs_particle_count += max(1, int(round(24 * eff_int)))
+                                        resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                            "accepted": True,
+                                            "id": eid,
+                                            "emitter_id": eid,
+                                            "intensity": eff_int,
+                                        }}
+                            elif method in ("spawn_spot_light", "set_spot_light"):
+                                if "dry_run" in params and not isinstance(params.get("dry_run"), bool):
+                                    self.dry_run_rejected_count += 1
+                                    resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"{method} dry_run must be a boolean"}}
+                                else:
+                                    is_dry_run = bool(params.get("dry_run", False))
+                                    sl_x = params.get("x", 128.0)
+                                    sl_y = params.get("y", 24.0)
+                                    sl_int = params.get("intensity", 1.5)
+                                    sl_rng = params.get("range", 240.0)
+                                    bad_sl = (
+                                        isinstance(sl_x, bool) or not isinstance(sl_x, (int, float)) or not (-4096.0 <= float(sl_x) <= 4096.0)
+                                        or isinstance(sl_y, bool) or not isinstance(sl_y, (int, float)) or not (-4096.0 <= float(sl_y) <= 4096.0)
+                                        or isinstance(sl_int, bool) or not isinstance(sl_int, (int, float)) or not (0.0 <= float(sl_int) <= 8.0)
+                                        or isinstance(sl_rng, bool) or not isinstance(sl_rng, (int, float)) or not (1.0 <= float(sl_rng) <= 2048.0)
+                                    )
+                                    if bad_sl:
+                                        if is_dry_run or "dry_run" in params:
+                                            self.dry_run_rejected_count += 1
+                                        resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "Invalid SpotLight2D parameters"}}
+                                    elif is_dry_run:
+                                        self.dry_run_passed_count += 1
+                                        resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                            "ok": True,
+                                            "accepted": False,
+                                            "dry_run": True,
+                                            "entity_id": int(params.get("entity_id", 100000)),
+                                            "x": float(sl_x),
+                                            "y": float(sl_y),
+                                            "intensity": float(sl_int),
+                                        }}
+                                    else:
+                                        resp = {"jsonrpc": "2.0", "id": rid, "result": {"accepted": True}}
                             elif method == "set_camera_override":
                                 z = float(params.get("zoom", 1.0))
                                 px = float(params.get("pan_x", 0.0))
@@ -5099,13 +5180,39 @@ class _MockSupervisoryRpcServer:
                                     "accepted": True,
                                     "cleared": True,
                                 }}
-                            elif method == "trigger_weather":
-                                wkind = str(params.get("weather") or "clear")
-                                self.active_weather = wkind
-                                resp = {"jsonrpc": "2.0", "id": rid, "result": {
-                                    "accepted": True,
-                                    "weather": wkind,
-                                }}
+                            elif method in ("trigger_weather", "set_weather"):
+                                if "dry_run" in params and not isinstance(params.get("dry_run"), bool):
+                                    self.dry_run_rejected_count += 1
+                                    resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"{method} dry_run must be a boolean"}}
+                                else:
+                                    is_dry_run = bool(params.get("dry_run", False))
+                                    wkind = str(params.get("weather") or "")
+                                    wint = params.get("intensity", 1.0)
+                                    valid_w = (
+                                        wkind in ("clear", "stadium_rain", "dusk_floodlights", "golden_overdrive", "stadium_snow", "dusk_sunset", "night_championship")
+                                        and not isinstance(wint, bool)
+                                        and isinstance(wint, (int, float))
+                                        and (0.0 <= float(wint) <= 1.0)
+                                    )
+                                    if not valid_w:
+                                        if is_dry_run or "dry_run" in params:
+                                            self.dry_run_rejected_count += 1
+                                        resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"Invalid weather params: {wkind}"}}
+                                    elif is_dry_run:
+                                        self.dry_run_passed_count += 1
+                                        resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                            "ok": True,
+                                            "accepted": False,
+                                            "dry_run": True,
+                                            "weather": wkind,
+                                            "intensity": float(wint),
+                                        }}
+                                    else:
+                                        self.active_weather = wkind
+                                        resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                            "accepted": True,
+                                            "weather": wkind,
+                                        }}
                             elif method == "trigger_boss_moment":
                                 arch = str(params.get("archetype") or "overdrive_aura")
                                 banner = studio.SUPERVISORY_BOSS_ARCHETYPE_BANNERS.get(
@@ -9475,6 +9582,97 @@ class QtSmokeTests(unittest.TestCase):
             sw.disconnect_client()
             self.assertIsNone(sw._last_replay_fx_sequence)
             self.assertEqual(sw._replay_fx_delta_keyframes, [])
+            srv.close()
+
+    def test_qt_sprint7_wave_a_emitter_overrides_and_universal_dry_run(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+
+        # Classic Original mode lockout checks for universal dry_run & parameterized emitter controls
+        srv_orig = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client_orig = studio.LiveEngineSupervisorClient()
+        try:
+            client_orig.connect("127.0.0.1", srv_orig.port)
+            for fn in (
+                lambda: client_orig.set_spot_light(x=128.0, y=32.0, dry_run=True),
+                lambda: client_orig.set_weather("stadium_rain", intensity=0.8, dry_run=True),
+                lambda: client_orig.trigger_emitter("gold_spark_burst", x=100.0, y=100.0, intensity=1.5, dry_run=True),
+            ):
+                with self.assertRaises(studio.SupervisoryRpcError) as lock_ctx:
+                    fn()
+                self.assertTrue(lock_ctx.exception.is_original_locked_out)
+        finally:
+            client_orig.disconnect()
+            srv_orig.close()
+
+        # Modern Rebirth host -> enriched inspector + override spinboxes + universal dry_run parity
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            self.app.processEvents()
+
+            self.assertIn("glsl=0 wp=0 cz=1.00", sw.ecs_inspector_label.text())
+            self.assertEqual(sw.emitter_x_spin.specialValueText(), "default")
+            self.assertEqual(sw.emitter_y_spin.specialValueText(), "default")
+            digest0 = srv._fx_scene_digest()
+            pt0 = srv.ecs_particle_count
+            weather0 = srv.active_weather
+
+            # Toggle Dry-Run FX mode -> SpotLight2D, Weather, and Emitter validate without mutating live FX
+            sw.dry_run_fx_toggle.setChecked(True)
+            sw.emitter_combo.setCurrentIndex(1)
+            sw.emitter_x_spin.setValue(180.0)
+            sw.emitter_y_spin.setValue(96.0)
+            sw.emitter_intensity_spin.setValue(2.0)
+
+            r_sl = sw.spawn_spot_light_preset()
+            self.assertTrue(r_sl and r_sl["dry_run"])
+            self.assertIn("Dry-Run SpotLight2D PASS", sw.dry_run_status_label.text())
+
+            r_w = sw.trigger_weather_preset("stadium_rain", intensity=0.75)
+            self.assertTrue(r_w and r_w["dry_run"])
+            self.assertEqual(srv.active_weather, weather0)
+
+            r_em = sw.fire_selected_emitter()
+            self.assertTrue(r_em and r_em["dry_run"])
+            self.assertEqual(srv.ecs_particle_count, pt0)
+            self.assertEqual(srv._fx_scene_digest(), digest0)
+            self.assertGreaterEqual(srv.dry_run_passed_count, 3)
+
+            # Live trigger_emitter with non-default overrides increments particles proportionally
+            sw.dry_run_fx_toggle.setChecked(False)
+            live_em = sw.fire_selected_emitter()
+            self.assertTrue(live_em and live_em["accepted"])
+            self.assertAlmostEqual(float(live_em["intensity"]), 2.0, places=2)
+            self.assertEqual(srv.ecs_particle_count, pt0 + 48)
+            em_reqs = [r for r in srv.received_requests if r.get("method") == "trigger_emitter" and not r.get("params", {}).get("dry_run")]
+            self.assertEqual(em_reqs[-1]["params"]["x"], 180.0)
+            self.assertEqual(em_reqs[-1]["params"]["y"], 96.0)
+            self.assertEqual(em_reqs[-1]["params"]["intensity"], 2.0)
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            self.assertFalse(sw.dry_run_fx_toggle.isChecked())
+            self.assertEqual(sw.emitter_x_spin.value(), -1.0)
             srv.close()
 
 
