@@ -19,6 +19,7 @@
 #include "captain/classic_result.hpp"
 #include "captain/special_move_selection.hpp"
 #include "captain/special_move_session.hpp"
+#include "captain/contact_prelude.hpp"
 
 #include <array>
 #include <charconv>
@@ -619,6 +620,82 @@ bool research_output(const std::string& command, std::istringstream& stream, std
             inspected.inspection ? inspected.inspection->flags : 0u,
             normalized});
         return true;
+    }
+    if (command == "contactprelude") {
+        std::array<std::uint32_t, 63> v{};
+        std::string token;
+        for (std::size_t i = 0; i < v.size(); ++i) {
+            const std::uint32_t max_val = (i == 5u) ? 65535u : 255u;
+            if (!(stream >> token) || !number(token, v[i]) || v[i] > max_val) return false;
+        }
+        if (stream >> token) return false;
+
+        auto in = std::make_unique<captain::ContactPreludeInput>();
+        in->state.field.side = static_cast<std::uint8_t>(v[0]);
+        in->state.field.ball_owner = static_cast<std::uint8_t>(v[1]);
+        in->defender_id = static_cast<std::uint8_t>(v[2]);
+        in->defense_action = static_cast<std::uint8_t>(v[3]);
+        in->affect_defender = v[4] != 0u;
+        in->state.clock.remaining = static_cast<std::uint16_t>(v[5]);
+        in->state.clock.extra_time = static_cast<std::uint8_t>(v[6]);
+        in->state.clock.flags = static_cast<std::uint8_t>(v[7]);
+        in->state.clock.script_flags = static_cast<std::uint8_t>(v[8]);
+        in->state.clock.ball_mode = static_cast<std::uint8_t>(v[9]);
+        in->state.field.random_first = static_cast<std::uint8_t>(v[10]);
+        if (in->state.field.ball_owner != 0u && in->state.field.ball_owner != 11u &&
+            in->state.field.ball_owner <= 21u) {
+            in->state.field.motion[captain::field_motion_index(in->state.field.ball_owner)].status =
+                static_cast<std::uint8_t>(v[11]);
+        }
+        if (in->defender_id != 0u && in->defender_id != 11u && in->defender_id <= 21u) {
+            in->state.field.motion[captain::field_motion_index(in->defender_id)].status =
+                static_cast<std::uint8_t>(v[12]);
+        }
+        in->state.field.keepers[0] = {0u, static_cast<std::uint8_t>(v[14]), static_cast<std::uint8_t>(v[15]),
+            static_cast<std::uint8_t>(v[13])};
+        in->state.field.keepers[1] = {0u, static_cast<std::uint8_t>(v[17]), static_cast<std::uint8_t>(v[18]),
+            static_cast<std::uint8_t>(v[16])};
+        in->state.shared_recovery_flags = static_cast<std::uint8_t>(v[19]);
+        in->state.shared_recovery_timer = static_cast<std::uint8_t>(v[20]);
+        in->state.field.elapsed = static_cast<std::uint8_t>(v[21]);
+
+        captain::ContactPreludeContent content{};
+        for (std::size_t i = 0; i < 14u; ++i) content.field_elapsed[i] = static_cast<std::uint8_t>(v[22u + i]);
+        for (std::size_t i = 0; i < 14u; ++i) content.keeper_elapsed[i] = static_cast<std::uint8_t>(v[36u + i]);
+        for (std::size_t i = 0; i < 7u; ++i) content.defender_status[i] = static_cast<std::uint8_t>(v[50u + i]);
+        std::array<std::uint8_t, 6> empty_elapsed{};
+        for (std::size_t i = 0; i < 6u; ++i) empty_elapsed[i] = static_cast<std::uint8_t>(v[57u + i]);
+
+        try {
+            const auto r = captain::apply_contact_prelude(*in, content, empty_elapsed);
+            const unsigned out_owner_status =
+                (r.state.field.ball_owner != 0u && r.state.field.ball_owner != 11u)
+                    ? r.state.field.motion[captain::field_motion_index(r.state.field.ball_owner)].status
+                    : 0u;
+            const unsigned out_def_status =
+                (in->defender_id != 0u && in->defender_id != 11u)
+                    ? r.state.field.motion[captain::field_motion_index(in->defender_id)].status
+                    : 0u;
+            output = format_fields(std::array<unsigned, 17>{
+                r.elapsed_step,
+                out_owner_status,
+                out_def_status,
+                r.state.field.keepers[0].stun,
+                r.state.field.keepers[0].penalty_duration,
+                r.state.field.keepers[0].penalty,
+                r.state.field.keepers[1].stun,
+                r.state.field.keepers[1].penalty_duration,
+                r.state.field.keepers[1].penalty,
+                r.state.shared_recovery_flags,
+                r.state.shared_recovery_timer,
+                r.clock.state.remaining,
+                r.clock.state.extra_time,
+                r.clock.state.flags,
+                r.clock.state.script_flags,
+                r.clock.state.ball_mode,
+                r.state.field.elapsed});
+            return true;
+        } catch (const std::invalid_argument&) { return false; }
     }
     if (command == "skill") {
         std::array<std::uint32_t, 3> v{};
