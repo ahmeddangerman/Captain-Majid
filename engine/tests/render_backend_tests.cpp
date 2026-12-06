@@ -1477,6 +1477,55 @@ void test_real_hardware_gpu_opengl33_if_available() {
                   px_fog_zero.g == px_fog_flat_clear.g &&
                   px_fog_zero.b == px_fog_flat_clear.b,
                 "real GPU modulates HD-2D horizon fog from ambient rig (night/sunset/overcast) and bypasses at zero density");
+
+            // Sprint 16 Wave D: Full-stack live GPU determinism regression (Bloom/CRT + HD-2D + shadow/Y-depth + sunset_amber fog + flat restore).
+            auto render_full_s16d_gpu = [&]() -> std::vector<std::uint8_t> {
+                ClassicShaderPreset bloom_crt = builtin_classic_shader_preset(ClassicShaderPresetId::crt_aperture_grille);
+                bloom_crt.bloom_strength = 0.60f;
+                bloom_crt.vignette_strength = 0.30f;
+                check(gpu.set_shader_preset(bloom_crt),
+                    "real GPU sets bloom/vignette CRT preset for Sprint 16 D regression");
+                const AmbientLightRigPreset rig = make_ambient_light_rig_preset(AmbientLightRigPresetId::sunset_amber);
+                EnvironmentLightingState env{};
+                env.ambient_r = rig.ambient_r;
+                env.ambient_g = rig.ambient_g;
+                env.ambient_b = rig.ambient_b;
+                env.ambient_intensity = rig.ambient_intensity;
+                env.desaturate = rig.desaturate;
+                RenderPerspectiveCameraSpec cam = make_hd2d_camera_preset(Hd2dCameraPresetId::hd2d_diorama);
+                scratch.begin_frame();
+                RenderCommandList c(scratch);
+                c.push_clear(ClassicRgbaColor{50u, 115u, 55u, 255u});
+                c.push_environment_lighting(env);
+                c.push_perspective_camera(cam);
+                c.push_sprite_quad(RenderSpriteQuadPayload{
+                    64.0f, 88.0f, 16.0f, 16.0f, 8.0f, 8.0f, 1u,
+                    ClassicRgbaColor{230u, 40u, 40u, 255u}, 0u, false, false}, 2u);
+                c.push_sprite_quad(RenderSpriteQuadPayload{
+                    64.0f, 76.0f, 16.0f, 16.0f, 8.0f, 8.0f, 2u,
+                    ClassicRgbaColor{40u, 210u, 50u, 255u}, 1u, false, false}, 2u);
+                c.push_sprite_quad(RenderSpriteQuadPayload{
+                    32.0f, 88.0f, 16.0f, 16.0f, 8.0f, 8.0f, 3u,
+                    ClassicRgbaColor{240u, 240u, 240u, 255u}, 0u, false, false}, 2u);
+                check(gpu.execute(c) && gpu.last_gl_error() == 0u && gpu.last_hd2d_shadow_count() == 3u,
+                    "real GPU renders full Sprint 16 D scene cleanly");
+                std::vector<std::uint8_t> out = gpu.present_surface()->pixels;
+                scratch.end_frame();
+                return out;
+            };
+            const std::vector<std::uint8_t> gpu_d1 = render_full_s16d_gpu();
+            const std::vector<std::uint8_t> gpu_d2 = render_full_s16d_gpu();
+            check(gpu_d1 == gpu_d2,
+                "real GPU produces bit-identical full-stack Sprint 16 D output across repeated runs");
+
+            check(gpu.set_shader_preset(builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel)),
+                "real GPU restores crisp_pixel after Sprint 16 D check");
+            scratch.begin_frame();
+            RenderCommandList cmds_flat_restore(scratch);
+            cmds_flat_restore.push_clear(ClassicRgbaColor{50u, 115u, 55u, 255u});
+            check(gpu.execute(cmds_flat_restore) && gpu.last_gl_error() == 0u && gpu.last_hd2d_shadow_count() == 0u,
+                "real GPU restores flat 2D pass with 0 HD-2D shadows cleanly");
+            scratch.end_frame();
         }
 
         std::cout << "[GPU_GL33_PASS] " << gpu.capabilities().diagnostic << "\n";
@@ -1997,6 +2046,70 @@ void test_sprint16_wave_c_horizon_fog_ambient_rig_tint() {
     }
 }
 
+void test_sprint16_wave_d_sw_gl33_determinism_regression() {
+    auto run_twice = [](bool use_gl_fallback) {
+        auto make_be = [&]() -> std::unique_ptr<IRenderBackend> {
+            if (use_gl_fallback) {
+                return std::make_unique<OpenGl33RenderBackend>();
+            }
+            return std::make_unique<SoftwareRenderBackend>();
+        };
+        auto be = make_be();
+        check(be->initialize(128, 128, ClassicPixelFormat::rgba8888),
+            "Sprint 16 D backend initializes cleanly");
+        ClassicShaderPreset bloom_crt = builtin_classic_shader_preset(ClassicShaderPresetId::crt_aperture_grille);
+        bloom_crt.bloom_strength = 0.60f;
+        bloom_crt.vignette_strength = 0.30f;
+        check(be->set_shader_preset(bloom_crt),
+            "Sprint 16 D backend applies Bloom/CRT preset cleanly");
+
+        const AmbientLightRigPreset rig = make_ambient_light_rig_preset(AmbientLightRigPresetId::sunset_amber);
+        EnvironmentLightingState env{};
+        env.ambient_r = rig.ambient_r;
+        env.ambient_g = rig.ambient_g;
+        env.ambient_b = rig.ambient_b;
+        env.ambient_intensity = rig.ambient_intensity;
+        env.desaturate = rig.desaturate;
+        const RenderPerspectiveCameraSpec cam = make_hd2d_camera_preset(Hd2dCameraPresetId::hd2d_diorama);
+
+        FrameScratchArena scratch(64u * 1024u);
+        auto exec_once = [&](bool hd2d_active) -> std::vector<std::uint8_t> {
+            scratch.begin_frame();
+            RenderCommandList cmds(scratch);
+            cmds.push_clear(ClassicRgbaColor{50u, 115u, 55u, 255u});
+            cmds.push_environment_lighting(env);
+            if (hd2d_active) {
+                cmds.push_perspective_camera(cam);
+            }
+            for (int i = 0; i < 4; ++i) {
+                cmds.push_sprite_quad(RenderSpriteQuadPayload{
+                    28.0f + static_cast<float>(i * 18), 86.0f - static_cast<float>((i % 2) * 8),
+                    14.0f, 14.0f, 7.0f, 7.0f, static_cast<std::uint32_t>(i + 1),
+                    ClassicRgbaColor{230u, 180u, 60u, 255u}, static_cast<std::uint8_t>(i & 1), false, false}, 2u);
+            }
+            check(be->execute(cmds) && be->present_surface() != nullptr,
+                "Sprint 16 D backend executes full-stack frame");
+            std::vector<std::uint8_t> px = be->present_surface()->pixels;
+            scratch.end_frame();
+            return px;
+        };
+
+        const std::vector<std::uint8_t> r1 = exec_once(true);
+        check(be->last_hd2d_shadow_count() == 4u,
+            "Sprint 16 D reports exact 4 billboard shadows in full-stack scene");
+        const std::vector<std::uint8_t> r2 = exec_once(true);
+        const std::vector<std::uint8_t> flat1 = exec_once(false);
+        check(be->last_hd2d_shadow_count() == 0u,
+            "Sprint 16 D classic_flat resets last_hd2d_shadow_count to 0");
+        const std::vector<std::uint8_t> flat2 = exec_once(false);
+        check(r1 == r2 && flat1 == flat2 && r1 != flat1,
+            "Sprint 16 D SW & GL33 fallback render deterministic HD-2D + Bloom/CRT + fog/shadows and bit-identical 2D restore");
+    };
+
+    run_twice(false);
+    run_twice(true);
+}
+
 } // namespace
 
 int main() {
@@ -2012,6 +2125,7 @@ int main() {
         test_sprint16_wave_a_billboard_shadow_and_y_depth_order();
         test_sprint16_wave_b_shadow_count_and_shader_coexistence();
         test_sprint16_wave_c_horizon_fog_ambient_rig_tint();
+        test_sprint16_wave_d_sw_gl33_determinism_regression();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

@@ -1,10 +1,14 @@
 #include "captain/presentation_ecs.hpp"
+#include "captain/boss_moment_bindings.hpp"
+#include "captain/render_backend.hpp"
+#include "captain/sim_presentation_events.hpp"
 
 #include <cmath>
 #include <cstring>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
+#include <type_traits>
 
 namespace {
 
@@ -1196,6 +1200,67 @@ void test_sprint16_wave_b_shadow_count_diagnostic_and_lockout() {
         "Classic Original (!allow_rebirth_fx) zeroes active_hd2d_shadow_count");
 }
 
+void test_sprint16_wave_d_sprint14_to_16_pod_abi_and_morph_lockout() {
+    static_assert(std::is_trivially_copyable<RenderPerspectiveCameraSpec>::value &&
+                      sizeof(RenderPerspectiveCameraSpec) <= 48u,
+        "RenderPerspectiveCameraSpec POD/ABI <= 48B");
+    static_assert(std::is_trivially_copyable<RenderBillboardShadowSpec>::value &&
+                      sizeof(RenderBillboardShadowSpec) <= 32u,
+        "RenderBillboardShadowSpec POD/ABI <= 32B");
+    static_assert(std::is_trivially_copyable<RenderHorizonFogColor>::value &&
+                      sizeof(RenderHorizonFogColor) <= 16u,
+        "RenderHorizonFogColor POD/ABI <= 16B");
+    static_assert(std::is_trivially_copyable<Hd2dCameraMorphState>::value &&
+                      sizeof(Hd2dCameraMorphState) <= 128u,
+        "Hd2dCameraMorphState POD/ABI <= 128B");
+    static_assert(std::is_trivially_copyable<Hd2dCameraMorphSummary>::value &&
+                      sizeof(Hd2dCameraMorphSummary) <= 16u,
+        "Hd2dCameraMorphSummary POD/ABI <= 16B");
+    static_assert(std::is_trivially_copyable<Hd2dCameraPresetId>::value &&
+                      sizeof(Hd2dCameraPresetId) <= 1u,
+        "Hd2dCameraPresetId POD/ABI <= 1B");
+    static_assert(std::is_trivially_copyable<ReplayFxKeyframe>::value &&
+                      sizeof(ReplayFxKeyframe) <= 64u,
+        "ReplayFxKeyframe POD/ABI <= 64B");
+    static_assert(std::is_trivially_copyable<PresentationEcsEntitySummary>::value &&
+                      sizeof(PresentationEcsEntitySummary) <= 256u,
+        "PresentationEcsEntitySummary POD/ABI <= 256B");
+    static_assert(std::is_trivially_copyable<agy::BossEventRule>::value &&
+                      sizeof(agy::BossEventRule) <= 320u,
+        "BossEventRule POD/ABI <= 320B");
+    static_assert(std::is_trivially_copyable<agy::PitchTriggerZone>::value &&
+                      sizeof(agy::PitchTriggerZone) <= 192u,
+        "PitchTriggerZone POD/ABI <= 192B");
+
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    for (EntityId id = 1u; id <= 3u; ++id) {
+        ecs->transforms().upsert(id, Transform2D{40.0f * static_cast<float>(id), 110.0f, 1.0f, 1.0f, 0.0f, 2u});
+        ecs->sprites().upsert(id, SpriteQuad{id, 12.0f, 14.0f, 6.0f, 7.0f, 0xFFFFFFFFu, 0u, false, false, true});
+    }
+
+    ecs->set_hd2d_camera_preset(Hd2dCameraPresetId::hd2d_diorama, true, 12u);
+    ecs->set_ambient_light_rig(AmbientLightRigPresetId::sunset_amber, true);
+    check(ecs->hd2d_camera_morph_summary().active &&
+          ecs->hd2d_camera_morph_summary().total_frames == 12u &&
+          ecs->hd2d_camera_preset() == Hd2dCameraPresetId::hd2d_diorama,
+        "Sprint 16 D starts 12-frame diorama morph alongside sunset_amber rig");
+
+    for (int f = 0; f < 12; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    check(!ecs->hd2d_camera_morph_summary().active &&
+          ecs->active_hd2d_shadow_count() == 3u &&
+          ecs->hd2d_camera_preset() == Hd2dCameraPresetId::hd2d_diorama,
+        "Sprint 16 D settles hd2d_diorama morph and reports 3 active shadows");
+
+    MatchRuntimeState st{};
+    ecs->sync_from_simulation(st, {}, 1.0f / 60.0f, false);
+    check(ecs->hd2d_camera_preset() == Hd2dCameraPresetId::classic_flat &&
+          !ecs->hd2d_camera_morph_summary().active &&
+          ecs->active_hd2d_shadow_count() == 0u,
+        "Sprint 16 D Classic Original (!allow_rebirth_fx) locks out HD-2D preset, morph, and shadows");
+}
+
 } // namespace
 
 int main() {
@@ -1219,6 +1284,7 @@ int main() {
         test_sprint15_wave_d_hd2d_presets_and_morph_pod_abi();
         test_sprint16_wave_a_hd2d_preset_persistence_and_lockout();
         test_sprint16_wave_b_shadow_count_diagnostic_and_lockout();
+        test_sprint16_wave_d_sprint14_to_16_pod_abi_and_morph_lockout();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

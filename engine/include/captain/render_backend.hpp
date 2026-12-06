@@ -559,6 +559,9 @@ static_assert(std::is_trivially_copyable<RenderCustomUniformsPayload>::value &&
 static_assert(std::is_trivially_copyable<RenderBillboardShadowSpec>::value &&
                   sizeof(RenderBillboardShadowSpec) <= 32u,
     "RenderBillboardShadowSpec must remain trivially copyable and <= 32B");
+static_assert(std::is_trivially_copyable<RenderHorizonFogColor>::value &&
+                  sizeof(RenderHorizonFogColor) <= 16u,
+    "RenderHorizonFogColor must remain trivially copyable and <= 16B");
 static_assert(std::is_trivially_copyable<RenderSpotLightPayload>::value &&
                   sizeof(RenderSpotLightPayload) <= 64u,
     "RenderSpotLightPayload must remain trivially copyable and <= 64B");
