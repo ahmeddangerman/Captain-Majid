@@ -176,6 +176,12 @@ public:
         bool original_rules_locked,
         std::uint64_t now_ms = 0u);
 
+    // Atomically validates an active or target mod pack without mutating
+    // last_good_, generation_, rollback_count_, last_error_, or pending debounce state.
+    HotReloadResult validate_pack_dry_run(
+        const std::optional<std::filesystem::path>& path_override,
+        bool original_rules_locked) const;
+
     bool is_attached() const noexcept { return static_cast<bool>(last_good_); }
     std::uint64_t generation() const noexcept { return generation_; }
     std::uint64_t rollback_count() const noexcept { return rollback_count_; }

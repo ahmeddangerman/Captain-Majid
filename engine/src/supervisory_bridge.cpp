@@ -314,9 +314,18 @@ std::string serialize_script_hooks_telemetry(const agy::BossScriptHooksTelemetry
     return out;
 }
 
-std::string serialize_hot_reload_result_json(const HotReloadResult& hr) {
+std::string serialize_hot_reload_result_json(
+    const HotReloadResult& hr,
+    bool dry_run = false) {
     std::string out = "{";
-    out += "\"reloaded\":" + std::string(hr.reloaded ? "true" : "false");
+    if (dry_run) {
+        out += "\"ok\":" + std::string(hr.ok ? "true" : "false");
+        out += ",\"dry_run\":true";
+        out += ",\"reloaded\":";
+    } else {
+        out += "\"reloaded\":";
+    }
+    out += std::string(hr.reloaded ? "true" : "false");
     out += ",\"rolled_back\":" + std::string(hr.rolled_back ? "true" : "false");
     out += ",\"affects_rules\":" + std::string(hr.affects_rules ? "true" : "false");
     out += ",\"generation\":" + std::to_string(hr.generation);
@@ -784,10 +793,15 @@ std::string handle_import_fx_scene_json_rpc(
     RenderLayerMask& latest_render_layers,
     std::vector<SupervisoryCommand>& pending_commands) {
     for (const auto& kv : params.object_value) {
-        if (kv.first != "json") {
+        if (kv.first != "json" && kv.first != "dry_run") {
             return make_jsonrpc_error(
                 id_val, kJsonRpcInvalidParams, "Unknown import_fx_scene_json parameter: " + kv.first);
         }
+    }
+    bool dry_run = false;
+    if (!read_bool_opt(params, "dry_run", dry_run)) {
+        return make_jsonrpc_error(
+            id_val, kJsonRpcInvalidParams, "import_fx_scene_json dry_run must be a boolean");
     }
     const ClassicJsonValue* json_val = params.find("json");
     if (json_val == nullptr || json_val->type != ClassicJsonType::string ||
@@ -878,6 +892,22 @@ std::string handle_import_fx_scene_json_rpc(
         summary.custom_shader_source_hash = fnv1a_64_bytes(summary.custom_shader_source);
     }
 
+    if (dry_run) {
+        if (id_val == nullptr) {
+            return std::string{};
+        }
+        std::string res = "{\"ok\":true,\"accepted\":false,\"dry_run\":true";
+        res += ",\"rules_count\":" + std::to_string(payload->rule_count);
+        res += ",\"pitch_zones_count\":" + std::to_string(payload->pitch_zones.count);
+        res += ",\"emitters_count\":" + std::to_string(payload->particle_emitters.count);
+        res += ",\"keyframes_count\":" + std::to_string(payload->lighting_schedule.count);
+        res += ",\"would_apply_lights\":" + std::to_string(payload->summary.lights.size());
+        res += ",\"lights_count\":" + std::to_string(payload->summary.lights.size());
+        res += ",\"shader_valid\":true";
+        res += "}";
+        return make_jsonrpc_result(id_val, res);
+    }
+
     if (payload->summary.has_custom_shader) {
         if (payload->summary.custom_shader_active) {
             custom_status.active = true;
@@ -925,13 +955,31 @@ std::string handle_set_custom_shader_rpc(
     SupervisoryCustomShaderStatus& custom_status,
     std::vector<SupervisoryCommand>& pending_commands) {
     for (const auto& kv : params.object_value) {
-        if (kv.first != "source" && kv.first != "path" && kv.first != "shader_name") {
-            ++custom_status.rollback_count;
-            custom_status.validation_ok = false;
-            custom_status.last_error = "Unknown set_custom_shader parameter: " + kv.first;
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, custom_status.last_error);
+        if (kv.first != "source" && kv.first != "path" &&
+            kv.first != "shader_name" && kv.first != "dry_run") {
+            const std::string err_msg = "Unknown set_custom_shader parameter: " + kv.first;
+            if (params.find("dry_run") == nullptr) {
+                ++custom_status.rollback_count;
+                custom_status.validation_ok = false;
+                custom_status.last_error = err_msg;
+            }
+            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, err_msg);
         }
     }
+    bool dry_run = false;
+    if (!read_bool_opt(params, "dry_run", dry_run)) {
+        return make_jsonrpc_error(
+            id_val, kJsonRpcInvalidParams, "set_custom_shader dry_run must be a boolean");
+    }
+
+    auto fail_shader = [&](const std::string& msg) {
+        if (!dry_run) {
+            ++custom_status.rollback_count;
+            custom_status.validation_ok = false;
+            custom_status.last_error = msg;
+        }
+        return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, msg);
+    };
 
     std::string shader_path;
     std::string shader_source;
@@ -940,10 +988,7 @@ std::string handle_set_custom_shader_rpc(
         if (name_val->type != ClassicJsonType::string ||
             name_val->string_value.empty() ||
             contains_control_chars(name_val->string_value)) {
-            ++custom_status.rollback_count;
-            custom_status.validation_ok = false;
-            custom_status.last_error = "Invalid custom shader_name";
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, custom_status.last_error);
+            return fail_shader("Invalid custom shader_name");
         }
         shader_name = name_val->string_value;
     }
@@ -951,29 +996,20 @@ std::string handle_set_custom_shader_rpc(
         if (path_val->type != ClassicJsonType::string ||
             path_val->string_value.empty() ||
             contains_control_chars(path_val->string_value)) {
-            ++custom_status.rollback_count;
-            custom_status.validation_ok = false;
-            custom_status.last_error = "Invalid custom shader path";
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, custom_status.last_error);
+            return fail_shader("Invalid custom shader path");
         }
         shader_path = path_val->string_value;
     }
     if (const ClassicJsonValue* src_val = params.find("source")) {
         if (src_val->type != ClassicJsonType::string || src_val->string_value.empty()) {
-            ++custom_status.rollback_count;
-            custom_status.validation_ok = false;
-            custom_status.last_error = "Custom shader source must be a non-empty string";
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, custom_status.last_error);
+            return fail_shader("Custom shader source must be a non-empty string");
         }
         shader_source = src_val->string_value;
     }
 
     if (shader_source.empty() && !shader_name.empty()) {
         if (external_watcher == nullptr || !external_watcher->is_attached()) {
-            ++custom_status.rollback_count;
-            custom_status.validation_ok = false;
-            custom_status.last_error = "No active mod pack attached for shader_name lookup";
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, custom_status.last_error);
+            return fail_shader("No active mod pack attached for shader_name lookup");
         }
         std::string lookup_err;
         if (!load_validated_mod_shader_by_name(
@@ -982,41 +1018,26 @@ std::string handle_set_custom_shader_rpc(
                 shader_path,
                 shader_source,
                 lookup_err)) {
-            ++custom_status.rollback_count;
-            custom_status.validation_ok = false;
-            custom_status.last_error = lookup_err;
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, lookup_err);
+            return fail_shader(lookup_err);
         }
     }
 
     if (shader_source.empty()) {
         if (shader_path.empty()) {
-            ++custom_status.rollback_count;
-            custom_status.validation_ok = false;
-            custom_status.last_error = "set_custom_shader requires source, path, or shader_name";
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, custom_status.last_error);
+            return fail_shader("set_custom_shader requires source, path, or shader_name");
         }
         std::error_code fs_ec;
         const std::filesystem::path fs_path(shader_path);
         if (!std::filesystem::is_regular_file(fs_path, fs_ec)) {
-            ++custom_status.rollback_count;
-            custom_status.validation_ok = false;
-            custom_status.last_error = "Custom shader file does not exist: " + shader_path;
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, custom_status.last_error);
+            return fail_shader("Custom shader file does not exist: " + shader_path);
         }
         const auto sz = std::filesystem::file_size(fs_path, fs_ec);
         if (fs_ec || sz == 0u || sz > 65536u) {
-            ++custom_status.rollback_count;
-            custom_status.validation_ok = false;
-            custom_status.last_error = "Custom shader file size must be 1..65536 bytes";
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, custom_status.last_error);
+            return fail_shader("Custom shader file size must be 1..65536 bytes");
         }
         std::ifstream in(fs_path, std::ios::binary);
         if (!in.is_open()) {
-            ++custom_status.rollback_count;
-            custom_status.validation_ok = false;
-            custom_status.last_error = "Failed to open custom shader file: " + shader_path;
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, custom_status.last_error);
+            return fail_shader("Failed to open custom shader file: " + shader_path);
         }
         shader_source.assign(
             (std::istreambuf_iterator<char>(in)),
@@ -1024,12 +1045,17 @@ std::string handle_set_custom_shader_rpc(
     }
     std::string sandbox_err;
     if (!validate_sandboxed_glsl_330_fragment_shader(shader_source, sandbox_err)) {
-        ++custom_status.rollback_count;
-        custom_status.validation_ok = false;
-        custom_status.last_error = sandbox_err;
-        return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, sandbox_err);
+        return fail_shader(sandbox_err);
     }
     const std::string display_path = shader_path.empty() ? std::string("<inline>") : shader_path;
+    if (dry_run) {
+        return id_val != nullptr
+            ? make_jsonrpc_result(
+                  id_val,
+                  "{\"ok\":true,\"accepted\":false,\"dry_run\":true,\"validation_ok\":true,\"shader_valid\":true,\"path\":" +
+                      json_escape(display_path) + "}")
+            : std::string{};
+    }
     const std::uint64_t src_hash = fnv1a_64_bytes(shader_source);
     custom_status.active = true;
     custom_status.path = display_path;
@@ -1816,6 +1842,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             res += json_escape(agy::boss_moment_archetype_name(static_cast<agy::BossMomentArchetype>(a)));
         }
         res += "],\"supported_shader_uniforms\":[\"u_time_sec\",\"u_ball_uv\",\"u_camera_shake\",\"u_boss_intensity\"]";
+        res += ",\"sandbox_shader_uniforms\":[\"u_time_sec\",\"u_ball_uv\",\"u_camera_shake\",\"u_boss_intensity\"]";
         res += ",\"supported_event_kinds\":[";
         for (std::size_t k = 0u; k < kSimEventKindCount; ++k) {
             if (k > 0u) res.push_back(',');
@@ -2232,7 +2259,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
 
     if (method == "reload_mod_pack") {
         for (const auto& kv : params->object_value) {
-            if (kv.first != "path" && kv.first != "force") {
+            if (kv.first != "path" && kv.first != "force" && kv.first != "dry_run") {
                 return make_jsonrpc_error(
                     id_val, kJsonRpcInvalidParams, "Unknown reload_mod_pack parameter: " + kv.first);
             }
@@ -2253,8 +2280,34 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             return make_jsonrpc_error(
                 id_val, kJsonRpcInvalidParams, "reload_mod_pack force must be a boolean");
         }
+        bool dry_run = false;
+        if (!read_bool_opt(*params, "dry_run", dry_run)) {
+            return make_jsonrpc_error(
+                id_val, kJsonRpcInvalidParams, "reload_mod_pack dry_run must be a boolean");
+        }
 
         HotReloadWatcher* watcher = active_watcher();
+        if (dry_run) {
+            const HotReloadResult hr =
+                watcher->validate_pack_dry_run(path_override, original_rules_locked);
+            if (hr.locked_out) {
+                return make_jsonrpc_error(
+                    id_val,
+                    kJsonRpcOriginalLockedOut,
+                    hr.error.empty()
+                        ? "Mod reload affects gameplay rules and is locked out in Classic Original mode"
+                        : hr.error);
+            }
+            if (!hr.ok) {
+                return make_jsonrpc_error(
+                    id_val,
+                    kJsonRpcInvalidParams,
+                    hr.error.empty() ? "Mod pack validation failed" : hr.error);
+            }
+            return id_val != nullptr
+                ? make_jsonrpc_result(id_val, serialize_hot_reload_result_json(hr, true))
+                : std::string{};
+        }
         const HotReloadResult hr = watcher->reload_now(
             path_override, force, original_rules_locked, HotReloadWatcher::steady_clock_ms());
 

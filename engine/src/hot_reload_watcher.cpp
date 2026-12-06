@@ -1215,6 +1215,84 @@ HotReloadResult HotReloadWatcher::reload_now(
     return res;
 }
 
+HotReloadResult HotReloadWatcher::validate_pack_dry_run(
+    const std::optional<std::filesystem::path>& path_override,
+    bool original_rules_locked) const {
+    HotReloadResult res{};
+    res.generation = generation_;
+
+    std::filesystem::path target;
+    if (path_override.has_value() && !path_override->empty()) {
+        target = *path_override;
+    } else if (last_good_) {
+        target = last_good_->manifest_path;
+    } else {
+        res.ok = false;
+        res.error = "No active mod pack attached";
+        return res;
+    }
+
+    std::filesystem::path root;
+    std::filesystem::path manifest_path;
+    std::string manifest_rel;
+    std::string resolve_err;
+    if (!resolve_pack_entry_paths(target, root, manifest_path, manifest_rel, resolve_err)) {
+        res.ok = false;
+        res.error = resolve_err;
+        if (last_good_) {
+            res.pack_id = last_good_->manifest.pack_id;
+            res.pack_root = pack_root_.u8string();
+        }
+        return res;
+    }
+
+    std::string val_error;
+    auto candidate = load_and_validate_snapshot(
+        root, manifest_path, manifest_rel, config_.max_tracked_file_bytes, val_error);
+    if (!candidate) {
+        res.ok = false;
+        res.error = val_error;
+        if (last_good_) {
+            res.pack_id = last_good_->manifest.pack_id;
+            res.pack_root = pack_root_.u8string();
+        }
+        return res;
+    }
+
+    std::vector<ModFileDelta> deltas;
+    if (last_good_ && root == pack_root_) {
+        deltas = compute_file_deltas(last_good_->tracked_files, candidate->tracked_files);
+    } else {
+        for (const auto& f : candidate->tracked_files) {
+            deltas.push_back(ModFileDelta{
+                f.relative_path, f.kind, ModFileDeltaKind::added,
+                0u, f.file_size, 0u, f.fnv1a_hash, f.affects_rules
+            });
+        }
+    }
+
+    const bool affects_rules =
+        (last_good_ && root == pack_root_ && !deltas.empty())
+            ? deltas_affect_rules(deltas, last_good_.get(), candidate.get())
+            : candidate->affects_rules;
+    res.affects_rules = affects_rules;
+    res.pack_id = candidate->manifest.pack_id;
+    res.pack_root = root.u8string();
+    res.deltas = std::move(deltas);
+
+    if (original_rules_locked && affects_rules) {
+        res.ok = false;
+        res.locked_out = true;
+        res.error = "Mod reload affects gameplay rules and is locked out in Classic Original mode";
+        return res;
+    }
+
+    res.ok = true;
+    res.reloaded = false;
+    res.rolled_back = false;
+    return res;
+}
+
 HotReloadStatus HotReloadWatcher::status() const {
     HotReloadStatus st{};
     st.attached = static_cast<bool>(last_good_);

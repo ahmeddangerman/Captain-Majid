@@ -653,6 +653,7 @@ void test_get_foundation_manifest_rpc() {
           manifest.find("\"night_championship\"") != std::string::npos &&
           manifest.find("\"supported_archetypes\":[\"overdrive_aura\",") != std::string::npos &&
           manifest.find("\"supported_shader_uniforms\":[\"u_time_sec\",\"u_ball_uv\",\"u_camera_shake\",\"u_boss_intensity\"]") != std::string::npos &&
+          manifest.find("\"sandbox_shader_uniforms\":[\"u_time_sec\",\"u_ball_uv\",\"u_camera_shake\",\"u_boss_intensity\"]") != std::string::npos &&
           manifest.find("\"supported_event_kinds\":[\"ball_kick\",") != std::string::npos,
         "get_foundation_manifest exposes capacities, limits, and supported enums in Original mode");
 
@@ -1850,6 +1851,113 @@ void test_get_ecs_entity_summary_rpc_diagnostics() {
     bridge.stop();
 }
 
+void test_dry_run_scene_shader_and_reload_validation() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto disp = std::make_unique<agy::BossEventRuleDispatcher>();
+    const std::string seed_pack =
+        "{\"schema_version\":1,\"rules\":[{\"id\":\"seed_r\",\"event_kind\":\"goal_scored\",\"archetype\":\"floodlight_surge\"}]}";
+    std::string err;
+    check(agy::parse_boss_event_rules_json(seed_pack, *disp, err), "seed pack parses for dry_run check");
+
+    SupervisoryBridge bridge(0u, true);
+    check(bridge.start(), "bridge starts in Original mode for dry_run checks");
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(disp.get());
+
+    const std::string scene_candidate =
+        "{\"schema_version\":1,"
+        "\"lights\":[{\"entity_id\":1000,\"x\":120,\"y\":90,\"radius\":48,\"intensity\":1.5,\"r\":1.0,\"g\":0.8,\"b\":0.3,\"active\":true}],"
+        "\"rules\":[{\"id\":\"r1\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"overdrive_aura\"}],"
+        "\"custom_shader\":{\"active\":true,\"source\":\"#version 330 core\\nuniform float u_time_sec;\\nin vec2 vTexCoord; out vec4 FragColor; void main() { FragColor = vec4(1.0); }\"}}";
+
+    // Classic Original locks out import_fx_scene_json even when dry_run=true.
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":401,\"method\":\"import_fx_scene_json\",\"params\":{\"dry_run\":true,\"json\":" +
+              escape_rpc_string(scene_candidate) + "}}")
+              .find("-32001") != std::string::npos,
+        "import_fx_scene_json dry_run locks out with -32001 in Classic Original mode");
+
+    bridge.set_original_rules_locked(false);
+    const std::string before_summary = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":402,\"method\":\"get_ecs_entity_summary\",\"params\":{}}");
+
+    const std::string dry_ok = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":403,\"method\":\"import_fx_scene_json\",\"params\":{\"dry_run\":true,\"json\":" +
+        escape_rpc_string(scene_candidate) + "}}");
+    check(dry_ok.find("\"ok\":true") != std::string::npos &&
+          dry_ok.find("\"accepted\":false") != std::string::npos &&
+          dry_ok.find("\"dry_run\":true") != std::string::npos &&
+          dry_ok.find("\"would_apply_lights\":1") != std::string::npos &&
+          dry_ok.find("\"shader_valid\":true") != std::string::npos &&
+          bridge.drain_commands().empty() &&
+          bridge.custom_shader_status().active == false &&
+          disp->rule_count() == 1u &&
+          std::string_view(disp->rules()[0].id.data()) == "seed_r",
+        "import_fx_scene_json dry_run validates scene + GLSL cleanly without mutating live state or queueing commands");
+
+    const std::string after_summary = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":404,\"method\":\"get_ecs_entity_summary\",\"params\":{}}");
+    const ClassicJsonParseResult bs = parse_classic_json(before_summary);
+    const ClassicJsonParseResult as = parse_classic_json(after_summary);
+    check(bs.ok && as.ok &&
+          bs.root.find("result")->find("fx_scene_digest")->string_value ==
+              as.root.find("result")->find("fx_scene_digest")->string_value,
+        "import_fx_scene_json dry_run keeps fx_scene_digest byte-identical");
+
+    // Malformed dry_run returns -32602 without mutating live state.
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":405,\"method\":\"import_fx_scene_json\",\"params\":{\"dry_run\":true,\"json\":\"{bad\"}}")
+              .find("-32602") != std::string::npos &&
+          bridge.drain_commands().empty(),
+        "malformed import_fx_scene_json dry_run rejects with -32602");
+
+    // set_custom_shader dry_run validates without mutating active shader or incrementing rollback_count on error.
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":406,\"method\":\"set_custom_shader\",\"params\":{\"dry_run\":true,\"source\":\"#version 330 core\\nin vec2 vTexCoord; out vec4 FragColor; void main() { FragColor = vec4(0.5); }\"}}")
+              .find("\"dry_run\":true") != std::string::npos &&
+          bridge.drain_commands().empty() &&
+          bridge.custom_shader_status().active == false,
+        "set_custom_shader dry_run validates GLSL without activating or queueing command");
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":407,\"method\":\"set_custom_shader\",\"params\":{\"dry_run\":true,\"source\":\"#version 330 core\\n#include \\\"bad.glsl\\\"\"}}")
+              .find("-32602") != std::string::npos &&
+          bridge.custom_shader_status().rollback_count == 0u,
+        "rejected set_custom_shader dry_run returns -32602 without incrementing rollback_count");
+
+    // reload_mod_pack dry_run against temp valid & broken packs without mutating generation/rollback_count.
+    const std::filesystem::path tmp_pack =
+        std::filesystem::temp_directory_path() /
+        ("cmj_sb_dry_" + std::to_string(static_cast<unsigned long long>(
+                             std::chrono::steady_clock::now().time_since_epoch().count())));
+    struct PackCleanup {
+        std::filesystem::path dir;
+        ~PackCleanup() { std::error_code ec; std::filesystem::remove_all(dir, ec); }
+    } pack_cleanup{tmp_pack};
+    std::filesystem::create_directories(tmp_pack);
+    {
+        std::ofstream mf(tmp_pack / "manifest.json", std::ios::binary | std::ios::trunc);
+        mf << "{\"schema_version\":1,\"pack_id\":\"sb.dry.pack\",\"version\":\"1.0.0\","
+              "\"title\":{\"en\":\"Dry\",\"ar\":\"تجربة\",\"ja\":\"テスト\"},"
+              "\"author\":\"QA\",\"license\":\"MIT\",\"target_engine_api\":\"1.0.0\","
+              "\"layers\":{\"shader\":\"shader_preset.json\",\"rules\":\"rules.json\"}}";
+        std::ofstream sf(tmp_pack / "shader_preset.json", std::ios::binary | std::ios::trunc);
+        sf << "{\"id\":\"crt_scanlines\",\"name\":\"dry_crt\",\"scanline_strength\":0.25}";
+        std::ofstream rf(tmp_pack / "rules.json", std::ios::binary | std::ios::trunc);
+        rf << "{\"schema_version\":1,\"preset\":\"original\"}";
+    }
+
+    const std::string dry_reload = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":408,\"method\":\"reload_mod_pack\",\"params\":{\"dry_run\":true,\"path\":" +
+        escape_rpc_string(tmp_pack.u8string()) + "}}");
+    check(dry_reload.find("\"ok\":true") != std::string::npos &&
+          dry_reload.find("\"dry_run\":true") != std::string::npos &&
+          dry_reload.find("\"reloaded\":false") != std::string::npos &&
+          bridge.drain_commands().empty(),
+        "reload_mod_pack dry_run validates target pack cleanly without queueing command or attaching");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -1873,6 +1981,7 @@ int main() {
         test_peak_telemetry_reset_profiler_metrics_and_list_mod_shaders();
         test_fx_scene_digest_atomic_import_rollback_and_manifest_presets();
         test_get_ecs_entity_summary_rpc_diagnostics();
+        test_dry_run_scene_shader_and_reload_validation();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

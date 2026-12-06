@@ -711,6 +711,32 @@ void test_poll_if_due_interval_gating_and_debounce() {
         "poll_if_due finishes debounced reload cleanly and advances generation");
 }
 
+void test_validate_pack_dry_run_non_mutating() {
+    TempModDir good_dir("dry_good");
+    populate_full_mod_pack(good_dir.path);
+
+    HotReloadWatcher w;
+    std::string err;
+    check(w.attach(good_dir.path, err, 0u, false) && w.generation() == 1u,
+        "attach baseline pack for dry-run check");
+
+    TempModDir cand_dir("dry_cand");
+    populate_full_mod_pack(cand_dir.path);
+    write_text_file(cand_dir.path / "shader_preset.json", make_valid_shader_json("0.60"));
+
+    const HotReloadResult ok_dry = w.validate_pack_dry_run(cand_dir.path, true);
+    check(ok_dry.ok && !ok_dry.reloaded && !ok_dry.rolled_back &&
+          w.generation() == 1u && w.rollback_count() == 0u &&
+          std::abs(w.active_snapshot()->shader_preset->scanline_strength - 0.20f) < 0.001f,
+        "validate_pack_dry_run accepts valid candidate pack without mutating active generation or snapshot");
+
+    write_text_file(cand_dir.path / "shader_preset.json", "{ broken");
+    const HotReloadResult bad_dry = w.validate_pack_dry_run(cand_dir.path, true);
+    check(!bad_dry.ok && !bad_dry.error.empty() &&
+          w.generation() == 1u && w.rollback_count() == 0u && w.last_error().empty(),
+        "validate_pack_dry_run reports malformed candidate error without bumping rollback_count or last_error");
+}
+
 } // namespace
 
 int main() {
@@ -723,6 +749,7 @@ int main() {
         test_boss_events_json_hot_reload_and_malformed_rollback();
         test_discover_validated_mod_shaders();
         test_poll_if_due_interval_gating_and_debounce();
+        test_validate_pack_dry_run_non_mutating();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";
