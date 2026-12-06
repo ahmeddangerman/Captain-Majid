@@ -2027,6 +2027,9 @@ struct ClassicCameraFraming {
     int offset_x = 0;
     int offset_y = 0;
     float zoom_scale = 1.0f;
+    int pan_x = 0;
+    int pan_y = 0;
+    bool camera_override_active = false;
 };
 
 inline ClassicCameraFraming compute_classic_foundation_camera_framing(
@@ -2039,11 +2042,23 @@ inline ClassicCameraFraming compute_classic_foundation_camera_framing(
     }
     const int sx = static_cast<int>(std::lround(foundation.camera_shake_x()));
     const int sy = static_cast<int>(std::lround(foundation.camera_shake_y()));
-    const float zoom = std::clamp(foundation.camera_zoom_bias(), 1.0f, 1.12f);
+    const bool override_active = foundation.has_camera_override();
+    const float zoom = override_active
+        ? std::clamp(foundation.camera_zoom_bias(), 0.85f, 1.50f)
+        : std::clamp(foundation.camera_zoom_bias(), 1.0f, 1.12f);
+    const int px = override_active
+        ? std::clamp(static_cast<int>(std::lround(foundation.camera_pan_x())), -64, 64)
+        : 0;
+    const int py = override_active
+        ? std::clamp(static_cast<int>(std::lround(foundation.camera_pan_y())), -64, 64)
+        : 0;
     return ClassicCameraFraming{
         std::clamp(sx, -6, 6),
         std::clamp(sy, -6, 6),
-        zoom};
+        zoom,
+        px,
+        py,
+        override_active};
 }
 
 inline ClassicFoundationCameraShake compute_classic_foundation_camera_shake(
@@ -2067,6 +2082,86 @@ inline ClassicCutInRect compute_classic_zoomed_pitch_rect(
         pitch_rect.y - (zoomed_h - pitch_rect.h) / 2,
         zoomed_w,
         zoomed_h};
+}
+
+inline ClassicCutInRect compute_classic_zoomed_pitch_rect(
+    ClassicCutInRect pitch_rect,
+    const ClassicCameraFraming& framing) noexcept {
+    const float clamped_zoom = framing.camera_override_active
+        ? std::clamp(framing.zoom_scale, 0.85f, 1.50f)
+        : std::clamp(framing.zoom_scale, 1.0f, 1.12f);
+    const int px = framing.camera_override_active ? std::clamp(framing.pan_x, -64, 64) : 0;
+    const int py = framing.camera_override_active ? std::clamp(framing.pan_y, -64, 64) : 0;
+    if (std::fabs(clamped_zoom - 1.0f) <= 0.0005f && px == 0 && py == 0) {
+        return pitch_rect;
+    }
+    const int zoomed_w = std::max(1, static_cast<int>(std::lround(static_cast<float>(pitch_rect.w) * clamped_zoom)));
+    const int zoomed_h = std::max(1, static_cast<int>(std::lround(static_cast<float>(pitch_rect.h) * clamped_zoom)));
+    return ClassicCutInRect{
+        pitch_rect.x - (zoomed_w - pitch_rect.w) / 2 + px,
+        pitch_rect.y - (zoomed_h - pitch_rect.h) / 2 + py,
+        zoomed_w,
+        zoomed_h};
+}
+
+enum class ClassicReplayFxPinKind : std::uint8_t {
+    goal_or_boss = 0,
+    weather_or_glsl = 1
+};
+
+struct ClassicReplayFxPin {
+    double ratio = 0.0;
+    ClassicReplayFxPinKind kind = ClassicReplayFxPinKind::goal_or_boss;
+    std::uint8_t reason_mask = 0u;
+};
+
+inline std::vector<ClassicReplayFxPin> build_classic_replay_fx_pins(
+    const ClassicHostFoundationRuntime& foundation,
+    bool replay_theater_active) {
+    std::vector<ClassicReplayFxPin> pins;
+    if (!replay_theater_active || !foundation.is_initialized() || foundation.original_rules_locked()) {
+        return pins;
+    }
+    std::array<ReplayFxKeyframe, kReplayFxKeyframeCapacity> buffer{};
+    const std::size_t count = foundation.replay_fx_recorder().copy_keyframes(buffer.data(), buffer.size());
+    if (count == 0u) {
+        return pins;
+    }
+    float max_pct = 0.0f;
+    std::uint64_t min_seq = buffer[0].step_sequence;
+    std::uint64_t max_seq = buffer[0].step_sequence;
+    for (std::size_t i = 0u; i < count; ++i) {
+        max_pct = std::max(max_pct, buffer[i].period_progress_pct);
+        min_seq = std::min(min_seq, buffer[i].step_sequence);
+        max_seq = std::max(max_seq, buffer[i].step_sequence);
+    }
+    pins.reserve(count);
+    for (std::size_t i = 0u; i < count; ++i) {
+        const ReplayFxKeyframe& kf = buffer[i];
+        const bool is_goal_or_boss =
+            (kf.reason_mask & (kReplayFxReasonBossMoment | kReplayFxReasonMajorSimEvent)) != 0u;
+        const bool is_weather_or_glsl =
+            (kf.reason_mask & (kReplayFxReasonWeatherChange | kReplayFxReasonCustomGlslReload)) != 0u;
+        if (!is_goal_or_boss && !is_weather_or_glsl) {
+            continue;
+        }
+        double ratio = 0.0;
+        if (max_pct > 0.001f) {
+            ratio = std::clamp(static_cast<double>(kf.period_progress_pct) / 100.0, 0.0, 1.0);
+        } else if (max_seq > min_seq) {
+            ratio = std::clamp(
+                static_cast<double>(kf.step_sequence - min_seq) / static_cast<double>(max_seq - min_seq),
+                0.0,
+                1.0);
+        } else if (count > 1u) {
+            ratio = static_cast<double>(i) / static_cast<double>(count - 1u);
+        }
+        pins.push_back(ClassicReplayFxPin{
+            ratio,
+            is_goal_or_boss ? ClassicReplayFxPinKind::goal_or_boss : ClassicReplayFxPinKind::weather_or_glsl,
+            kf.reason_mask});
+    }
+    return pins;
 }
 
 inline float compute_classic_lighting_progress_pct(const MatchRuntimeState& state) noexcept {

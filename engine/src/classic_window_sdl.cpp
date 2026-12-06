@@ -910,20 +910,25 @@ void init_classic_sdl_foundation(Match& match,const Options& options) {
     if(!options.weather_preview) {
         sync_classic_lighting_schedule_from_state(match.foundation,match.state,rebirth_fx);
     }
+    if(options.weather_preview) {
+        if(match.foundation.trigger_weather_effect(*options.weather_preview,1.0f)) {
+            match.foundation.ecs().step_presentation(0.06f);
+        }
+    }
     if(options.boss_moment_preview) {
         const auto* sreg=match.mod_manager.has_scripts() ? &match.mod_manager.script_registry() : nullptr;
         trigger_classic_foundation_boss_moment_preview(
             match.foundation,match.state,sreg,rebirth_fx,true);
-    } else if(options.weather_preview) {
-        if(match.foundation.trigger_weather_effect(*options.weather_preview,1.0f)) {
-            match.foundation.ecs().step_presentation(0.06f);
-        }
-    } else if(!options.watch && match.mod_manager.has_scripts()) {
+    } else if(!options.weather_preview && !options.watch && match.mod_manager.has_scripts()) {
         const auto* sreg=&match.mod_manager.script_registry();
         std::vector<MatchEvent> preview_events{};
         if(options.goal_flash_preview) {
             (void)apply_classic_mod_boss_moment_hook(
                 match.foundation,sreg,agy::ScriptHook::on_goal,match.state,preview_events,rebirth_fx,true,true);
+            if(rebirth_fx && !match.foundation.original_rules_locked()) {
+                match.foundation.ecs().trigger_goalpost_celebration(196.0f,SimTeamSide::home,1.25f,true);
+                match.foundation.ecs().step_presentation(0.06f);
+            }
         } else if(options.cutin_preview) {
             if(*options.cutin_preview==ClassicDuelCutInBeatKind::keeper_duel ||
                *options.cutin_preview==ClassicDuelCutInBeatKind::stunned_keeper) {
@@ -2172,13 +2177,15 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                 const auto fframe=compute_classic_foundation_camera_framing(
                     match.foundation,match.extras.render_check_active());
                 const auto zrect=compute_classic_zoomed_pitch_rect(
-                    ClassicCutInRect{base_dst.x,base_dst.y,base_dst.w,base_dst.h},fframe.zoom_scale);
+                    ClassicCutInRect{base_dst.x,base_dst.y,base_dst.w,base_dst.h},fframe);
+                const bool need_clip=fframe.camera_override_active || fframe.zoom_scale>1.0005f ||
+                    fframe.pan_x!=0 || fframe.pan_y!=0;
                 const SDL_Rect dst{zrect.x,zrect.y,zrect.w,zrect.h};
-                if(fframe.zoom_scale>1.0005f) {
+                if(need_clip) {
                     SDL_RenderSetClipRect(renderer,&base_dst);
                 }
                 SDL_RenderCopy(renderer,tex,nullptr,&dst);
-                if(fframe.zoom_scale>1.0005f) {
+                if(need_clip) {
                     SDL_RenderSetClipRect(renderer,nullptr);
                 }
             }
@@ -4776,6 +4783,14 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                 fill(renderer,tx,bar_y+1,2,bar_h-2,tc);
             }
             outline(renderer,{bar_x,bar_y,bar_w,bar_h},tl.playing ? SDL_Color{96,214,152,255} : gold);
+            for(const auto& pin:build_classic_replay_fx_pins(match.foundation,true)) {
+                const int off=static_cast<int>(pin.ratio*static_cast<double>(std::max(1,bar_w-6)));
+                const int px_pin=rtl ? (bar_x+bar_w-4-off) : (bar_x+1+off);
+                const SDL_Color pcol=(pin.kind==ClassicReplayFxPinKind::goal_or_boss)
+                    ? gold : SDL_Color{96,224,248,255};
+                fill(renderer,px_pin,bar_y-3,3,3,pcol);
+                fill(renderer,px_pin+1,bar_y,1,bar_h-1,pcol);
+            }
         }
         cache.draw_label(renderer,rt.scrubber_line_text(match.language,28u),"Scrubber",
                          bx+14,by+100,bw-28,18,13,SDL_Color{168,232,184,255},true,false,true,false);
@@ -5235,7 +5250,7 @@ ClassicPresentViewport classic_sdl_foundation_viewport(int width,const Match& ma
             144+shake_y,
             std::max(1,pitch_width),
             std::max(1,pitch_width*3/5)},
-        fframe.zoom_scale);
+        fframe);
     ClassicPresentViewport vp{};
     vp.content_x=zrect.x;
     vp.content_y=zrect.y;

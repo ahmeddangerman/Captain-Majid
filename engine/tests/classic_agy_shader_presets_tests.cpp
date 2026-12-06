@@ -5219,6 +5219,98 @@ void test_sprint3_wave_c_lighting_schedule_zoom_framing_and_swatch() {
     CHECK(sw_en.kit_label != sw_ar.kit_label && sw_ar.kit_label != sw_ja.kit_label);
 }
 
+void test_sprint3_wave_d_camera_director_and_replay_fx_pins() {
+    ++g_groups;
+
+    std::filesystem::path kit_dir = std::filesystem::path("examples/rebirth_showcase_kit");
+    if (!std::filesystem::exists(kit_dir / "manifest.json")) {
+        kit_dir = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() /
+            "examples" / "rebirth_showcase_kit";
+    }
+    CHECK(std::filesystem::exists(kit_dir / "boss_events.json"));
+
+    captain::ClassicHostFoundationRuntime rt;
+    captain::ClassicFoundationHostConfig cfg{};
+    cfg.original_rules_locked = false;
+    cfg.supervisory_port = std::uint16_t{0u};
+    cfg.canvas_width = 640;
+    cfg.canvas_height = 480;
+    CHECK(rt.initialize(cfg));
+    std::string err;
+    CHECK(captain::attach_classic_mod_pack_with_showcase_glsl(rt, kit_dir, err));
+
+    // 1. Default framing without override preserves 1.0f..1.12f clamp and pan == 0.
+    const auto base_framing = captain::compute_classic_foundation_camera_framing(rt, false);
+    CHECK(!base_framing.camera_override_active);
+    CHECK(base_framing.pan_x == 0 && base_framing.pan_y == 0);
+
+    // 2. Supervisory Camera Director zoom & pan clamped cleanly to [0.85, 1.50] and [-64, 64].
+    CHECK(rt.supervisory_bridge() != nullptr);
+    const std::string rpc_ok = rt.supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":401,\"method\":\"set_camera_override\","
+        "\"params\":{\"zoom\":1.38,\"pan_x\":42,\"pan_y\":-28}}");
+    CHECK(rpc_ok.find("\"error\"") == std::string::npos);
+    (void)rt.poll_supervisory();
+    CHECK(rt.has_camera_override());
+    const auto ovr_framing = captain::compute_classic_foundation_camera_framing(rt, false);
+    CHECK(ovr_framing.camera_override_active);
+    CHECK_NEAR(ovr_framing.zoom_scale, 1.38f, 0.01f);
+    CHECK(ovr_framing.pan_x == 42 && ovr_framing.pan_y == -28);
+
+    const captain::ClassicCutInRect base_pitch{26, 144, 575, 345};
+    const auto pan_zoom_rect = captain::compute_classic_zoomed_pitch_rect(base_pitch, ovr_framing);
+    CHECK(pan_zoom_rect.w > base_pitch.w && pan_zoom_rect.h > base_pitch.h);
+    CHECK(pan_zoom_rect.x != base_pitch.x - (pan_zoom_rect.w - base_pitch.w) / 2);
+
+    // Zoom-out 0.85x + pan clamp bounds [-64, 64] & [0.85, 1.50].
+    rt.ecs().set_camera_override(0.50f, 120.0f, -120.0f, true);
+    const auto clamped_ovr = captain::compute_classic_foundation_camera_framing(rt, false);
+    CHECK(clamped_ovr.camera_override_active);
+    CHECK_NEAR(clamped_ovr.zoom_scale, 0.85f, 0.01f);
+    CHECK(clamped_ovr.pan_x == 64 && clamped_ovr.pan_y == -64);
+    const auto shrunk_rect = captain::compute_classic_zoomed_pitch_rect(base_pitch, clamped_ovr);
+    CHECK(shrunk_rect.w < base_pitch.w && shrunk_rect.h < base_pitch.h);
+
+    // --render-check or Original mode strictly forces 0/0/1.0f framing.
+    const auto rc_framing = captain::compute_classic_foundation_camera_framing(rt, true);
+    CHECK(!rc_framing.camera_override_active && rc_framing.pan_x == 0 && rc_framing.pan_y == 0);
+    CHECK_NEAR(rc_framing.zoom_scale, 1.0f, 0.001f);
+    const auto rc_rect = captain::compute_classic_zoomed_pitch_rect(base_pitch, rc_framing);
+    CHECK(rc_rect.x == base_pitch.x && rc_rect.y == base_pitch.y &&
+          rc_rect.w == base_pitch.w && rc_rect.h == base_pitch.h);
+
+    // 3. Replay FX pins: empty when theater closed or Original; color-coded Gold/Cyan when active.
+    CHECK(captain::build_classic_replay_fx_pins(rt, false).empty());
+    CHECK(rt.trigger_weather_effect(captain::StadiumWeatherKind::stadium_rain, 0.85f));
+    captain::MatchRuntimeState mid_state{};
+    mid_state.last_sequence = 24u;
+    mid_state.session.current.clock.remaining = 90u;
+    captain::MatchStepResult step_res{};
+    step_res.events.push_back(captain::MatchEvent{{captain::ControlPresentationKind::script, 50u}});
+    rt.consume_match_step(mid_state, step_res, nullptr, true, 0.016f, true);
+    CHECK(rt.trigger_boss_moment_archetype(captain::agy::BossMomentArchetype::overdrive_aura));
+
+    const auto pins = captain::build_classic_replay_fx_pins(rt, true);
+    CHECK(pins.size() >= 2u);
+    bool saw_gold = false;
+    bool saw_cyan = false;
+    for (const auto& p : pins) {
+        CHECK(p.ratio >= 0.0 && p.ratio <= 1.0);
+        if (p.kind == captain::ClassicReplayFxPinKind::goal_or_boss) {
+            saw_gold = true;
+        } else if (p.kind == captain::ClassicReplayFxPinKind::weather_or_glsl) {
+            saw_cyan = true;
+        }
+    }
+    CHECK(saw_gold && saw_cyan);
+
+    rt.set_original_rules_locked(true);
+    CHECK(!rt.has_camera_override());
+    CHECK(captain::compute_classic_foundation_camera_framing(rt, false).zoom_scale == 1.0f);
+    CHECK(captain::build_classic_replay_fx_pins(rt, true).empty());
+    rt.shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -5283,6 +5375,7 @@ int main() {
         test_sprint3_wave_a_flash_pk_whistle_toolbar_and_mod_kit();
         test_sprint3_wave_b_shake_clamp_pk_hud_nudge_and_showcase_glsl();
         test_sprint3_wave_c_lighting_schedule_zoom_framing_and_swatch();
+        test_sprint3_wave_d_camera_director_and_replay_fx_pins();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

@@ -1512,6 +1512,106 @@ void check_sprint3_wave_c_lighting_schedule_zoom_and_swatch_hud(
                 "Wave C Pause Overlay Kit/Shader Swatch did not render custom kit color");
     }
 }
+
+void check_sprint3_wave_d_camera_director_and_replay_fx_pins(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+    require(fs::exists(kit_dir/"boss_events.json"),"Missing showcase boss_events.json for Wave D");
+
+    Options wd_opts=options;
+    wd_opts.difficulty="story";
+    wd_opts.mod_pack=kit_dir;
+    auto m=std::make_unique<Match>();
+    load(*m,wd_opts);
+
+    // 1. Supervisory Camera Director pan/zoom updates SDL foundation viewport and resets under render_check/Original.
+    const auto base_vp=classic_sdl_foundation_viewport(960,*m);
+    require(m->foundation.supervisory_bridge()!=nullptr,"Missing supervisory bridge in Wave D SDL check");
+    (void)m->foundation.supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":411,\"method\":\"set_camera_override\",\"params\":{\"zoom\":1.32,\"pan_x\":36,\"pan_y\":-20}}");
+    (void)m->foundation.poll_supervisory();
+    const auto ovr_vp=classic_sdl_foundation_viewport(960,*m);
+    require(ovr_vp.content_width>base_vp.content_width && ovr_vp.content_x!=base_vp.content_x,
+            "Supervisory Camera Director zoom/pan did not update classic_sdl_foundation_viewport");
+
+    m->extras.set_render_check_active(true);
+    const auto rc_vp=classic_sdl_foundation_viewport(960,*m);
+    require(rc_vp.content_width==base_vp.content_width && rc_vp.content_x==base_vp.content_x,
+            "Wave D Camera Director must stay 0/0/1.0f under --render-check");
+    m->extras.set_render_check_active(false);
+    present(renderer,960,*m,false,{},false);
+    (void)m->foundation.supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":412,\"method\":\"clear_camera_override\"}");
+    (void)m->foundation.poll_supervisory();
+
+    // 2. Goalpost celebration sweep & fountains render cleanly under GL33 when available.
+    m->foundation.ecs().trigger_goalpost_celebration(196.0f,SimTeamSide::home,1.25f,true);
+    m->foundation.ecs().step_presentation(0.06f);
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=wd_opts;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->foundation.ecs().trigger_goalpost_celebration(196.0f,SimTeamSide::home,1.25f,true);
+        gm->foundation.ecs().step_presentation(0.06f);
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Wave D Goalpost celebration GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave D goalpost sweep & fountains active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Wave D shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+
+    // 3. F11 Replay Theater FX keyframe pins in EN/AR(RTL)/JA + zero change when Original active.
+    require(m->foundation.trigger_weather_effect(StadiumWeatherKind::stadium_rain,0.85f),
+            "Failed to trigger weather FX keyframe for Wave D Replay Theater test");
+    m->state.session.current.clock.remaining=90u;
+    MatchStepResult step_res{};
+    step_res.events.push_back(MatchEvent{{ControlPresentationKind::script,50u}});
+    m->foundation.consume_match_step(m->state,step_res,nullptr,true,0.016f,true);
+    require(m->foundation.trigger_boss_moment_archetype(agy::BossMomentArchetype::overdrive_aura),
+            "Failed to trigger boss FX keyframe for Wave D Replay Theater test");
+    m->extras.push_highlight_frame(m->state,1700000100ULL);
+    require(m->extras.open_replay_theater(m->state,ClassicLanguage::english),
+            "Failed to open Replay Theater in Wave D SDL check");
+    const auto pins=build_classic_replay_fx_pins(m->foundation,true);
+    require(pins.size()>=2u,"Wave D expected at least 2 Replay FX pins");
+
+    const SDL_Color cyan_pin{96,224,248,255};
+    const int pin_cap_y=144+575*3/5-186-10+76;
+    for(const auto lang:{ClassicLanguage::english,ClassicLanguage::arabic,ClassicLanguage::japanese}) {
+        m->language=lang;
+        const int bar_left=(lang==ClassicLanguage::arabic ? 359 : 26)+14+38+6;
+        const int bar_right=bar_left+445;
+        draw(renderer,960,*m,false,{},false);
+        SDL_RenderPresent(renderer);
+        require(any_pixel_color(surface,bar_left,pin_cap_y,bar_right,pin_cap_y+3,cyan_pin) &&
+                any_pixel_color(surface,bar_left,pin_cap_y,bar_right,pin_cap_y+3,gold),
+                "Wave D Replay Theater scrubber missing Gold/Cyan FX keyframe pins");
+        present(renderer,960,*m,false,{},false);
+    }
+
+    // Verify zero pixel change between Original Replay Theater with vs without FX recorder state.
+    m->foundation.set_original_rules_locked(true);
+    require(build_classic_replay_fx_pins(m->foundation,true).empty(),
+            "Original mode must emit zero Replay FX pins");
+    m->language=ClassicLanguage::english;
+    draw(renderer,960,*m,false,{},false);
+    SDL_RenderPresent(renderer);
+    require(!any_pixel_color(surface,98,pin_cap_y,543,pin_cap_y+3,cyan_pin) &&
+            !any_pixel_color(surface,98,pin_cap_y,543,pin_cap_y+3,gold),
+            "Original mode must not draw Replay FX pin caps");
+}
 }
 
 int main(int argc,char** argv) {
@@ -1594,6 +1694,7 @@ int main(int argc,char** argv) {
         check_sprint3_wave_a_scoreboard_pk_toolbar_and_mod_palette(renderer.get(),surface.get(),options);
         check_sprint3_wave_b_shake_clamp_and_night_bloom_gl33(renderer.get(),surface.get(),options);
         check_sprint3_wave_c_lighting_schedule_zoom_and_swatch_hud(renderer.get(),surface.get(),options);
+        check_sprint3_wave_d_camera_director_and_replay_fx_pins(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

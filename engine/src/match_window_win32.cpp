@@ -1934,8 +1934,8 @@ void render_classic_sprite_pitch(HDC dc,const App& app,const MatchRuntimeState& 
  bmi.bmiHeader.biBitCount=32;
  bmi.bmiHeader.biCompression=BI_RGB;
  const auto fframe=compute_classic_foundation_camera_framing(app.foundation,app.extras.render_check_active());
- const auto zrect=compute_classic_zoomed_pitch_rect(ClassicCutInRect{dst_x,dst_y,dst_w,dst_h},fframe.zoom_scale);
- const int old_clip=fframe.zoom_scale>1.0005f ? SaveDC(dc) : 0; if(old_clip)IntersectClipRect(dc,dst_x,dst_y,dst_x+dst_w,dst_y+dst_h);
+ const auto zrect=compute_classic_zoomed_pitch_rect(ClassicCutInRect{dst_x,dst_y,dst_w,dst_h},fframe);
+ const int old_clip=(fframe.camera_override_active || fframe.zoom_scale>1.0005f || fframe.pan_x!=0 || fframe.pan_y!=0) ? SaveDC(dc) : 0; if(old_clip)IntersectClipRect(dc,dst_x,dst_y,dst_x+dst_w,dst_y+dst_h);
  const int old_mode=SetStretchBltMode(dc,COLORONCOLOR); StretchDIBits(dc,zrect.x,zrect.y,zrect.w,zrect.h,0,0,app.sprite_surface.width,app.sprite_surface.height,app.sprite_surface.data(),&bmi,DIB_RGB_COLORS,SRCCOPY); SetStretchBltMode(dc,old_mode); if(old_clip)RestoreDC(dc,old_clip);
 }
 
@@ -2793,14 +2793,19 @@ void render_classic_boss_moment_banner(HDC dc,const App& app,const MatchRuntimeS
  label(dc,bm.detail_line,bx+12,by+30,bw-24,16,12,RGB(178,232,255),false,aligned,true);
 }
 ClassicPresentViewport classic_foundation_viewport(
-  int pitch_left,int org_x,int org_y,double scale_x,double scale_y,float zoom_scale = 1.0f) noexcept {
+  int pitch_left,int org_x,int org_y,double scale_x,double scale_y,const ClassicCameraFraming& framing) noexcept {
+ ClassicCameraFraming scaled=framing;
+ if(scaled.camera_override_active) {
+  scaled.pan_x=static_cast<int>(std::lround(static_cast<double>(scaled.pan_x)*scale_x));
+  scaled.pan_y=static_cast<int>(std::lround(static_cast<double>(scaled.pan_y)*scale_y));
+ }
  const auto zrect=compute_classic_zoomed_pitch_rect(
   ClassicCutInRect{
    org_x+static_cast<int>(std::lround(static_cast<double>(pitch_left)*scale_x)),
    org_y+static_cast<int>(std::lround(static_cast<double>(pitch_y)*scale_y)),
    std::max(1,static_cast<int>(std::lround(static_cast<double>(pitch_w)*scale_x))),
    std::max(1,static_cast<int>(std::lround(static_cast<double>(pitch_h)*scale_y)))},
-  zoom_scale);
+  scaled);
  ClassicPresentViewport vp{};
  vp.content_x=zrect.x;
  vp.content_y=zrect.y;
@@ -4476,6 +4481,13 @@ void render(HDC dc,const App& app) {
     fill(dc,tx,bar_y+1,2,bar_h-2,tc);
    }
    outline(dc,bar_x,bar_y,bar_w,bar_h,tl.playing ? RGB(96,214,152) : gold,1);
+   for(const auto& pin:build_classic_replay_fx_pins(app.foundation,true)) {
+    const int off=static_cast<int>(pin.ratio*static_cast<double>(std::max(1,bar_w-6)));
+    const int px_pin=rtl ? (bar_x+bar_w-4-off) : (bar_x+1+off);
+    const COLORREF pcol=(pin.kind==ClassicReplayFxPinKind::goal_or_boss) ? gold : RGB(96,224,248);
+    fill(dc,px_pin,bar_y-3,3,3,pcol);
+    fill(dc,px_pin+1,bar_y,1,bar_h-1,pcol);
+   }
   }
 
   label(dc,rt.scrubber_line_text(language,34u),bx+18,by+110,bw-36,20,14,RGB(168,232,184),true,centered,true);
@@ -4871,7 +4883,7 @@ void render_check(const App& app,const std::filesystem::path& destination) {
   const int pleft=pitch_x+(is_classic_rtl(app.classic_language) ? rtl_pitch_shift : 0);
   auto fx_surface=ClassicRgbaSurface::wrap_external(
    pixels,frame.width,frame.height,frame.width*4,ClassicPixelFormat::bgra8888);
-  const auto vp=classic_foundation_viewport(pleft,ox,oy,1.0,1.0,fframe.zoom_scale);
+  const auto vp=classic_foundation_viewport(pleft,ox,oy,1.0,1.0,fframe);
   (void)app.foundation.render_fx_and_lighting(
    fx_surface,vp,builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel));
  }
@@ -6667,7 +6679,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
       app->backbuffer_cache.back_bits,w,h,w*4,ClassicPixelFormat::bgra8888);
      const double sc_x=static_cast<double>(view_w)/static_cast<double>(width);
      const double sc_y=static_cast<double>(view_h)/static_cast<double>(height);
-     const auto vp=classic_foundation_viewport(pleft,org_x,org_y,sc_x,sc_y,fframe.zoom_scale);
+     const auto vp=classic_foundation_viewport(pleft,org_x,org_y,sc_x,sc_y,fframe);
      (void)app->foundation.render_fx_and_lighting(
       fx_surface,vp,builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel));
     }
@@ -7254,22 +7266,27 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   if(!app->foundation_weather_preview) {
    sync_classic_lighting_schedule_from_state(app->foundation,app->state,init_rebirth_fx);
   }
+  if(app->foundation_weather_preview) {
+   if(app->foundation.trigger_weather_effect(*app->foundation_weather_preview,1.0f)) {
+    app->foundation.ecs().step_presentation(0.06f);
+   }
+  }
   if(app->foundation_boss_preview) {
    const bool rebirth_fx=init_rebirth_fx;
    trigger_classic_foundation_boss_moment_preview(
     app->foundation,app->state,classic_foundation_script_registry(*app),
     rebirth_fx,true);
-  } else if(app->foundation_weather_preview) {
-   if(app->foundation.trigger_weather_effect(*app->foundation_weather_preview,1.0f)) {
-    app->foundation.ecs().step_presentation(0.06f);
-   }
-  } else if(!watch && app->mod_manager.has_scripts()) {
+  } else if(!app->foundation_weather_preview && !watch && app->mod_manager.has_scripts()) {
    const bool rebirth_fx=init_rebirth_fx;
    const auto* sreg=classic_foundation_script_registry(*app);
    std::vector<MatchEvent> preview_events{};
    if(launch_goal_flash_preview) {
     (void)apply_classic_mod_boss_moment_hook(
      app->foundation,sreg,agy::ScriptHook::on_goal,app->state,preview_events,rebirth_fx,true,true);
+    if(rebirth_fx && !app->foundation.original_rules_locked()) {
+     app->foundation.ecs().trigger_goalpost_celebration(196.0f,SimTeamSide::home,1.25f,true);
+     app->foundation.ecs().step_presentation(0.06f);
+    }
    } else if(launch_cutin_preview) {
     if(*launch_cutin_preview==ClassicDuelCutInBeatKind::keeper_duel ||
        *launch_cutin_preview==ClassicDuelCutInBeatKind::stunned_keeper) {
