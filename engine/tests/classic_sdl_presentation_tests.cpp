@@ -3298,6 +3298,77 @@ void check_sprint9_wave_b_result_xp_and_campaign_advance(SDL_Renderer* renderer,
         gl_ctx.reset();
     }
 }
+
+void check_sprint9_wave_c_title_mode_selector_gl33(SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    // 1. Classic Original EN(LTR): left mode card active + left primary [Enter] Start footer strip.
+    const std::string pack_utf8=options.pack.u8string();
+    const std::string res_utf8=options.resume ? options.resume->u8string() : std::string{};
+    const char* argv_fe[]={"captain-classic-sdl",pack_utf8.c_str(),"--resume",res_utf8.c_str(),"--preview-frontend"};
+    const auto fe_opt=parse(5,const_cast<char**>(argv_fe));
+    require(fe_opt.frontend_preview,"--preview-frontend option did not parse");
+    auto match=std::make_unique<Match>();
+    load(*match,fe_opt);
+    require(match->extras.frontend_active(),"Sprint 9 Wave C --preview-frontend did not activate frontend");
+
+    match->language=ClassicLanguage::english;
+    present(renderer,960,*match,false,{},false);
+    // Mode card 0 left active strip at inner_x=26+8+10=44 (width 960 -> pitch.x=26, bx=34, inner_x=44), mode_y=148+26=174.
+    require(any_pixel_color(surface,44,174,47,216,gold),
+            "Sprint 9 Wave C EN Classic Original card missing left gold active edge strip");
+    // Footer pill 0 Start [Enter] left active strip near ctrl_y = 148+337-26 = 459.
+    require(any_pixel_color(surface,44,458,47,482,gold),
+            "Sprint 9 Wave C EN Title footer missing left gold Start bar");
+
+    // 2. AR(RTL) Story/Showcase mode mirrors Rebirth card + Start pill to RTL edges.
+    fs::path kit_dir=fs::path("examples")/"rebirth_showcase_kit";
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        const fs::path alt=options.pack.parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+        if(fs::exists(alt/"manifest.json"))kit_dir=alt;
+    }
+    Options reb_opt=fe_opt;
+    reb_opt.difficulty="story";
+    if(fs::exists(kit_dir/"manifest.json"))reb_opt.mod_pack=kit_dir;
+    auto rmatch=std::make_unique<Match>();
+    load(*rmatch,reb_opt);
+    rmatch->language=ClassicLanguage::arabic;
+    present(renderer,960,*rmatch,false,{},false);
+    // AR RTL: pitch.x=359, bx=367, bw=559, inner_x=377, inner_w=539 -> inner_right=916.
+    // Mode card 0 is Rebirth (active) -> right edge at inner_x + mode_w = 377 + (539-8)/2 = 642.
+    require(any_pixel_color(surface,639,174,643,216,gold),
+            "Sprint 9 Wave C AR Rebirth mode card missing right-mirrored gold active edge strip");
+    // Primary Start pill in AR RTL is rightmost col 4: ax=377+4*(103+5)=809, right=912 -> bar 909..911.
+    require(any_pixel_color(surface,908,458,913,484,gold),
+            "Sprint 9 Wave C AR Title footer missing right-mirrored gold Start bar");
+
+    // 3. Live OpenGL 3.3 Core Title/Mode Selector verification.
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=reb_opt;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->extras.set_render_check_active(true);
+        ClassicSdlRenderCache cache{};
+        gm->language=ClassicLanguage::english;
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        // EN LTR Rebirth mode is right card (mode_cards[1]): mx = 44 + 265 + 8 = 317 -> left gold bar at 317..320.
+        require(any_pixel_color(surface,317,174,321,216,gold),
+                "Sprint 9 Wave C GL33 EN Rebirth mode card missing left gold active edge strip");
+        require(any_pixel_color(surface,44,458,47,482,gold),
+                "Sprint 9 Wave C GL33 EN Title footer missing left gold Start bar");
+
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 9 Wave C GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave C Sprint 9 Title/Mode Selector & Difficulty cards active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 9 Wave C shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -3403,6 +3474,7 @@ int main(int argc,char** argv) {
         check_sprint8_wave_d_story_intermission_and_campaign_transition(renderer.get(),surface.get(),options);
         check_sprint9_wave_a_tactics_subs_and_formation(renderer.get(),surface.get(),options);
         check_sprint9_wave_b_result_xp_and_campaign_advance(renderer.get(),surface.get(),options);
+        check_sprint9_wave_c_title_mode_selector_gl33(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

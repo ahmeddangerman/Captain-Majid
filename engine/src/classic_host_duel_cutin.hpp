@@ -1,5 +1,6 @@
 #pragma once
 
+#include "captain/classic_agy_difficulty_profiles.hpp"
 #include "captain/classic_agy_match_clock_view.hpp"
 #include "captain/classic_agy_match_flow.hpp"
 #include "captain/classic_agy_sprite_pack.hpp"
@@ -5390,6 +5391,182 @@ inline ClassicResultXpDecorView build_classic_result_xp_decor_view(
     }};
     for (std::size_t col = 0u; col < 3u; ++col) {
         const auto& sp = specs[rtl ? (2u - col) : col];
+        out.footer_actions[col].label = std::wstring(classic_cutin_pick(lang, sp.en, sp.ar, sp.ja));
+        out.footer_actions[col].key_tag = wrap_bidi(sp.key);
+        out.footer_actions[col].primary = sp.primary;
+    }
+    return out;
+}
+
+struct ClassicTitleModeCardView {
+    std::wstring title{};
+    std::wstring subtitle{};
+    std::wstring badge{};
+    bool active = false;
+    bool is_rebirth = false;
+};
+
+struct ClassicTitleActionPill {
+    std::wstring label{};
+    std::wstring key_tag{};
+    bool primary = false;
+};
+
+struct ClassicTitleModeDecorInput {
+    agy::DifficultyProfileId difficulty_id = agy::DifficultyProfileId::original;
+    std::wstring difficulty_badge{};
+    bool mod_active = false;
+    bool has_wav_audio_pack = false;
+    std::size_t shader_count = 0u;
+    std::uint8_t current_stage_one_based = 1u;
+    std::uint8_t unlocked_stages = 1u;
+    bool has_password_slot = false;
+    std::wstring mod_title{};
+};
+
+struct ClassicTitleModeDecorView {
+    bool right_to_left = false;
+    bool rebirth_active = false;
+    std::array<ClassicTitleModeCardView, 2> mode_cards{};
+    std::wstring difficulty_pill{};
+    std::wstring stage_slot_pill{};
+    std::wstring language_pill{};
+    std::wstring audio_source_pill{};
+    std::wstring shader_count_pill{};
+    std::array<ClassicTitleActionPill, 5> footer_actions{};
+};
+
+inline ClassicTitleModeDecorView build_classic_title_mode_decor_view(
+    const ClassicTitleModeDecorInput& input,
+    ClassicLanguage lang) {
+    ClassicTitleModeDecorView out{};
+    const bool rtl = is_classic_rtl(lang);
+    out.right_to_left = rtl;
+    const bool rebirth = (input.difficulty_id != agy::DifficultyProfileId::original) ||
+                         input.mod_active || (input.shader_count > 0u);
+    out.rebirth_active = rebirth;
+
+    auto wrap_bidi = [rtl](std::wstring_view raw) -> std::wstring {
+        if (!rtl) {
+            return std::wstring(raw);
+        }
+        return L"\u202A" + std::wstring(raw) + L"\u202C";
+    };
+
+    const std::wstring active_tag(classic_cutin_pick(
+        lang, L"ACTIVE", L"\u0645\u0641\u0639\u0651\u0644", L"\u9078\u629E\u4E2D"));
+    const std::wstring diff_name = !input.difficulty_badge.empty()
+        ? input.difficulty_badge
+        : (input.difficulty_id == agy::DifficultyProfileId::original
+               ? std::wstring(classic_cutin_pick(
+                     lang, L"Classic Original", L"\u0643\u0644\u0627\u0633\u064A\u0643\u064A \u0623\u0635\u0644\u064A", L"\u6A19\u6E96\u30AA\u30EA\u30B8\u30CA\u30EB"))
+               : (input.difficulty_id == agy::DifficultyProfileId::hard
+                      ? std::wstring(classic_cutin_pick(lang, L"Hard", L"\u0635\u0639\u0628", L"\u30CF\u30FC\u30C9"))
+                      : std::wstring(classic_cutin_pick(lang, L"Story", L"\u0627\u0644\u0642\u0635\u0629", L"\u30B9\u30C8\u30FC\u30EA\u30FC"))));
+
+    ClassicTitleModeCardView classic_card{};
+    classic_card.title = std::wstring(classic_cutin_pick(
+        lang,
+        L"Classic Original",
+        L"\u0627\u0644\u0637\u0648\u0631 \u0627\u0644\u0643\u0644\u0627\u0633\u064A\u0643\u064A \u0627\u0644\u0623\u0635\u0644\u064A",
+        L"\u30AF\u30E9\u30B7\u30C3\u30AF\u30AA\u30EA\u30B8\u30CA\u30EB"));
+    classic_card.subtitle = std::wstring(classic_cutin_pick(
+        lang,
+        L"6502 Faithful \u00B7 Byte Parity",
+        L"\u0645\u0637\u0627\u0628\u0642\u0629 \u0627\u0644\u0646\u0633\u062E\u0629 \u0627\u0644\u0623\u0635\u0644\u064A\u0629 \u202A6502\u202C",
+        L"\u5B9F\u6A5F\u5FE0\u5B9F \u00B7 \u30D0\u30A4\u30C8\u5B8C\u5168\u4E00\u81F4"));
+    classic_card.active = !rebirth;
+    classic_card.is_rebirth = false;
+    classic_card.badge = classic_card.active
+        ? (L"\u2713 " + active_tag)
+        : std::wstring(classic_cutin_pick(lang, L"Original", L"\u0623\u0635\u0644\u064A", L"\u539F\u4F5C\u6A19\u6E96"));
+
+    ClassicTitleModeCardView rebirth_card{};
+    rebirth_card.title = std::wstring(classic_cutin_pick(
+        lang,
+        L"Rebirth Showcase",
+        L"\u0646\u0633\u062E\u0629 \u0627\u0644\u062A\u0637\u0648\u064A\u0631 \u0648\u0627\u0644\u0625\u0636\u0627\u0641\u0627\u062A",
+        L"\u30EA\u30D0\u30FC\u30B9\u62E1\u5F35\u30E2\u30FC\u30C9"));
+    rebirth_card.subtitle = (input.mod_active && !input.mod_title.empty())
+        ? input.mod_title
+        : std::wstring(classic_cutin_pick(
+              lang,
+              L"Mods \u00B7 GLSL Shaders \u00B7 Audio",
+              L"\u0625\u0636\u0627\u0641\u0627\u062A \u00B7 \u0645\u0624\u062B\u0631\u0627\u062A \u202AGLSL\u202C \u00B7 \u0635\u0648\u062A",
+              L"\u30E2\u30C3\u30C9 \u00B7 GLSL \u00B7 \u97F3\u58F0\u5F37\u5316"));
+    rebirth_card.active = rebirth;
+    rebirth_card.is_rebirth = true;
+    rebirth_card.badge = rebirth_card.active
+        ? (L"\u2713 " + diff_name)
+        : std::wstring(classic_cutin_pick(
+              lang, L"Story / Hard", L"\u0642\u0635\u0629 / \u0635\u0639\u0628", L"\u30B9\u30C8\u30FC\u30EA\u30FC / \u9AD8\u96E3\u6613\u5EA6"));
+
+    out.mode_cards[0] = rtl ? rebirth_card : classic_card;
+    out.mode_cards[1] = rtl ? classic_card : rebirth_card;
+
+    out.difficulty_pill = diff_name;
+    const std::uint8_t cur_stg = std::clamp<std::uint8_t>(input.current_stage_one_based, 1u, 34u);
+    const std::uint8_t unl_stg = std::clamp<std::uint8_t>(input.unlocked_stages, 1u, 34u);
+    const std::wstring stg_ratio = wrap_bidi(
+        std::to_wstring(static_cast<unsigned>(cur_stg)) + L"/34");
+    const std::wstring unl_s = wrap_bidi(std::to_wstring(static_cast<unsigned>(unl_stg)));
+    const std::wstring slot_state(input.has_password_slot
+        ? classic_cutin_pick(lang, L"Slot Ready", L"\u062C\u0627\u0647\u0632", L"\u4FDD\u5B58\u6E08")
+        : classic_cutin_pick(lang, L"Fresh", L"\u062C\u062F\u064A\u062F", L"\u65B0\u898F"));
+    if (rtl) {
+        out.stage_slot_pill = L"\u0645\u0631\u062D\u0644\u0629 " + stg_ratio + L" (" + unl_s + L") \u00B7 " + slot_state;
+    } else if (lang == ClassicLanguage::japanese) {
+        out.stage_slot_pill = L"\u30B9\u30C6\u30FC\u30B8 " + stg_ratio + L" \u00B7 " + slot_state;
+    } else {
+        out.stage_slot_pill = L"Stage " + stg_ratio + L" \u00B7 " + slot_state;
+    }
+
+    out.language_pill = std::wstring(classic_cutin_pick(
+        lang, L"EN", L"\u0639\u0631\u0628\u064A (\u202ARTL\u202C)", L"\u65E5\u672C\u8A9E"));
+
+    out.audio_source_pill = input.has_wav_audio_pack
+        ? std::wstring(classic_cutin_pick(
+              lang,
+              L"WAV Pack",
+              L"\u062D\u0632\u0645\u0629 \u202AWAV\u202C",
+              L"WAV\u30D1\u30C3\u30AF"))
+        : std::wstring(classic_cutin_pick(
+              lang,
+              L"NES Synth",
+              L"\u0645\u0648\u0644\u0651\u062F \u202ANES\u202C",
+              L"NES\u97F3\u6E90"));
+
+    const std::wstring sh_cnt = wrap_bidi(
+        std::to_wstring(input.shader_count) + (input.shader_count > 0u ? L" GLSL" : L" (NES)"));
+    if (input.shader_count > 0u) {
+        if (rtl) {
+            out.shader_count_pill = L"\u0645\u0638\u0647\u0631 " + sh_cnt;
+        } else if (lang == ClassicLanguage::japanese) {
+            out.shader_count_pill = L"\u30B7\u30A7\u30FC\u30C0\u30FC " + sh_cnt;
+        } else {
+            out.shader_count_pill = sh_cnt;
+        }
+    } else {
+        out.shader_count_pill = std::wstring(classic_cutin_pick(
+            lang, L"0 (NES)", L"\u0623\u0635\u0644\u064A \u202A0\u202C", L"\u6A19\u6E96 0 (NES)"));
+    }
+
+    struct ActionSpec {
+        std::wstring_view en;
+        std::wstring_view ar;
+        std::wstring_view ja;
+        std::wstring_view key;
+        bool primary;
+    };
+    const std::array<ActionSpec, 5> specs{{
+        {L"Start", L"\u0627\u0628\u062F\u0623", L"\u958B\u59CB", L"Enter", true},
+        {L"Load", L"\u062A\u062D\u0645\u064A\u0644", L"\u8AAD\u8FBC", L"F10", false},
+        {L"Password", L"\u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631", L"\u5FA9\u6D3B\u546A\u6587", L"P", false},
+        {L"Language", L"\u0627\u0644\u0644\u063A\u0629", L"\u8A00\u8A9E", L"F2", false},
+        {L"Mods", L"\u0627\u0644\u0625\u0636\u0627\u0641\u0627\u062A", L"\u30E2\u30C3\u30C9", L"M", false},
+    }};
+    for (std::size_t col = 0u; col < 5u; ++col) {
+        const auto& sp = specs[rtl ? (4u - col) : col];
         out.footer_actions[col].label = std::wstring(classic_cutin_pick(lang, sp.en, sp.ar, sp.ja));
         out.footer_actions[col].key_tag = wrap_bidi(sp.key);
         out.footer_actions[col].primary = sp.primary;

@@ -6612,6 +6612,56 @@ void test_sprint9_wave_b_result_scoreboard_and_xp_actions() {
     CHECK(ja.footer_actions[0].primary && ja.footer_actions[0].label == L"\u6B21\u3078");
 }
 
+void test_sprint9_wave_c_title_mode_selector_and_pills() {
+    ++g_groups;
+    captain::ClassicTitleModeDecorInput orig{};
+    orig.difficulty_id = captain::agy::DifficultyProfileId::original;
+    orig.mod_active = false;
+    orig.has_wav_audio_pack = false;
+    orig.shader_count = 0u;
+    orig.current_stage_one_based = 1u;
+    orig.unlocked_stages = 1u;
+    orig.has_password_slot = false;
+
+    const auto en = captain::build_classic_title_mode_decor_view(orig, captain::ClassicLanguage::english);
+    CHECK(!en.right_to_left && !en.rebirth_active);
+    CHECK(en.mode_cards[0].active && !en.mode_cards[0].is_rebirth &&
+          en.mode_cards[0].badge == L"\u2713 ACTIVE");
+    CHECK(!en.mode_cards[1].active && en.mode_cards[1].is_rebirth);
+    CHECK(en.audio_source_pill == L"NES Synth");
+    CHECK(en.shader_count_pill == L"0 (NES)");
+    CHECK(en.stage_slot_pill == L"Stage 1/34 \u00B7 Fresh");
+    CHECK(en.footer_actions[0].primary && en.footer_actions[0].label == L"Start" &&
+          en.footer_actions[0].key_tag == L"Enter");
+    CHECK(!en.footer_actions[4].primary && en.footer_actions[4].label == L"Mods");
+
+    captain::ClassicTitleModeDecorInput reb{};
+    reb.difficulty_id = captain::agy::DifficultyProfileId::story;
+    reb.mod_active = true;
+    reb.has_wav_audio_pack = true;
+    reb.shader_count = 3u;
+    reb.current_stage_one_based = 7u;
+    reb.unlocked_stages = 12u;
+    reb.has_password_slot = true;
+    reb.mod_title = L"Rebirth Showcase";
+
+    const auto ar = captain::build_classic_title_mode_decor_view(reb, captain::ClassicLanguage::arabic);
+    CHECK(ar.right_to_left && ar.rebirth_active);
+    CHECK(ar.mode_cards[0].active && ar.mode_cards[0].is_rebirth &&
+          ar.mode_cards[0].badge.find(L"\u2713") == 0u);
+    CHECK(!ar.mode_cards[1].active && !ar.mode_cards[1].is_rebirth);
+    CHECK(ar.audio_source_pill.find(L"\u202AWAV\u202C") != std::wstring::npos);
+    CHECK(ar.shader_count_pill.find(L"\u202A3 GLSL\u202C") != std::wstring::npos);
+    CHECK(ar.stage_slot_pill.find(L"\u202A7/34\u202C") != std::wstring::npos);
+    CHECK(ar.footer_actions[4].primary && !ar.footer_actions[0].primary &&
+          ar.footer_actions[4].key_tag == L"\u202AEnter\u202C");
+
+    const auto ja = captain::build_classic_title_mode_decor_view(reb, captain::ClassicLanguage::japanese);
+    CHECK(!ja.right_to_left && ja.rebirth_active);
+    CHECK(ja.mode_cards[1].active && ja.mode_cards[1].is_rebirth);
+    CHECK(ja.footer_actions[0].primary && ja.footer_actions[0].label == L"\u958B\u59CB");
+}
+
 } // namespace
 
 int main() {
@@ -6699,6 +6749,7 @@ int main() {
         test_sprint8_wave_d_story_intermission_and_campaign_actions();
         test_sprint9_wave_a_tactics_formation_and_subs_drawer();
         test_sprint9_wave_b_result_scoreboard_and_xp_actions();
+        test_sprint9_wave_c_title_mode_selector_and_pills();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;
