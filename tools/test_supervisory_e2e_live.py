@@ -1547,6 +1547,7 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             "check_subs_fouls_xp_original.py",
             "check_keeper_and_special_power_original.py",
             "check_ai_and_outlet_original.py",
+            "check_tactics_and_formations_original.py",
         ):
             proc = subprocess.run(
                 [sys.executable, str(REPO_ROOT / "tools" / script_name), "--rom", str(missing_rom)],

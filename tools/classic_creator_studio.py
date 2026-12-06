@@ -25014,7 +25014,9 @@ def _qt_types():
             self.emitter_combo.blockSignals(False)
             self.event_timeline_list.clear()
             self.timeline_status_label.setText("Disconnected")
+            self.timeline_status_label.setToolTip("")
             self.script_hooks_label.setText("ScriptHooks: -")
+            self.script_hooks_label.setToolTip("")
             self.ecs_inspector_label.setText("ECS Scene & Manifest: -")
             self.ecs_inspector_label.setToolTip("")
             self.shader_uniforms_label.setText("Uniforms & Emitters: -")
@@ -25285,15 +25287,18 @@ def _qt_types():
         def refresh_event_trace(self, *, since_sequence: int = 0) -> dict[str, Any]:
             if not self.client.connected:
                 self.timeline_status_label.setText("Not connected")
+                self.timeline_status_label.setToolTip("")
                 return {}
             try:
                 trace = self.client.get_event_trace(since_sequence=since_sequence)
             except Exception as exc:
                 self.last_error_text = str(exc)
                 self.timeline_status_label.setText(f"Trace error: {exc}")
+                self.timeline_status_label.setToolTip("")
                 return {}
             if not trace:
                 self.timeline_status_label.setText("Legacy host (no get_event_trace)")
+                self.timeline_status_label.setToolTip("")
                 return {}
             if isinstance(trace.get("script_hooks"), dict):
                 self._apply_script_hooks_label(
@@ -25303,16 +25308,29 @@ def _qt_types():
             events = trace.get("events") if isinstance(trace.get("events"), list) else []
             self._populate_event_timeline(events)
             rd = trace.get("rule_diagnostics") if isinstance(trace.get("rule_diagnostics"), dict) else None
-            diag_txt = (
-                f" | fires={int(rd.get('total_rule_fires', 0) or 0)} "
-                f"zskips={int(rd.get('zone_filtered_skips', 0) or 0)} "
-                f"last_rule={str(rd.get('last_fired_rule_id') or 'none')}"
-                if rd is not None
-                else ""
-            )
+            diag_txt = ""
+            diag_tip = ""
+            if rd is not None:
+                fires_cnt = int(rd.get("total_rule_fires", 0) or 0)
+                zskips_cnt = int(rd.get("zone_filtered_skips", 0) or 0)
+                last_rule = str(rd.get("last_fired_rule_id") or "none")
+                raw_per_rule = rd.get("per_rule_fires") if isinstance(rd.get("per_rule_fires"), list) else []
+                ranked = sorted(
+                    ((idx, int(val or 0)) for idx, val in enumerate(raw_per_rule) if int(val or 0) > 0),
+                    key=lambda item: (-item[1], item[0]),
+                )
+                top_str = ", ".join(f"#{idx}:{cnt}" for idx, cnt in ranked[:4]) if ranked else "none"
+                diag_txt = f" | fires={fires_cnt} zskips={zskips_cnt} last_rule={last_rule} top=[{top_str}]"
+                diag_tip = (
+                    f"RuleDiagnostics: total_rule_fires={fires_cnt}, "
+                    f"zone_filtered_skips={zskips_cnt}, "
+                    f"last_fired_rule_id={last_rule}, top_rules=[{top_str}]"
+                )
             self.timeline_status_label.setText(
                 f"total={int(trace.get('total_emitted', len(events)) or 0)} | shown={self.event_timeline_list.count()}{diag_txt}"
             )
+            self.timeline_status_label.setToolTip(diag_tip)
+            self.script_hooks_label.setToolTip(diag_tip)
             return trace
 
         def _on_zoom_slider_changed(self, value: int) -> None:

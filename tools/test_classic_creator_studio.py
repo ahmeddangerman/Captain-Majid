@@ -5539,6 +5539,7 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
                 "run_subs_fouls_xp_differential_if_available",
                 "run_keeper_special_power_differential_if_available",
                 "run_ai_and_outlet_differential_if_available",
+                "run_tactics_formations_differential_if_available",
             ):
                 status, detail = getattr(vao, fn_name)(fake_root, fake_build)
                 self.assertEqual(status, "SKIPPED")
@@ -9052,6 +9053,38 @@ class QtSmokeTests(unittest.TestCase):
             self.assertEqual(window.tabs.count(), 7)
         finally:
             sw.disconnect_client()
+            srv.close()
+
+    def test_qt_sprint6_wave_b_event_trace_rule_inspector_tooltip(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            self.app.processEvents()
+            sw.refresh_event_trace()
+            self.app.processEvents()
+            self.assertIn("top=[#0:1, #1:1, #5:1]", sw.timeline_status_label.text())
+            self.assertIn("zone_filtered_skips=1", sw.timeline_status_label.toolTip())
+            self.assertIn("last_fired_rule_id=late_clutch_overdrive", sw.script_hooks_label.toolTip())
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            self.assertEqual(sw.timeline_status_label.toolTip(), "")
+            self.assertEqual(sw.script_hooks_label.toolTip(), "")
             srv.close()
 
 

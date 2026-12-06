@@ -409,6 +409,10 @@ def run_ai_and_outlet_differential_if_available(repo_root: pathlib.Path, build_d
     return _run_optional_6502_script(repo_root, build_dir, "check_ai_and_outlet_original.py")
 
 
+def run_tactics_formations_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_tactics_and_formations_original.py")
+
+
 def run_period_pk_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
     return _run_optional_6502_script(repo_root, build_dir, "check_period_and_pk_original.py")
 
@@ -819,12 +823,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     record("24. Rebirth Showcase & Supervisory E2E", gate_rebirth_supervisory)
 
-    # 25-28. Optional Aerial/Cancellations, Subs/Fouls/XP, Keeper/Special Power, and AI/Outlet 6502 Parity
+    # 25-29. Optional Aerial/Cancellations, Subs/Fouls/XP, Keeper/Special Power, AI/Outlet, and Tactics/Formations 6502 Parity
     for gate_title, gate_runner in (
         ("25. Aerial & Cancellations 6502 Parity", run_aerial_cancellations_differential_if_available),
         ("26. Subs/Fouls/XP 6502 Parity", run_subs_fouls_xp_differential_if_available),
         ("27. Keeper & Shot Power 6502 Parity", run_keeper_special_power_differential_if_available),
         ("28. AI Outfield & Keeper Outlet 6502", run_ai_and_outlet_differential_if_available),
+        ("29. Tactics/Formations/CMJSLOTS 6502", run_tactics_formations_differential_if_available),
     ):
         t0 = time.monotonic()
         try:
