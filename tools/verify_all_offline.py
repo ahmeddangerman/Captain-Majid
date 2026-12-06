@@ -469,6 +469,10 @@ def run_tactics_subs_condition_edges_differential_if_available(repo_root: pathli
     return _run_optional_6502_script(repo_root, build_dir, "check_tactics_subs_and_condition_edges_original.py")
 
 
+def run_aerial_volleys_keeper_charge_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_aerial_volleys_and_keeper_charge_original.py")
+
+
 def _resolve_editor_python(repo_root: pathlib.Path, explicit: Optional[pathlib.Path] = None) -> Optional[pathlib.Path]:
     if explicit is not None:
         resolved = explicit.resolve()
@@ -948,6 +952,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ("41. Post-Match XP/Routes & Special Encounters 6502", run_postmatch_special_encounters_differential_if_available),
         ("42. Post/Crossbar, Boundary Edges & Shot-Chain 6502", run_post_bar_boundary_edges_differential_if_available),
         ("43. Boundary Edges, Tactics/Subs & Sudden-Death PK 6502", run_tactics_subs_condition_edges_differential_if_available),
+        ("44. Aerial Volleys, Keeper Charge & 34-Stage Pursuit 6502", run_aerial_volleys_keeper_charge_differential_if_available),
     ):
         t0 = time.monotonic()
         try:
