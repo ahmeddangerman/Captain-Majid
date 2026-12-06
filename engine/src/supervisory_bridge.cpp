@@ -280,11 +280,16 @@ std::string serialize_script_hooks_telemetry(const agy::BossScriptHooksTelemetry
         sh.has_last_trigger
             ? std::string_view(sim_presentation_event_kind_name(sh.last_event_kind))
             : std::string_view("none");
+    const std::string_view zone_id =
+        (sh.last_triggered_pitch_zone[0] != '\0')
+            ? std::string_view(sh.last_triggered_pitch_zone.data())
+            : std::string_view("none");
     std::string out = "{";
     out += "\"rules_loaded\":" + std::to_string(sh.rules_loaded);
     out += ",\"triggers_fired\":" + std::to_string(sh.triggers_fired);
     out += ",\"last_triggered_archetype\":" + json_escape(arch_name);
     out += ",\"last_event_kind\":" + json_escape(ev_name);
+    out += ",\"last_triggered_pitch_zone\":" + json_escape(zone_id);
     out += "}";
     return out;
 }
@@ -357,6 +362,7 @@ std::string serialize_telemetry_snapshot_json(
     snap += ",\"custom_shader\":" + serialize_custom_shader_status(s.custom_shader);
     snap += ",\"recent_sim_events\":" + serialize_sim_events_summary(s.recent_sim_events);
     snap += ",\"script_hooks\":" + serialize_script_hooks_telemetry(s.script_hooks);
+    snap += ",\"weather_blend_pct\":" + format_double(original_rules_locked ? 0.0 : s.weather_blend_pct);
     snap += "}";
     return snap;
 }
@@ -632,6 +638,7 @@ SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
     if (script_hooks != nullptr) {
         snap.script_hooks = *script_hooks;
     }
+    snap.weather_blend_pct = original_rules_locked ? 0.0 : static_cast<double>(ecs.weather_blend_pct());
     return snap;
 }
 
@@ -1029,43 +1036,6 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
     }
 
-    if (method == "list_pitch_zones") {
-        if (!params->object_value.empty()) {
-            return make_jsonrpc_error(
-                id_val, kJsonRpcInvalidParams, "list_pitch_zones does not accept parameters");
-        }
-        std::string res = "{\"dispatcher_attached\":";
-        res += (external_boss_dispatcher_ != nullptr ? "true" : "false");
-        if (external_boss_dispatcher_ == nullptr) {
-            res += ",\"count\":0,\"zones\":[]}";
-            return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
-        }
-        const agy::PitchTriggerZoneTable& table = external_boss_dispatcher_->pitch_zones();
-        const std::size_t n = (std::min)(table.count, agy::kMaxPitchTriggerZones);
-        res += ",\"count\":" + std::to_string(n);
-        res += ",\"zones\":[";
-        for (std::size_t i = 0u; i < n; ++i) {
-            if (i > 0u) {
-                res.push_back(',');
-            }
-            const agy::PitchTriggerZone& z = table.zones[i];
-            res += "{";
-            res += "\"id\":" + json_escape(std::string_view(z.id.data()));
-            res += ",\"min_x\":" + std::to_string(z.min_x);
-            res += ",\"max_x\":" + std::to_string(z.max_x);
-            res += ",\"min_y\":" + std::to_string(z.min_y);
-            res += ",\"max_y\":" + std::to_string(z.max_y);
-            res += ",\"require_possession\":" + std::string(z.require_possession ? "true" : "false");
-            res += ",\"cooldown_frames\":" + std::to_string(z.cooldown_frames);
-            res += ",\"archetype\":" + json_escape(agy::boss_moment_archetype_name(z.archetype));
-            res += ",\"emitter_id\":" + json_escape(std::string_view(z.emitter_id.data()));
-            res += ",\"enabled\":" + std::string(z.enabled ? "true" : "false");
-            res += "}";
-        }
-        res += "]}";
-        return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
-    }
-
     if (method == "get_replay_fx_keyframes") {
         for (const auto& kv : params->object_value) {
             if (kv.first != "since_sequence") {
@@ -1371,6 +1341,33 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             res += "}";
         }
         res += "]}";
+        return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
+    }
+
+    if (method == "export_fx_scene_json") {
+        if (!params->object_value.empty()) {
+            return make_jsonrpc_error(
+                id_val, kJsonRpcInvalidParams, "export_fx_scene_json does not accept parameters");
+        }
+        auto build_export = [&]() -> std::string {
+            auto empty_disp = std::make_unique<agy::BossEventRuleDispatcher>();
+            const agy::BossEventRuleDispatcher& disp =
+                external_boss_dispatcher_ != nullptr ? *external_boss_dispatcher_ : *empty_disp;
+            if (external_ecs_ != nullptr) {
+                return agy::serialize_boss_event_pack_json(disp, *external_ecs_);
+            }
+            const StadiumWeatherState w{};
+            const EnvironmentLightingState env{};
+            return agy::serialize_boss_event_pack_json(disp, nullptr, nullptr, &w, &env);
+        };
+        const std::string exported = build_export();
+        std::string res = "{\"schema_version\":1,\"dispatcher_attached\":";
+        res += (external_boss_dispatcher_ != nullptr ? "true" : "false");
+        res += ",\"ecs_attached\":";
+        res += (external_ecs_ != nullptr ? "true" : "false");
+        res += ",\"json\":";
+        res += json_escape(exported);
+        res += "}";
         return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
     }
 

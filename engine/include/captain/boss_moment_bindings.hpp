@@ -8,9 +8,11 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdio>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -637,6 +639,7 @@ struct BossScriptHooksTelemetry {
     bool has_last_trigger = false;
     BossMomentArchetype last_triggered_archetype = BossMomentArchetype::overdrive_aura;
     SimPresentationEventKind last_event_kind = SimPresentationEventKind::ball_kick;
+    std::array<char, 48> last_triggered_pitch_zone{};
 };
 
 // Fixed-size POD dispatcher binding SimPresentationEvent transitions onto
@@ -657,6 +660,7 @@ public:
         has_last_trigger_ = false;
         last_archetype_ = BossMomentArchetype::overdrive_aura;
         last_event_kind_ = SimPresentationEventKind::ball_kick;
+        last_triggered_pitch_zone_.fill('\0');
     }
 
     void clear_rules() noexcept {
@@ -671,6 +675,7 @@ public:
         zone_last_fired_frame_.fill(0u);
         zone_inside_.fill(0u);
         zone_frame_counter_ = 0u;
+        last_triggered_pitch_zone_.fill('\0');
     }
 
     void set_pitch_zones(const PitchTriggerZoneTable& table) noexcept {
@@ -890,6 +895,7 @@ public:
                 ++triggered_this_step;
                 has_last_trigger_ = true;
                 last_archetype_ = zone.archetype;
+                last_triggered_pitch_zone_ = zone.id;
             }
         }
         return triggered_this_step;
@@ -902,6 +908,7 @@ public:
         t.has_last_trigger = has_last_trigger_;
         t.last_triggered_archetype = last_archetype_;
         t.last_event_kind = last_event_kind_;
+        t.last_triggered_pitch_zone = last_triggered_pitch_zone_;
         return t;
     }
 
@@ -979,6 +986,7 @@ private:
     std::array<std::uint64_t, kMaxPitchTriggerZones> zone_last_fired_frame_{};
     std::array<std::uint8_t, kMaxPitchTriggerZones> zone_inside_{};
     std::uint64_t zone_frame_counter_ = 0u;
+    std::array<char, 48> last_triggered_pitch_zone_{};
 };
 
 inline bool parse_emitter_rgba_value(const ClassicJsonValue* val, std::uint32_t& out_rgba) noexcept {
@@ -1053,9 +1061,67 @@ inline bool parse_boss_event_rules_json(
             kv.first != "rules" &&
             kv.first != "lighting_schedule" &&
             kv.first != "particle_emitters" &&
-            kv.first != "pitch_zones") {
+            kv.first != "pitch_zones" &&
+            kv.first != "weather" &&
+            kv.first != "environment") {
             out_error = "Unknown top-level key in boss_events.json: " + kv.first;
             return false;
+        }
+    }
+
+    if (const ClassicJsonValue* w_val = parsed.root.find("weather")) {
+        if (w_val->type != ClassicJsonType::null_value) {
+            if (w_val->type != ClassicJsonType::object) {
+                out_error = "boss_events.json weather must be an object";
+                return false;
+            }
+            for (const auto& kv : w_val->object_value) {
+                if (kv.first != "kind" && kv.first != "intensity") {
+                    out_error = "Unknown field in boss_events.json weather: " + kv.first;
+                    return false;
+                }
+            }
+            const ClassicJsonValue* wk = w_val->find("kind");
+            StadiumWeatherKind dummy_kind = StadiumWeatherKind::clear;
+            if (wk == nullptr || wk->type != ClassicJsonType::string ||
+                !parse_stadium_weather_kind(wk->string_value, dummy_kind)) {
+                out_error = "boss_events.json weather requires valid kind string";
+                return false;
+            }
+            if (const ClassicJsonValue* wi = w_val->find("intensity")) {
+                if (wi->type != ClassicJsonType::number ||
+                    wi->number_value < 0.0 || wi->number_value > 1.0) {
+                    out_error = "boss_events.json weather intensity must be number in 0.0..1.0";
+                    return false;
+                }
+            }
+        }
+    }
+
+    if (const ClassicJsonValue* env_val = parsed.root.find("environment")) {
+        if (env_val->type != ClassicJsonType::null_value) {
+            if (env_val->type != ClassicJsonType::object) {
+                out_error = "boss_events.json environment must be an object";
+                return false;
+            }
+            for (const auto& kv : env_val->object_value) {
+                if (kv.first != "ambient_r" &&
+                    kv.first != "ambient_g" &&
+                    kv.first != "ambient_b" &&
+                    kv.first != "ambient_intensity" &&
+                    kv.first != "flash_alpha" &&
+                    kv.first != "vignette_boost" &&
+                    kv.first != "desaturate" &&
+                    kv.first != "chromatic_pulse" &&
+                    kv.first != "contrast_boost") {
+                    out_error = "Unknown field in boss_events.json environment: " + kv.first;
+                    return false;
+                }
+                if (kv.second.type != ClassicJsonType::number) {
+                    out_error = "boss_events.json environment fields must be numeric";
+                    return false;
+                }
+            }
         }
     }
 
@@ -1125,7 +1191,7 @@ inline bool parse_boss_event_rules_json(
             if (!read_em_float("emit_rate", 0.0f, 240.0f, prof.emit_rate) ||
                 !read_em_float("speed_min", 0.0f, 400.0f, prof.speed_min) ||
                 !read_em_float("speed_max", 0.0f, 500.0f, prof.speed_max) ||
-                !read_em_float("spread_half_angle_rad", 0.0f, 3.1416f, prof.spread_half_angle_rad) ||
+                !read_em_float("spread_half_angle_rad", 0.0f, 3.14165f, prof.spread_half_angle_rad) ||
                 !read_em_float("gravity", -400.0f, 400.0f, prof.gravity) ||
                 !read_em_float("size_px", 1.0f, 16.0f, prof.size_px)) {
                 return false;
@@ -1545,6 +1611,204 @@ inline bool parse_boss_event_rules_json(
     out_dispatcher.set_emitter_profiles(staged_emitters);
     out_dispatcher.set_pitch_zones(staged_zones);
     return true;
+}
+
+namespace detail {
+
+inline std::string escape_boss_pack_json_string(std::string_view s) {
+    std::string out = "\"";
+    for (const char ch : s) {
+        const unsigned char uch = static_cast<unsigned char>(ch);
+        switch (ch) {
+            case '\"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (uch < 0x20u) {
+                    char buf[8]{};
+                    std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned int>(uch));
+                    out += buf;
+                } else {
+                    out.push_back(ch);
+                }
+                break;
+        }
+    }
+    out.push_back('\"');
+    return out;
+}
+
+inline std::string format_boss_pack_float(float v) {
+    char buf[48]{};
+    const float safe = std::isfinite(v) ? v : 0.0f;
+    std::snprintf(buf, sizeof(buf), "%.4f", static_cast<double>(safe));
+    return std::string(buf);
+}
+
+inline std::string format_boss_pack_rgba_hex(std::uint32_t rgba) {
+    char buf[16]{};
+    std::snprintf(buf, sizeof(buf), "\"#%08X\"", static_cast<unsigned int>(rgba));
+    return std::string(buf);
+}
+
+} // namespace detail
+
+// Serializes the live BossEventRuleDispatcher + optional LightingSchedule,
+// ParticleEmitterProfileTable, PitchTriggerZoneTable, and active weather /
+// environment summary into deterministic schema_version: 1 JSON that round-trips
+// cleanly back through parse_boss_event_rules_json(...).
+inline std::string serialize_boss_event_pack_json(
+    const BossEventRuleDispatcher& dispatcher,
+    const LightingSchedule* schedule = nullptr,
+    const ParticleEmitterProfileTable* emitter_profiles_override = nullptr,
+    const StadiumWeatherState* weather = nullptr,
+    const EnvironmentLightingState* environment = nullptr) {
+    const ParticleEmitterProfileTable& emitters =
+        (emitter_profiles_override != nullptr && emitter_profiles_override->count > 0u)
+            ? *emitter_profiles_override
+            : dispatcher.emitter_profiles();
+
+    std::string out = "{";
+    out += "\"schema_version\":1";
+
+    out += ",\"rules\":[";
+    const std::size_t rcount = (std::min)(dispatcher.rule_count(), kMaxBossEventRules);
+    const auto& rlist = dispatcher.rules();
+    for (std::size_t i = 0u; i < rcount; ++i) {
+        if (i > 0u) {
+            out.push_back(',');
+        }
+        const BossEventRule& r = rlist[i];
+        out += "{";
+        out += "\"event_kind\":" +
+            detail::escape_boss_pack_json_string(sim_presentation_event_kind_name(r.event_kind));
+        out += ",\"min_intensity_x100\":" + std::to_string(r.min_intensity_x100);
+        out += ",\"cooldown_frames\":" + std::to_string(r.cooldown_frames);
+        out += ",\"once_per_half\":" + std::string(r.once_per_half ? "true" : "false");
+        out += ",\"archetype\":" +
+            detail::escape_boss_pack_json_string(boss_moment_archetype_name(r.archetype));
+        out += ",\"weather_override\":" +
+            detail::escape_boss_pack_json_string(stadium_weather_kind_name(r.weather_override));
+        out += ",\"camera_trauma_boost\":" + detail::format_boss_pack_float(r.camera_trauma_boost);
+        if (r.emitter_id[0] != '\0') {
+            out += ",\"emitter_id\":" +
+                detail::escape_boss_pack_json_string(std::string_view(r.emitter_id.data()));
+        }
+        out += ",\"enabled\":" + std::string(r.enabled ? "true" : "false");
+        out += "}";
+    }
+    out.push_back(']');
+
+    out += ",\"lighting_schedule\":[";
+    if (schedule != nullptr && schedule->count > 0u) {
+        const std::size_t kcount = (std::min)(schedule->count, kMaxLightingKeyframes);
+        for (std::size_t i = 0u; i < kcount; ++i) {
+            if (i > 0u) {
+                out.push_back(',');
+            }
+            const LightingKeyframe& kf = schedule->keyframes[i];
+            out += "{";
+            out += "\"progress_pct\":" + std::to_string(kf.progress_pct);
+            out += ",\"ambient_r\":" + detail::format_boss_pack_float(kf.ambient_r);
+            out += ",\"ambient_g\":" + detail::format_boss_pack_float(kf.ambient_g);
+            out += ",\"ambient_b\":" + detail::format_boss_pack_float(kf.ambient_b);
+            out += ",\"ambient_intensity\":" + detail::format_boss_pack_float(kf.ambient_intensity);
+            out += ",\"floodlight_scalar\":" + detail::format_boss_pack_float(kf.floodlight_scalar);
+            out += ",\"weather_tint_weight\":" + detail::format_boss_pack_float(kf.weather_tint_weight);
+            out += "}";
+        }
+    }
+    out.push_back(']');
+
+    out += ",\"particle_emitters\":[";
+    const std::size_t ecount = (std::min)(emitters.count, kMaxParticleEmitterProfiles);
+    for (std::size_t i = 0u; i < ecount; ++i) {
+        if (i > 0u) {
+            out.push_back(',');
+        }
+        const ParticleEmitterProfile& pf = emitters.profiles[i];
+        out += "{";
+        out += "\"id\":" + detail::escape_boss_pack_json_string(std::string_view(pf.id.data()));
+        out += ",\"emit_rate\":" + detail::format_boss_pack_float(pf.emit_rate);
+        out += ",\"burst_count\":" + std::to_string(pf.burst_count);
+        out += ",\"speed_min\":" + detail::format_boss_pack_float(pf.speed_min);
+        out += ",\"speed_max\":" + detail::format_boss_pack_float(pf.speed_max);
+        out += ",\"spread_half_angle_rad\":" + detail::format_boss_pack_float(pf.spread_half_angle_rad);
+        out += ",\"gravity\":" + detail::format_boss_pack_float(pf.gravity);
+        out += ",\"lifetime_frames\":" + std::to_string(pf.lifetime_frames);
+        out += ",\"size_px\":" + detail::format_boss_pack_float(pf.size_px);
+        out += ",\"color_start_rgba\":" + detail::format_boss_pack_rgba_hex(pf.color_start_rgba);
+        out += ",\"color_end_rgba\":" + detail::format_boss_pack_rgba_hex(pf.color_end_rgba);
+        out += ",\"additive\":" + std::string(pf.additive ? "true" : "false");
+        out += "}";
+    }
+    out.push_back(']');
+
+    out += ",\"pitch_zones\":[";
+    const PitchTriggerZoneTable& zones = dispatcher.pitch_zones();
+    const std::size_t zcount = (std::min)(zones.count, kMaxPitchTriggerZones);
+    for (std::size_t i = 0u; i < zcount; ++i) {
+        if (i > 0u) {
+            out.push_back(',');
+        }
+        const PitchTriggerZone& z = zones.zones[i];
+        out += "{";
+        out += "\"id\":" + detail::escape_boss_pack_json_string(std::string_view(z.id.data()));
+        out += ",\"min_x\":" + std::to_string(z.min_x);
+        out += ",\"max_x\":" + std::to_string(z.max_x);
+        out += ",\"min_y\":" + std::to_string(z.min_y);
+        out += ",\"max_y\":" + std::to_string(z.max_y);
+        out += ",\"require_possession\":" + std::string(z.require_possession ? "true" : "false");
+        out += ",\"cooldown_frames\":" + std::to_string(z.cooldown_frames);
+        out += ",\"archetype\":" +
+            detail::escape_boss_pack_json_string(boss_moment_archetype_name(z.archetype));
+        if (z.emitter_id[0] != '\0') {
+            out += ",\"emitter_id\":" +
+                detail::escape_boss_pack_json_string(std::string_view(z.emitter_id.data()));
+        }
+        out += ",\"enabled\":" + std::string(z.enabled ? "true" : "false");
+        out += "}";
+    }
+    out.push_back(']');
+
+    if (weather != nullptr) {
+        const float w_int = std::clamp(std::isfinite(weather->intensity) ? weather->intensity : 0.0f, 0.0f, 1.0f);
+        out += ",\"weather\":{\"kind\":" +
+            detail::escape_boss_pack_json_string(stadium_weather_kind_name(weather->kind)) +
+            ",\"intensity\":" + detail::format_boss_pack_float(w_int) + "}";
+    }
+    if (environment != nullptr) {
+        out += ",\"environment\":{\"ambient_r\":" + detail::format_boss_pack_float(environment->ambient_r) +
+            ",\"ambient_g\":" + detail::format_boss_pack_float(environment->ambient_g) +
+            ",\"ambient_b\":" + detail::format_boss_pack_float(environment->ambient_b) +
+            ",\"ambient_intensity\":" + detail::format_boss_pack_float(environment->ambient_intensity) +
+            ",\"vignette_boost\":" + detail::format_boss_pack_float(environment->vignette_boost) +
+            ",\"desaturate\":" + detail::format_boss_pack_float(environment->desaturate) +
+            ",\"chromatic_pulse\":" + detail::format_boss_pack_float(environment->chromatic_pulse) +
+            ",\"contrast_boost\":" + detail::format_boss_pack_float(environment->contrast_boost) + "}";
+    }
+
+    out.push_back('}');
+    return out;
+}
+
+inline std::string serialize_boss_event_pack_json(
+    const BossEventRuleDispatcher& dispatcher,
+    const PresentationEcsWorld& ecs) {
+    const LightingSchedule& sched = ecs.lighting_schedule();
+    const ParticleEmitterProfileTable& ecs_emitters = ecs.particle_emitter_profiles();
+    const StadiumWeatherState& weather = ecs.weather_state();
+    const EnvironmentLightingState env = ecs.active_environment_lighting();
+    return serialize_boss_event_pack_json(
+        dispatcher,
+        sched.enabled ? &sched : nullptr,
+        &ecs_emitters,
+        &weather,
+        &env);
 }
 
 } // namespace captain::agy

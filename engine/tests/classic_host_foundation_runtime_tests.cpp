@@ -393,7 +393,8 @@ void test_runtime_custom_shader_rpc_rollback_and_sim_events_stream() {
           tel_json.find("\"recent_sim_events\":{\"total_emitted\":1") != std::string::npos &&
           tel_json.find("\"script_hooks\":{\"rules_loaded\":4,\"triggers_fired\":1,"
                          "\"last_triggered_archetype\":\"floodlight_surge\","
-                         "\"last_event_kind\":\"goal_scored\"}") != std::string::npos,
+                         "\"last_event_kind\":\"goal_scored\","
+                         "\"last_triggered_pitch_zone\":\"none\"}") != std::string::npos,
         "runtime telemetry retains custom_shader rollback_count, recent_sim_events, and script_hooks");
 
     // Classic Original mode bypasses BossEventRuleDispatcher completely (0 triggers fired).
@@ -533,6 +534,19 @@ void test_runtime_custom_shader_rpc_rollback_and_sim_events_stream() {
     check(rt->boss_event_dispatcher().telemetry().triggers_fired == triggers_before + 1u &&
           rt->ecs().boss_auras().contains(kFieldPlayerEntityBase + 9u),
         "consume_match_step fires PitchTriggerZone on carrier entry in Rebirth mode");
+
+    (void)rt->poll_supervisory();
+    const std::string tel_zone = rt->supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":108,\"method\":\"get_telemetry\",\"params\":{}}");
+    check(tel_zone.find("\"weather_blend_pct\":") != std::string::npos &&
+          tel_zone.find("\"last_triggered_pitch_zone\":\"runtime_box\"") != std::string::npos,
+        "runtime get_telemetry exposes weather_blend_pct and last_triggered_pitch_zone");
+
+    const std::string export_resp = rt->supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":109,\"method\":\"export_fx_scene_json\",\"params\":{}}");
+    check(export_resp.find("\"schema_version\":1") != std::string::npos &&
+          export_resp.find("runtime_box") != std::string::npos,
+        "runtime export_fx_scene_json returns serialized level/FX pack containing runtime_box");
 
     check(rt->supervisory_bridge()->process_json_rpc_line(
               "{\"jsonrpc\":\"2.0\",\"id\":107,\"method\":\"clear_pitch_zones\",\"params\":{}}")

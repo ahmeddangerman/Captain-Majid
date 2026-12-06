@@ -140,6 +140,7 @@ struct SupervisoryTelemetrySnapshot {
     SupervisoryCustomShaderStatus custom_shader{};
     SimPresentationEventSummary recent_sim_events{};
     agy::BossScriptHooksTelemetry script_hooks{};
+    double weather_blend_pct = 0.0;
 };
 
 SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(

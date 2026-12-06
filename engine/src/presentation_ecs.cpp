@@ -2211,6 +2211,17 @@ EnvironmentLightingState PresentationEcsWorld::active_environment_lighting() con
     return EnvironmentLightingState{};
 }
 
+float PresentationEcsWorld::weather_blend_pct() const noexcept {
+    if (weather_cross_fade_.active) {
+        const float dur = std::max(0.001f, weather_cross_fade_.duration_sec);
+        return clamp01(weather_cross_fade_.elapsed_sec / dur) * 100.0f;
+    }
+    if (weather_.kind != StadiumWeatherKind::clear && weather_.intensity > 0.001f) {
+        return 100.0f;
+    }
+    return 0.0f;
+}
+
 CameraImpulse PresentationEcsWorld::active_camera_impulse() const noexcept {
     const auto cam = camera_impulses_.read(kCameraEntityId);
     if (cam.has_value()) {

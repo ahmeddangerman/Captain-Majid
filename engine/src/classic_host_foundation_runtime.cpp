@@ -1204,6 +1204,7 @@ SupervisoryTelemetrySnapshot ClassicHostFoundationRuntime::current_telemetry_sna
     snap.custom_shader = custom_shader_status_;
     snap.recent_sim_events = sim_event_bus_.summary();
     snap.script_hooks = boss_event_dispatcher_.telemetry();
+    snap.weather_blend_pct = config_.original_rules_locked ? 0.0 : static_cast<double>(ecs_.weather_blend_pct());
     return snap;
 }
 

@@ -519,7 +519,8 @@ void test_custom_shader_rpc_and_recent_sim_events_telemetry() {
           arena_tel.find("\"frame_budget_overrun_count\":2") != std::string::npos &&
           arena_tel.find("\"script_hooks\":{\"rules_loaded\":4,\"triggers_fired\":1,"
                          "\"last_triggered_archetype\":\"overdrive_aura\","
-                         "\"last_event_kind\":\"special_shot_launch\"}") != std::string::npos,
+                         "\"last_event_kind\":\"special_shot_launch\","
+                         "\"last_triggered_pitch_zone\":\"none\"}") != std::string::npos,
         "get_telemetry exposes complete arena_telemetry budget and script_hooks telemetry");
     bridge.stop();
 }
@@ -1032,6 +1033,95 @@ void test_pitch_zone_rpcs_and_original_lockout() {
     bridge.stop();
 }
 
+void test_export_fx_scene_json_and_telemetry_fields() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto dispatcher = std::make_unique<agy::BossEventRuleDispatcher>();
+    const std::string pack_json =
+        "{\n"
+        "  \"schema_version\": 1,\n"
+        "  \"particle_emitters\": [\n"
+        "    {\"id\":\"gold_spark\",\"emit_rate\":0.0,\"burst_count\":16,\"speed_min\":20,\"speed_max\":60,"
+        "\"gravity\":25.0,\"lifetime_frames\":30,\"size_px\":2.0,\"additive\":true}\n"
+        "  ],\n"
+        "  \"rules\": [\n"
+        "    {\"event_kind\":\"goal_scored\",\"archetype\":\"floodlight_surge\",\"emitter_id\":\"gold_spark\"}\n"
+        "  ],\n"
+        "  \"pitch_zones\": [\n"
+        "    {\"id\":\"center_zone\",\"min_x\":110,\"max_x\":146,\"min_y\":100,\"max_y\":140,"
+        "\"require_possession\":false,\"cooldown_frames\":30,\"archetype\":\"overdrive_aura\",\"emitter_id\":\"gold_spark\"}\n"
+        "  ]\n"
+        "}";
+    std::string err;
+    check(agy::parse_boss_event_rules_json(pack_json, *dispatcher, err),
+        "pack parses for export_fx_scene_json test");
+    ecs->set_particle_emitter_profiles(dispatcher->emitter_profiles(), true);
+
+    SupervisoryBridge bridge(0u, true);
+    check(bridge.start(), "bridge starts for export_fx_scene_json and telemetry checks");
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(dispatcher.get());
+
+    // Original mode: export_fx_scene_json stays allowed and rejects bad params with -32602.
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":140,\"method\":\"export_fx_scene_json\",\"params\":{\"bad\":1}}")
+              .find("-32602") != std::string::npos,
+        "export_fx_scene_json rejects unexpected parameters with -32602");
+
+    const std::string orig_export = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":141,\"method\":\"export_fx_scene_json\",\"params\":{}}");
+    const ClassicJsonParseResult parsed_rpc = parse_classic_json(orig_export);
+    const ClassicJsonValue* res_obj = parsed_rpc.ok ? parsed_rpc.root.find("result") : nullptr;
+    const ClassicJsonValue* sv_val = res_obj != nullptr ? res_obj->find("schema_version") : nullptr;
+    const ClassicJsonValue* json_str_val = res_obj != nullptr ? res_obj->find("json") : nullptr;
+    check(sv_val != nullptr && sv_val->is_integer && sv_val->int_value == 1 &&
+          json_str_val != nullptr && json_str_val->type == ClassicJsonType::string,
+        "export_fx_scene_json returns schema_version: 1 and valid json string in Original mode");
+
+    std::array<agy::BossEventRule, agy::kMaxBossEventRules> rt_rules{};
+    std::size_t rt_rule_cnt = 0u;
+    agy::PitchTriggerZoneTable rt_zones{};
+    check(agy::parse_boss_event_rules_json(
+              json_str_val->string_value, rt_rules, rt_rule_cnt, nullptr, nullptr, &rt_zones, err) &&
+          rt_rule_cnt == 1u && rt_zones.count == 1u &&
+          std::string_view(rt_zones.zones[0].id.data()) == "center_zone",
+        "exported json payload round-trips cleanly back through parse_boss_event_rules_json");
+
+    // Telemetry check: weather_blend_pct + last_triggered_pitch_zone in Original and Rebirth!
+    auto state = std::make_unique<MatchRuntimeState>();
+    auto scratch = std::make_unique<FrameScratchArena>(64u * 1024u);
+    auto persistent = std::make_unique<MatchPersistentArena>(64u * 1024u);
+    auto sim_hooks = dispatcher->telemetry();
+    bridge.update_telemetry(make_supervisory_telemetry_snapshot(
+        *state, *scratch, *persistent, *ecs, nullptr, ClassicShaderPreset{}, 60.0, true,
+        nullptr, nullptr, nullptr, nullptr, &sim_hooks));
+    const std::string orig_tel = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":142,\"method\":\"get_telemetry\",\"params\":{}}");
+    check(orig_tel.find("\"weather_blend_pct\":0.0000") != std::string::npos &&
+          orig_tel.find("\"last_triggered_pitch_zone\":\"none\"") != std::string::npos,
+        "Original mode get_telemetry reports weather_blend_pct=0 and last_triggered_pitch_zone=none");
+
+    // Rebirth: trigger center_zone, then start snow cross-fade and step 15 frames (50%), check telemetry!
+    bridge.set_original_rules_locked(false);
+    check(dispatcher->evaluate_pitch_zones(128u, 120u, 9u, *ecs, kBallEntityId, true) == 1u,
+        "center_zone triggers in Rebirth mode");
+    check(ecs->apply_weather_effect(StadiumWeatherKind::stadium_snow, 1.0f, true),
+        "snow cross-fade starts cleanly");
+    for (int f = 0; f < 15; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    sim_hooks = dispatcher->telemetry();
+    bridge.update_telemetry(make_supervisory_telemetry_snapshot(
+        *state, *scratch, *persistent, *ecs, nullptr, ClassicShaderPreset{}, 60.0, false,
+        nullptr, nullptr, nullptr, nullptr, &sim_hooks));
+    const std::string reb_tel = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":143,\"method\":\"get_telemetry\",\"params\":{}}");
+    check(reb_tel.find("\"weather_blend_pct\":50.0000") != std::string::npos &&
+          reb_tel.find("\"last_triggered_pitch_zone\":\"center_zone\"") != std::string::npos,
+        "Rebirth get_telemetry reports weather_blend_pct=50.0000 and last_triggered_pitch_zone=center_zone");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -1048,6 +1138,7 @@ int main() {
         test_get_active_shader_uniforms_rpc();
         test_list_emitter_profiles_and_trigger_particle_emitter_rpc();
         test_pitch_zone_rpcs_and_original_lockout();
+        test_export_fx_scene_json_and_telemetry_fields();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

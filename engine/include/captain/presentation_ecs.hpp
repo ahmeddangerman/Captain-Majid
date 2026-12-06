@@ -548,6 +548,7 @@ public:
 
     const StadiumWeatherState& weather_state() const noexcept { return weather_; }
     const WeatherCrossFadeState& weather_cross_fade() const noexcept { return weather_cross_fade_; }
+    float weather_blend_pct() const noexcept;
     void cancel_weather_cross_fade() noexcept { weather_cross_fade_.active = false; }
 
     void set_lighting_schedule(const LightingSchedule& schedule, bool allow_rebirth_fx) noexcept;

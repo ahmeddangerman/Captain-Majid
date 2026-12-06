@@ -704,7 +704,7 @@ void test_sprint4_architecture_invariants_and_original_lockout() {
     cfg.supervisory_port = static_cast<std::uint16_t>(0u);
     check(rt->initialize(cfg), "runtime initializes for Sprint 4 Original lockout invariant");
 
-    // 1. All 9 read-only introspection RPCs remain permitted when original_rules_locked == true.
+    // 1. All 10 read-only introspection RPCs remain permitted when original_rules_locked == true.
     const char* readonly_rpcs[] = {
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}}",
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"get_telemetry\",\"params\":{}}",
@@ -714,13 +714,14 @@ void test_sprint4_architecture_invariants_and_original_lockout() {
         "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"inspect_ecs_entities\",\"params\":{}}",
         "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"get_active_shader_uniforms\",\"params\":{}}",
         "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"list_emitter_profiles\",\"params\":{}}",
-        "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"list_pitch_zones\",\"params\":{}}"
+        "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"list_pitch_zones\",\"params\":{}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"export_fx_scene_json\",\"params\":{}}"
     };
     for (const char* req : readonly_rpcs) {
         const std::string resp = rt->supervisory_bridge()->process_json_rpc_line(req);
         check(resp.find("\"result\":") != std::string::npos &&
               resp.find("\"error\":") == std::string::npos,
-            "all 9 read-only introspection RPCs succeed in Classic Original mode");
+            "all 10 read-only introspection RPCs succeed in Classic Original mode");
     }
 
     // 2. All 17 Rebirth presentation mutation RPCs return -32001 when original_rules_locked == true.

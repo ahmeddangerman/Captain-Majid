@@ -449,6 +449,89 @@ void test_pitch_trigger_zones_parsing_and_evaluation() {
         "Original mode strictly bypasses PitchTriggerZone evaluation");
 }
 
+void test_serialize_boss_event_pack_json_roundtrip() {
+    const std::string pack_json =
+        "{\n"
+        "  \"schema_version\": 1,\n"
+        "  \"lighting_schedule\": [\n"
+        "    {\"progress_pct\":0,\"ambient_r\":1.0,\"ambient_g\":0.95,\"ambient_b\":0.85,\"ambient_intensity\":0.96,\"floodlight_scalar\":0.6,\"weather_tint_weight\":0.25},\n"
+        "    {\"progress_pct\":100,\"ambient_r\":0.48,\"ambient_g\":0.54,\"ambient_b\":0.76,\"ambient_intensity\":0.72,\"floodlight_scalar\":1.35,\"weather_tint_weight\":0.5}\n"
+        "  ],\n"
+        "  \"particle_emitters\": [\n"
+        "    {\"id\":\"gold_spark\",\"emit_rate\":14.0,\"burst_count\":24,\"speed_min\":30.0,\"speed_max\":95.0,"
+        "\"spread_half_angle_rad\":1.25,\"gravity\":64.0,\"lifetime_frames\":36,\"size_px\":2.5,"
+        "\"color_start_rgba\":\"#FFE860FF\",\"color_end_rgba\":\"#FF602030\",\"additive\":true}\n"
+        "  ],\n"
+        "  \"rules\": [\n"
+        "    {\"event_kind\":\"special_shot_launch\",\"min_intensity_x100\":110,\"cooldown_frames\":15,"
+        "\"once_per_half\":false,\"archetype\":\"overdrive_aura\",\"weather_override\":\"night_championship\","
+        "\"camera_trauma_boost\":0.12,\"emitter_id\":\"gold_spark\",\"enabled\":true}\n"
+        "  ],\n"
+        "  \"pitch_zones\": [\n"
+        "    {\"id\":\"penalty_box_surge\",\"min_x\":196,\"max_x\":248,\"min_y\":64,\"max_y\":176,"
+        "\"require_possession\":true,\"cooldown_frames\":60,\"archetype\":\"floodlight_surge\","
+        "\"emitter_id\":\"gold_spark\",\"enabled\":true}\n"
+        "  ]\n"
+        "}";
+
+    std::array<BossEventRule, kMaxBossEventRules> rules_a{};
+    std::size_t count_a = 0u;
+    LightingSchedule sched_a{};
+    ParticleEmitterProfileTable emit_a{};
+    PitchTriggerZoneTable zones_a{};
+    std::string err;
+    check(parse_boss_event_rules_json(pack_json, rules_a, count_a, &sched_a, &emit_a, &zones_a, err) && err.empty(),
+        "source pack parses cleanly before round-trip serialization");
+
+    auto disp = std::make_unique<BossEventRuleDispatcher>();
+    (void)disp->set_rules(rules_a.data(), count_a);
+    disp->set_emitter_profiles(emit_a);
+    disp->set_pitch_zones(zones_a);
+
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    ecs->set_lighting_schedule(sched_a, true);
+    ecs->set_particle_emitter_profiles(emit_a, true);
+    check(ecs->apply_weather_effect(StadiumWeatherKind::stadium_snow, 0.8f, true),
+        "ECS applies snow weather before round-trip export");
+    for (int f = 0; f < 30; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+
+    // Trigger penalty_box_surge once and verify last_triggered_pitch_zone updates cleanly.
+    check(disp->evaluate_pitch_zones(210u, 120u, 9u, *ecs, kBallEntityId, true) == 1u &&
+          std::string_view(disp->telemetry().last_triggered_pitch_zone.data()) == "penalty_box_surge",
+        "BossScriptHooksTelemetry captures last_triggered_pitch_zone ID cleanly");
+
+    const std::string serialized = serialize_boss_event_pack_json(*disp, *ecs);
+    std::array<BossEventRule, kMaxBossEventRules> rules_b{};
+    std::size_t count_b = 0u;
+    LightingSchedule sched_b{};
+    ParticleEmitterProfileTable emit_b{};
+    PitchTriggerZoneTable zones_b{};
+    check(parse_boss_event_rules_json(serialized, rules_b, count_b, &sched_b, &emit_b, &zones_b, err) && err.empty(),
+        "serialize_boss_event_pack_json round-trips cleanly back through parse_boss_event_rules_json");
+
+    check(count_a == count_b &&
+          rules_a[0].event_kind == rules_b[0].event_kind &&
+          rules_a[0].min_intensity_x100 == rules_b[0].min_intensity_x100 &&
+          rules_a[0].cooldown_frames == rules_b[0].cooldown_frames &&
+          rules_a[0].archetype == rules_b[0].archetype &&
+          rules_a[0].weather_override == rules_b[0].weather_override &&
+          std::string_view(rules_a[0].emitter_id.data()) == std::string_view(rules_b[0].emitter_id.data()) &&
+          sched_a.count == sched_b.count &&
+          sched_a.keyframes[1].progress_pct == sched_b.keyframes[1].progress_pct &&
+          emit_a.count == emit_b.count &&
+          emit_a.profiles[0].burst_count == emit_b.profiles[0].burst_count &&
+          emit_a.profiles[0].color_start_rgba == emit_b.profiles[0].color_start_rgba &&
+          zones_a.count == zones_b.count &&
+          std::string_view(zones_a.zones[0].id.data()) == std::string_view(zones_b.zones[0].id.data()) &&
+          zones_a.zones[0].min_x == zones_b.zones[0].min_x &&
+          zones_a.zones[0].max_x == zones_b.zones[0].max_x &&
+          zones_a.zones[0].require_possession == zones_b.zones[0].require_possession &&
+          zones_a.zones[0].cooldown_frames == zones_b.zones[0].cooldown_frames,
+        "parse(serialize(pack)) == pack across rules, lighting_schedule, particle_emitters, and pitch_zones");
+}
+
 } // namespace
 
 int main() {
@@ -458,6 +541,7 @@ int main() {
         test_boss_event_rule_dispatcher_cooldown_half_intensity_and_lockout();
         test_parse_boss_event_rules_json_validation_and_bounds();
         test_pitch_trigger_zones_parsing_and_evaluation();
+        test_serialize_boss_event_pack_json_roundtrip();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";
