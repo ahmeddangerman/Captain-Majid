@@ -60,6 +60,9 @@ void style_and_wrap(){
   "Original nonzero wall style did not force result0");
  const auto critical=compare_foul_wall({1,64,11,0,248,0},c.wall);
  require(critical.special && critical.subtype==128 && critical.strength>=64,"Wall X128 did not retain genuine currentE3 critical eligibility");
+ const auto weak=compare_foul_wall({0,22,0,1,248,0,true},c.wall);
+ require(weak.defender_power==1 && !weak.special && weak.subtype==0 && weak.strength==0 && weak.score==255 && weak.result_code==0,
+  "Weakened attacker energy bit did not propagate into 26:$8D06 foul-wall comparison");
 }
 void malformed(){
  const Content c{};rejects([]{select_foul_wall_defender(1,0);});

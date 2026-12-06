@@ -628,7 +628,7 @@ BoundaryRestartAdvance advance_boundary_restart(const PhaseSessionState& input,c
    if(prepared.attack.preparation.move_effect || prepared.defense.move_effect)
     throw std::invalid_argument("Regional wall ordinary preparation has an unsupported move effect");
    const auto compared=compare_foul_wall({prepared.attack.action_power.power,prepared.defense.base_strength,
-    f.side,f.random_first,f.random_second,s.area_sequence_result},*content.boundary_foul_wall);
+    f.side,f.random_first,f.random_second,s.area_sequence_result,prepared.attack.energy.weakened},*content.boundary_foul_wall);
    f.roster[f.ball_owner].stamina=prepared.attack.energy.stamina;s.action->power=prepared.attack.action_power.power;
    s.action->move_flags=prepared.attack.move_flags;s.action->move_effect=prepared.defense.move_effect;
    s.recovery->attack_subtype=prepared.attack.action_power.subtype;s.recovery->ball_variant=0;s.recovery->opposing_player=defender;

@@ -25,7 +25,7 @@ DefenderContactResult compare_foul_wall(const FoulWallComparisonInput& input,con
  const auto defender=select_foul_wall_defender(input.side,input.first);validate_boundary_foul_wall_content(content);
  if(input.defender_power>255)throw std::invalid_argument("Foul wall requires its prepared byte defender strength");
  auto compared=compare_defender_contact({input.attack_power,input.defender_power,input.first,input.second,
-  content.comparison_variation[0],content.comparison_variation[1],false,true,0,defender,0,content.thresholds});
+  content.comparison_variation[0],content.comparison_variation[1],input.weakened,true,0,defender,0,content.thresholds});
  if(input.style)compared.result_code=0;
  return compared;
 }

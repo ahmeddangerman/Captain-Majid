@@ -17,6 +17,7 @@ FoulWallPreparation prepare_foul_wall(const FieldPlayerRecord& attacker,const Fi
 struct FoulWallComparisonInput {
  std::uint16_t attack_power=0,defender_power=0;
  std::uint8_t side=0,first=0,second=0,style=0;
+ bool weakened=false;
 };
 // Owning A10 comparison; this does not execute ordinary-flight result1 loss,
 // XP, status, clock, temporary-level writes, script20 or the result dispatch.
