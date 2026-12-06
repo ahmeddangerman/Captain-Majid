@@ -2698,6 +2698,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "check_keeper_rebound_and_cross_stage_original.py",
             "check_postmatch_and_special_encounters_original.py",
             "check_post_bar_and_boundary_edges_original.py",
+            "check_tactics_subs_and_condition_edges_original.py",
         ):
             rom_diff_script = repo_root / "tools" / script_name
             if rom_diff_script.is_file():

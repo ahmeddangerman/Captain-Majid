@@ -101,6 +101,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--sub-eligibility-batch") return research_batch("subeligibility");
     if (argc == 2 && std::string(argv[1]) == "--period-dispatch-batch") return research_batch("perioddispatch");
     if (argc == 2 && std::string(argv[1]) == "--penalty-round-batch") return research_batch("penaltyround");
+    if (argc == 2 && std::string(argv[1]) == "--penalty-order-batch") return research_batch("penaltyorder");
     if (argc == 2 && std::string(argv[1]) == "--special-menu-batch") return research_batch("specialmenu");
     if (argc == 2 && std::string(argv[1]) == "--contact-prelude-batch") return research_batch("contactprelude");
     if (argc == 2 && std::string(argv[1]) == "--restart-formation-batch") return research_batch("restartformation");
@@ -126,6 +127,12 @@ int main(int argc, char** argv) {
     }
     if (argc == 3 && std::string(argv[1]) == "--shot-chain-batch") {
         return captain::research::run_foul_and_clock_pack_batch("shotchain", argv[2]);
+    }
+    if (argc == 3 && std::string(argv[1]) == "--boundary-edges-batch") {
+        return captain::research::run_foul_and_clock_pack_batch("boundaryedges", argv[2]);
+    }
+    if (argc == 3 && std::string(argv[1]) == "--tactics-subs-batch") {
+        return captain::research::run_foul_and_clock_pack_batch("tacticssubs", argv[2]);
     }
     if (argc == 3 && std::string(argv[1]) == "--foul-region-batch") {
         return captain::research::run_foul_and_clock_pack_batch("foulregion", argv[2]);
