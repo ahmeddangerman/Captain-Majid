@@ -2830,6 +2830,43 @@ void render_classic_boss_carrier_halo_and_ticker(
   label(dc,halo.ticker_text,tx+10,ty+3,tw-20,th-6,13,gold,true,centered,true);
  }
 }
+void render_classic_pitch_zone_wireframes(HDC dc,const App& app,ClassicLanguage language,int pitch_left) {
+ if(!app.debug_overlay || !app.foundation.is_initialized())return;
+ const bool rebirth_fx=app.extras.difficulty().id!=agy::DifficultyProfileId::original;
+ const bool rtl=is_classic_rtl(language);
+ const int base_x=app.sprite_renderer ? (pitch_left+3) : pitch_left;
+ const int base_y=app.sprite_renderer ? (pitch_y+3) : pitch_y;
+ const int base_w=app.sprite_renderer ? (pitch_w-6) : pitch_w;
+ const int base_h=app.sprite_renderer ? (pitch_h-6) : pitch_h;
+ const auto zframe=compute_classic_foundation_camera_framing(app.foundation,app.extras.render_check_active());
+ const auto zrect=compute_classic_zoomed_pitch_rect(ClassicCutInRect{base_x,base_y,base_w,base_h},zframe);
+ std::optional<ClassicPitchViewport> sprite_vp{};
+ if(app.sprite_renderer) {
+  const ClassicViewportSpec spec{
+   (app.aspect && *app.aspect==MatchDisplayAspect::wide)
+    ? ClassicViewportAspect::aspect_16_9 : ClassicViewportAspect::aspect_4_3,
+   app.camera_mode,2,rtl,false,true
+  };
+  sprite_vp=ClassicPitchViewport::create(spec);
+ }
+ const auto wireframes=build_classic_pitch_zone_wireframes(
+  app.foundation,true,rebirth_fx,zrect,sprite_vp ? &(*sprite_vp) : nullptr);
+ if(wireframes.empty())return;
+ for(const auto& wf:wireframes) {
+  const COLORREF wcol=RGB(wf.color.r,wf.color.g,wf.color.b);
+  outline(dc,wf.rect.x,wf.rect.y,wf.rect.w,wf.rect.h,wcol,2);
+  outline(dc,wf.rect.x+2,wf.rect.y+2,std::max(1,wf.rect.w-4),std::max(1,wf.rect.h-4),RGB(16,32,48),1);
+  const std::wstring tag=widen(wf.zone_id);
+  const int lbl_w=std::min(210,std::max(wf.rect.w-8,static_cast<int>(wf.zone_id.size())*7+18));
+  const int lbl_h=18;
+  const int raw_x=rtl ? (wf.rect.right()-lbl_w-4) : (wf.rect.x+4);
+  const int lbl_x=std::clamp(raw_x,zrect.x+4,std::max(zrect.x+4,zrect.right()-lbl_w-4));
+  const int lbl_y=wf.rect.y+4;
+  fill(dc,lbl_x,lbl_y,lbl_w,lbl_h,RGB(14,26,40));
+  outline(dc,lbl_x,lbl_y,lbl_w,lbl_h,wcol,1);
+  label(dc,tag,lbl_x+5,lbl_y+2,lbl_w-10,lbl_h-4,10,wcol,true,DT_TOP|DT_LEFT,true);
+ }
+}
 void render_classic_boss_moment_banner(HDC dc,const App& app,const MatchRuntimeState& state,ClassicLanguage language,int pitch_left) {
  const bool rebirth_fx=app.extras.difficulty().id!=agy::DifficultyProfileId::original;
  const auto bm=build_classic_boss_moment_banner_view(
@@ -3318,6 +3355,7 @@ void render(HDC dc,const App& app) {
   if(bx>=pitch_left && bx<=pitch_left+pitch_w && by>=pitch_y && by<=pitch_y+pitch_h){disc(dc,bx,by,6,ink);disc(dc,bx,by,4,paper);}
  }
  render_classic_pass_target_highlight(dc,app,state,language,pitch_left);
+ render_classic_pitch_zone_wireframes(dc,app,language,pitch_left);
  render_classic_radar_minimap(dc,app,state,language,pitch_left);
  render_classic_boss_carrier_halo_and_ticker(dc,app,state,language,pitch_left);
  render_classic_boss_moment_banner(dc,app,state,language,pitch_left);
@@ -4771,7 +4809,7 @@ void render(HDC dc,const App& app) {
    const UINT aligned=DT_TOP|reading|(ph.right_to_left ? DT_RIGHT : DT_LEFT);
    fill(dc,r.x,r.y,r.w,r.h,RGB(14,32,46));
    outline(dc,r.x,r.y,r.w,r.h,ph.is_gl33 ? RGB(110,235,168) : RGB(96,178,224),1);
-   const int bw=72,cw=76;
+   const int bw=72,cw=112;
    const int bx=ph.right_to_left ? (r.right()-bw-4) : (r.x+4);
    const int cx=ph.right_to_left ? (r.x+4) : (r.right()-cw-4);
    const int mx=ph.right_to_left ? (cx+cw+4) : (bx+bw+4);
@@ -7042,7 +7080,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
   bool launch_muted_preview=false,launch_stats_compare_preview=false,launch_keybinds_preview=false;
   bool launch_save_browser_preview=false,launch_mod_browser_preview=false,launch_frontend_preview=false,launch_password_preview=false;
-  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_pk_shootout_preview=false,launch_story_cutscene_preview=false,launch_perf_hud_preview=false;
+  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_pk_shootout_preview=false,launch_story_cutscene_preview=false,launch_perf_hud_preview=false,launch_debug_overlay_preview=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -7106,6 +7144,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--no-audio" && !app->no_audio)app->no_audio=true;
    else if(option==L"--preview-boss-moment" && !app->foundation_boss_preview)app->foundation_boss_preview=true;
    else if(option==L"--preview-perf-hud" && !launch_perf_hud_preview)launch_perf_hud_preview=true;
+   else if(option==L"--preview-debug-overlay" && !launch_debug_overlay_preview)launch_debug_overlay_preview=true;
    else if(option==L"--preview-weather" && i<argc && !app->foundation_weather_preview) {
     const auto w_utf8=narrow_ascii(argv[i++]);
     StadiumWeatherKind wk=StadiumWeatherKind::clear;
@@ -7299,6 +7338,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   if(launch_pk_shootout_preview)app->extras.set_preview_pk_shootout(true);
   if(launch_story_cutscene_preview){app->extras.set_preview_story_cutscene(true);app->host_audio.trigger_bgm_duck(45u,2662,12u);}
   if(launch_perf_hud_preview)app->perf_hud_visible=true;
+  if(launch_debug_overlay_preview)app->debug_overlay=true;
   if(launch_password_preview) {
    app->password_ui.active=true;
    app->password_ui.gamepad_caret=0u;
@@ -7357,16 +7397,22 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    trigger_classic_foundation_boss_moment_preview(
     app->foundation,app->state,classic_foundation_script_registry(*app),
     rebirth_fx,true);
-  } else if(!app->foundation_weather_preview && !watch && app->mod_manager.has_scripts()) {
+  }
+  if(launch_goal_flash_preview && !app->foundation_weather_preview && !watch) {
    const bool rebirth_fx=init_rebirth_fx;
    const auto* sreg=classic_foundation_script_registry(*app);
    std::vector<MatchEvent> preview_events{};
-   if(launch_goal_flash_preview) {
+   if(sreg!=nullptr) {
     (void)apply_classic_mod_boss_moment_hook(
      app->foundation,sreg,agy::ScriptHook::on_goal,app->state,preview_events,rebirth_fx,true,true);
-    trigger_classic_foundation_goal_showcase_preview(
-     app->foundation,app->state,sreg,rebirth_fx,true);
-   } else if(launch_cutin_preview) {
+   }
+   trigger_classic_foundation_goal_showcase_preview(
+    app->foundation,app->state,sreg,rebirth_fx,true);
+  } else if(!app->foundation_boss_preview && !app->foundation_weather_preview && !watch && app->mod_manager.has_scripts()) {
+   const bool rebirth_fx=init_rebirth_fx;
+   const auto* sreg=classic_foundation_script_registry(*app);
+   std::vector<MatchEvent> preview_events{};
+   if(launch_cutin_preview) {
     if(*launch_cutin_preview==ClassicDuelCutInBeatKind::keeper_duel ||
        *launch_cutin_preview==ClassicDuelCutInBeatKind::stunned_keeper) {
      preview_events.push_back(MatchEvent{{ControlPresentationKind::script,10u}});
@@ -7385,6 +7431,9 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
      sync_classic_lighting_schedule_from_state(app->foundation,app->state,rebirth_fx);
     }
    }
+  }
+  if(app->foundation_boss_preview || launch_goal_flash_preview) {
+   soft_clamp_classic_showcase_lighting(app->foundation);
   }
   }
   if(render_output){app->paused=app->extras.focus_loss_paused();render_check(*app,*render_output);LocalFree(argv);return 0;}

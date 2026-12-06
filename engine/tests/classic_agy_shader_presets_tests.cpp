@@ -5470,6 +5470,104 @@ void test_sprint4_wave_b_chromatic_emitters_and_duck_bar() {
     rt.shutdown();
 }
 
+void test_sprint4_wave_c_balanced_lighting_wireframes_and_hud_badge() {
+    ++g_groups;
+
+    std::filesystem::path kit_dir = std::filesystem::path("examples/rebirth_showcase_kit");
+    if (!std::filesystem::exists(kit_dir / "manifest.json")) {
+        kit_dir = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() /
+            "examples" / "rebirth_showcase_kit";
+    }
+    CHECK(std::filesystem::exists(kit_dir / "boss_events.json"));
+
+    captain::ClassicHostFoundationRuntime rt;
+    captain::ClassicFoundationHostConfig cfg{};
+    cfg.original_rules_locked = false;
+    cfg.canvas_width = 640;
+    cfg.canvas_height = 480;
+    CHECK(rt.initialize(cfg));
+    std::string err;
+    CHECK(captain::attach_classic_mod_pack_with_showcase_glsl(rt, kit_dir, err));
+
+    // 1. Combined Boss Moment + Goal Showcase preview stays balanced (soft-clamped floodlights & flash).
+    captain::MatchRuntimeState st{};
+    st.session.current.field.ball_owner = 10u;
+    captain::trigger_classic_foundation_boss_moment_preview(rt, st, nullptr, true, true);
+    captain::trigger_classic_foundation_goal_showcase_preview(rt, st, nullptr, true, true);
+    const auto env = rt.ecs().active_environment_lighting();
+    CHECK(env.ambient_r <= 0.4401f && env.ambient_g <= 0.5201f && env.ambient_b <= 0.6601f);
+    CHECK(env.ambient_intensity <= 0.5801f);
+    CHECK(env.flash_alpha <= 0.0301f);
+    CHECK(env.chromatic_pulse > 0.4f && env.contrast_boost > 0.25f);
+
+    const auto& spots = rt.ecs().spot_lights();
+    for (std::size_t i = 0u; i < spots.size(); ++i) {
+        if (spots.active[i] == 0u) continue;
+        if (spots.entities[i] >= captain::kStadiumFloodlightEntityBase &&
+            spots.entities[i] < captain::kStadiumFloodlightEntityBase + 16u) {
+            CHECK(spots.intensity[i] <= 0.1401f);
+        } else {
+            CHECK(spots.intensity[i] <= 0.3001f);
+        }
+    }
+    const auto& pts = rt.ecs().point_lights();
+    for (std::size_t i = 0u; i < pts.size(); ++i) {
+        if (pts.active[i] != 0u) {
+            CHECK(pts.intensity[i] <= 0.3601f);
+        }
+    }
+
+    // 2. PitchTriggerZone wireframes: OFF by default / Original, active & pitch-contained when F3 debug open.
+    const captain::ClassicCutInRect pitch_box{26, 144, 575, 345};
+    CHECK(captain::build_classic_pitch_zone_wireframes(rt, false, true, pitch_box).empty());
+    CHECK(captain::build_classic_pitch_zone_wireframes(rt, true, false, pitch_box).empty());
+    const auto wfs = captain::build_classic_pitch_zone_wireframes(rt, true, true, pitch_box);
+    CHECK(wfs.size() >= 2u);
+    bool saw_penalty = false;
+    bool saw_center = false;
+    for (const auto& wf : wfs) {
+        CHECK(pitch_box.contains(wf.rect));
+        if (wf.zone_id == "penalty_box_surge") saw_penalty = true;
+        if (wf.zone_id == "center_circle_spark") saw_center = true;
+    }
+    CHECK(saw_penalty && saw_center);
+
+    const auto vp_rtl = captain::ClassicPitchViewport::create(
+        captain::ClassicViewportSpec{captain::ClassicViewportAspect::aspect_16_9,
+                                     captain::ClassicCameraMode::fit_pitch, 2, true, false, true});
+    const auto wfs_rtl = captain::build_classic_pitch_zone_wireframes(rt, true, true, pitch_box, &vp_rtl);
+    CHECK(wfs_rtl.size() == wfs.size());
+    for (const auto& wf : wfs_rtl) {
+        CHECK(pitch_box.contains(wf.rect));
+    }
+
+    // 3. Concise non-clipping Perf HUD weather context badge & widened HUD rect.
+    CHECK(rt.trigger_weather_effect(captain::StadiumWeatherKind::night_championship, 1.0f));
+    const auto ph_en = captain::build_classic_perf_hud_view(
+        rt, captain::ClassicLanguage::english, true, L"Rebirth Showcase Mod", 100);
+    const auto ph_ar = captain::build_classic_perf_hud_view(
+        rt, captain::ClassicLanguage::arabic, true, L"Rebirth Showcase Mod", 100);
+    const auto ph_ja = captain::build_classic_perf_hud_view(
+        rt, captain::ClassicLanguage::japanese, true, L"Rebirth Showcase Mod", 100);
+    CHECK(ph_en.context_badge == L"Night Cup");
+    CHECK(!ph_ar.context_badge.empty() && !ph_ja.context_badge.empty());
+    CHECK(ph_ar.context_badge != ph_en.context_badge && ph_ja.context_badge != ph_en.context_badge);
+    const auto rect_800 = captain::compute_classic_perf_hud_rect(40, 150, 800, 480, false);
+    CHECK(rect_800.w >= 360);
+
+    // Classic Original stays strictly untouched.
+    captain::ClassicHostFoundationRuntime orig_rt;
+    captain::ClassicFoundationHostConfig orig_cfg{};
+    orig_cfg.original_rules_locked = true;
+    orig_cfg.canvas_width = 640;
+    orig_cfg.canvas_height = 480;
+    CHECK(orig_rt.initialize(orig_cfg));
+    captain::soft_clamp_classic_showcase_lighting(orig_rt);
+    CHECK(captain::build_classic_pitch_zone_wireframes(orig_rt, true, true, pitch_box).empty());
+    orig_rt.shutdown();
+    rt.shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -5537,6 +5635,7 @@ int main() {
         test_sprint3_wave_d_camera_director_and_replay_fx_pins();
         test_sprint4_wave_a_audio_ducking_and_boss_carrier_halo();
         test_sprint4_wave_b_chromatic_emitters_and_duck_bar();
+        test_sprint4_wave_c_balanced_lighting_wireframes_and_hud_badge();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

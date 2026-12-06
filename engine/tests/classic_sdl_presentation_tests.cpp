@@ -1731,6 +1731,99 @@ void check_sprint4_wave_b_chromatic_emitters_and_duck_bar(
         gl_ctx.reset();
     }
 }
+
+void check_sprint4_wave_c_balanced_lighting_wireframes_and_perf_hud(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+    require(fs::exists(kit_dir/"boss_events.json"),"Missing showcase boss_events.json for Sprint 4 Wave C");
+
+    // 1. Simultaneous Boss + Goal Flash + Night Cup keeps balanced contrast & crisp Perf HUD badge.
+    Options wc_opts=options;
+    wc_opts.difficulty="story";
+    wc_opts.mod_pack=kit_dir;
+    auto m=std::make_unique<Match>();
+    load(*m,wc_opts);
+    require(m->foundation.trigger_weather_effect(StadiumWeatherKind::night_championship,1.0f),
+            "Failed to trigger night_championship weather for Sprint 4 Wave C");
+    trigger_classic_foundation_boss_moment_preview(m->foundation,m->state,nullptr,true,true);
+    trigger_classic_foundation_goal_showcase_preview(m->foundation,m->state,nullptr,true,true);
+    const auto env=m->foundation.ecs().active_environment_lighting();
+    require(env.flash_alpha<=0.0501f && env.ambient_intensity<=0.7001f,
+            "Sprint 4 Wave C combined showcase flash/ambient exceeded balanced soft clamp");
+
+    const auto ph_en=build_classic_perf_hud_view(
+        m->foundation,ClassicLanguage::english,true,L"Rebirth Showcase Mod",100);
+    require(ph_en.context_badge==L"Night Cup",
+            "Sprint 4 Wave C Perf HUD context badge should remain concise ('Night Cup')");
+
+    // 2. PitchTriggerZone wireframe overlay renders cleanly in EN & AR(RTL) only when debug_overlay is active.
+    m->perf_hud_visible=true;
+    m->debug_overlay=true;
+    for(const auto lang:{ClassicLanguage::english,ClassicLanguage::arabic}) {
+        m->language=lang;
+        draw(renderer,960,*m,false,{},false);
+        SDL_RenderPresent(renderer);
+        const bool is_rtl=(lang==ClassicLanguage::arabic);
+        const ClassicCutInRect pbox{is_rtl ? 359 : 26,144,575,345};
+        const auto wfs=build_classic_pitch_zone_wireframes(m->foundation,true,true,pbox);
+        require(wfs.size()>=2u,"Sprint 4 Wave C expected pitch zone wireframes");
+        const auto& z0=wfs[0];
+        const SDL_Color wcol{z0.color.r,z0.color.g,z0.color.b,255};
+        require(any_pixel_color(surface,z0.rect.x-2,z0.rect.y-2,z0.rect.x+6,z0.rect.y+6,wcol),
+                "Sprint 4 Wave C did not draw wireframe border pixels onto SDL surface");
+        present(renderer,960,*m,false,{},false);
+        // Verify pitch center retains vibrant emerald/dark contrast instead of white blowout.
+        bool saw_non_white=false;
+        for(int py=240;py<380 && !saw_non_white;py+=8) {
+            for(int px=pbox.x+80;px<pbox.x+pbox.w-80;px+=8) {
+                const SDL_Color c=pixel(surface,px,py);
+                if(c.r<220 || c.g<220 || c.b<220) {
+                    saw_non_white=true;
+                    break;
+                }
+            }
+        }
+        require(saw_non_white,"Sprint 4 Wave C pitch blew out to pure white under combined FX");
+    }
+
+    // 3. Original rules never draw Rebirth pitch zone wireframes even when debug_overlay is toggled on.
+    Options orig_opts=options;
+    orig_opts.difficulty="original";
+    auto om=std::make_unique<Match>();
+    load(*om,orig_opts);
+    require(build_classic_pitch_zone_wireframes(
+                om->foundation,true,false,ClassicCutInRect{26,144,575,345}).empty(),
+            "Original mode must not emit Rebirth pitch zone wireframes");
+
+    // 4. Live GL 3.3 Core pass verifies balanced combined floodlights + F3 wireframes with zero software fallback.
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=wc_opts;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        (void)gm->foundation.trigger_weather_effect(StadiumWeatherKind::night_championship,1.0f);
+        trigger_classic_foundation_boss_moment_preview(gm->foundation,gm->state,nullptr,true,true);
+        trigger_classic_foundation_goal_showcase_preview(gm->foundation,gm->state,nullptr,true,true);
+        gm->perf_hud_visible=true;
+        gm->debug_overlay=true;
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 4 Wave C GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave C balanced floodlights + pitch zone wireframes active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Wave C shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -1816,6 +1909,7 @@ int main(int argc,char** argv) {
         check_sprint3_wave_d_camera_director_and_replay_fx_pins(renderer.get(),surface.get(),options);
         check_sprint4_wave_a_audio_ducking_and_boss_carrier_halo(renderer.get(),surface.get(),options);
         check_sprint4_wave_b_chromatic_emitters_and_duck_bar(renderer.get(),surface.get(),options);
+        check_sprint4_wave_c_balanced_lighting_wireframes_and_perf_hud(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

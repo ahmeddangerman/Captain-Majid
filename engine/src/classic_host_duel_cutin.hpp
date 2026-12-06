@@ -1402,6 +1402,38 @@ inline void trigger_classic_foundation_boss_moment_preview(
     ecs.step_presentation(0.06f);
 }
 
+inline void soft_clamp_classic_showcase_lighting(ClassicHostFoundationRuntime& foundation) noexcept {
+    if (!foundation.is_initialized() || foundation.original_rules_locked()) {
+        return;
+    }
+    auto env = foundation.ecs().active_environment_lighting();
+    env.ambient_r = std::min(env.ambient_r, 0.44f);
+    env.ambient_g = std::min(env.ambient_g, 0.52f);
+    env.ambient_b = std::min(env.ambient_b, 0.66f);
+    env.ambient_intensity = std::min(env.ambient_intensity, 0.58f);
+    env.flash_alpha = std::min(env.flash_alpha, 0.03f);
+    foundation.ecs().environment_lights().upsert(kEnvironmentEntityId, env);
+
+    auto& spots = foundation.ecs().spot_lights();
+    for (std::size_t i = 0u; i < spots.size(); ++i) {
+        if (spots.active[i] == 0u) {
+            continue;
+        }
+        const EntityId eid = spots.entities[i];
+        if (eid >= kStadiumFloodlightEntityBase && eid < kStadiumFloodlightEntityBase + 16u) {
+            spots.intensity[i] = std::min(spots.intensity[i], 0.14f);
+        } else {
+            spots.intensity[i] = std::min(spots.intensity[i], 0.30f);
+        }
+    }
+    auto& pts = foundation.ecs().point_lights();
+    for (std::size_t i = 0u; i < pts.size(); ++i) {
+        if (pts.active[i] != 0u) {
+            pts.intensity[i] = std::min(pts.intensity[i], 0.36f);
+        }
+    }
+}
+
 inline void trigger_classic_foundation_goal_showcase_preview(
     ClassicHostFoundationRuntime& foundation,
     const MatchRuntimeState& state,
@@ -1423,13 +1455,8 @@ inline void trigger_classic_foundation_goal_showcase_preview(
     foundation.consume_match_step(
         goal_state, goal_step, script_registry, true, 0.016f, is_boss_stage);
     auto env = foundation.ecs().active_environment_lighting();
-    env.ambient_r = std::min(env.ambient_r, 0.68f);
-    env.ambient_g = std::min(env.ambient_g, 0.72f);
-    env.ambient_b = std::min(env.ambient_b, 0.85f);
-    env.ambient_intensity = std::min(env.ambient_intensity, 0.76f);
     env.chromatic_pulse = std::max(env.chromatic_pulse, 0.85f);
     env.contrast_boost = std::max(env.contrast_boost, 0.36f);
-    env.flash_alpha = std::min(env.flash_alpha, 0.08f);
     foundation.ecs().environment_lights().upsert(kEnvironmentEntityId, env);
     foundation.ecs().trigger_goalpost_celebration(196.0f, SimTeamSide::home, 0.65f, true);
     if (const ParticleEmitterProfile* fountain =
@@ -1437,6 +1464,73 @@ inline void trigger_classic_foundation_goal_showcase_preview(
         foundation.ecs().spawn_particle_profile_burst(208.0f, 118.0f, *fountain, true);
     }
     foundation.ecs().step_presentation(0.06f);
+    soft_clamp_classic_showcase_lighting(foundation);
+}
+
+struct ClassicPitchZoneWireframe {
+    std::string zone_id{};
+    ClassicCutInRect rect{};
+    bool require_possession = false;
+    bool enabled = true;
+    ClassicRgbaColor color{96, 224, 248, 255};
+};
+
+inline std::vector<ClassicPitchZoneWireframe> build_classic_pitch_zone_wireframes(
+    const ClassicHostFoundationRuntime& foundation,
+    bool debug_overlay_active,
+    bool allow_rebirth_fx,
+    ClassicCutInRect pitch_box,
+    const ClassicPitchViewport* sprite_vp = nullptr) {
+    std::vector<ClassicPitchZoneWireframe> out;
+    if (!debug_overlay_active || !allow_rebirth_fx ||
+        foundation.original_rules_locked() || !foundation.is_initialized() ||
+        !pitch_box.valid()) {
+        return out;
+    }
+    const auto& table = foundation.boss_event_dispatcher().pitch_zones();
+    const std::size_t n = std::min(table.count, agy::kMaxPitchTriggerZones);
+    if (n == 0u) {
+        return out;
+    }
+    auto project_xy = [&](int wx, int wy) -> std::pair<int, int> {
+        const int cx = std::clamp(wx, 48, 208);
+        const int cy = std::clamp(wy, 80, 176);
+        if (sprite_vp != nullptr) {
+            const auto pt = sprite_vp->project_8_8(
+                static_cast<std::uint16_t>(cx << 8),
+                static_cast<std::uint16_t>(cy << 8));
+            return {
+                pitch_box.x + pt.x * pitch_box.w / std::max(1, sprite_vp->canvas_width),
+                pitch_box.y + pt.y * pitch_box.h / std::max(1, sprite_vp->canvas_height)};
+        }
+        return {
+            pitch_box.x + (cx - 48) * pitch_box.w / 160,
+            pitch_box.y + (cy - 80) * pitch_box.h / 96};
+    };
+    out.reserve(n);
+    for (std::size_t i = 0u; i < n; ++i) {
+        const agy::PitchTriggerZone& z = table.zones[i];
+        const auto [x0, y0] = project_xy(static_cast<int>(z.min_x), static_cast<int>(z.min_y));
+        const auto [x1, y1] = project_xy(static_cast<int>(z.max_x), static_cast<int>(z.max_y));
+        const int rx = std::clamp(std::min(x0, x1), pitch_box.x + 2, pitch_box.right() - 18);
+        const int ry = std::clamp(std::min(y0, y1), pitch_box.y + 2, pitch_box.bottom() - 18);
+        const int rw = std::max(16, std::min(pitch_box.right() - 2, std::max(x0, x1)) - rx);
+        const int rh = std::max(16, std::min(pitch_box.bottom() - 2, std::max(y0, y1)) - ry);
+        ClassicRgbaColor col{96, 224, 248, 255};
+        if (!z.enabled) {
+            col = ClassicRgbaColor{148, 162, 176, 255};
+        } else if (z.archetype == agy::BossMomentArchetype::overdrive_aura ||
+                   z.archetype == agy::BossMomentArchetype::floodlight_surge) {
+            col = ClassicRgbaColor{250, 206, 95, 255};
+        }
+        out.push_back(ClassicPitchZoneWireframe{
+            std::string(z.id.data()),
+            ClassicCutInRect{rx, ry, rw, rh},
+            z.require_possession,
+            z.enabled,
+            col});
+    }
+    return out;
 }
 
 inline void clamp_classic_foundation_fx_transforms_to_pitch(
@@ -1831,7 +1925,7 @@ inline ClassicCutInRect compute_classic_perf_hud_rect(
     int pitch_h,
     bool rtl,
     bool avoid_bottom_modal = false) noexcept {
-    const int pill_w = std::min(340, std::max(210, (pitch_w * 46) / 100));
+    const int pill_w = std::min(376, std::max(236, (pitch_w * 54) / 100));
     const int pill_h = avoid_bottom_modal ? 22 : 24;
     const int margin = 8;
     // Place opposite the minimap radar (radar sits bottom-right in LTR, bottom-left in RTL).
@@ -1908,11 +2002,8 @@ inline ClassicPerfHudView build_classic_perf_hud_view(
             std::wstring(classic_cutin_pick(language, L"Duck ", L"\u062E\u0641\u0636 ", L"\u30C0\u30C3\u30AF")) +
             classic_cutin_rtl_num(static_cast<unsigned>(out.bgm_duck_pct), rtl) + L"%";
     }
+    (void)mod_title;
     out.context_badge = localized_stadium_weather_label(foundation.ecs().weather_state().kind, language);
-    if (!mod_title.empty()) {
-        out.context_badge += L" \u00B7 ";
-        out.context_badge.append(mod_title.substr(0u, 14u));
-    }
     return out;
 }
 

@@ -125,6 +125,7 @@ struct Options {
     bool story_cutscene_preview=false;
     bool boss_moment_preview=false;
     bool perf_hud_preview=false;
+    bool debug_overlay_preview=false;
     std::optional<StadiumWeatherKind> weather_preview{};
     ClassicFoundationHostConfig foundation{};
 };
@@ -300,6 +301,10 @@ Options parse(int argc,char** argv) {
         }
         if(option=="--preview-perf-hud" && !result.perf_hud_preview) {
             result.perf_hud_preview=true;
+            continue;
+        }
+        if(option=="--preview-debug-overlay" && !result.debug_overlay_preview) {
+            result.debug_overlay_preview=true;
             continue;
         }
         if(option=="--supervisory-port" || option.rfind("--supervisory-port=",0)==0u) {
@@ -818,6 +823,9 @@ void load(Match& match,const Options& options) {
         match.extras.set_preview_muted(true);
     }
     match.perf_hud_visible=options.perf_hud_preview;
+    if(options.debug_overlay_preview) {
+        match.debug_overlay=true;
+    }
     if(options.stats_compare_preview) {
         match.extras.set_preview_stats_compare(true);
         match.extras.mutable_stats_drawer().open();
@@ -924,15 +932,20 @@ void init_classic_sdl_foundation(Match& match,const Options& options) {
         const auto* sreg=match.mod_manager.has_scripts() ? &match.mod_manager.script_registry() : nullptr;
         trigger_classic_foundation_boss_moment_preview(
             match.foundation,match.state,sreg,rebirth_fx,true);
-    } else if(!options.weather_preview && !options.watch && match.mod_manager.has_scripts()) {
-        const auto* sreg=&match.mod_manager.script_registry();
+    }
+    if(options.goal_flash_preview && !options.weather_preview && !options.watch) {
+        const auto* sreg=match.mod_manager.has_scripts() ? &match.mod_manager.script_registry() : nullptr;
         std::vector<MatchEvent> preview_events{};
-        if(options.goal_flash_preview) {
+        if(sreg!=nullptr) {
             (void)apply_classic_mod_boss_moment_hook(
                 match.foundation,sreg,agy::ScriptHook::on_goal,match.state,preview_events,rebirth_fx,true,true);
-            trigger_classic_foundation_goal_showcase_preview(
-                match.foundation,match.state,sreg,rebirth_fx,true);
-        } else if(options.cutin_preview) {
+        }
+        trigger_classic_foundation_goal_showcase_preview(
+            match.foundation,match.state,sreg,rebirth_fx,true);
+    } else if(!options.boss_moment_preview && !options.weather_preview && !options.watch && match.mod_manager.has_scripts()) {
+        const auto* sreg=&match.mod_manager.script_registry();
+        std::vector<MatchEvent> preview_events{};
+        if(options.cutin_preview) {
             if(*options.cutin_preview==ClassicDuelCutInBeatKind::keeper_duel ||
                *options.cutin_preview==ClassicDuelCutInBeatKind::stunned_keeper) {
                 preview_events.push_back(MatchEvent{{ControlPresentationKind::script,10u}});
@@ -951,6 +964,9 @@ void init_classic_sdl_foundation(Match& match,const Options& options) {
                 sync_classic_lighting_schedule_from_state(match.foundation,match.state,rebirth_fx);
             }
         }
+    }
+    if(options.boss_moment_preview || options.goal_flash_preview) {
+        soft_clamp_classic_showcase_lighting(match.foundation);
     }
 }
 
@@ -2351,6 +2367,38 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                 cache.draw_label(renderer,halo.ticker_text,"Rebirth Ticker",
                                  tx+8,ty+2,tw-16,th-4,12,gold,true,rtl,true,false);
             }
+        }
+    }
+    if(match.debug_overlay && match.foundation.is_initialized()) {
+        const ClassicCutInRect base_box{pitch.x+1,pitch.y+1,pitch.w-2,pitch.h-2};
+        const auto zframe=compute_classic_foundation_camera_framing(
+            match.foundation,match.extras.render_check_active());
+        const auto zrect=compute_classic_zoomed_pitch_rect(base_box,zframe);
+        std::optional<ClassicPitchViewport> sprite_vp{};
+        if(match.sprite_renderer) {
+            const ClassicViewportSpec zspec{
+                width>1000 ? ClassicViewportAspect::aspect_16_9 : ClassicViewportAspect::aspect_4_3,
+                match.camera_mode,2,rtl,false,true
+            };
+            sprite_vp=ClassicPitchViewport::create(zspec);
+        }
+        const auto wireframes=build_classic_pitch_zone_wireframes(
+            match.foundation,true,rebirth_fx,zrect,sprite_vp ? &(*sprite_vp) : nullptr);
+        for(const auto& wf:wireframes) {
+            const SDL_Color wcol{wf.color.r,wf.color.g,wf.color.b,255};
+            outline(renderer,{wf.rect.x,wf.rect.y,wf.rect.w,wf.rect.h},wcol);
+            outline(renderer,{wf.rect.x+1,wf.rect.y+1,std::max(1,wf.rect.w-2),std::max(1,wf.rect.h-2)},
+                    SDL_Color{16,32,48,255});
+            const std::wstring wid(wf.zone_id.begin(),wf.zone_id.end());
+            const int lbl_w=std::min(196,std::max(wf.rect.w-6,static_cast<int>(wf.zone_id.size())*7+14));
+            const int lbl_h=14;
+            const int raw_x=rtl ? (wf.rect.right()-lbl_w-3) : (wf.rect.x+3);
+            const int lbl_x=std::clamp(raw_x,zrect.x+3,std::max(zrect.x+3,zrect.right()-lbl_w-3));
+            const int lbl_y=wf.rect.y+3;
+            fill(renderer,lbl_x,lbl_y,lbl_w,lbl_h,SDL_Color{12,24,36,220});
+            outline(renderer,{lbl_x,lbl_y,lbl_w,lbl_h},wcol);
+            cache.draw_label(renderer,wid,wf.zone_id,
+                             lbl_x+3,lbl_y+1,lbl_w-6,lbl_h-2,9,wcol,true,false,false,false);
         }
     }
     {
@@ -5276,7 +5324,7 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             const SDL_Color bd=ph.is_gl33 ? SDL_Color{110,235,168,255} : SDL_Color{96,178,224,255};
             fill(renderer,r.x,r.y,r.w,r.h,SDL_Color{14,32,46,255});
             outline(renderer,{r.x,r.y,r.w,r.h},bd);
-            const int bw=62,cw=68;
+            const int bw=62,cw=96;
             const int bx=ph.right_to_left ? (r.right()-bw-3) : (r.x+3);
             const int cx=ph.right_to_left ? (r.x+3) : (r.right()-cw-3);
             const int mx=ph.right_to_left ? (cx+cw+4) : (bx+bw+4);
