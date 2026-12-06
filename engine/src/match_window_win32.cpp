@@ -3354,11 +3354,16 @@ void render(HDC dc,const App& app) {
   const auto ball=match_ball_view(state);const int bx=player_x(ball.x),by=py(ball.y);
   if(bx>=pitch_left && bx<=pitch_left+pitch_w && by>=pitch_y && by<=pitch_y+pitch_h){disc(dc,bx,by,6,ink);disc(dc,bx,by,4,paper);}
  }
- render_classic_pass_target_highlight(dc,app,state,language,pitch_left);
- render_classic_pitch_zone_wireframes(dc,app,language,pitch_left);
- render_classic_radar_minimap(dc,app,state,language,pitch_left);
- render_classic_boss_carrier_halo_and_ticker(dc,app,state,language,pitch_left);
- render_classic_boss_moment_banner(dc,app,state,language,pitch_left);
+ {
+  const int saved_pitch_dc=SaveDC(dc);
+  IntersectClipRect(dc,pitch_left,pitch_y,pitch_left+pitch_w,pitch_y+pitch_h);
+  render_classic_pass_target_highlight(dc,app,state,language,pitch_left);
+  render_classic_pitch_zone_wireframes(dc,app,language,pitch_left);
+  render_classic_radar_minimap(dc,app,state,language,pitch_left);
+  render_classic_boss_carrier_halo_and_ticker(dc,app,state,language,pitch_left);
+  render_classic_boss_moment_banner(dc,app,state,language,pitch_left);
+  if(saved_pitch_dc!=0)RestoreDC(dc,saved_pitch_dc);
+ }
  if((!app.paused || app.classic_playback) && is_placeholder_presentation_pending(state.session)) {
   const auto banner=classic_placeholder_banner(language);
   const int banner_width=banner.right-banner.left;
@@ -4786,9 +4791,10 @@ void render(HDC dc,const App& app) {
    L" Ball=("+std::to_wstring(b.x)+L","+std::to_wstring(b.y)+L") Own="+std::to_wstring(field.ball_owner)+
    L" Stg="+std::to_wstring(stg)+L" Shd="+app.extras.shader_label(ClassicLanguage::english)+
    L" Diff="+app.extras.difficulty_badge(ClassicLanguage::english)+
-   (app.mod_manager.has_mod() ? L" Mod="+app.mod_manager.active_mod_title(ClassicLanguage::english) : L"");
+   (app.mod_manager.has_mod() ? L" Mod="+widen(app.mod_manager.manifest().pack_id) : L"")+
+   build_classic_debug_foundation_suffix(app.foundation);
   fill(dc,pitch_left,pitch_y-26,pitch_w,22,ink);
-  label(dc,dbg,pitch_left+8,pitch_y-23,pitch_w-16,18,13,gold,false,DT_LEFT|DT_TOP);
+  label(dc,dbg,pitch_left+8,pitch_y-23,pitch_w-16,18,12,gold,false,DT_LEFT|DT_TOP,true);
  }
  if(app.perf_hud_visible && app.foundation.is_initialized()) {
   const std::wstring mod_t=app.mod_manager.has_mod() ? app.mod_manager.active_mod_title(language) : std::wstring{};
@@ -5000,8 +5006,9 @@ void render_check(const App& app,const std::filesystem::path& destination) {
   auto fx_surface=ClassicRgbaSurface::wrap_external(
    pixels,frame.width,frame.height,frame.width*4,ClassicPixelFormat::bgra8888);
   const auto vp=classic_foundation_viewport(pleft,ox,oy,1.0,1.0,fframe);
-  (void)app.foundation.render_fx_and_lighting(
-   fx_surface,vp,builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel));
+  (void)render_classic_fx_clipped_to_pitch(
+   app.foundation,fx_surface,vp,builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel),
+   ClassicCutInRect{ox+pleft,oy+pitch_y,pitch_w,pitch_h});
  }
  if(!app.practice && !app.playback && flash_a>0u) {
   apply_story_flash_to_bgra32(static_cast<std::uint8_t*>(pixels),frame.width,frame.height,flash_a);
@@ -6799,8 +6806,13 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
      const double sc_x=static_cast<double>(view_w)/static_cast<double>(width);
      const double sc_y=static_cast<double>(view_h)/static_cast<double>(height);
      const auto vp=classic_foundation_viewport(pleft,org_x,org_y,sc_x,sc_y,fframe);
-     (void)app->foundation.render_fx_and_lighting(
-      fx_surface,vp,builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel));
+     const ClassicCutInRect pitch_clip{
+      org_x+static_cast<int>(std::lround(static_cast<double>(pleft)*sc_x)),
+      org_y+static_cast<int>(std::lround(static_cast<double>(pitch_y)*sc_y)),
+      std::max(1,static_cast<int>(std::lround(static_cast<double>(pitch_w)*sc_x))),
+      std::max(1,static_cast<int>(std::lround(static_cast<double>(pitch_h)*sc_y)))};
+     (void)render_classic_fx_clipped_to_pitch(
+      app->foundation,fx_surface,vp,builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel),pitch_clip);
     }
     if(!app->practice && !app->playback && flash_a>0u && app->backbuffer_cache.back_bits) {
      apply_story_flash_to_bgra32(static_cast<std::uint8_t*>(app->backbuffer_cache.back_bits),w,h,flash_a);

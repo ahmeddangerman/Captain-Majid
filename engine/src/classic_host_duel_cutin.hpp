@@ -2004,7 +2004,87 @@ inline ClassicPerfHudView build_classic_perf_hud_view(
     }
     (void)mod_title;
     out.context_badge = localized_stadium_weather_label(foundation.ecs().weather_state().kind, language);
+    if (!foundation.original_rules_locked() && foundation.ecs().weather_cross_fade().active) {
+        const unsigned blend_pct = static_cast<unsigned>(
+            std::clamp(static_cast<int>(std::lround(foundation.ecs().weather_blend_pct())), 0, 100));
+        if (blend_pct > 0u && blend_pct < 100u) {
+            out.context_badge += L" " + classic_cutin_rtl_num(blend_pct, rtl) + L"%";
+        }
+    }
     return out;
+}
+
+inline std::wstring build_classic_debug_foundation_suffix(
+    const ClassicHostFoundationRuntime& foundation) {
+    if (!foundation.is_initialized() || foundation.original_rules_locked()) {
+        return {};
+    }
+    const unsigned blend_pct = static_cast<unsigned>(
+        std::clamp(static_cast<int>(std::lround(foundation.ecs().weather_blend_pct())), 0, 100));
+    const auto btel = foundation.boss_event_dispatcher().telemetry();
+    const auto& raw = btel.last_triggered_pitch_zone;
+    std::size_t len = 0u;
+    while (len < raw.size() && raw[len] != '\0') {
+        ++len;
+    }
+    const std::string zone_s = (len > 0u) ? std::string(raw.data(), len) : std::string("none");
+    return L" WeatherBlend=" + std::to_wstring(blend_pct) + L"% Zone=" +
+        std::wstring(zone_s.begin(), zone_s.end());
+}
+
+inline bool render_classic_fx_clipped_to_pitch(
+    ClassicHostFoundationRuntime& foundation,
+    ClassicRgbaSurface& target_surface,
+    const ClassicPresentViewport& vp,
+    const ClassicShaderPreset& preset,
+    ClassicCutInRect pitch_clip) {
+    if (!foundation.is_initialized() || target_surface.empty()) {
+        return false;
+    }
+    const int x0 = std::clamp(pitch_clip.x, 0, target_surface.width);
+    const int y0 = std::clamp(pitch_clip.y, 0, target_surface.height);
+    const int x1 = std::clamp(pitch_clip.right(), x0, target_surface.width);
+    const int y1 = std::clamp(pitch_clip.bottom(), y0, target_surface.height);
+    if (x1 <= x0 || y1 <= y0) {
+        return false;
+    }
+    if (x0 == 0 && y0 == 0 && x1 == target_surface.width && y1 == target_surface.height) {
+        return foundation.render_fx_and_lighting(target_surface, vp, preset);
+    }
+    const std::size_t row_bytes = static_cast<std::size_t>(target_surface.width) * 4u;
+    const std::size_t stride = static_cast<std::size_t>(target_surface.stride);
+    std::vector<std::uint8_t> saved(row_bytes * static_cast<std::size_t>(target_surface.height));
+    for (int y = 0; y < target_surface.height; ++y) {
+        const std::uint8_t* src_row = target_surface.data() + static_cast<std::size_t>(y) * stride;
+        std::copy(src_row, src_row + row_bytes, saved.data() + static_cast<std::size_t>(y) * row_bytes);
+    }
+    const bool ok = foundation.render_fx_and_lighting(target_surface, vp, preset);
+    if (!ok) {
+        for (int y = 0; y < target_surface.height; ++y) {
+            std::uint8_t* dst_row = target_surface.data() + static_cast<std::size_t>(y) * stride;
+            const std::uint8_t* src_row = saved.data() + static_cast<std::size_t>(y) * row_bytes;
+            std::copy(src_row, src_row + row_bytes, dst_row);
+        }
+        return false;
+    }
+    const std::size_t left_bytes = static_cast<std::size_t>(x0) * 4u;
+    const std::size_t right_offset = static_cast<std::size_t>(x1) * 4u;
+    const std::size_t right_bytes = static_cast<std::size_t>(target_surface.width - x1) * 4u;
+    for (int y = 0; y < target_surface.height; ++y) {
+        std::uint8_t* dst_row = target_surface.data() + static_cast<std::size_t>(y) * stride;
+        const std::uint8_t* src_row = saved.data() + static_cast<std::size_t>(y) * row_bytes;
+        if (y < y0 || y >= y1) {
+            std::copy(src_row, src_row + row_bytes, dst_row);
+        } else {
+            if (left_bytes > 0u) {
+                std::copy(src_row, src_row + left_bytes, dst_row);
+            }
+            if (right_bytes > 0u) {
+                std::copy(src_row + right_offset, src_row + right_offset + right_bytes, dst_row + right_offset);
+            }
+        }
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------

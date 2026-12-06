@@ -2263,6 +2263,7 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             disc(renderer,px(ball.x),py(ball.y),3,paper);
         }
     }
+    SDL_RenderSetClipRect(renderer,&pitch);
     {
         const auto hl=match.extras.pass_target_highlight(state,match.language,match.mod_manager.name_overrides(match.language));
         if(hl.active) {
@@ -2451,6 +2452,7 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             fill(renderer,bx-2,by-2,5,5,SDL_Color{255,255,255,255});
         }
     }
+    SDL_RenderSetClipRect(renderer,nullptr);
     const auto lifecycle=classic_lifecycle_text(session,match.language);
     if(is_placeholder_presentation_pending(session)) {
         // Explicitly provisional, matching the native Windows client banner.
@@ -4402,9 +4404,10 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             " Stg="+std::to_string(stg)+
             " Shd="+match.extras.shader().name+
             (match.mod_manager.has_mod() ? " Mod="+match.mod_manager.manifest().pack_id : "");
-        const std::wstring wdbg(dbg.begin(),dbg.end());
+        const std::wstring wdbg=std::wstring(dbg.begin(),dbg.end())+
+            build_classic_debug_foundation_suffix(match.foundation);
         fill(renderer,pitch.x,pitch.y-24,pitch.w,20,ink);
-        cache.draw_label(renderer,wdbg,dbg,pitch.x+6,pitch.y-22,pitch.w-12,16,13,gold,false,false,false,false);
+        cache.draw_label(renderer,wdbg,ascii_text(wdbg),pitch.x+6,pitch.y-22,pitch.w-12,16,12,gold,false,false,false,false);
     }
     if(match.story.active()) {
         const auto box=match.story.current_box_view(match.language);
@@ -5358,11 +5361,20 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
     }
 }
 
-ClassicPresentViewport classic_sdl_foundation_viewport(int width,const Match& match) noexcept {
+SDL_Rect classic_sdl_pitch_rect(int width,const Match& match) noexcept {
     const auto panel=panel_for(match);
     const bool rtl=panel.right_to_left;
     const int margin=26,gutter=25,sidebar_width=308;
     const int pitch_width=std::min(width-margin*2-gutter-sidebar_width,860);
+    return SDL_Rect{
+        rtl ? (margin+sidebar_width+gutter) : margin,
+        144,
+        std::max(1,pitch_width),
+        std::max(1,pitch_width*3/5)};
+}
+
+ClassicPresentViewport classic_sdl_foundation_viewport(int width,const Match& match) noexcept {
+    const SDL_Rect base_pitch=classic_sdl_pitch_rect(width,match);
     const auto story_fx=match.story.current_screen_fx();
     const auto cutin_fx=match.duel_cutin.current_screen_fx();
     const auto fframe=compute_classic_foundation_camera_framing(
@@ -5372,11 +5384,7 @@ ClassicPresentViewport classic_sdl_foundation_viewport(int width,const Match& ma
     const int shake_y=story_fx.shake_active() ? story_fx.shake_offset_y
         : (cutin_fx.shake_active() ? cutin_fx.shake_offset_y : fframe.offset_y);
     const auto zrect=compute_classic_zoomed_pitch_rect(
-        ClassicCutInRect{
-            (rtl ? (margin+sidebar_width+gutter) : margin)+shake_x,
-            144+shake_y,
-            std::max(1,pitch_width),
-            std::max(1,pitch_width*3/5)},
+        ClassicCutInRect{base_pitch.x+shake_x,base_pitch.y+shake_y,base_pitch.w,base_pitch.h},
         fframe);
     ClassicPresentViewport vp{};
     vp.content_x=zrect.x;
@@ -5480,13 +5488,17 @@ void present(SDL_Renderer* renderer,int width,Match& match,bool paused,const std
         auto fx_surface=ClassicRgbaSurface::create(width,height,ClassicPixelFormat::bgra8888);
         if(SDL_RenderReadPixels(renderer,nullptr,SDL_PIXELFORMAT_ARGB8888,fx_surface.data(),fx_surface.stride)==0) {
             const auto vp=classic_sdl_foundation_viewport(width,match);
-            if(match.foundation.render_fx_and_lighting(
-                   fx_surface,vp,builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel))) {
+            const SDL_Rect base_pitch=classic_sdl_pitch_rect(width,match);
+            const ClassicCutInRect pitch_clip{base_pitch.x,base_pitch.y,base_pitch.w,base_pitch.h};
+            if(render_classic_fx_clipped_to_pitch(
+                   match.foundation,fx_surface,vp,builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel),pitch_clip)) {
                 if(auto* tex=cache.ensure_fx_texture(renderer,width,height)) {
                     SDL_SetTextureBlendMode(tex,SDL_BLENDMODE_NONE);
                     SDL_UpdateTexture(tex,nullptr,fx_surface.data(),fx_surface.stride);
                     const SDL_Rect dst{0,0,width,height};
+                    SDL_RenderSetClipRect(renderer,&base_pitch);
                     SDL_RenderCopy(renderer,tex,nullptr,&dst);
+                    SDL_RenderSetClipRect(renderer,nullptr);
                 }
             }
         }
@@ -5534,8 +5546,10 @@ void render_check(const Options& options,Match& match) {
         auto fx_surface=ClassicRgbaSurface::wrap_external(
             surface->pixels,surface->w,surface->h,surface->pitch,ClassicPixelFormat::bgra8888);
         const auto vp=classic_sdl_foundation_viewport(options.width,match);
-        (void)match.foundation.render_fx_and_lighting(
-            fx_surface,vp,builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel));
+        const SDL_Rect base_pitch=classic_sdl_pitch_rect(options.width,match);
+        (void)render_classic_fx_clipped_to_pitch(
+            match.foundation,fx_surface,vp,builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel),
+            ClassicCutInRect{base_pitch.x,base_pitch.y,base_pitch.w,base_pitch.h});
         if(SDL_MUSTLOCK(surface.get()))SDL_UnlockSurface(surface.get());
     }
     if(gl_ctx.active()) {

@@ -1754,6 +1754,7 @@ void check_sprint4_wave_c_balanced_lighting_wireframes_and_perf_hud(
     require(env.flash_alpha<=0.0501f && env.ambient_intensity<=0.7001f,
             "Sprint 4 Wave C combined showcase flash/ambient exceeded balanced soft clamp");
 
+    m->foundation.ecs().step_presentation(0.60f);
     const auto ph_en=build_classic_perf_hud_view(
         m->foundation,ClassicLanguage::english,true,L"Rebirth Showcase Mod",100);
     require(ph_en.context_badge==L"Night Cup",
@@ -1820,6 +1821,77 @@ void check_sprint4_wave_c_balanced_lighting_wireframes_and_perf_hud(
                 "Sprint 4 Wave C GL33 pass fell back to software");
         std::cout<<"[GPU_GL33_PASS] Wave C balanced floodlights + pitch zone wireframes active\n";
         require(gl_ctx.make_current(),"Lost GL context before Wave C shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
+
+void check_sprint4_wave_d_pitch_clip_and_zone_blend_telemetry(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+    require(fs::exists(kit_dir/"boss_events.json"),"Missing showcase boss_events.json for Sprint 4 Wave D");
+
+    Options wd_opts=options;
+    wd_opts.difficulty="story";
+    wd_opts.mod_pack=kit_dir;
+    auto m=std::make_unique<Match>();
+    load(*m,wd_opts);
+    require(m->foundation.trigger_weather_effect(StadiumWeatherKind::stadium_snow,1.0f),
+            "Failed to trigger stadium_snow cross-fade for Sprint 4 Wave D");
+    m->foundation.ecs().step_presentation(0.25f);
+    (void)m->foundation.boss_event_dispatcher().evaluate_pitch_zones(
+        128u,128u,10u,m->foundation.ecs(),kBallEntityId,true,nullptr);
+    trigger_classic_foundation_boss_moment_preview(m->foundation,m->state,nullptr,true,true);
+    trigger_classic_foundation_goal_showcase_preview(m->foundation,m->state,nullptr,true,true);
+    m->perf_hud_visible=true;
+    m->debug_overlay=true;
+
+    const auto sfx=build_classic_debug_foundation_suffix(m->foundation);
+    require(sfx.find(L"WeatherBlend=")!=std::wstring::npos &&
+            sfx.find(L"Zone=center_circle_spark")!=std::wstring::npos,
+            "Sprint 4 Wave D F3 debug suffix missing WeatherBlend or Zone=center_circle_spark");
+    const auto ph=build_classic_perf_hud_view(m->foundation,ClassicLanguage::english,true,L"Rebirth",100);
+    require(ph.context_badge.find(L'%')!=std::wstring::npos,
+            "Sprint 4 Wave D Perf HUD missing active cross-fade blend percentage");
+
+    // Verify SW present keeps pixels outside pitch strictly uncorrupted.
+    present(renderer,960,*m,false,{},false);
+    const SDL_Color header_px=pixel(surface,12,72);
+    require(same_rgb(header_px,ink),
+            "Sprint 4 Wave D SW FX bled into header above top-left pitch border");
+
+    // Verify GL 3.3 Core present keeps zero bleed outside pitch border.
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=wd_opts;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        (void)gm->foundation.trigger_weather_effect(StadiumWeatherKind::night_championship,1.0f);
+        gm->foundation.ecs().step_presentation(0.25f);
+        (void)gm->foundation.boss_event_dispatcher().evaluate_pitch_zones(
+            128u,128u,10u,gm->foundation.ecs(),kBallEntityId,true,nullptr);
+        trigger_classic_foundation_boss_moment_preview(gm->foundation,gm->state,nullptr,true,true);
+        trigger_classic_foundation_goal_showcase_preview(gm->foundation,gm->state,nullptr,true,true);
+        gm->perf_hud_visible=true;
+        gm->debug_overlay=true;
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 4 Wave D GL33 pass fell back to software");
+        const SDL_Color gl_header_px=pixel(surface,12,72);
+        const SDL_Color gl_gutter_px=pixel(surface,12,160);
+        require(same_rgb(gl_header_px,ink) && same_rgb(gl_gutter_px,SDL_Color{230,236,224,255}),
+                "Sprint 4 Wave D GL33 FX bled outside pitch rectangle");
+        std::cout<<"[GPU_GL33_PASS] Wave D zero-bleed pitch FX clipping + F3 zone/blend telemetry active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Wave D shutdown");
         gm->foundation.shutdown();
         gl_ctx.reset();
     }
@@ -1910,6 +1982,7 @@ int main(int argc,char** argv) {
         check_sprint4_wave_a_audio_ducking_and_boss_carrier_halo(renderer.get(),surface.get(),options);
         check_sprint4_wave_b_chromatic_emitters_and_duck_bar(renderer.get(),surface.get(),options);
         check_sprint4_wave_c_balanced_lighting_wireframes_and_perf_hud(renderer.get(),surface.get(),options);
+        check_sprint4_wave_d_pitch_clip_and_zone_blend_telemetry(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

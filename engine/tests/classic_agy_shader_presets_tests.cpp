@@ -5568,6 +5568,84 @@ void test_sprint4_wave_c_balanced_lighting_wireframes_and_hud_badge() {
     rt.shutdown();
 }
 
+void test_sprint4_wave_d_pitch_clip_and_weather_zone_telemetry() {
+    ++g_groups;
+
+    std::filesystem::path kit_dir = std::filesystem::path("examples/rebirth_showcase_kit");
+    if (!std::filesystem::exists(kit_dir / "manifest.json")) {
+        kit_dir = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() /
+            "examples" / "rebirth_showcase_kit";
+    }
+    CHECK(std::filesystem::exists(kit_dir / "boss_events.json"));
+
+    captain::ClassicHostFoundationRuntime rt;
+    captain::ClassicFoundationHostConfig cfg{};
+    cfg.original_rules_locked = false;
+    cfg.canvas_width = 960;
+    cfg.canvas_height = 720;
+    CHECK(rt.initialize(cfg));
+    std::string err;
+    CHECK(captain::attach_classic_mod_pack_with_showcase_glsl(rt, kit_dir, err));
+
+    // 1. render_classic_fx_clipped_to_pitch preserves all pixels outside pitch_clip even under active FX/zoom.
+    const captain::ClassicCutInRect pitch_clip{26, 144, 575, 345};
+    auto surf = captain::ClassicRgbaSurface::create(960, 720, captain::ClassicPixelFormat::bgra8888);
+    const captain::ClassicRgbaColor border_sentinel{12, 34, 56, 255};
+    surf.clear(border_sentinel);
+    captain::MatchRuntimeState st{};
+    st.session.current.field.ball_owner = 10u;
+    captain::trigger_classic_foundation_boss_moment_preview(rt, st, nullptr, true, true);
+    captain::trigger_classic_foundation_goal_showcase_preview(rt, st, nullptr, true, true);
+    rt.ecs().set_camera_override(1.25f, 0.0f, 0.0f, true);
+    const auto vp = captain::ClassicPresentViewport{
+        0, 60, 720, 460, 256, 240};
+    CHECK(captain::render_classic_fx_clipped_to_pitch(
+        rt, surf, vp,
+        captain::builtin_classic_shader_preset(captain::ClassicShaderPresetId::crisp_pixel),
+        pitch_clip));
+    // Verify top header, left gutter, right sidebar, and bottom toolbar remain exact border_sentinel.
+    for (const auto& [px, py] : std::array<std::pair<int, int>, 6>{{
+             {10, 80}, {24, 144}, {480, 100}, {610, 250}, {300, 500}, {950, 710}}}) {
+        const std::uint8_t* p = surf.data() +
+            static_cast<std::size_t>(py) * static_cast<std::size_t>(surf.stride) +
+            static_cast<std::size_t>(px) * 4u;
+        CHECK(p[0] == border_sentinel.b && p[1] == border_sentinel.g &&
+              p[2] == border_sentinel.r && p[3] == border_sentinel.a);
+    }
+
+    // 2. WeatherBlend cross-fade & last_triggered_pitch_zone F3/Perf HUD telemetry.
+    CHECK(rt.trigger_weather_effect(captain::StadiumWeatherKind::stadium_snow, 1.0f));
+    rt.ecs().step_presentation(0.25f);
+    CHECK(rt.ecs().weather_cross_fade().active);
+    const float mid_blend = rt.ecs().weather_blend_pct();
+    CHECK(mid_blend > 1.0f && mid_blend < 99.0f);
+
+    const auto mid_sfx = captain::build_classic_debug_foundation_suffix(rt);
+    CHECK(mid_sfx.find(L"WeatherBlend=") != std::wstring::npos);
+    CHECK(mid_sfx.find(L"Zone=none") != std::wstring::npos);
+
+    const auto ph_mid = captain::build_classic_perf_hud_view(
+        rt, captain::ClassicLanguage::english, true, L"Rebirth", 100);
+    CHECK(ph_mid.context_badge.find(L'%') != std::wstring::npos);
+
+    (void)rt.boss_event_dispatcher().evaluate_pitch_zones(
+        128u, 128u, 10u, rt.ecs(), captain::kBallEntityId, true, nullptr);
+    const auto zone_sfx = captain::build_classic_debug_foundation_suffix(rt);
+    CHECK(zone_sfx.find(L"Zone=center_circle_spark") != std::wstring::npos);
+
+    rt.ecs().step_presentation(0.60f);
+    const auto settled_sfx = captain::build_classic_debug_foundation_suffix(rt);
+    CHECK(settled_sfx.find(L"WeatherBlend=100%") != std::wstring::npos);
+    const auto ph_settled = captain::build_classic_perf_hud_view(
+        rt, captain::ClassicLanguage::english, true, L"Rebirth", 100);
+    CHECK(ph_settled.context_badge.find(L'%') == std::wstring::npos);
+
+    // Classic Original stays strictly untouched.
+    rt.set_original_rules_locked(true);
+    CHECK(captain::build_classic_debug_foundation_suffix(rt).empty());
+    rt.shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -5636,6 +5714,7 @@ int main() {
         test_sprint4_wave_a_audio_ducking_and_boss_carrier_halo();
         test_sprint4_wave_b_chromatic_emitters_and_duck_bar();
         test_sprint4_wave_c_balanced_lighting_wireframes_and_hud_badge();
+        test_sprint4_wave_d_pitch_clip_and_weather_zone_telemetry();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;
