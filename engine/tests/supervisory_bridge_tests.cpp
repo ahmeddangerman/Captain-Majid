@@ -1508,6 +1508,30 @@ void test_peak_telemetry_reset_profiler_metrics_and_list_mod_shaders() {
           tel_after.find("\"total_events_dispatched\":0") != std::string::npos,
         "get_telemetry surfaces zeroed min/max/P99 profiler and peak counters immediately after reset");
 
+    // 3. Rapid custom shader switch + rejected sandbox shader preserves active custom_shader_status.
+    const std::string ok_glsl =
+        "#version 330 core\nin vec2 vTexCoord;\nout vec4 FragColor;\nuniform sampler2D uTexture;\n"
+        "void main(){ FragColor = texture(uTexture, vTexCoord); }\n";
+    std::string ok_esc = "\"";
+    for (const char ch : ok_glsl) {
+        if (ch == '\n') ok_esc += "\\n";
+        else if (ch == '\"') ok_esc += "\\\"";
+        else if (ch == '\\') ok_esc += "\\\\";
+        else ok_esc.push_back(ch);
+    }
+    ok_esc.push_back('\"');
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"set_custom_shader\",\"params\":{\"source\":" + ok_esc + "}}")
+              .find("\"accepted\":true") != std::string::npos &&
+          bridge.custom_shader_status().active,
+        "valid custom shader switch sets custom_shader_status().active");
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"set_custom_shader\",\"params\":{\"source\":\"#version 330 core\\ntexture2D(uTexture, vTexCoord);\\n\"}}")
+              .find("-32602") != std::string::npos &&
+          bridge.custom_shader_status().validation_ok == false &&
+          bridge.custom_shader_status().rollback_count >= 1u,
+        "rejected custom shader during rapid switch increments rollback_count cleanly");
+
     bridge.stop();
 }
 

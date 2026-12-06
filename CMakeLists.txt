@@ -377,7 +377,7 @@ if(BUILD_TESTING)
         else()
             target_compile_options(${foundation_target}-tests PRIVATE -UNDEBUG)
         endif()
-        add_test(NAME ${foundation_test} COMMAND ${foundation_target}-tests)
+        add_test(NAME ${foundation_test} COMMAND ${foundation_target}-tests WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     endforeach()
     add_executable(classic-original-penalty-original-driver EXCLUDE_FROM_ALL
         engine/tests/classic_original_penalty_original_driver.cpp)

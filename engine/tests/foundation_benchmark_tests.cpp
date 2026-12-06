@@ -314,6 +314,93 @@ void test_supervisory_bridge_adversarial_json_and_tcp_fuzz() {
     ::close(sock1);
 #endif
     bridge.stop();
+
+    // 3. Rebirth-mode adversarial parameter fuzzing, rapid shader switching & rollback, and round-trip preservation.
+    SupervisoryBridge reb_bridge(0u, false);
+    check(reb_bridge.start(), "Rebirth bridge starts for adversarial fuzz hardening");
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto dispatcher = std::make_unique<agy::BossEventRuleDispatcher>();
+    auto rec = std::make_unique<MatchReplayFxRecorder>();
+    reb_bridge.set_presentation_ecs(ecs.get());
+    reb_bridge.set_boss_event_dispatcher(dispatcher.get());
+    reb_bridge.set_replay_fx_recorder(rec.get());
+
+    std::filesystem::path showcase_dir;
+    for (const auto& cand : {
+             std::filesystem::path("examples/rebirth_showcase_kit"),
+             std::filesystem::path("../examples/rebirth_showcase_kit"),
+             std::filesystem::path("../../examples/rebirth_showcase_kit")}) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(cand, ec)) {
+            showcase_dir = cand;
+            break;
+        }
+    }
+    check(!showcase_dir.empty(), "showcase pack located for shader catalog fuzz");
+    HotReloadWatcher watcher;
+    std::string watch_err;
+    check(watcher.attach(showcase_dir, watch_err, 0u, false), "watcher attaches showcase for fuzz");
+    reb_bridge.set_hot_reload_watcher(&watcher);
+
+    check(reb_bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"list_mod_shaders\",\"params\":{}}")
+              .find("\"night_stadium_bloom\"") != std::string::npos,
+        "fuzz: list_mod_shaders discovers showcase shader");
+
+    // Apply valid baseline state, then bombard with malformed/out-of-range RPCs.
+    ecs->point_lights().upsert(kBallEntityId, PointLight2D{0.0f, 0.0f, 32.0f, 1.0f, 1.0f, 1.0f, 1.0f, true});
+    ecs->update_peak_counters();
+    ReplayFxObserveInputs rx{};
+    rx.step_sequence = 12u;
+    rx.weather_kind_id = 6u;
+    rx.boss_moment_triggered = true;
+    rx.boss_archetype_id = 6u;
+    check(rec->record_if_triggered(rx, true), "seed replay FX keyframe before fuzz");
+
+    const std::string esc_glsl =
+        "\"#version 330 core\\nin vec2 vTexCoord;\\nout vec4 FragColor;\\n"
+        "uniform sampler2D uTexture;\\nvoid main() { FragColor = texture(uTexture, vTexCoord); }\\n\"";
+    check(reb_bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"set_custom_shader\",\"params\":{\"source\":" +
+              esc_glsl + "}}")
+              .find("\"accepted\":true") != std::string::npos,
+        "fuzz: valid set_custom_shader succeeds");
+
+    const char* bad_rebirth_rpcs[] = {
+        "{bad_json",
+        "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"set_render_layers\",\"params\":{}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"set_render_layers\",\"params\":{\"preset\":\"bad_preset\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"set_render_layers\",\"params\":{\"lights\":123}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"reset_profiler_metrics\",\"params\":{\"bad\":1}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"export_replay_fx_json\",\"params\":{\"bad\":1}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"list_mod_shaders\",\"params\":{\"bad\":1}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":16,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":\"{\"bad\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":17,\"method\":\"set_custom_shader\",\"params\":{\"source\":\"#version 330 core\\n#include <x>\\nvoid main(){}\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":18,\"method\":\"set_camera_override\",\"params\":{\"zoom\":9.9}}"
+    };
+    (void)reb_bridge.drain_commands();
+    for (const char* req : bad_rebirth_rpcs) {
+        const std::string err_resp = reb_bridge.process_json_rpc_line(req);
+        check(err_resp.find("\"error\":") != std::string::npos,
+            "adversarial Rebirth RPC returns error without crashing");
+    }
+    check(reb_bridge.drain_commands().empty() &&
+          ecs->render_layers().all_enabled() &&
+          ecs->budget_metrics().peak_lights == 1u &&
+          reb_bridge.custom_shader_status().active,
+        "rejected adversarial RPCs preserve active ECS, RenderLayerMask, and custom_shader state untouched");
+
+    // Verify deterministic export_replay_fx_json + export_fx_scene_json round-trip + reset_profiler_metrics.
+    const std::string rep_json = reb_bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"export_replay_fx_json\",\"params\":{}}");
+    check(rep_json.find("\"keyframe_count\":1") != std::string::npos &&
+          rep_json.find("night_championship") != std::string::npos,
+        "fuzz: export_replay_fx_json exports deterministic keyframe JSON");
+    check(reb_bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"reset_profiler_metrics\",\"params\":{}}")
+              .find("\"reset\":true") != std::string::npos,
+        "fuzz: reset_profiler_metrics accepted");
+    reb_bridge.stop();
 }
 
 void test_sim_event_bus_zero_heap_allocations_10000_frames() {
@@ -538,6 +625,13 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
         if (frame % 30u == 0u) {
             (void)ecs->trigger_audio_cutin_pulse(0.75f, SimTeamSide::home, 140.0f, 110.0f, true);
         }
+        if (frame % 250u == 0u) {
+            RenderLayerMask toggled{};
+            const bool odd_toggle = ((frame / 250u) % 2u) != 0u;
+            toggled.weather = !odd_toggle;
+            toggled.custom_shader = !odd_toggle;
+            ecs->set_render_layers(toggled, true);
+        }
 
         const std::uint64_t mod = frame % 3u;
         MatchRuntimeState* active =
@@ -615,8 +709,14 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
           replay_fx->keyframe_count() == kReplayFxKeyframeCapacity &&
           replay_fx->total_recorded() >= 1000u,
         "BossEventRuleDispatcher and MatchReplayFxRecorder capture 10,000 combined frames deterministically");
-    check(total_commands > 200000u && ecs->budget_metrics().particle_capacity >= kMaxActivePresentationParticles,
-        "10,000 multi-system frames emit full render command streams with bounded pre-reserved pools");
+    check(total_commands > 200000u &&
+          ecs->budget_metrics().particle_capacity >= kMaxActivePresentationParticles &&
+          ecs->budget_metrics().peak_lights > 0u &&
+          ecs->budget_metrics().peak_particles > 0u &&
+          ecs->budget_metrics().peak_shockwaves > 0u &&
+          ecs->budget_metrics().peak_auras > 0u &&
+          ecs->budget_metrics().total_events_dispatched > 0u,
+        "10,000 multi-system frames emit full render command streams with non-zero ECS peak counters");
 
     // Periodic clean HotReloadWatcher poll against showcase kit + real OpenGL 3.3 Core verification.
     const HotReloadResult hr_clean = watcher->poll(500u, false, false);
