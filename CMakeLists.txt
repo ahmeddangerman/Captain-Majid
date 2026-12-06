@@ -110,6 +110,7 @@ target_sources(captain_core PRIVATE
     engine/src/render_backend_software.cpp
     engine/src/render_backend_opengl33.cpp
     engine/src/supervisory_bridge.cpp
+    engine/src/hot_reload_watcher.cpp
     engine/src/classic_host_foundation_runtime.cpp)
 if(MSVC)
     set_property(SOURCE
@@ -118,6 +119,7 @@ if(MSVC)
         engine/src/render_backend_software.cpp
         engine/src/render_backend_opengl33.cpp
         engine/src/supervisory_bridge.cpp
+        engine/src/hot_reload_watcher.cpp
         engine/src/classic_host_foundation_runtime.cpp
         APPEND PROPERTY COMPILE_OPTIONS /W4 /WX /permissive- /utf-8)
 endif()
@@ -363,7 +365,7 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME ${task010_integration} COMMAND ${task010_target}-tests)
     endforeach()
-    foreach(foundation_test IN ITEMS memory_arena presentation_ecs render_backend supervisory_bridge boss_moment_bindings classic_host_foundation_runtime foundation_benchmark)
+    foreach(foundation_test IN ITEMS memory_arena presentation_ecs render_backend supervisory_bridge hot_reload_watcher boss_moment_bindings classic_host_foundation_runtime foundation_benchmark)
         string(REPLACE "_" "-" foundation_target ${foundation_test})
         add_executable(${foundation_target}-tests engine/tests/${foundation_test}_tests.cpp)
         target_link_libraries(${foundation_target}-tests PRIVATE captain_core)
@@ -817,7 +819,8 @@ if(BUILD_TESTING)
         add_test(NAME classic_agy_platform_integration COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/engine/tests/run_classic_platform_integration.py
             --exe $<TARGET_FILE:classic-agy-platform-integration-tests>
-            --scratch-base ${CAPTAIN_TEST_SCRATCH_DIR}/classic-platform)
+            --scratch-base ${CAPTAIN_TEST_SCRATCH_DIR}/classic-platform
+            --timeout 240)
         if(TEST classic_agy_platform_integration)
             set_tests_properties(classic_agy_platform_integration PROPERTIES TIMEOUT 300)
         endif()

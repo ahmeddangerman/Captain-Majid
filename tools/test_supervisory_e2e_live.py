@@ -162,6 +162,32 @@ def _host_supports_supervisory_port(
         return False
 
 
+def _validate_profiler_payload(profiler: object) -> dict[str, object]:
+    if not isinstance(profiler, dict):
+        raise AssertionError(f"Expected profiler dict, got {type(profiler).__name__}")
+    required_numeric = (
+        "sim_us",
+        "ecs_us",
+        "render_us",
+        "audio_us",
+        "frame_total_us",
+        "avg_frame_us",
+        "p95_frame_us",
+    )
+    for key in required_numeric:
+        if key not in profiler or not isinstance(profiler[key], (int, float)):
+            raise AssertionError(f"Profiler missing numeric '{key}': {profiler}")
+        if float(profiler[key]) < 0.0:
+            raise AssertionError(f"Profiler '{key}' must be non-negative: {profiler[key]}")
+    hist = profiler.get("frame_history_us")
+    if not isinstance(hist, list):
+        raise AssertionError(f"Profiler 'frame_history_us' must be list, got {type(hist).__name__}")
+    for val in hist:
+        if not isinstance(val, (int, float)) or float(val) < 0.0:
+            raise AssertionError(f"Invalid frame_history_us entry: {val!r}")
+    return profiler
+
+
 def verify_live_host(
     exe_path: pathlib.Path,
     *,
@@ -170,6 +196,7 @@ def verify_live_host(
     pack_path: pathlib.Path,
     save_path: pathlib.Path,
     mod_pack_dir: pathlib.Path,
+    probe_wave2_rpc: bool = False,
 ) -> dict[str, object]:
     mod_pack_dir = mod_pack_dir.resolve()
     env = dict(os.environ)
@@ -258,14 +285,46 @@ def verify_live_host(
             raise AssertionError(f"trigger_boss_moment not accepted: {boss_res}")
         if not client2.clear_point_lights().get("accepted"):
             raise AssertionError("clear_point_lights not accepted")
+
+        ring = studio.SupervisoryTelemetryRingBuffer(maxlen=120)
+        snap2 = client2.get_telemetry()
+        ring.push(snap2)
+        profiler_obj = snap2.get("profiler")
+        if profiler_obj is not None:
+            _validate_profiler_payload(profiler_obj)
+            if not ring.has_profiler:
+                raise AssertionError("SupervisoryTelemetryRingBuffer did not ingest profiler telemetry")
+            results["profiler_detected"] = True
+        elif probe_wave2_rpc:
+            raise AssertionError(f"{exe_path.name} missing Wave 2 `profiler` telemetry object: {snap2}")
+        else:
+            results["profiler_detected"] = False
+
+        try:
+            reload_res = client2.reload_mod_pack(mod_pack_dir, force=False)
+        except studio.SupervisoryRpcError as exc:
+            if exc.code == -32601 and not probe_wave2_rpc:
+                results["reload_mod_pack_supported"] = False
+            else:
+                raise AssertionError(f"{exe_path.name} reload_mod_pack RPC failed: {exc}") from exc
+        else:
+            for rk in ("reloaded", "rolled_back", "error"):
+                if rk not in reload_res:
+                    raise AssertionError(f"reload_mod_pack missing '{rk}': {reload_res}")
+            results["reload_mod_pack_supported"] = True
+            results["reload_mod_pack_reloaded"] = bool(reload_res.get("reloaded"))
+
         sub = client2.subscribe_telemetry(interval_frames=1)
         if not sub.get("subscribed"):
             raise AssertionError(f"subscribe_telemetry failed: {sub}")
         time.sleep(0.25)
-        client2.poll_notifications()
+        notes = client2.poll_notifications()
+        for note in notes:
+            ring.push(note)
         results["rebirth_fx_unlocked"] = True
         results["boss_moment"] = boss_res.get("archetype", "overdrive_aura")
         results["latest_frame"] = (client2.latest_telemetry or {}).get("frame_index")
+        results["ring_samples"] = ring.summary()["sample_count"]
     finally:
         if client2 is not None:
             client2.disconnect()
@@ -279,7 +338,12 @@ def verify_live_host(
     return results
 
 
-def run_supervisory_e2e(build_dir: pathlib.Path, *, require_live_hosts: bool = False) -> dict[str, object]:
+def run_supervisory_e2e(
+    build_dir: pathlib.Path,
+    *,
+    require_live_hosts: bool = False,
+    probe_wave2_rpc: bool = False,
+) -> dict[str, object]:
     build_dir = build_dir.resolve()
     foundation_test = build_dir / _exe_name("classic-host-foundation-runtime-tests")
     foundation_status = "missing"
@@ -321,6 +385,7 @@ def run_supervisory_e2e(build_dir: pathlib.Path, *, require_live_hosts: bool = F
                     pack_path=pack_path,
                     save_path=save_path,
                     mod_pack_dir=mod_kit,
+                    probe_wave2_rpc=probe_wave2_rpc,
                 )
             )
 
@@ -353,6 +418,75 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             client.disconnect()
             srv.close()
 
+    def test_wave2_profiler_reload_and_ring_buffer_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            supports_reload_mod_pack=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        ring = studio.SupervisoryTelemetryRingBuffer(maxlen=120)
+        try:
+            client.connect("127.0.0.1", srv.port)
+            snap = client.get_telemetry()
+            prof = _validate_profiler_payload(snap.get("profiler"))
+            self.assertGreater(prof["frame_total_us"], 0.0)
+            self.assertGreaterEqual(len(prof["frame_history_us"]), 4)
+
+            summary = ring.push(snap)
+            self.assertTrue(summary["has_profiler"])
+            self.assertEqual(summary["sample_count"], 1)
+            self.assertGreaterEqual(summary["profiler_sample_count"], 4)
+            self.assertGreater(summary["latest_fs_pct"], 0.0)
+            self.assertGreater(summary["latest_mp_pct"], 0.0)
+
+            sub = client.subscribe_telemetry(interval_frames=1)
+            self.assertTrue(sub["subscribed"])
+            client.poll_notifications()
+            for note in client.notifications:
+                _validate_profiler_payload(note.get("profiler"))
+                ring.push(note)
+            self.assertGreaterEqual(ring.summary()["sample_count"], 2)
+            client.unsubscribe_telemetry()
+
+            # Reset clears all ring history & profiler state cleanly
+            ring.clear()
+            reset_summary = ring.summary()
+            self.assertEqual(reset_summary["sample_count"], 0)
+            self.assertEqual(reset_summary["profiler_sample_count"], 0)
+            self.assertFalse(reset_summary["has_profiler"])
+            self.assertEqual(reset_summary["latest_frame_total_us"], 0.0)
+
+            # reload_mod_pack success, rollback, and -32001 lockout
+            ok_res = client.reload_mod_pack(REPO_ROOT / "examples" / "classic_mod_kit", force=False)
+            self.assertTrue(ok_res["reloaded"])
+            self.assertFalse(ok_res["rolled_back"])
+            self.assertEqual(ok_res["error"], "")
+            self.assertIsInstance(ok_res.get("changed_files"), list)
+
+            srv.reload_response = {
+                "reloaded": False,
+                "rolled_back": True,
+                "error": "validation failed: malformed scripts.json",
+                "changed_files": ["scripts.json"],
+            }
+            rb_res = client.reload_mod_pack(REPO_ROOT / "examples" / "classic_mod_kit", force=True)
+            self.assertFalse(rb_res["reloaded"])
+            self.assertTrue(rb_res["rolled_back"])
+            self.assertIn("validation failed", rb_res["error"])
+
+            srv.reload_response = None
+            srv.original_rules_locked = True
+            with self.assertRaises(studio.SupervisoryRpcError) as ctx:
+                client.reload_mod_pack(REPO_ROOT / "examples" / "classic_mod_kit")
+            self.assertTrue(ctx.exception.is_original_locked_out)
+            self.assertEqual(ctx.exception.code, -32001)
+        finally:
+            client.disconnect()
+            srv.close()
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -368,6 +502,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Fail if captain-match-window / captain-classic-sdl lack --supervisory-port",
     )
     parser.add_argument("--self-test", action="store_true", help="Run loopback unit self-test without requiring host binaries")
+    parser.add_argument(
+        "--probe-wave2-rpc",
+        action="store_true",
+        help="Require Wave 2 `profiler` telemetry and `reload_mod_pack` JSON-RPC 2.0 support on live hosts",
+    )
     args = parser.parse_args(argv)
 
     if args.self_test:
@@ -375,7 +514,11 @@ def main(argv: list[str] | None = None) -> int:
         res = unittest.TextTestRunner(verbosity=2).run(suite)
         return 0 if res.wasSuccessful() else 1
 
-    summary = run_supervisory_e2e(args.build_dir, require_live_hosts=args.require_live_hosts)
+    summary = run_supervisory_e2e(
+        args.build_dir,
+        require_live_hosts=args.require_live_hosts,
+        probe_wave2_rpc=args.probe_wave2_rpc,
+    )
     print(f"PASS: supervisory_e2e_live ({json.dumps(summary)})")
     return 0
 

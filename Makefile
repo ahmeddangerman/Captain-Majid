@@ -56,7 +56,7 @@ CLASSIC_TASK010_MODULES = classic_level_progression classic_penalty_order classi
 CORE_SOURCES += $(addprefix engine/src/,$(addsuffix .cpp,$(CLASSIC_TASK010_MODULES)))
 CORE_SOURCES += engine/src/classic_field_attack_choice.cpp
 CLASSIC_TASK010_TESTS = $(foreach task010_module,$(CLASSIC_TASK010_MODULES),build/$(subst _,-,$(task010_module))-tests)
-CLASSIC_TASK010_INTEGRATION_TESTS = original_penalty_session_io original_penalty_runtime classic_lifecycle_session_io classic_lifecycle_runtime classic_campaign_session_io classic_completion_runtime classic_period_owner classic_home_area_runtime classic_away_area_runtime classic_keeper_position_runtime classic_keeper_event_runtime classic_scored_restart_runtime retained_area_counter classic_restart_area_handoff classic_keeper_reentry_runtime classic_ball_history_io classic_ball_history_retirement classic_direct_keeper_runtime classic_direct_keeper_outlet classic_all34_stages classic_endurance_stress memory_arena presentation_ecs render_backend supervisory_bridge boss_moment_bindings classic_host_foundation_runtime foundation_benchmark
+CLASSIC_TASK010_INTEGRATION_TESTS = original_penalty_session_io original_penalty_runtime classic_lifecycle_session_io classic_lifecycle_runtime classic_campaign_session_io classic_completion_runtime classic_period_owner classic_home_area_runtime classic_away_area_runtime classic_keeper_position_runtime classic_keeper_event_runtime classic_scored_restart_runtime retained_area_counter classic_restart_area_handoff classic_keeper_reentry_runtime classic_ball_history_io classic_ball_history_retirement classic_direct_keeper_runtime classic_direct_keeper_outlet classic_all34_stages classic_endurance_stress memory_arena presentation_ecs render_backend supervisory_bridge hot_reload_watcher boss_moment_bindings classic_host_foundation_runtime foundation_benchmark
 CLASSIC_TASK010_TESTS += $(foreach task010_integration,$(CLASSIC_TASK010_INTEGRATION_TESTS),build/$(subst _,-,$(task010_integration))-tests)
 CLASSIC_AGY_PLATFORM_MODULES = classic_agy_audio_mixer classic_agy_character_assets classic_agy_coop_participants \
 	classic_agy_difficulty_profiles classic_agy_event_triggers classic_agy_mod_manifest classic_agy_frontend_shell \
@@ -76,7 +76,7 @@ CORE_SOURCES += engine/src/general_pass_session.cpp
 CORE_SOURCES += engine/src/practice_match.cpp engine/src/practice_run.cpp engine/src/practice_catalog.cpp engine/src/practice_capture.cpp engine/src/practice_playback.cpp engine/src/practice_view.cpp
 CORE_SOURCES += engine/src/rebirth_scenario.cpp
 CORE_SOURCES += engine/src/practice_peer.cpp
-CORE_SOURCES += engine/src/memory_arena.cpp engine/src/presentation_ecs.cpp engine/src/render_backend_software.cpp engine/src/render_backend_opengl33.cpp engine/src/supervisory_bridge.cpp engine/src/classic_host_foundation_runtime.cpp
+CORE_SOURCES += engine/src/memory_arena.cpp engine/src/presentation_ecs.cpp engine/src/render_backend_software.cpp engine/src/render_backend_opengl33.cpp engine/src/supervisory_bridge.cpp engine/src/hot_reload_watcher.cpp engine/src/classic_host_foundation_runtime.cpp
 HEADERS = $(wildcard engine/include/captain/*.hpp)
 CORE_OBJECTS = $(patsubst engine/src/%.cpp,build/core/%.o,$(CORE_SOURCES))
 CORE = build/libcaptain-core.a
