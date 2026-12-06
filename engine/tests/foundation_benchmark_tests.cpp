@@ -1867,6 +1867,271 @@ void test_sprint9_multi_shader_zone_switch_zero_alloc() {
               << "\n";
 }
 
+void test_sprint10_wave_d_30k_stress_benchmark() {
+    std::filesystem::path showcase_dir;
+    for (const auto& candidate : {
+             std::filesystem::path("examples/rebirth_showcase_kit"),
+             std::filesystem::path("../examples/rebirth_showcase_kit"),
+             std::filesystem::path("../../examples/rebirth_showcase_kit"),
+             std::filesystem::path("../../../examples/rebirth_showcase_kit")}) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(candidate, ec)) {
+            showcase_dir = candidate;
+            break;
+        }
+    }
+    check(!showcase_dir.empty(), "examples/rebirth_showcase_kit located for Sprint 10 Wave D 30k stress benchmark");
+
+    const std::filesystem::path temp_root =
+        std::filesystem::temp_directory_path() /
+        ("cmj_bench_s10d_" + std::to_string(static_cast<unsigned long long>(
+                                  std::chrono::steady_clock::now().time_since_epoch().count())));
+    struct Sprint10TempCleanup {
+        std::filesystem::path dir;
+        ~Sprint10TempCleanup() {
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+    } cleanup{temp_root};
+    std::filesystem::create_directories(temp_root / "shaders");
+    {
+        std::ofstream mf(temp_root / "manifest.json", std::ios::binary | std::ios::trunc);
+        mf << "{\"schema_version\":1,\"pack_id\":\"bench.sprint10.d\",\"version\":\"1.0.0\","
+              "\"title\":{\"en\":\"Sprint 10 D\",\"ar\":\"اختبار\",\"ja\":\"テスト\"},"
+              "\"author\":\"QA\",\"license\":\"MIT\",\"target_engine_api\":\"1.0.0\","
+              "\"layers\":{\"shader\":\"shader_preset.json\",\"rules\":\"rules.json\"}}";
+        std::ofstream rf(temp_root / "rules.json", std::ios::binary | std::ios::trunc);
+        rf << "{\"schema_version\":1,\"preset\":\"original\"}";
+        std::ofstream sf(temp_root / "shader_preset.json", std::ios::binary | std::ios::trunc);
+        sf << "{\"id\":\"crt_scanlines\",\"name\":\"s10_crt\",\"scanline_strength\":0.25}";
+    }
+    std::filesystem::copy_file(
+        showcase_dir / "boss_events.json",
+        temp_root / "boss_events.json",
+        std::filesystem::copy_options::overwrite_existing);
+    for (const char* sh : {
+             "night_stadium_bloom.glsl",
+             "retro_scanlines_vignette.glsl",
+             "stadium_golden_hour.glsl"}) {
+        std::filesystem::copy_file(
+            showcase_dir / "shaders" / sh,
+            temp_root / "shaders" / sh,
+            std::filesystem::copy_options::overwrite_existing);
+    }
+
+    struct Sprint10StressOutcome {
+        std::size_t allocs = 0u;
+        long long elapsed_us = 0;
+        std::uint64_t rule_fires = 0u;
+        bool dry_counts_ok = false;
+        std::array<char, 17> digest_hex{};
+    };
+
+    const auto run_30k_stress = [&]() -> Sprint10StressOutcome {
+        ClassicFoundationHostConfig cfg{};
+        cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+        cfg.original_rules_locked = false;
+        cfg.supervisory_port.reset();
+        cfg.hot_reload_poll_interval_ms = 250u;
+        cfg.auto_poll_hot_reload_on_end_frame = false;
+
+        auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+        check(rt->initialize(cfg), "Sprint 10 Wave D runtime initializes");
+        std::string attach_err;
+        check(rt->attach_mod_pack(temp_root, attach_err, 1000u) && attach_err.empty(),
+            "Sprint 10 Wave D attaches 8 boss_events rules + 3 showcase shaders");
+        check(rt->boss_event_dispatcher().rule_count() == 8u,
+            "Sprint 10 Wave D loads all 8 showcase rules");
+
+        SupervisoryBridge bridge(0u, false);
+        bridge.set_hot_reload_watcher(&rt->hot_reload_watcher());
+        bridge.set_presentation_ecs(&rt->ecs());
+        bridge.set_boss_event_dispatcher(&rt->boss_event_dispatcher());
+        bridge.set_sim_event_bus(&rt->sim_event_bus());
+        bridge.set_replay_fx_recorder(&rt->replay_fx_recorder());
+        check(bridge.start(), "Sprint 10 Wave D SupervisoryBridge starts");
+
+        auto sw_backend = std::make_unique<SoftwareRenderBackend>();
+        ClassicShaderPreset active_shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+
+        // 1. Verify all 3 showcase shaders + baseline digest before dry_run probes.
+        const std::string list_resp = bridge.process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"list_mod_shaders\",\"params\":{}}");
+        check(list_resp.find("\"name\":\"night_stadium_bloom\"") != std::string::npos &&
+              list_resp.find("\"name\":\"retro_scanlines_vignette\"") != std::string::npos &&
+              list_resp.find("\"name\":\"stadium_golden_hour\"") != std::string::npos,
+            "Sprint 10 Wave D enumerates all 3 showcase shaders");
+
+        const std::array<char, 17> pre_dry_digest =
+            rt->current_telemetry_snapshot().arena_telemetry.fx_scene_digest;
+
+        // 2. Mixed dry_run probes: 5 valid passes + 5 invalid (-32602) rejections with zero leakage.
+        const char* dry_pass_rpcs[] = {
+            "{\"jsonrpc\":\"2.0\",\"id\":101,\"method\":\"import_fx_scene_json\",\"params\":{\"dry_run\":true,\"json\":\"{\\\"schema_version\\\":1,\\\"rules\\\":[],\\\"render_layers\\\":\\\"lights_only\\\"}\"}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":102,\"method\":\"set_custom_shader\",\"params\":{\"dry_run\":true,\"shader_name\":\"stadium_golden_hour\"}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":103,\"method\":\"set_spot_light\",\"params\":{\"dry_run\":true,\"x\":210,\"y\":115,\"intensity\":1.4}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":104,\"method\":\"set_weather\",\"params\":{\"dry_run\":true,\"weather\":\"stadium_rain\",\"intensity\":0.8}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":105,\"method\":\"trigger_emitter\",\"params\":{\"dry_run\":true,\"id\":\"goal_fountain_gold\",\"x\":212,\"y\":120,\"intensity\":2.0}}"
+        };
+        for (const char* req : dry_pass_rpcs) {
+            check(bridge.process_json_rpc_line(req).find("\"dry_run\":true") != std::string::npos,
+                "Sprint 10 Wave D valid dry_run probe passes cleanly");
+        }
+        const char* dry_fail_rpcs[] = {
+            "{\"jsonrpc\":\"2.0\",\"id\":106,\"method\":\"set_custom_shader\",\"params\":{\"dry_run\":true,\"shader_name\":\"../bad\"}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":107,\"method\":\"set_spot_light\",\"params\":{\"dry_run\":true,\"intensity\":99.0}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":108,\"method\":\"set_weather\",\"params\":{\"dry_run\":true,\"weather\":\"bogus\"}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":109,\"method\":\"trigger_emitter\",\"params\":{\"dry_run\":true,\"id\":\"goal_fountain_gold\",\"x\":256}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":110,\"method\":\"trigger_emitter\",\"params\":{\"dry_run\":true,\"id\":\"goal_fountain_gold\",\"intensity\":5.0}}"
+        };
+        for (const char* req : dry_fail_rpcs) {
+            check(bridge.process_json_rpc_line(req).find("-32602") != std::string::npos,
+                "Sprint 10 Wave D invalid dry_run probe rejects with -32602");
+        }
+        check(bridge.drain_commands().empty() &&
+              rt->ecs().spot_lights().size() == 0u &&
+              rt->ecs().particles().size() == 0u &&
+              rt->ecs().weather_state().kind == StadiumWeatherKind::clear &&
+              rt->current_telemetry_snapshot().arena_telemetry.fx_scene_digest == pre_dry_digest,
+            "Sprint 10 Wave D dry_run probes leave live ECS, queue, weather, and fx_scene_digest untouched");
+
+        // 3. Cycle all 3 curated showcase shaders + parameterized trigger_emitter + 2 weather crossfades.
+        for (const char* sh : {"night_stadium_bloom", "stadium_golden_hour", "retro_scanlines_vignette"}) {
+            check(bridge.process_json_rpc_line(
+                      std::string("{\"jsonrpc\":\"2.0\",\"id\":201,\"method\":\"set_custom_shader\",\"params\":{\"shader_name\":\"") +
+                      sh + "\"}}")
+                      .find("\"accepted\":true") != std::string::npos,
+                "Sprint 10 Wave D swaps through all 3 showcase shaders");
+            for (const auto& cmd : bridge.drain_commands()) {
+                check(apply_supervisory_command(cmd, rt->ecs(), nullptr, active_shader, false, &rt->boss_event_dispatcher()),
+                    "Sprint 10 Wave D applies showcase shader command");
+            }
+        }
+        check(bridge.process_json_rpc_line(
+                  "{\"jsonrpc\":\"2.0\",\"id\":202,\"method\":\"trigger_emitter\",\"params\":{\"id\":\"goal_fountain_gold\",\"x\":212,\"y\":120,\"intensity\":2.0}}")
+                  .find("\"intensity\":2.0000") != std::string::npos,
+            "Sprint 10 Wave D parameterized trigger_emitter (x=212, y=120, intensity=2.0) accepted");
+        for (const auto& cmd : bridge.drain_commands()) {
+            check(apply_supervisory_command(cmd, rt->ecs(), sw_backend.get(), active_shader, false, &rt->boss_event_dispatcher()),
+                "Sprint 10 Wave D executes parameterized trigger_emitter override");
+        }
+        check(rt->ecs().particles().size() == 64u,
+            "Sprint 10 Wave D trigger_emitter intensity=2.0 scales 32-particle showcase burst to 64 particles");
+
+        // Weather crossfade 1: clear -> stadium_rain; Weather crossfade 2: stadium_rain -> night_championship.
+        check(bridge.process_json_rpc_line(
+                  "{\"jsonrpc\":\"2.0\",\"id\":203,\"method\":\"set_weather\",\"params\":{\"weather\":\"stadium_rain\",\"intensity\":0.8}}")
+                  .find("\"accepted\":true") != std::string::npos,
+            "Sprint 10 Wave D triggers first weather crossfade (stadium_rain)");
+        for (const auto& cmd : bridge.drain_commands()) {
+            check(apply_supervisory_command(cmd, rt->ecs(), sw_backend.get(), active_shader, false, &rt->boss_event_dispatcher()),
+                "Sprint 10 Wave D applies stadium_rain");
+        }
+        for (int f = 0; f < 10; ++f) {
+            rt->ecs().step_presentation(1.0f / 60.0f);
+        }
+        check(rt->ecs().weather_cross_fade().active,
+            "Sprint 10 Wave D enters weather crossfade #1 envelope cleanly");
+
+        check(bridge.process_json_rpc_line(
+                  "{\"jsonrpc\":\"2.0\",\"id\":204,\"method\":\"set_weather\",\"params\":{\"weather\":\"night_championship\",\"intensity\":0.95}}")
+                  .find("\"accepted\":true") != std::string::npos,
+            "Sprint 10 Wave D triggers second weather crossfade (night_championship)");
+        for (const auto& cmd : bridge.drain_commands()) {
+            check(apply_supervisory_command(cmd, rt->ecs(), sw_backend.get(), active_shader, false, &rt->boss_event_dispatcher()),
+                "Sprint 10 Wave D applies night_championship");
+        }
+        for (int f = 0; f < 35; ++f) {
+            rt->ecs().step_presentation(1.0f / 60.0f);
+        }
+        check(rt->ecs().weather_state().kind == StadiumWeatherKind::night_championship,
+            "Sprint 10 Wave D completes weather crossfade #2 to night_championship");
+
+        // 4. Warmup + 30,000-frame zero-alloc stress loop across Release & Debug.
+        auto st = std::make_unique<MatchRuntimeState>();
+        MatchStepResult step{};
+        st->session.current.clock.remaining = 25u;
+        st->session.score = MatchScoreContext{0u, 1u, 0u};
+        st->session.current.field.ball_owner = 10u;
+        st->session.current.field.ball_x = 212u;
+        st->session.current.field.ball_y = 120u;
+        SpecialMoveSessionContext sm{};
+        sm.move_cost43f = static_cast<std::uint16_t>(220u);
+        st->session.special_move_context = sm;
+
+        for (std::uint64_t w = 1u; w <= 120u; ++w) {
+            st->last_sequence = w;
+            st->session.phase =
+                (w % 40u == 1u) ? FieldSessionPhase::shot_flight_pending : FieldSessionPhase::field;
+            st->session.current.field.ball_x = (w % 3u == 0u) ? 212u : 100u;
+            rt->begin_frame();
+            rt->tick(1000u + (w % 150u));
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, true);
+            rt->end_frame(60.0);
+        }
+        rt->boss_event_dispatcher().reset();
+
+        g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+        g_track_thread_heap_allocs = true;
+        const auto t_start = std::chrono::steady_clock::now();
+
+        for (std::uint64_t f = 1u; f <= 30000u; ++f) {
+            st->last_sequence = 200u + f;
+            st->session.phase =
+                (f % 40u == 1u) ? FieldSessionPhase::shot_flight_pending : FieldSessionPhase::field;
+            st->session.current.field.ball_x = (f % 3u == 0u) ? 212u : 100u;
+            rt->begin_frame();
+            rt->tick(1000u + (f % 200u));
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, true);
+            const PresentationEcsEntitySummary pod_sum = rt->ecs().entity_summary(
+                "shaders/retro_scanlines_vignette.glsl", 0xABCDEFULL);
+            check(pod_sum.custom_glsl_active &&
+                  pod_sum.weather_preset_id <= static_cast<std::uint8_t>(StadiumWeatherKind::night_championship),
+                "Sprint 10 Wave D POD entity_summary stays zero-alloc during 30k loop");
+            rt->end_frame(60.0);
+        }
+
+        const auto t_end = std::chrono::steady_clock::now();
+        g_track_thread_heap_allocs = false;
+
+        const std::string tel_json = bridge.process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":301,\"method\":\"get_telemetry\",\"params\":{}}");
+        const SupervisoryTelemetrySnapshot snap = rt->current_telemetry_snapshot();
+        check(snap.arena_telemetry.overflow_count == 0u,
+            "Sprint 10 Wave D maintains zero arena overflows across 30k stress loop");
+
+        Sprint10StressOutcome out{};
+        out.allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+        out.elapsed_us =
+            std::chrono::duration_cast<std::chrono::microseconds>(t_end - t_start).count();
+        out.rule_fires = rt->boss_event_dispatcher().telemetry().total_rule_fires;
+        out.dry_counts_ok =
+            tel_json.find("\"dry_run_passed_count\":5") != std::string::npos &&
+            tel_json.find("\"dry_run_rejected_count\":5") != std::string::npos;
+        out.digest_hex = snap.arena_telemetry.fx_scene_digest;
+
+        bridge.stop();
+        rt->shutdown();
+        return out;
+    };
+
+    const Sprint10StressOutcome o1 = run_30k_stress();
+    const Sprint10StressOutcome o2 = run_30k_stress();
+    check(o1.allocs == 0u && o2.allocs == 0u,
+        "Sprint 10 Wave D 30k stress loop performs strictly 0 heap allocations");
+    check(o1.rule_fires > 0u && o1.rule_fires == o2.rule_fires &&
+          o1.dry_counts_ok && o2.dry_counts_ok &&
+          o1.digest_hex == o2.digest_hex,
+        "Sprint 10 Wave D 30k stress loop reproduces exact rule fires, dry_run counts, and digest across runs");
+
+    std::cout << "[BENCH_SPRINT10_D_30K] run1_us=" << o1.elapsed_us
+              << " run2_us=" << o2.elapsed_us
+              << " allocs=" << o1.allocs
+              << " rule_fires=" << o1.rule_fires
+              << " digest=" << o1.digest_hex.data()
+              << "\n";
+}
+
 } // namespace
 
 int main() {
@@ -1882,6 +2147,7 @@ int main() {
         test_20000_frame_watch_tick_and_replay_fx_zero_alloc_benchmark();
         test_30000_frame_full_combined_zero_alloc_benchmark();
         test_sprint9_multi_shader_zone_switch_zero_alloc();
+        test_sprint10_wave_d_30k_stress_benchmark();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

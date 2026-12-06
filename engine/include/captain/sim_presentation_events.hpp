@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <type_traits>
 
 namespace captain {
 
@@ -220,5 +221,18 @@ std::string serialize_replay_fx_keyframes_json_filtered(
     std::optional<std::uint64_t> since_sequence,
     std::size_t limit = kReplayFxKeyframeCapacity,
     std::size_t* out_returned_count = nullptr);
+
+static_assert(std::is_trivially_copyable<SimPresentationEvent>::value && sizeof(SimPresentationEvent) <= 64u,
+    "SimPresentationEvent must remain trivially copyable and <= 64B");
+static_assert(std::is_trivially_copyable<SimPresentationEventSummary>::value && sizeof(SimPresentationEventSummary) <= 512u,
+    "SimPresentationEventSummary must remain trivially copyable and <= 512B");
+static_assert(sizeof(SimPresentationEventBus) <= 8192u,
+    "SimPresentationEventBus stack footprint must remain <= 8 KiB");
+static_assert(std::is_trivially_copyable<ReplayFxKeyframe>::value && sizeof(ReplayFxKeyframe) <= 64u,
+    "ReplayFxKeyframe must remain trivially copyable and <= 64B");
+static_assert(std::is_trivially_copyable<ReplayFxObserveInputs>::value && sizeof(ReplayFxObserveInputs) <= 64u,
+    "ReplayFxObserveInputs must remain trivially copyable and <= 64B");
+static_assert(sizeof(MatchReplayFxRecorder) <= 8192u,
+    "MatchReplayFxRecorder stack footprint must remain <= 8 KiB");
 
 } // namespace captain

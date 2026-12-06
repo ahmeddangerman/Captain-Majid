@@ -10,6 +10,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <type_traits>
 
 #ifdef _WIN32
 #define CAPTAIN_GL_APIENTRY __stdcall
@@ -468,5 +469,10 @@ private:
 };
 
 std::unique_ptr<IRenderBackend> create_render_backend(RenderBackendKind preferred_kind);
+
+static_assert(std::is_trivially_copyable<RenderCommand>::value && sizeof(RenderCommand) <= 64u,
+    "RenderCommand must remain trivially copyable and <= 64B");
+static_assert(sizeof(RenderCommandList) <= 64u,
+    "RenderCommandList must remain <= 64B");
 
 } // namespace captain
