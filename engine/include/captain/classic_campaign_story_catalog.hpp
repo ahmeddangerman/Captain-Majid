@@ -14,6 +14,12 @@ namespace captain {
 inline constexpr std::uint8_t kMinCampaignStoryStage = 1u;
 inline constexpr std::uint8_t kMaxCampaignStoryStage = 34u;
 inline constexpr std::size_t kTotalCampaignStoryStages = 34u;
+inline constexpr std::size_t kBeatsPerCampaignStage = 8u;
+
+// UI box display-column budgets (halfwidth=1, fullwidth CJK/Kana/Kanji=2, bidi Cf/combining=0).
+inline constexpr std::size_t kMaxStoryBeatDisplayColumns = 132u;
+inline constexpr std::size_t kMaxSpecialCueDisplayColumns = 72u;
+inline constexpr std::size_t kMaxStoryTitleDisplayColumns = 64u;
 
 enum class CampaignStoryArc : std::uint8_t {
     sao_paulo = 0,   // Stages 1..6 (Rio Cup)
@@ -26,6 +32,16 @@ enum class StoryBeatKind : std::uint8_t {
     halftime = 1,
     rival_showdown = 2,
     post_match = 3
+};
+
+enum class StoryScoreCondition : std::uint8_t {
+    any = 0,          // pre_match / rival_showdown
+    leading = 1,      // halftime: home_goals > away_goals
+    tied = 2,         // halftime: home_goals == away_goals
+    trailing = 3,     // halftime: home_goals < away_goals
+    victory = 4,      // post_match: home_goals - away_goals >= 2
+    narrow_win = 5,   // post_match: 1-goal win or shootout victory
+    defeat_retry = 6  // post_match: loss or shootout defeat
 };
 
 enum class StoryPortraitExpression : std::uint8_t {
@@ -53,10 +69,20 @@ struct CampaignStoryText {
 struct CampaignStoryBeat {
     std::string beat_id{};
     StoryBeatKind kind = StoryBeatKind::pre_match;
+    StoryScoreCondition score_condition = StoryScoreCondition::any;
     std::string speaker_id{};
     CampaignStoryText speaker_name{};
     StoryPortraitExpression portrait_expression = StoryPortraitExpression::neutral;
     CampaignStoryText text{};
+};
+
+struct CampaignRivalSpecialCue {
+    std::string cue_id{};
+    std::string trigger_move_key{};
+    std::string speaker_id{};
+    CampaignStoryText speaker_name{};
+    StoryPortraitExpression portrait_expression = StoryPortraitExpression::shouting;
+    CampaignStoryText caption{};
 };
 
 struct CampaignStageStory {
@@ -67,7 +93,16 @@ struct CampaignStageStory {
     CampaignStoryText stage_title{};
     CampaignStoryText opponent_name{};
     std::string rival_ace_id{};
+    CampaignRivalSpecialCue rival_special_cue{};
     std::vector<CampaignStoryBeat> beats{};
+};
+
+struct CampaignStoryMatchContext {
+    std::uint8_t stage = 1u;
+    StoryBeatKind kind = StoryBeatKind::pre_match;
+    std::uint8_t home_goals = 0u;
+    std::uint8_t away_goals = 0u;
+    bool home_won_shootout = false;
 };
 
 constexpr bool is_valid_campaign_stage(std::uint8_t stage) noexcept {
@@ -81,15 +116,28 @@ constexpr bool is_story_language_rtl(ClassicLanguage language) noexcept {
 // Throws std::invalid_argument if stage is outside 1..34.
 CampaignStoryArc campaign_arc_for_stage(std::uint8_t stage);
 
+// Deterministic condition resolution for halftime and post-match score states.
+StoryScoreCondition resolve_story_score_condition(
+    StoryBeatKind kind,
+    std::uint8_t home_goals,
+    std::uint8_t away_goals,
+    bool home_won_shootout = false) noexcept;
+
 std::string_view to_string(CampaignStoryArc arc) noexcept;
 std::string_view to_string(StoryBeatKind kind) noexcept;
+std::string_view to_string(StoryScoreCondition condition) noexcept;
 std::string_view to_string(StoryPortraitExpression expression) noexcept;
 
 std::optional<CampaignStoryArc> parse_campaign_story_arc(std::string_view text) noexcept;
 std::optional<StoryBeatKind> parse_story_beat_kind(std::string_view text) noexcept;
+std::optional<StoryScoreCondition> parse_story_score_condition(std::string_view text) noexcept;
 std::optional<StoryPortraitExpression> parse_story_portrait_expression(std::string_view text) noexcept;
 
 std::string_view localized_story_text(const CampaignStoryText& text, ClassicLanguage language) noexcept;
+
+// Computes display columns (CJK/Kana/Kanji=2, bidi Cf/combining=0, other=1).
+// Throws std::invalid_argument on invalid UTF-8.
+std::size_t measure_story_display_columns(std::string_view utf8);
 
 // Returns the full immutable 34-stage Vanilla Classic campaign story & interlude catalog.
 const std::vector<CampaignStageStory>& classic_campaign_story_catalog();
@@ -99,23 +147,43 @@ const std::vector<CampaignStageStory>& classic_campaign_story_catalog();
 const CampaignStageStory& get_campaign_stage_story(std::uint8_t stage);
 const CampaignStageStory* find_campaign_stage_story(std::uint8_t stage) noexcept;
 
-// Queries beats for a stage (1..34), optionally filtered by beat kind.
+const CampaignRivalSpecialCue& get_rival_special_cue(std::uint8_t stage);
+const CampaignRivalSpecialCue* find_rival_special_cue(std::uint8_t stage) noexcept;
+
+// Queries beats for a stage (1..34), optionally filtered by beat kind and/or score condition.
 // Throws std::invalid_argument if stage is outside 1..34.
 std::vector<CampaignStoryBeat> query_campaign_story_beats(
     std::uint8_t stage,
-    std::optional<StoryBeatKind> kind = std::nullopt);
+    std::optional<StoryBeatKind> kind = std::nullopt,
+    std::optional<StoryScoreCondition> condition = std::nullopt);
 
-// Returns nullptr if stage is invalid or beat kind is absent.
+// Returns nullptr if stage is invalid or beat kind/condition is absent.
 const CampaignStoryBeat* find_campaign_story_beat(
     std::uint8_t stage,
     StoryBeatKind kind) noexcept;
 
+const CampaignStoryBeat* find_campaign_story_beat(
+    std::uint8_t stage,
+    StoryBeatKind kind,
+    StoryScoreCondition condition) noexcept;
+
+// Deterministic halftime/post-match/pre-match/rival beat resolver for any match state.
+// Throws std::invalid_argument if stage is outside 1..34.
+const CampaignStoryBeat& resolve_campaign_story_beat(
+    std::uint8_t stage,
+    StoryBeatKind kind,
+    std::uint8_t home_goals = 0u,
+    std::uint8_t away_goals = 0u,
+    bool home_won_shootout = false);
+
+const CampaignStoryBeat& resolve_campaign_story_beat(const CampaignStoryMatchContext& context);
+
 std::vector<const CampaignStageStory*> query_campaign_stages_by_arc(CampaignStoryArc arc);
 std::vector<CampaignStoryBeat> query_campaign_beats_by_speaker(std::string_view speaker_id);
 
-// Validates stage coverage (1..34), arc assignments, beat completeness, UTF-8 validity,
-// expression values, Arabic/Japanese script presence, and Arabic directional isolation.
-// Throws std::invalid_argument on any violation.
+// Validates stage coverage (1..34), arc assignments, all 8 conditional beats & rival special cues,
+// UTF-8 validity, expression values, Arabic/Japanese script presence, balanced Arabic directional
+// isolates, and UI display-column budgets. Throws std::invalid_argument on any violation.
 void validate_campaign_story_catalog(const std::vector<CampaignStageStory>& stages);
 
 // Deterministic canonical JSON export of the 34-stage catalog.

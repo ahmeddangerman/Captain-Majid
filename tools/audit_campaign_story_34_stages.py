@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from typing import Any
 
 
@@ -23,8 +24,24 @@ CATALOG_TESTS_CPP = ROOT / "engine" / "tests" / "classic_campaign_story_catalog_
 VALID_EXPRESSIONS = frozenset(
     {"neutral", "determined", "shocked", "shouting", "smiling", "exhausted"}
 )
-REQUIRED_BEAT_KINDS = ("pre_match", "halftime", "rival_showdown", "post_match")
+REQUIRED_BEAT_SLOTS = frozenset(
+    {
+        ("pre_match", "any"),
+        ("halftime", "leading"),
+        ("halftime", "tied"),
+        ("halftime", "trailing"),
+        ("rival_showdown", "any"),
+        ("post_match", "victory"),
+        ("post_match", "narrow_win"),
+        ("post_match", "defeat_retry"),
+    }
+)
 
+MAX_BEAT_DISPLAY_COLUMNS = 132
+MAX_SPECIAL_CUE_DISPLAY_COLUMNS = 72
+MAX_TITLE_DISPLAY_COLUMNS = 64
+
+SPEAKER_ID_RE = re.compile(r"^[a-z0-9_]+$")
 ARABIC_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]")
 JAPANESE_RE = re.compile(r"[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\uFF66-\uFF9F]")
 
@@ -52,6 +69,26 @@ def expected_arc_for_stage(stage: int) -> str:
     return "world_youth"
 
 
+def is_cjk_wide(cp: int) -> bool:
+    return (
+        0x3000 <= cp <= 0x30FF
+        or 0x31F0 <= cp <= 0x31FF
+        or 0x3400 <= cp <= 0x4DBF
+        or 0x4E00 <= cp <= 0x9FFF
+        or 0xF900 <= cp <= 0xFAFF
+        or 0xFF01 <= cp <= 0xFF60
+    )
+
+
+def measure_display_columns(text: str) -> int:
+    cols = 0
+    for ch in text:
+        if unicodedata.category(ch) == "Cf" or unicodedata.combining(ch):
+            continue
+        cols += 2 if is_cjk_wide(ord(ch)) else 1
+    return cols
+
+
 def validate_arabic_isolation(text: str, location: str, errors: list[str]) -> None:
     depth = 0
     for idx, ch in enumerate(text):
@@ -73,7 +110,9 @@ def validate_arabic_isolation(text: str, location: str, errors: list[str]) -> No
         errors.append(f"{location} [ar]: unclosed directional isolate (U+2066..U+2069)")
 
 
-def check_trilingual_obj(obj: Any, location: str, errors: list[str]) -> None:
+def check_trilingual_obj(
+    obj: Any, location: str, max_columns: int, errors: list[str]
+) -> None:
     if not isinstance(obj, dict):
         errors.append(f"{location}: expected trilingual object, got {type(obj).__name__}")
         return
@@ -84,6 +123,11 @@ def check_trilingual_obj(obj: Any, location: str, errors: list[str]) -> None:
             continue
         if "\ufffd" in val:
             errors.append(f"{location} [{lang}]: contains U+FFFD replacement character")
+        cols = measure_display_columns(val)
+        if cols > max_columns:
+            errors.append(
+                f"{location} [{lang}]: display columns {cols} exceed UI box budget {max_columns}"
+            )
         if lang == "ar":
             if not ARABIC_RE.search(val):
                 errors.append(f"{location} [ar]: missing genuine Arabic Unicode script")
@@ -212,7 +256,9 @@ def compile_and_export_in_temp() -> tuple[str, str]:
         return run_export_from_exe(exe_path)
 
 
-def audit_catalog_json(raw_json: str, second_json: str | None = None) -> tuple[int, int, list[str]]:
+def audit_catalog_json(
+    raw_json: str, second_json: str | None = None
+) -> tuple[int, int, int, list[str]]:
     errors: list[str] = []
     if second_json is not None and raw_json != second_json:
         errors.append("Non-deterministic JSON export across consecutive runs")
@@ -220,25 +266,29 @@ def audit_catalog_json(raw_json: str, second_json: str | None = None) -> tuple[i
     try:
         data = json.loads(raw_json)
     except json.JSONDecodeError as exc:
-        return 0, 0, [f"Invalid JSON output: {exc}"]
+        return 0, 0, 0, [f"Invalid JSON output: {exc}"]
 
     if not isinstance(data, dict):
-        return 0, 0, ["Root JSON value must be an object"]
+        return 0, 0, 0, ["Root JSON value must be an object"]
 
+    if data.get("schema_version") != 2:
+        errors.append(f"schema_version expected 2, got {data.get('schema_version')!r}")
     if data.get("total_stages") != 34:
         errors.append(f"total_stages expected 34, got {data.get('total_stages')!r}")
 
     stages = data.get("stages")
     if not isinstance(stages, list):
-        return 0, 0, errors + ["Missing or non-list 'stages' field"]
+        return 0, 0, 0, errors + ["Missing or non-list 'stages' field"]
 
     if len(stages) != 34:
         errors.append(f"Expected 34 stages, got {len(stages)}")
 
     seen_stages: set[int] = set()
     seen_beat_ids: set[str] = set()
+    seen_cue_ids: set[str] = set()
     seen_expressions: set[str] = set()
     total_beats = 0
+    total_cues = 0
 
     for idx, st in enumerate(stages):
         loc = f"stages[{idx}]"
@@ -265,19 +315,72 @@ def audit_catalog_json(raw_json: str, second_json: str | None = None) -> tuple[i
                 f"got {st.get('opponent_team_id')!r}"
             )
         ace = st.get("rival_ace_id")
-        if not isinstance(ace, str) or not ace.strip():
-            errors.append(f"stage {stage_num}: empty rival_ace_id")
+        if not isinstance(ace, str) or not SPEAKER_ID_RE.match(ace):
+            errors.append(f"stage {stage_num}: invalid rival_ace_id {ace!r}")
 
-        check_trilingual_obj(st.get("arc_title"), f"stage {stage_num} arc_title", errors)
-        check_trilingual_obj(st.get("stage_title"), f"stage {stage_num} stage_title", errors)
-        check_trilingual_obj(st.get("opponent_name"), f"stage {stage_num} opponent_name", errors)
+        check_trilingual_obj(
+            st.get("arc_title"), f"stage {stage_num} arc_title", MAX_TITLE_DISPLAY_COLUMNS, errors
+        )
+        check_trilingual_obj(
+            st.get("stage_title"),
+            f"stage {stage_num} stage_title",
+            MAX_TITLE_DISPLAY_COLUMNS,
+            errors,
+        )
+        check_trilingual_obj(
+            st.get("opponent_name"),
+            f"stage {stage_num} opponent_name",
+            MAX_TITLE_DISPLAY_COLUMNS,
+            errors,
+        )
+
+        cue = st.get("rival_special_cue")
+        if not isinstance(cue, dict):
+            errors.append(f"stage {stage_num}: missing rival_special_cue object")
+        else:
+            total_cues += 1
+            c_loc = f"stage {stage_num} rival_special_cue"
+            cue_id = cue.get("cue_id")
+            if not isinstance(cue_id, str) or not SPEAKER_ID_RE.match(cue_id):
+                errors.append(f"{c_loc}: invalid cue_id {cue_id!r}")
+            elif cue_id in seen_cue_ids:
+                errors.append(f"{c_loc}: duplicate cue_id {cue_id!r}")
+            else:
+                seen_cue_ids.add(cue_id)
+
+            move_key = cue.get("trigger_move_key")
+            if not isinstance(move_key, str) or not SPEAKER_ID_RE.match(move_key):
+                errors.append(f"{c_loc}: invalid trigger_move_key {move_key!r}")
+
+            c_speaker = cue.get("speaker_id")
+            if not isinstance(c_speaker, str) or not SPEAKER_ID_RE.match(c_speaker):
+                errors.append(f"{c_loc}: invalid speaker_id {c_speaker!r}")
+
+            c_expr = cue.get("portrait_expression")
+            if c_expr not in VALID_EXPRESSIONS:
+                errors.append(f"{c_loc}: invalid portrait_expression {c_expr!r}")
+            else:
+                seen_expressions.add(c_expr)
+
+            check_trilingual_obj(
+                cue.get("speaker_name"),
+                f"{c_loc} speaker_name",
+                MAX_TITLE_DISPLAY_COLUMNS,
+                errors,
+            )
+            check_trilingual_obj(
+                cue.get("caption"),
+                f"{c_loc} caption",
+                MAX_SPECIAL_CUE_DISPLAY_COLUMNS,
+                errors,
+            )
 
         beats = st.get("beats")
         if not isinstance(beats, list) or not beats:
             errors.append(f"stage {stage_num}: empty or missing beats list")
             continue
 
-        stage_kinds: set[str] = set()
+        stage_slots: set[tuple[str, str]] = set()
         for b_idx, beat in enumerate(beats):
             total_beats += 1
             b_loc = f"stage {stage_num} beat[{b_idx}]"
@@ -294,14 +397,18 @@ def audit_catalog_json(raw_json: str, second_json: str | None = None) -> tuple[i
                 seen_beat_ids.add(beat_id)
 
             kind = beat.get("kind")
-            if kind not in REQUIRED_BEAT_KINDS:
-                errors.append(f"{b_loc}: invalid beat kind {kind!r}")
+            cond = beat.get("score_condition")
+            slot = (kind, cond)
+            if slot not in REQUIRED_BEAT_SLOTS:
+                errors.append(f"{b_loc}: invalid kind/score_condition pair {slot!r}")
+            elif slot in stage_slots:
+                errors.append(f"{b_loc}: duplicate kind/score_condition pair {slot!r}")
             else:
-                stage_kinds.add(kind)
+                stage_slots.add(slot)
 
             speaker_id = beat.get("speaker_id")
-            if not isinstance(speaker_id, str) or not speaker_id.strip():
-                errors.append(f"{b_loc}: empty speaker_id")
+            if not isinstance(speaker_id, str) or not SPEAKER_ID_RE.match(speaker_id):
+                errors.append(f"{b_loc}: invalid speaker_id {speaker_id!r}")
 
             expr = beat.get("portrait_expression")
             if expr not in VALID_EXPRESSIONS:
@@ -309,12 +416,22 @@ def audit_catalog_json(raw_json: str, second_json: str | None = None) -> tuple[i
             else:
                 seen_expressions.add(expr)
 
-            check_trilingual_obj(beat.get("speaker_name"), f"{b_loc} speaker_name", errors)
-            check_trilingual_obj(beat.get("text"), f"{b_loc} text", errors)
+            check_trilingual_obj(
+                beat.get("speaker_name"),
+                f"{b_loc} speaker_name",
+                MAX_TITLE_DISPLAY_COLUMNS,
+                errors,
+            )
+            check_trilingual_obj(
+                beat.get("text"),
+                f"{b_loc} text",
+                MAX_BEAT_DISPLAY_COLUMNS,
+                errors,
+            )
 
-        missing_kinds = [k for k in REQUIRED_BEAT_KINDS if k not in stage_kinds]
-        if missing_kinds:
-            errors.append(f"stage {stage_num}: missing required beat kind(s): {missing_kinds}")
+        missing_slots = sorted(REQUIRED_BEAT_SLOTS - stage_slots)
+        if missing_slots:
+            errors.append(f"stage {stage_num}: missing required beat slot(s): {missing_slots}")
 
     missing_stages = [s for s in range(1, 35) if s not in seen_stages]
     if missing_stages:
@@ -324,13 +441,15 @@ def audit_catalog_json(raw_json: str, second_json: str | None = None) -> tuple[i
     if missing_exprs:
         errors.append(f"Unused portrait_expression(s): {missing_exprs}")
 
-    return len(seen_stages), total_beats, errors
+    return len(seen_stages), total_beats, total_cues, errors
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", type=pathlib.Path, help="Audit an existing exported JSON file")
-    parser.add_argument("--exe", type=pathlib.Path, help="Story catalog executable supporting --export-json")
+    parser.add_argument(
+        "--exe", type=pathlib.Path, help="Story catalog executable supporting --export-json"
+    )
     args = parser.parse_args()
 
     if args.json:
@@ -345,19 +464,20 @@ def main() -> int:
         else:
             raw_json, second_json = compile_and_export_in_temp()
 
-    stages_ok, total_beats, errors = audit_catalog_json(raw_json, second_json)
+    stages_ok, total_beats, total_cues, errors = audit_catalog_json(raw_json, second_json)
     if errors:
         for err in errors:
             print(f"ERROR: {err}", file=sys.stderr)
         print(
-            f"FAIL: {stages_ok}/34 stages, {total_beats} beats, {len(errors)} error(s)",
+            f"FAIL: {stages_ok}/34 stages, {total_beats} beats, {total_cues} cues, {len(errors)} error(s)",
             file=sys.stderr,
         )
         return 1
 
     print(
-        f"PASS: {stages_ok}/34 stages, {total_beats} beats, 6/6 expressions, "
-        "AR/EN/JA + RTL isolation verified, 0 errors"
+        f"PASS: {stages_ok}/34 stages, {total_beats} conditional beats (8/stage), "
+        f"{total_cues} rival special cues, 6/6 expressions, AR/EN/JA + RTL isolates "
+        "+ UI box budgets verified, 0 errors"
     )
     return 0
 
