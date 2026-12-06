@@ -355,6 +355,9 @@ void test_serialize_replay_fx_keyframes_json_determinism() {
           kc != nullptr && kc->is_integer && kc->int_value == 1 &&
           kfs != nullptr && kfs->type == ClassicJsonType::array && kfs->array_value.size() == 1u,
         "serialized replay FX JSON parses with schema_version=1 and keyframe_count=1");
+    if (kfs == nullptr || kfs->array_value.empty()) {
+        return;
+    }
     const ClassicJsonValue& f0 = kfs->array_value[0];
     check(f0.find("sequence") != nullptr && f0.find("sequence")->int_value == 42 &&
           f0.find("weather") != nullptr && f0.find("weather")->string_value == "stadium_snow" &&
@@ -362,6 +365,28 @@ void test_serialize_replay_fx_keyframes_json_determinism() {
           f0.find("custom_glsl_active") != nullptr && f0.find("custom_glsl_active")->bool_value &&
           f0.find("reasons") != nullptr && f0.find("reasons")->array_value.size() == 4u,
         "serialized replay FX keyframe contains sequence, weather, boss_archetype, custom_glsl_active, and reasons");
+
+    ReplayFxObserveInputs in2 = in;
+    in2.step_sequence = 55u;
+    in2.weather_kind_id = 3u;
+    in2.boss_archetype_id = 0u;
+    ReplayFxObserveInputs in3 = in;
+    in3.step_sequence = 80u;
+    in3.weather_kind_id = 5u;
+    check(rec->record_if_triggered(in2, true) && rec->record_if_triggered(in3, true),
+        "records extra keyframes for filtered export check");
+
+    std::size_t out_cnt = 0u;
+    const std::string paged = serialize_replay_fx_keyframes_json_filtered(*rec, 42ull, 1u, &out_cnt);
+    const ClassicJsonParseResult p_page = parse_classic_json(paged);
+    const ClassicJsonValue* p_kfs = p_page.ok ? p_page.root.find("keyframes") : nullptr;
+    check(out_cnt == 1u && p_page.ok &&
+          p_page.root.find("keyframe_count") != nullptr &&
+          p_page.root.find("keyframe_count")->int_value == 1 &&
+          p_kfs != nullptr && p_kfs->array_value.size() == 1u &&
+          p_kfs->array_value[0].find("sequence") != nullptr &&
+          p_kfs->array_value[0].find("sequence")->int_value == 55,
+        "serialize_replay_fx_keyframes_json_filtered pages strictly after since_sequence honoring limit=1");
 }
 
 } // namespace

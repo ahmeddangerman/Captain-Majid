@@ -209,8 +209,9 @@ void test_50_cycle_arena_reset_budget_stability() {
         scratch.begin_frame();
         check(cur.overflow_count == 0u &&
               cur.scratch_peak_bytes <= cur.scratch_capacity_bytes &&
+              cur.replay_fx_capacity == kDefaultReplayFxCapacity &&
               scratch.raw_arena().used() == 0u,
-            "50-cycle arena reset preserves bounded scratch peak and zero overflow");
+            "50-cycle arena reset preserves bounded scratch peak, replay_fx_capacity, and zero overflow");
         scratch.end_frame();
         if (cycle == 0) {
             first_snap = cur;

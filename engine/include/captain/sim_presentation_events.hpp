@@ -215,4 +215,10 @@ private:
 std::string serialize_replay_fx_keyframes_json(
     const MatchReplayFxRecorder& recorder);
 
+std::string serialize_replay_fx_keyframes_json_filtered(
+    const MatchReplayFxRecorder& recorder,
+    std::optional<std::uint64_t> since_sequence,
+    std::size_t limit = kReplayFxKeyframeCapacity,
+    std::size_t* out_returned_count = nullptr);
+
 } // namespace captain

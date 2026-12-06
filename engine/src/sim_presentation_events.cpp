@@ -1,5 +1,6 @@
 #include "captain/sim_presentation_events.hpp"
 #include "captain/boss_moment_bindings.hpp"
+#include "captain/memory_arena.hpp"
 #include "captain/presentation_ecs.hpp"
 
 #include <algorithm>
@@ -709,13 +710,32 @@ std::size_t MatchReplayFxRecorder::copy_keyframes(
     return count;
 }
 
-std::string serialize_replay_fx_keyframes_json(
-    const MatchReplayFxRecorder& recorder) {
+static_assert(kReplayFxKeyframeCapacity == kDefaultReplayFxCapacity,
+    "kReplayFxKeyframeCapacity must match ArenaBudgetSnapshot kDefaultReplayFxCapacity");
+
+std::string serialize_replay_fx_keyframes_json_filtered(
+    const MatchReplayFxRecorder& recorder,
+    std::optional<std::uint64_t> since_sequence,
+    std::size_t limit,
+    std::size_t* out_returned_count) {
     const std::size_t cap = recorder.keyframe_count();
     std::vector<ReplayFxKeyframe> kfs(cap);
-    const std::size_t count = (cap > 0u)
+    const std::size_t avail = (cap > 0u)
         ? recorder.copy_keyframes(kfs.data(), kfs.size())
         : 0u;
+    const std::size_t capped_limit = std::min(limit, kReplayFxKeyframeCapacity);
+
+    std::size_t selected_indices[kReplayFxKeyframeCapacity]{};
+    std::size_t selected_count = 0u;
+    for (std::size_t i = 0u; i < avail && selected_count < capped_limit; ++i) {
+        if (since_sequence.has_value() && kfs[i].step_sequence <= *since_sequence) {
+            continue;
+        }
+        selected_indices[selected_count++] = i;
+    }
+    if (out_returned_count != nullptr) {
+        *out_returned_count = selected_count;
+    }
 
     const auto fmt_float = [](float v) -> std::string {
         char buf[48]{};
@@ -725,13 +745,13 @@ std::string serialize_replay_fx_keyframes_json(
     };
 
     std::string out = "{\"schema_version\":1,\"keyframe_count\":";
-    out += std::to_string(count);
+    out += std::to_string(selected_count);
     out += ",\"keyframes\":[";
-    for (std::size_t i = 0u; i < count; ++i) {
-        if (i > 0u) {
+    for (std::size_t s = 0u; s < selected_count; ++s) {
+        if (s > 0u) {
             out.push_back(',');
         }
-        const ReplayFxKeyframe& kf = kfs[i];
+        const ReplayFxKeyframe& kf = kfs[selected_indices[s]];
         const std::string_view weather_name =
             (kf.weather_kind_id < 7u)
                 ? stadium_weather_kind_name(static_cast<StadiumWeatherKind>(kf.weather_kind_id))
@@ -773,6 +793,12 @@ std::string serialize_replay_fx_keyframes_json(
     }
     out += "]}";
     return out;
+}
+
+std::string serialize_replay_fx_keyframes_json(
+    const MatchReplayFxRecorder& recorder) {
+    return serialize_replay_fx_keyframes_json_filtered(
+        recorder, std::nullopt, kReplayFxKeyframeCapacity, nullptr);
 }
 
 } // namespace captain

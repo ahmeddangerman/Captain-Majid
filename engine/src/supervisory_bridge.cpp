@@ -223,6 +223,7 @@ std::string serialize_arena_budget_snapshot(const ArenaBudgetSnapshot& b) {
     out += ",\"peak_particles\":" + std::to_string(b.peak_particles);
     out += ",\"peak_shockwaves\":" + std::to_string(b.peak_shockwaves);
     out += ",\"peak_auras\":" + std::to_string(b.peak_auras);
+    out += ",\"replay_fx_capacity\":" + std::to_string(b.replay_fx_capacity);
     out += ",\"total_events_dispatched\":" + std::to_string(b.total_events_dispatched);
     out += ",\"fx_scene_digest\":" + json_escape(std::string_view(b.fx_scene_digest.data()));
     out += "}";
@@ -450,6 +451,34 @@ bool read_u32_opt(
     return true;
 }
 
+bool read_u64_opt(
+    const ClassicJsonValue& obj,
+    std::string_view key,
+    std::uint64_t min_v,
+    std::uint64_t max_v,
+    std::uint64_t& inout_val) noexcept {
+    const ClassicJsonValue* v = obj.find(key);
+    if (v == nullptr) {
+        return true;
+    }
+    if (v->type != ClassicJsonType::number) {
+        return false;
+    }
+    std::uint64_t u = 0u;
+    if (v->is_unsigned_integer) {
+        u = v->uint_value;
+    } else if (v->is_integer && v->int_value >= 0) {
+        u = static_cast<std::uint64_t>(v->int_value);
+    } else {
+        return false;
+    }
+    if (u < min_v || u > max_v) {
+        return false;
+    }
+    inout_val = u;
+    return true;
+}
+
 bool read_bool_opt(const ClassicJsonValue& obj, std::string_view key, bool& inout_val) noexcept {
     const ClassicJsonValue* v = obj.find(key);
     if (v == nullptr) {
@@ -490,16 +519,23 @@ struct SupervisoryClientConn {
 #if defined(_MSC_VER)
 __declspec(noinline)
 #endif
-std::string format_export_replay_fx_json_result(const MatchReplayFxRecorder* recorder) {
-    const std::size_t keyframe_count =
+std::string format_export_replay_fx_json_result(
+    const MatchReplayFxRecorder* recorder,
+    std::optional<std::uint64_t> since_sequence = std::nullopt,
+    std::size_t limit = kReplayFxKeyframeCapacity) {
+    const std::size_t total_buffered =
         recorder != nullptr ? recorder->keyframe_count() : 0u;
+    std::size_t returned_count = 0u;
     const std::string exported =
         recorder != nullptr
-            ? serialize_replay_fx_keyframes_json(*recorder)
+            ? serialize_replay_fx_keyframes_json_filtered(
+                  *recorder, since_sequence, limit, &returned_count)
             : std::string("{\"schema_version\":1,\"keyframe_count\":0,\"keyframes\":[]}");
     std::string res = "{\"schema_version\":1,\"recorder_attached\":";
     res += (recorder != nullptr ? "true" : "false");
-    res += ",\"keyframe_count\":" + std::to_string(keyframe_count);
+    res += ",\"keyframe_count\":" + std::to_string(returned_count);
+    res += ",\"total_buffered\":" + std::to_string(total_buffered);
+    res += ",\"replay_fx_capacity\":" + std::to_string(kReplayFxKeyframeCapacity);
     res += ",\"json\":" + json_escape(exported);
     res += "}";
     return res;
@@ -731,6 +767,7 @@ std::string format_get_ecs_entity_summary_result(
     res += ",\"custom_shader\":" + std::string(summary.render_layers.custom_shader ? "true" : "false");
     res += "}";
 
+    res += ",\"replay_fx_capacity\":" + std::to_string(kReplayFxKeyframeCapacity);
     res += ",\"fx_scene_digest\":" + json_escape(std::string_view(digest_hex.data()));
     res += "}";
     return res;
@@ -1737,6 +1774,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         res += ",\"max_boss_event_rules\":" + std::to_string(agy::kMaxBossEventRules);
         res += ",\"max_pitch_trigger_zones\":" + std::to_string(agy::kMaxPitchTriggerZones);
         res += ",\"max_lighting_keyframes\":" + std::to_string(kMaxLightingKeyframes);
+        res += ",\"replay_fx_capacity\":" + std::to_string(kReplayFxKeyframeCapacity);
         const std::size_t active_rule_count =
             external_boss_dispatcher_ != nullptr ? external_boss_dispatcher_->rule_count() : 0u;
         std::size_t active_zone_rule_count = 0u;
@@ -2150,11 +2188,36 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
     }
 
     if (method == "export_replay_fx_json") {
-        if (!params->object_value.empty()) {
-            return make_jsonrpc_error(
-                id_val, kJsonRpcInvalidParams, "export_replay_fx_json does not accept parameters");
+        for (const auto& kv : params->object_value) {
+            if (kv.first != "since_sequence" && kv.first != "limit") {
+                return make_jsonrpc_error(
+                    id_val, kJsonRpcInvalidParams, "Unknown export_replay_fx_json parameter: " + kv.first);
+            }
         }
-        const std::string res = format_export_replay_fx_json_result(external_replay_fx_);
+        std::optional<std::uint64_t> since_seq{};
+        if (const ClassicJsonValue* since_val = params->find("since_sequence")) {
+            if (since_val->type != ClassicJsonType::null_value) {
+                std::uint64_t parsed_seq = 0u;
+                if (!read_u64_opt(*params, "since_sequence", 0ull, 0xFFFFFFFFFFFFFFFFull, parsed_seq)) {
+                    return make_jsonrpc_error(
+                        id_val, kJsonRpcInvalidParams, "since_sequence must be an unsigned 64-bit integer");
+                }
+                since_seq = parsed_seq;
+            }
+        }
+        std::size_t limit = kReplayFxKeyframeCapacity;
+        if (const ClassicJsonValue* lim_val = params->find("limit")) {
+            if (lim_val->type != ClassicJsonType::null_value) {
+                std::uint64_t parsed_lim = 0u;
+                if (!read_u64_opt(*params, "limit", 1ull, static_cast<std::uint64_t>(kReplayFxKeyframeCapacity), parsed_lim)) {
+                    return make_jsonrpc_error(
+                        id_val, kJsonRpcInvalidParams, "limit must be an integer in 1..128");
+                }
+                limit = static_cast<std::size_t>(parsed_lim);
+            }
+        }
+        const std::string res =
+            format_export_replay_fx_json_result(external_replay_fx_, since_seq, limit);
         return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
     }
 

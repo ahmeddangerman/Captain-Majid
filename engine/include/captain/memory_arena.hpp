@@ -234,6 +234,7 @@ private:
 };
 
 inline constexpr std::uint64_t kFrameBudget60HzUs = 16667u;
+inline constexpr std::size_t kDefaultReplayFxCapacity = 128u;
 
 struct ArenaBudgetSnapshot {
     std::size_t scratch_peak_bytes = 0u;
@@ -246,6 +247,7 @@ struct ArenaBudgetSnapshot {
     std::size_t peak_particles = 0u;
     std::size_t peak_shockwaves = 0u;
     std::size_t peak_auras = 0u;
+    std::size_t replay_fx_capacity = kDefaultReplayFxCapacity;
     std::uint64_t total_events_dispatched = 0u;
     std::array<char, 17> fx_scene_digest{
         '0', '0', '0', '0', '0', '0', '0', '0',

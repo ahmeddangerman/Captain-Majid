@@ -645,6 +645,7 @@ void test_get_foundation_manifest_rpc() {
           manifest.find("\"max_particles\":1024") != std::string::npos &&
           manifest.find("\"max_boss_event_rules\":16") != std::string::npos &&
           manifest.find("\"max_lighting_keyframes\":8") != std::string::npos &&
+          manifest.find("\"replay_fx_capacity\":128") != std::string::npos &&
           manifest.find("\"rule_count\":0") != std::string::npos &&
           manifest.find("\"required_zone_rule_count\":0") != std::string::npos &&
           manifest.find("\"pool_caps\":{\"point_lights\":16,\"spot_lights\":8,\"particles\":1024,\"shockwaves\":32,\"auras\":32,\"emitters\":8,\"trigger_zones\":8,\"boss_rules\":16}") != std::string::npos &&
@@ -1377,19 +1378,39 @@ void test_export_replay_fx_json_rpc() {
               "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"export_replay_fx_json\",\"params\":{\"bad\":1}}")
               .find("-32602") != std::string::npos,
         "export_replay_fx_json rejects unexpected parameters with -32602");
+    check(orig_bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":101,\"method\":\"export_replay_fx_json\",\"params\":{\"since_sequence\":-1}}")
+              .find("-32602") != std::string::npos,
+        "export_replay_fx_json rejects negative since_sequence with -32602");
+    check(orig_bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":102,\"method\":\"export_replay_fx_json\",\"params\":{\"since_sequence\":\"bad\"}}")
+              .find("-32602") != std::string::npos,
+        "export_replay_fx_json rejects non-integer since_sequence with -32602");
+    check(orig_bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":103,\"method\":\"export_replay_fx_json\",\"params\":{\"limit\":0}}")
+              .find("-32602") != std::string::npos,
+        "export_replay_fx_json rejects limit=0 with -32602");
+    check(orig_bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":104,\"method\":\"export_replay_fx_json\",\"params\":{\"limit\":129}}")
+              .find("-32602") != std::string::npos,
+        "export_replay_fx_json rejects limit>128 with -32602");
 
     const std::string exp = orig_bridge.process_json_rpc_line(
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"export_replay_fx_json\",\"params\":{}}");
     const ClassicJsonParseResult outer = parse_classic_json(exp);
     const ClassicJsonValue* res = outer.ok ? outer.root.find("result") : nullptr;
     const ClassicJsonValue* kc = res != nullptr ? res->find("keyframe_count") : nullptr;
+    const ClassicJsonValue* tb = res != nullptr ? res->find("total_buffered") : nullptr;
+    const ClassicJsonValue* rcap = res != nullptr ? res->find("replay_fx_capacity") : nullptr;
     const ClassicJsonValue* json_str = res != nullptr ? res->find("json") : nullptr;
     check(outer.ok && res != nullptr &&
           res->find("recorder_attached") != nullptr &&
           res->find("recorder_attached")->bool_value &&
           kc != nullptr && kc->is_integer && kc->int_value == 1 &&
+          tb != nullptr && tb->is_integer && tb->int_value == 1 &&
+          rcap != nullptr && rcap->is_integer && rcap->int_value == 128 &&
           json_str != nullptr && json_str->type == ClassicJsonType::string,
-        "export_replay_fx_json returns attached=true, keyframe_count=1, and JSON string in Original mode");
+        "export_replay_fx_json returns attached=true, keyframe_count=1, replay_fx_capacity=128, and JSON string in Original mode");
 
     const ClassicJsonParseResult inner = parse_classic_json(json_str->string_value);
     const ClassicJsonValue* kfs = inner.ok ? inner.root.find("keyframes") : nullptr;
@@ -1402,6 +1423,34 @@ void test_export_replay_fx_json_rpc() {
           kfs->array_value[0].find("boss_archetype") != nullptr &&
           kfs->array_value[0].find("boss_archetype")->string_value == "overdrive_aura",
         "export_replay_fx_json inner JSON exposes deterministic keyframe timeline");
+
+    // Record 2 more keyframes and test incremental since_sequence + limit streaming.
+    ReplayFxObserveInputs in2 = in;
+    in2.step_sequence = 90u;
+    in2.weather_kind_id = 4u;
+    ReplayFxObserveInputs in3 = in;
+    in3.step_sequence = 120u;
+    in3.weather_kind_id = 6u;
+    check(rec->record_if_triggered(in2, true) && rec->record_if_triggered(in3, true),
+        "seed additional keyframes for export_replay_fx_json pagination");
+    const std::string exp_page = orig_bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"export_replay_fx_json\",\"params\":{\"since_sequence\":77,\"limit\":1}}");
+    const ClassicJsonParseResult p_outer = parse_classic_json(exp_page);
+    const ClassicJsonValue* p_res = p_outer.ok ? p_outer.root.find("result") : nullptr;
+    const ClassicJsonValue* p_json = p_res != nullptr ? p_res->find("json") : nullptr;
+    const ClassicJsonParseResult p_inner =
+        (p_json != nullptr && p_json->type == ClassicJsonType::string)
+            ? parse_classic_json(p_json->string_value)
+            : ClassicJsonParseResult{};
+    const ClassicJsonValue* p_kfs = p_inner.ok ? p_inner.root.find("keyframes") : nullptr;
+    check(p_outer.ok && p_res != nullptr &&
+          p_res->find("keyframe_count") != nullptr &&
+          p_res->find("keyframe_count")->int_value == 1 &&
+          p_res->find("total_buffered") != nullptr &&
+          p_res->find("total_buffered")->int_value == 3 &&
+          p_kfs != nullptr && p_kfs->array_value.size() == 1u &&
+          p_kfs->array_value[0].find("sequence")->int_value == 90,
+        "export_replay_fx_json filters by since_sequence and caps by limit cleanly in Original mode");
 
     orig_bridge.stop();
 }
@@ -1722,6 +1771,7 @@ void test_get_ecs_entity_summary_rpc_diagnostics() {
           reb.find("\"attached_player_ids\":[10]") != std::string::npos &&
           reb.find("\"player_attached_count\":1") != std::string::npos &&
           reb.find("\"particles\":false") != std::string::npos &&
+          reb.find("\"replay_fx_capacity\":128") != std::string::npos &&
           reb.find("\"fx_scene_digest\":\"") != std::string::npos,
         "get_ecs_entity_summary exposes light slots, attached emitter player IDs, occupancy %, render_layers, and digest in Rebirth");
 

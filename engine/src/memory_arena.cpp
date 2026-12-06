@@ -384,6 +384,7 @@ ArenaBudgetSnapshot make_arena_budget_snapshot(
     out.match_arena_capacity_bytes = persistent_t.capacity_bytes;
     out.overflow_count = scratch_overflows + static_cast<std::uint64_t>(persistent_t.failed_allocations);
     out.frame_budget_overrun_count = frame_budget_overrun_count;
+    out.replay_fx_capacity = kDefaultReplayFxCapacity;
     return out;
 }
 
