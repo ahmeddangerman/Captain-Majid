@@ -4480,9 +4480,9 @@ class _MockSupervisoryRpcServer:
                                     "max_particles": 1024,
                                     "max_boss_event_rules": 16,
                                     "max_lighting_keyframes": 8,
-                                    "supported_weather": ["clear", "stadium_rain", "stadium_snow", "night_championship", "spotlight_haze", "heat_shimmer", "overcast"],
+                                    "supported_weather": ["clear", "stadium_rain", "dusk_floodlights", "golden_overdrive", "stadium_snow", "dusk_sunset", "night_championship", "fog_derby"],
                                     **({
-                                        "available_weather_presets": ["clear", "stadium_rain", "stadium_snow", "night_championship", "spotlight_haze", "heat_shimmer", "overcast"],
+                                        "available_weather_presets": ["clear", "stadium_rain", "dusk_floodlights", "golden_overdrive", "stadium_snow", "dusk_sunset", "night_championship", "fog_derby"],
                                         "available_render_layer_presets": ["full", "lights_only", "clean_fx", "particles_only"],
                                         "replay_fx_capacity": 128,
                                         "rule_count": 8,
@@ -4564,8 +4564,8 @@ class _MockSupervisoryRpcServer:
                                     **({
                                         "custom_glsl_active": False if self.original_rules_locked else bool(self.custom_shader_active),
                                         "weather_preset_id": 0 if self.original_rules_locked else (
-                                            ["clear", "stadium_rain", "dusk_floodlights", "golden_overdrive", "stadium_snow", "dusk_sunset", "night_championship"].index(self.active_weather)
-                                            if self.active_weather in ("clear", "stadium_rain", "dusk_floodlights", "golden_overdrive", "stadium_snow", "dusk_sunset", "night_championship")
+                                            ["clear", "stadium_rain", "dusk_floodlights", "golden_overdrive", "stadium_snow", "dusk_sunset", "night_championship", "fog_derby"].index(self.active_weather)
+                                            if self.active_weather in ("clear", "stadium_rain", "dusk_floodlights", "golden_overdrive", "stadium_snow", "dusk_sunset", "night_championship", "fog_derby")
                                             else 0
                                         ),
                                         "camera_zoom": 1.0 if self.original_rules_locked else float(self.camera_zoom),
@@ -4933,41 +4933,68 @@ class _MockSupervisoryRpcServer:
                             "trigger_particle_emitter",
                             "trigger_emitter",
                             "set_pitch_zone",
+                            "add_pitch_zone",
                             "clear_pitch_zones",
                             "set_render_layers",
                             "reset_profiler_metrics",
                         ):
                             if self.original_rules_locked:
+                                if isinstance(params, dict) and "dry_run" in params:
+                                    self.dry_run_rejected_count += 1
                                 resp = {"jsonrpc": "2.0", "id": rid, "error": {
                                     "code": -32001,
                                     "message": "Locked out in Classic Original gameplay rules mode",
                                 }}
-                            elif method in ("set_camera_override", "set_camera_director", "clear_camera_override", "reset_fx_scene", "trigger_particle_emitter", "trigger_emitter", "set_pitch_zone", "clear_pitch_zones", "set_render_layers", "reset_profiler_metrics") and not self.supports_sprint3_wave_b:
+                            elif method in ("set_camera_override", "set_camera_director", "clear_camera_override", "reset_fx_scene", "trigger_particle_emitter", "trigger_emitter", "set_pitch_zone", "add_pitch_zone", "clear_pitch_zones", "set_render_layers", "reset_profiler_metrics") and not self.supports_sprint3_wave_b:
                                 resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
-                            elif method == "set_pitch_zone":
-                                zid = str(params.get("id") or "")
-                                x0, x1 = int(params.get("min_x", -1)), int(params.get("max_x", -1))
-                                y0, y1 = int(params.get("min_y", -1)), int(params.get("max_y", -1))
-                                if not zid or not (0 <= x0 <= x1 <= 255 and 0 <= y0 <= y1 <= 255):
-                                    resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "Invalid pitch zone parameters"}}
+                            elif method in ("set_pitch_zone", "add_pitch_zone"):
+                                if "dry_run" in params and not isinstance(params.get("dry_run"), bool):
+                                    self.dry_run_rejected_count += 1
+                                    resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"{method} dry_run must be a boolean"}}
                                 else:
-                                    entry = {
-                                        "id": zid,
-                                        "min_x": x0,
-                                        "max_x": x1,
-                                        "min_y": y0,
-                                        "max_y": y1,
-                                        "require_possession": bool(params.get("require_possession", True)),
-                                        "cooldown_frames": int(params.get("cooldown_frames", 180)),
-                                        "archetype": str(params.get("archetype") or "overdrive_aura"),
-                                        "emitter_id": str(params.get("emitter_id") or ""),
-                                        "enabled": bool(params.get("enabled", True)),
-                                    }
-                                    self.pitch_zones = [z for z in self.pitch_zones if z["id"] != zid] + [entry]
-                                    resp = {"jsonrpc": "2.0", "id": rid, "result": {"accepted": True, "id": zid}}
+                                    is_dry_run = bool(params.get("dry_run", False))
+                                    zid = str(params.get("id") or "")
+                                    x0, x1 = int(params.get("min_x", -1)), int(params.get("max_x", -1))
+                                    y0, y1 = int(params.get("min_y", -1)), int(params.get("max_y", -1))
+                                    prio = params.get("priority", 0)
+                                    bad_prio = isinstance(prio, bool) or not isinstance(prio, int) or not (-1000 <= prio <= 1000)
+                                    if not zid or not (0 <= x0 <= x1 <= 255 and 0 <= y0 <= y1 <= 255) or bad_prio:
+                                        if is_dry_run or "dry_run" in params:
+                                            self.dry_run_rejected_count += 1
+                                        resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "Invalid pitch zone parameters"}}
+                                    elif is_dry_run:
+                                        self.dry_run_passed_count += 1
+                                        resp = {"jsonrpc": "2.0", "id": rid, "result": {"ok": True, "accepted": False, "dry_run": True, "id": zid, "priority": int(prio)}}
+                                    else:
+                                        entry = {
+                                            "id": zid,
+                                            "min_x": x0,
+                                            "max_x": x1,
+                                            "min_y": y0,
+                                            "max_y": y1,
+                                            "require_possession": bool(params.get("require_possession", True)),
+                                            "cooldown_frames": int(params.get("cooldown_frames", 180)),
+                                            "archetype": str(params.get("archetype") or "overdrive_aura"),
+                                            "emitter_id": str(params.get("emitter_id") or ""),
+                                            "priority": int(prio),
+                                            "enabled": bool(params.get("enabled", True)),
+                                        }
+                                        self.pitch_zones = [z for z in self.pitch_zones if z["id"] != zid] + [entry]
+                                        resp = {"jsonrpc": "2.0", "id": rid, "result": {"accepted": True, "id": zid, "priority": int(prio)}}
                             elif method == "clear_pitch_zones":
-                                self.pitch_zones = []
-                                resp = {"jsonrpc": "2.0", "id": rid, "result": {"accepted": True, "cleared": True}}
+                                if "dry_run" in params and not isinstance(params.get("dry_run"), bool):
+                                    self.dry_run_rejected_count += 1
+                                    resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "clear_pitch_zones dry_run must be a boolean"}}
+                                elif set(params.keys()) - {"dry_run"}:
+                                    if bool(params.get("dry_run", False)) or "dry_run" in params:
+                                        self.dry_run_rejected_count += 1
+                                    resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "clear_pitch_zones accepts no extra parameters"}}
+                                elif bool(params.get("dry_run", False)):
+                                    self.dry_run_passed_count += 1
+                                    resp = {"jsonrpc": "2.0", "id": rid, "result": {"ok": True, "accepted": False, "dry_run": True}}
+                                else:
+                                    self.pitch_zones = []
+                                    resp = {"jsonrpc": "2.0", "id": rid, "result": {"accepted": True, "cleared": True}}
                             elif method in ("trigger_particle_emitter", "trigger_emitter"):
                                 if "dry_run" in params and not isinstance(params.get("dry_run"), bool):
                                     self.dry_run_rejected_count += 1
@@ -5098,45 +5125,84 @@ class _MockSupervisoryRpcServer:
                                             "pan_x": self.camera_pan_x,
                                             "pan_y": self.camera_pan_y,
                                         }}
-                            elif method == "clear_camera_override":
-                                self.camera_override_active = False
-                                self.camera_zoom = 1.0
-                                self.camera_pan_x = 0.0
-                                self.camera_pan_y = 0.0
-                                resp = {"jsonrpc": "2.0", "id": rid, "result": {"accepted": True, "cleared": True}}
-                            elif method == "reset_fx_scene":
-                                self.camera_override_active = False
-                                self.camera_zoom = 1.0
-                                self.camera_pan_x = 0.0
-                                self.camera_pan_y = 0.0
-                                self.ecs_point_lights = []
-                                self.ecs_spot_lights = []
-                                self.ecs_boss_auras = []
-                                self.ecs_particle_count = 0
-                                self.custom_shader_active = False
-                                self.custom_shader_path = ""
-                                self.custom_shader_last_error = ""
-                                self.active_weather = "clear"
-                                self.render_layers = {
-                                    "lights": True,
-                                    "particles": True,
-                                    "shockwaves": True,
-                                    "weather": True,
-                                    "custom_shader": True,
-                                }
-                                resp = {"jsonrpc": "2.0", "id": rid, "result": {"accepted": True, "reset": True}}
+                            elif method in ("clear_camera_override", "clear_point_lights", "clear_spot_lights", "reset_fx_scene", "clear_custom_shader", "reset_profiler_metrics"):
+                                if "dry_run" in params and not isinstance(params.get("dry_run"), bool):
+                                    self.dry_run_rejected_count += 1
+                                    resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"{method} dry_run must be a boolean"}}
+                                elif set(params.keys()) - {"dry_run"}:
+                                    if bool(params.get("dry_run", False)) or "dry_run" in params:
+                                        self.dry_run_rejected_count += 1
+                                    msg = f"{method} does not accept parameters" if method == "reset_profiler_metrics" else f"{method} accepts no extra parameters"
+                                    resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": msg}}
+                                elif bool(params.get("dry_run", False)):
+                                    self.dry_run_passed_count += 1
+                                    resp = {"jsonrpc": "2.0", "id": rid, "result": {"ok": True, "accepted": False, "dry_run": True}}
+                                elif method == "clear_camera_override":
+                                    self.camera_override_active = False
+                                    self.camera_zoom = 1.0
+                                    self.camera_pan_x = 0.0
+                                    self.camera_pan_y = 0.0
+                                    resp = {"jsonrpc": "2.0", "id": rid, "result": {"accepted": True, "cleared": True}}
+                                elif method == "reset_fx_scene":
+                                    self.camera_override_active = False
+                                    self.camera_zoom = 1.0
+                                    self.camera_pan_x = 0.0
+                                    self.camera_pan_y = 0.0
+                                    self.ecs_point_lights = []
+                                    self.ecs_spot_lights = []
+                                    self.ecs_boss_auras = []
+                                    self.ecs_particle_count = 0
+                                    self.custom_shader_active = False
+                                    self.custom_shader_path = ""
+                                    self.custom_shader_last_error = ""
+                                    self.active_weather = "clear"
+                                    self.render_layers = {
+                                        "lights": True,
+                                        "particles": True,
+                                        "shockwaves": True,
+                                        "weather": True,
+                                        "custom_shader": True,
+                                    }
+                                    resp = {"jsonrpc": "2.0", "id": rid, "result": {"accepted": True, "reset": True}}
+                                elif method == "clear_custom_shader":
+                                    self.custom_shader_active = False
+                                    self.custom_shader_path = ""
+                                    self.custom_shader_last_error = ""
+                                    resp = {"jsonrpc": "2.0", "id": rid, "result": {"accepted": True, "cleared": True}}
+                                elif method == "reset_profiler_metrics":
+                                    self.peak_lights = 0
+                                    self.peak_particles = 0
+                                    self.peak_shockwaves = 0
+                                    self.peak_auras = 0
+                                    self.total_events_dispatched = 0
+                                    self.pool_eviction_count = 0
+                                    self.profiler_reset_active = True
+                                    resp = {"jsonrpc": "2.0", "id": rid, "result": {"accepted": True, "reset": True}}
+                                elif method == "clear_point_lights":
+                                    self.ecs_point_lights = []
+                                    resp = {"jsonrpc": "2.0", "id": rid, "result": {"accepted": True, "cleared": True}}
+                                else:
+                                    self.ecs_spot_lights = []
+                                    resp = {"jsonrpc": "2.0", "id": rid, "result": {"accepted": True, "cleared": True}}
                             elif method == "set_render_layers":
                                 if not self.supports_sprint3_wave_b:
                                     resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
+                                elif "dry_run" in params and not isinstance(params.get("dry_run"), bool):
+                                    self.dry_run_rejected_count += 1
+                                    resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "set_render_layers dry_run must be a boolean"}}
                                 else:
-                                    allowed_keys = ("preset", "lights", "particles", "shockwaves", "weather", "custom_shader")
+                                    is_dry_run = bool(params.get("dry_run", False))
+                                    allowed_keys = ("preset", "lights", "particles", "shockwaves", "weather", "custom_shader", "dry_run")
+                                    non_dry_keys = [pk for pk in params if pk != "dry_run"]
                                     preset_masks = {
                                         "full": {"lights": True, "particles": True, "shockwaves": True, "weather": True, "custom_shader": True},
                                         "lights_only": {"lights": True, "particles": False, "shockwaves": False, "weather": False, "custom_shader": False},
                                         "clean_fx": {"lights": False, "particles": False, "shockwaves": False, "weather": False, "custom_shader": False},
                                         "particles_only": {"lights": False, "particles": True, "shockwaves": False, "weather": False, "custom_shader": False},
                                     }
-                                    if not isinstance(params, dict) or not params:
+                                    if not isinstance(params, dict) or not non_dry_keys:
+                                        if is_dry_run or "dry_run" in params:
+                                            self.dry_run_rejected_count += 1
                                         resp = {"jsonrpc": "2.0", "id": rid, "error": {
                                             "code": -32602,
                                             "message": "set_render_layers requires preset or at least one layer boolean",
@@ -5156,14 +5222,24 @@ class _MockSupervisoryRpcServer:
                                                 next_rl = dict(preset_masks[pv_preset])
                                         if not bad_err:
                                             for pk, pv in params.items():
-                                                if pk == "preset":
+                                                if pk in ("preset", "dry_run"):
                                                     continue
                                                 if not isinstance(pv, bool):
                                                     bad_err = f"set_render_layers {pk} must be a boolean"
                                                     break
                                                 next_rl[pk] = pv
                                         if bad_err:
+                                            if is_dry_run or "dry_run" in params:
+                                                self.dry_run_rejected_count += 1
                                             resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": bad_err}}
+                                        elif is_dry_run:
+                                            self.dry_run_passed_count += 1
+                                            resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                                "ok": True,
+                                                "accepted": False,
+                                                "dry_run": True,
+                                                "render_layers": next_rl,
+                                            }}
                                         else:
                                             self.render_layers = next_rl
                                             resp = {"jsonrpc": "2.0", "id": rid, "result": {
@@ -5273,32 +5349,6 @@ class _MockSupervisoryRpcServer:
                                             "accepted": True,
                                             **next_tuning,
                                         }}
-                            elif method == "reset_profiler_metrics":
-                                if isinstance(params, dict) and params:
-                                    resp = {"jsonrpc": "2.0", "id": rid, "error": {
-                                        "code": -32602,
-                                        "message": "reset_profiler_metrics does not accept parameters",
-                                    }}
-                                else:
-                                    self.peak_lights = 0
-                                    self.peak_particles = 0
-                                    self.peak_shockwaves = 0
-                                    self.peak_auras = 0
-                                    self.total_events_dispatched = 0
-                                    self.pool_eviction_count = 0
-                                    self.profiler_reset_active = True
-                                    resp = {"jsonrpc": "2.0", "id": rid, "result": {
-                                        "accepted": True,
-                                        "reset": True,
-                                    }}
-                            elif method == "clear_custom_shader":
-                                self.custom_shader_active = False
-                                self.custom_shader_path = ""
-                                self.custom_shader_last_error = ""
-                                resp = {"jsonrpc": "2.0", "id": rid, "result": {
-                                    "accepted": True,
-                                    "cleared": True,
-                                }}
                             elif method in ("trigger_weather", "set_weather"):
                                 if "dry_run" in params and not isinstance(params.get("dry_run"), bool):
                                     self.dry_run_rejected_count += 1
@@ -5308,7 +5358,7 @@ class _MockSupervisoryRpcServer:
                                     wkind = str(params.get("weather") or "")
                                     wint = params.get("intensity", 1.0)
                                     valid_w = (
-                                        wkind in ("clear", "stadium_rain", "dusk_floodlights", "golden_overdrive", "stadium_snow", "dusk_sunset", "night_championship")
+                                        wkind in ("clear", "stadium_rain", "dusk_floodlights", "golden_overdrive", "stadium_snow", "dusk_sunset", "night_championship", "fog_derby")
                                         and not isinstance(wint, bool)
                                         and isinstance(wint, (int, float))
                                         and (0.0 <= float(wint) <= 1.0)
@@ -5333,20 +5383,40 @@ class _MockSupervisoryRpcServer:
                                             "weather": wkind,
                                         }}
                             elif method == "trigger_boss_moment":
-                                arch = str(params.get("archetype") or "overdrive_aura")
-                                banner = studio.SUPERVISORY_BOSS_ARCHETYPE_BANNERS.get(
-                                    arch, studio.SUPERVISORY_BOSS_ARCHETYPE_BANNERS["overdrive_aura"]
-                                )
-                                resp = {"jsonrpc": "2.0", "id": rid, "result": {
-                                    "accepted": True,
-                                    "archetype": arch,
-                                    "banner": {
-                                        "en": banner["en"],
-                                        "ar": banner["ar"],
-                                        "ja": banner["ja"],
-                                        "ar_is_rtl": banner["ar_is_rtl"],
-                                    },
-                                }}
+                                if "dry_run" in params and not isinstance(params.get("dry_run"), bool):
+                                    self.dry_run_rejected_count += 1
+                                    resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "trigger_boss_moment dry_run must be a boolean"}}
+                                else:
+                                    is_dry_run = bool(params.get("dry_run", False))
+                                    arch = str(params.get("archetype") or "overdrive_aura")
+                                    if arch not in studio.SUPERVISORY_BOSS_ARCHETYPE_BANNERS:
+                                        if is_dry_run or "dry_run" in params:
+                                            self.dry_run_rejected_count += 1
+                                        resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"Unsupported archetype: {arch}"}}
+                                    elif is_dry_run:
+                                        self.dry_run_passed_count += 1
+                                        resp = {"jsonrpc": "2.0", "id": rid, "result": {"ok": True, "accepted": False, "dry_run": True, "archetype": arch}}
+                                    else:
+                                        banner = studio.SUPERVISORY_BOSS_ARCHETYPE_BANNERS[arch]
+                                        resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                            "accepted": True,
+                                            "archetype": arch,
+                                            "banner": {
+                                                "en": banner["en"],
+                                                "ar": banner["ar"],
+                                                "ja": banner["ja"],
+                                                "ar_is_rtl": banner["ar_is_rtl"],
+                                            },
+                                        }}
+                            elif method in ("set_environment_lighting", "spawn_point_light", "trigger_particle_burst", "set_shader_preset"):
+                                if "dry_run" in params and not isinstance(params.get("dry_run"), bool):
+                                    self.dry_run_rejected_count += 1
+                                    resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"{method} dry_run must be a boolean"}}
+                                elif bool(params.get("dry_run", False)):
+                                    self.dry_run_passed_count += 1
+                                    resp = {"jsonrpc": "2.0", "id": rid, "result": {"ok": True, "accepted": False, "dry_run": True}}
+                                else:
+                                    resp = {"jsonrpc": "2.0", "id": rid, "result": {"accepted": True}}
                             else:
                                 resp = {"jsonrpc": "2.0", "id": rid, "result": {"accepted": True}}
                         else:
@@ -6182,7 +6252,8 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
         try:
             client.connect("127.0.0.1", srv.port)
             manifest = client.get_foundation_manifest()
-            self.assertEqual(len(manifest["available_weather_presets"]), 7)
+            self.assertEqual(len(manifest["available_weather_presets"]), 8)
+            self.assertIn("fog_derby", manifest["available_weather_presets"])
             self.assertEqual(
                 manifest["available_render_layer_presets"],
                 ["full", "lights_only", "clean_fx", "particles_only"],
@@ -9485,7 +9556,7 @@ class QtSmokeTests(unittest.TestCase):
             self.assertIn("Summary: att=1/2", sw.ecs_inspector_label.text())
             self.assertIn(f"digest={full_digest[:8]}", sw.ecs_inspector_label.text())
             self.assertIn("fires=3 zskips=1 last_rule=late_clutch_overdrive", sw.timeline_status_label.text())
-            self.assertEqual(sw.weather_preset_combo.count(), 7)
+            self.assertEqual(sw.weather_preset_combo.count(), 8)
             self.assertEqual(sw.render_layer_preset_combo.count(), 4)
 
             # Mutating layer preset updates digest cleanly
@@ -9971,6 +10042,96 @@ class QtSmokeTests(unittest.TestCase):
             self.assertEqual(window.tabs.count(), 7)
         finally:
             sw.disconnect_client()
+            srv.close()
+
+    def test_qt_sprint8_wave_a_fog_derby_prioritized_zones_and_universal_dry_run(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+
+        self.assertIn("fog_derby", sw.weather_preset_buttons)
+        self.assertGreaterEqual(sw.weather_preset_combo.findData("fog_derby"), 0)
+
+        # Classic Original lockout across prioritized add_pitch_zone & dry_run mutation RPCs
+        srv_orig = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client_orig = studio.LiveEngineSupervisorClient()
+        try:
+            client_orig.connect("127.0.0.1", srv_orig.port)
+            for fn in (
+                lambda: client_orig.add_pitch_zone("prio_box", 40, 100, 60, 140, priority=500, dry_run=True),
+                lambda: client_orig.set_render_layers(preset="clean_fx", dry_run=True),
+                lambda: client_orig.reset_fx_scene(dry_run=True),
+                lambda: client_orig.trigger_boss_moment("overdrive_aura", dry_run=True),
+            ):
+                with self.assertRaises(studio.SupervisoryRpcError) as ctx:
+                    fn()
+                self.assertEqual(ctx.exception.code, -32001)
+        finally:
+            client_orig.disconnect()
+            srv_orig.close()
+
+        # Rebirth host -> fog_derby trigger, prioritized PitchZone UI, and universal dry_run parity
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            self.app.processEvents()
+
+            mf = sw.client.get_foundation_manifest()
+            self.assertEqual(len(mf["available_weather_presets"]), 8)
+            self.assertIn("fog_derby", mf["available_weather_presets"])
+
+            digest0 = srv._fx_scene_digest()
+            zones0 = list(srv.pitch_zones)
+            sw.dry_run_fx_toggle.setChecked(True)
+            sw.zone_id_edit.setText("midfield_fog")
+            sw.zone_priority_spin.setValue(450)
+            dr_pz = sw.apply_pitch_zone()
+            self.assertTrue(dr_pz and dr_pz["dry_run"])
+            dr_rl = sw.apply_render_layer_preset("clean_fx")
+            self.assertTrue(dr_rl and dr_rl["dry_run"])
+            dr_bm = sw.trigger_boss_preset("overdrive_aura")
+            self.assertTrue(dr_bm and dr_bm["dry_run"])
+            dr_fd = sw.trigger_weather_preset("fog_derby", intensity=0.8)
+            self.assertTrue(dr_fd and dr_fd["dry_run"])
+            dr_rst = sw.reset_fx_scene()
+            self.assertTrue(dr_rst and dr_rst["dry_run"])
+            self.assertEqual(srv.active_weather, "clear")
+            self.assertEqual(srv.pitch_zones, zones0)
+            self.assertEqual(srv._fx_scene_digest(), digest0)
+
+            sw.dry_run_fx_toggle.setChecked(False)
+            live_pz = sw.apply_pitch_zone()
+            self.assertTrue(live_pz and live_pz["accepted"])
+            self.assertEqual(live_pz["priority"], 450)
+            self.assertIn("midfield_fog(", sw.pitch_zones_label.text())
+            self.assertIn("prio=450", sw.pitch_zones_label.text())
+
+            sw.weather_preset_buttons["fog_derby"].click()
+            self.app.processEvents()
+            self.assertEqual(srv.active_weather, "fog_derby")
+            self.assertEqual(sw.client.get_ecs_entity_summary()["weather_preset_id"], 7)
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            self.assertEqual(sw.zone_priority_spin.value(), 0)
             srv.close()
 
 

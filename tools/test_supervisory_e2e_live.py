@@ -476,6 +476,11 @@ def verify_live_host(
             ("shader_uniforms_dry_run_original_lockout", lambda: client.set_shader_uniforms(bloom_boost=0.8, dry_run=True)),
             ("camera_director_original_lockout", lambda: client.set_camera_director(camera_zoom=1.2, pan_x=8.0)),
             ("camera_director_dry_run_original_lockout", lambda: client.set_camera_director(camera_zoom=1.2, pan_x=8.0, dry_run=True)),
+            ("add_pitch_zone_original_lockout", lambda: client.add_pitch_zone("orig_prio", 40, 100, 60, 140, priority=200)),
+            ("set_render_layers_dry_run_original_lockout", lambda: client.set_render_layers(preset="clean_fx", dry_run=True)),
+            ("reset_fx_scene_dry_run_original_lockout", lambda: client.reset_fx_scene(dry_run=True)),
+            ("trigger_boss_moment_dry_run_original_lockout", lambda: client.trigger_boss_moment("overdrive_aura", dry_run=True)),
+            ("reset_profiler_dry_run_original_lockout", lambda: client.reset_profiler_metrics(dry_run=True)),
         ):
             locked_ok = True
             try:
@@ -1120,8 +1125,9 @@ def verify_live_host(
 
             # Sprint 7 Wave B/C & Sprint 8 Wave A: manifest presets, get_ecs_entity_summary, fx_scene_digest & rule_diagnostics
             mf_sc = client_sc.get_foundation_manifest()
-            if len(mf_sc.get("available_weather_presets") or []) < 7 or mf_sc.get("available_render_layer_presets") != ["full", "lights_only", "clean_fx", "particles_only"]:
-                raise AssertionError(f"{exe_path.name} manifest missing preset arrays: {mf_sc}")
+            weather_presets_sc = mf_sc.get("available_weather_presets") or []
+            if len(weather_presets_sc) < 8 or "fog_derby" not in weather_presets_sc or mf_sc.get("available_render_layer_presets") != ["full", "lights_only", "clean_fx", "particles_only"]:
+                raise AssertionError(f"{exe_path.name} manifest missing Sprint 8 presets: {mf_sc}")
             if "rule_diagnostics" not in trace_sc:
                 raise AssertionError(f"{exe_path.name} get_event_trace missing rule_diagnostics: {trace_sc}")
             sum_sc0 = client_sc.get_ecs_entity_summary()
@@ -1329,6 +1335,66 @@ def verify_live_host(
                 raise AssertionError(f"{exe_path.name} live set_camera_director failed: {cam_live}")
             client_sc.reset_fx_scene()
             results["pool_eviction_and_camera_director_verified"] = True
+
+            # Sprint 8 Wave A: fog_derby weather preset, prioritized pitch zones + inverted bounds check,
+            # and universal dry_run=true non-mutation sweep across all remaining mutation RPCs
+            sum_w8_before = client_sc.get_ecs_entity_summary()
+            digest_w8 = str(sum_w8_before.get("fx_scene_digest") or "")
+            weather_id_w8_before = int(sum_w8_before.get("weather_preset_id", 0))
+            zones_w8_before = client_sc.list_pitch_zones().get("zones") or []
+            pass_w8_0 = int((client_sc.get_telemetry().get("hot_reload") or {}).get("dry_run_passed_count", 0))
+            dry_probes = (
+                ("set_environment_lighting", lambda: client_sc.set_environment_lighting(ambient_r=0.5, vignette_boost=0.4, dry_run=True)),
+                ("spawn_point_light", lambda: client_sc.spawn_point_light(entity_id=100099, x=128.0, y=120.0, radius=80.0, dry_run=True)),
+                ("clear_point_lights", lambda: client_sc.clear_point_lights(dry_run=True)),
+                ("clear_spot_lights", lambda: client_sc.clear_spot_lights(dry_run=True)),
+                ("trigger_particle_burst", lambda: client_sc.trigger_particle_burst(x=128.0, y=120.0, count=16, dry_run=True)),
+                ("set_shader_preset", lambda: client_sc.set_shader_preset("crt_scanlines", dry_run=True)),
+                ("clear_custom_shader", lambda: client_sc.clear_custom_shader(dry_run=True)),
+                ("trigger_boss_moment", lambda: client_sc.trigger_boss_moment("overdrive_aura", dry_run=True)),
+                ("clear_camera_override", lambda: client_sc.clear_camera_override(dry_run=True)),
+                ("reset_fx_scene", lambda: client_sc.reset_fx_scene(dry_run=True)),
+                ("set_pitch_zone", lambda: client_sc.set_pitch_zone("dr_zone", 60, 140, 60, 160, priority=300, dry_run=True)),
+                ("add_pitch_zone", lambda: client_sc.add_pitch_zone("dr_zone2", 60, 140, 60, 160, priority=300, dry_run=True)),
+                ("clear_pitch_zones", lambda: client_sc.clear_pitch_zones(dry_run=True)),
+                ("set_render_layers", lambda: client_sc.set_render_layers(preset="clean_fx", dry_run=True)),
+                ("reset_profiler_metrics", lambda: client_sc.reset_profiler_metrics(dry_run=True)),
+                ("set_weather_fog_derby", lambda: client_sc.set_weather("fog_derby", intensity=0.85, dry_run=True)),
+            )
+            for dr_name, dr_call in dry_probes:
+                dr_out = dr_call()
+                if not dr_out.get("dry_run") or dr_out.get("accepted") is not False:
+                    raise AssertionError(f"{exe_path.name} {dr_name}(dry_run=True) unexpected: {dr_out}")
+            sum_w8_after_dr = client_sc.get_ecs_entity_summary()
+            if str(sum_w8_after_dr.get("fx_scene_digest") or "") != digest_w8:
+                raise AssertionError(f"{exe_path.name} universal dry_run sweep mutated fx_scene_digest")
+            if int(sum_w8_after_dr.get("weather_preset_id", -1)) != weather_id_w8_before:
+                raise AssertionError(f"{exe_path.name} universal dry_run sweep mutated weather_preset_id")
+            if len(client_sc.list_pitch_zones().get("zones") or []) != len(zones_w8_before):
+                raise AssertionError(f"{exe_path.name} universal dry_run sweep mutated pitch_zones")
+            pass_w8_1 = int((client_sc.get_telemetry().get("hot_reload") or {}).get("dry_run_passed_count", 0))
+            if pass_w8_1 != pass_w8_0 + len(dry_probes):
+                raise AssertionError(f"{exe_path.name} expected +{len(dry_probes)} universal dry_run passes ({pass_w8_0}->{pass_w8_1})")
+
+            fog_res = client_sc.set_weather("fog_derby", intensity=0.85)
+            if not fog_res.get("accepted") or fog_res.get("weather") != "fog_derby":
+                raise AssertionError(f"{exe_path.name} live set_weather(fog_derby) rejected: {fog_res}")
+            if int(client_sc.get_ecs_entity_summary().get("weather_preset_id", -1)) != 7:
+                raise AssertionError(f"{exe_path.name} ecs_summary weather_preset_id expected 7 (fog_derby)")
+
+            try:
+                client_sc.add_pitch_zone("bad_inv_zone", 180, 80, 60, 160, priority=100)
+            except studio.SupervisoryRpcError as exc:
+                if exc.code != -32602:
+                    raise AssertionError(f"{exe_path.name} inverted pitch zone expected -32602, got {exc}") from exc
+            else:
+                raise AssertionError(f"{exe_path.name} accepted inverted pitch zone bounds")
+
+            pz_prio = client_sc.add_pitch_zone("prio_fog_box", 40, 110, 60, 170, archetype="overdrive_aura", priority=500)
+            if not pz_prio.get("accepted"):
+                raise AssertionError(f"{exe_path.name} prioritized add_pitch_zone failed: {pz_prio}")
+            client_sc.reset_fx_scene()
+            results["fog_derby_priority_and_universal_dry_run_verified"] = True
             results["universal_dry_run_and_emitter_overrides_verified"] = True
             results["dry_run_counters_verified"] = True
             results["dry_run_validation_supported"] = True
@@ -1779,6 +1845,8 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             "check_special_combos_original.py",
             "check_movement_and_intercept_original.py",
             "check_shot_and_duel_timings_original.py",
+            "check_restarts_and_formations_original.py",
+            "check_cards_clock_and_conditions_original.py",
         ):
             proc = subprocess.run(
                 [sys.executable, str(REPO_ROOT / "tools" / script_name), "--rom", str(missing_rom)],
@@ -1959,7 +2027,8 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
         try:
             client.connect("127.0.0.1", srv.port)
             mf = client.get_foundation_manifest()
-            self.assertEqual(len(mf["available_weather_presets"]), 7)
+            self.assertEqual(len(mf["available_weather_presets"]), 8)
+            self.assertIn("fog_derby", mf["available_weather_presets"])
             self.assertEqual(mf["available_render_layer_presets"], ["full", "lights_only", "clean_fx", "particles_only"])
             s0 = client.get_ecs_entity_summary()
             d0 = s0["fx_scene_digest"]
@@ -2147,6 +2216,64 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             live = client.set_camera_director(camera_zoom=1.25, pan_x=12.0, pan_y=-8.0)
             self.assertTrue(live["accepted"])
             self.assertNotEqual(client.get_ecs_entity_summary()["fx_scene_digest"], d0)
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint8_wave_a_fog_derby_prioritized_zones_and_universal_dry_run_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            mf = client.get_foundation_manifest()
+            self.assertEqual(len(mf["available_weather_presets"]), 8)
+            self.assertIn("fog_derby", mf["available_weather_presets"])
+
+            d0 = client.get_ecs_entity_summary()["fx_scene_digest"]
+            for fn in (
+                lambda: client.set_environment_lighting(ambient_r=0.5, dry_run=True),
+                lambda: client.spawn_point_light(x=128.0, y=120.0, dry_run=True),
+                lambda: client.clear_point_lights(dry_run=True),
+                lambda: client.clear_spot_lights(dry_run=True),
+                lambda: client.trigger_particle_burst(x=128.0, y=120.0, dry_run=True),
+                lambda: client.set_shader_preset("crt_scanlines", dry_run=True),
+                lambda: client.clear_custom_shader(dry_run=True),
+                lambda: client.trigger_boss_moment("overdrive_aura", dry_run=True),
+                lambda: client.clear_camera_override(dry_run=True),
+                lambda: client.reset_fx_scene(dry_run=True),
+                lambda: client.add_pitch_zone("p1", 40, 100, 60, 160, priority=500, dry_run=True),
+                lambda: client.clear_pitch_zones(dry_run=True),
+                lambda: client.set_render_layers(preset="clean_fx", dry_run=True),
+                lambda: client.reset_profiler_metrics(dry_run=True),
+                lambda: client.set_weather("fog_derby", intensity=0.8, dry_run=True),
+            ):
+                res = fn()
+                self.assertTrue(res["dry_run"])
+                self.assertFalse(res["accepted"])
+            self.assertEqual(client.get_ecs_entity_summary()["fx_scene_digest"], d0)
+            self.assertEqual(srv.active_weather, "clear")
+
+            with self.assertRaises(studio.SupervisoryRpcError) as bad_z:
+                client.add_pitch_zone("bad_inv", 160, 60, 40, 120, priority=10)
+            self.assertEqual(bad_z.exception.code, -32602)
+
+            pz = client.add_pitch_zone("prio_mid", 60, 140, 70, 170, priority=450)
+            self.assertTrue(pz["accepted"])
+            self.assertEqual(pz["priority"], 450)
+
+            fog = client.set_weather("fog_derby", intensity=0.85)
+            self.assertTrue(fog["accepted"])
+            self.assertEqual(srv.active_weather, "fog_derby")
+            self.assertEqual(client.get_ecs_entity_summary()["weather_preset_id"], 7)
         finally:
             client.disconnect()
             srv.close()

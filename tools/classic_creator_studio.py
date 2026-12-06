@@ -15298,6 +15298,7 @@ SUPERVISORY_WEATHER_MODES = (
     "stadium_snow",
     "dusk_sunset",
     "night_championship",
+    "fog_derby",
 )
 SUPERVISORY_BOSS_ARCHETYPE_BANNERS: dict[str, dict[str, Any]] = {
     "overdrive_aura": {
@@ -15714,6 +15715,19 @@ class LiveEngineSupervisorClient:
     def unsubscribe_telemetry(self, *, timeout: float = 1.5) -> dict[str, Any]:
         return self.call("unsubscribe_telemetry", {}, timeout=timeout)
 
+    def _call_mutation_rpc(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        *,
+        dry_run: bool | None = None,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        payload = dict(params or {})
+        if dry_run is not None:
+            payload["dry_run"] = bool(dry_run)
+        return self.call(method, payload, timeout=timeout)
+
     def set_environment_lighting(
         self,
         *,
@@ -15727,24 +15741,28 @@ class LiveEngineSupervisorClient:
         flash_b: float = 1.0,
         vignette_boost: float = 0.0,
         desaturate: float = 0.0,
+        chromatic_pulse: float | None = None,
+        contrast_boost: float | None = None,
+        dry_run: bool | None = None,
         timeout: float = 1.5,
     ) -> dict[str, Any]:
-        return self.call(
-            "set_environment_lighting",
-            {
-                "ambient_r": float(ambient_r),
-                "ambient_g": float(ambient_g),
-                "ambient_b": float(ambient_b),
-                "ambient_intensity": float(ambient_intensity),
-                "flash_alpha": float(flash_alpha),
-                "flash_r": float(flash_r),
-                "flash_g": float(flash_g),
-                "flash_b": float(flash_b),
-                "vignette_boost": float(vignette_boost),
-                "desaturate": float(desaturate),
-            },
-            timeout=timeout,
-        )
+        params: dict[str, Any] = {
+            "ambient_r": float(ambient_r),
+            "ambient_g": float(ambient_g),
+            "ambient_b": float(ambient_b),
+            "ambient_intensity": float(ambient_intensity),
+            "flash_alpha": float(flash_alpha),
+            "flash_r": float(flash_r),
+            "flash_g": float(flash_g),
+            "flash_b": float(flash_b),
+            "vignette_boost": float(vignette_boost),
+            "desaturate": float(desaturate),
+        }
+        if chromatic_pulse is not None:
+            params["chromatic_pulse"] = float(chromatic_pulse)
+        if contrast_boost is not None:
+            params["contrast_boost"] = float(contrast_boost)
+        return self._call_mutation_rpc("set_environment_lighting", params, dry_run=dry_run, timeout=timeout)
 
     def spawn_point_light(
         self,
@@ -15758,9 +15776,10 @@ class LiveEngineSupervisorClient:
         g: float = 0.9,
         b: float = 0.65,
         active: bool = True,
+        dry_run: bool | None = None,
         timeout: float = 1.5,
     ) -> dict[str, Any]:
-        return self.call(
+        return self._call_mutation_rpc(
             "spawn_point_light",
             {
                 "entity_id": int(entity_id),
@@ -15773,11 +15792,12 @@ class LiveEngineSupervisorClient:
                 "b": float(b),
                 "active": bool(active),
             },
+            dry_run=dry_run,
             timeout=timeout,
         )
 
-    def clear_point_lights(self, *, timeout: float = 1.5) -> dict[str, Any]:
-        return self.call("clear_point_lights", {}, timeout=timeout)
+    def clear_point_lights(self, *, dry_run: bool | None = None, timeout: float = 1.5) -> dict[str, Any]:
+        return self._call_mutation_rpc("clear_point_lights", {}, dry_run=dry_run, timeout=timeout)
 
     def _call_spot_light(
         self,
@@ -15888,8 +15908,8 @@ class LiveEngineSupervisorClient:
             timeout=timeout,
         )
 
-    def clear_spot_lights(self, *, timeout: float = 1.5) -> dict[str, Any]:
-        return self.call("clear_spot_lights", {}, timeout=timeout)
+    def clear_spot_lights(self, *, dry_run: bool | None = None, timeout: float = 1.5) -> dict[str, Any]:
+        return self._call_mutation_rpc("clear_spot_lights", {}, dry_run=dry_run, timeout=timeout)
 
     def _call_weather(
         self,
@@ -15957,8 +15977,8 @@ class LiveEngineSupervisorClient:
             params["dry_run"] = bool(dry_run)
         return self.call("set_custom_shader", params, timeout=timeout)
 
-    def clear_custom_shader(self, *, timeout: float = 1.5) -> dict[str, Any]:
-        return self.call("clear_custom_shader", {}, timeout=timeout)
+    def clear_custom_shader(self, *, dry_run: bool | None = None, timeout: float = 1.5) -> dict[str, Any]:
+        return self._call_mutation_rpc("clear_custom_shader", {}, dry_run=dry_run, timeout=timeout)
 
     def list_mod_shaders(self, *, timeout: float = 1.5) -> dict[str, Any]:
         try:
@@ -15968,8 +15988,8 @@ class LiveEngineSupervisorClient:
                 return {}
             raise
 
-    def reset_profiler_metrics(self, *, timeout: float = 1.5) -> dict[str, Any]:
-        return self.call("reset_profiler_metrics", {}, timeout=timeout)
+    def reset_profiler_metrics(self, *, dry_run: bool | None = None, timeout: float = 1.5) -> dict[str, Any]:
+        return self._call_mutation_rpc("reset_profiler_metrics", {}, dry_run=dry_run, timeout=timeout)
 
     def get_event_trace(
         self,
@@ -16090,11 +16110,11 @@ class LiveEngineSupervisorClient:
             timeout=timeout,
         )
 
-    def clear_camera_override(self, *, timeout: float = 1.5) -> dict[str, Any]:
-        return self.call("clear_camera_override", {}, timeout=timeout)
+    def clear_camera_override(self, *, dry_run: bool | None = None, timeout: float = 1.5) -> dict[str, Any]:
+        return self._call_mutation_rpc("clear_camera_override", {}, dry_run=dry_run, timeout=timeout)
 
-    def reset_fx_scene(self, *, timeout: float = 1.5) -> dict[str, Any]:
-        return self.call("reset_fx_scene", {}, timeout=timeout)
+    def reset_fx_scene(self, *, dry_run: bool | None = None, timeout: float = 1.5) -> dict[str, Any]:
+        return self._call_mutation_rpc("reset_fx_scene", {}, dry_run=dry_run, timeout=timeout)
 
     def get_active_shader_uniforms(self, *, timeout: float = 1.5) -> dict[str, Any]:
         try:
@@ -16192,8 +16212,9 @@ class LiveEngineSupervisorClient:
                 return {}
             raise
 
-    def set_pitch_zone(
+    def _call_pitch_zone(
         self,
+        method: str,
         zone_id: str,
         min_x: int,
         max_x: int,
@@ -16204,7 +16225,9 @@ class LiveEngineSupervisorClient:
         emitter_id: str | None = None,
         require_possession: bool = True,
         cooldown_frames: int = 180,
+        priority: int | None = None,
         enabled: bool = True,
+        dry_run: bool | None = None,
         timeout: float = 1.5,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {
@@ -16220,10 +16243,80 @@ class LiveEngineSupervisorClient:
         }
         if emitter_id:
             params["emitter_id"] = str(emitter_id)
-        return self.call("set_pitch_zone", params, timeout=timeout)
+        if priority is not None:
+            params["priority"] = int(priority)
+        return self._call_mutation_rpc(method, params, dry_run=dry_run, timeout=timeout)
 
-    def clear_pitch_zones(self, *, timeout: float = 1.5) -> dict[str, Any]:
-        return self.call("clear_pitch_zones", {}, timeout=timeout)
+    def set_pitch_zone(
+        self,
+        zone_id: str,
+        min_x: int,
+        max_x: int,
+        min_y: int,
+        max_y: int,
+        *,
+        archetype: str = "overdrive_aura",
+        emitter_id: str | None = None,
+        require_possession: bool = True,
+        cooldown_frames: int = 180,
+        priority: int | None = None,
+        enabled: bool = True,
+        dry_run: bool | None = None,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        return self._call_pitch_zone(
+            "set_pitch_zone",
+            zone_id,
+            min_x,
+            max_x,
+            min_y,
+            max_y,
+            archetype=archetype,
+            emitter_id=emitter_id,
+            require_possession=require_possession,
+            cooldown_frames=cooldown_frames,
+            priority=priority,
+            enabled=enabled,
+            dry_run=dry_run,
+            timeout=timeout,
+        )
+
+    def add_pitch_zone(
+        self,
+        zone_id: str,
+        min_x: int,
+        max_x: int,
+        min_y: int,
+        max_y: int,
+        *,
+        archetype: str = "overdrive_aura",
+        emitter_id: str | None = None,
+        require_possession: bool = True,
+        cooldown_frames: int = 180,
+        priority: int | None = None,
+        enabled: bool = True,
+        dry_run: bool | None = None,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        return self._call_pitch_zone(
+            "add_pitch_zone",
+            zone_id,
+            min_x,
+            max_x,
+            min_y,
+            max_y,
+            archetype=archetype,
+            emitter_id=emitter_id,
+            require_possession=require_possession,
+            cooldown_frames=cooldown_frames,
+            priority=priority,
+            enabled=enabled,
+            dry_run=dry_run,
+            timeout=timeout,
+        )
+
+    def clear_pitch_zones(self, *, dry_run: bool | None = None, timeout: float = 1.5) -> dict[str, Any]:
+        return self._call_mutation_rpc("clear_pitch_zones", {}, dry_run=dry_run, timeout=timeout)
 
     def export_fx_scene_json(self, *, timeout: float = 1.5) -> dict[str, Any]:
         try:
@@ -16343,6 +16436,7 @@ class LiveEngineSupervisorClient:
         shockwaves: bool | None = None,
         weather: bool | None = None,
         custom_shader: bool | None = None,
+        dry_run: bool | None = None,
         timeout: float = 1.5,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {}
@@ -16357,7 +16451,7 @@ class LiveEngineSupervisorClient:
         ):
             if val is not None:
                 params[key] = val
-        return self.call("set_render_layers", params, timeout=timeout)
+        return self._call_mutation_rpc("set_render_layers", params, dry_run=dry_run, timeout=timeout)
 
     def trigger_particle_burst(
         self,
@@ -16372,9 +16466,10 @@ class LiveEngineSupervisorClient:
         color_start_rgba: int = 0xFFE066FF,
         color_end_rgba: int = 0xFF660000,
         additive: bool = True,
+        dry_run: bool | None = None,
         timeout: float = 1.5,
     ) -> dict[str, Any]:
-        return self.call(
+        return self._call_mutation_rpc(
             "trigger_particle_burst",
             {
                 "x": float(x),
@@ -16388,6 +16483,7 @@ class LiveEngineSupervisorClient:
                 "color_end_rgba": int(color_end_rgba),
                 "additive": bool(additive),
             },
+            dry_run=dry_run,
             timeout=timeout,
         )
 
@@ -16403,6 +16499,7 @@ class LiveEngineSupervisorClient:
         saturation: float | None = None,
         warmth: float | None = None,
         vignette_strength: float | None = None,
+        dry_run: bool | None = None,
         timeout: float = 1.5,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {"preset": str(preset)}
@@ -16418,10 +16515,20 @@ class LiveEngineSupervisorClient:
         ):
             if val is not None:
                 params[key] = float(val)
-        return self.call("set_shader_preset", params, timeout=timeout)
+        return self._call_mutation_rpc("set_shader_preset", params, dry_run=dry_run, timeout=timeout)
 
-    def trigger_boss_moment(self, archetype: str = "overdrive_aura", *, timeout: float = 1.5) -> dict[str, Any]:
-        return self.call("trigger_boss_moment", {"archetype": str(archetype)}, timeout=timeout)
+    def trigger_boss_moment(
+        self,
+        archetype: str = "overdrive_aura",
+        *,
+        entity_id: int | None = None,
+        dry_run: bool | None = None,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"archetype": str(archetype)}
+        if entity_id is not None:
+            params["entity_id"] = int(entity_id)
+        return self._call_mutation_rpc("trigger_boss_moment", params, dry_run=dry_run, timeout=timeout)
 
     def reload_mod_pack(
         self,
@@ -24859,7 +24966,7 @@ def _qt_types():
             self.dry_run_emitter_button.clicked.connect(lambda: self.fire_selected_emitter(dry_run=True))
             self.dry_run_fx_toggle = QCheckBox("Dry-Run FX")
             self.dry_run_fx_toggle.setToolTip(
-                "Validate SpotLight2D, Weather, and Emitter actions with dry_run=true without mutating live FX."
+                "Validate live FX mutations (Lighting, Lights, Weather, Emitter, Shader, Boss, Camera, PitchZone, Layers, Reset) with dry_run=true without mutating live FX."
             )
             emitter_row.addWidget(QLabel("Emitter"))
             emitter_row.addWidget(self.emitter_combo, 1)
@@ -25009,6 +25116,10 @@ def _qt_types():
             zones_box = QGroupBox("Pitch Trigger Zones (NES 0..255)")
             zones_grid = QGridLayout(zones_box)
             self.zone_id_edit = QLineEdit("custom_box_zone")
+            self.zone_priority_spin = QSpinBox()
+            self.zone_priority_spin.setRange(-1000, 1000)
+            self.zone_priority_spin.setValue(0)
+            self.zone_priority_spin.setToolTip("Pitch trigger zone priority (-1000..1000; higher priority wins)")
             self.zone_min_x_spin = QSpinBox()
             self.zone_min_x_spin.setRange(0, 255)
             self.zone_min_x_spin.setValue(96)
@@ -25025,8 +25136,9 @@ def _qt_types():
             self.apply_zone_button.clicked.connect(self.apply_pitch_zone)
             self.clear_zones_button = QPushButton("Clear Zones")
             self.clear_zones_button.clicked.connect(self.clear_pitch_zones)
-            zones_grid.addWidget(QLabel("Zone ID"), 0, 0)
-            zones_grid.addWidget(self.zone_id_edit, 0, 1, 1, 3)
+            zones_grid.addWidget(QLabel("Zone ID / Prio"), 0, 0)
+            zones_grid.addWidget(self.zone_id_edit, 0, 1, 1, 2)
+            zones_grid.addWidget(self.zone_priority_spin, 0, 3)
             zones_grid.addWidget(QLabel("X0/X1"), 1, 0)
             zones_grid.addWidget(self.zone_min_x_spin, 1, 1)
             zones_grid.addWidget(self.zone_max_x_spin, 1, 2)
@@ -25398,6 +25510,7 @@ def _qt_types():
             self.emitter_x_spin.setValue(-1.0)
             self.emitter_y_spin.setValue(-1.0)
             self.emitter_intensity_spin.setValue(1.0)
+            self.zone_priority_spin.setValue(0)
             self.bloom_boost_spin.setValue(0.0)
             self.vignette_strength_spin.setValue(0.0)
             self.grade_warmth_spin.setValue(0.0)
@@ -25964,7 +26077,11 @@ def _qt_types():
                 self.pitch_zones_label.setText("PitchZones: count=0 (none)")
                 return
             summary_items = [
-                f"{z['id']}({int(z.get('min_x', 0))}..{int(z.get('max_x', 0))},{int(z.get('min_y', 0))}..{int(z.get('max_y', 0))})"
+                (
+                    f"{z['id']}({int(z.get('min_x', 0))}..{int(z.get('max_x', 0))},"
+                    f"{int(z.get('min_y', 0))}..{int(z.get('max_y', 0))}"
+                    f"{(',prio=' + str(int(z['priority']))) if int(z.get('priority', 0) or 0) != 0 else ''})"
+                )
                 for z in valid_zones[:4]
             ]
             more = f" +{len(valid_zones) - 4}" if len(valid_zones) > 4 else ""
@@ -26093,8 +26210,9 @@ def _qt_types():
                 self.status_label.setText(f"{label} failed: {exc}")
                 return None
 
-        def apply_lighting(self) -> dict[str, Any] | None:
-            return self._run_mutation(
+        def apply_lighting(self, *, dry_run: bool | None = None) -> dict[str, Any] | None:
+            eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
+            res = self._run_mutation(
                 "set_environment_lighting",
                 lambda: self.client.set_environment_lighting(
                     ambient_r=self.ambient_r_spin.value(),
@@ -26103,11 +26221,16 @@ def _qt_types():
                     ambient_intensity=self.ambient_intensity_spin.value(),
                     vignette_boost=self.vignette_boost_spin.value(),
                     desaturate=self.desaturate_spin.value(),
+                    dry_run=True if eff_dry else None,
                 ),
             )
+            if eff_dry:
+                self._record_universal_dry_run_result("Lighting", res)
+            return res
 
-        def spawn_point_light(self) -> dict[str, Any] | None:
-            return self._run_mutation(
+        def spawn_point_light(self, *, dry_run: bool | None = None) -> dict[str, Any] | None:
+            eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
+            res = self._run_mutation(
                 "spawn_point_light",
                 lambda: self.client.spawn_point_light(
                     entity_id=self.pl_entity_spin.value(),
@@ -26115,11 +26238,22 @@ def _qt_types():
                     y=self.pl_y_spin.value(),
                     radius=self.pl_radius_spin.value(),
                     intensity=self.pl_intensity_spin.value(),
+                    dry_run=True if eff_dry else None,
                 ),
             )
+            if eff_dry:
+                self._record_universal_dry_run_result("PointLight2D", res)
+            return res
 
-        def clear_point_lights(self) -> dict[str, Any] | None:
-            return self._run_mutation("clear_point_lights", self.client.clear_point_lights)
+        def clear_point_lights(self, *, dry_run: bool | None = None) -> dict[str, Any] | None:
+            eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
+            res = self._run_mutation(
+                "clear_point_lights",
+                lambda: self.client.clear_point_lights(dry_run=True if eff_dry else None),
+            )
+            if eff_dry:
+                self._record_universal_dry_run_result("ClearPointLights", res)
+            return res
 
         def _record_universal_dry_run_result(self, label: str, res: dict[str, Any] | None) -> None:
             if res is not None:
@@ -26151,8 +26285,15 @@ def _qt_types():
                 self._record_universal_dry_run_result("SpotLight2D", res)
             return res
 
-        def clear_spot_lights(self) -> dict[str, Any] | None:
-            return self._run_mutation("clear_spot_lights", self.client.clear_spot_lights)
+        def clear_spot_lights(self, *, dry_run: bool | None = None) -> dict[str, Any] | None:
+            eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
+            res = self._run_mutation(
+                "clear_spot_lights",
+                lambda: self.client.clear_spot_lights(dry_run=True if eff_dry else None),
+            )
+            if eff_dry:
+                self._record_universal_dry_run_result("ClearSpotLights", res)
+            return res
 
         def trigger_weather_preset(
             self,
@@ -26187,15 +26328,20 @@ def _qt_types():
                 )
             return res
 
-        def trigger_particle_burst(self) -> dict[str, Any] | None:
-            return self._run_mutation(
+        def trigger_particle_burst(self, *, dry_run: bool | None = None) -> dict[str, Any] | None:
+            eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
+            res = self._run_mutation(
                 "trigger_particle_burst",
                 lambda: self.client.trigger_particle_burst(
                     x=self.pb_x_spin.value(),
                     y=self.pb_y_spin.value(),
                     count=self.pb_count_spin.value(),
+                    dry_run=True if eff_dry else None,
                 ),
             )
+            if eff_dry:
+                self._record_universal_dry_run_result("ParticleBurst", res)
+            return res
 
         def fire_selected_emitter(
             self,
@@ -26233,22 +26379,48 @@ def _qt_types():
                 self.refresh_scene_inspector()
             return res
 
-        def apply_shader_preset(self) -> dict[str, Any] | None:
+        def apply_shader_preset(self, *, dry_run: bool | None = None) -> dict[str, Any] | None:
             preset = str(self.shader_preset_combo.currentData() or "crisp_pixel")
-            return self._run_mutation("set_shader_preset", lambda: self.client.set_shader_preset(preset))
+            eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
+            res = self._run_mutation(
+                "set_shader_preset",
+                lambda: self.client.set_shader_preset(preset, dry_run=True if eff_dry else None),
+            )
+            if eff_dry:
+                self._record_universal_dry_run_result(f"ShaderPreset ({preset})", res)
+            return res
 
-        def load_night_bloom_shader(self, shader_path: str | Path | None = None) -> dict[str, Any] | None:
+        def load_night_bloom_shader(
+            self,
+            shader_path: str | Path | None = None,
+            *,
+            dry_run: bool | None = None,
+        ) -> dict[str, Any] | None:
             repo_root = Path(__file__).resolve().parent.parent
             target = Path(shader_path) if shader_path is not None else (
                 repo_root / "examples" / "rebirth_showcase_kit" / "shaders" / "night_stadium_bloom.glsl"
             )
-            res = self._run_mutation("set_custom_shader", lambda: self.client.set_custom_shader(path=target))
+            eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
+            res = self._run_mutation(
+                "set_custom_shader",
+                lambda: self.client.set_custom_shader(path=target, dry_run=True if eff_dry else None),
+            )
+            if eff_dry:
+                self._record_universal_dry_run_result(f"CustomShader ({target.name})", res)
+                return res
             if res is not None:
                 self.refresh_telemetry()
             return res
 
-        def clear_custom_shader(self) -> dict[str, Any] | None:
-            res = self._run_mutation("clear_custom_shader", self.client.clear_custom_shader)
+        def clear_custom_shader(self, *, dry_run: bool | None = None) -> dict[str, Any] | None:
+            eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
+            res = self._run_mutation(
+                "clear_custom_shader",
+                lambda: self.client.clear_custom_shader(dry_run=True if eff_dry else None),
+            )
+            if eff_dry:
+                self._record_universal_dry_run_result("ClearCustomShader", res)
+                return res
             if res is not None:
                 self.refresh_telemetry()
             return res
@@ -26447,8 +26619,15 @@ def _qt_types():
                 "keyframes": added,
             }
 
-        def reset_profiler_metrics(self) -> dict[str, Any] | None:
-            res = self._run_mutation("reset_profiler_metrics", self.client.reset_profiler_metrics)
+        def reset_profiler_metrics(self, *, dry_run: bool | None = None) -> dict[str, Any] | None:
+            eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
+            res = self._run_mutation(
+                "reset_profiler_metrics",
+                lambda: self.client.reset_profiler_metrics(dry_run=True if eff_dry else None),
+            )
+            if eff_dry:
+                self._record_universal_dry_run_result("ResetProfiler", res)
+                return res
             if res is not None:
                 self.refresh_telemetry()
             return res
@@ -26499,14 +26678,26 @@ def _qt_types():
                 self.refresh_scene_inspector()
             return res
 
-        def clear_camera_override(self) -> dict[str, Any] | None:
-            res = self._run_mutation("clear_camera_override", self.client.clear_camera_override)
+        def clear_camera_override(self, *, dry_run: bool | None = None) -> dict[str, Any] | None:
+            eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
+            res = self._run_mutation(
+                "clear_camera_override",
+                lambda: self.client.clear_camera_override(dry_run=True if eff_dry else None),
+            )
+            if eff_dry:
+                self._record_universal_dry_run_result("ClearCamera", res)
+                return res
             if res is not None:
                 self._set_camera_inputs(1.0, 0.0, 0.0)
                 self.refresh_scene_inspector()
             return res
 
-        def apply_pitch_zone(self) -> dict[str, Any] | None:
+        def apply_pitch_zone(
+            self,
+            *,
+            priority: int | None = None,
+            dry_run: bool | None = None,
+        ) -> dict[str, Any] | None:
             zid = self.zone_id_edit.text().strip() or "custom_box_zone"
             x0 = self.zone_min_x_spin.value()
             x1 = max(x0, self.zone_max_x_spin.value())
@@ -26514,6 +26705,8 @@ def _qt_types():
             y1 = max(y0, self.zone_max_y_spin.value())
             arch = str(self.boss_archetype_combo.currentData() or "overdrive_aura")
             eid = self.emitter_combo.currentData()
+            eff_prio = self.zone_priority_spin.value() if priority is None else int(priority)
+            eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
             res = self._run_mutation(
                 "set_pitch_zone",
                 lambda: self.client.set_pitch_zone(
@@ -26524,14 +26717,26 @@ def _qt_types():
                     y1,
                     archetype=arch,
                     emitter_id=str(eid) if eid else None,
+                    priority=eff_prio if (eff_prio != 0 or priority is not None) else None,
+                    dry_run=True if eff_dry else None,
                 ),
             )
+            if eff_dry:
+                self._record_universal_dry_run_result(f"PitchZone ({zid})", res)
+                return res
             if res is not None:
                 self.refresh_scene_inspector()
             return res
 
-        def clear_pitch_zones(self) -> dict[str, Any] | None:
-            res = self._run_mutation("clear_pitch_zones", self.client.clear_pitch_zones)
+        def clear_pitch_zones(self, *, dry_run: bool | None = None) -> dict[str, Any] | None:
+            eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
+            res = self._run_mutation(
+                "clear_pitch_zones",
+                lambda: self.client.clear_pitch_zones(dry_run=True if eff_dry else None),
+            )
+            if eff_dry:
+                self._record_universal_dry_run_result("ClearPitchZones", res)
+                return res
             if res is not None:
                 self.refresh_scene_inspector()
             return res
@@ -26727,8 +26932,15 @@ def _qt_types():
             if chosen:
                 self.import_fx_scene_from_path(chosen)
 
-        def reset_fx_scene(self) -> dict[str, Any] | None:
-            res = self._run_mutation("reset_fx_scene", self.client.reset_fx_scene)
+        def reset_fx_scene(self, *, dry_run: bool | None = None) -> dict[str, Any] | None:
+            eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
+            res = self._run_mutation(
+                "reset_fx_scene",
+                lambda: self.client.reset_fx_scene(dry_run=True if eff_dry else None),
+            )
+            if eff_dry:
+                self._record_universal_dry_run_result("ResetFXScene", res)
+                return res
             if res is not None:
                 self.last_boss_banner = None
                 self._set_camera_inputs(1.0, 0.0, 0.0)
@@ -26770,12 +26982,24 @@ def _qt_types():
                         finally:
                             self.render_layer_preset_combo.blockSignals(False)
 
-        def apply_render_layer_preset(self, preset: str | None = None) -> dict[str, Any] | None:
+        def apply_render_layer_preset(
+            self,
+            preset: str | None = None,
+            *,
+            dry_run: bool | None = None,
+        ) -> dict[str, Any] | None:
             eff_preset = str(preset or self.render_layer_preset_combo.currentData() or "full")
+            eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
             res = self._run_mutation(
                 "set_render_layers",
-                lambda: self.client.set_render_layers(preset=eff_preset),
+                lambda: self.client.set_render_layers(
+                    preset=eff_preset,
+                    dry_run=True if eff_dry else None,
+                ),
             )
+            if eff_dry:
+                self._record_universal_dry_run_result(f"RenderLayers ({eff_preset})", res)
+                return res
             if res is not None:
                 if isinstance(res.get("render_layers"), dict):
                     self._set_render_layer_inputs(res["render_layers"])
@@ -26849,7 +27073,9 @@ def _qt_types():
             shockwaves: bool | None = None,
             weather: bool | None = None,
             custom_shader: bool | None = None,
+            dry_run: bool | None = None,
         ) -> dict[str, Any] | None:
+            eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
             payload = {
                 "lights": self.layer_lights_check.isChecked() if lights is None else bool(lights),
                 "particles": self.layer_particles_check.isChecked() if particles is None else bool(particles),
@@ -26859,7 +27085,16 @@ def _qt_types():
                     self.layer_custom_shader_check.isChecked() if custom_shader is None else bool(custom_shader)
                 ),
             }
-            res = self._run_mutation("set_render_layers", lambda: self.client.set_render_layers(**payload))
+            res = self._run_mutation(
+                "set_render_layers",
+                lambda: self.client.set_render_layers(
+                    **payload,
+                    dry_run=True if eff_dry else None,
+                ),
+            )
+            if eff_dry:
+                self._record_universal_dry_run_result("RenderLayers", res)
+                return res
             if res is not None:
                 if isinstance(res.get("render_layers"), dict):
                     self._set_render_layer_inputs(res["render_layers"])
@@ -26891,8 +27126,14 @@ def _qt_types():
                 parts.append(f"JA: {ja}")
             return " | ".join(parts)
 
-        def trigger_boss_preset(self, archetype: str) -> dict[str, Any] | None:
+        def trigger_boss_preset(
+            self,
+            archetype: str,
+            *,
+            dry_run: bool | None = None,
+        ) -> dict[str, Any] | None:
             arch = str(archetype or "overdrive_aura")
+            eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
             idx = self.boss_archetype_combo.findData(arch)
             if idx >= 0:
                 self.boss_archetype_combo.setCurrentIndex(idx)
@@ -26901,7 +27142,10 @@ def _qt_types():
                 self.boss_banner_label.setText("Disconnected: connect to trigger Boss-Moment & Weather presets.")
                 return None
             try:
-                res = self.client.trigger_boss_moment(arch)
+                res = self.client.trigger_boss_moment(arch, dry_run=True if eff_dry else None)
+                if eff_dry:
+                    self._record_universal_dry_run_result(f"BossMoment ({arch})", res)
+                    return res
                 banner = res.get("banner") if isinstance(res.get("banner"), dict) else SUPERVISORY_BOSS_ARCHETYPE_BANNERS.get(arch)
                 self.last_boss_banner = {"archetype": arch, "banner": dict(banner or {})}
                 banner_text = self._format_boss_banner_text(arch, banner)
@@ -26914,6 +27158,11 @@ def _qt_types():
             except SupervisoryRpcError as exc:
                 self.last_error_text = str(exc)
                 self.status_label.setText(str(exc))
+                if eff_dry:
+                    self._record_universal_dry_run_result(f"BossMoment ({arch})", None)
+                    if exc.is_original_locked_out:
+                        self._sync_controls_lock_state(connected=True, locked=True)
+                    return None
                 if exc.is_original_locked_out:
                     self.last_boss_banner = None
                     self._sync_controls_lock_state(connected=True, locked=True)
