@@ -3646,4 +3646,272 @@ inline ClassicPasswordModalDecorView build_classic_password_modal_decor_view(
     return out;
 }
 
+struct ClassicModBrowserAudioSummaryView {
+    bool right_to_left = false;
+    bool has_wav_pack = false;
+    bool original_locked = false;
+    bool custom_shader_active = false;
+    std::size_t wav_cue_count = 0u;
+    std::wstring audio_source_badge{};
+    std::wstring active_shader_badge{};
+};
+
+inline std::wstring classic_shader_filename_stem_wide(std::string_view shader_path) {
+    if (shader_path.empty()) {
+        return {};
+    }
+    const std::filesystem::path p = std::filesystem::u8path(std::string(shader_path));
+    std::string stem = p.stem().generic_u8string();
+    if (stem.empty()) {
+        stem = p.filename().generic_u8string();
+    }
+    return classic_story_utf8_to_wide(stem);
+}
+
+inline ClassicModBrowserAudioSummaryView build_classic_mod_browser_audio_summary_view(
+    const ClassicAudioMixer& mixer,
+    const ClassicHostFoundationRuntime& foundation,
+    ClassicLanguage lang) {
+    ClassicModBrowserAudioSummaryView out{};
+    const bool rtl = is_classic_rtl(lang);
+    const auto ltr_wrap = [rtl](std::wstring txt) -> std::wstring {
+        return rtl ? (L"\u202A" + txt + L"\u202C") : txt;
+    };
+    out.right_to_left = rtl;
+    out.original_locked = foundation.original_rules_locked();
+
+    const auto pack_info = mixer.loaded_pack_info();
+    out.has_wav_pack = pack_info.has_value();
+    if (pack_info) {
+        out.wav_cue_count = pack_info->overridden_cues.size();
+        const std::wstring cue_s = ltr_wrap(std::to_wstring(out.wav_cue_count));
+        out.audio_source_badge = std::wstring(classic_cutin_pick(
+            lang,
+            L"Audio: WAV Pack (",
+            L"\u0627\u0644\u0635\u0648\u062A: \u062D\u0632\u0645\u0629 WAV (",
+            L"\u97F3\u58F0: WAV\u30D1\u30C3\u30AF (")) +
+            cue_s +
+            std::wstring(classic_cutin_pick(
+                lang,
+                L" cues)",
+                L" \u0645\u0642\u0627\u0637\u0639)",
+                L"\u66F2)"));
+    } else {
+        out.audio_source_badge = std::wstring(classic_cutin_pick(
+            lang,
+            L"Audio: 4-Ch NES Synth",
+            L"\u0627\u0644\u0635\u0648\u062A: \u0645\u0648\u0644\u0651\u062F NES \u202A4\u202C \u0642\u0646\u0648\u0627\u062A",
+            L"\u97F3\u58F0: 4ch NES\u30B7\u30F3\u30BB"));
+    }
+
+    const auto& sstat = foundation.custom_shader_status();
+    std::string active_glsl_path{};
+    if (!out.original_locked && foundation.is_initialized()) {
+        if (sstat.active && !sstat.path.empty()) {
+            out.custom_shader_active = true;
+            active_glsl_path = sstat.path;
+        } else if (const auto snap = foundation.active_mod_snapshot();
+                   snap && snap->custom_glsl_source.has_value() && !snap->custom_glsl_relative_path.empty()) {
+            out.custom_shader_active = true;
+            active_glsl_path = snap->custom_glsl_relative_path;
+        }
+    }
+    if (out.original_locked) {
+        out.active_shader_badge = std::wstring(classic_cutin_pick(
+            lang,
+            L"GLSL: Locked (Original)",
+            L"\u0627\u0644\u0645\u0638\u0647\u0631: \u0645\u0642\u0641\u0644 (\u0623\u0635\u0644\u064A)",
+            L"\u30B7\u30A7\u30FC\u30C0\u30FC: \u539F\u4F5C\u56FA\u5B9A"));
+    } else if (out.custom_shader_active) {
+        const std::wstring stem = ltr_wrap(classic_shader_filename_stem_wide(active_glsl_path));
+        out.active_shader_badge = std::wstring(classic_cutin_pick(
+            lang,
+            L"GLSL: ",
+            L"\u0645\u0638\u0644\u0651\u0644: ",
+            L"\u30B7\u30A7\u30FC\u30C0\u30FC: ")) + stem;
+    } else {
+        out.active_shader_badge = std::wstring(classic_cutin_pick(
+            lang,
+            L"GLSL: Built-in Preset",
+            L"\u0627\u0644\u0645\u0638\u0647\u0631: \u0642\u064A\u0627\u0633\u064A",
+            L"\u30B7\u30A7\u30FC\u30C0\u30FC: \u6A19\u6E96"));
+    }
+    return out;
+}
+
+struct ClassicModPackCardInspectDecor {
+    std::size_t validated_shader_count = 0u;
+    bool has_audio_pack = false;
+    std::wstring shader_count_badge{};
+    std::wstring audio_badge{};
+};
+
+inline ClassicModPackCardInspectDecor build_classic_mod_pack_card_inspect_decor(
+    const std::filesystem::path& pack_dir,
+    ClassicLanguage lang) {
+    ClassicModPackCardInspectDecor out{};
+    const bool rtl = is_classic_rtl(lang);
+    const auto ltr_wrap = [rtl](std::wstring txt) -> std::wstring {
+        return rtl ? (L"\u202A" + txt + L"\u202C") : txt;
+    };
+    if (pack_dir.empty()) {
+        return out;
+    }
+    std::error_code ec;
+    out.has_audio_pack =
+        std::filesystem::is_regular_file(pack_dir / "audio_pack.json", ec) ||
+        std::filesystem::is_regular_file(pack_dir / "audio" / "audio_pack.json", ec);
+    if (out.has_audio_pack) {
+        out.audio_badge = std::wstring(classic_cutin_pick(
+            lang,
+            L"WAV Audio",
+            L"\u0635\u0648\u062A WAV",
+            L"WAV\u97F3\u58F0"));
+    }
+    for (const auto& sh : discover_validated_mod_shaders(pack_dir)) {
+        if (sh.valid) {
+            ++out.validated_shader_count;
+        }
+    }
+    if (out.validated_shader_count > 0u) {
+        const std::wstring cnt_s = ltr_wrap(std::to_wstring(out.validated_shader_count));
+        switch (lang) {
+        case ClassicLanguage::arabic:
+            out.shader_count_badge = cnt_s + L" " +
+                (out.validated_shader_count == 1u ? L"\u0645\u0638\u0644\u0651\u0644" : L"\u0645\u0638\u0644\u0651\u0644\u0627\u062A");
+            break;
+        case ClassicLanguage::japanese:
+            out.shader_count_badge = cnt_s + L"\u30B7\u30A7\u30FC\u30C0\u30FC";
+            break;
+        case ClassicLanguage::english:
+        default:
+            out.shader_count_badge = cnt_s +
+                (out.validated_shader_count == 1u ? L" Shader" : L" Shaders");
+            break;
+        }
+    }
+    return out;
+}
+
+struct ClassicModShaderCycleResult {
+    bool switched = false;
+    bool suppressed_original = false;
+    std::string shader_name{};
+    std::wstring toast_label{};
+    std::vector<std::string> available_shaders{};
+};
+
+inline std::vector<std::string> collect_sorted_valid_mod_shader_names(
+    const std::filesystem::path& pack_root) {
+    std::vector<std::string> names;
+    if (pack_root.empty()) {
+        return names;
+    }
+    for (const auto& entry : discover_validated_mod_shaders(pack_root)) {
+        if (entry.valid && !entry.name.empty()) {
+            names.push_back(entry.name);
+        }
+    }
+    std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+    return names;
+}
+
+inline std::wstring format_classic_custom_shader_toast(
+    std::string_view shader_name,
+    ClassicLanguage lang) {
+    const bool rtl = is_classic_rtl(lang);
+    const std::wstring stem = classic_shader_filename_stem_wide(shader_name);
+    const std::wstring shown = rtl ? (L"\u202A" + stem + L"\u202C") : stem;
+    return std::wstring(classic_cutin_pick(
+        lang,
+        L"Shader: ",
+        L"\u0627\u0644\u0645\u0638\u0644\u0651\u0644: ",
+        L"\u63CF\u753B: ")) + shown;
+}
+
+inline ClassicModShaderCycleResult apply_classic_mod_custom_shader_by_name(
+    ClassicHostFoundationRuntime& foundation,
+    const std::filesystem::path& pack_root,
+    std::string_view shader_name,
+    ClassicLanguage lang) {
+    ClassicModShaderCycleResult out{};
+    if (!foundation.is_initialized()) {
+        return out;
+    }
+    if (foundation.original_rules_locked()) {
+        out.suppressed_original = true;
+        return out;
+    }
+    out.available_shaders = collect_sorted_valid_mod_shader_names(pack_root);
+    if (out.available_shaders.empty() || foundation.supervisory_bridge() == nullptr) {
+        return out;
+    }
+    std::string_view req_stem = shader_name;
+    if (req_stem.size() > 5u && req_stem.compare(req_stem.size() - 5u, 5u, ".glsl") == 0) {
+        req_stem.remove_suffix(5u);
+    }
+    const auto it = std::find_if(
+        out.available_shaders.begin(),
+        out.available_shaders.end(),
+        [req_stem](const std::string& candidate) {
+            std::string_view cs = candidate;
+            if (cs.size() > 5u && cs.compare(cs.size() - 5u, 5u, ".glsl") == 0) {
+                cs.remove_suffix(5u);
+            }
+            return cs == req_stem;
+        });
+    if (it == out.available_shaders.end()) {
+        return out;
+    }
+    const std::string rpc =
+        std::string("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"set_custom_shader\",\"params\":{\"shader_name\":") +
+        classic_json_escape_string(*it) +
+        "}}";
+    const std::string reply = foundation.supervisory_bridge()->process_json_rpc_line(rpc);
+    (void)foundation.poll_supervisory();
+    if (reply.find("\"error\"") != std::string::npos || !foundation.custom_shader_status().active) {
+        return out;
+    }
+    out.switched = true;
+    out.shader_name = *it;
+    out.toast_label = format_classic_custom_shader_toast(out.shader_name, lang);
+    return out;
+}
+
+inline ClassicModShaderCycleResult cycle_classic_mod_custom_shader(
+    ClassicHostFoundationRuntime& foundation,
+    const std::filesystem::path& pack_root,
+    ClassicLanguage lang) {
+    ClassicModShaderCycleResult out{};
+    if (!foundation.is_initialized()) {
+        return out;
+    }
+    if (foundation.original_rules_locked()) {
+        out.suppressed_original = true;
+        return out;
+    }
+    out.available_shaders = collect_sorted_valid_mod_shader_names(pack_root);
+    if (out.available_shaders.empty() || foundation.supervisory_bridge() == nullptr) {
+        return out;
+    }
+    std::string active_stem;
+    if (foundation.custom_shader_status().active && !foundation.custom_shader_status().path.empty()) {
+        active_stem = std::filesystem::u8path(foundation.custom_shader_status().path).stem().generic_u8string();
+    }
+    std::size_t next_idx = 0u;
+    for (std::size_t i = 0u; i < out.available_shaders.size(); ++i) {
+        std::string_view cs = out.available_shaders[i];
+        if (cs.size() > 5u && cs.compare(cs.size() - 5u, 5u, ".glsl") == 0) {
+            cs.remove_suffix(5u);
+        }
+        if (cs == active_stem) {
+            next_idx = (i + 1u) % out.available_shaders.size();
+            break;
+        }
+    }
+    return apply_classic_mod_custom_shader_by_name(
+        foundation, pack_root, out.available_shaders[next_idx], lang);
+}
+
 } // namespace captain

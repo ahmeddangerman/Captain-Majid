@@ -79,7 +79,7 @@ struct Options {
     fs::path pack;
     std::optional<fs::path> resume,watch,distance,velocity,record,render,restart_provider,password_content;
     std::optional<fs::path> sprite_pack,chr_rom,audio_pack,story_pack,trigger_pack,save_dir,mod_pack;
-    std::optional<std::string> shader,difficulty;
+    std::optional<std::string> shader,mod_shader,difficulty;
     std::optional<std::uint64_t> replay_sequence;
     std::uint32_t seed=3;
     int width=960;
@@ -343,6 +343,7 @@ Options parse(int argc,char** argv) {
         else if(option=="--save-dir" && !result.save_dir)result.save_dir=fs::u8path(value);
         else if(option=="--mod-pack" && !result.mod_pack)result.mod_pack=fs::u8path(value);
         else if(option=="--shader" && !result.shader)result.shader=std::string(value);
+        else if(option=="--mod-shader" && !result.mod_shader)result.mod_shader=std::string(value);
         else if(option=="--difficulty" && !result.difficulty)result.difficulty=std::string(value);
         else if(option=="--preview-cutin-beat" && !result.cutin_preview) {
             result.cutin_preview=parse_classic_duel_cutin_beat(value);
@@ -967,6 +968,13 @@ void init_classic_sdl_foundation(Match& match,const Options& options) {
     }
     if(options.boss_moment_preview || options.goal_flash_preview) {
         soft_clamp_classic_showcase_lighting(match.foundation);
+    }
+    if(options.mod_shader && options.mod_pack && !match.foundation.original_rules_locked()) {
+        const auto mres=apply_classic_mod_custom_shader_by_name(
+            match.foundation,*options.mod_pack,*options.mod_shader,match.language);
+        if(mres.switched) {
+            match.extras.trigger_action_toast(ClassicEventToastKind::shader_switched,mres.toast_label);
+        }
     }
 }
 
@@ -4735,7 +4743,7 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         const std::string active_id=match.mod_manager.has_mod() ? match.mod_manager.manifest().pack_id : std::string{};
         const auto def_card=mb.classic_default_card(active_id,match.language);
         {
-            const int dy=by+34,dh=26;
+            const int dy=by+33,dh=24;
             fill(renderer,bx+16,dy,bw-32,dh,def_card.is_active ? SDL_Color{20,66,52,255} : SDL_Color{22,42,56,255});
             outline(renderer,{bx+16,dy,bw-32,dh},
                     def_card.is_active ? SDL_Color{96,214,152,255} : SDL_Color{72,96,112,255});
@@ -4748,22 +4756,47 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             outline(renderer,{badge_x,dy+3,badge_w,dh-6},
                     def_card.is_active ? SDL_Color{130,240,180,255} : SDL_Color{96,124,140,255});
             cache.draw_label(renderer,def_card.status_badge,"CLASSIC DEFAULTS",
-                             badge_x+3,dy+5,badge_w-6,dh-10,10,
+                             badge_x+3,dy+4,badge_w-6,dh-8,10,
                              def_card.is_active ? SDL_Color{196,255,220,255} : SDL_Color{180,204,212,255},
                              true,rtl,true,false);
             cache.draw_label(renderer,def_card.title_line+L" \u00B7 "+def_card.meta_line,"Classic Defaults",
-                             txt_x,dy+5,txt_w,dh-10,11,paper,def_card.is_active,rtl,false,false);
+                             txt_x,dy+4,txt_w,dh-8,11,paper,def_card.is_active,rtl,false,false);
+        }
+        {
+            const auto asummary=build_classic_mod_browser_audio_summary_view(
+                match.audio_mixer,match.foundation,match.language);
+            const int sy=by+60,sh=21,sgap=6;
+            const int sw=(bw-32-sgap)/2;
+            const int ax=rtl ? (bx+16+sw+sgap) : (bx+16);
+            const int gx=rtl ? (bx+16) : (bx+16+sw+sgap);
+            fill(renderer,ax,sy,sw,sh,
+                 asummary.has_wav_pack ? SDL_Color{44,32,76,255} : SDL_Color{18,48,66,255});
+            outline(renderer,{ax,sy,sw,sh},
+                    asummary.has_wav_pack ? SDL_Color{186,154,242,255} : SDL_Color{96,184,220,255});
+            cache.draw_label(renderer,asummary.audio_source_badge,ascii_text(asummary.audio_source_badge),
+                             ax+6,sy+2,sw-12,sh-4,10,
+                             asummary.has_wav_pack ? SDL_Color{228,210,255,255} : SDL_Color{188,236,255,255},
+                             true,rtl,true,false);
+            fill(renderer,gx,sy,sw,sh,
+                 asummary.custom_shader_active ? SDL_Color{22,64,52,255} : SDL_Color{24,42,58,255});
+            outline(renderer,{gx,sy,sw,sh},
+                    asummary.custom_shader_active ? SDL_Color{110,235,168,255} : (asummary.original_locked ? gold : SDL_Color{88,124,144,255}));
+            cache.draw_label(renderer,asummary.active_shader_badge,ascii_text(asummary.active_shader_badge),
+                             gx+6,sy+2,sw-12,sh-4,10,
+                             asummary.custom_shader_active ? SDL_Color{196,255,220,255} : (asummary.original_locked ? gold : SDL_Color{194,216,226,255}),
+                             true,rtl,true,false);
         }
         const auto& entries=mb.entries();
         if(entries.empty()) {
             cache.draw_label(renderer,mb.empty_hint_text(match.language),"No mod packs found",
-                             bx+20,by+100,bw-40,40,14,paper,false,rtl,true,true);
+                             bx+20,by+108,bw-40,40,14,paper,false,rtl,true,true);
         } else {
             const std::size_t first=mb.cursor()>=3u ? std::min<std::size_t>(mb.cursor()-3u,entries.size()-1u) : 0u;
-            const int row_h=54;
+            const int row_h=49;
             for(std::size_t idx=first;idx<entries.size() && idx<first+4u;++idx) {
-                const int ry=by+64+static_cast<int>(idx-first)*row_h;
+                const int ry=by+85+static_cast<int>(idx-first)*row_h;
                 const auto card=mb.pack_card_view(idx,active_id,match.language);
+                const auto inspect=build_classic_mod_pack_card_inspect_decor(entries[idx].pack_dir,match.language);
                 const bool sel=card.selected;
                 fill(renderer,bx+16,ry,bw-32,row_h-4,sel ? SDL_Color{34,74,94,255} : SDL_Color{22,46,62,255});
                 outline(renderer,{bx+16,ry,bw-32,row_h-4},
@@ -4772,32 +4805,47 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                 const int badge_x=rtl ? (bx+20) : (bx+bw-20-badge_w);
                 const int tx=rtl ? (badge_x+badge_w+8) : (bx+22);
                 const int tw=std::max(80,bw-52-badge_w);
-                fill(renderer,badge_x,ry+4,badge_w,18,
+                fill(renderer,badge_x,ry+3,badge_w,17,
                      card.is_active ? SDL_Color{22,88,64,255} : SDL_Color{28,54,72,255});
-                outline(renderer,{badge_x,ry+4,badge_w,18},
+                outline(renderer,{badge_x,ry+3,badge_w,17},
                         card.is_active ? SDL_Color{110,235,168,255} : SDL_Color{96,124,140,255});
                 cache.draw_label(renderer,card.status_badge,ascii_text(card.status_badge),
-                                 badge_x+3,ry+5,badge_w-6,16,10,
+                                 badge_x+3,ry+4,badge_w-6,15,9,
                                  card.is_active ? SDL_Color{188,255,214,255} : SDL_Color{185,208,214,255},
                                  true,rtl,true,false);
                 const auto title_txt=classic_menu_item_text(card.title_line,sel,match.language);
                 cache.draw_label(renderer,title_txt,entries[idx].pack_id,
-                                 tx,ry+2,tw,16,12,sel ? gold : paper,sel || card.is_active,rtl,false,false);
+                                 tx,ry+2,tw,15,11,sel ? gold : paper,sel || card.is_active,rtl,false,false);
                 cache.draw_label(renderer,card.meta_line,ascii_text(card.meta_line),
-                                 tx,ry+17,tw,14,10,SDL_Color{178,214,196,255},false,rtl,false,false);
-                const int cap_count=static_cast<int>(std::min<std::size_t>(card.capability_badges.size(),6u));
+                                 tx,ry+15,tw,13,9,SDL_Color{178,214,196,255},false,rtl,false,false);
+                struct CapPill { std::wstring label; int tone; };
+                std::vector<CapPill> pills;
+                if(!inspect.shader_count_badge.empty())pills.push_back({inspect.shader_count_badge,1});
+                if(!inspect.audio_badge.empty())pills.push_back({inspect.audio_badge,2});
+                for(const auto& b:card.capability_badges) {
+                    if(pills.size()>=6u)break;
+                    pills.push_back({b,0});
+                }
+                const int cap_count=static_cast<int>(pills.size());
                 if(cap_count>0) {
-                    constexpr int cap_gap=4,cap_h=17;
-                    const int cap_w=std::min(74,(bw-48-cap_gap*(cap_count-1))/cap_count);
+                    constexpr int cap_gap=4,cap_h=15;
+                    const int cap_w=std::min(76,(bw-48-cap_gap*(cap_count-1))/cap_count);
                     for(int ci=0;ci<cap_count;++ci) {
                         const int px_cap=rtl
                             ? (bx+bw-22-cap_w-ci*(cap_w+cap_gap))
                             : (bx+22+ci*(cap_w+cap_gap));
-                        fill(renderer,px_cap,ry+31,cap_w,cap_h,SDL_Color{20,56,70,255});
-                        outline(renderer,{px_cap,ry+31,cap_w,cap_h},SDL_Color{112,174,186,255});
-                        cache.draw_label(renderer,card.capability_badges[static_cast<std::size_t>(ci)],"Cap",
-                                         px_cap+2,ry+32,cap_w-4,cap_h-2,10,
-                                         SDL_Color{196,238,232,255},true,rtl,true,false);
+                        const int tone=pills[static_cast<std::size_t>(ci)].tone;
+                        const SDL_Color pbg=(tone==1) ? SDL_Color{48,42,18,255}
+                            : ((tone==2) ? SDL_Color{44,32,76,255} : SDL_Color{20,56,70,255});
+                        const SDL_Color pbd=(tone==1) ? gold
+                            : ((tone==2) ? SDL_Color{186,154,242,255} : SDL_Color{112,174,186,255});
+                        const SDL_Color pfg=(tone==1) ? gold
+                            : ((tone==2) ? SDL_Color{228,210,255,255} : SDL_Color{196,238,232,255});
+                        fill(renderer,px_cap,ry+29,cap_w,cap_h,pbg);
+                        outline(renderer,{px_cap,ry+29,cap_w,cap_h},pbd);
+                        cache.draw_label(renderer,pills[static_cast<std::size_t>(ci)].label,"Cap",
+                                         px_cap+2,ry+30,cap_w-4,cap_h-2,9,
+                                         pfg,true,rtl,true,false);
                     }
                 }
             }
@@ -6707,9 +6755,20 @@ int play(const Options& options,Match& match) {
                 } else if(scancode==SDL_SCANCODE_F3) {
                     match.debug_overlay=!match.debug_overlay;
                 } else if(scancode==SDL_SCANCODE_F6) {
-                    match.extras.cycle_shader();
-                    match.extras.notify_shader_switched(match.language);
-                    ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer);
+                    if((SDL_GetModState() & KMOD_SHIFT)!=0) {
+                        if(!match.foundation.original_rules_locked()) {
+                            const fs::path pack_root=match.mod_manager.has_mod() ? match.mod_manager.mod_root() : fs::path{};
+                            const auto cyc=cycle_classic_mod_custom_shader(match.foundation,pack_root,match.language);
+                            if(cyc.switched) {
+                                match.extras.trigger_action_toast(ClassicEventToastKind::shader_switched,cyc.toast_label);
+                                ClassicAudioEventRouter::play_menu_confirm(match.audio_mixer);
+                            }
+                        }
+                    } else {
+                        match.extras.cycle_shader();
+                        match.extras.notify_shader_switched(match.language);
+                        ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer);
+                    }
                 } else if(scancode==SDL_SCANCODE_F8) {
                     if(match.extras.is_rewinding()) {
                         if(auto live=match.extras.stop_instant_replay())match.state=*live;

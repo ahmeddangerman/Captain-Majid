@@ -2761,29 +2761,45 @@ void render_classic_mod_browser_overlay(HDC dc,const App& app,ClassicLanguage la
  }
  const auto def_card=mb.classic_default_card(app.mod_manager.has_mod() ? app.mod_manager.manifest().pack_id : std::string{},language);
  {
-  const int dy=by+46,dh=34;
+  const int dy=by+44,dh=30;
   fill(dc,bx+22,dy,bw-44,dh,def_card.is_active ? RGB(20,66,52) : RGB(22,42,56));
   outline(dc,bx+22,dy,bw-44,dh,def_card.is_active ? RGB(96,214,152) : RGB(72,96,112),1);
   constexpr int badge_w=156;
   const int badge_x=rtl ? (bx+28) : (bx+bw-28-badge_w);
   const int txt_x=rtl ? (badge_x+badge_w+8) : (bx+30);
   const int txt_w=std::max(100,bw-68-badge_w);
-  fill(dc,badge_x,dy+5,badge_w,dh-10,def_card.is_active ? RGB(24,96,72) : RGB(30,54,70));
-  outline(dc,badge_x,dy+5,badge_w,dh-10,def_card.is_active ? RGB(130,240,180) : RGB(96,124,140),1);
-  label(dc,def_card.status_badge,badge_x+4,dy+8,badge_w-8,dh-16,12,
+  fill(dc,badge_x,dy+4,badge_w,dh-8,def_card.is_active ? RGB(24,96,72) : RGB(30,54,70));
+  outline(dc,badge_x,dy+4,badge_w,dh-8,def_card.is_active ? RGB(130,240,180) : RGB(96,124,140),1);
+  label(dc,def_card.status_badge,badge_x+4,dy+7,badge_w-8,dh-14,12,
         def_card.is_active ? RGB(196,255,220) : RGB(180,204,212),true,centered,true);
-  label(dc,def_card.title_line+L" \u00B7 "+def_card.meta_line,txt_x,dy+8,txt_w,dh-16,13,paper,def_card.is_active,aligned,true);
+  label(dc,def_card.title_line+L" \u00B7 "+def_card.meta_line,txt_x,dy+7,txt_w,dh-14,13,paper,def_card.is_active,aligned,true);
+ }
+ {
+  const auto asummary=build_classic_mod_browser_audio_summary_view(app.audio_mixer,app.foundation,language);
+  const int sy=by+78,sh=26,sgap=8;
+  const int sw=(bw-44-sgap)/2;
+  const int ax=rtl ? (bx+22+sw+sgap) : (bx+22);
+  const int gx=rtl ? (bx+22) : (bx+22+sw+sgap);
+  fill(dc,ax,sy,sw,sh,asummary.has_wav_pack ? RGB(44,32,76) : RGB(18,48,66));
+  outline(dc,ax,sy,sw,sh,asummary.has_wav_pack ? RGB(186,154,242) : RGB(96,184,220),1);
+  label(dc,asummary.audio_source_badge,ax+8,sy+4,sw-16,sh-8,12,
+        asummary.has_wav_pack ? RGB(228,210,255) : RGB(188,236,255),true,centered,true);
+  fill(dc,gx,sy,sw,sh,asummary.custom_shader_active ? RGB(22,64,52) : RGB(24,42,58));
+  outline(dc,gx,sy,sw,sh,asummary.custom_shader_active ? RGB(110,235,168) : (asummary.original_locked ? gold : RGB(88,124,144)),1);
+  label(dc,asummary.active_shader_badge,gx+8,sy+4,sw-16,sh-8,12,
+        asummary.custom_shader_active ? RGB(196,255,220) : (asummary.original_locked ? gold : RGB(194,216,226)),true,centered,true);
  }
  const auto& entries=mb.entries();
  const std::string active_id=app.mod_manager.has_mod() ? app.mod_manager.manifest().pack_id : std::string{};
  if(entries.empty()) {
-  label(dc,mb.empty_hint_text(language),bx+28,by+140,bw-56,48,16,paper,false,centered,true);
+  label(dc,mb.empty_hint_text(language),bx+28,by+145,bw-56,48,16,paper,false,centered,true);
  } else {
   const std::size_t first=mb.cursor()>=3u ? std::min<std::size_t>(mb.cursor()-3u,entries.size()-1u) : 0u;
-  const int row_h=72;
+  const int row_h=68;
   for(std::size_t idx=first;idx<entries.size() && idx<first+4u;++idx) {
-   const int ry=by+88+static_cast<int>(idx-first)*row_h;
+   const int ry=by+110+static_cast<int>(idx-first)*row_h;
    const auto card=mb.pack_card_view(idx,active_id,language);
+   const auto inspect=build_classic_mod_pack_card_inspect_decor(entries[idx].pack_dir,language);
    const bool sel=card.selected;
    fill(dc,bx+22,ry,bw-44,row_h-6,sel ? RGB(34,74,94) : RGB(22,46,62));
    outline(dc,bx+22,ry,bw-44,row_h-6,sel ? gold : (card.is_active ? RGB(96,214,152) : RGB(68,94,110)),sel ? 2 : 1);
@@ -2791,24 +2807,37 @@ void render_classic_mod_browser_overlay(HDC dc,const App& app,ClassicLanguage la
    const int badge_x=rtl ? (bx+28) : (bx+bw-28-badge_w);
    const int tx=rtl ? (badge_x+badge_w+8) : (bx+30);
    const int tw=std::max(100,bw-68-badge_w);
-   fill(dc,badge_x,ry+6,badge_w,22,card.is_active ? RGB(22,88,64) : RGB(28,54,72));
-   outline(dc,badge_x,ry+6,badge_w,22,card.is_active ? RGB(110,235,168) : RGB(96,124,140),1);
-   label(dc,card.status_badge,badge_x+4,ry+8,badge_w-8,18,12,
+   fill(dc,badge_x,ry+5,badge_w,22,card.is_active ? RGB(22,88,64) : RGB(28,54,72));
+   outline(dc,badge_x,ry+5,badge_w,22,card.is_active ? RGB(110,235,168) : RGB(96,124,140),1);
+   label(dc,card.status_badge,badge_x+4,ry+7,badge_w-8,18,12,
          card.is_active ? RGB(188,255,214) : RGB(185,208,214),true,centered,true);
    const auto title_txt=classic_menu_item_text(card.title_line,sel,language);
-   label(dc,title_txt,tx,ry+5,tw,20,15,sel ? gold : paper,sel || card.is_active,aligned,true);
-   label(dc,card.meta_line,tx,ry+25,tw,16,12,RGB(178,214,196),false,aligned,true);
-   const int cap_count=static_cast<int>(std::min<std::size_t>(card.capability_badges.size(),6u));
+   label(dc,title_txt,tx,ry+4,tw,20,15,sel ? gold : paper,sel || card.is_active,aligned,true);
+   label(dc,card.meta_line,tx,ry+23,tw,15,12,RGB(178,214,196),false,aligned,true);
+   struct CapPill { std::wstring label; int tone; };
+   std::vector<CapPill> pills;
+   if(!inspect.shader_count_badge.empty())pills.push_back({inspect.shader_count_badge,1});
+   if(!inspect.audio_badge.empty())pills.push_back({inspect.audio_badge,2});
+   for(const auto& b:card.capability_badges) {
+    if(pills.size()>=6u)break;
+    pills.push_back({b,0});
+   }
+   const int cap_count=static_cast<int>(pills.size());
    if(cap_count>0) {
-    constexpr int cap_w=78,cap_gap=6,cap_h=18;
+    constexpr int cap_gap=6,cap_h=17;
+    const int cap_w=std::min(96,(bw-64-cap_gap*(cap_count-1))/cap_count);
     for(int ci=0;ci<cap_count;++ci) {
      const int px_cap=rtl
       ? (bx+bw-30-cap_w-ci*(cap_w+cap_gap))
       : (bx+30+ci*(cap_w+cap_gap));
-     fill(dc,px_cap,ry+43,cap_w,cap_h,RGB(20,56,70));
-     outline(dc,px_cap,ry+43,cap_w,cap_h,RGB(112,174,186),1);
-     label(dc,card.capability_badges[static_cast<std::size_t>(ci)],
-           px_cap+3,ry+44,cap_w-6,cap_h-2,11,RGB(196,238,232),true,centered,true);
+     const int tone=pills[static_cast<std::size_t>(ci)].tone;
+     const COLORREF pbg=(tone==1) ? RGB(48,42,18) : ((tone==2) ? RGB(44,32,76) : RGB(20,56,70));
+     const COLORREF pbd=(tone==1) ? gold : ((tone==2) ? RGB(186,154,242) : RGB(112,174,186));
+     const COLORREF pfg=(tone==1) ? gold : ((tone==2) ? RGB(228,210,255) : RGB(196,238,232));
+     fill(dc,px_cap,ry+41,cap_w,cap_h,pbg);
+     outline(dc,px_cap,ry+41,cap_w,cap_h,pbd,1);
+     label(dc,pills[static_cast<std::size_t>(ci)].label,
+           px_cap+3,ry+42,cap_w-6,cap_h-2,10,pfg,true,centered,true);
     }
    }
   }
@@ -6399,9 +6428,22 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    return 0;
   }
   if(wparam==VK_F6 && !repeated && !app->practice && !app->practice_setup && !app->playback) {
-   app->extras.cycle_shader();
-   app->extras.notify_shader_switched(app->classic_language);
-   ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+   if((GetKeyState(VK_SHIFT)&0x8000)!=0) {
+    if(!app->foundation.original_rules_locked()) {
+     const std::filesystem::path pack_root=app->foundation_mod_pack_path
+      ? *app->foundation_mod_pack_path
+      : (app->mod_manager.has_mod() ? app->mod_manager.mod_root() : std::filesystem::path{});
+     const auto cyc=cycle_classic_mod_custom_shader(app->foundation,pack_root,app->classic_language);
+     if(cyc.switched) {
+      app->extras.trigger_action_toast(ClassicEventToastKind::shader_switched,cyc.toast_label);
+      ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
+     }
+    }
+   } else {
+    app->extras.cycle_shader();
+    app->extras.notify_shader_switched(app->classic_language);
+    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+   }
    InvalidateRect(window,nullptr,FALSE);
    return 0;
   }
@@ -7441,6 +7483,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   const wchar_t* story_pack_path=nullptr;
   const wchar_t* trigger_pack_path=nullptr;
   const wchar_t* shader_arg=nullptr;
+  const wchar_t* mod_shader_arg=nullptr;
   const wchar_t* difficulty_arg=nullptr;
   const wchar_t* save_dir_path=nullptr;
   const wchar_t* mod_pack_path=nullptr;
@@ -7473,6 +7516,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--trigger-pack" && i<argc && !trigger_pack_path)trigger_pack_path=argv[i++];
    else if(option==L"--story-preview" && !story_preview)story_preview=true;
    else if(option==L"--shader" && i<argc && !shader_arg)shader_arg=argv[i++];
+   else if(option==L"--mod-shader" && i<argc && !mod_shader_arg)mod_shader_arg=argv[i++];
    else if(option==L"--difficulty" && i<argc && !difficulty_arg)difficulty_arg=argv[i++];
    else if(option==L"--save-dir" && i<argc && !save_dir_path)save_dir_path=argv[i++];
    else if(option==L"--mod-pack" && i<argc && !mod_pack_path)mod_pack_path=argv[i++];
@@ -7809,6 +7853,13 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   }
   if(app->foundation_boss_preview || launch_goal_flash_preview) {
    soft_clamp_classic_showcase_lighting(app->foundation);
+  }
+  if(mod_shader_arg && app->foundation_mod_pack_path && !app->foundation.original_rules_locked()) {
+   const auto mres=apply_classic_mod_custom_shader_by_name(
+    app->foundation,*app->foundation_mod_pack_path,narrow_ascii(mod_shader_arg),app->classic_language);
+   if(mres.switched) {
+    app->extras.trigger_action_toast(ClassicEventToastKind::shader_switched,mres.toast_label);
+   }
   }
   }
   if(render_output){app->paused=app->extras.focus_loss_paused();render_check(*app,*render_output);LocalFree(argv);return 0;}

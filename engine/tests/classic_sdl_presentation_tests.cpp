@@ -2479,6 +2479,76 @@ void check_sprint6_wave_d_replay_scrubber_password_and_mod_pill(
                 "Sprint 6 Wave D expected CMJPWD01 stage preview badge mint border");
     }
 }
+
+void check_sprint7_wave_a_mod_browser_and_crt_shader_cycle(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+    require(fs::exists(kit_dir/"shaders"/"retro_scanlines_vignette.glsl"),
+            "Missing showcase retro_scanlines_vignette.glsl for Sprint 7 Wave A");
+
+    Options w7a_opts=options;
+    w7a_opts.difficulty="story";
+    w7a_opts.mod_pack=kit_dir;
+
+    // 1. Arabic RTL Mod Browser renders Audio/Shader summary strip + 2-Shader gold pill cleanly.
+    {
+        auto mm=std::make_unique<Match>();
+        load(*mm,w7a_opts);
+        mm->language=ClassicLanguage::arabic;
+        mm->extras.mutable_mod_browser().open_preview(mm->extras,mm->mod_manager.mod_root(),mm->language);
+        present(renderer,960,*mm,false,{},false);
+        // Arabic RTL pitch_x=359, pitch_w=575 -> bx=375, by=154, bw=543; sy=by+60=214, ry0=by+85=239
+        const int bx=359+16,by=144+10,bw=575-32;
+        const SDL_Color audio_bd=pixel(surface,bx+bw-16-10,by+60);
+        require(audio_bd.b>170 && audio_bd.g>140,
+                "Sprint 7 Wave A expected Arabic Mod Browser Audio source summary pill cyan border");
+        const SDL_Color glsl_bd=pixel(surface,bx+16+10,by+60);
+        require(glsl_bd.g>180 && glsl_bd.b>130,
+                "Sprint 7 Wave A expected Arabic Mod Browser GLSL status pill mint border");
+        mm->extras.mutable_mod_browser().close();
+    }
+
+    // 2. GL 3.3 Core swaps cleanly to retro_scanlines_vignette.glsl + renders understated corner Shader toast pill.
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=w7a_opts;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->language=ClassicLanguage::english;
+        const auto cyc=cycle_classic_mod_custom_shader(gm->foundation,kit_dir,gm->language);
+        require(cyc.switched && cyc.shader_name=="retro_scanlines_vignette",
+                "Sprint 7 Wave A expected Shift+F6 helper to cycle to retro_scanlines_vignette");
+        gm->extras.trigger_action_toast(ClassicEventToastKind::shader_switched,cyc.toast_label);
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        cache.reset();
+        const auto row_pair_match=[&](int x,int y0,auto pred) {
+            return pred(pixel(surface,x,y0)) || pred(pixel(surface,x,y0+1));
+        };
+        // English pitch_x=26, pitch_y=144; etoast tx=36, ty=152 (emerald border 96,214,152)
+        require(row_pair_match(36,152,[](SDL_Color c){return c.g>140 && c.b>100;}),
+                "Sprint 7 Wave A expected understated corner Shader toast emerald border");
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 7 Wave A GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave A Sprint 7 Mod Browser & CRT shader cycle active\n";
+
+        gm->foundation.set_original_rules_locked(true);
+        const auto locked_cyc=cycle_classic_mod_custom_shader(gm->foundation,kit_dir,gm->language);
+        require(!locked_cyc.switched && locked_cyc.suppressed_original,
+                "Sprint 7 Wave A custom shader cycle was not locked in Classic Original");
+
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 7 Wave A shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -2574,6 +2644,7 @@ int main(int argc,char** argv) {
         check_sprint6_wave_b_boss_toast_spacing_whistle_and_result(renderer.get(),surface.get(),options);
         check_sprint6_wave_c_stage_select_and_rival_intro_swatches(renderer.get(),surface.get(),options);
         check_sprint6_wave_d_replay_scrubber_password_and_mod_pill(renderer.get(),surface.get(),options);
+        check_sprint7_wave_a_mod_browser_and_crt_shader_cycle(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

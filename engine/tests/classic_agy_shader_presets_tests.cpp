@@ -6070,6 +6070,65 @@ void test_sprint6_wave_d_replay_scrubber_password_and_mod_pill() {
     CHECK(pw_need.stage_preview_badge.find(L"CMJPWD01") != std::wstring::npos);
 }
 
+void test_sprint7_wave_a_mod_browser_audio_and_shader_cycle() {
+    ++g_groups;
+    std::filesystem::path kit_dir = std::filesystem::path("examples/rebirth_showcase_kit");
+    if (!std::filesystem::exists(kit_dir / "manifest.json")) {
+        kit_dir = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() /
+            "examples" / "rebirth_showcase_kit";
+    }
+    CHECK(std::filesystem::exists(kit_dir / "shaders" / "retro_scanlines_vignette.glsl"));
+
+    // 1. Mod card inspection discovers 2 validated shaders cleanly across EN/AR/JA.
+    const auto ins_en = captain::build_classic_mod_pack_card_inspect_decor(kit_dir, captain::ClassicLanguage::english);
+    const auto ins_ar = captain::build_classic_mod_pack_card_inspect_decor(kit_dir, captain::ClassicLanguage::arabic);
+    const auto ins_ja = captain::build_classic_mod_pack_card_inspect_decor(kit_dir, captain::ClassicLanguage::japanese);
+    CHECK(ins_en.validated_shader_count == 2u && !ins_en.has_audio_pack && ins_en.shader_count_badge == L"2 Shaders");
+    CHECK(ins_ar.shader_count_badge.find(L"2") != std::wstring::npos &&
+          ins_ar.shader_count_badge.find(L"\u0645\u0638\u0644\u0651\u0644") != std::wstring::npos);
+    CHECK(ins_ja.shader_count_badge == L"2\u30B7\u30A7\u30FC\u30C0\u30FC");
+
+    // 2. Audio source & GLSL summary strip + cyclic night_stadium_bloom <-> retro_scanlines_vignette swap.
+    captain::ClassicAudioMixer mixer{};
+    captain::ClassicHostFoundationRuntime rt{};
+    captain::ClassicFoundationHostConfig cfg{};
+    cfg.renderer_mode = captain::ClassicFoundationRendererMode::auto_select;
+    cfg.canvas_width = 960;
+    cfg.canvas_height = 720;
+    cfg.original_rules_locked = false;
+    cfg.supervisory_port = std::uint16_t{0u};
+    CHECK(rt.initialize(cfg));
+    std::string err;
+    CHECK(captain::attach_classic_mod_pack_with_showcase_glsl(rt, kit_dir, err));
+
+    const auto sum0_ar = captain::build_classic_mod_browser_audio_summary_view(
+        mixer, rt, captain::ClassicLanguage::arabic);
+    CHECK(!sum0_ar.has_wav_pack && sum0_ar.custom_shader_active);
+    CHECK(sum0_ar.audio_source_badge.find(L"NES") != std::wstring::npos);
+    CHECK(sum0_ar.active_shader_badge.find(L"night_stadium_bloom") != std::wstring::npos);
+
+    if (rt.active_backend_kind() == captain::RenderBackendKind::opengl_33_core) {
+        const auto cyc1 = captain::cycle_classic_mod_custom_shader(rt, kit_dir, captain::ClassicLanguage::english);
+        CHECK(cyc1.switched && cyc1.shader_name == "retro_scanlines_vignette");
+        CHECK(cyc1.toast_label == L"Shader: retro_scanlines_vignette");
+        const auto sum1_en = captain::build_classic_mod_browser_audio_summary_view(
+            mixer, rt, captain::ClassicLanguage::english);
+        CHECK(sum1_en.active_shader_badge == L"GLSL: retro_scanlines_vignette");
+
+        const auto cyc2 = captain::cycle_classic_mod_custom_shader(rt, kit_dir, captain::ClassicLanguage::english);
+        CHECK(cyc2.switched && cyc2.shader_name == "night_stadium_bloom");
+    }
+
+    // 3. Original lockout strictly suppresses custom mod shader cycling & marks summary locked.
+    rt.set_original_rules_locked(true);
+    const auto cyc_orig = captain::cycle_classic_mod_custom_shader(rt, kit_dir, captain::ClassicLanguage::english);
+    CHECK(!cyc_orig.switched && cyc_orig.suppressed_original);
+    const auto sum_orig = captain::build_classic_mod_browser_audio_summary_view(
+        mixer, rt, captain::ClassicLanguage::japanese);
+    CHECK(sum_orig.original_locked && !sum_orig.custom_shader_active);
+    rt.shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -6147,6 +6206,7 @@ int main() {
         test_sprint6_wave_b_toast_separation_whistle_stats_and_result_badges();
         test_sprint6_wave_c_stage_select_and_rival_intro_swatches();
         test_sprint6_wave_d_replay_scrubber_password_and_mod_pill();
+        test_sprint7_wave_a_mod_browser_audio_and_shader_cycle();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;
