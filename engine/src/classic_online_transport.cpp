@@ -138,6 +138,44 @@ std::uint8_t seat_slot_index(OnlineSeat seat) noexcept {
     return 255u;
 }
 
+void tr_write_u16_le(std::uint8_t* dst, std::uint16_t v) noexcept {
+    dst[0] = static_cast<std::uint8_t>(v & 0xFFu);
+    dst[1] = static_cast<std::uint8_t>((v >> 8u) & 0xFFu);
+}
+
+void tr_write_u32_le(std::uint8_t* dst, std::uint32_t v) noexcept {
+    dst[0] = static_cast<std::uint8_t>(v & 0xFFu);
+    dst[1] = static_cast<std::uint8_t>((v >> 8u) & 0xFFu);
+    dst[2] = static_cast<std::uint8_t>((v >> 16u) & 0xFFu);
+    dst[3] = static_cast<std::uint8_t>((v >> 24u) & 0xFFu);
+}
+
+void tr_write_u64_le(std::uint8_t* dst, std::uint64_t v) noexcept {
+    for (std::size_t i = 0u; i < 8u; ++i) {
+        dst[i] = static_cast<std::uint8_t>((v >> (i * 8u)) & 0xFFu);
+    }
+}
+
+std::uint16_t tr_read_u16_le(const std::uint8_t* src) noexcept {
+    return static_cast<std::uint16_t>(src[0]) |
+           static_cast<std::uint16_t>(static_cast<std::uint16_t>(src[1]) << 8u);
+}
+
+std::uint32_t tr_read_u32_le(const std::uint8_t* src) noexcept {
+    return static_cast<std::uint32_t>(src[0]) |
+           (static_cast<std::uint32_t>(src[1]) << 8u) |
+           (static_cast<std::uint32_t>(src[2]) << 16u) |
+           (static_cast<std::uint32_t>(src[3]) << 24u);
+}
+
+std::uint64_t tr_read_u64_le(const std::uint8_t* src) noexcept {
+    std::uint64_t v = 0u;
+    for (std::size_t i = 0u; i < 8u; ++i) {
+        v |= static_cast<std::uint64_t>(src[i]) << (i * 8u);
+    }
+    return v;
+}
+
 } // namespace
 
 OnlineUdpSocket::~OnlineUdpSocket() noexcept {
@@ -453,6 +491,598 @@ bool OnlineUdpTransportPeer::poll_raw_frame(
     OnlineIpEndpoint& out_sender,
     OnlineWireStatus* out_wire_status) noexcept {
     return socket_.poll_recv(out_frame, out_sender, out_wire_status);
+}
+
+bool build_relay_create_room_packet(
+    std::uint64_t host_uid,
+    std::string_view host_tag,
+    const OnlineRoomConfig& config,
+    std::uint32_t sequence,
+    OnlineWireFrame& out_frame) noexcept {
+    if (host_uid == 0u) {
+        return false;
+    }
+    std::array<std::uint8_t, 54> pl{};
+    tr_write_u64_le(pl.data(), host_uid);
+    pl[8] = static_cast<std::uint8_t>(config.mode);
+    pl[9] = config.participant_cap;
+    pl[10] = config.spectator_cap;
+    pl[11] = config.redundant_window;
+    pl[12] = config.input_delay_frames;
+    pl[13] = config.checksum_interval_frames;
+    pl[14] = config.stage_id;
+    pl[15] = 0u;
+    tr_write_u16_le(pl.data() + 16u, config.max_latency_ms);
+    tr_write_u32_le(pl.data() + 18u, config.ruleset_crc32);
+    tr_write_u32_le(pl.data() + 22u, config.rng_seed);
+    tr_write_u32_le(pl.data() + 26u, config.grace_window_frames);
+    const OnlineFixedTag tag = make_fixed_tag(host_tag);
+    std::memcpy(pl.data() + 30u, tag.bytes.data(), kOnlineMaxTagBytes);
+    return encode_wire_packet(
+        OnlinePacketType::room_invite_query,
+        0u,
+        OnlineSeat::host,
+        0u,
+        sequence,
+        pl.data(),
+        static_cast<std::uint16_t>(pl.size()),
+        out_frame);
+}
+
+bool build_relay_join_room_packet(
+    std::string_view invite_code,
+    std::uint64_t player_uid,
+    std::string_view player_tag,
+    OnlineSeat requested_seat,
+    OnlineMatchMode mode,
+    std::uint32_t ruleset_crc32,
+    std::uint32_t sequence,
+    OnlineWireFrame& out_frame) noexcept {
+    if (invite_code.size() != kOnlineInviteCodeLength || player_uid == 0u) {
+        return false;
+    }
+    std::array<std::uint8_t, 44> pl{};
+    std::memcpy(pl.data(), invite_code.data(), kOnlineInviteCodeLength);
+    pl[6] = static_cast<std::uint8_t>(requested_seat);
+    pl[7] = static_cast<std::uint8_t>(mode);
+    tr_write_u32_le(pl.data() + 8u, ruleset_crc32);
+    tr_write_u64_le(pl.data() + 12u, player_uid);
+    const OnlineFixedTag tag = make_fixed_tag(player_tag);
+    std::memcpy(pl.data() + 20u, tag.bytes.data(), kOnlineMaxTagBytes);
+    return encode_wire_packet(
+        OnlinePacketType::room_join_request,
+        0u,
+        requested_seat,
+        0u,
+        sequence,
+        pl.data(),
+        static_cast<std::uint16_t>(pl.size()),
+        out_frame);
+}
+
+bool build_relay_matchmaking_packet(
+    const OnlineMatchmakingDirTicket& ticket,
+    std::uint32_t sequence,
+    OnlineWireFrame& out_frame) noexcept {
+    if (ticket.player_uid == 0u) {
+        return false;
+    }
+    std::array<std::uint8_t, 52> pl{};
+    tr_write_u64_le(pl.data(), ticket.player_uid);
+    pl[8] = static_cast<std::uint8_t>(ticket.queue_kind);
+    pl[9] = static_cast<std::uint8_t>(ticket.mode);
+    pl[10] = ticket.participant_cap;
+    pl[11] = ticket.stage_id;
+    tr_write_u16_le(pl.data() + 12u, ticket.max_latency_ms);
+    tr_write_u16_le(pl.data() + 14u, ticket.reported_latency_ms);
+    tr_write_u16_le(pl.data() + 16u, ticket.skill_rating);
+    tr_write_u16_le(pl.data() + 18u, ticket.initial_skill_band);
+    tr_write_u16_le(pl.data() + 20u, ticket.max_skill_band);
+    tr_write_u16_le(pl.data() + 22u, ticket.widen_per_tick);
+    tr_write_u32_le(pl.data() + 24u, ticket.ruleset_crc32);
+    std::memcpy(pl.data() + 28u, ticket.player_tag.bytes.data(), kOnlineMaxTagBytes);
+    return encode_wire_packet(
+        OnlinePacketType::matchmaking_ticket,
+        0u,
+        OnlineSeat::unassigned,
+        0u,
+        sequence,
+        pl.data(),
+        static_cast<std::uint16_t>(pl.size()),
+        out_frame);
+}
+
+bool decode_relay_join_response(
+    const OnlineWireFrame& frame,
+    OnlineRelayJoinResponse& out_response) noexcept {
+    OnlineDecodedPacket dec{};
+    if (decode_wire_packet(frame.bytes.data(), frame.size, dec) != OnlineWireStatus::ok) {
+        return false;
+    }
+    if (dec.header.type != OnlinePacketType::room_join_response || dec.header.payload_size != 24u) {
+        return false;
+    }
+    if (dec.payload[0] > 1u || dec.payload[6] > 1u) {
+        return false;
+    }
+
+    OnlineRelayJoinResponse tmp{};
+    tmp.accepted = dec.payload[0] != 0u;
+    tmp.reject_reason = static_cast<OnlineRoomRejectReason>(dec.payload[1]);
+    tmp.assigned_seat = static_cast<OnlineSeat>(dec.payload[2]);
+    tmp.lobby_state = static_cast<OnlineLobbyState>(dec.payload[3]);
+    tmp.active_seat_mask = dec.payload[4];
+    tmp.stage_id = dec.payload[5];
+    tmp.mode = static_cast<OnlineMatchMode>(dec.payload[6]);
+    tmp.session_id = tr_read_u64_le(dec.payload.data() + 8u);
+    std::memcpy(tmp.invite_code.text.data(), dec.payload.data() + 16u, kOnlineInviteCodeLength);
+    tmp.invite_code.text[kOnlineInviteCodeLength] = '\0';
+    tmp.invite_code.valid = tmp.accepted ? 1u : 0u;
+
+    out_response = tmp;
+    return true;
+}
+
+OnlineUdpRelayBroker::OnlineUdpRelayBroker(std::uint64_t seed, std::uint16_t invite_salt) noexcept
+    : room_dir_(seed, invite_salt),
+      matchmaker_(seed ^ 0x13579BDFULL) {}
+
+bool OnlineUdpRelayBroker::bind_localhost(std::uint16_t port) noexcept {
+    sessions_.fill(RelaySession{});
+    pending_match_eps_.fill(PendingMatchEndpoint{});
+    stats_ = OnlineRelayStats{};
+    next_tx_seq_ = 1u;
+    return socket_.open_localhost(port);
+}
+
+void OnlineUdpRelayBroker::close() noexcept {
+    socket_.close();
+    sessions_.fill(RelaySession{});
+    pending_match_eps_.fill(PendingMatchEndpoint{});
+}
+
+OnlineUdpRelayBroker::RelaySession* OnlineUdpRelayBroker::find_session_mut(std::uint64_t session_id) noexcept {
+    for (auto& s : sessions_) {
+        if (s.active && s.session_id == session_id) {
+            return &s;
+        }
+    }
+    return nullptr;
+}
+
+OnlineUdpRelayBroker::RelaySession* OnlineUdpRelayBroker::alloc_session() noexcept {
+    for (auto& s : sessions_) {
+        if (!s.active) {
+            return &s;
+        }
+    }
+    return nullptr;
+}
+
+void OnlineUdpRelayBroker::register_pending_endpoint(std::uint64_t player_uid, OnlineIpEndpoint ep) noexcept {
+    for (auto& p : pending_match_eps_) {
+        if (p.occupied && p.player_uid == player_uid) {
+            p.endpoint = ep;
+            return;
+        }
+    }
+    for (auto& p : pending_match_eps_) {
+        if (!p.occupied) {
+            p.occupied = true;
+            p.player_uid = player_uid;
+            p.endpoint = ep;
+            return;
+        }
+    }
+}
+
+OnlineIpEndpoint OnlineUdpRelayBroker::consume_pending_endpoint(std::uint64_t player_uid) noexcept {
+    for (auto& p : pending_match_eps_) {
+        if (p.occupied && p.player_uid == player_uid) {
+            const OnlineIpEndpoint ep = p.endpoint;
+            p = PendingMatchEndpoint{};
+            return ep;
+        }
+    }
+    return OnlineIpEndpoint{};
+}
+
+bool OnlineUdpRelayBroker::send_join_reply(
+    OnlineIpEndpoint dst,
+    const OnlineRelayJoinResponse& resp) noexcept {
+    std::array<std::uint8_t, 24> pl{};
+    pl[0] = resp.accepted ? 1u : 0u;
+    pl[1] = static_cast<std::uint8_t>(resp.reject_reason);
+    pl[2] = static_cast<std::uint8_t>(resp.assigned_seat);
+    pl[3] = static_cast<std::uint8_t>(resp.lobby_state);
+    pl[4] = resp.active_seat_mask;
+    pl[5] = resp.stage_id;
+    pl[6] = static_cast<std::uint8_t>(resp.mode);
+    pl[7] = 0u;
+    tr_write_u64_le(pl.data() + 8u, resp.session_id);
+    std::memcpy(pl.data() + 16u, resp.invite_code.text.data(), kOnlineInviteCodeLength);
+    pl[22] = 0u;
+    pl[23] = 0u;
+
+    OnlineWireFrame wf{};
+    if (!encode_wire_packet(
+            OnlinePacketType::room_join_response,
+            0u,
+            OnlineSeat::host,
+            resp.session_id,
+            next_tx_seq_++,
+            pl.data(),
+            static_cast<std::uint16_t>(pl.size()),
+            wf)) {
+        return false;
+    }
+    return socket_.send_frame(dst, wf);
+}
+
+void OnlineUdpRelayBroker::handle_control_packet(
+    const OnlineDecodedPacket& dec,
+    OnlineIpEndpoint sender,
+    std::uint64_t now_tick) noexcept {
+    if (dec.header.type == OnlinePacketType::room_invite_query) {
+        if (dec.header.payload_size != 54u || dec.payload[8] > 1u) {
+            ++stats_.corrupt_rejected;
+            return;
+        }
+        const std::uint64_t host_uid = tr_read_u64_le(dec.payload.data());
+        OnlineRoomConfig cfg{};
+        cfg.mode = static_cast<OnlineMatchMode>(dec.payload[8]);
+        cfg.participant_cap = dec.payload[9];
+        cfg.spectator_cap = dec.payload[10];
+        cfg.redundant_window = dec.payload[11];
+        cfg.input_delay_frames = dec.payload[12];
+        cfg.checksum_interval_frames = dec.payload[13];
+        cfg.stage_id = dec.payload[14];
+        cfg.max_latency_ms = tr_read_u16_le(dec.payload.data() + 16u);
+        cfg.ruleset_crc32 = tr_read_u32_le(dec.payload.data() + 18u);
+        cfg.rng_seed = tr_read_u32_le(dec.payload.data() + 22u);
+        cfg.grace_window_frames = tr_read_u32_le(dec.payload.data() + 26u);
+
+        std::array<char, kOnlineMaxTagBytes> tag_buf{};
+        std::memcpy(tag_buf.data(), dec.payload.data() + 30u, kOnlineMaxTagBytes);
+        tag_buf[kOnlineMaxTagBytes - 1u] = '\0';
+        const std::string_view tag_sv(tag_buf.data());
+
+        OnlineRoomState created{};
+        OnlineRoomRejectReason rr = room_dir_.create_invited_room_at(cfg, host_uid, tag_sv, 0u, now_tick, created);
+        RelaySession* sess = (rr == OnlineRoomRejectReason::none) ? alloc_session() : nullptr;
+        if (rr == OnlineRoomRejectReason::none && sess == nullptr) {
+            (void)room_dir_.leave_room(created.session_id, host_uid);
+            rr = OnlineRoomRejectReason::room_full;
+        }
+
+        OnlineRelayJoinResponse resp{};
+        if (rr == OnlineRoomRejectReason::none && sess != nullptr) {
+            *sess = RelaySession{};
+            sess->active = true;
+            sess->session_id = created.session_id;
+            sess->authority_seat = OnlineSeat::host;
+            sess->last_activity_tick = now_tick;
+            sess->seats[0].connected = true;
+            sess->seats[0].seat = OnlineSeat::host;
+            sess->seats[0].player_uid = host_uid;
+            sess->seats[0].last_seen_tick = now_tick;
+            sess->seats[0].endpoint = sender;
+            ++stats_.rooms_created;
+
+            resp.accepted = true;
+            resp.reject_reason = OnlineRoomRejectReason::none;
+            resp.assigned_seat = OnlineSeat::host;
+            resp.lobby_state = created.lobby_state;
+            resp.active_seat_mask = created.active_seat_mask;
+            resp.stage_id = created.config.stage_id;
+            resp.mode = created.config.mode;
+            resp.session_id = created.session_id;
+            resp.invite_code = created.invite_code;
+        } else {
+            resp.accepted = false;
+            resp.reject_reason = rr;
+        }
+        (void)send_join_reply(sender, resp);
+        return;
+    }
+
+    if (dec.header.type == OnlinePacketType::room_join_request) {
+        if (dec.header.payload_size != 44u || dec.payload[7] > 1u) {
+            ++stats_.corrupt_rejected;
+            return;
+        }
+        const std::string_view code_sv(reinterpret_cast<const char*>(dec.payload.data()), kOnlineInviteCodeLength);
+        const OnlineSeat req_seat = static_cast<OnlineSeat>(dec.payload[6]);
+        const OnlineMatchMode mode = static_cast<OnlineMatchMode>(dec.payload[7]);
+        const std::uint32_t ruleset = tr_read_u32_le(dec.payload.data() + 8u);
+        const std::uint64_t uid = tr_read_u64_le(dec.payload.data() + 12u);
+
+        std::array<char, kOnlineMaxTagBytes> tag_buf{};
+        std::memcpy(tag_buf.data(), dec.payload.data() + 20u, kOnlineMaxTagBytes);
+        tag_buf[kOnlineMaxTagBytes - 1u] = '\0';
+        const std::string_view tag_sv(tag_buf.data());
+
+        OnlineSeat assigned = OnlineSeat::unassigned;
+        OnlineRoomState joined{};
+        OnlineRoomRejectReason rr = room_dir_.join_room_by_code(
+            code_sv, uid, tag_sv, req_seat, mode, ruleset, assigned, joined, now_tick);
+
+        OnlineRelayJoinResponse resp{};
+        if (rr == OnlineRoomRejectReason::none) {
+            RelaySession* sess = find_session_mut(joined.session_id);
+            bool placed = false;
+            if (sess != nullptr) {
+                for (auto& slot : sess->seats) {
+                    if (!slot.connected) {
+                        slot.connected = true;
+                        slot.seat = assigned;
+                        slot.player_uid = uid;
+                        slot.last_seen_tick = now_tick;
+                        slot.endpoint = sender;
+                        sess->last_activity_tick = now_tick;
+                        placed = true;
+                        break;
+                    }
+                }
+            }
+            if (!placed) {
+                (void)room_dir_.leave_room(joined.session_id, uid);
+                rr = OnlineRoomRejectReason::room_full;
+            } else {
+                resp.accepted = true;
+                resp.reject_reason = OnlineRoomRejectReason::none;
+                resp.assigned_seat = assigned;
+                resp.lobby_state = joined.lobby_state;
+                resp.active_seat_mask = joined.active_seat_mask;
+                resp.stage_id = joined.config.stage_id;
+                resp.mode = joined.config.mode;
+                resp.session_id = joined.session_id;
+                resp.invite_code = joined.invite_code;
+            }
+        }
+        if (rr != OnlineRoomRejectReason::none) {
+            resp.accepted = false;
+            resp.reject_reason = rr;
+        }
+        (void)send_join_reply(sender, resp);
+        return;
+    }
+
+    if (dec.header.type == OnlinePacketType::matchmaking_ticket) {
+        if (dec.header.payload_size != 52u || dec.payload[8] > 1u || dec.payload[9] > 1u) {
+            ++stats_.corrupt_rejected;
+            return;
+        }
+        OnlineMatchmakingDirTicket tk{};
+        tk.player_uid = tr_read_u64_le(dec.payload.data());
+        tk.queue_kind = static_cast<OnlineQueueKind>(dec.payload[8]);
+        tk.mode = static_cast<OnlineMatchMode>(dec.payload[9]);
+        tk.participant_cap = dec.payload[10];
+        tk.stage_id = dec.payload[11];
+        tk.max_latency_ms = tr_read_u16_le(dec.payload.data() + 12u);
+        tk.reported_latency_ms = tr_read_u16_le(dec.payload.data() + 14u);
+        tk.skill_rating = tr_read_u16_le(dec.payload.data() + 16u);
+        tk.initial_skill_band = tr_read_u16_le(dec.payload.data() + 18u);
+        tk.max_skill_band = tr_read_u16_le(dec.payload.data() + 20u);
+        tk.widen_per_tick = tr_read_u16_le(dec.payload.data() + 22u);
+        tk.ruleset_crc32 = tr_read_u32_le(dec.payload.data() + 24u);
+        std::memcpy(tk.player_tag.bytes.data(), dec.payload.data() + 28u, kOnlineMaxTagBytes);
+
+        std::uint64_t tid = 0u;
+        const OnlineRoomRejectReason rr = matchmaker_.enqueue_random_ticket(tk, now_tick, tid);
+        if (rr == OnlineRoomRejectReason::none) {
+            register_pending_endpoint(tk.player_uid, sender);
+        } else {
+            OnlineRelayJoinResponse resp{};
+            resp.accepted = false;
+            resp.reject_reason = rr;
+            (void)send_join_reply(sender, resp);
+        }
+        return;
+    }
+}
+
+void OnlineUdpRelayBroker::handle_relay_packet(
+    const OnlineWireFrame& raw_frame,
+    const OnlineDecodedPacket& dec,
+    OnlineIpEndpoint sender,
+    std::uint64_t now_tick) noexcept {
+    RelaySession* sess = find_session_mut(dec.header.session_id);
+    if (sess == nullptr) {
+        ++stats_.spoofed_rejected;
+        return;
+    }
+
+    // Strict anti-spoof verification: sender_seat must match registered UDP endpoint in this session.
+    RelaySeatSlot* sender_slot = nullptr;
+    for (auto& slot : sess->seats) {
+        if (slot.connected && slot.seat == dec.header.sender_seat && slot.endpoint == sender) {
+            sender_slot = &slot;
+            break;
+        }
+    }
+    if (sender_slot == nullptr) {
+        ++stats_.spoofed_rejected;
+        return;
+    }
+
+    // Spectators cannot inject gameplay inputs through the relay.
+    if (dec.header.sender_seat == OnlineSeat::spectator &&
+        (dec.header.type == OnlinePacketType::redundant_input ||
+         dec.header.type == OnlinePacketType::lockstep_bundle ||
+         dec.header.type == OnlinePacketType::host_migration)) {
+        ++stats_.spoofed_rejected;
+        return;
+    }
+
+    sender_slot->last_seen_tick = now_tick;
+    sess->last_activity_tick = now_tick;
+
+    // Targeted snapshot chunk delivery to target_seat.
+    if (dec.header.type == OnlinePacketType::snapshot_chunk) {
+        OnlineSnapshotChunkPayload chunk{};
+        if (!decode_snapshot_chunk_payload(dec.payload.data(), dec.header.payload_size, chunk)) {
+            ++stats_.corrupt_rejected;
+            return;
+        }
+        for (const auto& dst : sess->seats) {
+            if (dst.connected && dst.seat == chunk.target_seat && dst.endpoint != sender) {
+                if (socket_.send_frame(dst.endpoint, raw_frame)) {
+                    ++stats_.packets_forwarded;
+                }
+            }
+        }
+        return;
+    }
+
+    // Handle host migration verification & tracking.
+    if (dec.header.type == OnlinePacketType::host_migration) {
+        OnlineHostMigrationPayload hm{};
+        if (!decode_host_migration_payload(dec.payload.data(), dec.header.payload_size, hm)) {
+            ++stats_.corrupt_rejected;
+            return;
+        }
+        if (hm.new_host_seat != dec.header.sender_seat) {
+            ++stats_.spoofed_rejected;
+            return;
+        }
+        for (auto& slot : sess->seats) {
+            if (slot.connected && slot.seat == hm.old_host_seat) {
+                slot.connected = false;
+            }
+        }
+        sess->authority_seat = hm.new_host_seat;
+        ++stats_.host_migrations_relayed;
+    }
+
+    // Forward validated packet to all other connected peers in the session (NAT-safe isolation).
+    for (const auto& dst : sess->seats) {
+        if (dst.connected && dst.endpoint != sender) {
+            if (socket_.send_frame(dst.endpoint, raw_frame)) {
+                ++stats_.packets_forwarded;
+            }
+        }
+    }
+
+    if (dec.header.type == OnlinePacketType::disconnect_notice) {
+        OnlineDisconnectPayload dc{};
+        if (decode_disconnect_payload(dec.payload.data(), dec.header.payload_size, dc) &&
+            dc.allow_reconnect == 0u) {
+            for (auto& slot : sess->seats) {
+                if (slot.connected && slot.seat == dc.seat) {
+                    slot.connected = false;
+                    (void)room_dir_.leave_room(sess->session_id, slot.player_uid);
+                }
+            }
+        }
+    }
+}
+
+std::size_t OnlineUdpRelayBroker::poll_and_relay(std::uint64_t now_tick, std::size_t max_packets) noexcept {
+    std::size_t processed = 0u;
+    OnlineWireFrame frame{};
+    OnlineIpEndpoint sender{};
+    while (processed < max_packets) {
+        const std::uint64_t rej_before = socket_.stats().packets_rejected;
+        if (!socket_.poll_recv(frame, sender)) {
+            const std::uint64_t rej_after = socket_.stats().packets_rejected;
+            if (rej_after > rej_before) {
+                stats_.corrupt_rejected += (rej_after - rej_before);
+                ++processed;
+                continue;
+            }
+            break;
+        }
+
+        OnlineDecodedPacket dec{};
+        if (decode_wire_packet(frame.bytes.data(), frame.size, dec) != OnlineWireStatus::ok) {
+            ++stats_.corrupt_rejected;
+            ++processed;
+            continue;
+        }
+
+        if (dec.header.type == OnlinePacketType::room_invite_query ||
+            dec.header.type == OnlinePacketType::room_join_request ||
+            dec.header.type == OnlinePacketType::matchmaking_ticket) {
+            handle_control_packet(dec, sender, now_tick);
+        } else {
+            handle_relay_packet(frame, dec, sender, now_tick);
+        }
+        ++processed;
+    }
+    return processed;
+}
+
+std::size_t OnlineUdpRelayBroker::tick_matchmaking_and_notify(std::uint64_t now_tick) noexcept {
+    std::size_t formed = 0u;
+    OnlineRoomState room{};
+    while (matchmaker_.tick_matchmaker(now_tick, room)) {
+        RelaySession* sess = alloc_session();
+        if (sess == nullptr) {
+            break;
+        }
+        *sess = RelaySession{};
+        sess->active = true;
+        sess->session_id = room.session_id;
+        sess->authority_seat = OnlineSeat::host;
+        sess->last_activity_tick = now_tick;
+
+        for (std::size_t i = 0u; i < room.participant_count; ++i) {
+            const OnlineParticipantEntry& p = room.participants[i];
+            const OnlineIpEndpoint ep = consume_pending_endpoint(p.player_uid);
+            sess->seats[i].connected = ep.valid();
+            sess->seats[i].seat = p.seat;
+            sess->seats[i].player_uid = p.player_uid;
+            sess->seats[i].last_seen_tick = now_tick;
+            sess->seats[i].endpoint = ep;
+
+            if (ep.valid()) {
+                OnlineRelayJoinResponse resp{};
+                resp.accepted = true;
+                resp.reject_reason = OnlineRoomRejectReason::none;
+                resp.assigned_seat = p.seat;
+                resp.lobby_state = room.lobby_state;
+                resp.active_seat_mask = room.active_seat_mask;
+                resp.stage_id = room.config.stage_id;
+                resp.mode = room.config.mode;
+                resp.session_id = room.session_id;
+                resp.invite_code = room.invite_code;
+                (void)send_join_reply(ep, resp);
+            }
+        }
+        ++stats_.random_matches_formed;
+        ++formed;
+    }
+    return formed;
+}
+
+std::size_t OnlineUdpRelayBroker::expire_idle_sessions(
+    std::uint64_t now_tick,
+    std::uint64_t idle_timeout_ticks) noexcept {
+    std::size_t expired = 0u;
+    for (auto& sess : sessions_) {
+        if (sess.active && now_tick >= sess.last_activity_tick + idle_timeout_ticks) {
+            for (const auto& slot : sess.seats) {
+                if (slot.player_uid != 0u) {
+                    (void)room_dir_.leave_room(sess.session_id, slot.player_uid);
+                }
+            }
+            sess = RelaySession{};
+            ++stats_.idle_sessions_expired;
+            ++expired;
+        }
+    }
+    return expired;
+}
+
+std::size_t OnlineUdpRelayBroker::active_session_count() const noexcept {
+    std::size_t n = 0u;
+    for (const auto& s : sessions_) {
+        if (s.active) {
+            ++n;
+        }
+    }
+    return n;
 }
 
 } // namespace captain::online

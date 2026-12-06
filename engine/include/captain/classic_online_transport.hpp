@@ -125,4 +125,135 @@ private:
     std::uint8_t registered_mask_ = 0u;
 };
 
+inline constexpr std::size_t kOnlineMaxRelaySessions = 16u;
+inline constexpr std::size_t kOnlineMaxPendingMatchEndpoints = 64u;
+
+struct OnlineRelayStats {
+    std::uint64_t packets_forwarded = 0u;
+    std::uint64_t spoofed_rejected = 0u;
+    std::uint64_t corrupt_rejected = 0u;
+    std::uint64_t idle_sessions_expired = 0u;
+    std::uint64_t rooms_created = 0u;
+    std::uint64_t random_matches_formed = 0u;
+    std::uint64_t host_migrations_relayed = 0u;
+};
+static_assert(std::is_trivially_copyable_v<OnlineRelayStats>);
+
+struct OnlineRelayJoinResponse {
+    bool accepted = false;
+    OnlineRoomRejectReason reject_reason = OnlineRoomRejectReason::none;
+    OnlineSeat assigned_seat = OnlineSeat::unassigned;
+    OnlineLobbyState lobby_state = OnlineLobbyState::waiting;
+    std::uint8_t active_seat_mask = 0u;
+    std::uint8_t stage_id = 1u;
+    OnlineMatchMode mode = OnlineMatchMode::classic_original;
+    std::uint64_t session_id = 0u;
+    OnlineInviteCode invite_code{};
+};
+static_assert(std::is_trivially_copyable_v<OnlineRelayJoinResponse>);
+
+// Relay control packet helpers (zero-alloc).
+bool build_relay_create_room_packet(
+    std::uint64_t host_uid,
+    std::string_view host_tag,
+    const OnlineRoomConfig& config,
+    std::uint32_t sequence,
+    OnlineWireFrame& out_frame) noexcept;
+
+bool build_relay_join_room_packet(
+    std::string_view invite_code,
+    std::uint64_t player_uid,
+    std::string_view player_tag,
+    OnlineSeat requested_seat,
+    OnlineMatchMode mode,
+    std::uint32_t ruleset_crc32,
+    std::uint32_t sequence,
+    OnlineWireFrame& out_frame) noexcept;
+
+bool build_relay_matchmaking_packet(
+    const OnlineMatchmakingDirTicket& ticket,
+    std::uint32_t sequence,
+    OnlineWireFrame& out_frame) noexcept;
+
+bool decode_relay_join_response(
+    const OnlineWireFrame& frame,
+    OnlineRelayJoinResponse& out_response) noexcept;
+
+// Lightweight zero-alloc UDP relay broker supporting invited rooms, random matchmaking,
+// NAT-safe endpoint-isolated forwarding, anti-spoof validation, and idle cleanup.
+class OnlineUdpRelayBroker {
+public:
+    explicit OnlineUdpRelayBroker(std::uint64_t seed = 0x52454C41ULL, std::uint16_t invite_salt = 0x1A2Bu) noexcept;
+
+    bool bind_localhost(std::uint16_t port = 0u) noexcept;
+    void close() noexcept;
+
+    // Drains incoming UDP datagrams, handles room/matchmaking control requests,
+    // validates sender endpoints against registered seats, and forwards gameplay frames (allocs == 0).
+    std::size_t poll_and_relay(std::uint64_t now_tick, std::size_t max_packets = 128u) noexcept;
+
+    // Runs matchmaking tick and notifies newly paired peers via UDP (allocs == 0).
+    std::size_t tick_matchmaking_and_notify(std::uint64_t now_tick) noexcept;
+
+    // Expires idle sessions and rooms whose last activity exceeds idle_timeout_ticks (allocs == 0).
+    std::size_t expire_idle_sessions(std::uint64_t now_tick, std::uint64_t idle_timeout_ticks) noexcept;
+
+    bool is_bound() const noexcept { return socket_.is_open(); }
+    std::uint16_t bound_port() const noexcept { return socket_.bound_port(); }
+    OnlineIpEndpoint local_endpoint() const noexcept { return socket_.local_endpoint(); }
+    std::size_t active_session_count() const noexcept;
+    const OnlineRelayStats& stats() const noexcept { return stats_; }
+    const OnlineTransportStats& transport_stats() const noexcept { return socket_.stats(); }
+    const OnlineRoomDirectory& room_directory() const noexcept { return room_dir_; }
+    const OnlineMatchmakingDirectory& matchmaking_directory() const noexcept { return matchmaker_; }
+
+private:
+    struct RelaySeatSlot {
+        bool connected = false;
+        OnlineSeat seat = OnlineSeat::unassigned;
+        std::uint64_t player_uid = 0u;
+        std::uint64_t last_seen_tick = 0u;
+        OnlineIpEndpoint endpoint{};
+    };
+
+    struct RelaySession {
+        bool active = false;
+        std::uint64_t session_id = 0u;
+        OnlineSeat authority_seat = OnlineSeat::host;
+        std::uint64_t last_activity_tick = 0u;
+        std::array<RelaySeatSlot, kOnlineMaxRoomParticipants> seats{};
+    };
+
+    struct PendingMatchEndpoint {
+        bool occupied = false;
+        std::uint64_t player_uid = 0u;
+        OnlineIpEndpoint endpoint{};
+    };
+
+    OnlineUdpSocket socket_{};
+    OnlineRoomDirectory room_dir_;
+    OnlineMatchmakingDirectory matchmaker_;
+    OnlineRelayStats stats_{};
+    std::uint32_t next_tx_seq_ = 1u;
+    std::array<RelaySession, kOnlineMaxRelaySessions> sessions_{};
+    std::array<PendingMatchEndpoint, kOnlineMaxPendingMatchEndpoints> pending_match_eps_{};
+
+    RelaySession* find_session_mut(std::uint64_t session_id) noexcept;
+    RelaySession* alloc_session() noexcept;
+    void register_pending_endpoint(std::uint64_t player_uid, OnlineIpEndpoint ep) noexcept;
+    OnlineIpEndpoint consume_pending_endpoint(std::uint64_t player_uid) noexcept;
+    bool send_join_reply(
+        OnlineIpEndpoint dst,
+        const OnlineRelayJoinResponse& resp) noexcept;
+    void handle_control_packet(
+        const OnlineDecodedPacket& dec,
+        OnlineIpEndpoint sender,
+        std::uint64_t now_tick) noexcept;
+    void handle_relay_packet(
+        const OnlineWireFrame& raw_frame,
+        const OnlineDecodedPacket& dec,
+        OnlineIpEndpoint sender,
+        std::uint64_t now_tick) noexcept;
+};
+
 } // namespace captain::online

@@ -484,12 +484,464 @@ void test_live_udp_invite_negotiate_lockstep_rollback_and_spectator() {
     CHECK(!host_peer->is_bound() && !guest_peer->is_bound() && !spec_peer->is_bound());
 }
 
+struct MockMatchSim4P {
+    std::uint32_t frame = 0u;
+    std::uint32_t ball_x = 12800u;
+    std::uint32_t ball_y = 9600u;
+    std::uint64_t rng = 0x9988776655443322ULL;
+
+    void step(const OnlineConfirmedFrameInputs& in) noexcept {
+        ++frame;
+        for (std::uint8_t i = 0u; i < kOnlineMaxActiveSeats; ++i) {
+            if ((in.active_seat_mask & static_cast<std::uint8_t>(1u << i)) == 0u) {
+                continue;
+            }
+            const std::uint32_t h = in.inputs[i].held;
+            const std::uint32_t p = in.inputs[i].pressed;
+            ball_x += (h & 0x03u) * (i + 1u);
+            ball_y += ((h >> 2u) & 0x03u) * (i + 1u);
+            rng ^= (static_cast<std::uint64_t>(h) << (i * 8u)) |
+                   (static_cast<std::uint64_t>(p) << (32u + i * 8u));
+            rng = (rng * 6364136223846793005ULL) + 1442695040888963407ULL;
+        }
+    }
+
+    std::uint64_t checksum64() const noexcept {
+        std::array<std::uint8_t, 20> buf{};
+        std::memcpy(buf.data(), &frame, 4u);
+        std::memcpy(buf.data() + 4u, &ball_x, 4u);
+        std::memcpy(buf.data() + 8u, &ball_y, 4u);
+        std::memcpy(buf.data() + 12u, &rng, 8u);
+        return compute_fnv1a_64(buf.data(), buf.size());
+    }
+
+    void serialize(std::array<std::uint8_t, 1024>& out) const noexcept {
+        out.fill(0u);
+        std::memcpy(out.data(), &frame, 4u);
+        std::memcpy(out.data() + 4u, &ball_x, 4u);
+        std::memcpy(out.data() + 8u, &ball_y, 4u);
+        std::memcpy(out.data() + 12u, &rng, 8u);
+    }
+
+    bool deserialize(const std::uint8_t* ptr, std::uint32_t sz) noexcept {
+        if (ptr == nullptr || sz < 20u) {
+            return false;
+        }
+        std::memcpy(&frame, ptr, 4u);
+        std::memcpy(&ball_x, ptr + 4u, 4u);
+        std::memcpy(&ball_y, ptr + 8u, 4u);
+        std::memcpy(&rng, ptr + 12u, 8u);
+        return true;
+    }
+};
+
+void test_relay_broker_matchmaking_spoof_rejection_and_idle_expiry() {
+    auto broker = std::make_unique<OnlineUdpRelayBroker>(0x5555ULL, std::uint16_t{0x1A2Bu});
+    CHECK(broker->bind_localhost(0u));
+    const OnlineIpEndpoint relay_ep = broker->local_endpoint();
+
+    std::array<std::unique_ptr<OnlineUdpTransportPeer>, 4> peers{};
+    for (std::size_t i = 0u; i < 4u; ++i) {
+        peers[i] = std::make_unique<OnlineUdpTransportPeer>();
+        CHECK(peers[i]->bind_localhost(0u));
+    }
+    OnlineUdpSocket rogue;
+    CHECK(rogue.open_localhost(0u));
+
+    auto make_ticket = [](std::uint64_t uid, OnlineMatchMode mode) {
+        OnlineMatchmakingDirTicket tk{};
+        tk.player_uid = uid;
+        tk.queue_kind = OnlineQueueKind::random_matchmaking;
+        tk.mode = mode;
+        tk.participant_cap = 2u;
+        tk.stage_id = 10u;
+        tk.max_latency_ms = 120u;
+        tk.reported_latency_ms = 30u;
+        tk.skill_rating = 1000u;
+        tk.initial_skill_band = 200u;
+        tk.max_skill_band = 500u;
+        tk.widen_per_tick = 10u;
+        tk.ruleset_crc32 = 0x7777u;
+        return tk;
+    };
+
+    // Send 2 Classic Original + 2 Rebirth FX tickets via real OS UDP to the relay broker.
+    OnlineWireFrame wf{};
+    CHECK(build_relay_matchmaking_packet(make_ticket(101u, OnlineMatchMode::classic_original), 1u, wf));
+    CHECK(peers[0]->send_frame_to_endpoint(relay_ep, wf));
+    CHECK(build_relay_matchmaking_packet(make_ticket(102u, OnlineMatchMode::rebirth_fx), 1u, wf));
+    CHECK(peers[1]->send_frame_to_endpoint(relay_ep, wf));
+    CHECK(build_relay_matchmaking_packet(make_ticket(103u, OnlineMatchMode::classic_original), 1u, wf));
+    CHECK(peers[2]->send_frame_to_endpoint(relay_ep, wf));
+    CHECK(build_relay_matchmaking_packet(make_ticket(104u, OnlineMatchMode::rebirth_fx), 1u, wf));
+    CHECK(peers[3]->send_frame_to_endpoint(relay_ep, wf));
+
+    for (int attempt = 0; attempt < 100 && broker->matchmaking_directory().queue_size() < 4u; ++attempt) {
+        if (broker->poll_and_relay(10u, 32u) == 0u) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    CHECK(broker->matchmaking_directory().queue_size() == 4u);
+    CHECK(broker->tick_matchmaking_and_notify(10u) == 2u);
+    CHECK(broker->active_session_count() == 2u);
+
+    std::array<OnlineRelayJoinResponse, 4> resps{};
+    for (std::size_t i = 0u; i < 4u; ++i) {
+        bool got = false;
+        for (int attempt = 0; attempt < 100; ++attempt) {
+            OnlineWireFrame rx_f{};
+            OnlineIpEndpoint rx_ep{};
+            if (peers[i]->poll_raw_frame(rx_f, rx_ep) && decode_relay_join_response(rx_f, resps[i])) {
+                got = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK(got && resps[i].accepted);
+    }
+    CHECK(resps[0].mode == OnlineMatchMode::classic_original && resps[2].mode == OnlineMatchMode::classic_original);
+    CHECK(resps[0].session_id == resps[2].session_id);
+    CHECK(resps[1].mode == OnlineMatchMode::rebirth_fx && resps[3].mode == OnlineMatchMode::rebirth_fx);
+    CHECK(resps[1].session_id == resps[3].session_id);
+    CHECK(resps[0].session_id != resps[1].session_id);
+
+    // Inject raw garbage & spoofed sender_seat packet from rogue UDP port -> relay rejects atomically!
+    const std::array<std::uint8_t, 10> bad_bytes{1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+    CHECK(rogue.send_raw_bytes(relay_ep, bad_bytes.data(), bad_bytes.size()));
+
+    OnlineRedundantInputPayload spoof_pl{};
+    spoof_pl.latest_frame = 0u;
+    spoof_pl.sender_seat = OnlineSeat::host;
+    spoof_pl.sample_count = 1u;
+    std::array<std::uint8_t, 32> spoof_raw{};
+    std::uint16_t spoof_sz = 0u;
+    CHECK(encode_redundant_input_payload(spoof_pl, spoof_raw.data(), spoof_raw.size(), spoof_sz));
+    OnlineWireFrame spoof_wf{};
+    CHECK(encode_wire_packet(
+        OnlinePacketType::redundant_input, 0u, OnlineSeat::host, resps[0].session_id, 1u, spoof_raw.data(), spoof_sz, spoof_wf));
+    CHECK(rogue.send_frame(relay_ep, spoof_wf));
+
+    for (int attempt = 0; attempt < 100 &&
+                          (broker->stats().corrupt_rejected < 1u || broker->stats().spoofed_rejected < 1u);
+         ++attempt) {
+        if (broker->poll_and_relay(20u, 32u) == 0u) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    CHECK(broker->stats().corrupt_rejected >= 1u);
+    CHECK(broker->stats().spoofed_rejected >= 1u);
+    CHECK(broker->stats().packets_forwarded == 0u);
+
+    // Verify idle session expiry.
+    CHECK(broker->expire_idle_sessions(500u, 300u) == 2u);
+    CHECK(broker->active_session_count() == 0u);
+    CHECK(broker->stats().idle_sessions_expired == 2u);
+
+    rogue.close();
+    for (auto& p : peers) {
+        p->close();
+    }
+    broker->close();
+}
+
+void test_live_udp_relay_4p_coop_late_join_spectator_and_host_migration() {
+    auto broker = std::make_unique<OnlineUdpRelayBroker>(0x4444ULL, std::uint16_t{0x1A2Bu});
+    CHECK(broker->bind_localhost(0u));
+    const OnlineIpEndpoint relay_ep = broker->local_endpoint();
+
+    std::array<std::unique_ptr<OnlineUdpTransportPeer>, 5> peers{};
+    for (std::size_t i = 0u; i < 5u; ++i) {
+        peers[i] = std::make_unique<OnlineUdpTransportPeer>();
+        CHECK(peers[i]->bind_localhost(0u));
+    }
+
+    // 1. Host creates 4-player + 1-spectator room through relay broker over real UDP.
+    OnlineRoomConfig cfg{};
+    cfg.mode = OnlineMatchMode::rebirth_fx;
+    cfg.participant_cap = 4u;
+    cfg.spectator_cap = 1u;
+    cfg.redundant_window = 6u;
+    cfg.stage_id = 34u;
+    cfg.ruleset_crc32 = 0x4444ABCDu;
+
+    OnlineWireFrame ctrl_wf{};
+    CHECK(build_relay_create_room_packet(5001u, "HostTsubasa", cfg, 1u, ctrl_wf));
+    CHECK(peers[0]->send_frame_to_endpoint(relay_ep, ctrl_wf));
+
+    auto wait_reply = [&](std::size_t peer_idx) -> OnlineRelayJoinResponse {
+        OnlineRelayJoinResponse r{};
+        bool got = false;
+        for (int attempt = 0; attempt < 200; ++attempt) {
+            (void)broker->poll_and_relay(1u, 32u);
+            OnlineWireFrame rx_f{};
+            OnlineIpEndpoint rx_ep{};
+            if (peers[peer_idx]->poll_raw_frame(rx_f, rx_ep) && decode_relay_join_response(rx_f, r)) {
+                got = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK(got && r.accepted);
+        return r;
+    };
+
+    const OnlineRelayJoinResponse host_resp = wait_reply(0u);
+    const std::uint64_t session_id = host_resp.session_id;
+    const std::string invite_code(host_resp.invite_code.text.data());
+    CHECK(invite_code.size() == 6u);
+
+    // Guest, Co-op P3, Co-op P4 join via 6-char invite code over real UDP (NAT-safe: only know relay_ep).
+    const std::array<OnlineSeat, 5> seats{
+        OnlineSeat::host, OnlineSeat::guest, OnlineSeat::coop_p3, OnlineSeat::coop_p4, OnlineSeat::spectator};
+    for (std::size_t i = 1u; i <= 3u; ++i) {
+        CHECK(build_relay_join_room_packet(
+            invite_code,
+            5001u + i,
+            "CoopPlayer",
+            seats[i],
+            OnlineMatchMode::rebirth_fx,
+            0x4444ABCDu,
+            1u,
+            ctrl_wf));
+        CHECK(peers[i]->send_frame_to_endpoint(relay_ep, ctrl_wf));
+        const OnlineRelayJoinResponse jr = wait_reply(i);
+        CHECK(jr.session_id == session_id && jr.assigned_seat == seats[i]);
+    }
+
+    // Initialize 4 active player sessions + 1 late-join spectator session.
+    std::array<std::unique_ptr<OnlineLockstepSession>, 5> sessions{};
+    std::array<MockMatchSim4P, 5> sims{};
+    for (std::size_t i = 0u; i < 5u; ++i) {
+        sessions[i] = std::make_unique<OnlineLockstepSession>();
+        CHECK(sessions[i]->initialize(OnlineLockstepConfig{
+            session_id, seats[i], 0x0Fu, 6u, 0u, 25u, 120u, true}));
+    }
+
+    // Compute ground-truth 4P reference simulation (frames 0..239 all 4 seats, 240..399 host dropped -> neutral).
+    const std::uint32_t late_join_frame = 150u;
+    const std::uint32_t migrate_frame = 240u;
+    const std::uint32_t target_frames = 400u;
+    MockMatchSim4P ref_sim{};
+    for (std::uint32_t f = 0u; f < target_frames; ++f) {
+        OnlineConfirmedFrameInputs ref_in{};
+        ref_in.frame = f;
+        ref_in.active_seat_mask = 0x0Fu;
+        for (std::uint8_t s = 0u; s < 4u; ++s) {
+            if (f >= migrate_frame && s == 0u) {
+                ref_in.inputs[s] = OnlineInputButtons{};
+            } else {
+                ref_in.inputs[s] = sample_input(s, f);
+            }
+        }
+        ref_sim.step(ref_in);
+    }
+
+    auto flush_to_relay = [&](std::size_t peer_idx) {
+        OnlineWireFrame pkt{};
+        while (sessions[peer_idx]->pop_outgoing(pkt)) {
+            CHECK(peers[peer_idx]->send_frame_to_endpoint(relay_ep, pkt));
+        }
+    };
+
+    auto pump_udp_step = [&](std::uint32_t to_frame, std::uint8_t active_node_mask, bool include_spec, std::uint32_t& sent_cursor) {
+        OnlineConfirmedFrameInputs stepped{};
+        for (int iter = 0; iter < 4000; ++iter) {
+            bool done = true;
+            std::uint32_t min_conf = to_frame;
+            for (std::uint8_t i = 0u; i < 5u; ++i) {
+                if ((active_node_mask & static_cast<std::uint8_t>(1u << i)) == 0u) {
+                    continue;
+                }
+                if (sessions[i]->confirmed_frame() < to_frame) {
+                    done = false;
+                }
+                if (sessions[i]->confirmed_frame() < min_conf) {
+                    min_conf = sessions[i]->confirmed_frame();
+                }
+            }
+            if (done) {
+                break;
+            }
+
+            if (sent_cursor < to_frame && sent_cursor < min_conf + 16u) {
+                for (std::uint8_t i = 0u; i < 4u; ++i) {
+                    if ((active_node_mask & static_cast<std::uint8_t>(1u << i)) != 0u) {
+                        (void)sessions[i]->submit_local_input(sample_input(i, sent_cursor));
+                    }
+                }
+                ++sent_cursor;
+            } else if ((iter % 4) == 0) {
+                for (std::uint8_t i = 0u; i < 4u; ++i) {
+                    if ((active_node_mask & static_cast<std::uint8_t>(1u << i)) != 0u) {
+                        if (!sessions[i]->emit_recovery_for_lagging_peers()) {
+                            (void)sessions[i]->emit_redundant_keepalive();
+                        }
+                    }
+                }
+            }
+
+            for (std::uint8_t i = 0u; i < 4u; ++i) {
+                if ((active_node_mask & static_cast<std::uint8_t>(1u << i)) != 0u) {
+                    flush_to_relay(i);
+                }
+            }
+
+            const std::size_t relayed = broker->poll_and_relay(static_cast<std::uint64_t>(iter + 10), 128u);
+            std::size_t rx_total = 0u;
+            for (std::uint8_t dst = 0u; dst < 5u; ++dst) {
+                if ((active_node_mask & static_cast<std::uint8_t>(1u << dst)) == 0u) {
+                    continue;
+                }
+                if (dst == 4u && !include_spec) {
+                    continue;
+                }
+                rx_total += peers[dst]->poll_into_session(*sessions[dst], 64u);
+            }
+
+            for (std::uint8_t i = 0u; i < 5u; ++i) {
+                if ((active_node_mask & static_cast<std::uint8_t>(1u << i)) == 0u) {
+                    continue;
+                }
+                while (sessions[i]->confirmed_frame() < to_frame && sessions[i]->try_step_lockstep(stepped)) {
+                    sims[i].step(stepped);
+                    if (stepped.frame % 25u == 0u && i < 4u) {
+                        (void)sessions[i]->record_local_checksum(stepped.frame, sims[i].checksum64(), true);
+                    }
+                }
+            }
+
+            if (relayed == 0u && rx_total == 0u) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+    };
+
+    // Late-join spectator joins at frame 150 (before hot allocs check for the join request helper, or keep zero-alloc).
+    auto spec_blob = std::make_unique<std::array<std::uint8_t, 1024>>();
+    std::uint32_t sent_cursor = 0u;
+
+    g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+    g_track_thread_heap_allocs = true;
+
+    // Phase 1: 4 active players advance to frame 150 over real UDP relay.
+    pump_udp_step(late_join_frame, 0x0Fu, false, sent_cursor);
+
+    // Phase 2: Spectator late-joins via real UDP and receives out-of-order 4-chunk snapshot through relay!
+    (void)build_relay_join_room_packet(
+        invite_code, 5005u, "LateSpec", OnlineSeat::spectator, OnlineMatchMode::rebirth_fx, 0x4444ABCDu, 1u, ctrl_wf);
+    (void)peers[4]->send_frame_to_endpoint(relay_ep, ctrl_wf);
+    bool spec_joined_room = false;
+    for (int attempt = 0; attempt < 200; ++attempt) {
+        (void)broker->poll_and_relay(200u, 32u);
+        OnlineWireFrame rx_f{};
+        OnlineIpEndpoint rx_ep{};
+        OnlineRelayJoinResponse jr{};
+        if (peers[4]->poll_raw_frame(rx_f, rx_ep) && decode_relay_join_response(rx_f, jr)) {
+            spec_joined_room = jr.accepted && jr.assigned_seat == OnlineSeat::spectator;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+
+    sims[0].serialize(*spec_blob);
+    const std::uint64_t join_cs = sims[0].checksum64();
+    const std::uint16_t chunk_total = OnlineLockstepSession::snapshot_chunk_count(static_cast<std::uint32_t>(spec_blob->size()));
+    const std::array<std::uint16_t, 4> ooo_order{3u, 1u, 2u, 0u};
+    OnlineWireFrame chunk_wf{};
+    for (std::uint16_t k = 0u; k < chunk_total; ++k) {
+        if (sessions[0]->build_snapshot_chunk_packet(
+                OnlineSeat::spectator, 1u, late_join_frame, spec_blob->data(),
+                static_cast<std::uint32_t>(spec_blob->size()), join_cs, ooo_order[k], chunk_wf)) {
+            (void)peers[0]->send_frame_to_endpoint(relay_ep, chunk_wf);
+        }
+    }
+    for (int attempt = 0; attempt < 200 && !sessions[4]->has_completed_streamed_snapshot(); ++attempt) {
+        const std::size_t r = broker->poll_and_relay(210u, 32u);
+        const std::size_t d = peers[4]->poll_into_session(*sessions[4], 32u);
+        if (r == 0u && d == 0u) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    const bool spec_loaded = sessions[4]->has_completed_streamed_snapshot() &&
+                             sims[4].deserialize(sessions[4]->snapshot_assembler().assembled_data(), 20u) &&
+                             (sims[4].checksum64() == join_cs);
+
+    // Phase 3: All 4 active players + late-join spectator advance from 150 -> 240 via relay.
+    pump_udp_step(migrate_frame, 0x1Fu, true, sent_cursor);
+
+    // Phase 4: Host cleanly drops & closes its OS UDP socket -> guest promotes over real UDP via OnlineHostMigrationPayload!
+    (void)sessions[0]->initiate_disconnect(OnlineSeat::host, OnlineDisconnectReason::clean_leave, false, 0u);
+    flush_to_relay(0u);
+    peers[0]->close(); // Real OS UDP socket closed!
+
+    for (int attempt = 0; attempt < 200 && sessions[1]->seat_state(OnlineSeat::host) != OnlineSeatConnectionState::disconnected_final; ++attempt) {
+        const std::size_t r = broker->poll_and_relay(300u, 32u);
+        std::size_t d = 0u;
+        for (std::uint8_t dst = 1u; dst < 5u; ++dst) {
+            d += peers[dst]->poll_into_session(*sessions[dst], 32u);
+        }
+        if (r == 0u && d == 0u) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+
+    const OnlineSeat elected = sessions[1]->elect_fallback_host();
+    OnlineHostMigrationPayload hm{};
+    const bool migrated = (elected == OnlineSeat::guest) &&
+                          sessions[1]->trigger_host_migration(OnlineDisconnectReason::clean_leave, &hm);
+    flush_to_relay(1u);
+
+    for (int attempt = 0; attempt < 200 &&
+                          (sessions[2]->authority_seat() != OnlineSeat::guest ||
+                           sessions[3]->authority_seat() != OnlineSeat::guest ||
+                           sessions[4]->authority_seat() != OnlineSeat::guest);
+         ++attempt) {
+        const std::size_t r = broker->poll_and_relay(310u, 32u);
+        std::size_t d = 0u;
+        for (std::uint8_t dst = 2u; dst < 5u; ++dst) {
+            d += peers[dst]->poll_into_session(*sessions[dst], 32u);
+        }
+        if (r == 0u && d == 0u) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+
+    // Phase 5: Surviving players (guest, coop_p3, coop_p4) + late-join spectator converge to frame 400!
+    pump_udp_step(target_frames, 0x1Eu, true, sent_cursor);
+
+    g_track_thread_heap_allocs = false;
+    const std::size_t allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+
+    CHECK(allocs == 0u);
+    CHECK(spec_joined_room);
+    CHECK(spec_loaded);
+    CHECK(migrated);
+    CHECK(broker->stats().host_migrations_relayed >= 1u);
+    const std::uint64_t expected_final = ref_sim.checksum64();
+    for (std::size_t i = 1u; i < 5u; ++i) {
+        CHECK(sessions[i]->authority_seat() == OnlineSeat::guest);
+        CHECK(sessions[i]->migration_epoch() == 1u);
+        CHECK(sessions[i]->confirmed_frame() == target_frames);
+        CHECK(sims[i].checksum64() == expected_final);
+        CHECK(!sessions[i]->desync_report().detected);
+    }
+
+    for (std::size_t i = 0u; i < 5u; ++i) {
+        peers[i]->close();
+        CHECK(!peers[i]->is_bound());
+    }
+    broker->close();
+    CHECK(!broker->is_bound());
+}
+
 } // namespace
 
 int main() {
     try {
         test_udp_socket_ephemeral_bind_rejections_and_teardown();
         test_live_udp_invite_negotiate_lockstep_rollback_and_spectator();
+        test_relay_broker_matchmaking_spoof_rejection_and_idle_expiry();
+        test_live_udp_relay_4p_coop_late_join_spectator_and_host_migration();
         std::cout << "[PASS] classic_online_transport_tests (" << g_checks << " checks, allocs=0)\n";
         return 0;
     } catch (const std::exception& ex) {
