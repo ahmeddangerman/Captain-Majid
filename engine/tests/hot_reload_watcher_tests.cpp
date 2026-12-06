@@ -604,12 +604,31 @@ void test_discover_validated_mod_shaders() {
     }
     check(!showcase.empty(), "examples/rebirth_showcase_kit found for shader discovery");
     const auto showcase_shaders = discover_validated_mod_shaders(showcase);
-    check(showcase_shaders.size() == 1u &&
+    check(showcase_shaders.size() == 2u &&
           showcase_shaders[0].name == "night_stadium_bloom" &&
           showcase_shaders[0].path == "shaders/night_stadium_bloom.glsl" &&
           showcase_shaders[0].valid &&
-          showcase_shaders[0].error.empty(),
-        "discover_validated_mod_shaders discovers valid night_stadium_bloom.glsl cleanly");
+          showcase_shaders[0].error.empty() &&
+          showcase_shaders[1].name == "retro_scanlines_vignette" &&
+          showcase_shaders[1].path == "shaders/retro_scanlines_vignette.glsl" &&
+          showcase_shaders[1].valid &&
+          showcase_shaders[1].error.empty(),
+        "discover_validated_mod_shaders discovers both valid showcase shaders sorted lexicographically");
+
+    std::string rel_path, glsl_src, load_err;
+    check(load_validated_mod_shader_by_name(
+              showcase, "retro_scanlines_vignette", rel_path, glsl_src, load_err) &&
+          rel_path == "shaders/retro_scanlines_vignette.glsl" &&
+          glsl_src.find("u_boss_intensity") != std::string::npos &&
+          load_err.empty(),
+        "load_validated_mod_shader_by_name loads retro_scanlines_vignette cleanly");
+    check(!load_validated_mod_shader_by_name(
+              showcase, "../evil", rel_path, glsl_src, load_err) &&
+          rel_path == "shaders/retro_scanlines_vignette.glsl",
+        "load_validated_mod_shader_by_name rejects path traversal without mutating outputs");
+    check(!load_validated_mod_shader_by_name(
+              showcase, "nonexistent_shader", rel_path, glsl_src, load_err),
+        "load_validated_mod_shader_by_name rejects missing shader cleanly");
 
     TempModDir dir("shader_catalog");
     populate_full_mod_pack(dir.path);

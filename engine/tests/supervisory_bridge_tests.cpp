@@ -1532,6 +1532,53 @@ void test_peak_telemetry_reset_profiler_metrics_and_list_mod_shaders() {
           bridge.custom_shader_status().rollback_count >= 1u,
         "rejected custom shader during rapid switch increments rollback_count cleanly");
 
+    // 4. Atomic mod shader swap by shader_name using showcase pack (both shaders + invalid name + Original lock).
+    std::filesystem::path showcase_path;
+    for (const auto& candidate : {
+             std::filesystem::path("examples/rebirth_showcase_kit"),
+             std::filesystem::path("../examples/rebirth_showcase_kit"),
+             std::filesystem::path("../../examples/rebirth_showcase_kit")}) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(candidate, ec)) {
+            showcase_path = candidate;
+            break;
+        }
+    }
+    check(!showcase_path.empty(), "examples/rebirth_showcase_kit found for shader_name swap test");
+    HotReloadWatcher swap_watcher;
+    std::string sw_err;
+    check(swap_watcher.attach(showcase_path, sw_err, 0u, false),
+        "HotReloadWatcher attaches showcase pack for shader_name swap test");
+    bridge.set_hot_reload_watcher(&swap_watcher);
+
+    const std::string list_two = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"list_mod_shaders\",\"params\":{}}");
+    check(list_two.find("\"name\":\"night_stadium_bloom\"") != std::string::npos &&
+          list_two.find("\"name\":\"retro_scanlines_vignette\"") != std::string::npos,
+        "list_mod_shaders exposes both showcase shaders sorted lexicographically");
+
+    const std::string swap1 = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"set_custom_shader\",\"params\":{\"shader_name\":\"retro_scanlines_vignette\"}}");
+    check(swap1.find("\"accepted\":true") != std::string::npos &&
+          swap1.find("\"path\":\"shaders/retro_scanlines_vignette.glsl\"") != std::string::npos &&
+          bridge.custom_shader_status().active &&
+          bridge.custom_shader_status().path == "shaders/retro_scanlines_vignette.glsl",
+        "set_custom_shader swaps atomically via shader_name='retro_scanlines_vignette'");
+
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"set_custom_shader\",\"params\":{\"shader_name\":\"../bad\"}}")
+              .find("-32602") != std::string::npos &&
+          bridge.custom_shader_status().active &&
+          bridge.custom_shader_status().path == "shaders/retro_scanlines_vignette.glsl",
+        "set_custom_shader path traversal shader_name rejects with -32602 preserving active shader");
+    bridge.set_original_rules_locked(true);
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"set_custom_shader\",\"params\":{\"shader_name\":\"night_stadium_bloom\"}}")
+              .find("-32001") != std::string::npos,
+        "set_custom_shader shader_name locks out with -32001 in Classic Original mode");
+    bridge.set_original_rules_locked(false);
+    (void)bridge.drain_commands();
+
     bridge.stop();
 }
 

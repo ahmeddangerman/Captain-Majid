@@ -1279,4 +1279,74 @@ std::vector<DiscoveredModShaderEntry> discover_validated_mod_shaders(
     return results;
 }
 
+bool load_validated_mod_shader_by_name(
+    const std::filesystem::path& pack_root,
+    std::string_view shader_name,
+    std::string& out_relative_path,
+    std::string& out_source,
+    std::string& out_error,
+    std::size_t max_bytes) {
+    if (shader_name.empty() || shader_name.size() > 128u ||
+        shader_name.find('/') != std::string_view::npos ||
+        shader_name.find('\\') != std::string_view::npos ||
+        shader_name.find("..") != std::string_view::npos) {
+        out_error = "Invalid mod shader name";
+        return false;
+    }
+    for (const char ch : shader_name) {
+        if (static_cast<unsigned char>(ch) < 0x20u) {
+            out_error = "Mod shader name contains control characters";
+            return false;
+        }
+    }
+    std::string_view stem = shader_name;
+    if (stem.size() > 5u && stem.compare(stem.size() - 5u, 5u, ".glsl") == 0) {
+        stem.remove_suffix(5u);
+    }
+    if (stem.empty()) {
+        out_error = "Invalid mod shader name";
+        return false;
+    }
+
+    const std::vector<DiscoveredModShaderEntry> shaders =
+        discover_validated_mod_shaders(pack_root, max_bytes);
+    for (const DiscoveredModShaderEntry& entry : shaders) {
+        if (entry.name == stem) {
+            if (!entry.valid) {
+                out_error = entry.error.empty()
+                    ? ("Mod shader failed validation: " + entry.path)
+                    : entry.error;
+                return false;
+            }
+            std::vector<std::uint8_t> bytes;
+            std::uint64_t mtime_ns = 0u;
+            std::uint64_t fsize = 0u;
+            std::string io_err;
+            if (!read_file_bytes_bounded(
+                    pack_root / std::filesystem::u8path(entry.path),
+                    max_bytes,
+                    bytes,
+                    mtime_ns,
+                    fsize,
+                    io_err)) {
+                out_error = io_err;
+                return false;
+            }
+            std::string src;
+            bytes_to_utf8_string(bytes, src);
+            std::string sandbox_err;
+            if (!validate_sandboxed_glsl_330_fragment_shader(src, sandbox_err)) {
+                out_error = sandbox_err;
+                return false;
+            }
+            out_relative_path = entry.path;
+            out_source = std::move(src);
+            out_error.clear();
+            return true;
+        }
+    }
+    out_error = "Mod shader not found in pack shaders/: " + std::string(shader_name);
+    return false;
+}
+
 } // namespace captain

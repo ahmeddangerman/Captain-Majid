@@ -215,4 +215,12 @@ std::vector<DiscoveredModShaderEntry> discover_validated_mod_shaders(
     const std::filesystem::path& pack_root,
     std::size_t max_bytes = 64u * 1024u);
 
+bool load_validated_mod_shader_by_name(
+    const std::filesystem::path& pack_root,
+    std::string_view shader_name,
+    std::string& out_relative_path,
+    std::string& out_source,
+    std::string& out_error,
+    std::size_t max_bytes = 64u * 1024u);
+
 } // namespace captain

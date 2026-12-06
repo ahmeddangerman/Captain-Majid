@@ -175,6 +175,22 @@ void test_arena_budget_snapshot_and_overflow_accounting() {
     const ArenaBudgetSnapshot overflowed = make_arena_budget_snapshot(scratch, persistent, 2u);
     check(overflowed.overflow_count == 1u && overflowed.frame_budget_overrun_count == 2u,
         "ArenaBudgetSnapshot tracks scratch overflow_count and frame_budget_overrun_count");
+
+    ArenaBudgetSnapshot bounded = clean;
+    bounded.peak_lights = 18u;
+    bounded.peak_particles = 512u;
+    bounded.peak_shockwaves = 16u;
+    bounded.peak_auras = 4u;
+    bounded.total_events_dispatched = 99u;
+    check(bounded.scratch_peak_bytes <= bounded.scratch_capacity_bytes &&
+          bounded.match_arena_used_bytes <= bounded.match_arena_capacity_bytes &&
+          bounded.overflow_count == 0u &&
+          bounded.peak_lights == 18u &&
+          bounded.peak_particles == 512u &&
+          bounded.peak_shockwaves == 16u &&
+          bounded.peak_auras == 4u &&
+          bounded.total_events_dispatched == 99u,
+        "ArenaBudgetSnapshot POD peak fields and capacity invariants preserve exact values");
 }
 
 } // namespace

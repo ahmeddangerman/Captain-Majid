@@ -941,6 +941,214 @@ void test_sprint4_architecture_invariants_and_original_lockout() {
     rt->shutdown();
 }
 
+void test_20000_frame_deterministic_soak_and_capacity_bounds() {
+    std::filesystem::path showcase_dir;
+    for (const auto& candidate : {
+             std::filesystem::path("examples/rebirth_showcase_kit"),
+             std::filesystem::path("../examples/rebirth_showcase_kit"),
+             std::filesystem::path("../../examples/rebirth_showcase_kit")}) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(candidate, ec)) {
+            showcase_dir = candidate;
+            break;
+        }
+    }
+    check(!showcase_dir.empty(), "examples/rebirth_showcase_kit located for 20k soak");
+
+    auto watcher = std::make_unique<HotReloadWatcher>();
+    std::string watch_err;
+    check(watcher->attach(showcase_dir, watch_err, 0u, false),
+        "HotReloadWatcher attaches showcase pack for 20k soak");
+    const auto showcase_snap = watcher->active_snapshot();
+    check(showcase_snap != nullptr && showcase_snap->boss_event_rule_count == 7u,
+        "20k soak sees all 7 conditional showcase rules");
+
+    struct SoakDigest {
+        std::uint64_t triggers_fired = 0u;
+        std::size_t peak_lights = 0u;
+        std::size_t peak_particles = 0u;
+        std::size_t peak_shockwaves = 0u;
+        std::size_t peak_auras = 0u;
+        std::uint64_t total_events_dispatched = 0u;
+        std::size_t total_commands = 0u;
+        std::string replay_fx_json{};
+    };
+
+    const auto run_20k_soak = [&]() -> SoakDigest {
+        auto scratch = std::make_unique<FrameScratchArena>(128u * 1024u);
+        auto persistent = std::make_unique<MatchPersistentArena>(256u * 1024u);
+        auto ecs = std::make_unique<PresentationEcsWorld>();
+        ecs->set_lighting_schedule(showcase_snap->lighting_schedule, true);
+        ecs->set_particle_emitter_profiles(showcase_snap->particle_emitters, true);
+        auto bus = std::make_unique<SimPresentationEventBus>();
+        auto replay_fx = std::make_unique<MatchReplayFxRecorder>();
+        auto dispatcher = std::make_unique<agy::BossEventRuleDispatcher>();
+        (void)dispatcher->set_rules(
+            showcase_snap->boss_event_rules.data(), showcase_snap->boss_event_rule_count);
+        dispatcher->set_emitter_profiles(showcase_snap->particle_emitters);
+        dispatcher->set_pitch_zones(showcase_snap->pitch_zones);
+
+        auto st_shot = std::make_unique<MatchRuntimeState>();
+        auto st_goal = std::make_unique<MatchRuntimeState>();
+        auto st_field = std::make_unique<MatchRuntimeState>();
+        MatchStepResult step{};
+
+        st_shot->session.phase = FieldSessionPhase::shot_flight_pending;
+        st_shot->session.current.clock.remaining = 25u;
+        st_shot->session.score = MatchScoreContext{0u, 1u, 0u}; // score_diff == -1 triggers late_clutch_overdrive
+        st_shot->session.current.field.ball_owner = 10u;
+        SpecialMoveSessionContext sm{};
+        sm.move_cost43f = static_cast<std::uint16_t>(220u);
+        st_shot->session.special_move_context = sm;
+
+        st_goal->session.phase = FieldSessionPhase::goal_celebration_pending;
+        st_goal->session.current.clock.remaining = 18u;
+        st_goal->session.score = MatchScoreContext{1u, 1u, 0u};
+        st_goal->session.current.field.ball_owner = 9u;
+
+        st_field->session.phase = FieldSessionPhase::field;
+        st_field->session.current.clock.remaining = 90u;
+        st_field->session.score = MatchScoreContext{1u, 1u, 0u};
+        st_field->session.current.field.ball_owner = 9u;
+
+        // Warmup pre-reserves all SoA pools & entity hash slots across 120 cyclic frames.
+        for (std::uint64_t w = 1u; w <= 120u; ++w) {
+            const std::uint64_t slot = w % 3u;
+            MatchRuntimeState* st =
+                slot == 0u ? st_field.get() : (slot == 1u ? st_shot.get() : st_goal.get());
+            st->last_sequence = w;
+            const std::int32_t clk = static_cast<std::int32_t>(st->session.current.clock.remaining);
+            const std::int32_t sdiff =
+                static_cast<std::int32_t>(st->session.score->left_goals) -
+                static_cast<std::int32_t>(st->session.score->right_goals);
+            const std::size_t n = bus->observe_step(*st, step, true);
+            ecs->sync_from_simulation(*st, step.events, 1.0f / 60.0f, true);
+            if (n > 0u) {
+                ecs->apply_sim_presentation_events(bus->last_step_events_data(), n, true);
+            }
+            (void)dispatcher->evaluate_events(
+                bus->last_step_events_data(), n, 0u, *ecs, kBallEntityId, true, nullptr, clk, sdiff);
+            (void)dispatcher->evaluate_pitch_zones(210u, 120u, 9u, *ecs, kBallEntityId, true);
+            (void)dispatcher->evaluate_pitch_zones(128u, 120u, 0u, *ecs, kBallEntityId, true);
+            (void)ecs->trigger_audio_cutin_pulse(0.8f, SimTeamSide::home, 150.0f, 110.0f, true);
+            (void)ecs->apply_weather_effect(
+                (w % 2u == 0u) ? StadiumWeatherKind::stadium_snow : StadiumWeatherKind::golden_overdrive,
+                1.0f,
+                true);
+        }
+        dispatcher->reset();
+        replay_fx->reset();
+        ecs->particles().clear();
+        ecs->shockwave_rings().clear();
+        ecs->reset_peak_counters();
+
+        const char* kPresets[4] = {"full", "lights_only", "particles_only", "clean_fx"};
+        SoakDigest digest{};
+        g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+        g_track_thread_heap_allocs = true;
+
+        for (std::uint64_t f = 1u; f <= 20000u; ++f) {
+            scratch->begin_frame();
+            if (f % 500u == 0u) {
+                RenderLayerMask m{};
+                (void)parse_render_layer_preset(kPresets[(f / 500u) % 4u], m);
+                ecs->set_render_layers(m, true);
+            }
+            if (f % 1000u == 0u) {
+                const StadiumWeatherKind wk = ((f / 1000u) % 2u == 0u)
+                    ? StadiumWeatherKind::stadium_snow
+                    : StadiumWeatherKind::golden_overdrive;
+                (void)ecs->apply_weather_effect(wk, 1.0f, true);
+            }
+            if (f % 40u == 0u) {
+                (void)ecs->trigger_audio_cutin_pulse(0.75f, SimTeamSide::home, 140.0f, 110.0f, true);
+            }
+
+            const std::uint64_t slot = f % 3u;
+            MatchRuntimeState* cur =
+                slot == 0u ? st_field.get() : (slot == 1u ? st_shot.get() : st_goal.get());
+            cur->last_sequence = 1000u + f;
+            const std::int32_t clk = static_cast<std::int32_t>(cur->session.current.clock.remaining);
+            const std::int32_t sdiff =
+                static_cast<std::int32_t>(cur->session.score->left_goals) -
+                static_cast<std::int32_t>(cur->session.score->right_goals);
+
+            const std::size_t ev_cnt = bus->observe_step(*cur, step, true);
+            ecs->sync_from_simulation(*cur, step.events, 1.0f / 60.0f, true);
+            if (ev_cnt > 0u) {
+                ecs->apply_sim_presentation_events(bus->last_step_events_data(), ev_cnt, true);
+            }
+            const std::size_t rule_hits = dispatcher->evaluate_events(
+                bus->last_step_events_data(), ev_cnt, 0u, *ecs, kBallEntityId, true, nullptr, clk, sdiff);
+            const std::size_t zone_hits = dispatcher->evaluate_pitch_zones(
+                static_cast<std::uint8_t>((f % 180u) + 40u), 120u, 9u, *ecs, kBallEntityId, true);
+            ecs->add_dispatched_events(static_cast<std::uint64_t>(rule_hits + zone_hits));
+            ecs->apply_lighting_schedule_progress(static_cast<float>(f % 101u), true);
+
+            ReplayFxObserveInputs rx{};
+            rx.step_sequence = cur->last_sequence;
+            rx.period_progress_pct = static_cast<float>(f % 100u);
+            rx.weather_kind_id = static_cast<std::uint8_t>(ecs->weather_state().kind);
+            rx.boss_moment_triggered = (rule_hits + zone_hits) > 0u;
+            rx.boss_archetype_id = rx.boss_moment_triggered
+                ? static_cast<std::uint8_t>(dispatcher->telemetry().last_triggered_archetype)
+                : kReplayFxBossArchetypeNone;
+            rx.wind_x = ecs->weather_state().wind_x;
+            rx.camera_trauma = ecs->active_camera_impulse().trauma;
+            (void)replay_fx->record_if_triggered(rx, true);
+
+            RenderCommandList cmds(*scratch);
+            populate_render_commands(*ecs, cmds, 256, 240);
+            digest.total_commands += cmds.command_count();
+
+            scratch->end_frame();
+            const ArenaBudgetSnapshot ab = make_arena_budget_snapshot(*scratch, *persistent, 0u);
+            if (ab.overflow_count != 0u || ab.scratch_peak_bytes > ab.scratch_capacity_bytes) {
+                g_track_thread_heap_allocs = false;
+                throw std::runtime_error("Arena budget violated during 20,000-frame soak");
+            }
+        }
+        g_track_thread_heap_allocs = false;
+        const std::size_t steady_allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+        check(steady_allocs == 0u,
+            "20,000-frame soak performs strictly 0 steady-state heap allocations");
+
+        const PresentationEcsBudgetMetrics bm = ecs->budget_metrics();
+        check(bm.particle_count <= bm.particle_capacity &&
+              bm.shockwave_ring_count <= bm.shockwave_ring_capacity &&
+              bm.peak_particles <= kMaxActivePresentationParticles &&
+              bm.peak_shockwaves <= kMaxActiveShockwaveRings &&
+              bm.peak_lights <= 32u &&
+              bm.peak_auras <= 32u &&
+              bm.peak_lights > 0u &&
+              bm.peak_particles > 0u &&
+              bm.peak_shockwaves > 0u &&
+              bm.total_events_dispatched > 0u,
+            "20,000-frame soak obeys strict POD pool capacity bounds");
+
+        digest.triggers_fired = dispatcher->triggers_fired();
+        digest.peak_lights = bm.peak_lights;
+        digest.peak_particles = bm.peak_particles;
+        digest.peak_shockwaves = bm.peak_shockwaves;
+        digest.peak_auras = bm.peak_auras;
+        digest.total_events_dispatched = bm.total_events_dispatched;
+        digest.replay_fx_json = serialize_replay_fx_keyframes_json(*replay_fx);
+        return digest;
+    };
+
+    const SoakDigest run1 = run_20k_soak();
+    const SoakDigest run2 = run_20k_soak();
+    check(run1.triggers_fired == run2.triggers_fired &&
+          run1.peak_lights == run2.peak_lights &&
+          run1.peak_particles == run2.peak_particles &&
+          run1.peak_shockwaves == run2.peak_shockwaves &&
+          run1.peak_auras == run2.peak_auras &&
+          run1.total_events_dispatched == run2.total_events_dispatched &&
+          run1.total_commands == run2.total_commands &&
+          run1.replay_fx_json == run2.replay_fx_json,
+        "20,000-frame soak reproduces bit-identical triggers, peaks, commands, and replay_fx JSON across two independent runs");
+}
+
 } // namespace
 
 int main() {
@@ -951,6 +1159,7 @@ int main() {
         test_sim_event_bus_zero_heap_allocations_10000_frames();
         test_combined_10000_frame_multi_system_stress_and_gpu();
         test_sprint4_architecture_invariants_and_original_lockout();
+        test_20000_frame_deterministic_soak_and_capacity_bounds();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";
