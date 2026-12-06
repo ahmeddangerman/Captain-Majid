@@ -1692,6 +1692,253 @@ void test_net_telemetry_and_deterministic_json() {
     CHECK(json_str.find("\"recommended_input_delay_frames\":3") != std::string::npos);
 }
 
+void test_rollback_prediction_and_simulated_link_convergence() {
+    auto rb = std::make_unique<OnlineRollbackInputWindow>();
+    auto link = std::make_unique<SimulatedNetLink>(SimulatedLinkConfig{100u, 30u, 15u, 10u, 25u, 0x20261206ULL});
+    auto transcript = std::make_unique<OnlineNetTranscriptRecorder>();
+
+    CHECK(rb->initialize(0x03u, 16u));
+    transcript->reset(0x4242ULL, 0x03u, 0u);
+
+    auto guest_pattern = [](std::uint32_t f) noexcept -> OnlineInputButtons {
+        // Hold steady inputs in 4-frame bursts, then change -> triggers both prediction hits AND mispredictions!
+        const std::uint32_t bucket = f / 4u;
+        return OnlineInputButtons{
+            static_cast<std::uint8_t>((bucket * 3u + 1u) & 0x0Fu),
+            static_cast<std::uint8_t>((f % 4u == 0u) ? 0x10u : 0x00u)
+        };
+    };
+
+    const std::uint32_t target_frames = 120u;
+    MockSimState sim_host{};
+    MockSimState ref_sim{};
+    for (std::uint32_t f = 0u; f < target_frames; ++f) {
+        OnlineConfirmedFrameInputs ref_in{};
+        ref_in.frame = f;
+        ref_in.active_seat_mask = 0x03u;
+        ref_in.inputs[0] = deterministic_input(0u, f);
+        ref_in.inputs[1] = guest_pattern(f);
+        ref_sim.step(ref_in);
+    }
+
+    std::uint32_t guest_sent = 0u;
+    std::uint32_t guest_seq = 1u;
+    OnlineWireFrame pkt{};
+    OnlineDecodedPacket dec{};
+    OnlineRedundantInputPayload rpl{};
+    std::array<std::uint8_t, 32> rpl_buf{};
+    std::uint16_t rpl_size = 0u;
+    std::array<std::uint8_t, kOnlineMaxReconnectStateBytes> snap_buf{};
+    std::uint32_t snap_size = 0u;
+
+    auto send_guest_window = [&](std::uint32_t latest) {
+        OnlineRedundantInputPayload tx{};
+        tx.latest_frame = latest;
+        tx.ack_confirmed_frame = rb->confirmed_frame();
+        tx.sender_seat = OnlineSeat::guest;
+        const std::uint8_t cnt = static_cast<std::uint8_t>(std::min<std::uint32_t>(kOnlineMaxRedundantWindow, latest + 1u));
+        tx.sample_count = cnt;
+        for (std::uint8_t i = 0u; i < cnt; ++i) {
+            tx.samples[i] = guest_pattern(latest - i);
+        }
+        if (encode_redundant_input_payload(tx, rpl_buf.data(), rpl_buf.size(), rpl_size) &&
+            encode_wire_packet(
+                OnlinePacketType::redundant_input, 0u, OnlineSeat::guest, 0x4242ULL, guest_seq++,
+                rpl_buf.data(), rpl_size, pkt)) {
+            (void)link->send(1u, 0u, pkt);
+        }
+    };
+
+    g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+    g_track_thread_heap_allocs = true;
+
+    for (int tick = 0; tick < 2000 && rb->confirmed_frame() < target_frames; ++tick) {
+        // Speculatively execute local host up to 12 frames ahead of confirmed_frame.
+        if (rb->speculative_frame() < target_frames &&
+            rb->speculative_frame() < rb->confirmed_frame() + 12u) {
+            const std::uint32_t f = rb->speculative_frame();
+            sim_host.serialize(snap_buf, snap_size);
+            (void)rb->record_pre_frame_state(f, snap_buf.data(), static_cast<std::uint32_t>(snap_size), sim_host.checksum64());
+
+            OnlineConfirmedFrameInputs spec_in{};
+            std::uint8_t pred_mask = 0u;
+            if (rb->stage_speculative_frame(f, OnlineSeat::host, deterministic_input(0u, f), spec_in, pred_mask)) {
+                sim_host.step(spec_in);
+                (void)transcript->record_frame(OnlineTranscriptFrameRecord{
+                    f, 0x03u, pred_mask, 0u, 0u, spec_in.inputs, sim_host.checksum64()});
+            }
+        }
+
+        // Guest sends redundant inputs over lossy/reordered SimulatedNetLink.
+        if (guest_sent < target_frames && guest_sent < rb->confirmed_frame() + 14u) {
+            send_guest_window(guest_sent);
+            ++guest_sent;
+        } else if ((tick % 2) == 0 && guest_sent > 0u) {
+            const std::uint32_t recover_top = std::min<std::uint32_t>(
+                guest_sent - 1u,
+                rb->confirmed_frame() + kOnlineMaxRedundantWindow - 1u);
+            send_guest_window(recover_top);
+        }
+
+        link->advance_ms(16u);
+        while (link->poll_ready(0u, pkt)) {
+            if (decode_wire_packet(pkt.bytes.data(), pkt.size, dec) == OnlineWireStatus::ok &&
+                dec.header.type == OnlinePacketType::redundant_input &&
+                decode_redundant_input_payload(dec.payload.data(), dec.header.payload_size, rpl)) {
+                for (std::uint8_t i = 0u; i < rpl.sample_count; ++i) {
+                    const std::uint32_t rf = rpl.latest_frame - i;
+                    (void)rb->confirm_authoritative_input(rf, OnlineSeat::guest, rpl.samples[i]);
+                }
+            }
+        }
+
+        // If any remote packet contradicted prediction, roll back & re-simulate spec_target!
+        if (rb->needs_rollback()) {
+            const std::uint32_t target_spec = rb->speculative_frame();
+            std::uint32_t restore_frame = 0u;
+            const std::uint8_t* restore_ptr = nullptr;
+            std::uint32_t restore_size = 0u;
+            std::uint64_t restore_cs = 0u;
+            if (rb->rollback_to_confirmed_frame(restore_frame, restore_ptr, restore_size, restore_cs)) {
+                (void)sim_host.deserialize(restore_ptr, restore_size);
+                for (std::uint32_t rf = restore_frame; rf < target_spec; ++rf) {
+                    sim_host.serialize(snap_buf, snap_size);
+                    (void)rb->record_pre_frame_state(rf, snap_buf.data(), static_cast<std::uint32_t>(snap_size), sim_host.checksum64());
+
+                    OnlineConfirmedFrameInputs re_in{};
+                    std::uint8_t pred_mask = 0u;
+                    if (rb->stage_speculative_frame(rf, OnlineSeat::host, deterministic_input(0u, rf), re_in, pred_mask)) {
+                        sim_host.step(re_in);
+                        (void)transcript->record_frame(OnlineTranscriptFrameRecord{
+                            rf, 0x03u, pred_mask, (rf == restore_frame) ? 1u : 0u, 0u, re_in.inputs, sim_host.checksum64()});
+                    }
+                }
+            }
+        }
+    }
+
+    g_track_thread_heap_allocs = false;
+    const std::size_t allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+
+    CHECK(allocs == 0u);
+    CHECK(rb->confirmed_frame() == target_frames);
+    CHECK(rb->mispredict_rollback_count() > 0u);
+    CHECK(rb->prediction_hit_count() > 0u);
+    CHECK(rb->max_rollback_depth() >= 1u && rb->max_rollback_depth() <= 16u);
+    CHECK(sim_host.checksum64() == ref_sim.checksum64());
+    CHECK(transcript->record_count() > 0u);
+}
+
+void test_matchmaking_directory_json_and_cmjnlog1_transcript() {
+    // 1. Matchmaking directory fixed-buffer JSON export (allocs == 0, escaping, skill widening).
+    auto mm = std::make_unique<OnlineMatchmakingDirectory>(0x9988ULL);
+    OnlineMatchmakingDirTicket t{};
+    t.player_uid = 401u;
+    t.mode = OnlineMatchMode::classic_original;
+    t.participant_cap = 2u;
+    t.stage_id = 7u;
+    t.max_latency_ms = 110u;
+    t.reported_latency_ms = 28u;
+    t.skill_rating = 1420u;
+    t.initial_skill_band = 100u;
+    t.max_skill_band = 500u;
+    t.widen_per_tick = 15u;
+    t.ruleset_crc32 = 0xCAFEu;
+    t.player_tag = make_fixed_tag("Tsubasa\"10\\");
+    std::uint64_t tid = 0u;
+    CHECK(mm->enqueue_random_ticket(t, 10u, tid) == OnlineRoomRejectReason::none);
+
+    std::array<char, 2048> json_buf{};
+    std::size_t json_len = 0u;
+    std::array<char, 16> tiny_buf{};
+    std::size_t tiny_len = 99u;
+    CHECK(!export_matchmaking_directory_json(*mm, 20u, tiny_buf.data(), tiny_buf.size(), tiny_len));
+    CHECK(tiny_len == 0u && tiny_buf[0] == '\0');
+
+    g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+    g_track_thread_heap_allocs = true;
+    CHECK(export_matchmaking_directory_json(*mm, 20u, json_buf.data(), json_buf.size(), json_len));
+    g_track_thread_heap_allocs = false;
+    CHECK(g_tracked_heap_allocs.load(std::memory_order_relaxed) == 0u);
+
+    const std::string mm_json = export_matchmaking_directory_json(*mm, 20u);
+    CHECK(mm_json == std::string(json_buf.data(), json_len));
+    CHECK(mm_json.find("\"now_tick\":20") != std::string::npos);
+    CHECK(mm_json.find("\"queue_size\":1") != std::string::npos);
+    CHECK(mm_json.find("\"effective_skill_band\":250") != std::string::npos); // 100 + (20-10)*15 = 250
+    CHECK(mm_json.find("Tsubasa\\\"10\\\\") != std::string::npos);
+
+    // 2. Compact binary CMJNLOG1 transcript serialize/deserialize + atomic corruption rejection.
+    auto rec = std::make_unique<OnlineNetTranscriptRecorder>();
+    rec->reset(0x123456789ABCDEF0ULL, 0x0Fu, 100u);
+
+    auto log_buf = std::make_unique<std::array<std::uint8_t, 8192>>();
+    std::size_t log_size = 0u;
+
+    g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+    g_track_thread_heap_allocs = true;
+    for (std::uint32_t i = 0u; i < 64u; ++i) {
+        OnlineTranscriptFrameRecord r{};
+        r.frame = 100u + i;
+        r.active_seat_mask = 0x0Fu;
+        r.predicted_mask = static_cast<std::uint8_t>(i & 0x03u);
+        r.rollback_triggered = (i % 10u == 0u) ? 1u : 0u;
+        for (std::uint8_t s = 0u; s < 4u; ++s) {
+            r.inputs[s] = deterministic_input(s, r.frame);
+        }
+        r.state_checksum64 = 0xABCDEF0000000000ULL ^ (static_cast<std::uint64_t>(i) * 0x9E3779B97F4A7C15ULL);
+        CHECK(rec->record_frame(r));
+    }
+    CHECK(rec->serialize(log_buf->data(), log_buf->size(), log_size));
+    g_track_thread_heap_allocs = false;
+    CHECK(g_tracked_heap_allocs.load(std::memory_order_relaxed) == 0u);
+    CHECK(log_size == 32u + 64u * 24u + 4u);
+    CHECK(std::memcmp(log_buf->data(), "CMJNLOG1", 8u) == 0);
+
+    auto decoded = std::make_unique<OnlineNetTranscriptRecorder>();
+    CHECK(OnlineNetTranscriptRecorder::deserialize(log_buf->data(), log_size, *decoded) == OnlineWireStatus::ok);
+    CHECK(decoded->session_id() == 0x123456789ABCDEF0ULL);
+    CHECK(decoded->active_seat_mask() == 0x0Fu);
+    CHECK(decoded->start_frame() == 100u);
+    CHECK(decoded->record_count() == 64u);
+    CHECK(std::memcmp(rec.get(), decoded.get(), sizeof(*rec)) == 0);
+
+    // Atomic rejection checks against pre-filled sentinel recorder.
+    auto sentinel = std::make_unique<OnlineNetTranscriptRecorder>();
+    std::memset(sentinel.get(), 0x6B, sizeof(*sentinel));
+    auto target = std::make_unique<OnlineNetTranscriptRecorder>(*sentinel);
+
+    // Truncated header & truncated body.
+    CHECK(OnlineNetTranscriptRecorder::deserialize(log_buf->data(), 10u, *target) == OnlineWireStatus::truncated);
+    CHECK(std::memcmp(target.get(), sentinel.get(), sizeof(*target)) == 0);
+    CHECK(OnlineNetTranscriptRecorder::deserialize(log_buf->data(), log_size - 1u, *target) == OnlineWireStatus::truncated);
+    CHECK(std::memcmp(target.get(), sentinel.get(), sizeof(*target)) == 0);
+
+    // Extra trailing byte -> length_mismatch.
+    CHECK(OnlineNetTranscriptRecorder::deserialize(log_buf->data(), log_size + 1u, *target) == OnlineWireStatus::length_mismatch);
+    CHECK(std::memcmp(target.get(), sentinel.get(), sizeof(*target)) == 0);
+
+    // Bad magic, unsupported version, corrupt header CRC, corrupt entry CRC.
+    (*log_buf)[7] = '2';
+    CHECK(OnlineNetTranscriptRecorder::deserialize(log_buf->data(), log_size, *target) == OnlineWireStatus::bad_magic);
+    CHECK(std::memcmp(target.get(), sentinel.get(), sizeof(*target)) == 0);
+    (*log_buf)[7] = '1';
+
+    (*log_buf)[8] = 99u;
+    CHECK(OnlineNetTranscriptRecorder::deserialize(log_buf->data(), log_size, *target) == OnlineWireStatus::unsupported_version);
+    CHECK(std::memcmp(target.get(), sentinel.get(), sizeof(*target)) == 0);
+    (*log_buf)[8] = 1u;
+
+    (*log_buf)[16] ^= 0x01u; // Flip bit in session_id -> trailer CRC catches header corruption.
+    CHECK(OnlineNetTranscriptRecorder::deserialize(log_buf->data(), log_size, *target) == OnlineWireStatus::crc32_mismatch);
+    CHECK(std::memcmp(target.get(), sentinel.get(), sizeof(*target)) == 0);
+    (*log_buf)[16] ^= 0x01u;
+
+    (*log_buf)[40] ^= 0x80u; // Flip bit in entry payload -> entries CRC catches corruption.
+    CHECK(OnlineNetTranscriptRecorder::deserialize(log_buf->data(), log_size, *target) == OnlineWireStatus::crc32_mismatch);
+    CHECK(std::memcmp(target.get(), sentinel.get(), sizeof(*target)) == 0);
+}
+
 } // namespace
 
 int main() {
@@ -1709,6 +1956,8 @@ int main() {
         test_host_migration_and_soak();
         test_online_matchmaking_directory_and_zero_alloc_tick();
         test_net_telemetry_and_deterministic_json();
+        test_rollback_prediction_and_simulated_link_convergence();
+        test_matchmaking_directory_json_and_cmjnlog1_transcript();
         std::cout << "[PASS] classic_online_protocol_tests (" << g_checks << " checks, allocs=0)\n";
         return 0;
     } catch (const std::exception& ex) {

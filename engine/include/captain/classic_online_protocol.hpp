@@ -11,7 +11,9 @@
 namespace captain::online {
 
 inline constexpr std::array<char, 8> kOnlineWireMagic{'C', 'M', 'J', 'N', 'E', 'T', '0', '1'};
+inline constexpr std::array<char, 8> kOnlineTranscriptMagic{'C', 'M', 'J', 'N', 'L', 'O', 'G', '1'};
 inline constexpr std::uint16_t kOnlineProtocolVersion = 1u;
+inline constexpr std::uint16_t kOnlineTranscriptVersion = 1u;
 inline constexpr std::size_t kOnlineWireHeaderSize = 32u;
 inline constexpr std::size_t kOnlineWireTrailerSize = 8u;
 inline constexpr std::size_t kOnlineMaxPayloadBytes = 512u;
@@ -38,6 +40,9 @@ inline constexpr std::size_t kOnlineMaxRateLimitEntries = 32u;
 inline constexpr std::size_t kOnlineMaxMatchmakingTickets = 64u;
 inline constexpr std::size_t kOnlineMaxSimNodes = 8u;
 inline constexpr std::size_t kOnlineSimLinkPoolCapacity = 512u;
+inline constexpr std::size_t kOnlineMaxRollbackFrames = 16u;
+inline constexpr std::size_t kOnlineMaxRollbackSnapshotBytes = 64u;
+inline constexpr std::size_t kOnlineTranscriptMaxRecords = 256u;
 inline constexpr std::uint8_t kOnlineMinStageId = 1u;
 inline constexpr std::uint8_t kOnlineMaxStageId = 34u;
 
@@ -780,6 +785,7 @@ public:
 
     bool cancel_ticket(std::uint64_t ticket_id) noexcept;
     std::size_t queue_size() const noexcept;
+    const OnlineMatchmakingDirTicket* ticket_at(std::size_t slot_index) const noexcept;
     std::uint16_t effective_skill_band(const OnlineMatchmakingDirTicket& ticket, std::uint64_t now_tick) const noexcept;
 
     bool tick_matchmaker(std::uint64_t now_tick, OnlineRoomState& out_room) noexcept;
@@ -1080,5 +1086,129 @@ bool export_online_session_json(
     std::size_t capacity,
     std::size_t& out_len) noexcept;
 std::string export_online_session_json(const OnlineLockstepSession& session);
+
+bool export_matchmaking_directory_json(
+    const OnlineMatchmakingDirectory& directory,
+    std::uint64_t now_tick,
+    char* out_buf,
+    std::size_t capacity,
+    std::size_t& out_len) noexcept;
+std::string export_matchmaking_directory_json(
+    const OnlineMatchmakingDirectory& directory,
+    std::uint64_t now_tick);
+
+struct OnlineRollbackFrameEntry {
+    std::uint32_t frame = 0u;
+    bool valid = false;
+    std::uint8_t confirmed_mask = 0u;
+    std::uint8_t predicted_mask = 0u;
+    std::uint8_t snapshot_size = 0u;
+    std::array<OnlineInputButtons, kOnlineMaxActiveSeats> inputs{};
+    std::uint64_t pre_frame_checksum64 = 0u;
+    std::array<std::uint8_t, kOnlineMaxRollbackSnapshotBytes> pre_frame_snapshot{};
+};
+static_assert(sizeof(OnlineRollbackFrameEntry) == 88u);
+static_assert(std::is_trivially_copyable_v<OnlineRollbackFrameEntry>);
+
+// Deterministic input-prediction & rollback window (bounded <= 16-frame POD ring, allocs == 0).
+class OnlineRollbackInputWindow {
+public:
+    bool initialize(std::uint8_t active_seat_mask, std::uint8_t max_rollback_frames = 16u) noexcept;
+
+    OnlineInputButtons predict_remote_input(OnlineSeat seat, std::uint32_t frame) const noexcept;
+
+    bool record_pre_frame_state(
+        std::uint32_t frame,
+        const std::uint8_t* state_bytes,
+        std::uint32_t state_size,
+        std::uint64_t state_checksum64) noexcept;
+
+    bool stage_speculative_frame(
+        std::uint32_t frame,
+        OnlineSeat local_seat,
+        OnlineInputButtons local_input,
+        OnlineConfirmedFrameInputs& out_inputs,
+        std::uint8_t& out_predicted_mask) noexcept;
+
+    bool confirm_authoritative_input(
+        std::uint32_t frame,
+        OnlineSeat seat,
+        OnlineInputButtons authoritative_buttons) noexcept;
+
+    bool needs_rollback() const noexcept { return has_pending_rollback_; }
+    std::uint32_t pending_rollback_frame() const noexcept { return pending_rollback_frame_; }
+
+    bool rollback_to_confirmed_frame(
+        std::uint32_t& out_restore_frame,
+        const std::uint8_t*& out_state_bytes,
+        std::uint32_t& out_state_size,
+        std::uint64_t& out_state_checksum64) noexcept;
+
+    std::uint32_t confirmed_frame() const noexcept { return confirmed_frame_; }
+    std::uint32_t speculative_frame() const noexcept { return speculative_frame_; }
+    std::uint64_t mispredict_rollback_count() const noexcept { return mispredict_rollback_count_; }
+    std::uint64_t prediction_hit_count() const noexcept { return prediction_hit_count_; }
+    std::uint64_t rolled_back_frames_total() const noexcept { return rolled_back_frames_total_; }
+    std::uint32_t max_rollback_depth() const noexcept { return max_rollback_depth_; }
+
+private:
+    std::uint8_t active_seat_mask_ = 0x03u;
+    std::uint8_t max_rollback_frames_ = 16u;
+    bool initialized_ = false;
+    bool has_pending_rollback_ = false;
+    std::uint32_t confirmed_frame_ = 0u;
+    std::uint32_t speculative_frame_ = 0u;
+    std::uint32_t pending_rollback_frame_ = 0u;
+    std::uint32_t max_rollback_depth_ = 0u;
+    std::uint64_t mispredict_rollback_count_ = 0u;
+    std::uint64_t prediction_hit_count_ = 0u;
+    std::uint64_t rolled_back_frames_total_ = 0u;
+    std::array<OnlineInputButtons, kOnlineMaxActiveSeats> last_confirmed_inputs_{};
+    std::array<OnlineRollbackFrameEntry, kOnlineMaxRollbackFrames> ring_{};
+
+    void advance_confirmed_cursor() noexcept;
+};
+static_assert(sizeof(OnlineRollbackInputWindow) <= 1600u);
+static_assert(std::is_trivially_copyable_v<OnlineRollbackInputWindow>);
+
+struct OnlineTranscriptFrameRecord {
+    std::uint32_t frame = 0u;
+    std::uint8_t active_seat_mask = 0u;
+    std::uint8_t predicted_mask = 0u;
+    std::uint8_t rollback_triggered = 0u;
+    std::uint8_t reserved = 0u;
+    std::array<OnlineInputButtons, kOnlineMaxActiveSeats> inputs{};
+    std::uint64_t state_checksum64 = 0u;
+};
+static_assert(sizeof(OnlineTranscriptFrameRecord) == 24u);
+static_assert(std::is_trivially_copyable_v<OnlineTranscriptFrameRecord>);
+
+// Compact binary net-transcript recorder & verifier (CMJNLOG1 header + entries CRC32 + total CRC32 trailer).
+class OnlineNetTranscriptRecorder {
+public:
+    void reset(std::uint64_t session_id, std::uint8_t active_seat_mask, std::uint32_t start_frame = 0u) noexcept;
+    bool record_frame(const OnlineTranscriptFrameRecord& rec) noexcept;
+
+    std::uint64_t session_id() const noexcept { return session_id_; }
+    std::uint8_t active_seat_mask() const noexcept { return active_seat_mask_; }
+    std::uint32_t start_frame() const noexcept { return start_frame_; }
+    std::uint32_t record_count() const noexcept { return record_count_; }
+    const OnlineTranscriptFrameRecord* record_at(std::size_t idx) const noexcept;
+
+    std::size_t serialized_byte_size() const noexcept;
+    bool serialize(std::uint8_t* out_bytes, std::size_t capacity, std::size_t& out_size) const noexcept;
+    static OnlineWireStatus deserialize(
+        const std::uint8_t* bytes,
+        std::size_t size,
+        OnlineNetTranscriptRecorder& out_recorder) noexcept;
+
+private:
+    std::uint64_t session_id_ = 0u;
+    std::uint32_t start_frame_ = 0u;
+    std::uint32_t record_count_ = 0u;
+    std::uint8_t active_seat_mask_ = 0u;
+    std::uint8_t reserved_[7]{};
+    std::array<OnlineTranscriptFrameRecord, kOnlineTranscriptMaxRecords> records_{};
+};
 
 } // namespace captain::online

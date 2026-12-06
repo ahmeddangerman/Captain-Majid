@@ -2037,6 +2037,13 @@ std::size_t OnlineMatchmakingDirectory::queue_size() const noexcept {
     return n;
 }
 
+const OnlineMatchmakingDirTicket* OnlineMatchmakingDirectory::ticket_at(std::size_t slot_index) const noexcept {
+    if (slot_index >= pool_.size() || !pool_[slot_index].occupied) {
+        return nullptr;
+    }
+    return &pool_[slot_index].ticket;
+}
+
 bool OnlineMatchmakingDirectory::dir_tickets_compatible(
     const OnlineMatchmakingDirTicket& a,
     const OnlineMatchmakingDirTicket& b,
@@ -3633,6 +3640,508 @@ std::string export_online_session_json(const OnlineLockstepSession& session) {
         return {};
     }
     return std::string(buf, len);
+}
+
+namespace {
+
+bool append_json_escaped(char* buf, std::size_t cap, std::size_t& pos, std::string_view sv) noexcept {
+    for (char ch : sv) {
+        if (ch == '"' || ch == '\\') {
+            if (pos + 2u >= cap) {
+                return false;
+            }
+            buf[pos++] = '\\';
+            buf[pos++] = ch;
+        } else if (static_cast<unsigned char>(ch) < 0x20u) {
+            continue;
+        } else {
+            if (pos + 1u >= cap) {
+                return false;
+            }
+            buf[pos++] = ch;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+bool export_matchmaking_directory_json(
+    const OnlineMatchmakingDirectory& directory,
+    std::uint64_t now_tick,
+    char* out_buf,
+    std::size_t capacity,
+    std::size_t& out_len) noexcept {
+    if (out_buf == nullptr || capacity == 0u) {
+        return false;
+    }
+    std::size_t pos = 0u;
+    bool ok = append_str(out_buf, capacity, pos, "{\"now_tick\":") &&
+              append_u64(out_buf, capacity, pos, now_tick) &&
+              append_str(out_buf, capacity, pos, ",\"queue_size\":") &&
+              append_u64(out_buf, capacity, pos, directory.queue_size()) &&
+              append_str(out_buf, capacity, pos, ",\"tickets\":[");
+    if (!ok) {
+        out_buf[0] = '\0';
+        out_len = 0u;
+        return false;
+    }
+
+    bool first = true;
+    for (std::size_t i = 0u; i < kOnlineMaxMatchmakingTickets; ++i) {
+        const OnlineMatchmakingDirTicket* t = directory.ticket_at(i);
+        if (t == nullptr) {
+            continue;
+        }
+        const std::uint16_t eff_band = directory.effective_skill_band(*t, now_tick);
+        const char* mode_str = (t->mode == OnlineMatchMode::rebirth_fx) ? "rebirth_fx" : "classic_original";
+        ok = (first ? true : append_str(out_buf, capacity, pos, ",")) &&
+             append_str(out_buf, capacity, pos, "{\"ticket_id\":") &&
+             append_u64(out_buf, capacity, pos, t->ticket_id) &&
+             append_str(out_buf, capacity, pos, ",\"player_uid\":") &&
+             append_u64(out_buf, capacity, pos, t->player_uid) &&
+             append_str(out_buf, capacity, pos, ",\"mode\":\"") &&
+             append_str(out_buf, capacity, pos, mode_str) &&
+             append_str(out_buf, capacity, pos, "\",\"participant_cap\":") &&
+             append_u64(out_buf, capacity, pos, t->participant_cap) &&
+             append_str(out_buf, capacity, pos, ",\"stage_id\":") &&
+             append_u64(out_buf, capacity, pos, t->stage_id) &&
+             append_str(out_buf, capacity, pos, ",\"max_latency_ms\":") &&
+             append_u64(out_buf, capacity, pos, t->max_latency_ms) &&
+             append_str(out_buf, capacity, pos, ",\"reported_latency_ms\":") &&
+             append_u64(out_buf, capacity, pos, t->reported_latency_ms) &&
+             append_str(out_buf, capacity, pos, ",\"skill_rating\":") &&
+             append_u64(out_buf, capacity, pos, t->skill_rating) &&
+             append_str(out_buf, capacity, pos, ",\"effective_skill_band\":") &&
+             append_u64(out_buf, capacity, pos, eff_band) &&
+             append_str(out_buf, capacity, pos, ",\"ruleset_crc32\":") &&
+             append_u64(out_buf, capacity, pos, t->ruleset_crc32) &&
+             append_str(out_buf, capacity, pos, ",\"player_tag\":\"") &&
+             append_json_escaped(out_buf, capacity, pos, fixed_tag_view(t->player_tag)) &&
+             append_str(out_buf, capacity, pos, "\"}");
+        if (!ok) {
+            out_buf[0] = '\0';
+            out_len = 0u;
+            return false;
+        }
+        first = false;
+    }
+
+    if (!append_str(out_buf, capacity, pos, "]}")) {
+        out_buf[0] = '\0';
+        out_len = 0u;
+        return false;
+    }
+    out_buf[pos] = '\0';
+    out_len = pos;
+    return true;
+}
+
+std::string export_matchmaking_directory_json(
+    const OnlineMatchmakingDirectory& directory,
+    std::uint64_t now_tick) {
+    char buf[4096]{};
+    std::size_t len = 0u;
+    if (!export_matchmaking_directory_json(directory, now_tick, buf, sizeof(buf), len)) {
+        return {};
+    }
+    return std::string(buf, len);
+}
+
+bool OnlineRollbackInputWindow::initialize(
+    std::uint8_t active_seat_mask,
+    std::uint8_t max_rollback_frames) noexcept {
+    if ((active_seat_mask & 0xF0u) != 0u) {
+        return false;
+    }
+    std::uint8_t count = 0u;
+    for (std::uint8_t i = 0u; i < kOnlineMaxActiveSeats; ++i) {
+        if ((active_seat_mask & static_cast<std::uint8_t>(1u << i)) != 0u) {
+            ++count;
+        }
+    }
+    if (count < 2u || max_rollback_frames == 0u || max_rollback_frames > kOnlineMaxRollbackFrames) {
+        return false;
+    }
+
+    active_seat_mask_ = active_seat_mask;
+    max_rollback_frames_ = max_rollback_frames;
+    initialized_ = true;
+    has_pending_rollback_ = false;
+    confirmed_frame_ = 0u;
+    speculative_frame_ = 0u;
+    pending_rollback_frame_ = 0u;
+    max_rollback_depth_ = 0u;
+    mispredict_rollback_count_ = 0u;
+    prediction_hit_count_ = 0u;
+    rolled_back_frames_total_ = 0u;
+    last_confirmed_inputs_.fill(OnlineInputButtons{});
+    ring_.fill(OnlineRollbackFrameEntry{});
+    return true;
+}
+
+OnlineInputButtons OnlineRollbackInputWindow::predict_remote_input(
+    OnlineSeat seat,
+    std::uint32_t frame) const noexcept {
+    const std::uint8_t seat_idx = seat_to_index(seat);
+    if (!initialized_ || seat_idx >= kOnlineMaxActiveSeats) {
+        return OnlineInputButtons{};
+    }
+    const std::uint8_t bit = static_cast<std::uint8_t>(1u << seat_idx);
+    if ((active_seat_mask_ & bit) == 0u) {
+        return OnlineInputButtons{};
+    }
+
+    // Repeat-last-input prediction: walk back through active window slots, then fall back to last_confirmed_inputs_.
+    for (std::uint32_t back = 1u; back <= max_rollback_frames_ && frame >= back; ++back) {
+        const std::uint32_t f = frame - back;
+        if (f < confirmed_frame_) {
+            break;
+        }
+        const OnlineRollbackFrameEntry& e = ring_[f % kOnlineMaxRollbackFrames];
+        if (e.valid && e.frame == f && ((e.confirmed_mask | e.predicted_mask) & bit) != 0u) {
+            return e.inputs[seat_idx];
+        }
+    }
+    return last_confirmed_inputs_[seat_idx];
+}
+
+bool OnlineRollbackInputWindow::record_pre_frame_state(
+    std::uint32_t frame,
+    const std::uint8_t* state_bytes,
+    std::uint32_t state_size,
+    std::uint64_t state_checksum64) noexcept {
+    if (!initialized_ || state_size > kOnlineMaxRollbackSnapshotBytes) {
+        return false;
+    }
+    if (state_size > 0u && state_bytes == nullptr) {
+        return false;
+    }
+    if (frame < confirmed_frame_ || frame >= confirmed_frame_ + max_rollback_frames_) {
+        return false;
+    }
+
+    OnlineRollbackFrameEntry& entry = ring_[frame % kOnlineMaxRollbackFrames];
+    if (!entry.valid || entry.frame != frame) {
+        entry = OnlineRollbackFrameEntry{};
+        entry.frame = frame;
+        entry.valid = true;
+    }
+    entry.snapshot_size = static_cast<std::uint8_t>(state_size);
+    entry.pre_frame_checksum64 = state_checksum64;
+    if (state_size > 0u) {
+        std::memcpy(entry.pre_frame_snapshot.data(), state_bytes, state_size);
+    }
+    return true;
+}
+
+bool OnlineRollbackInputWindow::stage_speculative_frame(
+    std::uint32_t frame,
+    OnlineSeat local_seat,
+    OnlineInputButtons local_input,
+    OnlineConfirmedFrameInputs& out_inputs,
+    std::uint8_t& out_predicted_mask) noexcept {
+    if (!initialized_ || frame != speculative_frame_) {
+        return false;
+    }
+    if (frame < confirmed_frame_ || frame >= confirmed_frame_ + max_rollback_frames_) {
+        return false;
+    }
+
+    OnlineRollbackFrameEntry& entry = ring_[frame % kOnlineMaxRollbackFrames];
+    if (!entry.valid || entry.frame != frame) {
+        entry = OnlineRollbackFrameEntry{};
+        entry.frame = frame;
+        entry.valid = true;
+    }
+
+    const std::uint8_t local_idx = seat_to_index(local_seat);
+    if (local_idx < kOnlineMaxActiveSeats &&
+        (active_seat_mask_ & static_cast<std::uint8_t>(1u << local_idx)) != 0u) {
+        const std::uint8_t local_bit = static_cast<std::uint8_t>(1u << local_idx);
+        entry.inputs[local_idx] = local_input;
+        entry.confirmed_mask = static_cast<std::uint8_t>(entry.confirmed_mask | local_bit);
+        entry.predicted_mask = static_cast<std::uint8_t>(entry.predicted_mask & static_cast<std::uint8_t>(~local_bit));
+    }
+
+    for (std::uint8_t i = 0u; i < kOnlineMaxActiveSeats; ++i) {
+        const std::uint8_t bit = static_cast<std::uint8_t>(1u << i);
+        if ((active_seat_mask_ & bit) == 0u) {
+            entry.inputs[i] = OnlineInputButtons{};
+            continue;
+        }
+        if ((entry.confirmed_mask & bit) == 0u) {
+            entry.inputs[i] = predict_remote_input(index_to_active_seat(i), frame);
+            entry.predicted_mask = static_cast<std::uint8_t>(entry.predicted_mask | bit);
+        }
+    }
+
+    out_inputs.frame = frame;
+    out_inputs.active_seat_mask = active_seat_mask_;
+    out_inputs.inputs = entry.inputs;
+    out_predicted_mask = entry.predicted_mask;
+    speculative_frame_ = frame + 1u;
+    advance_confirmed_cursor();
+    return true;
+}
+
+void OnlineRollbackInputWindow::advance_confirmed_cursor() noexcept {
+    while (confirmed_frame_ < speculative_frame_) {
+        OnlineRollbackFrameEntry& entry = ring_[confirmed_frame_ % kOnlineMaxRollbackFrames];
+        if (!entry.valid || entry.frame != confirmed_frame_) {
+            break;
+        }
+        if ((entry.confirmed_mask & active_seat_mask_) != active_seat_mask_) {
+            break;
+        }
+        for (std::uint8_t i = 0u; i < kOnlineMaxActiveSeats; ++i) {
+            if ((active_seat_mask_ & static_cast<std::uint8_t>(1u << i)) != 0u) {
+                last_confirmed_inputs_[i] = entry.inputs[i];
+            }
+        }
+        entry = OnlineRollbackFrameEntry{};
+        ++confirmed_frame_;
+    }
+}
+
+bool OnlineRollbackInputWindow::confirm_authoritative_input(
+    std::uint32_t frame,
+    OnlineSeat seat,
+    OnlineInputButtons authoritative_buttons) noexcept {
+    if (!initialized_) {
+        return false;
+    }
+    const std::uint8_t seat_idx = seat_to_index(seat);
+    if (seat_idx >= kOnlineMaxActiveSeats) {
+        return false;
+    }
+    const std::uint8_t bit = static_cast<std::uint8_t>(1u << seat_idx);
+    if ((active_seat_mask_ & bit) == 0u) {
+        return false;
+    }
+    if (frame < confirmed_frame_) {
+        return true;
+    }
+    if (frame >= confirmed_frame_ + max_rollback_frames_) {
+        return false;
+    }
+
+    OnlineRollbackFrameEntry& entry = ring_[frame % kOnlineMaxRollbackFrames];
+    if (!entry.valid || entry.frame != frame) {
+        entry = OnlineRollbackFrameEntry{};
+        entry.frame = frame;
+        entry.valid = true;
+    }
+
+    if (frame < speculative_frame_) {
+        if ((entry.predicted_mask & bit) != 0u) {
+            const bool matched = (entry.inputs[seat_idx].held == authoritative_buttons.held &&
+                                  entry.inputs[seat_idx].pressed == authoritative_buttons.pressed);
+            entry.predicted_mask = static_cast<std::uint8_t>(entry.predicted_mask & static_cast<std::uint8_t>(~bit));
+            entry.confirmed_mask = static_cast<std::uint8_t>(entry.confirmed_mask | bit);
+            if (matched) {
+                ++prediction_hit_count_;
+            } else {
+                entry.inputs[seat_idx] = authoritative_buttons;
+                if (!has_pending_rollback_ || frame < pending_rollback_frame_) {
+                    has_pending_rollback_ = true;
+                    pending_rollback_frame_ = frame;
+                }
+            }
+        } else if ((entry.confirmed_mask & bit) != 0u) {
+            if (entry.inputs[seat_idx].held != authoritative_buttons.held ||
+                entry.inputs[seat_idx].pressed != authoritative_buttons.pressed) {
+                return false;
+            }
+        } else {
+            entry.inputs[seat_idx] = authoritative_buttons;
+            entry.confirmed_mask = static_cast<std::uint8_t>(entry.confirmed_mask | bit);
+        }
+    } else {
+        entry.inputs[seat_idx] = authoritative_buttons;
+        entry.confirmed_mask = static_cast<std::uint8_t>(entry.confirmed_mask | bit);
+        entry.predicted_mask = static_cast<std::uint8_t>(entry.predicted_mask & static_cast<std::uint8_t>(~bit));
+    }
+
+    if (!has_pending_rollback_) {
+        advance_confirmed_cursor();
+    }
+    return true;
+}
+
+bool OnlineRollbackInputWindow::rollback_to_confirmed_frame(
+    std::uint32_t& out_restore_frame,
+    const std::uint8_t*& out_state_bytes,
+    std::uint32_t& out_state_size,
+    std::uint64_t& out_state_checksum64) noexcept {
+    if (!initialized_ || !has_pending_rollback_) {
+        return false;
+    }
+    const std::uint32_t restore_frame = pending_rollback_frame_;
+    if (restore_frame < confirmed_frame_ || restore_frame >= speculative_frame_) {
+        return false;
+    }
+    const OnlineRollbackFrameEntry& entry = ring_[restore_frame % kOnlineMaxRollbackFrames];
+    if (!entry.valid || entry.frame != restore_frame) {
+        return false;
+    }
+
+    const std::uint32_t depth = speculative_frame_ - restore_frame;
+    ++mispredict_rollback_count_;
+    rolled_back_frames_total_ += depth;
+    if (depth > max_rollback_depth_) {
+        max_rollback_depth_ = depth;
+    }
+
+    speculative_frame_ = restore_frame;
+    has_pending_rollback_ = false;
+    pending_rollback_frame_ = 0u;
+
+    out_restore_frame = restore_frame;
+    out_state_bytes = entry.pre_frame_snapshot.data();
+    out_state_size = entry.snapshot_size;
+    out_state_checksum64 = entry.pre_frame_checksum64;
+    return true;
+}
+
+void OnlineNetTranscriptRecorder::reset(
+    std::uint64_t session_id,
+    std::uint8_t active_seat_mask,
+    std::uint32_t start_frame) noexcept {
+    session_id_ = session_id;
+    active_seat_mask_ = static_cast<std::uint8_t>(active_seat_mask & 0x0Fu);
+    start_frame_ = start_frame;
+    record_count_ = 0u;
+    records_.fill(OnlineTranscriptFrameRecord{});
+}
+
+bool OnlineNetTranscriptRecorder::record_frame(const OnlineTranscriptFrameRecord& rec) noexcept {
+    if (record_count_ >= kOnlineTranscriptMaxRecords || (rec.active_seat_mask & 0xF0u) != 0u) {
+        return false;
+    }
+    records_[record_count_++] = rec;
+    return true;
+}
+
+const OnlineTranscriptFrameRecord* OnlineNetTranscriptRecorder::record_at(std::size_t idx) const noexcept {
+    if (idx >= record_count_) {
+        return nullptr;
+    }
+    return &records_[idx];
+}
+
+std::size_t OnlineNetTranscriptRecorder::serialized_byte_size() const noexcept {
+    return 32u + static_cast<std::size_t>(record_count_) * 24u + 4u;
+}
+
+bool OnlineNetTranscriptRecorder::serialize(
+    std::uint8_t* out_bytes,
+    std::size_t capacity,
+    std::size_t& out_size) const noexcept {
+    const std::size_t total = serialized_byte_size();
+    if (out_bytes == nullptr || capacity < total || record_count_ > kOnlineTranscriptMaxRecords) {
+        return false;
+    }
+
+    std::memcpy(out_bytes, kOnlineTranscriptMagic.data(), kOnlineTranscriptMagic.size());
+    write_u16_le(out_bytes + 8u, kOnlineTranscriptVersion);
+    out_bytes[10] = active_seat_mask_;
+    out_bytes[11] = 0u;
+    write_u32_le(out_bytes + 12u, record_count_);
+    write_u64_le(out_bytes + 16u, session_id_);
+    write_u32_le(out_bytes + 24u, start_frame_);
+
+    for (std::uint32_t i = 0u; i < record_count_; ++i) {
+        std::uint8_t* dst = out_bytes + 32u + static_cast<std::size_t>(i) * 24u;
+        const OnlineTranscriptFrameRecord& r = records_[i];
+        write_u32_le(dst, r.frame);
+        dst[4] = r.active_seat_mask;
+        dst[5] = r.predicted_mask;
+        dst[6] = r.rollback_triggered;
+        dst[7] = r.reserved;
+        for (std::size_t s = 0u; s < kOnlineMaxActiveSeats; ++s) {
+            dst[8u + s * 2u] = r.inputs[s].held;
+            dst[8u + s * 2u + 1u] = r.inputs[s].pressed;
+        }
+        write_u64_le(dst + 16u, r.state_checksum64);
+    }
+
+    const std::size_t entries_bytes = static_cast<std::size_t>(record_count_) * 24u;
+    const std::uint32_t entries_crc = compute_crc32(out_bytes + 32u, entries_bytes);
+    write_u32_le(out_bytes + 28u, entries_crc);
+
+    const std::uint32_t total_crc = compute_crc32(out_bytes, 32u + entries_bytes);
+    write_u32_le(out_bytes + 32u + entries_bytes, total_crc);
+    out_size = total;
+    return true;
+}
+
+OnlineWireStatus OnlineNetTranscriptRecorder::deserialize(
+    const std::uint8_t* bytes,
+    std::size_t size,
+    OnlineNetTranscriptRecorder& out_recorder) noexcept {
+    if (bytes == nullptr || size < 36u) {
+        return OnlineWireStatus::truncated;
+    }
+    if (std::memcmp(bytes, kOnlineTranscriptMagic.data(), kOnlineTranscriptMagic.size()) != 0) {
+        return OnlineWireStatus::bad_magic;
+    }
+    const std::uint16_t version = read_u16_le(bytes + 8u);
+    if (version != kOnlineTranscriptVersion) {
+        return OnlineWireStatus::unsupported_version;
+    }
+    const std::uint8_t seat_mask = bytes[10];
+    if ((seat_mask & 0xF0u) != 0u) {
+        return OnlineWireStatus::malformed_payload;
+    }
+    const std::uint32_t count = read_u32_le(bytes + 12u);
+    if (count > kOnlineTranscriptMaxRecords) {
+        return OnlineWireStatus::payload_too_large;
+    }
+
+    const std::size_t entries_bytes = static_cast<std::size_t>(count) * 24u;
+    const std::size_t expected_total = 32u + entries_bytes + 4u;
+    if (size < expected_total) {
+        return OnlineWireStatus::truncated;
+    }
+    if (size != expected_total) {
+        return OnlineWireStatus::length_mismatch;
+    }
+
+    const std::uint32_t expected_entries_crc = read_u32_le(bytes + 28u);
+    if (compute_crc32(bytes + 32u, entries_bytes) != expected_entries_crc) {
+        return OnlineWireStatus::crc32_mismatch;
+    }
+    const std::uint32_t expected_total_crc = read_u32_le(bytes + 32u + entries_bytes);
+    if (compute_crc32(bytes, 32u + entries_bytes) != expected_total_crc) {
+        return OnlineWireStatus::crc32_mismatch;
+    }
+
+    for (std::uint32_t i = 0u; i < count; ++i) {
+        const std::uint8_t* src = bytes + 32u + static_cast<std::size_t>(i) * 24u;
+        if ((src[4] & 0xF0u) != 0u || (src[5] & 0xF0u) != 0u || src[6] > 1u) {
+            return OnlineWireStatus::malformed_payload;
+        }
+    }
+
+    // All validation passed; commit atomically to out_recorder.
+    out_recorder.reset(read_u64_le(bytes + 16u), seat_mask, read_u32_le(bytes + 24u));
+    out_recorder.record_count_ = count;
+    for (std::uint32_t i = 0u; i < count; ++i) {
+        const std::uint8_t* src = bytes + 32u + static_cast<std::size_t>(i) * 24u;
+        OnlineTranscriptFrameRecord& r = out_recorder.records_[i];
+        r.frame = read_u32_le(src);
+        r.active_seat_mask = src[4];
+        r.predicted_mask = src[5];
+        r.rollback_triggered = src[6];
+        r.reserved = src[7];
+        for (std::size_t s = 0u; s < kOnlineMaxActiveSeats; ++s) {
+            r.inputs[s].held = src[8u + s * 2u];
+            r.inputs[s].pressed = src[8u + s * 2u + 1u];
+        }
+        r.state_checksum64 = read_u64_le(src + 16u);
+    }
+    return OnlineWireStatus::ok;
 }
 
 } // namespace captain::online
