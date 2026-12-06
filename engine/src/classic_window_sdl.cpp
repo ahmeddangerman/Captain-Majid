@@ -991,7 +991,6 @@ MatchStepResult apply_live_step(Match& match,const MatchInput& action) {
         const auto previous=match.state;
         observe_classic_match_stats_step(match.state,result.state,match.stats);
         match.state=std::move(result.state);
-        match.duel_cutin.observe_step(result.events,previous,match.state,&match.audio_mixer,&match.host_audio);
         const bool rebirth_fx=match.extras.difficulty().id!=agy::DifficultyProfileId::original;
         match.foundation.set_original_rules_locked(!rebirth_fx);
         const auto* sreg=match.mod_manager.has_scripts() ? &match.mod_manager.script_registry() : nullptr;
@@ -999,6 +998,11 @@ MatchStepResult apply_live_step(Match& match,const MatchInput& action) {
             match.state,result,sreg,rebirth_fx,1.0f/60.0f,
             rebirth_fx && match.extras.selected_campaign_stage()>0u);
         clamp_classic_foundation_fx_transforms_to_pitch(match.foundation,match.state,rebirth_fx);
+        match.duel_cutin.observe_step(
+            result.events,previous,match.state,&match.audio_mixer,&match.host_audio,
+            &match.foundation,match.extras.render_check_active());
+        (void)maybe_trigger_classic_goal_audio_pulse(
+            match.foundation,previous,match.state,match.extras.render_check_active());
         apply_classic_mod_boss_moment_step_hooks(
             match.foundation,sreg,previous,match.state,result.events,
             rebirth_fx,rebirth_fx && match.extras.selected_campaign_stage()>0u);
@@ -5404,7 +5408,11 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                 match.extras.preview_period_banner() && match.extras.preview_match_stats()).active;
             const bool res_modal=(match.flow.stage==ClassicMatchFlowStage::finished ||
                                   session.phase==FieldSessionPhase::match_result_pending);
-            const bool avoid_bottom_modal=(pk_modal || ht_modal || res_modal) && !match.extras.goal_fx().active();
+            const bool tactics_modal=tactics_active(match) || match.extras.preview_tactics();
+            const bool stats_modal=match.extras.stats_drawer().active() || match.extras.preview_match_stats();
+            const bool avoid_bottom_modal=should_nudge_classic_perf_hud_above_pitch(
+                pk_modal,ht_modal,res_modal,tactics_modal,stats_modal,
+                match.extras.goal_fx().active(),match.debug_overlay);
             const auto r=compute_classic_perf_hud_rect(
                 pitch.x,pitch.y,pitch.w,pitch.h,ph.right_to_left,avoid_bottom_modal);
             const SDL_Color bd=ph.is_gl33 ? SDL_Color{110,235,168,255} : SDL_Color{96,178,224,255};
@@ -6693,7 +6701,8 @@ int play(const Options& options,Match& match) {
                             cutin_consumed=true;
                         } else if((vk!=0u && vk==kb.confirm_vk) || scancode==SDL_SCANCODE_Z ||
                                   scancode==SDL_SCANCODE_RETURN || scancode==SDL_SCANCODE_KP_ENTER) {
-                            (void)match.duel_cutin.skip_beat(&match.audio_mixer,&match.host_audio);
+                            (void)match.duel_cutin.skip_beat(
+                                &match.audio_mixer,&match.host_audio,&match.foundation,match.extras.render_check_active());
                             if(!classic_duel_cutin_has_interactive_menu(match.state.session))cutin_consumed=true;
                         } else if((vk!=0u && vk==kb.cancel_vk) || scancode==SDL_SCANCODE_X) {
                             (void)match.duel_cutin.skip_all();
@@ -6761,7 +6770,8 @@ int play(const Options& options,Match& match) {
         }
         if(!replay && !input.paused && match.duel_cutin.active() && paced.nmi_frames>0u) {
             for(unsigned f=0;f<paced.nmi_frames;++f) {
-                if(match.duel_cutin.tick(&match.audio_mixer,&match.host_audio))redraw=true;
+                if(match.duel_cutin.tick(
+                    &match.audio_mixer,&match.host_audio,&match.foundation,match.extras.render_check_active()))redraw=true;
             }
         }
         const auto fx_before=match.story.current_screen_fx();

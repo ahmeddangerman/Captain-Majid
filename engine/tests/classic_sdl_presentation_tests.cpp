@@ -2017,6 +2017,105 @@ void check_sprint5_wave_b_modal_zorder_and_p99_tension_hud(
         gl_ctx.reset();
     }
 }
+
+void check_sprint5_wave_c_cutin_audio_pulse_and_tactics_perf_hud_nudge(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+    require(fs::exists(kit_dir/"boss_events.json"),"Missing showcase boss_events.json for Sprint 5 Wave C");
+
+    Options wc_opts=options;
+    wc_opts.difficulty="story";
+    wc_opts.mod_pack=kit_dir;
+
+    // 1. Arabic T Tactics and English F12 Stats both nudge Perf HUD cleanly above pitch (y < 144).
+    {
+        auto m=std::make_unique<Match>();
+        load(*m,wc_opts);
+        m->language=ClassicLanguage::arabic;
+        m->perf_hud_visible=true;
+        m->extras.set_preview_tactics(true);
+        present(renderer,960,*m,false,{},false);
+        const auto nudged_ar=compute_classic_perf_hud_rect(359,144,575,345,true,true);
+        require(nudged_ar.bottom()<=144 && nudged_ar.y>=4,
+                "Sprint 5 Wave C expected Arabic Perf HUD rect above pitch");
+        const SDL_Color bd_c=pixel(surface,nudged_ar.x+4,nudged_ar.y);
+        require(bd_c.r>70 && bd_c.g>140,
+                "Sprint 5 Wave C expected nudged Arabic Perf HUD border above pitch when T Tactics is open");
+        // Verify pitch bottom hint area of T Tactics (below nudged Perf HUD y=144) has no Perf HUD bar.
+        const auto unnudged_ar=compute_classic_perf_hud_rect(359,144,575,345,true,false);
+        const SDL_Color bottom_c=pixel(surface,unnudged_ar.x+2,unnudged_ar.y+12);
+        require(!(bottom_c.r==14 && bottom_c.g==32 && bottom_c.b==46),
+                "Sprint 5 Wave C Perf HUD still rendered at pitch bottom over Arabic T Tactics footer");
+    }
+    {
+        auto m=std::make_unique<Match>();
+        load(*m,wc_opts);
+        m->language=ClassicLanguage::english;
+        m->perf_hud_visible=true;
+        m->extras.mutable_stats_drawer().open();
+        present(renderer,960,*m,false,{},false);
+        const auto nudged_en=compute_classic_perf_hud_rect(26,144,575,345,false,true);
+        const SDL_Color bd_c=pixel(surface,nudged_en.x+4,nudged_en.y);
+        require(bd_c.r>70 && bd_c.g>140,
+                "Sprint 5 Wave C expected nudged English Perf HUD above pitch when F12 Stats is open");
+    }
+
+    // 2. Live GL 3.3 Core pass with duel cut-in start/impact audio pulse + goal pulse.
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=wc_opts;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->language=ClassicLanguage::english;
+        gm->foundation.set_original_rules_locked(false);
+        gm->extras.set_render_check_active(false);
+
+        MatchRuntimeState prev=gm->state;
+        prev.session.phase=FieldSessionPhase::ordinary_human_pass_target;
+        prev.session.score=MatchScoreContext{1u,1u,0u};
+        prev.session.current.field.ball_owner=10u;
+        prev.session.current.field.ball_x=172u;
+        prev.session.current.field.ball_y=124u;
+        MatchRuntimeState curr=prev;
+        curr.last_sequence=2u;
+        curr.session.phase=FieldSessionPhase::direct_keeper_result_pending;
+
+        std::vector<MatchEvent> evs{};
+        gm->duel_cutin.observe_step(evs,prev,curr,&gm->audio_mixer,&gm->host_audio,&gm->foundation,false);
+        require(gm->duel_cutin.active(),
+                "Sprint 5 Wave C expected duel cut-in active on keeper duel transition");
+        require(gm->foundation.ecs().point_lights().find_index(kAudioCutinPointLightEntityId).has_value(),
+                "Sprint 5 Wave C expected kAudioCutinPointLightEntityId from cut-in start pulse");
+        for(unsigned f=0;f<6u;++f) {
+            (void)gm->duel_cutin.tick(&gm->audio_mixer,&gm->host_audio,&gm->foundation,false);
+        }
+        require(gm->foundation.ecs().active_environment_lighting().flash_alpha>0.0f &&
+                gm->foundation.ecs().active_camera_impulse().trauma>0.0f,
+                "Sprint 5 Wave C expected reactive rim flash and camera trauma on cut-in beat impact");
+        MatchRuntimeState goal_curr=prev;
+        goal_curr.session.phase=FieldSessionPhase::goal_celebration_pending;
+        goal_curr.session.score=MatchScoreContext{2u,1u,0u};
+        require(maybe_trigger_classic_goal_audio_pulse(gm->foundation,prev,goal_curr,false),
+                "Sprint 5 Wave C expected goal celebration audio pulse in Rebirth GL33");
+
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 5 Wave C GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave C cut-in audio pulse + Tactics/Stats Perf HUD nudge active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 5 Wave C shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -2106,6 +2205,7 @@ int main(int argc,char** argv) {
         check_sprint4_wave_d_pitch_clip_and_zone_blend_telemetry(renderer.get(),surface.get(),options);
         check_sprint5_wave_a_kit_tactics_stats_and_xp_gauges(renderer.get(),surface.get(),options);
         check_sprint5_wave_b_modal_zorder_and_p99_tension_hud(renderer.get(),surface.get(),options);
+        check_sprint5_wave_c_cutin_audio_pulse_and_tactics_perf_hud_nudge(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

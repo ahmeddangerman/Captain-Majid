@@ -4903,8 +4903,11 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
     state,app.classic_flow,language,app.mod_manager.name_overrides(language),
     app.extras.preview_period_banner() && app.extras.preview_match_stats()).active;
    const bool res_modal=is_classic_result_overlay_active(app,state);
-   const bool avoid_bottom_modal=(pk_modal || ht_modal || res_modal) &&
-    !app.extras.goal_fx().active() && !app.debug_overlay;
+   const bool tactics_modal=is_classic_tactics_active(app) || app.extras.preview_tactics();
+   const bool stats_modal=app.extras.stats_drawer().active() || app.extras.preview_match_stats();
+   const bool avoid_bottom_modal=should_nudge_classic_perf_hud_above_pitch(
+    pk_modal,ht_modal,res_modal,tactics_modal,stats_modal,
+    app.extras.goal_fx().active(),app.debug_overlay);
    const auto r=compute_classic_perf_hud_rect(
     pitch_left,pitch_y,pitch_w,pitch_h,ph.right_to_left,avoid_bottom_modal);
    const UINT reading=ph.right_to_left ? DT_RTLREADING : 0;
@@ -5193,13 +5196,17 @@ void advance_classic(App& app) {
    previous->session.score ? previous->session.score->right_goals : 0u,
    app.state);
   app.extras.push_highlight_frame(app.state);
-  app.duel_cutin.observe_step(result->events,*previous,app.state,&app.audio_mixer,&app.host_audio);
   const bool rebirth_fx=app.extras.difficulty().id!=agy::DifficultyProfileId::original;
   app.foundation.set_original_rules_locked(!rebirth_fx);
   app.foundation.consume_match_step(
    app.state,*result,classic_foundation_script_registry(app),rebirth_fx,1.0f/60.0f,
    rebirth_fx && app.extras.selected_campaign_stage()>0u);
   clamp_classic_foundation_fx_transforms_to_pitch(app.foundation,app.state,rebirth_fx);
+  app.duel_cutin.observe_step(
+   result->events,*previous,app.state,&app.audio_mixer,&app.host_audio,
+   &app.foundation,app.extras.render_check_active());
+  (void)maybe_trigger_classic_goal_audio_pulse(
+   app.foundation,*previous,app.state,app.extras.render_check_active());
   apply_classic_mod_boss_moment_step_hooks(
    app.foundation,classic_foundation_script_registry(app),*previous,app.state,result->events,
    rebirth_fx,rebirth_fx && app.extras.selected_campaign_stage()>0u);
@@ -6463,7 +6470,8 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
       return 0;
      }
      if(wparam==kb.confirm_vk || wparam=='Z' || wparam==VK_RETURN) {
-      (void)app->duel_cutin.skip_beat(&app->audio_mixer,&app->host_audio);
+      (void)app->duel_cutin.skip_beat(
+       &app->audio_mixer,&app->host_audio,&app->foundation,app->extras.render_check_active());
       InvalidateRect(window,nullptr,FALSE);
       if(!classic_duel_cutin_has_interactive_menu(app->state.session))return 0;
      } else if(wparam==kb.cancel_vk || wparam=='X') {
@@ -6811,7 +6819,8 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
       if(!app->paused && !app->classic_playback && !app->playback &&
          app->duel_cutin.active() && paced.nmi_frames>0u) {
        for(unsigned f=0;f<paced.nmi_frames;++f) {
-        if(app->duel_cutin.tick(&app->audio_mixer,&app->host_audio))cutin_ticked=true;
+        if(app->duel_cutin.tick(
+         &app->audio_mixer,&app->host_audio,&app->foundation,app->extras.render_check_active()))cutin_ticked=true;
        }
       }
       if(was_goal_fx && paced.nmi_frames>0u) {

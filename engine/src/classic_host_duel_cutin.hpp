@@ -607,7 +607,9 @@ public:
                       const MatchRuntimeState& previous,
                       const MatchRuntimeState& current,
                       ClassicAudioMixer* mixer = nullptr,
-                      ClassicHostAudioEngine* host_audio = nullptr) {
+                      ClassicHostAudioEngine* host_audio = nullptr,
+                      ClassicHostFoundationRuntime* foundation = nullptr,
+                      bool render_check_active = false) {
         if (!enabled_ || preview_locked_) {
             return;
         }
@@ -660,14 +662,17 @@ public:
             }
         }
 
-        if (start_next_if_idle(mixer, host_audio) && host_audio) {
+        if (start_next_if_idle(mixer, host_audio, foundation, render_check_active) && host_audio) {
             host_audio->mark_cutin_sfx_sequence(current.last_sequence);
         }
     }
 
-    bool tick(ClassicAudioMixer* mixer = nullptr, ClassicHostAudioEngine* host_audio = nullptr) {
+    bool tick(ClassicAudioMixer* mixer = nullptr,
+              ClassicHostAudioEngine* host_audio = nullptr,
+              ClassicHostFoundationRuntime* foundation = nullptr,
+              bool render_check_active = false) {
         if (!active_beat_) {
-            return start_next_if_idle(mixer, host_audio);
+            return start_next_if_idle(mixer, host_audio, foundation, render_check_active);
         }
         if (preview_locked_) {
             return false;
@@ -677,19 +682,35 @@ public:
             emit_beat_sfx(beat, mixer, host_audio);
             beat.sfx_played = true;
         }
+        if (!beat.pulse_started) {
+            (void)emit_beat_audio_pulse(beat, false, foundation, render_check_active);
+            beat.pulse_started = true;
+        }
         const std::uint16_t step = (speed_mode_ == ClassicDialogueSpeedMode::instant)
             ? beat.total_frames
             : (speed_mode_ == ClassicDialogueSpeedMode::fast_2x ? std::uint16_t{2u} : std::uint16_t{1u});
         if (beat.elapsed_frames + step < beat.total_frames) {
             beat.elapsed_frames = static_cast<std::uint16_t>(beat.elapsed_frames + step);
+            const std::uint16_t impact_frame = beat_impact_frame(beat.kind);
+            if (!beat.impact_pulsed && impact_frame > 0u && beat.elapsed_frames >= impact_frame) {
+                (void)emit_beat_audio_pulse(beat, true, foundation, render_check_active);
+                beat.impact_pulsed = true;
+            }
             return true;
         }
+        if (!beat.impact_pulsed && beat_impact_frame(beat.kind) > 0u) {
+            (void)emit_beat_audio_pulse(beat, true, foundation, render_check_active);
+            beat.impact_pulsed = true;
+        }
         active_beat_.reset();
-        (void)start_next_if_idle(mixer, host_audio);
+        (void)start_next_if_idle(mixer, host_audio, foundation, render_check_active);
         return true;
     }
 
-    bool skip_beat(ClassicAudioMixer* mixer = nullptr, ClassicHostAudioEngine* host_audio = nullptr) {
+    bool skip_beat(ClassicAudioMixer* mixer = nullptr,
+                   ClassicHostAudioEngine* host_audio = nullptr,
+                   ClassicHostFoundationRuntime* foundation = nullptr,
+                   bool render_check_active = false) {
         if (!active_beat_ && queue_.empty()) {
             return false;
         }
@@ -698,7 +719,7 @@ public:
             return true;
         }
         active_beat_.reset();
-        (void)start_next_if_idle(mixer, host_audio);
+        (void)start_next_if_idle(mixer, host_audio, foundation, render_check_active);
         return true;
     }
 
@@ -958,7 +979,11 @@ private:
         std::uint8_t special_ordinal = 1u;
         std::uint16_t total_frames = 48u;
         std::uint16_t elapsed_frames = 0u;
+        float pulse_x = 128.0f;
+        float pulse_y = 120.0f;
         bool sfx_played = false;
+        bool pulse_started = false;
+        bool impact_pulsed = false;
     };
 
     static std::uint8_t default_script_for_beat(ClassicDuelCutInBeatKind kind) noexcept {
@@ -1074,6 +1099,12 @@ private:
         }
         rec.special_ordinal = static_cast<std::uint8_t>(std::min<unsigned>(ordinal, 255u));
         rec.tactical_kind = detect_tactical_kind(previous.session, session);
+        rec.pulse_x = (field.ball_x >= 48u && field.ball_x <= 208u)
+            ? static_cast<float>(field.ball_x)
+            : 128.0f;
+        rec.pulse_y = (field.ball_y >= 80u && field.ball_y <= 176u)
+            ? static_cast<float>(field.ball_y)
+            : 120.0f;
         return rec;
     }
 
@@ -1188,7 +1219,10 @@ private:
         queue_.push_back(beat);
     }
 
-    bool start_next_if_idle(ClassicAudioMixer* mixer, ClassicHostAudioEngine* host_audio = nullptr) {
+    bool start_next_if_idle(ClassicAudioMixer* mixer,
+                              ClassicHostAudioEngine* host_audio = nullptr,
+                              ClassicHostFoundationRuntime* foundation = nullptr,
+                              bool render_check_active = false) {
         if (active_beat_ || queue_.empty()) {
             return false;
         }
@@ -1203,7 +1237,96 @@ private:
         queue_.pop_front();
         emit_beat_sfx(*active_beat_, mixer, host_audio);
         active_beat_->sfx_played = true;
+        (void)emit_beat_audio_pulse(*active_beat_, false, foundation, render_check_active);
+        active_beat_->pulse_started = true;
         return true;
+    }
+
+    static constexpr std::uint16_t beat_impact_frame(ClassicDuelCutInBeatKind kind) noexcept {
+        switch (kind) {
+        case ClassicDuelCutInBeatKind::shot_windup:
+            return 16u;
+        case ClassicDuelCutInBeatKind::defender_clash:
+        case ClassicDuelCutInBeatKind::keeper_duel:
+        case ClassicDuelCutInBeatKind::stunned_keeper:
+            return 6u;
+        case ClassicDuelCutInBeatKind::shot_approach:
+            return 18u;
+        case ClassicDuelCutInBeatKind::goal_celebration:
+            return 12u;
+        case ClassicDuelCutInBeatKind::ball_flight_streak:
+        case ClassicDuelCutInBeatKind::keeper_outlet:
+        case ClassicDuelCutInBeatKind::none:
+        default:
+            return 0u;
+        }
+    }
+
+    static bool emit_beat_audio_pulse(
+        const BeatRecord& beat,
+        bool is_impact,
+        ClassicHostFoundationRuntime* foundation,
+        bool render_check_active) noexcept {
+        if (!foundation || !foundation->is_initialized() ||
+            foundation->original_rules_locked() || render_check_active) {
+            return false;
+        }
+        float intensity = 0.0f;
+        if (is_impact) {
+            switch (beat.kind) {
+            case ClassicDuelCutInBeatKind::goal_celebration:
+                intensity = 1.0f;
+                break;
+            case ClassicDuelCutInBeatKind::stunned_keeper:
+            case ClassicDuelCutInBeatKind::shot_approach:
+                intensity = 0.88f;
+                break;
+            case ClassicDuelCutInBeatKind::keeper_duel:
+            case ClassicDuelCutInBeatKind::defender_clash:
+                intensity = 0.84f;
+                break;
+            case ClassicDuelCutInBeatKind::shot_windup:
+                intensity = beat.is_special_move ? 0.82f : 0.62f;
+                break;
+            case ClassicDuelCutInBeatKind::ball_flight_streak:
+            case ClassicDuelCutInBeatKind::keeper_outlet:
+            case ClassicDuelCutInBeatKind::none:
+            default:
+                return false;
+            }
+        } else {
+            switch (beat.kind) {
+            case ClassicDuelCutInBeatKind::goal_celebration:
+                intensity = 0.95f;
+                break;
+            case ClassicDuelCutInBeatKind::stunned_keeper:
+                intensity = 0.85f;
+                break;
+            case ClassicDuelCutInBeatKind::keeper_duel:
+                intensity = 0.78f;
+                break;
+            case ClassicDuelCutInBeatKind::defender_clash:
+                intensity = 0.68f;
+                break;
+            case ClassicDuelCutInBeatKind::shot_windup:
+                intensity = beat.is_special_move ? 0.72f : 0.48f;
+                break;
+            case ClassicDuelCutInBeatKind::shot_approach:
+                intensity = 0.62f;
+                break;
+            case ClassicDuelCutInBeatKind::ball_flight_streak:
+                intensity = beat.is_special_move ? 0.56f : 0.36f;
+                break;
+            case ClassicDuelCutInBeatKind::keeper_outlet:
+                intensity = 0.38f;
+                break;
+            case ClassicDuelCutInBeatKind::none:
+            default:
+                return false;
+            }
+        }
+        const SimTeamSide side = beat.attacker_is_home ? SimTeamSide::home : SimTeamSide::away;
+        return foundation->trigger_audio_cutin_pulse(intensity, side, beat.pulse_x, beat.pulse_y);
     }
 
     static void emit_beat_sfx(const BeatRecord& beat,
@@ -1939,6 +2062,55 @@ inline ClassicCutInRect compute_classic_perf_hud_rect(
         ? std::max(4, pitch_y - pill_h - 3)
         : (pitch_y + std::max(margin, pitch_h - margin - pill_h));
     return ClassicCutInRect{x, y, pill_w, pill_h};
+}
+
+inline bool should_nudge_classic_perf_hud_above_pitch(
+    bool pk_modal,
+    bool halftime_modal,
+    bool result_modal,
+    bool tactics_modal,
+    bool stats_modal,
+    bool goal_fx_active,
+    bool debug_overlay_active) noexcept {
+    return (pk_modal || halftime_modal || result_modal || tactics_modal || stats_modal) &&
+        !goal_fx_active && !debug_overlay_active;
+}
+
+inline bool maybe_trigger_classic_goal_audio_pulse(
+    ClassicHostFoundationRuntime& foundation,
+    const MatchRuntimeState& previous,
+    const MatchRuntimeState& current,
+    bool render_check_active) noexcept {
+    if (!foundation.is_initialized() || foundation.original_rules_locked() || render_check_active) {
+        return false;
+    }
+    const std::uint8_t prev_hg = previous.session.score ? previous.session.score->left_goals : 0u;
+    const std::uint8_t prev_ag = previous.session.score ? previous.session.score->right_goals : 0u;
+    const std::uint8_t curr_hg = current.session.score ? current.session.score->left_goals : 0u;
+    const std::uint8_t curr_ag = current.session.score ? current.session.score->right_goals : 0u;
+    const bool entered_goal =
+        (current.session.phase == FieldSessionPhase::goal_celebration_pending &&
+         previous.session.phase != FieldSessionPhase::goal_celebration_pending) ||
+        (curr_hg > prev_hg) || (curr_ag > prev_ag);
+    if (!entered_goal) {
+        return false;
+    }
+    const auto& field = current.session.current.field;
+    const float px = (field.ball_x >= 48u && field.ball_x <= 208u)
+        ? static_cast<float>(field.ball_x)
+        : 128.0f;
+    const float py = (field.ball_y >= 80u && field.ball_y <= 176u)
+        ? static_cast<float>(field.ball_y)
+        : 120.0f;
+    SimTeamSide side = SimTeamSide::unknown;
+    if (curr_hg > prev_hg) {
+        side = SimTeamSide::home;
+    } else if (curr_ag > prev_ag) {
+        side = SimTeamSide::away;
+    } else if (field.ball_owner < 22u) {
+        side = (field.ball_owner < 11u) ? SimTeamSide::home : SimTeamSide::away;
+    }
+    return foundation.trigger_audio_cutin_pulse(1.0f, side, px, py);
 }
 
 inline std::wstring localized_stadium_weather_label(

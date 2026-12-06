@@ -5740,6 +5740,81 @@ void test_sprint5_wave_b_p99_tension_perf_hud_and_modal_layer() {
     rt.shutdown();
 }
 
+void test_sprint5_wave_c_cutin_audio_pulse_and_tactics_stats_nudge() {
+    ++g_groups;
+
+    // 1. Tactics & Stats modals nudge Perf HUD above pitch identically to PK/Halftime/Result when !debug_overlay.
+    CHECK(captain::should_nudge_classic_perf_hud_above_pitch(false, false, false, true, false, false, false));
+    CHECK(captain::should_nudge_classic_perf_hud_above_pitch(false, false, false, false, true, false, false));
+    CHECK(captain::should_nudge_classic_perf_hud_above_pitch(true, false, false, false, false, false, false));
+    CHECK(!captain::should_nudge_classic_perf_hud_above_pitch(false, false, false, false, false, false, false));
+    CHECK(!captain::should_nudge_classic_perf_hud_above_pitch(false, false, false, true, false, true, false));
+    CHECK(!captain::should_nudge_classic_perf_hud_above_pitch(false, false, false, false, true, false, true));
+
+    // 2. Cut-in audio pulse & goal audio pulse are strictly gated by !original_rules_locked && !render_check.
+    captain::ClassicHostFoundationRuntime rt;
+    captain::ClassicFoundationHostConfig cfg{};
+    cfg.original_rules_locked = true;
+    cfg.canvas_width = 960;
+    cfg.canvas_height = 720;
+    CHECK(rt.initialize(cfg));
+
+    captain::MatchRuntimeState prev{};
+    prev.session.phase = captain::FieldSessionPhase::ordinary_human_pass_target;
+    prev.session.score = captain::MatchScoreContext{1u, 1u, 0u};
+    prev.session.current.field.ball_owner = 10u;
+    prev.session.current.field.ball_x = 160u;
+    prev.session.current.field.ball_y = 116u;
+    captain::MatchRuntimeState curr = prev;
+    curr.last_sequence = 1u;
+    curr.session.phase = captain::FieldSessionPhase::direct_keeper_result_pending;
+
+    captain::ClassicDuelCutInPresenter presenter;
+    std::vector<captain::MatchEvent> events{};
+    // Original rules locked -> zero cut-in audio pulse, zero goal pulse.
+    presenter.observe_step(events, prev, curr, nullptr, nullptr, &rt, false);
+    CHECK(!rt.ecs().point_lights().find_index(captain::kAudioCutinPointLightEntityId).has_value());
+    CHECK(rt.ecs().active_environment_lighting().flash_alpha == 0.0f);
+
+    captain::MatchRuntimeState goal_curr = prev;
+    goal_curr.session.phase = captain::FieldSessionPhase::goal_celebration_pending;
+    goal_curr.session.score = captain::MatchScoreContext{2u, 1u, 0u};
+    CHECK(!captain::maybe_trigger_classic_goal_audio_pulse(rt, prev, goal_curr, false));
+
+    // Render-check active even in Rebirth -> strictly suppressed.
+    rt.set_original_rules_locked(false);
+    presenter.reset();
+    presenter.observe_step(events, prev, curr, nullptr, nullptr, &rt, true);
+    CHECK(!rt.ecs().point_lights().find_index(captain::kAudioCutinPointLightEntityId).has_value());
+    CHECK(!captain::maybe_trigger_classic_goal_audio_pulse(rt, prev, goal_curr, true));
+
+    // Rebirth live step (not render_check) -> start pulse + impact pulse + goal pulse all fire cleanly.
+    presenter.reset();
+    presenter.observe_step(events, prev, curr, nullptr, nullptr, &rt, false);
+    CHECK(presenter.active());
+    CHECK(rt.ecs().point_lights().find_index(captain::kAudioCutinPointLightEntityId).has_value());
+    CHECK(rt.ecs().active_environment_lighting().flash_alpha > 0.0f);
+    CHECK(rt.ecs().active_environment_lighting().chromatic_pulse > 0.0f);
+    CHECK(rt.ecs().active_camera_impulse().trauma > 0.0f);
+
+    // Clear ECS flash, step presenter across impact frame (frame 6 for keeper_duel), verify impact pulse re-fires.
+    rt.ecs().step_presentation(0.5f);
+    for (unsigned f = 0; f < 6u; ++f) {
+        (void)presenter.tick(nullptr, nullptr, &rt, false);
+    }
+    CHECK(rt.ecs().point_lights().find_index(captain::kAudioCutinPointLightEntityId).has_value());
+    CHECK(rt.ecs().active_environment_lighting().flash_alpha > 0.0f);
+    CHECK(rt.ecs().active_camera_impulse().trauma > 0.0f);
+
+    // Goal transition pulse works both via maybe_trigger_classic_goal_audio_pulse and idempotent repeat.
+    CHECK(captain::maybe_trigger_classic_goal_audio_pulse(rt, prev, goal_curr, false));
+    const auto gl_idx = rt.ecs().point_lights().find_index(captain::kAudioCutinPointLightEntityId);
+    CHECK(gl_idx.has_value());
+    CHECK(rt.ecs().point_lights().intensity[*gl_idx] >= 0.50f);
+    CHECK(!captain::maybe_trigger_classic_goal_audio_pulse(rt, goal_curr, goal_curr, false));
+    rt.shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -5811,6 +5886,7 @@ int main() {
         test_sprint4_wave_d_pitch_clip_and_weather_zone_telemetry();
         test_sprint5_wave_a_kit_tactics_links_and_contrast();
         test_sprint5_wave_b_p99_tension_perf_hud_and_modal_layer();
+        test_sprint5_wave_c_cutin_audio_pulse_and_tactics_stats_nudge();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;
