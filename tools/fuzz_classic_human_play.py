@@ -40,6 +40,8 @@ from typing import List, Optional, Sequence
 
 
 CPP_HARNESS_SOURCE = r'''
+#include "classic_match_playback.hpp"
+#include "classic_match_recording.hpp"
 #include "captain/classic_agy_match_flow.hpp"
 #include "captain/classic_agy_tactics.hpp"
 #include "captain/classic_campaign.hpp"
@@ -67,6 +69,7 @@ CPP_HARNESS_SOURCE = r'''
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -247,6 +250,8 @@ struct EpisodeCounters {
     std::uint64_t goals_scored = 0;
     std::uint64_t save_resume_checks = 0;
     std::uint64_t cmjsession_resume_checks = 0;
+    std::uint64_t replay_lockstep_checks = 0;
+    std::uint64_t replay_steps_verified = 0;
     std::uint64_t password_checks = 0;
     std::uint64_t campaign_stages_cleared = 0;
     std::uint64_t osc_aerial_high = 0;
@@ -884,6 +889,130 @@ void verify_mid_duel_save_resume(
     }
 }
 
+struct TemporaryReplayDir {
+    std::filesystem::path path;
+    explicit TemporaryReplayDir(std::uint64_t tag) {
+        const auto base = std::filesystem::weakly_canonical(std::filesystem::temp_directory_path());
+        static std::uint64_t serial = 0;
+        path = base / ("captain-fuzz-replay-" + std::to_string(tag) + "-" + std::to_string(++serial));
+    }
+    ~TemporaryReplayDir() {
+        std::error_code ec;
+        if (!path.empty()) std::filesystem::remove_all(path, ec);
+    }
+};
+
+void verify_replay_theater_lockstep(
+    const MatchRuntimeState& start,
+    const MatchContent& content,
+    const MatchContentIdentity& identity,
+    int policy,
+    std::uint32_t seed,
+    int window_steps,
+    EpisodeCounters& totals,
+    std::map<std::string, std::uint64_t>& exceptions) {
+    try {
+        TemporaryReplayDir temp_dir(static_cast<std::uint64_t>(seed) ^ start.last_sequence);
+        auto cur = std::make_unique<MatchRuntimeState>(start);
+        std::uint32_t prng = seed ? seed : 1u;
+        ClientButtons buttons;
+        AdversarialState adv{};
+        std::vector<ClientButtonSample> recorded_samples;
+        std::vector<std::uint64_t> recorded_seqs;
+        recorded_samples.reserve(static_cast<std::size_t>(window_steps));
+        recorded_seqs.reserve(static_cast<std::size_t>(window_steps));
+
+        auto rec = std::make_unique<ClassicMatchRecording>(temp_dir.path, *cur, identity);
+        for (int s = 0; s < window_steps; ++s) {
+            if (cur->session.phase == FieldSessionPhase::restart_tactics ||
+                cur->session.phase == FieldSessionPhase::match_result_pending) {
+                break;
+            }
+            const std::uint8_t mask = choose_policy_button(
+                policy, prng, *cur, *content.data, static_cast<std::uint64_t>(s), &adv, nullptr);
+            buttons.clear();
+            if (mask) buttons.press(mask);
+            const auto sample = buttons.take(*cur);
+            if (!classic_host_can_step(cur->session, sample.pressed)) break;
+            const auto inp = client_input(*cur, sample.held, sample.pressed, true);
+            auto res = std::make_unique<MatchStepResult>(step_match(*cur, inp, content));
+            if (res->unsupported) break;
+            *cur = std::move(res->state);
+            rec->accepted(sample, *cur);
+            recorded_samples.push_back(sample);
+            recorded_seqs.push_back(cur->last_sequence);
+        }
+        if (recorded_samples.size() < 4u) {
+            return;
+        }
+
+        const std::size_t mid_idx = recorded_samples.size() / 2u;
+        const std::uint64_t mid_seq = recorded_seqs[mid_idx];
+
+        // Replay once cleanly on a fresh start clone to capture exact midpoint CMJMATCH bytes.
+        auto mid_clone = std::make_unique<MatchRuntimeState>(start);
+        for (std::size_t i = 0; i <= mid_idx; ++i) {
+            const auto inp = client_input(*mid_clone, recorded_samples[i].held, recorded_samples[i].pressed, true);
+            auto res = std::make_unique<MatchStepResult>(step_match(*mid_clone, inp, content));
+            if (res->unsupported) {
+                ++exceptions["REPLAY_midpoint_unexpected_stop"];
+                return;
+            }
+            *mid_clone = std::move(res->state);
+        }
+        std::ostringstream mid_stream(std::ios::binary);
+        write_match_save(mid_stream, *mid_clone, identity);
+        const std::string mid_bytes = mid_stream.str();
+
+        std::ostringstream end_stream(std::ios::binary);
+        write_match_save(end_stream, *cur, identity);
+        const std::string end_bytes = end_stream.str();
+
+        rec->save("end.cmjmatch", *cur);
+        rec.reset();
+
+        // Construct ClassicMatchPlayback (which verifies end.cmjmatch bitwise across full playback).
+        auto playback = std::make_unique<ClassicMatchPlayback>(temp_dir.path, content, identity);
+        if (playback->legacy_recorded_rules()) {
+            ++exceptions["REPLAY_legacy_rules_triggered"];
+            return;
+        }
+        playback->control(PlaybackControl::last);
+        playback->control(PlaybackControl::backward_second);
+        playback->control(PlaybackControl::forward_second);
+        playback->seek(mid_seq);
+        std::ostringstream seek_stream(std::ios::binary);
+        write_match_save(seek_stream, playback->state(), identity);
+        if (seek_stream.str() != mid_bytes) {
+            ++exceptions["REPLAY_seek_midpoint_divergence_phase_" + std::to_string(unsigned(mid_clone->session.phase))];
+            return;
+        }
+
+        // Mid-replay CMJMATCH resume through remaining recorded ClientButtonSamples.
+        std::istringstream resume_in(seek_stream.str(), std::ios::binary);
+        auto resumed = std::make_unique<MatchRuntimeState>(load_match_save(resume_in, identity));
+        for (std::size_t i = mid_idx + 1u; i < recorded_samples.size(); ++i) {
+            const auto inp = client_input(*resumed, recorded_samples[i].held, recorded_samples[i].pressed, true);
+            auto res = std::make_unique<MatchStepResult>(step_match(*resumed, inp, content));
+            if (res->unsupported) {
+                ++exceptions["REPLAY_resume_step_stop_" + res->diagnostic];
+                return;
+            }
+            *resumed = std::move(res->state);
+        }
+        std::ostringstream resumed_end(std::ios::binary);
+        write_match_save(resumed_end, *resumed, identity);
+        if (resumed_end.str() != end_bytes) {
+            ++exceptions["REPLAY_mid_cmjmatch_resume_divergence"];
+            return;
+        }
+        ++totals.replay_lockstep_checks;
+        totals.replay_steps_verified += recorded_samples.size();
+    } catch (const std::exception& ex) {
+        ++exceptions[std::string("REPLAY_lockstep: ") + ex.what()];
+    }
+}
+
 void apply_halftime_tactics_and_subs(
     MatchRuntimeState& rt,
     int policy,
@@ -1193,6 +1322,7 @@ void run_single_episode(
     bool tied_h2 = false;
     bool tied_et2 = false;
     bool did_mid_duel_save = false;
+    bool did_replay_lockstep = false;
     std::uint8_t prev_home_goals = 0;
     std::uint8_t prev_away_goals = 0;
     std::uint64_t stall_steps = 0;
@@ -1268,6 +1398,10 @@ void run_single_episode(
             cat_checked[save_cat] = true;
             if (is_mid_duel_or_interesting_phase(*rt)) did_mid_duel_save = true;
             verify_mid_duel_save_resume(*rt, content, identity, policy, prng, static_cast<std::uint64_t>(step_i), adv, totals, exceptions);
+            if (!did_replay_lockstep && (step_i >= 120 || is_mid_duel_or_interesting_phase(*rt))) {
+                did_replay_lockstep = true;
+                verify_replay_theater_lockstep(*rt, content, identity, policy, prng ^ 0x517CC1B7u, 180, totals, exceptions);
+            }
         }
 
         if (is_classic_halftime_interval(rt->session) && !did_halftime_sub) {
@@ -1726,7 +1860,7 @@ int main(int argc, char** argv) try {
     std::string pwd_path;
     std::vector<int> stages;
     int max_steps = 2500;
-    int num_seeds = 2;
+    int num_seeds = 3;
     std::vector<int> policies = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
     bool verify_saves = false;
     int save_interval = 250;
@@ -1869,6 +2003,13 @@ int main(int argc, char** argv) try {
                 stage1, 11, seed_et, adv_steps, true, true, adv_save_interval,
                 fixtures[stage0], *content, identity,
                 stops, legacy_hits, stalls, exceptions, totals);
+
+            // Dedicated full kickoff Replay Theater -> seek -> mid-replay CMJMATCH resume lockstep
+            ++episodes;
+            const std::uint32_t seed_rep = static_cast<std::uint32_t>(0x5245504Cu ^ (unsigned(stage1) * 2246822519u));
+            auto rep_start = init_stage_match(fixtures[stage0], seed_rep);
+            const int rep_policy = (stage1 % 4 == 0) ? 10 : (stage1 % 4 == 1) ? 9 : (stage1 % 4 == 2) ? 3 : 11;
+            verify_replay_theater_lockstep(*rep_start, *content, identity, rep_policy, seed_rep, 900, totals, exceptions);
         }
     }
 
@@ -1910,6 +2051,8 @@ int main(int argc, char** argv) try {
     std::cout << "  \"goals_scored\": " << totals.goals_scored << ",\n";
     std::cout << "  \"save_resume_checks\": " << totals.save_resume_checks << ",\n";
     std::cout << "  \"cmjsession_resume_checks\": " << totals.cmjsession_resume_checks << ",\n";
+    std::cout << "  \"replay_lockstep_checks\": " << totals.replay_lockstep_checks << ",\n";
+    std::cout << "  \"replay_steps_verified\": " << totals.replay_steps_verified << ",\n";
     std::cout << "  \"save_categories_verified\": " << categories_verified << ",\n";
     std::cout << "  \"save_by_category\": {";
     for (std::size_t ci = 0; ci < totals.save_by_category.size(); ++ci) {
@@ -2038,6 +2181,8 @@ def compile_harness(repo_root: pathlib.Path, build_dir: pathlib.Path, scratch: p
     cpp_path = scratch / "fuzz_classic_human_play.cpp"
     cpp_path.write_text(CPP_HARNESS_SOURCE, encoding="utf-8")
     include_dir = repo_root / "engine" / "include"
+    src_dir = repo_root / "engine" / "src"
+    playback_cpp = src_dir / "classic_match_playback.cpp"
 
     if os.name == "nt":
         lib_path = build_dir / "captain_core.lib"
@@ -2049,7 +2194,7 @@ def compile_harness(repo_root: pathlib.Path, build_dir: pathlib.Path, scratch: p
         opt_flag = "/Od" if is_debug else "/O2"
         cl_cmd = (
             f'cl /nologo /std:c++17 /EHsc /W4 /WX {opt_flag} {crt_flag} /utf-8 '
-            f'/I "{include_dir}" "{cpp_path}" "{lib_path}" '
+            f'/I "{include_dir}" /I "{src_dir}" "{cpp_path}" "{playback_cpp}" "{lib_path}" '
             f'/Fe:"{exe_path}" /link /STACK:8388608'
         )
         if shutil.which("cl"):
@@ -2091,7 +2236,7 @@ def compile_harness(repo_root: pathlib.Path, build_dir: pathlib.Path, scratch: p
     if not cxx:
         raise RuntimeError("No C++17 compiler found on PATH")
     proc = subprocess.run(
-        [cxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", f"-I{include_dir}", str(cpp_path), str(lib_path), "-o", str(exe_path)],
+        [cxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", f"-I{include_dir}", f"-I{src_dir}", str(cpp_path), str(playback_cpp), str(lib_path), "-o", str(exe_path)],
         cwd=str(scratch),
         capture_output=True,
         text=True,
@@ -2183,7 +2328,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     parser.add_argument("--stages", default="1-34", help="Stage range/list 1..34 (default: 1-34)")
     parser.add_argument("--steps", type=int, default=2500, help="Max steps per episode (default: 2500)")
-    parser.add_argument("--seeds", type=int, default=2, help="Seeds per (stage, policy) (default: 2)")
+    parser.add_argument("--seeds", type=int, default=4, help="Seeds per (stage, policy) (default: 4)")
     parser.add_argument("--policies", default="0,1,2,3,4,5,6,7,8,9,10", help="Comma-separated policy IDs 0..11")
     parser.add_argument("--verify-saves", action="store_true", help="Verify CMJMATCH + CMJSESSION binary save/resume determinism mid-match")
     parser.add_argument("--save-interval", type=int, default=250, help="Step interval for periodic save/resume checks")
@@ -2281,6 +2426,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         f"goals={report['goals_scored']}, specials_sel={report['special_moves_selected']}, "
         f"aerial_box={report['aerial_box_actions']}, saves={report['save_resume_checks']} "
         f"(cmjsession={report.get('cmjsession_resume_checks', 0)}, cats={report.get('save_categories_verified', 0)}/9), "
+        f"replays={report.get('replay_lockstep_checks', 0)} ({report.get('replay_steps_verified', 0)} steps), "
         f"pwds={report['password_checks']}, camp_cleared={report['campaign_stages_cleared']}"
     )
     if osc:
@@ -2314,6 +2460,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         for script_name in (
             "check_aerial_and_cancellations_original.py",
             "check_subs_fouls_xp_original.py",
+            "check_keeper_and_special_power_original.py",
         ):
             rom_diff_script = repo_root / "tools" / script_name
             if rom_diff_script.is_file():
