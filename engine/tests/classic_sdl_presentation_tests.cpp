@@ -3017,6 +3017,102 @@ void check_sprint8_wave_c_pause_menu_overlay(
         gl_ctx.reset();
     }
 }
+
+void check_sprint8_wave_d_story_intermission_and_campaign_transition(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+    auto row_pair_match=[&](int x_start,int y,auto pred) {
+        int hits=0;
+        for(int x=x_start;x<x_start+14 && x<960;++x) {
+            if(pred(pixel(surface,x,y)))++hits;
+        }
+        return hits>=2;
+    };
+
+    // 1. Story Intermission AR(RTL) + JA checks in software renderer.
+    {
+        Options wd_opts=options;
+        wd_opts.difficulty="story";
+        if(fs::exists(kit_dir/"manifest.json"))wd_opts.mod_pack=kit_dir;
+        auto m=std::make_unique<Match>();
+        load(*m,wd_opts);
+        m->extras.set_render_check_active(true);
+        m->extras.set_preview_story_cutscene(true);
+
+        // AR(RTL): pitch.x=359, bw=559 -> bx=367, bot_y=312, bot_h=171 -> act_y=453; Next button at col=2 (rightmost)
+        m->language=ClassicLanguage::arabic;
+        present(renderer,960,*m,false,{},false);
+        const int rtl_next_x=367+14+2*(((559-28-16)/3)+8);
+        const SDL_Color rtl_next_strip=pixel(surface,rtl_next_x+((559-28-16)/3)-3,464);
+        require(rtl_next_strip.r>230 && rtl_next_strip.g>180 && rtl_next_strip.b<110,
+                "Sprint 8 Wave D AR(RTL) Story Intermission Next action missing right-mirrored gold strip");
+
+        // EN(LTR): pitch.x=26 -> bx=34, Next button at col=0 (leftmost)
+        m->language=ClassicLanguage::english;
+        present(renderer,960,*m,false,{},false);
+        const SDL_Color ltr_next_strip=pixel(surface,34+14+2,464);
+        require(ltr_next_strip.r>230 && ltr_next_strip.g>180 && ltr_next_strip.b<110,
+                "Sprint 8 Wave D EN Story Intermission Next action missing left gold strip");
+
+        // Campaign Intro Transition AR(RTL) & JA: 4-pill action strip + no radar bleed
+        m->extras.set_preview_story_cutscene(false);
+        m->extras.mutable_campaign_loop().open_pre_match_intro(
+            3u,agy::DifficultyProfileId::story,std::nullopt);
+        m->language=ClassicLanguage::arabic;
+        present(renderer,960,*m,false,{},false);
+        // Pitch.x=359 -> bx=379, by=156, bw=535, bh=321 -> act_y=446; Kick Off primary at col=3 (rightmost)
+        const int rtl_kick_w=(535-28-18)/4;
+        const int rtl_kick_x=379+14+3*(rtl_kick_w+6);
+        const SDL_Color rtl_kick_strip=pixel(surface,rtl_kick_x+rtl_kick_w-3,456);
+        require(rtl_kick_strip.r>230 && rtl_kick_strip.g>180 && rtl_kick_strip.b<110,
+                "Sprint 8 Wave D AR(RTL) Campaign Intro Kick Off pill missing right-mirrored gold strip");
+    }
+
+    // 2. Live OpenGL 3.3 Core verification across AR(RTL) Story Intermission & JA Campaign Transition.
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=options;
+        gl_opts.difficulty="story";
+        if(fs::exists(kit_dir/"manifest.json"))gl_opts.mod_pack=kit_dir;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->extras.set_render_check_active(true);
+        ClassicSdlRenderCache cache{};
+
+        gm->language=ClassicLanguage::arabic;
+        gm->extras.set_preview_story_cutscene(true);
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        require(row_pair_match(400,150,[](SDL_Color c){return c.r>220 && c.g>180 && c.b<120;}),
+                "Sprint 8 Wave D GL33 AR(RTL) Story Intermission missing top vignette gold border");
+
+        gm->extras.set_preview_story_cutscene(false);
+        gm->language=ClassicLanguage::japanese;
+        gm->extras.mutable_campaign_loop().open_pre_match_intro(
+            7u,agy::DifficultyProfileId::story,std::nullopt);
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        // Pitch.x=26 -> bx=46, by=156, act_y=446; JA Kick Off at col=0 (leftmost)
+        const SDL_Color ja_kick_strip=pixel(surface,46+14+2,456);
+        require(ja_kick_strip.r>230 && ja_kick_strip.g>180 && ja_kick_strip.b<110,
+                "Sprint 8 Wave D GL33 JA Campaign Intro Kick Off pill missing left gold strip");
+
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 8 Wave D GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave D Sprint 8 Story Intermission & Campaign Transition cards active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 8 Wave D shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -3119,6 +3215,7 @@ int main(int argc,char** argv) {
         check_sprint8_wave_a_action_menu_and_special_picker(renderer.get(),surface.get(),options);
         check_sprint8_wave_b_set_piece_and_boundary_restart(renderer.get(),surface.get(),options);
         check_sprint8_wave_c_pause_menu_overlay(renderer.get(),surface.get(),options);
+        check_sprint8_wave_d_story_intermission_and_campaign_transition(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

@@ -6494,6 +6494,38 @@ void test_sprint8_wave_c_pause_menu_overlay_and_summary_pills() {
     CHECK(ja.language_pill == L"\u65E5\u672C\u8A9E");
 }
 
+void test_sprint8_wave_d_story_intermission_and_campaign_actions() {
+    const auto en = captain::build_classic_story_intermission_decor_view(
+        3u, std::nullopt, true, captain::ClassicLanguage::english);
+    CHECK(!en.right_to_left && en.speaker_on_display_left);
+    CHECK(en.speaker_direction_tag.find(L"\u25C0") == 0u);
+    CHECK(en.stage_code_pill == L"S4/34");
+    CHECK(en.display_left_kit.jersey_primary.r == en.home_kit.jersey_primary.r &&
+          en.display_right_kit.jersey_primary.r == en.rival_kit.jersey_primary.r);
+    CHECK(en.story_actions[0].primary && en.story_actions[0].label == L"Next" &&
+          !en.story_actions[1].primary && !en.story_actions[2].primary);
+    CHECK(en.intro_actions[0].primary && en.intro_actions[0].label == L"Kick Off" &&
+          !en.intro_actions[3].primary);
+
+    const auto ar = captain::build_classic_story_intermission_decor_view(
+        3u, std::nullopt, false, captain::ClassicLanguage::arabic);
+    CHECK(ar.right_to_left && !ar.speaker_on_display_left);
+    CHECK(ar.speaker_direction_tag.find(L"\u25B6") != std::wstring::npos);
+    CHECK(ar.stage_code_pill == L"\u202AS4/34\u202C");
+    CHECK(ar.display_left_kit.jersey_primary.r == ar.rival_kit.jersey_primary.r &&
+          ar.display_right_kit.jersey_primary.r == ar.home_kit.jersey_primary.r);
+    CHECK(ar.story_actions[2].primary && !ar.story_actions[0].primary &&
+          ar.story_actions[2].key_tag == L"\u202AZ/Enter\u202C");
+    CHECK(ar.intro_actions[3].primary && !ar.intro_actions[0].primary &&
+          ar.intro_actions[3].key_tag == L"\u202AEnter\u202C");
+
+    const auto ja = captain::build_classic_story_intermission_decor_view(
+        7u, std::nullopt, true, captain::ClassicLanguage::japanese);
+    CHECK(!ja.right_to_left && ja.stage_code_pill == L"S8/34");
+    CHECK(ja.story_actions[0].primary && ja.story_actions[0].label == L"\u6B21\u3078");
+    CHECK(ja.intro_actions[0].primary && ja.intro_actions[0].label == L"\u30AD\u30C3\u30AF\u30AA\u30D5");
+}
+
 } // namespace
 
 int main() {
@@ -6578,6 +6610,7 @@ int main() {
         test_sprint8_wave_a_action_menu_and_special_picker_sidebar();
         test_sprint8_wave_b_set_piece_and_boundary_restart_hud();
         test_sprint8_wave_c_pause_menu_overlay_and_summary_pills();
+        test_sprint8_wave_d_story_intermission_and_campaign_actions();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

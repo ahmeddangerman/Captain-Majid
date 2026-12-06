@@ -5063,4 +5063,93 @@ inline ClassicPauseMenuOverlayView build_classic_pause_menu_overlay_view(
     return out;
 }
 
+struct ClassicStoryNextActionPill {
+    std::wstring label{};
+    std::wstring key_tag{};
+    bool primary{false};
+};
+
+struct ClassicStoryIntermissionDecorView {
+    bool right_to_left{false};
+    bool speaker_on_display_left{true};
+    ClassicTeamKit home_kit{};
+    ClassicTeamKit rival_kit{};
+    ClassicTeamKit display_left_kit{};
+    ClassicTeamKit display_right_kit{};
+    std::wstring speaker_direction_tag{};
+    std::wstring stage_code_pill{};
+    std::array<ClassicStoryNextActionPill, 3> story_actions{};
+    std::array<ClassicStoryNextActionPill, 4> intro_actions{};
+};
+
+inline ClassicStoryIntermissionDecorView build_classic_story_intermission_decor_view(
+    std::uint8_t stage0,
+    const std::optional<ClassicSpritePackRenderer>& sprite_renderer,
+    bool speaker_on_display_left,
+    ClassicLanguage lang) {
+    ClassicStoryIntermissionDecorView out{};
+    const bool rtl = is_classic_rtl(lang);
+    const std::uint8_t clamped = std::min<std::uint8_t>(stage0, 33u);
+    out.right_to_left = rtl;
+    out.speaker_on_display_left = speaker_on_display_left;
+
+    const auto kits = resolve_classic_stage_team_kits(sprite_renderer, clamped);
+    out.home_kit = kits.home;
+    out.rival_kit = kits.away;
+    out.display_left_kit = rtl ? kits.away : kits.home;
+    out.display_right_kit = rtl ? kits.home : kits.away;
+
+    const std::wstring speaking_lbl(classic_cutin_pick(
+        lang,
+        L"Speaking",
+        L"\u0627\u0644\u0645\u062A\u062D\u062F\u062B",
+        L"\u767A\u8A00\u4E2D"));
+    out.speaker_direction_tag = speaker_on_display_left
+        ? (L"\u25C0 " + speaking_lbl)
+        : (speaking_lbl + L" \u25B6");
+
+    const std::wstring raw_code = L"S" + std::to_wstring(static_cast<unsigned>(clamped) + 1u) + L"/34";
+    out.stage_code_pill = rtl ? (L"\u202A" + raw_code + L"\u202C") : raw_code;
+
+    auto wrap_tag = [rtl](std::wstring_view tag) -> std::wstring {
+        if (!rtl) {
+            return std::wstring(tag);
+        }
+        return L"\u202A" + std::wstring(tag) + L"\u202C";
+    };
+
+    struct PillSpec {
+        std::wstring_view en;
+        std::wstring_view ar;
+        std::wstring_view ja;
+        std::wstring_view key;
+        bool primary;
+    };
+    const std::array<PillSpec, 3> story_specs{{
+        {L"Next", L"\u0627\u0644\u062A\u0627\u0644\u064A", L"\u6B21\u3078", L"Z/Enter", true},
+        {L"Auto", L"\u062A\u0644\u0642\u0627\u0626\u064A", L"\u30AA\u30FC\u30C8", L"F4", false},
+        {L"Skip", L"\u062A\u062E\u0637\u064A", L"\u30B9\u30AD\u30C3\u30D7", L"X", false},
+    }};
+    for (std::size_t col = 0u; col < 3u; ++col) {
+        const auto& sp = story_specs[rtl ? (2u - col) : col];
+        out.story_actions[col].label = std::wstring(classic_cutin_pick(lang, sp.en, sp.ar, sp.ja));
+        out.story_actions[col].key_tag = wrap_tag(sp.key);
+        out.story_actions[col].primary = sp.primary;
+    }
+
+    const std::array<PillSpec, 4> intro_specs{{
+        {L"Kick Off", L"\u0627\u0628\u062F\u0623 \u0627\u0644\u0645\u0628\u0627\u0631\u0627\u0629", L"\u30AD\u30C3\u30AF\u30AA\u30D5", L"Enter", true},
+        {L"Difficulty", L"\u0627\u0644\u0635\u0639\u0648\u0628\u0629", L"\u96E3\u6613\u5EA6", L"D", false},
+        {L"Language", L"\u0627\u0644\u0644\u063A\u0629", L"\u8A00\u8A9E", L"F2", false},
+        {L"Close", L"\u0625\u063A\u0644\u0627\u0642", L"\u9589\u3058\u308B", L"Esc", false},
+    }};
+    for (std::size_t col = 0u; col < 4u; ++col) {
+        const auto& sp = intro_specs[rtl ? (3u - col) : col];
+        out.intro_actions[col].label = std::wstring(classic_cutin_pick(lang, sp.en, sp.ar, sp.ja));
+        out.intro_actions[col].key_tag = wrap_tag(sp.key);
+        out.intro_actions[col].primary = sp.primary;
+    }
+    return out;
+}
+
 } // namespace captain
