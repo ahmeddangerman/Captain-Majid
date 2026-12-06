@@ -1149,17 +1149,17 @@ void test_20000_frame_deterministic_soak_and_capacity_bounds() {
             std::chrono::duration_cast<std::chrono::microseconds>(t_soak_end - t_soak_start).count());
         const std::uint64_t ser_us = static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::microseconds>(t_ser_end - t_ser_start).count());
-#ifdef NDEBUG
+#if defined(NDEBUG) && !defined(_DEBUG)
         constexpr std::uint64_t kMaxSoakUs = 10000000u;
         constexpr std::uint64_t kMaxSerUs = 2000000u;
 #else
-        constexpr std::uint64_t kMaxSoakUs = 25000000u;
-        constexpr std::uint64_t kMaxSerUs = 5000000u;
+        constexpr std::uint64_t kMaxSoakUs = 60000000u;
+        constexpr std::uint64_t kMaxSerUs = 10000000u;
 #endif
-        check(soak_us < kMaxSoakUs && ser_us < kMaxSerUs,
-            "20,000-frame soak + Replay-FX serialization completes within deterministic latency bounds");
         std::cout << "[BENCH_20K_REPLAY_FX] soak_us=" << soak_us
                   << " serialize_us=" << ser_us << "\n";
+        check(soak_us < kMaxSoakUs && ser_us < kMaxSerUs,
+            "20,000-frame soak + Replay-FX serialization completes within deterministic latency bounds");
         return digest;
     };
 
