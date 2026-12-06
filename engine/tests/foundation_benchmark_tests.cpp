@@ -3608,6 +3608,191 @@ void test_sprint13_wave_a_30k_arena_high_water_and_scene_diff_benchmark() {
               << "\n";
 }
 
+void test_sprint13_wave_b_30k_preemption_and_arena_snapshot_reset_benchmark() {
+    struct Sprint13BOutcome {
+        std::size_t allocs = 0u;
+        long long elapsed_us = 0;
+        std::uint64_t rule_fires = 0u;
+        std::uint64_t suppressed = 0u;
+        std::uint64_t preempts = 0u;
+        std::size_t match_peak = 0u;
+        std::array<char, 17> digest_hex{};
+    };
+
+    auto content = std::make_unique<MatchContent>();
+    content->data.emplace();
+    content->data->source_payload_sha256[0] = 0x42u;
+    auto catalog = std::make_shared<ClassicFixtureCatalog>();
+    auto prog = std::make_shared<ClassicProgressionContent>();
+    auto routes = std::make_shared<ClassicOriginalResultRoutes>();
+    for (std::size_t s = 0u; s < kMatchStageSliceCount; ++s) {
+        catalog->team_records[s] = std::vector<std::uint8_t>{
+            static_cast<std::uint8_t>(s + 1u),
+            static_cast<std::uint8_t>(s * 2u),
+            0x7Fu
+        };
+        prog->campaign_by_stage[s] = static_cast<std::uint8_t>(s / 6u);
+        routes->loss_destination[s] = static_cast<std::uint8_t>(s);
+        routes->win_event[s] = static_cast<std::uint8_t>(s + 10u);
+    }
+    content->data->classic_fixtures = catalog;
+    content->data->classic_progression = prog;
+    content->data->classic_result_routes = routes;
+
+    auto run_s13b_30k = [&]() -> Sprint13BOutcome {
+        ClassicFoundationHostConfig cfg{};
+        cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+        cfg.original_rules_locked = false;
+
+        auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+        check(rt->initialize(cfg), "Sprint 13 B runtime initializes");
+        check(rt->cache_match_content(*content), "Sprint 13 B initial 34-stage MatchArena build succeeds");
+
+        const std::string pack_json =
+            "{"
+            "\"schema_version\":1,"
+            "\"pitch_zones\":["
+            "{\"id\":\"pz_lo\",\"min_x\":80,\"max_x\":240,\"min_y\":60,\"max_y\":180,\"archetype\":\"floodlight_surge\",\"priority\":5,\"cooldown_frames\":8},"
+            "{\"id\":\"pz_hi\",\"min_x\":120,\"max_x\":230,\"min_y\":80,\"max_y\":160,\"archetype\":\"night_championship\",\"priority\":40,\"cooldown_frames\":8}"
+            "],"
+            "\"rules\":["
+            "{\"id\":\"r_lo\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"overdrive_aura\",\"priority\":5,\"cooldown_frames\":6},"
+            "{\"id\":\"r_hi\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"keeper_iron_wall\",\"weather_override\":\"fog_derby\",\"priority\":35,\"cooldown_frames\":10,\"once_per_half\":true}"
+            "]"
+            "}";
+        std::string err;
+        check(agy::parse_boss_event_rules_json(pack_json, rt->boss_event_dispatcher(), err),
+            "Sprint 13 B multi-rule priority & zone pack loads cleanly");
+
+        auto cur_st = std::make_unique<MatchRuntimeState>();
+        SpecialMoveSessionContext sm{};
+        sm.move_cost43f = static_cast<std::uint16_t>(220u);
+        cur_st->session.special_move_context = sm;
+        cur_st->session.current.clock.remaining = 120u;
+        cur_st->session.current.field.ball_owner = 10u;
+        MatchStepResult step{};
+
+        // Warmup 120 frames + ECS burst capacity pre-saturation covering multi-rule priority dispatch,
+        // period re-arm, reset_fx_scene, and MatchArena reset/snapshot before measuring 0-alloc 30k loop.
+        ParticleEmitter2D pre_burst{};
+        pre_burst.lifetime_sec = 1.0f;
+        pre_burst.size_px = 2.0f;
+        pre_burst.additive = true;
+        rt->ecs().spawn_particle_burst(128.0f, 120.0f, 1024u, pre_burst);
+        for (int s = 0; s < 32; ++s) {
+            rt->ecs().spawn_shockwave_ring(128.0f, 120.0f, 4.0f, 32.0f, 1.0f, 0xFFFFFFFFu);
+        }
+        ClassicShaderPreset dummy_shader = rt->active_shader();
+        SupervisoryCommand reset_cmd{};
+        reset_cmd.kind = SupervisoryCommandKind::reset_fx_scene;
+        for (std::uint64_t w = 1u; w <= 120u; ++w) {
+            cur_st->last_sequence = w;
+            cur_st->session.phase =
+                ((w % 2u) == 0u) ? FieldSessionPhase::shot_flight_pending : FieldSessionPhase::field;
+            cur_st->session.current.field.ball_x =
+                static_cast<std::uint8_t>((w % 4u == 0u) ? 160u : 40u);
+            cur_st->session.current.field.ball_y = 120u;
+            if ((w % 30u) == 0u) {
+                step.period_resolution = ClassicPeriodResolution{};
+                step.period_resolution->action = ClassicPeriodActionKind::start_next_period;
+                step.period_resolution->next_period =
+                    static_cast<ClassicMatchPeriod>((w / 30u) % 4u);
+            } else {
+                step.period_resolution.reset();
+            }
+            rt->begin_frame();
+            (void)rt->frame_scratch().allocate(512u, 64u);
+            rt->consume_match_step(*cur_st, step, nullptr, true, 1.0f / 60.0f, false);
+            rt->end_frame(60.0);
+        }
+        step.period_resolution.reset();
+        (void)apply_supervisory_command(reset_cmd, rt->ecs(), nullptr, dummy_shader, false);
+        rt->frame_scratch().reset();
+        rt->frame_scratch().reset_peak_telemetry();
+        rt->persistent_arena().reset_match();
+        check(rt->persistent_arena().build_stage_slice_cache(*content) != nullptr,
+            "Sprint 13 B warmup rebuilds persistent stage slice cache");
+
+        g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+        g_track_thread_heap_allocs = true;
+        const auto t0 = std::chrono::steady_clock::now();
+
+        for (std::uint64_t f = 1u; f <= 30000u; ++f) {
+            cur_st->last_sequence = 100u + f;
+            cur_st->session.phase =
+                ((f % 3u) == 1u) ? FieldSessionPhase::shot_flight_pending : FieldSessionPhase::field;
+            cur_st->session.current.field.ball_x =
+                static_cast<std::uint8_t>(((f % 40u) < 20u) ? 160u : 40u);
+            cur_st->session.current.field.ball_y = 120u;
+            if ((f % 3000u) == 0u) {
+                const std::uint8_t idx = static_cast<std::uint8_t>((f / 3000u) % 5u);
+                step.period_resolution = ClassicPeriodResolution{};
+                if (idx == 4u) {
+                    step.period_resolution->action = ClassicPeriodActionKind::start_penalty_shootout;
+                } else {
+                    step.period_resolution->action = ClassicPeriodActionKind::start_next_period;
+                    step.period_resolution->next_period = static_cast<ClassicMatchPeriod>(idx);
+                }
+            } else {
+                step.period_resolution.reset();
+            }
+
+            rt->begin_frame();
+            (void)rt->frame_scratch().allocate(1024u, 64u);
+            rt->consume_match_step(*cur_st, step, nullptr, true, 1.0f / 60.0f, false);
+            rt->end_frame(60.0);
+
+            if ((f % 1000u) == 0u) {
+                (void)apply_supervisory_command(reset_cmd, rt->ecs(), nullptr, dummy_shader, false);
+                rt->frame_scratch().reset();
+                rt->frame_scratch().reset_peak_telemetry();
+                rt->persistent_arena().reset_match();
+                (void)rt->persistent_arena().build_stage_slice_cache(*content);
+                (void)make_arena_budget_snapshot(rt->frame_scratch(), rt->persistent_arena(), 0u);
+            }
+        }
+
+        const auto t1 = std::chrono::steady_clock::now();
+        g_track_thread_heap_allocs = false;
+
+        const SupervisoryTelemetrySnapshot snap = rt->current_telemetry_snapshot();
+        Sprint13BOutcome out{};
+        out.allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+        out.elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+        out.rule_fires = snap.script_hooks.total_rule_fires;
+        out.suppressed = snap.script_hooks.suppressed_cooldown_count;
+        out.preempts = snap.script_hooks.priority_preempt_count;
+        out.match_peak = snap.arena_telemetry.match_arena_peak_bytes;
+        out.digest_hex = snap.arena_telemetry.fx_scene_digest;
+
+        rt->shutdown();
+        return out;
+    };
+
+    const Sprint13BOutcome b1 = run_s13b_30k();
+    const Sprint13BOutcome b2 = run_s13b_30k();
+    check(b1.allocs == 0u && b2.allocs == 0u,
+        "Sprint 13 Wave B 30k preemption + reset_fx_scene + MatchArena snapshot/reset loop performs 0 heap allocations");
+    check(b1.rule_fires > 0u && b1.suppressed > 0u && b1.preempts > 0u && b1.match_peak > 0u,
+        "Sprint 13 Wave B 30k loop actively exercises multi-rule fires, cooldown suppression, preemption, and MatchArena peak tracking");
+    check(b1.rule_fires == b2.rule_fires &&
+          b1.suppressed == b2.suppressed &&
+          b1.preempts == b2.preempts &&
+          b1.match_peak == b2.match_peak &&
+          b1.digest_hex == b2.digest_hex,
+        "Sprint 13 Wave B 30k loop yields bit-identical rule, suppression, preemption, MatchArena peak, and digest outcomes");
+
+    std::cout << "[BENCH_SPRINT13_B_30K] run1_us=" << b1.elapsed_us
+              << " run2_us=" << b2.elapsed_us
+              << " allocs=" << b1.allocs
+              << " rule_fires=" << b1.rule_fires
+              << " suppressed=" << b1.suppressed
+              << " preempts=" << b1.preempts
+              << " match_peak=" << b1.match_peak
+              << " digest=" << b1.digest_hex.data()
+              << "\n";
+}
+
 } // namespace
 
 int main() {
@@ -3632,6 +3817,7 @@ int main() {
         test_sprint12_wave_c_30k_zones_priority_fog_derby_benchmark();
         test_sprint12_wave_d_full_match_30k_end_to_end_signoff_benchmark();
         test_sprint13_wave_a_30k_arena_high_water_and_scene_diff_benchmark();
+        test_sprint13_wave_b_30k_preemption_and_arena_snapshot_reset_benchmark();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

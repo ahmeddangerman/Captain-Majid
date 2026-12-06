@@ -511,6 +511,7 @@ bool ClassicHostFoundationRuntime::initialize(const ClassicFoundationHostConfig&
     last_replay_step_sequence_ = 0u;
     last_replay_progress_pct_ = 0.0f;
     custom_glsl_revision_ = 0u;
+    current_period_bucket_ = 0u;
     boss_event_dispatcher_.load_default_rebirth_rules();
     custom_shader_status_ = SupervisoryCustomShaderStatus{};
     active_mod_snapshot_.reset();
@@ -545,6 +546,7 @@ void ClassicHostFoundationRuntime::shutdown() noexcept {
     last_replay_step_sequence_ = 0u;
     last_replay_progress_pct_ = 0.0f;
     custom_glsl_revision_ = 0u;
+    current_period_bucket_ = 0u;
     boss_event_dispatcher_.clear_rules();
     custom_shader_status_ = SupervisoryCustomShaderStatus{};
     active_mod_snapshot_.reset();
@@ -641,11 +643,15 @@ void ClassicHostFoundationRuntime::consume_match_step(
             emitted_sim_events,
             true);
     }
-    const std::uint8_t period_bucket =
-        (step_result.period_resolution.has_value() &&
-         step_result.period_resolution->next_period.has_value())
-            ? static_cast<std::uint8_t>(*step_result.period_resolution->next_period)
-            : 0u;
+    if (step_result.period_resolution.has_value()) {
+        if (step_result.period_resolution->action == ClassicPeriodActionKind::start_penalty_shootout) {
+            current_period_bucket_ = 4u;
+        } else if (step_result.period_resolution->next_period.has_value()) {
+            current_period_bucket_ =
+                static_cast<std::uint8_t>(*step_result.period_resolution->next_period);
+        }
+    }
+    const std::uint8_t period_bucket = current_period_bucket_;
     const EntityId default_target_entity =
         (state.session.current.field.ball_owner >= 1u &&
          state.session.current.field.ball_owner <= 21u)

@@ -654,6 +654,10 @@ struct BossScriptHooksTelemetry {
     std::uint64_t zone_filtered_skips = 0u;
     std::array<char, 48> last_fired_rule_id{};
     std::array<std::uint64_t, kMaxBossEventRules> per_rule_fires{};
+    std::uint64_t suppressed_cooldown_count = 0u;
+    std::uint64_t priority_preempt_count = 0u;
+    std::int16_t last_fired_rule_priority = 0;
+    std::int16_t last_triggered_zone_priority = 0;
 };
 
 // Fixed-size POD dispatcher binding SimPresentationEvent transitions onto
@@ -673,10 +677,14 @@ public:
         triggers_fired_ = 0u;
         total_rule_fires_ = 0u;
         zone_filtered_skips_ = 0u;
+        suppressed_cooldown_count_ = 0u;
+        priority_preempt_count_ = 0u;
         last_period_bucket_ = 0u;
         has_last_trigger_ = false;
         last_archetype_ = BossMomentArchetype::overdrive_aura;
         last_event_kind_ = SimPresentationEventKind::ball_kick;
+        last_fired_rule_priority_ = 0;
+        last_triggered_zone_priority_ = 0;
         last_triggered_pitch_zone_.fill('\0');
         last_fired_rule_id_.fill('\0');
     }
@@ -693,6 +701,7 @@ public:
         zone_last_fired_frame_.fill(0u);
         zone_inside_.fill(0u);
         zone_frame_counter_ = 0u;
+        last_triggered_zone_priority_ = 0;
         last_triggered_pitch_zone_.fill('\0');
     }
 
@@ -851,6 +860,7 @@ public:
                     ? (kFieldPlayerEntityBase + static_cast<EntityId>(ev.actor_id))
                     : (default_target_entity != kInvalidEntityId ? default_target_entity : kBallEntityId);
 
+            std::size_t event_fires = 0u;
             for (std::size_t oi = 0u; oi < rcount; ++oi) {
                 const std::size_t r = eval_order[oi];
                 if (r >= kMaxBossEventRules) {
@@ -882,14 +892,17 @@ public:
                     }
                 }
                 if (rule.once_per_half && fired_this_half_[r] != 0u) {
+                    ++suppressed_cooldown_count_;
                     continue;
                 }
                 if (last_fired_frame_[r] == frame_counter_) {
+                    ++suppressed_cooldown_count_;
                     continue;
                 }
                 if (rule.cooldown_frames > 0u &&
                     last_fired_frame_[r] != 0u &&
                     (frame_counter_ - last_fired_frame_[r]) < static_cast<std::uint64_t>(rule.cooldown_frames)) {
+                    ++suppressed_cooldown_count_;
                     continue;
                 }
 
@@ -908,6 +921,10 @@ public:
                     if (rule.once_per_half) {
                         fired_this_half_[r] = 1u;
                     }
+                    if (event_fires > 0u) {
+                        ++priority_preempt_count_;
+                    }
+                    ++event_fires;
                     ++triggers_fired_;
                     ++total_rule_fires_;
                     ++per_rule_fires_[r];
@@ -915,6 +932,7 @@ public:
                     has_last_trigger_ = true;
                     last_archetype_ = rule.archetype;
                     last_event_kind_ = ev.kind;
+                    last_fired_rule_priority_ = rule.priority;
                     if (rule.id[0] != '\0') {
                         last_fired_rule_id_ = rule.id;
                     } else {
@@ -977,6 +995,7 @@ public:
                 zone_last_fired_frame_[z] != 0u &&
                 (zone_frame_counter_ - zone_last_fired_frame_[z]) <
                     static_cast<std::uint64_t>(zone.cooldown_frames)) {
+                ++suppressed_cooldown_count_;
                 continue;
             }
             if (apply_triggered_boss_presentation(
@@ -991,10 +1010,14 @@ public:
                     target_entity,
                     out_banner)) {
                 zone_last_fired_frame_[z] = zone_frame_counter_;
+                if (triggered_this_step > 0u) {
+                    ++priority_preempt_count_;
+                }
                 ++triggers_fired_;
                 ++triggered_this_step;
                 has_last_trigger_ = true;
                 last_archetype_ = zone.archetype;
+                last_triggered_zone_priority_ = zone.priority;
                 last_triggered_pitch_zone_ = zone.id;
             }
         }
@@ -1013,6 +1036,10 @@ public:
         t.zone_filtered_skips = zone_filtered_skips_;
         t.last_fired_rule_id = last_fired_rule_id_;
         t.per_rule_fires = per_rule_fires_;
+        t.suppressed_cooldown_count = suppressed_cooldown_count_;
+        t.priority_preempt_count = priority_preempt_count_;
+        t.last_fired_rule_priority = last_fired_rule_priority_;
+        t.last_triggered_zone_priority = last_triggered_zone_priority_;
         return t;
     }
 
@@ -1116,10 +1143,14 @@ private:
     std::uint64_t triggers_fired_ = 0u;
     std::uint64_t total_rule_fires_ = 0u;
     std::uint64_t zone_filtered_skips_ = 0u;
+    std::uint64_t suppressed_cooldown_count_ = 0u;
+    std::uint64_t priority_preempt_count_ = 0u;
     std::uint8_t last_period_bucket_ = 0u;
     bool has_last_trigger_ = false;
     BossMomentArchetype last_archetype_ = BossMomentArchetype::overdrive_aura;
     SimPresentationEventKind last_event_kind_ = SimPresentationEventKind::ball_kick;
+    std::int16_t last_fired_rule_priority_ = 0;
+    std::int16_t last_triggered_zone_priority_ = 0;
     ParticleEmitterProfileTable emitter_profiles_{};
     PitchTriggerZoneTable pitch_zones_{};
     std::array<std::uint64_t, kMaxPitchTriggerZones> zone_last_fired_frame_{};

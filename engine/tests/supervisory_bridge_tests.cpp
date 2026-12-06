@@ -3386,6 +3386,109 @@ void test_sprint13_wave_a_arena_high_water_and_diff_fx_scene_rpc() {
     bridge.stop();
 }
 
+void test_sprint13_wave_b_rule_preemption_telemetry_exposure() {
+    auto state = std::make_unique<MatchRuntimeState>();
+    FrameScratchArena scratch;
+    MatchPersistentArena persistent;
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto disp = std::make_unique<agy::BossEventRuleDispatcher>();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    ClassicShaderPreset shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+
+    const std::string pack =
+        "{"
+        "\"schema_version\":1,"
+        "\"pitch_zones\":["
+        "{\"id\":\"pz_lo\",\"min_x\":100,\"max_x\":200,\"min_y\":80,\"max_y\":160,\"archetype\":\"floodlight_surge\",\"priority\":5,\"cooldown_frames\":5},"
+        "{\"id\":\"pz_hi\",\"min_x\":110,\"max_x\":190,\"min_y\":90,\"max_y\":150,\"archetype\":\"overdrive_aura\",\"priority\":35,\"cooldown_frames\":5}"
+        "],"
+        "\"rules\":["
+        "{\"id\":\"r_lo\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"overdrive_aura\",\"priority\":10,\"cooldown_frames\":4},"
+        "{\"id\":\"r_hi\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"keeper_iron_wall\",\"priority\":45,\"cooldown_frames\":4,\"once_per_half\":true}"
+        "]"
+        "}";
+    std::string err;
+    check(agy::parse_boss_event_rules_json(pack, *disp, err), "Sprint 13 B bridge test pack parsed");
+
+    SimPresentationEvent ev{};
+    ev.kind = SimPresentationEventKind::special_shot_launch;
+    ev.actor_id = 10u;
+    ev.intensity = 1.2f;
+    check(disp->evaluate_events(&ev, 1u, 0u, *ecs, kBallEntityId, true) == 2u &&
+          disp->evaluate_events(&ev, 1u, 0u, *ecs, kBallEntityId, true) == 0u &&
+          disp->evaluate_pitch_zones(140u, 120u, 10u, *ecs, kBallEntityId, true) == 2u,
+        "dispatcher executes preemptions and cooldown suppression prior to telemetry read");
+
+    SupervisoryBridge bridge(0u, false);
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(disp.get());
+    const agy::BossScriptHooksTelemetry sh_snap = disp->telemetry();
+    bridge.update_telemetry(make_supervisory_telemetry_snapshot(
+        *state, scratch, persistent, *ecs, backend.get(), shader, 60.0, false,
+        nullptr, nullptr, nullptr, nullptr, &sh_snap));
+
+    auto verify_hooks = [](const ClassicJsonValue* sh) -> bool {
+        if (sh == nullptr) {
+            return false;
+        }
+        const ClassicJsonValue* rfc = sh->find("rule_fire_count");
+        const ClassicJsonValue* scc = sh->find("suppressed_cooldown_count");
+        const ClassicJsonValue* ppc = sh->find("priority_preempt_count");
+        const ClassicJsonValue* lrid = sh->find("last_fired_rule_id");
+        const ClassicJsonValue* lrp = sh->find("last_fired_rule_priority");
+        const ClassicJsonValue* lzp = sh->find("last_triggered_zone_priority");
+        return rfc != nullptr && rfc->int_value == 2 &&
+               scc != nullptr && scc->int_value == 2 &&
+               ppc != nullptr && ppc->int_value == 2 &&
+               lrid != nullptr && lrid->string_value == "r_hi" &&
+               lrp != nullptr && lrp->int_value == 45 &&
+               lzp != nullptr && lzp->int_value == 35;
+    };
+
+    const std::string tel = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"get_telemetry\",\"params\":{}}");
+    const ClassicJsonParseResult p_tel = parse_classic_json(tel);
+    const ClassicJsonValue* r_tel = p_tel.ok ? p_tel.root.find("result") : nullptr;
+    check(verify_hooks(r_tel != nullptr ? r_tel->find("rule_diagnostics") : nullptr),
+        "get_telemetry rule_diagnostics reports rule_fire_count=2, suppressed_cooldown_count=2, priority_preempt_count=2, and priorities");
+
+    const std::string ecs_sum = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"get_ecs_entity_summary\",\"params\":{}}");
+    const ClassicJsonParseResult p_ecs = parse_classic_json(ecs_sum);
+    const ClassicJsonValue* r_ecs = p_ecs.ok ? p_ecs.root.find("result") : nullptr;
+    check(verify_hooks(r_ecs != nullptr ? r_ecs->find("rule_diagnostics") : nullptr),
+        "get_ecs_entity_summary exposes deterministic rule_diagnostics rule execution and preemption counters");
+
+    const std::string tr = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"get_event_trace\",\"params\":{}}");
+    const ClassicJsonParseResult p_tr = parse_classic_json(tr);
+    const ClassicJsonValue* r_tr = p_tr.ok ? p_tr.root.find("result") : nullptr;
+    const ClassicJsonValue* diag = r_tr != nullptr ? r_tr->find("rule_diagnostics") : nullptr;
+    check(diag != nullptr &&
+          diag->find("suppressed_cooldown_count")->int_value == 2 &&
+          diag->find("priority_preempt_count")->int_value == 2 &&
+          diag->find("last_fired_rule_priority")->int_value == 45,
+        "get_event_trace rule_diagnostics exposes cooldown suppression and preemption counters cleanly");
+
+    // Classic Original mode zeroes Rebirth rule_diagnostics counters strictly in both endpoints.
+    bridge.set_original_rules_locked(true);
+    const std::string ecs_orig = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"get_ecs_entity_summary\",\"params\":{}}");
+    const ClassicJsonParseResult p_eo = parse_classic_json(ecs_orig);
+    const ClassicJsonValue* sh_eo =
+        (p_eo.ok && p_eo.root.find("result") != nullptr)
+            ? p_eo.root.find("result")->find("rule_diagnostics")
+            : nullptr;
+    check(sh_eo != nullptr &&
+          sh_eo->find("rule_fire_count")->int_value == 0 &&
+          sh_eo->find("suppressed_cooldown_count")->int_value == 0 &&
+          sh_eo->find("priority_preempt_count")->int_value == 0 &&
+          sh_eo->find("last_fired_rule_id")->string_value == "none",
+        "Classic Original zeroes get_ecs_entity_summary rule_diagnostics counters strictly");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -3421,6 +3524,7 @@ int main() {
         test_sprint12_wave_c_universal_dry_run_and_add_pitch_zone_parity();
         test_sprint12_wave_d_all_22_mutation_rpcs_dry_run_matrix();
         test_sprint13_wave_a_arena_high_water_and_diff_fx_scene_rpc();
+        test_sprint13_wave_b_rule_preemption_telemetry_exposure();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

@@ -1115,6 +1115,86 @@ void test_sprint12_wave_d_full_match_lifecycle_periods_and_priorities() {
         "Wave D records exact per-period fire counts across 1st half, 2nd half, ET1, and ET2");
 }
 
+void test_sprint13_wave_b_preemption_cooldown_and_pk_rearm() {
+    const std::string json =
+        "{"
+        "\"schema_version\":1,"
+        "\"pitch_zones\":["
+        "{\"id\":\"pz_low\",\"min_x\":80,\"max_x\":180,\"min_y\":60,\"max_y\":180,\"archetype\":\"floodlight_surge\",\"priority\":5,\"cooldown_frames\":4},"
+        "{\"id\":\"pz_tie_a\",\"min_x\":90,\"max_x\":170,\"min_y\":70,\"max_y\":170,\"archetype\":\"overdrive_aura\",\"priority\":20,\"cooldown_frames\":4},"
+        "{\"id\":\"pz_tie_b\",\"min_x\":90,\"max_x\":170,\"min_y\":70,\"max_y\":170,\"archetype\":\"night_championship\",\"priority\":20,\"cooldown_frames\":4}"
+        "],"
+        "\"rules\":["
+        "{\"id\":\"r_high\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"keeper_iron_wall\",\"weather_override\":\"fog_derby\",\"priority\":40,\"cooldown_frames\":6,\"once_per_half\":true},"
+        "{\"id\":\"r_mid\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"floodlight_surge\",\"weather_override\":\"stadium_rain\",\"priority\":15,\"cooldown_frames\":3,\"once_per_half\":false},"
+        "{\"id\":\"r_low\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"overdrive_aura\",\"priority\":15,\"cooldown_frames\":3,\"once_per_half\":false},"
+        "{\"id\":\"r_pk\",\"event_kind\":\"pk_shot_launch\",\"archetype\":\"night_championship\",\"priority\":50,\"once_per_half\":true}"
+        "]"
+        "}";
+
+    auto disp = std::make_unique<BossEventRuleDispatcher>();
+    std::string err;
+    check(parse_boss_event_rules_json(json, *disp, err),
+        "Sprint 13 B multi-rule priority & tie-break JSON parses cleanly");
+
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    SimPresentationEvent shot{};
+    shot.kind = SimPresentationEventKind::special_shot_launch;
+    shot.actor_id = 10u;
+    shot.intensity = 1.2f;
+
+    // 1. All 3 matching rules fire on period 0; equal-priority rules preserve insertion order (r_low after r_mid),
+    // and highest-priority r_high preempts both -> priority_preempt_count == 2!
+    BossMomentBannerText banner{};
+    check(disp->evaluate_events(&shot, 1u, 0u, *ecs, kBallEntityId, true, &banner) == 3u,
+        "all 3 matching special_shot_launch rules fire cleanly");
+    const BossScriptHooksTelemetry t1 = disp->telemetry();
+    check(t1.total_rule_fires == 3u &&
+          t1.priority_preempt_count == 2u &&
+          t1.suppressed_cooldown_count == 0u &&
+          t1.last_fired_rule_priority == 40 &&
+          std::string_view(t1.last_fired_rule_id.data()) == "r_high",
+        "rule preemption increments priority_preempt_count=2 and sets last_fired_rule_priority=40");
+
+    // 2. Overlapping zones: pz_low(5) < pz_tie_a(20) == pz_tie_b(20, later index wins) -> +2 preemptions!
+    check(disp->evaluate_pitch_zones(120u, 120u, 10u, *ecs, kBallEntityId, true, &banner) == 3u,
+        "all 3 overlapping zones trigger on entry");
+    const BossScriptHooksTelemetry t2 = disp->telemetry();
+    check(t2.priority_preempt_count == 4u &&
+          t2.last_triggered_zone_priority == 20 &&
+          std::string_view(t2.last_triggered_pitch_zone.data()) == "pz_tie_b",
+        "equal-priority zone tie-break selects later insertion pz_tie_b and increments priority_preempt_count");
+
+    // 3. Immediate next frame: r_high suppressed by once_per_half (+1), r_mid & r_low suppressed by cooldown_frames=3 (+2).
+    check(disp->evaluate_events(&shot, 1u, 0u, *ecs, kBallEntityId, true, &banner) == 0u,
+        "cooldown & once_per_half gate all 3 rules on frame 2");
+    check(disp->telemetry().suppressed_cooldown_count == 3u,
+        "suppressed_cooldown_count deterministically increments by 3 when all 3 qualifying rules are gated");
+
+    // 4. Advance past cooldown_frames=3 (2 more calls): r_high still gated by once_per_half, r_mid & r_low re-fire!
+    (void)disp->evaluate_events(&shot, 1u, 0u, *ecs, kBallEntityId, true, &banner); // frame 3: 3 more suppressed
+    check(disp->evaluate_events(&shot, 1u, 0u, *ecs, kBallEntityId, true, &banner) == 2u &&
+          std::string_view(disp->telemetry().last_fired_rule_id.data()) == "r_low" &&
+          disp->telemetry().last_fired_rule_priority == 15,
+        "once cooldown expires, lower-priority tie-broken r_low fires while r_high stays half-latched");
+
+    // 5. Full period progression: 2H (1), ET1 (2), ET2 (3), PK (4) re-arm once_per_half cleanly via period transitions.
+    for (std::uint8_t period = 1u; period <= 3u; ++period) {
+        check(disp->evaluate_events(&shot, 1u, period, *ecs, kBallEntityId, true, &banner) == 3u &&
+              std::string_view(disp->telemetry().last_fired_rule_id.data()) == "r_high" &&
+              disp->telemetry().last_fired_rule_priority == 40,
+            "period transition cleanly re-arms once_per_half highest-priority rule r_high");
+    }
+    SimPresentationEvent pk{};
+    pk.kind = SimPresentationEventKind::pk_shot_launch;
+    pk.actor_id = 10u;
+    pk.intensity = 1.3f;
+    check(disp->evaluate_events(&pk, 1u, 4u, *ecs, kBallEntityId, true, &banner) == 1u &&
+          std::string_view(disp->telemetry().last_fired_rule_id.data()) == "r_pk" &&
+          disp->telemetry().last_fired_rule_priority == 50,
+        "PK period transition (bucket 4) arms and fires r_pk with priority 50 cleanly");
+}
+
 } // namespace
 
 int main() {
@@ -1133,6 +1213,7 @@ int main() {
         test_overlapping_pitch_zones_and_concurrent_emitter_bounds();
         test_sprint12_wave_c_priority_cooldown_period_transitions();
         test_sprint12_wave_d_full_match_lifecycle_periods_and_priorities();
+        test_sprint13_wave_b_preemption_cooldown_and_pk_rearm();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

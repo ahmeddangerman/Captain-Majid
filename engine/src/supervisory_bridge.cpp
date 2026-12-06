@@ -327,6 +327,34 @@ std::string serialize_script_hooks_telemetry(const agy::BossScriptHooksTelemetry
     return out;
 }
 
+std::string serialize_rule_diagnostics_telemetry(
+    const agy::BossScriptHooksTelemetry& sh,
+    bool original_rules_locked) {
+    const std::uint64_t rule_fires = original_rules_locked ? 0ull : sh.total_rule_fires;
+    const std::uint64_t suppressed = original_rules_locked ? 0ull : sh.suppressed_cooldown_count;
+    const std::uint64_t preempts = original_rules_locked ? 0ull : sh.priority_preempt_count;
+    const std::uint64_t zone_skips = original_rules_locked ? 0ull : sh.zone_filtered_skips;
+    const std::string_view rule_id =
+        (!original_rules_locked && sh.last_fired_rule_id[0] != '\0')
+            ? std::string_view(sh.last_fired_rule_id.data())
+            : std::string_view("none");
+    const int rule_prio =
+        original_rules_locked ? 0 : static_cast<int>(sh.last_fired_rule_priority);
+    const int zone_prio =
+        original_rules_locked ? 0 : static_cast<int>(sh.last_triggered_zone_priority);
+    std::string out = "{";
+    out += "\"rule_fire_count\":" + std::to_string(rule_fires);
+    out += ",\"total_rule_fires\":" + std::to_string(rule_fires);
+    out += ",\"suppressed_cooldown_count\":" + std::to_string(suppressed);
+    out += ",\"priority_preempt_count\":" + std::to_string(preempts);
+    out += ",\"zone_filtered_skips\":" + std::to_string(zone_skips);
+    out += ",\"last_fired_rule_id\":" + json_escape(rule_id);
+    out += ",\"last_fired_rule_priority\":" + std::to_string(rule_prio);
+    out += ",\"last_triggered_zone_priority\":" + std::to_string(zone_prio);
+    out += "}";
+    return out;
+}
+
 std::string serialize_hot_reload_result_json(
     const HotReloadResult& hr,
     bool dry_run = false) {
@@ -408,6 +436,8 @@ std::string serialize_telemetry_snapshot_json(
     snap += ",\"custom_shader\":" + serialize_custom_shader_status(s.custom_shader);
     snap += ",\"recent_sim_events\":" + serialize_sim_events_summary(s.recent_sim_events);
     snap += ",\"script_hooks\":" + serialize_script_hooks_telemetry(s.script_hooks);
+    snap += ",\"rule_diagnostics\":" +
+        serialize_rule_diagnostics_telemetry(s.script_hooks, original_rules_locked);
     snap += ",\"weather_blend_pct\":" + format_double(original_rules_locked ? 0.0 : s.weather_blend_pct);
     snap += ",\"tension_scalar\":" + format_double(original_rules_locked ? 1.0 : s.tension_scalar);
     const RenderLayerMask rl = original_rules_locked ? RenderLayerMask{} : s.render_layers;
@@ -756,7 +786,9 @@ __declspec(noinline)
 std::string format_get_ecs_entity_summary_result(
     const PresentationEcsWorld* external_ecs,
     bool original_rules_locked,
-    const SupervisoryCustomShaderStatus& custom_shader) {
+    const SupervisoryCustomShaderStatus& custom_shader,
+    const agy::BossEventRuleDispatcher* external_dispatcher,
+    const agy::BossScriptHooksTelemetry& latest_script_hooks) {
     PresentationEcsEntitySummary summary{};
     std::array<char, 17> digest_hex{};
     if (!original_rules_locked && external_ecs != nullptr) {
@@ -881,6 +913,12 @@ std::string format_get_ecs_entity_summary_result(
     res += ",\"vignette_strength\":" + format_double(summary.shader_tuning.vignette_strength);
     res += ",\"grade_warmth\":" + format_double(summary.shader_tuning.grade_warmth);
     res += "}";
+    const agy::BossScriptHooksTelemetry sh_summary = original_rules_locked
+        ? agy::BossScriptHooksTelemetry{}
+        : ((external_dispatcher != nullptr) ? external_dispatcher->telemetry() : latest_script_hooks);
+    res += ",\"script_hooks\":" + serialize_script_hooks_telemetry(sh_summary);
+    res += ",\"rule_diagnostics\":" +
+        serialize_rule_diagnostics_telemetry(sh_summary, original_rules_locked);
     res += "}";
     return res;
 }
@@ -2620,13 +2658,23 @@ bool apply_supervisory_command(
             ecs.reset_goalpost_sweep();
             ecs.environment_lights().upsert(kEnvironmentEntityId, EnvironmentLightingState{});
             ecs.camera_impulses().upsert(kCameraEntityId, CameraImpulse{});
-            const ClassicShaderPreset crisp =
-                builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+            // Reset preset fields in-place so Debug STL iterator proxies perform 0 heap allocations.
+            active_shader.id = ClassicShaderPresetId::crisp_pixel;
+            active_shader.name.assign("crisp_pixel");
+            active_shader.scanline_strength = 0.0f;
+            active_shader.mask_strength = 0.0f;
+            active_shader.curvature = 0.0f;
+            active_shader.bloom_strength = 0.0f;
+            active_shader.gamma = 2.2f;
+            active_shader.saturation = 1.0f;
+            active_shader.warmth = 0.0f;
+            active_shader.vignette_strength = 0.0f;
+            active_shader.shader_language = ClassicShaderLanguage::glsl_330;
+            active_shader.external_shader_path.clear();
             if (backend != nullptr) {
                 backend->clear_custom_fragment_shader();
-                (void)backend->set_shader_preset(crisp);
+                (void)backend->set_shader_preset(active_shader);
             }
-            active_shader = crisp;
             return true;
         }
         case SupervisoryCommandKind::set_render_layers:
@@ -2903,6 +2951,12 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
                 ? std::string_view(sh.last_fired_rule_id.data())
                 : std::string_view("none");
         res += ",\"rule_diagnostics\":{\"total_rule_fires\":" + std::to_string(diag_fires);
+        res += ",\"suppressed_cooldown_count\":" +
+            std::to_string(original_rules_locked ? 0ull : sh.suppressed_cooldown_count);
+        res += ",\"priority_preempt_count\":" +
+            std::to_string(original_rules_locked ? 0ull : sh.priority_preempt_count);
+        res += ",\"last_fired_rule_priority\":" +
+            std::to_string(original_rules_locked ? 0 : static_cast<int>(sh.last_fired_rule_priority));
         res += ",\"zone_filtered_skips\":" + std::to_string(diag_skips);
         res += ",\"last_fired_rule_id\":" + json_escape(diag_rule);
         res += ",\"per_rule_fires\":[";
@@ -3175,7 +3229,11 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
                 id_val, kJsonRpcInvalidParams, "get_ecs_entity_summary does not accept parameters");
         }
         const std::string res = format_get_ecs_entity_summary_result(
-            external_ecs_, original_rules_locked, latest_telemetry.custom_shader);
+            external_ecs_,
+            original_rules_locked,
+            latest_telemetry.custom_shader,
+            external_boss_dispatcher_,
+            latest_telemetry.script_hooks);
         return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
     }
 

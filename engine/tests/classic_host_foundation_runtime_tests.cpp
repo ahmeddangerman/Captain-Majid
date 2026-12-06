@@ -1071,6 +1071,85 @@ void test_runtime_arena_high_water_telemetry_and_profiler_reset() {
     rt->shutdown();
 }
 
+void test_runtime_period_bucket_sticky_rearm_1h_ht_2h_et1_et2_pk() {
+    ClassicFoundationHostConfig cfg{};
+    cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+    cfg.original_rules_locked = false;
+
+    auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+    check(rt->initialize(cfg), "runtime initializes for sticky period_bucket re-arm test");
+
+    const std::string rules_json =
+        "{\"schema_version\":1,\"rules\":["
+        "{\"id\":\"half_shot\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"overdrive_aura\",\"once_per_half\":true,\"cooldown_frames\":2}"
+        "]}";
+    std::string err;
+    check(agy::parse_boss_event_rules_json(rules_json, rt->boss_event_dispatcher(), err),
+        "runtime loads once_per_half rule");
+
+    auto st = std::make_unique<MatchRuntimeState>();
+    auto step = std::make_unique<MatchStepResult>();
+    SpecialMoveSessionContext sm{};
+    sm.move_cost43f = static_cast<std::uint16_t>(220u);
+    st->session.special_move_context = sm;
+    st->session.current.clock.remaining = 120u;
+    st->session.current.field.ball_owner = 10u;
+
+    std::uint64_t seq = 1u;
+    auto pulse_shot = [&](std::optional<ClassicPeriodResolution> res_opt) {
+        step->period_resolution = res_opt;
+        st->last_sequence = seq++;
+        st->session.phase = FieldSessionPhase::field;
+        rt->begin_frame();
+        rt->consume_match_step(*st, *step, nullptr, true, 1.0f / 60.0f, false);
+        rt->end_frame(60.0);
+        step->period_resolution.reset();
+
+        st->last_sequence = seq++;
+        st->session.phase = FieldSessionPhase::shot_flight_pending;
+        rt->begin_frame();
+        rt->consume_match_step(*st, *step, nullptr, true, 1.0f / 60.0f, false);
+        rt->end_frame(60.0);
+    };
+
+    // 1H: first shot fires (+1); second shot in same 1H must NOT reset period_bucket back to 0 and must suppress!
+    pulse_shot(std::nullopt);
+    pulse_shot(std::nullopt);
+    check(rt->boss_event_dispatcher().telemetry().total_rule_fires == 1u &&
+          rt->boss_event_dispatcher().telemetry().suppressed_cooldown_count >= 1u,
+        "1H fires once_per_half once and suppresses repeat shots cleanly");
+
+    // 2H transition followed by normal frames (period_resolution=nullopt) stays in bucket 1 without spurious second fire!
+    ClassicPeriodResolution res_2h{};
+    res_2h.action = ClassicPeriodActionKind::start_next_period;
+    res_2h.next_period = ClassicMatchPeriod::second_half;
+    pulse_shot(res_2h);
+    pulse_shot(std::nullopt);
+    check(rt->boss_event_dispatcher().telemetry().total_rule_fires == 2u,
+        "2H sticky period_bucket fires once_per_half once and does not falsely reset on subsequent nullopt frames");
+
+    // ET1 -> ET2 -> PK transitions cleanly re-arm and fire once each!
+    ClassicPeriodResolution res_et1{};
+    res_et1.action = ClassicPeriodActionKind::start_next_period;
+    res_et1.next_period = ClassicMatchPeriod::extra_first_half;
+    pulse_shot(res_et1);
+
+    ClassicPeriodResolution res_et2{};
+    res_et2.action = ClassicPeriodActionKind::start_next_period;
+    res_et2.next_period = ClassicMatchPeriod::extra_second_half;
+    pulse_shot(res_et2);
+
+    ClassicPeriodResolution res_pk{};
+    res_pk.action = ClassicPeriodActionKind::start_penalty_shootout;
+    pulse_shot(res_pk);
+    pulse_shot(std::nullopt);
+
+    check(rt->boss_event_dispatcher().telemetry().total_rule_fires == 5u,
+        "sticky period_bucket re-arms once_per_half exactly once per period across 1H->2H->ET1->ET2->PK");
+
+    rt->shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -1085,6 +1164,7 @@ int main() {
         test_runtime_tick_poll_if_due_and_20k_steady_zero_alloc();
         test_runtime_multi_pack_swap_rollback_and_boss_scene_recovery();
         test_runtime_arena_high_water_telemetry_and_profiler_reset();
+        test_runtime_period_bucket_sticky_rearm_1h_ht_2h_et1_et2_pk();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";
