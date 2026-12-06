@@ -170,6 +170,15 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--outlet-clearance-batch") {
         return captain::research::run_foul_and_clock_pack_batch("outletclearance", argv[2]);
     }
+    if (argc == 3 && std::string(argv[1]) == "--onetwo-intercept-batch") {
+        return captain::research::run_foul_and_clock_pack_batch("onetwointercept", argv[2]);
+    }
+    if (argc == 3 && std::string(argv[1]) == "--halftime-tactics-batch") {
+        return captain::research::run_foul_and_clock_pack_batch("halftimetactics", argv[2]);
+    }
+    if (argc == 3 && std::string(argv[1]) == "--special-duel-matrix-batch") {
+        return captain::research::run_foul_and_clock_pack_batch("specialduelmatrix", argv[2]);
+    }
     if (argc == 3 && std::string(argv[1]) == "--foul-region-batch") {
         return captain::research::run_foul_and_clock_pack_batch("foulregion", argv[2]);
     }

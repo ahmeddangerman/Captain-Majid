@@ -35,7 +35,12 @@
 #include "captain/ball_step.hpp"
 #include "captain/ball_velocity.hpp"
 #include "captain/boundary_restart_session.hpp"
+#include "captain/classic_agy_match_flow.hpp"
 #include "captain/classic_agy_match_stats.hpp"
+#include "captain/field_encounter_session.hpp"
+#include "captain/flight_contact.hpp"
+#include "captain/general_pass_session.hpp"
+#include "captain/match_save.hpp"
 #include "captain/classic_direct_keeper_result.hpp"
 #include "captain/classic_direct_keeper_session.hpp"
 #include "captain/complete_prepared_shot.hpp"
@@ -2294,6 +2299,378 @@ int run_outlet_clearance_batch(const captain::ShotContent& content) {
     return std::cin.bad() ? 1 : 0;
 }
 
+int run_onetwo_intercept_batch(const captain::ShotContent& content) {
+    if (!content.flight || !content.field_encounter_comparison) return 2;
+    auto field = std::make_unique<captain::FieldPhaseState>();
+    auto roster = std::make_unique<captain::FieldRoster>();
+    auto mates10 = std::make_unique<std::array<std::array<std::uint8_t, 2>, 10>>();
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        std::istringstream stream(line);
+        std::string cmd;
+        if (!(stream >> cmd)) return 1;
+        try {
+            if (cmd == "onetwo") {
+                std::array<std::uint32_t, 41> v{};
+                if (!read_fields(stream, v, v.size())) return 1;
+                const auto carrier = static_cast<std::uint8_t>(v[0]);
+                if (carrier == 0u || carrier == 11u || carrier > 21u) return 1;
+                *field = captain::FieldPhaseState{};
+                field->side = carrier < 11u ? 0u : 11u;
+                field->ball_owner = carrier;
+                for (std::uint8_t s = 1u; s <= 10u; ++s) {
+                    const auto mx = static_cast<std::uint8_t>(v[1u + 2u * (s - 1u)]);
+                    const auto my = static_cast<std::uint8_t>(v[2u + 2u * (s - 1u)]);
+                    field->motion[captain::field_motion_index(s)].x = static_cast<std::uint16_t>(mx << 8u);
+                    field->motion[captain::field_motion_index(s)].y = static_cast<std::uint16_t>(my << 8u);
+                    field->motion[captain::field_motion_index(s)].status = static_cast<std::uint8_t>((s % 3u) == 0u ? 1u : 0u);
+                }
+                for (std::uint8_t s = 0u; s < 10u; ++s) {
+                    (*mates10)[s] = {
+                        static_cast<std::uint8_t>(v[21u + 2u * s]),
+                        static_cast<std::uint8_t>(v[22u + 2u * s])};
+                }
+                if (carrier <= 10u) {
+                    const auto partners = captain::field_one_two_partners(*field);
+                    std::cout << partners.size();
+                    for (const auto p : partners) std::cout << ' ' << static_cast<unsigned>(p);
+                    std::cout << '\n';
+                } else {
+                    const auto& cpos = (*mates10)[carrier - 12u];
+                    const auto rec = captain::choose_ordinary_one_two_recipient(
+                        carrier, cpos[0], cpos[1], *mates10);
+                    std::cout << (rec ? 1u : 0u) << ' ' << (rec ? static_cast<unsigned>(*rec) : 255u) << '\n';
+                }
+            } else if (cmd == "flightburst") {
+                std::array<std::uint32_t, 5> hdr{};
+                for (std::size_t i = 0; i < hdr.size(); ++i) {
+                    if (!next_number(stream, hdr[i], i == 3u ? 65535u : 255u)) return 1;
+                }
+                const auto side = static_cast<std::uint8_t>(hdr[0]);
+                const auto atk_act = static_cast<std::uint8_t>(hdr[1]);
+                const auto flight_flag = static_cast<std::uint8_t>(hdr[2]);
+                const auto power = static_cast<std::uint16_t>(hdr[3]);
+                const auto count = hdr[4];
+                if ((side != 0u && side != 11u) || count > 6u) return 1;
+                std::vector<captain::FlightContactChoice> choices;
+                choices.reserve(count);
+                for (std::size_t i = 0; i < count; ++i) {
+                    std::array<std::uint32_t, 4> c{};
+                    for (auto& cv : c) {
+                        if (!next_number(stream, cv)) return 1;
+                    }
+                    choices.push_back({
+                        static_cast<std::uint8_t>(c[0]), static_cast<std::uint8_t>(c[1]),
+                        static_cast<std::uint8_t>(c[2]), static_cast<std::uint8_t>(c[3])});
+                }
+                std::string extra;
+                if (stream >> extra) return 1;
+                for (auto& r : *roster) r = {1u, 5u, 0u};
+                if ((atk_act == 1u || atk_act == 3u) && flight_flag == 1u) {
+                    (void)captain::general_pass_comparison_content(atk_act, flight_flag, content);
+                } else {
+                    bool rejected = false;
+                    try {
+                        (void)captain::general_pass_comparison_content(atk_act, flight_flag, content);
+                    } catch (const std::invalid_argument&) {
+                        rejected = true;
+                    }
+                    if (!rejected) return 1;
+                }
+                const auto burst = captain::resolve_prepared_flight_contacts(
+                    *roster, choices, content.field_players, content.defense, *content.flight,
+                    {side, power});
+                const unsigned last_id = burst.contacts.empty() ? 255u : burst.contacts.back().player_id;
+                const unsigned last_base = burst.contacts.empty() ? 0u : burst.contacts.back().preparation.base_strength;
+                std::cout << (burst.stopped ? 1u : 0u) << ' '
+                          << static_cast<unsigned>(burst.result_code) << ' '
+                          << static_cast<unsigned>(burst.remaining_power) << ' '
+                          << burst.contacts.size() << ' '
+                          << last_id << ' '
+                          << last_base << '\n';
+            } else if (cmd == "interrupt") {
+                std::array<std::uint32_t, 8> v{};
+                if (!read_fields(stream, v, v.size())) return 1;
+                captain::FieldInterruptionState st{};
+                st.status.fill(7u);
+                st.keeper_penalties = {3u, 5u};
+                const auto res = captain::resolve_field_interruption({
+                    static_cast<std::uint8_t>(v[0]), static_cast<std::uint8_t>(v[1]),
+                    static_cast<std::uint8_t>(v[2]), static_cast<std::uint8_t>(v[3]),
+                    static_cast<std::uint8_t>(v[4]), static_cast<std::uint8_t>(v[5]),
+                    static_cast<std::uint8_t>(v[6]), static_cast<std::uint8_t>(v[7]),
+                    st});
+                const unsigned r_route = res.restart
+                    ? (res.restart->route == captain::FieldRestartRoute::goal_area_restart ? 1u : 0u)
+                    : 255u;
+                const unsigned r_sit = res.restart ? static_cast<unsigned>(res.restart->situation) : 255u;
+                std::cout << (res.triggered ? 1u : 0u) << ' '
+                          << static_cast<unsigned>(res.result_code) << ' '
+                          << r_route << ' '
+                          << r_sit << ' '
+                          << static_cast<unsigned>(res.state.status[0]) << ' '
+                          << static_cast<unsigned>(res.state.keeper_penalties[0]) << '\n';
+            } else {
+                return 1;
+            }
+        } catch (const std::invalid_argument&) {
+            std::cout << "reject\n";
+        } catch (const std::out_of_range&) {
+            std::cout << "reject\n";
+        }
+    }
+    return std::cin.bad() ? 1 : 0;
+}
+
+int run_halftime_tactics_batch(const captain::ShotContent& content) {
+    if (!content.world_step || !content.classic_fixtures) return 2;
+    auto runtime = std::make_unique<captain::MatchRuntimeState>();
+    auto restored = std::make_unique<captain::MatchRuntimeState>();
+    auto bench = std::make_unique<captain::ClassicBenchState>();
+    const auto id = captain::match_content_identity("halftime-tactics-probe", std::nullopt, std::nullopt);
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        std::istringstream stream(line);
+        std::string cmd;
+        if (!(stream >> cmd)) return 1;
+        try {
+            if (cmd == "tacflow") {
+                std::array<std::uint32_t, 9> v{};
+                if (!read_fields(stream, v, v.size())) return 1;
+                const auto stage = static_cast<std::uint8_t>(v[0]);
+                const auto seen_story = static_cast<std::uint8_t>(v[1]);
+                const auto side = static_cast<std::uint8_t>(v[2]);
+                const auto form = static_cast<std::uint8_t>(v[3]);
+                const auto def_tac = static_cast<std::uint8_t>(v[4]);
+                const auto slot_a = static_cast<std::uint8_t>(v[5]);
+                const auto slot_b = static_cast<std::uint8_t>(v[6]);
+                const auto bench_idx = static_cast<std::size_t>(v[7]);
+                const auto campaign = static_cast<std::uint8_t>(v[8]);
+
+                *runtime = captain::MatchRuntimeState{};
+                runtime->session.phase = captain::FieldSessionPhase::observed_period_dispatch;
+                runtime->session.current.clock = {0u, 1u, 128u, 0u, 0u};
+                auto& f = runtime->session.current.field;
+                f.side = 0u;
+                f.ball_owner = 10u;
+                f.ball_x = 128u;
+                f.ball_y = 128u;
+                f.ball_cell = 126u;
+                f.elapsed = 2u;
+                f.selected_defenders = 2u;
+                f.movement_region = 129u;
+                for (std::uint8_t s = 0u; s < 22u; ++s) {
+                    const std::uint8_t rtype = s == 0u ? 19u : (s < 11u ? s : static_cast<std::uint8_t>(35u + (s - 11u)));
+                    f.roster[s] = {rtype, 5u, 220u};
+                    if (s != 0u && s != 11u) {
+                        const auto idx = captain::field_motion_index(s);
+                        f.motion[idx].x = static_cast<std::uint16_t>((60u + s * 4u) << 8u);
+                        f.motion[idx].y = static_cast<std::uint16_t>(100u << 8u);
+                    }
+                }
+                runtime->session.score = captain::MatchScoreContext{2u, 2u, 199u};
+                runtime->session.experience = captain::ExperienceState{};
+                runtime->session.experience->totals[10] = 120u;
+                runtime->session.action = captain::ActionContext{7u, 2u, 199u, 42u, 17u, 153u, 7u, 96u};
+                runtime->session.recovery = captain::RecoveryContext{12u, 128u, 77u, 2u, 0u, 221u};
+                runtime->session.control = captain::ControlContext{9u, 0u, 3u, 88u, 123u, 7u, 0u};
+                runtime->session.scheduling = captain::SchedulingContext{4u, 1u, 0u, {1u, 2u, 77u, 88u, 99u}};
+                runtime->session.lifecycle = captain::ClassicMatchLifecycleContext{};
+                runtime->session.lifecycle->opponent2b = static_cast<std::uint8_t>(3u + stage);
+                runtime->session.lifecycle->period27 = 0u;
+                runtime->session.lifecycle->opening44f = 0u;
+                runtime->session.human_defense_choices = captain::HumanDefenseChoices{};
+                runtime->session.human_defense_choices->actions = {4u, 3u, 255u, 255u, 6u};
+                runtime->session.human_defense_choices->subtypes = {1u, 2u, 3u, 4u, 154u};
+                runtime->session.keeper_menu_action = std::uint8_t{8u};
+                runtime->retained_defense_action = std::uint8_t{8u};
+                runtime->session.area_defender_cursor = 255u;
+                runtime->session.area_sequence_result = 197u;
+                runtime->session.special_move_context = captain::SpecialMoveSessionContext{};
+                runtime->session.special_move_context->cursor622 = std::uint8_t{17u};
+
+                f = captain::apply_classic_team_tactics(f, side, {form, def_tac});
+                f = captain::swap_classic_active_outfield_slots(f, slot_a, slot_b, false);
+
+                *bench = captain::ClassicBenchState{};
+                bench->campaign = campaign;
+                for (std::size_t bi = 0u; bi < captain::kClassicOutfieldBenchCount; ++bi) {
+                    bench->slots[bi] = {static_cast<std::uint8_t>(25u + bi), 5u, 150u};
+                }
+                bench->slots[7] = {captain::kClassicMisugiType, 5u, 150u};
+                bench->slots[8] = {20u, 5u, 150u};
+                bench->slots[9] = {21u, 5u, 150u};
+                *bench = captain::initialize_classic_bench_stamina(
+                    *bench, 0u, content.field_players, content.goalkeepers, *content.world_step);
+                const auto sub = captain::substitute_classic_bench_player(f, *bench, slot_a, bench_idx);
+                f = sub.field;
+                *bench = sub.bench;
+
+                std::ostringstream saved1(std::ios::binary);
+                captain::write_match_save(saved1, *runtime, id);
+                std::istringstream in_s(saved1.str(), std::ios::binary);
+                *restored = captain::load_match_save(in_s, id);
+                std::ostringstream saved2(std::ios::binary);
+                captain::write_match_save(saved2, *restored, id);
+                const auto team_idx = side == 0u ? 0u : 1u;
+                const bool roundtrip_ok = (saved1.str() == saved2.str())
+                    && restored->session.current.field.teams[team_idx].formation == form
+                    && restored->session.current.field.teams[team_idx].defense_tactic == def_tac
+                    && restored->session.current.field.roster[slot_a].type == sub.incoming_type;
+
+                const unsigned comm = captain::classic_halftime_commentary_id(stage);
+                const auto story = captain::classic_halftime_story_cutscene_id(stage, seen_story);
+                std::cout << comm << ' '
+                          << (story ? static_cast<unsigned>(*story) : 255u) << ' '
+                          << static_cast<unsigned>(restored->session.current.field.teams[team_idx].formation) << ' '
+                          << static_cast<unsigned>(restored->session.current.field.teams[team_idx].defense_tactic) << ' '
+                          << static_cast<unsigned>(restored->session.current.field.roster[slot_a].type) << ' '
+                          << static_cast<unsigned>(restored->session.current.field.roster[slot_b].type) << ' '
+                          << static_cast<unsigned>(bench->substitutions_used) << ' '
+                          << (roundtrip_ok ? 1u : 0u) << '\n';
+            } else if (cmd == "periodflow") {
+                std::array<std::uint32_t, 5> v{};
+                if (!read_fields(stream, v, v.size())) return 1;
+                captain::ClassicOriginalPeriodContext orig{};
+                orig.stage = static_cast<std::uint8_t>(v[0]);
+                orig.opponent_team = static_cast<std::uint8_t>(v[1]);
+                orig.opening_kickoff_side = 0u;
+                auto flow = captain::begin_classic_match_flow(orig);
+                const auto hg = static_cast<std::uint8_t>(v[2]);
+                const auto ag = static_cast<std::uint8_t>(v[3]);
+                for (std::uint8_t g = 0u; g < hg; ++g) flow = captain::record_classic_flow_goal(flow, 0u);
+                for (std::uint8_t g = 0u; g < ag; ++g) flow = captain::record_classic_flow_goal(flow, 11u);
+                const auto steps = v[4];
+                for (std::uint32_t s = 0u; s < steps; ++s) {
+                    flow = captain::end_classic_flow_period(flow);
+                    if (flow.stage != captain::ClassicMatchFlowStage::interval) break;
+                    flow = captain::start_classic_flow_next_period(flow);
+                }
+                std::cout << static_cast<unsigned>(flow.stage) << ' '
+                          << static_cast<unsigned>(flow.period) << ' '
+                          << (flow.result_route ? static_cast<unsigned>(*flow.result_route) : 255u) << '\n';
+            } else {
+                return 1;
+            }
+        } catch (const std::invalid_argument&) {
+            std::cout << "reject\n";
+        } catch (const std::out_of_range&) {
+            std::cout << "reject\n";
+        }
+    }
+    return std::cin.bad() ? 1 : 0;
+}
+
+int run_special_duel_matrix_batch(const captain::ShotContent& content) {
+    if (!content.special_moves || !content.field_encounter_comparison || !content.area_comparison) return 2;
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        std::istringstream stream(line);
+        std::string cmd;
+        if (!(stream >> cmd)) return 1;
+        try {
+            if (cmd == "specmenu") {
+                std::array<std::uint32_t, 20> v{};
+                for (auto& vv : v) {
+                    if (!next_number(stream, vv)) return 1;
+                }
+                const auto ns = static_cast<captain::SpecialMoveNamespace>(v[1]);
+                captain::SpecialMoveSelectionInput sel{};
+                sel.name_space = ns;
+                sel.action = static_cast<std::uint8_t>(v[2]);
+                sel.raw_type = static_cast<std::uint8_t>(v[3]);
+                sel.ball_variant = static_cast<std::uint8_t>(v[4]);
+                sel.mode446 = static_cast<std::uint8_t>(v[5]);
+                sel.route621 = static_cast<std::uint8_t>(v[6]);
+                sel.story2b = static_cast<std::uint8_t>(v[7]);
+                sel.flags448 = static_cast<std::uint8_t>(v[8]);
+                sel.flags449 = static_cast<std::uint8_t>(v[9]);
+                for (std::size_t i = 0; i < 10u; ++i) sel.home_types[i] = static_cast<std::uint8_t>(v[10u + i]);
+                std::array<std::uint32_t, 3> tail{};
+                for (std::size_t i = 0; i < tail.size(); ++i) {
+                    if (!next_number(stream, tail[i], i == 1u ? 65535u : 255u)) return 1;
+                }
+                const auto press_count = tail[0];
+                const auto stamina = static_cast<std::uint16_t>(tail[1]);
+                const auto do_norm = tail[2] != 0u;
+                if (press_count > 16u) return 1;
+                std::vector<std::uint8_t> presses(press_count);
+                for (std::size_t i = 0; i < press_count; ++i) {
+                    std::uint32_t pv = 0u;
+                    if (!next_number(stream, pv)) return 1;
+                    presses[i] = static_cast<std::uint8_t>(pv);
+                }
+                std::string extra;
+                if (stream >> extra) return 1;
+
+                auto menu = captain::begin_special_move_menu(static_cast<std::uint8_t>(v[0]), sel, *content.special_moves);
+                const auto opts_n = menu.chooser.special_options.size();
+                if (!menu.uses_chooser) {
+                    // Unreachable here since begin_special_move_menu sets uses_chooser=true, kept explicit.
+                }
+                for (const auto p : presses) {
+                    if (menu.stage == captain::SpecialMoveMenuStage::choosing) {
+                        menu = captain::poll_special_move_menu(menu, p);
+                    }
+                }
+                if (menu.stage == captain::SpecialMoveMenuStage::raw_returned) {
+                    const auto& table = ns == captain::SpecialMoveNamespace::field_attack
+                        ? content.attack.moves : content.defense.moves;
+                    menu = captain::inspect_special_move_menu(menu, stamina, table.at(sel.action));
+                    if (do_norm && menu.stage == captain::SpecialMoveMenuStage::inspected &&
+                        ns == captain::SpecialMoveNamespace::field_attack && sel.action == 0u) {
+                        menu = captain::normalize_special_move_attack(menu, sel.ball_variant);
+                    }
+                }
+                const unsigned raw_res = menu.chooser.result ? static_cast<unsigned>(*menu.chooser.result) : 255u;
+                const unsigned aff = menu.inspection ? (menu.inspection->affordable ? 1u : 0u) : 255u;
+                const unsigned cost = menu.inspection ? static_cast<unsigned>(menu.inspection->raw_cost) : 0u;
+                const unsigned norm = menu.normalized_subtype ? static_cast<unsigned>(*menu.normalized_subtype) : 255u;
+                std::cout << opts_n << ' '
+                          << static_cast<unsigned>(menu.stage) << ' '
+                          << raw_res << ' '
+                          << aff << ' '
+                          << cost << ' '
+                          << norm << '\n';
+            } else if (cmd == "cmpmatrix") {
+                std::array<std::uint32_t, 4> v{};
+                if (!read_fields(stream, v, v.size())) return 1;
+                captain::FieldComparisonSelection sel{};
+                if (v[0] == 0u) {
+                    sel = captain::select_field_encounter_comparison(
+                        static_cast<std::uint8_t>(v[1]), static_cast<std::uint8_t>(v[2]),
+                        *content.field_encounter_comparison);
+                } else if (v[0] == 1u) {
+                    sel = captain::select_area_comparison(
+                        static_cast<std::uint8_t>(v[1]), static_cast<std::uint8_t>(v[2]),
+                        *content.area_comparison, content.field_comparison.eligibility);
+                } else if (v[0] == 2u) {
+                    sel = captain::select_field_comparison(
+                        static_cast<std::uint8_t>(v[1]), static_cast<std::uint8_t>(v[2]),
+                        static_cast<std::uint8_t>(v[3]), content.field_comparison);
+                } else {
+                    return 1;
+                }
+                std::cout << static_cast<unsigned>(sel.table_index) << ' '
+                          << (sel.eligible ? 1u : 0u) << ' '
+                          << static_cast<unsigned>(sel.range) << ' '
+                          << static_cast<unsigned>(sel.offset) << ' '
+                          << static_cast<unsigned>(sel.thresholds[0]) << ' '
+                          << static_cast<unsigned>(sel.thresholds[1]) << ' '
+                          << static_cast<unsigned>(sel.thresholds[2]) << ' '
+                          << static_cast<unsigned>(sel.thresholds[3]) << '\n';
+            } else {
+                return 1;
+            }
+        } catch (const std::invalid_argument&) {
+            std::cout << "reject\n";
+        } catch (const std::out_of_range&) {
+            std::cout << "reject\n";
+        }
+    }
+    return std::cin.bad() ? 1 : 0;
+}
+
 int run_foul_and_clock_pack_batch(const char* mode, const char* pack_path) {
     if (!mode || !pack_path) return 2;
     const std::string mode_str(mode);
@@ -3200,6 +3577,9 @@ int run_foul_and_clock_pack_batch(const char* mode, const char* pack_path) {
     if (mode_str == "reboundphysics") return run_rebound_physics_batch(*content);
     if (mode_str == "aicounter") return run_ai_counter_batch(*content);
     if (mode_str == "outletclearance") return run_outlet_clearance_batch(*content);
+    if (mode_str == "onetwointercept") return run_onetwo_intercept_batch(*content);
+    if (mode_str == "halftimetactics") return run_halftime_tactics_batch(*content);
+    if (mode_str == "specialduelmatrix") return run_special_duel_matrix_batch(*content);
     return 2;
 }
 }
