@@ -2547,6 +2547,8 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
        !tactics_active(match) &&
        !match.extras.preview_tactics() &&
        !match.extras.preview_subs() &&
+       !match.extras.save_browser().active() &&
+       !match.extras.replay_theater().active() &&
        !(match.flow.stage==ClassicMatchFlowStage::finished ||
          session.phase==FieldSessionPhase::match_result_pending ||
          match.preview_result_xp)) {
@@ -5626,10 +5628,11 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                              bx+18,list_top+2,bw-36,16,11,gold,true,rtl,true,false);
             list_top+=23;
         }
-        const int bottom_reserved=browser.status_message().empty() ? 24 : 42;
+        const int bottom_reserved=browser.status_message().empty() ? 29 : 46;
         const int avail_h=(by+bh-bottom_reserved)-list_top;
-        const int row_step=std::max(27,avail_h/8);
+        const int row_step=std::max(25,avail_h/8);
         const int row_h=row_step-3;
+        const auto sb_decor=build_classic_save_browser_decor_view(is_load,match.language);
         const auto& slots_arr=browser.slots();
         for(std::size_t idx=0;idx<ClassicSaveBrowserOverlay::kSlotCount;++idx) {
             const int ry=list_top+static_cast<int>(idx)*row_step;
@@ -5641,6 +5644,9 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             fill(renderer,bx+14,ry,bw-28,row_h,row_bg);
             outline(renderer,{bx+14,ry,bw-28,row_h},
                     sel ? gold : (card.has_error ? SDL_Color{216,96,92,255} : (card.occupied ? SDL_Color{72,112,128,255} : SDL_Color{44,64,76,255})));
+            if(sel) {
+                fill(renderer,rtl ? (bx+bw-14-3) : (bx+14),ry,3,row_h,gold);
+            }
             constexpr int slot_w=28,stat_w=88,score_w=46,mod_w=40,pad=4;
             const int sx=rtl ? (bx+bw-18-slot_w) : (bx+18);
             fill(renderer,sx,ry+2,slot_w,row_h-4,
@@ -5707,11 +5713,29 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             }
         }
         if(!browser.status_message().empty()) {
-            cache.draw_label(renderer,browser.status_message(),"Status",bx+14,by+bh-44,bw-28,18,13,SDL_Color{168,232,184,255},true,rtl,true,false);
+            cache.draw_label(renderer,browser.status_message(),"Status",bx+14,by+bh-44,bw-28,17,12,SDL_Color{168,232,184,255},true,rtl,true,false);
         }
-        cache.draw_label(renderer,browser.controls_hint_text(match.language),
-                         "Up/Dn Slot | L/R Mode | S Save | L Load | Enter/Z Apply | Esc/F10 Close",
-                         bx+14,by+bh-22,bw-28,16,11,paper,false,rtl,true,false);
+        {
+            constexpr int sgap=6;
+            const int fy=by+bh-25,fh=20,fbx=bx+14,fbw=bw-28;
+            const int fw=(fbw-sgap*3)/4;
+            for(std::size_t col=0u;col<4u;++col) {
+                const auto& act=sb_decor.footer_actions[col];
+                const int fx=fbx+static_cast<int>(col)*(fw+sgap);
+                const SDL_Color bg=act.primary ? SDL_Color{24,78,62,255} : SDL_Color{18,40,56,255};
+                const SDL_Color bd=act.primary ? gold : SDL_Color{76,122,148,255};
+                fill(renderer,fx,fy,fw,fh,bg);
+                outline(renderer,{fx,fy,fw,fh},bd);
+                if(act.primary) {
+                    fill(renderer,rtl ? (fx+fw-3) : fx,fy,3,fh,gold);
+                }
+                const std::wstring pill_txt=rtl
+                    ? (act.label+L" \u00B7 ["+act.key_tag+L"]")
+                    : (L"["+act.key_tag+L"] "+act.label);
+                cache.draw_label(renderer,pill_txt,ascii_text(pill_txt),
+                                 fx+4,fy+2,fw-8,fh-4,10,act.primary ? gold : paper,act.primary,rtl,true,false);
+            }
+        }
     }
     if(match.password_ui.mode!=ClassicPasswordOverlayMode::hidden) {
         std::optional<std::string> current_ascii;
@@ -5855,10 +5879,13 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         const auto rdecor=build_classic_replay_theater_hud_decor_view(
             tl.current_frame,tl.total_frames,tl.progress_pct,tl.playing,
             match.foundation,match.foundation.original_rules_locked(),match.language);
+        const auto rsd=build_classic_replay_scrubber_decor_view(
+            tl.current_frame,tl.total_frames,tl.playing,tl.speed_badge,match.language);
         const int bx=pitch.x+14,bw=pitch.w-28,bh=186,by=pitch.y+pitch.h-bh-10;
         fill(renderer,bx,by,bw,bh,ink);
         outline(renderer,{bx,by,bw,bh},gold);
         outline(renderer,{bx+3,by+3,bw-6,bh-6},paper);
+        fill(renderer,rtl ? (bx+bw-3) : bx,by,3,bh,gold);
         constexpr int pp_w=108,spd_w=64,gap_h=6;
         const int title_x=rtl ? (bx+14+pp_w+gap_h+spd_w+gap_h) : (bx+14);
         const int title_w=std::max(100,bw-28-pp_w-spd_w-gap_h*2);
@@ -5883,14 +5910,24 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             fill(renderer,ix,iy,3,10,pp_fg);
             fill(renderer,ix+5,iy,3,10,pp_fg);
         }
-        cache.draw_label(renderer,tl.play_pause_badge,tl.playing ? "PLAYING" : "PAUSED",
-                         rtl ? (pp_x+4) : (pp_x+18),by+10,pp_w-22,18,11,pp_fg,true,rtl,true,false);
+        cache.draw_label(renderer,rsd.playback_status_pill,tl.playing ? "Playing" : "Paused",
+                         rtl ? (pp_x+4) : (pp_x+18),by+10,pp_w-22,18,10,pp_fg,true,rtl,true,false);
         fill(renderer,spd_x,by+8,spd_w,22,SDL_Color{28,62,82,255});
         outline(renderer,{spd_x,by+8,spd_w,22},gold);
         cache.draw_label(renderer,tl.speed_badge,"1.0x",
                          spd_x+4,by+10,spd_w-8,18,12,gold,true,false,true,false);
-        cache.draw_label(renderer,rt.status_line_text(match.language),"Frame",
-                         bx+14,by+34,bw-28,18,12,paper,true,rtl,true,false);
+        {
+            constexpr int fc_w=138;
+            const int fc_x=rtl ? (bx+14) : (bx+bw-14-fc_w);
+            const int sl_x=rtl ? (bx+14+fc_w+8) : (bx+14);
+            const int sl_w=std::max(120,bw-28-fc_w-8);
+            cache.draw_label(renderer,rt.status_line_text(match.language),"Frame",
+                             sl_x,by+34,sl_w,18,12,paper,true,rtl,false,false);
+            fill(renderer,fc_x,by+33,fc_w,18,SDL_Color{18,46,64,255});
+            outline(renderer,{fc_x,by+33,fc_w,18},SDL_Color{96,178,214,255});
+            cache.draw_label(renderer,rsd.frame_counter_pill,ascii_text(rsd.frame_counter_pill),
+                             fc_x+4,by+34,fc_w-8,16,10,SDL_Color{198,242,255,255},true,rtl,true,false);
+        }
         if(!rdecor.fx_pin_badge.empty()) {
             constexpr int fx_w=108;
             const int fx_x=rtl ? (bx+14) : (bx+bw-14-fx_w);
@@ -5973,15 +6010,20 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             const int tp_y=by+bh-29,tp_h=20,tp_bx=bx+14,tp_bw=bw-28;
             const int tp_w=(tp_bw-tp_gap*3)/4;
             for(std::size_t col=0u;col<4u;++col) {
-                const auto& pill=rdecor.transport_pills[col];
+                const auto& pill=rsd.controls[col];
                 const int px_pill=tp_bx+static_cast<int>(col)*(tp_w+tp_gap);
                 fill(renderer,px_pill,tp_y,tp_w,tp_h,
-                     pill.highlighted ? SDL_Color{22,68,54,255} : SDL_Color{20,42,56,255});
+                     pill.primary ? SDL_Color{22,68,54,255} : SDL_Color{20,42,56,255});
                 outline(renderer,{px_pill,tp_y,tp_w,tp_h},
-                        pill.highlighted ? SDL_Color{96,214,152,255} : SDL_Color{78,116,136,255});
-                const std::wstring txt=pill.key_label+L" "+pill.action_label;
+                        pill.primary ? SDL_Color{96,214,152,255} : SDL_Color{78,116,136,255});
+                if(pill.primary) {
+                    fill(renderer,rtl ? (px_pill+tp_w-3) : px_pill,tp_y,3,tp_h,gold);
+                }
+                const std::wstring txt=rtl
+                    ? (pill.label+L" \u00B7 ["+pill.key_tag+L"]")
+                    : (L"["+pill.key_tag+L"] "+pill.label);
                 cache.draw_label(renderer,txt,ascii_text(txt),px_pill+4,tp_y+2,tp_w-8,tp_h-4,9,
-                                 pill.highlighted ? SDL_Color{198,255,218,255} : paper,pill.highlighted,rtl,true,false);
+                                 pill.primary ? SDL_Color{198,255,218,255} : paper,pill.primary,rtl,true,false);
             }
         }
     }

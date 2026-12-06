@@ -6662,6 +6662,36 @@ void test_sprint9_wave_c_title_mode_selector_and_pills() {
     CHECK(ja.footer_actions[0].primary && ja.footer_actions[0].label == L"\u958B\u59CB");
 }
 
+void test_sprint9_wave_d_replay_scrubber_and_save_browser_actions() {
+    ++g_groups;
+    const auto rep_en = captain::build_classic_replay_scrubber_decor_view(
+        41u, 120u, true, L"1.0x", captain::ClassicLanguage::english);
+    CHECK(!rep_en.right_to_left && rep_en.playing);
+    CHECK(rep_en.playback_status_pill == L"Playing \u00B7 1.0x");
+    CHECK(rep_en.frame_counter_pill == L"Frame 42/120");
+    CHECK(rep_en.controls[0].primary && rep_en.controls[0].label == L"Pause" &&
+          rep_en.controls[0].key_tag == L"Space");
+    CHECK(!rep_en.controls[3].primary && rep_en.controls[3].label == L"Close");
+
+    const auto rep_ar = captain::build_classic_replay_scrubber_decor_view(
+        41u, 120u, false, L"2.0x", captain::ClassicLanguage::arabic);
+    CHECK(rep_ar.right_to_left && !rep_ar.playing);
+    CHECK(rep_ar.playback_status_pill.find(L"\u202A2.0x\u202C") != std::wstring::npos);
+    CHECK(rep_ar.frame_counter_pill.find(L"\u202A42/120\u202C") != std::wstring::npos);
+    CHECK(rep_ar.controls[3].primary && !rep_ar.controls[0].primary &&
+          rep_ar.controls[3].key_tag == L"\u202ASpace\u202C");
+
+    const auto sb_load_ja = captain::build_classic_save_browser_decor_view(true, captain::ClassicLanguage::japanese);
+    CHECK(!sb_load_ja.right_to_left && sb_load_ja.is_load_mode);
+    CHECK(sb_load_ja.footer_actions[0].primary && !sb_load_ja.footer_actions[1].primary &&
+          sb_load_ja.footer_actions[0].label == L"\u8AAD\u8FBC");
+
+    const auto sb_save_ar = captain::build_classic_save_browser_decor_view(false, captain::ClassicLanguage::arabic);
+    CHECK(sb_save_ar.right_to_left && !sb_save_ar.is_load_mode);
+    CHECK(sb_save_ar.footer_actions[2].primary && !sb_save_ar.footer_actions[3].primary &&
+          sb_save_ar.footer_actions[2].key_tag == L"\u202AF5\u202C");
+}
+
 } // namespace
 
 int main() {
@@ -6750,6 +6780,7 @@ int main() {
         test_sprint9_wave_a_tactics_formation_and_subs_drawer();
         test_sprint9_wave_b_result_scoreboard_and_xp_actions();
         test_sprint9_wave_c_title_mode_selector_and_pills();
+        test_sprint9_wave_d_replay_scrubber_and_save_browser_actions();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

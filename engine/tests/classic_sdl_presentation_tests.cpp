@@ -3369,6 +3369,79 @@ void check_sprint9_wave_c_title_mode_selector_gl33(SDL_Renderer* renderer,SDL_Su
         gl_ctx.reset();
     }
 }
+
+void check_sprint9_wave_d_replay_and_save_browser_gl33(SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    constexpr SDL_Color radar_bg{12,36,28,255};
+    fs::path kit_dir=fs::path("examples")/"rebirth_showcase_kit";
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        const fs::path alt=options.pack.parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+        if(fs::exists(alt/"manifest.json"))kit_dir=alt;
+    }
+    Options wd_opts=options;
+    wd_opts.difficulty="story";
+    if(fs::exists(kit_dir/"manifest.json"))wd_opts.mod_pack=kit_dir;
+
+    // 1. AR(RTL) Replay Theater: right dock 3px gold accent, mirrored Pause pill, zero radar bleed.
+    {
+        auto m=std::make_unique<Match>();
+        load(*m,wd_opts);
+        m->language=ClassicLanguage::arabic;
+        require(m->extras.open_replay_theater(m->state,ClassicLanguage::arabic),
+                "Sprint 9 Wave D Replay Theater open failed");
+        present(renderer,960,*m,false,{},false);
+        // RTL Replay dock: pitch.x=359, w=575 -> bx=373, bw=547, right=920 -> dock right 3px bar at 917..919.
+        require(any_pixel_color(surface,916,315,920,445,gold),
+                "Sprint 9 Wave D AR Replay Theater dock missing right gold edge strip");
+        require(!any_pixel_color(surface,375,455,440,480,radar_bg),
+                "Sprint 9 Wave D AR Replay Theater leaked minimap radar background");
+    }
+
+    // 2. AR(RTL) Save Browser: right-mirrored gold active strip on slot 0 + right primary Load footer pill.
+    {
+        auto m=std::make_unique<Match>();
+        load(*m,wd_opts);
+        m->language=ClassicLanguage::arabic;
+        m->extras.mutable_save_browser().open_preview(m->extras,m->identity,ClassicLanguage::arabic);
+        present(renderer,960,*m,false,{},false);
+        require(any_pixel_color(surface,900,180,906,220,gold),
+                "Sprint 9 Wave D AR Save Browser slot 0 missing right gold active edge strip");
+        // Default open_preview action is Save: primary Save [F5] is col 2 RTL -> right strip at 770..772.
+        require(any_pixel_color(surface,769,450,775,480,gold),
+                "Sprint 9 Wave D AR Save Browser missing right-mirrored primary Save gold strip");
+        require(!any_pixel_color(surface,375,455,440,480,radar_bg),
+                "Sprint 9 Wave D AR Save Browser leaked minimap radar background");
+    }
+
+    // 3. Live OpenGL 3.3 Core JA Save Browser verification.
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=wd_opts;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->extras.set_render_check_active(true);
+        gm->language=ClassicLanguage::japanese;
+        gm->extras.mutable_save_browser().open_preview(gm->extras,gm->identity,ClassicLanguage::japanese);
+        gm->extras.mutable_save_browser().set_action(ClassicSaveBrowserAction::load);
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        require(any_pixel_color(surface,56,180,59,220,gold),
+                "Sprint 9 Wave D GL33 JA Save Browser slot 0 missing left gold active edge strip");
+        require(any_pixel_color(surface,56,450,59,480,gold),
+                "Sprint 9 Wave D GL33 JA Save Browser missing left primary Load gold strip");
+
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 9 Wave D GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave D Sprint 9 Replay Theater & Save/Password Browser polish active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 9 Wave D shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -3475,6 +3548,7 @@ int main(int argc,char** argv) {
         check_sprint9_wave_a_tactics_subs_and_formation(renderer.get(),surface.get(),options);
         check_sprint9_wave_b_result_xp_and_campaign_advance(renderer.get(),surface.get(),options);
         check_sprint9_wave_c_title_mode_selector_gl33(renderer.get(),surface.get(),options);
+        check_sprint9_wave_d_replay_and_save_browser_gl33(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

@@ -5574,4 +5574,117 @@ inline ClassicTitleModeDecorView build_classic_title_mode_decor_view(
     return out;
 }
 
+struct ClassicReplaySaveFooterPill {
+    std::wstring label{};
+    std::wstring key_tag{};
+    bool primary = false;
+};
+
+struct ClassicReplayScrubberDecorView {
+    bool right_to_left = false;
+    bool playing = false;
+    std::wstring playback_status_pill{};
+    std::wstring frame_counter_pill{};
+    std::array<ClassicReplaySaveFooterPill, 4> controls{};
+};
+
+inline ClassicReplayScrubberDecorView build_classic_replay_scrubber_decor_view(
+    std::uint32_t current_frame_zero_based,
+    std::uint32_t total_frames,
+    bool playing,
+    const std::wstring& speed_badge,
+    ClassicLanguage lang) {
+    ClassicReplayScrubberDecorView out{};
+    const bool rtl = is_classic_rtl(lang);
+    out.right_to_left = rtl;
+    out.playing = playing;
+
+    auto wrap_bidi = [rtl](std::wstring_view raw) -> std::wstring {
+        if (!rtl) {
+            return std::wstring(raw);
+        }
+        return L"\u202A" + std::wstring(raw) + L"\u202C";
+    };
+
+    const std::wstring spd = speed_badge.empty() ? std::wstring(L"1.0x") : speed_badge;
+    const std::wstring state_lbl(playing
+        ? classic_cutin_pick(lang, L"Playing", L"\u064A\u0639\u0645\u0644", L"\u518D\u751F\u4E2D")
+        : classic_cutin_pick(lang, L"Paused", L"\u0645\u062A\u0648\u0642\u0641", L"\u4E00\u6642\u505C\u6B62"));
+    out.playback_status_pill = state_lbl + L" \u00B7 " + wrap_bidi(spd);
+
+    const std::uint32_t cur_one = total_frames > 0u
+        ? std::min<std::uint32_t>(current_frame_zero_based + 1u, total_frames)
+        : 0u;
+    const std::wstring ratio = std::to_wstring(cur_one) + L"/" + std::to_wstring(total_frames);
+    out.frame_counter_pill = std::wstring(classic_cutin_pick(
+        lang, L"Frame ", L"\u0625\u0637\u0627\u0631 ", L"\u30D5\u30EC\u30FC\u30E0 ")) +
+        wrap_bidi(ratio);
+
+    struct CtrlSpec {
+        std::wstring_view en;
+        std::wstring_view ar;
+        std::wstring_view ja;
+        std::wstring_view key;
+        bool primary;
+    };
+    const std::array<CtrlSpec, 4> specs{{
+        playing
+            ? CtrlSpec{L"Pause", L"\u0625\u064A\u0642\u0627\u0641", L"\u505C\u6B62", L"Space", true}
+            : CtrlSpec{L"Play", L"\u062A\u0634\u063A\u064A\u0644", L"\u518D\u751F", L"Space", true},
+        {L"Step", L"\u062E\u0637\u0648\u0629", L"\u30B3\u30DE\u9001\u308A", L"\u2192", false},
+        {L"Speed", L"\u0627\u0644\u0633\u0631\u0639\u0629", L"\u901F\u5EA6", L"F", false},
+        {L"Close", L"\u0625\u063A\u0644\u0627\u0642", L"\u9589\u3058\u308B", L"Esc", false},
+    }};
+    for (std::size_t col = 0u; col < 4u; ++col) {
+        const auto& sp = specs[rtl ? (3u - col) : col];
+        out.controls[col].label = std::wstring(classic_cutin_pick(lang, sp.en, sp.ar, sp.ja));
+        out.controls[col].key_tag = wrap_bidi(sp.key);
+        out.controls[col].primary = sp.primary;
+    }
+    return out;
+}
+
+struct ClassicSaveBrowserDecorView {
+    bool right_to_left = false;
+    bool is_load_mode = true;
+    std::array<ClassicReplaySaveFooterPill, 4> footer_actions{};
+};
+
+inline ClassicSaveBrowserDecorView build_classic_save_browser_decor_view(
+    bool is_load_mode,
+    ClassicLanguage lang) {
+    ClassicSaveBrowserDecorView out{};
+    const bool rtl = is_classic_rtl(lang);
+    out.right_to_left = rtl;
+    out.is_load_mode = is_load_mode;
+
+    auto wrap_bidi = [rtl](std::wstring_view raw) -> std::wstring {
+        if (!rtl) {
+            return std::wstring(raw);
+        }
+        return L"\u202A" + std::wstring(raw) + L"\u202C";
+    };
+
+    struct SaveSpec {
+        std::wstring_view en;
+        std::wstring_view ar;
+        std::wstring_view ja;
+        std::wstring_view key;
+        bool primary;
+    };
+    const std::array<SaveSpec, 4> specs{{
+        {L"Load", L"\u062A\u062D\u0645\u064A\u0644", L"\u8AAD\u8FBC", L"Enter", is_load_mode},
+        {L"Save", L"\u062D\u0641\u0638", L"\u4FDD\u5B58", L"F5", !is_load_mode},
+        {L"Delete", L"\u062D\u0630\u0641", L"\u524A\u9664", L"Del", false},
+        {L"Back", L"\u0631\u062C\u0648\u0639", L"\u623B\u308B", L"Esc", false},
+    }};
+    for (std::size_t col = 0u; col < 4u; ++col) {
+        const auto& sp = specs[rtl ? (3u - col) : col];
+        out.footer_actions[col].label = std::wstring(classic_cutin_pick(lang, sp.en, sp.ar, sp.ja));
+        out.footer_actions[col].key_tag = wrap_bidi(sp.key);
+        out.footer_actions[col].primary = sp.primary;
+    }
+    return out;
+}
+
 } // namespace captain
