@@ -159,6 +159,18 @@ inline constexpr float kHd2dMinShadowSoftness = 0.0f;
 inline constexpr float kHd2dMaxShadowSoftness = 1.0f;
 inline constexpr float kHd2dMinAmbientContrast = 0.5f;
 inline constexpr float kHd2dMaxAmbientContrast = 1.5f;
+inline constexpr float kHd2dMinFocalY = 0.15f;
+inline constexpr float kHd2dMaxFocalY = 0.85f;
+inline constexpr float kHd2dDefaultFocalY = 0.50f;
+inline constexpr float kHd2dMinFocalBand = 0.10f;
+inline constexpr float kHd2dMaxFocalBand = 1.00f;
+inline constexpr float kHd2dDefaultFocalBand = 1.00f;
+inline constexpr float kHd2dMinBloomThreshold = 0.35f;
+inline constexpr float kHd2dMaxBloomThreshold = 1.00f;
+inline constexpr float kHd2dDefaultBloomThreshold = 0.78f;
+inline constexpr float kHd2dMinBloomKnee = 0.00f;
+inline constexpr float kHd2dMaxBloomKnee = 0.50f;
+inline constexpr float kHd2dDefaultBloomKnee = 0.15f;
 
 inline constexpr float kSpriteRimMinIntensity = 0.0f;
 inline constexpr float kSpriteRimMaxIntensity = 1.0f;
@@ -306,6 +318,116 @@ inline RenderPerspectiveCameraSpec sanitize_render_perspective_camera(
     return clean;
 }
 
+// Zero-alloc POD companion look-dev spec for tilt-shift focal-plane band and soft-threshold HDR bloom.
+// Neutral defaults (focal_y=0.50f, focal_band=1.00f, bloom_threshold=0.78f, bloom_knee=0.15f)
+// leave classic_flat / unflagged 2D Classic bit-identical.
+struct RenderDofBloomSpec {
+    float focal_y = kHd2dDefaultFocalY;                 // [0.15..0.85]
+    float focal_band = kHd2dDefaultFocalBand;           // [0.10..1.00]
+    float bloom_threshold = kHd2dDefaultBloomThreshold; // [0.35..1.00]
+    float bloom_knee = kHd2dDefaultBloomKnee;           // [0.00..0.50]
+};
+
+inline bool is_dof_bloom_active(const RenderDofBloomSpec& spec) noexcept {
+    return std::fabs(spec.focal_y - kHd2dDefaultFocalY) > 0.0001f ||
+           std::fabs(spec.focal_band - kHd2dDefaultFocalBand) > 0.0001f ||
+           std::fabs(spec.bloom_threshold - kHd2dDefaultBloomThreshold) > 0.0001f ||
+           std::fabs(spec.bloom_knee - kHd2dDefaultBloomKnee) > 0.0001f;
+}
+
+inline RenderDofBloomSpec sanitize_render_dof_bloom(
+    const RenderDofBloomSpec& spec) noexcept {
+    auto clamp_finite = [](float v, float lo, float hi, float def_v) noexcept {
+        if (!std::isfinite(v)) {
+            return def_v;
+        }
+        return (v < lo) ? lo : ((v > hi) ? hi : v);
+    };
+    RenderDofBloomSpec clean{};
+    clean.focal_y = clamp_finite(spec.focal_y, kHd2dMinFocalY, kHd2dMaxFocalY, kHd2dDefaultFocalY);
+    clean.focal_band = clamp_finite(spec.focal_band, kHd2dMinFocalBand, kHd2dMaxFocalBand, kHd2dDefaultFocalBand);
+    clean.bloom_threshold = clamp_finite(
+        spec.bloom_threshold, kHd2dMinBloomThreshold, kHd2dMaxBloomThreshold, kHd2dDefaultBloomThreshold);
+    clean.bloom_knee = clamp_finite(
+        spec.bloom_knee, kHd2dMinBloomKnee, kHd2dMaxBloomKnee, kHd2dDefaultBloomKnee);
+    return clean;
+}
+
+struct PackedDofBloomSpec {
+    std::uint16_t focal_y_q10k = 5000u;
+    std::uint16_t focal_band_q10k = 10000u;
+    std::uint16_t bloom_threshold_q10k = 7800u;
+    std::uint16_t bloom_knee_q10k = 1500u;
+};
+
+struct PackedHd2dCameraSpec {
+    std::uint16_t pitch_tilt_cdeg = 0u;
+    std::uint16_t fov_offset_mdeg = 25000u;
+    std::uint16_t camera_height_q100 = 18000u;
+    std::uint16_t dof_focal_distance_q100 = 18000u;
+    std::uint16_t dof_strength_q10k = 0u;
+    std::uint16_t horizon_fog_density_q10k = 0u;
+    std::uint16_t ground_shadow_strength_q10k = 0u;
+    std::uint16_t shadow_softness_q10k = 0u;
+    std::uint16_t ambient_contrast_q10k = 10000u;
+};
+
+inline PackedDofBloomSpec pack_dof_bloom(const RenderDofBloomSpec& raw) noexcept {
+    const RenderDofBloomSpec clean = sanitize_render_dof_bloom(raw);
+    auto q10k = [](float v) noexcept -> std::uint16_t {
+        const long r = std::lround(v * 10000.0f);
+        return static_cast<std::uint16_t>(r < 0l ? 0l : (r > 65535l ? 65535l : r));
+    };
+    PackedDofBloomSpec out{};
+    out.focal_y_q10k = q10k(clean.focal_y);
+    out.focal_band_q10k = q10k(clean.focal_band);
+    out.bloom_threshold_q10k = q10k(clean.bloom_threshold);
+    out.bloom_knee_q10k = q10k(clean.bloom_knee);
+    return out;
+}
+
+inline RenderDofBloomSpec unpack_dof_bloom(const PackedDofBloomSpec& packed) noexcept {
+    RenderDofBloomSpec out{};
+    out.focal_y = static_cast<float>(packed.focal_y_q10k) / 10000.0f;
+    out.focal_band = static_cast<float>(packed.focal_band_q10k) / 10000.0f;
+    out.bloom_threshold = static_cast<float>(packed.bloom_threshold_q10k) / 10000.0f;
+    out.bloom_knee = static_cast<float>(packed.bloom_knee_q10k) / 10000.0f;
+    return sanitize_render_dof_bloom(out);
+}
+
+inline PackedHd2dCameraSpec pack_hd2d_camera(const RenderPerspectiveCameraSpec& raw) noexcept {
+    const RenderPerspectiveCameraSpec clean = sanitize_render_perspective_camera(raw);
+    auto clamp_u16 = [](float scaled) noexcept -> std::uint16_t {
+        const long r = std::lround(scaled);
+        return static_cast<std::uint16_t>(r < 0l ? 0l : (r > 65535l ? 65535l : r));
+    };
+    PackedHd2dCameraSpec out{};
+    out.pitch_tilt_cdeg = clamp_u16(clean.pitch_tilt_deg * 1000.0f);
+    out.fov_offset_mdeg = clamp_u16((clean.fov_deg - kHd2dMinFovDeg) * 1000.0f);
+    out.camera_height_q100 = clamp_u16(clean.camera_height * 100.0f);
+    out.dof_focal_distance_q100 = clamp_u16(clean.dof_focal_distance * 100.0f);
+    out.dof_strength_q10k = clamp_u16(clean.dof_strength * 10000.0f);
+    out.horizon_fog_density_q10k = clamp_u16(clean.horizon_fog_density * 10000.0f);
+    out.ground_shadow_strength_q10k = clamp_u16(clean.ground_shadow_strength * 10000.0f);
+    out.shadow_softness_q10k = clamp_u16(clean.shadow_softness * 10000.0f);
+    out.ambient_contrast_q10k = clamp_u16(clean.ambient_contrast * 10000.0f);
+    return out;
+}
+
+inline RenderPerspectiveCameraSpec unpack_hd2d_camera(const PackedHd2dCameraSpec& p) noexcept {
+    RenderPerspectiveCameraSpec out{};
+    out.pitch_tilt_deg = static_cast<float>(p.pitch_tilt_cdeg) / 1000.0f;
+    out.fov_deg = kHd2dMinFovDeg + static_cast<float>(p.fov_offset_mdeg) / 1000.0f;
+    out.camera_height = static_cast<float>(p.camera_height_q100) / 100.0f;
+    out.dof_focal_distance = static_cast<float>(p.dof_focal_distance_q100) / 100.0f;
+    out.dof_strength = static_cast<float>(p.dof_strength_q10k) / 10000.0f;
+    out.horizon_fog_density = static_cast<float>(p.horizon_fog_density_q10k) / 10000.0f;
+    out.ground_shadow_strength = static_cast<float>(p.ground_shadow_strength_q10k) / 10000.0f;
+    out.shadow_softness = static_cast<float>(p.shadow_softness_q10k) / 10000.0f;
+    out.ambient_contrast = static_cast<float>(p.ambient_contrast_q10k) / 10000.0f;
+    return sanitize_render_perspective_camera(out);
+}
+
 struct RenderLayerMask {
     bool lights = true;
     bool particles = true;
@@ -328,13 +450,15 @@ inline constexpr std::uint32_t kMaxShaderUniformMorphFrames = 300u;
 inline constexpr std::uint32_t kMaxHd2dCameraMorphFrames = kMaxShaderUniformMorphFrames;
 
 struct Hd2dCameraMorphState {
-    RenderPerspectiveCameraSpec start_camera{};
     RenderPerspectiveCameraSpec target_camera{};
     RenderSpriteRimSpec target_rim{};
-    float start_rim_intensity = 0.0f;
-    float start_rim_thickness_px = 1.5f;
-    float start_rim_angle_deg = 45.0f;
+    RenderDofBloomSpec target_dof_bloom{};
     float tick_accum_sec = 0.0f;
+    PackedHd2dCameraSpec start_camera{};
+    PackedDofBloomSpec start_dof_bloom{};
+    std::uint16_t start_rim_intensity_q10k = 0u;
+    std::uint16_t start_rim_thickness_q100 = 150u;
+    std::uint16_t start_rim_angle_cdeg = 4500u;
     std::uint16_t morph_frames_total = 0u;
     std::uint16_t morph_frames_remaining = 0u;
     std::uint16_t start_rim_r_q16 = 65535u;
@@ -343,6 +467,7 @@ struct Hd2dCameraMorphState {
     bool active = false;
     bool morph_camera = false;
     bool morph_rim = false;
+    bool morph_dof_bloom = false;
 };
 
 struct Hd2dCameraMorphSummary {
@@ -966,9 +1091,9 @@ public:
         hd2d_camera_preset_ = Hd2dCameraPresetId::classic_flat;
         hd2d_camera_preset_custom_ = false;
         hd2d_camera_morph_.morph_camera = false;
-        hd2d_camera_morph_.start_camera = RenderPerspectiveCameraSpec{};
+        hd2d_camera_morph_.start_camera = PackedHd2dCameraSpec{};
         hd2d_camera_morph_.target_camera = RenderPerspectiveCameraSpec{};
-        if (!hd2d_camera_morph_.morph_rim) {
+        if (!hd2d_camera_morph_.morph_rim && !hd2d_camera_morph_.morph_dof_bloom) {
             hd2d_camera_morph_ = Hd2dCameraMorphState{};
         }
     }
@@ -977,20 +1102,36 @@ public:
         const RenderSpriteRimSpec& spec,
         bool allow_rebirth_fx,
         std::uint32_t morph_frames) noexcept;
+    void set_dof_bloom(const RenderDofBloomSpec& spec, bool allow_rebirth_fx) noexcept;
+    void set_dof_bloom(
+        const RenderDofBloomSpec& spec,
+        bool allow_rebirth_fx,
+        std::uint32_t morph_frames) noexcept;
     void set_hd2d_camera_and_sprite_rim(
         const RenderPerspectiveCameraSpec* opt_camera,
         const RenderSpriteRimSpec* opt_rim,
         bool allow_rebirth_fx,
-        std::uint32_t morph_frames = 0u) noexcept;
+        std::uint32_t morph_frames = 0u,
+        const RenderDofBloomSpec* opt_dof_bloom = nullptr) noexcept;
     void reset_sprite_rim() noexcept {
         sprite_rim_ = RenderSpriteRimSpec{};
         hd2d_camera_morph_.morph_rim = false;
         hd2d_camera_morph_.target_rim = RenderSpriteRimSpec{};
-        if (!hd2d_camera_morph_.morph_camera) {
+        if (!hd2d_camera_morph_.morph_camera && !hd2d_camera_morph_.morph_dof_bloom) {
+            hd2d_camera_morph_ = Hd2dCameraMorphState{};
+        }
+    }
+    void reset_dof_bloom() noexcept {
+        dof_bloom_ = RenderDofBloomSpec{};
+        hd2d_camera_morph_.morph_dof_bloom = false;
+        hd2d_camera_morph_.start_dof_bloom = PackedDofBloomSpec{};
+        hd2d_camera_morph_.target_dof_bloom = RenderDofBloomSpec{};
+        if (!hd2d_camera_morph_.morph_camera && !hd2d_camera_morph_.morph_rim) {
             hd2d_camera_morph_ = Hd2dCameraMorphState{};
         }
     }
     const RenderSpriteRimSpec& sprite_rim() const noexcept { return sprite_rim_; }
+    const RenderDofBloomSpec& dof_bloom() const noexcept { return dof_bloom_; }
     const RenderPerspectiveCameraSpec& hd2d_camera() const noexcept { return hd2d_camera_; }
     const Hd2dCameraMorphState& hd2d_camera_morph() const noexcept { return hd2d_camera_morph_; }
     Hd2dCameraMorphSummary hd2d_camera_morph_summary() const noexcept;
@@ -1154,6 +1295,7 @@ private:
     Hd2dCameraPresetId hd2d_camera_preset_ = Hd2dCameraPresetId::classic_flat;
     bool hd2d_camera_preset_custom_ = false;
     RenderSpriteRimSpec sprite_rim_{};
+    RenderDofBloomSpec dof_bloom_{};
     std::array<char, 48> custom_look_bundle_name_{};
     RenderLayerMask render_layers_{};
     ShaderUniformTuning shader_tuning_{};
@@ -1231,5 +1373,11 @@ static_assert(std::is_trivially_copyable<RenderSpriteRimSpec>::value &&
 static_assert(std::is_trivially_copyable<PackedSpriteRimSpec>::value &&
                   sizeof(PackedSpriteRimSpec) <= 20u,
     "PackedSpriteRimSpec must remain trivially copyable and <= 20B");
+static_assert(std::is_trivially_copyable<RenderDofBloomSpec>::value &&
+                  sizeof(RenderDofBloomSpec) <= 24u,
+    "RenderDofBloomSpec must remain trivially copyable and <= 24B");
+static_assert(std::is_trivially_copyable<PackedDofBloomSpec>::value &&
+                  sizeof(PackedDofBloomSpec) <= 8u,
+    "PackedDofBloomSpec must remain trivially copyable and <= 8B");
 
 } // namespace captain

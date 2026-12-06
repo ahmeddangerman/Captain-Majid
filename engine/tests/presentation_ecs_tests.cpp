@@ -1439,6 +1439,81 @@ void test_sprint17_wave_c_timed_rim_softness_morph_and_lockout() {
         "Sprint 17 C Classic Original cancels active rim morph and restores baseline digest");
 }
 
+void test_sprint18_wave_a_dof_bloom_pod_morph_and_lockout() {
+    static_assert(std::is_trivially_copyable<RenderDofBloomSpec>::value &&
+                      sizeof(RenderDofBloomSpec) <= 24u,
+        "RenderDofBloomSpec must remain trivially copyable and <= 24B");
+    static_assert(std::is_trivially_copyable<PackedDofBloomSpec>::value &&
+                      sizeof(PackedDofBloomSpec) <= 8u,
+        "PackedDofBloomSpec must remain trivially copyable and <= 8B");
+    static_assert(std::is_trivially_copyable<RenderPerspectiveCameraSpec>::value &&
+                      sizeof(RenderPerspectiveCameraSpec) <= 48u,
+        "RenderPerspectiveCameraSpec must remain trivially copyable and <= 48B");
+    static_assert(std::is_trivially_copyable<Hd2dCameraMorphState>::value &&
+                      sizeof(Hd2dCameraMorphState) <= 128u,
+        "Hd2dCameraMorphState must remain trivially copyable and <= 128B");
+
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    const std::uint64_t baseline = PresentationEcsWorld::baseline_fx_scene_digest();
+    check(!is_dof_bloom_active(ecs->dof_bloom()) &&
+          std::abs(ecs->dof_bloom().focal_y - 0.50f) < 1e-5f &&
+          std::abs(ecs->dof_bloom().focal_band - 1.00f) < 1e-5f &&
+          std::abs(ecs->dof_bloom().bloom_threshold - 0.78f) < 1e-5f &&
+          std::abs(ecs->dof_bloom().bloom_knee - 0.15f) < 1e-5f &&
+          ecs->compute_fx_scene_digest() == baseline,
+        "Sprint 18 A neutral RenderDofBloomSpec matches baseline FX digest");
+
+    RenderDofBloomSpec db{};
+    db.focal_y = 0.25f;
+    db.focal_band = 0.18f;
+    db.bloom_threshold = 0.42f;
+    db.bloom_knee = 0.36f;
+    ecs->set_dof_bloom(db, true, 12u);
+    check(ecs->hd2d_camera_morph().active &&
+          ecs->hd2d_camera_morph().morph_dof_bloom &&
+          ecs->hd2d_camera_morph().morph_frames_total == 12u,
+        "Sprint 18 A timed set_dof_bloom arms smoothstep morph cleanly");
+
+    for (int f = 0; f < 6; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    const std::uint64_t mid_digest = ecs->compute_fx_scene_digest();
+    check(ecs->hd2d_camera_morph().active &&
+          ecs->dof_bloom().focal_y > 0.26f && ecs->dof_bloom().focal_y < 0.49f &&
+          ecs->dof_bloom().focal_band > 0.20f && ecs->dof_bloom().focal_band < 0.95f &&
+          ecs->dof_bloom().bloom_threshold > 0.43f && ecs->dof_bloom().bloom_threshold < 0.77f &&
+          ecs->dof_bloom().bloom_knee > 0.16f && ecs->dof_bloom().bloom_knee < 0.35f &&
+          mid_digest != baseline,
+        "Sprint 18 A mid-morph smoothstep interpolates focal_y, focal_band, bloom_threshold, bloom_knee");
+
+    for (int f = 0; f < 6; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    check(!ecs->hd2d_camera_morph().active &&
+          std::abs(ecs->dof_bloom().focal_y - 0.25f) < 1e-4f &&
+          std::abs(ecs->dof_bloom().focal_band - 0.18f) < 1e-4f &&
+          std::abs(ecs->dof_bloom().bloom_threshold - 0.42f) < 1e-4f &&
+          std::abs(ecs->dof_bloom().bloom_knee - 0.36f) < 1e-4f &&
+          ecs->compute_fx_scene_digest() != mid_digest,
+        "Sprint 18 A morph settles accurately onto target RenderDofBloomSpec");
+
+    ecs->reset_dof_bloom();
+    check(!is_dof_bloom_active(ecs->dof_bloom()) &&
+          ecs->compute_fx_scene_digest() == baseline,
+        "Sprint 18 A reset_dof_bloom restores neutral defaults and baseline digest");
+
+    ecs->set_dof_bloom(db, true);
+    ecs->set_dof_bloom(RenderDofBloomSpec{}, false);
+    check(is_dof_bloom_active(ecs->dof_bloom()),
+        "Sprint 18 A set_dof_bloom(!allow_rebirth_fx) is strict no-op");
+    MatchRuntimeState st{};
+    ecs->sync_from_simulation(st, {}, 1.0f / 60.0f, false);
+    check(!is_dof_bloom_active(ecs->dof_bloom()) &&
+          !ecs->hd2d_camera_morph().active &&
+          ecs->compute_fx_scene_digest() == baseline,
+        "Sprint 18 A Classic Original lockout resets RenderDofBloomSpec to neutral defaults");
+}
+
 } // namespace
 
 int main() {
@@ -1466,6 +1541,7 @@ int main() {
         test_sprint17_wave_a_shadow_softness_and_ambient_contrast();
         test_sprint17_wave_b_sprite_rim_pod_and_lockout();
         test_sprint17_wave_c_timed_rim_softness_morph_and_lockout();
+        test_sprint18_wave_a_dof_bloom_pod_morph_and_lockout();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

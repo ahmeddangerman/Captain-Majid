@@ -2219,6 +2219,89 @@ void test_sprint17_wave_d_lookdev_bundle_roundtrip() {
     }
 }
 
+void test_sprint18_wave_a_dof_bloom_look_bundle_roundtrip() {
+    static_assert(sizeof(RenderDofBloomSpec) <= 24u, "RenderDofBloomSpec must stay <= 24B");
+    static_assert(sizeof(RenderPerspectiveCameraSpec) <= 48u, "RenderPerspectiveCameraSpec must stay <= 48B");
+    static_assert(sizeof(Hd2dCameraMorphState) <= 128u, "Hd2dCameraMorphState must stay <= 128B");
+    static_assert(sizeof(BossEventRule) <= 320u, "BossEventRule must stay <= 320B");
+    static_assert(sizeof(PitchTriggerZone) <= 192u, "PitchTriggerZone must stay <= 192B");
+
+    const char* pack = R"({
+        "schema_version": 1,
+        "hd2d_look_bundle": {
+            "name": "tilt_bloom_match_look",
+            "hd2d_camera_preset": "hd2d_diorama",
+            "hd2d_camera": {
+                "dof_strength": 0.80,
+                "shadow_softness": 0.72,
+                "ambient_contrast": 1.24
+            },
+            "dof_bloom": {
+                "focal_y": 0.28,
+                "focal_band": 0.22,
+                "bloom_threshold": 0.45,
+                "bloom_knee": 0.34,
+                "morph_frames": 10
+            },
+            "sprite_rim": {
+                "intensity": 0.68,
+                "angle_deg": 75.0
+            }
+        },
+        "rules": []
+    })";
+
+    auto rules = std::make_unique<std::array<BossEventRule, kMaxBossEventRules>>();
+    std::size_t rcount = 0u;
+    auto zones = std::make_unique<PitchTriggerZoneTable>();
+    auto scene = std::make_unique<BossEventPackSceneSummary>();
+    std::string err;
+    check(parse_boss_event_rules_json(pack, *rules, rcount, nullptr, nullptr, zones.get(), scene.get(), err) &&
+          scene->has_look_bundle &&
+          scene->look_bundle_name == "tilt_bloom_match_look" &&
+          scene->has_dof_bloom &&
+          scene->hd2d_camera_morph_frames == 10u &&
+          std::abs(scene->dof_bloom.focal_y - 0.28f) < 1e-4f &&
+          std::abs(scene->dof_bloom.focal_band - 0.22f) < 1e-4f &&
+          std::abs(scene->dof_bloom.bloom_threshold - 0.45f) < 1e-4f &&
+          std::abs(scene->dof_bloom.bloom_knee - 0.34f) < 1e-4f,
+        "Sprint 18 A parses hd2d_look_bundle with dof_bloom cleanly");
+
+    auto disp = std::make_unique<BossEventRuleDispatcher>();
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    ecs->set_hd2d_camera_and_sprite_rim(
+        &scene->hd2d_camera, &scene->sprite_rim, true, 0u, &scene->dof_bloom);
+    ecs->set_look_bundle_name(scene->look_bundle_name, true);
+    const std::string exported = serialize_boss_event_pack_json(*disp, *ecs);
+
+    auto scene2 = std::make_unique<BossEventPackSceneSummary>();
+    std::string rerr;
+    check(parse_boss_event_rules_json(exported, *rules, rcount, nullptr, nullptr, zones.get(), scene2.get(), rerr) &&
+          scene2->has_dof_bloom &&
+          std::abs(scene2->dof_bloom.focal_y - 0.28f) < 1e-4f &&
+          std::abs(scene2->dof_bloom.focal_band - 0.22f) < 1e-4f &&
+          std::abs(scene2->dof_bloom.bloom_threshold - 0.45f) < 1e-4f &&
+          std::abs(scene2->dof_bloom.bloom_knee - 0.34f) < 1e-4f,
+        "Sprint 18 A serialize/parse round-trips dof_bloom inside hd2d_look_bundle losslessly");
+
+    const char* bad_packs[] = {
+        "{\"schema_version\":1,\"dof_bloom\":{},\"rules\":[]}",
+        "{\"schema_version\":1,\"dof_bloom\":{\"focal_y\":0.95},\"rules\":[]}",
+        "{\"schema_version\":1,\"dof_bloom\":{\"focal_band\":0.05},\"rules\":[]}",
+        "{\"schema_version\":1,\"dof_bloom\":{\"bloom_threshold\":0.20},\"rules\":[]}",
+        "{\"schema_version\":1,\"dof_bloom\":{\"bloom_knee\":0.60},\"rules\":[]}",
+        "{\"schema_version\":1,\"dof_bloom\":{\"bogus\":1},\"rules\":[]}",
+        "{\"schema_version\":1,\"dof_bloom\":{\"focal_y\":0.20},\"hd2d_look_bundle\":{\"dof_bloom\":{\"focal_y\":0.80}},\"rules\":[]}"
+    };
+    for (const char* bad : bad_packs) {
+        std::string berr;
+        check(!parse_boss_event_rules_json(bad, *rules, rcount, nullptr, nullptr, zones.get(), scene2.get(), berr) &&
+              !berr.empty() &&
+              std::abs(scene2->dof_bloom.focal_y - 0.28f) < 1e-4f,
+            "Sprint 18 A atomically rejects out-of-range or conflicting dof_bloom bundles");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2248,6 +2331,7 @@ int main() {
         test_sprint17_wave_b_sprite_rim_scene_roundtrip();
         test_sprint17_wave_c_rule_zone_sprite_rim_morph_roundtrip();
         test_sprint17_wave_d_lookdev_bundle_roundtrip();
+        test_sprint18_wave_a_dof_bloom_look_bundle_roundtrip();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

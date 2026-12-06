@@ -40,7 +40,8 @@ enum class RenderCommandType : std::uint8_t {
     draw_shockwave_ring = 10,
     set_custom_uniforms = 11,
     set_perspective_camera = 12,
-    set_sprite_rim = 13
+    set_sprite_rim = 13,
+    set_dof_bloom = 14
 };
 
 struct RenderClearPayload {
@@ -198,6 +199,7 @@ struct RenderCommand {
         RenderCustomUniformsPayload custom_uniforms;
         RenderPerspectiveCameraSpec perspective_camera;
         RenderSpriteRimSpec sprite_rim;
+        RenderDofBloomSpec dof_bloom;
     };
 
     RenderCommand() noexcept : clear{} {}
@@ -234,6 +236,7 @@ public:
     bool push_custom_uniforms(const RenderCustomUniformsPayload& uniforms) noexcept;
     bool push_perspective_camera(const RenderPerspectiveCameraSpec& spec) noexcept;
     bool push_sprite_rim(const RenderSpriteRimSpec& spec) noexcept;
+    bool push_dof_bloom(const RenderDofBloomSpec& spec) noexcept;
 
     std::size_t command_count() const noexcept { return total_count_; }
     std::size_t chunk_count() const noexcept { return chunk_count_; }
@@ -303,6 +306,7 @@ public:
     virtual std::uint64_t compiled_shader_count() const noexcept = 0;
     virtual std::size_t last_hd2d_shadow_count() const noexcept { return 0u; }
     virtual RenderSpriteRimSpec last_sprite_rim() const noexcept { return RenderSpriteRimSpec{}; }
+    virtual RenderDofBloomSpec last_dof_bloom() const noexcept { return RenderDofBloomSpec{}; }
 };
 
 class SoftwareRenderBackend final : public IRenderBackend {
@@ -342,6 +346,9 @@ public:
     RenderSpriteRimSpec last_sprite_rim() const noexcept override {
         return last_sprite_rim_;
     }
+    RenderDofBloomSpec last_dof_bloom() const noexcept override {
+        return last_dof_bloom_;
+    }
 
 private:
     void apply_lighting_and_particles(
@@ -360,6 +367,7 @@ private:
     ClassicPixelFormat format_ = ClassicPixelFormat::rgba8888;
     ClassicRgbaSurface surface_{};
     ClassicRgbaSurface post_surface_{};
+    ClassicRgbaSurface fx_scratch_surface_{};
     std::vector<ClassicRgbaColor> lighting_row_scratch_{};
     std::vector<const RenderCommand*> hd2d_sprite_scratch_{};
     bool post_surface_active_ = false;
@@ -368,6 +376,7 @@ private:
     RenderPerspectiveCameraSpec last_perspective_camera_{};
     std::size_t last_hd2d_shadow_count_ = 0u;
     RenderSpriteRimSpec last_sprite_rim_{};
+    RenderDofBloomSpec last_dof_bloom_{};
 };
 
 // Minimal OpenGL 3.3 Core function table allowing runtime probing or deterministic unit-test injection.
@@ -502,6 +511,9 @@ public:
     RenderSpriteRimSpec last_sprite_rim() const noexcept override {
         return fallback_active_ ? software_backend_.last_sprite_rim() : last_sprite_rim_;
     }
+    RenderDofBloomSpec last_dof_bloom() const noexcept override {
+        return fallback_active_ ? software_backend_.last_dof_bloom() : last_dof_bloom_;
+    }
 
 private:
     bool compile_all_pipelines();
@@ -557,6 +569,7 @@ private:
     RenderPerspectiveCameraSpec last_perspective_camera_{};
     std::size_t last_hd2d_shadow_count_ = 0u;
     RenderSpriteRimSpec last_sprite_rim_{};
+    RenderDofBloomSpec last_dof_bloom_{};
 };
 
 std::unique_ptr<IRenderBackend> create_render_backend(RenderBackendKind preferred_kind);
@@ -580,6 +593,9 @@ static_assert(std::is_trivially_copyable<RenderHorizonFogColor>::value &&
 static_assert(std::is_trivially_copyable<RenderSpriteRimSpec>::value &&
                   sizeof(RenderSpriteRimSpec) <= 24u,
     "RenderSpriteRimSpec must remain trivially copyable and <= 24B");
+static_assert(std::is_trivially_copyable<RenderDofBloomSpec>::value &&
+                  sizeof(RenderDofBloomSpec) <= 24u,
+    "RenderDofBloomSpec must remain trivially copyable and <= 24B");
 static_assert(std::is_trivially_copyable<RenderSpotLightPayload>::value &&
                   sizeof(RenderSpotLightPayload) <= 64u,
     "RenderSpotLightPayload must remain trivially copyable and <= 64B");

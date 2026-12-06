@@ -167,6 +167,7 @@ struct SupervisoryTelemetrySnapshot {
     bool hd2d_camera_preset_custom = false;
     std::uint32_t hd2d_shadow_count = 0u;
     RenderSpriteRimSpec sprite_rim{};
+    RenderDofBloomSpec dof_bloom{};
 };
 
 SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
@@ -307,6 +308,8 @@ struct SupervisoryCommand {
     bool has_hd2d_camera = true;
     bool has_sprite_rim = false;
     RenderSpriteRimSpec sprite_rim{};
+    bool has_dof_bloom = false;
+    RenderDofBloomSpec dof_bloom{};
     bool has_look_bundle_name = false;
     std::array<char, 48> look_bundle_name{};
 };

@@ -380,7 +380,19 @@ std::string emit_hd2d_postprocess_fragment_shader(const ClassicShaderPreset& pre
             "uniform vec3 uHd2dHorizonFogColor = vec3(0.76, 0.84, 0.94);\n"
             "uniform float uHd2dGroundShadowStrength = 0.0;\n"
             "uniform float uHd2dShadowSoftness = 0.0;\n"
-            "uniform float uHd2dAmbientContrast = 1.0;\n\n" +
+            "uniform float uHd2dAmbientContrast = 1.0;\n"
+            "uniform float uHd2dFocalY = 0.50;\n"
+            "uniform float uHd2dFocalBand = 1.00;\n"
+            "uniform float uHd2dBloomThreshold = 0.78;\n"
+            "uniform float uHd2dBloomKnee = 0.15;\n\n"
+            "vec3 evalSoftBloomTap(vec3 c, float thresh, float knee) {\n"
+            "    float br = max(c.r, max(c.g, c.b));\n"
+            "    float soft = clamp(br - thresh + knee, 0.0, 2.0 * knee);\n"
+            "    soft = (knee > 0.0001) ? ((soft * soft) / (4.0 * knee)) : 0.0;\n"
+            "    float contrib = max(soft, br - thresh);\n"
+            "    float w = clamp(contrib / max(br, 0.0001), 0.0, 1.0);\n"
+            "    return c * w;\n"
+            "}\n\n" +
                 emit_hd2d_ground_shadow_shader_chunk() +
                 emit_hd2d_sprite_rim_shader_chunk());
     }
@@ -403,9 +415,42 @@ std::string emit_hd2d_postprocess_fragment_shader(const ClassicShaderPreset& pre
             "        }\n"
             "    }\n"
             "    if (uHd2dDofStrength > 0.0001) {\n"
-            "        float focalY = clamp((uHd2dDofFocalDistance - 50.0) / 450.0, 0.0, 1.0);\n"
-            "        hd2dFocalDiff = abs(uv.y - focalY);\n"
+            "        bool useCustomFocal = abs(uHd2dFocalY - 0.50) > 0.0001 || abs(uHd2dDofFocalDistance - 180.0) <= 0.0001;\n"
+            "        float focalY = useCustomFocal\n"
+            "            ? clamp(uHd2dFocalY, 0.15, 0.85)\n"
+            "            : clamp((uHd2dDofFocalDistance - 50.0) / 450.0, 0.0, 1.0);\n"
+            "        float halfBand = clamp(uHd2dFocalBand, 0.10, 1.00) * 0.22;\n"
+            "        hd2dFocalDiff = max(0.0, abs(uv.y - focalY) - halfBand);\n"
             "        hd2dBlurRadius = clamp(hd2dFocalDiff * 2.2, 0.0, 1.0) * clamp(uHd2dDofStrength, 0.0, 1.0) * 3.0;\n"
+            "    }\n");
+    }
+    const std::string_view bloom_block =
+        "    if (uBloomStrength > 0.0) {\n"
+        "        vec2 texel = 1.0 / max(uSourceSize, vec2(1.0));\n"
+        "        vec3 halo = 0.25 * (\n"
+        "            texture(uTexture, clamp(crispUv + vec2(texel.x, 0.0), 0.0, 1.0)).rgb +\n"
+        "            texture(uTexture, clamp(crispUv - vec2(texel.x, 0.0), 0.0, 1.0)).rgb +\n"
+        "            texture(uTexture, clamp(crispUv + vec2(0.0, texel.y), 0.0, 1.0)).rgb +\n"
+        "            texture(uTexture, clamp(crispUv - vec2(0.0, texel.y), 0.0, 1.0)).rgb);\n"
+        "        col += halo * (uBloomStrength * 0.35);\n"
+        "    }\n";
+    const std::size_t pos_bloom = src.find(bloom_block);
+    if (pos_bloom != std::string::npos) {
+        src.replace(
+            pos_bloom,
+            bloom_block.size(),
+            "    bool hd2dBloomCustom = abs(uHd2dBloomThreshold - 0.78) > 0.0001 || abs(uHd2dBloomKnee - 0.15) > 0.0001;\n"
+            "    float effBloom = (uBloomStrength > 0.0) ? uBloomStrength : (hd2dBloomCustom ? 0.45 : 0.0);\n"
+            "    if (effBloom > 0.0) {\n"
+            "        vec2 texel = 1.0 / max(uSourceSize, vec2(1.0));\n"
+            "        float bThresh = clamp(uHd2dBloomThreshold, 0.35, 1.00);\n"
+            "        float bKnee = clamp(uHd2dBloomKnee, 0.00, 0.50);\n"
+            "        vec3 b0 = evalSoftBloomTap(texture(uTexture, clamp(crispUv + vec2(texel.x, 0.0), 0.0, 1.0)).rgb, bThresh, bKnee);\n"
+            "        vec3 b1 = evalSoftBloomTap(texture(uTexture, clamp(crispUv - vec2(texel.x, 0.0), 0.0, 1.0)).rgb, bThresh, bKnee);\n"
+            "        vec3 b2 = evalSoftBloomTap(texture(uTexture, clamp(crispUv + vec2(0.0, texel.y), 0.0, 1.0)).rgb, bThresh, bKnee);\n"
+            "        vec3 b3 = evalSoftBloomTap(texture(uTexture, clamp(crispUv - vec2(0.0, texel.y), 0.0, 1.0)).rgb, bThresh, bKnee);\n"
+            "        vec3 halo = 0.25 * (b0 + b1 + b2 + b3);\n"
+            "        col = clamp(col + halo * (effBloom * 0.35), 0.0, 1.0);\n"
             "    }\n");
     }
     const std::size_t pos_col = src.find(col_base_line);
@@ -1125,6 +1170,7 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
     RenderCustomUniformsPayload custom_uniforms{};
     RenderPerspectiveCameraSpec perspective_cam{};
     RenderSpriteRimSpec sprite_rim{};
+    RenderDofBloomSpec dof_bloom{};
     bool has_custom_uniforms = false;
     struct GpuRimSpriteBox {
         float u = 0.0f;
@@ -1154,6 +1200,8 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
             perspective_cam = sanitize_render_perspective_camera(cmd.perspective_camera);
         } else if (cmd.type == RenderCommandType::set_sprite_rim) {
             sprite_rim = sanitize_render_sprite_rim(cmd.sprite_rim);
+        } else if (cmd.type == RenderCommandType::set_dof_bloom) {
+            dof_bloom = sanitize_render_dof_bloom(cmd.dof_bloom);
         } else if (cmd.type == RenderCommandType::draw_sprite_quad) {
             if (rim_box_count < rim_boxes.size() && width_ > 0 && height_ > 0) {
                 const float inv_w = 1.0f / static_cast<float>(width_);
@@ -1206,6 +1254,7 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
     last_perspective_camera_ = perspective_cam;
     last_hd2d_shadow_count_ = billboard_shadow_count;
     last_sprite_rim_ = sprite_rim;
+    last_dof_bloom_ = dof_bloom;
 
     // Upload bottom-up RGBA base scene so OpenGL texture UV (0,0)=bottom-left matches FBO orientation.
     const std::vector<std::uint8_t> rgba_upload = software_backend_.raw_surface().to_rgba_bytes(true);
@@ -1349,6 +1398,10 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
     set_opt_f("uHd2dGroundShadowStrength", perspective_cam.ground_shadow_strength);
     set_opt_f("uHd2dShadowSoftness", perspective_cam.shadow_softness);
     set_opt_f("uHd2dAmbientContrast", perspective_cam.ambient_contrast);
+    set_opt_f("uHd2dFocalY", dof_bloom.focal_y);
+    set_opt_f("uHd2dFocalBand", dof_bloom.focal_band);
+    set_opt_f("uHd2dBloomThreshold", dof_bloom.bloom_threshold);
+    set_opt_f("uHd2dBloomKnee", dof_bloom.bloom_knee);
     if (gl_.glGetUniformLocation && gl_.glUniform1i) {
         const int shadow_cnt_loc = gl_.glGetUniformLocation(active_post_prog, "uHd2dShadowCount");
         if (shadow_cnt_loc >= 0) {

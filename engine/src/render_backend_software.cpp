@@ -204,6 +204,122 @@ void apply_sprite_rim_on_surface(
     }
 }
 
+void apply_tilt_shift_dof_on_surface(
+    ClassicRgbaSurface& surface,
+    ClassicRgbaSurface& scratch,
+    const RenderPerspectiveCameraSpec& cam,
+    const RenderDofBloomSpec& raw_db) noexcept {
+    if (cam.dof_strength <= 0.0001f || surface.empty() ||
+        scratch.pixels.size() != surface.pixels.size()) {
+        return;
+    }
+    const RenderDofBloomSpec db = sanitize_render_dof_bloom(raw_db);
+    std::memcpy(scratch.pixels.data(), surface.pixels.data(), surface.pixels.size());
+    const int w = surface.width;
+    const int h = surface.height;
+    const float inv_h = (h > 0) ? (1.0f / static_cast<float>(h)) : 0.0f;
+    const bool use_custom_focal =
+        std::fabs(db.focal_y - kHd2dDefaultFocalY) > 0.0001f ||
+        std::fabs(cam.dof_focal_distance - 180.0f) <= 0.0001f;
+    const float focal_y = use_custom_focal
+        ? std::clamp(db.focal_y, kHd2dMinFocalY, kHd2dMaxFocalY)
+        : std::clamp((cam.dof_focal_distance - 50.0f) / 450.0f, 0.0f, 1.0f);
+    const float half_band = std::clamp(db.focal_band, kHd2dMinFocalBand, kHd2dMaxFocalBand) * 0.22f;
+    const float strength = std::clamp(cam.dof_strength, 0.0f, 1.0f);
+
+    for (int y = 0; y < h; ++y) {
+        const float uv_y = 1.0f - (static_cast<float>(y) + 0.5f) * inv_h;
+        const float focal_diff = std::max(0.0f, std::fabs(uv_y - focal_y) - half_band);
+        const float blur_radius = std::clamp(focal_diff * 2.2f, 0.0f, 1.0f) * strength * 3.0f;
+        if (blur_radius <= 0.05f) {
+            continue;
+        }
+        const int step = std::max(1, static_cast<int>(std::round(blur_radius)));
+        const float t = std::clamp((focal_diff - 0.03f) / (0.45f - 0.03f), 0.0f, 1.0f);
+        const float smooth_t = t * t * (3.0f - 2.0f * t);
+        const float blend = std::clamp(strength * smooth_t, 0.0f, 1.0f);
+        const int ym = std::max(0, y - step);
+        const int yp = std::min(h - 1, y + step);
+        for (int x = 0; x < w; ++x) {
+            const int xm = std::max(0, x - step);
+            const int xp = std::min(w - 1, x + step);
+            const ClassicRgbaColor c0 = scratch.get_pixel(x, y);
+            const ClassicRgbaColor cxp = scratch.get_pixel(xp, y);
+            const ClassicRgbaColor cxm = scratch.get_pixel(xm, y);
+            const ClassicRgbaColor cyp = scratch.get_pixel(x, yp);
+            const ClassicRgbaColor cym = scratch.get_pixel(x, ym);
+            const float tap_r = 0.20f * static_cast<float>(c0.r + cxp.r + cxm.r + cyp.r + cym.r);
+            const float tap_g = 0.20f * static_cast<float>(c0.g + cxp.g + cxm.g + cyp.g + cym.g);
+            const float tap_b = 0.20f * static_cast<float>(c0.b + cxp.b + cxm.b + cyp.b + cym.b);
+            const float out_r = static_cast<float>(c0.r) + (tap_r - static_cast<float>(c0.r)) * blend;
+            const float out_g = static_cast<float>(c0.g) + (tap_g - static_cast<float>(c0.g)) * blend;
+            const float out_b = static_cast<float>(c0.b) + (tap_b - static_cast<float>(c0.b)) * blend;
+            surface.set_pixel(x, y, ClassicRgbaColor{clamp_u8(out_r), clamp_u8(out_g), clamp_u8(out_b), c0.a});
+        }
+    }
+}
+
+void apply_soft_threshold_bloom_on_surface(
+    ClassicRgbaSurface& surface,
+    ClassicRgbaSurface& scratch,
+    float bloom_strength,
+    const RenderDofBloomSpec& raw_db) noexcept {
+    if (surface.empty() || scratch.pixels.size() != surface.pixels.size()) {
+        return;
+    }
+    const RenderDofBloomSpec db = sanitize_render_dof_bloom(raw_db);
+    const bool custom_hdr =
+        std::fabs(db.bloom_threshold - kHd2dDefaultBloomThreshold) > 0.0001f ||
+        std::fabs(db.bloom_knee - kHd2dDefaultBloomKnee) > 0.0001f;
+    const float eff_bloom = (bloom_strength > 0.0f) ? bloom_strength : (custom_hdr ? 0.45f : 0.0f);
+    if (eff_bloom <= 0.0f) {
+        return;
+    }
+    std::memcpy(scratch.pixels.data(), surface.pixels.data(), surface.pixels.size());
+    const int w = surface.width;
+    const int h = surface.height;
+    const float thresh = std::clamp(db.bloom_threshold, kHd2dMinBloomThreshold, kHd2dMaxBloomThreshold);
+    const float knee = std::clamp(db.bloom_knee, kHd2dMinBloomKnee, kHd2dMaxBloomKnee);
+    const float gain = eff_bloom * 0.35f * 0.25f;
+
+    auto eval_tap = [thresh, knee](const ClassicRgbaColor& px, float& out_r, float& out_g, float& out_b) noexcept {
+        const float cr = static_cast<float>(px.r) / 255.0f;
+        const float cg = static_cast<float>(px.g) / 255.0f;
+        const float cb = static_cast<float>(px.b) / 255.0f;
+        const float br = std::max(cr, std::max(cg, cb));
+        float soft = std::clamp(br - thresh + knee, 0.0f, 2.0f * knee);
+        soft = (knee > 0.0001f) ? ((soft * soft) / (4.0f * knee)) : 0.0f;
+        const float contrib = std::max(soft, br - thresh);
+        const float weight = std::clamp(contrib / std::max(br, 0.0001f), 0.0f, 1.0f);
+        out_r += static_cast<float>(px.r) * weight;
+        out_g += static_cast<float>(px.g) * weight;
+        out_b += static_cast<float>(px.b) * weight;
+    };
+
+    for (int y = 0; y < h; ++y) {
+        const int ym = std::max(0, y - 1);
+        const int yp = std::min(h - 1, y + 1);
+        for (int x = 0; x < w; ++x) {
+            const int xm = std::max(0, x - 1);
+            const int xp = std::min(w - 1, x + 1);
+            const ClassicRgbaColor c = scratch.get_pixel(x, y);
+            float hr = 0.0f;
+            float hg = 0.0f;
+            float hb = 0.0f;
+            eval_tap(scratch.get_pixel(xp, y), hr, hg, hb);
+            eval_tap(scratch.get_pixel(xm, y), hr, hg, hb);
+            eval_tap(scratch.get_pixel(x, yp), hr, hg, hb);
+            eval_tap(scratch.get_pixel(x, ym), hr, hg, hb);
+            surface.set_pixel(x, y, ClassicRgbaColor{
+                clamp_u8(static_cast<float>(c.r) + hr * gain),
+                clamp_u8(static_cast<float>(c.g) + hg * gain),
+                clamp_u8(static_cast<float>(c.b) + hb * gain),
+                c.a
+            });
+        }
+    }
+}
+
 void draw_ground_shadow_on_surface(
     ClassicRgbaSurface& surface,
     const RenderBillboardShadowSpec& shadow,
@@ -503,6 +619,13 @@ bool RenderCommandList::push_sprite_rim(const RenderSpriteRimSpec& spec) noexcep
     return push(cmd);
 }
 
+bool RenderCommandList::push_dof_bloom(const RenderDofBloomSpec& spec) noexcept {
+    RenderCommand cmd;
+    cmd.type = RenderCommandType::set_dof_bloom;
+    cmd.dof_bloom = sanitize_render_dof_bloom(spec);
+    return push(cmd);
+}
+
 void populate_render_commands(
     const PresentationEcsWorld& ecs,
     RenderCommandList& out_commands,
@@ -530,6 +653,9 @@ void populate_render_commands(
     }
     if (is_sprite_rim_active(ecs.sprite_rim())) {
         out_commands.push_sprite_rim(ecs.sprite_rim());
+    }
+    if (is_dof_bloom_active(ecs.dof_bloom())) {
+        out_commands.push_dof_bloom(ecs.dof_bloom());
     }
     out_commands.push_environment_lighting(env);
 
@@ -729,6 +855,7 @@ bool SoftwareRenderBackend::initialize(int width, int height, ClassicPixelFormat
     height_ = height;
     format_ = format;
     surface_ = ClassicRgbaSurface::create(width, height, format);
+    fx_scratch_surface_ = ClassicRgbaSurface::create(width, height, format);
     lighting_row_scratch_.assign(static_cast<std::size_t>(width), ClassicRgbaColor{});
     post_surface_active_ = false;
     return !surface_.empty();
@@ -972,6 +1099,7 @@ bool SoftwareRenderBackend::execute_base_geometry_only(const RenderCommandList& 
     last_perspective_camera_ = RenderPerspectiveCameraSpec{};
     last_hd2d_shadow_count_ = 0u;
     last_sprite_rim_ = RenderSpriteRimSpec{};
+    last_dof_bloom_ = RenderDofBloomSpec{};
     return true;
 }
 
@@ -1065,6 +1193,7 @@ bool SoftwareRenderBackend::execute_base_geometry_sorted_hd2d(
     last_perspective_camera_ = cam;
     last_hd2d_shadow_count_ = total_shadows;
     last_sprite_rim_ = cmd_rim;
+    last_dof_bloom_ = RenderDofBloomSpec{};
     return true;
 }
 
@@ -1079,12 +1208,15 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
     RenderCustomUniformsPayload custom_uniforms{};
     RenderPerspectiveCameraSpec perspective_cam{};
     RenderSpriteRimSpec sprite_rim{};
+    RenderDofBloomSpec dof_bloom{};
     bool has_custom_uniforms = false;
     commands.for_each([&](const RenderCommand& cmd) {
         if (cmd.type == RenderCommandType::set_perspective_camera) {
             perspective_cam = sanitize_render_perspective_camera(cmd.perspective_camera);
         } else if (cmd.type == RenderCommandType::set_sprite_rim) {
             sprite_rim = sanitize_render_sprite_rim(cmd.sprite_rim);
+        } else if (cmd.type == RenderCommandType::set_dof_bloom) {
+            dof_bloom = sanitize_render_dof_bloom(cmd.dof_bloom);
         }
     });
     const bool hd2d_sorted =
@@ -1130,6 +1262,7 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
                 break;
             case RenderCommandType::set_perspective_camera:
             case RenderCommandType::set_sprite_rim:
+            case RenderCommandType::set_dof_bloom:
                 break;
             case RenderCommandType::add_point_light:
                 if (lights.size() < kMaxGpuPointLights) {
@@ -1155,6 +1288,7 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
     last_custom_uniforms_ = custom_uniforms;
     last_perspective_camera_ = perspective_cam;
     last_sprite_rim_ = sprite_rim;
+    last_dof_bloom_ = dof_bloom;
 
     apply_lighting_and_particles(
         env,
@@ -1166,11 +1300,16 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
         particles.size(),
         cam_x,
         cam_y);
+    apply_tilt_shift_dof_on_surface(surface_, fx_scratch_surface_, perspective_cam, dof_bloom);
+    apply_soft_threshold_bloom_on_surface(
+        surface_, fx_scratch_surface_, shader_preset_.bloom_strength, dof_bloom);
 
-    if (preset_requires_postprocess(shader_preset_)) {
+    ClassicShaderPreset post_preset = shader_preset_;
+    post_preset.bloom_strength = 0.0f;
+    if (preset_requires_postprocess(post_preset)) {
         const std::vector<std::uint8_t> src_rgba = surface_.to_rgba_bytes(false);
         std::vector<std::uint8_t> dst_rgba = apply_software_postprocess_rgba(
-            src_rgba, width_, height_, width_, height_, shader_preset_);
+            src_rgba, width_, height_, width_, height_, post_preset);
         post_surface_ = ClassicRgbaSurface::create(width_, height_, format_);
         const std::size_t pixel_count = static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_);
         if (format_ == ClassicPixelFormat::rgba8888) {

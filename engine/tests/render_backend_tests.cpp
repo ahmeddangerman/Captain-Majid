@@ -1686,6 +1686,85 @@ void test_real_hardware_gpu_opengl33_if_available() {
                       g_restore == g_pure2d,
                     "real GPU Sprint 17 D Look-Dev bundle is deterministic and restores bit-exact 2D Classic");
             }
+
+            // Sprint 18 Wave A: Live GL 3.3 Core focal-plane tilt-shift band + soft-threshold HDR bloom knee.
+            {
+                auto run_s18_dof_gpu = [&](bool push_fx, float focal_y, float focal_band) {
+                    scratch.begin_frame();
+                    RenderCommandList c(scratch);
+                    c.push_clear(ClassicRgbaColor{40u, 80u, 40u, 255u});
+                    if (push_fx) {
+                        RenderPerspectiveCameraSpec cam{};
+                        cam.dof_strength = 0.90f;
+                        RenderDofBloomSpec db{};
+                        db.focal_y = focal_y;
+                        db.focal_band = focal_band;
+                        c.push_perspective_camera(cam);
+                        c.push_dof_bloom(db);
+                    }
+                    c.push_rect(48, 18, 32, 12, ClassicRgbaColor{240u, 240u, 240u, 255u}, true, false);
+                    c.push_rect(48, 40, 32, 8, ClassicRgbaColor{240u, 240u, 240u, 255u}, true, false);
+                    c.push_rect(48, 96, 32, 12, ClassicRgbaColor{240u, 240u, 240u, 255u}, true, false);
+                    check(gpu.execute(c) && gpu.last_gl_error() == 0u && gpu.present_surface() != nullptr,
+                        "real GPU renders Sprint 18 A focal-plane tilt-shift scene");
+                    auto sum_r = [&](int y0) -> std::uint32_t {
+                        return static_cast<std::uint32_t>(gpu.present_surface()->get_pixel(64, y0).r) +
+                               static_cast<std::uint32_t>(gpu.present_surface()->get_pixel(64, y0 + 1).r) +
+                               static_cast<std::uint32_t>(gpu.present_surface()->get_pixel(64, y0 + 2).r);
+                    };
+                    struct Res {
+                        std::uint32_t top_edge_r;
+                        std::uint32_t mid_edge_r;
+                        std::uint32_t bot_edge_r;
+                        std::vector<std::uint8_t> pixels;
+                    } out{sum_r(15), sum_r(37), sum_r(93), gpu.present_surface()->pixels};
+                    scratch.end_frame();
+                    return out;
+                };
+                const auto base_dof = run_s18_dof_gpu(false, 0.50f, 1.00f);
+                const auto bot_focus = run_s18_dof_gpu(true, 0.20f, 0.14f);
+                const auto top_focus = run_s18_dof_gpu(true, 0.80f, 0.14f);
+                const auto band_narrow = run_s18_dof_gpu(true, 0.50f, 0.12f);
+                const auto band_wide = run_s18_dof_gpu(true, 0.50f, 0.90f);
+                check(bot_focus.bot_edge_r == base_dof.bot_edge_r &&
+                      bot_focus.top_edge_r > base_dof.top_edge_r &&
+                      top_focus.top_edge_r == base_dof.top_edge_r &&
+                      top_focus.bot_edge_r > base_dof.bot_edge_r &&
+                      band_narrow.mid_edge_r > base_dof.mid_edge_r &&
+                      band_wide.mid_edge_r == base_dof.mid_edge_r,
+                    "real GPU enforces uHd2dFocalY plane placement and uHd2dFocalBand sharp band width");
+
+                auto run_s18_bloom_gpu = [&](bool push_db, float thresh, float knee) {
+                    scratch.begin_frame();
+                    RenderCommandList c(scratch);
+                    c.push_clear(ClassicRgbaColor{20u, 40u, 20u, 255u});
+                    if (push_db) {
+                        RenderDofBloomSpec db{};
+                        db.bloom_threshold = thresh;
+                        db.bloom_knee = knee;
+                        c.push_dof_bloom(db);
+                    }
+                    c.push_rect(48, 48, 32, 32, ClassicRgbaColor{180u, 180u, 180u, 255u}, true, false);
+                    check(gpu.execute(c) && gpu.last_gl_error() == 0u && gpu.present_surface() != nullptr,
+                        "real GPU renders Sprint 18 A soft-threshold bloom scene");
+                    const ClassicRgbaColor halo = gpu.present_surface()->get_pixel(47, 64);
+                    std::vector<std::uint8_t> px = gpu.present_surface()->pixels;
+                    scratch.end_frame();
+                    return std::pair<ClassicRgbaColor, std::vector<std::uint8_t>>{halo, px};
+                };
+                const auto b_flat = run_s18_bloom_gpu(false, 0.78f, 0.15f);
+                const auto b_neutral = run_s18_bloom_gpu(true, 0.78f, 0.15f);
+                const auto b_hard_hi = run_s18_bloom_gpu(true, 0.78f, 0.00f);
+                const auto b_soft_knee = run_s18_bloom_gpu(true, 0.78f, 0.45f);
+                const auto b_low_thresh = run_s18_bloom_gpu(true, 0.40f, 0.00f);
+                const auto b_restore = run_s18_bloom_gpu(false, 0.78f, 0.15f);
+                check(b_neutral.second == b_flat.second &&
+                      b_restore.second == b_flat.second &&
+                      b_hard_hi.first.r == b_flat.first.r &&
+                      b_soft_knee.first.r > b_hard_hi.first.r &&
+                      b_low_thresh.first.r > b_hard_hi.first.r,
+                    "real GPU enforces uHd2dBloomThreshold/uHd2dBloomKnee soft HDR bloom and 2D classic restore");
+            }
         }
 
         std::cout << "[GPU_GL33_PASS] " << gpu.capabilities().diagnostic << "\n";
@@ -2465,6 +2544,97 @@ void test_sprint17_wave_d_lookdev_dual_backend_snapshot_parity() {
     }
 }
 
+void test_sprint18_wave_a_dof_bloom_dual_backend_parity() {
+    auto sw = std::make_unique<SoftwareRenderBackend>();
+    auto gl_fallback = std::make_unique<OpenGl33RenderBackend>();
+    check(sw->initialize(128, 128, ClassicPixelFormat::rgba8888) &&
+          gl_fallback->initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "Sprint 18 A SW and GL33 fallback backends initialize cleanly");
+
+    FrameScratchArena scratch(64u * 1024u);
+    for (IRenderBackend* be : {static_cast<IRenderBackend*>(sw.get()), static_cast<IRenderBackend*>(gl_fallback.get())}) {
+        auto eval_dof = [&](bool active, float focal_y, float focal_band) {
+            scratch.begin_frame();
+            RenderCommandList c(scratch);
+            c.push_clear(ClassicRgbaColor{40u, 80u, 40u, 255u});
+            if (active) {
+                RenderPerspectiveCameraSpec cam{};
+                cam.dof_strength = 0.90f;
+                RenderDofBloomSpec db{};
+                db.focal_y = focal_y;
+                db.focal_band = focal_band;
+                c.push_perspective_camera(cam);
+                c.push_dof_bloom(db);
+            }
+            c.push_rect(48, 18, 32, 12, ClassicRgbaColor{240u, 240u, 240u, 255u}, true, false);
+            c.push_rect(48, 40, 32, 8, ClassicRgbaColor{240u, 240u, 240u, 255u}, true, false);
+            c.push_rect(48, 96, 32, 12, ClassicRgbaColor{240u, 240u, 240u, 255u}, true, false);
+            check(be->execute(c) && be->present_surface() != nullptr,
+                "Sprint 18 A backend renders tilt-shift focal band frame");
+            auto sum_r = [&](int y0) -> std::uint32_t {
+                return static_cast<std::uint32_t>(be->present_surface()->get_pixel(64, y0).r) +
+                       static_cast<std::uint32_t>(be->present_surface()->get_pixel(64, y0 + 1).r) +
+                       static_cast<std::uint32_t>(be->present_surface()->get_pixel(64, y0 + 2).r);
+            };
+            struct DofSamples {
+                std::uint32_t top_edge_r;
+                std::uint32_t mid_edge_r;
+                std::uint32_t bot_edge_r;
+                std::vector<std::uint8_t> pixels;
+            } out{sum_r(15), sum_r(37), sum_r(93), be->present_surface()->pixels};
+            scratch.end_frame();
+            return out;
+        };
+        const auto d_flat = eval_dof(false, 0.50f, 1.00f);
+        const auto d_bot = eval_dof(true, 0.20f, 0.14f);
+        const auto d_top = eval_dof(true, 0.80f, 0.14f);
+        const auto d_narrow = eval_dof(true, 0.50f, 0.12f);
+        const auto d_wide = eval_dof(true, 0.50f, 0.90f);
+        check(d_bot.bot_edge_r == d_flat.bot_edge_r &&
+              d_bot.top_edge_r > d_flat.top_edge_r &&
+              d_top.top_edge_r == d_flat.top_edge_r &&
+              d_top.bot_edge_r > d_flat.bot_edge_r &&
+              d_narrow.mid_edge_r > d_flat.mid_edge_r &&
+              d_wide.mid_edge_r == d_flat.mid_edge_r,
+            "Sprint 18 A SW and GL33 fallback render focal_y and focal_band identically");
+
+        auto eval_bloom = [&](bool push_db, bool push_neutral, float thresh, float knee) {
+            scratch.begin_frame();
+            RenderCommandList c(scratch);
+            c.push_clear(ClassicRgbaColor{20u, 40u, 20u, 255u});
+            if (push_db) {
+                RenderDofBloomSpec db{};
+                db.bloom_threshold = thresh;
+                db.bloom_knee = knee;
+                c.push_dof_bloom(db);
+            } else if (push_neutral) {
+                c.push_perspective_camera(RenderPerspectiveCameraSpec{});
+                c.push_dof_bloom(RenderDofBloomSpec{});
+            }
+            c.push_rect(48, 48, 32, 32, ClassicRgbaColor{180u, 180u, 180u, 255u}, true, false);
+            check(be->execute(c) && be->present_surface() != nullptr,
+                "Sprint 18 A backend renders soft-threshold HDR bloom frame");
+            const ClassicRgbaColor halo = be->present_surface()->get_pixel(47, 64);
+            std::vector<std::uint8_t> px = be->present_surface()->pixels;
+            scratch.end_frame();
+            return std::pair<ClassicRgbaColor, std::vector<std::uint8_t>>{halo, px};
+        };
+        const auto b_flat = eval_bloom(false, false, 0.78f, 0.15f);
+        const auto b_neutral = eval_bloom(false, true, 0.78f, 0.15f);
+        const auto b_hard = eval_bloom(true, false, 0.78f, 0.00f);
+        const auto b_soft = eval_bloom(true, false, 0.78f, 0.45f);
+        const auto b_low = eval_bloom(true, false, 0.40f, 0.00f);
+        const auto b_restore = eval_bloom(false, true, 0.78f, 0.15f);
+        check(b_neutral.second == b_flat.second &&
+              b_restore.second == b_flat.second &&
+              b_hard.first.r == b_flat.first.r &&
+              b_soft.first.r > b_hard.first.r &&
+              b_low.first.r > b_hard.first.r &&
+              !is_dof_bloom_active(be->last_dof_bloom()),
+            "Sprint 18 A SW and GL33 fallback render soft-threshold HDR bloom and restore bit-exact 2D Classic");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2484,6 +2654,7 @@ int main() {
         test_sprint17_wave_a_shadow_softness_and_ambient_contrast();
         test_sprint17_wave_b_sprite_rim_sw_and_gl33_parity();
         test_sprint17_wave_d_lookdev_dual_backend_snapshot_parity();
+        test_sprint18_wave_a_dof_bloom_dual_backend_parity();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

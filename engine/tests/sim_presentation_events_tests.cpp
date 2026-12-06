@@ -614,6 +614,61 @@ void test_sprint17_wave_c_rim_lookdev_replay_keyframes() {
         "Sprint 17 C filtered replay JSON serializes look-dev and rim fields cleanly");
 }
 
+void test_sprint18_wave_a_dof_bloom_replay_fx_keyframes() {
+    static_assert(std::is_trivially_copyable<ReplayFxKeyframe>::value &&
+                      sizeof(ReplayFxKeyframe) <= 64u,
+        "ReplayFxKeyframe must stay trivially copyable and <= 64B");
+    static_assert(std::is_trivially_copyable<ReplayFxObserveInputs>::value &&
+                      sizeof(ReplayFxObserveInputs) <= 64u,
+        "ReplayFxObserveInputs must stay trivially copyable and <= 64B");
+    static_assert(sizeof(MatchReplayFxRecorder) <= 8192u,
+        "MatchReplayFxRecorder stack footprint must stay <= 8 KiB");
+
+    auto rec = std::make_unique<MatchReplayFxRecorder>();
+    ReplayFxObserveInputs in{};
+    in.step_sequence = 10u;
+    RenderDofBloomSpec db{};
+    db.focal_y = 0.25f;
+    db.focal_band = 0.18f;
+    db.bloom_threshold = 0.44f;
+    db.bloom_knee = 0.36f;
+
+    check(!rec->record_if_triggered(in, false, &db) && rec->keyframe_count() == 0u,
+        "Sprint 18 A Classic Original suppresses dof_bloom keyframe recording");
+    check(rec->record_if_triggered(in, true, &db) && rec->keyframe_count() == 1u,
+        "Sprint 18 A active RenderDofBloomSpec emits ReplayFxKeyframe");
+
+    ReplayFxKeyframe kf{};
+    check(rec->copy_keyframes(&kf, 1u) == 1u &&
+          (kf.reason_mask & kReplayFxReasonHd2dCameraChange) != 0u &&
+          std::abs(kf.focal_y() - 0.25f) < 1e-3f &&
+          std::abs(kf.focal_band() - 0.18f) < 1e-3f &&
+          std::abs(kf.bloom_threshold() - 0.44f) < 1e-3f &&
+          std::abs(kf.bloom_knee() - 0.36f) < 1e-3f,
+        "Sprint 18 A ReplayFxKeyframe captures focal_y, focal_band, bloom_threshold, bloom_knee");
+
+    in.step_sequence = 11u;
+    check(!rec->record_if_triggered(in, true, &db) && rec->keyframe_count() == 1u,
+        "Sprint 18 A unchanged dof_bloom suppresses duplicate keyframe");
+
+    in.step_sequence = 15u;
+    db.bloom_knee = 0.48f;
+    check(rec->record_if_triggered(in, true, &db) && rec->keyframe_count() == 2u,
+        "Sprint 18 A bloom_knee change emits second keyframe");
+
+    const std::string json = serialize_replay_fx_keyframes_json_filtered(
+        *rec, std::nullopt, kReplayFxKeyframeCapacity, nullptr,
+        std::nullopt, std::nullopt, kReplayFxReasonHd2dCameraChange);
+    const ClassicJsonParseResult parsed = parse_classic_json(json);
+    const ClassicJsonValue* arr = parsed.ok ? parsed.root.find("keyframes") : nullptr;
+    check(parsed.ok && arr != nullptr && arr->array_value.size() == 2u &&
+          std::abs(arr->array_value[1].find("hd2d_focal_y")->number_value - 0.25) < 0.01 &&
+          std::abs(arr->array_value[1].find("hd2d_focal_band")->number_value - 0.18) < 0.01 &&
+          std::abs(arr->array_value[1].find("bloom_threshold")->number_value - 0.44) < 0.01 &&
+          std::abs(arr->array_value[1].find("bloom_knee")->number_value - 0.48) < 0.01,
+        "Sprint 18 A filtered replay JSON serializes hd2d_focal_y, hd2d_focal_band, bloom_threshold, bloom_knee");
+}
+
 } // namespace
 
 int main() {
@@ -626,6 +681,7 @@ int main() {
         test_incremental_replay_fx_cursor_concatenation_and_range_parity();
         test_sprint16_wave_c_hd2d_replay_keyframes_and_lockout();
         test_sprint17_wave_c_rim_lookdev_replay_keyframes();
+        test_sprint18_wave_a_dof_bloom_replay_fx_keyframes();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

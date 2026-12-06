@@ -1199,7 +1199,9 @@ void ClassicHostFoundationRuntime::record_replay_fx_state(
         encode_replay_fx_q100(rim.thickness_px, kSpriteRimMinThicknessPx, kSpriteRimMaxThicknessPx);
     inputs.sprite_rim_angle_cdeg =
         encode_replay_fx_q100(rim.angle_deg, kSpriteRimMinAngleDeg, kSpriteRimMaxAngleDeg) % 36000u;
-    (void)replay_fx_recorder_->record_if_triggered(inputs, !config_.original_rules_locked);
+    const RenderDofBloomSpec& dof_bloom = ecs_.dof_bloom();
+    (void)replay_fx_recorder_->record_if_triggered(
+        inputs, !config_.original_rules_locked, &dof_bloom);
 }
 
 bool ClassicHostFoundationRuntime::attach_mod_pack(

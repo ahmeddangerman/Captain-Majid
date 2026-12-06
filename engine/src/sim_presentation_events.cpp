@@ -639,11 +639,16 @@ void MatchReplayFxRecorder::reset() noexcept {
     prev_sprite_rim_intensity_q10k_ = 0u;
     prev_sprite_rim_thickness_q100_ = 150u;
     prev_sprite_rim_angle_cdeg_ = 4500u;
+    prev_hd2d_focal_y_q10k_ = 5000u;
+    prev_hd2d_focal_band_q10k_ = 10000u;
+    prev_bloom_threshold_q10k_ = 7800u;
+    prev_bloom_knee_q10k_ = 1500u;
 }
 
 bool MatchReplayFxRecorder::record_if_triggered(
     const ReplayFxObserveInputs& inputs,
-    bool allow_rebirth_fx) noexcept {
+    bool allow_rebirth_fx,
+    const RenderDofBloomSpec* opt_dof_bloom) noexcept {
     if (!allow_rebirth_fx) {
         return false;
     }
@@ -669,6 +674,17 @@ bool MatchReplayFxRecorder::record_if_triggered(
         400u);
     const std::uint16_t safe_rim_ang_cdeg =
         static_cast<std::uint16_t>(inputs.sprite_rim_angle_cdeg % 36000u);
+    const RenderDofBloomSpec clean_db = (opt_dof_bloom != nullptr)
+        ? sanitize_render_dof_bloom(*opt_dof_bloom)
+        : RenderDofBloomSpec{};
+    const std::uint16_t safe_focal_y_q10k =
+        encode_replay_fx_q10k(clean_db.focal_y, kHd2dMinFocalY, kHd2dMaxFocalY);
+    const std::uint16_t safe_focal_band_q10k =
+        encode_replay_fx_q10k(clean_db.focal_band, kHd2dMinFocalBand, kHd2dMaxFocalBand);
+    const std::uint16_t safe_bloom_thresh_q10k = encode_replay_fx_q10k(
+        clean_db.bloom_threshold, kHd2dMinBloomThreshold, kHd2dMaxBloomThreshold);
+    const std::uint16_t safe_bloom_knee_q10k =
+        encode_replay_fx_q10k(clean_db.bloom_knee, kHd2dMinBloomKnee, kHd2dMaxBloomKnee);
 
     auto qdiff = [](std::uint16_t a, std::uint16_t b) noexcept -> std::uint16_t {
         return (a >= b) ? static_cast<std::uint16_t>(a - b) : static_cast<std::uint16_t>(b - a);
@@ -685,7 +701,11 @@ bool MatchReplayFxRecorder::record_if_triggered(
         if (inputs.hd2d_preset_id != 0u || inputs.hd2d_preset_custom ||
             safe_tilt > 0.0001f || safe_dof > 0.0001f || safe_shadow > 0.0001f ||
             safe_soft_q10k > 1u || safe_contrast_q10k != 10000u ||
-            safe_rim_int_q10k > 1u) {
+            safe_rim_int_q10k > 1u ||
+            safe_focal_y_q10k != 5000u ||
+            safe_focal_band_q10k != 10000u ||
+            safe_bloom_thresh_q10k != 7800u ||
+            safe_bloom_knee_q10k != 1500u) {
             reason |= kReplayFxReasonHd2dCameraChange;
         }
     } else {
@@ -709,6 +729,10 @@ bool MatchReplayFxRecorder::record_if_triggered(
             std::abs(safe_shadow - prev_hd2d_ground_shadow_strength_) > 0.005f ||
             qdiff(safe_soft_q10k, prev_hd2d_shadow_softness_q10k_) > 50u ||
             qdiff(safe_contrast_q10k, prev_hd2d_ambient_contrast_q10k_) > 50u ||
+            qdiff(safe_focal_y_q10k, prev_hd2d_focal_y_q10k_) > 50u ||
+            qdiff(safe_focal_band_q10k, prev_hd2d_focal_band_q10k_) > 50u ||
+            qdiff(safe_bloom_thresh_q10k, prev_bloom_threshold_q10k_) > 50u ||
+            qdiff(safe_bloom_knee_q10k, prev_bloom_knee_q10k_) > 50u ||
             rim_active_or_changed) {
             reason |= kReplayFxReasonHd2dCameraChange;
         }
@@ -734,18 +758,30 @@ bool MatchReplayFxRecorder::record_if_triggered(
     prev_sprite_rim_intensity_q10k_ = safe_rim_int_q10k;
     prev_sprite_rim_thickness_q100_ = safe_rim_thick_q100;
     prev_sprite_rim_angle_cdeg_ = safe_rim_ang_cdeg;
+    prev_hd2d_focal_y_q10k_ = safe_focal_y_q10k;
+    prev_hd2d_focal_band_q10k_ = safe_focal_band_q10k;
+    prev_bloom_threshold_q10k_ = safe_bloom_thresh_q10k;
+    prev_bloom_knee_q10k_ = safe_bloom_knee_q10k;
 
     if (reason == 0u) {
         return false;
     }
 
+    const float safe_wind_x = std::isfinite(inputs.wind_x)
+        ? std::clamp(inputs.wind_x, -320.0f, 320.0f)
+        : 0.0f;
+    const long wind_scaled = std::lround(safe_wind_x * 100.0f);
     ReplayFxKeyframe kf{};
     kf.step_sequence = inputs.step_sequence;
-    kf.period_progress_pct = std::clamp(inputs.period_progress_pct, 0.0f, 100.0f);
-    kf.wind_x = std::isfinite(inputs.wind_x) ? inputs.wind_x : 0.0f;
-    kf.camera_trauma = clamp01(std::isfinite(inputs.camera_trauma) ? inputs.camera_trauma : 0.0f);
-    kf.ball_x = std::isfinite(inputs.ball_x) ? inputs.ball_x : 128.0f;
-    kf.ball_y = std::isfinite(inputs.ball_y) ? inputs.ball_y : 120.0f;
+    kf.period_progress_q100 = encode_replay_fx_q100(inputs.period_progress_pct, 0.0f, 100.0f);
+    kf.wind_x_q100 = static_cast<std::int16_t>(
+        wind_scaled < -32767l ? -32767l : (wind_scaled > 32767l ? 32767l : wind_scaled));
+    kf.camera_trauma_q10k = encode_replay_fx_q10k(
+        clamp01(std::isfinite(inputs.camera_trauma) ? inputs.camera_trauma : 0.0f), 0.0f, 1.0f);
+    kf.ball_x_q100 = encode_replay_fx_q100(
+        std::isfinite(inputs.ball_x) ? inputs.ball_x : 128.0f, 0.0f, 650.0f);
+    kf.ball_y_q100 = encode_replay_fx_q100(
+        std::isfinite(inputs.ball_y) ? inputs.ball_y : 120.0f, 0.0f, 650.0f);
     kf.hd2d_pitch_tilt_deg = safe_tilt;
     kf.hd2d_dof_strength = safe_dof;
     kf.hd2d_ground_shadow_strength = safe_shadow;
@@ -754,6 +790,10 @@ bool MatchReplayFxRecorder::record_if_triggered(
     kf.sprite_rim_intensity_q10k = safe_rim_int_q10k;
     kf.sprite_rim_thickness_q100 = safe_rim_thick_q100;
     kf.sprite_rim_angle_cdeg = safe_rim_ang_cdeg;
+    kf.hd2d_focal_y_q10k = safe_focal_y_q10k;
+    kf.hd2d_focal_band_q10k = safe_focal_band_q10k;
+    kf.bloom_threshold_q10k = safe_bloom_thresh_q10k;
+    kf.bloom_knee_q10k = safe_bloom_knee_q10k;
     kf.weather_kind_id = inputs.weather_kind_id;
     kf.boss_archetype_id =
         inputs.boss_moment_triggered ? inputs.boss_archetype_id : kReplayFxBossArchetypeNone;
@@ -853,15 +893,15 @@ std::string serialize_replay_fx_keyframes_json_filtered(
                 : std::string_view("none");
 
         out += "{\"sequence\":" + std::to_string(kf.step_sequence);
-        out += ",\"period_progress_pct\":" + fmt_float(kf.period_progress_pct);
+        out += ",\"period_progress_pct\":" + fmt_float(kf.period_progress_pct());
         out += ",\"weather\":\"";
         out.append(weather_name.data(), weather_name.size());
         out += "\",\"boss_archetype\":\"";
         out.append(boss_name.data(), boss_name.size());
-        out += "\",\"wind_x\":" + fmt_float(kf.wind_x);
-        out += ",\"camera_trauma\":" + fmt_float(kf.camera_trauma);
-        out += ",\"ball_x\":" + fmt_float(kf.ball_x);
-        out += ",\"ball_y\":" + fmt_float(kf.ball_y);
+        out += "\",\"wind_x\":" + fmt_float(kf.wind_x());
+        out += ",\"camera_trauma\":" + fmt_float(kf.camera_trauma());
+        out += ",\"ball_x\":" + fmt_float(kf.ball_x());
+        out += ",\"ball_y\":" + fmt_float(kf.ball_y());
         out += ",\"custom_glsl_active\":" + std::string(kf.custom_glsl_active ? "true" : "false");
         const std::string_view hd2d_preset_lbl = kf.hd2d_preset_custom
             ? std::string_view("custom")
@@ -878,6 +918,10 @@ std::string serialize_replay_fx_keyframes_json_filtered(
         out += ",\"sprite_rim_intensity\":" + fmt_float(kf.sprite_rim_intensity());
         out += ",\"sprite_rim_thickness_px\":" + fmt_float(kf.sprite_rim_thickness_px());
         out += ",\"sprite_rim_angle_deg\":" + fmt_float(kf.sprite_rim_angle_deg());
+        out += ",\"hd2d_focal_y\":" + fmt_float(kf.focal_y());
+        out += ",\"hd2d_focal_band\":" + fmt_float(kf.focal_band());
+        out += ",\"bloom_threshold\":" + fmt_float(kf.bloom_threshold());
+        out += ",\"bloom_knee\":" + fmt_float(kf.bloom_knee());
         out += ",\"reasons\":[";
         bool first_reason = true;
         const auto append_reason = [&](std::uint8_t flag, std::string_view label) {
