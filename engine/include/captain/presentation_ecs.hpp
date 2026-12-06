@@ -260,15 +260,22 @@ struct ParticleEmitterProfileTable {
 };
 
 inline ParticleEmitter2D make_particle_emitter_from_profile(
-    const ParticleEmitterProfile& profile) noexcept {
+    const ParticleEmitterProfile& profile,
+    float intensity = 1.0f) noexcept {
+    const float clamped_intensity =
+        intensity < 0.1f ? 0.1f : (intensity > 4.0f ? 4.0f : intensity);
+    const float speed_scale =
+        (clamped_intensity == 1.0f) ? 1.0f : (0.75f + 0.25f * clamped_intensity);
     ParticleEmitter2D em{};
-    em.spawn_rate_hz = profile.emit_rate;
+    em.spawn_rate_hz =
+        (clamped_intensity == 1.0f) ? profile.emit_rate : (profile.emit_rate * clamped_intensity);
     em.lifetime_sec =
         profile.lifetime_frames > 0u
             ? (static_cast<float>(profile.lifetime_frames) / 60.0f)
             : 0.05f;
-    em.speed_min = profile.speed_min;
-    em.speed_max = profile.speed_max > profile.speed_min ? profile.speed_max : profile.speed_min;
+    em.speed_min = profile.speed_min * speed_scale;
+    const float scaled_max = profile.speed_max * speed_scale;
+    em.speed_max = scaled_max > em.speed_min ? scaled_max : em.speed_min;
     const float two_spread = profile.spread_half_angle_rad * 2.0f;
     em.spread_rad = two_spread < 0.0f ? 0.0f : (two_spread > 6.2831853f ? 6.2831853f : two_spread);
     em.size_px = profile.size_px > 1.0f ? profile.size_px : 1.0f;
@@ -546,6 +553,9 @@ struct PresentationEcsEntitySummary {
     double spot_light_occupancy_pct = 0.0;
     RenderLayerMask render_layers{};
     std::uint64_t fx_scene_digest = 0u;
+    float camera_zoom = 1.0f;
+    std::uint8_t weather_preset_id = 0u;
+    bool custom_glsl_active = false;
 };
 
 struct PresentationPoolCaps {
@@ -594,7 +604,8 @@ public:
         float origin_x,
         float origin_y,
         const ParticleEmitterProfile& profile,
-        bool allow_rebirth_fx);
+        bool allow_rebirth_fx,
+        float intensity = 1.0f);
 
     void spawn_shockwave_ring(
         float origin_x,

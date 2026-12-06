@@ -2178,6 +2178,141 @@ void test_end_to_end_sprint9_showcase_workflow() {
     bridge.stop();
 }
 
+void test_trigger_emitter_overrides_and_enriched_entity_summary() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    ParticleEmitterProfileTable tbl{};
+    tbl.count = 2u;
+    std::memcpy(tbl.profiles[0].id.data(), "gold_spark_burst", 17u);
+    tbl.profiles[0].emit_rate = 0.0f;
+    tbl.profiles[0].burst_count = 20u;
+    tbl.profiles[0].speed_min = 24.0f;
+    tbl.profiles[0].speed_max = 48.0f;
+    tbl.profiles[0].lifetime_frames = 30u;
+    tbl.profiles[0].size_px = 2.0f;
+    tbl.profiles[0].additive = true;
+
+    std::memcpy(tbl.profiles[1].id.data(), "goal_fountain_gold", 19u);
+    tbl.profiles[1].emit_rate = 16.0f;
+    tbl.profiles[1].burst_count = 28u;
+    tbl.profiles[1].speed_min = 30.0f;
+    tbl.profiles[1].speed_max = 70.0f;
+    tbl.profiles[1].lifetime_frames = 48u;
+    tbl.profiles[1].size_px = 2.5f;
+    tbl.profiles[1].additive = true;
+    ecs->set_particle_emitter_profiles(tbl, true);
+
+    SupervisoryBridge bridge(0u, true);
+    check(bridge.start(), "bridge starts in Original mode for trigger_emitter Sprint 10 Wave A test");
+    bridge.set_presentation_ecs(ecs.get());
+
+    // 1. Classic Original locks out trigger_emitter with -32001 and zero spawned particles.
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":601,\"method\":\"trigger_emitter\",\"params\":{\"id\":\"gold_spark_burst\",\"x\":128,\"y\":120,\"intensity\":1.5}}")
+              .find("-32001") != std::string::npos &&
+          bridge.drain_commands().empty() &&
+          ecs->particles().size() == 0u,
+        "trigger_emitter locks out cleanly with -32001 in Classic Original mode");
+
+    // 2. Invalid params/ranges on trigger_emitter reject atomically with -32602 without spawning particles.
+    bridge.set_original_rules_locked(false);
+    const char* bad_emitter_rpcs[] = {
+        "{\"jsonrpc\":\"2.0\",\"id\":602,\"method\":\"trigger_emitter\",\"params\":{}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":603,\"method\":\"trigger_emitter\",\"params\":{\"id\":\"missing_profile\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":604,\"method\":\"trigger_emitter\",\"params\":{\"id\":\"gold_spark_burst\",\"x\":-1}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":605,\"method\":\"trigger_emitter\",\"params\":{\"id\":\"gold_spark_burst\",\"x\":256}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":606,\"method\":\"trigger_emitter\",\"params\":{\"id\":\"gold_spark_burst\",\"y\":\"bad\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":607,\"method\":\"trigger_emitter\",\"params\":{\"id\":\"gold_spark_burst\",\"y\":256}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":608,\"method\":\"trigger_emitter\",\"params\":{\"id\":\"gold_spark_burst\",\"intensity\":0.05}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":609,\"method\":\"trigger_emitter\",\"params\":{\"id\":\"gold_spark_burst\",\"intensity\":4.1}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":610,\"method\":\"trigger_emitter\",\"params\":{\"id\":\"gold_spark_burst\",\"intensity\":\"loud\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":611,\"method\":\"trigger_emitter\",\"params\":{\"id\":\"gold_spark_burst\",\"extra\":1}}"
+    };
+    for (const char* bad : bad_emitter_rpcs) {
+        check(bridge.process_json_rpc_line(bad).find("-32602") != std::string::npos,
+            "invalid trigger_emitter params reject atomically with -32602");
+    }
+    check(bridge.drain_commands().empty() && ecs->particles().size() == 0u,
+        "rejected trigger_emitter calls enqueue 0 commands and spawn 0 particles");
+
+    // 3. Omitting optional overrides preserves exact profile defaults cleanly.
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    ClassicShaderPreset shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+    const std::string def_resp = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":612,\"method\":\"trigger_emitter\",\"params\":{\"id\":\"gold_spark_burst\"}}");
+    check(def_resp.find("\"accepted\":true") != std::string::npos &&
+          def_resp.find("\"id\":\"gold_spark_burst\"") != std::string::npos &&
+          def_resp.find("\"intensity\":1.0000") != std::string::npos,
+        "trigger_emitter accepts profile-default invocation cleanly");
+    const auto def_cmds = bridge.drain_commands();
+    check(def_cmds.size() == 1u &&
+          apply_supervisory_command(def_cmds[0], *ecs, backend.get(), shader, false) &&
+          ecs->particles().size() == 20u,
+        "trigger_emitter default intensity 1.0 preserves exact profile burst_count (20)");
+    ecs->particles().clear();
+
+    // 4. Bounded x, y (0..255) & intensity (0.1..4.0) overrides spawn scaled burst + emitter rate at target coords.
+    const std::string ovr_resp = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":613,\"method\":\"trigger_emitter\",\"params\":{\"id\":\"goal_fountain_gold\",\"x\":212,\"y\":120,\"intensity\":2.5}}");
+    check(ovr_resp.find("\"accepted\":true") != std::string::npos &&
+          ovr_resp.find("\"x\":212.0000") != std::string::npos &&
+          ovr_resp.find("\"y\":120.0000") != std::string::npos &&
+          ovr_resp.find("\"intensity\":2.5000") != std::string::npos,
+        "trigger_emitter accepts bounded x, y, intensity overrides cleanly");
+    const auto ovr_cmds = bridge.drain_commands();
+    check(ovr_cmds.size() == 1u &&
+          apply_supervisory_command(ovr_cmds[0], *ecs, backend.get(), shader, false) &&
+          ecs->particles().size() == 70u,
+        "trigger_emitter intensity=2.5 scales 28-particle profile burst cleanly to 70 particles");
+    check(std::abs(ecs->particles().x[0] - 212.0f) < 0.01f &&
+          std::abs(ecs->particles().y[0] - 120.0f) < 0.01f,
+        "trigger_emitter spawns particles at overridden (x=212, y=120) coordinates");
+
+    // trigger_particle_emitter also supports optional intensity override while staying backward compatible.
+    ecs->particles().clear();
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":614,\"method\":\"trigger_particle_emitter\",\"params\":{\"emitter_id\":\"gold_spark_burst\",\"intensity\":0.5}}")
+              .find("\"intensity\":0.5000") != std::string::npos,
+        "trigger_particle_emitter supports optional intensity override");
+    const auto legacy_cmds = bridge.drain_commands();
+    check(legacy_cmds.size() == 1u &&
+          apply_supervisory_command(legacy_cmds[0], *ecs, backend.get(), shader, false) &&
+          ecs->particles().size() == 10u,
+        "trigger_particle_emitter intensity=0.5 scales burst cleanly to 10 particles");
+
+    // 5. Enriched POD get_ecs_entity_summary fields: custom_glsl_active, weather_preset_id, camera_zoom.
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":615,\"method\":\"trigger_weather\",\"params\":{\"weather\":\"stadium_snow\",\"intensity\":0.8}}")
+              .find("\"accepted\":true") != std::string::npos &&
+          bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":616,\"method\":\"set_camera_override\",\"params\":{\"zoom\":1.25}}")
+              .find("\"accepted\":true") != std::string::npos &&
+          bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":617,\"method\":\"set_custom_shader\",\"params\":{\"source\":\"#version 330 core\\nin vec2 vTexCoord; out vec4 FragColor; void main() { FragColor = vec4(1.0); }\"}}")
+              .find("\"accepted\":true") != std::string::npos,
+        "seed weather, camera_zoom, and custom shader for enriched get_ecs_entity_summary");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, nullptr, shader, false),
+            "apply weather, camera override, and custom shader cleanly");
+    }
+
+    const std::string reb_sum = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":618,\"method\":\"get_ecs_entity_summary\",\"params\":{}}");
+    check(reb_sum.find("\"custom_glsl_active\":true") != std::string::npos &&
+          reb_sum.find("\"weather_preset_id\":4") != std::string::npos &&
+          reb_sum.find("\"camera_zoom\":1.2500") != std::string::npos,
+        "get_ecs_entity_summary exposes custom_glsl_active, weather_preset_id, and camera_zoom in Rebirth");
+
+    bridge.set_original_rules_locked(true);
+    const std::string orig_sum = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":619,\"method\":\"get_ecs_entity_summary\",\"params\":{}}");
+    check(orig_sum.find("\"custom_glsl_active\":false") != std::string::npos &&
+          orig_sum.find("\"weather_preset_id\":0") != std::string::npos &&
+          orig_sum.find("\"camera_zoom\":1.0000") != std::string::npos,
+        "get_ecs_entity_summary resets custom_glsl_active, weather_preset_id, and camera_zoom cleanly in Classic Original");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -2203,6 +2338,7 @@ int main() {
         test_get_ecs_entity_summary_rpc_diagnostics();
         test_dry_run_scene_shader_and_reload_validation();
         test_end_to_end_sprint9_showcase_workflow();
+        test_trigger_emitter_overrides_and_enriched_entity_summary();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

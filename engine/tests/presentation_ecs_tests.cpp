@@ -682,8 +682,11 @@ void test_fx_scene_digest_determinism() {
           (sum.active_emitter_player_mask & (1u << 9u)) != 0u &&
           sum.point_light_occupancy_pct > 0.0 &&
           sum.spot_light_occupancy_pct > 0.0 &&
+          sum.custom_glsl_active &&
+          sum.weather_preset_id == static_cast<std::uint8_t>(StadiumWeatherKind::stadium_rain) &&
+          std::abs(sum.camera_zoom - 1.20f) < 0.01f &&
           sum.fx_scene_digest == d_cam,
-        "PresentationEcsWorld::entity_summary reports active light slots, player emitter mask, occupancy %, and digest");
+        "PresentationEcsWorld::entity_summary reports active light slots, player emitter mask, occupancy %, shader/weather/zoom, and digest");
 
     ecs->reset();
     const PresentationEcsEntitySummary reset_sum = ecs->entity_summary();
@@ -691,8 +694,44 @@ void test_fx_scene_digest_determinism() {
           reset_sum.active_spot_lights == 0u &&
           reset_sum.player_attached_emitters == 0u &&
           reset_sum.active_emitter_player_mask == 0u &&
+          !reset_sum.custom_glsl_active &&
+          reset_sum.weather_preset_id == 0u &&
+          std::abs(reset_sum.camera_zoom - 1.0f) < 0.001f &&
           reset_sum.fx_scene_digest == PresentationEcsWorld::baseline_fx_scene_digest(),
-        "PresentationEcsWorld::reset zeroes entity_summary counters and restores baseline fx_scene_digest");
+        "PresentationEcsWorld::reset zeroes entity_summary counters, restores neutral shader/weather/zoom, and restores baseline fx_scene_digest");
+}
+
+void test_emitter_intensity_scaling_and_defaults() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    ParticleEmitterProfile prof{};
+    std::memcpy(prof.id.data(), "intensity_test", 15u);
+    prof.emit_rate = 10.0f;
+    prof.burst_count = 20u;
+    prof.speed_min = 20.0f;
+    prof.speed_max = 40.0f;
+    prof.lifetime_frames = 30u;
+    prof.size_px = 2.0f;
+
+    ecs->spawn_particle_profile_burst(128.0f, 120.0f, prof, true);
+    check(ecs->particles().size() == 20u,
+        "spawn_particle_profile_burst preserves exact profile burst_count at default intensity 1.0");
+    ecs->particles().clear();
+
+    ecs->spawn_particle_profile_burst(64.0f, 96.0f, prof, true, 0.5f);
+    check(ecs->particles().size() == 10u,
+        "spawn_particle_profile_burst scales burst_count proportionally at intensity 0.5");
+    ecs->particles().clear();
+
+    ecs->spawn_particle_profile_burst(212.0f, 120.0f, prof, true, 2.5f);
+    check(ecs->particles().size() == 50u,
+        "spawn_particle_profile_burst scales burst_count proportionally at intensity 2.5");
+
+    const ParticleEmitter2D em_def = make_particle_emitter_from_profile(prof);
+    const ParticleEmitter2D em_boost = make_particle_emitter_from_profile(prof, 2.5f);
+    check(std::abs(em_def.spawn_rate_hz - 10.0f) < 0.001f &&
+          std::abs(em_boost.spawn_rate_hz - 25.0f) < 0.001f &&
+          em_boost.speed_max > em_def.speed_max,
+        "make_particle_emitter_from_profile preserves defaults and scales rate/speed with intensity");
 }
 
 } // namespace
@@ -710,6 +749,7 @@ int main() {
         test_render_layer_mask_isolation_and_original_lockout();
         test_peak_entity_counters_and_reset();
         test_fx_scene_digest_determinism();
+        test_emitter_intensity_scaling_and_defaults();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

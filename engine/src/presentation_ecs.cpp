@@ -1298,25 +1298,23 @@ void PresentationEcsWorld::spawn_particle_profile_burst(
     float origin_x,
     float origin_y,
     const ParticleEmitterProfile& profile,
-    bool allow_rebirth_fx) {
+    bool allow_rebirth_fx,
+    float intensity) {
     if (!allow_rebirth_fx) {
         return;
     }
-    const float life_sec = std::max(0.05f, static_cast<float>(profile.lifetime_frames) / 60.0f);
-    ParticleEmitter2D spec{};
-    spec.spawn_rate_hz = profile.emit_rate;
-    spec.lifetime_sec = life_sec;
-    spec.speed_min = profile.speed_min;
-    spec.speed_max = std::max(profile.speed_min, profile.speed_max);
-    spec.spread_rad = std::clamp(profile.spread_half_angle_rad * 2.0f, 0.0f, 6.2831853f);
-    spec.size_px = std::max(1.0f, profile.size_px);
-    spec.color_start_rgba = profile.color_start_rgba;
-    spec.color_end_rgba = profile.color_end_rgba;
-    spec.additive = profile.additive;
-    spec.active = true;
-    spec.gravity = profile.gravity;
+    const float clamped_intensity = std::clamp(intensity, 0.1f, 4.0f);
+    const ParticleEmitter2D spec = make_particle_emitter_from_profile(profile, clamped_intensity);
     if (profile.burst_count > 0u) {
-        spawn_particle_burst(origin_x, origin_y, profile.burst_count, spec);
+        const std::uint32_t burst_count =
+            (clamped_intensity == 1.0f)
+                ? profile.burst_count
+                : std::clamp<std::uint32_t>(
+                      static_cast<std::uint32_t>(std::lround(
+                          static_cast<double>(profile.burst_count) * static_cast<double>(clamped_intensity))),
+                      1u,
+                      kMaxActivePresentationParticles);
+        spawn_particle_burst(origin_x, origin_y, burst_count, spec);
     }
 }
 
@@ -2796,6 +2794,9 @@ PresentationEcsEntitySummary PresentationEcsWorld::entity_summary(
         100.0);
     s.render_layers = render_layers_;
     s.fx_scene_digest = compute_fx_scene_digest(custom_shader_id, custom_shader_hash);
+    s.camera_zoom = camera_zoom_bias();
+    s.weather_preset_id = static_cast<std::uint8_t>(weather_.kind);
+    s.custom_glsl_active = !custom_shader_id.empty();
     return s;
 }
 

@@ -1783,11 +1783,22 @@ void test_sprint9_multi_shader_zone_switch_zero_alloc() {
             rt->begin_frame();
             rt->tick(1000u + (f % 200u));
             rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, true);
+            const PresentationEcsEntitySummary pod_sum = rt->ecs().entity_summary(
+                "shaders/retro_scanlines_vignette.glsl", 0xABCDEFULL);
+            check(pod_sum.custom_glsl_active && pod_sum.camera_zoom >= 1.0f,
+                "POD entity_summary remains strictly zero-alloc inside steady frame loop");
             rt->end_frame(60.0);
         }
 
         const auto t_end = std::chrono::steady_clock::now();
         g_track_thread_heap_allocs = false;
+
+        const std::string ecs_sum_json = bridge.process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":18,\"method\":\"get_ecs_entity_summary\",\"params\":{}}");
+        check(ecs_sum_json.find("\"custom_glsl_active\":true") != std::string::npos &&
+              ecs_sum_json.find("\"weather_preset_id\":") != std::string::npos &&
+              ecs_sum_json.find("\"camera_zoom\":") != std::string::npos,
+            "Sprint 9/10 runtime get_ecs_entity_summary reports custom_glsl_active, weather_preset_id, and camera_zoom");
 
         const SupervisoryTelemetrySnapshot snap = rt->current_telemetry_snapshot();
         bridge.update_telemetry(snap);

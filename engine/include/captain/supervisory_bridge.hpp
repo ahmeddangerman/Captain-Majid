@@ -211,6 +211,8 @@ struct SupervisoryParticleEmitterCommand {
     float x = 128.0f;
     bool has_y = false;
     float y = 120.0f;
+    bool has_intensity = false;
+    float intensity = 1.0f;
     std::uint8_t attached_player_id = kUnboundAttachedPlayerId;
 };
 
