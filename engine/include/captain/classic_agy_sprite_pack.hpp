@@ -290,6 +290,10 @@ struct ClassicSpriteAnimationClip {
     std::vector<std::string> frames{};
     std::uint32_t frame_duration_ms = 120u;
     bool loop = true;
+    bool ping_pong = false;
+    int shadow_radius_x = 0; // 0 = automatic default ground shadow radius X
+    int shadow_radius_y = 0; // 0 = automatic default ground shadow radius Y
+    int ground_offset_y = 0; // vertical offset in base pixels applied on ground/sprite
 };
 
 struct ClassicSpritePackManifest {
@@ -434,6 +438,7 @@ public:
     bool has_external_sprite(std::string_view key) const noexcept;
     bool has_chr_sprite(std::string_view key) const noexcept;
     bool has_animation_clip(std::string_view clip_name) const noexcept;
+    const ClassicSpriteAnimationClip* find_animation_clip(std::string_view clip_name) const noexcept;
     std::string_view resolve_animation_frame(
         std::string_view clip_name,
         std::uint64_t elapsed_ms,

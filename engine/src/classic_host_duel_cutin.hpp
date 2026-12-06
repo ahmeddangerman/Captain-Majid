@@ -2371,10 +2371,24 @@ inline ClassicPerfHudView build_classic_perf_hud_view(
     return out;
 }
 
+template <typename EcsT>
+inline int foundation_hd2d_tilt_deg_int(const EcsT& ecs) noexcept {
+    if constexpr (foundation_has_hd2d_cam<EcsT>::value) {
+        return is_hd2d_camera_active(ecs.hd2d_camera())
+            ? static_cast<int>(std::lround(ecs.hd2d_camera().pitch_tilt_deg))
+            : 0;
+    } else {
+        (void)ecs;
+        return 0;
+    }
+}
+
 inline std::wstring build_classic_debug_foundation_suffix(
     const ClassicHostFoundationRuntime& foundation,
     const ClassicSpritePackRenderer* sprite_pack = nullptr,
-    const ClassicAudioMixer* audio_mixer = nullptr) {
+    const ClassicAudioMixer* audio_mixer = nullptr,
+    ClassicCameraMode camera_mode = ClassicCameraMode::fit_pitch,
+    std::optional<std::uint16_t> focus_x_8_8 = std::nullopt) {
     std::wstring extra_part;
     if (sprite_pack != nullptr) {
         const auto stel = sprite_pack->reload_telemetry();
@@ -2394,6 +2408,18 @@ inline std::wstring build_classic_debug_foundation_suffix(
             const int bgm_pct = static_cast<int>(std::clamp(static_cast<int>(std::lround(audio_mixer->bgm_volume() * 100.0f)), 0, 100));
             const int sfx_pct = static_cast<int>(std::clamp(static_cast<int>(std::lround(audio_mixer->sfx_volume() * 100.0f)), 0, 100));
             extra_part += L" Aud=B" + std::to_wstring(bgm_pct) + L"/S" + std::to_wstring(sfx_pct);
+        }
+    }
+    const int tilt_deg = (foundation.is_initialized() && !foundation.original_rules_locked())
+        ? foundation_hd2d_tilt_deg_int(foundation.ecs())
+        : 0;
+    if (focus_x_8_8 || camera_mode == ClassicCameraMode::follow_ball || tilt_deg > 0) {
+        const unsigned cam_x = focus_x_8_8 ? static_cast<unsigned>(*focus_x_8_8 >> 8u) : 128u;
+        extra_part += L" Cam=";
+        extra_part += (camera_mode == ClassicCameraMode::follow_ball) ? L"Flw@" : L"Fit@";
+        extra_part += std::to_wstring(cam_x);
+        if (tilt_deg > 0) {
+            extra_part += L"/T" + std::to_wstring(tilt_deg);
         }
     }
     if (!foundation.is_initialized() || foundation.original_rules_locked()) {

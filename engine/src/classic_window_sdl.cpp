@@ -5847,10 +5847,15 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             " Shd="+match.extras.shader().name+
             (match.mod_manager.has_mod() ? " Mod="+match.mod_manager.manifest().pack_id : "");
         const std::wstring wdbg(dbg.begin(),dbg.end());
+        const std::uint16_t cam_focus_x=match.has_smoothed_follow_x
+            ? match.smoothed_follow_x_8_8
+            : static_cast<std::uint16_t>(static_cast<std::uint16_t>(ball.x)<<8u);
         const std::wstring wsfx=build_classic_debug_foundation_suffix(
             match.foundation,
             match.sprite_renderer ? &*match.sprite_renderer : nullptr,
-            &match.audio_mixer);
+            &match.audio_mixer,
+            match.camera_mode,
+            cam_focus_x);
         if(!wsfx.empty()) {
             const std::wstring sfx_line=(wsfx.front()==L' ') ? wsfx.substr(1) : wsfx;
             fill(renderer,pitch.x,pitch.y-31,pitch.w,29,ink);

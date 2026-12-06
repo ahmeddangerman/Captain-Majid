@@ -1621,6 +1621,28 @@ ClassicSpritePackManifest parse_manifest_impl(const std::string& json_text, Load
                 clip.frame_duration_ms = static_cast<std::uint32_t>(dur);
             }
             clip.loop = entry.find("loop") ? entry.find("loop")->as_bool("animation.loop") : true;
+            clip.ping_pong = entry.find("ping_pong") ? entry.find("ping_pong")->as_bool("animation.ping_pong") : false;
+            if (const auto* srx_v = entry.find("shadow_radius_x")) {
+                const int srx = srx_v->as_int("animation.shadow_radius_x");
+                if (srx < 0 || srx > 32) {
+                    throw std::invalid_argument("animation.shadow_radius_x must be in 0..32");
+                }
+                clip.shadow_radius_x = srx;
+            }
+            if (const auto* sry_v = entry.find("shadow_radius_y")) {
+                const int sry = sry_v->as_int("animation.shadow_radius_y");
+                if (sry < 0 || sry > 16) {
+                    throw std::invalid_argument("animation.shadow_radius_y must be in 0..16");
+                }
+                clip.shadow_radius_y = sry;
+            }
+            if (const auto* goy_v = entry.find("ground_offset_y")) {
+                const int goy = goy_v->as_int("animation.ground_offset_y");
+                if (goy < -32 || goy > 32) {
+                    throw std::invalid_argument("animation.ground_offset_y must be in -32..32");
+                }
+                clip.ground_offset_y = goy;
+            }
             manifest.animations.emplace(kv.first, std::move(clip));
         }
     }
@@ -2929,11 +2951,24 @@ std::string_view resolve_sprite_animation_frame(
         return fallback_key;
     }
     const ClassicSpriteAnimationClip& clip = it->second;
+    const std::size_t frame_count = clip.frames.size();
+    if (frame_count <= 1u) {
+        return clip.frames.front();
+    }
     const std::uint64_t dur = std::max<std::uint64_t>(1u, static_cast<std::uint64_t>(clip.frame_duration_ms));
     const std::size_t raw_idx = static_cast<std::size_t>(elapsed_ms / dur);
-    const std::size_t idx = clip.loop
-        ? (raw_idx % clip.frames.size())
-        : std::min<std::size_t>(raw_idx, clip.frames.size() - 1u);
+    std::size_t idx = 0u;
+    if (clip.ping_pong) {
+        const std::size_t period = (frame_count - 1u) * 2u;
+        const std::size_t cycle_pos = clip.loop
+            ? (raw_idx % period)
+            : std::min<std::size_t>(raw_idx, period);
+        idx = (cycle_pos < frame_count) ? cycle_pos : (period - cycle_pos);
+    } else {
+        idx = clip.loop
+            ? (raw_idx % frame_count)
+            : std::min<std::size_t>(raw_idx, frame_count - 1u);
+    }
     return clip.frames[idx];
 }
 
@@ -3141,9 +3176,15 @@ bool ClassicSpritePackRenderer::has_chr_sprite(std::string_view key) const noexc
 }
 
 bool ClassicSpritePackRenderer::has_animation_clip(std::string_view clip_name) const noexcept {
-    if (!manifest_) return false;
+    return find_animation_clip(clip_name) != nullptr;
+}
+
+const ClassicSpriteAnimationClip* ClassicSpritePackRenderer::find_animation_clip(
+    std::string_view clip_name) const noexcept {
+    if (!manifest_ || clip_name.empty()) return nullptr;
     const auto it = manifest_->animations.find(std::string(clip_name));
-    return it != manifest_->animations.end() && !it->second.frames.empty();
+    if (it == manifest_->animations.end() || it->second.frames.empty()) return nullptr;
+    return &it->second;
 }
 
 std::string_view ClassicSpritePackRenderer::resolve_animation_frame(
@@ -3931,7 +3972,8 @@ void ClassicSpritePackRenderer::render_match_frame(
     }
 
     std::stable_sort(entities.begin(), entities.end(), [](const RenderEntity& a, const RenderEntity& b) {
-        return a.sy < b.sy;
+        if (a.sy != b.sy) return a.sy < b.sy;
+        return a.id < b.id;
     });
 
     const std::uint8_t run_frame = anim_tick & 3u;
@@ -3952,16 +3994,6 @@ void ClassicSpritePackRenderer::render_match_frame(
                             state.session.phase == FieldSessionPhase::player3_area_goal_scored;
 
     for (const auto& ent : entities) {
-        if (spec.show_shadows) {
-            draw_shadow_ellipse(surface, ent.sx, ent.sy + s, 6 * s, 2 * s, {0x0A, 0x1A, 0x14, 0x6E});
-        }
-        if (ent.id == field.ball_owner) {
-            draw_circle_outline(surface, ent.sx, ent.sy + s, 7 * s, {0xFA, 0xCE, 0x5F, 0xD0}, std::max(1, s));
-        }
-        if (controlled && *controlled == ent.id) {
-            surface.stroke_rect(ent.sx - 9 * s, ent.sy - 20 * s, 18 * s, 24 * s, {0xF5, 0xF7, 0xEB, 0xFF}, std::max(1, s));
-        }
-
         std::string_view clip_name = "run";
         std::string_view fallback_key = run_key;
         if (ent.is_keeper) {
@@ -3985,6 +4017,25 @@ void ClassicSpritePackRenderer::render_match_frame(
             (ptype != 0u && has_actor_animation_override(ptype, clip_name, fallback_key))
                 ? ptype
                 : ent.id;
+        const ClassicSpriteAnimationClip* active_clip =
+            find_animation_clip("actor_" + std::to_string(static_cast<unsigned>(resolved_actor)) + "_" + std::string(clip_name));
+        if (!active_clip) {
+            active_clip = find_animation_clip(clip_name);
+        }
+        const int shadow_rx = (active_clip && active_clip->shadow_radius_x > 0) ? (active_clip->shadow_radius_x * s) : (6 * s);
+        const int shadow_ry = (active_clip && active_clip->shadow_radius_y > 0) ? (active_clip->shadow_radius_y * s) : (2 * s);
+        const int ground_off_y = active_clip ? (active_clip->ground_offset_y * s) : 0;
+
+        if (spec.show_shadows) {
+            draw_shadow_ellipse(surface, ent.sx, ent.sy + s, shadow_rx, shadow_ry, {0x0A, 0x1A, 0x14, 0x6E});
+        }
+        if (ent.id == field.ball_owner) {
+            draw_circle_outline(surface, ent.sx, ent.sy + s, 7 * s, {0xFA, 0xCE, 0x5F, 0xD0}, std::max(1, s));
+        }
+        if (controlled && *controlled == ent.id) {
+            surface.stroke_rect(ent.sx - 9 * s, ent.sy - 20 * s + ground_off_y, 18 * s, 24 * s, {0xF5, 0xF7, 0xEB, 0xFF}, std::max(1, s));
+        }
+
         const std::string sprite_key =
             resolve_actor_animation_frame(resolved_actor, clip_name, elapsed_ms, fallback_key);
         const std::uint8_t tid = ent.away ? away_team_id_ : home_team_id_;
@@ -3997,7 +4048,7 @@ void ClassicSpritePackRenderer::render_match_frame(
             surface,
             sprite_key,
             ent.sx,
-            ent.sy,
+            ent.sy + ground_off_y,
             ent.flip_x,
             false,
             s,

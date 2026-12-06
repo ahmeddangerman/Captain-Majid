@@ -1398,6 +1398,105 @@ void test_sprint13_wave_b_team_and_actor_kit_overrides() {
     REQUIRE(renderer.actor_kit(10u)->jersey_primary == (ClassicRgbaColor{0x20, 0xE8, 0xB0, 255}));
 }
 
+void test_sprint13_wave_c_ping_pong_shadow_hints_and_y_depth_sort() {
+    ClassicVirtualFileMap vfiles;
+    // 12x4 RGBA sheet: 3 4x4 sprites (f0=blue, f1=green, f2=gold)
+    std::vector<ClassicRgbaColor> sheet_pixels(12u * 4u, ClassicRgbaColor{0x00, 0x00, 0x00, 0xFF});
+    for (int y = 0; y < 4; ++y) {
+        for (int x = 0; x < 4; ++x) {
+            sheet_pixels[static_cast<std::size_t>(y * 12 + (x + 0))] = ClassicRgbaColor{0x20, 0x60, 0xF0, 0xFF};
+            sheet_pixels[static_cast<std::size_t>(y * 12 + (x + 4))] = ClassicRgbaColor{0x30, 0xD0, 0x60, 0xFF};
+            sheet_pixels[static_cast<std::size_t>(y * 12 + (x + 8))] = ClassicRgbaColor{0xFA, 0xD0, 0x30, 0xFF};
+        }
+    }
+    vfiles["pp.png"] = make_test_png_rgba(12, 4, sheet_pixels);
+
+    const std::string json = R"({
+        "format_version": 1,
+        "pack_name": "WaveCPingPongPack",
+        "sheets": { "main": "pp.png" },
+        "sprites": {
+            "f0": { "sheet": "main", "x": 0, "y": 0, "w": 4, "h": 4, "anchor_x": 2, "anchor_y": 2, "palette_swap": false },
+            "f1": { "sheet": "main", "x": 4, "y": 0, "w": 4, "h": 4, "anchor_x": 2, "anchor_y": 2, "palette_swap": false },
+            "f2": { "sheet": "main", "x": 8, "y": 0, "w": 4, "h": 4, "anchor_x": 2, "anchor_y": 2, "palette_swap": false }
+        },
+        "animations": {
+            "run": {
+                "frames": ["f0", "f1", "f2"],
+                "frame_duration_ms": 50,
+                "loop": true,
+                "ping_pong": true,
+                "shadow_radius_x": 8,
+                "shadow_radius_y": 3,
+                "ground_offset_y": -4
+            },
+            "actor_10_dribble": {
+                "frames": ["f2"],
+                "frame_duration_ms": 50,
+                "loop": false,
+                "ping_pong": true,
+                "shadow_radius_x": 4,
+                "shadow_radius_y": 2,
+                "ground_offset_y": 0
+            },
+            "once_pp": {
+                "frames": ["f0", "f1", "f2"],
+                "frame_duration_ms": 50,
+                "loop": false,
+                "ping_pong": true
+            }
+        }
+    })";
+
+    ClassicSpritePackRenderer renderer;
+    renderer.load_manifest_memory(json, vfiles);
+
+    // Ping-pong indexing: 0->f0, 50->f1, 100->f2, 150->f1, 200->f0, 250->f1
+    REQUIRE(renderer.resolve_animation_frame("run", 0u, "fallback") == "f0");
+    REQUIRE(renderer.resolve_animation_frame("run", 50u, "fallback") == "f1");
+    REQUIRE(renderer.resolve_animation_frame("run", 100u, "fallback") == "f2");
+    REQUIRE(renderer.resolve_animation_frame("run", 150u, "fallback") == "f1");
+    REQUIRE(renderer.resolve_animation_frame("run", 200u, "fallback") == "f0");
+    REQUIRE(renderer.resolve_animation_frame("run", 250u, "fallback") == "f1");
+    // Non-looping ping-pong returns to start frame and stops
+    REQUIRE(renderer.resolve_animation_frame("once_pp", 100u, "fallback") == "f2");
+    REQUIRE(renderer.resolve_animation_frame("once_pp", 150u, "fallback") == "f1");
+    REQUIRE(renderer.resolve_animation_frame("once_pp", 500u, "fallback") == "f0");
+
+    const auto* run_clip = renderer.find_animation_clip("run");
+    REQUIRE(run_clip != nullptr);
+    REQUIRE(run_clip->ping_pong);
+    REQUIRE(run_clip->shadow_radius_x == 8);
+    REQUIRE(run_clip->shadow_radius_y == 3);
+    REQUIRE(run_clip->ground_offset_y == -4);
+
+    // Deterministic Y-depth sort stability when two entities share exact same Y coordinate:
+    // id=9 (run -> f0 blue at ground_offset_y=-4) and id=10 (dribble -> f2 gold at ground_offset_y=0)
+    // share wy=128 (with ball moved aside so ball sprite does not cover cp); id=10 always draws after id=9!
+    const ClassicViewportSpec spec{ClassicViewportAspect::aspect_4_3, ClassicCameraMode::fit_pitch, 1, false, false, false};
+    MatchRuntimeState st{};
+    st.session.current.field.ball_owner = 10u;
+    st.session.current.field.ball_x = 160u;
+    st.session.current.field.ball_y = 128u;
+    st.session.current.field.motion[field_motion_index(9)].x = static_cast<std::uint16_t>(128u << 8u);
+    st.session.current.field.motion[field_motion_index(9)].y = static_cast<std::uint16_t>(128u << 8u);
+    st.session.current.field.motion[field_motion_index(10)].x = static_cast<std::uint16_t>(128u << 8u);
+    st.session.current.field.motion[field_motion_index(10)].y = static_cast<std::uint16_t>(128u << 8u);
+    ClassicRgbaSurface surf = renderer.create_surface_for_viewport(spec);
+    renderer.render_match_frame(surf, st, spec, 0u);
+    const ClassicPitchViewport vp = ClassicPitchViewport::create(spec);
+    const ClassicScreenPoint cp = vp.project_byte(128u, 128u);
+    const ClassicRgbaColor center_px = surf.get_pixel(cp.x, cp.y);
+    REQUIRE(center_px.r == 0xFAu && center_px.g == 0xD0u && center_px.b == 0x30u);
+
+    // Validation & atomic rollback on invalid Wave C animation fields
+    REQUIRE_THROWS(renderer.load_manifest_memory(R"({"animations": {"run": {"frames": ["a"], "shadow_radius_x": 33}}})", vfiles));
+    REQUIRE_THROWS(renderer.load_manifest_memory(R"({"animations": {"run": {"frames": ["a"], "shadow_radius_y": -1}}})", vfiles));
+    REQUIRE_THROWS(renderer.load_manifest_memory(R"({"animations": {"run": {"frames": ["a"], "ground_offset_y": 33}}})", vfiles));
+    REQUIRE_THROWS(renderer.load_manifest_memory(R"({"animations": {"run": {"frames": ["a"], "ping_pong": 123}}})", vfiles));
+    REQUIRE(renderer.pack_name().value_or("") == "WaveCPingPongPack");
+}
+
 } // namespace
 
 int main() {
@@ -1413,6 +1512,7 @@ int main() {
         test_wave_d_actor_overrides_facing_ball_spin_and_atomic_reload();
         test_sprint13_wave_a_portrait_action_clips_and_reload_counters();
         test_sprint13_wave_b_team_and_actor_kit_overrides();
+        test_sprint13_wave_c_ping_pong_shadow_hints_and_y_depth_sort();
         std::cout << "classic_agy_sprite_pack_tests: PASS (" << g_assertions_passed << " assertions)\n";
         return 0;
     } catch (const std::exception& ex) {

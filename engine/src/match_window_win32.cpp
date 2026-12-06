@@ -6971,10 +6971,15 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
    L" Stg="+std::to_wstring(stg)+L" Shd="+app.extras.shader_label(ClassicLanguage::english)+
    L" Diff="+app.extras.difficulty_badge(ClassicLanguage::english)+
    (app.mod_manager.has_mod() ? L" Mod="+widen(app.mod_manager.manifest().pack_id) : L"");
+  const std::uint16_t cam_focus_x=app.has_smoothed_follow_x
+   ? app.smoothed_follow_x_8_8
+   : static_cast<std::uint16_t>(static_cast<std::uint16_t>(b.x)<<8u);
   const std::wstring wsfx=build_classic_debug_foundation_suffix(
    app.foundation,
    app.sprite_renderer ? &*app.sprite_renderer : nullptr,
-   &app.audio_mixer);
+   &app.audio_mixer,
+   app.camera_mode,
+   cam_focus_x);
   if(!wsfx.empty()) {
    const std::wstring sfx_line=(wsfx.front()==L' ') ? wsfx.substr(1) : wsfx;
    fill(dc,pitch_left,pitch_y-33,pitch_w,31,ink);
