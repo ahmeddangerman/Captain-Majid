@@ -1,4 +1,5 @@
 #include "captain/classic_control_history.hpp"
+#include "captain/field_encounter_session.hpp"
 #include "captain/control_tick.hpp"
 #include "captain/defender_selection.hpp"
 #include "captain/field_state_io.hpp"
@@ -269,6 +270,41 @@ void inactive_special_cursor_625_and_free_pass_result_three_normalize_cleanly() 
         rejects([&]{validate_phase_session(pass_ctl);});
     }
 }
+void field_encounter_prefix_period_end_preserves_cached_cell() {
+    auto shot_content=std::make_unique<ShotContent>();
+    shot_content->field_encounter_comparison=FieldEncounterComparisonContent{};
+    shot_content->field_encounter_flow=FieldEncounterFlowContent{};
+    shot_content->area_prefix_elapsed=std::array<std::uint8_t,7>{1,1,1,1,1,1,1};
+    auto src=std::make_unique<PhaseSessionState>(fixture(11));
+    src->phase=FieldSessionPhase::field_prefix_done;
+    src->action->action=1;src->action->menu_route=0;
+    src->current.clock={0,0,128,0,0};
+    src->current.field.ball_owner=17;
+    src->current.field.ball_x=68;src->current.field.ball_y=108;
+    src->current.field.ball_cell=field_cell_at(60,108);
+    src->current.field.selected_defenders=1;
+    src->scheduling->selected_ids={3,0,0,0,0};
+    src->area_defender_cursor=1;src->area_sequence_result=1;
+    src->control->last_carrier_cell=0;
+    src->human_defense_choices=HumanDefenseChoices{};
+    src->human_defense_choices->actions={1,255,255,255,255};
+    src->human_defense_choices->subtypes={0,0,0,0,0};
+    src->area_defense.reset();src->keeper_area.reset();src->area_ai_target.reset();
+    src->keeper_menu_action.reset();src->special_move_context.reset();
+    const auto advanced=advance_field_encounter_prefix_clock(*src,*shot_content);
+    require(advanced.boundary==FieldEncounterBoundary::period_end &&
+        advanced.state.phase==FieldSessionPhase::period_end &&
+        advanced.state.current.field.ball_cell==src->current.field.ball_cell &&
+        advanced.state.action->action==1,
+        "Field encounter prefix clock period_end failed with cached 05FE cell");
+    validate_saved_classic_control(advanced.state);
+    auto bad_route=std::make_unique<PhaseSessionState>(advanced.state);
+    bad_route->action->menu_route=1;
+    rejects([&]{validate_saved_classic_control(*bad_route);});
+    auto bad_control=std::make_unique<PhaseSessionState>(*src);
+    bad_control->phase=FieldSessionPhase::control_clock_pending;
+    rejects([&]{validate_saved_classic_control(*bad_control);});
+}
 }
 int main() {
     const std::pair<const char*,void(*)()> tests[]{
@@ -281,7 +317,8 @@ int main() {
         {"active_domains",active_domain_adapters_keep_their_owners_and_never_enter_general_history_validation},
         {"atomic",invalid_control_owners_and_missing_current_contexts_are_atomic_errors},
         {"clock_kickoff_formation",lifecycle_control_clock_keeps_kickoff_formation_into_added_time_and_period_end},
-        {"inactive_625_and_pass_result3",inactive_special_cursor_625_and_free_pass_result_three_normalize_cleanly}};
+        {"inactive_625_and_pass_result3",inactive_special_cursor_625_and_free_pass_result_three_normalize_cleanly},
+        {"field_prefix_period_end_cell",field_encounter_prefix_period_end_preserves_cached_cell}};
     unsigned failed=0;for(const auto& test:tests)try{test.second();std::cout<<"PASS "<<test.first<<'\n';}
         catch(const std::exception& e){++failed;std::cerr<<"FAIL "<<test.first<<": "<<e.what()<<'\n';}
     return failed?1:0;

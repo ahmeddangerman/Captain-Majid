@@ -4008,10 +4008,10 @@ void step_match_impl_into(const MatchRuntimeState& input,const MatchInput& event
  // This continuation was compared under neutral controls; different defensive
  // movement needs a separate original observation before it can advance.
  if(try_step_match_early_special_cases(input,event,content,result))return;
- if(try_step_side11_defense_menu(input,event,content,result))return;
+ if(!input.session.lifecycle && try_step_side11_defense_menu(input,event,content,result))return;
  if(try_step_route3_legacy_direct_keeper(input,event,content,result))return;
  if(try_step_provisional_control_and_ai(input,event,content,result))return;
- if(try_step_legacy_keeper_area_menu_and_prefix(input,event,content,result))return;
+ if(!input.session.lifecycle && try_step_legacy_keeper_area_menu_and_prefix(input,event,content,result))return;
  if(try_step_legacy_keeper_area_outlet_and_rebound(input,event,content,result))return;
  if(try_step_legacy_ordinary_pass_and_clock(input,event,content,result))return;
  if(input.session.phase==FieldSessionPhase::field_contact_pending && input.session.current.field.side==11){
@@ -4290,6 +4290,7 @@ void prepare_own_area_clearance(MatchRuntimeState& next,const ShotContent& data)
   s.recovery->opposing_player=id;
  }
  s.area_defense=defense;s.action->cursor=f.selected_defenders;
+ s.area_defender_cursor=0;
  s.recovery->attack_subtype=0;
  s.area_ai_target=PhaseSessionState::AreaAiTarget{0,f.ball_cell,0};
  const auto& player=f.roster[f.ball_owner];
@@ -5181,9 +5182,11 @@ bool step_general_field_opponent_area_branch(MatchRuntimeState& next,const Match
    s.current.field.selected_defenders?std::nullopt:next.retained_defense_action);break;
  case FieldSessionPhase::attack_clock_added_time:advanced=resume_opponent_area_shot_attack_clock(s,capture_clearance_provider(content));break;
  case FieldSessionPhase::keeper_event_pending:case FieldSessionPhase::keeper_event_projection_pending: {
-  if(!next.action5_projection || !content.ball_velocity)
+  if((!next.action5_projection && next.mode!=MatchTimingMode::provisional_demo) || !content.ball_velocity)
    throw std::invalid_argument("Keeper event requires retained direction and velocity LOW bytes plus velocity content");
-  const auto& retained=*next.action5_projection;
+  auto retained=next.action5_projection.value_or(
+   MatchAction5Projection{s.recovery->x_jitter_control,0,0});
+  if(next.mode==MatchTimingMode::provisional_demo)retained.direction=s.recovery->x_jitter_control;
   auto after66=capture.presentation;
   if(p==FieldSessionPhase::keeper_event_pending && !after66 && next.mode==MatchTimingMode::provisional_demo)
    after66=presentation;

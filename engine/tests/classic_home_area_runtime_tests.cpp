@@ -165,6 +165,35 @@ void initial_pass_keeper_catch_uses_the_away_keeper_observation_for_its_outlet()
     require(out->unsupported.has_value() && bytes(out->state)==before && bytes(*m)==before,
         "Strict initial catch guessed an unobserved keeper Y");
 }
+void own_area_clearance_clears_stale_defender_cursor(){
+    auto m=std::make_unique<MatchRuntimeState>(source());
+    auto& s=m->session;
+    s.phase=FieldSessionPhase::attack_choice_pending;
+    s.action->action=4;s.action->menu_route=2;
+    s.saved_ball_flight_flag=0;
+    s.area_defender_cursor=1;
+    s.area_sequence_result=255;
+    s.area_ai_target.reset();
+    s.human_pass_cursor.reset();
+    s.ordinary_pass_candidates.reset();
+    s.ordinary_pass_recipient.reset();
+    auto& f=s.current.field;
+    f.ball_x=60;f.ball_y=124;f.ball_cell=field_cell_at(60,124);
+    for(auto& p:f.motion){
+        p.x=static_cast<std::uint16_t>(60u<<8u);
+        p.y=static_cast<std::uint16_t>(124u<<8u);
+    }
+    *m=reload(*m);
+    auto c=std::make_unique<MatchContent>(content());
+    c->data->attack.skill_selectors[4]={2,3,4};
+    c->data->attack.moves[4]={{11,0,20,0}};
+    auto out=std::make_unique<MatchStepResult>(step_match(*m,client_input(*m,0,0),*c));
+    require(!out->unsupported,(std::string("Own-area clearance failed: ")+out->diagnostic).c_str());
+    require(out->state.session.phase==FieldSessionPhase::keeper_area_attack_prepared &&
+        out->state.session.area_defender_cursor==0,
+        "Own-area clearance retained stale nonzero area_defender_cursor");
+    (void)reload(out->state);
+}
 }
 int main(){
     const std::pair<const char*,void(*)()> tests[]={
@@ -172,7 +201,8 @@ int main(){
         {"unknown_context",absent_special_context_is_established_without_fabricated_bytes},
         {"missing_atomic",missing_consumers_reject_atomically_before_any_debit},
         {"result4_handoff",terminal_pass_result4_hands_off_without_a_shot_surrogate},
-        {"initial_catch_outlet",initial_pass_keeper_catch_uses_the_away_keeper_observation_for_its_outlet}};
+        {"initial_catch_outlet",initial_pass_keeper_catch_uses_the_away_keeper_observation_for_its_outlet},
+        {"own_area_clearance_cursor",own_area_clearance_clears_stale_defender_cursor}};
     unsigned failed=0;for(const auto& test:tests)try{test.second();std::cout<<"PASS "<<test.first<<'\n';}
         catch(const std::exception& e){++failed;std::cerr<<"FAIL "<<test.first<<": "<<e.what()<<'\n';}
     return failed?1:0;

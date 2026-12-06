@@ -1266,6 +1266,66 @@ void direct_keeper_ready_prepares_once_from_actual_or_declared_provisional_sampl
         require(saved(source)==before,"Preparation changed its immutable613 source");
     }
 }
+void provisional_keeper_event_defaults_velocity_low_and_syncs_jitter() {
+    auto state=std::make_unique<MatchRuntimeState>();
+    auto c_ptr=std::make_unique<MatchContent>();
+    auto step_ptr=std::make_unique<MatchStepResult>();
+    for(bool ack:{false,true}) {
+        source_into(*state,ack);
+        state->mode=MatchTimingMode::provisional_demo;
+        state->demo_rng=1u;
+        state->random_values_known=false;
+        state->action5_projection.reset();
+        content_into(*c_ptr,ack);
+        if(ack)c_ptr->field_encounter_observation->presentation.reset();
+        const auto input=client_input(*state,0,0);
+        step_into(*step_ptr,*state,input,*c_ptr);
+        require(!step_ptr->unsupported &&
+            step_ptr->state.session.phase==FieldSessionPhase::keeper_event_projected,
+            "Provisional keeper_event failed when action5_projection was absent");
+
+        state->action5_projection=MatchAction5Projection{
+            static_cast<std::uint8_t>(state->session.recovery->x_jitter_control^1u),0,0};
+        step_into(*step_ptr,*state,input,*c_ptr);
+        require(!step_ptr->unsupported &&
+            step_ptr->state.session.phase==FieldSessionPhase::keeper_event_projected,
+            "Provisional keeper_event failed to use recovery->x_jitter_control");
+    }
+}
+void legacy_routes_ignore_lifecycle_sessions() {
+    auto state=std::make_unique<MatchRuntimeState>();
+    auto c_ptr=std::make_unique<MatchContent>();
+    auto step_ptr=std::make_unique<MatchStepResult>();
+    state->mode=MatchTimingMode::provisional_demo;
+    state->demo_rng=1u;state->random_values_known=false;
+    auto& s=state->session;
+    s.phase=FieldSessionPhase::keeper_area_prepared;
+    s.lifecycle=ClassicMatchLifecycleContext{};s.lifecycle->period27=std::uint8_t{0};
+    s.lifecycle->opening44f=std::uint8_t{0};s.lifecycle->opponent2b=std::uint8_t{3};
+    s.action=ActionContext{};s.action->menu_route=1;s.action->action=1;
+    s.control=ControlContext{};s.control->controlled_player=3;s.control->facing=0;
+    s.recovery=RecoveryContext{};s.recovery->ball_variant=2;
+    s.scheduling=SchedulingContext{};s.scheduling->selected_ids={12,0,0,0,0};
+    s.experience=ExperienceState{};s.score=MatchScoreContext{};
+    s.keeper_area=KeeperAreaContext{255};
+    s.special_move_context=SpecialMoveSessionContext{};
+    s.special_move_context->story_stage2b=std::uint8_t{3};
+    s.current.clock.remaining=137;
+    s.current.field.side=0;
+    s.current.field.ball_owner=6;
+    s.current.field.ball_x=180;
+    s.current.field.ball_y=156;
+    s.current.field.ball_cell=field_cell_at(180,156);
+    s.current.field.selected_defenders=1;
+    state->ball_fraction=MatchBallFraction{17,211};
+    content_into(*c_ptr,false);
+    c_ptr->data->field_encounter_comparison.reset();
+    c_ptr->data->field_encounter_flow.reset();
+    const auto before=saved(*state);
+    step_into(*step_ptr,*state,client_input(*state,128,128),*c_ptr);
+    require(step_ptr->unsupported && saved(step_ptr->state)==before,
+        "Legacy route accepted a lifecycle session without general field support");
+}
 }
 #ifndef CAPTAIN_AWAY_RUNTIME_EMBEDDED_TEST
 int main() {
@@ -1285,7 +1345,9 @@ int main() {
         {"direct_keeper_poll",runtime_cases::direct_keeper_runtime_polls_fresh_buttons_without_repeating_ai_or_preparation},
         {"direct_keeper_away_confirmed",runtime_cases::direct_keeper_away_confirmation_is_an_owned_presentation_boundary_without_inspection},
         {"direct_keeper_home_inspection",runtime_cases::direct_keeper_home_inspects_then_normalizes_then_acknowledges_without_preparing},
-        {"direct_keeper_preparation",runtime_cases::direct_keeper_ready_prepares_once_from_actual_or_declared_provisional_samples}};
+        {"direct_keeper_preparation",runtime_cases::direct_keeper_ready_prepares_once_from_actual_or_declared_provisional_samples},
+        {"provisional_keeper_event",runtime_cases::provisional_keeper_event_defaults_velocity_low_and_syncs_jitter},
+        {"legacy_lifecycle_isolation",runtime_cases::legacy_routes_ignore_lifecycle_sessions}};
     unsigned failed=0;for(const auto& test:tests)try{test.second();std::cout<<"PASS "<<test.first<<'\n';}
         catch(const std::exception& e){++failed;std::cerr<<"FAIL "<<test.first<<": "<<e.what()<<'\n';}
     return failed?1:0;
