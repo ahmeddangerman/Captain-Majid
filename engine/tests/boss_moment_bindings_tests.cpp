@@ -102,11 +102,14 @@ void test_archetypes_weather_and_trilingual_banners() {
     check(arch_reg.load(boss_moment_archetype_pack(), err),
         "boss_moment_archetype_pack compiles cleanly in ScriptHookRegistry");
 
-    const BossMomentArchetype all_arch[4] = {
+    const BossMomentArchetype all_arch[7] = {
         BossMomentArchetype::overdrive_aura,
         BossMomentArchetype::floodlight_surge,
         BossMomentArchetype::keeper_iron_wall,
-        BossMomentArchetype::stadium_rain
+        BossMomentArchetype::stadium_rain,
+        BossMomentArchetype::stadium_snow,
+        BossMomentArchetype::dusk_sunset,
+        BossMomentArchetype::night_championship
     };
 
     for (BossMomentArchetype a : all_arch) {
@@ -138,6 +141,14 @@ void test_archetypes_weather_and_trilingual_banners() {
         "stadium rain spawns rain streak particles");
     rain_ecs.step_presentation(0.05f);
     check(rain_ecs.particles().size() >= 24u, "rain weather sustains drops across presentation step");
+
+    check(rain_ecs.apply_weather_effect(StadiumWeatherKind::stadium_snow, 1.0f, true) &&
+          rain_ecs.weather_state().kind == StadiumWeatherKind::stadium_snow &&
+          rain_ecs.particles().size() >= 28u,
+        "stadium_snow weather spawns snow flurries");
+    check(rain_ecs.apply_weather_effect(StadiumWeatherKind::night_championship, 1.0f, true) &&
+          rain_ecs.spot_lights().size() == 4u,
+        "night_championship spawns 4 directional stadium floodlights");
 }
 
 } // namespace

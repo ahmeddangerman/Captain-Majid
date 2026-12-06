@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 
 #ifdef _WIN32
 #define CAPTAIN_GL_APIENTRY __stdcall
@@ -20,6 +21,8 @@ namespace captain {
 
 inline constexpr std::size_t kDefaultRenderCommandChunkCapacity = 128u;
 inline constexpr std::size_t kMaxGpuPointLights = 16u;
+inline constexpr std::size_t kMaxGpuSpotLights = 8u;
+inline constexpr std::size_t kMaxCustomGlslBytes = 64u * 1024u;
 
 enum class RenderCommandType : std::uint8_t {
     clear = 0,
@@ -30,7 +33,9 @@ enum class RenderCommandType : std::uint8_t {
     draw_particle = 5,
     draw_boss_aura = 6,
     set_camera_offset = 7,
-    set_shader_params = 8
+    set_shader_params = 8,
+    add_spot_light = 9,
+    draw_shockwave_ring = 10
 };
 
 struct RenderClearPayload {
@@ -69,6 +74,29 @@ struct RenderPointLightPayload {
     float r = 1.0f;
     float g = 1.0f;
     float b = 1.0f;
+};
+
+struct RenderSpotLightPayload {
+    float x = 0.0f;
+    float y = 0.0f;
+    float dir_x = 0.0f;
+    float dir_y = 1.0f;
+    float cos_inner = 0.92f;
+    float cos_outer = 0.86f;
+    float range = 160.0f;
+    float intensity = 1.0f;
+    float r = 1.0f;
+    float g = 0.96f;
+    float b = 0.90f;
+};
+
+struct RenderShockwaveRingPayload {
+    float x = 0.0f;
+    float y = 0.0f;
+    float radius = 12.0f;
+    float thickness_px = 1.5f;
+    ClassicRgbaColor color{};
+    bool additive = true;
 };
 
 struct RenderParticlePayload {
@@ -121,6 +149,8 @@ struct RenderCommand {
         RenderBossAuraPayload boss_aura;
         RenderCameraOffsetPayload camera_offset;
         RenderShaderParamsPayload shader_params;
+        RenderSpotLightPayload spot_light;
+        RenderShockwaveRingPayload shockwave_ring;
     };
 
     RenderCommand() noexcept : clear{} {}
@@ -152,6 +182,8 @@ public:
     bool push_boss_aura(const RenderBossAuraPayload& aura) noexcept;
     bool push_camera_offset(float offset_x, float offset_y, float zoom_bias = 0.0f) noexcept;
     bool push_shader_params(const ClassicShaderPreset& preset) noexcept;
+    bool push_spot_light(const RenderSpotLightPayload& spot) noexcept;
+    bool push_shockwave_ring(const RenderShockwaveRingPayload& ring) noexcept;
 
     std::size_t command_count() const noexcept { return total_count_; }
     std::size_t chunk_count() const noexcept { return chunk_count_; }
@@ -209,6 +241,13 @@ public:
         ClassicPixelFormat format = ClassicPixelFormat::rgba8888) = 0;
     virtual bool resize(int width, int height) = 0;
     virtual bool set_shader_preset(const ClassicShaderPreset& preset) = 0;
+    virtual bool set_custom_fragment_shader(std::string_view glsl_source, std::string& out_error) {
+        (void)glsl_source;
+        out_error = "Custom GLSL fragment shaders require OpenGL 3.3 Core backend";
+        return false;
+    }
+    virtual void clear_custom_fragment_shader() {}
+    virtual bool has_custom_fragment_shader() const noexcept { return false; }
     virtual bool execute(const RenderCommandList& commands) = 0;
     virtual const ClassicRgbaSurface* present_surface() const noexcept = 0;
     virtual std::uint64_t compiled_shader_count() const noexcept = 0;
@@ -239,6 +278,8 @@ private:
         const EnvironmentLightingState& env,
         const RenderPointLightPayload* lights,
         std::size_t light_count,
+        const RenderSpotLightPayload* spot_lights,
+        std::size_t spot_light_count,
         const RenderParticlePayload* particles,
         std::size_t particle_count,
         float cam_x,
@@ -322,6 +363,12 @@ std::string emit_glsl_330_lighting_fragment_shader();
 std::string emit_glsl_330_particle_vertex_shader();
 std::string emit_glsl_330_particle_fragment_shader();
 
+// Validates a mod-supplied GLSL 330 Core fragment shader against strict sandbox
+// bounds (<=64 KiB, #version 330 core, no #include/#extension/image/compute/buffer).
+bool validate_sandboxed_glsl_330_fragment_shader(
+    std::string_view source,
+    std::string& out_error);
+
 // Probes current OS OpenGL 3.3 Core context if available (no Vulkan SDK required).
 bool probe_current_gl33_table(Gl33FunctionTable& out_table, std::string& out_diagnostic);
 
@@ -342,6 +389,9 @@ public:
         ClassicPixelFormat format = ClassicPixelFormat::rgba8888) override;
     bool resize(int width, int height) override;
     bool set_shader_preset(const ClassicShaderPreset& preset) override;
+    bool set_custom_fragment_shader(std::string_view glsl_source, std::string& out_error) override;
+    void clear_custom_fragment_shader() override;
+    bool has_custom_fragment_shader() const noexcept override { return using_custom_fragment_shader_; }
     bool execute(const RenderCommandList& commands) override;
     bool execute_base_geometry_only(const RenderCommandList& commands);
     const ClassicRgbaSurface* present_surface() const noexcept override;
@@ -351,6 +401,7 @@ public:
     std::uint64_t lighting_pass_count() const noexcept { return lighting_pass_count_; }
     std::uint64_t particle_pass_count() const noexcept { return particle_pass_count_; }
     std::uint64_t postprocess_pass_count() const noexcept { return postprocess_pass_count_; }
+    std::uint64_t custom_shader_rollback_count() const noexcept { return custom_shader_rollback_count_; }
     unsigned int last_gl_error() const noexcept { return last_gl_error_; }
 
 private:
@@ -388,6 +439,9 @@ private:
     std::uint64_t lighting_pass_count_ = 0u;
     std::uint64_t particle_pass_count_ = 0u;
     std::uint64_t postprocess_pass_count_ = 0u;
+    std::uint64_t custom_shader_rollback_count_ = 0u;
+    bool using_custom_fragment_shader_ = false;
+    std::string custom_glsl_source_{};
 
     ClassicRgbaSurface gpu_readback_surface_{};
     SoftwareRenderBackend software_backend_{};

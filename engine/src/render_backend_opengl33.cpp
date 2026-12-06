@@ -74,6 +74,66 @@ bool parse_gl_major_minor(const char* version_str, int& major, int& minor) noexc
     return true;
 }
 
+bool is_glsl_ident_char(char ch) noexcept {
+    return (ch >= 'a' && ch <= 'z') ||
+           (ch >= 'A' && ch <= 'Z') ||
+           (ch >= '0' && ch <= '9') ||
+           ch == '_';
+}
+
+bool contains_glsl_token(std::string_view src, std::string_view token) noexcept {
+    std::size_t pos = 0u;
+    while ((pos = src.find(token, pos)) != std::string_view::npos) {
+        const bool left_ok = (pos == 0u) || !is_glsl_ident_char(src[pos - 1u]);
+        const std::size_t end = pos + token.size();
+        const bool right_ok = (end >= src.size()) || !is_glsl_ident_char(src[end]);
+        if (left_ok && right_ok) {
+            return true;
+        }
+        pos = end;
+    }
+    return false;
+}
+
+std::string strip_glsl_comments(std::string_view src) {
+    std::string out;
+    out.reserve(src.size());
+    bool in_line = false;
+    bool in_block = false;
+    for (std::size_t i = 0u; i < src.size(); ++i) {
+        const char c = src[i];
+        const char next = (i + 1u < src.size()) ? src[i + 1u] : '\0';
+        if (in_line) {
+            if (c == '\n') {
+                in_line = false;
+                out.push_back('\n');
+            }
+            continue;
+        }
+        if (in_block) {
+            if (c == '*' && next == '/') {
+                in_block = false;
+                ++i;
+            } else if (c == '\n') {
+                out.push_back('\n');
+            }
+            continue;
+        }
+        if (c == '/' && next == '/') {
+            in_line = true;
+            ++i;
+            continue;
+        }
+        if (c == '/' && next == '*') {
+            in_block = true;
+            ++i;
+            continue;
+        }
+        out.push_back(c);
+    }
+    return out;
+}
+
 } // namespace
 
 bool Gl33FunctionTable::is_complete() const noexcept {
@@ -153,6 +213,10 @@ std::string emit_glsl_330_lighting_fragment_shader() {
         "uniform int uLightCount;\n"
         "uniform vec4 uLightPosRadius[16];\n"
         "uniform vec4 uLightColorIntensity[16];\n"
+        "uniform int uSpotLightCount;\n"
+        "uniform vec4 uSpotLightPosRange[8];\n"
+        "uniform vec4 uSpotLightDirCos[8];\n"
+        "uniform vec4 uSpotLightColorIntensity[8];\n"
         "void main() {\n"
         "    vec4 base = texture(uSceneTex, vTexCoord);\n"
         "    vec2 pixelPos = vec2(vTexCoord.x * uCanvasSize.x, (1.0 - vTexCoord.y) * uCanvasSize.y);\n"
@@ -164,6 +228,20 @@ std::string emit_glsl_330_lighting_fragment_shader() {
         "        if (dist < radius) {\n"
         "            float falloff = 1.0 - (dist / radius);\n"
         "            lightAccum += uLightColorIntensity[i].rgb * (falloff * falloff * uLightColorIntensity[i].a);\n"
+        "        }\n"
+        "    }\n"
+        "    for (int j = 0; j < uSpotLightCount && j < 8; ++j) {\n"
+        "        vec2 delta = pixelPos - uSpotLightPosRange[j].xy;\n"
+        "        float range = max(uSpotLightPosRange[j].z, 0.001);\n"
+        "        float dist = length(delta);\n"
+        "        if (dist < range) {\n"
+        "            float radial = 1.0 - (dist / range);\n"
+        "            float cone = 1.0;\n"
+        "            if (dist > 0.001) {\n"
+        "                float cosTheta = dot(delta / dist, uSpotLightDirCos[j].xy);\n"
+        "                cone = smoothstep(uSpotLightPosRange[j].w, uSpotLightDirCos[j].z, cosTheta);\n"
+        "            }\n"
+        "            lightAccum += uSpotLightColorIntensity[j].rgb * (radial * radial * cone * uSpotLightColorIntensity[j].a);\n"
         "        }\n"
         "    }\n"
         "    vec3 col = base.rgb * lightAccum;\n"
@@ -198,6 +276,85 @@ std::string emit_glsl_330_particle_fragment_shader() {
         "void main() {\n"
         "    FragColor = uParticleColor;\n"
         "}\n";
+}
+
+bool validate_sandboxed_glsl_330_fragment_shader(
+    std::string_view source,
+    std::string& out_error) {
+    if (source.empty()) {
+        out_error = "Custom GLSL shader source is empty";
+        return false;
+    }
+    if (source.size() > kMaxCustomGlslBytes) {
+        out_error = "Custom GLSL shader exceeds 64 KiB sandbox size limit";
+        return false;
+    }
+    std::size_t line_count = 1u;
+    for (const char ch : source) {
+        const unsigned char u = static_cast<unsigned char>(ch);
+        if (ch == '\n') {
+            ++line_count;
+            if (line_count > 1024u) {
+                out_error = "Custom GLSL shader exceeds 1024-line sandbox limit";
+                return false;
+            }
+        }
+        if ((u < 0x20u && ch != '\n' && ch != '\r' && ch != '\t') || u == 0x7Fu) {
+            out_error = "Custom GLSL shader contains disallowed control bytes";
+            return false;
+        }
+    }
+
+    const std::string stripped = strip_glsl_comments(source);
+    const std::size_t first_non_ws = stripped.find_first_not_of(" \t\r\n");
+    if (first_non_ws == std::string::npos) {
+        out_error = "Custom GLSL shader contains no code";
+        return false;
+    }
+    if (stripped.compare(first_non_ws, 17u, "#version 330 core") != 0) {
+        out_error = "Custom GLSL shader must begin with '#version 330 core'";
+        return false;
+    }
+    if (stripped.find("void main") == std::string::npos) {
+        out_error = "Custom GLSL shader must define 'void main()'";
+        return false;
+    }
+    if (stripped.find("FragColor") == std::string::npos &&
+        stripped.find("out vec4") == std::string::npos) {
+        out_error = "Custom GLSL shader must declare/write fragment color output";
+        return false;
+    }
+
+    static constexpr const char* kForbiddenDirectives[] = {
+        "#include", "#extension", "#pragma", "#line"
+    };
+    for (const char* dir : kForbiddenDirectives) {
+        if (stripped.find(dir) != std::string::npos) {
+            out_error = std::string("Forbidden GLSL preprocessor directive: ") + dir;
+            return false;
+        }
+    }
+
+    if (stripped.find("__") != std::string::npos) {
+        out_error = "Reserved '__' identifier disallowed in sandboxed GLSL";
+        return false;
+    }
+
+    static constexpr const char* kForbiddenTokens[] = {
+        "image1D", "image2D", "image3D", "uimage2D", "iimage2D",
+        "imageStore", "imageLoad", "imageAtomicAdd", "imageAtomicExchange",
+        "atomicCounter", "atomicAdd", "shared", "buffer", "local_size_x",
+        "local_size_y", "local_size_z", "subroutine", "gl_FragDepth", "asm"
+    };
+    for (const char* tok : kForbiddenTokens) {
+        if (contains_glsl_token(stripped, tok)) {
+            out_error = std::string("Forbidden GLSL sandbox construct: ") + tok;
+            return false;
+        }
+    }
+
+    out_error.clear();
+    return true;
 }
 
 bool probe_current_gl33_table(Gl33FunctionTable& out_table, std::string& out_diagnostic) {
@@ -627,6 +784,8 @@ bool OpenGl33RenderBackend::set_shader_preset(const ClassicShaderPreset& preset)
         return false;
     }
     shader_preset_ = preset;
+    using_custom_fragment_shader_ = false;
+    custom_glsl_source_.clear();
     if (fallback_active_) {
         return true;
     }
@@ -645,6 +804,65 @@ bool OpenGl33RenderBackend::set_shader_preset(const ClassicShaderPreset& preset)
     return true;
 }
 
+bool OpenGl33RenderBackend::set_custom_fragment_shader(
+    std::string_view glsl_source,
+    std::string& out_error) {
+    if (!validate_sandboxed_glsl_330_fragment_shader(glsl_source, out_error)) {
+        ++custom_shader_rollback_count_;
+        return false;
+    }
+    if (fallback_active_) {
+        custom_glsl_source_.assign(glsl_source);
+        using_custom_fragment_shader_ = true;
+        out_error.clear();
+        return true;
+    }
+    unsigned int new_post = 0u;
+    if (!compile_program(
+            emit_glsl_330_vertex_shader(),
+            std::string(glsl_source),
+            new_post)) {
+        ++custom_shader_rollback_count_;
+        out_error = "Custom GLSL 330 fragment shader failed to compile; rolled back to built-in shader";
+        if (postprocess_program_ == 0u) {
+            unsigned int builtin_post = 0u;
+            if (compile_program(
+                    emit_glsl_330_vertex_shader(),
+                    emit_glsl_330_fragment_shader(shader_preset_),
+                    builtin_post)) {
+                postprocess_program_ = builtin_post;
+            }
+        }
+        using_custom_fragment_shader_ = false;
+        return false;
+    }
+    if (postprocess_program_ != 0u) {
+        gl_.glDeleteProgram(postprocess_program_);
+    }
+    postprocess_program_ = new_post;
+    custom_glsl_source_.assign(glsl_source);
+    using_custom_fragment_shader_ = true;
+    out_error.clear();
+    return true;
+}
+
+void OpenGl33RenderBackend::clear_custom_fragment_shader() {
+    using_custom_fragment_shader_ = false;
+    custom_glsl_source_.clear();
+    if (!fallback_active_ && gl_.is_complete()) {
+        unsigned int builtin_post = 0u;
+        if (compile_program(
+                emit_glsl_330_vertex_shader(),
+                emit_glsl_330_fragment_shader(shader_preset_),
+                builtin_post)) {
+            if (postprocess_program_ != 0u) {
+                gl_.glDeleteProgram(postprocess_program_);
+            }
+            postprocess_program_ = builtin_post;
+        }
+    }
+}
+
 bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
     if (fallback_active_) {
         return software_backend_.execute(commands);
@@ -657,6 +875,7 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
     float cam_x = 0.0f;
     float cam_y = 0.0f;
     std::vector<RenderPointLightPayload> lights;
+    std::vector<RenderSpotLightPayload> spot_lights;
     std::vector<RenderParticlePayload> particles;
     commands.for_each([&](const RenderCommand& cmd) {
         if (cmd.type == RenderCommandType::set_environment_lighting) {
@@ -666,6 +885,8 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
             cam_y = cmd.camera_offset.offset_y;
         } else if (cmd.type == RenderCommandType::add_point_light && lights.size() < kMaxGpuPointLights) {
             lights.push_back(cmd.point_light);
+        } else if (cmd.type == RenderCommandType::add_spot_light && spot_lights.size() < kMaxGpuSpotLights) {
+            spot_lights.push_back(cmd.spot_light);
         } else if (cmd.type == RenderCommandType::draw_particle) {
             particles.push_back(cmd.particle);
         }
@@ -704,6 +925,22 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
             lights[i].x + cam_x, lights[i].y + cam_y, lights[i].radius, 0.0f);
         gl_.glUniform4f(gl_.glGetUniformLocation(lighting_program_, col_name),
             lights[i].r, lights[i].g, lights[i].b, lights[i].intensity);
+    }
+    gl_.glUniform1i(gl_.glGetUniformLocation(lighting_program_, "uSpotLightCount"),
+        static_cast<int>(spot_lights.size()));
+    for (std::size_t j = 0u; j < spot_lights.size(); ++j) {
+        char pos_name[32];
+        char dir_name[32];
+        char col_name[36];
+        std::snprintf(pos_name, sizeof(pos_name), "uSpotLightPosRange[%u]", static_cast<unsigned>(j));
+        std::snprintf(dir_name, sizeof(dir_name), "uSpotLightDirCos[%u]", static_cast<unsigned>(j));
+        std::snprintf(col_name, sizeof(col_name), "uSpotLightColorIntensity[%u]", static_cast<unsigned>(j));
+        gl_.glUniform4f(gl_.glGetUniformLocation(lighting_program_, pos_name),
+            spot_lights[j].x + cam_x, spot_lights[j].y + cam_y, spot_lights[j].range, spot_lights[j].cos_outer);
+        gl_.glUniform4f(gl_.glGetUniformLocation(lighting_program_, dir_name),
+            spot_lights[j].dir_x, spot_lights[j].dir_y, spot_lights[j].cos_inner, 0.0f);
+        gl_.glUniform4f(gl_.glGetUniformLocation(lighting_program_, col_name),
+            spot_lights[j].r, spot_lights[j].g, spot_lights[j].b, spot_lights[j].intensity);
     }
     gl_.glDrawArrays(kGlTriangles, 0, 6);
     ++lighting_pass_count_;

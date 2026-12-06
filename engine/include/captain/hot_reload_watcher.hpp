@@ -9,6 +9,7 @@
 #include "captain/classic_agy_shader_presets.hpp"
 #include "captain/classic_agy_sprite_pack.hpp"
 #include "captain/classic_agy_story_dialogue.hpp"
+#include "captain/render_backend.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -39,7 +40,8 @@ enum class ModAssetKind : std::uint8_t {
     audio_manifest = 7,
     sprite_manifest = 8,
     audio_asset = 9,
-    sprite_asset = 10
+    sprite_asset = 10,
+    glsl_shader = 11
 };
 
 std::string_view mod_asset_kind_name(ModAssetKind kind) noexcept;
@@ -85,6 +87,8 @@ struct ValidatedModPackSnapshot {
     std::optional<ClassicStoryScript> story_script{};
     std::optional<ClassicEventTriggerGraph> trigger_graph{};
     std::optional<ClassicShaderPreset> shader_preset{};
+    std::optional<std::string> custom_glsl_source{};
+    std::string custom_glsl_relative_path{};
     std::optional<ClassicModPackManifest> roster_override{};
     std::optional<ClassicAudioPackManifest> audio_manifest{};
     std::optional<ClassicSpritePackManifest> sprite_manifest{};

@@ -263,9 +263,11 @@ std::string serialize_telemetry_snapshot_json(
     snap += "}";
     snap += ",\"ecs\":{\"transforms\":" + std::to_string(s.ecs_transforms);
     snap += ",\"point_lights\":" + std::to_string(s.ecs_point_lights);
+    snap += ",\"spot_lights\":" + std::to_string(s.ecs_spot_lights);
     snap += ",\"emitters\":" + std::to_string(s.ecs_emitters);
     snap += ",\"particles\":" + std::to_string(s.ecs_particles);
     snap += ",\"boss_auras\":" + std::to_string(s.ecs_boss_auras);
+    snap += ",\"shockwave_rings\":" + std::to_string(s.ecs_shockwave_rings);
     snap += "}";
     snap += ",\"profiler\":" + serialize_profiler_telemetry(s.profiler);
     snap += ",\"hot_reload\":" + serialize_hot_reload_status(s.hot_reload);
@@ -514,9 +516,11 @@ SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
     snap.cached_stage_slices = cache != nullptr ? cache->populated_stage_count : 0u;
     snap.ecs_transforms = ecs.transforms().size();
     snap.ecs_point_lights = ecs.point_lights().size();
+    snap.ecs_spot_lights = ecs.spot_lights().size();
     snap.ecs_emitters = ecs.emitters().size();
     snap.ecs_particles = ecs.particles().size();
     snap.ecs_boss_auras = ecs.boss_auras().size();
+    snap.ecs_shockwave_rings = ecs.shockwave_rings().size();
     if (profiler != nullptr) {
         snap.profiler = *profiler;
     }
@@ -546,8 +550,17 @@ bool apply_supervisory_command(
             } catch (...) {
                 return false;
             }
-            if (backend != nullptr && !backend->set_shader_preset(candidate_shader)) {
-                return false;
+            if (backend != nullptr) {
+                if (cmd.mod_reload.snapshot->custom_glsl_source.has_value()) {
+                    std::string glsl_err;
+                    (void)backend->set_custom_fragment_shader(
+                        *cmd.mod_reload.snapshot->custom_glsl_source, glsl_err);
+                } else {
+                    backend->clear_custom_fragment_shader();
+                    if (!backend->set_shader_preset(candidate_shader)) {
+                        return false;
+                    }
+                }
             }
             active_shader = candidate_shader;
         }
@@ -557,6 +570,8 @@ bool apply_supervisory_command(
         return false;
     }
     switch (cmd.kind) {
+        case SupervisoryCommandKind::reload_mod_pack:
+            return false;
         case SupervisoryCommandKind::set_environment_lighting:
             ecs.environment_lights().upsert(kEnvironmentEntityId, cmd.lighting);
             return true;
@@ -569,6 +584,17 @@ bool apply_supervisory_command(
         case SupervisoryCommandKind::clear_point_lights:
             ecs.point_lights().clear();
             return true;
+        case SupervisoryCommandKind::spawn_spot_light:
+            ecs.transforms().upsert(cmd.spot_light.entity_id, Transform2D{
+                cmd.spot_light.x, cmd.spot_light.y, 1.0f, 1.0f, 0.0f, 5u
+            });
+            ecs.spot_lights().upsert(cmd.spot_light.entity_id, cmd.spot_light.light);
+            return true;
+        case SupervisoryCommandKind::clear_spot_lights:
+            ecs.spot_lights().clear();
+            return true;
+        case SupervisoryCommandKind::trigger_weather:
+            return ecs.apply_weather_effect(cmd.weather.kind, cmd.weather.intensity, true);
         case SupervisoryCommandKind::trigger_particle_burst:
             ecs.spawn_particle_burst(
                 cmd.particle_burst.origin_x,
@@ -775,6 +801,9 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         method == "set_environment_lighting" ||
         method == "spawn_point_light" ||
         method == "clear_point_lights" ||
+        method == "spawn_spot_light" ||
+        method == "clear_spot_lights" ||
+        method == "trigger_weather" ||
         method == "trigger_particle_burst" ||
         method == "set_shader_preset" ||
         method == "trigger_boss_moment";
@@ -840,6 +869,65 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         return id_val != nullptr ? make_jsonrpc_result(id_val, "{\"accepted\":true}") : std::string{};
     }
 
+    if (method == "spawn_spot_light") {
+        SupervisorySpotLightCommand sl{};
+        std::uint32_t entity_id = kDynamicFxEntityBase;
+        if (!read_u32_opt(*params, "entity_id", 1u, 0x7FFFFFFFu, entity_id) ||
+            !read_float_opt(*params, "x", -4096.0f, 4096.0f, sl.x) ||
+            !read_float_opt(*params, "y", -4096.0f, 4096.0f, sl.y) ||
+            !read_float_opt(*params, "direction_rad", -6.2831853f, 6.2831853f, sl.light.direction_rad) ||
+            !read_float_opt(*params, "cone_half_angle_rad", 0.02f, 1.55f, sl.light.cone_half_angle_rad) ||
+            !read_float_opt(*params, "softness", 0.0f, 1.0f, sl.light.softness) ||
+            !read_float_opt(*params, "range", 1.0f, 2048.0f, sl.light.range) ||
+            !read_float_opt(*params, "intensity", 0.0f, 8.0f, sl.light.intensity) ||
+            !read_float_opt(*params, "r", 0.0f, 4.0f, sl.light.r) ||
+            !read_float_opt(*params, "g", 0.0f, 4.0f, sl.light.g) ||
+            !read_float_opt(*params, "b", 0.0f, 4.0f, sl.light.b) ||
+            !read_bool_opt(*params, "active", sl.light.active)) {
+            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "Invalid SpotLight2D parameters");
+        }
+        sl.entity_id = entity_id;
+        SupervisoryCommand cmd;
+        cmd.kind = SupervisoryCommandKind::spawn_spot_light;
+        cmd.spot_light = sl;
+        pending_commands.push_back(std::move(cmd));
+        return id_val != nullptr ? make_jsonrpc_result(id_val, "{\"accepted\":true}") : std::string{};
+    }
+
+    if (method == "clear_spot_lights") {
+        SupervisoryCommand cmd;
+        cmd.kind = SupervisoryCommandKind::clear_spot_lights;
+        pending_commands.push_back(std::move(cmd));
+        return id_val != nullptr ? make_jsonrpc_result(id_val, "{\"accepted\":true}") : std::string{};
+    }
+
+    if (method == "trigger_weather") {
+        const ClassicJsonValue* kind_val = params->find("weather");
+        if (kind_val == nullptr || kind_val->type != ClassicJsonType::string) {
+            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "Missing weather string");
+        }
+        StadiumWeatherKind kind = StadiumWeatherKind::clear;
+        if (!parse_stadium_weather_kind(kind_val->string_value, kind)) {
+            return make_jsonrpc_error(
+                id_val,
+                kJsonRpcInvalidParams,
+                "Unsupported weather (expected clear|stadium_rain|dusk_floodlights|golden_overdrive|stadium_snow|dusk_sunset|night_championship)");
+        }
+        float intensity = 1.0f;
+        if (!read_float_opt(*params, "intensity", 0.0f, 1.0f, intensity)) {
+            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "Invalid weather intensity (0..1)");
+        }
+        SupervisoryCommand cmd;
+        cmd.kind = SupervisoryCommandKind::trigger_weather;
+        cmd.weather = SupervisoryWeatherCommand{kind, intensity};
+        pending_commands.push_back(std::move(cmd));
+        return id_val != nullptr
+            ? make_jsonrpc_result(
+                  id_val,
+                  "{\"accepted\":true,\"weather\":" + json_escape(stadium_weather_kind_name(kind)) + "}")
+            : std::string{};
+    }
+
     if (method == "trigger_particle_burst") {
         SupervisoryParticleBurstCommand pb{};
         std::uint32_t color_start = pb.spec.color_start_rgba;
@@ -902,7 +990,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             return make_jsonrpc_error(
                 id_val,
                 kJsonRpcInvalidParams,
-                "Unsupported archetype (expected overdrive_aura|floodlight_surge|keeper_iron_wall|stadium_rain)");
+                "Unsupported archetype (expected overdrive_aura|floodlight_surge|keeper_iron_wall|stadium_rain|stadium_snow|dusk_sunset|night_championship)");
         }
         std::uint32_t entity_id = kBallEntityId;
         if (!read_u32_opt(*params, "entity_id", 1u, 0x7FFFFFFFu, entity_id)) {

@@ -222,6 +222,32 @@ void test_render_command_list_and_software_lighting_particles() {
     check(sw.execute(cmds), "software backend executes CRT post-process");
     check(sw.present_surface() != nullptr, "post-processed present surface valid");
 
+    // Verify directional SpotLight2D cone lighting and ShockwaveRing in SoftwareRenderBackend.
+    RenderCommandList spot_cmds(scratch, 16u);
+    spot_cmds.push_clear(ClassicRgbaColor{80u, 80u, 80u, 255u});
+    spot_cmds.push_environment_lighting(EnvironmentLightingState{
+        0.4f, 0.4f, 0.4f, 1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f});
+    // Spotlight at (64, 16) pointing straight down (+Y), range 110, narrow cone.
+    spot_cmds.push_spot_light(RenderSpotLightPayload{
+        64.0f, 16.0f, 0.0f, 1.0f, 0.95f, 0.85f, 110.0f, 2.0f, 1.0f, 0.95f, 0.85f});
+    spot_cmds.push_shockwave_ring(RenderShockwaveRingPayload{
+        64.0f, 64.0f, 20.0f, 2.0f, ClassicRgbaColor{255u, 220u, 100u, 255u}, true});
+
+    SoftwareRenderBackend spot_sw;
+    check(spot_sw.initialize(128, 128, ClassicPixelFormat::rgba8888), "spot SW initializes");
+    check(spot_sw.execute(spot_cmds), "spot SW executes SpotLight2D + ShockwaveRing");
+    const ClassicRgbaSurface* spot_surf = spot_sw.present_surface();
+    check(spot_surf != nullptr, "spot SW surface valid");
+    if (spot_surf != nullptr) {
+        const ClassicRgbaColor in_cone = spot_surf->get_pixel(64, 60);
+        const ClassicRgbaColor out_cone = spot_surf->get_pixel(20, 60);
+        check(in_cone.r > out_cone.r && in_cone.g > out_cone.g,
+            "directional SpotLight2D cone brightens forward axis vs outside cone");
+        const ClassicRgbaColor ring_px = spot_surf->get_pixel(84, 64);
+        check(ring_px.r > out_cone.r,
+            "shockwave ring illuminates perimeter at radius 20");
+    }
+
     scratch.end_frame();
 }
 
@@ -269,7 +295,36 @@ void test_opengl33_graceful_fallback_and_mock_gl33_passes() {
     }
     check(found_330_core, "GLSL 330 Core shader source emitted and compiled");
 
-    // 3. Compile failure during preset switch falls back gracefully to Software.
+    // 3. Custom GLSL sandbox validation + rollback on GL compile error without crashing.
+    std::string sandbox_err;
+    check(!validate_sandboxed_glsl_330_fragment_shader("#version 330 core\n#include \"evil.glsl\"\nvoid main(){FragColor=vec4(1.0);}", sandbox_err),
+        "sandbox rejects #include");
+    check(!validate_sandboxed_glsl_330_fragment_shader("#version 330 core\n#extension GL_ARB_bindless_texture : enable\nvoid main(){FragColor=vec4(1.0);}", sandbox_err),
+        "sandbox rejects #extension");
+    check(!validate_sandboxed_glsl_330_fragment_shader("#version 330 core\nuniform image2D uImg;\nvoid main(){FragColor=vec4(1.0);}", sandbox_err),
+        "sandbox rejects image2D storage access");
+    const std::string valid_custom_glsl =
+        "#version 330 core\n"
+        "in vec2 vTexCoord;\n"
+        "out vec4 FragColor;\n"
+        "uniform sampler2D uTexture;\n"
+        "void main() {\n"
+        "    vec4 c = texture(uTexture, vTexCoord);\n"
+        "    FragColor = vec4(c.rgb * vec3(1.05, 0.98, 0.95), c.a);\n"
+        "}\n";
+    check(validate_sandboxed_glsl_330_fragment_shader(valid_custom_glsl, sandbox_err),
+        "sandbox accepts clean #version 330 core fragment shader");
+
+    // Failed GL compile of custom shader rolls back cleanly to built-in shader without fallback!
+    mock_state.fail_next_compile = true;
+    check(!hw_gl.set_custom_fragment_shader(valid_custom_glsl, sandbox_err),
+        "GL compile failure on custom shader reports false");
+    check(!hw_gl.is_using_software_fallback() && !hw_gl.has_custom_fragment_shader() &&
+          hw_gl.custom_shader_rollback_count() == 1u,
+        "custom shader GL compile failure rolls back to built-in shader without falling back to SW");
+    check(hw_gl.execute(cmds), "GL 3.3 continues rendering cleanly after custom shader rollback");
+
+    // 4. Compile failure during preset switch falls back gracefully to Software.
     mock_state.fail_next_compile = true;
     check(hw_gl.set_shader_preset(builtin_classic_shader_preset(ClassicShaderPresetId::crt_aperture_grille)),
         "shader compile failure falls back cleanly instead of failing");
@@ -458,6 +513,52 @@ void test_real_hardware_gpu_opengl33_if_available() {
             "real GPU compiles crt_scanlines GLSL 330 preset");
         check(gpu.execute(cmds) && gpu.last_gl_error() == 0u,
             "real GPU executes crt_scanlines pass with glGetError() == 0");
+
+        // Wave B Real GPU verification: SpotLight2D + stadium_snow + ShockwaveRing + custom GLSL readback!
+        PresentationEcsWorld snow_ecs;
+        check(snow_ecs.apply_weather_effect(StadiumWeatherKind::stadium_snow, 1.0f, true),
+            "stadium_snow weather activates for GPU test");
+        snow_ecs.transforms().upsert(kStadiumFloodlightEntityBase, Transform2D{64.0f, 12.0f, 1.0f, 1.0f, 0.0f, 5u});
+        snow_ecs.spot_lights().upsert(kStadiumFloodlightEntityBase, SpotLight2D{
+            0.0f, 0.0f, 1.5707963f, 0.45f, 0.35f, 110.0f, 1.8f, 1.0f, 0.96f, 0.88f, true});
+        snow_ecs.spawn_shockwave_ring(64.0f, 64.0f, 14.0f, 28.0f, 0.4f, 0xFFE060FFu, 2.0f, true);
+        snow_ecs.step_presentation(0.10f);
+
+        RenderCommandList waveb_cmds(scratch);
+        populate_render_commands(snow_ecs, waveb_cmds, 128, 128);
+
+        const std::string gpu_custom_glsl =
+            "#version 330 core\n"
+            "in vec2 vTexCoord;\n"
+            "out vec4 FragColor;\n"
+            "uniform sampler2D uTexture;\n"
+            "void main() {\n"
+            "    vec4 base = texture(uTexture, vTexCoord);\n"
+            "    FragColor = vec4(clamp(base.rgb * vec3(1.02, 1.04, 1.08), 0.0, 1.0), base.a);\n"
+            "}\n";
+        std::string custom_err;
+        check(gpu.set_custom_fragment_shader(gpu_custom_glsl, custom_err) && gpu.has_custom_fragment_shader(),
+            "real GPU compiles and activates sandboxed custom GLSL 330 fragment shader");
+        check(gpu.execute(waveb_cmds) && gpu.last_gl_error() == 0u,
+            "real GPU executes SpotLight2D + stadium_snow + ShockwaveRing + custom GLSL with glGetError() == 0");
+
+        const ClassicRgbaSurface* waveb_surf = gpu.present_surface();
+        check(waveb_surf != nullptr && !waveb_surf->empty(), "real GPU Wave B readback surface valid");
+        if (waveb_surf != nullptr) {
+            const ClassicRgbaColor cone_px = waveb_surf->get_pixel(64, 56);
+            const ClassicRgbaColor corner_px = waveb_surf->get_pixel(4, 56);
+            check(cone_px.r > corner_px.r && cone_px.g > corner_px.g,
+                "real GPU SpotLight2D cone illuminates forward pitch vs shadowed flank");
+        }
+
+        // Real GPU GL compile error on custom shader rolls back cleanly to built-in shader without crash.
+        check(!gpu.set_custom_fragment_shader("#version 330 core\nvoid main(){ FragColor = syntax_error_xyz; }", custom_err),
+            "real GPU rejects invalid GLSL syntax cleanly");
+        check(!gpu.is_using_software_fallback() && !gpu.has_custom_fragment_shader() &&
+              gpu.custom_shader_rollback_count() == 1u,
+            "real GPU rolls back to built-in shader on GLSL compile failure");
+        check(gpu.execute(waveb_cmds) && gpu.last_gl_error() == 0u,
+            "real GPU continues rendering with glGetError() == 0 after custom shader rollback");
 
         std::cout << "[GPU_GL33_PASS] " << gpu.capabilities().diagnostic << "\n";
         scratch.end_frame();

@@ -156,6 +156,15 @@ void test_original_rules_lockout_and_rebirth_commands() {
     const std::string boss_ok = bridge.process_json_rpc_line(
         "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"trigger_boss_moment\","
         "\"params\":{\"archetype\":\"keeper_iron_wall\",\"entity_id\":102}}");
+    const std::string snow_boss_ok = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":71,\"method\":\"trigger_boss_moment\","
+        "\"params\":{\"archetype\":\"stadium_snow\",\"entity_id\":102}}");
+    const std::string spot_ok = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":72,\"method\":\"spawn_spot_light\","
+        "\"params\":{\"entity_id\":1006,\"x\":64.0,\"y\":16.0,\"direction_rad\":1.57,\"cone_half_angle_rad\":0.45,\"range\":150.0,\"intensity\":1.6}}");
+    const std::string weather_ok = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":73,\"method\":\"trigger_weather\","
+        "\"params\":{\"weather\":\"night_championship\",\"intensity\":0.9}}");
     const std::string boss_bad = bridge.process_json_rpc_line(
         "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"trigger_boss_moment\","
         "\"params\":{\"archetype\":\"unknown_mode\"}}");
@@ -164,12 +173,15 @@ void test_original_rules_lockout_and_rebirth_commands() {
           burst_ok.find("\"accepted\":true") != std::string::npos &&
           shader_ok.find("\"accepted\":true") != std::string::npos &&
           boss_ok.find("\"archetype\":\"keeper_iron_wall\"") != std::string::npos &&
+          snow_boss_ok.find("\"archetype\":\"stadium_snow\"") != std::string::npos &&
+          spot_ok.find("\"accepted\":true") != std::string::npos &&
+          weather_ok.find("\"weather\":\"night_championship\"") != std::string::npos &&
           boss_ok.find("\"ar_is_rtl\":true") != std::string::npos &&
           boss_bad.find("-32602") != std::string::npos,
-        "Rebirth mode accepts lighting, point light, particle burst, shader, and trigger_boss_moment RPC");
+        "Rebirth mode accepts lighting, point/spot light, particle burst, shader, weather, and trigger_boss_moment RPC");
 
     const std::vector<SupervisoryCommand> cmds = bridge.drain_commands();
-    check(cmds.size() == 5u, "five supervisory commands queued");
+    check(cmds.size() == 8u, "eight supervisory commands queued");
 
     PresentationEcsWorld ecs;
     ecs.transforms().upsert(102u, Transform2D{60.0f, 80.0f, 1.0f, 1.0f, 0.0f, 10u});
@@ -186,6 +198,9 @@ void test_original_rules_lockout_and_rebirth_commands() {
     }
     check(ecs.boss_auras().contains(102u), "trigger_boss_moment attaches boss aura to target entity");
     check(ecs.point_lights().contains(1005u), "point light spawned in ECS");
+    check(ecs.spot_lights().contains(1006u), "spot light spawned in ECS");
+    check(ecs.weather_state().kind == StadiumWeatherKind::night_championship,
+        "night_championship weather applied via RPC");
     check(ecs.particles().size() >= 12u, "particle bursts spawned in ECS");
     check(shader.id == ClassicShaderPresetId::crt_scanlines, "shader preset updated");
 }

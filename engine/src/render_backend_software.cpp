@@ -48,6 +48,101 @@ bool preset_requires_postprocess(const ClassicShaderPreset& preset) noexcept {
            preset.vignette_strength > 0.0f;
 }
 
+void draw_shockwave_ring_on_surface(
+    ClassicRgbaSurface& surface,
+    const RenderShockwaveRingPayload& ring,
+    float cam_x,
+    float cam_y) {
+    if (ring.color.a == 0u || ring.radius <= 0.5f) {
+        return;
+    }
+    const float cx = ring.x + cam_x;
+    const float cy = ring.y + cam_y;
+    const float half_thick = std::max(0.75f, ring.thickness_px * 0.5f);
+    const float outer_r = ring.radius + half_thick;
+    const float inner_r = std::max(0.0f, ring.radius - half_thick);
+    const int min_x = std::max(0, static_cast<int>(std::floor(cx - outer_r - 1.0f)));
+    const int max_x = std::min(surface.width - 1, static_cast<int>(std::ceil(cx + outer_r + 1.0f)));
+    const int min_y = std::max(0, static_cast<int>(std::floor(cy - outer_r - 1.0f)));
+    const int max_y = std::min(surface.height - 1, static_cast<int>(std::ceil(cy + outer_r + 1.0f)));
+
+    for (int y = min_y; y <= max_y; ++y) {
+        const float dy = static_cast<float>(y) - cy;
+        for (int x = min_x; x <= max_x; ++x) {
+            const float dx = static_cast<float>(x) - cx;
+            const float dist = std::sqrt(dx * dx + dy * dy);
+            if (dist < inner_r || dist > outer_r) {
+                continue;
+            }
+            const float edge_dist = std::abs(dist - ring.radius);
+            const float falloff = std::max(0.0f, 1.0f - edge_dist / (half_thick + 0.5f));
+            const float alpha_f = (static_cast<float>(ring.color.a) / 255.0f) * falloff;
+            if (ring.additive) {
+                const ClassicRgbaColor dst = surface.get_pixel(x, y);
+                surface.set_pixel(x, y, ClassicRgbaColor{
+                    clamp_u8(static_cast<float>(dst.r) + static_cast<float>(ring.color.r) * alpha_f),
+                    clamp_u8(static_cast<float>(dst.g) + static_cast<float>(ring.color.g) * alpha_f),
+                    clamp_u8(static_cast<float>(dst.b) + static_cast<float>(ring.color.b) * alpha_f),
+                    dst.a
+                });
+            } else {
+                ClassicRgbaColor src = ring.color;
+                src.a = clamp_u8(alpha_f * 255.0f);
+                surface.blend_pixel(x, y, src);
+            }
+        }
+    }
+}
+
+bool draw_base_geometry_command(
+    ClassicRgbaSurface& surface,
+    const RenderCommand& cmd,
+    float& cam_x,
+    float& cam_y) {
+    switch (cmd.type) {
+        case RenderCommandType::clear:
+            surface.clear(cmd.clear.color);
+            return true;
+        case RenderCommandType::set_camera_offset:
+            cam_x = cmd.camera_offset.offset_x;
+            cam_y = cmd.camera_offset.offset_y;
+            return true;
+        case RenderCommandType::draw_rect: {
+            const int rx = cmd.rect.x + static_cast<int>(std::round(cam_x));
+            const int ry = cmd.rect.y + static_cast<int>(std::round(cam_y));
+            if (cmd.rect.filled) {
+                surface.fill_rect(rx, ry, cmd.rect.w, cmd.rect.h, cmd.rect.color, cmd.rect.alpha_blend);
+            } else {
+                surface.stroke_rect(rx, ry, cmd.rect.w, cmd.rect.h, cmd.rect.color, 1);
+            }
+            return true;
+        }
+        case RenderCommandType::draw_boss_aura: {
+            const int cx = static_cast<int>(std::round(cmd.boss_aura.x + cam_x));
+            const int cy = static_cast<int>(std::round(cmd.boss_aura.y + cam_y));
+            const float pulse = 0.85f + 0.15f * std::sin(cmd.boss_aura.phase_sec * cmd.boss_aura.pulse_hz * 6.2831853f);
+            const int rad = std::max(4, static_cast<int>(std::round(cmd.boss_aura.radius * pulse)));
+            ClassicRgbaColor ring = cmd.boss_aura.primary;
+            ring.a = clamp_u8(160.0f * std::min(1.0f, cmd.boss_aura.intensity));
+            surface.stroke_rect(cx - rad, cy - rad, rad * 2, rad * 2, ring, 1);
+            return true;
+        }
+        case RenderCommandType::draw_sprite_quad: {
+            const int w = std::max(2, static_cast<int>(std::round(cmd.sprite_quad.w)));
+            const int h = std::max(2, static_cast<int>(std::round(cmd.sprite_quad.h)));
+            const int x = static_cast<int>(std::round(cmd.sprite_quad.x - cmd.sprite_quad.anchor_x + cam_x));
+            const int y = static_cast<int>(std::round(cmd.sprite_quad.y - cmd.sprite_quad.anchor_y + cam_y));
+            surface.fill_rect(x, y, w, h, cmd.sprite_quad.tint, true);
+            return true;
+        }
+        case RenderCommandType::draw_shockwave_ring:
+            draw_shockwave_ring_on_surface(surface, cmd.shockwave_ring, cam_x, cam_y);
+            return true;
+        default:
+            return false;
+    }
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -186,6 +281,20 @@ bool RenderCommandList::push_shader_params(const ClassicShaderPreset& preset) no
     return push(cmd);
 }
 
+bool RenderCommandList::push_spot_light(const RenderSpotLightPayload& spot) noexcept {
+    RenderCommand cmd;
+    cmd.type = RenderCommandType::add_spot_light;
+    cmd.spot_light = spot;
+    return push(cmd);
+}
+
+bool RenderCommandList::push_shockwave_ring(const RenderShockwaveRingPayload& ring) noexcept {
+    RenderCommand cmd;
+    cmd.type = RenderCommandType::draw_shockwave_ring;
+    cmd.shockwave_ring = ring;
+    return push(cmd);
+}
+
 void populate_render_commands(
     const PresentationEcsWorld& ecs,
     RenderCommandList& out_commands,
@@ -263,6 +372,48 @@ void populate_render_commands(
         });
     }
 
+    const auto& spots = ecs.spot_lights();
+    for (std::size_t i = 0u; i < spots.size(); ++i) {
+        if (spots.active[i] == 0u) {
+            continue;
+        }
+        const auto tx = ecs.transforms().read(spots.entities[i]);
+        const float base_x = tx.has_value() ? tx->x : 0.0f;
+        const float base_y = tx.has_value() ? tx->y : 0.0f;
+        const float outer_angle = std::max(0.02f, std::min(1.55f, spots.cone_half_angle_rad[i]));
+        const float soft = std::max(0.0f, std::min(1.0f, spots.softness[i]));
+        const float inner_angle = outer_angle * (1.0f - soft * 0.65f);
+        out_commands.push_spot_light(RenderSpotLightPayload{
+            base_x + spots.offset_x[i],
+            base_y + spots.offset_y[i],
+            std::cos(spots.direction_rad[i]),
+            std::sin(spots.direction_rad[i]),
+            std::cos(inner_angle),
+            std::cos(outer_angle),
+            spots.range[i],
+            spots.intensity[i],
+            spots.r[i],
+            spots.g[i],
+            spots.b[i]
+        });
+    }
+
+    const auto& rings = ecs.shockwave_rings();
+    for (std::size_t i = 0u; i < rings.size(); ++i) {
+        const float life = std::max(rings.lifetime_sec[i], 0.001f);
+        const float t = std::max(0.0f, std::min(1.0f, rings.age_sec[i] / life));
+        const float radius = rings.radius_start[i] + (rings.radius_end[i] - rings.radius_start[i]) * t;
+        ClassicRgbaColor col = unpack_rrggbbaa(rings.color_rgba[i], 1.0f - t);
+        out_commands.push_shockwave_ring(RenderShockwaveRingPayload{
+            rings.x[i],
+            rings.y[i],
+            radius,
+            rings.thickness_px[i],
+            col,
+            rings.additive[i] != 0u
+        });
+    }
+
     const auto& parts = ecs.particles();
     for (std::size_t i = 0u; i < parts.size(); ++i) {
         const float life = std::max(parts.lifetime_sec[i], 0.001f);
@@ -325,6 +476,8 @@ void SoftwareRenderBackend::apply_lighting_and_particles(
     const EnvironmentLightingState& env,
     const RenderPointLightPayload* lights,
     std::size_t light_count,
+    const RenderSpotLightPayload* spot_lights,
+    std::size_t spot_light_count,
     const RenderParticlePayload* particles,
     std::size_t particle_count,
     float cam_x,
@@ -337,7 +490,8 @@ void SoftwareRenderBackend::apply_lighting_and_particles(
         env.flash_alpha > 0.001f ||
         env.vignette_boost > 0.001f ||
         env.desaturate > 0.001f ||
-        light_count > 0u;
+        light_count > 0u ||
+        spot_light_count > 0u;
 
     if (need_env_pass) {
         const float inv_w = width_ > 0 ? (1.0f / static_cast<float>(width_)) : 0.0f;
@@ -369,6 +523,33 @@ void SoftwareRenderBackend::apply_lighting_and_particles(
                         lr += pl.r * atten;
                         lg += pl.g * atten;
                         lb += pl.b * atten;
+                    }
+                }
+
+                for (std::size_t si = 0u; si < spot_light_count; ++si) {
+                    const RenderSpotLightPayload& sl = spot_lights[si];
+                    if (sl.range <= 0.5f || sl.intensity <= 0.0f) {
+                        continue;
+                    }
+                    const float dx = static_cast<float>(x) - (sl.x + cam_x);
+                    const float dy = static_cast<float>(y) - (sl.y + cam_y);
+                    const float dist2 = dx * dx + dy * dy;
+                    const float r2 = sl.range * sl.range;
+                    if (dist2 < r2) {
+                        const float dist = std::sqrt(dist2);
+                        const float radial = 1.0f - dist / sl.range;
+                        const float radial_atten = radial * radial;
+                        float cone_atten = 1.0f;
+                        if (dist > 0.001f) {
+                            const float cos_theta = (dx * sl.dir_x + dy * sl.dir_y) / dist;
+                            const float denom = std::max(sl.cos_inner - sl.cos_outer, 0.0001f);
+                            const float t = std::max(0.0f, std::min(1.0f, (cos_theta - sl.cos_outer) / denom));
+                            cone_atten = t * t * (3.0f - 2.0f * t);
+                        }
+                        const float atten = radial_atten * cone_atten * sl.intensity;
+                        lr += sl.r * atten;
+                        lg += sl.g * atten;
+                        lb += sl.b * atten;
                     }
                 }
 
@@ -445,45 +626,7 @@ bool SoftwareRenderBackend::execute_base_geometry_only(const RenderCommandList& 
     float cam_x = 0.0f;
     float cam_y = 0.0f;
     commands.for_each([&](const RenderCommand& cmd) {
-        switch (cmd.type) {
-            case RenderCommandType::clear:
-                surface_.clear(cmd.clear.color);
-                break;
-            case RenderCommandType::set_camera_offset:
-                cam_x = cmd.camera_offset.offset_x;
-                cam_y = cmd.camera_offset.offset_y;
-                break;
-            case RenderCommandType::draw_rect: {
-                const int rx = cmd.rect.x + static_cast<int>(std::round(cam_x));
-                const int ry = cmd.rect.y + static_cast<int>(std::round(cam_y));
-                if (cmd.rect.filled) {
-                    surface_.fill_rect(rx, ry, cmd.rect.w, cmd.rect.h, cmd.rect.color, cmd.rect.alpha_blend);
-                } else {
-                    surface_.stroke_rect(rx, ry, cmd.rect.w, cmd.rect.h, cmd.rect.color, 1);
-                }
-                break;
-            }
-            case RenderCommandType::draw_boss_aura: {
-                const int cx = static_cast<int>(std::round(cmd.boss_aura.x + cam_x));
-                const int cy = static_cast<int>(std::round(cmd.boss_aura.y + cam_y));
-                const float pulse = 0.85f + 0.15f * std::sin(cmd.boss_aura.phase_sec * cmd.boss_aura.pulse_hz * 6.2831853f);
-                const int rad = std::max(4, static_cast<int>(std::round(cmd.boss_aura.radius * pulse)));
-                ClassicRgbaColor ring = cmd.boss_aura.primary;
-                ring.a = clamp_u8(160.0f * std::min(1.0f, cmd.boss_aura.intensity));
-                surface_.stroke_rect(cx - rad, cy - rad, rad * 2, rad * 2, ring, 1);
-                break;
-            }
-            case RenderCommandType::draw_sprite_quad: {
-                const int w = std::max(2, static_cast<int>(std::round(cmd.sprite_quad.w)));
-                const int h = std::max(2, static_cast<int>(std::round(cmd.sprite_quad.h)));
-                const int x = static_cast<int>(std::round(cmd.sprite_quad.x - cmd.sprite_quad.anchor_x + cam_x));
-                const int y = static_cast<int>(std::round(cmd.sprite_quad.y - cmd.sprite_quad.anchor_y + cam_y));
-                surface_.fill_rect(x, y, w, h, cmd.sprite_quad.tint, true);
-                break;
-            }
-            default:
-                break;
-        }
+        (void)draw_base_geometry_command(surface_, cmd, cam_x, cam_y);
     });
     post_surface_active_ = false;
     return true;
@@ -498,45 +641,14 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
     float cam_x = 0.0f;
     float cam_y = 0.0f;
     std::vector<RenderPointLightPayload> lights;
+    std::vector<RenderSpotLightPayload> spot_lights;
     std::vector<RenderParticlePayload> particles;
 
     commands.for_each([&](const RenderCommand& cmd) {
+        if (draw_base_geometry_command(surface_, cmd, cam_x, cam_y)) {
+            return;
+        }
         switch (cmd.type) {
-            case RenderCommandType::clear:
-                surface_.clear(cmd.clear.color);
-                break;
-            case RenderCommandType::set_camera_offset:
-                cam_x = cmd.camera_offset.offset_x;
-                cam_y = cmd.camera_offset.offset_y;
-                break;
-            case RenderCommandType::draw_rect: {
-                const int rx = cmd.rect.x + static_cast<int>(std::round(cam_x));
-                const int ry = cmd.rect.y + static_cast<int>(std::round(cam_y));
-                if (cmd.rect.filled) {
-                    surface_.fill_rect(rx, ry, cmd.rect.w, cmd.rect.h, cmd.rect.color, cmd.rect.alpha_blend);
-                } else {
-                    surface_.stroke_rect(rx, ry, cmd.rect.w, cmd.rect.h, cmd.rect.color, 1);
-                }
-                break;
-            }
-            case RenderCommandType::draw_boss_aura: {
-                const int cx = static_cast<int>(std::round(cmd.boss_aura.x + cam_x));
-                const int cy = static_cast<int>(std::round(cmd.boss_aura.y + cam_y));
-                const float pulse = 0.85f + 0.15f * std::sin(cmd.boss_aura.phase_sec * cmd.boss_aura.pulse_hz * 6.2831853f);
-                const int rad = std::max(4, static_cast<int>(std::round(cmd.boss_aura.radius * pulse)));
-                ClassicRgbaColor ring = cmd.boss_aura.primary;
-                ring.a = clamp_u8(160.0f * std::min(1.0f, cmd.boss_aura.intensity));
-                surface_.stroke_rect(cx - rad, cy - rad, rad * 2, rad * 2, ring, 1);
-                break;
-            }
-            case RenderCommandType::draw_sprite_quad: {
-                const int w = std::max(2, static_cast<int>(std::round(cmd.sprite_quad.w)));
-                const int h = std::max(2, static_cast<int>(std::round(cmd.sprite_quad.h)));
-                const int x = static_cast<int>(std::round(cmd.sprite_quad.x - cmd.sprite_quad.anchor_x + cam_x));
-                const int y = static_cast<int>(std::round(cmd.sprite_quad.y - cmd.sprite_quad.anchor_y + cam_y));
-                surface_.fill_rect(x, y, w, h, cmd.sprite_quad.tint, true);
-                break;
-            }
             case RenderCommandType::set_environment_lighting:
                 env = cmd.lighting;
                 break;
@@ -545,10 +657,15 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
                     lights.push_back(cmd.point_light);
                 }
                 break;
+            case RenderCommandType::add_spot_light:
+                if (spot_lights.size() < kMaxGpuSpotLights) {
+                    spot_lights.push_back(cmd.spot_light);
+                }
+                break;
             case RenderCommandType::draw_particle:
                 particles.push_back(cmd.particle);
                 break;
-            case RenderCommandType::set_shader_params:
+            default:
                 break;
         }
     });
@@ -557,6 +674,8 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
         env,
         lights.empty() ? nullptr : lights.data(),
         lights.size(),
+        spot_lights.empty() ? nullptr : spot_lights.data(),
+        spot_lights.size(),
         particles.empty() ? nullptr : particles.data(),
         particles.size(),
         cam_x,

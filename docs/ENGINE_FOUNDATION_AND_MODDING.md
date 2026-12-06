@@ -42,15 +42,18 @@ Tests: `engine/tests/presentation_ecs_tests.cpp`
 - `SpriteQuadPool` (`SpriteQuad`: `sprite_key_hash`, `width`, `height`, `anchor_x`, `anchor_y`, `tint_rgba`, `team_id`, `flip_x`, `flip_y`, `visible`)
 - `ParticleEmitter2DPool` (`ParticleEmitter2D`: `spawn_rate_hz`, `burst_remaining`, `lifetime_sec`, `speed_min`, `speed_max`, `spread_rad`, `size_px`, `color_start_rgba`, `color_end_rgba`, `additive`, `active`)
 - `PointLight2DPool` (`PointLight2D`: `offset_x`, `offset_y`, `radius`, `intensity`, `r`, `g`, `b`, `active`)
+- `SpotLight2DPool` (`SpotLight2D`: `offset_x`, `offset_y`, `direction_rad`, `cone_half_angle_rad`, `softness`, `range`, `intensity`, `r`, `g`, `b`, `active` — directional stadium floodlight cones)
 - `EnvironmentLightingPool` (`EnvironmentLightingState`: `ambient_r/g/b`, `ambient_intensity`, `flash_alpha`, `flash_r/g/b`, `vignette_boost`, `desaturate`)
 - `CameraImpulsePool` (`CameraImpulse`: `shake_x`, `shake_y`, `trauma`, `decay_per_sec`, `zoom_bias`)
 - `BossMomentAuraPool` (`BossMomentAura`: `active`, `actor_id`, `tier`, `intensity`, `pulse_hz`, `phase_sec`, `radius`, `primary_rgba`, `secondary_rgba`)
 - `ParticlePoolSoA`: bounded active particle pool (`kMaxActivePresentationParticles = 1024`)
-- `StadiumWeatherState`: `StadiumWeatherKind` (`clear`, `stadium_rain`, `dusk_floodlights`, `golden_overdrive`) via `apply_weather_effect(kind, intensity, allow_rebirth_fx)`
+- `ShockwaveRingPoolSoA`: bounded expanding kick/pass/shot/goal shockwave ring pool (`kMaxActiveShockwaveRings = 32`)
+- `StadiumWeatherState`: `StadiumWeatherKind` (`clear`, `stadium_rain`, `dusk_floodlights`, `golden_overdrive`, `stadium_snow`, `dusk_sunset`, `night_championship`) via `apply_weather_effect(kind, intensity, allow_rebirth_fx)`
 
 ### Simulation Boundary & Classic `Original` Lockout
 - `sync_from_simulation(const MatchRuntimeState&, const std::vector<MatchEvent>&, float dt_sec, bool allow_rebirth_fx)` and `sync_from_step_result(const MatchStepResult&, ...)` accept strictly `const` references and **never mutate** `MatchRuntimeState`, `demo_rng`, `random_memory`, or `ClassicLogicRuleset`.
-- When `allow_rebirth_fx == false` (Classic `Original` mode), `EnvironmentLightingState` resets to neutral `(1,1,1,1)`, `CameraImpulse` resets to zero trauma, `BossMomentAura` and `StadiumWeatherState` are cleared, and `apply_weather_effect` returns `false`.
+- When `allow_rebirth_fx == true`, `sync_from_simulation` also drives a dynamic ball-follow glow (`PointLight2D` on `kBallEntityId`) and expanding kick/pass/shot/goal shockwave rings (`ShockwaveRingPoolSoA`).
+- When `allow_rebirth_fx == false` (Classic `Original` mode), `EnvironmentLightingState` resets to neutral `(1,1,1,1)`, `CameraImpulse` resets to zero trauma, `BossMomentAura`, `SpotLight2DPool`, `ShockwaveRingPoolSoA`, ball glow, and `StadiumWeatherState` are cleared, and `apply_weather_effect` returns `false`.
 
 ---
 
@@ -60,16 +63,17 @@ Header: `engine/include/captain/render_backend.hpp`
 Implementations: `engine/src/render_backend_software.cpp`, `engine/src/render_backend_opengl33.cpp`  
 Tests: `engine/tests/render_backend_tests.cpp`
 
-- **`RenderCommandList`**: Frame-scoped command buffer allocated exclusively in `FrameScratchArena` using intrusive `RenderCommandChunk` blocks (`clear`, `draw_rect`, `draw_sprite_quad`, `set_environment_lighting`, `add_point_light`, `draw_particle`, `draw_boss_aura`, `set_camera_offset`, `set_shader_params`). `populate_render_commands(...)` translates `PresentationEcsWorld` into a `RenderCommandList`.
+- **`RenderCommandList`**: Frame-scoped command buffer allocated exclusively in `FrameScratchArena` using intrusive `RenderCommandChunk` blocks (`clear`, `draw_rect`, `draw_sprite_quad`, `set_environment_lighting`, `add_point_light`, `add_spot_light`, `draw_particle`, `draw_boss_aura`, `draw_shockwave_ring`, `set_camera_offset`, `set_shader_params`). `populate_render_commands(...)` translates `PresentationEcsWorld` into a `RenderCommandList`.
 - **`SoftwareRenderBackend`** (`IRenderBackend`):
-  - Wraps `ClassicRgbaSurface`, executes base geometry, applies software 2D ambient tint, radial `PointLight2D` accumulation (up to `kMaxGpuPointLights = 16`), desaturation/vignette/flash, additive and alpha-blended particles, and `apply_software_postprocess_rgba` when a non-crisp `ClassicShaderPreset` is active.
+  - Wraps `ClassicRgbaSurface`, executes base geometry (including shockwave rings), applies software 2D ambient tint, radial `PointLight2D` accumulation (up to `kMaxGpuPointLights = 16`), directional `SpotLight2D` floodlight cones (up to `kMaxGpuSpotLights = 8`), desaturation/vignette/flash, additive and alpha-blended particles, and `apply_software_postprocess_rgba` when a non-crisp `ClassicShaderPreset` is active.
 - **`OpenGl33RenderBackend`** (`IRenderBackend`):
   - Zero Vulkan SDK dependency. Probes an active OpenGL 3.3 Core context via `probe_current_gl33_table(...)` (or accepts an explicit `Gl33FunctionTable`).
   - Compiles three `#version 330 core` pipelines:
-    1. **2D Ambient & Multi-Point-Light Pass** (`emit_glsl_330_lighting_vertex_shader` / `emit_glsl_330_lighting_fragment_shader`) rendering into `lit_fbo_` (`lit_texture_`).
+    1. **2D Ambient, Multi-Point-Light & Directional SpotLight2D Cone Pass** (`emit_glsl_330_lighting_vertex_shader` / `emit_glsl_330_lighting_fragment_shader`) rendering into `lit_fbo_` (`lit_texture_`).
     2. **Additive Particle Pass** (`emit_glsl_330_particle_vertex_shader` / `emit_glsl_330_particle_fragment_shader`) using `GL_PROGRAM_POINT_SIZE` and `GL_SRC_ALPHA, GL_ONE` additive blending into `lit_fbo_`.
-    3. **Shader Preset Post-Process Pass** (`emit_glsl_330_vertex_shader` / `emit_glsl_330_fragment_shader(preset)` from `classic_agy_shader_presets.hpp`) into `post_fbo_`, with `glReadPixels` readback and `glGetError()` check.
-  - **Graceful Software Fallback**: If no OpenGL 3.3 Core context is available or shader compilation/FBO setup fails, automatically delegates to an owned `SoftwareRenderBackend` (`capabilities().fell_back_to_software == true`).
+    3. **Shader Preset / Sandboxed Custom `.glsl` Post-Process Pass** (`emit_glsl_330_vertex_shader` / `emit_glsl_330_fragment_shader(preset)` or `set_custom_fragment_shader(glsl_source, err)`) into `post_fbo_`, with `glReadPixels` readback and `glGetError()` check.
+  - **Custom `.glsl` Sandboxing & Rollback**: `validate_sandboxed_glsl_330_fragment_shader(...)` enforces `<= 64 KiB`, `<= 1024` lines, `#version 330 core`, and forbids `#include`, `#extension`, `image*`, `atomic*`, `shared`, `buffer`, `subroutine`, `gl_FragDepth`, and `__`. Any GL compile failure rolls back cleanly to the built-in post-process shader (`custom_shader_rollback_count()`) without crashing or dropping the GL context.
+  - **Graceful Software Fallback**: If no OpenGL 3.3 Core context is available or core pipeline compilation/FBO setup fails, automatically delegates to an owned `SoftwareRenderBackend` (`capabilities().fell_back_to_software == true`).
 
 ### Unified Host Adapter (`ClassicHostFoundationRuntime`)
 
@@ -119,6 +123,9 @@ Compatible with `captain::agy::ScriptHookRegistry` (`classic_agy_script_vm.hpp`)
 2. `floodlight_surge` — High-intensity cool stadium floodlight flare (`dusk_floodlights` weather)
 3. `keeper_iron_wall` — Cyan defensive shockwave aura + high camera trauma
 4. `stadium_rain` — Night rain streaks + cool desaturated stadium ambient (`stadium_rain` weather)
+5. `stadium_snow` — Winter stadium snow flurries + cool ambient (`stadium_snow` weather)
+6. `dusk_sunset` — Warm amber sunset ambient + 2 directional stadium floodlight cones (`dusk_sunset` weather)
+7. `night_championship` — Deep championship night ambient + 4 directional corner floodlight cones (`night_championship` weather)
 
 Each archetype includes trilingual EN / AR (RTL) / JA `BossMomentBannerText` metadata (`ar_is_rtl = true`) and is locked out unless `allow_rebirth_fx == true`. See `examples/rebirth_showcase_kit/` (`manifest.json`, `scripts.json`, `triggers.json`, `story_pack.json`, `shader_preset.json`, `rules.json`, `roster_override.json`) for a validated zero-ROM bundle.
 
@@ -134,18 +141,21 @@ Stress/Fuzz Suite: `engine/tests/foundation_benchmark_tests.cpp`
 - **Transport**: Non-blocking TCP bound strictly to `127.0.0.1:<port>` (`INADDR_LOOPBACK`), newline-delimited (`\n`) UTF-8 JSON-RPC 2.0 objects (`kMaxSupervisoryLineBytes = 65536`, max `8` concurrent clients).
 - **Read-Only Telemetry Methods (always permitted)**:
   - `ping` -> `{"pong":true,"protocol_version":1,"original_rules_locked":<bool>}`
-  - `get_telemetry` -> snapshot containing `frame_index`, `fps`, `match_phase`, `match_phase_id`, `match_clock`, `home_goals`, `away_goals`, `original_rules_locked`, `active_backend`, `active_shader`, `arenas` (`frame_scratch`, `match_persistent`, `cached_stage_slices`), `ecs` (`transforms`, `point_lights`, `emitters`, `particles`, `boss_auras`), `profiler` (`sim_us`, `ecs_us`, `render_us`, `audio_us`, `frame_total_us`, `avg_frame_us`, `p95_frame_us`, `sample_count`, `frame_history_us`), and `hot_reload` (`attached`, `pack_id`, `generation`, `rollback_count`, `last_error`).
+  - `get_telemetry` -> snapshot containing `frame_index`, `fps`, `match_phase`, `match_phase_id`, `match_clock`, `home_goals`, `away_goals`, `original_rules_locked`, `active_backend`, `active_shader`, `arenas` (`frame_scratch`, `match_persistent`, `cached_stage_slices`), `ecs` (`transforms`, `point_lights`, `spot_lights`, `emitters`, `particles`, `boss_auras`, `shockwave_rings`), `profiler` (`sim_us`, `ecs_us`, `render_us`, `audio_us`, `frame_total_us`, `avg_frame_us`, `p95_frame_us`, `sample_count`, `frame_history_us`), and `hot_reload` (`attached`, `pack_id`, `generation`, `rollback_count`, `last_error`).
   - `subscribe_telemetry` (`{"interval_frames": 1..600}`) -> streams `{"jsonrpc":"2.0","method":"telemetry.frame","params":{...}}` notifications with the same snapshot schema.
   - `unsubscribe_telemetry` -> stops streaming notifications.
 - **Hot-Reload Method**:
-  - `reload_mod_pack` (`{"path"?: "<dir-or-manifest>", "force"?: <bool>}`): Atomically validates & reloads the active or specified mod pack, returning `{"reloaded":<bool>,"rolled_back":<bool>,"affects_rules":<bool>,"generation":<u64>,"pack_id":"...","path":"...","error":"...","deltas":[...]}`. Locked out with `-32001` **only** when `original_rules_locked == true && affects_rules == true` (presentation-only shader/story/audio/sprite reloads remain allowed; read-only telemetry always stays allowed).
+  - `reload_mod_pack` (`{"path"?: "<dir-or-manifest>", "force"?: <bool>}`): Atomically validates & reloads the active or specified mod pack (including sandboxed custom `.glsl` shaders), returning `{"reloaded":<bool>,"rolled_back":<bool>,"affects_rules":<bool>,"generation":<u64>,"pack_id":"...","path":"...","error":"...","deltas":[...]}`. Locked out with `-32001` **only** when `original_rules_locked == true && affects_rules == true` (presentation-only shader/story/audio/sprite reloads remain allowed; read-only telemetry always stays allowed).
 - **Live Presentation Mutation Methods (locked out with `-32001` when `original_rules_locked == true`)**:
   - `set_environment_lighting`: `ambient_r`, `ambient_g`, `ambient_b`, `ambient_intensity`, `flash_alpha`, `flash_r`, `flash_g`, `flash_b`, `vignette_boost`, `desaturate`
   - `spawn_point_light`: `entity_id`, `x`, `y`, `radius`, `intensity`, `r`, `g`, `b`, `active`
   - `clear_point_lights`
+  - `spawn_spot_light`: `entity_id`, `x`, `y`, `direction_rad`, `cone_half_angle_rad`, `softness`, `range`, `intensity`, `r`, `g`, `b`, `active`
+  - `clear_spot_lights`
+  - `trigger_weather`: `weather` (`clear`, `stadium_rain`, `dusk_floodlights`, `golden_overdrive`, `stadium_snow`, `dusk_sunset`, `night_championship`), `intensity` (`0..1`)
   - `trigger_particle_burst`: `x`, `y`, `count` (`1..256`), `lifetime_sec`, `speed_min`, `speed_max`, `size_px`, `color_start_rgba`, `color_end_rgba`, `additive`
   - `set_shader_preset`: `preset` (`crisp_pixel`, `crt_scanlines`, `crt_aperture_grille`, `ntsc_warm`, `lcd_handheld`) plus optional numeric overrides
-  - `trigger_boss_moment`: `archetype` (`overdrive_aura`, `floodlight_surge`, `keeper_iron_wall`, `stadium_rain`), optional `entity_id`; returns `{"accepted":true,"archetype":"...","banner":{"en":"...","ar":"...","ja":"...","ar_is_rtl":true}}`
+  - `trigger_boss_moment`: `archetype` (`overdrive_aura`, `floodlight_surge`, `keeper_iron_wall`, `stadium_rain`, `stadium_snow`, `dusk_sunset`, `night_championship`), optional `entity_id`; returns `{"accepted":true,"archetype":"...","banner":{"en":"...","ar":"...","ja":"...","ar_is_rtl":true}}`
 - **Standard JSON-RPC 2.0 Error Codes**: `-32700` (Parse error), `-32600` (Invalid Request), `-32601` (Method not found), `-32602` (Invalid params), `-32001` (Locked out in Classic `Original` gameplay rules mode).
 
 ---

@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -18,7 +19,9 @@ inline constexpr EntityId kEnvironmentEntityId = 2u;
 inline constexpr EntityId kBallEntityId = 100u;
 inline constexpr EntityId kFieldPlayerEntityBase = 101u;
 inline constexpr EntityId kDynamicFxEntityBase = 1000u;
+inline constexpr EntityId kStadiumFloodlightEntityBase = 2000u;
 inline constexpr std::size_t kMaxActivePresentationParticles = 1024u;
+inline constexpr std::size_t kMaxActiveShockwaveRings = 32u;
 
 struct Transform2D {
     float x = 0.0f;
@@ -73,6 +76,20 @@ struct PointLight2D {
     bool active = true;
 };
 
+struct SpotLight2D {
+    float offset_x = 0.0f;
+    float offset_y = 0.0f;
+    float direction_rad = 1.5707963f;
+    float cone_half_angle_rad = 0.5235988f;
+    float softness = 0.35f;
+    float range = 160.0f;
+    float intensity = 1.0f;
+    float r = 1.0f;
+    float g = 0.96f;
+    float b = 0.90f;
+    bool active = true;
+};
+
 struct EnvironmentLightingState {
     float ambient_r = 1.0f;
     float ambient_g = 1.0f;
@@ -110,8 +127,14 @@ enum class StadiumWeatherKind : std::uint8_t {
     clear = 0u,
     stadium_rain = 1u,
     dusk_floodlights = 2u,
-    golden_overdrive = 3u
+    golden_overdrive = 3u,
+    stadium_snow = 4u,
+    dusk_sunset = 5u,
+    night_championship = 6u
 };
+
+bool parse_stadium_weather_kind(std::string_view name, StadiumWeatherKind& out_kind) noexcept;
+std::string_view stadium_weather_kind_name(StadiumWeatherKind kind) noexcept;
 
 struct StadiumWeatherState {
     StadiumWeatherKind kind = StadiumWeatherKind::clear;
@@ -223,6 +246,30 @@ struct PointLight2DPool {
     void clear() noexcept;
 };
 
+struct SpotLight2DPool {
+    std::vector<EntityId> entities{};
+    std::vector<float> offset_x{};
+    std::vector<float> offset_y{};
+    std::vector<float> direction_rad{};
+    std::vector<float> cone_half_angle_rad{};
+    std::vector<float> softness{};
+    std::vector<float> range{};
+    std::vector<float> intensity{};
+    std::vector<float> r{};
+    std::vector<float> g{};
+    std::vector<float> b{};
+    std::vector<std::uint8_t> active{};
+    std::unordered_map<EntityId, std::size_t> index_by_entity{};
+
+    std::size_t size() const noexcept { return entities.size(); }
+    bool contains(EntityId entity) const noexcept;
+    std::optional<std::size_t> find_index(EntityId entity) const noexcept;
+    std::optional<SpotLight2D> read(EntityId entity) const noexcept;
+    void upsert(EntityId entity, const SpotLight2D& value);
+    bool remove(EntityId entity) noexcept;
+    void clear() noexcept;
+};
+
 struct EnvironmentLightingPool {
     std::vector<EntityId> entities{};
     std::vector<float> ambient_r{};
@@ -302,6 +349,21 @@ struct ParticlePoolSoA {
     void clear() noexcept;
 };
 
+struct ShockwaveRingPoolSoA {
+    std::vector<float> x{};
+    std::vector<float> y{};
+    std::vector<float> radius_start{};
+    std::vector<float> radius_end{};
+    std::vector<float> age_sec{};
+    std::vector<float> lifetime_sec{};
+    std::vector<float> thickness_px{};
+    std::vector<std::uint32_t> color_rgba{};
+    std::vector<std::uint8_t> additive{};
+
+    std::size_t size() const noexcept { return x.size(); }
+    void clear() noexcept;
+};
+
 // Strictly read-only consumer of Classic simulation states/events.
 // Never mutates MatchRuntimeState or gameplay rules.
 class PresentationEcsWorld {
@@ -329,6 +391,16 @@ public:
         std::uint32_t count,
         const ParticleEmitter2D& spec);
 
+    void spawn_shockwave_ring(
+        float origin_x,
+        float origin_y,
+        float radius_start,
+        float radius_end,
+        float lifetime_sec,
+        std::uint32_t color_rgba,
+        float thickness_px = 1.5f,
+        bool additive = true);
+
     bool apply_weather_effect(
         StadiumWeatherKind kind,
         float intensity,
@@ -354,6 +426,9 @@ public:
     const PointLight2DPool& point_lights() const noexcept { return point_lights_; }
     PointLight2DPool& point_lights() noexcept { return point_lights_; }
 
+    const SpotLight2DPool& spot_lights() const noexcept { return spot_lights_; }
+    SpotLight2DPool& spot_lights() noexcept { return spot_lights_; }
+
     const EnvironmentLightingPool& environment_lights() const noexcept { return environment_lights_; }
     EnvironmentLightingPool& environment_lights() noexcept { return environment_lights_; }
 
@@ -366,6 +441,9 @@ public:
     const ParticlePoolSoA& particles() const noexcept { return particles_; }
     ParticlePoolSoA& particles() noexcept { return particles_; }
 
+    const ShockwaveRingPoolSoA& shockwave_rings() const noexcept { return shockwave_rings_; }
+    ShockwaveRingPoolSoA& shockwave_rings() noexcept { return shockwave_rings_; }
+
     std::uint64_t sync_count() const noexcept { return sync_count_; }
 
 private:
@@ -377,13 +455,18 @@ private:
     SpriteQuadPool sprites_{};
     ParticleEmitter2DPool emitters_{};
     PointLight2DPool point_lights_{};
+    SpotLight2DPool spot_lights_{};
     EnvironmentLightingPool environment_lights_{};
     CameraImpulsePool camera_impulses_{};
     BossMomentAuraPool boss_auras_{};
     ParticlePoolSoA particles_{};
+    ShockwaveRingPoolSoA shockwave_rings_{};
     StadiumWeatherState weather_{};
     std::uint32_t visual_rng_state_ = 0x9E3779B9u;
     std::uint64_t sync_count_ = 0u;
+    std::optional<MatchPassStage> prev_pass_stage_{};
+    std::optional<FieldSessionPhase> prev_phase_{};
+    std::uint8_t prev_ball_owner_ = 0u;
 };
 
 } // namespace captain

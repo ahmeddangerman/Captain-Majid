@@ -371,6 +371,42 @@ bool scan_current_fingerprints(
             } catch (...) {
                 // Parse errors are reported during full validation.
             }
+        } else if (kind == ModAssetKind::shader_preset) {
+            try {
+                std::string text;
+                bytes_to_utf8_string(fbytes, text);
+                if (text.find("\"presets\"") == std::string::npos) {
+                    const ClassicShaderPreset sp = parse_classic_shader_preset_json(text);
+                    if (sp.id == ClassicShaderPresetId::custom_external &&
+                        !sp.external_shader_path.empty() &&
+                        seen.insert(sp.external_shader_path).second) {
+                        ModFileFingerprint gfp{};
+                        std::string gerr;
+                        if (compute_file_fingerprint(
+                                pack_root, sp.external_shader_path, ModAssetKind::glsl_shader, false, max_bytes, gfp, nullptr, gerr)) {
+                            out_files.push_back(std::move(gfp));
+                        }
+                    }
+                } else {
+                    const ClassicShaderManifest sm = parse_classic_shader_manifest_json(text);
+                    for (const auto& sp : sm.presets) {
+                        if (sp.name == sm.active_preset &&
+                            sp.id == ClassicShaderPresetId::custom_external &&
+                            !sp.external_shader_path.empty() &&
+                            seen.insert(sp.external_shader_path).second) {
+                            ModFileFingerprint gfp{};
+                            std::string gerr;
+                            if (compute_file_fingerprint(
+                                    pack_root, sp.external_shader_path, ModAssetKind::glsl_shader, false, max_bytes, gfp, nullptr, gerr)) {
+                                out_files.push_back(std::move(gfp));
+                            }
+                            break;
+                        }
+                    }
+                }
+            } catch (...) {
+                // Parse errors are reported during full validation.
+            }
         }
     }
 
@@ -602,6 +638,29 @@ std::shared_ptr<const ValidatedModPackSnapshot> load_and_validate_snapshot(
                 validate_classic_shader_preset(preset);
                 snap->shader_preset = std::move(preset);
             }
+            if (snap->shader_preset.has_value() &&
+                snap->shader_preset->id == ClassicShaderPresetId::custom_external &&
+                !snap->shader_preset->external_shader_path.empty()) {
+                const std::string& shader_rel = snap->shader_preset->external_shader_path;
+                const bool is_glsl =
+                    shader_rel.size() >= 5u &&
+                    shader_rel.compare(shader_rel.size() - 5u, 5u, ".glsl") == 0;
+                if (!is_glsl || snap->shader_preset->shader_language != ClassicShaderLanguage::glsl_330) {
+                    out_error = "Custom external shader in HotReloadWatcher must be GLSL 330 (.glsl): " + shader_rel;
+                    return nullptr;
+                }
+                std::string glsl_text;
+                if (!track_and_read(shader_rel, ModAssetKind::glsl_shader, false, glsl_text)) {
+                    return nullptr;
+                }
+                std::string sandbox_err;
+                if (!validate_sandboxed_glsl_330_fragment_shader(glsl_text, sandbox_err)) {
+                    out_error = "Custom GLSL shader rejected by sandbox (" + shader_rel + "): " + sandbox_err;
+                    return nullptr;
+                }
+                snap->custom_glsl_relative_path = shader_rel;
+                snap->custom_glsl_source = std::move(glsl_text);
+            }
         } catch (const std::exception& ex) {
             out_error = std::string("Invalid shader preset: ") + ex.what();
             return nullptr;
@@ -762,6 +821,7 @@ std::string_view mod_asset_kind_name(ModAssetKind kind) noexcept {
         case ModAssetKind::sprite_manifest: return "sprite_manifest";
         case ModAssetKind::audio_asset: return "audio_asset";
         case ModAssetKind::sprite_asset: return "sprite_asset";
+        case ModAssetKind::glsl_shader: return "glsl_shader";
     }
     return "manifest";
 }

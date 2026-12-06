@@ -96,8 +96,10 @@ void composite_fx_onto_surface(
     const ClassicShaderPreset& preset) {
     EnvironmentLightingState env{};
     std::vector<RenderPointLightPayload> lights;
+    std::vector<RenderSpotLightPayload> spot_lights;
     std::vector<RenderParticlePayload> particles;
     std::vector<RenderBossAuraPayload> auras;
+    std::vector<RenderShockwaveRingPayload> rings;
 
     cmds.for_each([&](const RenderCommand& cmd) {
         switch (cmd.type) {
@@ -109,11 +111,19 @@ void composite_fx_onto_surface(
                     lights.push_back(cmd.point_light);
                 }
                 break;
+            case RenderCommandType::add_spot_light:
+                if (spot_lights.size() < kMaxGpuSpotLights) {
+                    spot_lights.push_back(cmd.spot_light);
+                }
+                break;
             case RenderCommandType::draw_particle:
                 particles.push_back(cmd.particle);
                 break;
             case RenderCommandType::draw_boss_aura:
                 auras.push_back(cmd.boss_aura);
+                break;
+            case RenderCommandType::draw_shockwave_ring:
+                rings.push_back(cmd.shockwave_ring);
                 break;
             default:
                 break;
@@ -150,8 +160,8 @@ void composite_fx_onto_surface(
         surface.stroke_rect(cx - rad, cy - rad, rad * 2, rad * 2, ring, 1);
     }
 
-    // 2. 2D ambient tint, radial point lights, desaturate, vignette, and flash.
-    if (!is_identity_environment_lighting(env) || !lights.empty()) {
+    // 2. 2D ambient tint, radial point lights, directional spot lights, desaturate, vignette, and flash.
+    if (!is_identity_environment_lighting(env) || !lights.empty() || !spot_lights.empty()) {
         const float inv_w = 1.0f / static_cast<float>(vw);
         const float inv_h = 1.0f / static_cast<float>(vh);
         const float amb_r = env.ambient_r * env.ambient_intensity;
@@ -182,6 +192,34 @@ void composite_fx_onto_surface(
                         lr += pl.r * atten;
                         lg += pl.g * atten;
                         lb += pl.b * atten;
+                    }
+                }
+
+                for (const RenderSpotLightPayload& sl : spot_lights) {
+                    const float sx = static_cast<float>(vx) + sl.x * scale_x;
+                    const float sy = static_cast<float>(vy) + sl.y * scale_y;
+                    const float srange = sl.range * scale_x;
+                    if (srange <= 0.5f || sl.intensity <= 0.0f) {
+                        continue;
+                    }
+                    const float dx = static_cast<float>(x) - sx;
+                    const float dy = static_cast<float>(y) - sy;
+                    const float dist2 = dx * dx + dy * dy;
+                    if (dist2 < srange * srange) {
+                        const float dist = std::sqrt(dist2);
+                        const float radial = 1.0f - dist / srange;
+                        const float radial_atten = radial * radial;
+                        float cone_atten = 1.0f;
+                        if (dist > 0.001f) {
+                            const float cos_theta = (dx * sl.dir_x + dy * sl.dir_y) / dist;
+                            const float denom = std::max(sl.cos_inner - sl.cos_outer, 0.0001f);
+                            const float t = std::max(0.0f, std::min(1.0f, (cos_theta - sl.cos_outer) / denom));
+                            cone_atten = t * t * (3.0f - 2.0f * t);
+                        }
+                        const float atten = radial_atten * cone_atten * sl.intensity;
+                        lr += sl.r * atten;
+                        lg += sl.g * atten;
+                        lb += sl.b * atten;
                     }
                 }
 
@@ -243,6 +281,49 @@ void composite_fx_onto_surface(
                     });
                 } else {
                     surface.blend_pixel(px_coord, py, pt.color);
+                }
+            }
+        }
+    }
+
+    // 3b. Expanding kick/shot/goal shockwave rings.
+    for (const RenderShockwaveRingPayload& ring : rings) {
+        if (ring.color.a == 0u || ring.radius <= 0.5f) {
+            continue;
+        }
+        const float rcx = static_cast<float>(vx) + ring.x * scale_x;
+        const float rcy = static_cast<float>(vy) + ring.y * scale_y;
+        const float scaled_rad = ring.radius * scale_x;
+        const float half_thick = std::max(0.75f, ring.thickness_px * 0.5f * scale_x);
+        const float outer_r = scaled_rad + half_thick;
+        const float inner_r = std::max(0.0f, scaled_rad - half_thick);
+        const int min_x = std::max(vx, static_cast<int>(std::floor(rcx - outer_r - 1.0f)));
+        const int max_x = std::min(vx + vw - 1, static_cast<int>(std::ceil(rcx + outer_r + 1.0f)));
+        const int min_y = std::max(vy, static_cast<int>(std::floor(rcy - outer_r - 1.0f)));
+        const int max_y = std::min(vy + vh - 1, static_cast<int>(std::ceil(rcy + outer_r + 1.0f)));
+        for (int py = min_y; py <= max_y; ++py) {
+            const float dy = static_cast<float>(py) - rcy;
+            for (int px_coord = min_x; px_coord <= max_x; ++px_coord) {
+                const float dx = static_cast<float>(px_coord) - rcx;
+                const float dist = std::sqrt(dx * dx + dy * dy);
+                if (dist < inner_r || dist > outer_r) {
+                    continue;
+                }
+                const float edge_dist = std::abs(dist - scaled_rad);
+                const float falloff = std::max(0.0f, 1.0f - edge_dist / (half_thick + 0.5f));
+                const float af = (static_cast<float>(ring.color.a) / 255.0f) * falloff;
+                if (ring.additive) {
+                    const ClassicRgbaColor dst = surface.get_pixel(px_coord, py);
+                    surface.set_pixel(px_coord, py, ClassicRgbaColor{
+                        clamp_u8(static_cast<float>(dst.r) + static_cast<float>(ring.color.r) * af),
+                        clamp_u8(static_cast<float>(dst.g) + static_cast<float>(ring.color.g) * af),
+                        clamp_u8(static_cast<float>(dst.b) + static_cast<float>(ring.color.b) * af),
+                        dst.a
+                    });
+                } else {
+                    ClassicRgbaColor src = ring.color;
+                    src.a = clamp_u8(af * 255.0f);
+                    surface.blend_pixel(px_coord, py, src);
                 }
             }
         }
@@ -600,8 +681,10 @@ bool ClassicHostFoundationRuntime::render_fx_and_lighting(
     const bool has_fx =
         !is_identity_environment_lighting(env) ||
         ecs_.point_lights().size() > 0u ||
+        ecs_.spot_lights().size() > 0u ||
         ecs_.particles().size() > 0u ||
-        ecs_.boss_auras().size() > 0u;
+        ecs_.boss_auras().size() > 0u ||
+        ecs_.shockwave_rings().size() > 0u;
     const bool has_shader = preset_needs_postprocess(preset);
 
     if (!has_fx && !has_shader && active_backend_kind() == RenderBackendKind::software_reference) {
@@ -621,7 +704,8 @@ bool ClassicHostFoundationRuntime::render_fx_and_lighting(
             backend_->present_surface()->height != target_surface.height) {
             backend_->resize(target_surface.width, target_surface.height);
         }
-        if (caps.active_kind == RenderBackendKind::opengl_33_core) {
+        if (caps.active_kind == RenderBackendKind::opengl_33_core &&
+            !backend_->has_custom_fragment_shader()) {
             backend_->set_shader_preset(preset);
         }
     }
@@ -655,8 +739,18 @@ bool ClassicHostFoundationRuntime::apply_mod_snapshot(
         } catch (...) {
             return false;
         }
-        if (backend_ && !backend_->set_shader_preset(*snap->shader_preset)) {
-            return false;
+        if (backend_) {
+            if (snap->custom_glsl_source.has_value()) {
+                if (backend_->kind() == RenderBackendKind::opengl_33_core) {
+                    std::string glsl_err;
+                    (void)backend_->set_custom_fragment_shader(*snap->custom_glsl_source, glsl_err);
+                }
+            } else {
+                backend_->clear_custom_fragment_shader();
+                if (!backend_->set_shader_preset(*snap->shader_preset)) {
+                    return false;
+                }
+            }
         }
         active_shader_ = *snap->shader_preset;
     }
@@ -767,9 +861,11 @@ SupervisoryTelemetrySnapshot ClassicHostFoundationRuntime::current_telemetry_sna
     snap.cached_stage_slices = cache != nullptr ? cache->populated_stage_count : 0u;
     snap.ecs_transforms = ecs_.transforms().size();
     snap.ecs_point_lights = ecs_.point_lights().size();
+    snap.ecs_spot_lights = ecs_.spot_lights().size();
     snap.ecs_emitters = ecs_.emitters().size();
     snap.ecs_particles = ecs_.particles().size();
     snap.ecs_boss_auras = ecs_.boss_auras().size();
+    snap.ecs_shockwave_rings = ecs_.shockwave_rings().size();
     snap.profiler = profiler_.snapshot();
     const HotReloadStatus hr_status = hot_reload_watcher_.status();
     snap.hot_reload.attached = hr_status.attached;

@@ -395,6 +395,66 @@ void test_original_rules_lockout_and_audio_asset_deltas() {
         "active ruleset switches to story after unlocked reload");
 }
 
+void test_custom_glsl_shader_sandboxing_and_hot_reload() {
+    TempModDir dir("glsl_sandbox");
+    populate_full_mod_pack(dir.path);
+
+    const std::string custom_preset_json =
+        "{\n"
+        "  \"id\": \"custom_external\",\n"
+        "  \"name\": \"mod_custom_glsl\",\n"
+        "  \"shader_language\": \"glsl_330\",\n"
+        "  \"external_shader_path\": \"shaders/custom.glsl\"\n"
+        "}\n";
+    const std::string valid_glsl =
+        "#version 330 core\n"
+        "in vec2 vTexCoord;\n"
+        "out vec4 FragColor;\n"
+        "uniform sampler2D uTexture;\n"
+        "void main() {\n"
+        "    FragColor = texture(uTexture, vTexCoord);\n"
+        "}\n";
+    write_text_file(dir.path / "shader_preset.json", custom_preset_json);
+    write_text_file(dir.path / "shaders" / "custom.glsl", valid_glsl);
+
+    HotReloadWatcherConfig cfg;
+    cfg.debounce_ms = 0u;
+    HotReloadWatcher watcher(cfg);
+    std::string err;
+    check(watcher.attach(dir.path, err, 0u, true),
+        "mod pack with sandboxed custom .glsl shader attaches cleanly");
+    check(watcher.active_snapshot()->custom_glsl_source.has_value() &&
+          watcher.active_snapshot()->custom_glsl_relative_path == "shaders/custom.glsl",
+        "custom .glsl source cached in validated snapshot");
+
+    // Edit shaders/custom.glsl with forbidden #include -> rolls back cleanly!
+    write_text_file(
+        dir.path / "shaders" / "custom.glsl",
+        "#version 330 core\n#include \"secret.glsl\"\nvoid main() { FragColor = vec4(1.0); }\n");
+    const HotReloadResult bad_glsl = watcher.poll(100u, false, true);
+    check(!bad_glsl.ok && bad_glsl.rolled_back && watcher.generation() == 1u,
+        "unsafe #include in custom .glsl triggers atomic rollback");
+    check(watcher.active_snapshot()->custom_glsl_source == std::optional<std::string>(valid_glsl),
+        "last-good custom GLSL source stays intact after sandbox rejection");
+
+    // Edit shaders/custom.glsl with valid updated GLSL -> hot-reloads cleanly!
+    const std::string valid_glsl2 =
+        "#version 330 core\n"
+        "in vec2 vTexCoord;\n"
+        "out vec4 FragColor;\n"
+        "uniform sampler2D uTexture;\n"
+        "void main() {\n"
+        "    vec4 c = texture(uTexture, vTexCoord);\n"
+        "    FragColor = vec4(c.rgb * 0.95, c.a);\n"
+        "}\n";
+    write_text_file(dir.path / "shaders" / "custom.glsl", valid_glsl2);
+    const HotReloadResult ok_glsl = watcher.poll(200u, false, true);
+    check(ok_glsl.ok && ok_glsl.reloaded && !ok_glsl.affects_rules &&
+          ok_glsl.generation == 2u && ok_glsl.deltas.size() == 1u &&
+          ok_glsl.deltas[0].kind == ModAssetKind::glsl_shader,
+        "valid updated custom .glsl hot-reloads with glsl_shader delta");
+}
+
 } // namespace
 
 int main() {
@@ -402,6 +462,7 @@ int main() {
         test_debounced_batch_reload_and_fnv1a_fingerprints();
         test_atomic_rollback_on_validation_failures();
         test_original_rules_lockout_and_audio_asset_deltas();
+        test_custom_glsl_shader_sandboxing_and_hot_reload();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

@@ -496,6 +496,157 @@ void PointLight2DPool::clear() noexcept {
 }
 
 // ---------------------------------------------------------------------------
+// SpotLight2DPool
+// ---------------------------------------------------------------------------
+
+bool SpotLight2DPool::contains(EntityId entity) const noexcept {
+    return index_by_entity.find(entity) != index_by_entity.end();
+}
+
+std::optional<std::size_t> SpotLight2DPool::find_index(EntityId entity) const noexcept {
+    const auto it = index_by_entity.find(entity);
+    if (it == index_by_entity.end()) {
+        return std::nullopt;
+    }
+    return it->second;
+}
+
+std::optional<SpotLight2D> SpotLight2DPool::read(EntityId entity) const noexcept {
+    const auto idx = find_index(entity);
+    if (!idx.has_value()) {
+        return std::nullopt;
+    }
+    const std::size_t i = *idx;
+    return SpotLight2D{
+        offset_x[i], offset_y[i], direction_rad[i], cone_half_angle_rad[i],
+        softness[i], range[i], intensity[i], r[i], g[i], b[i], active[i] != 0u
+    };
+}
+
+void SpotLight2DPool::upsert(EntityId entity, const SpotLight2D& value) {
+    if (entity == kInvalidEntityId) {
+        return;
+    }
+    const auto it = index_by_entity.find(entity);
+    if (it != index_by_entity.end()) {
+        const std::size_t i = it->second;
+        offset_x[i] = value.offset_x;
+        offset_y[i] = value.offset_y;
+        direction_rad[i] = value.direction_rad;
+        cone_half_angle_rad[i] = value.cone_half_angle_rad;
+        softness[i] = value.softness;
+        range[i] = value.range;
+        intensity[i] = value.intensity;
+        r[i] = value.r;
+        g[i] = value.g;
+        b[i] = value.b;
+        active[i] = value.active ? 1u : 0u;
+        return;
+    }
+    const std::size_t i = entities.size();
+    entities.push_back(entity);
+    offset_x.push_back(value.offset_x);
+    offset_y.push_back(value.offset_y);
+    direction_rad.push_back(value.direction_rad);
+    cone_half_angle_rad.push_back(value.cone_half_angle_rad);
+    softness.push_back(value.softness);
+    range.push_back(value.range);
+    intensity.push_back(value.intensity);
+    r.push_back(value.r);
+    g.push_back(value.g);
+    b.push_back(value.b);
+    active.push_back(value.active ? 1u : 0u);
+    index_by_entity.emplace(entity, i);
+}
+
+bool SpotLight2DPool::remove(EntityId entity) noexcept {
+    const auto it = index_by_entity.find(entity);
+    if (it == index_by_entity.end()) {
+        return false;
+    }
+    const std::size_t i = it->second;
+    const EntityId last_entity = entities.back();
+    swap_pop(entities, i);
+    swap_pop(offset_x, i);
+    swap_pop(offset_y, i);
+    swap_pop(direction_rad, i);
+    swap_pop(cone_half_angle_rad, i);
+    swap_pop(softness, i);
+    swap_pop(range, i);
+    swap_pop(intensity, i);
+    swap_pop(r, i);
+    swap_pop(g, i);
+    swap_pop(b, i);
+    swap_pop(active, i);
+    if (i < entities.size()) {
+        index_by_entity[last_entity] = i;
+    }
+    index_by_entity.erase(it);
+    return true;
+}
+
+void SpotLight2DPool::clear() noexcept {
+    entities.clear();
+    offset_x.clear();
+    offset_y.clear();
+    direction_rad.clear();
+    cone_half_angle_rad.clear();
+    softness.clear();
+    range.clear();
+    intensity.clear();
+    r.clear();
+    g.clear();
+    b.clear();
+    active.clear();
+    index_by_entity.clear();
+}
+
+bool parse_stadium_weather_kind(std::string_view name, StadiumWeatherKind& out_kind) noexcept {
+    if (name == "clear") {
+        out_kind = StadiumWeatherKind::clear;
+        return true;
+    }
+    if (name == "stadium_rain") {
+        out_kind = StadiumWeatherKind::stadium_rain;
+        return true;
+    }
+    if (name == "dusk_floodlights") {
+        out_kind = StadiumWeatherKind::dusk_floodlights;
+        return true;
+    }
+    if (name == "golden_overdrive") {
+        out_kind = StadiumWeatherKind::golden_overdrive;
+        return true;
+    }
+    if (name == "stadium_snow") {
+        out_kind = StadiumWeatherKind::stadium_snow;
+        return true;
+    }
+    if (name == "dusk_sunset") {
+        out_kind = StadiumWeatherKind::dusk_sunset;
+        return true;
+    }
+    if (name == "night_championship") {
+        out_kind = StadiumWeatherKind::night_championship;
+        return true;
+    }
+    return false;
+}
+
+std::string_view stadium_weather_kind_name(StadiumWeatherKind kind) noexcept {
+    switch (kind) {
+        case StadiumWeatherKind::clear: return "clear";
+        case StadiumWeatherKind::stadium_rain: return "stadium_rain";
+        case StadiumWeatherKind::dusk_floodlights: return "dusk_floodlights";
+        case StadiumWeatherKind::golden_overdrive: return "golden_overdrive";
+        case StadiumWeatherKind::stadium_snow: return "stadium_snow";
+        case StadiumWeatherKind::dusk_sunset: return "dusk_sunset";
+        case StadiumWeatherKind::night_championship: return "night_championship";
+    }
+    return "clear";
+}
+
+// ---------------------------------------------------------------------------
 // EnvironmentLightingPool
 // ---------------------------------------------------------------------------
 
@@ -788,6 +939,18 @@ void ParticlePoolSoA::clear() noexcept {
     additive.clear();
 }
 
+void ShockwaveRingPoolSoA::clear() noexcept {
+    x.clear();
+    y.clear();
+    radius_start.clear();
+    radius_end.clear();
+    age_sec.clear();
+    lifetime_sec.clear();
+    thickness_px.clear();
+    color_rgba.clear();
+    additive.clear();
+}
+
 // ---------------------------------------------------------------------------
 // PresentationEcsWorld
 // ---------------------------------------------------------------------------
@@ -802,13 +965,18 @@ void PresentationEcsWorld::reset() noexcept {
     sprites_.clear();
     emitters_.clear();
     point_lights_.clear();
+    spot_lights_.clear();
     environment_lights_.clear();
     camera_impulses_.clear();
     boss_auras_.clear();
     particles_.clear();
+    shockwave_rings_.clear();
     weather_ = StadiumWeatherState{};
     visual_rng_state_ = 0x9E3779B9u;
     sync_count_ = 0u;
+    prev_pass_stage_.reset();
+    prev_phase_.reset();
+    prev_ball_owner_ = 0u;
 
     environment_lights_.upsert(kEnvironmentEntityId, EnvironmentLightingState{});
     camera_impulses_.upsert(kCameraEntityId, CameraImpulse{});
@@ -857,6 +1025,31 @@ void PresentationEcsWorld::spawn_particle_burst(
     }
 }
 
+void PresentationEcsWorld::spawn_shockwave_ring(
+    float origin_x,
+    float origin_y,
+    float radius_start,
+    float radius_end,
+    float lifetime_sec,
+    std::uint32_t color_rgba,
+    float thickness_px,
+    bool additive) {
+    if (shockwave_rings_.size() >= kMaxActiveShockwaveRings) {
+        return;
+    }
+    const float r0 = std::max(1.0f, radius_start);
+    const float r1 = std::max(r0 + 1.0f, radius_end);
+    shockwave_rings_.x.push_back(origin_x);
+    shockwave_rings_.y.push_back(origin_y);
+    shockwave_rings_.radius_start.push_back(r0);
+    shockwave_rings_.radius_end.push_back(r1);
+    shockwave_rings_.age_sec.push_back(0.0f);
+    shockwave_rings_.lifetime_sec.push_back(std::max(0.05f, lifetime_sec));
+    shockwave_rings_.thickness_px.push_back(std::max(1.0f, thickness_px));
+    shockwave_rings_.color_rgba.push_back(color_rgba);
+    shockwave_rings_.additive.push_back(additive ? 1u : 0u);
+}
+
 void PresentationEcsWorld::sync_from_simulation(
     const MatchRuntimeState& state,
     const std::vector<MatchEvent>& events,
@@ -897,10 +1090,48 @@ void PresentationEcsWorld::sync_from_simulation(
     if (!allow_rebirth_fx) {
         environment_lights_.upsert(kEnvironmentEntityId, EnvironmentLightingState{});
         camera_impulses_.upsert(kCameraEntityId, CameraImpulse{});
+        point_lights_.remove(kBallEntityId);
+        spot_lights_.clear();
         boss_auras_.clear();
+        shockwave_rings_.clear();
         weather_ = StadiumWeatherState{};
+        prev_pass_stage_ = state.pass_stage;
+        prev_phase_ = state.session.phase;
+        prev_ball_owner_ = field.ball_owner;
         step_presentation(dt_sec);
         return;
+    }
+
+    // Dynamic ball-follow glow (Rebirth only).
+    const bool ball_in_flight =
+        (state.pass_trajectory.has_value() && state.pass_stage >= MatchPassStage::flight_ready) ||
+        state.session.phase == FieldSessionPhase::shot_flight_pending;
+    point_lights_.upsert(kBallEntityId, PointLight2D{
+        0.0f,
+        0.0f,
+        ball_in_flight ? 44.0f : 28.0f,
+        ball_in_flight ? 1.25f : 0.65f,
+        ball_in_flight ? 1.0f : 0.70f,
+        ball_in_flight ? 0.88f : 0.92f,
+        ball_in_flight ? 0.45f : 1.0f,
+        true
+    });
+
+    // Kick / pass launch shockwave ring.
+    const bool pass_launched =
+        state.pass_trajectory.has_value() &&
+        state.pass_stage >= MatchPassStage::flight_ready &&
+        (!prev_pass_stage_.has_value() || *prev_pass_stage_ < MatchPassStage::flight_ready);
+    if (pass_launched) {
+        spawn_shockwave_ring(ball_x, ball_y, 4.0f, 26.0f, 0.32f, 0x80F0FFFFu, 1.5f, true);
+    }
+
+    // Shot flight launch shockwave ring.
+    bool spawned_shot_ring = false;
+    if (state.session.phase == FieldSessionPhase::shot_flight_pending &&
+        prev_phase_ != std::optional<FieldSessionPhase>(FieldSessionPhase::shot_flight_pending)) {
+        spawn_shockwave_ring(ball_x, ball_y, 6.0f, 44.0f, 0.45f, 0xFFD040FFu, 2.0f, true);
+        spawned_shot_ring = true;
     }
 
     for (const MatchEvent& ev : events) {
@@ -927,9 +1158,18 @@ void PresentationEcsWorld::sync_from_simulation(
                     true, field.ball_owner, static_cast<std::uint8_t>(script_id == 12u ? 2u : 1u),
                     1.0f, 4.0f, 0.0f, 36.0f, 0xFFD700FFu, 0x38B0FFFFu
                 });
-                point_lights_.upsert(owner_entity, PointLight2D{
-                    0.0f, 0.0f, 56.0f, 1.35f, 1.0f, 0.85f, 0.40f, true
-                });
+                if (owner_entity != kBallEntityId) {
+                    point_lights_.upsert(owner_entity, PointLight2D{
+                        0.0f, 0.0f, 56.0f, 1.35f, 1.0f, 0.85f, 0.40f, true
+                    });
+                }
+
+                if (!spawned_shot_ring && (script_id == 50u || script_id == 10u || script_id == 12u)) {
+                    spawn_shockwave_ring(
+                        ball_x, ball_y, 6.0f, 44.0f, 0.45f,
+                        script_id == 12u ? 0xFFE860FFu : 0xFFA840FFu, 2.0f, true);
+                    spawned_shot_ring = true;
+                }
 
                 ParticleEmitter2D burst{};
                 burst.lifetime_sec = 0.45f;
@@ -947,6 +1187,10 @@ void PresentationEcsWorld::sync_from_simulation(
         env.flash_alpha = std::max(env.flash_alpha, 0.80f);
         environment_lights_.upsert(kEnvironmentEntityId, env);
 
+        if (prev_phase_ != std::optional<FieldSessionPhase>(FieldSessionPhase::goal_celebration_pending)) {
+            spawn_shockwave_ring(ball_x, ball_y, 8.0f, 64.0f, 0.65f, 0xFFE860FFu, 2.5f, true);
+        }
+
         ParticleEmitter2D goal_burst{};
         goal_burst.lifetime_sec = 0.75f;
         goal_burst.speed_min = 24.0f;
@@ -957,6 +1201,10 @@ void PresentationEcsWorld::sync_from_simulation(
         goal_burst.additive = true;
         spawn_particle_burst(ball_x, ball_y, 24u, goal_burst);
     }
+
+    prev_pass_stage_ = state.pass_stage;
+    prev_phase_ = state.session.phase;
+    prev_ball_owner_ = field.ball_owner;
 
     step_presentation(dt_sec);
 }
@@ -979,6 +1227,31 @@ bool PresentationEcsWorld::apply_weather_effect(
     weather_.kind = kind;
     weather_.intensity = clamped;
     weather_.phase_sec = 0.0f;
+
+    for (std::uint32_t fi = 0u; fi < 4u; ++fi) {
+        spot_lights_.remove(kStadiumFloodlightEntityBase + fi);
+    }
+
+    const auto spawn_corner_floodlight = [&](
+        std::uint32_t slot,
+        float px,
+        float py,
+        float target_x,
+        float target_y,
+        float half_angle,
+        float softness,
+        float range,
+        float strength,
+        float lr,
+        float lg,
+        float lb) {
+        const EntityId fid = kStadiumFloodlightEntityBase + slot;
+        transforms_.upsert(fid, Transform2D{px, py, 1.0f, 1.0f, 0.0f, 5u});
+        const float dir = std::atan2(target_y - py, target_x - px);
+        spot_lights_.upsert(fid, SpotLight2D{
+            0.0f, 0.0f, dir, half_angle, softness, range, strength * clamped, lr, lg, lb, true
+        });
+    };
 
     EnvironmentLightingState env = active_environment_lighting();
     switch (kind) {
@@ -1028,6 +1301,60 @@ bool PresentationEcsWorld::apply_weather_effect(
             env.ambient_intensity = 1.05f;
             env.vignette_boost = 0.25f * clamped;
             break;
+        case StadiumWeatherKind::stadium_snow:
+            weather_.wind_x = -12.0f * clamped;
+            env.ambient_r = 0.84f;
+            env.ambient_g = 0.90f;
+            env.ambient_b = 1.05f;
+            env.ambient_intensity = 0.88f;
+            env.desaturate = 0.10f * clamped;
+            env.vignette_boost = 0.15f * clamped;
+            for (std::uint32_t i = 0u; i < 28u; ++i) {
+                if (particles_.size() >= kMaxActivePresentationParticles) {
+                    break;
+                }
+                particles_.x.push_back(next_unit_float() * 256.0f);
+                particles_.y.push_back(next_unit_float() * 220.0f);
+                particles_.vx.push_back(weather_.wind_x + (next_unit_float() - 0.5f) * 16.0f);
+                particles_.vy.push_back(28.0f + next_unit_float() * 26.0f);
+                particles_.age_sec.push_back(0.0f);
+                particles_.lifetime_sec.push_back(2.4f);
+                particles_.size_px.push_back(2.0f + next_unit_float() * 1.5f);
+                particles_.color_start_rgba.push_back(0xF4FAFFFFu);
+                particles_.color_end_rgba.push_back(0xC8E4FF60u);
+                particles_.additive.push_back(0u);
+            }
+            break;
+        case StadiumWeatherKind::dusk_sunset:
+            weather_.wind_x = 8.0f * clamped;
+            env.ambient_r = 1.18f;
+            env.ambient_g = 0.78f;
+            env.ambient_b = 0.56f;
+            env.ambient_intensity = 0.86f;
+            env.desaturate = 0.05f * clamped;
+            env.vignette_boost = 0.28f * clamped;
+            spawn_corner_floodlight(
+                0u, 16.0f, 16.0f, 128.0f, 120.0f, 0.58f, 0.40f, 220.0f, 0.85f, 1.0f, 0.75f, 0.50f);
+            spawn_corner_floodlight(
+                1u, 240.0f, 16.0f, 128.0f, 120.0f, 0.58f, 0.40f, 220.0f, 0.85f, 1.0f, 0.75f, 0.50f);
+            break;
+        case StadiumWeatherKind::night_championship:
+            weather_.wind_x = 0.0f;
+            env.ambient_r = 0.48f;
+            env.ambient_g = 0.54f;
+            env.ambient_b = 0.76f;
+            env.ambient_intensity = 0.72f;
+            env.desaturate = 0.04f * clamped;
+            env.vignette_boost = 0.34f * clamped;
+            spawn_corner_floodlight(
+                0u, 12.0f, 12.0f, 128.0f, 120.0f, 0.52f, 0.35f, 240.0f, 1.35f, 0.94f, 0.97f, 1.0f);
+            spawn_corner_floodlight(
+                1u, 244.0f, 12.0f, 128.0f, 120.0f, 0.52f, 0.35f, 240.0f, 1.35f, 0.94f, 0.97f, 1.0f);
+            spawn_corner_floodlight(
+                2u, 12.0f, 228.0f, 128.0f, 120.0f, 0.52f, 0.35f, 240.0f, 1.15f, 0.90f, 0.95f, 1.0f);
+            spawn_corner_floodlight(
+                3u, 244.0f, 228.0f, 128.0f, 120.0f, 0.52f, 0.35f, 240.0f, 1.15f, 0.90f, 0.95f, 1.0f);
+            break;
     }
     environment_lights_.upsert(kEnvironmentEntityId, env);
     return true;
@@ -1054,6 +1381,25 @@ void PresentationEcsWorld::step_presentation(float dt_sec) {
             particles_.size_px.push_back(1.5f);
             particles_.color_start_rgba.push_back(0x90C8FFFFu);
             particles_.color_end_rgba.push_back(0x5088D880u);
+            particles_.additive.push_back(0u);
+        }
+    } else if (weather_.kind == StadiumWeatherKind::stadium_snow && weather_.intensity > 0.01f) {
+        weather_.phase_sec += dt_sec;
+        const std::uint32_t flakes = static_cast<std::uint32_t>(std::max(1.0f, std::round(3.0f * weather_.intensity)));
+        for (std::uint32_t i = 0u; i < flakes; ++i) {
+            if (particles_.size() >= kMaxActivePresentationParticles) {
+                break;
+            }
+            const float sway = std::sin(weather_.phase_sec * 2.2f + next_unit_float() * 6.28f) * 14.0f;
+            particles_.x.push_back(next_unit_float() * 256.0f);
+            particles_.y.push_back(next_unit_float() * 16.0f);
+            particles_.vx.push_back(weather_.wind_x + sway);
+            particles_.vy.push_back(28.0f + next_unit_float() * 26.0f);
+            particles_.age_sec.push_back(0.0f);
+            particles_.lifetime_sec.push_back(2.4f);
+            particles_.size_px.push_back(2.0f + next_unit_float() * 1.5f);
+            particles_.color_start_rgba.push_back(0xF4FAFFFFu);
+            particles_.color_end_rgba.push_back(0xC8E4FF60u);
             particles_.additive.push_back(0u);
         }
     }
@@ -1144,6 +1490,25 @@ void PresentationEcsWorld::step_presentation(float dt_sec) {
         if (boss_auras_.intensity[i] <= 0.001f) {
             boss_auras_.active[i] = 0u;
         }
+    }
+
+    // 7. Advance active ShockwaveRings and swap-pop expired rings.
+    std::size_t sr = 0u;
+    while (sr < shockwave_rings_.size()) {
+        shockwave_rings_.age_sec[sr] += dt_sec;
+        if (shockwave_rings_.age_sec[sr] >= shockwave_rings_.lifetime_sec[sr]) {
+            swap_pop(shockwave_rings_.x, sr);
+            swap_pop(shockwave_rings_.y, sr);
+            swap_pop(shockwave_rings_.radius_start, sr);
+            swap_pop(shockwave_rings_.radius_end, sr);
+            swap_pop(shockwave_rings_.age_sec, sr);
+            swap_pop(shockwave_rings_.lifetime_sec, sr);
+            swap_pop(shockwave_rings_.thickness_px, sr);
+            swap_pop(shockwave_rings_.color_rgba, sr);
+            swap_pop(shockwave_rings_.additive, sr);
+            continue;
+        }
+        ++sr;
     }
 }
 

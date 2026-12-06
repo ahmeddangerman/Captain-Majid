@@ -58,7 +58,10 @@ enum class BossMomentArchetype : std::uint8_t {
     overdrive_aura = 0u,
     floodlight_surge = 1u,
     keeper_iron_wall = 2u,
-    stadium_rain = 3u
+    stadium_rain = 3u,
+    stadium_snow = 4u,
+    dusk_sunset = 5u,
+    night_championship = 6u
 };
 
 struct BossMomentBannerText {
@@ -96,6 +99,18 @@ inline bool parse_boss_moment_archetype(
         out_archetype = BossMomentArchetype::stadium_rain;
         return true;
     }
+    if (name == "stadium_snow") {
+        out_archetype = BossMomentArchetype::stadium_snow;
+        return true;
+    }
+    if (name == "dusk_sunset") {
+        out_archetype = BossMomentArchetype::dusk_sunset;
+        return true;
+    }
+    if (name == "night_championship") {
+        out_archetype = BossMomentArchetype::night_championship;
+        return true;
+    }
     return false;
 }
 
@@ -105,6 +120,9 @@ inline std::string_view boss_moment_archetype_name(BossMomentArchetype archetype
         case BossMomentArchetype::floodlight_surge: return "floodlight_surge";
         case BossMomentArchetype::keeper_iron_wall: return "keeper_iron_wall";
         case BossMomentArchetype::stadium_rain: return "stadium_rain";
+        case BossMomentArchetype::stadium_snow: return "stadium_snow";
+        case BossMomentArchetype::dusk_sunset: return "dusk_sunset";
+        case BossMomentArchetype::night_championship: return "night_championship";
     }
     return "overdrive_aura";
 }
@@ -196,6 +214,69 @@ inline BossMomentArchetypePreset builtin_boss_moment_archetype(BossMomentArchety
             preset.presentation.has_point_light = true;
             preset.presentation.burst_particles = 16u;
             preset.weather = StadiumWeatherKind::stadium_rain;
+            preset.weather_intensity = 1.0f;
+            break;
+
+        case BossMomentArchetype::stadium_snow:
+            preset.banner = BossMomentBannerText{
+                "WINTER STADIUM SNOW",
+                "\u062B\u0644\u0648\u062C \u0627\u0644\u0645\u0644\u0639\u0628 \u0627\u0644\u0634\u062A\u0648\u064A\u0629",
+                "\u30A6\u30A4\u30F3\u30BF\u30FC\u30B9\u30CE\u30FC",
+                true
+            };
+            preset.presentation.aura = BossMomentAura{
+                false, 0u, 0u, 0.0f, 2.0f, 0.0f, 24.0f, 0xE8F6FFFFu, 0xA0D8FFFFu
+            };
+            preset.presentation.environment = EnvironmentLightingState{
+                0.84f, 0.90f, 1.05f, 0.88f, 0.0f, 1.0f, 1.0f, 1.0f, 0.15f, 0.10f
+            };
+            preset.presentation.camera = CameraImpulse{0.0f, 0.0f, 0.05f, 2.0f, 0.0f};
+            preset.presentation.point_light = PointLight2D{0.0f, 0.0f, 72.0f, 0.90f, 0.90f, 0.96f, 1.0f, true};
+            preset.presentation.has_point_light = true;
+            preset.presentation.burst_particles = 20u;
+            preset.weather = StadiumWeatherKind::stadium_snow;
+            preset.weather_intensity = 1.0f;
+            break;
+
+        case BossMomentArchetype::dusk_sunset:
+            preset.banner = BossMomentBannerText{
+                "GOLDEN DUSK SUNSET",
+                "\u063A\u0631\u0648\u0628 \u0627\u0644\u0634\u0645\u0633 \u0627\u0644\u0630\u0647\u0628\u064A",
+                "\u30B5\u30F3\u30BB\u30C3\u30C8\u30C0\u30B9\u30AF",
+                true
+            };
+            preset.presentation.aura = BossMomentAura{
+                true, 0u, 1u, 1.15f, 2.5f, 0.0f, 36.0f, 0xFFB860FFu, 0xFF7040FFu
+            };
+            preset.presentation.environment = EnvironmentLightingState{
+                1.18f, 0.78f, 0.56f, 0.86f, 0.20f, 1.0f, 0.82f, 0.55f, 0.28f, 0.05f
+            };
+            preset.presentation.camera = CameraImpulse{0.0f, 0.0f, 0.15f, 2.2f, 0.02f};
+            preset.presentation.point_light = PointLight2D{0.0f, 0.0f, 84.0f, 1.10f, 1.0f, 0.78f, 0.45f, true};
+            preset.presentation.has_point_light = true;
+            preset.presentation.burst_particles = 14u;
+            preset.weather = StadiumWeatherKind::dusk_sunset;
+            preset.weather_intensity = 1.0f;
+            break;
+
+        case BossMomentArchetype::night_championship:
+            preset.banner = BossMomentBannerText{
+                "CHAMPIONSHIP NIGHT LIGHTS",
+                "\u0623\u0636\u0648\u0627\u0621 \u0627\u0644\u0628\u0637\u0648\u0644\u0629 \u0627\u0644\u0644\u064A\u0644\u064A\u0629",
+                "\u30CA\u30A4\u30C8\u30C1\u30E3\u30F3\u30D4\u30AA\u30F3\u30B7\u30C3\u30D7",
+                true
+            };
+            preset.presentation.aura = BossMomentAura{
+                true, 0u, 2u, 1.45f, 3.2f, 0.0f, 42.0f, 0xFFFFFFFFu, 0x80C8FFFFu
+            };
+            preset.presentation.environment = EnvironmentLightingState{
+                0.48f, 0.54f, 0.76f, 0.72f, 0.30f, 0.90f, 0.96f, 1.0f, 0.34f, 0.04f
+            };
+            preset.presentation.camera = CameraImpulse{0.0f, 0.0f, 0.25f, 2.5f, 0.04f};
+            preset.presentation.point_light = PointLight2D{0.0f, 0.0f, 88.0f, 1.40f, 0.95f, 0.98f, 1.0f, true};
+            preset.presentation.has_point_light = true;
+            preset.presentation.burst_particles = 20u;
+            preset.weather = StadiumWeatherKind::night_championship;
             preset.weather_intensity = 1.0f;
             break;
     }

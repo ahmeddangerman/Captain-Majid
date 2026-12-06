@@ -117,9 +117,11 @@ struct SupervisoryTelemetrySnapshot {
     std::size_t cached_stage_slices = 0u;
     std::size_t ecs_transforms = 0u;
     std::size_t ecs_point_lights = 0u;
+    std::size_t ecs_spot_lights = 0u;
     std::size_t ecs_emitters = 0u;
     std::size_t ecs_particles = 0u;
     std::size_t ecs_boss_auras = 0u;
+    std::size_t ecs_shockwave_rings = 0u;
     FrameProfilerSnapshot profiler{};
     SupervisoryHotReloadStatus hot_reload{};
 };
@@ -143,7 +145,22 @@ enum class SupervisoryCommandKind : std::uint8_t {
     trigger_particle_burst = 3,
     set_shader_preset = 4,
     trigger_boss_moment = 5,
-    reload_mod_pack = 6
+    reload_mod_pack = 6,
+    spawn_spot_light = 7,
+    clear_spot_lights = 8,
+    trigger_weather = 9
+};
+
+struct SupervisorySpotLightCommand {
+    EntityId entity_id = kDynamicFxEntityBase;
+    float x = 0.0f;
+    float y = 0.0f;
+    SpotLight2D light{};
+};
+
+struct SupervisoryWeatherCommand {
+    StadiumWeatherKind kind = StadiumWeatherKind::clear;
+    float intensity = 1.0f;
 };
 
 struct SupervisoryModReloadCommand {
@@ -179,6 +196,8 @@ struct SupervisoryCommand {
     ClassicShaderPreset shader_preset{};
     SupervisoryBossMomentCommand boss_moment{};
     SupervisoryModReloadCommand mod_reload{};
+    SupervisorySpotLightCommand spot_light{};
+    SupervisoryWeatherCommand weather{};
 };
 
 // Applies a presentation command ONLY when original_rules_locked == false.
