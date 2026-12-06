@@ -1138,15 +1138,164 @@ std::string handle_set_custom_shader_rpc(
 #if defined(_MSC_VER)
 __declspec(noinline)
 #endif
+std::string handle_spot_light_rpc(
+    const std::string& method,
+    const ClassicJsonValue* id_val,
+    const ClassicJsonValue& params,
+    std::vector<SupervisoryCommand>& pending_commands,
+    std::uint64_t& dry_run_passed_count,
+    std::uint64_t& dry_run_rejected_count) {
+    bool dry_run = false;
+    if (!read_bool_opt(params, "dry_run", dry_run)) {
+        ++dry_run_rejected_count;
+        return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, method + " dry_run must be a boolean");
+    }
+    auto fail_spot = [&](const std::string& msg) {
+        if (dry_run || params.find("dry_run") != nullptr) {
+            ++dry_run_rejected_count;
+        }
+        return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, msg);
+    };
+    for (const auto& kv : params.object_value) {
+        if (kv.first != "entity_id" &&
+            kv.first != "x" &&
+            kv.first != "y" &&
+            kv.first != "direction_rad" &&
+            kv.first != "cone_half_angle_rad" &&
+            kv.first != "softness" &&
+            kv.first != "range" &&
+            kv.first != "intensity" &&
+            kv.first != "r" &&
+            kv.first != "g" &&
+            kv.first != "b" &&
+            kv.first != "active" &&
+            kv.first != "dry_run") {
+            return fail_spot("Unknown " + method + " parameter: " + kv.first);
+        }
+    }
+    SupervisorySpotLightCommand sl{};
+    std::uint32_t entity_id = kDynamicFxEntityBase;
+    if (!read_u32_opt(params, "entity_id", 1u, 0x7FFFFFFFu, entity_id) ||
+        !read_float_opt(params, "x", -4096.0f, 4096.0f, sl.x) ||
+        !read_float_opt(params, "y", -4096.0f, 4096.0f, sl.y) ||
+        !read_float_opt(params, "direction_rad", -6.2831853f, 6.2831853f, sl.light.direction_rad) ||
+        !read_float_opt(params, "cone_half_angle_rad", 0.02f, 1.55f, sl.light.cone_half_angle_rad) ||
+        !read_float_opt(params, "softness", 0.0f, 1.0f, sl.light.softness) ||
+        !read_float_opt(params, "range", 1.0f, 2048.0f, sl.light.range) ||
+        !read_float_opt(params, "intensity", 0.0f, 8.0f, sl.light.intensity) ||
+        !read_float_opt(params, "r", 0.0f, 4.0f, sl.light.r) ||
+        !read_float_opt(params, "g", 0.0f, 4.0f, sl.light.g) ||
+        !read_float_opt(params, "b", 0.0f, 4.0f, sl.light.b) ||
+        !read_bool_opt(params, "active", sl.light.active)) {
+        return fail_spot("Invalid SpotLight2D parameters");
+    }
+    sl.entity_id = entity_id;
+    if (dry_run) {
+        ++dry_run_passed_count;
+        if (id_val == nullptr) {
+            return std::string{};
+        }
+        std::string res = "{\"ok\":true,\"accepted\":false,\"dry_run\":true,\"entity_id\":";
+        res += std::to_string(sl.entity_id);
+        res += ",\"x\":" + format_double(sl.x);
+        res += ",\"y\":" + format_double(sl.y);
+        res += ",\"intensity\":" + format_double(sl.light.intensity);
+        res += "}";
+        return make_jsonrpc_result(id_val, res);
+    }
+    SupervisoryCommand cmd;
+    cmd.kind = SupervisoryCommandKind::spawn_spot_light;
+    cmd.spot_light = sl;
+    pending_commands.push_back(std::move(cmd));
+    return id_val != nullptr ? make_jsonrpc_result(id_val, "{\"accepted\":true}") : std::string{};
+}
+
+#if defined(_MSC_VER)
+__declspec(noinline)
+#endif
+std::string handle_weather_rpc(
+    const std::string& method,
+    const ClassicJsonValue* id_val,
+    const ClassicJsonValue& params,
+    std::vector<SupervisoryCommand>& pending_commands,
+    std::uint64_t& dry_run_passed_count,
+    std::uint64_t& dry_run_rejected_count) {
+    bool dry_run = false;
+    if (!read_bool_opt(params, "dry_run", dry_run)) {
+        ++dry_run_rejected_count;
+        return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, method + " dry_run must be a boolean");
+    }
+    auto fail_weather = [&](const std::string& msg) {
+        if (dry_run || params.find("dry_run") != nullptr) {
+            ++dry_run_rejected_count;
+        }
+        return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, msg);
+    };
+    for (const auto& kv : params.object_value) {
+        if (kv.first != "weather" && kv.first != "intensity" && kv.first != "dry_run") {
+            return fail_weather("Unknown " + method + " parameter: " + kv.first);
+        }
+    }
+    const ClassicJsonValue* kind_val = params.find("weather");
+    if (kind_val == nullptr || kind_val->type != ClassicJsonType::string) {
+        return fail_weather("Missing weather string");
+    }
+    StadiumWeatherKind kind = StadiumWeatherKind::clear;
+    if (!parse_stadium_weather_kind(kind_val->string_value, kind)) {
+        return fail_weather(
+            "Unsupported weather (expected clear|stadium_rain|dusk_floodlights|golden_overdrive|stadium_snow|dusk_sunset|night_championship)");
+    }
+    float intensity = 1.0f;
+    if (!read_float_opt(params, "intensity", 0.0f, 1.0f, intensity)) {
+        return fail_weather("Invalid weather intensity (0..1)");
+    }
+    if (dry_run) {
+        ++dry_run_passed_count;
+        return id_val != nullptr
+            ? make_jsonrpc_result(
+                  id_val,
+                  "{\"ok\":true,\"accepted\":false,\"dry_run\":true,\"weather\":" +
+                      json_escape(stadium_weather_kind_name(kind)) +
+                      ",\"intensity\":" + format_double(intensity) + "}")
+            : std::string{};
+    }
+    SupervisoryCommand cmd;
+    cmd.kind = SupervisoryCommandKind::trigger_weather;
+    cmd.weather = SupervisoryWeatherCommand{kind, intensity};
+    pending_commands.push_back(std::move(cmd));
+    return id_val != nullptr
+        ? make_jsonrpc_result(
+              id_val,
+              "{\"accepted\":true,\"weather\":" + json_escape(stadium_weather_kind_name(kind)) + "}")
+        : std::string{};
+}
+
+#if defined(_MSC_VER)
+__declspec(noinline)
+#endif
 std::string handle_trigger_emitter_rpc(
     const std::string& method,
     const ClassicJsonValue* id_val,
     const ClassicJsonValue& params,
     const PresentationEcsWorld* external_ecs,
-    std::vector<SupervisoryCommand>& pending_commands) {
+    std::vector<SupervisoryCommand>& pending_commands,
+    std::uint64_t& dry_run_passed_count,
+    std::uint64_t& dry_run_rejected_count) {
     const bool bounded_pitch = (method == "trigger_emitter");
     const float min_coord = bounded_pitch ? 0.0f : -4096.0f;
     const float max_coord = bounded_pitch ? 255.0f : 4096.0f;
+
+    bool dry_run = false;
+    if (!read_bool_opt(params, "dry_run", dry_run)) {
+        ++dry_run_rejected_count;
+        return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, method + " dry_run must be a boolean");
+    }
+    auto fail_emitter = [&](const std::string& msg) {
+        if (dry_run || params.find("dry_run") != nullptr) {
+            ++dry_run_rejected_count;
+        }
+        return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, msg);
+    };
 
     for (const auto& kv : params.object_value) {
         const bool is_allowed_id =
@@ -1155,9 +1304,9 @@ std::string handle_trigger_emitter_rpc(
             kv.first != "x" &&
             kv.first != "y" &&
             kv.first != "intensity" &&
-            kv.first != "attached_player_id") {
-            return make_jsonrpc_error(
-                id_val, kJsonRpcInvalidParams, "Unknown " + method + " parameter: " + kv.first);
+            kv.first != "attached_player_id" &&
+            kv.first != "dry_run") {
+            return fail_emitter("Unknown " + method + " parameter: " + kv.first);
         }
     }
 
@@ -1170,20 +1319,17 @@ std::string handle_trigger_emitter_rpc(
         (id_param->type != ClassicJsonType::string ||
          eid_param->type != ClassicJsonType::string ||
          id_param->string_value != eid_param->string_value)) {
-        return make_jsonrpc_error(
-            id_val, kJsonRpcInvalidParams, method + " conflicting id and emitter_id parameters");
+        return fail_emitter(method + " conflicting id and emitter_id parameters");
     }
     if (chosen_id == nullptr || chosen_id->type != ClassicJsonType::string ||
         chosen_id->string_value.empty() ||
         chosen_id->string_value.size() >= 48u ||
         contains_control_chars(chosen_id->string_value)) {
-        return make_jsonrpc_error(
-            id_val, kJsonRpcInvalidParams, method + " requires emitter id string (1..47 chars)");
+        return fail_emitter(method + " requires emitter id string (1..47 chars)");
     }
     if (external_ecs != nullptr &&
         external_ecs->particle_emitter_profiles().find_by_id(chosen_id->string_value) == nullptr) {
-        return make_jsonrpc_error(
-            id_val, kJsonRpcInvalidParams, "Unknown emitter_id: " + chosen_id->string_value);
+        return fail_emitter("Unknown emitter_id: " + chosen_id->string_value);
     }
 
     SupervisoryParticleEmitterCommand pe{};
@@ -1191,30 +1337,25 @@ std::string handle_trigger_emitter_rpc(
     if (const ClassicJsonValue* x_val = params.find("x")) {
         if (x_val->type != ClassicJsonType::number ||
             !read_float_opt(params, "x", min_coord, max_coord, pe.x)) {
-            return make_jsonrpc_error(
-                id_val,
-                kJsonRpcInvalidParams,
+            return fail_emitter(
                 method + " x must be number in " +
-                    (bounded_pitch ? "0..255" : "-4096..4096"));
+                (bounded_pitch ? "0..255" : "-4096..4096"));
         }
         pe.has_x = true;
     }
     if (const ClassicJsonValue* y_val = params.find("y")) {
         if (y_val->type != ClassicJsonType::number ||
             !read_float_opt(params, "y", min_coord, max_coord, pe.y)) {
-            return make_jsonrpc_error(
-                id_val,
-                kJsonRpcInvalidParams,
+            return fail_emitter(
                 method + " y must be number in " +
-                    (bounded_pitch ? "0..255" : "-4096..4096"));
+                (bounded_pitch ? "0..255" : "-4096..4096"));
         }
         pe.has_y = true;
     }
     if (const ClassicJsonValue* int_val = params.find("intensity")) {
         if (int_val->type != ClassicJsonType::number ||
             !read_float_opt(params, "intensity", 0.1f, 4.0f, pe.intensity)) {
-            return make_jsonrpc_error(
-                id_val, kJsonRpcInvalidParams, method + " intensity must be number in 0.1..4.0");
+            return fail_emitter(method + " intensity must be number in 0.1..4.0");
         }
         pe.has_intensity = true;
     }
@@ -1222,10 +1363,29 @@ std::string handle_trigger_emitter_rpc(
         std::uint32_t pid_u32 = 0u;
         if (pid_val->type != ClassicJsonType::number ||
             !read_u32_opt(params, "attached_player_id", 0u, 21u, pid_u32)) {
-            return make_jsonrpc_error(
-                id_val, kJsonRpcInvalidParams, method + " attached_player_id must be integer in 0..21");
+            return fail_emitter(method + " attached_player_id must be integer in 0..21");
         }
         pe.attached_player_id = static_cast<std::uint8_t>(pid_u32);
+    }
+
+    if (dry_run) {
+        ++dry_run_passed_count;
+        if (id_val == nullptr) {
+            return std::string{};
+        }
+        std::string res = "{\"ok\":true,\"accepted\":false,\"dry_run\":true,\"id\":";
+        res += json_escape(pe.emitter_id);
+        res += ",\"emitter_id\":";
+        res += json_escape(pe.emitter_id);
+        if (pe.has_x) {
+            res += ",\"x\":" + format_double(pe.x);
+        }
+        if (pe.has_y) {
+            res += ",\"y\":" + format_double(pe.y);
+        }
+        res += ",\"intensity\":" + format_double(pe.intensity);
+        res += "}";
+        return make_jsonrpc_result(id_val, res);
     }
 
     SupervisoryCommand cmd;
@@ -2559,8 +2719,10 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         method == "spawn_point_light" ||
         method == "clear_point_lights" ||
         method == "spawn_spot_light" ||
+        method == "set_spot_light" ||
         method == "clear_spot_lights" ||
         method == "trigger_weather" ||
+        method == "set_weather" ||
         method == "trigger_particle_burst" ||
         method == "set_shader_preset" ||
         method == "set_custom_shader" ||
@@ -2582,7 +2744,14 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
     }
 
     if (original_rules_locked) {
-        if ((method == "import_fx_scene_json" || method == "set_custom_shader") &&
+        if ((method == "import_fx_scene_json" ||
+             method == "set_custom_shader" ||
+             method == "spawn_spot_light" ||
+             method == "set_spot_light" ||
+             method == "trigger_weather" ||
+             method == "set_weather" ||
+             method == "trigger_emitter" ||
+             method == "trigger_particle_emitter") &&
             params->find("dry_run") != nullptr) {
             ++bridge_dry_run_rejected_count_;
         }
@@ -2644,29 +2813,14 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         return id_val != nullptr ? make_jsonrpc_result(id_val, "{\"accepted\":true}") : std::string{};
     }
 
-    if (method == "spawn_spot_light") {
-        SupervisorySpotLightCommand sl{};
-        std::uint32_t entity_id = kDynamicFxEntityBase;
-        if (!read_u32_opt(*params, "entity_id", 1u, 0x7FFFFFFFu, entity_id) ||
-            !read_float_opt(*params, "x", -4096.0f, 4096.0f, sl.x) ||
-            !read_float_opt(*params, "y", -4096.0f, 4096.0f, sl.y) ||
-            !read_float_opt(*params, "direction_rad", -6.2831853f, 6.2831853f, sl.light.direction_rad) ||
-            !read_float_opt(*params, "cone_half_angle_rad", 0.02f, 1.55f, sl.light.cone_half_angle_rad) ||
-            !read_float_opt(*params, "softness", 0.0f, 1.0f, sl.light.softness) ||
-            !read_float_opt(*params, "range", 1.0f, 2048.0f, sl.light.range) ||
-            !read_float_opt(*params, "intensity", 0.0f, 8.0f, sl.light.intensity) ||
-            !read_float_opt(*params, "r", 0.0f, 4.0f, sl.light.r) ||
-            !read_float_opt(*params, "g", 0.0f, 4.0f, sl.light.g) ||
-            !read_float_opt(*params, "b", 0.0f, 4.0f, sl.light.b) ||
-            !read_bool_opt(*params, "active", sl.light.active)) {
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "Invalid SpotLight2D parameters");
-        }
-        sl.entity_id = entity_id;
-        SupervisoryCommand cmd;
-        cmd.kind = SupervisoryCommandKind::spawn_spot_light;
-        cmd.spot_light = sl;
-        pending_commands.push_back(std::move(cmd));
-        return id_val != nullptr ? make_jsonrpc_result(id_val, "{\"accepted\":true}") : std::string{};
+    if (method == "spawn_spot_light" || method == "set_spot_light") {
+        return handle_spot_light_rpc(
+            method,
+            id_val,
+            *params,
+            pending_commands,
+            bridge_dry_run_passed_count_,
+            bridge_dry_run_rejected_count_);
     }
 
     if (method == "clear_spot_lights") {
@@ -2676,31 +2830,14 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         return id_val != nullptr ? make_jsonrpc_result(id_val, "{\"accepted\":true}") : std::string{};
     }
 
-    if (method == "trigger_weather") {
-        const ClassicJsonValue* kind_val = params->find("weather");
-        if (kind_val == nullptr || kind_val->type != ClassicJsonType::string) {
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "Missing weather string");
-        }
-        StadiumWeatherKind kind = StadiumWeatherKind::clear;
-        if (!parse_stadium_weather_kind(kind_val->string_value, kind)) {
-            return make_jsonrpc_error(
-                id_val,
-                kJsonRpcInvalidParams,
-                "Unsupported weather (expected clear|stadium_rain|dusk_floodlights|golden_overdrive|stadium_snow|dusk_sunset|night_championship)");
-        }
-        float intensity = 1.0f;
-        if (!read_float_opt(*params, "intensity", 0.0f, 1.0f, intensity)) {
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "Invalid weather intensity (0..1)");
-        }
-        SupervisoryCommand cmd;
-        cmd.kind = SupervisoryCommandKind::trigger_weather;
-        cmd.weather = SupervisoryWeatherCommand{kind, intensity};
-        pending_commands.push_back(std::move(cmd));
-        return id_val != nullptr
-            ? make_jsonrpc_result(
-                  id_val,
-                  "{\"accepted\":true,\"weather\":" + json_escape(stadium_weather_kind_name(kind)) + "}")
-            : std::string{};
+    if (method == "trigger_weather" || method == "set_weather") {
+        return handle_weather_rpc(
+            method,
+            id_val,
+            *params,
+            pending_commands,
+            bridge_dry_run_passed_count_,
+            bridge_dry_run_rejected_count_);
     }
 
     if (method == "trigger_particle_burst") {
@@ -2892,7 +3029,13 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
 
     if (method == "trigger_emitter" || method == "trigger_particle_emitter") {
         return handle_trigger_emitter_rpc(
-            method, id_val, *params, external_ecs_, pending_commands);
+            method,
+            id_val,
+            *params,
+            external_ecs_,
+            pending_commands,
+            bridge_dry_run_passed_count_,
+            bridge_dry_run_rejected_count_);
     }
 
     if (method == "set_pitch_zone") {

@@ -1699,8 +1699,17 @@ void test_sprint9_multi_shader_zone_switch_zero_alloc() {
             "Sprint 9 runtime dry_run invalid shader rejects cleanly");
         check(bridge.process_json_rpc_line(
                   "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"import_fx_scene_json\",\"params\":{\"dry_run\":true,\"json\":\"{\\\"schema_version\\\":1,\\\"rules\\\":[],\\\"render_layers\\\":\\\"lights_only\\\"}\"}}")
+                  .find("\"dry_run\":true") != std::string::npos &&
+              bridge.process_json_rpc_line(
+                  "{\"jsonrpc\":\"2.0\",\"id\":31,\"method\":\"set_spot_light\",\"params\":{\"dry_run\":true,\"x\":210,\"y\":115,\"intensity\":1.4}}")
+                  .find("\"dry_run\":true") != std::string::npos &&
+              bridge.process_json_rpc_line(
+                  "{\"jsonrpc\":\"2.0\",\"id\":32,\"method\":\"set_weather\",\"params\":{\"dry_run\":true,\"weather\":\"night_championship\",\"intensity\":0.9}}")
+                  .find("\"dry_run\":true") != std::string::npos &&
+              bridge.process_json_rpc_line(
+                  "{\"jsonrpc\":\"2.0\",\"id\":33,\"method\":\"trigger_emitter\",\"params\":{\"dry_run\":true,\"id\":\"goal_fountain_gold\",\"x\":212,\"y\":120,\"intensity\":2.0}}")
                   .find("\"dry_run\":true") != std::string::npos,
-            "Sprint 9 runtime dry_run scene validates cleanly");
+            "Sprint 9/10 runtime dry_run scene, spot_light, weather, and trigger_emitter validate cleanly");
 
         check(bridge.process_json_rpc_line(
                   "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"set_custom_shader\",\"params\":{\"shader_name\":\"night_stadium_bloom\"}}")
@@ -1816,7 +1825,7 @@ void test_sprint9_multi_shader_zone_switch_zero_alloc() {
             std::chrono::duration_cast<std::chrono::microseconds>(t_end - t_start).count();
         out.rule_fires = rt->boss_event_dispatcher().telemetry().total_rule_fires;
         out.dry_counts_ok =
-            tel_json.find("\"dry_run_passed_count\":1") != std::string::npos &&
+            tel_json.find("\"dry_run_passed_count\":4") != std::string::npos &&
             tel_json.find("\"dry_run_rejected_count\":1") != std::string::npos;
         out.digest_hex = snap.arena_telemetry.fx_scene_digest;
 

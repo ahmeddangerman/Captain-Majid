@@ -2313,6 +2313,100 @@ void test_trigger_emitter_overrides_and_enriched_entity_summary() {
     bridge.stop();
 }
 
+void test_universal_dry_run_spot_light_weather_and_emitter_parity() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    ParticleEmitterProfileTable tbl{};
+    tbl.count = 1u;
+    std::memcpy(tbl.profiles[0].id.data(), "gold_spark_burst", 17u);
+    tbl.profiles[0].burst_count = 20u;
+    ecs->set_particle_emitter_profiles(tbl, true);
+
+    SupervisoryBridge bridge(0u, true);
+    check(bridge.start(), "bridge starts for universal dry_run parity test");
+    bridge.set_presentation_ecs(ecs.get());
+
+    // 1. Classic Original locks out dry_run across set_spot_light, set_weather, and trigger_emitter with -32001.
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":701,\"method\":\"set_spot_light\",\"params\":{\"dry_run\":true,\"x\":120,\"y\":90,\"intensity\":1.5}}")
+              .find("-32001") != std::string::npos &&
+          bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":702,\"method\":\"set_weather\",\"params\":{\"dry_run\":true,\"weather\":\"stadium_rain\",\"intensity\":0.8}}")
+              .find("-32001") != std::string::npos &&
+          bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":703,\"method\":\"trigger_emitter\",\"params\":{\"dry_run\":true,\"id\":\"gold_spark_burst\",\"x\":212,\"y\":120,\"intensity\":1.5}}")
+              .find("-32001") != std::string::npos &&
+          bridge.drain_commands().empty(),
+        "dry_run locks out cleanly with -32001 across set_spot_light, set_weather, and trigger_emitter in Classic Original");
+
+    // 2. Capture baseline digest before Rebirth dry_run passes & rejections.
+    bridge.set_original_rules_locked(false);
+    const std::string base_sum = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":704,\"method\":\"get_ecs_entity_summary\",\"params\":{}}");
+    const ClassicJsonParseResult base_parsed = parse_classic_json(base_sum);
+    const std::string base_digest =
+        (base_parsed.ok && base_parsed.root.find("result") != nullptr &&
+         base_parsed.root.find("result")->find("fx_scene_digest") != nullptr)
+            ? base_parsed.root.find("result")->find("fx_scene_digest")->string_value
+            : std::string{};
+    check(base_digest.size() == 16u, "baseline fx_scene_digest captured before universal dry_run parity");
+
+    // Valid dry_run invocations across set_spot_light / spawn_spot_light, set_weather / trigger_weather, trigger_emitter / trigger_particle_emitter.
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":705,\"method\":\"set_spot_light\",\"params\":{\"dry_run\":true,\"entity_id\":9001,\"x\":210,\"y\":115,\"intensity\":1.6}}")
+              .find("\"dry_run\":true") != std::string::npos &&
+          bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":706,\"method\":\"spawn_spot_light\",\"params\":{\"dry_run\":true,\"x\":100,\"y\":100}}")
+              .find("\"dry_run\":true") != std::string::npos &&
+          bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":707,\"method\":\"set_weather\",\"params\":{\"dry_run\":true,\"weather\":\"night_championship\",\"intensity\":0.9}}")
+              .find("\"dry_run\":true") != std::string::npos &&
+          bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":708,\"method\":\"trigger_weather\",\"params\":{\"dry_run\":true,\"weather\":\"stadium_snow\",\"intensity\":0.5}}")
+              .find("\"dry_run\":true") != std::string::npos &&
+          bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":709,\"method\":\"trigger_emitter\",\"params\":{\"dry_run\":true,\"id\":\"gold_spark_burst\",\"x\":212,\"y\":120,\"intensity\":2.0}}")
+              .find("\"dry_run\":true") != std::string::npos &&
+          bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":710,\"method\":\"trigger_particle_emitter\",\"params\":{\"dry_run\":true,\"emitter_id\":\"gold_spark_burst\",\"intensity\":0.5}}")
+              .find("\"dry_run\":true") != std::string::npos,
+        "valid dry_run invocations succeed cleanly across spot light, weather, and emitter RPCs");
+
+    // Malformed dry_run invocations reject atomically with -32602 without mutating ECS or queueing commands.
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":711,\"method\":\"set_spot_light\",\"params\":{\"dry_run\":true,\"intensity\":99.0}}")
+              .find("-32602") != std::string::npos &&
+          bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":712,\"method\":\"set_weather\",\"params\":{\"dry_run\":true,\"weather\":\"bogus_storm\"}}")
+              .find("-32602") != std::string::npos &&
+          bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":713,\"method\":\"trigger_emitter\",\"params\":{\"dry_run\":true,\"id\":\"gold_spark_burst\",\"x\":256}}")
+              .find("-32602") != std::string::npos &&
+          bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":714,\"method\":\"trigger_emitter\",\"params\":{\"dry_run\":true,\"id\":\"gold_spark_burst\",\"intensity\":5.0}}")
+              .find("-32602") != std::string::npos &&
+          bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":715,\"method\":\"set_spot_light\",\"params\":{\"dry_run\":\"yes\"}}")
+              .find("-32602") != std::string::npos,
+        "invalid dry_run spot light, weather, and emitter invocations reject atomically with -32602");
+
+    check(bridge.drain_commands().empty() &&
+          ecs->spot_lights().size() == 0u &&
+          ecs->weather_state().kind == StadiumWeatherKind::clear &&
+          ecs->particles().size() == 0u &&
+          bridge.process_json_rpc_line("{\"jsonrpc\":\"2.0\",\"id\":716,\"method\":\"get_ecs_entity_summary\",\"params\":{}}")
+              .find("\"fx_scene_digest\":\"" + base_digest + "\"") != std::string::npos,
+        "universal dry_run passes & rejections leave spot lights, weather, particles, command queue, and fx_scene_digest untouched");
+
+    // Passed=6 (705..710), Rejected=8 (701, 702, 703, 711, 712, 713, 714, 715).
+    const std::string tel = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":717,\"method\":\"get_telemetry\",\"params\":{}}");
+    check(tel.find("\"dry_run_passed_count\":6") != std::string::npos &&
+          tel.find("\"dry_run_rejected_count\":8") != std::string::npos,
+        "universal dry_run counters match exact passed=6 and rejected=8 across all Sprint 10 Wave B RPCs");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -2339,6 +2433,7 @@ int main() {
         test_dry_run_scene_shader_and_reload_validation();
         test_end_to_end_sprint9_showcase_workflow();
         test_trigger_emitter_overrides_and_enriched_entity_summary();
+        test_universal_dry_run_spot_light_weather_and_emitter_parity();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

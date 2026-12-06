@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -397,6 +398,58 @@ void verify_night_stadium_bloom_uniforms_gpu(
         "ball rim bloom around u_ball_uv increases blue channel luminance when u_boss_intensity == 1.0");
 }
 
+#if defined(_MSC_VER)
+__declspec(noinline)
+#endif
+void verify_gl33_live_showcase_shader_swaps(
+    OpenGl33RenderBackend& gpu,
+    FrameScratchArena& scratch) {
+    std::filesystem::path showcase_shaders;
+    for (const auto& candidate : {
+             std::filesystem::path("examples/rebirth_showcase_kit/shaders"),
+             std::filesystem::path("../examples/rebirth_showcase_kit/shaders"),
+             std::filesystem::path("../../examples/rebirth_showcase_kit/shaders"),
+             std::filesystem::path("../../../examples/rebirth_showcase_kit/shaders")}) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(candidate, ec)) {
+            showcase_shaders = candidate;
+            break;
+        }
+    }
+    check(!showcase_shaders.empty(),
+        "examples/rebirth_showcase_kit/shaders located for live GL33 multi-shader swap");
+    auto read_glsl = [](const std::filesystem::path& p) {
+        std::ifstream in(p, std::ios::binary);
+        check(in.is_open(), "open showcase GLSL shader file for live GL33 test");
+        return std::string(
+            (std::istreambuf_iterator<char>(in)),
+            std::istreambuf_iterator<char>());
+    };
+    const std::string bloom_glsl = read_glsl(showcase_shaders / "night_stadium_bloom.glsl");
+    const std::string scan_glsl = read_glsl(showcase_shaders / "retro_scanlines_vignette.glsl");
+
+    auto swap_ecs = std::make_unique<PresentationEcsWorld>();
+    (void)swap_ecs->apply_weather_effect(StadiumWeatherKind::night_championship, 0.85f, true);
+    swap_ecs->transforms().upsert(kBallEntityId, Transform2D{212.0f, 120.0f, 1.0f, 1.0f, 0.0f, 20u});
+    swap_ecs->step_presentation(1.0f / 60.0f);
+
+    const std::string* shaders[3] = {&bloom_glsl, &scan_glsl, &bloom_glsl};
+    for (const std::string* src : shaders) {
+        std::string glsl_err;
+        check(gpu.set_custom_fragment_shader(*src, glsl_err) &&
+              gpu.has_custom_fragment_shader() &&
+              glsl_err.empty(),
+            "real GPU compiles and activates showcase GLSL shader across rapid swaps");
+        RenderCommandList swap_cmds(scratch);
+        populate_render_commands(*swap_ecs, swap_cmds, 128, 128);
+        check(gpu.execute(swap_cmds) && gpu.last_gl_error() == 0u,
+            "real GPU binds uniforms and executes rapidly swapped showcase GLSL shader with 0 GL errors");
+    }
+    gpu.clear_custom_fragment_shader();
+    check(!gpu.has_custom_fragment_shader() && gpu.last_gl_error() == 0u,
+        "real GPU releases custom shader programs cleanly after rapid showcase swaps");
+}
+
 void test_real_hardware_gpu_opengl33_if_available() {
 #ifdef _WIN32
     HMODULE ogl = LoadLibraryA("opengl32.dll");
@@ -710,6 +763,9 @@ void test_real_hardware_gpu_opengl33_if_available() {
                 "disabling custom_shader layer bypasses custom pass without unloading compiled shader");
             gpu.clear_custom_fragment_shader();
         }
+
+        // Rapid live showcase GLSL multi-shader swap + uniform binding + leak-free cleanup check.
+        verify_gl33_live_showcase_shader_swaps(gpu, scratch);
 
         std::cout << "[GPU_GL33_PASS] " << gpu.capabilities().diagnostic << "\n";
         scratch.end_frame();
