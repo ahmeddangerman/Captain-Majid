@@ -124,6 +124,7 @@ struct Options {
     bool pk_shootout_preview=false;
     bool story_cutscene_preview=false;
     bool boss_moment_preview=false;
+    bool perf_hud_preview=false;
     std::optional<StadiumWeatherKind> weather_preview{};
     ClassicFoundationHostConfig foundation{};
 };
@@ -297,6 +298,10 @@ Options parse(int argc,char** argv) {
             result.boss_moment_preview=true;
             continue;
         }
+        if(option=="--preview-perf-hud" && !result.perf_hud_preview) {
+            result.perf_hud_preview=true;
+            continue;
+        }
         if(option=="--supervisory-port" || option.rfind("--supervisory-port=",0)==0u) {
             std::vector<std::string> ftoks{option};
             if(option=="--supervisory-port") {
@@ -458,6 +463,7 @@ struct Match {
     std::uint8_t kb_combined_held=0;
     bool socd=false;
     bool debug_overlay=false;
+    bool perf_hud_visible=false;
     mutable ClassicHostStoryController story{};
     ClassicDuelCutInPresenter duel_cutin{};
     ClassicHostOfflineExtras extras{};
@@ -806,6 +812,7 @@ void load(Match& match,const Options& options) {
     if(options.muted_preview) {
         match.extras.set_preview_muted(true);
     }
+    match.perf_hud_visible=options.perf_hud_preview;
     if(options.stats_compare_preview) {
         match.extras.set_preview_stats_compare(true);
         match.extras.mutable_stats_drawer().open();
@@ -880,7 +887,7 @@ void init_classic_sdl_foundation(Match& match,const Options& options) {
     fcfg.canvas_height=height;
     fcfg.pixel_format=ClassicPixelFormat::bgra8888;
     fcfg.original_rules_locked=(match.extras.difficulty().id==agy::DifficultyProfileId::original);
-    if(options.render) {
+    if(options.render && fcfg.renderer_mode!=ClassicFoundationRendererMode::gl) {
         fcfg.renderer_mode=ClassicFoundationRendererMode::sw;
     }
     if(!match.foundation.initialize(fcfg))
@@ -5022,6 +5029,31 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         cache.draw_label(renderer,bm.detail_line,ascii_text(bm.detail_line),
                          bx+12,by+30,bw-24,16,12,SDL_Color{178,232,255,255},false,rtl,false,false);
     }
+    if(match.perf_hud_visible && match.foundation.is_initialized()) {
+        const std::wstring mod_t=match.mod_manager.has_mod() ? match.mod_manager.active_mod_title(match.language) : std::wstring{};
+        const auto ph=build_classic_perf_hud_view(match.foundation,match.language,true,mod_t);
+        if(ph.active) {
+            const auto r=compute_classic_perf_hud_rect(pitch.x,pitch.y,pitch.w,pitch.h,ph.right_to_left);
+            const SDL_Color bd=ph.is_gl33 ? SDL_Color{110,235,168,255} : SDL_Color{96,178,224,255};
+            fill(renderer,r.x,r.y,r.w,r.h,SDL_Color{14,32,46,255});
+            outline(renderer,{r.x,r.y,r.w,r.h},bd);
+            const int bw=62,cw=68;
+            const int bx=ph.right_to_left ? (r.right()-bw-3) : (r.x+3);
+            const int cx=ph.right_to_left ? (r.x+3) : (r.right()-cw-3);
+            const int mx=ph.right_to_left ? (cx+cw+4) : (bx+bw+4);
+            const int mw=std::max(36,r.w-bw-cw-14);
+            fill(renderer,bx,r.y+3,bw,r.h-6,ph.is_gl33 ? SDL_Color{20,76,56,255} : SDL_Color{24,54,76,255});
+            outline(renderer,{bx,r.y+3,bw,r.h-6},ph.is_gl33 ? bd : gold);
+            cache.draw_label(renderer,ph.backend_badge,ph.is_gl33 ? "GL 3.3" : "SW",
+                             bx+2,r.y+4,bw-4,r.h-8,9,ph.is_gl33 ? SDL_Color{190,255,212,255} : gold,true,rtl,true,false);
+            cache.draw_label(renderer,ph.metrics_line,ascii_text(ph.metrics_line),
+                             mx,r.y+4,mw,r.h-8,10,paper,true,rtl,false,false);
+            fill(renderer,cx,r.y+3,cw,r.h-6,SDL_Color{20,44,62,255});
+            outline(renderer,{cx,r.y+3,cw,r.h-6},SDL_Color{96,158,186,255});
+            cache.draw_label(renderer,ph.context_badge,ascii_text(ph.context_badge),
+                             cx+2,r.y+4,cw-4,r.h-8,9,SDL_Color{187,228,236,255},true,rtl,true,false);
+        }
+    }
     if(story_fx.flash_active()) {
         SDL_SetRenderDrawBlendMode(renderer,SDL_BLENDMODE_BLEND);
         SDL_SetRenderDrawColor(renderer,255,252,236,story_fx.flash_alpha);
@@ -5177,7 +5209,15 @@ void present(SDL_Renderer* renderer,int width,Match& match,bool paused,const std
     cache.reset();
 }
 
-void render_check(const Options& options,const Match& match) {
+void render_check(const Options& options,Match& match) {
+    ClassicSdlGlContext gl_ctx{};
+    if(options.foundation.renderer_mode==ClassicFoundationRendererMode::gl &&
+       match.foundation.active_backend_kind()!=RenderBackendKind::opengl_33_core) {
+        if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+            match.foundation.shutdown();
+            init_classic_sdl_foundation(match,options);
+        }
+    }
     SdlPtr<SDL_Surface,SDL_FreeSurface> surface(SDL_CreateRGBSurfaceWithFormat(0,options.width,height,32,SDL_PIXELFORMAT_ARGB8888),SDL_FreeSurface);
     if(!surface)throw std::runtime_error(SDL_GetError());
     SdlPtr<SDL_Renderer,SDL_DestroyRenderer> renderer(SDL_CreateSoftwareRenderer(surface.get()),SDL_DestroyRenderer);
@@ -5189,6 +5229,7 @@ void render_check(const Options& options,const Match& match) {
     if(match.foundation.is_initialized() &&
        (classic_foundation_has_active_fx(match.foundation) ||
         match.foundation.active_backend_kind()!=RenderBackendKind::software_reference)) {
+        if(gl_ctx.active())(void)gl_ctx.make_current();
         if(SDL_MUSTLOCK(surface.get()))SDL_LockSurface(surface.get());
         auto fx_surface=ClassicRgbaSurface::wrap_external(
             surface->pixels,surface->w,surface->h,surface->pitch,ClassicPixelFormat::bgra8888);
@@ -5197,6 +5238,11 @@ void render_check(const Options& options,const Match& match) {
             fx_surface,vp,builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel));
         if(SDL_MUSTLOCK(surface.get()))SDL_UnlockSurface(surface.get());
     }
+    if(gl_ctx.active()) {
+        (void)gl_ctx.make_current();
+        match.foundation.shutdown();
+    }
+    gl_ctx.reset();
     if(!match.extras.is_shader_passthrough()) {
         if(SDL_MUSTLOCK(surface.get()))SDL_LockSurface(surface.get());
         match.extras.apply_shader_to_bgra32(
@@ -5770,6 +5816,12 @@ int play(const Options& options,Match& match) {
                     continue;
                 }
                 if(sc==SDL_SCANCODE_F10) {
+                    if((event.key.keysym.mod & KMOD_SHIFT)!=0) {
+                        match.perf_hud_visible=!match.perf_hud_visible;
+                        ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer,&match.host_audio);
+                        redraw=true;
+                        continue;
+                    }
                     match.extras.mutable_keybind_help().close();
                     match.extras.mutable_stats_drawer().close();
                     match.extras.mutable_settings_card().close();

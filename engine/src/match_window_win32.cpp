@@ -405,7 +405,7 @@ struct App {
  ClassicHostModManager mod_manager{};
  ClassicFoundationHostConfig foundation_config{};
  mutable ClassicHostFoundationRuntime foundation{};
- bool foundation_boss_preview=false;
+ bool foundation_boss_preview=false;bool perf_hud_visible=false;
  std::optional<StadiumWeatherKind> foundation_weather_preview{};std::optional<std::filesystem::path> foundation_mod_pack_path{};
  std::chrono::steady_clock::time_point last_foundation_frame_ts{};std::uint64_t pending_render_us=0u;
  std::optional<ClassicModHookResult> mod_hook_banner{};
@@ -4546,6 +4546,30 @@ void render(HDC dc,const App& app) {
   fill(dc,pitch_left,pitch_y-26,pitch_w,22,ink);
   label(dc,dbg,pitch_left+8,pitch_y-23,pitch_w-16,18,13,gold,false,DT_LEFT|DT_TOP);
  }
+ if(app.perf_hud_visible && app.foundation.is_initialized()) {
+  const std::wstring mod_t=app.mod_manager.has_mod() ? app.mod_manager.active_mod_title(language) : std::wstring{};
+  const auto ph=build_classic_perf_hud_view(app.foundation,language,true,mod_t);
+  if(ph.active) {
+   const auto r=compute_classic_perf_hud_rect(pitch_left,pitch_y,pitch_w,pitch_h,ph.right_to_left);
+   const UINT reading=ph.right_to_left ? DT_RTLREADING : 0;
+   const UINT centered=DT_TOP|DT_CENTER|reading;
+   const UINT aligned=DT_TOP|reading|(ph.right_to_left ? DT_RIGHT : DT_LEFT);
+   fill(dc,r.x,r.y,r.w,r.h,RGB(14,32,46));
+   outline(dc,r.x,r.y,r.w,r.h,ph.is_gl33 ? RGB(110,235,168) : RGB(96,178,224),1);
+   const int bw=72,cw=76;
+   const int bx=ph.right_to_left ? (r.right()-bw-4) : (r.x+4);
+   const int cx=ph.right_to_left ? (r.x+4) : (r.right()-cw-4);
+   const int mx=ph.right_to_left ? (cx+cw+4) : (bx+bw+4);
+   const int mw=std::max(40,r.w-bw-cw-16);
+   fill(dc,bx,r.y+3,bw,r.h-6,ph.is_gl33 ? RGB(20,76,56) : RGB(24,54,76));
+   outline(dc,bx,r.y+3,bw,r.h-6,ph.is_gl33 ? RGB(110,235,168) : gold,1);
+   label(dc,ph.backend_badge,bx+2,r.y+5,bw-4,r.h-10,10,ph.is_gl33 ? RGB(190,255,212) : gold,true,centered,true);
+   label(dc,ph.metrics_line,mx,r.y+5,mw,r.h-10,11,paper,true,aligned,true);
+   fill(dc,cx,r.y+3,cw,r.h-6,RGB(20,44,62));
+   outline(dc,cx,r.y+3,cw,r.h-6,RGB(96,158,186),1);
+   label(dc,ph.context_badge,cx+2,r.y+5,cw-4,r.h-10,10,RGB(187,228,236),true,centered,true);
+  }
+ }
  render_pass_notice(dc,app,classic_pass_notice_language(language));
 }
 void render_practice_setup(HDC dc,const App& app) {
@@ -5578,6 +5602,13 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    InvalidateRect(window,nullptr,FALSE);
    return 0;
   }
+  if(wparam==VK_F10 && !repeated && (GetKeyState(VK_SHIFT)&0x8000)!=0 &&
+     !app->practice && !app->practice_setup && !app->playback && !app->classic_playback) {
+   app->perf_hud_visible=!app->perf_hud_visible;
+   ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
+   InvalidateRect(window,nullptr,FALSE);
+   return 0;
+  }
   if(wparam==VK_F10 && !repeated && !app->practice && !app->practice_setup && !app->playback && !app->classic_playback) {
    app->extras.mutable_keybind_help().close();
    app->extras.mutable_stats_drawer().close();
@@ -6177,6 +6208,13 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     if(rt.export_clip(app->extras,app->identity,app->classic_language))ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
     else ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
    }
+   InvalidateRect(window,nullptr,FALSE);
+   return 0;
+  }
+  if(wparam==VK_F10 && !repeated && (GetKeyState(VK_SHIFT)&0x8000)!=0 &&
+     !app->practice && !app->practice_setup && !app->playback && !app->classic_playback) {
+   app->perf_hud_visible=!app->perf_hud_visible;
+   ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
    InvalidateRect(window,nullptr,FALSE);
    return 0;
   }
@@ -6782,7 +6820,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
   bool launch_muted_preview=false,launch_stats_compare_preview=false,launch_keybinds_preview=false;
   bool launch_save_browser_preview=false,launch_mod_browser_preview=false,launch_frontend_preview=false,launch_password_preview=false;
-  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_pk_shootout_preview=false,launch_story_cutscene_preview=false;
+  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_pk_shootout_preview=false,launch_story_cutscene_preview=false,launch_perf_hud_preview=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -6845,6 +6883,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--preview-story-cutscene" && !launch_story_cutscene_preview)launch_story_cutscene_preview=true;
    else if(option==L"--no-audio" && !app->no_audio)app->no_audio=true;
    else if(option==L"--preview-boss-moment" && !app->foundation_boss_preview)app->foundation_boss_preview=true;
+   else if(option==L"--preview-perf-hud" && !launch_perf_hud_preview)launch_perf_hud_preview=true;
    else if(option==L"--preview-weather" && i<argc && !app->foundation_weather_preview) {
     const auto w_utf8=narrow_ascii(argv[i++]);
     StadiumWeatherKind wk=StadiumWeatherKind::clear;
@@ -7037,6 +7076,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   if(launch_action_menu_preview)app->extras.set_preview_action_menu(true);
   if(launch_pk_shootout_preview)app->extras.set_preview_pk_shootout(true);
   if(launch_story_cutscene_preview)app->extras.set_preview_story_cutscene(true);
+  if(launch_perf_hud_preview)app->perf_hud_visible=true;
   if(launch_password_preview) {
    app->password_ui.active=true;
    app->password_ui.gamepad_caret=0u;

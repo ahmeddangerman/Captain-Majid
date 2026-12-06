@@ -1617,4 +1617,93 @@ inline ClassicBossMomentBannerView build_classic_boss_moment_banner_view(
     return out;
 }
 
+struct ClassicPerfHudView {
+    bool active = false;
+    bool right_to_left = false;
+    bool is_gl33 = false;
+    std::wstring backend_badge{};
+    std::wstring metrics_line{};
+    std::wstring context_badge{};
+};
+
+inline ClassicCutInRect compute_classic_perf_hud_rect(
+    int pitch_x,
+    int pitch_y,
+    int pitch_w,
+    int pitch_h,
+    bool rtl) noexcept {
+    const int pill_w = std::min(340, std::max(210, (pitch_w * 46) / 100));
+    const int pill_h = 24;
+    const int margin = 8;
+    // Place opposite the minimap radar (radar sits bottom-right in LTR, bottom-left in RTL).
+    const int x = rtl ? (pitch_x + pitch_w - margin - pill_w) : (pitch_x + margin);
+    const int y = pitch_y + std::max(margin, pitch_h - margin - pill_h);
+    return ClassicCutInRect{x, y, pill_w, pill_h};
+}
+
+inline std::wstring localized_stadium_weather_label(
+    StadiumWeatherKind kind,
+    ClassicLanguage language) {
+    switch (kind) {
+    case StadiumWeatherKind::stadium_rain:
+        return std::wstring(classic_cutin_pick(
+            language, L"Rain", L"\u0645\u0637\u0631", L"\u96E8"));
+    case StadiumWeatherKind::dusk_floodlights:
+        return std::wstring(classic_cutin_pick(
+            language, L"Floodlights", L"\u0623\u0636\u0648\u0627\u0621", L"\u30CA\u30A4\u30BF\u30FC"));
+    case StadiumWeatherKind::golden_overdrive:
+        return std::wstring(classic_cutin_pick(
+            language, L"Overdrive", L"\u0627\u0646\u062F\u0641\u0627\u0639", L"\u9EC4\u91D1"));
+    case StadiumWeatherKind::stadium_snow:
+        return std::wstring(classic_cutin_pick(
+            language, L"Snow", L"\u062B\u0644\u062C", L"\u96EA"));
+    case StadiumWeatherKind::dusk_sunset:
+        return std::wstring(classic_cutin_pick(
+            language, L"Sunset", L"\u063A\u0631\u0648\u0628", L"\u5915\u66AE\u308C"));
+    case StadiumWeatherKind::night_championship:
+        return std::wstring(classic_cutin_pick(
+            language, L"Night Cup", L"\u0644\u064A\u0644\u064A", L"\u6C7A\u52DD\u30CA\u30A4\u30C8"));
+    case StadiumWeatherKind::clear:
+    default:
+        return std::wstring(classic_cutin_pick(
+            language, L"Clear", L"\u0635\u0627\u0641\u064A", L"\u5FEB\u6674"));
+    }
+}
+
+inline ClassicPerfHudView build_classic_perf_hud_view(
+    const ClassicHostFoundationRuntime& foundation,
+    ClassicLanguage language,
+    bool visible,
+    std::wstring_view mod_title = {}) {
+    ClassicPerfHudView out{};
+    if (!visible || !foundation.is_initialized()) {
+        return out;
+    }
+    const bool rtl = is_classic_rtl(language);
+    const bool is_gl33 = (foundation.active_backend_kind() == RenderBackendKind::opengl_33_core);
+    const auto prof = foundation.profiler_snapshot();
+    const auto tel = foundation.current_telemetry_snapshot();
+
+    const unsigned fps_val = static_cast<unsigned>(std::clamp(tel.fps + 0.5, 1.0, 240.0));
+    const std::uint64_t total_us = prof.frame_total_us > 0u ? prof.frame_total_us : std::uint64_t{16700u};
+    const std::uint64_t ms_tenths = std::max<std::uint64_t>(1u, (total_us + 50u) / 100u);
+    const std::wstring ms_str = std::to_wstring(ms_tenths / 10u) + L"." + std::to_wstring(ms_tenths % 10u);
+    const std::wstring ms_wrapped = rtl ? (std::wstring(1u, L'\u200e') + ms_str + std::wstring(1u, L'\u200e')) : ms_str;
+
+    out.active = true;
+    out.right_to_left = rtl;
+    out.is_gl33 = is_gl33;
+    out.backend_badge = is_gl33
+        ? std::wstring(classic_cutin_pick(language, L"GL 3.3", L"\u0645\u0633\u0631\u0651\u0639 GL 3.3", L"GL 3.3\u63CF\u753B"))
+        : std::wstring(classic_cutin_pick(language, L"SW", L"\u0628\u0631\u0645\u062C\u064A SW", L"\u30BD\u30D5\u30C8SW"));
+    out.metrics_line =
+        classic_cutin_rtl_num(fps_val, rtl) + L" FPS \u00B7 " + ms_wrapped + L"ms";
+    out.context_badge = localized_stadium_weather_label(foundation.ecs().weather_state().kind, language);
+    if (!mod_title.empty()) {
+        out.context_badge += L" \u00B7 ";
+        out.context_badge.append(mod_title.substr(0u, 14u));
+    }
+    return out;
+}
+
 } // namespace captain

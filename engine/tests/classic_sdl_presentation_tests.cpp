@@ -1129,6 +1129,39 @@ void check_wave_c_opengl33_spotlight_hotreload_and_profiler(
         fs::remove_all(hr_dir,ec);
     }
 }
+
+void check_wave_d_perf_hud_overlay_and_parity(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    // Off by default on plain load.
+    auto def_m=std::make_unique<Match>();
+    load(*def_m,options);
+    require(!def_m->perf_hud_visible,"Perf HUD must default to false when --preview-perf-hud is omitted");
+
+    // --preview-perf-hud parses cleanly and draws mirrored corner pill in EN & AR(RTL).
+    const std::string pack_s=options.pack.u8string();
+    const std::string res_s=options.resume->u8string();
+    std::array<std::string,8> args{
+        "captain-classic-sdl",pack_s,"--resume",res_s,
+        "--preview-perf-hud","--difficulty","story","--no-audio"
+    };
+    std::vector<char*> argv;
+    for(auto& s:args)argv.push_back(s.data());
+    const auto opts=parse(static_cast<int>(argv.size()),argv.data());
+    require(opts.perf_hud_preview,"--preview-perf-hud flag did not parse");
+
+    auto hud_m=std::make_unique<Match>();
+    load(*hud_m,opts);
+    require(hud_m->perf_hud_visible,"--preview-perf-hud did not enable perf_hud_visible");
+    hud_m->language=ClassicLanguage::english;
+    present(renderer,960,*hud_m,false,{},false);
+    require(any_pixel_color(surface,26,440,380,520,SDL_Color{96,178,224,255}),
+            "SDL Wave D perf HUD pill border did not render on bottom-left in EN");
+
+    hud_m->language=ClassicLanguage::arabic;
+    present(renderer,960,*hud_m,false,{},false);
+    require(any_pixel_color(surface,580,440,940,520,SDL_Color{96,178,224,255}),
+            "SDL Wave D perf HUD pill border did not mirror to bottom-right in AR(RTL)");
+}
 }
 
 int main(int argc,char** argv) {
@@ -1207,6 +1240,7 @@ int main(int argc,char** argv) {
         check_procedural_chiptune_and_host_audio_wiring(options);
         check_wave_b_duel_cutin_tactical_and_fx_rendering(renderer.get(),surface.get(),options);
         check_wave_c_opengl33_spotlight_hotreload_and_profiler(renderer.get(),surface.get(),options);
+        check_wave_d_perf_hud_overlay_and_parity(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

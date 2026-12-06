@@ -4874,6 +4874,52 @@ void test_wave_c_foundation_spotlight_shockwave_hotreload_and_profiler() {
     CHECK(rt.current_telemetry_snapshot().fps > 59.0 && rt.current_telemetry_snapshot().fps < 61.0);
 }
 
+void test_wave_d_perf_hud_view_rect_and_trilingual() {
+    ++g_groups;
+
+    captain::ClassicHostFoundationRuntime rt;
+    captain::ClassicFoundationHostConfig cfg{};
+    cfg.original_rules_locked = false;
+    cfg.canvas_width = 640;
+    cfg.canvas_height = 480;
+    CHECK(rt.initialize(cfg));
+
+    // Off by default -> inactive
+    const auto off_view = captain::build_classic_perf_hud_view(rt, captain::ClassicLanguage::english, false);
+    CHECK(!off_view.active);
+
+    // Trigger night championship + frame timing -> trilingual EN/AR(RTL)/JA view
+    CHECK(rt.trigger_weather_effect(captain::StadiumWeatherKind::night_championship, 1.0f));
+    rt.begin_frame();
+    rt.record_render_us(12500u);
+    rt.end_frame(60.0);
+
+    const auto en = captain::build_classic_perf_hud_view(rt, captain::ClassicLanguage::english, true, L"RioMod");
+    const auto ar = captain::build_classic_perf_hud_view(rt, captain::ClassicLanguage::arabic, true, L"RioMod");
+    const auto ja = captain::build_classic_perf_hud_view(rt, captain::ClassicLanguage::japanese, true, L"RioMod");
+
+    CHECK(en.active && !en.right_to_left && !en.is_gl33);
+    CHECK(ar.active && ar.right_to_left && ar.metrics_line.find(L'\u200e') != std::wstring::npos);
+    CHECK(ja.active && !ja.right_to_left);
+    CHECK(!en.backend_badge.empty() && !ar.backend_badge.empty() && !ja.backend_badge.empty());
+    CHECK(en.backend_badge != ar.backend_badge && ar.backend_badge != ja.backend_badge);
+    CHECK(en.context_badge.find(L"Night Cup") != std::wstring::npos);
+    CHECK(ar.context_badge != en.context_badge && ja.context_badge != en.context_badge);
+
+    // Rect placement fits inside pitch at 640x480, 960x720, and Win32 800x480 and mirrors horizontally.
+    for (const auto& [px, py, pw, ph] : std::array<std::array<int, 4>, 3>{{
+             {0, 0, 640, 480},
+             {0, 0, 960, 720},
+             {40, 150, 800, 480},
+         }}) {
+        const auto pitch = captain::ClassicCutInRect{px, py, pw, ph};
+        const auto rl = captain::compute_classic_perf_hud_rect(px, py, pw, ph, false);
+        const auto rr = captain::compute_classic_perf_hud_rect(px, py, pw, ph, true);
+        CHECK(pitch.contains(rl) && pitch.contains(rr));
+        CHECK(rl.x < rr.x);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -4934,6 +4980,7 @@ int main() {
         test_procedural_chiptune_synth_and_host_audio_engine();
         test_wave_b_duel_cutin_juice_tactical_cards_and_layout();
         test_wave_c_foundation_spotlight_shockwave_hotreload_and_profiler();
+        test_wave_d_perf_hud_view_rect_and_trilingual();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;
