@@ -1254,8 +1254,8 @@ void check_sprint3_wave_a_scoreboard_pk_toolbar_and_mod_palette(
         kit_opts.mod_pack=kit_dir;
         auto km=std::make_unique<Match>();
         load(*km,kit_opts);
-        require(km->mod_manager.has_mod() && km->extras.shader().name=="rebirth_showcase_crt",
-                "rebirth_showcase_kit failed to mount CRT shader in SDL host");
+        require(km->mod_manager.has_mod() && km->extras.shader().name=="night_stadium_bloom",
+                "rebirth_showcase_kit failed to mount active night_stadium_bloom shader in SDL host");
         km->sprite_renderer.emplace();
         km->sprite_renderer->set_team_kits(0u,3u,false);
         ClassicTeamKit custom_home=default_team_kit(0u,false);

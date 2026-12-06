@@ -5048,7 +5048,7 @@ void test_sprint3_wave_a_flash_pk_whistle_toolbar_and_mod_kit() {
     captain::ClassicHostModManager mods;
     mods.load_mod_pack(kit_dir, story, audio, extras, sprites);
     CHECK(mods.has_mod());
-    CHECK(extras.shader().name == "rebirth_showcase_crt");
+    CHECK(extras.shader().name == "night_stadium_bloom");
     const auto fl_mod_en = captain::build_classic_scoreboard_goal_flash(
         st, true, 0u, captain::ClassicLanguage::english, mods.name_overrides(captain::ClassicLanguage::english));
     const auto fl_mod_ar = captain::build_classic_scoreboard_goal_flash(
