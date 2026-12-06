@@ -3684,6 +3684,70 @@ void check_sprint10_wave_c_widescreen_and_portrait_hygiene_gl33(
         gl_ctx.reset();
     }
 }
+
+void check_sprint10_wave_d_settings_and_controls_gl33(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+    Options wd_opts=options;
+    wd_opts.difficulty="story";
+    wd_opts.mod_pack=kit_dir;
+
+    // 1. AR(RTL) Audio/Settings Modal: right 3px gold edge strip, shader/difficulty row, RTL footer action pills.
+    {
+        auto m=std::make_unique<Match>();
+        load(*m,wd_opts);
+        m->language=ClassicLanguage::arabic;
+        m->audio_mixer.set_bgm_volume(0.80f);
+        m->audio_mixer.set_sfx_volume(0.65f);
+        m->extras.mutable_settings_card().open();
+        present(renderer,960,*m,false,{},false);
+        // AR pitch x=359, y=144, w=575, h=345 -> bx=375, by=152, bw=543, bh=329 -> right 3px gold strip x=914..916.
+        require(any_pixel_color(surface,913,160,918,470,gold),
+                "Sprint 10 Wave D AR Settings Card missing right 3px gold edge strip");
+        // Shader/Difficulty strip at by+260 = 412 (cyan/gold border).
+        require(any_pixel_color(surface,650,411,890,416,SDL_Color{96,214,255,255}),
+                "Sprint 10 Wave D AR Settings Card missing Shader preset pill border");
+        // RTL footer action pills at by+bh-26 = 455: Apply [Enter] on right col=3 -> emerald+gold.
+        require(any_pixel_color(surface,780,455,900,475,SDL_Color{22,74,56,255}),
+                "Sprint 10 Wave D AR Settings Card missing RTL Apply footer pill");
+    }
+
+    // 2. Live OpenGL 3.3 Core Showcase JA F1 Quick-Controls Cheat-Sheet overlay.
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=wd_opts;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->extras.set_render_check_active(true);
+        gm->language=ClassicLanguage::japanese;
+        gm->extras.mutable_keybind_help().open();
+
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+
+        // JA pitch x=26, y=144, w=575, h=345 -> bx=42, by=154, bw=543, bh=325 -> left 3px gold edge strip x=43..45.
+        require(any_pixel_color(surface,42,160,47,470,gold),
+                "Sprint 10 Wave D GL33 JA F1 Controls missing left 3px gold edge strip");
+        // Footer action strip at by+bh-22 = 457: Rebind [Enter] on left col=0 -> emerald+gold.
+        require(any_pixel_color(surface,54,457,175,475,SDL_Color{22,74,56,255}),
+                "Sprint 10 Wave D GL33 JA F1 Controls missing Rebind footer pill");
+
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 10 Wave D GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave D Sprint 10 Settings & F1 Controls Cheat-Sheet active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 10 Wave D shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -3794,6 +3858,7 @@ int main(int argc,char** argv) {
         check_sprint10_wave_a_live_hud_carrier_and_toasts_gl33(renderer.get(),surface.get(),options);
         check_sprint10_wave_b_duel_clash_and_keeper_gl33(renderer.get(),surface.get(),options);
         check_sprint10_wave_c_widescreen_and_portrait_hygiene_gl33(renderer.get(),surface.get(),options);
+        check_sprint10_wave_d_settings_and_controls_gl33(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

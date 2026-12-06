@@ -6201,12 +6201,31 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         const auto& help=match.extras.keybind_help();
         const auto fdecor=build_classic_f1_controls_card_decor_view(
             match.foundation.original_rules_locked(),help.listening(),match.language);
+        const auto sdecor=build_classic_settings_controls_decor_view(
+            match.audio_mixer,match.extras.shader_label(match.language),
+            match.extras.difficulty_badge(match.language),!match.foundation.original_rules_locked(),match.language);
         const int bx=pitch.x+16,by=pitch.y+10,bw=pitch.w-32,bh=pitch.h-20;
         fill(renderer,bx,by,bw,bh,ink);
         outline(renderer,{bx,by,bw,bh},gold);
         outline(renderer,{bx+3,by+3,bw-6,bh-6},paper);
-        cache.draw_label(renderer,help.title_text(match.language),"KEYBIND & REBIND (F1)",
-                         bx+14,by+6,bw-28,18,14,gold,true,rtl,true,false);
+        fill(renderer,sdecor.active_edge_on_right ? (bx+bw-4) : (bx+1),by+4,3,std::max(8,bh-8),gold);
+        {
+            constexpr int lp_w=88,dp_w=96;
+            const int lp_x=rtl ? (bx+bw-12-lp_w) : (bx+12);
+            const int dp_x=rtl ? (bx+12) : (bx+bw-12-dp_w);
+            const int ttl_x=bx+12+dp_w+6;
+            const int ttl_w=std::max(100,bw-24-lp_w-dp_w-12);
+            fill(renderer,lp_x,by+6,lp_w,17,SDL_Color{22,52,72,255});
+            outline(renderer,{lp_x,by+6,lp_w,17},SDL_Color{96,178,214,255});
+            cache.draw_label(renderer,sdecor.language_pill,ascii_text(sdecor.language_pill),
+                             lp_x+3,by+7,lp_w-6,15,9,SDL_Color{188,234,252,255},true,rtl,true,false);
+            cache.draw_label(renderer,help.title_text(match.language),"KEYBIND & REBIND (F1)",
+                             ttl_x,by+6,ttl_w,18,13,gold,true,rtl,true,false);
+            fill(renderer,dp_x,by+6,dp_w,17,sdecor.rebirth_unlocked ? SDL_Color{22,74,56,255} : SDL_Color{28,54,72,255});
+            outline(renderer,{dp_x,by+6,dp_w,17},sdecor.rebirth_unlocked ? gold : SDL_Color{96,158,186,255});
+            cache.draw_label(renderer,sdecor.difficulty_pill,ascii_text(sdecor.difficulty_pill),
+                             dp_x+3,by+7,dp_w-6,15,9,sdecor.rebirth_unlocked ? gold : paper,true,rtl,true,false);
+        }
 
         const int s1_x=bx+12,s1_y=by+26,s1_w=bw-24,s1_h=136;
         fill(renderer,s1_x,s1_y,s1_w,s1_h,SDL_Color{16,36,50,255});
@@ -6285,7 +6304,7 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         }
         {
             const auto pads=help.gamepad_strip_pills(match.language);
-            const int sy=by+272,sh=19,sbx=bx+12,sbw=bw-24;
+            const int sy=by+271,sh=17,sbx=bx+12,sbw=bw-24;
             constexpr int sgap=5;
             const int pw=(sbw-sgap*4)/5;
             for(std::size_t col=0;col<5u;++col) {
@@ -6293,15 +6312,28 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                 fill(renderer,px_pill,sy,pw,sh,SDL_Color{18,54,48,255});
                 outline(renderer,{px_pill,sy,pw,sh},SDL_Color{96,214,152,255});
                 cache.draw_label(renderer,pads[col],ascii_text(pads[col]),
-                                 px_pill+3,sy+2,pw-6,sh-4,9,SDL_Color{185,240,214,255},true,rtl,true,false);
+                                 px_pill+3,sy+1,pw-6,sh-2,9,SDL_Color{185,240,214,255},true,rtl,true,false);
             }
         }
         if(!help.status_message().empty()) {
-            cache.draw_label(renderer,help.status_message(),"Status",bx+14,by+bh-32,bw-28,14,10,gold,true,rtl,true,false);
+            cache.draw_label(renderer,help.status_message(),"Status",bx+14,by+289,bw-28,13,9,gold,true,rtl,true,false);
         }
-        cache.draw_label(renderer,help.controls_hint_text(match.language),
-                         "Up/Dn Select | Enter Rebind | Del Reset | F1/Esc Close | F2 Lang",
-                         bx+14,by+bh-17,bw-28,14,10,SDL_Color{187,212,198,255},false,rtl,true,false);
+        {
+            const int fy=by+bh-22,fh=18,fx=bx+12,fw=bw-24;
+            constexpr int fgap=5;
+            const int fpw=(fw-fgap*3)/4;
+            for(std::size_t col=0u;col<4u;++col) {
+                const auto& fp=sdecor.controls_footer_actions[col];
+                const int px_f=fx+static_cast<int>(col)*(fpw+fgap);
+                const SDL_Color fbg=fp.highlight ? SDL_Color{22,74,56,255} : SDL_Color{22,46,64,255};
+                const SDL_Color fbd=fp.highlight ? gold : SDL_Color{82,126,150,255};
+                const SDL_Color ffg=fp.highlight ? gold : paper;
+                fill(renderer,px_f,fy,fpw,fh,fbg);
+                outline(renderer,{px_f,fy,fpw,fh},fbd);
+                cache.draw_label(renderer,fp.full_text,ascii_text(fp.full_text),
+                                 px_f+3,fy+1,fpw-6,fh-2,9,ffg,true,rtl,true,false);
+            }
+        }
     }
     if(match.extras.stats_drawer().active()) {
         const auto snap=match.extras.stats_drawer().build_snapshot(state,match.stats,match.flow,match.language);
@@ -6410,12 +6442,31 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
     }
     if(match.extras.settings_card().active()) {
         const auto& scard=match.extras.settings_card();
+        const auto sdecor=build_classic_settings_controls_decor_view(
+            match.audio_mixer,match.extras.shader_label(match.language),
+            match.extras.difficulty_badge(match.language),!match.foundation.original_rules_locked(),match.language);
         const int bx=pitch.x+16,by=pitch.y+8,bw=pitch.w-32,bh=pitch.h-16;
         fill(renderer,bx,by,bw,bh,ink);
         outline(renderer,{bx,by,bw,bh},gold);
         outline(renderer,{bx+3,by+3,bw-6,bh-6},paper);
-        cache.draw_label(renderer,scard.title_text(match.language),"AUDIO & CLASSIC SETTINGS",
-                         bx+14,by+8,bw-28,22,16,gold,true,rtl,true,false);
+        fill(renderer,sdecor.active_edge_on_right ? (bx+bw-4) : (bx+1),by+4,3,std::max(8,bh-8),gold);
+        {
+            constexpr int as_w=96,lp_w=80;
+            const int as_x=rtl ? (bx+bw-12-as_w) : (bx+12);
+            const int lp_x=rtl ? (bx+12) : (bx+bw-12-lp_w);
+            const int ttl_x=bx+12+as_w+6;
+            const int ttl_w=std::max(100,bw-24-as_w-lp_w-12);
+            fill(renderer,as_x,by+6,as_w,18,sdecor.is_wav_pack ? SDL_Color{48,36,84,255} : SDL_Color{20,56,74,255});
+            outline(renderer,{as_x,by+6,as_w,18},sdecor.is_wav_pack ? SDL_Color{186,154,242,255} : SDL_Color{96,214,152,255});
+            cache.draw_label(renderer,sdecor.audio_source_pill,ascii_text(sdecor.audio_source_pill),
+                             as_x+3,by+7,as_w-6,16,9,gold,true,rtl,true,false);
+            cache.draw_label(renderer,scard.title_text(match.language),"AUDIO & CLASSIC SETTINGS",
+                             ttl_x,by+6,ttl_w,20,14,gold,true,rtl,true,false);
+            fill(renderer,lp_x,by+6,lp_w,18,SDL_Color{22,52,72,255});
+            outline(renderer,{lp_x,by+6,lp_w,18},SDL_Color{96,178,214,255});
+            cache.draw_label(renderer,sdecor.language_pill,ascii_text(sdecor.language_pill),
+                             lp_x+3,by+7,lp_w-6,16,9,SDL_Color{188,234,252,255},true,rtl,true,false);
+        }
         const auto rows=scard.build_rows(match.extras,match.audio_mixer,match.language);
         const auto mdecor=build_classic_audio_settings_mixer_decor(
             match.audio_mixer,match.host_audio,match.language);
@@ -6424,7 +6475,10 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             const int ry=by+32+static_cast<int>(idx)*row_h;
             const bool sel=rows[idx].selected;
             fill(renderer,bx+16,ry+1,bw-32,row_h-2,sel ? SDL_Color{36,74,94,255} : SDL_Color{22,48,64,255});
-            if(sel)outline(renderer,{bx+16,ry+1,bw-32,row_h-2},gold);
+            if(sel) {
+                outline(renderer,{bx+16,ry+1,bw-32,row_h-2},gold);
+                fill(renderer,rtl ? (bx+bw-19) : (bx+17),ry+2,2,row_h-4,gold);
+            }
             const int vx=rtl ? (bx+20) : (bx+bw-20-val_w);
             const int lx=rtl ? (vx+val_w+10) : (bx+24);
             const int lw=bw-48-val_w-10;
@@ -6453,7 +6507,9 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                 }
             }
             outline(renderer,{vx,ry+2,val_w,row_h-4},box_bd);
-            cache.draw_label(renderer,rows[idx].value,"Value",vx+4,ry+2,val_w-8,row_h-4,11,
+            const std::wstring& row_val=(idx==0u) ? sdecor.bgm_pct_badge
+                : (idx==1u ? sdecor.sfx_pct_badge : rows[idx].value);
+            cache.draw_label(renderer,row_val,"Value",vx+4,ry+2,val_w-8,row_h-4,11,
                              (is_mute_row && mdecor.muted) ? SDL_Color{255,214,208,255} : (sel ? gold : SDL_Color{220,248,232,255}),
                              true,rtl,true,false);
         }
@@ -6483,13 +6539,41 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             cache.draw_label(renderer,mdecor.duck_badge,"Duck",dk_x+4,strip_y+2,duck_w-8,15,10,
                              mdecor.duck_active ? gold : SDL_Color{194,242,216,255},true,rtl,true,false);
         }
+        {
+            const int meta_y=by+260,meta_h=18,gap_m=8;
+            const int mw=(bw-32-gap_m)/2;
+            const int sh_x=rtl ? (bx+16+mw+gap_m) : (bx+16);
+            const int df_x=rtl ? (bx+16) : (bx+16+mw+gap_m);
+            fill(renderer,sh_x,meta_y,mw,meta_h,SDL_Color{20,46,64,255});
+            outline(renderer,{sh_x,meta_y,mw,meta_h},SDL_Color{96,214,255,255});
+            cache.draw_label(renderer,sdecor.shader_pill,ascii_text(sdecor.shader_pill),
+                             sh_x+4,meta_y+1,mw-8,meta_h-2,9,SDL_Color{188,236,255,255},true,rtl,true,false);
+            fill(renderer,df_x,meta_y,mw,meta_h,sdecor.rebirth_unlocked ? SDL_Color{22,74,56,255} : SDL_Color{24,48,64,255});
+            outline(renderer,{df_x,meta_y,mw,meta_h},sdecor.rebirth_unlocked ? gold : SDL_Color{96,158,186,255});
+            cache.draw_label(renderer,sdecor.difficulty_pill,ascii_text(sdecor.difficulty_pill),
+                             df_x+4,meta_y+1,mw-8,meta_h-2,9,sdecor.rebirth_unlocked ? gold : paper,true,rtl,true,false);
+        }
         if(!scard.status_message().empty()) {
-            cache.draw_label(renderer,scard.status_message(),"Status",bx+14,by+bh-44,bw-28,16,12,
+            cache.draw_label(renderer,scard.status_message(),"Status",bx+14,by+281,bw-28,15,10,
                              SDL_Color{168,232,184,255},true,rtl,true,false);
         }
-        cache.draw_label(renderer,scard.controls_hint_text(match.language),
-                         "Up/Dn Row | L/R Adjust | Enter/Z Confirm | F2 Lang | Esc Back",
-                         bx+14,by+bh-22,bw-28,16,11,SDL_Color{187,212,198,255},false,rtl,true,false);
+        {
+            const int fy=by+bh-26,fh=19,fx=bx+16,fw=bw-32;
+            constexpr int fgap=6;
+            const int fpw=(fw-fgap*3)/4;
+            for(std::size_t col=0u;col<4u;++col) {
+                const auto& fp=sdecor.settings_footer_actions[col];
+                const int px_f=fx+static_cast<int>(col)*(fpw+fgap);
+                const SDL_Color fbg=fp.danger_or_mute ? SDL_Color{118,32,36,255}
+                    : (fp.highlight ? SDL_Color{22,74,56,255} : SDL_Color{22,46,64,255});
+                const SDL_Color fbd=(fp.highlight || fp.danger_or_mute) ? gold : SDL_Color{82,126,150,255};
+                const SDL_Color ffg=(fp.highlight || fp.danger_or_mute) ? gold : paper;
+                fill(renderer,px_f,fy,fpw,fh,fbg);
+                outline(renderer,{px_f,fy,fpw,fh},fbd);
+                cache.draw_label(renderer,fp.full_text,ascii_text(fp.full_text),
+                                 px_f+3,fy+1,fpw-6,fh-2,9,ffg,true,rtl,true,false);
+            }
+        }
     }
     if(const auto etoast=match.extras.build_event_toast_view(state,match.flow,match.language);
        etoast.active && !match.extras.is_rewinding() && !match.extras.save_browser().active() &&

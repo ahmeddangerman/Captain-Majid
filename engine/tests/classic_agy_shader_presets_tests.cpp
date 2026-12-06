@@ -6833,6 +6833,43 @@ void test_sprint10_wave_c_widescreen_geometry_and_legend() {
     CHECK(l_ja.aspect_chip == L"4:3 \u30AF\u30E9\u30B7\u30C3\u30AF");
 }
 
+void test_sprint10_wave_d_settings_and_controls_decor() {
+    ++g_groups;
+    captain::ClassicAudioMixer mixer{};
+    mixer.set_bgm_volume(0.75f);
+    mixer.set_sfx_volume(0.60f);
+    mixer.set_muted(false);
+
+    const auto en = captain::build_classic_settings_controls_decor_view(
+        mixer, L"Crisp Pixel", L"Story", true, captain::ClassicLanguage::english);
+    CHECK(!en.right_to_left && !en.active_edge_on_right && en.active_edge_thickness_px == 3u);
+    CHECK(!en.is_wav_pack && !en.muted && en.rebirth_unlocked);
+    CHECK(en.audio_source_pill == L"NES 4-CH");
+    CHECK(en.bgm_pct == 75u && en.sfx_pct == 60u);
+    CHECK(en.bgm_pct_badge == L"75%" && en.sfx_pct_badge == L"60%");
+    CHECK(en.shader_pill == L"FX Crisp Pixel" && en.language_pill == L"EN" && en.difficulty_pill == L"Story");
+    CHECK(en.settings_footer_actions[0].label == L"Apply" && en.settings_footer_actions[0].highlight);
+    CHECK(en.settings_footer_actions[3].label == L"Close");
+    CHECK(en.controls_footer_actions[0].label == L"Rebind" && en.controls_footer_actions[3].label == L"Close");
+
+    mixer.set_muted(true);
+    const auto ar = captain::build_classic_settings_controls_decor_view(
+        mixer, L"\u0628\u0643\u0633\u0644 \u0646\u0642\u064A", L"\u0627\u0644\u0642\u0635\u0629", true, captain::ClassicLanguage::arabic);
+    CHECK(ar.right_to_left && ar.active_edge_on_right && ar.muted);
+    CHECK(ar.audio_source_pill.find(L"\u202A4CH\u202C") != std::wstring::npos);
+    CHECK(ar.bgm_pct_badge == L"\u202A75%\u202C" && ar.sfx_pct_badge == L"\u202A60%\u202C");
+    CHECK(ar.settings_footer_actions[0].label == L"\u0625\u063A\u0644\u0627\u0642");
+    CHECK(ar.settings_footer_actions[1].label == L"\u0643\u062A\u0645" && ar.settings_footer_actions[1].danger_or_mute);
+    CHECK(ar.settings_footer_actions[3].label == L"\u062A\u0637\u0628\u064A\u0642" && ar.settings_footer_actions[3].highlight);
+    CHECK(ar.controls_footer_actions[0].label == L"\u0625\u063A\u0644\u0627\u0642");
+    CHECK(ar.controls_footer_actions[3].label == L"\u062A\u0639\u064A\u064A\u0646" && ar.controls_footer_actions[3].highlight);
+
+    const auto ja = captain::build_classic_settings_controls_decor_view(
+        mixer, L"\u30C9\u30C3\u30C8", L"\u30B9\u30C8\u30FC\u30EA\u30FC", true, captain::ClassicLanguage::japanese);
+    CHECK(!ja.right_to_left && ja.audio_source_pill == L"NES 4ch\u97F3\u6E90");
+    CHECK(ja.language_pill == L"\u65E5\u672C\u8A9E" && ja.settings_footer_actions[0].label == L"\u9069\u7528");
+}
+
 } // namespace
 
 int main() {
@@ -6925,6 +6962,7 @@ int main() {
         test_sprint10_wave_a_live_hud_carrier_and_toast_stack();
         test_sprint10_wave_b_duel_clash_and_keeper_reaction();
         test_sprint10_wave_c_widescreen_geometry_and_legend();
+        test_sprint10_wave_d_settings_and_controls_decor();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

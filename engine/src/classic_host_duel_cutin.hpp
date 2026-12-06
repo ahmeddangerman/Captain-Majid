@@ -6103,4 +6103,112 @@ inline ClassicWidescreenLegendCardView build_classic_widescreen_legend_card_view
     return out;
 }
 
+struct ClassicSettingsFooterActionPill {
+    std::wstring label{};
+    std::wstring keycap{};
+    std::wstring full_text{};
+    bool highlight{false};
+    bool danger_or_mute{false};
+};
+
+struct ClassicSettingsControlsDecorView {
+    bool right_to_left{false};
+    bool active_edge_on_right{false};
+    std::uint8_t active_edge_thickness_px{3u};
+    bool is_wav_pack{false};
+    bool muted{false};
+    bool rebirth_unlocked{false};
+    std::uint8_t bgm_pct{100u};
+    std::uint8_t sfx_pct{100u};
+    std::wstring audio_source_pill{};
+    std::wstring bgm_pct_badge{};
+    std::wstring sfx_pct_badge{};
+    std::wstring shader_pill{};
+    std::wstring language_pill{};
+    std::wstring difficulty_pill{};
+    std::array<ClassicSettingsFooterActionPill, 4> settings_footer_actions{};
+    std::array<ClassicSettingsFooterActionPill, 4> controls_footer_actions{};
+};
+
+inline ClassicSettingsControlsDecorView build_classic_settings_controls_decor_view(
+    const ClassicAudioMixer& mixer,
+    std::wstring_view shader_label,
+    std::wstring_view difficulty_label,
+    bool rebirth_unlocked,
+    ClassicLanguage lang) {
+    ClassicSettingsControlsDecorView out{};
+    const bool rtl = is_classic_rtl(lang);
+    out.right_to_left = rtl;
+    out.active_edge_on_right = rtl;
+    out.active_edge_thickness_px = 3u;
+    out.muted = mixer.is_muted();
+    out.rebirth_unlocked = rebirth_unlocked;
+    out.bgm_pct = static_cast<std::uint8_t>(std::clamp<int>(
+        static_cast<int>(mixer.bgm_volume() * 100.0f + 0.5f), 0, 100));
+    out.sfx_pct = static_cast<std::uint8_t>(std::clamp<int>(
+        static_cast<int>(mixer.sfx_volume() * 100.0f + 0.5f), 0, 100));
+
+    const auto pack_info = mixer.loaded_pack_info();
+    out.is_wav_pack = (pack_info && !pack_info->pack_name.empty());
+    out.audio_source_pill = out.is_wav_pack
+        ? std::wstring(classic_cutin_pick(
+            lang, L"WAV PACK", L"\u062D\u0632\u0645\u0629 \u202AWAV\u202C", L"WAV\u30D1\u30C3\u30AF"))
+        : std::wstring(classic_cutin_pick(
+            lang, L"NES 4-CH", L"\u0645\u0648\u0644\u0651\u062F \u202A4CH\u202C", L"NES 4ch\u97F3\u6E90"));
+
+    auto wrap_bidi = [rtl](std::wstring_view raw) -> std::wstring {
+        if (!rtl) {
+            return std::wstring(raw);
+        }
+        return L"\u202A" + std::wstring(raw) + L"\u202C";
+    };
+
+    out.bgm_pct_badge = wrap_bidi(std::to_wstring(out.bgm_pct) + L"%");
+    out.sfx_pct_badge = wrap_bidi(std::to_wstring(out.sfx_pct) + L"%");
+    out.shader_pill = std::wstring(classic_cutin_pick(
+        lang, L"FX ", L"\u0627\u0644\u0645\u0638\u0647\u0631 ", L"\u63CF\u753B ")) +
+        wrap_bidi(shader_label);
+    out.language_pill = std::wstring(classic_cutin_pick(
+        lang, L"EN", L"\u0627\u0644\u0639\u0631\u0628\u064A\u0629", L"\u65E5\u672C\u8A9E"));
+    out.difficulty_pill = std::wstring(difficulty_label);
+
+    auto make_pill = [&](std::wstring lbl, std::wstring key, bool hi, bool danger) {
+        ClassicSettingsFooterActionPill p{};
+        p.label = std::move(lbl);
+        p.keycap = wrap_bidi(L"[" + key + L"]");
+        p.full_text = p.label + L" " + p.keycap;
+        p.highlight = hi;
+        p.danger_or_mute = danger;
+        return p;
+    };
+
+    const std::array<ClassicSettingsFooterActionPill, 4> s_logical{
+        make_pill(std::wstring(classic_cutin_pick(
+            lang, L"Apply", L"\u062A\u0637\u0628\u064A\u0642", L"\u9069\u7528")), L"Enter", true, false),
+        make_pill(std::wstring(classic_cutin_pick(
+            lang, L"Defaults", L"\u0627\u0641\u062A\u0631\u0627\u0636\u064A", L"\u521D\u671F\u5024")), L"R", false, false),
+        make_pill(std::wstring(classic_cutin_pick(
+            lang, L"Mute", L"\u0643\u062A\u0645", L"\u6D88\u97F3")), L"M", false, out.muted),
+        make_pill(std::wstring(classic_cutin_pick(
+            lang, L"Close", L"\u0625\u063A\u0644\u0627\u0642", L"\u9589\u3058\u308B")), L"Esc", false, false),
+    };
+    const std::array<ClassicSettingsFooterActionPill, 4> c_logical{
+        make_pill(std::wstring(classic_cutin_pick(
+            lang, L"Rebind", L"\u062A\u0639\u064A\u064A\u0646", L"\u5272\u5F53")), L"Enter", true, false),
+        make_pill(std::wstring(classic_cutin_pick(
+            lang, L"Reset", L"\u0627\u0633\u062A\u0639\u0627\u062F\u0629", L"\u521D\u671F\u5316")), L"Del", false, false),
+        make_pill(std::wstring(classic_cutin_pick(
+            lang, L"Lang", L"\u0627\u0644\u0644\u063A\u0629", L"\u8A00\u8A9E")), L"F2", false, false),
+        make_pill(std::wstring(classic_cutin_pick(
+            lang, L"Close", L"\u0625\u063A\u0644\u0627\u0642", L"\u9589\u3058\u308B")), L"F1", false, false),
+    };
+
+    for (std::size_t i = 0u; i < 4u; ++i) {
+        const std::size_t src = rtl ? (3u - i) : i;
+        out.settings_footer_actions[i] = s_logical[src];
+        out.controls_footer_actions[i] = c_logical[src];
+    }
+    return out;
+}
+
 } // namespace captain

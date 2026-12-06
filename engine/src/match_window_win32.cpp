@@ -3010,6 +3010,9 @@ void render_classic_campaign_intro_overlay(HDC dc,const App& app,ClassicLanguage
 }
 void render_classic_settings_card_overlay(HDC dc,const App& app,ClassicLanguage language,int pitch_left) {
  const auto& scard=app.extras.settings_card();
+ const auto sdecor=build_classic_settings_controls_decor_view(
+  app.audio_mixer,app.extras.shader_label(language),
+  app.extras.difficulty_badge(language),!app.foundation.original_rules_locked(),language);
  const bool rtl=is_classic_rtl(language);
  const UINT reading=rtl ? DT_RTLREADING : 0;
  const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
@@ -3018,7 +3021,21 @@ void render_classic_settings_card_overlay(HDC dc,const App& app,ClassicLanguage 
  fill(dc,bx,by,bw,bh,ink);
  outline(dc,bx,by,bw,bh,gold,3);
  outline(dc,bx+4,by+4,bw-8,bh-8,paper,1);
- label(dc,scard.title_text(language),bx+18,by+10,bw-36,26,19,gold,true,centered);
+ fill(dc,sdecor.active_edge_on_right ? (bx+bw-6) : (bx+3),by+4,3,std::max(8,bh-8),gold);
+ {
+  constexpr int as_w=120,lp_w=96;
+  const int as_x=rtl ? (bx+bw-18-as_w) : (bx+18);
+  const int lp_x=rtl ? (bx+18) : (bx+bw-18-lp_w);
+  const int ttl_x=bx+18+as_w+8;
+  const int ttl_w=std::max(120,bw-36-as_w-lp_w-16);
+  fill(dc,as_x,by+9,as_w,22,sdecor.is_wav_pack ? RGB(48,36,84) : RGB(20,56,74));
+  outline(dc,as_x,by+9,as_w,22,sdecor.is_wav_pack ? RGB(186,154,242) : RGB(96,214,152),1);
+  label(dc,sdecor.audio_source_pill,as_x+4,by+11,as_w-8,18,11,gold,true,centered,true);
+  label(dc,scard.title_text(language),ttl_x,by+8,ttl_w,26,18,gold,true,centered,true);
+  fill(dc,lp_x,by+9,lp_w,22,RGB(22,52,72));
+  outline(dc,lp_x,by+9,lp_w,22,RGB(96,178,214),1);
+  label(dc,sdecor.language_pill,lp_x+4,by+11,lp_w-8,18,11,RGB(188,234,252),true,centered,true);
+ }
  fill(dc,bx+22,by+40,bw-44,1,RGB(80,104,116));
  const auto rows=scard.build_rows(app.extras,app.audio_mixer,language);
  const auto mdecor=build_classic_audio_settings_mixer_decor(app.audio_mixer,app.host_audio,language);
@@ -3027,7 +3044,10 @@ void render_classic_settings_card_overlay(HDC dc,const App& app,ClassicLanguage 
   const int ry=by+44+static_cast<int>(idx)*row_h;
   const bool sel=rows[idx].selected;
   fill(dc,bx+22,ry+1,bw-44,row_h-3,sel ? RGB(36,74,94) : RGB(22,48,64));
-  if(sel)outline(dc,bx+22,ry+1,bw-44,row_h-3,gold,1);
+  if(sel) {
+   outline(dc,bx+22,ry+1,bw-44,row_h-3,gold,1);
+   fill(dc,rtl ? (bx+bw-25) : (bx+23),ry+2,2,row_h-5,gold);
+  }
   const int vx=rtl ? (bx+28) : (bx+bw-28-val_w);
   const int lx=rtl ? (vx+val_w+12) : (bx+30);
   const int lw=bw-60-val_w-12;
@@ -3050,7 +3070,9 @@ void render_classic_settings_card_overlay(HDC dc,const App& app,ClassicLanguage 
    }
   }
   outline(dc,vx,ry+2,val_w,row_h-6,box_bd,sel ? 2 : 1);
-  label(dc,rows[idx].value,vx+6,ry+4,val_w-12,row_h-8,13,
+  const std::wstring& row_val=(idx==0u) ? sdecor.bgm_pct_badge
+   : (idx==1u ? sdecor.sfx_pct_badge : rows[idx].value);
+  label(dc,row_val,vx+6,ry+4,val_w-12,row_h-8,13,
         (is_mute_row && mdecor.muted) ? RGB(255,214,208) : (sel ? gold : RGB(220,248,232)),true,centered,true);
  }
  {
@@ -3078,10 +3100,36 @@ void render_classic_settings_card_overlay(HDC dc,const App& app,ClassicLanguage 
   label(dc,mdecor.duck_badge,dk_x+6,strip_y+2,duck_w-12,16,11,
         mdecor.duck_active ? gold : RGB(194,242,216),true,centered,true);
  }
- if(!scard.status_message().empty()) {
-  label(dc,scard.status_message(),bx+20,by+bh-52,bw-40,20,13,RGB(168,232,184),true,centered);
+ {
+  const int meta_y=by+354,meta_h=22,gap_m=10;
+  const int mw=(bw-44-gap_m)/2;
+  const int sh_x=rtl ? (bx+22+mw+gap_m) : (bx+22);
+  const int df_x=rtl ? (bx+22) : (bx+22+mw+gap_m);
+  fill(dc,sh_x,meta_y,mw,meta_h,RGB(20,46,64));
+  outline(dc,sh_x,meta_y,mw,meta_h,RGB(96,214,255),1);
+  label(dc,sdecor.shader_pill,sh_x+6,meta_y+3,mw-12,meta_h-6,11,RGB(188,236,255),true,centered,true);
+  fill(dc,df_x,meta_y,mw,meta_h,sdecor.rebirth_unlocked ? RGB(22,74,56) : RGB(24,48,64));
+  outline(dc,df_x,meta_y,mw,meta_h,sdecor.rebirth_unlocked ? gold : RGB(96,158,186),1);
+  label(dc,sdecor.difficulty_pill,df_x+6,meta_y+3,mw-12,meta_h-6,11,sdecor.rebirth_unlocked ? gold : paper,true,centered,true);
  }
- label(dc,scard.controls_hint_text(language),bx+18,by+bh-28,bw-36,20,12,RGB(187,212,198),false,centered);
+ if(!scard.status_message().empty()) {
+  label(dc,scard.status_message(),bx+20,by+bh-60,bw-40,20,12,RGB(168,232,184),true,centered,true);
+ }
+ {
+  const int fy=by+bh-34,fh=24,fx=bx+22,fw=bw-44;
+  constexpr int fgap=8;
+  const int fpw=(fw-fgap*3)/4;
+  for(std::size_t col=0u;col<4u;++col) {
+   const auto& fp=sdecor.settings_footer_actions[col];
+   const int px_f=fx+static_cast<int>(col)*(fpw+fgap);
+   const COLORREF fbg=fp.danger_or_mute ? RGB(118,32,36) : (fp.highlight ? RGB(22,74,56) : RGB(22,46,64));
+   const COLORREF fbd=(fp.highlight || fp.danger_or_mute) ? gold : RGB(82,126,150);
+   const COLORREF ffg=(fp.highlight || fp.danger_or_mute) ? gold : paper;
+   fill(dc,px_f,fy,fpw,fh,fbg);
+   outline(dc,px_f,fy,fpw,fh,fbd,1);
+   label(dc,fp.full_text,px_f+4,fy+3,fpw-8,fh-6,11,ffg,true,centered,true);
+  }
+ }
 }
 void render_classic_kit_shader_swatch_pill(HDC dc,int sx,int sy,int sw,int sh,const ClassicKitShaderSwatchView& ksv) {
  const COLORREF sbg=ksv.custom_glsl_active ? RGB(18,52,66) : RGB(20,40,54);
@@ -5850,11 +5898,28 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
   const auto& help=app.extras.keybind_help();
   const auto fdecor=build_classic_f1_controls_card_decor_view(
    app.foundation.original_rules_locked(),help.listening(),language);
+  const auto sdecor=build_classic_settings_controls_decor_view(
+   app.audio_mixer,app.extras.shader_label(language),
+   app.extras.difficulty_badge(language),!app.foundation.original_rules_locked(),language);
   const int bx=pitch_left+26,by=pitch_y+14,bw=pitch_w-52,bh=pitch_h-28;
   fill(dc,bx,by,bw,bh,ink);
   outline(dc,bx,by,bw,bh,gold,3);
   outline(dc,bx+4,by+4,bw-8,bh-8,paper,1);
-  label(dc,help.title_text(language),bx+18,by+10,bw-36,26,19,gold,true,centered,true);
+  fill(dc,sdecor.active_edge_on_right ? (bx+bw-6) : (bx+3),by+4,3,std::max(8,bh-8),gold);
+  {
+   constexpr int lp_w=108,dp_w=120;
+   const int lp_x=rtl ? (bx+bw-18-lp_w) : (bx+18);
+   const int dp_x=rtl ? (bx+18) : (bx+bw-18-dp_w);
+   const int ttl_x=bx+18+dp_w+8;
+   const int ttl_w=std::max(120,bw-36-lp_w-dp_w-16);
+   fill(dc,lp_x,by+9,lp_w,22,RGB(22,52,72));
+   outline(dc,lp_x,by+9,lp_w,22,RGB(96,178,214),1);
+   label(dc,sdecor.language_pill,lp_x+4,by+11,lp_w-8,18,11,RGB(188,234,252),true,centered,true);
+   label(dc,help.title_text(language),ttl_x,by+8,ttl_w,26,18,gold,true,centered,true);
+   fill(dc,dp_x,by+9,dp_w,22,sdecor.rebirth_unlocked ? RGB(22,74,56) : RGB(28,54,72));
+   outline(dc,dp_x,by+9,dp_w,22,sdecor.rebirth_unlocked ? gold : RGB(96,158,186),1);
+   label(dc,sdecor.difficulty_pill,dp_x+4,by+11,dp_w-8,18,11,sdecor.rebirth_unlocked ? gold : paper,true,centered,true);
+  }
 
   const int s1_x=bx+16,s1_y=by+40,s1_w=bw-32,s1_h=178;
   fill(dc,s1_x,s1_y,s1_w,s1_h,RGB(16,36,50));
@@ -5935,9 +6000,23 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
    }
   }
   if(!help.status_message().empty()) {
-   label(dc,help.status_message(),bx+18,by+bh-46,bw-36,18,12,gold,true,centered,true);
+   label(dc,help.status_message(),bx+18,by+bh-58,bw-36,18,12,gold,true,centered,true);
   }
-  label(dc,help.controls_hint_text(language),bx+18,by+bh-24,bw-36,18,12,RGB(187,212,198),false,centered,true);
+  {
+   const int fy=by+bh-32,fh=24,fx=bx+16,fw=bw-32;
+   constexpr int fgap=8;
+   const int fpw=(fw-fgap*3)/4;
+   for(std::size_t col=0u;col<4u;++col) {
+    const auto& fp=sdecor.controls_footer_actions[col];
+    const int px_f=fx+static_cast<int>(col)*(fpw+fgap);
+    const COLORREF fbg=fp.highlight ? RGB(22,74,56) : RGB(22,46,64);
+    const COLORREF fbd=fp.highlight ? gold : RGB(82,126,150);
+    const COLORREF ffg=fp.highlight ? gold : paper;
+    fill(dc,px_f,fy,fpw,fh,fbg);
+    outline(dc,px_f,fy,fpw,fh,fbd,1);
+    label(dc,fp.full_text,px_f+4,fy+3,fpw-8,fh-6,11,ffg,true,centered,true);
+   }
+  }
  }
  if(app.extras.stats_drawer().active()) {
   const auto snap=app.extras.stats_drawer().build_snapshot(state,app.classic_stats,app.classic_flow,language);
