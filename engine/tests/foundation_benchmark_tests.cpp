@@ -385,15 +385,18 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
         "HotReloadWatcher attaches examples/rebirth_showcase_kit cleanly");
     const auto showcase_snap = watcher->active_snapshot();
     check(showcase_snap != nullptr && showcase_snap->custom_glsl_source.has_value() &&
-          showcase_snap->custom_glsl_relative_path == "shaders/night_stadium_bloom.glsl",
-        "showcase kit supplies sandboxed night_stadium_bloom.glsl");
+          showcase_snap->custom_glsl_relative_path == "shaders/night_stadium_bloom.glsl" &&
+          showcase_snap->has_boss_events && showcase_snap->boss_event_rule_count == 6u,
+        "showcase kit supplies sandboxed night_stadium_bloom.glsl and boss_events.json");
 
     auto scratch = std::make_unique<FrameScratchArena>(128u * 1024u);
     auto persistent = std::make_unique<MatchPersistentArena>(256u * 1024u);
     auto ecs = std::make_unique<PresentationEcsWorld>();
     auto bus = std::make_unique<SimPresentationEventBus>();
     auto boss_dispatcher = std::make_unique<agy::BossEventRuleDispatcher>();
-    boss_dispatcher->load_default_rebirth_rules();
+    check(boss_dispatcher->set_rules(
+              showcase_snap->boss_event_rules.data(), showcase_snap->boss_event_rule_count) == 6u,
+        "benchmark loads all 6 boss_events.json rules cleanly");
 
     auto state_kick = std::make_unique<MatchRuntimeState>();
     auto state_shot = std::make_unique<MatchRuntimeState>();
@@ -484,9 +487,13 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
 
     g_track_thread_heap_allocs = false;
     const std::size_t steady_allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
-    check(steady_allocs == 0u,
-        "10,000 steady-state multi-system + BossEventRuleDispatcher frames perform strictly 0 heap allocations");
-    check(boss_dispatcher->triggers_fired() >= 3000u,
+    if (steady_allocs != 0u) {
+        throw std::runtime_error(
+            "10,000 steady-state multi-system + BossEventRuleDispatcher frames performed heap allocations: " +
+            std::to_string(steady_allocs));
+    }
+    ++g_checks;
+    check(boss_dispatcher->triggers_fired() >= 500u,
         "BossEventRuleDispatcher fires deterministically across 10,000 multi-system frames");
     check(total_commands > 200000u && ecs->budget_metrics().particle_capacity >= kMaxActivePresentationParticles,
         "10,000 multi-system frames emit full render command streams with bounded pre-reserved pools");

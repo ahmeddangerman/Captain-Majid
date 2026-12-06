@@ -523,6 +523,88 @@ void test_custom_shader_rpc_and_recent_sim_events_telemetry() {
     bridge.stop();
 }
 
+void test_get_event_trace_timeline_and_since_sequence() {
+    auto state = std::make_unique<MatchRuntimeState>();
+    FrameScratchArena scratch(65536u);
+    MatchPersistentArena persistent;
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    backend->initialize(256, 240, ClassicPixelFormat::rgba8888);
+    const ClassicShaderPreset shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+
+    auto bus = std::make_unique<SimPresentationEventBus>();
+    MatchStepResult step{};
+
+    // Baseline step, then 3 distinct sequenced events (seq 10, 20, 30).
+    state->last_sequence = 1u;
+    (void)bus->observe_step(*state, step, true);
+
+    state->last_sequence = 10u;
+    state->pass_stage = MatchPassStage::flight_ready;
+    state->pass_trajectory = BallTrajectoryContext{
+        static_cast<std::uint16_t>(128u * 256u),
+        static_cast<std::uint16_t>(120u * 256u),
+        0u, 0u, 0u, 0u};
+    state->session.current.field.ball_owner = 9u;
+    (void)bus->observe_step(*state, step, true);
+
+    state->last_sequence = 20u;
+    state->pass_stage = MatchPassStage::none;
+    state->session.phase = FieldSessionPhase::shot_flight_pending;
+    SpecialMoveSessionContext sm{};
+    sm.move_cost43f = static_cast<std::uint16_t>(210u);
+    state->session.special_move_context = sm;
+    (void)bus->observe_step(*state, step, true);
+
+    state->last_sequence = 30u;
+    state->session.phase = FieldSessionPhase::goal_celebration_pending;
+    state->session.score = MatchScoreContext{1u, 0u, 0u};
+    (void)bus->observe_step(*state, step, true);
+
+    SupervisoryBridge bridge(0u, true); // Works even when Original locked (read-only timeline)!
+    check(bridge.start(), "bridge starts for get_event_trace test");
+    bridge.set_sim_event_bus(bus.get());
+
+    agy::BossScriptHooksTelemetry sh{};
+    sh.rules_loaded = 6u;
+    sh.triggers_fired = 2u;
+    sh.has_last_trigger = true;
+    sh.last_triggered_archetype = agy::BossMomentArchetype::floodlight_surge;
+    sh.last_event_kind = SimPresentationEventKind::goal_scored;
+    const SimPresentationEventSummary ev_sum = bus->summary();
+    auto snap = std::make_unique<SupervisoryTelemetrySnapshot>(make_supervisory_telemetry_snapshot(
+        *state, scratch, persistent, *ecs, backend.get(), shader, 60.0, true,
+        nullptr, nullptr, nullptr, &ev_sum, &sh));
+    bridge.update_telemetry(*snap);
+
+    const std::string full_trace = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":101,\"method\":\"get_event_trace\",\"params\":{}}");
+    check(full_trace.find("\"returned_count\":3") != std::string::npos &&
+          full_trace.find("\"total_emitted\":3") != std::string::npos &&
+          full_trace.find("\"sequence\":10") != std::string::npos &&
+          full_trace.find("\"sequence\":20") != std::string::npos &&
+          full_trace.find("\"sequence\":30") != std::string::npos &&
+          full_trace.find("\"kind\":\"special_shot_launch\"") != std::string::npos &&
+          full_trace.find("\"script_hooks\":{\"rules_loaded\":6,\"triggers_fired\":2") != std::string::npos,
+        "get_event_trace returns full ring events and script_hooks summary even when Original locked");
+
+    const std::string filtered_trace = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":102,\"method\":\"get_event_trace\",\"params\":{\"since_sequence\":15}}");
+    check(filtered_trace.find("\"since_sequence\":15") != std::string::npos &&
+          filtered_trace.find("\"returned_count\":2") != std::string::npos &&
+          filtered_trace.find("\"sequence\":10") == std::string::npos &&
+          filtered_trace.find("\"sequence\":20") != std::string::npos &&
+          filtered_trace.find("\"sequence\":30") != std::string::npos,
+        "get_event_trace since_sequence filters strictly > since_sequence");
+
+    const std::string bad_param = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":103,\"method\":\"get_event_trace\",\"params\":{\"since_sequence\":\"bad\"}}");
+    check(bad_param.find("-32602") != std::string::npos,
+        "invalid since_sequence returns -32602");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -531,6 +613,7 @@ int main() {
         test_loopback_tcp_streaming_and_telemetry();
         test_frame_profiler_rolling_history_and_reload_mod_pack_rpc();
         test_custom_shader_rpc_and_recent_sim_events_telemetry();
+        test_get_event_trace_timeline_and_since_sequence();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

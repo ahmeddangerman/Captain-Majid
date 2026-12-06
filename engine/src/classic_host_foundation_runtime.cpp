@@ -478,6 +478,7 @@ bool ClassicHostFoundationRuntime::initialize(const ClassicFoundationHostConfig&
         supervisory_ = std::make_unique<SupervisoryBridge>(
             *config.supervisory_port, config.original_rules_locked);
         supervisory_->set_hot_reload_watcher(&hot_reload_watcher_);
+        supervisory_->set_sim_event_bus(&sim_event_bus_);
         if (!supervisory_->start()) {
             shutdown();
             return false;
@@ -503,6 +504,7 @@ bool ClassicHostFoundationRuntime::initialize(const ClassicFoundationHostConfig&
 void ClassicHostFoundationRuntime::shutdown() noexcept {
     if (supervisory_) {
         supervisory_->set_hot_reload_watcher(nullptr);
+        supervisory_->set_sim_event_bus(nullptr);
         supervisory_->stop();
         supervisory_.reset();
     }
@@ -861,6 +863,12 @@ bool ClassicHostFoundationRuntime::apply_mod_snapshot(
     } else {
         hot_reloaded_boss_scripts_ = agy::ScriptHookRegistry{};
         has_hot_reloaded_boss_scripts_ = false;
+    }
+    if (snap->has_boss_events) {
+        (void)boss_event_dispatcher_.set_rules(
+            snap->boss_event_rules.data(), snap->boss_event_rule_count);
+    } else {
+        boss_event_dispatcher_.load_default_rebirth_rules();
     }
     active_mod_snapshot_ = snap;
     return true;

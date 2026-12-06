@@ -1415,7 +1415,11 @@ bool PresentationEcsWorld::apply_weather_effect(
     weather_.intensity = clamped;
     weather_.phase_sec = 0.0f;
 
-    for (std::uint32_t fi = 0u; fi < 4u; ++fi) {
+    const std::uint32_t keep_floodlights =
+        (kind == StadiumWeatherKind::night_championship)
+            ? 4u
+            : ((kind == StadiumWeatherKind::dusk_sunset) ? 2u : 0u);
+    for (std::uint32_t fi = keep_floodlights; fi < 4u; ++fi) {
         spot_lights_.remove(kStadiumFloodlightEntityBase + fi);
     }
 

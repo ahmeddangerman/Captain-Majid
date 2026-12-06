@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "rules": [
+    {
+      "event_kind": "special_shot_launch",
+      "min_intensity_x100": 110,
+      "cooldown_frames": 15,
+      "once_per_half": false,
+      "archetype": "overdrive_aura",
+      "weather_override": "night_championship",
+      "camera_trauma_boost": 0.12,
+      "enabled": true
+    },
+    {
+      "event_kind": "goal_scored",
+      "min_intensity_x100": 100,
+      "cooldown_frames": 0,
+      "once_per_half": true,
+      "archetype": "floodlight_surge",
+      "weather_override": "night_championship",
+      "camera_trauma_boost": 0.15,
+      "enabled": true
+    },
+    {
+      "event_kind": "keeper_save_or_deflect",
+      "min_intensity_x100": 100,
+      "cooldown_frames": 12,
+      "once_per_half": false,
+      "archetype": "keeper_iron_wall",
+      "weather_override": "stadium_snow",
+      "camera_trauma_boost": 0.08,
+      "enabled": true
+    },
+    {
+      "event_kind": "pk_shot_launch",
+      "min_intensity_x100": 100,
+      "cooldown_frames": 0,
+      "once_per_half": false,
+      "archetype": "night_championship",
+      "weather_override": "night_championship",
+      "camera_trauma_boost": 0.14,
+      "enabled": true
+    },
+    {
+      "event_kind": "halftime_or_fulltime_whistle",
+      "min_intensity_x100": 100,
+      "cooldown_frames": 30,
+      "once_per_half": false,
+      "archetype": "dusk_sunset",
+      "weather_override": "dusk_sunset",
+      "camera_trauma_boost": 0.05,
+      "enabled": true
+    },
+    {
+      "event_kind": "tackle_duel_impact",
+      "min_intensity_x100": 110,
+      "cooldown_frames": 24,
+      "once_per_half": false,
+      "archetype": "stadium_snow",
+      "weather_override": "stadium_snow",
+      "camera_trauma_boost": 0.06,
+      "enabled": true
+    }
+  ]
+}

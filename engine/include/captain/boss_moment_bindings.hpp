@@ -1,5 +1,6 @@
 #pragma once
 
+#include "captain/classic_agy_logic_rules.hpp"
 #include "captain/classic_agy_script_vm.hpp"
 #include "captain/match_runtime.hpp"
 #include "captain/presentation_ecs.hpp"
@@ -678,9 +679,21 @@ public:
                     continue;
                 }
 
-                if (apply_boss_moment_archetype(rule.archetype, ecs, target_entity, true, out_banner)) {
-                    if (rule.weather_override != StadiumWeatherKind::clear) {
-                        (void)ecs.apply_weather_effect(rule.weather_override, 1.0f, true);
+                const BossMomentArchetypePreset preset = builtin_boss_moment_archetype(rule.archetype);
+                const StadiumWeatherKind effective_weather =
+                    (rule.weather_override != StadiumWeatherKind::clear)
+                        ? rule.weather_override
+                        : preset.weather;
+                const float effective_weather_intensity =
+                    (rule.weather_override != StadiumWeatherKind::clear)
+                        ? 1.0f
+                        : preset.weather_intensity;
+                if (effective_weather != StadiumWeatherKind::clear) {
+                    (void)ecs.apply_weather_effect(effective_weather, effective_weather_intensity, true);
+                }
+                if (apply_boss_moment_outputs(preset.presentation, ecs, target_entity, true)) {
+                    if (out_banner != nullptr) {
+                        *out_banner = preset.banner;
                     }
                     if (rule.camera_trauma_boost > 0.0f) {
                         CameraImpulse cam = ecs.active_camera_impulse();
@@ -714,6 +727,7 @@ public:
 
     std::size_t rule_count() const noexcept { return rule_count_; }
     std::uint64_t triggers_fired() const noexcept { return triggers_fired_; }
+    const std::array<BossEventRule, kMaxBossEventRules>& rules() const noexcept { return rules_; }
 
 private:
     std::array<BossEventRule, kMaxBossEventRules> rules_{};
@@ -727,5 +741,155 @@ private:
     BossMomentArchetype last_archetype_ = BossMomentArchetype::overdrive_aura;
     SimPresentationEventKind last_event_kind_ = SimPresentationEventKind::ball_kick;
 };
+
+// Atomically parses and validates a boss_events.json manifest into a fixed-capacity
+// array/dispatcher (max kMaxBossEventRules = 16). Leaves output unmodified on error.
+inline bool parse_boss_event_rules_json(
+    std::string_view json_text,
+    std::array<BossEventRule, kMaxBossEventRules>& out_rules,
+    std::size_t& out_count,
+    std::string& out_error) {
+    const ClassicJsonParseResult parsed = parse_classic_json(json_text);
+    if (!parsed.ok || parsed.root.type != ClassicJsonType::object) {
+        out_error = parsed.error.empty()
+            ? "boss_events.json root must be a JSON object"
+            : ("boss_events.json parse error: " + parsed.error);
+        return false;
+    }
+
+    const ClassicJsonValue* ver_val = parsed.root.find("schema_version");
+    if (ver_val == nullptr || ver_val->type != ClassicJsonType::number ||
+        !ver_val->is_integer || ver_val->int_value != 1) {
+        out_error = "boss_events.json schema_version must be integer 1";
+        return false;
+    }
+
+    for (const auto& kv : parsed.root.object_value) {
+        if (kv.first != "schema_version" && kv.first != "rules") {
+            out_error = "Unknown top-level key in boss_events.json: " + kv.first;
+            return false;
+        }
+    }
+
+    const ClassicJsonValue* rules_val = parsed.root.find("rules");
+    if (rules_val == nullptr || rules_val->type != ClassicJsonType::array) {
+        out_error = "boss_events.json missing 'rules' array";
+        return false;
+    }
+    if (rules_val->array_value.size() > kMaxBossEventRules) {
+        out_error = "boss_events.json exceeds kMaxBossEventRules (16) limit";
+        return false;
+    }
+
+    std::array<BossEventRule, kMaxBossEventRules> staged{};
+    std::size_t staged_count = 0u;
+    for (std::size_t i = 0u; i < rules_val->array_value.size(); ++i) {
+        const ClassicJsonValue& obj = rules_val->array_value[i];
+        if (obj.type != ClassicJsonType::object) {
+            out_error = "boss_events.json rule entry must be an object";
+            return false;
+        }
+        for (const auto& kv : obj.object_value) {
+            if (kv.first != "event_kind" &&
+                kv.first != "min_intensity_x100" &&
+                kv.first != "cooldown_frames" &&
+                kv.first != "once_per_half" &&
+                kv.first != "archetype" &&
+                kv.first != "weather_override" &&
+                kv.first != "camera_trauma_boost" &&
+                kv.first != "enabled") {
+                out_error = "Unknown field in boss_events.json rule: " + kv.first;
+                return false;
+            }
+        }
+
+        BossEventRule r{};
+        const ClassicJsonValue* ev_val = obj.find("event_kind");
+        if (ev_val == nullptr || ev_val->type != ClassicJsonType::string ||
+            !parse_sim_presentation_event_kind(ev_val->string_value, r.event_kind)) {
+            out_error = "boss_events.json rule missing or invalid 'event_kind'";
+            return false;
+        }
+
+        const ClassicJsonValue* arch_val = obj.find("archetype");
+        if (arch_val == nullptr || arch_val->type != ClassicJsonType::string ||
+            !parse_boss_moment_archetype(arch_val->string_value, r.archetype)) {
+            out_error = "boss_events.json rule missing or invalid 'archetype'";
+            return false;
+        }
+
+        if (const ClassicJsonValue* mi_val = obj.find("min_intensity_x100")) {
+            if (mi_val->type != ClassicJsonType::number || !mi_val->is_integer ||
+                mi_val->int_value < 0 || mi_val->int_value > 500) {
+                out_error = "boss_events.json min_intensity_x100 must be integer in 0..500";
+                return false;
+            }
+            r.min_intensity_x100 = static_cast<std::uint16_t>(mi_val->int_value);
+        }
+
+        if (const ClassicJsonValue* cd_val = obj.find("cooldown_frames")) {
+            if (cd_val->type != ClassicJsonType::number || !cd_val->is_integer ||
+                cd_val->int_value < 0 || cd_val->int_value > 6000) {
+                out_error = "boss_events.json cooldown_frames must be integer in 0..6000";
+                return false;
+            }
+            r.cooldown_frames = static_cast<std::uint32_t>(cd_val->int_value);
+        }
+
+        if (const ClassicJsonValue* oph_val = obj.find("once_per_half")) {
+            if (oph_val->type != ClassicJsonType::boolean) {
+                out_error = "boss_events.json once_per_half must be a boolean";
+                return false;
+            }
+            r.once_per_half = oph_val->bool_value;
+        }
+
+        if (const ClassicJsonValue* wo_val = obj.find("weather_override")) {
+            if (wo_val->type != ClassicJsonType::string ||
+                !parse_stadium_weather_kind(wo_val->string_value, r.weather_override)) {
+                out_error = "boss_events.json invalid weather_override string";
+                return false;
+            }
+        }
+
+        if (const ClassicJsonValue* ctb_val = obj.find("camera_trauma_boost")) {
+            if (ctb_val->type != ClassicJsonType::number ||
+                ctb_val->number_value < 0.0 || ctb_val->number_value > 1.0) {
+                out_error = "boss_events.json camera_trauma_boost must be number in 0.0..1.0";
+                return false;
+            }
+            r.camera_trauma_boost = static_cast<float>(ctb_val->number_value);
+        }
+
+        if (const ClassicJsonValue* en_val = obj.find("enabled")) {
+            if (en_val->type != ClassicJsonType::boolean) {
+                out_error = "boss_events.json enabled must be a boolean";
+                return false;
+            }
+            r.enabled = en_val->bool_value;
+        }
+
+        staged[staged_count] = r;
+        ++staged_count;
+    }
+
+    out_rules = staged;
+    out_count = staged_count;
+    out_error.clear();
+    return true;
+}
+
+inline bool parse_boss_event_rules_json(
+    std::string_view json_text,
+    BossEventRuleDispatcher& out_dispatcher,
+    std::string& out_error) {
+    std::array<BossEventRule, kMaxBossEventRules> staged{};
+    std::size_t staged_count = 0u;
+    if (!parse_boss_event_rules_json(json_text, staged, staged_count, out_error)) {
+        return false;
+    }
+    (void)out_dispatcher.set_rules(staged.data(), staged_count);
+    return true;
+}
 
 } // namespace captain::agy

@@ -499,6 +499,56 @@ void test_rebirth_showcase_kit_night_stadium_bloom_attach() {
     }
     check(has_night && has_snow && has_sunset,
         "rebirth_showcase_kit scripts.json exposes night_championship, stadium_snow, and dusk_sunset");
+    check(snap->has_boss_events && snap->boss_event_rule_count == 6u,
+        "rebirth_showcase_kit loads all 6 showcase rules from boss_events.json");
+}
+
+void test_boss_events_json_hot_reload_and_malformed_rollback() {
+    TempModDir dir("boss_events");
+    populate_full_mod_pack(dir.path);
+
+    const std::string be1 =
+        "{\n"
+        "  \"schema_version\": 1,\n"
+        "  \"rules\": [\n"
+        "    {\"event_kind\": \"special_shot_launch\", \"archetype\": \"overdrive_aura\", \"cooldown_frames\": 10}\n"
+        "  ]\n"
+        "}\n";
+    write_text_file(dir.path / "boss_events.json", be1);
+
+    HotReloadWatcherConfig cfg;
+    cfg.debounce_ms = 0u;
+    HotReloadWatcher watcher(cfg);
+    std::string err;
+    check(watcher.attach(dir.path, err, 0u, false), "mod pack with boss_events.json attaches cleanly");
+    check(watcher.active_snapshot()->has_boss_events &&
+          watcher.active_snapshot()->boss_event_rule_count == 1u,
+        "initial boss_events.json loads 1 rule");
+
+    // Edit boss_events.json cleanly -> hot-reloads with ModAssetKind::boss_events delta!
+    const std::string be2 =
+        "{\n"
+        "  \"schema_version\": 1,\n"
+        "  \"rules\": [\n"
+        "    {\"event_kind\": \"special_shot_launch\", \"archetype\": \"night_championship\", \"cooldown_frames\": 12},\n"
+        "    {\"event_kind\": \"goal_scored\", \"archetype\": \"floodlight_surge\", \"once_per_half\": true}\n"
+        "  ]\n"
+        "}\n";
+    write_text_file(dir.path / "boss_events.json", be2);
+    const HotReloadResult ok_be = watcher.poll(100u, false, true);
+    check(ok_be.ok && ok_be.reloaded && !ok_be.affects_rules &&
+          ok_be.generation == 2u && ok_be.deltas.size() == 1u &&
+          ok_be.deltas[0].kind == ModAssetKind::boss_events &&
+          watcher.active_snapshot()->boss_event_rule_count == 2u,
+        "valid boss_events.json edit hot-reloads cleanly even when original_rules_locked=true");
+
+    // Corrupt boss_events.json -> rolls back atomically keeping 2 last-good rules!
+    write_text_file(dir.path / "boss_events.json", "{\"schema_version\":1,\"rules\":[{invalid");
+    const HotReloadResult bad_be = watcher.poll(200u, false, true);
+    check(!bad_be.ok && bad_be.rolled_back && watcher.generation() == 2u &&
+          watcher.rollback_count() == 1u &&
+          watcher.active_snapshot()->boss_event_rule_count == 2u,
+        "malformed boss_events.json rolls back atomically without losing last-good rules");
 }
 
 } // namespace
@@ -510,6 +560,7 @@ int main() {
         test_original_rules_lockout_and_audio_asset_deltas();
         test_custom_glsl_shader_sandboxing_and_hot_reload();
         test_rebirth_showcase_kit_night_stadium_bloom_attach();
+        test_boss_events_json_hot_reload_and_malformed_rollback();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "captain/boss_moment_bindings.hpp"
 #include "captain/classic_agy_audio_mixer.hpp"
 #include "captain/classic_agy_event_triggers.hpp"
 #include "captain/classic_agy_logic_rules.hpp"
@@ -41,7 +42,8 @@ enum class ModAssetKind : std::uint8_t {
     sprite_manifest = 8,
     audio_asset = 9,
     sprite_asset = 10,
-    glsl_shader = 11
+    glsl_shader = 11,
+    boss_events = 12
 };
 
 std::string_view mod_asset_kind_name(ModAssetKind kind) noexcept;
@@ -84,6 +86,9 @@ struct ValidatedModPackSnapshot {
     agy::ScriptPack script_pack{};
     agy::ScriptHookRegistry script_registry{};
     std::uint64_t script_fingerprint = 0u;
+    bool has_boss_events = false;
+    std::array<agy::BossEventRule, agy::kMaxBossEventRules> boss_event_rules{};
+    std::size_t boss_event_rule_count = 0u;
     std::optional<ClassicStoryScript> story_script{};
     std::optional<ClassicEventTriggerGraph> trigger_graph{};
     std::optional<ClassicShaderPreset> shader_preset{};

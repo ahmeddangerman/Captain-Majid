@@ -230,6 +230,60 @@ void test_boss_event_rule_dispatcher_cooldown_half_intensity_and_lockout() {
         "BossScriptHooksTelemetry reports accurate counts and last trigger metadata");
 }
 
+void test_parse_boss_event_rules_json_validation_and_bounds() {
+    BossEventRuleDispatcher dispatcher;
+    dispatcher.load_default_rebirth_rules();
+    const std::size_t baseline_count = dispatcher.rule_count();
+
+    const std::string valid_json =
+        "{\n"
+        "  \"schema_version\": 1,\n"
+        "  \"rules\": [\n"
+        "    {\n"
+        "      \"event_kind\": \"special_shot_launch\",\n"
+        "      \"min_intensity_x100\": 115,\n"
+        "      \"cooldown_frames\": 20,\n"
+        "      \"once_per_half\": false,\n"
+        "      \"archetype\": \"night_championship\",\n"
+        "      \"weather_override\": \"stadium_snow\",\n"
+        "      \"camera_trauma_boost\": 0.25,\n"
+        "      \"enabled\": true\n"
+        "    },\n"
+        "    {\n"
+        "      \"event_kind\": \"goal_scored\",\n"
+        "      \"archetype\": \"floodlight_surge\",\n"
+        "      \"once_per_half\": true\n"
+        "    }\n"
+        "  ]\n"
+        "}";
+    std::string err;
+    check(parse_boss_event_rules_json(valid_json, dispatcher, err) && err.empty(),
+        "valid boss_events.json parses cleanly");
+    check(dispatcher.rule_count() == 2u &&
+          dispatcher.rules()[0].event_kind == SimPresentationEventKind::special_shot_launch &&
+          dispatcher.rules()[0].min_intensity_x100 == 115u &&
+          dispatcher.rules()[0].cooldown_frames == 20u &&
+          dispatcher.rules()[0].archetype == BossMomentArchetype::night_championship &&
+          dispatcher.rules()[0].weather_override == StadiumWeatherKind::stadium_snow &&
+          dispatcher.rules()[1].once_per_half,
+        "parsed BossEventRule fields match JSON exactly");
+
+    // Atomic rejection on schema/bounds/unknown-field errors -> keeps 2 existing rules!
+    check(!parse_boss_event_rules_json("{ malformed", dispatcher, err),
+        "malformed JSON rejected cleanly");
+    check(dispatcher.rule_count() == 2u, "dispatcher rules unchanged after parse failure");
+    check(!parse_boss_event_rules_json(
+              "{\"schema_version\":1,\"rules\":[{\"event_kind\":\"goal_scored\",\"archetype\":\"floodlight_surge\",\"min_intensity_x100\":999}]}",
+              dispatcher, err),
+        "out-of-range min_intensity_x100 (>500) rejected cleanly");
+    check(!parse_boss_event_rules_json(
+              "{\"schema_version\":1,\"rules\":[{\"event_kind\":\"goal_scored\",\"archetype\":\"floodlight_surge\",\"bogus\":1}]}",
+              dispatcher, err),
+        "unknown JSON key rejected cleanly");
+    check(dispatcher.rule_count() == 2u && baseline_count == 4u,
+        "atomic validation preserves previously active rule table");
+}
+
 } // namespace
 
 int main() {
@@ -237,6 +291,7 @@ int main() {
         test_boss_moment_script_vm_pack_and_ecs_binding();
         test_archetypes_weather_and_trilingual_banners();
         test_boss_event_rule_dispatcher_cooldown_half_intensity_and_lockout();
+        test_parse_boss_event_rules_json_validation_and_bounds();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

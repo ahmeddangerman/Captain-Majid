@@ -414,6 +414,13 @@ void test_runtime_custom_shader_rpc_rollback_and_sim_events_stream() {
     (void)rt.poll_supervisory();
     check(!rt.custom_shader_status().active && rt.custom_shader_status().validation_ok,
         "runtime clear_custom_shader restores clean built-in shader status");
+
+    const std::string trace_resp = rt.supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":94,\"method\":\"get_event_trace\",\"params\":{}}");
+    check(trace_resp.find("\"returned_count\":1") != std::string::npos &&
+          trace_resp.find("\"sequence\":11") != std::string::npos &&
+          trace_resp.find("\"kind\":\"goal_scored\"") != std::string::npos,
+        "runtime wired get_event_trace serves full ring event timeline");
     rt.shutdown();
 }
 

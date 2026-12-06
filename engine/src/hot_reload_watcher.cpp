@@ -279,7 +279,8 @@ void collect_candidate_paths(
         {"audio_manifest.json", ModAssetKind::audio_manifest},
         {"audio_pack/audio_manifest.json", ModAssetKind::audio_manifest},
         {"sprite_pack.json", ModAssetKind::sprite_manifest},
-        {"sprites.json", ModAssetKind::sprite_manifest}
+        {"sprites.json", ModAssetKind::sprite_manifest},
+        {"boss_events.json", ModAssetKind::boss_events}
     };
     for (const auto& entry : well_known) {
         std::error_code ec;
@@ -571,6 +572,26 @@ std::shared_ptr<const ValidatedModPackSnapshot> load_and_validate_snapshot(
         }
     }
 
+    // 2b. Data-driven boss event rules (optional boss_events.json in pack_root)
+    {
+        std::error_code ec;
+        const auto boss_events_probe = pack_root / "boss_events.json";
+        const auto st = std::filesystem::symlink_status(boss_events_probe, ec);
+        if (!ec && st.type() != std::filesystem::file_type::not_found) {
+            std::string be_text;
+            if (!track_and_read("boss_events.json", ModAssetKind::boss_events, false, be_text)) {
+                return nullptr;
+            }
+            std::string be_err;
+            if (!agy::parse_boss_event_rules_json(
+                    be_text, snap->boss_event_rules, snap->boss_event_rule_count, be_err)) {
+                out_error = "Invalid boss_events.json: " + be_err;
+                return nullptr;
+            }
+            snap->has_boss_events = true;
+        }
+    }
+
     // 3. Story / dialogue layer
     if (!snap->manifest.layers.dialogue_path.empty()) {
         std::string story_text;
@@ -822,6 +843,7 @@ std::string_view mod_asset_kind_name(ModAssetKind kind) noexcept {
         case ModAssetKind::audio_asset: return "audio_asset";
         case ModAssetKind::sprite_asset: return "sprite_asset";
         case ModAssetKind::glsl_shader: return "glsl_shader";
+        case ModAssetKind::boss_events: return "boss_events";
     }
     return "manifest";
 }

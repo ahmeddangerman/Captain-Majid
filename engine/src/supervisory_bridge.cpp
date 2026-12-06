@@ -759,6 +759,8 @@ struct SupervisoryBridge::Impl {
     std::array<char, 4096> recv_scratch{};
     HotReloadWatcher owned_watcher_{};
     HotReloadWatcher* external_watcher_ = nullptr;
+    const SimPresentationEventBus* external_event_bus_ = nullptr;
+    std::array<SimPresentationEvent, kSimEventRingCapacity> trace_scratch_{};
 
     HotReloadWatcher* active_watcher() noexcept {
         return external_watcher_ != nullptr ? external_watcher_ : &owned_watcher_;
@@ -837,6 +839,72 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         const std::string snap = serialize_telemetry_snapshot_json(
             latest_telemetry, original_rules_locked);
         return id_val != nullptr ? make_jsonrpc_result(id_val, snap) : std::string{};
+    }
+
+    if (method == "get_event_trace") {
+        for (const auto& kv : params->object_value) {
+            if (kv.first != "since_sequence") {
+                return make_jsonrpc_error(
+                    id_val, kJsonRpcInvalidParams, "Unknown get_event_trace parameter: " + kv.first);
+            }
+        }
+        std::uint32_t since_seq = 0u;
+        bool has_since = false;
+        if (const ClassicJsonValue* since_val = params->find("since_sequence")) {
+            if (since_val->type != ClassicJsonType::null_value) {
+                if (!read_u32_opt(*params, "since_sequence", 0u, 0xFFFFFFFFu, since_seq)) {
+                    return make_jsonrpc_error(
+                        id_val, kJsonRpcInvalidParams, "since_sequence must be an unsigned 32-bit integer");
+                }
+                has_since = true;
+            }
+        }
+
+        std::size_t avail_count = 0u;
+        std::uint64_t total_emitted = latest_telemetry.recent_sim_events.total_emitted;
+        if (external_event_bus_ != nullptr) {
+            avail_count = external_event_bus_->copy_recent_events(
+                trace_scratch_.data(), kSimEventRingCapacity);
+            total_emitted = external_event_bus_->summary().total_emitted;
+        } else {
+            avail_count = std::min<std::size_t>(
+                latest_telemetry.recent_sim_events.recent_count, kSimRecentSummaryCapacity);
+            for (std::size_t i = 0u; i < avail_count; ++i) {
+                trace_scratch_[i] = latest_telemetry.recent_sim_events.recent[i];
+            }
+        }
+
+        std::size_t returned_count = 0u;
+        std::string events_json = "[";
+        for (std::size_t i = 0u; i < avail_count; ++i) {
+            const SimPresentationEvent& ev = trace_scratch_[i];
+            if (has_since && ev.step_sequence <= static_cast<std::uint64_t>(since_seq)) {
+                continue;
+            }
+            if (returned_count > 0u) {
+                events_json.push_back(',');
+            }
+            events_json += "{";
+            events_json += "\"sequence\":" + std::to_string(ev.step_sequence);
+            events_json += ",\"kind\":" + json_escape(sim_presentation_event_kind_name(ev.kind));
+            events_json += ",\"norm_x\":" + format_double(ev.norm_x);
+            events_json += ",\"norm_y\":" + format_double(ev.norm_y);
+            events_json += ",\"intensity\":" + format_double(ev.intensity);
+            events_json += ",\"team_side\":" + json_escape(sim_team_side_name(ev.team_side));
+            events_json += ",\"actor_id\":" + std::to_string(ev.actor_id);
+            events_json += "}";
+            ++returned_count;
+        }
+        events_json.push_back(']');
+
+        std::string res = "{";
+        res += "\"since_sequence\":" + std::to_string(since_seq);
+        res += ",\"total_emitted\":" + std::to_string(total_emitted);
+        res += ",\"returned_count\":" + std::to_string(returned_count);
+        res += ",\"events\":" + events_json;
+        res += ",\"script_hooks\":" + serialize_script_hooks_telemetry(latest_telemetry.script_hooks);
+        res += "}";
+        return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
     }
 
     if (method == "reload_mod_pack") {
@@ -1343,6 +1411,14 @@ HotReloadWatcher* SupervisoryBridge::hot_reload_watcher() noexcept {
 
 const HotReloadWatcher* SupervisoryBridge::hot_reload_watcher() const noexcept {
     return impl_->external_watcher_ != nullptr ? impl_->external_watcher_ : &impl_->owned_watcher_;
+}
+
+void SupervisoryBridge::set_sim_event_bus(const SimPresentationEventBus* bus) noexcept {
+    impl_->external_event_bus_ = bus;
+}
+
+const SimPresentationEventBus* SupervisoryBridge::sim_event_bus() const noexcept {
+    return impl_->external_event_bus_;
 }
 
 void SupervisoryBridge::update_telemetry(const SupervisoryTelemetrySnapshot& snapshot) {
