@@ -30,6 +30,7 @@
 #include <mmsystem.h>
 #include <shellapi.h>
 #include "classic_host_audio.hpp"
+#include "classic_host_ct2_cinematic.hpp"
 #include "classic_host_duel_cutin.hpp"
 #include "classic_host_mods.hpp"
 #include "classic_host_offline_extras.hpp"
@@ -405,7 +406,7 @@ struct App {
  ClassicHostModManager mod_manager{};
  ClassicFoundationHostConfig foundation_config{};
  mutable ClassicHostFoundationRuntime foundation{};
- bool foundation_boss_preview=false;bool perf_hud_visible=false;bool preview_special_picker=false;bool preview_pause_menu=false;bool preview_result_xp=false;bool preview_kickoff=false;bool preview_penalty_scoreboard=false;std::string preview_weather_id{};bool codex_open=false;std::uint8_t pause_menu_cursor=0u;ClassicSetPieceSelectorKind preview_restart_kind=ClassicSetPieceSelectorKind::none;
+ bool foundation_boss_preview=false;bool perf_hud_visible=false;bool preview_special_picker=false;bool preview_pause_menu=false;bool preview_result_xp=false;bool preview_kickoff=false;bool preview_penalty_scoreboard=false;bool ct2_cinematic_enabled=false;ClassicCt2SceneKind ct2_preview_scene=ClassicCt2SceneKind::none;std::string preview_weather_id{};bool codex_open=false;std::uint8_t pause_menu_cursor=0u;ClassicSetPieceSelectorKind preview_restart_kind=ClassicSetPieceSelectorKind::none;
  std::optional<StadiumWeatherKind> foundation_weather_preview{};std::optional<std::filesystem::path> foundation_mod_pack_path{};
  std::chrono::steady_clock::time_point last_foundation_frame_ts{};std::uint64_t pending_render_us=0u;
  std::optional<ClassicModHookResult> mod_hook_banner{};
@@ -4190,6 +4191,13 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
  const auto controlled=open_play_player(state);
  const auto phase_banner=classic_phase_banner(state);
  const auto lifecycle_text=classic_lifecycle_text(state.session,language);
+ const ClassicCt2SceneKind ct2_scene=resolve_classic_ct2_scene(
+  state,app.ct2_preview_scene,app.ct2_cinematic_enabled);
+ const bool ct2_viewport_active=(ct2_scene!=ClassicCt2SceneKind::none) &&
+  !(app.extras.render_check_active() &&
+    app.extras.difficulty().id==agy::DifficultyProfileId::original &&
+    !app.ct2_cinematic_enabled && app.ct2_preview_scene==ClassicCt2SceneKind::none);
+ const int ct2_stage_h=(pitch_h*65)/100;
  if(layer!=ClassicWin32RenderLayer::ui_and_modals_only) {
  fill(dc,0,0,width,height,RGB(232,238,226));
  fill(dc,0,0,width,118,ink);
@@ -4263,59 +4271,85 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
  if(app.extras.preview_urgent_clock())clock_state.session.current.clock.remaining=clock_hud.remaining;
  label(dc,classic_hud_clock_text(clock_state,language),rtl ? 40 : 880,38,260,40,21,
        paper,true,show_clock_pill ? centered : (DT_RIGHT|DT_TOP|reading));
- fill(dc,pitch_left,pitch_y,pitch_w,pitch_h,grass);
- outline(dc,pitch_left,pitch_y,pitch_w,pitch_h,goal_pulse ? pulse_col : paper,goal_pulse ? 4 : 3);
- if(!goal_pulse && app.extras.difficulty().id!=agy::DifficultyProfileId::original) {
-  fill(dc,rtl ? (width-3) : 0,0,3,116,gold);
-  fill(dc,0,116,width,2,gold);
- }
- if(goal_pulse) {
-  outline(dc,pitch_left+4,pitch_y+4,pitch_w-8,pitch_h-8,gold,2);
- }
- if(app.sprite_renderer) {
-  render_classic_sprite_pitch(dc,app,state,pitch_left+3,pitch_y+3,pitch_w-6,pitch_h-6,rtl);
- } else {
-  for(int x=0;x<10;x+=2)fill(dc,pitch_left+x*pitch_w/10,pitch_y,pitch_w/10,pitch_h,RGB(39,113,77));
-  outline(dc,pitch_left,pitch_y,pitch_w,pitch_h,paper,3);fill(dc,pitch_left+pitch_w/2-1,pitch_y,3,pitch_h,paper);
-  outline(dc,pitch_left,pitch_y+142,115,196,paper,3);outline(dc,pitch_left+pitch_w-115,pitch_y+142,115,196,paper,3);
-  const auto old_brush=SelectObject(dc,GetStockObject(NULL_BRUSH));const auto pen=CreatePen(PS_SOLID,3,paper);const auto old_pen=SelectObject(dc,pen);
-  Ellipse(dc,pitch_left+pitch_w/2-55,pitch_y+pitch_h/2-55,pitch_left+pitch_w/2+55,pitch_y+pitch_h/2+55);
-  SelectObject(dc,old_pen);SelectObject(dc,old_brush);DeleteObject(pen);
-  const auto draw_keeper=[&](std::uint8_t id,unsigned wx,unsigned wy,COLORREF fill_color) {
-   const auto sx=player_x(wx),sy=py(wy);
-   if(id==field.ball_owner)disc(dc,sx,sy,16,gold);
-   disc(dc,sx,sy,12,fill_color);
-   label(dc,L"GK",sx-12,sy-9,24,20,11,RGB(255,255,255),true,centered);
-  };
-  draw_keeper(0u,50u,state.home_keeper_y.value_or(128u),RGB(42,168,128));
-  draw_keeper(11u,205u,128u,RGB(190,96,180));
-  for(unsigned id=1;id<=21;++id){
-   if(id==11)continue;const auto& p=field.motion[field_motion_index(static_cast<std::uint8_t>(id))];
-   const auto x=p.x>>8,y=p.y>>8;if(x<48 || x>208 || y<80 || y>176)continue;
-   const auto sx=player_x(x),sy=py(y);if(id==field.ball_owner)disc(dc,sx,sy,16,gold);
-   disc(dc,sx,sy,12,id<11?home:away);label(dc,std::to_wstring(id),sx-12,sy-9,24,20,12,RGB(255,255,255),true,centered);
-   if(controlled==id)outline(dc,sx-20,sy-20,41,41,paper,2);
-   if(editor_moving && editor_player==id)outline(dc,sx-24,sy-24,49,49,paper,2);
+  if(!goal_pulse && app.extras.difficulty().id!=agy::DifficultyProfileId::original) {
+   fill(dc,rtl ? (width-3) : 0,0,3,116,gold);
+   fill(dc,0,116,width,2,gold);
   }
-  if((state.session.phase==FieldSessionPhase::ordinary_human_pass_target || (state.session.phase==FieldSessionPhase::ordinary_pass_defender_compared && state.session.area_sequence_result==4)) && state.session.human_pass_cursor){
-   const auto cell=*state.session.human_pass_cursor;const int x=player_x((cell/12)*8+52),y=py((cell%12)*8+84);
-   outline(dc,x-19,y-19,38,38,gold,3);
+  if(ct2_viewport_active) {
+   fill(dc,pitch_left,pitch_y,pitch_w,pitch_h,RGB(8,20,60));
+   outline(dc,pitch_left,pitch_y,pitch_w,pitch_h,paper,3);
+   ClassicCt2StageInput ct2_in{};
+   ct2_in.scene=ct2_scene;
+   ct2_in.right_to_left=rtl;
+   ct2_in.home_possession=(field.side==0u);
+   ct2_in.stage0=app.classic_flow.original.stage<34u ? app.classic_flow.original.stage : std::uint8_t{0};
+   ct2_in.anim_tick=app.sprite_anim_tick;
+   ct2_in.sprite_pack=app.sprite_renderer ? &*app.sprite_renderer : nullptr;
+   const auto ct2_surf=render_classic_ct2_cinematic_stage(ct2_in);
+   if(!ct2_surf.empty()) {
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth=ct2_surf.width;
+    bmi.bmiHeader.biHeight=-ct2_surf.height;
+    bmi.bmiHeader.biPlanes=1;
+    bmi.bmiHeader.biBitCount=32;
+    bmi.bmiHeader.biCompression=BI_RGB;
+    const int old_mode=SetStretchBltMode(dc,COLORONCOLOR);
+    StretchDIBits(dc,pitch_left+3,pitch_y+3,pitch_w-6,std::max(80,ct2_stage_h-3),
+                  0,0,ct2_surf.width,ct2_surf.height,ct2_surf.data(),&bmi,DIB_RGB_COLORS,SRCCOPY);
+    SetStretchBltMode(dc,old_mode);
+   }
+  } else {
+   fill(dc,pitch_left,pitch_y,pitch_w,pitch_h,grass);
+   outline(dc,pitch_left,pitch_y,pitch_w,pitch_h,goal_pulse ? pulse_col : paper,goal_pulse ? 4 : 3);
+   if(goal_pulse) {
+    outline(dc,pitch_left+4,pitch_y+4,pitch_w-8,pitch_h-8,gold,2);
+   }
+   if(app.sprite_renderer) {
+    render_classic_sprite_pitch(dc,app,state,pitch_left+3,pitch_y+3,pitch_w-6,pitch_h-6,rtl);
+   } else {
+    for(int x=0;x<10;x+=2)fill(dc,pitch_left+x*pitch_w/10,pitch_y,pitch_w/10,pitch_h,RGB(39,113,77));
+    outline(dc,pitch_left,pitch_y,pitch_w,pitch_h,paper,3);fill(dc,pitch_left+pitch_w/2-1,pitch_y,3,pitch_h,paper);
+    outline(dc,pitch_left,pitch_y+142,115,196,paper,3);outline(dc,pitch_left+pitch_w-115,pitch_y+142,115,196,paper,3);
+    const auto old_brush=SelectObject(dc,GetStockObject(NULL_BRUSH));const auto pen=CreatePen(PS_SOLID,3,paper);const auto old_pen=SelectObject(dc,pen);
+    Ellipse(dc,pitch_left+pitch_w/2-55,pitch_y+pitch_h/2-55,pitch_left+pitch_w/2+55,pitch_y+pitch_h/2+55);
+    SelectObject(dc,old_pen);SelectObject(dc,old_brush);DeleteObject(pen);
+    const auto draw_keeper=[&](std::uint8_t id,unsigned wx,unsigned wy,COLORREF fill_color) {
+     const auto sx=player_x(wx),sy=py(wy);
+     if(id==field.ball_owner)disc(dc,sx,sy,16,gold);
+     disc(dc,sx,sy,12,fill_color);
+     label(dc,L"GK",sx-12,sy-9,24,20,11,RGB(255,255,255),true,centered);
+    };
+    draw_keeper(0u,50u,state.home_keeper_y.value_or(128u),RGB(42,168,128));
+    draw_keeper(11u,205u,128u,RGB(190,96,180));
+    for(unsigned id=1;id<=21;++id){
+     if(id==11)continue;const auto& p=field.motion[field_motion_index(static_cast<std::uint8_t>(id))];
+     const auto x=p.x>>8,y=p.y>>8;if(x<48 || x>208 || y<80 || y>176)continue;
+     const auto sx=player_x(x),sy=py(y);if(id==field.ball_owner)disc(dc,sx,sy,16,gold);
+     disc(dc,sx,sy,12,id<11?home:away);label(dc,std::to_wstring(id),sx-12,sy-9,24,20,12,RGB(255,255,255),true,centered);
+     if(controlled==id)outline(dc,sx-20,sy-20,41,41,paper,2);
+     if(editor_moving && editor_player==id)outline(dc,sx-24,sy-24,49,49,paper,2);
+    }
+    if((state.session.phase==FieldSessionPhase::ordinary_human_pass_target || (state.session.phase==FieldSessionPhase::ordinary_pass_defender_compared && state.session.area_sequence_result==4)) && state.session.human_pass_cursor){
+     const auto cell=*state.session.human_pass_cursor;const int x=player_x((cell/12)*8+52),y=py((cell%12)*8+84);
+     outline(dc,x-19,y-19,38,38,gold,3);
+    }
+    if((((state.session.phase==FieldSessionPhase::restart_target_poll || state.session.phase==FieldSessionPhase::restart_target_choice) &&
+         !field.side) || editor_selecting || editor_moving) && state.session.boundary_restart && state.session.boundary_restart->cursor624) {
+     const auto cell=*state.session.boundary_restart->cursor624;
+     const int x=player_x((cell/12)*8+52),y=py((cell%12)*8+84);
+     outline(dc,x-19,y-19,38,38,gold,3);
+    }
+    const auto ball=match_ball_view(state);const int bx=player_x(ball.x),by=py(ball.y);
+    if(bx>=pitch_left && bx<=pitch_left+pitch_w && by>=pitch_y && by<=pitch_y+pitch_h){disc(dc,bx,by,6,ink);disc(dc,bx,by,4,paper);}
+   }
   }
-  if((((state.session.phase==FieldSessionPhase::restart_target_poll || state.session.phase==FieldSessionPhase::restart_target_choice) &&
-       !field.side) || editor_selecting || editor_moving) && state.session.boundary_restart && state.session.boundary_restart->cursor624) {
-   const auto cell=*state.session.boundary_restart->cursor624;
-   const int x=player_x((cell/12)*8+52),y=py((cell%12)*8+84);
-   outline(dc,x-19,y-19,38,38,gold,3);
-  }
-  const auto ball=match_ball_view(state);const int bx=player_x(ball.x),by=py(ball.y);
-  if(bx>=pitch_left && bx<=pitch_left+pitch_w && by>=pitch_y && by<=pitch_y+pitch_h){disc(dc,bx,by,6,ink);disc(dc,bx,by,4,paper);}
- }
- {
-  const int saved_pitch_dc=SaveDC(dc);
-  IntersectClipRect(dc,pitch_left,pitch_y,pitch_left+pitch_w,pitch_y+pitch_h);
   {
-  const auto spsv=build_classic_set_piece_selector_view(state,language,app.preview_restart_kind);
-  if(spsv.active && !app.duel_cutin.active() && !app.extras.preview_action_menu() &&
+   const int saved_pitch_dc=SaveDC(dc);
+   IntersectClipRect(dc,pitch_left,pitch_y,pitch_left+pitch_w,pitch_y+pitch_h);
+   {
+   const auto spsv=build_classic_set_piece_selector_view(state,language,app.preview_restart_kind);
+   if(!ct2_viewport_active && spsv.active && !app.duel_cutin.active() && !app.extras.preview_action_menu() &&
      !app.extras.preview_pk_shootout() && !app.extras.frontend_active() &&
      !app.extras.mod_browser().active() && !app.extras.save_browser().active() &&
      !app.extras.keybind_help().active() && !app.extras.stats_drawer().active() &&
@@ -4361,7 +4395,8 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
  }
  render_classic_pass_target_highlight(dc,app,state,language,pitch_left);
   render_classic_pitch_zone_wireframes(dc,app,language,pitch_left);
-  if(!app.extras.preview_story_cutscene() &&
+  if(!ct2_viewport_active &&
+     !app.extras.preview_story_cutscene() &&
      !app.extras.campaign_loop().intro_active() &&
      !app.story.active() &&
      !app.extras.frontend_active() &&
@@ -4383,13 +4418,97 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
  }
  }
  if(layer==ClassicWin32RenderLayer::world_only)return;
- {
+ if(ct2_viewport_active) {
+  const auto pview=build_classic_ct2_bottom_panel_view(
+   state,ct2_scene,language,
+   app.sprite_renderer ? &*app.sprite_renderer : nullptr,
+   app.mod_manager.name_overrides(language));
+  if(pview.active) {
+   const int px0=pitch_left+3,py0=pitch_y+ct2_stage_h,pw=pitch_w-6,ph=std::max(80,pitch_h-ct2_stage_h-3);
+   fill(dc,px0,py0,pw,ph,RGB(6,14,42));
+   fill(dc,px0,py0,pw,2,paper);
+   const int rad_w=std::max(180,(pw*34)/100);
+   const int cmd_w=std::max(260,pw-rad_w-8);
+   const int rad_x=rtl ? (px0+pw-rad_w-2) : (px0+2);
+   const int cmd_x=rtl ? (px0+2) : (rad_x+rad_w+6);
+   const int box_y=py0+6,box_h=std::max(70,ph-8);
+
+   // Classic Green Tactical Pitch Radar.
+   fill(dc,rad_x,box_y,rad_w,box_h,RGB(16,82,42));
+   for(int si=0;si<6;si+=2) {
+    fill(dc,rad_x+si*rad_w/6,box_y,rad_w/6,box_h,RGB(22,102,52));
+   }
+   outline(dc,rad_x,box_y,rad_w,box_h,paper,2);
+   outline(dc,rad_x+3,box_y+3,rad_w-6,box_h-6,RGB(176,226,192),1);
+   const int rix=rad_x+10,riy=box_y+8,riw=std::max(30,rad_w-20),rih=std::max(24,box_h-16);
+   fill(dc,rad_x+rad_w/2,box_y+4,2,box_h-8,RGB(216,242,224));
+   outline(dc,rad_x+rad_w/2-12,box_y+box_h/2-12,24,24,RGB(202,236,214),1);
+   outline(dc,rad_x+4,box_y+box_h/2-18,18,36,RGB(202,236,214),1);
+   outline(dc,rad_x+rad_w-22,box_y+box_h/2-18,18,36,RGB(202,236,214),1);
+   for(const auto& m:pview.radar_markers) {
+    const int mx=rix+(static_cast<int>(m.norm_x)*riw)/1000;
+    const int my=riy+(static_cast<int>(m.norm_y)*rih)/1000;
+    const COLORREF mc=m.is_gk
+     ? (m.is_home ? RGB(56,232,172) : RGB(244,126,214))
+     : (m.is_home ? RGB(64,162,255) : RGB(242,84,78));
+    fill(dc,mx-3,my-3,6,6,mc);
+    if(m.is_carrier)outline(dc,mx-5,my-5,10,10,gold,1);
+   }
+   if(pview.has_ball) {
+    const int bx=rix+(static_cast<int>(pview.ball_x)*riw)/1000;
+    const int by=riy+(static_cast<int>(pview.ball_y)*rih)/1000;
+    fill(dc,bx-4,by-4,8,8,ink);
+    fill(dc,bx-3,by-3,6,6,RGB(255,255,255));
+   }
+
+   // Authentic Royal-Blue NES Double-Bordered Command & Play-by-Play Commentary Box.
+   const COLORREF nes_blue=RGB(12,44,140),nes_dark=RGB(8,24,84);
+   fill(dc,cmd_x,box_y,cmd_w,box_h,nes_blue);
+   outline(dc,cmd_x,box_y,cmd_w,box_h,paper,2);
+   outline(dc,cmd_x+4,box_y+4,cmd_w-8,box_h-8,paper,1);
+
+   const int hdr_y=box_y+8;
+   const int kx=rtl ? (cmd_x+cmd_w-26) : (cmd_x+10);
+   fill(dc,kx,hdr_y+2,11,15,RGB(pview.actor_kit.jersey_primary.r,pview.actor_kit.jersey_primary.g,pview.actor_kit.jersey_primary.b));
+   fill(dc,kx+11,hdr_y+2,5,15,RGB(pview.actor_kit.jersey_secondary.r,pview.actor_kit.jersey_secondary.g,pview.actor_kit.jersey_secondary.b));
+   outline(dc,kx,hdr_y+2,16,15,paper,1);
+   constexpr int chip_w=136;
+   const int chip_x=rtl ? (cmd_x+10) : (cmd_x+cmd_w-10-chip_w);
+   fill(dc,chip_x,hdr_y,chip_w,20,nes_dark);
+   outline(dc,chip_x,hdr_y,chip_w,20,gold,1);
+   label(dc,pview.mode_chip,chip_x+4,hdr_y+2,chip_w-8,16,11,gold,true,centered,true);
+   const int info_x=rtl ? (chip_x+chip_w+8) : (kx+22);
+   const int info_w=std::max(140,cmd_w-48-chip_w);
+   label(dc,pview.actor_name+L"  \u00B7  "+pview.lv_guts_badge,info_x,hdr_y+1,info_w,20,13,paper,true,aligned,true);
+
+   const int grid_y=box_y+34,grid_h=28,gap=6;
+   const int cell_w=(cmd_w-20-gap*3)/4;
+   for(std::size_t ci=0u;ci<4u;++ci) {
+    const std::size_t li=rtl ? (3u-ci) : ci;
+    const bool sel=(li==pview.selected_cmd);
+    const int cx=cmd_x+10+static_cast<int>(ci)*(cell_w+gap);
+    fill(dc,cx,grid_y,cell_w,grid_h,sel ? RGB(28,78,206) : nes_dark);
+    outline(dc,cx,grid_y,cell_w,grid_h,sel ? gold : RGB(156,192,248),sel ? 2 : 1);
+    const std::wstring clbl=(sel ? L"\u25B6 " : L"")+pview.command_labels[li];
+    label(dc,clbl,cx+4,grid_y+5,cell_w-8,18,12,sel ? gold : paper,true,centered,true);
+   }
+
+   const int rule_y=box_y+68;
+   fill(dc,cmd_x+10,rule_y,cmd_w-20,1,RGB(156,192,248));
+   const int comm_y=rule_y+6;
+   label(dc,pview.commentary_line1,cmd_x+12,comm_y,cmd_w-24,20,13,paper,true,aligned,true);
+   if(box_y+box_h>=comm_y+42) {
+    label(dc,pview.commentary_line2,cmd_x+12,comm_y+21,cmd_w-24,18,12,RGB(188,224,255),false,aligned,true);
+   }
+  }
+ }
+ if(!ct2_viewport_active) {
   const int saved_banner_dc=SaveDC(dc);
   IntersectClipRect(dc,pitch_left,pitch_y,pitch_left+pitch_w,pitch_y+pitch_h);
   render_classic_boss_moment_banner(dc,app,state,language,pitch_left);
   if(saved_banner_dc!=0)RestoreDC(dc,saved_banner_dc);
  }
- if((!app.paused || app.classic_playback) && is_placeholder_presentation_pending(state.session)) {
+ if(!ct2_viewport_active && (!app.paused || app.classic_playback) && is_placeholder_presentation_pending(state.session)) {
   const auto banner=classic_placeholder_banner(language);
   const int banner_width=banner.right-banner.left;
   fill(dc,banner.left,banner.top,banner_width,banner.bottom-banner.top,ink);
@@ -6584,6 +6703,7 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
  bool kickoff_decor_active=false;
  {
   const bool modal_blocks_kickoff=
+   ct2_viewport_active ||
    app.story.active() || app.extras.frontend_active() || is_classic_tactics_active(app) ||
    app.duel_cutin.active() || app.extras.preview_period_banner() ||
    app.extras.preview_pk_shootout() || app.extras.campaign_loop().intro_active() ||
@@ -6717,7 +6837,7 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
   outline(dc,tx,ty,tw,th,bd,2);
   label(dc,etoast.label,tx+8,ty+5,tw-16,16,12,fg,true,centered,true);
  }
- if(app.extras.difficulty().id!=agy::DifficultyProfileId::original &&
+ if(!ct2_viewport_active && app.extras.difficulty().id!=agy::DifficultyProfileId::original &&
     !app.password_ui.active && !(app.paused && (app.preview_pause_menu || app.extras.focus_loss_paused())) && !app.story.active() &&
     !app.extras.frontend_active() && !app.extras.mod_browser().active() &&
     !app.extras.save_browser().active() && !app.extras.keybind_help().active() &&
@@ -7045,7 +7165,8 @@ void render_check(const App& app,const std::filesystem::path& destination) {
   fill(dc,0,0,frame.width,frame.height,RGB(0,0,0));
   SetViewportOrgEx(dc,ox,oy,nullptr);
  }
- const bool apply_fx=!app.practice && !app.playback && app.foundation.is_initialized() &&
+ const bool ct2_fx_suppress=app.ct2_cinematic_enabled || app.ct2_preview_scene!=ClassicCt2SceneKind::none;
+ const bool apply_fx=!ct2_fx_suppress && !app.practice && !app.playback && app.foundation.is_initialized() &&
     (classic_foundation_has_active_fx(app.foundation) ||
      app.foundation.active_backend_kind()!=RenderBackendKind::software_reference);
  if(apply_fx) {
@@ -8101,12 +8222,21 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    InvalidateRect(window,nullptr,FALSE);
    return 0;
   }
+  if(wparam=='V' && !repeated && (GetKeyState(VK_CONTROL)&0x8000)!=0 && !app->practice && !app->practice_setup && !app->playback) {
+   app->ct2_cinematic_enabled=!app->ct2_cinematic_enabled;
+   if(!app->ct2_cinematic_enabled)app->ct2_preview_scene=ClassicCt2SceneKind::none;
+   InvalidateRect(window,nullptr,FALSE);
+   return 0;
+  }
   if(wparam==VK_F7 && !repeated && !app->practice && !app->practice_setup && !app->playback && !app->classic_playback) {
    if(app->story.active()) {
     (void)app->story.skip_all();
-   } else {
+   } else if((GetKeyState(VK_SHIFT)&0x8000)!=0) {
     app->story.preview_entry_scene();
     app->clear_buttons();
+   } else {
+    app->ct2_cinematic_enabled=!app->ct2_cinematic_enabled;
+    if(!app->ct2_cinematic_enabled)app->ct2_preview_scene=ClassicCt2SceneKind::none;
    }
    InvalidateRect(window,nullptr,FALSE);
    return 0;
@@ -9022,7 +9152,8 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     const int org_x=(w-view_w)/2+sx;
     const int org_y=(h-view_h)/2+sy;
     SetMapMode(memory,MM_ANISOTROPIC);SetWindowExtEx(memory,width,height,nullptr);SetViewportExtEx(memory,view_w,view_h,nullptr);SetViewportOrgEx(memory,org_x,org_y,nullptr);
-    const bool apply_fx=!app->practice && !app->practice_setup && !app->playback && app->foundation.is_initialized() &&
+    const bool ct2_fx_suppress=app->ct2_cinematic_enabled || app->ct2_preview_scene!=ClassicCt2SceneKind::none;
+    const bool apply_fx=!ct2_fx_suppress && !app->practice && !app->practice_setup && !app->playback && app->foundation.is_initialized() &&
        app->backbuffer_cache.back_bits &&
        (classic_foundation_has_active_fx(app->foundation) ||
         app->foundation.active_backend_kind()!=RenderBackendKind::software_reference);
@@ -9428,6 +9559,10 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    }
    else if(option==L"--preview-pk-shootout" && !launch_pk_shootout_preview)launch_pk_shootout_preview=true;
    else if(option==L"--preview-penalty-scoreboard" && !launch_penalty_scoreboard_preview)launch_penalty_scoreboard_preview=true;
+   else if(option==L"--ct2-cinematic" && !app->ct2_cinematic_enabled)app->ct2_cinematic_enabled=true;
+   else if(option==L"--preview-ct2-dribble"){app->ct2_cinematic_enabled=true;app->ct2_preview_scene=ClassicCt2SceneKind::dribble;}
+   else if(option==L"--preview-ct2-duel"){app->ct2_cinematic_enabled=true;app->ct2_preview_scene=ClassicCt2SceneKind::duel;}
+   else if(option==L"--preview-ct2-shot"){app->ct2_cinematic_enabled=true;app->ct2_preview_scene=ClassicCt2SceneKind::shot_keeper;}
    else if(option==L"--preview-pause-menu" && !launch_pause_menu_preview)launch_pause_menu_preview=true;
    else if(option==L"--preview-story-cutscene" && !launch_story_cutscene_preview)launch_story_cutscene_preview=true;
    else if(option==L"--preview-result-xp" && !launch_result_xp_preview)launch_result_xp_preview=true;

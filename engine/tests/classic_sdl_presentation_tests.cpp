@@ -4284,6 +4284,95 @@ void check_sprint12_wave_b_penalty_scoreboard_and_gl33(
         gl_ctx.reset();
     }
 }
+
+void check_ct2_cinematic_poc_wave1_gl33(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+
+    // 1. CLI parsing for --ct2-cinematic + --preview-ct2-* flags.
+    {
+        const char* argv_d[]={"captain-classic-sdl","pack","--resume","save","--ct2-cinematic","--preview-ct2-duel","--lang","ar"};
+        const Options parsed=parse(static_cast<int>(std::size(argv_d)),const_cast<char**>(argv_d));
+        require(parsed.ct2_cinematic && parsed.ct2_preview_scene==ClassicCt2SceneKind::duel &&
+                parsed.language==ClassicLanguage::arabic,
+                "CT2 PoC failed to parse --ct2-cinematic --preview-ct2-duel --lang ar");
+    }
+
+    Options c_opts=options;
+    c_opts.difficulty="story";
+    c_opts.mod_pack=kit_dir;
+    c_opts.ct2_cinematic=true;
+
+    // 2. AR(RTL) CT2 Duel split-screen: Right Green Radar + Left Royal-Blue NES box + gold lightning bolt.
+    {
+        Options ar_opts=c_opts;
+        ar_opts.ct2_preview_scene=ClassicCt2SceneKind::duel;
+        auto m=std::make_unique<Match>();
+        load(*m,ar_opts);
+        m->language=ClassicLanguage::arabic;
+        present(renderer,960,*m,false,{},false);
+
+        // AR pitch x=359, y=144, w=575, h=345 -> stage_h=224 -> panel y=368..488.
+        // Right Green Radar x=738..931, Left NES Royal Blue box x=362..732 (#0C2C8C).
+        require(any_pixel_color(surface,380,385,710,475,SDL_Color{12,44,140,255}),
+                "CT2 PoC AR Duel missing Left Royal-Blue NES box");
+        require(any_pixel_color(surface,750,385,920,475,SDL_Color{16,82,42,255}),
+                "CT2 PoC AR Duel missing Right Green Tactical Radar");
+        // Golden lightning bolt inside top 65% stage (y=150..360).
+        require(any_pixel_color(surface,580,150,715,360,SDL_Color{255,220,82,255}),
+                "CT2 PoC AR Duel missing golden anime lightning bolt");
+    }
+
+    // 3. Live OpenGL 3.3 Core CT2 Dribble & Shot/Keeper scenes.
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=c_opts;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        gl_opts.ct2_preview_scene=ClassicCt2SceneKind::dribble;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->language=ClassicLanguage::english;
+        gm->extras.set_render_check_active(true);
+
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+
+        // EN pitch x=26, y=144, w=575, h=345 -> stage y=145..368, panel y=368..488.
+        // Left Green Radar x=29..222, Right Royal-Blue NES box x=228..598.
+        require(any_pixel_color(surface,40,385,210,475,SDL_Color{16,82,42,255}),
+                "CT2 PoC GL33 Dribble missing Left Green Tactical Radar");
+        require(any_pixel_color(surface,245,385,580,475,SDL_Color{12,44,140,255}),
+                "CT2 PoC GL33 Dribble missing Right Royal-Blue NES box");
+        const SDL_Color drib_sample=pixel(surface,310,260);
+
+        // Switch to Shot/Keeper scene on same live GL33 context & verify distinct stage frame.
+        gm->ct2_preview_scene=ClassicCt2SceneKind::shot_keeper;
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+
+        // Goalpost white pixels in Shot/Keeper top stage.
+        require(any_pixel_color(surface,85,175,540,210,SDL_Color{246,250,255,255}),
+                "CT2 PoC GL33 Shot/Keeper missing 3D goalpost crossbar");
+        const SDL_Color shot_sample=pixel(surface,310,260);
+        require(!same_rgb(drib_sample,shot_sample) || any_pixel_color(surface,130,220,240,310,SDL_Color{255,214,72,255}),
+                "CT2 PoC GL33 Shot/Keeper did not produce distinct fiery shot comet frame");
+
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "CT2 PoC GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] CT2 Cinematic PoC Wave 1 Dribble, Duel & Shot/Keeper scenes active\n";
+        require(gl_ctx.make_current(),"Lost GL context before CT2 PoC shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -4401,6 +4490,7 @@ int main(int argc,char** argv) {
         check_sprint11_wave_d_period_stats_and_gl33(renderer.get(),surface.get(),options);
         check_sprint12_wave_a_kickoff_and_gl33(renderer.get(),surface.get(),options);
         check_sprint12_wave_b_penalty_scoreboard_and_gl33(renderer.get(),surface.get(),options);
+        check_ct2_cinematic_poc_wave1_gl33(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

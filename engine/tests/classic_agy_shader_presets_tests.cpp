@@ -1,4 +1,5 @@
 #include "captain/classic_agy_shader_presets.hpp"
+#include "../src/classic_host_ct2_cinematic.hpp"
 #include "../src/classic_host_duel_cutin.hpp"
 #include "../src/classic_host_mods.hpp"
 #include "../src/classic_host_offline_extras.hpp"
@@ -7206,6 +7207,70 @@ void test_sprint12_wave_b_penalty_scoreboard_decor() {
     }
 }
 
+void test_ct2_cinematic_poc_wave1() {
+    ++g_groups;
+
+    // 1. Live phase resolution & preview override.
+    captain::MatchRuntimeState st{};
+    CHECK(captain::resolve_classic_ct2_scene(st, captain::ClassicCt2SceneKind::none, false) ==
+          captain::ClassicCt2SceneKind::none);
+    st.session.phase = captain::FieldSessionPhase::kickoff_control_pending;
+    CHECK(captain::resolve_classic_ct2_scene(st, captain::ClassicCt2SceneKind::none, true) ==
+          captain::ClassicCt2SceneKind::dribble);
+    st.session.phase = captain::FieldSessionPhase::human_action_menu;
+    CHECK(captain::resolve_classic_ct2_scene(st, captain::ClassicCt2SceneKind::none, true) ==
+          captain::ClassicCt2SceneKind::duel);
+    st.session.phase = captain::FieldSessionPhase::shot_keeper_entry;
+    CHECK(captain::resolve_classic_ct2_scene(st, captain::ClassicCt2SceneKind::none, true) ==
+          captain::ClassicCt2SceneKind::shot_keeper);
+    CHECK(captain::resolve_classic_ct2_scene(st, captain::ClassicCt2SceneKind::duel, false) ==
+          captain::ClassicCt2SceneKind::duel);
+
+    // 2. Render all 3 320x144 pixel-art stages & verify distinct silhouettes + CHR tile hook.
+    captain::ClassicCt2StageInput drib_in{};
+    drib_in.scene = captain::ClassicCt2SceneKind::dribble;
+    const auto drib_s = captain::render_classic_ct2_cinematic_stage(drib_in);
+    CHECK(drib_s.width == 320 && drib_s.height == 144);
+
+    captain::ClassicCt2StageInput duel_in{};
+    duel_in.scene = captain::ClassicCt2SceneKind::duel;
+    const auto duel_s = captain::render_classic_ct2_cinematic_stage(duel_in);
+    CHECK(duel_s.width == 320 && duel_s.height == 144);
+
+    captain::ClassicCt2StageInput shot_in{};
+    shot_in.scene = captain::ClassicCt2SceneKind::shot_keeper;
+    const auto shot_s = captain::render_classic_ct2_cinematic_stage(shot_in);
+    CHECK(shot_s.width == 320 && shot_s.height == 144);
+
+    CHECK(drib_s.pixels != duel_s.pixels);
+    CHECK(duel_s.pixels != shot_s.pixels);
+    CHECK(drib_s.pixels != shot_s.pixels);
+
+    // Optional CHR tile overlay mutates corner crest deterministically.
+    captain::ChrTile sample_tile{};
+    sample_tile.pixels.fill(3u);
+    std::vector<captain::ChrTile> chr_vec{sample_tile};
+    drib_in.raw_chr_tiles = &chr_vec;
+    const auto drib_chr = captain::render_classic_ct2_cinematic_stage(drib_in);
+    CHECK(drib_chr.pixels != drib_s.pixels);
+
+    // 3. Bottom panel trilingual & RTL bidi checks across EN/AR/JA.
+    for (const auto lang : {captain::ClassicLanguage::english, captain::ClassicLanguage::arabic, captain::ClassicLanguage::japanese}) {
+        const auto pv = captain::build_classic_ct2_bottom_panel_view(st, captain::ClassicCt2SceneKind::duel, lang, nullptr);
+        CHECK(pv.active);
+        CHECK(pv.right_to_left == (lang == captain::ClassicLanguage::arabic));
+        CHECK(!pv.actor_name.empty() && !pv.lv_guts_badge.empty());
+        CHECK(!pv.commentary_line1.empty() && !pv.commentary_line2.empty());
+        for (const auto& cmd : pv.command_labels) {
+            CHECK(!cmd.empty());
+        }
+        if (lang == captain::ClassicLanguage::arabic) {
+            CHECK(pv.lv_guts_badge.find(L'\u202A') != std::wstring::npos);
+            CHECK(pv.mode_chip.find(L'\u202A') != std::wstring::npos);
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -7305,6 +7370,7 @@ int main() {
         test_sprint11_wave_d_period_banner_decor();
         test_sprint12_wave_a_kickoff_decor();
         test_sprint12_wave_b_penalty_scoreboard_decor();
+        test_ct2_cinematic_poc_wave1();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;
