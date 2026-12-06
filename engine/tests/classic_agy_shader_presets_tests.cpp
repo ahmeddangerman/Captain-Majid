@@ -6801,6 +6801,38 @@ void test_sprint10_wave_b_duel_clash_and_keeper_reaction() {
     CHECK(en_brk.outcome_pill == L"BREAKTHROUGH");
 }
 
+void test_sprint10_wave_c_widescreen_geometry_and_legend() {
+    ++g_groups;
+    // Original 4:3 and 16:9 geometry stays unchanged.
+    const auto orig_43 = captain::compute_classic_widescreen_stage_geometry(960, false, false);
+    CHECK(!orig_43.widescreen && orig_43.pitch_w == 575 && orig_43.sidebar_w == 308);
+    const auto orig_169 = captain::compute_classic_widescreen_stage_geometry(1280, false, false);
+    CHECK(orig_169.widescreen && orig_169.pitch_w == 860 && orig_169.sidebar_w == 308);
+
+    // Rebirth 16:9 symmetrical LTR & RTL geometry.
+    const auto wide_en = captain::compute_classic_widescreen_stage_geometry(1280, false, true);
+    CHECK(wide_en.widescreen && wide_en.pitch_x == 26 && wide_en.pitch_w == 840 && wide_en.pitch_h == 504);
+    CHECK(wide_en.sidebar_x == 891 && wide_en.sidebar_w == 363);
+    CHECK(wide_en.margin + wide_en.pitch_w + wide_en.gutter + wide_en.sidebar_w + wide_en.margin == 1280);
+    CHECK(wide_en.pitch_y + wide_en.pitch_h + 16 <= wide_en.footer_y);
+
+    const auto wide_ar = captain::compute_classic_widescreen_stage_geometry(1280, true, true);
+    CHECK(wide_ar.right_to_left && wide_ar.sidebar_x == 26 && wide_ar.sidebar_w == 363);
+    CHECK(wide_ar.pitch_x == 414 && wide_ar.pitch_w == 840);
+
+    const auto l_en = captain::build_classic_widescreen_legend_card_view(true, true, captain::ClassicLanguage::english);
+    CHECK(l_en.active && l_en.widescreen && !l_en.active_edge_on_right && l_en.active_edge_thickness_px == 3u);
+    CHECK(l_en.header_label == L"PLAY CONTROLS" && l_en.aspect_chip == L"16:9 WIDE");
+
+    const auto l_ar = captain::build_classic_widescreen_legend_card_view(true, false, captain::ClassicLanguage::arabic);
+    CHECK(l_ar.right_to_left && l_ar.active_edge_on_right && l_ar.header_label == L"\u0623\u0632\u0631\u0627\u0631 \u0627\u0644\u0642\u0627\u0626\u0645\u0629");
+    CHECK(l_ar.aspect_chip.find(L"\u202A16:9\u202C") != std::wstring::npos);
+
+    const auto l_ja = captain::build_classic_widescreen_legend_card_view(false, true, captain::ClassicLanguage::japanese);
+    CHECK(!l_ja.widescreen && l_ja.header_label == L"\u64CD\u4F5C\u30AC\u30A4\u30C9");
+    CHECK(l_ja.aspect_chip == L"4:3 \u30AF\u30E9\u30B7\u30C3\u30AF");
+}
+
 } // namespace
 
 int main() {
@@ -6892,6 +6924,7 @@ int main() {
         test_sprint9_wave_d_replay_scrubber_and_save_browser_actions();
         test_sprint10_wave_a_live_hud_carrier_and_toast_stack();
         test_sprint10_wave_b_duel_clash_and_keeper_reaction();
+        test_sprint10_wave_c_widescreen_geometry_and_legend();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

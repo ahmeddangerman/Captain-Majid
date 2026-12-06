@@ -3606,6 +3606,84 @@ void check_sprint10_wave_b_duel_clash_and_keeper_gl33(
         gl_ctx.reset();
     }
 }
+
+void check_sprint10_wave_c_widescreen_and_portrait_hygiene_gl33(
+    SDL_Renderer* /*renderer43*/,SDL_Surface* /*surface43*/,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+    SdlPtr<SDL_Surface,SDL_FreeSurface> wide_surf(
+        SDL_CreateRGBSurfaceWithFormat(0,1280,height,32,SDL_PIXELFORMAT_ARGB8888),SDL_FreeSurface);
+    require(static_cast<bool>(wide_surf),SDL_GetError());
+    SdlPtr<SDL_Renderer,SDL_DestroyRenderer> wide_ren(
+        SDL_CreateSoftwareRenderer(wide_surf.get()),SDL_DestroyRenderer);
+    require(static_cast<bool>(wide_ren),SDL_GetError());
+
+    Options wc_opts=options;
+    wc_opts.width=1280;
+    wc_opts.difficulty="story";
+    wc_opts.mod_pack=kit_dir;
+
+    // 1. AR(RTL) 16:9 Widescreen Layout: symmetrical 363px left sidebar + 840x504 right pitch + right 3px accent strips.
+    {
+        auto m=std::make_unique<Match>();
+        load(*m,wc_opts);
+        m->language=ClassicLanguage::arabic;
+        present(wide_ren.get(),1280,*m,false,{},false);
+        const auto ar_geo=compute_classic_widescreen_stage_geometry(1280,true,true);
+        // Legend card right 3px accent strip at side + sidebar_w - 4.
+        require(any_pixel_color(wide_surf.get(),ar_geo.sidebar_x+ar_geo.sidebar_w-5,501,
+                                ar_geo.sidebar_x+ar_geo.sidebar_w,605,SDL_Color{96,214,255,255}) ||
+                any_pixel_color(wide_surf.get(),ar_geo.sidebar_x+ar_geo.sidebar_w-5,501,
+                                ar_geo.sidebar_x+ar_geo.sidebar_w,605,SDL_Color{242,202,82,255}),
+                "Sprint 10 Wave C AR 16:9 Legend Card missing right 3px accent strip");
+        // Footer toolbar right 3px gold strip at 1280 - 26 - 4 = 1250.
+        require(any_pixel_color(wide_surf.get(),1249,683,1254,707,gold),
+                "Sprint 10 Wave C AR 16:9 Footer toolbar missing right 3px gold strip");
+    }
+
+    // 2. Live OpenGL 3.3 Core 16:9 EN Showcase + opaque Cut-In portrait backing mat hygiene.
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=wc_opts;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->extras.set_render_check_active(true);
+        gm->language=ClassicLanguage::english;
+        gm->duel_cutin.set_preview_beat(ClassicDuelCutInBeatKind::keeper_duel,gm->state,true);
+
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(wide_ren.get(),1280,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+
+        const auto en_geo=compute_classic_widescreen_stage_geometry(1280,false,true);
+        // Legend card left 3px accent strip at side + 1..3.
+        require(any_pixel_color(wide_surf.get(),en_geo.sidebar_x+1,501,en_geo.sidebar_x+5,605,SDL_Color{96,214,255,255}) ||
+                any_pixel_color(wide_surf.get(),en_geo.sidebar_x+1,501,en_geo.sidebar_x+5,605,SDL_Color{242,202,82,255}),
+                "Sprint 10 Wave C GL33 EN 16:9 Legend Card missing left 3px accent strip");
+        // Footer toolbar left 3px gold strip at 27..29.
+        require(any_pixel_color(wide_surf.get(),26,683,31,707,gold),
+                "Sprint 10 Wave C GL33 EN 16:9 Footer toolbar missing left 3px gold strip");
+        // Verify opaque dark ink mat sits right at portrait corner (no white crossbar sliver behind right portrait top-left corner).
+        const auto lay_en=compute_classic_duel_cutin_layout(
+            en_geo.pitch_x,en_geo.pitch_y,en_geo.pitch_w,en_geo.pitch_h,false,true,false);
+        const SDL_Color corner=pixel(wide_surf.get(),lay_en.right_portrait.x-1,lay_en.right_portrait.y-1);
+        require(corner.r<60 && corner.g<60 && corner.b<60,
+                "Sprint 10 Wave C expected opaque dark portrait backing mat corner without white sliver");
+
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 10 Wave C GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave C Sprint 10 16:9 Widescreen & Cut-In portrait framing active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 10 Wave C shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -3715,6 +3793,7 @@ int main(int argc,char** argv) {
         check_sprint9_wave_d_replay_and_save_browser_gl33(renderer.get(),surface.get(),options);
         check_sprint10_wave_a_live_hud_carrier_and_toasts_gl33(renderer.get(),surface.get(),options);
         check_sprint10_wave_b_duel_clash_and_keeper_gl33(renderer.get(),surface.get(),options);
+        check_sprint10_wave_c_widescreen_and_portrait_hygiene_gl33(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

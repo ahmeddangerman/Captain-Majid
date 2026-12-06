@@ -6019,4 +6019,88 @@ inline ClassicDuelClashOutcomeView build_classic_duel_clash_outcome_view(
     return out;
 }
 
+struct ClassicWidescreenStageGeometry {
+    bool widescreen{false};
+    bool right_to_left{false};
+    bool rebirth_enhanced{false};
+    int margin{26};
+    int gutter{25};
+    int pitch_x{26};
+    int pitch_y{144};
+    int pitch_w{575};
+    int pitch_h{345};
+    int sidebar_x{626};
+    int sidebar_w{308};
+    int footer_y{682};
+    int footer_h{26};
+};
+
+inline ClassicWidescreenStageGeometry compute_classic_widescreen_stage_geometry(
+    int canvas_w,
+    bool rtl,
+    bool rebirth_fx) noexcept {
+    ClassicWidescreenStageGeometry out{};
+    out.widescreen = (canvas_w > 1000);
+    out.right_to_left = rtl;
+    out.rebirth_enhanced = rebirth_fx;
+    out.margin = 26;
+    out.gutter = 25;
+    out.pitch_y = 144;
+    out.footer_y = 682;
+    out.footer_h = 26;
+
+    if (!out.widescreen || !rebirth_fx) {
+        out.sidebar_w = 308;
+        out.pitch_w = std::min(std::max(1, canvas_w - out.margin * 2 - out.gutter - out.sidebar_w), 860);
+        out.pitch_h = std::max(1, (out.pitch_w * 3) / 5);
+    } else {
+        out.pitch_w = std::min(std::max(1, canvas_w - out.margin * 2 - out.gutter - 360), 840);
+        out.pitch_h = std::max(1, (out.pitch_w * 3) / 5);
+        out.sidebar_w = std::max(308, canvas_w - out.margin * 2 - out.gutter - out.pitch_w);
+    }
+    out.pitch_x = rtl ? (out.margin + out.sidebar_w + out.gutter) : out.margin;
+    out.sidebar_x = rtl ? out.margin : (out.pitch_x + out.pitch_w + out.gutter);
+    return out;
+}
+
+struct ClassicWidescreenLegendCardView {
+    bool active{false};
+    bool widescreen{false};
+    bool right_to_left{false};
+    bool open_play{false};
+    bool active_edge_on_right{false};
+    std::uint8_t active_edge_thickness_px{3u};
+    ClassicRgbaColor accent_color{242u, 202u, 82u, 255u};
+    std::wstring header_label{};
+    std::wstring aspect_chip{};
+};
+
+inline ClassicWidescreenLegendCardView build_classic_widescreen_legend_card_view(
+    bool widescreen,
+    bool open_play,
+    ClassicLanguage lang) {
+    ClassicWidescreenLegendCardView out{};
+    const bool rtl = is_classic_rtl(lang);
+    out.active = true;
+    out.widescreen = widescreen;
+    out.right_to_left = rtl;
+    out.open_play = open_play;
+    out.active_edge_on_right = rtl;
+    out.active_edge_thickness_px = 3u;
+    out.accent_color = open_play
+        ? ClassicRgbaColor{96u, 214u, 255u, 255u}
+        : ClassicRgbaColor{242u, 202u, 82u, 255u};
+    out.header_label = open_play
+        ? std::wstring(classic_cutin_pick(
+            lang, L"PLAY CONTROLS", L"\u0623\u0632\u0631\u0627\u0631 \u0627\u0644\u0644\u0639\u0628", L"\u64CD\u4F5C\u30AC\u30A4\u30C9"))
+        : std::wstring(classic_cutin_pick(
+            lang, L"MENU CONTROLS", L"\u0623\u0632\u0631\u0627\u0631 \u0627\u0644\u0642\u0627\u0626\u0645\u0629", L"\u30E1\u30CB\u30E5\u30FC\u64CD\u4F5C"));
+    out.aspect_chip = widescreen
+        ? std::wstring(classic_cutin_pick(
+            lang, L"16:9 WIDE", L"\u0639\u0631\u064A\u0636 \u202A16:9\u202C", L"\u30EF\u30A4\u30C9 16:9"))
+        : std::wstring(classic_cutin_pick(
+            lang, L"4:3 CLASSIC", L"\u0643\u0644\u0627\u0633\u064A\u0643\u064A \u202A4:3\u202C", L"4:3 \u30AF\u30E9\u30B7\u30C3\u30AF"));
+    return out;
+}
+
 } // namespace captain

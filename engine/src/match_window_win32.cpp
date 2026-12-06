@@ -2474,6 +2474,8 @@ void render_classic_duel_action_card(HDC dc,const App& app,const MatchRuntimeSta
  constexpr int p_size=76;
  const int lx=bx+14;
  const int rx=bx+bw-14-p_size;
+ fill(dc,lx-1,top_y+3,p_size+2,p_size+2,ink);
+ fill(dc,rx-1,top_y+3,p_size+2,p_size+2,ink);
  render_classic_story_portrait_card(dc,app,duel.display_left.portrait,lx,top_y+4,p_size);
  render_classic_story_portrait_card(dc,app,duel.display_right.portrait,rx,top_y+4,p_size);
  if(clash_view.active) {
@@ -2701,7 +2703,7 @@ void render_classic_duel_cutin_card(HDC dc,const App& app,ClassicLanguage langua
   const int post_x=ribbon.keeper_on_left ? (bx+5) : (bx+bw-9);
   const int post_y=std::max(by+24,kr.y-4);
   const int post_h=std::min(bh-36,kr.h+6);
-  const int bar_w=16;
+  const int bar_w=12;
   const int bar_x=ribbon.keeper_on_left ? post_x : (post_x+3-bar_w);
   fill(dc,post_x,post_y,3,post_h,RGB(238,246,250));
   fill(dc,bar_x,post_y,bar_w,3,RGB(238,246,250));
@@ -2713,6 +2715,8 @@ void render_classic_duel_cutin_card(HDC dc,const App& app,ClassicLanguage langua
   }
  }
 
+ fill(dc,lay.left_portrait.x-1,lay.left_portrait.y-1,lay.left_portrait.w+2,lay.left_portrait.h+2,ink);
+ fill(dc,lay.right_portrait.x-1,lay.right_portrait.y-1,lay.right_portrait.w+2,lay.right_portrait.h+2,ink);
  render_classic_story_portrait_card(dc,app,view.display_left.portrait,lay.left_portrait.x,lay.left_portrait.y,lay.left_portrait.w);
  render_classic_story_portrait_card(dc,app,view.display_right.portrait,lay.right_portrait.x,lay.right_portrait.y,lay.right_portrait.w);
 
@@ -4392,7 +4396,25 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
    label(dc,pbanner.continue_hint,wlay.hint_rect.x,wlay.hint_rect.y,wlay.hint_rect.w,wlay.hint_rect.h,13,gold,true,centered,true);
   }
  }
- label(dc,chrome.legend_line,pitch_left,654,800,24,17,ink,false,aligned);
+ if(app.extras.difficulty().id!=agy::DifficultyProfileId::original) {
+  const bool wide_mode=app.aspect && *app.aspect==MatchDisplayAspect::wide;
+  const auto lview=build_classic_widescreen_legend_card_view(wide_mode,open_play_player(state).has_value(),language);
+  const COLORREF lacc=RGB(lview.accent_color.r,lview.accent_color.g,lview.accent_color.b);
+  fill(dc,pitch_left,652,800,28,RGB(16,38,52));
+  outline(dc,pitch_left,652,800,28,RGB(72,118,144),1);
+  const int lew=static_cast<int>(lview.active_edge_thickness_px);
+  const int lex=lview.active_edge_on_right ? (pitch_left+800-1-lew) : (pitch_left+1);
+  fill(dc,lex,654,lew,24,lacc);
+  constexpr int chip_w=104;
+  const int chip_x=rtl ? (pitch_left+8) : (pitch_left+800-chip_w-8);
+  const int txt_x=rtl ? (chip_x+chip_w+8) : (pitch_left+10);
+  fill(dc,chip_x,656,chip_w,20,RGB(22,56,74));
+  outline(dc,chip_x,656,chip_w,20,lacc,1);
+  label(dc,lview.aspect_chip,chip_x+3,658,chip_w-6,16,11,gold,true,DT_TOP|DT_CENTER|(rtl ? DT_RTLREADING : 0),true);
+  label(dc,chrome.legend_line,txt_x,656,800-chip_w-26,22,15,paper,false,aligned,true);
+ } else {
+  label(dc,chrome.legend_line,pitch_left,654,800,24,17,ink,false,aligned);
+ }
  label(dc,chrome.placeholder_Subline,pitch_left,688,780,24,16,RGB(71,94,82),false,aligned);
  {
   const bool legacy_render_check=
@@ -4428,6 +4450,9 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
    const auto tlay=compute_classic_footer_toolbar_layout(36,718,width-72,28,rtl);
    fill(dc,tlay.bar_rect.x,tlay.bar_rect.y,tlay.bar_rect.w,tlay.bar_rect.h,ink);
    outline(dc,tlay.bar_rect.x,tlay.bar_rect.y,tlay.bar_rect.w,tlay.bar_rect.h,RGB(72,96,112),1);
+   if(app.extras.difficulty().id!=agy::DifficultyProfileId::original) {
+    fill(dc,rtl ? (tlay.bar_rect.right()-4) : (tlay.bar_rect.x+1),tlay.bar_rect.y+2,3,tlay.bar_rect.h-4,gold);
+   }
    fill(dc,tlay.stage_rect.x,tlay.stage_rect.y,tlay.stage_rect.w,tlay.stage_rect.h,RGB(22,74,56));
    outline(dc,tlay.stage_rect.x,tlay.stage_rect.y,tlay.stage_rect.w,tlay.stage_rect.h,gold,1);
    label(dc,tb.stage_badge,tlay.stage_rect.x+4,tlay.stage_rect.y+3,tlay.stage_rect.w-8,tlay.stage_rect.h-6,11,
