@@ -15918,6 +15918,32 @@ class LiveEngineSupervisorClient:
                 return {}
             raise
 
+    def list_emitter_profiles(self, *, timeout: float = 1.5) -> dict[str, Any]:
+        try:
+            return self.call("list_emitter_profiles", {}, timeout=timeout)
+        except SupervisoryRpcError as exc:
+            if exc.code == -32601:
+                return {}
+            raise
+
+    def trigger_particle_emitter(
+        self,
+        emitter_id: str,
+        *,
+        x: float = 128.0,
+        y: float = 120.0,
+        attached_player_id: int | None = None,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {
+            "emitter_id": str(emitter_id),
+            "x": float(x),
+            "y": float(y),
+        }
+        if attached_player_id is not None:
+            params["attached_player_id"] = int(attached_player_id)
+        return self.call("trigger_particle_emitter", params, timeout=timeout)
+
     def trigger_particle_burst(
         self,
         *,
@@ -24111,6 +24137,7 @@ def _qt_types():
             self._last_ecs_snapshot: dict[str, Any] | None = None
             self._last_replay_kf_count: int = 0
             self._last_shader_uniforms: dict[str, Any] | None = None
+            self._emitter_profiles: list[dict[str, Any]] = []
 
             outer = QVBoxLayout(self)
             outer.setContentsMargins(0, 0, 0, 0)
@@ -24354,6 +24381,16 @@ def _qt_types():
             pb_row.addWidget(self.trigger_burst_button)
             ctrl_layout.addLayout(pb_row)
 
+            emitter_row = QHBoxLayout()
+            self.emitter_combo = QComboBox()
+            self.emitter_combo.addItem("(no emitter profiles)", None)
+            self.fire_emitter_button = QPushButton("Fire Emitter")
+            self.fire_emitter_button.clicked.connect(lambda: self.fire_selected_emitter())
+            emitter_row.addWidget(QLabel("Emitter"))
+            emitter_row.addWidget(self.emitter_combo, 1)
+            emitter_row.addWidget(self.fire_emitter_button)
+            ctrl_layout.addLayout(emitter_row)
+
             # Shader Preset & Boss Moment Archetype
             sh_row = QHBoxLayout()
             self.shader_preset_combo = QComboBox()
@@ -24468,6 +24505,9 @@ def _qt_types():
             self.refresh_timeline_button.setEnabled(connected)
             self.refresh_ecs_button.setEnabled(connected)
             self.controls_group.setEnabled(can_mutate)
+            has_emitters = len(self._emitter_profiles) > 0
+            self.emitter_combo.setEnabled(can_mutate and has_emitters)
+            self.fire_emitter_button.setEnabled(can_mutate and has_emitters)
             if not connected:
                 self.lock_banner.setText("Disconnected: connect to inspect live engine telemetry.")
                 self.lock_banner.setStyleSheet("padding: 4px; border: 1px solid #555; background: #1d2228;")
@@ -24662,6 +24702,11 @@ def _qt_types():
             self._last_ecs_snapshot = None
             self._last_replay_kf_count = 0
             self._last_shader_uniforms = None
+            self._emitter_profiles = []
+            self.emitter_combo.blockSignals(True)
+            self.emitter_combo.clear()
+            self.emitter_combo.addItem("(no emitter profiles)", None)
+            self.emitter_combo.blockSignals(False)
             self.event_timeline_list.clear()
             self.timeline_status_label.setText("Disconnected")
             self.script_hooks_label.setText("ScriptHooks: -")
@@ -24934,10 +24979,34 @@ def _qt_types():
                 f"chroma={chroma:.2f} | contrast={contrast:.2f} | day={sched_pct:.0f}% | emitters={emitters}"
             )
 
+        def _update_emitter_deck(self, res: dict[str, Any] | None) -> None:
+            prev_id = self.emitter_combo.currentData()
+            profiles = res.get("profiles") if isinstance(res, dict) and isinstance(res.get("profiles"), list) else []
+            valid_profiles = [pf for pf in profiles if isinstance(pf, dict) and pf.get("id")]
+            self._emitter_profiles = valid_profiles
+            self.emitter_combo.blockSignals(True)
+            self.emitter_combo.clear()
+            if valid_profiles:
+                for pf in valid_profiles:
+                    pid = str(pf["id"])
+                    burst = int(pf.get("burst_count", 0) or 0)
+                    self.emitter_combo.addItem(f"{pid} (burst={burst})", pid)
+                if prev_id is not None:
+                    idx = self.emitter_combo.findData(str(prev_id))
+                    if idx >= 0:
+                        self.emitter_combo.setCurrentIndex(idx)
+            else:
+                self.emitter_combo.addItem("(no emitter profiles)", None)
+            self.emitter_combo.blockSignals(False)
+            can_emit = self.controls_group.isEnabled() and len(valid_profiles) > 0
+            self.emitter_combo.setEnabled(can_emit)
+            self.fire_emitter_button.setEnabled(can_emit)
+
         def refresh_scene_inspector(self, *, force_manifest: bool = False) -> dict[str, Any]:
             if not self.client.connected:
                 self.ecs_inspector_label.setText("ECS Scene & Manifest: not connected")
                 self.shader_uniforms_label.setText("Uniforms & Emitters: not connected")
+                self._update_emitter_deck(None)
                 return {}
             try:
                 if force_manifest or self._manifest_cache is None:
@@ -24947,17 +25016,20 @@ def _qt_types():
                 if isinstance(replay_res, dict) and replay_res:
                     self._last_replay_kf_count = int(replay_res.get("total_recorded", len(replay_res.get("keyframes") or [])) or 0)
                 self._last_shader_uniforms = self.client.get_active_shader_uniforms() or None
+                emitter_res = self.client.list_emitter_profiles()
             except Exception as exc:
                 self.last_error_text = str(exc)
                 self.ecs_inspector_label.setText(f"ECS Scene error: {exc}")
                 return {}
             self._update_ecs_inspector_label()
             self._update_shader_uniforms_label()
+            self._update_emitter_deck(emitter_res)
             return {
                 "manifest": self._manifest_cache or {},
                 "ecs": self._last_ecs_snapshot or {},
                 "replay_keyframes": self._last_replay_kf_count,
                 "shader_uniforms": self._last_shader_uniforms or {},
+                "emitter_profiles": list(self._emitter_profiles),
             }
 
         def refresh_telemetry(self) -> dict[str, Any] | None:
@@ -25096,6 +25168,32 @@ def _qt_types():
                     count=self.pb_count_spin.value(),
                 ),
             )
+
+        def fire_selected_emitter(
+            self,
+            *,
+            x: float | None = None,
+            y: float | None = None,
+            attached_player_id: int | None = None,
+        ) -> dict[str, Any] | None:
+            eid = self.emitter_combo.currentData()
+            if not eid:
+                self.status_label.setText("trigger_particle_emitter: no emitter profile loaded")
+                return None
+            ex = self.pb_x_spin.value() if x is None else float(x)
+            ey = self.pb_y_spin.value() if y is None else float(y)
+            res = self._run_mutation(
+                "trigger_particle_emitter",
+                lambda: self.client.trigger_particle_emitter(
+                    str(eid),
+                    x=ex,
+                    y=ey,
+                    attached_player_id=attached_player_id,
+                ),
+            )
+            if res is not None:
+                self.refresh_scene_inspector()
+            return res
 
         def apply_shader_preset(self) -> dict[str, Any] | None:
             preset = str(self.shader_preset_combo.currentData() or "crisp_pixel")

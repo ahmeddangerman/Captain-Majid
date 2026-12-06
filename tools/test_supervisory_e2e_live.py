@@ -340,6 +340,29 @@ def verify_live_host(
             raise AssertionError(f"{exe_path.name} missing get_active_shader_uniforms RPC in Original mode")
         else:
             results["shader_uniforms_original_allowed"] = False
+
+        em_orig = client.list_emitter_profiles()
+        if em_orig:
+            for ek in ("ecs_attached", "count", "profiles"):
+                if ek not in em_orig:
+                    raise AssertionError(f"Original list_emitter_profiles missing '{ek}': {em_orig}")
+            results["emitter_profiles_original_allowed"] = True
+        elif probe_wave2_rpc:
+            raise AssertionError(f"{exe_path.name} missing list_emitter_profiles RPC in Original mode")
+        else:
+            results["emitter_profiles_original_allowed"] = False
+
+        em_lock_ok = True
+        try:
+            client.trigger_particle_emitter("gold_spark_burst", x=128.0, y=120.0)
+        except studio.SupervisoryRpcError as exc:
+            if exc.code == -32601 and not probe_wave2_rpc:
+                em_lock_ok = False
+            elif not exc.is_original_locked_out:
+                raise AssertionError(f"Expected -32001 lockout for trigger_particle_emitter, got {exc}") from exc
+        else:
+            raise AssertionError(f"{exe_path.name} failed to reject trigger_particle_emitter in Original mode")
+        results["emitter_trigger_original_lockout"] = em_lock_ok
     finally:
         if client is not None:
             client.disconnect()
@@ -640,6 +663,32 @@ def verify_live_host(
                     raise AssertionError(f"{exe_path.name} expected >=6 boss_events rules after showcase reload: {snap_after_reload}")
                 results["showcase_emitter_reload_supported"] = True
                 results["showcase_rules_loaded"] = int(sh_after.get("rules_loaded", 0) or 0)
+
+        em_list = client2.list_emitter_profiles()
+        if em_list:
+            profs = em_list.get("profiles") or []
+            prof_ids = [str(pf.get("id") or "") for pf in profs if isinstance(pf, dict)]
+            if "gold_spark_burst" not in prof_ids or "goal_fountain_gold" not in prof_ids:
+                raise AssertionError(f"{exe_path.name} missing showcase particle_emitters after reload: {em_list}")
+            results["emitter_profiles_supported"] = True
+            results["emitter_profiles_count"] = len(prof_ids)
+
+            trig_res = client2.trigger_particle_emitter("gold_spark_burst", x=128.0, y=120.0)
+            if not trig_res.get("accepted") or trig_res.get("emitter_id") != "gold_spark_burst":
+                raise AssertionError(f"{exe_path.name} trigger_particle_emitter rejected: {trig_res}")
+            try:
+                client2.trigger_particle_emitter("nonexistent_emitter_999")
+            except studio.SupervisoryRpcError as exc:
+                if exc.code != -32602:
+                    raise AssertionError(f"{exe_path.name} expected -32602 for unknown emitter_id, got {exc}") from exc
+            else:
+                raise AssertionError(f"{exe_path.name} accepted nonexistent emitter_id")
+            results["emitter_trigger_supported"] = True
+        elif probe_wave2_rpc:
+            raise AssertionError(f"{exe_path.name} missing `list_emitter_profiles` / `trigger_particle_emitter` RPC")
+        else:
+            results["emitter_profiles_supported"] = False
+            results["emitter_trigger_supported"] = False
 
         sub = client2.subscribe_telemetry(interval_frames=1)
         if not sub.get("subscribed"):
@@ -984,6 +1033,37 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             showcase_kit = REPO_ROOT / "examples" / "rebirth_showcase_kit"
             r_res = client.reload_mod_pack(showcase_kit, force=True)
             self.assertTrue(r_res["reloaded"])
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint3_wave_d_emitter_profiles_and_trigger_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            profs = client.list_emitter_profiles()
+            self.assertEqual(profs["count"], 2)
+            with self.assertRaises(studio.SupervisoryRpcError) as ctx:
+                client.trigger_particle_emitter("gold_spark_burst")
+            self.assertEqual(ctx.exception.code, -32001)
+
+            srv.original_rules_locked = False
+            res = client.trigger_particle_emitter("gold_spark_burst", x=128.0, y=120.0, attached_player_id=10)
+            self.assertTrue(res["accepted"])
+            self.assertEqual(res["emitter_id"], "gold_spark_burst")
+            with self.assertRaises(studio.SupervisoryRpcError) as ctx2:
+                client.trigger_particle_emitter("unknown_id")
+            self.assertEqual(ctx2.exception.code, -32602)
         finally:
             client.disconnect()
             srv.close()

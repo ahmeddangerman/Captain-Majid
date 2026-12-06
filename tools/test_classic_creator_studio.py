@@ -4159,6 +4159,30 @@ class _MockSupervisoryRpcServer:
             {"entity_id": 60001, "attached_player_id": 10, "x": 128.0, "y": 112.0, "intensity": 1.0, "actor_id": 10, "tier": 2, "active": True},
         ]
         self.ecs_particle_count = 18
+        self.emitter_profiles = [
+            {
+                "id": "gold_spark_burst",
+                "emit_rate": 0.0,
+                "burst_count": 24,
+                "speed_min": 32.0,
+                "speed_max": 96.0,
+                "gravity": 28.0,
+                "lifetime_frames": 30,
+                "size_px": 2.4,
+                "additive": True,
+            },
+            {
+                "id": "goal_fountain_gold",
+                "emit_rate": 16.0,
+                "burst_count": 18,
+                "speed_min": 40.0,
+                "speed_max": 110.0,
+                "gravity": 34.0,
+                "lifetime_frames": 36,
+                "size_px": 2.8,
+                "additive": True,
+            },
+        ]
         self.received_requests: list[dict] = []
         self.frame_index = 10
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -4451,6 +4475,15 @@ class _MockSupervisoryRpcServer:
                                     "lighting_schedule_progress_pct": 52.0,
                                     "active_emitter_count": 2,
                                 }}
+                        elif method == "list_emitter_profiles":
+                            if not self.supports_sprint3_wave_b:
+                                resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
+                            else:
+                                resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                    "ecs_attached": True,
+                                    "count": len(self.emitter_profiles),
+                                    "profiles": list(self.emitter_profiles),
+                                }}
                         elif method == "subscribe_telemetry":
                             subscribed = True
                             self.frame_index += 1
@@ -4495,14 +4528,26 @@ class _MockSupervisoryRpcServer:
                             "set_camera_override",
                             "clear_camera_override",
                             "reset_fx_scene",
+                            "trigger_particle_emitter",
                         ):
                             if self.original_rules_locked:
                                 resp = {"jsonrpc": "2.0", "id": rid, "error": {
                                     "code": -32001,
                                     "message": "Locked out in Classic Original gameplay rules mode",
                                 }}
-                            elif method in ("set_camera_override", "clear_camera_override", "reset_fx_scene") and not self.supports_sprint3_wave_b:
+                            elif method in ("set_camera_override", "clear_camera_override", "reset_fx_scene", "trigger_particle_emitter") and not self.supports_sprint3_wave_b:
                                 resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
+                            elif method == "trigger_particle_emitter":
+                                eid = str(params.get("emitter_id") or "")
+                                known = {str(pf["id"]) for pf in self.emitter_profiles}
+                                if not eid or eid not in known:
+                                    resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"Unknown emitter_id: {eid}"}}
+                                else:
+                                    self.ecs_particle_count += 24
+                                    resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                        "accepted": True,
+                                        "emitter_id": eid,
+                                    }}
                             elif method == "set_camera_override":
                                 z = float(params.get("zoom", 1.0))
                                 px = float(params.get("pan_x", 0.0))
@@ -4966,6 +5011,47 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
             self.assertAlmostEqual(u_mod["u_ball_uv"][0], 0.64, places=2)
             self.assertAlmostEqual(u_mod["chromatic_pulse"], 0.35, places=2)
             self.assertAlmostEqual(u_mod["lighting_schedule_progress_pct"], 52.0, places=1)
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint3_wave_d_emitter_profiles_and_trigger_rpc(self):
+        srv_legacy = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_wave_d=False,
+            supports_sprint3_wave_b=False,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv_legacy.port)
+            self.assertEqual(client.list_emitter_profiles(), {})
+        finally:
+            client.disconnect()
+            srv_legacy.close()
+
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_wave_d=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            client.connect("127.0.0.1", srv.port)
+            profs = client.list_emitter_profiles()
+            self.assertEqual(profs["count"], 2)
+            ids = [pf["id"] for pf in profs["profiles"]]
+            self.assertIn("gold_spark_burst", ids)
+            with self.assertRaises(studio.SupervisoryRpcError) as ctx:
+                client.trigger_particle_emitter("gold_spark_burst", x=128.0, y=120.0)
+            self.assertEqual(ctx.exception.code, -32001)
+
+            srv.original_rules_locked = False
+            trig = client.trigger_particle_emitter("gold_spark_burst", x=128.0, y=120.0, attached_player_id=10)
+            self.assertTrue(trig["accepted"])
+            self.assertEqual(trig["emitter_id"], "gold_spark_burst")
+
+            with self.assertRaises(studio.SupervisoryRpcError) as ctx2:
+                client.trigger_particle_emitter("unknown_emitter_id")
+            self.assertEqual(ctx2.exception.code, -32602)
         finally:
             client.disconnect()
             srv.close()
@@ -7448,6 +7534,66 @@ class QtSmokeTests(unittest.TestCase):
             self.assertIn("contrast=0.18", txt)
             self.assertIn("day=52%", txt)
             self.assertIn("emitters=2", txt)
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            srv.close()
+
+    def test_qt_sprint3_wave_d_emitter_trigger_deck(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+
+        # Legacy host -> emitter deck disabled cleanly
+        srv_legacy = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=False,
+            include_hot_reload=False,
+            include_wave_d=False,
+            supports_event_trace=False,
+            supports_sprint3_wave_b=False,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv_legacy.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertFalse(sw.fire_emitter_button.isEnabled())
+            self.assertFalse(sw.emitter_combo.isEnabled())
+        finally:
+            sw.disconnect_client()
+            srv_legacy.close()
+
+        # Original -> profiles populated read-only, trigger locked; Rebirth -> enabled & fires
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertEqual(sw.emitter_combo.count(), 2)
+            self.assertEqual(sw.emitter_combo.itemData(0), "gold_spark_burst")
+            self.assertFalse(sw.fire_emitter_button.isEnabled())
+
+            srv.original_rules_locked = False
+            sw.refresh_telemetry()
+            self.app.processEvents()
+            self.assertTrue(sw.emitter_combo.isEnabled())
+            self.assertTrue(sw.fire_emitter_button.isEnabled())
+            sw.emitter_combo.setCurrentIndex(1)
+            sw.fire_emitter_button.click()
+            self.app.processEvents()
+            self.assertIn("goal_fountain_gold", sw.status_label.text())
+            self.assertIn("particles=42", sw.ecs_inspector_label.text())
             self.assertEqual(window.tabs.count(), 7)
         finally:
             sw.disconnect_client()
