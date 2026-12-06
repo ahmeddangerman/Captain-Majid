@@ -429,6 +429,14 @@ def run_special_combos_differential_if_available(repo_root: pathlib.Path, build_
     return _run_optional_6502_script(repo_root, build_dir, "check_special_combos_original.py")
 
 
+def run_movement_intercept_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_movement_and_intercept_original.py")
+
+
+def run_shot_duel_timings_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_shot_and_duel_timings_original.py")
+
+
 def _resolve_editor_python(repo_root: pathlib.Path, explicit: Optional[pathlib.Path] = None) -> Optional[pathlib.Path]:
     if explicit is not None:
         resolved = explicit.resolve()
@@ -887,7 +895,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     record("24. Rebirth Showcase & Supervisory E2E", gate_rebirth_supervisory)
 
-    # 25-33. Optional 6502 Parity Suites
+    # 25-35. Optional 6502 Parity Suites
     for gate_title, gate_runner in (
         ("25. Aerial & Cancellations 6502 Parity", run_aerial_cancellations_differential_if_available),
         ("26. Subs/Fouls/XP 6502 Parity", run_subs_fouls_xp_differential_if_available),
@@ -898,6 +906,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ("31. Stamina/Fatigue/Subs 6502", run_stamina_fatigue_differential_if_available),
         ("32. ET/PK/Campaign/Pwd 6502", run_penalty_campaign_differential_if_available),
         ("33. Combos/One-Two/Aerial 6502", run_special_combos_differential_if_available),
+        ("34. Movement/Intercept/Keeper 6502", run_movement_intercept_differential_if_available),
+        ("35. Shots/Prelude/Keeper Timings 6502", run_shot_duel_timings_differential_if_available),
     ):
         t0 = time.monotonic()
         try:

@@ -4211,6 +4211,7 @@ class _MockSupervisoryRpcServer:
         self.profiler_reset_active = False
         self.dry_run_passed_count = 0
         self.dry_run_rejected_count = 0
+        self.pool_eviction_count = 0
         self.shader_tuning = {"bloom_boost": 0.0, "vignette_strength": 0.0, "grade_warmth": 0.0}
         self.active_weather = "clear"
         self.render_layers = {
@@ -4332,6 +4333,7 @@ class _MockSupervisoryRpcServer:
                 "peak_shockwaves": 0 if self.original_rules_locked else self.peak_shockwaves,
                 "peak_auras": 0 if self.original_rules_locked else self.peak_auras,
                 "total_events_dispatched": 0 if self.original_rules_locked else self.total_events_dispatched,
+                "pool_eviction_count": 0 if self.original_rules_locked else self.pool_eviction_count,
                 "fx_scene_digest": self._fx_scene_digest(),
             }
             snap["custom_shader"] = {
@@ -4925,6 +4927,7 @@ class _MockSupervisoryRpcServer:
                             "clear_custom_shader",
                             "trigger_boss_moment",
                             "set_camera_override",
+                            "set_camera_director",
                             "clear_camera_override",
                             "reset_fx_scene",
                             "trigger_particle_emitter",
@@ -4939,7 +4942,7 @@ class _MockSupervisoryRpcServer:
                                     "code": -32001,
                                     "message": "Locked out in Classic Original gameplay rules mode",
                                 }}
-                            elif method in ("set_camera_override", "clear_camera_override", "reset_fx_scene", "trigger_particle_emitter", "trigger_emitter", "set_pitch_zone", "clear_pitch_zones", "set_render_layers", "reset_profiler_metrics") and not self.supports_sprint3_wave_b:
+                            elif method in ("set_camera_override", "set_camera_director", "clear_camera_override", "reset_fx_scene", "trigger_particle_emitter", "trigger_emitter", "set_pitch_zone", "clear_pitch_zones", "set_render_layers", "reset_profiler_metrics") and not self.supports_sprint3_wave_b:
                                 resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
                             elif method == "set_pitch_zone":
                                 zid = str(params.get("id") or "")
@@ -5005,7 +5008,11 @@ class _MockSupervisoryRpcServer:
                                             "intensity": eff_int,
                                         }}
                                     else:
-                                        self.ecs_particle_count += max(1, int(round(24 * eff_int)))
+                                        burst = max(1, int(round(24 * eff_int)))
+                                        self.ecs_particle_count += burst
+                                        if self.ecs_particle_count > 96:
+                                            self.pool_eviction_count += self.ecs_particle_count - 96
+                                            self.ecs_particle_count = 96
                                         resp = {"jsonrpc": "2.0", "id": rid, "result": {
                                             "accepted": True,
                                             "id": eid,
@@ -5045,23 +5052,52 @@ class _MockSupervisoryRpcServer:
                                         }}
                                     else:
                                         resp = {"jsonrpc": "2.0", "id": rid, "result": {"accepted": True}}
-                            elif method == "set_camera_override":
-                                z = float(params.get("zoom", 1.0))
-                                px = float(params.get("pan_x", 0.0))
-                                py = float(params.get("pan_y", 0.0))
-                                if not (0.85 <= z <= 1.50 and -64.0 <= px <= 64.0 and -64.0 <= py <= 64.0):
-                                    resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "Invalid camera override parameters"}}
+                            elif method in ("set_camera_override", "set_camera_director"):
+                                import math
+                                if "dry_run" in params and not isinstance(params.get("dry_run"), bool):
+                                    self.dry_run_rejected_count += 1
+                                    resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"{method} dry_run must be a boolean"}}
                                 else:
-                                    self.camera_override_active = True
-                                    self.camera_zoom = z
-                                    self.camera_pan_x = px
-                                    self.camera_pan_y = py
-                                    resp = {"jsonrpc": "2.0", "id": rid, "result": {
-                                        "accepted": True,
-                                        "zoom": z,
-                                        "pan_x": px,
-                                        "pan_y": py,
-                                    }}
+                                    is_dry_run = bool(params.get("dry_run", False))
+                                    has_z = "zoom" in params
+                                    has_cz = "camera_zoom" in params
+                                    z_raw = params.get("camera_zoom" if has_cz else "zoom", 1.0)
+                                    px_raw = params.get("pan_x", 0.0)
+                                    py_raw = params.get("pan_y", 0.0)
+                                    unknown_cam = set(params.keys()) - {"zoom", "camera_zoom", "pan_x", "pan_y", "dry_run"}
+                                    cam_ok = (
+                                        not unknown_cam
+                                        and not (has_z and has_cz)
+                                        and not any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)) for v in (z_raw, px_raw, py_raw))
+                                        and 0.85 <= float(z_raw) <= 1.50
+                                        and -64.0 <= float(px_raw) <= 64.0
+                                        and -64.0 <= float(py_raw) <= 64.0
+                                    )
+                                    if not cam_ok:
+                                        if is_dry_run or "dry_run" in params:
+                                            self.dry_run_rejected_count += 1
+                                        resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"Invalid {method} parameters"}}
+                                    elif is_dry_run:
+                                        self.dry_run_passed_count += 1
+                                        resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                            "ok": True,
+                                            "accepted": False,
+                                            "dry_run": True,
+                                            "zoom": float(z_raw),
+                                            "pan_x": float(px_raw),
+                                            "pan_y": float(py_raw),
+                                        }}
+                                    else:
+                                        self.camera_override_active = True
+                                        self.camera_zoom = float(z_raw)
+                                        self.camera_pan_x = float(px_raw)
+                                        self.camera_pan_y = float(py_raw)
+                                        resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                            "accepted": True,
+                                            "zoom": self.camera_zoom,
+                                            "pan_x": self.camera_pan_x,
+                                            "pan_y": self.camera_pan_y,
+                                        }}
                             elif method == "clear_camera_override":
                                 self.camera_override_active = False
                                 self.camera_zoom = 1.0
@@ -5249,6 +5285,7 @@ class _MockSupervisoryRpcServer:
                                     self.peak_shockwaves = 0
                                     self.peak_auras = 0
                                     self.total_events_dispatched = 0
+                                    self.pool_eviction_count = 0
                                     self.profiler_reset_active = True
                                     resp = {"jsonrpc": "2.0", "id": rid, "result": {
                                         "accepted": True,
@@ -9844,6 +9881,96 @@ class QtSmokeTests(unittest.TestCase):
             self.assertEqual(sw.bloom_boost_spin.value(), 0.0)
             self.assertEqual(sw.replay_min_frame_spin.value(), -1)
             self.assertEqual(sw.replay_kind_combo.currentData(), "all")
+            srv.close()
+
+    def test_qt_sprint7_wave_d_pool_eviction_telemetry_and_camera_bounds(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+
+        # Classic Original mode -> set_camera_director lockout & pool_eviction_count=0
+        srv_orig = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client_orig = studio.LiveEngineSupervisorClient()
+        try:
+            client_orig.connect("127.0.0.1", srv_orig.port)
+            self.assertEqual(client_orig.get_telemetry()["arena_telemetry"]["pool_eviction_count"], 0)
+            for fn in (
+                lambda: client_orig.set_camera_director(camera_zoom=1.2, pan_x=8.0),
+                lambda: client_orig.set_camera_director(camera_zoom=1.2, dry_run=True),
+            ):
+                with self.assertRaises(studio.SupervisoryRpcError) as lock_ctx:
+                    fn()
+                self.assertTrue(lock_ctx.exception.is_original_locked_out)
+        finally:
+            client_orig.disconnect()
+            srv_orig.close()
+
+        # Modern Rebirth host -> evict= telemetry, reset_profiler clears evict, & camera bounds/dry_run
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            self.app.processEvents()
+
+            self.assertIn("evict=0", sw.arena_budget_label.text())
+            sw.emitter_combo.setCurrentIndex(1)
+            sw.emitter_intensity_spin.setValue(2.0)
+            for _ in range(3):
+                sw.fire_selected_emitter()
+            sw.refresh_telemetry()
+            self.app.processEvents()
+            self.assertGreater(srv.pool_eviction_count, 0)
+            self.assertIn(f"evict={srv.pool_eviction_count}", sw.arena_budget_label.text())
+
+            sw.reset_profiler_button.click()
+            self.app.processEvents()
+            self.assertEqual(srv.pool_eviction_count, 0)
+            self.assertIn("evict=0", sw.arena_budget_label.text())
+
+            # Camera-Director dry_run & invalid zoom/pan rejections leave live camera untouched
+            digest0 = srv._fx_scene_digest()
+            sw.dry_run_fx_toggle.setChecked(True)
+            sw.camera_zoom_spin.setValue(1.30)
+            sw.camera_pan_x_spin.setValue(16.0)
+            dr_cam = sw.apply_camera_override()
+            self.assertTrue(dr_cam and dr_cam["dry_run"])
+            self.assertEqual(srv._fx_scene_digest(), digest0)
+            self.assertFalse(srv.camera_override_active)
+            self.assertIn("Dry-Run CameraDirector PASS", sw.dry_run_status_label.text())
+
+            for bad_fn in (
+                lambda: sw.client.set_camera_director(camera_zoom=2.5, dry_run=True),
+                lambda: sw.client.set_camera_director(camera_zoom=1.1, pan_x=128.0, dry_run=True),
+            ):
+                with self.assertRaises(studio.SupervisoryRpcError) as bad_cam:
+                    bad_fn()
+                self.assertEqual(bad_cam.exception.code, -32602)
+            self.assertEqual(srv._fx_scene_digest(), digest0)
+
+            sw.dry_run_fx_toggle.setChecked(False)
+            live_cam = sw.client.set_camera_director(camera_zoom=1.30, pan_x=16.0, pan_y=-8.0)
+            self.assertTrue(live_cam["accepted"])
+            self.assertAlmostEqual(srv.camera_zoom, 1.30, places=2)
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
             srv.close()
 
 

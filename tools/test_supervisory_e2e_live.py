@@ -474,6 +474,8 @@ def verify_live_host(
             ("trigger_emitter_dry_run_original_lockout", lambda: client.trigger_emitter("gold_spark_burst", x=128.0, y=120.0, intensity=1.5, dry_run=True)),
             ("shader_uniforms_original_lockout", lambda: client.set_shader_uniforms(bloom_boost=0.8)),
             ("shader_uniforms_dry_run_original_lockout", lambda: client.set_shader_uniforms(bloom_boost=0.8, dry_run=True)),
+            ("camera_director_original_lockout", lambda: client.set_camera_director(camera_zoom=1.2, pan_x=8.0)),
+            ("camera_director_dry_run_original_lockout", lambda: client.set_camera_director(camera_zoom=1.2, pan_x=8.0, dry_run=True)),
         ):
             locked_ok = True
             try:
@@ -1289,6 +1291,44 @@ def verify_live_host(
 
             client_sc.reset_fx_scene()
             results["shader_uniforms_and_replay_filter_verified"] = True
+
+            # Sprint 7 Wave D: arena_telemetry.pool_eviction_count saturation/reset + set_camera_director bounds
+            if "pool_eviction_count" not in ((client_sc.get_telemetry().get("arena_telemetry") or {})):
+                raise AssertionError(f"{exe_path.name} missing arena_telemetry.pool_eviction_count")
+            client_sc.reset_profiler_metrics()
+            for _ in range(36):
+                client_sc.trigger_emitter("goal_fountain_gold", x=128.0, y=112.0, intensity=2.0)
+            ev_sat = int(((client_sc.get_telemetry().get("arena_telemetry") or {}).get("pool_eviction_count", 0)))
+            if ev_sat <= 0:
+                raise AssertionError(f"{exe_path.name} expected pool_eviction_count > 0 after pool saturation, got {ev_sat}")
+            client_sc.reset_fx_scene()
+            client_sc.reset_profiler_metrics()
+            ev_rst = int(((client_sc.get_telemetry().get("arena_telemetry") or {}).get("pool_eviction_count", -1)))
+            if ev_rst != 0:
+                raise AssertionError(f"{exe_path.name} expected pool_eviction_count == 0 after reset_profiler_metrics, got {ev_rst}")
+
+            digest_c0 = str(client_sc.get_ecs_entity_summary().get("fx_scene_digest") or "")
+            cam_dr = client_sc.set_camera_director(camera_zoom=1.25, pan_x=12.0, pan_y=-8.0, dry_run=True)
+            if not cam_dr.get("dry_run") or cam_dr.get("accepted") is not False:
+                raise AssertionError(f"{exe_path.name} set_camera_director(dry_run=True) unexpected: {cam_dr}")
+            if str(client_sc.get_ecs_entity_summary().get("fx_scene_digest") or "") != digest_c0:
+                raise AssertionError(f"{exe_path.name} set_camera_director(dry_run=True) mutated fx_scene_digest")
+            for bad_cam_label, bad_cam_fn in (
+                ("out_of_range_zoom", lambda: client_sc.set_camera_director(camera_zoom=2.5, dry_run=True)),
+                ("out_of_range_pan_x", lambda: client_sc.set_camera_director(camera_zoom=1.1, pan_x=128.0, dry_run=True)),
+            ):
+                try:
+                    bad_cam_fn()
+                except studio.SupervisoryRpcError as exc:
+                    if exc.code != -32602:
+                        raise AssertionError(f"{exe_path.name} {bad_cam_label} expected -32602, got {exc}") from exc
+                else:
+                    raise AssertionError(f"{exe_path.name} accepted invalid {bad_cam_label}")
+            cam_live = client_sc.set_camera_director(camera_zoom=1.25, pan_x=12.0, pan_y=-8.0)
+            if not cam_live.get("accepted") or abs(float(cam_live.get("zoom", 0.0)) - 1.25) > 1e-3:
+                raise AssertionError(f"{exe_path.name} live set_camera_director failed: {cam_live}")
+            client_sc.reset_fx_scene()
+            results["pool_eviction_and_camera_director_verified"] = True
             results["universal_dry_run_and_emitter_overrides_verified"] = True
             results["dry_run_counters_verified"] = True
             results["dry_run_validation_supported"] = True
@@ -1737,6 +1777,8 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             "check_stamina_and_fatigue_original.py",
             "check_penalty_and_campaign_original.py",
             "check_special_combos_original.py",
+            "check_movement_and_intercept_original.py",
+            "check_shot_and_duel_timings_original.py",
         ):
             proc = subprocess.run(
                 [sys.executable, str(REPO_ROOT / "tools" / script_name), "--rom", str(missing_rom)],
@@ -2070,6 +2112,41 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             with self.assertRaises(studio.SupervisoryRpcError) as bad_rfx:
                 client.export_replay_fx(min_frame=40, max_frame=10)
             self.assertEqual(bad_rfx.exception.code, -32602)
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint7_wave_d_pool_eviction_and_camera_director_bounds_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            self.assertEqual(client.get_telemetry()["arena_telemetry"]["pool_eviction_count"], 0)
+            for _ in range(3):
+                client.trigger_emitter("goal_fountain_gold", x=128.0, y=112.0, intensity=2.0)
+            self.assertGreater(client.get_telemetry()["arena_telemetry"]["pool_eviction_count"], 0)
+            client.reset_profiler_metrics()
+            self.assertEqual(client.get_telemetry()["arena_telemetry"]["pool_eviction_count"], 0)
+
+            d0 = client.get_ecs_entity_summary()["fx_scene_digest"]
+            dr = client.set_camera_director(camera_zoom=1.25, pan_x=12.0, pan_y=-8.0, dry_run=True)
+            self.assertTrue(dr["dry_run"])
+            self.assertEqual(client.get_ecs_entity_summary()["fx_scene_digest"], d0)
+            with self.assertRaises(studio.SupervisoryRpcError) as bad_cam:
+                client.set_camera_director(camera_zoom=2.5, dry_run=True)
+            self.assertEqual(bad_cam.exception.code, -32602)
+            live = client.set_camera_director(camera_zoom=1.25, pan_x=12.0, pan_y=-8.0)
+            self.assertTrue(live["accepted"])
+            self.assertNotEqual(client.get_ecs_entity_summary()["fx_scene_digest"], d0)
         finally:
             client.disconnect()
             srv.close()

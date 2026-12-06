@@ -16027,21 +16027,66 @@ class LiveEngineSupervisorClient:
                 return {}
             raise
 
+    def _call_camera_override(
+        self,
+        method: str,
+        *,
+        zoom: float | None = 1.0,
+        camera_zoom: float | None = None,
+        pan_x: float = 0.0,
+        pan_y: float = 0.0,
+        dry_run: bool | None = None,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {
+            "pan_x": float(pan_x),
+            "pan_y": float(pan_y),
+        }
+        if camera_zoom is not None:
+            params["camera_zoom"] = float(camera_zoom)
+        elif zoom is not None:
+            params["zoom"] = float(zoom)
+        if dry_run is not None:
+            params["dry_run"] = bool(dry_run)
+        return self.call(method, params, timeout=timeout)
+
     def set_camera_override(
         self,
         *,
         zoom: float = 1.0,
+        camera_zoom: float | None = None,
         pan_x: float = 0.0,
         pan_y: float = 0.0,
+        dry_run: bool | None = None,
         timeout: float = 1.5,
     ) -> dict[str, Any]:
-        return self.call(
+        return self._call_camera_override(
             "set_camera_override",
-            {
-                "zoom": float(zoom),
-                "pan_x": float(pan_x),
-                "pan_y": float(pan_y),
-            },
+            zoom=zoom,
+            camera_zoom=camera_zoom,
+            pan_x=pan_x,
+            pan_y=pan_y,
+            dry_run=dry_run,
+            timeout=timeout,
+        )
+
+    def set_camera_director(
+        self,
+        *,
+        zoom: float | None = None,
+        camera_zoom: float | None = 1.0,
+        pan_x: float = 0.0,
+        pan_y: float = 0.0,
+        dry_run: bool | None = None,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        return self._call_camera_override(
+            "set_camera_director",
+            zoom=zoom,
+            camera_zoom=camera_zoom if zoom is None else None,
+            pan_x=pan_x,
+            pan_y=pan_y,
+            dry_run=dry_run,
             timeout=timeout,
         )
 
@@ -25456,9 +25501,14 @@ def _qt_types():
 
             ab = snap.get("arena_telemetry") if isinstance(snap.get("arena_telemetry"), dict) else None
             if ab is not None:
+                evict_txt = (
+                    f" | evict={int(ab.get('pool_eviction_count', 0) or 0)}"
+                    if "pool_eviction_count" in ab
+                    else ""
+                )
                 self.arena_budget_label.setText(
                     f"ArenaBudget: scratch_peak={ab.get('scratch_peak_bytes', 0)}/{ab.get('scratch_capacity_bytes', 0)} B | "
-                    f"overflows={ab.get('overflow_count', 0)} | >16.7ms={ab.get('frame_budget_overrun_count', 0)}"
+                    f"overflows={ab.get('overflow_count', 0)} | >16.7ms={ab.get('frame_budget_overrun_count', 0)}{evict_txt}"
                 )
             else:
                 self.arena_budget_label.setText("ArenaBudget: - (legacy telemetry)")
@@ -26431,15 +26481,20 @@ def _qt_types():
                 self.refresh_telemetry()
             return res
 
-        def apply_camera_override(self) -> dict[str, Any] | None:
+        def apply_camera_override(self, *, dry_run: bool | None = None) -> dict[str, Any] | None:
+            eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
             res = self._run_mutation(
                 "set_camera_override",
                 lambda: self.client.set_camera_override(
                     zoom=self.camera_zoom_spin.value(),
                     pan_x=self.camera_pan_x_spin.value(),
                     pan_y=self.camera_pan_y_spin.value(),
+                    dry_run=True if eff_dry else None,
                 ),
             )
+            if eff_dry:
+                self._record_universal_dry_run_result("CameraDirector", res)
+                return res
             if res is not None:
                 self.refresh_scene_inspector()
             return res
