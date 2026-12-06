@@ -837,6 +837,7 @@ bool SoftwareRenderBackend::execute_base_geometry_only(const RenderCommandList& 
     });
     post_surface_active_ = false;
     last_perspective_camera_ = RenderPerspectiveCameraSpec{};
+    last_hd2d_shadow_count_ = 0u;
     return true;
 }
 
@@ -891,6 +892,7 @@ bool SoftwareRenderBackend::execute_base_geometry_sorted_hd2d(
         insertion_sort_hd2d_sprites(sprite_ptr, sprite_count);
     }
 
+    std::size_t total_shadows = 0u;
     if (need_shadows) {
         for (std::size_t i = 0u; i < sprite_count; ++i) {
             const RenderBillboardShadowSpec sh = compute_hd2d_billboard_shadow(
@@ -899,6 +901,9 @@ bool SoftwareRenderBackend::execute_base_geometry_sorted_hd2d(
                 cam,
                 cam_x,
                 cam_y);
+            if (total_shadows < kMaxGpuBillboardShadows) {
+                ++total_shadows;
+            }
             if (out_shadows != nullptr && out_shadow_count < max_shadows) {
                 out_shadows[out_shadow_count++] = sh;
             }
@@ -914,6 +919,7 @@ bool SoftwareRenderBackend::execute_base_geometry_sorted_hd2d(
 
     post_surface_active_ = false;
     last_perspective_camera_ = cam;
+    last_hd2d_shadow_count_ = total_shadows;
     return true;
 }
 
@@ -946,6 +952,8 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
             sw_shadows.size(),
             sw_shadow_count,
             true);
+    } else {
+        last_hd2d_shadow_count_ = 0u;
     }
 
     std::vector<RenderPointLightPayload> lights;

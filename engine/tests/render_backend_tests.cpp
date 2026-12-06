@@ -1378,8 +1378,46 @@ void test_real_hardware_gpu_opengl33_if_available() {
             check(overlap_flat.g > overlap_flat.r &&
                   overlap_sorted.r > overlap_sorted.g &&
                   foot_ground_sh.g < foot_ground_flat.g &&
-                  gpu.present_surface()->pixels == px_flat,
+                  gpu.present_surface()->pixels == px_flat &&
+                  gpu.last_hd2d_shadow_count() == 0u,
                 "real GPU enforces Y-depth occlusion when tilted, darkens feet contact shadows, and restores bit-identical classic_flat");
+
+            // Sprint 16 Wave B: Live GL 3.3 Core Bloom/Vignette/CRT preset + HD-2D shadow/DoF co-existence & shadow count.
+            const RenderPerspectiveCameraSpec cam_diorama = make_hd2d_camera_preset(Hd2dCameraPresetId::hd2d_diorama);
+            ClassicShaderPreset bloom_crt = builtin_classic_shader_preset(ClassicShaderPresetId::crt_aperture_grille);
+            bloom_crt.bloom_strength = 0.65f;
+            bloom_crt.vignette_strength = 0.35f;
+            check(gpu.set_shader_preset(bloom_crt),
+                "real GPU switches to crt_aperture_grille + bloom/vignette cleanly");
+            scratch.begin_frame();
+            RenderCommandList cmds_bloom_hd(scratch);
+            build_overlap_scene(cmds_bloom_hd, &cam_diorama);
+            check(gpu.execute(cmds_bloom_hd) &&
+                  gpu.last_gl_error() == 0u &&
+                  gpu.last_hd2d_shadow_count() == 3u &&
+                  gpu.present_surface()->pixels != px_flat,
+                "real GPU composes crt_aperture_grille bloom/vignette + HD-2D diorama DoF/fog/ground shadows with exact shadow count");
+
+            check(gpu.set_shader_preset(builtin_classic_shader_preset(ClassicShaderPresetId::crt_scanlines)),
+                "real GPU switches to crt_scanlines cleanly");
+            scratch.begin_frame();
+            RenderCommandList cmds_crt_hd(scratch);
+            build_overlap_scene(cmds_crt_hd, &cam_diorama);
+            check(gpu.execute(cmds_crt_hd) &&
+                  gpu.last_gl_error() == 0u &&
+                  gpu.last_hd2d_shadow_count() == 3u,
+                "real GPU composes crt_scanlines + HD-2D diorama DoF/fog/ground shadows cleanly");
+
+            check(gpu.set_shader_preset(builtin_classic_shader_preset(ClassicShaderPresetId::crt_scanlines)),
+                "real GPU restores prior crt_scanlines preset cleanly");
+            scratch.begin_frame();
+            RenderCommandList cmds_back_flat(scratch);
+            build_overlap_scene(cmds_back_flat, nullptr);
+            check(gpu.execute(cmds_back_flat) &&
+                  gpu.last_gl_error() == 0u &&
+                  gpu.last_hd2d_shadow_count() == 0u &&
+                  gpu.present_surface()->pixels == px_flat,
+                "real GPU restores crt_scanlines + classic_flat with 0 shadows and byte-identical pixels");
         }
 
         std::cout << "[GPU_GL33_PASS] " << gpu.capabilities().diagnostic << "\n";
@@ -1776,6 +1814,54 @@ void test_sprint16_wave_a_billboard_shadow_and_y_depth_order() {
     scratch.end_frame();
 }
 
+void test_sprint16_wave_b_shadow_count_and_shader_coexistence() {
+    auto sw = std::make_unique<SoftwareRenderBackend>();
+    auto gl_fallback = std::make_unique<OpenGl33RenderBackend>();
+    check(sw->initialize(128, 128, ClassicPixelFormat::rgba8888) &&
+          gl_fallback->initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "Sprint 16 B backends initialize cleanly");
+    check(sw->set_shader_preset(builtin_classic_shader_preset(ClassicShaderPresetId::crt_aperture_grille)) &&
+          gl_fallback->set_shader_preset(builtin_classic_shader_preset(ClassicShaderPresetId::crt_scanlines)),
+        "Sprint 16 B presets apply cleanly");
+
+    FrameScratchArena scratch(64u * 1024u);
+    scratch.begin_frame();
+    RenderCommandList cmds_flat(scratch);
+    cmds_flat.push_clear(ClassicRgbaColor{40u, 110u, 50u, 255u});
+    cmds_flat.push_sprite_quad(RenderSpriteQuadPayload{
+        48.0f, 80.0f, 14.0f, 14.0f, 7.0f, 7.0f, 1u, ClassicRgbaColor{220u, 40u, 40u, 255u}, 0u, false, false}, 2u);
+    check(sw->execute(cmds_flat) && gl_fallback->execute(cmds_flat) &&
+          sw->last_hd2d_shadow_count() == 0u &&
+          gl_fallback->last_hd2d_shadow_count() == 0u,
+        "classic_flat reports last_hd2d_shadow_count() == 0 across SW & GL33");
+    scratch.end_frame();
+
+    const RenderPerspectiveCameraSpec diorama = make_hd2d_camera_preset(Hd2dCameraPresetId::hd2d_diorama);
+    scratch.begin_frame();
+    RenderCommandList cmds_hd(scratch);
+    cmds_hd.push_clear(ClassicRgbaColor{40u, 110u, 50u, 255u});
+    cmds_hd.push_perspective_camera(diorama);
+    for (int i = 0; i < 30; ++i) {
+        cmds_hd.push_sprite_quad(RenderSpriteQuadPayload{
+            20.0f + static_cast<float>(i * 3), 80.0f, 10.0f, 10.0f, 5.0f, 5.0f,
+            static_cast<std::uint32_t>(i + 1), ClassicRgbaColor{220u, 200u, 40u, 255u}, 0u, false, false}, 2u);
+    }
+    check(sw->execute(cmds_hd) && gl_fallback->execute(cmds_hd) &&
+          sw->last_hd2d_shadow_count() == kMaxGpuBillboardShadows &&
+          gl_fallback->last_hd2d_shadow_count() == kMaxGpuBillboardShadows,
+        "HD-2D diorama caps last_hd2d_shadow_count() at kMaxGpuBillboardShadows (24) cleanly");
+    scratch.end_frame();
+
+    scratch.begin_frame();
+    RenderCommandList cmds_clear(scratch);
+    cmds_clear.push_clear(ClassicRgbaColor{40u, 110u, 50u, 255u});
+    check(sw->execute(cmds_clear) && gl_fallback->execute(cmds_clear) &&
+          sw->last_hd2d_shadow_count() == 0u &&
+          gl_fallback->last_hd2d_shadow_count() == 0u,
+        "restoring classic_flat resets last_hd2d_shadow_count() to 0");
+    scratch.end_frame();
+}
+
 } // namespace
 
 int main() {
@@ -1789,6 +1875,7 @@ int main() {
         test_sprint14_wave_a_sw_gl33_shader_morph_and_ambient_rig_parity();
         test_sprint14_wave_d_hd2d_camera_command_2d_identity_and_gl33_parity();
         test_sprint16_wave_a_billboard_shadow_and_y_depth_order();
+        test_sprint16_wave_b_shadow_count_and_shader_coexistence();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

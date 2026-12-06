@@ -857,6 +857,7 @@ public:
         Hd2dCameraPresetId preset_id,
         bool allow_rebirth_fx,
         std::uint32_t morph_frames = 0u) noexcept;
+    std::size_t active_hd2d_shadow_count() const noexcept;
     void reset_hd2d_camera() noexcept {
         hd2d_camera_ = RenderPerspectiveCameraSpec{};
         hd2d_camera_morph_ = Hd2dCameraMorphState{};

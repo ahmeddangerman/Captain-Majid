@@ -1162,6 +1162,40 @@ void test_sprint16_wave_a_hd2d_preset_persistence_and_lockout() {
         "Classic Original (!allow_rebirth_fx) restores classic_flat and zeroes HD-2D camera");
 }
 
+void test_sprint16_wave_b_shadow_count_diagnostic_and_lockout() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    for (EntityId id = 1u; id <= 4u; ++id) {
+        ecs->transforms().upsert(id, Transform2D{32.0f * static_cast<float>(id), 100.0f, 1.0f, 1.0f, 0.0f, 2u});
+        ecs->sprites().upsert(id, SpriteQuad{id, 12.0f, 14.0f, 6.0f, 7.0f, 0xFFFFFFFFu, 0u, false, false, true});
+    }
+    ecs->transforms().upsert(5u, Transform2D{200.0f, 100.0f, 1.0f, 1.0f, 0.0f, 2u});
+    ecs->sprites().upsert(5u, SpriteQuad{5u, 12.0f, 14.0f, 6.0f, 7.0f, 0xFFFFFFFFu, 0u, false, false, false});
+
+    check(ecs->active_hd2d_shadow_count() == 0u,
+        "classic_flat reports 0 active HD-2D billboard shadows");
+
+    ecs->set_hd2d_camera_preset(Hd2dCameraPresetId::hd2d_diorama, true);
+    check(ecs->active_hd2d_shadow_count() == 4u,
+        "active hd2d_diorama counts only visible transformed sprites (4)");
+
+    for (EntityId id = 6u; id <= 32u; ++id) {
+        ecs->transforms().upsert(id, Transform2D{64.0f, 120.0f, 1.0f, 1.0f, 0.0f, 2u});
+        ecs->sprites().upsert(id, SpriteQuad{id, 12.0f, 14.0f, 6.0f, 7.0f, 0xFFFFFFFFu, 0u, false, false, true});
+    }
+    check(ecs->active_hd2d_shadow_count() == 24u,
+        "active_hd2d_shadow_count caps cleanly at kMaxGpuBillboardShadows (24)");
+
+    ecs->reset_hd2d_camera();
+    check(ecs->active_hd2d_shadow_count() == 0u,
+        "reset_hd2d_camera restores active_hd2d_shadow_count to 0");
+
+    ecs->set_hd2d_camera_preset(Hd2dCameraPresetId::hd2d_night_rain, true);
+    MatchRuntimeState st{};
+    ecs->sync_from_simulation(st, {}, 1.0f / 60.0f, false);
+    check(ecs->active_hd2d_shadow_count() == 0u,
+        "Classic Original (!allow_rebirth_fx) zeroes active_hd2d_shadow_count");
+}
+
 } // namespace
 
 int main() {
@@ -1184,6 +1218,7 @@ int main() {
         test_sprint14_wave_d_hd2d_camera_pod_seam_and_lockout();
         test_sprint15_wave_d_hd2d_presets_and_morph_pod_abi();
         test_sprint16_wave_a_hd2d_preset_persistence_and_lockout();
+        test_sprint16_wave_b_shadow_count_diagnostic_and_lockout();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

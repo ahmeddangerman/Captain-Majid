@@ -608,6 +608,13 @@ std::string serialize_telemetry_snapshot_json(
         ? Hd2dCameraMorphSummary{}
         : ((external_ecs != nullptr) ? external_ecs->hd2d_camera_morph_summary() : s.hd2d_camera_morph);
     snap += ",\"hd2d_camera_morph\":" + serialize_hd2d_camera_morph_summary(hd2dm, original_rules_locked);
+    const std::uint32_t shadow_cnt =
+        (original_rules_locked || hd2d.ground_shadow_strength <= 0.0001f)
+            ? 0u
+            : ((external_ecs != nullptr && s.hd2d_shadow_count == 0u)
+                   ? static_cast<std::uint32_t>(external_ecs->active_hd2d_shadow_count())
+                   : s.hd2d_shadow_count);
+    snap += ",\"hd2d_shadow_count\":" + std::to_string(shadow_cnt);
     snap += "}";
     return snap;
 }
@@ -949,7 +956,8 @@ std::string format_get_ecs_entity_summary_result(
     const RenderPerspectiveCameraSpec& latest_hd2d_camera,
     Hd2dCameraPresetId latest_hd2d_camera_preset,
     bool latest_hd2d_camera_preset_custom,
-    const Hd2dCameraMorphSummary& latest_hd2d_camera_morph) {
+    const Hd2dCameraMorphSummary& latest_hd2d_camera_morph,
+    std::uint32_t latest_hd2d_shadow_count) {
     PresentationEcsEntitySummary summary{};
     std::array<char, 17> digest_hex{};
     if (!original_rules_locked && external_ecs != nullptr) {
@@ -1098,6 +1106,13 @@ std::string format_get_ecs_entity_summary_result(
         : ((external_ecs != nullptr) ? external_ecs->hd2d_camera_morph_summary() : latest_hd2d_camera_morph);
     res += ",\"hd2d_camera_morph\":" +
         serialize_hd2d_camera_morph_summary(hd2d_morph_summary, original_rules_locked);
+    const std::uint32_t shadow_summary_cnt =
+        (original_rules_locked || hd2d_summary.ground_shadow_strength <= 0.0001f)
+            ? 0u
+            : ((external_ecs != nullptr && latest_hd2d_shadow_count == 0u)
+                   ? static_cast<std::uint32_t>(external_ecs->active_hd2d_shadow_count())
+                   : latest_hd2d_shadow_count);
+    res += ",\"hd2d_shadow_count\":" + std::to_string(shadow_summary_cnt);
     const agy::BossScriptHooksTelemetry sh_summary = original_rules_locked
         ? agy::BossScriptHooksTelemetry{}
         : ((external_dispatcher != nullptr) ? external_dispatcher->telemetry() : latest_script_hooks);
@@ -1245,6 +1260,8 @@ bool rules_differ(
              (float_differs(a.shader_uniforms.bloom_boost, b.shader_uniforms.bloom_boost) ||
               float_differs(a.shader_uniforms.vignette_strength, b.shader_uniforms.vignette_strength) ||
               float_differs(a.shader_uniforms.grade_warmth, b.shader_uniforms.grade_warmth))) ||
+            a.has_hd2d_preset != b.has_hd2d_preset ||
+            (a.has_hd2d_preset && a.hd2d_camera_preset != b.hd2d_camera_preset) ||
             a.has_hd2d_camera != b.has_hd2d_camera ||
             (a.has_hd2d_camera && hd2d_cameras_differ(a.hd2d_camera, b.hd2d_camera))) {
             return true;
@@ -1309,6 +1326,8 @@ bool zones_differ(
              (float_differs(za.shader_uniforms.bloom_boost, zb.shader_uniforms.bloom_boost) ||
               float_differs(za.shader_uniforms.vignette_strength, zb.shader_uniforms.vignette_strength) ||
               float_differs(za.shader_uniforms.grade_warmth, zb.shader_uniforms.grade_warmth))) ||
+            za.has_hd2d_preset != zb.has_hd2d_preset ||
+            (za.has_hd2d_preset && za.hd2d_camera_preset != zb.hd2d_camera_preset) ||
             za.has_hd2d_camera != zb.has_hd2d_camera ||
             (za.has_hd2d_camera && hd2d_cameras_differ(za.hd2d_camera, zb.hd2d_camera))) {
             return true;
@@ -2596,6 +2615,14 @@ SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
     snap.hd2d_camera_morph = original_rules_locked
         ? Hd2dCameraMorphSummary{}
         : ecs.hd2d_camera_morph_summary();
+    if (original_rules_locked || snap.hd2d_camera.ground_shadow_strength <= 0.0001f) {
+        snap.hd2d_shadow_count = 0u;
+    } else if (backend != nullptr && backend->last_hd2d_shadow_count() > 0u) {
+        snap.hd2d_shadow_count = static_cast<std::uint32_t>(
+            (std::min)(backend->last_hd2d_shadow_count(), kMaxGpuBillboardShadows));
+    } else {
+        snap.hd2d_shadow_count = static_cast<std::uint32_t>(ecs.active_hd2d_shadow_count());
+    }
     return snap;
 }
 
@@ -3735,7 +3762,8 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             latest_telemetry.hd2d_camera,
             latest_telemetry.hd2d_camera_preset,
             latest_telemetry.hd2d_camera_preset_custom,
-            latest_telemetry.hd2d_camera_morph);
+            latest_telemetry.hd2d_camera_morph,
+            latest_telemetry.hd2d_shadow_count);
         return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
     }
 
@@ -3871,6 +3899,13 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             res += ",\"cooldown_frames\":" + std::to_string(z.cooldown_frames);
             res += ",\"archetype\":" + json_escape(agy::boss_moment_archetype_name(z.archetype));
             res += ",\"emitter_id\":" + json_escape(std::string_view(z.emitter_id.data()));
+            if (z.has_hd2d_preset) {
+                res += ",\"hd2d_camera_preset\":" +
+                    json_escape(hd2d_camera_preset_name(z.hd2d_camera_preset));
+            }
+            if (z.hd2d_morph_frames > 0u) {
+                res += ",\"hd2d_morph_frames\":" + std::to_string(z.hd2d_morph_frames);
+            }
             res += ",\"enabled\":" + std::string(z.enabled ? "true" : "false");
             res += "}";
         }
@@ -4593,6 +4628,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         latest_telemetry.hd2d_camera_preset = Hd2dCameraPresetId::classic_flat;
         latest_telemetry.hd2d_camera_preset_custom = false;
         latest_telemetry.hd2d_camera_morph = Hd2dCameraMorphSummary{};
+        latest_telemetry.hd2d_shadow_count = 0u;
 
         SupervisoryCommand cmd;
         cmd.kind = SupervisoryCommandKind::reset_fx_scene;
@@ -4665,6 +4701,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
                 kv.first != "hd2d_morph_frames" &&
                 kv.first != "shader_uniforms" &&
                 kv.first != "hd2d_camera" &&
+                kv.first != "hd2d_camera_preset" &&
                 kv.first != "dry_run") {
                 return fail_zone("Unknown " + method + " parameter: " + kv.first);
             }
@@ -4766,14 +4803,44 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
                 z.has_shader_uniforms = true;
             }
         }
+        if (const ClassicJsonValue* hp_val = params->find("hd2d_camera_preset")) {
+            if (hp_val->type != ClassicJsonType::null_value) {
+                if (hp_val->type != ClassicJsonType::string ||
+                    !parse_hd2d_camera_preset(hp_val->string_value, z.hd2d_camera_preset)) {
+                    return fail_zone(
+                        "set_pitch_zone invalid hd2d_camera_preset (expected classic_flat|hd2d_diorama|hd2d_broadcast|hd2d_duel_closeup|hd2d_night_rain)");
+                }
+                z.has_hd2d_preset = true;
+                z.hd2d_camera = make_hd2d_camera_preset(z.hd2d_camera_preset);
+                z.has_hd2d_camera = true;
+            }
+        }
         if (const ClassicJsonValue* hd2d_val = params->find("hd2d_camera")) {
             if (hd2d_val->type != ClassicJsonType::null_value) {
                 std::string hd2d_err;
                 std::uint16_t nested_mf = 0u;
                 bool has_nested_mf = false;
+                Hd2dCameraPresetId nested_preset = Hd2dCameraPresetId::classic_flat;
+                bool has_nested_preset = false;
                 if (!agy::scene_detail::parse_hd2d_camera_object(
-                        *hd2d_val, z.hd2d_camera, hd2d_err, "set_pitch_zone", &nested_mf, &has_nested_mf)) {
+                        *hd2d_val,
+                        z.hd2d_camera,
+                        hd2d_err,
+                        "set_pitch_zone",
+                        &nested_mf,
+                        &has_nested_mf,
+                        &nested_preset,
+                        &has_nested_preset,
+                        z.has_hd2d_preset ? &z.hd2d_camera : nullptr)) {
                     return fail_zone(hd2d_err);
+                }
+                if (has_nested_preset) {
+                    if (z.has_hd2d_preset && z.hd2d_camera_preset != nested_preset) {
+                        return fail_zone(
+                            "set_pitch_zone conflicting hd2d_camera_preset and hd2d_camera.preset values");
+                    }
+                    z.has_hd2d_preset = true;
+                    z.hd2d_camera_preset = nested_preset;
                 }
                 if (has_nested_mf) {
                     if (has_top_zone_hd2d_mf && z.hd2d_morph_frames != nested_mf) {

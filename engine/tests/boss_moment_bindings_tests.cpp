@@ -1715,6 +1715,139 @@ void test_sprint15_wave_c_hd2d_camera_morph_rules_and_zones() {
     }
 }
 
+void test_sprint16_wave_b_rule_and_zone_hd2d_presets() {
+    const std::string pack_json = R"({
+        "schema_version": 1,
+        "rules": [
+            {
+                "id": "r_diorama",
+                "event_kind": "ball_kick",
+                "cooldown_frames": 0,
+                "priority": 10,
+                "archetype": "overdrive_aura",
+                "hd2d_camera_preset": "hd2d_diorama"
+            },
+            {
+                "id": "r_duel_ovr",
+                "event_kind": "special_shot_launch",
+                "cooldown_frames": 0,
+                "priority": 20,
+                "archetype": "floodlight_surge",
+                "hd2d_camera": {
+                    "preset": "hd2d_duel_closeup",
+                    "ground_shadow_strength": 0.90,
+                    "morph_frames": 8
+                }
+            }
+        ],
+        "pitch_zones": [
+            {
+                "id": "z_night_rain",
+                "min_x": 150,
+                "max_x": 240,
+                "min_y": 30,
+                "max_y": 190,
+                "cooldown_frames": 0,
+                "archetype": "stadium_rain",
+                "hd2d_camera_preset": "hd2d_night_rain",
+                "hd2d_morph_frames": 10
+            }
+        ]
+    })";
+
+    auto rules = std::make_unique<std::array<BossEventRule, kMaxBossEventRules>>();
+    std::size_t rcount = 0u;
+    auto zones = std::make_unique<PitchTriggerZoneTable>();
+    std::string err;
+    check(parse_boss_event_rules_json(pack_json, *rules, rcount, nullptr, nullptr, zones.get(), nullptr, err) &&
+          rcount == 2u &&
+          zones->count == 1u &&
+          (*rules)[0].has_hd2d_preset &&
+          (*rules)[0].hd2d_camera_preset == Hd2dCameraPresetId::hd2d_diorama &&
+          (*rules)[1].has_hd2d_preset &&
+          (*rules)[1].hd2d_camera_preset == Hd2dCameraPresetId::hd2d_duel_closeup &&
+          (*rules)[1].hd2d_morph_frames == 8u &&
+          zones->zones[0].has_hd2d_preset &&
+          zones->zones[0].hd2d_camera_preset == Hd2dCameraPresetId::hd2d_night_rain &&
+          zones->zones[0].hd2d_morph_frames == 10u,
+        "Sprint 16 B parses rule and zone hd2d_camera_preset + nested preset overrides cleanly");
+
+    auto disp = std::make_unique<BossEventRuleDispatcher>();
+    check(disp->set_rules(rules->data(), rcount), "Sprint 16 B sets rules");
+    disp->set_pitch_zones(*zones);
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+
+    SimPresentationEvent ev{};
+    ev.kind = SimPresentationEventKind::ball_kick;
+    ev.intensity = 1.0f;
+    // Classic Original (!allow_rebirth_fx) strictly bypassed.
+    check(disp->evaluate_events(&ev, 1u, 10u, *ecs, kBallEntityId, false) == 0u &&
+          ecs->hd2d_camera_preset() == Hd2dCameraPresetId::classic_flat,
+        "Sprint 16 B Classic Original bypasses rule preset triggers");
+
+    // Unlocked triggers diorama preset directly.
+    check(disp->evaluate_events(&ev, 1u, 10u, *ecs, kBallEntityId, true) == 1u &&
+          ecs->hd2d_camera_preset() == Hd2dCameraPresetId::hd2d_diorama &&
+          !ecs->hd2d_camera_preset_is_custom() &&
+          ecs->hd2d_camera_preset_label() == "hd2d_diorama",
+        "Sprint 16 B rule hd2d_camera_preset updates PresentationEcsWorld preset");
+
+    // Special shot triggers nested preset + field override -> settles to custom with 0.90 shadow.
+    ev.kind = SimPresentationEventKind::special_shot_launch;
+    check(disp->evaluate_events(&ev, 1u, 10u, *ecs, kBallEntityId, true) == 1u &&
+          ecs->hd2d_camera_morph().active &&
+          ecs->hd2d_camera_morph_summary().total_frames == 8u,
+        "Sprint 16 B nested preset + override rule starts 8-frame morph");
+    for (int f = 0; f < 8; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    check(!ecs->hd2d_camera_morph().active &&
+          ecs->hd2d_camera_preset_is_custom() &&
+          std::abs(ecs->hd2d_camera().pitch_tilt_deg - 34.0f) < 1e-4f &&
+          std::abs(ecs->hd2d_camera().ground_shadow_strength - 0.90f) < 1e-4f,
+        "Sprint 16 B overridden preset rule settles to custom with preserved overrides");
+
+    // Pitch zone entry triggers hd2d_night_rain morph over 10 frames.
+    check(disp->evaluate_pitch_zones(200u, 100u, true, *ecs, kBallEntityId, true) == 1u,
+        "Sprint 16 B pitch zone triggers hd2d_night_rain preset");
+    for (int f = 0; f < 10; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    check(!ecs->hd2d_camera_morph().active &&
+          ecs->hd2d_camera_preset() == Hd2dCameraPresetId::hd2d_night_rain &&
+          !ecs->hd2d_camera_preset_is_custom(),
+        "Sprint 16 B pitch zone preset morph settles cleanly on hd2d_night_rain");
+
+    // Serialize + re-parse roundtrip & atomic invalid rejection.
+    const std::string roundtrip_json = serialize_boss_event_pack_json(*disp, *ecs);
+    auto rules2 = std::make_unique<std::array<BossEventRule, kMaxBossEventRules>>();
+    std::size_t rcount2 = 0u;
+    auto zones2 = std::make_unique<PitchTriggerZoneTable>();
+    std::string rerr;
+    check(parse_boss_event_rules_json(roundtrip_json, *rules2, rcount2, nullptr, nullptr, zones2.get(), nullptr, rerr) &&
+          rcount2 == 2u &&
+          (*rules2)[0].has_hd2d_preset &&
+          (*rules2)[0].hd2d_camera_preset == Hd2dCameraPresetId::hd2d_diorama &&
+          zones2->count == 1u &&
+          zones2->zones[0].has_hd2d_preset &&
+          zones2->zones[0].hd2d_camera_preset == Hd2dCameraPresetId::hd2d_night_rain,
+        "Sprint 16 B serialize/parse round-trips rule and zone hd2d_camera_preset cleanly");
+
+    const char* bad_packs[] = {
+        "{\"schema_version\":1,\"rules\":[{\"id\":\"r\",\"event_kind\":\"goal_scored\",\"archetype\":\"overdrive_aura\",\"hd2d_camera_preset\":\"bad_preset\"}]}",
+        "{\"schema_version\":1,\"rules\":[{\"id\":\"r\",\"event_kind\":\"goal_scored\",\"archetype\":\"overdrive_aura\",\"hd2d_camera_preset\":\"hd2d_diorama\",\"hd2d_camera\":{\"preset\":\"hd2d_broadcast\"}}]}",
+        "{\"schema_version\":1,\"rules\":[],\"pitch_zones\":[{\"id\":\"z\",\"min_x\":0,\"max_x\":50,\"min_y\":0,\"max_y\":50,\"archetype\":\"overdrive_aura\",\"hd2d_camera_preset\":123}]}"
+    };
+    for (const char* bad : bad_packs) {
+        std::string berr;
+        check(!parse_boss_event_rules_json(bad, *rules2, rcount2, nullptr, nullptr, zones2.get(), nullptr, berr) &&
+              !berr.empty() &&
+              rcount2 == 2u &&
+              zones2->count == 1u,
+            "Sprint 16 B atomically rejects invalid/conflicting rule and zone presets");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1739,6 +1872,7 @@ int main() {
         test_sprint15_wave_a_hd2d_camera_scene_parse_serialize_roundtrip();
         test_sprint15_wave_b_rule_and_zone_hd2d_camera_overrides();
         test_sprint15_wave_c_hd2d_camera_morph_rules_and_zones();
+        test_sprint16_wave_b_rule_and_zone_hd2d_presets();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

@@ -3062,6 +3062,23 @@ void PresentationEcsWorld::set_hd2d_camera_preset(
     set_hd2d_camera(make_hd2d_camera_preset(preset_id), true, morph_frames);
 }
 
+std::size_t PresentationEcsWorld::active_hd2d_shadow_count() const noexcept {
+    if (hd2d_camera_.ground_shadow_strength <= 0.0001f) {
+        return 0u;
+    }
+    std::size_t count = 0u;
+    for (std::size_t i = 0u; i < sprites_.size(); ++i) {
+        if (sprites_.visible[i] != 0u &&
+            transforms_.read(sprites_.entities[i]).has_value()) {
+            ++count;
+            if (count >= 24u) {
+                break;
+            }
+        }
+    }
+    return count;
+}
+
 Hd2dCameraMorphSummary PresentationEcsWorld::hd2d_camera_morph_summary() const noexcept {
     Hd2dCameraMorphSummary out{};
     out.active = hd2d_camera_morph_.active;

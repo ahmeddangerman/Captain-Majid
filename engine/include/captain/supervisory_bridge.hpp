@@ -165,6 +165,7 @@ struct SupervisoryTelemetrySnapshot {
     Hd2dCameraMorphSummary hd2d_camera_morph{};
     Hd2dCameraPresetId hd2d_camera_preset = Hd2dCameraPresetId::classic_flat;
     bool hd2d_camera_preset_custom = false;
+    std::uint32_t hd2d_shadow_count = 0u;
 };
 
 SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(

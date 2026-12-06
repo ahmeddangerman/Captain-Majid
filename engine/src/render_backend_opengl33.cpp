@@ -1120,6 +1120,7 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
     }
     last_custom_uniforms_ = custom_uniforms;
     last_perspective_camera_ = perspective_cam;
+    last_hd2d_shadow_count_ = billboard_shadow_count;
 
     // Upload bottom-up RGBA base scene so OpenGL texture UV (0,0)=bottom-left matches FBO orientation.
     const std::vector<std::uint8_t> rgba_upload = software_backend_.raw_surface().to_rgba_bytes(true);

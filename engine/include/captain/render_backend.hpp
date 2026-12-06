@@ -289,6 +289,7 @@ public:
     virtual bool execute(const RenderCommandList& commands) = 0;
     virtual const ClassicRgbaSurface* present_surface() const noexcept = 0;
     virtual std::uint64_t compiled_shader_count() const noexcept = 0;
+    virtual std::size_t last_hd2d_shadow_count() const noexcept { return 0u; }
 };
 
 class SoftwareRenderBackend final : public IRenderBackend {
@@ -321,6 +322,9 @@ public:
     const RenderPerspectiveCameraSpec& last_perspective_camera() const noexcept {
         return last_perspective_camera_;
     }
+    std::size_t last_hd2d_shadow_count() const noexcept override {
+        return last_hd2d_shadow_count_;
+    }
 
 private:
     void apply_lighting_and_particles(
@@ -345,6 +349,7 @@ private:
     ClassicShaderPreset shader_preset_{};
     RenderCustomUniformsPayload last_custom_uniforms_{};
     RenderPerspectiveCameraSpec last_perspective_camera_{};
+    std::size_t last_hd2d_shadow_count_ = 0u;
 };
 
 // Minimal OpenGL 3.3 Core function table allowing runtime probing or deterministic unit-test injection.
@@ -471,6 +476,9 @@ public:
     const RenderPerspectiveCameraSpec& last_perspective_camera() const noexcept {
         return fallback_active_ ? software_backend_.last_perspective_camera() : last_perspective_camera_;
     }
+    std::size_t last_hd2d_shadow_count() const noexcept override {
+        return fallback_active_ ? software_backend_.last_hd2d_shadow_count() : last_hd2d_shadow_count_;
+    }
 
 private:
     bool compile_all_pipelines();
@@ -524,6 +532,7 @@ private:
     SoftwareRenderBackend software_backend_{};
     RenderCustomUniformsPayload last_custom_uniforms_{};
     RenderPerspectiveCameraSpec last_perspective_camera_{};
+    std::size_t last_hd2d_shadow_count_ = 0u;
 };
 
 std::unique_ptr<IRenderBackend> create_render_backend(RenderBackendKind preferred_kind);

@@ -4765,6 +4765,132 @@ void test_sprint16_wave_a_preset_persistence_and_atomic_rollback() {
     bridge.stop();
 }
 
+void test_sprint16_wave_b_zone_presets_shadow_count_and_diff() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto disp = std::make_unique<agy::BossEventRuleDispatcher>();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    check(backend->initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "Sprint 16 B backend initialized");
+    ClassicShaderPreset shader{};
+    auto st = std::make_unique<MatchRuntimeState>();
+    FrameScratchArena scratch(64u * 1024u);
+    MatchPersistentArena persistent(64u * 1024u);
+
+    for (EntityId id = 1u; id <= 3u; ++id) {
+        ecs->transforms().upsert(id, Transform2D{30.0f * static_cast<float>(id), 100.0f, 1.0f, 1.0f, 0.0f, 2u});
+        ecs->sprites().upsert(id, SpriteQuad{id, 12.0f, 14.0f, 6.0f, 7.0f, 0xFFFFFFFFu, 0u, false, false, true});
+    }
+
+    SupervisoryBridge bridge(static_cast<std::uint16_t>(0u), false);
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(disp.get());
+    auto sync_tel = [&](bool locked) {
+        bridge.update_telemetry(make_supervisory_telemetry_snapshot(
+            *st, scratch, persistent, *ecs, backend.get(), shader, 60.0, locked));
+    };
+    sync_tel(false);
+
+    // 1. Invalid & conflicting set_pitch_zone presets return -32602 atomically.
+    const ClassicJsonParseResult p_bad_zone = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"set_pitch_zone\","
+        "\"params\":{\"id\":\"badz\",\"min_x\":10,\"max_x\":50,\"min_y\":10,\"max_y\":50,"
+        "\"archetype\":\"overdrive_aura\",\"hd2d_camera_preset\":\"bad_preset\",\"dry_run\":true}}"));
+    const ClassicJsonParseResult p_conf_zone = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"set_pitch_zone\","
+        "\"params\":{\"id\":\"confz\",\"min_x\":10,\"max_x\":50,\"min_y\":10,\"max_y\":50,"
+        "\"archetype\":\"overdrive_aura\",\"hd2d_camera_preset\":\"hd2d_diorama\","
+        "\"hd2d_camera\":{\"preset\":\"hd2d_broadcast\"}}}"));
+    check(p_bad_zone.ok && p_bad_zone.root.find("error")->find("code")->int_value == kJsonRpcInvalidParams &&
+          p_conf_zone.ok && p_conf_zone.root.find("error")->find("code")->int_value == kJsonRpcInvalidParams &&
+          bridge.drain_commands().empty(),
+        "Sprint 16 B set_pitch_zone rejects invalid and conflicting presets with -32602");
+
+    // 2. Valid set_pitch_zone with hd2d_camera_preset + hd2d_morph_frames -> list_pitch_zones + export/diff roundtrip.
+    const ClassicJsonParseResult p_ok_zone = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"set_pitch_zone\","
+        "\"params\":{\"id\":\"z_broadcast\",\"min_x\":120,\"max_x\":240,\"min_y\":20,\"max_y\":200,"
+        "\"archetype\":\"overdrive_aura\",\"hd2d_camera_preset\":\"hd2d_broadcast\",\"hd2d_morph_frames\":12}}"));
+    check(p_ok_zone.ok && p_ok_zone.root.find("result")->find("accepted")->bool_value == true,
+        "Sprint 16 B valid set_pitch_zone with hd2d_camera_preset accepted");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "Sprint 16 B set_pitch_zone command applies");
+    }
+
+    const ClassicJsonParseResult p_list = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"list_pitch_zones\",\"params\":{}}"));
+    const ClassicJsonValue* z0 = (p_list.ok && p_list.root.find("result")->find("zones")->array_value.size() == 1u)
+        ? &p_list.root.find("result")->find("zones")->array_value[0]
+        : nullptr;
+    check(z0 != nullptr &&
+          z0->find("hd2d_camera_preset")->string_value == "hd2d_broadcast" &&
+          z0->find("hd2d_morph_frames")->int_value == 12,
+        "Sprint 16 B list_pitch_zones exposes hd2d_camera_preset and hd2d_morph_frames");
+
+    const ClassicJsonParseResult p_exp = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"export_fx_scene_json\",\"params\":{}}"));
+    const std::string esc_exp = agy::detail::escape_boss_pack_json_string(
+        p_exp.root.find("result")->find("json")->string_value);
+    const ClassicJsonParseResult p_diff = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":" + esc_exp + "}}"));
+    check(p_diff.ok &&
+          p_diff.root.find("result")->find("digest_match")->bool_value == true &&
+          p_diff.root.find("result")->find("zones_changed")->bool_value == false,
+        "Sprint 16 B export + diff round-trips zone hd2d_camera_preset cleanly");
+
+    // 3. hd2d_shadow_count diagnostic: 0 in classic_flat -> 3 when hd2d_diorama executed -> 0 on reset / lockout.
+    const ClassicJsonParseResult p_tel0 = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"get_telemetry\",\"params\":{}}"));
+    const ClassicJsonParseResult p_sum0 = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"get_ecs_entity_summary\",\"params\":{}}"));
+    check(p_tel0.root.find("result")->find("hd2d_shadow_count")->int_value == 0 &&
+          p_sum0.root.find("result")->find("hd2d_shadow_count")->int_value == 0,
+        "Sprint 16 B hd2d_shadow_count is 0 in classic_flat");
+
+    ecs->set_hd2d_camera_preset(Hd2dCameraPresetId::hd2d_diorama, true);
+    scratch.begin_frame();
+    RenderCommandList cmds(scratch);
+    populate_render_commands(*ecs, cmds, 128, 128);
+    check(backend->execute(cmds) && backend->last_hd2d_shadow_count() == 3u,
+        "Sprint 16 B backend renders 3 billboard shadows under hd2d_diorama");
+    scratch.end_frame();
+    sync_tel(false);
+
+    const ClassicJsonParseResult p_tel3 = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"get_telemetry\",\"params\":{}}"));
+    const ClassicJsonParseResult p_sum3 = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"get_ecs_entity_summary\",\"params\":{}}"));
+    check(p_tel3.root.find("result")->find("hd2d_shadow_count")->int_value == 3 &&
+          p_sum3.root.find("result")->find("hd2d_shadow_count")->int_value == 3,
+        "Sprint 16 B get_telemetry and get_ecs_entity_summary expose hd2d_shadow_count == 3");
+
+    // Classic Original lockout forces hd2d_shadow_count to 0 strictly.
+    bridge.set_original_rules_locked(true);
+    sync_tel(true);
+    const ClassicJsonParseResult p_tel_lock = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"get_telemetry\",\"params\":{}}"));
+    const ClassicJsonParseResult p_sum_lock = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"get_ecs_entity_summary\",\"params\":{}}"));
+    check(p_tel_lock.root.find("result")->find("hd2d_shadow_count")->int_value == 0 &&
+          p_sum_lock.root.find("result")->find("hd2d_shadow_count")->int_value == 0,
+        "Sprint 16 B Classic Original forces hd2d_shadow_count == 0");
+
+    bridge.set_original_rules_locked(false);
+    sync_tel(false);
+    (void)bridge.process_json_rpc_line("{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"reset_fx_scene\",\"params\":{}}");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "Sprint 16 B reset applies");
+    }
+    sync_tel(false);
+    const ClassicJsonParseResult p_sum_rst = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"get_ecs_entity_summary\",\"params\":{}}"));
+    check(p_sum_rst.root.find("result")->find("hd2d_shadow_count")->int_value == 0,
+        "Sprint 16 B reset_fx_scene restores hd2d_shadow_count == 0");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -4812,6 +4938,7 @@ int main() {
         test_sprint15_wave_c_hd2d_camera_morph_rpc_and_diff();
         test_sprint15_wave_d_presets_and_event_trace_parity();
         test_sprint16_wave_a_preset_persistence_and_atomic_rollback();
+        test_sprint16_wave_b_zone_presets_shadow_count_and_diff();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";
