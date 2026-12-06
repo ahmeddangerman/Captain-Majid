@@ -1478,6 +1478,9 @@ public:
         was_boss_overdrive_ = false;
         was_story_active_ = false;
         last_cutin_sfx_seq_.reset();
+        last_flow_stage_.reset();
+        last_whistle_short_seq_.reset();
+        last_whistle_long_seq_.reset();
     }
 
     ClassicProceduralChiptuneSynth& synth() noexcept { return synth_; }
@@ -1638,8 +1641,38 @@ public:
         } else if (!in_special_choosing && was_special_choosing_ &&
                    state.session.special_move_context.has_value() && !cutin_handled_seq) {
             play_sfx(ClassicChiptuneSfx::kick_thump, mixer, 0.0f, 1.1f);
+            if (mixer.has_override(ClassicAudioCue::special_shot_roar)) {
+                mixer.play_sfx(ClassicAudioCue::special_shot_roar, 0.0f, 0.95f);
+            }
         }
         was_special_choosing_ = in_special_choosing;
+
+        auto trigger_short_whistle = [&]() {
+            if (!last_whistle_short_seq_ || *last_whistle_short_seq_ != state.last_sequence) {
+                last_whistle_short_seq_ = state.last_sequence;
+                play_sfx(ClassicChiptuneSfx::whistle_short, mixer);
+            }
+        };
+        auto trigger_long_whistle = [&]() {
+            if (!last_whistle_long_seq_ || *last_whistle_long_seq_ != state.last_sequence) {
+                last_whistle_long_seq_ = state.last_sequence;
+                play_sfx(ClassicChiptuneSfx::whistle_long, mixer);
+            }
+        };
+
+        if (last_flow_stage_ != flow.stage) {
+            const auto prev_flow = last_flow_stage_;
+            last_flow_stage_ = flow.stage;
+            if (prev_flow.has_value() && *prev_flow == ClassicMatchFlowStage::interval &&
+                (flow.stage == ClassicMatchFlowStage::playing ||
+                 flow.stage == ClassicMatchFlowStage::penalties)) {
+                trigger_short_whistle();
+            } else if ((flow.stage == ClassicMatchFlowStage::interval ||
+                        flow.stage == ClassicMatchFlowStage::finished) &&
+                       prev_flow.has_value()) {
+                trigger_long_whistle();
+            }
+        }
 
         if (last_phase_ != state.session.phase) {
             last_phase_ = state.session.phase;
@@ -1657,20 +1690,38 @@ public:
                 }
                 break;
             case FieldSessionPhase::period_end:
+            case FieldSessionPhase::observed_period_display:
+            case FieldSessionPhase::observed_interval_stamina:
             case FieldSessionPhase::match_result_pending:
-                play_sfx(ClassicChiptuneSfx::whistle_long, mixer);
+                trigger_long_whistle();
                 break;
             case FieldSessionPhase::goal_kickoff_pending:
             case FieldSessionPhase::restart_action_poll:
             case FieldSessionPhase::penalty_shootout_pending:
-                play_sfx(ClassicChiptuneSfx::whistle_short, mixer);
+                trigger_short_whistle();
+                break;
+            case FieldSessionPhase::field_contact_prepared:
+            case FieldSessionPhase::field_contact_compared:
+            case FieldSessionPhase::restart_contact_prepared:
+                if (!cutin_handled_seq) {
+                    play_sfx(ClassicChiptuneSfx::tackle_clash, mixer, 0.0f, 0.9f);
+                }
+                break;
+            case FieldSessionPhase::route1_shot_presentation_pending:
+                if (!in_shot_flight && !cutin_handled_seq) {
+                    play_sfx(ClassicChiptuneSfx::kick_thump, mixer, 0.0f, 0.95f);
+                }
                 break;
             case FieldSessionPhase::keeper_possession:
             case FieldSessionPhase::direct_keeper_possession:
                 play_sfx(ClassicChiptuneSfx::keeper_catch_thud, mixer);
                 break;
             case FieldSessionPhase::keeper_punch_recovery:
-                play_sfx(ClassicChiptuneSfx::keeper_dive_whoosh, mixer);
+                if (mixer.has_override(ClassicAudioCue::keeper_punch)) {
+                    mixer.play_sfx(ClassicAudioCue::keeper_punch, 0.0f, 1.0f);
+                } else {
+                    play_sfx(ClassicChiptuneSfx::keeper_dive_whoosh, mixer);
+                }
                 break;
             case FieldSessionPhase::stunned_keeper_decided:
             case FieldSessionPhase::shot_loose_recovery:
@@ -1767,6 +1818,9 @@ private:
     std::optional<std::uint8_t> last_home_goals_{};
     std::optional<std::uint8_t> last_away_goals_{};
     std::optional<std::uint64_t> last_cutin_sfx_seq_{};
+    std::optional<ClassicMatchFlowStage> last_flow_stage_{};
+    std::optional<std::uint64_t> last_whistle_short_seq_{};
+    std::optional<std::uint64_t> last_whistle_long_seq_{};
     bool was_shot_flight_ = false;
     bool was_special_choosing_ = false;
     bool was_boss_overdrive_ = false;

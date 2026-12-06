@@ -2951,4 +2951,132 @@ std::vector<std::int16_t> ClassicAudioMixer::render_frames(std::size_t frame_cou
     return out;
 }
 
+struct ClassicAudioPackSelfCheckAccess {
+    static void clone_pack_into(const ClassicAudioMixer& src, ClassicAudioMixer& dst) {
+        dst.impl_->overrides = src.impl_->overrides;
+        dst.impl_->pack_info = src.impl_->pack_info;
+    }
+};
+
+ClassicAudioPackSelfCheckReport run_classic_audio_pack_self_check(
+    const ClassicAudioMixer& mixer,
+    std::size_t test_frames) {
+    ClassicAudioPackSelfCheckReport rep{};
+    rep.sample_rate = mixer.sample_rate();
+    if (const auto info = mixer.loaded_pack_info()) {
+        rep.pack_name = info->pack_name;
+    }
+
+    for (const ClassicAudioCue cue : all_classic_audio_cues()) {
+        ++rep.total_cue_count;
+        if (is_bgm_audio_cue(cue)) {
+            ++rep.bgm_cue_count;
+        } else {
+            ++rep.sfx_cue_count;
+        }
+        const ClassicAudioTrackInfo ti = mixer.track_info(cue);
+        if (ti.source == ClassicAudioSourceKind::external_wav) {
+            ++rep.custom_wav_cue_count;
+        } else {
+            ++rep.synth_fallback_cue_count;
+        }
+        if (ti.total_samples == 0u || ti.loop_end_sample > ti.total_samples) {
+            ++rep.unresolved_cue_count;
+        }
+    }
+
+    const std::size_t effective_frames = std::max<std::size_t>(test_frames, 64u);
+    auto run_probe = [&](std::uint64_t& out_digest, std::uint16_t& out_peak, bool& out_peak_ok) {
+        ClassicAudioConfig cfg = mixer.config();
+        cfg.muted = false;
+        cfg.headless_silent = false;
+        cfg.master_volume = 1.0f;
+        cfg.bgm_volume = 1.0f;
+        cfg.sfx_volume = 1.0f;
+        ClassicAudioMixer probe(cfg);
+        ClassicAudioPackSelfCheckAccess::clone_pack_into(mixer, probe);
+        probe.play_bgm(ClassicAudioCue::home_possession_bgm, 0u);
+        probe.play_sfx(ClassicAudioCue::referee_whistle_short, 0.0f, 1.0f);
+        probe.play_sfx(ClassicAudioCue::ball_kick_shot, 0.0f, 1.0f);
+        probe.play_sfx(ClassicAudioCue::crowd_goal_cheer, 0.0f, 1.0f);
+        const std::vector<std::int16_t> pcm = probe.render_frames(effective_frames);
+
+        std::uint64_t h = 14695981039346656037ULL;
+        std::uint16_t peak = 0u;
+        bool peak_ok = !pcm.empty();
+        for (const std::int16_t s : pcm) {
+            const std::uint16_t u = static_cast<std::uint16_t>(s);
+            h ^= static_cast<std::uint64_t>(u & 0xFFu);
+            h *= 1099511628211ULL;
+            h ^= static_cast<std::uint64_t>((u >> 8u) & 0xFFu);
+            h *= 1099511628211ULL;
+            const std::int32_t abs_v = s < 0 ? -static_cast<std::int32_t>(s) : static_cast<std::int32_t>(s);
+            if (abs_v > 32767) {
+                peak_ok = false;
+            }
+            const std::uint16_t clamped_abs = static_cast<std::uint16_t>(std::min<std::int32_t>(abs_v, 32767));
+            if (clamped_abs > peak) {
+                peak = clamped_abs;
+            }
+        }
+        out_digest = h;
+        out_peak = peak;
+        out_peak_ok = peak_ok && peak > 0u;
+    };
+
+    std::uint64_t digest_a = 0u;
+    std::uint64_t digest_b = 0u;
+    std::uint16_t peak_a = 0u;
+    std::uint16_t peak_b = 0u;
+    bool peak_ok_a = false;
+    bool peak_ok_b = false;
+    run_probe(digest_a, peak_a, peak_ok_a);
+    run_probe(digest_b, peak_b, peak_ok_b);
+
+    rep.pcm_digest = digest_a;
+    rep.peak_pcm_abs = peak_a;
+    rep.peak_limit_valid = peak_ok_a && peak_ok_b;
+    rep.deterministic_pcm_match = (digest_a == digest_b) && (peak_a == peak_b);
+    return rep;
+}
+
+std::string format_classic_audio_pack_self_check_json(
+    const ClassicAudioPackSelfCheckReport& report) {
+    auto hex64 = [](std::uint64_t v) {
+        static constexpr char kHex[] = "0123456789abcdef";
+        std::string s(16u, '0');
+        for (int i = 15; i >= 0; --i) {
+            s[static_cast<std::size_t>(i)] = kHex[v & 0xFu];
+            v >>= 4u;
+        }
+        return s;
+    };
+    auto escape_json = [](std::string_view text) {
+        std::string out;
+        out.reserve(text.size());
+        for (const char c : text) {
+            if (c == '\\') out += "\\\\";
+            else if (c == '"') out += "\\\"";
+            else if (static_cast<unsigned char>(c) >= 0x20u) out.push_back(c);
+        }
+        return out;
+    };
+    std::string out = "{\"total_cue_count\":" + std::to_string(report.total_cue_count);
+    out += ",\"bgm_cue_count\":" + std::to_string(report.bgm_cue_count);
+    out += ",\"sfx_cue_count\":" + std::to_string(report.sfx_cue_count);
+    out += ",\"custom_wav_cue_count\":" + std::to_string(report.custom_wav_cue_count);
+    out += ",\"synth_fallback_cue_count\":" + std::to_string(report.synth_fallback_cue_count);
+    out += ",\"unresolved_cue_count\":" + std::to_string(report.unresolved_cue_count);
+    out += ",\"sample_rate\":" + std::to_string(report.sample_rate);
+    out += ",\"peak_pcm_abs\":" + std::to_string(report.peak_pcm_abs);
+    out += ",\"peak_limit_valid\":";
+    out += report.peak_limit_valid ? "true" : "false";
+    out += ",\"deterministic_pcm_match\":";
+    out += report.deterministic_pcm_match ? "true" : "false";
+    out += ",\"pcm_digest\":\"" + hex64(report.pcm_digest) + "\"";
+    out += ",\"pack_name\":\"" + escape_json(report.pack_name) + "\"";
+    out += "}";
+    return out;
+}
+
 } // namespace captain

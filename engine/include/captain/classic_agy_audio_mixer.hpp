@@ -197,9 +197,33 @@ public:
     void render_frames(std::int16_t* interleaved_stereo_out, std::size_t frame_count);
     std::vector<std::int16_t> render_frames(std::size_t frame_count);
 
+    friend struct ClassicAudioPackSelfCheckAccess;
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+
+struct ClassicAudioPackSelfCheckReport {
+    std::size_t total_cue_count = 0;
+    std::size_t bgm_cue_count = 0;
+    std::size_t sfx_cue_count = 0;
+    std::size_t custom_wav_cue_count = 0;
+    std::size_t synth_fallback_cue_count = 0;
+    std::size_t unresolved_cue_count = 0;
+    std::uint32_t sample_rate = 44100;
+    std::uint16_t peak_pcm_abs = 0;
+    bool peak_limit_valid = true;
+    bool deterministic_pcm_match = true;
+    std::uint64_t pcm_digest = 0;
+    std::string pack_name{};
+};
+
+ClassicAudioPackSelfCheckReport run_classic_audio_pack_self_check(
+    const ClassicAudioMixer& mixer,
+    std::size_t test_frames = 512u);
+
+std::string format_classic_audio_pack_self_check_json(
+    const ClassicAudioPackSelfCheckReport& report);
 
 } // namespace captain

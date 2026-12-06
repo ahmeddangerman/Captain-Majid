@@ -137,6 +137,7 @@ struct Options {
     bool debug_overlay_preview=false;
     bool kickoff_preview=false;
     bool sprite_pack_self_check=false;
+    bool audio_pack_self_check=false;
     bool ct2_cinematic=false;
     ClassicCt2SceneKind ct2_preview_scene=ClassicCt2SceneKind::none;
     std::optional<StadiumWeatherKind> weather_preview{};
@@ -370,6 +371,10 @@ Options parse(int argc,char** argv) {
         }
         if(option=="--sprite-pack-self-check" && !result.sprite_pack_self_check) {
             result.sprite_pack_self_check=true;
+            continue;
+        }
+        if(option=="--audio-pack-self-check" && !result.audio_pack_self_check) {
+            result.audio_pack_self_check=true;
             continue;
         }
         if(option=="--supervisory-port" || option.rfind("--supervisory-port=",0)==0u) {
@@ -9568,6 +9573,11 @@ int main(int argc,char** argv) {
                 ? ClassicViewportAspect::aspect_16_9 : ClassicViewportAspect::aspect_4_3;
             std::cout<<build_classic_host_sprite_pack_self_check_json(
                 spr,match->view_state(),asp,options.camera_mode,options.language==ClassicLanguage::arabic)<<'\n';
+            return 0;
+        }
+        if(options.audio_pack_self_check) {
+            std::cout<<format_classic_audio_pack_self_check_json(
+                run_classic_audio_pack_self_check(match->audio_mixer))<<'\n';
             return 0;
         }
         SDL_SetMainReady();

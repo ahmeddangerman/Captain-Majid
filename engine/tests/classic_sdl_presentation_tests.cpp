@@ -5649,6 +5649,110 @@ void check_sprint14_wave_d_self_check_summary_and_stress_gl33(
     }
     fs::remove_all(tmp_dir,ec);
 }
+
+void check_sprint15_wave_a_audio_routing_and_self_check_gl33(
+    SDL_Renderer* renderer,SDL_Surface*,const Options& options) {
+    const fs::path tmp_dir=fs::temp_directory_path()/"cmj_sprint15_wave_a_sdl_gl33";
+    std::error_code ec;
+    fs::remove_all(tmp_dir,ec);
+    fs::create_directories(tmp_dir,ec);
+
+    auto write_wav_pcm16=[](const fs::path& p,std::int16_t amp){
+        std::vector<std::uint8_t> b;
+        auto put32=[&](std::uint32_t v){for(int s=0;s<32;s+=8)b.push_back(static_cast<std::uint8_t>((v>>s)&0xFFu));};
+        auto put16=[&](std::uint16_t v){b.push_back(static_cast<std::uint8_t>(v&0xFFu));b.push_back(static_cast<std::uint8_t>((v>>8u)&0xFFu));};
+        b.insert(b.end(),{'R','I','F','F'}); put32(36u+8u); b.insert(b.end(),{'W','A','V','E'});
+        b.insert(b.end(),{'f','m','t',' '}); put32(16u); put16(1u); put16(1u); put32(44100u); put32(88200u); put16(2u); put16(16u);
+        b.insert(b.end(),{'d','a','t','a'}); put32(8u);
+        for(int i=0;i<4;++i)put16(static_cast<std::uint16_t>(i%2==0 ? amp : -amp));
+        std::ofstream o(p,std::ios::binary|std::ios::trunc);
+        o.write(reinterpret_cast<const char*>(b.data()),static_cast<std::streamsize>(b.size()));
+    };
+    write_wav_pcm16(tmp_dir/"shot.wav",20000);
+    write_wav_pcm16(tmp_dir/"punch.wav",18000);
+    {
+        std::ofstream o(tmp_dir/"audio_pack.json",std::ios::binary|std::ios::trunc);
+        o<<R"({"format_version":1,"pack_name":"S15WaveAAudio","track_overrides":{"ball_kick_shot":{"path":"shot.wav"},"keeper_punch":{"path":"punch.wav"}}})";
+    }
+
+    // Verify --audio-pack-self-check CLI flag parses cleanly
+    {
+        std::string a0="captain-classic-sdl";
+        std::string a1=options.pack.u8string();
+        std::string a2="--resume";
+        std::string a3=options.resume->u8string();
+        std::string a4="--audio-pack";
+        std::string a5=(tmp_dir/"audio_pack.json").u8string();
+        std::string a6="--audio-pack-self-check";
+        char* argv_ac[]={a0.data(),a1.data(),a2.data(),a3.data(),a4.data(),a5.data(),a6.data()};
+        const Options parsed=parse(7,argv_ac);
+        require(parsed.audio_pack_self_check && parsed.audio_pack==(tmp_dir/"audio_pack.json"),
+                "Sprint 15 Wave A --audio-pack-self-check CLI parse failed");
+    }
+
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=options;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        gl_opts.audio_pack=tmp_dir/"audio_pack.json";
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+
+        const auto arep=run_classic_audio_pack_self_check(gm->audio_mixer,512u);
+        require(arep.total_cue_count==kClassicAudioCueCount &&
+                arep.custom_wav_cue_count==2u &&
+                arep.synth_fallback_cue_count==kClassicAudioCueCount-2u &&
+                arep.unresolved_cue_count==0u &&
+                arep.peak_limit_valid &&
+                arep.deterministic_pcm_match,
+                "Sprint 15 Wave A audio self-check metrics failed");
+        const std::string aj1=format_classic_audio_pack_self_check_json(arep);
+        const std::string aj2=format_classic_audio_pack_self_check_json(
+            run_classic_audio_pack_self_check(gm->audio_mixer,512u));
+        require(aj1==aj2 && aj1.find("\"custom_wav_cue_count\":2")!=std::string::npos,
+                "Sprint 15 Wave A audio self-check JSON not deterministic");
+
+        // Exercise shared gameplay SFX routing across kickoff, duel, shot, keeper & whistle cues cleanly
+        gm->audio_mixer.set_headless_silent(false);
+        gm->audio_mixer.set_muted(false);
+        gm->audio_mixer.set_bgm_volume(0.0f);
+        gm->flow.stage=ClassicMatchFlowStage::interval;
+        sync_classic_sdl_audio(*gm,gm->state,std::nullopt);
+        gm->state.last_sequence=11u;
+        gm->flow.stage=ClassicMatchFlowStage::playing;
+        sync_classic_sdl_audio(*gm,gm->state,std::nullopt);
+        gm->state.last_sequence=12u;
+        gm->state.session.phase=FieldSessionPhase::field_contact_prepared;
+        sync_classic_sdl_audio(*gm,gm->state,std::nullopt);
+        gm->state.last_sequence=13u;
+        gm->state.session.phase=FieldSessionPhase::keeper_punch_recovery;
+        sync_classic_sdl_audio(*gm,gm->state,std::nullopt);
+        ClassicAudioEventRouter::play_menu_confirm(gm->audio_mixer,&gm->host_audio);
+        ClassicAudioEventRouter::play_menu_cancel(gm->audio_mixer,&gm->host_audio);
+        const auto pcm=gm->host_audio.render_frames(gm->audio_mixer,256u);
+        bool any_nz=false;
+        for(const std::int16_t s:pcm) {
+            require(s>=-32767 && s<=32767,"Sprint 15 Wave A PCM peak bound exceeded");
+            if(s!=0)any_nz=true;
+        }
+        require(any_nz,"Sprint 15 Wave A gameplay/menu audio produced silence");
+
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 15 Wave A GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave A Sprint 15 Audio Routing, Peak-Limit & Self-Check Parity active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 15 Wave A shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+    fs::remove_all(tmp_dir,ec);
+}
 }
 
 int main(int argc,char** argv) {
@@ -5777,6 +5881,7 @@ int main(int argc,char** argv) {
         check_sprint14_wave_b_companion_character_assets_and_reload_gl33(renderer.get(),surface.get(),options);
         check_sprint14_wave_c_char_validation_char_miss_and_multi_actor_gl33(renderer.get(),surface.get(),options);
         check_sprint14_wave_d_self_check_summary_and_stress_gl33(renderer.get(),surface.get(),options);
+        check_sprint15_wave_a_audio_routing_and_self_check_gl33(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

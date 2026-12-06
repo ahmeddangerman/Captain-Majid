@@ -1149,6 +1149,165 @@ void test_sprint14_wave_d_audio_sprite_reload_stress_and_cue_parity() {
     std::filesystem::remove_all(tmp_dir, ec);
 }
 
+// ============================================================================
+// Test Group 11: Sprint 15 Wave A Gameplay SFX Routing & Self-Check JSON
+// ============================================================================
+void test_sprint15_wave_a_gameplay_sfx_routing_and_self_check_json() {
+    // 1. Self-check report & JSON on built-in synth (zero external pack, non-mutating)
+    ClassicAudioMixer mixer;
+    mixer.play_bgm(ClassicAudioCue::title_theme, 0u);
+    const auto rep0 = run_classic_audio_pack_self_check(mixer, 512u);
+    CHECK(rep0.total_cue_count == kClassicAudioCueCount);
+    CHECK(rep0.bgm_cue_count == kClassicBgmCueCount);
+    CHECK(rep0.sfx_cue_count == kClassicSfxCueCount);
+    CHECK(rep0.custom_wav_cue_count == 0u);
+    CHECK(rep0.synth_fallback_cue_count == kClassicAudioCueCount);
+    CHECK(rep0.unresolved_cue_count == 0u);
+    CHECK(rep0.sample_rate == 44100u);
+    CHECK(rep0.peak_pcm_abs > 0u && rep0.peak_pcm_abs <= 32767u);
+    CHECK(rep0.peak_limit_valid);
+    CHECK(rep0.deterministic_pcm_match);
+    CHECK(rep0.pack_name.empty());
+    CHECK(mixer.current_bgm() == ClassicAudioCue::title_theme); // unchanged
+
+    const std::string j0_a = format_classic_audio_pack_self_check_json(rep0);
+    const std::string j0_b = format_classic_audio_pack_self_check_json(run_classic_audio_pack_self_check(mixer, 512u));
+    CHECK(j0_a == j0_b);
+    CHECK(j0_a.find("\"total_cue_count\":26") != std::string::npos);
+    CHECK(j0_a.find("\"custom_wav_cue_count\":0") != std::string::npos);
+    CHECK(j0_a.find("\"synth_fallback_cue_count\":26") != std::string::npos);
+    CHECK(j0_a.find("\"unresolved_cue_count\":0") != std::string::npos);
+    CHECK(j0_a.find("\"peak_limit_valid\":true") != std::string::npos);
+    CHECK(j0_a.find("\"deterministic_pcm_match\":true") != std::string::npos);
+
+    // 2. Custom WAV audio pack self-check & reload inventory check
+    const std::filesystem::path tmp_dir =
+        std::filesystem::temp_directory_path() / "cmj_sprint15_wave_a_audio_sc";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp_dir, ec);
+    std::filesystem::create_directories(tmp_dir, ec);
+    write_bytes_file(tmp_dir / "kick.wav", build_wav_pcm16(44100u, 1u, {28000, -28000, 28000, -28000}));
+    write_bytes_file(tmp_dir / "punch.wav", build_wav_pcm16(44100u, 1u, {24000, -24000, 24000, -24000}));
+    write_bytes_file(tmp_dir / "roar.wav", build_wav_pcm16(44100u, 1u, {26000, -26000, 26000, -26000}));
+    write_text_file(tmp_dir / "audio_pack.json", R"({
+        "format_version": 1,
+        "pack_name": "WaveASelfCheckAudio",
+        "track_overrides": {
+            "ball_kick_shot": { "path": "kick.wav" },
+            "keeper_punch": { "path": "punch.wav" },
+            "special_shot_roar": { "path": "roar.wav" }
+        }
+    })");
+    mixer.load_audio_pack(tmp_dir / "audio_pack.json");
+    const auto rep1 = run_classic_audio_pack_self_check(mixer, 512u);
+    CHECK(rep1.total_cue_count == kClassicAudioCueCount);
+    CHECK(rep1.custom_wav_cue_count == 3u);
+    CHECK(rep1.synth_fallback_cue_count == kClassicAudioCueCount - 3u);
+    CHECK(rep1.unresolved_cue_count == 0u);
+    CHECK(rep1.peak_limit_valid && rep1.deterministic_pcm_match);
+    CHECK(rep1.pack_name == "WaveASelfCheckAudio");
+    const std::string j1 = format_classic_audio_pack_self_check_json(rep1);
+    CHECK(j1.find("\"custom_wav_cue_count\":3") != std::string::npos);
+    CHECK(j1.find("\"synth_fallback_cue_count\":23") != std::string::npos);
+    CHECK(j1.find("\"pack_name\":\"WaveASelfCheckAudio\"") != std::string::npos);
+
+    // 3. Complete Classic gameplay SFX transition routing via ClassicHostAudioEngine
+    ClassicHostAudioEngine host_audio;
+    ClassicMatchFlowState flow{};
+    flow.stage = ClassicMatchFlowStage::interval;
+    MatchRuntimeState st{};
+    st.last_sequence = 1u;
+
+    auto assert_nonzero_bounded = [&](std::size_t frames = 512u) {
+        const auto pcm = host_audio.render_frames(mixer, frames);
+        CHECK(pcm.size() == frames * 2u);
+        bool nonzero = false;
+        for (const std::int16_t s : pcm) {
+            CHECK(s >= -32767 && s <= 32767);
+            if (s != 0) nonzero = true;
+        }
+        CHECK(nonzero);
+    };
+
+    // Baseline pre-kickoff
+    (void)host_audio.sync_match_audio(st, flow, false, std::nullopt, false, false, mixer);
+    assert_nonzero_bounded(256u);
+
+    // Mute BGM so only SFX activity proves each gameplay cue fired non-zero PCM
+    mixer.set_bgm_volume(0.0f);
+    mixer.set_sfx_volume(1.0f);
+
+    // Kickoff whistle (interval -> playing)
+    st.last_sequence = 2u;
+    flow.stage = ClassicMatchFlowStage::playing;
+    (void)host_audio.sync_match_audio(st, flow, false, std::nullopt, false, false, mixer);
+    assert_nonzero_bounded(256u);
+
+    // Duel / tackle clash
+    st.last_sequence = 3u;
+    st.session.phase = FieldSessionPhase::field_contact_prepared;
+    (void)host_audio.sync_match_audio(st, flow, false, std::nullopt, false, false, mixer);
+    assert_nonzero_bounded(256u);
+
+    // Special move charge & release (triggers special_shot_roar override + kick_thump)
+    st.last_sequence = 4u;
+    st.session.phase = FieldSessionPhase::ordinary_human_pass_target;
+    st.session.special_move_context.emplace();
+    st.session.special_move_context->menu.emplace();
+    st.session.special_move_context->menu->stage = SpecialMoveMenuStage::choosing;
+    (void)host_audio.sync_match_audio(st, flow, false, std::nullopt, false, false, mixer);
+    assert_nonzero_bounded(256u);
+    st.last_sequence = 5u;
+    st.session.special_move_context->menu->stage = SpecialMoveMenuStage::normalized;
+    (void)host_audio.sync_match_audio(st, flow, false, std::nullopt, false, false, mixer);
+    assert_nonzero_bounded(256u);
+
+    // Shot kick
+    st.last_sequence = 6u;
+    st.session.special_move_context.reset();
+    st.session.shot_flight.emplace();
+    (void)host_audio.sync_match_audio(st, flow, false, std::nullopt, false, false, mixer);
+    assert_nonzero_bounded(256u);
+
+    // Keeper save & punch (uses keeper_punch custom WAV override too!)
+    st.last_sequence = 7u;
+    st.session.shot_flight.reset();
+    st.session.phase = FieldSessionPhase::keeper_possession;
+    (void)host_audio.sync_match_audio(st, flow, false, std::nullopt, false, false, mixer);
+    assert_nonzero_bounded(256u);
+    st.last_sequence = 8u;
+    st.session.phase = FieldSessionPhase::keeper_punch_recovery;
+    (void)host_audio.sync_match_audio(st, flow, false, std::nullopt, false, false, mixer);
+    assert_nonzero_bounded(256u);
+
+    // Goal roar
+    st.last_sequence = 9u;
+    st.session.score = MatchScoreContext{1u, 0u, 0u};
+    st.session.phase = FieldSessionPhase::goal_celebration_pending;
+    (void)host_audio.sync_match_audio(st, flow, false, std::nullopt, false, false, mixer);
+    CHECK(host_audio.is_bgm_duck_active());
+    assert_nonzero_bounded(256u);
+
+    // Halftime & fulltime whistle
+    st.last_sequence = 10u;
+    flow.stage = ClassicMatchFlowStage::interval;
+    st.session.phase = FieldSessionPhase::observed_interval_stamina;
+    (void)host_audio.sync_match_audio(st, flow, false, std::nullopt, false, false, mixer);
+    assert_nonzero_bounded(256u);
+    st.last_sequence = 11u;
+    flow.stage = ClassicMatchFlowStage::finished;
+    st.session.phase = FieldSessionPhase::match_result_pending;
+    (void)host_audio.sync_match_audio(st, flow, false, std::nullopt, false, false, mixer);
+    assert_nonzero_bounded(256u);
+
+    // Menu confirm & cancel parity
+    ClassicAudioEventRouter::play_menu_confirm(mixer, &host_audio);
+    ClassicAudioEventRouter::play_menu_cancel(mixer, &host_audio);
+    assert_nonzero_bounded(256u);
+
+    std::filesystem::remove_all(tmp_dir, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1163,12 +1322,13 @@ int main() {
         test_external_audio_pack_and_atomicity();
         test_nmi_accumulator_and_audio_router();
         test_sprint14_wave_d_audio_sprite_reload_stress_and_cue_parity();
+        test_sprint15_wave_a_gameplay_sfx_routing_and_self_check_json();
     } catch (const std::exception& ex) {
         std::cerr << "[FAIL] " << ex.what() << "\n";
         return 1;
     }
 
-    std::cout << "[PASS] classic_agy_audio_mixer_tests: 10 test groups, "
+    std::cout << "[PASS] classic_agy_audio_mixer_tests: 11 test groups, "
               << g_assertions << " assertions passed.\n";
     return 0;
 }

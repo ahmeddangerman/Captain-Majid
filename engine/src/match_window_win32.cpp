@@ -7979,13 +7979,13 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     InvalidateRect(window,nullptr,FALSE);
    } else if(wparam==VK_LEFT || wparam==VK_RIGHT) {
     classic_step_password_text_slot(app->password_ui.input_text,app->password_ui.gamepad_caret,wparam==VK_LEFT?-1:1,0);
-    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
     InvalidateRect(window,nullptr,FALSE);
    } else if(wparam==VK_UP || wparam==VK_DOWN) {
     classic_step_password_text_slot(app->password_ui.input_text,app->password_ui.gamepad_caret,0,wparam==VK_UP?1:-1);
     app->password_ui.error.clear();
     app->password_ui.info.clear();
-    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
     InvalidateRect(window,nullptr,FALSE);
    } else if(wparam==VK_BACK) {
     if(!app->password_ui.input_text.empty())app->password_ui.input_text.pop_back();
@@ -8011,8 +8011,8 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    }
    app->extras.mutable_keybind_help().toggle();
    app->clear_buttons();
-   if(app->extras.keybind_help().active())ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
-   else ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+   if(app->extras.keybind_help().active())ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
+   else ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
    InvalidateRect(window,nullptr,FALSE);
    return 0;
   }
@@ -8026,8 +8026,8 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    }
    app->extras.mutable_stats_drawer().toggle();
    app->clear_buttons();
-   if(app->extras.stats_drawer().active())ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
-   else ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+   if(app->extras.stats_drawer().active())ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
+   else ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
    InvalidateRect(window,nullptr,FALSE);
    return 0;
   }
@@ -8037,10 +8037,10 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    if(auto live=app->extras.toggle_replay_theater(app->state,app->classic_language)) {
     app->state=*live;
     refresh_classic_flow(*app,app->state);
-    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
    } else {
     app->clear_buttons();
-    ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
    }
    InvalidateRect(window,nullptr,FALSE);
    return 0;
@@ -8050,7 +8050,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     cycle_classic_language(window,*app);
    } else if(wparam==VK_ESCAPE && !repeated) {
     app->extras.mutable_stats_drawer().close();
-    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
    }
    InvalidateRect(window,nullptr,FALSE);
    return 0;
@@ -8062,32 +8062,32 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    } else if(help.listening()) {
     if(wparam==VK_ESCAPE && !repeated) {
      help.cancel_listening();
-     ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+     ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
     } else if(!repeated) {
      if(help.handle_listen_key(static_cast<std::uint16_t>(wparam),app->extras,app->classic_input_map,app->classic_language)) {
       app->clear_buttons();
-      ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
+      ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
      } else {
-      ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+      ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
      }
     }
    } else if(wparam==VK_ESCAPE && !repeated) {
     help.close();
-    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
    } else if((wparam==VK_UP || wparam==VK_DOWN) && !repeated) {
     help.move_cursor(wparam==VK_UP ? -1 : 1);
-    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
    } else if((wparam==VK_RETURN || wparam=='R') && !repeated) {
     help.begin_listening(app->classic_language);
-    ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
    } else if(wparam=='A' && !repeated) {
     help.close();
     app->extras.mutable_settings_card().open();
-    ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
    } else if((wparam==VK_DELETE || wparam==VK_BACK) && !repeated) {
     help.reset_to_defaults(app->extras,app->classic_input_map,app->classic_language);
     app->clear_buttons();
-    ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
    }
    InvalidateRect(window,nullptr,FALSE);
    return 0;
@@ -8101,35 +8101,35 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
      app->state=*live;
      refresh_classic_flow(*app,app->state);
     }
-    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
    } else if((wparam==VK_SPACE || wparam=='Z' || wparam==VK_RETURN) && !repeated) {
     rt.toggle_play();
-    if(rt.is_playing())ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
-    else ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+    if(rt.is_playing())ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
+    else ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
    } else if(wparam==VK_LEFT || wparam==VK_OEM_4 || wparam==VK_OEM_COMMA) {
     rt.step_frame(-1);
-    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
    } else if(wparam==VK_RIGHT || wparam==VK_OEM_6 || wparam==VK_OEM_PERIOD) {
     rt.step_frame(1);
-    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
    } else if((wparam==VK_PRIOR || wparam==VK_UP) && !repeated) {
     rt.jump_bookmark_or_page(-1);
-    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
    } else if((wparam==VK_NEXT || wparam==VK_DOWN) && !repeated) {
     rt.jump_bookmark_or_page(1);
-    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
    } else if((wparam==VK_TAB || wparam=='R') && !repeated) {
     rt.cycle_speed();
     app->extras.notify_replay_speed_changed(rt.speed_label(app->classic_language),app->classic_language);
-    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
    } else if(wparam=='G' && !repeated) {
     app->extras.mutable_audio_settings().auto_replay_on_goal=
      !app->extras.audio_settings().auto_replay_on_goal;
     (void)app->extras.save_audio_settings_if_configured();
-    ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
    } else if((wparam=='E' || wparam=='S') && !repeated) {
-    if(rt.export_clip(app->extras,app->identity,app->classic_language))ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
-    else ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+    if(rt.export_clip(app->extras,app->identity,app->classic_language))ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
+    else ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
    }
    InvalidateRect(window,nullptr,FALSE);
    return 0;
@@ -8152,9 +8152,9 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    app->extras.mutable_save_browser().toggle(app->extras,app->identity,app->classic_language);
    if(app->extras.save_browser().active()) {
     app->clear_buttons();
-    ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
    } else {
-    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
    }
    InvalidateRect(window,nullptr,FALSE);
    return 0;
@@ -8168,7 +8168,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    }
    if(wparam==VK_ESCAPE && !repeated) {
     app->extras.mutable_save_browser().close();
-    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
     InvalidateRect(window,nullptr,FALSE);
     return 0;
    }
@@ -8179,27 +8179,27 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     else if(app->classic_flow.original.stage<34u)camp.current_stage=app->classic_flow.original.stage;
     if(wparam==VK_UP) {
      browser.move_cursor(-1);
-     ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+     ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
     } else if(wparam==VK_DOWN) {
      browser.move_cursor(1);
-     ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+     ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
     } else if(wparam==VK_LEFT || wparam==VK_RIGHT) {
      browser.toggle_action();
-     ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+     ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
     } else if(wparam=='S') {
      const auto res=browser.save_selected(app->extras,app->state,app->identity,camp,app->classic_language);
      app->checkpoint_message=browser.status_message();
-     if(res==ClassicSaveBrowserResult::saved)ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
-     else ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+     if(res==ClassicSaveBrowserResult::saved)ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
+     else ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
     } else if(wparam=='L') {
      const auto res=browser.load_selected(app->extras,app->state,app->identity,app->classic_language);
      app->checkpoint_message=browser.status_message();
      if(res==ClassicSaveBrowserResult::loaded) {
       refresh_classic_flow(*app,app->state);
       sync_bench_slots_from_state(*app,true);
-      ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
+      ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
      } else {
-      ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+      ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
      }
     } else if(wparam=='Z' || wparam==VK_RETURN) {
      const auto res=browser.confirm_selected(app->extras,app->state,app->identity,camp,app->classic_language);
@@ -8207,11 +8207,11 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
      if(res==ClassicSaveBrowserResult::loaded) {
       refresh_classic_flow(*app,app->state);
       sync_bench_slots_from_state(*app,true);
-      ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
+      ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
      } else if(res==ClassicSaveBrowserResult::saved) {
-      ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
+      ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
      } else {
-      ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+      ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
      }
     }
     InvalidateRect(window,nullptr,FALSE);
@@ -8270,13 +8270,13 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    const auto& kb=app->extras.custom_keybinds();
    if(wparam==kb.confirm_vk || wparam=='Z' || wparam==VK_RETURN) {
     (void)app->extras.advance_story_cutscene_page(app->story,app->classic_flow);
-    ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
     InvalidateRect(window,nullptr,FALSE);
     return 0;
    }
    if(wparam==kb.cancel_vk || wparam=='X' || wparam==VK_ESCAPE) {
     app->extras.close_story_cutscene();
-    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
     InvalidateRect(window,nullptr,FALSE);
     return 0;
    }
@@ -8290,19 +8290,19 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    }
    if((wparam==kb.confirm_vk || wparam=='Z' || wparam==VK_RETURN) && !repeated) {
     app->story.confirm();
-    ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
     InvalidateRect(window,nullptr,FALSE);
     return 0;
    }
    if((wparam==kb.cancel_vk || wparam=='X') && !repeated) {
     (void)app->story.skip_scene();
-    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
     InvalidateRect(window,nullptr,FALSE);
     return 0;
    }
    if(wparam==VK_UP || wparam==VK_DOWN || wparam==VK_LEFT || wparam==VK_RIGHT) {
     app->story.move_choice((wparam==VK_UP || wparam==VK_LEFT) ? -1 : 1);
-    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
     InvalidateRect(window,nullptr,FALSE);
     return 0;
    }
@@ -8413,18 +8413,18 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
         app->extras.frontend_shell().current_screen()==agy::FrontEndScreen::ModManagerMenu) {
       (void)app->extras.handle_frontend_input(agy::NavInput::Cancel,app->classic_language);
      }
-     ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+     ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
     } else if(wparam==VK_UP || wparam==VK_DOWN) {
      mb.move_cursor(wparam==VK_UP ? -1 : 1);
-     ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+     ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
     } else if(wparam==VK_RETURN || wparam=='Z' || wparam==kb.confirm_vk) {
      if(const auto* sel=mb.selected_entry()) {
-      if(activate_classic_mod_pack_from_browser(*app,sel->pack_dir))ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
-      else ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+      if(activate_classic_mod_pack_from_browser(*app,sel->pack_dir))ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
+      else ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
      }
     } else if(wparam=='X' || wparam==kb.cancel_vk || wparam==VK_DELETE || wparam==VK_BACK) {
      clear_classic_mod_pack_from_browser(*app);
-     ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+     ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
     }
     InvalidateRect(window,nullptr,FALSE);
    }
@@ -8437,20 +8437,20 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     if(app->codex_open) {
      if(wparam==VK_OEM_4 || wparam==VK_LEFT) {
       app->extras.cycle_selected_campaign_stage(-1);
-      ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+      ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
       InvalidateRect(window,nullptr,FALSE);
      } else if(wparam==VK_OEM_6 || wparam==VK_RIGHT) {
       app->extras.cycle_selected_campaign_stage(1);
-      ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+      ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
       InvalidateRect(window,nullptr,FALSE);
      } else if(wparam=='D') {
       app->extras.cycle_difficulty(1);
       app->extras.notify_difficulty_cycled(app->classic_language);
-      ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+      ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
       InvalidateRect(window,nullptr,FALSE);
      } else if(wparam==VK_TAB || wparam==VK_ESCAPE || wparam=='X' || wparam==kb.cancel_vk) {
       app->codex_open=false;
-      ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+      ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
       InvalidateRect(window,nullptr,FALSE);
      }
      return 0;
@@ -8459,7 +8459,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
        (shell.current_screen()==agy::FrontEndScreen::TitleScreen ||
         shell.current_screen()==agy::FrontEndScreen::CampaignMenu)) {
      app->codex_open=true;
-     ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
+     ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
      InvalidateRect(window,nullptr,FALSE);
      return 0;
     }
@@ -8467,20 +8467,20 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
      (shell.current_screen()==agy::FrontEndScreen::CampaignMenu && shell.focused_index()==0u));
     if(wparam==VK_OEM_4 || (stage_row && wparam==VK_LEFT)) {
      app->extras.cycle_selected_campaign_stage(-1);
-     ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+     ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
      InvalidateRect(window,nullptr,FALSE);
      return 0;
     }
     if(wparam==VK_OEM_6 || (stage_row && wparam==VK_RIGHT)) {
      app->extras.cycle_selected_campaign_stage(1);
-     ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+     ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
      InvalidateRect(window,nullptr,FALSE);
      return 0;
     }
     if(wparam=='D') {
      app->extras.cycle_difficulty(1);
      app->extras.notify_difficulty_cycled(app->classic_language);
-     ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+     ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
      InvalidateRect(window,nullptr,FALSE);
      return 0;
     }
@@ -8493,9 +8493,9 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     else if(wparam==kb.cancel_vk || wparam=='X')nav=agy::NavInput::Cancel;
     if(nav) {
      const auto act=app->extras.handle_frontend_input(*nav,app->classic_language);
-     if(*nav==agy::NavInput::Confirm)ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
-     else if(*nav==agy::NavInput::Cancel)ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
-     else ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+     if(*nav==agy::NavInput::Confirm)ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
+     else if(*nav==agy::NavInput::Cancel)ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
+     else ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
      if(act.kind==agy::ShellActionKind::ExitApplication){DestroyWindow(window);return 0;}
      if(act.kind==agy::ShellActionKind::OpenPasswordEntry) {
       app->extras.close_frontend_shell();
@@ -8540,18 +8540,18 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
      app->extras.mutable_campaign_loop().mutable_progress().difficulty_id=app->extras.difficulty().id;
      (void)app->extras.save_campaign_progress_if_configured();
      app->extras.notify_difficulty_cycled(app->classic_language);
-     ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+     ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
     } else if(wparam==VK_RETURN || wparam=='Z' || wparam==kb.confirm_vk) {
      app->extras.mutable_campaign_loop().dismiss_intro_start_match();
      app->paused=false;
      app->clear_buttons();
      app->classic_timing.reset(ClassicNmiFrameAccumulator::Clock::now());
-     ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
+     ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
      ClassicHostOfflineExtras::emit_host_feedback_audio(
       app->audio_mixer,ClassicHostFeedbackCue::whistle_kickoff);
     } else if(wparam==VK_ESCAPE || wparam=='X' || wparam==kb.cancel_vk) {
      app->extras.mutable_campaign_loop().close_intro();
-     ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+     ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
     }
     InvalidateRect(window,nullptr,FALSE);
    }
@@ -8582,7 +8582,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    } else if((wparam=='X' || wparam==VK_BACK || wparam==VK_ESCAPE || wparam==kb.cancel_vk) &&
              app->extras.post_match_flow_step()==ClassicPostMatchFlowStep::xp_levelup) {
     app->extras.reset_post_match_flow_step();
-    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
     InvalidateRect(window,nullptr,FALSE);
     return 0;
    }
@@ -8594,7 +8594,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    else if(app->classic_flow.original.stage<34u)camp.current_stage=app->classic_flow.original.stage;
    app->checkpoint_message=app->extras.quick_save_slot(0u,app->state,app->identity,camp,app->classic_language);
    app->extras.notify_quick_saved(0u,app->classic_language);
-   ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+   ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
    InvalidateRect(window,nullptr,FALSE);
    return 0;
   }
@@ -8651,9 +8651,9 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     if(wparam==kb.confirm_vk)mapped='Z';
     else if(wparam==kb.cancel_vk)mapped='X';
     if((mapped=='Z' || mapped==VK_RETURN) && app->tactics_ui.mode!=ClassicTacticsSubMode::bench_reserve)
-     ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
-    else if(mapped=='X' || mapped==VK_BACK)ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
-    else ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+     ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
+    else if(mapped=='X' || mapped==VK_BACK)ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
+    else ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
     handle_classic_tactics_key(window,*app,mapped);
    }
    return 0;
@@ -8667,28 +8667,28 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    const auto& kb=app->extras.custom_keybinds();
    if(wparam==VK_UP) {
     app->pause_menu_cursor=static_cast<std::uint8_t>((app->pause_menu_cursor+4u)%6u);
-    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
     InvalidateRect(window,nullptr,FALSE);
     return 0;
    } else if(wparam==VK_DOWN) {
     app->pause_menu_cursor=static_cast<std::uint8_t>((app->pause_menu_cursor+2u)%6u);
-    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
     InvalidateRect(window,nullptr,FALSE);
     return 0;
    } else if(wparam==VK_LEFT || wparam==VK_RIGHT) {
     app->pause_menu_cursor=static_cast<std::uint8_t>(app->pause_menu_cursor^1u);
-    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
     InvalidateRect(window,nullptr,FALSE);
     return 0;
    } else if(wparam==VK_TAB) {
     app->pause_menu_cursor=static_cast<std::uint8_t>((app->pause_menu_cursor+1u)%6u);
-    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
     InvalidateRect(window,nullptr,FALSE);
     return 0;
    } else if(wparam==kb.confirm_vk || wparam=='Z' || wparam==VK_RETURN) {
     switch(static_cast<ClassicPauseMenuActionId>(app->pause_menu_cursor)) {
     case ClassicPauseMenuActionId::resume:
-     ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
+     ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
      toggle_pause(window,*app);
      return 0;
     case ClassicPauseMenuActionId::tactics_subs:
@@ -8725,7 +8725,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
      app->extras.enable_frontend_shell(app->classic_language);
      break;
     }
-    ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
     InvalidateRect(window,nullptr,FALSE);
     return 0;
    }
@@ -8775,8 +8775,8 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    }
    app->extras.mutable_keybind_help().toggle();
    app->clear_buttons();
-   if(app->extras.keybind_help().active())ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
-   else ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+   if(app->extras.keybind_help().active())ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
+   else ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
    InvalidateRect(window,nullptr,FALSE);
    return 0;
   }
@@ -8790,8 +8790,8 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    }
    app->extras.mutable_stats_drawer().toggle();
    app->clear_buttons();
-   if(app->extras.stats_drawer().active())ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
-   else ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+   if(app->extras.stats_drawer().active())ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
+   else ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
    InvalidateRect(window,nullptr,FALSE);
    return 0;
   }
@@ -8801,10 +8801,10 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    if(auto live=app->extras.toggle_replay_theater(app->state,app->classic_language)) {
     app->state=*live;
     refresh_classic_flow(*app,app->state);
-    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
    } else {
     app->clear_buttons();
-    ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
    }
    InvalidateRect(window,nullptr,FALSE);
    return 0;
@@ -8814,7 +8814,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     cycle_classic_language(window,*app);
    } else if(wparam==VK_ESCAPE && !repeated) {
     app->extras.mutable_stats_drawer().close();
-    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
    }
    InvalidateRect(window,nullptr,FALSE);
    return 0;
@@ -8827,7 +8827,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    } else if(wparam==VK_ESCAPE && !repeated) {
     if(help.listening())help.cancel_listening();
     else help.close();
-    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
     InvalidateRect(window,nullptr,FALSE);
    }
    return 0;
@@ -8841,35 +8841,35 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
      app->state=*live;
      refresh_classic_flow(*app,app->state);
     }
-    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
    } else if((wparam==VK_SPACE || wparam=='Z' || wparam==VK_RETURN) && !repeated) {
     rt.toggle_play();
-    if(rt.is_playing())ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
-    else ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+    if(rt.is_playing())ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
+    else ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
    } else if(wparam==VK_LEFT || wparam==VK_OEM_4 || wparam==VK_OEM_COMMA) {
     rt.step_frame(-1);
-    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
    } else if(wparam==VK_RIGHT || wparam==VK_OEM_6 || wparam==VK_OEM_PERIOD) {
     rt.step_frame(1);
-    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
    } else if((wparam==VK_PRIOR || wparam==VK_UP) && !repeated) {
     rt.jump_bookmark_or_page(-1);
-    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
    } else if((wparam==VK_NEXT || wparam==VK_DOWN) && !repeated) {
     rt.jump_bookmark_or_page(1);
-    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
    } else if((wparam==VK_TAB || wparam=='R') && !repeated) {
     rt.cycle_speed();
     app->extras.notify_replay_speed_changed(rt.speed_label(app->classic_language),app->classic_language);
-    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
    } else if(wparam=='G' && !repeated) {
     app->extras.mutable_audio_settings().auto_replay_on_goal=
      !app->extras.audio_settings().auto_replay_on_goal;
     (void)app->extras.save_audio_settings_if_configured();
-    ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
    } else if((wparam=='E' || wparam=='S') && !repeated) {
-    if(rt.export_clip(app->extras,app->identity,app->classic_language))ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
-    else ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+    if(rt.export_clip(app->extras,app->identity,app->classic_language))ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
+    else ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
    }
    InvalidateRect(window,nullptr,FALSE);
    return 0;
@@ -8892,9 +8892,9 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    app->extras.mutable_save_browser().toggle(app->extras,app->identity,app->classic_language);
    if(app->extras.save_browser().active()) {
     app->clear_buttons();
-    ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
    } else {
-    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
    }
    InvalidateRect(window,nullptr,FALSE);
    return 0;
@@ -9505,7 +9505,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
   bool launch_muted_preview=false,launch_stats_compare_preview=false,launch_keybinds_preview=false;
   bool launch_save_browser_preview=false,launch_mod_browser_preview=false,launch_frontend_preview=false,launch_campaign_bracket_preview=false,launch_codex_preview=false,launch_password_preview=false;
-  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_special_picker_preview=false,launch_pause_menu_preview=false,launch_pk_shootout_preview=false,launch_penalty_scoreboard_preview=false,launch_story_cutscene_preview=false,launch_result_xp_preview=false,launch_perf_hud_preview=false,launch_debug_overlay_preview=false,sprite_pack_self_check=false;
+  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_special_picker_preview=false,launch_pause_menu_preview=false,launch_pk_shootout_preview=false,launch_penalty_scoreboard_preview=false,launch_story_cutscene_preview=false,launch_result_xp_preview=false,launch_perf_hud_preview=false,launch_debug_overlay_preview=false,sprite_pack_self_check=false,audio_pack_self_check=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -9672,6 +9672,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    }
    else if(option==L"--render-check" && i<argc && !render_output)render_output=std::filesystem::path(argv[i++]);
    else if(option==L"--sprite-pack-self-check" && !sprite_pack_self_check)sprite_pack_self_check=true;
+   else if(option==L"--audio-pack-self-check" && !audio_pack_self_check)audio_pack_self_check=true;
    else throw std::invalid_argument("Invalid, incomplete or repeated option");
   }
   app->classic_language=language.value_or(ClassicLanguage::english);
@@ -9961,6 +9962,12 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
        ? ClassicViewportAspect::aspect_16_9 : ClassicViewportAspect::aspect_4_3;
    std::cout<<build_classic_host_sprite_pack_self_check_json(
        spr,app->state,aspect,app->camera_mode,app->classic_language==ClassicLanguage::arabic)<<'\n';
+   LocalFree(argv);
+   return 0;
+  }
+  if(audio_pack_self_check) {
+   std::cout<<format_classic_audio_pack_self_check_json(
+       run_classic_audio_pack_self_check(app->audio_mixer))<<'\n';
    LocalFree(argv);
    return 0;
   }
