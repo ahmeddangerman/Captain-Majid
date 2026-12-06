@@ -15838,6 +15838,22 @@ class LiveEngineSupervisorClient:
     def clear_custom_shader(self, *, timeout: float = 1.5) -> dict[str, Any]:
         return self.call("clear_custom_shader", {}, timeout=timeout)
 
+    def get_event_trace(
+        self,
+        since_sequence: int = 0,
+        *,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if since_sequence is not None and int(since_sequence) > 0:
+            params["since_sequence"] = int(since_sequence)
+        try:
+            return self.call("get_event_trace", params, timeout=timeout)
+        except SupervisoryRpcError as exc:
+            if exc.code == -32601:
+                return {}
+            raise
+
     def trigger_particle_burst(
         self,
         *,
@@ -24026,6 +24042,7 @@ def _qt_types():
             self.last_error_text = ""
             self.last_boss_banner: dict[str, Any] | None = None
             self.last_hot_reload_result: dict[str, Any] | None = None
+            self._last_timeline_poll_ts: float = 0.0
 
             outer = QVBoxLayout(self)
             outer.setContentsMargins(0, 0, 0, 0)
@@ -24141,7 +24158,29 @@ def _qt_types():
             self.sim_events_label = QLabel("SimEvents: -")
             self.sim_events_label.setWordWrap(True)
             telem_layout.addWidget(self.sim_events_label)
+
+            self.script_hooks_label = QLabel("ScriptHooks: -")
+            self.script_hooks_label.setWordWrap(True)
+            telem_layout.addWidget(self.script_hooks_label)
             root.addWidget(telem_box)
+
+            timeline_box = QGroupBox("Live Sim Event Timeline (<=12 recent)")
+            tl_layout = QVBoxLayout(timeline_box)
+            tl_hdr = QHBoxLayout()
+            self.refresh_timeline_button = QPushButton("Refresh Event Trace")
+            self.refresh_timeline_button.clicked.connect(lambda: self.refresh_event_trace())
+            self.auto_timeline_check = QCheckBox("Auto")
+            self.auto_timeline_check.setChecked(True)
+            self.timeline_status_label = QLabel("Idle")
+            tl_hdr.addWidget(self.refresh_timeline_button)
+            tl_hdr.addWidget(self.auto_timeline_check)
+            tl_hdr.addWidget(self.timeline_status_label, 1)
+            tl_layout.addLayout(tl_hdr)
+            self.event_timeline_list = QListWidget()
+            self.event_timeline_list.setMinimumHeight(76)
+            self.event_timeline_list.setMaximumHeight(132)
+            tl_layout.addWidget(self.event_timeline_list)
+            root.addWidget(timeline_box)
 
             pack_box = QGroupBox("Active Mod Pack Hot-Reload")
             pack_layout = QVBoxLayout(pack_box)
@@ -24316,6 +24355,7 @@ def _qt_types():
             can_mutate = connected and not locked
             self.refresh_button.setEnabled(connected)
             self.subscribe_check.setEnabled(connected)
+            self.refresh_timeline_button.setEnabled(connected)
             self.controls_group.setEnabled(can_mutate)
             if not connected:
                 self.lock_banner.setText("Disconnected: connect to inspect live engine telemetry.")
@@ -24506,6 +24546,10 @@ def _qt_types():
                     pass
                 self._hot_reload_temp_dir = None
             self.last_boss_banner = None
+            self._last_timeline_poll_ts = 0.0
+            self.event_timeline_list.clear()
+            self.timeline_status_label.setText("Disconnected")
+            self.script_hooks_label.setText("ScriptHooks: -")
             self.connect_button.setText("Connect")
             self.status_label.setText("Disconnected")
             self._sync_controls_lock_state(connected=False, locked=True)
@@ -24620,8 +24664,13 @@ def _qt_types():
                     f"SimEvents: total={se.get('total_emitted', 0)} | "
                     f"step={se.get('last_step_count', 0)} | latest={latest_kind}"
                 )
+                if recent_list and self.event_timeline_list.count() == 0:
+                    self._populate_event_timeline(recent_list)
             else:
                 self.sim_events_label.setText("SimEvents: - (legacy telemetry)")
+
+            sh = snap.get("script_hooks") if isinstance(snap.get("script_hooks"), dict) else None
+            self._apply_script_hooks_label(sh)
             prof_summary = self.sparkline_widget.push_telemetry(snap)
             if prof_summary["has_profiler"]:
                 self.profiler_label.setText(
@@ -24637,12 +24686,62 @@ def _qt_types():
                 )
             self._sync_controls_lock_state(connected=self.client.connected, locked=locked)
 
+        def _apply_script_hooks_label(self, sh: dict[str, Any] | None) -> None:
+            if isinstance(sh, dict):
+                self.script_hooks_label.setText(
+                    f"ScriptHooks: rules={int(sh.get('rules_loaded', 0) or 0)} | "
+                    f"fired={int(sh.get('triggers_fired', 0) or 0)} | "
+                    f"last={sh.get('last_triggered_archetype', 'none')} ({sh.get('last_event_kind', 'none')})"
+                )
+            else:
+                self.script_hooks_label.setText("ScriptHooks: - (legacy telemetry)")
+
+        def _populate_event_timeline(self, events: list[dict[str, Any]]) -> None:
+            self.event_timeline_list.clear()
+            for ev in events[-12:]:
+                if not isinstance(ev, dict):
+                    continue
+                seq = int(ev.get("sequence", ev.get("step_sequence", 0)) or 0)
+                kind = str(ev.get("kind") or "event")
+                intensity = float(ev.get("intensity", 0.0) or 0.0)
+                nx = float(ev.get("norm_x", 0.0) or 0.0)
+                ny = float(ev.get("norm_y", 0.0) or 0.0)
+                self.event_timeline_list.addItem(
+                    f"#{seq} · {kind} · int={intensity:.2f} · ({nx:.2f}, {ny:.2f})"
+                )
+            if self.event_timeline_list.count() > 0:
+                self.event_timeline_list.scrollToBottom()
+
+        def refresh_event_trace(self, *, since_sequence: int = 0) -> dict[str, Any]:
+            if not self.client.connected:
+                self.timeline_status_label.setText("Not connected")
+                return {}
+            try:
+                trace = self.client.get_event_trace(since_sequence=since_sequence)
+            except Exception as exc:
+                self.last_error_text = str(exc)
+                self.timeline_status_label.setText(f"Trace error: {exc}")
+                return {}
+            if not trace:
+                self.timeline_status_label.setText("Legacy host (no get_event_trace)")
+                return {}
+            if isinstance(trace.get("script_hooks"), dict):
+                self._apply_script_hooks_label(trace["script_hooks"])
+            events = trace.get("events") if isinstance(trace.get("events"), list) else []
+            self._populate_event_timeline(events)
+            self.timeline_status_label.setText(
+                f"total={int(trace.get('total_emitted', len(events)) or 0)} | shown={self.event_timeline_list.count()}"
+            )
+            return trace
+
         def refresh_telemetry(self) -> dict[str, Any] | None:
             if not self.client.connected:
                 return None
             try:
                 snap = self.client.get_telemetry()
                 self.apply_telemetry(snap)
+                if self.auto_timeline_check.isChecked():
+                    self.refresh_event_trace()
                 return snap
             except Exception as exc:
                 self.last_error_text = str(exc)
@@ -24662,6 +24761,11 @@ def _qt_types():
                 return []
             if updates:
                 self.apply_telemetry(updates[-1])
+                if self.auto_timeline_check.isChecked():
+                    now = time.monotonic()
+                    if now - self._last_timeline_poll_ts >= 0.5:
+                        self._last_timeline_poll_ts = now
+                        self.refresh_event_trace()
             return updates
 
         def _run_mutation(self, label: str, fn: Callable[[], dict[str, Any]]) -> dict[str, Any] | None:

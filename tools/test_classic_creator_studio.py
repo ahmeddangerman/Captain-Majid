@@ -4121,6 +4121,7 @@ class _MockSupervisoryRpcServer:
         include_hot_reload: bool | None = None,
         include_wave_d: bool | None = None,
         supports_reload_mod_pack: bool = True,
+        supports_event_trace: bool | None = None,
         reload_response: dict | None = None,
         reload_lockout_when_locked: bool = True,
     ):
@@ -4131,6 +4132,7 @@ class _MockSupervisoryRpcServer:
         self.include_hot_reload = include_profiler if include_hot_reload is None else bool(include_hot_reload)
         self.include_wave_d = include_profiler if include_wave_d is None else bool(include_wave_d)
         self.supports_reload_mod_pack = supports_reload_mod_pack
+        self.supports_event_trace = self.include_wave_d if supports_event_trace is None else bool(supports_event_trace)
         self.reload_response = reload_response
         self.reload_lockout_when_locked = reload_lockout_when_locked
         self.hot_reload_generation = 2
@@ -4249,6 +4251,12 @@ class _MockSupervisoryRpcServer:
                     {"kind": "special_shot_launch", "team_side": "home", "actor_id": 10, "step_sequence": self.frame_index},
                 ],
             }
+            snap["script_hooks"] = {
+                "rules_loaded": 6,
+                "triggers_fired": 3,
+                "last_triggered_archetype": "overdrive_aura",
+                "last_event_kind": "special_shot_launch",
+            }
         return snap
 
     def _serve(self):
@@ -4299,6 +4307,40 @@ class _MockSupervisoryRpcServer:
                             }}
                         elif method == "get_telemetry":
                             resp = {"jsonrpc": "2.0", "id": rid, "result": self._snapshot()}
+                        elif method == "get_event_trace":
+                            if not self.supports_event_trace:
+                                resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
+                            else:
+                                since_seq = int(params.get("since_sequence", 0) or 0)
+                                has_since = "since_sequence" in params and params["since_sequence"] is not None
+                                all_events = [
+                                    {
+                                        "sequence": i + 1,
+                                        "kind": "special_shot_launch" if (i % 3 == 0) else "ball_kick",
+                                        "norm_x": 0.25 + 0.03 * i,
+                                        "norm_y": 0.50,
+                                        "intensity": 0.65 + 0.02 * i,
+                                        "team_side": "home",
+                                        "actor_id": 10,
+                                    }
+                                    for i in range(16)
+                                ]
+                                filtered = [
+                                    ev for ev in all_events
+                                    if (not has_since) or ev["sequence"] > since_seq
+                                ]
+                                resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                    "since_sequence": since_seq,
+                                    "total_emitted": len(all_events),
+                                    "returned_count": len(filtered),
+                                    "events": filtered,
+                                    "script_hooks": {
+                                        "rules_loaded": 6,
+                                        "triggers_fired": 3,
+                                        "last_triggered_archetype": "overdrive_aura",
+                                        "last_event_kind": "special_shot_launch",
+                                    },
+                                }}
                         elif method == "subscribe_telemetry":
                             subscribed = True
                             self.frame_index += 1
@@ -4639,6 +4681,34 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
             clr_res = client.clear_custom_shader()
             self.assertTrue(clr_res["accepted"])
             self.assertTrue(clr_res["cleared"])
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint3_wave_a_event_trace_rpc_and_fallback(self):
+        # Legacy host (-32601) falls back cleanly to {}
+        srv_legacy = _MockSupervisoryRpcServer(original_rules_locked=True, supports_event_trace=False)
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv_legacy.port)
+            self.assertEqual(client.get_event_trace(), {})
+        finally:
+            client.disconnect()
+            srv_legacy.close()
+
+        # Modern host returns full trace + since_sequence filtering even when Original locked
+        srv = _MockSupervisoryRpcServer(original_rules_locked=True, include_wave_d=True, supports_event_trace=True)
+        try:
+            client.connect("127.0.0.1", srv.port)
+            full_trace = client.get_event_trace()
+            self.assertEqual(full_trace["returned_count"], 16)
+            self.assertEqual(full_trace["total_emitted"], 16)
+            self.assertEqual(full_trace["script_hooks"]["rules_loaded"], 6)
+
+            filtered = client.get_event_trace(since_sequence=10)
+            self.assertEqual(filtered["since_sequence"], 10)
+            self.assertEqual(filtered["returned_count"], 6)
+            self.assertEqual([e["sequence"] for e in filtered["events"]], [11, 12, 13, 14, 15, 16])
         finally:
             client.disconnect()
             srv.close()
@@ -6933,6 +7003,63 @@ class QtSmokeTests(unittest.TestCase):
             self.assertIsNone(sw.load_night_bloom_shader())
             self.assertIn("-32001", sw.status_label.text())
             self.assertFalse(sw.load_night_bloom_button.isEnabled())
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            srv.close()
+
+    def test_qt_sprint3_wave_a_script_hooks_and_event_timeline(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+
+        # Legacy host fallback
+        srv_legacy = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=False,
+            include_hot_reload=False,
+            include_wave_d=False,
+            supports_event_trace=False,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv_legacy.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertIn("legacy", sw.script_hooks_label.text().lower())
+            self.assertIn("legacy", sw.timeline_status_label.text().lower())
+            self.assertEqual(sw.event_timeline_list.count(), 0)
+        finally:
+            sw.disconnect_client()
+            srv_legacy.close()
+
+        # Modern host with 16 trace events -> capped at <= 12 rows + ScriptHooks summary
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertIn("rules=6", sw.script_hooks_label.text())
+            self.assertIn("fired=3", sw.script_hooks_label.text())
+            self.assertIn("overdrive_aura", sw.script_hooks_label.text())
+            self.assertLessEqual(sw.event_timeline_list.count(), 12)
+            self.assertEqual(sw.event_timeline_list.count(), 12)
+            self.assertIn("#16", sw.event_timeline_list.item(11).text())
+            self.assertIn("special_shot_launch", sw.event_timeline_list.item(11).text())
+
+            sw.refresh_timeline_button.click()
+            self.app.processEvents()
+            self.assertIn("total=16", sw.timeline_status_label.text())
+            self.assertIn("shown=12", sw.timeline_status_label.text())
             self.assertEqual(window.tabs.count(), 7)
         finally:
             sw.disconnect_client()

@@ -273,6 +273,16 @@ def verify_live_host(
         results["original_lockout"] = True
         results["wave_b_original_lockout"] = wave_b_locked_ok
         results["wave_c_original_lockout"] = wave_c_locked_ok
+        trace_orig = client.get_event_trace()
+        if trace_orig:
+            for tk in ("since_sequence", "total_emitted", "returned_count", "events", "script_hooks"):
+                if tk not in trace_orig:
+                    raise AssertionError(f"Original get_event_trace missing '{tk}': {trace_orig}")
+            results["event_trace_original_allowed"] = True
+        elif probe_wave2_rpc:
+            raise AssertionError(f"{exe_path.name} missing get_event_trace RPC in Original mode")
+        else:
+            results["event_trace_original_allowed"] = False
     finally:
         if client is not None:
             client.disconnect()
@@ -434,6 +444,28 @@ def verify_live_host(
             if not cs_clr.get("accepted") or not cs_clr.get("cleared"):
                 raise AssertionError(f"clear_custom_shader rejected: {cs_clr}")
         results["custom_shader_rpc_supported"] = custom_shader_supported
+
+        sh_obj = snap2.get("script_hooks")
+        if sh_obj is not None:
+            for shk in ("rules_loaded", "triggers_fired", "last_triggered_archetype", "last_event_kind"):
+                if shk not in sh_obj:
+                    raise AssertionError(f"script_hooks telemetry missing '{shk}': {sh_obj}")
+            results["script_hooks_detected"] = True
+        elif probe_wave2_rpc:
+            raise AssertionError(f"{exe_path.name} missing Sprint 3 `script_hooks`: {snap2}")
+        else:
+            results["script_hooks_detected"] = False
+
+        trace_mod = client2.get_event_trace()
+        if trace_mod:
+            for tk in ("since_sequence", "total_emitted", "returned_count", "events", "script_hooks"):
+                if tk not in trace_mod:
+                    raise AssertionError(f"get_event_trace missing '{tk}': {trace_mod}")
+            results["event_trace_supported"] = True
+        elif probe_wave2_rpc:
+            raise AssertionError(f"{exe_path.name} missing Sprint 3 `get_event_trace` RPC")
+        else:
+            results["event_trace_supported"] = False
 
         sub = client2.subscribe_telemetry(interval_frames=1)
         if not sub.get("subscribed"):
@@ -686,6 +718,36 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             cres = client.clear_custom_shader()
             self.assertTrue(cres["accepted"])
             self.assertTrue(cres["cleared"])
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint3_wave_a_event_trace_and_script_hooks_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            snap = client.get_telemetry()
+            sh = snap.get("script_hooks")
+            self.assertIsInstance(sh, dict)
+            for key in ("rules_loaded", "triggers_fired", "last_triggered_archetype", "last_event_kind"):
+                self.assertIn(key, sh)
+
+            trace_all = client.get_event_trace()
+            for key in ("since_sequence", "total_emitted", "returned_count", "events", "script_hooks"):
+                self.assertIn(key, trace_all)
+            self.assertEqual(trace_all["returned_count"], 16)
+            trace_tail = client.get_event_trace(since_sequence=12)
+            self.assertEqual(trace_tail["returned_count"], 4)
+            self.assertEqual([e["sequence"] for e in trace_tail["events"]], [13, 14, 15, 16])
         finally:
             client.disconnect()
             srv.close()
