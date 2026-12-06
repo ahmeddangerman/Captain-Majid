@@ -3456,4 +3456,194 @@ inline ClassicRivalIntroDecorView build_classic_rival_intro_decor_view(
     return out;
 }
 
+inline std::wstring compact_classic_mod_pill_label(std::wstring_view raw_title) {
+    while (!raw_title.empty() && raw_title.front() == L' ') {
+        raw_title.remove_prefix(1u);
+    }
+    while (!raw_title.empty() && raw_title.back() == L' ') {
+        raw_title.remove_suffix(1u);
+    }
+    constexpr std::size_t kMaxModPillChars = 12u;
+    if (raw_title.size() <= kMaxModPillChars) {
+        return std::wstring(raw_title);
+    }
+    for (std::size_t pos = kMaxModPillChars; pos >= 3u; --pos) {
+        const wchar_t ch = raw_title[pos];
+        if (ch == L' ' || ch == L'-' || ch == L'\u30FB' || ch == L'/') {
+            std::wstring_view head = raw_title.substr(0u, pos);
+            while (!head.empty() && (head.back() == L' ' || head.back() == L'-' ||
+                                     head.back() == L'\u30FB' || head.back() == L'/')) {
+                head.remove_suffix(1u);
+            }
+            if (!head.empty()) {
+                return std::wstring(head);
+            }
+        }
+    }
+    return std::wstring(raw_title.substr(0u, kMaxModPillChars));
+}
+
+struct ClassicReplayTransportPill {
+    std::wstring key_label{};
+    std::wstring action_label{};
+    bool highlighted = false;
+};
+
+struct ClassicReplayTheaterHudDecorView {
+    bool right_to_left = false;
+    bool playing = false;
+    std::uint32_t current_step = 0u;
+    std::uint32_t total_steps = 0u;
+    std::uint8_t progress_pct = 0u;
+    std::size_t fx_pin_count = 0u;
+    std::wstring step_counter_badge{};
+    std::wstring fx_pin_badge{};
+    std::array<ClassicReplayTransportPill, 4> transport_pills{};
+};
+
+inline ClassicReplayTheaterHudDecorView build_classic_replay_theater_hud_decor_view(
+    std::uint32_t current_frame_zero_based,
+    std::uint32_t total_frames,
+    std::uint8_t progress_pct,
+    bool playing,
+    const ClassicHostFoundationRuntime& foundation,
+    bool original_locked,
+    ClassicLanguage lang) {
+    ClassicReplayTheaterHudDecorView out{};
+    const bool rtl = is_classic_rtl(lang);
+    const auto ltr_wrap = [rtl](std::wstring txt) -> std::wstring {
+        return rtl ? (L"\u202A" + txt + L"\u202C") : txt;
+    };
+    out.right_to_left = rtl;
+    out.playing = playing;
+    out.total_steps = total_frames;
+    out.current_step = total_frames > 0u
+        ? std::min<std::uint32_t>(current_frame_zero_based + 1u, total_frames)
+        : 0u;
+    out.progress_pct = progress_pct;
+
+    const std::wstring ratio_str =
+        std::to_wstring(out.current_step) + L"/" + std::to_wstring(out.total_steps);
+    const std::wstring pct_str = std::to_wstring(out.progress_pct) + L"%";
+    out.step_counter_badge = std::wstring(classic_cutin_pick(
+        lang,
+        L"Step ",
+        L"\u062E\u0637\u0648\u0629 ",
+        L"\u30B9\u30C6\u30C3\u30D7 ")) +
+        ltr_wrap(ratio_str) + L" \u00B7 " + ltr_wrap(pct_str);
+
+    if (!original_locked) {
+        out.fx_pin_count = build_classic_replay_fx_pins(foundation, true).size();
+        if (out.fx_pin_count > 0u) {
+            const std::wstring fx_num = ltr_wrap(L"F11 \u00D7" + std::to_wstring(out.fx_pin_count));
+            out.fx_pin_badge = std::wstring(classic_cutin_pick(
+                lang,
+                L"FX ",
+                L"\u0645\u0624\u062B\u0631\u0627\u062A ",
+                L"\u6F14\u51FA ")) + fx_num;
+        }
+    }
+
+    out.transport_pills = {{
+        {ltr_wrap(L"Space"),
+         std::wstring(classic_cutin_pick(
+             lang,
+             playing ? L"Pause" : L"Play",
+             playing ? L"\u0625\u064A\u0642\u0627\u0641" : L"\u062A\u0634\u063A\u064A\u0644",
+             playing ? L"\u4E00\u6642\u505C\u6B62" : L"\u518D\u751F")),
+         true},
+        {ltr_wrap(L"\u2190/\u2192"),
+         std::wstring(classic_cutin_pick(
+             lang,
+             L"Step",
+             L"\u062E\u0637\u0648\u0629",
+             L"\u30B3\u30DE\u9001\u308A")),
+         false},
+        {ltr_wrap(L"Home/LB"),
+         std::wstring(classic_cutin_pick(
+             lang,
+             L"Rewind",
+             L"\u062A\u0631\u062C\u064A\u0639",
+             L"\u5DFB\u623B\u3057")),
+         false},
+        {ltr_wrap(L"Tab/E/Esc"),
+         std::wstring(classic_cutin_pick(
+             lang,
+             L"Speed \u00B7 Exit",
+             L"\u0627\u0644\u0633\u0631\u0639\u0629 \u00B7 \u062E\u0631\u0648\u062C",
+             L"\u901F\u5EA6 \u00B7 \u9589\u3058\u308B")),
+         false},
+    }};
+    if (rtl) {
+        std::reverse(out.transport_pills.begin(), out.transport_pills.end());
+    }
+    return out;
+}
+
+enum class ClassicPasswordModalTone : std::uint8_t {
+    neutral = 0,
+    valid = 1,
+    invalid = 2
+};
+
+struct ClassicPasswordModalDecorView {
+    bool right_to_left = false;
+    std::array<std::wstring, 3> group_labels{};
+    std::wstring stage_preview_badge{};
+};
+
+inline ClassicPasswordModalDecorView build_classic_password_modal_decor_view(
+    ClassicPasswordModalTone tone,
+    std::size_t filled_count,
+    bool has_provider,
+    std::optional<std::uint8_t> target_stage0,
+    ClassicLanguage lang) {
+    ClassicPasswordModalDecorView out{};
+    const bool rtl = is_classic_rtl(lang);
+    const auto ltr_wrap = [rtl](std::wstring txt) -> std::wstring {
+        return rtl ? (L"\u202A" + txt + L"\u202C") : txt;
+    };
+    out.right_to_left = rtl;
+    out.group_labels = {{
+        ltr_wrap(L"01-06"),
+        ltr_wrap(L"07-12"),
+        ltr_wrap(L"13-18"),
+    }};
+
+    if (tone == ClassicPasswordModalTone::valid && target_stage0 && *target_stage0 < 34u) {
+        const std::wstring stg_num =
+            std::to_wstring(static_cast<unsigned>(*target_stage0) + 1u) + L"/34";
+        out.stage_preview_badge = std::wstring(classic_cutin_pick(
+            lang,
+            L"Valid Stage ",
+            L"\u0635\u0627\u0644\u062D\u0629: \u0627\u0644\u0645\u0631\u062D\u0644\u0629 ",
+            L"\u6709\u52B9: \u30B9\u30C6\u30FC\u30B8 ")) + ltr_wrap(stg_num);
+    } else if (tone == ClassicPasswordModalTone::invalid) {
+        out.stage_preview_badge = std::wstring(classic_cutin_pick(
+            lang,
+            L"Check Symbols (0-63)",
+            L"\u062A\u062D\u0642\u0642 \u0645\u0646 \u0627\u0644\u0631\u0645\u0648\u0632",
+            L"\u8A18\u53F7\u78BA\u8A8D (0-63)"));
+    } else if (filled_count < 18u) {
+        out.stage_preview_badge = std::wstring(classic_cutin_pick(
+            lang,
+            L"Target: 18 Tokens",
+            L"\u0627\u0644\u0647\u062F\u0641: \u202A18\u202C \u0631\u0645\u0632\u0627\u064B",
+            L"\u30C8\u30FC\u30AF\u30F3 18\u6587\u5B57"));
+    } else if (has_provider) {
+        out.stage_preview_badge = std::wstring(classic_cutin_pick(
+            lang,
+            L"Ready to Verify",
+            L"\u062C\u0627\u0647\u0632 \u0644\u0644\u062A\u062D\u0642\u0642",
+            L"\u7167\u5408\u6E96\u5099\u5B8C\u4E86"));
+    } else {
+        out.stage_preview_badge = std::wstring(classic_cutin_pick(
+            lang,
+            L"CMJPWD01 Needed",
+            L"\u064A\u0644\u0632\u0645 \u0645\u0644\u0641 CMJPWD01",
+            L"CMJPWD01 \u672A\u8A2D\u5B9A"));
+    }
+    return out;
+}
+
 } // namespace captain

@@ -5997,6 +5997,79 @@ void test_sprint6_wave_c_stage_select_and_rival_intro_swatches() {
     CHECK(ri_ja.tactical_hint.find(L"\u5FC5\u6BBA") != std::wstring::npos);
 }
 
+void test_sprint6_wave_d_replay_scrubber_password_and_mod_pill() {
+    ++g_groups;
+    // 1. Compact mod pill trimming avoids mid-word "..." truncation cleanly in AR/EN/JA.
+    const std::wstring ar_full = L"\u062D\u0632\u0645\u0629 \u0627\u0633\u062A\u0639\u0631\u0627\u0636 \u0644\u062D\u0638\u0627\u062A \u0627\u0644\u0632\u0639\u0645\u0627\u0621 \u0644\u0631\u064A\u0628\u064A\u0631\u062B";
+    const auto ar_compact = captain::compact_classic_mod_pill_label(ar_full);
+    CHECK(ar_compact == L"\u062D\u0632\u0645\u0629 \u0627\u0633\u062A\u0639\u0631\u0627\u0636");
+    CHECK(ar_compact.size() <= 12u && ar_compact.find(L"...") == std::wstring::npos);
+
+    const auto en_compact = captain::compact_classic_mod_pill_label(L"Rebirth Boss-Moment Showcase Kit");
+    CHECK(en_compact == L"Rebirth Boss" && en_compact.size() <= 12u && en_compact.find(L"...") == std::wstring::npos);
+
+    const auto ja_compact = captain::compact_classic_mod_pill_label(
+        L"\u30EA\u30D0\u30FC\u30B9\u30FB\u30DC\u30B9\u6F14\u51FA\u30B7\u30E7\u30FC\u30B1\u30FC\u30B9\u30AD\u30C3\u30C8");
+    CHECK(ja_compact == L"\u30EA\u30D0\u30FC\u30B9" && ja_compact.size() <= 12u);
+    CHECK(captain::compact_classic_mod_pill_label(L"Cedar Kit") == L"Cedar Kit");
+
+    // 2. Replay Theater transport pills, step counter, and F11 FX pin badge across EN/AR(RTL)/JA + Original suppression.
+    captain::ClassicHostFoundationRuntime fnd{};
+    captain::ClassicFoundationHostConfig cfg{};
+    cfg.renderer_mode = captain::ClassicFoundationRendererMode::sw;
+    cfg.canvas_width = 960;
+    cfg.canvas_height = 720;
+    cfg.original_rules_locked = false;
+    CHECK(fnd.initialize(cfg));
+    CHECK(fnd.trigger_weather_effect(captain::StadiumWeatherKind::stadium_rain, 0.8f));
+    captain::MatchRuntimeState st{};
+    st.session.current.clock.remaining = 100u;
+    captain::MatchStepResult sr{};
+    sr.events.push_back(captain::MatchEvent{{captain::ControlPresentationKind::script, 50u}});
+    fnd.consume_match_step(st, sr, nullptr, true, 0.016f, true);
+    CHECK(fnd.trigger_boss_moment_archetype(captain::agy::BossMomentArchetype::overdrive_aura));
+
+    const auto rd_en = captain::build_classic_replay_theater_hud_decor_view(
+        1u, 5u, 25u, true, fnd, false, captain::ClassicLanguage::english);
+    CHECK(rd_en.current_step == 2u && rd_en.total_steps == 5u && rd_en.fx_pin_count >= 2u);
+    CHECK(rd_en.step_counter_badge.find(L"Step 2/5") != std::wstring::npos);
+    CHECK(rd_en.fx_pin_badge.find(L"F11") != std::wstring::npos);
+    CHECK(rd_en.transport_pills[0].highlighted && rd_en.transport_pills[0].action_label == L"Pause");
+
+    const auto rd_ar = captain::build_classic_replay_theater_hud_decor_view(
+        1u, 5u, 25u, false, fnd, false, captain::ClassicLanguage::arabic);
+    CHECK(rd_ar.right_to_left && rd_ar.transport_pills[3].highlighted);
+    CHECK(rd_ar.transport_pills[3].action_label == L"\u062A\u0634\u063A\u064A\u0644");
+    CHECK(rd_ar.fx_pin_badge.find(L"\u0645\u0624\u062B\u0631\u0627\u062A") != std::wstring::npos);
+
+    const auto rd_ja = captain::build_classic_replay_theater_hud_decor_view(
+        2u, 5u, 50u, true, fnd, false, captain::ClassicLanguage::japanese);
+    CHECK(rd_ja.step_counter_badge.find(L"\u30B9\u30C6\u30C3\u30D7") != std::wstring::npos);
+
+    const auto rd_orig = captain::build_classic_replay_theater_hud_decor_view(
+        0u, 5u, 0u, false, fnd, true, captain::ClassicLanguage::english);
+    CHECK(rd_orig.fx_pin_count == 0u && rd_orig.fx_pin_badge.empty());
+    fnd.shutdown();
+
+    // 3. Password CMJPWD01 modal decor: group headers + stage target badge across states.
+    const auto pw_valid = captain::build_classic_password_modal_decor_view(
+        captain::ClassicPasswordModalTone::valid, 18u, true, std::uint8_t{15u}, captain::ClassicLanguage::english);
+    CHECK(pw_valid.group_labels[0] == L"01-06" && pw_valid.group_labels[2] == L"13-18");
+    CHECK(pw_valid.stage_preview_badge == L"Valid Stage 16/34");
+
+    const auto pw_ar = captain::build_classic_password_modal_decor_view(
+        captain::ClassicPasswordModalTone::valid, 18u, true, std::uint8_t{15u}, captain::ClassicLanguage::arabic);
+    CHECK(pw_ar.right_to_left && pw_ar.stage_preview_badge.find(L"\u0627\u0644\u0645\u0631\u062D\u0644\u0629") != std::wstring::npos);
+
+    const auto pw_bad = captain::build_classic_password_modal_decor_view(
+        captain::ClassicPasswordModalTone::invalid, 18u, true, std::nullopt, captain::ClassicLanguage::english);
+    CHECK(pw_bad.stage_preview_badge.find(L"0-63") != std::wstring::npos);
+
+    const auto pw_need = captain::build_classic_password_modal_decor_view(
+        captain::ClassicPasswordModalTone::neutral, 18u, false, std::nullopt, captain::ClassicLanguage::japanese);
+    CHECK(pw_need.stage_preview_badge.find(L"CMJPWD01") != std::wstring::npos);
+}
+
 } // namespace
 
 int main() {
@@ -6073,6 +6146,7 @@ int main() {
         test_sprint6_wave_a_f3_render_layer_mask_and_clutch_boss();
         test_sprint6_wave_b_toast_separation_whistle_stats_and_result_badges();
         test_sprint6_wave_c_stage_select_and_rival_intro_swatches();
+        test_sprint6_wave_d_replay_scrubber_password_and_mod_pill();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

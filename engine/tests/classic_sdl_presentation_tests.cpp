@@ -2377,6 +2377,108 @@ void check_sprint6_wave_c_stage_select_and_rival_intro_swatches(
         gl_ctx.reset();
     }
 }
+
+void check_sprint6_wave_d_replay_scrubber_password_and_mod_pill(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+    require(fs::exists(kit_dir/"boss_events.json"),"Missing showcase boss_events.json for Sprint 6 Wave D");
+
+    Options wd_opts=options;
+    wd_opts.difficulty="story";
+    wd_opts.mod_pack=kit_dir;
+
+    // 1. Arabic Frontend Active Mod pill renders cleanly without "..." truncation.
+    {
+        auto fm=std::make_unique<Match>();
+        load(*fm,wd_opts);
+        fm->language=ClassicLanguage::arabic;
+        const std::wstring mod_t=compact_classic_mod_pill_label(
+            classic_mod_display_title(fm->mod_manager.manifest(),fm->language));
+        const auto dash=fm->extras.build_frontend_dashboard(
+            fm->audio_mixer,fm->mod_manager.has_mod(),mod_t,fm->language);
+        require(dash.profile_pills[0].value==L"\u062D\u0632\u0645\u0629 \u0627\u0633\u062A\u0639\u0631\u0627\u0636" &&
+                dash.profile_pills[0].value.find(L"...")==std::wstring::npos,
+                "Sprint 6 Wave D Arabic mod tile was unexpectedly truncated");
+    }
+
+    // 2. Arabic RTL Replay Theater renders step counter pill, FX pin badge & 4 transport pills on GL 3.3 Core.
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=wd_opts;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->language=ClassicLanguage::arabic;
+        require(gm->foundation.trigger_weather_effect(StadiumWeatherKind::stadium_rain,0.85f),
+                "Sprint 6 Wave D weather trigger failed");
+        gm->state.session.current.clock.remaining=90u;
+        MatchStepResult step_res{};
+        step_res.events.push_back(MatchEvent{{ControlPresentationKind::script,50u}});
+        gm->foundation.consume_match_step(gm->state,step_res,nullptr,true,0.016f,true);
+        require(gm->foundation.trigger_boss_moment_archetype(agy::BossMomentArchetype::overdrive_aura),
+                "Sprint 6 Wave D boss trigger failed");
+        for(unsigned k=0u;k<3u;++k) {
+            gm->state.session.current.clock.remaining=static_cast<std::uint16_t>(180u-k*30u);
+            gm->extras.push_highlight_frame(gm->state,1700000100ULL+k*20u);
+        }
+        require(gm->extras.open_replay_theater(gm->state,ClassicLanguage::arabic),
+                "Sprint 6 Wave D Replay Theater open failed");
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        cache.reset();
+        // Arabic RTL pitch_x=359+shake, pitch_w=575 -> bx=373+sx, by=293+sy
+        const auto fshake=compute_classic_foundation_camera_shake(gm->foundation,gm->extras.render_check_active());
+        const int bx=359+14+fshake.offset_x,by=144+575*3/5-186-10+fshake.offset_y,bw=575-28;
+        const auto row_pair_match=[&](int x,int y0,auto pred) {
+            return pred(pixel(surface,x,y0)) || pred(pixel(surface,x,y0+1));
+        };
+        require(row_pair_match(bx+14,by+53,[](SDL_Color c){return c.b>170 && c.g>140;}),
+                "Sprint 6 Wave D expected Arabic Replay Theater FX pin badge cyan border");
+        require(row_pair_match(bx+bw-14-1,by+99,[](SDL_Color c){return c.g>140 && c.b>100;}),
+                "Sprint 6 Wave D expected Arabic Replay Theater step counter badge border");
+        const int tp3_x=bx+14+3*(((bw-28)-18)/4+6);
+        require(row_pair_match(tp3_x,by+186-29,[](SDL_Color c){return c.g>140;}),
+                "Sprint 6 Wave D expected highlighted Replay Theater transport pill border");
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 6 Wave D GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave D Sprint 6 Replay Theater scrubber & Password modal active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 6 Wave D shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+
+    // 3. Password CMJPWD01 modal renders 3 group headers + Valid Stage target badge cleanly in EN.
+    {
+        auto pm=std::make_unique<Match>();
+        load(*pm,wd_opts);
+        auto [pwd,shot]=make_bridge_pack_data(*pm->content.data);
+        pm->content.data=shot;
+        pm->password_content=pwd;
+        pm->campaign_continue=ClassicOriginalCampaignContinueState{};
+        pm->campaign_continue.campaign.current_stage=16u;
+        pm->campaign_continue.campaign_act=2u;
+        pm->campaign_continue.opponent_team=19u;
+        pm->language=ClassicLanguage::english;
+        require(open_classic_password_display(*pm,std::array<std::uint8_t,2>{0x20u,0x90u}),
+                "Sprint 6 Wave D password display open failed");
+        pm->password_ui.mode=ClassicPasswordOverlayMode::entry;
+        pm->password_ui.keyboard=ClassicOriginalPasswordKeyboard{};
+        pm->password_ui.keyboard.symbols=pm->password_ui.encoded_symbols;
+        pm->password_ui.entry_touched=true;
+        draw(renderer,960,*pm,false,{},false);
+        SDL_RenderPresent(renderer);
+        // Pitch x=26, y=144; modal bx=34, by=148; card_x=50, card_y=148+143=291; prv_x=50+12+88+8=158, y=299
+        const SDL_Color prv_bd=pixel(surface,160,299);
+        require(prv_bd.g>140 && prv_bd.b>100,
+                "Sprint 6 Wave D expected CMJPWD01 stage preview badge mint border");
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -2471,6 +2573,7 @@ int main(int argc,char** argv) {
         check_sprint6_wave_a_audio_settings_spacing_and_f3_render_layers(renderer.get(),surface.get(),options);
         check_sprint6_wave_b_boss_toast_spacing_whistle_and_result(renderer.get(),surface.get(),options);
         check_sprint6_wave_c_stage_select_and_rival_intro_swatches(renderer.get(),surface.get(),options);
+        check_sprint6_wave_d_replay_scrubber_password_and_mod_pill(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

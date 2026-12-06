@@ -4593,7 +4593,7 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
     if(match.extras.frontend_active()) {
         const auto& shell=match.extras.frontend_shell();
         const std::wstring mod_title=match.mod_manager.has_mod()
-            ? classic_mod_display_title(match.mod_manager.manifest(),match.language)
+            ? compact_classic_mod_pill_label(classic_mod_display_title(match.mod_manager.manifest(),match.language))
             : std::wstring{};
         const auto dash=match.extras.build_frontend_dashboard(
             match.audio_mixer,match.mod_manager.has_mod(),mod_title,match.language);
@@ -4953,6 +4953,23 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             is_display ? 0u : static_cast<std::size_t>(match.password_ui.keyboard.caret),
             apply_err,resumed_stg,match.language);
 
+        std::optional<std::uint8_t> target_stg=resumed_stg;
+        if(!target_stg && view.validity==ClassicPasswordValidityKind::valid &&
+           pwd_ptr!=nullptr && touched && src_syms.size()==18u) {
+            try {
+                const auto dec=decode_classic_original_password(
+                    std::vector<std::uint8_t>(src_syms.begin(),src_syms.end()),*pwd_ptr);
+                if(dec && dec->stage26<34u)target_stg=dec->stage26;
+            } catch(const std::exception&) {
+            }
+        }
+        const auto ptone=(view.validity==ClassicPasswordValidityKind::valid)
+            ? ClassicPasswordModalTone::valid
+            : ((view.validity==ClassicPasswordValidityKind::invalid)
+                ? ClassicPasswordModalTone::invalid : ClassicPasswordModalTone::neutral);
+        const auto pdecor=build_classic_password_modal_decor_view(
+            ptone,view.filled_count,view.has_provider,target_stg,match.language);
+
         const int bx=pitch.x+8,by=pitch.y+4,bw=pitch.w-16,bh=pitch.h-8;
         fill(renderer,bx,by,bw,bh,ink);
         outline(renderer,{bx,by,bw,bh},gold);
@@ -4963,31 +4980,37 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         if(!view.current_password_line.empty()) {
             cache.draw_label(renderer,view.current_header,"Campaign Code",bx+16,by+23,bw-32,16,9,
                              SDL_Color{187,212,198,255},false,rtl,false,false);
-            fill(renderer,bx+16,by+40,bw-32,20,SDL_Color{26,50,66,255});
-            outline(renderer,{bx+16,by+40,bw-32,20},paper);
+            fill(renderer,bx+16,by+39,bw-32,20,SDL_Color{26,50,66,255});
+            outline(renderer,{bx+16,by+39,bw-32,20},paper);
             cache.draw_label(renderer,view.current_password_line,current_ascii.value_or(""),
-                             bx+20,by+42,bw-40,16,12,gold,true,false,true,false);
+                             bx+20,by+41,bw-40,16,12,gold,true,false,true,false);
         } else {
-            fill(renderer,bx+16,by+28,bw-32,32,SDL_Color{20,38,52,255});
-            outline(renderer,{bx+16,by+28,bw-32,32},SDL_Color{84,124,144,255});
+            fill(renderer,bx+16,by+26,bw-32,32,SDL_Color{20,38,52,255});
+            outline(renderer,{bx+16,by+26,bw-32,32},SDL_Color{84,124,144,255});
             cache.draw_label(renderer,view.missing_provider_hint,"Supply CMJPWD01",
-                             bx+22,by+32,bw-44,24,10,SDL_Color{187,212,198,255},false,rtl,true,true);
+                             bx+22,by+30,bw-44,24,10,SDL_Color{187,212,198,255},false,rtl,true,true);
         }
 
         const int cnt_w=60;
         const int cnt_x=rtl ? (bx+16) : (bx+bw-16-cnt_w);
         const int hdr_x=rtl ? (bx+16+cnt_w+8) : (bx+16);
         const int hdr_w=bw-32-cnt_w-8;
-        cache.draw_label(renderer,view.entry_header,"18-Symbol Password Slot Strip:",hdr_x,by+66,hdr_w,16,11,paper,true,rtl,false,false);
-        fill(renderer,cnt_x,by+65,cnt_w,18,SDL_Color{24,58,76,255});
-        outline(renderer,{cnt_x,by+65,cnt_w,18},gold);
-        cache.draw_label(renderer,view.counter_badge,"18/18",cnt_x+2,by+66,cnt_w-4,16,10,gold,true,false,true,false);
+        cache.draw_label(renderer,view.entry_header,"18-Symbol Password Slot Strip:",hdr_x,by+62,hdr_w,15,10,paper,true,rtl,false,false);
+        fill(renderer,cnt_x,by+61,cnt_w,17,SDL_Color{24,58,76,255});
+        outline(renderer,{cnt_x,by+61,cnt_w,17},gold);
+        cache.draw_label(renderer,view.counter_badge,"18/18",cnt_x+2,by+62,cnt_w-4,15,10,gold,true,false,true,false);
 
         const int grp_gap=6,cell_gap=2;
         const int cell_w=std::max(24,(bw-24-15*cell_gap-2*grp_gap)/18);
         const int strip_w=18*cell_w+15*cell_gap+2*grp_gap;
         const int strip_x=bx+(bw-strip_w)/2;
-        const int strip_y=by+87,cell_h=38;
+        const int grp_w=6*cell_w+5*cell_gap;
+        for(std::size_t g=0u;g<3u;++g) {
+            const int gx=strip_x+static_cast<int>(g)*(grp_w+grp_gap);
+            cache.draw_label(renderer,pdecor.group_labels[g],ascii_text(pdecor.group_labels[g]),
+                             gx,by+79,grp_w,12,8,SDL_Color{146,184,198,255},true,false,true,false);
+        }
+        const int strip_y=by+92,cell_h=44;
         for(std::size_t i=0u;i<18u;++i) {
             const auto& cell=view.slots[i];
             const int grp=static_cast<int>(i/6u);
@@ -4998,14 +5021,17 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                 : (cell.occupied ? SDL_Color{96,176,196,255} : SDL_Color{62,88,104,255});
             fill(renderer,cx,strip_y,cell_w,cell_h,bg);
             outline(renderer,{cx,strip_y,cell_w,cell_h},bd);
-            cache.draw_label(renderer,cell.glyph,ascii_text(cell.glyph),cx+1,strip_y+3,cell_w-2,18,13,
+            const std::wstring idx_s=std::to_wstring(i+1u);
+            cache.draw_label(renderer,idx_s,ascii_text(idx_s),cx+1,strip_y+1,cell_w-2,10,7,
+                             SDL_Color{136,166,180,255},false,false,true,false);
+            cache.draw_label(renderer,cell.glyph,ascii_text(cell.glyph),cx+1,strip_y+11,cell_w-2,18,12,
                              cell.active ? gold : paper,true,false,true,false);
-            cache.draw_label(renderer,cell.code_text,ascii_text(cell.code_text),cx+1,strip_y+21,cell_w-2,15,9,
+            cache.draw_label(renderer,cell.code_text,ascii_text(cell.code_text),cx+1,strip_y+29,cell_w-2,13,8,
                              cell.active ? gold : SDL_Color{165,204,210,255},false,false,true,false);
         }
 
-        const int card_x=bx+16,card_w=bw-32,card_h=82;
-        const int card_y=by+136;
+        const int card_x=bx+16,card_w=bw-32,card_h=94;
+        const int card_y=by+143;
         SDL_Color st_bg{20,44,60,255},st_bd{84,132,156,255},bdg_bg{28,62,84,255},bdg_fg=gold;
         if(view.validity==ClassicPasswordValidityKind::valid) {
             st_bg={18,64,44,255};st_bd={96,224,152,255};bdg_bg={26,92,62,255};bdg_fg={190,255,212,255};
@@ -5016,15 +5042,18 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         outline(renderer,{card_x,card_y,card_w,card_h},st_bd);
         fill(renderer,rtl ? (card_x+card_w-5) : card_x,card_y,5,card_h,st_bd);
 
-        constexpr int bdg_w=96;
+        constexpr int bdg_w=88,prv_w=164;
         const int bdg_x=rtl ? (card_x+card_w-12-bdg_w) : (card_x+12);
-        const int det_x=rtl ? (card_x+10) : (bdg_x+bdg_w+10);
-        const int det_w=card_w-28-bdg_w;
+        const int prv_x=rtl ? (bdg_x-8-prv_w) : (bdg_x+bdg_w+8);
         fill(renderer,bdg_x,card_y+8,bdg_w,22,bdg_bg);
         outline(renderer,{bdg_x,card_y+8,bdg_w,22},st_bd);
         cache.draw_label(renderer,view.status_badge,ascii_text(view.status_badge),
-                         bdg_x+3,card_y+10,bdg_w-6,18,11,bdg_fg,true,rtl,true,false);
-        cache.draw_label(renderer,view.status_detail,"Status",det_x,card_y+9,det_w,64,12,paper,true,rtl,false,true);
+                         bdg_x+3,card_y+10,bdg_w-6,18,10,bdg_fg,true,rtl,true,false);
+        fill(renderer,prv_x,card_y+8,prv_w,22,SDL_Color{16,38,52,255});
+        outline(renderer,{prv_x,card_y+8,prv_w,22},st_bd);
+        cache.draw_label(renderer,pdecor.stage_preview_badge,ascii_text(pdecor.stage_preview_badge),
+                         prv_x+4,card_y+10,prv_w-8,18,10,bdg_fg,true,rtl,true,false);
+        cache.draw_label(renderer,view.status_detail,"Status",card_x+12,card_y+35,card_w-24,52,11,paper,true,rtl,false,true);
 
         const int ctrl_y=by+bh-21;
         const int gp_y=ctrl_y-20;
@@ -5036,6 +5065,9 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
     if(match.extras.replay_theater().active()) {
         const auto& rt=match.extras.replay_theater();
         const auto tl=rt.build_timeline_view(match.language);
+        const auto rdecor=build_classic_replay_theater_hud_decor_view(
+            tl.current_frame,tl.total_frames,tl.progress_pct,tl.playing,
+            match.foundation,match.foundation.original_rules_locked(),match.language);
         const int bx=pitch.x+14,bw=pitch.w-28,bh=186,by=pitch.y+pitch.h-bh-10;
         fill(renderer,bx,by,bw,bh,ink);
         outline(renderer,{bx,by,bw,bh},gold);
@@ -5071,9 +5103,22 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         cache.draw_label(renderer,tl.speed_badge,"1.0x",
                          spd_x+4,by+10,spd_w-8,18,12,gold,true,false,true,false);
         cache.draw_label(renderer,rt.status_line_text(match.language),"Frame",
-                         bx+14,by+34,bw-28,18,13,paper,true,rtl,true,false);
-        cache.draw_label(renderer,rt.clip_meta_line_text(match.language,match.extras.audio_settings().auto_replay_on_goal),
-                         "Clip Meta",bx+14,by+54,bw-28,18,12,SDL_Color{154,224,238,255},true,rtl,true,false);
+                         bx+14,by+34,bw-28,18,12,paper,true,rtl,true,false);
+        if(!rdecor.fx_pin_badge.empty()) {
+            constexpr int fx_w=108;
+            const int fx_x=rtl ? (bx+14) : (bx+bw-14-fx_w);
+            const int meta_x=rtl ? (fx_x+8+fx_w) : (bx+14);
+            const int meta_w=std::max(100,bw-28-fx_w-8);
+            cache.draw_label(renderer,rt.clip_meta_line_text(match.language,match.extras.audio_settings().auto_replay_on_goal),
+                             "Clip Meta",meta_x,by+54,meta_w,18,11,SDL_Color{154,224,238,255},true,rtl,true,false);
+            fill(renderer,fx_x,by+53,fx_w,19,SDL_Color{20,52,66,255});
+            outline(renderer,{fx_x,by+53,fx_w,19},SDL_Color{96,224,248,255});
+            cache.draw_label(renderer,rdecor.fx_pin_badge,ascii_text(rdecor.fx_pin_badge),
+                             fx_x+4,by+54,fx_w-8,17,10,SDL_Color{168,242,255,255},true,rtl,true,false);
+        } else {
+            cache.draw_label(renderer,rt.clip_meta_line_text(match.language,match.extras.audio_settings().auto_replay_on_goal),
+                             "Clip Meta",bx+14,by+54,bw-28,18,11,SDL_Color{154,224,238,255},true,rtl,true,false);
+        }
         {
             constexpr int end_w=38;
             const int row_y=by+76;
@@ -5087,6 +5132,13 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             cache.draw_label(renderer,rtl ? tl.range_start_label : tl.range_end_label,"N",
                              right_end_x,row_y+2,end_w,16,11,SDL_Color{187,212,198,255},true,false,true,false);
             fill(renderer,bar_x,bar_y,bar_w,bar_h,SDL_Color{14,30,42,255});
+            if(rdecor.total_steps>2u && rdecor.total_steps<=32u) {
+                for(std::uint32_t s=1u;s+1u<rdecor.total_steps;++s) {
+                    const int sx_off=(bar_w*static_cast<int>(s))/static_cast<int>(rdecor.total_steps-1u);
+                    const int sx=rtl ? (bar_x+bar_w-sx_off) : (bar_x+sx_off);
+                    fill(renderer,sx,bar_y+3,1,bar_h-6,SDL_Color{48,76,94,255});
+                }
+            }
             const int fw=(bar_w*static_cast<int>(tl.progress_pct))/100;
             if(fw>0) {
                 const int fx=rtl ? (bar_x+bar_w-fw) : bar_x;
@@ -5113,17 +5165,38 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                 fill(renderer,px_pin+1,bar_y,1,bar_h-1,pcol);
             }
         }
-        cache.draw_label(renderer,rt.scrubber_line_text(match.language,28u),"Scrubber",
-                         bx+14,by+100,bw-28,18,13,SDL_Color{168,232,184,255},true,false,true,false);
-        cache.draw_label(renderer,rt.frame_detail_text(match.language),"Detail",
-                         bx+14,by+120,bw-28,18,12,SDL_Color{187,212,198,255},false,rtl,true,false);
+        {
+            constexpr int stp_w=122;
+            const int stp_x=rtl ? (bx+bw-14-stp_w) : (bx+14);
+            const int det_x=rtl ? (bx+14) : (stp_x+stp_w+8);
+            const int det_w=std::max(100,bw-28-stp_w-8);
+            fill(renderer,stp_x,by+99,stp_w,20,SDL_Color{22,52,68,255});
+            outline(renderer,{stp_x,by+99,stp_w,20},SDL_Color{96,214,152,255});
+            cache.draw_label(renderer,rdecor.step_counter_badge,ascii_text(rdecor.step_counter_badge),
+                             stp_x+3,by+101,stp_w-6,16,10,SDL_Color{188,250,216,255},true,rtl,true,false);
+            cache.draw_label(renderer,rt.frame_detail_text(match.language),"Detail",
+                             det_x,by+100,det_w,18,11,SDL_Color{187,212,198,255},false,rtl,true,false);
+        }
         if(!rt.status_message().empty()) {
             cache.draw_label(renderer,rt.status_message(),"Status",
-                             bx+14,by+140,bw-28,18,12,gold,true,rtl,true,false);
+                             bx+14,by+123,bw-28,18,11,gold,true,rtl,true,false);
         }
-        cache.draw_label(renderer,rt.controls_hint_text(match.language),
-                         "Space Play/Pause | L/R Step | LB/RB Clip | Tab Speed | G Auto | E Export | Esc Close",
-                         bx+14,by+bh-20,bw-28,16,10,paper,false,rtl,true,false);
+        {
+            constexpr int tp_gap=6;
+            const int tp_y=by+bh-29,tp_h=20,tp_bx=bx+14,tp_bw=bw-28;
+            const int tp_w=(tp_bw-tp_gap*3)/4;
+            for(std::size_t col=0u;col<4u;++col) {
+                const auto& pill=rdecor.transport_pills[col];
+                const int px_pill=tp_bx+static_cast<int>(col)*(tp_w+tp_gap);
+                fill(renderer,px_pill,tp_y,tp_w,tp_h,
+                     pill.highlighted ? SDL_Color{22,68,54,255} : SDL_Color{20,42,56,255});
+                outline(renderer,{px_pill,tp_y,tp_w,tp_h},
+                        pill.highlighted ? SDL_Color{96,214,152,255} : SDL_Color{78,116,136,255});
+                const std::wstring txt=pill.key_label+L" "+pill.action_label;
+                cache.draw_label(renderer,txt,ascii_text(txt),px_pill+4,tp_y+2,tp_w-8,tp_h-4,9,
+                                 pill.highlighted ? SDL_Color{198,255,218,255} : paper,pill.highlighted,rtl,true,false);
+            }
+        }
     }
     if(match.extras.keybind_help().active()) {
         const auto& help=match.extras.keybind_help();
