@@ -4239,6 +4239,127 @@ void test_sprint15_wave_a_hd2d_camera_scene_export_import_diff_roundtrip() {
     bridge.stop();
 }
 
+void test_sprint15_wave_b_hd2d_fog_shadow_and_zone_camera_rpc() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    ecs->reset();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    check(backend->initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "Sprint 15 B backend initializes");
+    auto disp = std::make_unique<agy::BossEventRuleDispatcher>();
+    ClassicShaderPreset shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+
+    SupervisoryBridge bridge(0u, false);
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(disp.get());
+    check(bridge.start(), "Sprint 15 B bridge starts");
+
+    // 1. Out-of-range horizon_fog_density / ground_shadow_strength rejected with -32602.
+    for (const char* bad_rpc : {
+             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"set_hd2d_camera\",\"params\":{\"horizon_fog_density\":1.2}}",
+             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"set_hd2d_camera\",\"params\":{\"ground_shadow_strength\":-0.1}}",
+             "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"set_pitch_zone\",\"params\":{\"id\":\"box_fog\",\"x_min\":0,\"x_max\":100,\"y_min\":0,\"y_max\":100,\"hd2d_camera\":{\"horizon_fog_density\":2.0}}}"
+         }) {
+        const ClassicJsonParseResult p_bad = parse_classic_json(bridge.process_json_rpc_line(bad_rpc));
+        check(p_bad.ok &&
+              p_bad.root.find("error") != nullptr &&
+              p_bad.root.find("error")->find("code")->int_value == kJsonRpcInvalidParams,
+            "Sprint 15 B invalid hd2d fog/shadow bounds return -32602");
+    }
+
+    // 2. Classic Original lockout returns -32001.
+    bridge.set_original_rules_locked(true);
+    const ClassicJsonParseResult p_lock = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"set_hd2d_camera\","
+        "\"params\":{\"horizon_fog_density\":0.55,\"ground_shadow_strength\":0.70}}"));
+    check(p_lock.ok &&
+          p_lock.root.find("error") != nullptr &&
+          p_lock.root.find("error")->find("code")->int_value == kJsonRpcOriginalLockedOut,
+        "Sprint 15 B Classic Original lockout rejects set_hd2d_camera with -32001");
+    bridge.set_original_rules_locked(false);
+
+    // 3. dry_run leaves live ECS untouched; live set_hd2d_camera updates fog + ground shadow.
+    const ClassicJsonParseResult p_dry = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"set_hd2d_camera\","
+        "\"params\":{\"dry_run\":true,\"pitch_tilt_deg\":20.0,\"horizon_fog_density\":0.55,\"ground_shadow_strength\":0.70}}"));
+    check(p_dry.ok &&
+          p_dry.root.find("result")->find("dry_run")->bool_value == true &&
+          ecs->hd2d_camera().horizon_fog_density == 0.0f &&
+          ecs->hd2d_camera().ground_shadow_strength == 0.0f,
+        "Sprint 15 B dry_run set_hd2d_camera validates fog/shadow without mutating ECS");
+
+    (void)bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"set_hd2d_camera\","
+        "\"params\":{\"pitch_tilt_deg\":20.0,\"fov_deg\":40.0,\"camera_height\":220.0,"
+        "\"dof_focal_distance\":190.0,\"dof_strength\":0.5,\"horizon_fog_density\":0.55,\"ground_shadow_strength\":0.70}}");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "Sprint 15 B set_hd2d_camera applied");
+    }
+    check(std::abs(ecs->hd2d_camera().horizon_fog_density - 0.55f) < 1e-4f &&
+          std::abs(ecs->hd2d_camera().ground_shadow_strength - 0.70f) < 1e-4f,
+        "Sprint 15 B ECS stores horizon_fog_density and ground_shadow_strength");
+
+    // 4. set_pitch_zone with hd2d_camera override triggers on zone entry and updates rule_diagnostics.hd2d_camera_triggers.
+    const ClassicJsonParseResult p_zone = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"set_pitch_zone\","
+        "\"params\":{\"id\":\"box_hd2d\",\"min_x\":160,\"max_x\":255,\"min_y\":32,\"max_y\":192,\"archetype\":\"overdrive_aura\","
+        "\"hd2d_camera\":{\"pitch_tilt_deg\":32.0,\"dof_strength\":0.8,\"horizon_fog_density\":0.60,\"ground_shadow_strength\":0.50}}}"));
+    check(p_zone.ok && p_zone.root.find("result") != nullptr &&
+          p_zone.root.find("result")->find("accepted")->bool_value == true,
+        "Sprint 15 B set_pitch_zone RPC accepted");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "Sprint 15 B set_pitch_zone with hd2d_camera applied");
+    }
+
+    check(disp->evaluate_pitch_zones(200u, 110u, 12u, *ecs, kBallEntityId, true) == 1u,
+        "Sprint 15 B pitch_zone trigger applies hd2d_camera");
+
+    SupervisoryTelemetrySnapshot snap{};
+    snap.original_rules_locked = false;
+    snap.hd2d_camera = ecs->hd2d_camera();
+    snap.script_hooks = disp->telemetry();
+    bridge.update_telemetry(snap);
+
+    const ClassicJsonParseResult p_tel = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"get_telemetry\",\"params\":{}}"));
+    const ClassicJsonValue* r_tel = p_tel.ok ? p_tel.root.find("result") : nullptr;
+    const ClassicJsonValue* t_cam = (r_tel != nullptr) ? r_tel->find("hd2d_camera") : nullptr;
+    const ClassicJsonValue* t_diag = (r_tel != nullptr) ? r_tel->find("rule_diagnostics") : nullptr;
+    check(t_cam != nullptr &&
+          std::abs(t_cam->find("horizon_fog_density")->number_value - 0.60) < 1e-4 &&
+          std::abs(t_cam->find("ground_shadow_strength")->number_value - 0.50) < 1e-4 &&
+          t_diag != nullptr &&
+          t_diag->find("hd2d_camera_triggers")->int_value == 1,
+        "Sprint 15 B zone hd2d_camera override reflected in get_telemetry and hd2d_camera_triggers=1");
+
+    // 5. export_fx_scene_json <-> diff_fx_scene symmetry with fog/shadow + zone hd2d_camera, then reset_fx_scene.
+    const ClassicJsonParseResult p_exp = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"export_fx_scene_json\",\"params\":{}}"));
+    const std::string exp_json = p_exp.root.find("result")->find("json")->string_value;
+    const ClassicJsonParseResult p_diff_eq = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":" +
+        escape_rpc_string(exp_json) + "}}"));
+    const ClassicJsonValue* r_eq = p_diff_eq.root.find("result");
+    check(r_eq->find("digest_match")->bool_value == true &&
+          r_eq->find("hd2d_camera_changed")->bool_value == false &&
+          r_eq->find("zones_changed")->bool_value == false,
+        "Sprint 15 B export_fx_scene_json <-> diff_fx_scene matches zone & fog/shadow scene symmetrically");
+
+    (void)bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"reset_fx_scene\",\"params\":{}}");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "Sprint 15 B reset_fx_scene applied");
+    }
+    check(!is_hd2d_camera_active(ecs->hd2d_camera()) &&
+          ecs->hd2d_camera().horizon_fog_density == 0.0f &&
+          ecs->hd2d_camera().ground_shadow_strength == 0.0f,
+        "Sprint 15 B reset_fx_scene restores flat 2D camera with 0 fog and 0 shadow");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -4282,6 +4403,7 @@ int main() {
         test_sprint14_wave_c_zone_rig_morph_rpc_and_diff();
         test_sprint14_wave_d_hd2d_camera_rpc_and_telemetry();
         test_sprint15_wave_a_hd2d_camera_scene_export_import_diff_roundtrip();
+        test_sprint15_wave_b_hd2d_fog_shadow_and_zone_camera_rpc();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

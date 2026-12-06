@@ -151,19 +151,28 @@ inline constexpr float kHd2dMinDofFocalDistance = 50.0f;
 inline constexpr float kHd2dMaxDofFocalDistance = 500.0f;
 inline constexpr float kHd2dMinDofStrength = 0.0f;
 inline constexpr float kHd2dMaxDofStrength = 1.0f;
+inline constexpr float kHd2dMinHorizonFogDensity = 0.0f;
+inline constexpr float kHd2dMaxHorizonFogDensity = 1.0f;
+inline constexpr float kHd2dMinGroundShadowStrength = 0.0f;
+inline constexpr float kHd2dMaxGroundShadowStrength = 1.0f;
 
 // Zero-alloc POD HD-2D perspective camera & tilt-shift DOF seam.
-// Default state (pitch_tilt_deg = 0.0f, dof_strength = 0.0f) is strictly 2D identity.
+// Default state (pitch_tilt_deg = 0.0f, dof_strength = 0.0f, fog/shadow = 0.0f) is strictly 2D identity.
 struct RenderPerspectiveCameraSpec {
-    float pitch_tilt_deg = 0.0f;       // [0..45]
-    float fov_deg = 45.0f;             // [20..75]
-    float camera_height = 180.0f;      // [60..400]
-    float dof_focal_distance = 180.0f; // [50..500]
-    float dof_strength = 0.0f;         // [0..1]
+    float pitch_tilt_deg = 0.0f;         // [0..45]
+    float fov_deg = 45.0f;               // [20..75]
+    float camera_height = 180.0f;        // [60..400]
+    float dof_focal_distance = 180.0f;   // [50..500]
+    float dof_strength = 0.0f;           // [0..1]
+    float horizon_fog_density = 0.0f;    // [0..1]
+    float ground_shadow_strength = 0.0f; // [0..1]
 };
 
 inline bool is_hd2d_camera_active(const RenderPerspectiveCameraSpec& spec) noexcept {
-    return spec.pitch_tilt_deg > 0.0001f || spec.dof_strength > 0.0001f;
+    return spec.pitch_tilt_deg > 0.0001f ||
+           spec.dof_strength > 0.0001f ||
+           spec.horizon_fog_density > 0.0001f ||
+           spec.ground_shadow_strength > 0.0001f;
 }
 
 inline RenderPerspectiveCameraSpec sanitize_render_perspective_camera(
@@ -181,6 +190,10 @@ inline RenderPerspectiveCameraSpec sanitize_render_perspective_camera(
     clean.dof_focal_distance = clamp_finite(
         spec.dof_focal_distance, kHd2dMinDofFocalDistance, kHd2dMaxDofFocalDistance, 180.0f);
     clean.dof_strength = clamp_finite(spec.dof_strength, kHd2dMinDofStrength, kHd2dMaxDofStrength, 0.0f);
+    clean.horizon_fog_density = clamp_finite(
+        spec.horizon_fog_density, kHd2dMinHorizonFogDensity, kHd2dMaxHorizonFogDensity, 0.0f);
+    clean.ground_shadow_strength = clamp_finite(
+        spec.ground_shadow_strength, kHd2dMinGroundShadowStrength, kHd2dMaxGroundShadowStrength, 0.0f);
     return clean;
 }
 

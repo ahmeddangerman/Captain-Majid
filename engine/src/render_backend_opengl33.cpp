@@ -309,7 +309,9 @@ std::string emit_hd2d_postprocess_fragment_shader(const ClassicShaderPreset& pre
             "uniform float uHd2dFovDeg = 45.0;\n"
             "uniform float uHd2dCameraHeight = 180.0;\n"
             "uniform float uHd2dDofFocalDistance = 180.0;\n"
-            "uniform float uHd2dDofStrength = 0.0;\n\n");
+            "uniform float uHd2dDofStrength = 0.0;\n"
+            "uniform float uHd2dHorizonFogDensity = 0.0;\n"
+            "uniform float uHd2dGroundShadowStrength = 0.0;\n\n");
     }
     const std::size_t pos_sc = src.find(src_coord_line);
     if (pos_sc != std::string::npos) {
@@ -349,6 +351,15 @@ std::string emit_hd2d_postprocess_fragment_shader(const ClassicShaderPreset& pre
             "            texture(uTexture, clamp(crispUv - vec2(0.0, dofTexel.y), 0.0, 1.0)).rgb);\n"
             "        float dofBlend = clamp(uHd2dDofStrength * smoothstep(0.03, 0.45, hd2dFocalDiff), 0.0, 1.0);\n"
             "        col = mix(col, dofTap, dofBlend);\n"
+            "    }\n"
+            "    if (uHd2dGroundShadowStrength > 0.0001) {\n"
+            "        float shadowBand = smoothstep(0.0, 0.65, 1.0 - uv.y);\n"
+            "        float shadowFactor = 1.0 - clamp(uHd2dGroundShadowStrength, 0.0, 1.0) * 0.28 * shadowBand;\n"
+            "        col *= shadowFactor;\n"
+            "    }\n"
+            "    if (uHd2dHorizonFogDensity > 0.0001) {\n"
+            "        float fogWeight = smoothstep(0.25, 1.0, uv.y) * clamp(uHd2dHorizonFogDensity, 0.0, 1.0) * 0.55;\n"
+            "        col = mix(col, vec3(0.76, 0.84, 0.94), fogWeight);\n"
             "    }\n");
     }
     return src;
@@ -1198,6 +1209,8 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
     set_opt_f("uHd2dCameraHeight", perspective_cam.camera_height);
     set_opt_f("uHd2dDofFocalDistance", perspective_cam.dof_focal_distance);
     set_opt_f("uHd2dDofStrength", perspective_cam.dof_strength);
+    set_opt_f("uHd2dHorizonFogDensity", perspective_cam.horizon_fog_density);
+    set_opt_f("uHd2dGroundShadowStrength", perspective_cam.ground_shadow_strength);
     if (use_custom_shader) {
         if (u_time_sec_loc_ >= 0) {
             gl_.glUniform1f(u_time_sec_loc_, custom_uniforms.time_sec);

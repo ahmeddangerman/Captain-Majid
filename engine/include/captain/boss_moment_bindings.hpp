@@ -601,6 +601,8 @@ struct BossEventRule {
     AmbientLightRigPresetId ambient_rig_override = AmbientLightRigPresetId::daylight;
     bool has_shader_uniforms = false;
     ShaderUniformTuning shader_uniforms{};
+    bool has_hd2d_camera = false;
+    RenderPerspectiveCameraSpec hd2d_camera{};
 };
 
 struct PitchTriggerZone {
@@ -608,6 +610,7 @@ struct PitchTriggerZone {
     std::array<char, 48> emitter_id{};
     std::uint32_t cooldown_frames = 0u;
     ShaderUniformTuning shader_uniforms{};
+    RenderPerspectiveCameraSpec hd2d_camera{};
     std::int16_t priority = 0;
     std::uint16_t morph_frames = 0u;
     std::uint8_t min_x = 0u;
@@ -620,6 +623,7 @@ struct PitchTriggerZone {
     bool has_ambient_rig = false;
     AmbientLightRigPresetId ambient_rig_override = AmbientLightRigPresetId::daylight;
     bool has_shader_uniforms = false;
+    bool has_hd2d_camera = false;
 };
 
 struct PitchTriggerZoneTable {
@@ -670,6 +674,7 @@ struct BossScriptHooksTelemetry {
     std::int16_t last_triggered_zone_priority = 0;
     std::uint64_t ambient_rig_transitions = 0u;
     std::uint64_t shader_morph_triggers = 0u;
+    std::uint64_t hd2d_camera_triggers = 0u;
 };
 
 // Fixed-size POD dispatcher binding SimPresentationEvent transitions onto
@@ -699,6 +704,7 @@ public:
         last_triggered_zone_priority_ = 0;
         ambient_rig_transitions_ = 0u;
         shader_morph_triggers_ = 0u;
+        hd2d_camera_triggers_ = 0u;
         last_triggered_pitch_zone_.fill('\0');
         last_fired_rule_id_.fill('\0');
     }
@@ -933,6 +939,8 @@ public:
                         rule.morph_frames,
                         rule.has_shader_uniforms,
                         rule.shader_uniforms,
+                        rule.has_hd2d_camera,
+                        rule.hd2d_camera,
                         ecs,
                         target_entity,
                         out_banner)) {
@@ -1030,6 +1038,8 @@ public:
                     zone.morph_frames,
                     zone.has_shader_uniforms,
                     zone.shader_uniforms,
+                    zone.has_hd2d_camera,
+                    zone.hd2d_camera,
                     ecs,
                     target_entity,
                     out_banner)) {
@@ -1066,6 +1076,7 @@ public:
         t.last_triggered_zone_priority = last_triggered_zone_priority_;
         t.ambient_rig_transitions = ambient_rig_transitions_;
         t.shader_morph_triggers = shader_morph_triggers_;
+        t.hd2d_camera_triggers = hd2d_camera_triggers_;
         return t;
     }
 
@@ -1119,6 +1130,8 @@ private:
         std::uint16_t morph_frames,
         bool has_shader_uniforms,
         const ShaderUniformTuning& shader_uniforms,
+        bool has_hd2d_camera,
+        const RenderPerspectiveCameraSpec& hd2d_camera,
         PresentationEcsWorld& ecs,
         EntityId target_entity,
         BossMomentBannerText* out_banner) noexcept {
@@ -1160,6 +1173,10 @@ private:
                 true,
                 static_cast<std::uint32_t>(morph_frames));
             ++shader_morph_triggers_;
+        }
+        if (has_hd2d_camera) {
+            ecs.set_hd2d_camera(hd2d_camera, true);
+            ++hd2d_camera_triggers_;
         }
         if (out_banner != nullptr) {
             *out_banner = preset.banner;
@@ -1208,6 +1225,7 @@ private:
     std::int16_t last_triggered_zone_priority_ = 0;
     std::uint64_t ambient_rig_transitions_ = 0u;
     std::uint64_t shader_morph_triggers_ = 0u;
+    std::uint64_t hd2d_camera_triggers_ = 0u;
     ParticleEmitterProfileTable emitter_profiles_{};
     PitchTriggerZoneTable pitch_zones_{};
     std::array<std::uint64_t, kMaxPitchTriggerZones> zone_last_fired_frame_{};
@@ -1217,9 +1235,9 @@ private:
     std::array<char, 48> last_fired_rule_id_{};
 };
 
-static_assert(std::is_trivially_copyable<BossEventRule>::value && sizeof(BossEventRule) <= 256u,
+static_assert(std::is_trivially_copyable<BossEventRule>::value && sizeof(BossEventRule) <= 320u,
     "BossEventRule must remain compact and trivially copyable");
-static_assert(std::is_trivially_copyable<PitchTriggerZone>::value && sizeof(PitchTriggerZone) <= 128u,
+static_assert(std::is_trivially_copyable<PitchTriggerZone>::value && sizeof(PitchTriggerZone) <= 192u,
     "PitchTriggerZone must remain compact and trivially copyable");
 static_assert(std::is_trivially_copyable<PitchTriggerZoneTable>::value && sizeof(PitchTriggerZoneTable) <= 1536u,
     "PitchTriggerZoneTable must remain compact and trivially copyable");
@@ -1473,12 +1491,13 @@ inline bool parse_scene_camera_director(
     return true;
 }
 
-inline bool parse_scene_hd2d_camera(
+inline bool parse_hd2d_camera_object(
     const ClassicJsonValue& val,
-    BossEventPackSceneSummary& out_summary,
-    std::string& out_error) {
+    RenderPerspectiveCameraSpec& out_cam,
+    std::string& out_error,
+    const char* context) {
     if (val.type != ClassicJsonType::object) {
-        out_error = "boss_events.json hd2d_camera must be an object";
+        out_error = std::string(context) + " hd2d_camera must be an object";
         return false;
     }
     bool any_field = false;
@@ -1488,37 +1507,55 @@ inline bool parse_scene_hd2d_camera(
             kv.first != "fov_deg" &&
             kv.first != "camera_height" &&
             kv.first != "dof_focal_distance" &&
-            kv.first != "dof_strength") {
-            out_error = "Unknown field in boss_events.json hd2d_camera: " + kv.first;
+            kv.first != "dof_strength" &&
+            kv.first != "horizon_fog_density" &&
+            kv.first != "ground_shadow_strength") {
+            out_error = std::string("Unknown field in ") + context + " hd2d_camera: " + kv.first;
             return false;
         }
         any_field = true;
     }
     if (!any_field) {
-        out_error = "boss_events.json hd2d_camera requires at least one camera field";
+        out_error = std::string(context) + " hd2d_camera requires at least one camera field";
         return false;
     }
     bool has_active_flag = false;
     bool active_flag = true;
     if (const ClassicJsonValue* act_val = val.find("active")) {
         if (act_val->type != ClassicJsonType::boolean) {
-            out_error = "boss_events.json hd2d_camera active must be a boolean";
+            out_error = std::string(context) + " hd2d_camera active must be a boolean";
             return false;
         }
         has_active_flag = true;
         active_flag = act_val->bool_value;
     }
     RenderPerspectiveCameraSpec cam{};
-    if (!read_scene_float_opt(val, "pitch_tilt_deg", kHd2dMinPitchTiltDeg, kHd2dMaxPitchTiltDeg, cam.pitch_tilt_deg, out_error, "boss_events.json hd2d_camera") ||
-        !read_scene_float_opt(val, "fov_deg", kHd2dMinFovDeg, kHd2dMaxFovDeg, cam.fov_deg, out_error, "boss_events.json hd2d_camera") ||
-        !read_scene_float_opt(val, "camera_height", kHd2dMinCameraHeight, kHd2dMaxCameraHeight, cam.camera_height, out_error, "boss_events.json hd2d_camera") ||
-        !read_scene_float_opt(val, "dof_focal_distance", kHd2dMinDofFocalDistance, kHd2dMaxDofFocalDistance, cam.dof_focal_distance, out_error, "boss_events.json hd2d_camera") ||
-        !read_scene_float_opt(val, "dof_strength", kHd2dMinDofStrength, kHd2dMaxDofStrength, cam.dof_strength, out_error, "boss_events.json hd2d_camera")) {
+    if (!read_scene_float_opt(val, "pitch_tilt_deg", kHd2dMinPitchTiltDeg, kHd2dMaxPitchTiltDeg, cam.pitch_tilt_deg, out_error, context) ||
+        !read_scene_float_opt(val, "fov_deg", kHd2dMinFovDeg, kHd2dMaxFovDeg, cam.fov_deg, out_error, context) ||
+        !read_scene_float_opt(val, "camera_height", kHd2dMinCameraHeight, kHd2dMaxCameraHeight, cam.camera_height, out_error, context) ||
+        !read_scene_float_opt(val, "dof_focal_distance", kHd2dMinDofFocalDistance, kHd2dMaxDofFocalDistance, cam.dof_focal_distance, out_error, context) ||
+        !read_scene_float_opt(val, "dof_strength", kHd2dMinDofStrength, kHd2dMaxDofStrength, cam.dof_strength, out_error, context) ||
+        !read_scene_float_opt(val, "horizon_fog_density", kHd2dMinHorizonFogDensity, kHd2dMaxHorizonFogDensity, cam.horizon_fog_density, out_error, context) ||
+        !read_scene_float_opt(val, "ground_shadow_strength", kHd2dMinGroundShadowStrength, kHd2dMaxGroundShadowStrength, cam.ground_shadow_strength, out_error, context)) {
         return false;
     }
     if (has_active_flag && !active_flag) {
         cam.pitch_tilt_deg = 0.0f;
         cam.dof_strength = 0.0f;
+        cam.horizon_fog_density = 0.0f;
+        cam.ground_shadow_strength = 0.0f;
+    }
+    out_cam = cam;
+    return true;
+}
+
+inline bool parse_scene_hd2d_camera(
+    const ClassicJsonValue& val,
+    BossEventPackSceneSummary& out_summary,
+    std::string& out_error) {
+    RenderPerspectiveCameraSpec cam{};
+    if (!parse_hd2d_camera_object(val, cam, out_error, "boss_events.json")) {
+        return false;
     }
     out_summary.has_hd2d_camera = true;
     out_summary.hd2d_camera = cam;
@@ -1725,6 +1762,8 @@ inline bool parse_trigger_morph_and_rig_fields(
     std::uint16_t& out_morph_frames,
     bool& out_has_uniforms,
     ShaderUniformTuning& out_uniforms,
+    bool& out_has_hd2d_camera,
+    RenderPerspectiveCameraSpec& out_hd2d_camera,
     std::string& out_error,
     const char* context) {
     if (const ClassicJsonValue* ar = obj.find("ambient_rig")) {
@@ -1787,6 +1826,14 @@ inline bool parse_trigger_morph_and_rig_fields(
                 return false;
             }
             out_has_uniforms = true;
+        }
+    }
+    if (const ClassicJsonValue* hd2d = obj.find("hd2d_camera")) {
+        if (hd2d->type != ClassicJsonType::null_value) {
+            if (!parse_hd2d_camera_object(*hd2d, out_hd2d_camera, out_error, context)) {
+                return false;
+            }
+            out_has_hd2d_camera = true;
         }
     }
     return true;
@@ -2272,7 +2319,8 @@ inline bool parse_boss_event_rules_json(
                 kv.first != "priority" &&
                 kv.first != "ambient_rig" &&
                 kv.first != "morph_frames" &&
-                kv.first != "shader_uniforms") {
+                kv.first != "shader_uniforms" &&
+                kv.first != "hd2d_camera") {
                 out_error = "Unknown field in boss_events.json rule: " + kv.first;
                 return false;
             }
@@ -2447,6 +2495,8 @@ inline bool parse_boss_event_rules_json(
                 r.morph_frames,
                 r.has_shader_uniforms,
                 r.shader_uniforms,
+                r.has_hd2d_camera,
+                r.hd2d_camera,
                 out_error,
                 "boss_events.json rule")) {
             return false;
@@ -2558,7 +2608,8 @@ inline bool parse_boss_event_rules_json(
                     kv.first != "priority" &&
                     kv.first != "ambient_rig" &&
                     kv.first != "morph_frames" &&
-                    kv.first != "shader_uniforms") {
+                    kv.first != "shader_uniforms" &&
+                    kv.first != "hd2d_camera") {
                     out_error = "Unknown field in boss_events.json pitch_zones: " + kv.first;
                     return false;
                 }
@@ -2671,6 +2722,8 @@ inline bool parse_boss_event_rules_json(
                     z.morph_frames,
                     z.has_shader_uniforms,
                     z.shader_uniforms,
+                    z.has_hd2d_camera,
+                    z.hd2d_camera,
                     out_error,
                     "boss_events.json pitch_zones")) {
                 return false;
@@ -2801,6 +2854,21 @@ inline std::string format_boss_pack_rgba_hex(std::uint32_t rgba) {
     return std::string(buf);
 }
 
+inline void append_hd2d_camera_json(
+    std::string& out,
+    const RenderPerspectiveCameraSpec& hd2d) {
+    const RenderPerspectiveCameraSpec hc = sanitize_render_perspective_camera(hd2d);
+    out += ",\"hd2d_camera\":{\"active\":" +
+        std::string(is_hd2d_camera_active(hc) ? "true" : "false") +
+        ",\"pitch_tilt_deg\":" + format_boss_pack_float(hc.pitch_tilt_deg) +
+        ",\"fov_deg\":" + format_boss_pack_float(hc.fov_deg) +
+        ",\"camera_height\":" + format_boss_pack_float(hc.camera_height) +
+        ",\"dof_focal_distance\":" + format_boss_pack_float(hc.dof_focal_distance) +
+        ",\"dof_strength\":" + format_boss_pack_float(hc.dof_strength) +
+        ",\"horizon_fog_density\":" + format_boss_pack_float(hc.horizon_fog_density) +
+        ",\"ground_shadow_strength\":" + format_boss_pack_float(hc.ground_shadow_strength) + "}";
+}
+
 } // namespace detail
 
 // Serializes the live BossEventRuleDispatcher + optional LightingSchedule,
@@ -2881,6 +2949,9 @@ inline std::string serialize_boss_event_pack_json(
                 detail::format_boss_pack_float(r.shader_uniforms.vignette_strength) +
                 ",\"grade_warmth\":" +
                 detail::format_boss_pack_float(r.shader_uniforms.grade_warmth) + "}";
+        }
+        if (r.has_hd2d_camera) {
+            detail::append_hd2d_camera_json(out, r.hd2d_camera);
         }
         out += ",\"enabled\":" + std::string(r.enabled ? "true" : "false");
         out += "}";
@@ -2972,6 +3043,9 @@ inline std::string serialize_boss_event_pack_json(
                 ",\"grade_warmth\":" +
                 detail::format_boss_pack_float(z.shader_uniforms.grade_warmth) + "}";
         }
+        if (z.has_hd2d_camera) {
+            detail::append_hd2d_camera_json(out, z.hd2d_camera);
+        }
         out += ",\"enabled\":" + std::string(z.enabled ? "true" : "false");
         out += "}";
     }
@@ -3021,14 +3095,7 @@ inline std::string serialize_boss_event_pack_json(
             ",\"progress_pct\":" + detail::format_boss_pack_float(shader_morph->progress_pct) + "}";
     }
     if (hd2d_camera != nullptr) {
-        const RenderPerspectiveCameraSpec hc = sanitize_render_perspective_camera(*hd2d_camera);
-        out += ",\"hd2d_camera\":{\"active\":" +
-            std::string(is_hd2d_camera_active(hc) ? "true" : "false") +
-            ",\"pitch_tilt_deg\":" + detail::format_boss_pack_float(hc.pitch_tilt_deg) +
-            ",\"fov_deg\":" + detail::format_boss_pack_float(hc.fov_deg) +
-            ",\"camera_height\":" + detail::format_boss_pack_float(hc.camera_height) +
-            ",\"dof_focal_distance\":" + detail::format_boss_pack_float(hc.dof_focal_distance) +
-            ",\"dof_strength\":" + detail::format_boss_pack_float(hc.dof_strength) + "}";
+        detail::append_hd2d_camera_json(out, *hd2d_camera);
     }
 
     out.push_back('}');

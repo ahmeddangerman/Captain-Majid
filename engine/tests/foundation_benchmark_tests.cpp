@@ -5099,6 +5099,182 @@ void test_sprint15_wave_a_hd2d_dof_pipeline_30k() {
               << "\n";
 }
 
+void test_sprint15_wave_b_hd2d_shadow_fog_rules_30k() {
+    struct Sprint15BOutcome {
+        std::uint64_t allocs{0u};
+        long long elapsed_us{0};
+        std::uint64_t hd2d_triggers{0u};
+        std::uint64_t rig_transitions{0u};
+        std::array<char, 17> digest_hex{};
+        bool gl_verified{false};
+    };
+
+    const std::string pack_json =
+        "{"
+        "\"schema_version\":1,"
+        "\"rules\":["
+        "  {\"id\":\"shot_fog_low\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"overdrive_aura\",\"cooldown_frames\":0,\"priority\":10,\"hd2d_camera\":{\"pitch_tilt_deg\":14.0,\"horizon_fog_density\":0.25,\"ground_shadow_strength\":0.20}},"
+        "  {\"id\":\"shot_fog_high\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"overdrive_aura\",\"cooldown_frames\":8,\"priority\":60,\"ambient_rig\":\"floodlight_night\",\"morph_frames\":16,\"hd2d_camera\":{\"pitch_tilt_deg\":28.0,\"fov_deg\":40.0,\"camera_height\":220.0,\"dof_focal_distance\":185.0,\"dof_strength\":0.7,\"horizon_fog_density\":0.65,\"ground_shadow_strength\":0.55}},"
+        "  {\"id\":\"whistle_flat\",\"event_kind\":\"halftime_or_fulltime_whistle\",\"archetype\":\"night_championship\",\"cooldown_frames\":8,\"priority\":40,\"ambient_rig\":\"daylight\",\"morph_frames\":8,\"hd2d_camera\":{\"active\":false}}"
+        "],"
+        "\"pitch_zones\":["
+        "  {\"id\":\"box_fog_zone\",\"min_x\":160,\"max_x\":255,\"min_y\":32,\"max_y\":200,\"cooldown_frames\":8,\"archetype\":\"overdrive_aura\",\"hd2d_camera\":{\"pitch_tilt_deg\":22.0,\"fov_deg\":42.0,\"camera_height\":210.0,\"dof_focal_distance\":180.0,\"dof_strength\":0.5,\"horizon_fog_density\":0.45,\"ground_shadow_strength\":0.75}}"
+        "]"
+        "}";
+
+    auto run_s15b_30k = [&]() -> Sprint15BOutcome {
+        ClassicFoundationHostConfig cfg{};
+        cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+        cfg.original_rules_locked = false;
+
+        auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+        check(rt->initialize(cfg), "Sprint 15 B runtime initializes cleanly");
+
+        auto rules = std::make_unique<std::array<agy::BossEventRule, agy::kMaxBossEventRules>>();
+        std::size_t rcount = 0u;
+        auto sched = std::make_unique<LightingSchedule>();
+        auto emitters = std::make_unique<ParticleEmitterProfileTable>();
+        auto zones = std::make_unique<agy::PitchTriggerZoneTable>();
+        auto sum = std::make_unique<agy::BossEventPackSceneSummary>();
+        std::string err;
+        check(agy::parse_boss_event_rules_json(
+                  pack_json, *rules, rcount, sched.get(), emitters.get(), zones.get(), sum.get(), err),
+            "Sprint 15 B parses rule + zone hd2d_camera pack cleanly");
+        (void)rt->boss_event_dispatcher().set_rules(rules->data(), rcount);
+        rt->boss_event_dispatcher().set_pitch_zones(*zones);
+
+        auto st = std::make_unique<MatchRuntimeState>();
+        st->session.phase = FieldSessionPhase::field;
+        st->session.current.clock.remaining = 60u;
+        MatchStepResult step{};
+        SpecialMoveSessionContext sm{};
+        sm.move_cost43f = static_cast<std::uint16_t>(220u);
+
+        // Warmup 360 frames hitting all 4 (last_sequence % 4) spotlight slots, zone triggers, and whistle reset.
+        for (std::uint64_t w = 1u; w <= 360u; ++w) {
+            st->last_sequence = w;
+            const std::uint64_t slot = (w - 1u) % 90u;
+            const bool fire_shot = (w <= 180u) ? ((w % 2u) == 0u) : ((w % 2u) == 1u);
+            if (fire_shot && slot < 30u) {
+                st->session.phase = FieldSessionPhase::shot_flight_pending;
+                st->session.special_move_context = sm;
+            } else {
+                st->session.phase = FieldSessionPhase::field;
+                st->session.special_move_context.reset();
+            }
+            st->session.current.field.ball_x = (slot >= 30u && slot < 60u) ? 200u : 80u;
+            st->session.current.field.ball_y = 110u;
+            if (slot == 60u || (w >= 9u && w <= 16u)) {
+                step.period_resolution = ClassicPeriodResolution{};
+                step.period_resolution->action = ClassicPeriodActionKind::start_next_period;
+                step.period_resolution->next_period =
+                    (((w / 90u) % 2u) == 0u) ? ClassicMatchPeriod::second_half : ClassicMatchPeriod::first_half;
+            } else {
+                step.period_resolution.reset();
+            }
+            rt->begin_frame();
+            RenderCommandList cmds(rt->frame_scratch());
+            populate_render_commands(rt->ecs(), cmds, 256, 240);
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+            rt->end_frame(60.0);
+        }
+        step.period_resolution.reset();
+        st->session.special_move_context.reset();
+        rt->boss_event_dispatcher().reset();
+
+        g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+        g_track_thread_heap_allocs = true;
+        const auto t0 = std::chrono::steady_clock::now();
+
+        for (std::uint64_t f = 1u; f <= 30000u; ++f) {
+            st->last_sequence = 400u + f;
+            const std::uint64_t slot = (f - 1u) % 90u;
+            if (slot == 0u) {
+                st->session.phase = FieldSessionPhase::shot_flight_pending;
+                st->session.special_move_context = sm;
+            } else {
+                st->session.phase = FieldSessionPhase::field;
+                st->session.special_move_context.reset();
+            }
+            st->session.current.field.ball_x = (slot == 30u) ? 200u : 80u;
+            st->session.current.field.ball_y = 110u;
+            if (slot == 60u) {
+                step.period_resolution = ClassicPeriodResolution{};
+                step.period_resolution->action = ClassicPeriodActionKind::start_next_period;
+                step.period_resolution->next_period =
+                    (((f / 90u) % 2u) == 0u) ? ClassicMatchPeriod::second_half : ClassicMatchPeriod::first_half;
+            } else {
+                step.period_resolution.reset();
+            }
+            rt->begin_frame();
+            RenderCommandList cmds(rt->frame_scratch());
+            populate_render_commands(rt->ecs(), cmds, 256, 240);
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+            rt->end_frame(60.0);
+        }
+
+        const auto t1 = std::chrono::steady_clock::now();
+        g_track_thread_heap_allocs = false;
+
+        // Verify SoftwareRenderBackend vs OpenGl33RenderBackend parity with fog + ground shadow active via rule.
+        step.period_resolution.reset();
+        st->last_sequence = 40000u;
+        st->session.phase = FieldSessionPhase::shot_flight_pending;
+        st->session.special_move_context = sm;
+        rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+
+        auto sw_be = std::make_unique<SoftwareRenderBackend>();
+        auto gl_be = std::make_unique<OpenGl33RenderBackend>();
+        check(sw_be->initialize(128, 128, ClassicPixelFormat::rgba8888) &&
+              gl_be->initialize(128, 128, ClassicPixelFormat::rgba8888),
+            "Sprint 15 B SW & GL33 backends initialize cleanly");
+        rt->begin_frame();
+        RenderCommandList parity_cmds(rt->frame_scratch());
+        populate_render_commands(rt->ecs(), parity_cmds, 128, 128);
+        check(sw_be->execute(parity_cmds) &&
+              gl_be->execute(parity_cmds) &&
+              gl_be->last_gl_error() == 0u &&
+              std::abs(sw_be->last_perspective_camera().horizon_fog_density - 0.65f) < 1e-4f &&
+              std::abs(gl_be->last_perspective_camera().horizon_fog_density - 0.65f) < 1e-4f &&
+              std::abs(sw_be->last_perspective_camera().ground_shadow_strength - 0.55f) < 1e-4f &&
+              std::abs(gl_be->last_perspective_camera().ground_shadow_strength - 0.55f) < 1e-4f,
+            "Sprint 15 B SW & GL33 backends capture rule-triggered horizon_fog_density and ground_shadow_strength cleanly");
+        rt->end_frame(60.0);
+
+        auto snap = std::make_unique<SupervisoryTelemetrySnapshot>(rt->current_telemetry_snapshot());
+        Sprint15BOutcome out{};
+        out.allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+        out.elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+        out.hd2d_triggers = snap->script_hooks.hd2d_camera_triggers;
+        out.rig_transitions = snap->script_hooks.ambient_rig_transitions;
+        out.digest_hex = snap->arena_telemetry.fx_scene_digest;
+        out.gl_verified = (std::abs(gl_be->last_perspective_camera().horizon_fog_density - 0.65f) < 1e-4f);
+
+        rt->shutdown();
+        return out;
+    };
+
+    const Sprint15BOutcome b1 = run_s15b_30k();
+    const Sprint15BOutcome b2 = run_s15b_30k();
+    check(b1.allocs == 0u && b2.allocs == 0u,
+        "Sprint 15 Wave B 30k rule/zone HD-2D + fog/shadow soak executes strictly 0 heap allocations");
+    check(b1.gl_verified && b2.gl_verified &&
+          b1.hd2d_triggers > 0u &&
+          b1.hd2d_triggers == b2.hd2d_triggers &&
+          b1.rig_transitions > 0u &&
+          b1.rig_transitions == b2.rig_transitions &&
+          b1.digest_hex == b2.digest_hex,
+        "Sprint 15 Wave B 30k soak yields bit-identical telemetry and digest across runs");
+
+    std::cout << "[BENCH_SPRINT15_B_30K] run1_us=" << b1.elapsed_us
+              << " run2_us=" << b2.elapsed_us
+              << " allocs=" << b1.allocs
+              << " hd2d_triggers=" << b1.hd2d_triggers
+              << " rig_transitions=" << b1.rig_transitions
+              << " digest=" << b1.digest_hex.data()
+              << "\n";
+}
+
 } // namespace
 
 int main() {
@@ -5131,6 +5307,7 @@ int main() {
         test_sprint14_wave_c_event_triggered_rig_morph_30k();
         test_sprint14_wave_d_full_stack_30k_soak();
         test_sprint15_wave_a_hd2d_dof_pipeline_30k();
+        test_sprint15_wave_b_hd2d_shadow_fog_rules_30k();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

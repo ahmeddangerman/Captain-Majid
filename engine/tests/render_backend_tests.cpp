@@ -1170,6 +1170,36 @@ void test_real_hardware_gpu_opengl33_if_available() {
                   px_tilted[corner_idx + 2u] == 0u,
                 "real GPU HD-2D trapezoidal perspective clips top-left outside horizon cleanly");
 
+            // Sprint 15 Wave B: verify horizon_fog_density and ground_shadow_strength GLSL uniforms on live GPU.
+            const RenderPerspectiveCameraSpec gpu_fog_only{0.0f, 45.0f, 180.0f, 180.0f, 0.0f, 0.85f, 0.0f};
+            const std::vector<std::uint8_t> px_fog_only = render_hd2d_scene(&gpu_fog_only);
+            const float captured_fog = gpu.last_perspective_camera().horizon_fog_density;
+            const RenderPerspectiveCameraSpec gpu_shadow_only{0.0f, 45.0f, 180.0f, 180.0f, 0.0f, 0.0f, 0.85f};
+            const std::vector<std::uint8_t> px_shadow_only = render_hd2d_scene(&gpu_shadow_only);
+            const float captured_shadow = gpu.last_perspective_camera().ground_shadow_strength;
+            std::uint64_t sum_b_unflagged = 0u;
+            std::uint64_t sum_b_fog = 0u;
+            std::uint64_t sum_rgb_unflagged = 0u;
+            std::uint64_t sum_rgb_shadow = 0u;
+            for (std::size_t i = 0u; i + 3u < px_unflagged.size(); i += 4u) {
+                sum_b_unflagged += px_unflagged[i + 2u];
+                sum_b_fog += px_fog_only[i + 2u];
+                sum_rgb_unflagged += static_cast<std::uint64_t>(px_unflagged[i]) +
+                                     static_cast<std::uint64_t>(px_unflagged[i + 1u]) +
+                                     static_cast<std::uint64_t>(px_unflagged[i + 2u]);
+                sum_rgb_shadow += static_cast<std::uint64_t>(px_shadow_only[i]) +
+                                  static_cast<std::uint64_t>(px_shadow_only[i + 1u]) +
+                                  static_cast<std::uint64_t>(px_shadow_only[i + 2u]);
+            }
+            check(captured_fog == 0.85f &&
+                  px_fog_only != px_unflagged &&
+                  sum_b_fog > sum_b_unflagged,
+                "real GPU HD-2D uHd2dHorizonFogDensity lifts blue atmospheric horizon haze");
+            check(captured_shadow == 0.85f &&
+                  px_shadow_only != px_unflagged &&
+                  sum_rgb_shadow < sum_rgb_unflagged,
+                "real GPU HD-2D uHd2dGroundShadowStrength darkens foreground contact ground shadow");
+
             const std::vector<std::uint8_t> px_restored = render_hd2d_scene(nullptr);
             check(px_restored == px_unflagged,
                 "real GPU restoring unflagged 2D recovers byte-identical 2D pixels");

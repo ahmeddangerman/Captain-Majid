@@ -1479,6 +1479,126 @@ void test_sprint15_wave_a_hd2d_camera_scene_parse_serialize_roundtrip() {
     }
 }
 
+void test_sprint15_wave_b_rule_and_zone_hd2d_camera_overrides() {
+    const std::string pack_json =
+        "{"
+        "\"schema_version\":1,"
+        "\"rules\":["
+        "  {\"id\":\"shot_cam_low\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"overdrive_aura\",\"cooldown_frames\":0,\"priority\":15,\"hd2d_camera\":{\"pitch_tilt_deg\":16.0,\"horizon_fog_density\":0.25,\"ground_shadow_strength\":0.20}},"
+        "  {\"id\":\"shot_cam_high\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"overdrive_aura\",\"cooldown_frames\":0,\"priority\":65,\"hd2d_camera\":{\"pitch_tilt_deg\":30.0,\"fov_deg\":38.0,\"camera_height\":230.0,\"dof_focal_distance\":190.0,\"dof_strength\":0.75,\"horizon_fog_density\":0.65,\"ground_shadow_strength\":0.55}},"
+        "  {\"id\":\"goal_cam\",\"event_kind\":\"goal_scored\",\"archetype\":\"floodlight_surge\",\"cooldown_frames\":0,\"priority\":50,\"hd2d_camera\":{\"pitch_tilt_deg\":22.0,\"horizon_fog_density\":0.50,\"ground_shadow_strength\":0.40}},"
+        "  {\"id\":\"whistle_cam_reset\",\"event_kind\":\"halftime_or_fulltime_whistle\",\"archetype\":\"night_championship\",\"cooldown_frames\":0,\"priority\":40,\"hd2d_camera\":{\"active\":false}}"
+        "],"
+        "\"pitch_zones\":["
+        "  {\"id\":\"penalty_cam_zone\",\"min_x\":176,\"max_x\":255,\"min_y\":40,\"max_y\":200,\"cooldown_frames\":0,\"archetype\":\"overdrive_aura\",\"hd2d_camera\":{\"pitch_tilt_deg\":24.0,\"fov_deg\":42.0,\"camera_height\":200.0,\"dof_focal_distance\":175.0,\"dof_strength\":0.50,\"horizon_fog_density\":0.45,\"ground_shadow_strength\":0.80}}"
+        "]"
+        "}";
+
+    auto rules = std::make_unique<std::array<BossEventRule, kMaxBossEventRules>>();
+    std::size_t rcount = 0u;
+    auto sched = std::make_unique<LightingSchedule>();
+    auto emitters = std::make_unique<ParticleEmitterProfileTable>();
+    auto zones = std::make_unique<PitchTriggerZoneTable>();
+    auto sum = std::make_unique<BossEventPackSceneSummary>();
+    std::string err;
+    check(parse_boss_event_rules_json(
+              pack_json, *rules, rcount, sched.get(), emitters.get(), zones.get(), sum.get(), err) &&
+          err.empty() &&
+          rcount == 4u &&
+          zones->count == 1u &&
+          (*rules)[1].has_hd2d_camera &&
+          std::abs((*rules)[1].hd2d_camera.horizon_fog_density - 0.65f) < 1e-4f &&
+          std::abs((*rules)[1].hd2d_camera.ground_shadow_strength - 0.55f) < 1e-4f &&
+          (*rules)[3].has_hd2d_camera &&
+          !is_hd2d_camera_active((*rules)[3].hd2d_camera) &&
+          zones->zones[0].has_hd2d_camera &&
+          std::abs(zones->zones[0].hd2d_camera.ground_shadow_strength - 0.80f) < 1e-4f,
+        "Sprint 15 B parses rule & pitch_zone hd2d_camera overrides cleanly");
+
+    auto disp = std::make_unique<BossEventRuleDispatcher>();
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    (void)disp->set_rules(rules->data(), rcount);
+    disp->set_pitch_zones(*zones);
+
+    SimPresentationEvent shot{};
+    shot.kind = SimPresentationEventKind::special_shot_launch;
+    shot.actor_id = 10u;
+    shot.intensity = 1.1f;
+
+    // 1. Classic Original lockout leaves hd2d_camera inactive and triggers=0.
+    check(disp->evaluate_events(&shot, 1u, 0u, *ecs, kBallEntityId, false) == 0u &&
+          disp->evaluate_pitch_zones(200u, 120u, 1u, *ecs, kBallEntityId, false) == 0u &&
+          disp->telemetry().hd2d_camera_triggers == 0u &&
+          !is_hd2d_camera_active(ecs->hd2d_camera()),
+        "Sprint 15 B Original lockout suppresses rule/zone hd2d_camera overrides");
+
+    // 2. Rebirth special_shot_launch priority preemption picks shot_cam_high (30 deg, fog=0.65, shadow=0.55).
+    check(disp->evaluate_events(&shot, 1u, 10u, *ecs, kBallEntityId, true) == 2u &&
+          disp->telemetry().priority_preempt_count == 1u &&
+          disp->telemetry().hd2d_camera_triggers == 2u &&
+          std::abs(ecs->hd2d_camera().pitch_tilt_deg - 30.0f) < 1e-4f &&
+          std::abs(ecs->hd2d_camera().horizon_fog_density - 0.65f) < 1e-4f &&
+          std::abs(ecs->hd2d_camera().ground_shadow_strength - 0.55f) < 1e-4f,
+        "Sprint 15 B special_shot_launch preemption activates high-priority hd2d_camera with fog+shadow");
+
+    // 3. Pitch zone override updates hd2d_camera inside penalty box.
+    check(disp->evaluate_pitch_zones(210u, 120u, 20u, *ecs, kBallEntityId, true) == 1u &&
+          disp->telemetry().hd2d_camera_triggers == 3u &&
+          std::abs(ecs->hd2d_camera().pitch_tilt_deg - 24.0f) < 1e-4f &&
+          std::abs(ecs->hd2d_camera().ground_shadow_strength - 0.80f) < 1e-4f,
+        "Sprint 15 B pitch_zone entry activates penalty_cam_zone hd2d_camera override");
+
+    // 4. Whistle rule explicitly resets hd2d_camera back to flat 2D identity.
+    SimPresentationEvent whistle{};
+    whistle.kind = SimPresentationEventKind::halftime_or_fulltime_whistle;
+    check(disp->evaluate_events(&whistle, 1u, 30u, *ecs, kBallEntityId, true) == 1u &&
+          disp->telemetry().hd2d_camera_triggers == 4u &&
+          !is_hd2d_camera_active(ecs->hd2d_camera()),
+        "Sprint 15 B whistle hd2d_camera active=false resets camera back to 2D identity");
+
+    // 5. Serialize -> parse -> re-serialize round-trip preserves rule & zone hd2d_camera overrides byte-identically.
+    ecs->reset();
+    const std::string ser1 = serialize_boss_event_pack_json(*disp, *ecs);
+    auto rules2 = std::make_unique<std::array<BossEventRule, kMaxBossEventRules>>();
+    std::size_t rcount2 = 0u;
+    auto zones2 = std::make_unique<PitchTriggerZoneTable>();
+    auto sum2 = std::make_unique<BossEventPackSceneSummary>();
+    std::string err2;
+    check(parse_boss_event_rules_json(
+              ser1, *rules2, rcount2, sched.get(), emitters.get(), zones2.get(), sum2.get(), err2) &&
+          err2.empty() &&
+          rcount2 == 4u &&
+          (*rules2)[1].has_hd2d_camera &&
+          std::abs((*rules2)[1].hd2d_camera.horizon_fog_density - 0.65f) < 1e-4f &&
+          zones2->zones[0].has_hd2d_camera &&
+          std::abs(zones2->zones[0].hd2d_camera.ground_shadow_strength - 0.80f) < 1e-4f,
+        "Sprint 15 B serialize_boss_event_pack_json round-trips rule and zone hd2d_camera overrides");
+
+    auto disp2 = std::make_unique<BossEventRuleDispatcher>();
+    auto ecs2 = std::make_unique<PresentationEcsWorld>();
+    (void)disp2->set_rules(rules2->data(), rcount2);
+    disp2->set_pitch_zones(*zones2);
+    check(serialize_boss_event_pack_json(*disp2, *ecs2) == ser1,
+        "Sprint 15 B rule/zone hd2d_camera serialization round-trip is byte-identical");
+
+    // 6. Atomic rejection of out-of-range rule/zone horizon_fog_density & ground_shadow_strength.
+    const char* bad_overrides[] = {
+        "{\"schema_version\":1,\"rules\":[{\"id\":\"r\",\"event_kind\":\"goal_scored\",\"archetype\":\"overdrive_aura\",\"hd2d_camera\":{\"horizon_fog_density\":1.5}}]}",
+        "{\"schema_version\":1,\"rules\":[{\"id\":\"r\",\"event_kind\":\"goal_scored\",\"archetype\":\"overdrive_aura\",\"hd2d_camera\":{\"ground_shadow_strength\":-0.1}}]}",
+        "{\"schema_version\":1,\"rules\":[],\"pitch_zones\":[{\"id\":\"z\",\"min_x\":0,\"max_x\":50,\"min_y\":0,\"max_y\":50,\"archetype\":\"overdrive_aura\",\"hd2d_camera\":{\"horizon_fog_density\":-0.2}}]}",
+        "{\"schema_version\":1,\"rules\":[],\"pitch_zones\":[{\"id\":\"z\",\"min_x\":0,\"max_x\":50,\"min_y\":0,\"max_y\":50,\"archetype\":\"overdrive_aura\",\"hd2d_camera\":{\"ground_shadow_strength\":1.2}}]}"
+    };
+    for (const char* bad : bad_overrides) {
+        std::string berr;
+        check(!parse_boss_event_rules_json(
+                  bad, *rules2, rcount2, sched.get(), emitters.get(), zones2.get(), sum2.get(), berr) &&
+              !berr.empty() &&
+              rcount2 == 4u &&
+              zones2->count == 1u,
+            "Sprint 15 B rejects invalid rule/zone hd2d_camera fog/shadow bounds atomically");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1501,6 +1621,7 @@ int main() {
         test_sprint14_wave_b_ambient_rig_and_shader_morph_scene_roundtrip();
         test_sprint14_wave_c_rule_zone_ambient_rig_morph_and_preemption();
         test_sprint15_wave_a_hd2d_camera_scene_parse_serialize_roundtrip();
+        test_sprint15_wave_b_rule_and_zone_hd2d_camera_overrides();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

@@ -3151,6 +3151,8 @@ std::uint64_t compute_fx_scene_digest_from_fields(
         fnv1a_q1000(h, hd2d_camera.camera_height);
         fnv1a_q1000(h, hd2d_camera.dof_focal_distance);
         fnv1a_q1000(h, hd2d_camera.dof_strength);
+        fnv1a_q1000(h, hd2d_camera.horizon_fog_density);
+        fnv1a_q1000(h, hd2d_camera.ground_shadow_strength);
     }
     return h;
 }

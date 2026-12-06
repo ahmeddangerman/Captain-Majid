@@ -365,6 +365,8 @@ std::string serialize_rule_diagnostics_telemetry(
         original_rules_locked ? 0ull : sh.ambient_rig_transitions;
     const std::uint64_t morph_triggers =
         original_rules_locked ? 0ull : sh.shader_morph_triggers;
+    const std::uint64_t hd2d_triggers =
+        original_rules_locked ? 0ull : sh.hd2d_camera_triggers;
     std::string out = "{";
     out += "\"rule_fire_count\":" + std::to_string(rule_fires);
     out += ",\"total_rule_fires\":" + std::to_string(rule_fires);
@@ -376,6 +378,7 @@ std::string serialize_rule_diagnostics_telemetry(
     out += ",\"last_triggered_zone_priority\":" + std::to_string(zone_prio);
     out += ",\"ambient_rig_transitions\":" + std::to_string(rig_transitions);
     out += ",\"shader_morph_triggers\":" + std::to_string(morph_triggers);
+    out += ",\"hd2d_camera_triggers\":" + std::to_string(hd2d_triggers);
     out += "}";
     return out;
 }
@@ -469,6 +472,8 @@ std::string serialize_hd2d_camera_spec(
     out += ",\"camera_height\":" + format_double(c.camera_height);
     out += ",\"dof_focal_distance\":" + format_double(c.dof_focal_distance);
     out += ",\"dof_strength\":" + format_double(c.dof_strength);
+    out += ",\"horizon_fog_density\":" + format_double(c.horizon_fog_density);
+    out += ",\"ground_shadow_strength\":" + format_double(c.ground_shadow_strength);
     out += "}";
     return out;
 }
@@ -1119,6 +1124,21 @@ bool validate_scene_custom_shader(
     return true;
 }
 
+bool float_differs(float a, float b) noexcept;
+
+inline bool hd2d_cameras_differ(
+    const RenderPerspectiveCameraSpec& a,
+    const RenderPerspectiveCameraSpec& b) noexcept {
+    return (is_hd2d_camera_active(a) != is_hd2d_camera_active(b)) ||
+           float_differs(a.pitch_tilt_deg, b.pitch_tilt_deg) ||
+           float_differs(a.fov_deg, b.fov_deg) ||
+           float_differs(a.camera_height, b.camera_height) ||
+           float_differs(a.dof_focal_distance, b.dof_focal_distance) ||
+           float_differs(a.dof_strength, b.dof_strength) ||
+           float_differs(a.horizon_fog_density, b.horizon_fog_density) ||
+           float_differs(a.ground_shadow_strength, b.ground_shadow_strength);
+}
+
 bool rules_differ(
     const agy::BossEventRuleDispatcher& live_disp,
     const std::array<agy::BossEventRule, agy::kMaxBossEventRules>& cand_rules,
@@ -1153,7 +1173,9 @@ bool rules_differ(
             (a.has_shader_uniforms &&
              (float_differs(a.shader_uniforms.bloom_boost, b.shader_uniforms.bloom_boost) ||
               float_differs(a.shader_uniforms.vignette_strength, b.shader_uniforms.vignette_strength) ||
-              float_differs(a.shader_uniforms.grade_warmth, b.shader_uniforms.grade_warmth)))) {
+              float_differs(a.shader_uniforms.grade_warmth, b.shader_uniforms.grade_warmth))) ||
+            a.has_hd2d_camera != b.has_hd2d_camera ||
+            (a.has_hd2d_camera && hd2d_cameras_differ(a.hd2d_camera, b.hd2d_camera))) {
             return true;
         }
     }
@@ -1214,7 +1236,9 @@ bool zones_differ(
             (za.has_shader_uniforms &&
              (float_differs(za.shader_uniforms.bloom_boost, zb.shader_uniforms.bloom_boost) ||
               float_differs(za.shader_uniforms.vignette_strength, zb.shader_uniforms.vignette_strength) ||
-              float_differs(za.shader_uniforms.grade_warmth, zb.shader_uniforms.grade_warmth)))) {
+              float_differs(za.shader_uniforms.grade_warmth, zb.shader_uniforms.grade_warmth))) ||
+            za.has_hd2d_camera != zb.has_hd2d_camera ||
+            (za.has_hd2d_camera && hd2d_cameras_differ(za.hd2d_camera, zb.hd2d_camera))) {
             return true;
         }
     }
@@ -2133,7 +2157,9 @@ std::string handle_set_hd2d_camera_rpc(
             kv.first == "fov_deg" ||
             kv.first == "camera_height" ||
             kv.first == "dof_focal_distance" ||
-            kv.first == "dof_strength") {
+            kv.first == "dof_strength" ||
+            kv.first == "horizon_fog_density" ||
+            kv.first == "ground_shadow_strength") {
             has_field = true;
         } else if (kv.first != "dry_run") {
             return fail_hd2d("Unknown set_hd2d_camera parameter: " + kv.first);
@@ -2154,10 +2180,22 @@ std::string handle_set_hd2d_camera_rpc(
             kHd2dMinDofFocalDistance,
             kHd2dMaxDofFocalDistance,
             next.dof_focal_distance) ||
-        !read_float_opt(params, "dof_strength", kHd2dMinDofStrength, kHd2dMaxDofStrength, next.dof_strength)) {
+        !read_float_opt(params, "dof_strength", kHd2dMinDofStrength, kHd2dMaxDofStrength, next.dof_strength) ||
+        !read_float_opt(
+            params,
+            "horizon_fog_density",
+            kHd2dMinHorizonFogDensity,
+            kHd2dMaxHorizonFogDensity,
+            next.horizon_fog_density) ||
+        !read_float_opt(
+            params,
+            "ground_shadow_strength",
+            kHd2dMinGroundShadowStrength,
+            kHd2dMaxGroundShadowStrength,
+            next.ground_shadow_strength)) {
         return fail_hd2d(
             "Invalid set_hd2d_camera parameters (pitch_tilt_deg in 0..45, fov_deg in 20..75, "
-            "camera_height in 60..400, dof_focal_distance in 50..500, dof_strength in 0..1)");
+            "camera_height in 60..400, dof_focal_distance in 50..500, dof_strength/fog/shadow in 0..1)");
     }
 
     const std::string cam_json = serialize_hd2d_camera_spec(next, false);
@@ -2741,13 +2779,7 @@ std::string handle_diff_fx_scene_rpc(
         float_differs(lsm.progress_pct, csm.progress_pct);
     const RenderPerspectiveCameraSpec& lh = live_ecs.hd2d_camera();
     const RenderPerspectiveCameraSpec& ch = cand_ecs->hd2d_camera();
-    const bool hd2d_camera_changed =
-        (is_hd2d_camera_active(lh) != is_hd2d_camera_active(ch)) ||
-        float_differs(lh.pitch_tilt_deg, ch.pitch_tilt_deg) ||
-        float_differs(lh.fov_deg, ch.fov_deg) ||
-        float_differs(lh.camera_height, ch.camera_height) ||
-        float_differs(lh.dof_focal_distance, ch.dof_focal_distance) ||
-        float_differs(lh.dof_strength, ch.dof_strength);
+    const bool hd2d_camera_changed = hd2d_cameras_differ(lh, ch);
     const bool digest_match = (live_digest_val == cand_digest_val);
 
     if (id_val == nullptr) {
@@ -4455,6 +4487,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
                 kv.first != "ambient_rig" &&
                 kv.first != "morph_frames" &&
                 kv.first != "shader_uniforms" &&
+                kv.first != "hd2d_camera" &&
                 kv.first != "dry_run") {
                 return fail_zone("Unknown " + method + " parameter: " + kv.first);
             }
@@ -4548,6 +4581,16 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
                         "set_pitch_zone shader_uniforms invalid values (bloom_boost [0..2], vignette_strength [0..1], grade_warmth [-1..1])");
                 }
                 z.has_shader_uniforms = true;
+            }
+        }
+        if (const ClassicJsonValue* hd2d_val = params->find("hd2d_camera")) {
+            if (hd2d_val->type != ClassicJsonType::null_value) {
+                std::string hd2d_err;
+                if (!agy::scene_detail::parse_hd2d_camera_object(
+                        *hd2d_val, z.hd2d_camera, hd2d_err, "set_pitch_zone")) {
+                    return fail_zone(hd2d_err);
+                }
+                z.has_hd2d_camera = true;
             }
         }
 
