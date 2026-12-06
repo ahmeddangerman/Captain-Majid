@@ -4587,6 +4587,235 @@ void test_procedural_chiptune_synth_and_host_audio_engine() {
     }
 }
 
+void test_wave_b_duel_cutin_juice_tactical_cards_and_layout() {
+    ++g_groups;
+
+    // 1. Layout containment and zero-overlap invariants across 320x240, 640x480, 960x720, 800x480
+    //    for both LTR and RTL, with and without tactical & special badges.
+    const std::array<std::pair<int, int>, 6> pitch_sizes{{
+        {320, 240},
+        {576, 340},
+        {560, 260},
+        {640, 480},
+        {960, 720},
+        {800, 480},
+    }};
+    for (const auto& [pw, ph] : pitch_sizes) {
+        for (const bool rtl : {false, true}) {
+            for (const bool has_special : {false, true}) {
+                for (const bool has_tactical : {false, true}) {
+                    const auto lay = captain::compute_classic_duel_cutin_layout(
+                        0, 0, pw, ph, rtl, has_special, has_tactical);
+                    CHECK(lay.card.valid());
+                    CHECK(lay.card.x >= 0 && lay.card.y >= 0 &&
+                          lay.card.right() <= pw && lay.card.bottom() <= ph);
+
+                    const std::array<captain::ClassicCutInRect, 17> parts{{
+                        lay.beat_badge,
+                        lay.script_tag,
+                        lay.tactical_badge,
+                        lay.special_badge,
+                        lay.speed_badge,
+                        lay.left_portrait,
+                        lay.right_portrait,
+                        lay.headline,
+                        lay.left_actor_name,
+                        lay.right_actor_name,
+                        lay.left_actor_stats,
+                        lay.right_actor_stats,
+                        lay.primary_bar,
+                        lay.guts_bar,
+                        lay.power_line,
+                        lay.progress_bar,
+                        lay.controls_hint,
+                    }};
+                    for (std::size_t i = 0; i < parts.size(); ++i) {
+                        if (!parts[i].valid()) {
+                            continue;
+                        }
+                        CHECK(lay.card.contains(parts[i]));
+                        for (std::size_t j = i + 1u; j < parts.size(); ++j) {
+                            if (!parts[j].valid()) {
+                                continue;
+                            }
+                            CHECK(!parts[i].overlaps(parts[j]));
+                        }
+                    }
+
+                    // Header RTL mirroring check: beat_badge sits on the right in RTL, left in LTR.
+                    if (rtl) {
+                        CHECK(lay.beat_badge.x > lay.speed_badge.x);
+                    } else {
+                        CHECK(lay.beat_badge.x < lay.speed_badge.x);
+                    }
+                    if (has_tactical) {
+                        CHECK(lay.tactical_badge.valid());
+                    } else {
+                        CHECK(!lay.tactical_badge.valid());
+                    }
+                    if (has_special) {
+                        CHECK(lay.special_badge.valid());
+                    } else {
+                        CHECK(!lay.special_badge.valid());
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Tactical kind detection & EN/AR(RTL)/JA localization (zero empty/untranslated tokens).
+    auto check_tactical_case = [&](auto setup_fn, captain::ClassicDuelCutInTacticalKind expected_kind, bool expect_aerial, bool expect_set_piece) {
+        auto prev = make_valid_state(20u, 0u, 0u, 0u, 110u);
+        auto next = make_valid_state(21u, 0u, 0u, 0u, 108u);
+        next.session.current.field.ball_owner = 10u;
+        next.session.current.field.roster[10] = {10u, 11u, 740u};
+        next.session.current.field.roster[11] = {1u, 9u, 620u};
+        setup_fn(prev, next);
+
+        captain::ClassicDuelCutInPresenter presenter;
+        const std::vector<captain::MatchEvent> ev{{{captain::ControlPresentationKind::script, 49u}}};
+        presenter.observe_step(ev, prev, next);
+        CHECK(presenter.active());
+
+        const auto v_en = presenter.build_view(captain::ClassicLanguage::english);
+        const auto v_ar = presenter.build_view(captain::ClassicLanguage::arabic);
+        const auto v_ja = presenter.build_view(captain::ClassicLanguage::japanese);
+
+        CHECK(v_en.tactical_kind == expected_kind);
+        CHECK(v_ar.tactical_kind == expected_kind && v_ar.right_to_left);
+        CHECK(v_ja.tactical_kind == expected_kind && !v_ja.right_to_left);
+        CHECK(v_en.is_aerial_duel == expect_aerial && v_en.is_set_piece_beat == expect_set_piece);
+
+        if (expected_kind != captain::ClassicDuelCutInTacticalKind::none) {
+            CHECK(!v_en.tactical_badge.empty());
+            CHECK(!v_ar.tactical_badge.empty() && v_ar.tactical_badge != v_en.tactical_badge);
+            CHECK(!v_ja.tactical_badge.empty() && v_ja.tactical_badge != v_en.tactical_badge);
+        } else {
+            CHECK(v_en.tactical_badge.empty() && v_ar.tactical_badge.empty() && v_ja.tactical_badge.empty());
+        }
+        CHECK(!v_en.display_left.role_badge.empty() && !v_en.display_right.role_badge.empty());
+        CHECK(!v_ar.display_left.role_badge.empty() && v_ar.display_left.role_badge != v_en.display_left.role_badge);
+        CHECK(!v_ja.display_left.role_badge.empty() && v_ja.display_left.role_badge != v_en.display_left.role_badge);
+    };
+
+    check_tactical_case(
+        [](captain::MatchRuntimeState&, captain::MatchRuntimeState& next) {
+            next.session.recovery = captain::RecoveryContext{};
+            next.session.recovery->ball_variant = 2u;
+        },
+        captain::ClassicDuelCutInTacticalKind::aerial_high, true, false);
+
+    check_tactical_case(
+        [](captain::MatchRuntimeState&, captain::MatchRuntimeState& next) {
+            next.session.recovery = captain::RecoveryContext{};
+            next.session.recovery->ball_variant = 1u;
+        },
+        captain::ClassicDuelCutInTacticalKind::aerial_low, true, false);
+
+    check_tactical_case(
+        [](captain::MatchRuntimeState&, captain::MatchRuntimeState& next) {
+            next.session.boundary_restart = captain::BoundaryRestartContext{};
+            next.session.boundary_restart->caller = captain::BoundaryRestartCaller::corner;
+        },
+        captain::ClassicDuelCutInTacticalKind::corner_kick, false, true);
+
+    check_tactical_case(
+        [](captain::MatchRuntimeState&, captain::MatchRuntimeState& next) {
+            next.session.boundary_restart = captain::BoundaryRestartContext{};
+            next.session.boundary_restart->caller = captain::BoundaryRestartCaller::field_foul;
+        },
+        captain::ClassicDuelCutInTacticalKind::free_kick, false, true);
+
+    check_tactical_case(
+        [](captain::MatchRuntimeState&, captain::MatchRuntimeState& next) {
+            next.session.phase = captain::FieldSessionPhase::penalty_shootout_pending;
+        },
+        captain::ClassicDuelCutInTacticalKind::penalty_kick, false, true);
+
+    // 3. Wave B FX flags: flame_trail, hitstop_active (< 6 frames), keeper_dive_freeze (< 22 frames),
+    //    net_ripple + net_ripple_phase, stamina_pct / left_guts_pct / guts_clash_line / impact_callout.
+    auto fx_prev = make_valid_state(30u, 0u, 0u, 0u, 90u);
+    auto fx_next = make_valid_state(31u, 0u, 1u, 0u, 88u);
+    fx_next.session.current.field.ball_owner = 10u;
+    fx_next.session.current.field.roster[10] = {10u, 14u, 810u};
+    fx_next.session.current.field.roster[11] = {1u, 10u, 420u};
+    fx_next.session.action = captain::ActionContext{};
+    fx_next.session.action->action = 0u;
+    fx_next.session.action->power = 280u;
+    fx_next.session.action->move_flags = 1u;
+
+    captain::ClassicDuelCutInPresenter fx_presenter;
+    const std::vector<captain::MatchEvent> fx_events{
+        {{captain::ControlPresentationKind::script, 49u}},
+        {{captain::ControlPresentationKind::script, 50u}},
+        {{captain::ControlPresentationKind::script, 10u}},
+        {{captain::ControlPresentationKind::script, 12u}},
+        {{captain::ControlPresentationKind::script, 48u}},
+    };
+    fx_presenter.observe_step(fx_events, fx_prev, fx_next);
+
+    // shot_windup with special move -> has_flame_trail, no hitstop, valid guts metrics
+    {
+        const auto v = fx_presenter.build_view(captain::ClassicLanguage::english);
+        CHECK(v.beat_kind == captain::ClassicDuelCutInBeatKind::shot_windup);
+        CHECK(v.has_flame_trail && !v.hitstop_active && !v.is_keeper_dive_freeze && !v.has_net_ripple);
+        CHECK(v.display_left.stamina_pct > v.display_right.stamina_pct);
+        CHECK(v.left_guts_pct > 50u);
+        CHECK(!v.guts_clash_line.empty() && v.impact_callout.empty());
+    }
+
+    // shot_approach -> flame trail early, net ripple after frame 18
+    CHECK(fx_presenter.skip_beat());
+    {
+        const auto v0 = fx_presenter.build_view(captain::ClassicLanguage::arabic);
+        CHECK(v0.beat_kind == captain::ClassicDuelCutInBeatKind::shot_approach);
+        CHECK(v0.has_flame_trail && !v0.has_net_ripple);
+        CHECK(v0.right_to_left && v0.left_guts_pct < 50u);
+        for (int i = 0; i < 18; ++i) {
+            CHECK(fx_presenter.tick());
+        }
+        const auto v18 = fx_presenter.build_view(captain::ClassicLanguage::arabic);
+        CHECK(v18.beat_kind == captain::ClassicDuelCutInBeatKind::shot_approach);
+        CHECK(v18.has_net_ripple && !v18.impact_callout.empty());
+    }
+
+    // keeper_duel -> hitstop active frames 0..5, clears at frame 6; dive freeze active frames 0..21
+    CHECK(fx_presenter.skip_beat());
+    {
+        const auto v0 = fx_presenter.build_view(captain::ClassicLanguage::english);
+        CHECK(v0.beat_kind == captain::ClassicDuelCutInBeatKind::keeper_duel);
+        CHECK(v0.hitstop_active && v0.is_keeper_dive_freeze);
+        CHECK(!v0.impact_callout.empty());
+        for (int i = 0; i < 6; ++i) {
+            CHECK(fx_presenter.tick());
+        }
+        const auto v6 = fx_presenter.build_view(captain::ClassicLanguage::english);
+        CHECK(!v6.hitstop_active && v6.is_keeper_dive_freeze);
+    }
+
+    // stunned_keeper -> hitstop + dive freeze
+    CHECK(fx_presenter.skip_beat());
+    {
+        const auto v = fx_presenter.build_view(captain::ClassicLanguage::japanese);
+        CHECK(v.beat_kind == captain::ClassicDuelCutInBeatKind::stunned_keeper);
+        CHECK(v.hitstop_active && v.is_keeper_dive_freeze && !v.impact_callout.empty());
+    }
+
+    // goal_celebration -> hitstop + net ripple + evolving net_ripple_phase
+    CHECK(fx_presenter.skip_beat());
+    {
+        const auto v0 = fx_presenter.build_view(captain::ClassicLanguage::english);
+        CHECK(v0.beat_kind == captain::ClassicDuelCutInBeatKind::goal_celebration);
+        CHECK(v0.hitstop_active && v0.has_net_ripple && v0.net_ripple_phase == 0u);
+        CHECK(!v0.impact_callout.empty());
+        for (int i = 0; i < 6; ++i) {
+            CHECK(fx_presenter.tick());
+        }
+        const auto v6 = fx_presenter.build_view(captain::ClassicLanguage::english);
+        CHECK(!v6.hitstop_active && v6.has_net_ripple && v6.net_ripple_phase == 2u);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -4645,6 +4874,7 @@ int main() {
         test_duel_cutin_presenter_and_sfx();
         test_foundation_host_boss_moment_and_lockout();
         test_procedural_chiptune_synth_and_host_audio_engine();
+        test_wave_b_duel_cutin_juice_tactical_cards_and_layout();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

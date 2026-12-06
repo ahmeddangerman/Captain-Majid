@@ -2226,7 +2226,12 @@ void render_classic_duel_cutin_card(HDC dc,const App& app,ClassicLanguage langua
  const UINT centered=DT_TOP|DT_CENTER|reading;
  const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
 
- const int bx=pitch_left+22,by=pitch_y+12,bw=pitch_w-44,bh=170;
+ const bool has_spec=view.is_special_move && !view.special_move_badge.empty();
+ const bool has_tact=!view.tactical_badge.empty();
+ const auto lay=compute_classic_duel_cutin_layout(
+  pitch_left,pitch_y,pitch_w,pitch_h,rtl,has_spec,has_tact);
+ const int bx=lay.card.x,by=lay.card.y,bw=lay.card.w,bh=lay.card.h;
+
  COLORREF border_col=gold;
  COLORREF inner_col=RGB(76,120,140);
  COLORREF badge_bg=RGB(28,62,82);
@@ -2240,9 +2245,9 @@ void render_classic_duel_cutin_card(HDC dc,const App& app,ClassicLanguage langua
   badge_bg=RGB(116,32,38);
  } else if(view.beat_kind==ClassicDuelCutInBeatKind::ball_flight_streak ||
            view.beat_kind==ClassicDuelCutInBeatKind::shot_approach) {
-  border_col=RGB(112,226,246);
-  inner_col=RGB(46,126,158);
-  badge_bg=RGB(18,68,94);
+  border_col=view.has_flame_trail ? RGB(255,186,74) : RGB(112,226,246);
+  inner_col=view.has_flame_trail ? RGB(176,74,34) : RGB(46,126,158);
+  badge_bg=view.has_flame_trail ? RGB(114,42,24) : RGB(18,68,94);
  } else if(view.beat_kind==ClassicDuelCutInBeatKind::keeper_duel ||
            view.beat_kind==ClassicDuelCutInBeatKind::keeper_outlet) {
   border_col=RGB(110,235,168);
@@ -2253,93 +2258,155 @@ void render_classic_duel_cutin_card(HDC dc,const App& app,ClassicLanguage langua
   inner_col=away;
   badge_bg=RGB(118,38,34);
  }
+ if(view.hitstop_active) {
+  border_col=RGB(255,252,232);
+ }
 
  fill(dc,bx,by,bw,bh,ink);
- // Animated Classic speed-streak lines behind the cut-in showcase
- for(int i=0;i<6;++i) {
-  const int sy=by+24+i*22;
-  const int sw=160+(i%3)*70;
-  const int phase_px=static_cast<int>((view.streak_phase*38u+static_cast<unsigned>(i)*55u)%static_cast<unsigned>(std::max(120,bw-sw-20)));
+ // Animated Classic speed-lines / flame-streak lines behind the cut-in showcase
+ const COLORREF streak_col=view.has_flame_trail
+  ? RGB(132,58,28)
+  : (view.is_special_move ? RGB(92,42,46) : RGB(30,58,78));
+ for(int i=0;i<7;++i) {
+  const int sy=by+22+i*24;
+  if(sy+3>=by+bh-6)break;
+  const int sw=150+(i%3)*72;
+  const int phase_px=static_cast<int>((view.streak_phase*42u+static_cast<unsigned>(i)*55u)%static_cast<unsigned>(std::max(120,bw-sw-20)));
   const int sx=rtl ? (bx+bw-10-sw-phase_px) : (bx+10+phase_px);
-  fill(dc,sx,sy,sw,2,RGB(30,58,78));
+  fill(dc,sx,sy,sw,2,streak_col);
+  if(view.has_flame_trail && (i%2==0)) {
+   fill(dc,rtl ? (sx+sw-44) : sx,sy+2,44,1,RGB(244,148,54));
+  }
  }
- outline(dc,bx,by,bw,bh,border_col,3);
+ // Animated goal-net ripple arcs along the goal-side edge during goal / save beats
+ if(view.has_net_ripple) {
+  const int net_w=46;
+  const int net_x=rtl ? (bx+6) : (bx+bw-6-net_w);
+  for(int r=0;r<6;++r) {
+   const int ry=by+34+r*20;
+   const int wave=((static_cast<int>(view.net_ripple_phase)+r)%4)*4;
+   const int arc_x=rtl ? (net_x+wave) : (net_x+net_w-26-wave);
+   fill(dc,arc_x,ry,26,2,RGB(196,238,230));
+   fill(dc,arc_x+6,ry+6,18,1,RGB(122,196,188));
+  }
+ }
+
+ outline(dc,bx,by,bw,bh,border_col,view.hitstop_active ? 4 : 3);
  outline(dc,bx+4,by+4,bw-8,bh-8,inner_col,1);
 
- constexpr int beat_w=168,script_w=104,spd_w=54,gap=8;
- const int header_y=by+8;
- const int beat_x=rtl ? (bx+bw-12-beat_w) : (bx+12);
- const int script_x=rtl ? (beat_x-gap-script_w) : (beat_x+beat_w+gap);
- const int spd_x=rtl ? (bx+12) : (bx+bw-12-spd_w);
- fill(dc,beat_x,header_y,beat_w,22,badge_bg);
- outline(dc,beat_x,header_y,beat_w,22,border_col,1);
- label(dc,view.beat_badge,beat_x+4,header_y+3,beat_w-8,16,12,gold,true,centered,true);
+ fill(dc,lay.beat_badge.x,lay.beat_badge.y,lay.beat_badge.w,lay.beat_badge.h,badge_bg);
+ outline(dc,lay.beat_badge.x,lay.beat_badge.y,lay.beat_badge.w,lay.beat_badge.h,border_col,1);
+ label(dc,view.beat_badge,lay.beat_badge.x+4,lay.beat_badge.y+3,lay.beat_badge.w-8,lay.beat_badge.h-6,12,gold,true,centered,true);
 
- fill(dc,script_x,header_y,script_w,22,RGB(20,44,62));
- outline(dc,script_x,header_y,script_w,22,RGB(96,158,186),1);
- label(dc,view.script_tag,script_x+4,header_y+3,script_w-8,16,11,paper,true,centered,true);
+ fill(dc,lay.script_tag.x,lay.script_tag.y,lay.script_tag.w,lay.script_tag.h,RGB(20,44,62));
+ outline(dc,lay.script_tag.x,lay.script_tag.y,lay.script_tag.w,lay.script_tag.h,RGB(96,158,186),1);
+ label(dc,view.script_tag,lay.script_tag.x+4,lay.script_tag.y+3,lay.script_tag.w-8,lay.script_tag.h-6,11,paper,true,centered,true);
 
- if(view.is_special_move && !view.special_move_badge.empty()) {
-  const int sp_x=rtl ? (spd_x+spd_w+gap) : (script_x+script_w+gap);
-  const int sp_w=std::max(90,rtl ? (script_x-gap-sp_x) : (spd_x-gap-sp_x));
-  fill(dc,sp_x,header_y,sp_w,22,RGB(118,38,34));
-  outline(dc,sp_x,header_y,sp_w,22,gold,1);
-  label(dc,view.special_move_badge,sp_x+4,header_y+3,sp_w-8,16,12,gold,true,centered,true);
+ if(has_tact && lay.tactical_badge.valid()) {
+  const COLORREF tact_bg=view.is_aerial_duel ? RGB(22,72,96) : RGB(24,78,56);
+  const COLORREF tact_bd=view.is_aerial_duel ? RGB(112,226,246) : RGB(110,235,168);
+  fill(dc,lay.tactical_badge.x,lay.tactical_badge.y,lay.tactical_badge.w,lay.tactical_badge.h,tact_bg);
+  outline(dc,lay.tactical_badge.x,lay.tactical_badge.y,lay.tactical_badge.w,lay.tactical_badge.h,tact_bd,1);
+  label(dc,view.tactical_badge,lay.tactical_badge.x+4,lay.tactical_badge.y+3,lay.tactical_badge.w-8,lay.tactical_badge.h-6,11,paper,true,centered,true);
  }
 
- fill(dc,spd_x,header_y,spd_w,22,RGB(24,58,76));
- outline(dc,spd_x,header_y,spd_w,22,gold,1);
- label(dc,view.speed_badge,spd_x+4,header_y+3,spd_w-8,16,11,gold,true,centered,true);
+ if(has_spec && lay.special_badge.valid()) {
+  fill(dc,lay.special_badge.x,lay.special_badge.y,lay.special_badge.w,lay.special_badge.h,RGB(118,38,34));
+  outline(dc,lay.special_badge.x,lay.special_badge.y,lay.special_badge.w,lay.special_badge.h,gold,1);
+  label(dc,view.special_move_badge,lay.special_badge.x+4,lay.special_badge.y+3,lay.special_badge.w-8,lay.special_badge.h-6,12,gold,true,centered,true);
+ }
 
- constexpr int p_size=76;
- const int lx=bx+14,rx=bx+bw-14-p_size,top_y=by+36;
- render_classic_story_portrait_card(dc,app,view.display_left.portrait,lx,top_y,p_size);
- render_classic_story_portrait_card(dc,app,view.display_right.portrait,rx,top_y,p_size);
+ fill(dc,lay.speed_badge.x,lay.speed_badge.y,lay.speed_badge.w,lay.speed_badge.h,RGB(24,58,76));
+ outline(dc,lay.speed_badge.x,lay.speed_badge.y,lay.speed_badge.w,lay.speed_badge.h,gold,1);
+ label(dc,view.speed_badge,lay.speed_badge.x+4,lay.speed_badge.y+3,lay.speed_badge.w-8,lay.speed_badge.h-6,11,gold,true,centered,true);
 
- const int mid_x=lx+p_size+12;
- const int mid_w=std::max(180,rx-mid_x-12);
- const int half_w=(mid_w-12)/2;
+ render_classic_story_portrait_card(dc,app,view.display_left.portrait,lay.left_portrait.x,lay.left_portrait.y,lay.left_portrait.w);
+ render_classic_story_portrait_card(dc,app,view.display_right.portrait,lay.right_portrait.x,lay.right_portrait.y,lay.right_portrait.w);
 
- label(dc,view.headline,mid_x,top_y,mid_w,24,15,gold,true,centered,true);
+ // Keeper dive freeze-frame accent brackets around keeper portrait
+ if(view.is_keeper_dive_freeze) {
+  const auto& krect=(!view.display_right.is_attacker) ? lay.right_portrait : lay.left_portrait;
+  outline(dc,krect.x-2,krect.y-2,krect.w+4,krect.h+4,RGB(110,235,168),2);
+  fill(dc,krect.x-4,krect.y+10,3,krect.h-20,gold);
+  fill(dc,krect.right()+1,krect.y+10,3,krect.h-20,gold);
+ }
 
- const int row_y=top_y+26;
+ // Actor role badges right under each portrait
+ if(!view.display_left.role_badge.empty()) {
+  fill(dc,lay.left_portrait.x,lay.left_portrait.bottom()+3,lay.left_portrait.w,16,RGB(20,46,64));
+  outline(dc,lay.left_portrait.x,lay.left_portrait.bottom()+3,lay.left_portrait.w,16,RGB(92,152,180),1);
+  label(dc,view.display_left.role_badge,lay.left_portrait.x+2,lay.left_portrait.bottom()+4,lay.left_portrait.w-4,14,10,paper,true,centered,true);
+ }
+ if(!view.display_right.role_badge.empty()) {
+  fill(dc,lay.right_portrait.x,lay.right_portrait.bottom()+3,lay.right_portrait.w,16,RGB(20,46,64));
+  outline(dc,lay.right_portrait.x,lay.right_portrait.bottom()+3,lay.right_portrait.w,16,RGB(92,152,180),1);
+  label(dc,view.display_right.role_badge,lay.right_portrait.x+2,lay.right_portrait.bottom()+4,lay.right_portrait.w-4,14,10,paper,true,centered,true);
+ }
+
+ label(dc,view.headline,lay.headline.x,lay.headline.y,lay.headline.w,lay.headline.h,15,gold,true,centered,true);
+
  const COLORREF l_col=view.display_left.is_home ? RGB(132,212,252) : RGB(255,164,152);
  const COLORREF r_col=view.display_right.is_home ? RGB(132,212,252) : RGB(255,164,152);
- label(dc,view.display_left.name,mid_x,row_y,half_w,20,14,l_col,true,left_align,true);
- label(dc,view.display_right.name,mid_x+half_w+12,row_y,half_w,20,14,r_col,true,right_align,true);
+ label(dc,view.display_left.name,lay.left_actor_name.x,lay.left_actor_name.y,lay.left_actor_name.w,lay.left_actor_name.h,14,l_col,true,left_align,true);
+ label(dc,view.display_right.name,lay.right_actor_name.x,lay.right_actor_name.y,lay.right_actor_name.w,lay.right_actor_name.h,14,r_col,true,right_align,true);
 
  const std::wstring l_stats=view.display_left.lv_label+L"  \u00B7  "+view.display_left.guts_label;
  const std::wstring r_stats=view.display_right.lv_label+L"  \u00B7  "+view.display_right.guts_label;
- label(dc,l_stats,mid_x,row_y+20,half_w,18,12,paper,false,left_align,true);
- label(dc,r_stats,mid_x+half_w+12,row_y+20,half_w,18,12,paper,false,right_align,true);
+ label(dc,l_stats,lay.left_actor_stats.x,lay.left_actor_stats.y,lay.left_actor_stats.w,lay.left_actor_stats.h,12,paper,false,left_align,true);
+ label(dc,r_stats,lay.right_actor_stats.x,lay.right_actor_stats.y,lay.right_actor_stats.w,lay.right_actor_stats.h,12,paper,false,right_align,true);
 
- const int lane_y=top_y+68,lane_h=12;
+ const int mid_x=lay.primary_bar.x,mid_w=lay.primary_bar.w;
+ const int lane_y=lay.primary_bar.y,lane_h=lay.primary_bar.h;
  fill(dc,mid_x,lane_y,mid_w,lane_h,RGB(20,40,56));
  if(view.is_ball_flight_beat) {
   const int travel=std::max(24,mid_w-24);
   const int raw_pos=(travel*static_cast<int>(view.progress_pct))/100;
   const int ball_x=rtl ? (mid_x+mid_w-12-raw_pos) : (mid_x+12+raw_pos);
-  const int trail_x=rtl ? ball_x : std::max(mid_x+2,ball_x-56);
-  const int trail_w=std::min(56,rtl ? (mid_x+mid_w-2-ball_x) : (ball_x-trail_x));
-  if(trail_w>0)fill(dc,trail_x,lane_y+3,trail_w,6,RGB(112,226,246));
+  const int max_tail=view.has_flame_trail ? 86 : 56;
+  const int trail_x=rtl ? ball_x : std::max(mid_x+2,ball_x-max_tail);
+  const int trail_w=std::min(max_tail,rtl ? (mid_x+mid_w-2-ball_x) : (ball_x-trail_x));
+  if(trail_w>0) {
+   if(view.has_flame_trail) {
+    fill(dc,trail_x,lane_y+1,trail_w,lane_h-2,RGB(222,74,34));
+    fill(dc,rtl ? ball_x : std::max(trail_x,ball_x-(trail_w*2)/3),lane_y+3,(trail_w*2)/3,lane_h-6,RGB(255,182,58));
+   } else {
+    fill(dc,trail_x,lane_y+3,trail_w,6,RGB(112,226,246));
+   }
+  }
   outline(dc,mid_x,lane_y,mid_w,lane_h,border_col,1);
   disc(dc,ball_x,lane_y+lane_h/2,6,ink);
-  disc(dc,ball_x,lane_y+lane_h/2,4,paper);
+  disc(dc,ball_x,lane_y+lane_h/2,4,view.has_flame_trail ? RGB(255,238,162) : paper);
  } else {
   const int l_w=(mid_w*static_cast<int>(view.left_power_pct))/100;
   fill(dc,mid_x,lane_y,l_w,lane_h,view.display_left.is_home ? home : away);
   fill(dc,mid_x+l_w,lane_y,mid_w-l_w,lane_h,view.display_right.is_home ? home : away);
   outline(dc,mid_x,lane_y,mid_w,lane_h,gold,1);
+  if(view.hitstop_active) {
+   const int clash_x=mid_x+l_w;
+   fill(dc,clash_x-2,lane_y-3,4,lane_h+6,RGB(255,252,220));
+   fill(dc,clash_x-8,lane_y+lane_h/2-1,16,2,gold);
+  }
  }
- label(dc,view.power_line,mid_x,lane_y+14,mid_w,18,12,gold,true,centered,true);
 
- const int prog_y=by+bh-32,prog_h=6;
- fill(dc,bx+14,prog_y,bw-28,prog_h,RGB(18,36,50));
- const int fill_w=((bw-28)*static_cast<int>(view.progress_pct))/100;
- const int fill_x=rtl ? (bx+14+(bw-28)-fill_w) : (bx+14);
- if(fill_w>0)fill(dc,fill_x,prog_y,fill_w,prog_h,border_col);
- outline(dc,bx+14,prog_y,bw-28,prog_h,RGB(78,120,144),1);
- label(dc,view.controls_hint,bx+14,by+bh-23,bw-28,17,11,RGB(187,212,198),false,aligned,true);
+ // Stamina & Guts Clash Comparison Meter
+ fill(dc,lay.guts_bar.x,lay.guts_bar.y,lay.guts_bar.w,lay.guts_bar.h,RGB(18,34,48));
+ const int gl_w=(lay.guts_bar.w*static_cast<int>(view.left_guts_pct))/100;
+ fill(dc,lay.guts_bar.x,lay.guts_bar.y,gl_w,lay.guts_bar.h,RGB(54,196,136));
+ fill(dc,lay.guts_bar.x+gl_w,lay.guts_bar.y,lay.guts_bar.w-gl_w,lay.guts_bar.h,RGB(224,148,54));
+ fill(dc,lay.guts_bar.x+gl_w-1,lay.guts_bar.y,2,lay.guts_bar.h,paper);
+ outline(dc,lay.guts_bar.x,lay.guts_bar.y,lay.guts_bar.w,lay.guts_bar.h,RGB(88,144,166),1);
+
+ const std::wstring clash_summary=view.impact_callout.empty()
+  ? (view.power_line+L"  \u00B7  "+view.guts_clash_line)
+  : (view.power_line+L"  \u00B7  "+view.impact_callout);
+ label(dc,clash_summary,lay.power_line.x,lay.power_line.y,lay.power_line.w,lay.power_line.h,12,gold,true,centered,true);
+
+ fill(dc,lay.progress_bar.x,lay.progress_bar.y,lay.progress_bar.w,lay.progress_bar.h,RGB(18,36,50));
+ const int fill_w=(lay.progress_bar.w*static_cast<int>(view.progress_pct))/100;
+ const int fill_x=rtl ? (lay.progress_bar.x+lay.progress_bar.w-fill_w) : lay.progress_bar.x;
+ if(fill_w>0)fill(dc,fill_x,lay.progress_bar.y,fill_w,lay.progress_bar.h,border_col);
+ outline(dc,lay.progress_bar.x,lay.progress_bar.y,lay.progress_bar.w,lay.progress_bar.h,RGB(78,120,144),1);
+ label(dc,view.controls_hint,lay.controls_hint.x,lay.controls_hint.y,lay.controls_hint.w,lay.controls_hint.h,11,RGB(187,212,198),false,aligned,true);
 }
 void render_classic_campaign_intro_overlay(HDC dc,const App& app,ClassicLanguage language,int pitch_left) {
  const auto intro=app.extras.campaign_loop().build_intro_view(language,app.extras.difficulty().id);

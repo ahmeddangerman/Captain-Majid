@@ -1572,6 +1572,7 @@ public:
                 break;
             case FieldSessionPhase::goal_kickoff_pending:
             case FieldSessionPhase::restart_action_poll:
+            case FieldSessionPhase::penalty_shootout_pending:
                 play_sfx(ClassicChiptuneSfx::whistle_short, mixer);
                 break;
             case FieldSessionPhase::keeper_possession:

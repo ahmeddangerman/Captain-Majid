@@ -34,6 +34,181 @@ enum class ClassicDuelCutInBeatKind : std::uint8_t {
     goal_celebration = 8
 };
 
+enum class ClassicDuelCutInTacticalKind : std::uint8_t {
+    none = 0,
+    aerial_high = 1,
+    aerial_low = 2,
+    corner_kick = 3,
+    free_kick = 4,
+    penalty_kick = 5
+};
+
+struct ClassicCutInRect {
+    int x = 0;
+    int y = 0;
+    int w = 0;
+    int h = 0;
+
+    constexpr int right() const noexcept { return x + w; }
+    constexpr int bottom() const noexcept { return y + h; }
+    constexpr bool valid() const noexcept { return w > 0 && h > 0; }
+    constexpr bool overlaps(const ClassicCutInRect& other) const noexcept {
+        if (!valid() || !other.valid()) {
+            return false;
+        }
+        return x < other.right() && right() > other.x &&
+               y < other.bottom() && bottom() > other.y;
+    }
+    constexpr bool contains(const ClassicCutInRect& inner) const noexcept {
+        if (!valid() || !inner.valid()) {
+            return false;
+        }
+        return inner.x >= x && inner.y >= y &&
+               inner.right() <= right() && inner.bottom() <= bottom();
+    }
+};
+
+struct ClassicDuelCutInLayout {
+    bool compact = false;
+    ClassicCutInRect card{};
+    ClassicCutInRect beat_badge{};
+    ClassicCutInRect script_tag{};
+    ClassicCutInRect tactical_badge{};
+    ClassicCutInRect special_badge{};
+    ClassicCutInRect speed_badge{};
+    ClassicCutInRect left_portrait{};
+    ClassicCutInRect right_portrait{};
+    ClassicCutInRect headline{};
+    ClassicCutInRect left_actor_name{};
+    ClassicCutInRect right_actor_name{};
+    ClassicCutInRect left_actor_stats{};
+    ClassicCutInRect right_actor_stats{};
+    ClassicCutInRect primary_bar{};
+    ClassicCutInRect guts_bar{};
+    ClassicCutInRect power_line{};
+    ClassicCutInRect progress_bar{};
+    ClassicCutInRect controls_hint{};
+};
+
+inline ClassicDuelCutInLayout compute_classic_duel_cutin_layout(
+    int pitch_x,
+    int pitch_y,
+    int pitch_w,
+    int pitch_h,
+    bool rtl,
+    bool has_special,
+    bool has_tactical) noexcept {
+    ClassicDuelCutInLayout out{};
+
+    const int pad_x = (pitch_w >= 640) ? 22 : (pitch_w >= 480 ? 10 : 6);
+    const int pad_y = (pitch_h >= 360) ? 12 : 6;
+    const int bx = pitch_x + pad_x;
+    const int by = pitch_y + pad_y;
+    const int bw = std::max(260, pitch_w - pad_x * 2);
+    const int target_bh = (pitch_h >= 300) ? 198 : (pitch_h >= 240 ? 168 : 152);
+    const int bh = std::min(std::max(140, pitch_h - pad_y * 2), target_bh);
+    const bool compact = (pitch_w < 460 || bh < 188);
+    out.compact = compact;
+    out.card = ClassicCutInRect{bx, by, bw, bh};
+
+    const int margin = compact ? 6 : 12;
+    const int gap = compact ? 3 : 6;
+    const int header_h = compact ? 18 : 22;
+    const int header_y = by + (compact ? 5 : 8);
+    const int inner_w = std::max(220, bw - margin * 2);
+
+    const int spd_w = compact ? 32 : 50;
+    const int beat_w = std::min(compact ? 82 : 160, (inner_w * 28) / 100);
+    const int script_w = std::min(compact ? 56 : 98, (inner_w * 18) / 100);
+    const int used_fixed = beat_w + script_w + spd_w + gap * 2;
+    const int flex_avail = std::max(0, inner_w - used_fixed);
+
+    int tact_w = 0;
+    int spec_w = 0;
+    if (has_tactical && has_special) {
+        const int flex_pool = std::max(0, flex_avail - gap * 2);
+        tact_w = std::min(compact ? 70 : 140, (flex_pool * 46) / 100);
+        spec_w = std::min(compact ? 72 : 168, std::max(0, flex_pool - tact_w));
+    } else if (has_tactical) {
+        tact_w = std::min(compact ? 90 : 156, std::max(0, flex_avail - gap));
+    } else if (has_special) {
+        spec_w = std::min(compact ? 96 : 178, std::max(0, flex_avail - gap));
+    }
+
+    int cur_l = bx + margin;
+    int cur_r = bx + bw - margin;
+    auto push_leading = [&](int w) -> ClassicCutInRect {
+        if (w <= 0) {
+            return ClassicCutInRect{};
+        }
+        if (rtl) {
+            cur_r -= w;
+            const ClassicCutInRect r{cur_r, header_y, w, header_h};
+            cur_r -= gap;
+            return r;
+        }
+        const ClassicCutInRect r{cur_l, header_y, w, header_h};
+        cur_l += w + gap;
+        return r;
+    };
+
+    out.beat_badge = push_leading(beat_w);
+    out.script_tag = push_leading(script_w);
+    if (has_tactical && tact_w > 0) {
+        out.tactical_badge = push_leading(tact_w);
+    }
+    if (has_special && spec_w > 0) {
+        out.special_badge = push_leading(spec_w);
+    }
+    const int spd_x = rtl ? (bx + margin) : (bx + bw - margin - spd_w);
+    out.speed_badge = ClassicCutInRect{spd_x, header_y, spd_w, header_h};
+
+    const int p_size = (pitch_w >= 700) ? 76 : (pitch_w >= 480 ? 64 : 40);
+    const int body_y = header_y + header_h + (compact ? 4 : 6);
+    out.left_portrait = ClassicCutInRect{bx + margin, body_y + 2, p_size, p_size};
+    out.right_portrait = ClassicCutInRect{bx + bw - margin - p_size, body_y + 2, p_size, p_size};
+
+    const int mid_gap = compact ? 6 : 10;
+    const int mid_x = out.left_portrait.right() + mid_gap;
+    const int mid_w = std::max(120, out.right_portrait.x - mid_gap - mid_x);
+    const int col_gap = compact ? 6 : 10;
+    const int half_w = std::max(40, (mid_w - col_gap) / 2);
+
+    const int hl_h = compact ? 16 : 22;
+    out.headline = ClassicCutInRect{mid_x, body_y, mid_w, hl_h};
+
+    const int name_y = out.headline.bottom() + (compact ? 1 : 3);
+    const int name_h = compact ? 14 : 18;
+    out.left_actor_name = ClassicCutInRect{mid_x, name_y, half_w, name_h};
+    out.right_actor_name = ClassicCutInRect{mid_x + half_w + col_gap, name_y, half_w, name_h};
+
+    const int st_y = out.left_actor_name.bottom() + 1;
+    const int st_h = compact ? 13 : 16;
+    out.left_actor_stats = ClassicCutInRect{mid_x, st_y, half_w, st_h};
+    out.right_actor_stats = ClassicCutInRect{mid_x + half_w + col_gap, st_y, half_w, st_h};
+
+    const int pri_y = out.left_actor_stats.bottom() + (compact ? 3 : 5);
+    const int pri_h = compact ? 9 : 12;
+    out.primary_bar = ClassicCutInRect{mid_x, pri_y, mid_w, pri_h};
+
+    const int guts_y = out.primary_bar.bottom() + (compact ? 2 : 4);
+    const int guts_h = compact ? 6 : 8;
+    out.guts_bar = ClassicCutInRect{mid_x, guts_y, mid_w, guts_h};
+
+    const int pl_y = out.guts_bar.bottom() + 2;
+    const int pl_h = compact ? 13 : 17;
+    out.power_line = ClassicCutInRect{mid_x, pl_y, mid_w, pl_h};
+
+    const int prog_h = compact ? 4 : 6;
+    const int hint_h = compact ? 13 : 16;
+    const int footer_pad = compact ? 4 : 6;
+    const int hint_y = by + bh - footer_pad - hint_h;
+    const int prog_y = hint_y - (compact ? 3 : 5) - prog_h;
+    out.progress_bar = ClassicCutInRect{bx + margin, prog_y, inner_w, prog_h};
+    out.controls_hint = ClassicCutInRect{bx + margin, hint_y, inner_w, hint_h};
+    return out;
+}
+
 struct ClassicDuelCutInScreenFx {
     std::uint8_t flash_alpha = 0u;
     int shake_offset_x = 0;
@@ -53,7 +228,9 @@ struct ClassicDuelCutInActorView {
     std::uint8_t level = 0u;
     std::uint16_t stamina = 0u;
     std::uint16_t power = 0u;
+    std::uint8_t stamina_pct = 50u;
     std::wstring name{};
+    std::wstring role_badge{};
     std::wstring lv_label{};
     std::wstring guts_label{};
     ClassicStoryPortraitSlotView portrait{};
@@ -63,28 +240,40 @@ struct ClassicDuelCutInView {
     bool active = false;
     bool right_to_left = false;
     ClassicDuelCutInBeatKind beat_kind = ClassicDuelCutInBeatKind::none;
+    ClassicDuelCutInTacticalKind tactical_kind = ClassicDuelCutInTacticalKind::none;
     std::uint8_t script_id = 0u;
     bool phase_derived = false;
     bool is_special_move = false;
     bool is_goal_flash = false;
     bool is_keeper_beat = false;
     bool is_ball_flight_beat = false;
+    bool is_keeper_dive_freeze = false;
+    bool has_net_ripple = false;
+    bool hitstop_active = false;
+    bool has_flame_trail = false;
+    bool is_aerial_duel = false;
+    bool is_set_piece_beat = false;
     bool attacker_on_display_left = true;
     std::uint16_t elapsed_frames = 0u;
     std::uint16_t total_frames = 0u;
     std::uint8_t progress_pct = 0u;
     std::uint8_t streak_phase = 0u;
+    std::uint8_t net_ripple_phase = 0u;
     std::uint8_t left_power_pct = 50u;
+    std::uint8_t left_guts_pct = 50u;
     std::size_t queued_remaining = 0u;
     ClassicDialogueSpeedMode speed_mode = ClassicDialogueSpeedMode::normal_1x;
     ClassicDuelCutInScreenFx screen_fx{};
 
     std::wstring beat_badge{};
     std::wstring script_tag{};
+    std::wstring tactical_badge{};
     std::wstring special_move_badge{};
     std::wstring speed_badge{};
+    std::wstring impact_callout{};
     std::wstring headline{};
     std::wstring power_line{};
+    std::wstring guts_clash_line{};
     std::wstring controls_hint{};
 
     ClassicDuelCutInActorView display_left{};
@@ -561,6 +750,7 @@ public:
         view.active = true;
         view.right_to_left = rtl;
         view.beat_kind = beat.kind;
+        view.tactical_kind = beat.tactical_kind;
         view.script_id = beat.script_id;
         view.phase_derived = beat.phase_derived;
         view.is_special_move = beat.is_special_move;
@@ -570,6 +760,26 @@ public:
                                beat.kind == ClassicDuelCutInBeatKind::keeper_outlet);
         view.is_ball_flight_beat = (beat.kind == ClassicDuelCutInBeatKind::ball_flight_streak ||
                                     beat.kind == ClassicDuelCutInBeatKind::shot_approach);
+        view.is_keeper_dive_freeze =
+            ((beat.kind == ClassicDuelCutInBeatKind::keeper_duel ||
+              beat.kind == ClassicDuelCutInBeatKind::stunned_keeper) &&
+             beat.elapsed_frames < 22u);
+        view.has_net_ripple =
+            (beat.kind == ClassicDuelCutInBeatKind::goal_celebration ||
+             (beat.kind == ClassicDuelCutInBeatKind::shot_approach && beat.elapsed_frames >= 18u));
+        view.hitstop_active =
+            ((beat.kind == ClassicDuelCutInBeatKind::defender_clash ||
+              beat.kind == ClassicDuelCutInBeatKind::keeper_duel ||
+              beat.kind == ClassicDuelCutInBeatKind::stunned_keeper ||
+              beat.kind == ClassicDuelCutInBeatKind::goal_celebration) &&
+             beat.elapsed_frames < 6u);
+        view.has_flame_trail = beat.is_special_move &&
+            (view.is_ball_flight_beat || beat.kind == ClassicDuelCutInBeatKind::shot_windup);
+        view.is_aerial_duel = (beat.tactical_kind == ClassicDuelCutInTacticalKind::aerial_high ||
+                               beat.tactical_kind == ClassicDuelCutInTacticalKind::aerial_low);
+        view.is_set_piece_beat = (beat.tactical_kind == ClassicDuelCutInTacticalKind::corner_kick ||
+                                  beat.tactical_kind == ClassicDuelCutInTacticalKind::free_kick ||
+                                  beat.tactical_kind == ClassicDuelCutInTacticalKind::penalty_kick);
         view.attacker_on_display_left = !rtl;
         view.elapsed_frames = beat.elapsed_frames;
         view.total_frames = beat.total_frames;
@@ -577,6 +787,7 @@ public:
             ? static_cast<std::uint8_t>(std::min<unsigned>(100u, (unsigned(beat.elapsed_frames) * 100u) / beat.total_frames))
             : std::uint8_t{100u};
         view.streak_phase = static_cast<std::uint8_t>((beat.elapsed_frames / 2u) % 8u);
+        view.net_ripple_phase = static_cast<std::uint8_t>((beat.elapsed_frames / 3u) % 8u);
         view.queued_remaining = queue_.size();
         view.speed_mode = speed_mode_;
         view.screen_fx = current_screen_fx();
@@ -594,9 +805,12 @@ public:
             actor.level = is_attacker ? beat.attacker_level : beat.defender_level;
             actor.stamina = is_attacker ? beat.attacker_stamina : beat.defender_stamina;
             actor.power = is_attacker ? beat.attacker_power : beat.defender_power;
+            actor.stamina_pct = static_cast<std::uint8_t>(
+                std::clamp<unsigned>((static_cast<unsigned>(actor.stamina) * 100u) / 999u, 8u, 100u));
             actor.name = (actor.player_type != 0u)
                 ? classic_player_type_name(actor.player_type, lang, custom_names)
                 : classic_player_slot_text(actor.slot_id, lang);
+            actor.role_badge = localized_actor_role_badge(beat, is_attacker, actor.slot_id, lang);
             actor.lv_label = std::wstring(classic_cutin_pick(lang, L"Lv", L"\u0645.", L"Lv")) +
                 classic_cutin_rtl_num(actor.level, rtl);
             actor.guts_label = std::wstring(classic_cutin_pick(
@@ -653,14 +867,31 @@ public:
         const int pct = static_cast<int>((left_pw * 100u) / (left_pw + right_pw));
         view.left_power_pct = static_cast<std::uint8_t>(std::clamp(pct, 12, 88));
 
+        const unsigned left_g = std::max<unsigned>(1u, view.display_left.stamina);
+        const unsigned right_g = std::max<unsigned>(1u, view.display_right.stamina);
+        const int g_pct = static_cast<int>((left_g * 100u) / (left_g + right_g));
+        view.left_guts_pct = static_cast<std::uint8_t>(std::clamp(g_pct, 12, 88));
+
         view.beat_badge = localized_beat_badge(beat.kind, lang);
         view.script_tag = beat.phase_derived
             ? std::wstring(classic_cutin_pick(lang, L"LIVE BEAT", L"\u0644\u0642\u0637\u0629 \u062D\u064A\u0629", L"\u30E9\u30A4\u30D6\u6F14\u51FA"))
             : std::wstring(classic_cutin_pick(lang, L"SCRIPT #", L"\u0645\u0634\u0647\u062F #", L"\u6F14\u51FA #")) +
               classic_cutin_rtl_num(beat.script_id, rtl);
+        view.tactical_badge = localized_tactical_badge(beat.tactical_kind, lang);
 
         if (beat.is_special_move) {
             view.special_move_badge = classic_special_move_label(beat.special_ordinal, lang);
+        }
+
+        if (view.is_goal_flash || view.has_net_ripple) {
+            view.impact_callout = std::wstring(classic_cutin_pick(
+                lang, L"NET RIPPLE!", L"\u0627\u0647\u062A\u0632\u0627\u0632 \u0627\u0644\u0634\u0628\u0627\u0643!", L"\u30CD\u30C3\u30C8\u63FA\u308B\uFF01"));
+        } else if (view.is_keeper_dive_freeze) {
+            view.impact_callout = std::wstring(classic_cutin_pick(
+                lang, L"DIVE FREEZE!", L"\u062A\u062C\u0645\u064A\u062F \u0627\u0644\u062A\u0635\u062F\u064A!", L"\u30BB\u30FC\u30D6\u5207\u308A\u66FF\u3048!"));
+        } else if (view.hitstop_active) {
+            view.impact_callout = std::wstring(classic_cutin_pick(
+                lang, L"CLASH IMPACT!", L"\u0635\u062F\u0627\u0645 \u0642\u0648\u064A!", L"\u885D\u6483\u30D2\u30C3\u30C8\uFF01"));
         }
 
         switch (speed_mode_) {
@@ -683,9 +914,14 @@ public:
 
         const std::wstring lp = classic_cutin_rtl_num(view.display_left.power, rtl);
         const std::wstring rp = classic_cutin_rtl_num(view.display_right.power, rtl);
+        const std::wstring lg = classic_cutin_rtl_num(view.display_left.stamina, rtl);
+        const std::wstring rg = classic_cutin_rtl_num(view.display_right.stamina, rtl);
         view.power_line = std::wstring(classic_cutin_pick(
             lang, L"Clash Power  ", L"\u0642\u0648\u0629 \u0627\u0644\u0645\u0648\u0627\u062C\u0647\u0629  ", L"\u5BFE\u6C7A\u30D1\u30EF\u30FC  ")) +
             lp + L" / " + rp;
+        view.guts_clash_line = std::wstring(classic_cutin_pick(
+            lang, L"Guts Clash  ", L"\u0635\u0631\u0627\u0639 \u0627\u0644\u0644\u064A\u0627\u0642\u0629  ", L"\u30AC\u30C3\u30C4\u5BFE\u6C7A  ")) +
+            lg + L" / " + rg;
 
         view.controls_hint = std::wstring(classic_cutin_pick(
             lang,
@@ -699,6 +935,7 @@ public:
 private:
     struct BeatRecord {
         ClassicDuelCutInBeatKind kind = ClassicDuelCutInBeatKind::none;
+        ClassicDuelCutInTacticalKind tactical_kind = ClassicDuelCutInTacticalKind::none;
         std::uint8_t script_id = 0u;
         bool phase_derived = false;
         bool is_special_move = false;
@@ -833,7 +1070,102 @@ private:
             }
         }
         rec.special_ordinal = static_cast<std::uint8_t>(std::min<unsigned>(ordinal, 255u));
+        rec.tactical_kind = detect_tactical_kind(previous.session, session);
         return rec;
+    }
+
+    static ClassicDuelCutInTacticalKind detect_tactical_kind(
+        const PhaseSessionState& previous,
+        const PhaseSessionState& current) noexcept {
+        if (current.original_penalty.has_value() ||
+            current.phase == FieldSessionPhase::penalty_shootout_pending ||
+            previous.original_penalty.has_value()) {
+            return ClassicDuelCutInTacticalKind::penalty_kick;
+        }
+        if (current.boundary_restart) {
+            switch (current.boundary_restart->caller) {
+            case BoundaryRestartCaller::corner:
+                return ClassicDuelCutInTacticalKind::corner_kick;
+            case BoundaryRestartCaller::field_foul:
+                return ClassicDuelCutInTacticalKind::free_kick;
+            case BoundaryRestartCaller::goal_foul:
+                return ClassicDuelCutInTacticalKind::penalty_kick;
+            default:
+                break;
+            }
+        }
+        if (current.phase >= FieldSessionPhase::player21_corner_setup &&
+            current.phase <= FieldSessionPhase::player21_corner_clocked) {
+            return ClassicDuelCutInTacticalKind::corner_kick;
+        }
+        if ((current.phase >= FieldSessionPhase::restart_foul_attack_pending &&
+             current.phase <= FieldSessionPhase::restart_wall_capture_added_time)) {
+            return ClassicDuelCutInTacticalKind::free_kick;
+        }
+        const std::uint8_t ball_v = current.recovery
+            ? current.recovery->ball_variant
+            : (current.area_pass_contact ? current.area_pass_contact->saved_ball_variant : std::uint8_t{0u});
+        if (ball_v == 2u) {
+            return ClassicDuelCutInTacticalKind::aerial_high;
+        }
+        if (ball_v == 1u) {
+            return ClassicDuelCutInTacticalKind::aerial_low;
+        }
+        return ClassicDuelCutInTacticalKind::none;
+    }
+
+    static std::wstring localized_tactical_badge(ClassicDuelCutInTacticalKind tactical, ClassicLanguage lang) {
+        switch (tactical) {
+        case ClassicDuelCutInTacticalKind::aerial_high:
+            return std::wstring(classic_cutin_pick(
+                lang, L"HIGH BALL", L"\u0643\u0631\u0629 \u0639\u0627\u0644\u064A\u0629", L"\u30CF\u30A4\u30DC\u30FC\u30EB"));
+        case ClassicDuelCutInTacticalKind::aerial_low:
+            return std::wstring(classic_cutin_pick(
+                lang, L"LOW VOLLEY", L"\u0643\u0631\u0629 \u0645\u0646\u062E\u0641\u0636\u0629", L"\u30ED\u30FC\u30DC\u30FC\u30EB"));
+        case ClassicDuelCutInTacticalKind::corner_kick:
+            return std::wstring(classic_cutin_pick(
+                lang, L"CORNER KICK", L"\u0631\u0643\u0644\u0629 \u0631\u0643\u0646\u064A\u0629", L"\u30B3\u30FC\u30CA\u30FC\u30AD\u30C3\u30AF"));
+        case ClassicDuelCutInTacticalKind::free_kick:
+            return std::wstring(classic_cutin_pick(
+                lang, L"FREE KICK", L"\u0631\u0643\u0644\u0629 \u062D\u0631\u0629", L"\u30D5\u30EA\u30FC\u30AD\u30C3\u30AF"));
+        case ClassicDuelCutInTacticalKind::penalty_kick:
+            return std::wstring(classic_cutin_pick(
+                lang, L"PENALTY KICK", L"\u0631\u0643\u0644\u0629 \u062C\u0632\u0627\u0621", L"\u30DA\u30CA\u30EB\u30C6\u30A3"));
+        case ClassicDuelCutInTacticalKind::none:
+        default:
+            return {};
+        }
+    }
+
+    static std::wstring localized_actor_role_badge(
+        const BeatRecord& beat,
+        bool is_attacker,
+        std::uint8_t slot_id,
+        ClassicLanguage lang) {
+        if (!is_attacker && (slot_id == 0u || slot_id == 11u ||
+                             beat.kind == ClassicDuelCutInBeatKind::keeper_duel ||
+                             beat.kind == ClassicDuelCutInBeatKind::stunned_keeper ||
+                             beat.kind == ClassicDuelCutInBeatKind::keeper_outlet)) {
+            return std::wstring(classic_cutin_pick(
+                lang, L"KEEPER", L"\u0627\u0644\u062D\u0627\u0631\u0633", L"\u30AD\u30FC\u30D1\u30FC"));
+        }
+        if (is_attacker) {
+            if (beat.tactical_kind == ClassicDuelCutInTacticalKind::corner_kick ||
+                beat.tactical_kind == ClassicDuelCutInTacticalKind::free_kick ||
+                beat.tactical_kind == ClassicDuelCutInTacticalKind::penalty_kick) {
+                return std::wstring(classic_cutin_pick(
+                    lang, L"TAKER", L"\u0627\u0644\u0645\u0646\u0641\u0630", L"\u30AD\u30C3\u30AB\u30FC"));
+            }
+            if (beat.tactical_kind == ClassicDuelCutInTacticalKind::aerial_high ||
+                beat.tactical_kind == ClassicDuelCutInTacticalKind::aerial_low) {
+                return std::wstring(classic_cutin_pick(
+                    lang, L"AERIAL", L"\u0647\u0648\u0627\u0626\u064A", L"\u7A7A\u4E2D\u6226"));
+            }
+            return std::wstring(classic_cutin_pick(
+                lang, L"SHOOTER", L"\u0627\u0644\u0645\u0633\u062F\u062F", L"\u30B7\u30E5\u30FC\u30BF\u30FC"));
+        }
+        return std::wstring(classic_cutin_pick(
+            lang, L"MARKER", L"\u0627\u0644\u0645\u062F\u0627\u0641\u0639", L"\u30C7\u30A3\u30D5\u30A7\u30F3\u30B9"));
     }
 
     void enqueue_beat(const BeatRecord& beat) {

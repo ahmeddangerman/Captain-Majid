@@ -924,6 +924,92 @@ void check_procedural_chiptune_and_host_audio_wiring(const Options& options) {
         require(s==0,"--no-audio produced non-zero PCM");
     }
 }
+
+void check_wave_b_duel_cutin_tactical_and_fx_rendering(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    // 1. Verify compact & full layout invariants at 320x240, 640x480, 960x720.
+    for(const auto& dims:std::array<std::pair<int,int>,3>{{{320,240},{640,480},{960,720}}}) {
+        for(const bool rtl:{false,true}) {
+            const auto lay=compute_classic_duel_cutin_layout(0,0,dims.first,dims.second,rtl,true,true);
+            require(lay.card.valid() && lay.tactical_badge.valid() && lay.guts_bar.valid(),
+                    "Wave B cut-in layout missing tactical badge or guts bar");
+            require(!lay.tactical_badge.overlaps(lay.special_badge) &&
+                    !lay.tactical_badge.overlaps(lay.beat_badge) &&
+                    !lay.primary_bar.overlaps(lay.guts_bar) &&
+                    !lay.guts_bar.overlaps(lay.power_line),
+                    "Wave B cut-in layout rects overlapped");
+        }
+    }
+
+    // 2. Render special-move shot_approach + aerial_high, keeper_duel dive freeze + hitstop,
+    //    and goal_celebration net ripple across EN and AR(RTL) on the real SDL surface.
+    auto match=std::make_unique<Match>();
+    load(*match,options);
+    match->state.session.current.field.ball_owner=10u;
+    match->state.session.current.field.roster[10]={10u,12u,780u};
+    match->state.session.current.field.roster[11]={1u,10u,420u};
+    match->state.session.action=ActionContext{};
+    match->state.session.action->action=0u;
+    match->state.session.action->power=275u;
+    match->state.session.action->move_flags=1u;
+    match->state.session.recovery=RecoveryContext{};
+    match->state.session.recovery->ball_variant=2u;
+
+    const auto prev_snap=match->state;
+    const std::vector<MatchEvent> events{
+        {{ControlPresentationKind::script,50u}},
+        {{ControlPresentationKind::script,10u}},
+        {{ControlPresentationKind::script,48u}},
+    };
+    match->duel_cutin.observe_step(events,prev_snap,match->state,&match->audio_mixer,&match->host_audio);
+    require(match->duel_cutin.active() &&
+            match->duel_cutin.active_beat_kind()==ClassicDuelCutInBeatKind::shot_approach,
+            "Wave B SDL test expected shot_approach");
+
+    // Advance 3 frames so progress > 0 and flame trail renders visibly.
+    for(int i=0;i<4;++i) {
+        require(match->duel_cutin.tick(&match->audio_mixer,&match->host_audio),"Expected shot_approach tick");
+    }
+    const auto v_en=match->duel_cutin.build_view(ClassicLanguage::english);
+    require(v_en.has_flame_trail && v_en.tactical_kind==ClassicDuelCutInTacticalKind::aerial_high,
+            "Wave B SDL shot_approach missing flame trail or aerial_high tactical kind");
+
+    match->language=ClassicLanguage::english;
+    present(renderer,960,*match,false,{},false);
+    require(any_pixel_color(surface,14,130,946,420,SDL_Color{244,148,54,255}) ||
+            any_pixel_color(surface,14,130,946,420,SDL_Color{255,182,58,255}),
+            "SDL Wave B flame trail streaks/core did not render in EN");
+    require(any_pixel_color(surface,14,130,946,420,SDL_Color{54,196,136,255}),
+            "SDL Wave B guts clash meter did not render in EN");
+
+    match->language=ClassicLanguage::arabic;
+    present(renderer,960,*match,false,{},false);
+    require(any_pixel_color(surface,14,130,946,420,SDL_Color{244,148,54,255}) ||
+            any_pixel_color(surface,14,130,946,420,SDL_Color{255,182,58,255}),
+            "SDL Wave B flame trail streaks/core did not render in AR(RTL)");
+
+    // Advance to keeper_duel (hitstop_active + is_keeper_dive_freeze).
+    require(match->duel_cutin.skip_beat(&match->audio_mixer,&match->host_audio) &&
+            match->duel_cutin.active_beat_kind()==ClassicDuelCutInBeatKind::keeper_duel,
+            "Wave B SDL test expected keeper_duel");
+    match->language=ClassicLanguage::english;
+    present(renderer,960,*match,false,{},false);
+    require(any_pixel_color(surface,14,130,946,420,SDL_Color{255,252,232,255}),
+            "SDL Wave B hitstop inner frame highlight did not render on keeper_duel");
+
+    // Advance to goal_celebration (has_net_ripple) in EN and AR(RTL).
+    require(match->duel_cutin.skip_beat(&match->audio_mixer,&match->host_audio) &&
+            match->duel_cutin.active_beat_kind()==ClassicDuelCutInBeatKind::goal_celebration,
+            "Wave B SDL test expected goal_celebration");
+    match->language=ClassicLanguage::english;
+    present(renderer,960,*match,false,{},false);
+    require(any_pixel_color(surface,480,130,946,420,SDL_Color{196,238,230,255}),
+            "SDL Wave B net ripple arc did not render on right side in EN goal");
+    match->language=ClassicLanguage::arabic;
+    present(renderer,960,*match,false,{},false);
+    require(any_pixel_color(surface,14,130,480,420,SDL_Color{196,238,230,255}),
+            "SDL Wave B net ripple arc did not mirror to left side in AR(RTL) goal");
+}
 }
 
 int main(int argc,char** argv) {
@@ -1000,6 +1086,7 @@ int main(int argc,char** argv) {
         check_duel_cutin_presenter_beats(renderer.get(),surface.get(),options);
         check_foundation_host_cli_lockout_and_boss_preview(renderer.get(),surface.get(),options);
         check_procedural_chiptune_and_host_audio_wiring(options);
+        check_wave_b_duel_cutin_tactical_and_fx_rendering(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {
