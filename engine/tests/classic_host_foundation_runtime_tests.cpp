@@ -362,6 +362,46 @@ void test_runtime_profiler_and_live_mod_reload_tcp() {
     rt.shutdown();
 }
 
+void test_runtime_custom_shader_rpc_rollback_and_sim_events_stream() {
+    ClassicHostFoundationRuntime rt;
+    ClassicFoundationHostConfig cfg;
+    cfg.renderer_mode = ClassicFoundationRendererMode::auto_select;
+    cfg.original_rules_locked = false;
+    cfg.supervisory_port = static_cast<std::uint16_t>(0u);
+    check(rt.initialize(cfg), "runtime initializes for Wave C custom shader + sim events");
+
+    auto state = std::make_unique<MatchRuntimeState>();
+    state->last_sequence = 11u;
+    state->session.phase = FieldSessionPhase::goal_celebration_pending;
+    state->session.score = MatchScoreContext{1u, 0u, 0u};
+    MatchStepResult step{};
+    rt.consume_match_step(*state, step, nullptr, true, 1.0f / 60.0f, false);
+
+    // Trigger sandbox rejection via SupervisoryBridge line handler and sync through poll_supervisory.
+    const std::string bad_resp = rt.supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":91,\"method\":\"set_custom_shader\",\"params\":{\"source\":\"#version 330 core\\nimageStore(x);\"}}");
+    check(bad_resp.find("-32602") != std::string::npos,
+        "runtime supervisory rejects forbidden GLSL keyword");
+    (void)rt.poll_supervisory();
+
+    const std::string tel_json = rt.supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":92,\"method\":\"get_telemetry\",\"params\":{}}");
+    check(tel_json.find("\"rollback_count\":1") != std::string::npos &&
+          tel_json.find("\"validation_ok\":false") != std::string::npos &&
+          tel_json.find("\"recent_sim_events\":{\"total_emitted\":1") != std::string::npos,
+        "runtime telemetry retains custom_shader rollback_count and recent_sim_events");
+
+    // Clear custom shader back to built-in preset cleanly.
+    const std::string clr_resp = rt.supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":93,\"method\":\"clear_custom_shader\",\"params\":{}}");
+    check(clr_resp.find("\"cleared\":true") != std::string::npos,
+        "clear_custom_shader succeeds");
+    (void)rt.poll_supervisory();
+    check(!rt.custom_shader_status().active && rt.custom_shader_status().validation_ok,
+        "runtime clear_custom_shader restores clean built-in shader status");
+    rt.shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -370,6 +410,7 @@ int main() {
         test_crisp_sw_pixel_preservation_and_stage_cache();
         test_gl_fallback_boss_moments_and_supervisory_roundtrip();
         test_runtime_profiler_and_live_mod_reload_tcp();
+        test_runtime_custom_shader_rpc_rollback_and_sim_events_stream();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

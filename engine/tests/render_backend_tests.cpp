@@ -560,6 +560,37 @@ void test_real_hardware_gpu_opengl33_if_available() {
         check(gpu.execute(waveb_cmds) && gpu.last_gl_error() == 0u,
             "real GPU continues rendering with glGetError() == 0 after custom shader rollback");
 
+        // Wave C Real GPU verification: SimPresentationEventBus -> PresentationEcsWorld -> OpenGl33RenderBackend!
+        {
+            auto bus = std::make_unique<SimPresentationEventBus>();
+            auto prev_st = std::make_unique<MatchRuntimeState>();
+            auto shot_st = std::make_unique<MatchRuntimeState>();
+            shot_st->last_sequence = 42u;
+            shot_st->session.phase = FieldSessionPhase::shot_flight_pending;
+            shot_st->session.current.field.ball_owner = 10u;
+            shot_st->session.ball_trajectory = BallTrajectoryContext{
+                static_cast<std::uint16_t>(64u * 256u),
+                static_cast<std::uint16_t>(64u * 256u),
+                static_cast<std::uint16_t>(static_cast<std::int16_t>(4 * 256)),
+                0u, 0u, 0u};
+            SpecialMoveSessionContext sm{};
+            sm.move_cost43f = static_cast<std::uint16_t>(250u);
+            shot_st->session.special_move_context = sm;
+            MatchStepResult step_res{};
+            check(bus->observe_transition(*prev_st, *shot_st, step_res, true) == 1u,
+                "SimPresentationEventBus detects special_shot_launch for real GPU test");
+
+            auto ev_ecs = std::make_unique<PresentationEcsWorld>();
+            ev_ecs->sync_from_simulation(*shot_st, step_res.events, 1.0f / 60.0f, true);
+            ev_ecs->apply_sim_presentation_events(
+                bus->last_step_events_data(), bus->last_step_event_count(), true);
+
+            RenderCommandList wavec_cmds(scratch);
+            populate_render_commands(*ev_ecs, wavec_cmds, 128, 128);
+            check(gpu.execute(wavec_cmds) && gpu.last_gl_error() == 0u,
+                "real GPU executes SimPresentationEventBus -> ECS -> GL 3.3 pipeline cleanly");
+        }
+
         std::cout << "[GPU_GL33_PASS] " << gpu.capabilities().diagnostic << "\n";
         scratch.end_frame();
     }

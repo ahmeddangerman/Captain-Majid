@@ -409,6 +409,84 @@ void test_frame_profiler_rolling_history_and_reload_mod_pack_rpc() {
     bridge.stop();
 }
 
+void test_custom_shader_rpc_and_recent_sim_events_telemetry() {
+    auto state = std::make_unique<MatchRuntimeState>();
+    FrameScratchArena scratch(65536u);
+    MatchPersistentArena persistent;
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    backend->initialize(256, 240, ClassicPixelFormat::rgba8888);
+    const ClassicShaderPreset shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+
+    auto bus = std::make_unique<SimPresentationEventBus>();
+    MatchStepResult step{};
+    state->last_sequence = 10u;
+    state->session.phase = FieldSessionPhase::goal_celebration_pending;
+    state->session.score = MatchScoreContext{2u, 1u, 0u};
+    (void)bus->observe_step(*state, step, true);
+    const SimPresentationEventSummary ev_summary = bus->summary();
+
+    SupervisoryBridge bridge(0u, true);
+    check(bridge.start(), "bridge starts for custom shader + sim_events test");
+    auto snap = std::make_unique<SupervisoryTelemetrySnapshot>(make_supervisory_telemetry_snapshot(
+        *state, scratch, persistent, *ecs, backend.get(), shader, 60.0, true, nullptr, nullptr, nullptr, &ev_summary));
+    bridge.update_telemetry(*snap);
+
+    // Classic Original locks out set_custom_shader and clear_custom_shader with -32001.
+    const std::string locked_set = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"set_custom_shader\",\"params\":{\"source\":\"#version 330 core\\nout vec4 FragColor;\\nvoid main(){ FragColor = vec4(1.0); }\"}}");
+    const std::string locked_clr = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"clear_custom_shader\",\"params\":{}}");
+    check(locked_set.find("-32001") != std::string::npos &&
+          locked_clr.find("-32001") != std::string::npos,
+        "set_custom_shader and clear_custom_shader return -32001 when original_rules_locked=true");
+
+    // Telemetry reports custom_shader and recent_sim_events objects.
+    const std::string tel = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"get_telemetry\",\"params\":{}}");
+    check(tel.find("\"custom_shader\":{\"active\":false") != std::string::npos &&
+          tel.find("\"recent_sim_events\":{\"total_emitted\":1") != std::string::npos &&
+          tel.find("\"kind\":\"goal_scored\"") != std::string::npos,
+        "get_telemetry exposes custom_shader inspection object and recent_sim_events");
+
+    // Unlock Rebirth mode and test sandbox rejection + valid file load + clear_custom_shader.
+    bridge.set_original_rules_locked(false);
+    const std::string bad_sandbox = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"set_custom_shader\",\"params\":{\"source\":\"#version 330 core\\n#include \\\"evil.glsl\\\"\\nout vec4 FragColor;\\nvoid main(){ FragColor = vec4(1.0); }\"}}");
+    check(bad_sandbox.find("-32602") != std::string::npos &&
+          bridge.custom_shader_status().rollback_count == 1u &&
+          !bridge.custom_shader_status().validation_ok,
+        "sandbox violation increments custom_shader rollback_count cleanly");
+
+    ScopedTempBridgeModDir dir("glsl_rpc");
+    const std::filesystem::path glsl_path = dir.path / "crt_test.glsl";
+    write_test_file(
+        glsl_path,
+        "#version 330 core\n"
+        "in vec2 vTexCoord;\n"
+        "out vec4 FragColor;\n"
+        "uniform sampler2D uTexture;\n"
+        "void main() { FragColor = texture(uTexture, vTexCoord); }\n");
+
+    const std::string ok_set = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"set_custom_shader\","
+        "\"params\":{\"path\":\"" + glsl_path.generic_u8string() + "\"}}");
+    check(ok_set.find("\"accepted\":true") != std::string::npos &&
+          ok_set.find("\"validation_ok\":true") != std::string::npos &&
+          bridge.custom_shader_status().active,
+        "valid GLSL path activates custom_shader over JSON-RPC");
+    const auto cmds = bridge.drain_commands();
+    check(cmds.size() == 1u && cmds[0].kind == SupervisoryCommandKind::set_custom_shader,
+        "set_custom_shader enqueues SupervisoryCommandKind::set_custom_shader");
+
+    const std::string ok_clr = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"clear_custom_shader\",\"params\":{}}");
+    check(ok_clr.find("\"cleared\":true") != std::string::npos &&
+          !bridge.custom_shader_status().active,
+        "clear_custom_shader clears active flag and enqueues clear command");
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -416,6 +494,7 @@ int main() {
         test_original_rules_lockout_and_rebirth_commands();
         test_loopback_tcp_streaming_and_telemetry();
         test_frame_profiler_rolling_history_and_reload_mod_pack_rpc();
+        test_custom_shader_rpc_and_recent_sim_events_telemetry();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

@@ -141,7 +141,7 @@ Stress/Fuzz Suite: `engine/tests/foundation_benchmark_tests.cpp`
 - **Transport**: Non-blocking TCP bound strictly to `127.0.0.1:<port>` (`INADDR_LOOPBACK`), newline-delimited (`\n`) UTF-8 JSON-RPC 2.0 objects (`kMaxSupervisoryLineBytes = 65536`, max `8` concurrent clients).
 - **Read-Only Telemetry Methods (always permitted)**:
   - `ping` -> `{"pong":true,"protocol_version":1,"original_rules_locked":<bool>}`
-  - `get_telemetry` -> snapshot containing `frame_index`, `fps`, `match_phase`, `match_phase_id`, `match_clock`, `home_goals`, `away_goals`, `original_rules_locked`, `active_backend`, `active_shader`, `arenas` (`frame_scratch`, `match_persistent`, `cached_stage_slices`), `ecs` (`transforms`, `point_lights`, `spot_lights`, `emitters`, `particles`, `boss_auras`, `shockwave_rings`), `profiler` (`sim_us`, `ecs_us`, `render_us`, `audio_us`, `frame_total_us`, `avg_frame_us`, `p95_frame_us`, `sample_count`, `frame_history_us`), and `hot_reload` (`attached`, `pack_id`, `generation`, `rollback_count`, `last_error`).
+  - `get_telemetry` -> snapshot containing `frame_index`, `fps`, `match_phase`, `match_phase_id`, `match_clock`, `home_goals`, `away_goals`, `original_rules_locked`, `active_backend`, `active_shader`, `arenas` (`frame_scratch`, `match_persistent`, `cached_stage_slices`), `ecs` (`transforms`, `point_lights`, `spot_lights`, `emitters`, `particles`, `boss_auras`, `shockwave_rings`), `profiler` (`sim_us`, `ecs_us`, `render_us`, `audio_us`, `frame_total_us`, `avg_frame_us`, `p95_frame_us`, `sample_count`, `frame_history_us`), `hot_reload` (`attached`, `pack_id`, `generation`, `rollback_count`, `last_error`), `custom_shader` (`active`, `path`, `rollback_count`, `validation_ok`, `last_error`), and `recent_sim_events` (`total_emitted`, `last_step_sequence`, `last_step_count`, `counts_by_kind`, `recent`).
   - `subscribe_telemetry` (`{"interval_frames": 1..600}`) -> streams `{"jsonrpc":"2.0","method":"telemetry.frame","params":{...}}` notifications with the same snapshot schema.
   - `unsubscribe_telemetry` -> stops streaming notifications.
 - **Hot-Reload Method**:
@@ -155,6 +155,8 @@ Stress/Fuzz Suite: `engine/tests/foundation_benchmark_tests.cpp`
   - `trigger_weather`: `weather` (`clear`, `stadium_rain`, `dusk_floodlights`, `golden_overdrive`, `stadium_snow`, `dusk_sunset`, `night_championship`), `intensity` (`0..1`)
   - `trigger_particle_burst`: `x`, `y`, `count` (`1..256`), `lifetime_sec`, `speed_min`, `speed_max`, `size_px`, `color_start_rgba`, `color_end_rgba`, `additive`
   - `set_shader_preset`: `preset` (`crisp_pixel`, `crt_scanlines`, `crt_aperture_grille`, `ntsc_warm`, `lcd_handheld`) plus optional numeric overrides
+  - `set_custom_shader`: `source` (inline GLSL 330 fragment source) and/or `path` (`.glsl` file path <= 64 KiB); sandbox-validated (`validate_sandboxed_glsl_330_fragment_shader`) with automatic rollback and telemetry reporting under `custom_shader`
+  - `clear_custom_shader`: Clears any active custom GLSL fragment shader and restores the active `ClassicShaderPreset`
   - `trigger_boss_moment`: `archetype` (`overdrive_aura`, `floodlight_surge`, `keeper_iron_wall`, `stadium_rain`, `stadium_snow`, `dusk_sunset`, `night_championship`), optional `entity_id`; returns `{"accepted":true,"archetype":"...","banner":{"en":"...","ar":"...","ja":"...","ar_is_rtl":true}}`
 - **Standard JSON-RPC 2.0 Error Codes**: `-32700` (Parse error), `-32600` (Invalid Request), `-32601` (Method not found), `-32602` (Invalid params), `-32001` (Locked out in Classic `Original` gameplay rules mode).
 
@@ -172,3 +174,17 @@ Tests: `engine/tests/hot_reload_watcher_tests.cpp`
   - Batches rapid consecutive file saves under a deterministic millisecond debounce window (`HotReloadWatcherConfig::debounce_ms`, default `150` ms) and performs atomic validation into `std::shared_ptr<const ValidatedModPackSnapshot>`: if any file in the batch fails parsing/validation, `last_good_` stays active (`rolled_back == true`, `rollback_count++`) with zero crash or partial state mutation.
 - **`FrameProfiler`**:
   - Tracks per-phase microsecond timings (`sim_us`, `ecs_us`, `render_us`, `audio_us`, `frame_total_us`) using `std::chrono::steady_clock` plus host-supplied phase overrides, maintaining a 120-frame rolling ring buffer (`kFrameProfilerHistoryCapacity = 120`) with exact rolling mean (`avg_frame_us`) and nearest-rank 95th percentile (`p95_frame_us`).
+
+---
+
+## 7. Zero-Allocation Simulation Presentation Event Bus
+
+Header: `engine/include/captain/sim_presentation_events.hpp`  
+Implementation: `engine/src/sim_presentation_events.cpp`  
+Tests: `engine/tests/sim_presentation_events_tests.cpp`
+
+- **`SimPresentationEventBus`**:
+  - Strictly read-only, heap-allocation-free fixed ring buffer (`kSimEventRingCapacity = 64`, `kMaxSimEventsPerStep = 16`, `std::array` only; **0** heap allocations across `10,000` event frames).
+  - Detects transitions from `MatchRuntimeState` + `MatchStepResult` without mutating simulation bytes: `ball_kick`, `special_shot_launch`, `goal_scored`, `keeper_save_or_deflect`, `tackle_duel_impact`, `halftime_or_fulltime_whistle`, and `pk_shot_launch`.
+  - Records pitch-to-viewport normalized `(norm_x, norm_y)`, NES `256x240` `(canvas_x, canvas_y)`, signed velocity `(vel_x, vel_y)`, `actor_id`, `team_side`, `intensity`, `source_phase_id`, and `step_sequence`.
+  - Emits **zero** events and triggers **zero** ECS/light/particle/camera mutations when `original_rules_locked == true` (Classic Original).

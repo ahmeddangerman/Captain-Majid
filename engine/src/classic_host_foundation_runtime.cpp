@@ -486,6 +486,8 @@ bool ClassicHostFoundationRuntime::initialize(const ClassicFoundationHostConfig&
 
     profiler_.reset();
     hot_reload_watcher_.detach();
+    sim_event_bus_.reset();
+    custom_shader_status_ = SupervisoryCustomShaderStatus{};
     active_mod_snapshot_.reset();
     hot_reloaded_boss_scripts_ = agy::ScriptHookRegistry{};
     has_hot_reloaded_boss_scripts_ = false;
@@ -504,6 +506,8 @@ void ClassicHostFoundationRuntime::shutdown() noexcept {
         supervisory_.reset();
     }
     hot_reload_watcher_.detach();
+    sim_event_bus_.reset();
+    custom_shader_status_ = SupervisoryCustomShaderStatus{};
     active_mod_snapshot_.reset();
     hot_reloaded_boss_scripts_ = agy::ScriptHookRegistry{};
     has_hot_reloaded_boss_scripts_ = false;
@@ -582,6 +586,14 @@ void ClassicHostFoundationRuntime::consume_match_step(
     }
 
     ecs_.sync_from_simulation(state, step_result.events, dt_sec, last_rebirth_fx_allowed_);
+    const std::size_t emitted_sim_events =
+        sim_event_bus_.observe_step(state, step_result, last_rebirth_fx_allowed_);
+    if (last_rebirth_fx_allowed_ && emitted_sim_events > 0u) {
+        ecs_.apply_sim_presentation_events(
+            sim_event_bus_.last_step_events_data(),
+            emitted_sim_events,
+            true);
+    }
 
     const agy::ScriptHookRegistry* effective_registry = script_registry;
     if (effective_registry == nullptr && has_hot_reloaded_boss_scripts_) {
@@ -619,20 +631,72 @@ std::size_t ClassicHostFoundationRuntime::poll_supervisory() {
     if (!initialized_ || !supervisory_) {
         return 0u;
     }
+    auto sync_bridge_custom_shader_failure = [&]() -> bool {
+        const SupervisoryCustomShaderStatus bridge_shader = supervisory_->custom_shader_status();
+        if (bridge_shader.rollback_count > custom_shader_status_.rollback_count) {
+            custom_shader_status_.rollback_count = bridge_shader.rollback_count;
+            custom_shader_status_.validation_ok = bridge_shader.validation_ok;
+            custom_shader_status_.last_error = bridge_shader.last_error;
+            return true;
+        }
+        return false;
+    };
+
+    (void)sync_bridge_custom_shader_failure();
     supervisory_->set_original_rules_locked(config_.original_rules_locked);
     supervisory_->update_telemetry(current_telemetry_snapshot());
     supervisory_->poll();
+    const bool bridge_rollback_increased = sync_bridge_custom_shader_failure();
     const std::vector<SupervisoryCommand> cmds = supervisory_->drain_commands();
+    bool telemetry_dirty = bridge_rollback_increased;
     for (const SupervisoryCommand& cmd : cmds) {
+        telemetry_dirty = true;
         if (cmd.kind == SupervisoryCommandKind::reload_mod_pack) {
             (void)apply_mod_snapshot(cmd.mod_reload.snapshot, cmd.mod_reload.affects_rules);
+        } else if (cmd.kind == SupervisoryCommandKind::set_custom_shader) {
+            if (config_.original_rules_locked) {
+                ++custom_shader_status_.rollback_count;
+                custom_shader_status_.validation_ok = false;
+                custom_shader_status_.last_error = "Custom shaders locked out in Classic Original mode";
+            } else {
+                std::string shader_err;
+                if (!validate_sandboxed_glsl_330_fragment_shader(cmd.custom_shader.source, shader_err)) {
+                    ++custom_shader_status_.rollback_count;
+                    custom_shader_status_.validation_ok = false;
+                    custom_shader_status_.last_error = shader_err;
+                } else if (backend_) {
+                    if (backend_->set_custom_fragment_shader(cmd.custom_shader.source, shader_err)) {
+                        custom_shader_status_.active = true;
+                        custom_shader_status_.path = cmd.custom_shader.path;
+                        custom_shader_status_.validation_ok = true;
+                        custom_shader_status_.last_error.clear();
+                    } else {
+                        ++custom_shader_status_.rollback_count;
+                        custom_shader_status_.validation_ok = false;
+                        custom_shader_status_.last_error = shader_err.empty()
+                            ? "Custom fragment shader rejected by render backend"
+                            : shader_err;
+                    }
+                }
+            }
+        } else if (cmd.kind == SupervisoryCommandKind::clear_custom_shader) {
+            if (!config_.original_rules_locked) {
+                if (backend_) {
+                    backend_->clear_custom_fragment_shader();
+                    (void)backend_->set_shader_preset(active_shader_);
+                }
+                custom_shader_status_.active = false;
+                custom_shader_status_.path.clear();
+                custom_shader_status_.validation_ok = true;
+                custom_shader_status_.last_error.clear();
+            }
         } else if (apply_supervisory_command(
                        cmd, ecs_, backend_.get(), active_shader_, config_.original_rules_locked) &&
                    cmd.kind == SupervisoryCommandKind::trigger_boss_moment) {
             active_boss_banner_ = agy::builtin_boss_moment_archetype(cmd.boss_moment.archetype).banner;
         }
     }
-    if (!cmds.empty()) {
+    if (telemetry_dirty || !cmds.empty()) {
         supervisory_->update_telemetry(current_telemetry_snapshot());
     }
     return cmds.size();
@@ -743,10 +807,23 @@ bool ClassicHostFoundationRuntime::apply_mod_snapshot(
             if (snap->custom_glsl_source.has_value()) {
                 if (backend_->kind() == RenderBackendKind::opengl_33_core) {
                     std::string glsl_err;
-                    (void)backend_->set_custom_fragment_shader(*snap->custom_glsl_source, glsl_err);
+                    if (backend_->set_custom_fragment_shader(*snap->custom_glsl_source, glsl_err)) {
+                        custom_shader_status_.active = true;
+                        custom_shader_status_.path = snap->custom_glsl_relative_path;
+                        custom_shader_status_.validation_ok = true;
+                        custom_shader_status_.last_error.clear();
+                    } else {
+                        ++custom_shader_status_.rollback_count;
+                        custom_shader_status_.validation_ok = false;
+                        custom_shader_status_.last_error = glsl_err;
+                    }
                 }
             } else {
                 backend_->clear_custom_fragment_shader();
+                custom_shader_status_.active = false;
+                custom_shader_status_.path.clear();
+                custom_shader_status_.validation_ok = true;
+                custom_shader_status_.last_error.clear();
                 if (!backend_->set_shader_preset(*snap->shader_preset)) {
                     return false;
                 }
@@ -873,6 +950,8 @@ SupervisoryTelemetrySnapshot ClassicHostFoundationRuntime::current_telemetry_sna
     snap.hot_reload.generation = hr_status.generation;
     snap.hot_reload.rollback_count = hr_status.rollback_count;
     snap.hot_reload.last_error = hr_status.last_error;
+    snap.custom_shader = custom_shader_status_;
+    snap.recent_sim_events = sim_event_bus_.summary();
     return snap;
 }
 

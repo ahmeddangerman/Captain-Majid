@@ -1,12 +1,58 @@
 #include "captain/classic_host_foundation_runtime.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+namespace {
+
+thread_local bool g_track_thread_heap_allocs = false;
+std::atomic<std::size_t> g_tracked_heap_allocs{0u};
+
+} // namespace
+
+#ifdef _MSC_VER
+_NODISCARD _Ret_notnull_ _Post_writable_byte_size_(size) _VCRT_ALLOCATOR
+#endif
+void* operator new(std::size_t size) {
+    if (g_track_thread_heap_allocs) {
+        g_tracked_heap_allocs.fetch_add(1u, std::memory_order_relaxed);
+    }
+    if (void* ptr = std::malloc(size == 0u ? 1u : size)) {
+        return ptr;
+    }
+    throw std::bad_alloc();
+}
+
+#ifdef _MSC_VER
+_NODISCARD _Ret_notnull_ _Post_writable_byte_size_(size) _VCRT_ALLOCATOR
+#endif
+void* operator new[](std::size_t size) {
+    return ::operator new(size);
+}
+
+void operator delete(void* ptr) noexcept {
+    std::free(ptr);
+}
+
+void operator delete(void* ptr, std::size_t) noexcept {
+    std::free(ptr);
+}
+
+void operator delete[](void* ptr) noexcept {
+    std::free(ptr);
+}
+
+void operator delete[](void* ptr, std::size_t) noexcept {
+    std::free(ptr);
+}
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -269,6 +315,52 @@ void test_supervisory_bridge_adversarial_json_and_tcp_fuzz() {
     bridge.stop();
 }
 
+void test_sim_event_bus_zero_heap_allocations_10000_frames() {
+    auto bus = std::make_unique<SimPresentationEventBus>();
+    auto state_kick = std::make_unique<MatchRuntimeState>();
+    auto state_shot = std::make_unique<MatchRuntimeState>();
+    auto state_goal = std::make_unique<MatchRuntimeState>();
+    MatchStepResult step{};
+
+    state_kick->session.phase = FieldSessionPhase::field;
+    state_kick->pass_stage = MatchPassStage::flight_ready;
+    state_kick->pass_trajectory = BallTrajectoryContext{
+        static_cast<std::uint16_t>(140u * 256u),
+        static_cast<std::uint16_t>(120u * 256u),
+        static_cast<std::uint16_t>(static_cast<std::int16_t>(2 * 256)),
+        0u, 0u, 0u};
+
+    state_shot->session.phase = FieldSessionPhase::shot_flight_pending;
+    SpecialMoveSessionContext sm{};
+    sm.move_cost43f = static_cast<std::uint16_t>(200u);
+    state_shot->session.special_move_context = sm;
+
+    state_goal->session.phase = FieldSessionPhase::goal_celebration_pending;
+    state_goal->session.score = MatchScoreContext{1u, 0u, 0u};
+
+    g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+    g_track_thread_heap_allocs = true;
+
+    std::size_t total_observed = 0u;
+    for (std::uint64_t frame = 1u; frame <= 10000u; ++frame) {
+        const std::uint64_t mod = frame % 3u;
+        MatchRuntimeState* active =
+            mod == 0u ? state_kick.get() : (mod == 1u ? state_shot.get() : state_goal.get());
+        active->last_sequence = frame;
+        total_observed += bus->observe_step(*active, step, true);
+    }
+    const SimPresentationEventSummary summary = bus->summary();
+
+    g_track_thread_heap_allocs = false;
+    const std::size_t heap_allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+
+    check(heap_allocs == 0u,
+        "SimPresentationEventBus performs strictly 0 heap allocations over 10,000 event frames");
+    check(total_observed == 10000u && summary.total_emitted == 10000u &&
+          summary.recent_count == kSimRecentSummaryCapacity,
+        "SimPresentationEventBus processes all 10,000 event transitions into bounded ring buffer");
+}
+
 } // namespace
 
 int main() {
@@ -276,6 +368,7 @@ int main() {
         test_arena_10000_frames_and_34_stage_cache_stress();
         test_ecs_and_software_backend_weather_aura_stress();
         test_supervisory_bridge_adversarial_json_and_tcp_fuzz();
+        test_sim_event_bus_zero_heap_allocations_10000_frames();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

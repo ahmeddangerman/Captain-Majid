@@ -1,0 +1,274 @@
+#include "captain/classic_host_foundation_runtime.hpp"
+#include "captain/sim_presentation_events.hpp"
+
+#include <cmath>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+
+namespace {
+
+using namespace captain;
+
+std::size_t g_checks = 0u;
+
+void check(bool cond, const char* msg) {
+    ++g_checks;
+    if (!cond) {
+        throw std::runtime_error(msg);
+    }
+}
+
+bool approx_eq(float a, float b, float eps = 0.01f) noexcept {
+    return std::fabs(a - b) <= eps;
+}
+
+void test_all_seven_event_kinds_coords_velocity_and_immutability() {
+    SimPresentationEventBus bus;
+    auto prev = std::make_unique<MatchRuntimeState>();
+    auto curr = std::make_unique<MatchRuntimeState>();
+    MatchStepResult step{};
+
+    // Initialize prev baseline at midfield (home #10).
+    prev->last_sequence = 1u;
+    prev->session.phase = FieldSessionPhase::field;
+    prev->session.current.field.ball_owner = 10u;
+    prev->session.current.field.ball_x = 128u;
+    prev->session.current.field.ball_y = 120u;
+    prev->session.score = MatchScoreContext{0u, 0u, 0u};
+
+    check(bus.observe_step(*prev, step, true) == 0u, "baseline state step emits 0 transition events");
+
+    // 1. ball_kick via pass trajectory launch (with signed 8.8 velocity).
+    *curr = *prev;
+    curr->last_sequence = 2u;
+    curr->pass_stage = MatchPassStage::flight_ready;
+    curr->pass_trajectory = BallTrajectoryContext{
+        static_cast<std::uint16_t>(160u * 256u),
+        static_cast<std::uint16_t>(90u * 256u),
+        static_cast<std::uint16_t>(static_cast<std::int16_t>(3u * 256)),
+        static_cast<std::uint16_t>(static_cast<std::int16_t>(-2 * 256)),
+        0u,
+        0u
+    };
+    const std::uint64_t seq_before = curr->last_sequence;
+    const std::uint8_t bx_before = curr->session.current.field.ball_x;
+
+    const std::size_t c1 = bus.observe_step(*curr, step, true);
+    check(c1 == 1u, "pass flight_ready transition emits 1 ball_kick event");
+    check(curr->last_sequence == seq_before && curr->session.current.field.ball_x == bx_before,
+        "observe_step leaves MatchRuntimeState unmodified");
+    const SimPresentationEvent& ev1 = bus.last_step_event_at(0u);
+    check(ev1.kind == SimPresentationEventKind::ball_kick &&
+          ev1.team_side == SimTeamSide::home &&
+          ev1.actor_id == 10u &&
+          ev1.step_sequence == 2u &&
+          approx_eq(ev1.canvas_x, 160.0f) &&
+          approx_eq(ev1.canvas_y, 90.0f) &&
+          approx_eq(ev1.norm_x, 160.0f / 256.0f) &&
+          approx_eq(ev1.norm_y, 90.0f / 240.0f) &&
+          approx_eq(ev1.vel_x, 3.0f) &&
+          approx_eq(ev1.vel_y, -2.0f),
+        "ball_kick carries exact pitch/norm coords, signed velocity, actor, and team side");
+
+    // 2. special_shot_launch.
+    *curr = *prev;
+    curr->last_sequence = 3u;
+    curr->session.phase = FieldSessionPhase::shot_flight_pending;
+    curr->session.current.field.ball_owner = 10u;
+    curr->session.ball_trajectory = BallTrajectoryContext{
+        static_cast<std::uint16_t>(200u * 256u),
+        static_cast<std::uint16_t>(120u * 256u),
+        static_cast<std::uint16_t>(static_cast<std::int16_t>(6 * 256)),
+        0u,
+        0u,
+        0u
+    };
+    SpecialMoveSessionContext sm{};
+    sm.move_cost43f = static_cast<std::uint16_t>(220u);
+    curr->session.special_move_context = sm;
+    const std::size_t c2 = bus.observe_step(*curr, step, true);
+    check(c2 == 1u && bus.last_step_event_at(0u).kind == SimPresentationEventKind::special_shot_launch,
+        "special move + shot_flight_pending emits special_shot_launch");
+
+    // 3. keeper_save_or_deflect (away keeper #12 deflects).
+    *curr = *prev;
+    curr->last_sequence = 4u;
+    curr->session.phase = FieldSessionPhase::keeper_punch_recovery;
+    curr->session.current.field.ball_owner = 12u;
+    curr->session.current.field.ball_x = 240u;
+    curr->session.current.field.ball_y = 118u;
+    const std::size_t c3 = bus.observe_step(*curr, step, true);
+    check(c3 == 1u &&
+          bus.last_step_event_at(0u).kind == SimPresentationEventKind::keeper_save_or_deflect &&
+          bus.last_step_event_at(0u).team_side == SimTeamSide::away,
+        "keeper punch/save transition emits keeper_save_or_deflect with away team_side");
+
+    // 4. goal_scored (home score increases).
+    *curr = *prev;
+    curr->last_sequence = 5u;
+    curr->session.phase = FieldSessionPhase::goal_celebration_pending;
+    curr->session.score = MatchScoreContext{1u, 0u, 0u};
+    curr->session.current.field.ball_x = 250u;
+    curr->session.current.field.ball_y = 120u;
+    const std::size_t c4 = bus.observe_step(*curr, step, true);
+    check(c4 == 1u &&
+          bus.last_step_event_at(0u).kind == SimPresentationEventKind::goal_scored &&
+          bus.last_step_event_at(0u).team_side == SimTeamSide::home,
+        "goal_celebration + score increment emits goal_scored for scoring side");
+
+    // 5. tackle_duel_impact (pass intercepted outcome).
+    *curr = *prev;
+    curr->last_sequence = 6u;
+    curr->session.score = MatchScoreContext{1u, 0u, 0u};
+    curr->session.phase = FieldSessionPhase::field_contact_compared;
+    MatchStepResult tackle_res{};
+    tackle_res.pass_outcome = PassOutcome{PassOutcomeKind::intercepted, 14u, false};
+    const std::size_t c5 = bus.observe_step(*curr, tackle_res, true);
+    check(c5 == 1u &&
+          bus.last_step_event_at(0u).kind == SimPresentationEventKind::tackle_duel_impact &&
+          bus.last_step_event_at(0u).actor_id == 14u &&
+          bus.last_step_event_at(0u).team_side == SimTeamSide::away,
+        "tackle/intercept emits tackle_duel_impact with defender actor");
+
+    // 6. halftime_or_fulltime_whistle.
+    *curr = *prev;
+    curr->last_sequence = 7u;
+    curr->session.score = MatchScoreContext{1u, 0u, 0u};
+    curr->session.phase = FieldSessionPhase::period_end;
+    const std::size_t c6 = bus.observe_step(*curr, step, true);
+    check(c6 == 1u &&
+          bus.last_step_event_at(0u).kind == SimPresentationEventKind::halftime_or_fulltime_whistle,
+        "period_end transition emits halftime_or_fulltime_whistle");
+
+    // 7. pk_shot_launch.
+    *curr = *prev;
+    curr->last_sequence = 8u;
+    curr->session.score = MatchScoreContext{1u, 0u, 0u};
+    curr->session.phase = FieldSessionPhase::penalty_shootout_pending;
+    ClassicOriginalPenaltyContext pk{};
+    pk.stage = ClassicOriginalPenaltyStage::actions_selected;
+    curr->session.original_penalty = pk;
+    const std::size_t c7 = bus.observe_step(*curr, step, true);
+    check(c7 == 1u &&
+          bus.last_step_event_at(0u).kind == SimPresentationEventKind::pk_shot_launch,
+        "penalty actions_selected transition emits pk_shot_launch");
+
+    const SimPresentationEventSummary summary = bus.summary();
+    check(summary.total_emitted == 7u && summary.recent_count == 7u,
+        "summary records all 7 distinct events");
+    for (std::size_t k = 0u; k < kSimEventKindCount; ++k) {
+        check(summary.counts_by_kind[k] == 1u, "each of the 7 event kinds counted once");
+    }
+}
+
+void test_original_mode_emits_zero_events_and_zero_ecs_mutations() {
+    auto prev = std::make_unique<MatchRuntimeState>();
+    auto curr = std::make_unique<MatchRuntimeState>();
+    auto step = std::make_unique<MatchStepResult>();
+
+    curr->last_sequence = 10u;
+    curr->session.phase = FieldSessionPhase::goal_celebration_pending;
+    curr->session.score = MatchScoreContext{1u, 0u, 0u};
+    SpecialMoveSessionContext sm{};
+    sm.move_cost43f = static_cast<std::uint16_t>(300u);
+    curr->session.special_move_context = sm;
+
+    // 1. Direct bus check with allow_rebirth_fx == false -> 0 events.
+    auto bus = std::make_unique<SimPresentationEventBus>();
+    check(bus->observe_transition(*prev, *curr, *step, false) == 0u,
+        "Classic Original locks SimPresentationEventBus to 0 emissions");
+    check(bus->ring_count() == 0u && bus->summary().total_emitted == 0u,
+        "Classic Original leaves event ring and summary untouched");
+
+    // 2. Host runtime check in Original mode -> pixel-identical Software render-check & 0 FX.
+    auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+    ClassicFoundationHostConfig cfg;
+    cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+    cfg.original_rules_locked = true;
+    cfg.canvas_width = 256;
+    cfg.canvas_height = 240;
+    check(rt->initialize(cfg), "Original host runtime initializes");
+    rt->consume_match_step(*curr, *step, nullptr, true, 1.0f / 60.0f, true);
+    check(rt->sim_event_bus().summary().total_emitted == 0u,
+        "Original host runtime locks sim_event_bus to 0 even if allow_rebirth_fx arg is true");
+    check(rt->ecs().particles().size() == 0u &&
+          rt->ecs().shockwave_rings().size() == 0u &&
+          rt->ecs().spot_lights().size() == 0u &&
+          rt->ecs().point_lights().size() == 0u &&
+          rt->ecs().active_camera_impulse().trauma == 0.0f,
+        "Original host runtime guarantees 0 particles, 0 rings, 0 lights, 0 shake");
+
+    ClassicRgbaSurface surf = ClassicRgbaSurface::create(256, 240, ClassicPixelFormat::rgba8888);
+    surf.clear(ClassicRgbaColor{17u, 88u, 33u, 255u});
+    const std::vector<std::uint8_t> before_bytes = surf.pixels;
+    const ClassicPresentViewport vp = compute_present_viewport(256, 240, ClassicAspectMode::aspect_4_3);
+    check(rt->render_fx_and_lighting(surf, vp, builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel)),
+        "Original mode render_fx_and_lighting succeeds");
+    check(surf.pixels == before_bytes,
+        "Original mode render check remains 100% pixel-identical after match step");
+    rt->shutdown();
+}
+
+void test_rebirth_runtime_triggers_particles_rings_spotlights_and_shake() {
+    auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+    ClassicFoundationHostConfig cfg;
+    cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+    cfg.original_rules_locked = false;
+    cfg.canvas_width = 256;
+    cfg.canvas_height = 240;
+    check(rt->initialize(cfg), "Rebirth host runtime initializes");
+
+    auto state = std::make_unique<MatchRuntimeState>();
+    state->last_sequence = 1u;
+    state->session.phase = FieldSessionPhase::field;
+    state->session.score = MatchScoreContext{0u, 0u, 0u};
+    auto step = std::make_unique<MatchStepResult>();
+    rt->consume_match_step(*state, *step, nullptr, true, 1.0f / 60.0f, false);
+
+    // Special shot launch triggers particles, shockwave ring, directional spotlight, and camera shake!
+    state->last_sequence = 2u;
+    state->session.phase = FieldSessionPhase::shot_flight_pending;
+    state->session.current.field.ball_owner = 10u;
+    state->session.ball_trajectory = BallTrajectoryContext{
+        static_cast<std::uint16_t>(180u * 256u),
+        static_cast<std::uint16_t>(110u * 256u),
+        static_cast<std::uint16_t>(static_cast<std::int16_t>(5 * 256)),
+        static_cast<std::uint16_t>(static_cast<std::int16_t>(-1 * 256)),
+        0u,
+        0u
+    };
+    SpecialMoveSessionContext sm{};
+    sm.move_cost43f = static_cast<std::uint16_t>(240u);
+    state->session.special_move_context = sm;
+
+    rt->consume_match_step(*state, *step, nullptr, true, 1.0f / 60.0f, false);
+    check(rt->sim_event_bus().summary().total_emitted >= 1u,
+        "Rebirth runtime emits SimPresentationEvent");
+    check(rt->ecs().particles().size() >= 28u &&
+          rt->ecs().shockwave_rings().size() >= 1u &&
+          rt->ecs().spot_lights().size() >= 1u &&
+          rt->ecs().point_lights().size() >= 1u &&
+          rt->ecs().active_camera_impulse().trauma >= 0.50f,
+        "Rebirth runtime spawns particles, shockwave ring, spotlight, flash, and camera shake");
+
+    const float initial_trauma = rt->ecs().active_camera_impulse().trauma;
+    rt->ecs().step_presentation(0.20f);
+    check(rt->ecs().active_camera_impulse().trauma < initial_trauma,
+        "camera screen-shake trauma decays over subsequent presentation frames");
+    rt->shutdown();
+}
+
+} // namespace
+
+int main() {
+    try {
+        test_all_seven_event_kinds_coords_velocity_and_immutability();
+        test_original_mode_emits_zero_events_and_zero_ecs_mutations();
+        test_rebirth_runtime_triggers_particles_rings_spotlights_and_shake();
+        return g_checks > 0u ? 0 : 1;
+    } catch (const std::exception& ex) {
+        std::cerr << "FAIL: " << ex.what() << "\n";
+        return 1;
+    }
+}

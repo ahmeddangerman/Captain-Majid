@@ -1,0 +1,137 @@
+#pragma once
+
+#include "captain/match_runtime.hpp"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+namespace captain {
+
+inline constexpr float kClassicPitchWidthPx = 256.0f;
+inline constexpr float kClassicPitchHeightPx = 240.0f;
+inline constexpr std::size_t kSimEventRingCapacity = 64u;
+inline constexpr std::size_t kMaxSimEventsPerStep = 16u;
+inline constexpr std::size_t kSimRecentSummaryCapacity = 8u;
+inline constexpr std::size_t kSimEventKindCount = 7u;
+
+enum class SimPresentationEventKind : std::uint8_t {
+    ball_kick = 0u,
+    special_shot_launch = 1u,
+    goal_scored = 2u,
+    keeper_save_or_deflect = 3u,
+    tackle_duel_impact = 4u,
+    halftime_or_fulltime_whistle = 5u,
+    pk_shot_launch = 6u
+};
+
+enum class SimTeamSide : std::uint8_t {
+    unknown = 0u,
+    home = 1u,
+    away = 2u
+};
+
+struct SimPresentationEvent {
+    SimPresentationEventKind kind = SimPresentationEventKind::ball_kick;
+    SimTeamSide team_side = SimTeamSide::unknown;
+    std::uint8_t actor_id = 0u;
+    std::uint16_t source_phase_id = 0u;
+    std::uint64_t step_sequence = 0u;
+    float norm_x = 0.5f;
+    float norm_y = 0.5f;
+    float canvas_x = 128.0f;
+    float canvas_y = 120.0f;
+    float vel_x = 0.0f;
+    float vel_y = 0.0f;
+    float intensity = 1.0f;
+};
+
+struct SimPresentationEventSummary {
+    std::uint64_t total_emitted = 0u;
+    std::uint64_t last_step_sequence = 0u;
+    std::uint32_t last_step_count = 0u;
+    std::array<std::uint64_t, kSimEventKindCount> counts_by_kind{};
+    std::uint32_t recent_count = 0u;
+    std::array<SimPresentationEvent, kSimRecentSummaryCapacity> recent{};
+};
+
+const char* sim_presentation_event_kind_name(SimPresentationEventKind kind) noexcept;
+const char* sim_team_side_name(SimTeamSide side) noexcept;
+
+// Strictly read-only, heap-allocation-free presentation event bus.
+// Compares successive Classic simulation states and MatchStepResult outcomes
+// without mutating any simulation bytes.
+class SimPresentationEventBus {
+public:
+    SimPresentationEventBus() noexcept = default;
+
+    void reset() noexcept;
+
+    // Diffs `current_state` + `step_result` against the previously observed
+    // snapshot. When `allow_rebirth_fx` is false (Classic Original locked),
+    // emits 0 presentation events.
+    std::size_t observe_step(
+        const MatchRuntimeState& current_state,
+        const MatchStepResult& step_result,
+        bool allow_rebirth_fx) noexcept;
+
+    // Explicit prev -> next transition overload (never stores MatchRuntimeState).
+    std::size_t observe_transition(
+        const MatchRuntimeState& prev_state,
+        const MatchRuntimeState& current_state,
+        const MatchStepResult& step_result,
+        bool allow_rebirth_fx) noexcept;
+
+    std::size_t last_step_event_count() const noexcept { return last_step_count_; }
+    const SimPresentationEvent* last_step_events_data() const noexcept {
+        return last_step_events_.data();
+    }
+    const SimPresentationEvent& last_step_event_at(std::size_t index) const noexcept {
+        return last_step_events_[index];
+    }
+
+    std::size_t ring_count() const noexcept { return ring_count_; }
+    std::size_t copy_recent_events(
+        SimPresentationEvent* out_events,
+        std::size_t max_count) const noexcept;
+
+    SimPresentationEventSummary summary() const noexcept;
+
+private:
+    struct CompactSimSnapshot {
+        bool valid = false;
+        FieldSessionPhase phase = FieldSessionPhase::field;
+        MatchPassStage pass_stage = MatchPassStage::none;
+        std::uint8_t ball_owner = 0u;
+        float canvas_x = 128.0f;
+        float canvas_y = 120.0f;
+        bool has_score = false;
+        std::uint8_t left_goals = 0u;
+        std::uint8_t right_goals = 0u;
+        bool has_special_move = false;
+        bool has_penalty_stage = false;
+        ClassicOriginalPenaltyStage penalty_stage = ClassicOriginalPenaltyStage::order_entry;
+    };
+
+    static CompactSimSnapshot capture_snapshot(const MatchRuntimeState& state) noexcept;
+
+    std::size_t detect_from_snapshots(
+        const CompactSimSnapshot& prev,
+        const MatchRuntimeState& current_state,
+        const MatchStepResult& step_result,
+        bool allow_rebirth_fx) noexcept;
+
+    void push_event(const SimPresentationEvent& ev) noexcept;
+
+    CompactSimSnapshot prev_{};
+    std::array<SimPresentationEvent, kMaxSimEventsPerStep> last_step_events_{};
+    std::size_t last_step_count_ = 0u;
+    std::array<SimPresentationEvent, kSimEventRingCapacity> ring_{};
+    std::size_t ring_head_ = 0u;
+    std::size_t ring_count_ = 0u;
+    std::uint64_t total_emitted_ = 0u;
+    std::uint64_t last_step_sequence_ = 0u;
+    std::array<std::uint64_t, kSimEventKindCount> counts_by_kind_{};
+};
+
+} // namespace captain

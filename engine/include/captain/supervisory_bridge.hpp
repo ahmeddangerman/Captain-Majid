@@ -7,6 +7,7 @@
 #include "captain/memory_arena.hpp"
 #include "captain/presentation_ecs.hpp"
 #include "captain/render_backend.hpp"
+#include "captain/sim_presentation_events.hpp"
 
 #include <array>
 #include <chrono>
@@ -101,6 +102,14 @@ struct SupervisoryHotReloadStatus {
     std::string last_error{};
 };
 
+struct SupervisoryCustomShaderStatus {
+    bool active = false;
+    std::string path{};
+    std::uint64_t rollback_count = 0u;
+    bool validation_ok = true;
+    std::string last_error{};
+};
+
 struct SupervisoryTelemetrySnapshot {
     std::uint64_t frame_index = 0u;
     double fps = 0.0;
@@ -124,6 +133,8 @@ struct SupervisoryTelemetrySnapshot {
     std::size_t ecs_shockwave_rings = 0u;
     FrameProfilerSnapshot profiler{};
     SupervisoryHotReloadStatus hot_reload{};
+    SupervisoryCustomShaderStatus custom_shader{};
+    SimPresentationEventSummary recent_sim_events{};
 };
 
 SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
@@ -136,7 +147,9 @@ SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
     double fps,
     bool original_rules_locked,
     const FrameProfilerSnapshot* profiler = nullptr,
-    const SupervisoryHotReloadStatus* hot_reload = nullptr);
+    const SupervisoryHotReloadStatus* hot_reload = nullptr,
+    const SupervisoryCustomShaderStatus* custom_shader = nullptr,
+    const SimPresentationEventSummary* sim_events = nullptr);
 
 enum class SupervisoryCommandKind : std::uint8_t {
     set_environment_lighting = 0,
@@ -148,7 +161,14 @@ enum class SupervisoryCommandKind : std::uint8_t {
     reload_mod_pack = 6,
     spawn_spot_light = 7,
     clear_spot_lights = 8,
-    trigger_weather = 9
+    trigger_weather = 9,
+    set_custom_shader = 10,
+    clear_custom_shader = 11
+};
+
+struct SupervisoryCustomShaderCommand {
+    std::string source{};
+    std::string path{};
 };
 
 struct SupervisorySpotLightCommand {
@@ -198,6 +218,7 @@ struct SupervisoryCommand {
     SupervisoryModReloadCommand mod_reload{};
     SupervisorySpotLightCommand spot_light{};
     SupervisoryWeatherCommand weather{};
+    SupervisoryCustomShaderCommand custom_shader{};
 };
 
 // Applies a presentation command ONLY when original_rules_locked == false.
@@ -233,6 +254,7 @@ public:
     const HotReloadWatcher* hot_reload_watcher() const noexcept;
 
     void update_telemetry(const SupervisoryTelemetrySnapshot& snapshot);
+    SupervisoryCustomShaderStatus custom_shader_status() const;
     void poll();
 
     std::vector<SupervisoryCommand> drain_commands();

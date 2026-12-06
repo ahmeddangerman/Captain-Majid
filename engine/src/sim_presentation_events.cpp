@@ -1,0 +1,579 @@
+#include "captain/sim_presentation_events.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace captain {
+
+namespace {
+
+float clamp01(float value) noexcept {
+    if (value < 0.0f) {
+        return 0.0f;
+    }
+    if (value > 1.0f) {
+        return 1.0f;
+    }
+    return value;
+}
+
+float clamp_intensity(float value) noexcept {
+    if (value < 0.1f) {
+        return 0.1f;
+    }
+    if (value > 2.0f) {
+        return 2.0f;
+    }
+    return value;
+}
+
+SimTeamSide team_side_from_actor(std::uint8_t actor_id) noexcept {
+    if (actor_id >= 1u && actor_id <= 11u) {
+        return SimTeamSide::home;
+    }
+    if (actor_id >= 12u && actor_id <= 22u) {
+        return SimTeamSide::away;
+    }
+    return SimTeamSide::unknown;
+}
+
+void extract_ball_canvas_and_velocity(
+    const MatchRuntimeState& state,
+    float prev_x,
+    float prev_y,
+    bool has_prev,
+    float& out_canvas_x,
+    float& out_canvas_y,
+    float& out_vel_x,
+    float& out_vel_y) noexcept {
+    const FieldPhaseState& field = state.session.current.field;
+    out_canvas_x = static_cast<float>(field.ball_x);
+    out_canvas_y = static_cast<float>(field.ball_y);
+    out_vel_x = 0.0f;
+    out_vel_y = 0.0f;
+
+    if (state.pass_trajectory.has_value() && state.pass_stage >= MatchPassStage::flight_ready) {
+        out_canvas_x = static_cast<float>(state.pass_trajectory->x) / 256.0f;
+        out_canvas_y = static_cast<float>(state.pass_trajectory->y) / 256.0f;
+        out_vel_x = static_cast<float>(static_cast<std::int16_t>(state.pass_trajectory->vx)) / 256.0f;
+        out_vel_y = static_cast<float>(static_cast<std::int16_t>(state.pass_trajectory->vy)) / 256.0f;
+        return;
+    }
+
+    if (state.session.ball_trajectory.has_value()) {
+        const BallTrajectoryContext& traj = *state.session.ball_trajectory;
+        if (traj.x != 0u || traj.y != 0u) {
+            out_canvas_x = static_cast<float>(traj.x) / 256.0f;
+            out_canvas_y = static_cast<float>(traj.y) / 256.0f;
+        }
+        out_vel_x = static_cast<float>(static_cast<std::int16_t>(traj.vx)) / 256.0f;
+        out_vel_y = static_cast<float>(static_cast<std::int16_t>(traj.vy)) / 256.0f;
+        return;
+    }
+
+    if (has_prev) {
+        out_vel_x = out_canvas_x - prev_x;
+        out_vel_y = out_canvas_y - prev_y;
+    }
+}
+
+bool is_period_whistle_phase(FieldSessionPhase phase) noexcept {
+    switch (phase) {
+        case FieldSessionPhase::period_end:
+        case FieldSessionPhase::match_result_pending:
+        case FieldSessionPhase::observed_period_display:
+        case FieldSessionPhase::observed_period_dispatch:
+        case FieldSessionPhase::keeper_area_contact_period_end:
+        case FieldSessionPhase::keeper_area_prefix_period_end:
+        case FieldSessionPhase::area_pass_nonterminal_period_end:
+        case FieldSessionPhase::area_pass_terminal_period_end:
+        case FieldSessionPhase::area_pass_capture_period_end:
+        case FieldSessionPhase::area_pass_blocked_period_end:
+        case FieldSessionPhase::shot_pass_period_end:
+        case FieldSessionPhase::area_action4_period_end:
+        case FieldSessionPhase::area_action4_restart_period_end:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool is_goal_scored_phase(FieldSessionPhase phase) noexcept {
+    switch (phase) {
+        case FieldSessionPhase::goal_celebration_pending:
+        case FieldSessionPhase::area_action4_keeper_result0_goal:
+        case FieldSessionPhase::sampled_opponent_goal_scored:
+        case FieldSessionPhase::sampled_player19_return_goal_scored:
+        case FieldSessionPhase::sampled_score24_goal_scored:
+        case FieldSessionPhase::ordinary_return_goal_area_goal_scored:
+        case FieldSessionPhase::player3_area_goal_scored:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool is_pk_launch_phase(FieldSessionPhase phase) noexcept {
+    return phase == FieldSessionPhase::penalty_shootout_pending;
+}
+
+bool is_shot_launch_phase(FieldSessionPhase phase) noexcept {
+    switch (phase) {
+        case FieldSessionPhase::attack_prepared:
+        case FieldSessionPhase::selected_attack_presentation:
+        case FieldSessionPhase::shot_approach_ready:
+        case FieldSessionPhase::shot_flight_pending:
+        case FieldSessionPhase::sampled_opponent_shot_prepared:
+        case FieldSessionPhase::sampled_opponent_shot_presented:
+        case FieldSessionPhase::sampled_player19_return_shot_prepared:
+        case FieldSessionPhase::sampled_player19_return_shot_presented:
+        case FieldSessionPhase::sampled_score23_shot_prepared:
+        case FieldSessionPhase::sampled_score23_shot_presented:
+        case FieldSessionPhase::ordinary_return_shot_prepared:
+        case FieldSessionPhase::ordinary_return_shot_flight_ready:
+        case FieldSessionPhase::ordinary_return_goal_area_shot_prepared:
+        case FieldSessionPhase::player6_area_shot_prepared:
+        case FieldSessionPhase::player8_area_shot_prepared:
+        case FieldSessionPhase::player4_area_shot_prepared:
+        case FieldSessionPhase::player3_area_shot_prepared:
+        case FieldSessionPhase::restart_attack_prepare:
+        case FieldSessionPhase::route1_shot_presentation_pending:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool is_keeper_save_or_deflect_phase(FieldSessionPhase phase) noexcept {
+    switch (phase) {
+        case FieldSessionPhase::keeper_decided:
+        case FieldSessionPhase::keeper_possession:
+        case FieldSessionPhase::keeper_punch_recovery:
+        case FieldSessionPhase::stunned_keeper_decided:
+        case FieldSessionPhase::direct_keeper_prepared:
+        case FieldSessionPhase::direct_keeper_compared:
+        case FieldSessionPhase::direct_keeper_possession:
+        case FieldSessionPhase::direct_keeper_outlet_chosen:
+        case FieldSessionPhase::area_action4_keeper_compared:
+        case FieldSessionPhase::area_action4_keeper_result1_recovery:
+        case FieldSessionPhase::sampled_keeper_result4_restart:
+        case FieldSessionPhase::sampled_shot_keeper_compared:
+        case FieldSessionPhase::sampled_player19_return_keeper_compared:
+        case FieldSessionPhase::sampled_score23_keeper_compared:
+        case FieldSessionPhase::ordinary_return_goal_area_keeper_compared:
+        case FieldSessionPhase::player8_area_keeper_compared:
+        case FieldSessionPhase::player4_area_keeper_compared:
+        case FieldSessionPhase::player3_area_keeper_decided:
+        case FieldSessionPhase::keeper_event_contact_resolved:
+        case FieldSessionPhase::restart_wall_result_ready:
+        case FieldSessionPhase::restart_shot_loose_entry:
+        case FieldSessionPhase::shot_loose_recovery:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool is_tackle_duel_impact_phase(FieldSessionPhase phase) noexcept {
+    switch (phase) {
+        case FieldSessionPhase::field_contact_compared:
+        case FieldSessionPhase::field_contact_result:
+        case FieldSessionPhase::keeper_area_defender_compared:
+        case FieldSessionPhase::area_pass_defender_compared:
+        case FieldSessionPhase::area_pass_defender_captured:
+        case FieldSessionPhase::shot_pass_defender_compared:
+        case FieldSessionPhase::ordinary_pass_defender_compared:
+        case FieldSessionPhase::ordinary_return_shot_defender_compared:
+        case FieldSessionPhase::ordinary_return_shot_flight_defender_compared:
+        case FieldSessionPhase::third_return_defender_compared:
+        case FieldSessionPhase::third_return_defender_result:
+        case FieldSessionPhase::player7_shot_defender_compared:
+        case FieldSessionPhase::player2_opponent_pass_defender_compared:
+        case FieldSessionPhase::player3_area_contact_compared:
+        case FieldSessionPhase::restart_contact_compared:
+        case FieldSessionPhase::restart_contact_result:
+        case FieldSessionPhase::restart_goal_foul_compared:
+        case FieldSessionPhase::keeper_event_contact_compared:
+        case FieldSessionPhase::flight_contact_result:
+        case FieldSessionPhase::sampled_opponent_contact_presented:
+        case FieldSessionPhase::sampled_field_contact_presentation:
+        case FieldSessionPhase::sampled_mixed_defender_compared:
+        case FieldSessionPhase::sampled_home_shot_defender_resolved:
+        case FieldSessionPhase::sampled_player3_defender_compared:
+        case FieldSessionPhase::sampled_score23_defender_compared:
+        case FieldSessionPhase::sampled_score24_dribble_compared:
+        case FieldSessionPhase::sampled_score25_first_defender_compared:
+        case FieldSessionPhase::sampled_score25_second_defender_compared:
+        case FieldSessionPhase::sampled_score25_third_defender_compared:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool is_ball_kick_phase(FieldSessionPhase phase) noexcept {
+    switch (phase) {
+        case FieldSessionPhase::ball_advance_ready:
+        case FieldSessionPhase::area_ball_advance_ready:
+        case FieldSessionPhase::shot_flight_pending:
+        case FieldSessionPhase::direct_keeper_outlet_flight:
+        case FieldSessionPhase::restart_flight_ready:
+        case FieldSessionPhase::ordinary_pass_flight_ready:
+        case FieldSessionPhase::ordinary_return_shot_flight_ready:
+        case FieldSessionPhase::postgoal_opponent_first_flight_ready:
+        case FieldSessionPhase::postgoal_opponent_return_flight_ready:
+        case FieldSessionPhase::player2_opponent_pass_flight_ready:
+        case FieldSessionPhase::sampled_score23_ball_advance_ready:
+        case FieldSessionPhase::sampled_score25_shot_advance:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool has_script_presentation_event(const std::vector<MatchEvent>& events) noexcept {
+    for (const MatchEvent& ev : events) {
+        if (ev.presentation.kind == ControlPresentationKind::script) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool has_special_move_signal(const MatchRuntimeState& state, const MatchStepResult& step_result) noexcept {
+    if (state.session.special_move_context.has_value() &&
+        has_special_move_context_data(*state.session.special_move_context)) {
+        return true;
+    }
+    if (state.session.action.has_value() &&
+        (state.session.action->move_flags != 0u || state.session.action->move_effect != 0u)) {
+        return true;
+    }
+    return has_script_presentation_event(step_result.events) &&
+           is_shot_launch_phase(state.session.phase);
+}
+
+} // namespace
+
+const char* sim_presentation_event_kind_name(SimPresentationEventKind kind) noexcept {
+    switch (kind) {
+        case SimPresentationEventKind::ball_kick:
+            return "ball_kick";
+        case SimPresentationEventKind::special_shot_launch:
+            return "special_shot_launch";
+        case SimPresentationEventKind::goal_scored:
+            return "goal_scored";
+        case SimPresentationEventKind::keeper_save_or_deflect:
+            return "keeper_save_or_deflect";
+        case SimPresentationEventKind::tackle_duel_impact:
+            return "tackle_duel_impact";
+        case SimPresentationEventKind::halftime_or_fulltime_whistle:
+            return "halftime_or_fulltime_whistle";
+        case SimPresentationEventKind::pk_shot_launch:
+            return "pk_shot_launch";
+        default:
+            return "ball_kick";
+    }
+}
+
+const char* sim_team_side_name(SimTeamSide side) noexcept {
+    switch (side) {
+        case SimTeamSide::home:
+            return "home";
+        case SimTeamSide::away:
+            return "away";
+        case SimTeamSide::unknown:
+        default:
+            return "unknown";
+    }
+}
+
+void SimPresentationEventBus::reset() noexcept {
+    prev_ = CompactSimSnapshot{};
+    last_step_events_.fill(SimPresentationEvent{});
+    last_step_count_ = 0u;
+    ring_.fill(SimPresentationEvent{});
+    ring_head_ = 0u;
+    ring_count_ = 0u;
+    total_emitted_ = 0u;
+    last_step_sequence_ = 0u;
+    counts_by_kind_.fill(0u);
+}
+
+SimPresentationEventBus::CompactSimSnapshot SimPresentationEventBus::capture_snapshot(
+    const MatchRuntimeState& state) noexcept {
+    CompactSimSnapshot snap{};
+    snap.valid = true;
+    snap.phase = state.session.phase;
+    snap.pass_stage = state.pass_stage;
+    snap.ball_owner = state.session.current.field.ball_owner;
+
+    float vx = 0.0f;
+    float vy = 0.0f;
+    extract_ball_canvas_and_velocity(
+        state, 128.0f, 120.0f, false, snap.canvas_x, snap.canvas_y, vx, vy);
+
+    if (state.session.score.has_value()) {
+        snap.has_score = true;
+        snap.left_goals = state.session.score->left_goals;
+        snap.right_goals = state.session.score->right_goals;
+    }
+    snap.has_special_move = state.session.special_move_context.has_value() &&
+                            has_special_move_context_data(*state.session.special_move_context);
+    if (state.session.original_penalty.has_value()) {
+        snap.has_penalty_stage = true;
+        snap.penalty_stage = state.session.original_penalty->stage;
+    }
+    return snap;
+}
+
+void SimPresentationEventBus::push_event(const SimPresentationEvent& ev) noexcept {
+    if (last_step_count_ < kMaxSimEventsPerStep) {
+        last_step_events_[last_step_count_] = ev;
+        ++last_step_count_;
+    }
+
+    const std::size_t write_idx = (ring_head_ + ring_count_) % kSimEventRingCapacity;
+    ring_[write_idx] = ev;
+    if (ring_count_ < kSimEventRingCapacity) {
+        ++ring_count_;
+    } else {
+        ring_head_ = (ring_head_ + 1u) % kSimEventRingCapacity;
+    }
+
+    ++total_emitted_;
+    const std::size_t kind_idx = static_cast<std::size_t>(ev.kind);
+    if (kind_idx < kSimEventKindCount) {
+        ++counts_by_kind_[kind_idx];
+    }
+}
+
+std::size_t SimPresentationEventBus::detect_from_snapshots(
+    const CompactSimSnapshot& prev,
+    const MatchRuntimeState& current_state,
+    const MatchStepResult& step_result,
+    bool allow_rebirth_fx) noexcept {
+    last_step_count_ = 0u;
+    last_step_sequence_ = current_state.last_sequence;
+
+    const CompactSimSnapshot next = capture_snapshot(current_state);
+    if (!allow_rebirth_fx) {
+        prev_ = next;
+        return 0u;
+    }
+
+    float canvas_x = 128.0f;
+    float canvas_y = 120.0f;
+    float vel_x = 0.0f;
+    float vel_y = 0.0f;
+    extract_ball_canvas_and_velocity(
+        current_state,
+        prev.canvas_x,
+        prev.canvas_y,
+        prev.valid,
+        canvas_x,
+        canvas_y,
+        vel_x,
+        vel_y);
+
+    const float norm_x = clamp01(canvas_x / kClassicPitchWidthPx);
+    const float norm_y = clamp01(canvas_y / kClassicPitchHeightPx);
+    const std::uint8_t base_actor = next.ball_owner;
+    const SimTeamSide base_side = team_side_from_actor(base_actor);
+    const std::uint16_t phase_id = static_cast<std::uint16_t>(next.phase);
+    const std::uint64_t step_seq = current_state.last_sequence;
+
+    auto make_event = [&](SimPresentationEventKind kind,
+                          std::uint8_t actor_id,
+                          SimTeamSide side,
+                          float intensity) noexcept {
+        SimPresentationEvent ev{};
+        ev.kind = kind;
+        ev.team_side = side;
+        ev.actor_id = actor_id;
+        ev.source_phase_id = phase_id;
+        ev.step_sequence = step_seq;
+        ev.norm_x = norm_x;
+        ev.norm_y = norm_y;
+        ev.canvas_x = canvas_x;
+        ev.canvas_y = canvas_y;
+        ev.vel_x = vel_x;
+        ev.vel_y = vel_y;
+        ev.intensity = clamp_intensity(intensity);
+        return ev;
+    };
+
+    const bool phase_changed = !prev.valid || prev.phase != next.phase;
+
+    // 1. Penalty shootout kick launch.
+    bool emitted_pk = false;
+    bool penalty_stage_launched = false;
+    if (next.has_penalty_stage) {
+        const bool is_launch_stage =
+            next.penalty_stage == ClassicOriginalPenaltyStage::actions_selected ||
+            next.penalty_stage == ClassicOriginalPenaltyStage::result_presentation;
+        const bool stage_changed = !prev.has_penalty_stage || prev.penalty_stage != next.penalty_stage;
+        penalty_stage_launched = is_launch_stage && stage_changed;
+    }
+    if (penalty_stage_launched || (phase_changed && is_pk_launch_phase(next.phase))) {
+        push_event(make_event(
+            SimPresentationEventKind::pk_shot_launch,
+            base_actor,
+            base_side,
+            1.35f));
+        emitted_pk = true;
+    }
+
+    // 2. Special shot launch (only if not already classified as PK launch).
+    bool emitted_special_shot = false;
+    const bool special_signal = has_special_move_signal(current_state, step_result);
+    if (!emitted_pk && special_signal &&
+        ((phase_changed && is_shot_launch_phase(next.phase)) ||
+         (!prev.has_special_move && next.has_special_move && is_shot_launch_phase(next.phase)))) {
+        const float speed = std::sqrt(vel_x * vel_x + vel_y * vel_y);
+        push_event(make_event(
+            SimPresentationEventKind::special_shot_launch,
+            base_actor,
+            base_side,
+            std::max(1.25f, 1.0f + speed * 0.15f)));
+        emitted_special_shot = true;
+    }
+
+    // 3. Goal scored (scoreboard increment or goal celebration phase entry).
+    const bool left_scored =
+        prev.has_score && next.has_score && next.left_goals > prev.left_goals;
+    const bool right_scored =
+        prev.has_score && next.has_score && next.right_goals > prev.right_goals;
+    const bool goal_phase_entered = phase_changed && is_goal_scored_phase(next.phase);
+    if (left_scored || right_scored || goal_phase_entered) {
+        SimTeamSide scorer_side = base_side;
+        if (left_scored && !right_scored) {
+            scorer_side = SimTeamSide::home;
+        } else if (right_scored && !left_scored) {
+            scorer_side = SimTeamSide::away;
+        }
+        push_event(make_event(
+            SimPresentationEventKind::goal_scored,
+            base_actor,
+            scorer_side,
+            1.8f));
+    }
+
+    // 4. Keeper save or deflect.
+    if (phase_changed && is_keeper_save_or_deflect_phase(next.phase)) {
+        std::uint8_t keeper_actor = base_actor;
+        if (keeper_actor == 0u && current_state.session.pending.has_value()) {
+            keeper_actor = current_state.session.pending->defender_id;
+        }
+        push_event(make_event(
+            SimPresentationEventKind::keeper_save_or_deflect,
+            keeper_actor,
+            team_side_from_actor(keeper_actor),
+            1.30f));
+    }
+
+    // 5. Tackle / duel impact (contact comparison or pass interception).
+    const bool pass_intercepted =
+        step_result.pass_outcome.has_value() &&
+        step_result.pass_outcome->kind == PassOutcomeKind::intercepted;
+    if (pass_intercepted || (phase_changed && is_tackle_duel_impact_phase(next.phase))) {
+        std::uint8_t duel_actor = base_actor;
+        SimTeamSide duel_side = base_side;
+        if (pass_intercepted) {
+            duel_actor = static_cast<std::uint8_t>(
+                std::min<unsigned>(step_result.pass_outcome->player_number, 255u));
+            duel_side = step_result.pass_outcome->home_team ? SimTeamSide::home : SimTeamSide::away;
+        } else if (current_state.session.pending.has_value() &&
+                   current_state.session.pending->defender_id != 0u) {
+            duel_actor = current_state.session.pending->defender_id;
+            duel_side = team_side_from_actor(duel_actor);
+        }
+        push_event(make_event(
+            SimPresentationEventKind::tackle_duel_impact,
+            duel_actor,
+            duel_side,
+            1.15f));
+    }
+
+    // 6. Ball kick (pass launch, kick phase entry, or pass reception, excluding special/PK shot duplicates).
+    const bool pass_launched =
+        next.pass_stage >= MatchPassStage::flight_ready &&
+        (!prev.valid || prev.pass_stage < MatchPassStage::flight_ready);
+    const bool pass_received =
+        step_result.pass_outcome.has_value() &&
+        step_result.pass_outcome->kind == PassOutcomeKind::received;
+    const bool ordinary_kick_phase =
+        !emitted_special_shot && !emitted_pk && phase_changed && is_ball_kick_phase(next.phase);
+    if (pass_launched || pass_received || ordinary_kick_phase) {
+        std::uint8_t kick_actor = base_actor;
+        SimTeamSide kick_side = base_side;
+        if (pass_received) {
+            kick_actor = static_cast<std::uint8_t>(
+                std::min<unsigned>(step_result.pass_outcome->player_number, 255u));
+            kick_side = step_result.pass_outcome->home_team ? SimTeamSide::home : SimTeamSide::away;
+        }
+        const float speed = std::sqrt(vel_x * vel_x + vel_y * vel_y);
+        push_event(make_event(
+            SimPresentationEventKind::ball_kick,
+            kick_actor,
+            kick_side,
+            std::max(0.75f, 0.75f + speed * 0.12f)));
+    }
+
+    // 7. Halftime or full-time whistle.
+    if (step_result.period_resolution.has_value() ||
+        (phase_changed && is_period_whistle_phase(next.phase))) {
+        push_event(make_event(
+            SimPresentationEventKind::halftime_or_fulltime_whistle,
+            base_actor,
+            base_side,
+            1.40f));
+    }
+
+    prev_ = next;
+    return last_step_count_;
+}
+
+std::size_t SimPresentationEventBus::observe_step(
+    const MatchRuntimeState& current_state,
+    const MatchStepResult& step_result,
+    bool allow_rebirth_fx) noexcept {
+    return detect_from_snapshots(prev_, current_state, step_result, allow_rebirth_fx);
+}
+
+std::size_t SimPresentationEventBus::observe_transition(
+    const MatchRuntimeState& prev_state,
+    const MatchRuntimeState& current_state,
+    const MatchStepResult& step_result,
+    bool allow_rebirth_fx) noexcept {
+    const CompactSimSnapshot explicit_prev = capture_snapshot(prev_state);
+    return detect_from_snapshots(explicit_prev, current_state, step_result, allow_rebirth_fx);
+}
+
+std::size_t SimPresentationEventBus::copy_recent_events(
+    SimPresentationEvent* out_events,
+    std::size_t max_count) const noexcept {
+    if (!out_events || max_count == 0u || ring_count_ == 0u) {
+        return 0u;
+    }
+    const std::size_t count = std::min(max_count, ring_count_);
+    const std::size_t start_offset = ring_count_ - count;
+    for (std::size_t i = 0u; i < count; ++i) {
+        const std::size_t idx = (ring_head_ + start_offset + i) % kSimEventRingCapacity;
+        out_events[i] = ring_[idx];
+    }
+    return count;
+}
+
+SimPresentationEventSummary SimPresentationEventBus::summary() const noexcept {
+    SimPresentationEventSummary out{};
+    out.total_emitted = total_emitted_;
+    out.last_step_sequence = last_step_sequence_;
+    out.last_step_count = static_cast<std::uint32_t>(last_step_count_);
+    out.counts_by_kind = counts_by_kind_;
+    const std::size_t copied = copy_recent_events(out.recent.data(), kSimRecentSummaryCapacity);
+    out.recent_count = static_cast<std::uint32_t>(copied);
+    return out;
+}
+
+} // namespace captain

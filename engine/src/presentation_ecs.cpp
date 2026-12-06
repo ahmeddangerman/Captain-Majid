@@ -12,6 +12,166 @@ constexpr std::uint8_t kFieldMotionIds[20] = {
     12u, 13u, 14u, 15u, 16u, 17u, 18u, 19u, 20u, 21u
 };
 
+struct SimEventFxProfile {
+    std::uint32_t particle_count = 0u;
+    ParticleEmitter2D emitter{};
+    float ring_radius_start = 4.0f;
+    float ring_radius_end = 28.0f;
+    float ring_lifetime_sec = 0.35f;
+    std::uint32_t ring_color_rgba = 0xFFFFFFFFu;
+    float ring_thickness_px = 1.5f;
+    bool spawn_double_ring = false;
+    bool spawn_spotlight = false;
+    float light_radius_px = 64.0f;
+    float light_intensity = 1.1f;
+    float light_r = 1.0f;
+    float light_g = 0.9f;
+    float light_b = 0.7f;
+    float spotlight_half_angle_rad = 0.42f;
+    float camera_trauma = 0.15f;
+    float camera_zoom_bias = 0.0f;
+    float env_flash_alpha = 0.0f;
+    float env_vignette_boost = 0.0f;
+};
+
+SimEventFxProfile fx_profile_for_sim_event(const SimPresentationEvent& ev) noexcept {
+    const float scale = std::max(0.5f, ev.intensity);
+    SimEventFxProfile p{};
+    switch (ev.kind) {
+        case SimPresentationEventKind::ball_kick:
+            p.particle_count = 10u;
+            p.emitter = ParticleEmitter2D{0.0f, 0.0f, 0.28f, 18.0f, 48.0f, 6.2831853f, 2.0f, 0x90F0FFFFu, 0x40A0FF20u, true, true};
+            p.ring_radius_start = 4.0f;
+            p.ring_radius_end = 22.0f * std::min(1.4f, scale);
+            p.ring_lifetime_sec = 0.26f;
+            p.ring_color_rgba = 0x80E8FFFFu;
+            p.ring_thickness_px = 1.4f;
+            p.spawn_spotlight = false;
+            p.light_radius_px = 38.0f;
+            p.light_intensity = 0.85f;
+            p.light_r = 0.55f;
+            p.light_g = 0.92f;
+            p.light_b = 1.0f;
+            p.camera_trauma = 0.12f;
+            break;
+        case SimPresentationEventKind::special_shot_launch:
+            p.particle_count = 28u;
+            p.emitter = ParticleEmitter2D{0.0f, 0.0f, 0.48f, 34.0f, 96.0f, 6.2831853f, 2.8f, 0xFFE060FFu, 0xFF502020u, true, true};
+            p.ring_radius_start = 6.0f;
+            p.ring_radius_end = 52.0f * std::min(1.35f, scale);
+            p.ring_lifetime_sec = 0.44f;
+            p.ring_color_rgba = 0xFFD040FFu;
+            p.ring_thickness_px = 2.2f;
+            p.spawn_spotlight = true;
+            p.light_radius_px = 92.0f;
+            p.light_intensity = 1.45f;
+            p.light_r = 1.0f;
+            p.light_g = 0.82f;
+            p.light_b = 0.32f;
+            p.spotlight_half_angle_rad = 0.36f;
+            p.camera_trauma = 0.55f;
+            p.camera_zoom_bias = 0.04f;
+            p.env_flash_alpha = 0.25f;
+            p.env_vignette_boost = 0.22f;
+            break;
+        case SimPresentationEventKind::goal_scored:
+            p.particle_count = 44u;
+            p.emitter = ParticleEmitter2D{0.0f, 0.0f, 0.72f, 44.0f, 128.0f, 6.2831853f, 3.0f, 0xFFF480FFu, 0x60D0FF30u, true, true};
+            p.ring_radius_start = 8.0f;
+            p.ring_radius_end = 88.0f;
+            p.ring_lifetime_sec = 0.65f;
+            p.ring_color_rgba = 0xFFE860FFu;
+            p.ring_thickness_px = 2.6f;
+            p.spawn_double_ring = true;
+            p.spawn_spotlight = true;
+            p.light_radius_px = 136.0f;
+            p.light_intensity = 1.85f;
+            p.light_r = 1.0f;
+            p.light_g = 0.94f;
+            p.light_b = 0.58f;
+            p.spotlight_half_angle_rad = 0.52f;
+            p.camera_trauma = 0.85f;
+            p.camera_zoom_bias = 0.08f;
+            p.env_flash_alpha = 0.45f;
+            p.env_vignette_boost = 0.35f;
+            break;
+        case SimPresentationEventKind::keeper_save_or_deflect:
+            p.particle_count = 20u;
+            p.emitter = ParticleEmitter2D{0.0f, 0.0f, 0.38f, 28.0f, 78.0f, 6.2831853f, 2.4f, 0xE0FFFFFFu, 0x48C8FF28u, true, true};
+            p.ring_radius_start = 5.0f;
+            p.ring_radius_end = 40.0f;
+            p.ring_lifetime_sec = 0.36f;
+            p.ring_color_rgba = 0xA8F0FFFFu;
+            p.ring_thickness_px = 2.0f;
+            p.spawn_spotlight = true;
+            p.light_radius_px = 74.0f;
+            p.light_intensity = 1.30f;
+            p.light_r = 0.72f;
+            p.light_g = 0.94f;
+            p.light_b = 1.0f;
+            p.spotlight_half_angle_rad = 0.45f;
+            p.camera_trauma = 0.42f;
+            p.env_flash_alpha = 0.18f;
+            break;
+        case SimPresentationEventKind::tackle_duel_impact:
+            p.particle_count = 16u;
+            p.emitter = ParticleEmitter2D{0.0f, 0.0f, 0.34f, 24.0f, 68.0f, 6.2831853f, 2.2f, 0xFFD888FFu, 0xC0704028u, true, true};
+            p.ring_radius_start = 4.0f;
+            p.ring_radius_end = 30.0f;
+            p.ring_lifetime_sec = 0.30f;
+            p.ring_color_rgba = 0xFFB858FFu;
+            p.ring_thickness_px = 1.8f;
+            p.spawn_spotlight = false;
+            p.light_radius_px = 52.0f;
+            p.light_intensity = 1.05f;
+            p.light_r = 1.0f;
+            p.light_g = 0.75f;
+            p.light_b = 0.42f;
+            p.camera_trauma = 0.35f;
+            break;
+        case SimPresentationEventKind::halftime_or_fulltime_whistle:
+            p.particle_count = 14u;
+            p.emitter = ParticleEmitter2D{0.0f, 0.0f, 0.60f, 16.0f, 52.0f, 6.2831853f, 2.5f, 0xFFFFFFFFu, 0x90C8FF30u, true, true};
+            p.ring_radius_start = 10.0f;
+            p.ring_radius_end = 72.0f;
+            p.ring_lifetime_sec = 0.58f;
+            p.ring_color_rgba = 0xE8F4FFFFu;
+            p.ring_thickness_px = 2.0f;
+            p.spawn_spotlight = true;
+            p.light_radius_px = 110.0f;
+            p.light_intensity = 1.25f;
+            p.light_r = 0.90f;
+            p.light_g = 0.96f;
+            p.light_b = 1.0f;
+            p.spotlight_half_angle_rad = 0.60f;
+            p.camera_trauma = 0.18f;
+            p.env_flash_alpha = 0.22f;
+            break;
+        case SimPresentationEventKind::pk_shot_launch:
+            p.particle_count = 22u;
+            p.emitter = ParticleEmitter2D{0.0f, 0.0f, 0.44f, 30.0f, 84.0f, 6.2831853f, 2.6f, 0xFF88A0FFu, 0xFFD04030u, true, true};
+            p.ring_radius_start = 5.0f;
+            p.ring_radius_end = 46.0f;
+            p.ring_lifetime_sec = 0.40f;
+            p.ring_color_rgba = 0xFF9860FFu;
+            p.ring_thickness_px = 2.0f;
+            p.spawn_spotlight = true;
+            p.light_radius_px = 96.0f;
+            p.light_intensity = 1.40f;
+            p.light_r = 1.0f;
+            p.light_g = 0.78f;
+            p.light_b = 0.56f;
+            p.spotlight_half_angle_rad = 0.34f;
+            p.camera_trauma = 0.48f;
+            p.camera_zoom_bias = 0.05f;
+            p.env_vignette_boost = 0.28f;
+            break;
+        default:
+            break;
+    }
+    return p;
+}
+
 template <typename Vec>
 void swap_pop(Vec& vec, std::size_t index) noexcept {
     if (index + 1u < vec.size()) {
@@ -1509,6 +1669,133 @@ void PresentationEcsWorld::step_presentation(float dt_sec) {
             continue;
         }
         ++sr;
+    }
+
+    // 8. Decay transient simulation event focus flash / spotlight without touching static stadium beams.
+    if (const auto flash_idx = point_lights_.find_index(kSimEventFlashPointLightEntityId)) {
+        const std::size_t fi = *flash_idx;
+        point_lights_.intensity[fi] = std::max(0.0f, point_lights_.intensity[fi] - 2.4f * dt_sec);
+        if (point_lights_.intensity[fi] <= 0.02f) {
+            point_lights_.active[fi] = 0u;
+        }
+    }
+    for (std::size_t slot = 0u; slot < 4u; ++slot) {
+        const EntityId spot_id = kSimEventSpotLightEntityBase + static_cast<EntityId>(slot);
+        if (const auto sp_idx = spot_lights_.find_index(spot_id)) {
+            const std::size_t si = *sp_idx;
+            spot_lights_.intensity[si] = std::max(0.0f, spot_lights_.intensity[si] - 1.8f * dt_sec);
+            if (spot_lights_.intensity[si] <= 0.02f) {
+                spot_lights_.active[si] = 0u;
+            }
+        }
+    }
+}
+
+void PresentationEcsWorld::apply_sim_presentation_events(
+    const SimPresentationEvent* events,
+    std::size_t count,
+    bool allow_rebirth_fx) {
+    if (!allow_rebirth_fx || !events || count == 0u) {
+        return;
+    }
+
+    for (std::size_t i = 0u; i < count; ++i) {
+        const SimPresentationEvent& ev = events[i];
+        const SimEventFxProfile profile = fx_profile_for_sim_event(ev);
+
+        if (profile.particle_count > 0u) {
+            spawn_particle_burst(ev.canvas_x, ev.canvas_y, profile.particle_count, profile.emitter);
+        }
+        spawn_shockwave_ring(
+            ev.canvas_x,
+            ev.canvas_y,
+            profile.ring_radius_start,
+            profile.ring_radius_end,
+            profile.ring_lifetime_sec,
+            profile.ring_color_rgba,
+            profile.ring_thickness_px,
+            true);
+        if (profile.spawn_double_ring) {
+            spawn_shockwave_ring(
+                ev.canvas_x,
+                ev.canvas_y,
+                4.0f,
+                64.0f,
+                0.50f,
+                0xFFFFFFFFu,
+                1.8f,
+                true);
+        }
+
+        // Transient impact / focus PointLight2D at event coordinates.
+        transforms_.upsert(kSimEventFlashPointLightEntityId, Transform2D{ev.canvas_x, ev.canvas_y, 1.0f, 1.0f, 0.0f, 25u});
+        point_lights_.upsert(kSimEventFlashPointLightEntityId, PointLight2D{
+            0.0f,
+            0.0f,
+            profile.light_radius_px,
+            profile.light_intensity,
+            profile.light_r,
+            profile.light_g,
+            profile.light_b,
+            true
+        });
+
+        // Directional SpotLight2D sweep / focus flash for major gameplay moments.
+        if (profile.spawn_spotlight) {
+            const EntityId spot_id = kSimEventSpotLightEntityBase +
+                static_cast<EntityId>((ev.step_sequence + i) % 4u);
+            float dir_x = ev.vel_x;
+            float dir_y = ev.vel_y;
+            const float mag_sq = dir_x * dir_x + dir_y * dir_y;
+            if (mag_sq > 0.0004f) {
+                const float inv_mag = 1.0f / std::sqrt(mag_sq);
+                dir_x *= inv_mag;
+                dir_y *= inv_mag;
+            } else {
+                // Aim from pitch center toward the event spot.
+                const float to_x = ev.canvas_x - 128.0f;
+                const float to_y = ev.canvas_y - 40.0f;
+                const float to_mag = std::sqrt(to_x * to_x + to_y * to_y);
+                if (to_mag > 1.0f) {
+                    dir_x = to_x / to_mag;
+                    dir_y = to_y / to_mag;
+                } else {
+                    dir_x = 0.0f;
+                    dir_y = 1.0f;
+                }
+            }
+            const float origin_x = std::clamp(ev.canvas_x - dir_x * 48.0f, 0.0f, kClassicPitchWidthPx);
+            const float origin_y = std::clamp(ev.canvas_y - dir_y * 48.0f, 0.0f, kClassicPitchHeightPx);
+            const float direction_rad = std::atan2(dir_y, dir_x);
+            transforms_.upsert(spot_id, Transform2D{origin_x, origin_y, 1.0f, 1.0f, 0.0f, 26u});
+            spot_lights_.upsert(spot_id, SpotLight2D{
+                0.0f,
+                0.0f,
+                direction_rad,
+                profile.spotlight_half_angle_rad,
+                0.35f,
+                profile.light_radius_px * 1.4f,
+                profile.light_intensity,
+                profile.light_r,
+                profile.light_g,
+                profile.light_b,
+                true
+            });
+        }
+
+        // Additive trauma impulse on the main camera entity (decayed automatically in step_presentation).
+        CameraImpulse cam = active_camera_impulse();
+        cam.trauma = clamp01(std::max(cam.trauma, profile.camera_trauma));
+        cam.decay_per_sec = std::max(cam.decay_per_sec, 1.75f);
+        cam.zoom_bias = std::max(cam.zoom_bias, profile.camera_zoom_bias);
+        camera_impulses_.upsert(kCameraEntityId, cam);
+
+        if (profile.env_flash_alpha > 0.0f || profile.env_vignette_boost > 0.0f) {
+            EnvironmentLightingState env = active_environment_lighting();
+            env.flash_alpha = clamp01(std::max(env.flash_alpha, profile.env_flash_alpha));
+            env.vignette_boost = clamp01(std::max(env.vignette_boost, profile.env_vignette_boost));
+            environment_lights_.upsert(kEnvironmentEntityId, env);
+        }
     }
 }
 

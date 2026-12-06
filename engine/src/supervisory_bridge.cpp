@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <utility>
 
 #ifdef _WIN32
@@ -207,6 +208,56 @@ std::string serialize_hot_reload_status(const SupervisoryHotReloadStatus& hr) {
     return out;
 }
 
+std::string serialize_custom_shader_status(const SupervisoryCustomShaderStatus& cs) {
+    std::string out = "{";
+    out += "\"active\":" + std::string(cs.active ? "true" : "false");
+    out += ",\"path\":" + json_escape(cs.path);
+    out += ",\"rollback_count\":" + std::to_string(cs.rollback_count);
+    out += ",\"validation_ok\":" + std::string(cs.validation_ok ? "true" : "false");
+    out += ",\"last_error\":" + json_escape(cs.last_error);
+    out += "}";
+    return out;
+}
+
+std::string serialize_sim_events_summary(const SimPresentationEventSummary& ev) {
+    std::string out = "{";
+    out += "\"total_emitted\":" + std::to_string(ev.total_emitted);
+    out += ",\"last_step_sequence\":" + std::to_string(ev.last_step_sequence);
+    out += ",\"last_step_count\":" + std::to_string(ev.last_step_count);
+    out += ",\"counts_by_kind\":{";
+    for (std::size_t k = 0u; k < kSimEventKindCount; ++k) {
+        if (k > 0u) {
+            out.push_back(',');
+        }
+        const auto kind = static_cast<SimPresentationEventKind>(k);
+        out += json_escape(sim_presentation_event_kind_name(kind)) + ":" + std::to_string(ev.counts_by_kind[k]);
+    }
+    out += "},\"recent\":[";
+    const std::size_t n = std::min<std::size_t>(ev.recent_count, kSimRecentSummaryCapacity);
+    for (std::size_t i = 0u; i < n; ++i) {
+        if (i > 0u) {
+            out.push_back(',');
+        }
+        const SimPresentationEvent& item = ev.recent[i];
+        out += "{";
+        out += "\"kind\":" + json_escape(sim_presentation_event_kind_name(item.kind));
+        out += ",\"team_side\":" + json_escape(sim_team_side_name(item.team_side));
+        out += ",\"actor_id\":" + std::to_string(item.actor_id);
+        out += ",\"source_phase_id\":" + std::to_string(item.source_phase_id);
+        out += ",\"step_sequence\":" + std::to_string(item.step_sequence);
+        out += ",\"norm_x\":" + format_double(item.norm_x);
+        out += ",\"norm_y\":" + format_double(item.norm_y);
+        out += ",\"canvas_x\":" + format_double(item.canvas_x);
+        out += ",\"canvas_y\":" + format_double(item.canvas_y);
+        out += ",\"vel_x\":" + format_double(item.vel_x);
+        out += ",\"vel_y\":" + format_double(item.vel_y);
+        out += ",\"intensity\":" + format_double(item.intensity);
+        out += "}";
+    }
+    out += "]}";
+    return out;
+}
+
 std::string serialize_hot_reload_result_json(const HotReloadResult& hr) {
     std::string out = "{";
     out += "\"reloaded\":" + std::string(hr.reloaded ? "true" : "false");
@@ -271,6 +322,8 @@ std::string serialize_telemetry_snapshot_json(
     snap += "}";
     snap += ",\"profiler\":" + serialize_profiler_telemetry(s.profiler);
     snap += ",\"hot_reload\":" + serialize_hot_reload_status(s.hot_reload);
+    snap += ",\"custom_shader\":" + serialize_custom_shader_status(s.custom_shader);
+    snap += ",\"recent_sim_events\":" + serialize_sim_events_summary(s.recent_sim_events);
     snap += "}";
     return snap;
 }
@@ -495,7 +548,9 @@ SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
     double fps,
     bool original_rules_locked,
     const FrameProfilerSnapshot* profiler,
-    const SupervisoryHotReloadStatus* hot_reload) {
+    const SupervisoryHotReloadStatus* hot_reload,
+    const SupervisoryCustomShaderStatus* custom_shader,
+    const SimPresentationEventSummary* sim_events) {
     SupervisoryTelemetrySnapshot snap;
     const FrameScratchTelemetry fs = frame_scratch.telemetry();
     snap.frame_index = fs.frame_index;
@@ -526,6 +581,12 @@ SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
     }
     if (hot_reload != nullptr) {
         snap.hot_reload = *hot_reload;
+    }
+    if (custom_shader != nullptr) {
+        snap.custom_shader = *custom_shader;
+    }
+    if (sim_events != nullptr) {
+        snap.recent_sim_events = *sim_events;
     }
     return snap;
 }
@@ -620,6 +681,23 @@ bool apply_supervisory_command(
                 cmd.boss_moment.target_entity,
                 true,
                 nullptr);
+        case SupervisoryCommandKind::set_custom_shader: {
+            std::string sandbox_err;
+            if (!validate_sandboxed_glsl_330_fragment_shader(cmd.custom_shader.source, sandbox_err)) {
+                return false;
+            }
+            if (backend != nullptr) {
+                std::string gl_err;
+                return backend->set_custom_fragment_shader(cmd.custom_shader.source, gl_err);
+            }
+            return true;
+        }
+        case SupervisoryCommandKind::clear_custom_shader:
+            if (backend != nullptr) {
+                backend->clear_custom_fragment_shader();
+                (void)backend->set_shader_preset(active_shader);
+            }
+            return true;
     }
     return false;
 }
@@ -806,6 +884,8 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         method == "trigger_weather" ||
         method == "trigger_particle_burst" ||
         method == "set_shader_preset" ||
+        method == "set_custom_shader" ||
+        method == "clear_custom_shader" ||
         method == "trigger_boss_moment";
 
     if (!is_mutation_method) {
@@ -980,6 +1060,101 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         return id_val != nullptr ? make_jsonrpc_result(id_val, "{\"accepted\":true}") : std::string{};
     }
 
+    if (method == "set_custom_shader") {
+        std::string shader_path;
+        std::string shader_source;
+        if (const ClassicJsonValue* path_val = params->find("path")) {
+            if (path_val->type != ClassicJsonType::string ||
+                path_val->string_value.empty() ||
+                contains_control_chars(path_val->string_value)) {
+                ++latest_telemetry.custom_shader.rollback_count;
+                latest_telemetry.custom_shader.validation_ok = false;
+                latest_telemetry.custom_shader.last_error = "Invalid custom shader path";
+                return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, latest_telemetry.custom_shader.last_error);
+            }
+            shader_path = path_val->string_value;
+        }
+        if (const ClassicJsonValue* src_val = params->find("source")) {
+            if (src_val->type != ClassicJsonType::string || src_val->string_value.empty()) {
+                ++latest_telemetry.custom_shader.rollback_count;
+                latest_telemetry.custom_shader.validation_ok = false;
+                latest_telemetry.custom_shader.last_error = "Custom shader source must be a non-empty string";
+                return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, latest_telemetry.custom_shader.last_error);
+            }
+            shader_source = src_val->string_value;
+        }
+        if (shader_source.empty()) {
+            if (shader_path.empty()) {
+                ++latest_telemetry.custom_shader.rollback_count;
+                latest_telemetry.custom_shader.validation_ok = false;
+                latest_telemetry.custom_shader.last_error = "set_custom_shader requires source or path";
+                return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, latest_telemetry.custom_shader.last_error);
+            }
+            std::error_code fs_ec;
+            const std::filesystem::path fs_path(shader_path);
+            if (!std::filesystem::is_regular_file(fs_path, fs_ec)) {
+                ++latest_telemetry.custom_shader.rollback_count;
+                latest_telemetry.custom_shader.validation_ok = false;
+                latest_telemetry.custom_shader.last_error = "Custom shader file does not exist: " + shader_path;
+                return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, latest_telemetry.custom_shader.last_error);
+            }
+            const auto sz = std::filesystem::file_size(fs_path, fs_ec);
+            if (fs_ec || sz == 0u || sz > 65536u) {
+                ++latest_telemetry.custom_shader.rollback_count;
+                latest_telemetry.custom_shader.validation_ok = false;
+                latest_telemetry.custom_shader.last_error = "Custom shader file size must be 1..65536 bytes";
+                return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, latest_telemetry.custom_shader.last_error);
+            }
+            std::ifstream in(fs_path, std::ios::binary);
+            if (!in.is_open()) {
+                ++latest_telemetry.custom_shader.rollback_count;
+                latest_telemetry.custom_shader.validation_ok = false;
+                latest_telemetry.custom_shader.last_error = "Failed to open custom shader file: " + shader_path;
+                return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, latest_telemetry.custom_shader.last_error);
+            }
+            shader_source.assign(
+                (std::istreambuf_iterator<char>(in)),
+                std::istreambuf_iterator<char>());
+        }
+        std::string sandbox_err;
+        if (!validate_sandboxed_glsl_330_fragment_shader(shader_source, sandbox_err)) {
+            ++latest_telemetry.custom_shader.rollback_count;
+            latest_telemetry.custom_shader.validation_ok = false;
+            latest_telemetry.custom_shader.last_error = sandbox_err;
+            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, sandbox_err);
+        }
+        const std::string display_path = shader_path.empty() ? std::string("<inline>") : shader_path;
+        latest_telemetry.custom_shader.active = true;
+        latest_telemetry.custom_shader.path = display_path;
+        latest_telemetry.custom_shader.validation_ok = true;
+        latest_telemetry.custom_shader.last_error.clear();
+
+        SupervisoryCommand cmd;
+        cmd.kind = SupervisoryCommandKind::set_custom_shader;
+        cmd.custom_shader.source = std::move(shader_source);
+        cmd.custom_shader.path = display_path;
+        pending_commands.push_back(std::move(cmd));
+        return id_val != nullptr
+            ? make_jsonrpc_result(
+                  id_val,
+                  "{\"accepted\":true,\"validation_ok\":true,\"path\":" + json_escape(display_path) + "}")
+            : std::string{};
+    }
+
+    if (method == "clear_custom_shader") {
+        latest_telemetry.custom_shader.active = false;
+        latest_telemetry.custom_shader.path.clear();
+        latest_telemetry.custom_shader.validation_ok = true;
+        latest_telemetry.custom_shader.last_error.clear();
+
+        SupervisoryCommand cmd;
+        cmd.kind = SupervisoryCommandKind::clear_custom_shader;
+        pending_commands.push_back(std::move(cmd));
+        return id_val != nullptr
+            ? make_jsonrpc_result(id_val, "{\"accepted\":true,\"cleared\":true}")
+            : std::string{};
+    }
+
     if (method == "trigger_boss_moment") {
         const ClassicJsonValue* arch_val = params->find("archetype");
         if (arch_val == nullptr || arch_val->type != ClassicJsonType::string) {
@@ -1129,6 +1304,10 @@ const HotReloadWatcher* SupervisoryBridge::hot_reload_watcher() const noexcept {
 void SupervisoryBridge::update_telemetry(const SupervisoryTelemetrySnapshot& snapshot) {
     impl_->latest_telemetry = snapshot;
     impl_->latest_telemetry.original_rules_locked = impl_->original_rules_locked;
+}
+
+SupervisoryCustomShaderStatus SupervisoryBridge::custom_shader_status() const {
+    return impl_->latest_telemetry.custom_shader;
 }
 
 std::string SupervisoryBridge::serialize_telemetry_json(

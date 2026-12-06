@@ -1,6 +1,7 @@
 #pragma once
 
 #include "captain/match_runtime.hpp"
+#include "captain/sim_presentation_events.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -20,6 +21,8 @@ inline constexpr EntityId kBallEntityId = 100u;
 inline constexpr EntityId kFieldPlayerEntityBase = 101u;
 inline constexpr EntityId kDynamicFxEntityBase = 1000u;
 inline constexpr EntityId kStadiumFloodlightEntityBase = 2000u;
+inline constexpr EntityId kSimEventSpotLightEntityBase = 50000u;
+inline constexpr EntityId kSimEventFlashPointLightEntityId = 50010u;
 inline constexpr std::size_t kMaxActivePresentationParticles = 1024u;
 inline constexpr std::size_t kMaxActiveShockwaveRings = 32u;
 
@@ -381,6 +384,11 @@ public:
     void sync_from_step_result(
         const MatchStepResult& result,
         float dt_sec,
+        bool allow_rebirth_fx);
+
+    void apply_sim_presentation_events(
+        const SimPresentationEvent* events,
+        std::size_t count,
         bool allow_rebirth_fx);
 
     void step_presentation(float dt_sec);

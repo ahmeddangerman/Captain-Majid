@@ -9,6 +9,7 @@
 #include "captain/memory_arena.hpp"
 #include "captain/presentation_ecs.hpp"
 #include "captain/render_backend.hpp"
+#include "captain/sim_presentation_events.hpp"
 #include "captain/supervisory_bridge.hpp"
 
 #include <cstddef>
@@ -157,6 +158,8 @@ public:
     const PresentationEcsWorld& ecs() const noexcept { return ecs_; }
     PresentationEcsWorld& ecs() noexcept { return ecs_; }
     const ClassicShaderPreset& active_shader() const noexcept { return active_shader_; }
+    const SimPresentationEventBus& sim_event_bus() const noexcept { return sim_event_bus_; }
+    const SupervisoryCustomShaderStatus& custom_shader_status() const noexcept { return custom_shader_status_; }
     SupervisoryBridge* supervisory_bridge() noexcept { return supervisory_.get(); }
     SupervisoryTelemetrySnapshot current_telemetry_snapshot() const;
 
@@ -171,6 +174,8 @@ private:
     std::optional<agy::BossMomentBannerText> active_boss_banner_{};
     FrameProfiler profiler_{};
     HotReloadWatcher hot_reload_watcher_{};
+    SimPresentationEventBus sim_event_bus_{};
+    SupervisoryCustomShaderStatus custom_shader_status_{};
     std::shared_ptr<const ValidatedModPackSnapshot> active_mod_snapshot_{};
     agy::ScriptHookRegistry hot_reloaded_boss_scripts_{};
     bool has_hot_reloaded_boss_scripts_ = false;
