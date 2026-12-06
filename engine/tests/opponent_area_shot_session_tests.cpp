@@ -1561,6 +1561,38 @@ void lifecycle_action4_empty_defenders_tolerates_stale_cursor_five() {
     validate_opponent_area_shot_session_continuation(out);
     (void)session_roundtrip(out);
 }
+void lifecycle_special_shot_intercept_enters_control_ready() {
+    auto s=lifecycle_attack_continuation(0);
+    s.phase=FieldSessionPhase::keeper_area_terminal_result;
+    s.action->menu_route=1;
+    s.recovery->attack_subtype=18;
+    s.current.field.selected_defenders=1;
+    s.scheduling->selected_ids={4,0,0,0,0};
+    s.area_defense->actions={2,255,255,255};s.area_defense->subtypes={0,0,0,0};
+    s.human_defense_choices->actions={2,255,255,255,0};s.human_defense_choices->subtypes={0,0,0,0,0};
+    s.area_defender_cursor=0;s.area_sequence_result=3;
+    s.recovery->opposing_player=4;s.keeper_menu_action=std::uint8_t{2};
+    s.area_contact=AreaContactContext{0,2,0,0,57,70,36,9,0,3,false};
+    s.special_move_context->prepared_strength32=std::uint16_t{57};
+    s.special_move_context->move_cost43f=std::uint16_t{70};
+    s.special_move_context->defense_effect445=std::uint8_t{0};
+    s.special_move_context->defense_subtype43e=std::uint8_t{0};
+    auto c=lifecycle_content();
+    c.experience=content().experience;
+    const auto intercepted=dispatch_opponent_area_shot(s,c,std::uint8_t{0}).state;
+    require(intercepted.phase==FieldSessionPhase::player_control &&
+        intercepted.current.field.side==0 && intercepted.current.field.ball_owner==4 &&
+        intercepted.recovery->attack_subtype==18,
+        "Special shot intercept lost player_control or retained attack_subtype");
+    const auto ready=prepare_opponent_area_shot_control(session_roundtrip(intercepted)).state;
+    require(ready.phase==FieldSessionPhase::control_ready && !ready.current.field.selected_defenders &&
+        ready.recovery->attack_subtype==18 && ready.keeper_area && ready.keeper_area->selection_counter==255,
+        "Special shot intercept control_ready lost valid continuation or keeper_area");
+    validate_opponent_area_shot_session_continuation(ready);
+    (void)session_roundtrip(ready);
+    auto bad_nonlife=ready;bad_nonlife.lifecycle.reset();bad_nonlife.keeper_menu_action.reset();
+    rejects([&]{validate_opponent_area_shot_session_continuation(bad_nonlife);});
+}
 }
 int main() {
     const std::pair<const char*,void(*)()> tests[]={
@@ -1613,7 +1645,8 @@ int main() {
         {"unopposed_opposing_player_21",lifecycle_unopposed_shot_preserves_retained_opposing_player_up_to_21},
         {"action4_keeper_goal_mouth_outlet",lifecycle_action4_keeper_catch_enters_goal_mouth_outlet_pending},
         {"wave2_cursor_race_elapsed_terminal",wave2_retained_special_cursor_race_elapsed_and_stale_terminal_cell},
-        {"action4_empty_stale_cursor",lifecycle_action4_empty_defenders_tolerates_stale_cursor_five}};
+        {"action4_empty_stale_cursor",lifecycle_action4_empty_defenders_tolerates_stale_cursor_five},
+        {"special_shot_intercept_control_ready",lifecycle_special_shot_intercept_enters_control_ready}};
     unsigned failed=0;for(const auto& test:tests)try{test.second();std::cout<<"PASS "<<test.first<<'\n';}
     catch(const std::exception& error){++failed;std::cerr<<"FAIL "<<test.first<<": "<<error.what()<<'\n';}
     return failed?1:0;

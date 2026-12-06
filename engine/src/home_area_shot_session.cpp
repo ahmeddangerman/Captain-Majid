@@ -105,47 +105,27 @@ bool is_home_area_shot_continuation_state(const PhaseSessionState& s) noexcept {
     if(s.lifecycle && s.action->action==4 && s.action->menu_route==2 && !s.current.field.side && !s.boundary_restart && s.area_defense &&
        (s.phase==P::area_action4_encounters_pending || s.phase==P::area_action4_control_pending))return true;
     if(!s.keeper_area || !s.human_defense_choices)return false;
-    if(s.action->action==1) {
-        if(s.phase==P::keeper_possession || s.phase==P::keeper_outlet_pending)return true;
-        if(!s.lifecycle)return false;
-        if(!s.current.field.side && s.action->menu_route==1 &&
-            (s.phase==P::ordinary_pass_flight_target || s.phase==P::attack_clock_added_time || s.phase==P::period_end))return true;
+    const auto act=s.action->action;
+    if(act==1 && (s.phase==P::keeper_possession || s.phase==P::keeper_outlet_pending))return true;
+    if(s.lifecycle && s.action->menu_route==1 && !s.current.field.side) {
+        if(act==1 && (s.phase==P::ordinary_pass_flight_target || s.phase==P::attack_clock_added_time || s.phase==P::period_end))return true;
+        if(act==4 && (s.phase==P::area_action4_encounters_pending || s.phase==P::area_action4_control_pending ||
+            s.phase==P::attack_clock_added_time || s.phase==P::period_end))return true;
+        if(act==5 && (s.phase==P::keeper_event_pending || s.phase==P::keeper_event_projection_pending ||
+            s.phase==P::keeper_event_projected || s.phase==P::attack_clock_added_time || s.phase==P::period_end))return true;
+    }
+    if(s.lifecycle && (act==1 || (s.action->menu_route==1 && (act==4 || act==5)))) {
         if(!s.area_contact)return false;
         switch(s.phase) {
         case P::ball_recovery:case P::player_control:case P::control_ready:case P::restart_area_entry:case P::boundary_restart:
         case P::keeper_area_prepared:case P::restart_possession_pending:case P::restart_control_entry:
         case P::capture_clearance_flight:case P::clearance_race_timeout:case P::clearance_recovery_ready:
         case P::selected_defense_animation:case P::field_restart_pending:return true;
+        case P::keeper_possession:return act==4 || act==5;
         default:return false;
         }
     }
-    if(s.lifecycle && s.action->menu_route==1 && s.action->action==4) {
-        if(!s.current.field.side &&
-           (s.phase==P::area_action4_encounters_pending || s.phase==P::area_action4_control_pending ||
-            s.phase==P::attack_clock_added_time || s.phase==P::period_end))return true;
-        if(!s.area_contact || !s.recovery || s.recovery->opposing_player<11)return false;
-        switch(s.phase) {
-        case P::ball_recovery:case P::player_control:case P::control_ready:case P::restart_area_entry:case P::boundary_restart:
-        case P::keeper_area_prepared:case P::restart_possession_pending:case P::restart_control_entry:
-        case P::capture_clearance_flight:case P::clearance_race_timeout:case P::clearance_recovery_ready:
-        case P::selected_defense_animation:case P::field_restart_pending:case P::keeper_possession:return true;
-        default:return false;
-        }
-    }
-    if(s.lifecycle && s.action->menu_route==1 && s.action->action==5) {
-        if(!s.current.field.side &&
-           (s.phase==P::keeper_event_pending || s.phase==P::keeper_event_projection_pending ||
-            s.phase==P::keeper_event_projected || s.phase==P::attack_clock_added_time || s.phase==P::period_end))return true;
-        if(!s.area_contact || !s.recovery || s.recovery->opposing_player<11)return false;
-        switch(s.phase) {
-        case P::ball_recovery:case P::player_control:case P::control_ready:case P::restart_area_entry:case P::boundary_restart:
-        case P::keeper_area_prepared:case P::restart_possession_pending:case P::restart_control_entry:
-        case P::capture_clearance_flight:case P::clearance_race_timeout:case P::clearance_recovery_ready:
-        case P::selected_defense_animation:case P::field_restart_pending:case P::keeper_possession:return true;
-        default:return false;
-        }
-    }
-    if(s.action->action)return false;
+    if(act)return false;
     switch(s.phase) {
     case P::period_end:case P::attack_clock_added_time:case P::ball_recovery:case P::player_control:case P::control_ready:
     case P::restart_area_entry:case P::boundary_restart:

@@ -1263,6 +1263,33 @@ void action5_keeper_catch_terminal_preserves_continuation_and_roundtrips() {
     auto bad=caught;bad.current.field.ball_owner=12;
     rejects([&]{validate_home_area_shot_continuation_state(bad);});
 }
+void nonshot_area_intercept_enters_general_control_without_orphaning_keeper_area() {
+    for(const std::uint8_t act:{std::uint8_t{1},std::uint8_t{4},std::uint8_t{5}}) {
+        auto s=pass_terminal(3,15,2);
+        s.scheduling->selected_ids={13,15,0,0,0};
+        s.action->action=act;s.action->menu_route=1;
+        if(act!=1)s.area_ai_target.reset();
+        s.recovery->attack_subtype=static_cast<std::uint8_t>(act==5?128:0);
+        const auto intercepted=dispatch_home_area_shot(s,dispatch_content()).state;
+        require(intercepted.phase==FieldSessionPhase::player_control &&
+            intercepted.current.field.side==11 && intercepted.current.field.ball_owner==15 &&
+            intercepted.action->action==act && intercepted.keeper_area &&
+            intercepted.keeper_area->selection_counter==255,
+            "Non-shot area intercept lost player_control continuation");
+        auto bad_entry=intercepted;bad_entry.recovery->opposing_player=0;
+        rejects([&]{validate_home_area_shot_continuation_state(bad_entry);});
+        const auto setup=prepare_home_area_shot_control(roundtrip(intercepted));
+        const auto& ready=setup.state;
+        require(ready.phase==FieldSessionPhase::control_ready &&
+            ready.current.field.side==11 && ready.current.field.ball_owner==15 &&
+            !ready.current.field.selected_defenders && ready.recovery->opposing_player==0 &&
+            !ready.recovery->ball_variant && ready.keeper_area && ready.keeper_area->selection_counter==255,
+            "Non-shot area intercept control setup lost valid continuation or keeper_area");
+        validate_phase_session(ready);
+        (void)roundtrip(ready);
+        rejects([&]{(void)prepare_home_area_shot_control(ready);});
+    }
+}
 }
 int main() {
     const std::pair<const char*,void(*)()> tests[]={
@@ -1317,7 +1344,8 @@ int main() {
         {"lifecycle_retained_5fe",lifecycle_home_area_shot_preserves_retained_5fe_cell_across_prefix},
         {"unopposed_keeper_overflow",unopposed_retained_keeper_actions_seven_to_nine},
         {"away_goal_mouth_outlet",away_keeper_goal_mouth_outlet_position},
-        {"action5_keeper_catch_terminal",action5_keeper_catch_terminal_preserves_continuation_and_roundtrips}};
+        {"action5_keeper_catch_terminal",action5_keeper_catch_terminal_preserves_continuation_and_roundtrips},
+        {"nonshot_area_intercept_control",nonshot_area_intercept_enters_general_control_without_orphaning_keeper_area}};
     unsigned failed=0;for(const auto& test:tests)try{test.second();std::cout<<"PASS "<<test.first<<'\n';}
         catch(const std::exception& e){++failed;std::cerr<<"FAIL "<<test.first<<": "<<e.what()<<'\n';}
     return failed?1:0;

@@ -338,7 +338,8 @@ void validate_opponent_area_shot_session_continuation(const PhaseSessionState& s
                 if(f.selected_defenders || s.recovery->ball_variant || s.control->decision_timer>10 ||
                     field_cell_at(f.ball_x,f.ball_y)!=f.ball_cell || (owner.x>>8)!=f.ball_x || (owner.y>>8)!=f.ball_y)invalid();
             } else if((p==P::restart_possession_pending || p==P::restart_control_entry) && in_field_goal_area(f.ball_x,f.ball_y))invalid();
-            if(!s.clearance_race && !(s.lifecycle && (race_setup || timeout)) && s.recovery->attack_subtype)invalid();
+            if(!s.clearance_race && !(s.lifecycle && (race_setup || timeout ||
+                (p==P::control_ready && s.area_contact->result==3))) && s.recovery->attack_subtype)invalid();
         }
         std::array<bool,22> used{};
         for(unsigned i=0;i<s.scheduling->selected_ids.size();++i) {

@@ -255,6 +255,19 @@ void inactive_special_cursor_625_and_free_pass_result_three_normalize_cleanly() 
         for(const std::uint8_t cursor:{std::uint8_t{1},std::uint8_t{8},std::uint8_t{64},std::uint8_t{65}}) {
             auto s=fixture(side);s.area_special_cursor=cursor;
             validate_phase_session(s);
+            auto contact=s;contact.phase=FieldSessionPhase::field_contact_pending;
+            contact.action->action=6;contact.action->menu_route=0;
+            contact.current.clock.script_flags=0;contact.current.clock.ball_mode=0;
+            contact.keeper_area.reset();contact.area_defense.reset();
+            contact.area_ai_target.reset();contact.keeper_menu_action.reset();
+            require(is_retained_defense_action_inactive(contact),
+                "Inactive $0625 on field_contact_pending action6 lost inactive defense provenance");
+            auto runtime=std::make_unique<MatchRuntimeState>();
+            runtime->session=contact;runtime->mode=MatchTimingMode::provisional_demo;
+            runtime->demo_rng=1u;runtime->last_sequence=10;runtime->retained_defense_action=std::uint8_t{2};
+            validate_match_runtime(*runtime);
+            runtime->session.keeper_menu_action=std::uint8_t{3};
+            rejects([&]{validate_match_runtime(*runtime);});
             auto bad_opt=s;bad_opt.area_special_option=std::uint8_t{0};
             rejects([&]{validate_phase_session(bad_opt);});
         }

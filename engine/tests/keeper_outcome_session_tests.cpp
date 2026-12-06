@@ -606,6 +606,37 @@ void lifecycle_retained_0625_and_stunned_cached_setup() {
     require(decided.phase==FieldSessionPhase::stunned_keeper_decided,"Stunned keeper cached_setup failed validation");
     roundtrip(decided);
 }
+void post_rebound_simultaneous_xy_oob_prefers_corner_or_goalkick_and_clears_stun() {
+    auto c_ptr = std::make_unique<ShotContent>(outcome_content());
+    auto s_ptr = std::make_unique<PhaseSessionState>(decision(0, 2, 0));
+    *s_ptr = acknowledge_session_keeper_outcome(*s_ptr, {255, 255, 2}, *c_ptr, std::nullopt).state;
+    require(s_ptr->phase == FieldSessionPhase::ball_recovery, "Rebound outcome did not enter ball_recovery");
+    // Place near top-right corner so both X (>=208) and Y (<80) jitter out of bounds simultaneously:
+    // $8CA4 must route to corner/goal_kick (X check precedes Y throw-in) and $CF4F must clear all statuses & penalties.
+    auto& f = s_ptr->current.field;
+    f.ball_x = 204;
+    f.ball_y = 84;
+    f.ball_cell = field_cell_at(204, 84);
+    f.random_first = 131;  // -24 Y -> 60 (<80)
+    f.random_second = 3;   // +24 X -> 228 (>=208)
+    s_ptr->ball_trajectory->x = static_cast<std::uint16_t>(204u << 8);
+    s_ptr->ball_trajectory->y = static_cast<std::uint16_t>(84u << 8);
+    for (auto& m : f.motion) m.status = 3;
+    f.keepers[0].stun = 4; f.keepers[0].penalty = 55;
+    f.keepers[1].stun = 5; f.keepers[1].penalty = 70;
+    const auto out = advance_session_keeper_recovery(*s_ptr, *c_ptr, 0);
+    require(out.restart && *out.restart == BoundaryRestartKind::corner,
+        "Simultaneous X+Y out-of-bounds post rebound failed to prefer corner over throw_in");
+    const auto& rf = out.recovery.state.current.field;
+    require(rf.ball_x == 228 && rf.ball_y == 60, "Simultaneous OOB rebound produced wrong jittered coords");
+    require(rf.keepers[0].stun == 0 && rf.keepers[0].penalty == 0 &&
+            rf.keepers[1].stun == 0 && rf.keepers[1].penalty == 0,
+        "OOB post rebound failed to clear keeper stun/penalty via $CF4F");
+    for (const auto& m : rf.motion) {
+        require(m.status == 0, "OOB post rebound failed to clear player motion status via $CF4F");
+    }
+    roundtrip(out.recovery.state);
+}
 }
 
 int main(int argc, char** argv) {
@@ -626,6 +657,7 @@ int main(int argc, char** argv) {
         lifecycle_home_area_shot_flight_retires_61a_without_duplicate_error();
         action2_side0_and_stunned_outlet_checks();
         lifecycle_retained_0625_and_stunned_cached_setup();
+        post_rebound_simultaneous_xy_oob_prefers_corner_or_goalkick_and_clears_stun();
         std::cout << "General keeper outcome checks passed\n";
         return 0;
     } catch (const std::exception& error) {

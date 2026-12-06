@@ -1249,6 +1249,19 @@ PhaseSessionState strip_retired_restart_control_bytes(const PhaseSessionState& s
  if(!keep_one_two_target)active.area_special_cursor=0;
  return active;
 }
+bool inactive_special_cursor_state(const PhaseSessionState& s) noexcept {
+    return s.lifecycle && s.area_special_cursor &&
+        (s.area_special_cursor<=8 || s.area_special_cursor==64 || s.area_special_cursor==65) &&
+        !s.area_special_pressed && !s.area_special_option && !s.area_special_decision;
+}
+bool is_normalized_saved_classic_control(const PhaseSessionState& s) noexcept {
+    if(is_saved_classic_control(s))return true;
+    if(!inactive_special_cursor_state(s) || !s.action || s.action->action>6 ||
+       is_home_area_shot_continuation_state(s) || is_opponent_area_shot_session_continuation(s))
+        return false;
+    auto normalized=s;normalized.area_special_cursor=0;
+    return is_saved_classic_control(normalized);
+}
 }
 bool is_retained_defense_action_inactive(const PhaseSessionState& s) noexcept {
  if(is_saved_classic_direct_keeper(s))return true;
@@ -1256,7 +1269,7 @@ bool is_retained_defense_action_inactive(const PhaseSessionState& s) noexcept {
  if(inactive_classic_choices_on_return(s))return true;
  if(is_saved_classic_field_pass(s))return true;
  if(is_classic_keeper_control(s))return true;
- if(is_saved_classic_control(s))return true;
+ if(is_normalized_saved_classic_control(s))return true;
  if(is_classic_area_dribble_control(s))return true;
  if(is_classic_keeper_event_recovery(s))return true;
  if(is_classic_keeper_event_tail(s) && !s.area_contact)return true;
@@ -1390,13 +1403,8 @@ void validate_phase_session(const PhaseSessionState& state) {
     if(is_saved_classic_direct_keeper(state)){validate_saved_classic_direct_keeper(state);return;}
     if(is_classic_direct_keeper_result(state)){validate_classic_direct_keeper_result(state);return;}
     if(is_classic_area_dribble_control(state)){validate_classic_area_dribble_control(state);return;}
-    const auto inactive_special_cursor=[](const PhaseSessionState& s) noexcept {
-        return s.lifecycle && s.area_special_cursor &&
-            (s.area_special_cursor<=8 || s.area_special_cursor==64 || s.area_special_cursor==65) &&
-            !s.area_special_pressed && !s.area_special_option && !s.area_special_decision;
-    };
     if(is_saved_classic_control(state)){validate_saved_classic_control(state);return;}
-    if(inactive_special_cursor(state) && state.action && state.action->action<=6 &&
+    if(inactive_special_cursor_state(state) && state.action && state.action->action<=6 &&
        !is_home_area_shot_continuation_state(state) && !is_opponent_area_shot_session_continuation(state)) {
         // $D9DC / $D862 leave $0625 physically in RAM across return to control.
         auto normalized=state;normalized.area_special_cursor=0;
@@ -1463,10 +1471,10 @@ void validate_phase_session(const PhaseSessionState& state) {
     if(is_saved_classic_away_area_menu(state)){
         if(state.special_move_context && state.special_move_context->menu) {
             auto outer=state;outer.special_move_context->menu.reset();outer.special_move_context->prepared_strength32.reset();
-            if(inactive_special_cursor(outer))outer.area_special_cursor=0;
+            if(inactive_special_cursor_state(outer))outer.area_special_cursor=0;
             validate_saved_classic_away_area_menu(outer);return;
         }
-        if(inactive_special_cursor(state)) {
+        if(inactive_special_cursor_state(state)) {
             auto normalized=state;normalized.area_special_cursor=0;validate_saved_classic_away_area_menu(normalized);return;
         }
         validate_saved_classic_away_area_menu(state);return;

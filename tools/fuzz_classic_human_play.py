@@ -17,6 +17,7 @@ drives live Classic lifecycle matches across all 34 stages and human policies:
  10: special_moves_tactics   (heavy Tiger/Drive/Twin/specials + defense specials + tactical subs)
  11: adversarial_oscillation (rapid A/B special-menu & target confirm/cancel oscillations + tactics)
  12: socd_multi_chord        (opposing L+R / U+D SOCD + Start+Select+A+B chords across field, specials, tactics & PK)
+ 13: rapid_pause_tactics_subs (mid-duel pause/unpause cadence, live tactical swaps, bench subs & mixed aerial+SOCD pressure)
 
 Modes (--mode):
   - full-match              : Deep play (e.g. --steps 15000) reaching 521 match_result_pending across 1..34
@@ -142,6 +143,7 @@ const char* policy_name(int idx) {
         case 10: return "special_moves_tactics";
         case 11: return "adversarial_oscillation";
         case 12: return "socd_multi_chord";
+        case 13: return "rapid_pause_tactics_subs";
         default: return "unknown";
     }
 }
@@ -638,6 +640,10 @@ std::uint8_t choose_policy_button(
 
     // Human attack or direct-keeper action menu
     if (p == FieldSessionPhase::human_action_menu) {
+        if (policy == 13 && (step_idx % 9u) == 3u) {
+            if (totals) ++totals->socd_chord_inputs;
+            return static_cast<std::uint8_t>((step_idx % 18u) == 3u ? 0x20u : 0x30u); // Start/Select pause cadence
+        }
         const auto view = match_action_menu_view(s, content);
         if (view) {
             if (view->kind == ClassicActionMenuKind::area_keeper_defense || f.side == 11u) {
@@ -677,14 +683,15 @@ std::uint8_t choose_policy_button(
                 desired = ((f.ball_x >= 176u || (s.recovery && s.recovery->ball_variant != 0u)) &&
                            (r % 4u) != 0u && carrier_stamina >= 120u) ? 0u : 1u;
             }
-            else if (policy == 10 || policy == 11 || policy == 12) {
-                if (policy == 12 && (step_idx % 5u) == 0u) {
+            else if (policy == 10 || policy == 11 || policy == 12 || policy == 13) {
+                if ((policy == 12 || policy == 13) && (step_idx % 5u) == 0u) {
                     if (totals) ++totals->socd_chord_inputs;
                     return static_cast<std::uint8_t>((step_idx % 10u) == 0u ? 0xF3u : 0xCCu);
                 }
                 if (policy == 11 && adv && adv->menu_cancels > 0u && adv->menu_cancels < 2u) {
                     desired = adv->desired_attack;
-                } else if (f.ball_x >= 176u && (r % 4u) != 0u && carrier_stamina >= 120u) desired = 0u;
+                } else if ((f.ball_x >= 176u || (policy == 13 && s.recovery && s.recovery->ball_variant != 0u)) &&
+                           (r % 4u) != 0u && carrier_stamina >= 120u) desired = 0u;
                 else desired = static_cast<std::uint8_t>((carrier_stamina < 120u && (r % 4u) == 0u) ? 1u : (r % 4u));
             }
             else desired = static_cast<std::uint8_t>(r % 4u);
@@ -743,14 +750,14 @@ std::uint8_t choose_policy_button(
         if ((policy == 10 || policy == 11) && f.ball_x >= 112u && (step_idx % 20u) == 10u) {
             return 64u;
         }
-        if (policy == 12) {
+        if (policy == 12 || policy == 13) {
             if ((step_idx % 4u) == 2u) {
-                static constexpr std::array<std::uint8_t, 6> socd_chords{
-                    0x03u, 0x0Cu, 0x0Fu, 0xF0u, 0xF3u, 0xFFu};
+                static constexpr std::array<std::uint8_t, 8> socd_chords{
+                    0x03u, 0x0Cu, 0x0Fu, 0x30u, 0x20u, 0xF0u, 0xF3u, 0xFFu};
                 if (totals) ++totals->socd_chord_inputs;
                 return socd_chords[(r + step_idx) % socd_chords.size()];
             }
-            if (f.ball_x >= 136u && (step_idx % 12u) == 6u) {
+            if (f.ball_x >= 132u && (step_idx % 10u) == 5u) {
                 return 64u;
             }
         }
@@ -1245,8 +1252,8 @@ void apply_halftime_tactics_and_subs(
                     if ((policy != 10 && policy != 11) || bench.substitutions_used >= 2u) break;
                 }
             }
-            // Also test GK bench sub on policies 10 & 11
-            if ((policy == 10 || policy == 11) && is_classic_bench_slot_eligible(bench, 0u, 8u)) {
+            // Also test GK bench sub on policies 10, 11 & 13
+            if ((policy == 10 || policy == 11 || policy == 13) && is_classic_bench_slot_eligible(bench, 0u, 8u)) {
                 const auto sub = substitute_classic_bench_player(rt.session.current.field, bench, 0u, 8u);
                 if (sub.field.roster[0].type != sub.incoming_type ||
                     sub.field.roster[0].stamina != sub.incoming_stamina ||
@@ -1574,8 +1581,41 @@ void run_single_episode(
             ++totals.halftimes;
             if (!counted_halftime) { counted_halftime = true; ++totals.episodes_halftime; }
             did_halftime_sub = true;
-            if (policy == 7 || policy == 10 || policy == 11 || policy == 12) {
+            if (policy == 7 || policy == 10 || policy == 11 || policy == 12 || policy == 13) {
                 apply_halftime_tactics_and_subs(*rt, policy, static_cast<std::uint8_t>(step_i + seed), totals, exceptions);
+            }
+        }
+
+        if (policy == 13 && step_i > 0 && (step_i % 130) == 65 &&
+            (!rt->session.special_move_context || !rt->session.special_move_context->menu) &&
+            (rt->session.phase == FieldSessionPhase::control_ready ||
+             rt->session.phase == FieldSessionPhase::player_control ||
+             rt->session.phase == FieldSessionPhase::human_action_menu ||
+             rt->session.phase == FieldSessionPhase::restart_options)) {
+            try {
+                auto shape = rt->session.current.field.teams[0];
+                shape.formation = static_cast<std::uint8_t>((shape.formation + 1u + ((step_i >> 4) & 1u)) % 4u);
+                shape.defense_tactic = static_cast<std::uint8_t>((shape.defense_tactic + 1u) % 3u);
+                rt->session.current.field = apply_classic_team_tactics(rt->session.current.field, 0u, shape);
+                ++totals.tactics_changed;
+
+                const std::uint8_t owner = rt->session.current.field.ball_owner;
+                const std::uint8_t ctrl = rt->session.control ? rt->session.control->controlled_player : std::uint8_t{0};
+                std::uint8_t slot_a = 0u, slot_b = 0u;
+                for (std::uint8_t cand = 1u; cand <= 10u; ++cand) {
+                    if (cand == owner || cand == ctrl) continue;
+                    if (!slot_a) slot_a = cand;
+                    else { slot_b = cand; break; }
+                }
+                if (slot_a && slot_b) {
+                    rt->session.current.field = swap_classic_active_outfield_slots(
+                        rt->session.current.field, slot_a, slot_b, false);
+                    ++totals.slot_swaps_applied;
+                }
+                validate_phase_session(rt->session);
+            } catch (const std::exception& ex) {
+                ++exceptions[std::string("live_pause_tactics: ") + ex.what()];
+                break;
             }
         }
 
@@ -1583,7 +1623,7 @@ void run_single_episode(
             try {
                 auto shape = rt.get()->session.current.field.teams[0];
                 shape.defense_tactic = static_cast<std::uint8_t>((shape.defense_tactic + 1u) % 3u);
-                if (policy == 10 || policy == 11 || policy == 12) {
+                if (policy == 10 || policy == 11 || policy == 12 || policy == 13) {
                     shape.formation = static_cast<std::uint8_t>((shape.formation + 1u) % 4u);
                 }
                 rt->session = complete_classic_restart_tactics(rt->session, shape, false);
@@ -2027,7 +2067,7 @@ int main(int argc, char** argv) try {
     std::vector<int> stages;
     int max_steps = 2500;
     int num_seeds = 3;
-    std::vector<int> policies = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12};
+    std::vector<int> policies = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13};
     bool verify_saves = false;
     int save_interval = 250;
 
@@ -2510,7 +2550,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--stages", default="1-34", help="Stage range/list 1..34 (default: 1-34)")
     parser.add_argument("--steps", type=int, default=2500, help="Max steps per episode (default: 2500)")
     parser.add_argument("--seeds", type=int, default=4, help="Seeds per (stage, policy) (default: 4)")
-    parser.add_argument("--policies", default="0,1,2,3,4,5,6,7,8,9,10,12", help="Comma-separated policy IDs 0..12")
+    parser.add_argument("--policies", default="0,1,2,3,4,5,6,7,8,9,10,12,13", help="Comma-separated policy IDs 0..13")
     parser.add_argument("--verify-saves", action="store_true", help="Verify CMJMATCH + CMJSESSION binary save/resume determinism mid-match")
     parser.add_argument("--save-interval", type=int, default=250, help="Step interval for periodic save/resume checks")
     parser.add_argument("--offline", action="store_true", help="Skip external 6502 ROM differential subprocess checks")
@@ -2645,6 +2685,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "check_keeper_and_special_power_original.py",
             "check_ai_and_outlet_original.py",
             "check_tactics_and_formations_original.py",
+            "check_collisions_and_stuns_original.py",
         ):
             rom_diff_script = repo_root / "tools" / script_name
             if rom_diff_script.is_file():

@@ -12,9 +12,12 @@
 #include "captain/field_defender_preparation.hpp"
 #include "captain/player_movement.hpp"
 #include "captain/match_clock.hpp"
+#include "captain/field_interruption.hpp"
+#include "captain/keeper_outcome_session.hpp"
 
 #include <array>
 #include <charconv>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 
@@ -252,6 +255,109 @@ bool research_output(const std::string& command, std::istringstream& stream, std
                 static_cast<std::uint8_t>(v[4])});
             output = format_fields(std::array<unsigned, 3>{static_cast<unsigned>(r.route),
                 r.possession_side, r.ball_owner});
+            return true;
+        } catch (const std::invalid_argument&) { return false; }
+    }
+    if (command == "fieldinterruption") {
+        std::array<std::uint32_t, 32> v{};
+        if (!read_fields(stream, v)) return false;
+        captain::FieldInterruptionInput input{};
+        input.result_code = static_cast<std::uint8_t>(v[0]);
+        input.selected_defenders = static_cast<std::uint8_t>(v[1]);
+        input.defender_id = static_cast<std::uint8_t>(v[2]);
+        input.defense_action = static_cast<std::uint8_t>(v[3]);
+        input.possession_side = static_cast<std::uint8_t>(v[4]);
+        input.ball_x = static_cast<std::uint8_t>(v[5]);
+        input.ball_y = static_cast<std::uint8_t>(v[6]);
+        input.random_first = static_cast<std::uint8_t>(v[7]);
+        for (std::size_t i = 0; i < 22u; ++i) {
+            input.state.status[i] = static_cast<std::uint8_t>(v[8u + i]);
+        }
+        input.state.keeper_penalties[0] = static_cast<std::uint8_t>(v[30]);
+        input.state.keeper_penalties[1] = static_cast<std::uint8_t>(v[31]);
+        try {
+            const auto r = captain::resolve_field_interruption(input);
+            std::array<unsigned, 29> out{};
+            out[0] = r.result_code;
+            out[1] = r.triggered ? 1u : 0u;
+            out[2] = r.restart.has_value() ? 1u : 0u;
+            out[3] = r.restart ? static_cast<unsigned>(r.restart->route) : 255u;
+            out[4] = r.restart ? r.restart->situation : 255u;
+            for (std::size_t i = 0; i < 22u; ++i) out[5u + i] = r.state.status[i];
+            out[27] = r.state.keeper_penalties[0];
+            out[28] = r.state.keeper_penalties[1];
+            output = format_fields(out);
+            return true;
+        } catch (const std::invalid_argument&) { return false; }
+    }
+    if (command == "reboundboundary") {
+        std::array<std::uint32_t, 34> v{};
+        if (!read_fields(stream, v)) return false;
+        const auto side = static_cast<std::uint8_t>(v[0]);
+        const auto owner = static_cast<std::uint8_t>(v[1]);
+        const auto ball_x = static_cast<std::uint8_t>(v[2]);
+        const auto ball_y = static_cast<std::uint8_t>(v[3]);
+        if (ball_x < 48 || ball_x >= 208 || ball_y < 80 || ball_y >= 176) return false;
+        auto state = std::make_unique<captain::PhaseSessionState>();
+        state->phase = captain::FieldSessionPhase::ball_recovery;
+        state->action = captain::ActionContext{};
+        state->control = captain::ControlContext{};
+        state->control->controlled_player = 1;
+        state->scheduling = captain::SchedulingContext{};
+        state->experience = captain::ExperienceState{};
+        state->recovery = captain::RecoveryContext{
+            static_cast<std::uint8_t>(v[6]), 0, static_cast<std::uint8_t>(v[7]), 0, 0, 0};
+        auto& f = state->current.field;
+        f.side = side;
+        f.ball_owner = owner;
+        f.ball_x = ball_x;
+        f.ball_y = ball_y;
+        f.ball_cell = captain::field_cell_at(ball_x, ball_y);
+        f.random_first = static_cast<std::uint8_t>(v[4]);
+        f.random_second = static_cast<std::uint8_t>(v[5]);
+        f.keepers[0] = {0, 0, static_cast<std::uint8_t>(v[9]), static_cast<std::uint8_t>(v[8])};
+        f.keepers[1] = {0, 0, static_cast<std::uint8_t>(v[11]), static_cast<std::uint8_t>(v[10])};
+        for (auto& p : f.roster) p = {1, 0, 379};
+        for (std::size_t idx = 0; idx < f.motion.size(); ++idx) {
+            const std::uint8_t pid = static_cast<std::uint8_t>(idx < 10u ? idx + 1u : idx + 2u);
+            const std::uint16_t px = static_cast<std::uint16_t>((pid < 11u ? 100u : 156u) << 8u);
+            const std::uint16_t py = static_cast<std::uint16_t>(124u << 8u);
+            f.motion[idx] = {px, py, 0, static_cast<std::uint8_t>(v[12u + pid])};
+        }
+        state->ball_trajectory = captain::BallTrajectoryContext{
+            static_cast<std::uint16_t>(unsigned(ball_x) << 8u),
+            static_cast<std::uint16_t>(unsigned(ball_y) << 8u),
+            0, 0, 0, 0};
+        auto content = std::make_unique<captain::ShotContent>();
+        content->field_players.ordinary.fill(0);
+        content->movement = captain::FieldPhaseContent{};
+        content->movement->profiles.speeds.push_back({0, 0});
+        content->movement->geometry.direction_thresholds.fill(65535);
+        for (auto& row : content->movement->targets.on_ball) row.fill(240);
+        for (auto& row : content->movement->targets.off_ball) row.fill(240);
+        try {
+            const auto r = captain::advance_session_keeper_recovery(*state, *content, 0);
+            const auto& rf = r.recovery.state.current.field;
+            std::array<unsigned, 34> out{};
+            out[0] = r.restart.has_value() ? 1u : 0u;
+            out[1] = r.restart ? static_cast<unsigned>(*r.restart) : 255u;
+            out[2] = rf.ball_x;
+            out[3] = rf.ball_y;
+            out[4] = r.recovery.state.recovery->x_jitter_control;
+            out[5] = r.recovery.special_owner_cleared ? 1u : 0u;
+            out[6] = rf.side;
+            out[7] = rf.ball_owner;
+            out[8] = rf.keepers[0].stun;
+            out[9] = rf.keepers[0].penalty;
+            out[10] = rf.keepers[1].stun;
+            out[11] = rf.keepers[1].penalty;
+            for (std::size_t idx = 0; idx < rf.motion.size(); ++idx) {
+                const std::uint8_t pid = static_cast<std::uint8_t>(idx < 10u ? idx + 1u : idx + 2u);
+                out[12u + pid] = rf.motion[idx].status;
+            }
+            out[12u + 0u] = rf.keepers[0].stun;
+            out[12u + 11u] = rf.keepers[1].stun;
+            output = format_fields(out);
             return true;
         } catch (const std::invalid_argument&) { return false; }
     }
