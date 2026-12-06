@@ -12,6 +12,7 @@
 #include "captain/classic_agy_shader_presets.hpp"
 #include "captain/classic_agy_tactics.hpp"
 #include "captain/classic_campaign.hpp"
+#include "captain/classic_fixture_content.hpp"
 #include "captain/classic_localization.hpp"
 #include "captain/classic_original_password.hpp"
 #include "captain/classic_roster_setup.hpp"
@@ -317,6 +318,28 @@ inline bool classic_parse_password_input_partial(
         out_symbols.push_back(static_cast<std::uint8_t>(pos));
     }
     return true;
+}
+
+inline std::string classic_format_password_ascii(const ClassicOriginalPasswordSymbols& symbols) {
+    static constexpr std::string_view kAlphabet =
+        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+/";
+    std::string out;
+    out.reserve(18u);
+    for (const std::uint8_t s : symbols) {
+        out.push_back(kAlphabet[static_cast<std::size_t>(s & 63u)]);
+    }
+    return out;
+}
+
+inline void classic_backspace_password_symbols(
+    ClassicOriginalPasswordSymbols& symbols,
+    std::uint8_t& caret) noexcept {
+    std::size_t slot = static_cast<std::size_t>(caret % 18u);
+    if (symbols[slot] == 0u) {
+        slot = (slot + 17u) % 18u;
+        caret = static_cast<std::uint8_t>(slot);
+    }
+    symbols[slot] = 0u;
 }
 
 inline void classic_step_password_text_slot(
@@ -992,6 +1015,9 @@ public:
     std::wstring scrubber_line_text(ClassicLanguage lang, std::size_t bar_slots = 28u) const;
     std::wstring frame_detail_text(ClassicLanguage lang) const;
     std::wstring controls_hint_text(ClassicLanguage lang) const;
+    std::size_t goal_bookmark_count() const noexcept;
+    bool jump_goal_bookmark(int dir, ClassicLanguage lang) noexcept;
+    std::wstring localized_rate_label(ClassicLanguage lang) const;
 
 private:
     agy::ReplayPlaybackController controller_{};
@@ -3997,6 +4023,121 @@ public:
         trigger_action_toast(ClassicEventToastKind::replay_speed, std::move(msg));
     }
 
+    enum class PasswordFeedbackKind : std::uint8_t {
+        applied_ok = 0u,
+        invalid_checksum = 1u,
+        incomplete_or_missing_provider = 2u,
+        copied_ok = 3u,
+        pasted_ok = 4u,
+        clipboard_invalid = 5u
+    };
+
+    static std::wstring password_feedback_message(
+        PasswordFeedbackKind kind,
+        std::optional<std::uint8_t> stage0,
+        ClassicLanguage lang) {
+        const bool rtl = is_classic_rtl(lang);
+        switch (kind) {
+        case PasswordFeedbackKind::applied_ok: {
+            const unsigned stg1 = stage0 ? (static_cast<unsigned>(std::min<std::uint8_t>(*stage0, 33u)) + 1u) : 1u;
+            const std::wstring raw = std::to_wstring(stg1);
+            const std::wstring wnum = rtl ? (L"\u202A" + raw + L"\u202C") : raw;
+            switch (lang) {
+            case ClassicLanguage::arabic:
+                return L"\u062A\u0645 \u062A\u0637\u0628\u064A\u0642 \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u00B7 \u0627\u0644\u0645\u0631\u062D\u0644\u0629 " + wnum;
+            case ClassicLanguage::japanese:
+                return L"\u30D1\u30B9\u30EF\u30FC\u30C9\u9069\u7528 \u00B7 \u30B9\u30C6\u30FC\u30B8 " + wnum;
+            case ClassicLanguage::english:
+            default:
+                return L"Password applied \u00B7 Stage " + wnum;
+            }
+        }
+        case PasswordFeedbackKind::invalid_checksum:
+            return std::wstring(extras_pick(
+                lang,
+                L"Invalid password checksum",
+                L"\u062A\u062D\u0642\u0642 \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D",
+                L"\u30D1\u30B9\u30EF\u30FC\u30C9\u306E\u30C1\u30A7\u30C3\u30AF\u30B5\u30E0\u304C\u7121\u52B9\u3067\u3059"));
+        case PasswordFeedbackKind::incomplete_or_missing_provider:
+            return std::wstring(extras_pick(
+                lang,
+                L"Enter 18 symbols or load CMJPWD01",
+                L"\u0623\u062F\u062E\u0644 \u202A18\u202C \u0631\u0645\u0632\u0627\u064B \u0635\u0627\u0644\u062D\u0627\u064B \u0623\u0648 \u062D\u0645\u0651\u0644 \u0645\u0644\u0641 \u0627\u0644\u062A\u062D\u0642\u0642",
+                L"18\u6587\u5B57\u306E\u5165\u529B\u307E\u305F\u306F CMJPWD01 \u304C\u5FC5\u8981\u3067\u3059"));
+        case PasswordFeedbackKind::copied_ok:
+            return std::wstring(extras_pick(
+                lang,
+                L"Password copied to clipboard",
+                L"\u062A\u0645 \u0646\u0633\u062E \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631",
+                L"\u30D1\u30B9\u30EF\u30FC\u30C9\u3092\u30B3\u30D4\u30FC\u3057\u307E\u3057\u305F"));
+        case PasswordFeedbackKind::pasted_ok:
+            return std::wstring(extras_pick(
+                lang,
+                L"Password pasted into slots",
+                L"\u062A\u0645 \u0644\u0635\u0642 \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631",
+                L"\u30D1\u30B9\u30EF\u30FC\u30C9\u3092\u8CBC\u308A\u4ED8\u3051\u307E\u3057\u305F"));
+        case PasswordFeedbackKind::clipboard_invalid:
+        default:
+            return std::wstring(extras_pick(
+                lang,
+                L"Clipboard has no valid password symbols",
+                L"\u0627\u0644\u062D\u0627\u0641\u0638\u0629 \u0644\u0627 \u062A\u062D\u062A\u0648\u064A \u0639\u0644\u0649 \u0631\u0645\u0648\u0632 \u0635\u0627\u0644\u062D\u0629",
+                L"\u30AF\u30EA\u30C3\u30D7\u30DC\u30FC\u30C9\u306B\u6709\u52B9\u306A\u6587\u5B57\u304C\u3042\u308A\u307E\u305B\u3093"));
+        }
+    }
+
+    void notify_password_feedback(
+        PasswordFeedbackKind kind,
+        std::optional<std::uint8_t> stage0,
+        ClassicLanguage lang) {
+        trigger_action_toast(
+            ClassicEventToastKind::quick_saved,
+            password_feedback_message(kind, stage0, lang));
+    }
+
+    void notify_replay_goal_jump(bool jumped, std::size_t goal_count, ClassicLanguage lang) {
+        const bool rtl = is_classic_rtl(lang);
+        std::wstring msg;
+        if (!jumped || goal_count == 0u) {
+            msg = std::wstring(extras_pick(
+                lang,
+                L"No goal bookmarks in clip",
+                L"\u0644\u0627 \u062A\u0648\u062C\u062F \u0639\u0644\u0627\u0645\u0627\u062A \u0623\u0647\u062F\u0627\u0641",
+                L"\u30B4\u30FC\u30EB\u30DE\u30FC\u30AB\u30FC\u306A\u3057"));
+        } else {
+            const std::wstring cnt = rtl
+                ? (L"\u202A" + std::to_wstring(goal_count) + L"\u202C")
+                : std::to_wstring(goal_count);
+            switch (lang) {
+            case ClassicLanguage::arabic:
+                msg = L"\u0627\u0644\u0627\u0646\u062A\u0642\u0627\u0644 \u0644\u0644\u0647\u062F\u0641 (" + cnt + L")";
+                break;
+            case ClassicLanguage::japanese:
+                msg = L"\u30B4\u30FC\u30EB\u79FB\u52D5 (" + cnt + L")";
+                break;
+            case ClassicLanguage::english:
+            default:
+                msg = L"Goal Bookmark (" + cnt + L")";
+                break;
+            }
+        }
+        trigger_action_toast(ClassicEventToastKind::replay_speed, std::move(msg));
+    }
+
+    void return_to_frontend_title(
+        bool& host_paused,
+        bool& host_preview_pause,
+        ClassicLanguage lang) {
+        host_paused = false;
+        host_preview_pause = false;
+        save_browser_.close();
+        keybind_help_.close();
+        stats_drawer_.close();
+        settings_card_.close();
+        set_focus_loss_paused(false);
+        enable_frontend_shell(lang);
+    }
+
     ClassicCarrierStatusCard build_carrier_status_card(
         const MatchRuntimeState& state,
         ClassicLanguage lang) const {
@@ -6840,9 +6981,160 @@ inline std::wstring ClassicReplayTheaterOverlay::clip_meta_line_text(ClassicLang
 inline std::wstring ClassicReplayTheaterOverlay::controls_hint_text(ClassicLanguage lang) const {
     return std::wstring(ClassicHostOfflineExtras::extras_pick(
         lang,
-        L"Space Play/Pause \u00B7 \u2190/\u2192 Step \u00B7 LB/RB Clip \u00B7 Tab Speed \u00B7 G Auto \u00B7 E Export \u00B7 Esc Close",
-        L"Space \u062A\u0634\u063A\u064A\u0644/\u0625\u064A\u0642\u0627\u0641 \u00B7 \u2190/\u2192 \u062E\u0637\u0648\u0629 \u00B7 LB/RB \u0645\u0642\u0637\u0639 \u00B7 Tab \u0633\u0631\u0639\u0629 \u00B7 G \u062A\u0644\u0642\u0627\u0626\u064A \u00B7 E \u062A\u0635\u062F\u064A\u0631 \u00B7 Esc \u0625\u063A\u0644\u0627\u0642",
-        L"Space \u518D\u751F/\u505C\u6B62 \u00B7 \u2190/\u2192 \u30B3\u30DE \u00B7 LB/RB \u533A\u9593 \u00B7 Tab \u901F\u5EA6 \u00B7 G \u81EA\u52D5 \u00B7 E \u66F8\u51FA \u00B7 Esc \u9589\u3058\u308B"));
+        L"Space Play/Pause \u00B7 \u2190/\u2192 Step \u00B7 LB/RB Clip \u00B7 J/K Goal \u00B7 Tab Speed \u00B7 G Auto \u00B7 E Export \u00B7 Esc Close",
+        L"Space \u062A\u0634\u063A\u064A\u0644/\u0625\u064A\u0642\u0627\u0641 \u00B7 \u2190/\u2192 \u062E\u0637\u0648\u0629 \u00B7 LB/RB \u0645\u0642\u0637\u0639 \u00B7 J/K \u0647\u062F\u0641 \u00B7 Tab \u0633\u0631\u0639\u0629 \u00B7 G \u062A\u0644\u0642\u0627\u0626\u064A \u00B7 E \u062A\u0635\u062F\u064A\u0631 \u00B7 Esc \u0625\u063A\u0644\u0627\u0642",
+        L"Space \u518D\u751F/\u505C\u6B62 \u00B7 \u2190/\u2192 \u30B3\u30DE \u00B7 LB/RB \u533A\u9593 \u00B7 J/K \u30B4\u30FC\u30EB \u00B7 Tab \u901F\u5EA6 \u00B7 G \u81EA\u52D5 \u00B7 E \u66F8\u51FA \u00B7 Esc \u9589\u3058\u308B"));
+}
+
+inline std::size_t ClassicReplayTheaterOverlay::goal_bookmark_count() const noexcept {
+    std::size_t count = 0u;
+    for (const auto& bm : controller_.sorted_bookmarks()) {
+        if (bm.kind == agy::ReplayBookmarkKind::goal) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+inline std::wstring ClassicReplayTheaterOverlay::localized_rate_label(ClassicLanguage lang) const {
+    std::wstring rate;
+    switch (controller_.speed()) {
+    case agy::ReplayPlaybackSpeed::quarter_0_25x: rate = L"0.25x"; break;
+    case agy::ReplayPlaybackSpeed::half_0_5x:    rate = L"0.5x"; break;
+    case agy::ReplayPlaybackSpeed::double_2x:    rate = L"2x"; break;
+    case agy::ReplayPlaybackSpeed::quadruple_4x: rate = L"4x"; break;
+    case agy::ReplayPlaybackSpeed::normal_1x:
+    default:                                     rate = L"1x"; break;
+    }
+    switch (lang) {
+    case ClassicLanguage::arabic:
+        return L"\u0627\u0644\u0633\u0631\u0639\u0629 \u202A" + rate + L"\u202C";
+    case ClassicLanguage::japanese:
+        return L"\u518D\u751F\u901F\u5EA6 " + rate;
+    case ClassicLanguage::english:
+    default:
+        return std::wstring(L"Rate ") + rate;
+    }
+}
+
+inline bool ClassicReplayTheaterOverlay::jump_goal_bookmark(int dir, ClassicLanguage lang) noexcept {
+    if (!active_ || clip_frames_.empty()) {
+        return false;
+    }
+    controller_.pause();
+    const std::uint32_t cur = controller_.current_frame();
+    std::size_t total_goals = 0u;
+    bool has_prev = false;
+    std::size_t prev_idx = 0u;
+    std::uint32_t prev_frame = 0u;
+    bool has_next = false;
+    std::size_t next_idx = 0u;
+    std::uint32_t next_frame = 0u;
+    std::uint32_t first_frame = 0u;
+    std::uint32_t last_frame = 0u;
+    std::uint32_t prev_seen = 0u;
+    bool have_seen = false;
+
+    for (const auto& bm : controller_.sorted_bookmarks()) {
+        if (bm.kind != agy::ReplayBookmarkKind::goal) {
+            continue;
+        }
+        const std::uint32_t frame = bm.frame_index;
+        if (have_seen && frame == prev_seen) {
+            continue;
+        }
+        have_seen = true;
+        prev_seen = frame;
+        if (total_goals == 0u) {
+            first_frame = frame;
+        }
+        last_frame = frame;
+        if (frame < cur) {
+            has_prev = true;
+            prev_idx = total_goals;
+            prev_frame = frame;
+        } else if (!has_next && frame > cur) {
+            has_next = true;
+            next_idx = total_goals;
+            next_frame = frame;
+        }
+        ++total_goals;
+    }
+    if (total_goals == 0u) {
+        for (const auto& slot : clip_slots_) {
+            if (slot.tag != HighlightClipSlotMeta::Tag::goal) {
+                continue;
+            }
+            const std::uint32_t frame = slot.frame_index;
+            if (have_seen && frame == prev_seen) {
+                continue;
+            }
+            have_seen = true;
+            prev_seen = frame;
+            if (total_goals == 0u) {
+                first_frame = frame;
+            }
+            last_frame = frame;
+            if (frame < cur) {
+                has_prev = true;
+                prev_idx = total_goals;
+                prev_frame = frame;
+            } else if (!has_next && frame > cur) {
+                has_next = true;
+                next_idx = total_goals;
+                next_frame = frame;
+            }
+            ++total_goals;
+        }
+    }
+    if (total_goals == 0u) {
+        status_message_ = std::wstring(ClassicHostOfflineExtras::extras_pick(
+            lang,
+            L"No goal bookmarks in clip",
+            L"\u0644\u0627 \u062A\u0648\u062C\u062F \u0639\u0644\u0627\u0645\u0627\u062A \u0623\u0647\u062F\u0627\u0641 \u0641\u064A \u0627\u0644\u0645\u0642\u0637\u0639",
+            L"\u30B4\u30FC\u30EB\u30DE\u30FC\u30AB\u30FC\u304C\u3042\u308A\u307E\u305B\u3093"));
+        return false;
+    }
+
+    std::size_t pick_idx = 0u;
+    std::uint32_t target = 0u;
+    if (dir < 0) {
+        if (has_prev) {
+            pick_idx = prev_idx;
+            target = prev_frame;
+        } else {
+            pick_idx = total_goals - 1u;
+            target = last_frame;
+        }
+    } else {
+        if (has_next) {
+            pick_idx = next_idx;
+            target = next_frame;
+        } else {
+            pick_idx = 0u;
+            target = first_frame;
+        }
+    }
+    (void)controller_.seek_frame(target);
+
+    const bool rtl = is_classic_rtl(lang);
+    const std::wstring ratio = std::to_wstring(pick_idx + 1u) + L"/" + std::to_wstring(total_goals);
+    const std::wstring frame_s = std::to_wstring(target + 1u);
+    const std::wstring w_ratio = rtl ? (L"\u202A" + ratio + L"\u202C") : ratio;
+    const std::wstring w_frame = rtl ? (L"\u202A" + frame_s + L"\u202C") : frame_s;
+    switch (lang) {
+    case ClassicLanguage::arabic:
+        status_message_ = L"\u0647\u062F\u0641 " + w_ratio + L" \u00B7 \u0625\u0637\u0627\u0631 " + w_frame;
+        break;
+    case ClassicLanguage::japanese:
+        status_message_ = L"\u30B4\u30FC\u30EB " + w_ratio + L" \u00B7 \u30D5\u30EC\u30FC\u30E0 " + w_frame;
+        break;
+    case ClassicLanguage::english:
+    default:
+        status_message_ = L"Goal " + w_ratio + L" \u00B7 Frame " + w_frame;
+        break;
+    }
+    return true;
 }
 
 inline void ClassicKeybindHelpOverlay::begin_listening(ClassicLanguage lang) {
@@ -10582,6 +10874,294 @@ inline bool dispatch_classic_story_input(
         return true;
     }
     return false;
+}
+
+// ---------------------------------------------------------------------------
+// Campaign 34-Stage Fixtures & Deterministic --campaign-self-check Report
+// ---------------------------------------------------------------------------
+
+struct ClassicCampaignStageMeta {
+    std::uint8_t stage_zero_based = 0u;
+    std::uint8_t stage_one_based = 1u;
+    std::uint8_t campaign_act = 0u;
+    std::uint8_t cup_index = 0u;
+    std::uint8_t opponent_team_id = 3u;
+    std::uint8_t home_captain_player_type = 1u;
+    std::uint8_t home_keeper_player_type = 2u;
+    std::uint8_t home_keeper_slot = 0u;
+    std::uint8_t away_keeper_slot = 11u;
+    std::uint8_t captain_slot = 10u;
+    std::uint8_t halftime_commentary_id = 71u;
+    const char* home_team_en = "";
+    const char* home_team_ar = "";
+    const char* home_team_ja = "";
+    const char* opponent_team_en = "";
+    const char* opponent_team_ar = "";
+    const char* opponent_team_ja = "";
+};
+
+inline ClassicCampaignStageMeta classic_campaign_stage_meta(std::uint8_t stage0) {
+    if (stage0 >= 34u) {
+        throw std::invalid_argument("Classic campaign stage must be in 0..33");
+    }
+    struct RivalRow {
+        const char* en;
+        const char* ar;
+        const char* ja;
+    };
+    static constexpr RivalRow kRivals[34] = {
+        {"Fluminense", "\xD9\x81\xD9\x84\xD9\x88\xD9\x85\xD9\x8A\xD9\x86\xD9\x8A\xD9\x86\xD8\xB3\xD9\x8A", "\xE3\x83\x95\xE3\x83\xAB\xE3\x83\x9F\xE3\x83\x8D\xE3\x83\xB3\xE3\x82\xBB"},
+        {"Corinthians", "\xD9\x83\xD9\x88\xD8\xB1\xD9\x8A\xD9\x86\xD8\xAB\xD9\x8A\xD8\xA7\xD9\x86\xD8\xB2", "\xE3\x82\xB3\xE3\x83\xAA\xE3\x83\xB3\xE3\x83\x81\xE3\x83\xA3\xE3\x83\xB3\xE3\x82\xB9"},
+        {"Gremio", "\xD8\xBA\xD8\xB1\xD9\x8A\xD9\x85\xD9\x8A\xD9\x88", "\xE3\x82\xB0\xE3\x83\xAC\xE3\x83\x9F\xE3\x82\xAA"},
+        {"Palmeiras", "\xD8\xA8\xD8\xA7\xD9\x84\xD9\x85\xD9\x8A\xD8\xB1\xD8\xA7\xD8\xB3", "\xE3\x83\x91\xE3\x83\xAB\xE3\x83\xA1\xE3\x82\xA4\xE3\x83\xA9\xE3\x82\xB9"},
+        {"Santos", "\xD8\xB3\xD8\xA7\xD9\x86\xD8\xAA\xD9\x88\xD8\xB3", "\xE3\x82\xB5\xE3\x83\xB3\xE3\x83\x88\xE3\x82\xB9"},
+        {"Flamengo", "\xD9\x81\xD9\x84\xD8\xA7\xD9\x85\xD9\x8A\xD9\x86\xD8\xBA\xD9\x88", "\xE3\x83\x95\xE3\x83\xA9\xE3\x83\xA1\xE3\x83\xB3\xE3\x82\xB4"},
+        {"Kunimi High", "\xD8\xAB\xD8\xA7\xD9\x86\xD9\x88\xD9\x8A\xD8\xA9 \xD9\x83\xD9\x88\xD9\x86\xD9\x8A\xD9\x85\xD9\x8A", "\xE5\x9B\xBD\xE8\xA6\x8B\xE5\xAD\xA6\xE9\x99\xA2"},
+        {"Akita Shoko", "\xD8\xA3\xD9\x83\xD9\x8A\xD8\xAA\xD8\xA7 \xD8\xB4\xD9\x88\xD9\x83\xD9\x88", "\xE7\xA7\x8B\xE7\x94\xB0\xE5\x95\x86\xE5\xB7\xA5"},
+        {"Tatsunami High", "\xD8\xAA\xD8\xA7\xD8\xAA\xD8\xB3\xD9\x88\xD9\x86\xD8\xA7\xD9\x85\xD9\x8A", "\xE7\xAB\x8B\xE6\xB5\xAA\xE9\xAB\x98\xE6\xA0\xA1"},
+        {"Musashi High", "\xD9\x85\xD9\x88\xD8\xB3\xD8\xA7\xD8\xB4\xD9\x8A", "\xE6\xAD\xA6\xE8\x94\xB5\xE9\xAB\x98\xE6\xA0\xA1"},
+        {"Furano High", "\xD9\x81\xD9\x88\xD8\xB1\xD8\xA7\xD9\x86\xD9\x88", "\xE3\x81\xB5\xE3\x82\x89\xE3\x81\xAE\xE9\xAB\x98\xE6\xA0\xA1"},
+        {"Toho Academy", "\xD8\xA3\xD9\x83\xD8\xA7\xD8\xAF\xD9\x8A\xD9\x85\xD9\x8A\xD8\xA9 \xD8\xAA\xD9\x88\xD9\x87\xD9\x88", "\xE6\x9D\xB1\xE9\x82\xA6\xE5\xAD\xA6\xE5\x9C\x92"},
+        {"Azumaichi High", "\xD8\xA3\xD8\xB2\xD9\x88\xD9\x85\xD8\xA7\xD8\xA5\xD9\x8A\xD8\xAA\xD8\xB4\xD9\x8A", "\xE6\x9D\xB1\xE4\xB8\x80\xE9\xAB\x98\xE6\xA0\xA1"},
+        {"Vasco Youth", "\xD9\x81\xD8\xA7\xD8\xB3\xD9\x83\xD9\x88 \xD9\x84\xD9\x84\xD8\xB4\xD8\xA8\xD8\xA7\xD8\xA8", "\xE3\x83\x90\xE3\x82\xB9\xE3\x82\xB3\xE3\x83\xA6\xE3\x83\xBC\xE3\x82\xB9"},
+        {"Roma Youth", "\xD8\xB1\xD9\x88\xD9\x85\xD8\xA7 \xD9\x84\xD9\x84\xD8\xB4\xD8\xA8\xD8\xA7\xD8\xA8", "\xE3\x83\xAD\xE3\x83\xBC\xE3\x83\x9E\xE3\x83\xA6\xE3\x83\xBC\xE3\x82\xB9"},
+        {"Uruguay Warmup", "\xD8\xA3\xD9\x88\xD8\xB1\xD9\x88\xD8\xBA\xD9\x88\xD8\xA7\xD9\x8A \xD8\xA7\xD9\x84\xD9\x88\xD8\xAF\xD9\x8A", "\xE3\x82\xA6\xE3\x83\xAB\xE3\x82\xB0\xE3\x82\xA2\xE3\x82\xA4\xE8\xA6\xAA\xE5\x96\x84"},
+        {"Hamburg SV", "\xD9\x87\xD8\xA7\xD9\x85\xD8\xA8\xD9\x88\xD8\xB1\xD8\xBA", "\xE3\x83\x8F\xE3\x83\xB3\xE3\x83\x96\xE3\x83\xAB\xE3\x82\xB0SV"},
+        {"Japan Red Select", "\xD9\x85\xD9\x86\xD8\xAA\xD8\xAE\xD8\xA8 \xD8\xA7\xD9\x84\xD9\x8A\xD8\xA7\xD8\xA8\xD8\xA7\xD9\x86 \xD8\xA7\xD9\x84\xD8\xB1\xD8\xAF\xD9\x8A\xD9\x81", "\xE5\x85\xA8\xE6\x97\xA5\xE6\x9C\xAC\xE9\x81\xB8\xE6\x8A\x9C"},
+        {"Nankatsu High", "\xD9\x85\xD8\xAF\xD8\xB1\xD8\xB3\xD8\xA9 \xD8\xA7\xD9\x84\xD9\x85\xD8\xAC\xD8\xAF", "\xE5\x8D\x97\xE8\x91\x9B\xE9\xAB\x98\xE6\xA0\xA1"},
+        {"Syria Youth", "\xD9\x85\xD9\x86\xD8\xAA\xD8\xAE\xD8\xA8 \xD8\xB3\xD9\x88\xD8\xB1\xD9\x8A\xD8\xA7", "\xE3\x82\xB7\xE3\x83\xAA\xE3\x82\xA2\xE3\x83\xA6\xE3\x83\xBC\xE3\x82\xB9"},
+        {"China Youth", "\xD9\x85\xD9\x86\xD8\xAA\xD8\xAE\xD8\xA8 \xD8\xA7\xD9\x84\xD8\xB5\xD9\x8A\xD9\x86", "\xE4\xB8\xAD\xE5\x9B\xBD\xE3\x83\xA6\xE3\x83\xBC\xE3\x82\xB9"},
+        {"Iran Youth", "\xD9\x85\xD9\x86\xD8\xAA\xD8\xAE\xD8\xA8 \xD8\xA5\xD9\x8A\xD8\xB1\xD8\xA7\xD9\x86", "\xE3\x82\xA4\xE3\x83\xA9\xE3\x83\xB3\xE3\x83\xA6\xE3\x83\xBC\xE3\x82\xB9"},
+        {"North Korea Youth", "\xD9\x83\xD9\x88\xD8\xB1\xD9\x8A\xD8\xA7 \xD8\xA7\xD9\x84\xD8\xB4\xD9\x85\xD8\xA7\xD9\x84\xD9\x8A\xD8\xA9", "\xE6\x9C\x9D\xE9\xAE\xAE\xE3\x83\xA6\xE3\x83\xBC\xE3\x82\xB9"},
+        {"Saudi Arabia Youth", "\xD9\x85\xD9\x86\xD8\xAA\xD8\xAE\xD8\xA8 \xD8\xA7\xD9\x84\xD8\xB3\xD8\xB9\xD9\x88\xD8\xAF\xD9\x8A\xD8\xA9", "\xE3\x82\xB5\xE3\x82\xA6\xE3\x82\xB8\xE3\x82\xA2\xE3\x83\xA9\xE3\x83\x93\xE3\x82\xA2"},
+        {"South Korea Youth", "\xD9\x83\xD9\x88\xD8\xB1\xD9\x8A\xD8\xA7 \xD8\xA7\xD9\x84\xD8\xAC\xD9\x86\xD9\x88\xD8\xA8\xD9\x8A\xD8\xA9", "\xE9\x9F\x93\xE5\x9B\xBD\xE3\x83\xA6\xE3\x83\xBC\xE3\x82\xB9"},
+        {"Poland Youth", "\xD9\x85\xD9\x86\xD8\xAA\xD8\xAE\xD8\xA8 \xD8\xA8\xD9\x88\xD9\x84\xD9\x86\xD8\xAF\xD8\xA7", "\xE3\x83\x9D\xE3\x83\xBC\xE3\x83\xA9\xE3\x83\xB3\xE3\x83\x89\xE3\x83\xA6\xE3\x83\xBC\xE3\x82\xB9"},
+        {"England Youth", "\xD9\x85\xD9\x86\xD8\xAA\xD8\xAE\xD8\xA8 \xD8\xA5\xD9\x86\xD8\xAC\xD9\x84\xD8\xAA\xD8\xB1\xD8\xA7", "\xE3\x82\xA4\xE3\x83\xB3\xE3\x82\xB0\xE3\x83\xA9\xE3\x83\xB3\xE3\x83\x89\xE3\x83\xA6\xE3\x83\xBC\xE3\x82\xB9"},
+        {"Soviet Youth", "\xD8\xA7\xD9\x84\xD8\xA7\xD8\xAA\xD8\xAD\xD8\xA7\xD8\xAF \xD8\xA7\xD9\x84\xD8\xB3\xD9\x88\xD9\x81\xD9\x8A\xD8\xAA\xD9\x8A", "\xE3\x82\xBD\xE3\x83\x93\xE3\x82\xA8\xE3\x83\x88\xE3\x83\xA6\xE3\x83\xBC\xE3\x82\xB9"},
+        {"France Youth", "\xD9\x85\xD9\x86\xD8\xAA\xD8\xAE\xD8\xA8 \xD9\x81\xD8\xB1\xD9\x86\xD8\xB3\xD8\xA7", "\xE3\x83\x95\xE3\x83\xA9\xE3\x83\xB3\xE3\x82\xB9\xE3\x83\xA6\xE3\x83\xBC\xE3\x82\xB9"},
+        {"Netherlands Youth", "\xD9\x85\xD9\x86\xD8\xAA\xD8\xAE\xD8\xA8 \xD9\x87\xD9\x88\xD9\x84\xD9\x86\xD8\xAF\xD8\xA7", "\xE3\x82\xAA\xE3\x83\xA9\xE3\x83\xB3\xE3\x83\x80\xE3\x83\xA6\xE3\x83\xBC\xE3\x82\xB9"},
+        {"Argentina Youth", "\xD9\x85\xD9\x86\xD8\xAA\xD8\xAE\xD8\xA8 \xD8\xA7\xD9\x84\xD8\xA3\xD8\xB1\xD8\xAC\xD9\x86\xD8\xAA\xD9\x8A\xD9\x86", "\xE3\x82\xA2\xE3\x83\xAB\xE3\x82\xBC\xE3\x83\xB3\xE3\x83\x81\xE3\x83\xB3\xE3\x83\xA6\xE3\x83\xBC\xE3\x82\xB9"},
+        {"Italy Youth", "\xD9\x85\xD9\x86\xD8\xAA\xD8\xAE\xD8\xA8 \xD8\xA5\xD9\x8A\xD8\xB7\xD8\xA7\xD9\x84\xD9\x8A\xD8\xA7", "\xE3\x82\xA4\xE3\x82\xBF\xE3\x83\xAA\xE3\x82\xA2\xE3\x83\xA6\xE3\x83\xBC\xE3\x82\xB9"},
+        {"West Germany Youth", "\xD8\xA3\xD9\x84\xD9\x85\xD8\xA7\xD9\x86\xD9\x8A\xD8\xA7 \xD8\xA7\xD9\x84\xD8\xBA\xD8\xB1\xD8\xA8\xD9\x8A\xD8\xA9", "\xE8\xA5\xBF\xE3\x83\x89\xE3\x82\xA4\xE3\x83\x84\xE3\x83\xA6\xE3\x83\xBC\xE3\x82\xB9"},
+        {"Brazil Youth", "\xD9\x85\xD9\x86\xD8\xAA\xD8\xAE\xD8\xA8 \xD8\xA7\xD9\x84\xD8\xA8\xD8\xB1\xD8\xA7\xD8\xB2\xD9\x8A\xD9\x84", "\xE3\x83\x96\xE3\x83\xA9\xE3\x82\xB8\xE3\x83\xAB\xE3\x83\xA6\xE3\x83\xBC\xE3\x82\xB9"}
+    };
+
+    ClassicCampaignStageMeta out{};
+    out.stage_zero_based = stage0;
+    out.stage_one_based = static_cast<std::uint8_t>(stage0 + 1u);
+    out.campaign_act = default_classic_campaign_for_stage(stage0);
+    out.cup_index = classic_campaign_cup_index(stage0);
+    out.opponent_team_id = static_cast<std::uint8_t>(stage0 + 3u);
+    out.home_captain_player_type = 1u;
+    out.home_keeper_player_type = (stage0 <= 5u) ? std::uint8_t{11u} : std::uint8_t{4u};
+    out.home_keeper_slot = 0u;
+    out.away_keeper_slot = 11u;
+    out.captain_slot = 10u;
+    out.halftime_commentary_id = classic_halftime_commentary_id(stage0);
+
+    if (stage0 <= 5u) {
+        out.home_team_en = "Sao Paulo";
+        out.home_team_ar = "\xD8\xB3\xD8\xA7\xD9\x88 \xD8\xA8\xD8\xA7\xD9\x88\xD9\x84\xD9\x88";
+        out.home_team_ja = "\xE3\x82\xB5\xE3\x83\xB3\xE3\x83\x91\xE3\x82\xA6\xE3\x83\xAD";
+    } else if (stage0 <= 12u) {
+        out.home_team_en = "Nankatsu High";
+        out.home_team_ar = "\xD9\x85\xD8\xAF\xD8\xB1\xD8\xB3\xD8\xA9 \xD8\xA7\xD9\x84\xD9\x85\xD8\xAC\xD8\xAF";
+        out.home_team_ja = "\xE5\x8D\x97\xE8\x91\x9B\xE9\xAB\x98\xE6\xA0\xA1";
+    } else {
+        out.home_team_en = "Japan Youth";
+        out.home_team_ar = "\xD9\x85\xD9\x86\xD8\xAA\xD8\xAE\xD8\xA8 \xD8\xA7\xD9\x84\xD9\x8A\xD8\xA7\xD8\xA8\xD8\xA7\xD9\x86";
+        out.home_team_ja = "\xE5\x85\xA8\xE6\x97\xA5\xE6\x9C\xAC\xE3\x83\xA6\xE3\x83\xBC\xE3\x82\xB9";
+    }
+    const auto& r = kRivals[stage0];
+    out.opponent_team_en = r.en;
+    out.opponent_team_ar = r.ar;
+    out.opponent_team_ja = r.ja;
+    return out;
+}
+
+struct ClassicCampaignSelfCheckReport {
+    bool all_checks_passed = false;
+    bool fixture_provider_loaded = false;
+    std::size_t stage_count = 34u;
+    std::size_t covered_stage_count = 0u;
+    std::size_t localized_en_count = 0u;
+    std::size_t localized_ar_count = 0u;
+    std::size_t localized_ja_count = 0u;
+    std::size_t fixture_selected_stage_count = 0u;
+    std::uint64_t campaign_digest = 0u;
+    ClassicCampaignStageMeta stages[34]{};
+};
+
+inline std::uint64_t classic_campaign_fnv_step(std::uint64_t h, const char* cstr) noexcept {
+    if (cstr) {
+        for (const char* p = cstr; *p != '\0'; ++p) {
+            h ^= static_cast<std::uint64_t>(static_cast<unsigned char>(*p));
+            h *= 1099511628211ULL;
+        }
+    }
+    h ^= 0xffULL;
+    h *= 1099511628211ULL;
+    return h;
+}
+
+inline std::uint64_t classic_campaign_fnv_u64(std::uint64_t h, std::uint64_t v) noexcept {
+    for (int b = 0; b < 8; ++b) {
+        h ^= static_cast<std::uint64_t>((v >> (b * 8)) & 0xffULL);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+inline ClassicCampaignSelfCheckReport run_classic_campaign_self_check(
+    const MatchContent& content,
+    const ClassicNameBankOverride* custom_names = nullptr) {
+    ClassicCampaignSelfCheckReport report{};
+    report.stage_count = 34u;
+    report.fixture_provider_loaded =
+        content.data.has_value() && has_classic_fixture_selection_providers(*content.data);
+
+    std::uint64_t h = 14695981039346656037ULL;
+    h = classic_campaign_fnv_step(h, "captain.classic.campaign_self_check.v1");
+    h = classic_campaign_fnv_u64(h, report.fixture_provider_loaded ? 1ULL : 0ULL);
+
+    for (std::uint8_t s0 = 0u; s0 < 34u; ++s0) {
+        const auto meta = classic_campaign_stage_meta(s0);
+        const auto story_sum = classic_stage_story_summary(s0);
+
+        const bool act_ok =
+            !classic_campaign_act_label(meta.campaign_act, ClassicLanguage::english).empty() &&
+            !classic_campaign_act_label(meta.campaign_act, ClassicLanguage::arabic).empty() &&
+            !classic_campaign_act_label(meta.campaign_act, ClassicLanguage::japanese).empty();
+        const bool cup_ok =
+            !classic_campaign_cup_label(meta.cup_index, ClassicLanguage::english).empty() &&
+            !classic_campaign_cup_label(meta.cup_index, ClassicLanguage::arabic).empty() &&
+            !classic_campaign_cup_label(meta.cup_index, ClassicLanguage::japanese).empty();
+        const bool captain_ok =
+            !classic_player_type_name(meta.home_captain_player_type, ClassicLanguage::english, custom_names).empty() &&
+            !classic_player_type_name(meta.home_captain_player_type, ClassicLanguage::arabic, custom_names).empty() &&
+            !classic_player_type_name(meta.home_captain_player_type, ClassicLanguage::japanese, custom_names).empty();
+        const bool keeper_ok =
+            !classic_player_type_name(meta.home_keeper_player_type, ClassicLanguage::english, custom_names).empty() &&
+            !classic_player_type_name(meta.home_keeper_player_type, ClassicLanguage::arabic, custom_names).empty() &&
+            !classic_player_type_name(meta.home_keeper_player_type, ClassicLanguage::japanese, custom_names).empty();
+
+        const bool en_ok = meta.home_team_en[0] != '\0' && meta.opponent_team_en[0] != '\0' && act_ok && cup_ok && captain_ok && keeper_ok;
+        const bool ar_ok = meta.home_team_ar[0] != '\0' && meta.opponent_team_ar[0] != '\0' && act_ok && cup_ok && captain_ok && keeper_ok;
+        const bool ja_ok = meta.home_team_ja[0] != '\0' && meta.opponent_team_ja[0] != '\0' && act_ok && cup_ok && captain_ok && keeper_ok;
+        if (en_ok) ++report.localized_en_count;
+        if (ar_ok) ++report.localized_ar_count;
+        if (ja_ok) ++report.localized_ja_count;
+
+        bool fixture_ok = true;
+        if (report.fixture_provider_loaded) {
+            try {
+                (void)select_classic_fixture_content(*content.data, s0);
+                ++report.fixture_selected_stage_count;
+            } catch (const std::exception&) {
+                fixture_ok = false;
+            }
+        }
+        if (en_ok && ar_ok && ja_ok && fixture_ok && !story_sum.default_scene_id.empty()) {
+            ++report.covered_stage_count;
+        }
+
+        h = classic_campaign_fnv_u64(h, meta.stage_one_based);
+        h = classic_campaign_fnv_u64(h, meta.campaign_act);
+        h = classic_campaign_fnv_u64(h, meta.cup_index);
+        h = classic_campaign_fnv_u64(h, meta.opponent_team_id);
+        h = classic_campaign_fnv_u64(h, meta.home_captain_player_type);
+        h = classic_campaign_fnv_u64(h, meta.home_keeper_player_type);
+        h = classic_campaign_fnv_u64(h, meta.home_keeper_slot);
+        h = classic_campaign_fnv_u64(h, meta.away_keeper_slot);
+        h = classic_campaign_fnv_u64(h, meta.halftime_commentary_id);
+        h = classic_campaign_fnv_step(h, meta.home_team_en);
+        h = classic_campaign_fnv_step(h, meta.home_team_ar);
+        h = classic_campaign_fnv_step(h, meta.home_team_ja);
+        h = classic_campaign_fnv_step(h, meta.opponent_team_en);
+        h = classic_campaign_fnv_step(h, meta.opponent_team_ar);
+        h = classic_campaign_fnv_step(h, meta.opponent_team_ja);
+        h = classic_campaign_fnv_step(h, story_sum.default_scene_id.data());
+        report.stages[s0] = meta;
+    }
+
+    report.campaign_digest = h;
+    report.all_checks_passed =
+        report.covered_stage_count == report.stage_count &&
+        report.localized_en_count == report.stage_count &&
+        report.localized_ar_count == report.stage_count &&
+        report.localized_ja_count == report.stage_count &&
+        (!report.fixture_provider_loaded || report.fixture_selected_stage_count == report.stage_count);
+    return report;
+}
+
+inline void classic_campaign_append_json_escaped(std::string& out, const char* cstr) {
+    if (!cstr) {
+        return;
+    }
+    static constexpr char kHex[] = "0123456789abcdef";
+    for (const char* p = cstr; *p != '\0'; ++p) {
+        const unsigned char c = static_cast<unsigned char>(*p);
+        switch (c) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (c < 0x20u) {
+                out += "\\u00";
+                out.push_back(kHex[(c >> 4) & 0xfu]);
+                out.push_back(kHex[c & 0xfu]);
+            } else {
+                out.push_back(static_cast<char>(c));
+            }
+            break;
+        }
+    }
+}
+
+inline std::string format_classic_campaign_self_check_json(const ClassicCampaignSelfCheckReport& report) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(8192u);
+    out += "{\"schema\":\"captain.classic.campaign_self_check.v1\",\"all_checks_passed\":";
+    out += (report.all_checks_passed ? "true" : "false");
+    out += ",\"stage_count\":" + std::to_string(report.stage_count);
+    out += ",\"covered_stage_count\":" + std::to_string(report.covered_stage_count);
+    out += ",\"localized_en_count\":" + std::to_string(report.localized_en_count);
+    out += ",\"localized_ar_count\":" + std::to_string(report.localized_ar_count);
+    out += ",\"localized_ja_count\":" + std::to_string(report.localized_ja_count);
+    out += ",\"fixture_provider_loaded\":";
+    out += (report.fixture_provider_loaded ? "true" : "false");
+    out += ",\"fixture_selected_stage_count\":" + std::to_string(report.fixture_selected_stage_count);
+    out += ",\"campaign_digest\":\"0x";
+    for (int b = 15; b >= 0; --b) {
+        out.push_back(kHex[(report.campaign_digest >> (b * 4)) & 0xfu]);
+    }
+    out += "\",\"stages\":[";
+    for (std::size_t i = 0u; i < 34u; ++i) {
+        const auto& s = report.stages[i];
+        if (i > 0u) {
+            out.push_back(',');
+        }
+        out += "{\"stage\":" + std::to_string(static_cast<unsigned>(s.stage_one_based));
+        out += ",\"act\":" + std::to_string(static_cast<unsigned>(s.campaign_act));
+        out += ",\"cup\":" + std::to_string(static_cast<unsigned>(s.cup_index));
+        out += ",\"opponent_team_id\":" + std::to_string(static_cast<unsigned>(s.opponent_team_id));
+        out += ",\"captain_slot\":" + std::to_string(static_cast<unsigned>(s.captain_slot));
+        out += ",\"home_keeper_slot\":" + std::to_string(static_cast<unsigned>(s.home_keeper_slot));
+        out += ",\"away_keeper_slot\":" + std::to_string(static_cast<unsigned>(s.away_keeper_slot));
+        out += ",\"halftime_commentary_id\":" + std::to_string(static_cast<unsigned>(s.halftime_commentary_id));
+        out += ",\"home_team_en\":\""; classic_campaign_append_json_escaped(out, s.home_team_en);
+        out += "\",\"opponent_team_en\":\""; classic_campaign_append_json_escaped(out, s.opponent_team_en);
+        out += "\",\"home_team_ar\":\""; classic_campaign_append_json_escaped(out, s.home_team_ar);
+        out += "\",\"opponent_team_ar\":\""; classic_campaign_append_json_escaped(out, s.opponent_team_ar);
+        out += "\",\"home_team_ja\":\""; classic_campaign_append_json_escaped(out, s.home_team_ja);
+        out += "\",\"opponent_team_ja\":\""; classic_campaign_append_json_escaped(out, s.opponent_team_ja);
+        out += "\"}";
+    }
+    out += "]}";
+    return out;
 }
 
 } // namespace captain

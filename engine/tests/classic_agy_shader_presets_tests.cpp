@@ -7321,6 +7321,117 @@ void test_sprint12_wave_c_fx_tick_animation_audio_and_camera() {
     CHECK(has_nonzero);
 }
 
+void test_sprint16_wave_a_campaign_replay_password_and_pause_parity() {
+    ++g_groups;
+
+    // 1. 34-stage campaign self-check parity + deterministic digest
+    const captain::MatchContent empty_content{};
+    const auto rep_a = captain::run_classic_campaign_self_check(empty_content);
+    const auto rep_b = captain::run_classic_campaign_self_check(empty_content);
+    CHECK(rep_a.all_checks_passed);
+    CHECK(rep_a.stage_count == 34u);
+    CHECK(rep_a.covered_stage_count == 34u);
+    CHECK(rep_a.localized_en_count == 34u);
+    CHECK(rep_a.localized_ar_count == 34u);
+    CHECK(rep_a.localized_ja_count == 34u);
+    CHECK(!rep_a.fixture_provider_loaded);
+    CHECK(rep_a.campaign_digest == rep_b.campaign_digest);
+    const std::string json_a = captain::format_classic_campaign_self_check_json(rep_a);
+    const std::string json_b = captain::format_classic_campaign_self_check_json(rep_b);
+    CHECK(json_a == json_b);
+    CHECK(json_a.find("\"schema\":\"captain.classic.campaign_self_check.v1\"") != std::string::npos);
+    CHECK(json_a.find("\"all_checks_passed\":true") != std::string::npos);
+    CHECK(json_a.find("\"stage\":1,") != std::string::npos);
+    CHECK(json_a.find("\"stage\":34,") != std::string::npos);
+
+    // 2. Replay Theater Goal-Bookmark Jump & Localized Rate Labels (0.5x / 1x / 2x)
+    captain::ClassicHostOfflineExtras extras;
+    std::deque<captain::MatchRuntimeState> states(60u);
+    for (std::size_t i = 0u; i < states.size(); ++i) {
+        states[i].last_sequence = static_cast<std::uint64_t>(i);
+        states[i].session.current.clock.remaining = static_cast<std::uint16_t>(300u - i);
+        states[i].session.score.emplace();
+        states[i].session.score->left_goals = (i >= 15u) ? std::uint8_t{1u} : std::uint8_t{0u};
+        states[i].session.score->right_goals = (i >= 42u) ? std::uint8_t{1u} : std::uint8_t{0u};
+    }
+    auto& rt = extras.mutable_replay_theater();
+    rt.open_from_frames(states, states.back(), captain::ClassicLanguage::english);
+    CHECK(rt.active());
+    CHECK(rt.goal_bookmark_count() == 2u);
+    CHECK(rt.jump_goal_bookmark(1, captain::ClassicLanguage::english));
+    CHECK(rt.current_frame() == 15u);
+    CHECK(rt.jump_goal_bookmark(1, captain::ClassicLanguage::arabic));
+    CHECK(rt.current_frame() == 42u);
+    CHECK(rt.jump_goal_bookmark(1, captain::ClassicLanguage::japanese));
+    CHECK(rt.current_frame() == 15u); // wrapped around forward
+    CHECK(rt.jump_goal_bookmark(-1, captain::ClassicLanguage::english));
+    CHECK(rt.current_frame() == 42u); // wrapped around backward
+
+    // Rate labels for 0.5x / 1x / 2x across EN / AR / JA while speed_label remains unchanged
+    CHECK(rt.speed_label(captain::ClassicLanguage::english) == L"1.0x");
+    CHECK(rt.localized_rate_label(captain::ClassicLanguage::english) == L"Rate 1x");
+    CHECK(rt.localized_rate_label(captain::ClassicLanguage::arabic).find(L"1x") != std::wstring::npos);
+    CHECK(rt.localized_rate_label(captain::ClassicLanguage::japanese).find(L"1x") != std::wstring::npos);
+    rt.cycle_speed(); // double_2x
+    CHECK(rt.localized_rate_label(captain::ClassicLanguage::english) == L"Rate 2x");
+    rt.cycle_speed(); // quadruple_4x
+    rt.cycle_speed(); // quarter_0_25x
+    rt.cycle_speed(); // half_0_5x
+    CHECK(rt.localized_rate_label(captain::ClassicLanguage::english) == L"Rate 0.5x");
+    CHECK(rt.localized_rate_label(captain::ClassicLanguage::arabic).find(L"0.5x") != std::wstring::npos);
+    CHECK(rt.localized_rate_label(captain::ClassicLanguage::japanese).find(L"0.5x") != std::wstring::npos);
+    CHECK(rt.controls_hint_text(captain::ClassicLanguage::english).find(L"J/K") != std::wstring::npos);
+    CHECK(rt.controls_hint_text(captain::ClassicLanguage::english).find(L"LB/RB") != std::wstring::npos);
+
+    // Clip with zero goal bookmarks returns false safely without throwing
+    std::deque<captain::MatchRuntimeState> no_goal_states(12u);
+    for (std::size_t i = 0u; i < no_goal_states.size(); ++i) {
+        no_goal_states[i].last_sequence = static_cast<std::uint64_t>(i);
+    }
+    rt.open_from_frames(no_goal_states, no_goal_states.back(), captain::ClassicLanguage::english);
+    CHECK(rt.active());
+    CHECK(rt.goal_bookmark_count() == 0u);
+    CHECK(!rt.jump_goal_bookmark(1, captain::ClassicLanguage::arabic));
+    CHECK(!rt.status_message().empty());
+
+    // 3. Password ASCII format, Backspace wrapping, & trilingual feedback toasts
+    captain::ClassicOriginalPasswordSymbols syms{};
+    syms[0] = 10u; // 'A'
+    syms[1] = 63u; // '/'
+    const std::string ascii = captain::classic_format_password_ascii(syms);
+    CHECK(ascii.size() == 18u && ascii[0] == 'A' && ascii[1] == '/');
+    std::uint8_t caret = 2u;
+    captain::classic_backspace_password_symbols(syms, caret);
+    CHECK(caret == 1u && syms[1] == 0u);
+    const captain::ClassicMatchFlowState toast_flow{};
+    for (const auto lang : {captain::ClassicLanguage::english,
+                            captain::ClassicLanguage::arabic,
+                            captain::ClassicLanguage::japanese}) {
+        extras.notify_password_feedback(
+            captain::ClassicHostOfflineExtras::PasswordFeedbackKind::copied_ok,
+            std::nullopt, lang);
+        const auto tv1 = extras.build_event_toast_view(no_goal_states.back(), toast_flow, lang);
+        CHECK(tv1.active && !tv1.label.empty());
+        extras.notify_password_feedback(
+            captain::ClassicHostOfflineExtras::PasswordFeedbackKind::invalid_checksum,
+            std::nullopt, lang);
+        const auto tv2 = extras.build_event_toast_view(no_goal_states.back(), toast_flow, lang);
+        CHECK(tv2.active && !tv2.label.empty() && tv2.label != tv1.label);
+    }
+
+    // 4. Shared return_to_frontend_title clears paused & focus_loss flags cleanly
+    bool host_paused = true;
+    bool host_preview_pause = true;
+    extras.set_focus_loss_paused(true);
+    extras.mutable_save_browser().open(extras, captain::MatchContentIdentity{}, captain::ClassicLanguage::english);
+    extras.return_to_frontend_title(host_paused, host_preview_pause, captain::ClassicLanguage::arabic);
+    CHECK(!host_paused);
+    CHECK(!host_preview_pause);
+    CHECK(!extras.focus_loss_paused());
+    CHECK(!extras.save_browser().active());
+    CHECK(extras.frontend_active());
+}
+
 } // namespace
 
 int main() {
@@ -7422,6 +7533,7 @@ int main() {
         test_sprint12_wave_b_penalty_scoreboard_decor();
         test_ct2_cinematic_poc_wave1();
         test_sprint12_wave_c_fx_tick_animation_audio_and_camera();
+        test_sprint16_wave_a_campaign_replay_password_and_pause_parity();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

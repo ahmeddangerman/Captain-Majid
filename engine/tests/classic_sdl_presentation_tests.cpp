@@ -3967,8 +3967,9 @@ void check_sprint11_wave_c_side_rail_and_gl33(
     {
         auto m=std::make_unique<Match>();
         load(*m,wc_opts);
+        ClassicSdlRenderCache wide_cache{};
         m->language=ClassicLanguage::arabic;
-        present(wide_ren.get(),1280,*m,false,{},false);
+        present(wide_ren.get(),1280,*m,false,{},false,wide_cache,nullptr);
         const auto ar_geo=compute_classic_widescreen_stage_geometry(1280,true,true);
         // Stage Quick-Scout card right 3px accent strip in AR left sidebar (x=384..389, y=228..320).
         require(any_pixel_color(wide_surf.get(),ar_geo.sidebar_x+ar_geo.sidebar_w-5,228,
@@ -3987,7 +3988,8 @@ void check_sprint11_wave_c_side_rail_and_gl33(
 
         // Opening Settings Card must suppress both Quick-Scout and Legend mini-panels cleanly.
         m->extras.mutable_settings_card().open();
-        present(wide_ren.get(),1280,*m,false,{},false);
+        present(wide_ren.get(),1280,*m,false,{},false,wide_cache,nullptr);
+        wide_cache.reset();
         require(!any_pixel_color(wide_surf.get(),ar_geo.sidebar_x+36,220,
                                  ar_geo.sidebar_x+ar_geo.sidebar_w-36,290,SDL_Color{20,68,54,255}),
                 "Sprint 11 Wave C failed to suppress Stage Scout card while Settings modal is open");
@@ -5705,6 +5707,10 @@ void check_sprint15_waves_abc_combined_gl33(
         char* argv_sc[]={a0.data(),a1.data(),a2.data(),a3.data(),a8.data()};
         const Options parsed_sc=parse(5,argv_sc);
         require(parsed_sc.story_self_check,"Sprint 15 Wave D --story-self-check parse failed");
+        std::string a9="--campaign-self-check";
+        char* argv_cmp[]={a0.data(),a1.data(),a2.data(),a3.data(),a9.data()};
+        const Options parsed_cmp=parse(5,argv_cmp);
+        require(parsed_cmp.campaign_self_check,"Sprint 16 Wave A --campaign-self-check parse failed");
     }
 
     ClassicSdlGlContext gl_ctx{};
@@ -5898,6 +5904,58 @@ void check_sprint15_waves_abc_combined_gl33(
             renderer,
             L"\u30B9\u30FC\u30D1\u30FC\u30B9\u30C8\u30E9\u30A4\u30AB\u30FC\u9577\u6587\u30C6\u30B9\u30C81234567890",
             "JapaneseOverflow",10,58,96,20,14,gold,true,false,false,false);
+        {
+            const auto camp_rep=run_classic_campaign_self_check(gm->content);
+            require(camp_rep.all_checks_passed && camp_rep.stage_count==34u &&
+                    camp_rep.covered_stage_count==34u &&
+                    camp_rep.localized_en_count==34u &&
+                    camp_rep.localized_ar_count==34u &&
+                    camp_rep.localized_ja_count==34u &&
+                    (!camp_rep.fixture_provider_loaded || camp_rep.fixture_selected_stage_count==34u),
+                    "Sprint 16 Wave A --campaign-self-check failed on loaded pack");
+            const std::string camp_json=format_classic_campaign_self_check_json(camp_rep);
+            require(camp_json.find("\"all_checks_passed\":true")!=std::string::npos &&
+                    camp_json.find("\"stage_count\":34")!=std::string::npos &&
+                    camp_json.find("\"covered_stage_count\":34")!=std::string::npos,
+                    "Sprint 16 Wave A campaign JSON invalid");
+
+            std::deque<MatchRuntimeState> rstates(40u);
+            for(std::size_t i=0u;i<rstates.size();++i) {
+                rstates[i]=gm->state;
+                rstates[i].last_sequence=static_cast<std::uint64_t>(i);
+                rstates[i].session.score.emplace();
+                rstates[i].session.score->left_goals=(i>=12u) ? std::uint8_t{1u} : std::uint8_t{0u};
+                rstates[i].session.score->right_goals=(i>=28u) ? std::uint8_t{1u} : std::uint8_t{0u};
+            }
+            auto& rt=gm->extras.mutable_replay_theater();
+            rt.open_from_frames(rstates,gm->state,ClassicLanguage::arabic);
+            require(rt.active(),"Sprint 16 Wave A failed opening replay theater");
+            require(rt.goal_bookmark_count()==2u,"Sprint 16 Wave A expected 2 goal bookmarks");
+            require(rt.jump_goal_bookmark(1,ClassicLanguage::arabic) && rt.current_frame()==12u,
+                    "Sprint 16 Wave A goal jump forward failed");
+            gm->extras.notify_replay_goal_jump(true,rt.goal_bookmark_count(),ClassicLanguage::arabic);
+            gm->language=ClassicLanguage::arabic;
+            gm->foundation.begin_frame();
+            present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+            gm->foundation.end_frame(60.0);
+            require(rt.jump_goal_bookmark(-1,ClassicLanguage::japanese) && rt.current_frame()==28u,
+                    "Sprint 16 Wave A goal jump backward wrap failed");
+            require(rt.localized_rate_label(ClassicLanguage::english).find(L"1x")!=std::wstring::npos,
+                    "Sprint 16 Wave A localized_rate_label failed");
+            (void)gm->extras.close_replay_theater();
+
+            bool s16_paused=true,s16_preview_pause=true;
+            gm->extras.set_focus_loss_paused(true);
+            gm->extras.return_to_frontend_title(s16_paused,s16_preview_pause,ClassicLanguage::english);
+            require(!s16_paused && !s16_preview_pause && !gm->extras.focus_loss_paused() &&
+                    gm->extras.frontend_active(),
+                    "Sprint 16 Wave A return_to_frontend_title failed");
+            gm->language=ClassicLanguage::english;
+            gm->foundation.begin_frame();
+            present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+            gm->foundation.end_frame(60.0);
+            gm->extras.close_frontend_shell();
+        }
         cache.reset();
         if(auto live=gm->extras.close_replay_theater()) {
             gm->state=*live;
@@ -5909,6 +5967,7 @@ void check_sprint15_waves_abc_combined_gl33(
         std::cout<<"[GPU_GL33_PASS] Wave B Sprint 15 Audio Ducking, Mod Self-Check & AR-RTL/EN/JA HUD Parity active\n";
         std::cout<<"[GPU_GL33_PASS] Wave C Sprint 15 Replay/Save/Extras UX & Trilingual AR-RTL/EN/JA Parity active\n";
         std::cout<<"[GPU_GL33_PASS] Wave D Sprint 15 34-Stage Story Dialogue, Expression & CLI Parity active\n";
+        std::cout<<"[GPU_GL33_PASS] Wave A Sprint 16 Campaign Self-Check, Replay Goal Jump, Password & Pause Parity active\n";
         require(gl_ctx.make_current(),"Lost GL context before Sprint 15 shutdown");
         gm->foundation.shutdown();
         gl_ctx.reset();

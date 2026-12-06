@@ -432,6 +432,26 @@ void test_every_navigation_route_and_modal_isolation() {
     CHECK(accept_modal(shell).kind == ShellActionKind::ResetSettings);
     CHECK(shell.settings() == make_default_qol_settings());
 }
+
+void test_sprint16_wave_a_trilingual_campaign_and_shell_return_parity() {
+    for (const auto language : {Language::EN, Language::AR, Language::JA}) {
+        auto settings = make_default_qol_settings();
+        settings.language = language;
+        FrontEndShell shell(settings);
+        CHECK(shell.is_rtl() == (language == Language::AR));
+        shell.handle_input(NavInput::Confirm); // TitleScreen -> CampaignMenu
+        CHECK(shell.current_screen() == FrontEndScreen::CampaignMenu);
+        CHECK(!shell.current_title().empty());
+        const std::size_t option_count = shell.current_option_count();
+        CHECK(option_count >= 2u);
+        for (std::size_t step = 0u; step < option_count; ++step) {
+            shell.handle_input(NavInput::Down);
+        }
+        CHECK(shell.focused_index() == 0u);
+        shell.handle_input(NavInput::Cancel);
+        CHECK(shell.current_screen() == FrontEndScreen::TitleScreen);
+    }
+}
 } // namespace
 
 int main() {
@@ -441,5 +461,6 @@ int main() {
     test_settings_rows_and_rtl();
     test_all_settings_fields_and_bounds();
     test_every_navigation_route_and_modal_isolation();
+    test_sprint16_wave_a_trilingual_campaign_and_shell_return_parity();
     std::cout << "frontend: " << checks << " checks passed\n";
 }

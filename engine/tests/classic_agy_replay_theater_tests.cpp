@@ -314,6 +314,35 @@ void sprint15_wave_c_trilingual_titles_and_bookmark_labels() {
   OK(ctrl.advance_tick());
   CHECK(ctrl.current_frame() == 100);
 }
+
+void sprint16_wave_a_goal_bookmarks_and_playback_rates() {
+  ReplayEntry e;
+  e.recording_id = "s16-goals";
+  e.title = u8"Nankatsu vs Toho | نانكاتسو ضد توهو | 南葛対東邦";
+  e.total_input_frames = 300;
+  e.final_state_sha256 = std::string(64, 'c');
+  e.bookmarks = {
+      {0, ReplayBookmarkKind::kickoff, "Kickoff"},
+      {45, ReplayBookmarkKind::goal, "Goal 1"},
+      {120, ReplayBookmarkKind::halftime, "Halftime"},
+      {210, ReplayBookmarkKind::goal, "Goal 2"},
+      {299, ReplayBookmarkKind::full_time, "Full-Time"}};
+  ReplayPlaybackController ctrl;
+  OK(ctrl.load(e));
+  CHECK(ctrl.seek_next_bookmark());
+  CHECK(ctrl.current_frame() == 45);
+  CHECK(ctrl.seek_next_bookmark());
+  CHECK(ctrl.current_frame() == 120);
+  CHECK(ctrl.seek_next_bookmark());
+  CHECK(ctrl.current_frame() == 210);
+  CHECK(ctrl.seek_previous_bookmark());
+  CHECK(ctrl.current_frame() == 120);
+  for (const auto spd : {ReplayPlaybackSpeed::half_0_5x, ReplayPlaybackSpeed::normal_1x,
+                         ReplayPlaybackSpeed::double_2x, ReplayPlaybackSpeed::quadruple_4x}) {
+    ctrl.set_speed(spd);
+    CHECK(ctrl.speed() == spd);
+  }
+}
 }  // namespace
 int main() {
   run("validation", validation); run("invalid enums", invalid_enums); run("invalid UTF-8", invalid_utf8);
@@ -324,6 +353,7 @@ int main() {
   run("fractional seeks and uint32 loop bounds", fractional_seek_and_large_loop);
   run("JSON roundtrip", json_roundtrip); run("JSON atomic errors", json_atomic_errors);
   run("Sprint 15 Wave C trilingual titles & bookmarks", sprint15_wave_c_trilingual_titles_and_bookmark_labels);
+  run("Sprint 16 Wave A goal bookmarks & playback rates", sprint16_wave_a_goal_bookmarks_and_playback_rates);
   std::cout << groups - failures << '/' << groups << " groups, " << checks << " checks, " << failures << " failures\n";
   return failures == 0 ? 0 : 1;
 }

@@ -833,6 +833,9 @@ bool submit_original_password(App& app,std::wstring_view raw_input) {
    L"Missing CMJPWD01 (--password-provider) or campaign pack tables.",
    L"يلزم توفر ملف CMJPWD01 (--password-provider) وجداول البطولة.",
    L"CMJPWD01 (--password-provider) または大会データがありません。");
+  app.extras.notify_password_feedback(
+   ClassicHostOfflineExtras::PasswordFeedbackKind::incomplete_or_missing_provider,
+   std::nullopt,lang);
   return false;
  }
  std::vector<std::uint8_t> symbols;
@@ -844,6 +847,9 @@ bool submit_original_password(App& app,std::wstring_view raw_input) {
    L"Enter 18 symbols (0-9 A-Z a-z + / or 18 numbers 00..63).",
    L"أدخل 18 رمزًا (0-9 A-Z a-z + / أو 18 رقمًا 00..63).",
    L"18文字 (0-9 A-Z a-z + / または 00..63 を18個) を入力してください。");
+  app.extras.notify_password_feedback(
+   ClassicHostOfflineExtras::PasswordFeedbackKind::incomplete_or_missing_provider,
+   std::nullopt,lang);
   return false;
  }
  ClassicOriginalCampaignContinueState candidate=app.classic_continue_state.value_or(ClassicOriginalCampaignContinueState{});
@@ -856,10 +862,16 @@ bool submit_original_password(App& app,std::wstring_view raw_input) {
     L"Invalid password checksum. Current campaign state is unchanged.",
     L"خطأ في التحقق من كلمة المرور. بقيت حالة البطولة دون تغيير.",
     L"パスワードのチェックサムが一致しません。現在の状態は維持されます。");
+   app.extras.notify_password_feedback(
+    ClassicHostOfflineExtras::PasswordFeedbackKind::invalid_checksum,
+    std::nullopt,lang);
    return false;
   }
  } catch(const std::exception& error) {
   app.password_ui.error=widen(error.what());
+  app.extras.notify_password_feedback(
+   ClassicHostOfflineExtras::PasswordFeedbackKind::incomplete_or_missing_provider,
+   std::nullopt,lang);
   return false;
  }
 
@@ -956,9 +968,14 @@ bool submit_original_password(App& app,std::wstring_view raw_input) {
    app.password_ui.info=std::wstring(classic_pick(lang,
     L"Campaign resumed at stage ",L"تم استئناف البطولة من المرحلة ",L"ステージ "))+
     classic_ltr_num(unsigned(stage)+1u,rtl);
+   app.extras.notify_password_feedback(
+    ClassicHostOfflineExtras::PasswordFeedbackKind::applied_ok,stage,lang);
    return true;
   } catch(const std::exception& error) {
    app.password_ui.error=widen(error.what());
+   app.extras.notify_password_feedback(
+    ClassicHostOfflineExtras::PasswordFeedbackKind::incomplete_or_missing_provider,
+    std::nullopt,lang);
    return false;
   }
  }
@@ -971,6 +988,9 @@ bool submit_original_password(App& app,std::wstring_view raw_input) {
    L" (full fixture pack needed to launch match)",
    L" (يلزم حزمة المباريات الكاملة لبدء المباراة)",
    L"（試合開始にはフルパックが必要です）"));
+ app.extras.notify_password_feedback(
+  ClassicHostOfflineExtras::PasswordFeedbackKind::applied_ok,
+  candidate.campaign.current_stage,lang);
  return true;
 }
 std::wstring classic_halftime_commentary_text(std::uint8_t stage,ClassicLanguage language) {
@@ -1167,19 +1187,29 @@ void handle_classic_tactics_key(HWND window,App& app,WPARAM key) {
  }
  InvalidateRect(window,nullptr,FALSE);
 }
-void paste_clipboard_into_password(App& app) {
- if(!OpenClipboard(nullptr))return;
+bool paste_clipboard_into_password(App& app) {
+ if(!OpenClipboard(nullptr))return false;
  struct ClipboardCloser { ~ClipboardCloser(){CloseClipboard();} } close_guard{};
  const HANDLE handle=GetClipboardData(CF_UNICODETEXT);
- if(!handle)return;
+ if(!handle)return false;
  const auto* text=static_cast<const wchar_t*>(GlobalLock(handle));
- if(!text)return;
+ if(!text)return false;
  struct UnlockGuard { HANDLE h; ~UnlockGuard(){GlobalUnlock(h);} } unlock_guard{handle};
- for(const wchar_t* p=text;*p && app.password_ui.input_text.size()<72u;++p) {
-  if(*p>=0x20 && *p<=0x7e)app.password_ui.input_text.push_back(*p);
+ std::wstring pasted;
+ for(const wchar_t* p=text;*p && pasted.size()<72u;++p) {
+  if(*p>=0x20 && *p<=0x7e)pasted.push_back(*p);
  }
+ std::vector<std::uint8_t> parsed;
+ const std::string ascii=narrow_ascii(pasted);
+ if(pasted.empty() || !classic_parse_password_input_partial(ascii,parsed) || parsed.empty()) {
+  return false;
+ }
+ app.password_ui.input_text=std::move(pasted);
+ app.password_ui.gamepad_caret=static_cast<std::size_t>(
+  parsed.size()<18u ? parsed.size() : 17u);
  app.password_ui.error.clear();
  app.password_ui.info.clear();
+ return true;
 }
 void copy_password_to_clipboard(std::string_view text) {
  if(text.empty() || !OpenClipboard(nullptr))return;
@@ -6375,7 +6405,7 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
   outline(dc,bx,by,bw,bh,gold,3);
   outline(dc,bx+4,by+4,bw-8,bh-8,paper,1);
   fill(dc,rtl ? (bx+bw-3) : bx,by,3,bh,gold);
-  constexpr int pp_w=126,spd_w=82,gap_h=8;
+  constexpr int pp_w=126,spd_w=124,gap_h=8;
   const int title_x=rtl ? (bx+18+pp_w+gap_h+spd_w+gap_h) : (bx+18);
   const int title_w=std::max(120,bw-36-pp_w-spd_w-gap_h*2);
   const int pp_x=rtl ? (bx+18+spd_w+gap_h) : (bx+bw-18-pp_w-gap_h-spd_w);
@@ -6407,7 +6437,7 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
   label(dc,rsd.playback_status_pill,pp_tx,by+14,pp_w-24,16,11,pp_fg,true,centered,true);
   fill(dc,spd_x,by+10,spd_w,24,RGB(28,62,82));
   outline(dc,spd_x,by+10,spd_w,24,gold,1);
-  label(dc,tl.speed_badge,spd_x+4,by+14,spd_w-8,16,13,gold,true,centered,true);
+  label(dc,rt.localized_rate_label(language),spd_x+4,by+14,spd_w-8,16,12,gold,true,centered,true);
 
   {
    constexpr int fc_w=154;
@@ -7818,12 +7848,9 @@ void dispatch_classic_gamepad_nav(HWND window,App& app,std::uint16_t pressed) {
     app.extras.mutable_keybind_help().open();
     break;
    case ClassicPauseMenuActionId::return_title:
-    app.extras.mutable_save_browser().close();
-    app.extras.mutable_keybind_help().close();
-    app.extras.mutable_stats_drawer().close();
-    app.extras.mutable_settings_card().close();
-    app.extras.set_focus_loss_paused(false);
-    app.extras.enable_frontend_shell(app.classic_language);
+    app.extras.return_to_frontend_title(
+     app.paused,app.preview_pause_menu,app.classic_language);
+    app.clear_buttons();
     break;
    case ClassicPauseMenuActionId::resume:
    default:
@@ -7998,9 +8025,12 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     app->password_ui.active=false;
     app->paused=app->password_ui.prior_paused;
     app->clear_buttons();
+    ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
     InvalidateRect(window,nullptr,FALSE);
    } else if(wparam==VK_RETURN && !repeated) {
-    submit_original_password(*app,app->password_ui.input_text);
+    if(submit_original_password(*app,app->password_ui.input_text))
+     ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
+    else ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
     InvalidateRect(window,nullptr,FALSE);
    } else if(wparam==VK_LEFT || wparam==VK_RIGHT) {
     classic_step_password_text_slot(app->password_ui.input_text,app->password_ui.gamepad_caret,wparam==VK_LEFT?-1:1,0);
@@ -8016,13 +8046,36 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     if(!app->password_ui.input_text.empty())app->password_ui.input_text.pop_back();
     app->password_ui.error.clear();
     app->password_ui.info.clear();
+    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
     InvalidateRect(window,nullptr,FALSE);
    } else if(wparam=='V' && !repeated && (GetKeyState(VK_CONTROL)&0x8000)!=0) {
-    paste_clipboard_into_password(*app);
+    if(paste_clipboard_into_password(*app)) {
+     app->extras.notify_password_feedback(
+      ClassicHostOfflineExtras::PasswordFeedbackKind::pasted_ok,
+      std::nullopt,app->classic_language);
+     ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
+    } else {
+     app->extras.notify_password_feedback(
+      ClassicHostOfflineExtras::PasswordFeedbackKind::clipboard_invalid,
+      std::nullopt,app->classic_language);
+     ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
+    }
     InvalidateRect(window,nullptr,FALSE);
    } else if(wparam=='C' && !repeated && (GetKeyState(VK_CONTROL)&0x8000)!=0) {
-    if(const auto current=build_current_original_password_string(*app,app->state))
-     copy_password_to_clipboard(*current);
+    std::optional<std::string> payload=build_current_original_password_string(*app,app->state);
+    if(!payload && !app->password_ui.input_text.empty()) {
+     payload=narrow_ascii(app->password_ui.input_text);
+    }
+    if(payload && !payload->empty()) {
+     copy_password_to_clipboard(*payload);
+     app->extras.notify_password_feedback(
+      ClassicHostOfflineExtras::PasswordFeedbackKind::copied_ok,
+      std::nullopt,app->classic_language);
+     ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
+    } else {
+     ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
+    }
+    InvalidateRect(window,nullptr,FALSE);
    }
    return 0;
   }
@@ -8145,6 +8198,12 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    } else if((wparam==VK_NEXT || wparam==VK_DOWN) && !repeated) {
     rt.jump_bookmark_or_page(1);
     ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
+   } else if((wparam=='J' || wparam=='K') && !repeated) {
+    const int gdir=(wparam=='J') ? -1 : 1;
+    const bool jumped=rt.jump_goal_bookmark(gdir,app->classic_language);
+    app->extras.notify_replay_goal_jump(jumped,rt.goal_bookmark_count(),app->classic_language);
+    if(jumped)ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
+    else ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
    } else if((wparam==VK_TAB || wparam=='R') && !repeated) {
     rt.cycle_speed();
     app->extras.notify_replay_speed_changed(rt.speed_label(app->classic_language),app->classic_language);
@@ -8791,12 +8850,9 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
      app->extras.mutable_keybind_help().open();
      break;
     case ClassicPauseMenuActionId::return_title:
-     app->extras.mutable_save_browser().close();
-     app->extras.mutable_keybind_help().close();
-     app->extras.mutable_stats_drawer().close();
-     app->extras.mutable_settings_card().close();
-     app->extras.set_focus_loss_paused(false);
-     app->extras.enable_frontend_shell(app->classic_language);
+     app->extras.return_to_frontend_title(
+      app->paused,app->preview_pause_menu,app->classic_language);
+     app->clear_buttons();
      break;
     }
     ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
@@ -8934,6 +8990,12 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    } else if((wparam==VK_NEXT || wparam==VK_DOWN) && !repeated) {
     rt.jump_bookmark_or_page(1);
     ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
+   } else if((wparam=='J' || wparam=='K') && !repeated) {
+    const int gdir=(wparam=='J') ? -1 : 1;
+    const bool jumped=rt.jump_goal_bookmark(gdir,app->classic_language);
+    app->extras.notify_replay_goal_jump(jumped,rt.goal_bookmark_count(),app->classic_language);
+    if(jumped)ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
+    else ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
    } else if((wparam==VK_TAB || wparam=='R') && !repeated) {
     rt.cycle_speed();
     app->extras.notify_replay_speed_changed(rt.speed_label(app->classic_language),app->classic_language);
@@ -9548,6 +9610,12 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
     if(log_path)app->practice_capture.emplace(*log_path,*app->practice);
    }
   } else {
+  if(argc==2 && std::wstring_view(argv[1])==L"--campaign-self-check") {
+   std::cout<<format_classic_campaign_self_check_json(
+       run_classic_campaign_self_check(MatchContent{}))<<'\n';
+   LocalFree(argv);
+   return 0;
+  }
   if(argc<3)throw std::invalid_argument(
    "Usage: captain-match-window PACK SNAPSHOT|--first-match --distance FILE --velocity FILE [initialization options]\n"
    "       captain-match-window PACK --resume SAVE [--distance FILE] [--velocity FILE] [--aspect 4:3|16:9]\n"
@@ -9590,7 +9658,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
   bool launch_muted_preview=false,launch_stats_compare_preview=false,launch_keybinds_preview=false;
   bool launch_save_browser_preview=false,launch_mod_browser_preview=false,launch_frontend_preview=false,launch_campaign_bracket_preview=false,launch_codex_preview=false,launch_password_preview=false;
-  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_special_picker_preview=false,launch_pause_menu_preview=false,launch_pk_shootout_preview=false,launch_penalty_scoreboard_preview=false,launch_story_cutscene_preview=false,launch_result_xp_preview=false,launch_perf_hud_preview=false,launch_debug_overlay_preview=false,sprite_pack_self_check=false,audio_pack_self_check=false,mod_pack_self_check=false,story_self_check=false;
+  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_special_picker_preview=false,launch_pause_menu_preview=false,launch_pk_shootout_preview=false,launch_penalty_scoreboard_preview=false,launch_story_cutscene_preview=false,launch_result_xp_preview=false,launch_perf_hud_preview=false,launch_debug_overlay_preview=false,sprite_pack_self_check=false,audio_pack_self_check=false,mod_pack_self_check=false,story_self_check=false,campaign_self_check=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -9760,6 +9828,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--audio-pack-self-check" && !audio_pack_self_check)audio_pack_self_check=true;
    else if(option==L"--mod-pack-self-check" && !mod_pack_self_check)mod_pack_self_check=true;
    else if(option==L"--story-self-check" && !story_self_check)story_self_check=true;
+   else if(option==L"--campaign-self-check" && !campaign_self_check)campaign_self_check=true;
    else throw std::invalid_argument("Invalid, incomplete or repeated option");
   }
   app->classic_language=language.value_or(ClassicLanguage::english);
@@ -10077,6 +10146,12 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   if(story_self_check) {
    std::cout<<format_classic_story_self_check_json(
        run_classic_story_self_check(app->story.script()))<<'\n';
+   LocalFree(argv);
+   return 0;
+  }
+  if(campaign_self_check) {
+   std::cout<<format_classic_campaign_self_check_json(
+       run_classic_campaign_self_check(app->content))<<'\n';
    LocalFree(argv);
    return 0;
   }
