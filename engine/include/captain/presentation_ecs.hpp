@@ -26,6 +26,7 @@ inline constexpr EntityId kSimEventFlashPointLightEntityId = 50010u;
 inline constexpr std::size_t kMaxActivePresentationParticles = 1024u;
 inline constexpr std::size_t kMaxActiveShockwaveRings = 32u;
 inline constexpr std::size_t kMaxLightingKeyframes = 8u;
+inline constexpr std::uint8_t kUnboundAttachedPlayerId = 0xFFu;
 
 struct Transform2D {
     float x = 0.0f;
@@ -78,6 +79,7 @@ struct PointLight2D {
     float g = 0.9f;
     float b = 0.7f;
     bool active = true;
+    std::uint8_t attached_player_id = kUnboundAttachedPlayerId;
 };
 
 struct SpotLight2D {
@@ -92,6 +94,7 @@ struct SpotLight2D {
     float g = 0.96f;
     float b = 0.90f;
     bool active = true;
+    std::uint8_t attached_player_id = kUnboundAttachedPlayerId;
 };
 
 struct EnvironmentLightingState {
@@ -105,6 +108,8 @@ struct EnvironmentLightingState {
     float flash_b = 1.0f;
     float vignette_boost = 0.0f;
     float desaturate = 0.0f;
+    float chromatic_pulse = 0.0f;
+    float contrast_boost = 0.0f;
 };
 
 struct CameraImpulse {
@@ -113,6 +118,13 @@ struct CameraImpulse {
     float trauma = 0.0f;
     float decay_per_sec = 2.5f;
     float zoom_bias = 0.0f;
+};
+
+struct CameraDirectorOverride {
+    bool active = false;
+    float zoom = 1.0f;
+    float pan_x = 0.0f;
+    float pan_y = 0.0f;
 };
 
 struct BossMomentAura {
@@ -125,6 +137,7 @@ struct BossMomentAura {
     float radius = 32.0f;
     std::uint32_t primary_rgba = 0xFFD700FFu;
     std::uint32_t secondary_rgba = 0x00C8FFFFu;
+    std::uint8_t attached_player_id = kUnboundAttachedPlayerId;
 };
 
 enum class StadiumWeatherKind : std::uint8_t {
@@ -258,6 +271,7 @@ struct PointLight2DPool {
     std::vector<float> g{};
     std::vector<float> b{};
     std::vector<std::uint8_t> active{};
+    std::vector<std::uint8_t> attached_player_id{};
     std::unordered_map<EntityId, std::size_t> index_by_entity{};
 
     std::size_t size() const noexcept { return entities.size(); }
@@ -282,6 +296,7 @@ struct SpotLight2DPool {
     std::vector<float> g{};
     std::vector<float> b{};
     std::vector<std::uint8_t> active{};
+    std::vector<std::uint8_t> attached_player_id{};
     std::unordered_map<EntityId, std::size_t> index_by_entity{};
 
     std::size_t size() const noexcept { return entities.size(); }
@@ -305,6 +320,8 @@ struct EnvironmentLightingPool {
     std::vector<float> flash_b{};
     std::vector<float> vignette_boost{};
     std::vector<float> desaturate{};
+    std::vector<float> chromatic_pulse{};
+    std::vector<float> contrast_boost{};
     std::unordered_map<EntityId, std::size_t> index_by_entity{};
 
     std::size_t size() const noexcept { return entities.size(); }
@@ -345,6 +362,7 @@ struct BossMomentAuraPool {
     std::vector<float> radius{};
     std::vector<std::uint32_t> primary_rgba{};
     std::vector<std::uint32_t> secondary_rgba{};
+    std::vector<std::uint8_t> attached_player_id{};
     std::unordered_map<EntityId, std::size_t> index_by_entity{};
 
     std::size_t size() const noexcept { return entities.size(); }
@@ -453,11 +471,18 @@ public:
     const LightingSchedule& lighting_schedule() const noexcept { return lighting_schedule_; }
     void apply_lighting_schedule_progress(float progress_pct, bool allow_rebirth_fx) noexcept;
 
+    void set_camera_override(float zoom, float pan_x, float pan_y, bool allow_rebirth_fx) noexcept;
+    void clear_camera_override() noexcept;
+    const CameraDirectorOverride& camera_override() const noexcept { return camera_override_; }
+
     EnvironmentLightingState active_environment_lighting() const noexcept;
     CameraImpulse active_camera_impulse() const noexcept;
     float camera_shake_x() const noexcept;
     float camera_shake_y() const noexcept;
     float camera_zoom_bias() const noexcept;
+    float camera_pan_x() const noexcept;
+    float camera_pan_y() const noexcept;
+    bool has_camera_override() const noexcept { return camera_override_.active; }
 
     const Transform2DPool& transforms() const noexcept { return transforms_; }
     Transform2DPool& transforms() noexcept { return transforms_; }
@@ -512,6 +537,7 @@ private:
     ShockwaveRingPoolSoA shockwave_rings_{};
     StadiumWeatherState weather_{};
     LightingSchedule lighting_schedule_{};
+    CameraDirectorOverride camera_override_{};
     std::array<float, 4u> base_floodlight_intensities_{0.85f, 0.85f, 1.15f, 1.15f};
     std::uint32_t visual_rng_state_ = 0x9E3779B9u;
     std::uint64_t sync_count_ = 0u;

@@ -449,6 +449,30 @@ void test_runtime_custom_shader_rpc_rollback_and_sim_events_stream() {
           replay_resp.find("\"step_sequence\":11") != std::string::npos &&
           replay_resp.find("\"boss_archetype\":\"floodlight_surge\"") != std::string::npos,
         "runtime wired get_replay_fx_keyframes serves recorded FX timeline even when Original locked");
+
+    // Supervisory camera director RPCs: -32001 when Original locked, active when unlocked!
+    check(rt.supervisory_bridge()->process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":97,\"method\":\"set_camera_override\",\"params\":{\"zoom\":1.15,\"pan_x\":12,\"pan_y\":-8}}")
+              .find("-32001") != std::string::npos,
+        "runtime locks out set_camera_override with -32001 in Original mode");
+    rt.set_original_rules_locked(false);
+    check(rt.supervisory_bridge()->process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":98,\"method\":\"set_camera_override\",\"params\":{\"zoom\":1.25,\"pan_x\":16,\"pan_y\":-10}}")
+              .find("\"accepted\":true") != std::string::npos,
+        "runtime accepts set_camera_override in Rebirth mode");
+    (void)rt.poll_supervisory();
+    check(rt.has_camera_override() &&
+          std::fabs(rt.camera_zoom_bias() - 1.25f) < 0.10f &&
+          std::fabs(rt.camera_pan_x() - 16.0f) < 1e-4f &&
+          std::fabs(rt.camera_pan_y() - (-10.0f)) < 1e-4f,
+        "runtime camera director override reflects in host getters");
+    check(rt.supervisory_bridge()->process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"clear_camera_override\",\"params\":{}}")
+              .find("\"cleared\":true") != std::string::npos,
+        "runtime accepts clear_camera_override");
+    (void)rt.poll_supervisory();
+    check(!rt.has_camera_override() && rt.camera_pan_x() == 0.0f && rt.camera_pan_y() == 0.0f,
+        "runtime clear_camera_override restores neutral host camera getters");
     rt.shutdown();
 }
 

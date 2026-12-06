@@ -495,12 +495,31 @@ inline bool apply_boss_moment_outputs(
     cam.zoom_bias = outputs.camera.zoom_bias;
     ecs.camera_impulses().upsert(kCameraEntityId, cam);
 
+    const auto attached_id = [&]() noexcept -> std::uint8_t {
+        if (target_entity == kBallEntityId) {
+            return 0u;
+        }
+        if (target_entity >= kFieldPlayerEntityBase &&
+            target_entity <= (kFieldPlayerEntityBase + 21u)) {
+            return static_cast<std::uint8_t>(target_entity - kFieldPlayerEntityBase);
+        }
+        return kUnboundAttachedPlayerId;
+    }();
+
     if (outputs.aura.active && target_entity != kInvalidEntityId) {
-        ecs.boss_auras().upsert(target_entity, outputs.aura);
+        BossMomentAura aura = outputs.aura;
+        if (aura.attached_player_id == kUnboundAttachedPlayerId) {
+            aura.attached_player_id = attached_id;
+        }
+        ecs.boss_auras().upsert(target_entity, aura);
     }
 
     if (outputs.has_point_light && target_entity != kInvalidEntityId) {
-        ecs.point_lights().upsert(target_entity, outputs.point_light);
+        PointLight2D light = outputs.point_light;
+        if (light.attached_player_id == kUnboundAttachedPlayerId) {
+            light.attached_player_id = attached_id;
+        }
+        ecs.point_lights().upsert(target_entity, light);
     }
 
     if (outputs.burst_particles > 0u) {

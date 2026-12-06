@@ -169,7 +169,15 @@ enum class SupervisoryCommandKind : std::uint8_t {
     clear_spot_lights = 8,
     trigger_weather = 9,
     set_custom_shader = 10,
-    clear_custom_shader = 11
+    clear_custom_shader = 11,
+    set_camera_override = 12,
+    clear_camera_override = 13
+};
+
+struct SupervisoryCameraOverrideCommand {
+    float zoom = 1.0f;
+    float pan_x = 0.0f;
+    float pan_y = 0.0f;
 };
 
 struct SupervisoryCustomShaderCommand {
@@ -225,6 +233,7 @@ struct SupervisoryCommand {
     SupervisorySpotLightCommand spot_light{};
     SupervisoryWeatherCommand weather{};
     SupervisoryCustomShaderCommand custom_shader{};
+    SupervisoryCameraOverrideCommand camera_override{};
 };
 
 // Applies a presentation command ONLY when original_rules_locked == false.

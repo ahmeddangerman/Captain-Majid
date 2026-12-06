@@ -150,11 +150,13 @@ Stress/Fuzz Suite: `engine/tests/foundation_benchmark_tests.cpp`
 - **Hot-Reload Method**:
   - `reload_mod_pack` (`{"path"?: "<dir-or-manifest>", "force"?: <bool>}`): Atomically validates & reloads the active or specified mod pack (including sandboxed custom `.glsl` shaders), returning `{"reloaded":<bool>,"rolled_back":<bool>,"affects_rules":<bool>,"generation":<u64>,"pack_id":"...","path":"...","error":"...","deltas":[...]}`. Locked out with `-32001` **only** when `original_rules_locked == true && affects_rules == true` (presentation-only shader/story/audio/sprite reloads remain allowed; read-only telemetry always stays allowed).
 - **Live Presentation Mutation Methods (locked out with `-32001` when `original_rules_locked == true`)**:
-  - `set_environment_lighting`: `ambient_r`, `ambient_g`, `ambient_b`, `ambient_intensity`, `flash_alpha`, `flash_r`, `flash_g`, `flash_b`, `vignette_boost`, `desaturate`
+  - `set_environment_lighting`: `ambient_r`, `ambient_g`, `ambient_b`, `ambient_intensity`, `flash_alpha`, `flash_r`, `flash_g`, `flash_b`, `vignette_boost`, `desaturate`, `chromatic_pulse`, `contrast_boost`
   - `spawn_point_light`: `entity_id`, `x`, `y`, `radius`, `intensity`, `r`, `g`, `b`, `active`
   - `clear_point_lights`
   - `spawn_spot_light`: `entity_id`, `x`, `y`, `direction_rad`, `cone_half_angle_rad`, `softness`, `range`, `intensity`, `r`, `g`, `b`, `active`
   - `clear_spot_lights`
+  - `set_camera_override`: `zoom` (`0.85..1.50`), `pan_x` (`-64..64`), `pan_y` (`-64..64`)
+  - `clear_camera_override`: clears any active supervisory camera override back to neutral zoom/pan (`1.0 / 0.0 / 0.0`)
   - `trigger_weather`: `weather` (`clear`, `stadium_rain`, `dusk_floodlights`, `golden_overdrive`, `stadium_snow`, `dusk_sunset`, `night_championship`), `intensity` (`0..1`)
   - `trigger_particle_burst`: `x`, `y`, `count` (`1..256`), `lifetime_sec`, `speed_min`, `speed_max`, `size_px`, `color_start_rgba`, `color_end_rgba`, `additive`
   - `set_shader_preset`: `preset` (`crisp_pixel`, `crt_scanlines`, `crt_aperture_grille`, `ntsc_warm`, `lcd_handheld`) plus optional numeric overrides
@@ -209,4 +211,4 @@ Tests: `engine/tests/sim_presentation_events_tests.cpp`
 
 - **`LightingSchedule` (`lighting_schedule` in `boss_events.json`)**: Optional fixed-capacity array (`<= 8` `LightingKeyframe` entries with `progress_pct` `0..100` in non-decreasing order) parsed atomically alongside `rules` by `parse_boss_event_rules_json` / `HotReloadWatcher`. Smoothly interpolates ambient RGB/intensity and scales corner `SpotLight2D` stadium floodlights without compounding across `PresentationEcsWorld::sync_from_simulation`, strictly bypassed when `original_rules_locked == true`.
 - **Directional Wind-Field Weather Drift**: `stadium_snow` and `stadium_rain` particles apply deterministic directional `wind_x`/`wind_y` drift plus subtle snow flutter in `PresentationEcsWorld::step_presentation`.
-- **Host Camera Getters**: `PresentationEcsWorld` and `ClassicHostFoundationRuntime` expose `camera_shake_x()`, `camera_shake_y()`, and `camera_zoom_bias()` returning strictly `0.0f` / `0.0f` / `1.0f` when `original_rules_locked == true`.
+- **Host Camera Getters & Player-Attached FX**: `PresentationEcsWorld` and `ClassicHostFoundationRuntime` expose `camera_shake_x()`, `camera_shake_y()`, `camera_zoom_bias()`, `camera_pan_x()`, `camera_pan_y()`, and `has_camera_override()` returning strictly `0.0f / 0.0f / 1.0f / 0.0f / 0.0f / false` when `original_rules_locked == true`. `PointLight2D`, `SpotLight2D`, and `BossMomentAura` support dynamic `attached_player_id` (`0..21`) tracking across `sync_from_simulation`, while `EnvironmentLightingState` adds decaying `chromatic_pulse` and `contrast_boost` across both Software and OpenGL 3.3 Core renderers.

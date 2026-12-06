@@ -742,6 +742,16 @@ bool apply_supervisory_command(
                 (void)backend->set_shader_preset(active_shader);
             }
             return true;
+        case SupervisoryCommandKind::set_camera_override:
+            ecs.set_camera_override(
+                cmd.camera_override.zoom,
+                cmd.camera_override.pan_x,
+                cmd.camera_override.pan_y,
+                true);
+            return true;
+        case SupervisoryCommandKind::clear_camera_override:
+            ecs.clear_camera_override();
+            return true;
     }
     return false;
 }
@@ -1122,7 +1132,9 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         method == "set_shader_preset" ||
         method == "set_custom_shader" ||
         method == "clear_custom_shader" ||
-        method == "trigger_boss_moment";
+        method == "trigger_boss_moment" ||
+        method == "set_camera_override" ||
+        method == "clear_camera_override";
 
     if (!is_mutation_method) {
         return make_jsonrpc_error(id_val, kJsonRpcMethodNotFound, "Method not found");
@@ -1146,7 +1158,9 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             !read_float_opt(*params, "flash_g", 0.0f, 1.0f, env.flash_g) ||
             !read_float_opt(*params, "flash_b", 0.0f, 1.0f, env.flash_b) ||
             !read_float_opt(*params, "vignette_boost", 0.0f, 1.0f, env.vignette_boost) ||
-            !read_float_opt(*params, "desaturate", 0.0f, 1.0f, env.desaturate)) {
+            !read_float_opt(*params, "desaturate", 0.0f, 1.0f, env.desaturate) ||
+            !read_float_opt(*params, "chromatic_pulse", 0.0f, 1.0f, env.chromatic_pulse) ||
+            !read_float_opt(*params, "contrast_boost", 0.0f, 1.0f, env.contrast_boost)) {
             return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "Invalid EnvironmentLightingState parameters");
         }
         SupervisoryCommand cmd;
@@ -1429,6 +1443,50 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         res += (preset.banner.ar_is_rtl ? "true" : "false");
         res += "}}";
         return make_jsonrpc_result(id_val, res);
+    }
+
+    if (method == "set_camera_override") {
+        for (const auto& kv : params->object_value) {
+            if (kv.first != "zoom" && kv.first != "pan_x" && kv.first != "pan_y") {
+                return make_jsonrpc_error(
+                    id_val, kJsonRpcInvalidParams, "Unknown set_camera_override parameter: " + kv.first);
+            }
+        }
+        SupervisoryCameraOverrideCommand cam{};
+        if (!read_float_opt(*params, "zoom", 0.85f, 1.50f, cam.zoom) ||
+            !read_float_opt(*params, "pan_x", -64.0f, 64.0f, cam.pan_x) ||
+            !read_float_opt(*params, "pan_y", -64.0f, 64.0f, cam.pan_y)) {
+            return make_jsonrpc_error(
+                id_val,
+                kJsonRpcInvalidParams,
+                "Invalid set_camera_override parameters (zoom in 0.85..1.50, pan_x/pan_y in -64..64)");
+        }
+        SupervisoryCommand cmd;
+        cmd.kind = SupervisoryCommandKind::set_camera_override;
+        cmd.camera_override = cam;
+        pending_commands.push_back(std::move(cmd));
+        if (id_val == nullptr) {
+            return std::string{};
+        }
+        std::string res = "{\"accepted\":true,\"zoom\":";
+        res += format_double(cam.zoom);
+        res += ",\"pan_x\":" + format_double(cam.pan_x);
+        res += ",\"pan_y\":" + format_double(cam.pan_y);
+        res += "}";
+        return make_jsonrpc_result(id_val, res);
+    }
+
+    if (method == "clear_camera_override") {
+        if (!params->object_value.empty()) {
+            return make_jsonrpc_error(
+                id_val, kJsonRpcInvalidParams, "clear_camera_override does not accept parameters");
+        }
+        SupervisoryCommand cmd;
+        cmd.kind = SupervisoryCommandKind::clear_camera_override;
+        pending_commands.push_back(std::move(cmd));
+        return id_val != nullptr
+            ? make_jsonrpc_result(id_val, "{\"accepted\":true,\"cleared\":true}")
+            : std::string{};
     }
 
     return make_jsonrpc_error(id_val, kJsonRpcMethodNotFound, "Method not found");

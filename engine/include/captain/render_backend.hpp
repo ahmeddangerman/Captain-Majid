@@ -302,6 +302,7 @@ private:
     ClassicPixelFormat format_ = ClassicPixelFormat::rgba8888;
     ClassicRgbaSurface surface_{};
     ClassicRgbaSurface post_surface_{};
+    std::vector<ClassicRgbaColor> lighting_row_scratch_{};
     bool post_surface_active_ = false;
     ClassicShaderPreset shader_preset_{};
 };

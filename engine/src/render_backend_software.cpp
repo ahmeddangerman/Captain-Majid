@@ -312,7 +312,9 @@ void populate_render_commands(
 
     const CameraImpulse cam = ecs.active_camera_impulse();
     const EnvironmentLightingState env = ecs.active_environment_lighting();
-    out_commands.push_camera_offset(cam.shake_x, cam.shake_y, cam.zoom_bias);
+    const float cam_total_x = cam.shake_x + ecs.camera_pan_x();
+    const float cam_total_y = cam.shake_y + ecs.camera_pan_y();
+    out_commands.push_camera_offset(cam_total_x, cam_total_y, ecs.camera_zoom_bias() - 1.0f);
     out_commands.push_environment_lighting(env);
 
     float ball_u = 0.5f;
@@ -487,6 +489,7 @@ bool SoftwareRenderBackend::initialize(int width, int height, ClassicPixelFormat
     height_ = height;
     format_ = format;
     surface_ = ClassicRgbaSurface::create(width, height, format);
+    lighting_row_scratch_.assign(static_cast<std::size_t>(width), ClassicRgbaColor{});
     post_surface_active_ = false;
     return !surface_.empty();
 }
@@ -523,6 +526,8 @@ void SoftwareRenderBackend::apply_lighting_and_particles(
         env.flash_alpha > 0.001f ||
         env.vignette_boost > 0.001f ||
         env.desaturate > 0.001f ||
+        env.chromatic_pulse > 0.001f ||
+        env.contrast_boost > 0.001f ||
         light_count > 0u ||
         spot_light_count > 0u;
 
@@ -532,11 +537,23 @@ void SoftwareRenderBackend::apply_lighting_and_particles(
         const float amb_r = env.ambient_r * env.ambient_intensity;
         const float amb_g = env.ambient_g * env.ambient_intensity;
         const float amb_b = env.ambient_b * env.ambient_intensity;
+        const bool do_chromatic =
+            env.chromatic_pulse > 0.001f &&
+            width_ > 4 &&
+            lighting_row_scratch_.size() >= static_cast<std::size_t>(width_);
 
         for (int y = 0; y < height_; ++y) {
             const float ny = (static_cast<float>(y) + 0.5f) * inv_h - 0.5f;
+            if (do_chromatic) {
+                for (int sx = 0; sx < width_; ++sx) {
+                    lighting_row_scratch_[static_cast<std::size_t>(sx)] = surface_.get_pixel(sx, y);
+                }
+            }
             for (int x = 0; x < width_; ++x) {
-                ClassicRgbaColor px = surface_.get_pixel(x, y);
+                ClassicRgbaColor px =
+                    do_chromatic
+                        ? lighting_row_scratch_[static_cast<std::size_t>(x)]
+                        : surface_.get_pixel(x, y);
                 float lr = amb_r;
                 float lg = amb_g;
                 float lb = amb_b;
@@ -586,9 +603,25 @@ void SoftwareRenderBackend::apply_lighting_and_particles(
                     }
                 }
 
-                float r = static_cast<float>(px.r) * lr;
+                float base_r = static_cast<float>(px.r);
+                float base_b = static_cast<float>(px.b);
+                if (do_chromatic) {
+                    const float cp = std::min(1.0f, env.chromatic_pulse);
+                    const float nx_c = (static_cast<float>(x) + 0.5f) * inv_w - 0.5f;
+                    const float edge = std::min(1.0f, std::abs(nx_c) * 2.0f);
+                    const int shift = std::max(1, static_cast<int>(std::round(cp * (1.0f + 3.0f * edge))));
+                    const int xr = std::max(0, std::min(width_ - 1, x - shift));
+                    const int xb = std::max(0, std::min(width_ - 1, x + shift));
+                    const float mix_c = std::min(0.85f, cp * (0.35f + 0.65f * edge));
+                    base_r = base_r * (1.0f - mix_c) +
+                             static_cast<float>(lighting_row_scratch_[static_cast<std::size_t>(xr)].r) * mix_c;
+                    base_b = base_b * (1.0f - mix_c) +
+                             static_cast<float>(lighting_row_scratch_[static_cast<std::size_t>(xb)].b) * mix_c;
+                }
+
+                float r = base_r * lr;
                 float g = static_cast<float>(px.g) * lg;
-                float b = static_cast<float>(px.b) * lb;
+                float b = base_b * lb;
 
                 if (env.desaturate > 0.001f) {
                     const float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
@@ -596,6 +629,13 @@ void SoftwareRenderBackend::apply_lighting_and_particles(
                     r = r + (luma - r) * d;
                     g = g + (luma - g) * d;
                     b = b + (luma - b) * d;
+                }
+
+                if (env.contrast_boost > 0.001f) {
+                    const float cb = 1.0f + std::min(1.0f, env.contrast_boost) * 0.65f;
+                    r = (r - 127.5f) * cb + 127.5f;
+                    g = (g - 127.5f) * cb + 127.5f;
+                    b = (b - 127.5f) * cb + 127.5f;
                 }
 
                 if (env.vignette_boost > 0.001f) {

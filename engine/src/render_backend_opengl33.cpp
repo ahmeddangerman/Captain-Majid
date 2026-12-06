@@ -210,6 +210,8 @@ std::string emit_glsl_330_lighting_fragment_shader() {
         "uniform vec4 uFlash;\n"
         "uniform float uVignetteBoost;\n"
         "uniform float uDesaturate;\n"
+        "uniform float uChromaticPulse;\n"
+        "uniform float uContrastBoost;\n"
         "uniform int uLightCount;\n"
         "uniform vec4 uLightPosRadius[16];\n"
         "uniform vec4 uLightColorIntensity[16];\n"
@@ -219,6 +221,17 @@ std::string emit_glsl_330_lighting_fragment_shader() {
         "uniform vec4 uSpotLightColorIntensity[8];\n"
         "void main() {\n"
         "    vec4 base = texture(uSceneTex, vTexCoord);\n"
+        "    if (uChromaticPulse > 0.001) {\n"
+        "        float cp = clamp(uChromaticPulse, 0.0, 1.0);\n"
+        "        vec2 cdir = vTexCoord - vec2(0.5);\n"
+        "        float edge = clamp(length(cdir) * 2.0, 0.0, 1.0);\n"
+        "        vec2 off = cdir * (cp * 0.018 * (0.25 + 0.75 * edge));\n"
+        "        float rCh = texture(uSceneTex, clamp(vTexCoord + off, vec2(0.0), vec2(1.0))).r;\n"
+        "        float bCh = texture(uSceneTex, clamp(vTexCoord - off, vec2(0.0), vec2(1.0))).b;\n"
+        "        float blendC = cp * (0.35 + 0.65 * edge);\n"
+        "        base.r = mix(base.r, rCh, blendC);\n"
+        "        base.b = mix(base.b, bCh, blendC);\n"
+        "    }\n"
         "    vec2 pixelPos = vec2(vTexCoord.x * uCanvasSize.x, (1.0 - vTexCoord.y) * uCanvasSize.y);\n"
         "    vec3 lightAccum = uAmbient.rgb * uAmbient.a;\n"
         "    for (int i = 0; i < uLightCount && i < 16; ++i) {\n"
@@ -247,6 +260,10 @@ std::string emit_glsl_330_lighting_fragment_shader() {
         "    vec3 col = base.rgb * lightAccum;\n"
         "    float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));\n"
         "    col = mix(col, vec3(luma), clamp(uDesaturate, 0.0, 1.0));\n"
+        "    if (uContrastBoost > 0.001) {\n"
+        "        float cb = 1.0 + clamp(uContrastBoost, 0.0, 1.0) * 0.65;\n"
+        "        col = clamp((col - 0.5) * cb + 0.5, 0.0, 1.0);\n"
+        "    }\n"
         "    vec2 d = vTexCoord - vec2(0.5);\n"
         "    col *= clamp(1.0 - uVignetteBoost * 1.4 * dot(d, d), 0.0, 1.0);\n"
         "    col = mix(col, uFlash.rgb, clamp(uFlash.a, 0.0, 1.0));\n"
@@ -942,6 +959,8 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
         env.flash_r, env.flash_g, env.flash_b, env.flash_alpha);
     gl_.glUniform1f(gl_.glGetUniformLocation(lighting_program_, "uVignetteBoost"), env.vignette_boost);
     gl_.glUniform1f(gl_.glGetUniformLocation(lighting_program_, "uDesaturate"), env.desaturate);
+    gl_.glUniform1f(gl_.glGetUniformLocation(lighting_program_, "uChromaticPulse"), env.chromatic_pulse);
+    gl_.glUniform1f(gl_.glGetUniformLocation(lighting_program_, "uContrastBoost"), env.contrast_boost);
     gl_.glUniform1i(gl_.glGetUniformLocation(lighting_program_, "uLightCount"), static_cast<int>(lights.size()));
     for (std::size_t i = 0u; i < lights.size(); ++i) {
         char pos_name[32];

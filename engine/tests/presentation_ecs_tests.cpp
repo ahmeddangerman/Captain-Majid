@@ -246,6 +246,97 @@ void test_lighting_schedule_wind_drift_and_camera_getters() {
         "Original mode keeps camera getters strictly neutral (0, 0, 1.0)");
 }
 
+void test_player_attached_lights_auras_chromatic_decay_and_camera_override() {
+    auto state = std::make_unique<MatchRuntimeState>();
+    state->session.current.field.ball_x = 128u;
+    state->session.current.field.ball_y = 120u;
+    // Field motion index 8 corresponds to player_id 9.
+    state->session.current.field.motion[8].x = static_cast<std::uint16_t>(90u * 256u);
+    state->session.current.field.motion[8].y = static_cast<std::uint16_t>(100u * 256u);
+
+    PresentationEcsWorld world;
+    std::vector<MatchEvent> empty_events;
+    world.sync_from_simulation(*state, empty_events, 1.0f / 60.0f, true);
+
+    PointLight2D p_light{};
+    p_light.radius = 40.0f;
+    p_light.intensity = 1.2f;
+    p_light.attached_player_id = 9u;
+    world.point_lights().upsert(kDynamicFxEntityBase + 10u, p_light);
+
+    SpotLight2D s_light{};
+    s_light.range = 100.0f;
+    s_light.intensity = 1.4f;
+    s_light.attached_player_id = 9u;
+    world.spot_lights().upsert(kDynamicFxEntityBase + 11u, s_light);
+
+    BossMomentAura aura{};
+    aura.active = true;
+    aura.actor_id = 9u;
+    aura.intensity = 1.0f;
+    aura.attached_player_id = 9u;
+    world.boss_auras().upsert(kDynamicFxEntityBase + 12u, aura);
+
+    world.sync_from_simulation(*state, empty_events, 1.0f / 60.0f, true);
+    const auto p0 = world.transforms().read(kDynamicFxEntityBase + 10u);
+    const auto s0 = world.transforms().read(kDynamicFxEntityBase + 11u);
+    const auto a0 = world.transforms().read(kDynamicFxEntityBase + 12u);
+    check(p0.has_value() && std::fabs(p0->x - 90.0f) < 1e-3f &&
+          s0.has_value() && std::fabs(s0->x - 90.0f) < 1e-3f &&
+          a0.has_value() && std::fabs(a0->x - 90.0f) < 1e-3f,
+        "attached PointLight2D, SpotLight2D, and BossMomentAura initialize at player 9");
+
+    // Advance player 9 right & down and verify followers track smoothly in pitch space.
+    state->session.current.field.motion[8].x = static_cast<std::uint16_t>(150u * 256u);
+    state->session.current.field.motion[8].y = static_cast<std::uint16_t>(140u * 256u);
+    world.sync_from_simulation(*state, empty_events, 1.0f / 60.0f, true);
+    const auto p1 = world.transforms().read(kDynamicFxEntityBase + 10u);
+    const auto s1 = world.transforms().read(kDynamicFxEntityBase + 11u);
+    const auto a1 = world.transforms().read(kDynamicFxEntityBase + 12u);
+    check(p1.has_value() && p1->x > 90.0f && p1->x <= 150.0f && p1->y > 100.0f &&
+          s1.has_value() && s1->x > 90.0f &&
+          a1.has_value() && a1->x > 90.0f,
+        "attached lights & aura smoothly follow player movement across sync frames");
+
+    // Verify chromatic_pulse and contrast_boost trigger on goal_scored and decay smoothly.
+    SimPresentationEvent goal_ev{};
+    goal_ev.kind = SimPresentationEventKind::goal_scored;
+    goal_ev.canvas_x = 230.0f;
+    goal_ev.canvas_y = 120.0f;
+    goal_ev.intensity = 1.0f;
+    world.apply_sim_presentation_events(&goal_ev, 1u, true);
+    const EnvironmentLightingState peak_env = world.active_environment_lighting();
+    check(peak_env.chromatic_pulse > 0.5f && peak_env.contrast_boost > 0.3f,
+        "goal_scored activates chromatic_pulse and contrast_boost");
+    world.step_presentation(0.25f);
+    const EnvironmentLightingState decayed_env = world.active_environment_lighting();
+    check(decayed_env.chromatic_pulse < peak_env.chromatic_pulse &&
+          decayed_env.contrast_boost < peak_env.contrast_boost,
+        "chromatic_pulse and contrast_boost decay smoothly in step_presentation");
+
+    // Supervisory camera override clamps safely and resets cleanly when cleared or locked.
+    world.set_camera_override(1.30f, 24.0f, -18.0f, true);
+    check(world.has_camera_override() &&
+          std::fabs(world.camera_zoom_bias() - (1.30f + world.active_camera_impulse().zoom_bias)) < 1e-4f &&
+          std::fabs(world.camera_pan_x() - 24.0f) < 1e-4f &&
+          std::fabs(world.camera_pan_y() - (-18.0f)) < 1e-4f,
+        "set_camera_override updates zoom and pan getters in Rebirth mode");
+    world.clear_camera_override();
+    check(!world.has_camera_override() && world.camera_pan_x() == 0.0f && world.camera_pan_y() == 0.0f,
+        "clear_camera_override restores neutral pan and inactive flag");
+
+    // Original mode strictly bypasses attached lights/auras, chromatic_pulse, contrast_boost, and camera override.
+    world.set_camera_override(1.25f, 16.0f, 8.0f, true);
+    world.sync_from_simulation(*state, empty_events, 1.0f / 60.0f, false);
+    const EnvironmentLightingState orig_env = world.active_environment_lighting();
+    check(!world.has_camera_override() &&
+          world.spot_lights().size() == 0u &&
+          world.boss_auras().size() == 0u &&
+          orig_env.chromatic_pulse == 0.0f &&
+          orig_env.contrast_boost == 0.0f,
+        "Original mode strictly clears camera override, attached FX, chromatic_pulse, and contrast_boost");
+}
+
 } // namespace
 
 int main() {
@@ -254,6 +345,7 @@ int main() {
         test_readonly_simulation_sync_and_original_fx_lockout();
         test_spotlight_pool_ball_glow_shockwaves_and_new_weather_modes();
         test_lighting_schedule_wind_drift_and_camera_getters();
+        test_player_attached_lights_auras_chromatic_decay_and_camera_override();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

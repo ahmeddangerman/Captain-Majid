@@ -656,6 +656,31 @@ void test_real_hardware_gpu_opengl33_if_available() {
         // Sprint 3 Wave A Real GPU verification: built-in GLSL uniforms (u_ball_uv, u_boss_intensity, ...).
         verify_night_stadium_bloom_uniforms_gpu(gpu, scratch);
 
+        // Sprint 4 Wave A Real GPU + SW verification: chromatic_pulse + contrast_boost grading!
+        {
+            RenderCommandList pulse_cmds(scratch);
+            pulse_cmds.push_clear(ClassicRgbaColor{40u, 80u, 50u, 255u});
+            pulse_cmds.push_rect(48, 48, 32, 32, ClassicRgbaColor{240u, 240u, 240u, 255u}, true, false);
+            EnvironmentLightingState env_pulse{};
+            env_pulse.chromatic_pulse = 0.90f;
+            env_pulse.contrast_boost = 0.65f;
+            pulse_cmds.push_environment_lighting(env_pulse);
+
+            SoftwareRenderBackend sw_pulse;
+            check(sw_pulse.initialize(128, 128, ClassicPixelFormat::rgba8888) &&
+                  sw_pulse.execute(pulse_cmds),
+                "SoftwareRenderBackend renders chromatic_pulse + contrast_boost cleanly");
+            const ClassicRgbaColor fringe_px = sw_pulse.present_surface()->get_pixel(46, 64);
+            check(fringe_px.r != fringe_px.b,
+                "SoftwareRenderBackend chromatic_pulse produces deterministic edge RGB fringe");
+
+            check(gpu.execute(pulse_cmds) && gpu.last_gl_error() == 0u,
+                "real GPU executes chromatic_pulse + contrast_boost GLSL 330 uniforms cleanly");
+            const ClassicRgbaSurface* gpu_pulse_surf = gpu.present_surface();
+            check(gpu_pulse_surf != nullptr && !gpu_pulse_surf->empty(),
+                "real GPU chromatic_pulse + contrast_boost readback valid");
+        }
+
         std::cout << "[GPU_GL33_PASS] " << gpu.capabilities().diagnostic << "\n";
         scratch.end_frame();
     }

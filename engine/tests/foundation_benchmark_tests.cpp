@@ -422,8 +422,21 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
     state_goal->session.phase = FieldSessionPhase::goal_celebration_pending;
     state_goal->session.score = MatchScoreContext{1u, 0u, 0u};
 
-    // Warm up weather + static stadium SpotLight2D slots + all 4 SimEvent spotlight slots
-    // so ECS entity hash maps are completely steady-state prior to the 10,000-frame hot loop.
+    // Warm up weather + static stadium SpotLight2D slots + all 4 SimEvent spotlight slots +
+    // player-attached spotlight/aura followers so ECS hash maps are completely steady-state prior to the 10k loop.
+    SpotLight2D attached_spot{};
+    attached_spot.range = 96.0f;
+    attached_spot.intensity = 1.1f;
+    attached_spot.attached_player_id = 9u;
+    ecs->spot_lights().upsert(kDynamicFxEntityBase + 50u, attached_spot);
+
+    BossMomentAura attached_aura{};
+    attached_aura.active = true;
+    attached_aura.actor_id = 10u;
+    attached_aura.intensity = 1.0f;
+    attached_aura.attached_player_id = 10u;
+    ecs->boss_auras().upsert(kDynamicFxEntityBase + 51u, attached_aura);
+
     check(ecs->apply_weather_effect(StadiumWeatherKind::night_championship, 1.0f, true),
         "night_championship weather initializes cleanly");
     for (std::uint64_t warm = 1u; warm <= 6u; ++warm) {
@@ -467,6 +480,10 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
         MatchRuntimeState* active =
             mod == 0u ? state_kick.get() : (mod == 1u ? state_shot.get() : state_goal.get());
         active->last_sequence = 100u + frame;
+        active->session.current.field.motion[8].x =
+            static_cast<std::uint16_t>((80u + (frame % 90u)) * 256u);
+        active->session.current.field.motion[9].y =
+            static_cast<std::uint16_t>((60u + (frame % 80u)) * 256u);
 
         const std::size_t ev_cnt = bus->observe_step(*active, step, true);
         ecs->sync_from_simulation(*active, step.events, 1.0f / 60.0f, true);

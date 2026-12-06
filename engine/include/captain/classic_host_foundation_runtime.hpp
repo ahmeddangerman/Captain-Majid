@@ -160,6 +160,9 @@ public:
     float camera_shake_x() const noexcept;
     float camera_shake_y() const noexcept;
     float camera_zoom_bias() const noexcept;
+    float camera_pan_x() const noexcept;
+    float camera_pan_y() const noexcept;
+    bool has_camera_override() const noexcept;
     const ClassicShaderPreset& active_shader() const noexcept { return active_shader_; }
     const SimPresentationEventBus& sim_event_bus() const noexcept { return sim_event_bus_; }
     const MatchReplayFxRecorder& replay_fx_recorder() const noexcept { return *replay_fx_recorder_; }

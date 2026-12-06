@@ -75,7 +75,9 @@ bool is_identity_environment_lighting(const EnvironmentLightingState& env) noexc
            std::abs(env.ambient_intensity - 1.0f) <= 0.001f &&
            env.flash_alpha <= 0.001f &&
            env.vignette_boost <= 0.001f &&
-           env.desaturate <= 0.001f;
+           env.desaturate <= 0.001f &&
+           env.chromatic_pulse <= 0.001f &&
+           env.contrast_boost <= 0.001f;
 }
 
 bool preset_needs_postprocess(const ClassicShaderPreset& preset) noexcept {
@@ -1095,6 +1097,24 @@ float ClassicHostFoundationRuntime::camera_zoom_bias() const noexcept {
         return 1.0f;
     }
     return ecs_.camera_zoom_bias();
+}
+
+float ClassicHostFoundationRuntime::camera_pan_x() const noexcept {
+    if (!initialized_ || config_.original_rules_locked) {
+        return 0.0f;
+    }
+    return ecs_.camera_pan_x();
+}
+
+float ClassicHostFoundationRuntime::camera_pan_y() const noexcept {
+    if (!initialized_ || config_.original_rules_locked) {
+        return 0.0f;
+    }
+    return ecs_.camera_pan_y();
+}
+
+bool ClassicHostFoundationRuntime::has_camera_override() const noexcept {
+    return initialized_ && !config_.original_rules_locked && ecs_.has_camera_override();
 }
 
 SupervisoryTelemetrySnapshot ClassicHostFoundationRuntime::current_telemetry_snapshot() const {

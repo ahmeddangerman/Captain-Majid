@@ -694,6 +694,62 @@ void test_get_replay_fx_keyframes_rpc() {
     bridge.stop();
 }
 
+void test_camera_director_override_rpc() {
+    SupervisoryBridge bridge(0u, true);
+    check(bridge.start(), "bridge starts in Original mode for camera director test");
+
+    const std::string locked_set = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":108,\"method\":\"set_camera_override\",\"params\":{\"zoom\":1.2}}");
+    check(locked_set.find("-32001") != std::string::npos,
+        "set_camera_override locked out with -32001 in Classic Original mode");
+    const std::string locked_clr = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":109,\"method\":\"clear_camera_override\",\"params\":{}}");
+    check(locked_clr.find("-32001") != std::string::npos,
+        "clear_camera_override locked out with -32001 in Classic Original mode");
+
+    bridge.set_original_rules_locked(false);
+    const std::string bad_zoom = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":110,\"method\":\"set_camera_override\",\"params\":{\"zoom\":2.2}}");
+    check(bad_zoom.find("-32602") != std::string::npos,
+        "out-of-range zoom (>1.50) rejected with -32602");
+
+    const std::string bad_pan = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":111,\"method\":\"set_camera_override\",\"params\":{\"pan_x\":99.0}}");
+    check(bad_pan.find("-32602") != std::string::npos,
+        "out-of-range pan_x (>64) rejected with -32602");
+
+    const std::string ok_set = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":112,\"method\":\"set_camera_override\",\"params\":{\"zoom\":1.20,\"pan_x\":24.0,\"pan_y\":-16.0}}");
+    check(ok_set.find("\"accepted\":true") != std::string::npos &&
+          ok_set.find("\"zoom\":1.2000") != std::string::npos,
+        "set_camera_override accepts valid Rebirth zoom/pan parameters");
+
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    ClassicShaderPreset shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+    const auto cmds = bridge.drain_commands();
+    check(cmds.size() == 1u && cmds[0].kind == SupervisoryCommandKind::set_camera_override &&
+          apply_supervisory_command(cmds[0], *ecs, backend.get(), shader, false),
+        "apply_supervisory_command applies set_camera_override to ECS");
+    check(ecs->has_camera_override() &&
+          std::fabs(ecs->camera_zoom_bias() - 1.20f) < 1e-4f &&
+          std::fabs(ecs->camera_pan_x() - 24.0f) < 1e-4f &&
+          std::fabs(ecs->camera_pan_y() - (-16.0f)) < 1e-4f,
+        "ECS camera getters expose applied camera override");
+
+    const std::string ok_clr = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":113,\"method\":\"clear_camera_override\",\"params\":{}}");
+    check(ok_clr.find("\"cleared\":true") != std::string::npos,
+        "clear_camera_override succeeds in Rebirth mode");
+    const auto clr_cmds = bridge.drain_commands();
+    check(clr_cmds.size() == 1u && clr_cmds[0].kind == SupervisoryCommandKind::clear_camera_override &&
+          apply_supervisory_command(clr_cmds[0], *ecs, backend.get(), shader, false) &&
+          !ecs->has_camera_override() && ecs->camera_pan_x() == 0.0f,
+        "apply_supervisory_command clears camera override back to neutral");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -705,6 +761,7 @@ int main() {
         test_get_event_trace_timeline_and_since_sequence();
         test_get_foundation_manifest_rpc();
         test_get_replay_fx_keyframes_rpc();
+        test_camera_director_override_rpc();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

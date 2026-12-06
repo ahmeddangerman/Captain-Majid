@@ -32,6 +32,8 @@ struct SimEventFxProfile {
     float camera_zoom_bias = 0.0f;
     float env_flash_alpha = 0.0f;
     float env_vignette_boost = 0.0f;
+    float env_chromatic_pulse = 0.0f;
+    float env_contrast_boost = 0.0f;
 };
 
 SimEventFxProfile fx_profile_for_sim_event(const SimPresentationEvent& ev) noexcept {
@@ -73,6 +75,8 @@ SimEventFxProfile fx_profile_for_sim_event(const SimPresentationEvent& ev) noexc
             p.camera_zoom_bias = 0.04f;
             p.env_flash_alpha = 0.25f;
             p.env_vignette_boost = 0.22f;
+            p.env_chromatic_pulse = 0.55f;
+            p.env_contrast_boost = 0.35f;
             break;
         case SimPresentationEventKind::goal_scored:
             p.particle_count = 44u;
@@ -94,6 +98,8 @@ SimEventFxProfile fx_profile_for_sim_event(const SimPresentationEvent& ev) noexc
             p.camera_zoom_bias = 0.08f;
             p.env_flash_alpha = 0.45f;
             p.env_vignette_boost = 0.35f;
+            p.env_chromatic_pulse = 0.85f;
+            p.env_contrast_boost = 0.55f;
             break;
         case SimPresentationEventKind::keeper_save_or_deflect:
             p.particle_count = 20u;
@@ -112,6 +118,8 @@ SimEventFxProfile fx_profile_for_sim_event(const SimPresentationEvent& ev) noexc
             p.spotlight_half_angle_rad = 0.45f;
             p.camera_trauma = 0.42f;
             p.env_flash_alpha = 0.18f;
+            p.env_chromatic_pulse = 0.35f;
+            p.env_contrast_boost = 0.20f;
             break;
         case SimPresentationEventKind::tackle_duel_impact:
             p.particle_count = 16u;
@@ -165,6 +173,8 @@ SimEventFxProfile fx_profile_for_sim_event(const SimPresentationEvent& ev) noexc
             p.camera_trauma = 0.48f;
             p.camera_zoom_bias = 0.05f;
             p.env_vignette_boost = 0.28f;
+            p.env_chromatic_pulse = 0.40f;
+            p.env_contrast_boost = 0.25f;
             break;
         default:
             break;
@@ -586,7 +596,10 @@ std::optional<PointLight2D> PointLight2DPool::read(EntityId entity) const noexce
         return std::nullopt;
     }
     const std::size_t i = *idx;
-    return PointLight2D{offset_x[i], offset_y[i], radius[i], intensity[i], r[i], g[i], b[i], active[i] != 0u};
+    return PointLight2D{
+        offset_x[i], offset_y[i], radius[i], intensity[i], r[i], g[i], b[i],
+        active[i] != 0u, attached_player_id[i]
+    };
 }
 
 void PointLight2DPool::upsert(EntityId entity, const PointLight2D& value) {
@@ -604,6 +617,7 @@ void PointLight2DPool::upsert(EntityId entity, const PointLight2D& value) {
         g[i] = value.g;
         b[i] = value.b;
         active[i] = value.active ? 1u : 0u;
+        attached_player_id[i] = value.attached_player_id;
         return;
     }
     const std::size_t i = entities.size();
@@ -616,6 +630,7 @@ void PointLight2DPool::upsert(EntityId entity, const PointLight2D& value) {
     g.push_back(value.g);
     b.push_back(value.b);
     active.push_back(value.active ? 1u : 0u);
+    attached_player_id.push_back(value.attached_player_id);
     index_by_entity.emplace(entity, i);
 }
 
@@ -635,6 +650,7 @@ bool PointLight2DPool::remove(EntityId entity) noexcept {
     swap_pop(g, i);
     swap_pop(b, i);
     swap_pop(active, i);
+    swap_pop(attached_player_id, i);
     if (i < entities.size()) {
         index_by_entity[last_entity] = i;
     }
@@ -652,6 +668,7 @@ void PointLight2DPool::clear() noexcept {
     g.clear();
     b.clear();
     active.clear();
+    attached_player_id.clear();
     index_by_entity.clear();
 }
 
@@ -679,7 +696,8 @@ std::optional<SpotLight2D> SpotLight2DPool::read(EntityId entity) const noexcept
     const std::size_t i = *idx;
     return SpotLight2D{
         offset_x[i], offset_y[i], direction_rad[i], cone_half_angle_rad[i],
-        softness[i], range[i], intensity[i], r[i], g[i], b[i], active[i] != 0u
+        softness[i], range[i], intensity[i], r[i], g[i], b[i],
+        active[i] != 0u, attached_player_id[i]
     };
 }
 
@@ -701,6 +719,7 @@ void SpotLight2DPool::upsert(EntityId entity, const SpotLight2D& value) {
         g[i] = value.g;
         b[i] = value.b;
         active[i] = value.active ? 1u : 0u;
+        attached_player_id[i] = value.attached_player_id;
         return;
     }
     const std::size_t i = entities.size();
@@ -716,6 +735,7 @@ void SpotLight2DPool::upsert(EntityId entity, const SpotLight2D& value) {
     g.push_back(value.g);
     b.push_back(value.b);
     active.push_back(value.active ? 1u : 0u);
+    attached_player_id.push_back(value.attached_player_id);
     index_by_entity.emplace(entity, i);
 }
 
@@ -738,6 +758,7 @@ bool SpotLight2DPool::remove(EntityId entity) noexcept {
     swap_pop(g, i);
     swap_pop(b, i);
     swap_pop(active, i);
+    swap_pop(attached_player_id, i);
     if (i < entities.size()) {
         index_by_entity[last_entity] = i;
     }
@@ -758,6 +779,7 @@ void SpotLight2DPool::clear() noexcept {
     g.clear();
     b.clear();
     active.clear();
+    attached_player_id.clear();
     index_by_entity.clear();
 }
 
@@ -831,7 +853,8 @@ std::optional<EnvironmentLightingState> EnvironmentLightingPool::read(EntityId e
     return EnvironmentLightingState{
         ambient_r[i], ambient_g[i], ambient_b[i], ambient_intensity[i],
         flash_alpha[i], flash_r[i], flash_g[i], flash_b[i],
-        vignette_boost[i], desaturate[i]
+        vignette_boost[i], desaturate[i],
+        chromatic_pulse[i], contrast_boost[i]
     };
 }
 
@@ -852,6 +875,8 @@ void EnvironmentLightingPool::upsert(EntityId entity, const EnvironmentLightingS
         flash_b[i] = value.flash_b;
         vignette_boost[i] = value.vignette_boost;
         desaturate[i] = value.desaturate;
+        chromatic_pulse[i] = value.chromatic_pulse;
+        contrast_boost[i] = value.contrast_boost;
         return;
     }
     const std::size_t i = entities.size();
@@ -866,6 +891,8 @@ void EnvironmentLightingPool::upsert(EntityId entity, const EnvironmentLightingS
     flash_b.push_back(value.flash_b);
     vignette_boost.push_back(value.vignette_boost);
     desaturate.push_back(value.desaturate);
+    chromatic_pulse.push_back(value.chromatic_pulse);
+    contrast_boost.push_back(value.contrast_boost);
     index_by_entity.emplace(entity, i);
 }
 
@@ -887,6 +914,8 @@ bool EnvironmentLightingPool::remove(EntityId entity) noexcept {
     swap_pop(flash_b, i);
     swap_pop(vignette_boost, i);
     swap_pop(desaturate, i);
+    swap_pop(chromatic_pulse, i);
+    swap_pop(contrast_boost, i);
     if (i < entities.size()) {
         index_by_entity[last_entity] = i;
     }
@@ -906,6 +935,8 @@ void EnvironmentLightingPool::clear() noexcept {
     flash_b.clear();
     vignette_boost.clear();
     desaturate.clear();
+    chromatic_pulse.clear();
+    contrast_boost.clear();
     index_by_entity.clear();
 }
 
@@ -1012,7 +1043,8 @@ std::optional<BossMomentAura> BossMomentAuraPool::read(EntityId entity) const no
     const std::size_t i = *idx;
     return BossMomentAura{
         active[i] != 0u, actor_id[i], tier[i], intensity[i],
-        pulse_hz[i], phase_sec[i], radius[i], primary_rgba[i], secondary_rgba[i]
+        pulse_hz[i], phase_sec[i], radius[i], primary_rgba[i], secondary_rgba[i],
+        attached_player_id[i]
     };
 }
 
@@ -1032,6 +1064,7 @@ void BossMomentAuraPool::upsert(EntityId entity, const BossMomentAura& value) {
         radius[i] = value.radius;
         primary_rgba[i] = value.primary_rgba;
         secondary_rgba[i] = value.secondary_rgba;
+        attached_player_id[i] = value.attached_player_id;
         return;
     }
     const std::size_t i = entities.size();
@@ -1045,6 +1078,7 @@ void BossMomentAuraPool::upsert(EntityId entity, const BossMomentAura& value) {
     radius.push_back(value.radius);
     primary_rgba.push_back(value.primary_rgba);
     secondary_rgba.push_back(value.secondary_rgba);
+    attached_player_id.push_back(value.attached_player_id);
     index_by_entity.emplace(entity, i);
 }
 
@@ -1065,6 +1099,7 @@ bool BossMomentAuraPool::remove(EntityId entity) noexcept {
     swap_pop(radius, i);
     swap_pop(primary_rgba, i);
     swap_pop(secondary_rgba, i);
+    swap_pop(attached_player_id, i);
     if (i < entities.size()) {
         index_by_entity[last_entity] = i;
     }
@@ -1083,6 +1118,7 @@ void BossMomentAuraPool::clear() noexcept {
     radius.clear();
     primary_rgba.clear();
     secondary_rgba.clear();
+    attached_player_id.clear();
     index_by_entity.clear();
 }
 
@@ -1160,6 +1196,7 @@ void PresentationEcsWorld::reset() noexcept {
     shockwave_rings_.clear();
     weather_ = StadiumWeatherState{};
     lighting_schedule_ = LightingSchedule{};
+    camera_override_ = CameraDirectorOverride{};
     base_floodlight_intensities_ = {0.85f, 0.85f, 1.15f, 1.15f};
     visual_rng_state_ = 0x9E3779B9u;
     sync_count_ = 0u;
@@ -1279,6 +1316,7 @@ void PresentationEcsWorld::sync_from_simulation(
     if (!allow_rebirth_fx) {
         environment_lights_.upsert(kEnvironmentEntityId, EnvironmentLightingState{});
         camera_impulses_.upsert(kCameraEntityId, CameraImpulse{});
+        camera_override_ = CameraDirectorOverride{};
         point_lights_.remove(kBallEntityId);
         spot_lights_.clear();
         boss_auras_.clear();
@@ -1289,6 +1327,49 @@ void PresentationEcsWorld::sync_from_simulation(
         prev_ball_owner_ = field.ball_owner;
         step_presentation(dt_sec);
         return;
+    }
+
+    // Update attached PointLight2D, SpotLight2D, and BossMomentAura positions smoothly
+    // against synced ball/player transforms (0 heap allocations in steady state).
+    const float follow_alpha = std::clamp(dt_sec > 0.0f ? (dt_sec * 30.0f) : 1.0f, 0.25f, 1.0f);
+    const auto update_attached_entity_pos = [&](EntityId follower, std::uint8_t player_id) {
+        if (player_id > 21u || follower == kInvalidEntityId) {
+            return;
+        }
+        const EntityId target_entity =
+            (player_id == 0u)
+                ? kBallEntityId
+                : (kFieldPlayerEntityBase + static_cast<EntityId>(player_id));
+        if (follower == target_entity) {
+            return;
+        }
+        const auto target_idx = transforms_.find_index(target_entity);
+        if (!target_idx.has_value()) {
+            return;
+        }
+        const float tx_x = transforms_.x[*target_idx];
+        const float tx_y = transforms_.y[*target_idx];
+        if (const auto cur_idx = transforms_.find_index(follower)) {
+            transforms_.x[*cur_idx] += (tx_x - transforms_.x[*cur_idx]) * follow_alpha;
+            transforms_.y[*cur_idx] += (tx_y - transforms_.y[*cur_idx]) * follow_alpha;
+        } else {
+            transforms_.upsert(follower, Transform2D{tx_x, tx_y, 1.0f, 1.0f, 0.0f, 15u});
+        }
+    };
+    for (std::size_t i = 0u; i < point_lights_.size(); ++i) {
+        if (point_lights_.active[i] != 0u && point_lights_.attached_player_id[i] <= 21u) {
+            update_attached_entity_pos(point_lights_.entities[i], point_lights_.attached_player_id[i]);
+        }
+    }
+    for (std::size_t i = 0u; i < spot_lights_.size(); ++i) {
+        if (spot_lights_.active[i] != 0u && spot_lights_.attached_player_id[i] <= 21u) {
+            update_attached_entity_pos(spot_lights_.entities[i], spot_lights_.attached_player_id[i]);
+        }
+    }
+    for (std::size_t i = 0u; i < boss_auras_.size(); ++i) {
+        if (boss_auras_.active[i] != 0u && boss_auras_.attached_player_id[i] <= 21u) {
+            update_attached_entity_pos(boss_auras_.entities[i], boss_auras_.attached_player_id[i]);
+        }
     }
 
     // Dynamic ball-follow glow (Rebirth only).
@@ -1321,6 +1402,10 @@ void PresentationEcsWorld::sync_from_simulation(
         prev_phase_ != std::optional<FieldSessionPhase>(FieldSessionPhase::shot_flight_pending)) {
         spawn_shockwave_ring(ball_x, ball_y, 6.0f, 44.0f, 0.45f, 0xFFD040FFu, 2.0f, true);
         spawned_shot_ring = true;
+        EnvironmentLightingState env = active_environment_lighting();
+        env.chromatic_pulse = std::max(env.chromatic_pulse, 0.48f);
+        env.contrast_boost = std::max(env.contrast_boost, 0.30f);
+        environment_lights_.upsert(kEnvironmentEntityId, env);
     }
 
     for (const MatchEvent& ev : events) {
@@ -1374,6 +1459,8 @@ void PresentationEcsWorld::sync_from_simulation(
     if (state.session.phase == FieldSessionPhase::goal_celebration_pending) {
         EnvironmentLightingState env = active_environment_lighting();
         env.flash_alpha = std::max(env.flash_alpha, 0.80f);
+        env.chromatic_pulse = std::max(env.chromatic_pulse, 0.85f);
+        env.contrast_boost = std::max(env.contrast_boost, 0.55f);
         environment_lights_.upsert(kEnvironmentEntityId, env);
 
         if (prev_phase_ != std::optional<FieldSessionPhase>(FieldSessionPhase::goal_celebration_pending)) {
@@ -1692,10 +1779,12 @@ void PresentationEcsWorld::step_presentation(float dt_sec) {
         camera_impulses_.zoom_bias[i] *= std::max(0.0f, 1.0f - 3.0f * dt_sec);
     }
 
-    // 5. Decay environment flash and vignette boost.
+    // 5. Decay environment flash, vignette boost, chromatic pulse, and contrast boost.
     for (std::size_t i = 0u; i < environment_lights_.size(); ++i) {
         environment_lights_.flash_alpha[i] = clamp01(environment_lights_.flash_alpha[i] - 2.5f * dt_sec);
         environment_lights_.vignette_boost[i] = clamp01(environment_lights_.vignette_boost[i] - 0.8f * dt_sec);
+        environment_lights_.chromatic_pulse[i] = clamp01(environment_lights_.chromatic_pulse[i] - 2.8f * dt_sec);
+        environment_lights_.contrast_boost[i] = clamp01(environment_lights_.contrast_boost[i] - 1.6f * dt_sec);
     }
 
     // 6. Advance BossMomentAura phase and decay intensity.
@@ -1848,10 +1937,15 @@ void PresentationEcsWorld::apply_sim_presentation_events(
         cam.zoom_bias = std::max(cam.zoom_bias, profile.camera_zoom_bias);
         camera_impulses_.upsert(kCameraEntityId, cam);
 
-        if (profile.env_flash_alpha > 0.0f || profile.env_vignette_boost > 0.0f) {
+        if (profile.env_flash_alpha > 0.0f ||
+            profile.env_vignette_boost > 0.0f ||
+            profile.env_chromatic_pulse > 0.0f ||
+            profile.env_contrast_boost > 0.0f) {
             EnvironmentLightingState env = active_environment_lighting();
             env.flash_alpha = clamp01(std::max(env.flash_alpha, profile.env_flash_alpha));
             env.vignette_boost = clamp01(std::max(env.vignette_boost, profile.env_vignette_boost));
+            env.chromatic_pulse = clamp01(std::max(env.chromatic_pulse, profile.env_chromatic_pulse));
+            env.contrast_boost = clamp01(std::max(env.contrast_boost, profile.env_contrast_boost));
             environment_lights_.upsert(kEnvironmentEntityId, env);
         }
     }
@@ -1873,6 +1967,25 @@ CameraImpulse PresentationEcsWorld::active_camera_impulse() const noexcept {
     return CameraImpulse{};
 }
 
+void PresentationEcsWorld::set_camera_override(
+    float zoom,
+    float pan_x,
+    float pan_y,
+    bool allow_rebirth_fx) noexcept {
+    if (!allow_rebirth_fx) {
+        camera_override_ = CameraDirectorOverride{};
+        return;
+    }
+    camera_override_.active = true;
+    camera_override_.zoom = std::clamp(std::isfinite(zoom) ? zoom : 1.0f, 0.85f, 1.50f);
+    camera_override_.pan_x = std::clamp(std::isfinite(pan_x) ? pan_x : 0.0f, -64.0f, 64.0f);
+    camera_override_.pan_y = std::clamp(std::isfinite(pan_y) ? pan_y : 0.0f, -64.0f, 64.0f);
+}
+
+void PresentationEcsWorld::clear_camera_override() noexcept {
+    camera_override_ = CameraDirectorOverride{};
+}
+
 float PresentationEcsWorld::camera_shake_x() const noexcept {
     return active_camera_impulse().shake_x;
 }
@@ -1882,7 +1995,16 @@ float PresentationEcsWorld::camera_shake_y() const noexcept {
 }
 
 float PresentationEcsWorld::camera_zoom_bias() const noexcept {
-    return 1.0f + active_camera_impulse().zoom_bias;
+    const float base = camera_override_.active ? camera_override_.zoom : 1.0f;
+    return base + active_camera_impulse().zoom_bias;
+}
+
+float PresentationEcsWorld::camera_pan_x() const noexcept {
+    return camera_override_.active ? camera_override_.pan_x : 0.0f;
+}
+
+float PresentationEcsWorld::camera_pan_y() const noexcept {
+    return camera_override_.active ? camera_override_.pan_y : 0.0f;
 }
 
 LightingKeyframe LightingSchedule::sample(float progress_pct) const noexcept {
