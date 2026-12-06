@@ -3069,6 +3069,193 @@ std::vector<std::uint8_t> read_character_png_from_root(
     return read_regular_non_symlink_bytes(resolved, 32u * 1024u * 1024u, "Character PNG asset");
 }
 
+bool is_known_character_field_clip_key(std::string_view key, bool allow_runtime_aliases) noexcept {
+    static constexpr std::array<std::string_view, 10> kCharClips{
+        "idle", "run", "dribble", "shoot", "pass", "tackle", "block", "intercept", "stunned", "celebrate"};
+    for (const auto k : kCharClips) {
+        if (key == k) return true;
+    }
+    if (allow_runtime_aliases) {
+        return key == "kick" || key == "keeper_idle" || key == "keeper_dive";
+    }
+    return false;
+}
+
+bool is_known_character_portrait_key(std::string_view key) noexcept {
+    static constexpr std::array<std::string_view, 6> kPortraits{
+        "neutral", "determined", "shocked", "shouting", "smiling", "exhausted"};
+    for (const auto k : kPortraits) {
+        if (key == k) return true;
+    }
+    return false;
+}
+
+bool try_parse_u64_decimal(std::string_view text, std::uint64_t& out) noexcept {
+    if (text.empty()) return false;
+    std::uint64_t v = 0u;
+    for (const char c : text) {
+        if (c < '0' || c > '9') return false;
+        const std::uint64_t digit = static_cast<std::uint64_t>(c - '0');
+        if (v > (std::numeric_limits<std::uint64_t>::max() - digit) / 10u) return false;
+        v = v * 10u + digit;
+    }
+    out = v;
+    return true;
+}
+
+template <typename Loader>
+std::vector<ClassicCharacterAssetValidationIssue> validate_character_assets_overlay_impl(
+    const std::string& json_text,
+    Loader&& load_png_bytes) {
+    std::vector<ClassicCharacterAssetValidationIssue> issues;
+    JsonValue root;
+    try {
+        root = JsonParser(json_text).parse_root();
+    } catch (const std::exception& ex) {
+        issues.push_back(ClassicCharacterAssetValidationIssue{0u, "manifest", "", ex.what()});
+        return issues;
+    }
+    if (root.kind != JsonValue::Kind::object_val) {
+        issues.push_back(ClassicCharacterAssetValidationIssue{0u, "manifest", "", "Root must be a JSON object"});
+        return issues;
+    }
+    const auto* ver = root.find("version");
+    if (!ver || !ver->is_integer || ver->int_v != 1) {
+        issues.push_back(ClassicCharacterAssetValidationIssue{0u, "manifest", "version", "Unsupported or missing character catalog version"});
+    }
+    const auto* chars = root.find("characters");
+    if (!chars || chars->kind != JsonValue::Kind::array_val) {
+        issues.push_back(ClassicCharacterAssetValidationIssue{0u, "manifest", "characters", "Missing or invalid 'characters' array"});
+        return issues;
+    }
+    if (chars->array_v.size() > 4096u) {
+        issues.push_back(ClassicCharacterAssetValidationIssue{0u, "manifest", "characters", "Character count exceeds 4096"});
+    }
+
+    std::vector<std::uint64_t> seen_ids;
+    for (const auto& entry : chars->array_v) {
+        if (entry.kind != JsonValue::Kind::object_val) {
+            issues.push_back(ClassicCharacterAssetValidationIssue{0u, "character_id", "", "Character entry must be an object"});
+            continue;
+        }
+        std::uint64_t cid = 0u;
+        const auto* id_val = entry.find("id");
+        if (!id_val || id_val->kind != JsonValue::Kind::number_val) {
+            issues.push_back(ClassicCharacterAssetValidationIssue{0u, "character_id", "id", "Missing or non-numeric character id"});
+        } else if (!id_val->is_integer || id_val->int_v < 0 ||
+                   static_cast<std::uint64_t>(id_val->int_v) > std::numeric_limits<std::uint32_t>::max()) {
+            const std::uint64_t diag_id = (id_val->is_integer && id_val->int_v >= 0)
+                ? static_cast<std::uint64_t>(id_val->int_v)
+                : 0u;
+            issues.push_back(ClassicCharacterAssetValidationIssue{diag_id, "character_id", "id", "Character ID out of range 0..4294967295"});
+            cid = diag_id;
+        } else {
+            cid = static_cast<std::uint64_t>(id_val->int_v);
+            if (std::find(seen_ids.begin(), seen_ids.end(), cid) != seen_ids.end()) {
+                issues.push_back(ClassicCharacterAssetValidationIssue{cid, "character_id", "id", "Duplicate character id"});
+            } else {
+                seen_ids.push_back(cid);
+            }
+        }
+
+        auto check_png_ref = [&](const std::string& rel_path, std::string_view key_ctx) {
+            if (!agy::is_safe_character_asset_path(rel_path) || !ends_with_png_icase(rel_path)) {
+                issues.push_back(ClassicCharacterAssetValidationIssue{
+                    cid, "security", rel_path, "Unsafe or non-PNG asset reference in " + std::string(key_ctx)});
+                return;
+            }
+            try {
+                const std::vector<std::uint8_t> bytes = load_png_bytes(rel_path);
+                const ClassicRgbaSurface img = decode_image_bytes(bytes.data(), bytes.size(), ClassicImageFormat::png, 0, 0);
+                if (img.empty()) {
+                    issues.push_back(ClassicCharacterAssetValidationIssue{
+                        cid, "png_asset", rel_path, "Decoded PNG image is empty"});
+                }
+            } catch (const std::exception& ex) {
+                issues.push_back(ClassicCharacterAssetValidationIssue{
+                    cid, "png_asset", rel_path, ex.what()});
+            }
+        };
+
+        if (const auto* kit = entry.find("kit_palette")) {
+            if (kit->kind != JsonValue::Kind::object_val) {
+                issues.push_back(ClassicCharacterAssetValidationIssue{cid, "kit_palette", "", "kit_palette must be an object"});
+            } else {
+                for (const auto& kv : kit->object_v) {
+                    if (!kv.second.is_integer || kv.second.int_v < 0 ||
+                        static_cast<std::uint64_t>(kv.second.int_v) > std::numeric_limits<std::uint32_t>::max()) {
+                        issues.push_back(ClassicCharacterAssetValidationIssue{
+                            cid, "kit_palette", kv.first, "kit_palette color out of RRGGBBAA uint32 range"});
+                    }
+                }
+            }
+        }
+
+        if (const auto* clips = entry.find("field_clips")) {
+            if (clips->kind != JsonValue::Kind::object_val) {
+                issues.push_back(ClassicCharacterAssetValidationIssue{cid, "field_clip", "", "field_clips must be an object"});
+            } else {
+                for (const auto& kv : clips->object_v) {
+                    if (!is_known_character_field_clip_key(kv.first, false)) {
+                        issues.push_back(ClassicCharacterAssetValidationIssue{
+                            cid, "field_clip", kv.first, "Invalid field_clips key"});
+                    }
+                    if (kv.second.kind != JsonValue::Kind::object_val) {
+                        issues.push_back(ClassicCharacterAssetValidationIssue{
+                            cid, "field_clip", kv.first, "Clip entry must be an object"});
+                        continue;
+                    }
+                    const auto* ticks = kv.second.find("frame_ticks");
+                    if (!ticks || !ticks->is_integer || ticks->int_v < 1 ||
+                        static_cast<std::uint64_t>(ticks->int_v) > std::numeric_limits<std::uint32_t>::max()) {
+                        issues.push_back(ClassicCharacterAssetValidationIssue{
+                            cid, "field_clip", kv.first, "Clip frame_ticks must be integer >= 1"});
+                    }
+                    const auto* loop = kv.second.find("loop");
+                    if (!loop || loop->kind != JsonValue::Kind::bool_val) {
+                        issues.push_back(ClassicCharacterAssetValidationIssue{
+                            cid, "field_clip", kv.first, "Clip loop must be boolean"});
+                    }
+                    const auto* frames = kv.second.find("frames");
+                    if (!frames || frames->kind != JsonValue::Kind::array_val || frames->array_v.empty()) {
+                        issues.push_back(ClassicCharacterAssetValidationIssue{
+                            cid, "field_clip", kv.first, "Clip requires non-empty frames array"});
+                        continue;
+                    }
+                    for (const auto& f : frames->array_v) {
+                        if (f.kind != JsonValue::Kind::string_val) {
+                            issues.push_back(ClassicCharacterAssetValidationIssue{
+                                cid, "png_asset", kv.first, "Frame path must be string"});
+                        } else {
+                            check_png_ref(f.string_v, kv.first);
+                        }
+                    }
+                }
+            }
+        }
+
+        if (const auto* ports = entry.find("portraits")) {
+            if (ports->kind != JsonValue::Kind::object_val) {
+                issues.push_back(ClassicCharacterAssetValidationIssue{cid, "portrait", "", "portraits must be an object"});
+            } else {
+                for (const auto& kv : ports->object_v) {
+                    if (!is_known_character_portrait_key(kv.first)) {
+                        issues.push_back(ClassicCharacterAssetValidationIssue{
+                            cid, "portrait", kv.first, "Invalid portrait expression key"});
+                    }
+                    if (kv.second.kind != JsonValue::Kind::string_val) {
+                        issues.push_back(ClassicCharacterAssetValidationIssue{
+                            cid, "png_asset", kv.first, "Portrait path must be string"});
+                    } else {
+                        check_png_ref(kv.second.string_v, kv.first);
+                    }
+                }
+            }
+        }
+    }
+    return issues;
+}
+
 } // namespace
 
 std::optional<std::filesystem::path> resolve_companion_character_assets_path(
@@ -3259,8 +3446,10 @@ void ClassicSpritePackRenderer::refresh_manifest_cache_flags() noexcept {
     }
     try {
         unresolved_clip_frame_count_ = validate_animation_clip_references().size();
+        unresolved_character_asset_count_ = validate_character_assets_overlay().size();
     } catch (...) {
         unresolved_clip_frame_count_ = 0u;
+        unresolved_character_asset_count_ = 0u;
     }
 }
 
@@ -3333,6 +3522,23 @@ bool ClassicSpritePackRenderer::try_reload_manifest_file_atomic(
     } catch (const std::exception& ex) {
         ++reload_fail_count_;
         last_reload_error_ = sanitize_reload_error_summary(ex.what());
+        try {
+            const auto char_path = manifest_path.filename() == "character_assets.json"
+                ? std::optional<std::filesystem::path>(manifest_path)
+                : resolve_companion_character_assets_path(manifest_path);
+            if (char_path) {
+                const std::string cjson = read_regular_non_symlink_text(
+                    *char_path, 8u * 1024u * 1024u, "Character assets file");
+                const auto cissues = validate_character_assets_overlay(cjson, char_path->parent_path());
+                if (!cissues.empty()) {
+                    unresolved_character_asset_count_ = cissues.size();
+                }
+            }
+        } catch (...) {
+            if (manifest_path.filename() == "character_assets.json") {
+                unresolved_character_asset_count_ = std::max<std::size_t>(1u, unresolved_character_asset_count_);
+            }
+        }
         if (out_error) *out_error = last_reload_error_;
         return false;
     } catch (...) {
@@ -3410,11 +3616,20 @@ bool ClassicSpritePackRenderer::try_load_character_assets_file_atomic(
     } catch (const std::exception& ex) {
         ++reload_fail_count_;
         last_reload_error_ = sanitize_reload_error_summary(ex.what());
+        try {
+            const std::string cjson = read_regular_non_symlink_text(
+                character_assets_path, 8u * 1024u * 1024u, "Character assets file");
+            const auto cissues = validate_character_assets_overlay(cjson, character_assets_path.parent_path());
+            unresolved_character_asset_count_ = std::max<std::size_t>(1u, cissues.size());
+        } catch (...) {
+            unresolved_character_asset_count_ = 1u;
+        }
         if (out_error) *out_error = last_reload_error_;
         return false;
     } catch (...) {
         ++reload_fail_count_;
         last_reload_error_ = sanitize_reload_error_summary("Unknown error loading character assets");
+        unresolved_character_asset_count_ = std::max<std::size_t>(1u, unresolved_character_asset_count_);
         if (out_error) *out_error = last_reload_error_;
         return false;
     }
@@ -3669,11 +3884,10 @@ std::string ClassicSpritePackRenderer::resolve_portrait_frame(
     if (resolve_clip_or_static_key(*this, base_key, elapsed_ms, resolved)) {
         return resolved;
     }
-    if (expression.empty()) {
-        if (resolve_clip_or_static_key(*this, base_key + "_neutral", elapsed_ms, resolved)) {
-            return resolved;
-        }
-    } else {
+    if (resolve_clip_or_static_key(*this, base_key + "_neutral", elapsed_ms, resolved)) {
+        return resolved;
+    }
+    if (!expression.empty()) {
         if (resolve_clip_or_static_key(*this, "portrait_" + std::string(expression), elapsed_ms, resolved)) {
             return resolved;
         }
@@ -3725,6 +3939,81 @@ std::vector<ClassicSpriteAnimationIssue> ClassicSpritePackRenderer::validate_ani
         }
     }
     return issues;
+}
+
+std::vector<ClassicCharacterAssetValidationIssue> ClassicSpritePackRenderer::validate_character_assets_overlay() const {
+    std::vector<ClassicCharacterAssetValidationIssue> issues;
+    if (!manifest_) return issues;
+    std::vector<std::string> keys;
+    keys.reserve(manifest_->animations.size());
+    for (const auto& kv : manifest_->animations) {
+        if (kv.first.rfind("actor_", 0) == 0 || kv.first.rfind("portrait_actor_", 0) == 0) {
+            keys.push_back(kv.first);
+        }
+    }
+    std::sort(keys.begin(), keys.end());
+    for (const std::string& clip_key : keys) {
+        std::uint64_t cid = 0u;
+        if (clip_key.rfind("actor_", 0) == 0) {
+            const std::string_view rest = std::string_view(clip_key).substr(6u);
+            const std::size_t sep = rest.find('_');
+            const std::string_view id_part = sep == std::string_view::npos ? rest : rest.substr(0u, sep);
+            if (!try_parse_u64_decimal(id_part, cid) || cid > std::numeric_limits<std::uint32_t>::max()) {
+                issues.push_back(ClassicCharacterAssetValidationIssue{cid, "character_id", clip_key, "Invalid or out-of-range actor ID in clip key"});
+            }
+            if (sep == std::string_view::npos || sep + 1u >= rest.size() ||
+                !is_known_character_field_clip_key(rest.substr(sep + 1u), true)) {
+                issues.push_back(ClassicCharacterAssetValidationIssue{cid, "field_clip", clip_key, "Invalid actor field clip suffix"});
+            }
+        } else {
+            const std::string_view rest = std::string_view(clip_key).substr(15u); // after "portrait_actor_"
+            const std::size_t sep = rest.find('_');
+            const std::string_view id_part = sep == std::string_view::npos ? rest : rest.substr(0u, sep);
+            if (!try_parse_u64_decimal(id_part, cid) || cid > std::numeric_limits<std::uint32_t>::max()) {
+                issues.push_back(ClassicCharacterAssetValidationIssue{cid, "character_id", clip_key, "Invalid or out-of-range actor ID in portrait clip"});
+            }
+        }
+        const auto& clip = manifest_->animations.at(clip_key);
+        for (const std::string& frame_key : clip.frames) {
+            const auto sp_it = manifest_->sprites.find(frame_key);
+            if (sp_it != manifest_->sprites.end()) {
+                const auto sh_it = manifest_->sheets.find(sp_it->second.sheet_id);
+                if (sh_it == manifest_->sheets.end() || sh_it->second.empty()) {
+                    issues.push_back(ClassicCharacterAssetValidationIssue{cid, "png_asset", frame_key, "Missing sheet surface for character sprite"});
+                }
+                continue;
+            }
+            if (has_chr_sprite(frame_key) || build_procedural_sprite(frame_key).has_value()) {
+                continue;
+            }
+            issues.push_back(ClassicCharacterAssetValidationIssue{cid, "png_asset", frame_key, "Missing sprite frame for character clip"});
+        }
+    }
+    return issues;
+}
+
+std::vector<ClassicCharacterAssetValidationIssue> ClassicSpritePackRenderer::validate_character_assets_overlay(
+    const std::string& json_text,
+    const std::filesystem::path& asset_root) const {
+    return validate_character_assets_overlay_impl(
+        json_text,
+        [&](const std::string& rel_path) {
+            return read_character_png_from_root(asset_root, rel_path);
+        });
+}
+
+std::vector<ClassicCharacterAssetValidationIssue> ClassicSpritePackRenderer::validate_character_assets_overlay_memory(
+    const std::string& json_text,
+    const ClassicVirtualFileMap& virtual_files) const {
+    return validate_character_assets_overlay_impl(
+        json_text,
+        [&](const std::string& rel_path) -> std::vector<std::uint8_t> {
+            const auto it = virtual_files.find(rel_path);
+            if (it == virtual_files.end()) {
+                throw std::runtime_error("Missing virtual character PNG asset: " + rel_path);
+            }
+            return it->second;
+        });
 }
 
 ClassicSpritePackReloadTelemetry ClassicSpritePackRenderer::reload_telemetry() const noexcept {

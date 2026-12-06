@@ -326,6 +326,13 @@ struct ClassicSpriteAnimationIssue {
     std::string missing_frame_key{};
 };
 
+struct ClassicCharacterAssetValidationIssue {
+    std::uint64_t character_id = 0;
+    std::string category{};
+    std::string key{};
+    std::string detail{};
+};
+
 struct ClassicSpritePackReloadTelemetry {
     std::uint64_t reload_ok_count = 0;
     std::uint64_t reload_fail_count = 0;
@@ -478,7 +485,15 @@ public:
     std::size_t external_sprite_count() const noexcept;
     std::size_t active_clip_count() const noexcept;
     std::size_t character_asset_profile_count() const noexcept;
+    std::size_t unresolved_character_asset_count() const noexcept { return unresolved_character_asset_count_; }
     std::vector<ClassicSpriteAnimationIssue> validate_animation_clip_references() const;
+    std::vector<ClassicCharacterAssetValidationIssue> validate_character_assets_overlay() const;
+    std::vector<ClassicCharacterAssetValidationIssue> validate_character_assets_overlay(
+        const std::string& json_text,
+        const std::filesystem::path& asset_root) const;
+    std::vector<ClassicCharacterAssetValidationIssue> validate_character_assets_overlay_memory(
+        const std::string& json_text,
+        const ClassicVirtualFileMap& virtual_files) const;
     ClassicSpritePackReloadTelemetry reload_telemetry() const noexcept;
     std::size_t chr_tile_count() const noexcept { return chr_tiles_.size(); }
 
@@ -625,6 +640,7 @@ private:
     std::uint64_t reload_ok_count_ = 0;
     std::uint64_t reload_fail_count_ = 0;
     std::size_t unresolved_clip_frame_count_ = 0;
+    std::size_t unresolved_character_asset_count_ = 0;
     std::string last_reload_error_{};
 };
 

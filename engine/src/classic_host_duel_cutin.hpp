@@ -2479,9 +2479,10 @@ inline std::wstring build_classic_debug_foundation_suffix(
     if (sprite_pack != nullptr) {
         const auto stel = sprite_pack->reload_telemetry();
         const std::size_t chr_profiles = sprite_pack->character_asset_profile_count();
+        const std::size_t char_miss = sprite_pack->unresolved_character_asset_count();
         if (stel.last_loaded_sprite_count > 0u || stel.active_clip_count > 0u ||
             stel.reload_ok_count > 0u || stel.reload_fail_count > 0u ||
-            stel.unresolved_clip_frame_count > 0u || chr_profiles > 0u) {
+            stel.unresolved_clip_frame_count > 0u || chr_profiles > 0u || char_miss > 0u) {
             extra_part +=
                 L" Spr=" + std::to_wstring(stel.last_loaded_sprite_count) +
                 L"/" + std::to_wstring(stel.active_clip_count) +
@@ -2492,6 +2493,9 @@ inline std::wstring build_classic_debug_foundation_suffix(
             }
             if (stel.unresolved_clip_frame_count > 0u) {
                 extra_part += L" ClipMiss=" + std::to_wstring(stel.unresolved_clip_frame_count);
+            }
+            if (char_miss > 0u) {
+                extra_part += L" CharMiss=" + std::to_wstring(char_miss);
             }
             if (stel.reload_fail_count > 0u && !stel.last_reload_error.empty()) {
                 constexpr std::size_t kMaxHudErr = 40u;

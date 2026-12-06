@@ -5302,6 +5302,192 @@ void check_sprint14_wave_b_companion_character_assets_and_reload_gl33(
     }
     fs::remove_all(tmp_dir,ec);
 }
+
+void check_sprint14_wave_c_char_validation_char_miss_and_multi_actor_gl33(
+    SDL_Renderer* renderer,SDL_Surface*,const Options& options) {
+    const fs::path tmp_dir=fs::temp_directory_path()/"cmj_sprint14_wave_c_sdl_gl33";
+    std::error_code ec;
+    fs::remove_all(tmp_dir,ec);
+    fs::create_directories(tmp_dir/"chars"/"9",ec);
+    fs::create_directories(tmp_dir/"chars"/"10",ec);
+
+    auto write_png_rgba=[](const fs::path& dst,std::uint8_t r,std::uint8_t g,std::uint8_t b){
+        auto crc32=[](const std::uint8_t* d,std::size_t n){
+            std::uint32_t c=0xFFFFFFFFu;
+            for(std::size_t i=0;i<n;++i){c^=d[i];for(int bit=0;bit<8;++bit)c=(c>>1u)^((c&1u)?0xEDB88320u:0u);}
+            return c^0xFFFFFFFFu;
+        };
+        auto adler32=[](const std::uint8_t* d,std::size_t n){
+            std::uint32_t s1=1u,s2=0u;
+            for(std::size_t i=0;i<n;++i){s1=(s1+d[i])%65521u;s2=(s2+s1)%65521u;}
+            return (s2<<16u)|s1;
+        };
+        std::vector<std::uint8_t> out{0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A};
+        auto put_u32=[&](std::uint32_t v){
+            out.push_back(static_cast<std::uint8_t>((v>>24u)&0xFFu));
+            out.push_back(static_cast<std::uint8_t>((v>>16u)&0xFFu));
+            out.push_back(static_cast<std::uint8_t>((v>>8u)&0xFFu));
+            out.push_back(static_cast<std::uint8_t>(v&0xFFu));
+        };
+        auto chunk=[&](const char tag[4],const std::vector<std::uint8_t>& body){
+            put_u32(static_cast<std::uint32_t>(body.size()));
+            const std::size_t start=out.size();
+            out.insert(out.end(),tag,tag+4);
+            out.insert(out.end(),body.begin(),body.end());
+            put_u32(crc32(out.data()+start,out.size()-start));
+        };
+        chunk("IHDR",{0,0,0,4,0,0,0,4,8,6,0,0,0});
+        std::vector<std::uint8_t> scan;
+        for(int y=0;y<4;++y){
+            scan.push_back(0u);
+            for(int x=0;x<4;++x){scan.push_back(r);scan.push_back(g);scan.push_back(b);scan.push_back(0xFFu);}
+        }
+        std::vector<std::uint8_t> z{0x78u,0x01u,0x01u};
+        const std::uint16_t len=static_cast<std::uint16_t>(scan.size());
+        const std::uint16_t nlen=static_cast<std::uint16_t>(~len);
+        z.push_back(static_cast<std::uint8_t>(len&0xFFu)); z.push_back(static_cast<std::uint8_t>((len>>8u)&0xFFu));
+        z.push_back(static_cast<std::uint8_t>(nlen&0xFFu)); z.push_back(static_cast<std::uint8_t>((nlen>>8u)&0xFFu));
+        z.insert(z.end(),scan.begin(),scan.end());
+        const std::uint32_t ad=adler32(scan.data(),scan.size());
+        z.push_back(static_cast<std::uint8_t>((ad>>24u)&0xFFu));
+        z.push_back(static_cast<std::uint8_t>((ad>>16u)&0xFFu));
+        z.push_back(static_cast<std::uint8_t>((ad>>8u)&0xFFu));
+        z.push_back(static_cast<std::uint8_t>(ad&0xFFu));
+        chunk("IDAT",z);
+        chunk("IEND",{});
+        std::ofstream f(dst,std::ios::binary|std::ios::trunc);
+        f.write(reinterpret_cast<const char*>(out.data()),static_cast<std::streamsize>(out.size()));
+    };
+    write_png_rgba(tmp_dir/"chars"/"9"/"run0.png",0x4Cu,0x9Du,0xE3u);
+    write_png_rgba(tmp_dir/"chars"/"9"/"p_neutral.png",0xE8u,0x40u,0x40u);
+    write_png_rgba(tmp_dir/"chars"/"10"/"dribble0.png",0x4Cu,0x9Du,0xE3u);
+    write_png_rgba(tmp_dir/"chars"/"10"/"shoot0.png",0x4Cu,0x9Du,0xE3u);
+    write_png_rgba(tmp_dir/"chars"/"10"/"p_det.png",0x20u,0xE8u,0xB0u);
+    {
+        std::ofstream r(tmp_dir/"base.raw",std::ios::binary|std::ios::trunc);
+        std::vector<std::uint8_t> raw(4u*4u*4u,0xFFu);
+        r.write(reinterpret_cast<const char*>(raw.data()),static_cast<std::streamsize>(raw.size()));
+    }
+    auto write_text=[](const fs::path& p,const std::string& s){
+        std::ofstream o(p,std::ios::binary|std::ios::trunc);
+        o.write(s.data(),static_cast<std::streamsize>(s.size()));
+    };
+    const fs::path manifest_path=tmp_dir/"sprite_pack.json";
+    write_text(manifest_path,R"({
+        "format_version":1,
+        "pack_name":"Sprint14WaveCSdl",
+        "sheets":{"main":{"image":"base.raw","format":"raw_rgba","width":4,"height":4}},
+        "sprites":{
+            "player_tackle":{"sheet":"main","x":0,"y":0,"w":4,"h":4,"palette_swap":true},
+            "player_run_0":{"sheet":"main","x":0,"y":0,"w":4,"h":4,"palette_swap":true}
+        }
+    })");
+    const std::string char_ok=R"({
+        "version":1,
+        "characters":[
+            {
+                "id":9,
+                "kit_palette":{"jersey_primary":3894419711},
+                "field_clips":{"run":{"frames":["chars/9/run0.png"],"frame_ticks":1,"loop":true}},
+                "portraits":{"neutral":"chars/9/p_neutral.png"}
+            },
+            {
+                "id":10,
+                "kit_palette":{"jersey_primary":552120575},
+                "field_clips":{
+                    "dribble":{"frames":["chars/10/dribble0.png"],"frame_ticks":1,"loop":true},
+                    "shoot":{"frames":["chars/10/shoot0.png"],"frame_ticks":1,"loop":false}
+                },
+                "portraits":{"determined":"chars/10/p_det.png"}
+            }
+        ]
+    })";
+    write_text(tmp_dir/"character_assets.json",char_ok);
+
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=options;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        gl_opts.sprite_pack=manifest_path;
+        gl_opts.camera_mode=ClassicCameraMode::fit_pitch;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+
+        gm->state.session.current.field.ball_owner=10u;
+        gm->state.session.current.field.ball_x=132u;
+        gm->state.session.current.field.ball_y=128u;
+        gm->state.session.current.field.motion[field_motion_index(9)].x=static_cast<std::uint16_t>(104u<<8u);
+        gm->state.session.current.field.motion[field_motion_index(9)].y=static_cast<std::uint16_t>(128u<<8u);
+        gm->state.session.current.field.motion[field_motion_index(10)].x=static_cast<std::uint16_t>(132u<<8u);
+        gm->state.session.current.field.motion[field_motion_index(10)].y=static_cast<std::uint16_t>(128u<<8u);
+        gm->state.session.current.field.motion[field_motion_index(15)].x=static_cast<std::uint16_t>(156u<<8u);
+        gm->state.session.current.field.motion[field_motion_index(15)].y=static_cast<std::uint16_t>(128u<<8u);
+
+        // Multi-actor simultaneous kit swap + duel/shot parity vs second independent renderer
+        ClassicSpritePackRenderer win32_renderer;
+        win32_renderer.load_manifest_file(manifest_path);
+        for(const auto ph:{FieldSessionPhase::ordinary_human_pass_target,
+                           FieldSessionPhase::field_contact_prepared,
+                           FieldSessionPhase::shot_flight_pending}) {
+            gm->state.session.phase=ph;
+            ClassicRgbaSurface s_a,s_b;
+            std::uint16_t cam_a=static_cast<std::uint16_t>(128u<<8u),cam_b=cam_a;
+            bool has_a=false,has_b=false;
+            (void)render_classic_host_sprite_surface(
+                *gm->sprite_renderer,s_a,gm->state,ClassicViewportAspect::aspect_4_3,
+                ClassicCameraMode::fit_pitch,false,false,0u,cam_a,has_a,ClassicPixelFormat::bgra8888);
+            (void)render_classic_host_sprite_surface(
+                win32_renderer,s_b,gm->state,ClassicViewportAspect::aspect_4_3,
+                ClassicCameraMode::fit_pitch,false,false,0u,cam_b,has_b,ClassicPixelFormat::bgra8888);
+            require(s_a.pixels==s_b.pixels,"Sprint 14 Wave C multi-actor surface mismatch");
+        }
+        require(gm->sprite_renderer->resolve_portrait_frame(9u,"shocked",0u)=="__char_portrait_chars/9/p_neutral.png",
+                "Sprint 14 Wave C portrait neutral fallback mismatch");
+
+        // Trigger missing PNG + invalid clip key + out-of-range character ID -> atomic rollback + CharMiss= HUD
+        const std::string char_bad=R"({
+            "version":1,
+            "characters":[
+                {"id":5000000000,"field_clips":{"cartwheel":{"frames":["chars/10/missing.png"],"frame_ticks":1,"loop":true}}}
+            ]
+        })";
+        const auto vissues=gm->sprite_renderer->validate_character_assets_overlay(char_bad,tmp_dir);
+        require(vissues.size()>=3u,"Sprint 14 Wave C validate_character_assets_overlay missed errors");
+        write_text(tmp_dir/"character_assets.json",char_bad);
+        require(!reload_classic_sdl_sprite_pack(*gm),"Sprint 14 Wave C invalid character_assets should fail reload");
+        require(gm->sprite_renderer->has_animation_clip("actor_10_shoot"),"Sprint 14 Wave C atomic rollback failed");
+        const std::wstring dbg_err=build_classic_debug_foundation_suffix(
+            gm->foundation,&*gm->sprite_renderer,&gm->audio_mixer,gm->camera_mode);
+        require(dbg_err.find(L"CharMiss=")!=std::wstring::npos &&
+                dbg_err.find(L"SprErr=")!=std::wstring::npos,
+                "Sprint 14 Wave C CharMiss=/SprErr= HUD diagnostic missing");
+
+        // Recover cleanly -> CharMiss= and SprErr= disappear
+        write_text(tmp_dir/"character_assets.json",char_ok);
+        require(reload_classic_sdl_sprite_pack(*gm),"Sprint 14 Wave C recovery reload failed");
+        const std::wstring dbg_ok=build_classic_debug_foundation_suffix(
+            gm->foundation,&*gm->sprite_renderer,&gm->audio_mixer,gm->camera_mode);
+        require(dbg_ok.find(L"CharMiss=")==std::wstring::npos &&
+                dbg_ok.find(L"SprErr=")==std::wstring::npos &&
+                dbg_ok.find(L"Chr=2")!=std::wstring::npos,
+                "Sprint 14 Wave C CharMiss= failed to clear on recovery");
+
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 14 Wave C GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave C Sprint 14 Character Validation, CharMiss HUD & Multi-Actor Kit Parity active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 14 Wave C shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+    fs::remove_all(tmp_dir,ec);
+}
 }
 
 int main(int argc,char** argv) {
@@ -5428,6 +5614,7 @@ int main(int argc,char** argv) {
         check_sprint13_wave_d_error_recovery_clip_validation_gl33(renderer.get(),surface.get(),options);
         check_sprint14_wave_a_host_sprite_parity_and_hud_gl33(renderer.get(),surface.get(),options);
         check_sprint14_wave_b_companion_character_assets_and_reload_gl33(renderer.get(),surface.get(),options);
+        check_sprint14_wave_c_char_validation_char_miss_and_multi_actor_gl33(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

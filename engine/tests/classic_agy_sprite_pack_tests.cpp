@@ -1878,6 +1878,200 @@ void test_sprint14_wave_b_character_assets_bridge_and_atomic_rollback() {
     std::filesystem::remove_all(tmp_dir, ec);
 }
 
+void test_sprint14_wave_c_validator_char_miss_and_multi_actor_parity() {
+    ClassicVirtualFileMap vfiles;
+    auto make_tile = [](ClassicRgbaColor c) {
+        return make_test_png_rgba(4, 4, std::vector<ClassicRgbaColor>(16u, c));
+    };
+    const ClassicRgbaColor key_primary{0x4C, 0x9D, 0xE3, 0xFF};
+    vfiles["base.png"] = make_tile(ClassicRgbaColor{0xF5, 0xF7, 0xEB, 0xFF});
+    vfiles["tackle_key.png"] = make_tile(key_primary);
+    vfiles["chars/9/run0.png"] = make_tile(key_primary);
+    vfiles["chars/9/p_neutral.png"] = make_tile(ClassicRgbaColor{0xE8, 0x40, 0x40, 0xFF});
+    vfiles["chars/10/dribble0.png"] = make_tile(key_primary);
+    vfiles["chars/10/shoot0.png"] = make_tile(key_primary);
+    vfiles["chars/10/p_det.png"] = make_tile(ClassicRgbaColor{0x20, 0xE8, 0xB0, 0xFF});
+
+    const std::string base_manifest = R"({
+        "format_version": 1,
+        "pack_name": "WaveCBase",
+        "sheets": { "main": "base.png", "tackle_sheet": "tackle_key.png" },
+        "sprites": {
+            "ball_spin_0": { "sheet": "main", "x": 0, "y": 0, "w": 4, "h": 4, "palette_swap": false },
+            "player_tackle": { "sheet": "tackle_sheet", "x": 0, "y": 0, "w": 4, "h": 4, "palette_swap": true },
+            "player_run_0": { "sheet": "tackle_sheet", "x": 0, "y": 0, "w": 4, "h": 4, "palette_swap": true }
+        }
+    })";
+
+    const std::string char_valid = R"({
+        "version": 1,
+        "characters": [
+            {
+                "id": 9,
+                "kit_palette": { "jersey_primary": 3894419711 },
+                "field_clips": {
+                    "run": { "frames": ["chars/9/run0.png"], "frame_ticks": 1, "loop": true }
+                },
+                "portraits": { "neutral": "chars/9/p_neutral.png" }
+            },
+            {
+                "id": 10,
+                "kit_palette": { "jersey_primary": 552120575 },
+                "field_clips": {
+                    "dribble": { "frames": ["chars/10/dribble0.png"], "frame_ticks": 1, "loop": true },
+                    "shoot": { "frames": ["chars/10/shoot0.png"], "frame_ticks": 1, "loop": false }
+                },
+                "portraits": { "determined": "chars/10/p_det.png" }
+            }
+        ]
+    })";
+
+    ClassicSpritePackRenderer renderer;
+    renderer.load_manifest_memory(base_manifest, vfiles);
+    renderer.load_character_assets_overlay_memory(char_valid, vfiles);
+
+    // 1. Pre-validation cleanly passes for valid bundle & reports all categories for invalid bundle without mutating state
+    REQUIRE(renderer.validate_character_assets_overlay().empty());
+    REQUIRE(renderer.validate_character_assets_overlay_memory(char_valid, vfiles).empty());
+    REQUIRE(renderer.unresolved_character_asset_count() == 0u);
+
+    const std::string char_multi_issues = R"({
+        "version": 1,
+        "characters": [
+            {
+                "id": 5000000000,
+                "field_clips": {
+                    "moonwalk": { "frames": ["chars/10/missing.png"], "frame_ticks": 1, "loop": true }
+                },
+                "portraits": {
+                    "furious": "../evil.png"
+                }
+            },
+            {
+                "id": -3,
+                "portraits": {
+                    "neutral": "chars/9/absent.png"
+                }
+            }
+        ]
+    })";
+    const auto issues = renderer.validate_character_assets_overlay_memory(char_multi_issues, vfiles);
+    auto has_category = [&](std::string_view cat) {
+        for (const auto& it : issues) {
+            if (it.category == cat) return true;
+        }
+        return false;
+    };
+    REQUIRE(issues.size() >= 6u);
+    REQUIRE(has_category("character_id"));
+    REQUIRE(has_category("field_clip"));
+    REQUIRE(has_category("portrait"));
+    REQUIRE(has_category("security"));
+    REQUIRE(has_category("png_asset"));
+    // Non-mutating validation preserves loaded state cleanly
+    REQUIRE(renderer.unresolved_character_asset_count() == 0u);
+    REQUIRE(renderer.character_asset_profile_count() == 2u);
+
+    // 2. Simultaneous multi-character kit-swap + shot/duel/portrait fallback parity
+    MatchRuntimeState st{};
+    st.session.current.field.ball_owner = 10u;
+    st.session.current.field.ball_x = 132u;
+    st.session.current.field.ball_y = 128u;
+    st.session.current.field.motion[field_motion_index(9)].x = static_cast<std::uint16_t>(104u << 8u);
+    st.session.current.field.motion[field_motion_index(9)].y = static_cast<std::uint16_t>(128u << 8u);
+    st.session.current.field.motion[field_motion_index(10)].x = static_cast<std::uint16_t>(132u << 8u);
+    st.session.current.field.motion[field_motion_index(10)].y = static_cast<std::uint16_t>(128u << 8u);
+    st.session.current.field.motion[field_motion_index(15)].x = static_cast<std::uint16_t>(156u << 8u);
+    st.session.current.field.motion[field_motion_index(15)].y = static_cast<std::uint16_t>(128u << 8u);
+
+    const ClassicViewportSpec spec{ClassicViewportAspect::aspect_4_3, ClassicCameraMode::fit_pitch, 1, false, false, true};
+    auto count_color = [](const ClassicRgbaSurface& s, ClassicRgbaColor target) {
+        std::size_t hits = 0u;
+        for (int y = 0; y < s.height; ++y) {
+            for (int x = 0; x < s.width; ++x) {
+                if (s.get_pixel(x, y) == target) ++hits;
+            }
+        }
+        return hits;
+    };
+    const ClassicRgbaColor red9{0xE8, 0x20, 0x20, 0xFF};
+    const ClassicRgbaColor mint10{0x20, 0xE8, 0xB0, 0xFF};
+    // Match exact uint32 kit values: 3894411519 = 0xE82020FF, 552120575 = 0x20E8B0FF!
+    REQUIRE(renderer.actor_kit(9u)->jersey_primary == red9);
+    REQUIRE(renderer.actor_kit(10u)->jersey_primary == mint10);
+
+    ClassicRgbaSurface surf_dribble = renderer.create_surface_for_viewport(spec);
+    renderer.render_match_frame(surf_dribble, st, spec, 0u);
+    REQUIRE(count_color(surf_dribble, red9) > 0u);
+    REQUIRE(count_color(surf_dribble, mint10) > 0u);
+
+    // Tackle duel phase: actor 15 falls back to player_tackle while actor 9 & 10 keep simultaneous kit swaps
+    st.session.phase = FieldSessionPhase::field_contact_prepared;
+    ClassicRgbaSurface surf_duel = renderer.create_surface_for_viewport(spec);
+    renderer.render_match_frame(surf_duel, st, spec, 0u);
+    REQUIRE(count_color(surf_duel, red9) > 0u);
+    REQUIRE(count_color(surf_duel, mint10) > 0u);
+
+    // Shot phase: actor 10 automatically picks up actor_10_shoot override with mint10 kit swap!
+    st.session.phase = FieldSessionPhase::shot_flight_pending;
+    ClassicRgbaSurface surf_shot = renderer.create_surface_for_viewport(spec);
+    renderer.render_match_frame(surf_shot, st, spec, 0u);
+    REQUIRE(count_color(surf_shot, mint10) > 0u);
+
+    // Portrait & action-card fallbacks:
+    // - Actor 9 has only "neutral" -> requesting "shocked" falls back to actor 9's neutral PNG
+    // - Actor 10 has "determined" -> resolves directly
+    // - Actor 15 has no custom portraits -> falls back cleanly to "portrait_actor_15"
+    REQUIRE(renderer.resolve_portrait_frame(9u, "shocked", 0u) == "__char_portrait_chars/9/p_neutral.png");
+    REQUIRE(renderer.resolve_portrait_frame(10u, "determined", 0u) == "__char_portrait_chars/10/p_det.png");
+    REQUIRE(renderer.resolve_portrait_frame(15u, "shocked", 0u) == "portrait_actor_15");
+    REQUIRE(renderer.resolve_action_card_frame("shot", 0u) == "action_card_shot");
+
+    // 3. Disk atomic reload failure sets unresolved_character_asset_count() (for CharMiss=) while preserving rollback, then clears on recovery
+    const std::filesystem::path tmp_dir =
+        std::filesystem::temp_directory_path() / "cmj_sprint14_wave_c_validator";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp_dir, ec);
+    std::filesystem::create_directories(tmp_dir / "chars" / "10", ec);
+    auto write_bytes = [](const std::filesystem::path& p, const std::vector<std::uint8_t>& b) {
+        std::ofstream out(p, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(b.data()), static_cast<std::streamsize>(b.size()));
+    };
+    auto write_text = [](const std::filesystem::path& p, const std::string& s) {
+        std::ofstream out(p, std::ios::binary | std::ios::trunc);
+        out.write(s.data(), static_cast<std::streamsize>(s.size()));
+    };
+    write_bytes(tmp_dir / "chars" / "10" / "dribble0.png", vfiles["chars/10/dribble0.png"]);
+    write_bytes(tmp_dir / "chars" / "10" / "p_det.png", vfiles["chars/10/p_det.png"]);
+    const std::string disk_ok = R"({
+        "version": 1,
+        "characters": [{
+            "id": 10,
+            "field_clips": { "dribble": { "frames": ["chars/10/dribble0.png"], "frame_ticks": 1, "loop": true } },
+            "portraits": { "determined": "chars/10/p_det.png" }
+        }]
+    })";
+    write_text(tmp_dir / "character_assets.json", disk_ok);
+
+    ClassicSpritePackRenderer disk_r;
+    std::string err;
+    REQUIRE(disk_r.try_load_character_assets_file_atomic(tmp_dir / "character_assets.json", &err));
+    REQUIRE(disk_r.unresolved_character_asset_count() == 0u);
+
+    write_text(tmp_dir / "character_assets.json", char_multi_issues);
+    const auto disk_issues = disk_r.validate_character_assets_overlay(char_multi_issues, tmp_dir);
+    REQUIRE(disk_issues.size() >= 6u);
+    REQUIRE(!disk_r.try_load_character_assets_file_atomic(tmp_dir / "character_assets.json", &err));
+    REQUIRE(disk_r.unresolved_character_asset_count() >= 6u);
+    REQUIRE(disk_r.has_animation_clip("actor_10_dribble")); // Atomic rollback intact
+
+    write_text(tmp_dir / "character_assets.json", disk_ok);
+    REQUIRE(disk_r.try_load_character_assets_file_atomic(tmp_dir / "character_assets.json", &err));
+    REQUIRE(disk_r.unresolved_character_asset_count() == 0u);
+
+    std::filesystem::remove_all(tmp_dir, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1897,6 +2091,7 @@ int main() {
         test_sprint13_wave_d_validation_diagnostics_and_error_recovery();
         test_sprint14_wave_a_deterministic_self_check_and_bgra_parity();
         test_sprint14_wave_b_character_assets_bridge_and_atomic_rollback();
+        test_sprint14_wave_c_validator_char_miss_and_multi_actor_parity();
         std::cout << "classic_agy_sprite_pack_tests: PASS (" << g_assertions_passed << " assertions)\n";
         return 0;
     } catch (const std::exception& ex) {
