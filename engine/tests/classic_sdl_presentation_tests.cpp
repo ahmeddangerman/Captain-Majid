@@ -2319,6 +2319,64 @@ void check_sprint6_wave_b_boss_toast_spacing_whistle_and_result(
         gl_ctx.reset();
     }
 }
+
+void check_sprint6_wave_c_stage_select_and_rival_intro_swatches(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+    require(fs::exists(kit_dir/"boss_events.json"),"Missing showcase boss_events.json for Sprint 6 Wave C");
+
+    Options wc_opts=options;
+    wc_opts.difficulty="story";
+    wc_opts.mod_pack=kit_dir;
+
+    // 1. Arabic RTL Campaign 1..34 Stage Select bar renders tier badge, kit swatches & progress underline.
+    {
+        auto m=std::make_unique<Match>();
+        load(*m,wc_opts);
+        m->language=ClassicLanguage::arabic;
+        m->extras.set_selected_campaign_stage(13u);
+        m->extras.enable_frontend_shell(ClassicLanguage::arabic);
+        present(renderer,960,*m,false,{},false);
+        // Pitch RTL x=359, y=144, w=575, h=345; bx=367, by=148, bw=559, bh=337; ctrl_y=464, hint_y=444, prof_y=405, stg_y=377
+        const SDL_Color tier_bd=pixel(surface,820,380);
+        require(tier_bd.b>150,
+                "Sprint 6 Wave C expected Arabic Campaign Stage Select tier badge border");
+    }
+
+    // 2. Japanese Pre-Match Rival Intro renders Home/Rival kit swatches + Rival Ace Move pill on GL 3.3 Core.
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=wc_opts;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->language=ClassicLanguage::japanese;
+        gm->extras.mutable_campaign_loop().open_pre_match_intro(
+            7u,agy::DifficultyProfileId::story,std::nullopt);
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        cache.reset();
+        // Pitch x=26, y=144; intro bx=46, by=156; portrait kit swatch at y=156+117=273
+        const SDL_Color kswatch_bd=pixel(surface,62,273);
+        require(kswatch_bd.r>180 && kswatch_bd.g>180 && kswatch_bd.b>160,
+                "Sprint 6 Wave C expected Japanese Pre-Match Rival Intro kit swatch border");
+        const SDL_Color move_bd=pixel(surface,160,156+138);
+        require(move_bd.r>180 && move_bd.g>140,
+                "Sprint 6 Wave C expected Rival Ace Move callout gold border");
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 6 Wave C GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave C Sprint 6 Stage Select & Rival Intro swatches active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 6 Wave C shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -2412,6 +2470,7 @@ int main(int argc,char** argv) {
         check_sprint5_wave_d_save_browser_audio_settings_and_lineup_scouting(renderer.get(),surface.get(),options);
         check_sprint6_wave_a_audio_settings_spacing_and_f3_render_layers(renderer.get(),surface.get(),options);
         check_sprint6_wave_b_boss_toast_spacing_whistle_and_result(renderer.get(),surface.get(),options);
+        check_sprint6_wave_c_stage_select_and_rival_intro_swatches(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

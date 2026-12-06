@@ -4457,32 +4457,47 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         const int intro_hx=rtl ? (bx+14+intro_sb_w+8) : (bx+14);
         const int intro_hw=std::max(160,bw-28-intro_sb_w-8);
         cache.draw_label(renderer,intro.header,"PRE-MATCH RIVAL INTRO",intro_hx,by+10,intro_hw,24,17,gold,true,rtl,false,false);
+        const auto idecor=build_classic_rival_intro_decor_view(
+            intro.stage_zero_based,match.sprite_renderer,match.language);
         constexpr int p_size=72;
         const auto* spr=match.sprite_renderer ? &*match.sprite_renderer : nullptr;
         const auto& lslot=rtl ? intro.rival_portrait : intro.hero_portrait;
         const auto& rslot=rtl ? intro.hero_portrait : intro.rival_portrait;
-        cache.draw_portrait_surface(renderer,4u,match.story.render_portrait_surface(lslot,ClassicPixelFormat::bgra8888,2,spr),bx+16,by+46,p_size);
-        cache.draw_portrait_surface(renderer,5u,match.story.render_portrait_surface(rslot,ClassicPixelFormat::bgra8888,2,spr),bx+bw-16-p_size,by+46,p_size);
+        cache.draw_portrait_surface(renderer,4u,match.story.render_portrait_surface(lslot,ClassicPixelFormat::bgra8888,2,spr),bx+16,by+42,p_size);
+        cache.draw_portrait_surface(renderer,5u,match.story.render_portrait_surface(rslot,ClassicPixelFormat::bgra8888,2,spr),bx+bw-16-p_size,by+42,p_size);
+        const auto draw_intro_kit=[&](int kx,int ky,int kw,const ClassicTeamKit& kit) {
+            fill(renderer,kx,ky,kw,12,SDL_Color{kit.jersey_primary.r,kit.jersey_primary.g,kit.jersey_primary.b,255});
+            fill(renderer,kx+kw/3,ky+1,std::max(4,kw/3),10,SDL_Color{kit.jersey_secondary.r,kit.jersey_secondary.g,kit.jersey_secondary.b,255});
+            outline(renderer,{kx,ky,kw,12},paper);
+        };
+        draw_intro_kit(bx+16,by+117,p_size,rtl ? idecor.rival_kit : idecor.home_kit);
+        draw_intro_kit(bx+bw-16-p_size,by+117,p_size,rtl ? idecor.home_kit : idecor.rival_kit);
         const int cx=bx+16+p_size+12;
         const int cw=std::max(150,bw-32-(p_size+12)*2);
-        cache.draw_label(renderer,intro.stage_cup_line,"Stage",cx,by+46,cw,24,16,gold,true,rtl,true,false);
-        cache.draw_label(renderer,intro.rival_line,"Rival",cx,by+74,cw,24,16,paper,true,rtl,true,false);
-        cache.draw_label(renderer,intro.difficulty_line,"Difficulty",cx,by+100,cw,18,13,SDL_Color{168,232,184,255},true,rtl,true,false);
+        cache.draw_label(renderer,intro.stage_cup_line,"Stage",cx,by+38,cw,20,14,gold,true,rtl,true,false);
+        cache.draw_label(renderer,intro.rival_line,"Rival",cx,by+60,cw,20,14,paper,true,rtl,true,false);
+        cache.draw_label(renderer,intro.difficulty_line,"Difficulty",cx,by+81,cw,16,12,SDL_Color{168,232,184,255},true,rtl,true,false);
         if(!intro.difficulty_effect_hint.empty()) {
-            fill(renderer,cx+8,by+121,cw-16,20,SDL_Color{20,56,48,255});
-            outline(renderer,{cx+8,by+121,cw-16,20},SDL_Color{88,196,144,255});
+            fill(renderer,cx+8,by+99,cw-16,18,SDL_Color{20,56,48,255});
+            outline(renderer,{cx+8,by+99,cw-16,18},SDL_Color{88,196,144,255});
             cache.draw_label(renderer,intro.difficulty_effect_hint,"Difficulty Effect",
-                             cx+12,by+123,cw-24,16,11,SDL_Color{206,248,220,255},false,rtl,true,false);
+                             cx+12,by+100,cw-24,15,10,SDL_Color{206,248,220,255},false,rtl,true,false);
         }
-        cache.draw_label(renderer,intro.record_line,"Record",cx,by+144,cw,16,12,SDL_Color{187,212,198,255},false,rtl,true,false);
+        cache.draw_label(renderer,intro.record_line,"Record",cx,by+120,cw,15,11,SDL_Color{187,212,198,255},false,rtl,true,false);
+        fill(renderer,cx+6,by+138,cw-12,19,SDL_Color{58,28,44,255});
+        outline(renderer,{cx+6,by+138,cw-12,19},gold);
+        cache.draw_label(renderer,idecor.special_move_badge,"Rival Ace Move",
+                         cx+10,by+139,cw-20,16,10,SDL_Color{255,226,154,255},true,rtl,true,false);
+        cache.draw_label(renderer,idecor.tactical_hint,"Tactic Hint",
+                         bx+20,by+160,bw-40,16,10,SDL_Color{168,226,240,255},false,rtl,true,false);
         if(!intro.password_line.empty()) {
-            fill(renderer,bx+20,by+164,bw-40,26,SDL_Color{22,48,64,255});
-            outline(renderer,{bx+20,by+164,bw-40,26},gold);
-            cache.draw_label(renderer,intro.password_line,"Password",bx+26,by+168,bw-52,18,12,gold,true,rtl,true,false);
+            fill(renderer,bx+20,by+180,bw-40,24,SDL_Color{22,48,64,255});
+            outline(renderer,{bx+20,by+180,bw-40,24},gold);
+            cache.draw_label(renderer,intro.password_line,"Password",bx+26,by+183,bw-52,18,12,gold,true,rtl,true,false);
         }
         {
             const auto stepper=match.extras.build_campaign_cup_stepper(intro.stage_zero_based,false,match.language);
-            const int step_y=by+202,step_h=46,step_bx=bx+20,step_bw=bw-40;
+            const int step_y=by+212,step_h=44,step_bx=bx+20,step_bw=bw-40;
             constexpr int step_gap=6;
             const int node_w=(step_bw-step_gap*4)/5;
             fill(renderer,step_bx,step_y+step_h/2-1,step_bw,2,SDL_Color{72,96,112,255});
@@ -4603,19 +4618,57 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         const int ctrl_y=by+bh-21;
         const int hint_y=ctrl_y-20;
         const int prof_h=35,prof_y=hint_y-prof_h-4;
-        const int stg_h=20,stg_y=prof_y-stg_h-4;
-        const int desc_h=46,desc_y=stg_y-desc_h-4;
+        const int stg_h=24,stg_y=prof_y-stg_h-4;
+        const int desc_h=42,desc_y=stg_y-desc_h-4;
 
         fill(renderer,inner_x,desc_y,inner_w,desc_h,SDL_Color{12,30,44,255});
         outline(renderer,{inner_x,desc_y,inner_w,desc_h},SDL_Color{76,128,152,255});
         fill(renderer,rtl ? (inner_x+inner_w-4) : inner_x,desc_y,4,desc_h,gold);
-        cache.draw_label(renderer,dash.description_badge,"SELECTED ACTION",inner_x+10,desc_y+3,inner_w-20,15,10,gold,true,rtl,false,false);
-        cache.draw_label(renderer,dash.focused_description,"Action description",inner_x+10,desc_y+18,inner_w-20,26,11,paper,false,rtl,false,true);
+        cache.draw_label(renderer,dash.description_badge,"SELECTED ACTION",inner_x+10,desc_y+3,inner_w-20,14,10,gold,true,rtl,false,false);
+        cache.draw_label(renderer,dash.focused_description,"Action description",inner_x+10,desc_y+17,inner_w-20,23,11,paper,false,rtl,false,true);
 
+        const auto& cprog=match.extras.campaign_loop().progress();
+        const auto ssel=build_classic_campaign_stage_select_view(
+            match.extras.selected_campaign_stage(),cprog.highest_unlocked_stage,cprog.campaign.current_stage,
+            match.sprite_renderer,match.language);
         fill(renderer,inner_x,stg_y,inner_w,stg_h,SDL_Color{16,42,56,255});
         outline(renderer,{inner_x,stg_y,inner_w,stg_h},gold);
-        cache.draw_label(renderer,match.extras.frontend_stage_selector_line(match.language),"Stage Selector",
-                         inner_x+6,stg_y+2,inner_w-12,16,11,gold,true,rtl,true,false);
+        {
+            constexpr int tier_w=96,st_w=82,sw_sz=10;
+            const int tier_x=rtl ? (inner_x+inner_w-4-tier_w) : (inner_x+4);
+            const int stat_x=rtl ? (inner_x+4) : (inner_x+inner_w-4-st_w);
+            const int sw_h_x=rtl ? (tier_x-4-sw_sz) : (tier_x+tier_w+4);
+            const int sw_a_x=rtl ? (sw_h_x-3-sw_sz) : (sw_h_x+sw_sz+3);
+            const int mid_l=rtl ? (stat_x+st_w+4) : (sw_a_x+sw_sz+4);
+            const int mid_r=rtl ? (sw_a_x-4) : (stat_x-4);
+            fill(renderer,tier_x,stg_y+3,tier_w,stg_h-8,SDL_Color{24,62,78,255});
+            outline(renderer,{tier_x,stg_y+3,tier_w,stg_h-8},SDL_Color{96,178,214,255});
+            cache.draw_label(renderer,ssel.tier_badge,"Tier",tier_x+2,stg_y+4,tier_w-4,stg_h-10,9,SDL_Color{188,236,252,255},true,rtl,true,false);
+
+            const auto draw_dot=[&](int dx,const ClassicTeamKit& kit) {
+                fill(renderer,dx,stg_y+5,sw_sz,sw_sz,SDL_Color{kit.jersey_primary.r,kit.jersey_primary.g,kit.jersey_primary.b,255});
+                fill(renderer,dx+sw_sz/3,stg_y+6,std::max(2,sw_sz/3),sw_sz-2,SDL_Color{kit.jersey_secondary.r,kit.jersey_secondary.g,kit.jersey_secondary.b,255});
+                outline(renderer,{dx,stg_y+5,sw_sz,sw_sz},paper);
+            };
+            draw_dot(sw_h_x,ssel.home_kit);
+            draw_dot(sw_a_x,ssel.rival_kit);
+
+            const SDL_Color st_bg=ssel.completed ? SDL_Color{20,76,56,255} : (ssel.unlocked ? SDL_Color{56,48,20,255} : SDL_Color{68,26,32,255});
+            const SDL_Color st_bd=ssel.completed ? SDL_Color{96,224,158,255} : (ssel.unlocked ? gold : SDL_Color{224,104,104,255});
+            fill(renderer,stat_x,stg_y+3,st_w,stg_h-8,st_bg);
+            outline(renderer,{stat_x,stg_y+3,st_w,stg_h-8},st_bd);
+            cache.draw_label(renderer,ssel.status_badge,"Status",stat_x+2,stg_y+4,st_w-4,stg_h-10,9,
+                             ssel.completed ? SDL_Color{196,255,216,255} : (ssel.unlocked ? gold : SDL_Color{255,198,194,255}),
+                             true,rtl,true,false);
+
+            cache.draw_label(renderer,match.extras.frontend_stage_selector_line(match.language),"Stage Selector",
+                             mid_l,stg_y+3,std::max(80,mid_r-mid_l),stg_h-8,10,gold,true,rtl,true,false);
+
+            const int pb_w=inner_w-6,pb_fill=std::max(2,(pb_w*static_cast<int>(ssel.progress_pct))/100);
+            const int pb_fx=rtl ? (inner_x+3+pb_w-pb_fill) : (inner_x+3);
+            fill(renderer,inner_x+3,stg_y+stg_h-3,pb_w,2,SDL_Color{18,36,48,255});
+            fill(renderer,pb_fx,stg_y+stg_h-3,pb_fill,2,ssel.completed ? SDL_Color{96,224,158,255} : gold);
+        }
 
         const int gap=4;
         const int pill_w=(inner_w-gap*4)/5;

@@ -5964,6 +5964,39 @@ void test_sprint6_wave_b_toast_separation_whistle_stats_and_result_badges() {
     CHECK(r_trophy.campaign_complete && r_trophy.outcome_badge == L"\u5927\u4F1A\u512A\u52DD");
 }
 
+void test_sprint6_wave_c_stage_select_and_rival_intro_swatches() {
+    ++g_groups;
+
+    // 1. Campaign 1..34 Stage Select across tiers 0..4 and unlock/cleared states.
+    const std::optional<captain::ClassicSpritePackRenderer> no_spr{};
+    const auto s0_ar = captain::build_classic_campaign_stage_select_view(
+        0u, 7u, 5u, no_spr, captain::ClassicLanguage::arabic);
+    CHECK(s0_ar.tier_index == 0u && s0_ar.completed && s0_ar.unlocked && s0_ar.right_to_left);
+    CHECK(s0_ar.status_badge.find(L"\u2713") != std::wstring::npos);
+    CHECK(s0_ar.tier_badge == L"\u0643\u0623\u0633 \u0631\u064A\u0648");
+
+    const auto s14_en = captain::build_classic_campaign_stage_select_view(
+        14u, 15u, 12u, no_spr, captain::ClassicLanguage::english);
+    CHECK(s14_en.tier_index == 2u && !s14_en.completed && s14_en.unlocked);
+    CHECK(s14_en.tier_badge == L"Europe" && s14_en.status_badge == L"OPEN");
+
+    const auto s30_ja = captain::build_classic_campaign_stage_select_view(
+        30u, 15u, 12u, no_spr, captain::ClassicLanguage::japanese);
+    CHECK(s30_ja.tier_index == 4u && !s30_ja.completed && !s30_ja.unlocked);
+    CHECK(s30_ja.status_badge == L"\u30ED\u30C3\u30AF");
+    CHECK(s30_ja.progress_pct >= 90u);
+
+    // 2. Pre-Match Rival Intro swatches + signature special move + tactical hint across EN/AR/JA.
+    const auto ri_en = captain::build_classic_rival_intro_decor_view(7u, no_spr, captain::ClassicLanguage::english);
+    const auto ri_ar = captain::build_classic_rival_intro_decor_view(15u, no_spr, captain::ClassicLanguage::arabic);
+    const auto ri_ja = captain::build_classic_rival_intro_decor_view(28u, no_spr, captain::ClassicLanguage::japanese);
+    CHECK(!ri_en.special_move_badge.empty() && !ri_en.tactical_hint.empty());
+    CHECK(ri_en.special_move_badge.find(L"Rival Ace Move:") != std::wstring::npos);
+    CHECK(ri_ar.right_to_left && ri_ar.special_move_badge.find(L"\u062D\u0631\u0643\u0629 \u0646\u062C\u0645") != std::wstring::npos);
+    CHECK(ri_ja.special_move_badge.find(L"\u6CE8\u76EE\u5FC5\u6BBA\u6280:") != std::wstring::npos);
+    CHECK(ri_ja.tactical_hint.find(L"\u5FC5\u6BBA") != std::wstring::npos);
+}
+
 } // namespace
 
 int main() {
@@ -6039,6 +6072,7 @@ int main() {
         test_sprint5_wave_d_audio_mixer_decor_and_save_browser_header_stats();
         test_sprint6_wave_a_f3_render_layer_mask_and_clutch_boss();
         test_sprint6_wave_b_toast_separation_whistle_stats_and_result_badges();
+        test_sprint6_wave_c_stage_select_and_rival_intro_swatches();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

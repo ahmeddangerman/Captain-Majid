@@ -2194,12 +2194,48 @@ void render_classic_frontend_overlay(HDC dc,const App& app,ClassicLanguage langu
  label(dc,dash.description_badge,inner_x+12,desc_y+4,inner_w-24,16,11,gold,true,aligned,true);
  label(dc,dash.focused_description,inner_x+12,desc_y+21,inner_w-24,31,13,paper,false,aligned|DT_WORDBREAK,true);
 
- const int stg_y=desc_y+desc_h+6,stg_h=26;
+ const int stg_y=desc_y+desc_h+6,stg_h=30;
+ const auto& cprog=app.extras.campaign_loop().progress();
+ const auto ssel=build_classic_campaign_stage_select_view(
+  app.extras.selected_campaign_stage(),cprog.highest_unlocked_stage,cprog.campaign.current_stage,
+  app.sprite_renderer,language);
  fill(dc,inner_x,stg_y,inner_w,stg_h,RGB(16,42,56));
  outline(dc,inner_x,stg_y,inner_w,stg_h,gold,1);
- label(dc,app.extras.frontend_stage_selector_line(language),inner_x+8,stg_y+3,inner_w-16,20,13,gold,true,centered,true);
+ {
+  constexpr int tier_w=116,st_w=98,sw_sz=12;
+  const int tier_x=rtl ? (inner_x+inner_w-6-tier_w) : (inner_x+6);
+  const int stat_x=rtl ? (inner_x+6) : (inner_x+inner_w-6-st_w);
+  const int sw_h_x=rtl ? (tier_x-6-sw_sz) : (tier_x+tier_w+6);
+  const int sw_a_x=rtl ? (sw_h_x-4-sw_sz) : (sw_h_x+sw_sz+4);
+  const int mid_l=rtl ? (stat_x+st_w+6) : (sw_a_x+sw_sz+6);
+  const int mid_r=rtl ? (sw_a_x-6) : (stat_x-6);
+  fill(dc,tier_x,stg_y+4,tier_w,stg_h-10,RGB(24,62,78));
+  outline(dc,tier_x,stg_y+4,tier_w,stg_h-10,RGB(96,178,214),1);
+  label(dc,ssel.tier_badge,tier_x+3,stg_y+6,tier_w-6,stg_h-14,11,RGB(188,236,252),true,centered,true);
 
- const int prof_y=stg_y+stg_h+8,prof_h=38,gap=6;
+  const auto draw_dot=[&](int dx,const ClassicTeamKit& kit) {
+   fill(dc,dx,stg_y+7,sw_sz,sw_sz,RGB(kit.jersey_primary.r,kit.jersey_primary.g,kit.jersey_primary.b));
+   fill(dc,dx+sw_sz/3,stg_y+8,std::max(3,sw_sz/3),sw_sz-2,RGB(kit.jersey_secondary.r,kit.jersey_secondary.g,kit.jersey_secondary.b));
+   outline(dc,dx,stg_y+7,sw_sz,sw_sz,paper,1);
+  };
+  draw_dot(sw_h_x,ssel.home_kit);
+  draw_dot(sw_a_x,ssel.rival_kit);
+
+  const COLORREF st_bg=ssel.completed ? RGB(20,76,56) : (ssel.unlocked ? RGB(56,48,20) : RGB(68,26,32));
+  const COLORREF st_bd=ssel.completed ? RGB(96,224,158) : (ssel.unlocked ? gold : RGB(224,104,104));
+  label(dc,app.extras.frontend_stage_selector_line(language),mid_l,stg_y+4,std::max(100,mid_r-mid_l),stg_h-10,12,gold,true,centered,true);
+  fill(dc,stat_x,stg_y+4,st_w,stg_h-10,st_bg);
+  outline(dc,stat_x,stg_y+4,st_w,stg_h-10,st_bd,1);
+  label(dc,ssel.status_badge,stat_x+3,stg_y+6,st_w-6,stg_h-14,11,
+        ssel.completed ? RGB(196,255,216) : (ssel.unlocked ? gold : RGB(255,198,194)),true,centered,true);
+
+  const int pb_w=inner_w-8,pb_fill=std::max(2,(pb_w*static_cast<int>(ssel.progress_pct))/100);
+  const int pb_fx=rtl ? (inner_x+4+pb_w-pb_fill) : (inner_x+4);
+  fill(dc,inner_x+4,stg_y+stg_h-4,pb_w,2,RGB(18,36,48));
+  fill(dc,pb_fx,stg_y+stg_h-4,pb_fill,2,ssel.completed ? RGB(96,224,158) : gold);
+ }
+
+ const int prof_y=stg_y+stg_h+6,prof_h=36,gap=6;
  const int pill_w=(inner_w-gap*4)/5;
  for(std::size_t p=0u;p<dash.profile_pills.size();++p) {
   const auto& pill=dash.profile_pills[p];
@@ -2510,32 +2546,45 @@ void render_classic_campaign_intro_overlay(HDC dc,const App& app,ClassicLanguage
  label(dc,intro.header,bx+20+intro_sb_w+8,by+14,std::max(180,bw-40-(intro_sb_w+8)*2),30,22,gold,true,centered,true);
  fill(dc,bx+24,by+48,bw-48,1,RGB(80,104,116));
 
+ const auto idecor=build_classic_rival_intro_decor_view(
+  intro.stage_zero_based,app.sprite_renderer,language);
  constexpr int p_size=96;
  const auto& left_slot=rtl ? intro.rival_portrait : intro.hero_portrait;
  const auto& right_slot=rtl ? intro.hero_portrait : intro.rival_portrait;
- render_classic_story_portrait_card(dc,app,left_slot,bx+24,by+68,p_size);
- render_classic_story_portrait_card(dc,app,right_slot,bx+bw-24-p_size,by+68,p_size);
+ render_classic_story_portrait_card(dc,app,left_slot,bx+24,by+62,p_size);
+ render_classic_story_portrait_card(dc,app,right_slot,bx+bw-24-p_size,by+62,p_size);
+ const auto draw_intro_kit=[&](int kx,int ky,int kw,const ClassicTeamKit& kit) {
+  fill(dc,kx,ky,kw,14,RGB(kit.jersey_primary.r,kit.jersey_primary.g,kit.jersey_primary.b));
+  fill(dc,kx+kw/3,ky+1,std::max(6,kw/3),12,RGB(kit.jersey_secondary.r,kit.jersey_secondary.g,kit.jersey_secondary.b));
+  outline(dc,kx,ky,kw,14,paper,1);
+ };
+ draw_intro_kit(bx+24,by+162,p_size,rtl ? idecor.rival_kit : idecor.home_kit);
+ draw_intro_kit(bx+bw-24-p_size,by+162,p_size,rtl ? idecor.home_kit : idecor.rival_kit);
 
  const int cx=bx+24+p_size+16;
  const int cw=std::max(200,bw-48-(p_size+16)*2);
- label(dc,intro.stage_cup_line,cx,by+68,cw,28,20,gold,true,centered,true);
- label(dc,intro.rival_line,cx,by+104,cw,28,20,paper,true,centered,true);
- label(dc,intro.difficulty_line,cx,by+136,cw,20,15,RGB(168,232,184),true,centered,true);
+ label(dc,intro.stage_cup_line,cx,by+58,cw,24,18,gold,true,centered,true);
+ label(dc,intro.rival_line,cx,by+86,cw,24,18,paper,true,centered,true);
+ label(dc,intro.difficulty_line,cx,by+114,cw,18,14,RGB(168,232,184),true,centered,true);
  if(!intro.difficulty_effect_hint.empty()) {
-  fill(dc,cx+12,by+160,cw-24,22,RGB(20,56,48));
-  outline(dc,cx+12,by+160,cw-24,22,RGB(88,196,144),1);
-  label(dc,intro.difficulty_effect_hint,cx+18,by+163,cw-36,16,12,RGB(206,248,220),false,centered,true);
+  fill(dc,cx+12,by+135,cw-24,20,RGB(20,56,48));
+  outline(dc,cx+12,by+135,cw-24,20,RGB(88,196,144),1);
+  label(dc,intro.difficulty_effect_hint,cx+18,by+137,cw-36,16,11,RGB(206,248,220),false,centered,true);
  }
- label(dc,intro.record_line,cx,by+188,cw,20,14,RGB(187,212,198),false,centered,true);
+ label(dc,intro.record_line,cx,by+159,cw,18,13,RGB(187,212,198),false,centered,true);
+ fill(dc,cx+8,by+180,cw-16,22,RGB(58,28,44));
+ outline(dc,cx+8,by+180,cw-16,22,gold,1);
+ label(dc,idecor.special_move_badge,cx+14,by+182,cw-28,18,12,RGB(255,226,154),true,centered,true);
+ label(dc,idecor.tactical_hint,bx+24,by+206,bw-48,18,12,RGB(168,226,240),false,centered,true);
 
  if(!intro.password_line.empty()) {
-  fill(dc,bx+28,by+216,bw-56,34,RGB(22,48,64));
-  outline(dc,bx+28,by+216,bw-56,34,gold,1);
-  label(dc,intro.password_line,bx+36,by+222,bw-72,22,15,gold,true,centered,true);
+  fill(dc,bx+28,by+228,bw-56,30,RGB(22,48,64));
+  outline(dc,bx+28,by+228,bw-56,30,gold,1);
+  label(dc,intro.password_line,bx+36,by+233,bw-72,20,14,gold,true,centered,true);
  }
  {
   const auto stepper=app.extras.build_campaign_cup_stepper(intro.stage_zero_based,false,language);
-  const int step_y=by+266,step_h=52,step_bx=bx+28,step_bw=bw-56;
+  const int step_y=by+268,step_h=50,step_bx=bx+28,step_bw=bw-56;
   constexpr int step_gap=10;
   const int node_w=(step_bw-step_gap*4)/5;
   fill(dc,step_bx,step_y+step_h/2-1,step_bw,2,RGB(72,96,112));

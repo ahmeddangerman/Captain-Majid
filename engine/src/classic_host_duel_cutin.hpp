@@ -3293,4 +3293,167 @@ inline ClassicResultOutcomeView build_classic_result_outcome_view(
     return out;
 }
 
+inline std::uint8_t classic_stage_competition_tier(std::uint8_t stage0) noexcept {
+    if (stage0 <= 5u) return 0u;
+    if (stage0 <= 12u) return 1u;
+    if (stage0 <= 18u) return 2u;
+    if (stage0 <= 25u) return 3u;
+    return 4u;
+}
+
+inline ClassicActiveTeamKits resolve_classic_stage_team_kits(
+    const std::optional<ClassicSpritePackRenderer>& sprite_renderer,
+    std::uint8_t stage0) {
+    const std::uint8_t clamped = std::min<std::uint8_t>(stage0, 33u);
+    const std::uint8_t away_id = static_cast<std::uint8_t>(
+        (static_cast<unsigned>(clamped) + 3u) % classic_team_kit_count);
+    ClassicActiveTeamKits kits{};
+    if (sprite_renderer.has_value()) {
+        kits.home = sprite_renderer->team_kit(0u, false);
+        kits.away = sprite_renderer->team_kit(away_id, away_id == 0u);
+    } else {
+        kits.home = default_team_kit(0u, false);
+        kits.away = default_team_kit(away_id, away_id == 0u);
+    }
+    return kits;
+}
+
+struct ClassicCampaignStageSelectView {
+    bool right_to_left = false;
+    std::uint8_t selected_stage0 = 0u;
+    std::uint8_t tier_index = 0u;
+    std::uint8_t progress_pct = 3u;
+    bool unlocked = true;
+    bool completed = false;
+    ClassicTeamKit home_kit{};
+    ClassicTeamKit rival_kit{};
+    std::wstring tier_badge{};
+    std::wstring status_badge{};
+};
+
+inline ClassicCampaignStageSelectView build_classic_campaign_stage_select_view(
+    std::uint8_t selected_stage0,
+    std::uint8_t highest_unlocked0,
+    std::uint8_t current_campaign_stage0,
+    const std::optional<ClassicSpritePackRenderer>& sprite_renderer,
+    ClassicLanguage lang) {
+    ClassicCampaignStageSelectView out{};
+    const bool rtl = is_classic_rtl(lang);
+    const std::uint8_t stg0 = std::min<std::uint8_t>(selected_stage0, 33u);
+    out.right_to_left = rtl;
+    out.selected_stage0 = stg0;
+    out.tier_index = classic_stage_competition_tier(stg0);
+    out.progress_pct = static_cast<std::uint8_t>(std::min<unsigned>(
+        100u, (static_cast<unsigned>(stg0) + 1u) * 100u / 34u));
+    out.completed = (stg0 < current_campaign_stage0);
+    out.unlocked = (stg0 <= std::max(highest_unlocked0, current_campaign_stage0));
+
+    const auto kits = resolve_classic_stage_team_kits(sprite_renderer, stg0);
+    out.home_kit = kits.home;
+    out.rival_kit = kits.away;
+
+    switch (out.tier_index) {
+    case 0u:
+        out.tier_badge = std::wstring(classic_cutin_pick(
+            lang, L"Rio Cup", L"\u0643\u0623\u0633 \u0631\u064A\u0648", L"\u30EA\u30AA\u30AB\u30C3\u30D7"));
+        break;
+    case 1u:
+        out.tier_badge = std::wstring(classic_cutin_pick(
+            lang, L"High School", L"\u0627\u0644\u0645\u062F\u0627\u0631\u0633", L"\u9AD8\u6821\u9078\u624B\u6A29"));
+        break;
+    case 2u:
+        out.tier_badge = std::wstring(classic_cutin_pick(
+            lang, L"Europe", L"\u062C\u0648\u0644\u0629 \u0623\u0648\u0631\u0648\u0628\u0627", L"\u30E8\u30FC\u30ED\u30C3\u30D1"));
+        break;
+    case 3u:
+        out.tier_badge = std::wstring(classic_cutin_pick(
+            lang, L"World Youth", L"\u0634\u0628\u0627\u0628 \u0627\u0644\u0639\u0627\u0644\u0645", L"\u30EF\u30FC\u30EB\u30C9"));
+        break;
+    case 4u:
+    default:
+        out.tier_badge = std::wstring(classic_cutin_pick(
+            lang, L"Finals", L"\u0627\u0644\u0646\u0647\u0627\u0626\u064A\u0627\u062A", L"\u6C7A\u52DD\u30C8\u30FC\u30CA\u30E1\u30F3\u30C8"));
+        break;
+    }
+
+    if (out.completed) {
+        out.status_badge = std::wstring(classic_cutin_pick(
+            lang, L"\u2713 CLEARED", L"\u2713 \u0645\u0643\u062A\u0645\u0644", L"\u2713 \u30AF\u30EA\u30A2"));
+    } else if (out.unlocked) {
+        out.status_badge = std::wstring(classic_cutin_pick(
+            lang, L"OPEN", L"\u0645\u062A\u0627\u062D", L"\u958B\u653E"));
+    } else {
+        out.status_badge = std::wstring(classic_cutin_pick(
+            lang, L"LOCKED", L"\u0645\u0642\u0641\u0644", L"\u30ED\u30C3\u30AF"));
+    }
+    return out;
+}
+
+struct ClassicRivalIntroDecorView {
+    bool right_to_left = false;
+    std::uint8_t stage0 = 0u;
+    ClassicTeamKit home_kit{};
+    ClassicTeamKit rival_kit{};
+    std::wstring kit_vs_label{};
+    std::wstring special_move_badge{};
+    std::wstring tactical_hint{};
+};
+
+inline ClassicRivalIntroDecorView build_classic_rival_intro_decor_view(
+    std::uint8_t stage0,
+    const std::optional<ClassicSpritePackRenderer>& sprite_renderer,
+    ClassicLanguage lang) {
+    ClassicRivalIntroDecorView out{};
+    const bool rtl = is_classic_rtl(lang);
+    const std::uint8_t clamped = std::min<std::uint8_t>(stage0, 33u);
+    out.right_to_left = rtl;
+    out.stage0 = clamped;
+    const auto kits = resolve_classic_stage_team_kits(sprite_renderer, clamped);
+    out.home_kit = kits.home;
+    out.rival_kit = kits.away;
+
+    out.kit_vs_label = std::wstring(classic_cutin_pick(
+        lang,
+        L"Home vs Rival Kit",
+        L"\u0637\u0642\u0645 \u0641\u0631\u064A\u0642\u0643 \u0636\u062F \u0627\u0644\u062E\u0635\u0645",
+        L"\u30E6\u30CB\u30D5\u30A9\u30FC\u30E0\u5BFE\u6BD4"));
+
+    const unsigned move_ord = static_cast<unsigned>(clamped % 3u) + 1u;
+    const std::wstring move_name = classic_special_move_label(move_ord, lang);
+    out.special_move_badge = std::wstring(classic_cutin_pick(
+        lang,
+        L"Rival Ace Move: ",
+        L"\u062D\u0631\u0643\u0629 \u0646\u062C\u0645 \u0627\u0644\u062E\u0635\u0645: ",
+        L"\u6CE8\u76EE\u5FC5\u6BBA\u6280: ")) + move_name;
+
+    const std::uint8_t tier = classic_stage_competition_tier(clamped);
+    switch (tier) {
+    case 0u:
+    case 1u:
+        out.tactical_hint = std::wstring(classic_cutin_pick(
+            lang,
+            L"Tactic: Control midfield & conserve guts for special shots",
+            L"\u0627\u0644\u062E\u0637\u0629: \u0633\u064A\u0637\u0631 \u0639\u0644\u0649 \u0627\u0644\u0648\u0633\u0637 \u0648\u0627\u062D\u0641\u0638 \u0627\u0644\u0644\u064A\u0627\u0642\u0629 \u0644\u0644\u062A\u0633\u062F\u064A\u062F",
+            L"\u6226\u8853: \u4E2D\u76E4\u3092\u5236\u3057\u30AC\u30C3\u30C4\u3092\u6E29\u5B58"));
+        break;
+    case 2u:
+        out.tactical_hint = std::wstring(classic_cutin_pick(
+            lang,
+            L"Tactic: Guard wings against rapid 1-2 counter rushes",
+            L"\u0627\u0644\u062E\u0637\u0629: \u0623\u063A\u0644\u0642 \u0627\u0644\u0623\u0637\u0631\u0627\u0641 \u0623\u0645\u0627\u0645 \u0627\u0644\u0645\u0631\u062A\u062F\u0627\u062A \u0627\u0644\u0633\u0631\u064A\u0639\u0629",
+            L"\u6226\u8853: \u30B5\u30A4\u30C9\u7A81\u7834\u3068\u30EF\u30F3\u30C4\u30FC\u306B\u8B66\u6212"));
+        break;
+    case 3u:
+    case 4u:
+    default:
+        out.tactical_hint = std::wstring(classic_cutin_pick(
+            lang,
+            L"Tactic: High keeper stats — chain specials inside the box",
+            L"\u0627\u0644\u062E\u0637\u0629: \u062D\u0627\u0631\u0633 \u0642\u0648\u064A — \u0633\u062F\u0651\u062F \u0627\u0644\u0645\u0647\u0627\u0631\u0627\u062A \u062F\u0627\u062E\u0644 \u0627\u0644\u0645\u0646\u0637\u0642\u0629",
+            L"\u6226\u8853: \u5F37\u6575GK\u2014\u30DA\u30CA\u30EB\u30C6\u30A3\u5185\u304B\u3089\u5FC5\u6BBA\u9023\u6483"));
+        break;
+    }
+    return out;
+}
+
 } // namespace captain
