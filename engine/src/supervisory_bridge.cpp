@@ -752,6 +752,25 @@ bool apply_supervisory_command(
         case SupervisoryCommandKind::clear_camera_override:
             ecs.clear_camera_override();
             return true;
+        case SupervisoryCommandKind::reset_fx_scene: {
+            ecs.point_lights().clear();
+            ecs.spot_lights().clear();
+            ecs.boss_auras().clear();
+            ecs.particles().clear();
+            ecs.shockwave_rings().clear();
+            (void)ecs.apply_weather_effect(StadiumWeatherKind::clear, 0.0f, true);
+            ecs.clear_camera_override();
+            ecs.environment_lights().upsert(kEnvironmentEntityId, EnvironmentLightingState{});
+            ecs.camera_impulses().upsert(kCameraEntityId, CameraImpulse{});
+            const ClassicShaderPreset crisp =
+                builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+            if (backend != nullptr) {
+                backend->clear_custom_fragment_shader();
+                (void)backend->set_shader_preset(crisp);
+            }
+            active_shader = crisp;
+            return true;
+        }
     }
     return false;
 }
@@ -771,6 +790,7 @@ struct SupervisoryBridge::Impl {
     HotReloadWatcher* external_watcher_ = nullptr;
     const SimPresentationEventBus* external_event_bus_ = nullptr;
     const MatchReplayFxRecorder* external_replay_fx_ = nullptr;
+    const PresentationEcsWorld* external_ecs_ = nullptr;
     std::array<SimPresentationEvent, kSimEventRingCapacity> trace_scratch_{};
     std::array<ReplayFxKeyframe, kReplayFxKeyframeCapacity> replay_scratch_{};
 
@@ -1041,6 +1061,98 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
     }
 
+    if (method == "inspect_ecs_entities") {
+        if (!params->object_value.empty()) {
+            return make_jsonrpc_error(
+                id_val, kJsonRpcInvalidParams, "inspect_ecs_entities does not accept parameters");
+        }
+        auto append_attached_id = [](std::string& dst, std::uint8_t pid) {
+            if (pid <= 21u) {
+                dst += std::to_string(static_cast<unsigned>(pid));
+            } else {
+                dst += "null";
+            }
+        };
+        std::string res = "{\"ecs_attached\":";
+        res += (external_ecs_ != nullptr ? "true" : "false");
+        res += ",\"original_rules_locked\":";
+        res += (original_rules_locked ? "true" : "false");
+        if (external_ecs_ == nullptr) {
+            res += ",\"point_lights\":[],\"spot_lights\":[],\"boss_auras\":[],"
+                   "\"shockwave_count\":0,\"particle_count\":0,\"camera_override_active\":false,"
+                   "\"camera_override\":{\"zoom\":1.0000,\"pan_x\":0.0000,\"pan_y\":0.0000}}";
+            return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
+        }
+
+        const auto& pls = external_ecs_->point_lights();
+        res += ",\"point_lights\":[";
+        for (std::size_t i = 0u; i < pls.size(); ++i) {
+            if (i > 0u) res.push_back(',');
+            const auto tx = external_ecs_->transforms().read(pls.entities[i]);
+            const float px = (tx.has_value() ? tx->x : 0.0f) + pls.offset_x[i];
+            const float py = (tx.has_value() ? tx->y : 0.0f) + pls.offset_y[i];
+            res += "{\"entity_id\":" + std::to_string(pls.entities[i]);
+            res += ",\"attached_player_id\":";
+            append_attached_id(res, pls.attached_player_id[i]);
+            res += ",\"x\":" + format_double(px);
+            res += ",\"y\":" + format_double(py);
+            res += ",\"intensity\":" + format_double(pls.intensity[i]);
+            res += ",\"radius\":" + format_double(pls.radius[i]);
+            res += ",\"active\":" + std::string(pls.active[i] != 0u ? "true" : "false");
+            res += "}";
+        }
+        res += "]";
+
+        const auto& sls = external_ecs_->spot_lights();
+        res += ",\"spot_lights\":[";
+        for (std::size_t i = 0u; i < sls.size(); ++i) {
+            if (i > 0u) res.push_back(',');
+            const auto tx = external_ecs_->transforms().read(sls.entities[i]);
+            const float sx = (tx.has_value() ? tx->x : 0.0f) + sls.offset_x[i];
+            const float sy = (tx.has_value() ? tx->y : 0.0f) + sls.offset_y[i];
+            res += "{\"entity_id\":" + std::to_string(sls.entities[i]);
+            res += ",\"attached_player_id\":";
+            append_attached_id(res, sls.attached_player_id[i]);
+            res += ",\"x\":" + format_double(sx);
+            res += ",\"y\":" + format_double(sy);
+            res += ",\"intensity\":" + format_double(sls.intensity[i]);
+            res += ",\"range\":" + format_double(sls.range[i]);
+            res += ",\"active\":" + std::string(sls.active[i] != 0u ? "true" : "false");
+            res += "}";
+        }
+        res += "]";
+
+        const auto& auras = external_ecs_->boss_auras();
+        res += ",\"boss_auras\":[";
+        for (std::size_t i = 0u; i < auras.size(); ++i) {
+            if (i > 0u) res.push_back(',');
+            const auto tx = external_ecs_->transforms().read(auras.entities[i]);
+            const float ax = tx.has_value() ? tx->x : 0.0f;
+            const float ay = tx.has_value() ? tx->y : 0.0f;
+            res += "{\"entity_id\":" + std::to_string(auras.entities[i]);
+            res += ",\"attached_player_id\":";
+            append_attached_id(res, auras.attached_player_id[i]);
+            res += ",\"x\":" + format_double(ax);
+            res += ",\"y\":" + format_double(ay);
+            res += ",\"intensity\":" + format_double(auras.intensity[i]);
+            res += ",\"actor_id\":" + std::to_string(static_cast<unsigned>(auras.actor_id[i]));
+            res += ",\"tier\":" + std::to_string(static_cast<unsigned>(auras.tier[i]));
+            res += ",\"active\":" + std::string(auras.active[i] != 0u ? "true" : "false");
+            res += "}";
+        }
+        res += "]";
+
+        const CameraDirectorOverride& cam_ovr = external_ecs_->camera_override();
+        res += ",\"shockwave_count\":" + std::to_string(external_ecs_->shockwave_rings().size());
+        res += ",\"particle_count\":" + std::to_string(external_ecs_->particles().size());
+        res += ",\"camera_override_active\":" + std::string(cam_ovr.active ? "true" : "false");
+        res += ",\"camera_override\":{\"zoom\":" + format_double(cam_ovr.zoom);
+        res += ",\"pan_x\":" + format_double(cam_ovr.pan_x);
+        res += ",\"pan_y\":" + format_double(cam_ovr.pan_y);
+        res += "}}";
+        return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
+    }
+
     if (method == "reload_mod_pack") {
         for (const auto& kv : params->object_value) {
             if (kv.first != "path" && kv.first != "force") {
@@ -1134,7 +1246,8 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         method == "clear_custom_shader" ||
         method == "trigger_boss_moment" ||
         method == "set_camera_override" ||
-        method == "clear_camera_override";
+        method == "clear_camera_override" ||
+        method == "reset_fx_scene";
 
     if (!is_mutation_method) {
         return make_jsonrpc_error(id_val, kJsonRpcMethodNotFound, "Method not found");
@@ -1489,6 +1602,24 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             : std::string{};
     }
 
+    if (method == "reset_fx_scene") {
+        if (!params->object_value.empty()) {
+            return make_jsonrpc_error(
+                id_val, kJsonRpcInvalidParams, "reset_fx_scene does not accept parameters");
+        }
+        latest_telemetry.custom_shader.active = false;
+        latest_telemetry.custom_shader.path.clear();
+        latest_telemetry.custom_shader.validation_ok = true;
+        latest_telemetry.custom_shader.last_error.clear();
+
+        SupervisoryCommand cmd;
+        cmd.kind = SupervisoryCommandKind::reset_fx_scene;
+        pending_commands.push_back(std::move(cmd));
+        return id_val != nullptr
+            ? make_jsonrpc_result(id_val, "{\"accepted\":true,\"reset\":true}")
+            : std::string{};
+    }
+
     return make_jsonrpc_error(id_val, kJsonRpcMethodNotFound, "Method not found");
 }
 
@@ -1609,6 +1740,14 @@ void SupervisoryBridge::set_replay_fx_recorder(const MatchReplayFxRecorder* reco
 
 const MatchReplayFxRecorder* SupervisoryBridge::replay_fx_recorder() const noexcept {
     return impl_->external_replay_fx_;
+}
+
+void SupervisoryBridge::set_presentation_ecs(const PresentationEcsWorld* ecs) noexcept {
+    impl_->external_ecs_ = ecs;
+}
+
+const PresentationEcsWorld* SupervisoryBridge::presentation_ecs() const noexcept {
+    return impl_->external_ecs_;
 }
 
 void SupervisoryBridge::update_telemetry(const SupervisoryTelemetrySnapshot& snapshot) {

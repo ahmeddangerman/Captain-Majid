@@ -23,6 +23,8 @@ inline constexpr EntityId kDynamicFxEntityBase = 1000u;
 inline constexpr EntityId kStadiumFloodlightEntityBase = 2000u;
 inline constexpr EntityId kSimEventSpotLightEntityBase = 50000u;
 inline constexpr EntityId kSimEventFlashPointLightEntityId = 50010u;
+inline constexpr EntityId kGoalpostSweepSpotLeftId = 50020u;
+inline constexpr EntityId kGoalpostSweepSpotRightId = 50021u;
 inline constexpr std::size_t kMaxActivePresentationParticles = 1024u;
 inline constexpr std::size_t kMaxActiveShockwaveRings = 32u;
 inline constexpr std::size_t kMaxLightingKeyframes = 8u;
@@ -475,6 +477,12 @@ public:
     void clear_camera_override() noexcept;
     const CameraDirectorOverride& camera_override() const noexcept { return camera_override_; }
 
+    void trigger_goalpost_celebration(
+        float canvas_x,
+        SimTeamSide team_side,
+        float intensity,
+        bool allow_rebirth_fx);
+
     EnvironmentLightingState active_environment_lighting() const noexcept;
     CameraImpulse active_camera_impulse() const noexcept;
     float camera_shake_x() const noexcept;
@@ -538,6 +546,10 @@ private:
     StadiumWeatherState weather_{};
     LightingSchedule lighting_schedule_{};
     CameraDirectorOverride camera_override_{};
+    float goalpost_sweep_remaining_sec_ = 0.0f;
+    float goalpost_sweep_phase_sec_ = 0.0f;
+    float goalpost_sweep_base_dir_left_ = 1.5707963f;
+    float goalpost_sweep_base_dir_right_ = -1.5707963f;
     std::array<float, 4u> base_floodlight_intensities_{0.85f, 0.85f, 1.15f, 1.15f};
     std::uint32_t visual_rng_state_ = 0x9E3779B9u;
     std::uint64_t sync_count_ = 0u;

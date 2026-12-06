@@ -1197,6 +1197,8 @@ void PresentationEcsWorld::reset() noexcept {
     weather_ = StadiumWeatherState{};
     lighting_schedule_ = LightingSchedule{};
     camera_override_ = CameraDirectorOverride{};
+    goalpost_sweep_remaining_sec_ = 0.0f;
+    goalpost_sweep_phase_sec_ = 0.0f;
     base_floodlight_intensities_ = {0.85f, 0.85f, 1.15f, 1.15f};
     visual_rng_state_ = 0x9E3779B9u;
     sync_count_ = 0u;
@@ -1317,6 +1319,8 @@ void PresentationEcsWorld::sync_from_simulation(
         environment_lights_.upsert(kEnvironmentEntityId, EnvironmentLightingState{});
         camera_impulses_.upsert(kCameraEntityId, CameraImpulse{});
         camera_override_ = CameraDirectorOverride{};
+        goalpost_sweep_remaining_sec_ = 0.0f;
+        goalpost_sweep_phase_sec_ = 0.0f;
         point_lights_.remove(kBallEntityId);
         spot_lights_.clear();
         boss_auras_.clear();
@@ -1836,6 +1840,110 @@ void PresentationEcsWorld::step_presentation(float dt_sec) {
             }
         }
     }
+
+    // 9. Animate & fade swept dual goalpost celebration SpotLight2D beams.
+    if (goalpost_sweep_remaining_sec_ > 0.0f) {
+        goalpost_sweep_phase_sec_ += dt_sec;
+        goalpost_sweep_remaining_sec_ = std::max(0.0f, goalpost_sweep_remaining_sec_ - dt_sec);
+        const float osc = std::sin(goalpost_sweep_phase_sec_ * 5.2f) * 0.42f;
+        const bool keep_active = goalpost_sweep_remaining_sec_ > 0.01f;
+        const float fade_rate = keep_active ? 0.35f : 2.5f;
+        if (const auto lidx = spot_lights_.find_index(kGoalpostSweepSpotLeftId)) {
+            const std::size_t li = *lidx;
+            spot_lights_.direction_rad[li] = goalpost_sweep_base_dir_left_ + osc;
+            spot_lights_.intensity[li] = std::max(0.0f, spot_lights_.intensity[li] - fade_rate * dt_sec);
+            if (!keep_active && spot_lights_.intensity[li] <= 0.02f) {
+                spot_lights_.active[li] = 0u;
+            }
+        }
+        if (const auto ridx = spot_lights_.find_index(kGoalpostSweepSpotRightId)) {
+            const std::size_t ri = *ridx;
+            spot_lights_.direction_rad[ri] = goalpost_sweep_base_dir_right_ - osc;
+            spot_lights_.intensity[ri] = std::max(0.0f, spot_lights_.intensity[ri] - fade_rate * dt_sec);
+            if (!keep_active && spot_lights_.intensity[ri] <= 0.02f) {
+                spot_lights_.active[ri] = 0u;
+            }
+        }
+    } else {
+        for (const EntityId gid : {kGoalpostSweepSpotLeftId, kGoalpostSweepSpotRightId}) {
+            if (const auto gidx = spot_lights_.find_index(gid)) {
+                const std::size_t gi = *gidx;
+                if (spot_lights_.active[gi] != 0u) {
+                    spot_lights_.intensity[gi] = std::max(0.0f, spot_lights_.intensity[gi] - 2.5f * dt_sec);
+                    if (spot_lights_.intensity[gi] <= 0.02f) {
+                        spot_lights_.active[gi] = 0u;
+                    }
+                }
+            }
+        }
+    }
+}
+
+void PresentationEcsWorld::trigger_goalpost_celebration(
+    float canvas_x,
+    SimTeamSide team_side,
+    float intensity,
+    bool allow_rebirth_fx) {
+    if (!allow_rebirth_fx) {
+        return;
+    }
+    const float clamped = std::clamp(std::isfinite(intensity) ? intensity : 1.0f, 0.25f, 2.0f);
+    const bool right_goal = canvas_x >= 128.0f;
+    const float goal_x = right_goal ? 244.0f : 12.0f;
+    const float inward_x = right_goal ? -1.0f : 1.0f;
+
+    float r = 1.0f;
+    float g = 0.88f;
+    float b = 0.36f;
+    std::uint32_t col_start = 0xFFE860FFu;
+    std::uint32_t col_end = 0xFF882020u;
+    if (team_side == SimTeamSide::home) {
+        r = 0.32f;
+        g = 0.84f;
+        b = 1.0f;
+        col_start = 0x48D8FFFFu;
+        col_end = 0xFFE86030u;
+    } else if (team_side == SimTeamSide::away) {
+        r = 1.0f;
+        g = 0.42f;
+        b = 0.36f;
+        col_start = 0xFF6050FFu;
+        col_end = 0xFFC04030u;
+    }
+
+    goalpost_sweep_base_dir_left_ = std::atan2(0.75f, inward_x);
+    goalpost_sweep_base_dir_right_ = std::atan2(-0.75f, inward_x);
+    goalpost_sweep_remaining_sec_ = std::max(goalpost_sweep_remaining_sec_, 1.25f * clamped);
+    goalpost_sweep_phase_sec_ = 0.0f;
+
+    transforms_.upsert(kGoalpostSweepSpotLeftId, Transform2D{goal_x, 82.0f, 1.0f, 1.0f, 0.0f, 27u});
+    spot_lights_.upsert(kGoalpostSweepSpotLeftId, SpotLight2D{
+        0.0f, 0.0f, goalpost_sweep_base_dir_left_, 0.32f, 0.38f, 170.0f, 1.65f * clamped, r, g, b, true});
+    transforms_.upsert(kGoalpostSweepSpotRightId, Transform2D{goal_x, 158.0f, 1.0f, 1.0f, 0.0f, 27u});
+    spot_lights_.upsert(kGoalpostSweepSpotRightId, SpotLight2D{
+        0.0f, 0.0f, goalpost_sweep_base_dir_right_, 0.32f, 0.38f, 170.0f, 1.65f * clamped, r, g, b, true});
+
+    // Spawn rising team-tinted celebration fountain particles at both goalposts inside fixed capacity.
+    const std::uint32_t fountain_each = clamped >= 1.2f ? 12u : 8u;
+    for (const float post_y : {84.0f, 156.0f}) {
+        for (std::uint32_t n = 0u; n < fountain_each; ++n) {
+            if (particles_.size() >= kMaxActivePresentationParticles) {
+                break;
+            }
+            const float angle = -1.5707963f + (next_unit_float() - 0.5f) * 0.72f + inward_x * 0.18f;
+            const float speed = 42.0f + next_unit_float() * 72.0f * clamped;
+            particles_.x.push_back(goal_x);
+            particles_.y.push_back(post_y);
+            particles_.vx.push_back(std::cos(angle) * speed);
+            particles_.vy.push_back(std::sin(angle) * speed);
+            particles_.age_sec.push_back(0.0f);
+            particles_.lifetime_sec.push_back(0.65f + next_unit_float() * 0.35f);
+            particles_.size_px.push_back(2.2f + next_unit_float() * 1.4f);
+            particles_.color_start_rgba.push_back(col_start);
+            particles_.color_end_rgba.push_back(col_end);
+            particles_.additive.push_back(1u);
+        }
+    }
 }
 
 void PresentationEcsWorld::apply_sim_presentation_events(
@@ -1947,6 +2055,11 @@ void PresentationEcsWorld::apply_sim_presentation_events(
             env.chromatic_pulse = clamp01(std::max(env.chromatic_pulse, profile.env_chromatic_pulse));
             env.contrast_boost = clamp01(std::max(env.contrast_boost, profile.env_contrast_boost));
             environment_lights_.upsert(kEnvironmentEntityId, env);
+        }
+
+        if (ev.kind == SimPresentationEventKind::goal_scored ||
+            ev.kind == SimPresentationEventKind::pk_shot_launch) {
+            trigger_goalpost_celebration(ev.canvas_x, ev.team_side, ev.intensity, true);
         }
     }
 }

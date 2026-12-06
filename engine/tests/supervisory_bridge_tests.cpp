@@ -750,6 +750,76 @@ void test_camera_director_override_rpc() {
     bridge.stop();
 }
 
+void test_inspect_ecs_entities_and_reset_fx_scene_rpc() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    ecs->transforms().upsert(kBallEntityId, Transform2D{160.0f, 110.0f, 1.0f, 1.0f, 0.0f, 20u});
+    PointLight2D pl{};
+    pl.radius = 36.0f;
+    pl.intensity = 1.1f;
+    pl.attached_player_id = 0u;
+    ecs->point_lights().upsert(kBallEntityId, pl);
+
+    SpotLight2D sl{};
+    sl.range = 120.0f;
+    sl.intensity = 1.4f;
+    sl.attached_player_id = 9u;
+    ecs->spot_lights().upsert(kDynamicFxEntityBase + 1u, sl);
+
+    BossMomentAura aura{};
+    aura.active = true;
+    aura.actor_id = 9u;
+    aura.tier = 2u;
+    aura.intensity = 0.95f;
+    aura.attached_player_id = 9u;
+    ecs->boss_auras().upsert(kFieldPlayerEntityBase + 9u, aura);
+
+    ecs->set_camera_override(1.18f, 10.0f, -6.0f, true);
+    ecs->spawn_shockwave_ring(160.0f, 110.0f, 4.0f, 32.0f, 0.4f, 0xFFE860FFu, 2.0f, true);
+
+    SupervisoryBridge bridge(0u, true);
+    check(bridge.start(), "bridge starts for ECS inspector check in Original mode");
+    bridge.set_presentation_ecs(ecs.get());
+
+    const std::string inspected = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":114,\"method\":\"inspect_ecs_entities\",\"params\":{}}");
+    check(inspected.find("\"ecs_attached\":true") != std::string::npos &&
+          inspected.find("\"entity_id\":100") != std::string::npos &&
+          inspected.find("\"attached_player_id\":0") != std::string::npos &&
+          inspected.find("\"attached_player_id\":9") != std::string::npos &&
+          inspected.find("\"shockwave_count\":1") != std::string::npos &&
+          inspected.find("\"camera_override_active\":true") != std::string::npos,
+        "inspect_ecs_entities returns live point_lights, spot_lights, boss_auras, and camera state even in Original mode");
+
+    // reset_fx_scene is locked out in Classic Original (-32001), allowed in Rebirth.
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":115,\"method\":\"reset_fx_scene\",\"params\":{}}")
+              .find("-32001") != std::string::npos,
+        "reset_fx_scene locked out with -32001 in Classic Original mode");
+
+    bridge.set_original_rules_locked(false);
+    const std::string ok_reset = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":116,\"method\":\"reset_fx_scene\",\"params\":{}}");
+    check(ok_reset.find("\"reset\":true") != std::string::npos,
+        "reset_fx_scene succeeds in Rebirth mode");
+
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    ClassicShaderPreset shader = builtin_classic_shader_preset(ClassicShaderPresetId::crt_scanlines);
+    const auto cmds = bridge.drain_commands();
+    check(cmds.size() == 1u && cmds[0].kind == SupervisoryCommandKind::reset_fx_scene &&
+          apply_supervisory_command(cmds[0], *ecs, backend.get(), shader, false),
+        "apply_supervisory_command executes reset_fx_scene cleanly");
+    check(ecs->point_lights().size() == 0u &&
+          ecs->spot_lights().size() == 0u &&
+          ecs->boss_auras().size() == 0u &&
+          ecs->shockwave_rings().size() == 0u &&
+          ecs->particles().size() == 0u &&
+          !ecs->has_camera_override() &&
+          shader.id == ClassicShaderPresetId::crisp_pixel,
+        "reset_fx_scene clears all lights, auras, particles, shockwaves, camera override, and resets shader");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -762,6 +832,7 @@ int main() {
         test_get_foundation_manifest_rpc();
         test_get_replay_fx_keyframes_rpc();
         test_camera_director_override_rpc();
+        test_inspect_ecs_entities_and_reset_fx_scene_rpc();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

@@ -473,6 +473,27 @@ void test_runtime_custom_shader_rpc_rollback_and_sim_events_stream() {
     (void)rt.poll_supervisory();
     check(!rt.has_camera_override() && rt.camera_pan_x() == 0.0f && rt.camera_pan_y() == 0.0f,
         "runtime clear_camera_override restores neutral host camera getters");
+
+    // Runtime inspect_ecs_entities + reset_fx_scene verify end-to-end scene cleanup!
+    const std::string pre_reset_inspect = rt.supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":100,\"method\":\"inspect_ecs_entities\",\"params\":{}}");
+    check(pre_reset_inspect.find("\"ecs_attached\":true") != std::string::npos &&
+          pre_reset_inspect.find("\"boss_auras\":[") != std::string::npos,
+        "runtime inspect_ecs_entities reflects live ECS state before reset");
+    check(rt.supervisory_bridge()->process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":101,\"method\":\"reset_fx_scene\",\"params\":{}}")
+              .find("\"reset\":true") != std::string::npos,
+        "runtime accepts reset_fx_scene in Rebirth mode");
+    (void)rt.poll_supervisory();
+    const std::string post_reset_inspect = rt.supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":102,\"method\":\"inspect_ecs_entities\",\"params\":{}}");
+    check(post_reset_inspect.find("\"point_lights\":[]") != std::string::npos &&
+          post_reset_inspect.find("\"spot_lights\":[]") != std::string::npos &&
+          post_reset_inspect.find("\"boss_auras\":[]") != std::string::npos &&
+          post_reset_inspect.find("\"shockwave_count\":0") != std::string::npos &&
+          post_reset_inspect.find("\"particle_count\":0") != std::string::npos &&
+          post_reset_inspect.find("\"camera_override_active\":false") != std::string::npos,
+        "runtime reset_fx_scene cleanly empties all ECS FX pools and camera override");
     rt.shutdown();
 }
 

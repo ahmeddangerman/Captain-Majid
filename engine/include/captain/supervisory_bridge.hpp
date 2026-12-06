@@ -171,7 +171,8 @@ enum class SupervisoryCommandKind : std::uint8_t {
     set_custom_shader = 10,
     clear_custom_shader = 11,
     set_camera_override = 12,
-    clear_camera_override = 13
+    clear_camera_override = 13,
+    reset_fx_scene = 14
 };
 
 struct SupervisoryCameraOverrideCommand {
@@ -273,6 +274,9 @@ public:
 
     void set_replay_fx_recorder(const MatchReplayFxRecorder* recorder) noexcept;
     const MatchReplayFxRecorder* replay_fx_recorder() const noexcept;
+
+    void set_presentation_ecs(const PresentationEcsWorld* ecs) noexcept;
+    const PresentationEcsWorld* presentation_ecs() const noexcept;
 
     void update_telemetry(const SupervisoryTelemetrySnapshot& snapshot);
     SupervisoryCustomShaderStatus custom_shader_status() const;

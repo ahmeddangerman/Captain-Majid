@@ -335,6 +335,38 @@ void test_player_attached_lights_auras_chromatic_decay_and_camera_override() {
           orig_env.chromatic_pulse == 0.0f &&
           orig_env.contrast_boost == 0.0f,
         "Original mode strictly clears camera override, attached FX, chromatic_pulse, and contrast_boost");
+
+    // Verify goalpost celebration sweep spotlights & rising team-tinted fountains on goal_scored.
+    PresentationEcsWorld celeb;
+    SimPresentationEvent right_goal{};
+    right_goal.kind = SimPresentationEventKind::goal_scored;
+    right_goal.team_side = SimTeamSide::home;
+    right_goal.canvas_x = 242.0f;
+    right_goal.canvas_y = 120.0f;
+    right_goal.intensity = 1.4f;
+    celeb.apply_sim_presentation_events(&right_goal, 1u, true);
+
+    const auto gp_left0 = celeb.spot_lights().read(kGoalpostSweepSpotLeftId);
+    const auto gp_right0 = celeb.spot_lights().read(kGoalpostSweepSpotRightId);
+    check(gp_left0.has_value() && gp_left0->active &&
+          gp_right0.has_value() && gp_right0->active,
+        "goal_scored activates dual goalpost celebration sweep SpotLight2D beams");
+    bool has_rising_fountain = false;
+    for (std::size_t pi = 0u; pi < celeb.particles().size(); ++pi) {
+        if (celeb.particles().vy[pi] < -20.0f &&
+            celeb.particles().color_start_rgba[pi] == 0x48D8FFFFu) {
+            has_rising_fountain = true;
+            break;
+        }
+    }
+    check(has_rising_fountain,
+        "goal_scored spawns rising home team-tinted celebration fountain particles");
+
+    const float dir0 = gp_left0->direction_rad;
+    celeb.step_presentation(0.15f);
+    const auto gp_left1 = celeb.spot_lights().read(kGoalpostSweepSpotLeftId);
+    check(gp_left1.has_value() && std::fabs(gp_left1->direction_rad - dir0) > 0.05f,
+        "goalpost sweep SpotLight2D beams oscillate smoothly across step_presentation");
 }
 
 } // namespace

@@ -554,6 +554,16 @@ inline bool apply_boss_moment_archetype(
     if (!apply_boss_moment_outputs(preset.presentation, ecs, target_entity, true)) {
         return false;
     }
+    if (archetype == BossMomentArchetype::floodlight_surge) {
+        const auto tx = ecs.transforms().read(target_entity);
+        const float ox = tx.has_value() ? tx->x : 128.0f;
+        const SimTeamSide side =
+            (target_entity >= kFieldPlayerEntityBase + 12u &&
+             target_entity <= kFieldPlayerEntityBase + 21u)
+                ? SimTeamSide::away
+                : SimTeamSide::home;
+        ecs.trigger_goalpost_celebration(ox, side, 1.0f, true);
+    }
     if (out_banner != nullptr) {
         *out_banner = preset.banner;
     }
