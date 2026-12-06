@@ -405,7 +405,7 @@ struct App {
  ClassicHostModManager mod_manager{};
  ClassicFoundationHostConfig foundation_config{};
  mutable ClassicHostFoundationRuntime foundation{};
- bool foundation_boss_preview=false;bool perf_hud_visible=false;
+ bool foundation_boss_preview=false;bool perf_hud_visible=false;bool preview_special_picker=false;
  std::optional<StadiumWeatherKind> foundation_weather_preview{};std::optional<std::filesystem::path> foundation_mod_pack_path{};
  std::chrono::steady_clock::time_point last_foundation_frame_ts{};std::uint64_t pending_render_us=0u;
  std::optional<ClassicModHookResult> mod_hook_banner{};
@@ -3732,7 +3732,12 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
  if(!app.classic_playback && (state.session.phase==FieldSessionPhase::restart_goal_foul_keeper_prepared ||
     state.session.phase==FieldSessionPhase::restart_foul_result_ready))instructions=L"";
  if(lifecycle_text && !is_classic_tactics_active(app))instructions=lifecycle_text->help;
- label(dc,instructions,panel_x,205,285,140,18,ink,false,wrapped);
+ const auto sbv=is_classic_tactics_active(app)
+  ? ClassicActionSidebarCardView{}
+  : build_classic_action_sidebar_card_view(
+   state,app.content,language,app.extras.preview_action_menu(),app.preview_special_picker);
+ const bool sbv_rtl=sbv.right_to_left;
+ label(dc,instructions,panel_x,205,285,sbv.active ? 105 : 140,18,ink,false,wrapped);
  if(controlled)
   label(dc,classic_controlled_player_text(*controlled,field.side==0,language),panel_x,355,280,60,19,ink,true,wrapped);
  if((state.session.phase==FieldSessionPhase::restart_contact_prepared || state.session.phase==FieldSessionPhase::restart_contact_result) &&
@@ -3757,6 +3762,59 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
  };
  if(is_classic_tactics_active(app)) {
   render_classic_tactics_panel(dc,app,state,language,panel_x,aligned);
+ } else if(sbv.active && !lifecycle_text && !restart_tactics && !restart_options && !editor_options &&
+           state.session.phase!=FieldSessionPhase::restart_foul_style_poll) {
+  constexpr int sb_w=285;
+  label(dc,sbv.header_title,panel_x,302,sb_w,20,14,ink,true,aligned,true);
+  const int ctx_y=325,ctx_h=26;
+  const COLORREF ctx_bd=(sbv.mode==ClassicActionSidebarMode::special_move_picker) ? gold : RGB(76,128,152);
+  fill(dc,panel_x,ctx_y,sb_w,ctx_h,RGB(16,38,52));
+  outline(dc,panel_x,ctx_y,sb_w,ctx_h,ctx_bd,1);
+  constexpr int guts_w=92;
+  const int ctx_x=sbv_rtl ? (panel_x+guts_w+8) : (panel_x+6);
+  const int ctx_w=std::max(90,sb_w-guts_w-14);
+  const int gx=sbv_rtl ? (panel_x+4) : (panel_x+sb_w-guts_w-4);
+  label(dc,sbv.pitch_context_pill,ctx_x,ctx_y+4,ctx_w,18,12,
+        (sbv.mode==ClassicActionSidebarMode::special_move_picker) ? gold : RGB(142,218,255),true,aligned,true);
+  fill(dc,gx,ctx_y+3,guts_w,20,RGB(20,72,54));
+  outline(dc,gx,ctx_y+3,guts_w,20,RGB(96,224,152),1);
+  label(dc,sbv.carrier_guts_badge,gx+3,ctx_y+5,guts_w-6,16,11,RGB(196,255,214),true,centered,true);
+
+  constexpr int row_top=356,row_h=28,row_stride=32;
+  const std::size_t count=std::min<std::size_t>(sbv.pills.size(),6u);
+  for(std::size_t idx=0u;idx<count;++idx) {
+   const auto& p=sbv.pills[idx];
+   const int ry=row_top+static_cast<int>(idx)*row_stride;
+   const COLORREF rbg=p.selected
+    ? (p.affordable ? RGB(26,72,58) : RGB(86,28,34))
+    : (p.is_special ? RGB(46,24,34) : RGB(16,38,52));
+   const COLORREF rbd=p.selected ? gold
+    : (p.is_special ? RGB(214,132,92) : RGB(62,102,122));
+   fill(dc,panel_x,ry,sb_w,row_h,rbg);
+   outline(dc,panel_x,ry,sb_w,row_h,rbd,p.selected ? 2 : 1);
+   if(p.selected || p.is_special) {
+    const int acc_x=sbv_rtl ? (panel_x+sb_w-4) : (panel_x+1);
+    const COLORREF acc_c=p.selected
+     ? (p.affordable ? gold : RGB(240,108,104))
+     : RGB(222,126,72);
+    fill(dc,acc_x,ry+1,3,row_h-2,acc_c);
+   }
+   constexpr int cost_w=84;
+   const int lbl_x=sbv_rtl ? (panel_x+cost_w+10) : (panel_x+8);
+   const int lbl_w=std::max(90,sb_w-cost_w-18);
+   const int cost_x=sbv_rtl ? (panel_x+5) : (panel_x+sb_w-cost_w-5);
+   const std::wstring row_lbl=(p.selected ? L"\u25B6 " : L"  ")+p.label;
+   label(dc,row_lbl,lbl_x,ry+5,lbl_w,row_h-10,12,p.selected ? gold : paper,p.selected,aligned,true);
+   const COLORREF cbg=p.affordable ? RGB(20,66,48) : RGB(96,28,34);
+   const COLORREF cbd=p.affordable ? RGB(92,208,144) : RGB(236,108,104);
+   const COLORREF cfg=p.affordable ? RGB(192,252,212) : RGB(255,196,196);
+   fill(dc,cost_x,ry+3,cost_w,row_h-6,cbg);
+   outline(dc,cost_x,ry+3,cost_w,row_h-6,cbd,1);
+   label(dc,p.cost_tag,cost_x+2,ry+5,cost_w-4,row_h-10,10,cfg,true,centered,true);
+  }
+  const int foot_y=row_top+static_cast<int>(count)*row_stride+2;
+  fill(dc,panel_x,foot_y,sb_w,20,RGB(14,32,44));
+  label(dc,sbv.footer_hint,panel_x+6,foot_y+2,sb_w-12,16,11,RGB(187,212,198),false,centered,true);
  } else if(lifecycle_text) {
   for(std::size_t i=0;i<lifecycle_text->rows.size();++i)
    label(dc,lifecycle_text->rows[i],panel_x,355+static_cast<int>(i)*29,280,28,18,ink,false,aligned,true);
@@ -4563,11 +4621,16 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
      outline(dc,bx,by,bw,bh,gold,2);
      outline(dc,bx+3,by+3,bw-6,bh-6,RGB(78,128,148),1);
 
-     constexpr int st_pill_w=156;
-     const int hdr_x=rtl ? (bx+14+st_pill_w+8) : (bx+14);
-     const int hdr_w=std::max(180,bw-28-st_pill_w-8);
+     constexpr int st_pill_w=138,zone_pill_w=154;
      const int pill_x=rtl ? (bx+14) : (bx+bw-14-st_pill_w);
+     const int zone_x=rtl ? (pill_x+st_pill_w+6) : (pill_x-6-zone_pill_w);
+     const int hdr_x=rtl ? (zone_x+zone_pill_w+8) : (bx+14);
+     const int hdr_w=std::max(140,bw-28-st_pill_w-zone_pill_w-14);
      label(dc,amv.title,hdr_x,by+8,hdr_w,22,15,gold,true,aligned,true);
+     const auto ctx_sb=build_classic_action_sidebar_card_view(state,app.content,language,true,false);
+     fill(dc,zone_x,by+7,zone_pill_w,22,RGB(18,48,68));
+     outline(dc,zone_x,by+7,zone_pill_w,22,RGB(96,178,224),1);
+     label(dc,ctx_sb.pitch_context_pill,zone_x+4,by+10,zone_pill_w-8,16,11,RGB(154,224,252),true,centered,true);
      const COLORREF st_bg=amv.selected_affordable ? RGB(22,82,56) : RGB(104,28,34);
      const COLORREF st_bd=amv.selected_affordable ? RGB(96,224,152) : RGB(240,108,104);
      const COLORREF st_fg=amv.selected_affordable ? RGB(196,255,214) : RGB(255,198,196);
@@ -4621,10 +4684,16 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
       const auto& r=amv.options[idx];
       const int ry=row_top+static_cast<int>(idx)*row_stride;
       const COLORREF rbg=r.selected ? (r.affordable ? RGB(28,68,58) : RGB(86,28,34))
-                                    : (r.affordable ? RGB(16,38,52) : RGB(44,24,30));
-      const COLORREF rbd=r.selected ? gold : (r.affordable ? RGB(58,98,118) : RGB(154,68,72));
+                                    : (r.is_special ? (r.affordable ? RGB(46,24,34) : RGB(48,22,28))
+                                                    : (r.affordable ? RGB(16,38,52) : RGB(44,24,30)));
+      const COLORREF rbd=r.selected ? gold : (r.is_special ? RGB(214,132,92) : (r.affordable ? RGB(58,98,118) : RGB(154,68,72)));
       fill(dc,bx+18,ry,bw-36,rh,rbg);
       outline(dc,bx+18,ry,bw-36,rh,rbd,r.selected ? 2 : 1);
+      if(r.selected || r.is_special) {
+       const int acc_x=rtl ? (bx+bw-21) : (bx+18);
+       const COLORREF acc_col=r.selected ? (r.affordable ? gold : RGB(240,108,104)) : RGB(222,126,72);
+       fill(dc,acc_x,ry+1,3,rh-2,acc_col);
+      }
 
       constexpr int pw_w=104,cost_w=118,bdg_w=108;
       const int row_x=bx+24,row_w=bw-48;
@@ -4636,7 +4705,9 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
       const std::wstring prefix=r.selected ? L"\u25B6 " : L"  ";
       label(dc,prefix+r.label,lbl_x,ry+5,lbl_w,rh-10,13,r.selected ? gold : paper,r.selected,aligned,true);
       label(dc,r.power_label,pw_x,ry+6,pw_w,rh-12,12,RGB(154,218,248),r.selected,centered,true);
-      label(dc,r.cost_label,cost_x,ry+6,cost_w,rh-12,12,RGB(224,230,210),false,centered,true);
+      fill(dc,cost_x,ry+3,cost_w,rh-6,RGB(20,42,58));
+      outline(dc,cost_x,ry+3,cost_w,rh-6,r.guts_cost>0u ? RGB(96,158,186) : RGB(72,148,118),1);
+      label(dc,r.cost_label,cost_x+2,ry+6,cost_w-4,rh-12,12,RGB(224,230,210),false,centered,true);
       const COLORREF obg=r.affordable ? RGB(22,74,52) : RGB(96,28,34);
       const COLORREF ofg=r.affordable ? RGB(182,250,204) : RGB(255,192,192);
       fill(dc,bdg_x,ry+4,bdg_w,rh-8,obg);
@@ -4655,6 +4726,10 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
       fill(dc,gfx,gbar_y,gfill,gbar_h,amv.selected_affordable ? RGB(72,212,138) : RGB(222,92,92));
      }
      outline(dc,gbar_x,gbar_y,gbar_w,gbar_h,RGB(128,168,188),1);
+     if(gfill>0 && gfill<gbar_w) {
+      const int mk_x=rtl ? (gbar_x+gbar_w-gfill-1) : (gbar_x+gfill-1);
+      fill(dc,mk_x,gbar_y-1,2,gbar_h+2,paper);
+     }
 
      label(dc,amv.controls_hint,bx+16,by+bh-21,bw-32,16,11,RGB(187,212,198),false,centered,true);
     }
@@ -7664,7 +7739,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
   bool launch_muted_preview=false,launch_stats_compare_preview=false,launch_keybinds_preview=false;
   bool launch_save_browser_preview=false,launch_mod_browser_preview=false,launch_frontend_preview=false,launch_password_preview=false;
-  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_pk_shootout_preview=false,launch_story_cutscene_preview=false,launch_perf_hud_preview=false,launch_debug_overlay_preview=false;
+  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_special_picker_preview=false,launch_pk_shootout_preview=false,launch_story_cutscene_preview=false,launch_perf_hud_preview=false,launch_debug_overlay_preview=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -7735,6 +7810,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--preview-tactics" && !launch_tactics_card_preview)launch_tactics_card_preview=true;
    else if(option==L"--preview-lineup" && !launch_lineup_preview)launch_lineup_preview=true;
    else if(option==L"--preview-action-menu" && !launch_action_menu_preview)launch_action_menu_preview=true;
+   else if(option==L"--preview-special-picker" && !launch_special_picker_preview)launch_special_picker_preview=true;
    else if(option==L"--preview-pk-shootout" && !launch_pk_shootout_preview)launch_pk_shootout_preview=true;
    else if(option==L"--preview-story-cutscene" && !launch_story_cutscene_preview)launch_story_cutscene_preview=true;
    else if(option==L"--no-audio" && !app->no_audio)app->no_audio=true;
@@ -7931,6 +8007,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   if(launch_tactics_card_preview)app->extras.set_preview_tactics(true);
   if(launch_lineup_preview)app->extras.set_preview_lineup(true);
   if(launch_action_menu_preview)app->extras.set_preview_action_menu(true);
+  if(launch_special_picker_preview)app->preview_special_picker=true;
   if(launch_pk_shootout_preview)app->extras.set_preview_pk_shootout(true);
   if(launch_story_cutscene_preview){app->extras.set_preview_story_cutscene(true);app->host_audio.trigger_bgm_duck(45u,2662,12u);}
   if(launch_perf_hud_preview)app->perf_hud_visible=true;

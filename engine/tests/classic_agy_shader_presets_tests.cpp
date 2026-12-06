@@ -6305,6 +6305,69 @@ void test_sprint7_wave_d_pk_shootout_card_and_keeper_headline_dedup() {
     }
 }
 
+void test_sprint8_wave_a_action_menu_and_special_picker_sidebar() {
+    ++g_groups;
+
+    captain::MatchContent content{};
+    // 1. Inactive during open-field play without previews.
+    {
+        captain::MatchRuntimeState idle{};
+        idle.session.phase = captain::FieldSessionPhase::control_ready;
+        const auto v = captain::build_classic_action_sidebar_card_view(
+            idle, content, captain::ClassicLanguage::english);
+        CHECK(!v.active);
+    }
+
+    // 2. Field Action Menu in Arabic RTL with attacking zone context & 5 pills (including Special).
+    {
+        captain::MatchRuntimeState st{};
+        st.session.phase = captain::FieldSessionPhase::human_action_menu;
+        st.session.current.field.ball_owner = 10u;
+        st.session.current.field.ball_x = 190u;
+        st.session.current.field.roster[10].stamina = 720u;
+        st.session.action = captain::ActionContext{};
+        st.session.action->action = 6u;
+
+        const auto ar = captain::build_classic_action_sidebar_card_view(
+            st, content, captain::ClassicLanguage::arabic);
+        CHECK(ar.active && ar.right_to_left && ar.mode == captain::ClassicActionSidebarMode::field_action);
+        CHECK(ar.pills.size() == 5u);
+        CHECK(ar.pills.back().is_special && ar.pills.back().selected && ar.pills.back().affordable);
+        CHECK(ar.pitch_context_pill.find(L"\u0645\u0646\u0637\u0642\u0629 \u0627\u0644\u0647\u062C\u0648\u0645") != std::wstring::npos);
+        CHECK(ar.carrier_guts_badge.find(L"\u0627\u0644\u0644\u064A\u0627\u0642\u0629") != std::wstring::npos);
+        CHECK(ar.pills.back().cost_tag.find(L"\u0644\u064A\u0627\u0642\u0629") != std::wstring::npos);
+    }
+
+    // 3. Special Move Selection Picker in Japanese with Special Move cost tags & denied low-guts handling.
+    {
+        captain::MatchRuntimeState st{};
+        st.session.phase = captain::FieldSessionPhase::control_ready;
+        st.session.current.field.ball_owner = 9u;
+        st.session.current.field.ball_x = 120u;
+        st.session.current.field.roster[9].stamina = 500u;
+
+        const auto ja_prev = captain::build_classic_action_sidebar_card_view(
+            st, content, captain::ClassicLanguage::japanese, false, true);
+        CHECK(ja_prev.active && !ja_prev.right_to_left &&
+              ja_prev.mode == captain::ClassicActionSidebarMode::special_move_picker);
+        CHECK(ja_prev.pills.size() == 5u && ja_prev.pills[1].selected && ja_prev.pills[1].is_special);
+        CHECK(ja_prev.pitch_context_pill.find(L"\u4E2D\u76E4\u30A8\u30EA\u30A2") != std::wstring::npos);
+        CHECK(ja_prev.pills[1].cost_tag.find(L"\u30AC\u30C3\u30C4") != std::wstring::npos);
+
+        // Live special move menu denied state marks selected move unaffordable.
+        st.session.special_move_context.emplace();
+        st.session.special_move_context->menu.emplace();
+        st.session.special_move_context->menu->actor_slot = 9u;
+        st.session.special_move_context->menu->stage = captain::SpecialMoveMenuStage::denied;
+        st.session.special_move_context->menu->chooser.cursor = 1u;
+        st.session.special_move_context->menu->chooser.special_options = {1u, 2u};
+        const auto en_denied = captain::build_classic_action_sidebar_card_view(
+            st, content, captain::ClassicLanguage::english);
+        CHECK(en_denied.active && en_denied.pills.size() == 3u);
+        CHECK(en_denied.pills[1].selected && !en_denied.pills[1].affordable);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -6386,6 +6449,7 @@ int main() {
         test_sprint7_wave_b_structured_f1_controls_card();
         test_sprint7_wave_c_cutin_banner_and_keeper_dive_telemetry();
         test_sprint7_wave_d_pk_shootout_card_and_keeper_headline_dedup();
+        test_sprint8_wave_a_action_menu_and_special_picker_sidebar();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

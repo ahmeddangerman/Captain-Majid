@@ -2752,6 +2752,82 @@ void check_sprint7_wave_d_pk_shootout_and_goal_celebration(
         gl_ctx.reset();
     }
 }
+
+void check_sprint8_wave_a_action_menu_and_special_picker(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    // 1. CLI parsing check for --preview-special-picker.
+    {
+        const std::string pack_s=options.pack.u8string();
+        const std::string res_s=options.resume->u8string();
+        std::array<std::string,7> cli_args{
+            "captain-classic-sdl",pack_s,"--resume",res_s,
+            "--preview-special-picker","--lang","ja"
+        };
+        std::vector<char*> argv;
+        for(auto& s:cli_args)argv.push_back(s.data());
+        const auto parsed=parse(static_cast<int>(argv.size()),argv.data());
+        require(parsed.special_picker_preview && parsed.language==ClassicLanguage::japanese,
+                "Sprint 8 Wave A expected --preview-special-picker CLI parse");
+    }
+
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+        if(!fs::exists(kit_dir/"manifest.json")) {
+            kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+        }
+        Options gl_opts=options;
+        gl_opts.difficulty="story";
+        gl_opts.mod_pack=kit_dir;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+
+        const auto row_pair_match=[&](int x,int y0,auto pred) {
+            return pred(pixel(surface,x,y0)) || pred(pixel(surface,x,y0+1));
+        };
+
+        // 2. Arabic RTL Field Action Menu (pitch action card + left sidebar action pills).
+        gm->language=ClassicLanguage::arabic;
+        for(auto& p:gm->state.session.current.field.roster)p.stamina=740u;
+        gm->extras.set_preview_action_menu(true);
+        gm->preview_special_picker=false;
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+
+        // Arabic RTL sidebar sits at side=26, sidebar_width=315; context pill at y=186, action pills start y=216.
+        require(row_pair_match(26+315-3,216+2+4*30,[](SDL_Color c){return c.r>200 && c.g>160;}),
+                "Sprint 8 Wave A expected Arabic RTL active border accent on right edge of selected Special pill");
+        // Pitch Action Menu card: bx=359+8=367, bw=559, acc_x=bx+bw-15=911 (3px wide -> 912 center).
+        require(row_pair_match(359+8+559-14,144+6+137+4*25+4,[](SDL_Color c){return c.r>200 && c.g>160;}),
+                "Sprint 8 Wave A expected Arabic RTL active border accent on pitch Action Menu Special row");
+
+        // 3. Japanese Special Move Picker sidebar (right sidebar at side=619).
+        gm->extras.set_preview_action_menu(false);
+        gm->preview_special_picker=true;
+        gm->language=ClassicLanguage::japanese;
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+
+        // Japanese LTR sidebar sits at side=619, row 1 (Drive Shot selected) at y=216+30=246.
+        require(row_pair_match(619+2,246+4,[](SDL_Color c){return c.r>200 && c.g>160;}),
+                "Sprint 8 Wave A expected Japanese LTR gold leading accent on selected Special Move pill");
+        require(row_pair_match(619+315-20,246+12,[](SDL_Color c){return c.g>50 || c.r>80;}),
+                "Sprint 8 Wave A expected bordered Guts cost pill in Japanese Special Move picker");
+
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 8 Wave A GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave A Sprint 8 Action Menu and Special Move sidebar active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 8 Wave A shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -2851,6 +2927,7 @@ int main(int argc,char** argv) {
         check_sprint7_wave_b_structured_f1_controls_card(renderer.get(),surface.get(),options);
         check_sprint7_wave_c_cutin_banner_and_keeper_dive(renderer.get(),surface.get(),options);
         check_sprint7_wave_d_pk_shootout_and_goal_celebration(renderer.get(),surface.get(),options);
+        check_sprint8_wave_a_action_menu_and_special_picker(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

@@ -4322,4 +4322,222 @@ inline ClassicPkShootoutDecorView build_classic_pk_shootout_decor_view(
     return out;
 }
 
+enum class ClassicActionSidebarMode : std::uint8_t {
+    none = 0u,
+    field_action = 1u,
+    special_move_picker = 2u,
+};
+
+struct ClassicActionSidebarPill {
+    std::wstring label{};
+    std::wstring cost_tag{};
+    std::uint16_t guts_cost = 0u;
+    bool selected = false;
+    bool affordable = true;
+    bool is_special = false;
+};
+
+struct ClassicActionSidebarCardView {
+    bool active = false;
+    bool right_to_left = false;
+    ClassicActionSidebarMode mode = ClassicActionSidebarMode::none;
+    std::wstring header_title{};
+    std::wstring pitch_context_pill{};
+    std::wstring carrier_guts_badge{};
+    std::wstring footer_hint{};
+    std::vector<ClassicActionSidebarPill> pills{};
+};
+
+inline ClassicActionSidebarCardView build_classic_action_sidebar_card_view(
+    const MatchRuntimeState& state,
+    const MatchContent& content,
+    ClassicLanguage lang,
+    bool preview_action_menu = false,
+    bool preview_special_picker = false) {
+    ClassicActionSidebarCardView out{};
+    const auto& session = state.session;
+    const auto& field = session.current.field;
+    const bool has_special_menu =
+        session.special_move_context.has_value() && session.special_move_context->menu.has_value();
+    const bool live_action_menu =
+        (session.phase == FieldSessionPhase::human_action_menu && session.action.has_value());
+
+    if (!has_special_menu && !live_action_menu && !preview_action_menu && !preview_special_picker) {
+        return out;
+    }
+
+    const bool rtl = is_classic_rtl(lang);
+    out.active = true;
+    out.right_to_left = rtl;
+    out.mode = (has_special_menu || preview_special_picker)
+        ? ClassicActionSidebarMode::special_move_picker
+        : ClassicActionSidebarMode::field_action;
+
+    std::uint8_t carrier_slot = (field.ball_owner < 22u)
+        ? field.ball_owner
+        : (field.side == 0u ? std::uint8_t{10u} : std::uint8_t{20u});
+    if (has_special_menu && session.special_move_context->menu->actor_slot < 22u) {
+        carrier_slot = session.special_move_context->menu->actor_slot;
+    } else if ((preview_action_menu || preview_special_picker) &&
+               !live_action_menu && !has_special_menu &&
+               carrier_slot == 0u && field.roster[10].type != 0u) {
+        carrier_slot = 10u;
+    }
+
+    const auto shirt_num_of = [](std::uint8_t slot) -> unsigned {
+        if (slot == 0u || slot == 11u) {
+            return 1u;
+        }
+        return slot < 11u ? unsigned(slot) : unsigned(slot - 10u);
+    };
+    const unsigned carrier_num = shirt_num_of(carrier_slot);
+    const auto& carrier = field.roster[carrier_slot < 22u ? carrier_slot : 10u];
+    const std::uint16_t carrier_guts = carrier.stamina;
+
+    // Field zone hint based on normalized attacking direction.
+    const unsigned ball_x = static_cast<unsigned>(field.ball_x);
+    const bool home_attacking = (carrier_slot < 11u);
+    const unsigned attack_x = home_attacking ? ball_x : (255u - std::min(255u, ball_x));
+    std::wstring zone_name;
+    if (attack_x >= 164u) {
+        zone_name = std::wstring(classic_cutin_pick(
+            lang, L"Attack Zone", L"\u0645\u0646\u0637\u0642\u0629 \u0627\u0644\u0647\u062C\u0648\u0645", L"\u653B\u6483\u30A8\u30EA\u30A2"));
+    } else if (attack_x >= 96u) {
+        zone_name = std::wstring(classic_cutin_pick(
+            lang, L"Midfield Zone", L"\u0645\u0646\u0637\u0642\u0629 \u0627\u0644\u0648\u0633\u0637", L"\u4E2D\u76E4\u30A8\u30EA\u30A2"));
+    } else {
+        zone_name = std::wstring(classic_cutin_pick(
+            lang, L"Defense Zone", L"\u0645\u0646\u0637\u0642\u0629 \u0627\u0644\u062F\u0641\u0627\u0639", L"\u5B88\u5099\u30A8\u30EA\u30A2"));
+    }
+
+    const std::wstring carrier_num_tag = rtl
+        ? (L"\u202A#" + std::to_wstring(carrier_num) + L"\u202C")
+        : (L"#" + std::to_wstring(carrier_num));
+    out.pitch_context_pill = carrier_num_tag + L" \u00B7 " + zone_name;
+    out.carrier_guts_badge = std::wstring(classic_cutin_pick(
+        lang, L"Guts ", L"\u0627\u0644\u0644\u064A\u0627\u0642\u0629 ", L"\u30AC\u30C3\u30C4 ")) +
+        classic_cutin_rtl_num(carrier_guts, rtl);
+
+    const auto make_cost_tag = [&](std::uint16_t cost) -> std::wstring {
+        if (cost == 0u) {
+            return std::wstring(classic_cutin_pick(
+                lang, L"0 Guts", L"\u0645\u062C\u0627\u0646\u064A", L"0 \u30AC\u30C3\u30C4"));
+        }
+        return classic_cutin_rtl_num(cost, rtl) + std::wstring(classic_cutin_pick(
+            lang, L" Guts", L" \u0644\u064A\u0627\u0642\u0629", L" \u30AC\u30C3\u30C4"));
+    };
+
+    const auto lookup_cost = [&](std::uint8_t act_code, std::uint8_t raw_idx) -> std::uint16_t {
+        if (act_code == 6u && has_special_menu && session.special_move_context->menu->inspection &&
+            session.special_move_context->menu->chooser.cursor == raw_idx) {
+            return session.special_move_context->menu->inspection->raw_cost;
+        }
+        std::uint16_t cost = 0u;
+        if (content.data) {
+            const std::uint8_t table_act = (act_code == 6u) ? std::uint8_t{0u} : act_code;
+            const auto& table = content.data->attack;
+            if (table_act < table.moves.size() && raw_idx < table.moves[table_act].size()) {
+                const auto& row = table.moves[table_act][raw_idx];
+                cost = static_cast<std::uint16_t>(
+                    unsigned(row.cost_low) | ((unsigned(row.cost_high_flags) & 3u) << 8u));
+            }
+        }
+        if (cost == 0u) {
+            switch (act_code) {
+            case 6u:
+                return static_cast<std::uint16_t>(240u + (raw_idx > 1u ? (unsigned(raw_idx) - 1u) * 60u : 0u));
+            case 3u:
+                return std::uint16_t{80u};
+            case 0u:
+                return content.data ? std::uint16_t{0u} : std::uint16_t{60u};
+            default:
+                return std::uint16_t{0u};
+            }
+        }
+        return cost;
+    };
+
+    if (out.mode == ClassicActionSidebarMode::special_move_picker) {
+        out.header_title = std::wstring(classic_cutin_pick(
+            lang, L"Choose Special Move", L"\u0627\u062E\u062A\u0631 \u0627\u0644\u062D\u0631\u0643\u0629 \u0627\u0644\u062E\u0627\u0635\u0629", L"\u5FC5\u6BBA\u6280\u3092\u9078\u629E"));
+        if (has_special_menu) {
+            const auto& selected = *session.special_move_context->menu;
+            if (selected.stage == SpecialMoveMenuStage::denied) {
+                out.header_title = std::wstring(classic_cutin_pick(
+                    lang, L"Low Guts for Special", L"\u0644\u064A\u0627\u0642\u0629 \u063A\u064A\u0631 \u0643\u0627\u0641\u064A\u0629", L"\u30AC\u30C3\u30C4\u4E0D\u8DB3"));
+            }
+            const unsigned first = selected.chooser.cursor > 4u ? selected.chooser.cursor - 4u : 0u;
+            const unsigned total = static_cast<unsigned>(selected.chooser.special_options.size() + 1u);
+            const unsigned end = std::min<unsigned>(total, first + 6u);
+            for (unsigned idx = first; idx < end; ++idx) {
+                ClassicActionSidebarPill pill{};
+                pill.selected = (idx == selected.chooser.cursor);
+                pill.is_special = (idx > 0u);
+                pill.guts_cost = (idx == 0u) ? std::uint16_t{0u}
+                    : lookup_cost(6u, static_cast<std::uint8_t>(std::min<unsigned>(idx, 255u)));
+                pill.affordable = (carrier_guts >= pill.guts_cost) &&
+                    !(selected.stage == SpecialMoveMenuStage::denied && pill.selected);
+                pill.label = classic_special_move_label(idx, lang);
+                pill.cost_tag = make_cost_tag(pill.guts_cost);
+                out.pills.push_back(std::move(pill));
+            }
+        } else {
+            // Showcase 5 special move choices for --preview-special-picker
+            for (unsigned idx = 0u; idx < 5u; ++idx) {
+                ClassicActionSidebarPill pill{};
+                pill.selected = (idx == 1u);
+                pill.is_special = (idx > 0u);
+                pill.guts_cost = (idx == 0u) ? std::uint16_t{0u} : static_cast<std::uint16_t>(180u + idx * 60u);
+                pill.affordable = (carrier_guts >= pill.guts_cost);
+                pill.label = classic_special_move_label(idx, lang);
+                pill.cost_tag = make_cost_tag(pill.guts_cost);
+                out.pills.push_back(std::move(pill));
+            }
+        }
+    } else {
+        out.header_title = std::wstring(classic_cutin_pick(
+            lang, L"Field Action Menu", L"\u0642\u0627\u0626\u0645\u0629 \u0623\u0648\u0627\u0645\u0631 \u0627\u0644\u0644\u0639\u0628", L"\u30B3\u30DE\u30F3\u30C9\u9078\u629E"));
+        std::uint8_t selected_code = 6u;
+        if (session.action) {
+            selected_code = session.action->action;
+            if (content.data && content.data->action_menu) {
+                const auto& am = *content.data->action_menu;
+                if (session.action->menu_route < am.directions.size()) {
+                    const std::uint8_t dir_act = am.directions[session.action->menu_route][session.action->cursor & 3u];
+                    if (dir_act != 255u) {
+                        selected_code = dir_act;
+                    }
+                }
+            }
+        }
+        const std::array<std::uint8_t, 5> kOrder{{2u, 1u, 3u, 0u, 6u}};
+        bool any_sel = false;
+        for (const std::uint8_t code : kOrder) {
+            ClassicActionSidebarPill pill{};
+            pill.is_special = (code == 6u);
+            pill.selected = (code == selected_code);
+            any_sel = any_sel || pill.selected;
+            pill.guts_cost = lookup_cost(code, code == 6u ? std::uint8_t{1u} : std::uint8_t{0u});
+            pill.affordable = (carrier_guts >= pill.guts_cost);
+            pill.label = classic_action_label(ClassicActionMenuKind::attack, code, lang);
+            if (pill.is_special) {
+                pill.label += L" \u00B7 " + classic_special_move_label(1u, lang);
+            }
+            pill.cost_tag = make_cost_tag(pill.guts_cost);
+            out.pills.push_back(std::move(pill));
+        }
+        if (!any_sel && !out.pills.empty()) {
+            out.pills.back().selected = true;
+        }
+    }
+
+    out.footer_hint = std::wstring(classic_cutin_pick(
+        lang,
+        L"\u25B2/\u25BC Choose  \u00B7  Z/Enter Confirm",
+        L"\u25B2/\u25BC \u0627\u062E\u062A\u064A\u0627\u0631  \u00B7  \u202AZ/Enter\u202C \u062A\u0623\u0643\u064A\u062F",
+        L"\u25B2/\u25BC \u9078\u629E  \u00B7  Z/Enter \u6C7A\u5B9A"));
+
+    return out;
+}
+
 } // namespace captain
