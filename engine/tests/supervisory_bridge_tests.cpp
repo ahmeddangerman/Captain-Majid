@@ -1607,8 +1607,9 @@ void test_peak_telemetry_reset_profiler_metrics_and_list_mod_shaders() {
     const std::string list_two = bridge.process_json_rpc_line(
         "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"list_mod_shaders\",\"params\":{}}");
     check(list_two.find("\"name\":\"night_stadium_bloom\"") != std::string::npos &&
-          list_two.find("\"name\":\"retro_scanlines_vignette\"") != std::string::npos,
-        "list_mod_shaders exposes both showcase shaders sorted lexicographically");
+          list_two.find("\"name\":\"retro_scanlines_vignette\"") != std::string::npos &&
+          list_two.find("\"name\":\"stadium_golden_hour\"") != std::string::npos,
+        "list_mod_shaders exposes all 3 showcase shaders sorted lexicographically");
 
     const std::string swap1 = bridge.process_json_rpc_line(
         "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"set_custom_shader\",\"params\":{\"shader_name\":\"retro_scanlines_vignette\"}}");
@@ -2036,9 +2037,15 @@ void test_end_to_end_sprint9_showcase_workflow() {
     // 1. Enumerate mod shaders + verify baseline digest before dry_run validations.
     const std::string list_resp = bridge.process_json_rpc_line(
         "{\"jsonrpc\":\"2.0\",\"id\":501,\"method\":\"list_mod_shaders\",\"params\":{}}");
-    check(list_resp.find("\"name\":\"night_stadium_bloom\"") != std::string::npos &&
-          list_resp.find("\"name\":\"retro_scanlines_vignette\"") != std::string::npos,
-        "list_mod_shaders returns both showcase shaders in Sprint 9 workflow");
+    const std::size_t p_bloom = list_resp.find("\"name\":\"night_stadium_bloom\"");
+    const std::size_t p_scan = list_resp.find("\"name\":\"retro_scanlines_vignette\"");
+    const std::size_t p_gold = list_resp.find("\"name\":\"stadium_golden_hour\"");
+    check(p_bloom != std::string::npos &&
+          p_scan != std::string::npos &&
+          p_gold != std::string::npos &&
+          p_bloom < p_scan &&
+          p_scan < p_gold,
+        "list_mod_shaders returns all 3 showcase shaders in lexicographical order");
 
     const std::string base_sum = bridge.process_json_rpc_line(
         "{\"jsonrpc\":\"2.0\",\"id\":502,\"method\":\"get_ecs_entity_summary\",\"params\":{}}");
@@ -2076,8 +2083,8 @@ void test_end_to_end_sprint9_showcase_workflow() {
           dry_tel.find("\"dry_run_rejected_count\":1") != std::string::npos,
         "dry_run counters track exact passed=1 and rejected=1 counts");
 
-    // 3. Multi-shader swap: night_stadium_bloom -> retro_scanlines_vignette.
-    for (const char* shader_name : {"night_stadium_bloom", "retro_scanlines_vignette"}) {
+    // 3. Multi-shader swap: night_stadium_bloom -> stadium_golden_hour -> retro_scanlines_vignette.
+    for (const char* shader_name : {"night_stadium_bloom", "stadium_golden_hour", "retro_scanlines_vignette"}) {
         const std::string sw_resp = bridge.process_json_rpc_line(
             std::string("{\"jsonrpc\":\"2.0\",\"id\":507,\"method\":\"set_custom_shader\",\"params\":{\"shader_name\":\"") +
             shader_name + "\"}}");

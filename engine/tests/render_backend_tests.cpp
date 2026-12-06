@@ -427,13 +427,14 @@ void verify_gl33_live_showcase_shader_swaps(
     };
     const std::string bloom_glsl = read_glsl(showcase_shaders / "night_stadium_bloom.glsl");
     const std::string scan_glsl = read_glsl(showcase_shaders / "retro_scanlines_vignette.glsl");
+    const std::string golden_glsl = read_glsl(showcase_shaders / "stadium_golden_hour.glsl");
 
     auto swap_ecs = std::make_unique<PresentationEcsWorld>();
     (void)swap_ecs->apply_weather_effect(StadiumWeatherKind::night_championship, 0.85f, true);
     swap_ecs->transforms().upsert(kBallEntityId, Transform2D{212.0f, 120.0f, 1.0f, 1.0f, 0.0f, 20u});
     swap_ecs->step_presentation(1.0f / 60.0f);
 
-    const std::string* shaders[3] = {&bloom_glsl, &scan_glsl, &bloom_glsl};
+    const std::string* shaders[4] = {&bloom_glsl, &scan_glsl, &golden_glsl, &bloom_glsl};
     for (const std::string* src : shaders) {
         std::string glsl_err;
         check(gpu.set_custom_fragment_shader(*src, glsl_err) &&

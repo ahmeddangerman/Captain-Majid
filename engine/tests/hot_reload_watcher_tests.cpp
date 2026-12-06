@@ -606,7 +606,7 @@ void test_discover_validated_mod_shaders() {
     }
     check(!showcase.empty(), "examples/rebirth_showcase_kit found for shader discovery");
     const auto showcase_shaders = discover_validated_mod_shaders(showcase);
-    check(showcase_shaders.size() == 2u &&
+    check(showcase_shaders.size() == 3u &&
           showcase_shaders[0].name == "night_stadium_bloom" &&
           showcase_shaders[0].path == "shaders/night_stadium_bloom.glsl" &&
           showcase_shaders[0].valid &&
@@ -614,10 +614,20 @@ void test_discover_validated_mod_shaders() {
           showcase_shaders[1].name == "retro_scanlines_vignette" &&
           showcase_shaders[1].path == "shaders/retro_scanlines_vignette.glsl" &&
           showcase_shaders[1].valid &&
-          showcase_shaders[1].error.empty(),
-        "discover_validated_mod_shaders discovers both valid showcase shaders sorted lexicographically");
+          showcase_shaders[1].error.empty() &&
+          showcase_shaders[2].name == "stadium_golden_hour" &&
+          showcase_shaders[2].path == "shaders/stadium_golden_hour.glsl" &&
+          showcase_shaders[2].valid &&
+          showcase_shaders[2].error.empty(),
+        "discover_validated_mod_shaders discovers all 3 valid showcase shaders sorted lexicographically");
 
     std::string rel_path, glsl_src, load_err;
+    check(load_validated_mod_shader_by_name(
+              showcase, "stadium_golden_hour", rel_path, glsl_src, load_err) &&
+          rel_path == "shaders/stadium_golden_hour.glsl" &&
+          glsl_src.find("u_boss_intensity") != std::string::npos &&
+          load_err.empty(),
+        "load_validated_mod_shader_by_name loads stadium_golden_hour cleanly");
     check(load_validated_mod_shader_by_name(
               showcase, "retro_scanlines_vignette", rel_path, glsl_src, load_err) &&
           rel_path == "shaders/retro_scanlines_vignette.glsl" &&

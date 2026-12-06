@@ -1652,6 +1652,10 @@ void test_sprint9_multi_shader_zone_switch_zero_alloc() {
         showcase_dir / "shaders" / "retro_scanlines_vignette.glsl",
         temp_root / "shaders" / "retro_scanlines_vignette.glsl",
         std::filesystem::copy_options::overwrite_existing);
+    std::filesystem::copy_file(
+        showcase_dir / "shaders" / "stadium_golden_hour.glsl",
+        temp_root / "shaders" / "stadium_golden_hour.glsl",
+        std::filesystem::copy_options::overwrite_existing);
 
     struct Sprint9BenchOutcome {
         std::size_t allocs = 0u;
@@ -1719,6 +1723,15 @@ void test_sprint9_multi_shader_zone_switch_zero_alloc() {
         for (const auto& cmd : bridge.drain_commands()) {
             check(apply_supervisory_command(cmd, rt->ecs(), nullptr, active_shader, false, &rt->boss_event_dispatcher()),
                 "Sprint 9 applies night_stadium_bloom");
+        }
+        check(bridge.process_json_rpc_line(
+                  "{\"jsonrpc\":\"2.0\",\"id\":45,\"method\":\"set_custom_shader\",\"params\":{\"shader_name\":\"stadium_golden_hour\"}}")
+                  .find("\"accepted\":true") != std::string::npos &&
+              bridge.custom_shader_status().path == "shaders/stadium_golden_hour.glsl",
+            "Sprint 10 runtime swaps to stadium_golden_hour");
+        for (const auto& cmd : bridge.drain_commands()) {
+            check(apply_supervisory_command(cmd, rt->ecs(), nullptr, active_shader, false, &rt->boss_event_dispatcher()),
+                "Sprint 10 applies stadium_golden_hour");
         }
         check(bridge.process_json_rpc_line(
                   "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"set_custom_shader\",\"params\":{\"shader_name\":\"retro_scanlines_vignette\"}}")

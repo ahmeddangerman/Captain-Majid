@@ -221,6 +221,13 @@ Tests: `engine/tests/sim_presentation_events_tests.cpp`
 - `u_camera_shake` (`vec2`): Active horizontal/vertical camera shake offset in pixels.
 - `u_boss_intensity` (`float`, `0..1`): Normalized intensity peak of active Boss Aura / flash beats.
 
+Curated showcase presets under `examples/rebirth_showcase_kit/shaders/` (discovered lexicographically by `list_mod_shaders`, while `shader_preset.json` keeps `night_stadium_bloom.glsl` as the default):
+1. `shaders/night_stadium_bloom.glsl` — cool night floodlight bloom + ball-aura rim highlight.
+2. `shaders/retro_scanlines_vignette.glsl` — crisp phosphor scanlines + warm vignette.
+3. `shaders/stadium_golden_hour.glsl` — warm dusk sunlight rim lighting + soft stadium horizon flare.
+
+All Track 3 foundation headers, sources (`engine/include/captain/*.hpp`, `engine/src/*.cpp`), and 9 foundation test targets are synced identically across `CMakeLists.txt` and `Makefile`, guarding Win32-only symbols (`#ifdef _WIN32`, `#define NOMINMAX`, `#if defined(_MSC_VER)`) cleanly for POSIX + Windows builds.
+
 ---
 
 ## 9. Match Lighting Schedule, Wind Weather Drift & Host Camera Getters
