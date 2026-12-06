@@ -1,6 +1,8 @@
 #include "captain/render_backend.hpp"
 
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -335,6 +337,66 @@ void test_opengl33_graceful_fallback_and_mock_gl33_passes() {
     scratch.end_frame();
 }
 
+void verify_night_stadium_bloom_uniforms_gpu(
+    OpenGl33RenderBackend& gpu,
+    FrameScratchArena& scratch) {
+    const std::filesystem::path candidates[] = {
+        std::filesystem::path("examples") / "rebirth_showcase_kit" / "shaders" / "night_stadium_bloom.glsl",
+        std::filesystem::path("..") / "examples" / "rebirth_showcase_kit" / "shaders" / "night_stadium_bloom.glsl",
+        std::filesystem::path("..") / ".." / "examples" / "rebirth_showcase_kit" / "shaders" / "night_stadium_bloom.glsl",
+        std::filesystem::path("..") / ".." / ".." / "examples" / "rebirth_showcase_kit" / "shaders" / "night_stadium_bloom.glsl"
+    };
+    std::filesystem::path shader_path;
+    std::error_code ec;
+    for (const auto& cand : candidates) {
+        if (std::filesystem::is_regular_file(cand, ec)) {
+            shader_path = cand;
+            break;
+        }
+    }
+    check(!shader_path.empty(), "night_stadium_bloom.glsl located for GPU uniform test");
+
+    std::ifstream in(shader_path, std::ios::binary);
+    check(in.is_open(), "night_stadium_bloom.glsl opened for reading");
+    const std::string glsl_src(
+        (std::istreambuf_iterator<char>(in)),
+        std::istreambuf_iterator<char>());
+
+    std::string shader_err;
+    check(gpu.set_custom_fragment_shader(glsl_src, shader_err) && gpu.has_custom_fragment_shader(),
+        "real GPU compiles night_stadium_bloom.glsl with u_time_sec, u_ball_uv, u_camera_shake, u_boss_intensity");
+
+    auto render_pair = [&](float ball_u, float ball_v, float boss_intensity) {
+        scratch.begin_frame();
+        RenderCommandList ucmds(scratch);
+        ucmds.push_clear(ClassicRgbaColor{24u, 72u, 36u, 255u});
+        ucmds.push_environment_lighting(EnvironmentLightingState{});
+        ucmds.push_custom_uniforms(RenderCustomUniformsPayload{
+            1.25f, ball_u, ball_v, 0.0f, 0.0f, boss_intensity
+        });
+        check(gpu.execute(ucmds) && gpu.last_gl_error() == 0u,
+            "real GPU renders night_stadium_bloom.glsl with explicit built-in uniforms and glGetError() == 0");
+        const ClassicRgbaSurface* surf = gpu.present_surface();
+        check(surf != nullptr && !surf->empty(), "GPU uniform test readback surface valid");
+        if (surf == nullptr) {
+            throw std::runtime_error("GPU uniform test readback surface null");
+        }
+        std::vector<std::uint8_t> copy = surf->pixels;
+        scratch.end_frame();
+        return copy;
+    };
+
+    const std::vector<std::uint8_t> pixels_a = render_pair(0.20f, 0.25f, 0.0f);
+    const std::vector<std::uint8_t> pixels_b = render_pair(0.80f, 0.75f, 1.0f);
+    check(pixels_a != pixels_b,
+        "distinct (u_ball_uv, u_boss_intensity) pairs produce deterministic GPU pixel differences");
+
+    // Sample pixel at UV (0.80, 0.75) -> screen pixel x ~ 102, top-down y ~ 32 in 128x128:
+    const std::size_t idx = (static_cast<std::size_t>(32) * 128u + 102u) * 4u;
+    check(pixels_b[idx + 2u] > pixels_a[idx + 2u],
+        "ball rim bloom around u_ball_uv increases blue channel luminance when u_boss_intensity == 1.0");
+}
+
 void test_real_hardware_gpu_opengl33_if_available() {
 #ifdef _WIN32
     HMODULE ogl = LoadLibraryA("opengl32.dll");
@@ -590,6 +652,9 @@ void test_real_hardware_gpu_opengl33_if_available() {
             check(gpu.execute(wavec_cmds) && gpu.last_gl_error() == 0u,
                 "real GPU executes SimPresentationEventBus -> ECS -> GL 3.3 pipeline cleanly");
         }
+
+        // Sprint 3 Wave A Real GPU verification: built-in GLSL uniforms (u_ball_uv, u_boss_intensity, ...).
+        verify_night_stadium_bloom_uniforms_gpu(gpu, scratch);
 
         std::cout << "[GPU_GL33_PASS] " << gpu.capabilities().diagnostic << "\n";
         scratch.end_frame();

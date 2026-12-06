@@ -497,8 +497,16 @@ void test_custom_shader_rpc_and_recent_sim_events_telemetry() {
     scratch.begin_frame();
     (void)scratch.allocate(512u, 64u);
     scratch.end_frame();
+    agy::BossScriptHooksTelemetry script_hooks{};
+    script_hooks.rules_loaded = 4u;
+    script_hooks.triggers_fired = 1u;
+    script_hooks.has_last_trigger = true;
+    script_hooks.last_triggered_archetype = agy::BossMomentArchetype::overdrive_aura;
+    script_hooks.last_event_kind = SimPresentationEventKind::special_shot_launch;
+
     auto arena_snap = std::make_unique<SupervisoryTelemetrySnapshot>(make_supervisory_telemetry_snapshot(
-        *state, scratch, persistent, *ecs, backend.get(), shader, 60.0, false, &prof_snap, nullptr, nullptr, &ev_summary));
+        *state, scratch, persistent, *ecs, backend.get(), shader, 60.0, false,
+        &prof_snap, nullptr, nullptr, &ev_summary, &script_hooks));
     bridge.update_telemetry(*arena_snap);
     const std::string arena_tel = bridge.process_json_rpc_line(
         "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"get_telemetry\",\"params\":{}}");
@@ -507,8 +515,11 @@ void test_custom_shader_rpc_and_recent_sim_events_telemetry() {
           arena_tel.find("\"match_arena_used_bytes\":") != std::string::npos &&
           arena_tel.find("\"match_arena_capacity_bytes\":") != std::string::npos &&
           arena_tel.find("\"overflow_count\":0") != std::string::npos &&
-          arena_tel.find("\"frame_budget_overrun_count\":2") != std::string::npos,
-        "get_telemetry exposes complete arena_telemetry budget and overrun snapshot");
+          arena_tel.find("\"frame_budget_overrun_count\":2") != std::string::npos &&
+          arena_tel.find("\"script_hooks\":{\"rules_loaded\":4,\"triggers_fired\":1,"
+                         "\"last_triggered_archetype\":\"overdrive_aura\","
+                         "\"last_event_kind\":\"special_shot_launch\"}") != std::string::npos,
+        "get_telemetry exposes complete arena_telemetry budget and script_hooks telemetry");
     bridge.stop();
 }
 

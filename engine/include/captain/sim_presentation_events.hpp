@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 namespace captain {
 
@@ -56,7 +57,11 @@ struct SimPresentationEventSummary {
 };
 
 const char* sim_presentation_event_kind_name(SimPresentationEventKind kind) noexcept;
+bool parse_sim_presentation_event_kind(
+    std::string_view name,
+    SimPresentationEventKind& out_kind) noexcept;
 const char* sim_team_side_name(SimTeamSide side) noexcept;
+std::uint16_t sim_event_intensity_x100(float intensity) noexcept;
 
 // Strictly read-only, heap-allocation-free presentation event bus.
 // Compares successive Classic simulation states and MatchStepResult outcomes

@@ -276,6 +276,19 @@ const char* sim_presentation_event_kind_name(SimPresentationEventKind kind) noex
     }
 }
 
+bool parse_sim_presentation_event_kind(
+    std::string_view name,
+    SimPresentationEventKind& out_kind) noexcept {
+    for (std::size_t k = 0u; k < kSimEventKindCount; ++k) {
+        const auto candidate = static_cast<SimPresentationEventKind>(k);
+        if (name == sim_presentation_event_kind_name(candidate)) {
+            out_kind = candidate;
+            return true;
+        }
+    }
+    return false;
+}
+
 const char* sim_team_side_name(SimTeamSide side) noexcept {
     switch (side) {
         case SimTeamSide::home:
@@ -286,6 +299,17 @@ const char* sim_team_side_name(SimTeamSide side) noexcept {
         default:
             return "unknown";
     }
+}
+
+std::uint16_t sim_event_intensity_x100(float intensity) noexcept {
+    if (intensity <= 0.0f) {
+        return 0u;
+    }
+    const float scaled = std::round(intensity * 100.0f);
+    if (scaled >= 65535.0f) {
+        return 65535u;
+    }
+    return static_cast<std::uint16_t>(scaled);
 }
 
 void SimPresentationEventBus::reset() noexcept {

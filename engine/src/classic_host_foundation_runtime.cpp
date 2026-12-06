@@ -487,6 +487,7 @@ bool ClassicHostFoundationRuntime::initialize(const ClassicFoundationHostConfig&
     profiler_.reset();
     hot_reload_watcher_.detach();
     sim_event_bus_.reset();
+    boss_event_dispatcher_.load_default_rebirth_rules();
     custom_shader_status_ = SupervisoryCustomShaderStatus{};
     active_mod_snapshot_.reset();
     hot_reloaded_boss_scripts_ = agy::ScriptHookRegistry{};
@@ -507,6 +508,7 @@ void ClassicHostFoundationRuntime::shutdown() noexcept {
     }
     hot_reload_watcher_.detach();
     sim_event_bus_.reset();
+    boss_event_dispatcher_.clear_rules();
     custom_shader_status_ = SupervisoryCustomShaderStatus{};
     active_mod_snapshot_.reset();
     hot_reloaded_boss_scripts_ = agy::ScriptHookRegistry{};
@@ -593,6 +595,28 @@ void ClassicHostFoundationRuntime::consume_match_step(
             sim_event_bus_.last_step_events_data(),
             emitted_sim_events,
             true);
+    }
+    const std::uint8_t period_bucket =
+        (step_result.period_resolution.has_value() &&
+         step_result.period_resolution->next_period.has_value())
+            ? static_cast<std::uint8_t>(*step_result.period_resolution->next_period)
+            : 0u;
+    const EntityId default_target_entity =
+        (state.session.current.field.ball_owner >= 1u &&
+         state.session.current.field.ball_owner <= 21u)
+            ? (kFieldPlayerEntityBase + static_cast<EntityId>(state.session.current.field.ball_owner))
+            : kBallEntityId;
+    agy::BossMomentBannerText triggered_banner{};
+    const std::size_t fired_rules = boss_event_dispatcher_.evaluate_events(
+        sim_event_bus_.last_step_events_data(),
+        emitted_sim_events,
+        period_bucket,
+        ecs_,
+        default_target_entity,
+        last_rebirth_fx_allowed_,
+        &triggered_banner);
+    if (fired_rules > 0u && last_rebirth_fx_allowed_) {
+        active_boss_banner_ = triggered_banner;
     }
 
     const agy::ScriptHookRegistry* effective_registry = script_registry;
@@ -954,6 +978,7 @@ SupervisoryTelemetrySnapshot ClassicHostFoundationRuntime::current_telemetry_sna
     snap.hot_reload.last_error = hr_status.last_error;
     snap.custom_shader = custom_shader_status_;
     snap.recent_sim_events = sim_event_bus_.summary();
+    snap.script_hooks = boss_event_dispatcher_.telemetry();
     return snap;
 }
 

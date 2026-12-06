@@ -151,12 +151,92 @@ void test_archetypes_weather_and_trilingual_banners() {
         "night_championship spawns 4 directional stadium floodlights");
 }
 
+void test_boss_event_rule_dispatcher_cooldown_half_intensity_and_lockout() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    BossEventRuleDispatcher dispatcher;
+
+    BossEventRule rules[2]{};
+    rules[0].event_kind = SimPresentationEventKind::special_shot_launch;
+    rules[0].min_intensity_x100 = 120u;
+    rules[0].cooldown_frames = 3u;
+    rules[0].once_per_half = false;
+    rules[0].archetype = BossMomentArchetype::overdrive_aura;
+    rules[0].weather_override = StadiumWeatherKind::night_championship;
+    rules[0].camera_trauma_boost = 0.25f;
+
+    rules[1].event_kind = SimPresentationEventKind::goal_scored;
+    rules[1].min_intensity_x100 = 100u;
+    rules[1].cooldown_frames = 0u;
+    rules[1].once_per_half = true;
+    rules[1].archetype = BossMomentArchetype::floodlight_surge;
+
+    check(dispatcher.set_rules(rules, 2u) == 2u, "dispatcher stores 2 POD BossEventRule entries");
+
+    SimPresentationEvent low_shot{};
+    low_shot.kind = SimPresentationEventKind::special_shot_launch;
+    low_shot.actor_id = 10u;
+    low_shot.intensity = 1.05f; // < min_intensity_x100 (120)
+
+    SimPresentationEvent strong_shot = low_shot;
+    strong_shot.intensity = 1.40f;
+
+    SimPresentationEvent goal_ev{};
+    goal_ev.kind = SimPresentationEventKind::goal_scored;
+    goal_ev.actor_id = 10u;
+    goal_ev.intensity = 1.80f;
+
+    // 1. Original mode lockout -> strictly 0 triggers fired, 0 mutations.
+    check(dispatcher.evaluate_events(&strong_shot, 1u, 0u, *ecs, kBallEntityId, false) == 0u &&
+          dispatcher.triggers_fired() == 0u &&
+          ecs->boss_auras().size() == 0u,
+        "Classic Original strictly bypasses BossEventRuleDispatcher");
+
+    // 2. Min intensity filter rejects 1.05 (< 1.20).
+    check(dispatcher.evaluate_events(&low_shot, 1u, 0u, *ecs, kBallEntityId, true) == 0u,
+        "min_intensity_x100 filters out sub-threshold event");
+
+    // 3. Strong special shot triggers overdrive_aura + night_championship weather override + trauma boost.
+    BossMomentBannerText banner{};
+    check(dispatcher.evaluate_events(&strong_shot, 1u, 0u, *ecs, kBallEntityId, true, &banner) == 1u,
+        "strong special_shot_launch fires BossEventRule");
+    check(dispatcher.triggers_fired() == 1u &&
+          ecs->weather_state().kind == StadiumWeatherKind::night_championship &&
+          ecs->active_camera_impulse().trauma >= 0.94f &&
+          banner.ar_is_rtl,
+        "BossEventRule applies archetype, weather_override, camera_trauma_boost, and RTL banner");
+
+    // 4. Cooldown blocks next 2 frames, then re-arms on frame delta == 3.
+    check(dispatcher.evaluate_events(&strong_shot, 1u, 0u, *ecs, kBallEntityId, true) == 0u,
+        "cooldown suppresses frame +1");
+    check(dispatcher.evaluate_events(&strong_shot, 1u, 0u, *ecs, kBallEntityId, true) == 0u,
+        "cooldown suppresses frame +2");
+    check(dispatcher.evaluate_events(&strong_shot, 1u, 0u, *ecs, kBallEntityId, true) == 1u,
+        "cooldown re-arms cleanly on frame +3");
+
+    // 5. once_per_half fires once in period 0, ignores second goal in period 0, resets in period 1!
+    check(dispatcher.evaluate_events(&goal_ev, 1u, 0u, *ecs, kBallEntityId, true) == 1u,
+        "once_per_half goal rule fires once in first half");
+    check(dispatcher.evaluate_events(&goal_ev, 1u, 0u, *ecs, kBallEntityId, true) == 0u,
+        "once_per_half goal rule latches within same half");
+    check(dispatcher.evaluate_events(&goal_ev, 1u, 1u, *ecs, kBallEntityId, true) == 1u,
+        "once_per_half resets cleanly on new half period bucket");
+
+    const BossScriptHooksTelemetry tel = dispatcher.telemetry();
+    check(tel.rules_loaded == 2u &&
+          tel.triggers_fired == 4u &&
+          tel.has_last_trigger &&
+          tel.last_triggered_archetype == BossMomentArchetype::floodlight_surge &&
+          tel.last_event_kind == SimPresentationEventKind::goal_scored,
+        "BossScriptHooksTelemetry reports accurate counts and last trigger metadata");
+}
+
 } // namespace
 
 int main() {
     try {
         test_boss_moment_script_vm_pack_and_ecs_binding();
         test_archetypes_weather_and_trilingual_banners();
+        test_boss_event_rule_dispatcher_cooldown_half_intensity_and_lockout();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

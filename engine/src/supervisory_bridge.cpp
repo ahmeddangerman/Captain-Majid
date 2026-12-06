@@ -271,6 +271,24 @@ std::string serialize_sim_events_summary(const SimPresentationEventSummary& ev) 
     return out;
 }
 
+std::string serialize_script_hooks_telemetry(const agy::BossScriptHooksTelemetry& sh) {
+    const std::string_view arch_name =
+        sh.has_last_trigger
+            ? agy::boss_moment_archetype_name(sh.last_triggered_archetype)
+            : std::string_view("none");
+    const std::string_view ev_name =
+        sh.has_last_trigger
+            ? std::string_view(sim_presentation_event_kind_name(sh.last_event_kind))
+            : std::string_view("none");
+    std::string out = "{";
+    out += "\"rules_loaded\":" + std::to_string(sh.rules_loaded);
+    out += ",\"triggers_fired\":" + std::to_string(sh.triggers_fired);
+    out += ",\"last_triggered_archetype\":" + json_escape(arch_name);
+    out += ",\"last_event_kind\":" + json_escape(ev_name);
+    out += "}";
+    return out;
+}
+
 std::string serialize_hot_reload_result_json(const HotReloadResult& hr) {
     std::string out = "{";
     out += "\"reloaded\":" + std::string(hr.reloaded ? "true" : "false");
@@ -338,6 +356,7 @@ std::string serialize_telemetry_snapshot_json(
     snap += ",\"hot_reload\":" + serialize_hot_reload_status(s.hot_reload);
     snap += ",\"custom_shader\":" + serialize_custom_shader_status(s.custom_shader);
     snap += ",\"recent_sim_events\":" + serialize_sim_events_summary(s.recent_sim_events);
+    snap += ",\"script_hooks\":" + serialize_script_hooks_telemetry(s.script_hooks);
     snap += "}";
     return snap;
 }
@@ -569,7 +588,8 @@ SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
     const FrameProfilerSnapshot* profiler,
     const SupervisoryHotReloadStatus* hot_reload,
     const SupervisoryCustomShaderStatus* custom_shader,
-    const SimPresentationEventSummary* sim_events) {
+    const SimPresentationEventSummary* sim_events,
+    const agy::BossScriptHooksTelemetry* script_hooks) {
     SupervisoryTelemetrySnapshot snap;
     const FrameScratchTelemetry fs = frame_scratch.telemetry();
     snap.frame_index = fs.frame_index;
@@ -608,6 +628,9 @@ SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
     }
     if (sim_events != nullptr) {
         snap.recent_sim_events = *sim_events;
+    }
+    if (script_hooks != nullptr) {
+        snap.script_hooks = *script_hooks;
     }
     return snap;
 }

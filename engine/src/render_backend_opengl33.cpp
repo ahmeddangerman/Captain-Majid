@@ -669,7 +669,22 @@ bool OpenGl33RenderBackend::compile_all_pipelines() {
     lighting_program_ = new_lighting;
     particle_program_ = new_particle;
     postprocess_program_ = new_post;
+    refresh_postprocess_uniform_locations();
     return true;
+}
+
+void OpenGl33RenderBackend::refresh_postprocess_uniform_locations() noexcept {
+    if (fallback_active_ || postprocess_program_ == 0u || !gl_.glGetUniformLocation) {
+        u_time_sec_loc_ = -1;
+        u_ball_uv_loc_ = -1;
+        u_camera_shake_loc_ = -1;
+        u_boss_intensity_loc_ = -1;
+        return;
+    }
+    u_time_sec_loc_ = gl_.glGetUniformLocation(postprocess_program_, "u_time_sec");
+    u_ball_uv_loc_ = gl_.glGetUniformLocation(postprocess_program_, "u_ball_uv");
+    u_camera_shake_loc_ = gl_.glGetUniformLocation(postprocess_program_, "u_camera_shake");
+    u_boss_intensity_loc_ = gl_.glGetUniformLocation(postprocess_program_, "u_boss_intensity");
 }
 
 RenderBackendKind OpenGl33RenderBackend::kind() const noexcept {
@@ -801,6 +816,7 @@ bool OpenGl33RenderBackend::set_shader_preset(const ClassicShaderPreset& preset)
         gl_.glDeleteProgram(postprocess_program_);
     }
     postprocess_program_ = new_post;
+    refresh_postprocess_uniform_locations();
     return true;
 }
 
@@ -842,6 +858,7 @@ bool OpenGl33RenderBackend::set_custom_fragment_shader(
     postprocess_program_ = new_post;
     custom_glsl_source_.assign(glsl_source);
     using_custom_fragment_shader_ = true;
+    refresh_postprocess_uniform_locations();
     out_error.clear();
     return true;
 }
@@ -859,6 +876,7 @@ void OpenGl33RenderBackend::clear_custom_fragment_shader() {
                 gl_.glDeleteProgram(postprocess_program_);
             }
             postprocess_program_ = builtin_post;
+            refresh_postprocess_uniform_locations();
         }
     }
 }
@@ -874,6 +892,8 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
     EnvironmentLightingState env{};
     float cam_x = 0.0f;
     float cam_y = 0.0f;
+    RenderCustomUniformsPayload custom_uniforms{};
+    bool has_custom_uniforms = false;
     std::vector<RenderPointLightPayload> lights;
     std::vector<RenderSpotLightPayload> spot_lights;
     std::vector<RenderParticlePayload> particles;
@@ -883,6 +903,9 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
         } else if (cmd.type == RenderCommandType::set_camera_offset) {
             cam_x = cmd.camera_offset.offset_x;
             cam_y = cmd.camera_offset.offset_y;
+        } else if (cmd.type == RenderCommandType::set_custom_uniforms) {
+            custom_uniforms = cmd.custom_uniforms;
+            has_custom_uniforms = true;
         } else if (cmd.type == RenderCommandType::add_point_light && lights.size() < kMaxGpuPointLights) {
             lights.push_back(cmd.point_light);
         } else if (cmd.type == RenderCommandType::add_spot_light && spot_lights.size() < kMaxGpuSpotLights) {
@@ -891,6 +914,10 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
             particles.push_back(cmd.particle);
         }
     });
+    if (!has_custom_uniforms) {
+        custom_uniforms.camera_shake_x = cam_x;
+        custom_uniforms.camera_shake_y = cam_y;
+    }
 
     // Upload bottom-up RGBA base scene so OpenGL texture UV (0,0)=bottom-left matches FBO orientation.
     const std::vector<std::uint8_t> rgba_upload = software_backend_.raw_surface().to_rgba_bytes(true);
@@ -1001,6 +1028,18 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
         shader_preset_.warmth);
     gl_.glUniform1f(gl_.glGetUniformLocation(postprocess_program_, "uVignetteStrength"),
         shader_preset_.vignette_strength);
+    if (u_time_sec_loc_ >= 0) {
+        gl_.glUniform1f(u_time_sec_loc_, custom_uniforms.time_sec);
+    }
+    if (u_ball_uv_loc_ >= 0) {
+        gl_.glUniform2f(u_ball_uv_loc_, custom_uniforms.ball_u, custom_uniforms.ball_v);
+    }
+    if (u_camera_shake_loc_ >= 0) {
+        gl_.glUniform2f(u_camera_shake_loc_, custom_uniforms.camera_shake_x, custom_uniforms.camera_shake_y);
+    }
+    if (u_boss_intensity_loc_ >= 0) {
+        gl_.glUniform1f(u_boss_intensity_loc_, custom_uniforms.boss_intensity);
+    }
     gl_.glDrawArrays(kGlTriangles, 0, 6);
     ++postprocess_pass_count_;
 

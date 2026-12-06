@@ -295,6 +295,13 @@ bool RenderCommandList::push_shockwave_ring(const RenderShockwaveRingPayload& ri
     return push(cmd);
 }
 
+bool RenderCommandList::push_custom_uniforms(const RenderCustomUniformsPayload& uniforms) noexcept {
+    RenderCommand cmd;
+    cmd.type = RenderCommandType::set_custom_uniforms;
+    cmd.custom_uniforms = uniforms;
+    return push(cmd);
+}
+
 void populate_render_commands(
     const PresentationEcsWorld& ecs,
     RenderCommandList& out_commands,
@@ -304,8 +311,34 @@ void populate_render_commands(
     out_commands.push_clear(pitch_clear_color);
 
     const CameraImpulse cam = ecs.active_camera_impulse();
+    const EnvironmentLightingState env = ecs.active_environment_lighting();
     out_commands.push_camera_offset(cam.shake_x, cam.shake_y, cam.zoom_bias);
-    out_commands.push_environment_lighting(ecs.active_environment_lighting());
+    out_commands.push_environment_lighting(env);
+
+    float ball_u = 0.5f;
+    float ball_v = 0.5f;
+    if (const auto ball_tx = ecs.transforms().read(kBallEntityId)) {
+        ball_u = std::max(0.0f, std::min(1.0f, ball_tx->x / kClassicPitchWidthPx));
+        ball_v = std::max(0.0f, std::min(1.0f, 1.0f - (ball_tx->y / kClassicPitchHeightPx)));
+    }
+    float max_aura_intensity = 0.0f;
+    const auto& boss_auras_for_uniform = ecs.boss_auras();
+    for (std::size_t i = 0u; i < boss_auras_for_uniform.size(); ++i) {
+        if (boss_auras_for_uniform.active[i] != 0u) {
+            max_aura_intensity = std::max(max_aura_intensity, boss_auras_for_uniform.intensity[i]);
+        }
+    }
+    const float boss_intensity = std::max(
+        0.0f,
+        std::min(1.0f, std::max(max_aura_intensity * 0.5f, env.flash_alpha)));
+    out_commands.push_custom_uniforms(RenderCustomUniformsPayload{
+        static_cast<float>(ecs.sync_count()) / 60.0f,
+        ball_u,
+        ball_v,
+        cam.shake_x,
+        cam.shake_y,
+        boss_intensity
+    });
 
     // Pitch chalk lines (visual presentation geometry).
     if (canvas_w > 32 && canvas_h > 32) {

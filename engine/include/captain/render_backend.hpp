@@ -35,7 +35,8 @@ enum class RenderCommandType : std::uint8_t {
     set_camera_offset = 7,
     set_shader_params = 8,
     add_spot_light = 9,
-    draw_shockwave_ring = 10
+    draw_shockwave_ring = 10,
+    set_custom_uniforms = 11
 };
 
 struct RenderClearPayload {
@@ -136,6 +137,15 @@ struct RenderShaderParamsPayload {
     float vignette_strength = 0.0f;
 };
 
+struct RenderCustomUniformsPayload {
+    float time_sec = 0.0f;
+    float ball_u = 0.5f;
+    float ball_v = 0.5f;
+    float camera_shake_x = 0.0f;
+    float camera_shake_y = 0.0f;
+    float boss_intensity = 0.0f;
+};
+
 struct RenderCommand {
     RenderCommandType type = RenderCommandType::clear;
     std::uint16_t sort_layer = 0u;
@@ -151,6 +161,7 @@ struct RenderCommand {
         RenderShaderParamsPayload shader_params;
         RenderSpotLightPayload spot_light;
         RenderShockwaveRingPayload shockwave_ring;
+        RenderCustomUniformsPayload custom_uniforms;
     };
 
     RenderCommand() noexcept : clear{} {}
@@ -184,6 +195,7 @@ public:
     bool push_shader_params(const ClassicShaderPreset& preset) noexcept;
     bool push_spot_light(const RenderSpotLightPayload& spot) noexcept;
     bool push_shockwave_ring(const RenderShockwaveRingPayload& ring) noexcept;
+    bool push_custom_uniforms(const RenderCustomUniformsPayload& uniforms) noexcept;
 
     std::size_t command_count() const noexcept { return total_count_; }
     std::size_t chunk_count() const noexcept { return chunk_count_; }
@@ -407,6 +419,7 @@ public:
 private:
     bool compile_all_pipelines();
     bool compile_program(const std::string& vs_src, const std::string& fs_src, unsigned int& out_program);
+    void refresh_postprocess_uniform_locations() noexcept;
     void release_gl_resources() noexcept;
     void activate_software_fallback(std::string reason);
 
@@ -434,6 +447,10 @@ private:
     unsigned int post_fbo_ = 0u;
     unsigned int post_texture_ = 0u;
     unsigned int last_gl_error_ = 0u;
+    int u_time_sec_loc_ = -1;
+    int u_ball_uv_loc_ = -1;
+    int u_camera_shake_loc_ = -1;
+    int u_boss_intensity_loc_ = -1;
 
     std::uint64_t compiled_shader_count_ = 0u;
     std::uint64_t lighting_pass_count_ = 0u;

@@ -159,6 +159,12 @@ public:
     PresentationEcsWorld& ecs() noexcept { return ecs_; }
     const ClassicShaderPreset& active_shader() const noexcept { return active_shader_; }
     const SimPresentationEventBus& sim_event_bus() const noexcept { return sim_event_bus_; }
+    const agy::BossEventRuleDispatcher& boss_event_dispatcher() const noexcept {
+        return boss_event_dispatcher_;
+    }
+    agy::BossEventRuleDispatcher& boss_event_dispatcher() noexcept {
+        return boss_event_dispatcher_;
+    }
     const SupervisoryCustomShaderStatus& custom_shader_status() const noexcept { return custom_shader_status_; }
     SupervisoryBridge* supervisory_bridge() noexcept { return supervisory_.get(); }
     SupervisoryTelemetrySnapshot current_telemetry_snapshot() const;
@@ -175,6 +181,7 @@ private:
     FrameProfiler profiler_{};
     HotReloadWatcher hot_reload_watcher_{};
     SimPresentationEventBus sim_event_bus_{};
+    agy::BossEventRuleDispatcher boss_event_dispatcher_{};
     SupervisoryCustomShaderStatus custom_shader_status_{};
     std::shared_ptr<const ValidatedModPackSnapshot> active_mod_snapshot_{};
     agy::ScriptHookRegistry hot_reloaded_boss_scripts_{};

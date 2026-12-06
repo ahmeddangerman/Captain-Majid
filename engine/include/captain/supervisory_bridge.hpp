@@ -139,6 +139,7 @@ struct SupervisoryTelemetrySnapshot {
     SupervisoryHotReloadStatus hot_reload{};
     SupervisoryCustomShaderStatus custom_shader{};
     SimPresentationEventSummary recent_sim_events{};
+    agy::BossScriptHooksTelemetry script_hooks{};
 };
 
 SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
@@ -153,7 +154,8 @@ SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
     const FrameProfilerSnapshot* profiler = nullptr,
     const SupervisoryHotReloadStatus* hot_reload = nullptr,
     const SupervisoryCustomShaderStatus* custom_shader = nullptr,
-    const SimPresentationEventSummary* sim_events = nullptr);
+    const SimPresentationEventSummary* sim_events = nullptr,
+    const agy::BossScriptHooksTelemetry* script_hooks = nullptr);
 
 enum class SupervisoryCommandKind : std::uint8_t {
     set_environment_lighting = 0,

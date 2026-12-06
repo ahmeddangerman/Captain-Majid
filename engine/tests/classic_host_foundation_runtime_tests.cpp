@@ -388,8 +388,23 @@ void test_runtime_custom_shader_rpc_rollback_and_sim_events_stream() {
         "{\"jsonrpc\":\"2.0\",\"id\":92,\"method\":\"get_telemetry\",\"params\":{}}");
     check(tel_json.find("\"rollback_count\":1") != std::string::npos &&
           tel_json.find("\"validation_ok\":false") != std::string::npos &&
-          tel_json.find("\"recent_sim_events\":{\"total_emitted\":1") != std::string::npos,
-        "runtime telemetry retains custom_shader rollback_count and recent_sim_events");
+          tel_json.find("\"recent_sim_events\":{\"total_emitted\":1") != std::string::npos &&
+          tel_json.find("\"script_hooks\":{\"rules_loaded\":4,\"triggers_fired\":1,"
+                         "\"last_triggered_archetype\":\"floodlight_surge\","
+                         "\"last_event_kind\":\"goal_scored\"}") != std::string::npos,
+        "runtime telemetry retains custom_shader rollback_count, recent_sim_events, and script_hooks");
+
+    // Classic Original mode bypasses BossEventRuleDispatcher completely (0 triggers fired).
+    rt.set_original_rules_locked(true);
+    state->last_sequence = 12u;
+    state->session.phase = FieldSessionPhase::shot_flight_pending;
+    SpecialMoveSessionContext sm{};
+    sm.move_cost43f = static_cast<std::uint16_t>(220u);
+    state->session.special_move_context = sm;
+    rt.consume_match_step(*state, step, nullptr, true, 1.0f / 60.0f, true);
+    check(rt.boss_event_dispatcher().triggers_fired() == 1u,
+        "Original mode lock keeps boss_event_dispatcher triggers_fired unchanged");
+    rt.set_original_rules_locked(false);
 
     // Clear custom shader back to built-in preset cleanly.
     const std::string clr_resp = rt.supervisory_bridge()->process_json_rpc_line(

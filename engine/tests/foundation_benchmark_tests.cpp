@@ -392,6 +392,8 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
     auto persistent = std::make_unique<MatchPersistentArena>(256u * 1024u);
     auto ecs = std::make_unique<PresentationEcsWorld>();
     auto bus = std::make_unique<SimPresentationEventBus>();
+    auto boss_dispatcher = std::make_unique<agy::BossEventRuleDispatcher>();
+    boss_dispatcher->load_default_rebirth_rules();
 
     auto state_kick = std::make_unique<MatchRuntimeState>();
     auto state_shot = std::make_unique<MatchRuntimeState>();
@@ -420,21 +422,26 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
         "night_championship weather initializes cleanly");
     for (std::uint64_t warm = 1u; warm <= 6u; ++warm) {
         state_shot->last_sequence = warm;
-        (void)bus->observe_step(*state_shot, step, true);
+        const std::size_t shot_ev = bus->observe_step(*state_shot, step, true);
         ecs->sync_from_simulation(*state_shot, step.events, 1.0f / 60.0f, true);
-        ecs->apply_sim_presentation_events(
-            bus->last_step_events_data(), bus->last_step_event_count(), true);
+        ecs->apply_sim_presentation_events(bus->last_step_events_data(), shot_ev, true);
+        (void)boss_dispatcher->evaluate_events(
+            bus->last_step_events_data(), shot_ev, 0u, *ecs, kBallEntityId, true);
         state_kick->last_sequence = warm + 10u;
-        (void)bus->observe_step(*state_kick, step, true);
+        const std::size_t kick_ev = bus->observe_step(*state_kick, step, true);
         ecs->sync_from_simulation(*state_kick, step.events, 1.0f / 60.0f, true);
+        (void)boss_dispatcher->evaluate_events(
+            bus->last_step_events_data(), kick_ev, 0u, *ecs, kBallEntityId, true);
     }
 
     // Also reserve transient point light / spotlight entities with a quick goal step warmup.
     state_goal->last_sequence = 20u;
-    (void)bus->observe_step(*state_goal, step, true);
+    const std::size_t goal_ev = bus->observe_step(*state_goal, step, true);
     ecs->sync_from_simulation(*state_goal, step.events, 1.0f / 60.0f, true);
-    ecs->apply_sim_presentation_events(
-        bus->last_step_events_data(), bus->last_step_event_count(), true);
+    ecs->apply_sim_presentation_events(bus->last_step_events_data(), goal_ev, true);
+    (void)boss_dispatcher->evaluate_events(
+        bus->last_step_events_data(), goal_ev, 0u, *ecs, kBallEntityId, true);
+    boss_dispatcher->reset();
 
     // Clear active particles & rings back to 0 count (preserving pre-reserved heap buffers)
     // so steady-state frame measurements track cleanly across 10,000 frames.
@@ -460,6 +467,8 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
         if (ev_cnt > 0u) {
             ecs->apply_sim_presentation_events(bus->last_step_events_data(), ev_cnt, true);
         }
+        (void)boss_dispatcher->evaluate_events(
+            bus->last_step_events_data(), ev_cnt, 0u, *ecs, kBallEntityId, true);
 
         RenderCommandList cmds(*scratch);
         populate_render_commands(*ecs, cmds, 256, 240);
@@ -476,7 +485,9 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
     g_track_thread_heap_allocs = false;
     const std::size_t steady_allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
     check(steady_allocs == 0u,
-        "10,000 steady-state multi-system frames perform strictly 0 heap allocations");
+        "10,000 steady-state multi-system + BossEventRuleDispatcher frames perform strictly 0 heap allocations");
+    check(boss_dispatcher->triggers_fired() >= 3000u,
+        "BossEventRuleDispatcher fires deterministically across 10,000 multi-system frames");
     check(total_commands > 200000u && ecs->budget_metrics().particle_capacity >= kMaxActivePresentationParticles,
         "10,000 multi-system frames emit full render command streams with bounded pre-reserved pools");
 

@@ -127,7 +127,7 @@ Compatible with `captain::agy::ScriptHookRegistry` (`classic_agy_script_vm.hpp`)
 6. `dusk_sunset` — Warm amber sunset ambient + 2 directional stadium floodlight cones (`dusk_sunset` weather)
 7. `night_championship` — Deep championship night ambient + 4 directional corner floodlight cones (`night_championship` weather)
 
-Each archetype includes trilingual EN / AR (RTL) / JA `BossMomentBannerText` metadata (`ar_is_rtl = true`) and is locked out unless `allow_rebirth_fx == true`. See `examples/rebirth_showcase_kit/` (`manifest.json`, `scripts.json`, `triggers.json`, `story_pack.json`, `shader_preset.json`, `shaders/night_stadium_bloom.glsl`, `rules.json`, `roster_override.json`) for a validated zero-ROM bundle showcasing `night_championship`, `stadium_snow`, `dusk_sunset`, `SpotLight2D`, and sandboxed GLSL 330 bloom.
+Each archetype includes trilingual EN / AR (RTL) / JA `BossMomentBannerText` metadata (`ar_is_rtl = true`) and is locked out unless `allow_rebirth_fx == true`. `BossEventRuleDispatcher` (`BossEventRule`: `event_kind`, `min_intensity_x100`, `cooldown_frames`, `once_per_half`, `archetype`, `weather_override`, `camera_trauma_boost`) dispatches `SimPresentationEvent` transitions directly into `BossMomentArchetype` presentations with **0** heap allocations per frame and zero triggers when `original_rules_locked == true`. See `examples/rebirth_showcase_kit/` (`manifest.json`, `scripts.json`, `triggers.json`, `story_pack.json`, `shader_preset.json`, `shaders/night_stadium_bloom.glsl`, `rules.json`, `roster_override.json`) for a validated zero-ROM bundle showcasing `night_championship`, `stadium_snow`, `dusk_sunset`, `SpotLight2D`, and sandboxed GLSL 330 bloom.
 
 ---
 
@@ -141,7 +141,7 @@ Stress/Fuzz Suite: `engine/tests/foundation_benchmark_tests.cpp`
 - **Transport**: Non-blocking TCP bound strictly to `127.0.0.1:<port>` (`INADDR_LOOPBACK`), newline-delimited (`\n`) UTF-8 JSON-RPC 2.0 objects (`kMaxSupervisoryLineBytes = 65536`, max `8` concurrent clients).
 - **Read-Only Telemetry Methods (always permitted)**:
   - `ping` -> `{"pong":true,"protocol_version":1,"original_rules_locked":<bool>}`
-  - `get_telemetry` -> snapshot containing `frame_index`, `fps`, `match_phase`, `match_phase_id`, `match_clock`, `home_goals`, `away_goals`, `original_rules_locked`, `active_backend`, `active_shader`, `arenas` (`frame_scratch`, `match_persistent`, `cached_stage_slices`), `arena_telemetry` (`scratch_peak_bytes`, `scratch_capacity_bytes`, `match_arena_used_bytes`, `match_arena_capacity_bytes`, `overflow_count`, `frame_budget_overrun_count`), `ecs` (`transforms`, `point_lights`, `spot_lights`, `emitters`, `particles`, `boss_auras`, `shockwave_rings`), `profiler` (`sim_us`, `ecs_us`, `render_us`, `audio_us`, `frame_total_us`, `avg_frame_us`, `p95_frame_us`, `frame_budget_overrun_count`, `sample_count`, `frame_history_us`), `hot_reload` (`attached`, `pack_id`, `generation`, `rollback_count`, `last_error`), `custom_shader` (`active`, `path`, `rollback_count`, `validation_ok`, `last_error`), and `recent_sim_events` (`total_emitted`, `last_step_sequence`, `last_step_count`, `counts_by_kind`, `recent`).
+  - `get_telemetry` -> snapshot containing `frame_index`, `fps`, `match_phase`, `match_phase_id`, `match_clock`, `home_goals`, `away_goals`, `original_rules_locked`, `active_backend`, `active_shader`, `arenas` (`frame_scratch`, `match_persistent`, `cached_stage_slices`), `arena_telemetry` (`scratch_peak_bytes`, `scratch_capacity_bytes`, `match_arena_used_bytes`, `match_arena_capacity_bytes`, `overflow_count`, `frame_budget_overrun_count`), `ecs` (`transforms`, `point_lights`, `spot_lights`, `emitters`, `particles`, `boss_auras`, `shockwave_rings`), `profiler` (`sim_us`, `ecs_us`, `render_us`, `audio_us`, `frame_total_us`, `avg_frame_us`, `p95_frame_us`, `frame_budget_overrun_count`, `sample_count`, `frame_history_us`), `hot_reload` (`attached`, `pack_id`, `generation`, `rollback_count`, `last_error`), `custom_shader` (`active`, `path`, `rollback_count`, `validation_ok`, `last_error`), `recent_sim_events` (`total_emitted`, `last_step_sequence`, `last_step_count`, `counts_by_kind`, `recent`), and `script_hooks` (`rules_loaded`, `triggers_fired`, `last_triggered_archetype`, `last_event_kind`).
   - `subscribe_telemetry` (`{"interval_frames": 1..600}`) -> streams `{"jsonrpc":"2.0","method":"telemetry.frame","params":{...}}` notifications with the same snapshot schema.
   - `unsubscribe_telemetry` -> stops streaming notifications.
 - **Hot-Reload Method**:
@@ -189,3 +189,13 @@ Tests: `engine/tests/sim_presentation_events_tests.cpp`
   - Detects transitions from `MatchRuntimeState` + `MatchStepResult` without mutating simulation bytes: `ball_kick`, `special_shot_launch`, `goal_scored`, `keeper_save_or_deflect`, `tackle_duel_impact`, `halftime_or_fulltime_whistle`, and `pk_shot_launch`.
   - Records pitch-to-viewport normalized `(norm_x, norm_y)`, NES `256x240` `(canvas_x, canvas_y)`, signed velocity `(vel_x, vel_y)`, `actor_id`, `team_side`, `intensity`, `source_phase_id`, and `step_sequence`.
   - Emits **zero** events and triggers **zero** ECS/light/particle/camera mutations when `original_rules_locked == true` (Classic Original).
+
+---
+
+## 8. Safe Built-In Uniforms for Sandboxed Custom `.glsl` Shaders
+
+`OpenGl33RenderBackend` exposes four read-only built-in uniforms (`glGetUniformLocation` cached at program link; safely skipped if `-1`) to sandboxed `#version 330 core` post-process fragment shaders:
+- `u_time_sec` (`float`): Monotonic presentation time in seconds (`sync_count / 60.0`).
+- `u_ball_uv` (`vec2`): Normalized OpenGL texture UV `(x / 256.0, 1.0 - y / 240.0)` matching `vTexCoord`.
+- `u_camera_shake` (`vec2`): Active horizontal/vertical camera shake offset in pixels.
+- `u_boss_intensity` (`float`, `0..1`): Normalized intensity peak of active Boss Aura / flash beats.

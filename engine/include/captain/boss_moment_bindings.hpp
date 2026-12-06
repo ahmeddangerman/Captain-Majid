@@ -5,6 +5,7 @@
 #include "captain/presentation_ecs.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
@@ -538,5 +539,193 @@ inline bool apply_boss_moment_archetype(
     }
     return true;
 }
+
+inline constexpr std::size_t kMaxBossEventRules = 16u;
+
+struct BossEventRule {
+    SimPresentationEventKind event_kind = SimPresentationEventKind::special_shot_launch;
+    std::uint16_t min_intensity_x100 = 0u;
+    std::uint32_t cooldown_frames = 0u;
+    bool once_per_half = false;
+    BossMomentArchetype archetype = BossMomentArchetype::overdrive_aura;
+    StadiumWeatherKind weather_override = StadiumWeatherKind::clear;
+    float camera_trauma_boost = 0.0f;
+    bool enabled = true;
+};
+
+struct BossScriptHooksTelemetry {
+    std::uint32_t rules_loaded = 0u;
+    std::uint64_t triggers_fired = 0u;
+    bool has_last_trigger = false;
+    BossMomentArchetype last_triggered_archetype = BossMomentArchetype::overdrive_aura;
+    SimPresentationEventKind last_event_kind = SimPresentationEventKind::ball_kick;
+};
+
+// Fixed-size POD dispatcher binding SimPresentationEvent transitions onto
+// BossMomentArchetype presentations with strictly 0 heap allocations per frame.
+class BossEventRuleDispatcher {
+public:
+    BossEventRuleDispatcher() noexcept = default;
+
+    void reset() noexcept {
+        last_fired_frame_.fill(0u);
+        fired_this_half_.fill(0u);
+        frame_counter_ = 0u;
+        triggers_fired_ = 0u;
+        last_period_bucket_ = 0u;
+        has_last_trigger_ = false;
+        last_archetype_ = BossMomentArchetype::overdrive_aura;
+        last_event_kind_ = SimPresentationEventKind::ball_kick;
+    }
+
+    void clear_rules() noexcept {
+        rules_.fill(BossEventRule{});
+        rule_count_ = 0u;
+        reset();
+    }
+
+    void reset_half_latches() noexcept {
+        fired_this_half_.fill(0u);
+    }
+
+    bool add_rule(const BossEventRule& rule) noexcept {
+        if (rule_count_ >= kMaxBossEventRules) {
+            return false;
+        }
+        rules_[rule_count_] = rule;
+        last_fired_frame_[rule_count_] = 0u;
+        fired_this_half_[rule_count_] = 0u;
+        ++rule_count_;
+        return true;
+    }
+
+    std::size_t set_rules(const BossEventRule* rules, std::size_t count) noexcept {
+        clear_rules();
+        if (!rules || count == 0u) {
+            return 0u;
+        }
+        const std::size_t limit = (std::min)(count, kMaxBossEventRules);
+        for (std::size_t i = 0u; i < limit; ++i) {
+            (void)add_rule(rules[i]);
+        }
+        return rule_count_;
+    }
+
+    void load_default_rebirth_rules() noexcept {
+        clear_rules();
+        (void)add_rule(BossEventRule{
+            SimPresentationEventKind::special_shot_launch, 100u, 12u, false,
+            BossMomentArchetype::overdrive_aura, StadiumWeatherKind::clear, 0.10f, true
+        });
+        (void)add_rule(BossEventRule{
+            SimPresentationEventKind::goal_scored, 100u, 0u, false,
+            BossMomentArchetype::floodlight_surge, StadiumWeatherKind::clear, 0.15f, true
+        });
+        (void)add_rule(BossEventRule{
+            SimPresentationEventKind::keeper_save_or_deflect, 100u, 12u, false,
+            BossMomentArchetype::keeper_iron_wall, StadiumWeatherKind::clear, 0.08f, true
+        });
+        (void)add_rule(BossEventRule{
+            SimPresentationEventKind::pk_shot_launch, 100u, 0u, false,
+            BossMomentArchetype::night_championship, StadiumWeatherKind::clear, 0.10f, true
+        });
+    }
+
+    std::size_t evaluate_events(
+        const SimPresentationEvent* events,
+        std::size_t event_count,
+        std::uint8_t period_bucket,
+        PresentationEcsWorld& ecs,
+        EntityId default_target_entity,
+        bool allow_rebirth_fx,
+        BossMomentBannerText* out_banner = nullptr) noexcept {
+        ++frame_counter_;
+        if (period_bucket != last_period_bucket_) {
+            reset_half_latches();
+            last_period_bucket_ = period_bucket;
+        }
+        // Strictly bypassed in Classic Original mode: 0 triggers fired, 0 mutations.
+        if (!allow_rebirth_fx || !events || event_count == 0u || rule_count_ == 0u) {
+            return 0u;
+        }
+
+        std::size_t triggered_this_step = 0u;
+        for (std::size_t e = 0u; e < event_count; ++e) {
+            const SimPresentationEvent& ev = events[e];
+            if (ev.kind == SimPresentationEventKind::halftime_or_fulltime_whistle) {
+                reset_half_latches();
+            }
+            const std::uint16_t intensity_x100 = sim_event_intensity_x100(ev.intensity);
+            const EntityId target_entity =
+                (ev.actor_id >= 1u && ev.actor_id <= 21u)
+                    ? (kFieldPlayerEntityBase + static_cast<EntityId>(ev.actor_id))
+                    : (default_target_entity != kInvalidEntityId ? default_target_entity : kBallEntityId);
+
+            for (std::size_t r = 0u; r < rule_count_; ++r) {
+                const BossEventRule& rule = rules_[r];
+                if (!rule.enabled || rule.event_kind != ev.kind) {
+                    continue;
+                }
+                if (intensity_x100 < rule.min_intensity_x100) {
+                    continue;
+                }
+                if (rule.once_per_half && fired_this_half_[r] != 0u) {
+                    continue;
+                }
+                if (rule.cooldown_frames > 0u &&
+                    last_fired_frame_[r] != 0u &&
+                    (frame_counter_ - last_fired_frame_[r]) < static_cast<std::uint64_t>(rule.cooldown_frames)) {
+                    continue;
+                }
+
+                if (apply_boss_moment_archetype(rule.archetype, ecs, target_entity, true, out_banner)) {
+                    if (rule.weather_override != StadiumWeatherKind::clear) {
+                        (void)ecs.apply_weather_effect(rule.weather_override, 1.0f, true);
+                    }
+                    if (rule.camera_trauma_boost > 0.0f) {
+                        CameraImpulse cam = ecs.active_camera_impulse();
+                        cam.trauma = (std::min)(1.0f, cam.trauma + rule.camera_trauma_boost);
+                        ecs.camera_impulses().upsert(kCameraEntityId, cam);
+                    }
+                    last_fired_frame_[r] = frame_counter_;
+                    if (rule.once_per_half) {
+                        fired_this_half_[r] = 1u;
+                    }
+                    ++triggers_fired_;
+                    ++triggered_this_step;
+                    has_last_trigger_ = true;
+                    last_archetype_ = rule.archetype;
+                    last_event_kind_ = ev.kind;
+                }
+            }
+        }
+        return triggered_this_step;
+    }
+
+    BossScriptHooksTelemetry telemetry() const noexcept {
+        BossScriptHooksTelemetry t{};
+        t.rules_loaded = static_cast<std::uint32_t>(rule_count_);
+        t.triggers_fired = triggers_fired_;
+        t.has_last_trigger = has_last_trigger_;
+        t.last_triggered_archetype = last_archetype_;
+        t.last_event_kind = last_event_kind_;
+        return t;
+    }
+
+    std::size_t rule_count() const noexcept { return rule_count_; }
+    std::uint64_t triggers_fired() const noexcept { return triggers_fired_; }
+
+private:
+    std::array<BossEventRule, kMaxBossEventRules> rules_{};
+    std::array<std::uint64_t, kMaxBossEventRules> last_fired_frame_{};
+    std::array<std::uint8_t, kMaxBossEventRules> fired_this_half_{};
+    std::size_t rule_count_ = 0u;
+    std::uint64_t frame_counter_ = 0u;
+    std::uint64_t triggers_fired_ = 0u;
+    std::uint8_t last_period_bucket_ = 0u;
+    bool has_last_trigger_ = false;
+    BossMomentArchetype last_archetype_ = BossMomentArchetype::overdrive_aura;
+    SimPresentationEventKind last_event_kind_ = SimPresentationEventKind::ball_kick;
+};
 
 } // namespace captain::agy
