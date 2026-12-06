@@ -179,6 +179,12 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--special-duel-matrix-batch") {
         return captain::research::run_foul_and_clock_pack_batch("specialduelmatrix", argv[2]);
     }
+    if (argc == 3 && std::string(argv[1]) == "--password-edges-batch") {
+        return captain::research::run_foul_and_clock_pack_batch("passwordedges", argv[2]);
+    }
+    if (argc == 3 && std::string(argv[1]) == "--late-whistle-batch") {
+        return captain::research::run_foul_and_clock_pack_batch("latewhistle", argv[2]);
+    }
     if (argc == 3 && std::string(argv[1]) == "--foul-region-batch") {
         return captain::research::run_foul_and_clock_pack_batch("foulregion", argv[2]);
     }

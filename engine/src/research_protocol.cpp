@@ -37,10 +37,13 @@
 #include "captain/boundary_restart_session.hpp"
 #include "captain/classic_agy_match_flow.hpp"
 #include "captain/classic_agy_match_stats.hpp"
+#include "captain/classic_agy_password.hpp"
+#include "captain/classic_original_password.hpp"
 #include "captain/field_encounter_session.hpp"
 #include "captain/flight_contact.hpp"
 #include "captain/general_pass_session.hpp"
 #include "captain/match_save.hpp"
+#include "captain/period_session.hpp"
 #include "captain/classic_direct_keeper_result.hpp"
 #include "captain/classic_direct_keeper_session.hpp"
 #include "captain/complete_prepared_shot.hpp"
@@ -2671,6 +2674,376 @@ int run_special_duel_matrix_batch(const captain::ShotContent& content) {
     return std::cin.bad() ? 1 : 0;
 }
 
+int run_password_edges_batch(const captain::ShotContent& content) {
+    (void)content;
+    std::unique_ptr<captain::ClassicOriginalPasswordContent> pwd_content;
+    std::string cached_pwd_path;
+    auto camp = std::make_unique<captain::ClassicCampaignState>();
+    auto decoded_camp = std::make_unique<captain::ClassicCampaignState>();
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        std::istringstream stream(line);
+        std::string cmd;
+        if (!(stream >> cmd)) return 1;
+        try {
+            if (cmd == "origpwd") {
+                std::string pwd_path;
+                if (!(stream >> pwd_path)) return 1;
+                if (!pwd_content || pwd_path != cached_pwd_path) {
+                    std::ifstream pf(pwd_path, std::ios::binary);
+                    if (!pf) return 2;
+                    pwd_content = std::make_unique<captain::ClassicOriginalPasswordContent>(
+                        captain::read_classic_original_password_content(pf));
+                    cached_pwd_path = pwd_path;
+                }
+                std::array<std::uint32_t, 17> v{};
+                for (std::size_t i = 0; i < v.size(); ++i) {
+                    const std::uint32_t max_v = (i >= 6u && i < 16u) ? 65535u : 255u;
+                    if (!next_number(stream, v[i], max_v)) return 1;
+                }
+                std::string extra;
+                if (stream >> extra) return 1;
+                captain::ClassicOriginalPasswordEncodeInput enc_in{};
+                enc_in.stage26 = static_cast<std::uint8_t>(v[0]);
+                enc_in.mode446 = static_cast<std::uint8_t>(v[1]);
+                enc_in.flags448 = static_cast<std::uint8_t>(v[2]);
+                enc_in.misugi44d = static_cast<std::uint8_t>(v[3]);
+                enc_in.entropy_e1_e2 = std::array<std::uint8_t, 2>{
+                    static_cast<std::uint8_t>(v[4]), static_cast<std::uint8_t>(v[5])};
+                for (std::size_t i = 0; i < 10u; ++i) {
+                    enc_in.experience[i] = static_cast<std::uint16_t>(v[6u + i]);
+                }
+                const auto syms = captain::encode_classic_original_password(enc_in, *pwd_content);
+                std::vector<std::uint8_t> vec(syms.begin(), syms.end());
+                const auto tamper_idx = v[16];
+                if (tamper_idx < 18u) {
+                    vec[tamper_idx] = static_cast<std::uint8_t>((vec[tamper_idx] + 1u) & 63u);
+                } else if (tamper_idx == 18u) {
+                    vec.pop_back();
+                } else if (tamper_idx == 19u) {
+                    vec[0] = 64u;
+                }
+                const auto dec = captain::decode_classic_original_password(vec, *pwd_content);
+                if (!dec) {
+                    std::cout << "nullopt\n";
+                } else {
+                    std::cout << static_cast<unsigned>(dec->stage26) << ' '
+                              << static_cast<unsigned>(dec->mode446) << ' '
+                              << static_cast<unsigned>(dec->flags448) << ' '
+                              << static_cast<unsigned>(dec->misugi44d) << ' '
+                              << static_cast<unsigned>(dec->experience[0]) << ' '
+                              << static_cast<unsigned>(dec->experience[9]) << '\n';
+                }
+            } else if (cmd == "origkbd") {
+                std::string pwd_path;
+                if (!(stream >> pwd_path)) return 1;
+                if (!pwd_content || pwd_path != cached_pwd_path) {
+                    std::ifstream pf(pwd_path, std::ios::binary);
+                    if (!pf) return 2;
+                    pwd_content = std::make_unique<captain::ClassicOriginalPasswordContent>(
+                        captain::read_classic_original_password_content(pf));
+                    cached_pwd_path = pwd_path;
+                }
+                std::array<std::uint32_t, 4> v{};
+                for (auto& vv : v) {
+                    if (!next_number(stream, vv)) return 1;
+                }
+                std::string extra;
+                if (stream >> extra) return 1;
+                captain::ClassicOriginalPasswordKeyboard kbd{};
+                kbd.character_cursor = static_cast<std::uint8_t>(v[0]);
+                kbd.caret = static_cast<std::uint8_t>(v[1]);
+                const auto res = captain::poll_classic_original_password_keyboard(
+                    kbd, static_cast<std::uint8_t>(v[2]), static_cast<std::uint8_t>(v[3]), *pwd_content);
+                std::cout << static_cast<unsigned>(res.operation) << ' '
+                          << static_cast<unsigned>(res.state.character_cursor) << ' '
+                          << static_cast<unsigned>(res.state.caret) << ' '
+                          << static_cast<unsigned>(res.state.symbols[kbd.caret]) << '\n';
+            } else if (cmd == "agypwd") {
+                std::array<std::uint32_t, 10> v{};
+                for (std::size_t i = 0; i < v.size(); ++i) {
+                    const std::uint32_t max_v = (i == 2u || i == 6u || i == 7u) ? 65535u : 255u;
+                    if (!next_number(stream, v[i], max_v)) return 1;
+                }
+                std::string extra;
+                if (stream >> extra) return 1;
+                *camp = captain::ClassicCampaignState{};
+                camp->current_stage = static_cast<std::uint8_t>(v[0]);
+                camp->completed = v[1] != 0u;
+                camp->total_matches_played = static_cast<std::uint16_t>(v[2]);
+                camp->retries = static_cast<std::uint8_t>(v[3]);
+                camp->player_levels[1] = static_cast<std::uint8_t>(v[4]);
+                camp->player_levels[32] = static_cast<std::uint8_t>(v[5]);
+                camp->campaign_xp[0][0] = static_cast<std::uint16_t>(v[6]);
+                camp->campaign_xp[2][0] = static_cast<std::uint16_t>(v[7]);
+                const auto total_stages = static_cast<std::uint8_t>(v[8]);
+                const auto fmt_mode = v[9];
+                auto code = captain::encode_classic_continue_password(*camp);
+                if (fmt_mode == 1u) {
+                    for (char& ch : code) {
+                        if (ch == '-') ch = ' ';
+                        else if (ch == '0') ch = 'o';
+                        else if (ch == '1') ch = 'i';
+                        else if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+                    }
+                } else if (fmt_mode == 2u) {
+                    code[0] = (code[0] == '0') ? '1' : '0';
+                } else if (fmt_mode == 3u) {
+                    code[0] = 'U';
+                } else if (fmt_mode == 4u) {
+                    // Arabic UTF-8 byte sequence inside Crockford token must reject cleanly.
+                    code.replace(0u, 1u, "\xD8\xA3");
+                } else if (fmt_mode == 5u) {
+                    // Kana UTF-8 byte sequence inside Crockford token must reject cleanly.
+                    code.replace(0u, 1u, "\xE3\x82\xA2");
+                } else if (fmt_mode == 6u) {
+                    // Flip trailing padding bit (bit 0 of final quintet).
+                    const char last = code.back();
+                    code.back() = (last == '0') ? '1' : '0';
+                }
+                *decoded_camp = captain::decode_classic_continue_password(code, total_stages);
+                std::cout << static_cast<unsigned>(decoded_camp->current_stage) << ' '
+                          << (decoded_camp->completed ? 1u : 0u) << ' '
+                          << static_cast<unsigned>(decoded_camp->retries) << ' '
+                          << static_cast<unsigned>(decoded_camp->player_levels[1]) << ' '
+                          << static_cast<unsigned>(decoded_camp->player_levels[32]) << ' '
+                          << static_cast<unsigned>(decoded_camp->campaign_xp[0][0]) << ' '
+                          << static_cast<unsigned>(decoded_camp->campaign_xp[2][0]) << '\n';
+            } else {
+                return 1;
+            }
+        } catch (const std::invalid_argument&) {
+            std::cout << "reject\n";
+        } catch (const std::out_of_range&) {
+            std::cout << "reject\n";
+        }
+    }
+    return std::cin.bad() ? 1 : 0;
+}
+
+int run_late_whistle_batch(const captain::ShotContent& content) {
+    if (!content.world_step) return 2;
+    auto session = std::make_unique<captain::PhaseSessionState>();
+    auto runtime = std::make_unique<captain::MatchRuntimeState>();
+    auto restored = std::make_unique<captain::MatchRuntimeState>();
+    const auto id = captain::match_content_identity("late-whistle-probe", std::nullopt, std::nullopt);
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        std::istringstream stream(line);
+        std::string cmd;
+        if (!(stream >> cmd)) return 1;
+        try {
+            if (cmd == "clockwhistle") {
+                std::array<std::uint32_t, 8> v{};
+                if (!read_fields(stream, v, 2)) return 1;
+                captain::MatchClockState st{};
+                st.remaining = static_cast<std::uint16_t>((v[0] & 255u) | ((v[1] & 255u) << 8u));
+                st.extra_time = static_cast<std::uint8_t>(v[2]);
+                st.flags = static_cast<std::uint8_t>(v[3]);
+                st.script_flags = static_cast<std::uint8_t>(v[4]);
+                st.ball_mode = static_cast<std::uint8_t>(v[5]);
+                const auto res = captain::advance_match_clock(
+                    st, static_cast<std::uint8_t>(v[6]), static_cast<std::uint8_t>(v[7]));
+                std::cout << static_cast<unsigned>(res.continuation) << ' '
+                          << static_cast<unsigned>(res.state.remaining) << ' '
+                          << static_cast<unsigned>(res.state.extra_time) << ' '
+                          << static_cast<unsigned>(res.state.flags) << ' '
+                          << static_cast<unsigned>(res.state.ball_mode) << ' '
+                          << static_cast<unsigned>(res.state.script_flags) << ' '
+                          << (res.request_clock_display ? 1u : 0u) << ' '
+                          << (res.request_warning_cue ? 1u : 0u) << '\n';
+            } else if (cmd == "whistlechain") {
+                std::array<std::uint32_t, 8> v{};
+                if (!read_fields(stream, v)) return 1;
+                constexpr std::array<captain::FieldSessionPhase, 10> kTermPhases{{
+                    captain::FieldSessionPhase::period_end,
+                    captain::FieldSessionPhase::keeper_area_contact_period_end,
+                    captain::FieldSessionPhase::keeper_area_prefix_period_end,
+                    captain::FieldSessionPhase::area_pass_nonterminal_period_end,
+                    captain::FieldSessionPhase::area_pass_terminal_period_end,
+                    captain::FieldSessionPhase::area_pass_capture_period_end,
+                    captain::FieldSessionPhase::area_pass_blocked_period_end,
+                    captain::FieldSessionPhase::shot_pass_period_end,
+                    captain::FieldSessionPhase::area_action4_period_end,
+                    captain::FieldSessionPhase::area_action4_restart_period_end,
+                }};
+                const auto pidx = v[0];
+                if (pidx >= kTermPhases.size() || v[1] > 3u) return 1;
+                const auto p_kind = static_cast<captain::ClassicMatchPeriod>(v[1]);
+                const auto stage = static_cast<std::uint8_t>(v[2]);
+                const auto opp_team = static_cast<std::uint8_t>(v[3]);
+                const auto open_side = static_cast<std::uint8_t>(v[4]);
+                const auto lg = static_cast<std::uint8_t>(v[5]);
+                const auto rg = static_cast<std::uint8_t>(v[6]);
+                const auto rem_clk = static_cast<std::uint8_t>(v[7]);
+
+                *session = captain::PhaseSessionState{};
+                session->phase = kTermPhases[pidx];
+                session->lifecycle = captain::ClassicMatchLifecycleContext{
+                    captain::ClassicMatchLifecycleStage::timed_match,
+                    static_cast<std::uint8_t>(v[1]), open_side, opp_team, std::nullopt};
+                session->current.clock = {rem_clk, 0u, 0u, 128u, 129u};
+                auto& f = session->current.field;
+                f.side = 11u;
+                f.ball_owner = 17u;
+                f.ball_x = 60u;
+                f.ball_y = 124u;
+                f.ball_cell = (pidx == 0u) ? captain::field_cell_at(f.ball_x, f.ball_y) : std::uint8_t{17u};
+                f.elapsed = 1u;
+                for (auto& m : f.motion) {
+                    m.x = static_cast<std::uint16_t>((60u << 8u) | 17u);
+                    m.y = static_cast<std::uint16_t>((124u << 8u) | 211u);
+                }
+                for (auto& p : f.roster) p = {2u, 0u, 400u};
+                session->score = captain::MatchScoreContext{lg, rg, static_cast<std::uint8_t>(v[1])};
+                session->action = captain::ActionContext{1u, 1u, 0u, 0u, 0u, 0u, 0u, 5u};
+                session->recovery = captain::RecoveryContext{1u, 0u, 0u, 1u, 0u, 3u};
+                session->control = captain::ControlContext{1u, 64u, 1u, 0u, 0u, 0u, 0u};
+                session->scheduling = captain::SchedulingContext{};
+                session->experience = captain::ExperienceState{};
+                session->experience->opponent_stage = stage;
+                session->experience->totals[10] = 0x0100u;
+
+                if (pidx == 1u || pidx == 2u) {
+                    session->action->action = 0u;
+                    session->action->cursor = 1u;
+                    f.selected_defenders = 1u;
+                    session->scheduling->selected_ids = {1u, 0u, 0u, 0u, 0u};
+                    session->control->facing = 0u;
+                    session->control->motion_requested = 16u;
+                    session->keeper_area = captain::KeeperAreaContext{255u};
+                    session->area_defense = captain::KeeperAreaDefenseContext{{3u, 255u, 255u, 255u}, {}, 0u, 0u};
+                    session->area_ai_target = captain::PhaseSessionState::AreaAiTarget{0u, 0u, 20u};
+                    session->area_sequence_result = 1u;
+                    session->special_move_context = captain::SpecialMoveSessionContext{};
+                    session->special_move_context->move_cost43f = std::uint16_t{20u};
+                    session->special_move_context->defense_effect445 = std::uint8_t{0u};
+                    session->special_move_context->defense_subtype43e = std::uint8_t{0u};
+                    session->keeper_menu_action = std::uint8_t{3u};
+                    if (pidx == 1u) {
+                        session->area_contact = captain::AreaContactContext{0u, 3u, 0u, 0u, 15u, 20u, 4u, 1u, 80u, 1u, false};
+                        session->special_move_context->prepared_strength32 = std::uint16_t{15u};
+                    } else {
+                        session->area_defender_cursor = 1u;
+                    }
+                } else if (pidx >= 3u && pidx <= 6u) {
+                    session->action->action = 1u;
+                    session->saved_ball_flight_flag = 1u;
+                    session->area_ai_target = captain::PhaseSessionState::AreaAiTarget{18u, f.ball_cell, 20u};
+                    session->shot_flight = captain::ShotFlightContext{4u, f.ball_cell, 255u, false};
+                    session->ball_trajectory = captain::BallTrajectoryContext{
+                        static_cast<std::uint16_t>((unsigned(f.ball_x) << 8u) | 17u),
+                        static_cast<std::uint16_t>((124u << 8u) | 211u), 0u, 0u, 3u, 1u};
+                    f.selected_defenders = (pidx == 3u || pidx == 4u) ? 1u : 0u;
+                    if (f.selected_defenders) session->scheduling->selected_ids = {1u, 0u, 0u, 0u, 0u};
+                    session->area_pass_contact = captain::AreaPassContactContext{1u, 30u};
+                    session->area_sequence_result = (pidx == 3u) ? 1u : ((pidx == 5u) ? 3u : 2u);
+                    if (pidx >= 5u) { f.side = 0u; f.ball_owner = 1u; session->recovery->ball_variant = 0u; }
+                    session->area_contact = captain::AreaContactContext{
+                        0u, 2u, 0u, 0u, 12u, 30u, 8u, 2u, 70u,
+                        static_cast<std::uint8_t>(pidx == 3u ? 1u : (pidx == 5u ? 3u : 2u)), false};
+                } else if (pidx == 7u) {
+                    f.side = 0u; f.ball_owner = 7u; f.ball_x = 180u; f.ball_y = 124u; f.ball_cell = 197u;
+                    for (auto& m : f.motion) {
+                        m.x = static_cast<std::uint16_t>((180u << 8u) | 17u);
+                        m.y = static_cast<std::uint16_t>((124u << 8u) | 211u);
+                    }
+                    session->action->action = 0u; session->action->menu_route = 0u;
+                    session->saved_ball_flight_flag = 1u;
+                    session->recovery->ball_variant = 0u; session->recovery->opposing_player = 12u;
+                    f.selected_defenders = 1u; session->scheduling->selected_ids = {12u, 0u, 0u, 0u, 0u};
+                    session->human_defense_choices = captain::HumanDefenseChoices{};
+                    session->human_defense_choices->actions = {2u, 255u, 255u, 255u, 255u};
+                    session->shot_flight = captain::ShotFlightContext{10u, f.ball_cell, 255u, true};
+                    session->ball_trajectory = captain::BallTrajectoryContext{
+                        static_cast<std::uint16_t>((180u << 8u) | 17u),
+                        static_cast<std::uint16_t>((124u << 8u) | 211u), 0u, 0u, 3u, 1u};
+                    session->area_pass_contact = captain::AreaPassContactContext{0u, 32u};
+                    session->area_sequence_result = 0u;
+                    session->area_defender_cursor = 0u;
+                    session->area_contact = captain::AreaContactContext{0u, 2u, 0u, 0u, 16u, 32u, 0u, 0u, 255u, 0u, false};
+                } else if (pidx == 8u || pidx == 9u) {
+                    session->action->action = 4u;
+                    session->action->menu_route = (pidx == 8u) ? 1u : 3u;
+                    session->recovery->ball_variant = 0u;
+                    session->area_defense = captain::KeeperAreaDefenseContext{};
+                    session->area_ai_target = captain::PhaseSessionState::AreaAiTarget{};
+                    session->special_move_context = captain::SpecialMoveSessionContext{};
+                    session->special_move_context->story_stage2b = opp_team;
+                    if (pidx == 9u) {
+                        f.ball_owner = 14u; f.elapsed = 19u; session->recovery->opposing_player = 0u;
+                        f.selected_defenders = 1u; session->scheduling->selected_ids = {0u, 0u, 0u, 0u, 0u};
+                        session->area_sequence_result = 1u;
+                        session->area_contact = captain::AreaContactContext{0u, 6u, 0u, 0u, 15u, 20u, 4u, 1u, 90u, 1u, false};
+                        session->area_action4_restart = captain::AreaAction4RestartContext{1u, 0u, 6u};
+                        session->area_action4_restart_power = captain::AreaAction4RestartPowerContext{20u, 21u};
+                    }
+                }
+
+                captain::ClassicOriginalPeriodContext orig{};
+                orig.stage = stage;
+                orig.opponent_team = opp_team;
+                orig.opening_kickoff_side = open_side;
+                captain::ClassicPeriodSessionInput ctx{p_kind, orig, std::nullopt, std::uint16_t{0x2468u}};
+                ctx.kickoff_field_task_held1c = std::uint8_t{0u};
+
+                auto step1 = captain::transition_classic_period_session(
+                    *session, captain::ClassicPeriodEvent::tick, {},
+                    content.field_players, content.goalkeepers, &*content.world_step);
+                auto step2 = captain::transition_classic_period_session(
+                    step1.state, captain::ClassicPeriodEvent::presentation_complete, {},
+                    content.field_players, content.goalkeepers, &*content.world_step);
+                auto step3 = captain::transition_classic_period_session(
+                    step2.state, captain::ClassicPeriodEvent::presentation_complete, ctx,
+                    content.field_players, content.goalkeepers, &*content.world_step);
+
+                unsigned act = step3.resolution ? static_cast<unsigned>(step3.resolution->action) : 255u;
+                unsigned nxt_per = (step3.resolution && step3.resolution->next_period)
+                    ? static_cast<unsigned>(*step3.resolution->next_period) : 255u;
+                unsigned nxt_clk = step3.resolution ? static_cast<unsigned>(step3.resolution->next_clock_remaining) : 0u;
+                unsigned kick_s = step3.resolution ? static_cast<unsigned>(step3.resolution->next_kickoff_side) : 255u;
+                unsigned res_rt = (step3.resolution && step3.resolution->result_route)
+                    ? static_cast<unsigned>(*step3.resolution->result_route) : 255u;
+                unsigned final_phase = static_cast<unsigned>(step3.state.phase);
+                if (step3.state.phase == captain::FieldSessionPhase::observed_interval_stamina) {
+                    auto step4 = captain::transition_classic_period_session(
+                        step3.state, captain::ClassicPeriodEvent::presentation_complete, ctx,
+                        content.field_players, content.goalkeepers, &*content.world_step);
+                    auto step5 = captain::transition_classic_period_session(
+                        step4.state, captain::ClassicPeriodEvent::presentation_complete, ctx,
+                        content.field_players, content.goalkeepers, &*content.world_step);
+                    final_phase = static_cast<unsigned>(step5.state.phase);
+                    *runtime = captain::MatchRuntimeState{};
+                    runtime->session = std::move(step5.state);
+                    if (runtime->session.keeper_menu_action) {
+                        runtime->retained_defense_action = *runtime->session.keeper_menu_action;
+                    }
+                    std::ostringstream out1(std::ios::binary);
+                    captain::write_match_save(out1, *runtime, id);
+                    std::istringstream in1(out1.str(), std::ios::binary);
+                    *restored = captain::load_match_save(in1, id);
+                    std::ostringstream out2(std::ios::binary);
+                    captain::write_match_save(out2, *restored, id);
+                    if (out1.str() != out2.str()) return 1;
+                }
+                std::cout << final_phase << ' '
+                          << act << ' '
+                          << nxt_per << ' '
+                          << nxt_clk << ' '
+                          << kick_s << ' '
+                          << res_rt << '\n';
+            } else {
+                return 1;
+            }
+        } catch (const std::invalid_argument&) {
+            std::cout << "reject\n";
+        } catch (const std::out_of_range&) {
+            std::cout << "reject\n";
+        }
+    }
+    return std::cin.bad() ? 1 : 0;
+}
+
 int run_foul_and_clock_pack_batch(const char* mode, const char* pack_path) {
     if (!mode || !pack_path) return 2;
     const std::string mode_str(mode);
@@ -3580,6 +3953,8 @@ int run_foul_and_clock_pack_batch(const char* mode, const char* pack_path) {
     if (mode_str == "onetwointercept") return run_onetwo_intercept_batch(*content);
     if (mode_str == "halftimetactics") return run_halftime_tactics_batch(*content);
     if (mode_str == "specialduelmatrix") return run_special_duel_matrix_batch(*content);
+    if (mode_str == "passwordedges") return run_password_edges_batch(*content);
+    if (mode_str == "latewhistle") return run_late_whistle_batch(*content);
     return 2;
 }
 }
