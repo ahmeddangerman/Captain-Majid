@@ -709,19 +709,232 @@ void test_shot_archetypes_and_keeper_reaction_director() {
           "export_choreography_script_json emits expected deterministic schema");
 }
 
+void test_pk_ceremony_curves_and_replay_seek() {
+    check(std::string_view(classic_choreo_pk_step_name(ClassicChoreoPkStep::pk_runup)) == "pk_runup" &&
+              std::string_view(classic_choreo_pk_step_name(ClassicChoreoPkStep::pk_kick)) == "pk_kick" &&
+              std::string_view(classic_choreo_pk_step_name(ClassicChoreoPkStep::pk_keeper_dive)) == "pk_keeper_dive" &&
+              std::string_view(classic_choreo_pk_step_name(ClassicChoreoPkStep::pk_goal_celebration)) == "pk_goal_celebration" &&
+              std::string_view(classic_choreo_pk_step_name(ClassicChoreoPkStep::pk_save_relief)) == "pk_save_relief",
+          "PK step names match");
+    check(std::string_view(classic_choreo_pk_outcome_name(ClassicChoreoPkOutcome::goal_scored)) == "goal_scored" &&
+              std::string_view(classic_choreo_pk_outcome_name(ClassicChoreoPkOutcome::keeper_save)) == "keeper_save" &&
+              std::string_view(classic_choreo_pk_outcome_name(ClassicChoreoPkOutcome::post_miss)) == "post_miss",
+          "PK outcome names match");
+    check(std::string_view(classic_choreo_ceremony_kind_name(ClassicChoreoCeremonyKind::kickoff_whistle)) == "kickoff_whistle" &&
+              std::string_view(classic_choreo_ceremony_kind_name(ClassicChoreoCeremonyKind::halftime_whistle)) == "halftime_whistle" &&
+              std::string_view(classic_choreo_ceremony_kind_name(ClassicChoreoCeremonyKind::extra_time_banner)) == "extra_time_banner" &&
+              std::string_view(classic_choreo_ceremony_kind_name(ClassicChoreoCeremonyKind::trophy_lift)) == "trophy_lift",
+          "ceremony kind names match");
+
+    ScopedZeroAllocGuard zero_allocs;
+
+    // 1. PK shootout chains + net-ripple & post-clang curves.
+    const std::array<ClassicChoreoPkOutcome, 3> outcomes = {{
+        ClassicChoreoPkOutcome::goal_scored,
+        ClassicChoreoPkOutcome::keeper_save,
+        ClassicChoreoPkOutcome::post_miss,
+    }};
+    for (const auto outcome : outcomes) {
+        ClassicChoreoPkInput pk_in{};
+        pk_in.outcome = outcome;
+        pk_in.shot_archetype = ClassicChoreoShotArchetype::drive;
+        pk_in.kicker_actor_id = 10u;
+        pk_in.keeper_actor_id = 1u;
+        pk_in.kick_direction = 2u;
+        pk_in.keeper_direction = 0u;
+        pk_in.intensity = 1.2f;
+
+        ClassicChoreoDirectorPlan pk_plan{};
+        check(classic_choreo_build_pk_plan(pk_in, pk_plan) == ClassicChoreoStatus::ok,
+              "build_pk_plan succeeds");
+        check(pk_plan.command_count == 4u, "PK plan has 4 chained steps");
+
+        ClassicChoreographyState st{};
+        classic_choreo_reset(st);
+        check(classic_choreo_apply_director_plan(st, pk_plan) == ClassicChoreoStatus::ok,
+              "apply PK plan");
+
+        bool saw_net = false;
+        bool saw_post = false;
+        bool saw_catch = false;
+        for (int f = 0; f < 130; ++f) {
+            const auto curve = classic_choreo_evaluate_net_and_post_curve(st);
+            check(curve.net_ripple_norm >= 0.0f && curve.net_ripple_norm <= 1.0f &&
+                      curve.net_wave_signed >= -1.0f && curve.net_wave_signed <= 1.0f &&
+                      curve.post_clang_disp_x >= -1.0f && curve.post_clang_disp_x <= 1.0f &&
+                      curve.post_clang_disp_y >= -1.0f && curve.post_clang_disp_y <= 1.0f &&
+                      curve.zone_phase < 8u && curve.vibration_cycle < 8u,
+                  "net/post curves remain normalized within bounds");
+            if (curve.net_active && curve.net_ripple_norm > 0.01f) {
+                saw_net = true;
+            }
+            if (curve.post_clang_active &&
+                (std::fabs(curve.post_clang_disp_x) > 0.01f ||
+                 std::fabs(curve.post_clang_disp_y) > 0.01f)) {
+                saw_post = true;
+            }
+            if (st.active_beat == ClassicChoreoBeatKind::keeper_catch) {
+                saw_catch = true;
+            }
+            check(classic_choreo_advance_frame(st, 1u) == ClassicChoreoStatus::ok,
+                  "advance PK frame");
+            if (st.active_beat == ClassicChoreoBeatKind::none) {
+                break;
+            }
+        }
+        if (outcome == ClassicChoreoPkOutcome::goal_scored) {
+            check(saw_net, "PK goal_scored exercises normalized net_ripple wave");
+        } else if (outcome == ClassicChoreoPkOutcome::post_miss) {
+            check(saw_post && saw_catch, "PK post_miss exercises post_clang curve and save relief");
+        } else {
+            check(saw_catch, "PK keeper_save reaches pk_save_relief");
+        }
+    }
+
+    // 2. Match-boundary ceremony chains.
+    const std::array<ClassicChoreoCeremonyKind, 4> ceremonies = {{
+        ClassicChoreoCeremonyKind::kickoff_whistle,
+        ClassicChoreoCeremonyKind::halftime_whistle,
+        ClassicChoreoCeremonyKind::extra_time_banner,
+        ClassicChoreoCeremonyKind::trophy_lift,
+    }};
+    for (const auto cer : ceremonies) {
+        ClassicChoreoCeremonyInput c_in{};
+        c_in.ceremony = cer;
+        c_in.home_stamina_pct = 35u;
+        ClassicChoreoDirectorPlan c_plan{};
+        check(classic_choreo_build_ceremony_plan(c_in, c_plan) == ClassicChoreoStatus::ok,
+              "build_ceremony_plan succeeds");
+        check(c_plan.command_count >= 1u, "ceremony plan non-empty");
+    }
+
+    // Atomic validation for PK & ceremony builders.
+    {
+        ClassicChoreoDirectorPlan guard_plan{};
+        ClassicChoreoPkInput bad_pk{};
+        bad_pk.kick_direction = 3u;
+        const ClassicChoreoDirectorPlan before = guard_plan;
+        check(classic_choreo_build_pk_plan(bad_pk, guard_plan) == ClassicChoreoStatus::out_of_bounds,
+              "reject invalid PK kick_direction");
+        check(std::memcmp(&before, &guard_plan, sizeof(ClassicChoreoDirectorPlan)) == 0,
+              "failed PK plan leaves out_plan unchanged");
+
+        ClassicChoreoCeremonyInput bad_cer{};
+        bad_cer.ceremony = static_cast<ClassicChoreoCeremonyKind>(9u);
+        check(classic_choreo_build_ceremony_plan(bad_cer, guard_plan) == ClassicChoreoStatus::invalid_enum,
+              "reject invalid ceremony enum");
+        check(std::memcmp(&before, &guard_plan, sizeof(ClassicChoreoDirectorPlan)) == 0,
+              "failed ceremony plan leaves out_plan unchanged");
+    }
+
+    // 3. Keyframed Beat History Ring & bit-identical Forward/Backward Seek.
+    ClassicChoreographyState state{};
+    classic_choreo_reset(state);
+    ClassicChoreoHistoryRing ring{};
+    classic_choreo_history_init(ring, state);
+
+    std::array<std::uint64_t, 128> expected_digests{};
+
+    ClassicChoreoCeremonyInput ko{};
+    ko.ceremony = ClassicChoreoCeremonyKind::kickoff_whistle;
+    ClassicChoreoDirectorPlan ko_plan{};
+    check(classic_choreo_build_ceremony_plan(ko, ko_plan) == ClassicChoreoStatus::ok,
+          "build kickoff ceremony for history");
+    check(classic_choreo_history_trigger_plan(state, ring, ko_plan) == ClassicChoreoStatus::ok,
+          "history trigger kickoff plan");
+    expected_digests[0] = classic_choreography_state_digest(state);
+
+    for (std::uint32_t t = 1u; t <= 45u; ++t) {
+        check(classic_choreo_history_advance(state, ring, 1u) == ClassicChoreoStatus::ok,
+              "history advance phase 1");
+        if (t == 45u) {
+            ClassicChoreoPkInput pk{};
+            pk.outcome = ClassicChoreoPkOutcome::goal_scored;
+            pk.shot_archetype = ClassicChoreoShotArchetype::tiger;
+            ClassicChoreoDirectorPlan pk_plan{};
+            check(classic_choreo_build_pk_plan(pk, pk_plan) == ClassicChoreoStatus::ok,
+                  "build PK goal plan for history");
+            check(classic_choreo_history_trigger_plan(state, ring, pk_plan) == ClassicChoreoStatus::ok,
+                  "history trigger PK plan");
+        }
+        expected_digests[t] = classic_choreography_state_digest(state);
+    }
+
+    for (std::uint32_t t = 46u; t <= 115u; ++t) {
+        check(classic_choreo_history_advance(state, ring, 1u) == ClassicChoreoStatus::ok,
+              "history advance phase 2");
+        if (t == 60u) {
+            check(classic_choreo_history_set_speed_mode(state, ring, ClassicChoreoSpeedMode::fast_2x) ==
+                      ClassicChoreoStatus::ok,
+                  "history speed change");
+        }
+        expected_digests[t] = classic_choreography_state_digest(state);
+    }
+
+    // Scrub backward and forward across every single recorded tick!
+    ClassicChoreographyState scrubbed{};
+    for (int t = 115; t >= 0; --t) {
+        check(classic_choreo_seek_frame(scrubbed, ring, static_cast<std::uint32_t>(t)) ==
+                  ClassicChoreoStatus::ok,
+              "backward seek succeeds");
+        check(classic_choreography_state_digest(scrubbed) == expected_digests[static_cast<std::size_t>(t)],
+              "backward seek produces bit-identical state digest");
+    }
+    for (std::uint32_t t = 0u; t <= 115u; t += 7u) {
+        check(classic_choreo_seek_frame(scrubbed, ring, t) == ClassicChoreoStatus::ok,
+              "forward seek succeeds");
+        check(classic_choreography_state_digest(scrubbed) == expected_digests[t],
+              "forward seek produces bit-identical state digest");
+    }
+
+    // Atomic out-of-bounds seek rejection.
+    {
+        const ClassicChoreographyState snap = scrubbed;
+        check(classic_choreo_seek_frame(scrubbed, ring, 999u) == ClassicChoreoStatus::out_of_bounds,
+              "reject seek past latest_tick");
+        check(std::memcmp(&snap, &scrubbed, sizeof(ClassicChoreographyState)) == 0,
+              "failed seek leaves state byte-for-byte unchanged");
+    }
+
+    // Ring wrap stress (> kClassicChoreoHistoryCapacity = 16 events).
+    ClassicChoreoCommand step_cmd = make_valid_cmd(
+        ClassicChoreoBeatKind::dribble_stride,
+        ClassicChoreoMatchPhaseCategory::field_dribble);
+    for (std::uint32_t w = 0u; w < 24u; ++w) {
+        check(classic_choreo_history_trigger(state, ring, step_cmd) == ClassicChoreoStatus::ok,
+              "ring wrap trigger");
+        check(classic_choreo_history_advance(state, ring, 3u) == ClassicChoreoStatus::ok,
+              "ring wrap advance");
+    }
+    const std::uint64_t wrapped_live_digest = classic_choreography_state_digest(state);
+    ClassicChoreographyState wrapped_seek{};
+    check(classic_choreo_seek_frame(wrapped_seek, ring, ring.latest_tick) == ClassicChoreoStatus::ok &&
+              classic_choreography_state_digest(wrapped_seek) == wrapped_live_digest,
+          "ring wrap seek to latest_tick matches live digest bit-identically");
+
+    check(zero_allocs.count() == 0u,
+          "PK, ceremony, net/post curves, history ring, and seek perform 0 heap allocations");
+}
+
 } // namespace
 
 int main() {
-    test_key_mappings_and_beat_table();
-    test_dribble_stride_and_duel_clash();
-    test_special_shot_chain_and_keeper_outcomes_and_net_ripple();
-    test_kickoff_halftime_ft_pk_banners_and_speeds();
-    test_atomic_validation_and_bounds();
-    test_deterministic_digests_and_zero_alloc_steady_state();
-    test_shot_archetypes_and_keeper_reaction_director();
+    try {
+        test_key_mappings_and_beat_table();
+        test_dribble_stride_and_duel_clash();
+        test_special_shot_chain_and_keeper_outcomes_and_net_ripple();
+        test_kickoff_halftime_ft_pk_banners_and_speeds();
+        test_atomic_validation_and_bounds();
+        test_deterministic_digests_and_zero_alloc_steady_state();
+        test_shot_archetypes_and_keeper_reaction_director();
+        test_pk_ceremony_curves_and_replay_seek();
 
-    std::cout << "[PASS] classic_cinematic_choreography_tests checks=" << g_checks
-              << " allocs=" << g_tracked_heap_allocs.load(std::memory_order_relaxed)
-              << "\n";
-    return 0;
+        std::cout << "[PASS] classic_cinematic_choreography_tests checks=" << g_checks
+                  << " allocs=" << g_tracked_heap_allocs.load(std::memory_order_relaxed)
+                  << "\n";
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << "[FAIL] " << e.what() << "\n";
+        return 1;
+    }
 }

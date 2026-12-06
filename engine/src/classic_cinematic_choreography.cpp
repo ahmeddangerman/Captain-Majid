@@ -2062,4 +2062,607 @@ std::string export_choreography_script_json(const ClassicChoreoDirectorPlan& pla
     return {};
 }
 
+// ---------------------------------------------------------------------------
+// Wave 3: Penalty Shootout, Match Ceremony, Net/Post Curves & Replay Seek Ring
+// ---------------------------------------------------------------------------
+
+namespace {
+
+bool validate_history_ring(const ClassicChoreoHistoryRing& ring) noexcept {
+    if (!validate_state_integrity(ring.anchor_state)) {
+        return false;
+    }
+    if (ring.head >= kClassicChoreoHistoryCapacity ||
+        ring.count > kClassicChoreoHistoryCapacity) {
+        return false;
+    }
+    if (ring.anchor_tick != ring.anchor_state.total_ticks ||
+        ring.latest_tick < ring.anchor_tick) {
+        return false;
+    }
+    std::uint32_t prev_tick = ring.anchor_tick;
+    for (std::size_t i = 0u; i < ring.count; ++i) {
+        const std::size_t idx = (static_cast<std::size_t>(ring.head) + i) % kClassicChoreoHistoryCapacity;
+        const ClassicChoreoHistoryEvent& ev = ring.events[idx];
+        if (ev.tick < prev_tick || ev.tick > ring.latest_tick) {
+            return false;
+        }
+        if (static_cast<std::size_t>(ev.kind) > static_cast<std::size_t>(ClassicChoreoHistoryEventKind::skip_active)) {
+            return false;
+        }
+        prev_tick = ev.tick;
+    }
+    return true;
+}
+
+ClassicChoreoStatus advance_state_by_u32(
+    ClassicChoreographyState& state,
+    std::uint32_t delta) noexcept {
+    while (delta > 0u) {
+        const std::uint16_t chunk = static_cast<std::uint16_t>(
+            std::min<std::uint32_t>(delta, kClassicChoreoMaxDurationFrames));
+        const ClassicChoreoStatus st = classic_choreo_advance_frame(state, chunk);
+        if (st != ClassicChoreoStatus::ok) {
+            return st;
+        }
+        delta -= chunk;
+    }
+    return ClassicChoreoStatus::ok;
+}
+
+ClassicChoreoStatus apply_history_event(
+    ClassicChoreographyState& state,
+    const ClassicChoreoHistoryEvent& ev) noexcept {
+    switch (ev.kind) {
+    case ClassicChoreoHistoryEventKind::trigger:
+        return classic_choreo_trigger(state, ev.cmd);
+    case ClassicChoreoHistoryEventKind::enqueue:
+        return classic_choreo_enqueue(state, ev.cmd);
+    case ClassicChoreoHistoryEventKind::speed_mode:
+        return classic_choreo_set_speed_mode(state, ev.speed_mode);
+    case ClassicChoreoHistoryEventKind::skip_active:
+        return classic_choreo_skip_active(state);
+    }
+    return ClassicChoreoStatus::invalid_enum;
+}
+
+void push_history_event_internal(
+    ClassicChoreoHistoryRing& ring,
+    const ClassicChoreoHistoryEvent& ev) noexcept {
+    if (ring.count >= kClassicChoreoHistoryCapacity) {
+        const ClassicChoreoHistoryEvent oldest = ring.events[ring.head];
+        if (oldest.tick > ring.anchor_tick) {
+            (void)advance_state_by_u32(ring.anchor_state, oldest.tick - ring.anchor_tick);
+        }
+        (void)apply_history_event(ring.anchor_state, oldest);
+        ring.anchor_tick = ring.anchor_state.total_ticks;
+        ring.head = static_cast<std::uint8_t>((ring.head + 1u) % kClassicChoreoHistoryCapacity);
+        ring.count = static_cast<std::uint8_t>(ring.count - 1u);
+    }
+    const std::size_t tail =
+        (static_cast<std::size_t>(ring.head) + ring.count) % kClassicChoreoHistoryCapacity;
+    ring.events[tail] = ev;
+    ring.count = static_cast<std::uint8_t>(ring.count + 1u);
+    if (ev.tick > ring.latest_tick) {
+        ring.latest_tick = ev.tick;
+    }
+}
+
+} // namespace
+
+const char* classic_choreo_pk_step_name(ClassicChoreoPkStep step) noexcept {
+    switch (step) {
+    case ClassicChoreoPkStep::pk_runup: return "pk_runup";
+    case ClassicChoreoPkStep::pk_kick: return "pk_kick";
+    case ClassicChoreoPkStep::pk_keeper_dive: return "pk_keeper_dive";
+    case ClassicChoreoPkStep::pk_goal_celebration: return "pk_goal_celebration";
+    case ClassicChoreoPkStep::pk_save_relief: return "pk_save_relief";
+    }
+    return "unknown";
+}
+
+const char* classic_choreo_pk_outcome_name(ClassicChoreoPkOutcome outcome) noexcept {
+    switch (outcome) {
+    case ClassicChoreoPkOutcome::goal_scored: return "goal_scored";
+    case ClassicChoreoPkOutcome::keeper_save: return "keeper_save";
+    case ClassicChoreoPkOutcome::post_miss: return "post_miss";
+    }
+    return "unknown";
+}
+
+const char* classic_choreo_ceremony_kind_name(ClassicChoreoCeremonyKind kind) noexcept {
+    switch (kind) {
+    case ClassicChoreoCeremonyKind::kickoff_whistle: return "kickoff_whistle";
+    case ClassicChoreoCeremonyKind::halftime_whistle: return "halftime_whistle";
+    case ClassicChoreoCeremonyKind::extra_time_banner: return "extra_time_banner";
+    case ClassicChoreoCeremonyKind::trophy_lift: return "trophy_lift";
+    }
+    return "unknown";
+}
+
+ClassicChoreoStatus validate_classic_choreo_pk_input(
+    const ClassicChoreoPkInput& input) noexcept {
+    if (static_cast<std::size_t>(input.outcome) >= kClassicChoreoPkOutcomeCount ||
+        static_cast<std::size_t>(input.shot_archetype) >= kClassicChoreoShotArchetypeCount) {
+        return ClassicChoreoStatus::invalid_enum;
+    }
+    if (input.kicker_team_id >= kClassicChoreoMaxTeamCount ||
+        input.keeper_team_id >= kClassicChoreoMaxTeamCount ||
+        input.kicker_stamina_pct > kClassicChoreoMaxStaminaPct ||
+        input.keeper_stamina_pct > kClassicChoreoMaxStaminaPct ||
+        input.kick_direction > 2u ||
+        input.keeper_direction > 2u) {
+        return ClassicChoreoStatus::out_of_bounds;
+    }
+    if (!std::isfinite(input.intensity)) {
+        return ClassicChoreoStatus::non_finite_value;
+    }
+    if (input.intensity < 0.0f || input.intensity > kClassicChoreoMaxIntensity) {
+        return ClassicChoreoStatus::out_of_bounds;
+    }
+    return ClassicChoreoStatus::ok;
+}
+
+ClassicChoreoStatus validate_classic_choreo_ceremony_input(
+    const ClassicChoreoCeremonyInput& input) noexcept {
+    if (static_cast<std::size_t>(input.ceremony) >= kClassicChoreoCeremonyKindCount) {
+        return ClassicChoreoStatus::invalid_enum;
+    }
+    if (input.home_team_id >= kClassicChoreoMaxTeamCount ||
+        input.away_team_id >= kClassicChoreoMaxTeamCount ||
+        input.home_stamina_pct > kClassicChoreoMaxStaminaPct ||
+        input.away_stamina_pct > kClassicChoreoMaxStaminaPct) {
+        return ClassicChoreoStatus::out_of_bounds;
+    }
+    if (!std::isfinite(input.intensity)) {
+        return ClassicChoreoStatus::non_finite_value;
+    }
+    if (input.intensity < 0.0f || input.intensity > kClassicChoreoMaxIntensity) {
+        return ClassicChoreoStatus::out_of_bounds;
+    }
+    return ClassicChoreoStatus::ok;
+}
+
+ClassicChoreoStatus classic_choreo_build_pk_plan(
+    const ClassicChoreoPkInput& input,
+    ClassicChoreoDirectorPlan& out_plan) noexcept {
+    const ClassicChoreoStatus st = validate_classic_choreo_pk_input(input);
+    if (st != ClassicChoreoStatus::ok) {
+        return st;
+    }
+
+    const ClassicChoreoShotArchetypeSpec& shot_spec =
+        classic_choreo_shot_archetype_spec(input.shot_archetype);
+    const float effective_intensity = clamp_f(
+        input.intensity * shot_spec.intensity_scale,
+        0.0f,
+        kClassicChoreoMaxIntensity);
+
+    ClassicChoreoDirectorInput base_in{};
+    base_in.shot_archetype = input.shot_archetype;
+    base_in.keeper_reaction = (input.outcome == ClassicChoreoPkOutcome::goal_scored)
+        ? ClassicChoreoKeeperReaction::blow_away_net
+        : (input.outcome == ClassicChoreoPkOutcome::post_miss
+               ? ClassicChoreoKeeperReaction::post_ricochet
+               : ClassicChoreoKeeperReaction::catch_clean);
+    base_in.phase_category = ClassicChoreoMatchPhaseCategory::penalty_kick;
+    base_in.attacker_actor_id = input.kicker_actor_id;
+    base_in.defender_actor_id = input.keeper_actor_id;
+    base_in.attacker_team_id = input.kicker_team_id;
+    base_in.defender_team_id = input.keeper_team_id;
+    base_in.attacker_stamina_pct = input.kicker_stamina_pct;
+    base_in.defender_stamina_pct = input.keeper_stamina_pct;
+    base_in.flags = static_cast<std::uint8_t>(
+        input.flags & (kClassicChoreoCmdFlagPrimaryHome |
+                       kClassicChoreoCmdFlagPrimaryFacingLeft |
+                       kClassicChoreoCmdFlagRtlLayout));
+    base_in.origin_x_px = 128.0f;
+    base_in.origin_y_px = 104.0f;
+    const float kick_dx = (input.kick_direction == 0u) ? -1.2f : (input.kick_direction == 2u ? 1.2f : 0.0f);
+    base_in.velocity_x = kick_dx;
+    base_in.velocity_y = -1.6f;
+    base_in.intensity = effective_intensity;
+
+    ClassicChoreoDirectorPlan built{};
+    built.shot_archetype = input.shot_archetype;
+    built.keeper_reaction = base_in.keeper_reaction;
+    built.initial_framing = build_framing_for_input(base_in, shot_spec);
+
+    std::size_t idx = 0u;
+    auto push_cmd = [&](const ClassicChoreoCommand& cmd) noexcept {
+        if (idx < built.commands.size()) {
+            built.commands[idx++] = cmd;
+        }
+    };
+
+    // 1. pk_runup
+    push_cmd(make_director_beat_cmd(
+        base_in, shot_spec, ClassicChoreoBeatKind::pk_beat,
+        ClassicChoreoMatchPhaseCategory::penalty_kick, 22u,
+        128.0f, 108.0f, 0.0f, -0.35f, effective_intensity, true,
+        ClassicChoreoSpriteClip::run, ClassicChoreoSpriteClip::idle,
+        ClassicChoreoPortraitExpression::determined, ClassicChoreoPortraitExpression::determined));
+
+    // 2. pk_kick
+    push_cmd(make_director_beat_cmd(
+        base_in, shot_spec, ClassicChoreoBeatKind::special_shot_launch,
+        ClassicChoreoMatchPhaseCategory::shot_windup, shot_spec.launch_frames,
+        128.0f, 100.0f, kick_dx, -1.6f, effective_intensity, true,
+        ClassicChoreoSpriteClip::shoot, ClassicChoreoSpriteClip::block,
+        ClassicChoreoPortraitExpression::shouting, ClassicChoreoPortraitExpression::shocked));
+
+    // 3. pk_keeper_dive (or post_clang for post_miss)
+    const float goal_x = clamp_f(128.0f + kick_dx * 16.0f, 0.0f, kClassicChoreoPitchWidthPx);
+    if (input.outcome == ClassicChoreoPkOutcome::post_miss) {
+        push_cmd(make_director_beat_cmd(
+            base_in, shot_spec, ClassicChoreoBeatKind::special_shot_impact,
+            ClassicChoreoMatchPhaseCategory::shot_impact, 20u,
+            goal_x, 82.0f, -kick_dx * 0.5f, 0.6f, effective_intensity, true,
+            ClassicChoreoSpriteClip::shoot, ClassicChoreoSpriteClip::block,
+            ClassicChoreoPortraitExpression::shocked, ClassicChoreoPortraitExpression::determined));
+        // 4. pk_save_relief (keeper relief after post clang)
+        push_cmd(make_director_beat_cmd(
+            base_in, shot_spec, ClassicChoreoBeatKind::keeper_catch,
+            ClassicChoreoMatchPhaseCategory::penalty_kick, 22u,
+            goal_x, 82.0f, 0.0f, 0.0f, effective_intensity, true,
+            ClassicChoreoSpriteClip::stunned, ClassicChoreoSpriteClip::celebrate,
+            ClassicChoreoPortraitExpression::exhausted, ClassicChoreoPortraitExpression::smiling));
+    } else if (input.outcome == ClassicChoreoPkOutcome::goal_scored) {
+        push_cmd(make_director_beat_cmd(
+            base_in, shot_spec, ClassicChoreoBeatKind::keeper_dive,
+            ClassicChoreoMatchPhaseCategory::penalty_kick, 20u,
+            goal_x, 82.0f, 0.0f, 0.0f, effective_intensity, true,
+            ClassicChoreoSpriteClip::block, ClassicChoreoSpriteClip::shoot,
+            ClassicChoreoPortraitExpression::shocked, ClassicChoreoPortraitExpression::shouting));
+        // 4. pk_goal_celebration (net_ripple)
+        push_cmd(make_director_beat_cmd(
+            base_in, shot_spec, ClassicChoreoBeatKind::net_ripple,
+            ClassicChoreoMatchPhaseCategory::penalty_kick, 30u,
+            goal_x, 80.0f, 0.0f, 0.0f, effective_intensity, true,
+            ClassicChoreoSpriteClip::celebrate, ClassicChoreoSpriteClip::stunned,
+            ClassicChoreoPortraitExpression::smiling, ClassicChoreoPortraitExpression::exhausted));
+    } else {
+        push_cmd(make_director_beat_cmd(
+            base_in, shot_spec, ClassicChoreoBeatKind::keeper_dive,
+            ClassicChoreoMatchPhaseCategory::penalty_kick, 20u,
+            goal_x, 82.0f, 0.0f, 0.0f, effective_intensity, true,
+            ClassicChoreoSpriteClip::block, ClassicChoreoSpriteClip::shoot,
+            ClassicChoreoPortraitExpression::shouting, ClassicChoreoPortraitExpression::determined));
+        // 4. pk_save_relief
+        push_cmd(make_director_beat_cmd(
+            base_in, shot_spec, ClassicChoreoBeatKind::keeper_catch,
+            ClassicChoreoMatchPhaseCategory::penalty_kick, 24u,
+            goal_x, 82.0f, 0.0f, 0.0f, effective_intensity, true,
+            ClassicChoreoSpriteClip::intercept, ClassicChoreoSpriteClip::stunned,
+            ClassicChoreoPortraitExpression::smiling, ClassicChoreoPortraitExpression::exhausted));
+    }
+
+    built.command_count = static_cast<std::uint8_t>(idx);
+    out_plan = built;
+    return ClassicChoreoStatus::ok;
+}
+
+ClassicChoreoStatus classic_choreo_build_ceremony_plan(
+    const ClassicChoreoCeremonyInput& input,
+    ClassicChoreoDirectorPlan& out_plan) noexcept {
+    const ClassicChoreoStatus st = validate_classic_choreo_ceremony_input(input);
+    if (st != ClassicChoreoStatus::ok) {
+        return st;
+    }
+
+    const ClassicChoreoShotArchetypeSpec& base_spec =
+        classic_choreo_shot_archetype_spec(ClassicChoreoShotArchetype::ordinary);
+
+    ClassicChoreoDirectorInput base_in{};
+    base_in.shot_archetype = ClassicChoreoShotArchetype::ordinary;
+    base_in.keeper_reaction = ClassicChoreoKeeperReaction::catch_clean;
+    base_in.attacker_actor_id = input.captain_actor_id;
+    base_in.defender_actor_id = input.rival_captain_actor_id;
+    base_in.attacker_team_id = input.home_team_id;
+    base_in.defender_team_id = input.away_team_id;
+    base_in.attacker_stamina_pct = input.home_stamina_pct;
+    base_in.defender_stamina_pct = input.away_stamina_pct;
+    base_in.flags = static_cast<std::uint8_t>(
+        input.flags & (kClassicChoreoCmdFlagPrimaryHome |
+                       kClassicChoreoCmdFlagPrimaryFacingLeft |
+                       kClassicChoreoCmdFlagRtlLayout));
+    base_in.origin_x_px = 128.0f;
+    base_in.origin_y_px = 120.0f;
+    base_in.velocity_x = 0.0f;
+    base_in.velocity_y = 0.0f;
+    base_in.intensity = input.intensity;
+
+    ClassicChoreoDirectorPlan built{};
+    built.shot_archetype = ClassicChoreoShotArchetype::ordinary;
+    built.keeper_reaction = ClassicChoreoKeeperReaction::catch_clean;
+    built.initial_framing = build_framing_for_input(base_in, base_spec);
+
+    std::size_t idx = 0u;
+    auto push_cmd = [&](const ClassicChoreoCommand& cmd) noexcept {
+        if (idx < built.commands.size()) {
+            built.commands[idx++] = cmd;
+        }
+    };
+
+    switch (input.ceremony) {
+    case ClassicChoreoCeremonyKind::kickoff_whistle:
+        push_cmd(make_director_beat_cmd(
+            base_in, base_spec, ClassicChoreoBeatKind::kickoff_beat,
+            ClassicChoreoMatchPhaseCategory::kickoff, 40u,
+            128.0f, 120.0f, 0.0f, 0.0f, input.intensity, true,
+            ClassicChoreoSpriteClip::idle, ClassicChoreoSpriteClip::idle,
+            ClassicChoreoPortraitExpression::determined, ClassicChoreoPortraitExpression::determined));
+        push_cmd(make_director_beat_cmd(
+            base_in, base_spec, ClassicChoreoBeatKind::dribble_stride,
+            ClassicChoreoMatchPhaseCategory::field_dribble, 16u,
+            128.0f, 120.0f, 1.0f, 0.0f, input.intensity, true,
+            ClassicChoreoSpriteClip::dribble, ClassicChoreoSpriteClip::run,
+            ClassicChoreoPortraitExpression::determined, ClassicChoreoPortraitExpression::neutral));
+        break;
+    case ClassicChoreoCeremonyKind::halftime_whistle:
+        push_cmd(make_director_beat_cmd(
+            base_in, base_spec, ClassicChoreoBeatKind::halftime_beat,
+            ClassicChoreoMatchPhaseCategory::halftime, 48u,
+            128.0f, 120.0f, 0.0f, 0.0f, input.intensity, true,
+            ClassicChoreoSpriteClip::idle, ClassicChoreoSpriteClip::idle,
+            (input.home_stamina_pct < 40u ? ClassicChoreoPortraitExpression::exhausted : ClassicChoreoPortraitExpression::neutral),
+            (input.away_stamina_pct < 40u ? ClassicChoreoPortraitExpression::exhausted : ClassicChoreoPortraitExpression::neutral)));
+        break;
+    case ClassicChoreoCeremonyKind::extra_time_banner:
+        push_cmd(make_director_beat_cmd(
+            base_in, base_spec, ClassicChoreoBeatKind::halftime_beat,
+            ClassicChoreoMatchPhaseCategory::halftime, 30u,
+            128.0f, 120.0f, 0.0f, 0.0f, input.intensity, true,
+            ClassicChoreoSpriteClip::idle, ClassicChoreoSpriteClip::idle,
+            ClassicChoreoPortraitExpression::determined, ClassicChoreoPortraitExpression::determined));
+        push_cmd(make_director_beat_cmd(
+            base_in, base_spec, ClassicChoreoBeatKind::kickoff_beat,
+            ClassicChoreoMatchPhaseCategory::kickoff, 32u,
+            128.0f, 120.0f, 0.0f, 0.0f, input.intensity, true,
+            ClassicChoreoSpriteClip::run, ClassicChoreoSpriteClip::run,
+            ClassicChoreoPortraitExpression::shouting, ClassicChoreoPortraitExpression::shouting));
+        break;
+    case ClassicChoreoCeremonyKind::trophy_lift:
+        push_cmd(make_director_beat_cmd(
+            base_in, base_spec, ClassicChoreoBeatKind::fulltime_beat,
+            ClassicChoreoMatchPhaseCategory::fulltime, 48u,
+            128.0f, 120.0f, 0.0f, 0.0f, input.intensity, true,
+            ClassicChoreoSpriteClip::celebrate, ClassicChoreoSpriteClip::stunned,
+            ClassicChoreoPortraitExpression::smiling, ClassicChoreoPortraitExpression::exhausted));
+        push_cmd(make_director_beat_cmd(
+            base_in, base_spec, ClassicChoreoBeatKind::fulltime_beat,
+            ClassicChoreoMatchPhaseCategory::fulltime, 54u,
+            128.0f, 120.0f, 0.0f, 0.0f, input.intensity, true,
+            ClassicChoreoSpriteClip::celebrate, ClassicChoreoSpriteClip::idle,
+            ClassicChoreoPortraitExpression::shouting, ClassicChoreoPortraitExpression::neutral));
+        break;
+    }
+
+    built.command_count = static_cast<std::uint8_t>(idx);
+    out_plan = built;
+    return ClassicChoreoStatus::ok;
+}
+
+ClassicChoreoNetAndPostCurve classic_choreo_evaluate_net_and_post_curve(
+    const ClassicChoreographyState& state) noexcept {
+    ClassicChoreoNetAndPostCurve out{};
+    if (state.active_beat == ClassicChoreoBeatKind::none || state.total_frames == 0u) {
+        return out;
+    }
+    const ClassicChoreoBeatSpec& spec = classic_choreo_beat_spec(state.active_beat);
+    const float progress = clamp_f(
+        static_cast<float>(state.elapsed_frames) / static_cast<float>(state.total_frames),
+        0.0f,
+        1.0f);
+    const float decay = 1.0f - progress;
+    const float intensity = clamp_f(state.active_cmd.intensity, 0.0f, kClassicChoreoMaxIntensity);
+    const float env_scale = clamp_f(intensity * 0.5f + 0.5f, 0.0f, 1.0f);
+
+    if (state.active_beat == ClassicChoreoBeatKind::net_ripple) {
+        out.net_active = true;
+        out.zone_phase = static_cast<std::uint8_t>(state.net_ripple_phase % 8u);
+        const float waves = static_cast<float>(std::max<std::uint8_t>(1u, spec.net_ripple_waves));
+        const float wave = std::sin(progress * waves * 6.2831853f);
+        out.net_wave_signed = clamp_f(wave * decay * env_scale, -1.0f, 1.0f);
+        out.net_ripple_norm = clamp_f(std::fabs(out.net_wave_signed), 0.0f, 1.0f);
+    } else if (state.active_beat == ClassicChoreoBeatKind::special_shot_impact) {
+        out.post_clang_active = true;
+        out.vibration_cycle = static_cast<std::uint8_t>(state.elapsed_frames % 8u);
+        const float freq = 6.0f * 6.2831853f;
+        out.post_clang_disp_x = clamp_f(std::sin(progress * freq) * decay * env_scale, -1.0f, 1.0f);
+        out.post_clang_disp_y = clamp_f(std::cos(progress * freq * 1.25f) * decay * 0.6f * env_scale, -1.0f, 1.0f);
+    }
+    return out;
+}
+
+void classic_choreo_history_init(
+    ClassicChoreoHistoryRing& ring,
+    const ClassicChoreographyState& initial_state) noexcept {
+    ring = ClassicChoreoHistoryRing{};
+    ring.anchor_state = initial_state;
+    ring.anchor_tick = initial_state.total_ticks;
+    ring.latest_tick = initial_state.total_ticks;
+}
+
+ClassicChoreoStatus classic_choreo_history_trigger(
+    ClassicChoreographyState& state,
+    ClassicChoreoHistoryRing& ring,
+    const ClassicChoreoCommand& cmd) noexcept {
+    if (!validate_history_ring(ring)) {
+        return ClassicChoreoStatus::invalid_phase;
+    }
+    const std::uint32_t tick_before = state.total_ticks;
+    if (tick_before < ring.anchor_tick) {
+        return ClassicChoreoStatus::invalid_phase;
+    }
+    const ClassicChoreoStatus st = classic_choreo_trigger(state, cmd);
+    if (st != ClassicChoreoStatus::ok) {
+        return st;
+    }
+    ClassicChoreoHistoryEvent ev{};
+    ev.tick = tick_before;
+    ev.kind = ClassicChoreoHistoryEventKind::trigger;
+    ev.cmd = cmd;
+    ev.expected_digest = classic_choreography_state_digest(state);
+    push_history_event_internal(ring, ev);
+    return ClassicChoreoStatus::ok;
+}
+
+ClassicChoreoStatus classic_choreo_history_enqueue(
+    ClassicChoreographyState& state,
+    ClassicChoreoHistoryRing& ring,
+    const ClassicChoreoCommand& cmd) noexcept {
+    if (!validate_history_ring(ring)) {
+        return ClassicChoreoStatus::invalid_phase;
+    }
+    const std::uint32_t tick_before = state.total_ticks;
+    if (tick_before < ring.anchor_tick) {
+        return ClassicChoreoStatus::invalid_phase;
+    }
+    const ClassicChoreoStatus st = classic_choreo_enqueue(state, cmd);
+    if (st != ClassicChoreoStatus::ok) {
+        return st;
+    }
+    ClassicChoreoHistoryEvent ev{};
+    ev.tick = tick_before;
+    ev.kind = ClassicChoreoHistoryEventKind::enqueue;
+    ev.cmd = cmd;
+    ev.expected_digest = classic_choreography_state_digest(state);
+    push_history_event_internal(ring, ev);
+    return ClassicChoreoStatus::ok;
+}
+
+ClassicChoreoStatus classic_choreo_history_trigger_plan(
+    ClassicChoreographyState& state,
+    ClassicChoreoHistoryRing& ring,
+    const ClassicChoreoDirectorPlan& plan) noexcept {
+    if (!validate_history_ring(ring)) {
+        return ClassicChoreoStatus::invalid_phase;
+    }
+    if (state.total_ticks < ring.anchor_tick) {
+        return ClassicChoreoStatus::invalid_phase;
+    }
+    const ClassicChoreoStatus st = classic_choreo_apply_director_plan(state, plan);
+    if (st != ClassicChoreoStatus::ok) {
+        return st;
+    }
+    const std::uint32_t tick_now = state.total_ticks;
+    for (std::size_t i = 0u; i < plan.command_count; ++i) {
+        ClassicChoreoHistoryEvent ev{};
+        ev.tick = tick_now;
+        ev.kind = (i == 0u) ? ClassicChoreoHistoryEventKind::trigger : ClassicChoreoHistoryEventKind::enqueue;
+        ev.cmd = plan.commands[i];
+        ev.expected_digest = (i + 1u == plan.command_count) ? classic_choreography_state_digest(state) : 0ULL;
+        push_history_event_internal(ring, ev);
+    }
+    return ClassicChoreoStatus::ok;
+}
+
+ClassicChoreoStatus classic_choreo_history_set_speed_mode(
+    ClassicChoreographyState& state,
+    ClassicChoreoHistoryRing& ring,
+    ClassicChoreoSpeedMode mode) noexcept {
+    if (!validate_history_ring(ring)) {
+        return ClassicChoreoStatus::invalid_phase;
+    }
+    if (state.total_ticks < ring.anchor_tick) {
+        return ClassicChoreoStatus::invalid_phase;
+    }
+    const ClassicChoreoStatus st = classic_choreo_set_speed_mode(state, mode);
+    if (st != ClassicChoreoStatus::ok) {
+        return st;
+    }
+    ClassicChoreoHistoryEvent ev{};
+    ev.tick = state.total_ticks;
+    ev.kind = ClassicChoreoHistoryEventKind::speed_mode;
+    ev.speed_mode = mode;
+    ev.expected_digest = classic_choreography_state_digest(state);
+    push_history_event_internal(ring, ev);
+    return ClassicChoreoStatus::ok;
+}
+
+ClassicChoreoStatus classic_choreo_history_skip_active(
+    ClassicChoreographyState& state,
+    ClassicChoreoHistoryRing& ring) noexcept {
+    if (!validate_history_ring(ring)) {
+        return ClassicChoreoStatus::invalid_phase;
+    }
+    if (state.total_ticks < ring.anchor_tick) {
+        return ClassicChoreoStatus::invalid_phase;
+    }
+    const ClassicChoreoStatus st = classic_choreo_skip_active(state);
+    if (st != ClassicChoreoStatus::ok) {
+        return st;
+    }
+    ClassicChoreoHistoryEvent ev{};
+    ev.tick = state.total_ticks;
+    ev.kind = ClassicChoreoHistoryEventKind::skip_active;
+    ev.expected_digest = classic_choreography_state_digest(state);
+    push_history_event_internal(ring, ev);
+    return ClassicChoreoStatus::ok;
+}
+
+ClassicChoreoStatus classic_choreo_history_advance(
+    ClassicChoreographyState& state,
+    ClassicChoreoHistoryRing& ring,
+    std::uint16_t frames) noexcept {
+    if (!validate_history_ring(ring)) {
+        return ClassicChoreoStatus::invalid_phase;
+    }
+    if (state.total_ticks < ring.anchor_tick) {
+        return ClassicChoreoStatus::invalid_phase;
+    }
+    const ClassicChoreoStatus st = classic_choreo_advance_frame(state, frames);
+    if (st != ClassicChoreoStatus::ok) {
+        return st;
+    }
+    if (state.total_ticks > ring.latest_tick) {
+        ring.latest_tick = state.total_ticks;
+    }
+    return ClassicChoreoStatus::ok;
+}
+
+ClassicChoreoStatus classic_choreo_seek_frame(
+    ClassicChoreographyState& state,
+    const ClassicChoreoHistoryRing& ring,
+    std::uint32_t target_tick) noexcept {
+    if (!validate_history_ring(ring)) {
+        return ClassicChoreoStatus::invalid_phase;
+    }
+    if (target_tick < ring.anchor_tick || target_tick > ring.latest_tick) {
+        return ClassicChoreoStatus::out_of_bounds;
+    }
+
+    ClassicChoreographyState replay = ring.anchor_state;
+    for (std::size_t i = 0u; i < ring.count; ++i) {
+        const std::size_t idx = (static_cast<std::size_t>(ring.head) + i) % kClassicChoreoHistoryCapacity;
+        const ClassicChoreoHistoryEvent& ev = ring.events[idx];
+        if (ev.tick > target_tick) {
+            break;
+        }
+        if (ev.tick > replay.total_ticks) {
+            const ClassicChoreoStatus adv_st =
+                advance_state_by_u32(replay, ev.tick - replay.total_ticks);
+            if (adv_st != ClassicChoreoStatus::ok) {
+                return adv_st;
+            }
+        }
+        const ClassicChoreoStatus ev_st = apply_history_event(replay, ev);
+        if (ev_st != ClassicChoreoStatus::ok) {
+            return ev_st;
+        }
+    }
+
+    if (target_tick > replay.total_ticks) {
+        const ClassicChoreoStatus tail_st =
+            advance_state_by_u32(replay, target_tick - replay.total_ticks);
+        if (tail_st != ClassicChoreoStatus::ok) {
+            return tail_st;
+        }
+    }
+
+    state = replay;
+    return ClassicChoreoStatus::ok;
+}
+
 } // namespace captain

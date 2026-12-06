@@ -567,4 +567,175 @@ bool try_export_choreography_script_json(
 // Convenience std::string JSON serializer (calls try_export_choreography_script_json).
 std::string export_choreography_script_json(const ClassicChoreoDirectorPlan& plan);
 
+// ---------------------------------------------------------------------------
+// Wave 3: Penalty Shootout, Match Ceremony, Net/Post Curves & Replay Seek Ring
+// ---------------------------------------------------------------------------
+
+inline constexpr std::size_t kClassicChoreoPkStepCount = 5u;
+inline constexpr std::size_t kClassicChoreoPkOutcomeCount = 3u;
+inline constexpr std::size_t kClassicChoreoCeremonyKindCount = 4u;
+inline constexpr std::size_t kClassicChoreoHistoryCapacity = 16u;
+
+enum class ClassicChoreoPkStep : std::uint8_t {
+    pk_runup = 0u,
+    pk_kick = 1u,
+    pk_keeper_dive = 2u,
+    pk_goal_celebration = 3u,
+    pk_save_relief = 4u
+};
+
+enum class ClassicChoreoPkOutcome : std::uint8_t {
+    goal_scored = 0u,
+    keeper_save = 1u,
+    post_miss = 2u
+};
+
+enum class ClassicChoreoCeremonyKind : std::uint8_t {
+    kickoff_whistle = 0u,
+    halftime_whistle = 1u,
+    extra_time_banner = 2u,
+    trophy_lift = 3u
+};
+
+struct ClassicChoreoPkInput {
+    ClassicChoreoPkOutcome outcome = ClassicChoreoPkOutcome::goal_scored;
+    ClassicChoreoShotArchetype shot_archetype = ClassicChoreoShotArchetype::ordinary;
+    std::uint8_t kicker_actor_id = 10u;
+    std::uint8_t keeper_actor_id = 1u;
+    std::uint8_t kicker_team_id = 0u;
+    std::uint8_t keeper_team_id = 1u;
+    std::uint8_t kicker_stamina_pct = 100u;
+    std::uint8_t keeper_stamina_pct = 100u;
+    std::uint8_t flags = kClassicChoreoCmdFlagPrimaryHome;
+    std::uint8_t kick_direction = 1u; // 0=left, 1=center, 2=right
+    std::uint8_t keeper_direction = 1u; // 0=left, 1=center, 2=right
+    std::uint8_t reserved0 = 0u;
+    float intensity = 1.0f;
+};
+
+static_assert(std::is_trivially_copyable_v<ClassicChoreoPkInput>,
+              "ClassicChoreoPkInput must be trivially copyable POD");
+static_assert(sizeof(ClassicChoreoPkInput) <= 24u,
+              "ClassicChoreoPkInput must remain compact <= 24 bytes");
+
+struct ClassicChoreoCeremonyInput {
+    ClassicChoreoCeremonyKind ceremony = ClassicChoreoCeremonyKind::kickoff_whistle;
+    std::uint8_t captain_actor_id = 10u;
+    std::uint8_t rival_captain_actor_id = 10u;
+    std::uint8_t home_team_id = 0u;
+    std::uint8_t away_team_id = 3u;
+    std::uint8_t home_stamina_pct = 100u;
+    std::uint8_t away_stamina_pct = 100u;
+    std::uint8_t flags = kClassicChoreoCmdFlagPrimaryHome;
+    float intensity = 1.0f;
+};
+
+static_assert(std::is_trivially_copyable_v<ClassicChoreoCeremonyInput>,
+              "ClassicChoreoCeremonyInput must be trivially copyable POD");
+static_assert(sizeof(ClassicChoreoCeremonyInput) <= 16u,
+              "ClassicChoreoCeremonyInput must remain compact <= 16 bytes");
+
+struct ClassicChoreoNetAndPostCurve {
+    bool net_active = false;
+    bool post_clang_active = false;
+    std::uint8_t zone_phase = 0u;      // 0..7
+    std::uint8_t vibration_cycle = 0u; // 0..7
+    float net_ripple_norm = 0.0f;      // [0.0f, 1.0f]
+    float net_wave_signed = 0.0f;      // [-1.0f, 1.0f]
+    float post_clang_disp_x = 0.0f;    // [-1.0f, 1.0f]
+    float post_clang_disp_y = 0.0f;    // [-1.0f, 1.0f]
+};
+
+static_assert(std::is_trivially_copyable_v<ClassicChoreoNetAndPostCurve>,
+              "ClassicChoreoNetAndPostCurve must be trivially copyable POD");
+static_assert(sizeof(ClassicChoreoNetAndPostCurve) <= 24u,
+              "ClassicChoreoNetAndPostCurve must remain compact <= 24 bytes");
+
+enum class ClassicChoreoHistoryEventKind : std::uint8_t {
+    trigger = 0u,
+    enqueue = 1u,
+    speed_mode = 2u,
+    skip_active = 3u
+};
+
+struct ClassicChoreoHistoryEvent {
+    std::uint32_t tick = 0u;
+    ClassicChoreoHistoryEventKind kind = ClassicChoreoHistoryEventKind::trigger;
+    ClassicChoreoSpeedMode speed_mode = ClassicChoreoSpeedMode::normal_1x;
+    std::uint16_t reserved0 = 0u;
+    ClassicChoreoCommand cmd{};
+    std::uint64_t expected_digest = 0u;
+};
+
+static_assert(std::is_trivially_copyable_v<ClassicChoreoHistoryEvent>,
+              "ClassicChoreoHistoryEvent must be trivially copyable POD");
+static_assert(sizeof(ClassicChoreoHistoryEvent) <= 64u,
+              "ClassicChoreoHistoryEvent must remain compact <= 64 bytes");
+
+struct ClassicChoreoHistoryRing {
+    ClassicChoreographyState anchor_state{};
+    std::uint32_t anchor_tick = 0u;
+    std::uint32_t latest_tick = 0u;
+    std::uint8_t head = 0u;
+    std::uint8_t count = 0u;
+    std::uint16_t reserved0 = 0u;
+    std::array<ClassicChoreoHistoryEvent, kClassicChoreoHistoryCapacity> events{};
+};
+
+static_assert(std::is_trivially_copyable_v<ClassicChoreoHistoryRing>,
+              "ClassicChoreoHistoryRing must be trivially copyable POD");
+static_assert(sizeof(ClassicChoreoHistoryRing) <= 1536u,
+              "ClassicChoreoHistoryRing must remain compact <= 1536 bytes");
+
+const char* classic_choreo_pk_step_name(ClassicChoreoPkStep step) noexcept;
+const char* classic_choreo_pk_outcome_name(ClassicChoreoPkOutcome outcome) noexcept;
+const char* classic_choreo_ceremony_kind_name(ClassicChoreoCeremonyKind kind) noexcept;
+
+ClassicChoreoStatus validate_classic_choreo_pk_input(
+    const ClassicChoreoPkInput& input) noexcept;
+ClassicChoreoStatus validate_classic_choreo_ceremony_input(
+    const ClassicChoreoCeremonyInput& input) noexcept;
+
+ClassicChoreoStatus classic_choreo_build_pk_plan(
+    const ClassicChoreoPkInput& input,
+    ClassicChoreoDirectorPlan& out_plan) noexcept;
+ClassicChoreoStatus classic_choreo_build_ceremony_plan(
+    const ClassicChoreoCeremonyInput& input,
+    ClassicChoreoDirectorPlan& out_plan) noexcept;
+
+ClassicChoreoNetAndPostCurve classic_choreo_evaluate_net_and_post_curve(
+    const ClassicChoreographyState& state) noexcept;
+
+// Keyframed Beat History Ring & bit-identical Replay Theater seek (allocs == 0).
+void classic_choreo_history_init(
+    ClassicChoreoHistoryRing& ring,
+    const ClassicChoreographyState& initial_state) noexcept;
+ClassicChoreoStatus classic_choreo_history_trigger(
+    ClassicChoreographyState& state,
+    ClassicChoreoHistoryRing& ring,
+    const ClassicChoreoCommand& cmd) noexcept;
+ClassicChoreoStatus classic_choreo_history_enqueue(
+    ClassicChoreographyState& state,
+    ClassicChoreoHistoryRing& ring,
+    const ClassicChoreoCommand& cmd) noexcept;
+ClassicChoreoStatus classic_choreo_history_trigger_plan(
+    ClassicChoreographyState& state,
+    ClassicChoreoHistoryRing& ring,
+    const ClassicChoreoDirectorPlan& plan) noexcept;
+ClassicChoreoStatus classic_choreo_history_set_speed_mode(
+    ClassicChoreographyState& state,
+    ClassicChoreoHistoryRing& ring,
+    ClassicChoreoSpeedMode mode) noexcept;
+ClassicChoreoStatus classic_choreo_history_skip_active(
+    ClassicChoreographyState& state,
+    ClassicChoreoHistoryRing& ring) noexcept;
+ClassicChoreoStatus classic_choreo_history_advance(
+    ClassicChoreographyState& state,
+    ClassicChoreoHistoryRing& ring,
+    std::uint16_t frames = 1u) noexcept;
+ClassicChoreoStatus classic_choreo_seek_frame(
+    ClassicChoreographyState& state,
+    const ClassicChoreoHistoryRing& ring,
+    std::uint32_t target_tick) noexcept;
+
 } // namespace captain
