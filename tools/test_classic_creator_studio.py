@@ -4247,6 +4247,7 @@ class _MockSupervisoryRpcServer:
             "angle_deg": 45.0,
         }
         self.hd2d_camera_morph = {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
+        self.look_bundle_name = ""
         self.replay_fx_hd2d_kfs: list[dict] = []
         self.ambient_rig_transitions = 2
         self.shader_morph_triggers = 4
@@ -4492,6 +4493,7 @@ class _MockSupervisoryRpcServer:
             )
             snap["hd2d_camera_preset"] = self._current_hd2d_preset_label()
             snap["hd2d_shadow_count"] = self._current_hd2d_shadow_count()
+            snap["look_bundle_name"] = "classic_flat" if self.original_rules_locked else (self.look_bundle_name or self._current_hd2d_preset_label())
             snap["sprite_rim"] = (
                 {"intensity": 0.0, "thickness_px": 1.5, "r": 1.0, "g": 0.92, "b": 0.72, "angle_deg": 45.0}
                 if self.original_rules_locked
@@ -4800,6 +4802,7 @@ class _MockSupervisoryRpcServer:
                                         ),
                                         "hd2d_camera_preset": self._current_hd2d_preset_label(),
                                         "hd2d_shadow_count": self._current_hd2d_shadow_count(),
+                                        "look_bundle_name": "classic_flat" if self.original_rules_locked else (self.look_bundle_name or self._current_hd2d_preset_label()),
                                         "sprite_rim": (
                                             {"intensity": 0.0, "thickness_px": 1.5, "r": 1.0, "g": 0.92, "b": 0.72, "angle_deg": 45.0}
                                             if self.original_rules_locked
@@ -4977,13 +4980,26 @@ class _MockSupervisoryRpcServer:
                                     if self.original_rules_locked
                                     else dict(self.sprite_rim)
                                 )
+                                cur_bundle_name = "classic_flat" if self.original_rules_locked else (self.look_bundle_name or cur_hd2d_preset)
+                                cur_look_bundle = {
+                                    "name": cur_bundle_name,
+                                    "hd2d_camera_preset": cur_hd2d_preset,
+                                    "hd2d_camera": cur_hd2d,
+                                    "sprite_rim": cur_rim,
+                                    "env_lighting": {
+                                        "ambient_rig": str(cur_rig.get("id") or "daylight"),
+                                        "ambient_r": 1.0,
+                                        "ambient_g": 1.0,
+                                        "ambient_b": 1.0,
+                                    },
+                                }
                                 payload = json.dumps({
                                     "schema_version": 1,
                                     "rules": [],
                                     "lighting_schedule": [],
                                     "particle_emitters": list(self.emitter_profiles),
                                     "pitch_zones": list(self.pitch_zones),
-                                    "weather": {"kind": self.active_weather, "intensity": 0.0 if self.active_weather == "clear" else 0.85},
+                                    "weather": {"kind": self.active_weather, "intensity": 0.0 if self.original_rules_locked or self.active_weather == "clear" else 0.85},
                                     "environment": {"ambient_r": 1.0, "ambient_g": 1.0, "ambient_b": 1.0, "ambient_intensity": 1.0},
                                     "shader_uniforms": dict(self.shader_tuning),
                                     "ambient_rig": cur_rig,
@@ -4992,6 +5008,7 @@ class _MockSupervisoryRpcServer:
                                     "hd2d_camera_preset": cur_hd2d_preset,
                                     "hd2d_camera_morph": cur_hd2d_morph,
                                     "sprite_rim": cur_rim,
+                                    "hd2d_look_bundle": cur_look_bundle,
                                 })
                                 resp = {"jsonrpc": "2.0", "id": rid, "result": {
                                     "schema_version": 1,
@@ -5003,6 +5020,7 @@ class _MockSupervisoryRpcServer:
                                     "hd2d_camera_preset": cur_hd2d_preset,
                                     "hd2d_camera_morph": cur_hd2d_morph,
                                     "sprite_rim": cur_rim,
+                                    "hd2d_look_bundle": cur_look_bundle,
                                     "json": payload,
                                 }}
                         elif method in ("export_replay_fx_json", "export_replay_fx"):
@@ -5465,7 +5483,13 @@ class _MockSupervisoryRpcServer:
                                             abs(float(cand_rim[k]) - float(live_rim[k])) > 1e-4
                                             for k in ("intensity", "thickness_px", "r", "g", "b", "angle_deg")
                                         )
-                                        any_ch = w_ch or z_ch or e_ch or r_ch or rl_ch or su_ch or rig_ch or morph_ch or hd2d_ch or hd2d_preset_ch or hd2d_morph_ch or sprite_rim_ch
+                                        live_bundle_name = "classic_flat" if self.original_rules_locked else (self.look_bundle_name or live_hd2d_preset)
+                                        cand_bundle_name = live_bundle_name
+                                        if isinstance(doc_sc.get("hd2d_look_bundle"), dict) and isinstance(doc_sc["hd2d_look_bundle"].get("name"), str):
+                                            cand_bundle_name = str(doc_sc["hd2d_look_bundle"]["name"])
+                                        look_bundle_name_ch = (cand_bundle_name != live_bundle_name)
+                                        look_bundle_ch = look_bundle_name_ch or hd2d_ch or hd2d_preset_ch or sprite_rim_ch or rig_ch
+                                        any_ch = w_ch or z_ch or e_ch or r_ch or rl_ch or su_ch or rig_ch or morph_ch or hd2d_ch or hd2d_preset_ch or hd2d_morph_ch or sprite_rim_ch or look_bundle_ch
                                         cand_d = live_d if not any_ch else hashlib.sha1(cand_mat.encode("utf-8")).hexdigest()[:16]
                                         resp = {"jsonrpc": "2.0", "id": rid, "result": {
                                             "schema_version": 1,
@@ -5490,6 +5514,8 @@ class _MockSupervisoryRpcServer:
                                             "hd2d_camera_preset_changed": hd2d_preset_ch,
                                             "hd2d_camera_morph_changed": hd2d_morph_ch,
                                             "sprite_rim_changed": sprite_rim_ch,
+                                            "look_bundle_changed": look_bundle_ch,
+                                            "look_bundle_name_changed": look_bundle_name_ch,
                                         }}
                         elif method == "subscribe_telemetry":
                             subscribed = True
@@ -5885,13 +5911,22 @@ class _MockSupervisoryRpcServer:
                                         "shadow_softness": (0.0, 1.0),
                                         "ambient_contrast": (0.5, 1.5),
                                     }
-                                    unknown_hd = set(params.keys()) - (set(hd_bounds.keys()) | {"dry_run", "morph_frames", "preset", "sprite_rim"})
-                                    provided_hd = [k for k in (set(hd_bounds.keys()) | {"preset", "sprite_rim"}) if k in params]
+                                    unknown_hd = set(params.keys()) - (set(hd_bounds.keys()) | {"dry_run", "morph_frames", "preset", "sprite_rim", "look_bundle_name"})
+                                    provided_hd = [k for k in (set(hd_bounds.keys()) | {"preset", "sprite_rim", "look_bundle_name"}) if k in params]
                                     hd_err = ""
                                     if unknown_hd:
                                         hd_err = f"Unknown set_hd2d_camera parameter: {sorted(unknown_hd)[0]}"
                                     elif not provided_hd:
-                                        hd_err = "set_hd2d_camera requires preset, sprite_rim, or at least one camera parameter"
+                                        hd_err = "set_hd2d_camera requires preset, sprite_rim, look_bundle_name, or camera parameter"
+                                    has_bundle_name = False
+                                    next_bundle_name = ""
+                                    if not hd_err and "look_bundle_name" in params:
+                                        bn = params["look_bundle_name"]
+                                        if not isinstance(bn, str) or not bn or len(bn) >= 48 or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in bn):
+                                            hd_err = "Invalid set_hd2d_camera look_bundle_name (expected printable string 1..47 chars)"
+                                        else:
+                                            has_bundle_name = True
+                                            next_bundle_name = bn
                                     has_hd_preset = False
                                     preset_str = "classic_flat"
                                     next_hd = dict(self.hd2d_camera)
@@ -5965,9 +6000,15 @@ class _MockSupervisoryRpcServer:
                                             }
                                             if has_hd_preset:
                                                 dr_res["preset"] = preset_str
+                                            if has_bundle_name:
+                                                dr_res["look_bundle_name"] = next_bundle_name
                                             resp = {"jsonrpc": "2.0", "id": rid, "result": dr_res}
                                         else:
                                             self.sprite_rim = next_rim
+                                            if has_bundle_name:
+                                                self.look_bundle_name = next_bundle_name
+                                            elif has_hd_preset:
+                                                self.look_bundle_name = ""
                                             if eff_hd2d_morph == 0:
                                                 self.hd2d_camera = next_hd
                                                 self.hd2d_camera_morph = {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
@@ -6061,6 +6102,7 @@ class _MockSupervisoryRpcServer:
                                         "angle_deg": 45.0,
                                     }
                                     self.hd2d_camera_morph = {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
+                                    self.look_bundle_name = ""
                                     self.ambient_rig_override = None
                                     self.active_weather = "clear"
                                     self.render_layers = {
@@ -12434,6 +12476,92 @@ class QtSmokeTests(unittest.TestCase):
                 self.assertAlmostEqual(sw.rim_intensity_spin.value(), 0.75, places=2)
                 self.assertAlmostEqual(sw.hd2d_shadow_softness_spin.value(), 0.45, places=2)
                 self.assertAlmostEqual(sw.hd2d_ambient_contrast_spin.value(), 1.18, places=2)
+
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            srv_orig.close()
+            srv.close()
+
+    def test_qt_sprint11_wave_b_hd2d_look_bundle_roundtrip_and_diff_ui(self):
+        srv_orig = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv_orig.port)
+            sw.connect_client()
+            with self.assertRaises(studio.SupervisoryRpcError) as lock_ctx:
+                sw.client.set_hd2d_camera(look_bundle_name="orig_bundle", dry_run=True)
+            self.assertEqual(lock_ctx.exception.code, -32001)
+            sw.disconnect_client()
+
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            self.app.processEvents()
+
+            bad_bn = sw.import_hd2d_look_json('{"schema_version": 1, "preset": "hd2d_diorama", "look_bundle_name": ""}')
+            self.assertFalse(bad_bn["ok"])
+            self.assertEqual(bad_bn.get("code"), -32602)
+
+            sw._set_hd2d_preset_combo("hd2d_diorama", sync_spins=True)
+            sw.rim_intensity_spin.setValue(0.65)
+            sw.hd2d_look_bundle_name_edit.setText("derby_night_look")
+            dr_res = sw.apply_hd2d_camera(morph_frames=0, dry_run=True)
+            self.assertIsNotNone(dr_res)
+            self.assertTrue(dr_res.get("dry_run"))
+            self.assertEqual(dr_res.get("look_bundle_name"), "derby_night_look")
+            res = sw.apply_hd2d_camera(morph_frames=0)
+            self.assertIsNotNone(res)
+            self.assertTrue(res.get("accepted"))
+            self.assertIn("bundle=derby_night_look", sw.hd2d_camera_label.text())
+            self.assertIn("bundle=derby_night_look", sw.ecs_inspector_label.text())
+
+            look_payload = sw.current_hd2d_look_payload()
+            self.assertEqual(look_payload.get("look_bundle_name"), "derby_night_look")
+
+            with tempfile.TemporaryDirectory() as tmp:
+                tp = Path(tmp)
+                fx_exp = sw.export_fx_scene_to_path(tp / "fx_17d.json")
+                self.assertTrue(fx_exp["ok"])
+                self.assertEqual(fx_exp.get("look_bundle_name"), "derby_night_look")
+                self.assertEqual((fx_exp.get("hd2d_look_bundle") or {}).get("name"), "derby_night_look")
+
+                cand = json.loads((tp / "fx_17d.json").read_text(encoding="utf-8"))
+                cand.setdefault("hd2d_look_bundle", {})["name"] = "renamed_look_bundle"
+                diff_res = sw.diff_fx_scene(json_text=json.dumps(cand))
+                self.assertTrue(diff_res["ok"])
+                self.assertTrue(diff_res["look_bundle_changed"])
+                self.assertTrue(diff_res["look_bundle_name_changed"])
+                self.assertIn("look_bundle_name_changed", sw.diff_fx_scene_label.text())
+
+                look_p = tp / "look_17d_bundle.json"
+                sw.save_hd2d_look_json_to_path(look_p)
+                sw.reset_fx_scene()
+                self.app.processEvents()
+                self.assertEqual(sw.hd2d_look_bundle_name_edit.text(), "")
+                imp = sw.import_hd2d_look_json(look_p)
+                self.assertTrue(imp["ok"])
+                self.assertEqual(sw.hd2d_look_bundle_name_edit.text(), "derby_night_look")
+                self.assertIn("bundle=derby_night_look", sw.hd2d_camera_label.text())
 
             self.assertEqual(window.tabs.count(), 7)
         finally:

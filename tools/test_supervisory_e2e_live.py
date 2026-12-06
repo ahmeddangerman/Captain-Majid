@@ -489,6 +489,7 @@ def verify_live_host(
             ("pitch_zone_hd2d_preset_original_lockout", lambda: client.set_pitch_zone("orig_hd2d_preset_zone", 60, 120, 60, 140, hd2d_camera_preset="hd2d_diorama", dry_run=True)),
             ("pitch_zone_hd2d_morph_original_lockout", lambda: client.set_pitch_zone("orig_hd2d_morph_zone", 60, 120, 60, 140, hd2d_camera={"pitch_tilt_deg": 18.0, "horizon_fog_density": 0.3}, hd2d_morph_frames=30, dry_run=True)),
             ("pitch_zone_rim_morph_original_lockout", lambda: client.set_pitch_zone("orig_rim_morph_zone", 60, 120, 60, 140, sprite_rim={"intensity": 0.65, "thickness_px": 2.5, "angle_deg": 120.0}, hd2d_morph_frames=24, dry_run=True)),
+            ("look_bundle_name_original_lockout", lambda: client.set_hd2d_camera(look_bundle_name="orig_bundle", dry_run=True)),
             ("camera_director_original_lockout", lambda: client.set_camera_director(camera_zoom=1.2, pan_x=8.0)),
             ("camera_director_dry_run_original_lockout", lambda: client.set_camera_director(camera_zoom=1.2, pan_x=8.0, dry_run=True)),
             ("add_pitch_zone_original_lockout", lambda: client.add_pitch_zone("orig_prio", 40, 100, 60, 140, priority=200)),
@@ -1632,6 +1633,7 @@ def verify_live_host(
                 raise AssertionError(f"{exe_path.name} diff_fx_scene roundtrip expected match: {diff_w8d_match}")
 
             cand_w8d = json.loads(live_w8d_json)
+            cand_w8d.pop("hd2d_look_bundle", None)
             cand_w8d["ambient_rig"] = "floodlight_night"
             cand_w8d["shader_morph"] = {"active": True, "remaining_frames": 20, "total_frames": 24, "progress_pct": 16.7}
             diff_w8d_delta = client_sc.diff_fx_scene(json.dumps(cand_w8d))
@@ -1769,6 +1771,7 @@ def verify_live_host(
                 raise AssertionError(f"{exe_path.name} diff_fx_scene roundtrip mismatch: {diff_w9b_match}")
 
             cand_w9b = json.loads(live_w9b_json)
+            cand_w9b.pop("hd2d_look_bundle", None)
             cand_w9b["hd2d_camera"] = {"pitch_tilt_deg": 32.0, "horizon_fog_density": 0.70, "ground_shadow_strength": 0.80}
             diff_w9b_delta = client_sc.diff_fx_scene(json.dumps(cand_w9b))
             if diff_w9b_delta.get("digest_match") or not diff_w9b_delta.get("hd2d_camera_changed"):
@@ -1897,6 +1900,7 @@ def verify_live_host(
                 raise AssertionError(f"{exe_path.name} diff_fx_scene preset roundtrip mismatch: {diff_w9d_match}")
 
             cand_w9d = json.loads(live_w9d_json)
+            cand_w9d.pop("hd2d_look_bundle", None)
             cand_w9d["hd2d_camera_preset"] = "hd2d_night_rain"
             cand_w9d.pop("hd2d_camera", None)
             diff_w9d_delta = client_sc.diff_fx_scene(json.dumps(cand_w9d))
@@ -2049,6 +2053,7 @@ def verify_live_host(
             if not client_sc.diff_fx_scene(exp_17a["json"]).get("digest_match"):
                 raise AssertionError(f"{exe_path.name} Sprint 17A export->diff roundtrip mismatch")
             cand_17a = json.loads(str(exp_17a.get("json") or "{}"))
+            cand_17a.pop("hd2d_look_bundle", None)
             cand_17a.setdefault("hd2d_camera", {})["shadow_softness"] = 0.75
             if not client_sc.diff_fx_scene(json.dumps(cand_17a)).get("hd2d_camera_changed"):
                 raise AssertionError(f"{exe_path.name} Sprint 17A diff_fx_scene did not detect shadow_softness change")
@@ -2100,6 +2105,7 @@ def verify_live_host(
             if not client_sc.diff_fx_scene(exp_17b["json"]).get("digest_match"):
                 raise AssertionError(f"{exe_path.name} Sprint 17B export->diff roundtrip mismatch")
             cand_17b = json.loads(str(exp_17b.get("json") or "{}"))
+            cand_17b.pop("hd2d_look_bundle", None)
             cand_17b.setdefault("sprite_rim", {})["intensity"] = 0.25
             if not client_sc.diff_fx_scene(json.dumps(cand_17b)).get("sprite_rim_changed"):
                 raise AssertionError(f"{exe_path.name} Sprint 17B diff_fx_scene did not detect sprite_rim_changed")
@@ -2235,6 +2241,69 @@ def verify_live_host(
             _validate_audio_pack_self_check_doc(ac_doc, exe_path.name)
             results["audio_pack_self_check_json"] = ac_line
             results["sprint11_wave_a_verified"] = True
+
+            # Sprint 11 Wave B (17D + 15B): hd2d_look_bundle name/diff/export + --mod-pack-self-check cross-host parity
+            for bad_bn in ("", "x" * 48):
+                try:
+                    client_sc.set_hd2d_camera(look_bundle_name=bad_bn, dry_run=True)
+                except studio.SupervisoryRpcError as exc:
+                    if exc.code != -32602:
+                        raise AssertionError(f"{exe_path.name} invalid look_bundle_name {bad_bn!r} expected -32602, got {exc}") from exc
+                else:
+                    raise AssertionError(f"{exe_path.name} accepted invalid look_bundle_name {bad_bn!r}")
+
+            bn_dr = client_sc.set_hd2d_camera(
+                preset="hd2d_diorama",
+                sprite_rim={"intensity": 0.65, "thickness_px": 2.5, "r": 1.0, "g": 0.85, "b": 0.40, "angle_deg": 120.0},
+                look_bundle_name="derby_night_look",
+                dry_run=True,
+            )
+            if not bn_dr.get("dry_run") or bn_dr.get("look_bundle_name") != "derby_night_look":
+                raise AssertionError(f"{exe_path.name} dry_run set_hd2d_camera look_bundle_name failed: {bn_dr}")
+
+            bn_live = client_sc.set_hd2d_camera(
+                preset="hd2d_diorama",
+                sprite_rim={"intensity": 0.65, "thickness_px": 2.5, "r": 1.0, "g": 0.85, "b": 0.40, "angle_deg": 120.0},
+                look_bundle_name="derby_night_look",
+            )
+            if not bn_live.get("accepted"):
+                raise AssertionError(f"{exe_path.name} set_hd2d_camera look_bundle_name failed: {bn_live}")
+            time.sleep(0.05)
+            exp_17d = client_sc.export_fx_scene_json()
+            exp_bundle = exp_17d.get("hd2d_look_bundle") if isinstance(exp_17d, dict) else None
+            if not isinstance(exp_bundle, dict) or exp_bundle.get("name") != "derby_night_look":
+                raise AssertionError(f"{exe_path.name} export_fx_scene_json missing hd2d_look_bundle name: {exp_17d}")
+            cand_17d = json.loads(str(exp_17d.get("json") or "{}"))
+            cand_17d.setdefault("hd2d_look_bundle", {})["name"] = "renamed_look_bundle"
+            diff_17d = client_sc.diff_fx_scene(json.dumps(cand_17d))
+            if not diff_17d.get("look_bundle_changed") or not diff_17d.get("look_bundle_name_changed"):
+                raise AssertionError(f"{exe_path.name} diff_fx_scene did not report look_bundle_changed/name_changed: {diff_17d}")
+            client_sc.reset_fx_scene()
+
+            mod_sc_proc = subprocess.run(
+                [
+                    str(exe_path),
+                    str(pack_path),
+                    "--resume",
+                    str(save_path),
+                    "--mod-pack",
+                    str(showcase_dir),
+                    "--no-audio",
+                    "--mod-pack-self-check",
+                ],
+                cwd=build_dir,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if mod_sc_proc.returncode != 0:
+                raise AssertionError(f"{exe_path.name} --mod-pack-self-check failed ({mod_sc_proc.returncode}): {mod_sc_proc.stderr}")
+            mod_sc_line = mod_sc_proc.stdout.strip().splitlines()[-1]
+            mod_sc_doc = json.loads(mod_sc_line)
+            _validate_mod_pack_self_check_doc(mod_sc_doc, exe_path.name)
+            results["mod_pack_self_check_json"] = mod_sc_line
+            results["sprint11_wave_b_verified"] = True
             results["universal_dry_run_and_emitter_overrides_verified"] = True
             results["dry_run_counters_verified"] = True
             results["dry_run_validation_supported"] = True
@@ -2288,6 +2357,29 @@ def _validate_audio_pack_self_check_doc(doc: Any, label: str = "host") -> None:
     digest = str(doc["pcm_digest"])
     if len(digest) != 16 or any(ch not in "0123456789abcdef" for ch in digest):
         raise AssertionError(f"{label} --audio-pack-self-check invalid pcm_digest: {digest!r}")
+
+
+def _validate_mod_pack_self_check_doc(doc: Any, label: str = "host") -> None:
+    if not isinstance(doc, dict):
+        raise AssertionError(f"{label} --mod-pack-self-check output not a JSON object: {doc}")
+    for req_key in ("all_checks_passed", "manifest", "sprite_pack", "audio_pack", "shader_presets"):
+        if req_key not in doc:
+            raise AssertionError(f"{label} --mod-pack-self-check missing '{req_key}': {doc}")
+    if not doc.get("all_checks_passed"):
+        raise AssertionError(f"{label} --mod-pack-self-check all_checks_passed is False: {doc}")
+    man = doc["manifest"]
+    if not isinstance(man, dict) or not man.get("valid"):
+        raise AssertionError(f"{label} --mod-pack-self-check manifest invalid: {man}")
+    sp = doc["sprite_pack"]
+    if not isinstance(sp, dict) or not sp.get("bgra_rgba_roundtrip_exact"):
+        raise AssertionError(f"{label} --mod-pack-self-check sprite_pack failed: {sp}")
+    _validate_audio_pack_self_check_doc(doc["audio_pack"], f"{label}.audio_pack")
+    sh = doc["shader_presets"]
+    if not isinstance(sh, dict) or not sh.get("all_builtin_valid") or int(sh.get("builtin_count", 0) or 0) < 1:
+        raise AssertionError(f"{label} --mod-pack-self-check shader_presets invalid: {sh}")
+    s_dig = str(sh.get("shader_inventory_digest") or "")
+    if len(s_dig) != 16 or any(ch not in "0123456789abcdef" for ch in s_dig):
+        raise AssertionError(f"{label} --mod-pack-self-check invalid shader_inventory_digest: {s_dig!r}")
 
 
 def run_supervisory_e2e(
@@ -2352,6 +2444,12 @@ def run_supervisory_e2e(
                 raise AssertionError(f"Cross-host --audio-pack-self-check parity mismatch:\n{ac_jsons[0]}\nvs\n{ac_jsons[1]}")
             for r in live_results:
                 r["audio_pack_self_check_parity"] = True
+        mod_sc_jsons = [str(r.pop("mod_pack_self_check_json", "") or "") for r in live_results]
+        if len([s for s in mod_sc_jsons if s]) == 2:
+            if mod_sc_jsons[0] != mod_sc_jsons[1]:
+                raise AssertionError(f"Cross-host --mod-pack-self-check parity mismatch:\n{mod_sc_jsons[0]}\nvs\n{mod_sc_jsons[1]}")
+            for r in live_results:
+                r["mod_pack_self_check_parity"] = True
 
     return {
         "ok": True,
@@ -2743,6 +2841,7 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             "check_shot_block_rebound_and_ai_counter_original.py",
             "check_one_two_interceptions_and_halftime_flow_original.py",
             "check_campaign_password_edges_and_late_whistle_original.py",
+            "check_cpu_ai_movement_and_match_stats_original.py",
         ):
             proc = subprocess.run(
                 [sys.executable, str(REPO_ROOT / "tools" / script_name), "--rom", str(missing_rom)],
@@ -3978,6 +4077,97 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             _validate_audio_pack_self_check_doc({**valid_ac, "peak_limit_valid": False}, "bad_peak")
         with self.assertRaises(AssertionError):
             _validate_audio_pack_self_check_doc({**valid_ac, "deterministic_pcm_match": False}, "bad_det")
+
+    def test_sprint11_wave_b_gate50_and_look_bundle_mod_self_check_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv_orig = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        c_orig = studio.LiveEngineSupervisorClient()
+        try:
+            c_orig.connect("127.0.0.1", srv_orig.port)
+            with self.assertRaises(studio.SupervisoryRpcError) as lock_ctx:
+                c_orig.set_hd2d_camera(look_bundle_name="orig_bundle", dry_run=True)
+            self.assertEqual(lock_ctx.exception.code, -32001)
+        finally:
+            c_orig.disconnect()
+            srv_orig.close()
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            for bad_bn in ("", "x" * 48):
+                with self.assertRaises(studio.SupervisoryRpcError) as bad_ctx:
+                    client.set_hd2d_camera(look_bundle_name=bad_bn, dry_run=True)
+                self.assertEqual(bad_ctx.exception.code, -32602)
+
+            dr_res = client.set_hd2d_camera(
+                preset="hd2d_diorama",
+                sprite_rim={"intensity": 0.65, "thickness_px": 2.5, "angle_deg": 120.0},
+                look_bundle_name="derby_night_look",
+                dry_run=True,
+            )
+            self.assertTrue(dr_res["dry_run"])
+            self.assertEqual(dr_res.get("look_bundle_name"), "derby_night_look")
+
+            res = client.set_hd2d_camera(
+                preset="hd2d_diorama",
+                sprite_rim={"intensity": 0.65, "thickness_px": 2.5, "angle_deg": 120.0},
+                look_bundle_name="derby_night_look",
+            )
+            self.assertTrue(res["accepted"])
+
+            exp = client.export_fx_scene_json()
+            self.assertEqual((exp.get("hd2d_look_bundle") or {}).get("name"), "derby_night_look")
+            cand = json.loads(exp["json"])
+            cand.setdefault("hd2d_look_bundle", {})["name"] = "renamed_look_bundle"
+            diff = client.diff_fx_scene(json.dumps(cand))
+            self.assertTrue(diff["look_bundle_changed"])
+            self.assertTrue(diff["look_bundle_name_changed"])
+        finally:
+            client.disconnect()
+            srv.close()
+
+        sample_mod_sc = {
+            "all_checks_passed": True,
+            "manifest": {"has_mod": True, "valid": True, "pack_id": "example.rebirth.showcase"},
+            "sprite_pack": {"frames_progressed": True, "bgra_rgba_roundtrip_exact": True},
+            "audio_pack": {
+                "total_cue_count": 26,
+                "bgm_cue_count": 10,
+                "sfx_cue_count": 16,
+                "custom_wav_cue_count": 0,
+                "synth_fallback_cue_count": 26,
+                "unresolved_cue_count": 0,
+                "sample_rate": 44100,
+                "peak_pcm_abs": 32767,
+                "peak_limit_valid": True,
+                "deterministic_pcm_match": True,
+                "pcm_digest": "1f88e69ca3d32a2e",
+            },
+            "shader_presets": {
+                "builtin_count": 4,
+                "all_builtin_valid": True,
+                "shader_inventory_digest": "0123456789abcdef",
+            },
+        }
+        _validate_mod_pack_self_check_doc(sample_mod_sc, "self_test")
+        with self.assertRaises(AssertionError):
+            _validate_mod_pack_self_check_doc({**sample_mod_sc, "all_checks_passed": False}, "bad_mod")
 
 
 def main(argv: list[str] | None = None) -> int:

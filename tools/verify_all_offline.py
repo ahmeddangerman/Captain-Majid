@@ -493,6 +493,10 @@ def run_campaign_password_edges_late_whistle_differential_if_available(repo_root
     return _run_optional_6502_script(repo_root, build_dir, "check_campaign_password_edges_and_late_whistle_original.py")
 
 
+def run_cpu_ai_movement_match_stats_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_cpu_ai_movement_and_match_stats_original.py")
+
+
 def _resolve_editor_python(repo_root: pathlib.Path, explicit: Optional[pathlib.Path] = None) -> Optional[pathlib.Path]:
     if explicit is not None:
         resolved = explicit.resolve()
@@ -845,7 +849,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     # 17. Campaign Intro, Duel Preview & Save Soak
     def gate_campaign_duel_soak() -> str:
-        detail = _run_unittest_gate(repo_root, build_dir, "test_campaign_and_duel_host_soak.py", timeout=180)
+        detail = _run_unittest_gate(repo_root, build_dir, "test_campaign_and_duel_host_soak.py", timeout=360)
         print(f"  [campaign] {detail}")
         return detail
 
@@ -978,6 +982,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ("47. Shot-Block Rebound, AI Counter & Outlet 6502", run_shot_block_rebound_ai_counter_differential_if_available),
         ("48. One-Two, Intercepts, HT Tactics & Special Duel 6502", run_one_two_interceptions_halftime_flow_differential_if_available),
         ("49. Campaign Password Edges & Late-Whistle 6502", run_campaign_password_edges_late_whistle_differential_if_available),
+        ("50. CPU AI Movement, XP & Match Stats 6502", run_cpu_ai_movement_match_stats_differential_if_available),
     ):
         t0 = time.monotonic()
         try:

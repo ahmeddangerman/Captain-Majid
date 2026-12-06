@@ -16226,6 +16226,7 @@ class LiveEngineSupervisorClient:
         shadow_softness: float | None = None,
         ambient_contrast: float | None = None,
         sprite_rim: dict[str, Any] | None = None,
+        look_bundle_name: str | None = None,
         morph_frames: int | None = None,
         dry_run: bool | None = None,
         timeout: float = 1.5,
@@ -16248,6 +16249,8 @@ class LiveEngineSupervisorClient:
                 params[k] = float(v)
         if sprite_rim is not None:
             params["sprite_rim"] = dict(sprite_rim)
+        if look_bundle_name is not None and str(look_bundle_name).strip():
+            params["look_bundle_name"] = str(look_bundle_name).strip()
         if morph_frames is not None:
             params["morph_frames"] = int(morph_frames)
         return self._call_mutation_rpc("set_hd2d_camera", params, dry_run=dry_run, timeout=timeout)
@@ -25396,6 +25399,12 @@ def _qt_types():
             for preset_name in SUPERVISORY_HD2D_CAMERA_PRESETS:
                 self.hd2d_preset_combo.addItem(preset_name, preset_name)
             self.hd2d_preset_combo.currentIndexChanged.connect(self._on_hd2d_preset_changed)
+            self.hd2d_look_bundle_name_edit = QLineEdit()
+            self.hd2d_look_bundle_name_edit.setMaxLength(47)
+            self.hd2d_look_bundle_name_edit.setPlaceholderText("optional look_bundle_name (1..47)")
+            self.hd2d_look_bundle_name_edit.setToolTip(
+                "Named HD-2D Look-Dev Bundle identifier (hd2d_look_bundle.name; 1..47 printable chars)"
+            )
             self.apply_hd2d_camera_button = QPushButton("Apply HD-2D Camera")
             self.apply_hd2d_camera_button.clicked.connect(lambda: self.apply_hd2d_camera())
             self.copy_hd2d_look_button = QPushButton("Copy HD-2D Look JSON")
@@ -25430,8 +25439,9 @@ def _qt_types():
             cam_grid.addWidget(self.rim_r_spin, 8, 1)
             cam_grid.addWidget(self.rim_g_spin, 8, 2)
             cam_grid.addWidget(self.rim_b_spin, 8, 3)
-            cam_grid.addWidget(QLabel("HD2D Preset"), 9, 0)
-            cam_grid.addWidget(self.hd2d_preset_combo, 9, 1, 1, 3)
+            cam_grid.addWidget(QLabel("HD2D Preset / Bundle"), 9, 0)
+            cam_grid.addWidget(self.hd2d_preset_combo, 9, 1, 1, 2)
+            cam_grid.addWidget(self.hd2d_look_bundle_name_edit, 9, 3)
             cam_look_row = QHBoxLayout()
             cam_look_row.addWidget(self.copy_hd2d_look_button)
             cam_look_row.addWidget(self.save_hd2d_look_button)
@@ -25873,6 +25883,7 @@ def _qt_types():
             self._set_camera_inputs(1.0, 0.0, 0.0)
             self._set_hd2d_preset_combo("classic_flat", sync_spins=True)
             self._set_sprite_rim_inputs(None)
+            self.hd2d_look_bundle_name_edit.clear()
             self.hd2d_morph_frames_spin.setValue(0)
             self.zone_attach_hd2d_check.setChecked(False)
             self.zone_hd2d_preset_combo.setCurrentIndex(0)
@@ -26042,6 +26053,7 @@ def _qt_types():
                 snap.get("hd2d_camera_preset") if isinstance(snap.get("hd2d_camera_preset"), str) else None,
                 snap.get("hd2d_shadow_count") if isinstance(snap.get("hd2d_shadow_count"), (int, float)) and not isinstance(snap.get("hd2d_shadow_count"), bool) else None,
                 snap.get("sprite_rim") if isinstance(snap.get("sprite_rim"), dict) else None,
+                snap.get("look_bundle_name") if isinstance(snap.get("look_bundle_name"), str) else None,
             )
             prof_summary = self.sparkline_widget.push_telemetry(snap)
             if prof_summary["has_profiler"]:
@@ -26603,11 +26615,26 @@ def _qt_types():
                     else None
                 )
             )
+            bundle_name_src = (
+                ecs_sum.get("look_bundle_name")
+                if isinstance(ecs_sum, dict) and isinstance(ecs_sum.get("look_bundle_name"), str)
+                else (
+                    self._last_telemetry_snap.get("look_bundle_name")
+                    if isinstance(self._last_telemetry_snap, dict)
+                    and isinstance(self._last_telemetry_snap.get("look_bundle_name"), str)
+                    else None
+                )
+            )
             if hd2d_src is not None:
                 hd_active = bool(hd2d_src.get("active", False))
                 hd_preset_seg = (
                     f" preset={hd2d_preset_src.strip()}"
                     if isinstance(hd2d_preset_src, str) and hd2d_preset_src.strip()
+                    else ""
+                )
+                hd_bundle_seg = (
+                    f" bundle={bundle_name_src.strip()}"
+                    if isinstance(bundle_name_src, str) and bundle_name_src.strip()
                     else ""
                 )
                 hd_shadow_seg = f" Shadows={hd2d_shadow_src}" if hd2d_shadow_src is not None else ""
@@ -26627,13 +26654,15 @@ def _qt_types():
                     f" dof={float(hd2d_src.get('dof_strength', 0.0) or 0.0):.2f}"
                     f" fog={float(hd2d_src.get('horizon_fog_density', 0.0) or 0.0):.2f}"
                     f" shadow={float(hd2d_src.get('ground_shadow_strength', 0.0) or 0.0):.2f}"
-                    f"{hd_lookdev_seg}{hd_rim_seg}{hd_preset_seg}{hd_shadow_seg}"
+                    f"{hd_lookdev_seg}{hd_rim_seg}{hd_preset_seg}{hd_bundle_seg}{hd_shadow_seg}"
                 )
                 tooltip_parts.append(f"hd2d_camera: {json.dumps(hd2d_src, sort_keys=True)}")
             if isinstance(rim_src, dict):
                 tooltip_parts.append(f"sprite_rim: {json.dumps(rim_src, sort_keys=True)}")
             if isinstance(hd2d_preset_src, str) and hd2d_preset_src.strip():
                 tooltip_parts.append(f"hd2d_camera_preset: {hd2d_preset_src.strip()}")
+            if isinstance(bundle_name_src, str) and bundle_name_src.strip():
+                tooltip_parts.append(f"look_bundle_name: {bundle_name_src.strip()}")
             if hd2d_shadow_src is not None:
                 tooltip_parts.append(f"hd2d_shadow_count: {hd2d_shadow_src}")
             if hd2d_morph_src is not None:
@@ -26683,9 +26712,9 @@ def _qt_types():
                 tooltip_parts.append(
                     f"replay_hd2d_changes: {hd_chg} | latest_replay_hd2d: {json.dumps(latest_r, sort_keys=True)}"
                 )
-            if hd2d_src is not None or hd2d_morph_src is not None or hd2d_preset_src is not None or hd2d_shadow_src is not None or rim_src is not None:
-                self._apply_hd2d_camera_label(hd2d_src, hd2d_morph_src, hd2d_preset_src, hd2d_shadow_src, rim_src)
-            if ar_src is not None or sm_src is not None or hd2d_morph_src is not None or hd2d_preset_src is not None or hd2d_shadow_src is not None or rim_src is not None:
+            if hd2d_src is not None or hd2d_morph_src is not None or hd2d_preset_src is not None or hd2d_shadow_src is not None or rim_src is not None or bundle_name_src is not None:
+                self._apply_hd2d_camera_label(hd2d_src, hd2d_morph_src, hd2d_preset_src, hd2d_shadow_src, rim_src, bundle_name_src)
+            if ar_src is not None or sm_src is not None or hd2d_morph_src is not None or hd2d_preset_src is not None or hd2d_shadow_src is not None or rim_src is not None or bundle_name_src is not None:
                 exp_tips: list[str] = []
                 if isinstance(ar_src, dict):
                     exp_tips.append(f"ambient_rig={ar_src.get('id', 'daylight')}")
@@ -26696,6 +26725,8 @@ def _qt_types():
                     )
                 if isinstance(hd2d_preset_src, str) and hd2d_preset_src.strip():
                     exp_tips.append(f"hd2d_camera_preset={hd2d_preset_src.strip()}")
+                if isinstance(bundle_name_src, str) and bundle_name_src.strip():
+                    exp_tips.append(f"bundle={bundle_name_src.strip()}")
                 if hd2d_shadow_src is not None:
                     exp_tips.append(f"Shadows={hd2d_shadow_src}")
                 if isinstance(rim_src, dict):
@@ -26754,10 +26785,16 @@ def _qt_types():
             hd_preset: str | None = None,
             hd_shadow_count: int | None = None,
             sprite_rim: dict[str, Any] | None = None,
+            look_bundle_name: str | None = None,
         ) -> None:
             preset_suffix = (
                 f" | preset={hd_preset.strip()}"
                 if isinstance(hd_preset, str) and hd_preset.strip()
+                else ""
+            )
+            bundle_suffix = (
+                f" | bundle={look_bundle_name.strip()}"
+                if isinstance(look_bundle_name, str) and look_bundle_name.strip()
                 else ""
             )
             shadow_suffix = (
@@ -26813,7 +26850,7 @@ def _qt_types():
                 f"HD2D Camera: active={'true' if active else 'false'} | "
                 f"tilt={tilt:.1f}deg | fov={fov:.1f} | h={h:.0f} | "
                 f"dof_dist={dist:.0f} | dof={strength:.2f} | fog={fog:.2f} | shadow={shadow:.2f}"
-                f"{lookdev_suffix}{rim_suffix}{preset_suffix}{morph_suffix}{shadow_suffix}"
+                f"{lookdev_suffix}{rim_suffix}{preset_suffix}{bundle_suffix}{morph_suffix}{shadow_suffix}"
             )
 
         def _update_shader_uniforms_label(self) -> None:
@@ -27603,12 +27640,18 @@ def _qt_types():
             shadow_softness: float | None = None,
             ambient_contrast: float | None = None,
             sprite_rim: dict[str, Any] | None = None,
+            look_bundle_name: str | None = None,
             morph_frames: int | None = None,
             dry_run: bool | None = None,
         ) -> dict[str, Any] | None:
             eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
             eff_morph = self.hd2d_morph_frames_spin.value() if morph_frames is None else int(morph_frames)
             eff_rim: dict[str, Any] | None = dict(sprite_rim) if isinstance(sprite_rim, dict) else None
+            eff_bundle_name = (
+                str(look_bundle_name).strip()
+                if look_bundle_name is not None
+                else self.hd2d_look_bundle_name_edit.text().strip()
+            ) or None
             if preset is not None:
                 eff_preset = str(preset).strip() or None
                 eff_tilt = float(pitch_tilt_deg) if pitch_tilt_deg is not None else None
@@ -27674,6 +27717,7 @@ def _qt_types():
                     shadow_softness=eff_soft,
                     ambient_contrast=eff_con,
                     sprite_rim=eff_rim,
+                    look_bundle_name=eff_bundle_name,
                     morph_frames=eff_morph if (eff_morph != 0 or morph_frames is not None) else None,
                     dry_run=True if eff_dry else None,
                 ),
@@ -27732,7 +27776,8 @@ def _qt_types():
             preset_name = str(self.hd2d_preset_combo.currentData() or "classic_flat").strip() or "classic_flat"
             if not self._hd2d_spins_match_preset(preset_name):
                 preset_name = "custom"
-            return {
+            bundle_name = self.hd2d_look_bundle_name_edit.text().strip()
+            payload: dict[str, Any] = {
                 "schema_version": 1,
                 "preset": preset_name,
                 "pitch_tilt_deg": round(float(self.hd2d_pitch_tilt_spin.value()), 4),
@@ -27747,6 +27792,9 @@ def _qt_types():
                 "sprite_rim": self._sprite_rim_from_spins(),
                 "morph_frames": int(self.hd2d_morph_frames_spin.value()),
             }
+            if bundle_name:
+                payload["look_bundle_name"] = bundle_name
+            return payload
 
         def copy_hd2d_look_json(self) -> str:
             payload = self.current_hd2d_look_payload()
@@ -27795,7 +27843,7 @@ def _qt_types():
                 "shadow_softness": (0.0, 1.0),
                 "ambient_contrast": (0.5, 1.5),
             }
-            allowed_keys = set(bounds.keys()) | {"schema_version", "preset", "morph_frames", "sprite_rim"}
+            allowed_keys = set(bounds.keys()) | {"schema_version", "preset", "morph_frames", "sprite_rim", "look_bundle_name"}
             unknown = sorted(set(raw_obj.keys()) - allowed_keys)
             if unknown:
                 return None, f"Unknown HD-2D Look JSON key(s): {', '.join(unknown)}"
@@ -27864,6 +27912,16 @@ def _qt_types():
             if isinstance(mf, bool) or not isinstance(mf, int) or not (0 <= mf <= 300):
                 return None, "HD-2D Look JSON 'morph_frames' must be an integer in 0..300"
             parsed["morph_frames"] = int(mf)
+            if "look_bundle_name" in raw_obj and raw_obj["look_bundle_name"] is not None:
+                bn = raw_obj["look_bundle_name"]
+                if (
+                    not isinstance(bn, str)
+                    or not bn
+                    or len(bn) >= 48
+                    or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in bn)
+                ):
+                    return None, "HD-2D Look JSON 'look_bundle_name' must be printable string (1..47 chars)"
+                parsed["look_bundle_name"] = bn
             return parsed, ""
 
         def import_hd2d_look_json(
@@ -27920,6 +27978,7 @@ def _qt_types():
                 shadow_softness=float(parsed["shadow_softness"]),
                 ambient_contrast=float(parsed["ambient_contrast"]),
                 sprite_rim=dict(parsed["sprite_rim"]),
+                look_bundle_name=parsed.get("look_bundle_name"),
                 morph_frames=int(parsed["morph_frames"]),
                 dry_run=eff_dry,
             )
@@ -27947,6 +28006,7 @@ def _qt_types():
                 finally:
                     spin.blockSignals(False)
             self._set_sprite_rim_inputs(parsed["sprite_rim"])
+            self.hd2d_look_bundle_name_edit.setText(str(parsed.get("look_bundle_name") or ""))
             self.hd2d_morph_frames_spin.setValue(int(parsed["morph_frames"]))
             self.status_label.setText(
                 f"Imported HD-2D Look JSON (preset={parsed['preset']}, tilt={parsed['pitch_tilt_deg']:.1f}, morph={parsed['morph_frames']}f)"
@@ -28093,6 +28153,9 @@ def _qt_types():
             exp_rim = res.get("sprite_rim") if isinstance(res.get("sprite_rim"), dict) else (
                 parsed.get("sprite_rim") if isinstance(parsed.get("sprite_rim"), dict) else None
             )
+            exp_look_bundle = res.get("hd2d_look_bundle") if isinstance(res.get("hd2d_look_bundle"), dict) else (
+                parsed.get("hd2d_look_bundle") if isinstance(parsed.get("hd2d_look_bundle"), dict) else None
+            )
             rule_hd2d_ids = [
                 str(r.get("id") or "rule")
                 for r in (parsed.get("rules") or [])
@@ -28136,6 +28199,8 @@ def _qt_types():
                 tip_parts.append(f"hd2d_camera_morph: {json.dumps(exp_hd2d_morph, sort_keys=True)}")
             if exp_rim is not None:
                 tip_parts.append(f"sprite_rim: {json.dumps(exp_rim, sort_keys=True)}")
+            if exp_look_bundle is not None:
+                tip_parts.append(f"hd2d_look_bundle: {json.dumps(exp_look_bundle, sort_keys=True)}")
             if rule_hd2d_ids or zone_hd2d_ids:
                 tip_parts.append(f"rule_hd2d={rule_hd2d_ids} | zone_hd2d={zone_hd2d_ids}")
             if rule_hd2d_morph_ids or zone_hd2d_morph_ids:
@@ -28155,6 +28220,8 @@ def _qt_types():
                 **({"hd2d_camera_preset": exp_hd2d_preset} if exp_hd2d_preset is not None else {}),
                 **({"hd2d_camera_morph": exp_hd2d_morph} if exp_hd2d_morph is not None else {}),
                 **({"sprite_rim": exp_rim} if exp_rim is not None else {}),
+                **({"hd2d_look_bundle": exp_look_bundle} if exp_look_bundle is not None else {}),
+                **({"look_bundle_name": str(exp_look_bundle.get("name"))} if isinstance(exp_look_bundle, dict) and exp_look_bundle.get("name") else {}),
                 "rule_hd2d_count": len(rule_hd2d_ids),
                 "zone_hd2d_count": len(zone_hd2d_ids),
                 "rule_hd2d_morph_count": len(rule_hd2d_morph_ids),
@@ -28241,6 +28308,8 @@ def _qt_types():
                     "hd2d_camera_preset_changed",
                     "hd2d_camera_morph_changed",
                     "sprite_rim_changed",
+                    "look_bundle_changed",
+                    "look_bundle_name_changed",
                 )
                 if bool(res.get(k, False))
             ]
@@ -28258,7 +28327,9 @@ def _qt_types():
                 f"shader_morph_changed={bool(res.get('shader_morph_changed', False))} | "
                 f"hd2d_camera_changed={bool(res.get('hd2d_camera_changed', False))} | "
                 f"hd2d_camera_preset_changed={bool(res.get('hd2d_camera_preset_changed', False))} | "
-                f"hd2d_camera_morph_changed={bool(res.get('hd2d_camera_morph_changed', False))}\n"
+                f"hd2d_camera_morph_changed={bool(res.get('hd2d_camera_morph_changed', False))} | "
+                f"look_bundle_changed={bool(res.get('look_bundle_changed', False))} | "
+                f"look_bundle_name_changed={bool(res.get('look_bundle_name_changed', False))}\n"
                 f"changed_flags=[{flags_txt}]"
             )
             self.status_label.setText(badge)
@@ -28441,6 +28512,7 @@ def _qt_types():
                 self._set_camera_inputs(1.0, 0.0, 0.0)
                 self._set_hd2d_preset_combo("classic_flat", sync_spins=True)
                 self._set_sprite_rim_inputs(None)
+                self.hd2d_look_bundle_name_edit.clear()
                 self.hd2d_morph_frames_spin.setValue(0)
                 self.zone_attach_hd2d_check.setChecked(False)
                 self.zone_hd2d_preset_combo.setCurrentIndex(0)

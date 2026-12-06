@@ -3371,6 +3371,108 @@ with tempfile.TemporaryDirectory(prefix="captain_cleanup_sub_") as tmp:
         with self.assertRaises(AssertionError):
             e2e_mod._validate_audio_pack_self_check_doc({**sample_doc, "peak_limit_valid": False}, "integrity_bad_peak")
 
+    def test_sprint11_wave_b_gate50_and_mod_self_check_contract(self):
+        import importlib.util
+        repo_root = Path(__file__).resolve().parent.parent
+        vao_path = repo_root / "tools" / "verify_all_offline.py"
+        spec_vao = importlib.util.spec_from_file_location("verify_all_offline", vao_path)
+        vao = importlib.util.module_from_spec(spec_vao)
+        assert spec_vao.loader is not None
+        spec_vao.loader.exec_module(vao)
+
+        vao_src = vao_path.read_text(encoding="utf-8")
+        self.assertIn("50. CPU AI Movement, XP & Match Stats 6502", vao_src)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_repo = Path(tmp) / "repo"
+            fake_repo.mkdir()
+            fake_build = Path(tmp) / "build"
+            fake_build.mkdir()
+            missing_rom = Path(tmp) / "missing_rom.nes"
+            runner_name = "run_cpu_ai_movement_match_stats_differential_if_available"
+            script_name = "check_cpu_ai_movement_and_match_stats_original.py"
+            status, detail = getattr(vao, runner_name)(fake_repo, fake_build)
+            self.assertEqual(status, "SKIPPED")
+            self.assertTrue("SKIPPED" in detail or "Captain-Majid-analysis" in detail)
+
+            proc = subprocess.run(
+                [sys.executable, str(repo_root / "tools" / script_name), "--rom", str(missing_rom)],
+                cwd=repo_root,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f"{script_name}: {proc.stdout}\n{proc.stderr}")
+            self.assertIn("SKIPPED:", proc.stdout)
+
+        e2e_path = repo_root / "tools" / "test_supervisory_e2e_live.py"
+        e2e_src = e2e_path.read_text(encoding="utf-8")
+        for needle in (
+            "sprint11_wave_b_verified",
+            "mod_pack_self_check_parity",
+            "--mod-pack-self-check",
+            "look_bundle_changed",
+            "look_bundle_name_changed",
+        ):
+            self.assertIn(needle, e2e_src)
+
+        spec_e2e = importlib.util.spec_from_file_location("test_supervisory_e2e_live", e2e_path)
+        e2e_mod = importlib.util.module_from_spec(spec_e2e)
+        assert spec_e2e.loader is not None
+        spec_e2e.loader.exec_module(e2e_mod)
+        sample_mod_sc = {
+            "all_checks_passed": True,
+            "manifest": {
+                "has_mod": True,
+                "valid": True,
+                "pack_id": "example.rebirth.showcase",
+                "version": "1.0.0",
+                "target_engine_api": "1.0.0",
+                "has_scripts": True,
+                "has_ruleset": True,
+                "declared_layer_count": 7,
+                "error": "",
+            },
+            "sprite_pack": {
+                "frames_progressed": True,
+                "bgra_rgba_roundtrip_exact": True,
+                "frame_hashes_rgba": ["a05ea0fe7a048949", "91e3ad8aa897ec09"],
+                "frame_hashes_bgra": ["1c48beac5d5fe06d", "b366bda1cc315fd"],
+                "character_assets": {
+                    "companion_profile_count": 0,
+                    "actor_clip_count": 0,
+                    "portrait_clip_count": 0,
+                    "unresolved_character_asset_count": 0,
+                    "loaded_sprite_count": 0,
+                    "reload_fail_count": 0,
+                },
+            },
+            "audio_pack": {
+                "total_cue_count": 26,
+                "bgm_cue_count": 10,
+                "sfx_cue_count": 16,
+                "custom_wav_cue_count": 0,
+                "synth_fallback_cue_count": 26,
+                "unresolved_cue_count": 0,
+                "sample_rate": 44100,
+                "peak_pcm_abs": 32767,
+                "peak_limit_valid": True,
+                "deterministic_pcm_match": True,
+                "pcm_digest": "1f88e69ca3d32a2e",
+            },
+            "shader_presets": {
+                "builtin_count": 4,
+                "all_builtin_valid": True,
+                "active_preset": "crisp_integer",
+                "active_preset_known": True,
+                "builtin_ids": ["crisp_integer", "soft_crt", "scanlines_light", "phosphor_warm"],
+                "shader_inventory_digest": "0123456789abcdef",
+            },
+        }
+        e2e_mod._validate_mod_pack_self_check_doc(sample_mod_sc, "integrity_test")
+        with self.assertRaises(AssertionError):
+            e2e_mod._validate_mod_pack_self_check_doc({**sample_mod_sc, "all_checks_passed": False}, "bad_mod")
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT
