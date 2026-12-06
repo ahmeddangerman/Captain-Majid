@@ -32,6 +32,8 @@
 #include "captain/classic_original_roster_progression.hpp"
 #include "captain/approach_session.hpp"
 #include "captain/attack_clock.hpp"
+#include "captain/ball_step.hpp"
+#include "captain/ball_velocity.hpp"
 #include "captain/boundary_restart_session.hpp"
 #include "captain/classic_agy_match_stats.hpp"
 #include "captain/classic_direct_keeper_result.hpp"
@@ -44,6 +46,7 @@
 #include "captain/goal_foul_session.hpp"
 #include "captain/keeper_save_session.hpp"
 #include "captain/keeper_session.hpp"
+#include "captain/pass_distance.hpp"
 #include "captain/prepared_field_shot.hpp"
 #include "captain/prepared_keeper.hpp"
 #include "captain/selected_dispatch.hpp"
@@ -1981,6 +1984,316 @@ int run_restart_placement_batch(const captain::ShotContent& content) {
     return std::cin.bad() ? 1 : 0;
 }
 
+int run_rebound_physics_batch(const captain::ShotContent& content) {
+    if (!content.approach) return 2;
+    auto vel = std::make_unique<captain::BallVelocityContent>();
+    auto rec_in = std::make_unique<captain::BallRecoveryInput>();
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        std::istringstream stream(line);
+        std::string cmd;
+        if (!(stream >> cmd)) return 1;
+        try {
+            if (cmd == "ballbounce") {
+                for (std::size_t i = 0; i < 64u; ++i) {
+                    std::uint32_t w = 0u;
+                    std::string tok;
+                    if (!(stream >> tok) || !number(tok, w) || w > 65535u) return 1;
+                    vel->quarter_wave[i] = static_cast<std::uint16_t>(w);
+                }
+                std::array<std::uint32_t, 11> v{};
+                if (!read_fields(stream, v, v.size())) return 1;
+                if (v[7] > 3u || (v[8] != 0u && v[8] != 11u)) return 1;
+                const auto dir = static_cast<std::uint8_t>(v[0]);
+                const auto bx = static_cast<std::uint8_t>(v[1]);
+                const auto by = static_cast<std::uint8_t>(v[2]);
+                const auto xf = static_cast<std::uint8_t>(v[3]);
+                const auto yf = static_cast<std::uint8_t>(v[4]);
+                const auto cur_cell = static_cast<std::uint8_t>(v[5]);
+                const auto dest_cell = static_cast<std::uint8_t>(v[6]);
+                const auto origin = static_cast<captain::BallStepOrigin>(v[7]);
+                const auto side = static_cast<std::uint8_t>(v[8]);
+                const auto asub = static_cast<std::uint8_t>(v[9]);
+                const auto r1 = static_cast<std::uint8_t>(v[10]);
+
+                const auto bv = captain::calculate_ball_velocity(dir, *vel);
+                const auto proj = captain::project_action5_ball(bx, by, xf, yf, dir, *vel);
+                const auto step = captain::advance_ball_to_next_cell(
+                    {static_cast<std::uint16_t>((unsigned(bx) << 8u) | xf),
+                     static_cast<std::uint16_t>((unsigned(by) << 8u) | yf),
+                     bv, cur_cell, dest_cell},
+                    origin);
+                const auto app = captain::calculate_shot_approach(
+                    {bx, by, side, asub, r1}, *content.approach);
+                std::cout << bv.x << ' ' << bv.y << ' '
+                          << static_cast<unsigned>(proj.x) << ' ' << static_cast<unsigned>(proj.y) << ' '
+                          << step.x << ' ' << step.y << ' '
+                          << static_cast<unsigned>(step.cell) << ' '
+                          << step.additions << ' '
+                          << static_cast<unsigned>(step.event) << ' '
+                          << (step.forced_destination ? 1u : 0u) << ' '
+                          << (app.loose_ball ? 1u : 0u) << ' '
+                          << static_cast<unsigned>(app.destination_cell) << '\n';
+            } else if (cmd == "loosejitter") {
+                std::array<std::uint32_t, 6> v{};
+                if (!read_fields(stream, v, v.size())) return 1;
+                const auto bx = static_cast<std::uint8_t>(v[0]);
+                const auto by = static_cast<std::uint8_t>(v[1]);
+                const auto e2 = static_cast<std::uint8_t>(v[4]);
+                const auto e3 = static_cast<std::uint8_t>(v[5]);
+                const auto jit = captain::jitter_loose_ball(bx, by, e2, e3);
+                *rec_in = captain::BallRecoveryInput{};
+                rec_in->ball_x = bx;
+                rec_in->ball_y = by;
+                rec_in->ball_owner = static_cast<std::uint8_t>(v[2]);
+                rec_in->opposing_player = static_cast<std::uint8_t>(v[3]);
+                rec_in->random_e2 = e2;
+                rec_in->random_e3 = e3;
+                rec_in->players.fill({0u, 0u, true});
+                rec_in->players[0] = {jit.x, jit.y, false};
+                rec_in->players[10] = {jit.x, jit.y, false};
+                unsigned out_bx = 255u, out_by = 255u, out_side = 255u, out_owner = 255u;
+                if (jit.inside_field) {
+                    const auto rec = captain::recover_ball(*rec_in);
+                    out_bx = rec.ball_x;
+                    out_by = rec.ball_y;
+                    out_side = rec.possession_side;
+                    out_owner = rec.ball_owner;
+                } else {
+                    bool rejected = false;
+                    try {
+                        (void)captain::recover_ball(*rec_in);
+                    } catch (const std::invalid_argument&) {
+                        rejected = true;
+                    }
+                    if (!rejected) return 1;
+                }
+                std::cout << static_cast<unsigned>(jit.x) << ' '
+                          << static_cast<unsigned>(jit.y) << ' '
+                          << (jit.inside_field ? 1u : 0u) << ' '
+                          << out_bx << ' '
+                          << out_by << ' '
+                          << out_side << ' '
+                          << out_owner << '\n';
+            } else {
+                return 1;
+            }
+        } catch (const std::invalid_argument&) {
+            std::cout << "reject\n";
+        } catch (const std::out_of_range&) {
+            std::cout << "reject\n";
+        }
+    }
+    return std::cin.bad() ? 1 : 0;
+}
+
+int run_ai_counter_batch(const captain::ShotContent& content) {
+    if (!content.ai_area_choice || !content.ai_field_choice ||
+        !content.ai_goal_area_choice || !content.ai_keeper_choice) return 2;
+    auto pdist = std::make_unique<captain::PassDistanceContent>();
+    auto pos22 = std::make_unique<std::array<std::array<std::uint8_t, 2>, 22>>();
+    auto mates10 = std::make_unique<std::array<std::array<std::uint8_t, 2>, 10>>();
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        std::istringstream stream(line);
+        std::string cmd;
+        if (!(stream >> cmd)) return 1;
+        try {
+            if (cmd == "aicounterplan") {
+                std::array<std::uint32_t, 29> v{};
+                if (!read_fields(stream, v, v.size())) return 1;
+                if (v[0] < 12u || v[0] > 21u || v[6] > 5u) return 1;
+                const auto carrier = static_cast<std::uint8_t>(v[0]);
+                const auto flags = static_cast<std::uint8_t>(v[1]);
+                const auto alt = static_cast<std::uint8_t>(v[2]);
+                const auto bx = static_cast<std::uint8_t>(v[3]);
+                const auto by = static_cast<std::uint8_t>(v[4]);
+                const auto r1 = static_cast<std::uint8_t>(v[5]);
+                const auto r2 = static_cast<std::uint8_t>(v[7]);
+                const auto menu_route = static_cast<std::uint8_t>(v[6]);
+                const auto variant = static_cast<std::uint8_t>(v[8]);
+                for (std::size_t i = 0; i < 10u; ++i) {
+                    (*mates10)[i] = {static_cast<std::uint8_t>(v[9u + 2u * i]),
+                                     static_cast<std::uint8_t>(v[10u + 2u * i])};
+                }
+                unsigned fcand_val = 255u;
+                try {
+                    const auto fcand = captain::choose_generic_ai_field_candidate(
+                        carrier, flags, alt, bx, by, r1, content.field_players, *content.ai_field_choice);
+                    fcand_val = fcand.candidate;
+                } catch (const std::invalid_argument&) {}
+                unsigned fpass_act = 255u, fpass_rec = 255u, fpass_cell = 255u;
+                try {
+                    const auto fpass = captain::plan_generic_ai_field_pass(
+                        carrier, flags, alt, bx, by, r1, r2, *mates10,
+                        content.field_players, *content.ai_field_choice, *content.ai_area_choice);
+                    fpass_act = fpass.action;
+                    fpass_rec = fpass.recipient ? static_cast<unsigned>(*fpass.recipient) : 255u;
+                    fpass_cell = fpass.cell ? static_cast<unsigned>(*fpass.cell) : 255u;
+                } catch (const std::invalid_argument&) {}
+                const auto o2 = captain::choose_ordinary_one_two_recipient(carrier, bx, by, *mates10);
+                unsigned gk_act = 255u, gk_sub = 255u;
+                try {
+                    const captain::FieldPlayerRecord gk{11u, 38u, 0u, 0u, 15u};
+                    const auto gk_ai = captain::choose_opponent_keeper_action(
+                        gk, content.goalkeepers, menu_route, r1, *content.ai_keeper_choice);
+                    gk_act = gk_ai.action;
+                    gk_sub = gk_ai.subtype;
+                } catch (const std::invalid_argument&) {}
+                unsigned gplan_act = 255u, gplan_rec = 255u;
+                try {
+                    const auto gplan = captain::plan_generic_goal_area_pass(
+                        carrier, flags, alt, bx, by, r1, r2, variant, *mates10,
+                        content.field_players, *content.ai_goal_area_choice, *content.ai_area_choice);
+                    gplan_act = gplan.action;
+                    gplan_rec = gplan.recipient ? static_cast<unsigned>(*gplan.recipient) : 255u;
+                } catch (const std::invalid_argument&) {}
+                std::cout << fcand_val << ' '
+                          << fpass_act << ' '
+                          << fpass_rec << ' '
+                          << fpass_cell << ' '
+                          << (o2 ? static_cast<unsigned>(*o2) : 255u) << ' '
+                          << gk_act << ' '
+                          << gk_sub << ' '
+                          << gplan_act << ' '
+                          << gplan_rec << '\n';
+            } else if (cmd == "passtarget") {
+                for (std::size_t i = 0; i < 20u; ++i) {
+                    std::uint32_t d = 0u;
+                    std::string tok;
+                    if (!(stream >> tok) || !number(tok, d) || d > 255u) return 1;
+                    pdist->values[i] = static_cast<std::uint8_t>(d);
+                }
+                std::array<std::uint32_t, 52> v{};
+                if (!read_fields(stream, v, v.size())) return 1;
+                const auto carrier = static_cast<std::uint8_t>(v[0]);
+                const auto cursor = static_cast<std::uint8_t>(v[1]);
+                const auto held = static_cast<std::uint8_t>(v[2]);
+                const auto bx = static_cast<std::uint8_t>(v[3]);
+                const auto by = static_cast<std::uint8_t>(v[4]);
+                const auto target_cell = static_cast<std::uint8_t>(v[5]);
+                const auto prev_cell = static_cast<std::uint8_t>(v[6]);
+                const auto outlet_mode = v[7] != 0u;
+                for (std::size_t i = 0; i < 22u; ++i) {
+                    (*pos22)[i] = {static_cast<std::uint8_t>(v[8u + 2u * i]),
+                                   static_cast<std::uint8_t>(v[9u + 2u * i])};
+                }
+                const auto next_cur = captain::advance_ordinary_pass_cursor(cursor, held);
+                const auto cands = captain::select_ordinary_pass_candidates(carrier, next_cur, *pos22);
+                const auto rec_id = cands.count > 0u ? cands.ids[0] : static_cast<std::uint8_t>(255u);
+                const auto rec_x = rec_id < 22u ? (*pos22)[rec_id][0] : std::uint8_t{0u};
+                const auto rec_y = rec_id < 22u ? (*pos22)[rec_id][1] : std::uint8_t{0u};
+                const auto resolved_cell = captain::resolve_pass_target_cell(rec_id, prev_cell, rec_x, rec_y);
+                const auto dist = outlet_mode
+                    ? captain::calculate_keeper_outlet_distance(bx, by, target_cell, *pdist)
+                    : captain::calculate_pass_distance(bx, by, target_cell, *pdist);
+                std::cout << static_cast<unsigned>(next_cur) << ' '
+                          << static_cast<unsigned>(cands.count) << ' '
+                          << static_cast<unsigned>(cands.allied_count) << ' '
+                          << static_cast<unsigned>(cands.ids[0]) << ' '
+                          << static_cast<unsigned>(cands.ids[1]) << ' '
+                          << static_cast<unsigned>(resolved_cell) << ' '
+                          << static_cast<unsigned>(dist) << '\n';
+            } else {
+                return 1;
+            }
+        } catch (const std::invalid_argument&) {
+            std::cout << "reject\n";
+        } catch (const std::out_of_range&) {
+            std::cout << "reject\n";
+        }
+    }
+    return std::cin.bad() ? 1 : 0;
+}
+
+int run_outlet_clearance_batch(const captain::ShotContent& content) {
+    if (!content.capture_clearance || !content.pass_race ||
+        !content.movement || !content.ai_area_choice || !content.ai_pass_defense) return 2;
+    auto field = std::make_unique<captain::FieldPhaseState>();
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        std::istringstream stream(line);
+        std::string cmd;
+        if (!(stream >> cmd)) return 1;
+        try {
+            if (cmd == "clearance") {
+                std::array<std::uint32_t, 8> v{};
+                if (!read_fields(stream, v, v.size())) return 1;
+                if ((v[0] != 0u && v[0] != 11u) || v[4] > 21u || v[5] == 0u) return 1;
+                *field = captain::FieldPhaseState{};
+                field->side = static_cast<std::uint8_t>(v[0]);
+                field->ball_x = static_cast<std::uint8_t>(v[1]);
+                field->ball_y = static_cast<std::uint8_t>(v[2]);
+                field->ball_owner = static_cast<std::uint8_t>(field->side == 0u ? 10u : 20u);
+                field->random_first = static_cast<std::uint8_t>(v[3]);
+                for (std::uint8_t s = 0u; s < 22u; ++s) {
+                    field->roster[s] = {
+                        static_cast<std::uint8_t>(s == field->ball_owner ? v[6] : v[7]),
+                        5u, 0u};
+                    if (s != 0u && s != 11u) {
+                        const auto mx = static_cast<std::uint8_t>(100u + (s % 10u) * 8u);
+                        const auto my = static_cast<std::uint8_t>(100u + (s < 11u ? 0u : 16u));
+                        field->motion[captain::field_motion_index(s)].x = static_cast<std::uint16_t>(mx << 8u);
+                        field->motion[captain::field_motion_index(s)].y = static_cast<std::uint16_t>(my << 8u);
+                    }
+                }
+                captain::apply_capture_clearance_placement(*field, *content.capture_clearance);
+                const auto race = captain::resolve_field_loose_ball_race(
+                    *field, static_cast<std::uint8_t>(v[4]), static_cast<std::uint8_t>(v[5]),
+                    content.field_players, *content.movement, *content.pass_race);
+                std::cout << static_cast<unsigned>(field->side) << ' '
+                          << static_cast<unsigned>(field->ball_x) << ' '
+                          << static_cast<unsigned>(field->ball_y) << ' '
+                          << static_cast<unsigned>(field->ball_cell) << ' '
+                          << race.rounds << ' '
+                          << static_cast<unsigned>(race.remaining) << ' '
+                          << static_cast<unsigned>(race.active_candidate) << ' '
+                          << static_cast<unsigned>(race.opposing_candidate) << ' '
+                          << (race.winner ? static_cast<unsigned>(*race.winner) : 255u) << '\n';
+            } else if (cmd == "goalarea") {
+                std::array<std::uint32_t, 9> v{};
+                if (!read_fields(stream, v, v.size())) return 1;
+                if (v[0] != 0u && v[0] != 11u) return 1;
+                *field = captain::FieldPhaseState{};
+                field->side = static_cast<std::uint8_t>(v[0]);
+                field->ball_x = static_cast<std::uint8_t>(v[1]);
+                field->ball_y = static_cast<std::uint8_t>(v[2]);
+                field->keepers[field->side == 0u ? 1u : 0u].stun = static_cast<std::uint8_t>(v[3]);
+                const bool chal = captain::control_keeper_challenge_available(*field);
+                const auto sub = captain::resolve_goal_area_action_subtype(
+                    static_cast<std::uint8_t>(v[4]),
+                    static_cast<std::uint8_t>(v[5]),
+                    static_cast<std::uint8_t>(v[6]));
+                const auto id = static_cast<std::uint8_t>(v[7]);
+                const auto rnd = static_cast<std::uint8_t>(v[8]);
+                unsigned shot_def = 255u;
+                unsigned pass_def = 255u;
+                try {
+                    shot_def = captain::choose_generic_ai_goal_area_shot_defense(
+                        id, 0u, 0u, field->ball_x, field->ball_y, rnd,
+                        content.field_players, *content.ai_area_choice, *content.ai_pass_defense);
+                } catch (const std::invalid_argument&) {}
+                try {
+                    pass_def = captain::choose_generic_ai_goal_area_pass_defense(
+                        id, 0u, 0u, field->ball_x, field->ball_y, rnd,
+                        content.field_players, *content.ai_area_choice, *content.ai_pass_defense);
+                } catch (const std::invalid_argument&) {}
+                std::cout << (chal ? 1u : 0u) << ' '
+                          << static_cast<unsigned>(sub) << ' '
+                          << shot_def << ' '
+                          << pass_def << '\n';
+            } else {
+                return 1;
+            }
+        } catch (const std::invalid_argument&) {
+            std::cout << "reject\n";
+        } catch (const std::out_of_range&) {
+            std::cout << "reject\n";
+        }
+    }
+    return std::cin.bad() ? 1 : 0;
+}
+
 int run_foul_and_clock_pack_batch(const char* mode, const char* pack_path) {
     if (!mode || !pack_path) return 2;
     const std::string mode_str(mode);
@@ -2884,6 +3197,9 @@ int run_foul_and_clock_pack_batch(const char* mode, const char* pack_path) {
     if (mode_str == "keepercrit") return run_keeper_crit_batch(*content);
     if (mode_str == "energyfatigue") return run_energy_fatigue_batch(*content);
     if (mode_str == "restartplacement") return run_restart_placement_batch(*content);
+    if (mode_str == "reboundphysics") return run_rebound_physics_batch(*content);
+    if (mode_str == "aicounter") return run_ai_counter_batch(*content);
+    if (mode_str == "outletclearance") return run_outlet_clearance_batch(*content);
     return 2;
 }
 }

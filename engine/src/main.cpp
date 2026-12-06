@@ -161,6 +161,15 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--restart-placement-batch") {
         return captain::research::run_foul_and_clock_pack_batch("restartplacement", argv[2]);
     }
+    if (argc == 3 && std::string(argv[1]) == "--rebound-physics-batch") {
+        return captain::research::run_foul_and_clock_pack_batch("reboundphysics", argv[2]);
+    }
+    if (argc == 3 && std::string(argv[1]) == "--ai-counter-batch") {
+        return captain::research::run_foul_and_clock_pack_batch("aicounter", argv[2]);
+    }
+    if (argc == 3 && std::string(argv[1]) == "--outlet-clearance-batch") {
+        return captain::research::run_foul_and_clock_pack_batch("outletclearance", argv[2]);
+    }
     if (argc == 3 && std::string(argv[1]) == "--foul-region-batch") {
         return captain::research::run_foul_and_clock_pack_batch("foulregion", argv[2]);
     }
