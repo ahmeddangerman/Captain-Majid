@@ -1294,6 +1294,110 @@ void test_sprint13_wave_a_portrait_action_clips_and_reload_counters() {
     std::filesystem::remove_all(tmp_dir, ec);
 }
 
+void test_sprint13_wave_b_team_and_actor_kit_overrides() {
+    ClassicVirtualFileMap vfiles;
+    // 4x4 RGBA sprite painted with default jersey_primary key (0x4C, 0x9D, 0xE3, 0xFF)
+    const ClassicRgbaColor key_primary{0x4C, 0x9D, 0xE3, 0xFF};
+    vfiles["kit_sheet.png"] = make_test_png_rgba(4, 4, std::vector<ClassicRgbaColor>(16u, key_primary));
+
+    const std::string json_v1 = R"({
+        "format_version": 1,
+        "pack_name": "WaveBKitPack",
+        "sheets": { "main": "kit_sheet.png" },
+        "sprites": {
+            "player_run_0": { "sheet": "main", "x": 0, "y": 0, "w": 4, "h": 4, "palette_swap": true }
+        },
+        "team_kits": [
+            {
+                "team_id": 0,
+                "away_kit": false,
+                "jersey_primary": [240, 60, 40],
+                "shorts": "#102030",
+                "socks": { "r": 250, "g": 240, "b": 120 }
+            },
+            {
+                "team_id": 3,
+                "away_kit": true,
+                "jersey_primary": [30, 210, 90],
+                "keeper_jersey": "#E8A020"
+            }
+        ],
+        "actor_kits": {
+            "10": { "jersey_primary": "#20E8B0", "shorts": [15, 25, 45] }
+        }
+    })";
+
+    ClassicSpritePackRenderer renderer;
+    renderer.load_manifest_memory(json_v1, vfiles);
+
+    const ClassicTeamKit t0 = renderer.team_kit(0u, false);
+    REQUIRE(t0.jersey_primary == (ClassicRgbaColor{240, 60, 40, 255}));
+    REQUIRE(t0.shorts == (ClassicRgbaColor{0x10, 0x20, 0x30, 255}));
+    REQUIRE(t0.socks == (ClassicRgbaColor{250, 240, 120, 255}));
+
+    const ClassicTeamKit t3 = renderer.team_kit(3u, true);
+    REQUIRE(t3.jersey_primary == (ClassicRgbaColor{30, 210, 90, 255}));
+    REQUIRE(t3.keeper_jersey == (ClassicRgbaColor{0xE8, 0xA0, 0x20, 255}));
+
+    const auto a10 = renderer.actor_kit(10u);
+    REQUIRE(a10.has_value());
+    REQUIRE(a10->jersey_primary == (ClassicRgbaColor{0x20, 0xE8, 0xB0, 255}));
+    REQUIRE(a10->shorts == (ClassicRgbaColor{15, 25, 45, 255}));
+
+    // Render verification: team 0 draw_sprite uses [240, 60, 40]
+    ClassicRgbaSurface s_team0 = ClassicRgbaSurface::create(8, 8);
+    renderer.draw_sprite(s_team0, "player_run_0", 4, 4, false, false, 1, 0u, false, false);
+    bool saw_team0_rgb = false;
+    for (std::size_t i = 0; i < s_team0.pixels.size(); i += 4u) {
+        if (s_team0.pixels[i] == 240u && s_team0.pixels[i + 1u] == 60u && s_team0.pixels[i + 2u] == 40u) {
+            saw_team0_rgb = true;
+            break;
+        }
+    }
+    REQUIRE(saw_team0_rgb);
+
+    // In render_match_frame, actor 10 gets actor_kits[10] (#20E8B0) while actor 9 gets team_kits[0] (240,60,40)!
+    const ClassicViewportSpec spec{ClassicViewportAspect::aspect_4_3, ClassicCameraMode::fit_pitch, 1, false, false, false};
+    MatchRuntimeState st{};
+    st.session.current.field.ball_x = 128u;
+    st.session.current.field.ball_y = 128u;
+    st.session.current.field.motion[field_motion_index(9)].x = static_cast<std::uint16_t>(100u << 8u);
+    st.session.current.field.motion[field_motion_index(9)].y = static_cast<std::uint16_t>(128u << 8u);
+    st.session.current.field.motion[field_motion_index(10)].x = static_cast<std::uint16_t>(148u << 8u);
+    st.session.current.field.motion[field_motion_index(10)].y = static_cast<std::uint16_t>(128u << 8u);
+    ClassicRgbaSurface frame = renderer.create_surface_for_viewport(spec);
+    renderer.render_match_frame(frame, st, spec, 0u);
+    bool saw_actor10_rgb = false;
+    bool saw_team0_frame_rgb = false;
+    for (std::size_t i = 0; i < frame.pixels.size(); i += 4u) {
+        if (frame.pixels[i] == 0x20u && frame.pixels[i + 1u] == 0xE8u && frame.pixels[i + 2u] == 0xB0u) {
+            saw_actor10_rgb = true;
+        }
+        if (frame.pixels[i] == 240u && frame.pixels[i + 1u] == 60u && frame.pixels[i + 2u] == 40u) {
+            saw_team0_frame_rgb = true;
+        }
+    }
+    REQUIRE(saw_actor10_rgb && saw_team0_frame_rgb);
+
+    // Deterministic round-trip into set_custom_team_kit
+    REQUIRE(renderer.sync_manifest_kits_to_custom_overrides() == 3u);
+    REQUIRE(renderer.team_kit(0u, false).jersey_primary == (ClassicRgbaColor{240, 60, 40, 255}));
+    REQUIRE(renderer.team_kit(3u, true).jersey_primary == (ClassicRgbaColor{30, 210, 90, 255}));
+    renderer.clear_custom_team_kits();
+    renderer.clear_custom_actor_kits();
+
+    // Atomic rollback on malformed / out-of-range team_kits / actor_kits
+    REQUIRE_THROWS(renderer.load_manifest_memory(R"({"team_kits": [{"team_id": 34, "jersey_primary": "#FFFFFF"}]})", vfiles));
+    REQUIRE_THROWS(renderer.load_manifest_memory(R"({"team_kits": [{"team_id": -1, "jersey_primary": "#FFFFFF"}]})", vfiles));
+    REQUIRE_THROWS(renderer.load_manifest_memory(R"({"team_kits": [{"team_id": 0, "away_kit": "yes"}]})", vfiles));
+    REQUIRE_THROWS(renderer.load_manifest_memory(R"({"team_kits": [{"team_id": 0, "jersey_primary": [256, 0, 0]}]})", vfiles));
+    REQUIRE_THROWS(renderer.load_manifest_memory(R"({"team_kits": [{"team_id": 0, "jersey_primary": [1, 2]}]})", vfiles));
+    REQUIRE_THROWS(renderer.load_manifest_memory(R"({"actor_kits": [{"actor_id": 256, "jersey_primary": "#FFFFFF"}]})", vfiles));
+    REQUIRE(renderer.pack_name().value_or("") == "WaveBKitPack");
+    REQUIRE(renderer.team_kit(0u, false).jersey_primary == (ClassicRgbaColor{240, 60, 40, 255}));
+    REQUIRE(renderer.actor_kit(10u)->jersey_primary == (ClassicRgbaColor{0x20, 0xE8, 0xB0, 255}));
+}
+
 } // namespace
 
 int main() {
@@ -1308,6 +1412,7 @@ int main() {
         test_animation_clips_manifest_and_frame_resolution();
         test_wave_d_actor_overrides_facing_ball_spin_and_atomic_reload();
         test_sprint13_wave_a_portrait_action_clips_and_reload_counters();
+        test_sprint13_wave_b_team_and_actor_kit_overrides();
         std::cout << "classic_agy_sprite_pack_tests: PASS (" << g_assertions_passed << " assertions)\n";
         return 0;
     } catch (const std::exception& ex) {

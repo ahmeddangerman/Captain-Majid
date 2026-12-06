@@ -4721,6 +4721,113 @@ void check_sprint13_wave_a_portrait_action_diagnostics_and_fx_preservation_gl33(
     }
     fs::remove_all(tmp_dir,ec);
 }
+
+void check_sprint13_wave_b_kit_overrides_and_diagnostic_hud_gl33(
+    SDL_Renderer* renderer,SDL_Surface* /*surface*/,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+    const fs::path tmp_dir=fs::temp_directory_path()/"cmj_sdl_sprint13_wave_b";
+    std::error_code ec;
+    fs::remove_all(tmp_dir,ec);
+    fs::create_directories(tmp_dir,ec);
+
+    // 4x4 RGBA sheet using key primary (0x4C, 0x9D, 0xE3, 0xFF)
+    std::vector<std::uint8_t> rgba_raw(4u*4u*4u,0u);
+    for(std::size_t i=0;i<rgba_raw.size();i+=4u) {
+        rgba_raw[i+0]=0x4Cu;
+        rgba_raw[i+1]=0x9Du;
+        rgba_raw[i+2]=0xE3u;
+        rgba_raw[i+3]=0xFFu;
+    }
+    {
+        std::ofstream raw_out(tmp_dir/"kit.raw",std::ios::binary);
+        raw_out.write(reinterpret_cast<const char*>(rgba_raw.data()),static_cast<std::streamsize>(rgba_raw.size()));
+    }
+    const fs::path manifest_path=tmp_dir/"manifest.json";
+    {
+        std::ofstream out(manifest_path,std::ios::binary|std::ios::trunc);
+        out<<R"({
+            "format_version":1,
+            "pack_name":"Sprint13WaveBHost",
+            "sheets":{"main":{"image":"kit.raw","format":"raw_rgba","width":4,"height":4}},
+            "sprites":{"player_run_0":{"sheet":"main","x":0,"y":0,"w":4,"h":4,"palette_swap":true}},
+            "team_kits":[{"team_id":0,"away_kit":false,"jersey_primary":[240,60,40]}],
+            "actor_kits":[{"actor_id":10,"jersey_primary":"#20E8B0"}]
+        })";
+    }
+
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=options;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        gl_opts.difficulty="story";
+        gl_opts.mod_pack=kit_dir;
+        gl_opts.sprite_pack=manifest_path;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+
+        require(gm->sprite_renderer &&
+                gm->sprite_renderer->team_kit(0u,false).jersey_primary==(ClassicRgbaColor{240,60,40,255}) &&
+                gm->sprite_renderer->actor_kit(10u) &&
+                gm->sprite_renderer->actor_kit(10u)->jersey_primary==(ClassicRgbaColor{0x20,0xE8,0xB0,255}),
+                "Sprint 13 Wave B team/actor kit overrides did not load in SDL host");
+
+        gm->state.session.current.field.ball_owner=10u;
+        gm->state.session.current.field.ball_x=128u;
+        gm->state.session.current.field.ball_y=128u;
+        gm->state.session.current.field.motion[field_motion_index(9)].x=static_cast<std::uint16_t>(100u<<8u);
+        gm->state.session.current.field.motion[field_motion_index(9)].y=static_cast<std::uint16_t>(128u<<8u);
+        gm->state.session.current.field.motion[field_motion_index(10)].x=static_cast<std::uint16_t>(128u<<8u);
+        gm->state.session.current.field.motion[field_motion_index(10)].y=static_cast<std::uint16_t>(128u<<8u);
+
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+
+        // Verify audio balance + mute + F6/Shift+F6 + reload diagnostics across EN/AR(RTL)/JA!
+        gm->audio_mixer.set_muted(false);
+        gm->audio_mixer.set_bgm_volume(0.8f);
+        gm->audio_mixer.set_sfx_volume(0.6f);
+        const std::wstring dbg_unmuted=
+            build_classic_debug_foundation_suffix(gm->foundation,&*gm->sprite_renderer,&gm->audio_mixer);
+        require(dbg_unmuted.find(L"Aud=B80/S60")!=std::wstring::npos &&
+                dbg_unmuted.find(L"Spr=1/0")!=std::wstring::npos,
+                "Sprint 13 Wave B debug HUD missing Aud=B80/S60 or Spr telemetry");
+        gm->audio_mixer.set_muted(true);
+        const std::wstring dbg_muted=
+            build_classic_debug_foundation_suffix(gm->foundation,&*gm->sprite_renderer,&gm->audio_mixer);
+        require(dbg_muted.find(L"Aud=Mute")!=std::wstring::npos,
+                "Sprint 13 Wave B debug HUD missing Aud=Mute");
+
+        for(const auto lang:{ClassicLanguage::english,ClassicLanguage::arabic,ClassicLanguage::japanese}) {
+            gm->language=lang;
+            require(reload_classic_sdl_sprite_pack(*gm),"Sprint 13 Wave B reload failed");
+            const auto t_rel=gm->extras.build_event_toast_view(gm->state,gm->flow,lang);
+            require(t_rel.active && t_rel.right_to_left==(lang==ClassicLanguage::arabic),
+                    "Sprint 13 Wave B reload toast RTL polarity mismatch");
+            gm->extras.notify_audio_toggled(true,lang);
+            const auto t_aud=gm->extras.build_event_toast_view(gm->state,gm->flow,lang);
+            require(t_aud.active && t_aud.right_to_left==(lang==ClassicLanguage::arabic),
+                    "Sprint 13 Wave B audio toast RTL polarity mismatch");
+            const auto cyc=cycle_classic_mod_custom_shader(gm->foundation,kit_dir,lang);
+            require(cyc.switched && !cyc.toast_label.empty(),
+                    "Sprint 13 Wave B custom shader cycle failed");
+        }
+
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 13 Wave B GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave B Sprint 13 Team/Actor Kit Overrides & Diagnostic HUD active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 13 Wave B shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+    fs::remove_all(tmp_dir,ec);
+}
 }
 
 int main(int argc,char** argv) {
@@ -4842,6 +4949,7 @@ int main(int argc,char** argv) {
         check_sprint12_wave_c_sprite_anims_camera_damping_and_gl33(renderer.get(),surface.get(),options);
         check_sprint12_wave_d_actor_anims_ball_spin_and_atomic_reload_gl33(renderer.get(),surface.get(),options);
         check_sprint13_wave_a_portrait_action_diagnostics_and_fx_preservation_gl33(renderer.get(),surface.get(),options);
+        check_sprint13_wave_b_kit_overrides_and_diagnostic_hud_gl33(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

@@ -1235,12 +1235,82 @@ ClassicImageFormat parse_image_format_name(std::string_view s) {
     throw std::invalid_argument("Unknown image format in manifest: " + std::string(s));
 }
 
-ClassicRgbaColor parse_required_hex_color(const JsonValue& v, std::string_view context) {
-    const auto parsed = parse_hex_color(v.as_string(context));
-    if (!parsed) {
-        throw std::invalid_argument("Invalid hex color for " + std::string(context));
+std::uint8_t parse_rgb_component(const JsonValue& v, std::string_view context) {
+    const int val = v.as_int(context);
+    if (val < 0 || val > 255) {
+        throw std::invalid_argument("RGB color component out of range 0..255 for " + std::string(context));
     }
-    return *parsed;
+    return static_cast<std::uint8_t>(val);
+}
+
+ClassicRgbaColor parse_required_kit_color(const JsonValue& v, std::string_view context) {
+    if (v.kind == JsonValue::Kind::string_val) {
+        const auto parsed = parse_hex_color(v.string_v);
+        if (!parsed) {
+            throw std::invalid_argument("Invalid hex color for " + std::string(context));
+        }
+        return *parsed;
+    }
+    if (v.kind == JsonValue::Kind::array_val) {
+        if (v.array_v.size() != 3u && v.array_v.size() != 4u) {
+            throw std::invalid_argument("RGB array must have 3 or 4 elements for " + std::string(context));
+        }
+        return ClassicRgbaColor{
+            parse_rgb_component(v.array_v[0], context),
+            parse_rgb_component(v.array_v[1], context),
+            parse_rgb_component(v.array_v[2], context),
+            v.array_v.size() == 4u ? parse_rgb_component(v.array_v[3], context) : std::uint8_t{255u}};
+    }
+    if (v.kind == JsonValue::Kind::object_val) {
+        const auto* r = v.find("r");
+        const auto* g = v.find("g");
+        const auto* b = v.find("b");
+        if (!r || !g || !b) {
+            throw std::invalid_argument("RGB object must contain r, g, b for " + std::string(context));
+        }
+        const auto* a = v.find("a");
+        return ClassicRgbaColor{
+            parse_rgb_component(*r, context),
+            parse_rgb_component(*g, context),
+            parse_rgb_component(*b, context),
+            a ? parse_rgb_component(*a, context) : std::uint8_t{255u}};
+    }
+    throw std::invalid_argument("Color must be hex string or RGB array/object for " + std::string(context));
+}
+
+int parse_strict_decimal_id(std::string_view text, int min_val, int max_val, std::string_view context) {
+    if (text.empty()) {
+        throw std::invalid_argument("Empty numeric ID in " + std::string(context));
+    }
+    for (const char ch : text) {
+        if (ch < '0' || ch > '9') {
+            throw std::invalid_argument("Invalid numeric ID in " + std::string(context) + ": " + std::string(text));
+        }
+    }
+    int id = -1;
+    try {
+        std::size_t idx = 0u;
+        id = std::stoi(std::string(text), &idx, 10);
+        if (idx != text.size()) id = -1;
+    } catch (...) {
+        id = -1;
+    }
+    if (id < min_val || id > max_val) {
+        throw std::invalid_argument("ID out of range in " + std::string(context) + ": " + std::string(text));
+    }
+    return id;
+}
+
+void parse_kit_color_fields_into(ClassicTeamKit& kit, const JsonValue& obj, std::string_view prefix) {
+    if (obj.kind != JsonValue::Kind::object_val) {
+        throw std::invalid_argument("Kit definition must be an object in " + std::string(prefix));
+    }
+    if (const auto* c = obj.find("jersey_primary")) kit.jersey_primary = parse_required_kit_color(*c, "jersey_primary");
+    if (const auto* c = obj.find("jersey_secondary")) kit.jersey_secondary = parse_required_kit_color(*c, "jersey_secondary");
+    if (const auto* c = obj.find("shorts")) kit.shorts = parse_required_kit_color(*c, "shorts");
+    if (const auto* c = obj.find("socks")) kit.socks = parse_required_kit_color(*c, "socks");
+    if (const auto* c = obj.find("keeper_jersey")) kit.keeper_jersey = parse_required_kit_color(*c, "keeper_jersey");
+    if (const auto* c = obj.find("keeper_accent")) kit.keeper_accent = parse_required_kit_color(*c, "keeper_accent");
 }
 
 template <typename Loader>
@@ -1271,12 +1341,12 @@ ClassicSpritePackManifest parse_manifest_impl(const std::string& json_text, Load
 
     if (const auto* keys = root.find("kit_keys")) {
         if (keys->kind != JsonValue::Kind::object_val) throw std::invalid_argument("kit_keys must be an object");
-        if (const auto* p = keys->find("jersey_primary")) manifest.kit_keys.jersey_primary = parse_required_hex_color(*p, "kit_keys.jersey_primary");
-        if (const auto* p = keys->find("jersey_secondary")) manifest.kit_keys.jersey_secondary = parse_required_hex_color(*p, "kit_keys.jersey_secondary");
-        if (const auto* p = keys->find("shorts")) manifest.kit_keys.shorts = parse_required_hex_color(*p, "kit_keys.shorts");
-        if (const auto* p = keys->find("socks")) manifest.kit_keys.socks = parse_required_hex_color(*p, "kit_keys.socks");
-        if (const auto* p = keys->find("keeper_jersey")) manifest.kit_keys.keeper_jersey = parse_required_hex_color(*p, "kit_keys.keeper_jersey");
-        if (const auto* p = keys->find("keeper_accent")) manifest.kit_keys.keeper_accent = parse_required_hex_color(*p, "kit_keys.keeper_accent");
+        if (const auto* p = keys->find("jersey_primary")) manifest.kit_keys.jersey_primary = parse_required_kit_color(*p, "kit_keys.jersey_primary");
+        if (const auto* p = keys->find("jersey_secondary")) manifest.kit_keys.jersey_secondary = parse_required_kit_color(*p, "kit_keys.jersey_secondary");
+        if (const auto* p = keys->find("shorts")) manifest.kit_keys.shorts = parse_required_kit_color(*p, "kit_keys.shorts");
+        if (const auto* p = keys->find("socks")) manifest.kit_keys.socks = parse_required_kit_color(*p, "kit_keys.socks");
+        if (const auto* p = keys->find("keeper_jersey")) manifest.kit_keys.keeper_jersey = parse_required_kit_color(*p, "kit_keys.keeper_jersey");
+        if (const auto* p = keys->find("keeper_accent")) manifest.kit_keys.keeper_accent = parse_required_kit_color(*p, "kit_keys.keeper_accent");
     }
 
     const auto load_sheet_from_obj = [&](const JsonValue& obj, std::string_view ctx) -> ClassicRgbaSurface {
@@ -1311,45 +1381,104 @@ ClassicSpritePackManifest parse_manifest_impl(const std::string& json_text, Load
         }
     }
 
+    const auto apply_team_kit_override = [&](std::uint8_t tid, bool away, const JsonValue& obj) {
+        ClassicTeamKit kit = (away ? manifest.custom_away_kits[tid] : manifest.custom_home_kits[tid])
+                                 .value_or(default_team_kit(tid, away));
+        parse_kit_color_fields_into(kit, obj, "team_kits");
+        if (away) manifest.custom_away_kits[tid] = kit;
+        else manifest.custom_home_kits[tid] = kit;
+    };
+
     if (const auto* teams = root.find("team_palettes")) {
         if (teams->kind != JsonValue::Kind::object_val) {
             throw std::invalid_argument("Manifest 'team_palettes' must be an object");
         }
-        const auto parse_kit_obj = [&](std::uint8_t tid, bool away, const JsonValue& obj) {
-            if (obj.kind != JsonValue::Kind::object_val) {
-                throw std::invalid_argument("Team kit definition must be an object");
-            }
-            ClassicTeamKit kit = default_team_kit(tid, away);
-            if (const auto* c = obj.find("jersey_primary")) kit.jersey_primary = parse_required_hex_color(*c, "jersey_primary");
-            if (const auto* c = obj.find("jersey_secondary")) kit.jersey_secondary = parse_required_hex_color(*c, "jersey_secondary");
-            if (const auto* c = obj.find("shorts")) kit.shorts = parse_required_hex_color(*c, "shorts");
-            if (const auto* c = obj.find("socks")) kit.socks = parse_required_hex_color(*c, "socks");
-            if (const auto* c = obj.find("keeper_jersey")) kit.keeper_jersey = parse_required_hex_color(*c, "keeper_jersey");
-            if (const auto* c = obj.find("keeper_accent")) kit.keeper_accent = parse_required_hex_color(*c, "keeper_accent");
-            if (away) manifest.custom_away_kits[tid] = kit;
-            else manifest.custom_home_kits[tid] = kit;
-        };
         for (const auto& kv : teams->object_v) {
-            int tid = -1;
-            try {
-                std::size_t idx = 0;
-                tid = std::stoi(kv.first, &idx, 10);
-                if (idx != kv.first.size()) tid = -1;
-            } catch (...) {
-                tid = -1;
-            }
-            if (tid < 0 || tid >= static_cast<int>(classic_team_kit_count)) {
-                throw std::invalid_argument("Invalid team ID in team_palettes: " + kv.first);
-            }
+            const std::uint8_t tid = static_cast<std::uint8_t>(
+                parse_strict_decimal_id(kv.first, 0, static_cast<int>(classic_team_kit_count) - 1, "team_palettes"));
             if (kv.second.kind != JsonValue::Kind::object_val) {
                 throw std::invalid_argument("team_palettes entry must be an object");
             }
             if (const auto* home = kv.second.find("home")) {
-                parse_kit_obj(static_cast<std::uint8_t>(tid), false, *home);
+                apply_team_kit_override(tid, false, *home);
             }
             if (const auto* away = kv.second.find("away")) {
-                parse_kit_obj(static_cast<std::uint8_t>(tid), true, *away);
+                apply_team_kit_override(tid, true, *away);
             }
+        }
+    }
+
+    if (const auto* team_kits = root.find("team_kits")) {
+        if (team_kits->kind == JsonValue::Kind::array_val) {
+            for (const auto& item : team_kits->array_v) {
+                if (item.kind != JsonValue::Kind::object_val) {
+                    throw std::invalid_argument("Each entry in 'team_kits' array must be an object");
+                }
+                const auto* tid_v = item.find("team_id");
+                if (!tid_v) {
+                    throw std::invalid_argument("Entry in 'team_kits' array missing 'team_id'");
+                }
+                const int tid = tid_v->as_int("team_kits.team_id");
+                if (tid < 0 || tid >= static_cast<int>(classic_team_kit_count)) {
+                    throw std::invalid_argument("team_id out of range 0..33 in 'team_kits'");
+                }
+                const bool away = item.find("away_kit") ? item.find("away_kit")->as_bool("team_kits.away_kit") : false;
+                apply_team_kit_override(static_cast<std::uint8_t>(tid), away, item);
+            }
+        } else if (team_kits->kind == JsonValue::Kind::object_val) {
+            for (const auto& kv : team_kits->object_v) {
+                const std::uint8_t tid = static_cast<std::uint8_t>(
+                    parse_strict_decimal_id(kv.first, 0, static_cast<int>(classic_team_kit_count) - 1, "team_kits"));
+                if (kv.second.kind != JsonValue::Kind::object_val) {
+                    throw std::invalid_argument("team_kits entry must be an object");
+                }
+                const auto* home = kv.second.find("home");
+                const auto* away = kv.second.find("away");
+                if (home || away) {
+                    if (home) apply_team_kit_override(tid, false, *home);
+                    if (away) apply_team_kit_override(tid, true, *away);
+                } else {
+                    const bool is_away =
+                        kv.second.find("away_kit") ? kv.second.find("away_kit")->as_bool("team_kits.away_kit") : false;
+                    apply_team_kit_override(tid, is_away, kv.second);
+                }
+            }
+        } else {
+            throw std::invalid_argument("Manifest 'team_kits' must be an array or object");
+        }
+    }
+
+    if (const auto* actor_kits = root.find("actor_kits")) {
+        const auto apply_actor_kit_override = [&](std::uint8_t aid, const JsonValue& obj) {
+            const bool is_away = obj.find("away_kit") ? obj.find("away_kit")->as_bool("actor_kits.away_kit") : false;
+            ClassicTeamKit kit = default_team_kit(0u, is_away);
+            const auto existing = manifest.actor_kits.find(aid);
+            if (existing != manifest.actor_kits.end()) kit = existing->second;
+            parse_kit_color_fields_into(kit, obj, "actor_kits");
+            manifest.actor_kits[aid] = kit;
+        };
+        if (actor_kits->kind == JsonValue::Kind::array_val) {
+            for (const auto& item : actor_kits->array_v) {
+                if (item.kind != JsonValue::Kind::object_val) {
+                    throw std::invalid_argument("Each entry in 'actor_kits' array must be an object");
+                }
+                const auto* aid_v = item.find("actor_id");
+                if (!aid_v) {
+                    throw std::invalid_argument("Entry in 'actor_kits' array missing 'actor_id'");
+                }
+                const int aid = aid_v->as_int("actor_kits.actor_id");
+                if (aid < 0 || aid > 255) {
+                    throw std::invalid_argument("actor_id out of range 0..255 in 'actor_kits'");
+                }
+                apply_actor_kit_override(static_cast<std::uint8_t>(aid), item);
+            }
+        } else if (actor_kits->kind == JsonValue::Kind::object_val) {
+            for (const auto& kv : actor_kits->object_v) {
+                const int aid = parse_strict_decimal_id(kv.first, 0, 255, "actor_kits");
+                apply_actor_kit_override(static_cast<std::uint8_t>(aid), kv.second);
+            }
+        } else {
+            throw std::invalid_argument("Manifest 'actor_kits' must be an array or object");
         }
     }
 
@@ -2929,6 +3058,11 @@ void ClassicSpritePackRenderer::set_custom_team_kit(
     else custom_home_kits_[team_id] = stored;
 }
 
+void ClassicSpritePackRenderer::clear_custom_team_kits() noexcept {
+    custom_home_kits_.fill(std::nullopt);
+    custom_away_kits_.fill(std::nullopt);
+}
+
 ClassicTeamKit ClassicSpritePackRenderer::team_kit(std::uint8_t team_id, bool away_kit) const {
     if (team_id >= classic_team_kit_count) {
         throw std::out_of_range("Classic team_id must be in 0..33");
@@ -2941,6 +3075,50 @@ ClassicTeamKit ClassicSpritePackRenderer::team_kit(std::uint8_t team_id, bool aw
         if (manifest_override) return *manifest_override;
     }
     return default_team_kit(team_id, away_kit);
+}
+
+void ClassicSpritePackRenderer::set_custom_actor_kit(std::uint8_t actor_id, const ClassicTeamKit& kit) {
+    custom_actor_kits_[actor_id] = kit;
+}
+
+void ClassicSpritePackRenderer::clear_custom_actor_kits() noexcept {
+    custom_actor_kits_.clear();
+}
+
+std::optional<ClassicTeamKit> ClassicSpritePackRenderer::actor_kit(std::uint8_t actor_id) const {
+    const auto it_custom = custom_actor_kits_.find(actor_id);
+    if (it_custom != custom_actor_kits_.end()) {
+        return it_custom->second;
+    }
+    if (manifest_) {
+        const auto it_manifest = manifest_->actor_kits.find(actor_id);
+        if (it_manifest != manifest_->actor_kits.end()) {
+            return it_manifest->second;
+        }
+    }
+    return std::nullopt;
+}
+
+std::size_t ClassicSpritePackRenderer::sync_manifest_kits_to_custom_overrides() {
+    clear_custom_team_kits();
+    clear_custom_actor_kits();
+    if (!manifest_) return 0u;
+    std::size_t synced = 0u;
+    for (std::uint8_t tid = 0u; tid < classic_team_kit_count; ++tid) {
+        if (manifest_->custom_home_kits[tid]) {
+            set_custom_team_kit(tid, false, *manifest_->custom_home_kits[tid]);
+            ++synced;
+        }
+        if (manifest_->custom_away_kits[tid]) {
+            set_custom_team_kit(tid, true, *manifest_->custom_away_kits[tid]);
+            ++synced;
+        }
+    }
+    for (const auto& kv : manifest_->actor_kits) {
+        set_custom_actor_kit(kv.first, kv.second);
+        ++synced;
+    }
+    return synced;
 }
 
 ClassicSpriteSourceKind ClassicSpritePackRenderer::resolve_sprite_source(std::string_view key) const noexcept {
@@ -3350,8 +3528,31 @@ void ClassicSpritePackRenderer::draw_sprite(
     bool away_kit,
     bool is_keeper,
     const std::vector<std::uint8_t>* bg_opaque_mask) const {
+    draw_sprite_with_kit(
+        surface,
+        key,
+        anchor_screen_x,
+        anchor_screen_y,
+        flip_x,
+        flip_y,
+        scale,
+        team_kit(team_id, away_kit),
+        is_keeper,
+        bg_opaque_mask);
+}
+
+void ClassicSpritePackRenderer::draw_sprite_with_kit(
+    ClassicRgbaSurface& surface,
+    std::string_view key,
+    int anchor_screen_x,
+    int anchor_screen_y,
+    bool flip_x,
+    bool flip_y,
+    int scale,
+    const ClassicTeamKit& kit,
+    bool is_keeper,
+    const std::vector<std::uint8_t>* bg_opaque_mask) const {
     const int s = validate_scale(scale);
-    const ClassicTeamKit kit = team_kit(team_id, away_kit);
     const std::string key_str(key);
 
     // Priority 1: External Replaceable Sprite Pack
@@ -3788,7 +3989,11 @@ void ClassicSpritePackRenderer::render_match_frame(
             resolve_actor_animation_frame(resolved_actor, clip_name, elapsed_ms, fallback_key);
         const std::uint8_t tid = ent.away ? away_team_id_ : home_team_id_;
         const bool away_alt = ent.away && away_uses_alternate_kit_;
-        draw_sprite(
+        std::optional<ClassicTeamKit> actor_override;
+        if (ptype != 0u) actor_override = actor_kit(ptype);
+        if (!actor_override) actor_override = actor_kit(ent.id);
+        const ClassicTeamKit active_kit = actor_override ? *actor_override : team_kit(tid, away_alt);
+        draw_sprite_with_kit(
             surface,
             sprite_key,
             ent.sx,
@@ -3796,8 +4001,7 @@ void ClassicSpritePackRenderer::render_match_frame(
             ent.flip_x,
             false,
             s,
-            tid,
-            away_alt,
+            active_kit,
             ent.is_keeper,
             nullptr);
     }

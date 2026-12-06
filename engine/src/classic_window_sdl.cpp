@@ -5848,7 +5848,9 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             (match.mod_manager.has_mod() ? " Mod="+match.mod_manager.manifest().pack_id : "");
         const std::wstring wdbg(dbg.begin(),dbg.end());
         const std::wstring wsfx=build_classic_debug_foundation_suffix(
-            match.foundation,match.sprite_renderer ? &*match.sprite_renderer : nullptr);
+            match.foundation,
+            match.sprite_renderer ? &*match.sprite_renderer : nullptr,
+            &match.audio_mixer);
         if(!wsfx.empty()) {
             const std::wstring sfx_line=(wsfx.front()==L' ') ? wsfx.substr(1) : wsfx;
             fill(renderer,pitch.x,pitch.y-31,pitch.w,29,ink);

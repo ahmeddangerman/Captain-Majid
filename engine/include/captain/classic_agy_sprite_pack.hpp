@@ -305,6 +305,7 @@ struct ClassicSpritePackManifest {
     std::unordered_map<std::string, ClassicSpriteAnimationClip> animations{};
     std::array<std::optional<ClassicTeamKit>, classic_team_kit_count> custom_home_kits{};
     std::array<std::optional<ClassicTeamKit>, classic_team_kit_count> custom_away_kits{};
+    std::unordered_map<std::uint8_t, ClassicTeamKit> actor_kits{};
 };
 
 std::string_view resolve_sprite_animation_frame(
@@ -418,7 +419,12 @@ public:
         std::uint8_t away_team_id,
         bool away_uses_alternate_kit = true);
     void set_custom_team_kit(std::uint8_t team_id, bool away_kit, const ClassicTeamKit& kit);
+    void clear_custom_team_kits() noexcept;
     ClassicTeamKit team_kit(std::uint8_t team_id, bool away_kit) const;
+    void set_custom_actor_kit(std::uint8_t actor_id, const ClassicTeamKit& kit);
+    void clear_custom_actor_kits() noexcept;
+    std::optional<ClassicTeamKit> actor_kit(std::uint8_t actor_id) const;
+    std::size_t sync_manifest_kits_to_custom_overrides();
     std::uint8_t home_team_id() const noexcept { return home_team_id_; }
     std::uint8_t away_team_id() const noexcept { return away_team_id_; }
     bool away_uses_alternate_kit() const noexcept { return away_uses_alternate_kit_; }
@@ -508,6 +514,18 @@ public:
         bool is_keeper = false,
         const std::vector<std::uint8_t>* bg_opaque_mask = nullptr) const;
 
+    void draw_sprite_with_kit(
+        ClassicRgbaSurface& surface,
+        std::string_view key,
+        int anchor_screen_x,
+        int anchor_screen_y,
+        bool flip_x,
+        bool flip_y,
+        int scale,
+        const ClassicTeamKit& kit,
+        bool is_keeper = false,
+        const std::vector<std::uint8_t>* bg_opaque_mask = nullptr) const;
+
     // Scene compositors for Classic pitch, HUD, radar, portraits, action cards & live match state.
     ClassicRgbaSurface create_surface_for_viewport(
         const ClassicViewportSpec& spec,
@@ -568,6 +586,7 @@ private:
     std::array<ChrPalette, 4> chr_palettes_{};
     std::array<std::optional<ClassicTeamKit>, classic_team_kit_count> custom_home_kits_{};
     std::array<std::optional<ClassicTeamKit>, classic_team_kit_count> custom_away_kits_{};
+    std::unordered_map<std::uint8_t, ClassicTeamKit> custom_actor_kits_{};
     std::uint8_t home_team_id_ = 0;
     std::uint8_t away_team_id_ = 3;
     bool away_uses_alternate_kit_ = false;

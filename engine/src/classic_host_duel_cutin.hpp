@@ -2373,21 +2373,31 @@ inline ClassicPerfHudView build_classic_perf_hud_view(
 
 inline std::wstring build_classic_debug_foundation_suffix(
     const ClassicHostFoundationRuntime& foundation,
-    const ClassicSpritePackRenderer* sprite_pack = nullptr) {
-    std::wstring spr_part;
+    const ClassicSpritePackRenderer* sprite_pack = nullptr,
+    const ClassicAudioMixer* audio_mixer = nullptr) {
+    std::wstring extra_part;
     if (sprite_pack != nullptr) {
         const auto stel = sprite_pack->reload_telemetry();
         if (stel.last_loaded_sprite_count > 0u || stel.active_clip_count > 0u ||
             stel.reload_ok_count > 0u || stel.reload_fail_count > 0u) {
-            spr_part =
+            extra_part +=
                 L" Spr=" + std::to_wstring(stel.last_loaded_sprite_count) +
                 L"/" + std::to_wstring(stel.active_clip_count) +
                 L" Rld=" + std::to_wstring(stel.reload_ok_count) +
                 L"/" + std::to_wstring(stel.reload_fail_count);
         }
     }
+    if (audio_mixer != nullptr) {
+        if (audio_mixer->is_muted()) {
+            extra_part += L" Aud=Mute";
+        } else {
+            const int bgm_pct = static_cast<int>(std::clamp(static_cast<int>(std::lround(audio_mixer->bgm_volume() * 100.0f)), 0, 100));
+            const int sfx_pct = static_cast<int>(std::clamp(static_cast<int>(std::lround(audio_mixer->sfx_volume() * 100.0f)), 0, 100));
+            extra_part += L" Aud=B" + std::to_wstring(bgm_pct) + L"/S" + std::to_wstring(sfx_pct);
+        }
+    }
     if (!foundation.is_initialized() || foundation.original_rules_locked()) {
-        return spr_part;
+        return extra_part;
     }
     const unsigned blend_pct = static_cast<unsigned>(
         std::clamp(static_cast<int>(std::lround(foundation.ecs().weather_blend_pct())), 0, 100));
@@ -2406,7 +2416,7 @@ inline std::wstring build_classic_debug_foundation_suffix(
         L" S" + (layers.shockwaves ? L"1" : L"0") +
         L" W" + (layers.weather ? L"1" : L"0") +
         L" G" + (layers.custom_shader ? L"1" : L"0") +
-        spr_part;
+        extra_part;
 }
 
 inline bool render_classic_fx_clipped_to_pitch(
