@@ -1363,6 +1363,66 @@ void test_sprint14_wave_c_event_triggered_rig_and_morph_lifecycle() {
     rt->shutdown();
 }
 
+void test_sprint14_wave_d_hd2d_camera_runtime_lifecycle() {
+    ClassicFoundationHostConfig cfg{};
+    cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+    cfg.original_rules_locked = false;
+    cfg.supervisory_port = static_cast<std::uint16_t>(0u);
+
+    auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+    check(rt->initialize(cfg), "Wave D runtime initializes cleanly");
+    check(!is_hd2d_camera_active(rt->hd2d_camera()),
+        "Wave D runtime starts at 2D identity");
+
+    const std::string dry_resp = rt->supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"set_hd2d_camera\","
+        "\"params\":{\"pitch_tilt_deg\":18.5,\"fov_deg\":42.0,\"camera_height\":210.0,\"dof_focal_distance\":195.0,\"dof_strength\":0.35,\"dry_run\":true}}");
+    check(dry_resp.find("\"dry_run\":true") != std::string::npos &&
+          !is_hd2d_camera_active(rt->hd2d_camera()),
+        "Wave D runtime dry_run does not mutate hd2d_camera");
+
+    const std::string live_resp = rt->supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"set_hd2d_camera\","
+        "\"params\":{\"pitch_tilt_deg\":18.5,\"fov_deg\":42.0,\"camera_height\":210.0,\"dof_focal_distance\":195.0,\"dof_strength\":0.35}}");
+    check(live_resp.find("\"accepted\":true") != std::string::npos,
+        "Wave D runtime set_hd2d_camera RPC accepted");
+    check(rt->poll_supervisory() == 1u &&
+          is_hd2d_camera_active(rt->hd2d_camera()) &&
+          rt->hd2d_camera().pitch_tilt_deg == 18.5f &&
+          rt->hd2d_camera().dof_strength == 0.35f,
+        "Wave D runtime poll_supervisory applies hd2d_camera to ECS");
+
+    const ClassicJsonParseResult p_tel = parse_classic_json(rt->supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"get_telemetry\",\"params\":{}}"));
+    const ClassicJsonValue* tel_cam =
+        (p_tel.ok && p_tel.root.find("result") != nullptr)
+            ? p_tel.root.find("result")->find("hd2d_camera")
+            : nullptr;
+    check(tel_cam != nullptr && tel_cam->find("active")->bool_value == true &&
+          std::abs(tel_cam->find("pitch_tilt_deg")->number_value - 18.5) < 1e-4,
+        "Wave D runtime get_telemetry surfaces hd2d_camera");
+
+    rt->set_original_rules_locked(true);
+    check(!rt->set_hd2d_camera(RenderPerspectiveCameraSpec{30.0f, 35.0f, 200.0f, 180.0f, 0.5f}) &&
+          !is_hd2d_camera_active(rt->hd2d_camera()),
+        "Wave D runtime Classic Original lockout blocks set_hd2d_camera and masks getter");
+    const ClassicJsonParseResult p_locked = parse_classic_json(rt->supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"set_hd2d_camera\",\"params\":{\"pitch_tilt_deg\":10.0}}"));
+    check(p_locked.ok &&
+          p_locked.root.find("error") != nullptr &&
+          p_locked.root.find("error")->find("code")->int_value == kJsonRpcOriginalLockedOut,
+        "Wave D runtime returns -32001 for set_hd2d_camera when Original locked");
+
+    rt->set_original_rules_locked(false);
+    (void)rt->supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"reset_fx_scene\",\"params\":{}}");
+    (void)rt->poll_supervisory();
+    check(!is_hd2d_camera_active(rt->hd2d_camera()),
+        "Wave D runtime reset_fx_scene restores 2D identity");
+
+    rt->shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -1381,6 +1441,7 @@ int main() {
         test_sprint13_wave_d_runtime_full_stack_lifecycle();
         test_sprint14_wave_a_runtime_shader_morph_and_ambient_rig();
         test_sprint14_wave_c_event_triggered_rig_and_morph_lifecycle();
+        test_sprint14_wave_d_hd2d_camera_runtime_lifecycle();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

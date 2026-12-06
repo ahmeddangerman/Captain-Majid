@@ -161,6 +161,7 @@ struct SupervisoryTelemetrySnapshot {
     ShaderUniformTuning shader_tuning{};
     ShaderUniformMorphSummary shader_morph{};
     AmbientLightRigPreset ambient_rig{};
+    RenderPerspectiveCameraSpec hd2d_camera{};
 };
 
 SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
@@ -200,7 +201,8 @@ enum class SupervisoryCommandKind : std::uint8_t {
     import_fx_scene = 18,
     set_render_layers = 19,
     reset_profiler_metrics = 20,
-    set_shader_uniforms = 21
+    set_shader_uniforms = 21,
+    set_hd2d_camera = 22
 };
 
 struct SupervisorySceneImportPayload {
@@ -293,6 +295,7 @@ struct SupervisoryCommand {
     bool has_ambient_rig = false;
     AmbientLightRigPresetId ambient_rig_id = AmbientLightRigPresetId::daylight;
     std::uint32_t lighting_morph_frames = 0u;
+    RenderPerspectiveCameraSpec hd2d_camera{};
 };
 
 // Applies validated BossEventPackSceneSummary overrides (weather, environment,

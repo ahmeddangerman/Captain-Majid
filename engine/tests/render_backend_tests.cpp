@@ -1130,6 +1130,17 @@ void test_real_hardware_gpu_opengl33_if_available() {
         check(gpu.execute(waveb_cmds) && gpu.last_gl_error() == 0u,
             "real GPU continues rendering with glGetError() == 0 after custom shader rollback");
 
+        {
+            const RenderPerspectiveCameraSpec gpu_hd2d{22.5f, 36.0f, 210.0f, 185.0f, 0.40f};
+            RenderCommandList hd2d_cmds(scratch);
+            hd2d_cmds.push_clear(ClassicRgbaColor{60u, 110u, 70u, 255u});
+            hd2d_cmds.push_perspective_camera(gpu_hd2d);
+            check(gpu.execute(hd2d_cmds) && gpu.last_gl_error() == 0u &&
+                  gpu.last_perspective_camera().pitch_tilt_deg == 22.5f &&
+                  gpu.last_perspective_camera().dof_strength == 0.40f,
+                "real GPU processes RenderCommandType::set_perspective_camera with glGetError() == 0");
+        }
+
         // Wave C Real GPU verification: SimPresentationEventBus -> PresentationEcsWorld -> OpenGl33RenderBackend!
         {
             auto bus = std::make_unique<SimPresentationEventBus>();
@@ -1476,6 +1487,74 @@ void test_sprint14_wave_a_sw_gl33_shader_morph_and_ambient_rig_parity() {
         "SW and GL33 backends settle bit-identically on target uniforms and floodlight_night rig");
 }
 
+void test_sprint14_wave_d_hd2d_camera_command_2d_identity_and_gl33_parity() {
+    auto sw_baseline = std::make_unique<SoftwareRenderBackend>();
+    auto sw_hd2d = std::make_unique<SoftwareRenderBackend>();
+    auto gl_hd2d = std::make_unique<OpenGl33RenderBackend>();
+    check(sw_baseline->initialize(128, 128, ClassicPixelFormat::rgba8888) &&
+          sw_hd2d->initialize(128, 128, ClassicPixelFormat::rgba8888) &&
+          gl_hd2d->initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "Wave D SW & GL33 backends initialize cleanly");
+
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    ecs->transforms().upsert(kBallEntityId, Transform2D{64.0f, 64.0f, 1.0f, 1.0f, 0.0f, 10u});
+    ecs->sprites().upsert(kBallEntityId, SpriteQuad{1u, 10.0f, 10.0f, 5.0f, 5.0f, 0xFFFFFFFFu, 0u, false, false, true});
+
+    FrameScratchArena scratch(64u * 1024u);
+    scratch.begin_frame();
+    RenderCommandList cmds_base(scratch);
+    populate_render_commands(*ecs, cmds_base, 128, 128);
+    bool saw_persp_base = false;
+    cmds_base.for_each([&](const RenderCommand& cmd) {
+        if (cmd.type == RenderCommandType::set_perspective_camera) {
+            saw_persp_base = true;
+        }
+    });
+    check(!saw_persp_base &&
+          sw_baseline->execute(cmds_base) &&
+          sw_hd2d->execute(cmds_base) &&
+          gl_hd2d->execute(cmds_base) &&
+          !is_hd2d_camera_active(sw_hd2d->last_perspective_camera()) &&
+          !is_hd2d_camera_active(gl_hd2d->last_perspective_camera()),
+        "unflagged 2D render omits set_perspective_camera and preserves 2D identity across SW & GL33");
+    scratch.end_frame();
+
+    const RenderPerspectiveCameraSpec hd2d_spec{25.0f, 40.0f, 220.0f, 195.0f, 0.50f};
+    ecs->set_hd2d_camera(hd2d_spec, true);
+    scratch.begin_frame();
+    RenderCommandList cmds_tilted(scratch);
+    populate_render_commands(*ecs, cmds_tilted, 128, 128);
+    bool saw_persp_tilted = false;
+    cmds_tilted.for_each([&](const RenderCommand& cmd) {
+        if (cmd.type == RenderCommandType::set_perspective_camera) {
+            saw_persp_tilted = true;
+        }
+    });
+    check(saw_persp_tilted &&
+          sw_hd2d->execute(cmds_tilted) &&
+          gl_hd2d->execute(cmds_tilted) &&
+          sw_hd2d->last_perspective_camera().pitch_tilt_deg == 25.0f &&
+          gl_hd2d->last_perspective_camera().pitch_tilt_deg == 25.0f &&
+          sw_hd2d->last_perspective_camera().dof_strength == 0.50f &&
+          gl_hd2d->last_perspective_camera().dof_strength == 0.50f,
+        "active HD-2D camera emits set_perspective_camera identically across SW & GL33");
+    scratch.end_frame();
+
+    ecs->reset_hd2d_camera();
+    scratch.begin_frame();
+    RenderCommandList cmds_restored(scratch);
+    populate_render_commands(*ecs, cmds_restored, 128, 128);
+    check(sw_hd2d->execute(cmds_restored) &&
+          gl_hd2d->execute(cmds_restored) &&
+          !is_hd2d_camera_active(sw_hd2d->last_perspective_camera()) &&
+          !is_hd2d_camera_active(gl_hd2d->last_perspective_camera()) &&
+          sw_baseline->present_surface() != nullptr &&
+          sw_hd2d->present_surface() != nullptr &&
+          sw_baseline->present_surface()->pixels == sw_hd2d->present_surface()->pixels,
+        "resetting HD-2D camera restores byte-identical 2D render output");
+    scratch.end_frame();
+}
+
 } // namespace
 
 int main() {
@@ -1487,6 +1566,7 @@ int main() {
         test_glsl_330_sandbox_adversarial_edge_cases();
         test_sprint13_wave_c_sw_gl33_cross_backend_digest_and_crossfade_parity();
         test_sprint14_wave_a_sw_gl33_shader_morph_and_ambient_rig_parity();
+        test_sprint14_wave_d_hd2d_camera_command_2d_identity_and_gl33_parity();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

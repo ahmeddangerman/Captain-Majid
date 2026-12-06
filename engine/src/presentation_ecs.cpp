@@ -1432,6 +1432,7 @@ void PresentationEcsWorld::reset() noexcept {
     lighting_schedule_ = LightingSchedule{};
     particle_emitter_profiles_ = ParticleEmitterProfileTable{};
     camera_override_ = CameraDirectorOverride{};
+    hd2d_camera_ = RenderPerspectiveCameraSpec{};
     render_layers_ = RenderLayerMask{};
     shader_tuning_ = ShaderUniformTuning{};
     shader_morph_ = ShaderUniformMorphState{};
@@ -2860,6 +2861,15 @@ void PresentationEcsWorld::clear_camera_override() noexcept {
     camera_override_ = CameraDirectorOverride{};
 }
 
+void PresentationEcsWorld::set_hd2d_camera(
+    const RenderPerspectiveCameraSpec& spec,
+    bool allow_rebirth_fx) noexcept {
+    if (!allow_rebirth_fx) {
+        return;
+    }
+    hd2d_camera_ = sanitize_render_perspective_camera(spec);
+}
+
 float PresentationEcsWorld::camera_shake_x() const noexcept {
     return active_camera_impulse().shake_x;
 }
@@ -3093,7 +3103,8 @@ std::uint64_t compute_fx_scene_digest_from_fields(
     AmbientLightRigPresetId ambient_rig_id,
     std::uint32_t active_spot_count,
     std::uint64_t spot_xor_mix,
-    std::uint64_t spot_sum_mix) noexcept {
+    std::uint64_t spot_sum_mix,
+    const RenderPerspectiveCameraSpec& hd2d_camera = RenderPerspectiveCameraSpec{}) noexcept {
     std::uint64_t h = kFnv1a64Offset;
     fnv1a_byte(h, 1u); // digest schema version
 
@@ -3133,6 +3144,14 @@ std::uint64_t compute_fx_scene_digest_from_fields(
     fnv1a_u32(h, active_spot_count);
     fnv1a_u64(h, spot_xor_mix);
     fnv1a_u64(h, spot_sum_mix);
+    if (is_hd2d_camera_active(hd2d_camera)) {
+        fnv1a_byte(h, 0x48u);
+        fnv1a_q1000(h, hd2d_camera.pitch_tilt_deg);
+        fnv1a_q1000(h, hd2d_camera.fov_deg);
+        fnv1a_q1000(h, hd2d_camera.camera_height);
+        fnv1a_q1000(h, hd2d_camera.dof_focal_distance);
+        fnv1a_q1000(h, hd2d_camera.dof_strength);
+    }
     return h;
 }
 
@@ -3340,7 +3359,8 @@ std::uint64_t PresentationEcsWorld::compute_fx_scene_digest(
         active_ambient_rig_.id,
         active_spot_count,
         spot_xor_mix,
-        spot_sum_mix);
+        spot_sum_mix,
+        hd2d_camera_);
 }
 
 PresentationEcsEntitySummary PresentationEcsWorld::entity_summary(
@@ -3403,6 +3423,7 @@ PresentationEcsEntitySummary PresentationEcsWorld::entity_summary(
     s.shader_tuning = shader_tuning_;
     s.shader_morph = shader_morph_summary();
     s.ambient_rig = active_ambient_rig_;
+    s.hd2d_camera = hd2d_camera_;
     s.fx_scene_digest = compute_fx_scene_digest(custom_shader_id, custom_shader_hash);
     s.camera_zoom = camera_zoom_bias();
     s.weather_preset_id = static_cast<std::uint8_t>(weather_.kind);

@@ -4686,6 +4686,273 @@ void test_sprint14_wave_c_event_triggered_rig_morph_30k() {
               << "\n";
 }
 
+void test_sprint14_wave_d_full_stack_30k_soak() {
+    struct Sprint14DOutcome {
+        std::size_t allocs = 0u;
+        long long elapsed_us = 0;
+        std::uint64_t rig_transitions = 0u;
+        std::uint64_t morph_triggers = 0u;
+        std::uint64_t preempts = 0u;
+        std::uint64_t hd2d_toggles = 0u;
+        std::uint64_t gl_digest = 0u;
+        std::array<char, 17> digest_hex{};
+        bool diff_roundtrip_ok = false;
+    };
+
+    const std::string pack_json =
+        "{"
+        "\"schema_version\":1,"
+        "\"lighting_schedule\":["
+        "  {\"progress_pct\":0,\"ambient_r\":1.0,\"ambient_g\":1.0,\"ambient_b\":1.0,\"ambient_intensity\":1.0,\"floodlight_scalar\":1.0,\"weather_tint_weight\":0.0},"
+        "  {\"progress_pct\":100,\"ambient_r\":0.75,\"ambient_g\":0.82,\"ambient_b\":1.0,\"ambient_intensity\":0.90,\"floodlight_scalar\":1.25,\"weather_tint_weight\":0.40}"
+        "],"
+        "\"rules\":["
+        "  {\"id\":\"d_shot_lo\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"overdrive_aura\",\"cooldown_frames\":10,\"priority\":10,\"ambient_rig\":\"overcast_fog\",\"morph_frames\":16,\"shader_uniforms\":{\"bloom_boost\":0.5}},"
+        "  {\"id\":\"d_shot_hi\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"overdrive_aura\",\"cooldown_frames\":10,\"priority\":40,\"ambient_rig\":\"floodlight_night\",\"morph_frames\":20,\"shader_uniforms\":{\"bloom_boost\":1.4,\"vignette_strength\":0.6,\"grade_warmth\":-0.3}},"
+        "  {\"id\":\"d_whistle\",\"event_kind\":\"halftime_or_fulltime_whistle\",\"archetype\":\"night_championship\",\"cooldown_frames\":0,\"priority\":30,\"ambient_rig\":\"daylight\",\"morph_frames\":12,\"shader_uniforms\":{\"bloom_boost\":0.2,\"vignette_strength\":0.1,\"grade_warmth\":0.0}}"
+        "],"
+        "\"pitch_zones\":["
+        "  {\"id\":\"d_box_lo\",\"min_x\":185,\"max_x\":255,\"min_y\":40,\"max_y\":200,\"cooldown_frames\":10,\"priority\":5,\"archetype\":\"floodlight_surge\",\"ambient_rig\":\"sunset_amber\",\"morph_frames\":14,\"shader_uniforms\":{\"bloom_boost\":1.1}},"
+        "  {\"id\":\"d_box_hi\",\"min_x\":185,\"max_x\":255,\"min_y\":40,\"max_y\":200,\"cooldown_frames\":10,\"priority\":25,\"archetype\":\"dusk_sunset\",\"ambient_rig\":\"sunset_amber\",\"morph_frames\":16,\"shader_uniforms\":{\"bloom_boost\":1.2,\"vignette_strength\":0.4,\"grade_warmth\":0.25}}"
+        "]"
+        "}";
+
+    auto run_s14d_30k = [&](bool check_gl_parity) -> Sprint14DOutcome {
+        ClassicFoundationHostConfig cfg{};
+        cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+        cfg.original_rules_locked = false;
+
+        auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+        check(rt->initialize(cfg), "Sprint 14 D runtime initializes cleanly");
+
+        auto rules = std::make_unique<std::array<agy::BossEventRule, agy::kMaxBossEventRules>>();
+        std::size_t rcount = 0u;
+        auto sched = std::make_unique<LightingSchedule>();
+        auto emitters = std::make_unique<ParticleEmitterProfileTable>();
+        auto zones = std::make_unique<agy::PitchTriggerZoneTable>();
+        auto sum = std::make_unique<agy::BossEventPackSceneSummary>();
+        std::string err;
+        check(agy::parse_boss_event_rules_json(
+                  pack_json, *rules, rcount, sched.get(), emitters.get(), zones.get(), sum.get(), err),
+            "Sprint 14 D benchmark parses rule/zone/schedule pack cleanly");
+        (void)rt->boss_event_dispatcher().set_rules(rules->data(), rcount);
+        rt->boss_event_dispatcher().set_pitch_zones(*zones);
+        rt->ecs().set_lighting_schedule(*sched, true);
+
+        auto bridge = std::make_unique<SupervisoryBridge>(static_cast<std::uint16_t>(0u), false);
+        bridge->set_presentation_ecs(&rt->ecs());
+        bridge->set_boss_event_dispatcher(&rt->boss_event_dispatcher());
+
+        ClassicShaderPreset dummy_shader =
+            builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+        SupervisoryCommand cam_active_cmd{};
+        cam_active_cmd.kind = SupervisoryCommandKind::set_hd2d_camera;
+        cam_active_cmd.hd2d_camera = RenderPerspectiveCameraSpec{22.0f, 38.0f, 220.0f, 190.0f, 0.45f};
+        SupervisoryCommand cam_ident_cmd{};
+        cam_ident_cmd.kind = SupervisoryCommandKind::set_hd2d_camera;
+        cam_ident_cmd.hd2d_camera = RenderPerspectiveCameraSpec{};
+        SupervisoryCommand reset_fx_cmd{};
+        reset_fx_cmd.kind = SupervisoryCommandKind::reset_fx_scene;
+        SupervisoryCommand reset_prof_cmd{};
+        reset_prof_cmd.kind = SupervisoryCommandKind::reset_profiler_metrics;
+
+        auto st = std::make_unique<MatchRuntimeState>();
+        st->session.phase = FieldSessionPhase::field;
+        st->session.current.clock.remaining = 60u;
+        MatchStepResult step{};
+        SpecialMoveSessionContext sm{};
+        sm.move_cost43f = static_cast<std::uint16_t>(220u);
+
+        // Warmup 360 frames covering all 4 spotlight modulo slots, rules, zones, schedule, and HD-2D camera toggles.
+        for (std::uint64_t w = 1u; w <= 360u; ++w) {
+            st->last_sequence = w;
+            if (w <= kStadiumWeatherKindCount) {
+                (void)rt->trigger_weather_effect(static_cast<StadiumWeatherKind>(w - 1u), 0.90f);
+            }
+            if (w <= kAmbientLightRigPresetCount) {
+                const AmbientLightRigPresetId rid = static_cast<AmbientLightRigPresetId>(w - 1u);
+                const AmbientLightRigPreset rp = make_ambient_light_rig_preset(rid);
+                EnvironmentLightingState ev{};
+                ev.ambient_r = rp.ambient_r;
+                ev.ambient_g = rp.ambient_g;
+                ev.ambient_b = rp.ambient_b;
+                ev.ambient_intensity = rp.ambient_intensity;
+                rt->ecs().apply_environment_lighting(ev, true, rid, 6u, true);
+            }
+            rt->ecs().apply_lighting_schedule_progress(static_cast<float>(w % 101u), true);
+            (void)apply_supervisory_command(
+                ((w % 2u) == 0u) ? cam_active_cmd : cam_ident_cmd,
+                rt->ecs(), nullptr, dummy_shader, false);
+
+            const std::uint64_t wslot = (w - 1u) % 90u;
+            st->session.phase = (wslot == 0u || (w >= 1u && w <= 8u))
+                ? (((w % 2u) == 0u) ? FieldSessionPhase::shot_flight_pending : FieldSessionPhase::field)
+                : FieldSessionPhase::field;
+            if (st->session.phase == FieldSessionPhase::shot_flight_pending) {
+                st->session.special_move_context = sm;
+            } else {
+                st->session.special_move_context.reset();
+            }
+            st->session.current.field.ball_x = (wslot == 30u) ? 210u : 120u;
+            st->session.current.field.ball_y = 120u;
+            if (wslot == 60u || (w >= 9u && w <= 16u)) {
+                step.period_resolution = ClassicPeriodResolution{};
+                step.period_resolution->action = ClassicPeriodActionKind::start_next_period;
+                step.period_resolution->next_period =
+                    (((w / 90u) % 2u) == 0u) ? ClassicMatchPeriod::second_half : ClassicMatchPeriod::first_half;
+            } else {
+                step.period_resolution.reset();
+            }
+            rt->begin_frame();
+            RenderCommandList cmds(rt->frame_scratch());
+            populate_render_commands(rt->ecs(), cmds, 256, 240);
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+            rt->end_frame(60.0);
+        }
+        step.period_resolution.reset();
+        st->session.special_move_context.reset();
+        (void)apply_supervisory_command(reset_fx_cmd, rt->ecs(), nullptr, dummy_shader, false);
+        (void)apply_supervisory_command(reset_prof_cmd, rt->ecs(), nullptr, dummy_shader, false);
+        rt->boss_event_dispatcher().reset();
+        rt->ecs().set_lighting_schedule(*sched, true);
+
+        std::uint64_t hd2d_toggles = 0u;
+        g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+        g_track_thread_heap_allocs = true;
+        const auto t0 = std::chrono::steady_clock::now();
+
+        for (std::uint64_t f = 1u; f <= 30600u; ++f) {
+            st->last_sequence = 100u + f;
+            const std::uint64_t slot = (f - 1u) % 90u;
+            rt->ecs().apply_lighting_schedule_progress(static_cast<float>(f % 101u), true);
+            if (slot == 15u || slot == 75u) {
+                (void)apply_supervisory_command(
+                    (slot == 15u) ? cam_active_cmd : cam_ident_cmd,
+                    rt->ecs(), nullptr, dummy_shader, false);
+                ++hd2d_toggles;
+            }
+            if ((f % 10200u) == 0u) {
+                (void)apply_supervisory_command(reset_fx_cmd, rt->ecs(), nullptr, dummy_shader, false);
+                (void)apply_supervisory_command(reset_prof_cmd, rt->ecs(), nullptr, dummy_shader, false);
+                rt->ecs().set_lighting_schedule(*sched, true);
+            }
+            st->session.phase = (slot == 0u) ? FieldSessionPhase::shot_flight_pending : FieldSessionPhase::field;
+            if (slot == 0u) {
+                st->session.special_move_context = sm;
+            } else {
+                st->session.special_move_context.reset();
+            }
+            st->session.current.field.ball_x = (slot == 30u) ? 210u : 120u;
+            st->session.current.field.ball_y = 120u;
+            if (slot == 60u) {
+                step.period_resolution = ClassicPeriodResolution{};
+                step.period_resolution->action = ClassicPeriodActionKind::start_next_period;
+                step.period_resolution->next_period =
+                    (((f / 90u) % 2u) == 0u) ? ClassicMatchPeriod::second_half : ClassicMatchPeriod::first_half;
+            } else {
+                step.period_resolution.reset();
+            }
+            rt->begin_frame();
+            RenderCommandList cmds(rt->frame_scratch());
+            populate_render_commands(rt->ecs(), cmds, 256, 240);
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+            rt->end_frame(60.0);
+        }
+
+        const auto t1 = std::chrono::steady_clock::now();
+        g_track_thread_heap_allocs = false;
+
+        // Verify export_fx_scene_json / diff_fx_scene symmetry & SW vs GL 3.3 Core parity.
+        auto snap = std::make_unique<SupervisoryTelemetrySnapshot>(rt->current_telemetry_snapshot());
+        bridge->update_telemetry(*snap);
+        const ClassicJsonParseResult p_exp = parse_classic_json(bridge->process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"export_fx_scene_json\",\"params\":{}}"));
+        const ClassicJsonValue* r_exp = p_exp.ok ? p_exp.root.find("result") : nullptr;
+        const ClassicJsonValue* j_exp = (r_exp != nullptr) ? r_exp->find("json") : nullptr;
+        bool diff_ok = false;
+        if (j_exp != nullptr && j_exp->type == ClassicJsonType::string) {
+            std::string esc = "\"";
+            for (const char c : j_exp->string_value) {
+                if (c == '"') {
+                    esc += "\\\"";
+                } else if (c == '\\') {
+                    esc += "\\\\";
+                } else {
+                    esc.push_back(c);
+                }
+            }
+            esc.push_back('"');
+            const ClassicJsonParseResult p_diff = parse_classic_json(bridge->process_json_rpc_line(
+                "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":" +
+                esc + "}}"));
+            const ClassicJsonValue* rd = p_diff.ok ? p_diff.root.find("result") : nullptr;
+            const ClassicJsonValue* dm = (rd != nullptr) ? rd->find("digest_match") : nullptr;
+            diff_ok = (dm != nullptr && dm->bool_value);
+        }
+
+        std::uint64_t gl_digest = rt->ecs().compute_fx_scene_digest();
+        if (check_gl_parity) {
+            auto sw_be = std::make_unique<SoftwareRenderBackend>();
+            auto gl_be = std::make_unique<OpenGl33RenderBackend>();
+            check(sw_be->initialize(256, 240, ClassicPixelFormat::rgba8888) &&
+                  gl_be->initialize(256, 240, ClassicPixelFormat::rgba8888),
+                "Sprint 14 D SW & GL33 parity backends initialize cleanly");
+            rt->ecs().set_hd2d_camera(cam_active_cmd.hd2d_camera, true);
+            rt->begin_frame();
+            RenderCommandList parity_cmds(rt->frame_scratch());
+            populate_render_commands(rt->ecs(), parity_cmds, 256, 240);
+            check(sw_be->execute(parity_cmds) && gl_be->execute(parity_cmds) &&
+                  sw_be->last_perspective_camera().pitch_tilt_deg == 22.0f &&
+                  gl_be->last_perspective_camera().pitch_tilt_deg == 22.0f,
+                "Sprint 14 D SW & GL33 execute identical HD-2D perspective camera command");
+            rt->end_frame(60.0);
+            gl_digest = rt->ecs().compute_fx_scene_digest();
+        }
+
+        Sprint14DOutcome out{};
+        out.allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+        out.elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+        out.rig_transitions = snap->script_hooks.ambient_rig_transitions;
+        out.morph_triggers = snap->script_hooks.shader_morph_triggers;
+        out.preempts = snap->script_hooks.priority_preempt_count;
+        out.hd2d_toggles = hd2d_toggles;
+        out.gl_digest = gl_digest;
+        out.digest_hex = snap->arena_telemetry.fx_scene_digest;
+        out.diff_roundtrip_ok = diff_ok;
+
+        bridge->stop();
+        rt->shutdown();
+        return out;
+    };
+
+    const Sprint14DOutcome d1 = run_s14d_30k(true);
+    const Sprint14DOutcome d2 = run_s14d_30k(true);
+    check(d1.allocs == 0u && d2.allocs == 0u,
+        "Sprint 14 Wave D 30,600-frame full-stack soak executes strictly 0 heap allocations");
+    check(d1.rig_transitions > 0u &&
+          d1.morph_triggers > 0u &&
+          d1.preempts > 0u &&
+          d1.hd2d_toggles > 0u &&
+          d1.diff_roundtrip_ok && d2.diff_roundtrip_ok &&
+          d1.rig_transitions == d2.rig_transitions &&
+          d1.morph_triggers == d2.morph_triggers &&
+          d1.preempts == d2.preempts &&
+          d1.hd2d_toggles == d2.hd2d_toggles &&
+          d1.gl_digest == d2.gl_digest &&
+          d1.digest_hex == d2.digest_hex,
+        "Sprint 14 Wave D 30,600-frame full-stack soak yields bit-identical telemetry, diff parity, and digest across runs");
+
+    std::cout << "[BENCH_SPRINT14_D_30K] run1_us=" << d1.elapsed_us
+              << " run2_us=" << d2.elapsed_us
+              << " allocs=" << d1.allocs
+              << " rig_transitions=" << d1.rig_transitions
+              << " morph_triggers=" << d1.morph_triggers
+              << " preempts=" << d1.preempts
+              << " hd2d_toggles=" << d1.hd2d_toggles
+              << " digest=" << d1.digest_hex.data()
+              << "\n";
+}
+
 } // namespace
 
 int main() {
@@ -4716,6 +4983,7 @@ int main() {
         test_sprint14_wave_a_shader_morph_ambient_rig_30k();
         test_sprint14_wave_b_ambient_rig_morph_scene_roundtrip_30k();
         test_sprint14_wave_c_event_triggered_rig_morph_30k();
+        test_sprint14_wave_d_full_stack_30k_soak();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

@@ -302,6 +302,13 @@ bool RenderCommandList::push_custom_uniforms(const RenderCustomUniformsPayload& 
     return push(cmd);
 }
 
+bool RenderCommandList::push_perspective_camera(const RenderPerspectiveCameraSpec& spec) noexcept {
+    RenderCommand cmd;
+    cmd.type = RenderCommandType::set_perspective_camera;
+    cmd.perspective_camera = sanitize_render_perspective_camera(spec);
+    return push(cmd);
+}
+
 void populate_render_commands(
     const PresentationEcsWorld& ecs,
     RenderCommandList& out_commands,
@@ -324,6 +331,9 @@ void populate_render_commands(
     const float cam_total_x = cam.shake_x + ecs.camera_pan_x();
     const float cam_total_y = cam.shake_y + ecs.camera_pan_y();
     out_commands.push_camera_offset(cam_total_x, cam_total_y, ecs.camera_zoom_bias() - 1.0f);
+    if (is_hd2d_camera_active(ecs.hd2d_camera())) {
+        out_commands.push_perspective_camera(ecs.hd2d_camera());
+    }
     out_commands.push_environment_lighting(env);
 
     float ball_u = 0.5f;
@@ -747,6 +757,7 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
     float cam_x = 0.0f;
     float cam_y = 0.0f;
     RenderCustomUniformsPayload custom_uniforms{};
+    RenderPerspectiveCameraSpec perspective_cam{};
     bool has_custom_uniforms = false;
     std::vector<RenderPointLightPayload> lights;
     std::vector<RenderSpotLightPayload> spot_lights;
@@ -763,6 +774,9 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
             case RenderCommandType::set_custom_uniforms:
                 custom_uniforms = cmd.custom_uniforms;
                 has_custom_uniforms = true;
+                break;
+            case RenderCommandType::set_perspective_camera:
+                perspective_cam = sanitize_render_perspective_camera(cmd.perspective_camera);
                 break;
             case RenderCommandType::add_point_light:
                 if (lights.size() < kMaxGpuPointLights) {
@@ -786,6 +800,7 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
         custom_uniforms.camera_shake_y = cam_y;
     }
     last_custom_uniforms_ = custom_uniforms;
+    last_perspective_camera_ = perspective_cam;
 
     apply_lighting_and_particles(
         env,

@@ -37,7 +37,8 @@ enum class RenderCommandType : std::uint8_t {
     set_shader_params = 8,
     add_spot_light = 9,
     draw_shockwave_ring = 10,
-    set_custom_uniforms = 11
+    set_custom_uniforms = 11,
+    set_perspective_camera = 12
 };
 
 struct RenderClearPayload {
@@ -167,6 +168,7 @@ struct RenderCommand {
         RenderSpotLightPayload spot_light;
         RenderShockwaveRingPayload shockwave_ring;
         RenderCustomUniformsPayload custom_uniforms;
+        RenderPerspectiveCameraSpec perspective_camera;
     };
 
     RenderCommand() noexcept : clear{} {}
@@ -201,6 +203,7 @@ public:
     bool push_spot_light(const RenderSpotLightPayload& spot) noexcept;
     bool push_shockwave_ring(const RenderShockwaveRingPayload& ring) noexcept;
     bool push_custom_uniforms(const RenderCustomUniformsPayload& uniforms) noexcept;
+    bool push_perspective_camera(const RenderPerspectiveCameraSpec& spec) noexcept;
 
     std::size_t command_count() const noexcept { return total_count_; }
     std::size_t chunk_count() const noexcept { return chunk_count_; }
@@ -290,6 +293,9 @@ public:
     const ClassicRgbaSurface& raw_surface() const noexcept { return surface_; }
     const ClassicShaderPreset& active_shader_preset() const noexcept { return shader_preset_; }
     const RenderCustomUniformsPayload& last_custom_uniforms() const noexcept { return last_custom_uniforms_; }
+    const RenderPerspectiveCameraSpec& last_perspective_camera() const noexcept {
+        return last_perspective_camera_;
+    }
 
 private:
     void apply_lighting_and_particles(
@@ -312,6 +318,7 @@ private:
     bool post_surface_active_ = false;
     ClassicShaderPreset shader_preset_{};
     RenderCustomUniformsPayload last_custom_uniforms_{};
+    RenderPerspectiveCameraSpec last_perspective_camera_{};
 };
 
 // Minimal OpenGL 3.3 Core function table allowing runtime probing or deterministic unit-test injection.
@@ -427,6 +434,9 @@ public:
     const RenderCustomUniformsPayload& last_custom_uniforms() const noexcept {
         return fallback_active_ ? software_backend_.last_custom_uniforms() : last_custom_uniforms_;
     }
+    const RenderPerspectiveCameraSpec& last_perspective_camera() const noexcept {
+        return fallback_active_ ? software_backend_.last_perspective_camera() : last_perspective_camera_;
+    }
 
 private:
     bool compile_all_pipelines();
@@ -479,6 +489,7 @@ private:
     ClassicRgbaSurface gpu_readback_surface_{};
     SoftwareRenderBackend software_backend_{};
     RenderCustomUniformsPayload last_custom_uniforms_{};
+    RenderPerspectiveCameraSpec last_perspective_camera_{};
 };
 
 std::unique_ptr<IRenderBackend> create_render_backend(RenderBackendKind preferred_kind);

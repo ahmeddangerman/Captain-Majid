@@ -1436,6 +1436,9 @@ SupervisoryTelemetrySnapshot ClassicHostFoundationRuntime::current_telemetry_sna
     snap.ambient_rig = config_.original_rules_locked
         ? make_ambient_light_rig_preset(AmbientLightRigPresetId::daylight)
         : ecs_.ambient_light_rig();
+    snap.hd2d_camera = config_.original_rules_locked
+        ? RenderPerspectiveCameraSpec{}
+        : ecs_.hd2d_camera();
     return snap;
 }
 

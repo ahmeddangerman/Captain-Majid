@@ -133,6 +133,18 @@ public:
             ? make_ambient_light_rig_preset(AmbientLightRigPresetId::daylight)
             : ecs_.ambient_light_rig();
     }
+    bool set_hd2d_camera(const RenderPerspectiveCameraSpec& spec) noexcept {
+        if (!initialized_ || config_.original_rules_locked) {
+            return false;
+        }
+        ecs_.set_hd2d_camera(spec, true);
+        return true;
+    }
+    RenderPerspectiveCameraSpec hd2d_camera() const noexcept {
+        return (!initialized_ || config_.original_rules_locked)
+            ? RenderPerspectiveCameraSpec{}
+            : ecs_.hd2d_camera();
+    }
     bool trigger_audio_cutin_pulse(
         float intensity,
         SimTeamSide team_side = SimTeamSide::unknown,

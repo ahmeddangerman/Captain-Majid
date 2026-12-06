@@ -4,6 +4,7 @@
 #include "captain/sim_presentation_events.hpp"
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -139,6 +140,49 @@ struct CameraDirectorOverride {
     float pan_x = 0.0f;
     float pan_y = 0.0f;
 };
+
+inline constexpr float kHd2dMinPitchTiltDeg = 0.0f;
+inline constexpr float kHd2dMaxPitchTiltDeg = 45.0f;
+inline constexpr float kHd2dMinFovDeg = 20.0f;
+inline constexpr float kHd2dMaxFovDeg = 75.0f;
+inline constexpr float kHd2dMinCameraHeight = 60.0f;
+inline constexpr float kHd2dMaxCameraHeight = 400.0f;
+inline constexpr float kHd2dMinDofFocalDistance = 50.0f;
+inline constexpr float kHd2dMaxDofFocalDistance = 500.0f;
+inline constexpr float kHd2dMinDofStrength = 0.0f;
+inline constexpr float kHd2dMaxDofStrength = 1.0f;
+
+// Zero-alloc POD HD-2D perspective camera & tilt-shift DOF seam.
+// Default state (pitch_tilt_deg = 0.0f, dof_strength = 0.0f) is strictly 2D identity.
+struct RenderPerspectiveCameraSpec {
+    float pitch_tilt_deg = 0.0f;       // [0..45]
+    float fov_deg = 45.0f;             // [20..75]
+    float camera_height = 180.0f;      // [60..400]
+    float dof_focal_distance = 180.0f; // [50..500]
+    float dof_strength = 0.0f;         // [0..1]
+};
+
+inline bool is_hd2d_camera_active(const RenderPerspectiveCameraSpec& spec) noexcept {
+    return spec.pitch_tilt_deg > 0.0001f || spec.dof_strength > 0.0001f;
+}
+
+inline RenderPerspectiveCameraSpec sanitize_render_perspective_camera(
+    const RenderPerspectiveCameraSpec& spec) noexcept {
+    auto clamp_finite = [](float v, float lo, float hi, float def_v) noexcept {
+        if (!std::isfinite(v)) {
+            return def_v;
+        }
+        return (v < lo) ? lo : ((v > hi) ? hi : v);
+    };
+    RenderPerspectiveCameraSpec clean{};
+    clean.pitch_tilt_deg = clamp_finite(spec.pitch_tilt_deg, kHd2dMinPitchTiltDeg, kHd2dMaxPitchTiltDeg, 0.0f);
+    clean.fov_deg = clamp_finite(spec.fov_deg, kHd2dMinFovDeg, kHd2dMaxFovDeg, 45.0f);
+    clean.camera_height = clamp_finite(spec.camera_height, kHd2dMinCameraHeight, kHd2dMaxCameraHeight, 180.0f);
+    clean.dof_focal_distance = clamp_finite(
+        spec.dof_focal_distance, kHd2dMinDofFocalDistance, kHd2dMaxDofFocalDistance, 180.0f);
+    clean.dof_strength = clamp_finite(spec.dof_strength, kHd2dMinDofStrength, kHd2dMaxDofStrength, 0.0f);
+    return clean;
+}
 
 struct RenderLayerMask {
     bool lights = true;
@@ -647,6 +691,7 @@ struct PresentationEcsEntitySummary {
     ShaderUniformTuning shader_tuning{};
     ShaderUniformMorphSummary shader_morph{};
     AmbientLightRigPreset ambient_rig{};
+    RenderPerspectiveCameraSpec hd2d_camera{};
     std::uint64_t fx_scene_digest = 0u;
     float camera_zoom = 1.0f;
     std::uint8_t weather_preset_id = 0u;
@@ -754,6 +799,9 @@ public:
     void set_camera_override(float zoom, float pan_x, float pan_y, bool allow_rebirth_fx) noexcept;
     void clear_camera_override() noexcept;
     const CameraDirectorOverride& camera_override() const noexcept { return camera_override_; }
+    void set_hd2d_camera(const RenderPerspectiveCameraSpec& spec, bool allow_rebirth_fx) noexcept;
+    void reset_hd2d_camera() noexcept { hd2d_camera_ = RenderPerspectiveCameraSpec{}; }
+    const RenderPerspectiveCameraSpec& hd2d_camera() const noexcept { return hd2d_camera_; }
     void set_render_layers(const RenderLayerMask& mask, bool allow_rebirth_fx) noexcept;
     void reset_render_layers() noexcept { render_layers_ = RenderLayerMask{}; }
     void reset_goalpost_sweep() noexcept {
@@ -883,6 +931,7 @@ private:
     LightingSchedule lighting_schedule_{};
     ParticleEmitterProfileTable particle_emitter_profiles_{};
     CameraDirectorOverride camera_override_{};
+    RenderPerspectiveCameraSpec hd2d_camera_{};
     RenderLayerMask render_layers_{};
     ShaderUniformTuning shader_tuning_{};
     ShaderUniformMorphState shader_morph_{};
@@ -941,5 +990,8 @@ static_assert(std::is_trivially_copyable<WeatherCrossFadeState>::value && sizeof
     "WeatherCrossFadeState must remain compact and trivially copyable");
 static_assert(std::is_trivially_copyable<LightingSchedule>::value && sizeof(LightingSchedule) <= 256u,
     "LightingSchedule must remain compact and trivially copyable");
+static_assert(std::is_trivially_copyable<RenderPerspectiveCameraSpec>::value &&
+                  sizeof(RenderPerspectiveCameraSpec) <= 48u,
+    "RenderPerspectiveCameraSpec must remain trivially copyable and <= 48B");
 
 } // namespace captain

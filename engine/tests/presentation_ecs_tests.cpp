@@ -1028,6 +1028,45 @@ void test_sprint14_wave_a_shader_morph_and_ambient_light_rig() {
         "reset clears shader morph and ambient light rig cleanly");
 }
 
+void test_sprint14_wave_d_hd2d_camera_pod_seam_and_lockout() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    const std::uint64_t base_digest = PresentationEcsWorld::baseline_fx_scene_digest();
+    check(!is_hd2d_camera_active(ecs->hd2d_camera()) &&
+          ecs->hd2d_camera().pitch_tilt_deg == 0.0f &&
+          ecs->hd2d_camera().dof_strength == 0.0f &&
+          ecs->compute_fx_scene_digest() == base_digest,
+        "HD-2D camera defaults to 2D identity without altering baseline digest");
+
+    const RenderPerspectiveCameraSpec tilted{24.0f, 38.0f, 220.0f, 190.0f, 0.55f};
+    ecs->set_hd2d_camera(tilted, false);
+    check(!is_hd2d_camera_active(ecs->hd2d_camera()) &&
+          ecs->compute_fx_scene_digest() == base_digest,
+        "Original rules lockout ignores set_hd2d_camera cleanly");
+
+    const RenderPerspectiveCameraSpec raw_oob{
+        99.0f, 120.0f, 10.0f, 999.0f, -2.0f};
+    ecs->set_hd2d_camera(raw_oob, true);
+    check(ecs->hd2d_camera().pitch_tilt_deg == kHd2dMaxPitchTiltDeg &&
+          ecs->hd2d_camera().fov_deg == kHd2dMaxFovDeg &&
+          ecs->hd2d_camera().camera_height == kHd2dMinCameraHeight &&
+          ecs->hd2d_camera().dof_focal_distance == kHd2dMaxDofFocalDistance &&
+          ecs->hd2d_camera().dof_strength == kHd2dMinDofStrength,
+        "set_hd2d_camera sanitizes out-of-range values deterministically");
+
+    ecs->set_hd2d_camera(tilted, true);
+    const PresentationEcsEntitySummary sum = ecs->entity_summary();
+    check(is_hd2d_camera_active(ecs->hd2d_camera()) &&
+          sum.hd2d_camera.pitch_tilt_deg == 24.0f &&
+          sum.hd2d_camera.dof_strength == 0.55f &&
+          ecs->compute_fx_scene_digest() != base_digest,
+        "Rebirth set_hd2d_camera activates POD seam, entity_summary, and fx_scene_digest");
+
+    ecs->reset_hd2d_camera();
+    check(!is_hd2d_camera_active(ecs->hd2d_camera()) &&
+          ecs->compute_fx_scene_digest() == base_digest,
+        "reset_hd2d_camera restores exact 2D identity and baseline digest");
+}
+
 } // namespace
 
 int main() {
@@ -1047,6 +1086,7 @@ int main() {
         test_pool_saturation_eviction_and_camera_trauma_bounds();
         test_sprint12_wave_b_lighting_schedule_and_overlapping_crossfades();
         test_sprint14_wave_a_shader_morph_and_ambient_light_rig();
+        test_sprint14_wave_d_hd2d_camera_pod_seam_and_lockout();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

@@ -977,6 +977,7 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
     float cam_x = 0.0f;
     float cam_y = 0.0f;
     RenderCustomUniformsPayload custom_uniforms{};
+    RenderPerspectiveCameraSpec perspective_cam{};
     bool has_custom_uniforms = false;
     std::vector<RenderPointLightPayload> lights;
     std::vector<RenderSpotLightPayload> spot_lights;
@@ -990,6 +991,8 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
         } else if (cmd.type == RenderCommandType::set_custom_uniforms) {
             custom_uniforms = cmd.custom_uniforms;
             has_custom_uniforms = true;
+        } else if (cmd.type == RenderCommandType::set_perspective_camera) {
+            perspective_cam = sanitize_render_perspective_camera(cmd.perspective_camera);
         } else if (cmd.type == RenderCommandType::add_point_light && lights.size() < kMaxGpuPointLights) {
             lights.push_back(cmd.point_light);
         } else if (cmd.type == RenderCommandType::add_spot_light && spot_lights.size() < kMaxGpuSpotLights) {
@@ -1003,6 +1006,7 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
         custom_uniforms.camera_shake_y = cam_y;
     }
     last_custom_uniforms_ = custom_uniforms;
+    last_perspective_camera_ = perspective_cam;
 
     // Upload bottom-up RGBA base scene so OpenGL texture UV (0,0)=bottom-left matches FBO orientation.
     const std::vector<std::uint8_t> rgba_upload = software_backend_.raw_surface().to_rgba_bytes(true);

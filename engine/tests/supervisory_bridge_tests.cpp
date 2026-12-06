@@ -4059,6 +4059,103 @@ void test_sprint14_wave_c_zone_rig_morph_rpc_and_diff() {
     bridge.stop();
 }
 
+void test_sprint14_wave_d_hd2d_camera_rpc_and_telemetry() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    check(backend->initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "Wave D backend initializes");
+    ClassicShaderPreset shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+
+    SupervisoryBridge bridge(0u, true);
+    bridge.set_presentation_ecs(ecs.get());
+    check(bridge.start(), "Wave D bridge starts in Original lockout mode");
+
+    // 1. Original lockout rejects set_hd2d_camera with -32001 and masks telemetry to 2D identity.
+    const ClassicJsonParseResult p_locked = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"set_hd2d_camera\",\"params\":{\"pitch_tilt_deg\":20.0}}"));
+    const ClassicJsonValue* locked_err = p_locked.ok ? p_locked.root.find("error") : nullptr;
+    check(locked_err != nullptr && locked_err->find("code")->int_value == kJsonRpcOriginalLockedOut,
+        "Wave D set_hd2d_camera locked out with -32001 in Classic Original mode");
+
+    bridge.set_original_rules_locked(false);
+
+    // 2. -32602 validation rejections (empty, unknown key, out-of-range fields, bad dry_run).
+    const char* bad_calls[] = {
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"set_hd2d_camera\",\"params\":{}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"set_hd2d_camera\",\"params\":{\"pitch_tilt_deg\":10.0,\"unknown_x\":1}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"set_hd2d_camera\",\"params\":{\"pitch_tilt_deg\":46.0}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"set_hd2d_camera\",\"params\":{\"fov_deg\":19.5}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"set_hd2d_camera\",\"params\":{\"camera_height\":405.0}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"set_hd2d_camera\",\"params\":{\"dof_focal_distance\":49.0}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"set_hd2d_camera\",\"params\":{\"dof_strength\":1.25}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"set_hd2d_camera\",\"params\":{\"pitch_tilt_deg\":15.0,\"dry_run\":\"yes\"}}"
+    };
+    for (const char* call : bad_calls) {
+        const ClassicJsonParseResult p_bad = parse_classic_json(bridge.process_json_rpc_line(call));
+        const ClassicJsonValue* berr = p_bad.ok ? p_bad.root.find("error") : nullptr;
+        check(berr != nullptr && berr->find("code")->int_value == kJsonRpcInvalidParams,
+            "Wave D set_hd2d_camera rejects invalid params with -32602");
+    }
+    check(bridge.drain_commands().empty() && !is_hd2d_camera_active(ecs->hd2d_camera()),
+        "Wave D invalid set_hd2d_camera calls do not enqueue or mutate ECS");
+
+    // 3. dry_run=true validates cleanly without mutating telemetry or ECS.
+    const ClassicJsonParseResult p_dry = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"set_hd2d_camera\","
+        "\"params\":{\"pitch_tilt_deg\":24.0,\"fov_deg\":38.0,\"camera_height\":240.0,\"dof_focal_distance\":210.0,\"dof_strength\":0.55,\"dry_run\":true}}"));
+    const ClassicJsonValue* r_dry = p_dry.ok ? p_dry.root.find("result") : nullptr;
+    check(r_dry != nullptr &&
+          r_dry->find("ok")->bool_value == true &&
+          r_dry->find("accepted")->bool_value == false &&
+          r_dry->find("dry_run")->bool_value == true &&
+          r_dry->find("hd2d_camera")->find("active")->bool_value == true &&
+          bridge.drain_commands().empty() &&
+          !is_hd2d_camera_active(ecs->hd2d_camera()),
+        "Wave D set_hd2d_camera dry_run=true passes without mutating state");
+
+    // 4. Live set_hd2d_camera mutates ECS and exposes hd2d_camera in get_telemetry & get_ecs_entity_summary.
+    const ClassicJsonParseResult p_live = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"set_hd2d_camera\","
+        "\"params\":{\"pitch_tilt_deg\":24.0,\"fov_deg\":38.0,\"camera_height\":240.0,\"dof_focal_distance\":210.0,\"dof_strength\":0.55}}"));
+    const ClassicJsonValue* r_live = p_live.ok ? p_live.root.find("result") : nullptr;
+    check(r_live != nullptr && r_live->find("accepted")->bool_value == true,
+        "Wave D live set_hd2d_camera accepted");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false),
+            "Wave D apply_supervisory_command applies set_hd2d_camera");
+    }
+
+    const ClassicJsonParseResult p_tel = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"get_telemetry\",\"params\":{}}"));
+    const ClassicJsonValue* tel_cam =
+        (p_tel.ok && p_tel.root.find("result") != nullptr)
+            ? p_tel.root.find("result")->find("hd2d_camera")
+            : nullptr;
+    const ClassicJsonParseResult p_sum = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"get_ecs_entity_summary\",\"params\":{}}"));
+    const ClassicJsonValue* sum_cam =
+        (p_sum.ok && p_sum.root.find("result") != nullptr)
+            ? p_sum.root.find("result")->find("hd2d_camera")
+            : nullptr;
+    check(tel_cam != nullptr && tel_cam->find("active")->bool_value == true &&
+          std::abs(tel_cam->find("pitch_tilt_deg")->number_value - 24.0) < 1e-4 &&
+          std::abs(tel_cam->find("dof_strength")->number_value - 0.55) < 1e-4 &&
+          sum_cam != nullptr && sum_cam->find("active")->bool_value == true &&
+          std::abs(sum_cam->find("camera_height")->number_value - 240.0) < 1e-4,
+        "Wave D get_telemetry and get_ecs_entity_summary expose hd2d_camera state cleanly");
+
+    // 5. reset_fx_scene restores hd2d_camera to 2D identity.
+    (void)bridge.process_json_rpc_line("{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"reset_fx_scene\",\"params\":{}}");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false),
+            "Wave D reset_fx_scene applies cleanly");
+    }
+    check(!is_hd2d_camera_active(ecs->hd2d_camera()),
+        "Wave D reset_fx_scene clears hd2d_camera back to 2D identity");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -4100,6 +4197,7 @@ int main() {
         test_sprint14_wave_a_shader_morph_rpc_bounds_and_telemetry();
         test_sprint14_wave_b_env_rig_rpc_diff_and_roundtrip();
         test_sprint14_wave_c_zone_rig_morph_rpc_and_diff();
+        test_sprint14_wave_d_hd2d_camera_rpc_and_telemetry();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";
