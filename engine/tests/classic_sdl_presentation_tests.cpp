@@ -3210,6 +3210,94 @@ void check_sprint9_wave_a_tactics_subs_and_formation(
         gl_ctx.reset();
     }
 }
+
+void check_sprint9_wave_b_result_xp_and_campaign_advance(SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    constexpr SDL_Color radar_bg{12,36,28,255};
+
+    // 1. CLI --preview-result-xp flag initializes result_pending + CMJPWD01 state deterministically.
+    const std::string pack_utf8=options.pack.u8string();
+    const std::string res_utf8=options.resume ? options.resume->u8string() : std::string{};
+    const char* argv_res[]={"captain-classic-sdl",pack_utf8.c_str(),"--resume",res_utf8.c_str(),"--preview-result-xp"};
+    const auto res_opt=parse(5,const_cast<char**>(argv_res));
+    require(res_opt.result_xp_preview,"--preview-result-xp option did not parse");
+    auto match=std::make_unique<Match>();
+    load(*match,res_opt);
+    require(match->preview_result_xp && match->state.session.phase==FieldSessionPhase::match_result_pending &&
+            match->flow.stage==ClassicMatchFlowStage::finished,
+            "Sprint 9 Wave B --preview-result-xp did not populate match_result_pending");
+    {
+        auto pwd_and_shot=make_bridge_pack_data(*match->content.data);
+        match->content.data=pwd_and_shot.second;
+        match->password_content=pwd_and_shot.first;
+        match->state.session.phase=FieldSessionPhase::ordinary_human_pass_target;
+        sync_classic_match_flow(match->state,match->flow);
+        match->extras.mutable_campaign_loop().observe_match_state(
+            match->state,match->flow,match->content,match->password_content,
+            match->extras.difficulty().id,match->extras.save_directory());
+        match->state.session.phase=FieldSessionPhase::match_result_pending;
+        sync_classic_match_flow(match->state,match->flow);
+        match->extras.mutable_campaign_loop().observe_match_state(
+            match->state,match->flow,match->content,match->password_content,
+            match->extras.difficulty().id,match->extras.save_directory());
+    }
+    require(!match->extras.campaign_loop().cached_continue_password().empty(),
+            "Sprint 9 Wave B --preview-result-xp did not generate CMJPWD01 password");
+
+    // 2. EN LTR renders full-time scoreboard strip, XP bar, and left-primary footer pill with 3px gold edge.
+    match->language=ClassicLanguage::english;
+    present(renderer,960,*match,false,{},false);
+    // Radar corner (right edge of EN pitch: x~540..585, y~460..480) is covered/suppressed behind modal.
+    require(!any_pixel_color(surface,540,460,585,480,radar_bg),
+            "Sprint 9 Wave B EN result modal leaked minimap radar background");
+    // Primary Continue pill left edge strip at bx=38, px=54..56 around bottom action bar.
+    require(any_pixel_color(surface,54,455,57,525,gold),
+            "Sprint 9 Wave B EN Result overlay missing left gold active edge strip");
+
+    // 3. AR RTL mirrors footer primary edge strip to rightmost pill + XP Level-Up step renders cleanly.
+    match->language=ClassicLanguage::arabic;
+    present(renderer,960,*match,false,{},false);
+    require(any_pixel_color(surface,902,455,907,525,gold),
+            "Sprint 9 Wave B AR Result overlay missing mirrored right gold active edge strip");
+    require(any_pixel_color(surface,380,160,920,515,ink),
+            "Sprint 9 Wave B AR Result overlay missing opaque ink mat");
+
+    match->extras.step_post_match_result_flow(
+        match->state,match->content,match->password_content,
+        match->extras.difficulty().id,match->extras.save_directory(),
+        match->flow.result_route,match->audio_mixer);
+    require(match->extras.post_match_flow_step()==ClassicPostMatchFlowStep::xp_levelup,
+            "Sprint 9 Wave B did not transition into xp_levelup step");
+    present(renderer,960,*match,false,{},false);
+    require(any_pixel_color(surface,380,160,920,485,gold),
+            "Sprint 9 Wave B AR XP Level-Up overlay did not render gold chrome");
+
+    // 4. Native OpenGL 3.3 Core showcase pass.
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=res_opt;
+        gl_opts.difficulty="story";
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->extras.set_render_check_active(true);
+        ClassicSdlRenderCache cache{};
+        gm->language=ClassicLanguage::japanese;
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        require(any_pixel_color(surface,54,455,57,525,gold),
+                "Sprint 9 Wave B GL33 JA Result overlay missing left gold active edge strip");
+
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 9 Wave B GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave B Sprint 9 Post-Match Result & XP Level-Up overlay active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 9 Wave B shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -3314,6 +3402,7 @@ int main(int argc,char** argv) {
         check_sprint8_wave_c_pause_menu_overlay(renderer.get(),surface.get(),options);
         check_sprint8_wave_d_story_intermission_and_campaign_transition(renderer.get(),surface.get(),options);
         check_sprint9_wave_a_tactics_subs_and_formation(renderer.get(),surface.get(),options);
+        check_sprint9_wave_b_result_xp_and_campaign_advance(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

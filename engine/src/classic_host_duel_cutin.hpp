@@ -5238,4 +5238,163 @@ inline ClassicTacticsDrawerDecorView build_classic_tactics_drawer_decor_view(
     return out;
 }
 
+struct ClassicResultXpActionPill {
+    std::wstring label{};
+    std::wstring key_tag{};
+    bool primary = false;
+};
+
+struct ClassicResultXpDecorInput {
+    std::uint8_t stage_zero_based = 0u;
+    std::uint8_t home_goals = 0u;
+    std::uint8_t away_goals = 0u;
+    bool decided_by_penalties = false;
+    std::uint8_t pk_home = 0u;
+    std::uint8_t pk_away = 0u;
+    bool campaign_complete = false;
+    bool leveled_up = false;
+    std::uint16_t xp_gained = 0u;
+    std::uint16_t goal_bonus_xp = 0u;
+    std::uint8_t level_before = 1u;
+    std::uint8_t level_after = 1u;
+    std::uint8_t progress_pct = 0u;
+    std::wstring home_team{};
+    std::wstring away_team{};
+};
+
+struct ClassicResultXpDecorView {
+    bool right_to_left = false;
+    bool home_win = false;
+    bool away_win = false;
+    bool draw = false;
+    bool leveled_up = false;
+    bool campaign_complete = false;
+    ClassicTeamKit display_left_kit{};
+    ClassicTeamKit display_right_kit{};
+    std::wstring outcome_banner{};
+    std::wstring score_pill{};
+    std::wstring display_left_team{};
+    std::wstring display_right_team{};
+    std::wstring xp_bonus_pill{};
+    std::wstring level_progress_badge{};
+    std::array<ClassicResultXpActionPill, 3> footer_actions{};
+};
+
+inline ClassicResultXpDecorView build_classic_result_xp_decor_view(
+    const std::optional<ClassicSpritePackRenderer>& sprite_pack,
+    const ClassicResultXpDecorInput& input,
+    ClassicLanguage lang) {
+    ClassicResultXpDecorView out{};
+    const bool rtl = is_classic_rtl(lang);
+    out.right_to_left = rtl;
+    out.leveled_up = input.leveled_up;
+    out.campaign_complete = input.campaign_complete;
+
+    const auto kits = resolve_classic_stage_team_kits(sprite_pack, input.stage_zero_based);
+    out.display_left_kit = rtl ? kits.away : kits.home;
+    out.display_right_kit = rtl ? kits.home : kits.away;
+
+    const std::wstring default_home(classic_cutin_pick(
+        lang, L"YOUR TEAM", L"\u0641\u0631\u064A\u0642\u0643", L"\u81EA\u30C1\u30FC\u30E0"));
+    const std::wstring default_away(classic_cutin_pick(
+        lang, L"OPPONENT", L"\u0627\u0644\u062E\u0635\u0645", L"\u76F8\u624B\u30C1\u30FC\u30E0"));
+    const std::wstring home_label = input.home_team.empty() ? default_home : input.home_team;
+    const std::wstring away_label = input.away_team.empty() ? default_away : input.away_team;
+    out.display_left_team = rtl ? away_label : home_label;
+    out.display_right_team = rtl ? home_label : away_label;
+
+    const bool decided_pk = input.decided_by_penalties && input.home_goals == input.away_goals;
+    out.home_win = input.home_goals > input.away_goals || (decided_pk && input.pk_home > input.pk_away);
+    out.away_win = input.home_goals < input.away_goals || (decided_pk && input.pk_home < input.pk_away);
+    out.draw = !out.home_win && !out.away_win;
+
+    if (input.campaign_complete) {
+        out.outcome_banner = std::wstring(classic_cutin_pick(
+            lang, L"CAMPAIGN CHAMPION", L"\u0628\u0637\u0644 \u0627\u0644\u0628\u0637\u0648\u0644\u0629", L"\u5927\u4F1A\u512A\u52DD"));
+    } else if (out.home_win) {
+        out.outcome_banner = std::wstring(classic_cutin_pick(
+            lang, L"VICTORY", L"\u0641\u0648\u0632 \u0645\u0633\u062A\u062D\u0642", L"\u52DD\u5229"));
+    } else if (out.away_win) {
+        out.outcome_banner = std::wstring(classic_cutin_pick(
+            lang, L"DEFEAT", L"\u062E\u0633\u0627\u0631\u0629", L"\u6557\u6226"));
+    } else {
+        out.outcome_banner = std::wstring(classic_cutin_pick(
+            lang, L"DRAW", L"\u062A\u0639\u0627\u062F\u0644", L"\u5F15\u304D\u5206\u3051"));
+    }
+
+    auto wrap_bidi = [rtl](std::wstring_view raw) -> std::wstring {
+        if (!rtl) {
+            return std::wstring(raw);
+        }
+        return L"\u202A" + std::wstring(raw) + L"\u202C";
+    };
+
+    std::wstring score_core = std::to_wstring(static_cast<unsigned>(input.home_goals)) +
+                            L" : " +
+                            std::to_wstring(static_cast<unsigned>(input.away_goals));
+    if (decided_pk) {
+        score_core += L" (PK " +
+                      std::to_wstring(static_cast<unsigned>(input.pk_home)) +
+                      L"-" +
+                      std::to_wstring(static_cast<unsigned>(input.pk_away)) +
+                      L")";
+    }
+    out.score_pill = std::wstring(classic_cutin_pick(
+                         lang, L"SCORE ", L"\u0627\u0644\u0646\u062A\u064A\u062C\u0629 ", L"\u30B9\u30B3\u30A2 ")) +
+                     wrap_bidi(score_core);
+
+    const std::uint16_t goal_bonus = input.goal_bonus_xp > 0u
+        ? input.goal_bonus_xp
+        : static_cast<std::uint16_t>(std::min<unsigned>(999u, static_cast<unsigned>(input.home_goals) * 20u));
+    const std::wstring gb_w = std::to_wstring(static_cast<unsigned>(goal_bonus));
+    const std::wstring xp_w = std::to_wstring(static_cast<unsigned>(input.xp_gained));
+    if (rtl) {
+        out.xp_bonus_pill = L"\u0645\u0643\u0627\u0641\u0623\u0629 \u0627\u0644\u0623\u0647\u062F\u0627\u0641 " +
+                            wrap_bidi(L"+" + gb_w) +
+                            L" \u00B7 \u0627\u0644\u062E\u0628\u0631\u0629 " +
+                            wrap_bidi(L"+" + xp_w);
+    } else if (lang == ClassicLanguage::japanese) {
+        out.xp_bonus_pill = L"\u5F97\u70B9\u30DC\u30FC\u30CA\u30B9 +" + gb_w + L" \u00B7 XP +" + xp_w;
+    } else {
+        out.xp_bonus_pill = L"Goal Bonus +" + gb_w + L" \u00B7 XP +" + xp_w;
+    }
+
+    const std::uint8_t pct = std::min<std::uint8_t>(input.progress_pct, 100u);
+    const std::uint8_t lv_before = std::max<std::uint8_t>(input.level_before, 1u);
+    const std::uint8_t lv_after = std::max<std::uint8_t>(input.level_after, 1u);
+    const std::wstring lv_num = (input.leveled_up && lv_before != lv_after)
+        ? (std::to_wstring(static_cast<unsigned>(lv_before)) + L"\u2192" +
+           std::to_wstring(static_cast<unsigned>(lv_after)))
+        : std::to_wstring(static_cast<unsigned>(lv_after));
+    const std::wstring pct_str = std::to_wstring(static_cast<unsigned>(pct)) + L"%";
+    if (rtl) {
+        out.level_progress_badge = L"\u0645\u0633\u062A\u0648\u0649 " + wrap_bidi(lv_num) +
+                                   L" \u00B7 " + wrap_bidi(pct_str);
+    } else {
+        out.level_progress_badge = L"Lv " + lv_num + L" (" + pct_str + L")";
+    }
+
+    struct ActionSpec {
+        std::wstring_view en;
+        std::wstring_view ar;
+        std::wstring_view ja;
+        std::wstring_view key;
+        bool primary;
+    };
+    const std::array<ActionSpec, 3> specs{{
+        input.campaign_complete
+            ? ActionSpec{L"Finish", L"\u0625\u0646\u0647\u0627\u0621", L"\u7D42\u4E86", L"Enter", true}
+            : ActionSpec{L"Continue", L"\u0645\u062A\u0627\u0628\u0639\u0629", L"\u6B21\u3078", L"Enter", true},
+        {L"Save", L"\u062D\u0641\u0638", L"\u4FDD\u5B58", L"F10", false},
+        {L"Replay", L"\u0625\u0639\u0627\u062F\u0629", L"\u30EA\u30D7\u30EC\u30A4", L"F11", false},
+    }};
+    for (std::size_t col = 0u; col < 3u; ++col) {
+        const auto& sp = specs[rtl ? (2u - col) : col];
+        out.footer_actions[col].label = std::wstring(classic_cutin_pick(lang, sp.en, sp.ar, sp.ja));
+        out.footer_actions[col].key_tag = wrap_bidi(sp.key);
+        out.footer_actions[col].primary = sp.primary;
+    }
+    return out;
+}
+
 } // namespace captain

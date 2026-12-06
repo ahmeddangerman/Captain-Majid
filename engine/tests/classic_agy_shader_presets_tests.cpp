@@ -6560,6 +6560,58 @@ void test_sprint9_wave_a_tactics_formation_and_subs_drawer() {
     CHECK(ja.footer_actions[0].primary && ja.footer_actions[0].label == L"\u9069\u7528");
 }
 
+void test_sprint9_wave_b_result_scoreboard_and_xp_actions() {
+    ++g_groups;
+    captain::ClassicResultXpDecorInput in{};
+    in.stage_zero_based = 2u;
+    in.home_goals = 3u;
+    in.away_goals = 1u;
+    in.leveled_up = true;
+    in.xp_gained = 148u;
+    in.goal_bonus_xp = 60u;
+    in.level_before = 4u;
+    in.level_after = 5u;
+    in.progress_pct = 72u;
+    in.home_team = L"SAO PAULO";
+    in.away_team = L"CORINTHIANS";
+
+    const auto en = captain::build_classic_result_xp_decor_view(std::nullopt, in, captain::ClassicLanguage::english);
+    CHECK(!en.right_to_left && en.home_win && !en.away_win && !en.draw && en.leveled_up);
+    CHECK(en.outcome_banner == L"VICTORY");
+    CHECK(en.score_pill == L"SCORE 3 : 1");
+    CHECK(en.display_left_team == L"SAO PAULO" && en.display_right_team == L"CORINTHIANS");
+    CHECK(en.xp_bonus_pill == L"Goal Bonus +60 \u00B7 XP +148");
+    CHECK(en.level_progress_badge == L"Lv 4\u21925 (72%)");
+    CHECK(en.footer_actions[0].primary && en.footer_actions[0].label == L"Continue" && en.footer_actions[0].key_tag == L"Enter");
+    CHECK(!en.footer_actions[1].primary && en.footer_actions[1].label == L"Save");
+    CHECK(!en.footer_actions[2].primary && en.footer_actions[2].label == L"Replay");
+
+    const auto ar = captain::build_classic_result_xp_decor_view(std::nullopt, in, captain::ClassicLanguage::arabic);
+    CHECK(ar.right_to_left && ar.home_win);
+    CHECK(ar.outcome_banner == L"\u0641\u0648\u0632 \u0645\u0633\u062A\u062D\u0642");
+    CHECK(ar.score_pill.find(L"\u202A3 : 1\u202C") != std::wstring::npos);
+    CHECK(ar.display_left_team == L"CORINTHIANS" && ar.display_right_team == L"SAO PAULO");
+    CHECK(ar.display_left_kit.jersey_primary.r == en.display_right_kit.jersey_primary.r &&
+          ar.display_right_kit.jersey_primary.r == en.display_left_kit.jersey_primary.r);
+    CHECK(ar.xp_bonus_pill.find(L"\u0645\u0643\u0627\u0641\u0623\u0629 \u0627\u0644\u0623\u0647\u062F\u0627\u0641") == 0u);
+    CHECK(ar.xp_bonus_pill.find(L"\u202A+148\u202C") != std::wstring::npos);
+    CHECK(ar.footer_actions[2].primary && !ar.footer_actions[0].primary &&
+          ar.footer_actions[2].key_tag == L"\u202AEnter\u202C");
+
+    captain::ClassicResultXpDecorInput pk_in = in;
+    pk_in.home_goals = 2u;
+    pk_in.away_goals = 2u;
+    pk_in.decided_by_penalties = true;
+    pk_in.pk_home = 4u;
+    pk_in.pk_away = 5u;
+    pk_in.campaign_complete = false;
+    const auto ja = captain::build_classic_result_xp_decor_view(std::nullopt, pk_in, captain::ClassicLanguage::japanese);
+    CHECK(!ja.right_to_left && ja.away_win && !ja.home_win);
+    CHECK(ja.outcome_banner == L"\u6557\u6226");
+    CHECK(ja.score_pill.find(L"2 : 2 (PK 4-5)") != std::wstring::npos);
+    CHECK(ja.footer_actions[0].primary && ja.footer_actions[0].label == L"\u6B21\u3078");
+}
+
 } // namespace
 
 int main() {
@@ -6646,6 +6698,7 @@ int main() {
         test_sprint8_wave_c_pause_menu_overlay_and_summary_pills();
         test_sprint8_wave_d_story_intermission_and_campaign_actions();
         test_sprint9_wave_a_tactics_formation_and_subs_drawer();
+        test_sprint9_wave_b_result_scoreboard_and_xp_actions();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

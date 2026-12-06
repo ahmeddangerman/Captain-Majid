@@ -405,7 +405,7 @@ struct App {
  ClassicHostModManager mod_manager{};
  ClassicFoundationHostConfig foundation_config{};
  mutable ClassicHostFoundationRuntime foundation{};
- bool foundation_boss_preview=false;bool perf_hud_visible=false;bool preview_special_picker=false;bool preview_pause_menu=false;std::uint8_t pause_menu_cursor=0u;ClassicSetPieceSelectorKind preview_restart_kind=ClassicSetPieceSelectorKind::none;
+ bool foundation_boss_preview=false;bool perf_hud_visible=false;bool preview_special_picker=false;bool preview_pause_menu=false;bool preview_result_xp=false;std::uint8_t pause_menu_cursor=0u;ClassicSetPieceSelectorKind preview_restart_kind=ClassicSetPieceSelectorKind::none;
  std::optional<StadiumWeatherKind> foundation_weather_preview{};std::optional<std::filesystem::path> foundation_mod_pack_path{};
  std::chrono::steady_clock::time_point last_foundation_frame_ts{};std::uint64_t pending_render_us=0u;
  std::optional<ClassicModHookResult> mod_hook_banner{};
@@ -702,6 +702,7 @@ bool is_classic_tactics_active(const App& app) noexcept {
 }
 bool is_classic_result_overlay_active(const App& app,const MatchRuntimeState& state) noexcept {
  if(app.practice || app.practice_setup || app.password_ui.active)return false;
+ if(app.preview_result_xp)return true;
  if(state.session.phase==FieldSessionPhase::match_result_pending)return true;
  if(app.classic_flow.stage==ClassicMatchFlowStage::finished)return true;
  return state.session.lifecycle &&
@@ -1691,37 +1692,58 @@ void render_classic_result_overlay(HDC dc,const App& app,const MatchRuntimeState
   flow.summary && flow.summary->penalties ? flow.summary->penalties->home_scored : 0u,
   flow.summary && flow.summary->penalties ? flow.summary->penalties->away_scored : 0u,
   language);
+ ClassicResultXpDecorInput rdec_in{};
+ rdec_in.stage_zero_based=camp.stage_zero_based;
+ rdec_in.home_goals=home_goals;
+ rdec_in.away_goals=away_goals;
+ rdec_in.decided_by_penalties=flow.summary && flow.summary->decided_by_penalties;
+ rdec_in.pk_home=flow.summary && flow.summary->penalties ? flow.summary->penalties->home_scored : 0u;
+ rdec_in.pk_away=flow.summary && flow.summary->penalties ? flow.summary->penalties->away_scored : 0u;
+ rdec_in.campaign_complete=ending || camp.campaign_complete;
+ rdec_in.leveled_up=xp.leveled_up;
+ rdec_in.xp_gained=xp.xp_gained>0u ? xp.xp_gained : camp.xp_earned;
+ rdec_in.level_before=xp.level_before;
+ rdec_in.level_after=xp.level_after;
+ rdec_in.progress_pct=xp.progress_pct;
+ rdec_in.home_team=ms.home_header;
+ rdec_in.away_team=ms.away_header;
+ const auto rdec=build_classic_result_xp_decor_view(app.sprite_renderer,rdec_in,language);
+ auto wcolor=[](ClassicRgbaColor c) -> COLORREF { return RGB(c.r,c.g,c.b); };
  constexpr int res_badge_w=154;
  const int r_ob_x=rtl ? (box_x+20) : (box_x+box_w-20-res_badge_w);
  const int r_ct_x=rtl ? (box_x+box_w-20-res_badge_w) : (box_x+20);
  const int r_ttl_x=box_x+20+res_badge_w+10;
  const int r_ttl_w=std::max(160,box_w-40-(res_badge_w+10)*2);
- label(dc,header,r_ttl_x,box_y+(glog.active ? 8 : 10),r_ttl_w,glog.active ? 26 : 32,glog.active ? 19 : 21,gold,true,centered,true);
- const COLORREF ob_bg=res_out.home_win ? RGB(22,82,56) : (res_out.away_win ? RGB(96,28,34) : RGB(28,54,72));
- const COLORREF ob_bd=res_out.campaign_complete ? gold : (res_out.home_win ? RGB(96,224,158) : (res_out.away_win ? RGB(236,112,104) : RGB(128,188,214)));
+ label(dc,header,r_ttl_x,box_y+(glog.active ? 8 : 10),r_ttl_w,glog.active ? 26 : 30,glog.active ? 19 : 21,gold,true,centered,true);
+ const COLORREF ob_bg=rdec.home_win ? RGB(22,82,56) : (rdec.away_win ? RGB(96,28,34) : RGB(28,54,72));
+ const COLORREF ob_bd=rdec.campaign_complete ? gold : (rdec.home_win ? RGB(96,224,158) : (rdec.away_win ? RGB(236,112,104) : RGB(128,188,214)));
  fill(dc,r_ob_x,box_y+10,res_badge_w,22,ob_bg);
  outline(dc,r_ob_x,box_y+10,res_badge_w,22,ob_bd,1);
- label(dc,res_out.outcome_badge,r_ob_x+4,box_y+12,res_badge_w-8,18,11,res_out.campaign_complete ? gold : paper,true,centered,true);
+ label(dc,rdec.outcome_banner,r_ob_x+4,box_y+12,res_badge_w-8,18,11,rdec.campaign_complete ? gold : paper,true,centered,true);
  fill(dc,r_ct_x,box_y+10,res_badge_w,22,RGB(22,48,66));
  outline(dc,r_ct_x,box_y+10,res_badge_w,22,gold,1);
  label(dc,res_out.cta_badge,r_ct_x+4,box_y+12,res_badge_w-8,18,11,gold,true,centered,true);
 
- std::wstring outcome_line=classic_score_text(home_goals,away_goals,language);
- if(flow.summary) {
-  if(flow.summary->decided_by_penalties && flow.summary->penalties)
-   outcome_line+=std::wstring(classic_pick(language,L"  (PK ",L"  (ترجيح ",L"  (PK "))+
-    classic_score_text(flow.summary->penalties->home_scored,flow.summary->penalties->away_scored,language)+L")";
-  if(flow.summary->outcome==ClassicMatchOutcome::home_win)
-   outcome_line+=std::wstring(classic_pick(language,L"  -  Home Victory",L"  -  فوز فريقك",L"  -  勝利"));
-  else if(flow.summary->outcome==ClassicMatchOutcome::away_win)
-   outcome_line+=std::wstring(classic_pick(language,L"  -  Opponent Victory",L"  -  فوز الخصم",L"  -  敗戦"));
-  else
-   outcome_line+=std::wstring(classic_pick(language,L"  -  Draw",L"  -  تعادل",L"  -  引き分け"));
- }
- label(dc,outcome_line,box_x+20,box_y+(glog.active ? 35 : 40),box_w-40,22,glog.active ? 15 : 17,paper,true,centered,true);
  {
-  const int sbar_w=std::min(340,box_w-80),sbar_h=5;
-  const int sbar_x=box_x+(box_w-sbar_w)/2,sbar_y=box_y+(glog.active ? 56 : 64);
+  const int sb_y=box_y+(glog.active ? 34 : 38),sb_h=24;
+  fill(dc,box_x+24,sb_y,box_w-48,sb_h,RGB(16,38,54));
+  outline(dc,box_x+24,sb_y,box_w-48,sb_h,RGB(76,120,144),1);
+  fill(dc,box_x+30,sb_y+4,11,16,wcolor(rdec.display_left_kit.jersey_primary));
+  fill(dc,box_x+41,sb_y+4,4,16,wcolor(rdec.display_left_kit.jersey_secondary));
+  outline(dc,box_x+30,sb_y+4,15,16,rtl ? paper : gold,1);
+  fill(dc,box_x+box_w-45,sb_y+4,11,16,wcolor(rdec.display_right_kit.jersey_primary));
+  fill(dc,box_x+box_w-34,sb_y+4,4,16,wcolor(rdec.display_right_kit.jersey_secondary));
+  outline(dc,box_x+box_w-45,sb_y+4,15,16,rtl ? gold : paper,1);
+  constexpr int sp_w=192;
+  const int sp_x=box_x+(box_w-sp_w)/2;
+  const int tm_w=std::max(100,(box_w-48-sp_w-64)/2);
+  label(dc,rdec.display_left_team,box_x+52,sb_y+3,tm_w,18,13,paper,true,centered,true);
+  label(dc,rdec.display_right_team,box_x+box_w-52-tm_w,sb_y+3,tm_w,18,13,paper,true,centered,true);
+  fill(dc,sp_x,sb_y+2,sp_w,20,RGB(26,56,74));
+  outline(dc,sp_x,sb_y+2,sp_w,20,gold,1);
+  label(dc,rdec.score_pill,sp_x+4,sb_y+3,sp_w-8,18,14,gold,true,centered,true);
+  const int sbar_w=std::min(340,box_w-80),sbar_h=4;
+  const int sbar_x=box_x+(box_w-sbar_w)/2,sbar_y=sb_y+sb_h+2;
   const int lw=(sbar_w*static_cast<int>(res_out.display_left_score_pct))/100;
   fill(dc,sbar_x,sbar_y,lw,sbar_h,rtl ? away : home);
   fill(dc,sbar_x+lw,sbar_y,sbar_w-lw,sbar_h,rtl ? home : away);
@@ -1729,9 +1751,9 @@ void render_classic_result_overlay(HDC dc,const App& app,const MatchRuntimeState
  }
 
  if(glog.active) {
-  render_classic_goal_log_strip(dc,glog,box_x+24,box_y+62,box_w-48,26);
+  render_classic_goal_log_strip(dc,glog,box_x+24,box_y+66,box_w-48,26);
  }
- render_classic_match_stats_table(dc,ms,box_x+32,box_y+(glog.active ? 92 : 76),box_w-64,glog.active ? 24 : 26,false);
+ render_classic_match_stats_table(dc,ms,box_x+32,box_y+(glog.active ? 96 : 76),box_w-64,glog.active ? 23 : 26,false);
 
  const int camp_y=box_y+(glog.active ? 242 : 236);
  const int camp_h=glog.active ? 100 : 105;
@@ -1744,13 +1766,13 @@ void render_classic_result_overlay(HDC dc,const App& app,const MatchRuntimeState
  label(dc,camp.header_line,hdr_x,camp_y+4,hdr_w,19,14,gold,true,aligned,true);
  fill(dc,lv_x,camp_y+3,lv_badge_w,19,xp.leveled_up ? RGB(22,82,56) : RGB(24,52,70));
  outline(dc,lv_x,camp_y+3,lv_badge_w,19,xp.leveled_up ? gold : RGB(96,156,176),1);
- label(dc,xp.level_badge,lv_x+4,camp_y+5,lv_badge_w-8,15,12,xp.leveled_up ? RGB(196,255,214) : gold,true,centered,true);
+ label(dc,rdec.level_progress_badge,lv_x+4,camp_y+5,lv_badge_w-8,15,12,xp.leveled_up ? RGB(196,255,214) : gold,true,centered,true);
  const int half_w=(box_w-84)/2;
  const int left_col_x=rtl ? (box_x+box_w-36-half_w) : (box_x+36);
  const int right_col_x=rtl ? (box_x+36) : (box_x+box_w-36-half_w);
  label(dc,camp.stage_line,left_col_x,camp_y+24,half_w,19,13,paper,true,aligned,true);
  label(dc,camp.rival_line,right_col_x,camp_y+24,half_w,19,13,RGB(187,212,198),false,aligned,true);
- label(dc,xp.xp_gained_line,left_col_x,camp_y+44,half_w,19,13,RGB(168,232,184),true,aligned,true);
+ label(dc,rdec.xp_bonus_pill,left_col_x,camp_y+44,half_w,19,13,RGB(168,232,184),true,aligned,true);
  label(dc,camp.level_ups_line,right_col_x,camp_y+44,half_w,19,13,gold,false,aligned,true);
  label(dc,xp.progress_bar_label,left_col_x,camp_y+64,half_w,18,12,RGB(190,224,236),false,aligned,true);
  {
@@ -1835,13 +1857,26 @@ void render_classic_result_overlay(HDC dc,const App& app,const MatchRuntimeState
    L"P: إدخال أو فحص كلمة المرور الأصلية",
    L"P: パスワード入力・確認"),box_x+32,box_y+(glog.active ? 386 : 384),box_w-64,22,14,RGB(187,212,198),false,centered,true);
  }
- const auto post_view=app.extras.campaign_loop().build_post_match_view(state,flow,language);
- const auto footer=!post_view.advance_hint_line.empty()
-  ? std::wstring_view(post_view.advance_hint_line)
-  : (ending
-   ? classic_pick(language,L"P: Original Password  |  Esc: Exit",L"P: كلمة المرور  |  Esc: خروج",L"P: パスワード  |  Esc: 終了")
-   : classic_pick(language,L"Z: Continue  |  P: Original Password",L"Z: متابعة  |  P: كلمة المرور",L"Z: 次へ  |  P: パスワード"));
- label(dc,footer,box_x+32,box_y+(glog.active ? 414 : 412),box_w-64,24,15,paper,false,centered);
+ {
+  constexpr int gap=10;
+  const int fy=box_y+box_h-28;
+  const int pw=(box_w-48-gap*2)/3;
+  for(std::size_t col=0u;col<3u;++col) {
+   const auto& act=rdec.footer_actions[col];
+   const int px=box_x+24+static_cast<int>(col)*(pw+gap);
+   const COLORREF bg=act.primary ? RGB(24,78,62) : RGB(18,40,56);
+   const COLORREF bd=act.primary ? gold : RGB(76,122,148);
+   fill(dc,px,fy,pw,22,bg);
+   outline(dc,px,fy,pw,22,bd,1);
+   if(act.primary) {
+    fill(dc,rtl ? (px+pw-3) : px,fy,3,22,gold);
+   }
+   const std::wstring pill_txt=rtl
+    ? (act.label+L" \u00B7 ["+act.key_tag+L"]")
+    : (L"["+act.key_tag+L"] "+act.label);
+   label(dc,pill_txt,px+6,fy+2,pw-12,18,12,act.primary ? gold : paper,act.primary,centered,true);
+  }
+ }
 }
 void render_classic_password_overlay(HDC dc,const App& app,ClassicLanguage language) {
  const auto& state=app.classic_playback ? app.classic_playback->state()
@@ -3390,9 +3425,44 @@ void render_classic_post_match_xp_overlay(HDC dc,const App& app,const MatchRunti
  const auto camp=build_classic_post_match_campaign_summary(state,flow,language,app.mod_manager.name_overrides(language));
  const auto xp=app.extras.build_xp_progression_card(state,flow,app.content,language,app.mod_manager.name_overrides(language),true);
  const bool ending=state.session.lifecycle && state.session.lifecycle->stage==ClassicMatchLifecycleStage::ending;
+ const auto home_goals=state.session.score ? state.session.score->left_goals : flow.home_goals;
+ const auto away_goals=state.session.score ? state.session.score->right_goals : flow.away_goals;
+ ClassicResultXpDecorInput rdec_in{};
+ rdec_in.stage_zero_based=camp.stage_zero_based;
+ rdec_in.home_goals=home_goals;
+ rdec_in.away_goals=away_goals;
+ rdec_in.decided_by_penalties=flow.summary && flow.summary->decided_by_penalties;
+ rdec_in.pk_home=flow.summary && flow.summary->penalties ? flow.summary->penalties->home_scored : 0u;
+ rdec_in.pk_away=flow.summary && flow.summary->penalties ? flow.summary->penalties->away_scored : 0u;
+ rdec_in.campaign_complete=ending || camp.campaign_complete;
+ rdec_in.leveled_up=xp.leveled_up;
+ rdec_in.xp_gained=xp.xp_gained>0u ? xp.xp_gained : camp.xp_earned;
+ rdec_in.level_before=xp.level_before;
+ rdec_in.level_after=xp.level_after;
+ rdec_in.progress_pct=xp.progress_pct;
+ const auto rdec=build_classic_result_xp_decor_view(app.sprite_renderer,rdec_in,language);
+ auto wcolor=[](ClassicRgbaColor c) -> COLORREF { return RGB(c.r,c.g,c.b); };
 
- label(dc,xp.header_label,box_x+20,box_y+14,box_w-40,30,21,gold,true,centered,true);
- label(dc,camp.header_line,box_x+24,box_y+48,box_w-48,22,15,paper,true,centered,true);
+ constexpr int ob_w=146;
+ const int ob_x=rtl ? (box_x+24) : (box_x+box_w-24-ob_w);
+ const int ttl_x=rtl ? (box_x+24+ob_w+8) : (box_x+24);
+ const int ttl_w=std::max(160,box_w-48-ob_w-8);
+ label(dc,xp.header_label,ttl_x,box_y+12,ttl_w,28,20,gold,true,aligned,true);
+ const COLORREF ob_bg=rdec.home_win ? RGB(22,82,56) : (rdec.away_win ? RGB(96,28,34) : RGB(28,54,72));
+ const COLORREF ob_bd=rdec.campaign_complete ? gold : (rdec.home_win ? RGB(96,224,158) : (rdec.away_win ? RGB(236,112,104) : RGB(128,188,214)));
+ fill(dc,ob_x,box_y+13,ob_w,22,ob_bg);
+ outline(dc,ob_x,box_y+13,ob_w,22,ob_bd,1);
+ label(dc,rdec.outcome_banner,ob_x+4,box_y+15,ob_w-8,18,11,rdec.campaign_complete ? gold : paper,true,centered,true);
+
+ fill(dc,box_x+24,box_y+42,box_w-48,24,RGB(16,38,54));
+ outline(dc,box_x+24,box_y+42,box_w-48,24,RGB(76,120,144),1);
+ fill(dc,box_x+30,box_y+46,11,16,wcolor(rdec.display_left_kit.jersey_primary));
+ fill(dc,box_x+41,box_y+46,4,16,wcolor(rdec.display_left_kit.jersey_secondary));
+ outline(dc,box_x+30,box_y+46,15,16,rtl ? paper : gold,1);
+ fill(dc,box_x+box_w-45,box_y+46,11,16,wcolor(rdec.display_right_kit.jersey_primary));
+ fill(dc,box_x+box_w-34,box_y+46,4,16,wcolor(rdec.display_right_kit.jersey_secondary));
+ outline(dc,box_x+box_w-45,box_y+46,15,16,rtl ? gold : paper,1);
+ label(dc,camp.header_line+L"  \u00B7  "+rdec.score_pill,box_x+52,box_y+44,box_w-104,20,14,paper,true,centered,true);
 
  const int half_w=(box_w-72)/2;
  const int col1_x=rtl ? (box_x+box_w-28-half_w) : (box_x+28);
@@ -3404,8 +3474,9 @@ void render_classic_post_match_xp_overlay(HDC dc,const App& app,const MatchRunti
 
  fill(dc,box_x+24,box_y+238,box_w-48,46,RGB(20,44,58));
  outline(dc,box_x+24,box_y+238,box_w-48,46,RGB(78,128,148),1);
- label(dc,camp.level_ups_line,col1_x,box_y+249,half_w,22,14,gold,true,aligned,true);
- label(dc,camp.next_stage_line,col2_x,box_y+249,half_w,22,14,paper,true,aligned,true);
+ label(dc,rdec.xp_bonus_pill,col1_x,box_y+242,half_w,18,13,RGB(168,232,184),true,aligned,true);
+ label(dc,camp.level_ups_line,col2_x,box_y+242,half_w,18,13,gold,true,aligned,true);
+ label(dc,camp.next_stage_line,box_x+28,box_y+261,box_w-56,18,13,paper,true,centered,true);
 
  const auto stepper=app.extras.build_campaign_cup_stepper(camp.stage_zero_based,camp.campaign_complete,language);
  const int step_y=box_y+298,step_h=38,step_bx=box_x+24,step_bw=box_w-48;
@@ -3459,16 +3530,26 @@ void render_classic_post_match_xp_overlay(HDC dc,const App& app,const MatchRunti
   label(dc,xp.cup_ribbon_badge,rib_x+8,box_y+349,rib_w-16,18,13,RGB(255,232,138),true,centered,true);
  }
 
- label(dc,classic_pick(language,
-  L"F10: Save Campaign Progress   |   F11: Replay Theater",
-  L"F10: حفظ تقدم البطولة   |   F11: مسرح الإعادة",
-  L"F10: セーブ・キャンペーン保存   |   F11: リプレイシアター"),
-  box_x+24,box_y+374,box_w-48,18,12,RGB(174,218,236),false,centered,true);
-
- const auto footer=ending
-  ? classic_pick(language,L"Z / Enter: Finish   |   X: Back   |   P: Password",L"Z / Enter: إنهاء   |   X: رجوع   |   P: كلمة المرور",L"Z / Enter: 終了   |   X: 戻る   |   P: パスワード")
-  : classic_pick(language,L"Z / Enter: Next Stage   |   X: Back   |   P: Password",L"Z / Enter: المرحلة التالية   |   X: رجوع   |   P: كلمة المرور",L"Z / Enter: 次のステージ   |   X: 戻る   |   P: パスワード");
- label(dc,footer,box_x+24,box_y+400,box_w-48,24,15,paper,true,centered,true);
+ {
+  constexpr int gap=10;
+  const int fy=box_y+box_h-30;
+  const int pw=(box_w-48-gap*2)/3;
+  for(std::size_t col=0u;col<3u;++col) {
+   const auto& act=rdec.footer_actions[col];
+   const int px=box_x+24+static_cast<int>(col)*(pw+gap);
+   const COLORREF bg=act.primary ? RGB(24,78,62) : RGB(18,40,56);
+   const COLORREF bd=act.primary ? gold : RGB(76,122,148);
+   fill(dc,px,fy,pw,22,bg);
+   outline(dc,px,fy,pw,22,bd,1);
+   if(act.primary) {
+    fill(dc,rtl ? (px+pw-3) : px,fy,3,22,gold);
+   }
+   const std::wstring pill_txt=rtl
+    ? (act.label+L" \u00B7 ["+act.key_tag+L"]")
+    : (L"["+act.key_tag+L"] "+act.label);
+   label(dc,pill_txt,px+6,fy+2,pw-12,18,12,act.primary ? gold : paper,act.primary,centered,true);
+  }
+ }
 }
 void render_halftime_briefing_overlay(HDC dc,const App& app,const MatchRuntimeState& state,ClassicLanguage language) {
  const bool rtl=is_classic_rtl(language);
@@ -3747,7 +3828,8 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
      !app.extras.frontend_active() &&
      !is_classic_tactics_active(app) &&
      !app.extras.preview_tactics() &&
-     !app.extras.preview_subs()) {
+     !app.extras.preview_subs() &&
+     !is_classic_result_overlay_active(app,state)) {
    render_classic_radar_minimap(dc,app,state,language,pitch_left);
   }
   render_classic_boss_carrier_halo_and_ticker(dc,app,state,language,pitch_left);
@@ -8212,7 +8294,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
   bool launch_muted_preview=false,launch_stats_compare_preview=false,launch_keybinds_preview=false;
   bool launch_save_browser_preview=false,launch_mod_browser_preview=false,launch_frontend_preview=false,launch_password_preview=false;
-  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_special_picker_preview=false,launch_pause_menu_preview=false,launch_pk_shootout_preview=false,launch_story_cutscene_preview=false,launch_perf_hud_preview=false,launch_debug_overlay_preview=false;
+  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_special_picker_preview=false,launch_pause_menu_preview=false,launch_pk_shootout_preview=false,launch_story_cutscene_preview=false,launch_result_xp_preview=false,launch_perf_hud_preview=false,launch_debug_overlay_preview=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -8299,6 +8381,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--preview-pk-shootout" && !launch_pk_shootout_preview)launch_pk_shootout_preview=true;
    else if(option==L"--preview-pause-menu" && !launch_pause_menu_preview)launch_pause_menu_preview=true;
    else if(option==L"--preview-story-cutscene" && !launch_story_cutscene_preview)launch_story_cutscene_preview=true;
+   else if(option==L"--preview-result-xp" && !launch_result_xp_preview)launch_result_xp_preview=true;
    else if(option==L"--no-audio" && !app->no_audio)app->no_audio=true;
    else if(option==L"--preview-boss-moment" && !app->foundation_boss_preview)app->foundation_boss_preview=true;
    else if(option==L"--preview-perf-hud" && !launch_perf_hud_preview)launch_perf_hud_preview=true;
@@ -8498,6 +8581,35 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   if(launch_pause_menu_preview){app->paused=true;app->preview_pause_menu=true;}
   if(launch_pk_shootout_preview)app->extras.set_preview_pk_shootout(true);
   if(launch_story_cutscene_preview){app->extras.set_preview_story_cutscene(true);app->host_audio.trigger_bgm_duck(45u,2662,12u);}
+  if(launch_result_xp_preview) {
+   app->preview_result_xp=true;
+   const std::uint8_t preview_stg=app->extras.selected_campaign_stage()<34u
+    ? app->extras.selected_campaign_stage() : std::uint8_t{0u};
+   app->state.session.phase=FieldSessionPhase::match_result_pending;
+   app->state.session.score=MatchScoreContext{2u,1u,1u};
+   if(!app->state.session.experience)app->state.session.experience=ExperienceState{};
+   app->state.session.experience->opponent_stage=preview_stg;
+   app->state.session.experience->campaign=default_classic_campaign_for_stage(preview_stg);
+   app->state.session.experience->totals[0]=240u;
+   if(app->state.session.current.field.roster[0].level<5u) {
+    app->state.session.current.field.roster[0].level=5u;
+   }
+   if(app->state.session.current.field.roster[1].level<6u) {
+    app->state.session.current.field.roster[1].level=6u;
+   }
+   if(!app->state.session.campaign)app->state.session.campaign=ClassicCampaignSessionContext{};
+   if(!app->state.session.campaign->last_result) {
+    ClassicCompletedMatchRecord rec{};
+    rec.finished_stage26=preview_stg;
+    rec.goals={2u,1u};
+    rec.route=ClassicResultRoute::home_win_scene;
+    rec.resumed_stage26=static_cast<std::uint8_t>(std::min<unsigned>(preview_stg+1u,33u));
+    rec.awarded_base=std::uint16_t{128u};
+    rec.changed_types={std::uint8_t{1u}};
+    app->state.session.campaign->last_result=std::move(rec);
+   }
+   sync_classic_match_flow(app->state,app->classic_flow);
+  }
   if(launch_perf_hud_preview)app->perf_hud_visible=true;
   if(launch_debug_overlay_preview)app->debug_overlay=true;
   if(launch_password_preview) {
