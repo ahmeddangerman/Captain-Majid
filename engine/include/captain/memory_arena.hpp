@@ -259,4 +259,17 @@ ArenaBudgetSnapshot make_arena_budget_snapshot(
     const MatchPersistentArena& persistent,
     std::uint64_t frame_budget_overrun_count = 0u) noexcept;
 
+static_assert(std::is_trivially_copyable<ArenaTelemetry>::value,
+    "ArenaTelemetry must remain trivially copyable");
+static_assert(sizeof(ArenaTelemetry) <= 64u,
+    "ArenaTelemetry footprint bound");
+static_assert(std::is_trivially_copyable<FrameScratchTelemetry>::value,
+    "FrameScratchTelemetry must remain trivially copyable");
+static_assert(sizeof(FrameScratchTelemetry) <= 96u,
+    "FrameScratchTelemetry footprint bound");
+static_assert(std::is_trivially_copyable<ArenaBudgetSnapshot>::value,
+    "ArenaBudgetSnapshot must remain trivially copyable");
+static_assert(sizeof(ArenaBudgetSnapshot) <= 128u,
+    "ArenaBudgetSnapshot footprint bound");
+
 } // namespace captain

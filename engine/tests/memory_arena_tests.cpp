@@ -225,6 +225,17 @@ void test_50_cycle_arena_reset_budget_stability() {
     }
 }
 
+void test_pod_footprint_and_win32_stack_bounds() {
+    check(sizeof(MatchRuntimeState) <= 8192u,
+        "MatchRuntimeState remains bounded under 8 KiB for Win32 stack safety");
+    check(sizeof(ArenaTelemetry) <= 64u && sizeof(FrameScratchTelemetry) <= 96u &&
+              sizeof(ArenaBudgetSnapshot) <= 128u,
+        "Arena POD telemetry structs stay compact");
+    check(std::is_trivially_copyable<ArenaBudgetSnapshot>::value &&
+              std::is_trivially_copyable<MatchStageSliceCache>::value,
+        "ArenaBudgetSnapshot and MatchStageSliceCache remain trivially copyable");
+}
+
 } // namespace
 
 int main() {
@@ -233,5 +244,6 @@ int main() {
     test_match_persistent_arena_34_stage_slice_cache();
     test_arena_budget_snapshot_and_overflow_accounting();
     test_50_cycle_arena_reset_budget_stability();
+    test_pod_footprint_and_win32_stack_bounds();
     return g_checks > 0u ? 0 : 1;
 }

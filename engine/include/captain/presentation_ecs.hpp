@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <optional>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -747,5 +748,20 @@ private:
     std::optional<FieldSessionPhase> prev_phase_{};
     std::uint8_t prev_ball_owner_ = 0u;
 };
+
+static_assert(std::is_trivially_copyable<Transform2D>::value && sizeof(Transform2D) <= 32u,
+    "Transform2D must remain compact and trivially copyable");
+static_assert(std::is_trivially_copyable<PointLight2D>::value && sizeof(PointLight2D) <= 48u,
+    "PointLight2D must remain compact and trivially copyable");
+static_assert(std::is_trivially_copyable<SpotLight2D>::value && sizeof(SpotLight2D) <= 64u,
+    "SpotLight2D must remain compact and trivially copyable");
+static_assert(std::is_trivially_copyable<RenderLayerMask>::value && sizeof(RenderLayerMask) <= 8u,
+    "RenderLayerMask must remain compact and trivially copyable");
+static_assert(std::is_trivially_copyable<PresentationPoolCaps>::value && sizeof(PresentationPoolCaps) <= 64u,
+    "PresentationPoolCaps must remain compact and trivially copyable");
+static_assert(std::is_trivially_copyable<PresentationEcsBudgetMetrics>::value && sizeof(PresentationEcsBudgetMetrics) <= 96u,
+    "PresentationEcsBudgetMetrics must remain compact and trivially copyable");
+static_assert(std::is_trivially_copyable<PresentationEcsEntitySummary>::value && sizeof(PresentationEcsEntitySummary) <= 256u,
+    "PresentationEcsEntitySummary must remain compact and trivially copyable");
 
 } // namespace captain

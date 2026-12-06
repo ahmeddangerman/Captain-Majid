@@ -1602,6 +1602,238 @@ void test_30000_frame_full_combined_zero_alloc_benchmark() {
               << "\n";
 }
 
+void test_sprint9_multi_shader_zone_switch_zero_alloc() {
+    std::filesystem::path showcase_dir;
+    for (const auto& candidate : {
+             std::filesystem::path("examples/rebirth_showcase_kit"),
+             std::filesystem::path("../examples/rebirth_showcase_kit"),
+             std::filesystem::path("../../examples/rebirth_showcase_kit"),
+             std::filesystem::path("../../../examples/rebirth_showcase_kit")}) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(candidate, ec)) {
+            showcase_dir = candidate;
+            break;
+        }
+    }
+    check(!showcase_dir.empty(), "examples/rebirth_showcase_kit located for Sprint 9 end-to-end runtime benchmark");
+
+    const std::filesystem::path temp_root =
+        std::filesystem::temp_directory_path() /
+        ("cmj_bench_s9e2e_" + std::to_string(static_cast<unsigned long long>(
+                                  std::chrono::steady_clock::now().time_since_epoch().count())));
+    struct Sprint9TempCleanup {
+        std::filesystem::path dir;
+        ~Sprint9TempCleanup() {
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+    } cleanup{temp_root};
+    std::filesystem::create_directories(temp_root / "shaders");
+    {
+        std::ofstream mf(temp_root / "manifest.json", std::ios::binary | std::ios::trunc);
+        mf << "{\"schema_version\":1,\"pack_id\":\"bench.sprint9.e2e\",\"version\":\"1.0.0\","
+              "\"title\":{\"en\":\"Sprint 9 E2E\",\"ar\":\"اختبار\",\"ja\":\"テスト\"},"
+              "\"author\":\"QA\",\"license\":\"MIT\",\"target_engine_api\":\"1.0.0\","
+              "\"layers\":{\"shader\":\"shader_preset.json\",\"rules\":\"rules.json\"}}";
+        std::ofstream rf(temp_root / "rules.json", std::ios::binary | std::ios::trunc);
+        rf << "{\"schema_version\":1,\"preset\":\"original\"}";
+        std::ofstream sf(temp_root / "shader_preset.json", std::ios::binary | std::ios::trunc);
+        sf << "{\"id\":\"crt_scanlines\",\"name\":\"s9_crt\",\"scanline_strength\":0.25}";
+    }
+    std::filesystem::copy_file(
+        showcase_dir / "boss_events.json",
+        temp_root / "boss_events.json",
+        std::filesystem::copy_options::overwrite_existing);
+    std::filesystem::copy_file(
+        showcase_dir / "shaders" / "night_stadium_bloom.glsl",
+        temp_root / "shaders" / "night_stadium_bloom.glsl",
+        std::filesystem::copy_options::overwrite_existing);
+    std::filesystem::copy_file(
+        showcase_dir / "shaders" / "retro_scanlines_vignette.glsl",
+        temp_root / "shaders" / "retro_scanlines_vignette.glsl",
+        std::filesystem::copy_options::overwrite_existing);
+
+    struct Sprint9BenchOutcome {
+        std::size_t allocs = 0u;
+        long long elapsed_us = 0;
+        std::uint64_t rule_fires = 0u;
+        bool dry_counts_ok = false;
+        std::array<char, 17> digest_hex{};
+    };
+
+    const auto run_sprint9_runtime = [&]() -> Sprint9BenchOutcome {
+        ClassicFoundationHostConfig cfg{};
+        cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+        cfg.original_rules_locked = false;
+        cfg.supervisory_port.reset();
+        cfg.hot_reload_poll_interval_ms = 250u;
+        cfg.auto_poll_hot_reload_on_end_frame = false;
+
+        auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+        check(rt->initialize(cfg), "Sprint 9 runtime initializes cleanly");
+        std::string attach_err;
+        check(rt->attach_mod_pack(temp_root, attach_err, 1000u) && attach_err.empty(),
+            "Sprint 9 runtime attaches showcase boss_events and shaders cleanly");
+        check(rt->boss_event_dispatcher().rule_count() == 8u,
+            "Sprint 9 showcase attaches all 8 rules including penalty_box_special_flare");
+
+        SupervisoryBridge bridge(0u, false);
+        bridge.set_hot_reload_watcher(&rt->hot_reload_watcher());
+        bridge.set_presentation_ecs(&rt->ecs());
+        bridge.set_boss_event_dispatcher(&rt->boss_event_dispatcher());
+        bridge.set_sim_event_bus(&rt->sim_event_bus());
+        bridge.set_replay_fx_recorder(&rt->replay_fx_recorder());
+        check(bridge.start(), "Sprint 9 SupervisoryBridge starts for pre-loop RPC workflow");
+
+        auto sw_backend = std::make_unique<SoftwareRenderBackend>();
+        ClassicShaderPreset active_shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+
+        // Dry-run checks + multi-shader swap + profiler reset + Original/Rebirth mode switch.
+        check(bridge.process_json_rpc_line(
+                  "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"list_mod_shaders\",\"params\":{}}")
+                  .find("\"name\":\"retro_scanlines_vignette\"") != std::string::npos,
+            "Sprint 9 runtime list_mod_shaders exposes retro_scanlines_vignette");
+        check(bridge.process_json_rpc_line(
+                  "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"set_custom_shader\",\"params\":{\"dry_run\":true,\"shader_name\":\"../bad\"}}")
+                  .find("-32602") != std::string::npos,
+            "Sprint 9 runtime dry_run invalid shader rejects cleanly");
+        check(bridge.process_json_rpc_line(
+                  "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"import_fx_scene_json\",\"params\":{\"dry_run\":true,\"json\":\"{\\\"schema_version\\\":1,\\\"rules\\\":[],\\\"render_layers\\\":\\\"lights_only\\\"}\"}}")
+                  .find("\"dry_run\":true") != std::string::npos,
+            "Sprint 9 runtime dry_run scene validates cleanly");
+
+        check(bridge.process_json_rpc_line(
+                  "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"set_custom_shader\",\"params\":{\"shader_name\":\"night_stadium_bloom\"}}")
+                  .find("\"accepted\":true") != std::string::npos &&
+              bridge.custom_shader_status().path == "shaders/night_stadium_bloom.glsl",
+            "Sprint 9 runtime swaps to night_stadium_bloom");
+        for (const auto& cmd : bridge.drain_commands()) {
+            check(apply_supervisory_command(cmd, rt->ecs(), nullptr, active_shader, false, &rt->boss_event_dispatcher()),
+                "Sprint 9 applies night_stadium_bloom");
+        }
+        check(bridge.process_json_rpc_line(
+                  "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"set_custom_shader\",\"params\":{\"shader_name\":\"retro_scanlines_vignette\"}}")
+                  .find("\"accepted\":true") != std::string::npos &&
+              bridge.custom_shader_status().active &&
+              bridge.custom_shader_status().path == "shaders/retro_scanlines_vignette.glsl",
+            "Sprint 9 runtime swaps to retro_scanlines_vignette.glsl");
+        for (const auto& cmd : bridge.drain_commands()) {
+            check(apply_supervisory_command(cmd, rt->ecs(), nullptr, active_shader, false, &rt->boss_event_dispatcher()),
+                "Sprint 9 applies retro_scanlines_vignette.glsl");
+        }
+        check(bridge.process_json_rpc_line(
+                  "{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"set_shader_preset\",\"params\":{\"preset\":\"crt_scanlines\"}}")
+                  .find("\"accepted\":true") != std::string::npos,
+            "Sprint 9 runtime applies software shader preset alongside showcase swaps");
+        for (const auto& cmd : bridge.drain_commands()) {
+            check(apply_supervisory_command(cmd, rt->ecs(), sw_backend.get(), active_shader, false, &rt->boss_event_dispatcher()),
+                "Sprint 9 applies crt_scanlines preset on SoftwareRenderBackend");
+        }
+
+        bridge.set_original_rules_locked(true);
+        rt->set_original_rules_locked(true);
+        check(bridge.process_json_rpc_line(
+                  "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"set_custom_shader\",\"params\":{\"shader_name\":\"night_stadium_bloom\"}}")
+                  .find("-32001") != std::string::npos,
+            "Sprint 9 runtime locks out shader mutation in Classic Original mode");
+        rt->set_original_rules_locked(false);
+        bridge.set_original_rules_locked(false);
+        check(bridge.process_json_rpc_line(
+                  "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"reset_profiler_metrics\",\"params\":{}}")
+                  .find("\"reset\":true") != std::string::npos,
+            "Sprint 9 runtime reset_profiler_metrics applies cleanly after Rebirth return");
+        for (const auto& cmd : bridge.drain_commands()) {
+            check(apply_supervisory_command(cmd, rt->ecs(), sw_backend.get(), active_shader, false, &rt->boss_event_dispatcher()),
+                "Sprint 9 executes reset_profiler_metrics command cleanly");
+        }
+
+        auto st = std::make_unique<MatchRuntimeState>();
+        MatchStepResult step{};
+        st->session.current.clock.remaining = 25u;
+        st->session.score = MatchScoreContext{0u, 1u, 0u};
+        st->session.current.field.ball_owner = 10u;
+        st->session.current.field.ball_x = 212u;
+        st->session.current.field.ball_y = 120u;
+        SpecialMoveSessionContext sm{};
+        sm.move_cost43f = static_cast<std::uint16_t>(220u);
+        st->session.special_move_context = sm;
+
+        // Warmup stabilizes ECS/ReplayFX pools across both midfield and penalty_box_surge before measurement.
+        for (std::uint64_t w = 1u; w <= 120u; ++w) {
+            st->last_sequence = w;
+            st->session.phase =
+                (w % 40u == 1u) ? FieldSessionPhase::shot_flight_pending : FieldSessionPhase::field;
+            st->session.current.field.ball_x = (w % 3u == 0u) ? 212u : 100u;
+            rt->begin_frame();
+            rt->tick(1000u + (w % 150u));
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, true);
+            rt->end_frame(60.0);
+        }
+        rt->boss_event_dispatcher().reset();
+
+        g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+        g_track_thread_heap_allocs = true;
+        const auto t_start = std::chrono::steady_clock::now();
+
+        for (std::uint64_t f = 1u; f <= 10000u; ++f) {
+            st->last_sequence = 100u + f;
+            st->session.phase =
+                (f % 40u == 1u) ? FieldSessionPhase::shot_flight_pending : FieldSessionPhase::field;
+            st->session.current.field.ball_x = (f % 3u == 0u) ? 212u : 100u;
+            rt->begin_frame();
+            rt->tick(1000u + (f % 200u));
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, true);
+            rt->end_frame(60.0);
+        }
+
+        const auto t_end = std::chrono::steady_clock::now();
+        g_track_thread_heap_allocs = false;
+
+        const SupervisoryTelemetrySnapshot snap = rt->current_telemetry_snapshot();
+        bridge.update_telemetry(snap);
+        const std::string tel_json = bridge.process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"get_telemetry\",\"params\":{}}");
+        const std::string replay_stream = bridge.process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"export_replay_fx_json\",\"params\":{\"since_sequence\":120,\"limit\":8}}");
+        check(replay_stream.find("\"replay_fx_capacity\":128") != std::string::npos &&
+              replay_stream.find("\"keyframe_count\":8") != std::string::npos,
+            "Sprint 9 runtime export_replay_fx_json streams filtered incremental keyframes cleanly");
+
+        Sprint9BenchOutcome out{};
+        out.allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+        out.elapsed_us =
+            std::chrono::duration_cast<std::chrono::microseconds>(t_end - t_start).count();
+        out.rule_fires = rt->boss_event_dispatcher().telemetry().total_rule_fires;
+        out.dry_counts_ok =
+            tel_json.find("\"dry_run_passed_count\":1") != std::string::npos &&
+            tel_json.find("\"dry_run_rejected_count\":1") != std::string::npos;
+        out.digest_hex = snap.arena_telemetry.fx_scene_digest;
+
+        check(rt->replay_fx_recorder().total_recorded() > 0u &&
+              snap.arena_telemetry.overflow_count == 0u,
+            "Sprint 9 runtime records Replay-FX keyframes without arena overflow");
+        bridge.stop();
+        rt->shutdown();
+        return out;
+    };
+
+    const Sprint9BenchOutcome s1 = run_sprint9_runtime();
+    const Sprint9BenchOutcome s2 = run_sprint9_runtime();
+    check(s1.allocs == 0u && s2.allocs == 0u,
+        "Sprint 9 multi-shader + multi-zone steady 10k loop performs strictly 0 heap allocations");
+    check(s1.rule_fires > 0u && s1.rule_fires == s2.rule_fires &&
+          s1.dry_counts_ok && s2.dry_counts_ok &&
+          s1.digest_hex == s2.digest_hex,
+        "Sprint 9 multi-shader + multi-zone benchmark produces deterministic rule fires, dry-run counters, and digest");
+
+    std::cout << "[BENCH_SPRINT9_E2E] run1_us=" << s1.elapsed_us
+              << " run2_us=" << s2.elapsed_us
+              << " allocs=" << s1.allocs
+              << " rule_fires=" << s1.rule_fires
+              << " digest=" << s1.digest_hex.data()
+              << "\n";
+}
+
 } // namespace
 
 int main() {
@@ -1616,6 +1848,7 @@ int main() {
         test_50_cycle_original_rebirth_zero_alloc_mode_switch();
         test_20000_frame_watch_tick_and_replay_fx_zero_alloc_benchmark();
         test_30000_frame_full_combined_zero_alloc_benchmark();
+        test_sprint9_multi_shader_zone_switch_zero_alloc();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

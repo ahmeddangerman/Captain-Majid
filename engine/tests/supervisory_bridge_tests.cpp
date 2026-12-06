@@ -1988,6 +1988,196 @@ void test_dry_run_scene_shader_and_reload_validation() {
     bridge.stop();
 }
 
+void test_end_to_end_sprint9_showcase_workflow() {
+    std::filesystem::path showcase_path;
+    for (const auto& candidate : {
+             std::filesystem::path("examples/rebirth_showcase_kit"),
+             std::filesystem::path("../examples/rebirth_showcase_kit"),
+             std::filesystem::path("../../examples/rebirth_showcase_kit"),
+             std::filesystem::path("../../../examples/rebirth_showcase_kit")}) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(candidate, ec)) {
+            showcase_path = candidate;
+            break;
+        }
+    }
+    check(!showcase_path.empty(), "examples/rebirth_showcase_kit located for Sprint 9 end-to-end showcase workflow");
+
+    auto watcher = std::make_unique<HotReloadWatcher>();
+    std::string attach_err;
+    check(watcher->attach(showcase_path, attach_err, 0u, false) && attach_err.empty(),
+        "HotReloadWatcher attaches examples/rebirth_showcase_kit cleanly for Sprint 9 showcase workflow");
+    const std::shared_ptr<const ValidatedModPackSnapshot> snap = watcher->active_snapshot();
+    check(snap != nullptr && snap->has_boss_events && snap->boss_event_rule_count == 8u,
+        "showcase snapshot loads all 8 boss_events rules including penalty_box_special_flare");
+
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto disp = std::make_unique<agy::BossEventRuleDispatcher>();
+    auto rec = std::make_unique<MatchReplayFxRecorder>();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    ClassicShaderPreset active_shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+
+    check(disp->set_rules(snap->boss_event_rules.data(), snap->boss_event_rule_count),
+        "dispatcher installs all 8 showcase rules");
+    disp->set_emitter_profiles(snap->particle_emitters);
+    ecs->set_particle_emitter_profiles(snap->particle_emitters, true);
+    for (std::size_t i = 0u; i < snap->pitch_zones.count; ++i) {
+        check(disp->upsert_pitch_zone(snap->pitch_zones.zones[i]),
+            "dispatcher upserts showcase PitchTriggerZone");
+    }
+
+    SupervisoryBridge bridge(0u, false);
+    bridge.set_hot_reload_watcher(watcher.get());
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(disp.get());
+    bridge.set_replay_fx_recorder(rec.get());
+    check(bridge.start(), "SupervisoryBridge starts in Rebirth mode for Sprint 9 showcase workflow");
+
+    // 1. Enumerate mod shaders + verify baseline digest before dry_run validations.
+    const std::string list_resp = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":501,\"method\":\"list_mod_shaders\",\"params\":{}}");
+    check(list_resp.find("\"name\":\"night_stadium_bloom\"") != std::string::npos &&
+          list_resp.find("\"name\":\"retro_scanlines_vignette\"") != std::string::npos,
+        "list_mod_shaders returns both showcase shaders in Sprint 9 workflow");
+
+    const std::string base_sum = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":502,\"method\":\"get_ecs_entity_summary\",\"params\":{}}");
+    const ClassicJsonParseResult base_parsed = parse_classic_json(base_sum);
+    const std::string base_digest =
+        (base_parsed.ok && base_parsed.root.find("result") != nullptr &&
+         base_parsed.root.find("result")->find("fx_scene_digest") != nullptr)
+            ? base_parsed.root.find("result")->find("fx_scene_digest")->string_value
+            : std::string{};
+    check(base_digest.size() == 16u, "baseline fx_scene_digest is 16 hex chars");
+
+    // 2. Dry-run checks (1 rejected shader path + 1 accepted scene payload) preserve digest & bump exact counters.
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":503,\"method\":\"set_custom_shader\",\"params\":{\"dry_run\":true,\"shader_name\":\"../escape\"}}")
+              .find("-32602") != std::string::npos,
+        "dry_run invalid shader_name rejects with -32602");
+    const std::string dry_scene = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":504,\"method\":\"import_fx_scene_json\",\"params\":{\"dry_run\":true,\"json\":" +
+        escape_rpc_string("{\"schema_version\":1,\"rules\":[],\"weather\":{\"kind\":\"stadium_snow\",\"intensity\":0.4},\"render_layers\":\"lights_only\"}") +
+        "}}");
+    check(dry_scene.find("\"ok\":true") != std::string::npos &&
+          dry_scene.find("\"dry_run\":true") != std::string::npos &&
+          dry_scene.find("\"accepted\":false") != std::string::npos &&
+          bridge.drain_commands().empty() &&
+          ecs->weather_state().kind == StadiumWeatherKind::clear,
+        "dry_run scene import succeeds without mutating ECS weather or queueing commands");
+
+    const std::string post_dry_sum = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":505,\"method\":\"get_ecs_entity_summary\",\"params\":{}}");
+    check(post_dry_sum.find("\"fx_scene_digest\":\"" + base_digest + "\"") != std::string::npos,
+        "dry_run checks keep fx_scene_digest byte-identical");
+    const std::string dry_tel = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":506,\"method\":\"get_telemetry\",\"params\":{}}");
+    check(dry_tel.find("\"dry_run_passed_count\":1") != std::string::npos &&
+          dry_tel.find("\"dry_run_rejected_count\":1") != std::string::npos,
+        "dry_run counters track exact passed=1 and rejected=1 counts");
+
+    // 3. Multi-shader swap: night_stadium_bloom -> retro_scanlines_vignette.
+    for (const char* shader_name : {"night_stadium_bloom", "retro_scanlines_vignette"}) {
+        const std::string sw_resp = bridge.process_json_rpc_line(
+            std::string("{\"jsonrpc\":\"2.0\",\"id\":507,\"method\":\"set_custom_shader\",\"params\":{\"shader_name\":\"") +
+            shader_name + "\"}}");
+        check(sw_resp.find("\"accepted\":true") != std::string::npos,
+            "multi-shader swap accepts showcase shader_name");
+        for (const auto& cmd : bridge.drain_commands()) {
+            // Pass nullptr for backend when applying GLSL 330 custom shader in headless Software mode.
+            check(apply_supervisory_command(cmd, *ecs, nullptr, active_shader, false, disp.get()),
+                "apply_supervisory_command activates showcase custom shader");
+        }
+    }
+    check(bridge.custom_shader_status().active &&
+          bridge.custom_shader_status().path == "shaders/retro_scanlines_vignette.glsl",
+        "retro_scanlines_vignette is active after multi-shader swap");
+
+    // 4. Multi-zone rule evaluation + penalty_box_special_flare fire + incremental Replay-FX streaming.
+    SimPresentationEvent ev{};
+    ev.kind = SimPresentationEventKind::special_shot_launch;
+    ev.intensity = 1.4f;
+    // Outside penalty_box_surge -> skipped by penalty_box_special_flare's required_zone.
+    (void)disp->evaluate_events(&ev, 1u, 100u, *ecs, kBallEntityId, true, nullptr, 25, -1, {}, true, 100u, 120u, 10u);
+    // Inside penalty_box_surge -> penalty_box_special_flare fires.
+    (void)disp->evaluate_events(&ev, 1u, 220u, *ecs, kBallEntityId, true, nullptr, 25, -1, {}, true, 212u, 120u, 10u);
+    const agy::BossScriptHooksTelemetry hooks = disp->telemetry();
+    check(hooks.total_rule_fires >= 1u &&
+          hooks.zone_filtered_skips >= 1u &&
+          std::string_view(hooks.last_fired_rule_id.data()) == "penalty_box_special_flare",
+        "multi-zone evaluation filters outside box and fires penalty_box_special_flare inside penalty_box_surge");
+
+    ReplayFxObserveInputs kf1{};
+    kf1.step_sequence = 110u;
+    kf1.period_progress_pct = 75.0f;
+    kf1.weather_kind_id = 3u;
+    kf1.boss_moment_triggered = true;
+    kf1.boss_archetype_id = 1u;
+    kf1.ball_x = 100.0f;
+    kf1.ball_y = 120.0f;
+    ReplayFxObserveInputs kf2 = kf1;
+    kf2.step_sequence = 125u;
+    kf2.ball_x = 212.0f;
+    check(rec->record_if_triggered(kf1, true) && rec->record_if_triggered(kf2, true),
+        "record incremental Replay-FX keyframes for Sprint 9 streaming check");
+
+    const std::string stream_resp = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":508,\"method\":\"export_replay_fx_json\",\"params\":{\"since_sequence\":110,\"limit\":8}}");
+    const ClassicJsonParseResult st_outer = parse_classic_json(stream_resp);
+    const ClassicJsonValue* st_res = st_outer.ok ? st_outer.root.find("result") : nullptr;
+    check(st_outer.ok && st_res != nullptr &&
+          st_res->find("keyframe_count") != nullptr &&
+          st_res->find("keyframe_count")->int_value == 1 &&
+          st_res->find("total_buffered") != nullptr &&
+          st_res->find("total_buffered")->int_value == 2 &&
+          st_res->find("replay_fx_capacity") != nullptr &&
+          st_res->find("replay_fx_capacity")->int_value == 128,
+        "export_replay_fx_json streams only incremental keyframe since_sequence=110");
+
+    // 5. Reset profiler metrics, test Classic Original lockout + read-only safety, then return to Rebirth & reset scene.
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":509,\"method\":\"reset_profiler_metrics\",\"params\":{}}")
+              .find("\"reset\":true") != std::string::npos,
+        "reset_profiler_metrics succeeds in Rebirth mode");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), active_shader, false, disp.get()),
+            "apply_supervisory_command executes reset_profiler_metrics cleanly");
+    }
+    check(ecs->budget_metrics().peak_particles == 0u &&
+          ecs->budget_metrics().peak_lights == 0u &&
+          ecs->budget_metrics().total_events_dispatched == 0u,
+        "reset_profiler_metrics clears ECS peak budget counters");
+
+    bridge.set_original_rules_locked(true);
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":510,\"method\":\"set_custom_shader\",\"params\":{\"shader_name\":\"night_stadium_bloom\"}}")
+              .find("-32001") != std::string::npos &&
+          bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":511,\"method\":\"list_mod_shaders\",\"params\":{}}")
+              .find("\"name\":\"retro_scanlines_vignette\"") != std::string::npos &&
+          bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":512,\"method\":\"get_event_trace\",\"params\":{}}")
+              .find("\"total_rule_fires\":0") != std::string::npos,
+        "Classic Original locks out shader mutation (-32001), allows list_mod_shaders, and zeroes rule diagnostics");
+
+    bridge.set_original_rules_locked(false);
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":513,\"method\":\"reset_fx_scene\",\"params\":{}}")
+              .find("\"reset\":true") != std::string::npos,
+        "reset_fx_scene succeeds after returning to Rebirth mode");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), active_shader, false, disp.get()),
+            "apply_supervisory_command executes reset_fx_scene after Rebirth return");
+    }
+    check(!bridge.custom_shader_status().active &&
+          ecs->spot_lights().size() == 0u &&
+          ecs->point_lights().size() == 0u &&
+          ecs->particles().size() == 0u,
+        "reset_fx_scene restores clean shader & ECS scene state after Rebirth return");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -2012,6 +2202,7 @@ int main() {
         test_fx_scene_digest_atomic_import_rollback_and_manifest_presets();
         test_get_ecs_entity_summary_rpc_diagnostics();
         test_dry_run_scene_shader_and_reload_validation();
+        test_end_to_end_sprint9_showcase_workflow();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

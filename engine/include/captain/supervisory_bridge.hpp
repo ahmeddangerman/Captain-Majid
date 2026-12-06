@@ -16,6 +16,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 namespace captain {
@@ -339,5 +340,12 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+
+static_assert(std::is_trivially_copyable<FrameProfilerSnapshot>::value && sizeof(FrameProfilerSnapshot) <= 2048u,
+    "FrameProfilerSnapshot must remain trivially copyable and <= 2 KiB");
+static_assert(sizeof(FrameProfiler) <= 2048u,
+    "FrameProfiler stack footprint must remain <= 2 KiB");
+static_assert(sizeof(SupervisoryTelemetrySnapshot) <= 8192u,
+    "SupervisoryTelemetrySnapshot must remain <= 8 KiB");
 
 } // namespace captain

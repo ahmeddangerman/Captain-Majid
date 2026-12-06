@@ -15,6 +15,7 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 namespace captain::agy {
@@ -1076,6 +1077,17 @@ private:
     std::array<char, 48> last_triggered_pitch_zone_{};
     std::array<char, 48> last_fired_rule_id_{};
 };
+
+static_assert(std::is_trivially_copyable<BossEventRule>::value && sizeof(BossEventRule) <= 256u,
+    "BossEventRule must remain compact and trivially copyable");
+static_assert(std::is_trivially_copyable<PitchTriggerZone>::value && sizeof(PitchTriggerZone) <= 128u,
+    "PitchTriggerZone must remain compact and trivially copyable");
+static_assert(std::is_trivially_copyable<PitchTriggerZoneTable>::value && sizeof(PitchTriggerZoneTable) <= 1536u,
+    "PitchTriggerZoneTable must remain compact and trivially copyable");
+static_assert(std::is_trivially_copyable<BossScriptHooksTelemetry>::value && sizeof(BossScriptHooksTelemetry) <= 512u,
+    "BossScriptHooksTelemetry must remain compact and trivially copyable");
+static_assert(sizeof(BossEventRuleDispatcher) <= 8192u,
+    "BossEventRuleDispatcher stack footprint must remain well under Win32 stack analyzer bound");
 
 inline bool parse_emitter_rgba_value(const ClassicJsonValue* val, std::uint32_t& out_rgba) noexcept {
     if (val == nullptr) {
