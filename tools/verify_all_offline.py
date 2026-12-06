@@ -485,6 +485,10 @@ def run_shot_block_rebound_ai_counter_differential_if_available(repo_root: pathl
     return _run_optional_6502_script(repo_root, build_dir, "check_shot_block_rebound_and_ai_counter_original.py")
 
 
+def run_one_two_interceptions_halftime_flow_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_one_two_interceptions_and_halftime_flow_original.py")
+
+
 def _resolve_editor_python(repo_root: pathlib.Path, explicit: Optional[pathlib.Path] = None) -> Optional[pathlib.Path]:
     if explicit is not None:
         resolved = explicit.resolve()
@@ -968,6 +972,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ("45. Wall-Block, Added-Time & 34-Stage XP/Stats 6502", run_wall_block_added_time_xp_differential_if_available),
         ("46. Keeper Catch/Crit & Fatigue Decay 6502", run_keeper_catch_crit_fatigue_decay_differential_if_available),
         ("47. Shot-Block Rebound, AI Counter & Outlet 6502", run_shot_block_rebound_ai_counter_differential_if_available),
+        ("48. One-Two, Intercepts, HT Tactics & Special Duel 6502", run_one_two_interceptions_halftime_flow_differential_if_available),
     ):
         t0 = time.monotonic()
         try:

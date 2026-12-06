@@ -4235,6 +4235,8 @@ class _MockSupervisoryRpcServer:
             "dof_strength": 0.0,
             "horizon_fog_density": 0.0,
             "ground_shadow_strength": 0.0,
+            "shadow_softness": 0.0,
+            "ambient_contrast": 1.0,
         }
         self.hd2d_camera_morph = {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
         self.replay_fx_hd2d_kfs: list[dict] = []
@@ -4293,6 +4295,8 @@ class _MockSupervisoryRpcServer:
                     "dof_strength",
                     "horizon_fog_density",
                     "ground_shadow_strength",
+                    "shadow_softness",
+                    "ambient_contrast",
                 )
             ):
                 return pname
@@ -4471,6 +4475,8 @@ class _MockSupervisoryRpcServer:
                     "dof_strength": 0.0,
                     "horizon_fog_density": 0.0,
                     "ground_shadow_strength": 0.0,
+                    "shadow_softness": 0.0,
+                    "ambient_contrast": 1.0,
                 }
                 if self.original_rules_locked
                 else dict(self.hd2d_camera)
@@ -4772,6 +4778,8 @@ class _MockSupervisoryRpcServer:
                                                 "dof_strength": 0.0,
                                                 "horizon_fog_density": 0.0,
                                                 "ground_shadow_strength": 0.0,
+                                                "shadow_softness": 0.0,
+                                                "ambient_contrast": 1.0,
                                             }
                                             if self.original_rules_locked
                                             else dict(self.hd2d_camera)
@@ -5146,7 +5154,7 @@ class _MockSupervisoryRpcServer:
                                         self.emitter_profiles = [dict(e) for e in doc["particle_emitters"] if isinstance(e, dict)]
                                     if isinstance(doc.get("hd2d_camera"), dict):
                                         next_imp_hd = dict(studio.SUPERVISORY_HD2D_CAMERA_PRESET_SPECS["classic_flat"])
-                                        for hk in ("pitch_tilt_deg", "fov_deg", "camera_height", "dof_focal_distance", "dof_strength", "horizon_fog_density", "ground_shadow_strength"):
+                                        for hk in ("pitch_tilt_deg", "fov_deg", "camera_height", "dof_focal_distance", "dof_strength", "horizon_fog_density", "ground_shadow_strength", "shadow_softness", "ambient_contrast"):
                                             if hk in doc["hd2d_camera"]:
                                                 next_imp_hd[hk] = float(doc["hd2d_camera"][hk])
                                         next_imp_hd["active"] = any(
@@ -5297,6 +5305,8 @@ class _MockSupervisoryRpcServer:
                                                 "dof_strength": (0.0, 1.0),
                                                 "horizon_fog_density": (0.0, 1.0),
                                                 "ground_shadow_strength": (0.0, 1.0),
+                                                "shadow_softness": (0.0, 1.0),
+                                                "ambient_contrast": (0.5, 1.5),
                                             }
                                             if not isinstance(hc_v, dict) or not hc_v:
                                                 rig_err = "boss_events.json hd2d_camera must be a non-empty object"
@@ -5314,6 +5324,8 @@ class _MockSupervisoryRpcServer:
                                                         "dof_strength": 0.0,
                                                         "horizon_fog_density": 0.0,
                                                         "ground_shadow_strength": 0.0,
+                                                        "shadow_softness": 0.0,
+                                                        "ambient_contrast": 1.0,
                                                     }
                                                     for hk, (hlo, hhi) in hc_bounds.items():
                                                         if hk in hc_v:
@@ -5545,6 +5557,8 @@ class _MockSupervisoryRpcServer:
                                                 "dof_strength": (0.0, 1.0),
                                                 "horizon_fog_density": (0.0, 1.0),
                                                 "ground_shadow_strength": (0.0, 1.0),
+                                                "shadow_softness": (0.0, 1.0),
+                                                "ambient_contrast": (0.5, 1.5),
                                             }
                                             if set(pz_hd2d.keys()) - (set(z_hd_bounds.keys()) | {"active", "morph_frames", "preset"}):
                                                 bad_pz_hd2d = True
@@ -5770,6 +5784,8 @@ class _MockSupervisoryRpcServer:
                                         "dof_strength": (0.0, 1.0),
                                         "horizon_fog_density": (0.0, 1.0),
                                         "ground_shadow_strength": (0.0, 1.0),
+                                        "shadow_softness": (0.0, 1.0),
+                                        "ambient_contrast": (0.5, 1.5),
                                     }
                                     unknown_hd = set(params.keys()) - (set(hd_bounds.keys()) | {"dry_run", "morph_frames", "preset"})
                                     provided_hd = [k for k in (set(hd_bounds.keys()) | {"preset"}) if k in params]
@@ -5904,6 +5920,8 @@ class _MockSupervisoryRpcServer:
                                         "dof_strength": 0.0,
                                         "horizon_fog_density": 0.0,
                                         "ground_shadow_strength": 0.0,
+                                        "shadow_softness": 0.0,
+                                        "ambient_contrast": 1.0,
                                     }
                                     self.hd2d_camera_morph = {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
                                     self.ambient_rig_override = None
@@ -11988,6 +12006,89 @@ class QtSmokeTests(unittest.TestCase):
                 self.assertAlmostEqual(float(exp_rfx.get("latest_hd2d_pitch_tilt_deg", 0.0)), 24.5, places=2)
                 self.assertAlmostEqual(float(exp_rfx.get("latest_hd2d_dof_strength", 0.0)), 0.55, places=2)
                 self.assertIn("latest_preset=custom", sw.export_replay_fx_button.toolTip())
+
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            srv_orig.close()
+            srv.close()
+
+    def test_qt_sprint10_wave_c_shadow_softness_and_ambient_contrast_ui(self):
+        srv_orig = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+        try:
+            self.assertAlmostEqual(sw.hd2d_shadow_softness_spin.value(), 0.0, places=2)
+            self.assertAlmostEqual(sw.hd2d_ambient_contrast_spin.value(), 1.0, places=2)
+
+            # Original lockout rejects shadow_softness / ambient_contrast cleanly (-32001)
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv_orig.port)
+            sw.connect_client()
+            with self.assertRaises(studio.SupervisoryRpcError) as lock_ctx:
+                sw.client.set_hd2d_camera(shadow_softness=0.45, ambient_contrast=1.22, dry_run=True)
+            self.assertEqual(lock_ctx.exception.code, -32001)
+            sw.disconnect_client()
+
+            # Rebirth mode: preset syncs shadow_softness/ambient_contrast, live apply + Look JSON round-trip
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            self.app.processEvents()
+            dio_idx = sw.hd2d_preset_combo.findData("hd2d_diorama")
+            sw.hd2d_preset_combo.setCurrentIndex(dio_idx)
+            self.app.processEvents()
+            self.assertAlmostEqual(sw.hd2d_shadow_softness_spin.value(), 0.35, places=2)
+            self.assertAlmostEqual(sw.hd2d_ambient_contrast_spin.value(), 1.08, places=2)
+
+            sw.hd2d_shadow_softness_spin.setValue(0.45)
+            sw.hd2d_ambient_contrast_spin.setValue(1.22)
+            res = sw.apply_hd2d_camera(morph_frames=0)
+            self.assertIsNotNone(res)
+            self.assertAlmostEqual(srv.hd2d_camera["shadow_softness"], 0.45, places=2)
+            self.assertAlmostEqual(srv.hd2d_camera["ambient_contrast"], 1.22, places=2)
+            self.assertIn("soft=0.45 | contrast=1.22", sw.hd2d_camera_label.text())
+            self.assertIn("soft=0.45 contrast=1.22", sw.ecs_inspector_label.text())
+
+            look = sw.current_hd2d_look_payload()
+            self.assertAlmostEqual(look["shadow_softness"], 0.45, places=2)
+            self.assertAlmostEqual(look["ambient_contrast"], 1.22, places=2)
+
+            # Out-of-range ambient_contrast rejected atomically
+            bad_res = sw.import_hd2d_look_json('{"schema_version": 1, "ambient_contrast": 2.2}')
+            self.assertFalse(bad_res["ok"])
+            self.assertEqual(bad_res.get("code"), -32602)
+            self.assertAlmostEqual(sw.hd2d_ambient_contrast_spin.value(), 1.22, places=2)
+            self.assertAlmostEqual(srv.hd2d_camera["ambient_contrast"], 1.22, places=2)
+
+            with tempfile.TemporaryDirectory() as tmp:
+                lp = Path(tmp) / "look_17a.json"
+                sw.save_hd2d_look_json_to_path(lp)
+                sw.reset_fx_scene()
+                self.app.processEvents()
+                self.assertAlmostEqual(sw.hd2d_shadow_softness_spin.value(), 0.0, places=2)
+                self.assertAlmostEqual(sw.hd2d_ambient_contrast_spin.value(), 1.0, places=2)
+                imp = sw.import_hd2d_look_json(lp)
+                self.assertTrue(imp["ok"])
+                self.assertAlmostEqual(srv.hd2d_camera["shadow_softness"], 0.45, places=2)
+                self.assertAlmostEqual(srv.hd2d_camera["ambient_contrast"], 1.22, places=2)
 
             self.assertEqual(window.tabs.count(), 7)
         finally:

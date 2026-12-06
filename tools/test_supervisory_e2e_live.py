@@ -2005,6 +2005,57 @@ def verify_live_host(
             client_sc.reset_fx_scene()
             time.sleep(0.05)
             results["sprint10_wave_b_verified"] = True
+
+            # Sprint 10 Wave C (17A): shadow_softness (0..1) and ambient_contrast (0.5..1.5)
+            dio_cam_17a = client_sc.set_hd2d_camera(preset="hd2d_diorama")
+            hd_dio = dio_cam_17a.get("hd2d_camera") or {}
+            if abs(float(hd_dio.get("shadow_softness", -1.0)) - 0.35) > 0.01 or abs(float(hd_dio.get("ambient_contrast", -1.0)) - 1.08) > 0.01:
+                raise AssertionError(f"{exe_path.name} hd2d_diorama missing Sprint 17A shadow_softness=0.35 / ambient_contrast=1.08: {hd_dio}")
+
+            for bad_17a_name, bad_17a_fn in (
+                ("shadow_softness_over_max", lambda: client_sc.set_hd2d_camera(shadow_softness=1.5, dry_run=True)),
+                ("ambient_contrast_under_min", lambda: client_sc.set_hd2d_camera(ambient_contrast=0.25, dry_run=True)),
+            ):
+                try:
+                    bad_17a_fn()
+                except studio.SupervisoryRpcError as exc:
+                    if exc.code != -32602:
+                        raise AssertionError(f"{exe_path.name} {bad_17a_name} expected -32602, got {exc}") from exc
+                else:
+                    raise AssertionError(f"{exe_path.name} accepted invalid {bad_17a_name}")
+
+            cust_17a = client_sc.set_hd2d_camera(
+                pitch_tilt_deg=22.0,
+                ground_shadow_strength=0.55,
+                shadow_softness=0.45,
+                ambient_contrast=1.22,
+            )
+            if not cust_17a.get("accepted"):
+                raise AssertionError(f"{exe_path.name} custom Sprint 17A camera failed: {cust_17a}")
+            time.sleep(0.05)
+            tel_17a = client_sc.get_telemetry().get("hd2d_camera") or {}
+            sum_17a = client_sc.get_ecs_entity_summary().get("hd2d_camera") or {}
+            if (
+                abs(float(tel_17a.get("shadow_softness", -1.0)) - 0.45) > 0.01
+                or abs(float(tel_17a.get("ambient_contrast", -1.0)) - 1.22) > 0.01
+                or abs(float(sum_17a.get("shadow_softness", -1.0)) - 0.45) > 0.01
+                or abs(float(sum_17a.get("ambient_contrast", -1.0)) - 1.22) > 0.01
+            ):
+                raise AssertionError(f"{exe_path.name} Sprint 17A telemetry/summary mismatch: tel={tel_17a} sum={sum_17a}")
+
+            exp_17a = client_sc.export_fx_scene_json()
+            if not client_sc.diff_fx_scene(exp_17a["json"]).get("digest_match"):
+                raise AssertionError(f"{exe_path.name} Sprint 17A export->diff roundtrip mismatch")
+            cand_17a = json.loads(str(exp_17a.get("json") or "{}"))
+            cand_17a.setdefault("hd2d_camera", {})["shadow_softness"] = 0.75
+            if not client_sc.diff_fx_scene(json.dumps(cand_17a)).get("hd2d_camera_changed"):
+                raise AssertionError(f"{exe_path.name} Sprint 17A diff_fx_scene did not detect shadow_softness change")
+            client_sc.reset_fx_scene()
+            time.sleep(0.05)
+            tel_17a_rst = client_sc.get_telemetry().get("hd2d_camera") or {}
+            if abs(float(tel_17a_rst.get("shadow_softness", -1.0))) > 0.01 or abs(float(tel_17a_rst.get("ambient_contrast", -1.0)) - 1.0) > 0.01:
+                raise AssertionError(f"{exe_path.name} reset_fx_scene did not restore default 0.0 / 1.0 lookdev: {tel_17a_rst}")
+            results["sprint10_wave_c_verified"] = True
             results["universal_dry_run_and_emitter_overrides_verified"] = True
             results["dry_run_counters_verified"] = True
             results["dry_run_validation_supported"] = True
@@ -2467,6 +2518,7 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             "check_wall_block_and_added_time_original.py",
             "check_keeper_catch_crit_and_fatigue_decay_original.py",
             "check_shot_block_rebound_and_ai_counter_original.py",
+            "check_one_two_interceptions_and_halftime_flow_original.py",
         ):
             proc = subprocess.run(
                 [sys.executable, str(REPO_ROOT / "tools" / script_name), "--rom", str(missing_rom)],
@@ -3486,6 +3538,52 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             self.assertAlmostEqual(float(hd_kfs[-1]["hd2d_pitch_tilt_deg"]), 24.5, places=2)
             self.assertAlmostEqual(float(hd_kfs[-1]["hd2d_dof_strength"]), 0.55, places=2)
             self.assertAlmostEqual(float(hd_kfs[-1]["hd2d_ground_shadow_strength"]), 0.68, places=2)
+        finally:
+            client.disconnect()
+            srv.close()
+
+    def test_sprint10_wave_c_shadow_softness_and_ambient_contrast_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv_orig = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        c_orig = studio.LiveEngineSupervisorClient()
+        try:
+            c_orig.connect("127.0.0.1", srv_orig.port)
+            with self.assertRaises(studio.SupervisoryRpcError) as lock_ctx:
+                c_orig.set_hd2d_camera(shadow_softness=0.45, ambient_contrast=1.22, dry_run=True)
+            self.assertEqual(lock_ctx.exception.code, -32001)
+        finally:
+            c_orig.disconnect()
+            srv_orig.close()
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            dio = client.set_hd2d_camera(preset="hd2d_diorama")
+            self.assertAlmostEqual(float(dio["hd2d_camera"]["shadow_softness"]), 0.35, places=2)
+            self.assertAlmostEqual(float(dio["hd2d_camera"]["ambient_contrast"]), 1.08, places=2)
+            with self.assertRaises(studio.SupervisoryRpcError) as bad_ctx:
+                client.set_hd2d_camera(ambient_contrast=2.0, dry_run=True)
+            self.assertEqual(bad_ctx.exception.code, -32602)
+            live = client.set_hd2d_camera(shadow_softness=0.45, ambient_contrast=1.22)
+            self.assertTrue(live["accepted"])
+            self.assertAlmostEqual(float(client.get_telemetry()["hd2d_camera"]["shadow_softness"]), 0.45, places=2)
+            self.assertAlmostEqual(float(client.get_ecs_entity_summary()["hd2d_camera"]["ambient_contrast"]), 1.22, places=2)
         finally:
             client.disconnect()
             srv.close()

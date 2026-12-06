@@ -15323,6 +15323,8 @@ SUPERVISORY_HD2D_CAMERA_PRESET_SPECS: dict[str, dict[str, Any]] = {
         "dof_strength": 0.0,
         "horizon_fog_density": 0.0,
         "ground_shadow_strength": 0.0,
+        "shadow_softness": 0.0,
+        "ambient_contrast": 1.0,
     },
     "hd2d_diorama": {
         "active": True,
@@ -15333,6 +15335,8 @@ SUPERVISORY_HD2D_CAMERA_PRESET_SPECS: dict[str, dict[str, Any]] = {
         "dof_strength": 0.72,
         "horizon_fog_density": 0.25,
         "ground_shadow_strength": 0.45,
+        "shadow_softness": 0.35,
+        "ambient_contrast": 1.08,
     },
     "hd2d_broadcast": {
         "active": True,
@@ -15343,6 +15347,8 @@ SUPERVISORY_HD2D_CAMERA_PRESET_SPECS: dict[str, dict[str, Any]] = {
         "dof_strength": 0.35,
         "horizon_fog_density": 0.30,
         "ground_shadow_strength": 0.35,
+        "shadow_softness": 0.25,
+        "ambient_contrast": 1.04,
     },
     "hd2d_duel_closeup": {
         "active": True,
@@ -15353,6 +15359,8 @@ SUPERVISORY_HD2D_CAMERA_PRESET_SPECS: dict[str, dict[str, Any]] = {
         "dof_strength": 0.85,
         "horizon_fog_density": 0.18,
         "ground_shadow_strength": 0.65,
+        "shadow_softness": 0.50,
+        "ambient_contrast": 1.15,
     },
     "hd2d_night_rain": {
         "active": True,
@@ -15363,6 +15371,8 @@ SUPERVISORY_HD2D_CAMERA_PRESET_SPECS: dict[str, dict[str, Any]] = {
         "dof_strength": 0.58,
         "horizon_fog_density": 0.78,
         "ground_shadow_strength": 0.60,
+        "shadow_softness": 0.60,
+        "ambient_contrast": 1.12,
     },
 }
 SUPERVISORY_BOSS_ARCHETYPE_BANNERS: dict[str, dict[str, Any]] = {
@@ -16213,6 +16223,8 @@ class LiveEngineSupervisorClient:
         dof_strength: float | None = None,
         horizon_fog_density: float | None = None,
         ground_shadow_strength: float | None = None,
+        shadow_softness: float | None = None,
+        ambient_contrast: float | None = None,
         morph_frames: int | None = None,
         dry_run: bool | None = None,
         timeout: float = 1.5,
@@ -16228,6 +16240,8 @@ class LiveEngineSupervisorClient:
             ("dof_strength", dof_strength),
             ("horizon_fog_density", horizon_fog_density),
             ("ground_shadow_strength", ground_shadow_strength),
+            ("shadow_softness", shadow_softness),
+            ("ambient_contrast", ambient_contrast),
         ):
             if v is not None:
                 params[k] = float(v)
@@ -25345,6 +25359,10 @@ def _qt_types():
             self.hd2d_horizon_fog_spin.setToolTip("HD-2D atmospheric horizon fog density (0..1)")
             self.hd2d_ground_shadow_spin = self._make_float_spin(0.0, 1.0, 0.0, 0.05)
             self.hd2d_ground_shadow_spin.setToolTip("HD-2D ground contact shadow strength (0..1)")
+            self.hd2d_shadow_softness_spin = self._make_float_spin(0.0, 1.0, 0.0, 0.05)
+            self.hd2d_shadow_softness_spin.setToolTip("HD-2D ground shadow softness penumbra (0..1)")
+            self.hd2d_ambient_contrast_spin = self._make_float_spin(0.5, 1.5, 1.0, 0.02)
+            self.hd2d_ambient_contrast_spin.setToolTip("HD-2D ambient sprite/pitch contrast (0.5..1.5)")
             self.hd2d_morph_frames_spin = QSpinBox()
             self.hd2d_morph_frames_spin.setRange(0, 300)
             self.hd2d_morph_frames_spin.setValue(0)
@@ -25377,14 +25395,17 @@ def _qt_types():
             cam_grid.addWidget(self.hd2d_horizon_fog_spin, 5, 1)
             cam_grid.addWidget(self.hd2d_ground_shadow_spin, 5, 2)
             cam_grid.addWidget(self.apply_hd2d_camera_button, 5, 3)
-            cam_grid.addWidget(QLabel("HD2D Preset"), 6, 0)
-            cam_grid.addWidget(self.hd2d_preset_combo, 6, 1, 1, 3)
+            cam_grid.addWidget(QLabel("Soft / Contrast"), 6, 0)
+            cam_grid.addWidget(self.hd2d_shadow_softness_spin, 6, 1)
+            cam_grid.addWidget(self.hd2d_ambient_contrast_spin, 6, 2)
+            cam_grid.addWidget(QLabel("HD2D Preset"), 7, 0)
+            cam_grid.addWidget(self.hd2d_preset_combo, 7, 1, 1, 3)
             cam_look_row = QHBoxLayout()
             cam_look_row.addWidget(self.copy_hd2d_look_button)
             cam_look_row.addWidget(self.save_hd2d_look_button)
             cam_look_row.addWidget(self.import_hd2d_look_button)
-            cam_grid.addWidget(QLabel("Look Preset JSON"), 7, 0)
-            cam_grid.addLayout(cam_look_row, 7, 1, 1, 3)
+            cam_grid.addWidget(QLabel("Look Preset JSON"), 8, 0)
+            cam_grid.addLayout(cam_look_row, 8, 1, 1, 3)
             ctrl_layout.addWidget(cam_box)
 
             zones_box = QGroupBox("Pitch Trigger Zones (NES 0..255)")
@@ -26218,6 +26239,8 @@ def _qt_types():
                 self.hd2d_dof_strength_spin.setValue(float(spec["dof_strength"]))
                 self.hd2d_horizon_fog_spin.setValue(float(spec["horizon_fog_density"]))
                 self.hd2d_ground_shadow_spin.setValue(float(spec["ground_shadow_strength"]))
+                self.hd2d_shadow_softness_spin.setValue(float(spec.get("shadow_softness", 0.0)))
+                self.hd2d_ambient_contrast_spin.setValue(float(spec.get("ambient_contrast", 1.0)))
 
         def _on_hd2d_preset_changed(self, _index: int) -> None:
             pname = str(self.hd2d_preset_combo.currentData() or "classic_flat")
@@ -26236,6 +26259,8 @@ def _qt_types():
                 and abs(self.hd2d_dof_strength_spin.value() - float(spec["dof_strength"])) <= 1e-3
                 and abs(self.hd2d_horizon_fog_spin.value() - float(spec["horizon_fog_density"])) <= 1e-3
                 and abs(self.hd2d_ground_shadow_spin.value() - float(spec["ground_shadow_strength"])) <= 1e-3
+                and abs(self.hd2d_shadow_softness_spin.value() - float(spec.get("shadow_softness", 0.0))) <= 1e-3
+                and abs(self.hd2d_ambient_contrast_spin.value() - float(spec.get("ambient_contrast", 1.0))) <= 1e-3
             )
 
         def _on_zoom_slider_changed(self, value: int) -> None:
@@ -26505,13 +26530,18 @@ def _qt_types():
                     else ""
                 )
                 hd_shadow_seg = f" Shadows={hd2d_shadow_src}" if hd2d_shadow_src is not None else ""
+                hd_lookdev_seg = (
+                    f" soft={float(hd2d_src['shadow_softness']):.2f} contrast={float(hd2d_src['ambient_contrast']):.2f}"
+                    if ("shadow_softness" in hd2d_src or "ambient_contrast" in hd2d_src)
+                    else ""
+                )
                 parts.append(
                     f"HD2D: active={'true' if hd_active else 'false'}"
                     f" tilt={float(hd2d_src.get('pitch_tilt_deg', 0.0) or 0.0):.1f}"
                     f" dof={float(hd2d_src.get('dof_strength', 0.0) or 0.0):.2f}"
                     f" fog={float(hd2d_src.get('horizon_fog_density', 0.0) or 0.0):.2f}"
                     f" shadow={float(hd2d_src.get('ground_shadow_strength', 0.0) or 0.0):.2f}"
-                    f"{hd_preset_seg}{hd_shadow_seg}"
+                    f"{hd_lookdev_seg}{hd_preset_seg}{hd_shadow_seg}"
                 )
                 tooltip_parts.append(f"hd2d_camera: {json.dumps(hd2d_src, sort_keys=True)}")
             if isinstance(hd2d_preset_src, str) and hd2d_preset_src.strip():
@@ -26641,6 +26671,12 @@ def _qt_types():
             strength = float(hd.get("dof_strength", 0.0) or 0.0)
             fog = float(hd.get("horizon_fog_density", 0.0) or 0.0)
             shadow = float(hd.get("ground_shadow_strength", 0.0) or 0.0)
+            lookdev_suffix = (
+                f" | soft={float(hd.get('shadow_softness', 0.0) or 0.0):.2f}"
+                f" | contrast={float(hd.get('ambient_contrast', 1.0) or 1.0):.2f}"
+                if ("shadow_softness" in hd or "ambient_contrast" in hd)
+                else ""
+            )
             morph_suffix = ""
             if isinstance(hd_morph, dict):
                 m_active = bool(hd_morph.get("active", False))
@@ -26655,7 +26691,7 @@ def _qt_types():
                 f"HD2D Camera: active={'true' if active else 'false'} | "
                 f"tilt={tilt:.1f}deg | fov={fov:.1f} | h={h:.0f} | "
                 f"dof_dist={dist:.0f} | dof={strength:.2f} | fog={fog:.2f} | shadow={shadow:.2f}"
-                f"{preset_suffix}{morph_suffix}{shadow_suffix}"
+                f"{lookdev_suffix}{preset_suffix}{morph_suffix}{shadow_suffix}"
             )
 
         def _update_shader_uniforms_label(self) -> None:
@@ -27424,6 +27460,8 @@ def _qt_types():
             dof_strength: float | None = None,
             horizon_fog_density: float | None = None,
             ground_shadow_strength: float | None = None,
+            shadow_softness: float | None = None,
+            ambient_contrast: float | None = None,
             morph_frames: int | None = None,
             dry_run: bool | None = None,
         ) -> dict[str, Any] | None:
@@ -27438,6 +27476,8 @@ def _qt_types():
                 eff_str = float(dof_strength) if dof_strength is not None else None
                 eff_fog = float(horizon_fog_density) if horizon_fog_density is not None else None
                 eff_shd = float(ground_shadow_strength) if ground_shadow_strength is not None else None
+                eff_soft = float(shadow_softness) if shadow_softness is not None else None
+                eff_con = float(ambient_contrast) if ambient_contrast is not None else None
             else:
                 combo_preset = str(self.hd2d_preset_combo.currentData() or "").strip()
                 has_explicit_override = any(
@@ -27450,6 +27490,8 @@ def _qt_types():
                         dof_strength,
                         horizon_fog_density,
                         ground_shadow_strength,
+                        shadow_softness,
+                        ambient_contrast,
                     )
                 )
                 if not has_explicit_override and combo_preset and self._hd2d_spins_match_preset(combo_preset):
@@ -27461,6 +27503,8 @@ def _qt_types():
                     eff_str = None
                     eff_fog = None
                     eff_shd = None
+                    eff_soft = None
+                    eff_con = None
                 else:
                     eff_preset = None
                     eff_tilt = self.hd2d_pitch_tilt_spin.value() if pitch_tilt_deg is None else float(pitch_tilt_deg)
@@ -27470,6 +27514,8 @@ def _qt_types():
                     eff_str = self.hd2d_dof_strength_spin.value() if dof_strength is None else float(dof_strength)
                     eff_fog = self.hd2d_horizon_fog_spin.value() if horizon_fog_density is None else float(horizon_fog_density)
                     eff_shd = self.hd2d_ground_shadow_spin.value() if ground_shadow_strength is None else float(ground_shadow_strength)
+                    eff_soft = self.hd2d_shadow_softness_spin.value() if shadow_softness is None else float(shadow_softness)
+                    eff_con = self.hd2d_ambient_contrast_spin.value() if ambient_contrast is None else float(ambient_contrast)
             res = self._run_mutation(
                 "set_hd2d_camera",
                 lambda: self.client.set_hd2d_camera(
@@ -27481,6 +27527,8 @@ def _qt_types():
                     dof_strength=eff_str,
                     horizon_fog_density=eff_fog,
                     ground_shadow_strength=eff_shd,
+                    shadow_softness=eff_soft,
+                    ambient_contrast=eff_con,
                     morph_frames=eff_morph if (eff_morph != 0 or morph_frames is not None) else None,
                     dry_run=True if eff_dry else None,
                 ),
@@ -27499,6 +27547,8 @@ def _qt_types():
                         dof_strength,
                         horizon_fog_density,
                         ground_shadow_strength,
+                        shadow_softness,
+                        ambient_contrast,
                     )
                 ):
                     self._set_hd2d_preset_combo(eff_preset, sync_spins=True)
@@ -27547,6 +27597,8 @@ def _qt_types():
                 "dof_strength": round(float(self.hd2d_dof_strength_spin.value()), 4),
                 "horizon_fog_density": round(float(self.hd2d_horizon_fog_spin.value()), 4),
                 "ground_shadow_strength": round(float(self.hd2d_ground_shadow_spin.value()), 4),
+                "shadow_softness": round(float(self.hd2d_shadow_softness_spin.value()), 4),
+                "ambient_contrast": round(float(self.hd2d_ambient_contrast_spin.value()), 4),
                 "morph_frames": int(self.hd2d_morph_frames_spin.value()),
             }
 
@@ -27594,6 +27646,8 @@ def _qt_types():
                 "dof_strength": (0.0, 1.0),
                 "horizon_fog_density": (0.0, 1.0),
                 "ground_shadow_strength": (0.0, 1.0),
+                "shadow_softness": (0.0, 1.0),
+                "ambient_contrast": (0.5, 1.5),
             }
             allowed_keys = set(bounds.keys()) | {"schema_version", "preset", "morph_frames"}
             unknown = sorted(set(raw_obj.keys()) - allowed_keys)
@@ -27684,6 +27738,8 @@ def _qt_types():
                 dof_strength=float(parsed["dof_strength"]),
                 horizon_fog_density=float(parsed["horizon_fog_density"]),
                 ground_shadow_strength=float(parsed["ground_shadow_strength"]),
+                shadow_softness=float(parsed["shadow_softness"]),
+                ambient_contrast=float(parsed["ambient_contrast"]),
                 morph_frames=int(parsed["morph_frames"]),
                 dry_run=eff_dry,
             )
@@ -27702,6 +27758,8 @@ def _qt_types():
                 (self.hd2d_dof_strength_spin, "dof_strength"),
                 (self.hd2d_horizon_fog_spin, "horizon_fog_density"),
                 (self.hd2d_ground_shadow_spin, "ground_shadow_strength"),
+                (self.hd2d_shadow_softness_spin, "shadow_softness"),
+                (self.hd2d_ambient_contrast_spin, "ambient_contrast"),
             ):
                 spin.blockSignals(True)
                 try:
@@ -27758,6 +27816,8 @@ def _qt_types():
                     "dof_strength": self.hd2d_dof_strength_spin.value(),
                     "horizon_fog_density": self.hd2d_horizon_fog_spin.value(),
                     "ground_shadow_strength": self.hd2d_ground_shadow_spin.value(),
+                    "shadow_softness": self.hd2d_shadow_softness_spin.value(),
+                    "ambient_contrast": self.hd2d_ambient_contrast_spin.value(),
                 }
             if (eff_hd2d is not None or eff_hd2d_preset) and eff_hd2d_morph is None and self.hd2d_morph_frames_spin.value() > 0:
                 eff_hd2d_morph = int(self.hd2d_morph_frames_spin.value())
