@@ -26,12 +26,19 @@ inline constexpr std::size_t kOnlineInputWindowCapacity = 64u;
 inline constexpr std::size_t kOnlineChecksumRingCapacity = 32u;
 inline constexpr std::size_t kOnlineOutgoingQueueCapacity = 8u;
 inline constexpr std::size_t kOnlineMaxReconnectStateBytes = 256u;
+inline constexpr std::size_t kOnlineSnapshotChunkDataBytes = 256u;
+inline constexpr std::size_t kOnlineMaxSnapshotChunks = 16u;
+inline constexpr std::size_t kOnlineMaxStreamingSnapshotBytes =
+    kOnlineSnapshotChunkDataBytes * kOnlineMaxSnapshotChunks; // 4096 bytes
 inline constexpr std::size_t kOnlineInviteCodeLength = 6u;
 inline constexpr std::size_t kOnlineMaxTagBytes = 24u;
 inline constexpr std::size_t kOnlineMaxRooms = 64u;
+inline constexpr std::size_t kOnlineMaxRateLimitEntries = 32u;
 inline constexpr std::size_t kOnlineMaxMatchmakingTickets = 64u;
 inline constexpr std::size_t kOnlineMaxSimNodes = 8u;
 inline constexpr std::size_t kOnlineSimLinkPoolCapacity = 512u;
+inline constexpr std::uint8_t kOnlineMinStageId = 1u;
+inline constexpr std::uint8_t kOnlineMaxStageId = 34u;
 
 enum class OnlineMatchMode : std::uint8_t {
     classic_original = 0,
@@ -72,7 +79,8 @@ enum class OnlinePacketType : std::uint8_t {
     reconnect_request = 10,
     reconnect_handoff = 11,
     ping = 12,
-    pong = 13
+    pong = 13,
+    snapshot_chunk = 14
 };
 
 enum class OnlineWireStatus : std::uint8_t {
@@ -100,7 +108,32 @@ enum class OnlineRoomRejectReason : std::uint8_t {
     invalid_config = 8,
     duplicate_player = 9,
     match_already_started = 10,
-    queue_full = 11
+    queue_full = 11,
+    not_host = 12,
+    invalid_stage = 13,
+    not_all_ready = 14,
+    invalid_lobby_state = 15,
+    invite_expired = 16,
+    rate_limited = 17
+};
+
+enum class OnlineLobbyState : std::uint8_t {
+    waiting = 0,
+    ready_check = 1,
+    rules_locked = 2,
+    in_match = 3,
+    post_match_rematch = 4
+};
+
+enum class OnlineChunkStatus : std::uint8_t {
+    accepted = 0,
+    duplicate_ignored = 1,
+    completed = 2,
+    invalid_chunk = 3,
+    generation_mismatch = 4,
+    crc_mismatch = 5,
+    length_mismatch = 6,
+    already_complete = 7
 };
 
 enum class OnlineDisconnectReason : std::uint8_t {
@@ -260,6 +293,24 @@ struct OnlinePingPongPayload {
 static_assert(sizeof(OnlinePingPongPayload) == 16u);
 static_assert(std::is_trivially_copyable_v<OnlinePingPongPayload>);
 
+struct OnlineSnapshotChunkPayload {
+    std::uint32_t generation = 0u;
+    std::uint32_t snapshot_frame = 0u;
+    std::uint32_t total_snapshot_bytes = 0u;
+    std::uint32_t full_snapshot_crc32 = 0u;
+    std::uint64_t full_state_checksum64 = 0u;
+    std::uint32_t chunk_crc32 = 0u;
+    std::uint16_t chunk_index = 0u;
+    std::uint16_t total_chunks = 0u;
+    std::uint16_t chunk_bytes = 0u;
+    OnlineSeat target_seat = OnlineSeat::spectator;
+    std::uint8_t active_seat_mask = 0u;
+    std::array<std::uint8_t, kOnlineSnapshotChunkDataBytes> data{};
+    std::uint32_t reserved = 0u;
+};
+static_assert(sizeof(OnlineSnapshotChunkPayload) == 296u);
+static_assert(std::is_trivially_copyable_v<OnlineSnapshotChunkPayload>);
+
 struct OnlineInviteCode {
     std::array<char, 7> text{}; // 6 uppercase Crockford Base32 chars + NUL
     std::uint8_t valid = 0;
@@ -292,8 +343,10 @@ struct OnlineRoomConfig {
     std::uint32_t ruleset_crc32 = 0u;
     std::uint32_t rng_seed = 0u;
     std::uint32_t grace_window_frames = 180u;
+    std::uint8_t stage_id = 1u; // 1..34
+    std::uint8_t reserved[3]{};
 };
-static_assert(sizeof(OnlineRoomConfig) == 20u);
+static_assert(sizeof(OnlineRoomConfig) == 24u);
 static_assert(std::is_trivially_copyable_v<OnlineRoomConfig>);
 
 struct OnlineMatchmakingTicket {
@@ -327,8 +380,13 @@ struct OnlineRoomState {
     bool started = false;
     std::uint8_t participant_count = 0u;
     std::uint8_t active_seat_mask = 0u;
+    OnlineLobbyState lobby_state = OnlineLobbyState::waiting;
+    std::uint8_t reserved[3]{};
     std::uint32_t room_token = 0u;
+    std::uint32_t rematch_count = 0u;
     std::uint64_t session_id = 0u;
+    std::uint64_t host_uid = 0u;
+    std::uint64_t invite_expire_frame = 0u; // 0 = no expiry
     OnlineInviteCode invite_code{};
     OnlineRoomConfig config{};
     std::array<OnlineParticipantEntry, kOnlineMaxRoomParticipants> participants{};
@@ -455,6 +513,53 @@ bool decode_ping_pong_payload(
     std::size_t size,
     OnlinePingPongPayload& out_payload) noexcept;
 
+bool encode_snapshot_chunk_payload(
+    const OnlineSnapshotChunkPayload& payload,
+    std::uint8_t* out_bytes,
+    std::size_t capacity,
+    std::uint16_t& out_size) noexcept;
+bool decode_snapshot_chunk_payload(
+    const std::uint8_t* bytes,
+    std::size_t size,
+    OnlineSnapshotChunkPayload& out_payload) noexcept;
+
+// Zero-alloc multi-chunk snapshot reassembler handling out-of-order chunks & atomic generation/CRC validation.
+class OnlineSnapshotStreamAssembler {
+public:
+    void reset() noexcept;
+    void begin_expected_generation(std::uint32_t generation) noexcept;
+    OnlineChunkStatus push_chunk(const OnlineSnapshotChunkPayload& chunk) noexcept;
+
+    bool active() const noexcept { return active_; }
+    bool complete() const noexcept { return complete_; }
+    std::uint32_t generation() const noexcept { return generation_; }
+    std::uint32_t snapshot_frame() const noexcept { return snapshot_frame_; }
+    std::uint32_t total_snapshot_bytes() const noexcept { return total_snapshot_bytes_; }
+    std::uint32_t full_snapshot_crc32() const noexcept { return full_snapshot_crc32_; }
+    std::uint64_t full_state_checksum64() const noexcept { return full_state_checksum64_; }
+    OnlineSeat target_seat() const noexcept { return target_seat_; }
+    std::uint8_t active_seat_mask() const noexcept { return active_seat_mask_; }
+    std::uint16_t received_chunks_count() const noexcept { return received_chunks_count_; }
+    std::uint16_t total_chunks() const noexcept { return total_chunks_; }
+    const std::uint8_t* assembled_data() const noexcept { return complete_ ? buffer_.data() : nullptr; }
+
+private:
+    bool active_ = false;
+    bool complete_ = false;
+    bool generation_locked_ = false;
+    std::uint32_t generation_ = 0u;
+    std::uint32_t snapshot_frame_ = 0u;
+    std::uint32_t total_snapshot_bytes_ = 0u;
+    std::uint32_t full_snapshot_crc32_ = 0u;
+    std::uint64_t full_state_checksum64_ = 0u;
+    std::uint16_t total_chunks_ = 0u;
+    std::uint16_t received_chunks_count_ = 0u;
+    std::uint32_t received_mask_ = 0u;
+    OnlineSeat target_seat_ = OnlineSeat::spectator;
+    std::uint8_t active_seat_mask_ = 0u;
+    std::array<std::uint8_t, kOnlineMaxStreamingSnapshotBytes> buffer_{};
+};
+
 // Fixed-capacity room directory supporting deterministic 6-char invite codes & multi-seat rooms.
 class OnlineRoomDirectory {
 public:
@@ -466,7 +571,15 @@ public:
         std::string_view host_tag,
         OnlineRoomState& out_room) noexcept;
 
-    const OnlineRoomState* lookup_room_by_code(std::string_view code) const noexcept;
+    OnlineRoomRejectReason create_invited_room_at(
+        const OnlineRoomConfig& config,
+        std::uint64_t host_uid,
+        std::string_view host_tag,
+        std::uint64_t invite_expire_frame,
+        std::uint64_t now_frame,
+        OnlineRoomState& out_room) noexcept;
+
+    const OnlineRoomState* lookup_room_by_code(std::string_view code, std::uint64_t now_frame = 0u) const noexcept;
     const OnlineRoomState* lookup_room_by_session(std::uint64_t session_id) const noexcept;
 
     OnlineRoomRejectReason join_room_by_code(
@@ -477,6 +590,43 @@ public:
         OnlineMatchMode client_mode,
         std::uint32_t client_ruleset_crc32,
         OnlineSeat& out_assigned_seat,
+        OnlineRoomState& out_room,
+        std::uint64_t now_frame = 0u) noexcept;
+
+    // Lobby state machine & host-authoritative rules negotiation:
+    // waiting -> ready_check -> rules_locked -> in_match -> post_match_rematch.
+    OnlineRoomRejectReason set_participant_ready(
+        std::uint64_t session_id,
+        std::uint64_t player_uid,
+        bool ready,
+        OnlineRoomState& out_room) noexcept;
+
+    OnlineRoomRejectReason negotiate_rules(
+        std::uint64_t session_id,
+        std::uint64_t caller_uid,
+        std::uint8_t stage_id,
+        OnlineMatchMode mode,
+        std::uint32_t ruleset_crc32,
+        OnlineRoomState& out_room) noexcept;
+
+    OnlineRoomRejectReason lock_rules(
+        std::uint64_t session_id,
+        std::uint64_t caller_uid,
+        OnlineRoomState& out_room) noexcept;
+
+    OnlineRoomRejectReason start_match(
+        std::uint64_t session_id,
+        std::uint64_t caller_uid,
+        OnlineRoomState& out_room) noexcept;
+
+    OnlineRoomRejectReason finish_match_to_rematch(
+        std::uint64_t session_id,
+        std::uint64_t caller_uid,
+        OnlineRoomState& out_room) noexcept;
+
+    OnlineRoomRejectReason advance_rematch_to_lobby(
+        std::uint64_t session_id,
+        std::uint64_t caller_uid,
         OnlineRoomState& out_room) noexcept;
 
     bool leave_room(std::uint64_t session_id, std::uint64_t player_uid) noexcept;
@@ -484,13 +634,26 @@ public:
     std::size_t active_room_count() const noexcept;
 
 private:
+    struct JoinRateLimitEntry {
+        bool occupied = false;
+        std::uint64_t source_uid = 0u;
+        std::uint32_t fail_count = 0u;
+        std::uint64_t last_fail_frame = 0u;
+        std::uint64_t cooldown_until_frame = 0u;
+    };
+
     std::uint64_t prng_state_ = 0u;
     std::uint64_t next_session_id_ = 1u;
     std::uint32_t next_token_ = 1u;
     std::uint16_t invite_salt_ = 0u;
     std::array<OnlineRoomState, kOnlineMaxRooms> rooms_{};
+    std::array<JoinRateLimitEntry, kOnlineMaxRateLimitEntries> rate_limits_{};
 
     OnlineRoomState* find_room_mut(std::uint64_t session_id) noexcept;
+    bool is_rate_limited(std::uint64_t source_uid, std::uint64_t now_frame) const noexcept;
+    void record_malformed_join(std::uint64_t source_uid, std::uint64_t now_frame) noexcept;
+    void clear_rate_limit(std::uint64_t source_uid) noexcept;
+    static void refresh_lobby_ready_state(OnlineRoomState& room) noexcept;
     std::uint32_t next_u32() noexcept;
 };
 
@@ -559,6 +722,7 @@ public:
 
     bool submit_local_input(OnlineInputButtons buttons) noexcept;
     bool emit_redundant_keepalive() noexcept;
+    bool emit_recovery_for_lagging_peers() noexcept;
     bool submit_seat_input_for_frame(
         std::uint32_t frame,
         OnlineSeat seat,
@@ -602,6 +766,21 @@ public:
 
     // Returns true if a valid accepted handoff snapshot was applied by receive_wire_bytes and awaits sim load.
     bool consume_pending_handoff(OnlineReconnectHandoffPayload& out_handoff) noexcept;
+
+    // Multi-chunk snapshot streaming for spectator late-join & large reconnect state handoff.
+    static std::uint16_t snapshot_chunk_count(std::uint32_t snapshot_size) noexcept;
+    bool build_snapshot_chunk_packet(
+        OnlineSeat target_seat,
+        std::uint32_t generation,
+        std::uint32_t snapshot_frame,
+        const std::uint8_t* snapshot_bytes,
+        std::uint32_t snapshot_size,
+        std::uint64_t state_checksum64,
+        std::uint16_t chunk_index,
+        OnlineWireFrame& out_frame) noexcept;
+    bool has_completed_streamed_snapshot() const noexcept { return snapshot_assembler_.complete(); }
+    const OnlineSnapshotStreamAssembler& snapshot_assembler() const noexcept { return snapshot_assembler_; }
+    void reset_snapshot_assembler(std::uint32_t expected_generation = 0u) noexcept;
 
     OnlineSessionPhase phase() const noexcept { return phase_; }
     OnlineSeat local_seat() const noexcept { return config_.local_seat; }
@@ -656,7 +835,7 @@ private:
     std::uint32_t grace_elapsed_frames_ = 0u;
 
     std::array<SeatRuntime, kOnlineMaxActiveSeats> seats_{};
-    std::array<LocalInputHistorySlot, kOnlineMaxRedundantWindow * 2u> local_history_{};
+    std::array<LocalInputHistorySlot, kOnlineInputWindowCapacity> local_history_{};
     std::array<FrameInputSlot, kOnlineInputWindowCapacity> input_ring_{};
     std::array<ChecksumRecord, kOnlineChecksumRingCapacity> checksum_ring_{};
 
@@ -667,6 +846,7 @@ private:
     DesyncReport desync_report_{};
     bool has_pending_handoff_ = false;
     OnlineReconnectHandoffPayload pending_handoff_{};
+    OnlineSnapshotStreamAssembler snapshot_assembler_{};
 
     bool queue_packet(
         OnlinePacketType type,

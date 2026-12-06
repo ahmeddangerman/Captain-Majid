@@ -58,7 +58,7 @@ std::uint64_t read_u64_le(const std::uint8_t* src) noexcept {
 
 bool is_valid_packet_type(std::uint8_t raw) noexcept {
     return raw >= static_cast<std::uint8_t>(OnlinePacketType::room_invite_query) &&
-           raw <= static_cast<std::uint8_t>(OnlinePacketType::pong);
+           raw <= static_cast<std::uint8_t>(OnlinePacketType::snapshot_chunk);
 }
 
 bool is_valid_seat_or_unassigned(std::uint8_t raw) noexcept {
@@ -145,6 +145,9 @@ bool valid_room_config(const OnlineRoomConfig& config) noexcept {
         return false;
     }
     if (config.input_delay_frames > 8u || config.checksum_interval_frames == 0u) {
+        return false;
+    }
+    if (config.stage_id < kOnlineMinStageId || config.stage_id > kOnlineMaxStageId) {
         return false;
     }
     return true;
@@ -863,6 +866,257 @@ bool decode_ping_pong_payload(
     return true;
 }
 
+bool encode_snapshot_chunk_payload(
+    const OnlineSnapshotChunkPayload& payload,
+    std::uint8_t* out_bytes,
+    std::size_t capacity,
+    std::uint16_t& out_size) noexcept {
+    if (out_bytes == nullptr || payload.generation == 0u) {
+        return false;
+    }
+    if (payload.total_chunks == 0u || payload.total_chunks > kOnlineMaxSnapshotChunks ||
+        payload.chunk_index >= payload.total_chunks) {
+        return false;
+    }
+    if (payload.total_snapshot_bytes > kOnlineMaxStreamingSnapshotBytes ||
+        payload.chunk_bytes > kOnlineSnapshotChunkDataBytes) {
+        return false;
+    }
+    const std::size_t offset = static_cast<std::size_t>(payload.chunk_index) * kOnlineSnapshotChunkDataBytes;
+    if (offset + payload.chunk_bytes > payload.total_snapshot_bytes) {
+        return false;
+    }
+    if (payload.chunk_index + 1u < payload.total_chunks && payload.chunk_bytes != kOnlineSnapshotChunkDataBytes) {
+        return false;
+    }
+    if (payload.chunk_index + 1u == payload.total_chunks &&
+        offset + payload.chunk_bytes != payload.total_snapshot_bytes) {
+        return false;
+    }
+    if (!is_valid_seat_or_unassigned(static_cast<std::uint8_t>(payload.target_seat)) ||
+        payload.target_seat == OnlineSeat::unassigned ||
+        (payload.active_seat_mask & 0xF0u) != 0u) {
+        return false;
+    }
+    const std::size_t total_wire = 36u + static_cast<std::size_t>(payload.chunk_bytes);
+    if (capacity < total_wire) {
+        return false;
+    }
+
+    write_u32_le(out_bytes, payload.generation);
+    write_u32_le(out_bytes + 4u, payload.snapshot_frame);
+    write_u32_le(out_bytes + 8u, payload.total_snapshot_bytes);
+    write_u32_le(out_bytes + 12u, payload.full_snapshot_crc32);
+    write_u64_le(out_bytes + 16u, payload.full_state_checksum64);
+    write_u32_le(out_bytes + 24u, payload.chunk_crc32);
+    write_u16_le(out_bytes + 28u, payload.chunk_index);
+    write_u16_le(out_bytes + 30u, payload.total_chunks);
+    write_u16_le(out_bytes + 32u, payload.chunk_bytes);
+    out_bytes[34] = static_cast<std::uint8_t>(payload.target_seat);
+    out_bytes[35] = payload.active_seat_mask;
+    if (payload.chunk_bytes > 0u) {
+        std::memcpy(out_bytes + 36u, payload.data.data(), payload.chunk_bytes);
+    }
+    out_size = static_cast<std::uint16_t>(total_wire);
+    return true;
+}
+
+bool decode_snapshot_chunk_payload(
+    const std::uint8_t* bytes,
+    std::size_t size,
+    OnlineSnapshotChunkPayload& out_payload) noexcept {
+    if (bytes == nullptr || size < 36u) {
+        return false;
+    }
+
+    const std::uint32_t generation = read_u32_le(bytes);
+    const std::uint32_t snapshot_frame = read_u32_le(bytes + 4u);
+    const std::uint32_t total_snapshot_bytes = read_u32_le(bytes + 8u);
+    const std::uint32_t full_snapshot_crc32 = read_u32_le(bytes + 12u);
+    const std::uint64_t full_state_checksum64 = read_u64_le(bytes + 16u);
+    const std::uint32_t chunk_crc32 = read_u32_le(bytes + 24u);
+    const std::uint16_t chunk_index = read_u16_le(bytes + 28u);
+    const std::uint16_t total_chunks = read_u16_le(bytes + 30u);
+    const std::uint16_t chunk_bytes = read_u16_le(bytes + 32u);
+    const std::uint8_t raw_seat = bytes[34];
+    const std::uint8_t active_mask = bytes[35];
+
+    if (generation == 0u ||
+        total_chunks == 0u || total_chunks > kOnlineMaxSnapshotChunks ||
+        chunk_index >= total_chunks ||
+        total_snapshot_bytes > kOnlineMaxStreamingSnapshotBytes ||
+        chunk_bytes > kOnlineSnapshotChunkDataBytes) {
+        return false;
+    }
+    if (raw_seat > static_cast<std::uint8_t>(OnlineSeat::spectator) || (active_mask & 0xF0u) != 0u) {
+        return false;
+    }
+    if (size != 36u + static_cast<std::size_t>(chunk_bytes)) {
+        return false;
+    }
+    const std::size_t offset = static_cast<std::size_t>(chunk_index) * kOnlineSnapshotChunkDataBytes;
+    if (offset + chunk_bytes > total_snapshot_bytes) {
+        return false;
+    }
+    if (chunk_index + 1u < total_chunks && chunk_bytes != kOnlineSnapshotChunkDataBytes) {
+        return false;
+    }
+    if (chunk_index + 1u == total_chunks && offset + chunk_bytes != total_snapshot_bytes) {
+        return false;
+    }
+    if (compute_crc32(bytes + 36u, chunk_bytes) != chunk_crc32) {
+        return false;
+    }
+
+    OnlineSnapshotChunkPayload tmp{};
+    tmp.generation = generation;
+    tmp.snapshot_frame = snapshot_frame;
+    tmp.total_snapshot_bytes = total_snapshot_bytes;
+    tmp.full_snapshot_crc32 = full_snapshot_crc32;
+    tmp.full_state_checksum64 = full_state_checksum64;
+    tmp.chunk_crc32 = chunk_crc32;
+    tmp.chunk_index = chunk_index;
+    tmp.total_chunks = total_chunks;
+    tmp.chunk_bytes = chunk_bytes;
+    tmp.target_seat = static_cast<OnlineSeat>(raw_seat);
+    tmp.active_seat_mask = active_mask;
+    if (chunk_bytes > 0u) {
+        std::memcpy(tmp.data.data(), bytes + 36u, chunk_bytes);
+    }
+
+    out_payload = tmp;
+    return true;
+}
+
+void OnlineSnapshotStreamAssembler::reset() noexcept {
+    active_ = false;
+    complete_ = false;
+    generation_locked_ = false;
+    generation_ = 0u;
+    snapshot_frame_ = 0u;
+    total_snapshot_bytes_ = 0u;
+    full_snapshot_crc32_ = 0u;
+    full_state_checksum64_ = 0u;
+    total_chunks_ = 0u;
+    received_chunks_count_ = 0u;
+    received_mask_ = 0u;
+    target_seat_ = OnlineSeat::spectator;
+    active_seat_mask_ = 0u;
+    buffer_.fill(0u);
+}
+
+void OnlineSnapshotStreamAssembler::begin_expected_generation(std::uint32_t generation) noexcept {
+    reset();
+    if (generation != 0u) {
+        generation_locked_ = true;
+        generation_ = generation;
+    }
+}
+
+OnlineChunkStatus OnlineSnapshotStreamAssembler::push_chunk(const OnlineSnapshotChunkPayload& chunk) noexcept {
+    if (complete_) {
+        return OnlineChunkStatus::already_complete;
+    }
+    if (chunk.generation == 0u ||
+        chunk.total_chunks == 0u || chunk.total_chunks > kOnlineMaxSnapshotChunks ||
+        chunk.chunk_index >= chunk.total_chunks ||
+        chunk.total_snapshot_bytes > kOnlineMaxStreamingSnapshotBytes ||
+        chunk.chunk_bytes > kOnlineSnapshotChunkDataBytes) {
+        return OnlineChunkStatus::invalid_chunk;
+    }
+    if (static_cast<std::uint8_t>(chunk.target_seat) > static_cast<std::uint8_t>(OnlineSeat::spectator) ||
+        (chunk.active_seat_mask & 0xF0u) != 0u) {
+        return OnlineChunkStatus::invalid_chunk;
+    }
+    const std::size_t offset = static_cast<std::size_t>(chunk.chunk_index) * kOnlineSnapshotChunkDataBytes;
+    if (offset + chunk.chunk_bytes > chunk.total_snapshot_bytes) {
+        return OnlineChunkStatus::length_mismatch;
+    }
+    if (chunk.chunk_index + 1u < chunk.total_chunks && chunk.chunk_bytes != kOnlineSnapshotChunkDataBytes) {
+        return OnlineChunkStatus::length_mismatch;
+    }
+    if (chunk.chunk_index + 1u == chunk.total_chunks && offset + chunk.chunk_bytes != chunk.total_snapshot_bytes) {
+        return OnlineChunkStatus::length_mismatch;
+    }
+    if (compute_crc32(chunk.data.data(), chunk.chunk_bytes) != chunk.chunk_crc32) {
+        return OnlineChunkStatus::crc_mismatch;
+    }
+    if (generation_locked_ && chunk.generation != generation_) {
+        return OnlineChunkStatus::generation_mismatch;
+    }
+
+    if (active_) {
+        if (chunk.generation != generation_) {
+            return OnlineChunkStatus::generation_mismatch;
+        }
+        if (chunk.snapshot_frame != snapshot_frame_ ||
+            chunk.total_snapshot_bytes != total_snapshot_bytes_ ||
+            chunk.total_chunks != total_chunks_ ||
+            chunk.full_snapshot_crc32 != full_snapshot_crc32_ ||
+            chunk.full_state_checksum64 != full_state_checksum64_ ||
+            chunk.target_seat != target_seat_ ||
+            chunk.active_seat_mask != active_seat_mask_) {
+            return OnlineChunkStatus::invalid_chunk;
+        }
+    }
+
+    const std::uint32_t bit = 1u << chunk.chunk_index;
+    if (active_ && (received_mask_ & bit) != 0u) {
+        if (chunk.chunk_bytes > 0u &&
+            std::memcmp(buffer_.data() + offset, chunk.data.data(), chunk.chunk_bytes) != 0) {
+            return OnlineChunkStatus::crc_mismatch;
+        }
+        return OnlineChunkStatus::duplicate_ignored;
+    }
+
+    const bool was_active = active_;
+    if (!was_active) {
+        active_ = true;
+        generation_ = chunk.generation;
+        snapshot_frame_ = chunk.snapshot_frame;
+        total_snapshot_bytes_ = chunk.total_snapshot_bytes;
+        full_snapshot_crc32_ = chunk.full_snapshot_crc32;
+        full_state_checksum64_ = chunk.full_state_checksum64;
+        total_chunks_ = chunk.total_chunks;
+        target_seat_ = chunk.target_seat;
+        active_seat_mask_ = chunk.active_seat_mask;
+    }
+
+    if (chunk.chunk_bytes > 0u) {
+        std::memcpy(buffer_.data() + offset, chunk.data.data(), chunk.chunk_bytes);
+    }
+    received_mask_ |= bit;
+    ++received_chunks_count_;
+
+    if (received_chunks_count_ == total_chunks_) {
+        if (compute_crc32(buffer_.data(), total_snapshot_bytes_) != full_snapshot_crc32_) {
+            // Roll back this final chunk atomically without declaring completion.
+            if (chunk.chunk_bytes > 0u) {
+                std::memset(buffer_.data() + offset, 0, chunk.chunk_bytes);
+            }
+            received_mask_ &= ~bit;
+            --received_chunks_count_;
+            if (!was_active) {
+                active_ = false;
+                if (!generation_locked_) {
+                    generation_ = 0u;
+                }
+                snapshot_frame_ = 0u;
+                total_snapshot_bytes_ = 0u;
+                full_snapshot_crc32_ = 0u;
+                full_state_checksum64_ = 0u;
+                total_chunks_ = 0u;
+                target_seat_ = OnlineSeat::spectator;
+                active_seat_mask_ = 0u;
+            }
+            return OnlineChunkStatus::crc_mismatch;
+        }
+        complete_ = true;
+        return OnlineChunkStatus::completed;
+    }
+    return OnlineChunkStatus::accepted;
+}
+
 OnlineRoomDirectory::OnlineRoomDirectory(std::uint64_t seed, std::uint16_t invite_salt) noexcept
     : prng_state_(seed == 0u ? 0x434D4A32ULL : seed), invite_salt_(invite_salt) {}
 
@@ -884,7 +1138,20 @@ OnlineRoomRejectReason OnlineRoomDirectory::create_invited_room(
     std::uint64_t host_uid,
     std::string_view host_tag,
     OnlineRoomState& out_room) noexcept {
+    return create_invited_room_at(config, host_uid, host_tag, 0u, 0u, out_room);
+}
+
+OnlineRoomRejectReason OnlineRoomDirectory::create_invited_room_at(
+    const OnlineRoomConfig& config,
+    std::uint64_t host_uid,
+    std::string_view host_tag,
+    std::uint64_t invite_expire_frame,
+    std::uint64_t now_frame,
+    OnlineRoomState& out_room) noexcept {
     if (!valid_room_config(config) || host_uid == 0u) {
+        return OnlineRoomRejectReason::invalid_config;
+    }
+    if (invite_expire_frame != 0u && invite_expire_frame <= now_frame) {
         return OnlineRoomRejectReason::invalid_config;
     }
 
@@ -926,8 +1193,12 @@ OnlineRoomRejectReason OnlineRoomDirectory::create_invited_room(
     created.started = false;
     created.participant_count = 1u;
     created.active_seat_mask = 0x01u;
+    created.lobby_state = OnlineLobbyState::waiting;
     created.room_token = chosen_token;
+    created.rematch_count = 0u;
     created.session_id = (static_cast<std::uint64_t>(next_u32()) << 32u) | static_cast<std::uint64_t>(next_session_id_++);
+    created.host_uid = host_uid;
+    created.invite_expire_frame = invite_expire_frame;
     created.invite_code = encode_invite_code(chosen_token, invite_salt_);
     created.config = config;
     if (created.config.rng_seed == 0u) {
@@ -946,13 +1217,18 @@ OnlineRoomRejectReason OnlineRoomDirectory::create_invited_room(
     return OnlineRoomRejectReason::none;
 }
 
-const OnlineRoomState* OnlineRoomDirectory::lookup_room_by_code(std::string_view code) const noexcept {
+const OnlineRoomState* OnlineRoomDirectory::lookup_room_by_code(
+    std::string_view code,
+    std::uint64_t now_frame) const noexcept {
     OnlineInviteValidation val{};
     if (!validate_invite_code(code, val, invite_salt_)) {
         return nullptr;
     }
     for (const auto& room : rooms_) {
         if (room.active && room.room_token == val.room_token) {
+            if (room.invite_expire_frame != 0u && now_frame >= room.invite_expire_frame) {
+                return nullptr;
+            }
             return &room;
         }
     }
@@ -968,6 +1244,77 @@ const OnlineRoomState* OnlineRoomDirectory::lookup_room_by_session(std::uint64_t
     return nullptr;
 }
 
+bool OnlineRoomDirectory::is_rate_limited(std::uint64_t source_uid, std::uint64_t now_frame) const noexcept {
+    for (const auto& entry : rate_limits_) {
+        if (entry.occupied && entry.source_uid == source_uid) {
+            return entry.cooldown_until_frame > now_frame;
+        }
+    }
+    return false;
+}
+
+void OnlineRoomDirectory::record_malformed_join(std::uint64_t source_uid, std::uint64_t now_frame) noexcept {
+    std::size_t chosen = rate_limits_.size();
+    std::size_t free_idx = rate_limits_.size();
+    std::size_t oldest_idx = 0u;
+    for (std::size_t i = 0u; i < rate_limits_.size(); ++i) {
+        const JoinRateLimitEntry& entry = rate_limits_[i];
+        if (entry.occupied && entry.source_uid == source_uid) {
+            chosen = i;
+            break;
+        }
+        if (!entry.occupied && free_idx == rate_limits_.size()) {
+            free_idx = i;
+        }
+        if (entry.last_fail_frame < rate_limits_[oldest_idx].last_fail_frame) {
+            oldest_idx = i;
+        }
+    }
+    if (chosen == rate_limits_.size()) {
+        chosen = (free_idx < rate_limits_.size()) ? free_idx : oldest_idx;
+    }
+    if (chosen >= rate_limits_.size()) {
+        chosen = 0u;
+    }
+    JoinRateLimitEntry& slot = rate_limits_[chosen];
+    if (!slot.occupied || slot.source_uid != source_uid || (now_frame > slot.last_fail_frame + 120u)) {
+        slot.occupied = true;
+        slot.source_uid = source_uid;
+        slot.fail_count = 1u;
+        slot.last_fail_frame = now_frame;
+        slot.cooldown_until_frame = 0u;
+        return;
+    }
+    slot.last_fail_frame = now_frame;
+    ++slot.fail_count;
+    if (slot.fail_count >= 3u) {
+        slot.cooldown_until_frame = now_frame + 60u;
+    }
+}
+
+void OnlineRoomDirectory::clear_rate_limit(std::uint64_t source_uid) noexcept {
+    for (auto& entry : rate_limits_) {
+        if (entry.occupied && entry.source_uid == source_uid) {
+            entry = JoinRateLimitEntry{};
+            return;
+        }
+    }
+}
+
+void OnlineRoomDirectory::refresh_lobby_ready_state(OnlineRoomState& room) noexcept {
+    if (room.lobby_state != OnlineLobbyState::waiting &&
+        room.lobby_state != OnlineLobbyState::ready_check) {
+        return;
+    }
+    std::uint8_t active_players = 0u;
+    for (std::size_t i = 0u; i < room.participant_count; ++i) {
+        if (is_active_player_seat(room.participants[i].seat)) {
+            ++active_players;
+        }
+    }
+    room.lobby_state = (active_players >= 2u) ? OnlineLobbyState::ready_check : OnlineLobbyState::waiting;
+}
+
 OnlineRoomRejectReason OnlineRoomDirectory::join_room_by_code(
     std::string_view code,
     std::uint64_t player_uid,
@@ -976,13 +1323,19 @@ OnlineRoomRejectReason OnlineRoomDirectory::join_room_by_code(
     OnlineMatchMode client_mode,
     std::uint32_t client_ruleset_crc32,
     OnlineSeat& out_assigned_seat,
-    OnlineRoomState& out_room) noexcept {
+    OnlineRoomState& out_room,
+    std::uint64_t now_frame) noexcept {
+    if (is_rate_limited(player_uid, now_frame)) {
+        return OnlineRoomRejectReason::rate_limited;
+    }
     if (player_uid == 0u) {
+        record_malformed_join(player_uid, now_frame);
         return OnlineRoomRejectReason::invalid_config;
     }
 
     OnlineInviteValidation val{};
     if (!validate_invite_code(code, val, invite_salt_)) {
+        record_malformed_join(player_uid, now_frame);
         return OnlineRoomRejectReason::invalid_invite_code;
     }
 
@@ -994,25 +1347,39 @@ OnlineRoomRejectReason OnlineRoomDirectory::join_room_by_code(
         }
     }
     if (room == nullptr) {
+        record_malformed_join(player_uid, now_frame);
         return OnlineRoomRejectReason::room_not_found;
     }
-    if (room->started) {
+    if (room->invite_expire_frame != 0u && now_frame >= room->invite_expire_frame) {
+        record_malformed_join(player_uid, now_frame);
+        return OnlineRoomRejectReason::invite_expired;
+    }
+    if (room->started || room->lobby_state == OnlineLobbyState::in_match) {
+        record_malformed_join(player_uid, now_frame);
         return OnlineRoomRejectReason::match_already_started;
     }
+    if (room->lobby_state == OnlineLobbyState::rules_locked && requested_seat != OnlineSeat::spectator) {
+        record_malformed_join(player_uid, now_frame);
+        return OnlineRoomRejectReason::invalid_lobby_state;
+    }
     if (client_mode != room->config.mode) {
+        record_malformed_join(player_uid, now_frame);
         return OnlineRoomRejectReason::mode_mismatch;
     }
     if (client_ruleset_crc32 != room->config.ruleset_crc32) {
+        record_malformed_join(player_uid, now_frame);
         return OnlineRoomRejectReason::ruleset_mismatch;
     }
 
     for (std::size_t i = 0u; i < room->participant_count; ++i) {
         if (room->participants[i].player_uid == player_uid) {
+            record_malformed_join(player_uid, now_frame);
             return OnlineRoomRejectReason::duplicate_player;
         }
     }
 
     if (room->participant_count >= kOnlineMaxRoomParticipants) {
+        record_malformed_join(player_uid, now_frame);
         return OnlineRoomRejectReason::room_full;
     }
 
@@ -1025,6 +1392,7 @@ OnlineRoomRejectReason OnlineRoomDirectory::join_room_by_code(
             }
         }
         if (spec_count >= room->config.spectator_cap) {
+            record_malformed_join(player_uid, now_frame);
             return OnlineRoomRejectReason::spectators_full;
         }
         assigned = OnlineSeat::spectator;
@@ -1036,14 +1404,17 @@ OnlineRoomRejectReason OnlineRoomDirectory::join_room_by_code(
             }
         }
         if (assigned == OnlineSeat::unassigned) {
+            record_malformed_join(player_uid, now_frame);
             return OnlineRoomRejectReason::room_full;
         }
     } else {
         const std::uint8_t idx = seat_to_index(requested_seat);
         if (idx >= room->config.participant_cap) {
+            record_malformed_join(player_uid, now_frame);
             return OnlineRoomRejectReason::invalid_config;
         }
         if ((room->active_seat_mask & static_cast<std::uint8_t>(1u << idx)) != 0u) {
+            record_malformed_join(player_uid, now_frame);
             return OnlineRoomRejectReason::seat_taken;
         }
         assigned = requested_seat;
@@ -1053,7 +1424,7 @@ OnlineRoomRejectReason OnlineRoomDirectory::join_room_by_code(
     slot.seat = assigned;
     slot.team = default_team_for_seat(assigned);
     slot.state = OnlineSeatConnectionState::connected;
-    slot.ready = 1u;
+    slot.ready = (assigned == OnlineSeat::spectator) ? 1u : 0u;
     slot.player_uid = player_uid;
     slot.player_tag = make_fixed_tag(player_tag);
     ++room->participant_count;
@@ -1062,8 +1433,180 @@ OnlineRoomRejectReason OnlineRoomDirectory::join_room_by_code(
         const std::uint8_t idx = seat_to_index(assigned);
         room->active_seat_mask = static_cast<std::uint8_t>(room->active_seat_mask | static_cast<std::uint8_t>(1u << idx));
     }
+    refresh_lobby_ready_state(*room);
+    clear_rate_limit(player_uid);
 
     out_assigned_seat = assigned;
+    out_room = *room;
+    return OnlineRoomRejectReason::none;
+}
+
+OnlineRoomRejectReason OnlineRoomDirectory::set_participant_ready(
+    std::uint64_t session_id,
+    std::uint64_t player_uid,
+    bool ready,
+    OnlineRoomState& out_room) noexcept {
+    OnlineRoomState* room = find_room_mut(session_id);
+    if (room == nullptr) {
+        return OnlineRoomRejectReason::room_not_found;
+    }
+    if (room->lobby_state != OnlineLobbyState::waiting &&
+        room->lobby_state != OnlineLobbyState::ready_check &&
+        room->lobby_state != OnlineLobbyState::post_match_rematch) {
+        return OnlineRoomRejectReason::invalid_lobby_state;
+    }
+    for (std::size_t i = 0u; i < room->participant_count; ++i) {
+        if (room->participants[i].player_uid == player_uid) {
+            room->participants[i].ready = ready ? 1u : 0u;
+            refresh_lobby_ready_state(*room);
+            out_room = *room;
+            return OnlineRoomRejectReason::none;
+        }
+    }
+    return OnlineRoomRejectReason::invalid_config;
+}
+
+OnlineRoomRejectReason OnlineRoomDirectory::negotiate_rules(
+    std::uint64_t session_id,
+    std::uint64_t caller_uid,
+    std::uint8_t stage_id,
+    OnlineMatchMode mode,
+    std::uint32_t ruleset_crc32,
+    OnlineRoomState& out_room) noexcept {
+    OnlineRoomState* room = find_room_mut(session_id);
+    if (room == nullptr) {
+        return OnlineRoomRejectReason::room_not_found;
+    }
+    if (caller_uid != room->host_uid) {
+        return OnlineRoomRejectReason::not_host;
+    }
+    if (room->lobby_state != OnlineLobbyState::waiting &&
+        room->lobby_state != OnlineLobbyState::ready_check) {
+        return OnlineRoomRejectReason::invalid_lobby_state;
+    }
+    if (stage_id < kOnlineMinStageId || stage_id > kOnlineMaxStageId) {
+        return OnlineRoomRejectReason::invalid_stage;
+    }
+    room->config.stage_id = stage_id;
+    room->config.mode = mode;
+    room->config.ruleset_crc32 = ruleset_crc32;
+    for (std::size_t i = 0u; i < room->participant_count; ++i) {
+        if (room->participants[i].player_uid != room->host_uid &&
+            is_active_player_seat(room->participants[i].seat)) {
+            room->participants[i].ready = 0u;
+        }
+    }
+    refresh_lobby_ready_state(*room);
+    out_room = *room;
+    return OnlineRoomRejectReason::none;
+}
+
+OnlineRoomRejectReason OnlineRoomDirectory::lock_rules(
+    std::uint64_t session_id,
+    std::uint64_t caller_uid,
+    OnlineRoomState& out_room) noexcept {
+    OnlineRoomState* room = find_room_mut(session_id);
+    if (room == nullptr) {
+        return OnlineRoomRejectReason::room_not_found;
+    }
+    if (caller_uid != room->host_uid) {
+        return OnlineRoomRejectReason::not_host;
+    }
+    if (room->lobby_state != OnlineLobbyState::waiting &&
+        room->lobby_state != OnlineLobbyState::ready_check) {
+        return OnlineRoomRejectReason::invalid_lobby_state;
+    }
+    std::uint8_t active_players = 0u;
+    for (std::size_t i = 0u; i < room->participant_count; ++i) {
+        if (is_active_player_seat(room->participants[i].seat)) {
+            ++active_players;
+            if (room->participants[i].ready == 0u) {
+                return OnlineRoomRejectReason::not_all_ready;
+            }
+        }
+    }
+    if (active_players < 2u) {
+        return OnlineRoomRejectReason::not_all_ready;
+    }
+    room->lobby_state = OnlineLobbyState::rules_locked;
+    out_room = *room;
+    return OnlineRoomRejectReason::none;
+}
+
+OnlineRoomRejectReason OnlineRoomDirectory::start_match(
+    std::uint64_t session_id,
+    std::uint64_t caller_uid,
+    OnlineRoomState& out_room) noexcept {
+    OnlineRoomState* room = find_room_mut(session_id);
+    if (room == nullptr) {
+        return OnlineRoomRejectReason::room_not_found;
+    }
+    if (caller_uid != room->host_uid) {
+        return OnlineRoomRejectReason::not_host;
+    }
+    if (room->lobby_state != OnlineLobbyState::rules_locked) {
+        return OnlineRoomRejectReason::invalid_lobby_state;
+    }
+    room->started = true;
+    room->lobby_state = OnlineLobbyState::in_match;
+    out_room = *room;
+    return OnlineRoomRejectReason::none;
+}
+
+OnlineRoomRejectReason OnlineRoomDirectory::finish_match_to_rematch(
+    std::uint64_t session_id,
+    std::uint64_t caller_uid,
+    OnlineRoomState& out_room) noexcept {
+    OnlineRoomState* room = find_room_mut(session_id);
+    if (room == nullptr) {
+        return OnlineRoomRejectReason::room_not_found;
+    }
+    if (caller_uid != room->host_uid) {
+        return OnlineRoomRejectReason::not_host;
+    }
+    if (room->lobby_state != OnlineLobbyState::in_match) {
+        return OnlineRoomRejectReason::invalid_lobby_state;
+    }
+    room->started = false;
+    room->lobby_state = OnlineLobbyState::post_match_rematch;
+    for (std::size_t i = 0u; i < room->participant_count; ++i) {
+        if (is_active_player_seat(room->participants[i].seat)) {
+            room->participants[i].ready = 0u;
+        }
+    }
+    out_room = *room;
+    return OnlineRoomRejectReason::none;
+}
+
+OnlineRoomRejectReason OnlineRoomDirectory::advance_rematch_to_lobby(
+    std::uint64_t session_id,
+    std::uint64_t caller_uid,
+    OnlineRoomState& out_room) noexcept {
+    OnlineRoomState* room = find_room_mut(session_id);
+    if (room == nullptr) {
+        return OnlineRoomRejectReason::room_not_found;
+    }
+    if (caller_uid != room->host_uid) {
+        return OnlineRoomRejectReason::not_host;
+    }
+    if (room->lobby_state != OnlineLobbyState::post_match_rematch) {
+        return OnlineRoomRejectReason::invalid_lobby_state;
+    }
+    std::uint8_t active_players = 0u;
+    for (std::size_t i = 0u; i < room->participant_count; ++i) {
+        if (is_active_player_seat(room->participants[i].seat)) {
+            ++active_players;
+            if (room->participants[i].ready == 0u) {
+                return OnlineRoomRejectReason::not_all_ready;
+            }
+        }
+    }
+    if (active_players < 2u) {
+        return OnlineRoomRejectReason::not_all_ready;
+    }
+    ++room->rematch_count;
+    room->config.rng_seed = next_u32();
+    room->lobby_state = OnlineLobbyState::ready_check;
     out_room = *room;
     return OnlineRoomRejectReason::none;
 }
@@ -1556,6 +2099,72 @@ bool OnlineLockstepSession::emit_redundant_keepalive() noexcept {
     return queue_packet(OnlinePacketType::redundant_input, 0u, encoded, encoded_size);
 }
 
+bool OnlineLockstepSession::emit_recovery_for_lagging_peers() noexcept {
+    if (!initialized_ || config_.local_seat == OnlineSeat::spectator || next_local_input_frame_ == 0u) {
+        return false;
+    }
+    if (phase_ == OnlineSessionPhase::desynced || phase_ == OnlineSessionPhase::ended) {
+        return false;
+    }
+    const std::uint8_t local_idx = seat_to_index(config_.local_seat);
+    if (local_idx >= kOnlineMaxActiveSeats ||
+        seats_[local_idx].state != OnlineSeatConnectionState::connected) {
+        return false;
+    }
+
+    std::uint32_t min_peer_ack = next_local_input_frame_;
+    bool found_peer = false;
+    for (std::uint8_t i = 0u; i < kOnlineMaxActiveSeats; ++i) {
+        if (i == local_idx || (config_.active_seat_mask & static_cast<std::uint8_t>(1u << i)) == 0u) {
+            continue;
+        }
+        if (seats_[i].state == OnlineSeatConnectionState::connected) {
+            if (!found_peer || seats_[i].last_ack_frame < min_peer_ack) {
+                min_peer_ack = seats_[i].last_ack_frame;
+                found_peer = true;
+            }
+        }
+    }
+    if (!found_peer || min_peer_ack + config_.redundant_window >= next_local_input_frame_) {
+        return false;
+    }
+
+    const std::uint32_t max_sent = next_local_input_frame_ - 1u;
+    const std::uint32_t window_top = std::min<std::uint32_t>(
+        max_sent,
+        min_peer_ack + static_cast<std::uint32_t>(config_.redundant_window) - 1u);
+
+    OnlineRedundantInputPayload redundant{};
+    redundant.latest_frame = window_top;
+    redundant.ack_confirmed_frame = confirmed_frame_;
+    redundant.sender_seat = config_.local_seat;
+
+    const std::uint8_t desired = static_cast<std::uint8_t>(
+        std::min<std::uint32_t>(config_.redundant_window, window_top + 1u));
+    std::uint8_t actual_count = 0u;
+    for (std::uint8_t i = 0u; i < desired; ++i) {
+        const std::uint32_t f = window_top - i;
+        const LocalInputHistorySlot& hslot = local_history_[f % local_history_.size()];
+        if (hslot.valid && hslot.frame == f) {
+            redundant.samples[i] = hslot.buttons;
+            actual_count = static_cast<std::uint8_t>(i + 1u);
+        } else {
+            break;
+        }
+    }
+    if (actual_count == 0u) {
+        return false;
+    }
+    redundant.sample_count = actual_count;
+
+    std::uint8_t encoded[32]{};
+    std::uint16_t encoded_size = 0u;
+    if (!encode_redundant_input_payload(redundant, encoded, sizeof(encoded), encoded_size)) {
+        return false;
+    }
+    return queue_packet(OnlinePacketType::redundant_input, 0u, encoded, encoded_size);
+}
+
 bool OnlineLockstepSession::submit_seat_input_for_frame(
     std::uint32_t frame,
     OnlineSeat seat,
@@ -1813,6 +2422,44 @@ OnlineWireStatus OnlineLockstepSession::receive_wire_bytes(
             next_local_input_frame_ = ho.resume_frame + config_.input_delay_frames;
             reset_input_window_from(ho.resume_frame);
             refresh_phase();
+            return OnlineWireStatus::ok;
+        }
+
+        case OnlinePacketType::snapshot_chunk: {
+            OnlineSnapshotChunkPayload chunk{};
+            if (!decode_snapshot_chunk_payload(pkt.payload.data(), pkt.header.payload_size, chunk)) {
+                return OnlineWireStatus::malformed_payload;
+            }
+            if (chunk.active_seat_mask != config_.active_seat_mask) {
+                return OnlineWireStatus::malformed_payload;
+            }
+            if (chunk.target_seat != config_.local_seat) {
+                return OnlineWireStatus::ok;
+            }
+            const OnlineChunkStatus st = snapshot_assembler_.push_chunk(chunk);
+            if (st == OnlineChunkStatus::crc_mismatch) {
+                return OnlineWireStatus::crc32_mismatch;
+            }
+            if (st == OnlineChunkStatus::invalid_chunk ||
+                st == OnlineChunkStatus::generation_mismatch ||
+                st == OnlineChunkStatus::length_mismatch) {
+                return OnlineWireStatus::malformed_payload;
+            }
+            if (st == OnlineChunkStatus::completed) {
+                const std::uint8_t seat_idx = seat_to_index(chunk.target_seat);
+                if (seat_idx < kOnlineMaxActiveSeats) {
+                    seats_[seat_idx].state = OnlineSeatConnectionState::connected;
+                    seats_[seat_idx].reconnect_token = 0u;
+                }
+                confirmed_frame_ = chunk.snapshot_frame;
+                if (chunk.target_seat == OnlineSeat::spectator) {
+                    input_ring_.fill(FrameInputSlot{});
+                } else {
+                    next_local_input_frame_ = chunk.snapshot_frame + config_.input_delay_frames;
+                    reset_input_window_from(chunk.snapshot_frame);
+                }
+                refresh_phase();
+            }
             return OnlineWireStatus::ok;
         }
 
@@ -2150,6 +2797,88 @@ bool OnlineLockstepSession::consume_pending_handoff(OnlineReconnectHandoffPayloa
     out_handoff = pending_handoff_;
     has_pending_handoff_ = false;
     return true;
+}
+
+std::uint16_t OnlineLockstepSession::snapshot_chunk_count(std::uint32_t snapshot_size) noexcept {
+    if (snapshot_size == 0u) {
+        return 1u;
+    }
+    if (snapshot_size > kOnlineMaxStreamingSnapshotBytes) {
+        return 0u;
+    }
+    return static_cast<std::uint16_t>(
+        (snapshot_size + static_cast<std::uint32_t>(kOnlineSnapshotChunkDataBytes) - 1u) /
+        static_cast<std::uint32_t>(kOnlineSnapshotChunkDataBytes));
+}
+
+bool OnlineLockstepSession::build_snapshot_chunk_packet(
+    OnlineSeat target_seat,
+    std::uint32_t generation,
+    std::uint32_t snapshot_frame,
+    const std::uint8_t* snapshot_bytes,
+    std::uint32_t snapshot_size,
+    std::uint64_t state_checksum64,
+    std::uint16_t chunk_index,
+    OnlineWireFrame& out_frame) noexcept {
+    if (!initialized_ || generation == 0u || snapshot_size > kOnlineMaxStreamingSnapshotBytes) {
+        return false;
+    }
+    if (snapshot_size > 0u && snapshot_bytes == nullptr) {
+        return false;
+    }
+    if (static_cast<std::uint8_t>(target_seat) > static_cast<std::uint8_t>(OnlineSeat::spectator)) {
+        return false;
+    }
+    const std::uint16_t total_chunks = snapshot_chunk_count(snapshot_size);
+    if (total_chunks == 0u || chunk_index >= total_chunks) {
+        return false;
+    }
+
+    const std::size_t offset = static_cast<std::size_t>(chunk_index) * kOnlineSnapshotChunkDataBytes;
+    const std::uint16_t chunk_bytes = (snapshot_size == 0u)
+                                          ? 0u
+                                          : static_cast<std::uint16_t>(std::min<std::size_t>(
+                                                kOnlineSnapshotChunkDataBytes,
+                                                static_cast<std::size_t>(snapshot_size) - offset));
+
+    OnlineSnapshotChunkPayload chunk{};
+    chunk.generation = generation;
+    chunk.snapshot_frame = snapshot_frame;
+    chunk.total_snapshot_bytes = snapshot_size;
+    chunk.full_snapshot_crc32 = compute_crc32(snapshot_bytes, snapshot_size);
+    chunk.full_state_checksum64 = state_checksum64;
+    chunk.chunk_index = chunk_index;
+    chunk.total_chunks = total_chunks;
+    chunk.chunk_bytes = chunk_bytes;
+    chunk.target_seat = target_seat;
+    chunk.active_seat_mask = config_.active_seat_mask;
+    if (chunk_bytes > 0u) {
+        std::memcpy(chunk.data.data(), snapshot_bytes + offset, chunk_bytes);
+    }
+    chunk.chunk_crc32 = compute_crc32(chunk.data.data(), chunk_bytes);
+
+    std::array<std::uint8_t, 320> encoded{};
+    std::uint16_t encoded_size = 0u;
+    if (!encode_snapshot_chunk_payload(chunk, encoded.data(), encoded.size(), encoded_size)) {
+        return false;
+    }
+    return encode_wire_packet(
+        OnlinePacketType::snapshot_chunk,
+        0u,
+        config_.local_seat,
+        config_.session_id,
+        next_sequence_++,
+        encoded.data(),
+        encoded_size,
+        out_frame);
+}
+
+void OnlineLockstepSession::reset_snapshot_assembler(std::uint32_t expected_generation) noexcept {
+    if (expected_generation == 0u) {
+        snapshot_assembler_.reset();
+    } else {
+        snapshot_assembler_.begin_expected_generation(expected_generation);
+    }
 }
 
 OnlineSeatConnectionState OnlineLockstepSession::seat_state(OnlineSeat seat) const noexcept {

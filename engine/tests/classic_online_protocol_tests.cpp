@@ -873,6 +873,480 @@ void test_zero_heap_allocations_hot_path() {
     CHECK(sim0.checksum64() == sim1.checksum64());
 }
 
+void test_lobby_state_machine_and_rules_negotiation() {
+    auto dir = std::make_unique<OnlineRoomDirectory>(0x2468ULL, std::uint16_t{0x1A2Bu});
+    OnlineRoomConfig cfg{};
+    cfg.mode = OnlineMatchMode::classic_original;
+    cfg.participant_cap = 2u;
+    cfg.spectator_cap = 1u;
+    cfg.stage_id = 1u;
+    cfg.ruleset_crc32 = 0x10101010u;
+
+    OnlineRoomState room{};
+    CHECK(dir->create_invited_room_at(cfg, 100u, "Host", 500u, 10u, room) == OnlineRoomRejectReason::none);
+    CHECK(room.lobby_state == OnlineLobbyState::waiting);
+    CHECK(room.host_uid == 100u);
+    CHECK(room.invite_expire_frame == 500u);
+
+    // Invite expiry check.
+    CHECK(dir->lookup_room_by_code(room.invite_code.text.data(), 499u) != nullptr);
+    CHECK(dir->lookup_room_by_code(room.invite_code.text.data(), 500u) == nullptr);
+
+    OnlineSeat assigned = OnlineSeat::unassigned;
+    CHECK(dir->join_room_by_code(
+              room.invite_code.text.data(),
+              999u,
+              "Late",
+              OnlineSeat::guest,
+              OnlineMatchMode::classic_original,
+              0x10101010u,
+              assigned,
+              room,
+              500u) == OnlineRoomRejectReason::invite_expired);
+
+    // Repeated malformed-join rate limiting (3 bad attempts trigger cooldown, lifted after cooldown).
+    for (std::uint64_t t = 10u; t < 13u; ++t) {
+        CHECK(dir->join_room_by_code(
+                  "BADCOD", 777u, "Spammer", OnlineSeat::guest,
+                  OnlineMatchMode::classic_original, 0x10101010u, assigned, room, t) ==
+              OnlineRoomRejectReason::invalid_invite_code);
+    }
+    // 4th attempt during cooldown is rate_limited even with valid invite code & rules.
+    CHECK(dir->join_room_by_code(
+              room.invite_code.text.data(), 777u, "Spammer", OnlineSeat::guest,
+              OnlineMatchMode::classic_original, 0x10101010u, assigned, room, 15u) ==
+          OnlineRoomRejectReason::rate_limited);
+    // After cooldown expires (12 + 60 = 72), valid join succeeds.
+    CHECK(dir->join_room_by_code(
+              room.invite_code.text.data(), 777u, "Guest777", OnlineSeat::guest,
+              OnlineMatchMode::classic_original, 0x10101010u, assigned, room, 75u) ==
+          OnlineRoomRejectReason::none);
+    CHECK(assigned == OnlineSeat::guest);
+    CHECK(room.lobby_state == OnlineLobbyState::ready_check);
+
+    // Non-host cannot negotiate/lock/start/rematch.
+    CHECK(dir->negotiate_rules(
+              room.session_id, 777u, 15u, OnlineMatchMode::rebirth_fx, 0x20202020u, room) ==
+          OnlineRoomRejectReason::not_host);
+    CHECK(dir->lock_rules(room.session_id, 777u, room) == OnlineRoomRejectReason::not_host);
+    CHECK(dir->start_match(room.session_id, 777u, room) == OnlineRoomRejectReason::not_host);
+
+    // Invalid stage rejected.
+    CHECK(dir->negotiate_rules(
+              room.session_id, 100u, 0u, OnlineMatchMode::rebirth_fx, 0x20202020u, room) ==
+          OnlineRoomRejectReason::invalid_stage);
+    CHECK(dir->negotiate_rules(
+              room.session_id, 100u, 35u, OnlineMatchMode::rebirth_fx, 0x20202020u, room) ==
+          OnlineRoomRejectReason::invalid_stage);
+
+    // Ready check -> rule change clears guest ready -> re-ready -> lock -> start -> rematch.
+    CHECK(dir->set_participant_ready(room.session_id, 777u, true, room) == OnlineRoomRejectReason::none);
+    CHECK(dir->negotiate_rules(
+              room.session_id, 100u, 34u, OnlineMatchMode::rebirth_fx, 0x20202020u, room) ==
+          OnlineRoomRejectReason::none);
+    CHECK(room.config.stage_id == 34u);
+    CHECK(room.config.mode == OnlineMatchMode::rebirth_fx);
+    CHECK(dir->lock_rules(room.session_id, 100u, room) == OnlineRoomRejectReason::not_all_ready);
+
+    CHECK(dir->set_participant_ready(room.session_id, 777u, true, room) == OnlineRoomRejectReason::none);
+    CHECK(dir->lock_rules(room.session_id, 100u, room) == OnlineRoomRejectReason::none);
+    CHECK(room.lobby_state == OnlineLobbyState::rules_locked);
+    CHECK(dir->negotiate_rules(
+              room.session_id, 100u, 10u, OnlineMatchMode::classic_original, 0x10101010u, room) ==
+          OnlineRoomRejectReason::invalid_lobby_state);
+
+    CHECK(dir->start_match(room.session_id, 100u, room) == OnlineRoomRejectReason::none);
+    CHECK(room.lobby_state == OnlineLobbyState::in_match);
+    CHECK(room.started);
+
+    CHECK(dir->finish_match_to_rematch(room.session_id, 100u, room) == OnlineRoomRejectReason::none);
+    CHECK(room.lobby_state == OnlineLobbyState::post_match_rematch);
+    CHECK(!room.started);
+    CHECK(dir->advance_rematch_to_lobby(room.session_id, 100u, room) == OnlineRoomRejectReason::not_all_ready);
+
+    CHECK(dir->set_participant_ready(room.session_id, 100u, true, room) == OnlineRoomRejectReason::none);
+    CHECK(dir->set_participant_ready(room.session_id, 777u, true, room) == OnlineRoomRejectReason::none);
+    CHECK(dir->advance_rematch_to_lobby(room.session_id, 100u, room) == OnlineRoomRejectReason::none);
+    CHECK(room.lobby_state == OnlineLobbyState::ready_check);
+    CHECK(room.rematch_count == 1u);
+}
+
+void test_snapshot_chunk_streaming_and_atomic_rejection() {
+    auto sender = std::make_unique<OnlineLockstepSession>();
+    CHECK(sender->initialize(OnlineLockstepConfig{0x8888ULL, OnlineSeat::host, 0x0Fu, 4u, 0u, 10u, 180u, true}));
+
+    std::array<std::uint8_t, 1000> blob{};
+    for (std::size_t i = 0u; i < blob.size(); ++i) {
+        blob[i] = static_cast<std::uint8_t>((i * 29u + 7u) & 0xFFu);
+    }
+    const std::uint16_t total_chunks = OnlineLockstepSession::snapshot_chunk_count(static_cast<std::uint32_t>(blob.size()));
+    CHECK(total_chunks == 4u);
+
+    std::array<OnlineWireFrame, 4> frames{};
+    std::array<OnlineSnapshotChunkPayload, 4> chunks{};
+    for (std::uint16_t c = 0u; c < total_chunks; ++c) {
+        CHECK(sender->build_snapshot_chunk_packet(
+            OnlineSeat::spectator,
+            1u,
+            500u,
+            blob.data(),
+            static_cast<std::uint32_t>(blob.size()),
+            0xF00DCAFE12345678ULL,
+            c,
+            frames[c]));
+        OnlineDecodedPacket dec{};
+        CHECK(decode_wire_packet(frames[c].bytes.data(), frames[c].size, dec) == OnlineWireStatus::ok);
+        CHECK(decode_snapshot_chunk_payload(dec.payload.data(), dec.header.payload_size, chunks[c]));
+    }
+
+    // Atomic decode rejection on corrupted chunk payload.
+    OnlineSnapshotChunkPayload chunk_sentinel{};
+    std::memset(&chunk_sentinel, 0x5E, sizeof(chunk_sentinel));
+    OnlineSnapshotChunkPayload chunk_target = chunk_sentinel;
+    std::array<std::uint8_t, 320> raw_chunk{};
+    std::uint16_t raw_size = 0u;
+    CHECK(encode_snapshot_chunk_payload(chunks[0], raw_chunk.data(), raw_chunk.size(), raw_size));
+    raw_chunk[40] ^= 0x01u; // corrupt chunk data byte -> CRC32 mismatch
+    CHECK(!decode_snapshot_chunk_payload(raw_chunk.data(), raw_size, chunk_target));
+    CHECK(std::memcmp(&chunk_target, &chunk_sentinel, sizeof(chunk_target)) == 0);
+
+    // Out-of-order reassembly + atomic generation-mismatch & corrupt-chunk rejection.
+    auto assembler = std::make_unique<OnlineSnapshotStreamAssembler>();
+    CHECK(assembler->push_chunk(chunks[3]) == OnlineChunkStatus::accepted);
+    CHECK(assembler->push_chunk(chunks[1]) == OnlineChunkStatus::accepted);
+    CHECK(assembler->push_chunk(chunks[1]) == OnlineChunkStatus::duplicate_ignored);
+
+    auto snapshot_before = std::make_unique<OnlineSnapshotStreamAssembler>(*assembler);
+    // Reject mismatched generation atomically (memcmp == 0).
+    OnlineSnapshotChunkPayload wrong_gen = chunks[0];
+    wrong_gen.generation = 2u;
+    CHECK(assembler->push_chunk(wrong_gen) == OnlineChunkStatus::generation_mismatch);
+    CHECK(std::memcmp(assembler.get(), snapshot_before.get(), sizeof(*assembler)) == 0);
+
+    // Reject corrupted chunk CRC atomically (memcmp == 0).
+    OnlineSnapshotChunkPayload bad_crc = chunks[0];
+    bad_crc.data[10] ^= 0x80u;
+    CHECK(assembler->push_chunk(bad_crc) == OnlineChunkStatus::crc_mismatch);
+    CHECK(std::memcmp(assembler.get(), snapshot_before.get(), sizeof(*assembler)) == 0);
+
+    // Reject corrupted full_snapshot_crc32 on final chunk atomically.
+    auto full_crc_test = std::make_unique<OnlineSnapshotStreamAssembler>();
+    OnlineSnapshotChunkPayload bad_full_0 = chunks[0];
+    OnlineSnapshotChunkPayload bad_full_1 = chunks[1];
+    OnlineSnapshotChunkPayload bad_full_2 = chunks[2];
+    OnlineSnapshotChunkPayload bad_full_3 = chunks[3];
+    bad_full_0.full_snapshot_crc32 ^= 0x1u;
+    bad_full_1.full_snapshot_crc32 ^= 0x1u;
+    bad_full_2.full_snapshot_crc32 ^= 0x1u;
+    bad_full_3.full_snapshot_crc32 ^= 0x1u;
+    CHECK(full_crc_test->push_chunk(bad_full_0) == OnlineChunkStatus::accepted);
+    CHECK(full_crc_test->push_chunk(bad_full_1) == OnlineChunkStatus::accepted);
+    CHECK(full_crc_test->push_chunk(bad_full_2) == OnlineChunkStatus::accepted);
+    CHECK(full_crc_test->push_chunk(bad_full_3) == OnlineChunkStatus::crc_mismatch);
+    CHECK(!full_crc_test->complete());
+    CHECK(full_crc_test->received_chunks_count() == 3u);
+
+    // Complete out-of-order assembly cleanly.
+    CHECK(assembler->push_chunk(chunks[0]) == OnlineChunkStatus::accepted);
+    CHECK(assembler->push_chunk(chunks[2]) == OnlineChunkStatus::completed);
+    CHECK(assembler->complete());
+    CHECK(assembler->total_snapshot_bytes() == blob.size());
+    CHECK(assembler->assembled_data() != nullptr);
+    CHECK(std::memcmp(assembler->assembled_data(), blob.data(), blob.size()) == 0);
+}
+
+void test_soak_10000_frames_2p_and_4p_with_late_join_spectator() {
+    // Part A: 10,000-frame 2-player soak under lossy/jittered/reordered SimulatedNetLink (allocs == 0).
+    {
+        auto s0 = std::make_unique<OnlineLockstepSession>();
+        auto s1 = std::make_unique<OnlineLockstepSession>();
+        auto link = std::make_unique<SimulatedNetLink>(SimulatedLinkConfig{65u, 22u, 18u, 12u, 25u, 0x10000001ULL});
+        CHECK(s0->initialize(OnlineLockstepConfig{0xA001ULL, OnlineSeat::host, 0x03u, 8u, 2u, 50u, 180u, true}));
+        CHECK(s1->initialize(OnlineLockstepConfig{0xA001ULL, OnlineSeat::guest, 0x03u, 8u, 2u, 50u, 180u, true}));
+
+        MockSimState sim0{};
+        MockSimState sim1{};
+        OnlineWireFrame pkt{};
+        OnlineConfirmedFrameInputs stepped{};
+        const std::uint32_t target_frames = 10000u;
+        std::uint32_t sent_frames = 2u;
+
+        g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+        g_track_thread_heap_allocs = true;
+
+        for (int tick = 0; tick < 30000 && (s0->confirmed_frame() < target_frames || s1->confirmed_frame() < target_frames); ++tick) {
+            if (sent_frames < target_frames &&
+                s0->next_local_input_frame() < s0->confirmed_frame() + 32u &&
+                s1->next_local_input_frame() < s1->confirmed_frame() + 32u) {
+                (void)s0->submit_local_input(deterministic_input(0u, sent_frames));
+                (void)s1->submit_local_input(deterministic_input(1u, sent_frames));
+                ++sent_frames;
+            } else if ((tick % 2) == 0) {
+                if (!s0->emit_recovery_for_lagging_peers()) {
+                    (void)s0->emit_redundant_keepalive();
+                }
+                if (!s1->emit_recovery_for_lagging_peers()) {
+                    (void)s1->emit_redundant_keepalive();
+                }
+            }
+
+            while (s0->pop_outgoing(pkt)) { (void)link->send(0u, 1u, pkt); }
+            while (s1->pop_outgoing(pkt)) { (void)link->send(1u, 0u, pkt); }
+
+            link->advance_ms(16u);
+            while (link->poll_ready(0u, pkt)) {
+                (void)s0->receive_wire_bytes(pkt.bytes.data(), pkt.size);
+            }
+            while (link->poll_ready(1u, pkt)) {
+                (void)s1->receive_wire_bytes(pkt.bytes.data(), pkt.size);
+            }
+
+            while (s0->confirmed_frame() < target_frames && s0->try_step_lockstep(stepped)) {
+                sim0.step(stepped);
+                if (stepped.frame % 50u == 0u) {
+                    (void)s0->record_local_checksum(stepped.frame, sim0.checksum64(), true);
+                }
+            }
+            while (s1->confirmed_frame() < target_frames && s1->try_step_lockstep(stepped)) {
+                sim1.step(stepped);
+                if (stepped.frame % 50u == 0u) {
+                    (void)s1->record_local_checksum(stepped.frame, sim1.checksum64(), true);
+                }
+            }
+        }
+
+        g_track_thread_heap_allocs = false;
+        const std::size_t allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+
+        CHECK(allocs == 0u);
+        CHECK(s0->confirmed_frame() == target_frames);
+        CHECK(s1->confirmed_frame() == target_frames);
+        CHECK(sim0.checksum64() == sim1.checksum64());
+        CHECK(s0->input_digest32() == s1->input_digest32());
+        CHECK(!s0->desync_report().detected);
+        CHECK(!s1->desync_report().detected);
+        CHECK(link->stats().dropped > 0u);
+        CHECK(link->stats().reordered_deliveries > 0u);
+    }
+
+    // Part B: 10,000-frame 4-player co-op + mid-match multi-chunk late-join spectator soak (allocs == 0).
+    {
+        std::array<std::unique_ptr<OnlineLockstepSession>, 5> nodes{};
+        std::array<MockSimState, 5> sims{};
+        const std::array<OnlineSeat, 5> seats{
+            OnlineSeat::host, OnlineSeat::guest, OnlineSeat::coop_p3, OnlineSeat::coop_p4, OnlineSeat::spectator};
+        for (std::size_t i = 0u; i < 5u; ++i) {
+            nodes[i] = std::make_unique<OnlineLockstepSession>();
+            CHECK(nodes[i]->initialize(OnlineLockstepConfig{
+                0xB004ULL, seats[i], 0x0Fu, 8u, 2u, 50u, 180u, true}));
+        }
+
+        auto link = std::make_unique<SimulatedNetLink>(SimulatedLinkConfig{60u, 18u, 15u, 10u, 25u, 0x44440001ULL});
+        auto spec_blob = std::make_unique<std::array<std::uint8_t, 1024>>();
+        spec_blob->fill(0u);
+        OnlineWireFrame pkt{};
+        OnlineConfirmedFrameInputs stepped{};
+
+        const std::uint32_t join_frame = 5000u;
+        const std::uint32_t target_frames = 10000u;
+        std::uint32_t sent_frames = 2u;
+        bool spectator_joined = false;
+        bool spectator_loaded = false;
+
+        g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+        g_track_thread_heap_allocs = true;
+
+        // Phase 1: 4 active players advance to frame 5000.
+        for (int tick = 0; tick < 20000; ++tick) {
+            bool players_at_join = true;
+            std::uint32_t min_confirmed = target_frames;
+            for (std::uint8_t i = 0u; i < 4u; ++i) {
+                if (nodes[i]->confirmed_frame() < join_frame) {
+                    players_at_join = false;
+                }
+                if (nodes[i]->confirmed_frame() < min_confirmed) {
+                    min_confirmed = nodes[i]->confirmed_frame();
+                }
+            }
+            if (players_at_join) {
+                break;
+            }
+
+            if (sent_frames < join_frame) {
+                bool can_send = true;
+                for (std::uint8_t i = 0u; i < 4u; ++i) {
+                    if (nodes[i]->next_local_input_frame() >= min_confirmed + 24u) {
+                        can_send = false;
+                        break;
+                    }
+                }
+                if (can_send) {
+                    for (std::uint8_t i = 0u; i < 4u; ++i) {
+                        (void)nodes[i]->submit_local_input(deterministic_input(i, sent_frames));
+                    }
+                    ++sent_frames;
+                } else if ((tick % 2) == 0) {
+                    for (std::uint8_t i = 0u; i < 4u; ++i) {
+                        if (!nodes[i]->emit_recovery_for_lagging_peers()) {
+                            (void)nodes[i]->emit_redundant_keepalive();
+                        }
+                    }
+                }
+            } else if ((tick % 2) == 0) {
+                for (std::uint8_t i = 0u; i < 4u; ++i) {
+                    if (!nodes[i]->emit_recovery_for_lagging_peers()) {
+                        (void)nodes[i]->emit_redundant_keepalive();
+                    }
+                }
+            }
+
+            for (std::uint8_t i = 0u; i < 4u; ++i) {
+                while (nodes[i]->pop_outgoing(pkt)) {
+                    link->broadcast(i, 0x0Fu, pkt);
+                }
+            }
+            link->advance_ms(16u);
+            for (std::uint8_t dst = 0u; dst < 4u; ++dst) {
+                while (link->poll_ready(dst, pkt)) {
+                    (void)nodes[dst]->receive_wire_bytes(pkt.bytes.data(), pkt.size);
+                }
+            }
+            for (std::uint8_t i = 0u; i < 4u; ++i) {
+                while (nodes[i]->confirmed_frame() < join_frame && nodes[i]->try_step_lockstep(stepped)) {
+                    sims[i].step(stepped);
+                    if (stepped.frame % 50u == 0u) {
+                        (void)nodes[i]->record_local_checksum(stepped.frame, sims[i].checksum64(), true);
+                    }
+                }
+            }
+        }
+
+        // Phase 2: Spectator late-joins at frame 5000 via out-of-order 4-chunk stream over lossy link.
+        std::array<std::uint8_t, kOnlineMaxReconnectStateBytes> sim_snap{};
+        std::uint32_t sim_snap_size = 0u;
+        sims[0].serialize(sim_snap, sim_snap_size);
+        std::memcpy(spec_blob->data(), sim_snap.data(), sim_snap_size);
+        const std::uint64_t join_cs = sims[0].checksum64();
+        const std::uint16_t chunk_total = OnlineLockstepSession::snapshot_chunk_count(static_cast<std::uint32_t>(spec_blob->size()));
+        const std::array<std::uint16_t, 4> ooo_order{3u, 1u, 2u, 0u};
+
+        for (int retry_round = 0; retry_round < 20 && !spectator_joined; ++retry_round) {
+            if (retry_round == 0 || (retry_round % 3) == 0) {
+                for (std::uint16_t idx = 0u; idx < chunk_total; ++idx) {
+                    if (nodes[0]->build_snapshot_chunk_packet(
+                            OnlineSeat::spectator,
+                            1u,
+                            join_frame,
+                            spec_blob->data(),
+                            static_cast<std::uint32_t>(spec_blob->size()),
+                            join_cs,
+                            ooo_order[idx],
+                            pkt)) {
+                        (void)link->send(0u, 4u, pkt);
+                    }
+                }
+            }
+            for (int t = 0; t < 12; ++t) {
+                link->advance_ms(16u);
+                while (link->poll_ready(4u, pkt)) {
+                    (void)nodes[4]->receive_wire_bytes(pkt.bytes.data(), pkt.size);
+                }
+                if (nodes[4]->has_completed_streamed_snapshot()) {
+                    spectator_joined = true;
+                    break;
+                }
+            }
+        }
+
+        if (spectator_joined) {
+            const auto& asm_ref = nodes[4]->snapshot_assembler();
+            spectator_loaded = sims[4].deserialize(asm_ref.assembled_data(), 36u) &&
+                               (sims[4].checksum64() == join_cs);
+        }
+
+        // Phase 3: All 4 active players + late-join spectator converge seamlessly from 5000 to 10000
+        // without resetting the active players.
+        sent_frames = join_frame;
+
+        for (int tick = 0; tick < 20000; ++tick) {
+            bool all_done = true;
+            std::uint32_t min_confirmed = target_frames;
+            for (std::size_t i = 0u; i < 5u; ++i) {
+                if (nodes[i]->confirmed_frame() < target_frames) {
+                    all_done = false;
+                }
+                if (nodes[i]->confirmed_frame() < min_confirmed) {
+                    min_confirmed = nodes[i]->confirmed_frame();
+                }
+            }
+            if (all_done) {
+                break;
+            }
+
+            if (sent_frames < target_frames) {
+                bool can_send = true;
+                for (std::uint8_t i = 0u; i < 4u; ++i) {
+                    if (nodes[i]->next_local_input_frame() >= min_confirmed + 24u) {
+                        can_send = false;
+                        break;
+                    }
+                }
+                if (can_send) {
+                    for (std::uint8_t i = 0u; i < 4u; ++i) {
+                        (void)nodes[i]->submit_local_input(deterministic_input(i, sent_frames));
+                    }
+                    ++sent_frames;
+                } else if ((tick % 2) == 0) {
+                    for (std::uint8_t i = 0u; i < 4u; ++i) {
+                        if (!nodes[i]->emit_recovery_for_lagging_peers()) {
+                            (void)nodes[i]->emit_redundant_keepalive();
+                        }
+                    }
+                }
+            } else if ((tick % 2) == 0) {
+                for (std::uint8_t i = 0u; i < 4u; ++i) {
+                    if (!nodes[i]->emit_recovery_for_lagging_peers()) {
+                        (void)nodes[i]->emit_redundant_keepalive();
+                    }
+                }
+            }
+
+            for (std::uint8_t i = 0u; i < 4u; ++i) {
+                while (nodes[i]->pop_outgoing(pkt)) {
+                    link->broadcast(i, 0x1Fu, pkt);
+                }
+            }
+            link->advance_ms(16u);
+            for (std::uint8_t dst = 0u; dst < 5u; ++dst) {
+                while (link->poll_ready(dst, pkt)) {
+                    (void)nodes[dst]->receive_wire_bytes(pkt.bytes.data(), pkt.size);
+                }
+            }
+            for (std::size_t i = 0u; i < 5u; ++i) {
+                while (nodes[i]->confirmed_frame() < target_frames && nodes[i]->try_step_lockstep(stepped)) {
+                    sims[i].step(stepped);
+                    if (stepped.frame % 50u == 0u && i < 4u) {
+                        (void)nodes[i]->record_local_checksum(stepped.frame, sims[i].checksum64(), true);
+                    }
+                }
+            }
+        }
+
+        g_track_thread_heap_allocs = false;
+        const std::size_t allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+
+        CHECK(allocs == 0u);
+        CHECK(spectator_joined);
+        CHECK(spectator_loaded);
+        const std::uint64_t final_cs = sims[0].checksum64();
+        for (std::size_t i = 0u; i < 5u; ++i) {
+            CHECK(nodes[i]->confirmed_frame() == target_frames);
+            CHECK(sims[i].checksum64() == final_cs);
+            CHECK(!nodes[i]->desync_report().detected);
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -884,6 +1358,9 @@ int main() {
         test_desync_detection_and_report();
         test_disconnect_grace_reconnect_handoff();
         test_zero_heap_allocations_hot_path();
+        test_lobby_state_machine_and_rules_negotiation();
+        test_snapshot_chunk_streaming_and_atomic_rejection();
+        test_soak_10000_frames_2p_and_4p_with_late_join_spectator();
         std::cout << "[PASS] classic_online_protocol_tests (" << g_checks << " checks, allocs=0)\n";
         return 0;
     } catch (const std::exception& ex) {
