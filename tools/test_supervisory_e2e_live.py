@@ -401,6 +401,20 @@ def verify_live_host(
             raise AssertionError(f"{exe_path.name} missing export_fx_scene_json RPC in Original mode")
         else:
             results["export_fx_scene_original_allowed"] = False
+
+        imp_orig_locked = True
+        try:
+            client.import_fx_scene_json('{"schema_version": 1, "pitch_zones": []}')
+        except studio.SupervisoryRpcError as exc:
+            if exc.code == -32601 and not probe_wave2_rpc:
+                imp_orig_locked = False
+            elif not exc.is_original_locked_out:
+                raise AssertionError(f"Expected -32001 lockout for import_fx_scene_json, got {exc}") from exc
+        else:
+            raise AssertionError(f"{exe_path.name} failed to reject import_fx_scene_json in Original mode")
+        results["import_fx_scene_original_lockout"] = imp_orig_locked
+        if "tension_scalar" in snap and float(snap["tension_scalar"]) != 1.0:
+            raise AssertionError(f"{exe_path.name} Original tension_scalar expected 1.0, got {snap['tension_scalar']}")
     finally:
         if client is not None:
             client.disconnect()
@@ -767,6 +781,42 @@ def verify_live_host(
             if parsed_mod.get("schema_version") != 1 or "e2e_midfield_zone" not in exp_zids:
                 raise AssertionError(f"{exe_path.name} exported FX JSON missing e2e_midfield_zone: {parsed_mod}")
             results["export_fx_scene_supported"] = True
+            # Round-trip & malformed schema atomicity probe for import_fx_scene_json
+            zones_before_bad = client2.list_pitch_zones().get("zones") or []
+            try:
+                client2.import_fx_scene_json("{not valid fx json")
+            except studio.SupervisoryRpcError as exc:
+                if exc.code == -32601 and not probe_wave2_rpc:
+                    results["import_fx_scene_supported"] = False
+                elif exc.code != -32602:
+                    raise AssertionError(f"{exe_path.name} malformed import_fx_scene_json expected -32602, got {exc}") from exc
+                else:
+                    if (client2.list_pitch_zones().get("zones") or []) != zones_before_bad:
+                        raise AssertionError(f"{exe_path.name} malformed import_fx_scene_json mutated pitch zones")
+                    parsed_roundtrip = dict(parsed_mod)
+                    pz_list = [dict(z) for z in (parsed_roundtrip.get("pitch_zones") or []) if isinstance(z, dict)]
+                    pz_list.append({
+                        "id": "e2e_imported_zone",
+                        "min_x": 32,
+                        "max_x": 88,
+                        "min_y": 40,
+                        "max_y": 140,
+                        "require_possession": False,
+                        "cooldown_frames": 30,
+                        "archetype": "overdrive_aura",
+                        "emitter_id": "goal_fountain_gold",
+                        "enabled": True,
+                    })
+                    parsed_roundtrip["pitch_zones"] = pz_list
+                    imp_res = client2.import_fx_scene_json(json.dumps(parsed_roundtrip))
+                    if not imp_res.get("accepted"):
+                        raise AssertionError(f"{exe_path.name} import_fx_scene_json rejected valid payload: {imp_res}")
+                    zids_imported = [str(z.get("id") or "") for z in (client2.list_pitch_zones().get("zones") or []) if isinstance(z, dict)]
+                    if "e2e_imported_zone" not in zids_imported:
+                        raise AssertionError(f"{exe_path.name} import_fx_scene_json did not apply e2e_imported_zone: {zids_imported}")
+                    results["import_fx_scene_supported"] = True
+            else:
+                raise AssertionError(f"{exe_path.name} accepted malformed JSON in import_fx_scene_json")
             clr_z = client2.clear_pitch_zones()
             if not clr_z.get("accepted") or not clr_z.get("cleared"):
                 raise AssertionError(f"{exe_path.name} clear_pitch_zones rejected: {clr_z}")
@@ -799,6 +849,12 @@ def verify_live_host(
         arena_xfade = snap_xfade.get("arena_telemetry") or {}
         if int(arena_xfade.get("overflow_count", 0) or 0) != 0:
             raise AssertionError(f"{exe_path.name} reported arena overflow during weather cross-fade: {arena_xfade}")
+        prof_xfade = snap_xfade.get("profiler") or {}
+        if probe_wave2_rpc:
+            if "p99_frame_us" not in prof_xfade or "within_60hz_budget_pct" not in prof_xfade:
+                raise AssertionError(f"{exe_path.name} missing Sprint 5 profiler fields (p99_frame_us / within_60hz_budget_pct): {prof_xfade}")
+            if "tension_scalar" not in snap_xfade or not (1.0 <= float(snap_xfade["tension_scalar"]) <= 1.35):
+                raise AssertionError(f"{exe_path.name} invalid tension_scalar in Rebirth mode: {snap_xfade.get('tension_scalar')}")
         results["weather_crossfade_transition_ok"] = True
 
         sub = client2.subscribe_telemetry(interval_frames=1)
@@ -1244,6 +1300,7 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             "check_aerial_and_cancellations_original.py",
             "check_subs_fouls_xp_original.py",
             "check_keeper_and_special_power_original.py",
+            "check_ai_and_outlet_original.py",
         ):
             proc = subprocess.run(
                 [sys.executable, str(REPO_ROOT / "tools" / script_name), "--rom", str(missing_rom)],
@@ -1254,6 +1311,48 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, msg=f"{script_name} failed offline skip: {proc.stdout}\n{proc.stderr}")
             self.assertIn("SKIPPED:", proc.stdout)
+
+    def test_sprint4_wave_d_import_fx_scene_and_tension_profiler_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            snap = client.get_telemetry()
+            self.assertIn("p99_frame_us", snap["profiler"])
+            self.assertIn("within_60hz_budget_pct", snap["profiler"])
+            self.assertAlmostEqual(float(snap["tension_scalar"]), 1.24, places=2)
+            with self.assertRaises(studio.SupervisoryRpcError) as bad_ctx:
+                client.import_fx_scene_json("{invalid")
+            self.assertEqual(bad_ctx.exception.code, -32602)
+            exp = client.export_fx_scene_json()
+            doc = json.loads(exp["json"])
+            doc["pitch_zones"].append({
+                "id": "e2e_contract_zone",
+                "min_x": 40,
+                "max_x": 100,
+                "min_y": 50,
+                "max_y": 150,
+                "require_possession": False,
+                "cooldown_frames": 15,
+                "archetype": "overdrive_aura",
+                "emitter_id": "goal_fountain_gold",
+                "enabled": True,
+            })
+            imp = client.import_fx_scene_json(json.dumps(doc))
+            self.assertTrue(imp["accepted"])
+            self.assertEqual(imp["pitch_zones_count"], 2)
+        finally:
+            client.disconnect()
+            srv.close()
 
 
 def main(argv: list[str] | None = None) -> int:

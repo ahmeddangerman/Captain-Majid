@@ -4263,6 +4263,9 @@ class _MockSupervisoryRpcServer:
                 "avg_frame_us": 4450.0,
                 "p95_frame_us": base,
             }
+            if self.include_wave_d:
+                snap["profiler"]["p99_frame_us"] = int(base + 320.0)
+                snap["profiler"]["within_60hz_budget_pct"] = 99.4
         if self.include_hot_reload:
             snap["hot_reload"] = {
                 "attached": True,
@@ -4313,6 +4316,7 @@ class _MockSupervisoryRpcServer:
                 "last_triggered_pitch_zone": "penalty_box_surge",
             }
             snap["weather_blend_pct"] = 0.0 if self.original_rules_locked else 85.0
+            snap["tension_scalar"] = 1.0 if self.original_rules_locked else 1.24
         return snap
 
     def _serve(self):
@@ -4479,6 +4483,7 @@ class _MockSupervisoryRpcServer:
                                     "contrast_boost": 0.0,
                                     "lighting_schedule_progress_pct": 0.0,
                                     "active_emitter_count": 0,
+                                    **({"tension_scalar": 1.0} if self.include_wave_d else {}),
                                 }}
                             else:
                                 resp = {"jsonrpc": "2.0", "id": rid, "result": {
@@ -4491,6 +4496,7 @@ class _MockSupervisoryRpcServer:
                                     "contrast_boost": 0.18,
                                     "lighting_schedule_progress_pct": 52.0,
                                     "active_emitter_count": 2,
+                                    **({"tension_scalar": 1.24} if self.include_wave_d else {}),
                                 }}
                         elif method == "list_emitter_profiles":
                             if not self.supports_sprint3_wave_b:
@@ -4529,6 +4535,48 @@ class _MockSupervisoryRpcServer:
                                     "ecs_attached": True,
                                     "json": payload,
                                 }}
+                        elif method == "import_fx_scene_json":
+                            if not self.supports_sprint3_wave_b:
+                                resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
+                            elif self.original_rules_locked:
+                                resp = {"jsonrpc": "2.0", "id": rid, "error": {
+                                    "code": -32001,
+                                    "message": "Locked out in Classic Original gameplay rules mode",
+                                }}
+                            else:
+                                raw = params.get("json")
+                                invalid_reason = ""
+                                doc = None
+                                if set(params.keys()) != {"json"} or not isinstance(raw, str) or not (1 <= len(raw.encode("utf-8")) <= 65536):
+                                    invalid_reason = "Expected params.json string (1..65536 bytes)"
+                                else:
+                                    try:
+                                        doc = json.loads(raw)
+                                    except Exception as exc:
+                                        invalid_reason = f"Malformed JSON: {exc}"
+                                if not invalid_reason and not isinstance(doc, dict):
+                                    invalid_reason = "Expected JSON object"
+                                if not invalid_reason and "schema_version" in doc and doc.get("schema_version") != 1:
+                                    invalid_reason = "Unsupported schema_version"
+                                if not invalid_reason:
+                                    for list_key in ("rules", "lighting_schedule", "particle_emitters", "pitch_zones"):
+                                        if list_key in doc and not isinstance(doc.get(list_key), list):
+                                            invalid_reason = f"'{list_key}' must be an array"
+                                            break
+                                if invalid_reason:
+                                    resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": invalid_reason}}
+                                else:
+                                    if isinstance(doc.get("pitch_zones"), list):
+                                        self.pitch_zones = [dict(z) for z in doc["pitch_zones"] if isinstance(z, dict)]
+                                    if isinstance(doc.get("particle_emitters"), list):
+                                        self.emitter_profiles = [dict(e) for e in doc["particle_emitters"] if isinstance(e, dict)]
+                                    resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                        "accepted": True,
+                                        "rules_count": len(doc.get("rules") or []),
+                                        "pitch_zones_count": len(self.pitch_zones),
+                                        "emitters_count": len(self.emitter_profiles),
+                                        "keyframes_count": len(doc.get("lighting_schedule") or []),
+                                    }}
                         elif method == "subscribe_telemetry":
                             subscribed = True
                             self.frame_index += 1
@@ -5228,10 +5276,71 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
                 "run_aerial_cancellations_differential_if_available",
                 "run_subs_fouls_xp_differential_if_available",
                 "run_keeper_special_power_differential_if_available",
+                "run_ai_and_outlet_differential_if_available",
             ):
                 status, detail = getattr(vao, fn_name)(fake_root, fake_build)
                 self.assertEqual(status, "SKIPPED")
                 self.assertIn("SKIPPED" if "SKIPPED" in detail else "Captain-Majid-analysis", detail)
+
+    def test_sprint4_wave_d_import_fx_scene_json_lockout_and_atomicity(self):
+        srv_locked = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_wave_d=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv_locked.port)
+            snap_locked = client.get_telemetry()
+            self.assertEqual(snap_locked["tension_scalar"], 1.0)
+            self.assertIn("p99_frame_us", snap_locked["profiler"])
+            self.assertAlmostEqual(float(snap_locked["profiler"]["within_60hz_budget_pct"]), 99.4, places=1)
+            with self.assertRaises(studio.SupervisoryRpcError) as ctx:
+                client.import_fx_scene_json('{"schema_version": 1, "pitch_zones": []}')
+            self.assertTrue(ctx.exception.is_original_locked_out)
+        finally:
+            client.disconnect()
+            srv_locked.close()
+
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_wave_d=True,
+            supports_sprint3_wave_b=True,
+        )
+        try:
+            client.connect("127.0.0.1", srv.port)
+            snap = client.get_telemetry()
+            self.assertAlmostEqual(float(snap["tension_scalar"]), 1.24, places=2)
+            before_zones = client.list_pitch_zones()["zones"]
+            with self.assertRaises(studio.SupervisoryRpcError) as ctx_bad:
+                client.import_fx_scene_json("{not valid json")
+            self.assertEqual(ctx_bad.exception.code, -32602)
+            self.assertEqual(client.list_pitch_zones()["zones"], before_zones)
+
+            exp = client.export_fx_scene_json()
+            doc = json.loads(exp["json"])
+            doc["pitch_zones"].append({
+                "id": "wave_d_imported_zone",
+                "min_x": 64,
+                "max_x": 144,
+                "min_y": 48,
+                "max_y": 192,
+                "require_possession": False,
+                "cooldown_frames": 30,
+                "archetype": "overdrive_aura",
+                "emitter_id": "goal_fountain_gold",
+                "enabled": True,
+            })
+            imp = client.import_fx_scene_json(json.dumps(doc))
+            self.assertTrue(imp["accepted"])
+            self.assertEqual(imp["pitch_zones_count"], 2)
+            zids = [z["id"] for z in client.list_pitch_zones()["zones"]]
+            self.assertIn("wave_d_imported_zone", zids)
+        finally:
+            client.disconnect()
+            srv.close()
 
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
@@ -7942,6 +8051,115 @@ class QtSmokeTests(unittest.TestCase):
         finally:
             sw.disconnect_client()
             srv.close()
+
+    def test_qt_sprint4_wave_d_import_fx_scene_p99_60hz_tension_readouts(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+
+        # Legacy host -> graceful '-' fallbacks for P99, 60Hz, and Tension
+        srv_legacy = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=False,
+            include_wave_d=False,
+            supports_event_trace=False,
+            supports_sprint3_wave_b=False,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv_legacy.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertIn("P99=-", sw.health_summary_label.text())
+            self.assertIn("60Hz=-", sw.health_summary_label.text())
+            self.assertIn("Tension=-", sw.health_summary_label.text())
+            self.assertIn("P99 - | 60Hz -", sw.profiler_label.text())
+        finally:
+            sw.disconnect_client()
+            srv_legacy.close()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_json_path = Path(tmp) / "malformed_fx.json"
+            bad_json_path.write_text("{broken json", encoding="utf-8")
+            import_path = Path(tmp) / "imported_fx_scene.json"
+
+            # Modern Original host -> Tension=1.00x, import_fx_scene_from_path locked out (-32001)
+            srv_orig = _MockSupervisoryRpcServer(
+                original_rules_locked=True,
+                include_profiler=True,
+                include_hot_reload=True,
+                include_wave_d=True,
+                supports_event_trace=True,
+                supports_sprint3_wave_b=True,
+            )
+            try:
+                sw.host_edit.setText("127.0.0.1")
+                sw.port_spin.setValue(srv_orig.port)
+                sw.connect_client()
+                self.app.processEvents()
+                self.assertIn("Tension=1.00x", sw.health_summary_label.text())
+                self.assertIn("60Hz=99.4%", sw.health_summary_label.text())
+                self.assertIn("P99=", sw.health_summary_label.text())
+                self.assertFalse(sw.controls_group.isEnabled())
+                import_path.write_text('{"schema_version": 1, "pitch_zones": []}', encoding="utf-8")
+                locked_res = sw.import_fx_scene_from_path(import_path)
+                self.assertFalse(locked_res["ok"])
+                self.assertEqual(locked_res.get("code"), -32001)
+            finally:
+                sw.disconnect_client()
+                srv_orig.close()
+
+            # Modern Rebirth host -> P99/60Hz/Tension=1.24x + malformed atomic rejection + valid import round-trip
+            srv = _MockSupervisoryRpcServer(
+                original_rules_locked=False,
+                include_profiler=True,
+                include_hot_reload=True,
+                include_wave_d=True,
+                supports_event_trace=True,
+                supports_sprint3_wave_b=True,
+            )
+            try:
+                sw.host_edit.setText("127.0.0.1")
+                sw.port_spin.setValue(srv.port)
+                sw.connect_client()
+                self.app.processEvents()
+                self.assertTrue(sw.import_fx_scene_button.isEnabled())
+                self.assertIn("Tension=1.24x", sw.health_summary_label.text())
+                self.assertIn("60Hz=99.4%", sw.health_summary_label.text())
+                self.assertIn("60Hz 99.4%", sw.profiler_label.text())
+
+                bad_res = sw.import_fx_scene_from_path(bad_json_path)
+                self.assertFalse(bad_res["ok"])
+                self.assertEqual(bad_res.get("code"), -32602)
+                self.assertIn("penalty_box_surge", sw.pitch_zones_label.text())
+
+                exp_res = sw.export_fx_scene_to_path(import_path)
+                self.assertTrue(exp_res["ok"])
+                doc = json.loads(import_path.read_text(encoding="utf-8"))
+                doc["pitch_zones"].append({
+                    "id": "qt_imported_corner_zone",
+                    "min_x": 16,
+                    "max_x": 72,
+                    "min_y": 24,
+                    "max_y": 88,
+                    "require_possession": False,
+                    "cooldown_frames": 45,
+                    "archetype": "floodlight_surge",
+                    "emitter_id": "goal_fountain_gold",
+                    "enabled": True,
+                })
+                import_path.write_text(json.dumps(doc), encoding="utf-8")
+                imp_res = sw.import_fx_scene_from_path(import_path)
+                self.assertTrue(imp_res["ok"])
+                self.assertEqual(imp_res["pitch_zones_count"], 2)
+                self.assertIn("qt_imported_corner_zone", sw.pitch_zones_label.text())
+                self.assertEqual(window.tabs.count(), 7)
+            finally:
+                sw.disconnect_client()
+                srv.close()
 
 
 if __name__ == "__main__":

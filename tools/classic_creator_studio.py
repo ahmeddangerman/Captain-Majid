@@ -15380,6 +15380,8 @@ class SupervisoryTelemetryRingBuffer:
         self.latest_frame_total_us = 0.0
         self.latest_avg_frame_us = 0.0
         self.latest_p95_frame_us = 0.0
+        self.latest_p99_frame_us: float | None = None
+        self.latest_within_60hz_budget_pct: float | None = None
         self.latest_fs_pct = 0.0
         self.latest_mp_pct = 0.0
 
@@ -15470,8 +15472,12 @@ class SupervisoryTelemetryRingBuffer:
             if p95_us is None and numeric:
                 ordered = sorted(numeric)
                 p95_us = ordered[int(0.95 * (len(ordered) - 1))]
+            p99_us = self._opt_float(prof_src, "p99_frame_us")
+            within_60hz = self._opt_float(prof_src, "within_60hz_budget_pct")
             self.latest_avg_frame_us = avg_us or 0.0
             self.latest_p95_frame_us = p95_us or 0.0
+            self.latest_p99_frame_us = p99_us
+            self.latest_within_60hz_budget_pct = within_60hz
         else:
             self.frame_total_us.append(None)
             self.latest_sim_us = 0.0
@@ -15481,6 +15487,8 @@ class SupervisoryTelemetryRingBuffer:
             self.latest_frame_total_us = 0.0
             self.latest_avg_frame_us = 0.0
             self.latest_p95_frame_us = 0.0
+            self.latest_p99_frame_us = None
+            self.latest_within_60hz_budget_pct = None
 
         return self.summary()
 
@@ -15497,6 +15505,8 @@ class SupervisoryTelemetryRingBuffer:
             "audio_us": self.latest_audio_us,
             "avg_frame_us": self.latest_avg_frame_us,
             "p95_frame_us": self.latest_p95_frame_us,
+            "p99_frame_us": self.latest_p99_frame_us,
+            "within_60hz_budget_pct": self.latest_within_60hz_budget_pct,
             "max_frame_us": max(numeric) if numeric else 0.0,
             "latest_fs_pct": self.latest_fs_pct,
             "latest_mp_pct": self.latest_mp_pct,
@@ -15992,6 +16002,9 @@ class LiveEngineSupervisorClient:
             if exc.code == -32601:
                 return {}
             raise
+
+    def import_fx_scene_json(self, json_text: str, *, timeout: float = 1.5) -> dict[str, Any]:
+        return self.call("import_fx_scene_json", {"json": str(json_text)}, timeout=timeout)
 
     def trigger_particle_burst(
         self,
@@ -24574,6 +24587,9 @@ def _qt_types():
             self.export_fx_scene_button = QPushButton("Export Live FX JSON...")
             self.export_fx_scene_button.clicked.connect(self._on_export_fx_scene_clicked)
             zones_btns.addWidget(self.export_fx_scene_button)
+            self.import_fx_scene_button = QPushButton("Import Live FX JSON...")
+            self.import_fx_scene_button.clicked.connect(self._on_import_fx_scene_clicked)
+            zones_btns.addWidget(self.import_fx_scene_button)
             zones_grid.addLayout(zones_btns, 3, 0, 1, 4)
             ctrl_layout.addWidget(zones_box)
 
@@ -24947,9 +24963,14 @@ def _qt_types():
             self._apply_script_hooks_label(sh, weather_blend_pct=self._last_weather_blend_pct)
             prof_summary = self.sparkline_widget.push_telemetry(snap)
             if prof_summary["has_profiler"]:
+                p99_val = prof_summary.get("p99_frame_us")
+                b60_val = prof_summary.get("within_60hz_budget_pct")
+                p99_txt = f"{float(p99_val):.0f}us" if isinstance(p99_val, (int, float)) else "-"
+                b60_txt = f"{float(b60_val):.1f}%" if isinstance(b60_val, (int, float)) else "-"
                 self.profiler_label.setText(
                     f"Profiler: {prof_summary['latest_frame_total_us']:.0f}us "
-                    f"(avg {prof_summary['avg_frame_us']:.0f}us | p95 {prof_summary['p95_frame_us']:.0f}us) | "
+                    f"(avg {prof_summary['avg_frame_us']:.0f}us | p95 {prof_summary['p95_frame_us']:.0f}us | "
+                    f"P99 {p99_txt} | 60Hz {b60_txt}) | "
                     f"sim {prof_summary['sim_us']:.0f} | ecs {prof_summary['ecs_us']:.0f} | "
                     f"render {prof_summary['render_us']:.0f} | audio {prof_summary['audio_us']:.0f}us"
                 )
@@ -24980,8 +25001,16 @@ def _qt_types():
             mp_used = int(ab.get("match_arena_used_bytes", mp.get("used_bytes", 0)) or 0)
             mp_cap = int(ab.get("match_arena_capacity_bytes", mp.get("capacity_bytes", 0)) or 0)
             rollbacks = int(hr.get("rollback_count", 0) or 0) + int(cs.get("rollback_count", 0) or 0)
+            prof_node = snap.get("profiler") if isinstance(snap.get("profiler"), dict) else {}
+            p99_raw = prof_node.get("p99_frame_us")
+            b60_raw = prof_node.get("within_60hz_budget_pct")
+            tension_raw = snap.get("tension_scalar")
+            p99_txt = f"{int(p99_raw)}us" if isinstance(p99_raw, (int, float)) and not isinstance(p99_raw, bool) else "-"
+            b60_txt = f"{float(b60_raw):.1f}%" if isinstance(b60_raw, (int, float)) and not isinstance(b60_raw, bool) else "-"
+            tension_txt = f"{float(tension_raw):.2f}x" if isinstance(tension_raw, (int, float)) and not isinstance(tension_raw, bool) else "-"
             self.health_summary_label.setText(
-                f"Health: {budget_txt} | Scratch {fs_peak}/{fs_cap} B | Persist {mp_used}/{mp_cap} B | "
+                f"Health: {budget_txt} | P99={p99_txt} | 60Hz={b60_txt} | Tension={tension_txt} | "
+                f"Scratch {fs_peak}/{fs_cap} B | Persist {mp_used}/{mp_cap} B | "
                 f"Rollbacks={rollbacks} | ReplayFX={self._last_replay_kf_count}"
             )
 
@@ -25507,6 +25536,65 @@ def _qt_types():
             )
             if chosen:
                 self.export_fx_scene_to_path(chosen)
+
+        def import_fx_scene_from_path(self, path: str | Path) -> dict[str, Any]:
+            if not self.client.connected:
+                msg = "Import Live FX JSON: not connected"
+                self.status_label.setText(msg)
+                return {"ok": False, "error": msg}
+            in_path = Path(path)
+            try:
+                raw_json = in_path.read_text(encoding="utf-8")
+            except Exception as exc:
+                self.last_error_text = str(exc)
+                msg = f"Import Live FX JSON failed: {exc}"
+                self.status_label.setText(msg)
+                return {"ok": False, "error": str(exc)}
+            if not raw_json.strip():
+                msg = "Import Live FX JSON failed: file is empty"
+                self.status_label.setText(msg)
+                return {"ok": False, "error": msg}
+            try:
+                res = self.client.import_fx_scene_json(raw_json)
+            except SupervisoryRpcError as exc:
+                self.last_error_text = str(exc)
+                self.status_label.setText(str(exc))
+                if exc.is_original_locked_out:
+                    self._sync_controls_lock_state(connected=True, locked=True)
+                return {"ok": False, "error": str(exc), "code": exc.code}
+            except Exception as exc:
+                self.last_error_text = str(exc)
+                msg = f"Import Live FX JSON failed: {exc}"
+                self.status_label.setText(msg)
+                return {"ok": False, "error": str(exc)}
+            self.refresh_telemetry()
+            zones_cnt = int(res.get("pitch_zones_count", 0) or 0)
+            emitters_cnt = int(res.get("emitters_count", 0) or 0)
+            rules_cnt = int(res.get("rules_count", 0) or 0)
+            self.status_label.setText(
+                f"Imported live FX JSON <- {in_path.name} "
+                f"(rules={rules_cnt}, zones={zones_cnt}, emitters={emitters_cnt})"
+            )
+            return {
+                "ok": True,
+                "path": str(in_path),
+                "bytes": len(raw_json.encode("utf-8")),
+                "rules_count": rules_cnt,
+                "pitch_zones_count": zones_cnt,
+                "emitters_count": emitters_cnt,
+                "keyframes_count": int(res.get("keyframes_count", 0) or 0),
+                "result": res,
+            }
+
+        def _on_import_fx_scene_clicked(self) -> None:
+            chosen, _ = QFileDialog.getOpenFileName(
+                self,
+                "Import Live FX Scene JSON",
+                "",
+                "JSON Files (*.json)",
+            )
+            if chosen:
+                self.import_fx_scene_from_path(chosen)
 
         def reset_fx_scene(self) -> dict[str, Any] | None:
             res = self._run_mutation("reset_fx_scene", self.client.reset_fx_scene)
