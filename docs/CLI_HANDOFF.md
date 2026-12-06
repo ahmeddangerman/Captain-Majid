@@ -1,5 +1,14 @@
 # Codex CLI handoff
 
+## 2026-12-06 - Sprint 8A–16C / 45-Gate Verified Swarm Checkpoint (`a1ffea5`..`5a3c682`)
+
+Advanced all 4 `/swarm` tracks cleanly on branch `work` through `5a3c682`:
+- **Vanilla Classic Core (`fe9497e`, `2c0e6c1`, `5a3c682`)**: Added `check_wall_block_and_added_time_original.py` (Gate 45) & `check_keeper_catch_crit_and_fatigue_decay_original.py` (live `1.67s`, `22/22` 6502 suites, `23.94M`-step 5-seed soak `0` stops/`0` stalls, `0` `C6262`), plus fixed MSVC `cl.exe` list-arg quoting inside `tools/fuzz_classic_human_play.py`.
+- **Classic Hosts & UX (`a4a6c90`, `9066cfc`, `983e07f`, `8782563`)**: Shipped portrait/action-card clips, `team_kits`/`actor_kits` hex/RGB JSON overrides, `ping_pong`/shadow hints, `SprErr=`/`ClipMiss=`/`Cam=` diagnostics, lookup caching, and `#783` `foundation_hd2d_camera_morph_active` active-FX host fix (`561` assertions, `6/6` `sw` Original parity; procedural CT2 art stays paused on hold).
+- **C++17 Engine Foundations (`5a35141`, `b94b833`, `c836d05`)**: Added `hd2d_camera_preset` persistence & `-32602` validation, `RenderBillboardShadowSpec <= 32B` + GL33/SW Y-depth shadow seam, rule/zone preset overrides + `hd2d_shadow_count`, `ReplayFxKeyframe` HD-2D capture, `RenderHorizonFogColor` ambient-rig tint, and `30.6k` soak (`BENCH_SPRINT16_C_30K`: `allocs=0`, bit-identical `digest=f13acd00c741b287`, `[GPU_GL33_PASS]` in `/MD` & `/MDd`).
+- **Creator Studio, QA & Look-Dev (`3e2c531`, `32d1793`)**: Wired **Gates 44–45**, exposed `hd2d_morph_frames_spin`, `hd2d_preset_combo`, `hd2d_camera_morph_changed`/`hd2d_camera_preset_changed` diff flags, and unified `get_event_trace` checks (`window.tabs.count() == 7`), and backed up the `1,958`-file authentic CT2 Look-Dev kit privately to Google Drive.
+- **Full Milestone Verification (`5a3c682`)**: Release **`221/221` PASS (`87.75s`)** & Debug **`221/221` PASS (`262.39s`)**, `verify_all_offline.py --skip-ctest` **`44/44` non-CTest gates (`45/45` total gates) `Overall: PASS` (`1434.62s`)**, `git fsck --no-dangling` exit `0`, portable bundle `..\Captain-Majid-analysis\portable-release-20261206-sprint16` **`valid=True files=33 errors=0`**. Unmeasured overall progress; next: cherry-pick audited `aa7ebbb` (Sprint 16D), `c90363b` (Sprint 14A), `f921e07` (Sprint 8B), `cc03174` (Sprint 10A) onto `work` and continue Sprint 17A / 14B / 8C / 10B. Suggested model: Gemini 4 Neon (High).
+
 ## 2026-12-06 - Sprint 7B–15D / 43-Gate Verified Swarm Checkpoint (`2f5e116`..`a1f25d4`)
 
 Advanced all 4 `/swarm` tracks cleanly on branch `work` through `a1f25d4`:
