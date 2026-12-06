@@ -587,6 +587,50 @@ void test_render_layer_mask_isolation_and_original_lockout() {
         "parse_render_layer_preset rejects unknown names without mutating output");
 }
 
+void test_peak_entity_counters_and_reset() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    ParticleEmitter2D burst{};
+    burst.additive = true;
+    ecs->spawn_particle_burst(128.0f, 120.0f, 12u, burst);
+    ecs->spawn_shockwave_ring(128.0f, 120.0f, 4.0f, 30.0f, 0.25f, 0xFFFFFFFFu);
+    ecs->point_lights().upsert(kBallEntityId, PointLight2D{0.0f, 0.0f, 24.0f, 1.0f, 1.0f, 1.0f, 1.0f, true});
+    ecs->spot_lights().upsert(kDynamicFxEntityBase, SpotLight2D{0.0f, 0.0f, 0.0f, 0.4f, 0.5f, 64.0f, 1.0f, 1.0f, 1.0f, 1.0f, true});
+    ecs->boss_auras().upsert(kFieldPlayerEntityBase + 10u, BossMomentAura{});
+    ecs->add_dispatched_events(3u);
+    ecs->step_presentation(0.05f);
+
+    const PresentationEcsBudgetMetrics m1 = ecs->budget_metrics();
+    check(m1.peak_lights >= 2u &&
+          m1.peak_particles >= 12u &&
+          m1.peak_shockwaves >= 1u &&
+          m1.peak_auras >= 1u &&
+          m1.total_events_dispatched == 3u,
+        "PresentationEcsWorld records high-water peak entity counters and dispatched event total");
+
+    // Step past lifetimes -> pools shrink, peaks remain high-water!
+    for (int f = 0; f < 60; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    const PresentationEcsBudgetMetrics m2 = ecs->budget_metrics();
+    check(m2.particle_count == 0u &&
+          m2.shockwave_ring_count == 0u &&
+          m2.peak_particles >= 12u &&
+          m2.peak_shockwaves >= 1u,
+        "high-water peak counters survive pool decay");
+
+    ecs->reset_peak_counters();
+    ecs->point_lights().clear();
+    ecs->spot_lights().clear();
+    ecs->boss_auras().clear();
+    const PresentationEcsBudgetMetrics m3 = ecs->budget_metrics();
+    check(m3.peak_lights == 0u &&
+          m3.peak_particles == 0u &&
+          m3.peak_shockwaves == 0u &&
+          m3.peak_auras == 0u &&
+          m3.total_events_dispatched == 0u,
+        "reset_peak_counters zeroes all ECS peak metrics and event totals cleanly");
+}
+
 } // namespace
 
 int main() {
@@ -600,6 +644,7 @@ int main() {
         test_match_tension_presentation_modulator();
         test_audio_cutin_pulse_hook();
         test_render_layer_mask_isolation_and_original_lockout();
+        test_peak_entity_counters_and_reset();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

@@ -1194,4 +1194,89 @@ HotReloadStatus HotReloadWatcher::status() const {
     return st;
 }
 
+std::vector<DiscoveredModShaderEntry> discover_validated_mod_shaders(
+    const std::filesystem::path& pack_root,
+    std::size_t max_bytes) {
+    std::vector<DiscoveredModShaderEntry> results;
+    std::error_code ec;
+    const std::filesystem::file_status root_st = std::filesystem::symlink_status(pack_root, ec);
+    if (ec || root_st.type() == std::filesystem::file_type::symlink ||
+        !std::filesystem::is_directory(root_st)) {
+        return results;
+    }
+    const std::filesystem::path shaders_dir = pack_root / "shaders";
+    const std::filesystem::file_status dir_st = std::filesystem::symlink_status(shaders_dir, ec);
+    if (ec || dir_st.type() == std::filesystem::file_type::symlink ||
+        !std::filesystem::is_directory(dir_st)) {
+        return results;
+    }
+
+    const std::filesystem::directory_iterator it_begin(shaders_dir, ec);
+    if (ec) {
+        return results;
+    }
+    for (std::filesystem::directory_iterator it = it_begin;
+         it != std::filesystem::directory_iterator();
+         it.increment(ec)) {
+        if (ec) {
+            break;
+        }
+        const std::filesystem::directory_entry& entry = *it;
+        const std::filesystem::path entry_path = entry.path();
+        const std::string filename = entry_path.filename().u8string();
+        if (filename.size() <= 5u ||
+            filename.compare(filename.size() - 5u, 5u, ".glsl") != 0) {
+            continue;
+        }
+        const std::filesystem::file_status est = std::filesystem::symlink_status(entry_path, ec);
+        if (!ec && std::filesystem::is_directory(est)) {
+            continue;
+        }
+        DiscoveredModShaderEntry item{};
+        item.name = filename.substr(0u, filename.size() - 5u);
+        item.path = "shaders/" + filename;
+
+        std::string rel_err;
+        if (!agy::validate_relative_mod_path(item.path, false, rel_err)) {
+            item.valid = false;
+            item.error = std::move(rel_err);
+            results.push_back(std::move(item));
+            continue;
+        }
+        if (ec || est.type() == std::filesystem::file_type::symlink) {
+            item.valid = false;
+            item.error = "Symlinks are not allowed in mod pack shaders/";
+            results.push_back(std::move(item));
+            continue;
+        }
+
+        std::vector<std::uint8_t> bytes;
+        std::uint64_t mtime_ns = 0u;
+        std::uint64_t fsize = 0u;
+        std::string io_err;
+        if (!read_file_bytes_bounded(entry_path, max_bytes, bytes, mtime_ns, fsize, io_err)) {
+            item.valid = false;
+            item.error = std::move(io_err);
+            results.push_back(std::move(item));
+            continue;
+        }
+        std::string glsl_src;
+        bytes_to_utf8_string(bytes, glsl_src);
+        std::string sandbox_err;
+        if (!validate_sandboxed_glsl_330_fragment_shader(glsl_src, sandbox_err)) {
+            item.valid = false;
+            item.error = std::move(sandbox_err);
+        } else {
+            item.valid = true;
+        }
+        results.push_back(std::move(item));
+    }
+
+    std::sort(results.begin(), results.end(),
+        [](const DiscoveredModShaderEntry& a, const DiscoveredModShaderEntry& b) {
+            return a.path < b.path;
+        });
+    return results;
+}
+
 } // namespace captain

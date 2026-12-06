@@ -242,6 +242,11 @@ struct ArenaBudgetSnapshot {
     std::size_t match_arena_capacity_bytes = 0u;
     std::uint64_t overflow_count = 0u;
     std::uint64_t frame_budget_overrun_count = 0u;
+    std::size_t peak_lights = 0u;
+    std::size_t peak_particles = 0u;
+    std::size_t peak_shockwaves = 0u;
+    std::size_t peak_auras = 0u;
+    std::uint64_t total_events_dispatched = 0u;
 };
 
 ArenaBudgetSnapshot make_arena_budget_snapshot(

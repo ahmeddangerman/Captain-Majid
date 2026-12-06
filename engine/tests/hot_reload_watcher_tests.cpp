@@ -588,6 +588,46 @@ void test_boss_events_json_hot_reload_and_malformed_rollback() {
         "invalid pitch_zones bounds roll back atomically without losing last-good pack");
 }
 
+void test_discover_validated_mod_shaders() {
+    std::filesystem::path showcase;
+    const std::filesystem::path candidates[] = {
+        std::filesystem::path("examples/rebirth_showcase_kit"),
+        std::filesystem::path("../examples/rebirth_showcase_kit"),
+        std::filesystem::path("../../examples/rebirth_showcase_kit")
+    };
+    std::error_code ec;
+    for (const auto& cand : candidates) {
+        if (std::filesystem::is_directory(cand, ec)) {
+            showcase = cand;
+            break;
+        }
+    }
+    check(!showcase.empty(), "examples/rebirth_showcase_kit found for shader discovery");
+    const auto showcase_shaders = discover_validated_mod_shaders(showcase);
+    check(showcase_shaders.size() == 1u &&
+          showcase_shaders[0].name == "night_stadium_bloom" &&
+          showcase_shaders[0].path == "shaders/night_stadium_bloom.glsl" &&
+          showcase_shaders[0].valid &&
+          showcase_shaders[0].error.empty(),
+        "discover_validated_mod_shaders discovers valid night_stadium_bloom.glsl cleanly");
+
+    TempModDir dir("shader_catalog");
+    populate_full_mod_pack(dir.path);
+    std::filesystem::create_directories(dir.path / "shaders");
+    write_text_file(
+        dir.path / "shaders" / "good_crt.glsl",
+        "#version 330 core\nin vec2 vTexCoord;\nout vec4 FragColor;\nuniform sampler2D uTexture;\n"
+        "void main() { FragColor = texture(uTexture, vTexCoord); }\n");
+    write_text_file(
+        dir.path / "shaders" / "bad_include.glsl",
+        "#version 330 core\n#include \"evil.glsl\"\nvoid main() {}\n");
+    const auto catalog = discover_validated_mod_shaders(dir.path);
+    check(catalog.size() == 2u &&
+          catalog[0].path == "shaders/bad_include.glsl" && !catalog[0].valid && !catalog[0].error.empty() &&
+          catalog[1].path == "shaders/good_crt.glsl" && catalog[1].valid && catalog[1].error.empty(),
+        "discover_validated_mod_shaders sorts deterministically and distinguishes valid vs sandbox-rejected .glsl files");
+}
+
 } // namespace
 
 int main() {
@@ -598,6 +638,7 @@ int main() {
         test_custom_glsl_shader_sandboxing_and_hot_reload();
         test_rebirth_showcase_kit_night_stadium_bloom_attach();
         test_boss_events_json_hot_reload_and_malformed_rollback();
+        test_discover_validated_mod_shaders();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

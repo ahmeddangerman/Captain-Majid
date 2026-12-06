@@ -508,6 +508,11 @@ struct PresentationEcsBudgetMetrics {
     std::size_t shockwave_ring_capacity = 0u;
     std::size_t spot_light_count = 0u;
     std::size_t point_light_count = 0u;
+    std::size_t peak_lights = 0u;
+    std::size_t peak_particles = 0u;
+    std::size_t peak_shockwaves = 0u;
+    std::size_t peak_auras = 0u;
+    std::uint64_t total_events_dispatched = 0u;
 };
 
 // Strictly read-only consumer of Classic simulation states/events.
@@ -645,6 +650,9 @@ public:
 
     std::uint64_t sync_count() const noexcept { return sync_count_; }
     PresentationEcsBudgetMetrics budget_metrics() const noexcept;
+    void update_peak_counters() noexcept;
+    void add_dispatched_events(std::uint64_t count) noexcept { total_events_dispatched_ += count; }
+    void reset_peak_counters() noexcept;
 
 private:
     std::uint32_t next_visual_rand() noexcept;
@@ -676,6 +684,11 @@ private:
     std::array<float, 4u> base_floodlight_intensities_{0.85f, 0.85f, 1.15f, 1.15f};
     std::uint32_t visual_rng_state_ = 0x9E3779B9u;
     std::uint64_t sync_count_ = 0u;
+    std::size_t peak_lights_ = 0u;
+    std::size_t peak_particles_ = 0u;
+    std::size_t peak_shockwaves_ = 0u;
+    std::size_t peak_auras_ = 0u;
+    std::uint64_t total_events_dispatched_ = 0u;
     std::optional<MatchPassStage> prev_pass_stage_{};
     std::optional<FieldSessionPhase> prev_phase_{};
     std::uint8_t prev_ball_owner_ = 0u;

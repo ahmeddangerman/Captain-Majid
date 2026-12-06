@@ -204,4 +204,15 @@ private:
     bool has_failed_batch_ = false;
 };
 
+struct DiscoveredModShaderEntry {
+    std::string name{};
+    std::string path{};
+    bool valid = false;
+    std::string error{};
+};
+
+std::vector<DiscoveredModShaderEntry> discover_validated_mod_shaders(
+    const std::filesystem::path& pack_root,
+    std::size_t max_bytes = 64u * 1024u);
+
 } // namespace captain

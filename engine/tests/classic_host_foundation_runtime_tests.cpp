@@ -650,6 +650,22 @@ void test_runtime_conditional_rule_and_render_layers_reset() {
     (void)rt->poll_supervisory();
     check(rt->ecs().render_layers().all_enabled(),
         "runtime reset_fx_scene restores all RenderLayerMask flags to true");
+
+    check(rt->profiler_snapshot().sample_count > 0u ||
+          rt->ecs().budget_metrics().total_events_dispatched > 0u,
+        "runtime records profiler sample or event dispatch before reset_profiler_metrics");
+    check(rt->supervisory_bridge()->process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"reset_profiler_metrics\",\"params\":{}}")
+              .find("\"reset\":true") != std::string::npos,
+        "runtime accepts reset_profiler_metrics RPC");
+    (void)rt->poll_supervisory();
+    const SupervisoryTelemetrySnapshot after_reset = rt->current_telemetry_snapshot();
+    check(after_reset.profiler.sample_count == 0u &&
+          after_reset.profiler.min_frame_us == 0u &&
+          after_reset.profiler.max_frame_us == 0u &&
+          after_reset.arena_telemetry.peak_lights == 0u &&
+          after_reset.arena_telemetry.total_events_dispatched == 0u,
+        "runtime reset_profiler_metrics clears rolling profiler window and ECS peak counters");
     rt->shutdown();
 }
 

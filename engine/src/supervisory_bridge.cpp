@@ -183,6 +183,8 @@ std::string serialize_profiler_telemetry(const FrameProfilerSnapshot& p) {
     out += ",\"audio_us\":" + std::to_string(p.audio_us);
     out += ",\"frame_total_us\":" + std::to_string(p.frame_total_us);
     out += ",\"avg_frame_us\":" + format_double(p.avg_frame_us);
+    out += ",\"min_frame_us\":" + std::to_string(p.min_frame_us);
+    out += ",\"max_frame_us\":" + std::to_string(p.max_frame_us);
     out += ",\"p95_frame_us\":" + std::to_string(p.p95_frame_us);
     out += ",\"p99_frame_us\":" + std::to_string(p.p99_frame_us);
     out += ",\"within_60hz_budget_pct\":" + format_double(p.within_60hz_budget_pct);
@@ -208,6 +210,11 @@ std::string serialize_arena_budget_snapshot(const ArenaBudgetSnapshot& b) {
     out += ",\"match_arena_capacity_bytes\":" + std::to_string(b.match_arena_capacity_bytes);
     out += ",\"overflow_count\":" + std::to_string(b.overflow_count);
     out += ",\"frame_budget_overrun_count\":" + std::to_string(b.frame_budget_overrun_count);
+    out += ",\"peak_lights\":" + std::to_string(b.peak_lights);
+    out += ",\"peak_particles\":" + std::to_string(b.peak_particles);
+    out += ",\"peak_shockwaves\":" + std::to_string(b.peak_shockwaves);
+    out += ",\"peak_auras\":" + std::to_string(b.peak_auras);
+    out += ",\"total_events_dispatched\":" + std::to_string(b.total_events_dispatched);
     out += "}";
     return out;
 }
@@ -470,6 +477,183 @@ struct SupervisoryClientConn {
     bool has_sent_telemetry = false;
 };
 
+#if defined(_MSC_VER)
+__declspec(noinline)
+#endif
+std::string format_export_replay_fx_json_result(const MatchReplayFxRecorder* recorder) {
+    const std::size_t keyframe_count =
+        recorder != nullptr ? recorder->keyframe_count() : 0u;
+    const std::string exported =
+        recorder != nullptr
+            ? serialize_replay_fx_keyframes_json(*recorder)
+            : std::string("{\"schema_version\":1,\"keyframe_count\":0,\"keyframes\":[]}");
+    std::string res = "{\"schema_version\":1,\"recorder_attached\":";
+    res += (recorder != nullptr ? "true" : "false");
+    res += ",\"keyframe_count\":" + std::to_string(keyframe_count);
+    res += ",\"json\":" + json_escape(exported);
+    res += "}";
+    return res;
+}
+
+#if defined(_MSC_VER)
+__declspec(noinline)
+#endif
+std::string format_list_mod_shaders_result(const HotReloadWatcher* watcher) {
+    const bool mod_pack_active =
+        (watcher != nullptr && watcher->is_attached());
+    std::vector<DiscoveredModShaderEntry> shaders;
+    if (mod_pack_active) {
+        shaders = discover_validated_mod_shaders(watcher->pack_root());
+    }
+    std::string res = "{\"mod_pack_active\":";
+    res += (mod_pack_active ? "true" : "false");
+    res += ",\"shaders\":[";
+    for (std::size_t i = 0u; i < shaders.size(); ++i) {
+        if (i > 0u) {
+            res.push_back(',');
+        }
+        res += "{\"name\":" + json_escape(shaders[i].name);
+        res += ",\"path\":" + json_escape(shaders[i].path);
+        res += ",\"valid\":" + std::string(shaders[i].valid ? "true" : "false");
+        res += ",\"error\":" + json_escape(shaders[i].error);
+        res += "}";
+    }
+    res += "]}";
+    return res;
+}
+
+#if defined(_MSC_VER)
+__declspec(noinline)
+#endif
+std::string handle_set_render_layers_rpc(
+    const ClassicJsonValue* id_val,
+    const ClassicJsonValue& params,
+    const PresentationEcsWorld* external_ecs,
+    std::vector<SupervisoryCommand>& pending_commands,
+    RenderLayerMask& in_out_mask) {
+    if (params.object_value.empty()) {
+        return make_jsonrpc_error(
+            id_val, kJsonRpcInvalidParams, "set_render_layers requires preset or at least one layer boolean");
+    }
+    for (const auto& kv : params.object_value) {
+        if (kv.first != "preset" &&
+            kv.first != "lights" &&
+            kv.first != "particles" &&
+            kv.first != "shockwaves" &&
+            kv.first != "weather" &&
+            kv.first != "custom_shader") {
+            return make_jsonrpc_error(
+                id_val, kJsonRpcInvalidParams, "Unknown set_render_layers parameter: " + kv.first);
+        }
+    }
+    RenderLayerMask next = in_out_mask;
+    if (external_ecs != nullptr && pending_commands.empty()) {
+        next = external_ecs->render_layers();
+    }
+    if (const ClassicJsonValue* preset_val = params.find("preset")) {
+        if (preset_val->type != ClassicJsonType::string ||
+            !parse_render_layer_preset(preset_val->string_value, next)) {
+            return make_jsonrpc_error(
+                id_val,
+                kJsonRpcInvalidParams,
+                "Invalid set_render_layers preset (expected full, lights_only, clean_fx, particles_only)");
+        }
+    }
+    const auto read_layer_opt = [&](std::string_view key, bool& target, std::string& err) -> bool {
+        if (const ClassicJsonValue* v = params.find(key)) {
+            if (v->type != ClassicJsonType::boolean) {
+                err = std::string("set_render_layers ") + std::string(key) + " must be a boolean";
+                return false;
+            }
+            target = v->bool_value;
+        }
+        return true;
+    };
+    std::string param_err;
+    if (!read_layer_opt("lights", next.lights, param_err) ||
+        !read_layer_opt("particles", next.particles, param_err) ||
+        !read_layer_opt("shockwaves", next.shockwaves, param_err) ||
+        !read_layer_opt("weather", next.weather, param_err) ||
+        !read_layer_opt("custom_shader", next.custom_shader, param_err)) {
+        return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, param_err);
+    }
+    in_out_mask = next;
+    SupervisoryCommand cmd;
+    cmd.kind = SupervisoryCommandKind::set_render_layers;
+    cmd.render_layers = next;
+    pending_commands.push_back(std::move(cmd));
+    if (id_val == nullptr) {
+        return std::string{};
+    }
+    std::string res = "{\"accepted\":true,\"render_layers\":{\"lights\":";
+    res += (next.lights ? "true" : "false");
+    res += ",\"particles\":";
+    res += (next.particles ? "true" : "false");
+    res += ",\"shockwaves\":";
+    res += (next.shockwaves ? "true" : "false");
+    res += ",\"weather\":";
+    res += (next.weather ? "true" : "false");
+    res += ",\"custom_shader\":";
+    res += (next.custom_shader ? "true" : "false");
+    res += "}}";
+    return make_jsonrpc_result(id_val, res);
+}
+
+#if defined(_MSC_VER)
+__declspec(noinline)
+#endif
+std::string handle_import_fx_scene_json_rpc(
+    const ClassicJsonValue* id_val,
+    const ClassicJsonValue& params,
+    std::vector<SupervisoryCommand>& pending_commands) {
+    for (const auto& kv : params.object_value) {
+        if (kv.first != "json") {
+            return make_jsonrpc_error(
+                id_val, kJsonRpcInvalidParams, "Unknown import_fx_scene_json parameter: " + kv.first);
+        }
+    }
+    const ClassicJsonValue* json_val = params.find("json");
+    if (json_val == nullptr || json_val->type != ClassicJsonType::string ||
+        json_val->string_value.empty() ||
+        json_val->string_value.size() > 65536u) {
+        return make_jsonrpc_error(
+            id_val,
+            kJsonRpcInvalidParams,
+            "import_fx_scene_json requires non-empty 'json' string <= 64 KiB");
+    }
+    auto payload = std::make_shared<SupervisorySceneImportPayload>();
+    std::string parse_err;
+    if (!agy::parse_boss_event_rules_json(
+            json_val->string_value,
+            payload->rules,
+            payload->rule_count,
+            &payload->lighting_schedule,
+            &payload->particle_emitters,
+            &payload->pitch_zones,
+            &payload->summary,
+            parse_err)) {
+        return make_jsonrpc_error(
+            id_val,
+            kJsonRpcInvalidParams,
+            parse_err.empty() ? "Invalid boss_events JSON payload" : parse_err);
+    }
+    SupervisoryCommand cmd;
+    cmd.kind = SupervisoryCommandKind::import_fx_scene;
+    cmd.scene_import = payload;
+    pending_commands.push_back(std::move(cmd));
+
+    if (id_val == nullptr) {
+        return std::string{};
+    }
+    std::string res = "{\"accepted\":true";
+    res += ",\"rules_count\":" + std::to_string(payload->rule_count);
+    res += ",\"pitch_zones_count\":" + std::to_string(payload->pitch_zones.count);
+    res += ",\"emitters_count\":" + std::to_string(payload->particle_emitters.count);
+    res += ",\"keyframes_count\":" + std::to_string(payload->lighting_schedule.count);
+    res += "}";
+    return make_jsonrpc_result(id_val, res);
+}
+
 } // namespace
 
 void FrameProfiler::reset() noexcept {
@@ -486,6 +670,8 @@ void FrameProfiler::reset() noexcept {
     last_audio_us_ = 0u;
     last_frame_total_us_ = 0u;
     avg_frame_us_ = 0.0;
+    min_frame_us_ = 0u;
+    max_frame_us_ = 0u;
     p95_frame_us_ = 0u;
     p99_frame_us_ = 0u;
     within_60hz_budget_pct_ = 100.0;
@@ -558,8 +744,11 @@ void FrameProfiler::push_completed_sample(
         ++count_;
     }
 
-    if (count_ == 0u) {
+    const std::size_t n = std::min<std::size_t>(count_, kFrameProfilerHistoryCapacity);
+    if (n == 0u) {
         avg_frame_us_ = 0.0;
+        min_frame_us_ = 0u;
+        max_frame_us_ = 0u;
         p95_frame_us_ = 0u;
         p99_frame_us_ = 0u;
         within_60hz_budget_pct_ = 100.0;
@@ -570,8 +759,8 @@ void FrameProfiler::push_completed_sample(
     std::size_t within_budget = 0u;
     std::array<std::uint64_t, kFrameProfilerHistoryCapacity> sorted{};
     const std::size_t oldest =
-        (count_ == kFrameProfilerHistoryCapacity) ? head_ : 0u;
-    for (std::size_t i = 0u; i < count_; ++i) {
+        (n == kFrameProfilerHistoryCapacity) ? head_ : 0u;
+    for (std::size_t i = 0u; i < n; ++i) {
         const std::uint64_t sample = history_[(oldest + i) % kFrameProfilerHistoryCapacity];
         sum += sample;
         if (sample <= kFrameBudget60HzUs) {
@@ -579,16 +768,18 @@ void FrameProfiler::push_completed_sample(
         }
         sorted[i] = sample;
     }
-    avg_frame_us_ = static_cast<double>(sum) / static_cast<double>(count_);
+    avg_frame_us_ = static_cast<double>(sum) / static_cast<double>(n);
     within_60hz_budget_pct_ =
-        (static_cast<double>(within_budget) * 100.0) / static_cast<double>(count_);
-    std::sort(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(count_));
-    const std::size_t rank_1_based = (95u * count_ + 99u) / 100u;
+        (static_cast<double>(within_budget) * 100.0) / static_cast<double>(n);
+    std::sort(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(n));
+    min_frame_us_ = sorted[0u];
+    max_frame_us_ = sorted[n - 1u];
+    const std::size_t rank_1_based = (95u * n + 99u) / 100u;
     const std::size_t p95_idx = rank_1_based > 0u ? (rank_1_based - 1u) : 0u;
-    p95_frame_us_ = sorted[std::min(p95_idx, count_ - 1u)];
-    const std::size_t rank99_1_based = (99u * count_ + 99u) / 100u;
+    p95_frame_us_ = sorted[std::min(p95_idx, n - 1u)];
+    const std::size_t rank99_1_based = (99u * n + 99u) / 100u;
     const std::size_t p99_idx = rank99_1_based > 0u ? (rank99_1_based - 1u) : 0u;
-    p99_frame_us_ = sorted[std::min(p99_idx, count_ - 1u)];
+    p99_frame_us_ = sorted[std::min(p99_idx, n - 1u)];
 }
 
 FrameProfilerSnapshot FrameProfiler::snapshot() const noexcept {
@@ -599,6 +790,8 @@ FrameProfilerSnapshot FrameProfiler::snapshot() const noexcept {
     snap.audio_us = last_audio_us_;
     snap.frame_total_us = last_frame_total_us_;
     snap.avg_frame_us = avg_frame_us_;
+    snap.min_frame_us = min_frame_us_;
+    snap.max_frame_us = max_frame_us_;
     snap.p95_frame_us = p95_frame_us_;
     snap.p99_frame_us = p99_frame_us_;
     snap.within_60hz_budget_pct = within_60hz_budget_pct_;
@@ -656,6 +849,13 @@ SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
     }
     snap.arena_telemetry = make_arena_budget_snapshot(
         frame_scratch, match_persistent, snap.profiler.frame_budget_overrun_count);
+    const PresentationEcsBudgetMetrics ecs_metrics = ecs.budget_metrics();
+    snap.arena_telemetry.peak_lights = original_rules_locked ? 0u : ecs_metrics.peak_lights;
+    snap.arena_telemetry.peak_particles = original_rules_locked ? 0u : ecs_metrics.peak_particles;
+    snap.arena_telemetry.peak_shockwaves = original_rules_locked ? 0u : ecs_metrics.peak_shockwaves;
+    snap.arena_telemetry.peak_auras = original_rules_locked ? 0u : ecs_metrics.peak_auras;
+    snap.arena_telemetry.total_events_dispatched =
+        original_rules_locked ? 0u : ecs_metrics.total_events_dispatched;
     if (hot_reload != nullptr) {
         snap.hot_reload = *hot_reload;
     }
@@ -817,6 +1017,9 @@ bool apply_supervisory_command(
         }
         case SupervisoryCommandKind::set_render_layers:
             ecs.set_render_layers(cmd.render_layers, true);
+            return true;
+        case SupervisoryCommandKind::reset_profiler_metrics:
+            ecs.reset_peak_counters();
             return true;
         case SupervisoryCommandKind::trigger_particle_emitter: {
             const ParticleEmitterProfile* prof =
@@ -1437,17 +1640,16 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             return make_jsonrpc_error(
                 id_val, kJsonRpcInvalidParams, "export_replay_fx_json does not accept parameters");
         }
-        const std::size_t keyframe_count =
-            external_replay_fx_ != nullptr ? external_replay_fx_->keyframe_count() : 0u;
-        const std::string exported =
-            external_replay_fx_ != nullptr
-                ? serialize_replay_fx_keyframes_json(*external_replay_fx_)
-                : std::string("{\"schema_version\":1,\"keyframe_count\":0,\"keyframes\":[]}");
-        std::string res = "{\"schema_version\":1,\"recorder_attached\":";
-        res += (external_replay_fx_ != nullptr ? "true" : "false");
-        res += ",\"keyframe_count\":" + std::to_string(keyframe_count);
-        res += ",\"json\":" + json_escape(exported);
-        res += "}";
+        const std::string res = format_export_replay_fx_json_result(external_replay_fx_);
+        return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
+    }
+
+    if (method == "list_mod_shaders") {
+        if (!params->object_value.empty()) {
+            return make_jsonrpc_error(
+                id_val, kJsonRpcInvalidParams, "list_mod_shaders does not accept parameters");
+        }
+        const std::string res = format_list_mod_shaders_result(external_watcher_);
         return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
     }
 
@@ -1550,7 +1752,8 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         method == "set_pitch_zone" ||
         method == "clear_pitch_zones" ||
         method == "import_fx_scene_json" ||
-        method == "set_render_layers";
+        method == "set_render_layers" ||
+        method == "reset_profiler_metrics";
 
     if (!is_mutation_method) {
         return make_jsonrpc_error(id_val, kJsonRpcMethodNotFound, "Method not found");
@@ -1925,72 +2128,8 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
     }
 
     if (method == "set_render_layers") {
-        if (params->object_value.empty()) {
-            return make_jsonrpc_error(
-                id_val, kJsonRpcInvalidParams, "set_render_layers requires preset or at least one layer boolean");
-        }
-        for (const auto& kv : params->object_value) {
-            if (kv.first != "preset" &&
-                kv.first != "lights" &&
-                kv.first != "particles" &&
-                kv.first != "shockwaves" &&
-                kv.first != "weather" &&
-                kv.first != "custom_shader") {
-                return make_jsonrpc_error(
-                    id_val, kJsonRpcInvalidParams, "Unknown set_render_layers parameter: " + kv.first);
-            }
-        }
-        RenderLayerMask next = latest_telemetry.render_layers;
-        if (external_ecs_ != nullptr && pending_commands.empty()) {
-            next = external_ecs_->render_layers();
-        }
-        if (const ClassicJsonValue* preset_val = params->find("preset")) {
-            if (preset_val->type != ClassicJsonType::string ||
-                !parse_render_layer_preset(preset_val->string_value, next)) {
-                return make_jsonrpc_error(
-                    id_val,
-                    kJsonRpcInvalidParams,
-                    "Invalid set_render_layers preset (expected full, lights_only, clean_fx, particles_only)");
-            }
-        }
-        const auto read_layer_opt = [&](std::string_view key, bool& target, std::string& err) -> bool {
-            if (const ClassicJsonValue* v = params->find(key)) {
-                if (v->type != ClassicJsonType::boolean) {
-                    err = std::string("set_render_layers ") + std::string(key) + " must be a boolean";
-                    return false;
-                }
-                target = v->bool_value;
-            }
-            return true;
-        };
-        std::string param_err;
-        if (!read_layer_opt("lights", next.lights, param_err) ||
-            !read_layer_opt("particles", next.particles, param_err) ||
-            !read_layer_opt("shockwaves", next.shockwaves, param_err) ||
-            !read_layer_opt("weather", next.weather, param_err) ||
-            !read_layer_opt("custom_shader", next.custom_shader, param_err)) {
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, param_err);
-        }
-        latest_telemetry.render_layers = next;
-        SupervisoryCommand cmd;
-        cmd.kind = SupervisoryCommandKind::set_render_layers;
-        cmd.render_layers = next;
-        pending_commands.push_back(std::move(cmd));
-        if (id_val == nullptr) {
-            return std::string{};
-        }
-        std::string res = "{\"accepted\":true,\"render_layers\":{\"lights\":";
-        res += (next.lights ? "true" : "false");
-        res += ",\"particles\":";
-        res += (next.particles ? "true" : "false");
-        res += ",\"shockwaves\":";
-        res += (next.shockwaves ? "true" : "false");
-        res += ",\"weather\":";
-        res += (next.weather ? "true" : "false");
-        res += ",\"custom_shader\":";
-        res += (next.custom_shader ? "true" : "false");
-        res += "}}";
-        return make_jsonrpc_result(id_val, res);
+        return handle_set_render_layers_rpc(
+            id_val, *params, external_ecs_, pending_commands, latest_telemetry.render_layers);
     }
 
     if (method == "trigger_particle_emitter") {
@@ -2188,52 +2327,28 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
     }
 
     if (method == "import_fx_scene_json") {
-        for (const auto& kv : params->object_value) {
-            if (kv.first != "json") {
-                return make_jsonrpc_error(
-                    id_val, kJsonRpcInvalidParams, "Unknown import_fx_scene_json parameter: " + kv.first);
-            }
-        }
-        const ClassicJsonValue* json_val = params->find("json");
-        if (json_val == nullptr || json_val->type != ClassicJsonType::string ||
-            json_val->string_value.empty() ||
-            json_val->string_value.size() > 65536u) {
-            return make_jsonrpc_error(
-                id_val,
-                kJsonRpcInvalidParams,
-                "import_fx_scene_json requires non-empty 'json' string <= 64 KiB");
-        }
-        auto payload = std::make_shared<SupervisorySceneImportPayload>();
-        std::string parse_err;
-        if (!agy::parse_boss_event_rules_json(
-                json_val->string_value,
-                payload->rules,
-                payload->rule_count,
-                &payload->lighting_schedule,
-                &payload->particle_emitters,
-                &payload->pitch_zones,
-                &payload->summary,
-                parse_err)) {
-            return make_jsonrpc_error(
-                id_val,
-                kJsonRpcInvalidParams,
-                parse_err.empty() ? "Invalid boss_events JSON payload" : parse_err);
-        }
-        SupervisoryCommand cmd;
-        cmd.kind = SupervisoryCommandKind::import_fx_scene;
-        cmd.scene_import = payload;
-        pending_commands.push_back(std::move(cmd));
+        return handle_import_fx_scene_json_rpc(id_val, *params, pending_commands);
+    }
 
-        if (id_val == nullptr) {
-            return std::string{};
+    if (method == "reset_profiler_metrics") {
+        if (!params->object_value.empty()) {
+            return make_jsonrpc_error(
+                id_val, kJsonRpcInvalidParams, "reset_profiler_metrics does not accept parameters");
         }
-        std::string res = "{\"accepted\":true";
-        res += ",\"rules_count\":" + std::to_string(payload->rule_count);
-        res += ",\"pitch_zones_count\":" + std::to_string(payload->pitch_zones.count);
-        res += ",\"emitters_count\":" + std::to_string(payload->particle_emitters.count);
-        res += ",\"keyframes_count\":" + std::to_string(payload->lighting_schedule.count);
-        res += "}";
-        return make_jsonrpc_result(id_val, res);
+        latest_telemetry.profiler = FrameProfilerSnapshot{};
+        latest_telemetry.arena_telemetry.frame_budget_overrun_count = 0u;
+        latest_telemetry.arena_telemetry.peak_lights = 0u;
+        latest_telemetry.arena_telemetry.peak_particles = 0u;
+        latest_telemetry.arena_telemetry.peak_shockwaves = 0u;
+        latest_telemetry.arena_telemetry.peak_auras = 0u;
+        latest_telemetry.arena_telemetry.total_events_dispatched = 0u;
+
+        SupervisoryCommand cmd;
+        cmd.kind = SupervisoryCommandKind::reset_profiler_metrics;
+        pending_commands.push_back(std::move(cmd));
+        return id_val != nullptr
+            ? make_jsonrpc_result(id_val, "{\"accepted\":true,\"reset\":true}")
+            : std::string{};
     }
 
     return make_jsonrpc_error(id_val, kJsonRpcMethodNotFound, "Method not found");

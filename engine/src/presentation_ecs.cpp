@@ -1222,6 +1222,7 @@ void PresentationEcsWorld::reset() noexcept {
     base_floodlight_intensities_ = {0.85f, 0.85f, 1.15f, 1.15f};
     visual_rng_state_ = 0x9E3779B9u;
     sync_count_ = 0u;
+    reset_peak_counters();
     prev_pass_stage_.reset();
     prev_phase_.reset();
     prev_ball_owner_ = 0u;
@@ -1599,6 +1600,7 @@ void PresentationEcsWorld::sync_from_simulation(
     prev_phase_ = state.session.phase;
     prev_ball_owner_ = field.ball_owner;
 
+    update_peak_counters();
     step_presentation(dt_sec);
 }
 
@@ -2076,6 +2078,7 @@ void PresentationEcsWorld::step_presentation(float dt_sec) {
             }
         }
     }
+    update_peak_counters();
 }
 
 void PresentationEcsWorld::trigger_goalpost_celebration(
@@ -2331,6 +2334,8 @@ void PresentationEcsWorld::apply_sim_presentation_events(
             trigger_goalpost_celebration(ev.canvas_x, ev.team_side, ev.intensity, true);
         }
     }
+    total_events_dispatched_ += static_cast<std::uint64_t>(count);
+    update_peak_counters();
 }
 
 EnvironmentLightingState PresentationEcsWorld::active_environment_lighting() const noexcept {
@@ -2544,7 +2549,27 @@ PresentationEcsBudgetMetrics PresentationEcsWorld::budget_metrics() const noexce
     m.shockwave_ring_capacity = shockwave_rings_.capacity();
     m.spot_light_count = spot_lights_.size();
     m.point_light_count = point_lights_.size();
+    m.peak_lights = peak_lights_;
+    m.peak_particles = peak_particles_;
+    m.peak_shockwaves = peak_shockwaves_;
+    m.peak_auras = peak_auras_;
+    m.total_events_dispatched = total_events_dispatched_;
     return m;
+}
+
+void PresentationEcsWorld::update_peak_counters() noexcept {
+    peak_lights_ = (std::max)(peak_lights_, point_lights_.size() + spot_lights_.size());
+    peak_particles_ = (std::max)(peak_particles_, particles_.size());
+    peak_shockwaves_ = (std::max)(peak_shockwaves_, shockwave_rings_.size());
+    peak_auras_ = (std::max)(peak_auras_, boss_auras_.size());
+}
+
+void PresentationEcsWorld::reset_peak_counters() noexcept {
+    peak_lights_ = 0u;
+    peak_particles_ = 0u;
+    peak_shockwaves_ = 0u;
+    peak_auras_ = 0u;
+    total_events_dispatched_ = 0u;
 }
 
 } // namespace captain

@@ -39,6 +39,8 @@ struct FrameProfilerSnapshot {
     std::uint64_t audio_us = 0u;
     std::uint64_t frame_total_us = 0u;
     double avg_frame_us = 0.0;
+    std::uint64_t min_frame_us = 0u;
+    std::uint64_t max_frame_us = 0u;
     std::uint64_t p95_frame_us = 0u;
     std::uint64_t p99_frame_us = 0u;
     double within_60hz_budget_pct = 100.0;
@@ -91,6 +93,8 @@ private:
     std::uint64_t last_audio_us_ = 0u;
     std::uint64_t last_frame_total_us_ = 0u;
     double avg_frame_us_ = 0.0;
+    std::uint64_t min_frame_us_ = 0u;
+    std::uint64_t max_frame_us_ = 0u;
     std::uint64_t p95_frame_us_ = 0u;
     std::uint64_t p99_frame_us_ = 0u;
     double within_60hz_budget_pct_ = 100.0;
@@ -184,7 +188,8 @@ enum class SupervisoryCommandKind : std::uint8_t {
     set_pitch_zone = 16,
     clear_pitch_zones = 17,
     import_fx_scene = 18,
-    set_render_layers = 19
+    set_render_layers = 19,
+    reset_profiler_metrics = 20
 };
 
 struct SupervisorySceneImportPayload {

@@ -650,6 +650,7 @@ void ClassicHostFoundationRuntime::consume_match_step(
         score_diff);
     if (fired_rules > 0u && last_rebirth_fx_allowed_) {
         active_boss_banner_ = triggered_banner;
+        ecs_.add_dispatched_events(static_cast<std::uint64_t>(fired_rules));
     }
 
     const std::uint8_t zone_ball_x =
@@ -671,6 +672,7 @@ void ClassicHostFoundationRuntime::consume_match_step(
         &zone_banner);
     if (fired_zones > 0u && last_rebirth_fx_allowed_) {
         active_boss_banner_ = zone_banner;
+        ecs_.add_dispatched_events(static_cast<std::uint64_t>(fired_zones));
     }
 
     const agy::ScriptHookRegistry* effective_registry = script_registry;
@@ -829,6 +831,8 @@ std::size_t ClassicHostFoundationRuntime::poll_supervisory() {
                     false,
                     kReplayFxBossArchetypeNone,
                     false);
+            } else if (cmd.kind == SupervisoryCommandKind::reset_profiler_metrics) {
+                profiler_.reset();
             } else if (cmd.kind == SupervisoryCommandKind::reset_fx_scene) {
                 const bool had_custom = custom_shader_status_.active;
                 custom_shader_status_.active = false;
@@ -1212,6 +1216,13 @@ SupervisoryTelemetrySnapshot ClassicHostFoundationRuntime::current_telemetry_sna
     snap.profiler = profiler_.snapshot();
     snap.arena_telemetry = make_arena_budget_snapshot(
         frame_scratch_, persistent_arena_, snap.profiler.frame_budget_overrun_count);
+    const PresentationEcsBudgetMetrics ecs_metrics = ecs_.budget_metrics();
+    snap.arena_telemetry.peak_lights = config_.original_rules_locked ? 0u : ecs_metrics.peak_lights;
+    snap.arena_telemetry.peak_particles = config_.original_rules_locked ? 0u : ecs_metrics.peak_particles;
+    snap.arena_telemetry.peak_shockwaves = config_.original_rules_locked ? 0u : ecs_metrics.peak_shockwaves;
+    snap.arena_telemetry.peak_auras = config_.original_rules_locked ? 0u : ecs_metrics.peak_auras;
+    snap.arena_telemetry.total_events_dispatched =
+        config_.original_rules_locked ? 0u : ecs_metrics.total_events_dispatched;
     const HotReloadStatus hr_status = hot_reload_watcher_.status();
     snap.hot_reload.attached = hr_status.attached;
     snap.hot_reload.pack_id = hr_status.pack_id;

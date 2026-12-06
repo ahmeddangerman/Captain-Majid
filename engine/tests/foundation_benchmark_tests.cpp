@@ -751,7 +751,7 @@ void test_sprint4_architecture_invariants_and_original_lockout() {
     cfg.supervisory_port = static_cast<std::uint16_t>(0u);
     check(rt->initialize(cfg), "runtime initializes for Sprint 4 Original lockout invariant");
 
-    // 1. All 11 read-only introspection RPCs remain permitted when original_rules_locked == true.
+    // 1. All 12 read-only introspection RPCs remain permitted when original_rules_locked == true.
     const char* readonly_rpcs[] = {
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}}",
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"get_telemetry\",\"params\":{}}",
@@ -763,16 +763,17 @@ void test_sprint4_architecture_invariants_and_original_lockout() {
         "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"list_emitter_profiles\",\"params\":{}}",
         "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"list_pitch_zones\",\"params\":{}}",
         "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"export_fx_scene_json\",\"params\":{}}",
-        "{\"jsonrpc\":\"2.0\",\"id\":30,\"method\":\"export_replay_fx_json\",\"params\":{}}"
+        "{\"jsonrpc\":\"2.0\",\"id\":30,\"method\":\"export_replay_fx_json\",\"params\":{}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":31,\"method\":\"list_mod_shaders\",\"params\":{}}"
     };
     for (const char* req : readonly_rpcs) {
         const std::string resp = rt->supervisory_bridge()->process_json_rpc_line(req);
         check(resp.find("\"result\":") != std::string::npos &&
               resp.find("\"error\":") == std::string::npos,
-            "all 11 read-only introspection RPCs succeed in Classic Original mode");
+            "all 12 read-only introspection RPCs succeed in Classic Original mode");
     }
 
-    // 2. All 19 Rebirth presentation mutation RPCs return -32001 when original_rules_locked == true.
+    // 2. All 20 Rebirth presentation mutation RPCs return -32001 when original_rules_locked == true.
     const char* mutation_rpcs[] = {
         "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"set_environment_lighting\",\"params\":{\"flash_alpha\":0.5}}",
         "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"spawn_point_light\",\"params\":{\"x\":100,\"y\":100}}",
@@ -792,7 +793,8 @@ void test_sprint4_architecture_invariants_and_original_lockout() {
         "{\"jsonrpc\":\"2.0\",\"id\":26,\"method\":\"set_pitch_zone\",\"params\":{\"id\":\"box\",\"min_x\":196,\"max_x\":248,\"min_y\":64,\"max_y\":176,\"archetype\":\"floodlight_surge\"}}",
         "{\"jsonrpc\":\"2.0\",\"id\":27,\"method\":\"clear_pitch_zones\",\"params\":{}}",
         "{\"jsonrpc\":\"2.0\",\"id\":28,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":\"{\\\"schema_version\\\":1,\\\"rules\\\":[]}\"}}",
-        "{\"jsonrpc\":\"2.0\",\"id\":29,\"method\":\"set_render_layers\",\"params\":{\"lights\":false}}"
+        "{\"jsonrpc\":\"2.0\",\"id\":29,\"method\":\"set_render_layers\",\"params\":{\"lights\":false}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":32,\"method\":\"reset_profiler_metrics\",\"params\":{}}"
     };
     for (const char* req : mutation_rpcs) {
         const std::string resp = rt->supervisory_bridge()->process_json_rpc_line(req);

@@ -1403,6 +1403,114 @@ void test_export_replay_fx_json_rpc() {
     orig_bridge.stop();
 }
 
+void test_peak_telemetry_reset_profiler_metrics_and_list_mod_shaders() {
+    // 1. reset_profiler_metrics locks out in Classic Original, while list_mod_shaders stays allowed.
+    SupervisoryBridge orig_bridge(0u, true);
+    check(orig_bridge.start(), "Original bridge starts for Sprint 6 Wave C RPC checks");
+    check(orig_bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"reset_profiler_metrics\",\"params\":{}}")
+              .find("-32001") != std::string::npos,
+        "reset_profiler_metrics returns -32001 in Classic Original mode");
+    const std::string unattached_shaders = orig_bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"list_mod_shaders\",\"params\":{}}");
+    check(unattached_shaders.find("\"mod_pack_active\":false") != std::string::npos &&
+          unattached_shaders.find("\"shaders\":[]") != std::string::npos,
+        "list_mod_shaders succeeds in Original mode with empty list when unattached");
+    check(orig_bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"list_mod_shaders\",\"params\":{\"bad\":1}}")
+              .find("-32602") != std::string::npos,
+        "list_mod_shaders rejects parameters with -32602");
+
+    std::filesystem::path showcase;
+    for (const auto& candidate : {
+             std::filesystem::path("examples/rebirth_showcase_kit"),
+             std::filesystem::path("../examples/rebirth_showcase_kit"),
+             std::filesystem::path("../../examples/rebirth_showcase_kit")}) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(candidate, ec)) {
+            showcase = candidate;
+            break;
+        }
+    }
+    check(!showcase.empty(), "examples/rebirth_showcase_kit located for list_mod_shaders test");
+    HotReloadWatcher watcher;
+    std::string watch_err;
+    check(watcher.attach(showcase, watch_err, 0u, false),
+        "HotReloadWatcher attaches showcase pack for list_mod_shaders");
+    orig_bridge.set_hot_reload_watcher(&watcher);
+    const std::string attached_shaders = orig_bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"list_mod_shaders\",\"params\":{}}");
+    check(attached_shaders.find("\"mod_pack_active\":true") != std::string::npos &&
+          attached_shaders.find("\"name\":\"night_stadium_bloom\"") != std::string::npos &&
+          attached_shaders.find("\"path\":\"shaders/night_stadium_bloom.glsl\"") != std::string::npos &&
+          attached_shaders.find("\"valid\":true") != std::string::npos,
+        "list_mod_shaders returns valid showcase shaders even when Original rules locked");
+    orig_bridge.stop();
+
+    // 2. Rebirth telemetry exposes peak ECS counters + profiler min/max/P99 and reset_profiler_metrics clears them.
+    SupervisoryBridge bridge(0u, false);
+    check(bridge.start(), "Rebirth bridge starts for profiler reset test");
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"reset_profiler_metrics\",\"params\":{\"bad\":1}}")
+              .find("-32602") != std::string::npos,
+        "reset_profiler_metrics rejects parameters with -32602");
+
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    ecs->point_lights().upsert(kBallEntityId, PointLight2D{0.0f, 0.0f, 32.0f, 1.0f, 1.0f, 1.0f, 1.0f, true});
+    ecs->spawn_shockwave_ring(128.0f, 120.0f, 4.0f, 24.0f, 0.4f, 0xFFFFFFFFu);
+    ecs->add_dispatched_events(5u);
+    ecs->update_peak_counters();
+
+    FrameProfiler prof;
+    prof.push_completed_sample(100u, 200u, 300u, 50u, 650u);
+    prof.push_completed_sample(500u, 600u, 800u, 100u, 2000u);
+    const FrameProfilerSnapshot ps = prof.snapshot();
+    check(ps.min_frame_us == 650u && ps.max_frame_us == 2000u && ps.p99_frame_us == 2000u,
+        "FrameProfilerSnapshot exposes exact rolling min_frame_us, max_frame_us, and p99_frame_us");
+
+    auto st = std::make_unique<MatchRuntimeState>();
+    FrameScratchArena scratch(16u * 1024u);
+    MatchPersistentArena persistent(32u * 1024u);
+    const SupervisoryTelemetrySnapshot snap = make_supervisory_telemetry_snapshot(
+        *st, scratch, persistent, *ecs, nullptr,
+        builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel),
+        60.0, false, &ps);
+    bridge.update_telemetry(snap);
+
+    const std::string tel_before = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"get_telemetry\",\"params\":{}}");
+    check(tel_before.find("\"min_frame_us\":650") != std::string::npos &&
+          tel_before.find("\"max_frame_us\":2000") != std::string::npos &&
+          tel_before.find("\"peak_lights\":1") != std::string::npos &&
+          tel_before.find("\"peak_shockwaves\":1") != std::string::npos &&
+          tel_before.find("\"total_events_dispatched\":5") != std::string::npos,
+        "get_telemetry exposes rolling min/max_frame_us and arena_telemetry peak counters");
+
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"reset_profiler_metrics\",\"params\":{}}")
+              .find("\"reset\":true") != std::string::npos,
+        "reset_profiler_metrics accepted in Rebirth mode");
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    ClassicShaderPreset shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+    const auto cmds = bridge.drain_commands();
+    check(cmds.size() == 1u &&
+          apply_supervisory_command(cmds[0], *ecs, backend.get(), shader, false) &&
+          ecs->budget_metrics().peak_lights == 0u &&
+          ecs->budget_metrics().peak_shockwaves == 0u &&
+          ecs->budget_metrics().total_events_dispatched == 0u,
+        "apply_supervisory_command reset_profiler_metrics zeroes ECS high-water counters cleanly");
+    const std::string tel_after = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"get_telemetry\",\"params\":{}}");
+    check(tel_after.find("\"min_frame_us\":0") != std::string::npos &&
+          tel_after.find("\"max_frame_us\":0") != std::string::npos &&
+          tel_after.find("\"p99_frame_us\":0") != std::string::npos &&
+          tel_after.find("\"peak_lights\":0") != std::string::npos &&
+          tel_after.find("\"total_events_dispatched\":0") != std::string::npos,
+        "get_telemetry surfaces zeroed min/max/P99 profiler and peak counters immediately after reset");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -1423,6 +1531,7 @@ int main() {
         test_import_fx_scene_json_atomic_and_roundtrip();
         test_set_render_layers_rpc_telemetry_and_reset_fx_scene();
         test_export_replay_fx_json_rpc();
+        test_peak_telemetry_reset_profiler_metrics_and_list_mod_shaders();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";
