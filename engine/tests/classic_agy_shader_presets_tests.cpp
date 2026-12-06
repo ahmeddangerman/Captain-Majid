@@ -7271,6 +7271,56 @@ void test_ct2_cinematic_poc_wave1() {
     }
 }
 
+void test_sprint12_wave_c_fx_tick_animation_audio_and_camera() {
+    ++g_groups;
+
+    // 1. classic_foundation_has_active_fx stays true for active weather_cross_fade & shader_morph.
+    captain::ClassicHostFoundationRuntime rt{};
+    captain::ClassicFoundationHostConfig cfg{};
+    cfg.renderer_mode = captain::ClassicFoundationRendererMode::sw;
+    cfg.original_rules_locked = false;
+    if (rt.initialize(cfg)) {
+        CHECK(!captain::classic_foundation_has_active_fx(rt));
+        CHECK(rt.trigger_weather_effect(captain::StadiumWeatherKind::stadium_snow, 1.0f));
+        rt.ecs().step_presentation(0.15f);
+        CHECK(rt.ecs().weather_cross_fade().active);
+        CHECK(captain::classic_foundation_has_active_fx(rt));
+        rt.shutdown();
+    }
+    if (rt.initialize(cfg)) {
+        captain::ShaderUniformTuning tuned{};
+        tuned.bloom_boost = 0.5f;
+        rt.ecs().set_shader_tuning(tuned, true, 24u);
+        CHECK(rt.ecs().shader_morph().active);
+        CHECK(captain::classic_foundation_has_active_fx(rt));
+        rt.shutdown();
+    }
+
+    // 2. Camera follow damping: exact_snap=true snaps instantly, exact_snap=false glides monotonically.
+    captain::MatchRuntimeState st{};
+    st.session.current.field.ball_x = 180u;
+    std::uint16_t cam_x = static_cast<std::uint16_t>(100u << 8u);
+    bool cam_init = true;
+    const std::uint16_t damped = captain::step_classic_follow_camera_x_8_8(cam_x, cam_init, st, false);
+    CHECK(damped > (100u << 8u) && damped < (180u << 8u));
+    const std::uint16_t snapped = captain::step_classic_follow_camera_x_8_8(cam_x, cam_init, st, true);
+    CHECK(snapped == static_cast<std::uint16_t>(180u << 8u));
+
+    // 3. Goal SFX triggers across additional Classic goal-scored phases.
+    captain::ClassicHostAudioEngine audio{};
+    captain::ClassicAudioMixer mixer{};
+    captain::ClassicMatchFlowState flow{};
+    st.session.phase = captain::FieldSessionPhase::ordinary_return_goal_area_goal_scored;
+    (void)audio.sync_match_audio(st, flow, false, std::nullopt, false, true, mixer);
+    std::array<std::int16_t, 512> pcm{};
+    audio.render_frames(mixer, pcm.data(), pcm.size() / 2u);
+    bool has_nonzero = false;
+    for (const auto sample : pcm) {
+        if (sample != 0) { has_nonzero = true; break; }
+    }
+    CHECK(has_nonzero);
+}
+
 } // namespace
 
 int main() {
@@ -7371,6 +7421,7 @@ int main() {
         test_sprint12_wave_a_kickoff_decor();
         test_sprint12_wave_b_penalty_scoreboard_decor();
         test_ct2_cinematic_poc_wave1();
+        test_sprint12_wave_c_fx_tick_animation_audio_and_camera();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

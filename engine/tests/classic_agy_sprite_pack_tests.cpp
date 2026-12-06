@@ -955,6 +955,74 @@ void test_viewport_and_scene_rendering() {
     REQUIRE_THROWS(renderer.render_match_frame(wrong_size, state, spec43, 0));
 }
 
+void test_animation_clips_manifest_and_frame_resolution() {
+    ClassicVirtualFileMap vfiles;
+    std::vector<ClassicRgbaColor> sheet_pixels(8u * 4u, ClassicRgbaColor{0x20, 0x80, 0xE0, 0xFF});
+    for (int y = 0; y < 4; ++y) {
+        for (int x = 4; x < 8; ++x) {
+            sheet_pixels[static_cast<std::size_t>(y * 8 + x)] = ClassicRgbaColor{0xFA, 0xCE, 0x5F, 0xFF};
+        }
+    }
+    vfiles["atlas.png"] = make_test_png_rgba(8, 4, sheet_pixels);
+
+    const std::string json = R"({
+        "format_version": 1,
+        "pack_name": "AnimatedPack",
+        "sheets": { "main": "atlas.png" },
+        "sprites": {
+            "dribble_0": { "sheet": "main", "x": 0, "y": 0, "w": 2, "h": 2, "palette_swap": false },
+            "dribble_1": { "sheet": "main", "x": 4, "y": 0, "w": 2, "h": 2, "palette_swap": false },
+            "celebrate_0": { "sheet": "main", "x": 0, "y": 0, "w": 2, "h": 2, "palette_swap": false },
+            "celebrate_1": { "sheet": "main", "x": 4, "y": 0, "w": 2, "h": 2, "palette_swap": false }
+        },
+        "animations": {
+            "dribble": {
+                "frames": ["dribble_0", "dribble_1"],
+                "frame_duration_ms": 80,
+                "loop": true
+            },
+            "celebrate": {
+                "frames": ["celebrate_0", "celebrate_1"],
+                "frame_duration_ms": 100,
+                "loop": false
+            }
+        }
+    })";
+
+    const ClassicSpritePackManifest manifest = parse_sprite_pack_manifest_memory(json, vfiles);
+    REQUIRE(manifest.animations.size() == 2u);
+    REQUIRE(resolve_sprite_animation_frame(&manifest, "dribble", 0u, "fallback") == "dribble_0");
+    REQUIRE(resolve_sprite_animation_frame(&manifest, "dribble", 80u, "fallback") == "dribble_1");
+    REQUIRE(resolve_sprite_animation_frame(&manifest, "dribble", 160u, "fallback") == "dribble_0");
+    REQUIRE(resolve_sprite_animation_frame(&manifest, "celebrate", 500u, "fallback") == "celebrate_1");
+    REQUIRE(resolve_sprite_animation_frame(&manifest, "missing_clip", 50u, "fallback") == "fallback");
+
+    ClassicSpritePackRenderer renderer;
+    renderer.load_manifest_memory(json, vfiles);
+    REQUIRE(renderer.has_animation_clip("dribble"));
+    REQUIRE(!renderer.has_animation_clip("nonexistent"));
+    REQUIRE(renderer.resolve_animation_frame("dribble", 80u, "fallback") == "dribble_1");
+
+    MatchRuntimeState st{};
+    st.session.current.field.ball_owner = 10u;
+    st.session.current.field.ball_x = 128u;
+    st.session.current.field.ball_y = 128u;
+    st.session.current.field.motion[field_motion_index(10)].x = static_cast<std::uint16_t>(128u << 8u);
+    st.session.current.field.motion[field_motion_index(10)].y = static_cast<std::uint16_t>(128u << 8u);
+    const ClassicViewportSpec spec{ClassicViewportAspect::aspect_4_3, ClassicCameraMode::fit_pitch, 1, false, false, false};
+    ClassicRgbaSurface surf0 = renderer.create_surface_for_viewport(spec);
+    ClassicRgbaSurface surf1 = renderer.create_surface_for_viewport(spec);
+    renderer.render_match_frame(surf0, st, spec, 0u);
+    renderer.render_match_frame(surf1, st, spec, 5u);
+    REQUIRE(surf0.pixels != surf1.pixels);
+
+    // Malformed animations rejections
+    REQUIRE_THROWS(parse_sprite_pack_manifest_memory("{\"animations\": []}", vfiles));
+    REQUIRE_THROWS(parse_sprite_pack_manifest_memory("{\"animations\": {\"run\": {\"frames\": []}}}", vfiles));
+    REQUIRE_THROWS(parse_sprite_pack_manifest_memory("{\"animations\": {\"run\": {\"frames\": [\"\"]}}}", vfiles));
+    REQUIRE_THROWS(parse_sprite_pack_manifest_memory("{\"animations\": {\"run\": {\"frames\": [\"a\"], \"frame_duration_ms\": 0}}}", vfiles));
+}
+
 } // namespace
 
 int main() {
@@ -966,6 +1034,7 @@ int main() {
         test_manifest_parsing_and_malformed_rejection();
         test_resolution_priority_overrides_and_blitting();
         test_viewport_and_scene_rendering();
+        test_animation_clips_manifest_and_frame_resolution();
         std::cout << "classic_agy_sprite_pack_tests: PASS (" << g_assertions_passed << " assertions)\n";
         return 0;
     } catch (const std::exception& ex) {

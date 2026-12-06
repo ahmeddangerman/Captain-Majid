@@ -24,6 +24,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace captain {
@@ -1505,6 +1507,68 @@ struct ClassicBossMomentBannerView {
     std::wstring detail_line{};
 };
 
+template <typename EcsT, typename = void>
+struct foundation_has_env_morph : std::false_type {};
+template <typename EcsT>
+struct foundation_has_env_morph<
+    EcsT,
+    std::void_t<decltype(std::declval<const EcsT&>().env_morph().active)>> : std::true_type {};
+
+template <typename EcsT, typename = void>
+struct foundation_has_hd2d_cam : std::false_type {};
+template <typename EcsT>
+struct foundation_has_hd2d_cam<
+    EcsT,
+    std::void_t<decltype(is_hd2d_camera_active(std::declval<const EcsT&>().hd2d_camera()))>> : std::true_type {};
+
+template <typename EcsT>
+inline bool foundation_env_morph_active(const EcsT& ecs) noexcept {
+    if constexpr (foundation_has_env_morph<EcsT>::value) {
+        return ecs.env_morph().active;
+    } else {
+        (void)ecs;
+        return false;
+    }
+}
+
+template <typename EcsT>
+inline bool foundation_hd2d_camera_active(const EcsT& ecs) noexcept {
+    if constexpr (foundation_has_hd2d_cam<EcsT>::value) {
+        return is_hd2d_camera_active(ecs.hd2d_camera());
+    } else {
+        (void)ecs;
+        return false;
+    }
+}
+
+inline std::uint16_t step_classic_follow_camera_x_8_8(
+    std::uint16_t& smoothed_x_8_8,
+    bool& initialized,
+    const MatchRuntimeState& state,
+    bool exact_snap) noexcept {
+    const auto ball = match_ball_view(state);
+    const std::uint16_t target =
+        (ball.x >= classic_pitch_min_x && ball.x <= classic_pitch_max_x + 1u)
+            ? static_cast<std::uint16_t>(static_cast<std::uint16_t>(ball.x) << 8u)
+            : static_cast<std::uint16_t>(128u << 8u);
+    if (!initialized || exact_snap) {
+        smoothed_x_8_8 = target;
+        initialized = true;
+        return target;
+    }
+    const int cur = static_cast<int>(smoothed_x_8_8);
+    const int tgt = static_cast<int>(target);
+    const int diff = tgt - cur;
+    if (std::abs(diff) <= 32) {
+        smoothed_x_8_8 = target;
+    } else {
+        const int step = diff / 4;
+        smoothed_x_8_8 = static_cast<std::uint16_t>(
+            std::clamp(cur + (step == 0 ? (diff > 0 ? 1 : -1) : step), 0, 65535));
+    }
+    return smoothed_x_8_8;
+}
+
 inline bool classic_foundation_has_active_fx(const ClassicHostFoundationRuntime& foundation) noexcept {
     if (!foundation.is_initialized()) {
         return false;
@@ -1520,6 +1584,10 @@ inline bool classic_foundation_has_active_fx(const ClassicHostFoundationRuntime&
         env.vignette_boost > 0.001f ||
         env.desaturate > 0.001f;
     return env_active ||
+           ecs.weather_cross_fade().active ||
+           ecs.shader_morph().active ||
+           foundation_env_morph_active(ecs) ||
+           foundation_hd2d_camera_active(ecs) ||
            ecs.point_lights().size() > 0u ||
            ecs.spot_lights().size() > 0u ||
            ecs.particles().size() > 0u ||

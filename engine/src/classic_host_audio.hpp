@@ -1645,6 +1645,12 @@ public:
             last_phase_ = state.session.phase;
             switch (state.session.phase) {
             case FieldSessionPhase::goal_celebration_pending:
+            case FieldSessionPhase::area_action4_keeper_result0_goal:
+            case FieldSessionPhase::sampled_opponent_goal_scored:
+            case FieldSessionPhase::sampled_player19_return_goal_scored:
+            case FieldSessionPhase::sampled_score24_goal_scored:
+            case FieldSessionPhase::ordinary_return_goal_area_goal_scored:
+            case FieldSessionPhase::player3_area_goal_scored:
                 if (!cutin_handled_seq) {
                     play_sfx(ClassicChiptuneSfx::net_swish, mixer, 0.0f, 0.9f);
                     play_sfx(ClassicChiptuneSfx::crowd_roar_swell, mixer, 0.0f, 1.0f);

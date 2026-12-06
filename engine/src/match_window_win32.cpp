@@ -387,6 +387,8 @@ struct App {
  std::wstring checkpoint_message;
  mutable std::optional<ClassicSpritePackRenderer> sprite_renderer{};
  ClassicCameraMode camera_mode=ClassicCameraMode::fit_pitch;
+ mutable std::uint16_t smoothed_follow_x_8_8=static_cast<std::uint16_t>(128u<<8u);
+ mutable bool has_smoothed_follow_x=false;
  mutable ClassicRgbaSurface sprite_surface{};
  std::uint8_t sprite_anim_tick=0;
  ClassicInputMap classic_input_map=classic_win32_default_input_map(false);
@@ -2037,12 +2039,16 @@ void render_classic_sprite_pitch(HDC dc,const App& app,const MatchRuntimeState& 
  spec.show_radar=false;
  spec.show_shadows=true;
 
- const ClassicPitchViewport vp=ClassicPitchViewport::create(spec);
+ const bool exact_cam=app.extras.render_check_active() ||
+  app.extras.difficulty().id==agy::DifficultyProfileId::original;
+ const std::uint16_t follow_x_8_8=step_classic_follow_camera_x_8_8(
+  app.smoothed_follow_x_8_8,app.has_smoothed_follow_x,state,exact_cam);
+ const ClassicPitchViewport vp=ClassicPitchViewport::create(spec,follow_x_8_8);
  if(app.sprite_surface.empty() || app.sprite_surface.width!=vp.canvas_width ||
     app.sprite_surface.height!=vp.canvas_height || app.sprite_surface.format!=ClassicPixelFormat::bgra8888) {
   app.sprite_surface=renderer.create_surface_for_viewport(spec,ClassicPixelFormat::bgra8888);
  }
- renderer.render_match_frame(app.sprite_surface,state,spec,app.sprite_anim_tick);
+ renderer.render_match_frame(app.sprite_surface,state,spec,app.sprite_anim_tick,follow_x_8_8);
 
  BITMAPINFO bmi{};
  bmi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
@@ -3580,9 +3586,11 @@ void render_classic_pass_target_highlight(HDC dc,const App& app,const MatchRunti
   spec.render_scale=2;
   spec.rtl_hud=rtl;
   const auto ball=match_ball_view(state);
-  const std::uint16_t focus_x_8_8=(ball.x>=48u && ball.x<=209u)
-   ? static_cast<std::uint16_t>(static_cast<std::uint16_t>(ball.x)<<8u)
-   : static_cast<std::uint16_t>(128u<<8u);
+  const std::uint16_t focus_x_8_8=app.has_smoothed_follow_x
+   ? app.smoothed_follow_x_8_8
+   : ((ball.x>=48u && ball.x<=209u)
+    ? static_cast<std::uint16_t>(static_cast<std::uint16_t>(ball.x)<<8u)
+    : static_cast<std::uint16_t>(128u<<8u));
   const auto vp=ClassicPitchViewport::create(spec,focus_x_8_8);
   const auto pt=vp.project_8_8(hl.world_x_8_8,hl.world_y_8_8);
   sx=pitch_left+3+pt.x*(pitch_w-6)/std::max(1,vp.canvas_width);
@@ -4363,9 +4371,11 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
      spec.render_scale=2;
      spec.rtl_hud=rtl;
      const auto ball=match_ball_view(state);
-     const std::uint16_t focus_x_8_8=(ball.x>=48u && ball.x<=209u)
-      ? static_cast<std::uint16_t>(static_cast<std::uint16_t>(ball.x)<<8u)
-      : static_cast<std::uint16_t>(128u<<8u);
+     const std::uint16_t focus_x_8_8=app.has_smoothed_follow_x
+      ? app.smoothed_follow_x_8_8
+      : ((ball.x>=48u && ball.x<=209u)
+       ? static_cast<std::uint16_t>(static_cast<std::uint16_t>(ball.x)<<8u)
+       : static_cast<std::uint16_t>(128u<<8u));
      const auto vp=ClassicPitchViewport::create(spec,focus_x_8_8);
      const auto pt=vp.project_8_8(static_cast<std::uint16_t>(unsigned(wx)<<8u),
                                   static_cast<std::uint16_t>(unsigned(wy)<<8u));
@@ -7284,7 +7294,7 @@ void advance_classic(App& app) {
    app.extras.difficulty().id,app.extras.save_directory());
   if(app.extras.observe_goal_for_auto_replay(*previous,app.state,app.classic_language)) {
    app.clear_buttons();
-   ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer);
+   ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer,&app.host_audio);
   }
   ++app.sprite_anim_tick;
   return;
@@ -7475,7 +7485,7 @@ void cycle_classic_language(HWND window,App& app) {
  case ClassicLanguage::japanese:app.classic_language=ClassicLanguage::english;break;
  }
  SetWindowTextW(window,classic_window_title(app).data());
- ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);
+ ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);
  InvalidateRect(window,nullptr,FALSE);
 }
 bool classic_gamepad_overlay_active(const App& app) noexcept {
@@ -7503,18 +7513,18 @@ void dispatch_classic_gamepad_nav(HWND window,App& app,std::uint16_t pressed) {
    app.password_ui.active=false;
    app.paused=app.password_ui.prior_paused;
    app.clear_buttons();
-   ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);
+   ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer,&app.host_audio);
   } else if(lf||rt) {
    classic_step_password_text_slot(app.password_ui.input_text,app.password_ui.gamepad_caret,lf?-1:1,0);
-   ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);
+   ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);
   } else if(up||dn) {
    classic_step_password_text_slot(app.password_ui.input_text,app.password_ui.gamepad_caret,0,up?1:-1);
    app.password_ui.error.clear();
    app.password_ui.info.clear();
-   ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);
+   ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);
   } else if(ok) {
-   if(submit_original_password(app,app.password_ui.input_text))ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer);
-   else ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);
+   if(submit_original_password(app,app.password_ui.input_text))ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer,&app.host_audio);
+   else ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer,&app.host_audio);
   }
   redraw();return;
  }
@@ -7524,42 +7534,42 @@ void dispatch_classic_gamepad_nav(HWND window,App& app,std::uint16_t pressed) {
   ClassicCampaignState camp{};
   if(app.classic_continue_state)camp=app.classic_continue_state->campaign;
   else if(app.classic_flow.original.stage<34u)camp.current_stage=app.classic_flow.original.stage;
-  if(up){b.move_cursor(-1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);}
-  if(dn){b.move_cursor(1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);}
-  if(lf||rt){b.toggle_action();ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);}
-  if(no||st){b.close();ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);}
+  if(up){b.move_cursor(-1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);}
+  if(dn){b.move_cursor(1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);}
+  if(lf||rt){b.toggle_action();ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);}
+  if(no||st){b.close();ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer,&app.host_audio);}
   else if(ok) {
    const auto res=b.confirm_selected(app.extras,app.state,app.identity,camp,app.classic_language);
    app.checkpoint_message=b.status_message();
    if(res==ClassicSaveBrowserResult::loaded){refresh_classic_flow(app,app.state);sync_bench_slots_from_state(app,true);}
-   if(res==ClassicSaveBrowserResult::loaded || res==ClassicSaveBrowserResult::saved)ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer);
-   else ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);
+   if(res==ClassicSaveBrowserResult::loaded || res==ClassicSaveBrowserResult::saved)ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer,&app.host_audio);
+   else ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer,&app.host_audio);
   }
   redraw();return;
  }
  if(app.extras.stats_drawer().active()) {
   if(ex||sel_btn)cycle_classic_language(window,app);
-  if(no||st){app.extras.mutable_stats_drawer().close();ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);}
+  if(no||st){app.extras.mutable_stats_drawer().close();ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer,&app.host_audio);}
   redraw();return;
  }
  if(app.extras.keybind_help().active()) {
   auto& help=app.extras.mutable_keybind_help();
   if(ex||sel_btn)cycle_classic_language(window,app);
-  if(up||dn){help.move_cursor(up?-1:1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);}
-  if(no||st){if(help.listening())help.cancel_listening();else help.close();ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);}
-  else if(ok){help.begin_listening(app.classic_language);ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer);}
+  if(up||dn){help.move_cursor(up?-1:1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);}
+  if(no||st){if(help.listening())help.cancel_listening();else help.close();ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer,&app.host_audio);}
+  else if(ok){help.begin_listening(app.classic_language);ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer,&app.host_audio);}
   redraw();return;
  }
  if(app.extras.replay_theater().active()) {
   auto& theater=app.extras.mutable_replay_theater();
   if(sel_btn)cycle_classic_language(window,app);
-  if(no||st){if(auto live=app.extras.close_replay_theater()){app.state=*live;refresh_classic_flow(app,app.state);}ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);}
-  else if(ok){theater.toggle_play();if(theater.is_playing())ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer);else ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);}
-  else if(lf){theater.step_frame(-1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);}
-  else if(rt){theater.step_frame(1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);}
-  else if(up||tp){theater.jump_bookmark_or_page(-1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);}
-  else if(dn||tn){theater.jump_bookmark_or_page(1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);}
-  else if(ex){theater.cycle_speed();app.extras.notify_replay_speed_changed(theater.speed_label(app.classic_language),app.classic_language);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);}
+  if(no||st){if(auto live=app.extras.close_replay_theater()){app.state=*live;refresh_classic_flow(app,app.state);}ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer,&app.host_audio);}
+  else if(ok){theater.toggle_play();if(theater.is_playing())ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer,&app.host_audio);else ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);}
+  else if(lf){theater.step_frame(-1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);}
+  else if(rt){theater.step_frame(1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);}
+  else if(up||tp){theater.jump_bookmark_or_page(-1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);}
+  else if(dn||tn){theater.jump_bookmark_or_page(1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);}
+  else if(ex){theater.cycle_speed();app.extras.notify_replay_speed_changed(theater.speed_label(app.classic_language),app.classic_language);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);}
   redraw();return;
  }
  if(app.extras.settings_card().active()) {
@@ -7569,19 +7579,19 @@ void dispatch_classic_gamepad_nav(HWND window,App& app,std::uint16_t pressed) {
    scard.close();
    if(app.extras.frontend_active() && app.extras.frontend_shell().current_screen()==agy::FrontEndScreen::SettingsMenu)
     (void)app.extras.handle_frontend_input(agy::NavInput::Cancel,app.classic_language);
-   ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);
-  } else if(up||dn){scard.move_cursor(up?-1:1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);}
+   ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer,&app.host_audio);
+  } else if(up||dn){scard.move_cursor(up?-1:1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);}
   else if(lf||rt) {
    const auto before_lang=app.classic_language;
    if(scard.adjust_or_activate(lf?-1:1,app.extras,app.audio_mixer,app.classic_language)) {
     if(app.classic_language!=before_lang)SetWindowTextW(window,classic_window_title(app).data());
-    ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);
+    ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);
    }
   } else if(ok) {
    const auto before_lang=app.classic_language;
    if(scard.adjust_or_activate(0,app.extras,app.audio_mixer,app.classic_language)) {
     if(app.classic_language!=before_lang)SetWindowTextW(window,classic_window_title(app).data());
-    ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer);
+    ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer,&app.host_audio);
    }
   }
   redraw();return;
@@ -7593,31 +7603,31 @@ void dispatch_classic_gamepad_nav(HWND window,App& app,std::uint16_t pressed) {
    mb.close();
    if(app.extras.frontend_active() && app.extras.frontend_shell().current_screen()==agy::FrontEndScreen::ModManagerMenu)
     (void)app.extras.handle_frontend_input(agy::NavInput::Cancel,app.classic_language);
-   ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);
-  } else if(up||dn){mb.move_cursor(up?-1:1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);}
+   ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer,&app.host_audio);
+  } else if(up||dn){mb.move_cursor(up?-1:1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);}
   else if(ok) {
    if(const auto* sel=mb.selected_entry()) {
-    if(activate_classic_mod_pack_from_browser(app,sel->pack_dir))ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer);
-    else ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);
+    if(activate_classic_mod_pack_from_browser(app,sel->pack_dir))ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer,&app.host_audio);
+    else ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer,&app.host_audio);
    }
-  } else if(ex){clear_classic_mod_pack_from_browser(app);ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);}
+  } else if(ex){clear_classic_mod_pack_from_browser(app);ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer,&app.host_audio);}
   redraw();return;
  }
  if(app.extras.frontend_active()) {
   if(app.codex_open) {
-   if(tp||lf){app.extras.cycle_selected_campaign_stage(-1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);redraw();}
-   else if(tn||rt){app.extras.cycle_selected_campaign_stage(1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);redraw();}
-   else if(ex){app.extras.cycle_difficulty(1);app.extras.notify_difficulty_cycled(app.classic_language);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);redraw();}
+   if(tp||lf){app.extras.cycle_selected_campaign_stage(-1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);redraw();}
+   else if(tn||rt){app.extras.cycle_selected_campaign_stage(1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);redraw();}
+   else if(ex){app.extras.cycle_difficulty(1);app.extras.notify_difficulty_cycled(app.classic_language);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);redraw();}
    else if(sel_btn){cycle_classic_language(window,app);}
-   else if(no||st){app.codex_open=false;ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);redraw();}
+   else if(no||st){app.codex_open=false;ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer,&app.host_audio);redraw();}
    return;
   }
   const auto& shell=app.extras.frontend_shell();
   const bool stage_row=(shell.current_screen()==agy::FrontEndScreen::TitleScreen ||
    (shell.current_screen()==agy::FrontEndScreen::CampaignMenu && shell.focused_index()==0u));
-  if(tp||(stage_row&&lf)){app.extras.cycle_selected_campaign_stage(-1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);redraw();return;}
-  if(tn||(stage_row&&rt)){app.extras.cycle_selected_campaign_stage(1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);redraw();return;}
-  if(ex){app.extras.cycle_difficulty(1);app.extras.notify_difficulty_cycled(app.classic_language);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);redraw();return;}
+  if(tp||(stage_row&&lf)){app.extras.cycle_selected_campaign_stage(-1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);redraw();return;}
+  if(tn||(stage_row&&rt)){app.extras.cycle_selected_campaign_stage(1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);redraw();return;}
+  if(ex){app.extras.cycle_difficulty(1);app.extras.notify_difficulty_cycled(app.classic_language);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);redraw();return;}
   if(sel_btn){cycle_classic_language(window,app);return;}
   std::optional<agy::NavInput> nav;
   if(up)nav=agy::NavInput::Up;
@@ -7628,9 +7638,9 @@ void dispatch_classic_gamepad_nav(HWND window,App& app,std::uint16_t pressed) {
   else if(no)nav=agy::NavInput::Cancel;
   if(nav) {
    const auto act=app.extras.handle_frontend_input(*nav,app.classic_language);
-   if(*nav==agy::NavInput::Confirm)ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer);
-   else if(*nav==agy::NavInput::Cancel)ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);
-   else ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);
+   if(*nav==agy::NavInput::Confirm)ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer,&app.host_audio);
+   else if(*nav==agy::NavInput::Cancel)ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer,&app.host_audio);
+   else ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);
    if(act.kind==agy::ShellActionKind::ExitApplication){DestroyWindow(window);return;}
    if(act.kind==agy::ShellActionKind::OpenPasswordEntry){app.extras.close_frontend_shell();app.password_ui.active=true;app.password_ui.ignore_next_char=true;}
    else if(act.kind==agy::ShellActionKind::StartNewCampaign || act.kind==agy::ShellActionKind::LaunchExhibitionMatch) {
@@ -7664,17 +7674,17 @@ void dispatch_classic_gamepad_nav(HWND window,App& app,std::uint16_t pressed) {
    app.extras.mutable_campaign_loop().mutable_progress().difficulty_id=app.extras.difficulty().id;
    (void)app.extras.save_campaign_progress_if_configured();
    app.extras.notify_difficulty_cycled(app.classic_language);
-   ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);
+   ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);
   } else if(ok||st) {
    app.extras.mutable_campaign_loop().dismiss_intro_start_match();
    app.paused=false;app.extras.set_focus_loss_paused(false);app.clear_buttons();
    app.classic_timing.reset(ClassicNmiFrameAccumulator::Clock::now());
-   ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer);
+   ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer,&app.host_audio);
    ClassicHostOfflineExtras::emit_host_feedback_audio(
     app.audio_mixer,ClassicHostFeedbackCue::whistle_kickoff);
   } else if(no) {
    app.extras.mutable_campaign_loop().close_intro();
-   ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);
+   ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer,&app.host_audio);
   }
   redraw();return;
  }
@@ -7694,7 +7704,7 @@ void dispatch_classic_gamepad_nav(HWND window,App& app,std::uint16_t pressed) {
    }
   } else if(no && app.extras.post_match_flow_step()==ClassicPostMatchFlowStep::xp_levelup) {
    app.extras.reset_post_match_flow_step();
-   ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);
+   ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer,&app.host_audio);
    redraw();
   }
   return;
@@ -7702,44 +7712,44 @@ void dispatch_classic_gamepad_nav(HWND window,App& app,std::uint16_t pressed) {
  if(app.extras.preview_story_cutscene()) {
   if(ok) {
    (void)app.extras.advance_story_cutscene_page(app.story,app.classic_flow);
-   ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer);
+   ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer,&app.host_audio);
    redraw();return;
   }
   if(no||st) {
    app.extras.close_story_cutscene();
-   ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);
+   ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer,&app.host_audio);
    redraw();return;
   }
  }
  if(app.story.active()) {
   if(tn||ex){app.story.cycle_speed_mode();redraw();return;}
-  if(ok){app.story.confirm();ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer);redraw();return;}
-  if(no){(void)app.story.skip_scene();ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);redraw();return;}
-  if(up||lf||dn||rt){app.story.move_choice((up||lf)?-1:1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);redraw();return;}
+  if(ok){app.story.confirm();ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer,&app.host_audio);redraw();return;}
+  if(no){(void)app.story.skip_scene();ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer,&app.host_audio);redraw();return;}
+  if(up||lf||dn||rt){app.story.move_choice((up||lf)?-1:1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);redraw();return;}
   if(st){toggle_pause(window,app);}
   return;
  }
  if(is_classic_tactics_active(app)) {
   if(st){toggle_pause(window,app);return;}
-  if(up){ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);handle_classic_tactics_key(window,app,VK_UP);}
-  else if(dn){ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);handle_classic_tactics_key(window,app,VK_DOWN);}
-  else if(lf){ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);handle_classic_tactics_key(window,app,VK_LEFT);}
-  else if(rt){ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);handle_classic_tactics_key(window,app,VK_RIGHT);}
+  if(up){ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);handle_classic_tactics_key(window,app,VK_UP);}
+  else if(dn){ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);handle_classic_tactics_key(window,app,VK_DOWN);}
+  else if(lf){ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);handle_classic_tactics_key(window,app,VK_LEFT);}
+  else if(rt){ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);handle_classic_tactics_key(window,app,VK_RIGHT);}
   else if(tp){step_classic_win32_tactics_tab(app,-1,false);redraw();}
   else if(tn){step_classic_win32_tactics_tab(app,1,false);redraw();}
   else if(ok) {
-   if(app.tactics_ui.mode!=ClassicTacticsSubMode::bench_reserve)ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer);
+   if(app.tactics_ui.mode!=ClassicTacticsSubMode::bench_reserve)ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer,&app.host_audio);
    handle_classic_tactics_key(window,app,'Z');
   }
-  else if(no){ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer);handle_classic_tactics_key(window,app,'X');}
+  else if(no){ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer,&app.host_audio);handle_classic_tactics_key(window,app,'X');}
   return;
  }
  if(app.paused) {
-  if(up){app.pause_menu_cursor=static_cast<std::uint8_t>((app.pause_menu_cursor+4u)%6u);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);redraw();return;}
-  if(dn){app.pause_menu_cursor=static_cast<std::uint8_t>((app.pause_menu_cursor+2u)%6u);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);redraw();return;}
-  if(lf||rt){app.pause_menu_cursor=static_cast<std::uint8_t>(app.pause_menu_cursor^1u);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer);redraw();return;}
+  if(up){app.pause_menu_cursor=static_cast<std::uint8_t>((app.pause_menu_cursor+4u)%6u);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);redraw();return;}
+  if(dn){app.pause_menu_cursor=static_cast<std::uint8_t>((app.pause_menu_cursor+2u)%6u);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);redraw();return;}
+  if(lf||rt){app.pause_menu_cursor=static_cast<std::uint8_t>(app.pause_menu_cursor^1u);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);redraw();return;}
   if(st || (ok && (app.extras.focus_loss_paused() || app.pause_menu_cursor==0u))) {
-   ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer);
+   ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer,&app.host_audio);
    toggle_pause(window,app);
   } else if(ok) {
    switch(static_cast<ClassicPauseMenuActionId>(app.pause_menu_cursor)) {
@@ -7781,7 +7791,7 @@ void dispatch_classic_gamepad_nav(HWND window,App& app,std::uint16_t pressed) {
     toggle_pause(window,app);
     return;
    }
-   ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer);
+   ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer,&app.host_audio);
    redraw();
   }
  }

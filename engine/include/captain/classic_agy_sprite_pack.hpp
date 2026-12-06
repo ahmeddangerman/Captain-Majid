@@ -285,6 +285,12 @@ struct ClassicAtlasSpriteDef {
     bool palette_swap = false;
 };
 
+struct ClassicSpriteAnimationClip {
+    std::vector<std::string> frames{};
+    std::uint32_t frame_duration_ms = 120u;
+    bool loop = true;
+};
+
 struct ClassicSpritePackManifest {
     int format_version = 1;
     std::string pack_name{};
@@ -295,9 +301,16 @@ struct ClassicSpritePackManifest {
     std::unordered_map<std::string, ClassicRgbaSurface> sheets{};
     std::unordered_map<std::string, ClassicAtlasSpriteDef> sprites{};
     std::unordered_map<std::string, ClassicChrSprite> chr_metasprites{};
+    std::unordered_map<std::string, ClassicSpriteAnimationClip> animations{};
     std::array<std::optional<ClassicTeamKit>, classic_team_kit_count> custom_home_kits{};
     std::array<std::optional<ClassicTeamKit>, classic_team_kit_count> custom_away_kits{};
 };
+
+std::string_view resolve_sprite_animation_frame(
+    const ClassicSpritePackManifest* manifest,
+    std::string_view clip_name,
+    std::uint64_t elapsed_ms,
+    std::string_view fallback_key) noexcept;
 
 using ClassicVirtualFileMap = std::unordered_map<std::string, std::vector<std::uint8_t>>;
 
@@ -398,6 +411,11 @@ public:
     ClassicSpriteSourceKind resolve_sprite_source(std::string_view key) const noexcept;
     bool has_external_sprite(std::string_view key) const noexcept;
     bool has_chr_sprite(std::string_view key) const noexcept;
+    bool has_animation_clip(std::string_view clip_name) const noexcept;
+    std::string_view resolve_animation_frame(
+        std::string_view clip_name,
+        std::uint64_t elapsed_ms,
+        std::string_view fallback_key) const noexcept;
     std::optional<std::string> pack_name() const;
     std::size_t external_sprite_count() const noexcept;
     std::size_t chr_tile_count() const noexcept { return chr_tiles_.size(); }
@@ -501,7 +519,8 @@ public:
         ClassicRgbaSurface& surface,
         const MatchRuntimeState& state,
         const ClassicViewportSpec& spec = {},
-        std::uint8_t anim_tick = 0) const;
+        std::uint8_t anim_tick = 0,
+        std::optional<std::uint16_t> focus_x_override = std::nullopt) const;
 
 private:
     std::optional<ClassicSpritePackManifest> manifest_{};

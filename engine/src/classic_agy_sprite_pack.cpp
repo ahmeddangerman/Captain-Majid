@@ -1462,6 +1462,40 @@ ClassicSpritePackManifest parse_manifest_impl(const std::string& json_text, Load
         }
     }
 
+    if (const auto* animations = root.find("animations")) {
+        if (animations->kind != JsonValue::Kind::object_val) {
+            throw std::invalid_argument("Manifest 'animations' must be an object");
+        }
+        for (const auto& kv : animations->object_v) {
+            const JsonValue& entry = kv.second;
+            if (entry.kind != JsonValue::Kind::object_val) {
+                throw std::invalid_argument("Animation clip entry must be an object: " + kv.first);
+            }
+            const auto* frames_v = entry.find("frames");
+            if (!frames_v || frames_v->kind != JsonValue::Kind::array_val || frames_v->array_v.empty()) {
+                throw std::invalid_argument("Animation clip missing non-empty 'frames' array: " + kv.first);
+            }
+            ClassicSpriteAnimationClip clip;
+            clip.frames.reserve(frames_v->array_v.size());
+            for (const auto& fv : frames_v->array_v) {
+                const std::string fk = fv.as_string("animation.frame");
+                if (fk.empty()) {
+                    throw std::invalid_argument("Animation frame key cannot be empty: " + kv.first);
+                }
+                clip.frames.push_back(fk);
+            }
+            if (const auto* dur_v = entry.find("frame_duration_ms")) {
+                const int dur = dur_v->as_int("animation.frame_duration_ms");
+                if (dur <= 0 || dur > 60000) {
+                    throw std::invalid_argument("animation.frame_duration_ms must be in 1..60000");
+                }
+                clip.frame_duration_ms = static_cast<std::uint32_t>(dur);
+            }
+            clip.loop = entry.find("loop") ? entry.find("loop")->as_bool("animation.loop") : true;
+            manifest.animations.emplace(kv.first, std::move(clip));
+        }
+    }
+
     return manifest;
 }
 
@@ -2753,6 +2787,27 @@ ClassicScreenPoint ClassicPitchViewport::project_byte(
 // ClassicSpritePackRenderer
 // ============================================================================
 
+std::string_view resolve_sprite_animation_frame(
+    const ClassicSpritePackManifest* manifest,
+    std::string_view clip_name,
+    std::uint64_t elapsed_ms,
+    std::string_view fallback_key) noexcept {
+    if (!manifest) {
+        return fallback_key;
+    }
+    const auto it = manifest->animations.find(std::string(clip_name));
+    if (it == manifest->animations.end() || it->second.frames.empty()) {
+        return fallback_key;
+    }
+    const ClassicSpriteAnimationClip& clip = it->second;
+    const std::uint64_t dur = std::max<std::uint64_t>(1u, static_cast<std::uint64_t>(clip.frame_duration_ms));
+    const std::size_t raw_idx = static_cast<std::size_t>(elapsed_ms / dur);
+    const std::size_t idx = clip.loop
+        ? (raw_idx % clip.frames.size())
+        : std::min<std::size_t>(raw_idx, clip.frames.size() - 1u);
+    return clip.frames[idx];
+}
+
 ClassicSpritePackRenderer::ClassicSpritePackRenderer() {
     chr_palettes_ = {
         make_chr_palette({0x0Fu, 0x20u, 0x11u, 0x36u}, true),
@@ -2881,6 +2936,23 @@ bool ClassicSpritePackRenderer::has_chr_sprite(std::string_view key) const noexc
     if (chr_sprites_.find(k) != chr_sprites_.end()) return true;
     if (manifest_ && manifest_->chr_metasprites.find(k) != manifest_->chr_metasprites.end()) return true;
     return false;
+}
+
+bool ClassicSpritePackRenderer::has_animation_clip(std::string_view clip_name) const noexcept {
+    if (!manifest_) return false;
+    const auto it = manifest_->animations.find(std::string(clip_name));
+    return it != manifest_->animations.end() && !it->second.frames.empty();
+}
+
+std::string_view ClassicSpritePackRenderer::resolve_animation_frame(
+    std::string_view clip_name,
+    std::uint64_t elapsed_ms,
+    std::string_view fallback_key) const noexcept {
+    return resolve_sprite_animation_frame(
+        manifest_ ? &*manifest_ : nullptr,
+        clip_name,
+        elapsed_ms,
+        fallback_key);
 }
 
 std::optional<std::string> ClassicSpritePackRenderer::pack_name() const {
@@ -3407,14 +3479,16 @@ void ClassicSpritePackRenderer::render_match_frame(
     ClassicRgbaSurface& surface,
     const MatchRuntimeState& state,
     const ClassicViewportSpec& spec,
-    std::uint8_t anim_tick) const {
+    std::uint8_t anim_tick,
+    std::optional<std::uint16_t> focus_x_override) const {
     if (surface.empty()) throw std::invalid_argument("Target surface cannot be empty");
     const int s = validate_scale(spec.render_scale);
     const MatchBallView ball = match_ball_view(state);
-    const std::uint16_t focus_x_8_8 =
-        (ball.x >= classic_pitch_min_x && ball.x <= classic_pitch_max_x + 1)
-            ? static_cast<std::uint16_t>(static_cast<std::uint16_t>(ball.x) << 8u)
-            : static_cast<std::uint16_t>(128u << 8u);
+    const std::uint16_t focus_x_8_8 = focus_x_override.has_value()
+        ? *focus_x_override
+        : ((ball.x >= classic_pitch_min_x && ball.x <= classic_pitch_max_x + 1)
+               ? static_cast<std::uint16_t>(static_cast<std::uint16_t>(ball.x) << 8u)
+               : static_cast<std::uint16_t>(128u << 8u));
     const ClassicPitchViewport vp = ClassicPitchViewport::create(spec, focus_x_8_8);
     if (surface.width != vp.canvas_width || surface.height != vp.canvas_height) {
         throw std::invalid_argument("Surface dimensions do not match requested ClassicViewportSpec");
@@ -3471,11 +3545,20 @@ void ClassicSpritePackRenderer::render_match_frame(
 
     const std::uint8_t run_frame = anim_tick & 3u;
     const std::string run_key = "player_run_" + std::to_string(static_cast<unsigned>(run_frame));
+    const std::uint64_t elapsed_ms =
+        (static_cast<std::uint64_t>(anim_tick) + static_cast<std::uint64_t>(field.elapsed)) * 16u;
     const bool shot_phase = state.session.phase == FieldSessionPhase::route1_shot_presentation_pending ||
-                            state.session.phase == FieldSessionPhase::keeper_presentation_pending;
+                            state.session.phase == FieldSessionPhase::keeper_presentation_pending ||
+                            state.session.phase == FieldSessionPhase::shot_flight_pending ||
+                            state.session.phase == FieldSessionPhase::shot_keeper_entry;
     const bool tackle_phase = state.session.phase == FieldSessionPhase::field_contact_prepared ||
                               state.session.phase == FieldSessionPhase::field_contact_compared ||
                               state.session.phase == FieldSessionPhase::restart_contact_prepared;
+    const bool goal_phase = state.session.phase == FieldSessionPhase::goal_celebration_pending ||
+                            state.session.phase == FieldSessionPhase::goal_kickoff_pending ||
+                            state.session.phase == FieldSessionPhase::area_action4_keeper_result0_goal ||
+                            state.session.phase == FieldSessionPhase::ordinary_return_goal_area_goal_scored ||
+                            state.session.phase == FieldSessionPhase::player3_area_goal_scored;
 
     for (const auto& ent : entities) {
         if (spec.show_shadows) {
@@ -3490,11 +3573,20 @@ void ClassicSpritePackRenderer::render_match_frame(
 
         std::string_view sprite_key = run_key;
         if (ent.is_keeper) {
-            sprite_key = shot_phase ? "keeper_dive" : "keeper_idle";
+            sprite_key = resolve_animation_frame(
+                shot_phase ? "keeper_dive" : "keeper_idle",
+                elapsed_ms,
+                shot_phase ? "keeper_dive" : "keeper_idle");
+        } else if (goal_phase && ((field.side == 0u) == !ent.away)) {
+            sprite_key = resolve_animation_frame("celebrate", elapsed_ms, run_key);
         } else if (shot_phase && ent.id == field.ball_owner) {
-            sprite_key = "player_shot";
+            sprite_key = resolve_animation_frame("kick", elapsed_ms, "player_shot");
         } else if (tackle_phase && ent.id != field.ball_owner) {
-            sprite_key = "player_tackle";
+            sprite_key = resolve_animation_frame("tackle", elapsed_ms, "player_tackle");
+        } else if (ent.id == field.ball_owner) {
+            sprite_key = resolve_animation_frame("dribble", elapsed_ms, run_key);
+        } else {
+            sprite_key = resolve_animation_frame("run", elapsed_ms, run_key);
         }
         const std::uint8_t tid = ent.away ? away_team_id_ : home_team_id_;
         const bool away_alt = ent.away && away_uses_alternate_kit_;

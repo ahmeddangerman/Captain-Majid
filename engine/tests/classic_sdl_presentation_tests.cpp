@@ -4373,6 +4373,92 @@ void check_ct2_cinematic_poc_wave1_gl33(
         gl_ctx.reset();
     }
 }
+
+void check_sprint12_wave_c_sprite_anims_camera_damping_and_gl33(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=options;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        gl_opts.difficulty="story";
+        gl_opts.mod_pack=kit_dir;
+        gl_opts.camera_mode=ClassicCameraMode::follow_ball;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->language=ClassicLanguage::english;
+
+        // 1. Trigger shader morph & verify classic_foundation_has_active_fx remains true.
+        ShaderUniformTuning tuned{};
+        tuned.bloom_boost=0.45f;
+        gm->foundation.ecs().set_shader_tuning(tuned,true,18u);
+        require(classic_foundation_has_active_fx(gm->foundation),
+                "Sprint 12 Wave C classic_foundation_has_active_fx returned false during shader_morph");
+
+        // 2. Install virtual animated sprite pack & verify multi-frame animation + damped follow camera!
+        ClassicVirtualFileMap vfiles;
+        std::vector<std::uint8_t> rgba_raw(8u*4u*4u,0u);
+        for(int y=0;y<4;++y) {
+            for(int x=0;x<8;++x) {
+                const std::size_t off=(static_cast<std::size_t>(y)*8u+static_cast<std::size_t>(x))*4u;
+                rgba_raw[off+0]=(x<4) ? 240u : 40u;
+                rgba_raw[off+1]=(x<4) ? 80u : 220u;
+                rgba_raw[off+2]=220u;
+                rgba_raw[off+3]=255u;
+            }
+        }
+        vfiles["anim.raw"]=rgba_raw;
+        const std::string anim_json=R"({
+            "format_version":1,
+            "pack_name":"WaveCAnimTest",
+            "sheets":{"main":{"image":"anim.raw","format":"raw_rgba","width":8,"height":4}},
+            "sprites":{
+                "drib_a":{"sheet":"main","x":0,"y":0,"w":4,"h":4,"palette_swap":false},
+                "drib_b":{"sheet":"main","x":4,"y":0,"w":4,"h":4,"palette_swap":false}
+            },
+            "animations":{
+                "dribble":{"frames":["drib_a","drib_b"],"frame_duration_ms":64,"loop":true}
+            }
+        })";
+        gm->sprite_renderer.emplace();
+        gm->sprite_renderer->load_manifest_memory(anim_json,vfiles);
+        gm->state.session.current.field.ball_owner=10u;
+        gm->state.session.current.field.ball_x=176u;
+        gm->state.session.current.field.ball_y=128u;
+        gm->state.session.current.field.motion[field_motion_index(10)].x=static_cast<std::uint16_t>(176u<<8u);
+        gm->state.session.current.field.motion[field_motion_index(10)].y=static_cast<std::uint16_t>(128u<<8u);
+
+        ClassicSdlRenderCache cache{};
+        gm->sprite_anim_tick=0u;
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        require(gm->has_smoothed_follow_x,"Wave C failed to initialize smoothed_follow_x_8_8");
+
+        // Move ball left & verify smooth camera interpolation steps monotonically rather than teleporting.
+        gm->state.session.current.field.ball_x=96u;
+        gm->sprite_anim_tick=4u;
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        require(gm->smoothed_follow_x_8_8<static_cast<std::uint16_t>(176u<<8u) &&
+                gm->smoothed_follow_x_8_8>static_cast<std::uint16_t>(96u<<8u),
+                "Wave C camera follow did not smoothly damp ball X transition");
+
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 12 Wave C GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave C Sprint 12 Multi-Frame Sprite Animations, Smooth Follow Camera & Morph Tick active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 12 Wave C shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -4491,6 +4577,7 @@ int main(int argc,char** argv) {
         check_sprint12_wave_a_kickoff_and_gl33(renderer.get(),surface.get(),options);
         check_sprint12_wave_b_penalty_scoreboard_and_gl33(renderer.get(),surface.get(),options);
         check_ct2_cinematic_poc_wave1_gl33(renderer.get(),surface.get(),options);
+        check_sprint12_wave_c_sprite_anims_camera_damping_and_gl33(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {
