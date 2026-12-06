@@ -25,6 +25,8 @@
 #include "captain/capture_clearance.hpp"
 #include "captain/classic_agy_tactics.hpp"
 #include "captain/classic_fixture_content.hpp"
+#include "captain/classic_level_progression.hpp"
+#include "captain/classic_original_roster_progression.hpp"
 #include "captain/control_tick.hpp"
 #include "captain/foul_wall_session.hpp"
 #include "captain/goal_foul_session.hpp"
@@ -1167,6 +1169,71 @@ int run_foul_and_clock_pack_batch(const char* mode, const char* pack_path) {
                 for (std::size_t slot = 0; slot < 22u; ++slot) {
                     if (slot) std::cout << ' ';
                     std::cout << static_cast<unsigned>(next.roster[slot].stamina);
+                }
+                std::cout << '\n';
+            } catch (const std::invalid_argument&) {
+                std::cout << "reject\n";
+            }
+        }
+        return std::cin.bad() ? 1 : 0;
+    }
+    if (mode_str == "xpcurve") {
+        if (!content->classic_progression) return 2;
+        const auto& levels = content->classic_progression->levels;
+        std::string line;
+        while (std::getline(std::cin, line)) {
+            std::istringstream stream(line);
+            std::array<std::uint32_t, 2> v{};
+            std::string token;
+            if (!(stream >> token) || !number(token, v[0]) || v[0] > 255u) return 1;
+            if (!(stream >> token) || !number(token, v[1]) || v[1] > 65535u) return 1;
+            if (stream >> token) return 1;
+            try {
+                const auto r = captain::assign_classic_level(
+                    static_cast<std::uint8_t>(v[0]), static_cast<std::uint16_t>(v[1]), levels);
+                std::cout << static_cast<unsigned>(r.level) << ' ' << (r.changed ? 1u : 0u) << '\n';
+            } catch (const std::invalid_argument&) {
+                std::cout << "reject\n";
+            }
+        }
+        return std::cin.bad() ? 1 : 0;
+    }
+    if (mode_str == "rosterlevels") {
+        if (!content->classic_progression || !content->experience) return 2;
+        auto players = std::make_unique<captain::ClassicOriginalLevelPlayers>();
+        auto xp = std::make_unique<captain::ExperienceState>();
+        std::string line;
+        while (std::getline(std::cin, line)) {
+            std::istringstream stream(line);
+            std::array<std::uint32_t, 55> v{};
+            std::string token;
+            for (std::size_t i = 0; i < v.size(); ++i) {
+                const std::uint32_t max_val = ((i >= 1u && i <= 11u) || i == 54u) ? 65535u : 255u;
+                if (!(stream >> token) || !number(token, v[i]) || v[i] > max_val) return 1;
+            }
+            if (stream >> token) return 1;
+            *xp = captain::ExperienceState{};
+            if (v[0] >= 34u) return 1;
+            xp->opponent_stage = static_cast<std::uint8_t>(v[0]);
+            xp->campaign = content->classic_progression->campaign_by_stage[v[0]];
+            for (std::size_t i = 0; i < 11u; ++i) {
+                xp->totals[i] = static_cast<std::uint16_t>(v[1u + i]);
+            }
+            for (std::size_t i = 0; i < 21u; ++i) {
+                (*players)[i].type = static_cast<std::uint8_t>(v[12u + 2u * i]);
+                (*players)[i].level = static_cast<std::uint8_t>(v[13u + 2u * i]);
+            }
+            try {
+                const auto prog = captain::apply_classic_original_roster_levels(
+                    *players, *xp, *content->experience, content->classic_progression->levels,
+                    static_cast<std::uint16_t>(v[54]));
+                for (std::size_t i = 0; i < 21u; ++i) {
+                    if (i) std::cout << ' ';
+                    std::cout << static_cast<unsigned>(prog.players[i].level);
+                }
+                std::cout << ' ' << prog.changed_types.size();
+                for (const auto t : prog.changed_types) {
+                    std::cout << ' ' << static_cast<unsigned>(t);
                 }
                 std::cout << '\n';
             } catch (const std::invalid_argument&) {

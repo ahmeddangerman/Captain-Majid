@@ -112,6 +112,12 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--period-stamina-batch") {
         return captain::research::run_foul_and_clock_pack_batch("periodstamina", argv[2]);
     }
+    if (argc == 3 && std::string(argv[1]) == "--xp-curve-batch") {
+        return captain::research::run_foul_and_clock_pack_batch("xpcurve", argv[2]);
+    }
+    if (argc == 3 && std::string(argv[1]) == "--roster-levels-batch") {
+        return captain::research::run_foul_and_clock_pack_batch("rosterlevels", argv[2]);
+    }
     if (argc == 3 && std::string(argv[1]) == "--foul-region-batch") {
         return captain::research::run_foul_and_clock_pack_batch("foulregion", argv[2]);
     }

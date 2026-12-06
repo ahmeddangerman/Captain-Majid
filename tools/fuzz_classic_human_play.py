@@ -2695,6 +2695,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "check_cards_clock_and_conditions_original.py",
             "check_keeper_clearance_and_flow_original.py",
             "check_ai_strategy_and_half_end_original.py",
+            "check_keeper_rebound_and_cross_stage_original.py",
         ):
             rom_diff_script = repo_root / "tools" / script_name
             if rom_diff_script.is_file():
