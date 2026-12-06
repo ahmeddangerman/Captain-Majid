@@ -1666,6 +1666,218 @@ void test_sprint14_wave_a_deterministic_self_check_and_bgra_parity() {
     REQUIRE(rep1.action_t1_hash == rep2.action_t1_hash);
 }
 
+void test_sprint14_wave_b_character_assets_bridge_and_atomic_rollback() {
+    ClassicVirtualFileMap vfiles;
+    auto make_tile = [](ClassicRgbaColor c) {
+        return make_test_png_rgba(4, 4, std::vector<ClassicRgbaColor>(16u, c));
+    };
+    const ClassicRgbaColor key_primary{0x4C, 0x9D, 0xE3, 0xFF};
+    vfiles["chars/10/idle.png"] = make_tile(key_primary);
+    vfiles["chars/10/run0.png"] = make_tile(ClassicRgbaColor{0x10, 0xD0, 0x40, 0xFF});
+    vfiles["chars/10/run1.png"] = make_tile(ClassicRgbaColor{0xF0, 0xD8, 0x20, 0xFF});
+    vfiles["chars/10/dribble0.png"] = make_tile(key_primary);
+    vfiles["chars/10/dribble1.png"] = make_tile(ClassicRgbaColor{0x20, 0xE8, 0xC0, 0xFF});
+    vfiles["chars/10/shoot.png"] = make_tile(ClassicRgbaColor{0xFF, 0x50, 0x30, 0xFF});
+    vfiles["chars/10/pass.png"] = make_tile(ClassicRgbaColor{0x50, 0xA0, 0xFF, 0xFF});
+    vfiles["chars/10/tackle.png"] = make_tile(ClassicRgbaColor{0xD0, 0x30, 0x90, 0xFF});
+    vfiles["chars/10/block.png"] = make_tile(ClassicRgbaColor{0x90, 0x90, 0x30, 0xFF});
+    vfiles["chars/10/intercept.png"] = make_tile(ClassicRgbaColor{0x40, 0xC0, 0xC0, 0xFF});
+    vfiles["chars/10/stunned.png"] = make_tile(ClassicRgbaColor{0x70, 0x70, 0x70, 0xFF});
+    vfiles["chars/10/celebrate.png"] = make_tile(ClassicRgbaColor{0xFA, 0xCE, 0x5F, 0xFF});
+    vfiles["chars/10/p_neutral.png"] = make_tile(ClassicRgbaColor{0x20, 0x60, 0xE0, 0xFF});
+    vfiles["chars/10/p_determined.png"] = make_tile(ClassicRgbaColor{0xE8, 0x30, 0x30, 0xFF});
+    vfiles["chars/10/p_shocked.png"] = make_tile(ClassicRgbaColor{0xF8, 0xE8, 0x40, 0xFF});
+    vfiles["chars/10/p_shouting.png"] = make_tile(ClassicRgbaColor{0xFF, 0x80, 0x20, 0xFF});
+    vfiles["chars/10/p_smiling.png"] = make_tile(ClassicRgbaColor{0x40, 0xE0, 0x70, 0xFF});
+    vfiles["chars/10/p_exhausted.png"] = make_tile(ClassicRgbaColor{0x60, 0x60, 0x90, 0xFF});
+    vfiles["chars/300/idle.png"] = make_tile(ClassicRgbaColor{0xB0, 0x40, 0xE0, 0xFF});
+    vfiles["base.png"] = make_tile(ClassicRgbaColor{0xF5, 0xF7, 0xEB, 0xFF});
+
+    const std::string base_manifest = R"({
+        "format_version": 1,
+        "pack_name": "BaseWithCharOverlay",
+        "sheets": { "main": "base.png" },
+        "sprites": {
+            "ball_spin_0": { "sheet": "main", "x": 0, "y": 0, "w": 4, "h": 4, "palette_swap": false }
+        }
+    })";
+
+    const std::string char_json = R"({
+        "version": 1,
+        "characters": [
+            {
+                "id": 10,
+                "names": { "en": "Majid", "ar": "ماجد", "ja": "翼" },
+                "kit_palette": { "jersey_primary": 3861389567, "shorts": 270545151 },
+                "field_clips": {
+                    "idle": { "frames": ["chars/10/idle.png"], "frame_ticks": 4, "loop": true },
+                    "run": { "frames": ["chars/10/run0.png", "chars/10/run1.png"], "frame_ticks": 2, "loop": true },
+                    "dribble": { "frames": ["chars/10/dribble0.png", "chars/10/dribble1.png"], "frame_ticks": 1, "loop": true },
+                    "shoot": { "frames": ["chars/10/shoot.png"], "frame_ticks": 3, "loop": false },
+                    "pass": { "frames": ["chars/10/pass.png"], "frame_ticks": 3, "loop": false },
+                    "tackle": { "frames": ["chars/10/tackle.png"], "frame_ticks": 3, "loop": false },
+                    "block": { "frames": ["chars/10/block.png"], "frame_ticks": 3, "loop": false },
+                    "intercept": { "frames": ["chars/10/intercept.png"], "frame_ticks": 3, "loop": false },
+                    "stunned": { "frames": ["chars/10/stunned.png"], "frame_ticks": 4, "loop": true },
+                    "celebrate": { "frames": ["chars/10/celebrate.png"], "frame_ticks": 4, "loop": true }
+                },
+                "portraits": {
+                    "neutral": "chars/10/p_neutral.png",
+                    "determined": "chars/10/p_determined.png",
+                    "shocked": "chars/10/p_shocked.png",
+                    "shouting": "chars/10/p_shouting.png",
+                    "smiling": "chars/10/p_smiling.png",
+                    "exhausted": "chars/10/p_exhausted.png"
+                }
+            },
+            {
+                "id": 300,
+                "names": { "en": "ExtraStar", "ar": "نجم", "ja": "新星" },
+                "field_clips": {
+                    "idle": { "frames": ["chars/300/idle.png"], "frame_ticks": 1, "loop": true }
+                }
+            }
+        ]
+    })";
+
+    ClassicSpritePackRenderer renderer;
+    renderer.load_manifest_memory(base_manifest, vfiles);
+    renderer.load_character_assets_overlay_memory(char_json, vfiles);
+
+    REQUIRE(renderer.character_asset_profile_count() == 2u);
+    REQUIRE(renderer.has_external_sprite("ball_spin_0"));
+    for (const std::string_view anim : {"idle", "run", "dribble", "shoot", "pass", "tackle", "block", "intercept", "stunned", "celebrate"}) {
+        const std::string key = "actor_10_" + std::string(anim);
+        REQUIRE(renderer.has_animation_clip(key));
+        REQUIRE(renderer.has_actor_animation_override(10u, anim));
+    }
+    REQUIRE(renderer.has_animation_clip("actor_300_idle"));
+    for (const std::string_view expr : {"neutral", "determined", "shocked", "shouting", "smiling", "exhausted"}) {
+        const std::string pkey = "portrait_actor_10_" + std::string(expr);
+        REQUIRE(renderer.has_animation_clip(pkey));
+        REQUIRE(!renderer.resolve_portrait_frame(10u, expr, 0u).empty());
+    }
+    REQUIRE(renderer.resolve_portrait_frame(10u, "", 0u) == "__char_portrait_chars/10/p_neutral.png");
+    REQUIRE(renderer.resolve_actor_animation_frame(10u, "run", 0u, "player_run_0") == "__char_field_swap_chars/10/run0.png");
+    REQUIRE(renderer.resolve_actor_animation_frame(10u, "run", 32u, "player_run_0") == "__char_field_swap_chars/10/run1.png");
+    REQUIRE(renderer.validate_animation_clip_references().empty());
+
+    const auto kit10 = renderer.actor_kit(10u);
+    REQUIRE(kit10.has_value());
+    REQUIRE(kit10->jersey_primary == (ClassicRgbaColor{0xE6, 0x28, 0x20, 0xFF}));
+    REQUIRE(kit10->shorts == (ClassicRgbaColor{0x10, 0x20, 0x30, 0xFF}));
+
+    MatchRuntimeState st{};
+    st.session.current.field.ball_owner = 10u;
+    st.session.current.field.ball_x = 128u;
+    st.session.current.field.ball_y = 128u;
+    st.session.current.field.motion[field_motion_index(10)].x = static_cast<std::uint16_t>(128u << 8u);
+    st.session.current.field.motion[field_motion_index(10)].y = static_cast<std::uint16_t>(128u << 8u);
+    const ClassicViewportSpec spec{ClassicViewportAspect::aspect_4_3, ClassicCameraMode::fit_pitch, 1, false, false, true};
+    const auto sc1 = run_classic_sprite_pack_self_check(renderer, st, spec, 10u, "determined", "shot", 64u);
+    const auto sc2 = run_classic_sprite_pack_self_check(renderer, st, spec, 10u, "determined", "shot", 64u);
+    REQUIRE(sc1.frames_progressed);
+    REQUIRE(sc1.bgra_rgba_roundtrip_exact);
+    REQUIRE(sc1.frame_hashes_rgba == sc2.frame_hashes_rgba);
+    REQUIRE(sc1.frame_hashes_bgra == sc2.frame_hashes_bgra);
+
+    // Atomic rollback against traversal, forbidden extension, malformed JSON, and missing PNG
+    const std::size_t saved_sprites = renderer.external_sprite_count();
+    const std::size_t saved_clips = renderer.active_clip_count();
+    for (const std::string& bad_json : {
+             std::string("{ broken json"),
+             std::string(R"({"version":1,"characters":[{"id":9,"portraits":{"neutral":"../outside.png"}}]})"),
+             std::string(R"({"version":1,"characters":[{"id":9,"portraits":{"neutral":"chars/9/rom.nes"}}]})"),
+             std::string(R"({"version":1,"characters":[{"id":9,"portraits":{"neutral":"chars/9/missing.png"}}]})")}) {
+        bool threw = false;
+        try {
+            renderer.load_character_assets_overlay_memory(bad_json, vfiles);
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        REQUIRE(threw);
+        REQUIRE(renderer.character_asset_profile_count() == 2u);
+        REQUIRE(renderer.external_sprite_count() == saved_sprites);
+        REQUIRE(renderer.active_clip_count() == saved_clips);
+        REQUIRE(renderer.has_animation_clip("actor_10_dribble"));
+    }
+
+    // Companion character_assets.json auto-discovery + atomic Shift+F9 reload rollback & recovery on disk
+    const std::filesystem::path tmp_dir =
+        std::filesystem::temp_directory_path() / "cmj_sprint14_wave_b_char_companion";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp_dir, ec);
+    std::filesystem::create_directories(tmp_dir / "chars" / "10", ec);
+
+    auto write_bytes = [](const std::filesystem::path& p, const std::vector<std::uint8_t>& b) {
+        std::ofstream out(p, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(b.data()), static_cast<std::streamsize>(b.size()));
+    };
+    auto write_text = [](const std::filesystem::path& p, const std::string& s) {
+        std::ofstream out(p, std::ios::binary | std::ios::trunc);
+        out.write(s.data(), static_cast<std::streamsize>(s.size()));
+    };
+
+    write_bytes(tmp_dir / "base.png", vfiles["base.png"]);
+    write_bytes(tmp_dir / "chars" / "10" / "dribble0.png", vfiles["chars/10/dribble0.png"]);
+    write_bytes(tmp_dir / "chars" / "10" / "dribble1.png", vfiles["chars/10/dribble1.png"]);
+    write_bytes(tmp_dir / "chars" / "10" / "p_determined.png", vfiles["chars/10/p_determined.png"]);
+    write_text(tmp_dir / "sprite_pack.json", base_manifest);
+    const std::string companion_ok = R"({
+        "version": 1,
+        "characters": [
+            {
+                "id": 10,
+                "field_clips": {
+                    "dribble": { "frames": ["chars/10/dribble0.png", "chars/10/dribble1.png"], "frame_ticks": 1, "loop": true }
+                },
+                "portraits": {
+                    "determined": "chars/10/p_determined.png"
+                }
+            }
+        ]
+    })";
+    write_text(tmp_dir / "character_assets.json", companion_ok);
+    REQUIRE(resolve_companion_character_assets_path(tmp_dir / "sprite_pack.json").has_value());
+
+    ClassicSpritePackRenderer disk_renderer;
+    std::string err;
+    REQUIRE(disk_renderer.try_reload_manifest_file_atomic(tmp_dir / "sprite_pack.json", &err));
+    REQUIRE(err.empty());
+    REQUIRE(disk_renderer.character_asset_profile_count() == 1u);
+    REQUIRE(disk_renderer.has_animation_clip("actor_10_dribble"));
+    REQUIRE(disk_renderer.has_animation_clip("portrait_actor_10_determined"));
+    REQUIRE(disk_renderer.reload_telemetry().reload_ok_count == 1u);
+
+    // Malformed / traversal edit in companion character_assets.json rolls back atomically on reload
+    write_text(
+        tmp_dir / "character_assets.json",
+        R"({"version":1,"characters":[{"id":10,"portraits":{"determined":"../evil.png"}}]})");
+    REQUIRE(!disk_renderer.try_reload_manifest_file_atomic(tmp_dir / "sprite_pack.json", &err));
+    REQUIRE(!err.empty());
+    REQUIRE(disk_renderer.reload_telemetry().reload_fail_count == 1u);
+    REQUIRE(!disk_renderer.reload_telemetry().last_reload_error.empty());
+    REQUIRE(disk_renderer.character_asset_profile_count() == 1u);
+    REQUIRE(disk_renderer.has_animation_clip("actor_10_dribble"));
+
+    // Recover companion file cleanly
+    write_text(tmp_dir / "character_assets.json", companion_ok);
+    REQUIRE(disk_renderer.try_reload_manifest_file_atomic(tmp_dir / "sprite_pack.json", &err));
+    REQUIRE(err.empty());
+    REQUIRE(disk_renderer.reload_telemetry().reload_ok_count == 2u);
+    REQUIRE(disk_renderer.reload_telemetry().last_reload_error.empty());
+
+    // Direct standalone character_assets.json atomic overlay & failure rollback
+    write_text(
+        tmp_dir / "character_assets.json",
+        R"({"version":1,"characters":[{"id":10,"portraits":{"neutral":"bad.ips"}}]})");
+    REQUIRE(!disk_renderer.try_load_character_assets_file_atomic(tmp_dir / "character_assets.json", &err));
+    REQUIRE(disk_renderer.reload_telemetry().reload_fail_count == 2u);
+    REQUIRE(disk_renderer.has_animation_clip("actor_10_dribble"));
+
+    std::filesystem::remove_all(tmp_dir, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1684,6 +1896,7 @@ int main() {
         test_sprint13_wave_c_ping_pong_shadow_hints_and_y_depth_sort();
         test_sprint13_wave_d_validation_diagnostics_and_error_recovery();
         test_sprint14_wave_a_deterministic_self_check_and_bgra_parity();
+        test_sprint14_wave_b_character_assets_bridge_and_atomic_rollback();
         std::cout << "classic_agy_sprite_pack_tests: PASS (" << g_assertions_passed << " assertions)\n";
         return 0;
     } catch (const std::exception& ex) {

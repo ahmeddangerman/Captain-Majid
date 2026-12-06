@@ -2437,6 +2437,38 @@ inline ClassicPitchViewport render_classic_host_sprite_surface(
     return ClassicPitchViewport::create(spec, follow_x_8_8);
 }
 
+inline void attach_classic_mod_sprite_companion(
+    const std::filesystem::path& mod_path_or_dir,
+    std::optional<ClassicSpritePackRenderer>& sprite_renderer,
+    std::optional<std::filesystem::path>& sprite_pack_path,
+    bool overwrite_reload_path = false) {
+    if (mod_path_or_dir.empty()) return;
+    std::error_code ec;
+    const std::filesystem::path mod_dir =
+        std::filesystem::is_directory(mod_path_or_dir, ec) ? mod_path_or_dir : mod_path_or_dir.parent_path();
+    const auto companion = resolve_companion_character_assets_path(mod_dir);
+    const std::filesystem::path mod_sprite_json =
+        mod_dir.empty() ? std::filesystem::path("sprite_pack.json") : (mod_dir / "sprite_pack.json");
+    std::error_code sp_ec;
+    const auto sp_st = std::filesystem::symlink_status(mod_sprite_json, sp_ec);
+    const bool has_mod_sprite_json =
+        !sp_ec && sp_st.type() != std::filesystem::file_type::not_found &&
+        sp_st.type() != std::filesystem::file_type::symlink &&
+        std::filesystem::is_regular_file(sp_st);
+    if (!sprite_renderer && companion) {
+        sprite_renderer.emplace();
+        sprite_renderer->load_manifest_file(*companion);
+        sprite_renderer->set_team_kits(0u, 3u, false);
+    }
+    if (!sprite_pack_path || overwrite_reload_path) {
+        if (has_mod_sprite_json) {
+            sprite_pack_path = mod_sprite_json;
+        } else if (companion) {
+            sprite_pack_path = *companion;
+        }
+    }
+}
+
 inline std::wstring build_classic_debug_foundation_suffix(
     const ClassicHostFoundationRuntime& foundation,
     const ClassicSpritePackRenderer* sprite_pack = nullptr,
@@ -2446,14 +2478,18 @@ inline std::wstring build_classic_debug_foundation_suffix(
     std::wstring extra_part;
     if (sprite_pack != nullptr) {
         const auto stel = sprite_pack->reload_telemetry();
+        const std::size_t chr_profiles = sprite_pack->character_asset_profile_count();
         if (stel.last_loaded_sprite_count > 0u || stel.active_clip_count > 0u ||
             stel.reload_ok_count > 0u || stel.reload_fail_count > 0u ||
-            stel.unresolved_clip_frame_count > 0u) {
+            stel.unresolved_clip_frame_count > 0u || chr_profiles > 0u) {
             extra_part +=
                 L" Spr=" + std::to_wstring(stel.last_loaded_sprite_count) +
                 L"/" + std::to_wstring(stel.active_clip_count) +
                 L" Rld=" + std::to_wstring(stel.reload_ok_count) +
                 L"/" + std::to_wstring(stel.reload_fail_count);
+            if (chr_profiles > 0u) {
+                extra_part += L" Chr=" + std::to_wstring(chr_profiles);
+            }
             if (stel.unresolved_clip_frame_count > 0u) {
                 extra_part += L" ClipMiss=" + std::to_wstring(stel.unresolved_clip_frame_count);
             }

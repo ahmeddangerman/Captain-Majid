@@ -3499,6 +3499,7 @@ bool activate_classic_mod_pack_from_browser(App& app,const std::filesystem::path
  const auto lang=app.classic_language;
  try {
   app.mod_manager.load_mod_pack(dir,app.story,app.audio_mixer,app.extras,app.sprite_renderer);
+  attach_classic_mod_sprite_companion(dir,app.sprite_renderer,app.sprite_pack_path,true);
   app.foundation_mod_pack_path=dir;
   if(app.foundation.is_initialized()) {
    std::string hr_err;
@@ -9703,6 +9704,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   if(mod_pack_path) {
    app->foundation_mod_pack_path=std::filesystem::path(mod_pack_path);
    app->mod_manager.load_mod_pack(*app->foundation_mod_pack_path,app->story,app->audio_mixer,app->extras,app->sprite_renderer);
+   attach_classic_mod_sprite_companion(*app->foundation_mod_pack_path,app->sprite_renderer,app->sprite_pack_path,false);
   }
   if(launch_frontend || launch_frontend_preview || launch_campaign_bracket_preview || launch_codex_preview) {
    app->extras.enable_frontend_shell(app->classic_language);

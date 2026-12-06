@@ -811,7 +811,10 @@ void load(Match& match,const Options& options) {
     }
     match.sprite_renderer.reset();
     match.sprite_pack_path.reset();
-    if(options.mod_pack)match.mod_manager.load_mod_pack(*options.mod_pack,match.story,match.audio_mixer,match.extras,match.sprite_renderer);
+    if(options.mod_pack) {
+        match.mod_manager.load_mod_pack(*options.mod_pack,match.story,match.audio_mixer,match.extras,match.sprite_renderer);
+        attach_classic_mod_sprite_companion(*options.mod_pack,match.sprite_renderer,match.sprite_pack_path,false);
+    }
     if(options.frontend || options.frontend_preview || options.campaign_bracket_preview || options.codex_preview) {
         match.extras.enable_frontend_shell(match.language);
         if(options.campaign_bracket_preview || options.codex_preview) {
@@ -8308,6 +8311,7 @@ void dispatch_classic_sdl_gamepad_nav(Match& match,PracticeSdlInput& input,bool&
             if(const auto* sel=mb.selected_entry()) {
                 try {
                     match.mod_manager.load_mod_pack(sel->pack_dir,match.story,match.audio_mixer,match.extras,match.sprite_renderer);
+                    attach_classic_mod_sprite_companion(sel->pack_dir,match.sprite_renderer,match.sprite_pack_path,true);
                     if(match.foundation.is_initialized()) {
                         std::string hr_err;
                         (void)attach_classic_mod_pack_with_showcase_glsl(match.foundation,sel->pack_dir,hr_err);
@@ -9032,6 +9036,8 @@ int play(const Options& options,Match& match) {
                             try {
                                 match.mod_manager.load_mod_pack(
                                     sel->pack_dir,match.story,match.audio_mixer,match.extras,match.sprite_renderer);
+                                attach_classic_mod_sprite_companion(
+                                    sel->pack_dir,match.sprite_renderer,match.sprite_pack_path,true);
                                 if(match.foundation.is_initialized()) {
                                     std::string hr_err;
                                     (void)attach_classic_mod_pack_with_showcase_glsl(

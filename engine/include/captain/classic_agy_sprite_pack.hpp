@@ -310,6 +310,7 @@ struct ClassicSpritePackManifest {
     std::array<std::optional<ClassicTeamKit>, classic_team_kit_count> custom_home_kits{};
     std::array<std::optional<ClassicTeamKit>, classic_team_kit_count> custom_away_kits{};
     std::unordered_map<std::uint8_t, ClassicTeamKit> actor_kits{};
+    std::size_t character_asset_profile_count = 0u;
 };
 
 std::string_view resolve_sprite_animation_frame(
@@ -348,6 +349,9 @@ ClassicSpritePackManifest parse_sprite_pack_manifest_json(
 ClassicSpritePackManifest parse_sprite_pack_manifest_memory(
     const std::string& json_text,
     const ClassicVirtualFileMap& virtual_files);
+
+std::optional<std::filesystem::path> resolve_companion_character_assets_path(
+    const std::filesystem::path& manifest_or_dir_path);
 
 enum class ClassicViewportAspect : std::uint8_t {
     aspect_4_3 = 0, // 256 x 240 base resolution
@@ -415,6 +419,15 @@ public:
         const std::filesystem::path& manifest_path,
         std::string* out_error = nullptr) noexcept;
     void load_manifest_memory(const std::string& json_text, const ClassicVirtualFileMap& virtual_files);
+    void load_character_assets_overlay_json(
+        const std::string& json_text,
+        const std::filesystem::path& asset_root);
+    void load_character_assets_overlay_memory(
+        const std::string& json_text,
+        const ClassicVirtualFileMap& virtual_files);
+    bool try_load_character_assets_file_atomic(
+        const std::filesystem::path& character_assets_path,
+        std::string* out_error = nullptr) noexcept;
     void set_manifest(ClassicSpritePackManifest manifest);
 
     // Runtime user-supplied CHR-ROM bank management (zero copyrighted ROM embedded).
@@ -464,6 +477,7 @@ public:
     std::optional<std::string> pack_name() const;
     std::size_t external_sprite_count() const noexcept;
     std::size_t active_clip_count() const noexcept;
+    std::size_t character_asset_profile_count() const noexcept;
     std::vector<ClassicSpriteAnimationIssue> validate_animation_clip_references() const;
     ClassicSpritePackReloadTelemetry reload_telemetry() const noexcept;
     std::size_t chr_tile_count() const noexcept { return chr_tiles_.size(); }

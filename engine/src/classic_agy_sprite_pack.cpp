@@ -1,5 +1,7 @@
 #include "captain/classic_agy_sprite_pack.hpp"
 
+#include "captain/classic_agy_character_assets.hpp"
+#include "captain/classic_agy_mod_roster.hpp"
 #include "captain/match_client.hpp"
 
 #include <algorithm>
@@ -2855,6 +2857,242 @@ ClassicSpritePackManifest parse_sprite_pack_manifest_memory(
     return parse_manifest_impl(json_text, loader);
 }
 
+namespace {
+
+bool ends_with_png_icase(std::string_view path) noexcept {
+    if (path.size() < 4u) return false;
+    const std::string_view ext = path.substr(path.size() - 4u);
+    auto eq = [](char a, char b) noexcept {
+        return static_cast<char>(std::tolower(static_cast<unsigned char>(a))) == b;
+    };
+    return ext[0] == '.' && eq(ext[1], 'p') && eq(ext[2], 'n') && eq(ext[3], 'g');
+}
+
+std::vector<std::uint8_t> read_regular_non_symlink_bytes(
+    const std::filesystem::path& path,
+    std::size_t max_bytes,
+    std::string_view label) {
+    std::error_code ec;
+    const auto st = std::filesystem::symlink_status(path, ec);
+    if (ec || st.type() == std::filesystem::file_type::not_found) {
+        throw std::runtime_error(std::string(label) + " not found: " + path.u8string());
+    }
+    if (st.type() == std::filesystem::file_type::symlink || !std::filesystem::is_regular_file(st)) {
+        throw std::runtime_error(std::string(label) + " must be a regular non-symlink file: " + path.u8string());
+    }
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    if (!file) {
+        throw std::runtime_error("Cannot open " + std::string(label) + ": " + path.u8string());
+    }
+    const std::streamoff sz = file.tellg();
+    if (sz < 0 || static_cast<std::uint64_t>(sz) > static_cast<std::uint64_t>(max_bytes)) {
+        throw std::runtime_error(std::string(label) + " exceeds size limit: " + path.u8string());
+    }
+    file.seekg(0, std::ios::beg);
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(sz));
+    if (!bytes.empty()) {
+        file.read(reinterpret_cast<char*>(bytes.data()), sz);
+        if (!file || file.gcount() != sz) {
+            throw std::runtime_error("Failed reading " + std::string(label) + ": " + path.u8string());
+        }
+    }
+    return bytes;
+}
+
+std::string read_regular_non_symlink_text(
+    const std::filesystem::path& path,
+    std::size_t max_bytes,
+    std::string_view label) {
+    const auto bytes = read_regular_non_symlink_bytes(path, max_bytes, label);
+    return std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+}
+
+std::string_view field_animation_key(agy::FieldAnimation anim) noexcept {
+    switch (anim) {
+    case agy::FieldAnimation::idle: return "idle";
+    case agy::FieldAnimation::run: return "run";
+    case agy::FieldAnimation::dribble: return "dribble";
+    case agy::FieldAnimation::shoot: return "shoot";
+    case agy::FieldAnimation::pass: return "pass";
+    case agy::FieldAnimation::tackle: return "tackle";
+    case agy::FieldAnimation::block: return "block";
+    case agy::FieldAnimation::intercept: return "intercept";
+    case agy::FieldAnimation::stunned: return "stunned";
+    case agy::FieldAnimation::celebrate: return "celebrate";
+    }
+    return "idle";
+}
+
+std::string_view portrait_expression_key(agy::PortraitExpression expr) noexcept {
+    switch (expr) {
+    case agy::PortraitExpression::neutral: return "neutral";
+    case agy::PortraitExpression::determined: return "determined";
+    case agy::PortraitExpression::shocked: return "shocked";
+    case agy::PortraitExpression::shouting: return "shouting";
+    case agy::PortraitExpression::smiling: return "smiling";
+    case agy::PortraitExpression::exhausted: return "exhausted";
+    }
+    return "neutral";
+}
+
+template <typename Loader>
+void overlay_character_assets_into_manifest(
+    ClassicSpritePackManifest& manifest,
+    const std::string& json_text,
+    std::uint8_t home_team_id,
+    std::uint8_t away_team_id,
+    Loader&& load_png_bytes) {
+    agy::CharacterAssetCatalog catalog;
+    std::string parse_err;
+    if (!agy::try_parse_character_asset_catalog_json(json_text, catalog, parse_err)) {
+        throw std::invalid_argument(parse_err.empty() ? "Invalid character_assets.json" : parse_err);
+    }
+
+    std::unordered_map<std::string, std::string> sheet_by_path;
+    std::unordered_map<std::string, std::string> sprite_by_role_path;
+
+    auto ensure_png_sprite = [&](const std::string& rel_path, bool is_portrait, bool palette_swap) -> std::string {
+        if (!agy::is_safe_character_asset_path(rel_path) || !ends_with_png_icase(rel_path)) {
+            throw std::invalid_argument("Unsafe or unsupported character asset image path: " + rel_path);
+        }
+        const std::string role_key =
+            std::string(is_portrait ? "P:" : (palette_swap ? "F1:" : "F0:")) + rel_path;
+        if (const auto it_sp = sprite_by_role_path.find(role_key); it_sp != sprite_by_role_path.end()) {
+            return it_sp->second;
+        }
+        std::string sheet_id;
+        int img_w = 0;
+        int img_h = 0;
+        if (const auto it_sh = sheet_by_path.find(rel_path); it_sh != sheet_by_path.end()) {
+            sheet_id = it_sh->second;
+            const auto& existing = manifest.sheets.at(sheet_id);
+            img_w = existing.width;
+            img_h = existing.height;
+        } else {
+            const std::vector<std::uint8_t> bytes = load_png_bytes(rel_path);
+            ClassicRgbaSurface decoded =
+                decode_image_bytes(bytes.data(), bytes.size(), ClassicImageFormat::png, 0, 0);
+            if (decoded.empty()) {
+                throw std::invalid_argument("Decoded character PNG is empty: " + rel_path);
+            }
+            img_w = decoded.width;
+            img_h = decoded.height;
+            sheet_id = "__char_sheet_" + rel_path;
+            manifest.sheets[sheet_id] = std::move(decoded);
+            sheet_by_path.emplace(rel_path, sheet_id);
+        }
+        const std::string sprite_key =
+            std::string(is_portrait ? "__char_portrait_" : (palette_swap ? "__char_field_swap_" : "__char_field_")) +
+            rel_path;
+        ClassicAtlasSpriteDef def;
+        def.key = sprite_key;
+        def.sheet_id = sheet_id;
+        def.x = 0;
+        def.y = 0;
+        def.w = img_w;
+        def.h = img_h;
+        def.anchor_x = is_portrait ? 0 : (img_w / 2);
+        def.anchor_y = is_portrait ? 0 : ((img_h * 5) / 6);
+        def.palette_swap = !is_portrait && palette_swap;
+        manifest.sprites[sprite_key] = std::move(def);
+        sprite_by_role_path.emplace(role_key, sprite_key);
+        return sprite_key;
+    };
+
+    for (const auto& ch : catalog.characters) {
+        const std::string id_str = std::to_string(ch.character_id);
+        const std::string actor_prefix = "actor_" + id_str + "_";
+        const std::string portrait_prefix = "portrait_actor_" + id_str + "_";
+
+        const bool apply_actor_kit = (ch.character_id <= 255u) && !ch.kit_palette.empty();
+        if (apply_actor_kit) {
+            const std::uint8_t aid = static_cast<std::uint8_t>(ch.character_id);
+            const bool is_away = aid >= 12u;
+            ClassicTeamKit kit = manifest.actor_kits.count(aid) != 0u
+                ? manifest.actor_kits.at(aid)
+                : default_team_kit(is_away ? away_team_id : home_team_id, is_away);
+            for (const auto& kv : ch.kit_palette) {
+                const ClassicRgbaColor c = ClassicRgbaColor::from_rgba_u32(kv.second);
+                if (kv.first == "jersey_primary" || kv.first == "jersey" || kv.first == "primary") {
+                    kit.jersey_primary = c;
+                } else if (kv.first == "jersey_secondary" || kv.first == "secondary" || kv.first == "trim") {
+                    kit.jersey_secondary = c;
+                } else if (kv.first == "shorts") {
+                    kit.shorts = c;
+                } else if (kv.first == "socks") {
+                    kit.socks = c;
+                } else if (kv.first == "keeper_jersey" || kv.first == "gk_jersey") {
+                    kit.keeper_jersey = c;
+                } else if (kv.first == "keeper_accent" || kv.first == "gk_accent") {
+                    kit.keeper_accent = c;
+                }
+            }
+            manifest.actor_kits[aid] = kit;
+        }
+
+        for (const auto& fc : ch.field_clips) {
+            const std::string_view anim_name = field_animation_key(fc.first);
+            ClassicSpriteAnimationClip clip;
+            clip.frame_duration_ms = static_cast<std::uint32_t>(std::min<std::uint64_t>(
+                static_cast<std::uint64_t>(std::max<std::uint32_t>(fc.second.frame_ticks, 1u)) * 16ULL,
+                60000ULL));
+            clip.loop = fc.second.loop;
+            clip.frames.reserve(fc.second.frames.size());
+            for (const auto& frame_path : fc.second.frames) {
+                clip.frames.push_back(ensure_png_sprite(frame_path, false, apply_actor_kit));
+            }
+            manifest.animations[actor_prefix + std::string(anim_name)] = std::move(clip);
+        }
+
+        for (const auto& pe : ch.portraits) {
+            const std::string_view expr_name = portrait_expression_key(pe.first);
+            const std::string sprite_key = ensure_png_sprite(pe.second, true, false);
+            ClassicSpriteAnimationClip pclip;
+            pclip.frames.push_back(sprite_key);
+            pclip.frame_duration_ms = 120u;
+            pclip.loop = true;
+            manifest.animations[portrait_prefix + std::string(expr_name)] = std::move(pclip);
+        }
+    }
+
+    manifest.character_asset_profile_count = catalog.characters.size();
+}
+
+std::vector<std::uint8_t> read_character_png_from_root(
+    const std::filesystem::path& asset_root,
+    const std::string& rel_path) {
+    if (!agy::is_safe_character_asset_path(rel_path) || !ends_with_png_icase(rel_path)) {
+        throw std::invalid_argument("Unsafe or unsupported character asset image path: " + rel_path);
+    }
+    const std::filesystem::path effective_root = asset_root.empty() ? std::filesystem::path(".") : asset_root;
+    const std::filesystem::path resolved = resolve_safe_classic_mod_asset_path(effective_root, rel_path, true);
+    return read_regular_non_symlink_bytes(resolved, 32u * 1024u * 1024u, "Character PNG asset");
+}
+
+} // namespace
+
+std::optional<std::filesystem::path> resolve_companion_character_assets_path(
+    const std::filesystem::path& manifest_or_dir_path) {
+    if (manifest_or_dir_path.empty()) return std::nullopt;
+    std::error_code ec;
+    const auto st = std::filesystem::symlink_status(manifest_or_dir_path, ec);
+    std::filesystem::path candidate;
+    if (!ec && std::filesystem::is_directory(st)) {
+        candidate = manifest_or_dir_path / "character_assets.json";
+    } else if (manifest_or_dir_path.filename() == "character_assets.json") {
+        candidate = manifest_or_dir_path;
+    } else {
+        const std::filesystem::path parent = manifest_or_dir_path.parent_path();
+        candidate = parent.empty() ? std::filesystem::path("character_assets.json") : (parent / "character_assets.json");
+    }
+    std::error_code comp_ec;
+    const auto comp_st = std::filesystem::symlink_status(candidate, comp_ec);
+    if (comp_ec || comp_st.type() == std::filesystem::file_type::not_found) {
+        return std::nullopt;
+    }
+    return candidate;
+}
+
 // ============================================================================
 // Aspect-Neutral 4:3 (256x240) & 16:9 (426x240) Camera & Viewport
 // ============================================================================
@@ -3042,17 +3280,39 @@ void ClassicSpritePackRenderer::load_manifest_json(
 }
 
 void ClassicSpritePackRenderer::load_manifest_file(const std::filesystem::path& manifest_path) {
-    std::ifstream file(manifest_path, std::ios::binary);
-    if (!file) {
-        throw std::runtime_error("Cannot open sprite manifest file: " + manifest_path.u8string());
+    const std::string json_text = read_regular_non_symlink_text(
+        manifest_path, 8u * 1024u * 1024u, "Sprite manifest file");
+    const std::filesystem::path asset_root = manifest_path.parent_path();
+
+    ClassicSpritePackManifest parsed;
+    if (manifest_path.filename() == "character_assets.json") {
+        overlay_character_assets_into_manifest(
+            parsed,
+            json_text,
+            home_team_id_,
+            away_team_id_,
+            [&](const std::string& rel_path) {
+                return read_character_png_from_root(asset_root, rel_path);
+            });
+    } else {
+        parsed = parse_sprite_pack_manifest_json(json_text, asset_root);
+        if (const auto companion = resolve_companion_character_assets_path(manifest_path)) {
+            const std::string companion_json = read_regular_non_symlink_text(
+                *companion, 8u * 1024u * 1024u, "Companion character_assets.json");
+            const std::filesystem::path comp_root = companion->parent_path();
+            overlay_character_assets_into_manifest(
+                parsed,
+                companion_json,
+                home_team_id_,
+                away_team_id_,
+                [&](const std::string& rel_path) {
+                    return read_character_png_from_root(comp_root, rel_path);
+                });
+        }
     }
-    const std::string json_text(
-        (std::istreambuf_iterator<char>(file)),
-        std::istreambuf_iterator<char>());
-    if (file.bad()) {
-        throw std::runtime_error("Failed reading sprite manifest file: " + manifest_path.u8string());
-    }
-    load_manifest_json(json_text, manifest_path.parent_path());
+    manifest_ = std::move(parsed);
+    last_reload_error_.clear();
+    refresh_manifest_cache_flags();
 }
 
 bool ClassicSpritePackRenderer::try_reload_manifest_file_atomic(
@@ -3090,6 +3350,74 @@ void ClassicSpritePackRenderer::load_manifest_memory(
     manifest_ = std::move(parsed);
     last_reload_error_.clear();
     refresh_manifest_cache_flags();
+}
+
+void ClassicSpritePackRenderer::load_character_assets_overlay_json(
+    const std::string& json_text,
+    const std::filesystem::path& asset_root) {
+    ClassicSpritePackManifest staged = manifest_ ? *manifest_ : ClassicSpritePackManifest{};
+    overlay_character_assets_into_manifest(
+        staged,
+        json_text,
+        home_team_id_,
+        away_team_id_,
+        [&](const std::string& rel_path) {
+            return read_character_png_from_root(asset_root, rel_path);
+        });
+    manifest_ = std::move(staged);
+    last_reload_error_.clear();
+    refresh_manifest_cache_flags();
+}
+
+void ClassicSpritePackRenderer::load_character_assets_overlay_memory(
+    const std::string& json_text,
+    const ClassicVirtualFileMap& virtual_files) {
+    ClassicSpritePackManifest staged = manifest_ ? *manifest_ : ClassicSpritePackManifest{};
+    overlay_character_assets_into_manifest(
+        staged,
+        json_text,
+        home_team_id_,
+        away_team_id_,
+        [&](const std::string& rel_path) -> std::vector<std::uint8_t> {
+            const auto it = virtual_files.find(rel_path);
+            if (it == virtual_files.end()) {
+                throw std::runtime_error("Missing virtual character PNG asset: " + rel_path);
+            }
+            return it->second;
+        });
+    manifest_ = std::move(staged);
+    last_reload_error_.clear();
+    refresh_manifest_cache_flags();
+}
+
+bool ClassicSpritePackRenderer::try_load_character_assets_file_atomic(
+    const std::filesystem::path& character_assets_path,
+    std::string* out_error) noexcept {
+    if (character_assets_path.empty()) {
+        ++reload_fail_count_;
+        last_reload_error_ = sanitize_reload_error_summary("Character assets path is empty");
+        if (out_error) *out_error = last_reload_error_;
+        return false;
+    }
+    try {
+        const std::string json_text = read_regular_non_symlink_text(
+            character_assets_path, 8u * 1024u * 1024u, "Character assets file");
+        load_character_assets_overlay_json(json_text, character_assets_path.parent_path());
+        ++reload_ok_count_;
+        last_reload_error_.clear();
+        if (out_error) out_error->clear();
+        return true;
+    } catch (const std::exception& ex) {
+        ++reload_fail_count_;
+        last_reload_error_ = sanitize_reload_error_summary(ex.what());
+        if (out_error) *out_error = last_reload_error_;
+        return false;
+    } catch (...) {
+        ++reload_fail_count_;
+        last_reload_error_ = sanitize_reload_error_summary("Unknown error loading character assets");
+        if (out_error) *out_error = last_reload_error_;
+        return false;
+    }
 }
 
 void ClassicSpritePackRenderer::set_manifest(ClassicSpritePackManifest manifest) {
@@ -3341,7 +3669,11 @@ std::string ClassicSpritePackRenderer::resolve_portrait_frame(
     if (resolve_clip_or_static_key(*this, base_key, elapsed_ms, resolved)) {
         return resolved;
     }
-    if (!expression.empty()) {
+    if (expression.empty()) {
+        if (resolve_clip_or_static_key(*this, base_key + "_neutral", elapsed_ms, resolved)) {
+            return resolved;
+        }
+    } else {
         if (resolve_clip_or_static_key(*this, "portrait_" + std::string(expression), elapsed_ms, resolved)) {
             return resolved;
         }
@@ -3447,6 +3779,10 @@ std::optional<std::string> ClassicSpritePackRenderer::pack_name() const {
 
 std::size_t ClassicSpritePackRenderer::external_sprite_count() const noexcept {
     return manifest_ ? manifest_->sprites.size() : 0u;
+}
+
+std::size_t ClassicSpritePackRenderer::character_asset_profile_count() const noexcept {
+    return manifest_ ? manifest_->character_asset_profile_count : 0u;
 }
 
 void ClassicSpritePackRenderer::blit_rgba_sprite(
@@ -4104,7 +4440,15 @@ void ClassicSpritePackRenderer::render_match_frame(
         const std::uint8_t resolved_actor =
             (has_any_actor_overrides_ && ptype != 0u && has_actor_animation_override(ptype, clip_name, fallback_key))
                 ? ptype
-                : ent.id;
+                : (has_any_actor_overrides_ && shot_phase && ent.id == field.ball_owner && ptype != 0u &&
+                   has_actor_animation_override(ptype, "shoot", fallback_key))
+                    ? ptype
+                    : ent.id;
+        if (shot_phase && ent.id == field.ball_owner && has_any_actor_overrides_ &&
+            !has_actor_animation_override(resolved_actor, "kick", fallback_key) &&
+            has_actor_animation_override(resolved_actor, "shoot", fallback_key)) {
+            clip_name = "shoot";
+        }
         const ClassicSpriteAnimationClip* active_clip = nullptr;
         std::string_view fast_sprite_key = fallback_key;
         std::string actor_sprite_key_buf;
