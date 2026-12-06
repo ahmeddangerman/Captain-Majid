@@ -113,6 +113,7 @@ struct Options {
     bool save_browser_preview=false;
     bool mod_browser_preview=false;
     bool frontend_preview=false;
+    bool campaign_bracket_preview=false;
     bool password_preview=false;
     bool set_piece_preview=false;
     bool special_banner_preview=false;
@@ -166,6 +167,10 @@ Options parse(int argc,char** argv) {
         }
         if(option=="--frontend" && !result.frontend) {
             result.frontend=true;
+            continue;
+        }
+        if(option=="--preview-campaign-bracket" && !result.campaign_bracket_preview) {
+            result.campaign_bracket_preview=true;
             continue;
         }
         if(option=="--save-browser" && !result.save_browser) {
@@ -752,7 +757,12 @@ void load(Match& match,const Options& options) {
     }
     match.sprite_renderer.reset();
     if(options.mod_pack)match.mod_manager.load_mod_pack(*options.mod_pack,match.story,match.audio_mixer,match.extras,match.sprite_renderer);
-    if(options.frontend || options.frontend_preview)match.extras.enable_frontend_shell(match.language);
+    if(options.frontend || options.frontend_preview || options.campaign_bracket_preview) {
+        match.extras.enable_frontend_shell(match.language);
+        if(options.campaign_bracket_preview) {
+            (void)match.extras.handle_frontend_input(agy::NavInput::Confirm,match.language);
+        }
+    }
     if(options.sprite_pack || options.chr_rom) {
         if(!match.sprite_renderer)match.sprite_renderer.emplace();
         if(options.sprite_pack)match.sprite_renderer->load_manifest_file(*options.sprite_pack);
@@ -2554,6 +2564,8 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
        !match.extras.preview_subs() &&
        !match.extras.save_browser().active() &&
        !match.extras.replay_theater().active() &&
+       !match.extras.settings_card().active() &&
+       !match.extras.keybind_help().active() &&
        !(match.flow.stage==ClassicMatchFlowStage::finished ||
          session.phase==FieldSessionPhase::match_result_pending ||
          match.preview_result_xp)) {
@@ -5451,6 +5463,148 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         fill(renderer,bx,by,bw,bh,ink);
         outline(renderer,{bx,by,bw,bh},gold);
         outline(renderer,{bx+3,by+3,bw-6,bh-6},SDL_Color{64,104,124,255});
+
+        if(shell.current_screen()==agy::FrontEndScreen::CampaignMenu) {
+            ClassicCampaignBracketDecorInput bin{};
+            bin.selected_stage0=match.extras.selected_campaign_stage();
+            bin.highest_unlocked0=cprog.highest_unlocked_stage;
+            bin.current_campaign_stage0=cprog.campaign.current_stage;
+            bin.difficulty_label=match.extras.difficulty_badge(match.language);
+            bin.rebirth_active=tdec.rebirth_active;
+            bin.sprite_pack=match.sprite_renderer ? &*match.sprite_renderer : nullptr;
+            bin.language=match.language;
+            const auto bview=build_classic_campaign_bracket_decor_view(bin);
+
+            fill(renderer,bview.active_edge_on_right ? (bx+bw-4) : (bx+1),by+4,3,std::max(8,bh-8),gold);
+            const int inner_x=bx+10,inner_w=bw-20;
+
+            constexpr int stg_bdg_w=108,stat_bdg_w=92;
+            const int stg_bdg_x=rtl ? (inner_x+inner_w-stg_bdg_w) : inner_x;
+            const int stat_bdg_x=rtl ? inner_x : (inner_x+inner_w-stat_bdg_w);
+            const int hdr_x=rtl ? (stat_bdg_x+stat_bdg_w+6) : (stg_bdg_x+stg_bdg_w+6);
+            const int hdr_w=std::max(100,inner_w-stg_bdg_w-stat_bdg_w-12);
+            fill(renderer,stg_bdg_x,by+7,stg_bdg_w,19,SDL_Color{20,52,72,255});
+            outline(renderer,{stg_bdg_x,by+7,stg_bdg_w,19},SDL_Color{96,178,214,255});
+            cache.draw_label(renderer,bview.stage_badge,ascii_text(bview.stage_badge),
+                             stg_bdg_x+3,by+8,stg_bdg_w-6,17,9,SDL_Color{188,236,252,255},true,rtl,true,false);
+            cache.draw_label(renderer,bview.header_title,ascii_text(bview.header_title),
+                             hdr_x,by+6,hdr_w,20,12,gold,true,rtl,true,false);
+            const bool sel_done=(bin.selected_stage0<bin.current_campaign_stage0);
+            const SDL_Color sbg=sel_done ? SDL_Color{20,76,56,255} : SDL_Color{48,42,18,255};
+            const SDL_Color sbd=sel_done ? SDL_Color{96,224,158,255} : gold;
+            fill(renderer,stat_bdg_x,by+7,stat_bdg_w,19,sbg);
+            outline(renderer,{stat_bdg_x,by+7,stat_bdg_w,19},sbd);
+            cache.draw_label(renderer,bview.status_pill,ascii_text(bview.status_pill),
+                             stat_bdg_x+3,by+8,stat_bdg_w-6,17,9,sel_done ? SDL_Color{196,255,216,255} : gold,true,rtl,true,false);
+
+            const int mu_y=by+30,mu_h=compact ? 50 : 58;
+            fill(renderer,inner_x,mu_y,inner_w,mu_h,SDL_Color{14,34,48,255});
+            outline(renderer,{inner_x,mu_y,inner_w,mu_h},SDL_Color{76,128,152,255});
+            fill(renderer,rtl ? (inner_x+inner_w-3) : inner_x,mu_y,3,mu_h,gold);
+            auto draw_kit_box=[&](int kx,int ky,const ClassicTeamKit& kit) {
+                fill(renderer,kx,ky,10,13,SDL_Color{kit.jersey_primary.r,kit.jersey_primary.g,kit.jersey_primary.b,255});
+                fill(renderer,kx+10,ky,6,13,SDL_Color{kit.jersey_secondary.r,kit.jersey_secondary.g,kit.jersey_secondary.b,255});
+                outline(renderer,{kx,ky,16,13},paper);
+            };
+            draw_kit_box(inner_x+8,mu_y+6,bview.display_left_kit);
+            draw_kit_box(inner_x+inner_w-24,mu_y+6,bview.display_right_kit);
+            cache.draw_label(renderer,bview.matchup_line,ascii_text(bview.matchup_line),
+                             inner_x+30,mu_y+4,inner_w-60,18,12,paper,true,rtl,true,false);
+
+            const int tag_y=mu_y+25,tag_gap=8,tag_w=(inner_w-24-tag_gap)/2;
+            const int gk_x=rtl ? (inner_x+12+tag_w+tag_gap) : (inner_x+12);
+            const int sp_x=rtl ? (inner_x+12) : (inner_x+12+tag_w+tag_gap);
+            fill(renderer,gk_x,tag_y,tag_w,19,SDL_Color{20,58,72,255});
+            outline(renderer,{gk_x,tag_y,tag_w,19},SDL_Color{96,214,152,255});
+            cache.draw_label(renderer,bview.keeper_preview_tag,ascii_text(bview.keeper_preview_tag),
+                             gk_x+4,tag_y+2,tag_w-8,15,9,SDL_Color{188,246,214,255},true,rtl,true,false);
+            fill(renderer,sp_x,tag_y,tag_w,19,SDL_Color{58,28,44,255});
+            outline(renderer,{sp_x,tag_y,tag_w,19},gold);
+            cache.draw_label(renderer,bview.special_move_tag,ascii_text(bview.special_move_tag),
+                             sp_x+4,tag_y+2,tag_w-8,15,9,gold,true,rtl,true,false);
+
+            const int cup_y=mu_y+mu_h+6,cup_h=compact ? 42 : 48;
+            constexpr int cgap=5;
+            const int cw=(inner_w-cgap*4)/5;
+            fill(renderer,inner_x+12,cup_y+cup_h/2-1,inner_w-24,2,SDL_Color{62,92,110,255});
+            for(std::size_t col=0u;col<5u;++col) {
+                const auto& node=bview.cup_nodes[col];
+                const int nx=inner_x+static_cast<int>(col)*(cw+cgap);
+                const SDL_Color nbg=node.active ? SDL_Color{52,46,20,255}
+                    : (node.completed ? SDL_Color{18,64,50,255} : SDL_Color{18,38,52,255});
+                const SDL_Color nbd=node.active ? gold
+                    : (node.completed ? SDL_Color{96,214,152,255} : SDL_Color{72,102,120,255});
+                fill(renderer,nx,cup_y,cw,cup_h,nbg);
+                outline(renderer,{nx,cup_y,cw,cup_h},nbd);
+                if(node.active) {
+                    fill(renderer,rtl ? (nx+cw-3) : nx,cup_y+1,3,cup_h-2,gold);
+                }
+                cache.draw_label(renderer,node.stage_span_tag,ascii_text(node.stage_span_tag),
+                                 nx+4,cup_y+3,cw-8,14,9,nbd,true,rtl,true,false);
+                cache.draw_label(renderer,node.cup_title,ascii_text(node.cup_title),
+                                 nx+4,cup_y+18,cw-8,cup_h-21,9,node.active ? gold : paper,node.active || node.completed,rtl,true,false);
+            }
+
+            const int pip_y=cup_y+cup_h+6,pip_h=28;
+            const int lbl_pip_w=92;
+            const int lbl_pip_x=rtl ? (inner_x+inner_w-lbl_pip_w) : inner_x;
+            const int pips_x=rtl ? inner_x : (inner_x+lbl_pip_w+6);
+            const int pips_w=std::max(120,inner_w-lbl_pip_w-6);
+            fill(renderer,lbl_pip_x,pip_y,lbl_pip_w,pip_h,SDL_Color{16,38,52,255});
+            outline(renderer,{lbl_pip_x,pip_y,lbl_pip_w,pip_h},SDL_Color{84,124,144,255});
+            cache.draw_label(renderer,bview.tier_road_label,ascii_text(bview.tier_road_label),
+                             lbl_pip_x+4,pip_y+5,lbl_pip_w-8,18,9,gold,true,rtl,true,false);
+            const std::size_t pcnt=std::max<std::size_t>(1u,bview.active_cup_pips.size());
+            constexpr int pgap=4;
+            const int pw=(pips_w-pgap*static_cast<int>(pcnt-1u))/static_cast<int>(pcnt);
+            for(std::size_t pi=0u;pi<bview.active_cup_pips.size();++pi) {
+                const auto& pip=bview.active_cup_pips[pi];
+                const int px_p=pips_x+static_cast<int>(pi)*(pw+pgap);
+                const SDL_Color pbg=pip.selected ? SDL_Color{58,50,22,255}
+                    : (pip.completed ? SDL_Color{20,72,54,255} : (pip.unlocked ? SDL_Color{22,46,64,255} : SDL_Color{26,30,38,255}));
+                const SDL_Color pbd=pip.selected ? gold
+                    : (pip.completed ? SDL_Color{96,224,158,255} : (pip.unlocked ? SDL_Color{96,158,186,255} : SDL_Color{76,84,96,255}));
+                fill(renderer,px_p,pip_y,pw,pip_h,pbg);
+                outline(renderer,{px_p,pip_y,pw,pip_h},pbd);
+                if(pip.selected)fill(renderer,px_p+2,pip_y+pip_h-3,std::max(4,pw-4),2,gold);
+                cache.draw_label(renderer,pip.num_tag,ascii_text(pip.num_tag),
+                                 px_p+2,pip_y+4,std::max(8,pw-4),18,10,pip.selected ? gold : paper,pip.selected,rtl,true,false);
+            }
+
+            const int menu_y=pip_y+pip_h+6;
+            const int ctrl_h=20,ctrl_y=by+bh-24;
+            const int avail_menu=std::max(40,ctrl_y-menu_y-6);
+            const auto count=shell.current_option_count();
+            const auto focus=shell.focused_index();
+            const int row_h=std::min(22,std::max(16,avail_menu/std::max(1,static_cast<int>(std::min<std::size_t>(count,4u)))));
+            for(std::size_t idx=0u;idx<count && idx<4u;++idx) {
+                const bool sel=(idx==focus);
+                const int ry=menu_y+static_cast<int>(idx)*row_h;
+                if(sel) {
+                    fill(renderer,inner_x,ry,inner_w,row_h-1,SDL_Color{22,56,64,255});
+                    outline(renderer,{inner_x,ry,inner_w,row_h-1},gold);
+                    fill(renderer,rtl ? (inner_x+inner_w-3) : inner_x,ry,3,row_h-1,gold);
+                }
+                const auto line=classic_menu_item_text(classic_story_utf8_to_wide(shell.option_label(idx)),sel,match.language);
+                cache.draw_label(renderer,line,"Item",inner_x+8,ry+1,inner_w-16,row_h-3,11,sel ? gold : paper,sel,rtl,false,false);
+            }
+
+            constexpr int agap=6;
+            const int act_w=(inner_w-agap*3)/4;
+            for(std::size_t col=0u;col<4u;++col) {
+                const auto& fp=bview.footer_pills[col];
+                const int ax=inner_x+static_cast<int>(col)*(act_w+agap);
+                const SDL_Color bg=fp.primary ? SDL_Color{24,78,62,255} : SDL_Color{18,40,56,255};
+                const SDL_Color bd=fp.primary ? gold : SDL_Color{76,122,148,255};
+                fill(renderer,ax,ctrl_y,act_w,ctrl_h,bg);
+                outline(renderer,{ax,ctrl_y,act_w,ctrl_h},bd);
+                if(fp.primary) {
+                    fill(renderer,rtl ? (ax+act_w-3) : ax,ctrl_y,3,ctrl_h,gold);
+                }
+                cache.draw_label(renderer,fp.full_text,ascii_text(fp.full_text),
+                                 ax+3,ctrl_y+2,act_w-6,ctrl_h-4,9,fp.primary ? gold : paper,fp.primary,rtl,true,false);
+            }
+        } else {
         cache.draw_label(renderer,classic_story_utf8_to_wide(shell.current_title()),"Menu",bx+14,by+5,bw-28,19,14,gold,true,rtl,true,false);
 
         const int inner_x=bx+10,inner_w=bw-20;
@@ -5607,6 +5761,7 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                 : (L"["+act.key_tag+L"] "+act.label);
             cache.draw_label(renderer,pill_txt,ascii_text(pill_txt),
                              ax+3,ctrl_y+2,act_w-6,ctrl_h-4,9,act.primary ? gold : paper,act.primary,rtl,true,false);
+        }
         }
     }
     auto draw_kit_shader_swatch=[&](int sx,int sy,int sw,int sh,const ClassicKitShaderSwatchView& ksv) {

@@ -6211,4 +6211,222 @@ inline ClassicSettingsControlsDecorView build_classic_settings_controls_decor_vi
     return out;
 }
 
+struct ClassicCampaignCupNode {
+    std::uint8_t cup_index{0u};
+    std::uint8_t first_stage_one_based{1u};
+    std::uint8_t last_stage_one_based{6u};
+    bool active{false};
+    bool completed{false};
+    std::wstring cup_title{};
+    std::wstring stage_span_tag{};
+};
+
+struct ClassicCampaignBracketStagePip {
+    std::uint8_t stage_one_based{1u};
+    bool selected{false};
+    bool completed{false};
+    bool unlocked{false};
+    std::wstring num_tag{};
+};
+
+struct ClassicCampaignBracketFooterPill {
+    std::wstring label{};
+    std::wstring keycap{};
+    std::wstring full_text{};
+    bool primary{false};
+};
+
+struct ClassicCampaignBracketDecorInput {
+    std::uint8_t selected_stage0{0u};
+    std::uint8_t highest_unlocked0{0u};
+    std::uint8_t current_campaign_stage0{0u};
+    std::wstring difficulty_label{};
+    bool rebirth_active{false};
+    const ClassicSpritePackRenderer* sprite_pack{nullptr};
+    ClassicLanguage language{ClassicLanguage::english};
+};
+
+struct ClassicCampaignBracketDecorView {
+    bool right_to_left{false};
+    bool active_edge_on_right{false};
+    std::uint8_t active_edge_thickness_px{3u};
+    std::uint8_t selected_stage_one_based{1u};
+    std::uint8_t active_cup_index{0u};
+    std::uint8_t progress_pct{3u};
+    ClassicTeamKit home_kit{};
+    ClassicTeamKit rival_kit{};
+    ClassicTeamKit display_left_kit{};
+    ClassicTeamKit display_right_kit{};
+    std::wstring header_title{};
+    std::wstring stage_badge{};
+    std::wstring status_pill{};
+    std::wstring matchup_line{};
+    std::wstring keeper_preview_tag{};
+    std::wstring special_move_tag{};
+    std::wstring tier_road_label{};
+    std::array<ClassicCampaignCupNode, 5> cup_nodes{};
+    std::vector<ClassicCampaignBracketStagePip> active_cup_pips{};
+    std::array<ClassicCampaignBracketFooterPill, 4> footer_pills{};
+};
+
+inline ClassicCampaignBracketDecorView build_classic_campaign_bracket_decor_view(
+    const ClassicCampaignBracketDecorInput& input) {
+    ClassicCampaignBracketDecorView out{};
+    const ClassicLanguage lang = input.language;
+    const bool rtl = is_classic_rtl(lang);
+    const std::uint8_t stg0 = std::min<std::uint8_t>(input.selected_stage0, 33u);
+    const std::uint8_t unlocked_top = std::max(input.highest_unlocked0, input.current_campaign_stage0);
+    const std::uint8_t cup_idx = classic_stage_competition_tier(stg0);
+
+    out.right_to_left = rtl;
+    out.active_edge_on_right = rtl;
+    out.active_edge_thickness_px = 3u;
+    out.selected_stage_one_based = static_cast<std::uint8_t>(stg0 + 1u);
+    out.active_cup_index = cup_idx;
+    out.progress_pct = static_cast<std::uint8_t>(std::min<unsigned>(
+        100u, (static_cast<unsigned>(stg0) + 1u) * 100u / 34u));
+
+    const std::uint8_t away_id = static_cast<std::uint8_t>(
+        (static_cast<unsigned>(stg0) + 3u) % classic_team_kit_count);
+    out.home_kit = input.sprite_pack
+        ? input.sprite_pack->team_kit(0u, false)
+        : default_team_kit(0u, false);
+    out.rival_kit = input.sprite_pack
+        ? input.sprite_pack->team_kit(away_id, away_id == 0u)
+        : default_team_kit(away_id, away_id == 0u);
+    out.display_left_kit = rtl ? out.rival_kit : out.home_kit;
+    out.display_right_kit = rtl ? out.home_kit : out.rival_kit;
+
+    auto wrap_bidi = [rtl](std::wstring_view raw) -> std::wstring {
+        if (!rtl) {
+            return std::wstring(raw);
+        }
+        return L"\u202A" + std::wstring(raw) + L"\u202C";
+    };
+
+    out.header_title = std::wstring(classic_cutin_pick(
+        lang,
+        L"CAMPAIGN ROAD TO WORLD CUP",
+        L"\u0637\u0631\u064A\u0642 \u0627\u0644\u0628\u0637\u0648\u0644\u0629 \u0625\u0644\u0649 \u0643\u0623\u0633 \u0627\u0644\u0639\u0627\u0644\u0645",
+        L"\u30EF\u30FC\u30EB\u30C9\u30AB\u30C3\u30D7\u3078\u306E\u9053"));
+
+    out.stage_badge = std::wstring(classic_cutin_pick(
+        lang, L"STAGE ", L"\u0627\u0644\u0645\u0631\u062D\u0644\u0629 ", L"\u7B2C")) +
+        wrap_bidi(std::to_wstring(out.selected_stage_one_based) + L"/34");
+
+    const bool sel_completed = (stg0 < input.current_campaign_stage0);
+    const bool sel_unlocked = (stg0 <= unlocked_top);
+    if (sel_completed) {
+        out.status_pill = std::wstring(classic_cutin_pick(
+            lang, L"\u2713 CLEARED", L"\u2713 \u0645\u0643\u062A\u0645\u0644", L"\u2713 \u30AF\u30EA\u30A2"));
+    } else if (sel_unlocked) {
+        out.status_pill = std::wstring(classic_cutin_pick(
+            lang, L"OPEN", L"\u0645\u062A\u0627\u062D", L"\u958B\u653E"));
+    } else {
+        out.status_pill = std::wstring(classic_cutin_pick(
+            lang, L"LOCKED", L"\u0645\u0642\u0641\u0644", L"\u30ED\u30C3\u30AF"));
+    }
+
+    const std::wstring home_lbl(classic_cutin_pick(
+        lang, L"Nankatsu", L"\u0627\u0644\u0645\u062C\u062F", L"\u5357\u845B"));
+    const std::wstring rival_lbl = std::wstring(classic_cutin_pick(
+        lang, L"Rival #", L"\u0627\u0644\u062E\u0635\u0645 ", L"\u5BFE\u6226\u6821 ")) +
+        wrap_bidi(std::to_wstring(out.selected_stage_one_based));
+    out.matchup_line = rtl
+        ? (home_lbl + L" \u25C0 " + rival_lbl)
+        : (home_lbl + L" \u25B6 " + rival_lbl);
+
+    const std::uint8_t gk_grade = static_cast<std::uint8_t>(std::min<unsigned>(99u, 64u + stg0));
+    out.keeper_preview_tag = std::wstring(classic_cutin_pick(
+        lang, L"GK Rating ", L"\u062A\u0642\u064A\u064A\u0645 \u0627\u0644\u062D\u0627\u0631\u0633 ", L"GK\u8A55\u4FA1 ")) +
+        wrap_bidi(std::to_wstring(gk_grade));
+
+    const unsigned move_ord = static_cast<unsigned>(stg0 % 3u) + 1u;
+    out.special_move_tag = std::wstring(classic_cutin_pick(
+        lang, L"Ace: ", L"\u0627\u0644\u0645\u0647\u0627\u0631\u0629: ", L"\u5FC5\u6BBA: ")) +
+        classic_special_move_label(move_ord, lang);
+
+    out.tier_road_label = std::wstring(classic_cutin_pick(
+        lang, L"CUP BRACKET", L"\u0645\u0633\u0627\u0631 \u0627\u0644\u0628\u0637\u0648\u0644\u0629", L"\u30C8\u30FC\u30CA\u30E1\u30F3\u30C8"));
+
+    struct CupBounds {
+        std::uint8_t first1;
+        std::uint8_t last1;
+    };
+    constexpr std::array<CupBounds, 5> kCups{{
+        {1u, 6u},
+        {7u, 13u},
+        {14u, 19u},
+        {20u, 26u},
+        {27u, 34u},
+    }};
+    const std::array<std::wstring, 5> cup_titles{{
+        std::wstring(classic_cutin_pick(
+            lang, L"Rio Cup", L"\u0643\u0623\u0633 \u0631\u064A\u0648", L"\u30EA\u30AA\u30AB\u30C3\u30D7")),
+        std::wstring(classic_cutin_pick(
+            lang, L"High School", L"\u0627\u0644\u0645\u062F\u0627\u0631\u0633", L"\u9AD8\u6821\u9078\u624B\u6A29")),
+        std::wstring(classic_cutin_pick(
+            lang, L"National", L"\u0627\u0644\u0648\u0637\u0646\u064A\u0629", L"\u5168\u56FD\u5927\u4F1A")),
+        std::wstring(classic_cutin_pick(
+            lang, L"Europe Tour", L"\u062C\u0648\u0644\u0629 \u0623\u0648\u0631\u0648\u0628\u0627", L"\u6B27\u5DDE\u9060\u5F81")),
+        std::wstring(classic_cutin_pick(
+            lang, L"World Cup", L"\u0643\u0623\u0633 \u0627\u0644\u0639\u0627\u0644\u0645", L"\u30EF\u30FC\u30EB\u30C9\u30AB\u30C3\u30D7")),
+    }};
+
+    for (std::size_t col = 0u; col < 5u; ++col) {
+        const std::size_t idx = rtl ? (4u - col) : col;
+        ClassicCampaignCupNode node{};
+        node.cup_index = static_cast<std::uint8_t>(idx);
+        node.first_stage_one_based = kCups[idx].first1;
+        node.last_stage_one_based = kCups[idx].last1;
+        node.active = (idx == cup_idx);
+        node.completed = (input.current_campaign_stage0 >= kCups[idx].last1);
+        node.cup_title = cup_titles[idx];
+        node.stage_span_tag = wrap_bidi(
+            std::to_wstring(kCups[idx].first1) + L"-" + std::to_wstring(kCups[idx].last1));
+        out.cup_nodes[col] = std::move(node);
+    }
+
+    const auto [cfirst1, clast1] = kCups[cup_idx];
+    const std::size_t count = static_cast<std::size_t>(clast1 - cfirst1 + 1u);
+    out.active_cup_pips.reserve(count);
+    for (std::size_t offset = 0u; offset < count; ++offset) {
+        const std::size_t logical = rtl ? (count - 1u - offset) : offset;
+        const std::uint8_t s1 = static_cast<std::uint8_t>(cfirst1 + logical);
+        const std::uint8_t s0 = static_cast<std::uint8_t>(s1 - 1u);
+        ClassicCampaignBracketStagePip pip{};
+        pip.stage_one_based = s1;
+        pip.selected = (s1 == out.selected_stage_one_based);
+        pip.completed = (s0 < input.current_campaign_stage0);
+        pip.unlocked = (s0 <= unlocked_top);
+        pip.num_tag = wrap_bidi(std::to_wstring(s1));
+        out.active_cup_pips.push_back(std::move(pip));
+    }
+
+    auto make_fp = [&](std::wstring lbl, std::wstring key, bool primary) {
+        ClassicCampaignBracketFooterPill p{};
+        p.label = std::move(lbl);
+        p.keycap = wrap_bidi(L"[" + key + L"]");
+        p.full_text = p.label + L" " + p.keycap;
+        p.primary = primary;
+        return p;
+    };
+    const std::array<ClassicCampaignBracketFooterPill, 4> f_logical{
+        make_fp(std::wstring(classic_cutin_pick(
+            lang, L"Select Stage", L"\u0627\u062E\u062A\u064A\u0627\u0631 \u0627\u0644\u0645\u0631\u062D\u0644\u0629", L"\u30B9\u30C6\u30FC\u30B8\u9078\u629E")), L"Enter", true),
+        make_fp(std::wstring(classic_cutin_pick(
+            lang, L"Preview Rival", L"\u0645\u0639\u0627\u064A\u0646\u0629 \u0627\u0644\u062E\u0635\u0645", L"\u5BFE\u6226\u9810\u544A")), L"Tab", false),
+        make_fp(input.difficulty_label.empty()
+            ? std::wstring(classic_cutin_pick(lang, L"Difficulty", L"\u0627\u0644\u0635\u0639\u0648\u0628\u0629", L"\u96E3\u6613\u5EA6"))
+            : input.difficulty_label, L"D", false),
+        make_fp(std::wstring(classic_cutin_pick(
+            lang, L"Back", L"\u0631\u062C\u0648\u0639", L"\u623B\u308B")), L"Esc", false),
+    };
+    for (std::size_t col = 0u; col < 4u; ++col) {
+        out.footer_pills[col] = f_logical[rtl ? (3u - col) : col];
+    }
+
+    return out;
+}
+
 } // namespace captain

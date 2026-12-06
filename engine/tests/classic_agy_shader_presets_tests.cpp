@@ -6870,6 +6870,58 @@ void test_sprint10_wave_d_settings_and_controls_decor() {
     CHECK(ja.language_pill == L"\u65E5\u672C\u8A9E" && ja.settings_footer_actions[0].label == L"\u9069\u7528");
 }
 
+void test_sprint11_wave_a_campaign_bracket_decor() {
+    captain::ClassicCampaignBracketDecorInput in{};
+    in.selected_stage0 = 14u; // Stage 15 (National Cup: 14-19)
+    in.highest_unlocked0 = 15u;
+    in.current_campaign_stage0 = 14u; // First 2 cups + Stage 14 (index 13) cleared
+    in.difficulty_label = L"Story";
+    in.rebirth_active = true;
+
+    in.language = captain::ClassicLanguage::english;
+    const auto en = captain::build_classic_campaign_bracket_decor_view(in);
+    CHECK(!en.right_to_left && !en.active_edge_on_right);
+    CHECK(en.active_edge_thickness_px == 3u);
+    CHECK(en.selected_stage_one_based == 15u && en.active_cup_index == 2u);
+    CHECK(en.stage_badge == L"STAGE 15/34");
+    CHECK(en.status_pill == L"OPEN");
+    CHECK(en.cup_nodes[0].cup_index == 0u && en.cup_nodes[0].completed);
+    CHECK(en.cup_nodes[2].cup_index == 2u && en.cup_nodes[2].active);
+    CHECK(en.cup_nodes[4].cup_index == 4u && en.cup_nodes[4].cup_title == L"World Cup");
+    CHECK(en.active_cup_pips.size() == 6u);
+    CHECK(en.active_cup_pips.front().stage_one_based == 14u && en.active_cup_pips.front().completed);
+    CHECK(en.active_cup_pips[1].stage_one_based == 15u && en.active_cup_pips[1].selected);
+    CHECK(en.active_cup_pips.back().stage_one_based == 19u && !en.active_cup_pips.back().unlocked);
+    CHECK(en.footer_pills[0].primary && en.footer_pills[0].label == L"Select Stage");
+    CHECK(en.footer_pills[3].label == L"Back");
+
+    in.language = captain::ClassicLanguage::arabic;
+    const auto ar = captain::build_classic_campaign_bracket_decor_view(in);
+    CHECK(ar.right_to_left && ar.active_edge_on_right && ar.active_edge_thickness_px == 3u);
+    CHECK(ar.stage_badge.find(L"\u202A15/34\u202C") != std::wstring::npos);
+    CHECK(ar.keeper_preview_tag.find(L"\u202A") != std::wstring::npos);
+    CHECK(ar.display_left_kit.jersey_primary.r == ar.rival_kit.jersey_primary.r &&
+          ar.display_right_kit.jersey_primary.r == ar.home_kit.jersey_primary.r);
+    CHECK(ar.cup_nodes[0].cup_index == 4u && ar.cup_nodes[4].cup_index == 0u);
+    CHECK(ar.cup_nodes[2].cup_index == 2u && ar.cup_nodes[2].active);
+    CHECK(ar.cup_nodes[0].stage_span_tag == L"\u202A27-34\u202C");
+    CHECK(ar.active_cup_pips.size() == 6u);
+    CHECK(ar.active_cup_pips.front().stage_one_based == 19u);
+    CHECK(ar.active_cup_pips.back().stage_one_based == 14u);
+    CHECK(ar.active_cup_pips[4].stage_one_based == 15u && ar.active_cup_pips[4].selected);
+    CHECK(ar.active_cup_pips[4].num_tag == L"\u202A15\u202C");
+    CHECK(!ar.footer_pills[0].primary && ar.footer_pills[3].primary);
+    CHECK(ar.footer_pills[3].keycap == L"\u202A[Enter]\u202C");
+
+    in.language = captain::ClassicLanguage::japanese;
+    in.selected_stage0 = 5u; // Completed stage 6 in Rio Cup
+    const auto ja = captain::build_classic_campaign_bracket_decor_view(in);
+    CHECK(!ja.right_to_left && ja.active_cup_index == 0u);
+    CHECK(ja.status_pill == L"\u2713 \u30AF\u30EA\u30A2");
+    CHECK(ja.cup_nodes[0].cup_title == L"\u30EA\u30AA\u30AB\u30C3\u30D7" && ja.cup_nodes[0].active);
+    CHECK(ja.footer_pills[0].label == L"\u30B9\u30C6\u30FC\u30B8\u9078\u629E");
+}
+
 } // namespace
 
 int main() {
@@ -6963,6 +7015,7 @@ int main() {
         test_sprint10_wave_b_duel_clash_and_keeper_reaction();
         test_sprint10_wave_c_widescreen_geometry_and_legend();
         test_sprint10_wave_d_settings_and_controls_decor();
+        test_sprint11_wave_a_campaign_bracket_decor();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

@@ -3748,6 +3748,105 @@ void check_sprint10_wave_d_settings_and_controls_gl33(
         gl_ctx.reset();
     }
 }
+
+void check_sprint11_wave_a_campaign_bracket_and_radar_gl33(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+    const char* argv_b[]={
+        "captain-classic-sdl",
+        "pack",
+        "--resume", "save",
+        "--preview-campaign-bracket",
+        "--frontend-stage","15",
+        "--difficulty","story",
+        "--lang","ar"
+    };
+    const Options parsed=parse(static_cast<int>(std::size(argv_b)),const_cast<char**>(argv_b));
+    require(parsed.campaign_bracket_preview && parsed.frontend_stage==15u &&
+            parsed.language==ClassicLanguage::arabic,
+            "Sprint 11 Wave A failed to parse --preview-campaign-bracket");
+
+    Options w_opts=options;
+    w_opts.difficulty="story";
+    w_opts.mod_pack=kit_dir;
+    w_opts.frontend_stage=15u;
+    w_opts.campaign_bracket_preview=true;
+
+    // 1. AR(RTL) Campaign Tournament Bracket & Stage Preview: right 3px gold strip, 5 cups, stage pips, footer pills.
+    {
+        auto m=std::make_unique<Match>();
+        load(*m,w_opts);
+        m->language=ClassicLanguage::arabic;
+        present(renderer,960,*m,false,{},false);
+        // AR pitch x=359, y=144, w=575, h=345 -> bx=367, by=148, bw=559, bh=337 -> right 3px gold strip x=922..924.
+        require(any_pixel_color(surface,921,156,926,476,gold),
+                "Sprint 11 Wave A AR Campaign Bracket missing right 3px gold edge strip");
+        // Cup node strip around cup_y=234..276 (center cup col=2 active -> gold border + active right 3px bar).
+        require(any_pixel_color(surface,590,234,695,276,gold),
+                "Sprint 11 Wave A AR Campaign Bracket missing active National Cup gold border");
+        // Selected stage pip gold marker inside pip_y=282..310.
+        require(any_pixel_color(surface,400,282,810,310,gold),
+                "Sprint 11 Wave A AR Campaign Bracket missing selected stage pip gold indicator");
+        // RTL footer primary Select Stage pill on right col=3 at ctrl_y=461..481.
+        require(any_pixel_color(surface,790,461,916,481,SDL_Color{24,78,62,255}),
+                "Sprint 11 Wave A AR Campaign Bracket missing RTL Select Stage footer pill");
+    }
+
+    // 2. Minimap radar suppression whenever settings_card or keybind_help is active (EN live pitch).
+    {
+        Options r_opts=options;
+        r_opts.difficulty="story";
+        r_opts.mod_pack=kit_dir;
+        r_opts.language=ClassicLanguage::english;
+        auto m=std::make_unique<Match>();
+        load(*m,r_opts);
+        m->extras.mutable_settings_card().open();
+        present(renderer,960,*m,false,{},false);
+        // EN pitch x=26, y=144, w=575, h=345 -> radar bottom-right corner at x=411..591, y=435..483.
+        require(!any_pixel_color(surface,578,479,592,484,SDL_Color{216,232,224,255}),
+                "Sprint 11 Wave A failed to suppress minimap radar while settings_card is open");
+        m->extras.mutable_settings_card().close();
+        m->extras.mutable_keybind_help().open();
+        present(renderer,960,*m,false,{},false);
+        require(!any_pixel_color(surface,578,479,592,484,SDL_Color{216,232,224,255}),
+                "Sprint 11 Wave A failed to suppress minimap radar while keybind_help is open");
+    }
+
+    // 3. Live OpenGL 3.3 Core Showcase EN Campaign Tournament Bracket.
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=w_opts;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        gl_opts.language=ClassicLanguage::english;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->extras.set_render_check_active(true);
+
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+
+        // EN pitch x=26, y=144, w=575, h=345 -> bx=34, by=148 -> left 3px gold edge strip x=35..37.
+        require(any_pixel_color(surface,34,156,39,476,gold),
+                "Sprint 11 Wave A GL33 EN Campaign Bracket missing left 3px gold edge strip");
+        // Footer primary Select Stage pill on left col=0 at inner_x=44..180, ctrl_y=461..481.
+        require(any_pixel_color(surface,44,461,180,481,SDL_Color{24,78,62,255}),
+                "Sprint 11 Wave A GL33 EN Campaign Bracket missing Select Stage footer pill");
+
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 11 Wave A GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave A Sprint 11 Campaign Tournament Bracket & Settings/F1 Radar suppression active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 11 Wave A shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -3859,6 +3958,7 @@ int main(int argc,char** argv) {
         check_sprint10_wave_b_duel_clash_and_keeper_gl33(renderer.get(),surface.get(),options);
         check_sprint10_wave_c_widescreen_and_portrait_hygiene_gl33(renderer.get(),surface.get(),options);
         check_sprint10_wave_d_settings_and_controls_gl33(renderer.get(),surface.get(),options);
+        check_sprint11_wave_a_campaign_bracket_and_radar_gl33(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {
