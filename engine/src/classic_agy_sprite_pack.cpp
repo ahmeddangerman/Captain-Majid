@@ -4910,4 +4910,93 @@ ClassicSpritePackParitySelfCheckReport run_classic_sprite_pack_self_check(
     return rep;
 }
 
+ClassicCharacterAssetStatusSummary ClassicSpritePackRenderer::summarize_character_assets_status() const noexcept {
+    ClassicCharacterAssetStatusSummary out{};
+    out.unresolved_character_asset_count = unresolved_character_asset_count_;
+    out.loaded_sprite_count = external_sprite_count();
+    out.active_clip_count = active_clip_count();
+    out.reload_ok_count = reload_ok_count_;
+    out.reload_fail_count = reload_fail_count_;
+
+    std::array<bool, 256> seen_actor_kits{};
+    std::size_t kit_count = 0u;
+    for (const auto& kv : custom_actor_kits_) {
+        if (!seen_actor_kits[kv.first]) {
+            seen_actor_kits[kv.first] = true;
+            ++kit_count;
+        }
+    }
+    if (manifest_) {
+        out.companion_profile_count = manifest_->character_asset_profile_count;
+        for (const auto& kv : manifest_->actor_kits) {
+            if (!seen_actor_kits[kv.first]) {
+                seen_actor_kits[kv.first] = true;
+                ++kit_count;
+            }
+        }
+        for (const auto& kv : manifest_->animations) {
+            if (kv.second.frames.empty()) continue;
+            if (kv.first.rfind("actor_", 0) == 0) {
+                ++out.actor_clip_count;
+            } else if (kv.first.rfind("portrait_actor_", 0) == 0) {
+                ++out.portrait_clip_count;
+            }
+        }
+    }
+    out.actor_kit_override_count = kit_count;
+    return out;
+}
+
+ClassicCharacterAssetStatusSummary summarize_character_assets_status(
+    const ClassicSpritePackRenderer* renderer) noexcept {
+    return renderer != nullptr ? renderer->summarize_character_assets_status() : ClassicCharacterAssetStatusSummary{};
+}
+
+std::string format_classic_sprite_pack_self_check_json(
+    const ClassicSpritePackParitySelfCheckReport& report,
+    const ClassicCharacterAssetStatusSummary& status) {
+    auto hex64 = [](std::uint64_t v) {
+        static constexpr char kHex[] = "0123456789abcdef";
+        std::string s(16u, '0');
+        for (int i = 15; i >= 0; --i) {
+            s[static_cast<std::size_t>(i)] = kHex[v & 0xFu];
+            v >>= 4u;
+        }
+        return s;
+    };
+    std::string out = "{\"frames_progressed\":";
+    out += report.frames_progressed ? "true" : "false";
+    out += ",\"bgra_rgba_roundtrip_exact\":";
+    out += report.bgra_rgba_roundtrip_exact ? "true" : "false";
+    out += ",\"portrait_progressed\":";
+    out += report.portrait_progressed ? "true" : "false";
+    out += ",\"action_card_progressed\":";
+    out += report.action_card_progressed ? "true" : "false";
+    out += ",\"frame_hashes_rgba\":[";
+    for (std::size_t i = 0u; i < 4u; ++i) {
+        if (i > 0u) out += ",";
+        out += "\"" + hex64(report.frame_hashes_rgba[i]) + "\"";
+    }
+    out += "],\"frame_hashes_bgra\":[";
+    for (std::size_t i = 0u; i < 4u; ++i) {
+        if (i > 0u) out += ",";
+        out += "\"" + hex64(report.frame_hashes_bgra[i]) + "\"";
+    }
+    out += "],\"portrait_t0_hash\":\"" + hex64(report.portrait_t0_hash) + "\"";
+    out += ",\"portrait_t1_hash\":\"" + hex64(report.portrait_t1_hash) + "\"";
+    out += ",\"action_t0_hash\":\"" + hex64(report.action_t0_hash) + "\"";
+    out += ",\"action_t1_hash\":\"" + hex64(report.action_t1_hash) + "\"";
+    out += ",\"character_assets\":{\"companion_profile_count\":" + std::to_string(status.companion_profile_count);
+    out += ",\"actor_clip_count\":" + std::to_string(status.actor_clip_count);
+    out += ",\"portrait_clip_count\":" + std::to_string(status.portrait_clip_count);
+    out += ",\"actor_kit_override_count\":" + std::to_string(status.actor_kit_override_count);
+    out += ",\"unresolved_character_asset_count\":" + std::to_string(status.unresolved_character_asset_count);
+    out += ",\"loaded_sprite_count\":" + std::to_string(status.loaded_sprite_count);
+    out += ",\"active_clip_count\":" + std::to_string(status.active_clip_count);
+    out += ",\"reload_ok_count\":" + std::to_string(status.reload_ok_count);
+    out += ",\"reload_fail_count\":" + std::to_string(status.reload_fail_count);
+    out += "}}";
+    return out;
+}
+
 } // namespace captain

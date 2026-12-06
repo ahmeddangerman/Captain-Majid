@@ -2469,6 +2469,20 @@ inline void attach_classic_mod_sprite_companion(
     }
 }
 
+inline std::string build_classic_host_sprite_pack_self_check_json(
+    const ClassicSpritePackRenderer* renderer,
+    const MatchRuntimeState& state,
+    ClassicViewportAspect aspect = ClassicViewportAspect::aspect_4_3,
+    ClassicCameraMode camera_mode = ClassicCameraMode::fit_pitch,
+    bool rtl_hud = false) {
+    ClassicSpritePackRenderer empty_fallback;
+    const ClassicSpritePackRenderer& effective = renderer != nullptr ? *renderer : empty_fallback;
+    const ClassicViewportSpec spec{aspect, camera_mode, 1, rtl_hud, false, true};
+    const auto report = run_classic_sprite_pack_self_check(effective, state, spec, 10u, "determined", "shot", 64u);
+    const auto status = summarize_character_assets_status(renderer);
+    return format_classic_sprite_pack_self_check_json(report, status);
+}
+
 inline std::wstring build_classic_debug_foundation_suffix(
     const ClassicHostFoundationRuntime& foundation,
     const ClassicSpritePackRenderer* sprite_pack = nullptr,

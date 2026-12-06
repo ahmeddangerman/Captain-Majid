@@ -136,6 +136,7 @@ struct Options {
     bool perf_hud_preview=false;
     bool debug_overlay_preview=false;
     bool kickoff_preview=false;
+    bool sprite_pack_self_check=false;
     bool ct2_cinematic=false;
     ClassicCt2SceneKind ct2_preview_scene=ClassicCt2SceneKind::none;
     std::optional<StadiumWeatherKind> weather_preview{};
@@ -365,6 +366,10 @@ Options parse(int argc,char** argv) {
         }
         if(option=="--preview-kickoff" && !result.kickoff_preview) {
             result.kickoff_preview=true;
+            continue;
+        }
+        if(option=="--sprite-pack-self-check" && !result.sprite_pack_self_check) {
+            result.sprite_pack_self_check=true;
             continue;
         }
         if(option=="--supervisory-port" || option.rfind("--supervisory-port=",0)==0u) {
@@ -9557,6 +9562,14 @@ int main(int argc,char** argv) {
         const auto options=parse(argc,argv);
         auto match=std::make_unique<Match>();
         load(*match,options);
+        if(options.sprite_pack_self_check) {
+            const ClassicSpritePackRenderer* spr=match->sprite_renderer ? &*match->sprite_renderer : nullptr;
+            const ClassicViewportAspect asp=options.width>1000
+                ? ClassicViewportAspect::aspect_16_9 : ClassicViewportAspect::aspect_4_3;
+            std::cout<<build_classic_host_sprite_pack_self_check_json(
+                spr,match->view_state(),asp,options.camera_mode,options.language==ClassicLanguage::arabic)<<'\n';
+            return 0;
+        }
         SDL_SetMainReady();
         const Uint32 init_flags=SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | (match->no_audio ? 0u : SDL_INIT_AUDIO);
         if(SDL_Init(init_flags)!=0) {

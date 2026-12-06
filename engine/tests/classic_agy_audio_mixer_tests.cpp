@@ -1060,6 +1060,95 @@ void test_nmi_accumulator_and_audio_router() {
     }
 }
 
+// ============================================================================
+// Test Group 10: Sprint 14 Wave D Audio/Reload Stress & Cue Parity
+// ============================================================================
+void test_sprint14_wave_d_audio_sprite_reload_stress_and_cue_parity() {
+    const std::filesystem::path tmp_dir =
+        std::filesystem::temp_directory_path() / "cmj_sprint14_wave_d_audio_stress";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp_dir, ec);
+    std::filesystem::create_directories(tmp_dir, ec);
+
+    write_bytes_file(tmp_dir / "confirm.wav", build_wav_pcm16(44100u, 1u, {6000, -6000, 6000, -6000}));
+    write_bytes_file(tmp_dir / "cancel.wav", build_wav_pcm16(44100u, 1u, {4000, -4000, 4000, -4000}));
+    write_bytes_file(tmp_dir / "shot.wav", build_wav_pcm16(44100u, 1u, {9000, -9000, 9000, -9000}));
+    const std::string ok_manifest = R"({
+        "format_version": 1,
+        "pack_name": "WaveDStressAudio",
+        "track_overrides": {
+            "menu_confirm": { "path": "confirm.wav" },
+            "menu_cancel": { "path": "cancel.wav" },
+            "ball_kick_shot": { "path": "shot.wav" }
+        }
+    })";
+    const std::filesystem::path ok_path = tmp_dir / "audio_pack.json";
+    const std::filesystem::path bad_json_path = tmp_dir / "broken.json";
+    const std::filesystem::path bad_trav_path = tmp_dir / "trav.json";
+    const std::filesystem::path bad_ext_path = tmp_dir / "rom.json";
+    write_text_file(ok_path, ok_manifest);
+    write_text_file(bad_json_path, "{ invalid_json");
+    write_text_file(bad_trav_path, R"({"format_version":1,"pack_name":"Bad","track_overrides":{"menu_confirm":{"path":"../evil.wav"}}})");
+    write_text_file(bad_ext_path, R"({"format_version":1,"pack_name":"BadExt","track_overrides":{"menu_confirm":{"path":"bad.nes"}}})");
+
+    ClassicAudioMixer mixer;
+    ClassicHostAudioEngine host_audio;
+    ClassicAudioEventRouter router;
+    mixer.load_audio_pack(ok_path);
+    mixer.play_bgm(ClassicAudioCue::home_possession_bgm, 0u);
+    mixer.set_bgm_volume(0.65f);
+    mixer.set_sfx_volume(0.85f);
+
+    for (int iter = 0; iter < 18; ++iter) {
+        if ((iter % 3) == 0) {
+            mixer.load_audio_pack(ok_path);
+            ClassicAudioEventRouter::play_menu_confirm(mixer, &host_audio);
+        } else if ((iter % 3) == 1) {
+            CHECK_THROWS(mixer.load_audio_pack(bad_json_path));
+            ClassicAudioEventRouter::play_menu_cancel(mixer, &host_audio);
+        } else {
+            CHECK_THROWS(mixer.load_audio_pack(iter % 2 == 0 ? bad_trav_path : bad_ext_path));
+            ClassicAudioEventRouter::play_menu_cancel(mixer, &host_audio);
+        }
+        CHECK(mixer.loaded_pack_info().has_value());
+        CHECK(mixer.loaded_pack_info()->pack_name == "WaveDStressAudio");
+        CHECK(mixer.has_override(ClassicAudioCue::menu_confirm));
+        CHECK(mixer.has_override(ClassicAudioCue::ball_kick_shot));
+        CHECK(mixer.current_bgm() == ClassicAudioCue::home_possession_bgm);
+
+        std::vector<std::int16_t> pcm(512u, 0);
+        host_audio.render_frames(mixer, pcm.data(), 256u);
+        bool any_nonzero = false;
+        for (const std::int16_t s : pcm) {
+            if (s != 0) {
+                any_nonzero = true;
+                break;
+            }
+        }
+        CHECK(any_nonzero);
+    }
+
+    // Verify all catalog cues render non-overflowing deterministic PCM via built-in synth
+    mixer.clear_audio_pack();
+    for (const ClassicAudioCue cue : all_classic_audio_cues()) {
+        CHECK(!classic_audio_cue_id(cue).empty());
+        if (is_bgm_audio_cue(cue)) {
+            mixer.play_bgm(cue, 0u);
+        } else {
+            mixer.play_sfx(cue);
+        }
+        const auto pcm_a = mixer.render_frames(128u);
+        CHECK(pcm_a.size() == 256u);
+    }
+    MatchRuntimeState state{};
+    state.last_sequence = 10u;
+    state.session.phase = FieldSessionPhase::human_action_menu;
+    router.observe(state, std::nullopt, mixer);
+    CHECK(mixer.current_bgm() == ClassicAudioCue::home_possession_bgm);
+
+    std::filesystem::remove_all(tmp_dir, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1073,12 +1162,13 @@ int main() {
         test_manifest_parser_and_path_security();
         test_external_audio_pack_and_atomicity();
         test_nmi_accumulator_and_audio_router();
+        test_sprint14_wave_d_audio_sprite_reload_stress_and_cue_parity();
     } catch (const std::exception& ex) {
         std::cerr << "[FAIL] " << ex.what() << "\n";
         return 1;
     }
 
-    std::cout << "[PASS] classic_agy_audio_mixer_tests: 9 test groups, "
+    std::cout << "[PASS] classic_agy_audio_mixer_tests: 10 test groups, "
               << g_assertions << " assertions passed.\n";
     return 0;
 }

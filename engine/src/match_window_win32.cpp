@@ -9505,7 +9505,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
   bool launch_muted_preview=false,launch_stats_compare_preview=false,launch_keybinds_preview=false;
   bool launch_save_browser_preview=false,launch_mod_browser_preview=false,launch_frontend_preview=false,launch_campaign_bracket_preview=false,launch_codex_preview=false,launch_password_preview=false;
-  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_special_picker_preview=false,launch_pause_menu_preview=false,launch_pk_shootout_preview=false,launch_penalty_scoreboard_preview=false,launch_story_cutscene_preview=false,launch_result_xp_preview=false,launch_perf_hud_preview=false,launch_debug_overlay_preview=false;
+  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_special_picker_preview=false,launch_pause_menu_preview=false,launch_pk_shootout_preview=false,launch_penalty_scoreboard_preview=false,launch_story_cutscene_preview=false,launch_result_xp_preview=false,launch_perf_hud_preview=false,launch_debug_overlay_preview=false,sprite_pack_self_check=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -9671,6 +9671,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
     config.initial->score=MatchScoreContext{static_cast<std::uint8_t>(left),static_cast<std::uint8_t>(right),static_cast<std::uint8_t>(kickoff)};have_score=true;
    }
    else if(option==L"--render-check" && i<argc && !render_output)render_output=std::filesystem::path(argv[i++]);
+   else if(option==L"--sprite-pack-self-check" && !sprite_pack_self_check)sprite_pack_self_check=true;
    else throw std::invalid_argument("Invalid, incomplete or repeated option");
   }
   app->classic_language=language.value_or(ClassicLanguage::english);
@@ -9953,6 +9954,15 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    if(mres.switched) {
     app->extras.trigger_action_toast(ClassicEventToastKind::shader_switched,mres.toast_label);
    }
+  }
+  if(sprite_pack_self_check) {
+   const ClassicSpritePackRenderer* spr=app->sprite_renderer ? &*app->sprite_renderer : nullptr;
+   const ClassicViewportAspect aspect=(app->aspect && *app->aspect==MatchDisplayAspect::wide)
+       ? ClassicViewportAspect::aspect_16_9 : ClassicViewportAspect::aspect_4_3;
+   std::cout<<build_classic_host_sprite_pack_self_check_json(
+       spr,app->state,aspect,app->camera_mode,app->classic_language==ClassicLanguage::arabic)<<'\n';
+   LocalFree(argv);
+   return 0;
   }
   }
   if(render_output){app->paused=app->extras.focus_loss_paused();render_check(*app,*render_output);LocalFree(argv);return 0;}

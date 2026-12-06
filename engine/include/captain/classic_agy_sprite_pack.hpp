@@ -333,6 +333,18 @@ struct ClassicCharacterAssetValidationIssue {
     std::string detail{};
 };
 
+struct ClassicCharacterAssetStatusSummary {
+    std::size_t companion_profile_count = 0;
+    std::size_t actor_clip_count = 0;
+    std::size_t portrait_clip_count = 0;
+    std::size_t actor_kit_override_count = 0;
+    std::size_t unresolved_character_asset_count = 0;
+    std::size_t loaded_sprite_count = 0;
+    std::size_t active_clip_count = 0;
+    std::uint64_t reload_ok_count = 0;
+    std::uint64_t reload_fail_count = 0;
+};
+
 struct ClassicSpritePackReloadTelemetry {
     std::uint64_t reload_ok_count = 0;
     std::uint64_t reload_fail_count = 0;
@@ -495,6 +507,7 @@ public:
         const std::string& json_text,
         const ClassicVirtualFileMap& virtual_files) const;
     ClassicSpritePackReloadTelemetry reload_telemetry() const noexcept;
+    ClassicCharacterAssetStatusSummary summarize_character_assets_status() const noexcept;
     std::size_t chr_tile_count() const noexcept { return chr_tiles_.size(); }
 
     std::string resolve_portrait_frame(
@@ -674,5 +687,12 @@ ClassicSpritePackParitySelfCheckReport run_classic_sprite_pack_self_check(
     std::string_view portrait_expr = {},
     std::string_view action_key = "shot",
     std::uint64_t clip_step_ms = 64u);
+
+ClassicCharacterAssetStatusSummary summarize_character_assets_status(
+    const ClassicSpritePackRenderer* renderer) noexcept;
+
+std::string format_classic_sprite_pack_self_check_json(
+    const ClassicSpritePackParitySelfCheckReport& report,
+    const ClassicCharacterAssetStatusSummary& status);
 
 } // namespace captain
