@@ -4113,10 +4113,22 @@ class Block43BatchSyncAndAssetHealthTests(unittest.TestCase):
 class _MockSupervisoryRpcServer:
     """Thread-safe newline-framed JSON-RPC 2.0 loopback mock matching SupervisoryBridge."""
 
-    def __init__(self, *, original_rules_locked: bool = True):
+    def __init__(
+        self,
+        *,
+        original_rules_locked: bool = True,
+        include_profiler: bool = False,
+        supports_reload_mod_pack: bool = True,
+        reload_response: dict | None = None,
+        reload_lockout_when_locked: bool = True,
+    ):
         import socket
         import threading
         self.original_rules_locked = original_rules_locked
+        self.include_profiler = include_profiler
+        self.supports_reload_mod_pack = supports_reload_mod_pack
+        self.reload_response = reload_response
+        self.reload_lockout_when_locked = reload_lockout_when_locked
         self.received_requests: list[dict] = []
         self.frame_index = 10
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -4129,7 +4141,7 @@ class _MockSupervisoryRpcServer:
         self._thread.start()
 
     def _snapshot(self) -> dict:
-        return {
+        snap = {
             "frame_index": self.frame_index,
             "fps": 60.10,
             "match_phase": "player_control",
@@ -4169,6 +4181,19 @@ class _MockSupervisoryRpcServer:
                 "boss_auras": 1,
             },
         }
+        if self.include_profiler:
+            base = 4200.0 + float((self.frame_index % 7) * 250)
+            snap["profiler"] = {
+                "sim_us": 950.0,
+                "ecs_us": 620.0,
+                "render_us": base - 1870.0,
+                "audio_us": 300.0,
+                "frame_total_us": base,
+                "frame_history_us": [4100.0, 4450.0, 4700.0, base],
+                "avg_frame_us": 4450.0,
+                "p95_frame_us": base,
+            }
+        return snap
 
     def _serve(self):
         import socket
@@ -4230,6 +4255,23 @@ class _MockSupervisoryRpcServer:
                         elif method == "unsubscribe_telemetry":
                             subscribed = False
                             resp = {"jsonrpc": "2.0", "id": rid, "result": {"subscribed": False}}
+                        elif method == "reload_mod_pack":
+                            if not self.supports_reload_mod_pack:
+                                resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
+                            elif self.original_rules_locked and self.reload_lockout_when_locked:
+                                resp = {"jsonrpc": "2.0", "id": rid, "error": {
+                                    "code": -32001,
+                                    "message": "Locked out in Classic Original gameplay rules mode",
+                                }}
+                            elif self.reload_response is not None:
+                                resp = {"jsonrpc": "2.0", "id": rid, "result": dict(self.reload_response)}
+                            else:
+                                resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                    "reloaded": True,
+                                    "rolled_back": False,
+                                    "error": "",
+                                    "changed_files": ["manifest.json", "shader_preset.json"],
+                                }}
                         elif method in (
                             "set_environment_lighting",
                             "spawn_point_light",
@@ -4242,6 +4284,21 @@ class _MockSupervisoryRpcServer:
                                 resp = {"jsonrpc": "2.0", "id": rid, "error": {
                                     "code": -32001,
                                     "message": "Locked out in Classic Original gameplay rules mode",
+                                }}
+                            elif method == "trigger_boss_moment":
+                                arch = str(params.get("archetype") or "overdrive_aura")
+                                banner = studio.SUPERVISORY_BOSS_ARCHETYPE_BANNERS.get(
+                                    arch, studio.SUPERVISORY_BOSS_ARCHETYPE_BANNERS["overdrive_aura"]
+                                )
+                                resp = {"jsonrpc": "2.0", "id": rid, "result": {
+                                    "accepted": True,
+                                    "archetype": arch,
+                                    "banner": {
+                                        "en": banner["en"],
+                                        "ar": banner["ar"],
+                                        "ja": banner["ja"],
+                                        "ar_is_rtl": banner["ar_is_rtl"],
+                                    },
                                 }}
                             else:
                                 resp = {"jsonrpc": "2.0", "id": rid, "result": {"accepted": True}}
@@ -4359,6 +4416,83 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
         self.assertTrue(fake.terminated)
         self.assertTrue(fake.waited)
         self.assertFalse(fake.killed)
+
+    def test_ring_buffer_handles_profiler_and_legacy_payloads(self):
+        ring = studio.SupervisoryTelemetryRingBuffer(maxlen=16)
+        # Legacy telemetry without `profiler` key
+        legacy = {
+            "frame_index": 1,
+            "fps": 60.0,
+            "arenas": {
+                "frame_scratch": {"capacity_bytes": 65536, "used_bytes": 4096, "peak_bytes": 16384},
+                "match_persistent": {"capacity_bytes": 1048576, "used_bytes": 262144, "peak_bytes": 262144},
+            },
+        }
+        s1 = ring.push(legacy)
+        self.assertFalse(s1["has_profiler"])
+        self.assertEqual(s1["sample_count"], 1)
+        self.assertAlmostEqual(s1["latest_fs_pct"], 25.0, places=3)
+        self.assertAlmostEqual(s1["latest_mp_pct"], 25.0, places=3)
+
+        # Wave-A telemetry with `profiler` history + breakdown
+        for idx in range(2, 24):
+            snap = {
+                "frame_index": idx,
+                "fps": 60.1,
+                "arenas": legacy["arenas"],
+                "profiler": {
+                    "sim_us": 800.0,
+                    "ecs_us": 500.0,
+                    "render_us": 2100.0 + idx * 10.0,
+                    "audio_us": 250.0,
+                    "frame_total_us": 3650.0 + idx * 10.0,
+                },
+            }
+            s2 = ring.push(snap)
+        self.assertTrue(s2["has_profiler"])
+        self.assertEqual(s2["sample_count"], 16)
+        self.assertGreater(s2["p95_frame_us"], s2["avg_frame_us"])
+        self.assertGreater(s2["latest_frame_total_us"], 3800.0)
+
+        # Explicit frame_history_us array seeds bounded ring
+        ring.clear()
+        s3 = ring.push({
+            "frame_index": 50,
+            "arenas": legacy["arenas"],
+            "profiler": {
+                "sim_us": 700.0,
+                "ecs_us": 400.0,
+                "render_us": 1900.0,
+                "audio_us": 200.0,
+                "frame_total_us": 3200.0,
+                "frame_history_us": [float(3000 + i * 25) for i in range(40)],
+            },
+        })
+        self.assertTrue(s3["has_profiler"])
+        self.assertEqual(s3["profiler_sample_count"], 16)
+
+    def test_reload_mod_pack_client_rpc_and_lockout(self):
+        srv = _MockSupervisoryRpcServer(original_rules_locked=True)
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            with self.assertRaises(studio.SupervisoryRpcError) as ctx:
+                client.reload_mod_pack(Path("examples/classic_mod_kit"), force=True)
+            self.assertTrue(ctx.exception.is_original_locked_out)
+            self.assertEqual(ctx.exception.code, -32001)
+
+            srv.original_rules_locked = False
+            res = client.reload_mod_pack(Path("examples/classic_mod_kit"), force=False)
+            self.assertTrue(res["reloaded"])
+            self.assertFalse(res["rolled_back"])
+            self.assertIn("manifest.json", res["changed_files"])
+            reload_reqs = [r for r in srv.received_requests if r.get("method") == "reload_mod_pack"]
+            self.assertEqual(len(reload_reqs), 2)
+            self.assertTrue(reload_reqs[0]["params"]["force"])
+            self.assertFalse(reload_reqs[1]["params"]["force"])
+        finally:
+            client.disconnect()
+            srv.close()
 
 
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
@@ -6399,6 +6533,118 @@ class QtSmokeTests(unittest.TestCase):
         finally:
             sw.disconnect_client()
             srv.close()
+
+    def test_qt_sprint2_supervisor_sparkline_preset_deck_and_hot_reload(self):
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+
+        # 1. Sparkline gracefully renders legacy telemetry (missing `profiler`)
+        srv_legacy = _MockSupervisoryRpcServer(original_rules_locked=True, include_profiler=False)
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv_legacy.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertFalse(sw.sparkline_widget.ring_buffer.has_profiler)
+            self.assertIn("legacy telemetry", sw.profiler_label.text().lower())
+            self.assertIn("-32001", sw.boss_banner_label.text())
+            pm_legacy = sw.sparkline_widget.grab()
+            self.assertFalse(pm_legacy.isNull())
+            self.assertGreater(pm_legacy.width(), 0)
+
+            # 2. Legacy host without reload_mod_pack (-32601) falls back to export+re-validate cleanly
+            kit = Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit"
+            srv_legacy.supports_reload_mod_pack = False
+            fb = sw.hot_reload_active_mod_pack(mod_pack_dir=kit)
+            self.assertTrue(fb["ok"])
+            self.assertEqual(fb["mode"], "fallback_export_revalidate")
+            self.assertFalse(fb["rpc_supported"])
+            self.assertIn("fallback", sw.hot_reload_status_label.text().lower())
+        finally:
+            sw.disconnect_client()
+            srv_legacy.close()
+
+        # 3. Offline disconnected hot-reload also runs export+re-validate fallback cleanly
+        offline_fb = sw.hot_reload_active_mod_pack()
+        self.assertTrue(offline_fb["ok"])
+        self.assertEqual(offline_fb["mode"], "fallback_export_revalidate")
+        self.assertIn("fallback", sw.hot_reload_status_label.text().lower())
+
+        # 4. Wave-A telemetry with `profiler` + 4 Boss-Moment & Weather Preset Deck buttons + hot-reload RPC
+        srv_wave_a = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            supports_reload_mod_pack=True,
+        )
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv_wave_a.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertTrue(sw.sparkline_widget.ring_buffer.has_profiler)
+            self.assertGreaterEqual(sw.sparkline_widget.ring_buffer.summary()["profiler_sample_count"], 4)
+            self.assertIn("p95", sw.profiler_label.text())
+            pm_wave_a = sw.sparkline_widget.grab()
+            self.assertFalse(pm_wave_a.isNull())
+            self.assertGreater(pm_wave_a.width(), 0)
+
+            # All 4 preset deck buttons exist and show exact trilingual EN / AR(RTL) / JA banner
+            self.assertEqual(
+                set(sw.boss_preset_buttons.keys()),
+                {"overdrive_aura", "floodlight_surge", "keeper_iron_wall", "stadium_rain"},
+            )
+            for arch, expected in studio.SUPERVISORY_BOSS_ARCHETYPE_BANNERS.items():
+                btn = sw.boss_preset_buttons[arch]
+                self.assertTrue(btn.isEnabled())
+                btn.click()
+                self.app.processEvents()
+                txt = sw.boss_banner_label.text()
+                self.assertIn(expected["en"], txt)
+                self.assertIn(expected["ar"], txt)
+                self.assertIn(expected["ja"], txt)
+
+            # Live 1-click hot-reload RPC success
+            kit = Path(__file__).resolve().parent.parent / "examples" / "classic_mod_kit"
+            hr_ok = sw.hot_reload_active_mod_pack(mod_pack_dir=kit)
+            self.assertTrue(hr_ok["ok"])
+            self.assertEqual(hr_ok["mode"], "rpc")
+            self.assertTrue(hr_ok["rpc_supported"])
+            self.assertIn("hot-reloaded", sw.hot_reload_status_label.text().lower())
+
+            # Rollback status surfacing when validation/reload rolls back
+            srv_wave_a.reload_response = {
+                "reloaded": False,
+                "rolled_back": True,
+                "error": "invalid shader json",
+                "changed_files": ["shader_preset.json"],
+            }
+            hr_rb = sw.hot_reload_active_mod_pack(mod_pack_dir=kit)
+            self.assertFalse(hr_rb["ok"])
+            self.assertEqual(hr_rb["mode"], "rpc")
+            self.assertIn("rolled back", sw.hot_reload_status_label.text().lower())
+
+            # -32001 Classic Original lockout handling when server locks mid-session
+            srv_wave_a.reload_response = None
+            srv_wave_a.original_rules_locked = True
+            res_locked_boss = sw.trigger_boss_preset("stadium_rain")
+            self.assertIsNone(res_locked_boss)
+            self.assertIn("-32001", sw.boss_banner_label.text())
+            self.assertIn("-32001", sw.lock_banner.text())
+            self.assertFalse(sw.controls_group.isEnabled())
+
+            hr_locked = sw.hot_reload_active_mod_pack(mod_pack_dir=kit)
+            self.assertFalse(hr_locked["ok"])
+            self.assertEqual(hr_locked["mode"], "locked_out")
+            self.assertEqual(hr_locked["error_code"], -32001)
+            self.assertIn("-32001", sw.hot_reload_status_label.text())
+
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            srv_wave_a.close()
 
 
 if __name__ == "__main__":

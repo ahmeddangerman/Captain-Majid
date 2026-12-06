@@ -32,6 +32,7 @@ from datetime import datetime, timezone
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -15286,6 +15287,187 @@ SUPERVISORY_BOSS_ARCHETYPES = (
     "keeper_iron_wall",
     "stadium_rain",
 )
+SUPERVISORY_BOSS_ARCHETYPE_BANNERS: dict[str, dict[str, Any]] = {
+    "overdrive_aura": {
+        "label": "Overdrive Aura",
+        "en": "OVERDRIVE STRIKE AURA",
+        "ar": "هالة التسديد الخارقة",
+        "ja": "オーバードライブ必殺オーラ",
+        "ar_is_rtl": True,
+    },
+    "floodlight_surge": {
+        "label": "Floodlight Surge",
+        "en": "STADIUM FLOODLIGHT SURGE",
+        "ar": "توهج أضواء الملعب",
+        "ja": "スタジアム照明サージ",
+        "ar_is_rtl": True,
+    },
+    "keeper_iron_wall": {
+        "label": "Keeper Iron Wall",
+        "en": "KEEPER IRON WALL",
+        "ar": "الحارس الجدار الحديدي",
+        "ja": "鉄壁キーパー防衛",
+        "ar_is_rtl": True,
+    },
+    "stadium_rain": {
+        "label": "Stadium Rain",
+        "en": "STADIUM NIGHT RAIN",
+        "ar": "أمطار الملعب الليلية",
+        "ja": "ナイターレイン",
+        "ar_is_rtl": True,
+    },
+}
+
+
+class SupervisoryTelemetryRingBuffer:
+    """Bounded rolling history of live frame-time profiler & arena memory watermarks."""
+
+    def __init__(self, maxlen: int = 120):
+        self.maxlen = max(8, int(maxlen))
+        self.frame_indices: deque[int] = deque(maxlen=self.maxlen)
+        self.frame_total_us: deque[float | None] = deque(maxlen=self.maxlen)
+        self.frame_scratch_pct: deque[float] = deque(maxlen=self.maxlen)
+        self.match_persistent_pct: deque[float] = deque(maxlen=self.maxlen)
+        self.frame_scratch_bytes: deque[int] = deque(maxlen=self.maxlen)
+        self.match_persistent_bytes: deque[int] = deque(maxlen=self.maxlen)
+        self.clear()
+
+    def clear(self) -> None:
+        self.frame_indices.clear()
+        self.frame_total_us.clear()
+        self.frame_scratch_pct.clear()
+        self.match_persistent_pct.clear()
+        self.frame_scratch_bytes.clear()
+        self.match_persistent_bytes.clear()
+        self.has_profiler = False
+        self.latest_sim_us = 0.0
+        self.latest_ecs_us = 0.0
+        self.latest_render_us = 0.0
+        self.latest_audio_us = 0.0
+        self.latest_frame_total_us = 0.0
+        self.latest_avg_frame_us = 0.0
+        self.latest_p95_frame_us = 0.0
+        self.latest_fs_pct = 0.0
+        self.latest_mp_pct = 0.0
+
+    @staticmethod
+    def _opt_float(source: dict[str, Any], key: str) -> float | None:
+        if key not in source or source[key] is None:
+            return None
+        try:
+            val = float(source[key])
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(val) or val < 0.0:
+            return None
+        return val
+
+    def push(self, snap: dict[str, Any]) -> dict[str, Any]:
+        frame_idx = int(snap.get("frame_index", 0) or 0)
+        self.frame_indices.append(frame_idx)
+
+        arenas = snap.get("arenas") if isinstance(snap.get("arenas"), dict) else {}
+        fs = arenas.get("frame_scratch") if isinstance(arenas.get("frame_scratch"), dict) else {}
+        mp = arenas.get("match_persistent") if isinstance(arenas.get("match_persistent"), dict) else {}
+
+        fs_cap = max(1, int(fs.get("capacity_bytes", 0) or 0))
+        fs_used = max(0, int(fs.get("used_bytes", 0) or 0))
+        fs_peak = max(0, int(fs.get("peak_bytes", 0) or 0))
+        fs_val = fs_peak if fs_peak > 0 else fs_used
+        fs_pct = min(100.0, (fs_val * 100.0) / fs_cap)
+
+        mp_cap = max(1, int(mp.get("capacity_bytes", 0) or 0))
+        mp_used = max(0, int(mp.get("used_bytes", 0) or 0))
+        mp_peak = max(0, int(mp.get("peak_bytes", 0) or 0))
+        mp_val = mp_peak if mp_peak > 0 else mp_used
+        mp_pct = min(100.0, (mp_val * 100.0) / mp_cap)
+
+        self.frame_scratch_bytes.append(fs_val)
+        self.match_persistent_bytes.append(mp_val)
+        self.frame_scratch_pct.append(fs_pct)
+        self.match_persistent_pct.append(mp_pct)
+        self.latest_fs_pct = fs_pct
+        self.latest_mp_pct = mp_pct
+
+        profiler = snap.get("profiler") if isinstance(snap.get("profiler"), dict) else None
+        prof_src = profiler if profiler is not None else snap
+        total_us = self._opt_float(prof_src, "frame_total_us")
+        raw_hist = prof_src.get("frame_history_us") if isinstance(prof_src.get("frame_history_us"), list) else None
+
+        hist_vals: list[float] = []
+        if raw_hist:
+            for item in raw_hist[-self.maxlen:]:
+                try:
+                    fv = float(item)
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(fv) and fv >= 0.0:
+                    hist_vals.append(fv)
+
+        has_prof = profiler is not None or total_us is not None or bool(hist_vals)
+        self.has_profiler = has_prof
+        if has_prof:
+            self.latest_sim_us = self._opt_float(prof_src, "sim_us") or 0.0
+            self.latest_ecs_us = self._opt_float(prof_src, "ecs_us") or 0.0
+            self.latest_render_us = self._opt_float(prof_src, "render_us") or 0.0
+            self.latest_audio_us = self._opt_float(prof_src, "audio_us") or 0.0
+            if total_us is None:
+                if hist_vals:
+                    total_us = hist_vals[-1]
+                else:
+                    total_us = (
+                        self.latest_sim_us
+                        + self.latest_ecs_us
+                        + self.latest_render_us
+                        + self.latest_audio_us
+                    )
+            self.latest_frame_total_us = total_us
+            if hist_vals:
+                self.frame_total_us.clear()
+                for fv in hist_vals[-self.maxlen:]:
+                    self.frame_total_us.append(fv)
+            else:
+                self.frame_total_us.append(total_us)
+
+            numeric = [v for v in self.frame_total_us if v is not None]
+            avg_us = self._opt_float(prof_src, "avg_frame_us")
+            if avg_us is None and numeric:
+                avg_us = sum(numeric) / len(numeric)
+            p95_us = self._opt_float(prof_src, "p95_frame_us")
+            if p95_us is None and numeric:
+                ordered = sorted(numeric)
+                p95_us = ordered[int(0.95 * (len(ordered) - 1))]
+            self.latest_avg_frame_us = avg_us or 0.0
+            self.latest_p95_frame_us = p95_us or 0.0
+        else:
+            self.frame_total_us.append(None)
+            self.latest_sim_us = 0.0
+            self.latest_ecs_us = 0.0
+            self.latest_render_us = 0.0
+            self.latest_audio_us = 0.0
+            self.latest_frame_total_us = 0.0
+            self.latest_avg_frame_us = 0.0
+            self.latest_p95_frame_us = 0.0
+
+        return self.summary()
+
+    def summary(self) -> dict[str, Any]:
+        numeric = [v for v in self.frame_total_us if v is not None]
+        return {
+            "sample_count": len(self.frame_scratch_pct),
+            "profiler_sample_count": len(numeric),
+            "has_profiler": self.has_profiler,
+            "latest_frame_total_us": self.latest_frame_total_us,
+            "sim_us": self.latest_sim_us,
+            "ecs_us": self.latest_ecs_us,
+            "render_us": self.latest_render_us,
+            "audio_us": self.latest_audio_us,
+            "avg_frame_us": self.latest_avg_frame_us,
+            "p95_frame_us": self.latest_p95_frame_us,
+            "max_frame_us": max(numeric) if numeric else 0.0,
+            "latest_fs_pct": self.latest_fs_pct,
+            "latest_mp_pct": self.latest_mp_pct,
+        }
 
 
 class SupervisoryRpcError(RuntimeError):
@@ -15618,6 +15800,18 @@ class LiveEngineSupervisorClient:
     def trigger_boss_moment(self, archetype: str = "overdrive_aura", *, timeout: float = 1.5) -> dict[str, Any]:
         return self.call("trigger_boss_moment", {"archetype": str(archetype)}, timeout=timeout)
 
+    def reload_mod_pack(
+        self,
+        path: str | Path | None = None,
+        *,
+        force: bool = False,
+        timeout: float = 2.0,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"force": bool(force)}
+        if path is not None and str(path).strip():
+            params["path"] = str(Path(path))
+        return self.call("reload_mod_pack", params, timeout=timeout)
+
 
 SUPERVISORY_RENDERERS = ("sw", "gl", "auto")
 SUPERVISORY_DIFFICULTIES = ("story", "hard", "original")
@@ -15751,7 +15945,7 @@ def _qt_types():
         from PySide6.QtCore import Qt, QTimer, QRectF, Signal
         from PySide6.QtGui import (
             QAction, QColor, QFont, QFontDatabase, QImage, QImageReader,
-            QKeySequence, QPainter, QPen, QPixmap, QShortcut, QTransform,
+            QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut, QTransform,
         )
         from PySide6.QtWidgets import (
             QAbstractItemView, QApplication, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
@@ -23617,6 +23811,108 @@ def _qt_types():
             buttons.rejected.connect(self.reject)
             layout.addWidget(buttons)
 
+    class SupervisorySparklineWidget(QWidget):
+        """Pure-Qt QPainter sparkline for frame_total_us, FrameScratch %, and MatchPersistent %."""
+
+        def __init__(self, parent=None, maxlen: int = 120):
+            super().__init__(parent)
+            self.ring_buffer = SupervisoryTelemetryRingBuffer(maxlen=maxlen)
+            self.setMinimumHeight(108)
+            self.setMaximumHeight(140)
+
+        def push_telemetry(self, snap: dict[str, Any]) -> dict[str, Any]:
+            summary = self.ring_buffer.push(snap)
+            self.update()
+            return summary
+
+        def clear(self) -> None:
+            self.ring_buffer.clear()
+            self.update()
+
+        def paintEvent(self, event):
+            super().paintEvent(event)
+            p = QPainter(self)
+            p.setRenderHint(QPainter.Antialiasing)
+            w = max(20, self.width())
+            h = max(20, self.height())
+            p.fillRect(0, 0, w, h, QColor("#0b1520"))
+            p.setPen(QPen(QColor("#274156"), 1))
+            p.drawRect(0, 0, w - 1, h - 1)
+
+            pad_l, pad_r, pad_t, pad_b = 6, 6, 20, 6
+            plot_w = max(10, w - pad_l - pad_r)
+            plot_h = max(10, h - pad_t - pad_b)
+
+            # Subtle horizontal 25% / 50% / 75% reference grid
+            grid_pen = QPen(QColor("#182c3d"), 1, Qt.DotLine)
+            p.setPen(grid_pen)
+            for frac in (0.25, 0.50, 0.75):
+                gy = int(round(pad_t + plot_h * frac))
+                p.drawLine(pad_l, gy, pad_l + plot_w, gy)
+
+            summary = self.ring_buffer.summary()
+            numeric_us = [v for v in self.ring_buffer.frame_total_us if v is not None]
+            us_scale_max = max(16667.0, (max(numeric_us) * 1.15) if numeric_us else 16667.0)
+
+            if numeric_us:
+                budget_y = pad_t + plot_h * (1.0 - min(1.0, 16667.0 / us_scale_max))
+                p.setPen(QPen(QColor("#3c6482"), 1, Qt.DashLine))
+                p.drawLine(pad_l, int(round(budget_y)), pad_l + plot_w, int(round(budget_y)))
+
+            def _plot_series(values: list[float | None], max_val: float, color_hex: str, width_px: float):
+                pts: list[tuple[float, float]] = []
+                n = len(values)
+                if n == 0:
+                    return
+                denom = max(1, n - 1)
+                for idx, val in enumerate(values):
+                    if val is None:
+                        continue
+                    x = pad_l + (idx / denom) * plot_w if n > 1 else (pad_l + plot_w * 0.5)
+                    norm = max(0.0, min(1.0, float(val) / max(1e-6, max_val)))
+                    y = pad_t + plot_h * (1.0 - norm)
+                    pts.append((x, y))
+                if not pts:
+                    return
+                p.setPen(QPen(QColor(color_hex), width_px))
+                if len(pts) == 1:
+                    cx, cy = pts[0]
+                    p.setBrush(QColor(color_hex))
+                    p.drawEllipse(QRectF(cx - 2.5, cy - 2.5, 5.0, 5.0))
+                    p.setBrush(Qt.NoBrush)
+                    return
+                path = QPainterPath()
+                path.moveTo(pts[0][0], pts[0][1])
+                for x, y in pts[1:]:
+                    path.lineTo(x, y)
+                p.drawPath(path)
+
+            _plot_series(list(self.ring_buffer.frame_scratch_pct), 100.0, "#51d1b3", 1.5)
+            _plot_series(list(self.ring_buffer.match_persistent_pct), 100.0, "#ffbe6f", 1.5)
+            _plot_series(list(self.ring_buffer.frame_total_us), us_scale_max, "#4cd4ff", 2.0)
+
+            font = p.font()
+            font.setPointSize(max(7, font.pointSize() - 2))
+            p.setFont(font)
+            if summary["has_profiler"]:
+                header = (
+                    f"Frame {summary['latest_frame_total_us']:.0f}us "
+                    f"(p95 {summary['p95_frame_us']:.0f}us) | "
+                    f"Scratch {summary['latest_fs_pct']:.0f}% | Persist {summary['latest_mp_pct']:.0f}%"
+                )
+                p.setPen(QColor("#bfe8ff"))
+            elif summary["sample_count"] > 0:
+                header = (
+                    f"Legacy telemetry (no profiler) | "
+                    f"Scratch {summary['latest_fs_pct']:.0f}% | Persist {summary['latest_mp_pct']:.0f}%"
+                )
+                p.setPen(QColor("#a9c2d5"))
+            else:
+                header = "Sparkline: Frame us (cyan) · Scratch % (teal) · Persist % (amber)"
+                p.setPen(QColor("#8aa5ba"))
+            p.drawText(QRectF(pad_l, 2, plot_w, 16), Qt.AlignLeft | Qt.AlignVCenter, header)
+            p.end()
+
     class LiveEngineSupervisorWidget(QWidget):
         """Real-time JSON-RPC 2.0 telemetry & Rebirth FX live-tuning panel."""
 
@@ -23624,8 +23920,20 @@ def _qt_types():
             super().__init__(parent)
             self.client = client or LiveEngineSupervisorClient()
             self.managed_engine = ManagedSupervisoryEngineProcess()
+            self._hot_reload_temp_dir: tempfile.TemporaryDirectory[str] | None = None
             self.last_error_text = ""
-            root = QVBoxLayout(self)
+            self.last_boss_banner: dict[str, Any] | None = None
+            self.last_hot_reload_result: dict[str, Any] | None = None
+
+            outer = QVBoxLayout(self)
+            outer.setContentsMargins(0, 0, 0, 0)
+            scroll = QScrollArea(self)
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.NoFrame)
+            container = QWidget()
+            root = QVBoxLayout(container)
+            scroll.setWidget(container)
+            outer.addWidget(scroll)
 
             conn_box = QGroupBox("Localhost Engine Connection (127.0.0.1)")
             conn_form = QGridLayout(conn_box)
@@ -23685,11 +23993,18 @@ def _qt_types():
             self.status_label.setStyleSheet("padding: 6px; border: 1px solid #385366; background: #0e1c29;")
             root.addWidget(self.status_label)
 
-            telem_box = QGroupBox("Live Telemetry & Arena Watermarks")
+            telem_box = QGroupBox("Live Telemetry, Profiler & Arena Watermarks")
             telem_layout = QVBoxLayout(telem_box)
             self.match_label = QLabel("Frame: - | FPS: - | Phase: - | Clock: - | Score: - | Backend: - | Shader: -")
             self.match_label.setWordWrap(True)
             telem_layout.addWidget(self.match_label)
+
+            self.profiler_label = QLabel("Profiler: awaiting telemetry...")
+            self.profiler_label.setWordWrap(True)
+            telem_layout.addWidget(self.profiler_label)
+
+            self.sparkline_widget = SupervisorySparklineWidget(self)
+            telem_layout.addWidget(self.sparkline_widget)
 
             self.frame_scratch_label = QLabel("FrameScratchArena: -")
             self.frame_scratch_bar = QProgressBar()
@@ -23709,6 +24024,16 @@ def _qt_types():
             self.ecs_label.setWordWrap(True)
             telem_layout.addWidget(self.ecs_label)
             root.addWidget(telem_box)
+
+            pack_box = QGroupBox("Active Mod Pack Hot-Reload")
+            pack_layout = QVBoxLayout(pack_box)
+            self.hot_reload_button = QPushButton("Hot-Reload Active Mod Pack")
+            self.hot_reload_button.clicked.connect(lambda: self.hot_reload_active_mod_pack())
+            self.hot_reload_status_label = QLabel("Ready: sends reload_mod_pack RPC or falls back to export + re-validate.")
+            self.hot_reload_status_label.setWordWrap(True)
+            pack_layout.addWidget(self.hot_reload_button)
+            pack_layout.addWidget(self.hot_reload_status_label)
+            root.addWidget(pack_box)
 
             self.lock_banner = QLabel("Disconnected: connect to inspect live engine telemetry.")
             self.lock_banner.setWordWrap(True)
@@ -23804,7 +24129,24 @@ def _qt_types():
             boss_row.addWidget(self.trigger_boss_button)
             ctrl_layout.addLayout(boss_row)
 
+            deck_grid = QGridLayout()
+            self.boss_preset_buttons: dict[str, QPushButton] = {}
+            for idx, arch in enumerate(SUPERVISORY_BOSS_ARCHETYPES):
+                meta = SUPERVISORY_BOSS_ARCHETYPE_BANNERS[arch]
+                btn = QPushButton(meta["label"])
+                btn.setObjectName(f"BossPreset_{arch}")
+                btn.setToolTip(f"{meta['en']} | {meta['ar']} | {meta['ja']}")
+                btn.clicked.connect(lambda checked=False, a=arch: self.trigger_boss_preset(a))
+                self.boss_preset_buttons[arch] = btn
+                deck_grid.addWidget(btn, idx // 2, idx % 2)
+            ctrl_layout.addLayout(deck_grid)
+
             root.addWidget(self.controls_group)
+
+            self.boss_banner_label = QLabel("Boss/Weather Banner: idle (select a preset in Rebirth mode)")
+            self.boss_banner_label.setWordWrap(True)
+            self.boss_banner_label.setStyleSheet("padding: 6px; border: 1px solid #355267; background: #101b28;")
+            root.addWidget(self.boss_banner_label)
             root.addStretch(1)
 
             self.poll_timer = QTimer(self)
@@ -23829,12 +24171,21 @@ def _qt_types():
             if not connected:
                 self.lock_banner.setText("Disconnected: connect to inspect live engine telemetry.")
                 self.lock_banner.setStyleSheet("padding: 4px; border: 1px solid #555; background: #1d2228;")
+                self.boss_banner_label.setText("Boss/Weather Banner: idle (connect to engine to trigger presets)")
+                self.boss_banner_label.setStyleSheet("padding: 6px; border: 1px solid #355267; background: #101b28;")
             elif locked:
                 self.lock_banner.setText("Classic Original mode: live FX mutations locked out (-32001).")
                 self.lock_banner.setStyleSheet("padding: 4px; border: 1px solid #d18f4b; background: #4a2a12; color: #ffe4c4;")
+                self.boss_banner_label.setText(
+                    "Locked (-32001): Boss-Moment & Weather presets disabled in Classic Original mode."
+                )
+                self.boss_banner_label.setStyleSheet("padding: 6px; border: 1px solid #d18f4b; background: #3b2210; color: #ffe4c4;")
             else:
                 self.lock_banner.setText("Rebirth Live FX unlocked: real-time lighting, particles & shaders active.")
                 self.lock_banner.setStyleSheet("padding: 4px; border: 1px solid #3c7a69; background: #12332a; color: #ccf7ea;")
+                if not self.last_boss_banner:
+                    self.boss_banner_label.setText("Boss/Weather Banner: Rebirth FX ready — click a preset button.")
+                    self.boss_banner_label.setStyleSheet("padding: 6px; border: 1px solid #3c7a69; background: #102620; color: #ccf7ea;")
 
         def connect_client(self) -> dict[str, Any] | None:
             try:
@@ -23999,6 +24350,13 @@ def _qt_types():
                     pass
             self.client.disconnect()
             self.stop_launched_engine()
+            if self._hot_reload_temp_dir is not None:
+                try:
+                    self._hot_reload_temp_dir.cleanup()
+                except OSError:
+                    pass
+                self._hot_reload_temp_dir = None
+            self.last_boss_banner = None
             self.connect_button.setText("Connect")
             self.status_label.setText("Disconnected")
             self._sync_controls_lock_state(connected=False, locked=True)
@@ -24060,6 +24418,19 @@ def _qt_types():
                 f"particles={ecs.get('particles', 0)} | "
                 f"boss_auras={ecs.get('boss_auras', 0)}"
             )
+            prof_summary = self.sparkline_widget.push_telemetry(snap)
+            if prof_summary["has_profiler"]:
+                self.profiler_label.setText(
+                    f"Profiler: {prof_summary['latest_frame_total_us']:.0f}us "
+                    f"(avg {prof_summary['avg_frame_us']:.0f}us | p95 {prof_summary['p95_frame_us']:.0f}us) | "
+                    f"sim {prof_summary['sim_us']:.0f} | ecs {prof_summary['ecs_us']:.0f} | "
+                    f"render {prof_summary['render_us']:.0f} | audio {prof_summary['audio_us']:.0f}us"
+                )
+            else:
+                self.profiler_label.setText(
+                    f"Profiler: legacy telemetry (no profiler keys) | "
+                    f"Scratch {prof_summary['latest_fs_pct']:.1f}% | Persist {prof_summary['latest_mp_pct']:.1f}%"
+                )
             self._sync_controls_lock_state(connected=self.client.connected, locked=locked)
 
         def refresh_telemetry(self) -> dict[str, Any] | None:
@@ -24150,9 +24521,243 @@ def _qt_types():
             preset = str(self.shader_preset_combo.currentData() or "crisp_pixel")
             return self._run_mutation("set_shader_preset", lambda: self.client.set_shader_preset(preset))
 
+        def _format_boss_banner_text(self, archetype: str, banner: dict[str, Any] | None = None) -> str:
+            fallback = SUPERVISORY_BOSS_ARCHETYPE_BANNERS.get(archetype, {})
+            src = banner if isinstance(banner, dict) and banner else fallback
+            en = str(src.get("en") or fallback.get("en") or archetype)
+            ar = str(src.get("ar") or fallback.get("ar") or "")
+            ja = str(src.get("ja") or fallback.get("ja") or "")
+            parts = [f"[{archetype}] EN: {en}"]
+            if ar:
+                parts.append(f"AR (RTL): {ar}")
+            if ja:
+                parts.append(f"JA: {ja}")
+            return " | ".join(parts)
+
+        def trigger_boss_preset(self, archetype: str) -> dict[str, Any] | None:
+            arch = str(archetype or "overdrive_aura")
+            idx = self.boss_archetype_combo.findData(arch)
+            if idx >= 0:
+                self.boss_archetype_combo.setCurrentIndex(idx)
+            if not self.client.connected:
+                self.status_label.setText("trigger_boss_moment: not connected")
+                self.boss_banner_label.setText("Disconnected: connect to trigger Boss-Moment & Weather presets.")
+                return None
+            try:
+                res = self.client.trigger_boss_moment(arch)
+                banner = res.get("banner") if isinstance(res.get("banner"), dict) else SUPERVISORY_BOSS_ARCHETYPE_BANNERS.get(arch)
+                self.last_boss_banner = {"archetype": arch, "banner": dict(banner or {})}
+                banner_text = self._format_boss_banner_text(arch, banner)
+                self.boss_banner_label.setText(banner_text)
+                self.boss_banner_label.setStyleSheet(
+                    "padding: 6px; border: 1px solid #3c7a69; background: #12332a; color: #ccf7ea;"
+                )
+                self.status_label.setText(f"trigger_boss_moment: OK ({arch})")
+                return res
+            except SupervisoryRpcError as exc:
+                self.last_error_text = str(exc)
+                self.status_label.setText(str(exc))
+                if exc.is_original_locked_out:
+                    self.last_boss_banner = None
+                    self._sync_controls_lock_state(connected=True, locked=True)
+                    self.boss_banner_label.setText(
+                        f"Locked (-32001): {exc.message} [{arch}]"
+                    )
+                else:
+                    self.boss_banner_label.setText(f"Boss FX error: {exc}")
+                return None
+            except Exception as exc:
+                self.last_error_text = str(exc)
+                self.status_label.setText(f"trigger_boss_moment failed: {exc}")
+                self.boss_banner_label.setText(f"Boss FX failed: {exc}")
+                return None
+
         def trigger_boss_moment(self) -> dict[str, Any] | None:
             archetype = str(self.boss_archetype_combo.currentData() or "overdrive_aura")
-            return self._run_mutation("trigger_boss_moment", lambda: self.client.trigger_boss_moment(archetype))
+            return self.trigger_boss_preset(archetype)
+
+        def _prepare_hot_reload_pack(self, mod_pack_dir: str | Path | None = None) -> tuple[Path, dict[str, Any]]:
+            repo_root = Path(__file__).resolve().parent.parent
+            examples_root = (repo_root / "examples").resolve()
+            win = self.parent()
+            target_dir: Path | None = Path(mod_pack_dir) if mod_pack_dir is not None else None
+            exported_fresh = False
+
+            if target_dir is None and win is not None and hasattr(win, "exporter_tab"):
+                last_pack = getattr(win.exporter_tab, "last_exported_pack", None)
+                if last_pack is not None and Path(last_pack).is_dir():
+                    cand = Path(last_pack).resolve()
+                    try:
+                        in_examples = cand.is_relative_to(examples_root)
+                    except ValueError:
+                        in_examples = False
+                    if in_examples:
+                        target_dir = cand
+                    else:
+                        target_dir = cand
+                        try:
+                            shader_id = win.exporter_tab.shader_preset_combo.currentData() or None
+                            export_classic_mod_pack(
+                                win.exporter_tab.prepared_project(),
+                                target_dir,
+                                win.pending_asset_root(),
+                                shader_preset=shader_id,
+                            )
+                            exported_fresh = True
+                        except Exception:
+                            pass
+                else:
+                    if self._hot_reload_temp_dir is None:
+                        self._hot_reload_temp_dir = tempfile.TemporaryDirectory(prefix="cmj-hotreload-")
+                    target_dir = Path(self._hot_reload_temp_dir.name) / "active_mod_pack"
+                    shader_id = win.exporter_tab.shader_preset_combo.currentData() or None
+                    export_classic_mod_pack(
+                        win.exporter_tab.prepared_project(),
+                        target_dir,
+                        win.pending_asset_root(),
+                        shader_preset=shader_id,
+                    )
+                    exported_fresh = True
+
+            if target_dir is None:
+                showcase = repo_root / "examples" / "rebirth_showcase_kit"
+                target_dir = showcase if showcase.is_dir() else (repo_root / "examples" / "classic_mod_kit")
+
+            report = inspect_classic_mod_pack(target_dir)
+            report["exported_fresh"] = exported_fresh
+            return target_dir, report
+
+        def hot_reload_active_mod_pack(
+            self,
+            *,
+            mod_pack_dir: str | Path | None = None,
+            force: bool = False,
+        ) -> dict[str, Any]:
+            try:
+                pack_dir, validation = self._prepare_hot_reload_pack(mod_pack_dir)
+            except Exception as exc:
+                self.last_error_text = str(exc)
+                msg = f"Hot-reload prepare failed: {exc}"
+                self.hot_reload_status_label.setText(msg)
+                self.status_label.setText(msg)
+                result = {"ok": False, "mode": "prepare_error", "error": str(exc)}
+                self.last_hot_reload_result = result
+                return result
+
+            if not validation.get("valid", False):
+                msg = f"Validation failed before reload ({pack_dir.name}): {validation.get('summary', '')}"
+                self.hot_reload_status_label.setText(msg)
+                self.status_label.setText(msg)
+                result = {
+                    "ok": False,
+                    "mode": "validation_failed",
+                    "pack_dir": str(pack_dir),
+                    "validation": validation,
+                }
+                self.last_hot_reload_result = result
+                return result
+
+            if not self.client.connected:
+                msg = f"Fallback export+re-validate (disconnected): {pack_dir.name} · {validation['summary']}"
+                self.hot_reload_status_label.setText(msg)
+                self.status_label.setText(msg)
+                result = {
+                    "ok": True,
+                    "mode": "fallback_export_revalidate",
+                    "rpc_supported": False,
+                    "pack_dir": str(pack_dir),
+                    "validation": validation,
+                }
+                self.last_hot_reload_result = result
+                return result
+
+            try:
+                rpc_res = self.client.reload_mod_pack(pack_dir, force=force)
+                rolled_back = bool(rpc_res.get("rolled_back", False))
+                reloaded = bool(rpc_res.get("reloaded", not rolled_back))
+                deltas = rpc_res.get("changed_files") or rpc_res.get("delta") or []
+                delta_count = len(deltas) if isinstance(deltas, list) else int(deltas or 0)
+                if rolled_back or not reloaded:
+                    err_txt = str(rpc_res.get("error") or "mod pack rejected; rolled back to last-good state")
+                    msg = f"Reload rolled back ({pack_dir.name}): {err_txt} | {validation['summary']}"
+                    self.hot_reload_status_label.setText(msg)
+                    self.status_label.setText(msg)
+                else:
+                    msg = f"Hot-reloaded {pack_dir.name} ({delta_count} file delta) · {validation['summary']}"
+                    self.hot_reload_status_label.setText(msg)
+                    self.status_label.setText(msg)
+                self.refresh_telemetry()
+                result = {
+                    "ok": reloaded and not rolled_back,
+                    "mode": "rpc",
+                    "rpc_supported": True,
+                    "pack_dir": str(pack_dir),
+                    "validation": validation,
+                    "rpc_result": rpc_res,
+                }
+                self.last_hot_reload_result = result
+                return result
+            except SupervisoryRpcError as exc:
+                self.last_error_text = str(exc)
+                if exc.code == -32601:
+                    msg = (
+                        f"Fallback export+re-validate (host reload_mod_pack RPC unavailable): "
+                        f"{pack_dir.name} · {validation['summary']}"
+                    )
+                    self.hot_reload_status_label.setText(msg)
+                    self.status_label.setText(msg)
+                    result = {
+                        "ok": True,
+                        "mode": "fallback_export_revalidate",
+                        "rpc_supported": False,
+                        "pack_dir": str(pack_dir),
+                        "validation": validation,
+                    }
+                    self.last_hot_reload_result = result
+                    return result
+                if exc.is_original_locked_out:
+                    self._sync_controls_lock_state(connected=True, locked=True)
+                    msg = f"Locked (-32001): rule-affecting mod reload blocked in Classic Original ({validation['summary']})"
+                    self.hot_reload_status_label.setText(msg)
+                    self.status_label.setText(msg)
+                    result = {
+                        "ok": False,
+                        "mode": "locked_out",
+                        "rpc_supported": True,
+                        "error_code": -32001,
+                        "error": exc.message,
+                        "pack_dir": str(pack_dir),
+                        "validation": validation,
+                    }
+                    self.last_hot_reload_result = result
+                    return result
+                msg = f"reload_mod_pack RPC error ({exc.code}): {exc.message}"
+                self.hot_reload_status_label.setText(msg)
+                self.status_label.setText(msg)
+                result = {
+                    "ok": False,
+                    "mode": "rpc_error",
+                    "error_code": exc.code,
+                    "error": exc.message,
+                    "pack_dir": str(pack_dir),
+                    "validation": validation,
+                }
+                self.last_hot_reload_result = result
+                return result
+            except Exception as exc:
+                self.last_error_text = str(exc)
+                msg = f"reload_mod_pack failed: {exc}"
+                self.hot_reload_status_label.setText(msg)
+                self.status_label.setText(msg)
+                result = {
+                    "ok": False,
+                    "mode": "connection_error",
+                    "error": str(exc),
+                    "pack_dir": str(pack_dir),
+                    "validation": validation,
+                }
+                self.last_hot_reload_result = result
+                return result
 
     class CreatorStudioWindow(QMainWindow):
         def __init__(self, controller, asset_root):
@@ -25197,6 +25802,7 @@ def _qt_types():
                  "ArabicCsvMergeWizardWidget": ArabicCsvMergeWizardWidget,
                  "ArabicCsvMergeWizardDialog": ArabicCsvMergeWizardDialog,
                  "LiveEngineSupervisorWidget": LiveEngineSupervisorWidget,
+                 "SupervisorySparklineWidget": SupervisorySparklineWidget,
                  "ClassicModWizardDialog": ClassicModWizardDialog,
                  "TemplateGalleryDialog": TemplateGalleryDialog,
                  "ModChangeSummaryDialog": ModChangeSummaryDialog,
