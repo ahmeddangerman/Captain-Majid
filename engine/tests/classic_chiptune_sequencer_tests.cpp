@@ -14,6 +14,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -492,6 +493,236 @@ void test_custom_pack_override_priority() {
     CHECK(allocs == 0u);
 }
 
+void test_34_stage_director_and_urgency_tempo() {
+    static_assert(std::is_trivially_copyable_v<ClassicBgmDirectorContext>,
+                  "ClassicBgmDirectorContext must stay trivially copyable");
+    static_assert(std::is_trivially_copyable_v<ClassicBgmDirectorDecision>,
+                  "ClassicBgmDirectorDecision must stay trivially copyable");
+
+    // Exhaustive 34-stage arc mapping during kickoff/field play
+    for (std::uint8_t stage = 1u; stage <= 34u; ++stage) {
+        ClassicBgmDirectorContext ctx{};
+        ctx.stage_number = stage;
+        ctx.phase = ClassicBgmMatchPhase::kickoff_or_field_play;
+        ctx.clock_seconds_remaining = 180u;
+        const ClassicBgmDirectorDecision d = select_classic_bgm_theme_for_context(ctx);
+        CHECK(d.stage_valid);
+        CHECK(!d.urgency_active);
+        CHECK(d.tempo_scale_q12 == kClassicChiptuneUnityQ12);
+        if (stage <= 6u) {
+            CHECK(d.theme == ClassicChiptuneTheme::sao_paulo_match);
+        } else if (stage <= 15u) {
+            CHECK(d.theme == ClassicChiptuneTheme::japan_youth_match);
+        } else if (stage <= 33u) {
+            CHECK(d.theme == ClassicChiptuneTheme::world_youth_match);
+        } else {
+            CHECK(d.theme == ClassicChiptuneTheme::brazil_final_match);
+        }
+    }
+
+    // Out-of-range stage clamping
+    {
+        ClassicBgmDirectorContext c0{};
+        c0.stage_number = 0u;
+        const auto d0 = select_classic_bgm_theme_for_context(c0);
+        CHECK(!d0.stage_valid);
+        CHECK(d0.theme == ClassicChiptuneTheme::sao_paulo_match);
+
+        ClassicBgmDirectorContext c99{};
+        c99.stage_number = 99u;
+        const auto d99 = select_classic_bgm_theme_for_context(c99);
+        CHECK(!d99.stage_valid);
+        CHECK(d99.theme == ClassicChiptuneTheme::brazil_final_match);
+    }
+
+    // Match-phase overrides
+    {
+        ClassicBgmDirectorContext ctx{};
+        ctx.stage_number = 20u;
+
+        ctx.phase = ClassicBgmMatchPhase::title_screen;
+        CHECK(select_classic_bgm_theme_for_context(ctx).theme == ClassicChiptuneTheme::title_theme);
+
+        ctx.phase = ClassicBgmMatchPhase::password_menu;
+        CHECK(select_classic_bgm_theme_for_context(ctx).theme == ClassicChiptuneTheme::password_menu);
+
+        ctx.phase = ClassicBgmMatchPhase::rival_duel;
+        CHECK(select_classic_bgm_theme_for_context(ctx).theme == ClassicChiptuneTheme::rival_duel_tension);
+
+        ctx.phase = ClassicBgmMatchPhase::special_shot;
+        CHECK(select_classic_bgm_theme_for_context(ctx).theme == ClassicChiptuneTheme::special_shot_climax);
+
+        ctx.phase = ClassicBgmMatchPhase::halftime_tactics;
+        CHECK(select_classic_bgm_theme_for_context(ctx).theme == ClassicChiptuneTheme::halftime_tactics);
+
+        ctx.phase = ClassicBgmMatchPhase::penalty_shootout;
+        CHECK(select_classic_bgm_theme_for_context(ctx).theme == ClassicChiptuneTheme::penalty_shootout);
+
+        ctx.phase = ClassicBgmMatchPhase::victory_result;
+        CHECK(select_classic_bgm_theme_for_context(ctx).theme == ClassicChiptuneTheme::victory_fanfare);
+
+        ctx.phase = ClassicBgmMatchPhase::defeat_result;
+        CHECK(select_classic_bgm_theme_for_context(ctx).theme == ClassicChiptuneTheme::defeat_reflect);
+    }
+
+    // Late-clock & sudden-death urgency tempo modulation
+    {
+        ClassicBgmDirectorContext ctx{};
+        ctx.stage_number = 12u;
+        ctx.phase = ClassicBgmMatchPhase::kickoff_or_field_play;
+        ctx.clock_seconds_remaining = 55u;
+        ctx.is_second_half_or_late = true;
+        const auto late_push = select_classic_bgm_theme_for_context(ctx);
+        CHECK(late_push.urgency_active);
+        CHECK(late_push.tempo_scale_q12 > kClassicChiptuneUnityQ12);
+
+        ctx.clock_seconds_remaining = 10u;
+        const auto final_sec = select_classic_bgm_theme_for_context(ctx);
+        CHECK(final_sec.urgency_active);
+        CHECK(final_sec.tempo_scale_q12 > late_push.tempo_scale_q12);
+
+        ctx.is_sudden_death = true;
+        const auto sudden_death = select_classic_bgm_theme_for_context(ctx);
+        CHECK(sudden_death.urgency_active);
+        CHECK(sudden_death.tempo_scale_q12 >= final_sec.tempo_scale_q12);
+    }
+
+    // Zero-alloc sequencer director application + accelerated step timing verification
+    std::vector<std::int16_t> buf(44100u, 0);
+    std::vector<std::int16_t> fast_buf(44100u, 0);
+    std::size_t allocs = 0u;
+    std::uint16_t normal_step = 0u;
+    std::uint16_t urgent_step = 0u;
+    {
+        ZeroAllocGuard guard;
+        ClassicChiptuneSequencer seq_norm(kClassicChiptuneSampleRate);
+        ClassicBgmDirectorContext c_norm{};
+        c_norm.stage_number = 10u;
+        c_norm.phase = ClassicBgmMatchPhase::kickoff_or_field_play;
+        c_norm.clock_seconds_remaining = 180u;
+        const auto d_norm = seq_norm.apply_director_context(c_norm);
+        CHECK(d_norm.theme == ClassicChiptuneTheme::japan_youth_match);
+        CHECK(seq_norm.tempo_scale_q12() == kClassicChiptuneUnityQ12);
+        seq_norm.render_pcm_frames(buf.data(), buf.size());
+        normal_step = seq_norm.current_step_index();
+
+        ClassicChiptuneSequencer seq_fast(kClassicChiptuneSampleRate);
+        ClassicBgmDirectorContext c_fast = c_norm;
+        c_fast.is_sudden_death = true;
+        const auto d_fast = seq_fast.apply_director_context(c_fast);
+        CHECK(d_fast.theme == ClassicChiptuneTheme::japan_youth_match);
+        CHECK(d_fast.urgency_active);
+        CHECK(seq_fast.tempo_scale_q12() > kClassicChiptuneUnityQ12);
+        seq_fast.render_pcm_frames(fast_buf.data(), fast_buf.size());
+        urgent_step = seq_fast.current_step_index();
+
+        // Transition via director to rival duel & special shot -> crossfades cleanly with 0 allocs.
+        c_fast.phase = ClassicBgmMatchPhase::rival_duel;
+        seq_fast.apply_director_context(c_fast);
+        CHECK(seq_fast.is_crossfading());
+        CHECK(seq_fast.current_theme() == ClassicChiptuneTheme::rival_duel_tension);
+        seq_fast.render_pcm_frames(fast_buf.data(), 4096u);
+
+        c_fast.phase = ClassicBgmMatchPhase::special_shot;
+        seq_fast.apply_director_context(c_fast);
+        CHECK(seq_fast.current_theme() == ClassicChiptuneTheme::special_shot_climax);
+        seq_fast.render_pcm_frames(fast_buf.data(), 4096u);
+
+        allocs = guard.count();
+    }
+    CHECK(allocs == 0u);
+    CHECK(urgent_step > normal_step);
+    CHECK(fnv1a_64_pcm(buf.data(), buf.size()) != fnv1a_64_pcm(fast_buf.data(), fast_buf.size()));
+}
+
+void test_channel_mute_solo_and_voice_telemetry() {
+    static_assert(std::is_trivially_copyable_v<ChiptuneChannelTelemetry>,
+                  "ChiptuneChannelTelemetry must stay trivially copyable");
+    static_assert(std::is_trivially_copyable_v<ChiptuneVoiceTelemetrySnapshot>,
+                  "ChiptuneVoiceTelemetrySnapshot must stay trivially copyable");
+
+    constexpr std::size_t kFrames = 22050u;
+    std::vector<std::int16_t> buf(kFrames, 0);
+    std::array<std::uint64_t, 4> solo_digests{};
+
+    std::size_t allocs = 0u;
+    {
+        ZeroAllocGuard guard;
+        ClassicChiptuneSequencer seq(kClassicChiptuneSampleRate);
+        seq.play_theme(ClassicChiptuneTheme::brazil_final_match);
+
+        // Mute all 4 channels -> silent output, timing still advances, telemetry reflects mute.
+        seq.set_channel_mute_mask(kChiptuneChannelMaskAll);
+        CHECK(seq.effective_channel_mask() == 0u);
+        seq.render_pcm_frames(buf.data(), buf.size());
+        CHECK(compute_max_abs_pcm(buf.data(), buf.size()) == 0);
+        const ChiptuneVoiceTelemetrySnapshot muted_snap = seq.voice_telemetry();
+        CHECK(muted_snap.playing);
+        CHECK(muted_snap.samples_rendered == kFrames);
+        CHECK(muted_snap.effective_channel_mask == 0u);
+        CHECK(!muted_snap.pulse1.audible);
+        CHECK(!muted_snap.pulse2.audible);
+        CHECK(!muted_snap.triangle.audible);
+        CHECK(!muted_snap.noise.audible);
+
+        // Solo each of the 4 channels independently and verify non-silent distinct output + telemetry.
+        const std::array<ChiptuneChannelMask, 4> channels = {{
+            ChiptuneChannelMask::pulse1,
+            ChiptuneChannelMask::pulse2,
+            ChiptuneChannelMask::triangle,
+            ChiptuneChannelMask::noise
+        }};
+        for (std::size_t idx = 0u; idx < channels.size(); ++idx) {
+            seq.reset();
+            seq.play_theme(ClassicChiptuneTheme::brazil_final_match);
+            seq.set_channel_solo(channels[idx], true);
+            CHECK(seq.effective_channel_mask() == chiptune_channel_bit(channels[idx]));
+            seq.render_pcm_frames(buf.data(), buf.size());
+            CHECK(compute_pcm_rms(buf.data(), buf.size()) > 0.01);
+            CHECK(compute_max_abs_pcm(buf.data(), buf.size()) <= 32767);
+            solo_digests[idx] = fnv1a_64_pcm(buf.data(), buf.size());
+
+            const ChiptuneVoiceTelemetrySnapshot snap = seq.voice_telemetry();
+            CHECK(snap.solo_mask == chiptune_channel_bit(channels[idx]));
+            CHECK(snap.effective_channel_mask == chiptune_channel_bit(channels[idx]));
+            CHECK(snap.active_theme == ClassicChiptuneTheme::brazil_final_match);
+            CHECK(snap.step_count == 64u);
+        }
+
+        // Mute overrides solo cleanly.
+        seq.set_channel_solo_mask(0u);
+        seq.set_channel_solo(ChiptuneChannelMask::pulse1, true);
+        seq.set_channel_muted(ChiptuneChannelMask::pulse1, true);
+        CHECK(seq.effective_channel_mask() == 0u);
+        seq.render_pcm_frames(buf.data(), 1024u);
+        CHECK(compute_max_abs_pcm(buf.data(), 1024u) == 0);
+
+        allocs = guard.count();
+    }
+    CHECK(allocs == 0u);
+
+    std::set<std::uint64_t> unique_solos(solo_digests.begin(), solo_digests.end());
+    CHECK(unique_solos.size() == 4u);
+}
+
+void test_export_chiptune_manifest_json() {
+    const std::string json1 = export_chiptune_manifest_json(kClassicChiptuneSampleRate);
+    const std::string json2 = export_chiptune_manifest_json(kClassicChiptuneSampleRate);
+    CHECK(!json1.empty());
+    CHECK(json1 == json2);
+    CHECK(json1.find("\"schema_version\": 1") != std::string::npos);
+    CHECK(json1.find("\"sample_rate\": 44100") != std::string::npos);
+    CHECK(json1.find("\"theme_count\": 12") != std::string::npos);
+    CHECK(json1.find("\"sao_paulo\"") != std::string::npos);
+    CHECK(json1.find("\"japan_youth\"") != std::string::npos);
+    CHECK(json1.find("\"world_youth\"") != std::string::npos);
+    CHECK(json1.find("\"brazil_final\"") != std::string::npos);
+    for (const ClassicChiptuneTheme theme : all_classic_chiptune_themes()) {
+        const std::string needle = std::string("\"") + std::string(classic_chiptune_theme_id(theme)) + "\"";
+        CHECK(json1.find(needle) != std::string::npos);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -502,6 +733,9 @@ int main() {
         test_crossfade_and_fade_out();
         test_ducking_q12_and_float();
         test_custom_pack_override_priority();
+        test_34_stage_director_and_urgency_tempo();
+        test_channel_mute_solo_and_voice_telemetry();
+        test_export_chiptune_manifest_json();
         std::cout << "classic_chiptune_sequencer_tests: PASS ("
                   << g_assertions << " assertions, allocs=0 in render paths)\n";
         return 0;

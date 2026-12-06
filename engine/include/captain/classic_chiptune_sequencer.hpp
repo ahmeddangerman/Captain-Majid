@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
 
 namespace captain {
@@ -118,6 +119,91 @@ std::uint64_t fnv1a_64_pcm(const std::int16_t* samples, std::size_t sample_count
 // Clamps any 32-bit sample strictly into [-32767, +32767] (|pcm| <= 32767).
 std::int16_t clamp_chiptune_pcm_i16(std::int32_t sample) noexcept;
 
+// Per-channel diagnostic mute/solo bitmask flags for the 4 NES APU channels.
+enum class ChiptuneChannelMask : std::uint8_t {
+    none = 0u,
+    pulse1 = 1u << 0u,
+    pulse2 = 1u << 1u,
+    triangle = 1u << 2u,
+    noise = 1u << 3u,
+    all = 0x0Fu
+};
+
+inline constexpr std::uint8_t kChiptuneChannelMaskAll = 0x0Fu;
+
+constexpr std::uint8_t chiptune_channel_bit(ChiptuneChannelMask ch) noexcept {
+    return static_cast<std::uint8_t>(ch) & kChiptuneChannelMaskAll;
+}
+
+// Match phases for the 34-stage & match-phase Classic Music Director.
+enum class ClassicBgmMatchPhase : std::uint8_t {
+    title_screen = 0u,
+    password_menu = 1u,
+    kickoff_or_field_play = 2u,
+    rival_duel = 3u,
+    special_shot = 4u,
+    halftime_tactics = 5u,
+    extra_time = 6u,
+    penalty_shootout = 7u,
+    victory_result = 8u,
+    defeat_result = 9u
+};
+
+struct ClassicBgmDirectorContext {
+    std::uint8_t stage_number = 1u; // 1..34 (1-6 Sao Paulo, 7-15 Japan Youth, 16-33 World Youth, 34 Brazil Final)
+    ClassicBgmMatchPhase phase = ClassicBgmMatchPhase::kickoff_or_field_play;
+    std::uint16_t clock_seconds_remaining = 180u;
+    bool is_second_half_or_late = false;
+    bool is_sudden_death = false;
+    bool is_boss_or_rival_match = false;
+    std::int8_t goal_diff = 0;
+};
+
+struct ClassicBgmDirectorDecision {
+    ClassicChiptuneTheme theme = ClassicChiptuneTheme::sao_paulo_match;
+    std::uint16_t tempo_scale_q12 = kClassicChiptuneUnityQ12; // 4096 = 1.0x; >4096 = faster urgency tempo
+    std::uint32_t recommended_crossfade_ms = 200u;
+    bool urgency_active = false;
+    bool stage_valid = true;
+};
+
+// Pure deterministic zero-alloc 34-stage & match-phase BGM theme + urgency tempo director.
+ClassicBgmDirectorDecision select_classic_bgm_theme_for_context(
+    const ClassicBgmDirectorContext& context) noexcept;
+
+struct ChiptuneChannelTelemetry {
+    bool active = false;
+    bool audible = false;
+    std::uint32_t freq_hz_q4 = 0u;
+    std::uint8_t volume_0_15 = 0u;
+    std::uint8_t duty_or_mode = 0u;
+};
+
+struct ChiptuneVoiceTelemetrySnapshot {
+    bool playing = false;
+    bool crossfading = false;
+    bool overridden_by_custom_pack = false;
+    ClassicChiptuneTheme active_theme = ClassicChiptuneTheme::title_theme;
+    ClassicChiptuneTheme fading_theme = ClassicChiptuneTheme::title_theme;
+    std::uint16_t step_index = 0u;
+    std::uint16_t step_count = 0u;
+    std::uint64_t loop_count = 0u;
+    std::uint64_t samples_rendered = 0u;
+    std::uint16_t tempo_scale_q12 = kClassicChiptuneUnityQ12;
+    std::uint16_t effective_duck_q12 = kClassicChiptuneUnityQ12;
+    std::uint16_t master_gain_q12 = kClassicChiptuneUnityQ12;
+    std::uint8_t mute_mask = 0u;
+    std::uint8_t solo_mask = 0u;
+    std::uint8_t effective_channel_mask = kChiptuneChannelMaskAll;
+    ChiptuneChannelTelemetry pulse1{};
+    ChiptuneChannelTelemetry pulse2{};
+    ChiptuneChannelTelemetry triangle{};
+    ChiptuneChannelTelemetry noise{};
+};
+
+// Deterministic JSON manifest listing all 12 themes, channel layout, and 34-stage arc mappings.
+std::string export_chiptune_manifest_json(std::uint32_t sample_rate = kClassicChiptuneSampleRate);
+
 namespace detail {
 
 struct PulseChannelState {
@@ -212,6 +298,27 @@ public:
     void set_master_gain(float gain) noexcept;
     std::uint16_t master_gain_q12() const noexcept { return master_gain_q12_; }
 
+    // Tempo modulation in Q12 [2048..8192] (4096 = 1.0x nominal; >4096 = faster urgency).
+    void set_tempo_scale_q12(std::uint16_t tempo_q12) noexcept;
+    std::uint16_t tempo_scale_q12() const noexcept { return tempo_scale_q12_; }
+
+    // Applies the 34-stage & match-phase director decision zero-alloc (theme crossfade + urgency tempo).
+    ClassicBgmDirectorDecision apply_director_context(const ClassicBgmDirectorContext& context) noexcept;
+
+    // Per-channel diagnostic mute/solo masks (Pulse1=1, Pulse2=2, Triangle=4, Noise=8).
+    void set_channel_mute_mask(std::uint8_t mute_mask) noexcept;
+    void set_channel_muted(ChiptuneChannelMask channel, bool muted) noexcept;
+    std::uint8_t channel_mute_mask() const noexcept { return channel_mute_mask_; }
+
+    void set_channel_solo_mask(std::uint8_t solo_mask) noexcept;
+    void set_channel_solo(ChiptuneChannelMask channel, bool solo) noexcept;
+    std::uint8_t channel_solo_mask() const noexcept { return channel_solo_mask_; }
+
+    std::uint8_t effective_channel_mask() const noexcept;
+
+    // Zero-alloc voice & sequencer telemetry snapshot.
+    ChiptuneVoiceTelemetrySnapshot voice_telemetry() const noexcept;
+
     // Custom pack override-priority metadata integration.
     void set_custom_pack_override_metadata(const CustomPackBgmOverrideMetadata& metadata) noexcept;
     const CustomPackBgmOverrideMetadata& custom_pack_override_metadata() const noexcept { return custom_pack_meta_; }
@@ -245,12 +352,16 @@ private:
     std::uint32_t crossfade_total_samples_ = 0u;
 
     std::uint16_t master_gain_q12_ = kClassicChiptuneUnityQ12;
+    std::uint16_t tempo_scale_q12_ = kClassicChiptuneUnityQ12;
     std::uint16_t duck_q12_ = kClassicChiptuneUnityQ12;
     std::uint16_t duck_env_q12_ = kClassicChiptuneUnityQ12;
     std::uint16_t duck_env_target_q12_ = kClassicChiptuneUnityQ12;
     std::uint32_t duck_hold_remaining_ = 0u;
     std::uint32_t duck_release_pos_ = 0u;
     std::uint32_t duck_release_total_ = 0u;
+
+    std::uint8_t channel_mute_mask_ = 0u;
+    std::uint8_t channel_solo_mask_ = 0u;
 
     CustomPackBgmOverrideMetadata custom_pack_meta_{};
     bool yield_to_custom_pack_ = false;

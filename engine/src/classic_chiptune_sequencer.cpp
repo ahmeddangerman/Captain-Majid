@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <sstream>
+#include <string>
 
 namespace captain {
 
@@ -549,6 +551,20 @@ std::uint32_t scaled_samples_per_step(std::uint32_t sps_44100, std::uint32_t sam
         static_cast<std::uint64_t>(kClassicChiptuneSampleRate));
 }
 
+std::uint32_t effective_samples_per_step(
+    std::uint32_t sps_44100,
+    std::uint32_t sample_rate,
+    std::uint16_t tempo_scale_q12) noexcept {
+    const std::uint32_t base = scaled_samples_per_step(sps_44100, sample_rate);
+    if (tempo_scale_q12 == kClassicChiptuneUnityQ12 || tempo_scale_q12 == 0u) {
+        return base;
+    }
+    const std::uint64_t modulated =
+        (static_cast<std::uint64_t>(base) * static_cast<std::uint64_t>(kClassicChiptuneUnityQ12)) /
+        static_cast<std::uint64_t>(tempo_scale_q12);
+    return static_cast<std::uint32_t>(std::max<std::uint64_t>(1ULL, modulated));
+}
+
 void trigger_pulse(
     detail::PulseChannelState& osc,
     std::uint8_t note,
@@ -780,12 +796,13 @@ void trigger_deck_step(
 void init_deck_for_theme(
     detail::SequencerDeck& deck,
     ClassicChiptuneTheme theme,
-    std::uint32_t sample_rate) noexcept {
+    std::uint32_t sample_rate,
+    std::uint16_t tempo_scale_q12) noexcept {
     const ChiptuneThemeSpec& spec = spec_for(theme);
     deck = detail::SequencerDeck{};
     deck.active = true;
     deck.theme = spec.theme;
-    deck.samples_per_step = scaled_samples_per_step(spec.samples_per_step_44100, sample_rate);
+    deck.samples_per_step = effective_samples_per_step(spec.samples_per_step_44100, sample_rate, tempo_scale_q12);
     deck.step_count = spec.step_count;
     deck.loop_start_step = std::min<std::uint16_t>(spec.loop_start_step,
                                                     spec.step_count > 0u ? static_cast<std::uint16_t>(spec.step_count - 1u) : 0u);
@@ -909,6 +926,137 @@ std::int16_t clamp_chiptune_pcm_i16(std::int32_t sample) noexcept {
     return static_cast<std::int16_t>(sample);
 }
 
+ClassicBgmDirectorDecision select_classic_bgm_theme_for_context(
+    const ClassicBgmDirectorContext& context) noexcept {
+    ClassicBgmDirectorDecision decision{};
+    decision.stage_valid = (context.stage_number >= 1u && context.stage_number <= 34u);
+
+    ClassicChiptuneTheme stage_theme = ClassicChiptuneTheme::sao_paulo_match;
+    if (context.stage_number >= 34u) {
+        stage_theme = ClassicChiptuneTheme::brazil_final_match;
+    } else if (context.stage_number >= 16u) {
+        stage_theme = ClassicChiptuneTheme::world_youth_match;
+    } else if (context.stage_number >= 7u) {
+        stage_theme = ClassicChiptuneTheme::japan_youth_match;
+    } else {
+        stage_theme = ClassicChiptuneTheme::sao_paulo_match;
+    }
+
+    switch (context.phase) {
+    case ClassicBgmMatchPhase::title_screen:
+        decision.theme = ClassicChiptuneTheme::title_theme;
+        decision.recommended_crossfade_ms = 200u;
+        break;
+    case ClassicBgmMatchPhase::password_menu:
+        decision.theme = ClassicChiptuneTheme::password_menu;
+        decision.recommended_crossfade_ms = 180u;
+        break;
+    case ClassicBgmMatchPhase::rival_duel:
+        decision.theme = ClassicChiptuneTheme::rival_duel_tension;
+        decision.recommended_crossfade_ms = 80u;
+        break;
+    case ClassicBgmMatchPhase::special_shot:
+        decision.theme = ClassicChiptuneTheme::special_shot_climax;
+        decision.recommended_crossfade_ms = 60u;
+        break;
+    case ClassicBgmMatchPhase::halftime_tactics:
+        decision.theme = ClassicChiptuneTheme::halftime_tactics;
+        decision.recommended_crossfade_ms = 250u;
+        break;
+    case ClassicBgmMatchPhase::penalty_shootout:
+        decision.theme = ClassicChiptuneTheme::penalty_shootout;
+        decision.recommended_crossfade_ms = 200u;
+        break;
+    case ClassicBgmMatchPhase::victory_result:
+        decision.theme = ClassicChiptuneTheme::victory_fanfare;
+        decision.recommended_crossfade_ms = 150u;
+        break;
+    case ClassicBgmMatchPhase::defeat_result:
+        decision.theme = ClassicChiptuneTheme::defeat_reflect;
+        decision.recommended_crossfade_ms = 250u;
+        break;
+    case ClassicBgmMatchPhase::extra_time:
+    case ClassicBgmMatchPhase::kickoff_or_field_play:
+    default:
+        decision.theme = stage_theme;
+        decision.recommended_crossfade_ms = 220u;
+        break;
+    }
+
+    const bool is_live_match_phase =
+        context.phase == ClassicBgmMatchPhase::kickoff_or_field_play ||
+        context.phase == ClassicBgmMatchPhase::extra_time ||
+        context.phase == ClassicBgmMatchPhase::rival_duel ||
+        context.phase == ClassicBgmMatchPhase::special_shot ||
+        context.phase == ClassicBgmMatchPhase::penalty_shootout;
+
+    if (is_live_match_phase) {
+        if (context.is_sudden_death) {
+            decision.urgency_active = true;
+            decision.tempo_scale_q12 = 4710u; // ~1.15x sudden-death urgency
+        } else if (context.clock_seconds_remaining <= 15u) {
+            decision.urgency_active = true;
+            decision.tempo_scale_q12 = 4608u; // 1.125x final-seconds scramble
+        } else if (context.clock_seconds_remaining <= 30u ||
+                   (context.is_second_half_or_late && context.clock_seconds_remaining <= 60u)) {
+            decision.urgency_active = true;
+            decision.tempo_scale_q12 = 4403u; // ~1.075x late-clock push
+        } else if (context.phase == ClassicBgmMatchPhase::extra_time) {
+            decision.urgency_active = true;
+            decision.tempo_scale_q12 = 4352u; // ~1.0625x extra-time intensity
+        }
+    }
+
+    return decision;
+}
+
+std::string export_chiptune_manifest_json(std::uint32_t sample_rate) {
+    const std::uint32_t effective_rate = (sample_rate == 44100u || sample_rate == 48000u)
+        ? sample_rate
+        : kClassicChiptuneSampleRate;
+    std::ostringstream os;
+    os << "{\n";
+    os << "  \"schema_version\": 1,\n";
+    os << "  \"engine\": \"captain_classic_chiptune_4ch\",\n";
+    os << "  \"sample_rate\": " << effective_rate << ",\n";
+    os << "  \"channels\": [\"pulse1\", \"pulse2\", \"triangle\", \"noise\"],\n";
+    os << "  \"theme_count\": " << kClassicChiptuneThemeCount << ",\n";
+    os << "  \"themes\": [\n";
+    for (std::size_t i = 0u; i < kThemeSpecs.size(); ++i) {
+        const auto& spec = kThemeSpecs[i];
+        const std::uint32_t sps = scaled_samples_per_step(spec.samples_per_step_44100, effective_rate);
+        const std::uint16_t loop_start = std::min<std::uint16_t>(
+            spec.loop_start_step,
+            spec.step_count > 0u ? static_cast<std::uint16_t>(spec.step_count - 1u) : 0u);
+        const std::uint64_t intro_samples = static_cast<std::uint64_t>(loop_start) * static_cast<std::uint64_t>(sps);
+        const std::uint64_t loop_samples = static_cast<std::uint64_t>(spec.step_count - loop_start) * static_cast<std::uint64_t>(sps);
+        const std::uint64_t total_samples = static_cast<std::uint64_t>(spec.step_count) * static_cast<std::uint64_t>(sps);
+        os << "    {"
+           << "\"index\": " << i << ", "
+           << "\"id\": \"" << spec.id << "\", "
+           << "\"samples_per_step\": " << sps << ", "
+           << "\"step_count\": " << spec.step_count << ", "
+           << "\"loop_start_step\": " << loop_start << ", "
+           << "\"intro_samples\": " << intro_samples << ", "
+           << "\"loop_samples\": " << loop_samples << ", "
+           << "\"total_samples\": " << total_samples
+           << "}";
+        if (i + 1u < kThemeSpecs.size()) {
+            os << ",";
+        }
+        os << "\n";
+    }
+    os << "  ],\n";
+    os << "  \"stage_director_arcs\": [\n";
+    os << "    {\"arc\": \"sao_paulo\", \"stage_min\": 1, \"stage_max\": 6, \"default_theme\": \"sao_paulo_match\"},\n";
+    os << "    {\"arc\": \"japan_youth\", \"stage_min\": 7, \"stage_max\": 15, \"default_theme\": \"japan_youth_match\"},\n";
+    os << "    {\"arc\": \"world_youth\", \"stage_min\": 16, \"stage_max\": 33, \"default_theme\": \"world_youth_match\"},\n";
+    os << "    {\"arc\": \"brazil_final\", \"stage_min\": 34, \"stage_max\": 34, \"default_theme\": \"brazil_final_match\"}\n";
+    os << "  ]\n";
+    os << "}\n";
+    return os.str();
+}
+
 ClassicChiptuneSequencer::ClassicChiptuneSequencer(std::uint32_t sample_rate) noexcept {
     if (!set_sample_rate(sample_rate)) {
         sample_rate_ = kClassicChiptuneSampleRate;
@@ -923,11 +1071,13 @@ bool ClassicChiptuneSequencer::set_sample_rate(std::uint32_t sample_rate) noexce
         sample_rate_ = sample_rate;
         if (active_deck_.active) {
             const auto& spec = spec_for(active_deck_.theme);
-            active_deck_.samples_per_step = scaled_samples_per_step(spec.samples_per_step_44100, sample_rate_);
+            active_deck_.samples_per_step =
+                effective_samples_per_step(spec.samples_per_step_44100, sample_rate_, tempo_scale_q12_);
         }
         if (fading_deck_.active) {
             const auto& spec = spec_for(fading_deck_.theme);
-            fading_deck_.samples_per_step = scaled_samples_per_step(spec.samples_per_step_44100, sample_rate_);
+            fading_deck_.samples_per_step =
+                effective_samples_per_step(spec.samples_per_step_44100, sample_rate_, tempo_scale_q12_);
         }
     }
     return true;
@@ -937,7 +1087,7 @@ void ClassicChiptuneSequencer::play_theme(ClassicChiptuneTheme theme) noexcept {
     fading_deck_ = detail::SequencerDeck{};
     crossfade_pos_samples_ = 0u;
     crossfade_total_samples_ = 0u;
-    init_deck_for_theme(active_deck_, theme, sample_rate_);
+    init_deck_for_theme(active_deck_, theme, sample_rate_, tempo_scale_q12_);
 }
 
 void ClassicChiptuneSequencer::crossfade_to(ClassicChiptuneTheme theme, std::uint32_t crossfade_ms) noexcept {
@@ -949,7 +1099,7 @@ void ClassicChiptuneSequencer::crossfade_to(ClassicChiptuneTheme theme, std::uin
         return;
     }
     fading_deck_ = active_deck_;
-    init_deck_for_theme(active_deck_, theme, sample_rate_);
+    init_deck_for_theme(active_deck_, theme, sample_rate_, tempo_scale_q12_);
     const std::uint32_t clamped_ms = std::min<std::uint32_t>(crossfade_ms, 10000u);
     const std::uint64_t fade_samples =
         (static_cast<std::uint64_t>(clamped_ms) * static_cast<std::uint64_t>(sample_rate_)) / 1000ULL;
@@ -980,12 +1130,15 @@ void ClassicChiptuneSequencer::reset() noexcept {
     crossfade_pos_samples_ = 0u;
     crossfade_total_samples_ = 0u;
     master_gain_q12_ = kClassicChiptuneUnityQ12;
+    tempo_scale_q12_ = kClassicChiptuneUnityQ12;
     duck_q12_ = kClassicChiptuneUnityQ12;
     duck_env_q12_ = kClassicChiptuneUnityQ12;
     duck_env_target_q12_ = kClassicChiptuneUnityQ12;
     duck_hold_remaining_ = 0u;
     duck_release_pos_ = 0u;
     duck_release_total_ = 0u;
+    channel_mute_mask_ = 0u;
+    channel_solo_mask_ = 0u;
 }
 
 void ClassicChiptuneSequencer::set_duck_factor_q12(std::uint16_t duck_q12) noexcept {
@@ -1024,6 +1177,124 @@ void ClassicChiptuneSequencer::set_master_gain_q12(std::uint16_t gain_q12) noexc
 
 void ClassicChiptuneSequencer::set_master_gain(float gain) noexcept {
     master_gain_q12_ = float_to_q12(gain);
+}
+
+void ClassicChiptuneSequencer::set_tempo_scale_q12(std::uint16_t tempo_q12) noexcept {
+    const std::uint16_t clamped = std::clamp<std::uint16_t>(tempo_q12, 2048u, 8192u);
+    if (tempo_scale_q12_ == clamped) {
+        return;
+    }
+    tempo_scale_q12_ = clamped;
+    if (active_deck_.active) {
+        const auto& spec = spec_for(active_deck_.theme);
+        active_deck_.samples_per_step =
+            effective_samples_per_step(spec.samples_per_step_44100, sample_rate_, tempo_scale_q12_);
+    }
+    if (fading_deck_.active) {
+        const auto& spec = spec_for(fading_deck_.theme);
+        fading_deck_.samples_per_step =
+            effective_samples_per_step(spec.samples_per_step_44100, sample_rate_, tempo_scale_q12_);
+    }
+}
+
+ClassicBgmDirectorDecision ClassicChiptuneSequencer::apply_director_context(
+    const ClassicBgmDirectorContext& context) noexcept {
+    const ClassicBgmDirectorDecision decision = select_classic_bgm_theme_for_context(context);
+    set_tempo_scale_q12(decision.tempo_scale_q12);
+    if (!active_deck_.active) {
+        play_theme(decision.theme);
+    } else if (active_deck_.theme != decision.theme) {
+        crossfade_to(decision.theme, decision.recommended_crossfade_ms);
+    }
+    return decision;
+}
+
+void ClassicChiptuneSequencer::set_channel_mute_mask(std::uint8_t mute_mask) noexcept {
+    channel_mute_mask_ = mute_mask & kChiptuneChannelMaskAll;
+}
+
+void ClassicChiptuneSequencer::set_channel_muted(ChiptuneChannelMask channel, bool muted) noexcept {
+    const std::uint8_t bit = chiptune_channel_bit(channel);
+    if (muted) {
+        channel_mute_mask_ = static_cast<std::uint8_t>(channel_mute_mask_ | bit);
+    } else {
+        channel_mute_mask_ = static_cast<std::uint8_t>(channel_mute_mask_ & static_cast<std::uint8_t>(~bit));
+    }
+    channel_mute_mask_ &= kChiptuneChannelMaskAll;
+}
+
+void ClassicChiptuneSequencer::set_channel_solo_mask(std::uint8_t solo_mask) noexcept {
+    channel_solo_mask_ = solo_mask & kChiptuneChannelMaskAll;
+}
+
+void ClassicChiptuneSequencer::set_channel_solo(ChiptuneChannelMask channel, bool solo) noexcept {
+    const std::uint8_t bit = chiptune_channel_bit(channel);
+    if (solo) {
+        channel_solo_mask_ = static_cast<std::uint8_t>(channel_solo_mask_ | bit);
+    } else {
+        channel_solo_mask_ = static_cast<std::uint8_t>(channel_solo_mask_ & static_cast<std::uint8_t>(~bit));
+    }
+    channel_solo_mask_ &= kChiptuneChannelMaskAll;
+}
+
+std::uint8_t ClassicChiptuneSequencer::effective_channel_mask() const noexcept {
+    const std::uint8_t solo_gate = (channel_solo_mask_ == 0u)
+        ? kChiptuneChannelMaskAll
+        : static_cast<std::uint8_t>(channel_solo_mask_ & kChiptuneChannelMaskAll);
+    return static_cast<std::uint8_t>(
+        solo_gate & static_cast<std::uint8_t>(~channel_mute_mask_ & kChiptuneChannelMaskAll));
+}
+
+ChiptuneVoiceTelemetrySnapshot ClassicChiptuneSequencer::voice_telemetry() const noexcept {
+    ChiptuneVoiceTelemetrySnapshot snap{};
+    const bool yield_to_external = yield_to_custom_pack_ && should_use_custom_pack_bgm(custom_pack_meta_);
+    const std::uint8_t eff_mask = effective_channel_mask();
+
+    snap.playing = is_playing();
+    snap.crossfading = is_crossfading();
+    snap.overridden_by_custom_pack = is_overridden_by_custom_pack();
+    snap.active_theme = active_deck_.theme;
+    snap.fading_theme = fading_deck_.theme;
+    snap.step_index = active_deck_.step_index;
+    snap.step_count = active_deck_.step_count;
+    snap.loop_count = active_deck_.loop_count;
+    snap.samples_rendered = active_deck_.samples_rendered;
+    snap.tempo_scale_q12 = tempo_scale_q12_;
+    snap.effective_duck_q12 = effective_duck_factor_q12();
+    snap.master_gain_q12 = master_gain_q12_;
+    snap.mute_mask = channel_mute_mask_;
+    snap.solo_mask = channel_solo_mask_;
+    snap.effective_channel_mask = eff_mask;
+
+    const auto fill_pulse = [&](const detail::PulseChannelState& osc, ChiptuneChannelMask bit_flag) {
+        ChiptuneChannelTelemetry ch{};
+        ch.active = active_deck_.active && osc.active && osc.vol_q8 >= 128u;
+        ch.audible = ch.active && !yield_to_external && ((eff_mask & chiptune_channel_bit(bit_flag)) != 0u);
+        ch.freq_hz_q4 = osc.freq_q4;
+        ch.volume_0_15 = static_cast<std::uint8_t>(std::min<std::uint32_t>(15u, (osc.vol_q8 + 128u) >> 8u));
+        ch.duty_or_mode = static_cast<std::uint8_t>(osc.duty);
+        return ch;
+    };
+
+    snap.pulse1 = fill_pulse(active_deck_.p1, ChiptuneChannelMask::pulse1);
+    snap.pulse2 = fill_pulse(active_deck_.p2, ChiptuneChannelMask::pulse2);
+
+    snap.triangle.active = active_deck_.active && active_deck_.tri.gated && active_deck_.tri.declick_q8 > 0u;
+    snap.triangle.audible = snap.triangle.active && !yield_to_external &&
+                            ((eff_mask & chiptune_channel_bit(ChiptuneChannelMask::triangle)) != 0u);
+    snap.triangle.freq_hz_q4 = active_deck_.tri.freq_q4;
+    snap.triangle.volume_0_15 = static_cast<std::uint8_t>((active_deck_.tri.declick_q8 * 15u) >> 8u);
+    snap.triangle.duty_or_mode = 0u;
+
+    snap.noise.active = active_deck_.active && active_deck_.noise.active && active_deck_.noise.vol_q8 >= 128u;
+    snap.noise.audible = snap.noise.active && !yield_to_external &&
+                         ((eff_mask & chiptune_channel_bit(ChiptuneChannelMask::noise)) != 0u);
+    snap.noise.freq_hz_q4 = 0u;
+    snap.noise.volume_0_15 = static_cast<std::uint8_t>(
+        std::min<std::uint32_t>(15u, (active_deck_.noise.vol_q8 + 128u) >> 8u));
+    snap.noise.duty_or_mode = active_deck_.noise.short_mode ? 1u : 0u;
+
+    return snap;
 }
 
 void ClassicChiptuneSequencer::set_custom_pack_override_metadata(
@@ -1088,7 +1359,21 @@ std::int32_t ClassicChiptuneSequencer::step_deck_sample(detail::SequencerDeck& d
     ++deck.sample_in_step;
     ++deck.samples_rendered;
 
-    return p1_out + p2_out + tri_out + noise_out;
+    const std::uint8_t eff_mask = effective_channel_mask();
+    std::int32_t sum = 0;
+    if ((eff_mask & chiptune_channel_bit(ChiptuneChannelMask::pulse1)) != 0u) {
+        sum += p1_out;
+    }
+    if ((eff_mask & chiptune_channel_bit(ChiptuneChannelMask::pulse2)) != 0u) {
+        sum += p2_out;
+    }
+    if ((eff_mask & chiptune_channel_bit(ChiptuneChannelMask::triangle)) != 0u) {
+        sum += tri_out;
+    }
+    if ((eff_mask & chiptune_channel_bit(ChiptuneChannelMask::noise)) != 0u) {
+        sum += noise_out;
+    }
+    return sum;
 }
 
 std::uint16_t ClassicChiptuneSequencer::step_duck_envelope_sample() noexcept {
