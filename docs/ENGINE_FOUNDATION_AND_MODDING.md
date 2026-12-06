@@ -146,6 +146,7 @@ Stress/Fuzz Suite: `engine/tests/foundation_benchmark_tests.cpp`
   - `get_replay_fx_keyframes` (`{"since_sequence"?: <u32>}`) -> returns fixed-ring (`<= 128`) deterministic `ReplayFxKeyframe` scrubbing snapshots (`step_sequence`, `period_progress_pct`, `weather`, `boss_archetype`, `wind_x`, `camera_trauma`, `ball_x`, `ball_y`, `custom_glsl_active`, `reasons`) captured by `MatchReplayFxRecorder` on weather changes, Boss-Moment triggers, custom GLSL reloads, and major `SimPresentationEvent`s (strictly 0 recorded in Classic Original). Always allowed read-only in Original & Rebirth modes.
   - `inspect_ecs_entities` -> returns live `PresentationEcsWorld` active entity state (`point_lights[]`, `spot_lights[]`, `boss_auras[]` with `entity_id`, `attached_player_id`, `(x, y)`, `intensity`, plus `shockwave_count`, `particle_count`, `camera_override_active`). Always allowed read-only in Original & Rebirth modes.
   - `get_active_shader_uniforms` -> returns live built-in uniform & grading introspection snapshot (`u_time_sec`, `u_ball_uv`, `u_camera_shake`, `u_boss_intensity`, `chromatic_pulse`, `contrast_boost`, `lighting_schedule_progress_pct`, `active_emitter_count`). Always allowed read-only in Original & Rebirth modes.
+  - `list_emitter_profiles` -> returns loaded `ParticleEmitterProfile` metadata (`id`, `emit_rate`, `burst_count`, `speed_min`, `speed_max`, `gravity`, `lifetime_frames`, `size_px`, `additive`). Always allowed read-only in Original & Rebirth modes.
   - `get_foundation_manifest` -> returns read-only engine capacities (`scratch_capacity_bytes`, `match_arena_capacity_bytes`, `max_point_lights`, `max_spot_lights`, `max_particles`, `max_boss_event_rules`, `max_lighting_keyframes`, `supported_weather`, `supported_archetypes`, `supported_shader_uniforms`, `supported_event_kinds`). Always allowed in Original & Rebirth modes.
   - `subscribe_telemetry` (`{"interval_frames": 1..600}`) -> streams `{"jsonrpc":"2.0","method":"telemetry.frame","params":{...}}` notifications with the same snapshot schema.
   - `unsubscribe_telemetry` -> stops streaming notifications.
@@ -162,6 +163,7 @@ Stress/Fuzz Suite: `engine/tests/foundation_benchmark_tests.cpp`
   - `reset_fx_scene`: atomically clears lights, weather, particles, shockwaves, camera overrides, and custom GLSL shader back to clean Rebirth baseline (`-32001` locked in Classic Original)
   - `trigger_weather`: `weather` (`clear`, `stadium_rain`, `dusk_floodlights`, `golden_overdrive`, `stadium_snow`, `dusk_sunset`, `night_championship`), `intensity` (`0..1`)
   - `trigger_particle_burst`: `x`, `y`, `count` (`1..256`), `lifetime_sec`, `speed_min`, `speed_max`, `size_px`, `color_start_rgba`, `color_end_rgba`, `additive`
+  - `trigger_particle_emitter`: `emitter_id` (loaded from `boss_events.json` `particle_emitters`), optional `x`, `y`, `attached_player_id` (`0..21`)
   - `set_shader_preset`: `preset` (`crisp_pixel`, `crt_scanlines`, `crt_aperture_grille`, `ntsc_warm`, `lcd_handheld`) plus optional numeric overrides
   - `set_custom_shader`: `source` (inline GLSL 330 fragment source) and/or `path` (`.glsl` file path <= 64 KiB); sandbox-validated (`validate_sandboxed_glsl_330_fragment_shader`) with automatic rollback and telemetry reporting under `custom_shader`
   - `clear_custom_shader`: Clears any active custom GLSL fragment shader and restores the active `ClassicShaderPreset`
@@ -177,7 +179,7 @@ Implementation: `engine/src/hot_reload_watcher.cpp`
 Tests: `engine/tests/hot_reload_watcher_tests.cpp`
 
 - **`HotReloadWatcher`**:
-  - Deterministic polling watcher tracking `mtime_ns` + `file_size` + 64-bit `FNV-1a` content hash across `manifest.json`, `scripts.json`, `triggers.json`, `story_pack.json`, `shader_preset.json`, `roster_override.json`, `rules.json`, audio manifests/WAV assets, and sprite manifests.
+  - Deterministic polling watcher tracking `mtime_ns` + `file_size` + 64-bit `FNV-1a` content hash across `manifest.json`, `scripts.json`, `boss_events.json`, `triggers.json`, `story_pack.json`, `shader_preset.json`, `shaders/*.glsl`, `roster_override.json`, `rules.json`, audio manifests/WAV assets, and sprite manifests.
   - Rejects symlinks, path traversal (`..`), and forbidden ROM/patch/save extensions (`validate_relative_mod_path`, `is_forbidden_pack_extension`, `resolve_safe_classic_mod_asset_path`).
   - Batches rapid consecutive file saves under a deterministic millisecond debounce window (`HotReloadWatcherConfig::debounce_ms`, default `150` ms) and performs atomic validation into `std::shared_ptr<const ValidatedModPackSnapshot>`: if any file in the batch fails parsing/validation, `last_good_` stays active (`rolled_back == true`, `rollback_count++`) with zero crash or partial state mutation.
 - **`FrameProfiler` & `ArenaBudgetSnapshot`**:

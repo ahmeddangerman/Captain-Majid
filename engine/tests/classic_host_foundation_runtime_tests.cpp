@@ -486,6 +486,11 @@ void test_runtime_custom_shader_rpc_rollback_and_sim_events_stream() {
           pre_uniforms.find("\"lighting_schedule_progress_pct\":") != std::string::npos &&
           pre_uniforms.find("\"active_emitter_count\":") != std::string::npos,
         "runtime wired get_active_shader_uniforms returns live ECS uniforms");
+    const std::string list_emit_resp = rt->supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":104,\"method\":\"list_emitter_profiles\",\"params\":{}}");
+    check(list_emit_resp.find("\"ecs_attached\":true") != std::string::npos &&
+          list_emit_resp.find("\"profiles\":[") != std::string::npos,
+        "runtime wired list_emitter_profiles returns clean JSON array");
     check(rt->supervisory_bridge()->process_json_rpc_line(
               "{\"jsonrpc\":\"2.0\",\"id\":101,\"method\":\"reset_fx_scene\",\"params\":{}}")
               .find("\"reset\":true") != std::string::npos,

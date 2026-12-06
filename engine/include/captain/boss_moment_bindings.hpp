@@ -749,18 +749,7 @@ public:
                             const float oy = tx.has_value() ? tx->y : ev.canvas_y;
                             ecs.spawn_particle_profile_burst(ox, oy, *prof, true);
                             if (prof->emit_rate > 0.0f) {
-                                ParticleEmitter2D em{};
-                                em.spawn_rate_hz = prof->emit_rate;
-                                em.lifetime_sec = (std::max)(0.05f, static_cast<float>(prof->lifetime_frames) / 60.0f);
-                                em.speed_min = prof->speed_min;
-                                em.speed_max = (std::max)(prof->speed_min, prof->speed_max);
-                                em.spread_rad = std::clamp(prof->spread_half_angle_rad * 2.0f, 0.0f, 6.2831853f);
-                                em.size_px = (std::max)(1.0f, prof->size_px);
-                                em.color_start_rgba = prof->color_start_rgba;
-                                em.color_end_rgba = prof->color_end_rgba;
-                                em.additive = prof->additive;
-                                em.active = true;
-                                em.gravity = prof->gravity;
+                                const ParticleEmitter2D em = make_particle_emitter_from_profile(*prof);
                                 ecs.emitters().upsert(
                                     kBossEventEmitterEntityBase + static_cast<EntityId>(r), em);
                             }

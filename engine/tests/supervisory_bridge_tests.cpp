@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -875,6 +876,79 @@ void test_get_active_shader_uniforms_rpc() {
     bridge.stop();
 }
 
+void test_list_emitter_profiles_and_trigger_particle_emitter_rpc() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    ecs->transforms().upsert(kFieldPlayerEntityBase + 9u, Transform2D{144.0f, 96.0f, 1.0f, 1.0f, 0.0f, 10u});
+
+    ParticleEmitterProfileTable tbl{};
+    tbl.count = 2u;
+    std::memcpy(tbl.profiles[0].id.data(), "gold_spark_burst", 17u);
+    tbl.profiles[0].emit_rate = 0.0f;
+    tbl.profiles[0].burst_count = 20u;
+    tbl.profiles[0].gravity = 24.0f;
+    tbl.profiles[0].lifetime_frames = 30u;
+    tbl.profiles[0].size_px = 2.4f;
+    tbl.profiles[0].additive = true;
+
+    std::memcpy(tbl.profiles[1].id.data(), "goal_fountain_gold", 19u);
+    tbl.profiles[1].emit_rate = 16.0f;
+    tbl.profiles[1].burst_count = 28u;
+    tbl.profiles[1].gravity = 72.0f;
+    tbl.profiles[1].lifetime_frames = 48u;
+    tbl.profiles[1].size_px = 2.6f;
+    tbl.profiles[1].additive = true;
+    ecs->set_particle_emitter_profiles(tbl, true);
+
+    SupervisoryBridge bridge(0u, true);
+    check(bridge.start(), "bridge starts in Original mode for emitter RPC checks");
+    bridge.set_presentation_ecs(ecs.get());
+
+    const std::string listed = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":120,\"method\":\"list_emitter_profiles\",\"params\":{}}");
+    check(listed.find("\"ecs_attached\":true") != std::string::npos &&
+          listed.find("\"count\":2") != std::string::npos &&
+          listed.find("\"id\":\"gold_spark_burst\"") != std::string::npos &&
+          listed.find("\"id\":\"goal_fountain_gold\"") != std::string::npos &&
+          listed.find("\"gravity\":72.0000") != std::string::npos &&
+          listed.find("\"lifetime_frames\":48") != std::string::npos &&
+          listed.find("\"additive\":true") != std::string::npos,
+        "list_emitter_profiles returns full profile metadata even when Original locked");
+
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":121,\"method\":\"trigger_particle_emitter\",\"params\":{\"emitter_id\":\"gold_spark_burst\"}}")
+              .find("-32001") != std::string::npos,
+        "trigger_particle_emitter locked out with -32001 in Classic Original mode");
+
+    bridge.set_original_rules_locked(false);
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":122,\"method\":\"trigger_particle_emitter\",\"params\":{\"emitter_id\":\"unknown_id\"}}")
+              .find("-32602") != std::string::npos,
+        "unknown emitter_id rejected cleanly with -32602");
+
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":123,\"method\":\"trigger_particle_emitter\",\"params\":{\"emitter_id\":\"goal_fountain_gold\",\"attached_player_id\":99}}")
+              .find("-32602") != std::string::npos,
+        "out-of-range attached_player_id rejected with -32602");
+
+    const std::string ok_trig = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":124,\"method\":\"trigger_particle_emitter\",\"params\":{\"emitter_id\":\"goal_fountain_gold\",\"attached_player_id\":9}}");
+    check(ok_trig.find("\"accepted\":true") != std::string::npos &&
+          ok_trig.find("\"emitter_id\":\"goal_fountain_gold\"") != std::string::npos,
+        "trigger_particle_emitter accepts valid profile and attached_player_id in Rebirth mode");
+
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    ClassicShaderPreset shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+    const auto cmds = bridge.drain_commands();
+    check(cmds.size() == 1u && cmds[0].kind == SupervisoryCommandKind::trigger_particle_emitter &&
+          apply_supervisory_command(cmds[0], *ecs, backend.get(), shader, false),
+        "apply_supervisory_command executes trigger_particle_emitter cleanly");
+    check(ecs->particles().size() == 28u &&
+          ecs->emitters().contains(kFieldPlayerEntityBase + 9u),
+        "trigger_particle_emitter spawns burst_count particles and registers continuous emitter on target player");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -889,6 +963,7 @@ int main() {
         test_camera_director_override_rpc();
         test_inspect_ecs_entities_and_reset_fx_scene_rpc();
         test_get_active_shader_uniforms_rpc();
+        test_list_emitter_profiles_and_trigger_particle_emitter_rpc();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

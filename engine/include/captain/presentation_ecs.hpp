@@ -206,6 +206,27 @@ struct ParticleEmitterProfileTable {
     const ParticleEmitterProfile* find_by_id(std::string_view target_id) const noexcept;
 };
 
+inline ParticleEmitter2D make_particle_emitter_from_profile(
+    const ParticleEmitterProfile& profile) noexcept {
+    ParticleEmitter2D em{};
+    em.spawn_rate_hz = profile.emit_rate;
+    em.lifetime_sec =
+        profile.lifetime_frames > 0u
+            ? (static_cast<float>(profile.lifetime_frames) / 60.0f)
+            : 0.05f;
+    em.speed_min = profile.speed_min;
+    em.speed_max = profile.speed_max > profile.speed_min ? profile.speed_max : profile.speed_min;
+    const float two_spread = profile.spread_half_angle_rad * 2.0f;
+    em.spread_rad = two_spread < 0.0f ? 0.0f : (two_spread > 6.2831853f ? 6.2831853f : two_spread);
+    em.size_px = profile.size_px > 1.0f ? profile.size_px : 1.0f;
+    em.color_start_rgba = profile.color_start_rgba;
+    em.color_end_rgba = profile.color_end_rgba;
+    em.additive = profile.additive;
+    em.active = true;
+    em.gravity = profile.gravity;
+    return em;
+}
+
 struct Transform2DPool {
     std::vector<EntityId> entities{};
     std::vector<float> x{};

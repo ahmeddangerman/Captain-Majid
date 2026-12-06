@@ -172,7 +172,17 @@ enum class SupervisoryCommandKind : std::uint8_t {
     clear_custom_shader = 11,
     set_camera_override = 12,
     clear_camera_override = 13,
-    reset_fx_scene = 14
+    reset_fx_scene = 14,
+    trigger_particle_emitter = 15
+};
+
+struct SupervisoryParticleEmitterCommand {
+    std::string emitter_id{};
+    bool has_x = false;
+    float x = 128.0f;
+    bool has_y = false;
+    float y = 120.0f;
+    std::uint8_t attached_player_id = kUnboundAttachedPlayerId;
 };
 
 struct SupervisoryCameraOverrideCommand {
@@ -235,6 +245,7 @@ struct SupervisoryCommand {
     SupervisoryWeatherCommand weather{};
     SupervisoryCustomShaderCommand custom_shader{};
     SupervisoryCameraOverrideCommand camera_override{};
+    SupervisoryParticleEmitterCommand particle_emitter{};
 };
 
 // Applies a presentation command ONLY when original_rules_locked == false.

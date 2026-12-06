@@ -675,6 +675,80 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
 #endif
 }
 
+void test_sprint4_architecture_invariants_and_original_lockout() {
+    auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+    ClassicFoundationHostConfig cfg;
+    cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+    cfg.original_rules_locked = true;
+    cfg.supervisory_port = static_cast<std::uint16_t>(0u);
+    check(rt->initialize(cfg), "runtime initializes for Sprint 4 Original lockout invariant");
+
+    // 1. All 8 read-only introspection RPCs remain permitted when original_rules_locked == true.
+    const char* readonly_rpcs[] = {
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"get_telemetry\",\"params\":{}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"get_event_trace\",\"params\":{}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"get_foundation_manifest\",\"params\":{}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"get_replay_fx_keyframes\",\"params\":{}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"inspect_ecs_entities\",\"params\":{}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"get_active_shader_uniforms\",\"params\":{}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"list_emitter_profiles\",\"params\":{}}"
+    };
+    for (const char* req : readonly_rpcs) {
+        const std::string resp = rt->supervisory_bridge()->process_json_rpc_line(req);
+        check(resp.find("\"result\":") != std::string::npos &&
+              resp.find("\"error\":") == std::string::npos,
+            "all 8 read-only introspection RPCs succeed in Classic Original mode");
+    }
+
+    // 2. All 15 Rebirth presentation mutation RPCs return -32001 when original_rules_locked == true.
+    const char* mutation_rpcs[] = {
+        "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"set_environment_lighting\",\"params\":{\"flash_alpha\":0.5}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"spawn_point_light\",\"params\":{\"x\":100,\"y\":100}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"clear_point_lights\",\"params\":{}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"spawn_spot_light\",\"params\":{\"x\":100,\"y\":100}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"clear_spot_lights\",\"params\":{}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":16,\"method\":\"trigger_weather\",\"params\":{\"weather\":\"stadium_snow\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":17,\"method\":\"trigger_particle_burst\",\"params\":{\"x\":100,\"y\":100,\"count\":8}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":18,\"method\":\"trigger_particle_emitter\",\"params\":{\"emitter_id\":\"gold_spark_burst\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":19,\"method\":\"set_shader_preset\",\"params\":{\"preset\":\"crt_scanlines\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"set_custom_shader\",\"params\":{\"source\":\"#version 330 core\\nvoid main(){}\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"clear_custom_shader\",\"params\":{}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":22,\"method\":\"trigger_boss_moment\",\"params\":{\"archetype\":\"overdrive_aura\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":23,\"method\":\"set_camera_override\",\"params\":{\"zoom\":1.2}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":24,\"method\":\"clear_camera_override\",\"params\":{}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":25,\"method\":\"reset_fx_scene\",\"params\":{}}"
+    };
+    for (const char* req : mutation_rpcs) {
+        const std::string resp = rt->supervisory_bridge()->process_json_rpc_line(req);
+        check(resp.find("-32001") != std::string::npos,
+            "every Rebirth mutation RPC locks out cleanly with -32001 in Classic Original mode");
+    }
+
+    // 3. Stepping dramatic goal celebration in Original emits 0 FX, 0 sim events, 0 replay keyframes, 0 pulse.
+    auto state = std::make_unique<MatchRuntimeState>();
+    state->last_sequence = 77u;
+    state->session.phase = FieldSessionPhase::goal_celebration_pending;
+    state->session.score = MatchScoreContext{1u, 0u, 0u};
+    auto step = std::make_unique<MatchStepResult>();
+    rt->consume_match_step(*state, *step, nullptr, true, 1.0f / 60.0f, true);
+    const EnvironmentLightingState orig_env = rt->ecs().active_environment_lighting();
+    check(rt->sim_event_bus().summary().total_emitted == 0u &&
+          rt->replay_fx_recorder().total_recorded() == 0u &&
+          rt->ecs().particles().size() == 0u &&
+          rt->ecs().spot_lights().size() == 0u &&
+          rt->ecs().point_lights().size() == 0u &&
+          rt->ecs().boss_auras().size() == 0u &&
+          rt->ecs().shockwave_rings().size() == 0u &&
+          orig_env.chromatic_pulse == 0.0f &&
+          orig_env.contrast_boost == 0.0f &&
+          rt->camera_zoom_bias() == 1.0f &&
+          rt->camera_shake_x() == 0.0f &&
+          rt->camera_shake_y() == 0.0f,
+        "Classic Original invariant emits zero FX, zero pulses, zero events, and neutral camera");
+    rt->shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -684,6 +758,7 @@ int main() {
         test_supervisory_bridge_adversarial_json_and_tcp_fuzz();
         test_sim_event_bus_zero_heap_allocations_10000_frames();
         test_combined_10000_frame_multi_system_stress_and_gpu();
+        test_sprint4_architecture_invariants_and_original_lockout();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

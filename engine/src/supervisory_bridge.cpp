@@ -772,6 +772,42 @@ bool apply_supervisory_command(
             active_shader = crisp;
             return true;
         }
+        case SupervisoryCommandKind::trigger_particle_emitter: {
+            const ParticleEmitterProfile* prof =
+                ecs.particle_emitter_profiles().find_by_id(cmd.particle_emitter.emitter_id);
+            if (prof == nullptr) {
+                return false;
+            }
+            EntityId target_entity = kDynamicFxEntityBase + 60u;
+            float ox = 128.0f;
+            float oy = 120.0f;
+            if (cmd.particle_emitter.attached_player_id <= 21u) {
+                target_entity =
+                    (cmd.particle_emitter.attached_player_id == 0u)
+                        ? kBallEntityId
+                        : (kFieldPlayerEntityBase +
+                           static_cast<EntityId>(cmd.particle_emitter.attached_player_id));
+                if (const auto tx = ecs.transforms().read(target_entity)) {
+                    ox = tx->x;
+                    oy = tx->y;
+                }
+            }
+            if (cmd.particle_emitter.has_x) {
+                ox = cmd.particle_emitter.x;
+            }
+            if (cmd.particle_emitter.has_y) {
+                oy = cmd.particle_emitter.y;
+            }
+            if (cmd.particle_emitter.has_x || cmd.particle_emitter.has_y ||
+                !ecs.transforms().contains(target_entity)) {
+                ecs.transforms().upsert(target_entity, Transform2D{ox, oy, 1.0f, 1.0f, 0.0f, 15u});
+            }
+            ecs.spawn_particle_profile_burst(ox, oy, *prof, true);
+            if (prof->emit_rate > 0.0f) {
+                ecs.emitters().upsert(target_entity, make_particle_emitter_from_profile(*prof));
+            }
+            return true;
+        }
     }
     return false;
 }
@@ -1212,6 +1248,42 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
     }
 
+    if (method == "list_emitter_profiles") {
+        if (!params->object_value.empty()) {
+            return make_jsonrpc_error(
+                id_val, kJsonRpcInvalidParams, "list_emitter_profiles does not accept parameters");
+        }
+        std::string res = "{\"ecs_attached\":";
+        res += (external_ecs_ != nullptr ? "true" : "false");
+        if (external_ecs_ == nullptr) {
+            res += ",\"count\":0,\"profiles\":[]}";
+            return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
+        }
+        const ParticleEmitterProfileTable& table = external_ecs_->particle_emitter_profiles();
+        const std::size_t n = std::min<std::size_t>(table.count, kMaxParticleEmitterProfiles);
+        res += ",\"count\":" + std::to_string(n);
+        res += ",\"profiles\":[";
+        for (std::size_t i = 0u; i < n; ++i) {
+            if (i > 0u) {
+                res.push_back(',');
+            }
+            const ParticleEmitterProfile& pf = table.profiles[i];
+            res += "{";
+            res += "\"id\":" + json_escape(std::string_view(pf.id.data()));
+            res += ",\"emit_rate\":" + format_double(pf.emit_rate);
+            res += ",\"burst_count\":" + std::to_string(pf.burst_count);
+            res += ",\"speed_min\":" + format_double(pf.speed_min);
+            res += ",\"speed_max\":" + format_double(pf.speed_max);
+            res += ",\"gravity\":" + format_double(pf.gravity);
+            res += ",\"lifetime_frames\":" + std::to_string(pf.lifetime_frames);
+            res += ",\"size_px\":" + format_double(pf.size_px);
+            res += ",\"additive\":" + std::string(pf.additive ? "true" : "false");
+            res += "}";
+        }
+        res += "]}";
+        return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
+    }
+
     if (method == "reload_mod_pack") {
         for (const auto& kv : params->object_value) {
             if (kv.first != "path" && kv.first != "force") {
@@ -1306,7 +1378,8 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         method == "trigger_boss_moment" ||
         method == "set_camera_override" ||
         method == "clear_camera_override" ||
-        method == "reset_fx_scene";
+        method == "reset_fx_scene" ||
+        method == "trigger_particle_emitter";
 
     if (!is_mutation_method) {
         return make_jsonrpc_error(id_val, kJsonRpcMethodNotFound, "Method not found");
@@ -1677,6 +1750,72 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         return id_val != nullptr
             ? make_jsonrpc_result(id_val, "{\"accepted\":true,\"reset\":true}")
             : std::string{};
+    }
+
+    if (method == "trigger_particle_emitter") {
+        for (const auto& kv : params->object_value) {
+            if (kv.first != "emitter_id" &&
+                kv.first != "x" &&
+                kv.first != "y" &&
+                kv.first != "attached_player_id") {
+                return make_jsonrpc_error(
+                    id_val, kJsonRpcInvalidParams, "Unknown trigger_particle_emitter parameter: " + kv.first);
+            }
+        }
+        const ClassicJsonValue* eid_val = params->find("emitter_id");
+        if (eid_val == nullptr || eid_val->type != ClassicJsonType::string ||
+            eid_val->string_value.empty() ||
+            eid_val->string_value.size() >= 48u ||
+            contains_control_chars(eid_val->string_value)) {
+            return make_jsonrpc_error(
+                id_val, kJsonRpcInvalidParams, "trigger_particle_emitter requires emitter_id string (1..47 chars)");
+        }
+        if (external_ecs_ != nullptr &&
+            external_ecs_->particle_emitter_profiles().find_by_id(eid_val->string_value) == nullptr) {
+            return make_jsonrpc_error(
+                id_val, kJsonRpcInvalidParams, "Unknown emitter_id: " + eid_val->string_value);
+        }
+
+        SupervisoryParticleEmitterCommand pe{};
+        pe.emitter_id = eid_val->string_value;
+        if (const ClassicJsonValue* x_val = params->find("x")) {
+            if (x_val->type != ClassicJsonType::number ||
+                !read_float_opt(*params, "x", -4096.0f, 4096.0f, pe.x)) {
+                return make_jsonrpc_error(
+                    id_val, kJsonRpcInvalidParams, "trigger_particle_emitter x must be number in -4096..4096");
+            }
+            pe.has_x = true;
+        }
+        if (const ClassicJsonValue* y_val = params->find("y")) {
+            if (y_val->type != ClassicJsonType::number ||
+                !read_float_opt(*params, "y", -4096.0f, 4096.0f, pe.y)) {
+                return make_jsonrpc_error(
+                    id_val, kJsonRpcInvalidParams, "trigger_particle_emitter y must be number in -4096..4096");
+            }
+            pe.has_y = true;
+        }
+        if (const ClassicJsonValue* pid_val = params->find("attached_player_id")) {
+            std::uint32_t pid_u32 = 0u;
+            if (pid_val->type != ClassicJsonType::number ||
+                !read_u32_opt(*params, "attached_player_id", 0u, 21u, pid_u32)) {
+                return make_jsonrpc_error(
+                    id_val, kJsonRpcInvalidParams, "trigger_particle_emitter attached_player_id must be integer in 0..21");
+            }
+            pe.attached_player_id = static_cast<std::uint8_t>(pid_u32);
+        }
+
+        SupervisoryCommand cmd;
+        cmd.kind = SupervisoryCommandKind::trigger_particle_emitter;
+        cmd.particle_emitter = pe;
+        pending_commands.push_back(std::move(cmd));
+
+        if (id_val == nullptr) {
+            return std::string{};
+        }
+        std::string res = "{\"accepted\":true,\"emitter_id\":";
+        res += json_escape(pe.emitter_id);
+        res += "}";
+        return make_jsonrpc_result(id_val, res);
     }
 
     return make_jsonrpc_error(id_val, kJsonRpcMethodNotFound, "Method not found");
