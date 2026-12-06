@@ -109,6 +109,48 @@ int main() {
                     "lifecycle AR action_menu did not mirror cursor");
         }
 
+        // 9. Sprint 15 Wave B: Double-digit scoreboard, halftime/fulltime & PK trilingual parity
+        {
+            require(classic_score_text(std::uint8_t{12}, std::uint8_t{3}, ClassicLanguage::english) == L"12  :  3", "EN double-digit score");
+            require(classic_score_text(std::uint8_t{12}, std::uint8_t{3}, ClassicLanguage::arabic) == L"\u200e3\u200e  :  \u200e12\u200e", "AR RTL mirrored double-digit score");
+            require(classic_score_text(std::uint8_t{12}, std::uint8_t{3}, ClassicLanguage::japanese) == L"12  :  3", "JA double-digit score");
+
+            PhaseSessionState ps{};
+            ps.lifecycle.emplace();
+            ps.lifecycle->stage = ClassicMatchLifecycleStage::interval;
+            ps.lifecycle->period27 = std::uint8_t{0u};
+            ps.phase = FieldSessionPhase::period_end;
+            for (const auto lang : {ClassicLanguage::english, ClassicLanguage::arabic, ClassicLanguage::japanese}) {
+                const auto ht = classic_lifecycle_text(ps, lang);
+                require(ht && !ht->title.empty() && !ht->help.empty(), "halftime lifecycle localization missing");
+            }
+            ps.phase = FieldSessionPhase::match_result_pending;
+            ps.campaign.emplace();
+            ps.campaign->last_result.emplace();
+            ps.campaign->last_result->goals = {12u, 3u};
+            ps.campaign->last_result->awarded_base = std::uint16_t{250u};
+            const auto ar_res = classic_lifecycle_text(ps, ClassicLanguage::arabic);
+            require(ar_res && ar_res->help.find(L"\u200e3\u200e  :  \u200e12\u200e") != std::wstring::npos,
+                    "AR match result score lacked RTL numeric mirroring");
+            require(!ar_res->rows.empty() && ar_res->rows[0].find(L"\u200e250\u200e") != std::wstring::npos,
+                    "AR XP reward lacked LTR numeric isolation");
+
+            ps.campaign.reset();
+            ps.lifecycle.reset();
+            ps.phase = FieldSessionPhase::penalty_shootout_pending;
+            ps.original_penalty.emplace();
+            ps.original_penalty->stage = ClassicOriginalPenaltyStage::order_menu;
+            ps.original_penalty->count430 = std::uint8_t{5u};
+            ps.original_penalty->cursor624 = std::uint8_t{0u};
+            ps.original_penalty->order_known_mask = 0x1Fu;
+            ps.original_penalty->order431 = {10u, 9u, 8u, 7u, 6u, 0u, 0u, 0u, 0u, 0u};
+            ps.original_penalty->goals610 = {4u, 3u};
+            for (const auto lang : {ClassicLanguage::english, ClassicLanguage::arabic, ClassicLanguage::japanese}) {
+                const auto pk_ord = classic_lifecycle_text(ps, lang);
+                require(pk_ord && pk_ord->rows.size() == 2u && !pk_ord->rows[0].empty(), "PK 5-kicker order text missing");
+            }
+        }
+
         std::cout << "PASS classic_localization_tests\n";
         return 0;
     } catch (const std::exception& e) {

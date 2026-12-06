@@ -485,10 +485,22 @@ std::wstring wrap_label(HDC dc,std::wstring_view rest,int width) {
   SIZE extent{};
   if(!GetTextExtentExPointW(dc,rest.data(),static_cast<int>(rest.size()),width,&fit,nullptr,&extent) ||
      fit>=static_cast<int>(rest.size())) {
-   wrapped.append(rest);
-   break;
+   const auto nl=rest.find(L'\n');
+   if(nl==std::wstring_view::npos) {
+    wrapped.append(rest);
+    break;
+   }
+   wrapped.append(rest.substr(0,nl)).push_back(L'\n');
+   rest.remove_prefix(nl+1);
+   continue;
   }
   auto end=static_cast<std::size_t>(std::max(1,fit));
+  // Respect explicit embedded line breaks cleanly.
+  if(const auto nl=rest.substr(0,end).find(L'\n'); nl!=std::wstring_view::npos) {
+   wrapped.append(rest.substr(0,nl)).push_back(L'\n');
+   rest.remove_prefix(nl+1);
+   continue;
+  }
   // Keep a UTF-16 surrogate pair together when a long word fills the line.
   if(end>1 && IS_HIGH_SURROGATE(rest[end-1]))--end;
   const auto space=rest.substr(0,end+1).find_last_of(L' ');
@@ -1072,8 +1084,7 @@ void handle_classic_tactics_key(HWND window,App& app,WPARAM key) {
       app.tactics_overlay=false;
       ui.feedback.clear();
       app.clear_buttons();
-      ClassicHostOfflineExtras::emit_host_feedback_audio(
-       app.audio_mixer,ClassicHostFeedbackCue::whistle_halftime);
+      ClassicAudioEventRouter::play_whistle_halftime(app.audio_mixer,&app.host_audio);
      }
     }
    } else if(key=='X' || key==VK_BACK) {
@@ -1215,9 +1226,9 @@ void render_classic_halftime_banner(HDC dc,const App& app,const MatchRuntimeStat
  }
  const auto hint=is_classic_tactics_active(app)
   ? classic_pick(language,
-     L"Adjust formation, positions, or subs in the tactics panel, then select Continue.",
-     L"عدّل الخطة أو المراكز أو التبديلات في لوحة التكتيك، ثم اختر متابعة.",
-     L"右の戦術パネルでフォーメーション・配置・交代を設定し、「続ける」で再開します。")
+     L"Adjust formation, positions, or subs in the tactics panel,\nthen select Continue.",
+     L"عدّل الخطة أو المراكز أو التبديلات في لوحة التكتيك،\nثم اختر متابعة.",
+     L"右の戦術パネルでフォーメーション・配置・交代を設定し、\n「続ける」で再開します。")
   : classic_pick(language,
      L"Halftime broadcast active.",
      L"نشرة الاستراحة قيد العرض.",
@@ -2654,8 +2665,7 @@ void step_classic_win32_tactics_tab(App& app,int physical_delta,bool is_cycle) {
   app.tactics_ui.mode=ClassicTacticsSubMode::menu;
  }
  app.tactics_ui.feedback.clear();
- ClassicHostOfflineExtras::emit_host_feedback_audio(
-  app.audio_mixer,ClassicHostFeedbackCue::tab_flip);
+ ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);
 }
 void render_classic_duel_action_card(HDC dc,const App& app,const MatchRuntimeState& state,ClassicLanguage language,int pitch_left) {
  const auto duel=app.extras.duel_overlay().build_snapshot(state,language,app.mod_manager.name_overrides(language));
@@ -7602,10 +7612,12 @@ void dispatch_classic_gamepad_nav(HWND window,App& app,std::uint16_t pressed) {
     ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);
    }
   } else if(ok) {
+   const auto row=scard.cursor();
    const auto before_lang=app.classic_language;
    if(scard.adjust_or_activate(0,app.extras,app.audio_mixer,app.classic_language)) {
     if(app.classic_language!=before_lang)SetWindowTextW(window,classic_window_title(app).data());
-    ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer,&app.host_audio);
+    if(row==7u)app.host_audio.play_test_chime_chiptune_fallback(app.audio_mixer);
+    else ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer,&app.host_audio);
    }
   }
   redraw();return;
@@ -7694,8 +7706,7 @@ void dispatch_classic_gamepad_nav(HWND window,App& app,std::uint16_t pressed) {
    app.paused=false;app.extras.set_focus_loss_paused(false);app.clear_buttons();
    app.classic_timing.reset(ClassicNmiFrameAccumulator::Clock::now());
    ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer,&app.host_audio);
-   ClassicHostOfflineExtras::emit_host_feedback_audio(
-    app.audio_mixer,ClassicHostFeedbackCue::whistle_kickoff);
+   ClassicAudioEventRouter::play_whistle_kickoff(app.audio_mixer,&app.host_audio);
   } else if(no) {
    app.extras.mutable_campaign_loop().close_intro();
    ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer,&app.host_audio);
@@ -8228,15 +8239,14 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
    InvalidateRect(window,nullptr,FALSE);
    return 0;
   }
-  if(wparam=='M' && !repeated && !app->practice && !app->practice_setup && !app->playback) {
+  if(wparam=='M' && !repeated && !app->practice && !app->practice_setup && !app->playback && !app->password_ui.active) {
    const auto& kb=app->extras.custom_keybinds();
    if(kb.confirm_vk!='M' && kb.cancel_vk!='M' && kb.tactics_vk!='M' &&
       kb.password_vk!='M' && kb.pause_vk!='M' && kb.speed_tab_vk!='M') {
-    app->audio_mixer.set_muted(!app->audio_mixer.is_muted());
+    ClassicHostAudioEngine::toggle_mute_with_feedback(app->audio_mixer,app->host_audio);
     app->extras.mutable_audio_settings().muted=app->audio_mixer.is_muted();
     (void)app->extras.save_audio_settings_if_configured();
     app->extras.notify_audio_toggled(app->audio_mixer.is_muted(),app->classic_language);
-    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
     InvalidateRect(window,nullptr,FALSE);
     return 0;
    }
@@ -8393,7 +8403,8 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
      const auto before_lang=app->classic_language;
      if(scard.adjust_or_activate(0,app->extras,app->audio_mixer,app->classic_language)) {
       if(app->classic_language!=before_lang)SetWindowTextW(window,classic_window_title(*app).data());
-      if(row!=7u)ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
+      if(row==7u)app->host_audio.play_test_chime_chiptune_fallback(app->audio_mixer);
+      else ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
      }
     }
     InvalidateRect(window,nullptr,FALSE);
@@ -8547,8 +8558,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
      app->clear_buttons();
      app->classic_timing.reset(ClassicNmiFrameAccumulator::Clock::now());
      ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
-     ClassicHostOfflineExtras::emit_host_feedback_audio(
-      app->audio_mixer,ClassicHostFeedbackCue::whistle_kickoff);
+     ClassicAudioEventRouter::play_whistle_kickoff(app->audio_mixer,&app->host_audio);
     } else if(wparam==VK_ESCAPE || wparam=='X' || wparam==kb.cancel_vk) {
      app->extras.mutable_campaign_loop().close_intro();
      ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
@@ -9505,7 +9515,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
   bool launch_muted_preview=false,launch_stats_compare_preview=false,launch_keybinds_preview=false;
   bool launch_save_browser_preview=false,launch_mod_browser_preview=false,launch_frontend_preview=false,launch_campaign_bracket_preview=false,launch_codex_preview=false,launch_password_preview=false;
-  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_special_picker_preview=false,launch_pause_menu_preview=false,launch_pk_shootout_preview=false,launch_penalty_scoreboard_preview=false,launch_story_cutscene_preview=false,launch_result_xp_preview=false,launch_perf_hud_preview=false,launch_debug_overlay_preview=false,sprite_pack_self_check=false,audio_pack_self_check=false;
+  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_special_picker_preview=false,launch_pause_menu_preview=false,launch_pk_shootout_preview=false,launch_penalty_scoreboard_preview=false,launch_story_cutscene_preview=false,launch_result_xp_preview=false,launch_perf_hud_preview=false,launch_debug_overlay_preview=false,sprite_pack_self_check=false,audio_pack_self_check=false,mod_pack_self_check=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -9673,6 +9683,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--render-check" && i<argc && !render_output)render_output=std::filesystem::path(argv[i++]);
    else if(option==L"--sprite-pack-self-check" && !sprite_pack_self_check)sprite_pack_self_check=true;
    else if(option==L"--audio-pack-self-check" && !audio_pack_self_check)audio_pack_self_check=true;
+   else if(option==L"--mod-pack-self-check" && !mod_pack_self_check)mod_pack_self_check=true;
    else throw std::invalid_argument("Invalid, incomplete or repeated option");
   }
   app->classic_language=language.value_or(ClassicLanguage::english);
@@ -9968,6 +9979,22 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   if(audio_pack_self_check) {
    std::cout<<format_classic_audio_pack_self_check_json(
        run_classic_audio_pack_self_check(app->audio_mixer))<<'\n';
+   LocalFree(argv);
+   return 0;
+  }
+  if(mod_pack_self_check) {
+   ClassicModPackSelfCheckManifestInfo minfo{};
+   minfo.has_mod=app->mod_manager.has_mod();
+   minfo.has_scripts=app->mod_manager.has_scripts();
+   minfo.has_ruleset=app->mod_manager.ruleset().has_value();
+   minfo.manifest=app->mod_manager.manifest();
+   minfo.active_shader_preset=app->extras.shader().name;
+   const ClassicSpritePackRenderer* spr=app->sprite_renderer ? &*app->sprite_renderer : nullptr;
+   const ClassicViewportAspect aspect=(app->aspect && *app->aspect==MatchDisplayAspect::wide)
+       ? ClassicViewportAspect::aspect_16_9 : ClassicViewportAspect::aspect_4_3;
+   std::cout<<build_classic_host_mod_pack_self_check_json(
+       minfo,spr,app->audio_mixer,app->state,aspect,
+       app->camera_mode,app->classic_language==ClassicLanguage::arabic)<<'\n';
    LocalFree(argv);
    return 0;
   }

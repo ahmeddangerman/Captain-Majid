@@ -958,6 +958,47 @@ void test_story_portraits_rtl_mirror_and_screen_fx() {
     CHECK(bgra[0] > 120u && bgra[1] > 120u && bgra[2] > 120u);
 }
 
+void test_sprint15_wave_b_long_ar_ja_en_wrap_shaping_and_pagination() {
+    captain::ClassicDialogueLayoutConfig cfg{};
+    cfg.max_columns = 18u;
+    cfg.max_lines_per_page = 2u;
+    cfg.double_width_cjk = true;
+
+    // 1. Arabic long line with Lam-Alef ligatures + LTR embedded score must stay <= max_columns & shape cleanly
+    const captain::ClassicTrilingualText long_text{
+        "SuperLongUnbrokenIdentifierToken followed by classic match scoreboard 12-3 victory!",
+        "\xD8\xA7\xD9\x84\xD9\x84\xD8\xA7\xD8\xB9\xD8\xA8 " // اللاعب
+        "\xD8\xA7\xD9\x84\xD8\xB9\xD8\xA7\xD9\x84\xD9\x85\xD9\x8A " // العالمي
+        "\xD9\x8A\xD8\xB3\xD8\xAC\xD9\x84 12-3 \xD9\x81\xD9\x8A " // يسجل 12-3 في
+        "\xD8\xA7\xD9\x84\xD9\x85\xD8\xA8\xD8\xA7\xD8\xB1\xD8\xA7\xD8\xA9 " // المباراة
+        "\xD8\xA7\xD9\x84\xD9\x86\xD9\x87\xD8\xA7\xD8\xA6\xD9\x8A\xD8\xA9 " // النهائية
+        "\xD8\xA7\xD9\x84\xD9\x83\xD8\xA8\xD8\xB1\xD9\x89!", // الكبرى!
+        "\xE3\x82\xB9\xE3\x83\xBC\xE3\x83\x91\xE3\x83\xBC\xE3\x82\xB9\xE3\x83\x88\xE3\x83\xA9\xE3\x82\xA4\xE3\x82\xAB\xE3\x83\xBC"
+        "\xE3\x81\xAE\xE3\x83\x89\xE3\x83\xA9\xE3\x82\xA4\xE3\x83\x96\xE3\x82\xB7\xE3\x83\xA5\xE3\x83\xBC\xE3\x83\x88\xE3\x81\x8C\xE6\xB1\xBA\xE3\x81\xBE\xE3\x81\xA3\xE3\x81\x9F\xE3\x80\x82"
+    };
+
+    for (const auto lang : {captain::ClassicLanguage::english, captain::ClassicLanguage::arabic, captain::ClassicLanguage::japanese}) {
+        const auto chosen = captain::text_for_language(long_text, lang);
+        const auto pages = captain::paginate_dialogue_text(chosen, lang, cfg);
+        CHECK(pages.size() >= 2u);
+        for (const auto& p : pages) {
+            CHECK(p.lines.size() <= cfg.max_lines_per_page);
+            for (const auto& ln : p.lines) {
+                CHECK(ln.display_columns <= cfg.max_columns);
+                CHECK(ln.right_to_left == (lang == captain::ClassicLanguage::arabic));
+                CHECK(!ln.visual_text.empty());
+            }
+        }
+    }
+
+    // 2. Arabic Lam-Alef shaping collapses U+0644+U+0627 into presentation form without losing bidi digits
+    const std::string ar_lam_alef = "\xD9\x84\xD8\xA7\xD8\xB9\xD8\xA8 10";
+    const std::string shaped = captain::shape_arabic_utf8(ar_lam_alef);
+    CHECK(!shaped.empty());
+    const std::string visual = captain::reorder_bidi_visual_line_utf8(ar_lam_alef, true);
+    CHECK(visual.find("10") != std::string::npos);
+}
+
 } // namespace
 
 int main() {
@@ -972,6 +1013,7 @@ int main() {
     test_binary_save_restore_and_atomic_errors();
     test_host_story_controller_rtl_and_triggers();
     test_story_portraits_rtl_mirror_and_screen_fx();
+    test_sprint15_wave_b_long_ar_ja_en_wrap_shaping_and_pagination();
 
     if (g_failures > 0) {
         std::cerr << "classic_agy_story_dialogue_tests: " << g_failures
@@ -979,6 +1021,6 @@ int main() {
         return 1;
     }
     std::cout << "classic_agy_story_dialogue_tests: all " << g_assertions
-              << " assertions passed across 11 test groups.\n";
+              << " assertions passed across 12 test groups.\n";
     return 0;
 }

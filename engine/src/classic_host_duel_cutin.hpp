@@ -3,6 +3,8 @@
 #include "captain/classic_agy_difficulty_profiles.hpp"
 #include "captain/classic_agy_match_clock_view.hpp"
 #include "captain/classic_agy_match_flow.hpp"
+#include "captain/classic_agy_mod_manifest.hpp"
+#include "captain/classic_agy_shader_presets.hpp"
 #include "captain/classic_agy_sprite_pack.hpp"
 #include "captain/classic_host_foundation_runtime.hpp"
 #include "captain/classic_localization.hpp"
@@ -2481,6 +2483,160 @@ inline std::string build_classic_host_sprite_pack_self_check_json(
     const auto report = run_classic_sprite_pack_self_check(effective, state, spec, 10u, "determined", "shot", 64u);
     const auto status = summarize_character_assets_status(renderer);
     return format_classic_sprite_pack_self_check_json(report, status);
+}
+
+struct ClassicModPackSelfCheckManifestInfo {
+    bool has_mod = false;
+    bool has_scripts = false;
+    bool has_ruleset = false;
+    agy::ModPackManifest manifest{};
+    std::string active_shader_preset{"crisp_pixel"};
+};
+
+namespace detail_mod_self_check {
+
+inline void append_json_escaped(std::string& out, std::string_view sv) {
+    out.push_back('"');
+    for (const unsigned char ch : sv) {
+        switch (ch) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\b': out += "\\b"; break;
+        case '\f': out += "\\f"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (ch < 0x20u) {
+                static constexpr char kHex[] = "0123456789abcdef";
+                out += "\\u00";
+                out.push_back(kHex[(ch >> 4u) & 0xFu]);
+                out.push_back(kHex[ch & 0xFu]);
+            } else {
+                out.push_back(static_cast<char>(ch));
+            }
+            break;
+        }
+    }
+    out.push_back('"');
+}
+
+inline std::string hex_u64(std::uint64_t val) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out(16u, '0');
+    for (std::size_t i = 0u; i < 16u; ++i) {
+        out[15u - i] = kHex[val & 0xFu];
+        val >>= 4u;
+    }
+    return out;
+}
+
+inline std::uint64_t fnv1a_update(std::uint64_t h, std::string_view sv) noexcept {
+    for (const unsigned char b : sv) {
+        h ^= static_cast<std::uint64_t>(b);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+} // namespace detail_mod_self_check
+
+inline std::string build_classic_host_mod_pack_self_check_json(
+    const ClassicModPackSelfCheckManifestInfo& mod_info,
+    const ClassicSpritePackRenderer* sprite_renderer,
+    const ClassicAudioMixer& audio_mixer,
+    const MatchRuntimeState& state,
+    ClassicViewportAspect aspect = ClassicViewportAspect::aspect_4_3,
+    ClassicCameraMode camera_mode = ClassicCameraMode::fit_pitch,
+    bool rtl_hud = false) {
+    bool manifest_valid = true;
+    std::string manifest_error;
+    if (mod_info.has_mod) {
+        manifest_valid = agy::validate_manifest(mod_info.manifest, manifest_error);
+    }
+
+    ClassicSpritePackRenderer empty_fallback;
+    const ClassicSpritePackRenderer& effective_spr = sprite_renderer != nullptr ? *sprite_renderer : empty_fallback;
+    const ClassicViewportSpec spec{aspect, camera_mode, 1, rtl_hud, false, true};
+    const auto sprite_report = run_classic_sprite_pack_self_check(
+        effective_spr, state, spec, 10u, "determined", "shot", 64u);
+    const auto char_status = summarize_character_assets_status(sprite_renderer);
+    const std::string sprite_json = format_classic_sprite_pack_self_check_json(sprite_report, char_status);
+
+    const auto audio_report = run_classic_audio_pack_self_check(audio_mixer);
+    const std::string audio_json = format_classic_audio_pack_self_check_json(audio_report);
+
+    const auto presets = list_builtin_classic_shader_presets();
+    bool all_builtin_shaders_valid = !presets.empty();
+    std::uint64_t shader_digest = 14695981039346656037ULL;
+    for (const auto& preset : presets) {
+        try {
+            validate_classic_shader_preset(preset);
+            const auto serialized = serialize_classic_shader_preset_json(preset);
+            shader_digest = detail_mod_self_check::fnv1a_update(shader_digest, serialized);
+            shader_digest = detail_mod_self_check::fnv1a_update(shader_digest, "\n");
+        } catch (...) {
+            all_builtin_shaders_valid = false;
+        }
+    }
+    const bool active_shader_known = parse_classic_shader_preset_id(mod_info.active_shader_preset).has_value() ||
+        mod_info.active_shader_preset == "custom_external";
+
+    const bool sprite_ok = sprite_report.bgra_rgba_roundtrip_exact &&
+        sprite_report.frame_hashes_rgba[0] != 0u &&
+        char_status.unresolved_character_asset_count == 0u;
+    const bool audio_ok = audio_report.peak_limit_valid &&
+        audio_report.deterministic_pcm_match &&
+        audio_report.unresolved_cue_count == 0u;
+    const bool all_ok = manifest_valid && sprite_ok && audio_ok && all_builtin_shaders_valid;
+
+    std::string out;
+    out.reserve(2048u);
+    out += "{\"all_checks_passed\":";
+    out += (all_ok ? "true" : "false");
+    out += ",\"manifest\":{\"has_mod\":";
+    out += (mod_info.has_mod ? "true" : "false");
+    out += ",\"valid\":";
+    out += (manifest_valid ? "true" : "false");
+    out += ",\"pack_id\":";
+    detail_mod_self_check::append_json_escaped(out, mod_info.manifest.pack_id);
+    out += ",\"version\":";
+    detail_mod_self_check::append_json_escaped(
+        out, mod_info.has_mod ? mod_info.manifest.version.to_string() : std::string{});
+    out += ",\"target_engine_api\":";
+    detail_mod_self_check::append_json_escaped(
+        out, mod_info.has_mod ? mod_info.manifest.target_engine_api.to_string() : agy::kCurrentEngineApiVersion.to_string());
+    out += ",\"has_scripts\":";
+    out += (mod_info.has_scripts ? "true" : "false");
+    out += ",\"has_ruleset\":";
+    out += (mod_info.has_ruleset ? "true" : "false");
+    out += ",\"declared_layer_count\":";
+    out += std::to_string(mod_info.has_mod ? mod_info.manifest.layers.declared_paths().size() : 0u);
+    out += ",\"error\":";
+    detail_mod_self_check::append_json_escaped(out, manifest_error);
+    out += "},\"sprite_pack\":";
+    out += sprite_json;
+    out += ",\"audio_pack\":";
+    out += audio_json;
+    out += ",\"shader_presets\":{\"builtin_count\":";
+    out += std::to_string(presets.size());
+    out += ",\"all_builtin_valid\":";
+    out += (all_builtin_shaders_valid ? "true" : "false");
+    out += ",\"active_preset\":";
+    detail_mod_self_check::append_json_escaped(out, mod_info.active_shader_preset);
+    out += ",\"active_preset_known\":";
+    out += (active_shader_known ? "true" : "false");
+    out += ",\"builtin_ids\":[";
+    for (std::size_t i = 0u; i < presets.size(); ++i) {
+        if (i > 0u) {
+            out.push_back(',');
+        }
+        detail_mod_self_check::append_json_escaped(out, presets[i].name);
+    }
+    out += "],\"shader_inventory_digest\":";
+    detail_mod_self_check::append_json_escaped(out, detail_mod_self_check::hex_u64(shader_digest));
+    out += "}}";
+    return out;
 }
 
 inline std::wstring build_classic_debug_foundation_suffix(

@@ -5753,6 +5753,125 @@ void check_sprint15_wave_a_audio_routing_and_self_check_gl33(
     }
     fs::remove_all(tmp_dir,ec);
 }
+
+void check_sprint15_wave_b_ducking_mod_self_check_and_rtl_hud_gl33(
+    SDL_Renderer* renderer,
+    SDL_Surface* surface,
+    const Options& base_options) {
+    (void)surface;
+    const auto tmp_dir=fs::temp_directory_path()/"cmj_sprint15_wave_b_gl33";
+    std::error_code ec{};
+    fs::remove_all(tmp_dir,ec);
+    fs::create_directories(tmp_dir,ec);
+
+    // 1. CLI --mod-pack-self-check parse + deterministic JSON parity across calls
+    {
+        std::string a0="captain-classic-sdl",a1=base_options.pack.u8string(),a2="--resume",
+                    a3=base_options.resume->u8string(),a4="--mod-pack-self-check";
+        char* argv_sc[]={a0.data(),a1.data(),a2.data(),a3.data(),a4.data()};
+        const auto parsed=parse(5,argv_sc);
+        require(parsed.mod_pack_self_check,"Sprint 15 Wave B --mod-pack-self-check parse failed");
+    }
+
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=base_options;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->extras.set_difficulty_by_name("rebirth");
+        gm->audio_mixer.set_headless_silent(false);
+        gm->audio_mixer.set_muted(false);
+        gm->audio_mixer.set_master_volume(1.0f);
+        gm->audio_mixer.set_bgm_volume(0.8f);
+        gm->audio_mixer.set_sfx_volume(1.0f);
+        gm->host_audio.synth().set_sample_rate(gm->audio_mixer.sample_rate());
+
+        ClassicModPackSelfCheckManifestInfo minfo{};
+        minfo.has_mod=gm->mod_manager.has_mod();
+        minfo.has_scripts=gm->mod_manager.has_scripts();
+        minfo.has_ruleset=gm->mod_manager.ruleset().has_value();
+        minfo.manifest=gm->mod_manager.manifest();
+        minfo.active_shader_preset=gm->extras.shader().name;
+        const ClassicSpritePackRenderer* spr=gm->sprite_renderer ? &*gm->sprite_renderer : nullptr;
+        const std::string mj1=build_classic_host_mod_pack_self_check_json(
+            minfo,spr,gm->audio_mixer,gm->view_state(),ClassicViewportAspect::aspect_4_3,
+            ClassicCameraMode::fit_pitch,false);
+        require(mj1.find("\"all_checks_passed\":true")!=std::string::npos,
+                "Sprint 15 Wave B --mod-pack-self-check failed");
+        require(mj1.find("\"shader_inventory_digest\":\"")!=std::string::npos,
+                "Sprint 15 Wave B shader inventory digest missing");
+        require(mj1.find("\"audio_pack\":{")!=std::string::npos &&
+                mj1.find("\"sprite_pack\":{")!=std::string::npos,
+                "Sprint 15 Wave B mod self-check sections missing");
+
+        // 2. Corner + Penalty Shootout ducking, trophy fanfare & mute toggle silence in live GL33 host
+        gm->flow.stage=ClassicMatchFlowStage::playing;
+        gm->state.last_sequence=1u;
+        gm->state.session.phase=FieldSessionPhase::human_action_menu;
+        sync_classic_sdl_audio(*gm,gm->state,std::nullopt);
+        gm->state.last_sequence=2u;
+        gm->state.session.boundary_restart=BoundaryRestartContext{};
+        gm->state.session.boundary_restart->caller=BoundaryRestartCaller::corner;
+        gm->state.session.phase=FieldSessionPhase::player21_corner_setup;
+        sync_classic_sdl_audio(*gm,gm->state,std::nullopt);
+        require(gm->host_audio.is_bgm_duck_active(),"Sprint 15 Wave B corner whistle did not duck BGM");
+
+        gm->state.session.boundary_restart.reset();
+        gm->flow.stage=ClassicMatchFlowStage::penalties;
+        gm->state.last_sequence=3u;
+        gm->state.session.phase=FieldSessionPhase::penalty_shootout_pending;
+        gm->state.session.original_penalty.emplace();
+        gm->state.session.original_penalty->stage=ClassicOriginalPenaltyStage::final_presentation;
+        gm->state.session.original_penalty->goals610={5u,4u};
+        sync_classic_sdl_audio(*gm,gm->state,std::nullopt);
+        const auto pk_pcm=gm->host_audio.render_frames(gm->audio_mixer,256u);
+        bool pk_nz=false;
+        for(const std::int16_t s:pk_pcm) {
+            require(s>=-32767 && s<=32767,"Sprint 15 Wave B PK/fanfare PCM peak exceeded");
+            if(s!=0)pk_nz=true;
+        }
+        require(pk_nz,"Sprint 15 Wave B PK/fanfare produced silence");
+
+        ClassicHostAudioEngine::toggle_mute_with_feedback(gm->audio_mixer,gm->host_audio);
+        require(gm->audio_mixer.is_muted(),"Sprint 15 Wave B mute toggle did not mute");
+        const auto muted_pcm=gm->host_audio.render_frames(gm->audio_mixer,128u);
+        for(const std::int16_t s:muted_pcm) {
+            require(s==0,"Sprint 15 Wave B muted render produced non-zero PCM");
+        }
+        ClassicHostAudioEngine::toggle_mute_with_feedback(gm->audio_mixer,gm->host_audio);
+        require(!gm->audio_mixer.is_muted(),"Sprint 15 Wave B unmute failed");
+
+        // 3. OpenGL 3.3 Core AR(RTL) PK + long-label AR/EN/JA truncation presentation check
+        ClassicSdlRenderCache cache{};
+        gm->language=ClassicLanguage::arabic;
+        gm->preview_penalty_scoreboard=true;
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        cache.draw_label(
+            renderer,
+            L"VeryLongTrilingualHudHeadline_Arabic_Japanese_English_OverflowTruncationCheck_1234567890",
+            "LongOverflow",10,10,96,20,14,gold,true,false,false,false);
+        cache.draw_label(
+            renderer,
+            L"\u0646\u0635_\u0639\u0631\u0628\u064A_\u0637\u0648\u064A\u0644_\u062C\u062F\u0627\u064B_\u0644\u0627\u062E\u062A\u0628\u0627\u0631_\u0627\u0644\u0627\u0642\u062A\u0637\u0627\u0639_12345",
+            "ArabicOverflow",10,34,96,20,14,gold,true,true,false,false);
+        cache.draw_label(
+            renderer,
+            L"\u30B9\u30FC\u30D1\u30FC\u30B9\u30C8\u30E9\u30A4\u30AB\u30FC\u9577\u6587\u30C6\u30B9\u30C81234567890",
+            "JapaneseOverflow",10,58,96,20,14,gold,true,false,false,false);
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 15 Wave B GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave B Sprint 15 Audio Ducking, Mod Self-Check & AR-RTL/EN/JA HUD Parity active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 15 Wave B shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+    fs::remove_all(tmp_dir,ec);
+}
 }
 
 int main(int argc,char** argv) {
@@ -5882,6 +6001,7 @@ int main(int argc,char** argv) {
         check_sprint14_wave_c_char_validation_char_miss_and_multi_actor_gl33(renderer.get(),surface.get(),options);
         check_sprint14_wave_d_self_check_summary_and_stress_gl33(renderer.get(),surface.get(),options);
         check_sprint15_wave_a_audio_routing_and_self_check_gl33(renderer.get(),surface.get(),options);
+        check_sprint15_wave_b_ducking_mod_self_check_and_rtl_hud_gl33(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

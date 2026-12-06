@@ -98,10 +98,11 @@ enum class ClassicChiptuneSfx : std::uint8_t {
     special_shot_charge = 10u,
     menu_cursor = 11u,
     menu_confirm = 12u,
-    menu_cancel = 13u
+    menu_cancel = 13u,
+    trophy_fanfare = 14u
 };
 
-inline constexpr std::size_t kClassicChiptuneSfxCount = 14u;
+inline constexpr std::size_t kClassicChiptuneSfxCount = 15u;
 
 inline constexpr std::string_view classic_chiptune_bgm_name(ClassicChiptuneBgmTrack track) noexcept {
     switch (track) {
@@ -134,6 +135,7 @@ inline constexpr std::string_view classic_chiptune_sfx_name(ClassicChiptuneSfx s
     case ClassicChiptuneSfx::menu_cursor: return "menu_cursor";
     case ClassicChiptuneSfx::menu_confirm: return "menu_confirm";
     case ClassicChiptuneSfx::menu_cancel: return "menu_cancel";
+    case ClassicChiptuneSfx::trophy_fanfare: return "trophy_fanfare";
     default:
         return "unknown";
     }
@@ -200,6 +202,7 @@ inline constexpr std::optional<ClassicAudioCue> classic_audio_cue_for_chiptune_s
         return ClassicAudioCue::menu_confirm;
     case ClassicChiptuneSfx::menu_cancel:
         return ClassicAudioCue::menu_cancel;
+    case ClassicChiptuneSfx::trophy_fanfare:
     default:
         return std::nullopt;
     }
@@ -1000,6 +1003,25 @@ inline std::vector<ChiptuneSfxFrame> build_chiptune_sfx_frames(ClassicChiptuneSf
         }
         break;
     }
+    case ClassicChiptuneSfx::trophy_fanfare: {
+        f.resize(28u);
+        static constexpr std::array<std::uint32_t, 5> kFanfareP1 = {523u, 659u, 784u, 1047u, 1047u};
+        static constexpr std::array<std::uint32_t, 5> kFanfareP2 = {392u, 523u, 659u, 784u, 784u};
+        f[0].set_tri = true; f[0].tri_on = true; f[0].tri_hz_q4 = 131u * 16u;
+        f[12].set_tri = true; f[12].tri_on = true; f[12].tri_hz_q4 = 196u * 16u;
+        f[25].set_tri = true; f[25].tri_on = false;
+        for (std::size_t i = 0u; i < 28u; ++i) {
+            const std::size_t note = (i < 4u) ? 0u : (i < 8u) ? 1u : (i < 12u) ? 2u : (i < 20u) ? 3u : 4u;
+            const std::uint8_t vol = (i < 18u)
+                ? std::uint8_t{12u}
+                : static_cast<std::uint8_t>(std::max<int>(1, 12 - static_cast<int>(i - 18u)));
+            f[i].set_p1 = true; f[i].p1_on = true; f[i].p1_hz_q4 = kFanfareP1[note] * 16u;
+            f[i].p1_duty = NesPulseDuty::duty_50; f[i].p1_vol = vol;
+            f[i].set_p2 = true; f[i].p2_on = true; f[i].p2_hz_q4 = kFanfareP2[note] * 16u;
+            f[i].p2_duty = NesPulseDuty::duty_25; f[i].p2_vol = static_cast<std::uint8_t>(std::max<int>(1, vol - 3));
+        }
+        break;
+    }
     default:
         break;
     }
@@ -1481,6 +1503,10 @@ public:
         last_flow_stage_.reset();
         last_whistle_short_seq_.reset();
         last_whistle_long_seq_.reset();
+        last_pk_stage_.reset();
+        last_pk_home_goals_.reset();
+        last_pk_away_goals_.reset();
+        last_restart_caller_.reset();
     }
 
     ClassicProceduralChiptuneSynth& synth() noexcept { return synth_; }
@@ -1493,7 +1519,34 @@ public:
     }
 
     std::int32_t current_bgm_duck_q12() const noexcept { return synth_.current_bgm_duck_q12(); }
+    int current_bgm_duck_pct() const noexcept {
+        return std::clamp(static_cast<int>((current_bgm_duck_q12() * 100 + 2048) / 4096), 0, 100);
+    }
     bool is_bgm_duck_active() const noexcept { return synth_.is_bgm_duck_active(); }
+
+    static void toggle_mute_with_feedback(ClassicAudioMixer& mixer,
+                                          ClassicHostAudioEngine& host_audio) {
+        const bool next_muted = !mixer.is_muted();
+        mixer.set_muted(next_muted);
+        if (next_muted) {
+            host_audio.synth().stop_all_sfx();
+        } else {
+            host_audio.play_sfx(ClassicChiptuneSfx::menu_cursor, mixer);
+        }
+    }
+
+    void play_test_chime_chiptune_fallback(ClassicAudioMixer& mixer) {
+        if (mixer.is_headless_silent() || mixer.is_muted()) {
+            return;
+        }
+        if (!mixer.has_override(ClassicAudioCue::menu_confirm)) {
+            synth_.trigger_sfx(ClassicChiptuneSfx::menu_confirm, 0, 256u);
+        }
+        if (!mixer.has_override(ClassicAudioCue::referee_whistle_short)) {
+            synth_.trigger_bgm_duck(32u, 2662, 8u);
+            synth_.trigger_sfx(ClassicChiptuneSfx::whistle_short, 0, 180u);
+        }
+    }
 
     void notify_story_voice_dub(ClassicAudioMixer& mixer, bool play_blip = false) {
         synth_.trigger_bgm_duck(45u, 2662, 12u);
@@ -1551,10 +1604,28 @@ public:
                   ClassicAudioMixer& mixer,
                   float pan = 0.0f,
                   float gain_scale = 1.0f) {
-        if (sfx == ClassicChiptuneSfx::crowd_roar_swell ||
-            sfx == ClassicChiptuneSfx::net_swish ||
-            sfx == ClassicChiptuneSfx::special_shot_charge) {
-            synth_.trigger_bgm_duck(45u, 2662, 10u);
+        if (mixer.is_headless_silent() || mixer.is_muted()) {
+            return;
+        }
+        switch (sfx) {
+        case ClassicChiptuneSfx::trophy_fanfare:
+        case ClassicChiptuneSfx::crowd_roar_swell:
+        case ClassicChiptuneSfx::net_swish:
+        case ClassicChiptuneSfx::special_shot_charge:
+            synth_.trigger_bgm_duck(45u, ClassicProceduralChiptuneSynth::kDefaultDuckTargetQ12, 10u);
+            break;
+        case ClassicChiptuneSfx::whistle_short:
+        case ClassicChiptuneSfx::whistle_long:
+            synth_.trigger_bgm_duck(32u, 2662, 8u);
+            break;
+        case ClassicChiptuneSfx::tackle_clash:
+        case ClassicChiptuneSfx::post_clang:
+        case ClassicChiptuneSfx::keeper_catch_thud:
+        case ClassicChiptuneSfx::keeper_dive_whoosh:
+            synth_.trigger_bgm_duck(22u, 3072, 5u);
+            break;
+        default:
+            break;
         }
         if (const auto mapped = classic_audio_cue_for_chiptune_sfx(sfx)) {
             if (mixer.has_override(*mapped)) {
@@ -1671,7 +1742,76 @@ public:
                         flow.stage == ClassicMatchFlowStage::finished) &&
                        prev_flow.has_value()) {
                 trigger_long_whistle();
+                if (flow.stage == ClassicMatchFlowStage::finished &&
+                    (!state.session.score ||
+                     state.session.score->left_goals >= state.session.score->right_goals)) {
+                    play_sfx(ClassicChiptuneSfx::trophy_fanfare, mixer, 0.0f, 0.9f);
+                }
             }
+        }
+
+        if (state.session.original_penalty) {
+            const auto& pk = *state.session.original_penalty;
+            const std::uint8_t pk_h = pk.goals610[0];
+            const std::uint8_t pk_a = pk.goals610[1];
+            const bool pk_goal_scored =
+                (last_pk_home_goals_ && pk_h > *last_pk_home_goals_) ||
+                (last_pk_away_goals_ && pk_a > *last_pk_away_goals_);
+            if (last_pk_stage_ != pk.stage) {
+                last_pk_stage_ = pk.stage;
+                switch (pk.stage) {
+                case ClassicOriginalPenaltyStage::order_entry:
+                case ClassicOriginalPenaltyStage::opening_presentation:
+                case ClassicOriginalPenaltyStage::sudden_death_presentation:
+                    trigger_short_whistle();
+                    break;
+                case ClassicOriginalPenaltyStage::kicker_presentation:
+                    if (!cutin_handled_seq) {
+                        play_sfx(ClassicChiptuneSfx::special_shot_charge, mixer, 0.0f, 0.55f);
+                    }
+                    break;
+                case ClassicOriginalPenaltyStage::result_presentation:
+                case ClassicOriginalPenaltyStage::credit_result:
+                    if (!cutin_handled_seq) {
+                        if (pk_goal_scored) {
+                            play_sfx(ClassicChiptuneSfx::net_swish, mixer, 0.0f, 0.9f);
+                            play_sfx(ClassicChiptuneSfx::crowd_roar_swell, mixer, 0.0f, 1.0f);
+                        } else {
+                            play_sfx(ClassicChiptuneSfx::keeper_dive_whoosh, mixer, 0.0f, 0.85f);
+                            play_sfx(ClassicChiptuneSfx::post_clang, mixer, 0.0f, 0.7f);
+                        }
+                    }
+                    break;
+                case ClassicOriginalPenaltyStage::final_presentation:
+                case ClassicOriginalPenaltyStage::complete:
+                    trigger_long_whistle();
+                    if (pk_h >= pk_a) {
+                        play_sfx(ClassicChiptuneSfx::trophy_fanfare, mixer, 0.0f, 0.9f);
+                    }
+                    break;
+                default:
+                    break;
+                }
+            } else if (pk_goal_scored && !cutin_handled_seq) {
+                play_sfx(ClassicChiptuneSfx::net_swish, mixer, 0.0f, 0.9f);
+                play_sfx(ClassicChiptuneSfx::crowd_roar_swell, mixer, 0.0f, 1.0f);
+            }
+            last_pk_home_goals_ = pk_h;
+            last_pk_away_goals_ = pk_a;
+        } else {
+            last_pk_stage_.reset();
+            last_pk_home_goals_.reset();
+            last_pk_away_goals_.reset();
+        }
+
+        if (state.session.boundary_restart) {
+            const auto caller = state.session.boundary_restart->caller;
+            if (!last_restart_caller_ || *last_restart_caller_ != caller) {
+                last_restart_caller_ = caller;
+                trigger_short_whistle();
+            }
+        } else {
+            last_restart_caller_.reset();
         }
 
         if (last_phase_ != state.session.phase) {
@@ -1694,11 +1834,27 @@ public:
             case FieldSessionPhase::observed_interval_stamina:
             case FieldSessionPhase::match_result_pending:
                 trigger_long_whistle();
+                if (state.session.phase == FieldSessionPhase::match_result_pending &&
+                    (!state.session.score ||
+                     state.session.score->left_goals >= state.session.score->right_goals)) {
+                    play_sfx(ClassicChiptuneSfx::trophy_fanfare, mixer, 0.0f, 0.85f);
+                }
                 break;
             case FieldSessionPhase::goal_kickoff_pending:
             case FieldSessionPhase::restart_action_poll:
             case FieldSessionPhase::penalty_shootout_pending:
+            case FieldSessionPhase::player21_corner_setup:
+            case FieldSessionPhase::restart_foul_attack_pending:
+            case FieldSessionPhase::restart_goal_foul_choice:
+            case FieldSessionPhase::restart_position_ready:
                 trigger_short_whistle();
+                break;
+            case FieldSessionPhase::restart_flight_setup:
+            case FieldSessionPhase::restart_delivery_presentation:
+            case FieldSessionPhase::player21_corner_clocked:
+                if (!in_shot_flight && !cutin_handled_seq) {
+                    play_sfx(ClassicChiptuneSfx::kick_thump, mixer, 0.0f, 0.85f);
+                }
                 break;
             case FieldSessionPhase::field_contact_prepared:
             case FieldSessionPhase::field_contact_compared:
@@ -1821,6 +1977,10 @@ private:
     std::optional<ClassicMatchFlowStage> last_flow_stage_{};
     std::optional<std::uint64_t> last_whistle_short_seq_{};
     std::optional<std::uint64_t> last_whistle_long_seq_{};
+    std::optional<ClassicOriginalPenaltyStage> last_pk_stage_{};
+    std::optional<std::uint8_t> last_pk_home_goals_{};
+    std::optional<std::uint8_t> last_pk_away_goals_{};
+    std::optional<BoundaryRestartCaller> last_restart_caller_{};
     bool was_shot_flight_ = false;
     bool was_special_choosing_ = false;
     bool was_boss_overdrive_ = false;
@@ -1875,9 +2035,30 @@ public:
         }
     }
 
-    static void play_test_chime(ClassicAudioMixer& mixer) {
+    static void play_test_chime(ClassicAudioMixer& mixer, ClassicHostAudioEngine* host_audio = nullptr) {
+        if (host_audio) {
+            host_audio->play_sfx(ClassicChiptuneSfx::menu_confirm, mixer);
+            host_audio->play_sfx(ClassicChiptuneSfx::whistle_short, mixer, 0.0f, 0.7f);
+            return;
+        }
         mixer.play_sfx(ClassicAudioCue::menu_confirm);
         mixer.play_sfx(ClassicAudioCue::referee_whistle_short, 0.0f, 0.7f);
+    }
+
+    static void play_whistle_kickoff(ClassicAudioMixer& mixer, ClassicHostAudioEngine* host_audio = nullptr) {
+        if (host_audio) {
+            host_audio->play_sfx(ClassicChiptuneSfx::whistle_short, mixer);
+        } else {
+            mixer.play_sfx(ClassicAudioCue::referee_whistle_short, false);
+        }
+    }
+
+    static void play_whistle_halftime(ClassicAudioMixer& mixer, ClassicHostAudioEngine* host_audio = nullptr) {
+        if (host_audio) {
+            host_audio->play_sfx(ClassicChiptuneSfx::whistle_long, mixer);
+        } else {
+            mixer.play_sfx(ClassicAudioCue::referee_whistle_long, false);
+        }
     }
 
     enum class DuelBeatCueKind : std::uint8_t {

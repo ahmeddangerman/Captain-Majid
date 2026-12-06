@@ -1308,6 +1308,108 @@ void test_sprint15_wave_a_gameplay_sfx_routing_and_self_check_json() {
     std::filesystem::remove_all(tmp_dir, ec);
 }
 
+// ============================================================================
+// Test Group 12: Sprint 15 Wave B Ducking, PK/Set-Piece Fanfare & Mute Parity
+// ============================================================================
+void test_sprint15_wave_b_ducking_fanfare_pk_setpiece_mute_and_mod_self_check() {
+    CHECK(captain::classic_chiptune_sfx_name(ClassicChiptuneSfx::trophy_fanfare) == "trophy_fanfare");
+
+    ClassicAudioMixer mixer;
+    ClassicHostAudioEngine host_audio;
+    ClassicMatchFlowState flow{};
+    flow.stage = ClassicMatchFlowStage::playing;
+    MatchRuntimeState st{};
+    st.last_sequence = 1u;
+    st.session.phase = FieldSessionPhase::human_action_menu;
+    st.session.score = MatchScoreContext{1u, 1u, 0u};
+
+    // Initial baseline sync establishes steady BGM without lingering duck
+    (void)host_audio.sync_match_audio(st, flow, false, std::nullopt, false, false, mixer);
+    CHECK(host_audio.current_bgm_duck_pct() == 100);
+
+    // Corner / Free-Kick boundary restart triggers whistle_short + crisp BGM duck & smooth release
+    st.last_sequence = 2u;
+    st.session.boundary_restart = BoundaryRestartContext{};
+    st.session.boundary_restart->caller = BoundaryRestartCaller::corner;
+    st.session.phase = FieldSessionPhase::player21_corner_setup;
+    (void)host_audio.sync_match_audio(st, flow, false, std::nullopt, false, false, mixer);
+    CHECK(host_audio.is_bgm_duck_active());
+    CHECK(host_audio.current_bgm_duck_pct() < 100);
+    const auto corner_pcm = host_audio.render_frames(mixer, 1024u);
+    bool corner_nz = false;
+    for (const std::int16_t s : corner_pcm) {
+        CHECK(s >= -32767 && s <= 32767);
+        if (s != 0) corner_nz = true;
+    }
+    CHECK(corner_nz);
+
+    // Render enough frames (~1.5s) for duck release to return smoothly to 100%
+    (void)host_audio.render_frames(mixer, 44100u + 22050u);
+    CHECK(!host_audio.is_bgm_duck_active());
+    CHECK(host_audio.current_bgm_duck_pct() == 100);
+
+    // Penalty Shootout sequence: order_entry -> kicker -> goal -> final_presentation trophy fanfare
+    st.session.boundary_restart.reset();
+    flow.stage = ClassicMatchFlowStage::penalties;
+    st.last_sequence = 3u;
+    st.session.phase = FieldSessionPhase::penalty_shootout_pending;
+    st.session.original_penalty.emplace();
+    st.session.original_penalty->stage = ClassicOriginalPenaltyStage::order_entry;
+    st.session.original_penalty->goals610 = {0u, 0u};
+    const auto pk_track = host_audio.sync_match_audio(st, flow, false, std::nullopt, false, false, mixer);
+    CHECK(pk_track == ClassicChiptuneBgmTrack::et_pk);
+    CHECK(host_audio.is_bgm_duck_active());
+
+    st.last_sequence = 4u;
+    st.session.original_penalty->stage = ClassicOriginalPenaltyStage::kicker_presentation;
+    (void)host_audio.sync_match_audio(st, flow, false, std::nullopt, false, false, mixer);
+    CHECK(host_audio.synth().active_sfx_count() > 0u);
+
+    st.last_sequence = 5u;
+    st.session.original_penalty->goals610 = {1u, 0u};
+    st.session.original_penalty->stage = ClassicOriginalPenaltyStage::result_presentation;
+    (void)host_audio.sync_match_audio(st, flow, false, std::nullopt, false, false, mixer);
+    CHECK(host_audio.current_bgm_duck_pct() <= 68);
+
+    st.last_sequence = 6u;
+    st.session.original_penalty->stage = ClassicOriginalPenaltyStage::final_presentation;
+    (void)host_audio.sync_match_audio(st, flow, false, std::nullopt, false, false, mixer);
+    const auto fanfare_pcm = host_audio.render_frames(mixer, 1024u);
+    bool fanfare_nz = false;
+    for (const std::int16_t s : fanfare_pcm) {
+        CHECK(s >= -32767 && s <= 32767);
+        if (s != 0) fanfare_nz = true;
+    }
+    CHECK(fanfare_nz);
+
+    // Mute toggle clears queued synth voices cleanly and prevents phantom SFX bleed while muted
+    ClassicHostAudioEngine::toggle_mute_with_feedback(mixer, host_audio);
+    CHECK(mixer.is_muted());
+    CHECK(host_audio.synth().active_sfx_count() == 0u);
+    host_audio.play_sfx(ClassicChiptuneSfx::trophy_fanfare, mixer);
+    CHECK(host_audio.synth().active_sfx_count() == 0u);
+    const auto muted_pcm = host_audio.render_frames(mixer, 256u);
+    for (const std::int16_t s : muted_pcm) {
+        CHECK(s == 0);
+    }
+
+    // Unmute restores feedback cursor blip + test chime + whistle helpers
+    ClassicHostAudioEngine::toggle_mute_with_feedback(mixer, host_audio);
+    CHECK(!mixer.is_muted());
+    CHECK(host_audio.synth().active_sfx_count() > 0u);
+    host_audio.play_test_chime_chiptune_fallback(mixer);
+    ClassicAudioEventRouter::play_whistle_kickoff(mixer, &host_audio);
+    ClassicAudioEventRouter::play_whistle_halftime(mixer, &host_audio);
+    ClassicAudioEventRouter::play_test_chime(mixer, &host_audio);
+    const auto unmuted_pcm = host_audio.render_frames(mixer, 256u);
+    bool unmuted_nz = false;
+    for (const std::int16_t s : unmuted_pcm) {
+        CHECK(s >= -32767 && s <= 32767);
+        if (s != 0) unmuted_nz = true;
+    }
+    CHECK(unmuted_nz);
+}
+
 } // namespace
 
 int main() {
@@ -1323,12 +1425,13 @@ int main() {
         test_nmi_accumulator_and_audio_router();
         test_sprint14_wave_d_audio_sprite_reload_stress_and_cue_parity();
         test_sprint15_wave_a_gameplay_sfx_routing_and_self_check_json();
+        test_sprint15_wave_b_ducking_fanfare_pk_setpiece_mute_and_mod_self_check();
     } catch (const std::exception& ex) {
         std::cerr << "[FAIL] " << ex.what() << "\n";
         return 1;
     }
 
-    std::cout << "[PASS] classic_agy_audio_mixer_tests: 11 test groups, "
+    std::cout << "[PASS] classic_agy_audio_mixer_tests: 12 test groups, "
               << g_assertions << " assertions passed.\n";
     return 0;
 }
