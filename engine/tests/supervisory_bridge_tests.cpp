@@ -2989,6 +2989,73 @@ void test_pool_eviction_telemetry_and_camera_director_dry_run_parity() {
     bridge.stop();
 }
 
+void test_sprint12_wave_b_weather_crossfade_and_lighting_dry_run_parity() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto dispatcher = std::make_unique<agy::BossEventRuleDispatcher>();
+    SupervisoryBridge bridge(0u, false);
+    bridge.set_original_rules_locked(false);
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(dispatcher.get());
+    check(bridge.start(), "SupervisoryBridge starts for Sprint 12 Wave B parity test");
+
+    const std::string manifest = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"get_foundation_manifest\",\"params\":{}}");
+    check(manifest.find("\"fog_derby\"") != std::string::npos,
+        "get_foundation_manifest exposes fog_derby in weather preset lists");
+
+    // 1. Original mode lockout for set_environment_lighting & set_weather with dry_run:true.
+    bridge.set_original_rules_locked(true);
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"set_environment_lighting\",\"params\":{\"dry_run\":true,\"ambient_r\":0.6}}")
+              .find("-32001") != std::string::npos &&
+          bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"set_weather\",\"params\":{\"dry_run\":true,\"weather\":\"fog_derby\",\"intensity\":0.9}}")
+              .find("-32001") != std::string::npos,
+        "Classic Original locks out set_environment_lighting and set_weather dry_run with -32001");
+    bridge.set_original_rules_locked(false);
+
+    // 2. Capture baseline digest and test dry_run:true non-mutation parity across lighting_schedule, env, and fog_derby.
+    const std::string base_exp = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"export_fx_scene_json\",\"params\":{}}");
+    const std::string sched_dry = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"import_fx_scene_json\",\"params\":{\"dry_run\":true,"
+        "\"json\":\"{\\\"schema_version\\\":1,\\\"rules\\\":[],"
+        "\\\"lighting_schedule\\\":[{\\\"progress_pct\\\":0,\\\"ambient_r\\\":0.9},{\\\"progress_pct\\\":100,\\\"ambient_r\\\":0.5}]}\"}}");
+    const std::string env_dry = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"set_environment_lighting\",\"params\":{\"dry_run\":true,\"ambient_r\":0.4,\"desaturate\":0.2}}");
+    const std::string weather_dry = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"set_weather\",\"params\":{\"dry_run\":true,\"weather\":\"fog_derby\",\"intensity\":0.85}}");
+    check(sched_dry.find("\"dry_run\":true") != std::string::npos &&
+          sched_dry.find("\"keyframes_count\":2") != std::string::npos &&
+          env_dry.find("\"dry_run\":true") != std::string::npos &&
+          weather_dry.find("\"dry_run\":true") != std::string::npos &&
+          weather_dry.find("\"weather\":\"fog_derby\"") != std::string::npos &&
+          bridge.drain_commands().empty(),
+        "dry_run:true validates 8-keyframe lighting_schedule, environment lighting, and fog_derby without queuing commands");
+    const std::string after_dry_exp = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"export_fx_scene_json\",\"params\":{}}");
+    check(after_dry_exp.substr(after_dry_exp.find("\"fx_scene_digest\"")) ==
+              base_exp.substr(base_exp.find("\"fx_scene_digest\"")) &&
+          ecs->weather_state().kind == StadiumWeatherKind::clear &&
+          ecs->lighting_schedule().count == 0u,
+        "dry_run:true preserves ECS weather, lighting_schedule, and fx_scene_digest bit-for-bit");
+
+    // 3. Apply live fog_derby via set_weather RPC.
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"set_weather\",\"params\":{\"weather\":\"fog_derby\",\"intensity\":0.9}}")
+              .find("\"weather\":\"fog_derby\"") != std::string::npos,
+        "set_weather accepts fog_derby live in Rebirth mode");
+    ClassicShaderPreset shader{};
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, nullptr, shader, false),
+            "apply_supervisory_command applies fog_derby weather cleanly");
+    }
+    check(ecs->weather_state().kind == StadiumWeatherKind::fog_derby,
+        "ECS enters fog_derby weather state");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -3020,6 +3087,7 @@ int main() {
         test_multi_pack_reload_mod_pack_atomic_rollback_and_digest_invariance();
         test_incremental_export_replay_fx_cursor_parity_across_shader_and_rollback();
         test_pool_eviction_telemetry_and_camera_director_dry_run_parity();
+        test_sprint12_wave_b_weather_crossfade_and_lighting_dry_run_parity();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

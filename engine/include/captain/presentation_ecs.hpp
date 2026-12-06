@@ -189,8 +189,11 @@ enum class StadiumWeatherKind : std::uint8_t {
     golden_overdrive = 3u,
     stadium_snow = 4u,
     dusk_sunset = 5u,
-    night_championship = 6u
+    night_championship = 6u,
+    fog_derby = 7u
 };
+
+inline constexpr std::size_t kStadiumWeatherKindCount = 8u;
 
 bool parse_stadium_weather_kind(std::string_view name, StadiumWeatherKind& out_kind) noexcept;
 std::string_view stadium_weather_kind_name(StadiumWeatherKind kind) noexcept;

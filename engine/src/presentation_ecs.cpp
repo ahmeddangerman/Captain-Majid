@@ -215,13 +215,47 @@ std::uint32_t fnv1a_32_str(const char* text) noexcept {
 }
 
 float clamp01(float v) noexcept {
-    if (v < 0.0f) {
+    if (std::isnan(v) || v <= 0.0f) {
         return 0.0f;
     }
-    if (v > 1.0f) {
+    if (v >= 1.0f) {
         return 1.0f;
     }
     return v;
+}
+
+float clamp_finite(float v, float lo, float hi, float fallback) noexcept {
+    if (!std::isfinite(v)) {
+        return fallback;
+    }
+    return std::clamp(v, lo, hi);
+}
+
+LightingKeyframe sanitize_lighting_keyframe(const LightingKeyframe& in) noexcept {
+    LightingKeyframe out = in;
+    if (out.progress_pct > 100u) {
+        out.progress_pct = 100u;
+    }
+    out.ambient_r = clamp_finite(out.ambient_r, 0.0f, 4.0f, 1.0f);
+    out.ambient_g = clamp_finite(out.ambient_g, 0.0f, 4.0f, 1.0f);
+    out.ambient_b = clamp_finite(out.ambient_b, 0.0f, 4.0f, 1.0f);
+    out.ambient_intensity = clamp_finite(out.ambient_intensity, 0.0f, 4.0f, 1.0f);
+    out.floodlight_scalar = clamp_finite(out.floodlight_scalar, 0.0f, 4.0f, 1.0f);
+    out.weather_tint_weight = clamp01(out.weather_tint_weight);
+    return out;
+}
+
+void stable_sort_lighting_keyframes(LightingKeyframe* keyframes, std::size_t count) noexcept {
+    // Insertion sort preserves relative order for duplicate progress_pct with strictly 0 heap allocations.
+    for (std::size_t i = 1u; i < count; ++i) {
+        const LightingKeyframe key = keyframes[i];
+        std::size_t j = i;
+        while (j > 0u && keyframes[j - 1u].progress_pct > key.progress_pct) {
+            keyframes[j] = keyframes[j - 1u];
+            --j;
+        }
+        keyframes[j] = key;
+    }
 }
 
 } // namespace
@@ -889,6 +923,10 @@ bool parse_stadium_weather_kind(std::string_view name, StadiumWeatherKind& out_k
         out_kind = StadiumWeatherKind::night_championship;
         return true;
     }
+    if (name == "fog_derby") {
+        out_kind = StadiumWeatherKind::fog_derby;
+        return true;
+    }
     return false;
 }
 
@@ -901,6 +939,7 @@ std::string_view stadium_weather_kind_name(StadiumWeatherKind kind) noexcept {
         case StadiumWeatherKind::stadium_snow: return "stadium_snow";
         case StadiumWeatherKind::dusk_sunset: return "dusk_sunset";
         case StadiumWeatherKind::night_championship: return "night_championship";
+        case StadiumWeatherKind::fog_derby: return "fog_derby";
     }
     return "clear";
 }
@@ -1875,6 +1914,7 @@ bool PresentationEcsWorld::apply_weather_effect(
             target_env.ambient_g = 0.52f;
             target_env.ambient_b = 0.72f;
             target_env.ambient_intensity = 0.70f;
+            target_env.desaturate = 0.0f;
             target_env.vignette_boost = 0.30f * clamped;
             break;
         case StadiumWeatherKind::golden_overdrive:
@@ -1884,6 +1924,7 @@ bool PresentationEcsWorld::apply_weather_effect(
             target_env.ambient_g = 0.96f;
             target_env.ambient_b = 0.72f;
             target_env.ambient_intensity = 1.05f;
+            target_env.desaturate = 0.0f;
             target_env.vignette_boost = 0.25f * clamped;
             break;
         case StadiumWeatherKind::stadium_snow:
@@ -1940,6 +1981,31 @@ bool PresentationEcsWorld::apply_weather_effect(
                 2u, 12.0f, 228.0f, 128.0f, 120.0f, 0.52f, 0.35f, 240.0f, 1.15f, 0.90f, 0.95f, 1.0f);
             spawn_corner_floodlight(
                 3u, 244.0f, 228.0f, 128.0f, 120.0f, 0.52f, 0.35f, 240.0f, 1.15f, 0.90f, 0.95f, 1.0f);
+            break;
+        case StadiumWeatherKind::fog_derby:
+            target_wind_x = 6.0f * clamped;
+            target_wind_y = 2.0f * clamped;
+            target_env.ambient_r = 0.78f;
+            target_env.ambient_g = 0.84f;
+            target_env.ambient_b = 0.88f;
+            target_env.ambient_intensity = 0.75f;
+            target_env.desaturate = 0.25f * clamped;
+            target_env.vignette_boost = 0.28f * clamped;
+            if (clamped > 0.01f) {
+                for (std::uint32_t i = 0u; i < 16u; ++i) {
+                    append_particle_bounded(
+                        next_unit_float() * 256.0f,
+                        next_unit_float() * 220.0f,
+                        target_wind_x + (next_unit_float() - 0.5f) * 6.0f,
+                        target_wind_y + (next_unit_float() - 0.5f) * 4.0f,
+                        1.8f,
+                        5.5f + next_unit_float() * 3.5f,
+                        0xD8E2EC38u,
+                        0xB8C6D410u,
+                        false,
+                        0.0f);
+                }
+            }
             break;
     }
 
@@ -2018,6 +2084,22 @@ void PresentationEcsWorld::step_presentation(float dt_sec) {
                 false,
                 0.0f);
         }
+    } else if (weather_.kind == StadiumWeatherKind::fog_derby && weather_.intensity > 0.01f) {
+        weather_.phase_sec += dt_sec;
+        const std::uint32_t wisps = static_cast<std::uint32_t>(std::max(1.0f, std::round(2.0f * weather_.intensity)));
+        for (std::uint32_t i = 0u; i < wisps; ++i) {
+            append_particle_bounded(
+                next_unit_float() * 256.0f,
+                next_unit_float() * 220.0f,
+                weather_.wind_x + (next_unit_float() - 0.5f) * 6.0f,
+                weather_.wind_y + (next_unit_float() - 0.5f) * 4.0f,
+                1.8f,
+                5.5f + next_unit_float() * 3.5f,
+                0xD8E2EC38u,
+                0xB8C6D410u,
+                false,
+                0.0f);
+        }
     }
 
     // 1. Integrate Velocity2D onto matching Transform2D entities.
@@ -2079,7 +2161,8 @@ void PresentationEcsWorld::step_presentation(float dt_sec) {
         }
         particles_.vy[p] += particles_.gravity[p] * dt_sec;
         if ((weather_.kind == StadiumWeatherKind::stadium_snow ||
-             weather_.kind == StadiumWeatherKind::stadium_rain) &&
+             weather_.kind == StadiumWeatherKind::stadium_rain ||
+             weather_.kind == StadiumWeatherKind::fog_derby) &&
             particles_.additive[p] == 0u) {
             const float flutter = (weather_.kind == StadiumWeatherKind::stadium_snow)
                 ? (std::sin(weather_.phase_sec * 2.5f + particles_.age_sec[p] * 4.0f) * 8.0f)
@@ -2597,25 +2680,33 @@ float PresentationEcsWorld::camera_pan_y() const noexcept {
 }
 
 LightingKeyframe LightingSchedule::sample(float progress_pct) const noexcept {
-    if (count == 0u) {
+    const std::size_t n = std::min<std::size_t>(count, kMaxLightingKeyframes);
+    if (n == 0u) {
         return LightingKeyframe{};
     }
-    const float clamped = std::clamp(progress_pct, 0.0f, 100.0f);
-    if (count == 1u || clamped <= static_cast<float>(keyframes[0].progress_pct)) {
-        return keyframes[0];
+    std::array<LightingKeyframe, kMaxLightingKeyframes> ordered{};
+    for (std::size_t i = 0u; i < n; ++i) {
+        ordered[i] = sanitize_lighting_keyframe(keyframes[i]);
     }
-    const std::size_t n = std::min<std::size_t>(count, kMaxLightingKeyframes);
-    if (clamped >= static_cast<float>(keyframes[n - 1u].progress_pct)) {
-        return keyframes[n - 1u];
+    stable_sort_lighting_keyframes(ordered.data(), n);
+
+    const float clamped = std::isnan(progress_pct) ? 0.0f : std::clamp(progress_pct, 0.0f, 100.0f);
+    if (n == 1u || clamped <= static_cast<float>(ordered[0].progress_pct)) {
+        return ordered[0];
+    }
+    if (clamped >= static_cast<float>(ordered[n - 1u].progress_pct)) {
+        return ordered[n - 1u];
     }
     for (std::size_t i = 0u; i + 1u < n; ++i) {
-        const LightingKeyframe& a = keyframes[i];
-        const LightingKeyframe& b = keyframes[i + 1u];
+        const LightingKeyframe& a = ordered[i];
+        const LightingKeyframe& b = ordered[i + 1u];
         const float pa = static_cast<float>(a.progress_pct);
         const float pb = static_cast<float>(b.progress_pct);
         if (clamped <= pb) {
-            const float span = std::max(0.001f, pb - pa);
-            const float t = std::clamp((clamped - pa) / span, 0.0f, 1.0f);
+            if (pb <= pa) {
+                return a;
+            }
+            const float t = clamp01((clamped - pa) / (pb - pa));
             auto lerpf = [t](float u, float v) noexcept { return u + (v - u) * t; };
             LightingKeyframe out{};
             out.progress_pct = static_cast<std::uint8_t>(std::round(clamped));
@@ -2628,7 +2719,7 @@ LightingKeyframe LightingSchedule::sample(float progress_pct) const noexcept {
             return out;
         }
     }
-    return keyframes[n - 1u];
+    return ordered[n - 1u];
 }
 
 const ParticleEmitterProfile* ParticleEmitterProfileTable::find_by_id(
@@ -2654,9 +2745,15 @@ void PresentationEcsWorld::set_lighting_schedule(
         last_lighting_schedule_progress_pct_ = 0.0f;
         return;
     }
-    lighting_schedule_ = schedule;
-    if (lighting_schedule_.count == 0u) {
-        lighting_schedule_.enabled = false;
+    const std::size_t n = std::min<std::size_t>(schedule.count, kMaxLightingKeyframes);
+    lighting_schedule_ = LightingSchedule{};
+    lighting_schedule_.count = n;
+    for (std::size_t i = 0u; i < n; ++i) {
+        lighting_schedule_.keyframes[i] = sanitize_lighting_keyframe(schedule.keyframes[i]);
+    }
+    stable_sort_lighting_keyframes(lighting_schedule_.keyframes.data(), n);
+    lighting_schedule_.enabled = schedule.enabled && (n > 0u);
+    if (!lighting_schedule_.enabled) {
         last_lighting_schedule_progress_pct_ = 0.0f;
     }
 }
@@ -2680,8 +2777,9 @@ void PresentationEcsWorld::apply_lighting_schedule_progress(
     if (!allow_rebirth_fx || !lighting_schedule_.enabled || lighting_schedule_.count == 0u) {
         return;
     }
-    last_lighting_schedule_progress_pct_ = std::clamp(progress_pct, 0.0f, 100.0f);
-    const LightingKeyframe kf = lighting_schedule_.sample(progress_pct);
+    const float safe_pct = std::isnan(progress_pct) ? 0.0f : std::clamp(progress_pct, 0.0f, 100.0f);
+    last_lighting_schedule_progress_pct_ = safe_pct;
+    const LightingKeyframe kf = lighting_schedule_.sample(safe_pct);
     EnvironmentLightingState env = active_environment_lighting();
     const float w = clamp01(kf.weather_tint_weight);
     const float inv_w = 1.0f - w;

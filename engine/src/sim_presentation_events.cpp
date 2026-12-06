@@ -766,7 +766,7 @@ std::string serialize_replay_fx_keyframes_json_filtered(
         }
         const ReplayFxKeyframe& kf = kfs[selected_indices[s]];
         const std::string_view weather_name =
-            (kf.weather_kind_id < 7u)
+            (kf.weather_kind_id < kStadiumWeatherKindCount)
                 ? stadium_weather_kind_name(static_cast<StadiumWeatherKind>(kf.weather_kind_id))
                 : std::string_view("clear");
         const std::string_view boss_name =

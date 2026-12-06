@@ -1266,7 +1266,7 @@ std::string handle_weather_rpc(
     StadiumWeatherKind kind = StadiumWeatherKind::clear;
     if (!parse_stadium_weather_kind(kind_val->string_value, kind)) {
         return fail_weather(
-            "Unsupported weather (expected clear|stadium_rain|dusk_floodlights|golden_overdrive|stadium_snow|dusk_sunset|night_championship)");
+            "Unsupported weather (expected clear|stadium_rain|dusk_floodlights|golden_overdrive|stadium_snow|dusk_sunset|night_championship|fog_derby)");
     }
     float intensity = 1.0f;
     if (!read_float_opt(params, "intensity", 0.0f, 1.0f, intensity)) {
@@ -2510,12 +2510,12 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         res += ",\"boss_rules\":" + std::to_string(agy::kMaxBossEventRules);
         res += "}";
         res += ",\"supported_weather\":[";
-        for (std::size_t w = 0u; w < 7u; ++w) {
+        for (std::size_t w = 0u; w < kStadiumWeatherKindCount; ++w) {
             if (w > 0u) res.push_back(',');
             res += json_escape(stadium_weather_kind_name(static_cast<StadiumWeatherKind>(w)));
         }
         res += "],\"available_weather_presets\":[";
-        for (std::size_t w = 0u; w < 7u; ++w) {
+        for (std::size_t w = 0u; w < kStadiumWeatherKindCount; ++w) {
             if (w > 0u) res.push_back(',');
             res += json_escape(stadium_weather_kind_name(static_cast<StadiumWeatherKind>(w)));
         }
@@ -3061,6 +3061,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
              method == "import_fx_scene" ||
              method == "set_custom_shader" ||
              method == "set_shader_uniforms" ||
+             method == "set_environment_lighting" ||
              method == "spawn_spot_light" ||
              method == "set_spot_light" ||
              method == "trigger_weather" ||
@@ -3079,6 +3080,11 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
     }
 
     if (method == "set_environment_lighting") {
+        bool dry_run = false;
+        if (!read_bool_opt(*params, "dry_run", dry_run)) {
+            ++bridge_dry_run_rejected_count_;
+            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "set_environment_lighting dry_run must be a boolean");
+        }
         EnvironmentLightingState env{};
         if (!read_float_opt(*params, "ambient_r", 0.0f, 4.0f, env.ambient_r) ||
             !read_float_opt(*params, "ambient_g", 0.0f, 4.0f, env.ambient_g) ||
@@ -3092,7 +3098,16 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             !read_float_opt(*params, "desaturate", 0.0f, 1.0f, env.desaturate) ||
             !read_float_opt(*params, "chromatic_pulse", 0.0f, 1.0f, env.chromatic_pulse) ||
             !read_float_opt(*params, "contrast_boost", 0.0f, 1.0f, env.contrast_boost)) {
+            if (dry_run || params->find("dry_run") != nullptr) {
+                ++bridge_dry_run_rejected_count_;
+            }
             return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "Invalid EnvironmentLightingState parameters");
+        }
+        if (dry_run) {
+            ++bridge_dry_run_passed_count_;
+            return id_val != nullptr
+                ? make_jsonrpc_result(id_val, "{\"ok\":true,\"accepted\":false,\"dry_run\":true}")
+                : std::string{};
         }
         SupervisoryCommand cmd;
         cmd.kind = SupervisoryCommandKind::set_environment_lighting;

@@ -827,6 +827,108 @@ void test_pool_saturation_eviction_and_camera_trauma_bounds() {
         "step_presentation guards non-finite dt_sec cleanly");
 }
 
+void test_sprint12_wave_b_lighting_schedule_and_overlapping_crossfades() {
+    // 1. LightingSchedule::sample with 0, 1, duplicate, unsorted 8-keyframe, and NaN/Inf inputs.
+    const LightingSchedule empty_sched{};
+    const LightingKeyframe def_kf = empty_sched.sample(50.0f);
+    check(def_kf.ambient_r == 1.0f && def_kf.ambient_intensity == 1.0f && def_kf.weather_tint_weight == 0.0f,
+        "empty LightingSchedule::sample returns neutral defaults");
+
+    LightingSchedule single_sched{};
+    single_sched.enabled = true;
+    single_sched.count = 1u;
+    single_sched.keyframes[0] = LightingKeyframe{50u, 0.8f, 0.9f, 1.1f, 0.95f, 1.25f, 0.5f};
+    const float nan_val = std::numeric_limits<float>::quiet_NaN();
+    const float inf_val = std::numeric_limits<float>::infinity();
+    check(std::abs(single_sched.sample(-20.0f).ambient_r - 0.8f) < 1e-4f &&
+          std::abs(single_sched.sample(150.0f).floodlight_scalar - 1.25f) < 1e-4f &&
+          std::abs(single_sched.sample(nan_val).ambient_b - 1.1f) < 1e-4f,
+        "single-keyframe LightingSchedule clamps out-of-range and NaN progress cleanly");
+
+    LightingSchedule unsorted{};
+    unsorted.enabled = true;
+    unsorted.count = 8u;
+    unsorted.keyframes[0] = LightingKeyframe{100u, 0.40f, 0.50f, 0.80f, 0.65f, 1.60f, 0.80f};
+    unsorted.keyframes[1] = LightingKeyframe{0u, 1.00f, 1.00f, 1.00f, 1.00f, 0.40f, 0.00f};
+    unsorted.keyframes[2] = LightingKeyframe{50u, 0.80f, 0.80f, 0.90f, 0.90f, 1.00f, 0.40f};
+    unsorted.keyframes[3] = LightingKeyframe{50u, 0.70f, 0.75f, 0.95f, 0.85f, 1.10f, 0.50f};
+    unsorted.keyframes[4] = LightingKeyframe{25u, 0.90f, 0.90f, 0.95f, 0.95f, 0.70f, 0.20f};
+    unsorted.keyframes[5] = LightingKeyframe{75u, 0.60f, 0.65f, 0.85f, 0.78f, 1.30f, 0.60f};
+    unsorted.keyframes[6] = LightingKeyframe{10u, 0.96f, 0.96f, 0.98f, 0.98f, 0.52f, 0.08f};
+    unsorted.keyframes[7] = LightingKeyframe{90u, 0.48f, 0.56f, 0.82f, 0.70f, 1.48f, 0.72f};
+
+    const LightingKeyframe mid25 = unsorted.sample(25.0f);
+    const LightingKeyframe mid50 = unsorted.sample(50.0f);
+    const LightingKeyframe mid_nan = unsorted.sample(nan_val);
+    const LightingKeyframe mid_inf = unsorted.sample(inf_val);
+    check(std::abs(mid25.ambient_r - 0.90f) < 1e-4f &&
+          std::abs(mid50.ambient_r - 0.80f) < 1e-4f &&
+          std::abs(mid_nan.ambient_r - 1.00f) < 1e-4f &&
+          std::abs(mid_inf.ambient_r - 0.40f) < 1e-4f,
+        "unsorted 8-keyframe LightingSchedule stably sorts, handles duplicates without div-by-zero, and clamps NaN/Inf");
+
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    ecs->set_lighting_schedule(unsorted, true);
+    check(ecs->lighting_schedule().keyframes[0].progress_pct == 0u &&
+          ecs->lighting_schedule().keyframes[7].progress_pct == 100u,
+        "PresentationEcsWorld::set_lighting_schedule stores normalized sorted keyframes");
+    ecs->apply_lighting_schedule_progress(nan_val, true);
+    check(std::isfinite(ecs->last_lighting_schedule_progress_pct()) &&
+          ecs->last_lighting_schedule_progress_pct() == 0.0f,
+        "apply_lighting_schedule_progress sanitizes NaN progress_pct cleanly");
+
+    // 2. Overlapping rapid weather cross-fades + fog_derby + desaturate clear transitions.
+    const StadiumWeatherKind seq[7] = {
+        StadiumWeatherKind::stadium_rain,
+        StadiumWeatherKind::dusk_sunset,
+        StadiumWeatherKind::night_championship,
+        StadiumWeatherKind::fog_derby,
+        StadiumWeatherKind::dusk_floodlights,
+        StadiumWeatherKind::golden_overdrive,
+        StadiumWeatherKind::clear
+    };
+    for (StadiumWeatherKind wk : seq) {
+        check(ecs->apply_weather_effect(wk, 1.0f, true),
+            "overlapping set_weather transition accepted");
+        check(ecs->weather_cross_fade().active,
+            "overlapping transition starts/retargets smoothstep cross-fade");
+        for (int f = 0; f < 8; ++f) {
+            ecs->step_presentation(1.0f / 60.0f);
+        }
+        const EnvironmentLightingState env = ecs->active_environment_lighting();
+        check(std::isfinite(env.ambient_r) && std::isfinite(env.ambient_g) &&
+              std::isfinite(env.ambient_b) && std::isfinite(env.desaturate) &&
+              std::isfinite(ecs->weather_state().wind_x),
+            "overlapping weather cross-fade maintains finite lighting and wind state");
+    }
+    for (int f = 0; f < 30; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    const EnvironmentLightingState final_clear = ecs->active_environment_lighting();
+    check(!ecs->weather_cross_fade().active &&
+          std::abs(final_clear.ambient_r - 1.0f) < 1e-3f &&
+          std::abs(final_clear.desaturate) < 1e-3f &&
+          std::abs(ecs->weather_state().wind_x) < 1e-3f,
+        "rapid overlapping weather transitions converge cleanly back to clear defaults");
+
+    // Verify fog_derby converges cleanly and dusk_floodlights clears fog_derby desaturate.
+    check(ecs->apply_weather_effect(StadiumWeatherKind::fog_derby, 1.0f, true),
+        "fog_derby weather activates cleanly");
+    for (int f = 0; f < 30; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    check(std::abs(ecs->active_environment_lighting().desaturate - 0.25f) < 1e-3f &&
+          std::abs(ecs->weather_state().wind_x - 6.0f) < 1e-3f,
+        "fog_derby reaches target mist desaturation and wind drift");
+    check(ecs->apply_weather_effect(StadiumWeatherKind::dusk_floodlights, 1.0f, true),
+        "fog_derby -> dusk_floodlights cross-fade begins");
+    for (int f = 0; f < 30; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    check(std::abs(ecs->active_environment_lighting().desaturate) < 1e-3f,
+        "dusk_floodlights resets leaked desaturate to 0 cleanly");
+}
+
 } // namespace
 
 int main() {
@@ -844,6 +946,7 @@ int main() {
         test_fx_scene_digest_determinism();
         test_emitter_intensity_scaling_and_defaults();
         test_pool_saturation_eviction_and_camera_trauma_bounds();
+        test_sprint12_wave_b_lighting_schedule_and_overlapping_crossfades();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

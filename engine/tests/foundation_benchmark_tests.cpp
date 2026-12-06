@@ -2103,7 +2103,7 @@ void test_sprint10_wave_d_30k_stress_benchmark() {
             const PresentationEcsEntitySummary pod_sum = rt->ecs().entity_summary(
                 "shaders/retro_scanlines_vignette.glsl", 0xABCDEFULL);
             check(pod_sum.custom_glsl_active &&
-                  pod_sum.weather_preset_id <= static_cast<std::uint8_t>(StadiumWeatherKind::night_championship),
+                  pod_sum.weather_preset_id <= static_cast<std::uint8_t>(StadiumWeatherKind::fog_derby),
                 "Sprint 10 Wave D POD entity_summary stays zero-alloc during 30k loop");
             rt->end_frame(60.0);
         }
@@ -2887,6 +2887,131 @@ void test_sprint12_wave_a_30k_saturation_benchmark() {
               << "\n";
 }
 
+void test_sprint12_wave_b_30k_weather_lighting_shader_matrix_benchmark() {
+    struct Sprint12BOutcome {
+        std::size_t allocs = 0u;
+        long long elapsed_us = 0;
+        std::uint64_t crossfades = 0u;
+        std::array<char, 17> digest_hex{};
+    };
+
+    const char* kShowcaseShaders[3] = {
+        "shaders/night_stadium_bloom.glsl",
+        "shaders/stadium_golden_hour.glsl",
+        "shaders/retro_scanlines_vignette.glsl"
+    };
+    const StadiumWeatherKind kWeatherCycle[5] = {
+        StadiumWeatherKind::clear,
+        StadiumWeatherKind::stadium_rain,
+        StadiumWeatherKind::dusk_sunset,
+        StadiumWeatherKind::night_championship,
+        StadiumWeatherKind::fog_derby
+    };
+
+    LightingSchedule sched{};
+    sched.enabled = true;
+    sched.count = 8u;
+    sched.keyframes[0] = LightingKeyframe{0u, 1.00f, 1.00f, 1.00f, 1.00f, 0.40f, 0.00f};
+    sched.keyframes[1] = LightingKeyframe{15u, 0.94f, 0.92f, 0.96f, 0.95f, 0.55f, 0.15f};
+    sched.keyframes[2] = LightingKeyframe{30u, 1.10f, 0.88f, 0.72f, 0.92f, 0.75f, 0.25f};
+    sched.keyframes[3] = LightingKeyframe{45u, 1.15f, 0.82f, 0.64f, 0.88f, 0.90f, 0.35f};
+    sched.keyframes[4] = LightingKeyframe{60u, 0.86f, 0.82f, 0.88f, 0.84f, 1.05f, 0.45f};
+    sched.keyframes[5] = LightingKeyframe{75u, 0.68f, 0.74f, 0.92f, 0.78f, 1.20f, 0.60f};
+    sched.keyframes[6] = LightingKeyframe{90u, 0.54f, 0.62f, 0.84f, 0.74f, 1.35f, 0.72f};
+    sched.keyframes[7] = LightingKeyframe{100u, 0.48f, 0.54f, 0.76f, 0.72f, 1.45f, 0.80f};
+
+    auto run_matrix_30k = [&]() -> Sprint12BOutcome {
+        ClassicFoundationHostConfig cfg{};
+        cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+        cfg.original_rules_locked = false;
+        cfg.supervisory_port.reset();
+        cfg.auto_poll_hot_reload_on_end_frame = false;
+
+        auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+        check(rt->initialize(cfg),
+            "ClassicHostFoundationRuntime initializes for Sprint 12 Wave B 30k stress");
+
+        auto st = std::make_unique<MatchRuntimeState>();
+        st->session.phase = FieldSessionPhase::player_control;
+        st->session.current.field.ball_x = 128u;
+        st->session.current.field.ball_y = 120u;
+        st->session.current.field.ball_owner = 10u;
+        st->session.current.clock.remaining = 180u;
+        MatchStepResult step{};
+
+        rt->ecs().set_lighting_schedule(sched, true);
+        (void)rt->ecs().apply_weather_effect(StadiumWeatherKind::night_championship, 0.90f, true);
+        for (int w = 0; w < 60; ++w) {
+            rt->begin_frame();
+            if (w == 30) {
+                (void)rt->ecs().apply_weather_effect(StadiumWeatherKind::clear, 0.90f, true);
+            }
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+            rt->end_frame(60.0);
+        }
+
+        std::uint64_t crossfades = 0u;
+        g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+        g_track_thread_heap_allocs = true;
+        const auto t0 = std::chrono::steady_clock::now();
+
+        for (std::uint64_t f = 1u; f <= 30000u; ++f) {
+            st->last_sequence = 300u + f;
+            st->session.current.clock.remaining =
+                static_cast<std::uint16_t>(180u - static_cast<std::uint16_t>(f % 181u));
+            rt->begin_frame();
+            if ((f % 12u) == 1u) {
+                const StadiumWeatherKind next_wk = kWeatherCycle[(f / 12u) % 5u];
+                (void)rt->ecs().apply_weather_effect(next_wk, 0.90f, true);
+                ++crossfades;
+            }
+            if ((f % 20u) == 1u) {
+                const float phase = static_cast<float>(f % 100u) / 100.0f;
+                rt->ecs().set_shader_tuning(
+                    ShaderUniformTuning{0.4f + phase * 1.2f, 0.1f + phase * 0.6f, -0.4f + phase * 0.8f},
+                    true);
+                rt->ecs().set_camera_override(
+                    1.0f + phase * 0.25f, -12.0f + phase * 24.0f, 8.0f - phase * 16.0f, true);
+            }
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+            const PresentationEcsEntitySummary pod_sum = rt->ecs().entity_summary(
+                kShowcaseShaders[f % 3u],
+                0xC0DE0000ULL + (f % 3u));
+            check(pod_sum.custom_glsl_active &&
+                  pod_sum.weather_preset_id <= static_cast<std::uint8_t>(StadiumWeatherKind::fog_derby),
+                "Sprint 12 Wave B 30k POD summary remains valid with zero allocs");
+            rt->end_frame(60.0);
+        }
+
+        const auto t1 = std::chrono::steady_clock::now();
+        g_track_thread_heap_allocs = false;
+
+        const SupervisoryTelemetrySnapshot snap = rt->current_telemetry_snapshot();
+        Sprint12BOutcome out{};
+        out.allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+        out.elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+        out.crossfades = crossfades;
+        out.digest_hex = snap.arena_telemetry.fx_scene_digest;
+
+        rt->shutdown();
+        return out;
+    };
+
+    const Sprint12BOutcome r1 = run_matrix_30k();
+    const Sprint12BOutcome r2 = run_matrix_30k();
+    check(r1.allocs == 0u && r2.allocs == 0u,
+        "Sprint 12 Wave B 30k weather/lighting/shader matrix performs strictly 0 heap allocations");
+    check(r1.crossfades == 2500u && r1.crossfades == r2.crossfades && r1.digest_hex == r2.digest_hex,
+        "Sprint 12 Wave B 30k weather/lighting/shader matrix reproduces bit-identical digests");
+
+    std::cout << "[BENCH_SPRINT12_B_30K] run1_us=" << r1.elapsed_us
+              << " run2_us=" << r2.elapsed_us
+              << " allocs=" << r1.allocs
+              << " crossfades=" << r1.crossfades
+              << " digest=" << r1.digest_hex.data()
+              << "\n";
+}
+
 } // namespace
 
 int main() {
@@ -2907,6 +3032,7 @@ int main() {
         test_sprint11_wave_c_multi_pack_rollback_30k_benchmark();
         test_sprint11_wave_d_30k_incremental_export_benchmark();
         test_sprint12_wave_a_30k_saturation_benchmark();
+        test_sprint12_wave_b_30k_weather_lighting_shader_matrix_benchmark();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";
