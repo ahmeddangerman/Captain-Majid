@@ -4507,6 +4507,145 @@ void test_sprint15_wave_c_hd2d_camera_morph_rpc_and_diff() {
     bridge.stop();
 }
 
+void test_sprint15_wave_d_presets_and_event_trace_parity() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    ecs->reset();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    check(backend->initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "Sprint 15 D backend initializes");
+    auto disp = std::make_unique<agy::BossEventRuleDispatcher>();
+    ClassicShaderPreset shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+
+    const std::string pack_json =
+        "{"
+        "\"schema_version\":1,"
+        "\"rules\":["
+        "  {\"id\":\"shot_diag\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"overdrive_aura\",\"cooldown_frames\":0,\"priority\":50,\"ambient_rig\":\"floodlight_night\",\"morph_frames\":10,\"shader_uniforms\":{\"bloom_boost\":1.2},\"hd2d_morph_frames\":8,\"hd2d_camera\":{\"pitch_tilt_deg\":28.0,\"horizon_fog_density\":0.45,\"ground_shadow_strength\":0.40}}"
+        "]"
+        "}";
+    auto rules = std::make_unique<std::array<agy::BossEventRule, agy::kMaxBossEventRules>>();
+    std::size_t rcount = 0u;
+    std::string perr;
+    check(agy::parse_boss_event_rules_json(pack_json, *rules, rcount, nullptr, nullptr, nullptr, nullptr, perr) &&
+          disp->set_rules(rules->data(), rcount),
+        "Sprint 15 D rule pack loaded");
+
+    SimPresentationEvent shot{};
+    shot.kind = SimPresentationEventKind::special_shot_launch;
+    shot.actor_id = 10u;
+    shot.intensity = 1.1f;
+    check(disp->evaluate_events(&shot, 1u, 10u, *ecs, kBallEntityId, true) == 1u,
+        "Sprint 15 D rule triggers ambient_rig, shader_morph, and hd2d_camera");
+
+    SupervisoryBridge bridge(0u, false);
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(disp.get());
+    check(bridge.start(), "Sprint 15 D bridge starts");
+
+    SupervisoryTelemetrySnapshot snap{};
+    snap.original_rules_locked = false;
+    snap.script_hooks = disp->telemetry();
+    snap.hd2d_camera = ecs->hd2d_camera();
+    snap.hd2d_camera_morph = ecs->hd2d_camera_morph_summary();
+    bridge.update_telemetry(snap);
+
+    // 1. get_event_trace rule_diagnostics parity with get_telemetry and get_ecs_entity_summary.
+    const ClassicJsonParseResult p_tel = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"get_telemetry\",\"params\":{}}"));
+    const ClassicJsonParseResult p_sum = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"get_ecs_entity_summary\",\"params\":{}}"));
+    const ClassicJsonParseResult p_tr = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"get_event_trace\",\"params\":{}}"));
+    const ClassicJsonValue* d_tel = p_tel.ok && p_tel.root.find("result") ? p_tel.root.find("result")->find("rule_diagnostics") : nullptr;
+    const ClassicJsonValue* d_sum = p_sum.ok && p_sum.root.find("result") ? p_sum.root.find("result")->find("rule_diagnostics") : nullptr;
+    const ClassicJsonValue* d_tr = p_tr.ok && p_tr.root.find("result") ? p_tr.root.find("result")->find("rule_diagnostics") : nullptr;
+    check(d_tel != nullptr && d_sum != nullptr && d_tr != nullptr &&
+          d_tr->find("ambient_rig_transitions")->int_value == 1 &&
+          d_tr->find("shader_morph_triggers")->int_value == 1 &&
+          d_tr->find("hd2d_camera_triggers")->int_value == 1 &&
+          d_tr->find("ambient_rig_transitions")->int_value == d_tel->find("ambient_rig_transitions")->int_value &&
+          d_tr->find("shader_morph_triggers")->int_value == d_sum->find("shader_morph_triggers")->int_value &&
+          d_tr->find("hd2d_camera_triggers")->int_value == d_tel->find("hd2d_camera_triggers")->int_value &&
+          d_tr->find("per_rule_fires") != nullptr,
+        "Sprint 15 D get_event_trace rule_diagnostics matches get_telemetry and get_ecs_entity_summary");
+
+    // 2. Classic Original lockout zeroes all three diagnostics counters in get_event_trace too + locks preset RPC.
+    bridge.set_original_rules_locked(true);
+    const ClassicJsonParseResult p_tr_orig = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"get_event_trace\",\"params\":{}}"));
+    const ClassicJsonValue* d_orig = p_tr_orig.ok && p_tr_orig.root.find("result") ? p_tr_orig.root.find("result")->find("rule_diagnostics") : nullptr;
+    check(d_orig != nullptr &&
+          d_orig->find("ambient_rig_transitions")->int_value == 0 &&
+          d_orig->find("shader_morph_triggers")->int_value == 0 &&
+          d_orig->find("hd2d_camera_triggers")->int_value == 0,
+        "Sprint 15 D Classic Original zeroes get_event_trace rule_diagnostics counters strictly");
+
+    const ClassicJsonParseResult p_lock = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"set_hd2d_camera\",\"params\":{\"preset\":\"hd2d_diorama\"}}"));
+    check(p_lock.ok && p_lock.root.find("error") != nullptr &&
+          p_lock.root.find("error")->find("code")->int_value == kJsonRpcOriginalLockedOut,
+        "Sprint 15 D Classic Original rejects set_hd2d_camera preset with -32001");
+    bridge.set_original_rules_locked(false);
+
+    // 3. Invalid preset names/types return -32602 atomically.
+    for (const char* bad_preset : {
+             "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"set_hd2d_camera\",\"params\":{\"preset\":\"fisheye_3d\"}}",
+             "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"set_hd2d_camera\",\"params\":{\"preset\":42}}",
+             "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"set_hd2d_camera\",\"params\":{\"dry_run\":true,\"preset\":\"bad\"}}"
+         }) {
+        const ClassicJsonParseResult p_bad = parse_classic_json(bridge.process_json_rpc_line(bad_preset));
+        check(p_bad.ok && p_bad.root.find("error") != nullptr &&
+              p_bad.root.find("error")->find("code")->int_value == kJsonRpcInvalidParams,
+            "Sprint 15 D unknown/non-string set_hd2d_camera preset returns -32602");
+    }
+
+    // 4. dry_run + live preset application (combined with explicit override + morph_frames).
+    const ClassicJsonParseResult p_dry = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"set_hd2d_camera\","
+        "\"params\":{\"dry_run\":true,\"preset\":\"hd2d_night_rain\",\"horizon_fog_density\":0.90,\"morph_frames\":15}}"));
+    const ClassicJsonValue* r_dry = p_dry.ok ? p_dry.root.find("result") : nullptr;
+    check(r_dry != nullptr &&
+          r_dry->find("dry_run")->bool_value == true &&
+          r_dry->find("preset")->string_value == "hd2d_night_rain" &&
+          r_dry->find("morph_frames")->int_value == 15 &&
+          std::abs(r_dry->find("hd2d_camera")->find("pitch_tilt_deg")->number_value - 24.0) < 1e-4 &&
+          std::abs(r_dry->find("hd2d_camera")->find("horizon_fog_density")->number_value - 0.90) < 1e-4 &&
+          bridge.drain_commands().empty(),
+        "Sprint 15 D dry_run preset + override validates without queueing commands");
+
+    const ClassicJsonParseResult p_live = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"set_hd2d_camera\","
+        "\"params\":{\"preset\":\"hd2d_duel_closeup\",\"ground_shadow_strength\":0.80,\"morph_frames\":12}}"));
+    check(p_live.ok && p_live.root.find("result")->find("accepted")->bool_value == true &&
+          p_live.root.find("result")->find("preset")->string_value == "hd2d_duel_closeup",
+        "Sprint 15 D live set_hd2d_camera preset accepted");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "Sprint 15 D preset command applied cleanly");
+    }
+    for (int f = 0; f < 12; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    check(!ecs->hd2d_camera_morph().active &&
+          std::abs(ecs->hd2d_camera().pitch_tilt_deg - 34.0f) < 1e-4f &&
+          std::abs(ecs->hd2d_camera().dof_strength - 0.85f) < 1e-4f &&
+          std::abs(ecs->hd2d_camera().ground_shadow_strength - 0.80f) < 1e-4f,
+        "Sprint 15 D preset morph settles bit-identically with explicit override");
+
+    const ClassicJsonParseResult p_flat = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"set_hd2d_camera\",\"params\":{\"preset\":\"classic_flat\"}}"));
+    check(p_flat.ok && p_flat.root.find("result")->find("accepted")->bool_value == true,
+        "Sprint 15 D classic_flat preset accepted");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "Sprint 15 D classic_flat applied");
+    }
+    check(!is_hd2d_camera_active(ecs->hd2d_camera()),
+        "Sprint 15 D classic_flat preset restores strictly 2D identity");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -4552,6 +4691,7 @@ int main() {
         test_sprint15_wave_a_hd2d_camera_scene_export_import_diff_roundtrip();
         test_sprint15_wave_b_hd2d_fog_shadow_and_zone_camera_rpc();
         test_sprint15_wave_c_hd2d_camera_morph_rpc_and_diff();
+        test_sprint15_wave_d_presets_and_event_trace_parity();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

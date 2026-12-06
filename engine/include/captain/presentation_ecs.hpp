@@ -156,6 +156,16 @@ inline constexpr float kHd2dMaxHorizonFogDensity = 1.0f;
 inline constexpr float kHd2dMinGroundShadowStrength = 0.0f;
 inline constexpr float kHd2dMaxGroundShadowStrength = 1.0f;
 
+enum class Hd2dCameraPresetId : std::uint8_t {
+    classic_flat = 0u,
+    hd2d_diorama = 1u,
+    hd2d_broadcast = 2u,
+    hd2d_duel_closeup = 3u,
+    hd2d_night_rain = 4u
+};
+
+inline constexpr std::size_t kHd2dCameraPresetCount = 5u;
+
 // Zero-alloc POD HD-2D perspective camera & tilt-shift DOF seam.
 // Default state (pitch_tilt_deg = 0.0f, dof_strength = 0.0f, fog/shadow = 0.0f) is strictly 2D identity.
 struct RenderPerspectiveCameraSpec {
@@ -167,6 +177,10 @@ struct RenderPerspectiveCameraSpec {
     float horizon_fog_density = 0.0f;    // [0..1]
     float ground_shadow_strength = 0.0f; // [0..1]
 };
+
+std::string_view hd2d_camera_preset_name(Hd2dCameraPresetId id) noexcept;
+bool parse_hd2d_camera_preset(std::string_view name, Hd2dCameraPresetId& out_id) noexcept;
+RenderPerspectiveCameraSpec make_hd2d_camera_preset(Hd2dCameraPresetId id) noexcept;
 
 inline bool is_hd2d_camera_active(const RenderPerspectiveCameraSpec& spec) noexcept {
     return spec.pitch_tilt_deg > 0.0001f ||
@@ -1040,5 +1054,8 @@ static_assert(std::is_trivially_copyable<Hd2dCameraMorphState>::value &&
 static_assert(std::is_trivially_copyable<Hd2dCameraMorphSummary>::value &&
                   sizeof(Hd2dCameraMorphSummary) <= 16u,
     "Hd2dCameraMorphSummary must remain trivially copyable and <= 16B");
+static_assert(std::is_trivially_copyable<Hd2dCameraPresetId>::value &&
+                  sizeof(Hd2dCameraPresetId) <= 1u,
+    "Hd2dCameraPresetId must remain a 1-byte trivially copyable enum");
 
 } // namespace captain

@@ -348,7 +348,8 @@ std::string serialize_script_hooks_telemetry(const agy::BossScriptHooksTelemetry
 
 std::string serialize_rule_diagnostics_telemetry(
     const agy::BossScriptHooksTelemetry& sh,
-    bool original_rules_locked) {
+    bool original_rules_locked,
+    bool include_per_rule_fires = false) {
     const std::uint64_t rule_fires = original_rules_locked ? 0ull : sh.total_rule_fires;
     const std::uint64_t suppressed = original_rules_locked ? 0ull : sh.suppressed_cooldown_count;
     const std::uint64_t preempts = original_rules_locked ? 0ull : sh.priority_preempt_count;
@@ -379,6 +380,17 @@ std::string serialize_rule_diagnostics_telemetry(
     out += ",\"ambient_rig_transitions\":" + std::to_string(rig_transitions);
     out += ",\"shader_morph_triggers\":" + std::to_string(morph_triggers);
     out += ",\"hd2d_camera_triggers\":" + std::to_string(hd2d_triggers);
+    if (include_per_rule_fires) {
+        out += ",\"per_rule_fires\":[";
+        const std::size_t rcnt = std::min<std::size_t>(sh.rules_loaded, agy::kMaxBossEventRules);
+        for (std::size_t r = 0u; r < rcnt; ++r) {
+            if (r > 0u) {
+                out.push_back(',');
+            }
+            out += std::to_string(original_rules_locked ? 0ull : sh.per_rule_fires[r]);
+        }
+        out += "]";
+    }
     out += "}";
     return out;
 }
@@ -2185,7 +2197,8 @@ std::string handle_set_hd2d_camera_rpc(
 
     bool has_field = false;
     for (const auto& kv : params.object_value) {
-        if (kv.first == "pitch_tilt_deg" ||
+        if (kv.first == "preset" ||
+            kv.first == "pitch_tilt_deg" ||
             kv.first == "fov_deg" ||
             kv.first == "camera_height" ||
             kv.first == "dof_focal_distance" ||
@@ -2198,11 +2211,22 @@ std::string handle_set_hd2d_camera_rpc(
         }
     }
     if (!has_field) {
-        return fail_hd2d("set_hd2d_camera requires at least one camera parameter");
+        return fail_hd2d("set_hd2d_camera requires preset or at least one camera parameter");
     }
 
+    bool has_preset = false;
+    Hd2dCameraPresetId preset_id = Hd2dCameraPresetId::classic_flat;
     RenderPerspectiveCameraSpec next =
         (external_ecs != nullptr) ? external_ecs->hd2d_camera() : latest_hd2d_camera;
+    if (const ClassicJsonValue* preset_val = params.find("preset")) {
+        if (preset_val->type != ClassicJsonType::string ||
+            !parse_hd2d_camera_preset(preset_val->string_value, preset_id)) {
+            return fail_hd2d(
+                "Unsupported set_hd2d_camera preset (expected classic_flat|hd2d_diorama|hd2d_broadcast|hd2d_duel_closeup|hd2d_night_rain)");
+        }
+        has_preset = true;
+        next = make_hd2d_camera_preset(preset_id);
+    }
     if (!read_float_opt(params, "pitch_tilt_deg", kHd2dMinPitchTiltDeg, kHd2dMaxPitchTiltDeg, next.pitch_tilt_deg) ||
         !read_float_opt(params, "fov_deg", kHd2dMinFovDeg, kHd2dMaxFovDeg, next.fov_deg) ||
         !read_float_opt(params, "camera_height", kHd2dMinCameraHeight, kHd2dMaxCameraHeight, next.camera_height) ||
@@ -2237,6 +2261,9 @@ std::string handle_set_hd2d_camera_rpc(
     const std::uint32_t morph_frames = static_cast<std::uint32_t>(morph_frames_u64);
 
     const std::string cam_json = serialize_hd2d_camera_spec(next, false);
+    const std::string preset_suffix = has_preset
+        ? (",\"preset\":" + json_escape(hd2d_camera_preset_name(preset_id)))
+        : std::string{};
     if (dry_run) {
         ++dry_run_passed_count;
         if (id_val == nullptr) {
@@ -2245,7 +2272,7 @@ std::string handle_set_hd2d_camera_rpc(
         return make_jsonrpc_result(
             id_val,
             "{\"ok\":true,\"accepted\":false,\"dry_run\":true,\"hd2d_camera\":" +
-                cam_json + ",\"morph_frames\":" + std::to_string(morph_frames) + "}");
+                cam_json + ",\"morph_frames\":" + std::to_string(morph_frames) + preset_suffix + "}");
     }
 
     if (morph_frames == 0u) {
@@ -2269,7 +2296,7 @@ std::string handle_set_hd2d_camera_rpc(
     return make_jsonrpc_result(
         id_val,
         "{\"accepted\":true,\"hd2d_camera\":" + cam_json +
-            ",\"morph_frames\":" + std::to_string(morph_frames) + "}");
+            ",\"morph_frames\":" + std::to_string(morph_frames) + preset_suffix + "}");
 }
 
 } // namespace
@@ -3367,28 +3394,9 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         res += ",\"returned_count\":" + std::to_string(returned_count);
         res += ",\"events\":" + events_json;
         res += ",\"script_hooks\":" + serialize_script_hooks_telemetry(sh);
-        const std::uint64_t diag_fires = original_rules_locked ? 0ull : sh.total_rule_fires;
-        const std::uint64_t diag_skips = original_rules_locked ? 0ull : sh.zone_filtered_skips;
-        const std::string_view diag_rule =
-            (!original_rules_locked && sh.last_fired_rule_id[0] != '\0')
-                ? std::string_view(sh.last_fired_rule_id.data())
-                : std::string_view("none");
-        res += ",\"rule_diagnostics\":{\"total_rule_fires\":" + std::to_string(diag_fires);
-        res += ",\"suppressed_cooldown_count\":" +
-            std::to_string(original_rules_locked ? 0ull : sh.suppressed_cooldown_count);
-        res += ",\"priority_preempt_count\":" +
-            std::to_string(original_rules_locked ? 0ull : sh.priority_preempt_count);
-        res += ",\"last_fired_rule_priority\":" +
-            std::to_string(original_rules_locked ? 0 : static_cast<int>(sh.last_fired_rule_priority));
-        res += ",\"zone_filtered_skips\":" + std::to_string(diag_skips);
-        res += ",\"last_fired_rule_id\":" + json_escape(diag_rule);
-        res += ",\"per_rule_fires\":[";
-        const std::size_t rcnt = std::min<std::size_t>(sh.rules_loaded, agy::kMaxBossEventRules);
-        for (std::size_t r = 0u; r < rcnt; ++r) {
-            if (r > 0u) res.push_back(',');
-            res += std::to_string(original_rules_locked ? 0ull : sh.per_rule_fires[r]);
-        }
-        res += "]}}";
+        res += ",\"rule_diagnostics\":" +
+            serialize_rule_diagnostics_telemetry(sh, original_rules_locked, true);
+        res += "}";
         return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
     }
 

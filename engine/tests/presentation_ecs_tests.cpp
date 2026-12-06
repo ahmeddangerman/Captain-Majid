@@ -1067,6 +1067,52 @@ void test_sprint14_wave_d_hd2d_camera_pod_seam_and_lockout() {
         "reset_hd2d_camera restores exact 2D identity and baseline digest");
 }
 
+void test_sprint15_wave_d_hd2d_presets_and_morph_pod_abi() {
+    const std::pair<const char*, Hd2dCameraPresetId> kCases[] = {
+        {"classic_flat", Hd2dCameraPresetId::classic_flat},
+        {"hd2d_diorama", Hd2dCameraPresetId::hd2d_diorama},
+        {"hd2d_broadcast", Hd2dCameraPresetId::hd2d_broadcast},
+        {"hd2d_duel_closeup", Hd2dCameraPresetId::hd2d_duel_closeup},
+        {"hd2d_night_rain", Hd2dCameraPresetId::hd2d_night_rain}
+    };
+    Hd2dCameraPresetId bad_id = Hd2dCameraPresetId::classic_flat;
+    check(!parse_hd2d_camera_preset("invalid_preset", bad_id),
+        "parse_hd2d_camera_preset rejects unknown names");
+
+    for (const auto& c : kCases) {
+        Hd2dCameraPresetId parsed = Hd2dCameraPresetId::classic_flat;
+        check(parse_hd2d_camera_preset(c.first, parsed) &&
+              parsed == c.second &&
+              hd2d_camera_preset_name(c.second) == c.first,
+            "HD-2D preset name/enum round-trip matches");
+        const RenderPerspectiveCameraSpec spec = make_hd2d_camera_preset(c.second);
+        if (c.second == Hd2dCameraPresetId::classic_flat) {
+            check(!is_hd2d_camera_active(spec) &&
+                  spec.pitch_tilt_deg == 0.0f &&
+                  spec.dof_strength == 0.0f &&
+                  spec.horizon_fog_density == 0.0f &&
+                  spec.ground_shadow_strength == 0.0f,
+                "classic_flat preset is strictly 2D identity");
+        } else {
+            check(is_hd2d_camera_active(spec),
+                "non-flat HD-2D camera preset is active and bounded");
+        }
+    }
+
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    ecs->set_hd2d_camera(make_hd2d_camera_preset(Hd2dCameraPresetId::hd2d_night_rain), true, 16u);
+    check(ecs->hd2d_camera_morph().active &&
+          ecs->entity_summary().hd2d_camera_morph.total_frames == 16u,
+        "Hd2dCameraMorphSummary exposed on entity_summary");
+    for (int i = 0; i < 16; ++i) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    check(!ecs->hd2d_camera_morph().active &&
+          ecs->hd2d_camera().horizon_fog_density == 0.78f &&
+          ecs->hd2d_camera().ground_shadow_strength == 0.60f,
+        "hd2d_night_rain preset morph settles bit-identically");
+}
+
 } // namespace
 
 int main() {
@@ -1087,6 +1133,7 @@ int main() {
         test_sprint12_wave_b_lighting_schedule_and_overlapping_crossfades();
         test_sprint14_wave_a_shader_morph_and_ambient_light_rig();
         test_sprint14_wave_d_hd2d_camera_pod_seam_and_lockout();
+        test_sprint15_wave_d_hd2d_presets_and_morph_pod_abi();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

@@ -1000,6 +1000,57 @@ AmbientLightRigPreset make_ambient_light_rig_preset(AmbientLightRigPresetId id) 
     return AmbientLightRigPreset{};
 }
 
+std::string_view hd2d_camera_preset_name(Hd2dCameraPresetId id) noexcept {
+    switch (id) {
+        case Hd2dCameraPresetId::classic_flat: return "classic_flat";
+        case Hd2dCameraPresetId::hd2d_diorama: return "hd2d_diorama";
+        case Hd2dCameraPresetId::hd2d_broadcast: return "hd2d_broadcast";
+        case Hd2dCameraPresetId::hd2d_duel_closeup: return "hd2d_duel_closeup";
+        case Hd2dCameraPresetId::hd2d_night_rain: return "hd2d_night_rain";
+    }
+    return "classic_flat";
+}
+
+bool parse_hd2d_camera_preset(std::string_view name, Hd2dCameraPresetId& out_id) noexcept {
+    if (name == "classic_flat") {
+        out_id = Hd2dCameraPresetId::classic_flat;
+        return true;
+    }
+    if (name == "hd2d_diorama") {
+        out_id = Hd2dCameraPresetId::hd2d_diorama;
+        return true;
+    }
+    if (name == "hd2d_broadcast") {
+        out_id = Hd2dCameraPresetId::hd2d_broadcast;
+        return true;
+    }
+    if (name == "hd2d_duel_closeup") {
+        out_id = Hd2dCameraPresetId::hd2d_duel_closeup;
+        return true;
+    }
+    if (name == "hd2d_night_rain") {
+        out_id = Hd2dCameraPresetId::hd2d_night_rain;
+        return true;
+    }
+    return false;
+}
+
+RenderPerspectiveCameraSpec make_hd2d_camera_preset(Hd2dCameraPresetId id) noexcept {
+    switch (id) {
+        case Hd2dCameraPresetId::classic_flat:
+            return RenderPerspectiveCameraSpec{};
+        case Hd2dCameraPresetId::hd2d_diorama:
+            return RenderPerspectiveCameraSpec{28.0f, 38.0f, 220.0f, 185.0f, 0.72f, 0.25f, 0.45f};
+        case Hd2dCameraPresetId::hd2d_broadcast:
+            return RenderPerspectiveCameraSpec{18.0f, 45.0f, 260.0f, 220.0f, 0.35f, 0.30f, 0.35f};
+        case Hd2dCameraPresetId::hd2d_duel_closeup:
+            return RenderPerspectiveCameraSpec{34.0f, 32.0f, 145.0f, 150.0f, 0.85f, 0.18f, 0.65f};
+        case Hd2dCameraPresetId::hd2d_night_rain:
+            return RenderPerspectiveCameraSpec{24.0f, 40.0f, 210.0f, 190.0f, 0.58f, 0.78f, 0.60f};
+    }
+    return RenderPerspectiveCameraSpec{};
+}
+
 AmbientLightRigPreset interpolate_ambient_light_rig(
     const AmbientLightRigPreset& from,
     const AmbientLightRigPreset& to,
