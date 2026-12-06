@@ -6829,4 +6829,205 @@ inline ClassicWidescreenDecorView build_classic_widescreen_decor_view(
     return out;
 }
 
+enum class ClassicPeriodBannerPhaseKind : std::uint8_t {
+    halftime = 0u,
+    extra_time_1 = 1u,
+    extra_time_2 = 2u,
+    pk_shootout = 3u,
+    full_time = 4u
+};
+
+struct ClassicPeriodBannerStatRow {
+    std::wstring label{};
+    std::wstring display_left_value{};
+    std::wstring display_right_value{};
+    std::uint8_t display_left_pct{50u};
+};
+
+struct ClassicPeriodBannerFooterPill {
+    std::wstring label{};
+    std::wstring keycap{};
+    std::wstring full_text{};
+    bool primary{false};
+};
+
+struct ClassicPeriodBannerDecorInput {
+    ClassicPeriodBannerPhaseKind phase_kind{ClassicPeriodBannerPhaseKind::halftime};
+    bool suppress_extras_on_original_render_check{false};
+    bool preview_sample_stats{false};
+    std::uint8_t home_goals{0u};
+    std::uint8_t away_goals{0u};
+    std::uint8_t stage0{0u};
+    ClassicTeamStats home_stats{};
+    ClassicTeamStats away_stats{};
+    std::uint16_t home_avg_stamina{780u};
+    std::uint16_t away_avg_stamina{740u};
+    std::uint16_t home_set_pieces{0u};
+    std::uint16_t away_set_pieces{0u};
+    const ClassicSpritePackRenderer* sprite_pack{nullptr};
+    ClassicLanguage language{ClassicLanguage::english};
+};
+
+struct ClassicPeriodBannerDecorView {
+    bool right_to_left{false};
+    bool active_edge_on_right{false};
+    std::uint8_t active_edge_thickness_px{3u};
+    bool show_extras{true};
+    ClassicPeriodBannerPhaseKind phase_kind{ClassicPeriodBannerPhaseKind::halftime};
+    ClassicRgbaColor accent_color{96u, 214u, 152u, 255u};
+    ClassicTeamKit home_kit{};
+    ClassicTeamKit away_kit{};
+    ClassicTeamKit display_left_kit{};
+    ClassicTeamKit display_right_kit{};
+    std::wstring period_badge{};
+    std::wstring display_left_team{};
+    std::wstring display_right_team{};
+    std::wstring score_banner_text{};
+    std::array<ClassicPeriodBannerStatRow, 5> stat_rows{};
+    std::array<ClassicPeriodBannerFooterPill, 3> footer_pills{};
+};
+
+inline ClassicPeriodBannerDecorView build_classic_period_banner_decor_view(
+    const ClassicPeriodBannerDecorInput& input) {
+    ClassicPeriodBannerDecorView out{};
+    const ClassicLanguage lang = input.language;
+    const bool rtl = is_classic_rtl(lang);
+    const std::uint8_t stg0 = std::min<std::uint8_t>(input.stage0, 33u);
+
+    out.right_to_left = rtl;
+    out.active_edge_on_right = rtl;
+    out.active_edge_thickness_px = 3u;
+    out.show_extras = !input.suppress_extras_on_original_render_check;
+    out.phase_kind = input.phase_kind;
+
+    switch (input.phase_kind) {
+    case ClassicPeriodBannerPhaseKind::extra_time_1:
+        out.accent_color = ClassicRgbaColor{250u, 206u, 95u, 255u};
+        out.period_badge = std::wstring(classic_cutin_pick(
+            lang, L"EXTRA TIME 1", L"\u0627\u0644\u0625\u0636\u0627\u0641\u064A 1", L"\u5EF6\u9577\u524D\u534A"));
+        break;
+    case ClassicPeriodBannerPhaseKind::extra_time_2:
+        out.accent_color = ClassicRgbaColor{250u, 206u, 95u, 255u};
+        out.period_badge = std::wstring(classic_cutin_pick(
+            lang, L"EXTRA TIME 2", L"\u0627\u0644\u0625\u0636\u0627\u0641\u064A 2", L"\u5EF6\u9577\u5F8C\u534A"));
+        break;
+    case ClassicPeriodBannerPhaseKind::pk_shootout:
+        out.accent_color = ClassicRgbaColor{242u, 102u, 96u, 255u};
+        out.period_badge = std::wstring(classic_cutin_pick(
+            lang, L"PK SHOOTOUT", L"\u0631\u0643\u0644\u0627\u062A \u0627\u0644\u062A\u0631\u062C\u064A\u062D", L"PK\u6226"));
+        break;
+    case ClassicPeriodBannerPhaseKind::full_time:
+        out.accent_color = ClassicRgbaColor{242u, 102u, 96u, 255u};
+        out.period_badge = std::wstring(classic_cutin_pick(
+            lang, L"FULL TIME", L"\u0646\u0647\u0627\u064A\u0629 \u0627\u0644\u0645\u0628\u0627\u0631\u0627\u0629", L"\u8A66\u5408\u7D42\u4E86"));
+        break;
+    case ClassicPeriodBannerPhaseKind::halftime:
+    default:
+        out.accent_color = ClassicRgbaColor{96u, 214u, 152u, 255u};
+        out.period_badge = std::wstring(classic_cutin_pick(
+            lang, L"HALFTIME", L"\u0646\u0647\u0627\u064A\u0629 \u0627\u0644\u0634\u0648\u0637", L"\u30CF\u30FC\u30D5\u30BF\u30A4\u30E0"));
+        break;
+    }
+
+    const std::uint8_t away_id = static_cast<std::uint8_t>(
+        (static_cast<unsigned>(stg0) + 3u) % classic_team_kit_count);
+    out.home_kit = input.sprite_pack
+        ? input.sprite_pack->team_kit(0u, false)
+        : default_team_kit(0u, false);
+    out.away_kit = input.sprite_pack
+        ? input.sprite_pack->team_kit(away_id, away_id == 0u)
+        : default_team_kit(away_id, away_id == 0u);
+    out.display_left_kit = rtl ? out.away_kit : out.home_kit;
+    out.display_right_kit = rtl ? out.home_kit : out.away_kit;
+
+    const std::wstring home_name(classic_cutin_pick(
+        lang, L"Nankatsu", L"\u0627\u0644\u0645\u062C\u062F", L"\u5357\u845B"));
+    const std::wstring away_name(classic_cutin_pick(
+        lang, L"Rival", L"\u0627\u0644\u062E\u0635\u0645", L"\u5BFE\u6226\u6821"));
+    out.display_left_team = rtl ? away_name : home_name;
+    out.display_right_team = rtl ? home_name : away_name;
+
+    auto wrap_bidi = [rtl](std::wstring_view raw) -> std::wstring {
+        if (!rtl) {
+            return std::wstring(raw);
+        }
+        return L"\u202A" + std::wstring(raw) + L"\u202C";
+    };
+
+    const std::wstring score_raw = rtl
+        ? (std::to_wstring(input.away_goals) + L" : " + std::to_wstring(input.home_goals))
+        : (std::to_wstring(input.home_goals) + L" : " + std::to_wstring(input.away_goals));
+    out.score_banner_text = wrap_bidi(score_raw);
+
+    const bool sample = input.preview_sample_stats &&
+        input.home_stats.shots_on_target == 0u &&
+        input.away_stats.shots_on_target == 0u &&
+        input.home_stats.interceptions == 0u &&
+        input.away_stats.interceptions == 0u;
+    const unsigned h_sot = sample ? 5u : input.home_stats.shots_on_target;
+    const unsigned a_sot = sample ? 3u : input.away_stats.shots_on_target;
+    const unsigned h_duels = sample ? 7u : (input.home_stats.interceptions + input.home_stats.keeper_saves);
+    const unsigned a_duels = sample ? 4u : (input.away_stats.interceptions + input.away_stats.keeper_saves);
+    const unsigned h_spec = sample ? 2u : input.home_stats.special_moves;
+    const unsigned a_spec = sample ? 1u : input.away_stats.special_moves;
+    const unsigned h_stam = sample ? 84u : std::min<unsigned>(100u, (static_cast<unsigned>(input.home_avg_stamina) * 100u) / 999u);
+    const unsigned a_stam = sample ? 79u : std::min<unsigned>(100u, (static_cast<unsigned>(input.away_avg_stamina) * 100u) / 999u);
+    const unsigned h_set = sample ? 2u : input.home_set_pieces;
+    const unsigned a_set = sample ? 1u : input.away_set_pieces;
+
+    auto make_row = [&](std::wstring lbl, unsigned hv, unsigned av, bool is_pct) {
+        ClassicPeriodBannerStatRow r{};
+        r.label = std::move(lbl);
+        const std::wstring hs = std::to_wstring(hv) + (is_pct ? L"%" : L"");
+        const std::wstring as = std::to_wstring(av) + (is_pct ? L"%" : L"");
+        r.display_left_value = wrap_bidi(rtl ? as : hs);
+        r.display_right_value = wrap_bidi(rtl ? hs : as);
+        const unsigned tot = hv + av;
+        const std::uint8_t home_pct = (tot > 0u)
+            ? static_cast<std::uint8_t>(std::clamp<unsigned>((hv * 100u + tot / 2u) / tot, 12u, 88u))
+            : 50u;
+        r.display_left_pct = rtl ? static_cast<std::uint8_t>(100u - home_pct) : home_pct;
+        return r;
+    };
+
+    out.stat_rows = {{
+        make_row(std::wstring(classic_cutin_pick(
+                     lang, L"Shots on Target", L"\u062A\u0633\u062F\u064A\u062F\u0627\u062A \u0639\u0644\u0649 \u0627\u0644\u0645\u0631\u0645\u0649", L"\u67A0\u5185\u30B7\u30E5\u30FC\u30C8")),
+                 h_sot, a_sot, false),
+        make_row(std::wstring(classic_cutin_pick(
+                     lang, L"Duels Won", L"\u0645\u0648\u0627\u062C\u0647\u0627\u062A \u0646\u0627\u062C\u062D\u0629", L"\u7AF6\u308A\u5408\u3044\u52DD\u5229")),
+                 h_duels, a_duels, false),
+        make_row(std::wstring(classic_cutin_pick(
+                     lang, L"Specials Used", L"\u0645\u0647\u0627\u0631\u0627\u062A \u062E\u0627\u0635\u0629", L"\u5FC5\u6BBA\u6280\u4F7F\u7528")),
+                 h_spec, a_spec, false),
+        make_row(std::wstring(classic_cutin_pick(
+                     lang, L"Avg Team Stamina", L"\u0645\u062A\u0648\u0633\u0637 \u0627\u0644\u0644\u064A\u0627\u0642\u0629", L"\u5E73\u5747\u30AC\u30C3\u30C4")),
+                 h_stam, a_stam, true),
+        make_row(std::wstring(classic_cutin_pick(
+                     lang, L"Corners / Fouls", L"\u0631\u0643\u0646\u064A\u0627\u062A / \u0623\u062E\u0637\u0627\u0621", L"\u30B3\u30FC\u30CA\u30FC\u30FB\u53CD\u5247")),
+                 h_set, a_set, false),
+    }};
+
+    auto make_fp = [&](std::wstring lbl, std::wstring key, bool primary) {
+        ClassicPeriodBannerFooterPill p{};
+        p.label = std::move(lbl);
+        p.keycap = wrap_bidi(L"[" + key + L"]");
+        p.full_text = p.label + L" " + p.keycap;
+        p.primary = primary;
+        return p;
+    };
+    const std::array<ClassicPeriodBannerFooterPill, 3> logical{
+        make_fp(std::wstring(classic_cutin_pick(
+            lang, L"Continue", L"\u0645\u062A\u0627\u0628\u0639\u0629", L"\u7D9A\u3051\u308B")), L"Enter", true),
+        make_fp(std::wstring(classic_cutin_pick(
+            lang, L"Tactics / Subs", L"\u0627\u0644\u062E\u0637\u0637 / \u0627\u0644\u062A\u0628\u062F\u064A\u0644", L"\u4F5C\u6226\u30FB\u4EA4\u4EE3")), L"T", false),
+        make_fp(std::wstring(classic_cutin_pick(
+            lang, L"Replay", L"\u0627\u0644\u0625\u0639\u0627\u062F\u0629", L"\u30EA\u30D7\u30EC\u30A4")), L"F11", false),
+    };
+    for (std::size_t col = 0u; col < 3u; ++col) {
+        out.footer_pills[col] = logical[rtl ? (2u - col) : col];
+    }
+    return out;
+}
+
 } // namespace captain

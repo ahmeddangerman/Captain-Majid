@@ -4028,6 +4028,91 @@ void check_sprint11_wave_c_side_rail_and_gl33(
         gl_ctx.reset();
     }
 }
+
+void check_sprint11_wave_d_period_stats_and_gl33(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+    Options wd_opts=options;
+    wd_opts.difficulty="story";
+    wd_opts.mod_pack=kit_dir;
+
+    // 1. AR(RTL) Halftime Whistle + Match Stats Comparison & 3-Pill Footer.
+    {
+        auto m=std::make_unique<Match>();
+        load(*m,wd_opts);
+        m->language=ClassicLanguage::arabic;
+        m->extras.set_preview_period_banner(true);
+        m->stats.teams[0].shots=7u;
+        m->stats.teams[0].shots_on_target=5u;
+        m->stats.teams[1].shots=3u;
+        m->stats.teams[1].shots_on_target=2u;
+        present(renderer,960,*m,false,{},false);
+        const auto wlay=compute_classic_whistle_banner_layout(359,144,575,true);
+        // Right 3px gold edge strip on Whistle Card (x=906..909) & lower Stats panel (y=345..475).
+        require(any_pixel_color(surface,wlay.card.right()-5,wlay.card.y+8,wlay.card.right(),wlay.card.bottom()-8,gold),
+                "Sprint 11 Wave D AR Whistle Card missing right 3px gold edge strip");
+        require(any_pixel_color(surface,wlay.card.right()-5,346,wlay.card.right(),475,gold),
+                "Sprint 11 Wave D AR Period Stats panel missing right 3px gold edge strip");
+        // Proportional comparison bar (home blue / away red) in stats panel.
+        require(any_pixel_color(surface,400,350,880,445,home) &&
+                any_pixel_color(surface,400,350,880,445,away),
+                "Sprint 11 Wave D AR Period Stats panel missing dual comparison bars");
+        // RTL Continue [Enter] primary pill sits on right col=2 (x=725..900, y=455..480).
+        require(any_pixel_color(surface,725,455,900,480,SDL_Color{24,78,62,255}),
+                "Sprint 11 Wave D AR Period Stats panel missing RTL Continue footer pill");
+    }
+
+    // 2. Original --render-check mode cleanly suppresses the extra Period Stats footer.
+    {
+        Options o_opts=options;
+        o_opts.difficulty="original";
+        auto m=std::make_unique<Match>();
+        load(*m,o_opts);
+        m->language=ClassicLanguage::english;
+        m->extras.set_render_check_active(true);
+        m->extras.set_preview_period_banner(true);
+        present(renderer,960,*m,false,{},false);
+        require(!any_pixel_color(surface,50,455,220,480,SDL_Color{24,78,62,255}),
+                "Sprint 11 Wave D leaked Rebirth Period Stats footer on Original render_check");
+    }
+
+    // 3. Live OpenGL 3.3 Core Showcase JA Halftime Briefing + Match Stats Summary + 3-Pill Footer.
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=wd_opts;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        gl_opts.language=ClassicLanguage::japanese;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->extras.set_render_check_active(true);
+        gm->extras.set_preview_period_banner(true);
+        gm->extras.set_preview_match_stats(true);
+
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+
+        // JA pitch x=26, y=144, w=575, h=345 -> bx=42, by=154 -> left 3px gold edge strip x=43..45.
+        require(any_pixel_color(surface,42,160,47,470,gold),
+                "Sprint 11 Wave D GL33 JA Halftime Stats card missing left 3px gold edge strip");
+        // Primary Continue [Enter] pill on left col=0 at x=54..220, y=450..478.
+        require(any_pixel_color(surface,54,450,220,478,SDL_Color{24,78,62,255}),
+                "Sprint 11 Wave D GL33 JA Halftime Stats card missing Continue footer pill");
+
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 11 Wave D GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave D Sprint 11 Halftime / Period Stats Summary & Footer active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 11 Wave D shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -4142,6 +4227,7 @@ int main(int argc,char** argv) {
         check_sprint11_wave_a_campaign_bracket_and_radar_gl33(renderer.get(),surface.get(),options);
         check_sprint11_wave_b_codex_drawer_and_gl33(renderer.get(),surface.get(),options);
         check_sprint11_wave_c_side_rail_and_gl33(renderer.get(),surface.get(),options);
+        check_sprint11_wave_d_period_stats_and_gl33(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

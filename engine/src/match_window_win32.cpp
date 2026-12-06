@@ -4054,9 +4054,32 @@ void render_halftime_briefing_overlay(HDC dc,const App& app,const MatchRuntimeSt
  const UINT centered=DT_TOP|DT_CENTER|reading;
  const UINT wrapped=aligned|DT_WORDBREAK;
 
+ ClassicPeriodBannerDecorInput pin{};
+ pin.phase_kind=ClassicPeriodBannerPhaseKind::halftime;
+ pin.suppress_extras_on_original_render_check=
+  app.extras.render_check_active() &&
+  app.extras.difficulty().id==agy::DifficultyProfileId::original;
+ pin.preview_sample_stats=preview_ht;
+ pin.home_goals=state.session.score ? state.session.score->left_goals : app.classic_flow.home_goals;
+ pin.away_goals=state.session.score ? state.session.score->right_goals : app.classic_flow.away_goals;
+ pin.stage0=app.classic_flow.original.stage<34u ? app.classic_flow.original.stage : std::uint8_t{0};
+ pin.home_stats=app.classic_stats.teams[0];
+ pin.away_stats=app.classic_stats.teams[1];
+ compute_classic_team_avg_stamina(state,pin.home_avg_stamina,pin.away_avg_stamina);
+ pin.home_set_pieces=(app.classic_stats.teams[0].shots>app.classic_stats.teams[0].shots_on_target)
+  ? static_cast<std::uint16_t>(app.classic_stats.teams[0].shots-app.classic_stats.teams[0].shots_on_target)
+  : std::uint16_t{0};
+ pin.away_set_pieces=(app.classic_stats.teams[1].shots>app.classic_stats.teams[1].shots_on_target)
+  ? static_cast<std::uint16_t>(app.classic_stats.teams[1].shots-app.classic_stats.teams[1].shots_on_target)
+  : std::uint16_t{0};
+ pin.sprite_pack=app.sprite_renderer ? &*app.sprite_renderer : nullptr;
+ pin.language=language;
+ const auto pview=build_classic_period_banner_decor_view(pin);
+
  fill(dc,box_x,box_y,box_w,box_h,ink);
  outline(dc,box_x,box_y,box_w,box_h,gold,2);
  outline(dc,box_x+3,box_y+3,box_w-6,box_h-6,RGB(78,128,148),1);
+ fill(dc,pview.active_edge_on_right ? (box_x+box_w-6) : (box_x+3),box_y+4,3,std::max(8,box_h-8),gold);
 
  const auto ht=app.extras.build_halftime_briefing_view(
   state,app.classic_flow,language,app.mod_manager.name_overrides(language),preview_ht);
@@ -4098,13 +4121,29 @@ void render_halftime_briefing_overlay(HDC dc,const App& app,const MatchRuntimeSt
  label(dc,ht.fatigue_alert_line,box_x+22,body_y+5,box_w-44,18,13,alert_fg,true,centered,true);
  body_y+=34;
 
- const auto hint=is_classic_tactics_active(app)
-  ? std::wstring(classic_pick(language,
-     L"Adjust formation, positions, or subs in the tactics panel, then select Continue.",
-     L"عدّل الخطة أو المراكز أو التبديلات في لوحة التكتيك، ثم اختر متابعة.",
-     L"右の戦術パネルでフォーメーション・配置・交代を設定し、「続ける」で再開します。"))
-  : ht.coach_hint;
- label(dc,hint,box_x+16,body_y,box_w-32,36,14,RGB(197,220,206),false,wrapped,true);
+ if(pview.show_extras) {
+  constexpr int fgap=8;
+  const int fy=box_y+box_h-30,fw=box_w-28,fh=22;
+  const int pw=(fw-fgap*2)/3;
+  for(std::size_t col=0u;col<3u;++col) {
+   const auto& fp=pview.footer_pills[col];
+   const int px_f=box_x+14+static_cast<int>(col)*(pw+fgap);
+   const COLORREF fbg=fp.primary ? RGB(24,78,62) : RGB(18,40,56);
+   const COLORREF fbd=fp.primary ? gold : RGB(76,122,148);
+   fill(dc,px_f,fy,pw,fh,fbg);
+   outline(dc,px_f,fy,pw,fh,fbd,1);
+   if(fp.primary)fill(dc,rtl ? (px_f+pw-3) : px_f,fy,3,fh,gold);
+   label(dc,fp.full_text,px_f+4,fy+3,pw-8,fh-6,11,fp.primary ? gold : paper,fp.primary,centered,true);
+  }
+ } else {
+  const auto hint=is_classic_tactics_active(app)
+   ? std::wstring(classic_pick(language,
+      L"Adjust formation, positions, or subs in the tactics panel, then select Continue.",
+      L"عدّل الخطة أو المراكز أو التبديلات في لوحة التكتيك، ثم اختر متابعة.",
+      L"右の戦術パネルでフォーメーション・配置・交代を設定し、「続ける」で再開します。"))
+   : ht.coach_hint;
+  label(dc,hint,box_x+16,body_y,box_w-32,36,14,RGB(197,220,206),false,wrapped,true);
+ }
 }
 enum class ClassicWin32RenderLayer : std::uint8_t {
  all = 0,
@@ -4334,6 +4373,7 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
      !app.extras.replay_theater().active() &&
      !app.extras.settings_card().active() &&
      !app.extras.keybind_help().active() &&
+     !app.extras.preview_period_banner() &&
      !is_classic_result_overlay_active(app,state)) {
    render_classic_radar_minimap(dc,app,state,language,pitch_left);
   }
@@ -4690,23 +4730,56 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
    const auto wkind=pbanner.is_shootout ? ClassicWhistleBannerKind::shootout
     : (pbanner.is_full_time ? ClassicWhistleBannerKind::full_time
        : (pbanner.is_extra_time ? ClassicWhistleBannerKind::extra_time : ClassicWhistleBannerKind::halftime));
+   const auto pkind=pbanner.is_shootout ? ClassicPeriodBannerPhaseKind::pk_shootout
+    : (pbanner.is_full_time ? ClassicPeriodBannerPhaseKind::full_time
+       : (pbanner.is_extra_time
+          ? (classic_period_number(state,app.classic_flow)>=4u ? ClassicPeriodBannerPhaseKind::extra_time_2 : ClassicPeriodBannerPhaseKind::extra_time_1)
+          : ClassicPeriodBannerPhaseKind::halftime));
+   ClassicPeriodBannerDecorInput pin{};
+   pin.phase_kind=pkind;
+   pin.suppress_extras_on_original_render_check=
+    app.extras.render_check_active() &&
+    app.extras.difficulty().id==agy::DifficultyProfileId::original;
+   pin.preview_sample_stats=app.extras.preview_period_banner();
+   pin.home_goals=state.session.score ? state.session.score->left_goals : app.classic_flow.home_goals;
+   pin.away_goals=state.session.score ? state.session.score->right_goals : app.classic_flow.away_goals;
+   pin.stage0=app.classic_flow.original.stage<34u ? app.classic_flow.original.stage : std::uint8_t{0};
+   pin.home_stats=app.classic_stats.teams[0];
+   pin.away_stats=app.classic_stats.teams[1];
+   compute_classic_team_avg_stamina(state,pin.home_avg_stamina,pin.away_avg_stamina);
+   pin.home_set_pieces=(app.classic_stats.teams[0].shots>app.classic_stats.teams[0].shots_on_target)
+    ? static_cast<std::uint16_t>(app.classic_stats.teams[0].shots-app.classic_stats.teams[0].shots_on_target)
+    : std::uint16_t{0};
+   pin.away_set_pieces=(app.classic_stats.teams[1].shots>app.classic_stats.teams[1].shots_on_target)
+    ? static_cast<std::uint16_t>(app.classic_stats.teams[1].shots-app.classic_stats.teams[1].shots_on_target)
+    : std::uint16_t{0};
+   pin.sprite_pack=app.sprite_renderer ? &*app.sprite_renderer : nullptr;
+   pin.language=language;
+   const auto pview=build_classic_period_banner_decor_view(pin);
    const auto wlay=compute_classic_whistle_banner_layout(pitch_left,pitch_y,pitch_w,rtl);
-   const auto wbadge=localized_whistle_banner_badge(wkind,language);
-   const COLORREF acc_col=(wkind==ClassicWhistleBannerKind::full_time || wkind==ClassicWhistleBannerKind::shootout)
-    ? RGB(242,102,96) : (wkind==ClassicWhistleBannerKind::extra_time ? gold : RGB(96,214,152));
+   const COLORREF acc_col=RGB(pview.accent_color.r,pview.accent_color.g,pview.accent_color.b);
    const COLORREF pill_bg=(wkind==ClassicWhistleBannerKind::full_time || wkind==ClassicWhistleBannerKind::shootout)
     ? RGB(108,28,36) : (wkind==ClassicWhistleBannerKind::extra_time ? RGB(78,56,18) : RGB(20,74,54));
    fill(dc,wlay.card.x,wlay.card.y,wlay.card.w,wlay.card.h,ink);
    outline(dc,wlay.card.x,wlay.card.y,wlay.card.w,wlay.card.h,gold,3);
    outline(dc,wlay.card.x+4,wlay.card.y+4,wlay.card.w-8,wlay.card.h-8,paper,1);
    fill(dc,wlay.accent_stripe.x,wlay.accent_stripe.y,wlay.accent_stripe.w,wlay.accent_stripe.h,acc_col);
+   fill(dc,pview.active_edge_on_right ? (wlay.card.right()-6) : (wlay.card.x+3),
+        wlay.card.y+4,3,std::max(8,wlay.card.h-8),gold);
    label(dc,pbanner.period_title,wlay.title_rect.x,wlay.title_rect.y,wlay.title_rect.w,wlay.title_rect.h,18,gold,true,aligned,true);
    fill(dc,wlay.whistle_pill.x,wlay.whistle_pill.y,wlay.whistle_pill.w,wlay.whistle_pill.h,pill_bg);
    outline(dc,wlay.whistle_pill.x,wlay.whistle_pill.y,wlay.whistle_pill.w,wlay.whistle_pill.h,acc_col,1);
-   label(dc,wbadge,wlay.whistle_pill.x+4,wlay.whistle_pill.y+3,wlay.whistle_pill.w-8,wlay.whistle_pill.h-6,11,paper,true,centered,true);
+   label(dc,pview.period_badge,wlay.whistle_pill.x+4,wlay.whistle_pill.y+3,wlay.whistle_pill.w-8,wlay.whistle_pill.h-6,11,paper,true,centered,true);
+   auto draw_crest_kit=[&](int kx,int ky,const ClassicTeamKit& kit) {
+    fill(dc,kx,ky,11,14,RGB(kit.jersey_primary.r,kit.jersey_primary.g,kit.jersey_primary.b));
+    fill(dc,kx+11,ky,6,14,RGB(kit.jersey_secondary.r,kit.jersey_secondary.g,kit.jersey_secondary.b));
+    outline(dc,kx,ky,17,14,paper,1);
+   };
+   draw_crest_kit(wlay.score_plaque.x-25,wlay.score_plaque.y+7,pview.display_left_kit);
+   draw_crest_kit(wlay.score_plaque.right()+8,wlay.score_plaque.y+7,pview.display_right_kit);
    fill(dc,wlay.score_plaque.x,wlay.score_plaque.y,wlay.score_plaque.w,wlay.score_plaque.h,RGB(18,44,60));
    outline(dc,wlay.score_plaque.x,wlay.score_plaque.y,wlay.score_plaque.w,wlay.score_plaque.h,acc_col,1);
-   label(dc,pbanner.score_line,wlay.score_plaque.x+4,wlay.score_plaque.y+4,wlay.score_plaque.w-8,wlay.score_plaque.h-8,19,paper,true,centered,true);
+   label(dc,pview.score_banner_text,wlay.score_plaque.x+4,wlay.score_plaque.y+4,wlay.score_plaque.w-8,wlay.score_plaque.h-8,19,paper,true,centered,true);
 
    const std::uint8_t wh_hg=state.session.score ? state.session.score->left_goals : app.classic_flow.home_goals;
    const std::uint8_t wh_ag=state.session.score ? state.session.score->right_goals : app.classic_flow.away_goals;
@@ -4736,6 +4809,45 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
     }
    }
    label(dc,pbanner.continue_hint,wlay.hint_rect.x,wlay.hint_rect.y,wlay.hint_rect.w,wlay.hint_rect.h,13,gold,true,centered,true);
+
+   if(pview.show_extras) {
+    const int sp_y=wlay.card.bottom()+6;
+    const int sp_h=std::max(146,pitch_y+pitch_h-10-sp_y);
+    fill(dc,wlay.card.x,sp_y,wlay.card.w,sp_h,ink);
+    outline(dc,wlay.card.x,sp_y,wlay.card.w,sp_h,gold,2);
+    fill(dc,pview.active_edge_on_right ? (wlay.card.right()-5) : (wlay.card.x+2),sp_y+3,3,std::max(8,sp_h-6),gold);
+
+    const int sx=wlay.card.x+18,sw=wlay.card.w-36;
+    constexpr int val_w=64;
+    const int mid_x=sx+val_w+8,mid_w=std::max(120,sw-val_w*2-16);
+    const COLORREF l_col=rtl ? away : home;
+    const COLORREF r_col=rtl ? home : away;
+    const int row_step=std::min(44,std::max(20,(sp_h-38)/5));
+    for(std::size_t ri=0u;ri<5u;++ri) {
+     const auto& sr=pview.stat_rows[ri];
+     const int ry=sp_y+8+static_cast<int>(ri)*row_step;
+     label(dc,sr.display_left_value,sx,ry,val_w,16,12,paper,true,centered,true);
+     label(dc,sr.label,mid_x,ry,mid_w,15,11,RGB(196,222,212),false,centered,true);
+     label(dc,sr.display_right_value,sx+sw-val_w,ry,val_w,16,12,paper,true,centered,true);
+     const int by_bar=ry+16,bh_bar=5;
+     const int lw=(sw*static_cast<int>(sr.display_left_pct))/100;
+     fill(dc,sx,by_bar,lw,bh_bar,l_col);
+     fill(dc,sx+lw,by_bar,sw-lw,bh_bar,r_col);
+     fill(dc,sx+sw/2-1,by_bar-1,2,bh_bar+2,gold);
+    }
+    constexpr int fgap=8;
+    const int fy=sp_y+sp_h-28,fh=22,pw=(sw-fgap*2)/3;
+    for(std::size_t col=0u;col<3u;++col) {
+     const auto& fp=pview.footer_pills[col];
+     const int px_f=sx+static_cast<int>(col)*(pw+fgap);
+     const COLORREF fbg=fp.primary ? RGB(24,78,62) : RGB(18,40,56);
+     const COLORREF fbd=fp.primary ? gold : RGB(76,122,148);
+     fill(dc,px_f,fy,pw,fh,fbg);
+     outline(dc,px_f,fy,pw,fh,fbd,1);
+     if(fp.primary)fill(dc,rtl ? (px_f+pw-3) : px_f,fy,3,fh,gold);
+     label(dc,fp.full_text,px_f+4,fy+3,pw-8,fh-6,11,fp.primary ? gold : paper,fp.primary,centered,true);
+    }
+   }
   }
  }
  if(app.extras.difficulty().id!=agy::DifficultyProfileId::original && !modal_suppresses_rail) {

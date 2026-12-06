@@ -7018,6 +7018,58 @@ void test_sprint11_wave_c_widescreen_side_rail_decor() {
     CHECK(ja.legend_rows[3].action == L"\u5FC5\u6BBA\u6280");
 }
 
+void test_sprint11_wave_d_period_banner_decor() {
+    captain::ClassicPeriodBannerDecorInput orig{};
+    orig.suppress_extras_on_original_render_check = true;
+    CHECK(!captain::build_classic_period_banner_decor_view(orig).show_extras);
+
+    captain::ClassicPeriodBannerDecorInput in{};
+    in.phase_kind = captain::ClassicPeriodBannerPhaseKind::halftime;
+    in.home_goals = 2u;
+    in.away_goals = 1u;
+    in.home_stats.shots_on_target = 6u;
+    in.away_stats.shots_on_target = 2u;
+    in.home_stats.interceptions = 5u;
+    in.away_stats.interceptions = 3u;
+    in.home_stats.special_moves = 3u;
+    in.away_stats.special_moves = 1u;
+    in.home_set_pieces = 2u;
+    in.away_set_pieces = 1u;
+    in.language = captain::ClassicLanguage::english;
+    const auto en = captain::build_classic_period_banner_decor_view(in);
+    CHECK(en.show_extras && !en.right_to_left && !en.active_edge_on_right && en.active_edge_thickness_px == 3u);
+    CHECK(en.period_badge == L"HALFTIME");
+    CHECK(en.score_banner_text == L"2 : 1");
+    CHECK(en.stat_rows[0].display_left_value == L"6" && en.stat_rows[0].display_right_value == L"2");
+    CHECK(en.stat_rows[0].display_left_pct == 75u);
+    CHECK(en.footer_pills[0].primary && en.footer_pills[0].label == L"Continue");
+
+    in.phase_kind = captain::ClassicPeriodBannerPhaseKind::extra_time_2;
+    in.preview_sample_stats = true;
+    in.home_stats = captain::ClassicTeamStats{};
+    in.away_stats = captain::ClassicTeamStats{};
+    in.language = captain::ClassicLanguage::arabic;
+    const auto ar = captain::build_classic_period_banner_decor_view(in);
+    CHECK(ar.right_to_left && ar.active_edge_on_right && ar.active_edge_thickness_px == 3u);
+    CHECK(ar.period_badge == L"\u0627\u0644\u0625\u0636\u0627\u0641\u064A 2");
+    CHECK(ar.score_banner_text == L"\u202A1 : 2\u202C");
+    CHECK(ar.display_left_kit.jersey_primary.r == ar.away_kit.jersey_primary.r &&
+          ar.display_right_kit.jersey_primary.r == ar.home_kit.jersey_primary.r);
+    CHECK(ar.stat_rows[3].display_left_value == L"\u202A79%\u202C");
+    CHECK(ar.stat_rows[3].display_right_value == L"\u202A84%\u202C");
+    CHECK(!ar.footer_pills[0].primary && ar.footer_pills[2].primary);
+    CHECK(ar.footer_pills[2].keycap == L"\u202A[Enter]\u202C");
+
+    in.phase_kind = captain::ClassicPeriodBannerPhaseKind::pk_shootout;
+    in.language = captain::ClassicLanguage::japanese;
+    const auto ja_pk = captain::build_classic_period_banner_decor_view(in);
+    CHECK(!ja_pk.right_to_left && ja_pk.period_badge == L"PK\u6226");
+    in.phase_kind = captain::ClassicPeriodBannerPhaseKind::full_time;
+    const auto ja_ft = captain::build_classic_period_banner_decor_view(in);
+    CHECK(ja_ft.period_badge == L"\u8A66\u5408\u7D42\u4E86");
+    CHECK(ja_ft.footer_pills[0].primary && ja_ft.footer_pills[0].label == L"\u7D9A\u3051\u308B");
+}
+
 } // namespace
 
 int main() {
@@ -7114,6 +7166,7 @@ int main() {
         test_sprint11_wave_a_campaign_bracket_decor();
         test_sprint11_wave_b_codex_decor();
         test_sprint11_wave_c_widescreen_side_rail_decor();
+        test_sprint11_wave_d_period_banner_decor();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;
