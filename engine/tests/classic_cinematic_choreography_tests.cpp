@@ -538,6 +538,177 @@ void test_deterministic_digests_and_zero_alloc_steady_state() {
           "steady-state choreography trigger/advance/sample/digest must perform 0 heap allocations");
 }
 
+void test_shot_archetypes_and_keeper_reaction_director() {
+    const std::array<std::string_view, kClassicChoreoShotArchetypeCount> expected_shots = {{
+        "ordinary", "drive", "tiger", "falcon", "fire",
+        "twin", "skylab", "cyclone", "overhead", "volley"
+    }};
+    const auto& shot_table = classic_choreo_shot_archetype_table();
+    for (std::size_t i = 0u; i < expected_shots.size(); ++i) {
+        const auto arch = static_cast<ClassicChoreoShotArchetype>(i);
+        check(shot_table[i].archetype == arch, "shot archetype ordinal matches table");
+        const std::string_view name = classic_choreo_shot_archetype_name(arch);
+        check(name == expected_shots[i], "shot archetype name matches");
+        ClassicChoreoShotArchetype parsed = ClassicChoreoShotArchetype::ordinary;
+        check(parse_classic_choreo_shot_archetype(name, parsed) && parsed == arch,
+              "shot archetype name round-trips");
+        check(shot_table[i].windup_frames > 0u &&
+                  shot_table[i].launch_frames > 0u &&
+                  shot_table[i].flight_frames > 0u,
+              "shot archetype durations positive");
+    }
+
+    const std::array<std::string_view, kClassicChoreoKeeperReactionCount> expected_reactions = {{
+        "catch", "punch_rebound", "blow_away_net", "post_ricochet", "stunned_recovery"
+    }};
+    for (std::size_t i = 0u; i < expected_reactions.size(); ++i) {
+        const auto react = static_cast<ClassicChoreoKeeperReaction>(i);
+        const std::string_view name = classic_choreo_keeper_reaction_name(react);
+        check(name == expected_reactions[i], "keeper reaction name matches");
+        ClassicChoreoKeeperReaction parsed = ClassicChoreoKeeperReaction::catch_clean;
+        check(parse_classic_choreo_keeper_reaction(name, parsed) && parsed == react,
+              "keeper reaction name round-trips");
+    }
+
+    // Exercise every (shot archetype x keeper reaction) combination zero-alloc!
+    ClassicChoreographyEngine engine;
+    ClassicChoreoDirectorPlan ltr_plan{};
+    ClassicChoreoDirectorPlan rtl_plan{};
+    {
+        ScopedZeroAllocGuard zero_allocs;
+        for (std::size_t s = 0u; s < kClassicChoreoShotArchetypeCount; ++s) {
+            for (std::size_t r = 0u; r < kClassicChoreoKeeperReactionCount; ++r) {
+                ClassicChoreoDirectorInput input{};
+                input.shot_archetype = static_cast<ClassicChoreoShotArchetype>(s);
+                input.keeper_reaction = static_cast<ClassicChoreoKeeperReaction>(r);
+                input.attacker_actor_id = 10u;
+                input.defender_actor_id = 1u;
+                input.origin_x_px = 136.0f;
+                input.origin_y_px = 112.0f;
+                input.velocity_x = 1.6f;
+                input.velocity_y = -0.2f;
+                input.intensity = 1.0f;
+
+                ClassicChoreoDirectorPlan plan_a{};
+                ClassicChoreoDirectorPlan plan_b{};
+                check(classic_choreo_build_director_plan(input, plan_a) == ClassicChoreoStatus::ok,
+                      "build director plan succeeds");
+                check(classic_choreo_build_director_plan(input, plan_b) == ClassicChoreoStatus::ok,
+                      "repeat build director plan succeeds");
+                check(classic_choreography_director_plan_digest(plan_a) ==
+                          classic_choreography_director_plan_digest(plan_b),
+                      "director plan digest deterministic");
+                check(plan_a.command_count == 5u, "full shot + keeper chain has 5 beats");
+
+                check(engine.trigger(plan_a.commands[0]) == ClassicChoreoStatus::ok,
+                      "sanity trigger");
+                check(classic_choreo_trigger_director(
+                          const_cast<ClassicChoreographyState&>(engine.state()),
+                          input) == ClassicChoreoStatus::ok,
+                      "trigger_director succeeds zero-alloc");
+
+                bool saw_goal_net = false;
+                bool saw_punch = false;
+                bool saw_catch = false;
+                bool saw_impact = false;
+                for (int tick = 0; tick < 180; ++tick) {
+                    const auto frame = engine.sample_frame();
+                    const auto framing = classic_choreo_resolve_cutin_framing(
+                        engine.state(),
+                        input.shot_archetype);
+                    check(framing.attacker_anchor_x >= 0.0f && framing.attacker_anchor_x <= 1.0f &&
+                              framing.defender_anchor_x >= 0.0f && framing.defender_anchor_x <= 1.0f,
+                          "cut-in framing anchors stay normalized [0,1]");
+                    if (frame.beat_kind == ClassicChoreoBeatKind::net_ripple) {
+                        saw_goal_net = true;
+                    } else if (frame.beat_kind == ClassicChoreoBeatKind::keeper_punch) {
+                        saw_punch = true;
+                    } else if (frame.beat_kind == ClassicChoreoBeatKind::keeper_catch) {
+                        saw_catch = true;
+                    } else if (frame.beat_kind == ClassicChoreoBeatKind::special_shot_impact) {
+                        saw_impact = true;
+                    }
+                    check(engine.advance_frame(1u) == ClassicChoreoStatus::ok, "advance director");
+                    if (!engine.sample_frame().active &&
+                        engine.state().sub_phase == ClassicChoreoSubPhase::complete) {
+                        break;
+                    }
+                }
+                if (input.keeper_reaction == ClassicChoreoKeeperReaction::blow_away_net) {
+                    check(saw_goal_net, "blow_away_net reaches net_ripple");
+                } else if (input.keeper_reaction == ClassicChoreoKeeperReaction::punch_rebound) {
+                    check(saw_punch, "punch_rebound reaches keeper_punch");
+                } else if (input.keeper_reaction == ClassicChoreoKeeperReaction::catch_clean) {
+                    check(saw_catch, "catch_clean reaches keeper_catch");
+                } else if (input.keeper_reaction == ClassicChoreoKeeperReaction::post_ricochet) {
+                    check(saw_impact, "post_ricochet reaches special_shot_impact");
+                } else if (input.keeper_reaction == ClassicChoreoKeeperReaction::stunned_recovery) {
+                    check(saw_catch, "stunned_recovery completes into keeper_catch recovery");
+                }
+            }
+        }
+
+        // Verify RTL mirroring and skip-windup / no-keeper flags.
+        ClassicChoreoDirectorInput ltr_in{};
+        ltr_in.shot_archetype = ClassicChoreoShotArchetype::skylab;
+        ltr_in.keeper_reaction = ClassicChoreoKeeperReaction::punch_rebound;
+        ltr_in.flags = kClassicChoreoCmdFlagPrimaryHome | kClassicChoreoDirectorFlagSkipWindup;
+        check(classic_choreo_build_director_plan(ltr_in, ltr_plan) == ClassicChoreoStatus::ok,
+              "build skip-windup no-keeper plan");
+        check(ltr_plan.command_count == 3u, "skip-windup no-keeper plan has 3 beats");
+
+        ClassicChoreoDirectorInput rtl_in = ltr_in;
+        rtl_in.flags |= kClassicChoreoCmdFlagRtlLayout | kClassicChoreoCmdFlagPrimaryFacingLeft;
+        check(classic_choreo_build_director_plan(rtl_in, rtl_plan) == ClassicChoreoStatus::ok,
+              "build RTL plan");
+        check(rtl_plan.initial_framing.rtl_mirrored && !ltr_plan.initial_framing.rtl_mirrored,
+              "RTL mirrored flag set properly");
+        check(std::fabs((ltr_plan.initial_framing.attacker_anchor_x +
+                         rtl_plan.initial_framing.attacker_anchor_x) - 1.0f) < 1e-5f,
+              "RTL mirrors attacker anchor cleanly across x=0.5");
+        check(ltr_plan.initial_framing.parallax_scroll_speed > 0.0f &&
+                  rtl_plan.initial_framing.parallax_scroll_speed < 0.0f,
+              "facing left reverses parallax scroll speed");
+
+        // Verify zero-alloc JSON export into caller buffer.
+        std::array<char, 4096> json_buf{};
+        std::size_t json_len = 0u;
+        check(try_export_choreography_script_json(
+                  rtl_plan, json_buf.data(), json_buf.size(), json_len) &&
+                  json_len > 0u,
+              "try_export_choreography_script_json succeeds zero-alloc");
+
+        std::array<char, 16> tiny_buf{};
+        std::size_t needed_len = 0u;
+        check(!try_export_choreography_script_json(
+                  rtl_plan, tiny_buf.data(), tiny_buf.size(), needed_len) &&
+                  needed_len == json_len,
+              "small buffer reports required length without overflow");
+
+        // Atomic validation on director plan & apply.
+        ClassicChoreoDirectorInput bad_in = ltr_in;
+        bad_in.origin_x_px = std::numeric_limits<float>::quiet_NaN();
+        const ClassicChoreoDirectorPlan snapshot_plan = rtl_plan;
+        ClassicChoreoDirectorPlan mut_plan = rtl_plan;
+        check(classic_choreo_build_director_plan(bad_in, mut_plan) ==
+                  ClassicChoreoStatus::non_finite_value,
+              "invalid director input rejected");
+        check(std::memcmp(&snapshot_plan, &mut_plan, sizeof(ClassicChoreoDirectorPlan)) == 0,
+              "failed build_director_plan leaves out_plan byte-for-byte unchanged");
+
+        check(zero_allocs.count() == 0u,
+              "director build/trigger/framing/advance/try_export_json perform 0 heap allocations");
+    }
+
+    // Convenience std::string JSON export verification (outside zero-alloc guard).
+    const std::string json_str = export_choreography_script_json(ltr_plan);
+    check(json_str.find("\"schema_version\":1") != std::string::npos &&
+              json_str.find("\"shot_archetype\":\"skylab\"") != std::string::npos &&
+              json_str.find("\"keeper_reaction\":\"punch_rebound\"") != std::string::npos &&
+              json_str.find("\"beats\":[") != std::string::npos,
+          "export_choreography_script_json emits expected deterministic schema");
+}
+
 } // namespace
 
 int main() {
@@ -547,6 +718,7 @@ int main() {
     test_kickoff_halftime_ft_pk_banners_and_speeds();
     test_atomic_validation_and_bounds();
     test_deterministic_digests_and_zero_alloc_steady_state();
+    test_shot_archetypes_and_keeper_reaction_director();
 
     std::cout << "[PASS] classic_cinematic_choreography_tests checks=" << g_checks
               << " allocs=" << g_tracked_heap_allocs.load(std::memory_order_relaxed)

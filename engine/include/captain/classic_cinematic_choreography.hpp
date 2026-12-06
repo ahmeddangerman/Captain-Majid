@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <string_view>
 #include <type_traits>
 
@@ -394,5 +395,176 @@ public:
 private:
     ClassicChoreographyState state_{};
 };
+
+// ---------------------------------------------------------------------------
+// Wave 2: Signature Special-Shot & Keeper-Reaction Choreography Director
+// ---------------------------------------------------------------------------
+
+inline constexpr std::size_t kClassicChoreoShotArchetypeCount = 10u;
+inline constexpr std::size_t kClassicChoreoKeeperReactionCount = 5u;
+inline constexpr float kClassicChoreoMaxParallaxSpeed = 8.0f;
+
+enum class ClassicChoreoShotArchetype : std::uint8_t {
+    ordinary = 0u,
+    drive = 1u,
+    tiger = 2u,
+    falcon = 3u,
+    fire = 4u,
+    twin = 5u,
+    skylab = 6u,
+    cyclone = 7u,
+    overhead = 8u,
+    volley = 9u
+};
+
+enum class ClassicChoreoKeeperReaction : std::uint8_t {
+    catch_clean = 0u,
+    punch_rebound = 1u,
+    blow_away_net = 2u,
+    post_ricochet = 3u,
+    stunned_recovery = 4u
+};
+
+inline constexpr std::uint8_t kClassicChoreoShotFlagAerial = 0x01u;
+inline constexpr std::uint8_t kClassicChoreoShotFlagTwinActor = 0x02u;
+inline constexpr std::uint8_t kClassicChoreoShotFlagFlameTrail = 0x04u;
+inline constexpr std::uint8_t kClassicChoreoShotFlagDipCurve = 0x08u;
+
+inline constexpr std::uint8_t kClassicChoreoDirectorFlagIncludeKeeperChain = 0x40u;
+inline constexpr std::uint8_t kClassicChoreoDirectorFlagSkipWindup = 0x80u;
+
+struct ClassicChoreoShotArchetypeSpec {
+    ClassicChoreoShotArchetype archetype = ClassicChoreoShotArchetype::ordinary;
+    ClassicChoreoSpriteClip windup_clip = ClassicChoreoSpriteClip::shoot;
+    ClassicChoreoSpriteClip launch_clip = ClassicChoreoSpriteClip::shoot;
+    ClassicChoreoPortraitExpression windup_expr = ClassicChoreoPortraitExpression::determined;
+    ClassicChoreoPortraitExpression launch_expr = ClassicChoreoPortraitExpression::shouting;
+    std::uint8_t hitstop_ticks = 0u;
+    std::uint8_t shake_impulse_px = 0u;
+    std::uint8_t flash_peak_alpha = 0u;
+    std::uint16_t windup_frames = 0u;
+    std::uint16_t launch_frames = 0u;
+    std::uint16_t flight_frames = 0u;
+    std::uint8_t trail_density = 1u;
+    std::uint8_t flags = 0u;
+    float parallax_scroll_speed = 1.0f;
+    float camera_zoom = 1.5f;
+    float intensity_scale = 1.0f;
+};
+
+static_assert(std::is_trivially_copyable_v<ClassicChoreoShotArchetypeSpec>,
+              "ClassicChoreoShotArchetypeSpec must be trivially copyable POD");
+static_assert(sizeof(ClassicChoreoShotArchetypeSpec) <= 48u,
+              "ClassicChoreoShotArchetypeSpec must remain compact <= 48 bytes");
+
+struct ClassicChoreoCutInFraming {
+    bool active = false;
+    bool rtl_mirrored = false;
+    ClassicChoreoSpriteClip attacker_clip = ClassicChoreoSpriteClip::shoot;
+    ClassicChoreoSpriteClip defender_clip = ClassicChoreoSpriteClip::block;
+    ClassicChoreoPortraitExpression attacker_expr = ClassicChoreoPortraitExpression::shouting;
+    ClassicChoreoPortraitExpression defender_expr = ClassicChoreoPortraitExpression::determined;
+    std::uint8_t attacker_actor_id = 10u;
+    std::uint8_t defender_actor_id = 1u;
+    std::uint8_t hitstop_ticks = 0u;
+    std::uint8_t shake_impulse_px = 0u;
+    std::uint8_t flash_alpha = 0u;
+    std::uint8_t split_ratio_pct = 50u;
+    float attacker_anchor_x = 0.25f;
+    float attacker_anchor_y = 0.55f;
+    float defender_anchor_x = 0.75f;
+    float defender_anchor_y = 0.45f;
+    float parallax_scroll_speed = 1.0f;
+    float camera_zoom = 1.5f;
+};
+
+static_assert(std::is_trivially_copyable_v<ClassicChoreoCutInFraming>,
+              "ClassicChoreoCutInFraming must be trivially copyable POD");
+static_assert(sizeof(ClassicChoreoCutInFraming) <= 48u,
+              "ClassicChoreoCutInFraming must remain compact <= 48 bytes");
+
+struct ClassicChoreoDirectorInput {
+    ClassicChoreoShotArchetype shot_archetype = ClassicChoreoShotArchetype::ordinary;
+    ClassicChoreoKeeperReaction keeper_reaction = ClassicChoreoKeeperReaction::catch_clean;
+    ClassicChoreoMatchPhaseCategory phase_category = ClassicChoreoMatchPhaseCategory::shot_windup;
+    std::uint8_t attacker_actor_id = 10u;
+    std::uint8_t defender_actor_id = 1u;
+    std::uint8_t attacker_team_id = 0u;
+    std::uint8_t defender_team_id = 1u;
+    std::uint8_t attacker_stamina_pct = 100u;
+    std::uint8_t defender_stamina_pct = 100u;
+    std::uint8_t flags = kClassicChoreoCmdFlagPrimaryHome |
+                         kClassicChoreoDirectorFlagIncludeKeeperChain;
+    std::uint16_t reserved0 = 0u;
+    float origin_x_px = 140.0f;
+    float origin_y_px = 112.0f;
+    float velocity_x = 2.0f;
+    float velocity_y = -0.25f;
+    float intensity = 1.0f;
+};
+
+static_assert(std::is_trivially_copyable_v<ClassicChoreoDirectorInput>,
+              "ClassicChoreoDirectorInput must be trivially copyable POD");
+static_assert(sizeof(ClassicChoreoDirectorInput) <= 48u,
+              "ClassicChoreoDirectorInput must remain compact <= 48 bytes");
+
+struct ClassicChoreoDirectorPlan {
+    ClassicChoreoShotArchetype shot_archetype = ClassicChoreoShotArchetype::ordinary;
+    ClassicChoreoKeeperReaction keeper_reaction = ClassicChoreoKeeperReaction::catch_clean;
+    std::uint8_t command_count = 0u;
+    std::uint8_t reserved0 = 0u;
+    ClassicChoreoCutInFraming initial_framing{};
+    std::array<ClassicChoreoCommand, kClassicChoreoMaxChainLength> commands{};
+};
+
+static_assert(std::is_trivially_copyable_v<ClassicChoreoDirectorPlan>,
+              "ClassicChoreoDirectorPlan must be trivially copyable POD");
+static_assert(sizeof(ClassicChoreoDirectorPlan) <= 384u,
+              "ClassicChoreoDirectorPlan must remain compact <= 384 bytes");
+
+const std::array<ClassicChoreoShotArchetypeSpec, kClassicChoreoShotArchetypeCount>&
+classic_choreo_shot_archetype_table() noexcept;
+const ClassicChoreoShotArchetypeSpec& classic_choreo_shot_archetype_spec(
+    ClassicChoreoShotArchetype archetype) noexcept;
+
+const char* classic_choreo_shot_archetype_name(ClassicChoreoShotArchetype archetype) noexcept;
+const char* classic_choreo_keeper_reaction_name(ClassicChoreoKeeperReaction reaction) noexcept;
+bool parse_classic_choreo_shot_archetype(
+    std::string_view name,
+    ClassicChoreoShotArchetype& out_archetype) noexcept;
+bool parse_classic_choreo_keeper_reaction(
+    std::string_view name,
+    ClassicChoreoKeeperReaction& out_reaction) noexcept;
+
+ClassicChoreoStatus validate_classic_choreo_director_input(
+    const ClassicChoreoDirectorInput& input) noexcept;
+ClassicChoreoStatus classic_choreo_build_director_plan(
+    const ClassicChoreoDirectorInput& input,
+    ClassicChoreoDirectorPlan& out_plan) noexcept;
+ClassicChoreoStatus classic_choreo_apply_director_plan(
+    ClassicChoreographyState& state,
+    const ClassicChoreoDirectorPlan& plan) noexcept;
+ClassicChoreoStatus classic_choreo_trigger_director(
+    ClassicChoreographyState& state,
+    const ClassicChoreoDirectorInput& input) noexcept;
+
+ClassicChoreoCutInFraming classic_choreo_resolve_cutin_framing(
+    const ClassicChoreographyState& state,
+    ClassicChoreoShotArchetype archetype = ClassicChoreoShotArchetype::ordinary) noexcept;
+
+std::uint64_t classic_choreography_director_plan_digest(
+    const ClassicChoreoDirectorPlan& plan) noexcept;
+std::uint64_t classic_choreography_framing_digest(
+    const ClassicChoreoCutInFraming& framing) noexcept;
+
+// Zero-alloc deterministic JSON script serializer into caller-supplied buffer.
+bool try_export_choreography_script_json(
+    const ClassicChoreoDirectorPlan& plan,
+    char* out_buf,
+    std::size_t out_capacity,
+    std::size_t& out_length) noexcept;
+
+// Convenience std::string JSON serializer (calls try_export_choreography_script_json).
+std::string export_choreography_script_json(const ClassicChoreoDirectorPlan& plan);
 
 } // namespace captain

@@ -1203,4 +1203,863 @@ std::uint64_t classic_choreography_frame_digest(
     return h;
 }
 
+// ---------------------------------------------------------------------------
+// Wave 2: Signature Special-Shot & Keeper-Reaction Choreography Director
+// ---------------------------------------------------------------------------
+
+namespace {
+
+constexpr ClassicChoreoShotArchetypeSpec make_shot_spec(
+    ClassicChoreoShotArchetype archetype,
+    ClassicChoreoSpriteClip windup_clip,
+    ClassicChoreoSpriteClip launch_clip,
+    ClassicChoreoPortraitExpression windup_expr,
+    ClassicChoreoPortraitExpression launch_expr,
+    std::uint8_t hitstop_ticks,
+    std::uint8_t shake_impulse_px,
+    std::uint8_t flash_peak_alpha,
+    std::uint16_t windup_frames,
+    std::uint16_t launch_frames,
+    std::uint16_t flight_frames,
+    std::uint8_t trail_density,
+    std::uint8_t flags,
+    float parallax_scroll_speed,
+    float camera_zoom,
+    float intensity_scale) noexcept {
+    ClassicChoreoShotArchetypeSpec s{};
+    s.archetype = archetype;
+    s.windup_clip = windup_clip;
+    s.launch_clip = launch_clip;
+    s.windup_expr = windup_expr;
+    s.launch_expr = launch_expr;
+    s.hitstop_ticks = hitstop_ticks;
+    s.shake_impulse_px = shake_impulse_px;
+    s.flash_peak_alpha = flash_peak_alpha;
+    s.windup_frames = windup_frames;
+    s.launch_frames = launch_frames;
+    s.flight_frames = flight_frames;
+    s.trail_density = trail_density;
+    s.flags = flags;
+    s.parallax_scroll_speed = parallax_scroll_speed;
+    s.camera_zoom = camera_zoom;
+    s.intensity_scale = intensity_scale;
+    return s;
+}
+
+constexpr std::array<ClassicChoreoShotArchetypeSpec, kClassicChoreoShotArchetypeCount>
+    kShotArchetypeSpecs = {{
+        make_shot_spec(
+            ClassicChoreoShotArchetype::ordinary,
+            ClassicChoreoSpriteClip::run,
+            ClassicChoreoSpriteClip::shoot,
+            ClassicChoreoPortraitExpression::determined,
+            ClassicChoreoPortraitExpression::determined,
+            3u, 2u, 110u, 14u, 12u, 22u, 1u, 0u, 1.25f, 1.35f, 0.90f),
+        make_shot_spec(
+            ClassicChoreoShotArchetype::drive,
+            ClassicChoreoSpriteClip::shoot,
+            ClassicChoreoSpriteClip::shoot,
+            ClassicChoreoPortraitExpression::determined,
+            ClassicChoreoPortraitExpression::shouting,
+            5u, 4u, 190u, 32u, 16u, 30u, 4u,
+            kClassicChoreoShotFlagDipCurve,
+            2.40f, 1.75f, 1.35f),
+        make_shot_spec(
+            ClassicChoreoShotArchetype::tiger,
+            ClassicChoreoSpriteClip::shoot,
+            ClassicChoreoSpriteClip::shoot,
+            ClassicChoreoPortraitExpression::shouting,
+            ClassicChoreoPortraitExpression::shouting,
+            7u, 7u, 240u, 36u, 20u, 24u, 6u,
+            kClassicChoreoShotFlagFlameTrail,
+            3.20f, 1.95f, 1.75f),
+        make_shot_spec(
+            ClassicChoreoShotArchetype::falcon,
+            ClassicChoreoSpriteClip::run,
+            ClassicChoreoSpriteClip::shoot,
+            ClassicChoreoPortraitExpression::determined,
+            ClassicChoreoPortraitExpression::shouting,
+            4u, 4u, 180u, 20u, 14u, 18u, 5u,
+            0u,
+            3.80f, 1.65f, 1.30f),
+        make_shot_spec(
+            ClassicChoreoShotArchetype::fire,
+            ClassicChoreoSpriteClip::shoot,
+            ClassicChoreoSpriteClip::shoot,
+            ClassicChoreoPortraitExpression::shouting,
+            ClassicChoreoPortraitExpression::shouting,
+            8u, 7u, 255u, 38u, 20u, 26u, 8u,
+            kClassicChoreoShotFlagFlameTrail,
+            3.50f, 2.00f, 1.85f),
+        make_shot_spec(
+            ClassicChoreoShotArchetype::twin,
+            ClassicChoreoSpriteClip::shoot,
+            ClassicChoreoSpriteClip::shoot,
+            ClassicChoreoPortraitExpression::determined,
+            ClassicChoreoPortraitExpression::smiling,
+            6u, 5u, 210u, 30u, 18u, 28u, 5u,
+            kClassicChoreoShotFlagTwinActor | kClassicChoreoShotFlagDipCurve,
+            2.60f, 1.80f, 1.50f),
+        make_shot_spec(
+            ClassicChoreoShotArchetype::skylab,
+            ClassicChoreoSpriteClip::run,
+            ClassicChoreoSpriteClip::shoot,
+            ClassicChoreoPortraitExpression::shouting,
+            ClassicChoreoPortraitExpression::shouting,
+            6u, 6u, 220u, 34u, 18u, 30u, 6u,
+            kClassicChoreoShotFlagAerial | kClassicChoreoShotFlagTwinActor,
+            3.00f, 1.90f, 1.60f),
+        make_shot_spec(
+            ClassicChoreoShotArchetype::cyclone,
+            ClassicChoreoSpriteClip::dribble,
+            ClassicChoreoSpriteClip::shoot,
+            ClassicChoreoPortraitExpression::determined,
+            ClassicChoreoPortraitExpression::shouting,
+            7u, 6u, 235u, 36u, 18u, 26u, 7u,
+            kClassicChoreoShotFlagFlameTrail | kClassicChoreoShotFlagDipCurve,
+            3.60f, 1.95f, 1.70f),
+        make_shot_spec(
+            ClassicChoreoShotArchetype::overhead,
+            ClassicChoreoSpriteClip::shoot,
+            ClassicChoreoSpriteClip::shoot,
+            ClassicChoreoPortraitExpression::determined,
+            ClassicChoreoPortraitExpression::shouting,
+            5u, 5u, 200u, 26u, 16u, 24u, 4u,
+            kClassicChoreoShotFlagAerial,
+            2.20f, 1.85f, 1.45f),
+        make_shot_spec(
+            ClassicChoreoShotArchetype::volley,
+            ClassicChoreoSpriteClip::run,
+            ClassicChoreoSpriteClip::shoot,
+            ClassicChoreoPortraitExpression::determined,
+            ClassicChoreoPortraitExpression::shouting,
+            4u, 3u, 175u, 16u, 14u, 22u, 3u,
+            kClassicChoreoShotFlagAerial,
+            2.50f, 1.70f, 1.25f)
+    }};
+
+struct JsonBufWriter {
+    char* buf = nullptr;
+    std::size_t cap = 0u;
+    std::size_t len = 0u;
+    bool overflow = false;
+
+    void put_char(char c) noexcept {
+        if (len < cap && buf != nullptr) {
+            buf[len] = c;
+        } else {
+            overflow = true;
+        }
+        ++len;
+    }
+
+    void put_str(const char* s) noexcept {
+        if (s == nullptr) {
+            return;
+        }
+        while (*s != '\0') {
+            put_char(*s++);
+        }
+    }
+
+    void put_sv(std::string_view sv) noexcept {
+        for (const char c : sv) {
+            put_char(c);
+        }
+    }
+
+    void put_u32(std::uint32_t v) noexcept {
+        std::array<char, 12> digits{};
+        std::size_t count = 0u;
+        do {
+            digits[count] = static_cast<char>('0' + (v % 10u));
+            ++count;
+            v /= 10u;
+        } while (v > 0u && count < digits.size());
+        for (std::size_t i = count; i > 0u; --i) {
+            put_char(digits[i - 1u]);
+        }
+    }
+
+    void put_bool(bool b) noexcept {
+        put_str(b ? "true" : "false");
+    }
+
+    void put_f32_fixed3(float v) noexcept {
+        if (!std::isfinite(v)) {
+            put_str("0.000");
+            return;
+        }
+        const float clean = (v == 0.0f) ? 0.0f : v;
+        if (clean < 0.0f) {
+            put_char('-');
+        }
+        const float abs_v = clean < 0.0f ? -clean : clean;
+        const double scaled_d = static_cast<double>(abs_v) * 1000.0 + 0.5;
+        const std::uint32_t scaled = static_cast<std::uint32_t>(
+            scaled_d > 4294967000.0 ? 4294967000.0 : scaled_d);
+        const std::uint32_t whole = scaled / 1000u;
+        const std::uint32_t frac = scaled % 1000u;
+        put_u32(whole);
+        put_char('.');
+        put_char(static_cast<char>('0' + ((frac / 100u) % 10u)));
+        put_char(static_cast<char>('0' + ((frac / 10u) % 10u)));
+        put_char(static_cast<char>('0' + (frac % 10u)));
+    }
+};
+
+ClassicChoreoCommand make_director_beat_cmd(
+    const ClassicChoreoDirectorInput& input,
+    const ClassicChoreoShotArchetypeSpec& shot_spec,
+    ClassicChoreoBeatKind beat_kind,
+    ClassicChoreoMatchPhaseCategory phase_cat,
+    std::uint16_t duration_override,
+    float pos_x,
+    float pos_y,
+    float vel_x,
+    float vel_y,
+    float intensity,
+    bool use_overrides,
+    ClassicChoreoSpriteClip primary_clip,
+    ClassicChoreoSpriteClip secondary_clip,
+    ClassicChoreoPortraitExpression primary_expr,
+    ClassicChoreoPortraitExpression secondary_expr) noexcept {
+    ClassicChoreoCommand cmd{};
+    cmd.beat_kind = beat_kind;
+    cmd.phase_category = phase_cat;
+    cmd.override_primary_clip = primary_clip;
+    cmd.override_secondary_clip = secondary_clip;
+    cmd.override_primary_expr = primary_expr;
+    cmd.override_secondary_expr = secondary_expr;
+    cmd.primary_actor_id = input.attacker_actor_id;
+    cmd.secondary_actor_id = input.defender_actor_id;
+    cmd.primary_team_id = input.attacker_team_id;
+    cmd.secondary_team_id = input.defender_team_id;
+    cmd.primary_stamina_pct = input.attacker_stamina_pct;
+    cmd.secondary_stamina_pct = input.defender_stamina_pct;
+    cmd.special_move_id = static_cast<std::uint8_t>(shot_spec.archetype);
+    std::uint8_t cmd_flags = static_cast<std::uint8_t>(
+        (input.flags & (kClassicChoreoCmdFlagPrimaryHome |
+                        kClassicChoreoCmdFlagPrimaryFacingLeft |
+                        kClassicChoreoCmdFlagRtlLayout)) |
+        kClassicChoreoCmdFlagValidatePhaseMatch);
+    if (use_overrides) {
+        cmd_flags |= kClassicChoreoCmdFlagUseOverrides;
+    }
+    cmd.flags = cmd_flags;
+    cmd.duration_override_frames = duration_override;
+    cmd.target_x_px = clamp_f(pos_x, 0.0f, kClassicChoreoPitchWidthPx);
+    cmd.target_y_px = clamp_f(pos_y, 0.0f, kClassicChoreoPitchHeightPx);
+    cmd.velocity_x = clamp_f(vel_x, -kClassicChoreoMaxVelocityPxPerFrame, kClassicChoreoMaxVelocityPxPerFrame);
+    cmd.velocity_y = clamp_f(vel_y, -kClassicChoreoMaxVelocityPxPerFrame, kClassicChoreoMaxVelocityPxPerFrame);
+    cmd.intensity = clamp_f(intensity, 0.0f, kClassicChoreoMaxIntensity);
+    return cmd;
+}
+
+ClassicChoreoCutInFraming build_framing_for_input(
+    const ClassicChoreoDirectorInput& input,
+    const ClassicChoreoShotArchetypeSpec& shot_spec) noexcept {
+    ClassicChoreoCutInFraming f{};
+    f.active = true;
+    f.rtl_mirrored = (input.flags & kClassicChoreoCmdFlagRtlLayout) != 0u;
+    f.attacker_clip = shot_spec.windup_clip;
+    f.defender_clip = (input.keeper_reaction == ClassicChoreoKeeperReaction::catch_clean)
+        ? ClassicChoreoSpriteClip::intercept
+        : ClassicChoreoSpriteClip::block;
+    f.attacker_expr = shot_spec.windup_expr;
+    f.defender_expr = (input.keeper_reaction == ClassicChoreoKeeperReaction::blow_away_net)
+        ? ClassicChoreoPortraitExpression::shocked
+        : ClassicChoreoPortraitExpression::determined;
+    f.attacker_actor_id = input.attacker_actor_id;
+    f.defender_actor_id = input.defender_actor_id;
+    f.hitstop_ticks = shot_spec.hitstop_ticks;
+    f.shake_impulse_px = shot_spec.shake_impulse_px;
+    f.flash_alpha = shot_spec.flash_peak_alpha;
+    f.split_ratio_pct = ((shot_spec.flags & kClassicChoreoShotFlagTwinActor) != 0u) ? 50u : 55u;
+
+    float att_x = 0.24f;
+    float att_y = ((shot_spec.flags & kClassicChoreoShotFlagAerial) != 0u) ? 0.36f : 0.56f;
+    float def_x = 0.76f;
+    float def_y = 0.46f;
+    if (f.rtl_mirrored) {
+        att_x = 1.0f - att_x;
+        def_x = 1.0f - def_x;
+    }
+    f.attacker_anchor_x = att_x;
+    f.attacker_anchor_y = att_y;
+    f.defender_anchor_x = def_x;
+    f.defender_anchor_y = def_y;
+    const float dir_sign = ((input.flags & kClassicChoreoCmdFlagPrimaryFacingLeft) != 0u) ? -1.0f : 1.0f;
+    f.parallax_scroll_speed = clamp_f(
+        shot_spec.parallax_scroll_speed * dir_sign,
+        -kClassicChoreoMaxParallaxSpeed,
+        kClassicChoreoMaxParallaxSpeed);
+    f.camera_zoom = clamp_f(shot_spec.camera_zoom, kClassicChoreoMinZoom, kClassicChoreoMaxZoom);
+    return f;
+}
+
+} // namespace
+
+const std::array<ClassicChoreoShotArchetypeSpec, kClassicChoreoShotArchetypeCount>&
+classic_choreo_shot_archetype_table() noexcept {
+    return kShotArchetypeSpecs;
+}
+
+const ClassicChoreoShotArchetypeSpec& classic_choreo_shot_archetype_spec(
+    ClassicChoreoShotArchetype archetype) noexcept {
+    const auto idx = static_cast<std::size_t>(archetype);
+    if (idx < kShotArchetypeSpecs.size()) {
+        return kShotArchetypeSpecs[idx];
+    }
+    return kShotArchetypeSpecs[0u];
+}
+
+const char* classic_choreo_shot_archetype_name(ClassicChoreoShotArchetype archetype) noexcept {
+    switch (archetype) {
+    case ClassicChoreoShotArchetype::ordinary: return "ordinary";
+    case ClassicChoreoShotArchetype::drive: return "drive";
+    case ClassicChoreoShotArchetype::tiger: return "tiger";
+    case ClassicChoreoShotArchetype::falcon: return "falcon";
+    case ClassicChoreoShotArchetype::fire: return "fire";
+    case ClassicChoreoShotArchetype::twin: return "twin";
+    case ClassicChoreoShotArchetype::skylab: return "skylab";
+    case ClassicChoreoShotArchetype::cyclone: return "cyclone";
+    case ClassicChoreoShotArchetype::overhead: return "overhead";
+    case ClassicChoreoShotArchetype::volley: return "volley";
+    }
+    return "unknown";
+}
+
+const char* classic_choreo_keeper_reaction_name(ClassicChoreoKeeperReaction reaction) noexcept {
+    switch (reaction) {
+    case ClassicChoreoKeeperReaction::catch_clean: return "catch";
+    case ClassicChoreoKeeperReaction::punch_rebound: return "punch_rebound";
+    case ClassicChoreoKeeperReaction::blow_away_net: return "blow_away_net";
+    case ClassicChoreoKeeperReaction::post_ricochet: return "post_ricochet";
+    case ClassicChoreoKeeperReaction::stunned_recovery: return "stunned_recovery";
+    }
+    return "unknown";
+}
+
+bool parse_classic_choreo_shot_archetype(
+    std::string_view name,
+    ClassicChoreoShotArchetype& out_archetype) noexcept {
+    for (std::size_t i = 0u; i < kClassicChoreoShotArchetypeCount; ++i) {
+        const auto candidate = static_cast<ClassicChoreoShotArchetype>(i);
+        if (name == classic_choreo_shot_archetype_name(candidate)) {
+            out_archetype = candidate;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool parse_classic_choreo_keeper_reaction(
+    std::string_view name,
+    ClassicChoreoKeeperReaction& out_reaction) noexcept {
+    if (name == "catch_clean") {
+        out_reaction = ClassicChoreoKeeperReaction::catch_clean;
+        return true;
+    }
+    for (std::size_t i = 0u; i < kClassicChoreoKeeperReactionCount; ++i) {
+        const auto candidate = static_cast<ClassicChoreoKeeperReaction>(i);
+        if (name == classic_choreo_keeper_reaction_name(candidate)) {
+            out_reaction = candidate;
+            return true;
+        }
+    }
+    return false;
+}
+
+ClassicChoreoStatus validate_classic_choreo_director_input(
+    const ClassicChoreoDirectorInput& input) noexcept {
+    if (static_cast<std::size_t>(input.shot_archetype) >= kClassicChoreoShotArchetypeCount) {
+        return ClassicChoreoStatus::invalid_enum;
+    }
+    if (static_cast<std::size_t>(input.keeper_reaction) >= kClassicChoreoKeeperReactionCount) {
+        return ClassicChoreoStatus::invalid_enum;
+    }
+    if (static_cast<std::size_t>(input.phase_category) >= kClassicChoreoMatchPhaseCategoryCount) {
+        return ClassicChoreoStatus::invalid_enum;
+    }
+    if (input.attacker_team_id >= kClassicChoreoMaxTeamCount ||
+        input.defender_team_id >= kClassicChoreoMaxTeamCount) {
+        return ClassicChoreoStatus::out_of_bounds;
+    }
+    if (input.attacker_stamina_pct > kClassicChoreoMaxStaminaPct ||
+        input.defender_stamina_pct > kClassicChoreoMaxStaminaPct) {
+        return ClassicChoreoStatus::out_of_bounds;
+    }
+    if (!std::isfinite(input.origin_x_px) || !std::isfinite(input.origin_y_px) ||
+        !std::isfinite(input.velocity_x) || !std::isfinite(input.velocity_y) ||
+        !std::isfinite(input.intensity)) {
+        return ClassicChoreoStatus::non_finite_value;
+    }
+    if (input.origin_x_px < 0.0f || input.origin_x_px > kClassicChoreoPitchWidthPx ||
+        input.origin_y_px < 0.0f || input.origin_y_px > kClassicChoreoPitchHeightPx) {
+        return ClassicChoreoStatus::out_of_bounds;
+    }
+    if (input.velocity_x < -kClassicChoreoMaxVelocityPxPerFrame ||
+        input.velocity_x > kClassicChoreoMaxVelocityPxPerFrame ||
+        input.velocity_y < -kClassicChoreoMaxVelocityPxPerFrame ||
+        input.velocity_y > kClassicChoreoMaxVelocityPxPerFrame) {
+        return ClassicChoreoStatus::out_of_bounds;
+    }
+    if (input.intensity < 0.0f || input.intensity > kClassicChoreoMaxIntensity) {
+        return ClassicChoreoStatus::out_of_bounds;
+    }
+    return ClassicChoreoStatus::ok;
+}
+
+ClassicChoreoStatus classic_choreo_build_director_plan(
+    const ClassicChoreoDirectorInput& input,
+    ClassicChoreoDirectorPlan& out_plan) noexcept {
+    const ClassicChoreoStatus st = validate_classic_choreo_director_input(input);
+    if (st != ClassicChoreoStatus::ok) {
+        return st;
+    }
+
+    const ClassicChoreoShotArchetypeSpec& spec =
+        classic_choreo_shot_archetype_spec(input.shot_archetype);
+    const float effective_intensity = clamp_f(
+        input.intensity * spec.intensity_scale,
+        0.0f,
+        kClassicChoreoMaxIntensity);
+
+    ClassicChoreoDirectorPlan built{};
+    built.shot_archetype = input.shot_archetype;
+    built.keeper_reaction = input.keeper_reaction;
+    built.initial_framing = build_framing_for_input(input, spec);
+
+    std::size_t idx = 0u;
+    auto push_cmd = [&](const ClassicChoreoCommand& cmd) noexcept {
+        if (idx < built.commands.size()) {
+            built.commands[idx++] = cmd;
+        }
+    };
+    const bool skip_windup = (input.flags & kClassicChoreoDirectorFlagSkipWindup) != 0u;
+    if (!skip_windup) {
+        push_cmd(make_director_beat_cmd(
+            input,
+            spec,
+            ClassicChoreoBeatKind::special_shot_windup,
+            ClassicChoreoMatchPhaseCategory::shot_windup,
+            spec.windup_frames,
+            input.origin_x_px,
+            input.origin_y_px,
+            0.0f,
+            0.0f,
+            effective_intensity,
+            true,
+            spec.windup_clip,
+            ClassicChoreoSpriteClip::block,
+            spec.windup_expr,
+            ClassicChoreoPortraitExpression::determined));
+    }
+
+    push_cmd(make_director_beat_cmd(
+        input,
+        spec,
+        ClassicChoreoBeatKind::special_shot_launch,
+        ClassicChoreoMatchPhaseCategory::shot_windup,
+        spec.launch_frames,
+        input.origin_x_px,
+        input.origin_y_px,
+        input.velocity_x * 0.5f,
+        input.velocity_y * 0.5f,
+        effective_intensity,
+        true,
+        spec.launch_clip,
+        ClassicChoreoSpriteClip::block,
+        spec.launch_expr,
+        ClassicChoreoPortraitExpression::shocked));
+
+    const float flight_x = clamp_f(
+        input.origin_x_px + input.velocity_x * static_cast<float>(spec.launch_frames) * 0.5f,
+        0.0f,
+        kClassicChoreoPitchWidthPx);
+    const float flight_y = clamp_f(
+        input.origin_y_px + input.velocity_y * static_cast<float>(spec.launch_frames) * 0.5f,
+        0.0f,
+        kClassicChoreoPitchHeightPx);
+
+    push_cmd(make_director_beat_cmd(
+        input,
+        spec,
+        ClassicChoreoBeatKind::special_shot_flight,
+        ClassicChoreoMatchPhaseCategory::shot_flight,
+        spec.flight_frames,
+        flight_x,
+        flight_y,
+        input.velocity_x,
+        input.velocity_y,
+        effective_intensity,
+        false,
+        spec.launch_clip,
+        ClassicChoreoSpriteClip::intercept,
+        spec.launch_expr,
+        ClassicChoreoPortraitExpression::shocked));
+
+    const float impact_x = clamp_f(
+        flight_x + input.velocity_x * static_cast<float>(spec.flight_frames),
+        0.0f,
+        kClassicChoreoPitchWidthPx);
+    const float impact_y = clamp_f(
+        flight_y + input.velocity_y * static_cast<float>(spec.flight_frames),
+        0.0f,
+        kClassicChoreoPitchHeightPx);
+
+    const bool include_keeper =
+        (input.flags & kClassicChoreoDirectorFlagIncludeKeeperChain) != 0u;
+    if (!include_keeper) {
+        push_cmd(make_director_beat_cmd(
+            input,
+            spec,
+            ClassicChoreoBeatKind::special_shot_impact,
+            ClassicChoreoMatchPhaseCategory::shot_impact,
+            0u,
+            impact_x,
+            impact_y,
+            0.0f,
+            0.0f,
+            effective_intensity,
+            false,
+            spec.launch_clip,
+            ClassicChoreoSpriteClip::block,
+            spec.launch_expr,
+            ClassicChoreoPortraitExpression::shocked));
+    } else {
+        switch (input.keeper_reaction) {
+        case ClassicChoreoKeeperReaction::catch_clean:
+            push_cmd(make_director_beat_cmd(
+                input, spec, ClassicChoreoBeatKind::keeper_dive,
+                ClassicChoreoMatchPhaseCategory::keeper_save, 0u,
+                impact_x, impact_y, 0.0f, 0.0f, effective_intensity,
+                false, ClassicChoreoSpriteClip::block, spec.launch_clip,
+                ClassicChoreoPortraitExpression::shouting, spec.launch_expr));
+            push_cmd(make_director_beat_cmd(
+                input, spec, ClassicChoreoBeatKind::keeper_catch,
+                ClassicChoreoMatchPhaseCategory::keeper_save, 0u,
+                impact_x, impact_y, 0.0f, 0.0f, effective_intensity,
+                false, ClassicChoreoSpriteClip::intercept, ClassicChoreoSpriteClip::idle,
+                ClassicChoreoPortraitExpression::smiling, ClassicChoreoPortraitExpression::shocked));
+            break;
+        case ClassicChoreoKeeperReaction::punch_rebound:
+            push_cmd(make_director_beat_cmd(
+                input, spec, ClassicChoreoBeatKind::keeper_dive,
+                ClassicChoreoMatchPhaseCategory::keeper_save, 0u,
+                impact_x, impact_y, 0.0f, 0.0f, effective_intensity,
+                false, ClassicChoreoSpriteClip::block, spec.launch_clip,
+                ClassicChoreoPortraitExpression::shouting, spec.launch_expr));
+            push_cmd(make_director_beat_cmd(
+                input, spec, ClassicChoreoBeatKind::keeper_punch,
+                ClassicChoreoMatchPhaseCategory::keeper_save, 0u,
+                impact_x, impact_y, -input.velocity_x * 0.6f, -input.velocity_y * 0.6f,
+                effective_intensity, false,
+                ClassicChoreoSpriteClip::block, ClassicChoreoSpriteClip::run,
+                ClassicChoreoPortraitExpression::shouting, ClassicChoreoPortraitExpression::determined));
+            break;
+        case ClassicChoreoKeeperReaction::blow_away_net:
+            push_cmd(make_director_beat_cmd(
+                input, spec, ClassicChoreoBeatKind::keeper_blow_away,
+                ClassicChoreoMatchPhaseCategory::keeper_save, 0u,
+                impact_x, impact_y, input.velocity_x * 0.5f, 0.0f, effective_intensity,
+                false, ClassicChoreoSpriteClip::stunned, spec.launch_clip,
+                ClassicChoreoPortraitExpression::shocked, spec.launch_expr));
+            push_cmd(make_director_beat_cmd(
+                input, spec, ClassicChoreoBeatKind::net_ripple,
+                ClassicChoreoMatchPhaseCategory::goal_scored, 0u,
+                impact_x, impact_y, 0.0f, 0.0f, effective_intensity,
+                false, ClassicChoreoSpriteClip::celebrate, ClassicChoreoSpriteClip::stunned,
+                ClassicChoreoPortraitExpression::smiling, ClassicChoreoPortraitExpression::exhausted));
+            break;
+        case ClassicChoreoKeeperReaction::post_ricochet:
+            push_cmd(make_director_beat_cmd(
+                input, spec, ClassicChoreoBeatKind::special_shot_impact,
+                ClassicChoreoMatchPhaseCategory::shot_impact, 0u,
+                impact_x, impact_y, -input.velocity_x * 0.4f, input.velocity_y * 0.4f,
+                effective_intensity, true,
+                spec.launch_clip, ClassicChoreoSpriteClip::block,
+                ClassicChoreoPortraitExpression::shocked, ClassicChoreoPortraitExpression::shocked));
+            push_cmd(make_director_beat_cmd(
+                input, spec, ClassicChoreoBeatKind::keeper_dive,
+                ClassicChoreoMatchPhaseCategory::keeper_save, 0u,
+                impact_x, impact_y, 0.0f, 0.0f, effective_intensity,
+                false, ClassicChoreoSpriteClip::block, ClassicChoreoSpriteClip::run,
+                ClassicChoreoPortraitExpression::determined, ClassicChoreoPortraitExpression::shocked));
+            break;
+        case ClassicChoreoKeeperReaction::stunned_recovery:
+            push_cmd(make_director_beat_cmd(
+                input, spec, ClassicChoreoBeatKind::keeper_blow_away,
+                ClassicChoreoMatchPhaseCategory::keeper_save, 0u,
+                impact_x, impact_y, 0.0f, 0.0f, effective_intensity,
+                true, ClassicChoreoSpriteClip::stunned, spec.launch_clip,
+                ClassicChoreoPortraitExpression::shocked, spec.launch_expr));
+            push_cmd(make_director_beat_cmd(
+                input, spec, ClassicChoreoBeatKind::keeper_catch,
+                ClassicChoreoMatchPhaseCategory::keeper_save, 0u,
+                impact_x, impact_y, 0.0f, 0.0f, effective_intensity,
+                true, ClassicChoreoSpriteClip::idle, ClassicChoreoSpriteClip::idle,
+                ClassicChoreoPortraitExpression::exhausted, ClassicChoreoPortraitExpression::determined));
+            break;
+        }
+    }
+
+    built.command_count = static_cast<std::uint8_t>(idx);
+    out_plan = built;
+    return ClassicChoreoStatus::ok;
+}
+
+ClassicChoreoStatus classic_choreo_apply_director_plan(
+    ClassicChoreographyState& state,
+    const ClassicChoreoDirectorPlan& plan) noexcept {
+    if (static_cast<std::size_t>(plan.shot_archetype) >= kClassicChoreoShotArchetypeCount ||
+        static_cast<std::size_t>(plan.keeper_reaction) >= kClassicChoreoKeeperReactionCount) {
+        return ClassicChoreoStatus::invalid_enum;
+    }
+    if (plan.command_count == 0u) {
+        return ClassicChoreoStatus::invalid_sequence;
+    }
+    if (plan.command_count > kClassicChoreoMaxChainLength) {
+        return ClassicChoreoStatus::out_of_bounds;
+    }
+    return classic_choreo_trigger_sequence(
+        state,
+        plan.commands.data(),
+        static_cast<std::size_t>(plan.command_count));
+}
+
+ClassicChoreoStatus classic_choreo_trigger_director(
+    ClassicChoreographyState& state,
+    const ClassicChoreoDirectorInput& input) noexcept {
+    ClassicChoreoDirectorPlan plan{};
+    const ClassicChoreoStatus build_st = classic_choreo_build_director_plan(input, plan);
+    if (build_st != ClassicChoreoStatus::ok) {
+        return build_st;
+    }
+    return classic_choreo_apply_director_plan(state, plan);
+}
+
+ClassicChoreoCutInFraming classic_choreo_resolve_cutin_framing(
+    const ClassicChoreographyState& state,
+    ClassicChoreoShotArchetype archetype) noexcept {
+    const ClassicChoreographyFrameOutput frame = classic_choreo_sample_frame(state);
+    const ClassicChoreoShotArchetype resolved_arch =
+        (static_cast<std::size_t>(archetype) < kClassicChoreoShotArchetypeCount &&
+         archetype != ClassicChoreoShotArchetype::ordinary)
+            ? archetype
+            : (state.active_cmd.special_move_id < kClassicChoreoShotArchetypeCount
+                   ? static_cast<ClassicChoreoShotArchetype>(state.active_cmd.special_move_id)
+                   : ClassicChoreoShotArchetype::ordinary);
+    const ClassicChoreoShotArchetypeSpec& shot_spec =
+        classic_choreo_shot_archetype_spec(resolved_arch);
+
+    ClassicChoreoCutInFraming out{};
+    out.active = frame.active;
+    out.rtl_mirrored = frame.rtl_layout;
+    out.attacker_clip = frame.primary_clip;
+    out.defender_clip = frame.secondary_clip;
+    out.attacker_expr = frame.primary_expr;
+    out.defender_expr = frame.secondary_expr;
+    out.attacker_actor_id = frame.primary_actor_id;
+    out.defender_actor_id = frame.secondary_actor_id;
+    out.hitstop_ticks = frame.hitstop_active ? shot_spec.hitstop_ticks : 0u;
+    const int abs_shake = frame.shake_offset_x < 0 ? -frame.shake_offset_x : frame.shake_offset_x;
+    out.shake_impulse_px = static_cast<std::uint8_t>(std::min(255, abs_shake));
+    out.flash_alpha = frame.flash_alpha;
+
+    float att_x = 0.24f;
+    float att_y = ((shot_spec.flags & kClassicChoreoShotFlagAerial) != 0u) ? 0.36f : 0.56f;
+    float def_x = 0.76f;
+    float def_y = 0.46f;
+    if (frame.beat_kind == ClassicChoreoBeatKind::duel_clash) {
+        att_x = 0.28f;
+        att_y = 0.52f;
+        def_x = 0.72f;
+        def_y = 0.52f;
+        out.split_ratio_pct = 50u;
+    } else if (frame.beat_kind == ClassicChoreoBeatKind::keeper_dive ||
+               frame.beat_kind == ClassicChoreoBeatKind::keeper_catch ||
+               frame.beat_kind == ClassicChoreoBeatKind::keeper_punch ||
+               frame.beat_kind == ClassicChoreoBeatKind::keeper_blow_away) {
+        att_x = 0.22f;
+        att_y = 0.50f;
+        def_x = 0.78f;
+        def_y = 0.48f;
+        out.split_ratio_pct = 45u;
+    } else {
+        out.split_ratio_pct = ((shot_spec.flags & kClassicChoreoShotFlagTwinActor) != 0u) ? 50u : 55u;
+    }
+    if (out.rtl_mirrored) {
+        att_x = 1.0f - att_x;
+        def_x = 1.0f - def_x;
+    }
+    out.attacker_anchor_x = att_x;
+    out.attacker_anchor_y = att_y;
+    out.defender_anchor_x = def_x;
+    out.defender_anchor_y = def_y;
+
+    const float dir_sign = frame.primary_flip_x ? -1.0f : 1.0f;
+    const float base_parallax =
+        (frame.beat_kind == ClassicChoreoBeatKind::none) ? 0.0f : shot_spec.parallax_scroll_speed;
+    out.parallax_scroll_speed = clamp_f(
+        base_parallax * dir_sign,
+        -kClassicChoreoMaxParallaxSpeed,
+        kClassicChoreoMaxParallaxSpeed);
+    out.camera_zoom = clamp_f(frame.camera_zoom, kClassicChoreoMinZoom, kClassicChoreoMaxZoom);
+    return out;
+}
+
+std::uint64_t classic_choreography_framing_digest(
+    const ClassicChoreoCutInFraming& framing) noexcept {
+    std::uint64_t h = kFnv1aOffsetBasis;
+    fnv1a_byte(h, framing.active ? 1u : 0u);
+    fnv1a_byte(h, framing.rtl_mirrored ? 1u : 0u);
+    fnv1a_byte(h, static_cast<std::uint8_t>(framing.attacker_clip));
+    fnv1a_byte(h, static_cast<std::uint8_t>(framing.defender_clip));
+    fnv1a_byte(h, static_cast<std::uint8_t>(framing.attacker_expr));
+    fnv1a_byte(h, static_cast<std::uint8_t>(framing.defender_expr));
+    fnv1a_byte(h, framing.attacker_actor_id);
+    fnv1a_byte(h, framing.defender_actor_id);
+    fnv1a_byte(h, framing.hitstop_ticks);
+    fnv1a_byte(h, framing.shake_impulse_px);
+    fnv1a_byte(h, framing.flash_alpha);
+    fnv1a_byte(h, framing.split_ratio_pct);
+    fnv1a_f32(h, framing.attacker_anchor_x);
+    fnv1a_f32(h, framing.attacker_anchor_y);
+    fnv1a_f32(h, framing.defender_anchor_x);
+    fnv1a_f32(h, framing.defender_anchor_y);
+    fnv1a_f32(h, framing.parallax_scroll_speed);
+    fnv1a_f32(h, framing.camera_zoom);
+    return h;
+}
+
+std::uint64_t classic_choreography_director_plan_digest(
+    const ClassicChoreoDirectorPlan& plan) noexcept {
+    std::uint64_t h = kFnv1aOffsetBasis;
+    fnv1a_byte(h, static_cast<std::uint8_t>(plan.shot_archetype));
+    fnv1a_byte(h, static_cast<std::uint8_t>(plan.keeper_reaction));
+    fnv1a_byte(h, plan.command_count);
+    const std::uint64_t fd = classic_choreography_framing_digest(plan.initial_framing);
+    fnv1a_u32(h, static_cast<std::uint32_t>(fd & 0xFFFFFFFFULL));
+    fnv1a_u32(h, static_cast<std::uint32_t>((fd >> 32u) & 0xFFFFFFFFULL));
+    const std::size_t n = std::min<std::size_t>(plan.command_count, kClassicChoreoMaxChainLength);
+    for (std::size_t i = 0u; i < n; ++i) {
+        fnv1a_cmd(h, plan.commands[i]);
+    }
+    return h;
+}
+
+bool try_export_choreography_script_json(
+    const ClassicChoreoDirectorPlan& plan,
+    char* out_buf,
+    std::size_t out_capacity,
+    std::size_t& out_length) noexcept {
+    out_length = 0u;
+    if (static_cast<std::size_t>(plan.shot_archetype) >= kClassicChoreoShotArchetypeCount ||
+        static_cast<std::size_t>(plan.keeper_reaction) >= kClassicChoreoKeeperReactionCount ||
+        plan.command_count > kClassicChoreoMaxChainLength) {
+        return false;
+    }
+
+    JsonBufWriter w{out_buf, out_capacity, 0u, false};
+    w.put_str("{\"schema_version\":1,\"shot_archetype\":\"");
+    w.put_str(classic_choreo_shot_archetype_name(plan.shot_archetype));
+    w.put_str("\",\"keeper_reaction\":\"");
+    w.put_str(classic_choreo_keeper_reaction_name(plan.keeper_reaction));
+    w.put_str("\",\"framing\":{\"rtl_mirrored\":");
+    w.put_bool(plan.initial_framing.rtl_mirrored);
+    w.put_str(",\"attacker_actor_id\":");
+    w.put_u32(plan.initial_framing.attacker_actor_id);
+    w.put_str(",\"defender_actor_id\":");
+    w.put_u32(plan.initial_framing.defender_actor_id);
+    w.put_str(",\"attacker_clip\":\"");
+    w.put_sv(classic_choreo_sprite_clip_key(plan.initial_framing.attacker_clip));
+    w.put_str("\",\"defender_clip\":\"");
+    w.put_sv(classic_choreo_sprite_clip_key(plan.initial_framing.defender_clip));
+    w.put_str("\",\"attacker_expr\":\"");
+    w.put_sv(classic_choreo_portrait_expression_key(plan.initial_framing.attacker_expr));
+    w.put_str("\",\"defender_expr\":\"");
+    w.put_sv(classic_choreo_portrait_expression_key(plan.initial_framing.defender_expr));
+    w.put_str("\",\"attacker_anchor\":[");
+    w.put_f32_fixed3(plan.initial_framing.attacker_anchor_x);
+    w.put_char(',');
+    w.put_f32_fixed3(plan.initial_framing.attacker_anchor_y);
+    w.put_str("],\"defender_anchor\":[");
+    w.put_f32_fixed3(plan.initial_framing.defender_anchor_x);
+    w.put_char(',');
+    w.put_f32_fixed3(plan.initial_framing.defender_anchor_y);
+    w.put_str("],\"parallax_scroll_speed\":");
+    w.put_f32_fixed3(plan.initial_framing.parallax_scroll_speed);
+    w.put_str(",\"hitstop_ticks\":");
+    w.put_u32(plan.initial_framing.hitstop_ticks);
+    w.put_str(",\"shake_impulse_px\":");
+    w.put_u32(plan.initial_framing.shake_impulse_px);
+    w.put_str(",\"camera_zoom\":");
+    w.put_f32_fixed3(plan.initial_framing.camera_zoom);
+    w.put_str("},\"beats\":[");
+
+    for (std::size_t i = 0u; i < plan.command_count; ++i) {
+        const ClassicChoreoCommand& cmd = plan.commands[i];
+        const ClassicChoreoBeatSpec& spec = classic_choreo_beat_spec(cmd.beat_kind);
+        const bool use_ovr = (cmd.flags & kClassicChoreoCmdFlagUseOverrides) != 0u;
+        const auto pclip = use_ovr ? cmd.override_primary_clip : spec.primary_clip;
+        const auto sclip = use_ovr ? cmd.override_secondary_clip : spec.secondary_clip;
+        const auto pexpr = use_ovr ? cmd.override_primary_expr : spec.primary_expr;
+        const auto sexpr = use_ovr ? cmd.override_secondary_expr : spec.secondary_expr;
+        const std::uint16_t dur = effective_duration_for(spec, cmd);
+
+        if (i > 0u) {
+            w.put_char(',');
+        }
+        w.put_str("{\"beat\":\"");
+        w.put_str(classic_choreo_beat_name(cmd.beat_kind));
+        w.put_str("\",\"duration_frames\":");
+        w.put_u32(dur);
+        w.put_str(",\"primary_clip\":\"");
+        w.put_sv(classic_choreo_sprite_clip_key(pclip));
+        w.put_str("\",\"secondary_clip\":\"");
+        w.put_sv(classic_choreo_sprite_clip_key(sclip));
+        w.put_str("\",\"primary_expr\":\"");
+        w.put_sv(classic_choreo_portrait_expression_key(pexpr));
+        w.put_str("\",\"secondary_expr\":\"");
+        w.put_sv(classic_choreo_portrait_expression_key(sexpr));
+        w.put_str("\",\"target_x_px\":");
+        w.put_f32_fixed3(cmd.target_x_px);
+        w.put_str(",\"target_y_px\":");
+        w.put_f32_fixed3(cmd.target_y_px);
+        w.put_str(",\"intensity\":");
+        w.put_f32_fixed3(cmd.intensity);
+        w.put_char('}');
+    }
+
+    w.put_str("]}");
+    out_length = w.len;
+    if (w.overflow || out_buf == nullptr || w.len >= out_capacity) {
+        if (out_buf != nullptr && out_capacity > 0u) {
+            out_buf[out_capacity - 1u] = '\0';
+        }
+        return false;
+    }
+    out_buf[w.len] = '\0';
+    return true;
+}
+
+std::string export_choreography_script_json(const ClassicChoreoDirectorPlan& plan) {
+    std::array<char, 4096> stack_buf{};
+    std::size_t len = 0u;
+    if (try_export_choreography_script_json(plan, stack_buf.data(), stack_buf.size(), len)) {
+        return std::string(stack_buf.data(), len);
+    }
+    if (len > 0u && len < 65536u) {
+        std::string out(len + 1u, '\0');
+        std::size_t final_len = 0u;
+        if (try_export_choreography_script_json(plan, &out[0], out.size(), final_len)) {
+            out.resize(final_len);
+            return out;
+        }
+    }
+    return {};
+}
+
 } // namespace captain
