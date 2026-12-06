@@ -195,13 +195,49 @@ struct ChiptuneVoiceTelemetrySnapshot {
     std::uint8_t mute_mask = 0u;
     std::uint8_t solo_mask = 0u;
     std::uint8_t effective_channel_mask = kChiptuneChannelMaskAll;
+    std::uint8_t active_sfx_count = 0u;
     ChiptuneChannelTelemetry pulse1{};
     ChiptuneChannelTelemetry pulse2{};
     ChiptuneChannelTelemetry triangle{};
     ChiptuneChannelTelemetry noise{};
 };
 
-// Deterministic JSON manifest listing all 12 themes, channel layout, and 34-stage arc mappings.
+// 16 distinct NES-style chiptune SFX cues mixed cleanly over BGM with auto Q12 ducking.
+enum class ClassicChiptuneSfxCue : std::uint8_t {
+    cursor = 0u,
+    confirm = 1u,
+    cancel = 2u,
+    whistle_short = 3u,
+    whistle_long = 4u,
+    dribble = 5u,
+    pass = 6u,
+    tackle_clash = 7u,
+    special_charge = 8u,
+    shot_launch = 9u,
+    keeper_catch = 10u,
+    keeper_dive = 11u,
+    goal_roar = 12u,
+    post_clang = 13u,
+    trophy_fanfare = 14u,
+    menu_error = 15u
+};
+
+inline constexpr std::size_t kClassicChiptuneSfxCueCount = 16u;
+inline constexpr std::size_t kClassicChiptuneMaxSfxPolyphony = 8u;
+
+std::string_view classic_chiptune_sfx_id(ClassicChiptuneSfxCue cue) noexcept;
+std::optional<ClassicChiptuneSfxCue> parse_classic_chiptune_sfx(std::string_view id) noexcept;
+const std::array<ClassicChiptuneSfxCue, kClassicChiptuneSfxCueCount>& all_classic_chiptune_sfx_cues() noexcept;
+
+struct ChiptuneSfxDuckProfile {
+    std::uint16_t duck_target_q12 = kClassicChiptuneUnityQ12;
+    std::uint32_t hold_ms = 0u;
+    std::uint32_t release_ms = 120u;
+};
+
+ChiptuneSfxDuckProfile chiptune_sfx_duck_profile(ClassicChiptuneSfxCue cue) noexcept;
+
+// Deterministic JSON manifest listing all 12 themes, 16 SFX cues, channel layout, and 34-stage arc mappings.
 std::string export_chiptune_manifest_json(std::uint32_t sample_rate = kClassicChiptuneSampleRate);
 
 namespace detail {
@@ -225,6 +261,7 @@ struct TriangleChannelState {
     std::uint32_t phase = 0u;
     std::uint32_t freq_q4 = 0u;
     std::uint32_t phase_inc = 0u;
+    std::int32_t sweep_q4 = 0;
     std::uint16_t declick_q8 = 0u;
 };
 
@@ -250,6 +287,22 @@ struct SequencerDeck {
     std::uint32_t tick_accum = 0u;
     std::uint64_t loop_count = 0u;
     std::uint64_t samples_rendered = 0u;
+    PulseChannelState p1{};
+    PulseChannelState p2{};
+    TriangleChannelState tri{};
+    NoiseChannelState noise{};
+};
+
+struct SfxVoiceSlot {
+    bool active = false;
+    ClassicChiptuneSfxCue cue = ClassicChiptuneSfxCue::cursor;
+    std::uint32_t order = 0u;
+    std::uint16_t frame_index = 0u;
+    std::uint16_t frame_count = 0u;
+    std::uint32_t sample_in_frame = 0u;
+    std::uint32_t samples_per_frame = 735u;
+    std::uint32_t tick_accum = 0u;
+    std::uint16_t gain_q12 = kClassicChiptuneUnityQ12;
     PulseChannelState p1{};
     PulseChannelState p2{};
     TriangleChannelState tri{};
@@ -336,22 +389,41 @@ public:
 
     ChiptuneThemeInfo theme_info(ClassicChiptuneTheme theme) const noexcept;
 
-    // Hot render path: renders `frame_count` mono 16-bit PCM samples at `sample_rate_`.
+    // Hot render path: renders `frame_count` mono 16-bit PCM samples at `sample_rate_` (BGM only).
     // Guaranteed zero heap allocations (allocs == 0), deterministic fixed-point integer math,
     // and strict |pcm| <= 32767 saturation clamping.
     void render_pcm_frames(std::int16_t* mono_pcm_out, std::size_t frame_count) noexcept;
 
+    // Polyphonic 16-cue SFX overlay synthesizer (zero-alloc, deterministic fixed-point DSP).
+    void trigger_sfx(
+        ClassicChiptuneSfxCue cue,
+        std::uint16_t gain_q12 = kClassicChiptuneUnityQ12,
+        bool auto_duck = true) noexcept;
+    void stop_all_sfx() noexcept;
+    std::size_t active_sfx_count() const noexcept;
+    void set_sfx_gain_q12(std::uint16_t gain_q12) noexcept;
+    void set_sfx_gain(float gain) noexcept;
+    std::uint16_t sfx_gain_q12() const noexcept { return sfx_gain_q12_; }
+
+    // Hot combined render path: mixes active 4-channel BGM (with Q12 ducking) and up to 8
+    // simultaneous SFX voices at `sample_rate_` with zero heap allocations and strict |pcm| <= 32767.
+    void render_bgm_and_sfx_pcm_frames(std::int16_t* mono_pcm_out, std::size_t frame_count) noexcept;
+
 private:
     std::int32_t step_deck_sample(detail::SequencerDeck& deck) noexcept;
+    std::int32_t step_sfx_voice_sample(detail::SfxVoiceSlot& slot) noexcept;
     std::uint16_t step_duck_envelope_sample() noexcept;
 
     std::uint32_t sample_rate_ = kClassicChiptuneSampleRate;
     detail::SequencerDeck active_deck_{};
     detail::SequencerDeck fading_deck_{};
+    std::array<detail::SfxVoiceSlot, kClassicChiptuneMaxSfxPolyphony> sfx_voices_{};
+    std::uint32_t sfx_trigger_seq_ = 0u;
     std::uint32_t crossfade_pos_samples_ = 0u;
     std::uint32_t crossfade_total_samples_ = 0u;
 
     std::uint16_t master_gain_q12_ = kClassicChiptuneUnityQ12;
+    std::uint16_t sfx_gain_q12_ = kClassicChiptuneUnityQ12;
     std::uint16_t tempo_scale_q12_ = kClassicChiptuneUnityQ12;
     std::uint16_t duck_q12_ = kClassicChiptuneUnityQ12;
     std::uint16_t duck_env_q12_ = kClassicChiptuneUnityQ12;

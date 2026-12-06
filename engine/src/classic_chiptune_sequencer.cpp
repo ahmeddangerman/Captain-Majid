@@ -695,6 +695,15 @@ void tick_pulse_240hz(detail::PulseChannelState& osc, std::uint32_t sample_rate)
         const std::uint16_t diff = static_cast<std::uint16_t>(osc.vol_q8 - osc.sustain_q8);
         osc.vol_q8 = static_cast<std::uint16_t>(osc.vol_q8 - std::min(diff, osc.decay_q8));
     }
+    if (osc.sweep_q4 != 0) {
+        std::int64_t next_freq = static_cast<std::int64_t>(osc.freq_q4) + static_cast<std::int64_t>(osc.sweep_q4);
+        if (next_freq < 480) {
+            next_freq = 480;
+        } else if (next_freq > 64000) {
+            next_freq = 64000;
+        }
+        osc.freq_q4 = static_cast<std::uint32_t>(next_freq);
+    }
     std::int32_t eff_freq = static_cast<std::int32_t>(osc.freq_q4);
     if (osc.vibrato_q4 > 0u) {
         static constexpr std::array<std::int8_t, 8> kVib = {0, 1, 2, 1, 0, -1, -2, -1};
@@ -706,6 +715,20 @@ void tick_pulse_240hz(detail::PulseChannelState& osc, std::uint32_t sample_rate)
         }
     }
     osc.phase_inc = hz_q4_to_phase_inc(static_cast<std::uint32_t>(eff_freq), sample_rate);
+}
+
+void tick_triangle_240hz(detail::TriangleChannelState& tri, std::uint32_t sample_rate) noexcept {
+    if (!tri.gated || tri.sweep_q4 == 0) {
+        return;
+    }
+    std::int64_t next_freq = static_cast<std::int64_t>(tri.freq_q4) + static_cast<std::int64_t>(tri.sweep_q4);
+    if (next_freq < 480) {
+        next_freq = 480;
+    } else if (next_freq > 48000) {
+        next_freq = 48000;
+    }
+    tri.freq_q4 = static_cast<std::uint32_t>(next_freq);
+    tri.phase_inc = hz_q4_to_phase_inc(tri.freq_q4, sample_rate);
 }
 
 void tick_noise_240hz(detail::NoiseChannelState& noise) noexcept {
@@ -837,6 +860,418 @@ std::int16_t soft_limit_and_clamp_pcm_i16(std::int32_t sample) noexcept {
     return clamp_chiptune_pcm_i16(sample);
 }
 
+struct SfxFrame {
+    bool set_p1 = false;
+    bool p1_on = false;
+    std::uint16_t p1_hz = 0u;
+    ChiptunePulseDuty p1_duty = D50;
+    std::uint8_t p1_vol = 12u;
+    std::uint16_t p1_decay_q8 = 0u;
+    std::int16_t p1_sweep_q4 = 0;
+
+    bool set_p2 = false;
+    bool p2_on = false;
+    std::uint16_t p2_hz = 0u;
+    ChiptunePulseDuty p2_duty = D25;
+    std::uint8_t p2_vol = 10u;
+    std::uint16_t p2_decay_q8 = 0u;
+    std::int16_t p2_sweep_q4 = 0;
+
+    bool set_tri = false;
+    bool tri_on = false;
+    std::uint16_t tri_hz = 0u;
+    std::int16_t tri_sweep_q4 = 0;
+
+    bool set_noise = false;
+    bool noise_on = false;
+    bool noise_short = false;
+    std::uint8_t noise_period = 4u;
+    std::uint8_t noise_vol = 12u;
+    std::uint16_t noise_decay_q8 = 0u;
+};
+
+constexpr std::array<SfxFrame, 3> make_sfx_cursor() noexcept {
+    std::array<SfxFrame, 3> f{};
+    f[0].set_p1 = true; f[0].p1_on = true; f[0].p1_hz = 1047u; f[0].p1_duty = D25; f[0].p1_vol = 11u;
+    f[1].set_p1 = true; f[1].p1_on = true; f[1].p1_hz = 1568u; f[1].p1_duty = D25; f[1].p1_vol = 9u;
+    f[2].set_p1 = true; f[2].p1_on = true; f[2].p1_hz = 1568u; f[2].p1_duty = D25; f[2].p1_vol = 4u;
+    return f;
+}
+
+constexpr std::array<SfxFrame, 9> make_sfx_confirm() noexcept {
+    std::array<SfxFrame, 9> f{};
+    constexpr std::array<std::uint16_t, 4> kChime = {523u, 659u, 784u, 1047u};
+    for (std::size_t i = 0u; i < 9u; ++i) {
+        const std::size_t idx = (i / 2u < 3u) ? (i / 2u) : 3u;
+        const std::uint16_t hz = kChime[idx];
+        const std::uint8_t vol = static_cast<std::uint8_t>(12u > i ? (12u - i) : 2u);
+        f[i].set_p1 = true; f[i].p1_on = true; f[i].p1_hz = hz; f[i].p1_duty = D50; f[i].p1_vol = vol;
+        f[i].set_p2 = true; f[i].p2_on = true; f[i].p2_hz = static_cast<std::uint16_t>(hz / 2u);
+        f[i].p2_duty = D25; f[i].p2_vol = static_cast<std::uint8_t>(vol / 2u);
+    }
+    return f;
+}
+
+constexpr std::array<SfxFrame, 7> make_sfx_cancel() noexcept {
+    std::array<SfxFrame, 7> f{};
+    constexpr std::array<std::uint16_t, 7> kDown = {440u, 392u, 330u, 294u, 262u, 220u, 196u};
+    for (std::size_t i = 0u; i < 7u; ++i) {
+        f[i].set_p1 = true; f[i].p1_on = true; f[i].p1_hz = kDown[i];
+        f[i].p1_duty = D25; f[i].p1_vol = static_cast<std::uint8_t>(11u - i);
+    }
+    return f;
+}
+
+constexpr std::array<SfxFrame, 14> make_sfx_whistle_short() noexcept {
+    std::array<SfxFrame, 14> f{};
+    for (std::size_t i = 0u; i < 14u; ++i) {
+        const std::uint16_t trill = (i % 2u == 0u) ? 2660u : 2840u;
+        const std::uint8_t vol = (i < 10u) ? 12u : static_cast<std::uint8_t>(12u - (i - 9u) * 3u);
+        f[i].set_p1 = true; f[i].p1_on = true; f[i].p1_hz = trill; f[i].p1_duty = D50; f[i].p1_vol = vol;
+        f[i].set_p2 = true; f[i].p2_on = true; f[i].p2_hz = static_cast<std::uint16_t>(trill - 35u);
+        f[i].p2_duty = D25; f[i].p2_vol = static_cast<std::uint8_t>(vol / 2u);
+        f[i].set_noise = true; f[i].noise_on = true; f[i].noise_period = 1u;
+        f[i].noise_vol = static_cast<std::uint8_t>((vol / 3u) > 1u ? (vol / 3u) : 1u);
+    }
+    return f;
+}
+
+constexpr std::array<SfxFrame, 36> make_sfx_whistle_long() noexcept {
+    std::array<SfxFrame, 36> f{};
+    for (std::size_t i = 0u; i < 36u; ++i) {
+        if (i >= 16u && i <= 19u) {
+            f[i].set_p1 = true; f[i].p1_on = false;
+            f[i].set_p2 = true; f[i].p2_on = false;
+            f[i].set_noise = true; f[i].noise_on = false;
+            continue;
+        }
+        const std::uint16_t trill = (i % 2u == 0u) ? 2640u : 2830u;
+        const std::uint8_t vol = (i >= 30u)
+            ? static_cast<std::uint8_t>((12u > (i - 30u) * 2u) ? (12u - (i - 30u) * 2u) : 2u)
+            : 12u;
+        f[i].set_p1 = true; f[i].p1_on = true; f[i].p1_hz = trill; f[i].p1_duty = D50; f[i].p1_vol = vol;
+        f[i].set_p2 = true; f[i].p2_on = true; f[i].p2_hz = static_cast<std::uint16_t>(trill + 38u);
+        f[i].p2_duty = D25; f[i].p2_vol = static_cast<std::uint8_t>(vol / 2u);
+        f[i].set_noise = true; f[i].noise_on = true; f[i].noise_period = 2u; f[i].noise_vol = 4u;
+    }
+    return f;
+}
+
+constexpr std::array<SfxFrame, 5> make_sfx_dribble() noexcept {
+    std::array<SfxFrame, 5> f{};
+    f[0].set_tri = true; f[0].tri_on = true; f[0].tri_hz = 220u; f[0].tri_sweep_q4 = -140;
+    f[0].set_noise = true; f[0].noise_on = true; f[0].noise_short = true;
+    f[0].noise_period = 8u; f[0].noise_vol = 9u; f[0].noise_decay_q8 = 260u;
+    f[3].set_tri = true; f[3].tri_on = false;
+    f[4].set_noise = true; f[4].noise_on = false;
+    return f;
+}
+
+constexpr std::array<SfxFrame, 6> make_sfx_pass() noexcept {
+    std::array<SfxFrame, 6> f{};
+    f[0].set_p1 = true; f[0].p1_on = true; f[0].p1_hz = 560u; f[0].p1_duty = D25;
+    f[0].p1_vol = 11u; f[0].p1_decay_q8 = 120u; f[0].p1_sweep_q4 = 160;
+    f[0].set_tri = true; f[0].tri_on = true; f[0].tri_hz = 240u; f[0].tri_sweep_q4 = -120;
+    f[2].set_p1 = true; f[2].p1_on = true; f[2].p1_hz = 840u; f[2].p1_duty = D12;
+    f[2].p1_vol = 9u; f[2].p1_decay_q8 = 200u; f[2].p1_sweep_q4 = -80;
+    f[4].set_tri = true; f[4].tri_on = false;
+    f[5].set_p1 = true; f[5].p1_on = false;
+    return f;
+}
+
+constexpr std::array<SfxFrame, 12> make_sfx_tackle_clash() noexcept {
+    std::array<SfxFrame, 12> f{};
+    f[0].set_p1 = true; f[0].p1_on = true; f[0].p1_hz = 185u; f[0].p1_duty = D12;
+    f[0].p1_vol = 12u; f[0].p1_decay_q8 = 180u; f[0].p1_sweep_q4 = -90;
+    f[0].set_tri = true; f[0].tri_on = true; f[0].tri_hz = 210u; f[0].tri_sweep_q4 = -110;
+    for (std::size_t i = 0u; i < 12u; ++i) {
+        f[i].set_noise = true; f[i].noise_on = true; f[i].noise_short = (i < 2u);
+        f[i].noise_period = static_cast<std::uint8_t>((6u + i / 2u) < 13u ? (6u + i / 2u) : 13u);
+        f[i].noise_vol = static_cast<std::uint8_t>(15u > i ? (15u - i) : 2u);
+        if (i == 6u) {
+            f[i].set_p1 = true; f[i].p1_on = false;
+            f[i].set_tri = true; f[i].tri_on = false;
+        }
+    }
+    return f;
+}
+
+constexpr std::array<SfxFrame, 28> make_sfx_special_charge() noexcept {
+    std::array<SfxFrame, 28> f{};
+    f[0].set_p1 = true; f[0].p1_on = true; f[0].p1_hz = 220u; f[0].p1_duty = D12;
+    f[0].p1_vol = 12u; f[0].p1_sweep_q4 = 95;
+    f[0].set_p2 = true; f[0].p2_on = true; f[0].p2_hz = 330u; f[0].p2_duty = D25;
+    f[0].p2_vol = 10u; f[0].p2_sweep_q4 = 140;
+    f[0].set_tri = true; f[0].tri_on = true; f[0].tri_hz = 110u; f[0].tri_sweep_q4 = 55;
+    for (std::size_t i = 0u; i < 28u; ++i) {
+        f[i].set_noise = true; f[i].noise_on = true; f[i].noise_short = true;
+        const std::size_t per = 10u > (i / 3u) ? (10u - i / 3u) : 2u;
+        f[i].noise_period = static_cast<std::uint8_t>(per > 2u ? per : 2u);
+        f[i].noise_vol = static_cast<std::uint8_t>((4u + i / 3u) < 12u ? (4u + i / 3u) : 12u);
+    }
+    return f;
+}
+
+constexpr std::array<SfxFrame, 14> make_sfx_shot_launch() noexcept {
+    std::array<SfxFrame, 14> f{};
+    f[0].set_p1 = true; f[0].p1_on = true; f[0].p1_hz = 620u; f[0].p1_duty = D25;
+    f[0].p1_vol = 14u; f[0].p1_decay_q8 = 160u; f[0].p1_sweep_q4 = -240;
+    f[0].set_p2 = true; f[0].p2_on = true; f[0].p2_hz = 415u; f[0].p2_duty = D12;
+    f[0].p2_vol = 12u; f[0].p2_decay_q8 = 180u; f[0].p2_sweep_q4 = -180;
+    f[0].set_tri = true; f[0].tri_on = true; f[0].tri_hz = 320u; f[0].tri_sweep_q4 = -180;
+    for (std::size_t i = 0u; i < 14u; ++i) {
+        f[i].set_noise = true; f[i].noise_on = true; f[i].noise_short = false;
+        f[i].noise_period = static_cast<std::uint8_t>((7u + i / 2u) < 14u ? (7u + i / 2u) : 14u);
+        f[i].noise_vol = static_cast<std::uint8_t>(15u > i ? (15u - i) : 1u);
+    }
+    f[8].set_p1 = true; f[8].p1_on = false;
+    f[8].set_p2 = true; f[8].p2_on = false;
+    f[11].set_tri = true; f[11].tri_on = false;
+    return f;
+}
+
+constexpr std::array<SfxFrame, 9> make_sfx_keeper_catch() noexcept {
+    std::array<SfxFrame, 9> f{};
+    f[0].set_tri = true; f[0].tri_on = true; f[0].tri_hz = 185u; f[0].tri_sweep_q4 = -95;
+    for (std::size_t i = 0u; i < 9u; ++i) {
+        f[i].set_noise = true; f[i].noise_on = (i < 6u);
+        f[i].noise_period = static_cast<std::uint8_t>(8u + i / 2u);
+        f[i].noise_vol = static_cast<std::uint8_t>(13u > i * 2u ? (13u - i * 2u) : 1u);
+    }
+    f[7].set_tri = true; f[7].tri_on = false;
+    return f;
+}
+
+constexpr std::array<SfxFrame, 16> make_sfx_keeper_dive() noexcept {
+    std::array<SfxFrame, 16> f{};
+    f[0].set_p2 = true; f[0].p2_on = true; f[0].p2_hz = 480u; f[0].p2_duty = D12;
+    f[0].p2_vol = 8u; f[0].p2_decay_q8 = 85u; f[0].p2_sweep_q4 = -75;
+    for (std::size_t i = 0u; i < 16u; ++i) {
+        const std::uint8_t period = (i < 6u)
+            ? static_cast<std::uint8_t>(10u - i)
+            : static_cast<std::uint8_t>((4u + (i - 6u)) < 12u ? (4u + (i - 6u)) : 12u);
+        const std::uint8_t vol = (i < 5u)
+            ? static_cast<std::uint8_t>(6u + i * 2u)
+            : static_cast<std::uint8_t>(14u > (i - 5u) ? (14u - (i - 5u)) : 1u);
+        f[i].set_noise = true; f[i].noise_on = true; f[i].noise_period = period; f[i].noise_vol = vol;
+    }
+    return f;
+}
+
+constexpr std::array<SfxFrame, 44> make_sfx_goal_roar() noexcept {
+    std::array<SfxFrame, 44> f{};
+    constexpr std::array<std::uint16_t, 4> kFanfareHz = {523u, 659u, 784u, 1047u};
+    for (std::size_t i = 0u; i < 44u; ++i) {
+        std::uint8_t nvol = 14u;
+        if (i < 8u) {
+            nvol = static_cast<std::uint8_t>(5u + i);
+        } else if (i >= 24u) {
+            const std::size_t drop = ((i - 24u) * 13u) / 20u;
+            nvol = static_cast<std::uint8_t>(14u > drop ? (14u - drop) : 1u);
+        }
+        f[i].set_noise = true; f[i].noise_on = true;
+        f[i].noise_period = static_cast<std::uint8_t>((i % 3u == 0u) ? 5u : 6u);
+        f[i].noise_vol = nvol;
+
+        const std::size_t idx = (i / 6u) < 3u ? (i / 6u) : 3u;
+        const std::uint8_t pvol = (i < 32u)
+            ? static_cast<std::uint8_t>(11u > (i / 4u) ? (11u - i / 4u) : 2u)
+            : 0u;
+        f[i].set_p1 = true; f[i].p1_on = (pvol > 0u); f[i].p1_hz = kFanfareHz[idx];
+        f[i].p1_duty = D50; f[i].p1_vol = pvol;
+        f[i].set_p2 = true; f[i].p2_on = (pvol > 0u);
+        f[i].p2_hz = static_cast<std::uint16_t>((kFanfareHz[idx] * 3u) / 2u);
+        f[i].p2_duty = D25; f[i].p2_vol = static_cast<std::uint8_t>(pvol / 2u);
+    }
+    return f;
+}
+
+constexpr std::array<SfxFrame, 24> make_sfx_post_clang() noexcept {
+    std::array<SfxFrame, 24> f{};
+    for (std::size_t i = 0u; i < 24u; ++i) {
+        const std::size_t drop = (i * 13u) / 24u;
+        const std::uint8_t vol = static_cast<std::uint8_t>(14u > drop ? (14u - drop) : 1u);
+        f[i].set_p1 = true; f[i].p1_on = true; f[i].p1_hz = 892u; f[i].p1_duty = D12; f[i].p1_vol = vol;
+        f[i].set_p2 = true; f[i].p2_on = true; f[i].p2_hz = 1317u; f[i].p2_duty = D25; f[i].p2_vol = vol;
+        f[i].set_noise = true; f[i].noise_on = true; f[i].noise_short = true;
+        f[i].noise_period = 3u; f[i].noise_vol = static_cast<std::uint8_t>((vol / 2u) > 1u ? (vol / 2u) : 1u);
+    }
+    return f;
+}
+
+constexpr std::array<SfxFrame, 30> make_sfx_trophy_fanfare() noexcept {
+    std::array<SfxFrame, 30> f{};
+    constexpr std::array<std::uint16_t, 5> kP1 = {523u, 659u, 784u, 1047u, 1047u};
+    constexpr std::array<std::uint16_t, 5> kP2 = {392u, 523u, 659u, 784u, 784u};
+    f[0].set_tri = true; f[0].tri_on = true; f[0].tri_hz = 131u;
+    f[12].set_tri = true; f[12].tri_on = true; f[12].tri_hz = 196u;
+    f[26].set_tri = true; f[26].tri_on = false;
+    for (std::size_t i = 0u; i < 30u; ++i) {
+        const std::size_t note = (i < 4u) ? 0u : (i < 8u) ? 1u : (i < 12u) ? 2u : (i < 20u) ? 3u : 4u;
+        const std::uint8_t vol = (i < 20u)
+            ? 12u
+            : static_cast<std::uint8_t>(12u > (i - 20u) ? (12u - (i - 20u)) : 1u);
+        f[i].set_p1 = true; f[i].p1_on = true; f[i].p1_hz = kP1[note]; f[i].p1_duty = D50; f[i].p1_vol = vol;
+        f[i].set_p2 = true; f[i].p2_on = true; f[i].p2_hz = kP2[note]; f[i].p2_duty = D25;
+        f[i].p2_vol = static_cast<std::uint8_t>(vol > 3u ? (vol - 3u) : 1u);
+    }
+    return f;
+}
+
+constexpr std::array<SfxFrame, 10> make_sfx_menu_error() noexcept {
+    std::array<SfxFrame, 10> f{};
+    for (std::size_t i = 0u; i < 10u; ++i) {
+        const std::uint8_t vol = static_cast<std::uint8_t>(12u > i ? (12u - i) : 2u);
+        f[i].set_p1 = true; f[i].p1_on = true; f[i].p1_hz = (i < 5u) ? 165u : 138u;
+        f[i].p1_duty = D12; f[i].p1_vol = vol;
+        f[i].set_p2 = true; f[i].p2_on = true; f[i].p2_hz = (i < 5u) ? 155u : 129u;
+        f[i].p2_duty = D12; f[i].p2_vol = static_cast<std::uint8_t>(vol > 2u ? (vol - 2u) : 1u);
+        if (i == 0u || i == 5u) {
+            f[i].set_noise = true; f[i].noise_on = true; f[i].noise_short = true;
+            f[i].noise_period = 10u; f[i].noise_vol = 6u; f[i].noise_decay_q8 = 260u;
+        }
+    }
+    return f;
+}
+
+inline constexpr auto kSfxFramesCursor = make_sfx_cursor();
+inline constexpr auto kSfxFramesConfirm = make_sfx_confirm();
+inline constexpr auto kSfxFramesCancel = make_sfx_cancel();
+inline constexpr auto kSfxFramesWhistleShort = make_sfx_whistle_short();
+inline constexpr auto kSfxFramesWhistleLong = make_sfx_whistle_long();
+inline constexpr auto kSfxFramesDribble = make_sfx_dribble();
+inline constexpr auto kSfxFramesPass = make_sfx_pass();
+inline constexpr auto kSfxFramesTackleClash = make_sfx_tackle_clash();
+inline constexpr auto kSfxFramesSpecialCharge = make_sfx_special_charge();
+inline constexpr auto kSfxFramesShotLaunch = make_sfx_shot_launch();
+inline constexpr auto kSfxFramesKeeperCatch = make_sfx_keeper_catch();
+inline constexpr auto kSfxFramesKeeperDive = make_sfx_keeper_dive();
+inline constexpr auto kSfxFramesGoalRoar = make_sfx_goal_roar();
+inline constexpr auto kSfxFramesPostClang = make_sfx_post_clang();
+inline constexpr auto kSfxFramesTrophyFanfare = make_sfx_trophy_fanfare();
+inline constexpr auto kSfxFramesMenuError = make_sfx_menu_error();
+
+struct SfxCueSpec {
+    ClassicChiptuneSfxCue cue;
+    std::string_view id;
+    std::uint16_t frame_count;
+    ChiptuneSfxDuckProfile duck;
+    const SfxFrame* frames;
+};
+
+inline constexpr std::array<SfxCueSpec, kClassicChiptuneSfxCueCount> kSfxSpecs = {{
+    {ClassicChiptuneSfxCue::cursor,         "cursor",         3u,  {3686u, 15u,  80u}, kSfxFramesCursor.data()},
+    {ClassicChiptuneSfxCue::confirm,        "confirm",        9u,  {3481u, 30u, 120u}, kSfxFramesConfirm.data()},
+    {ClassicChiptuneSfxCue::cancel,         "cancel",         7u,  {3481u, 25u, 100u}, kSfxFramesCancel.data()},
+    {ClassicChiptuneSfxCue::whistle_short,  "whistle_short",  14u, {2662u, 80u, 220u}, kSfxFramesWhistleShort.data()},
+    {ClassicChiptuneSfxCue::whistle_long,   "whistle_long",   36u, {2048u, 250u, 360u}, kSfxFramesWhistleLong.data()},
+    {ClassicChiptuneSfxCue::dribble,        "dribble",        5u,  {3686u, 15u,  80u}, kSfxFramesDribble.data()},
+    {ClassicChiptuneSfxCue::pass,           "pass",           6u,  {3276u, 25u, 100u}, kSfxFramesPass.data()},
+    {ClassicChiptuneSfxCue::tackle_clash,   "tackle_clash",   12u, {2662u, 70u, 220u}, kSfxFramesTackleClash.data()},
+    {ClassicChiptuneSfxCue::special_charge, "special_charge", 28u, {1843u, 240u, 380u}, kSfxFramesSpecialCharge.data()},
+    {ClassicChiptuneSfxCue::shot_launch,    "shot_launch",    14u, {2048u, 120u, 300u}, kSfxFramesShotLaunch.data()},
+    {ClassicChiptuneSfxCue::keeper_catch,   "keeper_catch",   9u,  {2867u, 60u, 180u}, kSfxFramesKeeperCatch.data()},
+    {ClassicChiptuneSfxCue::keeper_dive,    "keeper_dive",    16u, {2867u, 90u, 220u}, kSfxFramesKeeperDive.data()},
+    {ClassicChiptuneSfxCue::goal_roar,      "goal_roar",      44u, {1638u, 380u, 520u}, kSfxFramesGoalRoar.data()},
+    {ClassicChiptuneSfxCue::post_clang,     "post_clang",     24u, {2457u, 140u, 280u}, kSfxFramesPostClang.data()},
+    {ClassicChiptuneSfxCue::trophy_fanfare, "trophy_fanfare", 30u, {1843u, 260u, 420u}, kSfxFramesTrophyFanfare.data()},
+    {ClassicChiptuneSfxCue::menu_error,     "menu_error",     10u, {3276u, 50u, 140u}, kSfxFramesMenuError.data()}
+}};
+
+inline constexpr std::array<ClassicChiptuneSfxCue, kClassicChiptuneSfxCueCount> kAllSfxCues = {{
+    ClassicChiptuneSfxCue::cursor,
+    ClassicChiptuneSfxCue::confirm,
+    ClassicChiptuneSfxCue::cancel,
+    ClassicChiptuneSfxCue::whistle_short,
+    ClassicChiptuneSfxCue::whistle_long,
+    ClassicChiptuneSfxCue::dribble,
+    ClassicChiptuneSfxCue::pass,
+    ClassicChiptuneSfxCue::tackle_clash,
+    ClassicChiptuneSfxCue::special_charge,
+    ClassicChiptuneSfxCue::shot_launch,
+    ClassicChiptuneSfxCue::keeper_catch,
+    ClassicChiptuneSfxCue::keeper_dive,
+    ClassicChiptuneSfxCue::goal_roar,
+    ClassicChiptuneSfxCue::post_clang,
+    ClassicChiptuneSfxCue::trophy_fanfare,
+    ClassicChiptuneSfxCue::menu_error
+}};
+
+const SfxCueSpec& sfx_spec_for(ClassicChiptuneSfxCue cue) noexcept {
+    const std::size_t idx = static_cast<std::size_t>(cue);
+    if (idx < kSfxSpecs.size()) {
+        return kSfxSpecs[idx];
+    }
+    return kSfxSpecs[0u];
+}
+
+void apply_sfx_frame(
+    detail::SfxVoiceSlot& slot,
+    const SfxFrame& fr,
+    std::uint32_t sample_rate) noexcept {
+    if (fr.set_p1) {
+        if (!fr.p1_on || fr.p1_hz == 0u || fr.p1_vol == 0u) {
+            slot.p1.active = false;
+            slot.p1.vol_q8 = 0u;
+            slot.p1.sweep_q4 = 0;
+        } else {
+            slot.p1.active = true;
+            slot.p1.duty = fr.p1_duty;
+            slot.p1.freq_q4 = static_cast<std::uint32_t>(fr.p1_hz) * 16u;
+            slot.p1.phase_inc = hz_q4_to_phase_inc(slot.p1.freq_q4, sample_rate);
+            slot.p1.vol_q8 = static_cast<std::uint16_t>(std::min<std::uint8_t>(fr.p1_vol, 15u)) * 256u;
+            slot.p1.decay_q8 = fr.p1_decay_q8;
+            slot.p1.sustain_q8 = 0u;
+            slot.p1.sweep_q4 = fr.p1_sweep_q4;
+            slot.p1.vibrato_q4 = 0u;
+        }
+    }
+    if (fr.set_p2) {
+        if (!fr.p2_on || fr.p2_hz == 0u || fr.p2_vol == 0u) {
+            slot.p2.active = false;
+            slot.p2.vol_q8 = 0u;
+            slot.p2.sweep_q4 = 0;
+        } else {
+            slot.p2.active = true;
+            slot.p2.duty = fr.p2_duty;
+            slot.p2.freq_q4 = static_cast<std::uint32_t>(fr.p2_hz) * 16u;
+            slot.p2.phase_inc = hz_q4_to_phase_inc(slot.p2.freq_q4, sample_rate);
+            slot.p2.vol_q8 = static_cast<std::uint16_t>(std::min<std::uint8_t>(fr.p2_vol, 15u)) * 256u;
+            slot.p2.decay_q8 = fr.p2_decay_q8;
+            slot.p2.sustain_q8 = 0u;
+            slot.p2.sweep_q4 = fr.p2_sweep_q4;
+            slot.p2.vibrato_q4 = 0u;
+        }
+    }
+    if (fr.set_tri) {
+        if (!fr.tri_on || fr.tri_hz == 0u) {
+            slot.tri.gated = false;
+            slot.tri.sweep_q4 = 0;
+        } else {
+            slot.tri.gated = true;
+            slot.tri.freq_q4 = static_cast<std::uint32_t>(fr.tri_hz) * 16u;
+            slot.tri.phase_inc = hz_q4_to_phase_inc(slot.tri.freq_q4, sample_rate);
+            slot.tri.sweep_q4 = fr.tri_sweep_q4;
+        }
+    }
+    if (fr.set_noise) {
+        if (!fr.noise_on || fr.noise_vol == 0u) {
+            slot.noise.active = false;
+            slot.noise.vol_q8 = 0u;
+        } else {
+            slot.noise.active = true;
+            slot.noise.short_mode = fr.noise_short;
+            slot.noise.period_index = static_cast<std::uint8_t>(fr.noise_period & 15u);
+            slot.noise.vol_q8 = static_cast<std::uint16_t>(std::min<std::uint8_t>(fr.noise_vol, 15u)) * 256u;
+            slot.noise.decay_q8 = fr.noise_decay_q8;
+            slot.noise.sustain_q8 = 0u;
+            if (slot.noise.lfsr == 0u) {
+                slot.noise.lfsr = 1u;
+            }
+        }
+    }
+}
+
 } // namespace
 
 std::string_view classic_chiptune_theme_id(ClassicChiptuneTheme theme) noexcept {
@@ -858,6 +1293,31 @@ std::optional<ClassicChiptuneTheme> parse_classic_chiptune_theme(std::string_vie
 
 const std::array<ClassicChiptuneTheme, kClassicChiptuneThemeCount>& all_classic_chiptune_themes() noexcept {
     return kAllThemes;
+}
+
+std::string_view classic_chiptune_sfx_id(ClassicChiptuneSfxCue cue) noexcept {
+    const std::size_t idx = static_cast<std::size_t>(cue);
+    if (idx < kSfxSpecs.size()) {
+        return kSfxSpecs[idx].id;
+    }
+    return "unknown";
+}
+
+std::optional<ClassicChiptuneSfxCue> parse_classic_chiptune_sfx(std::string_view id) noexcept {
+    for (const auto& spec : kSfxSpecs) {
+        if (spec.id == id) {
+            return spec.cue;
+        }
+    }
+    return std::nullopt;
+}
+
+const std::array<ClassicChiptuneSfxCue, kClassicChiptuneSfxCueCount>& all_classic_chiptune_sfx_cues() noexcept {
+    return kAllSfxCues;
+}
+
+ChiptuneSfxDuckProfile chiptune_sfx_duck_profile(ClassicChiptuneSfxCue cue) noexcept {
+    return sfx_spec_for(cue).duck;
 }
 
 bool should_use_custom_pack_bgm(const CustomPackBgmOverrideMetadata& metadata) noexcept {
@@ -1052,6 +1512,19 @@ std::string export_chiptune_manifest_json(std::uint32_t sample_rate) {
     os << "    {\"arc\": \"japan_youth\", \"stage_min\": 7, \"stage_max\": 15, \"default_theme\": \"japan_youth_match\"},\n";
     os << "    {\"arc\": \"world_youth\", \"stage_min\": 16, \"stage_max\": 33, \"default_theme\": \"world_youth_match\"},\n";
     os << "    {\"arc\": \"brazil_final\", \"stage_min\": 34, \"stage_max\": 34, \"default_theme\": \"brazil_final_match\"}\n";
+    os << "  ],\n";
+    os << "  \"sfx_count\": " << kClassicChiptuneSfxCueCount << ",\n";
+    os << "  \"sfx_cues\": [\n";
+    for (std::size_t i = 0u; i < kSfxSpecs.size(); ++i) {
+        const auto& sfx = kSfxSpecs[i];
+        os << "    {\"index\": " << i << ", \"id\": \"" << sfx.id
+           << "\", \"frames\": " << sfx.frame_count
+           << ", \"duck_target_q12\": " << sfx.duck.duck_target_q12 << "}";
+        if (i + 1u < kSfxSpecs.size()) {
+            os << ",";
+        }
+        os << "\n";
+    }
     os << "  ]\n";
     os << "}\n";
     return os.str();
@@ -1127,9 +1600,12 @@ void ClassicChiptuneSequencer::stop(std::uint32_t fade_out_ms) noexcept {
 void ClassicChiptuneSequencer::reset() noexcept {
     active_deck_ = detail::SequencerDeck{};
     fading_deck_ = detail::SequencerDeck{};
+    stop_all_sfx();
+    sfx_trigger_seq_ = 0u;
     crossfade_pos_samples_ = 0u;
     crossfade_total_samples_ = 0u;
     master_gain_q12_ = kClassicChiptuneUnityQ12;
+    sfx_gain_q12_ = kClassicChiptuneUnityQ12;
     tempo_scale_q12_ = kClassicChiptuneUnityQ12;
     duck_q12_ = kClassicChiptuneUnityQ12;
     duck_env_q12_ = kClassicChiptuneUnityQ12;
@@ -1265,6 +1741,7 @@ ChiptuneVoiceTelemetrySnapshot ClassicChiptuneSequencer::voice_telemetry() const
     snap.mute_mask = channel_mute_mask_;
     snap.solo_mask = channel_solo_mask_;
     snap.effective_channel_mask = eff_mask;
+    snap.active_sfx_count = static_cast<std::uint8_t>(active_sfx_count());
 
     const auto fill_pulse = [&](const detail::PulseChannelState& osc, ChiptuneChannelMask bit_flag) {
         ChiptuneChannelTelemetry ch{};
@@ -1446,6 +1923,167 @@ void ClassicChiptuneSequencer::render_pcm_frames(
              static_cast<std::int64_t>(master_gain_q12_)) >> 24;
 
         mono_pcm_out[i] = soft_limit_and_clamp_pcm_i16(static_cast<std::int32_t>(scaled));
+    }
+}
+
+void ClassicChiptuneSequencer::trigger_sfx(
+    ClassicChiptuneSfxCue cue,
+    std::uint16_t gain_q12,
+    bool auto_duck) noexcept {
+    std::size_t target = 0u;
+    std::size_t oldest_idx = 0u;
+    std::uint32_t oldest_order = ~std::uint32_t{0u};
+    bool found_free = false;
+    for (std::size_t i = 0u; i < sfx_voices_.size(); ++i) {
+        if (!sfx_voices_[i].active) {
+            target = i;
+            found_free = true;
+            break;
+        }
+        if (sfx_voices_[i].order < oldest_order) {
+            oldest_order = sfx_voices_[i].order;
+            oldest_idx = i;
+        }
+    }
+    if (!found_free) {
+        target = oldest_idx;
+    }
+    if (target >= sfx_voices_.size()) {
+        return;
+    }
+
+    const SfxCueSpec& spec = sfx_spec_for(cue);
+    detail::SfxVoiceSlot& slot = sfx_voices_[target];
+    slot = detail::SfxVoiceSlot{};
+    slot.active = (spec.frames != nullptr && spec.frame_count > 0u);
+    slot.cue = spec.cue;
+    slot.order = ++sfx_trigger_seq_;
+    slot.frame_index = 0u;
+    slot.frame_count = spec.frame_count;
+    slot.sample_in_frame = 0u;
+    slot.samples_per_frame = std::max<std::uint32_t>(1u, sample_rate_ / 60u);
+    slot.gain_q12 = std::min<std::uint16_t>(gain_q12, kClassicChiptuneUnityQ12);
+    slot.noise.lfsr = 1u;
+
+    if (slot.active) {
+        apply_sfx_frame(slot, spec.frames[0u], sample_rate_);
+    }
+    if (auto_duck && spec.duck.duck_target_q12 < kClassicChiptuneUnityQ12) {
+        trigger_duck_envelope(spec.duck.duck_target_q12, spec.duck.hold_ms, spec.duck.release_ms);
+    }
+}
+
+void ClassicChiptuneSequencer::stop_all_sfx() noexcept {
+    for (auto& slot : sfx_voices_) {
+        slot = detail::SfxVoiceSlot{};
+    }
+}
+
+std::size_t ClassicChiptuneSequencer::active_sfx_count() const noexcept {
+    std::size_t count = 0u;
+    for (const auto& slot : sfx_voices_) {
+        if (slot.active) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+void ClassicChiptuneSequencer::set_sfx_gain_q12(std::uint16_t gain_q12) noexcept {
+    sfx_gain_q12_ = std::min<std::uint16_t>(gain_q12, kClassicChiptuneUnityQ12);
+}
+
+void ClassicChiptuneSequencer::set_sfx_gain(float gain) noexcept {
+    sfx_gain_q12_ = float_to_q12(gain);
+}
+
+std::int32_t ClassicChiptuneSequencer::step_sfx_voice_sample(detail::SfxVoiceSlot& slot) noexcept {
+    if (!slot.active || slot.frame_count == 0u || slot.samples_per_frame == 0u) {
+        return 0;
+    }
+    const SfxCueSpec& spec = sfx_spec_for(slot.cue);
+    if (slot.sample_in_frame >= slot.samples_per_frame) {
+        slot.sample_in_frame = 0u;
+        ++slot.frame_index;
+        if (slot.frame_index >= slot.frame_count || spec.frames == nullptr) {
+            slot.active = false;
+            return 0;
+        }
+        apply_sfx_frame(slot, spec.frames[slot.frame_index], sample_rate_);
+    }
+
+    slot.tick_accum += 240u;
+    while (slot.tick_accum >= sample_rate_) {
+        slot.tick_accum -= sample_rate_;
+        tick_pulse_240hz(slot.p1, sample_rate_);
+        tick_pulse_240hz(slot.p2, sample_rate_);
+        tick_triangle_240hz(slot.tri, sample_rate_);
+        tick_noise_240hz(slot.noise);
+    }
+
+    const std::int32_t raw =
+        step_pulse_sample(slot.p1) +
+        step_pulse_sample(slot.p2) +
+        step_triangle_sample(slot.tri) +
+        step_noise_sample(slot.noise, sample_rate_);
+
+    ++slot.sample_in_frame;
+    return static_cast<std::int32_t>(
+        (static_cast<std::int64_t>(raw) * static_cast<std::int64_t>(slot.gain_q12)) >> 12);
+}
+
+void ClassicChiptuneSequencer::render_bgm_and_sfx_pcm_frames(
+    std::int16_t* mono_pcm_out,
+    std::size_t frame_count) noexcept {
+    if (mono_pcm_out == nullptr || frame_count == 0u) {
+        return;
+    }
+
+    const bool yield_to_external = yield_to_custom_pack_ && should_use_custom_pack_bgm(custom_pack_meta_);
+
+    for (std::size_t i = 0u; i < frame_count; ++i) {
+        const std::uint16_t env_duck_q12 = step_duck_envelope_sample();
+        const std::int32_t eff_duck_q12 = static_cast<std::int32_t>(
+            (static_cast<std::uint32_t>(duck_q12_) * static_cast<std::uint32_t>(env_duck_q12)) >> 12u);
+
+        const std::int32_t active_sample = active_deck_.active ? step_deck_sample(active_deck_) : 0;
+        std::int32_t bgm_sample = active_sample;
+
+        if (crossfade_total_samples_ > 0u && crossfade_pos_samples_ < crossfade_total_samples_) {
+            const std::int32_t fade_sample = fading_deck_.active ? step_deck_sample(fading_deck_) : 0;
+            const std::uint32_t pos = crossfade_pos_samples_;
+            const std::uint32_t total = crossfade_total_samples_;
+            const std::uint16_t gain_in = active_deck_.active ? equal_power_gain_q12(pos, total) : 0u;
+            const std::uint16_t gain_out = fading_deck_.active ? equal_power_gain_q12(total - pos, total) : 0u;
+
+            bgm_sample = static_cast<std::int32_t>(
+                (static_cast<std::int64_t>(active_sample) * static_cast<std::int64_t>(gain_in) +
+                 static_cast<std::int64_t>(fade_sample) * static_cast<std::int64_t>(gain_out)) >> 12);
+
+            ++crossfade_pos_samples_;
+            if (crossfade_pos_samples_ >= crossfade_total_samples_) {
+                fading_deck_ = detail::SequencerDeck{};
+                crossfade_pos_samples_ = 0u;
+                crossfade_total_samples_ = 0u;
+            }
+        }
+
+        std::int32_t sfx_sum = 0;
+        for (auto& slot : sfx_voices_) {
+            if (slot.active) {
+                sfx_sum += step_sfx_voice_sample(slot);
+            }
+        }
+
+        const std::int64_t bgm_ducked = yield_to_external
+            ? 0
+            : ((static_cast<std::int64_t>(bgm_sample) * static_cast<std::int64_t>(eff_duck_q12)) >> 12);
+        const std::int64_t sfx_scaled =
+            (static_cast<std::int64_t>(sfx_sum) * static_cast<std::int64_t>(sfx_gain_q12_)) >> 12;
+        const std::int64_t master_scaled =
+            ((bgm_ducked + sfx_scaled) * static_cast<std::int64_t>(master_gain_q12_)) >> 12;
+
+        mono_pcm_out[i] = soft_limit_and_clamp_pcm_i16(static_cast<std::int32_t>(master_scaled));
     }
 }
 

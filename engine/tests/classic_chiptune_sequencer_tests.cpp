@@ -713,6 +713,7 @@ void test_export_chiptune_manifest_json() {
     CHECK(json1.find("\"schema_version\": 1") != std::string::npos);
     CHECK(json1.find("\"sample_rate\": 44100") != std::string::npos);
     CHECK(json1.find("\"theme_count\": 12") != std::string::npos);
+    CHECK(json1.find("\"sfx_count\": 16") != std::string::npos);
     CHECK(json1.find("\"sao_paulo\"") != std::string::npos);
     CHECK(json1.find("\"japan_youth\"") != std::string::npos);
     CHECK(json1.find("\"world_youth\"") != std::string::npos);
@@ -721,6 +722,174 @@ void test_export_chiptune_manifest_json() {
         const std::string needle = std::string("\"") + std::string(classic_chiptune_theme_id(theme)) + "\"";
         CHECK(json1.find(needle) != std::string::npos);
     }
+    for (const ClassicChiptuneSfxCue cue : all_classic_chiptune_sfx_cues()) {
+        const std::string needle = std::string("\"") + std::string(classic_chiptune_sfx_id(cue)) + "\"";
+        CHECK(json1.find(needle) != std::string::npos);
+    }
+}
+
+void test_16_sfx_cues_and_bgm_ducking_mix() {
+    static_assert(sizeof(ClassicChiptuneSequencer) <= 2048u,
+                  "ClassicChiptuneSequencer must remain compact for Win32/analyze stack safety");
+    static_assert(kClassicChiptuneSfxCueCount == 16u, "Expected 16 SFX cues");
+
+    const std::array<std::string_view, 16> expected_sfx_ids = {{
+        "cursor", "confirm", "cancel", "whistle_short",
+        "whistle_long", "dribble", "pass", "tackle_clash",
+        "special_charge", "shot_launch", "keeper_catch", "keeper_dive",
+        "goal_roar", "post_clang", "trophy_fanfare", "menu_error"
+    }};
+
+    const auto& cues = all_classic_chiptune_sfx_cues();
+    CHECK(cues.size() == 16u);
+    for (std::size_t i = 0u; i < cues.size(); ++i) {
+        CHECK(static_cast<std::size_t>(cues[i]) == i);
+        const auto id = classic_chiptune_sfx_id(cues[i]);
+        CHECK(id == expected_sfx_ids[i]);
+        const auto parsed = parse_classic_chiptune_sfx(id);
+        CHECK(parsed.has_value());
+        CHECK(*parsed == cues[i]);
+    }
+    CHECK(!parse_classic_chiptune_sfx("invalid_sfx").has_value());
+
+    // Render each of the 16 SFX cues standalone and verify distinctness, active RMS, |pcm| <= 32767, allocs == 0.
+    constexpr std::size_t kSfxTestFrames = 36750u; // > 44 frames (833 ms) covers longest SFX cleanly
+    std::vector<std::int16_t> sfx_pcm(kSfxTestFrames, 0);
+    std::set<std::uint64_t> sfx_digests;
+
+    for (const ClassicChiptuneSfxCue cue : cues) {
+        std::fill(sfx_pcm.begin(), sfx_pcm.end(), std::int16_t{0});
+        std::size_t active_samples = 0u;
+        std::size_t allocs = 0u;
+        {
+            ZeroAllocGuard guard;
+            ClassicChiptuneSequencer seq(kClassicChiptuneSampleRate);
+            seq.trigger_sfx(cue, kClassicChiptuneUnityQ12, false);
+            CHECK(seq.active_sfx_count() == 1u);
+            while (active_samples < kSfxTestFrames) {
+                const std::size_t chunk = std::min<std::size_t>(735u, kSfxTestFrames - active_samples);
+                const bool was_active = (seq.active_sfx_count() > 0u);
+                seq.render_bgm_and_sfx_pcm_frames(sfx_pcm.data() + active_samples, chunk);
+                if (was_active) {
+                    active_samples += chunk;
+                } else {
+                    break;
+                }
+            }
+            CHECK(seq.active_sfx_count() == 0u);
+            allocs = guard.count();
+        }
+        CHECK(allocs == 0u);
+        CHECK(active_samples > 0u);
+        const std::int32_t peak = compute_max_abs_pcm(sfx_pcm.data(), active_samples);
+        CHECK(peak > 1000);
+        CHECK(peak <= 32767);
+        CHECK(compute_pcm_rms(sfx_pcm.data(), active_samples) >= 0.03);
+        CHECK(sfx_digests.insert(fnv1a_64_pcm(sfx_pcm.data(), kSfxTestFrames)).second);
+    }
+    CHECK(sfx_digests.size() == kClassicChiptuneSfxCueCount);
+
+    // Verify render_bgm_and_sfx_pcm_frames matches render_pcm_frames bit-identically when no SFX is active.
+    std::vector<std::int16_t> bgm_only(16384u, 0);
+    std::vector<std::int16_t> bgm_plus_empty_sfx(16384u, 0);
+    {
+        ClassicChiptuneSequencer s1(kClassicChiptuneSampleRate);
+        s1.play_theme(ClassicChiptuneTheme::world_youth_match);
+        s1.render_pcm_frames(bgm_only.data(), bgm_only.size());
+
+        ClassicChiptuneSequencer s2(kClassicChiptuneSampleRate);
+        s2.play_theme(ClassicChiptuneTheme::world_youth_match);
+        s2.render_bgm_and_sfx_pcm_frames(bgm_plus_empty_sfx.data(), bgm_plus_empty_sfx.size());
+    }
+    CHECK(fnv1a_64_pcm(bgm_only.data(), bgm_only.size()) ==
+          fnv1a_64_pcm(bgm_plus_empty_sfx.data(), bgm_plus_empty_sfx.size()));
+
+    // Simultaneous 8-voice SFX-over-BGM stress mix + voice stealing + automatic Q12 ducking.
+    constexpr std::size_t kStressFrames = 32768u;
+    std::vector<std::int16_t> stress_pcm(kStressFrames, 0);
+    std::size_t stress_allocs = 0u;
+    {
+        ZeroAllocGuard guard;
+        ClassicChiptuneSequencer seq(kClassicChiptuneSampleRate);
+        seq.play_theme(ClassicChiptuneTheme::brazil_final_match);
+        seq.render_bgm_and_sfx_pcm_frames(stress_pcm.data(), 2048u);
+
+        seq.trigger_sfx(ClassicChiptuneSfxCue::special_charge);
+        seq.trigger_sfx(ClassicChiptuneSfxCue::shot_launch);
+        seq.trigger_sfx(ClassicChiptuneSfxCue::goal_roar);
+        seq.trigger_sfx(ClassicChiptuneSfxCue::post_clang);
+        seq.trigger_sfx(ClassicChiptuneSfxCue::whistle_long);
+        seq.trigger_sfx(ClassicChiptuneSfxCue::tackle_clash);
+        seq.trigger_sfx(ClassicChiptuneSfxCue::trophy_fanfare);
+        seq.trigger_sfx(ClassicChiptuneSfxCue::keeper_dive);
+        CHECK(seq.active_sfx_count() == kClassicChiptuneMaxSfxPolyphony);
+        // Trigger 9th voice -> steals oldest slot cleanly with 0 allocs.
+        seq.trigger_sfx(ClassicChiptuneSfxCue::confirm);
+        CHECK(seq.active_sfx_count() == kClassicChiptuneMaxSfxPolyphony);
+        CHECK(seq.effective_duck_factor_q12() < kClassicChiptuneUnityQ12);
+        CHECK(seq.voice_telemetry().active_sfx_count == kClassicChiptuneMaxSfxPolyphony);
+
+        std::size_t off = 0u;
+        while (off < kStressFrames) {
+            const std::size_t n = std::min<std::size_t>(512u, kStressFrames - off);
+            seq.render_bgm_and_sfx_pcm_frames(stress_pcm.data() + off, n);
+            off += n;
+        }
+        stress_allocs = guard.count();
+    }
+    CHECK(stress_allocs == 0u);
+    CHECK(compute_max_abs_pcm(stress_pcm.data(), stress_pcm.size()) <= 32767);
+    CHECK(compute_pcm_rms(stress_pcm.data(), stress_pcm.size()) >= 0.10);
+
+    const std::uint64_t stress_digest = fnv1a_64_pcm(stress_pcm.data(), stress_pcm.size());
+    std::cout << "[sfx_stress_mix_digest]=0x"
+              << std::hex << std::uppercase << std::setw(16) << std::setfill('0') << stress_digest
+              << std::dec << "\n";
+}
+
+void test_loop_wrap_continuity_bounds() {
+    constexpr std::size_t kPreWrap = 256u;
+    constexpr std::size_t kPostWrap = 256u;
+    constexpr std::size_t kWindow = kPreWrap + kPostWrap;
+    std::vector<std::int16_t> scratch(4096u, 0);
+    std::vector<std::int16_t> window(kWindow, 0);
+
+    std::int32_t worst_wrap_delta = 0;
+
+    for (const ClassicChiptuneTheme theme : all_classic_chiptune_themes()) {
+        std::size_t allocs = 0u;
+        ClassicChiptuneSequencer seq(kClassicChiptuneSampleRate);
+        const ChiptuneThemeInfo info = seq.theme_info(theme);
+        CHECK(info.total_samples > kPreWrap);
+
+        {
+            ZeroAllocGuard guard;
+            seq.play_theme(theme);
+            const std::uint64_t pre_target = info.total_samples - kPreWrap;
+            while (seq.samples_rendered() < pre_target) {
+                const std::size_t step = static_cast<std::size_t>(
+                    std::min<std::uint64_t>(scratch.size(), pre_target - seq.samples_rendered()));
+                seq.render_pcm_frames(scratch.data(), step);
+            }
+            seq.render_pcm_frames(window.data(), kWindow);
+            allocs = guard.count();
+        }
+        CHECK(allocs == 0u);
+        CHECK(seq.loop_count() >= 1u);
+        CHECK(compute_max_abs_pcm(window.data(), window.size()) <= 32767);
+        CHECK(compute_pcm_rms(window.data() + kPreWrap, kPostWrap) >= 0.03);
+
+        const std::int32_t wrap_delta = std::abs(
+            static_cast<std::int32_t>(window[kPreWrap]) -
+            static_cast<std::int32_t>(window[kPreWrap - 1u]));
+        if (wrap_delta > worst_wrap_delta) {
+            worst_wrap_delta = wrap_delta;
+        }
+        // Bounded step-edge continuity: no rail-to-rail pop/DC jump across loop wrap.
+        CHECK(wrap_delta <= 14000);
+    }
+
+    std::cout << "[loop_wrap_max_delta]=" << worst_wrap_delta << " (bound<=14000)\n";
 }
 
 } // namespace
@@ -736,6 +905,8 @@ int main() {
         test_34_stage_director_and_urgency_tempo();
         test_channel_mute_solo_and_voice_telemetry();
         test_export_chiptune_manifest_json();
+        test_16_sfx_cues_and_bgm_ducking_mix();
+        test_loop_wrap_continuity_bounds();
         std::cout << "classic_chiptune_sequencer_tests: PASS ("
                   << g_assertions << " assertions, allocs=0 in render paths)\n";
         return 0;
