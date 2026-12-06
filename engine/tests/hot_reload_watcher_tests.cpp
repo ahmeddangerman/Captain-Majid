@@ -628,6 +628,14 @@ void test_discover_validated_mod_shaders() {
           glsl_src.find("u_boss_intensity") != std::string::npos &&
           load_err.empty(),
         "load_validated_mod_shader_by_name loads stadium_golden_hour cleanly");
+    for (const char* name : {"night_stadium_bloom", "retro_scanlines_vignette", "stadium_golden_hour"}) {
+        check(load_validated_mod_shader_by_name(showcase, name, rel_path, glsl_src, load_err) &&
+              glsl_src.find("u_bloom_boost") != std::string::npos &&
+              glsl_src.find("u_vignette_strength") != std::string::npos &&
+              glsl_src.find("u_grade_warmth") != std::string::npos &&
+              load_err.empty(),
+            "all 3 showcase shaders declare optional live tuning uniforms and pass sandbox validation");
+    }
     check(load_validated_mod_shader_by_name(
               showcase, "retro_scanlines_vignette", rel_path, glsl_src, load_err) &&
           rel_path == "shaders/retro_scanlines_vignette.glsl" &&
@@ -682,6 +690,16 @@ void test_discover_validated_mod_shaders() {
     check(!rb_ws.ok && rb_ws.rolled_back &&
           w.active_snapshot()->custom_glsl_source == std::optional<std::string>(clean_crt),
         "HotReloadWatcher rolls back whitespace-bypassed #include leaving last-good GLSL intact");
+
+    // Unbounded while loop in hot-reloaded GLSL must also roll back cleanly!
+    write_text_file(
+        dir.path / "shaders" / "good_crt.glsl",
+        "#version 330 core\nin vec2 vTexCoord; out vec4 FragColor;\n"
+        "void main() { while (true) {} FragColor = vec4(1.0); }\n");
+    const HotReloadResult rb_loop = w.poll(200u, false, true);
+    check(!rb_loop.ok && rb_loop.rolled_back &&
+          w.active_snapshot()->custom_glsl_source == std::optional<std::string>(clean_crt),
+        "HotReloadWatcher rolls back forbidden while loop leaving last-good GLSL intact");
 }
 
 void test_poll_if_due_interval_gating_and_debounce() {

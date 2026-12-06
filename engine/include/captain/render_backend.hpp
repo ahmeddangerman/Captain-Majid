@@ -382,7 +382,8 @@ std::string emit_glsl_330_particle_vertex_shader();
 std::string emit_glsl_330_particle_fragment_shader();
 
 // Validates a mod-supplied GLSL 330 Core fragment shader against strict sandbox
-// bounds (<=64 KiB, #version 330 core, no #include/#extension/image/compute/buffer).
+// bounds (<=64 KiB, #version 330 core, no #include/#extension/image/compute/buffer/while/do loops;
+// permits optional u_bloom_boost, u_vignette_strength, u_grade_warmth uniforms).
 bool validate_sandboxed_glsl_330_fragment_shader(
     std::string_view source,
     std::string& out_error);

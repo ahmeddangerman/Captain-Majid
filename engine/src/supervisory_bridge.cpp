@@ -2606,6 +2606,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         float chromatic = 0.0f;
         float contrast = 0.0f;
         float sched_pct = 0.0f;
+        ShaderUniformTuning tuning{};
         std::size_t active_emitters = 0u;
         double tension_val = 1.0;
         if (external_ecs_ != nullptr) {
@@ -2629,6 +2630,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
                 chromatic = env.chromatic_pulse;
                 contrast = env.contrast_boost;
                 sched_pct = external_ecs_->last_lighting_schedule_progress_pct();
+                tuning = external_ecs_->shader_tuning();
                 tension_val = static_cast<double>(external_ecs_->tension_scalar());
                 const auto& ems = external_ecs_->emitters();
                 for (std::size_t i = 0u; i < ems.size(); ++i) {
@@ -2644,6 +2646,9 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         res += ",\"u_ball_uv\":[" + format_double(ball_u) + "," + format_double(ball_v) + "]";
         res += ",\"u_camera_shake\":[" + format_double(shake_x) + "," + format_double(shake_y) + "]";
         res += ",\"u_boss_intensity\":" + format_double(boss_intensity);
+        res += ",\"u_bloom_boost\":" + format_double(tuning.bloom_boost);
+        res += ",\"u_vignette_strength\":" + format_double(tuning.vignette_strength);
+        res += ",\"u_grade_warmth\":" + format_double(tuning.grade_warmth);
         res += ",\"chromatic_pulse\":" + format_double(chromatic);
         res += ",\"contrast_boost\":" + format_double(contrast);
         res += ",\"lighting_schedule_progress_pct\":" + format_double(sched_pct);

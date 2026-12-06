@@ -856,6 +856,7 @@ void test_get_active_shader_uniforms_rpc() {
 
     std::vector<MatchEvent> empty_events;
     ecs->sync_from_simulation(*state, empty_events, 1.0f / 60.0f, true);
+    ecs->set_shader_tuning(ShaderUniformTuning{1.25f, 0.55f, -0.35f}, true);
     ecs->emitters().upsert(
         kBossEventEmitterEntityBase,
         ParticleEmitter2D{10.0f, 0.0f, 0.5f, 10.0f, 30.0f, 1.0f, 2.0f, 0xFFFFFFFFu, 0xFFFFFF00u, true, true, 0.0f});
@@ -871,6 +872,9 @@ void test_get_active_shader_uniforms_rpc() {
           uniforms.find("\"u_ball_uv\":[0.7500,0.7500]") != std::string::npos &&
           uniforms.find("\"u_camera_shake\":[") != std::string::npos &&
           uniforms.find("\"u_boss_intensity\":") != std::string::npos &&
+          uniforms.find("\"u_bloom_boost\":1.2500") != std::string::npos &&
+          uniforms.find("\"u_vignette_strength\":0.5500") != std::string::npos &&
+          uniforms.find("\"u_grade_warmth\":-0.3500") != std::string::npos &&
           uniforms.find("\"chromatic_pulse\":0.8") != std::string::npos &&
           uniforms.find("\"contrast_boost\":0.5") != std::string::npos &&
           uniforms.find("\"lighting_schedule_progress_pct\":100.0000") != std::string::npos &&
@@ -882,6 +886,9 @@ void test_get_active_shader_uniforms_rpc() {
     const std::string orig_uniforms = bridge.process_json_rpc_line(
         "{\"jsonrpc\":\"2.0\",\"id\":118,\"method\":\"get_active_shader_uniforms\",\"params\":{}}");
     check(orig_uniforms.find("\"chromatic_pulse\":0.0000") != std::string::npos &&
+          orig_uniforms.find("\"u_bloom_boost\":0.0000") != std::string::npos &&
+          orig_uniforms.find("\"u_vignette_strength\":0.0000") != std::string::npos &&
+          orig_uniforms.find("\"u_grade_warmth\":0.0000") != std::string::npos &&
           orig_uniforms.find("\"contrast_boost\":0.0000") != std::string::npos &&
           orig_uniforms.find("\"lighting_schedule_progress_pct\":0.0000") != std::string::npos &&
           orig_uniforms.find("\"active_emitter_count\":0") != std::string::npos,

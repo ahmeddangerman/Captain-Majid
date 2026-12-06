@@ -454,8 +454,8 @@ void verify_gl33_live_showcase_shader_swaps(
         "    FragColor = vec4(clamp(tuned, 0.0, 1.0), base.a);\n"
         "}\n";
 
-    const std::string* shaders[5] = {
-        &bloom_glsl, &scan_glsl, &golden_glsl, &tuned_custom_glsl, &bloom_glsl};
+    const std::string* shaders[4] = {
+        &bloom_glsl, &scan_glsl, &golden_glsl, &bloom_glsl};
     for (const std::string* src : shaders) {
         std::string glsl_err;
         check(gpu.set_custom_fragment_shader(*src, glsl_err) &&
@@ -467,6 +467,46 @@ void verify_gl33_live_showcase_shader_swaps(
         check(gpu.execute(swap_cmds) && gpu.last_gl_error() == 0u,
             "real GPU binds uniforms and executes rapidly swapped showcase GLSL shader with 0 GL errors");
     }
+
+    // Verify bounded live tuning uniforms (u_bloom_boost, u_vignette_strength, u_grade_warmth)
+    // produce real framebuffer pixel differences across ALL 3 showcase shaders!
+    const std::string* showcase_triple[3] = {&bloom_glsl, &scan_glsl, &golden_glsl};
+    for (const std::string* src : showcase_triple) {
+        std::string glsl_err;
+        check(gpu.set_custom_fragment_shader(*src, glsl_err) && gpu.has_custom_fragment_shader(),
+            "real GPU compiles showcase shader for live uniform pixel-delta check");
+        auto render_with_tuning = [&](const ShaderUniformTuning& tuning) {
+            scratch.begin_frame();
+            RenderCommandList ucmds(scratch);
+            ucmds.push_clear(ClassicRgbaColor{96u, 118u, 128u, 255u});
+            ucmds.push_rect(36, 36, 56, 56, ClassicRgbaColor{210u, 210u, 210u, 255u}, true, false);
+            ucmds.push_environment_lighting(EnvironmentLightingState{});
+            ucmds.push_custom_uniforms(RenderCustomUniformsPayload{
+                0.5f, 0.5f, 0.5f, 0.0f, 0.0f, 0.4f,
+                tuning.bloom_boost, tuning.vignette_strength, tuning.grade_warmth,
+                true
+            });
+            check(gpu.execute(ucmds) && gpu.last_gl_error() == 0u,
+                "real GPU executes showcase shader with live uniform tuning and 0 GL errors");
+            const ClassicRgbaSurface* surf = gpu.present_surface();
+            check(surf != nullptr && !surf->empty(), "showcase uniform readback surface valid");
+            if (surf == nullptr) {
+                throw std::runtime_error("showcase uniform readback surface null");
+            }
+            std::vector<std::uint8_t> copy = surf->pixels;
+            scratch.end_frame();
+            return copy;
+        };
+        const std::vector<std::uint8_t> px_default = render_with_tuning(ShaderUniformTuning{});
+        const std::vector<std::uint8_t> px_tuned =
+            render_with_tuning(ShaderUniformTuning{1.6f, 0.90f, 0.85f});
+        check(px_default != px_tuned,
+            "non-zero u_bloom_boost/u_vignette_strength/u_grade_warmth alters showcase shader pixels on GPU");
+        const std::size_t corner_idx = (static_cast<std::size_t>(4) * 128u + 4u) * 4u;
+        check(px_tuned[corner_idx + 2u] < px_default[corner_idx + 2u],
+            "positive vignette_strength + warm grade attenuates corner blue channel on GPU");
+    }
+
     gpu.clear_custom_fragment_shader();
     check(!gpu.has_custom_fragment_shader() && gpu.last_gl_error() == 0u,
         "real GPU releases custom shader programs cleanly after rapid showcase swaps");
@@ -903,7 +943,9 @@ void test_glsl_330_sandbox_adversarial_edge_cases() {
         "#version 330 core\nuniform image2D uSecret;\nout vec4 FragColor; void main() { imageStore(uSecret, ivec2(0), vec4(1.0)); FragColor = vec4(1.0); }\n",
         "#version 330 core\nout vec4 FragColor; void main() { gl_FragDepth = 0.5; FragColor = vec4(1.0); }\n",
         "#version 330 core\nint foo__bar = 0; out vec4 FragColor; void main() { FragColor = vec4(1.0); }\n",
-        "#version 330 core\nout vec4 FragColor;\nvoid main() {\n  FragColor = vec4(1.0);\n}\x07\n"
+        "#version 330 core\nout vec4 FragColor;\nvoid main() {\n  FragColor = vec4(1.0);\n}\x07\n",
+        "#version 330 core\nout vec4 FragColor;\nvoid main() {\n  while (true) {}\n  FragColor = vec4(1.0);\n}\n",
+        "#version 330 core\nout vec4 FragColor;\nvoid main() {\n  do { FragColor = vec4(1.0); } while (false);\n}\n"
     };
     for (const char* bad : adversarial) {
         std::string bad_err;
@@ -911,7 +953,7 @@ void test_glsl_330_sandbox_adversarial_edge_cases() {
             "sandbox rejects adversarial GLSL edge case cleanly");
     }
 
-    // Standard layout(location = 0) and built-in uniforms must continue passing sandbox.
+    // Standard layout(location = 0) and built-in + optional live tuning uniforms must continue passing sandbox.
     const char* valid_with_layout =
         "#version 330 core\n"
         "in vec2 vTexCoord;\n"
@@ -921,7 +963,13 @@ void test_glsl_330_sandbox_adversarial_edge_cases() {
         "uniform vec2 u_ball_uv;\n"
         "uniform vec2 u_camera_shake;\n"
         "uniform float u_boss_intensity;\n"
-        "void main() { FragColor = texture(uTexture, vTexCoord); }\n";
+        "uniform float u_bloom_boost;\n"
+        "uniform float u_vignette_strength;\n"
+        "uniform float u_grade_warmth;\n"
+        "void main() {\n"
+        "  vec4 c = texture(uTexture, vTexCoord);\n"
+        "  FragColor = vec4(clamp(c.rgb * (1.0 + 0.1 * u_bloom_boost) + vec3(u_grade_warmth * 0.05, 0.0, 0.0) - u_vignette_strength * 0.05, 0.0, 1.0), c.a);\n"
+        "}\n";
     check(validate_sandboxed_glsl_330_fragment_shader(valid_with_layout, err) && err.empty(),
         "sandbox allows clean #version 330 core shader with layout(location=0) and built-in uniforms");
 }

@@ -146,7 +146,7 @@ Stress/Fuzz Suite: `engine/tests/foundation_benchmark_tests.cpp`
   - `get_replay_fx_keyframes` (`{"since_sequence"?: <u32>}`) -> returns fixed-ring (`<= 128`) deterministic `ReplayFxKeyframe` scrubbing snapshots (`step_sequence`, `period_progress_pct`, `weather`, `boss_archetype`, `wind_x`, `camera_trauma`, `ball_x`, `ball_y`, `custom_glsl_active`, `reasons`) captured by `MatchReplayFxRecorder` on weather changes, Boss-Moment triggers, custom GLSL reloads, and major `SimPresentationEvent`s (strictly 0 recorded in Classic Original). Always allowed read-only in Original & Rebirth modes.
   - `inspect_ecs_entities` -> returns live `PresentationEcsWorld` active entity state (`point_lights[]`, `spot_lights[]`, `boss_auras[]` with `entity_id`, `attached_player_id`, `(x, y)`, `intensity`, plus `shockwave_count`, `particle_count`, `camera_override_active`). Always allowed read-only in Original & Rebirth modes.
   - `get_ecs_entity_summary` -> returns bounded read-only ECS diagnostics (`light_slots` capped at `16` point / `8` spot active slots, `emitters` player-attachment counts + IDs, `occupancy_pct` for particles/shockwaves/auras/lights, `counts`, `render_layers`, `replay_fx_capacity`, `fx_scene_digest`, `custom_glsl_active`, `weather_preset_id`, `camera_zoom`, and `shader_uniforms`; `-32602` on unexpected params; Rebirth counters/flags zeroed and `camera_zoom` reset to `1.0` in Classic Original). Always allowed read-only in Original & Rebirth modes.
-  - `get_active_shader_uniforms` -> returns live built-in uniform & grading introspection snapshot (`u_time_sec`, `u_ball_uv`, `u_camera_shake`, `u_boss_intensity`, `chromatic_pulse`, `contrast_boost`, `lighting_schedule_progress_pct`, `tension_scalar`, `active_emitter_count`). Always allowed read-only in Original & Rebirth modes.
+  - `get_active_shader_uniforms` -> returns live built-in uniform & grading introspection snapshot (`u_time_sec`, `u_ball_uv`, `u_camera_shake`, `u_boss_intensity`, `u_bloom_boost`, `u_vignette_strength`, `u_grade_warmth`, `chromatic_pulse`, `contrast_boost`, `lighting_schedule_progress_pct`, `tension_scalar`, `active_emitter_count`). Always allowed read-only in Original & Rebirth modes.
   - `list_emitter_profiles` -> returns loaded `ParticleEmitterProfile` metadata (`id`, `emit_rate`, `burst_count`, `speed_min`, `speed_max`, `gravity`, `lifetime_frames`, `size_px`, `additive`). Always allowed read-only in Original & Rebirth modes.
   - `list_pitch_zones` -> returns active `PitchTriggerZone` spatial level triggers (`id`, `min_x`, `max_x`, `min_y`, `max_y`, `require_possession`, `cooldown_frames`, `archetype`, `emitter_id`, `enabled`). Always allowed read-only in Original & Rebirth modes.
   - `export_fx_scene` / `export_fx_scene_json` -> exports the live scene configuration (`rules`, `lighting_schedule`, `particle_emitters`, `pitch_zones`, `weather`, `environment`, `shader_uniforms`) plus zero-alloc 64-bit FNV-1a `fx_scene_digest` (`"%016llx"`) as deterministic `boss_events.json` (`{"schema_version": 1, "dispatcher_attached": <bool>, "ecs_attached": <bool>, "fx_scene_digest": "...", "json": "..."}`) that round-trips cleanly back through `parse_boss_event_rules_json`. Always allowed read-only in Original & Rebirth modes.
@@ -216,13 +216,16 @@ Tests: `engine/tests/sim_presentation_events_tests.cpp`
 
 ## 8. Safe Built-In Uniforms for Sandboxed Custom `.glsl` Shaders
 
-`OpenGl33RenderBackend` exposes four read-only built-in uniforms (`glGetUniformLocation` cached at program link; safely skipped if `-1`) to sandboxed `#version 330 core` post-process fragment shaders:
+`OpenGl33RenderBackend` exposes four read-only built-in uniforms (`glGetUniformLocation` cached at program link; safely skipped if `-1`) plus three optional live tuning uniforms to sandboxed `#version 330 core` post-process fragment shaders (sandbox rejects `while` / `do` unbounded loops, `#include`, `#extension`, image/compute/buffer constructs):
 - `u_time_sec` (`float`): Monotonic presentation time in seconds (`sync_count / 60.0`).
 - `u_ball_uv` (`vec2`): Normalized OpenGL texture UV `(x / 256.0, 1.0 - y / 240.0)` matching `vTexCoord`.
 - `u_camera_shake` (`vec2`): Active horizontal/vertical camera shake offset in pixels.
 - `u_boss_intensity` (`float`, `0..1`): Normalized intensity peak of active Boss Aura / flash beats.
+- `u_bloom_boost` (`float`, `0..2`, default `0.0`): Optional live bloom multiplier from `ShaderUniformTuning`.
+- `u_vignette_strength` (`float`, `0..1`, default `0.0`): Optional live edge vignette intensity boost.
+- `u_grade_warmth` (`float`, `-1..1`, default `0.0`): Optional warm/cool color grading bias.
 
-Curated showcase presets under `examples/rebirth_showcase_kit/shaders/` (discovered lexicographically by `list_mod_shaders`, while `shader_preset.json` keeps `night_stadium_bloom.glsl` as the default):
+Curated showcase presets under `examples/rebirth_showcase_kit/shaders/` (discovered lexicographically by `list_mod_shaders`, while `shader_preset.json` keeps `night_stadium_bloom.glsl` as the default, each wiring optional `u_bloom_boost`, `u_vignette_strength`, and `u_grade_warmth` while preserving identical default output at `0.0`):
 1. `shaders/night_stadium_bloom.glsl` — cool night floodlight bloom + ball-aura rim highlight.
 2. `shaders/retro_scanlines_vignette.glsl` — crisp phosphor scanlines + warm vignette.
 3. `shaders/stadium_golden_hour.glsl` — warm dusk sunlight rim lighting + soft stadium horizon flare.

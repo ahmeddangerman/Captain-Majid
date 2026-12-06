@@ -402,7 +402,8 @@ bool validate_sandboxed_glsl_330_fragment_shader(
         "image1D", "image2D", "image3D", "uimage2D", "iimage2D",
         "imageStore", "imageLoad", "imageAtomicAdd", "imageAtomicExchange",
         "atomicCounter", "atomicAdd", "shared", "buffer", "local_size_x",
-        "local_size_y", "local_size_z", "subroutine", "gl_FragDepth", "asm"
+        "local_size_y", "local_size_z", "subroutine", "gl_FragDepth", "asm",
+        "while", "do"
     };
     for (const char* tok : kForbiddenTokens) {
         if (contains_glsl_token(stripped, tok)) {

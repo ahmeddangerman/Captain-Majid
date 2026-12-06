@@ -2142,6 +2142,210 @@ void test_sprint10_wave_d_30k_stress_benchmark() {
               << "\n";
 }
 
+void test_sprint11_wave_b_30k_zero_alloc_benchmark() {
+    std::filesystem::path showcase_dir;
+    for (const auto& cand : {
+             std::filesystem::path("examples/rebirth_showcase_kit"),
+             std::filesystem::path("../examples/rebirth_showcase_kit"),
+             std::filesystem::path("../../examples/rebirth_showcase_kit"),
+             std::filesystem::path("../../../examples/rebirth_showcase_kit")}) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(cand, ec)) {
+            showcase_dir = cand;
+            break;
+        }
+    }
+    check(!showcase_dir.empty(), "examples/rebirth_showcase_kit located for Sprint 11 B benchmark");
+
+    const std::filesystem::path temp_root =
+        std::filesystem::temp_directory_path() /
+        ("cmj_bench_s11b_" + std::to_string(static_cast<unsigned long long>(
+                                 std::chrono::steady_clock::now().time_since_epoch().count())));
+    struct TempCleanup {
+        std::filesystem::path p;
+        ~TempCleanup() {
+            std::error_code ec;
+            std::filesystem::remove_all(p, ec);
+        }
+    } cleanup{temp_root};
+    std::filesystem::create_directories(temp_root / "shaders");
+    {
+        std::ofstream mf(temp_root / "manifest.json", std::ios::binary | std::ios::trunc);
+        mf << "{\"schema_version\":1,\"pack_id\":\"bench.sprint11.b\",\"version\":\"1.0.0\","
+              "\"title\":{\"en\":\"Sprint 11 B\",\"ar\":\"اختبار\",\"ja\":\"テスト\"},"
+              "\"author\":\"QA\",\"license\":\"MIT\",\"target_engine_api\":\"1.0.0\","
+              "\"layers\":{\"shader\":\"shader_preset.json\",\"rules\":\"rules.json\"}}";
+        std::ofstream rf(temp_root / "rules.json", std::ios::binary | std::ios::trunc);
+        rf << "{\"schema_version\":1,\"preset\":\"original\"}";
+        std::ofstream sf(temp_root / "shader_preset.json", std::ios::binary | std::ios::trunc);
+        sf << "{\"id\":\"custom_external\",\"name\":\"night_stadium_bloom\","
+              "\"shader_language\":\"glsl_330\",\"external_shader_path\":\"shaders/night_stadium_bloom.glsl\","
+              "\"scanline_strength\":0.14,\"bloom_strength\":0.42}";
+    }
+    std::filesystem::copy_file(
+        showcase_dir / "boss_events.json",
+        temp_root / "boss_events.json",
+        std::filesystem::copy_options::overwrite_existing);
+    for (const char* sh : {
+             "night_stadium_bloom.glsl",
+             "retro_scanlines_vignette.glsl",
+             "stadium_golden_hour.glsl"}) {
+        std::filesystem::copy_file(
+            showcase_dir / "shaders" / sh,
+            temp_root / "shaders" / sh,
+            std::filesystem::copy_options::overwrite_existing);
+    }
+
+    struct Sprint11Outcome {
+        std::size_t allocs = 0u;
+        long long elapsed_us = 0;
+        std::uint64_t rule_fires = 0u;
+        std::array<char, 17> digest_hex{};
+        bool rpc_ok = false;
+    };
+
+    auto run_sprint11_30k = [&]() -> Sprint11Outcome {
+        ClassicFoundationHostConfig cfg{};
+        cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+        cfg.original_rules_locked = false;
+        cfg.supervisory_port.reset();
+        cfg.hot_reload_poll_interval_ms = 250u;
+        cfg.auto_poll_hot_reload_on_end_frame = false;
+
+        auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+        check(rt->initialize(cfg), "Sprint 11 B runtime initializes");
+        std::string attach_err;
+        check(rt->attach_mod_pack(temp_root, attach_err, 1000u) && attach_err.empty(),
+            "Sprint 11 B attaches 3-shader showcase kit cleanly");
+
+        SupervisoryBridge bridge(0u, false);
+        bridge.set_original_rules_locked(false);
+        bridge.set_presentation_ecs(&rt->ecs());
+        bridge.set_boss_event_dispatcher(&rt->boss_event_dispatcher());
+        bridge.set_sim_event_bus(&rt->sim_event_bus());
+        bridge.set_replay_fx_recorder(&rt->replay_fx_recorder());
+        bridge.set_hot_reload_watcher(&rt->hot_reload_watcher());
+        check(bridge.start(), "Sprint 11 B bridge starts");
+
+        // Multi-reload showcase shader switches + bounded uniform tuning pre-loop.
+        ClassicShaderPreset active_shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+        for (const char* name : {"night_stadium_bloom", "retro_scanlines_vignette", "stadium_golden_hour"}) {
+            const std::string shader_cmd =
+                std::string("{\"jsonrpc\":\"2.0\",\"id\":400,\"method\":\"set_custom_shader\",\"params\":{\"shader_name\":\"") +
+                name + "\"}}";
+            check(bridge.process_json_rpc_line(shader_cmd).find("\"accepted\":true") != std::string::npos,
+                "Sprint 11 B switches showcase GLSL preset via set_custom_shader");
+            for (const auto& cmd : bridge.drain_commands()) {
+                check(apply_supervisory_command(
+                          cmd, rt->ecs(), nullptr, active_shader, false, &rt->boss_event_dispatcher()),
+                    "Sprint 11 B applies showcase shader command cleanly");
+            }
+        }
+        check(bridge.process_json_rpc_line(
+                  "{\"jsonrpc\":\"2.0\",\"id\":401,\"method\":\"set_shader_uniforms\",\"params\":{\"bloom_boost\":1.4,\"vignette_strength\":0.7,\"grade_warmth\":0.5}}")
+                  .find("\"accepted\":true") != std::string::npos,
+            "Sprint 11 B applies bounded shader uniforms");
+        for (const auto& cmd : bridge.drain_commands()) {
+            check(apply_supervisory_command(
+                      cmd, rt->ecs(), nullptr, active_shader, false, &rt->boss_event_dispatcher()),
+                "Sprint 11 B executes set_shader_uniforms");
+        }
+        const std::string reload_resp = bridge.process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":405,\"method\":\"reload_mod_pack\",\"params\":{\"force\":true}}");
+        check(reload_resp.find("\"reloaded\":true") != std::string::npos &&
+              reload_resp.find("\"rolled_back\":false") != std::string::npos,
+            "Sprint 11 B force reload_mod_pack succeeds across 3-shader showcase pack");
+
+        auto st = std::make_unique<MatchRuntimeState>();
+        MatchStepResult step{};
+        st->session.current.clock.remaining = 30u;
+        st->session.score = MatchScoreContext{1u, 2u, 0u};
+        st->session.current.field.ball_owner = 10u;
+        st->session.current.field.ball_x = 205u;
+        st->session.current.field.ball_y = 112u;
+        SpecialMoveSessionContext sm{};
+        sm.move_cost43f = static_cast<std::uint16_t>(220u);
+        st->session.special_move_context = sm;
+
+        const std::uint64_t t_base = HotReloadWatcher::steady_clock_ms() + 1000u;
+        rt->poll_hot_reload(t_base, false);
+        for (std::uint64_t w = 1u; w <= 240u; ++w) {
+            st->last_sequence = w;
+            st->session.phase =
+                (w % 45u == 1u) ? FieldSessionPhase::shot_flight_pending : FieldSessionPhase::field;
+            rt->begin_frame();
+            rt->tick(t_base + 1u + (w % 199u));
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, true);
+            rt->end_frame(60.0);
+        }
+        rt->boss_event_dispatcher().reset();
+
+        g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+        g_track_thread_heap_allocs = true;
+        const auto t0 = std::chrono::steady_clock::now();
+
+        for (std::uint64_t f = 1u; f <= 30000u; ++f) {
+            st->last_sequence = 300u + f;
+            st->session.phase =
+                (f % 45u == 1u) ? FieldSessionPhase::shot_flight_pending : FieldSessionPhase::field;
+            const ShaderUniformTuning step_tuning{
+                0.5f + 0.5f * static_cast<float>(f % 3u),
+                0.25f * static_cast<float>(f % 4u),
+                (f % 2u == 0u) ? 0.35f : -0.25f};
+            rt->set_shader_tuning(step_tuning);
+            rt->begin_frame();
+            rt->tick(t_base + 1u + (f % 199u));
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, true);
+            const PresentationEcsEntitySummary pod_sum =
+                rt->ecs().entity_summary("shaders/stadium_golden_hour.glsl", 0xCAFEBABEULL);
+            check(pod_sum.custom_glsl_active &&
+                  pod_sum.shader_tuning.bloom_boost >= 0.5f,
+                "Sprint 11 B POD entity_summary includes shader_tuning with zero heap allocs");
+            rt->end_frame(60.0);
+        }
+
+        const auto t1 = std::chrono::steady_clock::now();
+        g_track_thread_heap_allocs = false;
+
+        const std::string exp_win = bridge.process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":402,\"method\":\"export_replay_fx\",\"params\":{\"min_frame\":145,\"max_frame\":30100,\"kind\":\"major_sim_event\",\"limit\":8}}");
+        const std::string active_uni = bridge.process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":403,\"method\":\"get_active_shader_uniforms\",\"params\":{}}");
+        const SupervisoryTelemetrySnapshot snap = rt->current_telemetry_snapshot();
+
+        Sprint11Outcome out{};
+        out.allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+        out.elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+        out.rule_fires = rt->boss_event_dispatcher().telemetry().total_rule_fires;
+        out.digest_hex = snap.arena_telemetry.fx_scene_digest;
+        out.rpc_ok =
+            exp_win.find("\"schema_version\":1") != std::string::npos &&
+            exp_win.find("\"keyframe_count\":") != std::string::npos &&
+            active_uni.find("\"u_bloom_boost\":") != std::string::npos &&
+            active_uni.find("\"u_vignette_strength\":") != std::string::npos &&
+            active_uni.find("\"u_grade_warmth\":") != std::string::npos;
+
+        bridge.stop();
+        rt->shutdown();
+        return out;
+    };
+
+    const Sprint11Outcome r1 = run_sprint11_30k();
+    const Sprint11Outcome r2 = run_sprint11_30k();
+    check(r1.allocs == 0u && r2.allocs == 0u,
+        "Sprint 11 Wave B 30k loop performs strictly 0 heap allocations");
+    check(r1.rpc_ok && r2.rpc_ok && r1.rule_fires == r2.rule_fires &&
+          r1.digest_hex == r2.digest_hex,
+        "Sprint 11 Wave B 30k loop is deterministic across runs with working export_replay_fx range filter");
+
+    std::cout << "[BENCH_SPRINT11_B_30K] run1_us=" << r1.elapsed_us
+              << " run2_us=" << r2.elapsed_us
+              << " allocs=" << r1.allocs
+              << " rule_fires=" << r1.rule_fires
+              << " digest=" << r1.digest_hex.data()
+              << "\n";
+}
+
 } // namespace
 
 int main() {
@@ -2158,6 +2362,7 @@ int main() {
         test_30000_frame_full_combined_zero_alloc_benchmark();
         test_sprint9_multi_shader_zone_switch_zero_alloc();
         test_sprint10_wave_d_30k_stress_benchmark();
+        test_sprint11_wave_b_30k_zero_alloc_benchmark();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";
