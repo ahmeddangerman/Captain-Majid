@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <type_traits>
 
@@ -80,7 +81,8 @@ enum class OnlinePacketType : std::uint8_t {
     reconnect_handoff = 11,
     ping = 12,
     pong = 13,
-    snapshot_chunk = 14
+    snapshot_chunk = 14,
+    host_migration = 15
 };
 
 enum class OnlineWireStatus : std::uint8_t {
@@ -285,6 +287,11 @@ struct OnlineReconnectHandoffPayload {
 static_assert(sizeof(OnlineReconnectHandoffPayload) == 280u);
 static_assert(std::is_trivially_copyable_v<OnlineReconnectHandoffPayload>);
 
+enum class OnlineQueueKind : std::uint8_t {
+    random_matchmaking = 0,
+    invited_private = 1
+};
+
 struct OnlinePingPongPayload {
     std::uint32_t nonce = 0;
     std::uint32_t reserved = 0;
@@ -310,6 +317,39 @@ struct OnlineSnapshotChunkPayload {
 };
 static_assert(sizeof(OnlineSnapshotChunkPayload) == 296u);
 static_assert(std::is_trivially_copyable_v<OnlineSnapshotChunkPayload>);
+
+struct OnlineHostMigrationPayload {
+    OnlineSeat old_host_seat = OnlineSeat::host;
+    OnlineSeat new_host_seat = OnlineSeat::unassigned;
+    std::uint8_t active_seat_mask = 0u;
+    OnlineDisconnectReason reason = OnlineDisconnectReason::clean_leave;
+    std::uint32_t migration_epoch = 0u;
+    std::uint32_t at_frame = 0u;
+    std::uint32_t reserved = 0u;
+    std::uint64_t new_host_uid = 0u;
+    std::uint64_t state_checksum64 = 0u;
+};
+static_assert(sizeof(OnlineHostMigrationPayload) == 32u);
+static_assert(std::is_trivially_copyable_v<OnlineHostMigrationPayload>);
+
+struct OnlineSessionTelemetry {
+    std::uint64_t session_id = 0u;
+    std::uint64_t last_local_checksum64 = 0u;
+    OnlineSeat local_seat = OnlineSeat::host;
+    OnlineSeat authority_seat = OnlineSeat::host;
+    OnlineSessionPhase phase = OnlineSessionPhase::waiting_for_players;
+    std::uint8_t recommended_input_delay_frames = 0u;
+    std::uint32_t confirmed_frame = 0u;
+    std::uint32_t migration_epoch = 0u;
+    std::uint32_t rtt_ema_ms = 0u;
+    std::uint32_t loss_bps = 0u;
+    std::uint32_t packets_sent = 0u;
+    std::uint32_t packets_received = 0u;
+    std::uint32_t packets_lost_estimated = 0u;
+    std::uint32_t desync_count = 0u;
+};
+static_assert(sizeof(OnlineSessionTelemetry) == 56u);
+static_assert(std::is_trivially_copyable_v<OnlineSessionTelemetry>);
 
 struct OnlineInviteCode {
     std::array<char, 7> text{}; // 6 uppercase Crockford Base32 chars + NUL
@@ -523,6 +563,16 @@ bool decode_snapshot_chunk_payload(
     std::size_t size,
     OnlineSnapshotChunkPayload& out_payload) noexcept;
 
+bool encode_host_migration_payload(
+    const OnlineHostMigrationPayload& payload,
+    std::uint8_t* out_bytes,
+    std::size_t capacity,
+    std::uint16_t& out_size) noexcept;
+bool decode_host_migration_payload(
+    const std::uint8_t* bytes,
+    std::size_t size,
+    OnlineHostMigrationPayload& out_payload) noexcept;
+
 // Zero-alloc multi-chunk snapshot reassembler handling out-of-order chunks & atomic generation/CRC validation.
 class OnlineSnapshotStreamAssembler {
 public:
@@ -629,6 +679,11 @@ public:
         std::uint64_t caller_uid,
         OnlineRoomState& out_room) noexcept;
 
+    OnlineRoomRejectReason migrate_room_host(
+        std::uint64_t session_id,
+        OnlineSeat& out_new_host_seat,
+        OnlineRoomState& out_room) noexcept;
+
     bool leave_room(std::uint64_t session_id, std::uint64_t player_uid) noexcept;
     bool mark_room_started(std::uint64_t session_id) noexcept;
     std::size_t active_room_count() const noexcept;
@@ -688,6 +743,63 @@ private:
         const OnlineMatchmakingTicket& a,
         const OnlineMatchmakingTicket& b,
         OnlineMatchMode& resolved_mode) noexcept;
+    std::uint32_t next_u32() noexcept;
+};
+
+struct OnlineMatchmakingDirTicket {
+    std::uint64_t ticket_id = 0u;
+    std::uint64_t player_uid = 0u;
+    std::uint64_t enqueued_at_tick = 0u;
+    OnlineQueueKind queue_kind = OnlineQueueKind::random_matchmaking;
+    OnlineMatchMode mode = OnlineMatchMode::classic_original; // Strict isolation: classic_original vs rebirth_fx
+    std::uint8_t participant_cap = 2u;                        // 2 or 4
+    std::uint8_t stage_id = 1u;                               // 1..34
+    std::uint16_t max_latency_ms = 120u;
+    std::uint16_t reported_latency_ms = 30u;
+    std::uint16_t skill_rating = 1000u;
+    std::uint16_t initial_skill_band = 100u;
+    std::uint16_t max_skill_band = 600u;
+    std::uint16_t widen_per_tick = 10u;
+    std::uint32_t ruleset_crc32 = 0u;
+    OnlineFixedTag player_tag{};
+};
+static_assert(sizeof(OnlineMatchmakingDirTicket) == 72u);
+static_assert(std::is_trivially_copyable_v<OnlineMatchmakingDirTicket>);
+
+// Fixed-pool matchmaking directory enforcing strict Classic-Original vs Rebirth-FX isolation,
+// max_latency_ms filtering, wait-time progressive skill widening, invite/random separation,
+// and atomic full/duplicate/malformed rejection with zero hot-path allocations.
+class OnlineMatchmakingDirectory {
+public:
+    explicit OnlineMatchmakingDirectory(std::uint64_t seed = 0x4D4D4449ULL) noexcept;
+
+    OnlineRoomRejectReason enqueue_random_ticket(
+        const OnlineMatchmakingDirTicket& ticket,
+        std::uint64_t now_tick,
+        std::uint64_t& out_ticket_id) noexcept;
+
+    bool cancel_ticket(std::uint64_t ticket_id) noexcept;
+    std::size_t queue_size() const noexcept;
+    std::uint16_t effective_skill_band(const OnlineMatchmakingDirTicket& ticket, std::uint64_t now_tick) const noexcept;
+
+    bool tick_matchmaker(std::uint64_t now_tick, OnlineRoomState& out_room) noexcept;
+
+private:
+    struct DirSlot {
+        bool occupied = false;
+        OnlineMatchmakingDirTicket ticket{};
+    };
+
+    std::uint64_t prng_state_ = 0u;
+    std::uint64_t next_ticket_id_ = 1u;
+    std::uint64_t next_session_id_ = 5000u;
+    std::uint32_t next_room_token_ = 5000u;
+    std::array<DirSlot, kOnlineMaxMatchmakingTickets> pool_{};
+
+    static bool dir_tickets_compatible(
+        const OnlineMatchmakingDirTicket& a,
+        const OnlineMatchmakingDirTicket& b,
+        std::uint64_t now_tick) noexcept;
     std::uint32_t next_u32() noexcept;
 };
 
@@ -782,6 +894,18 @@ public:
     const OnlineSnapshotStreamAssembler& snapshot_assembler() const noexcept { return snapshot_assembler_; }
     void reset_snapshot_assembler(std::uint32_t expected_generation = 0u) noexcept;
 
+    // Deterministic host migration: promotes lowest active connected non-spectator seat.
+    OnlineSeat elect_fallback_host() const noexcept;
+    bool trigger_host_migration(
+        OnlineDisconnectReason reason,
+        OnlineHostMigrationPayload* out_payload = nullptr) noexcept;
+    OnlineSeat authority_seat() const noexcept { return authority_seat_; }
+    std::uint32_t migration_epoch() const noexcept { return migration_epoch_; }
+
+    // Telemetry & deterministic JSON diagnostics (zero-alloc buffer + string wrapper).
+    void record_rtt_sample_ms(std::uint32_t rtt_ms) noexcept;
+    OnlineSessionTelemetry telemetry() const noexcept;
+
     OnlineSessionPhase phase() const noexcept { return phase_; }
     OnlineSeat local_seat() const noexcept { return config_.local_seat; }
     std::uint8_t active_seat_mask() const noexcept { return config_.active_seat_mask; }
@@ -833,6 +957,16 @@ private:
     std::uint32_t next_sequence_ = 1u;
     std::uint32_t input_digest32_ = 0x811C9DC5u;
     std::uint32_t grace_elapsed_frames_ = 0u;
+    OnlineSeat authority_seat_ = OnlineSeat::host;
+    std::uint32_t migration_epoch_ = 0u;
+    std::uint32_t rtt_ema_ms_ = 0u;
+    bool has_rtt_sample_ = false;
+    std::uint32_t packets_sent_ = 0u;
+    std::uint32_t packets_received_ = 0u;
+    std::uint32_t packets_lost_estimated_ = 0u;
+    std::uint32_t desync_count_ = 0u;
+    std::uint64_t last_local_checksum64_ = 0u;
+    std::array<std::uint32_t, kOnlineMaxActiveSeats> last_rx_sequence_{};
 
     std::array<SeatRuntime, kOnlineMaxActiveSeats> seats_{};
     std::array<LocalInputHistorySlot, kOnlineInputWindowCapacity> local_history_{};
@@ -938,5 +1072,13 @@ private:
         std::uint64_t seq,
         const OnlineWireFrame& frame) noexcept;
 };
+
+// Deterministic JSON diagnostics export (zero-alloc buffer overload + std::string wrapper).
+bool export_online_session_json(
+    const OnlineLockstepSession& session,
+    char* out_buf,
+    std::size_t capacity,
+    std::size_t& out_len) noexcept;
+std::string export_online_session_json(const OnlineLockstepSession& session);
 
 } // namespace captain::online

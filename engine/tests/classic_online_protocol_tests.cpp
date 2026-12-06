@@ -1347,6 +1347,351 @@ void test_soak_10000_frames_2p_and_4p_with_late_join_spectator() {
     }
 }
 
+void test_host_migration_and_soak() {
+    // 1. Room-level deterministic host migration (spectators never promoted).
+    {
+        auto dir = std::make_unique<OnlineRoomDirectory>(0x3333ULL, std::uint16_t{0x1A2Bu});
+        OnlineRoomConfig cfg{};
+        cfg.participant_cap = 4u;
+        cfg.spectator_cap = 1u;
+        OnlineRoomState room{};
+        CHECK(dir->create_invited_room(cfg, 10u, "Host", room) == OnlineRoomRejectReason::none);
+
+        OnlineSeat assigned = OnlineSeat::unassigned;
+        CHECK(dir->join_room_by_code(
+                  room.invite_code.text.data(), 40u, "Spec", OnlineSeat::spectator,
+                  OnlineMatchMode::classic_original, 0u, assigned, room) == OnlineRoomRejectReason::none);
+        CHECK(dir->join_room_by_code(
+                  room.invite_code.text.data(), 30u, "P3", OnlineSeat::coop_p3,
+                  OnlineMatchMode::classic_original, 0u, assigned, room) == OnlineRoomRejectReason::none);
+        CHECK(dir->join_room_by_code(
+                  room.invite_code.text.data(), 20u, "Guest", OnlineSeat::guest,
+                  OnlineMatchMode::classic_original, 0u, assigned, room) == OnlineRoomRejectReason::none);
+
+        // Host (10) leaves -> lowest active non-spectator seat (guest = 20) becomes host!
+        CHECK(dir->leave_room(room.session_id, 10u));
+        const OnlineRoomState* updated = dir->lookup_room_by_session(room.session_id);
+        CHECK(updated != nullptr && updated->host_uid == 20u);
+
+        // Guest (20) leaves -> coop_p3 (30) becomes host (NOT spectator 40).
+        CHECK(dir->leave_room(room.session_id, 20u));
+        updated = dir->lookup_room_by_session(room.session_id);
+        CHECK(updated != nullptr && updated->host_uid == 30u);
+
+        // Last active player leaves -> room closes rather than promoting spectator.
+        CHECK(dir->leave_room(room.session_id, 30u));
+        CHECK(dir->lookup_room_by_session(room.session_id) == nullptr);
+    }
+
+    // 2. Atomic decode rejection of malformed host migration payloads.
+    {
+        OnlineHostMigrationPayload hm_sentinel{};
+        std::memset(&hm_sentinel, 0x3C, sizeof(hm_sentinel));
+        OnlineHostMigrationPayload hm_target = hm_sentinel;
+        std::array<std::uint8_t, 32> raw{};
+        std::uint16_t raw_size = 0u;
+        OnlineHostMigrationPayload valid_hm{};
+        valid_hm.old_host_seat = OnlineSeat::host;
+        valid_hm.new_host_seat = OnlineSeat::guest;
+        valid_hm.active_seat_mask = 0x0Fu;
+        valid_hm.reason = OnlineDisconnectReason::clean_leave;
+        valid_hm.migration_epoch = 1u;
+        CHECK(encode_host_migration_payload(valid_hm, raw.data(), raw.size(), raw_size));
+        raw[1] = static_cast<std::uint8_t>(OnlineSeat::spectator); // invalid: spectator as host
+        CHECK(!decode_host_migration_payload(raw.data(), raw_size, hm_target));
+        CHECK(std::memcmp(&hm_target, &hm_sentinel, sizeof(hm_target)) == 0);
+    }
+
+    // 3. Multi-participant lockstep soak with two consecutive host migrations (clean drop + grace timeout).
+    {
+        std::array<std::unique_ptr<OnlineLockstepSession>, 5> nodes{};
+        std::array<MockSimState, 5> sims{};
+        const std::array<OnlineSeat, 5> seats{
+            OnlineSeat::host, OnlineSeat::guest, OnlineSeat::coop_p3, OnlineSeat::coop_p4, OnlineSeat::spectator};
+        for (std::size_t i = 0u; i < 5u; ++i) {
+            nodes[i] = std::make_unique<OnlineLockstepSession>();
+            CHECK(nodes[i]->initialize(OnlineLockstepConfig{
+                0xD00DULL, seats[i], 0x0Fu, 6u, 1u, 20u, 30u, true}));
+        }
+
+        auto link = std::make_unique<SimulatedNetLink>(SimulatedLinkConfig{50u, 15u, 15u, 10u, 20u, 0xBEEF2026ULL});
+        OnlineWireFrame pkt{};
+        OnlineConfirmedFrameInputs stepped{};
+
+        auto pump_range = [&](std::uint32_t from_frame, std::uint32_t to_frame, std::uint8_t active_node_mask) {
+            std::uint32_t sent = from_frame;
+            for (int tick = 0; tick < 3000; ++tick) {
+                bool done = true;
+                std::uint32_t min_conf = to_frame;
+                for (std::uint8_t i = 0u; i < 5u; ++i) {
+                    if ((active_node_mask & static_cast<std::uint8_t>(1u << i)) == 0u) {
+                        continue;
+                    }
+                    if (nodes[i]->confirmed_frame() < to_frame) {
+                        done = false;
+                    }
+                    if (nodes[i]->confirmed_frame() < min_conf) {
+                        min_conf = nodes[i]->confirmed_frame();
+                    }
+                }
+                if (done) {
+                    break;
+                }
+                if (sent < to_frame) {
+                    bool can_send = true;
+                    for (std::uint8_t i = 0u; i < 4u; ++i) {
+                        if ((active_node_mask & static_cast<std::uint8_t>(1u << i)) != 0u &&
+                            nodes[i]->next_local_input_frame() >= min_conf + 24u) {
+                            can_send = false;
+                            break;
+                        }
+                    }
+                    if (can_send) {
+                        for (std::uint8_t i = 0u; i < 4u; ++i) {
+                            if ((active_node_mask & static_cast<std::uint8_t>(1u << i)) != 0u) {
+                                CHECK(nodes[i]->submit_local_input(deterministic_input(i, sent)));
+                            }
+                        }
+                        ++sent;
+                    } else if ((tick % 2) == 0) {
+                        for (std::uint8_t i = 0u; i < 4u; ++i) {
+                            if ((active_node_mask & static_cast<std::uint8_t>(1u << i)) != 0u &&
+                                !nodes[i]->emit_recovery_for_lagging_peers()) {
+                                (void)nodes[i]->emit_redundant_keepalive();
+                            }
+                        }
+                    }
+                } else if ((tick % 2) == 0) {
+                    for (std::uint8_t i = 0u; i < 4u; ++i) {
+                        if ((active_node_mask & static_cast<std::uint8_t>(1u << i)) != 0u &&
+                            !nodes[i]->emit_recovery_for_lagging_peers()) {
+                            (void)nodes[i]->emit_redundant_keepalive();
+                        }
+                    }
+                }
+
+                for (std::uint8_t i = 0u; i < 4u; ++i) {
+                    if ((active_node_mask & static_cast<std::uint8_t>(1u << i)) == 0u) {
+                        continue;
+                    }
+                    while (nodes[i]->pop_outgoing(pkt)) {
+                        link->broadcast(i, active_node_mask, pkt);
+                    }
+                }
+                link->advance_ms(16u);
+                for (std::uint8_t dst = 0u; dst < 5u; ++dst) {
+                    if ((active_node_mask & static_cast<std::uint8_t>(1u << dst)) == 0u) {
+                        continue;
+                    }
+                    while (link->poll_ready(dst, pkt)) {
+                        CHECK(nodes[dst]->receive_wire_bytes(pkt.bytes.data(), pkt.size) == OnlineWireStatus::ok);
+                    }
+                }
+                for (std::uint8_t i = 0u; i < 5u; ++i) {
+                    if ((active_node_mask & static_cast<std::uint8_t>(1u << i)) == 0u) {
+                        continue;
+                    }
+                    while (nodes[i]->confirmed_frame() < to_frame && nodes[i]->try_step_lockstep(stepped)) {
+                        sims[i].step(stepped);
+                        if (stepped.frame % 20u == 0u && i < 4u) {
+                            CHECK(nodes[i]->record_local_checksum(stepped.frame, sims[i].checksum64(), true));
+                        }
+                    }
+                }
+            }
+        };
+
+        g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+        g_track_thread_heap_allocs = true;
+
+        // Run frames 0..150 with all 4 players + spectator.
+        pump_range(1u, 150u, 0x1Fu);
+
+        // Host (node 0) cleanly drops -> node 1 (guest) elected and broadcasts OnlineHostMigrationPayload.
+        CHECK(nodes[0]->initiate_disconnect(OnlineSeat::host, OnlineDisconnectReason::clean_leave, false, 0u));
+        while (nodes[0]->pop_outgoing(pkt)) {
+            for (std::uint8_t dst = 1u; dst < 5u; ++dst) {
+                (void)nodes[dst]->receive_wire_bytes(pkt.bytes.data(), pkt.size);
+            }
+        }
+        CHECK(nodes[1]->elect_fallback_host() == OnlineSeat::guest);
+        OnlineHostMigrationPayload hm1{};
+        CHECK(nodes[1]->trigger_host_migration(OnlineDisconnectReason::clean_leave, &hm1));
+        CHECK(hm1.new_host_seat == OnlineSeat::guest);
+        CHECK(hm1.migration_epoch == 1u);
+        while (nodes[1]->pop_outgoing(pkt)) {
+            for (std::uint8_t dst = 2u; dst < 5u; ++dst) {
+                (void)nodes[dst]->receive_wire_bytes(pkt.bytes.data(), pkt.size);
+            }
+        }
+        for (std::size_t i = 1u; i < 5u; ++i) {
+            CHECK(nodes[i]->authority_seat() == OnlineSeat::guest);
+            CHECK(nodes[i]->migration_epoch() == 1u);
+        }
+
+        // Continue frames 150..300 under new host (guest).
+        pump_range(150u, 300u, 0x1Eu);
+
+        // Guest (node 1) disconnects with grace=30 and expires -> coop_p3 auto-promoted!
+        CHECK(nodes[1]->initiate_disconnect(OnlineSeat::guest, OnlineDisconnectReason::timeout, true, 0x9999u));
+        while (nodes[1]->pop_outgoing(pkt)) {
+            for (std::uint8_t dst = 2u; dst < 5u; ++dst) {
+                (void)nodes[dst]->receive_wire_bytes(pkt.bytes.data(), pkt.size);
+            }
+        }
+        for (std::size_t i = 2u; i < 5u; ++i) {
+            nodes[i]->advance_grace_tick(31u);
+            CHECK(nodes[i]->authority_seat() == OnlineSeat::coop_p3);
+            CHECK(nodes[i]->migration_epoch() == 2u);
+        }
+        while (nodes[2]->pop_outgoing(pkt)) {
+            (void)nodes[3]->receive_wire_bytes(pkt.bytes.data(), pkt.size);
+            (void)nodes[4]->receive_wire_bytes(pkt.bytes.data(), pkt.size);
+        }
+
+        // Continue frames 300..450 with coop_p3, coop_p4, and spectator.
+        pump_range(300u, 450u, 0x1Cu);
+
+        g_track_thread_heap_allocs = false;
+        const std::size_t allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+
+        CHECK(allocs == 0u);
+        const std::uint64_t final_cs = sims[2].checksum64();
+        for (std::size_t i = 2u; i < 5u; ++i) {
+            CHECK(nodes[i]->confirmed_frame() == 450u);
+            CHECK(sims[i].checksum64() == final_cs);
+            CHECK(!nodes[i]->desync_report().detected);
+        }
+    }
+}
+
+void test_online_matchmaking_directory_and_zero_alloc_tick() {
+    auto dir = std::make_unique<OnlineMatchmakingDirectory>(0x7788ULL);
+    std::uint64_t tid = 0u;
+
+    // Reject invited ticket in random queue (invite vs random separation) + malformed tickets atomically.
+    OnlineMatchmakingDirTicket bad{};
+    bad.player_uid = 1u;
+    bad.queue_kind = OnlineQueueKind::invited_private;
+    CHECK(dir->enqueue_random_ticket(bad, 0u, tid) == OnlineRoomRejectReason::invalid_config);
+    CHECK(dir->queue_size() == 0u);
+
+    bad.queue_kind = OnlineQueueKind::random_matchmaking;
+    bad.stage_id = 35u;
+    CHECK(dir->enqueue_random_ticket(bad, 0u, tid) == OnlineRoomRejectReason::invalid_config);
+    bad.stage_id = 1u;
+    bad.reported_latency_ms = 200u;
+    bad.max_latency_ms = 100u;
+    CHECK(dir->enqueue_random_ticket(bad, 0u, tid) == OnlineRoomRejectReason::invalid_config);
+    CHECK(dir->queue_size() == 0u);
+
+    // Classic Original vs Rebirth FX strict isolation + progressive skill widening.
+    OnlineMatchmakingDirTicket t_classic_a{};
+    t_classic_a.player_uid = 101u;
+    t_classic_a.mode = OnlineMatchMode::classic_original;
+    t_classic_a.participant_cap = 2u;
+    t_classic_a.stage_id = 12u;
+    t_classic_a.max_latency_ms = 120u;
+    t_classic_a.reported_latency_ms = 35u;
+    t_classic_a.skill_rating = 1000u;
+    t_classic_a.initial_skill_band = 100u;
+    t_classic_a.max_skill_band = 500u;
+    t_classic_a.widen_per_tick = 10u;
+    t_classic_a.ruleset_crc32 = 0x5555u;
+
+    OnlineMatchmakingDirTicket t_rebirth_same_skill = t_classic_a;
+    t_rebirth_same_skill.player_uid = 102u;
+    t_rebirth_same_skill.mode = OnlineMatchMode::rebirth_fx;
+
+    OnlineMatchmakingDirTicket t_classic_b = t_classic_a;
+    t_classic_b.player_uid = 103u;
+    t_classic_b.skill_rating = 1350u; // diff = 350 > initial_band (100), widens after 25 ticks!
+
+    CHECK(dir->enqueue_random_ticket(t_classic_a, 0u, tid) == OnlineRoomRejectReason::none);
+    CHECK(dir->enqueue_random_ticket(t_classic_a, 0u, tid) == OnlineRoomRejectReason::duplicate_player);
+    CHECK(dir->enqueue_random_ticket(t_rebirth_same_skill, 0u, tid) == OnlineRoomRejectReason::none);
+    CHECK(dir->enqueue_random_ticket(t_classic_b, 0u, tid) == OnlineRoomRejectReason::none);
+
+    OnlineRoomState matched{};
+    g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+    g_track_thread_heap_allocs = true;
+
+    // At tick 0..24: classic_a & rebirth NEVER cross-match, and skill diff 350 > band (100..340).
+    for (std::uint64_t tick = 0u; tick < 25u; ++tick) {
+        CHECK(!dir->tick_matchmaker(tick, matched));
+    }
+    // At tick 25: band = 100 + 25*10 = 350 -> classic_a matches classic_b!
+    CHECK(dir->tick_matchmaker(25u, matched));
+    CHECK(matched.config.mode == OnlineMatchMode::classic_original);
+    CHECK(matched.participant_count == 2u);
+    CHECK(matched.participants[0].player_uid == 101u);
+    CHECK(matched.participants[1].player_uid == 103u);
+    CHECK(dir->queue_size() == 1u); // t_rebirth_same_skill remains isolated in queue!
+
+    // Fill remaining 63 slots -> 64th succeeds, 65th atomically returns queue_full with 0 allocs.
+    for (std::uint64_t u = 200u; u < 263u; ++u) {
+        OnlineMatchmakingDirTicket fill = t_rebirth_same_skill;
+        fill.player_uid = u;
+        fill.mode = OnlineMatchMode::rebirth_fx;
+        fill.participant_cap = 4u;
+        fill.ruleset_crc32 = static_cast<std::uint32_t>(u); // prevent matching
+        CHECK(dir->enqueue_random_ticket(fill, 30u, tid) == OnlineRoomRejectReason::none);
+    }
+    CHECK(dir->queue_size() == kOnlineMaxMatchmakingTickets);
+    OnlineMatchmakingDirTicket overflow = t_rebirth_same_skill;
+    overflow.player_uid = 9999u;
+    CHECK(dir->enqueue_random_ticket(overflow, 30u, tid) == OnlineRoomRejectReason::queue_full);
+
+    g_track_thread_heap_allocs = false;
+    CHECK(g_tracked_heap_allocs.load(std::memory_order_relaxed) == 0u);
+}
+
+void test_net_telemetry_and_deterministic_json() {
+    auto s0 = std::make_unique<OnlineLockstepSession>();
+    auto s1 = std::make_unique<OnlineLockstepSession>();
+    CHECK(s0->initialize(OnlineLockstepConfig{0x5150ULL, OnlineSeat::host, 0x03u, 4u, 1u, 10u, 180u, true}));
+    CHECK(s1->initialize(OnlineLockstepConfig{0x5150ULL, OnlineSeat::guest, 0x03u, 4u, 1u, 10u, 180u, true}));
+
+    // RTT EMA & adaptive input-delay recommendations.
+    s0->record_rtt_sample_ms(64u);
+    CHECK(s0->telemetry().rtt_ema_ms == 64u);
+    CHECK(s0->telemetry().recommended_input_delay_frames == 2u);
+    s0->record_rtt_sample_ms(128u);
+    CHECK(s0->telemetry().rtt_ema_ms == 72u); // (64*7 + 128 + 4) / 8 = 72
+    CHECK(s0->telemetry().recommended_input_delay_frames == 3u);
+
+    // Simulate 1 dropped packet out of 4 sent from s1 -> s0.
+    OnlineWireFrame pkt{};
+    for (std::uint32_t f = 1u; f <= 4u; ++f) {
+        CHECK(s1->submit_local_input(deterministic_input(1u, f)));
+        CHECK(s1->pop_outgoing(pkt));
+        if (f != 2u) { // drop seq 2
+            CHECK(s0->receive_wire_bytes(pkt.bytes.data(), pkt.size) == OnlineWireStatus::ok);
+        }
+    }
+    const OnlineSessionTelemetry tel = s0->telemetry();
+    CHECK(tel.packets_received == 3u);
+    CHECK(tel.packets_lost_estimated == 1u);
+    CHECK(tel.loss_bps == 2500u); // 1 / 4 = 25.00%
+
+    std::array<char, 768> json_buf{};
+    std::size_t json_len = 0u;
+    g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+    g_track_thread_heap_allocs = true;
+    CHECK(export_online_session_json(*s0, json_buf.data(), json_buf.size(), json_len));
+    g_track_thread_heap_allocs = false;
+    CHECK(g_tracked_heap_allocs.load(std::memory_order_relaxed) == 0u);
+    CHECK(json_len > 0u);
+
+    const std::string json_str = export_online_session_json(*s0);
+    CHECK(json_str == std::string(json_buf.data(), json_len));
+    CHECK(json_str.find("\"session_id\":20816") != std::string::npos);
+    CHECK(json_str.find("\"authority_seat\":\"host\"") != std::string::npos);
+    CHECK(json_str.find("\"rtt_ema_ms\":72") != std::string::npos);
+    CHECK(json_str.find("\"loss_bps\":2500") != std::string::npos);
+    CHECK(json_str.find("\"recommended_input_delay_frames\":3") != std::string::npos);
+}
+
 } // namespace
 
 int main() {
@@ -1361,6 +1706,9 @@ int main() {
         test_lobby_state_machine_and_rules_negotiation();
         test_snapshot_chunk_streaming_and_atomic_rejection();
         test_soak_10000_frames_2p_and_4p_with_late_join_spectator();
+        test_host_migration_and_soak();
+        test_online_matchmaking_directory_and_zero_alloc_tick();
+        test_net_telemetry_and_deterministic_json();
         std::cout << "[PASS] classic_online_protocol_tests (" << g_checks << " checks, allocs=0)\n";
         return 0;
     } catch (const std::exception& ex) {

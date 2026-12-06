@@ -58,7 +58,7 @@ std::uint64_t read_u64_le(const std::uint8_t* src) noexcept {
 
 bool is_valid_packet_type(std::uint8_t raw) noexcept {
     return raw >= static_cast<std::uint8_t>(OnlinePacketType::room_invite_query) &&
-           raw <= static_cast<std::uint8_t>(OnlinePacketType::snapshot_chunk);
+           raw <= static_cast<std::uint8_t>(OnlinePacketType::host_migration);
 }
 
 bool is_valid_seat_or_unassigned(std::uint8_t raw) noexcept {
@@ -988,6 +988,73 @@ bool decode_snapshot_chunk_payload(
     return true;
 }
 
+bool encode_host_migration_payload(
+    const OnlineHostMigrationPayload& payload,
+    std::uint8_t* out_bytes,
+    std::size_t capacity,
+    std::uint16_t& out_size) noexcept {
+    if (out_bytes == nullptr || capacity < 32u) {
+        return false;
+    }
+    if (!is_active_player_seat(payload.old_host_seat) ||
+        !is_active_player_seat(payload.new_host_seat) ||
+        payload.old_host_seat == payload.new_host_seat) {
+        return false;
+    }
+    if ((payload.active_seat_mask & 0xF0u) != 0u ||
+        !is_valid_disconnect_reason(static_cast<std::uint8_t>(payload.reason)) ||
+        payload.migration_epoch == 0u) {
+        return false;
+    }
+
+    out_bytes[0] = static_cast<std::uint8_t>(payload.old_host_seat);
+    out_bytes[1] = static_cast<std::uint8_t>(payload.new_host_seat);
+    out_bytes[2] = payload.active_seat_mask;
+    out_bytes[3] = static_cast<std::uint8_t>(payload.reason);
+    write_u32_le(out_bytes + 4u, payload.migration_epoch);
+    write_u32_le(out_bytes + 8u, payload.at_frame);
+    write_u32_le(out_bytes + 12u, payload.reserved);
+    write_u64_le(out_bytes + 16u, payload.new_host_uid);
+    write_u64_le(out_bytes + 24u, payload.state_checksum64);
+    out_size = 32u;
+    return true;
+}
+
+bool decode_host_migration_payload(
+    const std::uint8_t* bytes,
+    std::size_t size,
+    OnlineHostMigrationPayload& out_payload) noexcept {
+    if (bytes == nullptr || size != 32u) {
+        return false;
+    }
+    const OnlineSeat old_seat = static_cast<OnlineSeat>(bytes[0]);
+    const OnlineSeat new_seat = static_cast<OnlineSeat>(bytes[1]);
+    if (!is_active_player_seat(old_seat) || !is_active_player_seat(new_seat) || old_seat == new_seat) {
+        return false;
+    }
+    if ((bytes[2] & 0xF0u) != 0u || !is_valid_disconnect_reason(bytes[3])) {
+        return false;
+    }
+    const std::uint32_t epoch = read_u32_le(bytes + 4u);
+    if (epoch == 0u) {
+        return false;
+    }
+
+    OnlineHostMigrationPayload tmp{};
+    tmp.old_host_seat = old_seat;
+    tmp.new_host_seat = new_seat;
+    tmp.active_seat_mask = bytes[2];
+    tmp.reason = static_cast<OnlineDisconnectReason>(bytes[3]);
+    tmp.migration_epoch = epoch;
+    tmp.at_frame = read_u32_le(bytes + 8u);
+    tmp.reserved = read_u32_le(bytes + 12u);
+    tmp.new_host_uid = read_u64_le(bytes + 16u);
+    tmp.state_checksum64 = read_u64_le(bytes + 24u);
+
+    out_payload = tmp;
+    return true;
+}
+
 void OnlineSnapshotStreamAssembler::reset() noexcept {
     active_ = false;
     complete_ = false;
@@ -1611,6 +1678,39 @@ OnlineRoomRejectReason OnlineRoomDirectory::advance_rematch_to_lobby(
     return OnlineRoomRejectReason::none;
 }
 
+OnlineRoomRejectReason OnlineRoomDirectory::migrate_room_host(
+    std::uint64_t session_id,
+    OnlineSeat& out_new_host_seat,
+    OnlineRoomState& out_room) noexcept {
+    OnlineRoomState* room = find_room_mut(session_id);
+    if (room == nullptr) {
+        return OnlineRoomRejectReason::room_not_found;
+    }
+
+    std::size_t best_idx = room->participants.size();
+    for (std::size_t i = 0u; i < room->participant_count; ++i) {
+        const OnlineParticipantEntry& p = room->participants[i];
+        if (!is_active_player_seat(p.seat) ||
+            p.state != OnlineSeatConnectionState::connected ||
+            p.player_uid == room->host_uid) {
+            continue;
+        }
+        if (best_idx == room->participants.size() ||
+            static_cast<std::uint8_t>(p.seat) < static_cast<std::uint8_t>(room->participants[best_idx].seat)) {
+            best_idx = i;
+        }
+    }
+    if (best_idx == room->participants.size()) {
+        return OnlineRoomRejectReason::room_not_found;
+    }
+
+    room->host_uid = room->participants[best_idx].player_uid;
+    room->participants[best_idx].ready = 1u;
+    out_new_host_seat = room->participants[best_idx].seat;
+    out_room = *room;
+    return OnlineRoomRejectReason::none;
+}
+
 bool OnlineRoomDirectory::leave_room(std::uint64_t session_id, std::uint64_t player_uid) noexcept {
     OnlineRoomState* room = find_room_mut(session_id);
     if (room == nullptr) {
@@ -1620,6 +1720,7 @@ bool OnlineRoomDirectory::leave_room(std::uint64_t session_id, std::uint64_t pla
     for (std::size_t i = 0u; i < room->participant_count; ++i) {
         if (room->participants[i].player_uid == player_uid) {
             const OnlineSeat removed_seat = room->participants[i].seat;
+            const bool was_host = (room->host_uid == player_uid);
             if (is_active_player_seat(removed_seat)) {
                 const std::uint8_t idx = seat_to_index(removed_seat);
                 room->active_seat_mask = static_cast<std::uint8_t>(
@@ -1632,7 +1733,18 @@ bool OnlineRoomDirectory::leave_room(std::uint64_t session_id, std::uint64_t pla
             room->participants[room->participant_count] = OnlineParticipantEntry{};
             if (room->participant_count == 0u) {
                 *room = OnlineRoomState{};
+                return true;
             }
+            if (was_host) {
+                OnlineSeat promoted_seat = OnlineSeat::unassigned;
+                OnlineRoomState dummy{};
+                if (migrate_room_host(session_id, promoted_seat, dummy) != OnlineRoomRejectReason::none) {
+                    // Only spectators remain; close the room cleanly.
+                    *room = OnlineRoomState{};
+                    return true;
+                }
+            }
+            refresh_lobby_ready_state(*room);
             return true;
         }
     }
@@ -1851,6 +1963,196 @@ bool OnlineMatchmaker::try_match_room(OnlineRoomState& out_room) noexcept {
     return false;
 }
 
+OnlineMatchmakingDirectory::OnlineMatchmakingDirectory(std::uint64_t seed) noexcept
+    : prng_state_(seed == 0u ? 0x4D4D4449ULL : seed) {}
+
+std::uint32_t OnlineMatchmakingDirectory::next_u32() noexcept {
+    return splitmix32(prng_state_);
+}
+
+std::uint16_t OnlineMatchmakingDirectory::effective_skill_band(
+    const OnlineMatchmakingDirTicket& ticket,
+    std::uint64_t now_tick) const noexcept {
+    const std::uint64_t waited = (now_tick > ticket.enqueued_at_tick) ? (now_tick - ticket.enqueued_at_tick) : 0u;
+    const std::uint64_t widened = static_cast<std::uint64_t>(ticket.initial_skill_band) +
+                                  waited * static_cast<std::uint64_t>(ticket.widen_per_tick);
+    if (widened >= static_cast<std::uint64_t>(ticket.max_skill_band)) {
+        return ticket.max_skill_band;
+    }
+    return static_cast<std::uint16_t>(widened);
+}
+
+OnlineRoomRejectReason OnlineMatchmakingDirectory::enqueue_random_ticket(
+    const OnlineMatchmakingDirTicket& ticket,
+    std::uint64_t now_tick,
+    std::uint64_t& out_ticket_id) noexcept {
+    if (ticket.queue_kind != OnlineQueueKind::random_matchmaking) {
+        return OnlineRoomRejectReason::invalid_config;
+    }
+    if (ticket.player_uid == 0u ||
+        (ticket.participant_cap != 2u && ticket.participant_cap != 4u) ||
+        ticket.stage_id < kOnlineMinStageId || ticket.stage_id > kOnlineMaxStageId ||
+        ticket.reported_latency_ms > ticket.max_latency_ms ||
+        ticket.initial_skill_band > ticket.max_skill_band) {
+        return OnlineRoomRejectReason::invalid_config;
+    }
+    for (const auto& slot : pool_) {
+        if (slot.occupied && slot.ticket.player_uid == ticket.player_uid) {
+            return OnlineRoomRejectReason::duplicate_player;
+        }
+    }
+    for (auto& slot : pool_) {
+        if (!slot.occupied) {
+            slot.occupied = true;
+            slot.ticket = ticket;
+            slot.ticket.enqueued_at_tick = now_tick;
+            slot.ticket.ticket_id = next_ticket_id_++;
+            out_ticket_id = slot.ticket.ticket_id;
+            return OnlineRoomRejectReason::none;
+        }
+    }
+    return OnlineRoomRejectReason::queue_full;
+}
+
+bool OnlineMatchmakingDirectory::cancel_ticket(std::uint64_t ticket_id) noexcept {
+    for (std::size_t i = 0u; i < pool_.size(); ++i) {
+        if (pool_[i].occupied && pool_[i].ticket.ticket_id == ticket_id) {
+            for (std::size_t j = i + 1u; j < pool_.size(); ++j) {
+                pool_[j - 1u] = pool_[j];
+            }
+            pool_.back() = DirSlot{};
+            return true;
+        }
+    }
+    return false;
+}
+
+std::size_t OnlineMatchmakingDirectory::queue_size() const noexcept {
+    std::size_t n = 0u;
+    for (const auto& slot : pool_) {
+        if (slot.occupied) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+bool OnlineMatchmakingDirectory::dir_tickets_compatible(
+    const OnlineMatchmakingDirTicket& a,
+    const OnlineMatchmakingDirTicket& b,
+    std::uint64_t now_tick) noexcept {
+    if (a.queue_kind != OnlineQueueKind::random_matchmaking ||
+        b.queue_kind != OnlineQueueKind::random_matchmaking) {
+        return false;
+    }
+    // Strict Classic-Original vs Rebirth-FX isolation.
+    if (a.mode != b.mode || a.participant_cap != b.participant_cap || a.ruleset_crc32 != b.ruleset_crc32) {
+        return false;
+    }
+    if (a.reported_latency_ms > b.max_latency_ms || b.reported_latency_ms > a.max_latency_ms) {
+        return false;
+    }
+    const std::uint32_t skill_diff = (a.skill_rating >= b.skill_rating)
+                                         ? static_cast<std::uint32_t>(a.skill_rating - b.skill_rating)
+                                         : static_cast<std::uint32_t>(b.skill_rating - a.skill_rating);
+
+    const std::uint64_t wait_a = (now_tick > a.enqueued_at_tick) ? (now_tick - a.enqueued_at_tick) : 0u;
+    const std::uint64_t band_a64 = static_cast<std::uint64_t>(a.initial_skill_band) +
+                                   wait_a * static_cast<std::uint64_t>(a.widen_per_tick);
+    const std::uint32_t band_a = static_cast<std::uint32_t>(
+        std::min<std::uint64_t>(band_a64, a.max_skill_band));
+
+    const std::uint64_t wait_b = (now_tick > b.enqueued_at_tick) ? (now_tick - b.enqueued_at_tick) : 0u;
+    const std::uint64_t band_b64 = static_cast<std::uint64_t>(b.initial_skill_band) +
+                                   wait_b * static_cast<std::uint64_t>(b.widen_per_tick);
+    const std::uint32_t band_b = static_cast<std::uint32_t>(
+        std::min<std::uint64_t>(band_b64, b.max_skill_band));
+
+    return skill_diff <= band_a && skill_diff <= band_b;
+}
+
+bool OnlineMatchmakingDirectory::tick_matchmaker(std::uint64_t now_tick, OnlineRoomState& out_room) noexcept {
+    for (std::size_t i = 0u; i < pool_.size(); ++i) {
+        if (!pool_[i].occupied) {
+            continue;
+        }
+        const OnlineMatchmakingDirTicket& anchor = pool_[i].ticket;
+        const std::uint8_t needed = anchor.participant_cap;
+        std::array<std::size_t, kOnlineMaxActiveSeats> picked{};
+        picked[0] = i;
+        std::uint8_t picked_count = 1u;
+
+        for (std::size_t j = i + 1u; j < pool_.size() && picked_count < needed; ++j) {
+            if (!pool_[j].occupied) {
+                continue;
+            }
+            bool all_ok = true;
+            for (std::uint8_t p = 0u; p < picked_count; ++p) {
+                if (!dir_tickets_compatible(pool_[picked[p]].ticket, pool_[j].ticket, now_tick)) {
+                    all_ok = false;
+                    break;
+                }
+            }
+            if (all_ok) {
+                picked[picked_count++] = j;
+            }
+        }
+        if (picked_count != needed) {
+            continue;
+        }
+
+        OnlineRoomState matched{};
+        matched.active = true;
+        matched.started = true;
+        matched.participant_count = needed;
+        matched.active_seat_mask = expected_seat_mask_for_cap(needed);
+        matched.lobby_state = OnlineLobbyState::in_match;
+        matched.room_token = (next_room_token_++) & 0xFFFFFu;
+        matched.session_id = (static_cast<std::uint64_t>(next_u32()) << 32u) | static_cast<std::uint64_t>(next_session_id_++);
+        matched.host_uid = anchor.player_uid;
+        matched.invite_code = encode_invite_code(matched.room_token);
+        matched.config.mode = anchor.mode;
+        matched.config.participant_cap = needed;
+        matched.config.spectator_cap = 0u;
+        matched.config.stage_id = anchor.stage_id;
+        matched.config.ruleset_crc32 = anchor.ruleset_crc32;
+        matched.config.rng_seed = next_u32();
+
+        std::uint16_t min_cap_latency = anchor.max_latency_ms;
+        for (std::uint8_t p = 0u; p < needed; ++p) {
+            const OnlineMatchmakingDirTicket& t = pool_[picked[p]].ticket;
+            if (t.max_latency_ms < min_cap_latency) {
+                min_cap_latency = t.max_latency_ms;
+            }
+            const OnlineSeat seat = index_to_active_seat(p);
+            matched.participants[p].seat = seat;
+            matched.participants[p].team = default_team_for_seat(seat);
+            matched.participants[p].state = OnlineSeatConnectionState::connected;
+            matched.participants[p].ready = 1u;
+            matched.participants[p].player_uid = t.player_uid;
+            matched.participants[p].player_tag = t.player_tag;
+        }
+        matched.config.max_latency_ms = min_cap_latency;
+
+        for (std::uint8_t p = 0u; p < needed; ++p) {
+            pool_[picked[p]] = DirSlot{};
+        }
+        std::size_t write_idx = 0u;
+        for (std::size_t read_idx = 0u; read_idx < pool_.size(); ++read_idx) {
+            if (pool_[read_idx].occupied) {
+                if (write_idx != read_idx) {
+                    pool_[write_idx] = pool_[read_idx];
+                    pool_[read_idx] = DirSlot{};
+                }
+                ++write_idx;
+            }
+        }
+        out_room = matched;
+        return true;
+    }
+    return false;
+}
+
 bool OnlineLockstepSession::initialize(const OnlineLockstepConfig& config) noexcept {
     if (config.session_id == 0u) {
         return false;
@@ -1889,9 +2191,20 @@ bool OnlineLockstepSession::initialize(const OnlineLockstepConfig& config) noexc
     next_sequence_ = 1u;
     input_digest32_ = 0x811C9DC5u;
     grace_elapsed_frames_ = 0u;
+    authority_seat_ = OnlineSeat::host;
+    migration_epoch_ = 0u;
+    rtt_ema_ms_ = 0u;
+    has_rtt_sample_ = false;
+    packets_sent_ = 0u;
+    packets_received_ = 0u;
+    packets_lost_estimated_ = 0u;
+    desync_count_ = 0u;
+    last_local_checksum64_ = 0u;
+    last_rx_sequence_.fill(0u);
     desync_report_ = DesyncReport{};
     has_pending_handoff_ = false;
     pending_handoff_ = OnlineReconnectHandoffPayload{};
+    snapshot_assembler_.reset();
     outgoing_head_ = 0u;
     outgoing_count_ = 0u;
 
@@ -1980,6 +2293,7 @@ bool OnlineLockstepSession::queue_packet(
         return false;
     }
     ++outgoing_count_;
+    ++packets_sent_;
     return true;
 }
 
@@ -2204,6 +2518,20 @@ OnlineWireStatus OnlineLockstepSession::receive_wire_bytes(
     }
     if (pkt.header.session_id != config_.session_id) {
         return OnlineWireStatus::malformed_payload;
+    }
+
+    ++packets_received_;
+    const std::uint8_t rx_seat_idx = seat_to_index(pkt.header.sender_seat);
+    if (rx_seat_idx < kOnlineMaxActiveSeats) {
+        const std::uint32_t prev_seq = last_rx_sequence_[rx_seat_idx];
+        if (prev_seq != 0u && pkt.header.sequence > prev_seq + 1u) {
+            packets_lost_estimated_ += (pkt.header.sequence - prev_seq - 1u);
+        } else if (prev_seq != 0u && pkt.header.sequence < prev_seq && packets_lost_estimated_ > 0u) {
+            --packets_lost_estimated_;
+        }
+        if (pkt.header.sequence > prev_seq) {
+            last_rx_sequence_[rx_seat_idx] = pkt.header.sequence;
+        }
     }
 
     switch (pkt.header.type) {
@@ -2463,6 +2791,43 @@ OnlineWireStatus OnlineLockstepSession::receive_wire_bytes(
             return OnlineWireStatus::ok;
         }
 
+        case OnlinePacketType::host_migration: {
+            OnlineHostMigrationPayload hm{};
+            if (!decode_host_migration_payload(pkt.payload.data(), pkt.header.payload_size, hm)) {
+                return OnlineWireStatus::malformed_payload;
+            }
+            if (hm.active_seat_mask != config_.active_seat_mask) {
+                return OnlineWireStatus::malformed_payload;
+            }
+            if (hm.old_host_seat == authority_seat_) {
+                if (hm.migration_epoch <= migration_epoch_) {
+                    return OnlineWireStatus::malformed_payload;
+                }
+                const std::uint8_t new_idx = seat_to_index(hm.new_host_seat);
+                if (new_idx >= kOnlineMaxActiveSeats ||
+                    (config_.active_seat_mask & static_cast<std::uint8_t>(1u << new_idx)) == 0u ||
+                    seats_[new_idx].state != OnlineSeatConnectionState::connected) {
+                    return OnlineWireStatus::malformed_payload;
+                }
+                const std::uint8_t old_idx = seat_to_index(hm.old_host_seat);
+                if (old_idx < kOnlineMaxActiveSeats) {
+                    seats_[old_idx].state = OnlineSeatConnectionState::disconnected_final;
+                    seats_[old_idx].reconnect_token = 0u;
+                }
+                if (hm.new_host_seat != elect_fallback_host()) {
+                    return OnlineWireStatus::malformed_payload;
+                }
+                authority_seat_ = hm.new_host_seat;
+                migration_epoch_ = hm.migration_epoch;
+                refresh_phase();
+                return OnlineWireStatus::ok;
+            }
+            if (hm.new_host_seat == authority_seat_ && hm.migration_epoch == migration_epoch_) {
+                return OnlineWireStatus::ok;
+            }
+            return OnlineWireStatus::malformed_payload;
+        }
+
         case OnlinePacketType::ping:
         case OnlinePacketType::pong:
         case OnlinePacketType::room_invite_query:
@@ -2577,6 +2942,9 @@ void OnlineLockstepSession::evaluate_checksum_desync(ChecksumRecord& rec) noexce
     }
     for (std::uint8_t i = 0u; i < kOnlineMaxActiveSeats; ++i) {
         if (rec.has_remote[i] && rec.remote_checksum64[i] != rec.local_checksum64) {
+            if (!desync_report_.detected) {
+                ++desync_count_;
+            }
             desync_report_.detected = true;
             desync_report_.local_seat = config_.local_seat;
             desync_report_.remote_seat = index_to_active_seat(i);
@@ -2613,6 +2981,7 @@ bool OnlineLockstepSession::record_local_checksum(
     rec->has_local = true;
     rec->local_checksum64 = state_checksum64;
     rec->local_input_digest32 = input_digest32_;
+    last_local_checksum64_ = state_checksum64;
     evaluate_checksum_desync(*rec);
 
     if (emit_packet && is_active_player_seat(config_.local_seat)) {
@@ -2683,6 +3052,7 @@ void OnlineLockstepSession::advance_grace_tick(std::uint32_t elapsed_frames) noe
     }
     grace_elapsed_frames_ += elapsed_frames;
     bool expired_any = false;
+    bool authority_expired = false;
     for (std::uint8_t i = 0u; i < kOnlineMaxActiveSeats; ++i) {
         if ((config_.active_seat_mask & static_cast<std::uint8_t>(1u << i)) == 0u) {
             continue;
@@ -2692,10 +3062,15 @@ void OnlineLockstepSession::advance_grace_tick(std::uint32_t elapsed_frames) noe
                 seats_[i].state = OnlineSeatConnectionState::disconnected_final;
                 seats_[i].reconnect_token = 0u;
                 expired_any = true;
+                if (index_to_active_seat(i) == authority_seat_) {
+                    authority_expired = true;
+                }
             }
         }
     }
-    if (expired_any) {
+    if (authority_expired) {
+        (void)trigger_host_migration(OnlineDisconnectReason::timeout);
+    } else if (expired_any) {
         refresh_phase();
     }
 }
@@ -2881,6 +3256,104 @@ void OnlineLockstepSession::reset_snapshot_assembler(std::uint32_t expected_gene
     }
 }
 
+OnlineSeat OnlineLockstepSession::elect_fallback_host() const noexcept {
+    for (std::uint8_t i = 0u; i < kOnlineMaxActiveSeats; ++i) {
+        if ((config_.active_seat_mask & static_cast<std::uint8_t>(1u << i)) == 0u) {
+            continue;
+        }
+        const OnlineSeat candidate = index_to_active_seat(i);
+        if (candidate != authority_seat_ &&
+            seats_[i].state == OnlineSeatConnectionState::connected) {
+            return candidate;
+        }
+    }
+    return OnlineSeat::unassigned;
+}
+
+bool OnlineLockstepSession::trigger_host_migration(
+    OnlineDisconnectReason reason,
+    OnlineHostMigrationPayload* out_payload) noexcept {
+    if (!initialized_) {
+        return false;
+    }
+    const OnlineSeat new_host = elect_fallback_host();
+    if (new_host == OnlineSeat::unassigned) {
+        phase_ = OnlineSessionPhase::ended;
+        return false;
+    }
+
+    const OnlineSeat old_host = authority_seat_;
+    const std::uint8_t old_idx = seat_to_index(old_host);
+    if (old_idx < kOnlineMaxActiveSeats) {
+        seats_[old_idx].state = OnlineSeatConnectionState::disconnected_final;
+        seats_[old_idx].reconnect_token = 0u;
+    }
+
+    authority_seat_ = new_host;
+    ++migration_epoch_;
+
+    OnlineHostMigrationPayload payload{};
+    payload.old_host_seat = old_host;
+    payload.new_host_seat = new_host;
+    payload.active_seat_mask = config_.active_seat_mask;
+    payload.reason = reason;
+    payload.migration_epoch = migration_epoch_;
+    payload.at_frame = confirmed_frame_;
+    payload.state_checksum64 = last_local_checksum64_;
+
+    if (out_payload != nullptr) {
+        *out_payload = payload;
+    }
+
+    if (config_.local_seat == new_host) {
+        std::uint8_t encoded[32]{};
+        std::uint16_t encoded_size = 0u;
+        if (encode_host_migration_payload(payload, encoded, sizeof(encoded), encoded_size)) {
+            (void)queue_packet(OnlinePacketType::host_migration, 0u, encoded, encoded_size);
+        }
+    }
+    refresh_phase();
+    return true;
+}
+
+void OnlineLockstepSession::record_rtt_sample_ms(std::uint32_t rtt_ms) noexcept {
+    if (!has_rtt_sample_) {
+        rtt_ema_ms_ = rtt_ms;
+        has_rtt_sample_ = true;
+    } else {
+        rtt_ema_ms_ = (rtt_ema_ms_ * 7u + rtt_ms + 4u) / 8u;
+    }
+}
+
+OnlineSessionTelemetry OnlineLockstepSession::telemetry() const noexcept {
+    OnlineSessionTelemetry t{};
+    t.session_id = config_.session_id;
+    t.last_local_checksum64 = last_local_checksum64_;
+    t.local_seat = config_.local_seat;
+    t.authority_seat = authority_seat_;
+    t.phase = phase_;
+
+    const std::uint32_t one_way_ms = rtt_ema_ms_ / 2u;
+    const std::uint32_t adaptive_delay = has_rtt_sample_
+                                             ? std::min<std::uint32_t>(8u, (one_way_ms + 15u) / 16u)
+                                             : config_.input_delay_frames;
+    t.recommended_input_delay_frames = static_cast<std::uint8_t>(adaptive_delay);
+    t.confirmed_frame = confirmed_frame_;
+    t.migration_epoch = migration_epoch_;
+    t.rtt_ema_ms = rtt_ema_ms_;
+
+    const std::uint64_t total_expected =
+        static_cast<std::uint64_t>(packets_received_) + static_cast<std::uint64_t>(packets_lost_estimated_);
+    t.loss_bps = (total_expected > 0u)
+                     ? static_cast<std::uint32_t>((static_cast<std::uint64_t>(packets_lost_estimated_) * 10000ULL) / total_expected)
+                     : 0u;
+    t.packets_sent = packets_sent_;
+    t.packets_received = packets_received_;
+    t.packets_lost_estimated = packets_lost_estimated_;
+    t.desync_count = desync_count_;
+    return t;
+}
+
 OnlineSeatConnectionState OnlineLockstepSession::seat_state(OnlineSeat seat) const noexcept {
     const std::uint8_t idx = seat_to_index(seat);
     if (idx >= kOnlineMaxActiveSeats) {
@@ -3046,6 +3519,120 @@ std::size_t SimulatedNetLink::pending_count() const noexcept {
         }
     }
     return count;
+}
+
+namespace {
+
+bool append_str(char* buf, std::size_t cap, std::size_t& pos, const char* s) noexcept {
+    while (*s != '\0') {
+        if (pos + 1u >= cap) {
+            return false;
+        }
+        buf[pos++] = *s++;
+    }
+    return true;
+}
+
+bool append_u64(char* buf, std::size_t cap, std::size_t& pos, std::uint64_t v) noexcept {
+    char tmp[24]{};
+    std::size_t len = 0u;
+    do {
+        tmp[len++] = static_cast<char>('0' + (v % 10u));
+        v /= 10u;
+    } while (v != 0u);
+    if (pos + len + 1u >= cap) {
+        return false;
+    }
+    for (std::size_t i = 0u; i < len; ++i) {
+        buf[pos++] = tmp[len - 1u - i];
+    }
+    return true;
+}
+
+bool append_hex64(char* buf, std::size_t cap, std::size_t& pos, std::uint64_t v) noexcept {
+    static constexpr char kHex[] = "0123456789abcdef";
+    if (!append_str(buf, cap, pos, "\"0x")) {
+        return false;
+    }
+    if (pos + 18u >= cap) {
+        return false;
+    }
+    for (int shift = 60; shift >= 0; shift -= 4) {
+        buf[pos++] = kHex[(v >> static_cast<unsigned>(shift)) & 0xFu];
+    }
+    buf[pos++] = '"';
+    return true;
+}
+
+const char* phase_name(OnlineSessionPhase phase) noexcept {
+    switch (phase) {
+        case OnlineSessionPhase::waiting_for_players: return "waiting_for_players";
+        case OnlineSessionPhase::running: return "running";
+        case OnlineSessionPhase::paused_waiting_input: return "paused_waiting_input";
+        case OnlineSessionPhase::paused_grace_reconnect: return "paused_grace_reconnect";
+        case OnlineSessionPhase::desynced: return "desynced";
+        case OnlineSessionPhase::ended: return "ended";
+        default: return "unknown";
+    }
+}
+
+} // namespace
+
+bool export_online_session_json(
+    const OnlineLockstepSession& session,
+    char* out_buf,
+    std::size_t capacity,
+    std::size_t& out_len) noexcept {
+    if (out_buf == nullptr || capacity == 0u) {
+        return false;
+    }
+    const OnlineSessionTelemetry t = session.telemetry();
+    std::size_t pos = 0u;
+    const bool ok =
+        append_str(out_buf, capacity, pos, "{\"session_id\":") &&
+        append_u64(out_buf, capacity, pos, t.session_id) &&
+        append_str(out_buf, capacity, pos, ",\"local_seat\":\"") &&
+        append_str(out_buf, capacity, pos, seat_name(t.local_seat)) &&
+        append_str(out_buf, capacity, pos, "\",\"authority_seat\":\"") &&
+        append_str(out_buf, capacity, pos, seat_name(t.authority_seat)) &&
+        append_str(out_buf, capacity, pos, "\",\"phase\":\"") &&
+        append_str(out_buf, capacity, pos, phase_name(t.phase)) &&
+        append_str(out_buf, capacity, pos, "\",\"confirmed_frame\":") &&
+        append_u64(out_buf, capacity, pos, t.confirmed_frame) &&
+        append_str(out_buf, capacity, pos, ",\"migration_epoch\":") &&
+        append_u64(out_buf, capacity, pos, t.migration_epoch) &&
+        append_str(out_buf, capacity, pos, ",\"rtt_ema_ms\":") &&
+        append_u64(out_buf, capacity, pos, t.rtt_ema_ms) &&
+        append_str(out_buf, capacity, pos, ",\"loss_bps\":") &&
+        append_u64(out_buf, capacity, pos, t.loss_bps) &&
+        append_str(out_buf, capacity, pos, ",\"recommended_input_delay_frames\":") &&
+        append_u64(out_buf, capacity, pos, t.recommended_input_delay_frames) &&
+        append_str(out_buf, capacity, pos, ",\"packets_sent\":") &&
+        append_u64(out_buf, capacity, pos, t.packets_sent) &&
+        append_str(out_buf, capacity, pos, ",\"packets_received\":") &&
+        append_u64(out_buf, capacity, pos, t.packets_received) &&
+        append_str(out_buf, capacity, pos, ",\"packets_lost_estimated\":") &&
+        append_u64(out_buf, capacity, pos, t.packets_lost_estimated) &&
+        append_str(out_buf, capacity, pos, ",\"desync_count\":") &&
+        append_u64(out_buf, capacity, pos, t.desync_count) &&
+        append_str(out_buf, capacity, pos, ",\"last_local_checksum64\":") &&
+        append_hex64(out_buf, capacity, pos, t.last_local_checksum64) &&
+        append_str(out_buf, capacity, pos, "}");
+    if (!ok) {
+        return false;
+    }
+    out_buf[pos] = '\0';
+    out_len = pos;
+    return true;
+}
+
+std::string export_online_session_json(const OnlineLockstepSession& session) {
+    char buf[768]{};
+    std::size_t len = 0u;
+    if (!export_online_session_json(session, buf, sizeof(buf), len)) {
+        return {};
+    }
+    return std::string(buf, len);
 }
 
 } // namespace captain::online
