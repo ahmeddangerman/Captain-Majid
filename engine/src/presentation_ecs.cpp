@@ -12,6 +12,21 @@ constexpr std::uint8_t kFieldMotionIds[20] = {
     12u, 13u, 14u, 15u, 16u, 17u, 18u, 19u, 20u, 21u
 };
 
+std::size_t select_bounded_pool_victim(
+    const std::vector<std::uint8_t>& active,
+    const std::vector<float>& intensity) noexcept {
+    std::size_t victim = 0u;
+    for (std::size_t i = 0u; i < active.size(); ++i) {
+        if (active[i] == 0u) {
+            return i;
+        }
+        if (intensity[i] < intensity[victim]) {
+            victim = i;
+        }
+    }
+    return victim;
+}
+
 struct SimEventFxProfile {
     std::uint32_t particle_count = 0u;
     ParticleEmitter2D emitter{};
@@ -628,9 +643,9 @@ std::optional<PointLight2D> PointLight2DPool::read(EntityId entity) const noexce
     };
 }
 
-void PointLight2DPool::upsert(EntityId entity, const PointLight2D& value) {
+bool PointLight2DPool::upsert(EntityId entity, const PointLight2D& value, std::size_t max_capacity) {
     if (entity == kInvalidEntityId) {
-        return;
+        return false;
     }
     if (const auto existing = find_index(entity)) {
         const std::size_t i = *existing;
@@ -643,7 +658,23 @@ void PointLight2DPool::upsert(EntityId entity, const PointLight2D& value) {
         b[i] = value.b;
         active[i] = value.active ? 1u : 0u;
         attached_player_id[i] = value.attached_player_id;
-        return;
+        return false;
+    }
+    const std::size_t cap = std::max<std::size_t>(1u, max_capacity);
+    if (entities.size() >= cap) {
+        const std::size_t victim = select_bounded_pool_victim(active, intensity);
+        entities[victim] = entity;
+        offset_x[victim] = value.offset_x;
+        offset_y[victim] = value.offset_y;
+        radius[victim] = value.radius;
+        intensity[victim] = value.intensity;
+        r[victim] = value.r;
+        g[victim] = value.g;
+        b[victim] = value.b;
+        active[victim] = value.active ? 1u : 0u;
+        attached_player_id[victim] = value.attached_player_id;
+        ++eviction_count;
+        return true;
     }
     entities.push_back(entity);
     offset_x.push_back(value.offset_x);
@@ -655,6 +686,7 @@ void PointLight2DPool::upsert(EntityId entity, const PointLight2D& value) {
     b.push_back(value.b);
     active.push_back(value.active ? 1u : 0u);
     attached_player_id.push_back(value.attached_player_id);
+    return false;
 }
 
 bool PointLight2DPool::remove(EntityId entity) noexcept {
@@ -735,9 +767,9 @@ std::optional<SpotLight2D> SpotLight2DPool::read(EntityId entity) const noexcept
     };
 }
 
-void SpotLight2DPool::upsert(EntityId entity, const SpotLight2D& value) {
+bool SpotLight2DPool::upsert(EntityId entity, const SpotLight2D& value, std::size_t max_capacity) {
     if (entity == kInvalidEntityId) {
-        return;
+        return false;
     }
     if (const auto existing = find_index(entity)) {
         const std::size_t i = *existing;
@@ -753,7 +785,26 @@ void SpotLight2DPool::upsert(EntityId entity, const SpotLight2D& value) {
         b[i] = value.b;
         active[i] = value.active ? 1u : 0u;
         attached_player_id[i] = value.attached_player_id;
-        return;
+        return false;
+    }
+    const std::size_t cap = std::max<std::size_t>(1u, max_capacity);
+    if (entities.size() >= cap) {
+        const std::size_t victim = select_bounded_pool_victim(active, intensity);
+        entities[victim] = entity;
+        offset_x[victim] = value.offset_x;
+        offset_y[victim] = value.offset_y;
+        direction_rad[victim] = value.direction_rad;
+        cone_half_angle_rad[victim] = value.cone_half_angle_rad;
+        softness[victim] = value.softness;
+        range[victim] = value.range;
+        intensity[victim] = value.intensity;
+        r[victim] = value.r;
+        g[victim] = value.g;
+        b[victim] = value.b;
+        active[victim] = value.active ? 1u : 0u;
+        attached_player_id[victim] = value.attached_player_id;
+        ++eviction_count;
+        return true;
     }
     entities.push_back(entity);
     offset_x.push_back(value.offset_x);
@@ -768,6 +819,7 @@ void SpotLight2DPool::upsert(EntityId entity, const SpotLight2D& value) {
     b.push_back(value.b);
     active.push_back(value.active ? 1u : 0u);
     attached_player_id.push_back(value.attached_player_id);
+    return false;
 }
 
 bool SpotLight2DPool::remove(EntityId entity) noexcept {
@@ -994,23 +1046,28 @@ void CameraImpulsePool::upsert(EntityId entity, const CameraImpulse& value) {
     if (entity == kInvalidEntityId) {
         return;
     }
+    const float safe_sx = std::clamp(std::isfinite(value.shake_x) ? value.shake_x : 0.0f, -16.0f, 16.0f);
+    const float safe_sy = std::clamp(std::isfinite(value.shake_y) ? value.shake_y : 0.0f, -16.0f, 16.0f);
+    const float safe_tr = clamp01(std::isfinite(value.trauma) ? value.trauma : 0.0f);
+    const float safe_dc = std::clamp(std::isfinite(value.decay_per_sec) ? value.decay_per_sec : 2.2f, 0.0f, 20.0f);
+    const float safe_zb = std::clamp(std::isfinite(value.zoom_bias) ? value.zoom_bias : 0.0f, -0.25f, 0.25f);
     const auto it = index_by_entity.find(entity);
     if (it != index_by_entity.end()) {
         const std::size_t i = it->second;
-        shake_x[i] = value.shake_x;
-        shake_y[i] = value.shake_y;
-        trauma[i] = value.trauma;
-        decay_per_sec[i] = value.decay_per_sec;
-        zoom_bias[i] = value.zoom_bias;
+        shake_x[i] = safe_sx;
+        shake_y[i] = safe_sy;
+        trauma[i] = safe_tr;
+        decay_per_sec[i] = safe_dc;
+        zoom_bias[i] = safe_zb;
         return;
     }
     const std::size_t i = entities.size();
     entities.push_back(entity);
-    shake_x.push_back(value.shake_x);
-    shake_y.push_back(value.shake_y);
-    trauma.push_back(value.trauma);
-    decay_per_sec.push_back(value.decay_per_sec);
-    zoom_bias.push_back(value.zoom_bias);
+    shake_x.push_back(safe_sx);
+    shake_y.push_back(safe_sy);
+    trauma.push_back(safe_tr);
+    decay_per_sec.push_back(safe_dc);
+    zoom_bias.push_back(safe_zb);
     index_by_entity.emplace(entity, i);
 }
 
@@ -1088,9 +1145,9 @@ std::optional<BossMomentAura> BossMomentAuraPool::read(EntityId entity) const no
     };
 }
 
-void BossMomentAuraPool::upsert(EntityId entity, const BossMomentAura& value) {
+bool BossMomentAuraPool::upsert(EntityId entity, const BossMomentAura& value, std::size_t max_capacity) {
     if (entity == kInvalidEntityId) {
-        return;
+        return false;
     }
     if (const auto existing = find_index(entity)) {
         const std::size_t i = *existing;
@@ -1104,7 +1161,24 @@ void BossMomentAuraPool::upsert(EntityId entity, const BossMomentAura& value) {
         primary_rgba[i] = value.primary_rgba;
         secondary_rgba[i] = value.secondary_rgba;
         attached_player_id[i] = value.attached_player_id;
-        return;
+        return false;
+    }
+    const std::size_t cap = std::max<std::size_t>(1u, max_capacity);
+    if (entities.size() >= cap) {
+        const std::size_t victim = select_bounded_pool_victim(active, intensity);
+        entities[victim] = entity;
+        active[victim] = value.active ? 1u : 0u;
+        actor_id[victim] = value.actor_id;
+        tier[victim] = value.tier;
+        intensity[victim] = value.intensity;
+        pulse_hz[victim] = value.pulse_hz;
+        phase_sec[victim] = value.phase_sec;
+        radius[victim] = value.radius;
+        primary_rgba[victim] = value.primary_rgba;
+        secondary_rgba[victim] = value.secondary_rgba;
+        attached_player_id[victim] = value.attached_player_id;
+        ++eviction_count;
+        return true;
     }
     entities.push_back(entity);
     active.push_back(value.active ? 1u : 0u);
@@ -1117,6 +1191,7 @@ void BossMomentAuraPool::upsert(EntityId entity, const BossMomentAura& value) {
     primary_rgba.push_back(value.primary_rgba);
     secondary_rgba.push_back(value.secondary_rgba);
     attached_player_id.push_back(value.attached_player_id);
+    return false;
 }
 
 bool BossMomentAuraPool::remove(EntityId entity) noexcept {
@@ -1210,7 +1285,9 @@ void ShockwaveRingPoolSoA::clear() noexcept {
 // ---------------------------------------------------------------------------
 
 PresentationEcsWorld::PresentationEcsWorld() {
-    spot_lights_.reserve(16u);
+    point_lights_.reserve(kMaxPointLights);
+    spot_lights_.reserve(kMaxSpotLights);
+    boss_auras_.reserve(kMaxActiveBossMomentAuras);
     particles_.reserve(kMaxActivePresentationParticles);
     shockwave_rings_.reserve(kMaxActiveShockwaveRings);
     reset();
@@ -1264,6 +1341,58 @@ float PresentationEcsWorld::next_unit_float() noexcept {
     return static_cast<float>(next_visual_rand() & 0x00FFFFFFu) / static_cast<float>(0x01000000u);
 }
 
+void PresentationEcsWorld::append_particle_bounded(
+    float x,
+    float y,
+    float vx,
+    float vy,
+    float lifetime_sec,
+    float size_px,
+    std::uint32_t color_start_rgba,
+    std::uint32_t color_end_rgba,
+    bool additive,
+    float gravity) noexcept {
+    const float safe_life = std::max(0.05f, std::isfinite(lifetime_sec) ? lifetime_sec : 0.05f);
+    const float safe_size = std::max(1.0f, std::isfinite(size_px) ? size_px : 1.0f);
+    const float safe_grav = std::isfinite(gravity) ? gravity : 0.0f;
+    if (particles_.size() < kMaxActivePresentationParticles) {
+        particles_.x.push_back(x);
+        particles_.y.push_back(y);
+        particles_.vx.push_back(vx);
+        particles_.vy.push_back(vy);
+        particles_.age_sec.push_back(0.0f);
+        particles_.lifetime_sec.push_back(safe_life);
+        particles_.size_px.push_back(safe_size);
+        particles_.color_start_rgba.push_back(color_start_rgba);
+        particles_.color_end_rgba.push_back(color_end_rgba);
+        particles_.additive.push_back(additive ? 1u : 0u);
+        particles_.gravity.push_back(safe_grav);
+        return;
+    }
+    // Deterministic oldest-remaining-life eviction (ties broken by lowest slot index).
+    std::size_t victim = 0u;
+    float min_rem = particles_.lifetime_sec[0] - particles_.age_sec[0];
+    for (std::size_t i = 1u; i < particles_.size(); ++i) {
+        const float rem = particles_.lifetime_sec[i] - particles_.age_sec[i];
+        if (rem < min_rem) {
+            min_rem = rem;
+            victim = i;
+        }
+    }
+    particles_.x[victim] = x;
+    particles_.y[victim] = y;
+    particles_.vx[victim] = vx;
+    particles_.vy[victim] = vy;
+    particles_.age_sec[victim] = 0.0f;
+    particles_.lifetime_sec[victim] = safe_life;
+    particles_.size_px[victim] = safe_size;
+    particles_.color_start_rgba[victim] = color_start_rgba;
+    particles_.color_end_rgba[victim] = color_end_rgba;
+    particles_.additive[victim] = additive ? 1u : 0u;
+    particles_.gravity[victim] = safe_grav;
+    ++particle_eviction_count_;
+}
+
 void PresentationEcsWorld::spawn_particle_burst(
     float origin_x,
     float origin_y,
@@ -1275,23 +1404,22 @@ void PresentationEcsWorld::spawn_particle_burst(
     const float lifetime = std::max(spec.lifetime_sec, 0.05f);
     const float smin = std::max(0.0f, spec.speed_min);
     const float smax = std::max(smin, spec.speed_max);
-    for (std::uint32_t n = 0u; n < count; ++n) {
-        if (particles_.size() >= kMaxActivePresentationParticles) {
-            break;
-        }
+    const std::uint32_t capped_burst =
+        std::min<std::uint32_t>(count, static_cast<std::uint32_t>(kMaxActivePresentationParticles));
+    for (std::uint32_t n = 0u; n < capped_burst; ++n) {
         const float angle = (next_unit_float() - 0.5f) * spec.spread_rad;
         const float speed = smin + next_unit_float() * (smax - smin);
-        particles_.x.push_back(origin_x);
-        particles_.y.push_back(origin_y);
-        particles_.vx.push_back(std::cos(angle) * speed);
-        particles_.vy.push_back(std::sin(angle) * speed);
-        particles_.age_sec.push_back(0.0f);
-        particles_.lifetime_sec.push_back(lifetime);
-        particles_.size_px.push_back(std::max(1.0f, spec.size_px));
-        particles_.color_start_rgba.push_back(spec.color_start_rgba);
-        particles_.color_end_rgba.push_back(spec.color_end_rgba);
-        particles_.additive.push_back(spec.additive ? 1u : 0u);
-        particles_.gravity.push_back(spec.gravity);
+        append_particle_bounded(
+            origin_x,
+            origin_y,
+            std::cos(angle) * speed,
+            std::sin(angle) * speed,
+            lifetime,
+            spec.size_px,
+            spec.color_start_rgba,
+            spec.color_end_rgba,
+            spec.additive,
+            spec.gravity);
     }
 }
 
@@ -1328,18 +1456,39 @@ void PresentationEcsWorld::spawn_shockwave_ring(
     std::uint32_t color_rgba,
     float thickness_px,
     bool additive) {
-    if (shockwave_rings_.size() >= kMaxActiveShockwaveRings) {
-        return;
-    }
     const float r0 = std::max(1.0f, radius_start);
     const float r1 = std::max(r0 + 1.0f, radius_end);
+    const float safe_life = std::max(0.05f, std::isfinite(lifetime_sec) ? lifetime_sec : 0.05f);
+    const float safe_thick = std::max(1.0f, std::isfinite(thickness_px) ? thickness_px : 1.0f);
+    if (shockwave_rings_.size() >= kMaxActiveShockwaveRings) {
+        std::size_t victim = 0u;
+        float min_rem = shockwave_rings_.lifetime_sec[0] - shockwave_rings_.age_sec[0];
+        for (std::size_t i = 1u; i < shockwave_rings_.size(); ++i) {
+            const float rem = shockwave_rings_.lifetime_sec[i] - shockwave_rings_.age_sec[i];
+            if (rem < min_rem) {
+                min_rem = rem;
+                victim = i;
+            }
+        }
+        shockwave_rings_.x[victim] = origin_x;
+        shockwave_rings_.y[victim] = origin_y;
+        shockwave_rings_.radius_start[victim] = r0;
+        shockwave_rings_.radius_end[victim] = r1;
+        shockwave_rings_.age_sec[victim] = 0.0f;
+        shockwave_rings_.lifetime_sec[victim] = safe_life;
+        shockwave_rings_.thickness_px[victim] = safe_thick;
+        shockwave_rings_.color_rgba[victim] = color_rgba;
+        shockwave_rings_.additive[victim] = additive ? 1u : 0u;
+        ++shockwave_eviction_count_;
+        return;
+    }
     shockwave_rings_.x.push_back(origin_x);
     shockwave_rings_.y.push_back(origin_y);
     shockwave_rings_.radius_start.push_back(r0);
     shockwave_rings_.radius_end.push_back(r1);
     shockwave_rings_.age_sec.push_back(0.0f);
-    shockwave_rings_.lifetime_sec.push_back(std::max(0.05f, lifetime_sec));
-    shockwave_rings_.thickness_px.push_back(std::max(1.0f, thickness_px));
+    shockwave_rings_.lifetime_sec.push_back(safe_life);
+    shockwave_rings_.thickness_px.push_back(safe_thick);
     shockwave_rings_.color_rgba.push_back(color_rgba);
     shockwave_rings_.additive.push_back(additive ? 1u : 0u);
 }
@@ -1706,20 +1855,17 @@ bool PresentationEcsWorld::apply_weather_effect(
             target_env.desaturate = 0.18f * clamped;
             target_env.vignette_boost = 0.20f * clamped;
             for (std::uint32_t i = 0u; i < 24u; ++i) {
-                if (particles_.size() >= kMaxActivePresentationParticles) {
-                    break;
-                }
-                particles_.x.push_back(next_unit_float() * 256.0f);
-                particles_.y.push_back(next_unit_float() * 200.0f);
-                particles_.vx.push_back(target_wind_x);
-                particles_.vy.push_back(180.0f + next_unit_float() * 80.0f);
-                particles_.age_sec.push_back(0.0f);
-                particles_.lifetime_sec.push_back(0.65f);
-                particles_.size_px.push_back(1.5f);
-                particles_.color_start_rgba.push_back(0x90C8FFFFu);
-                particles_.color_end_rgba.push_back(0x5088D880u);
-                particles_.additive.push_back(0u);
-                particles_.gravity.push_back(0.0f);
+                append_particle_bounded(
+                    next_unit_float() * 256.0f,
+                    next_unit_float() * 200.0f,
+                    target_wind_x,
+                    180.0f + next_unit_float() * 80.0f,
+                    0.65f,
+                    1.5f,
+                    0x90C8FFFFu,
+                    0x5088D880u,
+                    false,
+                    0.0f);
             }
             break;
         case StadiumWeatherKind::dusk_floodlights:
@@ -1750,20 +1896,17 @@ bool PresentationEcsWorld::apply_weather_effect(
             target_env.desaturate = 0.10f * clamped;
             target_env.vignette_boost = 0.15f * clamped;
             for (std::uint32_t i = 0u; i < 28u; ++i) {
-                if (particles_.size() >= kMaxActivePresentationParticles) {
-                    break;
-                }
-                particles_.x.push_back(next_unit_float() * 256.0f);
-                particles_.y.push_back(next_unit_float() * 220.0f);
-                particles_.vx.push_back(target_wind_x + (next_unit_float() - 0.5f) * 16.0f);
-                particles_.vy.push_back(28.0f + next_unit_float() * 26.0f);
-                particles_.age_sec.push_back(0.0f);
-                particles_.lifetime_sec.push_back(2.4f);
-                particles_.size_px.push_back(2.0f + next_unit_float() * 1.5f);
-                particles_.color_start_rgba.push_back(0xF4FAFFFFu);
-                particles_.color_end_rgba.push_back(0xC8E4FF60u);
-                particles_.additive.push_back(0u);
-                particles_.gravity.push_back(0.0f);
+                append_particle_bounded(
+                    next_unit_float() * 256.0f,
+                    next_unit_float() * 220.0f,
+                    target_wind_x + (next_unit_float() - 0.5f) * 16.0f,
+                    28.0f + next_unit_float() * 26.0f,
+                    2.4f,
+                    2.0f + next_unit_float() * 1.5f,
+                    0xF4FAFFFFu,
+                    0xC8E4FF60u,
+                    false,
+                    0.0f);
             }
             break;
         case StadiumWeatherKind::dusk_sunset:
@@ -1838,7 +1981,7 @@ bool PresentationEcsWorld::apply_weather_effect(
 }
 
 void PresentationEcsWorld::step_presentation(float dt_sec) {
-    if (dt_sec <= 0.0f) {
+    if (!std::isfinite(dt_sec) || dt_sec <= 0.0f) {
         return;
     }
 
@@ -1846,40 +1989,34 @@ void PresentationEcsWorld::step_presentation(float dt_sec) {
         weather_.phase_sec += dt_sec;
         const std::uint32_t drops = static_cast<std::uint32_t>(std::max(1.0f, std::round(4.0f * weather_.intensity)));
         for (std::uint32_t i = 0u; i < drops; ++i) {
-            if (particles_.size() >= kMaxActivePresentationParticles) {
-                break;
-            }
-            particles_.x.push_back(next_unit_float() * 256.0f);
-            particles_.y.push_back(next_unit_float() * 24.0f);
-            particles_.vx.push_back(weather_.wind_x);
-            particles_.vy.push_back(180.0f + next_unit_float() * 80.0f);
-            particles_.age_sec.push_back(0.0f);
-            particles_.lifetime_sec.push_back(0.65f);
-            particles_.size_px.push_back(1.5f);
-            particles_.color_start_rgba.push_back(0x90C8FFFFu);
-            particles_.color_end_rgba.push_back(0x5088D880u);
-            particles_.additive.push_back(0u);
-            particles_.gravity.push_back(0.0f);
+            append_particle_bounded(
+                next_unit_float() * 256.0f,
+                next_unit_float() * 24.0f,
+                weather_.wind_x,
+                180.0f + next_unit_float() * 80.0f,
+                0.65f,
+                1.5f,
+                0x90C8FFFFu,
+                0x5088D880u,
+                false,
+                0.0f);
         }
     } else if (weather_.kind == StadiumWeatherKind::stadium_snow && weather_.intensity > 0.01f) {
         weather_.phase_sec += dt_sec;
         const std::uint32_t flakes = static_cast<std::uint32_t>(std::max(1.0f, std::round(3.0f * weather_.intensity)));
         for (std::uint32_t i = 0u; i < flakes; ++i) {
-            if (particles_.size() >= kMaxActivePresentationParticles) {
-                break;
-            }
             const float sway = std::sin(weather_.phase_sec * 2.2f + next_unit_float() * 6.28f) * 14.0f;
-            particles_.x.push_back(next_unit_float() * 256.0f);
-            particles_.y.push_back(next_unit_float() * 16.0f);
-            particles_.vx.push_back(weather_.wind_x + sway);
-            particles_.vy.push_back(28.0f + next_unit_float() * 26.0f);
-            particles_.age_sec.push_back(0.0f);
-            particles_.lifetime_sec.push_back(2.4f);
-            particles_.size_px.push_back(2.0f + next_unit_float() * 1.5f);
-            particles_.color_start_rgba.push_back(0xF4FAFFFFu);
-            particles_.color_end_rgba.push_back(0xC8E4FF60u);
-            particles_.additive.push_back(0u);
-            particles_.gravity.push_back(0.0f);
+            append_particle_bounded(
+                next_unit_float() * 256.0f,
+                next_unit_float() * 16.0f,
+                weather_.wind_x + sway,
+                28.0f + next_unit_float() * 26.0f,
+                2.4f,
+                2.0f + next_unit_float() * 1.5f,
+                0xF4FAFFFFu,
+                0xC8E4FF60u,
+                false,
+                0.0f);
         }
     }
 
@@ -2444,7 +2581,11 @@ float PresentationEcsWorld::camera_shake_y() const noexcept {
 
 float PresentationEcsWorld::camera_zoom_bias() const noexcept {
     const float base = camera_override_.active ? camera_override_.zoom : 1.0f;
-    return base + active_camera_impulse().zoom_bias;
+    const float zb = active_camera_impulse().zoom_bias;
+    return std::clamp(
+        (std::isfinite(base) ? base : 1.0f) + (std::isfinite(zb) ? zb : 0.0f),
+        0.75f,
+        1.75f);
 }
 
 float PresentationEcsWorld::camera_pan_x() const noexcept {
@@ -2572,6 +2713,12 @@ PresentationEcsBudgetMetrics PresentationEcsWorld::budget_metrics() const noexce
     m.peak_shockwaves = peak_shockwaves_;
     m.peak_auras = peak_auras_;
     m.total_events_dispatched = total_events_dispatched_;
+    m.pool_eviction_count =
+        particle_eviction_count_ +
+        shockwave_eviction_count_ +
+        point_lights_.eviction_count +
+        spot_lights_.eviction_count +
+        boss_auras_.eviction_count;
     return m;
 }
 
@@ -2588,6 +2735,11 @@ void PresentationEcsWorld::reset_peak_counters() noexcept {
     peak_shockwaves_ = 0u;
     peak_auras_ = 0u;
     total_events_dispatched_ = 0u;
+    particle_eviction_count_ = 0u;
+    shockwave_eviction_count_ = 0u;
+    point_lights_.eviction_count = 0u;
+    spot_lights_.eviction_count = 0u;
+    boss_auras_.eviction_count = 0u;
 }
 
 namespace {

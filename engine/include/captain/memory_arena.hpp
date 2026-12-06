@@ -249,6 +249,7 @@ struct ArenaBudgetSnapshot {
     std::size_t peak_auras = 0u;
     std::size_t replay_fx_capacity = kDefaultReplayFxCapacity;
     std::uint64_t total_events_dispatched = 0u;
+    std::uint64_t pool_eviction_count = 0u;
     std::array<char, 17> fx_scene_digest{
         '0', '0', '0', '0', '0', '0', '0', '0',
         '0', '0', '0', '0', '0', '0', '0', '0', '\0'};

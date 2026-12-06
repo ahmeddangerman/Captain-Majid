@@ -2903,6 +2903,92 @@ void test_incremental_export_replay_fx_cursor_parity_across_shader_and_rollback(
     bridge.stop();
 }
 
+void test_pool_eviction_telemetry_and_camera_director_dry_run_parity() {
+    auto state = std::make_unique<MatchRuntimeState>();
+    FrameScratchArena scratch;
+    MatchPersistentArena persistent;
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    ClassicShaderPreset shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+
+    // Saturate particles (+12) and shockwaves (+4) to trigger deterministic pool evictions.
+    ParticleEmitter2D spec{};
+    spec.lifetime_sec = 0.4f;
+    ecs->spawn_particle_burst(100.0f, 100.0f, 1024u, spec);
+    ecs->spawn_particle_burst(110.0f, 110.0f, 12u, spec);
+    for (int i = 0; i < 36; ++i) {
+        ecs->spawn_shockwave_ring(128.0f, 120.0f, 4.0f, 24.0f, 0.3f, 0xFFFFFFFFu);
+    }
+    check(ecs->pool_eviction_count() == 16u, "pool saturation produced 16 deterministic evictions");
+
+    SupervisoryBridge bridge(0u, false);
+    bridge.set_original_rules_locked(false);
+    bridge.set_presentation_ecs(ecs.get());
+    check(bridge.start(), "bridge starts for pool_eviction_count + set_camera_director dry_run checks");
+
+    auto push_tel = [&](bool orig_lock) {
+        bridge.update_telemetry(make_supervisory_telemetry_snapshot(
+            *state, scratch, persistent, *ecs, backend.get(), shader, 60.0, orig_lock));
+    };
+    push_tel(false);
+    const std::string tel_rebirth = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"get_telemetry\",\"params\":{}}");
+    check(tel_rebirth.find("\"pool_eviction_count\":16") != std::string::npos,
+        "get_telemetry exposes arena_telemetry.pool_eviction_count in Rebirth mode");
+
+    // Original rules mode zeroes Rebirth pool_eviction_count in telemetry & locks out set_camera_director dry_run.
+    bridge.set_original_rules_locked(true);
+    push_tel(true);
+    const std::string tel_orig = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"get_telemetry\",\"params\":{}}");
+    check(tel_orig.find("\"pool_eviction_count\":0") != std::string::npos,
+        "get_telemetry reports pool_eviction_count=0 in Classic Original mode");
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"set_camera_director\",\"params\":{\"dry_run\":true,\"camera_zoom\":1.2}}")
+              .find("-32001") != std::string::npos,
+        "set_camera_director dry_run returns -32001 in Classic Original mode");
+
+    // Rebirth set_camera_director dry_run non-mutation + -32602 validation parity + reset_profiler_metrics clears evictions.
+    bridge.set_original_rules_locked(false);
+    const std::uint64_t digest_before = ecs->compute_fx_scene_digest();
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"set_camera_director\",\"params\":{\"dry_run\":true,\"camera_zoom\":1.3,\"pan_x\":18.0,\"pan_y\":-12.0}}")
+              .find("\"dry_run\":true") != std::string::npos &&
+          bridge.drain_commands().empty() &&
+          !ecs->has_camera_override() &&
+          ecs->compute_fx_scene_digest() == digest_before,
+        "set_camera_director dry_run:true succeeds without mutating ECS or digest");
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"set_camera_director\",\"params\":{\"dry_run\":true,\"camera_zoom\":2.5}}")
+              .find("-32602") != std::string::npos &&
+          bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"set_camera_director\",\"params\":{\"zoom\":1.2,\"camera_zoom\":1.2}}")
+              .find("-32602") != std::string::npos,
+        "set_camera_director rejects out-of-range and conflicting zoom keys with -32602");
+
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"set_camera_director\",\"params\":{\"camera_zoom\":1.3,\"pan_x\":18.0,\"pan_y\":-12.0}}")
+              .find("\"accepted\":true") != std::string::npos &&
+          bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"reset_profiler_metrics\",\"params\":{}}")
+              .find("\"accepted\":true") != std::string::npos,
+        "set_camera_director and reset_profiler_metrics accepted in Rebirth mode");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, nullptr, shader, false),
+            "apply_supervisory_command executes set_camera_director and reset_profiler_metrics");
+    }
+    push_tel(false);
+    const std::string tel_reset = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"get_telemetry\",\"params\":{}}");
+    check(ecs->has_camera_override() &&
+          std::abs(ecs->camera_override().zoom - 1.3f) < 0.001f &&
+          ecs->pool_eviction_count() == 0u &&
+          tel_reset.find("\"pool_eviction_count\":0") != std::string::npos,
+        "reset_profiler_metrics zeroes pool_eviction_count cleanly in ECS and telemetry");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -2933,6 +3019,7 @@ int main() {
         test_replay_fx_window_filtering_and_set_shader_uniforms();
         test_multi_pack_reload_mod_pack_atomic_rollback_and_digest_invariance();
         test_incremental_export_replay_fx_cursor_parity_across_shader_and_rollback();
+        test_pool_eviction_telemetry_and_camera_director_dry_run_parity();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

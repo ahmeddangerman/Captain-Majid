@@ -1149,7 +1149,14 @@ void test_20000_frame_deterministic_soak_and_capacity_bounds() {
             std::chrono::duration_cast<std::chrono::microseconds>(t_soak_end - t_soak_start).count());
         const std::uint64_t ser_us = static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::microseconds>(t_ser_end - t_ser_start).count());
-        check(soak_us < 10000000u && ser_us < 2000000u,
+#ifdef NDEBUG
+        constexpr std::uint64_t kMaxSoakUs = 10000000u;
+        constexpr std::uint64_t kMaxSerUs = 2000000u;
+#else
+        constexpr std::uint64_t kMaxSoakUs = 25000000u;
+        constexpr std::uint64_t kMaxSerUs = 5000000u;
+#endif
+        check(soak_us < kMaxSoakUs && ser_us < kMaxSerUs,
             "20,000-frame soak + Replay-FX serialization completes within deterministic latency bounds");
         std::cout << "[BENCH_20K_REPLAY_FX] soak_us=" << soak_us
                   << " serialize_us=" << ser_us << "\n";
@@ -2791,6 +2798,95 @@ void test_sprint11_wave_d_30k_incremental_export_benchmark() {
               << "\n";
 }
 
+void test_sprint12_wave_a_30k_saturation_benchmark() {
+    struct Sprint12AOutcome {
+        std::size_t allocs = 0u;
+        long long elapsed_us = 0;
+        std::uint64_t evictions = 0u;
+        std::array<char, 17> digest_hex{};
+    };
+
+    auto run_saturation_30k = []() -> Sprint12AOutcome {
+        ClassicFoundationHostConfig cfg{};
+        cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+        cfg.original_rules_locked = false;
+        cfg.supervisory_port.reset();
+        cfg.auto_poll_hot_reload_on_end_frame = false;
+
+        auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+        check(rt->initialize(cfg), "Sprint 12 A runtime initializes");
+        rt->ecs().set_camera_override(1.22f, 14.0f, -8.0f, true);
+
+        // Pre-saturate particle & shockwave pools so every frame triggers deterministic oldest-life eviction.
+        ParticleEmitter2D burst{};
+        burst.lifetime_sec = 1.00f;
+        burst.size_px = 2.0f;
+        burst.additive = true;
+        rt->ecs().spawn_particle_burst(128.0f, 120.0f, 1024u, burst);
+        for (int i = 0; i < 32; ++i) {
+            rt->ecs().spawn_shockwave_ring(128.0f, 120.0f, 4.0f, 32.0f, 1.00f, 0xFFFFFFFFu);
+        }
+
+        auto st = std::make_unique<MatchRuntimeState>();
+        MatchStepResult step{};
+        st->session.current.field.ball_owner = 10u;
+        st->session.current.field.ball_x = 180u;
+        st->session.current.field.ball_y = 110u;
+        for (std::uint64_t w = 1u; w <= 60u; ++w) {
+            st->last_sequence = w;
+            rt->begin_frame();
+            rt->ecs().spawn_particle_burst(128.0f, 120.0f, 24u, burst);
+            rt->ecs().spawn_shockwave_ring(128.0f, 120.0f, 4.0f, 28.0f, 1.00f, 0x90E0FFFFu);
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+            rt->end_frame(60.0);
+        }
+        rt->ecs().reset_peak_counters();
+
+        g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+        g_track_thread_heap_allocs = true;
+        const auto t0 = std::chrono::steady_clock::now();
+
+        for (std::uint64_t f = 1u; f <= 30000u; ++f) {
+            st->last_sequence = 100u + f;
+            rt->begin_frame();
+            rt->ecs().spawn_particle_burst(128.0f, 120.0f, 24u, burst);
+            rt->ecs().spawn_shockwave_ring(128.0f, 120.0f, 4.0f, 28.0f, 1.00f, 0x90E0FFFFu);
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+            check(rt->ecs().particles().size() <= kMaxActivePresentationParticles &&
+                  rt->ecs().shockwave_rings().size() <= kMaxActiveShockwaveRings,
+                "Sprint 12 A keeps particle & shockwave pools strictly within caps");
+            rt->end_frame(60.0);
+        }
+
+        const auto t1 = std::chrono::steady_clock::now();
+        g_track_thread_heap_allocs = false;
+
+        const SupervisoryTelemetrySnapshot snap = rt->current_telemetry_snapshot();
+        Sprint12AOutcome out{};
+        out.allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+        out.elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+        out.evictions = snap.arena_telemetry.pool_eviction_count;
+        out.digest_hex = snap.arena_telemetry.fx_scene_digest;
+
+        rt->shutdown();
+        return out;
+    };
+
+    const Sprint12AOutcome s1 = run_saturation_30k();
+    const Sprint12AOutcome s2 = run_saturation_30k();
+    check(s1.allocs == 0u && s2.allocs == 0u,
+        "Sprint 12 Wave A 30k pool saturation loop performs strictly 0 heap allocations");
+    check(s1.evictions > 0u && s1.evictions == s2.evictions && s1.digest_hex == s2.digest_hex,
+        "Sprint 12 Wave A 30k pool saturation yields deterministic eviction counts and bit-identical digests");
+
+    std::cout << "[BENCH_SPRINT12_A_30K] run1_us=" << s1.elapsed_us
+              << " run2_us=" << s2.elapsed_us
+              << " allocs=" << s1.allocs
+              << " evictions=" << s1.evictions
+              << " digest=" << s1.digest_hex.data()
+              << "\n";
+}
+
 } // namespace
 
 int main() {
@@ -2810,6 +2906,7 @@ int main() {
         test_sprint11_wave_b_30k_zero_alloc_benchmark();
         test_sprint11_wave_c_multi_pack_rollback_30k_benchmark();
         test_sprint11_wave_d_30k_incremental_export_benchmark();
+        test_sprint12_wave_a_30k_saturation_benchmark();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

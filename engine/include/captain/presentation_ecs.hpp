@@ -33,6 +33,8 @@ inline constexpr EntityId kBossEventEmitterEntityBase = 50040u;
 inline constexpr std::size_t kMaxActivePresentationParticles = 1024u;
 inline constexpr std::size_t kMaxActiveShockwaveRings = 32u;
 inline constexpr std::size_t kMaxActiveBossMomentAuras = 32u;
+inline constexpr std::size_t kMaxPointLights = 16u;
+inline constexpr std::size_t kMaxSpotLights = 8u;
 inline constexpr std::size_t kMaxLightingKeyframes = 8u;
 inline constexpr std::size_t kMaxParticleEmitterProfiles = 8u;
 inline constexpr float kWeatherCrossFadeDurationSec = 0.5f;
@@ -387,13 +389,14 @@ struct PointLight2DPool {
     std::vector<float> b{};
     std::vector<std::uint8_t> active{};
     std::vector<std::uint8_t> attached_player_id{};
+    std::uint64_t eviction_count = 0u;
 
     std::size_t size() const noexcept { return entities.size(); }
     void reserve(std::size_t cap);
     bool contains(EntityId entity) const noexcept;
     std::optional<std::size_t> find_index(EntityId entity) const noexcept;
     std::optional<PointLight2D> read(EntityId entity) const noexcept;
-    void upsert(EntityId entity, const PointLight2D& value);
+    bool upsert(EntityId entity, const PointLight2D& value, std::size_t max_capacity = kMaxPointLights);
     bool remove(EntityId entity) noexcept;
     void clear() noexcept;
 };
@@ -412,13 +415,14 @@ struct SpotLight2DPool {
     std::vector<float> b{};
     std::vector<std::uint8_t> active{};
     std::vector<std::uint8_t> attached_player_id{};
+    std::uint64_t eviction_count = 0u;
 
     std::size_t size() const noexcept { return entities.size(); }
     void reserve(std::size_t cap);
     bool contains(EntityId entity) const noexcept;
     std::optional<std::size_t> find_index(EntityId entity) const noexcept;
     std::optional<SpotLight2D> read(EntityId entity) const noexcept;
-    void upsert(EntityId entity, const SpotLight2D& value);
+    bool upsert(EntityId entity, const SpotLight2D& value, std::size_t max_capacity = kMaxSpotLights);
     bool remove(EntityId entity) noexcept;
     void clear() noexcept;
 };
@@ -478,13 +482,14 @@ struct BossMomentAuraPool {
     std::vector<std::uint32_t> primary_rgba{};
     std::vector<std::uint32_t> secondary_rgba{};
     std::vector<std::uint8_t> attached_player_id{};
+    std::uint64_t eviction_count = 0u;
 
     std::size_t size() const noexcept { return entities.size(); }
     void reserve(std::size_t cap);
     bool contains(EntityId entity) const noexcept;
     std::optional<std::size_t> find_index(EntityId entity) const noexcept;
     std::optional<BossMomentAura> read(EntityId entity) const noexcept;
-    void upsert(EntityId entity, const BossMomentAura& value);
+    bool upsert(EntityId entity, const BossMomentAura& value, std::size_t max_capacity = kMaxActiveBossMomentAuras);
     bool remove(EntityId entity) noexcept;
     void clear() noexcept;
 };
@@ -537,6 +542,7 @@ struct PresentationEcsBudgetMetrics {
     std::size_t peak_shockwaves = 0u;
     std::size_t peak_auras = 0u;
     std::uint64_t total_events_dispatched = 0u;
+    std::uint64_t pool_eviction_count = 0u;
 };
 
 struct PresentationEcsEntitySummary {
@@ -566,8 +572,8 @@ struct PresentationEcsEntitySummary {
 };
 
 struct PresentationPoolCaps {
-    std::size_t point_lights = 16u;
-    std::size_t spot_lights = 8u;
+    std::size_t point_lights = kMaxPointLights;
+    std::size_t spot_lights = kMaxSpotLights;
     std::size_t particles = kMaxActivePresentationParticles;
     std::size_t shockwaves = kMaxActiveShockwaveRings;
     std::size_t auras = kMaxActiveBossMomentAuras;
@@ -722,6 +728,13 @@ public:
     void update_peak_counters() noexcept;
     void add_dispatched_events(std::uint64_t count) noexcept { total_events_dispatched_ += count; }
     void reset_peak_counters() noexcept;
+    std::uint64_t particle_eviction_count() const noexcept { return particle_eviction_count_; }
+    std::uint64_t shockwave_eviction_count() const noexcept { return shockwave_eviction_count_; }
+    std::uint64_t light_eviction_count() const noexcept {
+        return point_lights_.eviction_count + spot_lights_.eviction_count;
+    }
+    std::uint64_t aura_eviction_count() const noexcept { return boss_auras_.eviction_count; }
+    std::uint64_t pool_eviction_count() const noexcept { return budget_metrics().pool_eviction_count; }
     void set_shader_tuning(const ShaderUniformTuning& tuning, bool allow_rebirth_fx) noexcept;
     void reset_shader_tuning() noexcept { shader_tuning_ = ShaderUniformTuning{}; }
     const ShaderUniformTuning& shader_tuning() const noexcept { return shader_tuning_; }
@@ -731,6 +744,18 @@ public:
         std::uint64_t custom_shader_hash = 0u) const noexcept;
 
 private:
+    void append_particle_bounded(
+        float x,
+        float y,
+        float vx,
+        float vy,
+        float lifetime_sec,
+        float size_px,
+        std::uint32_t color_start_rgba,
+        std::uint32_t color_end_rgba,
+        bool additive,
+        float gravity) noexcept;
+
     std::uint32_t next_visual_rand() noexcept;
     float next_unit_float() noexcept;
 
@@ -766,6 +791,8 @@ private:
     std::size_t peak_shockwaves_ = 0u;
     std::size_t peak_auras_ = 0u;
     std::uint64_t total_events_dispatched_ = 0u;
+    std::uint64_t particle_eviction_count_ = 0u;
+    std::uint64_t shockwave_eviction_count_ = 0u;
     std::optional<MatchPassStage> prev_pass_stage_{};
     std::optional<FieldSessionPhase> prev_phase_{};
     std::uint8_t prev_ball_owner_ = 0u;

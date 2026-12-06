@@ -751,6 +751,82 @@ void test_emitter_intensity_scaling_and_defaults() {
         "reset_shader_tuning restores baseline fx_scene_digest");
 }
 
+void test_pool_saturation_eviction_and_camera_trauma_bounds() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+
+    // 1. Saturate particles (> 1024): triggers deterministic oldest-remaining-life eviction with size capped at 1024!
+    ParticleEmitter2D short_spec{};
+    short_spec.lifetime_sec = 0.20f;
+    ecs->spawn_particle_burst(10.0f, 10.0f, 1024u, short_spec);
+    check(ecs->particles().size() == kMaxActivePresentationParticles &&
+          ecs->particle_eviction_count() == 0u,
+        "exact 1024-particle fill causes zero evictions");
+    ParticleEmitter2D burst_over{};
+    burst_over.lifetime_sec = 0.80f;
+    ecs->spawn_particle_burst(20.0f, 20.0f, 16u, burst_over);
+    check(ecs->particles().size() == kMaxActivePresentationParticles &&
+          ecs->particle_eviction_count() == 16u,
+        "overflow particle burst evicts 16 oldest-remaining-life slots preserving cap=1024");
+
+    // 2. Saturate shockwave rings (> 32)
+    for (int i = 0; i < 40; ++i) {
+        ecs->spawn_shockwave_ring(128.0f, 120.0f, 4.0f, 30.0f, 0.2f + 0.01f * static_cast<float>(i), 0xFFFFFFFFu);
+    }
+    check(ecs->shockwave_rings().size() == kMaxActiveShockwaveRings &&
+          ecs->shockwave_eviction_count() == 8u,
+        "shockwave pool saturation evicts 8 shortest-remaining-life rings preserving cap=32");
+
+    // 3. Saturate point lights (> 16), spot lights (> 8), and boss auras (> 32)
+    for (EntityId i = 1u; i <= 20u; ++i) {
+        ecs->point_lights().upsert(kDynamicFxEntityBase + i,
+            PointLight2D{0.0f, 0.0f, 24.0f, 0.1f * static_cast<float>(i), 1.0f, 1.0f, 1.0f, true});
+    }
+    for (EntityId i = 1u; i <= 11u; ++i) {
+        ecs->spot_lights().upsert(kDynamicFxEntityBase + 100u + i,
+            SpotLight2D{0.0f, 0.0f, 0.0f, 0.4f, 0.5f, 64.0f, 0.2f * static_cast<float>(i), 1.0f, 1.0f, 1.0f, true});
+    }
+    for (EntityId i = 1u; i <= 35u; ++i) {
+        BossMomentAura aura{};
+        aura.active = true;
+        aura.intensity = 0.05f * static_cast<float>(i);
+        ecs->boss_auras().upsert(kDynamicFxEntityBase + 200u + i, aura);
+    }
+    check(ecs->point_lights().size() == kMaxPointLights &&
+          ecs->spot_lights().size() == kMaxSpotLights &&
+          ecs->boss_auras().size() == kMaxActiveBossMomentAuras &&
+          ecs->light_eviction_count() == 7u &&
+          ecs->aura_eviction_count() == 3u &&
+          ecs->pool_eviction_count() == 34u,
+        "point_lights(16), spot_lights(8), and boss_auras(32) cap sizes and report exact eviction counts");
+
+    // reset_peak_counters clears eviction counters alongside peaks cleanly.
+    ecs->reset_peak_counters();
+    check(ecs->pool_eviction_count() == 0u &&
+          ecs->budget_metrics().pool_eviction_count == 0u,
+        "reset_peak_counters clears monotonic pool_eviction_count");
+
+    // 4. Camera-director & CameraImpulse NaN/Inf/bounds clamping hardening.
+    const float nan_val = std::numeric_limits<float>::quiet_NaN();
+    const float inf_val = std::numeric_limits<float>::infinity();
+    ecs->camera_impulses().upsert(kCameraEntityId, CameraImpulse{inf_val, -inf_val, 5.0f, -2.0f, 9.0f});
+    const auto cam_sanitized = ecs->camera_impulses().read(kCameraEntityId);
+    check(cam_sanitized.has_value() &&
+          std::isfinite(cam_sanitized->shake_x) &&
+          std::abs(cam_sanitized->trauma - 1.0f) < 0.001f &&
+          cam_sanitized->decay_per_sec == 0.0f &&
+          std::abs(cam_sanitized->zoom_bias - 0.25f) < 0.001f,
+        "CameraImpulsePool::upsert sanitizes Inf/out-of-range trauma, shake, decay, and zoom_bias");
+    ecs->set_camera_override(nan_val, 500.0f, -500.0f, true);
+    check(std::abs(ecs->camera_override().zoom - 1.0f) < 0.001f &&
+          std::abs(ecs->camera_pan_x() - 64.0f) < 0.001f &&
+          std::abs(ecs->camera_pan_y() + 64.0f) < 0.001f &&
+          ecs->camera_zoom_bias() >= 0.75f && ecs->camera_zoom_bias() <= 1.75f,
+        "set_camera_override & camera_zoom_bias sanitize NaN and clamp documented bounds");
+    ecs->step_presentation(nan_val);
+    check(std::isfinite(ecs->camera_shake_x()) && std::isfinite(ecs->camera_shake_y()),
+        "step_presentation guards non-finite dt_sec cleanly");
+}
+
 } // namespace
 
 int main() {
@@ -767,6 +843,7 @@ int main() {
         test_peak_entity_counters_and_reset();
         test_fx_scene_digest_determinism();
         test_emitter_intensity_scaling_and_defaults();
+        test_pool_saturation_eviction_and_camera_trauma_bounds();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

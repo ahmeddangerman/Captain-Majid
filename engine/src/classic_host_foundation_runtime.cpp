@@ -1381,6 +1381,8 @@ SupervisoryTelemetrySnapshot ClassicHostFoundationRuntime::current_telemetry_sna
     snap.arena_telemetry.peak_auras = config_.original_rules_locked ? 0u : ecs_metrics.peak_auras;
     snap.arena_telemetry.total_events_dispatched =
         config_.original_rules_locked ? 0u : ecs_metrics.total_events_dispatched;
+    snap.arena_telemetry.pool_eviction_count =
+        config_.original_rules_locked ? 0u : ecs_metrics.pool_eviction_count;
     const std::uint64_t scene_digest = config_.original_rules_locked
         ? PresentationEcsWorld::baseline_fx_scene_digest()
         : ecs_.compute_fx_scene_digest(

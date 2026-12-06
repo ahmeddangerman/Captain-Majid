@@ -225,6 +225,7 @@ std::string serialize_arena_budget_snapshot(const ArenaBudgetSnapshot& b) {
     out += ",\"peak_auras\":" + std::to_string(b.peak_auras);
     out += ",\"replay_fx_capacity\":" + std::to_string(b.replay_fx_capacity);
     out += ",\"total_events_dispatched\":" + std::to_string(b.total_events_dispatched);
+    out += ",\"pool_eviction_count\":" + std::to_string(b.pool_eviction_count);
     out += ",\"fx_scene_digest\":" + json_escape(std::string_view(b.fx_scene_digest.data()));
     out += "}";
     return out;
@@ -1605,6 +1606,76 @@ std::string handle_export_replay_fx_rpc(
     return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
 }
 
+#if defined(_MSC_VER)
+__declspec(noinline)
+#endif
+std::string handle_set_camera_override_rpc(
+    const std::string& method,
+    const ClassicJsonValue* id_val,
+    const ClassicJsonValue& params,
+    std::vector<SupervisoryCommand>& pending_commands,
+    std::uint64_t& dry_run_passed_count,
+    std::uint64_t& dry_run_rejected_count) {
+    bool dry_run = false;
+    if (!read_bool_opt(params, "dry_run", dry_run)) {
+        ++dry_run_rejected_count;
+        return make_jsonrpc_error(
+            id_val, kJsonRpcInvalidParams, method + " dry_run must be a boolean");
+    }
+    auto fail_cam = [&](const std::string& msg) {
+        if (dry_run || params.find("dry_run") != nullptr) {
+            ++dry_run_rejected_count;
+        }
+        return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, msg);
+    };
+    bool has_zoom = false;
+    bool has_camera_zoom = false;
+    for (const auto& kv : params.object_value) {
+        if (kv.first == "zoom") {
+            has_zoom = true;
+        } else if (kv.first == "camera_zoom") {
+            has_camera_zoom = true;
+        } else if (kv.first != "pan_x" && kv.first != "pan_y" && kv.first != "dry_run") {
+            return fail_cam("Unknown " + method + " parameter: " + kv.first);
+        }
+    }
+    if (has_zoom && has_camera_zoom) {
+        return fail_cam(method + " accepts zoom or camera_zoom, not both");
+    }
+    SupervisoryCameraOverrideCommand cam{};
+    if (!read_float_opt(params, has_camera_zoom ? "camera_zoom" : "zoom", 0.85f, 1.50f, cam.zoom) ||
+        !read_float_opt(params, "pan_x", -64.0f, 64.0f, cam.pan_x) ||
+        !read_float_opt(params, "pan_y", -64.0f, 64.0f, cam.pan_y)) {
+        return fail_cam(
+            "Invalid " + method + " parameters (zoom in 0.85..1.50, pan_x/pan_y in -64..64)");
+    }
+    if (dry_run) {
+        ++dry_run_passed_count;
+        if (id_val == nullptr) {
+            return std::string{};
+        }
+        std::string res = "{\"ok\":true,\"accepted\":false,\"dry_run\":true,\"zoom\":";
+        res += format_double(cam.zoom);
+        res += ",\"pan_x\":" + format_double(cam.pan_x);
+        res += ",\"pan_y\":" + format_double(cam.pan_y);
+        res += "}";
+        return make_jsonrpc_result(id_val, res);
+    }
+    SupervisoryCommand cmd;
+    cmd.kind = SupervisoryCommandKind::set_camera_override;
+    cmd.camera_override = cam;
+    pending_commands.push_back(std::move(cmd));
+    if (id_val == nullptr) {
+        return std::string{};
+    }
+    std::string res = "{\"accepted\":true,\"zoom\":";
+    res += format_double(cam.zoom);
+    res += ",\"pan_x\":" + format_double(cam.pan_x);
+    res += ",\"pan_y\":" + format_double(cam.pan_y);
+    res += "}";
+    return make_jsonrpc_result(id_val, res);
+}
+
 } // namespace
 
 void FrameProfiler::reset() noexcept {
@@ -1807,6 +1878,8 @@ SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
     snap.arena_telemetry.peak_auras = original_rules_locked ? 0u : ecs_metrics.peak_auras;
     snap.arena_telemetry.total_events_dispatched =
         original_rules_locked ? 0u : ecs_metrics.total_events_dispatched;
+    snap.arena_telemetry.pool_eviction_count =
+        original_rules_locked ? 0u : ecs_metrics.pool_eviction_count;
     const std::uint64_t scene_digest = original_rules_locked
         ? PresentationEcsWorld::baseline_fx_scene_digest()
         : ecs.compute_fx_scene_digest(
@@ -2966,6 +3039,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         method == "clear_custom_shader" ||
         method == "trigger_boss_moment" ||
         method == "set_camera_override" ||
+        method == "set_camera_director" ||
         method == "clear_camera_override" ||
         method == "reset_fx_scene" ||
         method == "trigger_emitter" ||
@@ -2991,6 +3065,8 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
              method == "set_spot_light" ||
              method == "trigger_weather" ||
              method == "set_weather" ||
+             method == "set_camera_override" ||
+             method == "set_camera_director" ||
              method == "trigger_emitter" ||
              method == "trigger_particle_emitter") &&
             params->find("dry_run") != nullptr) {
@@ -3199,35 +3275,14 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         return make_jsonrpc_result(id_val, res);
     }
 
-    if (method == "set_camera_override") {
-        for (const auto& kv : params->object_value) {
-            if (kv.first != "zoom" && kv.first != "pan_x" && kv.first != "pan_y") {
-                return make_jsonrpc_error(
-                    id_val, kJsonRpcInvalidParams, "Unknown set_camera_override parameter: " + kv.first);
-            }
-        }
-        SupervisoryCameraOverrideCommand cam{};
-        if (!read_float_opt(*params, "zoom", 0.85f, 1.50f, cam.zoom) ||
-            !read_float_opt(*params, "pan_x", -64.0f, 64.0f, cam.pan_x) ||
-            !read_float_opt(*params, "pan_y", -64.0f, 64.0f, cam.pan_y)) {
-            return make_jsonrpc_error(
-                id_val,
-                kJsonRpcInvalidParams,
-                "Invalid set_camera_override parameters (zoom in 0.85..1.50, pan_x/pan_y in -64..64)");
-        }
-        SupervisoryCommand cmd;
-        cmd.kind = SupervisoryCommandKind::set_camera_override;
-        cmd.camera_override = cam;
-        pending_commands.push_back(std::move(cmd));
-        if (id_val == nullptr) {
-            return std::string{};
-        }
-        std::string res = "{\"accepted\":true,\"zoom\":";
-        res += format_double(cam.zoom);
-        res += ",\"pan_x\":" + format_double(cam.pan_x);
-        res += ",\"pan_y\":" + format_double(cam.pan_y);
-        res += "}";
-        return make_jsonrpc_result(id_val, res);
+    if (method == "set_camera_override" || method == "set_camera_director") {
+        return handle_set_camera_override_rpc(
+            method,
+            id_val,
+            *params,
+            pending_commands,
+            bridge_dry_run_passed_count_,
+            bridge_dry_run_rejected_count_);
     }
 
     if (method == "clear_camera_override") {
