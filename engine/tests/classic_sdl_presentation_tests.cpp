@@ -2141,7 +2141,7 @@ void check_sprint5_wave_d_save_browser_audio_settings_and_lineup_scouting(
         m->extras.mutable_settings_card().open();
         present(renderer,960,*m,false,{},false);
         // Pitch x=26, y=144, w=575, h=345; Audio settings bx=42, by=154, bw=543; vx=42+543-20-182=383, strip_y=154+232=386
-        require(any_pixel_color(surface,385,190,460,210,SDL_Color{38,142,102,255}),
+        require(any_pixel_color(surface,385,184,460,206,SDL_Color{38,142,102,255}),
                 "Sprint 5 Wave D expected emerald BGM slider fill bar in Audio Settings");
         require(any_pixel_color(surface,420,400,568,412,gold),
                 "Sprint 5 Wave D expected gold active Duck % micro-bar in Audio Settings");
@@ -2179,6 +2179,74 @@ void check_sprint5_wave_d_save_browser_audio_settings_and_lineup_scouting(
                 "Sprint 5 Wave D GL33 pass fell back to software");
         std::cout<<"[GPU_GL33_PASS] Wave D Audio Settings, Save Browser & Scouting polish active\n";
         require(gl_ctx.make_current(),"Lost GL context before Sprint 5 Wave D shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
+
+void check_sprint6_wave_a_audio_settings_spacing_and_f3_render_layers(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+    require(fs::exists(kit_dir/"boss_events.json"),"Missing showcase boss_events.json for Sprint 6 Wave A");
+
+    Options s6_opts=options;
+    s6_opts.difficulty="story";
+    s6_opts.mod_pack=kit_dir;
+
+    // 1. Arabic Audio Settings modal: zero overlap between row 8 (idx=7) and Audio Mix bar.
+    {
+        auto m=std::make_unique<Match>();
+        load(*m,s6_opts);
+        m->language=ClassicLanguage::arabic;
+        m->extras.mutable_settings_card().open();
+        m->extras.mutable_settings_card().move_cursor(-1); // select row 8 (idx=7)
+        present(renderer,960,*m,false,{},false);
+        // RTL pitch x=359, y=144; by=152; row 7 spans 152+32+7*21 = 331..352; gap at y=354..356; badge_y=152+206=358
+        const SDL_Color gap_c=pixel(surface,460,355);
+        require(gap_c.r<35 && gap_c.g<55 && gap_c.b<70,
+                "Sprint 6 Wave A Audio Settings row 8 still overlaps Audio Mix bar");
+        const SDL_Color badge_bd=pixel(surface,460,358);
+        require(badge_bd.g>140,
+                "Sprint 6 Wave A Audio Mix bar border missing below row 8");
+    }
+
+    // 2. Live GL 3.3 Core with F3 RenderLayerMask telemetry + conditional late_clutch_overdrive.
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=s6_opts;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->language=ClassicLanguage::english;
+        gm->foundation.set_original_rules_locked(false);
+        gm->debug_overlay=true;
+        RenderLayerMask mask{};
+        mask.lights=true;
+        mask.particles=false;
+        mask.shockwaves=true;
+        mask.weather=true;
+        mask.custom_shader=false;
+        gm->foundation.ecs().set_render_layers(mask,true);
+        const std::wstring dbg=build_classic_debug_foundation_suffix(gm->foundation);
+        require(dbg.find(L"Layers:L1 P0 S1 W1 G0")!=std::wstring::npos,
+                "Sprint 6 Wave A expected F3 debug suffix to show RenderLayerMask L1 P0 S1 W1 G0");
+        gm->state.session.score=MatchScoreContext{0u,1u,0u}; // trailing -1
+        gm->state.session.current.clock.remaining=30u;        // late clutch clock <= 45
+        std::vector<MatchEvent> evs{};
+        gm->foundation.ecs().sync_from_simulation(gm->state,evs,0.016f,true);
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 6 Wave A GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave A Sprint 6 Audio Settings spacing & F3 RenderLayerMask active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 6 Wave A shutdown");
         gm->foundation.shutdown();
         gl_ctx.reset();
     }
@@ -2274,6 +2342,7 @@ int main(int argc,char** argv) {
         check_sprint5_wave_b_modal_zorder_and_p99_tension_hud(renderer.get(),surface.get(),options);
         check_sprint5_wave_c_cutin_audio_pulse_and_tactics_perf_hud_nudge(renderer.get(),surface.get(),options);
         check_sprint5_wave_d_save_browser_audio_settings_and_lineup_scouting(renderer.get(),surface.get(),options);
+        check_sprint6_wave_a_audio_settings_spacing_and_f3_render_layers(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

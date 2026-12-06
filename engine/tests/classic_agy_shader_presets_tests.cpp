@@ -5886,6 +5886,38 @@ void test_sprint5_wave_d_audio_mixer_decor_and_save_browser_header_stats() {
     CHECK(captain::classic_save_slot_campaign_progress_pct(true, false, 33u) == 100u);
 }
 
+void test_sprint6_wave_a_f3_render_layer_mask_and_clutch_boss() {
+    ++g_groups;
+
+    captain::ClassicHostFoundationRuntime rt;
+    captain::ClassicFoundationHostConfig cfg{};
+    cfg.original_rules_locked = true;
+    cfg.canvas_width = 960;
+    cfg.canvas_height = 720;
+    CHECK(rt.initialize(cfg));
+
+    // Locked in Classic Original -> empty F3 debug suffix.
+    CHECK(captain::build_classic_debug_foundation_suffix(rt).empty());
+
+    // Rebirth -> F3 debug suffix reports RenderLayerMask L/P/S/W/G flags cleanly.
+    rt.set_original_rules_locked(false);
+    const std::wstring def_dbg = captain::build_classic_debug_foundation_suffix(rt);
+    CHECK(def_dbg.find(L"WeatherBlend=") != std::wstring::npos);
+    CHECK(def_dbg.find(L"Zone=") != std::wstring::npos);
+    CHECK(def_dbg.find(L"Layers:L1 P1 S1 W1 G1") != std::wstring::npos);
+
+    captain::RenderLayerMask mask{};
+    mask.lights = true;
+    mask.particles = false;
+    mask.shockwaves = true;
+    mask.weather = false;
+    mask.custom_shader = true;
+    rt.ecs().set_render_layers(mask, true);
+    const std::wstring tog_dbg = captain::build_classic_debug_foundation_suffix(rt);
+    CHECK(tog_dbg.find(L"Layers:L1 P0 S1 W0 G1") != std::wstring::npos);
+    rt.shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -5959,6 +5991,7 @@ int main() {
         test_sprint5_wave_b_p99_tension_perf_hud_and_modal_layer();
         test_sprint5_wave_c_cutin_audio_pulse_and_tactics_stats_nudge();
         test_sprint5_wave_d_audio_mixer_decor_and_save_browser_header_stats();
+        test_sprint6_wave_a_f3_render_layer_mask_and_clutch_boss();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

@@ -4466,10 +4466,18 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             " Stg="+std::to_string(stg)+
             " Shd="+match.extras.shader().name+
             (match.mod_manager.has_mod() ? " Mod="+match.mod_manager.manifest().pack_id : "");
-        const std::wstring wdbg=std::wstring(dbg.begin(),dbg.end())+
-            build_classic_debug_foundation_suffix(match.foundation);
-        fill(renderer,pitch.x,pitch.y-24,pitch.w,20,ink);
-        cache.draw_label(renderer,wdbg,ascii_text(wdbg),pitch.x+6,pitch.y-22,pitch.w-12,16,12,gold,false,false,false,false);
+        const std::wstring wdbg(dbg.begin(),dbg.end());
+        const std::wstring wsfx=build_classic_debug_foundation_suffix(match.foundation);
+        if(!wsfx.empty()) {
+            const std::wstring sfx_line=(wsfx.front()==L' ') ? wsfx.substr(1) : wsfx;
+            fill(renderer,pitch.x,pitch.y-31,pitch.w,29,ink);
+            outline(renderer,{pitch.x,pitch.y-31,pitch.w,29},SDL_Color{76,126,148,255});
+            cache.draw_label(renderer,wdbg,ascii_text(wdbg),pitch.x+6,pitch.y-29,pitch.w-12,13,9,gold,false,false,false,false);
+            cache.draw_label(renderer,sfx_line,ascii_text(sfx_line),pitch.x+6,pitch.y-16,pitch.w-12,13,9,SDL_Color{168,242,206,255},true,false,false,false);
+        } else {
+            fill(renderer,pitch.x,pitch.y-24,pitch.w,20,ink);
+            cache.draw_label(renderer,wdbg,ascii_text(wdbg),pitch.x+6,pitch.y-22,pitch.w-12,16,10,gold,false,false,false,false);
+        }
     }
     if(match.story.active()) {
         const auto box=match.story.current_box_view(match.language);
@@ -5165,26 +5173,26 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
     }
     if(match.extras.settings_card().active()) {
         const auto& scard=match.extras.settings_card();
-        const int bx=pitch.x+16,by=pitch.y+10,bw=pitch.w-32,bh=pitch.h-20;
+        const int bx=pitch.x+16,by=pitch.y+8,bw=pitch.w-32,bh=pitch.h-16;
         fill(renderer,bx,by,bw,bh,ink);
         outline(renderer,{bx,by,bw,bh},gold);
         outline(renderer,{bx+3,by+3,bw-6,bh-6},paper);
         cache.draw_label(renderer,scard.title_text(match.language),"AUDIO & CLASSIC SETTINGS",
-                         bx+14,by+10,bw-28,24,17,gold,true,rtl,true,false);
+                         bx+14,by+8,bw-28,22,16,gold,true,rtl,true,false);
         const auto rows=scard.build_rows(match.extras,match.audio_mixer,match.language);
         const auto mdecor=build_classic_audio_settings_mixer_decor(
             match.audio_mixer,match.host_audio,match.language);
-        const int row_h=24,val_w=182;
+        const int row_h=21,val_w=182;
         for(std::size_t idx=0;idx<rows.size() && idx<ClassicSettingsOverlay::kRowCount;++idx) {
-            const int ry=by+33+static_cast<int>(idx)*row_h;
+            const int ry=by+32+static_cast<int>(idx)*row_h;
             const bool sel=rows[idx].selected;
-            fill(renderer,bx+16,ry+1,bw-32,row_h-3,sel ? SDL_Color{36,74,94,255} : SDL_Color{22,48,64,255});
-            if(sel)outline(renderer,{bx+16,ry+1,bw-32,row_h-3},gold);
+            fill(renderer,bx+16,ry+1,bw-32,row_h-2,sel ? SDL_Color{36,74,94,255} : SDL_Color{22,48,64,255});
+            if(sel)outline(renderer,{bx+16,ry+1,bw-32,row_h-2},gold);
             const int vx=rtl ? (bx+20) : (bx+bw-20-val_w);
             const int lx=rtl ? (vx+val_w+10) : (bx+24);
             const int lw=bw-48-val_w-10;
             const auto ltxt=classic_menu_item_text(rows[idx].label,sel,match.language);
-            cache.draw_label(renderer,ltxt,"Setting",lx,ry+3,lw,row_h-7,12,sel ? gold : paper,sel,rtl,false,false);
+            cache.draw_label(renderer,ltxt,"Setting",lx,ry+2,lw,row_h-4,11,sel ? gold : paper,sel,rtl,false,false);
             const bool is_mute_row=(idx==2u);
             const SDL_Color box_bg=(is_mute_row && mdecor.muted)
                 ? SDL_Color{88,28,34,255}
@@ -5192,7 +5200,7 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             const SDL_Color box_bd=(is_mute_row && mdecor.muted)
                 ? SDL_Color{240,120,112,255}
                 : (sel ? gold : SDL_Color{110,196,164,255});
-            fill(renderer,vx,ry+3,val_w,row_h-6,box_bg);
+            fill(renderer,vx,ry+2,val_w,row_h-4,box_bg);
             if(idx==0u || idx==1u) {
                 const int pct=static_cast<int>(idx==0u ? mdecor.bgm_pct : mdecor.sfx_pct);
                 const int inner_w=val_w-4;
@@ -5202,13 +5210,13 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                     const SDL_Color bar_col=mdecor.muted
                         ? SDL_Color{90,104,116,255}
                         : (idx==0u ? SDL_Color{38,142,102,255} : SDL_Color{48,136,168,255});
-                    fill(renderer,fx,ry+4,fill_w,row_h-8,bar_col);
+                    fill(renderer,fx,ry+3,fill_w,row_h-6,bar_col);
                     const int thumb_x=rtl ? fx : std::min(vx+val_w-4,fx+fill_w-2);
-                    fill(renderer,thumb_x,ry+4,2,row_h-8,sel ? gold : SDL_Color{202,248,224,255});
+                    fill(renderer,thumb_x,ry+3,2,row_h-6,sel ? gold : SDL_Color{202,248,224,255});
                 }
             }
-            outline(renderer,{vx,ry+3,val_w,row_h-6},box_bd);
-            cache.draw_label(renderer,rows[idx].value,"Value",vx+4,ry+3,val_w-8,row_h-7,11,
+            outline(renderer,{vx,ry+2,val_w,row_h-4},box_bd);
+            cache.draw_label(renderer,rows[idx].value,"Value",vx+4,ry+2,val_w-8,row_h-4,11,
                              (is_mute_row && mdecor.muted) ? SDL_Color{255,214,208,255} : (sel ? gold : SDL_Color{220,248,232,255}),
                              true,rtl,true,false);
         }

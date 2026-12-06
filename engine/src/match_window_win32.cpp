@@ -2544,29 +2544,29 @@ void render_classic_settings_card_overlay(HDC dc,const App& app,ClassicLanguage 
  const UINT reading=rtl ? DT_RTLREADING : 0;
  const UINT aligned=DT_TOP|reading|(rtl ? DT_RIGHT : DT_LEFT);
  const UINT centered=DT_TOP|DT_CENTER|reading;
- const int bx=pitch_left+26,by=pitch_y+14,bw=pitch_w-52,bh=pitch_h-28;
+ const int bx=pitch_left+26,by=pitch_y+12,bw=pitch_w-52,bh=pitch_h-24;
  fill(dc,bx,by,bw,bh,ink);
  outline(dc,bx,by,bw,bh,gold,3);
  outline(dc,bx+4,by+4,bw-8,bh-8,paper,1);
- label(dc,scard.title_text(language),bx+18,by+12,bw-36,28,20,gold,true,centered);
- fill(dc,bx+22,by+44,bw-44,1,RGB(80,104,116));
+ label(dc,scard.title_text(language),bx+18,by+10,bw-36,26,19,gold,true,centered);
+ fill(dc,bx+22,by+40,bw-44,1,RGB(80,104,116));
  const auto rows=scard.build_rows(app.extras,app.audio_mixer,language);
  const auto mdecor=build_classic_audio_settings_mixer_decor(app.audio_mixer,app.host_audio,language);
- const int row_h=32,val_w=228;
+ const int row_h=30,val_w=228;
  for(std::size_t idx=0;idx<rows.size() && idx<ClassicSettingsOverlay::kRowCount;++idx) {
-  const int ry=by+50+static_cast<int>(idx)*row_h;
+  const int ry=by+44+static_cast<int>(idx)*row_h;
   const bool sel=rows[idx].selected;
-  fill(dc,bx+22,ry+1,bw-44,row_h-4,sel ? RGB(36,74,94) : RGB(22,48,64));
-  if(sel)outline(dc,bx+22,ry+1,bw-44,row_h-4,gold,1);
+  fill(dc,bx+22,ry+1,bw-44,row_h-3,sel ? RGB(36,74,94) : RGB(22,48,64));
+  if(sel)outline(dc,bx+22,ry+1,bw-44,row_h-3,gold,1);
   const int vx=rtl ? (bx+28) : (bx+bw-28-val_w);
   const int lx=rtl ? (vx+val_w+12) : (bx+30);
   const int lw=bw-60-val_w-12;
   const auto ltxt=classic_menu_item_text(rows[idx].label,sel,language);
-  label(dc,ltxt,lx,ry+5,lw,row_h-10,15,sel ? gold : paper,sel,aligned,true);
+  label(dc,ltxt,lx,ry+4,lw,row_h-8,14,sel ? gold : paper,sel,aligned,true);
   const bool is_mute_row=(idx==2u);
   const COLORREF box_bg=(is_mute_row && mdecor.muted) ? RGB(88,28,34) : (sel ? RGB(24,52,70) : RGB(18,40,56));
   const COLORREF box_bd=(is_mute_row && mdecor.muted) ? RGB(240,120,112) : (sel ? gold : RGB(110,196,164));
-  fill(dc,vx,ry+3,val_w,row_h-8,box_bg);
+  fill(dc,vx,ry+2,val_w,row_h-6,box_bg);
   if(idx==0u || idx==1u) {
    const int pct=static_cast<int>(idx==0u ? mdecor.bgm_pct : mdecor.sfx_pct);
    const int inner_w=val_w-4;
@@ -2574,23 +2574,23 @@ void render_classic_settings_card_overlay(HDC dc,const App& app,ClassicLanguage 
    if(fill_w>0) {
     const int fx=rtl ? (vx+2+inner_w-fill_w) : (vx+2);
     const COLORREF bar_col=mdecor.muted ? RGB(90,104,116) : (idx==0u ? RGB(38,142,102) : RGB(48,136,168));
-    fill(dc,fx,ry+4,fill_w,row_h-10,bar_col);
+    fill(dc,fx,ry+3,fill_w,row_h-8,bar_col);
     const int thumb_x=rtl ? fx : std::min(vx+val_w-4,fx+fill_w-2);
-    fill(dc,thumb_x,ry+4,2,row_h-10,sel ? gold : RGB(202,248,224));
+    fill(dc,thumb_x,ry+3,2,row_h-8,sel ? gold : RGB(202,248,224));
    }
   }
-  outline(dc,vx,ry+3,val_w,row_h-8,box_bd,sel ? 2 : 1);
-  label(dc,rows[idx].value,vx+6,ry+5,val_w-12,row_h-10,14,
+  outline(dc,vx,ry+2,val_w,row_h-6,box_bd,sel ? 2 : 1);
+  label(dc,rows[idx].value,vx+6,ry+4,val_w-12,row_h-8,13,
         (is_mute_row && mdecor.muted) ? RGB(255,214,208) : (sel ? gold : RGB(220,248,232)),true,centered,true);
  }
  {
   const auto apill=app.extras.build_audio_status_pill(app.audio_mixer,language);
-  const int badge_y=by+286;
+  const int badge_y=by+292;
   fill(dc,bx+22,badge_y,bw-44,24,apill.muted ? RGB(92,28,32) : RGB(22,52,66));
   outline(dc,bx+22,badge_y,bw-44,24,apill.muted ? gold : RGB(96,214,152),1);
   label(dc,apill.settings_mix_summary,bx+28,badge_y+3,bw-56,18,12,apill.muted ? gold : RGB(185,240,214),true,centered,true);
 
-  const int strip_y=by+314,duck_w=216,gap_w=10;
+  const int strip_y=by+322,duck_w=216,gap_w=10;
   const int eng_w=std::max(180,bw-44-duck_w-gap_w);
   const int eng_x=rtl ? (bx+22+duck_w+gap_w) : (bx+22);
   const int dk_x=rtl ? (bx+22) : (eng_x+eng_w+gap_w);
@@ -4945,10 +4945,18 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
    L" Ball=("+std::to_wstring(b.x)+L","+std::to_wstring(b.y)+L") Own="+std::to_wstring(field.ball_owner)+
    L" Stg="+std::to_wstring(stg)+L" Shd="+app.extras.shader_label(ClassicLanguage::english)+
    L" Diff="+app.extras.difficulty_badge(ClassicLanguage::english)+
-   (app.mod_manager.has_mod() ? L" Mod="+widen(app.mod_manager.manifest().pack_id) : L"")+
-   build_classic_debug_foundation_suffix(app.foundation);
-  fill(dc,pitch_left,pitch_y-26,pitch_w,22,ink);
-  label(dc,dbg,pitch_left+8,pitch_y-23,pitch_w-16,18,12,gold,false,DT_LEFT|DT_TOP,true);
+   (app.mod_manager.has_mod() ? L" Mod="+widen(app.mod_manager.manifest().pack_id) : L"");
+  const std::wstring wsfx=build_classic_debug_foundation_suffix(app.foundation);
+  if(!wsfx.empty()) {
+   const std::wstring sfx_line=(wsfx.front()==L' ') ? wsfx.substr(1) : wsfx;
+   fill(dc,pitch_left,pitch_y-33,pitch_w,31,ink);
+   outline(dc,pitch_left,pitch_y-33,pitch_w,31,RGB(76,126,148),1);
+   label(dc,dbg,pitch_left+8,pitch_y-31,pitch_w-16,14,10,gold,false,DT_LEFT|DT_TOP,true);
+   label(dc,sfx_line,pitch_left+8,pitch_y-17,pitch_w-16,14,10,RGB(168,242,206),true,DT_LEFT|DT_TOP,true);
+  } else {
+   fill(dc,pitch_left,pitch_y-26,pitch_w,22,ink);
+   label(dc,dbg,pitch_left+8,pitch_y-23,pitch_w-16,18,11,gold,false,DT_LEFT|DT_TOP,true);
+  }
  }
  if(app.perf_hud_visible && app.foundation.is_initialized()) {
   const std::wstring mod_t=app.mod_manager.has_mod() ? app.mod_manager.active_mod_title(language) : std::wstring{};

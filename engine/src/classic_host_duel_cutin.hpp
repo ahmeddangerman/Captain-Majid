@@ -2234,8 +2234,14 @@ inline std::wstring build_classic_debug_foundation_suffix(
         ++len;
     }
     const std::string zone_s = (len > 0u) ? std::string(raw.data(), len) : std::string("none");
+    const auto& layers = foundation.ecs().render_layers();
     return L" WeatherBlend=" + std::to_wstring(blend_pct) + L"% Zone=" +
-        std::wstring(zone_s.begin(), zone_s.end());
+        std::wstring(zone_s.begin(), zone_s.end()) +
+        L" Layers:L" + (layers.lights ? L"1" : L"0") +
+        L" P" + (layers.particles ? L"1" : L"0") +
+        L" S" + (layers.shockwaves ? L"1" : L"0") +
+        L" W" + (layers.weather ? L"1" : L"0") +
+        L" G" + (layers.custom_shader ? L"1" : L"0");
 }
 
 inline bool render_classic_fx_clipped_to_pitch(
