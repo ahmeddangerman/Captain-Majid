@@ -414,7 +414,8 @@ public:
     void observe_step(const std::vector<MatchEvent>& events,
                       const MatchRuntimeState& previous,
                       const MatchRuntimeState& current,
-                      ClassicAudioMixer* mixer = nullptr) {
+                      ClassicAudioMixer* mixer = nullptr,
+                      ClassicHostAudioEngine* host_audio = nullptr) {
         if (!enabled_ || preview_locked_) {
             return;
         }
@@ -467,19 +468,21 @@ public:
             }
         }
 
-        start_next_if_idle(mixer);
+        if (start_next_if_idle(mixer, host_audio) && host_audio) {
+            host_audio->mark_cutin_sfx_sequence(current.last_sequence);
+        }
     }
 
-    bool tick(ClassicAudioMixer* mixer = nullptr) {
+    bool tick(ClassicAudioMixer* mixer = nullptr, ClassicHostAudioEngine* host_audio = nullptr) {
         if (!active_beat_) {
-            return start_next_if_idle(mixer);
+            return start_next_if_idle(mixer, host_audio);
         }
         if (preview_locked_) {
             return false;
         }
         auto& beat = *active_beat_;
         if (!beat.sfx_played) {
-            emit_beat_sfx(beat, mixer);
+            emit_beat_sfx(beat, mixer, host_audio);
             beat.sfx_played = true;
         }
         const std::uint16_t step = (speed_mode_ == ClassicDialogueSpeedMode::instant)
@@ -490,11 +493,11 @@ public:
             return true;
         }
         active_beat_.reset();
-        (void)start_next_if_idle(mixer);
+        (void)start_next_if_idle(mixer, host_audio);
         return true;
     }
 
-    bool skip_beat(ClassicAudioMixer* mixer = nullptr) {
+    bool skip_beat(ClassicAudioMixer* mixer = nullptr, ClassicHostAudioEngine* host_audio = nullptr) {
         if (!active_beat_ && queue_.empty()) {
             return false;
         }
@@ -503,7 +506,7 @@ public:
             return true;
         }
         active_beat_.reset();
-        (void)start_next_if_idle(mixer);
+        (void)start_next_if_idle(mixer, host_audio);
         return true;
     }
 
@@ -850,7 +853,7 @@ private:
         queue_.push_back(beat);
     }
 
-    bool start_next_if_idle(ClassicAudioMixer* mixer) {
+    bool start_next_if_idle(ClassicAudioMixer* mixer, ClassicHostAudioEngine* host_audio = nullptr) {
         if (active_beat_ || queue_.empty()) {
             return false;
         }
@@ -863,12 +866,14 @@ private:
         }
         active_beat_ = queue_.front();
         queue_.pop_front();
-        emit_beat_sfx(*active_beat_, mixer);
+        emit_beat_sfx(*active_beat_, mixer, host_audio);
         active_beat_->sfx_played = true;
         return true;
     }
 
-    static void emit_beat_sfx(const BeatRecord& beat, ClassicAudioMixer* mixer) {
+    static void emit_beat_sfx(const BeatRecord& beat,
+                              ClassicAudioMixer* mixer,
+                              ClassicHostAudioEngine* host_audio = nullptr) {
         if (!mixer) {
             return;
         }
@@ -877,7 +882,8 @@ private:
             classic_duel_cutin_audio_kind(beat.kind),
             *mixer,
             beat.is_special_move,
-            pan);
+            pan,
+            host_audio);
     }
 
     static std::wstring localized_beat_badge(ClassicDuelCutInBeatKind kind, ClassicLanguage lang) {
@@ -1181,6 +1187,24 @@ inline void apply_classic_mod_boss_moment_step_hooks(
             foundation, script_registry, agy::ScriptHook::on_kickoff,
             state, events, true, is_boss_stage, false);
     }
+}
+
+inline bool is_classic_boss_overdrive_active(
+    const ClassicHostFoundationRuntime& foundation,
+    bool allow_rebirth_fx) noexcept {
+    if (!allow_rebirth_fx || foundation.original_rules_locked() || !foundation.is_initialized()) {
+        return false;
+    }
+    if (foundation.active_boss_banner().has_value()) {
+        return true;
+    }
+    const auto& auras = foundation.ecs().boss_auras();
+    for (std::size_t i = 0u; i < auras.size(); ++i) {
+        if (auras.active[i] != 0u) {
+            return true;
+        }
+    }
+    return false;
 }
 
 inline ClassicBossMomentBannerView build_classic_boss_moment_banner_view(

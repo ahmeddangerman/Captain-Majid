@@ -833,6 +833,97 @@ void check_foundation_host_cli_lockout_and_boss_preview(
     const auto rb_ar_bytes=read_surface_bytes(surface);
     require(rb_ar_bytes!=rb_en_bytes,"AR(RTL) Boss Moment render matched EN frame");
 }
+
+void check_procedural_chiptune_and_host_audio_wiring(const Options& options) {
+    // 1. Dynamic match BGM routing across all phases + Boss Moment Overdrive lockout.
+    Options live_opts=options;
+    live_opts.no_audio=false;
+    live_opts.difficulty="story";
+    live_opts.boss_moment_preview=true;
+    auto m=std::make_unique<Match>();
+    load(*m,live_opts);
+    require(!m->audio_mixer.is_headless_silent(),"Live SDL host audio should not be headless-silent");
+    sync_classic_sdl_audio(*m,m->state,std::nullopt);
+    require(m->host_audio.synth().current_bgm_track()==ClassicChiptuneBgmTrack::boss_overdrive,
+            "Rebirth Boss Moment preview did not activate boss_overdrive chiptune BGM");
+
+    // In Original difficulty, Boss Moment Overdrive is strictly locked out.
+    Options orig_opts=options;
+    orig_opts.no_audio=false;
+    orig_opts.difficulty="original";
+    orig_opts.boss_moment_preview=true;
+    auto orig_m=std::make_unique<Match>();
+    load(*orig_m,orig_opts);
+    orig_m->flow.stage=ClassicMatchFlowStage::playing;
+    orig_m->flow.period=ClassicMatchPeriod::first_half;
+    orig_m->state.session.current.clock.remaining=180u;
+    sync_classic_sdl_audio(*orig_m,orig_m->state,std::nullopt);
+    require(orig_m->host_audio.synth().current_bgm_track()==ClassicChiptuneBgmTrack::play_first_half,
+            "Original difficulty leaked boss_overdrive BGM");
+
+    orig_m->flow.period=ClassicMatchPeriod::second_half;
+    sync_classic_sdl_audio(*orig_m,orig_m->state,std::nullopt);
+    require(orig_m->host_audio.synth().current_bgm_track()==ClassicChiptuneBgmTrack::second_half,
+            "Second half did not switch to second_half chiptune BGM");
+
+    orig_m->flow.stage=ClassicMatchFlowStage::interval;
+    sync_classic_sdl_audio(*orig_m,orig_m->state,std::nullopt);
+    require(orig_m->host_audio.synth().current_bgm_track()==ClassicChiptuneBgmTrack::halftime,
+            "Halftime did not switch to halftime chiptune BGM");
+
+    orig_m->flow.stage=ClassicMatchFlowStage::penalties;
+    sync_classic_sdl_audio(*orig_m,orig_m->state,std::nullopt);
+    require(orig_m->host_audio.synth().current_bgm_track()==ClassicChiptuneBgmTrack::et_pk,
+            "Penalty shootout did not switch to et_pk chiptune BGM");
+
+    orig_m->flow.stage=ClassicMatchFlowStage::finished;
+    orig_m->state.session.phase=FieldSessionPhase::match_result_pending;
+    orig_m->state.session.score=MatchScoreContext{2u,1u,0u};
+    sync_classic_sdl_audio(*orig_m,orig_m->state,std::nullopt);
+    require(orig_m->host_audio.synth().current_bgm_track()==ClassicChiptuneBgmTrack::victory,
+            "Winning result did not switch to victory chiptune jingle");
+
+    orig_m->state.session.score=MatchScoreContext{0u,2u,0u};
+    sync_classic_sdl_audio(*orig_m,orig_m->state,std::nullopt);
+    require(orig_m->host_audio.synth().current_bgm_track()==ClassicChiptuneBgmTrack::defeat,
+            "Losing result did not switch to defeat chiptune jingle");
+
+    // 2. Duel cut-in SFX + non-zero PCM + mute / --no-audio zero output.
+    const auto prev_snap=orig_m->state;
+    orig_m->state.last_sequence+=1u;
+    const std::vector<MatchEvent> duel_evs{
+        {{ControlPresentationKind::script,49u}},
+        {{ControlPresentationKind::script,10u}},
+        {{ControlPresentationKind::script,48u}},
+    };
+    orig_m->duel_cutin.observe_step(duel_evs,prev_snap,orig_m->state,&orig_m->audio_mixer,&orig_m->host_audio);
+    require(orig_m->host_audio.synth().active_sfx_count()>=1u,
+            "Duel cut-in did not trigger procedural SFX on host_audio");
+    const auto live_pcm=orig_m->host_audio.render_frames(orig_m->audio_mixer,1024u);
+    bool nonzero=false;
+    for(const std::int16_t s:live_pcm) {
+        if(s!=0){nonzero=true;break;}
+    }
+    require(nonzero,"Host audio engine produced all-zero PCM when unmuted");
+
+    orig_m->audio_mixer.set_muted(true);
+    const auto muted_pcm=orig_m->host_audio.render_frames(orig_m->audio_mixer,256u);
+    for(const std::int16_t s:muted_pcm) {
+        require(s==0,"Muted host audio engine produced non-zero PCM");
+    }
+
+    // 3. --no-audio preserves deterministic silence.
+    Options no_audio_opts=options;
+    no_audio_opts.no_audio=true;
+    auto na=std::make_unique<Match>();
+    load(*na,no_audio_opts);
+    require(na->audio_mixer.is_headless_silent(),"--no-audio did not enable headless_silent");
+    na->host_audio.play_sfx(ClassicChiptuneSfx::whistle_short,na->audio_mixer);
+    const auto na_pcm=na->host_audio.render_frames(na->audio_mixer,256u);
+    for(const std::int16_t s:na_pcm) {
+        require(s==0,"--no-audio produced non-zero PCM");
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -908,6 +999,7 @@ int main(int argc,char** argv) {
         check_duel_action_card_and_campaign_loop(renderer.get(),surface.get(),options);
         check_duel_cutin_presenter_beats(renderer.get(),surface.get(),options);
         check_foundation_host_cli_lockout_and_boss_preview(renderer.get(),surface.get(),options);
+        check_procedural_chiptune_and_host_audio_wiring(options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

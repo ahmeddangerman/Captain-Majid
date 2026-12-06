@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -4236,6 +4238,355 @@ void test_foundation_host_boss_moment_and_lockout() {
     CHECK(mod_rt.ecs().point_lights().size() > 0u);
 }
 
+std::vector<std::uint8_t> make_test_pcm16_wav_bytes(std::uint32_t sample_rate,
+                                                    std::size_t frames,
+                                                    std::int16_t amplitude) {
+    const std::uint32_t data_bytes = static_cast<std::uint32_t>(frames * 2u);
+    const std::uint32_t riff_size = 36u + data_bytes;
+    std::vector<std::uint8_t> buf;
+    buf.reserve(44u + data_bytes);
+    auto push_u16 = [&](std::uint16_t v) {
+        buf.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+        buf.push_back(static_cast<std::uint8_t>((v >> 8u) & 0xFFu));
+    };
+    auto push_u32 = [&](std::uint32_t v) {
+        buf.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+        buf.push_back(static_cast<std::uint8_t>((v >> 8u) & 0xFFu));
+        buf.push_back(static_cast<std::uint8_t>((v >> 16u) & 0xFFu));
+        buf.push_back(static_cast<std::uint8_t>((v >> 24u) & 0xFFu));
+    };
+    buf.push_back('R'); buf.push_back('I'); buf.push_back('F'); buf.push_back('F');
+    push_u32(riff_size);
+    buf.push_back('W'); buf.push_back('A'); buf.push_back('V'); buf.push_back('E');
+    buf.push_back('f'); buf.push_back('m'); buf.push_back('t'); buf.push_back(' ');
+    push_u32(16u);
+    push_u16(1u); // PCM
+    push_u16(1u); // mono
+    push_u32(sample_rate);
+    push_u32(sample_rate * 2u);
+    push_u16(2u);
+    push_u16(16u);
+    buf.push_back('d'); buf.push_back('a'); buf.push_back('t'); buf.push_back('a');
+    push_u32(data_bytes);
+    for (std::size_t i = 0u; i < frames; ++i) {
+        const std::int16_t sample = ((i / 16u) % 2u == 0u) ? amplitude : static_cast<std::int16_t>(-amplitude);
+        const std::uint16_t u = static_cast<std::uint16_t>(sample);
+        push_u16(u);
+    }
+    return buf;
+}
+
+void test_procedural_chiptune_synth_and_host_audio_engine() {
+    ++g_groups;
+
+    // 1. Deterministic 4-channel integer DSP across 44100 Hz and 48000 Hz for all 7 BGM tracks.
+    const std::array<captain::ClassicChiptuneBgmTrack, 7> bgm_tracks{
+        captain::ClassicChiptuneBgmTrack::play_first_half,
+        captain::ClassicChiptuneBgmTrack::second_half,
+        captain::ClassicChiptuneBgmTrack::halftime,
+        captain::ClassicChiptuneBgmTrack::et_pk,
+        captain::ClassicChiptuneBgmTrack::boss_overdrive,
+        captain::ClassicChiptuneBgmTrack::victory,
+        captain::ClassicChiptuneBgmTrack::defeat,
+    };
+
+    std::vector<std::uint64_t> track_hashes;
+    for (const auto track : bgm_tracks) {
+        CHECK(!captain::classic_chiptune_bgm_name(track).empty());
+        for (const std::uint32_t sr : {44100u, 48000u}) {
+            captain::ClassicProceduralChiptuneSynth a(sr);
+            captain::ClassicProceduralChiptuneSynth b(sr);
+            a.set_bgm_track(track);
+            b.set_bgm_track(track);
+            CHECK(a.current_bgm_track() == track);
+
+            const auto pcm_a = a.render_frames(4096u);
+            const auto pcm_b = b.render_frames(4096u);
+            CHECK(pcm_a.size() == 4096u * 2u);
+            CHECK(pcm_a == pcm_b);
+
+            bool any_nonzero = false;
+            std::int32_t max_abs = 0;
+            std::uint64_t fnv = 14695981039346656037ull;
+            for (const std::int16_t s : pcm_a) {
+                if (s != 0) {
+                    any_nonzero = true;
+                }
+                const std::int32_t abs_s = s < 0 ? -static_cast<std::int32_t>(s) : static_cast<std::int32_t>(s);
+                if (abs_s > max_abs) {
+                    max_abs = abs_s;
+                }
+                fnv ^= static_cast<std::uint64_t>(static_cast<std::uint16_t>(s));
+                fnv *= 1099511628211ull;
+            }
+            CHECK(any_nonzero);
+            CHECK(max_abs > 100 && max_abs <= 32767);
+            if (sr == 44100u) {
+                track_hashes.push_back(fnv);
+            }
+        }
+    }
+    // Every distinct match BGM track must generate a distinct waveform signature.
+    for (std::size_t i = 0u; i < track_hashes.size(); ++i) {
+        for (std::size_t j = i + 1u; j < track_hashes.size(); ++j) {
+            CHECK(track_hashes[i] != track_hashes[j]);
+        }
+    }
+
+    // Verify BGM loops cleanly without popping or stalling.
+    {
+        captain::ClassicProceduralChiptuneSynth loop_synth(44100u);
+        loop_synth.set_bgm_track(captain::ClassicChiptuneBgmTrack::et_pk);
+        for (int blk = 0; blk < 180; ++blk) {
+            const auto chunk = loop_synth.render_frames(4096u);
+            CHECK(chunk.size() == 4096u * 2u);
+        }
+        CHECK(loop_synth.bgm_loop_count() >= 1u);
+    }
+
+    // 2. All 14 procedural SFX cues are deterministic, bounded, distinct, and expire cleanly.
+    const std::array<captain::ClassicChiptuneSfx, 14> sfx_list{
+        captain::ClassicChiptuneSfx::kick_thump,
+        captain::ClassicChiptuneSfx::pass_blip,
+        captain::ClassicChiptuneSfx::whistle_short,
+        captain::ClassicChiptuneSfx::whistle_long,
+        captain::ClassicChiptuneSfx::tackle_clash,
+        captain::ClassicChiptuneSfx::keeper_dive_whoosh,
+        captain::ClassicChiptuneSfx::keeper_catch_thud,
+        captain::ClassicChiptuneSfx::post_clang,
+        captain::ClassicChiptuneSfx::net_swish,
+        captain::ClassicChiptuneSfx::crowd_roar_swell,
+        captain::ClassicChiptuneSfx::special_shot_charge,
+        captain::ClassicChiptuneSfx::menu_cursor,
+        captain::ClassicChiptuneSfx::menu_confirm,
+        captain::ClassicChiptuneSfx::menu_cancel,
+    };
+
+    for (const auto sfx : sfx_list) {
+        CHECK(!captain::classic_chiptune_sfx_name(sfx).empty());
+        captain::ClassicProceduralChiptuneSynth sa(44100u);
+        captain::ClassicProceduralChiptuneSynth sb(44100u);
+        sa.trigger_sfx(sfx, -64, 256u);
+        sb.trigger_sfx(sfx, -64, 256u);
+        CHECK(sa.active_sfx_count() == 1u);
+
+        const auto pa = sa.render_frames(4096u);
+        const auto pb = sb.render_frames(4096u);
+        CHECK(pa == pb);
+
+        bool nonzero = false;
+        for (const std::int16_t s : pa) {
+            if (s != 0) {
+                nonzero = true;
+                break;
+            }
+        }
+        CHECK(nonzero);
+        // Drain remaining samples (longest SFX is crowd_roar_swell ~0.73s < 40000 samples).
+        (void)sa.render_frames(40000u);
+        CHECK(sa.active_sfx_count() == 0u);
+    }
+
+    // 3. Soft-limiter prevents hard saturation even under BGM + 6 simultaneous polyphonic SFX.
+    {
+        captain::ClassicProceduralChiptuneSynth heavy(44100u);
+        heavy.set_bgm_track(captain::ClassicChiptuneBgmTrack::boss_overdrive);
+        heavy.trigger_sfx(captain::ClassicChiptuneSfx::kick_thump, 0, 512u);
+        heavy.trigger_sfx(captain::ClassicChiptuneSfx::tackle_clash, -128, 512u);
+        heavy.trigger_sfx(captain::ClassicChiptuneSfx::crowd_roar_swell, 128, 512u);
+        heavy.trigger_sfx(captain::ClassicChiptuneSfx::post_clang, 0, 512u);
+        heavy.trigger_sfx(captain::ClassicChiptuneSfx::special_shot_charge, 64, 512u);
+        heavy.trigger_sfx(captain::ClassicChiptuneSfx::whistle_long, -64, 512u);
+        CHECK(heavy.active_sfx_count() == 6u);
+        const auto pcm = heavy.render_frames(4096u);
+        std::size_t hard_pinned = 0u;
+        for (const std::int16_t s : pcm) {
+            if (s == 32767 || s == -32768) {
+                ++hard_pinned;
+            }
+        }
+        CHECK(hard_pinned == 0u);
+    }
+
+    // 4. Dynamic match-phase BGM track switching & Boss Moment Original lockout.
+    {
+        captain::ClassicAudioMixer mixer;
+        captain::ClassicHostAudioEngine engine;
+        captain::MatchRuntimeState st{};
+        st.last_sequence = 1u;
+        st.session.phase = captain::FieldSessionPhase::control_ready;
+        st.session.current.clock.remaining = 180u;
+        st.session.score = captain::MatchScoreContext{1u, 0u, 0u};
+
+        captain::ClassicMatchFlowState flow{};
+        flow.stage = captain::ClassicMatchFlowStage::playing;
+        flow.period = captain::ClassicMatchPeriod::first_half;
+
+        CHECK(engine.sync_match_audio(st, flow, false, std::nullopt, false, false, mixer) ==
+              captain::ClassicChiptuneBgmTrack::play_first_half);
+        CHECK(engine.synth().current_bgm_track() == captain::ClassicChiptuneBgmTrack::play_first_half);
+
+        // Second half & urgent final 30s -> second_half.
+        flow.period = captain::ClassicMatchPeriod::second_half;
+        CHECK(engine.sync_match_audio(st, flow, false, std::nullopt, false, false, mixer) ==
+              captain::ClassicChiptuneBgmTrack::second_half);
+
+        flow.period = captain::ClassicMatchPeriod::first_half;
+        st.session.current.clock.remaining = 20u;
+        CHECK(engine.sync_match_audio(st, flow, false, std::nullopt, false, false, mixer) ==
+              captain::ClassicChiptuneBgmTrack::second_half);
+        st.session.current.clock.remaining = 180u;
+
+        // Halftime tactics -> halftime.
+        flow.stage = captain::ClassicMatchFlowStage::interval;
+        CHECK(engine.sync_match_audio(st, flow, false, std::nullopt, false, false, mixer) ==
+              captain::ClassicChiptuneBgmTrack::halftime);
+
+        // Extra time / Penalty shootout -> et_pk.
+        flow.stage = captain::ClassicMatchFlowStage::playing;
+        flow.period = captain::ClassicMatchPeriod::extra_first_half;
+        CHECK(engine.sync_match_audio(st, flow, false, std::nullopt, false, false, mixer) ==
+              captain::ClassicChiptuneBgmTrack::et_pk);
+
+        flow.stage = captain::ClassicMatchFlowStage::penalties;
+        CHECK(engine.sync_match_audio(st, flow, false, std::nullopt, false, false, mixer) ==
+              captain::ClassicChiptuneBgmTrack::et_pk);
+
+        // Boss Moment Overdrive: locked out in Original, active in non-Original!
+        flow.stage = captain::ClassicMatchFlowStage::playing;
+        flow.period = captain::ClassicMatchPeriod::first_half;
+        CHECK(engine.sync_match_audio(st, flow, false, std::nullopt, true, false, mixer) ==
+              captain::ClassicChiptuneBgmTrack::play_first_half);
+        CHECK(engine.sync_match_audio(st, flow, false, std::nullopt, true, true, mixer) ==
+              captain::ClassicChiptuneBgmTrack::boss_overdrive);
+
+        // Victory vs Defeat jingles.
+        flow.stage = captain::ClassicMatchFlowStage::finished;
+        st.session.phase = captain::FieldSessionPhase::match_result_pending;
+        st.session.score = captain::MatchScoreContext{3u, 1u, 0u};
+        CHECK(engine.sync_match_audio(st, flow, false, std::nullopt, false, true, mixer) ==
+              captain::ClassicChiptuneBgmTrack::victory);
+
+        st.session.score = captain::MatchScoreContext{1u, 2u, 0u};
+        CHECK(engine.sync_match_audio(st, flow, false, std::nullopt, false, true, mixer) ==
+              captain::ClassicChiptuneBgmTrack::defeat);
+    }
+
+    // 5. Mute toggle, --no-audio (headless_silent), and Audio Settings Card volume sliders.
+    {
+        captain::ClassicAudioMixer mixer;
+        captain::ClassicHostAudioEngine engine;
+        engine.synth().set_bgm_track(captain::ClassicChiptuneBgmTrack::play_first_half);
+        engine.play_sfx(captain::ClassicChiptuneSfx::kick_thump, mixer);
+
+        mixer.set_muted(true);
+        const auto muted_pcm = engine.render_frames(mixer, 512u);
+        for (const std::int16_t s : muted_pcm) {
+            CHECK(s == 0);
+        }
+
+        mixer.set_muted(false);
+        mixer.set_headless_silent(true);
+        const auto headless_pcm = engine.render_frames(mixer, 512u);
+        for (const std::int16_t s : headless_pcm) {
+            CHECK(s == 0);
+        }
+
+        mixer.set_headless_silent(false);
+        mixer.set_bgm_volume(0.0f);
+        mixer.set_sfx_volume(0.0f);
+        const auto zero_sliders_pcm = engine.render_frames(mixer, 512u);
+        for (const std::int16_t s : zero_sliders_pcm) {
+            CHECK(s == 0);
+        }
+
+        mixer.set_bgm_volume(0.5f);
+        const auto half_bgm_pcm = engine.render_frames(mixer, 1024u);
+        bool half_nonzero = false;
+        for (const std::int16_t s : half_bgm_pcm) {
+            if (s != 0) {
+                half_nonzero = true;
+                break;
+            }
+        }
+        CHECK(half_nonzero);
+    }
+
+    // 6. Custom WAV --audio-pack override precedence over built-in procedural BGM/SFX.
+    {
+        const auto tmp_dir = std::filesystem::temp_directory_path() / "captain_chiptune_wav_precedence_test";
+        std::error_code ec;
+        std::filesystem::remove_all(tmp_dir, ec);
+        std::filesystem::create_directories(tmp_dir, ec);
+        CHECK(!ec);
+
+        const auto wav_whistle = make_test_pcm16_wav_bytes(44100u, 2048u, 12000);
+        const auto wav_bgm = make_test_pcm16_wav_bytes(44100u, 4096u, 9000);
+        {
+            std::ofstream w1(tmp_dir / "custom_whistle.wav", std::ios::binary);
+            w1.write(reinterpret_cast<const char*>(wav_whistle.data()), static_cast<std::streamsize>(wav_whistle.size()));
+            std::ofstream w2(tmp_dir / "custom_home_bgm.wav", std::ios::binary);
+            w2.write(reinterpret_cast<const char*>(wav_bgm.data()), static_cast<std::streamsize>(wav_bgm.size()));
+            std::ofstream mf(tmp_dir / "audio_pack.json", std::ios::binary);
+            mf << "{\n"
+               << "  \"format_version\": 1,\n"
+               << "  \"pack_name\": \"unit_override_test\",\n"
+               << "  \"track_overrides\": {\n"
+               << "    \"referee_whistle_short\": { \"path\": \"custom_whistle.wav\" },\n"
+               << "    \"home_possession_bgm\": { \"path\": \"custom_home_bgm.wav\", \"loop_start_sample\": 0 }\n"
+               << "  }\n"
+               << "}\n";
+        }
+
+        captain::ClassicAudioMixer mixer;
+        mixer.load_audio_pack(tmp_dir / "audio_pack.json");
+        CHECK(mixer.has_override(captain::ClassicAudioCue::referee_whistle_short));
+        CHECK(mixer.has_override(captain::ClassicAudioCue::home_possession_bgm));
+
+        captain::ClassicHostAudioEngine engine;
+        // Overridden SFX routes strictly to mixer WAV, NOT procedural synth.
+        engine.play_sfx(captain::ClassicChiptuneSfx::whistle_short, mixer);
+        CHECK(mixer.active_sfx_count() == 1u);
+        CHECK(engine.synth().active_sfx_count() == 0u);
+
+        // Non-overridden SFX routes strictly to procedural synth.
+        engine.play_sfx(captain::ClassicChiptuneSfx::kick_thump, mixer);
+        CHECK(engine.synth().active_sfx_count() == 1u);
+
+        // Overridden BGM (home_possession_bgm) silences synth BGM and activates mixer WAV BGM.
+        captain::MatchRuntimeState st{};
+        st.last_sequence = 1u;
+        st.session.phase = captain::FieldSessionPhase::control_ready;
+        st.session.current.clock.remaining = 180u;
+        st.session.current.field.side = 0u;
+        captain::ClassicMatchFlowState flow{};
+        flow.stage = captain::ClassicMatchFlowStage::playing;
+        flow.period = captain::ClassicMatchPeriod::first_half;
+
+        (void)engine.sync_match_audio(st, flow, false, std::nullopt, false, false, mixer);
+        CHECK(engine.synth().current_bgm_track() == captain::ClassicChiptuneBgmTrack::none);
+        CHECK(mixer.current_bgm() == captain::ClassicAudioCue::home_possession_bgm);
+
+        // Non-overridden BGM (second_half -> penalty_area_tension_bgm) stops mixer WAV BGM and runs procedural synth.
+        flow.period = captain::ClassicMatchPeriod::second_half;
+        (void)engine.sync_match_audio(st, flow, false, std::nullopt, false, false, mixer);
+        CHECK(!mixer.current_bgm().has_value());
+        CHECK(engine.synth().current_bgm_track() == captain::ClassicChiptuneBgmTrack::second_half);
+
+        const auto mixed = engine.render_frames(mixer, 1024u);
+        bool any_mixed = false;
+        for (const std::int16_t s : mixed) {
+            if (s != 0) {
+                any_mixed = true;
+                break;
+            }
+        }
+        CHECK(any_mixed);
+
+        std::filesystem::remove_all(tmp_dir, ec);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -4293,6 +4644,7 @@ int main() {
         test_block100_post_match_milestone_badges();
         test_duel_cutin_presenter_and_sfx();
         test_foundation_host_boss_moment_and_lockout();
+        test_procedural_chiptune_synth_and_host_audio_engine();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

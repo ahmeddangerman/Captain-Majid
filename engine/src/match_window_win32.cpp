@@ -167,7 +167,7 @@ struct Win32WaveOutPlayer {
   active={};
  }
 
- void pump(ClassicAudioMixer& mixer) {
+ void pump(ClassicAudioMixer& mixer,ClassicHostAudioEngine* host_audio=nullptr) {
   if(!device || mixer.is_headless_silent() || mixer.is_muted())return;
   for(std::size_t idx=0;idx<kBufferCount;++idx) {
    if(active[idx]) {
@@ -175,7 +175,8 @@ struct Win32WaveOutPlayer {
     wave_unprepare(device,&headers[idx],sizeof(WAVEHDR));
     active[idx]=false;
    }
-   mixer.render_frames(buffers[idx].data(),kFramesPerBuffer);
+   if(host_audio)host_audio->render_frames(mixer,buffers[idx].data(),kFramesPerBuffer);
+   else mixer.render_frames(buffers[idx].data(),kFramesPerBuffer);
    headers[idx]={};
    headers[idx].lpData=reinterpret_cast<LPSTR>(buffers[idx].data());
    headers[idx].dwBufferLength=static_cast<DWORD>(buffers[idx].size()*sizeof(std::int16_t));
@@ -408,6 +409,7 @@ struct App {
  std::optional<ClassicModHookResult> mod_hook_banner{};
  unsigned mod_banner_ticks=0u;
  ClassicAudioMixer audio_mixer{};
+ ClassicHostAudioEngine host_audio{};
  ClassicAudioEventRouter audio_router{};
  Win32WaveOutPlayer wave_out{};
  bool no_audio=false;
@@ -454,6 +456,12 @@ struct App {
 MatchDisplaySize match_display_size(const App& app) {
  const MatchDisplaySize canvas{width,height};
  return app.aspect ? frame_match_display(canvas,*app.aspect) : canvas;
+}
+void sync_classic_win32_audio(App& app,const std::optional<PassOutcome>& pass_outcome) {
+ const bool allow_boss=app.extras.difficulty().id!=agy::DifficultyProfileId::original;
+ const bool boss_active=is_classic_boss_overdrive_active(app.foundation,allow_boss);
+ app.host_audio.sync_match_audio(
+  app.state,app.classic_flow,app.story.active(),pass_outcome,boss_active,allow_boss,app.audio_mixer);
 }
 
 void fill(HDC dc,int x,int y,int w,int h,COLORREF color) {
@@ -4702,7 +4710,7 @@ void advance_classic(App& app) {
    previous->session.score ? previous->session.score->right_goals : 0u,
    app.state);
   app.extras.push_highlight_frame(app.state);
-  app.duel_cutin.observe_step(result->events,*previous,app.state,&app.audio_mixer);
+  app.duel_cutin.observe_step(result->events,*previous,app.state,&app.audio_mixer,&app.host_audio);
   const bool rebirth_fx=app.extras.difficulty().id!=agy::DifficultyProfileId::original;
   app.foundation.set_original_rules_locked(!rebirth_fx);
   app.foundation.consume_match_step(
@@ -4712,7 +4720,7 @@ void advance_classic(App& app) {
   apply_classic_mod_boss_moment_step_hooks(
    app.foundation,classic_foundation_script_registry(app),*previous,app.state,result->events,
    rebirth_fx,rebirth_fx && app.extras.selected_campaign_stage()>0u);
-  app.extras.sync_host_audio_state(app.state,app.classic_flow,app.story.active(),result->pass_outcome,app.audio_mixer);
+  sync_classic_win32_audio(app,result->pass_outcome);
   app.story.observe_match_state(app.state.session,app.classic_stats,&app.audio_mixer);
   app.extras.mutable_campaign_loop().observe_match_state(
    app.state,app.classic_flow,app.content,app.original_password_content,
@@ -5274,7 +5282,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
   app->classic_timing.reset(ClassicNmiFrameAccumulator::Clock::now());
   if(!app->practice && !app->practice_setup && !app->playback && !app->classic_playback && !app->no_audio) {
    app->wave_out.open(app->audio_mixer.sample_rate());
-   app->extras.sync_host_audio_state(app->state,app->classic_flow,app->story.active(),std::nullopt,app->audio_mixer);
+   sync_classic_win32_audio(*app,std::nullopt);
   }
   return SetTimer(window,1,app->loopback ? 8 : 16,nullptr) ? 0 : -1;
  }
@@ -5583,7 +5591,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     app->extras.mutable_audio_settings().muted=app->audio_mixer.is_muted();
     (void)app->extras.save_audio_settings_if_configured();
     app->extras.notify_audio_toggled(app->audio_mixer.is_muted(),app->classic_language);
-    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer);
+    ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
     InvalidateRect(window,nullptr,FALSE);
     return 0;
    }
@@ -5965,7 +5973,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
       return 0;
      }
      if(wparam==kb.confirm_vk || wparam=='Z' || wparam==VK_RETURN) {
-      (void)app->duel_cutin.skip_beat(&app->audio_mixer);
+      (void)app->duel_cutin.skip_beat(&app->audio_mixer,&app->host_audio);
       InvalidateRect(window,nullptr,FALSE);
       if(!classic_duel_cutin_has_interactive_menu(app->state.session))return 0;
      } else if(wparam==kb.cancel_vk || wparam=='X') {
@@ -6285,7 +6293,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
       if(!app->paused && !app->classic_playback && !app->playback &&
          app->duel_cutin.active() && paced.nmi_frames>0u) {
        for(unsigned f=0;f<paced.nmi_frames;++f) {
-        if(app->duel_cutin.tick(&app->audio_mixer))cutin_ticked=true;
+        if(app->duel_cutin.tick(&app->audio_mixer,&app->host_audio))cutin_ticked=true;
        }
       }
       if(was_goal_fx && paced.nmi_frames>0u) {
@@ -6324,8 +6332,8 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
         if(app->story.active())break;
        }
       }
-      app->extras.sync_host_audio_state(app->state,app->classic_flow,app->story.active(),app->last_pass,app->audio_mixer);
-      app->wave_out.pump(app->audio_mixer);
+      sync_classic_win32_audio(*app,app->last_pass);
+      app->wave_out.pump(app->audio_mixer,&app->host_audio);
       if(!paced.logic_steps && !cutin_ticked && !foundation_ticked && !((was_story_active || had_fx || was_theater || was_goal_fx || (was_toast_fx && !app->extras.event_toast_active())) && paced.nmi_frames>0u))return 0;
      }
     }
@@ -6781,6 +6789,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   app->camera_mode=camera_mode.value_or(ClassicCameraMode::fit_pitch);
   app->classic_input_map=classic_win32_default_input_map(app->classic_socd);
   app->audio_mixer.set_headless_silent(app->no_audio || render_output.has_value());
+  app->host_audio.synth().set_sample_rate(app->audio_mixer.sample_rate());
   app->extras.set_render_check_active(render_output.has_value());
   if(audio_pack_path) {
    const std::filesystem::path audio_path(audio_pack_path);

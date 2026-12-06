@@ -460,6 +460,7 @@ struct Match {
     std::optional<ClassicModHookResult> mod_hook_banner{};
     unsigned mod_banner_ticks=0u;
     ClassicAudioMixer audio_mixer{};
+    ClassicHostAudioEngine host_audio{};
     ClassicAudioEventRouter audio_router{};
     bool no_audio=false;
 
@@ -682,6 +683,7 @@ void load(Match& match,const Options& options) {
     validate_classic_input_map(match.input_map);
     match.no_audio=options.no_audio || options.render.has_value();
     match.audio_mixer.set_headless_silent(match.no_audio);
+    match.host_audio.synth().set_sample_rate(match.audio_mixer.sample_rate());
     if(options.audio_pack) {
         if(fs::is_directory(*options.audio_pack))match.audio_mixer.load_audio_pack_from_directory(*options.audio_pack);
         else match.audio_mixer.load_audio_pack(*options.audio_pack);
@@ -906,6 +908,14 @@ void load(Match& match,const Options& options) {
     }
 }
 
+void sync_classic_sdl_audio(
+    Match& match,const MatchRuntimeState& state,const std::optional<PassOutcome>& pass_outcome) {
+    const bool allow_boss=match.extras.difficulty().id!=agy::DifficultyProfileId::original;
+    const bool boss_active=is_classic_boss_overdrive_active(match.foundation,allow_boss);
+    match.host_audio.sync_match_audio(
+        state,match.flow,match.story.active(),pass_outcome,boss_active,allow_boss,match.audio_mixer);
+}
+
 MatchStepResult apply_live_step(Match& match,const MatchInput& action) {
     auto result=step_match(match.state,action,match.content);
     if(!result.unsupported) {
@@ -914,7 +924,7 @@ MatchStepResult apply_live_step(Match& match,const MatchInput& action) {
         const auto previous=match.state;
         observe_classic_match_stats_step(match.state,result.state,match.stats);
         match.state=std::move(result.state);
-        match.duel_cutin.observe_step(result.events,previous,match.state,&match.audio_mixer);
+        match.duel_cutin.observe_step(result.events,previous,match.state,&match.audio_mixer,&match.host_audio);
         const bool rebirth_fx=match.extras.difficulty().id!=agy::DifficultyProfileId::original;
         match.foundation.set_original_rules_locked(!rebirth_fx);
         const auto* sreg=match.mod_manager.has_scripts() ? &match.mod_manager.script_registry() : nullptr;
@@ -5393,7 +5403,7 @@ int play(const Options& options,Match& match) {
         SDL_AudioSpec have{};
         audio_device=SDL_OpenAudioDevice(nullptr,0,&want,&have,0);
         if(audio_device!=0) {
-            match.extras.sync_host_audio_state(match.view_state(),match.flow,match.story.active(),std::nullopt,match.audio_mixer);
+            sync_classic_sdl_audio(match,match.view_state(),std::nullopt);
             SDL_PauseAudioDevice(audio_device,0);
         }
     }
@@ -5717,7 +5727,7 @@ int play(const Options& options,Match& match) {
                     match.extras.mutable_audio_settings().muted=match.audio_mixer.is_muted();
                     (void)match.extras.save_audio_settings_if_configured();
                     match.extras.notify_audio_toggled(match.audio_mixer.is_muted(),match.language);
-                    ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer);
+                    ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer,&match.host_audio);
                     redraw=true;
                     continue;
                 }
@@ -6037,7 +6047,7 @@ int play(const Options& options,Match& match) {
                             cutin_consumed=true;
                         } else if((vk!=0u && vk==kb.confirm_vk) || scancode==SDL_SCANCODE_Z ||
                                   scancode==SDL_SCANCODE_RETURN || scancode==SDL_SCANCODE_KP_ENTER) {
-                            (void)match.duel_cutin.skip_beat(&match.audio_mixer);
+                            (void)match.duel_cutin.skip_beat(&match.audio_mixer,&match.host_audio);
                             if(!classic_duel_cutin_has_interactive_menu(match.state.session))cutin_consumed=true;
                         } else if((vk!=0u && vk==kb.cancel_vk) || scancode==SDL_SCANCODE_X) {
                             (void)match.duel_cutin.skip_all();
@@ -6099,7 +6109,7 @@ int play(const Options& options,Match& match) {
         }
         if(!replay && !input.paused && match.duel_cutin.active() && paced.nmi_frames>0u) {
             for(unsigned f=0;f<paced.nmi_frames;++f) {
-                if(match.duel_cutin.tick(&match.audio_mixer))redraw=true;
+                if(match.duel_cutin.tick(&match.audio_mixer,&match.host_audio))redraw=true;
             }
         }
         const auto fx_before=match.story.current_screen_fx();
@@ -6107,7 +6117,7 @@ int play(const Options& options,Match& match) {
         if(replay && replay->playing() && paced.logic_steps>0u) {
             replay->advance(paced.logic_steps);
             sync_classic_match_flow(match.view_state(),match.flow);
-            match.extras.sync_host_audio_state(match.view_state(),match.flow,match.story.active(),replay->pass_outcome(),match.audio_mixer);
+            sync_classic_sdl_audio(match,match.view_state(),replay->pass_outcome());
             redraw=true;
         } else if(!replay && !input.paused && match.extras.is_rewinding() && paced.logic_steps>0u) {
             for(unsigned step=0;step<paced.logic_steps;++step) {
@@ -6185,7 +6195,7 @@ int play(const Options& options,Match& match) {
                                 match.extras.observe_goal_log_transition(
                                     prev_phase,prev_hg,prev_ag,match.state);
                                 match.extras.push_highlight_frame(match.state, options.render ? 1700000000ULL : 0u);
-                                match.extras.sync_host_audio_state(match.state,match.flow,match.story.active(),result.pass_outcome,match.audio_mixer);
+                                sync_classic_sdl_audio(match,match.state,result.pass_outcome);
                                 match.story.observe_match_state(match.state.session,match.stats,&match.audio_mixer);
                                 match.extras.mutable_campaign_loop().observe_match_state(
                                     match.state,match.flow,match.content,match.password_content,
@@ -6214,7 +6224,7 @@ int play(const Options& options,Match& match) {
             if(!match.extras.event_toast_active())redraw=true;
         }
         if(!replay && !match.no_audio) {
-            match.extras.sync_host_audio_state(match.view_state(),match.flow,match.story.active(),std::nullopt,match.audio_mixer);
+            sync_classic_sdl_audio(match,match.view_state(),std::nullopt);
         }
         if(audio_device!=0 && !match.audio_mixer.is_headless_silent() && !match.audio_mixer.is_muted()) {
             const Uint32 target_bytes=4096u*2u*sizeof(std::int16_t);
@@ -6223,7 +6233,7 @@ int play(const Options& options,Match& match) {
                 const std::size_t need_frames=std::min<std::size_t>(2048u,(target_bytes-queued)/(2u*sizeof(std::int16_t)));
                 if(need_frames>=256u) {
                     audio_pcm.resize(need_frames*2u);
-                    match.audio_mixer.render_frames(audio_pcm.data(),need_frames);
+                    match.host_audio.render_frames(match.audio_mixer,audio_pcm.data(),need_frames);
                     SDL_QueueAudio(audio_device,audio_pcm.data(),static_cast<Uint32>(audio_pcm.size()*sizeof(std::int16_t)));
                 }
             }
