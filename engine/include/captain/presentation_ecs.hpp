@@ -263,6 +263,18 @@ AmbientLightRigPreset interpolate_ambient_light_rig(
     const AmbientLightRigPreset& to,
     float t) noexcept;
 
+struct EnvironmentLightingMorphState {
+    bool active = false;
+    bool has_target_rig = false;
+    std::uint16_t morph_frames_total = 0u;
+    std::uint16_t morph_frames_remaining = 0u;
+    EnvironmentLightingState start_env{};
+    EnvironmentLightingState target_env{};
+    AmbientLightRigPreset start_rig{};
+    AmbientLightRigPreset target_rig{};
+    float tick_accum_sec = 0.0f;
+};
+
 struct StadiumWeatherState {
     StadiumWeatherKind kind = StadiumWeatherKind::clear;
     float intensity = 0.0f;
@@ -710,10 +722,21 @@ public:
     float weather_blend_pct() const noexcept;
     void cancel_weather_cross_fade() noexcept { weather_cross_fade_.active = false; }
     const AmbientLightRigPreset& ambient_light_rig() const noexcept { return active_ambient_rig_; }
+    void set_ambient_light_rig(
+        AmbientLightRigPresetId id,
+        bool allow_rebirth_fx,
+        bool apply_environment = true) noexcept;
+    void apply_environment_lighting(
+        const EnvironmentLightingState& env,
+        bool has_ambient_rig,
+        AmbientLightRigPresetId rig_id,
+        std::uint32_t morph_frames,
+        bool allow_rebirth_fx) noexcept;
     void reset_ambient_light_rig() noexcept {
         active_ambient_rig_ = make_ambient_light_rig_preset(AmbientLightRigPresetId::daylight);
         start_ambient_rig_ = active_ambient_rig_;
         target_ambient_rig_ = active_ambient_rig_;
+        env_morph_ = EnvironmentLightingMorphState{};
     }
 
     void set_lighting_schedule(const LightingSchedule& schedule, bool allow_rebirth_fx) noexcept;
@@ -866,6 +889,7 @@ private:
     AmbientLightRigPreset active_ambient_rig_{};
     AmbientLightRigPreset start_ambient_rig_{};
     AmbientLightRigPreset target_ambient_rig_{};
+    EnvironmentLightingMorphState env_morph_{};
     float last_lighting_schedule_progress_pct_ = 0.0f;
     float goalpost_sweep_remaining_sec_ = 0.0f;
     float goalpost_sweep_phase_sec_ = 0.0f;
@@ -903,6 +927,8 @@ static_assert(std::is_trivially_copyable<ShaderUniformMorphSummary>::value && si
     "ShaderUniformMorphSummary must remain compact and trivially copyable");
 static_assert(std::is_trivially_copyable<AmbientLightRigPreset>::value && sizeof(AmbientLightRigPreset) <= 48u,
     "AmbientLightRigPreset must remain compact and trivially copyable");
+static_assert(std::is_trivially_copyable<EnvironmentLightingMorphState>::value && sizeof(EnvironmentLightingMorphState) <= 192u,
+    "EnvironmentLightingMorphState must remain compact and trivially copyable");
 static_assert(std::is_trivially_copyable<PresentationPoolCaps>::value && sizeof(PresentationPoolCaps) <= 64u,
     "PresentationPoolCaps must remain compact and trivially copyable");
 static_assert(std::is_trivially_copyable<PresentationEcsBudgetMetrics>::value && sizeof(PresentationEcsBudgetMetrics) <= 96u,

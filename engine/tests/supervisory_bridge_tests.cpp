@@ -3832,6 +3832,142 @@ void test_sprint14_wave_a_shader_morph_rpc_bounds_and_telemetry() {
     bridge.stop();
 }
 
+void test_sprint14_wave_b_env_rig_rpc_diff_and_roundtrip() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto disp = std::make_unique<agy::BossEventRuleDispatcher>();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    check(backend->initialize(256, 240, ClassicPixelFormat::rgba8888),
+        "Wave B bridge test software backend initializes");
+    ClassicShaderPreset shader{};
+
+    SupervisoryBridge bridge(0u, true);
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(disp.get());
+
+    // 1. Original lockout (-32001) on set_environment_lighting with ambient_rig + morph_frames.
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"set_environment_lighting\",\"params\":{\"ambient_rig\":\"floodlight_night\",\"morph_frames\":20}}")
+              .find("-32001") != std::string::npos,
+        "Wave B set_environment_lighting locks out with -32001 in Original mode");
+
+    // 2. Rebirth -32602 validation + dry_run atomic invariance.
+    bridge.set_original_rules_locked(false);
+    const std::uint64_t base_dig = ecs->compute_fx_scene_digest();
+    const char* bad_env[] = {
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"set_environment_lighting\",\"params\":{\"ambient_rig\":\"bad_rig\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"set_environment_lighting\",\"params\":{\"ambient_rig\":\"daylight\",\"morph_frames\":-1}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"set_environment_lighting\",\"params\":{\"ambient_rig\":\"daylight\",\"morph_frames\":301}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"set_environment_lighting\",\"params\":{\"ambient_rig\":\"daylight\",\"morph_frames\":1.5}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"set_environment_lighting\",\"params\":{\"dry_run\":\"yes\",\"ambient_rig\":\"daylight\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"set_environment_lighting\",\"params\":{\"ambient_rig\":\"daylight\",\"unknown_param\":1}}"
+    };
+    for (const char* req : bad_env) {
+        check(bridge.process_json_rpc_line(req).find("-32602") != std::string::npos,
+            "Wave B invalid set_environment_lighting rejects atomically with -32602");
+    }
+    const std::string dry_rep = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"set_environment_lighting\",\"params\":{\"dry_run\":true,\"ambient_rig\":\"sunset_amber\",\"morph_frames\":20}}");
+    check(dry_rep.find("\"dry_run\":true") != std::string::npos &&
+          dry_rep.find("\"ambient_rig\":\"sunset_amber\"") != std::string::npos &&
+          dry_rep.find("\"morph_frames\":20") != std::string::npos &&
+          bridge.drain_commands().empty() &&
+          ecs->compute_fx_scene_digest() == base_dig,
+        "Wave B set_environment_lighting dry_run leaves ECS and digest unchanged");
+
+    // 3. Apply ambient_rig + shader_uniforms 20-frame morphs -> mid-morph diff -> settle -> export -> diff -> reset -> import round-trip.
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"set_environment_lighting\",\"params\":{\"ambient_rig\":\"floodlight_night\",\"morph_frames\":20}}")
+              .find("\"accepted\":true") != std::string::npos &&
+          bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"set_shader_uniforms\",\"params\":{\"bloom_boost\":1.25,\"vignette_strength\":0.55,\"grade_warmth\":-0.25,\"morph_frames\":20}}")
+              .find("\"accepted\":true") != std::string::npos,
+        "Wave B live ambient_rig and shader_uniforms morphs accepted");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "apply_supervisory_command applies Wave B lighting + shader morph");
+    }
+    for (int f = 0; f < 10; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+
+    // Mid-morph diff against settled candidate scene detects shader_morph_changed & ambient_rig_changed!
+    {
+        const std::string cand_scene =
+            "{\"schema_version\":1,\"rules\":[],\"ambient_rig\":\"floodlight_night\",\"shader_uniforms\":{\"bloom_boost\":1.25,\"vignette_strength\":0.55,\"grade_warmth\":-0.25}}";
+        const ClassicJsonParseResult p_mid = parse_classic_json(bridge.process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":" +
+            escape_rpc_string(cand_scene) + "}}"));
+        const ClassicJsonValue* rm = p_mid.ok ? p_mid.root.find("result") : nullptr;
+        const ClassicJsonValue* smc = (rm != nullptr) ? rm->find("shader_morph_changed") : nullptr;
+        const ClassicJsonValue* arc = (rm != nullptr) ? rm->find("ambient_rig_changed") : nullptr;
+        check(smc != nullptr && smc->bool_value &&
+              arc != nullptr && arc->bool_value,
+            "Wave B diff_fx_scene detects active shader_morph_changed and mid-morph ambient_rig_changed");
+    }
+
+    for (int f = 0; f < 10; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    check(!ecs->shader_morph().active &&
+          ecs->ambient_light_rig().id == AmbientLightRigPresetId::floodlight_night,
+        "Wave B 20-frame morphs settle deterministically onto floodlight_night and target uniforms");
+
+    const std::string exp_rep = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"export_fx_scene_json\",\"params\":{}}");
+    const ClassicJsonParseResult p_exp = parse_classic_json(exp_rep);
+    const ClassicJsonValue* re = p_exp.ok ? p_exp.root.find("result") : nullptr;
+    const ClassicJsonValue* exp_rig = (re != nullptr) ? re->find("ambient_rig") : nullptr;
+    const ClassicJsonValue* exp_rig_id = (exp_rig != nullptr) ? exp_rig->find("id") : nullptr;
+    const ClassicJsonValue* exp_morph = (re != nullptr) ? re->find("shader_morph") : nullptr;
+    const ClassicJsonValue* exp_morph_prog = (exp_morph != nullptr) ? exp_morph->find("progress_pct") : nullptr;
+    const ClassicJsonValue* exp_json = (re != nullptr) ? re->find("json") : nullptr;
+    check(exp_rig_id != nullptr && exp_rig_id->string_value == "floodlight_night" &&
+          exp_morph_prog != nullptr && std::abs(exp_morph_prog->number_value - 100.0) < 0.1 &&
+          exp_json != nullptr && exp_json->type == ClassicJsonType::string,
+        "Wave B export_fx_scene_json exposes top-level ambient_rig and shader_morph alongside serialized json");
+
+    const std::string exp_json_str = (exp_json != nullptr) ? exp_json->string_value : std::string{};
+    const ClassicJsonParseResult p_diff_eq = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":" +
+        escape_rpc_string(exp_json_str) + "}}"));
+    const ClassicJsonValue* rd = p_diff_eq.ok ? p_diff_eq.root.find("result") : nullptr;
+    const ClassicJsonValue* dm = (rd != nullptr) ? rd->find("digest_match") : nullptr;
+    const ClassicJsonValue* arc_eq = (rd != nullptr) ? rd->find("ambient_rig_changed") : nullptr;
+    const ClassicJsonValue* smc_eq = (rd != nullptr) ? rd->find("shader_morph_changed") : nullptr;
+    check(dm != nullptr && dm->bool_value &&
+          arc_eq != nullptr && !arc_eq->bool_value &&
+          smc_eq != nullptr && !smc_eq->bool_value,
+        "Wave B export -> diff_fx_scene round-trip reports digest_match=true and zero ambient_rig/shader_morph diffs");
+
+    const std::uint64_t settled_dig = ecs->compute_fx_scene_digest();
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"reset_fx_scene\",\"params\":{}}")
+              .find("\"reset\":true") != std::string::npos,
+        "Wave B reset_fx_scene succeeds");
+    for (const auto& cmd : bridge.drain_commands()) {
+        (void)apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get());
+    }
+    check(ecs->compute_fx_scene_digest() == base_dig &&
+          ecs->ambient_light_rig().id == AmbientLightRigPresetId::daylight,
+        "Wave B reset_fx_scene restores daylight baseline digest");
+
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":" +
+              escape_rpc_string(exp_json_str) + "}}")
+              .find("\"accepted\":true") != std::string::npos,
+        "Wave B import_fx_scene_json accepts exported scene cleanly");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "apply_supervisory_command restores exported ambient_rig and shader_uniforms");
+    }
+    check(ecs->compute_fx_scene_digest() == settled_dig &&
+          ecs->ambient_light_rig().id == AmbientLightRigPresetId::floodlight_night &&
+          std::abs(ecs->shader_tuning().bloom_boost - 1.25f) < 1e-4f,
+        "Wave B import_fx_scene_json restores exact digest, ambient_rig, and shader_uniforms");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -3871,6 +4007,7 @@ int main() {
         test_sprint13_wave_c_stage_cache_and_hot_reload_telemetry_exposure();
         test_sprint13_wave_d_combined_telemetry_and_diff_symmetry();
         test_sprint14_wave_a_shader_morph_rpc_bounds_and_telemetry();
+        test_sprint14_wave_b_env_rig_rpc_diff_and_roundtrip();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

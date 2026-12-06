@@ -1255,6 +1255,11 @@ struct BossEventPackSceneSummary {
     std::uint64_t custom_shader_source_hash = 0u;
     bool has_shader_uniforms = false;
     ShaderUniformTuning shader_uniforms{};
+    std::uint32_t shader_morph_frames = 0u;
+    bool has_ambient_rig = false;
+    AmbientLightRigPresetId ambient_rig_id = AmbientLightRigPresetId::daylight;
+    bool has_shader_morph = false;
+    ShaderUniformMorphSummary shader_morph{};
 };
 
 namespace scene_detail {
@@ -1644,7 +1649,9 @@ inline bool parse_boss_event_rules_json(
             kv.first != "camera_director" &&
             kv.first != "lights" &&
             kv.first != "custom_shader" &&
-            kv.first != "shader_uniforms") {
+            kv.first != "shader_uniforms" &&
+            kv.first != "ambient_rig" &&
+            kv.first != "shader_morph") {
             out_error = "Unknown top-level key in boss_events.json: " + kv.first;
             return false;
         }
@@ -1684,7 +1691,8 @@ inline bool parse_boss_event_rules_json(
             for (const auto& kv : su_val->object_value) {
                 if (kv.first != "bloom_boost" &&
                     kv.first != "vignette_strength" &&
-                    kv.first != "grade_warmth") {
+                    kv.first != "grade_warmth" &&
+                    kv.first != "morph_frames") {
                     out_error = "Unknown field in boss_events.json shader_uniforms: " + kv.first;
                     return false;
                 }
@@ -1692,6 +1700,22 @@ inline bool parse_boss_event_rules_json(
                     out_error = "boss_events.json shader_uniforms fields must be finite numbers";
                     return false;
                 }
+            }
+            if (const ClassicJsonValue* mf = su_val->find("morph_frames")) {
+                std::uint64_t mf_u64 = 0u;
+                if (mf->is_unsigned_integer) {
+                    mf_u64 = mf->uint_value;
+                } else if (mf->is_integer && mf->int_value >= 0) {
+                    mf_u64 = static_cast<std::uint64_t>(mf->int_value);
+                } else {
+                    out_error = "boss_events.json shader_uniforms morph_frames must be integer in 0..300";
+                    return false;
+                }
+                if (mf_u64 > static_cast<std::uint64_t>(kMaxShaderUniformMorphFrames)) {
+                    out_error = "boss_events.json shader_uniforms morph_frames out of range (0..300)";
+                    return false;
+                }
+                staged_summary.shader_morph_frames = static_cast<std::uint32_t>(mf_u64);
             }
             auto read_su = [&](const char* key, float min_v, float max_v, float& dst) -> bool {
                 const ClassicJsonValue* fv = su_val->find(key);
@@ -1712,6 +1736,114 @@ inline bool parse_boss_event_rules_json(
                 return false;
             }
             staged_summary.has_shader_uniforms = true;
+        }
+    }
+    if (const ClassicJsonValue* ar_val = parsed.root.find("ambient_rig")) {
+        if (ar_val->type != ClassicJsonType::null_value) {
+            if (ar_val->type == ClassicJsonType::string) {
+                if (!parse_ambient_light_rig_preset(ar_val->string_value, staged_summary.ambient_rig_id)) {
+                    out_error = "boss_events.json unknown ambient_rig preset: " + ar_val->string_value;
+                    return false;
+                }
+                staged_summary.has_ambient_rig = true;
+            } else if (ar_val->type == ClassicJsonType::object) {
+                for (const auto& kv : ar_val->object_value) {
+                    if (kv.first != "id" &&
+                        kv.first != "floodlight_count" &&
+                        kv.first != "ambient_r" &&
+                        kv.first != "ambient_g" &&
+                        kv.first != "ambient_b" &&
+                        kv.first != "ambient_intensity" &&
+                        kv.first != "floodlight_scalar" &&
+                        kv.first != "desaturate" &&
+                        kv.first != "vignette_boost") {
+                        out_error = "Unknown field in boss_events.json ambient_rig: " + kv.first;
+                        return false;
+                    }
+                }
+                const ClassicJsonValue* id_v = ar_val->find("id");
+                if (id_v == nullptr || id_v->type != ClassicJsonType::string ||
+                    !parse_ambient_light_rig_preset(id_v->string_value, staged_summary.ambient_rig_id)) {
+                    out_error = "boss_events.json ambient_rig requires valid id preset string";
+                    return false;
+                }
+                if (const ClassicJsonValue* fc = ar_val->find("floodlight_count")) {
+                    if (fc->type != ClassicJsonType::number || !fc->is_integer ||
+                        fc->int_value < 0 || fc->int_value > 4) {
+                        out_error = "boss_events.json ambient_rig floodlight_count must be integer in 0..4";
+                        return false;
+                    }
+                }
+                float dummy_f = 0.0f;
+                if (!scene_detail::read_scene_float_opt(*ar_val, "ambient_r", 0.0f, 4.0f, dummy_f, out_error, "boss_events.json ambient_rig") ||
+                    !scene_detail::read_scene_float_opt(*ar_val, "ambient_g", 0.0f, 4.0f, dummy_f, out_error, "boss_events.json ambient_rig") ||
+                    !scene_detail::read_scene_float_opt(*ar_val, "ambient_b", 0.0f, 4.0f, dummy_f, out_error, "boss_events.json ambient_rig") ||
+                    !scene_detail::read_scene_float_opt(*ar_val, "ambient_intensity", 0.0f, 4.0f, dummy_f, out_error, "boss_events.json ambient_rig") ||
+                    !scene_detail::read_scene_float_opt(*ar_val, "floodlight_scalar", 0.0f, 4.0f, dummy_f, out_error, "boss_events.json ambient_rig") ||
+                    !scene_detail::read_scene_float_opt(*ar_val, "desaturate", 0.0f, 1.0f, dummy_f, out_error, "boss_events.json ambient_rig") ||
+                    !scene_detail::read_scene_float_opt(*ar_val, "vignette_boost", 0.0f, 1.0f, dummy_f, out_error, "boss_events.json ambient_rig")) {
+                    return false;
+                }
+                staged_summary.has_ambient_rig = true;
+            } else {
+                out_error = "boss_events.json ambient_rig must be preset string or object";
+                return false;
+            }
+        }
+    }
+    if (const ClassicJsonValue* sm_val = parsed.root.find("shader_morph")) {
+        if (sm_val->type != ClassicJsonType::null_value) {
+            if (sm_val->type != ClassicJsonType::object) {
+                out_error = "boss_events.json shader_morph must be an object";
+                return false;
+            }
+            for (const auto& kv : sm_val->object_value) {
+                if (kv.first != "active" &&
+                    kv.first != "remaining_frames" &&
+                    kv.first != "total_frames" &&
+                    kv.first != "progress_pct") {
+                    out_error = "Unknown field in boss_events.json shader_morph: " + kv.first;
+                    return false;
+                }
+            }
+            if (const ClassicJsonValue* av = sm_val->find("active")) {
+                if (av->type != ClassicJsonType::boolean) {
+                    out_error = "boss_events.json shader_morph active must be a boolean";
+                    return false;
+                }
+                staged_summary.shader_morph.active = av->bool_value;
+            }
+            auto read_mf_u16 = [&](const char* k, std::uint16_t& dst) -> bool {
+                const ClassicJsonValue* fv = sm_val->find(k);
+                if (fv == nullptr) {
+                    return true;
+                }
+                std::uint64_t u = 0u;
+                if (fv->type != ClassicJsonType::number) {
+                    out_error = std::string("boss_events.json shader_morph ") + k + " must be integer in 0..300";
+                    return false;
+                }
+                if (fv->is_unsigned_integer) {
+                    u = fv->uint_value;
+                } else if (fv->is_integer && fv->int_value >= 0) {
+                    u = static_cast<std::uint64_t>(fv->int_value);
+                } else {
+                    out_error = std::string("boss_events.json shader_morph ") + k + " must be integer in 0..300";
+                    return false;
+                }
+                if (u > static_cast<std::uint64_t>(kMaxShaderUniformMorphFrames)) {
+                    out_error = std::string("boss_events.json shader_morph ") + k + " out of range (0..300)";
+                    return false;
+                }
+                dst = static_cast<std::uint16_t>(u);
+                return true;
+            };
+            if (!read_mf_u16("remaining_frames", staged_summary.shader_morph.remaining_frames) ||
+                !read_mf_u16("total_frames", staged_summary.shader_morph.total_frames) ||
+                !scene_detail::read_scene_float_opt(*sm_val, "progress_pct", 0.0f, 100.0f, staged_summary.shader_morph.progress_pct, out_error, "boss_events.json shader_morph")) {
+                return false;
+            }
+            staged_summary.has_shader_morph = true;
         }
     }
     if (const ClassicJsonValue* w_val = parsed.root.find("weather")) {
@@ -2459,7 +2591,9 @@ inline std::string serialize_boss_event_pack_json(
     const ParticleEmitterProfileTable* emitter_profiles_override = nullptr,
     const StadiumWeatherState* weather = nullptr,
     const EnvironmentLightingState* environment = nullptr,
-    const ShaderUniformTuning* shader_uniforms = nullptr) {
+    const ShaderUniformTuning* shader_uniforms = nullptr,
+    const AmbientLightRigPreset* ambient_rig = nullptr,
+    const ShaderUniformMorphSummary* shader_morph = nullptr) {
     const ParticleEmitterProfileTable& emitters =
         (emitter_profiles_override != nullptr && emitter_profiles_override->count > 0u)
             ? *emitter_profiles_override
@@ -2614,6 +2748,25 @@ inline std::string serialize_boss_event_pack_json(
             ",\"grade_warmth\":" +
             detail::format_boss_pack_float(shader_uniforms->grade_warmth) + "}";
     }
+    if (ambient_rig != nullptr) {
+        out += ",\"ambient_rig\":{\"id\":" +
+            detail::escape_boss_pack_json_string(ambient_light_rig_preset_name(ambient_rig->id)) +
+            ",\"floodlight_count\":" + std::to_string(static_cast<unsigned>(ambient_rig->floodlight_count)) +
+            ",\"ambient_r\":" + detail::format_boss_pack_float(ambient_rig->ambient_r) +
+            ",\"ambient_g\":" + detail::format_boss_pack_float(ambient_rig->ambient_g) +
+            ",\"ambient_b\":" + detail::format_boss_pack_float(ambient_rig->ambient_b) +
+            ",\"ambient_intensity\":" + detail::format_boss_pack_float(ambient_rig->ambient_intensity) +
+            ",\"floodlight_scalar\":" + detail::format_boss_pack_float(ambient_rig->floodlight_scalar) +
+            ",\"desaturate\":" + detail::format_boss_pack_float(ambient_rig->desaturate) +
+            ",\"vignette_boost\":" + detail::format_boss_pack_float(ambient_rig->vignette_boost) + "}";
+    }
+    if (shader_morph != nullptr) {
+        out += ",\"shader_morph\":{\"active\":" +
+            std::string(shader_morph->active ? "true" : "false") +
+            ",\"remaining_frames\":" + std::to_string(shader_morph->remaining_frames) +
+            ",\"total_frames\":" + std::to_string(shader_morph->total_frames) +
+            ",\"progress_pct\":" + detail::format_boss_pack_float(shader_morph->progress_pct) + "}";
+    }
 
     out.push_back('}');
     return out;
@@ -2627,13 +2780,17 @@ inline std::string serialize_boss_event_pack_json(
     const StadiumWeatherState& weather = ecs.weather_state();
     const EnvironmentLightingState env = ecs.active_environment_lighting();
     const ShaderUniformTuning& tuning = ecs.shader_tuning();
+    const AmbientLightRigPreset& rig = ecs.ambient_light_rig();
+    const ShaderUniformMorphSummary morph = ecs.shader_morph_summary();
     return serialize_boss_event_pack_json(
         dispatcher,
         sched.enabled ? &sched : nullptr,
         &ecs_emitters,
         &weather,
         &env,
-        &tuning);
+        &tuning,
+        &rig,
+        &morph);
 }
 
 } // namespace captain::agy

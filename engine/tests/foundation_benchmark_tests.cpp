@@ -4335,6 +4335,191 @@ void test_sprint14_wave_a_shader_morph_ambient_rig_30k() {
               << "\n";
 }
 
+void test_sprint14_wave_b_ambient_rig_morph_scene_roundtrip_30k() {
+    struct Sprint14BOutcome {
+        std::size_t allocs = 0u;
+        long long elapsed_us = 0;
+        std::uint64_t rig_settles = 0u;
+        std::array<char, 17> digest_hex{};
+        std::uint64_t exported_json_hash = 0u;
+        bool roundtrip_ok = false;
+    };
+
+    auto fnv1a_text = [](std::string_view sv) noexcept {
+        std::uint64_t h = 14695981039346656037ULL;
+        for (const unsigned char ch : sv) {
+            h ^= ch;
+            h *= 1099511628211ULL;
+        }
+        return h;
+    };
+
+    auto run_s14b_30k = [&]() -> Sprint14BOutcome {
+        ClassicFoundationHostConfig cfg{};
+        cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+        cfg.original_rules_locked = false;
+
+        auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+        check(rt->initialize(cfg), "Sprint 14 B runtime initializes cleanly");
+
+        SupervisoryBridge bridge(0u, false);
+        bridge.set_presentation_ecs(&rt->ecs());
+        bridge.set_boss_event_dispatcher(&rt->boss_event_dispatcher());
+
+        auto cur_st = std::make_unique<MatchRuntimeState>();
+        cur_st->session.phase = FieldSessionPhase::field;
+        cur_st->session.current.clock.remaining = 60u;
+        MatchStepResult step{};
+
+        // Warmup all 8 weather presets, 4 ambient rigs, and morph slots before 0-alloc measurement.
+        for (std::uint64_t w = 1u; w <= 60u; ++w) {
+            cur_st->last_sequence = w;
+            if (w <= kStadiumWeatherKindCount) {
+                (void)rt->trigger_weather_effect(static_cast<StadiumWeatherKind>(w - 1u), 0.90f);
+            }
+            if (w <= kAmbientLightRigPresetCount) {
+                const AmbientLightRigPresetId rid = static_cast<AmbientLightRigPresetId>(w - 1u);
+                const AmbientLightRigPreset rp = make_ambient_light_rig_preset(rid);
+                EnvironmentLightingState ev{};
+                ev.ambient_r = rp.ambient_r;
+                ev.ambient_g = rp.ambient_g;
+                ev.ambient_b = rp.ambient_b;
+                ev.ambient_intensity = rp.ambient_intensity;
+                ev.desaturate = rp.desaturate;
+                ev.vignette_boost = rp.vignette_boost;
+                rt->ecs().apply_environment_lighting(ev, true, rid, 10u, true);
+                (void)rt->set_shader_tuning(ShaderUniformTuning{1.0f, 0.4f, 0.1f}, 10u);
+            }
+            rt->begin_frame();
+            RenderCommandList cmds(rt->frame_scratch());
+            populate_render_commands(rt->ecs(), cmds, 256, 240);
+            rt->consume_match_step(*cur_st, step, nullptr, true, 1.0f / 60.0f, false);
+            rt->end_frame(60.0);
+        }
+
+        g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+        g_track_thread_heap_allocs = true;
+        const auto t0 = std::chrono::steady_clock::now();
+
+        std::uint64_t rig_settles = 0u;
+        AmbientLightRigPresetId active_rig_id = AmbientLightRigPresetId::daylight;
+        ShaderUniformTuning active_target{};
+
+        for (std::uint64_t f = 1u; f <= 30000u; ++f) {
+            cur_st->last_sequence = 100u + f;
+            const std::uint64_t slot = (f - 1u) % 60u;
+            if (slot == 0u) {
+                const std::uint64_t cyc = (f - 1u) / 60u;
+                active_rig_id = static_cast<AmbientLightRigPresetId>(cyc % kAmbientLightRigPresetCount);
+                const AmbientLightRigPreset rp = make_ambient_light_rig_preset(active_rig_id);
+                EnvironmentLightingState ev{};
+                ev.ambient_r = rp.ambient_r;
+                ev.ambient_g = rp.ambient_g;
+                ev.ambient_b = rp.ambient_b;
+                ev.ambient_intensity = rp.ambient_intensity;
+                ev.desaturate = rp.desaturate;
+                ev.vignette_boost = rp.vignette_boost;
+                rt->ecs().apply_environment_lighting(ev, true, active_rig_id, 40u, true);
+
+                const float frac = static_cast<float>(cyc % 5u) * 0.25f;
+                active_target = ShaderUniformTuning{
+                    0.30f + frac * 1.30f,
+                    0.10f + frac * 0.70f,
+                    -0.50f + frac * 1.00f
+                };
+                (void)rt->set_shader_tuning(active_target, 40u);
+            }
+            rt->begin_frame();
+            RenderCommandList cmds(rt->frame_scratch());
+            populate_render_commands(rt->ecs(), cmds, 256, 240);
+            rt->consume_match_step(*cur_st, step, nullptr, true, 1.0f / 60.0f, false);
+            rt->end_frame(60.0);
+
+            if (slot == 45u) {
+                const AmbientLightRigPreset settled_rig = rt->ambient_light_rig();
+                const AmbientLightRigPreset exp_rp = make_ambient_light_rig_preset(active_rig_id);
+                const ShaderUniformTuning live_u = rt->shader_tuning();
+                check(settled_rig.id == active_rig_id &&
+                      settled_rig.ambient_r == exp_rp.ambient_r &&
+                      !rt->shader_morph_summary().active &&
+                      live_u.bloom_boost == active_target.bloom_boost &&
+                      live_u.vignette_strength == active_target.vignette_strength &&
+                      live_u.grade_warmth == active_target.grade_warmth,
+                    "Sprint 14 B 30k morphs settle bit-identically onto target ambient rig and uniforms");
+                ++rig_settles;
+            }
+        }
+
+        const auto t1 = std::chrono::steady_clock::now();
+        g_track_thread_heap_allocs = false;
+
+        const SupervisoryTelemetrySnapshot snap = rt->current_telemetry_snapshot();
+        bridge.update_telemetry(snap);
+        const ClassicJsonParseResult p_exp = parse_classic_json(bridge.process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"export_fx_scene_json\",\"params\":{}}"));
+        const ClassicJsonValue* r_exp = p_exp.ok ? p_exp.root.find("result") : nullptr;
+        const ClassicJsonValue* j_exp = (r_exp != nullptr) ? r_exp->find("json") : nullptr;
+        bool rt_ok = false;
+        std::uint64_t j_hash = 0u;
+        if (j_exp != nullptr && j_exp->type == ClassicJsonType::string) {
+            j_hash = fnv1a_text(j_exp->string_value);
+            std::string esc = "\"";
+            for (const char c : j_exp->string_value) {
+                if (c == '"') {
+                    esc += "\\\"";
+                } else if (c == '\\') {
+                    esc += "\\\\";
+                } else {
+                    esc.push_back(c);
+                }
+            }
+            esc.push_back('"');
+            const ClassicJsonParseResult p_diff = parse_classic_json(bridge.process_json_rpc_line(
+                "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":" +
+                esc + "}}"));
+            const ClassicJsonValue* rd = p_diff.ok ? p_diff.root.find("result") : nullptr;
+            const ClassicJsonValue* dm = (rd != nullptr) ? rd->find("digest_match") : nullptr;
+            const ClassicJsonValue* arc = (rd != nullptr) ? rd->find("ambient_rig_changed") : nullptr;
+            const ClassicJsonValue* smc = (rd != nullptr) ? rd->find("shader_morph_changed") : nullptr;
+            rt_ok = (dm != nullptr && dm->bool_value &&
+                     arc != nullptr && !arc->bool_value &&
+                     smc != nullptr && !smc->bool_value);
+        }
+
+        Sprint14BOutcome out{};
+        out.allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+        out.elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+        out.rig_settles = rig_settles;
+        out.digest_hex = snap.arena_telemetry.fx_scene_digest;
+        out.exported_json_hash = j_hash;
+        out.roundtrip_ok = rt_ok;
+
+        bridge.stop();
+        rt->shutdown();
+        return out;
+    };
+
+    const Sprint14BOutcome b1 = run_s14b_30k();
+    const Sprint14BOutcome b2 = run_s14b_30k();
+    check(b1.allocs == 0u && b2.allocs == 0u,
+        "Sprint 14 Wave B 30k ambient_rig + shader_morph soak executes strictly 0 heap allocations");
+    check(b1.rig_settles == 500u &&
+          b1.roundtrip_ok && b2.roundtrip_ok &&
+          b1.rig_settles == b2.rig_settles &&
+          b1.digest_hex == b2.digest_hex &&
+          b1.exported_json_hash != 0u &&
+          b1.exported_json_hash == b2.exported_json_hash,
+        "Sprint 14 Wave B 30k soak yields bit-identical export hash, diff round-trip parity, and digest");
+
+    std::cout << "[BENCH_SPRINT14_B_30K] run1_us=" << b1.elapsed_us
+              << " run2_us=" << b2.elapsed_us
+              << " allocs=" << b1.allocs
+              << " rig_settles=" << b1.rig_settles
+              << " digest=" << b1.digest_hex.data()
+              << " exp_hash=" << std::hex << b1.exported_json_hash << std::dec
+              << "\n";
+}
+
 } // namespace
 
 int main() {
@@ -4363,6 +4548,7 @@ int main() {
         test_sprint13_wave_c_30k_stage_cache_lighting_uniforms_fog_derby_benchmark();
         test_sprint13_wave_d_full_stack_30k_soak();
         test_sprint14_wave_a_shader_morph_ambient_rig_30k();
+        test_sprint14_wave_b_ambient_rig_morph_scene_roundtrip_30k();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

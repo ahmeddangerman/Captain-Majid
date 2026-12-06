@@ -781,6 +781,51 @@ void verify_gl33_sprint14_wave_a_uniform_morph_live(
     gpu.clear_custom_fragment_shader();
 }
 
+void verify_gl33_sprint14_wave_b_ambient_rig_convergence_live(
+    OpenGl33RenderBackend& gpu,
+    FrameScratchArena& scratch) {
+    auto r_ecs = std::make_unique<PresentationEcsWorld>();
+    auto draw_rig_frame = [&]() {
+        scratch.begin_frame();
+        RenderCommandList cmds(scratch);
+        cmds.push_clear(ClassicRgbaColor{90u, 150u, 110u, 255u});
+        cmds.push_rect(24, 24, 80, 80, ClassicRgbaColor{220u, 220u, 220u, 255u}, true, false);
+        cmds.push_environment_lighting(r_ecs->active_environment_lighting());
+        check(gpu.execute(cmds) && gpu.last_gl_error() == 0u && gpu.present_surface() != nullptr,
+            "Wave B real GPU executes ambient rig morph frame cleanly");
+        std::vector<std::uint8_t> px = gpu.present_surface()->pixels;
+        scratch.end_frame();
+        return px;
+    };
+
+    const AmbientLightRigPreset target_rig =
+        make_ambient_light_rig_preset(AmbientLightRigPresetId::floodlight_night);
+    EnvironmentLightingState target_env{};
+    target_env.ambient_r = target_rig.ambient_r;
+    target_env.ambient_g = target_rig.ambient_g;
+    target_env.ambient_b = target_rig.ambient_b;
+    target_env.ambient_intensity = target_rig.ambient_intensity;
+    target_env.desaturate = target_rig.desaturate;
+    target_env.vignette_boost = target_rig.vignette_boost;
+
+    r_ecs->apply_environment_lighting(
+        target_env, true, AmbientLightRigPresetId::floodlight_night, 12u, true);
+    const std::vector<std::uint8_t> px_0 = draw_rig_frame();
+    for (int f = 0; f < 6; ++f) {
+        r_ecs->step_presentation(1.0f / 60.0f);
+    }
+    const std::vector<std::uint8_t> px_6 = draw_rig_frame();
+    for (int f = 0; f < 6; ++f) {
+        r_ecs->step_presentation(1.0f / 60.0f);
+    }
+    const std::vector<std::uint8_t> px_12 = draw_rig_frame();
+    r_ecs->set_ambient_light_rig(AmbientLightRigPresetId::floodlight_night, true, true);
+    const std::vector<std::uint8_t> px_snap = draw_rig_frame();
+
+    check(px_0 != px_6 && px_6 != px_12 && px_12 == px_snap,
+        "Wave B real GPU ambient light-rig 60Hz morph yields distinct mid-frames and byte-identical target settle");
+}
+
 void test_real_hardware_gpu_opengl33_if_available() {
 #ifdef _WIN32
     HMODULE ogl = LoadLibraryA("opengl32.dll");
@@ -1074,8 +1119,8 @@ void test_real_hardware_gpu_opengl33_if_available() {
 
             RenderLayerMask disable_custom{};
             disable_custom.custom_shader = false;
-            PresentationEcsWorld layer_ecs;
-            layer_ecs.set_render_layers(disable_custom, true);
+            auto layer_ecs = std::make_unique<PresentationEcsWorld>();
+            layer_ecs->set_render_layers(disable_custom, true);
             std::string glsl_err;
             const char* kBypassTestShader =
                 "#version 330 core\n"
@@ -1087,7 +1132,7 @@ void test_real_hardware_gpu_opengl33_if_available() {
                   gpu.has_custom_fragment_shader(),
                 "real GPU compiles custom shader before custom_shader layer bypass test");
             RenderCommandList suppressed_shader_cmds(scratch);
-            populate_render_commands(layer_ecs, suppressed_shader_cmds, 128, 128);
+            populate_render_commands(*layer_ecs, suppressed_shader_cmds, 128, 128);
             check(gpu.execute(suppressed_shader_cmds) &&
                   gpu.last_gl_error() == 0u &&
                   gpu.has_custom_fragment_shader(),
@@ -1100,6 +1145,7 @@ void test_real_hardware_gpu_opengl33_if_available() {
         verify_gl33_lighting_schedule_and_weather_matrix(gpu, scratch);
         verify_gl33_sprint12_wave_d_full_8weather_and_showcase_matrix(gpu, scratch);
         verify_gl33_sprint14_wave_a_uniform_morph_live(gpu, scratch);
+        verify_gl33_sprint14_wave_b_ambient_rig_convergence_live(gpu, scratch);
 
         std::cout << "[GPU_GL33_PASS] " << gpu.capabilities().diagnostic << "\n";
         scratch.end_frame();

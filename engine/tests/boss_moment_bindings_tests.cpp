@@ -1195,6 +1195,98 @@ void test_sprint13_wave_b_preemption_cooldown_and_pk_rearm() {
         "PK period transition (bucket 4) arms and fires r_pk with priority 50 cleanly");
 }
 
+void test_sprint14_wave_b_ambient_rig_and_shader_morph_scene_roundtrip() {
+    auto disp = std::make_unique<BossEventRuleDispatcher>();
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+
+    const std::string authored_json =
+        "{"
+        "\"schema_version\":1,"
+        "\"rules\":[{\"id\":\"wb_shot\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"overdrive_aura\",\"cooldown_frames\":15,\"enabled\":true}],"
+        "\"ambient_rig\":\"sunset_amber\","
+        "\"shader_uniforms\":{\"bloom_boost\":1.35,\"vignette_strength\":0.45,\"grade_warmth\":0.30,\"morph_frames\":45}"
+        "}";
+
+    std::array<BossEventRule, kMaxBossEventRules> rules{};
+    std::size_t rule_count = 0u;
+    LightingSchedule sched{};
+    ParticleEmitterProfileTable emitters{};
+    PitchTriggerZoneTable zones{};
+    BossEventPackSceneSummary summary{};
+    std::string err;
+
+    check(parse_boss_event_rules_json(
+              authored_json, rules, rule_count, &sched, &emitters, &zones, &summary, err) &&
+          err.empty() &&
+          rule_count == 1u &&
+          summary.has_ambient_rig &&
+          summary.ambient_rig_id == AmbientLightRigPresetId::sunset_amber &&
+          summary.has_shader_uniforms &&
+          summary.shader_morph_frames == 45u &&
+          std::abs(summary.shader_uniforms.bloom_boost - 1.35f) < 1e-4f,
+        "Wave B parse_boss_event_rules_json accepts ambient_rig preset + shader_uniforms.morph_frames cleanly");
+
+    disp->set_rules(rules.data(), rule_count);
+    ecs->set_ambient_light_rig(summary.ambient_rig_id, true, true);
+    ecs->set_shader_tuning(summary.shader_uniforms, true, summary.shader_morph_frames);
+    for (int f = 0; f < 45; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+
+    const std::string serialized_1 = serialize_boss_event_pack_json(*disp, *ecs);
+    check(serialized_1.find("\"ambient_rig\":{\"id\":\"sunset_amber\"") != std::string::npos &&
+          serialized_1.find("\"shader_morph\":{\"active\":false,\"remaining_frames\":0,\"total_frames\":45") != std::string::npos,
+        "Wave B serialize_boss_event_pack_json emits ambient_rig and shader_morph telemetry deterministically");
+
+    BossEventPackSceneSummary rt_sum{};
+    std::array<BossEventRule, kMaxBossEventRules> rt_rules{};
+    std::size_t rt_rcount = 0u;
+    LightingSchedule rt_sched{};
+    ParticleEmitterProfileTable rt_em{};
+    PitchTriggerZoneTable rt_z{};
+    check(parse_boss_event_rules_json(
+              serialized_1, rt_rules, rt_rcount, &rt_sched, &rt_em, &rt_z, &rt_sum, err) &&
+          rt_sum.has_ambient_rig &&
+          rt_sum.ambient_rig_id == AmbientLightRigPresetId::sunset_amber &&
+          rt_sum.has_shader_morph &&
+          !rt_sum.shader_morph.active &&
+          rt_sum.shader_morph.total_frames == 45u &&
+          std::abs(rt_sum.shader_morph.progress_pct - 100.0f) < 0.1f,
+        "Wave B round-trip re-parses exported ambient_rig and shader_morph accurately");
+
+    auto ecs2 = std::make_unique<PresentationEcsWorld>();
+    auto disp2 = std::make_unique<BossEventRuleDispatcher>();
+    disp2->set_rules(rt_rules.data(), rt_rcount);
+    ecs2->set_ambient_light_rig(rt_sum.ambient_rig_id, true, true);
+    ecs2->set_shader_tuning(rt_sum.shader_uniforms, true, 45u);
+    for (int f = 0; f < 45; ++f) {
+        ecs2->step_presentation(1.0f / 60.0f);
+    }
+    const std::string serialized_2 = serialize_boss_event_pack_json(*disp2, *ecs2);
+    check(serialized_1 == serialized_2 &&
+          ecs->compute_fx_scene_digest() == ecs2->compute_fx_scene_digest(),
+        "Wave B scene JSON round-trip produces byte-identical serialization and digest");
+
+    // Atomic validation rejections for invalid ambient_rig / shader_morph / morph_frames.
+    const char* bad_jsons[] = {
+        "{\"schema_version\":1,\"rules\":[],\"ambient_rig\":\"neon_disco\"}",
+        "{\"schema_version\":1,\"rules\":[],\"ambient_rig\":{\"id\":\"daylight\",\"bad_key\":1}}",
+        "{\"schema_version\":1,\"rules\":[],\"shader_uniforms\":{\"bloom_boost\":1.0,\"morph_frames\":301}}",
+        "{\"schema_version\":1,\"rules\":[],\"shader_uniforms\":{\"bloom_boost\":1.0,\"morph_frames\":2.5}}",
+        "{\"schema_version\":1,\"rules\":[],\"shader_morph\":{\"active\":\"yes\"}}",
+        "{\"schema_version\":1,\"rules\":[],\"shader_morph\":{\"total_frames\":400}}"
+    };
+    for (const char* bad : bad_jsons) {
+        std::string bad_err;
+        check(!parse_boss_event_rules_json(
+                  bad, rt_rules, rt_rcount, &rt_sched, &rt_em, &rt_z, &rt_sum, bad_err) &&
+              !bad_err.empty() &&
+              rt_rcount == 1u &&
+              rt_sum.ambient_rig_id == AmbientLightRigPresetId::sunset_amber,
+            "Wave B rejects invalid ambient_rig / shader_morph / morph_frames atomically");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1214,6 +1306,7 @@ int main() {
         test_sprint12_wave_c_priority_cooldown_period_transitions();
         test_sprint12_wave_d_full_match_lifecycle_periods_and_priorities();
         test_sprint13_wave_b_preemption_cooldown_and_pk_rearm();
+        test_sprint14_wave_b_ambient_rig_and_shader_morph_scene_roundtrip();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

@@ -1438,6 +1438,7 @@ void PresentationEcsWorld::reset() noexcept {
     active_ambient_rig_ = make_ambient_light_rig_preset(AmbientLightRigPresetId::daylight);
     start_ambient_rig_ = active_ambient_rig_;
     target_ambient_rig_ = active_ambient_rig_;
+    env_morph_ = EnvironmentLightingMorphState{};
     last_lighting_schedule_progress_pct_ = 0.0f;
     goalpost_sweep_remaining_sec_ = 0.0f;
     goalpost_sweep_phase_sec_ = 0.0f;
@@ -1678,6 +1679,7 @@ void PresentationEcsWorld::sync_from_simulation(
         active_ambient_rig_ = make_ambient_light_rig_preset(AmbientLightRigPresetId::daylight);
         start_ambient_rig_ = active_ambient_rig_;
         target_ambient_rig_ = active_ambient_rig_;
+        env_morph_ = EnvironmentLightingMorphState{};
         prev_pass_stage_ = state.pass_stage;
         prev_phase_ = state.session.phase;
         prev_ball_owner_ = field.ball_owner;
@@ -2101,6 +2103,7 @@ bool PresentationEcsWorld::apply_weather_effect(
             break;
     }
 
+    env_morph_ = EnvironmentLightingMorphState{};
     target_ambient_rig_ = make_ambient_light_rig_preset(ambient_light_rig_for_weather(kind));
     const bool changed =
         (kind != prev_kind) ||
@@ -2368,6 +2371,65 @@ void PresentationEcsWorld::step_presentation(float dt_sec) {
                     (shader_morph_.target_uniforms.grade_warmth -
                      shader_morph_.start_uniforms.grade_warmth) * t,
                 -1.0f, 1.0f);
+        }
+    }
+
+    // 5d. Advance fixed-step 60Hz environment lighting / ambient light-rig morph (0 heap allocs).
+    if (env_morph_.active) {
+        constexpr float kFixedStep60HzSec = 1.0f / 60.0f;
+        constexpr float kTickEps = 1e-5f;
+        env_morph_.tick_accum_sec += dt_sec;
+        while (env_morph_.active &&
+               (env_morph_.tick_accum_sec + kTickEps) >= kFixedStep60HzSec) {
+            env_morph_.tick_accum_sec =
+                std::max(0.0f, env_morph_.tick_accum_sec - kFixedStep60HzSec);
+            if (env_morph_.tick_accum_sec < 1e-6f) {
+                env_morph_.tick_accum_sec = 0.0f;
+            }
+            if (env_morph_.morph_frames_remaining <= 1u ||
+                env_morph_.morph_frames_total == 0u) {
+                env_morph_.morph_frames_remaining = 0u;
+                environment_lights_.upsert(kEnvironmentEntityId, env_morph_.target_env);
+                if (env_morph_.has_target_rig) {
+                    active_ambient_rig_ = env_morph_.target_rig;
+                    start_ambient_rig_ = env_morph_.target_rig;
+                    target_ambient_rig_ = env_morph_.target_rig;
+                }
+                env_morph_.active = false;
+                env_morph_.tick_accum_sec = 0.0f;
+                break;
+            }
+            --env_morph_.morph_frames_remaining;
+            const std::uint32_t completed =
+                static_cast<std::uint32_t>(env_morph_.morph_frames_total) -
+                static_cast<std::uint32_t>(env_morph_.morph_frames_remaining);
+            const float t = static_cast<float>(completed) /
+                            static_cast<float>(env_morph_.morph_frames_total);
+            auto lerp_env = [t](float a, float b) noexcept {
+                return a + (b - a) * t;
+            };
+            EnvironmentLightingState cur{};
+            cur.ambient_r = lerp_env(env_morph_.start_env.ambient_r, env_morph_.target_env.ambient_r);
+            cur.ambient_g = lerp_env(env_morph_.start_env.ambient_g, env_morph_.target_env.ambient_g);
+            cur.ambient_b = lerp_env(env_morph_.start_env.ambient_b, env_morph_.target_env.ambient_b);
+            cur.ambient_intensity = lerp_env(
+                env_morph_.start_env.ambient_intensity, env_morph_.target_env.ambient_intensity);
+            cur.flash_alpha = lerp_env(env_morph_.start_env.flash_alpha, env_morph_.target_env.flash_alpha);
+            cur.flash_r = lerp_env(env_morph_.start_env.flash_r, env_morph_.target_env.flash_r);
+            cur.flash_g = lerp_env(env_morph_.start_env.flash_g, env_morph_.target_env.flash_g);
+            cur.flash_b = lerp_env(env_morph_.start_env.flash_b, env_morph_.target_env.flash_b);
+            cur.vignette_boost = lerp_env(
+                env_morph_.start_env.vignette_boost, env_morph_.target_env.vignette_boost);
+            cur.desaturate = lerp_env(env_morph_.start_env.desaturate, env_morph_.target_env.desaturate);
+            cur.chromatic_pulse = lerp_env(
+                env_morph_.start_env.chromatic_pulse, env_morph_.target_env.chromatic_pulse);
+            cur.contrast_boost = lerp_env(
+                env_morph_.start_env.contrast_boost, env_morph_.target_env.contrast_boost);
+            environment_lights_.upsert(kEnvironmentEntityId, cur);
+            if (env_morph_.has_target_rig) {
+                active_ambient_rig_ = interpolate_ambient_light_rig(
+                    env_morph_.start_rig, env_morph_.target_rig, t);
+            }
         }
     }
 
@@ -3028,6 +3090,7 @@ std::uint64_t compute_fx_scene_digest_from_fields(
     std::string_view custom_shader_id,
     std::uint64_t custom_shader_hash,
     const CameraDirectorOverride& camera_override,
+    AmbientLightRigPresetId ambient_rig_id,
     std::uint32_t active_spot_count,
     std::uint64_t spot_xor_mix,
     std::uint64_t spot_sum_mix) noexcept {
@@ -3066,6 +3129,7 @@ std::uint64_t compute_fx_scene_digest_from_fields(
     fnv1a_q1000(h, camera_override.active ? camera_override.pan_y : 0.0f);
 
     // Order-independent active SpotLight2D digest
+    fnv1a_byte(h, static_cast<std::uint8_t>(ambient_rig_id));
     fnv1a_u32(h, active_spot_count);
     fnv1a_u64(h, spot_xor_mix);
     fnv1a_u64(h, spot_sum_mix);
@@ -3144,9 +3208,86 @@ std::uint64_t PresentationEcsWorld::baseline_fx_scene_digest() noexcept {
         {},
         0u,
         CameraDirectorOverride{},
+        AmbientLightRigPresetId::daylight,
         0u,
         0u,
         0u);
+}
+
+void PresentationEcsWorld::set_ambient_light_rig(
+    AmbientLightRigPresetId id,
+    bool allow_rebirth_fx,
+    bool apply_environment) noexcept {
+    if (!allow_rebirth_fx) {
+        return;
+    }
+    weather_cross_fade_.active = false;
+    env_morph_ = EnvironmentLightingMorphState{};
+    active_ambient_rig_ = make_ambient_light_rig_preset(id);
+    start_ambient_rig_ = active_ambient_rig_;
+    target_ambient_rig_ = active_ambient_rig_;
+    if (apply_environment) {
+        EnvironmentLightingState env = active_environment_lighting();
+        env.ambient_r = active_ambient_rig_.ambient_r;
+        env.ambient_g = active_ambient_rig_.ambient_g;
+        env.ambient_b = active_ambient_rig_.ambient_b;
+        env.ambient_intensity = active_ambient_rig_.ambient_intensity;
+        env.desaturate = active_ambient_rig_.desaturate;
+        env.vignette_boost = active_ambient_rig_.vignette_boost;
+        environment_lights_.upsert(kEnvironmentEntityId, env);
+    }
+}
+
+void PresentationEcsWorld::apply_environment_lighting(
+    const EnvironmentLightingState& env,
+    bool has_ambient_rig,
+    AmbientLightRigPresetId rig_id,
+    std::uint32_t morph_frames,
+    bool allow_rebirth_fx) noexcept {
+    if (!allow_rebirth_fx) {
+        return;
+    }
+    auto sanitize = [](float v, float lo, float hi, float def_v) noexcept {
+        return std::isfinite(v) ? std::clamp(v, lo, hi) : def_v;
+    };
+    EnvironmentLightingState clean{};
+    clean.ambient_r = sanitize(env.ambient_r, 0.0f, 4.0f, 1.0f);
+    clean.ambient_g = sanitize(env.ambient_g, 0.0f, 4.0f, 1.0f);
+    clean.ambient_b = sanitize(env.ambient_b, 0.0f, 4.0f, 1.0f);
+    clean.ambient_intensity = sanitize(env.ambient_intensity, 0.0f, 4.0f, 1.0f);
+    clean.flash_alpha = sanitize(env.flash_alpha, 0.0f, 1.0f, 0.0f);
+    clean.flash_r = sanitize(env.flash_r, 0.0f, 1.0f, 1.0f);
+    clean.flash_g = sanitize(env.flash_g, 0.0f, 1.0f, 1.0f);
+    clean.flash_b = sanitize(env.flash_b, 0.0f, 1.0f, 1.0f);
+    clean.vignette_boost = sanitize(env.vignette_boost, 0.0f, 1.0f, 0.0f);
+    clean.desaturate = sanitize(env.desaturate, 0.0f, 1.0f, 0.0f);
+    clean.chromatic_pulse = sanitize(env.chromatic_pulse, 0.0f, 1.0f, 0.0f);
+    clean.contrast_boost = sanitize(env.contrast_boost, 0.0f, 1.0f, 0.0f);
+
+    weather_cross_fade_.active = false;
+    const std::uint32_t clamped_frames = std::min(morph_frames, kMaxShaderUniformMorphFrames);
+    if (clamped_frames == 0u) {
+        env_morph_ = EnvironmentLightingMorphState{};
+        environment_lights_.upsert(kEnvironmentEntityId, clean);
+        if (has_ambient_rig) {
+            active_ambient_rig_ = make_ambient_light_rig_preset(rig_id);
+            start_ambient_rig_ = active_ambient_rig_;
+            target_ambient_rig_ = active_ambient_rig_;
+        }
+        return;
+    }
+
+    env_morph_.active = true;
+    env_morph_.has_target_rig = has_ambient_rig;
+    env_morph_.morph_frames_total = static_cast<std::uint16_t>(clamped_frames);
+    env_morph_.morph_frames_remaining = static_cast<std::uint16_t>(clamped_frames);
+    env_morph_.start_env = active_environment_lighting();
+    env_morph_.target_env = clean;
+    env_morph_.start_rig = active_ambient_rig_;
+    env_morph_.target_rig = has_ambient_rig
+        ? make_ambient_light_rig_preset(rig_id)
+        : active_ambient_rig_;
+    env_morph_.tick_accum_sec = 0.0f;
 }
 
 std::uint64_t PresentationEcsWorld::compute_fx_scene_digest(
@@ -3196,6 +3337,7 @@ std::uint64_t PresentationEcsWorld::compute_fx_scene_digest(
         custom_shader_id,
         custom_shader_hash,
         camera_override_,
+        active_ambient_rig_.id,
         active_spot_count,
         spot_xor_mix,
         spot_sum_mix);

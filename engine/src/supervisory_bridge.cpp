@@ -2306,8 +2306,14 @@ void apply_boss_scene_summary_to_ecs(
     if (summary.has_weather) {
         (void)ecs.apply_weather_effect(summary.weather_kind, summary.weather_intensity, true);
     }
+    if (summary.has_ambient_rig &&
+        (!summary.has_weather ||
+         summary.ambient_rig_id != ambient_light_rig_for_weather(summary.weather_kind) ||
+         summary.has_environment)) {
+        ecs.set_ambient_light_rig(summary.ambient_rig_id, true, !summary.has_environment);
+    }
     if (summary.has_environment) {
-        if (!summary.has_weather) {
+        if (!summary.has_weather && !summary.has_ambient_rig) {
             ecs.cancel_weather_cross_fade();
         }
         ecs.environment_lights().upsert(kEnvironmentEntityId, summary.environment);
@@ -2316,7 +2322,7 @@ void apply_boss_scene_summary_to_ecs(
         ecs.set_render_layers(summary.render_layers, true);
     }
     if (summary.has_shader_uniforms) {
-        ecs.set_shader_tuning(summary.shader_uniforms, true);
+        ecs.set_shader_tuning(summary.shader_uniforms, true, summary.shader_morph_frames);
     }
     if (summary.has_camera_director) {
         if (summary.camera_director_active) {
@@ -2442,6 +2448,7 @@ std::string handle_diff_fx_scene_rpc(
         cand_ecs->set_particle_emitter_profiles(live_ecs.particle_emitter_profiles(), true);
         cand_ecs->set_render_layers(live_ecs.render_layers(), true);
         cand_ecs->set_shader_tuning(live_ecs.shader_tuning(), true);
+        cand_ecs->set_ambient_light_rig(live_ecs.ambient_light_rig().id, true, false);
         const CameraDirectorOverride& cam = live_ecs.camera_override();
         if (cam.active) {
             cand_ecs->set_camera_override(cam.zoom, cam.pan_x, cam.pan_y, true);
@@ -2567,6 +2574,33 @@ std::string handle_diff_fx_scene_rpc(
     const bool l_changed = lights_differ(live_ecs, *cand_ecs);
     const bool sched_changed = lighting_schedules_differ(
         live_ecs.lighting_schedule(), cand_ecs->lighting_schedule());
+    const AmbientLightRigPreset& lr = live_ecs.ambient_light_rig();
+    const AmbientLightRigPreset& cr = cand_ecs->ambient_light_rig();
+    const bool ambient_rig_changed =
+        (lr.id != cr.id) ||
+        (lr.floodlight_count != cr.floodlight_count) ||
+        float_differs(lr.ambient_r, cr.ambient_r) ||
+        float_differs(lr.ambient_g, cr.ambient_g) ||
+        float_differs(lr.ambient_b, cr.ambient_b) ||
+        float_differs(lr.ambient_intensity, cr.ambient_intensity) ||
+        float_differs(lr.floodlight_scalar, cr.floodlight_scalar) ||
+        float_differs(lr.desaturate, cr.desaturate) ||
+        float_differs(lr.vignette_boost, cr.vignette_boost);
+    const ShaderUniformMorphSummary lsm = live_ecs.shader_morph_summary();
+    const ShaderUniformMorphSummary csm = payload->summary.has_shader_morph
+        ? payload->summary.shader_morph
+        : ((payload->summary.shader_morph_frames > 0u)
+               ? ShaderUniformMorphSummary{
+                     true,
+                     static_cast<std::uint16_t>(payload->summary.shader_morph_frames),
+                     static_cast<std::uint16_t>(payload->summary.shader_morph_frames),
+                     0.0f}
+               : ShaderUniformMorphSummary{});
+    const bool shader_morph_changed =
+        (lsm.active != csm.active) ||
+        (lsm.remaining_frames != csm.remaining_frames) ||
+        (lsm.total_frames != csm.total_frames) ||
+        float_differs(lsm.progress_pct, csm.progress_pct);
     const bool digest_match = (live_digest_val == cand_digest_val);
 
     if (id_val == nullptr) {
@@ -2588,6 +2622,8 @@ std::string handle_diff_fx_scene_rpc(
     res += ",\"render_layers_changed\":" + std::string(render_layers_changed ? "true" : "false");
     res += ",\"lighting_schedule_changed\":" + std::string(sched_changed ? "true" : "false");
     res += ",\"environment_changed\":" + std::string(environment_changed ? "true" : "false");
+    res += ",\"ambient_rig_changed\":" + std::string(ambient_rig_changed ? "true" : "false");
+    res += ",\"shader_morph_changed\":" + std::string(shader_morph_changed ? "true" : "false");
     res += ",\"candidate_rules_count\":" + std::to_string(payload->rule_count);
     res += ",\"candidate_emitters_count\":" + std::to_string(payload->particle_emitters.count);
     res += ",\"candidate_zones_count\":" + std::to_string(payload->pitch_zones.count);
@@ -2691,7 +2727,12 @@ bool apply_supervisory_command(
             return false;
         case SupervisoryCommandKind::set_environment_lighting:
             ecs.cancel_weather_cross_fade();
-            ecs.environment_lights().upsert(kEnvironmentEntityId, cmd.lighting);
+            ecs.apply_environment_lighting(
+                cmd.lighting,
+                cmd.has_ambient_rig,
+                cmd.ambient_rig_id,
+                cmd.lighting_morph_frames,
+                true);
             return true;
         case SupervisoryCommandKind::spawn_point_light:
             ecs.transforms().upsert(cmd.point_light.entity_id, Transform2D{
@@ -3536,12 +3577,26 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
                           : 0u)
                 : PresentationEcsWorld::baseline_fx_scene_digest();
         format_fx_scene_digest_hex(digest_val, digest_hex);
+        const AmbientLightRigPreset exp_rig =
+            (!original_rules_locked && external_ecs_ != nullptr)
+                ? external_ecs_->ambient_light_rig()
+                : (original_rules_locked
+                       ? make_ambient_light_rig_preset(AmbientLightRigPresetId::daylight)
+                       : latest_telemetry.ambient_rig);
+        const ShaderUniformMorphSummary exp_morph =
+            (!original_rules_locked && external_ecs_ != nullptr)
+                ? external_ecs_->shader_morph_summary()
+                : (original_rules_locked
+                       ? ShaderUniformMorphSummary{}
+                       : latest_telemetry.shader_morph);
         std::string res = "{\"schema_version\":1,\"dispatcher_attached\":";
         res += (external_boss_dispatcher_ != nullptr ? "true" : "false");
         res += ",\"ecs_attached\":";
         res += (external_ecs_ != nullptr ? "true" : "false");
         res += ",\"fx_scene_digest\":";
         res += json_escape(std::string_view(digest_hex.data()));
+        res += ",\"ambient_rig\":" + serialize_ambient_light_rig_preset(exp_rig, original_rules_locked);
+        res += ",\"shader_morph\":" + serialize_shader_morph_summary(exp_morph, original_rules_locked);
         res += ",\"json\":";
         res += json_escape(exported);
         res += "}";
@@ -3728,7 +3783,55 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             ++bridge_dry_run_rejected_count_;
             return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "set_environment_lighting dry_run must be a boolean");
         }
+        auto fail_env = [&](const std::string& msg) {
+            if (dry_run || params->find("dry_run") != nullptr) {
+                ++bridge_dry_run_rejected_count_;
+            }
+            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, msg);
+        };
+        for (const auto& kv : params->object_value) {
+            if (kv.first != "dry_run" &&
+                kv.first != "ambient_rig" &&
+                kv.first != "morph_frames" &&
+                kv.first != "ambient_r" &&
+                kv.first != "ambient_g" &&
+                kv.first != "ambient_b" &&
+                kv.first != "ambient_intensity" &&
+                kv.first != "flash_alpha" &&
+                kv.first != "flash_r" &&
+                kv.first != "flash_g" &&
+                kv.first != "flash_b" &&
+                kv.first != "vignette_boost" &&
+                kv.first != "desaturate" &&
+                kv.first != "chromatic_pulse" &&
+                kv.first != "contrast_boost") {
+                return fail_env("Unknown set_environment_lighting parameter: " + kv.first);
+            }
+        }
+        bool has_ambient_rig = false;
+        AmbientLightRigPresetId rig_id = AmbientLightRigPresetId::daylight;
         EnvironmentLightingState env{};
+        if (const ClassicJsonValue* rig_val = params->find("ambient_rig")) {
+            if (rig_val->type != ClassicJsonType::string ||
+                !parse_ambient_light_rig_preset(rig_val->string_value, rig_id)) {
+                return fail_env(
+                    "Invalid set_environment_lighting ambient_rig (expected daylight|floodlight_night|sunset_amber|overcast_fog)");
+            }
+            has_ambient_rig = true;
+            const AmbientLightRigPreset preset = make_ambient_light_rig_preset(rig_id);
+            env.ambient_r = preset.ambient_r;
+            env.ambient_g = preset.ambient_g;
+            env.ambient_b = preset.ambient_b;
+            env.ambient_intensity = preset.ambient_intensity;
+            env.desaturate = preset.desaturate;
+            env.vignette_boost = preset.vignette_boost;
+        }
+        std::uint64_t morph_frames_u64 = 0u;
+        if (!read_u64_opt(*params, "morph_frames", 0u, kMaxShaderUniformMorphFrames, morph_frames_u64)) {
+            return fail_env(
+                "Invalid set_environment_lighting morph_frames (expected integer in 0..300)");
+        }
+        const std::uint32_t morph_frames = static_cast<std::uint32_t>(morph_frames_u64);
         if (!read_float_opt(*params, "ambient_r", 0.0f, 4.0f, env.ambient_r) ||
             !read_float_opt(*params, "ambient_g", 0.0f, 4.0f, env.ambient_g) ||
             !read_float_opt(*params, "ambient_b", 0.0f, 4.0f, env.ambient_b) ||
@@ -3741,22 +3844,41 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             !read_float_opt(*params, "desaturate", 0.0f, 1.0f, env.desaturate) ||
             !read_float_opt(*params, "chromatic_pulse", 0.0f, 1.0f, env.chromatic_pulse) ||
             !read_float_opt(*params, "contrast_boost", 0.0f, 1.0f, env.contrast_boost)) {
-            if (dry_run || params->find("dry_run") != nullptr) {
-                ++bridge_dry_run_rejected_count_;
-            }
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "Invalid EnvironmentLightingState parameters");
+            return fail_env("Invalid EnvironmentLightingState parameters");
         }
         if (dry_run) {
             ++bridge_dry_run_passed_count_;
-            return id_val != nullptr
-                ? make_jsonrpc_result(id_val, "{\"ok\":true,\"accepted\":false,\"dry_run\":true}")
-                : std::string{};
+            if (id_val == nullptr) {
+                return std::string{};
+            }
+            std::string res = "{\"ok\":true,\"accepted\":false,\"dry_run\":true";
+            if (has_ambient_rig) {
+                res += ",\"ambient_rig\":" + json_escape(ambient_light_rig_preset_name(rig_id));
+            }
+            res += ",\"morph_frames\":" + std::to_string(morph_frames);
+            res += "}";
+            return make_jsonrpc_result(id_val, res);
+        }
+        if (has_ambient_rig && morph_frames == 0u) {
+            latest_telemetry.ambient_rig = make_ambient_light_rig_preset(rig_id);
         }
         SupervisoryCommand cmd;
         cmd.kind = SupervisoryCommandKind::set_environment_lighting;
         cmd.lighting = env;
+        cmd.has_ambient_rig = has_ambient_rig;
+        cmd.ambient_rig_id = rig_id;
+        cmd.lighting_morph_frames = morph_frames;
         pending_commands.push_back(std::move(cmd));
-        return id_val != nullptr ? make_jsonrpc_result(id_val, "{\"accepted\":true}") : std::string{};
+        if (id_val == nullptr) {
+            return std::string{};
+        }
+        std::string res = "{\"accepted\":true";
+        if (has_ambient_rig) {
+            res += ",\"ambient_rig\":" + json_escape(ambient_light_rig_preset_name(rig_id));
+        }
+        res += ",\"morph_frames\":" + std::to_string(morph_frames);
+        res += "}";
+        return make_jsonrpc_result(id_val, res);
     }
 
     if (method == "spawn_point_light") {

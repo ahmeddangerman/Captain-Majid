@@ -290,6 +290,9 @@ struct SupervisoryCommand {
     RenderLayerMask render_layers{};
     ShaderUniformTuning shader_tuning{};
     std::uint32_t shader_morph_frames = 0u;
+    bool has_ambient_rig = false;
+    AmbientLightRigPresetId ambient_rig_id = AmbientLightRigPresetId::daylight;
+    std::uint32_t lighting_morph_frames = 0u;
 };
 
 // Applies validated BossEventPackSceneSummary overrides (weather, environment,
