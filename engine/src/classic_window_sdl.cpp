@@ -2389,25 +2389,22 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         }
     } else if(match.sprite_renderer) {
         fill(renderer,pitch.x,pitch.y,pitch.w,pitch.h,grass);
-        const ClassicViewportSpec spec{
-            width>1000 ? ClassicViewportAspect::aspect_16_9 : ClassicViewportAspect::aspect_4_3,
-            match.camera_mode,2,rtl,false,true
-        };
+        const ClassicViewportAspect aspect=width>1000 ? ClassicViewportAspect::aspect_16_9 : ClassicViewportAspect::aspect_4_3;
         const bool exact_cam=match.extras.render_check_active() ||
             match.extras.difficulty().id==agy::DifficultyProfileId::original;
-        const std::uint16_t follow_x_8_8=step_classic_follow_camera_x_8_8(
-            match.smoothed_follow_x_8_8,match.has_smoothed_follow_x,state,exact_cam);
-        const auto vp=ClassicPitchViewport::create(spec,follow_x_8_8);
-        if(match.sprite_surface.empty() || match.sprite_surface.width!=vp.canvas_width ||
-           match.sprite_surface.height!=vp.canvas_height || match.sprite_surface.format!=ClassicPixelFormat::bgra8888) {
-            match.sprite_surface=match.sprite_renderer->create_surface_for_viewport(
-                spec,ClassicPixelFormat::bgra8888);
-        }
         try {
-            const std::uint8_t stage=session.experience ? session.experience->opponent_stage : std::uint8_t{0};
-            const std::uint8_t away_id=static_cast<std::uint8_t>((static_cast<unsigned>(stage)+3u)%classic_team_kit_count);
-            match.sprite_renderer->set_team_kits(0u,away_id,away_id==0u);
-            match.sprite_renderer->render_match_frame(match.sprite_surface,state,spec,match.sprite_anim_tick,follow_x_8_8);
+            (void)render_classic_host_sprite_surface(
+                *match.sprite_renderer,
+                match.sprite_surface,
+                state,
+                aspect,
+                match.camera_mode,
+                rtl,
+                exact_cam,
+                match.sprite_anim_tick,
+                match.smoothed_follow_x_8_8,
+                match.has_smoothed_follow_x,
+                ClassicPixelFormat::bgra8888);
             if(auto* tex=cache.ensure_sprite_texture(renderer,match.sprite_surface.width,match.sprite_surface.height)) {
                 SDL_UpdateTexture(tex,nullptr,match.sprite_surface.data(),match.sprite_surface.stride);
                 const SDL_Rect base_dst{pitch.x+1,pitch.y+1,pitch.w-2,pitch.h-2};
@@ -5837,16 +5834,14 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
     }
     if(match.debug_overlay) {
         const auto ball=match_ball_view(state);
-        const auto stg=session.experience ? session.experience->opponent_stage : std::uint8_t{0};
-        const std::string dbg="DBG | Ph="+std::to_string(static_cast<unsigned>(session.phase))+
-            " Seq="+std::to_string(state.last_sequence)+
-            " Clk="+std::to_string(session.current.clock.remaining)+
-            " Ball=("+std::to_string(ball.x)+","+std::to_string(ball.y)+")"+
-            " Own="+std::to_string(field.ball_owner)+
-            " Stg="+std::to_string(stg)+
-            " Shd="+match.extras.shader().name+
-            (match.mod_manager.has_mod() ? " Mod="+match.mod_manager.manifest().pack_id : "");
-        const std::wstring wdbg(dbg.begin(),dbg.end());
+        const std::wstring mod_id=match.mod_manager.has_mod()
+            ? classic_story_utf8_to_wide(match.mod_manager.manifest().pack_id)
+            : std::wstring{};
+        const std::wstring wdbg=build_classic_debug_overlay_primary_line(
+            state,
+            match.extras.shader_label(ClassicLanguage::english),
+            match.extras.difficulty_badge(ClassicLanguage::english),
+            mod_id);
         const std::uint16_t cam_focus_x=match.has_smoothed_follow_x
             ? match.smoothed_follow_x_8_8
             : static_cast<std::uint16_t>(static_cast<std::uint16_t>(ball.x)<<8u);
@@ -8985,7 +8980,8 @@ int play(const Options& options,Match& match) {
                           match.sprite_pack_path) {
                     (void)reload_classic_sdl_sprite_pack(match);
                 } else if(scancode==SDL_SCANCODE_F9 && match.extras.has_save_directory()) {
-                    (void)match.extras.quick_load_slot(0u,match.state,match.identity,match.language);
+                    const std::wstring qmsg=match.extras.quick_load_slot(0u,match.state,match.identity,match.language);
+                    if(!qmsg.empty())match.extras.trigger_action_toast(ClassicEventToastKind::quick_saved,qmsg);
                     sync_telemetry_on_load(match);
                 } else if(match.extras.settings_card().active()) {
                     auto& scard=match.extras.mutable_settings_card();

@@ -4992,6 +4992,136 @@ void check_sprint13_wave_d_error_recovery_clip_validation_gl33(
     }
     fs::remove_all(tmp_dir,ec);
 }
+
+void check_sprint14_wave_a_host_sprite_parity_and_hud_gl33(
+    SDL_Renderer* renderer,SDL_Surface* /*surface*/,const Options& options) {
+    const fs::path tmp_dir=fs::temp_directory_path()/"cmj_sdl_sprint14_wave_a";
+    std::error_code ec;
+    fs::remove_all(tmp_dir,ec);
+    fs::create_directories(tmp_dir,ec);
+
+    std::vector<std::uint8_t> rgba_raw(16u*4u*4u,0u);
+    for(int y=0;y<4;++y) {
+        for(int x=0;x<16;++x) {
+            const std::size_t off=(static_cast<std::size_t>(y)*16u+static_cast<std::size_t>(x))*4u;
+            if(x<4) {
+                rgba_raw[off+0]=0x4Cu; rgba_raw[off+1]=0x9Du; rgba_raw[off+2]=0xE3u; rgba_raw[off+3]=0xFFu;
+            } else if(x<8) {
+                rgba_raw[off+0]=240u; rgba_raw[off+1]=200u; rgba_raw[off+2]=40u; rgba_raw[off+3]=255u;
+            } else if(x<12) {
+                rgba_raw[off+0]=40u; rgba_raw[off+1]=220u; rgba_raw[off+2]=120u; rgba_raw[off+3]=255u;
+            } else {
+                rgba_raw[off+0]=230u; rgba_raw[off+1]=60u; rgba_raw[off+2]=210u; rgba_raw[off+3]=255u;
+            }
+        }
+    }
+    {
+        std::ofstream raw_out(tmp_dir/"s14.raw",std::ios::binary);
+        raw_out.write(reinterpret_cast<const char*>(rgba_raw.data()),static_cast<std::streamsize>(rgba_raw.size()));
+    }
+    const fs::path manifest_path=tmp_dir/"manifest.json";
+    {
+        std::ofstream out(manifest_path,std::ios::binary|std::ios::trunc);
+        out<<R"({
+            "format_version":1,
+            "pack_name":"Sprint14HostParity",
+            "sheets":{"main":{"image":"s14.raw","format":"raw_rgba","width":16,"height":4}},
+            "sprites":{
+                "d0":{"sheet":"main","x":0,"y":0,"w":4,"h":4,"palette_swap":true},
+                "d1":{"sheet":"main","x":4,"y":0,"w":4,"h":4,"palette_swap":false},
+                "r0":{"sheet":"main","x":0,"y":0,"w":4,"h":4,"palette_swap":true},
+                "r1":{"sheet":"main","x":8,"y":0,"w":4,"h":4,"palette_swap":false},
+                "r2":{"sheet":"main","x":12,"y":0,"w":4,"h":4,"palette_swap":false},
+                "pf0":{"sheet":"main","x":4,"y":0,"w":4,"h":4,"palette_swap":false},
+                "pf1":{"sheet":"main","x":8,"y":0,"w":4,"h":4,"palette_swap":false},
+                "as0":{"sheet":"main","x":8,"y":0,"w":4,"h":4,"palette_swap":false},
+                "as1":{"sheet":"main","x":12,"y":0,"w":4,"h":4,"palette_swap":false}
+            },
+            "team_kits":[{"team_id":0,"away_kit":false,"jersey_primary":[230,50,40]}],
+            "actor_kits":[{"actor_id":10,"jersey_primary":"#20E8B0"}],
+            "animations":{
+                "dribble":{"frames":["d0","d1"],"frame_duration_ms":16,"loop":true},
+                "run":{"frames":["r0","r1","r2"],"frame_duration_ms":16,"loop":true,"ping_pong":true},
+                "portrait_actor_10_fire":{"frames":["pf0","pf1"],"frame_duration_ms":64,"loop":true},
+                "action_shot":{"frames":["as0","as1"],"frame_duration_ms":64,"loop":true}
+            }
+        })";
+    }
+
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=options;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        gl_opts.sprite_pack=manifest_path;
+        gl_opts.camera_mode=ClassicCameraMode::follow_ball;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+
+        gm->state.session.current.field.ball_owner=10u;
+        gm->state.session.current.field.ball_x=136u;
+        gm->state.session.current.field.ball_y=128u;
+        gm->state.session.current.field.motion[field_motion_index(9)].x=static_cast<std::uint16_t>(108u<<8u);
+        gm->state.session.current.field.motion[field_motion_index(9)].y=static_cast<std::uint16_t>(128u<<8u);
+        gm->state.session.current.field.motion[field_motion_index(10)].x=static_cast<std::uint16_t>(148u<<8u);
+        gm->state.session.current.field.motion[field_motion_index(10)].y=static_cast<std::uint16_t>(128u<<8u);
+
+        // Verify Win32 vs SDL2 host software sprite surface parity across t=0..3!
+        ClassicSpritePackRenderer win32_renderer;
+        win32_renderer.load_manifest_file(manifest_path);
+        ClassicRgbaSurface win32_surf;
+        std::uint16_t win32_cam_x=static_cast<std::uint16_t>(128u<<8u);
+        bool win32_has_cam=false;
+
+        ClassicRgbaSurface sdl_surf;
+        std::uint16_t sdl_cam_x=static_cast<std::uint16_t>(128u<<8u);
+        bool sdl_has_cam=false;
+
+        for(std::uint8_t t=0u;t<4u;++t) {
+            (void)render_classic_host_sprite_surface(
+                win32_renderer,win32_surf,gm->state,ClassicViewportAspect::aspect_4_3,
+                ClassicCameraMode::follow_ball,false,false,t,win32_cam_x,win32_has_cam,ClassicPixelFormat::bgra8888);
+            (void)render_classic_host_sprite_surface(
+                *gm->sprite_renderer,sdl_surf,gm->state,ClassicViewportAspect::aspect_4_3,
+                ClassicCameraMode::follow_ball,false,false,t,sdl_cam_x,sdl_has_cam,ClassicPixelFormat::bgra8888);
+            require(win32_surf.pixels==sdl_surf.pixels && win32_cam_x==sdl_cam_x,
+                    "Sprint 14 Wave A Win32 vs SDL2 sprite surface mismatch");
+        }
+
+        const ClassicViewportSpec sc_spec{ClassicViewportAspect::aspect_4_3,ClassicCameraMode::fit_pitch,2,false,false,true};
+        const auto sc=run_classic_sprite_pack_self_check(*gm->sprite_renderer,gm->state,sc_spec,10u,"fire","shot",64u);
+        require(sc.frames_progressed && sc.bgra_rgba_roundtrip_exact && sc.portrait_progressed && sc.action_card_progressed,
+                "Sprint 14 Wave A headless sprite-pack self-check failed");
+
+        // Verify unified primary + suffix HUD lines & trilingual F9/Shift+F9 toast formatting
+        const std::wstring dbg1=build_classic_debug_overlay_primary_line(
+            gm->state,
+            gm->extras.shader_label(ClassicLanguage::english),
+            gm->extras.difficulty_badge(ClassicLanguage::english));
+        const std::wstring dbg2=build_classic_debug_foundation_suffix(
+            gm->foundation,&*gm->sprite_renderer,&gm->audio_mixer,gm->camera_mode,sdl_cam_x);
+        require(dbg1.find(L"DBG | Ph=")!=std::wstring::npos &&
+                dbg1.find(L"Shd=")!=std::wstring::npos &&
+                dbg1.find(L"Diff=")!=std::wstring::npos &&
+                dbg2.find(L"Spr=9/4")!=std::wstring::npos &&
+                dbg2.find(L"Cam=Flw@")!=std::wstring::npos,
+                "Sprint 14 Wave A unified debug HUD lines missing expected tokens");
+
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 14 Wave A GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave A Sprint 14 Sprite-Pack Determinism & Host HUD Parity active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 14 Wave A shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+    fs::remove_all(tmp_dir,ec);
+}
 }
 
 int main(int argc,char** argv) {
@@ -5116,6 +5246,7 @@ int main(int argc,char** argv) {
         check_sprint13_wave_b_kit_overrides_and_diagnostic_hud_gl33(renderer.get(),surface.get(),options);
         check_sprint13_wave_c_ping_pong_depth_and_cam_telemetry_gl33(renderer.get(),surface.get(),options);
         check_sprint13_wave_d_error_recovery_clip_validation_gl33(renderer.get(),surface.get(),options);
+        check_sprint14_wave_a_host_sprite_parity_and_hud_gl33(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

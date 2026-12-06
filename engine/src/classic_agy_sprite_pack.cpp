@@ -4197,4 +4197,84 @@ void ClassicSpritePackRenderer::render_match_frame(
     }
 }
 
+namespace {
+
+std::uint64_t fnv1a_64_bytes(const std::vector<std::uint8_t>& bytes) noexcept {
+    std::uint64_t h = 14695981039346656037ull;
+    for (const std::uint8_t b : bytes) {
+        h ^= static_cast<std::uint64_t>(b);
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+} // namespace
+
+void prepare_and_render_classic_sprite_surface(
+    const ClassicSpritePackRenderer& renderer,
+    ClassicRgbaSurface& surface,
+    const MatchRuntimeState& state,
+    const ClassicViewportSpec& spec,
+    std::uint8_t anim_tick,
+    std::optional<std::uint16_t> focus_x_override,
+    ClassicPixelFormat format) {
+    const ClassicPitchViewport vp = ClassicPitchViewport::create(
+        spec,
+        focus_x_override.value_or(static_cast<std::uint16_t>(128u << 8u)));
+    if (surface.empty() || surface.width != vp.canvas_width ||
+        surface.height != vp.canvas_height || surface.format != format) {
+        surface = renderer.create_surface_for_viewport(spec, format);
+    }
+    renderer.render_match_frame(surface, state, spec, anim_tick, focus_x_override);
+}
+
+ClassicSpritePackParitySelfCheckReport run_classic_sprite_pack_self_check(
+    const ClassicSpritePackRenderer& renderer,
+    const MatchRuntimeState& state,
+    const ClassicViewportSpec& spec,
+    std::uint8_t portrait_actor_id,
+    std::string_view portrait_expr,
+    std::string_view action_key,
+    std::uint64_t clip_step_ms) {
+    ClassicSpritePackParitySelfCheckReport rep{};
+    rep.bgra_rgba_roundtrip_exact = true;
+    ClassicRgbaSurface rgba_surf;
+    ClassicRgbaSurface bgra_surf;
+
+    for (std::uint8_t t = 0u; t < 4u; ++t) {
+        prepare_and_render_classic_sprite_surface(
+            renderer, rgba_surf, state, spec, t, std::nullopt, ClassicPixelFormat::rgba8888);
+        prepare_and_render_classic_sprite_surface(
+            renderer, bgra_surf, state, spec, t, std::nullopt, ClassicPixelFormat::bgra8888);
+        rep.frame_hashes_rgba[t] = fnv1a_64_bytes(rgba_surf.pixels);
+        rep.frame_hashes_bgra[t] = fnv1a_64_bytes(bgra_surf.pixels);
+        if (bgra_surf.to_rgba_bytes() != rgba_surf.pixels) {
+            rep.bgra_rgba_roundtrip_exact = false;
+        }
+    }
+    rep.frames_progressed =
+        (rep.frame_hashes_rgba[0] != rep.frame_hashes_rgba[1]) ||
+        (rep.frame_hashes_rgba[1] != rep.frame_hashes_rgba[2]) ||
+        (rep.frame_hashes_rgba[2] != rep.frame_hashes_rgba[3]);
+
+    const int s = validate_scale(spec.render_scale);
+    ClassicRgbaSurface p0 = ClassicRgbaSurface::create(32 * s, 32 * s);
+    ClassicRgbaSurface p1 = ClassicRgbaSurface::create(32 * s, 32 * s);
+    renderer.draw_portrait(p0, portrait_actor_id, 0, 0, s, renderer.home_team_id(), false, false, portrait_expr, 0u);
+    renderer.draw_portrait(p1, portrait_actor_id, 0, 0, s, renderer.home_team_id(), false, false, portrait_expr, clip_step_ms);
+    rep.portrait_t0_hash = fnv1a_64_bytes(p0.pixels);
+    rep.portrait_t1_hash = fnv1a_64_bytes(p1.pixels);
+    rep.portrait_progressed = (rep.portrait_t0_hash != rep.portrait_t1_hash);
+
+    ClassicRgbaSurface a0 = ClassicRgbaSurface::create(32 * s, 32 * s);
+    ClassicRgbaSurface a1 = ClassicRgbaSurface::create(32 * s, 32 * s);
+    renderer.draw_action_card(a0, action_key, 0, 0, s, false, 0u);
+    renderer.draw_action_card(a1, action_key, 0, 0, s, false, clip_step_ms);
+    rep.action_t0_hash = fnv1a_64_bytes(a0.pixels);
+    rep.action_t1_hash = fnv1a_64_bytes(a1.pixels);
+    rep.action_card_progressed = (rep.action_t0_hash != rep.action_t1_hash);
+
+    return rep;
+}
+
 } // namespace captain

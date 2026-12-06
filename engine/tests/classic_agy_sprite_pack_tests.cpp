@@ -1596,6 +1596,76 @@ void test_sprint13_wave_d_validation_diagnostics_and_error_recovery() {
     std::filesystem::remove_all(tmp_dir, ec);
 }
 
+void test_sprint14_wave_a_deterministic_self_check_and_bgra_parity() {
+    ClassicVirtualFileMap vfiles;
+    // 16x4 RGBA sheet using template key primary (0x4C, 0x9D, 0xE3, 0xFF) + 3 distinct tiles
+    const ClassicRgbaColor key_primary{0x4C, 0x9D, 0xE3, 0xFF};
+    std::vector<ClassicRgbaColor> sheet_pixels(16u * 4u, ClassicRgbaColor{0x00, 0x00, 0x00, 0xFF});
+    for (int y = 0; y < 4; ++y) {
+        for (int x = 0; x < 4; ++x) {
+            sheet_pixels[static_cast<std::size_t>(y * 16 + (x + 0))] = key_primary;
+            sheet_pixels[static_cast<std::size_t>(y * 16 + (x + 4))] = ClassicRgbaColor{0xF0, 0xE0, 0x20, 0xFF};
+            sheet_pixels[static_cast<std::size_t>(y * 16 + (x + 8))] = ClassicRgbaColor{0x30, 0xD8, 0x70, 0xFF};
+            sheet_pixels[static_cast<std::size_t>(y * 16 + (x + 12))] = ClassicRgbaColor{0xE8, 0x40, 0xD0, 0xFF};
+        }
+    }
+    vfiles["sc.png"] = make_test_png_rgba(16, 4, sheet_pixels);
+
+    const std::string json = R"({
+        "format_version": 1,
+        "pack_name": "WaveASelfCheckPack",
+        "sheets": { "main": "sc.png" },
+        "sprites": {
+            "d0": { "sheet": "main", "x": 0, "y": 0, "w": 4, "h": 4, "palette_swap": true },
+            "d1": { "sheet": "main", "x": 4, "y": 0, "w": 4, "h": 4, "palette_swap": false },
+            "r0": { "sheet": "main", "x": 0, "y": 0, "w": 4, "h": 4, "palette_swap": true },
+            "r1": { "sheet": "main", "x": 8, "y": 0, "w": 4, "h": 4, "palette_swap": false },
+            "r2": { "sheet": "main", "x": 12, "y": 0, "w": 4, "h": 4, "palette_swap": false },
+            "pf0": { "sheet": "main", "x": 4, "y": 0, "w": 4, "h": 4, "palette_swap": false },
+            "pf1": { "sheet": "main", "x": 8, "y": 0, "w": 4, "h": 4, "palette_swap": false },
+            "as0": { "sheet": "main", "x": 8, "y": 0, "w": 4, "h": 4, "palette_swap": false },
+            "as1": { "sheet": "main", "x": 12, "y": 0, "w": 4, "h": 4, "palette_swap": false }
+        },
+        "team_kits": [
+            { "team_id": 0, "away_kit": false, "jersey_primary": [230, 50, 40] }
+        ],
+        "actor_kits": [
+            { "actor_id": 10, "jersey_primary": "#20E8B0" }
+        ],
+        "animations": {
+            "dribble": { "frames": ["d0", "d1"], "frame_duration_ms": 16, "loop": true },
+            "run": { "frames": ["r0", "r1", "r2"], "frame_duration_ms": 16, "loop": true, "ping_pong": true },
+            "portrait_actor_10_fire": { "frames": ["pf0", "pf1"], "frame_duration_ms": 64, "loop": true },
+            "action_shot": { "frames": ["as0", "as1"], "frame_duration_ms": 64, "loop": true }
+        }
+    })";
+
+    ClassicSpritePackRenderer renderer;
+    renderer.load_manifest_memory(json, vfiles);
+
+    MatchRuntimeState st{};
+    st.session.current.field.ball_owner = 10u;
+    st.session.current.field.ball_x = 128u;
+    st.session.current.field.ball_y = 128u;
+    st.session.current.field.motion[field_motion_index(9)].x = static_cast<std::uint16_t>(104u << 8u);
+    st.session.current.field.motion[field_motion_index(9)].y = static_cast<std::uint16_t>(128u << 8u);
+    st.session.current.field.motion[field_motion_index(10)].x = static_cast<std::uint16_t>(144u << 8u);
+    st.session.current.field.motion[field_motion_index(10)].y = static_cast<std::uint16_t>(128u << 8u);
+
+    const ClassicViewportSpec spec{ClassicViewportAspect::aspect_4_3, ClassicCameraMode::fit_pitch, 1, false, false, true};
+    const auto rep1 = run_classic_sprite_pack_self_check(renderer, st, spec, 10u, "fire", "shot", 64u);
+    const auto rep2 = run_classic_sprite_pack_self_check(renderer, st, spec, 10u, "fire", "shot", 64u);
+
+    REQUIRE(rep1.frames_progressed);
+    REQUIRE(rep1.bgra_rgba_roundtrip_exact);
+    REQUIRE(rep1.portrait_progressed);
+    REQUIRE(rep1.action_card_progressed);
+    REQUIRE(rep1.frame_hashes_rgba == rep2.frame_hashes_rgba);
+    REQUIRE(rep1.frame_hashes_bgra == rep2.frame_hashes_bgra);
+    REQUIRE(rep1.portrait_t0_hash == rep2.portrait_t0_hash);
+    REQUIRE(rep1.action_t1_hash == rep2.action_t1_hash);
+}
+
 } // namespace
 
 int main() {
@@ -1613,6 +1683,7 @@ int main() {
         test_sprint13_wave_b_team_and_actor_kit_overrides();
         test_sprint13_wave_c_ping_pong_shadow_hints_and_y_depth_sort();
         test_sprint13_wave_d_validation_diagnostics_and_error_recovery();
+        test_sprint14_wave_a_deterministic_self_check_and_bgra_parity();
         std::cout << "classic_agy_sprite_pack_tests: PASS (" << g_assertions_passed << " assertions)\n";
         return 0;
     } catch (const std::exception& ex) {

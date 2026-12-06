@@ -2039,30 +2039,22 @@ std::wstring classic_hud_clock_text(const MatchRuntimeState& state,ClassicLangua
 
 void render_classic_sprite_pitch(HDC dc,const App& app,const MatchRuntimeState& state,int dst_x,int dst_y,int dst_w,int dst_h,bool rtl) {
  if(!app.sprite_renderer || dst_w<=0 || dst_h<=0)return;
- auto& renderer=*app.sprite_renderer;
- const std::uint8_t stage=state.session.experience ? state.session.experience->opponent_stage : std::uint8_t{0};
- const std::uint8_t away_id=static_cast<std::uint8_t>((static_cast<unsigned>(stage)+3u)%classic_team_kit_count);
- renderer.set_team_kits(0u,away_id,away_id==0u);
-
- ClassicViewportSpec spec{};
- spec.aspect=(app.aspect && *app.aspect==MatchDisplayAspect::wide)
+ const ClassicViewportAspect aspect=(app.aspect && *app.aspect==MatchDisplayAspect::wide)
   ? ClassicViewportAspect::aspect_16_9 : ClassicViewportAspect::aspect_4_3;
- spec.camera_mode=app.camera_mode;
- spec.render_scale=2;
- spec.rtl_hud=rtl;
- spec.show_radar=false;
- spec.show_shadows=true;
-
  const bool exact_cam=app.extras.render_check_active() ||
   app.extras.difficulty().id==agy::DifficultyProfileId::original;
- const std::uint16_t follow_x_8_8=step_classic_follow_camera_x_8_8(
-  app.smoothed_follow_x_8_8,app.has_smoothed_follow_x,state,exact_cam);
- const ClassicPitchViewport vp=ClassicPitchViewport::create(spec,follow_x_8_8);
- if(app.sprite_surface.empty() || app.sprite_surface.width!=vp.canvas_width ||
-    app.sprite_surface.height!=vp.canvas_height || app.sprite_surface.format!=ClassicPixelFormat::bgra8888) {
-  app.sprite_surface=renderer.create_surface_for_viewport(spec,ClassicPixelFormat::bgra8888);
- }
- renderer.render_match_frame(app.sprite_surface,state,spec,app.sprite_anim_tick,follow_x_8_8);
+ (void)render_classic_host_sprite_surface(
+  *app.sprite_renderer,
+  app.sprite_surface,
+  state,
+  aspect,
+  app.camera_mode,
+  rtl,
+  exact_cam,
+  app.sprite_anim_tick,
+  app.smoothed_follow_x_8_8,
+  app.has_smoothed_follow_x,
+  ClassicPixelFormat::bgra8888);
 
  BITMAPINFO bmi{};
  bmi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
@@ -6964,13 +6956,12 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
  }
  if(app.debug_overlay) {
   const auto b=match_ball_view(state);
-  const auto stg=state.session.experience ? state.session.experience->opponent_stage : std::uint8_t{0};
-  const std::wstring dbg=L"DBG | Ph="+std::to_wstring(static_cast<unsigned>(state.session.phase))+
-   L" Seq="+std::to_wstring(state.last_sequence)+L" Clk="+std::to_wstring(state.session.current.clock.remaining)+
-   L" Ball=("+std::to_wstring(b.x)+L","+std::to_wstring(b.y)+L") Own="+std::to_wstring(field.ball_owner)+
-   L" Stg="+std::to_wstring(stg)+L" Shd="+app.extras.shader_label(ClassicLanguage::english)+
-   L" Diff="+app.extras.difficulty_badge(ClassicLanguage::english)+
-   (app.mod_manager.has_mod() ? L" Mod="+widen(app.mod_manager.manifest().pack_id) : L"");
+  const std::wstring mod_id=app.mod_manager.has_mod() ? widen(app.mod_manager.manifest().pack_id) : std::wstring{};
+  const std::wstring dbg=build_classic_debug_overlay_primary_line(
+   state,
+   app.extras.shader_label(ClassicLanguage::english),
+   app.extras.difficulty_badge(ClassicLanguage::english),
+   mod_id);
   const std::uint16_t cam_focus_x=app.has_smoothed_follow_x
    ? app.smoothed_follow_x_8_8
    : static_cast<std::uint16_t>(static_cast<std::uint16_t>(b.x)<<8u);
@@ -8367,6 +8358,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
   if(wparam==VK_F9 && !repeated && !app->practice && !app->practice_setup && !app->playback && !app->classic_playback &&
      app->extras.has_save_directory()) {
    app->checkpoint_message=app->extras.quick_load_slot(0u,app->state,app->identity,app->classic_language);
+   if(!app->checkpoint_message.empty())app->extras.trigger_action_toast(ClassicEventToastKind::quick_saved,app->checkpoint_message);
    app->extras.clear_goal_log();
    refresh_classic_flow(*app,app->state);
    sync_bench_slots_from_state(*app,true);

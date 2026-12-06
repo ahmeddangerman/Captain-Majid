@@ -2383,6 +2383,60 @@ inline int foundation_hd2d_tilt_deg_int(const EcsT& ecs) noexcept {
     }
 }
 
+inline std::wstring build_classic_debug_overlay_primary_line(
+    const MatchRuntimeState& state,
+    std::wstring_view shader_label,
+    std::wstring_view difficulty_badge,
+    std::wstring_view mod_pack_id = {}) {
+    const auto& session = state.session;
+    const auto& field = session.current.field;
+    const auto b = match_ball_view(state);
+    const std::uint8_t stg = session.experience ? session.experience->opponent_stage : std::uint8_t{0};
+    std::wstring out = L"DBG | Ph=" + std::to_wstring(static_cast<unsigned>(session.phase)) +
+        L" Seq=" + std::to_wstring(state.last_sequence) +
+        L" Clk=" + std::to_wstring(session.current.clock.remaining) +
+        L" Ball=(" + std::to_wstring(b.x) + L"," + std::to_wstring(b.y) +
+        L") Own=" + std::to_wstring(field.ball_owner) +
+        L" Stg=" + std::to_wstring(stg) +
+        L" Shd=" + std::wstring(shader_label) +
+        L" Diff=" + std::wstring(difficulty_badge);
+    if (!mod_pack_id.empty()) {
+        out += L" Mod=" + std::wstring(mod_pack_id);
+    }
+    return out;
+}
+
+inline ClassicPitchViewport render_classic_host_sprite_surface(
+    ClassicSpritePackRenderer& renderer,
+    ClassicRgbaSurface& surface,
+    const MatchRuntimeState& state,
+    ClassicViewportAspect aspect,
+    ClassicCameraMode camera_mode,
+    bool rtl_hud,
+    bool exact_camera,
+    std::uint8_t anim_tick,
+    std::uint16_t& smoothed_follow_x_8_8,
+    bool& has_smoothed_follow_x,
+    ClassicPixelFormat format = ClassicPixelFormat::bgra8888) {
+    const std::uint8_t stage = state.session.experience ? state.session.experience->opponent_stage : std::uint8_t{0};
+    const std::uint8_t away_id = static_cast<std::uint8_t>((static_cast<unsigned>(stage) + 3u) % classic_team_kit_count);
+    renderer.set_team_kits(0u, away_id, away_id == 0u);
+
+    ClassicViewportSpec spec{};
+    spec.aspect = aspect;
+    spec.camera_mode = camera_mode;
+    spec.render_scale = 2;
+    spec.rtl_hud = rtl_hud;
+    spec.show_radar = false;
+    spec.show_shadows = true;
+
+    const std::uint16_t follow_x_8_8 = step_classic_follow_camera_x_8_8(
+        smoothed_follow_x_8_8, has_smoothed_follow_x, state, exact_camera);
+    prepare_and_render_classic_sprite_surface(
+        renderer, surface, state, spec, anim_tick, follow_x_8_8, format);
+    return ClassicPitchViewport::create(spec, follow_x_8_8);
+}
+
 inline std::wstring build_classic_debug_foundation_suffix(
     const ClassicHostFoundationRuntime& foundation,
     const ClassicSpritePackRenderer* sprite_pack = nullptr,

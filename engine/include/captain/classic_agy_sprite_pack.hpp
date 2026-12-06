@@ -594,9 +594,9 @@ public:
         std::uint8_t anim_tick = 0,
         std::optional<std::uint16_t> focus_x_override = std::nullopt) const;
 
-private:
     void refresh_manifest_cache_flags() noexcept;
 
+private:
     std::optional<ClassicSpritePackManifest> manifest_{};
     std::vector<ChrTile> chr_tiles_{};
     std::unordered_map<std::string, ClassicChrSprite> chr_sprites_{};
@@ -613,5 +613,36 @@ private:
     std::size_t unresolved_clip_frame_count_ = 0;
     std::string last_reload_error_{};
 };
+
+struct ClassicSpritePackParitySelfCheckReport {
+    std::array<std::uint64_t, 4> frame_hashes_rgba{};
+    std::array<std::uint64_t, 4> frame_hashes_bgra{};
+    std::uint64_t portrait_t0_hash = 0;
+    std::uint64_t portrait_t1_hash = 0;
+    std::uint64_t action_t0_hash = 0;
+    std::uint64_t action_t1_hash = 0;
+    bool frames_progressed = false;
+    bool bgra_rgba_roundtrip_exact = false;
+    bool portrait_progressed = false;
+    bool action_card_progressed = false;
+};
+
+void prepare_and_render_classic_sprite_surface(
+    const ClassicSpritePackRenderer& renderer,
+    ClassicRgbaSurface& surface,
+    const MatchRuntimeState& state,
+    const ClassicViewportSpec& spec,
+    std::uint8_t anim_tick,
+    std::optional<std::uint16_t> focus_x_override = std::nullopt,
+    ClassicPixelFormat format = ClassicPixelFormat::bgra8888);
+
+ClassicSpritePackParitySelfCheckReport run_classic_sprite_pack_self_check(
+    const ClassicSpritePackRenderer& renderer,
+    const MatchRuntimeState& state,
+    const ClassicViewportSpec& spec,
+    std::uint8_t portrait_actor_id = 10u,
+    std::string_view portrait_expr = {},
+    std::string_view action_key = "shot",
+    std::uint64_t clip_step_ms = 64u);
 
 } // namespace captain
