@@ -1689,13 +1689,33 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         }
         events_json.push_back(']');
 
+        const agy::BossScriptHooksTelemetry sh =
+            (external_boss_dispatcher_ != nullptr && !original_rules_locked)
+                ? external_boss_dispatcher_->telemetry()
+                : latest_telemetry.script_hooks;
+
         std::string res = "{";
         res += "\"since_sequence\":" + std::to_string(since_seq);
         res += ",\"total_emitted\":" + std::to_string(total_emitted);
         res += ",\"returned_count\":" + std::to_string(returned_count);
         res += ",\"events\":" + events_json;
-        res += ",\"script_hooks\":" + serialize_script_hooks_telemetry(latest_telemetry.script_hooks);
-        res += "}";
+        res += ",\"script_hooks\":" + serialize_script_hooks_telemetry(sh);
+        const std::uint64_t diag_fires = original_rules_locked ? 0ull : sh.total_rule_fires;
+        const std::uint64_t diag_skips = original_rules_locked ? 0ull : sh.zone_filtered_skips;
+        const std::string_view diag_rule =
+            (!original_rules_locked && sh.last_fired_rule_id[0] != '\0')
+                ? std::string_view(sh.last_fired_rule_id.data())
+                : std::string_view("none");
+        res += ",\"rule_diagnostics\":{\"total_rule_fires\":" + std::to_string(diag_fires);
+        res += ",\"zone_filtered_skips\":" + std::to_string(diag_skips);
+        res += ",\"last_fired_rule_id\":" + json_escape(diag_rule);
+        res += ",\"per_rule_fires\":[";
+        const std::size_t rcnt = std::min<std::size_t>(sh.rules_loaded, agy::kMaxBossEventRules);
+        for (std::size_t r = 0u; r < rcnt; ++r) {
+            if (r > 0u) res.push_back(',');
+            res += std::to_string(original_rules_locked ? 0ull : sh.per_rule_fires[r]);
+        }
+        res += "]}}";
         return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
     }
 

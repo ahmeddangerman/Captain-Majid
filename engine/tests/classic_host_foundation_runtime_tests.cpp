@@ -771,6 +771,39 @@ void test_runtime_50_cycle_original_rebirth_determinism_and_lockout() {
           cycle1_rebirth.ecs_spot_lights == cycle50_rebirth.ecs_spot_lights &&
           cycle1_rebirth.arena_telemetry.match_arena_used_bytes == cycle50_rebirth.arena_telemetry.match_arena_used_bytes,
         "50-cycle Original<->Rebirth switching preserves identical fx_scene_digest and POD bounds between cycle #1 and #50");
+
+    // Verify zone-scoped BossEventRule integration through consume_match_step + get_event_trace.
+    rt->set_original_rules_locked(false);
+    const std::string zone_rule_rpc =
+        "{\"jsonrpc\":\"2.0\",\"id\":450,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":"
+        "\"{\\\"schema_version\\\":1,\\\"pitch_zones\\\":[{\\\"id\\\":\\\"box_area\\\",\\\"min_x\\\":190,\\\"max_x\\\":250,\\\"min_y\\\":60,\\\"max_y\\\":180,\\\"archetype\\\":\\\"overdrive_aura\\\"}],"
+        "\\\"rules\\\":[{\\\"id\\\":\\\"box_only_goal\\\",\\\"event_kind\\\":\\\"goal_scored\\\",\\\"archetype\\\":\\\"floodlight_surge\\\",\\\"required_zone\\\":\\\"box_area\\\"}]}\"}}";
+    check(rt->supervisory_bridge()->process_json_rpc_line(zone_rule_rpc).find("\"accepted\":true") != std::string::npos,
+        "runtime imports zone-scoped BossEventRule cleanly");
+    (void)rt->poll_supervisory();
+    st->last_sequence = 900u;
+    st->session.phase = FieldSessionPhase::field;
+    st->session.current.field.ball_x = 120u;
+    rt->consume_match_step(*st, *step, nullptr, true, 1.0f / 60.0f, false);
+    st->last_sequence = 901u;
+    st->session.phase = FieldSessionPhase::goal_celebration_pending;
+    rt->consume_match_step(*st, *step, nullptr, true, 1.0f / 60.0f, false);
+    check(rt->boss_event_dispatcher().telemetry().zone_filtered_skips >= 1u &&
+          rt->boss_event_dispatcher().telemetry().total_rule_fires == 0u,
+        "runtime skips zone-scoped rule outside box_area");
+
+    st->last_sequence = 902u;
+    st->session.phase = FieldSessionPhase::field;
+    st->session.current.field.ball_x = 220u;
+    rt->consume_match_step(*st, *step, nullptr, true, 1.0f / 60.0f, false);
+    st->last_sequence = 903u;
+    st->session.phase = FieldSessionPhase::goal_celebration_pending;
+    rt->consume_match_step(*st, *step, nullptr, true, 1.0f / 60.0f, false);
+    const std::string trace_diag = rt->supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":451,\"method\":\"get_event_trace\",\"params\":{}}");
+    check(trace_diag.find("\"total_rule_fires\":1") != std::string::npos &&
+          trace_diag.find("\"last_fired_rule_id\":\"box_only_goal\"") != std::string::npos,
+        "runtime triggers zone-scoped rule inside box_area and exposes rule_diagnostics in get_event_trace");
     rt->shutdown();
 }
 

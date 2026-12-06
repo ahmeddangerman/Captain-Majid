@@ -637,6 +637,14 @@ void ClassicHostFoundationRuntime::consume_match_step(
         static_cast<std::int32_t>(state.session.current.clock.remaining);
     const std::int32_t score_diff =
         static_cast<std::int32_t>(last_home_goals_) - static_cast<std::int32_t>(last_away_goals_);
+    const std::uint8_t zone_ball_x =
+        (state.pass_trajectory.has_value() && state.pass_stage >= MatchPassStage::flight_ready)
+            ? static_cast<std::uint8_t>(std::clamp(state.pass_trajectory->x / 256, 0, 255))
+            : state.session.current.field.ball_x;
+    const std::uint8_t zone_ball_y =
+        (state.pass_trajectory.has_value() && state.pass_stage >= MatchPassStage::flight_ready)
+            ? static_cast<std::uint8_t>(std::clamp(state.pass_trajectory->y / 256, 0, 255))
+            : state.session.current.field.ball_y;
     agy::BossMomentBannerText triggered_banner{};
     const std::size_t fired_rules = boss_event_dispatcher_.evaluate_events(
         sim_event_bus_.last_step_events_data(),
@@ -647,20 +655,17 @@ void ClassicHostFoundationRuntime::consume_match_step(
         last_rebirth_fx_allowed_,
         &triggered_banner,
         match_clock_remaining,
-        score_diff);
+        score_diff,
+        {},
+        true,
+        zone_ball_x,
+        zone_ball_y,
+        state.session.current.field.ball_owner);
     if (fired_rules > 0u && last_rebirth_fx_allowed_) {
         active_boss_banner_ = triggered_banner;
         ecs_.add_dispatched_events(static_cast<std::uint64_t>(fired_rules));
     }
 
-    const std::uint8_t zone_ball_x =
-        (state.pass_trajectory.has_value() && state.pass_stage >= MatchPassStage::flight_ready)
-            ? static_cast<std::uint8_t>(std::clamp(state.pass_trajectory->x / 256, 0, 255))
-            : state.session.current.field.ball_x;
-    const std::uint8_t zone_ball_y =
-        (state.pass_trajectory.has_value() && state.pass_stage >= MatchPassStage::flight_ready)
-            ? static_cast<std::uint8_t>(std::clamp(state.pass_trajectory->y / 256, 0, 255))
-            : state.session.current.field.ball_y;
     agy::BossMomentBannerText zone_banner{};
     const std::size_t fired_zones = boss_event_dispatcher_.evaluate_pitch_zones(
         zone_ball_x,
@@ -1267,7 +1272,9 @@ SupervisoryTelemetrySnapshot ClassicHostFoundationRuntime::current_telemetry_sna
     snap.hot_reload.last_error = hr_status.last_error;
     snap.custom_shader = custom_shader_status_;
     snap.recent_sim_events = sim_event_bus_.summary();
-    snap.script_hooks = boss_event_dispatcher_.telemetry();
+    snap.script_hooks = config_.original_rules_locked
+        ? agy::BossScriptHooksTelemetry{}
+        : boss_event_dispatcher_.telemetry();
     snap.weather_blend_pct = config_.original_rules_locked ? 0.0 : static_cast<double>(ecs_.weather_blend_pct());
     snap.tension_scalar = config_.original_rules_locked ? 1.0 : static_cast<double>(ecs_.tension_scalar());
     snap.render_layers = config_.original_rules_locked ? RenderLayerMask{} : ecs_.render_layers();

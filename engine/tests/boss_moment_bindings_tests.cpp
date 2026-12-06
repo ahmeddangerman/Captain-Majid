@@ -736,6 +736,88 @@ void test_cooldown_priority_tiebreak_half_expiry_and_reset_hardening() {
         "Classic Original lockout keeps triggers_fired == 0 after reset");
 }
 
+void test_zone_scoped_boss_event_rule_and_diagnostics() {
+    const std::string pack_json =
+        "{"
+        "\"schema_version\":1,"
+        "\"pitch_zones\":[{\"id\":\"penalty_box\",\"min_x\":180,\"max_x\":248,\"min_y\":64,\"max_y\":176,\"require_possession\":false,\"archetype\":\"floodlight_surge\"}],"
+        "\"rules\":["
+        "{\"id\":\"box_special\",\"event_kind\":\"special_shot_launch\",\"archetype\":\"night_championship\",\"required_zone\":\"penalty_box\"},"
+        "{\"id\":\"global_goal\",\"event_kind\":\"goal_scored\",\"archetype\":\"floodlight_surge\"}"
+        "]"
+        "}";
+    auto rules_ptr = std::make_unique<std::array<BossEventRule, kMaxBossEventRules>>();
+    auto& rules = *rules_ptr;
+    std::size_t rule_count = 0u;
+    PitchTriggerZoneTable zones{};
+    std::string err;
+    check(parse_boss_event_rules_json(pack_json, rules, rule_count, nullptr, nullptr, &zones, err) &&
+          err.empty() && rule_count == 2u &&
+          std::string_view(rules[0].required_zone.data()) == "penalty_box" &&
+          rules[1].required_zone[0] == '\0',
+        "parse_boss_event_rules_json parses bounded required_zone cleanly");
+
+    // Reject oversized (>=32) or control-char required_zone atomically without mutating output.
+    const std::string too_long(32u, 'z');
+    check(!parse_boss_event_rules_json(
+              "{\"schema_version\":1,\"rules\":[{\"event_kind\":\"goal_scored\",\"archetype\":\"floodlight_surge\",\"required_zone\":\"" + too_long + "\"}]}",
+              rules, rule_count, nullptr, nullptr, &zones, err) &&
+          rule_count == 2u,
+        "oversized required_zone (>=32 chars) rejects atomically");
+    check(!parse_boss_event_rules_json(
+              "{\"schema_version\":1,\"rules\":[{\"event_kind\":\"goal_scored\",\"archetype\":\"floodlight_surge\",\"required_zone\":\"bad\\u0007zone\"}]}",
+              rules, rule_count, nullptr, nullptr, &zones, err) &&
+          rule_count == 2u,
+        "unsafe control-char required_zone rejects atomically");
+
+    auto disp_ptr = std::make_unique<BossEventRuleDispatcher>();
+    auto& disp = *disp_ptr;
+    check(disp.set_rules(rules.data(), rule_count) == 2u, "dispatcher loads zone-scoped + global rules");
+    disp.set_pitch_zones(zones);
+
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    SimPresentationEvent shot_ev{};
+    shot_ev.kind = SimPresentationEventKind::special_shot_launch;
+    shot_ev.actor_id = 10u;
+    shot_ev.intensity = 1.2f;
+
+    // Outside penalty_box (x=100, y=120) -> skipped cleanly and recorded in zone_filtered_skips.
+    check(disp.evaluate_events(&shot_ev, 1u, 0u, *ecs, kBallEntityId, true, nullptr, 100, 0, {}, true, 100u, 120u, 10u) == 0u &&
+          disp.telemetry().zone_filtered_skips == 1u &&
+          disp.telemetry().total_rule_fires == 0u,
+        "zone-scoped rule skips outside required_zone and increments zone_filtered_skips");
+
+    // Classic Original lockout -> skips evaluation without changing rule fires or skips.
+    check(disp.evaluate_events(&shot_ev, 1u, 0u, *ecs, kBallEntityId, false, nullptr, 100, 0, {}, true, 210u, 120u, 10u) == 0u &&
+          disp.telemetry().zone_filtered_skips == 1u &&
+          disp.telemetry().total_rule_fires == 0u,
+        "Classic Original lockout skips zone-scoped rule without mutating counters");
+
+    // Inside penalty_box (x=210, y=120) -> fires box_special and updates per_rule_fires + last_fired_rule_id!
+    check(disp.evaluate_events(&shot_ev, 1u, 0u, *ecs, kBallEntityId, true, nullptr, 100, 0, {}, true, 210u, 120u, 10u) == 1u &&
+          disp.telemetry().total_rule_fires == 1u &&
+          disp.telemetry().per_rule_fires[0] == 1u &&
+          disp.telemetry().per_rule_fires[1] == 0u &&
+          std::string_view(disp.telemetry().last_fired_rule_id.data()) == "box_special",
+        "zone-scoped rule fires inside required_zone and updates rule fire telemetry");
+
+    const std::string exported = serialize_boss_event_pack_json(disp, *ecs);
+    check(exported.find("\"required_zone\":\"penalty_box\"") != std::string::npos,
+        "serialize_boss_event_pack_json preserves required_zone");
+    std::array<BossEventRule, kMaxBossEventRules> rt{};
+    std::size_t rt_cnt = 0u;
+    check(parse_boss_event_rules_json(exported, rt, rt_cnt, err) && rt_cnt == 2u &&
+          std::string_view(rt[0].required_zone.data()) == "penalty_box",
+        "round-trip serialize/parse preserves required_zone");
+
+    disp.reset();
+    check(disp.telemetry().total_rule_fires == 0u &&
+          disp.telemetry().zone_filtered_skips == 0u &&
+          disp.telemetry().per_rule_fires[0] == 0u &&
+          disp.telemetry().last_fired_rule_id[0] == '\0',
+        "reset() clears total_rule_fires, zone_filtered_skips, per_rule_fires, and last_fired_rule_id");
+}
+
 } // namespace
 
 int main() {
@@ -749,6 +831,7 @@ int main() {
         test_conditional_match_state_predicates_and_roundtrip();
         test_scene_extended_lights_camera_layers_shader_validation();
         test_cooldown_priority_tiebreak_half_expiry_and_reset_hardening();
+        test_zone_scoped_boss_event_rule_and_diagnostics();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

@@ -1722,6 +1722,39 @@ void test_get_ecs_entity_summary_rpc_diagnostics() {
           reb.find("\"fx_scene_digest\":\"") != std::string::npos,
         "get_ecs_entity_summary exposes light slots, attached emitter player IDs, occupancy %, render_layers, and digest in Rebirth");
 
+    auto disp = std::make_unique<agy::BossEventRuleDispatcher>();
+    agy::BossEventRule r{};
+    std::memcpy(r.id.data(), "zone_shot_rule", 15u);
+    std::memcpy(r.required_zone.data(), "box_zone", 9u);
+    r.event_kind = SimPresentationEventKind::special_shot_launch;
+    r.archetype = agy::BossMomentArchetype::night_championship;
+    agy::PitchTriggerZone pz{};
+    std::memcpy(pz.id.data(), "box_zone", 9u);
+    pz.min_x = 180u; pz.max_x = 248u; pz.min_y = 60u; pz.max_y = 180u;
+    (void)disp->set_rules(&r, 1u);
+    (void)disp->upsert_pitch_zone(pz);
+    SimPresentationEvent ev{};
+    ev.kind = SimPresentationEventKind::special_shot_launch;
+    ev.intensity = 1.2f;
+    (void)disp->evaluate_events(&ev, 1u, 0u, *ecs, kBallEntityId, true, nullptr, 100, 0, {}, true, 100u, 120u, 10u);
+    (void)disp->evaluate_events(&ev, 1u, 0u, *ecs, kBallEntityId, true, nullptr, 100, 0, {}, true, 210u, 120u, 10u);
+    bridge.set_boss_event_dispatcher(disp.get());
+    const std::string reb_trace = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":304,\"method\":\"get_event_trace\",\"params\":{}}");
+    check(reb_trace.find("\"total_rule_fires\":1") != std::string::npos &&
+          reb_trace.find("\"zone_filtered_skips\":1") != std::string::npos &&
+          reb_trace.find("\"last_fired_rule_id\":\"zone_shot_rule\"") != std::string::npos &&
+          reb_trace.find("\"per_rule_fires\":[1]") != std::string::npos,
+        "get_event_trace exposes rule_diagnostics (total_rule_fires, zone_filtered_skips, last_fired_rule_id, per_rule_fires) in Rebirth");
+
+    bridge.set_original_rules_locked(true);
+    const std::string orig_trace = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":305,\"method\":\"get_event_trace\",\"params\":{}}");
+    check(orig_trace.find("\"total_rule_fires\":0") != std::string::npos &&
+          orig_trace.find("\"zone_filtered_skips\":0") != std::string::npos &&
+          orig_trace.find("\"last_fired_rule_id\":\"none\"") != std::string::npos,
+        "get_event_trace zeroes rule diagnostics in Classic Original mode");
+
     bridge.stop();
 }
 

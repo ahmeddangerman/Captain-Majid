@@ -593,6 +593,7 @@ struct BossEventRule {
     std::int16_t max_clock = 255;
     std::int8_t min_score_diff = -99;
     std::int8_t max_score_diff = 99;
+    std::array<char, 32> required_zone{};
 };
 
 struct PitchTriggerZone {
@@ -646,6 +647,10 @@ struct BossScriptHooksTelemetry {
     BossMomentArchetype last_triggered_archetype = BossMomentArchetype::overdrive_aura;
     SimPresentationEventKind last_event_kind = SimPresentationEventKind::ball_kick;
     std::array<char, 48> last_triggered_pitch_zone{};
+    std::uint64_t total_rule_fires = 0u;
+    std::uint64_t zone_filtered_skips = 0u;
+    std::array<char, 48> last_fired_rule_id{};
+    std::array<std::uint64_t, kMaxBossEventRules> per_rule_fires{};
 };
 
 // Fixed-size POD dispatcher binding SimPresentationEvent transitions onto
@@ -657,16 +662,20 @@ public:
     void reset() noexcept {
         last_fired_frame_.fill(0u);
         fired_this_half_.fill(0u);
+        per_rule_fires_.fill(0u);
         zone_last_fired_frame_.fill(0u);
         zone_inside_.fill(0u);
         frame_counter_ = 0u;
         zone_frame_counter_ = 0u;
         triggers_fired_ = 0u;
+        total_rule_fires_ = 0u;
+        zone_filtered_skips_ = 0u;
         last_period_bucket_ = 0u;
         has_last_trigger_ = false;
         last_archetype_ = BossMomentArchetype::overdrive_aura;
         last_event_kind_ = SimPresentationEventKind::ball_kick;
         last_triggered_pitch_zone_.fill('\0');
+        last_fired_rule_id_.fill('\0');
     }
 
     void clear_rules() noexcept {
@@ -772,6 +781,30 @@ public:
         });
     }
 
+    bool is_pitch_zone_active(
+        std::string_view zone_id,
+        std::uint8_t ball_x,
+        std::uint8_t ball_y,
+        std::uint8_t ball_owner) const noexcept {
+        if (zone_id.empty()) {
+            return false;
+        }
+        const bool has_possession = (ball_owner >= 1u && ball_owner <= 21u);
+        const std::size_t zcount = (std::min)(pitch_zones_.count, kMaxPitchTriggerZones);
+        for (std::size_t z = 0u; z < zcount; ++z) {
+            const PitchTriggerZone& zone = pitch_zones_.zones[z];
+            if (!zone.enabled || std::string_view(zone.id.data()) != zone_id) {
+                continue;
+            }
+            if (ball_x >= zone.min_x && ball_x <= zone.max_x &&
+                ball_y >= zone.min_y && ball_y <= zone.max_y &&
+                (!zone.require_possession || has_possession)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     std::size_t evaluate_events(
         const SimPresentationEvent* events,
         std::size_t event_count,
@@ -781,7 +814,12 @@ public:
         bool allow_rebirth_fx,
         BossMomentBannerText* out_banner = nullptr,
         std::int32_t match_clock_remaining = 0,
-        std::int32_t score_diff = 0) noexcept {
+        std::int32_t score_diff = 0,
+        std::string_view active_zone_id = {},
+        bool has_pitch_pos = false,
+        std::uint8_t ball_x = 0u,
+        std::uint8_t ball_y = 0u,
+        std::uint8_t ball_owner = 0u) noexcept {
         ++frame_counter_;
         if (period_bucket != last_period_bucket_) {
             reset_half_latches();
@@ -820,6 +858,16 @@ public:
                     score_diff > static_cast<std::int32_t>(rule.max_score_diff)) {
                     continue;
                 }
+                if (rule.required_zone[0] != '\0') {
+                    const std::string_view req_zone(rule.required_zone.data());
+                    const bool zone_ok =
+                        (!active_zone_id.empty() && active_zone_id == req_zone) ||
+                        (has_pitch_pos && is_pitch_zone_active(req_zone, ball_x, ball_y, ball_owner));
+                    if (!zone_ok) {
+                        ++zone_filtered_skips_;
+                        continue;
+                    }
+                }
                 if (rule.once_per_half && fired_this_half_[r] != 0u) {
                     continue;
                 }
@@ -848,10 +896,22 @@ public:
                         fired_this_half_[r] = 1u;
                     }
                     ++triggers_fired_;
+                    ++total_rule_fires_;
+                    ++per_rule_fires_[r];
                     ++triggered_this_step;
                     has_last_trigger_ = true;
                     last_archetype_ = rule.archetype;
                     last_event_kind_ = ev.kind;
+                    if (rule.id[0] != '\0') {
+                        last_fired_rule_id_ = rule.id;
+                    } else {
+                        std::snprintf(
+                            last_fired_rule_id_.data(),
+                            last_fired_rule_id_.size(),
+                            "rule_%zu",
+                            r);
+                        last_fired_rule_id_.back() = '\0';
+                    }
                 }
             }
         }
@@ -929,6 +989,10 @@ public:
         t.last_triggered_archetype = last_archetype_;
         t.last_event_kind = last_event_kind_;
         t.last_triggered_pitch_zone = last_triggered_pitch_zone_;
+        t.total_rule_fires = total_rule_fires_;
+        t.zone_filtered_skips = zone_filtered_skips_;
+        t.last_fired_rule_id = last_fired_rule_id_;
+        t.per_rule_fires = per_rule_fires_;
         return t;
     }
 
@@ -994,9 +1058,12 @@ private:
     std::array<BossEventRule, kMaxBossEventRules> rules_{};
     std::array<std::uint64_t, kMaxBossEventRules> last_fired_frame_{};
     std::array<std::uint8_t, kMaxBossEventRules> fired_this_half_{};
+    std::array<std::uint64_t, kMaxBossEventRules> per_rule_fires_{};
     std::size_t rule_count_ = 0u;
     std::uint64_t frame_counter_ = 0u;
     std::uint64_t triggers_fired_ = 0u;
+    std::uint64_t total_rule_fires_ = 0u;
+    std::uint64_t zone_filtered_skips_ = 0u;
     std::uint8_t last_period_bucket_ = 0u;
     bool has_last_trigger_ = false;
     BossMomentArchetype last_archetype_ = BossMomentArchetype::overdrive_aura;
@@ -1007,6 +1074,7 @@ private:
     std::array<std::uint8_t, kMaxPitchTriggerZones> zone_inside_{};
     std::uint64_t zone_frame_counter_ = 0u;
     std::array<char, 48> last_triggered_pitch_zone_{};
+    std::array<char, 48> last_fired_rule_id_{};
 };
 
 inline bool parse_emitter_rgba_value(const ClassicJsonValue* val, std::uint32_t& out_rgba) noexcept {
@@ -1738,6 +1806,7 @@ inline bool parse_boss_event_rules_json(
                 kv.first != "max_clock" &&
                 kv.first != "min_score_diff" &&
                 kv.first != "max_score_diff" &&
+                kv.first != "required_zone" &&
                 kv.first != "enabled" &&
                 kv.first != "emitter_id") {
                 out_error = "Unknown field in boss_events.json rule: " + kv.first;
@@ -1866,6 +1935,21 @@ inline bool parse_boss_event_rules_json(
         if (r.min_score_diff > r.max_score_diff) {
             out_error = "boss_events.json rule min_score_diff cannot exceed max_score_diff";
             return false;
+        }
+
+        if (const ClassicJsonValue* rz_val = obj.find("required_zone")) {
+            if (rz_val->type != ClassicJsonType::null_value) {
+                if (rz_val->type != ClassicJsonType::string ||
+                    rz_val->string_value.size() >= r.required_zone.size() ||
+                    scene_detail::contains_scene_control_chars(rz_val->string_value)) {
+                    out_error = "boss_events.json rule required_zone must be string of 0..31 printable chars";
+                    return false;
+                }
+                if (!rz_val->string_value.empty()) {
+                    std::memcpy(r.required_zone.data(), rz_val->string_value.data(), rz_val->string_value.size());
+                    r.required_zone[rz_val->string_value.size()] = '\0';
+                }
+            }
         }
 
         if (const ClassicJsonValue* eid_val = obj.find("emitter_id")) {
@@ -2257,6 +2341,10 @@ inline std::string serialize_boss_event_pack_json(
         if (r.min_score_diff != -99 || r.max_score_diff != 99) {
             out += ",\"min_score_diff\":" + std::to_string(static_cast<int>(r.min_score_diff));
             out += ",\"max_score_diff\":" + std::to_string(static_cast<int>(r.max_score_diff));
+        }
+        if (r.required_zone[0] != '\0') {
+            out += ",\"required_zone\":" +
+                detail::escape_boss_pack_json_string(std::string_view(r.required_zone.data()));
         }
         if (r.emitter_id[0] != '\0') {
             out += ",\"emitter_id\":" +
