@@ -743,11 +743,13 @@ private:
 };
 
 // Atomically parses and validates a boss_events.json manifest into a fixed-capacity
-// array/dispatcher (max kMaxBossEventRules = 16). Leaves output unmodified on error.
+// array/dispatcher (max kMaxBossEventRules = 16) plus optional lighting_schedule (<= 8).
+// Leaves output unmodified on error.
 inline bool parse_boss_event_rules_json(
     std::string_view json_text,
     std::array<BossEventRule, kMaxBossEventRules>& out_rules,
     std::size_t& out_count,
+    LightingSchedule* out_schedule,
     std::string& out_error) {
     const ClassicJsonParseResult parsed = parse_classic_json(json_text);
     if (!parsed.ok || parsed.root.type != ClassicJsonType::object) {
@@ -765,7 +767,9 @@ inline bool parse_boss_event_rules_json(
     }
 
     for (const auto& kv : parsed.root.object_value) {
-        if (kv.first != "schema_version" && kv.first != "rules") {
+        if (kv.first != "schema_version" &&
+            kv.first != "rules" &&
+            kv.first != "lighting_schedule") {
             out_error = "Unknown top-level key in boss_events.json: " + kv.first;
             return false;
         }
@@ -873,10 +877,92 @@ inline bool parse_boss_event_rules_json(
         ++staged_count;
     }
 
+    LightingSchedule staged_schedule{};
+    if (const ClassicJsonValue* sched_val = parsed.root.find("lighting_schedule")) {
+        if (sched_val->type != ClassicJsonType::array) {
+            out_error = "boss_events.json lighting_schedule must be an array";
+            return false;
+        }
+        if (sched_val->array_value.size() > kMaxLightingKeyframes) {
+            out_error = "boss_events.json lighting_schedule exceeds kMaxLightingKeyframes (8) limit";
+            return false;
+        }
+        int prev_pct = -1;
+        for (std::size_t k = 0u; k < sched_val->array_value.size(); ++k) {
+            const ClassicJsonValue& obj = sched_val->array_value[k];
+            if (obj.type != ClassicJsonType::object) {
+                out_error = "boss_events.json lighting_schedule entry must be an object";
+                return false;
+            }
+            for (const auto& kv : obj.object_value) {
+                if (kv.first != "progress_pct" &&
+                    kv.first != "ambient_r" &&
+                    kv.first != "ambient_g" &&
+                    kv.first != "ambient_b" &&
+                    kv.first != "ambient_intensity" &&
+                    kv.first != "floodlight_scalar" &&
+                    kv.first != "weather_tint_weight") {
+                    out_error = "Unknown field in boss_events.json lighting_schedule: " + kv.first;
+                    return false;
+                }
+            }
+            LightingKeyframe kf{};
+            const ClassicJsonValue* pct_val = obj.find("progress_pct");
+            if (pct_val == nullptr || pct_val->type != ClassicJsonType::number ||
+                !pct_val->is_integer || pct_val->int_value < 0 || pct_val->int_value > 100) {
+                out_error = "lighting_schedule progress_pct must be integer in 0..100";
+                return false;
+            }
+            if (pct_val->int_value < prev_pct) {
+                out_error = "lighting_schedule progress_pct values must be non-decreasing";
+                return false;
+            }
+            prev_pct = static_cast<int>(pct_val->int_value);
+            kf.progress_pct = static_cast<std::uint8_t>(pct_val->int_value);
+
+            auto read_kf_float = [&](const char* key, float min_v, float max_v, float& dst) -> bool {
+                const ClassicJsonValue* fv = obj.find(key);
+                if (fv == nullptr) {
+                    return true;
+                }
+                if (fv->type != ClassicJsonType::number ||
+                    fv->number_value < static_cast<double>(min_v) ||
+                    fv->number_value > static_cast<double>(max_v)) {
+                    out_error = std::string("lighting_schedule invalid field range: ") + key;
+                    return false;
+                }
+                dst = static_cast<float>(fv->number_value);
+                return true;
+            };
+            if (!read_kf_float("ambient_r", 0.0f, 4.0f, kf.ambient_r) ||
+                !read_kf_float("ambient_g", 0.0f, 4.0f, kf.ambient_g) ||
+                !read_kf_float("ambient_b", 0.0f, 4.0f, kf.ambient_b) ||
+                !read_kf_float("ambient_intensity", 0.0f, 4.0f, kf.ambient_intensity) ||
+                !read_kf_float("floodlight_scalar", 0.0f, 4.0f, kf.floodlight_scalar) ||
+                !read_kf_float("weather_tint_weight", 0.0f, 1.0f, kf.weather_tint_weight)) {
+                return false;
+            }
+            staged_schedule.keyframes[staged_schedule.count] = kf;
+            ++staged_schedule.count;
+        }
+        staged_schedule.enabled = staged_schedule.count > 0u;
+    }
+
     out_rules = staged;
     out_count = staged_count;
+    if (out_schedule != nullptr) {
+        *out_schedule = staged_schedule;
+    }
     out_error.clear();
     return true;
+}
+
+inline bool parse_boss_event_rules_json(
+    std::string_view json_text,
+    std::array<BossEventRule, kMaxBossEventRules>& out_rules,
+    std::size_t& out_count,
+    std::string& out_error) {
+    return parse_boss_event_rules_json(json_text, out_rules, out_count, nullptr, out_error);
 }
 
 inline bool parse_boss_event_rules_json(
@@ -885,7 +971,7 @@ inline bool parse_boss_event_rules_json(
     std::string& out_error) {
     std::array<BossEventRule, kMaxBossEventRules> staged{};
     std::size_t staged_count = 0u;
-    if (!parse_boss_event_rules_json(json_text, staged, staged_count, out_error)) {
+    if (!parse_boss_event_rules_json(json_text, staged, staged_count, nullptr, out_error)) {
         return false;
     }
     (void)out_dispatcher.set_rules(staged.data(), staged_count);

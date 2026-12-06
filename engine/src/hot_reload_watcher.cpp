@@ -584,7 +584,11 @@ std::shared_ptr<const ValidatedModPackSnapshot> load_and_validate_snapshot(
             }
             std::string be_err;
             if (!agy::parse_boss_event_rules_json(
-                    be_text, snap->boss_event_rules, snap->boss_event_rule_count, be_err)) {
+                    be_text,
+                    snap->boss_event_rules,
+                    snap->boss_event_rule_count,
+                    &snap->lighting_schedule,
+                    be_err)) {
                 out_error = "Invalid boss_events.json: " + be_err;
                 return nullptr;
             }

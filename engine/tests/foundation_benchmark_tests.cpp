@@ -386,12 +386,14 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
     const auto showcase_snap = watcher->active_snapshot();
     check(showcase_snap != nullptr && showcase_snap->custom_glsl_source.has_value() &&
           showcase_snap->custom_glsl_relative_path == "shaders/night_stadium_bloom.glsl" &&
-          showcase_snap->has_boss_events && showcase_snap->boss_event_rule_count == 6u,
-        "showcase kit supplies sandboxed night_stadium_bloom.glsl and boss_events.json");
+          showcase_snap->has_boss_events && showcase_snap->boss_event_rule_count == 6u &&
+          showcase_snap->lighting_schedule.enabled && showcase_snap->lighting_schedule.count == 4u,
+        "showcase kit supplies sandboxed night_stadium_bloom.glsl, 6 boss_events.json rules, and 4 lighting_schedule keyframes");
 
     auto scratch = std::make_unique<FrameScratchArena>(128u * 1024u);
     auto persistent = std::make_unique<MatchPersistentArena>(256u * 1024u);
     auto ecs = std::make_unique<PresentationEcsWorld>();
+    ecs->set_lighting_schedule(showcase_snap->lighting_schedule, true);
     auto bus = std::make_unique<SimPresentationEventBus>();
     auto boss_dispatcher = std::make_unique<agy::BossEventRuleDispatcher>();
     check(boss_dispatcher->set_rules(

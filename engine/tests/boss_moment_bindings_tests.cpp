@@ -282,6 +282,45 @@ void test_parse_boss_event_rules_json_validation_and_bounds() {
         "unknown JSON key rejected cleanly");
     check(dispatcher.rule_count() == 2u && baseline_count == 4u,
         "atomic validation preserves previously active rule table");
+
+    // Verify optional lighting_schedule parsing and atomic validation.
+    const std::string schedule_json =
+        "{\n"
+        "  \"schema_version\": 1,\n"
+        "  \"rules\": [\n"
+        "    {\"event_kind\": \"goal_scored\", \"archetype\": \"floodlight_surge\"}\n"
+        "  ],\n"
+        "  \"lighting_schedule\": [\n"
+        "    {\"progress_pct\": 0, \"ambient_r\": 1.0, \"ambient_g\": 1.0, \"ambient_b\": 1.0, \"ambient_intensity\": 1.0, \"floodlight_scalar\": 0.5, \"weather_tint_weight\": 0.0},\n"
+        "    {\"progress_pct\": 100, \"ambient_r\": 0.4, \"ambient_g\": 0.5, \"ambient_b\": 0.8, \"ambient_intensity\": 0.65, \"floodlight_scalar\": 1.4, \"weather_tint_weight\": 0.8}\n"
+        "  ]\n"
+        "}";
+    LightingSchedule sched{};
+    std::array<BossEventRule, kMaxBossEventRules> rules_buf{};
+    std::size_t rules_cnt = 0u;
+    check(parse_boss_event_rules_json(schedule_json, rules_buf, rules_cnt, &sched, err) && err.empty(),
+        "lighting_schedule parses cleanly alongside rules");
+    check(sched.enabled && sched.count == 2u &&
+          sched.keyframes[0].progress_pct == 0u &&
+          sched.keyframes[1].progress_pct == 100u &&
+          rules_cnt == 1u,
+        "parsed LightingSchedule keyframes match JSON");
+
+    // Non-monotonic progress_pct and unknown keyflare key must reject atomically without overwriting sched.
+    const std::string bad_sched =
+        "{\"schema_version\":1,\"rules\":[],\"lighting_schedule\":["
+        "{\"progress_pct\":60},"
+        "{\"progress_pct\":40}"
+        "]}";
+    check(!parse_boss_event_rules_json(bad_sched, rules_buf, rules_cnt, &sched, err),
+        "non-monotonic lighting_schedule progress_pct rejected cleanly");
+    check(sched.enabled && sched.count == 2u && sched.keyframes[1].progress_pct == 100u,
+        "failed lighting_schedule parse preserves prior schedule");
+
+    const std::string bad_kf_key =
+        "{\"schema_version\":1,\"rules\":[],\"lighting_schedule\":[{\"progress_pct\":0,\"bogus_kf\":1}]}";
+    check(!parse_boss_event_rules_json(bad_kf_key, rules_buf, rules_cnt, &sched, err),
+        "unknown lighting_schedule keyframe field rejected cleanly");
 }
 
 } // namespace

@@ -501,6 +501,10 @@ void test_rebirth_showcase_kit_night_stadium_bloom_attach() {
         "rebirth_showcase_kit scripts.json exposes night_championship, stadium_snow, and dusk_sunset");
     check(snap->has_boss_events && snap->boss_event_rule_count == 6u,
         "rebirth_showcase_kit loads all 6 showcase rules from boss_events.json");
+    check(snap->lighting_schedule.enabled && snap->lighting_schedule.count == 4u &&
+          snap->lighting_schedule.keyframes[0].progress_pct == 0u &&
+          snap->lighting_schedule.keyframes[3].progress_pct == 100u,
+        "rebirth_showcase_kit loads 4 lighting_schedule keyframes from boss_events.json");
 }
 
 void test_boss_events_json_hot_reload_and_malformed_rollback() {

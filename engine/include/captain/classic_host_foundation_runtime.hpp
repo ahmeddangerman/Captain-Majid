@@ -157,6 +157,9 @@ public:
     const MatchPersistentArena& persistent_arena() const noexcept { return persistent_arena_; }
     const PresentationEcsWorld& ecs() const noexcept { return ecs_; }
     PresentationEcsWorld& ecs() noexcept { return ecs_; }
+    float camera_shake_x() const noexcept;
+    float camera_shake_y() const noexcept;
+    float camera_zoom_bias() const noexcept;
     const ClassicShaderPreset& active_shader() const noexcept { return active_shader_; }
     const SimPresentationEventBus& sim_event_bus() const noexcept { return sim_event_bus_; }
     const agy::BossEventRuleDispatcher& boss_event_dispatcher() const noexcept {

@@ -867,8 +867,10 @@ bool ClassicHostFoundationRuntime::apply_mod_snapshot(
     if (snap->has_boss_events) {
         (void)boss_event_dispatcher_.set_rules(
             snap->boss_event_rules.data(), snap->boss_event_rule_count);
+        ecs_.set_lighting_schedule(snap->lighting_schedule, !config_.original_rules_locked);
     } else {
         boss_event_dispatcher_.load_default_rebirth_rules();
+        ecs_.set_lighting_schedule(LightingSchedule{}, !config_.original_rules_locked);
     }
     active_mod_snapshot_ = snap;
     return true;
@@ -949,6 +951,27 @@ RenderBackendCapabilities ClassicHostFoundationRuntime::backend_capabilities() c
 
 const MatchStageSliceCache* ClassicHostFoundationRuntime::stage_cache() const noexcept {
     return persistent_arena_.stage_cache();
+}
+
+float ClassicHostFoundationRuntime::camera_shake_x() const noexcept {
+    if (!initialized_ || config_.original_rules_locked) {
+        return 0.0f;
+    }
+    return ecs_.camera_shake_x();
+}
+
+float ClassicHostFoundationRuntime::camera_shake_y() const noexcept {
+    if (!initialized_ || config_.original_rules_locked) {
+        return 0.0f;
+    }
+    return ecs_.camera_shake_y();
+}
+
+float ClassicHostFoundationRuntime::camera_zoom_bias() const noexcept {
+    if (!initialized_ || config_.original_rules_locked) {
+        return 1.0f;
+    }
+    return ecs_.camera_zoom_bias();
 }
 
 SupervisoryTelemetrySnapshot ClassicHostFoundationRuntime::current_telemetry_snapshot() const {

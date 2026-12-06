@@ -376,6 +376,8 @@ void test_runtime_custom_shader_rpc_rollback_and_sim_events_stream() {
     state->session.score = MatchScoreContext{1u, 0u, 0u};
     MatchStepResult step{};
     rt.consume_match_step(*state, step, nullptr, true, 1.0f / 60.0f, false);
+    check(rt.camera_zoom_bias() > 1.0f,
+        "host camera_zoom_bias() reflects goal celebration zoom bias in Rebirth mode");
 
     // Trigger sandbox rejection via SupervisoryBridge line handler and sync through poll_supervisory.
     const std::string bad_resp = rt.supervisory_bridge()->process_json_rpc_line(
@@ -421,6 +423,19 @@ void test_runtime_custom_shader_rpc_rollback_and_sim_events_stream() {
           trace_resp.find("\"sequence\":11") != std::string::npos &&
           trace_resp.find("\"kind\":\"goal_scored\"") != std::string::npos,
         "runtime wired get_event_trace serves full ring event timeline");
+
+    // Verify host camera getters strictly neutral when Original locked, plus manifest RPC.
+    rt.set_original_rules_locked(true);
+    check(rt.camera_shake_x() == 0.0f &&
+          rt.camera_shake_y() == 0.0f &&
+          rt.camera_zoom_bias() == 1.0f,
+        "host camera getters return strictly neutral 0.0f / 0.0f / 1.0f when Original locked");
+
+    const std::string manifest_resp = rt.supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":95,\"method\":\"get_foundation_manifest\",\"params\":{}}");
+    check(manifest_resp.find("\"max_lighting_keyframes\":8") != std::string::npos &&
+          manifest_resp.find("\"max_boss_event_rules\":16") != std::string::npos,
+        "runtime wired get_foundation_manifest returns foundation capabilities");
     rt.shutdown();
 }
 

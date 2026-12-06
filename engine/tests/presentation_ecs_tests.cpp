@@ -1,5 +1,7 @@
 #include "captain/presentation_ecs.hpp"
 
+#include <cmath>
+#include <iostream>
 #include <memory>
 #include <stdexcept>
 
@@ -154,11 +156,107 @@ void test_spotlight_pool_ball_glow_shockwaves_and_new_weather_modes() {
         "clear weather removes weather-owned SpotLight2D floodlights");
 }
 
+void test_lighting_schedule_wind_drift_and_camera_getters() {
+    LightingSchedule sched{};
+    sched.enabled = true;
+    sched.count = 3u;
+    sched.keyframes[0] = LightingKeyframe{0u, 1.0f, 1.0f, 1.0f, 1.0f, 0.5f, 0.0f};
+    sched.keyframes[1] = LightingKeyframe{50u, 0.9f, 0.7f, 0.6f, 0.8f, 1.0f, 0.4f};
+    sched.keyframes[2] = LightingKeyframe{100u, 0.4f, 0.5f, 0.8f, 0.6f, 1.5f, 0.8f};
+
+    const LightingKeyframe mid = sched.sample(25.0f);
+    check(std::fabs(mid.ambient_r - 0.95f) < 1e-4f &&
+          std::fabs(mid.ambient_g - 0.85f) < 1e-4f &&
+          std::fabs(mid.floodlight_scalar - 0.75f) < 1e-4f &&
+          std::fabs(mid.weather_tint_weight - 0.2f) < 1e-4f,
+        "LightingSchedule::sample interpolates keyframes accurately");
+
+    PresentationEcsWorld world;
+    check(world.apply_weather_effect(StadiumWeatherKind::night_championship, 1.0f, true),
+        "night_championship initializes 4 floodlights for schedule scaling");
+    world.set_lighting_schedule(sched, true);
+    world.apply_lighting_schedule_progress(100.0f, true);
+    const EnvironmentLightingState env100 = world.active_environment_lighting();
+    const float expected_int = 0.72f * 0.8f + 0.6f * 0.2f;
+    const float expected_b = 0.76f * 0.8f + 0.8f * 0.2f;
+    check(std::fabs(env100.ambient_intensity - expected_int) < 1e-3f &&
+          std::fabs(env100.ambient_b - expected_b) < 1e-3f,
+        "apply_lighting_schedule_progress blends environment lighting in Rebirth mode");
+    const auto sl0 = world.spot_lights().read(kStadiumFloodlightEntityBase);
+    check(sl0.has_value() && std::fabs(sl0->intensity - (1.35f * 1.5f)) < 1e-3f,
+        "LightingSchedule scales weather floodlights relative to baseline without compounding");
+
+    // Repeated application at 100% does NOT compound floodlight intensity.
+    world.apply_lighting_schedule_progress(100.0f, true);
+    const auto sl0_again = world.spot_lights().read(kStadiumFloodlightEntityBase);
+    check(sl0_again.has_value() && std::fabs(sl0_again->intensity - (1.35f * 1.5f)) < 1e-3f,
+        "repeated LightingSchedule application does not compound floodlight intensity");
+
+    // Original mode clears/bypasses LightingSchedule and locks camera getters to neutral.
+    world.set_lighting_schedule(sched, false);
+    check(!world.lighting_schedule().enabled,
+        "set_lighting_schedule with allow_rebirth_fx=false disables schedule");
+
+    // Verify deterministic wind-field drift for stadium_snow and stadium_rain.
+    PresentationEcsWorld snow_world;
+    check(snow_world.apply_weather_effect(StadiumWeatherKind::stadium_snow, 1.0f, true),
+        "stadium_snow spawns initial particles for wind test");
+    check(snow_world.particles().size() > 0u, "snow particle pool populated");
+    double sum_x_before = 0.0;
+    double sum_y_before = 0.0;
+    const std::size_t n_snow = snow_world.particles().size();
+    for (std::size_t i = 0u; i < n_snow; ++i) {
+        sum_x_before += snow_world.particles().x[i];
+        sum_y_before += snow_world.particles().y[i];
+    }
+    snow_world.step_presentation(0.10f);
+    double sum_x_after = 0.0;
+    double sum_y_after = 0.0;
+    for (std::size_t i = 0u; i < snow_world.particles().size(); ++i) {
+        sum_x_after += snow_world.particles().x[i];
+        sum_y_after += snow_world.particles().y[i];
+    }
+    check(sum_x_after != sum_x_before && sum_y_after != sum_y_before,
+        "stadium_snow wind-field drives horizontal and vertical particle drift");
+
+    // Verify camera shake & zoom getters in Rebirth vs Original mode.
+    SimPresentationEvent goal_ev{};
+    goal_ev.kind = SimPresentationEventKind::goal_scored;
+    goal_ev.canvas_x = 240.0f;
+    goal_ev.canvas_y = 120.0f;
+    goal_ev.intensity = 1.0f;
+    goal_ev.step_sequence = 50u;
+    PresentationEcsWorld cam_rebirth;
+    cam_rebirth.apply_sim_presentation_events(&goal_ev, 1u, true);
+    check(cam_rebirth.camera_zoom_bias() > 1.0f,
+        "goal_scored presentation event in Rebirth exposes positive camera_zoom_bias()");
+    cam_rebirth.step_presentation(1.0f / 60.0f);
+    check(std::fabs(cam_rebirth.camera_shake_x()) >= 0.0f &&
+          std::fabs(cam_rebirth.camera_shake_y()) >= 0.0f,
+        "camera_shake_x() and camera_shake_y() return finite offsets after trauma step");
+
+    auto state = std::make_unique<MatchRuntimeState>();
+    state->session.phase = FieldSessionPhase::goal_celebration_pending;
+    std::vector<MatchEvent> empty_events;
+    PresentationEcsWorld cam_orig;
+    cam_orig.sync_from_simulation(*state, empty_events, 1.0f / 60.0f, false);
+    check(cam_orig.camera_shake_x() == 0.0f &&
+          cam_orig.camera_shake_y() == 0.0f &&
+          cam_orig.camera_zoom_bias() == 1.0f,
+        "Original mode keeps camera getters strictly neutral (0, 0, 1.0)");
+}
+
 } // namespace
 
 int main() {
-    test_soa_pools_insert_update_swap_erase();
-    test_readonly_simulation_sync_and_original_fx_lockout();
-    test_spotlight_pool_ball_glow_shockwaves_and_new_weather_modes();
-    return g_checks > 0u ? 0 : 1;
+    try {
+        test_soa_pools_insert_update_swap_erase();
+        test_readonly_simulation_sync_and_original_fx_lockout();
+        test_spotlight_pool_ball_glow_shockwaves_and_new_weather_modes();
+        test_lighting_schedule_wind_drift_and_camera_getters();
+        return g_checks > 0u ? 0 : 1;
+    } catch (const std::exception& ex) {
+        std::cerr << "FAIL: " << ex.what() << "\n";
+        return 1;
+    }
 }

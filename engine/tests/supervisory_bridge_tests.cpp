@@ -605,6 +605,41 @@ void test_get_event_trace_timeline_and_since_sequence() {
     bridge.stop();
 }
 
+void test_get_foundation_manifest_rpc() {
+    SupervisoryBridge bridge(0u, true);
+    check(bridge.start(), "bridge starts in Original mode for manifest check");
+
+    auto state = std::make_unique<MatchRuntimeState>();
+    FrameScratchArena scratch(96u * 1024u);
+    MatchPersistentArena persistent(192u * 1024u);
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    backend->initialize(256, 240, ClassicPixelFormat::rgba8888);
+    const ClassicShaderPreset shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+
+    auto snap = std::make_unique<SupervisoryTelemetrySnapshot>(make_supervisory_telemetry_snapshot(
+        *state, scratch, persistent, *ecs, backend.get(), shader, 60.0, true));
+    bridge.update_telemetry(*snap);
+
+    const std::string manifest = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":104,\"method\":\"get_foundation_manifest\",\"params\":{}}");
+    check(manifest.find("\"scratch_capacity_bytes\":98304") != std::string::npos &&
+          manifest.find("\"match_arena_capacity_bytes\":196608") != std::string::npos &&
+          manifest.find("\"max_point_lights\":16") != std::string::npos &&
+          manifest.find("\"max_spot_lights\":8") != std::string::npos &&
+          manifest.find("\"max_particles\":1024") != std::string::npos &&
+          manifest.find("\"max_boss_event_rules\":16") != std::string::npos &&
+          manifest.find("\"max_lighting_keyframes\":8") != std::string::npos &&
+          manifest.find("\"supported_weather\":[\"clear\",") != std::string::npos &&
+          manifest.find("\"night_championship\"") != std::string::npos &&
+          manifest.find("\"supported_archetypes\":[\"overdrive_aura\",") != std::string::npos &&
+          manifest.find("\"supported_shader_uniforms\":[\"u_time_sec\",\"u_ball_uv\",\"u_camera_shake\",\"u_boss_intensity\"]") != std::string::npos &&
+          manifest.find("\"supported_event_kinds\":[\"ball_kick\",") != std::string::npos,
+        "get_foundation_manifest exposes capacities, limits, and supported enums in Original mode");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -614,6 +649,7 @@ int main() {
         test_frame_profiler_rolling_history_and_reload_mod_pack_rpc();
         test_custom_shader_rpc_and_recent_sim_events_telemetry();
         test_get_event_trace_timeline_and_since_sequence();
+        test_get_foundation_manifest_rpc();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

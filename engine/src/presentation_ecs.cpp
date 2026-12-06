@@ -1159,6 +1159,8 @@ void PresentationEcsWorld::reset() noexcept {
     particles_.clear();
     shockwave_rings_.clear();
     weather_ = StadiumWeatherState{};
+    lighting_schedule_ = LightingSchedule{};
+    base_floodlight_intensities_ = {0.85f, 0.85f, 1.15f, 1.15f};
     visual_rng_state_ = 0x9E3779B9u;
     sync_count_ = 0u;
     prev_pass_stage_.reset();
@@ -1389,6 +1391,13 @@ void PresentationEcsWorld::sync_from_simulation(
         spawn_particle_burst(ball_x, ball_y, 24u, goal_burst);
     }
 
+    if (lighting_schedule_.enabled && lighting_schedule_.count > 0u) {
+        const float rem = static_cast<float>(state.session.current.clock.remaining);
+        const float denom = rem > 180.0f ? 210.0f : 180.0f;
+        const float pct = std::clamp(((denom - rem) / denom) * 100.0f, 0.0f, 100.0f);
+        apply_lighting_schedule_progress(pct, true);
+    }
+
     prev_pass_stage_ = state.pass_stage;
     prev_phase_ = state.session.phase;
     prev_ball_owner_ = field.ball_owner;
@@ -1439,8 +1448,12 @@ bool PresentationEcsWorld::apply_weather_effect(
         const EntityId fid = kStadiumFloodlightEntityBase + slot;
         transforms_.upsert(fid, Transform2D{px, py, 1.0f, 1.0f, 0.0f, 5u});
         const float dir = std::atan2(target_y - py, target_x - px);
+        const float eff_strength = strength * clamped;
+        if (slot < 4u) {
+            base_floodlight_intensities_[slot] = eff_strength;
+        }
         spot_lights_.upsert(fid, SpotLight2D{
-            0.0f, 0.0f, dir, half_angle, softness, range, strength * clamped, lr, lg, lb, true
+            0.0f, 0.0f, dir, half_angle, softness, range, eff_strength, lr, lg, lb, true
         });
     };
 
@@ -1456,6 +1469,7 @@ bool PresentationEcsWorld::apply_weather_effect(
             break;
         case StadiumWeatherKind::stadium_rain:
             weather_.wind_x = -36.0f * clamped;
+            weather_.wind_y = 24.0f * clamped;
             env.ambient_r = 0.65f;
             env.ambient_g = 0.75f;
             env.ambient_b = 0.95f;
@@ -1494,6 +1508,7 @@ bool PresentationEcsWorld::apply_weather_effect(
             break;
         case StadiumWeatherKind::stadium_snow:
             weather_.wind_x = -12.0f * clamped;
+            weather_.wind_y = 6.0f * clamped;
             env.ambient_r = 0.84f;
             env.ambient_g = 0.90f;
             env.ambient_b = 1.05f;
@@ -1518,6 +1533,7 @@ bool PresentationEcsWorld::apply_weather_effect(
             break;
         case StadiumWeatherKind::dusk_sunset:
             weather_.wind_x = 8.0f * clamped;
+            weather_.wind_y = 0.0f;
             env.ambient_r = 1.18f;
             env.ambient_g = 0.78f;
             env.ambient_b = 0.56f;
@@ -1531,6 +1547,7 @@ bool PresentationEcsWorld::apply_weather_effect(
             break;
         case StadiumWeatherKind::night_championship:
             weather_.wind_x = 0.0f;
+            weather_.wind_y = 0.0f;
             env.ambient_r = 0.48f;
             env.ambient_g = 0.54f;
             env.ambient_b = 0.76f;
@@ -1650,8 +1667,18 @@ void PresentationEcsWorld::step_presentation(float dt_sec) {
             swap_pop(particles_.additive, p);
             continue;
         }
-        particles_.x[p] += particles_.vx[p] * dt_sec;
-        particles_.y[p] += particles_.vy[p] * dt_sec;
+        if ((weather_.kind == StadiumWeatherKind::stadium_snow ||
+             weather_.kind == StadiumWeatherKind::stadium_rain) &&
+            particles_.additive[p] == 0u) {
+            const float flutter = (weather_.kind == StadiumWeatherKind::stadium_snow)
+                ? (std::sin(weather_.phase_sec * 2.5f + particles_.age_sec[p] * 4.0f) * 8.0f)
+                : 0.0f;
+            particles_.x[p] += (particles_.vx[p] + weather_.wind_x * 0.25f + flutter) * dt_sec;
+            particles_.y[p] += (particles_.vy[p] + weather_.wind_y * 0.25f) * dt_sec;
+        } else {
+            particles_.x[p] += particles_.vx[p] * dt_sec;
+            particles_.y[p] += particles_.vy[p] * dt_sec;
+        }
         ++p;
     }
 
@@ -1844,6 +1871,91 @@ CameraImpulse PresentationEcsWorld::active_camera_impulse() const noexcept {
         return *cam;
     }
     return CameraImpulse{};
+}
+
+float PresentationEcsWorld::camera_shake_x() const noexcept {
+    return active_camera_impulse().shake_x;
+}
+
+float PresentationEcsWorld::camera_shake_y() const noexcept {
+    return active_camera_impulse().shake_y;
+}
+
+float PresentationEcsWorld::camera_zoom_bias() const noexcept {
+    return 1.0f + active_camera_impulse().zoom_bias;
+}
+
+LightingKeyframe LightingSchedule::sample(float progress_pct) const noexcept {
+    if (count == 0u) {
+        return LightingKeyframe{};
+    }
+    const float clamped = std::clamp(progress_pct, 0.0f, 100.0f);
+    if (count == 1u || clamped <= static_cast<float>(keyframes[0].progress_pct)) {
+        return keyframes[0];
+    }
+    const std::size_t n = std::min<std::size_t>(count, kMaxLightingKeyframes);
+    if (clamped >= static_cast<float>(keyframes[n - 1u].progress_pct)) {
+        return keyframes[n - 1u];
+    }
+    for (std::size_t i = 0u; i + 1u < n; ++i) {
+        const LightingKeyframe& a = keyframes[i];
+        const LightingKeyframe& b = keyframes[i + 1u];
+        const float pa = static_cast<float>(a.progress_pct);
+        const float pb = static_cast<float>(b.progress_pct);
+        if (clamped <= pb) {
+            const float span = std::max(0.001f, pb - pa);
+            const float t = std::clamp((clamped - pa) / span, 0.0f, 1.0f);
+            auto lerpf = [t](float u, float v) noexcept { return u + (v - u) * t; };
+            LightingKeyframe out{};
+            out.progress_pct = static_cast<std::uint8_t>(std::round(clamped));
+            out.ambient_r = lerpf(a.ambient_r, b.ambient_r);
+            out.ambient_g = lerpf(a.ambient_g, b.ambient_g);
+            out.ambient_b = lerpf(a.ambient_b, b.ambient_b);
+            out.ambient_intensity = lerpf(a.ambient_intensity, b.ambient_intensity);
+            out.floodlight_scalar = lerpf(a.floodlight_scalar, b.floodlight_scalar);
+            out.weather_tint_weight = lerpf(a.weather_tint_weight, b.weather_tint_weight);
+            return out;
+        }
+    }
+    return keyframes[n - 1u];
+}
+
+void PresentationEcsWorld::set_lighting_schedule(
+    const LightingSchedule& schedule,
+    bool allow_rebirth_fx) noexcept {
+    if (!allow_rebirth_fx) {
+        lighting_schedule_.enabled = false;
+        return;
+    }
+    lighting_schedule_ = schedule;
+    if (lighting_schedule_.count == 0u) {
+        lighting_schedule_.enabled = false;
+    }
+}
+
+void PresentationEcsWorld::apply_lighting_schedule_progress(
+    float progress_pct,
+    bool allow_rebirth_fx) noexcept {
+    if (!allow_rebirth_fx || !lighting_schedule_.enabled || lighting_schedule_.count == 0u) {
+        return;
+    }
+    const LightingKeyframe kf = lighting_schedule_.sample(progress_pct);
+    EnvironmentLightingState env = active_environment_lighting();
+    const float w = clamp01(kf.weather_tint_weight);
+    const float inv_w = 1.0f - w;
+    env.ambient_r = env.ambient_r * w + kf.ambient_r * inv_w;
+    env.ambient_g = env.ambient_g * w + kf.ambient_g * inv_w;
+    env.ambient_b = env.ambient_b * w + kf.ambient_b * inv_w;
+    env.ambient_intensity = env.ambient_intensity * w + kf.ambient_intensity * inv_w;
+    environment_lights_.upsert(kEnvironmentEntityId, env);
+
+    for (std::uint32_t slot = 0u; slot < 4u; ++slot) {
+        const EntityId fid = kStadiumFloodlightEntityBase + slot;
+        if (const auto idx = spot_lights_.find_index(fid)) {
+            spot_lights_.intensity[*idx] =
+                std::max(0.0f, base_floodlight_intensities_[slot] * kf.floodlight_scalar);
+        }
+    }
 }
 
 PresentationEcsBudgetMetrics PresentationEcsWorld::budget_metrics() const noexcept {

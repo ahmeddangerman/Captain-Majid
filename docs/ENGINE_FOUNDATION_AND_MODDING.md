@@ -143,6 +143,7 @@ Stress/Fuzz Suite: `engine/tests/foundation_benchmark_tests.cpp`
   - `ping` -> `{"pong":true,"protocol_version":1,"original_rules_locked":<bool>}`
   - `get_telemetry` -> snapshot containing `frame_index`, `fps`, `match_phase`, `match_phase_id`, `match_clock`, `home_goals`, `away_goals`, `original_rules_locked`, `active_backend`, `active_shader`, `arenas` (`frame_scratch`, `match_persistent`, `cached_stage_slices`), `arena_telemetry` (`scratch_peak_bytes`, `scratch_capacity_bytes`, `match_arena_used_bytes`, `match_arena_capacity_bytes`, `overflow_count`, `frame_budget_overrun_count`), `ecs` (`transforms`, `point_lights`, `spot_lights`, `emitters`, `particles`, `boss_auras`, `shockwave_rings`), `profiler` (`sim_us`, `ecs_us`, `render_us`, `audio_us`, `frame_total_us`, `avg_frame_us`, `p95_frame_us`, `frame_budget_overrun_count`, `sample_count`, `frame_history_us`), `hot_reload` (`attached`, `pack_id`, `generation`, `rollback_count`, `last_error`), `custom_shader` (`active`, `path`, `rollback_count`, `validation_ok`, `last_error`), `recent_sim_events` (`total_emitted`, `last_step_sequence`, `last_step_count`, `counts_by_kind`, `recent`), and `script_hooks` (`rules_loaded`, `triggers_fired`, `last_triggered_archetype`, `last_event_kind`).
   - `get_event_trace` (`{"since_sequence"?: <u32>}`) -> returns fixed-ring `SimPresentationEvent` timeline history (`since_sequence`, `total_emitted`, `returned_count`, `events`: `[{"sequence", "kind", "norm_x", "norm_y", "intensity", "team_side", "actor_id"}]`, plus `script_hooks`). Always allowed in Original & Rebirth modes.
+  - `get_foundation_manifest` -> returns read-only engine capacities (`scratch_capacity_bytes`, `match_arena_capacity_bytes`, `max_point_lights`, `max_spot_lights`, `max_particles`, `max_boss_event_rules`, `max_lighting_keyframes`, `supported_weather`, `supported_archetypes`, `supported_shader_uniforms`, `supported_event_kinds`). Always allowed in Original & Rebirth modes.
   - `subscribe_telemetry` (`{"interval_frames": 1..600}`) -> streams `{"jsonrpc":"2.0","method":"telemetry.frame","params":{...}}` notifications with the same snapshot schema.
   - `unsubscribe_telemetry` -> stops streaming notifications.
 - **Hot-Reload Method**:
@@ -200,3 +201,11 @@ Tests: `engine/tests/sim_presentation_events_tests.cpp`
 - `u_ball_uv` (`vec2`): Normalized OpenGL texture UV `(x / 256.0, 1.0 - y / 240.0)` matching `vTexCoord`.
 - `u_camera_shake` (`vec2`): Active horizontal/vertical camera shake offset in pixels.
 - `u_boss_intensity` (`float`, `0..1`): Normalized intensity peak of active Boss Aura / flash beats.
+
+---
+
+## 9. Match Lighting Schedule, Wind Weather Drift & Host Camera Getters
+
+- **`LightingSchedule` (`lighting_schedule` in `boss_events.json`)**: Optional fixed-capacity array (`<= 8` `LightingKeyframe` entries with `progress_pct` `0..100` in non-decreasing order) parsed atomically alongside `rules` by `parse_boss_event_rules_json` / `HotReloadWatcher`. Smoothly interpolates ambient RGB/intensity and scales corner `SpotLight2D` stadium floodlights without compounding across `PresentationEcsWorld::sync_from_simulation`, strictly bypassed when `original_rules_locked == true`.
+- **Directional Wind-Field Weather Drift**: `stadium_snow` and `stadium_rain` particles apply deterministic directional `wind_x`/`wind_y` drift plus subtle snow flutter in `PresentationEcsWorld::step_presentation`.
+- **Host Camera Getters**: `PresentationEcsWorld` and `ClassicHostFoundationRuntime` expose `camera_shake_x()`, `camera_shake_y()`, and `camera_zoom_bias()` returning strictly `0.0f` / `0.0f` / `1.0f` when `original_rules_locked == true`.

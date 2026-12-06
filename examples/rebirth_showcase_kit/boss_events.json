@@ -61,5 +61,43 @@
       "camera_trauma_boost": 0.06,
       "enabled": true
     }
+  ],
+  "lighting_schedule": [
+    {
+      "progress_pct": 0,
+      "ambient_r": 1.12,
+      "ambient_g": 0.88,
+      "ambient_b": 0.68,
+      "ambient_intensity": 0.96,
+      "floodlight_scalar": 0.60,
+      "weather_tint_weight": 0.25
+    },
+    {
+      "progress_pct": 35,
+      "ambient_r": 0.92,
+      "ambient_g": 0.78,
+      "ambient_b": 0.86,
+      "ambient_intensity": 0.88,
+      "floodlight_scalar": 0.85,
+      "weather_tint_weight": 0.35
+    },
+    {
+      "progress_pct": 70,
+      "ambient_r": 0.56,
+      "ambient_g": 0.62,
+      "ambient_b": 0.84,
+      "ambient_intensity": 0.78,
+      "floodlight_scalar": 1.15,
+      "weather_tint_weight": 0.45
+    },
+    {
+      "progress_pct": 100,
+      "ambient_r": 0.46,
+      "ambient_g": 0.52,
+      "ambient_b": 0.78,
+      "ambient_intensity": 0.72,
+      "floodlight_scalar": 1.35,
+      "weather_tint_weight": 0.50
+    }
   ]
 }

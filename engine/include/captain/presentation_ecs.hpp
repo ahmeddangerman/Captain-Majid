@@ -25,6 +25,7 @@ inline constexpr EntityId kSimEventSpotLightEntityBase = 50000u;
 inline constexpr EntityId kSimEventFlashPointLightEntityId = 50010u;
 inline constexpr std::size_t kMaxActivePresentationParticles = 1024u;
 inline constexpr std::size_t kMaxActiveShockwaveRings = 32u;
+inline constexpr std::size_t kMaxLightingKeyframes = 8u;
 
 struct Transform2D {
     float x = 0.0f;
@@ -143,7 +144,26 @@ struct StadiumWeatherState {
     StadiumWeatherKind kind = StadiumWeatherKind::clear;
     float intensity = 0.0f;
     float wind_x = -24.0f;
+    float wind_y = 0.0f;
     float phase_sec = 0.0f;
+};
+
+struct LightingKeyframe {
+    std::uint8_t progress_pct = 0u;
+    float ambient_r = 1.0f;
+    float ambient_g = 1.0f;
+    float ambient_b = 1.0f;
+    float ambient_intensity = 1.0f;
+    float floodlight_scalar = 1.0f;
+    float weather_tint_weight = 0.0f;
+};
+
+struct LightingSchedule {
+    std::array<LightingKeyframe, kMaxLightingKeyframes> keyframes{};
+    std::size_t count = 0u;
+    bool enabled = false;
+
+    LightingKeyframe sample(float progress_pct) const noexcept;
 };
 
 struct Transform2DPool {
@@ -429,8 +449,15 @@ public:
 
     const StadiumWeatherState& weather_state() const noexcept { return weather_; }
 
+    void set_lighting_schedule(const LightingSchedule& schedule, bool allow_rebirth_fx) noexcept;
+    const LightingSchedule& lighting_schedule() const noexcept { return lighting_schedule_; }
+    void apply_lighting_schedule_progress(float progress_pct, bool allow_rebirth_fx) noexcept;
+
     EnvironmentLightingState active_environment_lighting() const noexcept;
     CameraImpulse active_camera_impulse() const noexcept;
+    float camera_shake_x() const noexcept;
+    float camera_shake_y() const noexcept;
+    float camera_zoom_bias() const noexcept;
 
     const Transform2DPool& transforms() const noexcept { return transforms_; }
     Transform2DPool& transforms() noexcept { return transforms_; }
@@ -484,6 +511,8 @@ private:
     ParticlePoolSoA particles_{};
     ShockwaveRingPoolSoA shockwave_rings_{};
     StadiumWeatherState weather_{};
+    LightingSchedule lighting_schedule_{};
+    std::array<float, 4u> base_floodlight_intensities_{0.85f, 0.85f, 1.15f, 1.15f};
     std::uint32_t visual_rng_state_ = 0x9E3779B9u;
     std::uint64_t sync_count_ = 0u;
     std::optional<MatchPassStage> prev_pass_stage_{};

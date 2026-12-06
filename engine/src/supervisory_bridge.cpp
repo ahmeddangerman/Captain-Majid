@@ -907,6 +907,43 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
     }
 
+    if (method == "get_foundation_manifest") {
+        const std::size_t scratch_cap =
+            latest_telemetry.arena_telemetry.scratch_capacity_bytes > 0u
+                ? latest_telemetry.arena_telemetry.scratch_capacity_bytes
+                : kDefaultFrameScratchBytes;
+        const std::size_t match_cap =
+            latest_telemetry.arena_telemetry.match_arena_capacity_bytes > 0u
+                ? latest_telemetry.arena_telemetry.match_arena_capacity_bytes
+                : kDefaultMatchPersistentBytes;
+        std::string res = "{";
+        res += "\"scratch_capacity_bytes\":" + std::to_string(scratch_cap);
+        res += ",\"match_arena_capacity_bytes\":" + std::to_string(match_cap);
+        res += ",\"max_point_lights\":" + std::to_string(kMaxGpuPointLights);
+        res += ",\"max_spot_lights\":" + std::to_string(kMaxGpuSpotLights);
+        res += ",\"max_particles\":" + std::to_string(kMaxActivePresentationParticles);
+        res += ",\"max_boss_event_rules\":" + std::to_string(agy::kMaxBossEventRules);
+        res += ",\"max_lighting_keyframes\":" + std::to_string(kMaxLightingKeyframes);
+        res += ",\"supported_weather\":[";
+        for (std::size_t w = 0u; w < 7u; ++w) {
+            if (w > 0u) res.push_back(',');
+            res += json_escape(stadium_weather_kind_name(static_cast<StadiumWeatherKind>(w)));
+        }
+        res += "],\"supported_archetypes\":[";
+        for (std::size_t a = 0u; a < 7u; ++a) {
+            if (a > 0u) res.push_back(',');
+            res += json_escape(agy::boss_moment_archetype_name(static_cast<agy::BossMomentArchetype>(a)));
+        }
+        res += "],\"supported_shader_uniforms\":[\"u_time_sec\",\"u_ball_uv\",\"u_camera_shake\",\"u_boss_intensity\"]";
+        res += ",\"supported_event_kinds\":[";
+        for (std::size_t k = 0u; k < kSimEventKindCount; ++k) {
+            if (k > 0u) res.push_back(',');
+            res += json_escape(sim_presentation_event_kind_name(static_cast<SimPresentationEventKind>(k)));
+        }
+        res += "]}";
+        return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
+    }
+
     if (method == "reload_mod_pack") {
         for (const auto& kv : params->object_value) {
             if (kv.first != "path" && kv.first != "force") {
