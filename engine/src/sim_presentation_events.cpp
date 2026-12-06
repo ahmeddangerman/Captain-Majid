@@ -1,7 +1,11 @@
 #include "captain/sim_presentation_events.hpp"
+#include "captain/boss_moment_bindings.hpp"
+#include "captain/presentation_ecs.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <vector>
 
 namespace captain {
 
@@ -703,6 +707,72 @@ std::size_t MatchReplayFxRecorder::copy_keyframes(
         out_keyframes[i] = ring_[idx];
     }
     return count;
+}
+
+std::string serialize_replay_fx_keyframes_json(
+    const MatchReplayFxRecorder& recorder) {
+    const std::size_t cap = recorder.keyframe_count();
+    std::vector<ReplayFxKeyframe> kfs(cap);
+    const std::size_t count = (cap > 0u)
+        ? recorder.copy_keyframes(kfs.data(), kfs.size())
+        : 0u;
+
+    const auto fmt_float = [](float v) -> std::string {
+        char buf[48]{};
+        const float safe = std::isfinite(v) ? v : 0.0f;
+        std::snprintf(buf, sizeof(buf), "%.4f", static_cast<double>(safe));
+        return std::string(buf);
+    };
+
+    std::string out = "{\"schema_version\":1,\"keyframe_count\":";
+    out += std::to_string(count);
+    out += ",\"keyframes\":[";
+    for (std::size_t i = 0u; i < count; ++i) {
+        if (i > 0u) {
+            out.push_back(',');
+        }
+        const ReplayFxKeyframe& kf = kfs[i];
+        const std::string_view weather_name =
+            (kf.weather_kind_id < 7u)
+                ? stadium_weather_kind_name(static_cast<StadiumWeatherKind>(kf.weather_kind_id))
+                : std::string_view("clear");
+        const std::string_view boss_name =
+            (kf.boss_archetype_id < 7u)
+                ? agy::boss_moment_archetype_name(static_cast<agy::BossMomentArchetype>(kf.boss_archetype_id))
+                : std::string_view("none");
+
+        out += "{\"sequence\":" + std::to_string(kf.step_sequence);
+        out += ",\"period_progress_pct\":" + fmt_float(kf.period_progress_pct);
+        out += ",\"weather\":\"";
+        out.append(weather_name.data(), weather_name.size());
+        out += "\",\"boss_archetype\":\"";
+        out.append(boss_name.data(), boss_name.size());
+        out += "\",\"wind_x\":" + fmt_float(kf.wind_x);
+        out += ",\"camera_trauma\":" + fmt_float(kf.camera_trauma);
+        out += ",\"ball_x\":" + fmt_float(kf.ball_x);
+        out += ",\"ball_y\":" + fmt_float(kf.ball_y);
+        out += ",\"custom_glsl_active\":" + std::string(kf.custom_glsl_active ? "true" : "false");
+        out += ",\"reasons\":[";
+        bool first_reason = true;
+        const auto append_reason = [&](std::uint8_t flag, std::string_view label) {
+            if ((kf.reason_mask & flag) != 0u) {
+                if (!first_reason) {
+                    out.push_back(',');
+                }
+                out.push_back('\"');
+                out.append(label.data(), label.size());
+                out.push_back('\"');
+                first_reason = false;
+            }
+        };
+        append_reason(kReplayFxReasonWeatherChange, "weather_change");
+        append_reason(kReplayFxReasonBossMoment, "boss_moment");
+        append_reason(kReplayFxReasonCustomGlslReload, "custom_glsl_reload");
+        append_reason(kReplayFxReasonMajorSimEvent, "major_sim_event");
+        out += "]}";
+    }
+    out += "]}";
+    return out;
 }
 
 } // namespace captain

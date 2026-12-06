@@ -1330,7 +1330,77 @@ void test_set_render_layers_rpc_telemetry_and_reset_fx_scene() {
     check(ecs->render_layers().all_enabled(),
         "reset_fx_scene restores all RenderLayerMask flags back to true");
 
+    // Verify set_render_layers preset support + explicit flag overrides + invalid preset rejection.
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"set_render_layers\",\"params\":{\"preset\":\"bogus_preset\"}}")
+              .find("-32602") != std::string::npos,
+        "set_render_layers rejects unknown preset with -32602");
+    const std::string p_lights = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"set_render_layers\",\"params\":{\"preset\":\"lights_only\"}}");
+    check(p_lights.find("\"lights\":true") != std::string::npos &&
+          p_lights.find("\"particles\":false") != std::string::npos &&
+          p_lights.find("\"custom_shader\":false") != std::string::npos,
+        "set_render_layers preset='lights_only' applies exact preset flags");
+    const std::string p_override = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"set_render_layers\",\"params\":{\"preset\":\"particles_only\",\"weather\":true}}");
+    check(p_override.find("\"particles\":true") != std::string::npos &&
+          p_override.find("\"weather\":true") != std::string::npos &&
+          p_override.find("\"lights\":false") != std::string::npos,
+        "set_render_layers allows explicit boolean overrides atop preset");
+    (void)bridge.drain_commands();
+
     bridge.stop();
+}
+
+void test_export_replay_fx_json_rpc() {
+    auto rec = std::make_unique<MatchReplayFxRecorder>();
+    ReplayFxObserveInputs in{};
+    in.step_sequence = 77u;
+    in.period_progress_pct = 81.25f;
+    in.weather_kind_id = 3u; // golden_overdrive
+    in.boss_moment_triggered = true;
+    in.boss_archetype_id = 0u; // overdrive_aura
+    in.wind_x = 3.5f;
+    in.camera_trauma = 0.42f;
+    in.ball_x = 150.0f;
+    in.ball_y = 95.0f;
+    check(rec->record_if_triggered(in, true), "seed MatchReplayFxRecorder for export_replay_fx_json");
+
+    // Must remain allowed in Classic Original mode (read-only introspection) and reject params with -32602.
+    SupervisoryBridge orig_bridge(0u, true);
+    check(orig_bridge.start(), "Original bridge starts for export_replay_fx_json test");
+    orig_bridge.set_replay_fx_recorder(rec.get());
+    check(orig_bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"export_replay_fx_json\",\"params\":{\"bad\":1}}")
+              .find("-32602") != std::string::npos,
+        "export_replay_fx_json rejects unexpected parameters with -32602");
+
+    const std::string exp = orig_bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"export_replay_fx_json\",\"params\":{}}");
+    const ClassicJsonParseResult outer = parse_classic_json(exp);
+    const ClassicJsonValue* res = outer.ok ? outer.root.find("result") : nullptr;
+    const ClassicJsonValue* kc = res != nullptr ? res->find("keyframe_count") : nullptr;
+    const ClassicJsonValue* json_str = res != nullptr ? res->find("json") : nullptr;
+    check(outer.ok && res != nullptr &&
+          res->find("recorder_attached") != nullptr &&
+          res->find("recorder_attached")->bool_value &&
+          kc != nullptr && kc->is_integer && kc->int_value == 1 &&
+          json_str != nullptr && json_str->type == ClassicJsonType::string,
+        "export_replay_fx_json returns attached=true, keyframe_count=1, and JSON string in Original mode");
+
+    const ClassicJsonParseResult inner = parse_classic_json(json_str->string_value);
+    const ClassicJsonValue* kfs = inner.ok ? inner.root.find("keyframes") : nullptr;
+    check(inner.ok && kfs != nullptr && kfs->type == ClassicJsonType::array &&
+          kfs->array_value.size() == 1u &&
+          kfs->array_value[0].find("sequence") != nullptr &&
+          kfs->array_value[0].find("sequence")->int_value == 77 &&
+          kfs->array_value[0].find("weather") != nullptr &&
+          kfs->array_value[0].find("weather")->string_value == "golden_overdrive" &&
+          kfs->array_value[0].find("boss_archetype") != nullptr &&
+          kfs->array_value[0].find("boss_archetype")->string_value == "overdrive_aura",
+        "export_replay_fx_json inner JSON exposes deterministic keyframe timeline");
+
+    orig_bridge.stop();
 }
 
 } // namespace
@@ -1352,6 +1422,7 @@ int main() {
         test_export_fx_scene_json_and_telemetry_fields();
         test_import_fx_scene_json_atomic_and_roundtrip();
         test_set_render_layers_rpc_telemetry_and_reset_fx_scene();
+        test_export_replay_fx_json_rpc();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

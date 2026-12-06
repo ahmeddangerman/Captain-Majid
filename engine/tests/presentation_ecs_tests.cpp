@@ -570,6 +570,21 @@ void test_render_layer_mask_isolation_and_original_lockout() {
     ecs->reset();
     check(ecs->render_layers().all_enabled(),
         "PresentationEcsWorld::reset restores RenderLayerMask to all enabled");
+
+    RenderLayerMask preset{};
+    check(parse_render_layer_preset("lights_only", preset) &&
+          preset.lights && !preset.particles && !preset.shockwaves && !preset.weather && !preset.custom_shader,
+        "parse_render_layer_preset('lights_only') sets lights=true and others false");
+    check(parse_render_layer_preset("clean_fx", preset) &&
+          !preset.lights && !preset.particles && !preset.shockwaves && !preset.weather && !preset.custom_shader,
+        "parse_render_layer_preset('clean_fx') sets all layers false");
+    check(parse_render_layer_preset("particles_only", preset) &&
+          !preset.lights && preset.particles && !preset.shockwaves && !preset.weather && !preset.custom_shader,
+        "parse_render_layer_preset('particles_only') sets particles=true and others false");
+    check(parse_render_layer_preset("full", preset) && preset.all_enabled(),
+        "parse_render_layer_preset('full') enables all layers");
+    check(!parse_render_layer_preset("invalid_preset", preset) && preset.all_enabled(),
+        "parse_render_layer_preset rejects unknown names without mutating output");
 }
 
 } // namespace

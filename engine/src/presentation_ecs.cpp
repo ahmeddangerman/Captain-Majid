@@ -2360,6 +2360,28 @@ CameraImpulse PresentationEcsWorld::active_camera_impulse() const noexcept {
     return CameraImpulse{};
 }
 
+bool parse_render_layer_preset(
+    std::string_view preset_name,
+    RenderLayerMask& out_mask) noexcept {
+    if (preset_name == "full") {
+        out_mask = RenderLayerMask{true, true, true, true, true};
+        return true;
+    }
+    if (preset_name == "lights_only") {
+        out_mask = RenderLayerMask{true, false, false, false, false};
+        return true;
+    }
+    if (preset_name == "clean_fx") {
+        out_mask = RenderLayerMask{false, false, false, false, false};
+        return true;
+    }
+    if (preset_name == "particles_only") {
+        out_mask = RenderLayerMask{false, true, false, false, false};
+        return true;
+    }
+    return false;
+}
+
 void PresentationEcsWorld::set_render_layers(
     const RenderLayerMask& mask,
     bool allow_rebirth_fx) noexcept {

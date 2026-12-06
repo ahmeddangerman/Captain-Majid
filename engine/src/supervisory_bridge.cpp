@@ -1432,6 +1432,25 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
     }
 
+    if (method == "export_replay_fx_json") {
+        if (!params->object_value.empty()) {
+            return make_jsonrpc_error(
+                id_val, kJsonRpcInvalidParams, "export_replay_fx_json does not accept parameters");
+        }
+        const std::size_t keyframe_count =
+            external_replay_fx_ != nullptr ? external_replay_fx_->keyframe_count() : 0u;
+        const std::string exported =
+            external_replay_fx_ != nullptr
+                ? serialize_replay_fx_keyframes_json(*external_replay_fx_)
+                : std::string("{\"schema_version\":1,\"keyframe_count\":0,\"keyframes\":[]}");
+        std::string res = "{\"schema_version\":1,\"recorder_attached\":";
+        res += (external_replay_fx_ != nullptr ? "true" : "false");
+        res += ",\"keyframe_count\":" + std::to_string(keyframe_count);
+        res += ",\"json\":" + json_escape(exported);
+        res += "}";
+        return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
+    }
+
     if (method == "reload_mod_pack") {
         for (const auto& kv : params->object_value) {
             if (kv.first != "path" && kv.first != "force") {
@@ -1908,10 +1927,11 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
     if (method == "set_render_layers") {
         if (params->object_value.empty()) {
             return make_jsonrpc_error(
-                id_val, kJsonRpcInvalidParams, "set_render_layers requires at least one layer boolean");
+                id_val, kJsonRpcInvalidParams, "set_render_layers requires preset or at least one layer boolean");
         }
         for (const auto& kv : params->object_value) {
-            if (kv.first != "lights" &&
+            if (kv.first != "preset" &&
+                kv.first != "lights" &&
                 kv.first != "particles" &&
                 kv.first != "shockwaves" &&
                 kv.first != "weather" &&
@@ -1923,6 +1943,15 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         RenderLayerMask next = latest_telemetry.render_layers;
         if (external_ecs_ != nullptr && pending_commands.empty()) {
             next = external_ecs_->render_layers();
+        }
+        if (const ClassicJsonValue* preset_val = params->find("preset")) {
+            if (preset_val->type != ClassicJsonType::string ||
+                !parse_render_layer_preset(preset_val->string_value, next)) {
+                return make_jsonrpc_error(
+                    id_val,
+                    kJsonRpcInvalidParams,
+                    "Invalid set_render_layers preset (expected full, lights_only, clean_fx, particles_only)");
+            }
         }
         const auto read_layer_opt = [&](std::string_view key, bool& target, std::string& err) -> bool {
             if (const ClassicJsonValue* v = params->find(key)) {

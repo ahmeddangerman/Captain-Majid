@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <string_view>
 
 namespace captain {
@@ -210,5 +211,8 @@ private:
     bool prev_custom_glsl_active_ = false;
     std::uint32_t prev_custom_glsl_revision_ = 0u;
 };
+
+std::string serialize_replay_fx_keyframes_json(
+    const MatchReplayFxRecorder& recorder);
 
 } // namespace captain

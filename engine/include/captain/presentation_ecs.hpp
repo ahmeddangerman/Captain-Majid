@@ -146,6 +146,10 @@ struct RenderLayerMask {
     }
 };
 
+bool parse_render_layer_preset(
+    std::string_view preset_name,
+    RenderLayerMask& out_mask) noexcept;
+
 struct BossMomentAura {
     bool active = false;
     std::uint8_t actor_id = 0u;

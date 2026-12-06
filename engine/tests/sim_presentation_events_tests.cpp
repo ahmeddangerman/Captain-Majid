@@ -320,6 +320,50 @@ void test_match_replay_fx_recorder_ring_triggers_and_original_lock() {
         "copy_keyframes returns oldest-to-newest bounded window");
 }
 
+void test_serialize_replay_fx_keyframes_json_determinism() {
+    auto empty_rec = std::make_unique<MatchReplayFxRecorder>();
+    check(serialize_replay_fx_keyframes_json(*empty_rec) ==
+              "{\"schema_version\":1,\"keyframe_count\":0,\"keyframes\":[]}",
+        "empty MatchReplayFxRecorder serializes deterministically");
+
+    auto rec = std::make_unique<MatchReplayFxRecorder>();
+    ReplayFxObserveInputs in{};
+    in.step_sequence = 42u;
+    in.period_progress_pct = 62.5f;
+    in.weather_kind_id = 4u; // stadium_snow
+    in.boss_moment_triggered = true;
+    in.boss_archetype_id = 4u;
+    in.custom_glsl_active = true;
+    in.custom_glsl_revision = 1u;
+    in.has_major_sim_event = true;
+    in.wind_x = -8.5f;
+    in.camera_trauma = 0.5f;
+    in.ball_x = 190.0f;
+    in.ball_y = 104.0f;
+    check(rec->record_if_triggered(in, true), "records keyframe for deterministic JSON export");
+
+    const std::string json_a = serialize_replay_fx_keyframes_json(*rec);
+    const std::string json_b = serialize_replay_fx_keyframes_json(*rec);
+    check(json_a == json_b, "serialize_replay_fx_keyframes_json output is 100% deterministic");
+
+    const ClassicJsonParseResult parsed = parse_classic_json(json_a);
+    const ClassicJsonValue* sv = parsed.ok ? parsed.root.find("schema_version") : nullptr;
+    const ClassicJsonValue* kc = parsed.ok ? parsed.root.find("keyframe_count") : nullptr;
+    const ClassicJsonValue* kfs = parsed.ok ? parsed.root.find("keyframes") : nullptr;
+    check(parsed.ok &&
+          sv != nullptr && sv->is_integer && sv->int_value == 1 &&
+          kc != nullptr && kc->is_integer && kc->int_value == 1 &&
+          kfs != nullptr && kfs->type == ClassicJsonType::array && kfs->array_value.size() == 1u,
+        "serialized replay FX JSON parses with schema_version=1 and keyframe_count=1");
+    const ClassicJsonValue& f0 = kfs->array_value[0];
+    check(f0.find("sequence") != nullptr && f0.find("sequence")->int_value == 42 &&
+          f0.find("weather") != nullptr && f0.find("weather")->string_value == "stadium_snow" &&
+          f0.find("boss_archetype") != nullptr && f0.find("boss_archetype")->string_value == "stadium_snow" &&
+          f0.find("custom_glsl_active") != nullptr && f0.find("custom_glsl_active")->bool_value &&
+          f0.find("reasons") != nullptr && f0.find("reasons")->array_value.size() == 4u,
+        "serialized replay FX keyframe contains sequence, weather, boss_archetype, custom_glsl_active, and reasons");
+}
+
 } // namespace
 
 int main() {
@@ -328,6 +372,7 @@ int main() {
         test_original_mode_emits_zero_events_and_zero_ecs_mutations();
         test_rebirth_runtime_triggers_particles_rings_spotlights_and_shake();
         test_match_replay_fx_recorder_ring_triggers_and_original_lock();
+        test_serialize_replay_fx_keyframes_json_determinism();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";
