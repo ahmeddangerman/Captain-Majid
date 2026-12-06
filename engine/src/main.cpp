@@ -101,6 +101,10 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--sub-eligibility-batch") return research_batch("subeligibility");
     if (argc == 2 && std::string(argv[1]) == "--period-dispatch-batch") return research_batch("perioddispatch");
     if (argc == 2 && std::string(argv[1]) == "--penalty-round-batch") return research_batch("penaltyround");
+    if (argc == 2 && std::string(argv[1]) == "--special-menu-batch") return research_batch("specialmenu");
+    if (argc == 3 && std::string(argv[1]) == "--special-selection-batch") {
+        return captain::research::run_special_selection_batch(argv[2]);
+    }
     if (argc == 2 && std::string(argv[1]) == "--ball-recovery-batch") return research_batch("ballrecovery");
     if (argc == 2 && std::string(argv[1]) == "--defender-selection-batch") return research_batch("defenderselection");
     if (argc == 2 && std::string(argv[1]) == "--field-defender-preparation-batch") return research_batch("defenderprep");

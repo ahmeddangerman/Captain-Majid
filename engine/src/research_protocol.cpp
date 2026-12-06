@@ -17,9 +17,13 @@
 #include "captain/classic_agy_tactics.hpp"
 #include "captain/classic_penalty_round.hpp"
 #include "captain/classic_result.hpp"
+#include "captain/special_move_selection.hpp"
+#include "captain/special_move_session.hpp"
 
 #include <array>
 #include <charconv>
+#include <fstream>
+#include <iostream>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -560,6 +564,62 @@ bool research_output(const std::string& command, std::istringstream& stream, std
             merged[1]});
         return true;
     }
+    if (command == "specialmenu") {
+        std::array<std::uint32_t, 8> v{};
+        std::string token;
+        for (std::size_t i = 0; i < v.size(); ++i) {
+            const std::uint32_t max_val = (i == 6u) ? 65535u : 255u;
+            if (!(stream >> token) || !number(token, v[i]) || v[i] > max_val) return false;
+        }
+        if (stream >> token) return false;
+
+        const bool is_attack = v[0] != 0u;
+        const auto action = static_cast<std::uint8_t>(v[1]);
+        const auto raw_subtype = static_cast<std::uint8_t>(v[2]);
+        const auto cost_low = static_cast<std::uint8_t>(v[3]);
+        const auto cost_high_flags = static_cast<std::uint8_t>(v[4]);
+        const auto effect = static_cast<std::uint8_t>(v[5]);
+        const auto stamina = static_cast<std::uint16_t>(v[6]);
+        const auto ball_variant = static_cast<std::uint8_t>(v[7]);
+        if (v[0] > 1u || action >= (is_attack ? 4u : 3u) || raw_subtype > 63u || ball_variant > 2u) return false;
+
+        captain::SpecialMoveMenuState menu{};
+        menu.actor_slot = 0u;
+        menu.name_space = is_attack ? captain::SpecialMoveNamespace::field_attack
+                                    : captain::SpecialMoveNamespace::field_defense;
+        menu.action = action;
+        menu.stage = captain::SpecialMoveMenuStage::raw_returned;
+        if (raw_subtype == 0u && is_attack) {
+            menu.uses_chooser = false;
+            menu.chooser.result = std::uint8_t{0};
+        } else if (raw_subtype == 0u) {
+            menu.uses_chooser = true;
+            menu.chooser.special_options = {std::uint8_t{1}};
+            menu.chooser.cursor = 0u;
+            menu.chooser.result = std::uint8_t{0};
+        } else {
+            menu.uses_chooser = true;
+            menu.chooser.special_options = {raw_subtype};
+            menu.chooser.cursor = 1u;
+            menu.chooser.result = raw_subtype;
+        }
+
+        std::vector<captain::FieldDefenseMove> moves(static_cast<std::size_t>(raw_subtype) + 1u);
+        moves[raw_subtype] = captain::FieldDefenseMove{effect, 0u, cost_low, cost_high_flags};
+        const auto inspected = captain::inspect_special_move_menu(menu, stamina, moves);
+        unsigned normalized = 255u;
+        if (is_attack && action == 0u && inspected.inspection && inspected.inspection->affordable) {
+            const auto norm = captain::normalize_special_move_attack(inspected, ball_variant);
+            if (norm.normalized_subtype) normalized = *norm.normalized_subtype;
+        }
+        output = format_fields(std::array<unsigned, 5>{
+            (inspected.inspection && inspected.inspection->affordable) ? 1u : 0u,
+            inspected.inspection ? inspected.inspection->raw_cost : 0u,
+            inspected.inspection ? inspected.inspection->effect : 0u,
+            inspected.inspection ? inspected.inspection->flags : 0u,
+            normalized});
+        return true;
+    }
     if (command == "skill") {
         std::array<std::uint32_t, 3> v{};
         if (!read_fields(stream, v)) return false;
@@ -606,5 +666,47 @@ std::optional<std::string> evaluate(std::string_view command, std::string_view f
     std::string output;
     if (!research_output(std::string(command), input, output)) return std::nullopt;
     return output;
+}
+
+int run_special_selection_batch(const char* suffix_path) {
+    if (!suffix_path) return 2;
+    std::ifstream source(suffix_path, std::ios::binary);
+    if (!source) return 2;
+    auto content = std::make_unique<captain::SpecialMoveContent>();
+    try {
+        captain::read_special_move_content(source, *content);
+    } catch (const std::invalid_argument&) {
+        return 2;
+    }
+    if (source.peek() != std::char_traits<char>::eof() || source.bad()) return 2;
+
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        std::istringstream stream(line);
+        std::array<std::uint32_t, 19> v{};
+        if (!read_fields(stream, v) || v[0] > 2u) return 1;
+        captain::SpecialMoveSelectionInput query{};
+        query.name_space = static_cast<captain::SpecialMoveNamespace>(v[0]);
+        query.action = static_cast<std::uint8_t>(v[1]);
+        query.raw_type = static_cast<std::uint8_t>(v[2]);
+        query.ball_variant = static_cast<std::uint8_t>(v[3]);
+        query.mode446 = static_cast<std::uint8_t>(v[4]);
+        query.route621 = static_cast<std::uint8_t>(v[5]);
+        query.story2b = static_cast<std::uint8_t>(v[6]);
+        query.flags448 = static_cast<std::uint8_t>(v[7]);
+        query.flags449 = static_cast<std::uint8_t>(v[8]);
+        for (std::size_t i = 0; i < 10u; ++i) {
+            query.home_types[i] = static_cast<std::uint8_t>(v[9u + i]);
+        }
+        try {
+            const auto options = captain::select_special_move_options(query, *content);
+            std::cout << options.size();
+            for (const auto opt : options) std::cout << ' ' << static_cast<unsigned>(opt);
+            std::cout << '\n';
+        } catch (const std::invalid_argument&) {
+            std::cout << "reject\n";
+        }
+    }
+    return std::cin.bad() ? 1 : 0;
 }
 }
