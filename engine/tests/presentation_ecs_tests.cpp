@@ -669,6 +669,21 @@ void test_fx_scene_digest_determinism() {
     ecs->step_presentation(1.0f / 60.0f);
     check(ecs->compute_fx_scene_digest("shaders/night_stadium_bloom.glsl", 0x1234ULL) == d_cam,
         "steady frame stepping keeps fx_scene_digest deterministic");
+
+    ParticleEmitter2D attached{};
+    attached.active = true;
+    attached.spawn_rate_hz = 10.0f;
+    ecs->emitters().upsert(kFieldPlayerEntityBase + 9u, attached);
+    ecs->point_lights().upsert(kBallEntityId, PointLight2D{0.0f, 0.0f, 24.0f, 1.0f, 1.0f, 1.0f, 1.0f, true});
+    const PresentationEcsEntitySummary sum = ecs->entity_summary("shaders/night_stadium_bloom.glsl", 0x1234ULL);
+    check(sum.active_point_lights == 1u &&
+          sum.active_spot_lights >= 1u &&
+          sum.player_attached_emitters == 1u &&
+          (sum.active_emitter_player_mask & (1u << 9u)) != 0u &&
+          sum.point_light_occupancy_pct > 0.0 &&
+          sum.spot_light_occupancy_pct > 0.0 &&
+          sum.fx_scene_digest == d_cam,
+        "PresentationEcsWorld::entity_summary reports active light slots, player emitter mask, occupancy %, and digest");
 }
 
 } // namespace

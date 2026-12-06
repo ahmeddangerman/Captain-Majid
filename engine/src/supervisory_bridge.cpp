@@ -612,6 +612,133 @@ std::string handle_set_render_layers_rpc(
 #if defined(_MSC_VER)
 __declspec(noinline)
 #endif
+std::string format_get_ecs_entity_summary_result(
+    const PresentationEcsWorld* external_ecs,
+    bool original_rules_locked,
+    const SupervisoryCustomShaderStatus& custom_shader) {
+    PresentationEcsEntitySummary summary{};
+    std::array<char, 17> digest_hex{};
+    if (!original_rules_locked && external_ecs != nullptr) {
+        summary = external_ecs->entity_summary(
+            custom_shader.active ? std::string_view(custom_shader.path) : std::string_view{},
+            custom_shader.active ? custom_shader.source_hash : 0u);
+    } else {
+        summary.fx_scene_digest = PresentationEcsWorld::baseline_fx_scene_digest();
+        if (original_rules_locked && external_ecs != nullptr) {
+            summary.transform_count = external_ecs->transforms().size();
+        }
+    }
+    format_fx_scene_digest_hex(summary.fx_scene_digest, digest_hex);
+
+    auto append_attached_id = [](std::string& dst, std::uint8_t pid) {
+        if (pid <= 21u) {
+            dst += std::to_string(static_cast<unsigned>(pid));
+        } else {
+            dst += "null";
+        }
+    };
+
+    std::string res = "{\"ecs_attached\":";
+    res += (external_ecs != nullptr ? "true" : "false");
+    res += ",\"original_rules_locked\":";
+    res += (original_rules_locked ? "true" : "false");
+
+    res += ",\"light_slots\":{";
+    res += "\"active_point_lights\":" + std::to_string(summary.active_point_lights);
+    res += ",\"max_point_lights\":" + std::to_string(kMaxGpuPointLights);
+    res += ",\"active_spot_lights\":" + std::to_string(summary.active_spot_lights);
+    res += ",\"max_spot_lights\":" + std::to_string(kMaxGpuSpotLights);
+    res += ",\"point_occupancy_pct\":" + format_double(summary.point_light_occupancy_pct);
+    res += ",\"spot_occupancy_pct\":" + format_double(summary.spot_light_occupancy_pct);
+
+    res += ",\"point_slots\":[";
+    if (!original_rules_locked && external_ecs != nullptr) {
+        const auto& pls = external_ecs->point_lights();
+        std::size_t emitted = 0u;
+        for (std::size_t i = 0u; i < pls.size() && emitted < kMaxGpuPointLights; ++i) {
+            if (pls.active[i] == 0u) {
+                continue;
+            }
+            if (emitted > 0u) {
+                res.push_back(',');
+            }
+            res += "{\"entity_id\":" + std::to_string(pls.entities[i]);
+            res += ",\"attached_player_id\":";
+            append_attached_id(res, pls.attached_player_id[i]);
+            res += ",\"intensity\":" + format_double(pls.intensity[i]) + "}";
+            ++emitted;
+        }
+    }
+    res += "],\"spot_slots\":[";
+    if (!original_rules_locked && external_ecs != nullptr) {
+        const auto& sls = external_ecs->spot_lights();
+        std::size_t emitted = 0u;
+        for (std::size_t i = 0u; i < sls.size() && emitted < kMaxGpuSpotLights; ++i) {
+            if (sls.active[i] == 0u) {
+                continue;
+            }
+            if (emitted > 0u) {
+                res.push_back(',');
+            }
+            res += "{\"entity_id\":" + std::to_string(sls.entities[i]);
+            res += ",\"attached_player_id\":";
+            append_attached_id(res, sls.attached_player_id[i]);
+            res += ",\"intensity\":" + format_double(sls.intensity[i]) + "}";
+            ++emitted;
+        }
+    }
+    res += "]}";
+
+    res += ",\"emitters\":{";
+    res += "\"total_emitters\":" + std::to_string(summary.total_emitters);
+    res += ",\"active_emitters\":" + std::to_string(summary.active_emitters);
+    res += ",\"player_attached_count\":" + std::to_string(summary.player_attached_emitters);
+    res += ",\"unbound_count\":" + std::to_string(summary.unbound_emitters);
+    res += ",\"attached_player_ids\":[";
+    bool first_pid = true;
+    for (std::uint32_t pid = 0u; pid < 22u; ++pid) {
+        if ((summary.active_emitter_player_mask & (1u << pid)) != 0u) {
+            if (!first_pid) {
+                res.push_back(',');
+            }
+            res += std::to_string(pid);
+            first_pid = false;
+        }
+    }
+    res += "]}";
+
+    res += ",\"occupancy_pct\":{";
+    res += "\"particles\":" + format_double(summary.particle_occupancy_pct);
+    res += ",\"shockwaves\":" + format_double(summary.shockwave_occupancy_pct);
+    res += ",\"auras\":" + format_double(summary.aura_occupancy_pct);
+    res += ",\"point_lights\":" + format_double(summary.point_light_occupancy_pct);
+    res += ",\"spot_lights\":" + format_double(summary.spot_light_occupancy_pct);
+    res += "}";
+
+    res += ",\"counts\":{";
+    res += "\"transforms\":" + std::to_string(summary.transform_count);
+    res += ",\"particles\":" + std::to_string(summary.particle_count);
+    res += ",\"shockwaves\":" + std::to_string(summary.shockwave_ring_count);
+    res += ",\"auras\":" + std::to_string(summary.active_auras);
+    res += ",\"emitters\":" + std::to_string(summary.active_emitters);
+    res += "}";
+
+    res += ",\"render_layers\":{";
+    res += "\"lights\":" + std::string(summary.render_layers.lights ? "true" : "false");
+    res += ",\"particles\":" + std::string(summary.render_layers.particles ? "true" : "false");
+    res += ",\"shockwaves\":" + std::string(summary.render_layers.shockwaves ? "true" : "false");
+    res += ",\"weather\":" + std::string(summary.render_layers.weather ? "true" : "false");
+    res += ",\"custom_shader\":" + std::string(summary.render_layers.custom_shader ? "true" : "false");
+    res += "}";
+
+    res += ",\"fx_scene_digest\":" + json_escape(std::string_view(digest_hex.data()));
+    res += "}";
+    return res;
+}
+
+#if defined(_MSC_VER)
+__declspec(noinline)
+#endif
 std::string handle_import_fx_scene_json_rpc(
     const ClassicJsonValue* id_val,
     const ClassicJsonValue& params,
@@ -1789,6 +1916,16 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         res += ",\"pan_x\":" + format_double(cam_ovr.pan_x);
         res += ",\"pan_y\":" + format_double(cam_ovr.pan_y);
         res += "}}";
+        return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
+    }
+
+    if (method == "get_ecs_entity_summary") {
+        if (!params->object_value.empty()) {
+            return make_jsonrpc_error(
+                id_val, kJsonRpcInvalidParams, "get_ecs_entity_summary does not accept parameters");
+        }
+        const std::string res = format_get_ecs_entity_summary_result(
+            external_ecs_, original_rules_locked, latest_telemetry.custom_shader);
         return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
     }
 

@@ -851,7 +851,7 @@ void test_sprint4_architecture_invariants_and_original_lockout() {
     cfg.supervisory_port = static_cast<std::uint16_t>(0u);
     check(rt->initialize(cfg), "runtime initializes for Sprint 4 Original lockout invariant");
 
-    // 1. All 12 read-only introspection RPCs remain permitted when original_rules_locked == true.
+    // 1. All 13 read-only introspection RPCs remain permitted when original_rules_locked == true.
     const char* readonly_rpcs[] = {
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}}",
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"get_telemetry\",\"params\":{}}",
@@ -864,13 +864,14 @@ void test_sprint4_architecture_invariants_and_original_lockout() {
         "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"list_pitch_zones\",\"params\":{}}",
         "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"export_fx_scene_json\",\"params\":{}}",
         "{\"jsonrpc\":\"2.0\",\"id\":30,\"method\":\"export_replay_fx_json\",\"params\":{}}",
-        "{\"jsonrpc\":\"2.0\",\"id\":31,\"method\":\"list_mod_shaders\",\"params\":{}}"
+        "{\"jsonrpc\":\"2.0\",\"id\":31,\"method\":\"list_mod_shaders\",\"params\":{}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":33,\"method\":\"get_ecs_entity_summary\",\"params\":{}}"
     };
     for (const char* req : readonly_rpcs) {
         const std::string resp = rt->supervisory_bridge()->process_json_rpc_line(req);
         check(resp.find("\"result\":") != std::string::npos &&
               resp.find("\"error\":") == std::string::npos,
-            "all 12 read-only introspection RPCs succeed in Classic Original mode");
+            "all 13 read-only introspection RPCs succeed in Classic Original mode");
     }
 
     // 2. All 20 Rebirth presentation mutation RPCs return -32001 when original_rules_locked == true.
@@ -1047,6 +1048,7 @@ void test_20000_frame_deterministic_soak_and_capacity_bounds() {
         SoakDigest digest{};
         g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
         g_track_thread_heap_allocs = true;
+        const auto t_soak_start = std::chrono::steady_clock::now();
 
         for (std::uint64_t f = 1u; f <= 20000u; ++f) {
             scratch->begin_frame();
@@ -1104,9 +1106,9 @@ void test_20000_frame_deterministic_soak_and_capacity_bounds() {
 
             scratch->end_frame();
             ArenaBudgetSnapshot ab = make_arena_budget_snapshot(*scratch, *persistent, 0u);
-            format_fx_scene_digest_hex(
-                ecs->compute_fx_scene_digest("shaders/night_stadium_bloom.glsl", 0x9999ULL),
-                ab.fx_scene_digest);
+            const PresentationEcsEntitySummary esum =
+                ecs->entity_summary("shaders/night_stadium_bloom.glsl", 0x9999ULL);
+            format_fx_scene_digest_hex(esum.fx_scene_digest, ab.fx_scene_digest);
             digest.final_fx_scene_digest = ab.fx_scene_digest;
             if (ab.overflow_count != 0u || ab.scratch_peak_bytes > ab.scratch_capacity_bytes) {
                 g_track_thread_heap_allocs = false;
@@ -1114,6 +1116,7 @@ void test_20000_frame_deterministic_soak_and_capacity_bounds() {
             }
         }
         g_track_thread_heap_allocs = false;
+        const auto t_soak_end = std::chrono::steady_clock::now();
         const std::size_t steady_allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
         check(steady_allocs == 0u,
             "20,000-frame soak performs strictly 0 steady-state heap allocations");
@@ -1137,7 +1140,17 @@ void test_20000_frame_deterministic_soak_and_capacity_bounds() {
         digest.peak_shockwaves = bm.peak_shockwaves;
         digest.peak_auras = bm.peak_auras;
         digest.total_events_dispatched = bm.total_events_dispatched;
+        const auto t_ser_start = std::chrono::steady_clock::now();
         digest.replay_fx_json = serialize_replay_fx_keyframes_json(*replay_fx);
+        const auto t_ser_end = std::chrono::steady_clock::now();
+        const std::uint64_t soak_us = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(t_soak_end - t_soak_start).count());
+        const std::uint64_t ser_us = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(t_ser_end - t_ser_start).count());
+        check(soak_us < 10000000u && ser_us < 2000000u,
+            "20,000-frame soak + Replay-FX serialization completes within deterministic latency bounds");
+        std::cout << "[BENCH_20K_REPLAY_FX] soak_us=" << soak_us
+                  << " serialize_us=" << ser_us << "\n";
         return digest;
     };
 

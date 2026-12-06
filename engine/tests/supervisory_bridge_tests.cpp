@@ -1674,6 +1674,57 @@ void test_fx_scene_digest_atomic_import_rollback_and_manifest_presets() {
     bridge.stop();
 }
 
+void test_get_ecs_entity_summary_rpc_diagnostics() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    ecs->transforms().upsert(kFieldPlayerEntityBase + 10u, Transform2D{150.0f, 110.0f, 1.0f, 1.0f, 0.0f, 5u});
+    ecs->point_lights().upsert(
+        kFieldPlayerEntityBase + 10u,
+        PointLight2D{0.0f, 0.0f, 48.0f, 1.5f, 1.0f, 0.9f, 0.6f, true, 10u});
+    ecs->spot_lights().upsert(
+        kDynamicFxEntityBase,
+        SpotLight2D{0.0f, 0.0f, 0.4f, 0.35f, 0.2f, 160.0f, 1.25f, 1.0f, 0.95f, 0.9f, true, 10u});
+    ParticleEmitter2D pe{};
+    pe.active = true;
+    pe.spawn_rate_hz = 12.0f;
+    ecs->emitters().upsert(kFieldPlayerEntityBase + 10u, pe);
+    ecs->spawn_particle_burst(150.0f, 110.0f, 16u, pe);
+    ecs->spawn_shockwave_ring(150.0f, 110.0f, 4.0f, 24.0f, 0.3f, 0xFFFFFFFFu);
+    ecs->set_render_layers(RenderLayerMask{true, false, true, true, true}, true);
+
+    SupervisoryBridge bridge(0u, true);
+    check(bridge.start(), "bridge starts in Original mode for get_ecs_entity_summary checks");
+    bridge.set_presentation_ecs(ecs.get());
+
+    const std::string orig = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":301,\"method\":\"get_ecs_entity_summary\",\"params\":{}}");
+    check(orig.find("\"ecs_attached\":true") != std::string::npos &&
+          orig.find("\"original_rules_locked\":true") != std::string::npos &&
+          orig.find("\"active_point_lights\":0") != std::string::npos &&
+          orig.find("\"active_spot_lights\":0") != std::string::npos &&
+          orig.find("\"particles\":0.0000") != std::string::npos &&
+          orig.find("\"particles\":true") != std::string::npos,
+        "get_ecs_entity_summary permitted read-only in Original mode with zeroed Rebirth slots and default layers");
+
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":302,\"method\":\"get_ecs_entity_summary\",\"params\":{\"bad\":1}}")
+              .find("-32602") != std::string::npos,
+        "get_ecs_entity_summary rejects unexpected params with -32602");
+
+    bridge.set_original_rules_locked(false);
+    const std::string reb = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":303,\"method\":\"get_ecs_entity_summary\",\"params\":{}}");
+    check(reb.find("\"original_rules_locked\":false") != std::string::npos &&
+          reb.find("\"active_point_lights\":1") != std::string::npos &&
+          reb.find("\"active_spot_lights\":1") != std::string::npos &&
+          reb.find("\"attached_player_ids\":[10]") != std::string::npos &&
+          reb.find("\"player_attached_count\":1") != std::string::npos &&
+          reb.find("\"particles\":false") != std::string::npos &&
+          reb.find("\"fx_scene_digest\":\"") != std::string::npos,
+        "get_ecs_entity_summary exposes light slots, attached emitter player IDs, occupancy %, render_layers, and digest in Rebirth");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -1696,6 +1747,7 @@ int main() {
         test_export_replay_fx_json_rpc();
         test_peak_telemetry_reset_profiler_metrics_and_list_mod_shaders();
         test_fx_scene_digest_atomic_import_rollback_and_manifest_presets();
+        test_get_ecs_entity_summary_rpc_diagnostics();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

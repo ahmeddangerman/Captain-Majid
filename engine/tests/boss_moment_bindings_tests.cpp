@@ -665,6 +665,77 @@ void test_scene_extended_lights_camera_layers_shader_validation() {
     }
 }
 
+void test_cooldown_priority_tiebreak_half_expiry_and_reset_hardening() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto disp_ptr = std::make_unique<BossEventRuleDispatcher>();
+    auto& disp = *disp_ptr;
+
+    // 1. Zero cooldown same-frame deduplication + deterministic multi-rule declaration tie-breaking.
+    BossEventRule rules[2]{};
+    rules[0].event_kind = SimPresentationEventKind::ball_kick;
+    rules[0].cooldown_frames = 0u;
+    rules[0].once_per_half = false;
+    rules[0].archetype = BossMomentArchetype::overdrive_aura;
+
+    rules[1].event_kind = SimPresentationEventKind::ball_kick;
+    rules[1].cooldown_frames = 300u; // long cooldown to verify expiry on half/extra-time transitions
+    rules[1].once_per_half = false;
+    rules[1].archetype = BossMomentArchetype::floodlight_surge;
+    rules[1].min_clock = 0;
+    rules[1].max_clock = 180;
+
+    check(disp.set_rules(rules, 2u) == 2u, "dispatcher loads 2 tie-breaking rules");
+
+    SimPresentationEvent kicks[2]{};
+    kicks[0].kind = SimPresentationEventKind::ball_kick;
+    kicks[0].actor_id = 10u;
+    kicks[0].intensity = 1.0f;
+    kicks[1] = kicks[0];
+
+    // Two identical kicks on frame 1 -> each rule fires at most ONCE on the same frame (total 2, not 4!),
+    // and declaration order r=0 then r=1 leaves last_triggered_archetype == floodlight_surge.
+    check(disp.evaluate_events(kicks, 2u, 0u, *ecs, kBallEntityId, true, nullptr, 150, 0) == 2u &&
+          disp.telemetry().last_triggered_archetype == BossMomentArchetype::floodlight_surge,
+        "zero-cooldown throttles duplicate events in same frame and preserves declaration tie-break order");
+
+    // Next frame (period 0): rule 0 (cooldown==0) fires cleanly again; rule 1 stays suppressed by cooldown 300.
+    check(disp.evaluate_events(&kicks[0], 1u, 0u, *ecs, kBallEntityId, true, nullptr, 149, 0) == 1u &&
+          disp.telemetry().last_triggered_archetype == BossMomentArchetype::overdrive_aura,
+        "cooldown==0 re-arms on next frame while cooldown==300 stays latched");
+
+    // 2. Period transition (halftime / extra-time) + clock reset expires long cooldowns cleanly.
+    check(disp.evaluate_events(&kicks[0], 1u, 1u, *ecs, kBallEntityId, true, nullptr, 180, 0) == 2u &&
+          disp.telemetry().last_triggered_archetype == BossMomentArchetype::floodlight_surge,
+        "period_bucket change (halftime / extra-time + clock reset) expires active rule cooldowns");
+
+    // 3. Halftime whistle mid-step also expires active cooldowns before subsequent rules evaluate.
+    SimPresentationEvent whistle_then_kick[2]{};
+    whistle_then_kick[0].kind = SimPresentationEventKind::halftime_or_fulltime_whistle;
+    whistle_then_kick[1] = kicks[0];
+    check(disp.evaluate_events(whistle_then_kick, 2u, 1u, *ecs, kBallEntityId, true, nullptr, 120, 0) == 2u,
+        "halftime_or_fulltime_whistle expires cooldown latches cleanly within step");
+
+    // 4. Rapid zero-cooldown soak across 200 frames stays strictly bounded by ECS pool caps.
+    for (int f = 0; f < 200; ++f) {
+        (void)disp.evaluate_events(&kicks[0], 1u, 2u, *ecs, kBallEntityId, true, nullptr, 60, 0);
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    check(ecs->particles().size() <= kMaxActivePresentationParticles &&
+          ecs->shockwave_rings().size() <= kMaxActiveShockwaveRings &&
+          ecs->active_camera_impulse().trauma <= 1.0001f,
+        "zero-cooldown rapid evaluation obeys strict particle, shockwave, and trauma caps");
+
+    // 5. Clean reset() on match restart + Original lockout emits 0 triggers.
+    disp.reset();
+    check(disp.triggers_fired() == 0u &&
+          !disp.telemetry().has_last_trigger &&
+          disp.rule_count() == 2u,
+        "reset() zeroes trigger counts and latches while preserving loaded rule definitions");
+    check(disp.evaluate_events(&kicks[0], 1u, 0u, *ecs, kBallEntityId, false, nullptr, 60, 0) == 0u &&
+          disp.triggers_fired() == 0u,
+        "Classic Original lockout keeps triggers_fired == 0 after reset");
+}
+
 } // namespace
 
 int main() {
@@ -677,6 +748,7 @@ int main() {
         test_serialize_boss_event_pack_json_roundtrip();
         test_conditional_match_state_predicates_and_roundtrip();
         test_scene_extended_lights_camera_layers_shader_validation();
+        test_cooldown_priority_tiebreak_half_expiry_and_reset_hardening();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

@@ -726,6 +726,7 @@ public:
 
     void reset_half_latches() noexcept {
         fired_this_half_.fill(0u);
+        last_fired_frame_.fill(0u);
     }
 
     bool add_rule(const BossEventRule& rule) noexcept {
@@ -820,6 +821,9 @@ public:
                     continue;
                 }
                 if (rule.once_per_half && fired_this_half_[r] != 0u) {
+                    continue;
+                }
+                if (last_fired_frame_[r] == frame_counter_) {
                     continue;
                 }
                 if (rule.cooldown_frames > 0u &&

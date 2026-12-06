@@ -2719,4 +2719,65 @@ std::uint64_t PresentationEcsWorld::compute_fx_scene_digest(
         spot_sum_mix);
 }
 
+PresentationEcsEntitySummary PresentationEcsWorld::entity_summary(
+    std::string_view custom_shader_id,
+    std::uint64_t custom_shader_hash) const noexcept {
+    PresentationEcsEntitySummary s{};
+    s.transform_count = transforms_.size();
+    s.particle_count = particles_.size();
+    s.shockwave_ring_count = shockwave_rings_.size();
+    s.total_auras = boss_auras_.size();
+    for (std::size_t i = 0u; i < boss_auras_.active.size(); ++i) {
+        if (boss_auras_.active[i] != 0u) {
+            ++s.active_auras;
+        }
+    }
+    s.total_emitters = emitters_.size();
+    for (std::size_t i = 0u; i < emitters_.active.size(); ++i) {
+        if (emitters_.active[i] != 0u) {
+            ++s.active_emitters;
+            const EntityId eid = emitters_.entities[i];
+            if (eid >= kFieldPlayerEntityBase && eid < kFieldPlayerEntityBase + 22u) {
+                ++s.player_attached_emitters;
+                s.active_emitter_player_mask |= (1u << static_cast<unsigned>(eid - kFieldPlayerEntityBase));
+            } else {
+                ++s.unbound_emitters;
+            }
+        }
+    }
+    for (std::size_t i = 0u; i < point_lights_.active.size(); ++i) {
+        if (point_lights_.active[i] != 0u) {
+            ++s.active_point_lights;
+        }
+    }
+    for (std::size_t i = 0u; i < spot_lights_.active.size(); ++i) {
+        if (spot_lights_.active[i] != 0u) {
+            ++s.active_spot_lights;
+        }
+    }
+    s.particle_occupancy_pct = std::clamp(
+        (static_cast<double>(s.particle_count) * 100.0) / static_cast<double>(kMaxActivePresentationParticles),
+        0.0,
+        100.0);
+    s.shockwave_occupancy_pct = std::clamp(
+        (static_cast<double>(s.shockwave_ring_count) * 100.0) / static_cast<double>(kMaxActiveShockwaveRings),
+        0.0,
+        100.0);
+    s.aura_occupancy_pct = std::clamp(
+        (static_cast<double>(s.active_auras) * 100.0) / static_cast<double>(kMaxActiveBossMomentAuras),
+        0.0,
+        100.0);
+    s.point_light_occupancy_pct = std::clamp(
+        (static_cast<double>(s.active_point_lights) * 100.0) / 16.0,
+        0.0,
+        100.0);
+    s.spot_light_occupancy_pct = std::clamp(
+        (static_cast<double>(s.active_spot_lights) * 100.0) / 8.0,
+        0.0,
+        100.0);
+    s.render_layers = render_layers_;
+    s.fx_scene_digest = compute_fx_scene_digest(custom_shader_id, custom_shader_hash);
+    return s;
+}
+
 } // namespace captain

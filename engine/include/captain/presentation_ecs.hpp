@@ -31,6 +31,7 @@ inline constexpr EntityId kGoalpostSweepSpotRightId = 50021u;
 inline constexpr EntityId kBossEventEmitterEntityBase = 50040u;
 inline constexpr std::size_t kMaxActivePresentationParticles = 1024u;
 inline constexpr std::size_t kMaxActiveShockwaveRings = 32u;
+inline constexpr std::size_t kMaxActiveBossMomentAuras = 32u;
 inline constexpr std::size_t kMaxLightingKeyframes = 8u;
 inline constexpr std::size_t kMaxParticleEmitterProfiles = 8u;
 inline constexpr float kWeatherCrossFadeDurationSec = 0.5f;
@@ -524,6 +525,28 @@ struct PresentationEcsBudgetMetrics {
     std::uint64_t total_events_dispatched = 0u;
 };
 
+struct PresentationEcsEntitySummary {
+    std::size_t transform_count = 0u;
+    std::size_t particle_count = 0u;
+    std::size_t shockwave_ring_count = 0u;
+    std::size_t total_auras = 0u;
+    std::size_t active_auras = 0u;
+    std::size_t total_emitters = 0u;
+    std::size_t active_emitters = 0u;
+    std::size_t player_attached_emitters = 0u;
+    std::size_t unbound_emitters = 0u;
+    std::uint32_t active_emitter_player_mask = 0u;
+    std::size_t active_point_lights = 0u;
+    std::size_t active_spot_lights = 0u;
+    double particle_occupancy_pct = 0.0;
+    double shockwave_occupancy_pct = 0.0;
+    double aura_occupancy_pct = 0.0;
+    double point_light_occupancy_pct = 0.0;
+    double spot_light_occupancy_pct = 0.0;
+    RenderLayerMask render_layers{};
+    std::uint64_t fx_scene_digest = 0u;
+};
+
 // Strictly read-only consumer of Classic simulation states/events.
 // Never mutates MatchRuntimeState or gameplay rules.
 class PresentationEcsWorld {
@@ -659,6 +682,9 @@ public:
 
     std::uint64_t sync_count() const noexcept { return sync_count_; }
     PresentationEcsBudgetMetrics budget_metrics() const noexcept;
+    PresentationEcsEntitySummary entity_summary(
+        std::string_view custom_shader_id = {},
+        std::uint64_t custom_shader_hash = 0u) const noexcept;
     void update_peak_counters() noexcept;
     void add_dispatched_events(std::uint64_t count) noexcept { total_events_dispatched_ += count; }
     void reset_peak_counters() noexcept;
