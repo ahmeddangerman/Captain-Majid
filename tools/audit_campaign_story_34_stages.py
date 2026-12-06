@@ -37,6 +37,7 @@ REQUIRED_BEAT_SLOTS = frozenset(
     }
 )
 
+EXPECTED_MILESTONE_STAGES = (1, 6, 7, 15, 16, 25, 33, 34)
 MAX_BEAT_DISPLAY_COLUMNS = 132
 MAX_SPECIAL_CUE_DISPLAY_COLUMNS = 72
 MAX_TITLE_DISPLAY_COLUMNS = 64
@@ -159,7 +160,16 @@ def find_prebuilt_executable() -> pathlib.Path | None:
     return None
 
 
-def run_export_from_exe(exe: pathlib.Path) -> tuple[str, str]:
+def run_export_from_exe(exe: pathlib.Path, verify_tests: bool = True) -> tuple[str, str]:
+    if verify_tests:
+        subprocess.run(
+            [str(exe)],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
     proc1 = subprocess.run(
         [str(exe), "--export-json"],
         cwd=str(ROOT),
@@ -258,7 +268,7 @@ def compile_and_export_in_temp() -> tuple[str, str]:
 
 def audit_catalog_json(
     raw_json: str, second_json: str | None = None
-) -> tuple[int, int, int, list[str]]:
+) -> tuple[int, int, int, int, list[str]]:
     errors: list[str] = []
     if second_json is not None and raw_json != second_json:
         errors.append("Non-deterministic JSON export across consecutive runs")
@@ -266,19 +276,19 @@ def audit_catalog_json(
     try:
         data = json.loads(raw_json)
     except json.JSONDecodeError as exc:
-        return 0, 0, 0, [f"Invalid JSON output: {exc}"]
+        return 0, 0, 0, 0, [f"Invalid JSON output: {exc}"]
 
     if not isinstance(data, dict):
-        return 0, 0, 0, ["Root JSON value must be an object"]
+        return 0, 0, 0, 0, ["Root JSON value must be an object"]
 
-    if data.get("schema_version") != 2:
-        errors.append(f"schema_version expected 2, got {data.get('schema_version')!r}")
+    if data.get("schema_version") != 3:
+        errors.append(f"schema_version expected 3, got {data.get('schema_version')!r}")
     if data.get("total_stages") != 34:
         errors.append(f"total_stages expected 34, got {data.get('total_stages')!r}")
 
     stages = data.get("stages")
     if not isinstance(stages, list):
-        return 0, 0, 0, errors + ["Missing or non-list 'stages' field"]
+        return 0, 0, 0, 0, errors + ["Missing or non-list 'stages' field"]
 
     if len(stages) != 34:
         errors.append(f"Expected 34 stages, got {len(stages)}")
@@ -331,6 +341,18 @@ def audit_catalog_json(
             st.get("opponent_name"),
             f"stage {stage_num} opponent_name",
             MAX_TITLE_DISPLAY_COLUMNS,
+            errors,
+        )
+        check_trilingual_obj(
+            st.get("halftime_tactical_hint"),
+            f"stage {stage_num} halftime_tactical_hint",
+            MAX_BEAT_DISPLAY_COLUMNS,
+            errors,
+        )
+        check_trilingual_obj(
+            st.get("next_stage_teaser"),
+            f"stage {stage_num} next_stage_teaser",
+            MAX_BEAT_DISPLAY_COLUMNS,
             errors,
         )
 
@@ -441,7 +463,85 @@ def audit_catalog_json(
     if missing_exprs:
         errors.append(f"Unused portrait_expression(s): {missing_exprs}")
 
-    return len(seen_stages), total_beats, total_cues, errors
+    milestones = data.get("milestone_scenes")
+    seen_milestone_stages: list[int] = []
+    seen_scene_ids: set[str] = set()
+    total_milestones = 0
+    if not isinstance(milestones, list):
+        errors.append("Missing or non-list 'milestone_scenes' field")
+    else:
+        for m_idx, sc in enumerate(milestones):
+            total_milestones += 1
+            m_loc = f"milestone_scenes[{m_idx}]"
+            if not isinstance(sc, dict):
+                errors.append(f"{m_loc}: scene must be an object")
+                continue
+            sc_id = sc.get("scene_id")
+            if not isinstance(sc_id, str) or not SPEAKER_ID_RE.match(sc_id):
+                errors.append(f"{m_loc}: invalid scene_id {sc_id!r}")
+            elif sc_id in seen_scene_ids:
+                errors.append(f"{m_loc}: duplicate scene_id {sc_id!r}")
+            else:
+                seen_scene_ids.add(sc_id)
+
+            m_stage = sc.get("stage")
+            if not isinstance(m_stage, int) or m_stage not in EXPECTED_MILESTONE_STAGES:
+                errors.append(f"{m_loc}: unexpected milestone stage {m_stage!r}")
+            else:
+                seen_milestone_stages.append(m_stage)
+                if sc.get("arc") != expected_arc_for_stage(m_stage):
+                    errors.append(f"{m_loc}: milestone stage {m_stage} arc mismatch")
+
+            check_trilingual_obj(
+                sc.get("scene_title"), f"{m_loc} scene_title", MAX_TITLE_DISPLAY_COLUMNS, errors
+            )
+
+            pages = sc.get("pages")
+            if not isinstance(pages, list) or not (2 <= len(pages) <= 4):
+                errors.append(f"{m_loc}: expected 2..4 pages")
+                continue
+            prev_texts: tuple[str, str, str] | None = None
+            for p_idx, pg in enumerate(pages):
+                p_loc = f"{m_loc}.pages[{p_idx}]"
+                if not isinstance(pg, dict):
+                    errors.append(f"{p_loc}: page must be an object")
+                    continue
+                p_spk = pg.get("speaker_id")
+                if not isinstance(p_spk, str) or not SPEAKER_ID_RE.match(p_spk):
+                    errors.append(f"{p_loc}: invalid speaker_id {p_spk!r}")
+                p_expr = pg.get("portrait_expression")
+                if p_expr not in VALID_EXPRESSIONS:
+                    errors.append(f"{p_loc}: invalid portrait_expression {p_expr!r}")
+                check_trilingual_obj(
+                    pg.get("speaker_name"),
+                    f"{p_loc} speaker_name",
+                    MAX_TITLE_DISPLAY_COLUMNS,
+                    errors,
+                )
+                check_trilingual_obj(
+                    pg.get("text"), f"{p_loc} text", MAX_BEAT_DISPLAY_COLUMNS, errors
+                )
+                txt = pg.get("text")
+                if isinstance(txt, dict):
+                    cur_texts = (
+                        str(txt.get("en", "")),
+                        str(txt.get("ar", "")),
+                        str(txt.get("ja", "")),
+                    )
+                    if prev_texts is not None and (
+                        cur_texts[0] == prev_texts[0]
+                        or cur_texts[1] == prev_texts[1]
+                        or cur_texts[2] == prev_texts[2]
+                    ):
+                        errors.append(f"{p_loc}: duplicate consecutive page dialogue text")
+                    prev_texts = cur_texts
+
+        if tuple(seen_milestone_stages) != EXPECTED_MILESTONE_STAGES:
+            errors.append(
+                f"Milestone stages expected {EXPECTED_MILESTONE_STAGES}, got {tuple(seen_milestone_stages)}"
+            )
+
+    return len(seen_stages), total_beats, total_cues, total_milestones, errors
 
 
 def main() -> int:
@@ -464,20 +564,23 @@ def main() -> int:
         else:
             raw_json, second_json = compile_and_export_in_temp()
 
-    stages_ok, total_beats, total_cues, errors = audit_catalog_json(raw_json, second_json)
+    stages_ok, total_beats, total_cues, total_milestones, errors = audit_catalog_json(
+        raw_json, second_json
+    )
     if errors:
         for err in errors:
             print(f"ERROR: {err}", file=sys.stderr)
         print(
-            f"FAIL: {stages_ok}/34 stages, {total_beats} beats, {total_cues} cues, {len(errors)} error(s)",
+            f"FAIL: {stages_ok}/34 stages, {total_beats} beats, {total_cues} cues, "
+            f"{total_milestones} milestones, {len(errors)} error(s)",
             file=sys.stderr,
         )
         return 1
 
     print(
         f"PASS: {stages_ok}/34 stages, {total_beats} conditional beats (8/stage), "
-        f"{total_cues} rival special cues, 6/6 expressions, AR/EN/JA + RTL isolates "
-        "+ UI box budgets verified, 0 errors"
+        f"{total_cues} rival special cues, {total_milestones} milestone scenes, "
+        "6/6 expressions, AR/EN/JA + RTL isolates + UI box budgets + override fallback verified, 0 errors"
     )
     return 0
 

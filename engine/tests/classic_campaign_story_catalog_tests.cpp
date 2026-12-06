@@ -55,10 +55,12 @@ void test_stage_bounds_and_arcs() {
     static_assert(kMaxCampaignStoryStage == 34u, "max stage must be 34");
     static_assert(kTotalCampaignStoryStages == 34u, "total stages must be 34");
     static_assert(kBeatsPerCampaignStage == 8u, "8 beats per stage");
+    static_assert(kTotalMilestoneScenes == 8u, "8 milestone scenes");
     CHECK(kMinCampaignStoryStage == 1u);
     CHECK(kMaxCampaignStoryStage == 34u);
     CHECK(kTotalCampaignStoryStages == 34u);
     CHECK(kBeatsPerCampaignStage == 8u);
+    CHECK(kTotalMilestoneScenes == 8u);
 
     CHECK(!is_valid_campaign_stage(0u));
     CHECK(is_valid_campaign_stage(1u));
@@ -232,6 +234,20 @@ void test_conditional_resolution_and_coverage() {
         // Canonical single-beat finders remain compatible.
         CHECK(find_campaign_story_beat(s, StoryBeatKind::halftime) == &ht_tied);
         CHECK(find_campaign_story_beat(s, StoryBeatKind::post_match) == &pm_win);
+
+        // Per-stage halftime tactical hint and next-stage teaser checks.
+        const auto& hint = get_halftime_tactical_hint(s);
+        const auto& teaser = get_next_stage_teaser(s);
+        CHECK(hint == st.halftime_tactical_hint);
+        CHECK(teaser == st.next_stage_teaser);
+        CHECK(!hint.en.empty() && !hint.ar.empty() && !hint.ja.empty());
+        CHECK(!teaser.en.empty() && !teaser.ar.empty() && !teaser.ja.empty());
+        CHECK(measure_story_display_columns(hint.en) <= kMaxStoryBeatDisplayColumns);
+        CHECK(measure_story_display_columns(hint.ar) <= kMaxStoryBeatDisplayColumns);
+        CHECK(measure_story_display_columns(hint.ja) <= kMaxStoryBeatDisplayColumns);
+        CHECK(measure_story_display_columns(teaser.en) <= kMaxStoryBeatDisplayColumns);
+        CHECK(measure_story_display_columns(teaser.ar) <= kMaxStoryBeatDisplayColumns);
+        CHECK(measure_story_display_columns(teaser.ja) <= kMaxStoryBeatDisplayColumns);
     }
 
     CHECK(seen_beat_ids.size() == 272u);
@@ -266,6 +282,8 @@ void test_conditional_resolution_and_coverage() {
     CHECK_THROWS(get_campaign_stage_story(35u));
     CHECK_THROWS(get_rival_special_cue(0u));
     CHECK_THROWS(get_rival_special_cue(35u));
+    CHECK_THROWS(get_halftime_tactical_hint(0u));
+    CHECK_THROWS(get_next_stage_teaser(35u));
     CHECK_THROWS(query_campaign_story_beats(0u));
     CHECK_THROWS(resolve_campaign_story_beat(0u, StoryBeatKind::halftime, 1u, 0u));
     CHECK_THROWS(resolve_campaign_story_beat(35u, StoryBeatKind::post_match, 2u, 1u));
@@ -371,6 +389,135 @@ void test_validation_rejects_corrupt_catalogs() {
     }
 }
 
+void test_milestone_scenes_and_player() {
+    using namespace captain;
+
+    const auto& scenes = classic_campaign_milestone_scenes();
+    CHECK(scenes.size() == 8u);
+    validate_campaign_milestone_scenes(scenes);
+
+    for (std::uint8_t ms : {std::uint8_t{1u}, std::uint8_t{6u}, std::uint8_t{7u}, std::uint8_t{15u},
+                            std::uint8_t{16u}, std::uint8_t{25u}, std::uint8_t{33u}, std::uint8_t{34u}}) {
+        const auto* ptr = find_campaign_milestone_scene(ms);
+        CHECK(ptr != nullptr);
+        if (ptr != nullptr) {
+            CHECK(&get_campaign_milestone_scene(ms) == ptr);
+            CHECK(find_campaign_milestone_scene_by_id(ptr->scene_id) == ptr);
+            CHECK(ptr->pages.size() >= 2u && ptr->pages.size() <= 4u);
+            for (std::size_t i = 1u; i < ptr->pages.size(); ++i) {
+                CHECK(ptr->pages[i].text.en != ptr->pages[i - 1u].text.en);
+                CHECK(ptr->pages[i].text.ar != ptr->pages[i - 1u].text.ar);
+                CHECK(ptr->pages[i].text.ja != ptr->pages[i - 1u].text.ja);
+            }
+        }
+    }
+
+    CHECK(find_campaign_milestone_scene(2u) == nullptr);
+    CHECK(find_campaign_milestone_scene(0u) == nullptr);
+    CHECK(find_campaign_milestone_scene(35u) == nullptr);
+    CHECK(find_campaign_milestone_scene_by_id("") == nullptr);
+    CHECK_THROWS(get_campaign_milestone_scene(2u));
+
+    ClassicCampaignScenePlayer player;
+    CHECK(!player.active());
+    CHECK(!player.advance_page());
+    CHECK(!player.skip_scene());
+
+    CHECK(player.start_scene(1u));
+    CHECK(player.active());
+    CHECK(!player.finished());
+    CHECK(!player.skipped());
+    CHECK(player.current_stage() == 1u);
+    CHECK(player.page_count() == 3u);
+    CHECK(player.current_page_index() == 0u);
+    CHECK(player.current_page() != nullptr);
+
+    // Atomic rejection on missing milestone stage must preserve current player state.
+    CHECK(!player.start_scene(2u));
+    CHECK(player.active());
+    CHECK(player.current_stage() == 1u);
+    CHECK(player.current_page_index() == 0u);
+
+    CHECK(player.advance_page());
+    CHECK(player.current_page_index() == 1u);
+    CHECK(player.advance_page());
+    CHECK(player.current_page_index() == 2u);
+    CHECK(!player.advance_page());
+    CHECK(!player.active());
+    CHECK(player.finished());
+    CHECK(!player.skipped());
+    CHECK(player.current_page() == nullptr);
+
+    CHECK(player.start_scene_by_id("milestone_stage_34_world_champions"));
+    CHECK(player.active());
+    CHECK(player.current_stage() == 34u);
+    CHECK(player.page_count() == 4u);
+    CHECK(player.skip_scene());
+    CHECK(player.finished());
+    CHECK(player.skipped());
+    CHECK(!player.active());
+
+    player.reset();
+    CHECK(!player.active());
+    CHECK(!player.finished());
+    CHECK(!player.skipped());
+    CHECK(player.current_stage() == 0u);
+    CHECK(player.page_count() == 0u);
+}
+
+void test_custom_story_pack_override_fallback() {
+    using namespace captain;
+
+    const auto& base_ht = resolve_campaign_story_beat(6u, StoryBeatKind::halftime, 2u, 0u);
+
+    // Empty / nullptr pack returns exact built-in beat.
+    const auto passthrough1 = resolve_campaign_beat_with_override(
+        {6u, StoryBeatKind::halftime, 2u, 0u, false}, nullptr);
+    const auto passthrough2 = resolve_campaign_beat_with_override(
+        6u, StoryBeatKind::halftime, 2u, 0u, false, "");
+    CHECK(passthrough1.beat_id == base_ht.beat_id);
+    CHECK(passthrough1.text == base_ht.text);
+    CHECK(passthrough2.text == base_ht.text);
+
+    // Partial EN-only override preserves built-in AR & JA text cleanly.
+    const std::string partial_json =
+        R"({"pack_id":"custom_en_only","overrides":[{"beat_id":"stage_06_halftime_leading","portrait_expression":"smiling","text":{"en":"Custom Rio Final lead speech!","ar":"","ja":""}}]})";
+    const auto merged = resolve_campaign_beat_with_override(
+        6u, StoryBeatKind::halftime, 2u, 0u, false, partial_json);
+    CHECK(merged.beat_id == base_ht.beat_id);
+    CHECK(merged.portrait_expression == StoryPortraitExpression::smiling);
+    CHECK(merged.text.en == "Custom Rio Final lead speech!");
+    CHECK(merged.text.ar == base_ht.text.ar);
+    CHECK(merged.text.ja == base_ht.text.ja);
+
+    // Unsafe AR (un-isolated digit) & non-JA overrides safely fall back to built-in AR/JA!
+    const std::string bad_lang_json =
+        R"({"overrides":[{"stage":1,"kind":"pre_match","score_condition":"any","text":{"en":"Stage 1 custom EN","ar":"المرحلة 1 بدون عزل","ja":"Not Japanese"}}]})";
+    const auto& base_s1 = resolve_campaign_story_beat(1u, StoryBeatKind::pre_match, 0u, 0u);
+    const auto safe_fallback = resolve_campaign_beat_with_override(
+        1u, StoryBeatKind::pre_match, 0u, 0u, false, bad_lang_json);
+    CHECK(safe_fallback.text.en == "Stage 1 custom EN");
+    CHECK(safe_fallback.text.ar == base_s1.text.ar);
+    CHECK(safe_fallback.text.ja == base_s1.text.ja);
+
+    // story_pack.json scenes[] schema compatibility check.
+    const std::string story_pack_json =
+        R"({"format_version":1,"script_id":"mod_story","scenes":[{"scene_id":"stage_34_post_match_victory","lines":[{"left_portrait":{"portrait_id":"tsubasa","expression":"smiling"},"speaker":{"en":"Tsubasa","ar":"تسوباسا","ja":"翼"},"body":{"en":"Champions via mod pack!","ar":"أبطال العالم عبر الحزمة!","ja":"モッド版で世界一だ！"}}]}]})";
+    const auto mod_final = resolve_campaign_beat_with_override(
+        34u, StoryBeatKind::post_match, 3u, 1u, false, story_pack_json);
+    CHECK(mod_final.text.en == "Champions via mod pack!");
+    CHECK(mod_final.text.ar == "أبطال العالم عبر الحزمة!");
+    CHECK(mod_final.text.ja == "モッド版で世界一だ！");
+
+    // Malformed JSON falls back to built-in cleanly on resolve, while parser rejects strictly.
+    const auto corrupt_fallback = resolve_campaign_beat_with_override(
+        34u, StoryBeatKind::post_match, 3u, 1u, false, "{bad_json");
+    CHECK(corrupt_fallback.text == resolve_campaign_story_beat(34u, StoryBeatKind::post_match, 3u, 1u).text);
+    CHECK_THROWS(parse_campaign_story_override_json("{bad_json"));
+    CHECK_THROWS(parse_campaign_story_override_json(R"({"overrides":[{"stage":99}]})"));
+    CHECK_THROWS(resolve_campaign_beat_with_override(0u, StoryBeatKind::pre_match, 0u, 0u, false, ""));
+}
+
 void test_json_export_determinism() {
     using namespace captain;
 
@@ -379,8 +526,8 @@ void test_json_export_determinism() {
 
     CHECK(!json1.empty());
     CHECK(json1 == json2);
-    CHECK(json1.rfind("{\"schema_version\":2,\"catalog_id\":\"classic_campaign_story_34_stages\",\"total_stages\":34,\"stages\":[", 0) == 0);
-    CHECK(json1.size() > 50000u);
+    CHECK(json1.rfind("{\"schema_version\":3,\"catalog_id\":\"classic_campaign_story_34_stages\",\"total_stages\":34,\"stages\":[", 0) == 0);
+    CHECK(json1.size() > 60000u);
     CHECK(json1.substr(json1.size() - 2u) == "]}");
 
     for (unsigned s = 1u; s <= 34u; ++s) {
@@ -396,6 +543,9 @@ void test_json_export_determinism() {
         CHECK(json1.find(marker) != std::string::npos);
     }
     CHECK(json1.find("\"rival_special_cue\":{") != std::string::npos);
+    CHECK(json1.find("\"halftime_tactical_hint\":{") != std::string::npos);
+    CHECK(json1.find("\"next_stage_teaser\":{") != std::string::npos);
+    CHECK(json1.find("\"milestone_scenes\":[") != std::string::npos);
 }
 
 } // namespace
@@ -409,6 +559,8 @@ int main(int argc, char** argv) {
     test_stage_bounds_and_arcs();
     test_enum_roundtrips();
     test_conditional_resolution_and_coverage();
+    test_milestone_scenes_and_player();
+    test_custom_story_pack_override_fallback();
     test_validation_rejects_corrupt_catalogs();
     test_json_export_determinism();
 

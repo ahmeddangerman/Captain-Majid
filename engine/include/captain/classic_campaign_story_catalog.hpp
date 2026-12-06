@@ -15,6 +15,7 @@ inline constexpr std::uint8_t kMinCampaignStoryStage = 1u;
 inline constexpr std::uint8_t kMaxCampaignStoryStage = 34u;
 inline constexpr std::size_t kTotalCampaignStoryStages = 34u;
 inline constexpr std::size_t kBeatsPerCampaignStage = 8u;
+inline constexpr std::size_t kTotalMilestoneScenes = 8u;
 
 // UI box display-column budgets (halfwidth=1, fullwidth CJK/Kana/Kanji=2, bidi Cf/combining=0).
 inline constexpr std::size_t kMaxStoryBeatDisplayColumns = 132u;
@@ -94,7 +95,25 @@ struct CampaignStageStory {
     CampaignStoryText opponent_name{};
     std::string rival_ace_id{};
     CampaignRivalSpecialCue rival_special_cue{};
+    CampaignStoryText halftime_tactical_hint{};
+    CampaignStoryText next_stage_teaser{};
     std::vector<CampaignStoryBeat> beats{};
+};
+
+struct CampaignMilestoneScenePage {
+    std::string speaker_id{};
+    CampaignStoryText speaker_name{};
+    StoryPortraitExpression portrait_expression = StoryPortraitExpression::neutral;
+    CampaignStoryText text{};
+};
+
+struct CampaignMilestoneScene {
+    std::string scene_id{};
+    std::uint8_t stage = 1u;
+    CampaignStoryArc arc = CampaignStoryArc::sao_paulo;
+    bool skippable = true;
+    CampaignStoryText scene_title{};
+    std::vector<CampaignMilestoneScenePage> pages{};
 };
 
 struct CampaignStoryMatchContext {
@@ -103,6 +122,50 @@ struct CampaignStoryMatchContext {
     std::uint8_t home_goals = 0u;
     std::uint8_t away_goals = 0u;
     bool home_won_shootout = false;
+};
+
+struct CampaignStoryBeatOverride {
+    std::string beat_id{};
+    std::uint8_t stage = 0u; // 0 = match by beat_id only; 1..34 = stage filter
+    std::optional<StoryBeatKind> kind{};
+    std::optional<StoryScoreCondition> score_condition{};
+    std::optional<std::string> speaker_id{};
+    std::optional<CampaignStoryText> speaker_name{};
+    std::optional<StoryPortraitExpression> portrait_expression{};
+    std::optional<CampaignStoryText> text{};
+};
+
+struct CampaignStoryOverridePack {
+    std::string pack_id{};
+    std::vector<CampaignStoryBeatOverride> overrides{};
+};
+
+// Deterministic multi-page player for key milestone scenes (Stages 1, 6, 7, 15, 16, 25, 33, 34).
+class ClassicCampaignScenePlayer {
+public:
+    bool start_scene(std::uint8_t stage) noexcept;
+    bool start_scene_by_id(std::string_view scene_id) noexcept;
+    bool advance_page() noexcept;
+    bool skip_scene() noexcept;
+    void reset() noexcept;
+
+    bool active() const noexcept { return scene_ != nullptr && !finished_; }
+    bool finished() const noexcept { return finished_; }
+    bool skipped() const noexcept { return skipped_; }
+    std::uint8_t current_stage() const noexcept { return scene_ ? scene_->stage : 0u; }
+    std::string_view current_scene_id() const noexcept {
+        return scene_ ? std::string_view(scene_->scene_id) : std::string_view{};
+    }
+    std::size_t current_page_index() const noexcept { return page_index_; }
+    std::size_t page_count() const noexcept { return scene_ ? scene_->pages.size() : 0u; }
+    const CampaignMilestoneScene* current_scene() const noexcept { return scene_; }
+    const CampaignMilestoneScenePage* current_page() const noexcept;
+
+private:
+    const CampaignMilestoneScene* scene_ = nullptr;
+    std::size_t page_index_ = 0u;
+    bool finished_ = false;
+    bool skipped_ = false;
 };
 
 constexpr bool is_valid_campaign_stage(std::uint8_t stage) noexcept {
@@ -142,6 +205,12 @@ std::size_t measure_story_display_columns(std::string_view utf8);
 // Returns the full immutable 34-stage Vanilla Classic campaign story & interlude catalog.
 const std::vector<CampaignStageStory>& classic_campaign_story_catalog();
 
+// Returns the immutable multi-page milestone scenes (Stages 1, 6, 7, 15, 16, 25, 33, 34).
+const std::vector<CampaignMilestoneScene>& classic_campaign_milestone_scenes();
+const CampaignMilestoneScene* find_campaign_milestone_scene(std::uint8_t stage) noexcept;
+const CampaignMilestoneScene* find_campaign_milestone_scene_by_id(std::string_view scene_id) noexcept;
+const CampaignMilestoneScene& get_campaign_milestone_scene(std::uint8_t stage);
+
 // Stage lookups (1..34). `get_*` throws std::invalid_argument on out-of-range stage;
 // `find_*` returns nullptr without throwing.
 const CampaignStageStory& get_campaign_stage_story(std::uint8_t stage);
@@ -149,6 +218,9 @@ const CampaignStageStory* find_campaign_stage_story(std::uint8_t stage) noexcept
 
 const CampaignRivalSpecialCue& get_rival_special_cue(std::uint8_t stage);
 const CampaignRivalSpecialCue* find_rival_special_cue(std::uint8_t stage) noexcept;
+
+const CampaignStoryText& get_halftime_tactical_hint(std::uint8_t stage);
+const CampaignStoryText& get_next_stage_teaser(std::uint8_t stage);
 
 // Queries beats for a stage (1..34), optionally filtered by beat kind and/or score condition.
 // Throws std::invalid_argument if stage is outside 1..34.
@@ -178,15 +250,37 @@ const CampaignStoryBeat& resolve_campaign_story_beat(
 
 const CampaignStoryBeat& resolve_campaign_story_beat(const CampaignStoryMatchContext& context);
 
+// Parses a custom `story_pack.json` / override pack JSON string.
+// Supports both {"overrides":[...]} and {"scenes":[{"scene_id":...,"lines":[...]}]} schemas.
+// Throws std::invalid_argument on invalid JSON syntax or invalid UTF-8.
+CampaignStoryOverridePack parse_campaign_story_override_json(std::string_view json_utf8);
+
+// Resolves a conditional beat with optional custom override pack, preserving built-in
+// 34-stage AR/EN/JA fallback for any omitted, empty, or invalid override field.
+// Throws std::invalid_argument only if context.stage is outside 1..34.
+CampaignStoryBeat resolve_campaign_beat_with_override(
+    const CampaignStoryMatchContext& context,
+    const CampaignStoryOverridePack* override_pack);
+
+CampaignStoryBeat resolve_campaign_beat_with_override(
+    std::uint8_t stage,
+    StoryBeatKind kind,
+    std::uint8_t home_goals,
+    std::uint8_t away_goals,
+    bool home_won_shootout,
+    std::string_view custom_story_pack_json);
+
 std::vector<const CampaignStageStory*> query_campaign_stages_by_arc(CampaignStoryArc arc);
 std::vector<CampaignStoryBeat> query_campaign_beats_by_speaker(std::string_view speaker_id);
 
 // Validates stage coverage (1..34), arc assignments, all 8 conditional beats & rival special cues,
-// UTF-8 validity, expression values, Arabic/Japanese script presence, balanced Arabic directional
-// isolates, and UI display-column budgets. Throws std::invalid_argument on any violation.
+// tactical hints, next-stage teasers, milestone scenes, UTF-8 validity, expression values,
+// Arabic/Japanese script presence, balanced Arabic directional isolates, and UI display-column budgets.
+// Throws std::invalid_argument on any violation.
 void validate_campaign_story_catalog(const std::vector<CampaignStageStory>& stages);
+void validate_campaign_milestone_scenes(const std::vector<CampaignMilestoneScene>& scenes);
 
-// Deterministic canonical JSON export of the 34-stage catalog.
+// Deterministic canonical JSON export of the 34-stage catalog + milestone scenes.
 std::string export_campaign_story_catalog_json();
 std::string export_campaign_story_catalog_json(const std::vector<CampaignStageStory>& stages);
 

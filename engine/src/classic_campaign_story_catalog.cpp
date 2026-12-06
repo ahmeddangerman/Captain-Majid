@@ -1,8 +1,10 @@
 #include "captain/classic_campaign_story_catalog.hpp"
 
 #include <array>
+#include <cstdlib>
 #include <stdexcept>
 #include <unordered_set>
+#include <utility>
 
 namespace captain {
 namespace {
@@ -2073,11 +2075,743 @@ std::string make_beat_id(std::uint8_t stage, StoryBeatKind kind, StoryScoreCondi
     return id;
 }
 
+std::vector<CampaignStageStory> build_default_catalog();
+
+struct StageExtrasSeed {
+    std::uint8_t stage;
+    TextLiteral halftime_tactical_hint;
+    TextLiteral next_stage_teaser;
+};
+
+constexpr std::array<StageExtrasSeed, 34> kStageExtrasSeeds{{
+    {1u,
+        {"Use wing one-twos to pull Ribeiro out of the center channel.", "استخدم التمريرات الثنائية على الجناح لإبعاد ريبيرو عن العمق.", "サイドのワンツーでリベイロを中央から引き出そう。"},
+        {"Next: Corinthians packs the midfield around Satrustegui.", "التالي: كورينثيانز يغلق الوسط بقيادة ساتروستيغي.", "次戦：サトルステギ率いるコリンチャンスとの中盤決戦。"}},
+    {2u,
+        {"Deny aerial crosses to Satrustegui and keep first-touch tempo brisk.", "امنع العرضيات نحو ساتروستيغي وحافظ على سرعة التمرير الأول.", "サトルステギへのクロスを封じ、ワンタッチでリズムを作れ。"},
+        {"Next: Grêmio's iron backline awaits in the quarterfinal.", "التالي: جدار غريميو الدفاعي الصلب في ربع النهائي.", "次戦：鉄壁の守備網を誇るグレミオとの準々決勝。"}},
+    {3u,
+        {"Drag Da Silva wide with decoy runs before firing a Drive Shot.", "اسحب دا سيلفا إلى الأطراف قبل إطلاق التسديدة اللولبية.", "デコイランでダ・シルバを外へ釣ってからドライブシュートを撃て。"},
+        {"Next: Palmeiras threatens with Toninho's rapid counters.", "التالي: بالميراس يهدد بمرتدات تونينيو السريعة.", "次戦：トニーニョの速攻が武器のパルメイラス戦。"}},
+    {4u,
+        {"Keep one fullback tucked deep to block Toninho's midfield range.", "أبقِ ظهيراً متأخراً لإغلاق زاوية تسديد تونينيو البعيدة.", "サイドバックを一枚残し、トニーニョのロングレンジを消せ。"},
+        {"Next: Santos stands in the Rio Cup Semifinal.", "التالي: سانتوس ينتظركم في نصف نهائي كأس ريو.", "次戦：リオカップ準決勝、伝統の強豪サントス戦。"}},
+    {5u,
+        {"Attack both flanks relentlessly so Zagallo stays pinned in his half.", "هاجم عبر الجناحين باستمرار لإجبار زاغالو على التراجع.", "両翼から押し込み、ザガロを自陣に釘付けにしろ。"},
+        {"Next: Rio Cup Final against Flamengo and Carlos Santana!", "التالي: نهائي كأس ريو أمام فلامنغو وكارلوس سانتانا!", "次戦：リオカップ決勝、カルロス・サンターナ率いるフラメンゴ！"}},
+    {6u,
+        {"Combine quick overlaps to break Santana's mark and shoot inside the box.", "ادمج التمريرات المتداخلة لكسر رقابة سانتانا والتسديد داخل المنطقة.", "連携でサンターナのマークを外し、エリア内から確実に決めろ。"},
+        {"Next: Return to Japan—Nankatsu enters the High School Nationals!", "التالي: العودة إلى اليابان — نانكاتسو تخوض بطولة المدارس!", "次戦：日本編へ！翼なき南葛高校の全国大会が始まる！"}},
+    {7u,
+        {"Pass around Jito instead of dribbling head-on into his tackles.", "مرر الكرة حول جيتو بدلاً من الاصطدام المباشر بتدخلاته.", "次藤に正面から突っ込まず、素早いパスワークでかわそう。"},
+        {"Next: Akita Shoko's Tachibana twins bring Skylab Hurricane.", "التالي: التوأمان تاتشيبانا وإعصار سكاي لاب الجوي.", "次戦：立花兄弟のスカイラブハリケーンが待ち受ける秋田商工戦。"}},
+    {8u,
+        {"Press the crosser early before the Tachibana twins can jump.", "اضغط على مرسل العرضية مبكراً قبل ارتقاء التوأمين.", "立花兄弟が跳ぶ前にクロスの出どころを徹底して潰そう。"},
+        {"Next: Makoto Soda's Razor Shot curves in from Tatsunami.", "التالي: ماكوتو سودا وتسديدته الحادة مع ثانوية تاتسونامي.", "次戦：早田誠のカミソリシュートが襲う立浪高校戦。"}},
+    {9u,
+        {"Switch play to the weak side away from Soda's Razor Tackle lane.", "حوّل اللعب للجهة المقابلة بعيداً عن زحلقة سودا الحادة.", "早田のいない逆サイドへ展開し、カミソリタックルを外せ。"},
+        {"Next: Jun Misugi leads Musashi's tactical offside trap.", "التالي: جون ميسوغي ومصيدة تسلل ثانوية موساشي.", "次戦：フィールドの貴公子・三杉淳率いる武蔵高校戦。"}},
+    {10u,
+        {"Time late midfield runs to beat Misugi's offside line cleanly.", "وقّت انطلاقات الوسط المتأخرة لكسر مصيدة تسلل ميسوغي.", "二列目からの飛び出しで三杉のオフサイドトラップを破れ。"},
+        {"Next: Furano's Hikaru Matsuyama unleashes the Avalanche Attack.", "التالي: هيكارو ماتسوياما وهجوم فورانو المتلاحق.", "次戦：松山光率いるふらの高校の雪崩攻撃に挑む準決勝。"}},
+    {11u,
+        {"Contest every second ball in midfield to stall Furano's wave.", "قاتل على كل كرة ثانية في الوسط لإيقاف موجة فورانو.", "中盤のセカンドボールを拾い、ふらのの雪崩攻撃を止めろ。"},
+        {"Next: High School Final—Toho Academy and Kojiro Hyuga!", "التالي: نهائي المدارس — أكاديمية توهو وكوجيرو هيوغا!", "次戦：全国大会決勝、日向小次郎と若島津の東邦学園！"}},
+    {12u,
+        {"Work close-range angled shots to beat Wakashimazu's karate reach.", "اصنع تسديدات قريبة بزاوية حادة لهزيمة تصديات واكاشيمازو.", "若島津の反応を外すため、ゴール至近距離の角度を狙え。"},
+        {"Next: Japan Cup opens—São Paulo faces Italy's AS Roma!", "التالي: انطلاق كأس اليابان — ساو باولو يواجه نادي روما!", "次戦：ジャパンカップ開幕、サンパウロ対イタリアのASローマ！"}},
+    {13u,
+        {"Stretch Roma's compact catenaccio with rapid flank switches.", "وسّع تكتل روما الدفاعي بتمريرات عرضية متبادلة وسريعة.", "素早いサイドチェンジでローマのカテナチオを広げろ。"},
+        {"Next: Ramon Victorino's Panther speed with Club Uruguay.", "التالي: سرعة رامون فيكتورينو مع نادي أوروغواي.", "次戦：南米の黒豹ビクトリーノが疾走するクラブ・ウルグアイ戦。"}},
+    {14u,
+        {"Keep a deep sweeper behind the line to cut Victorino's through-balls.", "أبقِ مدافعاً متأخراً لقطع التمريرات البينية نحو فيكتورينو.", "最終ラインの背後をケアし、ビクトリーノの裏抜けを封じろ。"},
+        {"Next: Reunion with Genzo Wakabayashi and Hamburger SV!", "التالي: لقاء الحارس الأسطوري غينزو واكاباياشي ونادي هامبورغ!", "次戦：守護神・若林源三が待つハンブルガーSVとの再会マッチ！"}},
+    {15u,
+        {"Carry the ball inside the penalty box before shooting on Wakabayashi.", "توغّل داخل منطقة الجزاء قبل التسديد على مرمى واكاباياشي.", "ペナルティエリアの中まで持ち込んで若林のSGGKを打ち破れ！"},
+        {"Next: World Youth Prelude—São Paulo tests All-Japan Youth!", "التالي: تمهيد شباب العالم — ساو باولو يختبر شباب اليابان!", "次戦：ワールドユース前哨戦、サンパウロ対全日本ユースの総力戦！"}},
+    {16u,
+        {"Match Japan's Golden Trio with disciplined center-to-wing support.", "جابه الثلاثي الذهبي لليابان بترابط متوازن بين الوسط والأطراف.", "全日本のゴールデントリオに対し、中盤と両翼の連携で応戦しろ。"},
+        {"Next: Asian Qualifiers begin—Stage \u206617\u2069 vs Syria Youth!", "التالي: انطلاق التصفيات الآسيوية — المرحلة \u206617\u2069 أمام سوريا!", "次戦：いよいよアジア予選開幕！初戦はシリアユースだ！"}},
+    {17u,
+        {"Circulate possession swiftly to open gaps in Syria's low block.", "دوّر الكرة بسرعة لفتح ثغرات في تكتل سوريا الدفاعي.", "素早いパス回しでシリアの低い守備ブロックに穴を開けろ。"},
+        {"Next: China Youth brings disciplined counterattacks.", "التالي: منتخب شباب الصين بهجماته المرتدة المنظمة.", "次戦：規律あるカウンターを仕掛ける中国ユース戦。"}},
+    {18u,
+        {"Use the Golden Trio triangle and recover immediately on turnovers.", "استخدم مثلث الثلاثي الذهبي وارتد للدفاع فور فقدان الكرة.", "ゴールデントリオのトライアングルと素早い攻守切り替えを徹底しろ。"},
+        {"Next: Iran Youth tests Japan's aerial strength.", "التالي: منتخب شباب إيران يختبر قوة اليابان في الكرات الهوائية.", "次戦：高さとパワーで挑みかかるイランユース戦。"}},
+    {19u,
+        {"Keep attacks along the turf and let Jito handle defensive headers.", "اعتمد التمريرات الأرضية واترك الكرات الهوائية الدفاعية لجيتو.", "攻撃は低いパスで組み立て、空中戦の守備は次藤に任せろ。"},
+        {"Next: North Korea Youth brings a 90-minute midfield press.", "التالي: منتخب كوريا الشمالية وضغطه المتواصل طوال \u206690\u2069 دقيقة.", "次戦：90分間休まないプレスを仕掛ける北朝鮮ユース戦。"}},
+    {20u,
+        {"Release one-touch passes early before double-teams close down.", "أطلق التمريرات من لمسة واحدة قبل انغلاق الرقابة المزدوجة.", "二人目が寄せる前にワンタッチで球を離してプレスを回避しろ。"},
+        {"Next: Saudi Arabia Youth streaks down the wings.", "التالي: منتخب شباب السعودية وسرعته الخاطفة على الأجنحة.", "次戦：鋭い突破力を誇るサウジアラビアユース戦。"}},
+    {21u,
+        {"Track far-post wing runs closely and counter through Hyuga.", "راقب القائم البعيد أمام اختراقات الأجنحة وارتد عبر هيوغا.", "ファーサイドへの飛び出しを警戒し、日向を軸にカウンターを決めろ。"},
+        {"Next: Asian Qualifier Final vs South Korea Youth!", "التالي: نهائي تصفيات آسيا أمام منتخب كوريا الجنوبية!", "次戦：アジア予選決勝！韓国のツートップとの頂上決戦！"}},
+    {22u,
+        {"Lock down Cha In-Cheon's volley angles and feed Twin/Drive shots.", "أغلق زوايا تسديد تشا إن تشون واعتمد التسديدات الخاصة.", "車仁天のシュートコースを消し、必殺シュートで勝ち越しを狙え。"},
+        {"Next: Brazil Camp warm-up against Vasco da Gama!", "التالي: ودية معسكر البرازيل أمام فاسكو دا غاما!", "次戦：本大会直前、ブラジル合宿テストマッチ対バスコ・ダ・ガマ！"}},
+    {23u,
+        {"Sharpen Cyclone timing against Brazilian speed before Group play.", "اصقل توقيت تسديدة الإعصار أمام السرعة البرازيلية قبل المجموعات.", "ブラジルのリズムの中でサイクロンとコンビ技の精度を仕上げろ。"},
+        {"Next: World Youth Cup Opener vs Poland Youth!", "التالي: افتتاح بطولة العالم للشباب أمام بولندا!", "次戦：ワールドユース本大会ついに開幕！初戦はポーランド！"}},
+    {24u,
+        {"Keep a midfielder screening Maher so he cannot fire cleanly.", "أبقِ لاعب وسط أمام ماهر لمنعه من التسديد المريح.", "マーヘルの正面を常にケアし、ミドルシュートの機会を奪え。"},
+        {"Next: Fortress England and captain Robson await!", "التالي: حصن إنجلترا الدفاعي بقيادة القائد روبسون!", "次戦：主将ロブソンが立ちはだかるイングランドユース戦！"}},
+    {25u,
+        {"Avoid central collisions with Robson—combine quick wings and volleys.", "تجنب الاصطدام المباشر بروبسون واعتمد الأطراف والتسديد المباشر.", "ロブソンとの正面衝突を避け、サイドからのダイレクトで狙え。"},
+        {"Next: Giant goalkeeper Rashin guards USSR's net!", "التالي: الحارس العملاق راشين يحمي مرمى الاتحاد السوفيتي!", "次戦：鋼鉄の守護神ラシーンが守るソ連ユース戦！"}},
+    {26u,
+        {"Break Rashin's reach using Twin Shots or point-blank Cyclone strikes.", "اكسر مدى راشين بالتسديدة المزدوجة أو الإعصار من مسافة قريبة.", "ラシーンを破るにはツインシュートか至近距離のサイクロンが有効だ。"},
+        {"Next: Elle Sid Pierre leads artistic France Youth!", "التالي: إيل سيد بيير يقود أناقة منتخب فرنسا للشباب!", "次戦：ピエールとナポレオン率いる華麗なるフランスユース戦！"}},
+    {27u,
+        {"Shadow Pierre in midfield to disrupt his Slider Shot setup.", "راقب بيير في الوسط لإفساد تحضيره للتسديدة المنزلقة.", "中盤でピエールに自由を与えず、スライダーシュートの起点を断て。"},
+        {"Next: Acrobatic keeper Espadas and Mexico Youth!", "التالي: الحارس البهلواني إسباداس ومنتخب المكسيك!", "次戦：ミラクルキーパー・エスパダスが待つメキシコユース戦！"}},
+    {28u,
+        {"Punish Espadas when he ventures out with fast counter-lob passes.", "استغل خروج إسباداس من مرماه بتمريرات مرتدة سريعة.", "エスパダスが飛び出した背後を素早いカウンターパスで突け。"},
+        {"Next: Gino Hernandez's Golden Right Arm for Italy Youth!", "التالي: جينو هيرنانديز وذراعه الذهبية مع إيطاليا!", "次戦：黄金の右腕・ヘルナンデスが守るイタリアユース戦！"}},
+    {29u,
+        {"Overload Italy's flanks and unleash special shots on Hernandez's left.", "اضغط على أجنحة إيطاليا وسدد بقوة نحو يسار هيرنانديز.", "サイドから崩してヘルナンデスの逆を突き、必殺シュートを叩き込め。"},
+        {"Next: Netherlands Youth unleashes Total Football!", "التالي: منتخب هولندا يطلق الكرة الشاملة!", "次戦：5人同時攻撃・トータルフットボールのオランダユース戦！"}},
+    {30u,
+        {"Defend space rather than chasing swaps; strike when Dutch fullbacks push up.", "دافع عن المساحات واضرب خلف الأظهرة الهولندية المتقدمة.", "相手のポジション移動に釣られず、空いた裏のスペースへ攻め込め。"},
+        {"Next: Knockout Round vs Ramon Victorino's Uruguay!", "التالي: دور الـ\u206616\u2069 الإقصائي أمام أوروغواي بقيادة فيكتورينو!", "次戦：負けられない決勝トーナメント！ビクトリーノのウルグアイ戦！"}},
+    {31u,
+        {"Track both wings tightly and trust Wakabayashi on long angles.", "أغلق الجناحين بإحكام وثق بواكاباياشي في الزوايا البعيدة.", "両翼の突破を許さず、遠目のシュートは若林に任せて守り切れ。"},
+        {"Next: Quarterfinal against Argentina's genius Juan Diaz!", "التالي: ربع النهائي أمام عبقري الأرجنتين خوان دياز!", "次戦：準々決勝！天才ファン・ディアス率いるアルゼンチンユース！"}},
+    {32u,
+        {"Double-team Diaz before he accelerates and answer with Cyclone drives.", "حاصر دياز بلاعبين قبل انطلاقه ورد بتسديدات الإعصار.", "ディアスのドリブルを二人で囲み、サイクロンシュートで応戦しろ。"},
+        {"Next: Semifinal clash vs West Germany's Schneider & Müller!", "التالي: نصف النهائي أمام ألمانيا الغربية بقيادة شنايدر ومولر!", "次戦：準決勝！皇帝シュナイダーとミューラーの西ドイツユース！"}},
+    {33u,
+        {"Chain special passes inside the box to crack Müller's giant reach.", "مرر داخل منطقة الجزاء بمهارات متتالية لهزيمة الحارس مولر.", "エリア内で必殺技を繋ぎ、幻のキーパー・ミューラーの壁を打ち破れ。"},
+        {"Next: World Youth Grand Final against Roberto's Brazil!", "التالي: النهائي الكبير لكأس العالم للشباب أمام البرازيل!", "次戦：ついにワールドユース決勝戦！ロベルト率いる最強ブラジル！"}},
+    {34u,
+        {"Play fearless total teamwork to outlast Coimbra and lift the Cup!", "العبوا بروح جماعية لا تعرف الخوف لتجاوز كوامبرا ورفع الكأس!", "恐れず全員で繋ぎ切り、コインブラを越えて世界一の栄冠を掴み取れ！"},
+        {"Campaign Complete! All 34 stages conquered—New Game+ & Replay ready.", "اكتملت البطولة! تم إتمام جميع المراحل الـ\u206634\u2069 بنجاح!", "全34ステージ制覇！ワールドユース王者としての伝説が今始まる！"}}
+}};
+
+struct MilestonePageSeed {
+    const char* speaker_id;
+    StoryPortraitExpression expression;
+    TextLiteral text;
+};
+
+struct MilestoneSceneSeed {
+    const char* scene_id;
+    std::uint8_t stage;
+    CampaignStoryArc arc;
+    TextLiteral scene_title;
+    std::size_t page_count;
+    std::array<MilestonePageSeed, 4> pages;
+};
+
+constexpr std::array<MilestoneSceneSeed, 8> kMilestoneSeeds{{
+    {
+        "milestone_stage_01_brazil_debut", 1u, CampaignStoryArc::sao_paulo,
+        {"Milestone 1: Arrival in Brazil", "محطة \u20661\u2069: الانطلاقة في البرازيل", "名場面1・ブラジルでの新たな挑戦"},
+        3u,
+        {{
+            {"roberto", StoryPortraitExpression::smiling, {
+                "Welcome to São Paulo's stadium, Tsubasa. This is where your world journey starts.",
+                "أهلاً بك في ملعب ساو باولو يا تسوباسا. من هنا تبدأ رحلتك العالمية.",
+                "ようこそサンパウロのピッチへ、翼。ここからが世界への第一歩だ。"
+            }},
+            {"tsubasa", StoryPortraitExpression::determined, {
+                "I won't let you down, Roberto! I will lead São Paulo to the Rio Cup trophy!",
+                "لن أخيب ظنك يا روبرتو! سأقود ساو باولو نحو التتويج بكأس ريو!",
+                "任せてくださいロベルト！サンパウロをリオカップ優勝へ導きます！"
+            }},
+            {"ribeiro", StoryPortraitExpression::shouting, {
+                "Bold words for a newcomer! Fluminense will test that resolve on the pitch!",
+                "كلمات جريئة من وافد جديد! ستختبر فلومينينسي عزيمتك على أرض الملعب!",
+                "新入りにしては大口だな！フルミネンセがその覚悟を試してやる！"
+            }},
+            {"tsubasa", StoryPortraitExpression::neutral, {"", "", ""}}
+        }}
+    },
+    {
+        "milestone_stage_06_rio_cup_final", 6u, CampaignStoryArc::sao_paulo,
+        {"Milestone 6: Crown of Rio", "محطة \u20666\u2069: تتويج كأس ريو", "名場面6・リオの頂点と宿敵"},
+        3u,
+        {{
+            {"tsubasa", StoryPortraitExpression::determined, {
+                "Maracanã is roaring! Everything in Brazil led to this Rio Cup Final!",
+                "ملعب ماراكانا يهدر! كل تدريب في البرازيل قادنا إلى نهائي كأس ريو!",
+                "マラカナンの大歓声だ！ブラジルでの全てをこの決勝にぶつける！"
+            }},
+            {"santana", StoryPortraitExpression::neutral, {
+                "Emotion clouds precision, Ozora. Only flawless execution survives the final.",
+                "العاطفة تشوش الدقة يا أوزورا. الأداء المتقن وحده يصمد في النهائي.",
+                "感情は精度を曇らせるぞ、大空。完璧な技術だけが決勝を制するんだ。"
+            }},
+            {"roberto", StoryPortraitExpression::smiling, {
+                "Show Santana the joy of football, Tsubasa—this is your stage!",
+                "أرِ سانتانا متعة كرة القدم يا تسوباسا — هذا هو مسرحك الكبير!",
+                "翼、サンターナにサッカーの楽しさを教えてやれ。お前の舞台だ！"
+            }},
+            {"tsubasa", StoryPortraitExpression::neutral, {"", "", ""}}
+        }}
+    },
+    {
+        "milestone_stage_07_japan_torch", 7u, CampaignStoryArc::japan_youth,
+        {"Milestone 7: Nankatsu's Promise", "محطة \u20667\u2069: عهد فريق نانكاتسو", "名場面7・翼なき南葛の誓い"},
+        3u,
+        {{
+            {"misaki", StoryPortraitExpression::determined, {
+                "News of Tsubasa's Rio Cup triumph reached Japan. Now it is our turn!",
+                "وصلتنا أخبار تتويج تسوباسا بكأس ريو. والآن حان دورنا في اليابان!",
+                "翼くんのリオカップ優勝が日本にも届いた。今度は俺たちの番だ！"
+            }},
+            {"ishizaki", StoryPortraitExpression::smiling, {
+                "Count on me, Misaki! Nankatsu isn't losing the High School title to anyone!",
+                "اعتمد عليّ يا ميساكي! لن تفرّط نانكاتسو بلقب المدارس أمام أحد!",
+                "任せとけ岬！高校の王座は誰にも渡さねえっての！"
+            }},
+            {"jito", StoryPortraitExpression::shouting, {
+                "Talk is cheap! Let us see if Nankatsu survives Kunimi's power!",
+                "الكلام سهل! لنرَ إن كانت نانكاتسو تصمد أمام قوة كونيمي!",
+                "口だけなら何とでも言えるたい！国見のパワーを耐えてみろ！"
+            }},
+            {"misaki", StoryPortraitExpression::neutral, {"", "", ""}}
+        }}
+    },
+    {
+        "milestone_stage_15_sggk_duel", 15u, CampaignStoryArc::japan_youth,
+        {"Milestone 15: SGGK Showdown", "محطة \u206615\u2069: تحدي الحارس الخارق", "名場面15・再会のSGGK"},
+        3u,
+        {{
+            {"wakabayashi", StoryPortraitExpression::determined, {
+                "Welcome home, Tsubasa. Before we wear the same Japan jersey, beat me first!",
+                "أهلاً بعودتك يا تسوباسا. قبل أن نتشارك قميص اليابان، اهزمني أولاً!",
+                "おかえり、翼。同じ日本代表で組む前に、まず俺から点を取ってみろ！"
+            }},
+            {"tsubasa", StoryPortraitExpression::smiling, {
+                "Nothing fires me up more than facing you, Genzo! Here comes my Drive Shot!",
+                "لا شيء يشعل حماسي أكثر من مواجهتك يا غينزو! استعد لتسديدتي!",
+                "源三くんとの勝負ほど燃えるものはないよ！全力のドライブシュートで行く！"
+            }},
+            {"wakabayashi", StoryPortraitExpression::shouting, {
+                "Bring it on! Outside the box, I am unbeatable!",
+                "أطلقها إذن! من خارج المنطقة لا شيء يعبر مرماي!",
+                "来い、翼！ペナルティエリアの外なら絶対に止められる！"
+            }},
+            {"tsubasa", StoryPortraitExpression::neutral, {"", "", ""}}
+        }}
+    },
+    {
+        "milestone_stage_16_golden_generation", 16u, CampaignStoryArc::world_youth,
+        {"Milestone 16: Golden Generation Unites", "محطة \u206616\u2069: اتحاد الجيل الذهبي", "名場面16・黄金世代の集結"},
+        4u,
+        {{
+            {"tsubasa", StoryPortraitExpression::determined, {
+                "Old rivals from Nankatsu, Toho, Furano, and Musashi now share one banner!",
+                "منافسو الأمس من نانكاتسو وتوهو وفورانو وموساشي يجتمعون تحت راية واحدة!",
+                "南葛、東邦、ふらの、武蔵……かつてのライバルが一つに集結した！"
+            }},
+            {"hyuga", StoryPortraitExpression::shouting, {
+                "I kept Japan's striker spot warm, Tsubasa. First test your strength against us!",
+                "حفظت مكان المهاجم الأول لليابان يا تسوباسا. اختبر قوتك أمامنا أولاً!",
+                "日本のエースの座は渡さんぞ、翼！まずは俺たち全日本に勝ってみせろ！"
+            }},
+            {"misugi", StoryPortraitExpression::neutral, {
+                "Once this match ends, Tsubasa rejoins us for the Asian Qualifiers.",
+                "فور انتهاء هذه المواجهة، سينضم إلينا تسوباسا لخوض التصفيات الآسيوية.",
+                "この試合が終われば、翼くんと共にアジア予選へ出発だ。"
+            }},
+            {"tsubasa", StoryPortraitExpression::smiling, {
+                "All-Japan Youth—let us show the world what Japanese football can achieve!",
+                "يا شباب اليابان — لنُرِ العالم ما تستطيع الكرة اليابانية تحقيقه!",
+                "全日本ユース、ここから世界一への挑戦を始めよう！"
+            }}
+        }}
+    },
+    {
+        "milestone_stage_25_england_wall", 25u, CampaignStoryArc::world_youth,
+        {"Milestone 25: Breaking Europe's Wall", "محطة \u206625\u2069: تحطيم الجدار الأوروبي", "名場面25・欧州の壁を越えて"},
+        3u,
+        {{
+            {"hyuga", StoryPortraitExpression::shouting, {
+                "England's defenders tower over us—and I couldn't ask for a better target!",
+                "مدافعو إنجلترا طوال القامة — ولا يوجد خصم أفضل لاختبار قوتي!",
+                "イングランドの巨漢ディフェンスか……腕が鳴るじゃねえか！"
+            }},
+            {"robson", StoryPortraitExpression::determined, {
+                "Japanese strikers rely on speed alone. Strength rules the English box!",
+                "مهاجمو اليابان يعتمدون على السرعة فقط، أما منطقتنا فتحكمها القوة!",
+                "スピードだけの日本に、イングランドのゴール前は破らせない！"
+            }},
+            {"ishizaki", StoryPortraitExpression::exhausted, {
+                "We will bruise every shin on the pitch before giving up an inch!",
+                "سنقاتل على كل كرة ولن نتنازل عن شبر واحد مهما كان الثمن!",
+                "体ごとぶつかってでも、一歩も引かねえのが日本代表だぜ！"
+            }},
+            {"hyuga", StoryPortraitExpression::neutral, {"", "", ""}}
+        }}
+    },
+    {
+        "milestone_stage_33_emperor_semifinal", 33u, CampaignStoryArc::world_youth,
+        {"Milestone 33: Duel with the Emperor", "محطة \u206633\u2069: صراع الإمبراطور", "名場面33・皇帝との死闘"},
+        4u,
+        {{
+            {"wakabayashi", StoryPortraitExpression::determined, {
+                "I played in Germany to know Schneider's Fire Shot firsthand. Stay behind me!",
+                "لعبت في ألمانيا لأعرف تسديدة شنايدر النارية عن قرب. ثقوا بي في المرمى!",
+                "ドイツでシュナイダーのファイヤーを肌で知った。後ろは俺に任せろ！"
+            }},
+            {"schneider", StoryPortraitExpression::shouting, {
+                "Genzo, Tsubasa—only West Germany belongs in the World Youth Final!",
+                "يا غينزو وتسوباسا — ألمانيا الغربية وحدها تستحق نهائي بطولة العالم!",
+                "源三、翼……ワールドユース決勝に相応しいのはこの西ドイツだ！"
+            }},
+            {"hyuga", StoryPortraitExpression::shocked, {
+                "Müller's body is like steel... Then we hit him with everything Japan has!",
+                "جسد مولر كالفولاذ... إذن سنضربه بكل قوة اليابان مجتمعة!",
+                "ミューラーの壁がどれほど厚くても、日本の全員攻撃で打ち砕く！"
+            }},
+            {"tsubasa", StoryPortraitExpression::determined, {
+                "One victory away from Brazil! Beyond Müller lies the World Cup Final!",
+                "انتصار واحد يفصلنا عن البرازيل! خلف مولر ينتظرنا نهائي كأس العالم!",
+                "あと一勝でブラジルとの決勝だ！みんなで壁を越えよう！"
+            }}
+        }}
+    },
+    {
+        "milestone_stage_34_world_champions", 34u, CampaignStoryArc::world_youth,
+        {"Milestone 34: Dream of the World", "محطة \u206634\u2069: حلم التتويج العالمي", "名場面34・世界の夢を掴む時"},
+        4u,
+        {{
+            {"roberto", StoryPortraitExpression::determined, {
+                "You kept your promise and reached the World Final, Tsubasa. Now face my Brazil!",
+                "وفيت بوعدك وبلغت النهائي العالمي يا تسوباسا. واجه الآن منتخب البرازيل!",
+                "約束通り決勝まで来たな、翼。今度は俺のブラジルが全力で相手をする！"
+            }},
+            {"coimbra", StoryPortraitExpression::shouting, {
+                "Step aside, old rivals! The Mach Shot will decide the World Youth Crown!",
+                "تراجعوا أيها المنافسون! تسديدة ماخ ستحسم تاج شباب العالم!",
+                "世界一の称号は俺のものだ！マッハシュートを受けてみろ！"
+            }},
+            {"tsubasa", StoryPortraitExpression::smiling, {
+                "Roberto, look at how far Japan has come—football really brought us together!",
+                "انظر يا روبرتو إلى ما بلغته اليابان — كرة القدم جمعتنا معاً من جديد!",
+                "ロベルト、見てください！サッカーが俺たちを世界の頂点へ繋いでくれた！"
+            }},
+            {"misaki", StoryPortraitExpression::smiling, {
+                "Golden Duo, All-Japan Youth—this World Cup victory belongs to all of us!",
+                "الثنائي الذهبي وشباب اليابان — كأس العالم هذا انتصار لنا جميعاً!",
+                "ゴールデンコンビ、そして全日本ユース……世界一は俺たちのものだ！"
+            }}
+        }}
+    }
+}};
+
+static_assert(kStageExtrasSeeds.size() == kTotalCampaignStoryStages,
+              "Stage extras must cover all 34 stages");
+static_assert(kMilestoneSeeds.size() == kTotalMilestoneScenes,
+              "Milestone scenes must cover 8 key campaign moments");
+
+std::vector<CampaignMilestoneScene> build_default_milestone_scenes() {
+    std::vector<CampaignMilestoneScene> scenes;
+    scenes.reserve(kMilestoneSeeds.size());
+    for (const auto& seed : kMilestoneSeeds) {
+        CampaignMilestoneScene scene{};
+        scene.scene_id = seed.scene_id;
+        scene.stage = seed.stage;
+        scene.arc = seed.arc;
+        scene.skippable = true;
+        scene.scene_title = to_story_text(seed.scene_title);
+        scene.pages.reserve(seed.page_count);
+        for (std::size_t p = 0u; p < seed.page_count; ++p) {
+            const auto& pseed = seed.pages[p];
+            const SpeakerSeed* speaker = find_speaker_seed(pseed.speaker_id);
+            if (!speaker) {
+                throw std::invalid_argument("Unknown speaker_id in milestone scene seed");
+            }
+            CampaignMilestoneScenePage page{};
+            page.speaker_id = pseed.speaker_id;
+            page.speaker_name = to_story_text(speaker->name);
+            page.portrait_expression = pseed.expression;
+            page.text = to_story_text(pseed.text);
+            scene.pages.push_back(std::move(page));
+        }
+        scenes.push_back(std::move(scene));
+    }
+    validate_campaign_milestone_scenes(scenes);
+    return scenes;
+}
+
+// ---------------------------------------------------------------------------
+// Minimal Bounded JSON Parser for story_pack.json / Override Packs
+// ---------------------------------------------------------------------------
+
+struct JsonNode {
+    enum class Kind : std::uint8_t { null_v, bool_v, int_v, string_v, array_v, object_v };
+    Kind kind = Kind::null_v;
+    bool bool_val = false;
+    std::int64_t int_val = 0;
+    std::string str_val{};
+    std::vector<JsonNode> array_vals{};
+    std::vector<std::pair<std::string, JsonNode>> object_vals{};
+
+    const JsonNode* find(std::string_view key) const noexcept {
+        if (kind != Kind::object_v) {
+            return nullptr;
+        }
+        for (const auto& kv : object_vals) {
+            if (kv.first == key) {
+                return &kv.second;
+            }
+        }
+        return nullptr;
+    }
+};
+
+class JsonReader {
+public:
+    explicit JsonReader(std::string_view input) : input_(input) {}
+
+    JsonNode parse_root() {
+        if (input_.size() > 1048576u) {
+            throw std::invalid_argument("Override JSON exceeds 1 MiB limit");
+        }
+        skip_ws();
+        JsonNode root = parse_value(0u);
+        skip_ws();
+        if (pos_ != input_.size()) {
+            throw std::invalid_argument("Trailing characters in override JSON");
+        }
+        return root;
+    }
+
+private:
+    static void append_utf8_cp(char32_t cp, std::string& out) {
+        if (cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu) || cp == 0xFFFDu) {
+            throw std::invalid_argument("Invalid Unicode escape in JSON");
+        }
+        if (cp <= 0x7Fu) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp <= 0x7FFu) {
+            out.push_back(static_cast<char>(0xC0u | (cp >> 6u)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else if (cp <= 0xFFFFu) {
+            out.push_back(static_cast<char>(0xE0u | (cp >> 12u)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 6u) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else {
+            out.push_back(static_cast<char>(0xF0u | (cp >> 18u)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 12u) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 6u) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        }
+    }
+
+    void skip_ws() noexcept {
+        while (pos_ < input_.size()) {
+            const char c = input_[pos_];
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+                ++pos_;
+            } else {
+                break;
+            }
+        }
+    }
+
+    std::uint16_t read_hex4() {
+        if (pos_ + 4u > input_.size()) {
+            throw std::invalid_argument("Truncated \\uXXXX escape");
+        }
+        std::uint16_t v = 0u;
+        for (std::size_t i = 0u; i < 4u; ++i) {
+            const char ch = input_[pos_++];
+            v <<= 4u;
+            if (ch >= '0' && ch <= '9') v |= static_cast<std::uint16_t>(ch - '0');
+            else if (ch >= 'a' && ch <= 'f') v |= static_cast<std::uint16_t>(ch - 'a' + 10);
+            else if (ch >= 'A' && ch <= 'F') v |= static_cast<std::uint16_t>(ch - 'A' + 10);
+            else throw std::invalid_argument("Invalid hex digit in \\uXXXX escape");
+        }
+        return v;
+    }
+
+    std::string parse_string() {
+        if (pos_ >= input_.size() || input_[pos_] != '"') {
+            throw std::invalid_argument("Expected JSON string");
+        }
+        ++pos_;
+        std::string out;
+        while (pos_ < input_.size()) {
+            const auto ch = static_cast<unsigned char>(input_[pos_++]);
+            if (ch == '"') {
+                std::vector<char32_t> check;
+                if (!decode_utf8_scalars_checked(out, check)) {
+                    throw std::invalid_argument("Invalid UTF-8 in JSON string");
+                }
+                return out;
+            }
+            if (ch < 0x20u) {
+                throw std::invalid_argument("Unescaped control character in JSON string");
+            }
+            if (ch != '\\') {
+                out.push_back(static_cast<char>(ch));
+                continue;
+            }
+            if (pos_ >= input_.size()) {
+                throw std::invalid_argument("Truncated JSON escape");
+            }
+            const char esc = input_[pos_++];
+            switch (esc) {
+            case '"': out.push_back('"'); break;
+            case '\\': out.push_back('\\'); break;
+            case '/': out.push_back('/'); break;
+            case 'b': out.push_back('\b'); break;
+            case 'f': out.push_back('\f'); break;
+            case 'n': out.push_back('\n'); break;
+            case 'r': out.push_back('\r'); break;
+            case 't': out.push_back('\t'); break;
+            case 'u': {
+                const std::uint16_t u1 = read_hex4();
+                if (u1 >= 0xD800u && u1 <= 0xDBFFu) {
+                    if (pos_ + 2u > input_.size() || input_[pos_] != '\\' || input_[pos_ + 1u] != 'u') {
+                        throw std::invalid_argument("Unpaired high surrogate in JSON");
+                    }
+                    pos_ += 2u;
+                    const std::uint16_t u2 = read_hex4();
+                    if (u2 < 0xDC00u || u2 > 0xDFFFu) {
+                        throw std::invalid_argument("Invalid low surrogate in JSON");
+                    }
+                    const char32_t full = 0x10000u + ((static_cast<char32_t>(u1 - 0xD800u) << 10u) |
+                                                     static_cast<char32_t>(u2 - 0xDC00u));
+                    append_utf8_cp(full, out);
+                } else {
+                    append_utf8_cp(static_cast<char32_t>(u1), out);
+                }
+                break;
+            }
+            default:
+                throw std::invalid_argument("Unknown escape in JSON string");
+            }
+        }
+        throw std::invalid_argument("Unterminated JSON string");
+    }
+
+    JsonNode parse_value(std::size_t depth) {
+        if (depth > 16u) {
+            throw std::invalid_argument("JSON nesting exceeds maximum depth 16");
+        }
+        skip_ws();
+        if (pos_ >= input_.size()) {
+            throw std::invalid_argument("Unexpected end of JSON input");
+        }
+        const char ch = input_[pos_];
+        if (ch == '"') {
+            JsonNode n;
+            n.kind = JsonNode::Kind::string_v;
+            n.str_val = parse_string();
+            return n;
+        }
+        if (ch == '{') {
+            return parse_object(depth + 1u);
+        }
+        if (ch == '[') {
+            return parse_array(depth + 1u);
+        }
+        if (input_.compare(pos_, 4u, "true") == 0) {
+            pos_ += 4u;
+            JsonNode n;
+            n.kind = JsonNode::Kind::bool_v;
+            n.bool_val = true;
+            return n;
+        }
+        if (input_.compare(pos_, 5u, "false") == 0) {
+            pos_ += 5u;
+            JsonNode n;
+            n.kind = JsonNode::Kind::bool_v;
+            n.bool_val = false;
+            return n;
+        }
+        if (input_.compare(pos_, 4u, "null") == 0) {
+            pos_ += 4u;
+            return JsonNode{};
+        }
+        if (ch == '-' || (ch >= '0' && ch <= '9')) {
+            const std::size_t start = pos_;
+            if (input_[pos_] == '-') {
+                ++pos_;
+            }
+            if (pos_ >= input_.size() || input_[pos_] < '0' || input_[pos_] > '9') {
+                throw std::invalid_argument("Malformed JSON number");
+            }
+            while (pos_ < input_.size() && input_[pos_] >= '0' && input_[pos_] <= '9') {
+                ++pos_;
+            }
+            if (pos_ < input_.size() && (input_[pos_] == '.' || input_[pos_] == 'e' || input_[pos_] == 'E')) {
+                ++pos_;
+                while (pos_ < input_.size()) {
+                    const char d = input_[pos_];
+                    if ((d >= '0' && d <= '9') || d == '+' || d == '-' || d == 'e' || d == 'E' || d == '.') {
+                        ++pos_;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            std::string num_str(input_.substr(start, pos_ - start));
+            char* end_ptr = nullptr;
+            const long long parsed = std::strtoll(num_str.c_str(), &end_ptr, 10);
+            JsonNode n;
+            n.kind = JsonNode::Kind::int_v;
+            n.int_val = (end_ptr != nullptr) ? static_cast<std::int64_t>(parsed) : 0;
+            return n;
+        }
+        throw std::invalid_argument("Unexpected token in JSON");
+    }
+
+    JsonNode parse_array(std::size_t depth) {
+        ++pos_; // '['
+        JsonNode arr;
+        arr.kind = JsonNode::Kind::array_v;
+        skip_ws();
+        if (pos_ < input_.size() && input_[pos_] == ']') {
+            ++pos_;
+            return arr;
+        }
+        while (true) {
+            arr.array_vals.push_back(parse_value(depth));
+            skip_ws();
+            if (pos_ >= input_.size()) {
+                throw std::invalid_argument("Unterminated JSON array");
+            }
+            if (input_[pos_] == ']') {
+                ++pos_;
+                return arr;
+            }
+            if (input_[pos_] != ',') {
+                throw std::invalid_argument("Expected ',' or ']' in JSON array");
+            }
+            ++pos_;
+        }
+    }
+
+    JsonNode parse_object(std::size_t depth) {
+        ++pos_; // '{'
+        JsonNode obj;
+        obj.kind = JsonNode::Kind::object_v;
+        skip_ws();
+        if (pos_ < input_.size() && input_[pos_] == '}') {
+            ++pos_;
+            return obj;
+        }
+        while (true) {
+            skip_ws();
+            std::string key = parse_string();
+            skip_ws();
+            if (pos_ >= input_.size() || input_[pos_] != ':') {
+                throw std::invalid_argument("Expected ':' after JSON object key");
+            }
+            ++pos_;
+            JsonNode val = parse_value(depth);
+            obj.object_vals.emplace_back(std::move(key), std::move(val));
+            skip_ws();
+            if (pos_ >= input_.size()) {
+                throw std::invalid_argument("Unterminated JSON object");
+            }
+            if (input_[pos_] == '}') {
+                ++pos_;
+                return obj;
+            }
+            if (input_[pos_] != ',') {
+                throw std::invalid_argument("Expected ',' or '}' in JSON object");
+            }
+            ++pos_;
+        }
+    }
+
+    std::string_view input_;
+    std::size_t pos_ = 0u;
+};
+
+std::optional<CampaignStoryText> read_trilingual_node(const JsonNode* node) {
+    if (!node || node->kind != JsonNode::Kind::object_v) {
+        return std::nullopt;
+    }
+    CampaignStoryText out{};
+    bool any = false;
+    if (const auto* en = node->find("en"); en && en->kind == JsonNode::Kind::string_v) {
+        out.en = en->str_val;
+        any = true;
+    }
+    if (const auto* ar = node->find("ar"); ar && ar->kind == JsonNode::Kind::string_v) {
+        out.ar = ar->str_val;
+        any = true;
+    }
+    if (const auto* ja = node->find("ja"); ja && ja->kind == JsonNode::Kind::string_v) {
+        out.ja = ja->str_val;
+        any = true;
+    }
+    return any ? std::optional<CampaignStoryText>{std::move(out)} : std::nullopt;
+}
+
+bool is_valid_single_language_override(
+    std::string_view value,
+    ClassicLanguage lang,
+    std::size_t max_cols) {
+    std::vector<char32_t> scalars;
+    if (!decode_utf8_scalars_checked(value, scalars) || !has_non_whitespace(scalars)) {
+        return false;
+    }
+    if (count_display_columns(scalars) > max_cols) {
+        return false;
+    }
+    if (lang == ClassicLanguage::arabic) {
+        bool saw_arabic = false;
+        int isolate_depth = 0;
+        for (char32_t cp : scalars) {
+            if (is_arabic_scalar(cp)) {
+                saw_arabic = true;
+            } else if (cp == 0x2066u || cp == 0x2067u || cp == 0x2068u) {
+                ++isolate_depth;
+            } else if (cp == 0x2069u) {
+                --isolate_depth;
+                if (isolate_depth < 0) return false;
+            } else if (is_ltr_token_char(cp) && isolate_depth <= 0) {
+                return false;
+            }
+        }
+        return saw_arabic && isolate_depth == 0;
+    }
+    if (lang == ClassicLanguage::japanese) {
+        for (char32_t cp : scalars) {
+            if (is_japanese_scalar(cp)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    return true;
+}
+
+void merge_trilingual_with_fallback(
+    CampaignStoryText& target,
+    const CampaignStoryText& incoming,
+    std::size_t max_cols) {
+    if (is_valid_single_language_override(incoming.en, ClassicLanguage::english, max_cols)) {
+        target.en = incoming.en;
+    }
+    if (is_valid_single_language_override(incoming.ar, ClassicLanguage::arabic, max_cols)) {
+        target.ar = incoming.ar;
+    }
+    if (is_valid_single_language_override(incoming.ja, ClassicLanguage::japanese, max_cols)) {
+        target.ja = incoming.ja;
+    }
+}
+
 std::vector<CampaignStageStory> build_default_catalog() {
     std::vector<CampaignStageStory> stages;
     stages.reserve(kTotalCampaignStoryStages);
 
-    for (const auto& seed : kStageSeeds) {
+    for (std::size_t idx = 0u; idx < kTotalCampaignStoryStages; ++idx) {
+        const auto& seed = kStageSeeds[idx];
+        const auto& extra = kStageExtrasSeeds[idx];
+        if (extra.stage != seed.stage) {
+            throw std::invalid_argument("Stage extras table misaligned with kStageSeeds");
+        }
+
         CampaignStageStory stage_story{};
         stage_story.stage = seed.stage;
         stage_story.arc = seed.arc;
@@ -2086,6 +2820,8 @@ std::vector<CampaignStageStory> build_default_catalog() {
         stage_story.stage_title = to_story_text(seed.stage_title);
         stage_story.opponent_name = to_story_text(seed.opponent_name);
         stage_story.rival_ace_id = seed.rival_ace_id;
+        stage_story.halftime_tactical_hint = to_story_text(extra.halftime_tactical_hint);
+        stage_story.next_stage_teaser = to_story_text(extra.next_stage_teaser);
 
         const SpeakerSeed* cue_speaker = find_speaker_seed(seed.rival_special_cue.speaker_id);
         if (!cue_speaker) {
@@ -2309,6 +3045,110 @@ const std::vector<CampaignStageStory>& classic_campaign_story_catalog() {
     return kCatalog;
 }
 
+const std::vector<CampaignMilestoneScene>& classic_campaign_milestone_scenes() {
+    static const std::vector<CampaignMilestoneScene> kScenes = build_default_milestone_scenes();
+    return kScenes;
+}
+
+const CampaignMilestoneScene* find_campaign_milestone_scene(std::uint8_t stage) noexcept {
+    if (!is_valid_campaign_stage(stage)) {
+        return nullptr;
+    }
+    try {
+        for (const auto& scene : classic_campaign_milestone_scenes()) {
+            if (scene.stage == stage) {
+                return &scene;
+            }
+        }
+    } catch (...) {
+        return nullptr;
+    }
+    return nullptr;
+}
+
+const CampaignMilestoneScene* find_campaign_milestone_scene_by_id(std::string_view scene_id) noexcept {
+    if (scene_id.empty()) {
+        return nullptr;
+    }
+    try {
+        for (const auto& scene : classic_campaign_milestone_scenes()) {
+            if (scene.scene_id == scene_id) {
+                return &scene;
+            }
+        }
+    } catch (...) {
+        return nullptr;
+    }
+    return nullptr;
+}
+
+const CampaignMilestoneScene& get_campaign_milestone_scene(std::uint8_t stage) {
+    const auto* scene = find_campaign_milestone_scene(stage);
+    if (!scene) {
+        throw std::invalid_argument("Requested stage has no milestone scene");
+    }
+    return *scene;
+}
+
+bool ClassicCampaignScenePlayer::start_scene(std::uint8_t stage) noexcept {
+    const auto* found = find_campaign_milestone_scene(stage);
+    if (!found || found->pages.empty()) {
+        return false;
+    }
+    scene_ = found;
+    page_index_ = 0u;
+    finished_ = false;
+    skipped_ = false;
+    return true;
+}
+
+bool ClassicCampaignScenePlayer::start_scene_by_id(std::string_view scene_id) noexcept {
+    const auto* found = find_campaign_milestone_scene_by_id(scene_id);
+    if (!found || found->pages.empty()) {
+        return false;
+    }
+    scene_ = found;
+    page_index_ = 0u;
+    finished_ = false;
+    skipped_ = false;
+    return true;
+}
+
+bool ClassicCampaignScenePlayer::advance_page() noexcept {
+    if (!scene_ || finished_) {
+        return false;
+    }
+    if (page_index_ + 1u < scene_->pages.size()) {
+        ++page_index_;
+        return true;
+    }
+    finished_ = true;
+    return false;
+}
+
+bool ClassicCampaignScenePlayer::skip_scene() noexcept {
+    if (!scene_ || finished_ || !scene_->skippable) {
+        return false;
+    }
+    skipped_ = true;
+    finished_ = true;
+    return true;
+}
+
+void ClassicCampaignScenePlayer::reset() noexcept {
+    scene_ = nullptr;
+    page_index_ = 0u;
+    finished_ = false;
+    skipped_ = false;
+}
+
+const CampaignMilestoneScenePage* ClassicCampaignScenePlayer::current_page() const noexcept {
+    if (!scene_ || finished_ || page_index_ >= scene_->pages.size()) {
+        return nullptr;
+    }
+    return &scene_->pages[page_index_];
+}
+
 const CampaignStageStory& get_campaign_stage_story(std::uint8_t stage) {
     if (!is_valid_campaign_stage(stage)) {
         throw std::invalid_argument("Campaign stage must be in 1..34");
@@ -2334,6 +3174,14 @@ const CampaignRivalSpecialCue& get_rival_special_cue(std::uint8_t stage) {
 const CampaignRivalSpecialCue* find_rival_special_cue(std::uint8_t stage) noexcept {
     const auto* st = find_campaign_stage_story(stage);
     return st ? &st->rival_special_cue : nullptr;
+}
+
+const CampaignStoryText& get_halftime_tactical_hint(std::uint8_t stage) {
+    return get_campaign_stage_story(stage).halftime_tactical_hint;
+}
+
+const CampaignStoryText& get_next_stage_teaser(std::uint8_t stage) {
+    return get_campaign_stage_story(stage).next_stage_teaser;
 }
 
 std::vector<CampaignStoryBeat> query_campaign_story_beats(
@@ -2420,6 +3268,167 @@ const CampaignStoryBeat& resolve_campaign_story_beat(const CampaignStoryMatchCon
         context.home_won_shootout);
 }
 
+CampaignStoryOverridePack parse_campaign_story_override_json(std::string_view json_utf8) {
+    JsonReader reader(json_utf8);
+    const JsonNode root = reader.parse_root();
+    if (root.kind != JsonNode::Kind::object_v) {
+        throw std::invalid_argument("Story override JSON root must be an object");
+    }
+
+    CampaignStoryOverridePack pack{};
+    if (const auto* pid = root.find("pack_id"); pid && pid->kind == JsonNode::Kind::string_v) {
+        pack.pack_id = pid->str_val;
+    } else if (const auto* sid = root.find("script_id"); sid && sid->kind == JsonNode::Kind::string_v) {
+        pack.pack_id = sid->str_val;
+    }
+
+    if (const auto* overrides = root.find("overrides"); overrides) {
+        if (overrides->kind != JsonNode::Kind::array_v) {
+            throw std::invalid_argument("Story override 'overrides' must be an array");
+        }
+        for (const auto& item : overrides->array_vals) {
+            if (item.kind != JsonNode::Kind::object_v) {
+                throw std::invalid_argument("Override entry must be an object");
+            }
+            CampaignStoryBeatOverride ov{};
+            if (const auto* bid = item.find("beat_id"); bid && bid->kind == JsonNode::Kind::string_v) {
+                ov.beat_id = bid->str_val;
+            }
+            if (const auto* stg = item.find("stage"); stg && stg->kind == JsonNode::Kind::int_v) {
+                if (stg->int_val < 1 || stg->int_val > 34) {
+                    throw std::invalid_argument("Override stage out of range 1..34");
+                }
+                ov.stage = static_cast<std::uint8_t>(stg->int_val);
+            }
+            if (const auto* kd = item.find("kind"); kd && kd->kind == JsonNode::Kind::string_v) {
+                ov.kind = parse_story_beat_kind(kd->str_val);
+                if (!ov.kind) {
+                    throw std::invalid_argument("Override has unknown beat kind");
+                }
+            }
+            if (const auto* sc = item.find("score_condition"); sc && sc->kind == JsonNode::Kind::string_v) {
+                ov.score_condition = parse_story_score_condition(sc->str_val);
+                if (!ov.score_condition) {
+                    throw std::invalid_argument("Override has unknown score_condition");
+                }
+            }
+            if (const auto* spk = item.find("speaker_id"); spk && spk->kind == JsonNode::Kind::string_v && !spk->str_val.empty()) {
+                ov.speaker_id = spk->str_val;
+            }
+            if (const auto sname = read_trilingual_node(item.find("speaker_name"))) {
+                ov.speaker_name = *sname;
+            }
+            if (const auto* expr = item.find("portrait_expression"); expr && expr->kind == JsonNode::Kind::string_v) {
+                if (const auto parsed_expr = parse_story_portrait_expression(expr->str_val)) {
+                    ov.portrait_expression = *parsed_expr;
+                }
+            }
+            if (const auto txt = read_trilingual_node(item.find("text"))) {
+                ov.text = *txt;
+            }
+            pack.overrides.push_back(std::move(ov));
+        }
+    }
+
+    if (const auto* scenes = root.find("scenes"); scenes) {
+        if (scenes->kind != JsonNode::Kind::array_v) {
+            throw std::invalid_argument("story_pack 'scenes' must be an array");
+        }
+        for (const auto& sc : scenes->array_vals) {
+            if (sc.kind != JsonNode::Kind::object_v) {
+                continue;
+            }
+            const auto* sc_id = sc.find("scene_id");
+            const auto* lines = sc.find("lines");
+            if (!sc_id || sc_id->kind != JsonNode::Kind::string_v || sc_id->str_val.empty() ||
+                !lines || lines->kind != JsonNode::Kind::array_v || lines->array_vals.empty()) {
+                continue;
+            }
+            const auto& line0 = lines->array_vals.front();
+            if (line0.kind != JsonNode::Kind::object_v) {
+                continue;
+            }
+            CampaignStoryBeatOverride ov{};
+            ov.beat_id = sc_id->str_val;
+            if (const auto* lp = line0.find("left_portrait"); lp && lp->kind == JsonNode::Kind::object_v) {
+                if (const auto* pid = lp->find("portrait_id"); pid && pid->kind == JsonNode::Kind::string_v && !pid->str_val.empty()) {
+                    ov.speaker_id = pid->str_val;
+                }
+                if (const auto* expr = lp->find("expression"); expr && expr->kind == JsonNode::Kind::string_v) {
+                    if (const auto parsed_expr = parse_story_portrait_expression(expr->str_val)) {
+                        ov.portrait_expression = *parsed_expr;
+                    }
+                }
+            }
+            if (const auto spk = read_trilingual_node(line0.find("speaker"))) {
+                ov.speaker_name = *spk;
+            }
+            if (const auto body = read_trilingual_node(line0.find("body"))) {
+                ov.text = *body;
+            }
+            pack.overrides.push_back(std::move(ov));
+        }
+    }
+
+    return pack;
+}
+
+CampaignStoryBeat resolve_campaign_beat_with_override(
+    const CampaignStoryMatchContext& context,
+    const CampaignStoryOverridePack* override_pack) {
+    CampaignStoryBeat resolved = resolve_campaign_story_beat(context);
+    if (!override_pack) {
+        return resolved;
+    }
+
+    for (const auto& ov : override_pack->overrides) {
+        const bool by_beat_id = !ov.beat_id.empty() && ov.beat_id == resolved.beat_id;
+        const bool by_stage =
+            ov.beat_id.empty() && ov.stage == context.stage &&
+            (!ov.kind || *ov.kind == resolved.kind) &&
+            (!ov.score_condition || *ov.score_condition == resolved.score_condition);
+        if (!by_beat_id && !by_stage) {
+            continue;
+        }
+        if (ov.speaker_id && !ov.speaker_id->empty()) {
+            resolved.speaker_id = *ov.speaker_id;
+        }
+        if (ov.portrait_expression) {
+            resolved.portrait_expression = *ov.portrait_expression;
+        }
+        if (ov.speaker_name) {
+            merge_trilingual_with_fallback(
+                resolved.speaker_name, *ov.speaker_name, kMaxStoryTitleDisplayColumns);
+        }
+        if (ov.text) {
+            merge_trilingual_with_fallback(
+                resolved.text, *ov.text, kMaxStoryBeatDisplayColumns);
+        }
+        break;
+    }
+    return resolved;
+}
+
+CampaignStoryBeat resolve_campaign_beat_with_override(
+    std::uint8_t stage,
+    StoryBeatKind kind,
+    std::uint8_t home_goals,
+    std::uint8_t away_goals,
+    bool home_won_shootout,
+    std::string_view custom_story_pack_json) {
+    const CampaignStoryMatchContext ctx{stage, kind, home_goals, away_goals, home_won_shootout};
+    CampaignStoryBeat base = resolve_campaign_story_beat(ctx);
+    if (custom_story_pack_json.empty()) {
+        return base;
+    }
+    try {
+        const CampaignStoryOverridePack parsed = parse_campaign_story_override_json(custom_story_pack_json);
+        return resolve_campaign_beat_with_override(ctx, &parsed);
+    } catch (const std::exception&) {
+        return base;
+    }
+}
+
 std::vector<const CampaignStageStory*> query_campaign_stages_by_arc(CampaignStoryArc arc) {
     std::vector<const CampaignStageStory*> out;
     for (const auto& st : classic_campaign_story_catalog()) {
@@ -2485,6 +3494,14 @@ void validate_campaign_story_catalog(const std::vector<CampaignStageStory>& stag
         validate_trilingual_field(st.arc_title, stage_ctx + ".arc_title", kMaxStoryTitleDisplayColumns);
         validate_trilingual_field(st.stage_title, stage_ctx + ".stage_title", kMaxStoryTitleDisplayColumns);
         validate_trilingual_field(st.opponent_name, stage_ctx + ".opponent_name", kMaxStoryTitleDisplayColumns);
+        validate_trilingual_field(
+            st.halftime_tactical_hint,
+            stage_ctx + ".halftime_tactical_hint",
+            kMaxStoryBeatDisplayColumns);
+        validate_trilingual_field(
+            st.next_stage_teaser,
+            stage_ctx + ".next_stage_teaser",
+            kMaxStoryBeatDisplayColumns);
 
         const auto& cue = st.rival_special_cue;
         if (cue.cue_id.empty()) {
@@ -2564,16 +3581,60 @@ void validate_campaign_story_catalog(const std::vector<CampaignStageStory>& stag
     }
 }
 
+void validate_campaign_milestone_scenes(const std::vector<CampaignMilestoneScene>& scenes) {
+    static constexpr std::array<std::uint8_t, 8> kExpectedStages{{1u, 6u, 7u, 15u, 16u, 25u, 33u, 34u}};
+    if (scenes.size() != kExpectedStages.size()) {
+        throw std::invalid_argument("Milestone scenes must cover all 8 key transition stages");
+    }
+    std::unordered_set<std::string> seen_scene_ids;
+    for (std::size_t i = 0u; i < kExpectedStages.size(); ++i) {
+        const auto& sc = scenes[i];
+        if (sc.stage != kExpectedStages[i]) {
+            throw std::invalid_argument("Milestone scene stage order mismatch");
+        }
+        if (sc.arc != campaign_arc_for_stage(sc.stage)) {
+            throw std::invalid_argument("Milestone scene arc mismatch");
+        }
+        if (sc.scene_id.empty() || !seen_scene_ids.insert(sc.scene_id).second) {
+            throw std::invalid_argument("Milestone scene_id missing or duplicate");
+        }
+        validate_trilingual_field(sc.scene_title, sc.scene_id + ".scene_title", kMaxStoryTitleDisplayColumns);
+        if (sc.pages.size() < 2u || sc.pages.size() > 4u) {
+            throw std::invalid_argument(sc.scene_id + ": milestone scene must have 2..4 pages");
+        }
+        for (std::size_t p = 0u; p < sc.pages.size(); ++p) {
+            const auto& page = sc.pages[p];
+            if (page.speaker_id.empty()) {
+                throw std::invalid_argument(sc.scene_id + ": empty speaker_id");
+            }
+            if (static_cast<unsigned>(page.portrait_expression) >= 6u) {
+                throw std::invalid_argument(sc.scene_id + ": invalid portrait_expression");
+            }
+            const std::string pctx = sc.scene_id + ".page_" + std::to_string(p);
+            validate_trilingual_field(page.speaker_name, pctx + ".speaker_name", kMaxStoryTitleDisplayColumns);
+            validate_trilingual_field(page.text, pctx + ".text", kMaxStoryBeatDisplayColumns);
+            if (p > 0u) {
+                const auto& prev = sc.pages[p - 1u];
+                if (page.text.en == prev.text.en || page.text.ar == prev.text.ar || page.text.ja == prev.text.ja) {
+                    throw std::invalid_argument(pctx + ": duplicate consecutive page dialogue");
+                }
+            }
+        }
+    }
+}
+
 std::string export_campaign_story_catalog_json() {
     return export_campaign_story_catalog_json(classic_campaign_story_catalog());
 }
 
 std::string export_campaign_story_catalog_json(const std::vector<CampaignStageStory>& stages) {
     validate_campaign_story_catalog(stages);
+    const auto& milestones = classic_campaign_milestone_scenes();
+    validate_campaign_milestone_scenes(milestones);
 
     std::string out;
-    out.reserve(131072u);
-    out += "{\"schema_version\":2,\"catalog_id\":\"classic_campaign_story_34_stages\",\"total_stages\":34,\"stages\":[";
+    out.reserve(163840u);
+    out += "{\"schema_version\":3,\"catalog_id\":\"classic_campaign_story_34_stages\",\"total_stages\":34,\"stages\":[";
 
     for (std::size_t i = 0u; i < stages.size(); ++i) {
         if (i > 0u) {
@@ -2594,6 +3655,10 @@ std::string export_campaign_story_catalog_json(const std::vector<CampaignStageSt
         append_json_trilingual(out, st.stage_title);
         out += ",\"opponent_name\":";
         append_json_trilingual(out, st.opponent_name);
+        out += ",\"halftime_tactical_hint\":";
+        append_json_trilingual(out, st.halftime_tactical_hint);
+        out += ",\"next_stage_teaser\":";
+        append_json_trilingual(out, st.next_stage_teaser);
 
         const auto& cue = st.rival_special_cue;
         out += ",\"rival_special_cue\":{\"cue_id\":";
@@ -2632,6 +3697,41 @@ std::string export_campaign_story_catalog_json(const std::vector<CampaignStageSt
             out.push_back('}');
         }
 
+        out += "]}";
+    }
+
+    out += "],\"milestone_scenes\":[";
+    for (std::size_t m = 0u; m < milestones.size(); ++m) {
+        if (m > 0u) {
+            out.push_back(',');
+        }
+        const auto& sc = milestones[m];
+        out += "{\"scene_id\":";
+        append_json_escaped(out, sc.scene_id);
+        out += ",\"stage\":";
+        out += std::to_string(static_cast<unsigned>(sc.stage));
+        out += ",\"arc\":";
+        append_json_escaped(out, to_string(sc.arc));
+        out += ",\"skippable\":";
+        out += (sc.skippable ? "true" : "false");
+        out += ",\"scene_title\":";
+        append_json_trilingual(out, sc.scene_title);
+        out += ",\"pages\":[";
+        for (std::size_t p = 0u; p < sc.pages.size(); ++p) {
+            if (p > 0u) {
+                out.push_back(',');
+            }
+            const auto& pg = sc.pages[p];
+            out += "{\"speaker_id\":";
+            append_json_escaped(out, pg.speaker_id);
+            out += ",\"speaker_name\":";
+            append_json_trilingual(out, pg.speaker_name);
+            out += ",\"portrait_expression\":";
+            append_json_escaped(out, to_string(pg.portrait_expression));
+            out += ",\"text\":";
+            append_json_trilingual(out, pg.text);
+            out.push_back('}');
+        }
         out += "]}";
     }
 
