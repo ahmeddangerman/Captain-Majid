@@ -240,6 +240,32 @@ ChiptuneSfxDuckProfile chiptune_sfx_duck_profile(ClassicChiptuneSfxCue cue) noex
 // Deterministic JSON manifest listing all 12 themes, 16 SFX cues, channel layout, and 34-stage arc mappings.
 std::string export_chiptune_manifest_json(std::uint32_t sample_rate = kClassicChiptuneSampleRate);
 
+// Ambient stadium crowd envelope archetypes synthesized from band-limited LFSR noise + swell curve.
+enum class ClassicCrowdEnvelopeKind : std::uint8_t {
+    off = 0u,
+    idle_murmur = 1u,
+    kickoff_buzz = 2u,
+    near_shot_gasp = 3u,
+    goal_swell = 4u,
+    penalty_tension = 5u
+};
+
+inline constexpr std::size_t kClassicCrowdEnvelopeCount = 6u;
+std::string_view classic_crowd_envelope_id(ClassicCrowdEnvelopeKind kind) noexcept;
+
+// Standard 44-byte RIFF/WAVE PCM16 mono header serializer (atomic on overflow/invalid rate, zero-alloc).
+inline constexpr std::size_t kWavPcm16HeaderBytes = 44u;
+
+bool encode_wav_pcm16_mono_header(
+    std::uint8_t (&header_out)[kWavPcm16HeaderBytes],
+    std::uint32_t sample_rate,
+    std::size_t sample_count) noexcept;
+
+bool encode_wav_pcm16_mono_header(
+    std::array<std::uint8_t, kWavPcm16HeaderBytes>& header_out,
+    std::uint32_t sample_rate,
+    std::size_t sample_count) noexcept;
+
 namespace detail {
 
 struct PulseChannelState {
@@ -309,6 +335,17 @@ struct SfxVoiceSlot {
     NoiseChannelState noise{};
 };
 
+struct CrowdEnvelopeState {
+    ClassicCrowdEnvelopeKind kind = ClassicCrowdEnvelopeKind::off;
+    std::uint32_t lfsr = 0x5A3C1975u;
+    std::int32_t lp1 = 0;
+    std::int32_t hp_state = 0;
+    std::uint32_t env_sample_pos = 0u;
+    std::uint32_t env_duration_samples = 0u;
+    std::uint32_t lfo_phase = 0u;
+    std::uint16_t env_gain_q12 = 0u;
+};
+
 } // namespace detail
 
 // Pure C++17 deterministic 4-channel NES-style chiptune sequencer (2x Pulse + Triangle + LFSR Noise).
@@ -354,6 +391,21 @@ public:
     // Tempo modulation in Q12 [2048..8192] (4096 = 1.0x nominal; >4096 = faster urgency).
     void set_tempo_scale_q12(std::uint16_t tempo_q12) noexcept;
     std::uint16_t tempo_scale_q12() const noexcept { return tempo_scale_q12_; }
+
+    // Smoothly ramps tempo_scale_q12 from its current value to `target_tempo_q12` over `ramp_frames` samples.
+    void trigger_urgency_ramp(
+        std::uint32_t ramp_frames,
+        std::uint16_t target_tempo_q12 = 4710u) noexcept;
+    bool is_tempo_ramping() const noexcept {
+        return tempo_ramp_total_frames_ > 0u && tempo_ramp_pos_frames_ < tempo_ramp_total_frames_;
+    }
+
+    // Ambient stadium crowd envelope controls (0..100% or Q12 0..4096, zero-alloc).
+    void set_crowd_envelope(ClassicCrowdEnvelopeKind kind, std::uint32_t duration_ms = 0u) noexcept;
+    ClassicCrowdEnvelopeKind crowd_envelope() const noexcept { return crowd_.kind; }
+    void set_crowd_gain_percent(std::uint8_t percent) noexcept;
+    void set_crowd_gain_q12(std::uint16_t gain_q12) noexcept;
+    std::uint16_t crowd_gain_q12() const noexcept { return crowd_gain_q12_; }
 
     // Applies the 34-stage & match-phase director decision zero-alloc (theme crossfade + urgency tempo).
     ClassicBgmDirectorDecision apply_director_context(const ClassicBgmDirectorContext& context) noexcept;
@@ -412,19 +464,27 @@ public:
 private:
     std::int32_t step_deck_sample(detail::SequencerDeck& deck) noexcept;
     std::int32_t step_sfx_voice_sample(detail::SfxVoiceSlot& slot) noexcept;
+    std::int32_t step_crowd_sample() noexcept;
+    void step_tempo_ramp_sample() noexcept;
     std::uint16_t step_duck_envelope_sample() noexcept;
 
     std::uint32_t sample_rate_ = kClassicChiptuneSampleRate;
     detail::SequencerDeck active_deck_{};
     detail::SequencerDeck fading_deck_{};
     std::array<detail::SfxVoiceSlot, kClassicChiptuneMaxSfxPolyphony> sfx_voices_{};
+    detail::CrowdEnvelopeState crowd_{};
     std::uint32_t sfx_trigger_seq_ = 0u;
     std::uint32_t crossfade_pos_samples_ = 0u;
     std::uint32_t crossfade_total_samples_ = 0u;
 
     std::uint16_t master_gain_q12_ = kClassicChiptuneUnityQ12;
     std::uint16_t sfx_gain_q12_ = kClassicChiptuneUnityQ12;
+    std::uint16_t crowd_gain_q12_ = kClassicChiptuneUnityQ12;
     std::uint16_t tempo_scale_q12_ = kClassicChiptuneUnityQ12;
+    std::uint16_t tempo_ramp_start_q12_ = kClassicChiptuneUnityQ12;
+    std::uint16_t tempo_ramp_target_q12_ = kClassicChiptuneUnityQ12;
+    std::uint32_t tempo_ramp_pos_frames_ = 0u;
+    std::uint32_t tempo_ramp_total_frames_ = 0u;
     std::uint16_t duck_q12_ = kClassicChiptuneUnityQ12;
     std::uint16_t duck_env_q12_ = kClassicChiptuneUnityQ12;
     std::uint16_t duck_env_target_q12_ = kClassicChiptuneUnityQ12;

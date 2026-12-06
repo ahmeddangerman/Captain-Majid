@@ -1530,6 +1530,80 @@ std::string export_chiptune_manifest_json(std::uint32_t sample_rate) {
     return os.str();
 }
 
+std::string_view classic_crowd_envelope_id(ClassicCrowdEnvelopeKind kind) noexcept {
+    switch (kind) {
+    case ClassicCrowdEnvelopeKind::idle_murmur: return "idle_murmur";
+    case ClassicCrowdEnvelopeKind::kickoff_buzz: return "kickoff_buzz";
+    case ClassicCrowdEnvelopeKind::near_shot_gasp: return "near_shot_gasp";
+    case ClassicCrowdEnvelopeKind::goal_swell: return "goal_swell";
+    case ClassicCrowdEnvelopeKind::penalty_tension: return "penalty_tension";
+    case ClassicCrowdEnvelopeKind::off:
+    default:
+        return "off";
+    }
+}
+
+namespace {
+
+void write_le16(std::uint8_t* dst, std::uint16_t v) noexcept {
+    dst[0] = static_cast<std::uint8_t>(v & 0xFFu);
+    dst[1] = static_cast<std::uint8_t>((v >> 8u) & 0xFFu);
+}
+
+void write_le32(std::uint8_t* dst, std::uint32_t v) noexcept {
+    dst[0] = static_cast<std::uint8_t>(v & 0xFFu);
+    dst[1] = static_cast<std::uint8_t>((v >> 8u) & 0xFFu);
+    dst[2] = static_cast<std::uint8_t>((v >> 16u) & 0xFFu);
+    dst[3] = static_cast<std::uint8_t>((v >> 24u) & 0xFFu);
+}
+
+} // namespace
+
+bool encode_wav_pcm16_mono_header(
+    std::uint8_t (&header_out)[kWavPcm16HeaderBytes],
+    std::uint32_t sample_rate,
+    std::size_t sample_count) noexcept {
+    if (sample_rate == 0u || sample_rate > 192000u) {
+        return false;
+    }
+    constexpr std::size_t kMaxSamples = (0xFFFFFFFFULL - 36ULL) / 2ULL;
+    if (sample_count > kMaxSamples) {
+        return false;
+    }
+    const std::uint32_t data_bytes = static_cast<std::uint32_t>(sample_count * 2ULL);
+    const std::uint32_t riff_size = 36u + data_bytes;
+    const std::uint32_t byte_rate = sample_rate * 2u;
+
+    header_out[0] = 'R'; header_out[1] = 'I'; header_out[2] = 'F'; header_out[3] = 'F';
+    write_le32(header_out + 4u, riff_size);
+    header_out[8] = 'W'; header_out[9] = 'A'; header_out[10] = 'V'; header_out[11] = 'E';
+    header_out[12] = 'f'; header_out[13] = 'm'; header_out[14] = 't'; header_out[15] = ' ';
+    write_le32(header_out + 16u, 16u);
+    write_le16(header_out + 20u, 1u); // PCM
+    write_le16(header_out + 22u, 1u); // mono
+    write_le32(header_out + 24u, sample_rate);
+    write_le32(header_out + 28u, byte_rate);
+    write_le16(header_out + 32u, 2u);  // block align
+    write_le16(header_out + 34u, 16u); // bits per sample
+    header_out[36] = 'd'; header_out[37] = 'a'; header_out[38] = 't'; header_out[39] = 'a';
+    write_le32(header_out + 40u, data_bytes);
+    return true;
+}
+
+bool encode_wav_pcm16_mono_header(
+    std::array<std::uint8_t, kWavPcm16HeaderBytes>& header_out,
+    std::uint32_t sample_rate,
+    std::size_t sample_count) noexcept {
+    std::uint8_t raw[kWavPcm16HeaderBytes]{};
+    if (!encode_wav_pcm16_mono_header(raw, sample_rate, sample_count)) {
+        return false;
+    }
+    for (std::size_t i = 0u; i < kWavPcm16HeaderBytes; ++i) {
+        header_out[i] = raw[i];
+    }
+    return true;
+}
+
 ClassicChiptuneSequencer::ClassicChiptuneSequencer(std::uint32_t sample_rate) noexcept {
     if (!set_sample_rate(sample_rate)) {
         sample_rate_ = kClassicChiptuneSampleRate;
@@ -1601,12 +1675,18 @@ void ClassicChiptuneSequencer::reset() noexcept {
     active_deck_ = detail::SequencerDeck{};
     fading_deck_ = detail::SequencerDeck{};
     stop_all_sfx();
+    crowd_ = detail::CrowdEnvelopeState{};
     sfx_trigger_seq_ = 0u;
     crossfade_pos_samples_ = 0u;
     crossfade_total_samples_ = 0u;
     master_gain_q12_ = kClassicChiptuneUnityQ12;
     sfx_gain_q12_ = kClassicChiptuneUnityQ12;
+    crowd_gain_q12_ = kClassicChiptuneUnityQ12;
     tempo_scale_q12_ = kClassicChiptuneUnityQ12;
+    tempo_ramp_start_q12_ = kClassicChiptuneUnityQ12;
+    tempo_ramp_target_q12_ = kClassicChiptuneUnityQ12;
+    tempo_ramp_pos_frames_ = 0u;
+    tempo_ramp_total_frames_ = 0u;
     duck_q12_ = kClassicChiptuneUnityQ12;
     duck_env_q12_ = kClassicChiptuneUnityQ12;
     duck_env_target_q12_ = kClassicChiptuneUnityQ12;
@@ -1671,6 +1751,79 @@ void ClassicChiptuneSequencer::set_tempo_scale_q12(std::uint16_t tempo_q12) noex
         fading_deck_.samples_per_step =
             effective_samples_per_step(spec.samples_per_step_44100, sample_rate_, tempo_scale_q12_);
     }
+}
+
+void ClassicChiptuneSequencer::trigger_urgency_ramp(
+    std::uint32_t ramp_frames,
+    std::uint16_t target_tempo_q12) noexcept {
+    const std::uint16_t clamped_target = std::clamp<std::uint16_t>(target_tempo_q12, 2048u, 8192u);
+    if (ramp_frames == 0u) {
+        tempo_ramp_pos_frames_ = 0u;
+        tempo_ramp_total_frames_ = 0u;
+        tempo_ramp_start_q12_ = clamped_target;
+        tempo_ramp_target_q12_ = clamped_target;
+        set_tempo_scale_q12(clamped_target);
+        return;
+    }
+    tempo_ramp_start_q12_ = tempo_scale_q12_;
+    tempo_ramp_target_q12_ = clamped_target;
+    tempo_ramp_pos_frames_ = 0u;
+    tempo_ramp_total_frames_ = ramp_frames;
+}
+
+void ClassicChiptuneSequencer::set_crowd_envelope(
+    ClassicCrowdEnvelopeKind kind,
+    std::uint32_t duration_ms) noexcept {
+    crowd_.kind = kind;
+    crowd_.env_sample_pos = 0u;
+    crowd_.lfo_phase = 0u;
+    if (kind == ClassicCrowdEnvelopeKind::off) {
+        crowd_.env_gain_q12 = 0u;
+        crowd_.env_duration_samples = 0u;
+        return;
+    }
+    std::uint32_t default_ms = 2000u;
+    switch (kind) {
+    case ClassicCrowdEnvelopeKind::idle_murmur:
+        default_ms = 0u;
+        crowd_.env_gain_q12 = 1800u;
+        break;
+    case ClassicCrowdEnvelopeKind::kickoff_buzz:
+        default_ms = 2000u;
+        crowd_.env_gain_q12 = 3400u;
+        break;
+    case ClassicCrowdEnvelopeKind::near_shot_gasp:
+        default_ms = 1200u;
+        crowd_.env_gain_q12 = 3800u;
+        break;
+    case ClassicCrowdEnvelopeKind::goal_swell:
+        default_ms = 3500u;
+        crowd_.env_gain_q12 = 4096u;
+        break;
+    case ClassicCrowdEnvelopeKind::penalty_tension:
+        default_ms = 0u;
+        crowd_.env_gain_q12 = 2400u;
+        break;
+    case ClassicCrowdEnvelopeKind::off:
+    default:
+        break;
+    }
+    const std::uint32_t eff_ms = (duration_ms > 0u) ? std::min<std::uint32_t>(duration_ms, 30000u) : default_ms;
+    crowd_.env_duration_samples = static_cast<std::uint32_t>(
+        (static_cast<std::uint64_t>(eff_ms) * static_cast<std::uint64_t>(sample_rate_)) / 1000ULL);
+    if (crowd_.lfsr == 0u) {
+        crowd_.lfsr = 0x5A3C1975u;
+    }
+}
+
+void ClassicChiptuneSequencer::set_crowd_gain_percent(std::uint8_t percent) noexcept {
+    const std::uint8_t clamped = std::min<std::uint8_t>(percent, 100u);
+    crowd_gain_q12_ = static_cast<std::uint16_t>(
+        (static_cast<std::uint32_t>(clamped) * static_cast<std::uint32_t>(kClassicChiptuneUnityQ12)) / 100u);
+}
+
+void ClassicChiptuneSequencer::set_crowd_gain_q12(std::uint16_t gain_q12) noexcept {
+    crowd_gain_q12_ = std::min<std::uint16_t>(gain_q12, kClassicChiptuneUnityQ12);
 }
 
 ClassicBgmDirectorDecision ClassicChiptuneSequencer::apply_director_context(
@@ -1876,6 +2029,111 @@ std::uint16_t ClassicChiptuneSequencer::step_duck_envelope_sample() noexcept {
     return duck_env_q12_;
 }
 
+void ClassicChiptuneSequencer::step_tempo_ramp_sample() noexcept {
+    if (tempo_ramp_total_frames_ == 0u || tempo_ramp_pos_frames_ >= tempo_ramp_total_frames_) {
+        return;
+    }
+    ++tempo_ramp_pos_frames_;
+    const std::int32_t start = static_cast<std::int32_t>(tempo_ramp_start_q12_);
+    const std::int32_t target = static_cast<std::int32_t>(tempo_ramp_target_q12_);
+    const std::int64_t delta = static_cast<std::int64_t>(target - start);
+    const std::int32_t next_q12 = static_cast<std::int32_t>(
+        start + (delta * static_cast<std::int64_t>(tempo_ramp_pos_frames_)) /
+                    static_cast<std::int64_t>(tempo_ramp_total_frames_));
+    set_tempo_scale_q12(static_cast<std::uint16_t>(std::clamp<std::int32_t>(next_q12, 2048, 8192)));
+    if (tempo_ramp_pos_frames_ >= tempo_ramp_total_frames_) {
+        tempo_ramp_total_frames_ = 0u;
+        tempo_ramp_pos_frames_ = 0u;
+    }
+}
+
+std::int32_t ClassicChiptuneSequencer::step_crowd_sample() noexcept {
+    if (crowd_.kind == ClassicCrowdEnvelopeKind::off || crowd_gain_q12_ == 0u) {
+        return 0;
+    }
+    if (crowd_.lfsr == 0u) {
+        crowd_.lfsr = 0x5A3C1975u;
+    }
+    std::uint32_t x = crowd_.lfsr;
+    x ^= x << 13u;
+    x ^= x >> 17u;
+    x ^= x << 5u;
+    crowd_.lfsr = x;
+
+    const std::int32_t white_q8 = (static_cast<std::int32_t>(x & 2047u) - 1024) * 256;
+    const auto sym_shift = [](std::int32_t v, std::uint32_t s) noexcept -> std::int32_t {
+        return (v >= 0) ? (v >> s) : -((-v) >> s);
+    };
+    crowd_.lp1 += sym_shift(white_q8 - crowd_.lp1, 3u);
+    crowd_.hp_state += sym_shift(crowd_.lp1 - crowd_.hp_state, 7u);
+    const std::int32_t band_noise = (crowd_.lp1 - crowd_.hp_state) / 256;
+
+    // Slow LFO breathing modulation (period ~3s at 44100 Hz)
+    crowd_.lfo_phase = (crowd_.lfo_phase + 1u) & 0x1FFFFu;
+    const std::uint32_t tri_half = (crowd_.lfo_phase < 65536u)
+        ? crowd_.lfo_phase
+        : (131071u - crowd_.lfo_phase);
+    const std::uint32_t lfo_q12 = 3072u + (tri_half >> 6u); // ~0.75x .. 1.0x
+
+    std::uint32_t env_q12 = 1600u;
+    switch (crowd_.kind) {
+    case ClassicCrowdEnvelopeKind::idle_murmur:
+        env_q12 = 1800u;
+        break;
+    case ClassicCrowdEnvelopeKind::kickoff_buzz:
+        if (crowd_.env_duration_samples > 0u && crowd_.env_sample_pos < crowd_.env_duration_samples) {
+            const std::uint32_t rem = crowd_.env_duration_samples - crowd_.env_sample_pos;
+            env_q12 = 1800u + static_cast<std::uint32_t>(
+                (1600ULL * static_cast<std::uint64_t>(rem)) / crowd_.env_duration_samples);
+        } else {
+            env_q12 = 1800u;
+        }
+        break;
+    case ClassicCrowdEnvelopeKind::near_shot_gasp:
+        if (crowd_.env_duration_samples > 0u && crowd_.env_sample_pos < crowd_.env_duration_samples) {
+            const std::uint32_t rem = crowd_.env_duration_samples - crowd_.env_sample_pos;
+            env_q12 = 900u + static_cast<std::uint32_t>(
+                (2900ULL * static_cast<std::uint64_t>(rem)) / crowd_.env_duration_samples);
+        } else {
+            env_q12 = 900u;
+        }
+        break;
+    case ClassicCrowdEnvelopeKind::goal_swell: {
+        const std::uint32_t rise = std::max<std::uint32_t>(1u, sample_rate_ / 5u); // 200 ms rise
+        if (crowd_.env_sample_pos < rise) {
+            env_q12 = 1800u + static_cast<std::uint32_t>(
+                (2296ULL * static_cast<std::uint64_t>(crowd_.env_sample_pos)) / rise);
+        } else if (crowd_.env_duration_samples > rise && crowd_.env_sample_pos < crowd_.env_duration_samples) {
+            const std::uint32_t rem = crowd_.env_duration_samples - crowd_.env_sample_pos;
+            const std::uint32_t span = crowd_.env_duration_samples - rise;
+            env_q12 = 1800u + static_cast<std::uint32_t>(
+                (2296ULL * static_cast<std::uint64_t>(rem)) / span);
+        } else {
+            env_q12 = 1800u;
+        }
+        break;
+    }
+    case ClassicCrowdEnvelopeKind::penalty_tension:
+        env_q12 = 1200u + ((tri_half >> 6u) * 2u);
+        break;
+    case ClassicCrowdEnvelopeKind::off:
+    default:
+        env_q12 = 0u;
+        break;
+    }
+
+    if (crowd_.env_duration_samples > 0u && crowd_.env_sample_pos < crowd_.env_duration_samples) {
+        ++crowd_.env_sample_pos;
+    }
+    crowd_.env_gain_q12 = static_cast<std::uint16_t>(std::min<std::uint32_t>(4096u, env_q12));
+
+    const std::int64_t shaped =
+        (static_cast<std::int64_t>(band_noise) * 8LL *
+         static_cast<std::int64_t>(env_q12) *
+         static_cast<std::int64_t>(lfo_q12)) >> 24;
+    return static_cast<std::int32_t>(shaped);
+}
+
 void ClassicChiptuneSequencer::render_pcm_frames(
     std::int16_t* mono_pcm_out,
     std::size_t frame_count) noexcept {
@@ -1886,6 +2144,7 @@ void ClassicChiptuneSequencer::render_pcm_frames(
     const bool yield_to_external = yield_to_custom_pack_ && should_use_custom_pack_bgm(custom_pack_meta_);
 
     for (std::size_t i = 0u; i < frame_count; ++i) {
+        step_tempo_ramp_sample();
         const std::uint16_t env_duck_q12 = step_duck_envelope_sample();
         const std::int32_t eff_duck_q12 = static_cast<std::int32_t>(
             (static_cast<std::uint32_t>(duck_q12_) * static_cast<std::uint32_t>(env_duck_q12)) >> 12u);
@@ -2042,6 +2301,7 @@ void ClassicChiptuneSequencer::render_bgm_and_sfx_pcm_frames(
     const bool yield_to_external = yield_to_custom_pack_ && should_use_custom_pack_bgm(custom_pack_meta_);
 
     for (std::size_t i = 0u; i < frame_count; ++i) {
+        step_tempo_ramp_sample();
         const std::uint16_t env_duck_q12 = step_duck_envelope_sample();
         const std::int32_t eff_duck_q12 = static_cast<std::int32_t>(
             (static_cast<std::uint32_t>(duck_q12_) * static_cast<std::uint32_t>(env_duck_q12)) >> 12u);
@@ -2080,8 +2340,11 @@ void ClassicChiptuneSequencer::render_bgm_and_sfx_pcm_frames(
             : ((static_cast<std::int64_t>(bgm_sample) * static_cast<std::int64_t>(eff_duck_q12)) >> 12);
         const std::int64_t sfx_scaled =
             (static_cast<std::int64_t>(sfx_sum) * static_cast<std::int64_t>(sfx_gain_q12_)) >> 12;
+        const std::int32_t crowd_raw = step_crowd_sample();
+        const std::int64_t crowd_scaled =
+            (static_cast<std::int64_t>(crowd_raw) * static_cast<std::int64_t>(crowd_gain_q12_)) >> 12;
         const std::int64_t master_scaled =
-            ((bgm_ducked + sfx_scaled) * static_cast<std::int64_t>(master_gain_q12_)) >> 12;
+            ((bgm_ducked + sfx_scaled + crowd_scaled) * static_cast<std::int64_t>(master_gain_q12_)) >> 12;
 
         mono_pcm_out[i] = soft_limit_and_clamp_pcm_i16(static_cast<std::int32_t>(master_scaled));
     }

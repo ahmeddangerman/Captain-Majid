@@ -892,6 +892,213 @@ void test_loop_wrap_continuity_bounds() {
     std::cout << "[loop_wrap_max_delta]=" << worst_wrap_delta << " (bound<=14000)\n";
 }
 
+std::int64_t compute_dc_mean_i64(const std::int16_t* samples, std::size_t count) noexcept {
+    if (samples == nullptr || count == 0u) {
+        return 0;
+    }
+    std::int64_t sum = 0;
+    for (std::size_t i = 0u; i < count; ++i) {
+        sum += static_cast<std::int64_t>(samples[i]);
+    }
+    return sum / static_cast<std::int64_t>(count);
+}
+
+std::uint32_t read_le32_bytes(const std::uint8_t* p) noexcept {
+    return static_cast<std::uint32_t>(p[0]) |
+           (static_cast<std::uint32_t>(p[1]) << 8u) |
+           (static_cast<std::uint32_t>(p[2]) << 16u) |
+           (static_cast<std::uint32_t>(p[3]) << 24u);
+}
+
+std::uint16_t read_le16_bytes(const std::uint8_t* p) noexcept {
+    return static_cast<std::uint16_t>(p[0]) |
+           static_cast<std::uint16_t>(static_cast<std::uint16_t>(p[1]) << 8u);
+}
+
+void test_ambient_crowd_envelopes_and_zero_alloc() {
+    static_assert(std::is_trivially_copyable_v<detail::CrowdEnvelopeState>,
+                  "CrowdEnvelopeState must stay trivially copyable");
+
+    const std::array<ClassicCrowdEnvelopeKind, 5> active_kinds = {{
+        ClassicCrowdEnvelopeKind::idle_murmur,
+        ClassicCrowdEnvelopeKind::kickoff_buzz,
+        ClassicCrowdEnvelopeKind::near_shot_gasp,
+        ClassicCrowdEnvelopeKind::goal_swell,
+        ClassicCrowdEnvelopeKind::penalty_tension
+    }};
+
+    CHECK(classic_crowd_envelope_id(ClassicCrowdEnvelopeKind::off) == "off");
+    CHECK(classic_crowd_envelope_id(ClassicCrowdEnvelopeKind::idle_murmur) == "idle_murmur");
+    CHECK(classic_crowd_envelope_id(ClassicCrowdEnvelopeKind::kickoff_buzz) == "kickoff_buzz");
+    CHECK(classic_crowd_envelope_id(ClassicCrowdEnvelopeKind::near_shot_gasp) == "near_shot_gasp");
+    CHECK(classic_crowd_envelope_id(ClassicCrowdEnvelopeKind::goal_swell) == "goal_swell");
+    CHECK(classic_crowd_envelope_id(ClassicCrowdEnvelopeKind::penalty_tension) == "penalty_tension");
+
+    constexpr std::size_t kCrowdFrames = 22050u; // 500 ms
+    std::vector<std::int16_t> pcm(kCrowdFrames, 0);
+    std::set<std::uint64_t> digests;
+
+    for (const ClassicCrowdEnvelopeKind kind : active_kinds) {
+        std::size_t allocs = 0u;
+        {
+            ZeroAllocGuard guard;
+            ClassicChiptuneSequencer seq(kClassicChiptuneSampleRate);
+            seq.set_crowd_gain_percent(100u);
+            CHECK(seq.crowd_gain_q12() == kClassicChiptuneUnityQ12);
+            seq.set_crowd_envelope(kind, 1500u);
+            CHECK(seq.crowd_envelope() == kind);
+            seq.render_bgm_and_sfx_pcm_frames(pcm.data(), pcm.size());
+            allocs = guard.count();
+        }
+        CHECK(allocs == 0u);
+        CHECK(compute_max_abs_pcm(pcm.data(), pcm.size()) <= 32767);
+        CHECK(compute_pcm_rms(pcm.data(), pcm.size()) >= 0.005);
+        CHECK(std::abs(compute_dc_mean_i64(pcm.data(), pcm.size())) <= 64);
+        CHECK(digests.insert(fnv1a_64_pcm(pcm.data(), pcm.size())).second);
+    }
+    CHECK(digests.size() == active_kinds.size());
+
+    // Crowd + BGM + SFX simultaneous layered mix at 50% crowd gain, allocs == 0.
+    std::vector<std::int16_t> mix_pcm(16384u, 0);
+    std::size_t mix_allocs = 0u;
+    {
+        ZeroAllocGuard guard;
+        ClassicChiptuneSequencer seq(kClassicChiptuneSampleRate);
+        seq.play_theme(ClassicChiptuneTheme::world_youth_match);
+        seq.set_crowd_gain_percent(50u);
+        CHECK(seq.crowd_gain_q12() == 2048u);
+        seq.set_crowd_envelope(ClassicCrowdEnvelopeKind::goal_swell, 2000u);
+        seq.trigger_sfx(ClassicChiptuneSfxCue::goal_roar);
+        seq.render_bgm_and_sfx_pcm_frames(mix_pcm.data(), mix_pcm.size());
+        mix_allocs = guard.count();
+    }
+    CHECK(mix_allocs == 0u);
+    CHECK(compute_max_abs_pcm(mix_pcm.data(), mix_pcm.size()) <= 32767);
+    CHECK(compute_pcm_rms(mix_pcm.data(), mix_pcm.size()) >= 0.08);
+}
+
+void test_urgency_tempo_ramp_and_wav_header() {
+    // 1. Urgency tempo ramp verification
+    std::vector<std::int16_t> ramp_buf(11025u, 0);
+    std::size_t allocs = 0u;
+    std::uint16_t mid_tempo = 0u;
+    std::uint16_t end_tempo = 0u;
+    {
+        ZeroAllocGuard guard;
+        ClassicChiptuneSequencer seq(kClassicChiptuneSampleRate);
+        seq.play_theme(ClassicChiptuneTheme::japan_youth_match);
+        CHECK(seq.tempo_scale_q12() == kClassicChiptuneUnityQ12);
+        seq.trigger_urgency_ramp(22050u, 4710u); // 500 ms smooth ramp
+        CHECK(seq.is_tempo_ramping());
+
+        seq.render_bgm_and_sfx_pcm_frames(ramp_buf.data(), ramp_buf.size()); // 250 ms
+        CHECK(seq.is_tempo_ramping());
+        mid_tempo = seq.tempo_scale_q12();
+
+        seq.render_bgm_and_sfx_pcm_frames(ramp_buf.data(), ramp_buf.size()); // +250 ms
+        CHECK(!seq.is_tempo_ramping());
+        end_tempo = seq.tempo_scale_q12();
+        allocs = guard.count();
+    }
+    CHECK(allocs == 0u);
+    CHECK(mid_tempo > kClassicChiptuneUnityQ12);
+    CHECK(mid_tempo < 4710u);
+    CHECK(end_tempo == 4710u);
+
+    // 2. WAV PCM16 mono serialization header helper verification
+    std::array<std::uint8_t, kWavPcm16HeaderBytes> hdr{};
+    constexpr std::size_t kFiveSecSamples = 220500u;
+    CHECK(encode_wav_pcm16_mono_header(hdr, 44100u, kFiveSecSamples));
+    CHECK(std::memcmp(hdr.data(), "RIFF", 4u) == 0);
+    CHECK(read_le32_bytes(hdr.data() + 4u) == 36u + static_cast<std::uint32_t>(kFiveSecSamples * 2u));
+    CHECK(std::memcmp(hdr.data() + 8u, "WAVE", 4u) == 0);
+    CHECK(std::memcmp(hdr.data() + 12u, "fmt ", 4u) == 0);
+    CHECK(read_le32_bytes(hdr.data() + 16u) == 16u);
+    CHECK(read_le16_bytes(hdr.data() + 20u) == 1u);     // PCM
+    CHECK(read_le16_bytes(hdr.data() + 22u) == 1u);     // Mono
+    CHECK(read_le32_bytes(hdr.data() + 24u) == 44100u); // Sample rate
+    CHECK(read_le32_bytes(hdr.data() + 28u) == 88200u); // Byte rate
+    CHECK(read_le16_bytes(hdr.data() + 32u) == 2u);     // Block align
+    CHECK(read_le16_bytes(hdr.data() + 34u) == 16u);    // Bits per sample
+    CHECK(std::memcmp(hdr.data() + 36u, "data", 4u) == 0);
+    CHECK(read_le32_bytes(hdr.data() + 40u) == static_cast<std::uint32_t>(kFiveSecSamples * 2u));
+
+    // Atomic error rejection on invalid sample rate or 32-bit RIFF size overflow
+    const auto saved_hdr = hdr;
+    CHECK(!encode_wav_pcm16_mono_header(hdr, 0u, 100u));
+    CHECK(hdr == saved_hdr);
+    CHECK(!encode_wav_pcm16_mono_header(hdr, 44100u, static_cast<std::size_t>(0x80000000ULL)));
+    CHECK(hdr == saved_hdr);
+}
+
+void test_12_themes_5sec_soak_dc_and_digests() {
+    constexpr std::size_t kFiveSecFrames = 44100u * 5u; // 220,500 frames per theme
+    constexpr std::size_t kChunkFrames = 1024u;
+    std::vector<std::int16_t> chunk(kChunkFrames, 0);
+    std::set<std::uint64_t> soak_digests;
+    std::int64_t max_abs_dc_mean = 0;
+
+    std::cout << "[soak_5s_digests]\n";
+    for (const ClassicChiptuneTheme theme : all_classic_chiptune_themes()) {
+        std::uint64_t digest = 0xCBF29CE484222325ULL;
+        std::int64_t sample_sum = 0;
+        std::int32_t peak_abs = 0;
+        double sum_sq = 0.0;
+        std::size_t rendered = 0u;
+        std::size_t allocs = 0u;
+
+        {
+            ZeroAllocGuard guard;
+            ClassicChiptuneSequencer seq(kClassicChiptuneSampleRate);
+            seq.play_theme(theme);
+            while (rendered < kFiveSecFrames) {
+                const std::size_t n = std::min<std::size_t>(kChunkFrames, kFiveSecFrames - rendered);
+                seq.render_pcm_frames(chunk.data(), n);
+                for (std::size_t i = 0u; i < n; ++i) {
+                    const std::int16_t s = chunk[i];
+                    const std::int32_t abs_s = (s < 0) ? -static_cast<std::int32_t>(s) : static_cast<std::int32_t>(s);
+                    if (abs_s > peak_abs) {
+                        peak_abs = abs_s;
+                    }
+                    sample_sum += static_cast<std::int64_t>(s);
+                    const double v = static_cast<double>(s) / 32768.0;
+                    sum_sq += v * v;
+
+                    const std::uint16_t raw = static_cast<std::uint16_t>(s);
+                    digest ^= static_cast<std::uint8_t>(raw & 0xFFu);
+                    digest *= 0x100000001B3ULL;
+                    digest ^= static_cast<std::uint8_t>((raw >> 8u) & 0xFFu);
+                    digest *= 0x100000001B3ULL;
+                }
+                rendered += n;
+            }
+            allocs = guard.count();
+        }
+
+        CHECK(allocs == 0u);
+        CHECK(rendered == kFiveSecFrames);
+        CHECK(peak_abs > 1500);
+        CHECK(peak_abs <= 32767);
+        const double rms = std::sqrt(sum_sq / static_cast<double>(kFiveSecFrames));
+        CHECK(rms >= 0.04);
+        CHECK(rms <= 0.70);
+
+        const std::int64_t dc_mean = sample_sum / static_cast<std::int64_t>(kFiveSecFrames);
+        const std::int64_t abs_dc_mean = (dc_mean < 0) ? -dc_mean : dc_mean;
+        if (abs_dc_mean > max_abs_dc_mean) {
+            max_abs_dc_mean = abs_dc_mean;
+        }
+        CHECK(abs_dc_mean <= 64);
+        CHECK(soak_digests.insert(digest).second);
+
+        std::cout << "  " << classic_chiptune_theme_id(theme) << "=0x"
+                  << std::hex << std::uppercase << std::setw(16) << std::setfill('0') << digest
+                  << std::dec << " dc_mean=" << dc_mean << "\n";
+    }
+    CHECK(soak_digests.size() == kClassicChiptuneThemeCount);
+    std::cout << "[soak_5s_max_abs_dc_mean]=" << max_abs_dc_mean << " (bound<=64)\n";
+}
+
 } // namespace
 
 int main() {
@@ -907,6 +1114,9 @@ int main() {
         test_export_chiptune_manifest_json();
         test_16_sfx_cues_and_bgm_ducking_mix();
         test_loop_wrap_continuity_bounds();
+        test_ambient_crowd_envelopes_and_zero_alloc();
+        test_urgency_tempo_ramp_and_wav_header();
+        test_12_themes_5sec_soak_dc_and_digests();
         std::cout << "classic_chiptune_sequencer_tests: PASS ("
                   << g_assertions << " assertions, allocs=0 in render paths)\n";
         return 0;
