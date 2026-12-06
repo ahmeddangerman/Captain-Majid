@@ -1268,8 +1268,36 @@ void check_sprint3_wave_a_scoreboard_pk_toolbar_and_mod_palette(
         km->state.session.current.field.roster[10]={10u,std::uint8_t{1u},std::uint16_t{640u}};
         km->language=ClassicLanguage::arabic;
         present(renderer,960,*km,false,{},false);
-        require(any_pixel_color(surface,350,144,930,490,SDL_Color{0xE8,0x24,0x72,255}),
-                "Custom team kit palette override did not render onto SDL pitch sprites");
+        bool found_exact_sprite_kit=false;
+        if(!km->sprite_surface.empty() && km->sprite_surface.format==ClassicPixelFormat::bgra8888) {
+            const auto* bytes=km->sprite_surface.data();
+            for(int sy=0;sy<km->sprite_surface.height && !found_exact_sprite_kit;++sy) {
+                const auto* row=bytes+static_cast<std::size_t>(sy)*km->sprite_surface.stride;
+                for(int sx=0;sx<km->sprite_surface.width;++sx) {
+                    const std::uint8_t b=row[static_cast<std::size_t>(sx)*4u+0u];
+                    const std::uint8_t g=row[static_cast<std::size_t>(sx)*4u+1u];
+                    const std::uint8_t r=row[static_cast<std::size_t>(sx)*4u+2u];
+                    if(r==0xE8u && g==0x24u && b==0x72u) {
+                        found_exact_sprite_kit=true;
+                        break;
+                    }
+                }
+            }
+        }
+        require(found_exact_sprite_kit,
+                "Custom team kit palette override did not render exact RGB onto SDL sprite surface");
+        bool found_lit_magenta_kit=false;
+        for(int y=144;y<490 && !found_lit_magenta_kit;++y) {
+            for(int x=350;x<930;++x) {
+                const SDL_Color c=pixel(surface,x,y);
+                if(c.r>=130u && c.g<=65u && c.b>=70u && static_cast<int>(c.r)>static_cast<int>(c.g)+80) {
+                    found_lit_magenta_kit=true;
+                    break;
+                }
+            }
+        }
+        require(found_lit_magenta_kit,
+                "Custom team kit palette override did not render onto lit SDL pitch framebuffer");
 
         // Verify --mod-pack with layers.sprites survives Match load() without being reset.
         const fs::path smod_dir=fs::temp_directory_path()/"captain_sdl_wavea_sprite_mod";
