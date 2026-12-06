@@ -105,6 +105,13 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--contact-prelude-batch") return research_batch("contactprelude");
     if (argc == 2 && std::string(argv[1]) == "--restart-formation-batch") return research_batch("restartformation");
     if (argc == 2 && std::string(argv[1]) == "--keeper-recovery-batch") return research_batch("keeperrecovery");
+    if (argc == 2 && std::string(argv[1]) == "--misugi-fatigue-batch") return research_batch("misugifatigue");
+    if (argc == 3 && std::string(argv[1]) == "--fixture-select-batch") {
+        return captain::research::run_foul_and_clock_pack_batch("fixtureselect", argv[2]);
+    }
+    if (argc == 3 && std::string(argv[1]) == "--period-stamina-batch") {
+        return captain::research::run_foul_and_clock_pack_batch("periodstamina", argv[2]);
+    }
     if (argc == 3 && std::string(argv[1]) == "--foul-region-batch") {
         return captain::research::run_foul_and_clock_pack_batch("foulregion", argv[2]);
     }

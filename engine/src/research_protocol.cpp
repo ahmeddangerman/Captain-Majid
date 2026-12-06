@@ -23,6 +23,9 @@
 #include "captain/kickoff_formation.hpp"
 #include "captain/boundary_restart_content.hpp"
 #include "captain/capture_clearance.hpp"
+#include "captain/classic_agy_tactics.hpp"
+#include "captain/classic_fixture_content.hpp"
+#include "captain/control_tick.hpp"
 #include "captain/foul_wall_session.hpp"
 #include "captain/goal_foul_session.hpp"
 #include "captain/prepared_keeper.hpp"
@@ -101,6 +104,32 @@ bool defender_output(std::istringstream& stream, std::string& output) {
 }
 
 bool research_output(const std::string& command, std::istringstream& stream, std::string& output) {
+    if (command == "misugifatigue") {
+        std::array<std::uint32_t, 44> v{};
+        std::string token;
+        for (std::size_t i = 0; i < v.size(); ++i) {
+            const std::uint32_t max_val = (i >= 2u && (i - 2u) % 2u == 1u) ? 65535u : 255u;
+            if (!(stream >> token) || !number(token, v[i]) || v[i] > max_val) return false;
+        }
+        if (stream >> token) return false;
+        auto active = std::make_unique<captain::FieldRoster>();
+        auto bench = std::make_unique<captain::ClassicBenchState>();
+        bench->campaign = static_cast<std::uint8_t>(v[0]);
+        for (std::size_t i = 0; i < 11u; ++i) {
+            (*active)[i].type = static_cast<std::uint8_t>(v[2u + 2u * i]);
+            (*active)[i].stamina = static_cast<std::uint16_t>(v[3u + 2u * i]);
+        }
+        for (std::size_t i = 0; i < 10u; ++i) {
+            bench->slots[i].type = static_cast<std::uint8_t>(v[24u + 2u * i]);
+            bench->slots[i].stamina = static_cast<std::uint16_t>(v[25u + 2u * i]);
+        }
+        try {
+            const auto next44d = captain::apply_classic_post_match_misugi_fatigue(
+                *active, *bench, static_cast<std::uint8_t>(v[1]));
+            output = std::to_string(static_cast<unsigned>(next44d));
+            return true;
+        } catch (const std::invalid_argument&) { return false; }
+    }
     if (command == "keeperrecovery") {
         std::array<std::uint32_t, 9> v{};
         if (!read_fields(stream, v)) return false;
@@ -1085,6 +1114,64 @@ int run_foul_and_clock_pack_batch(const char* mode, const char* pack_path) {
             const unsigned stunned_res = r1 < stunned_th ? 1u : 0u;
             const unsigned direct_res = captain::classify_score(r1, direct_cuts);
             std::cout << stunned_res << ' ' << direct_res << '\n';
+        }
+        return std::cin.bad() ? 1 : 0;
+    }
+    if (mode_str == "fixtureselect") {
+        auto selected = std::make_unique<captain::ShotContent>();
+        std::string line;
+        while (std::getline(std::cin, line)) {
+            std::istringstream stream(line);
+            std::array<std::uint32_t, 3> v{};
+            if (!read_fields(stream, v)) return 1;
+            try {
+                captain::select_classic_fixture_content_into(*content, static_cast<std::uint8_t>(v[0]), *selected);
+                const auto chosen = captain::choose_boundary_corner(
+                    static_cast<std::uint8_t>(v[1]), static_cast<std::uint8_t>(v[2]), *selected->boundary_restart);
+                const auto& rec = selected->field_players.team_types;
+                std::cout << v[0] << ' ' << static_cast<unsigned>(rec[0] & 3u) << ' '
+                          << static_cast<unsigned>(rec[6]) << ' ' << static_cast<unsigned>(rec[7]) << ' '
+                          << static_cast<unsigned>(rec[8]) << ' ' << static_cast<unsigned>(chosen.formation) << ' '
+                          << static_cast<unsigned>(chosen.taker) << ' ' << static_cast<unsigned>(chosen.candidate) << ' '
+                          << static_cast<unsigned>(chosen.recipient_row) << ' ' << rec.size() << '\n';
+            } catch (const std::invalid_argument&) {
+                std::cout << "reject\n";
+            }
+        }
+        return std::cin.bad() ? 1 : 0;
+    }
+    if (mode_str == "periodstamina") {
+        if (!content->world_step) return 2;
+        auto field = std::make_unique<captain::FieldPhaseState>();
+        std::string line;
+        while (std::getline(std::cin, line)) {
+            std::istringstream stream(line);
+            std::array<std::uint32_t, 67> v{};
+            std::string token;
+            for (std::size_t i = 0; i < v.size(); ++i) {
+                const std::uint32_t max_val = (i >= 1u && (i - 1u) % 3u == 2u) ? 65535u : 255u;
+                if (!(stream >> token) || !number(token, v[i]) || v[i] > max_val) return 1;
+            }
+            if (stream >> token) return 1;
+            *field = captain::FieldPhaseState{};
+            for (std::size_t slot = 0; slot < 22u; ++slot) {
+                field->roster[slot] = {
+                    static_cast<std::uint8_t>(v[1u + 3u * slot]),
+                    static_cast<std::uint8_t>(v[2u + 3u * slot]),
+                    static_cast<std::uint16_t>(v[3u + 3u * slot])};
+            }
+            try {
+                const auto next = captain::restore_period_stamina(
+                    *field, static_cast<std::uint8_t>(v[0]),
+                    content->field_players, content->goalkeepers, *content->world_step);
+                for (std::size_t slot = 0; slot < 22u; ++slot) {
+                    if (slot) std::cout << ' ';
+                    std::cout << static_cast<unsigned>(next.roster[slot].stamina);
+                }
+                std::cout << '\n';
+            } catch (const std::invalid_argument&) {
+                std::cout << "reject\n";
+            }
         }
         return std::cin.bad() ? 1 : 0;
     }
