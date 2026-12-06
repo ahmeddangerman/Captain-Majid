@@ -1,5 +1,14 @@
 # Codex CLI handoff
 
+## 2026-12-06 - Sprint 7B–15D / 43-Gate Verified Swarm Checkpoint (`2f5e116`..`a1f25d4`)
+
+Advanced all 4 `/swarm` tracks cleanly on branch `work` through `a1f25d4`:
+- **Vanilla Classic Core (`7350b8d`, `863121b`)**: Added `check_tactics_subs_and_condition_edges_original.py` (Gate 43: `26:$8CA4`, `30:$DB79` Misugi/subs, sudden-death PK wrap) and `check_aerial_volleys_and_keeper_charge_original.py` (Gate 44 live: `30:$DCFD` approach/handoff/dispatch, `26:$8F72->$8E33` 32 direct-keeper chains, 34-stage `31:$E4D7/$E3CA->$E854` pursuit, `23.94M`-step 5-seed soak `0` stops/`0` stalls, `0` `C6262`).
+- **Classic Hosts & UX (`e83c1c5`, `fcb88b8`)**: Shipped data-driven `ClassicSpriteAnimationClip`, `resolve_actor_animation_frame`, directional `flip_x`/`ball_spin`, follow camera damping, `Shift+F9` atomic `--sprite-pack` reload, and expanded SFX routing (`468` assertions, `6/6` `sw` Original byte parity; procedural CT2 art stays paused on hold).
+- **C++17 Engine Foundations (`333ef62`, `30c7a53`, `341de40`, `a1f25d4`)**: Added OpenGL 3.3 Core HD-2D tilt-shift DoF post-pass, horizon fog, ground shadow strength, `BossEventRule`/`PitchTriggerZone` HD-2D overrides, `60Hz` smoothstep `Hd2dCameraMorphState` (`0..300`), `Hd2dCameraPresetId`, unified `get_event_trace` telemetry, and `30.6k` full-stack soak (`BENCH_SPRINT15_D_30K`: `allocs=0` and bit-identical `digest=0f1b65ae0c83d4cd` + `[GPU_GL33_PASS]` in `/MD` & `/MDd`).
+- **Creator Studio, QA & Look-Dev (`c074029`, `95cc6a0`, `7cc15bc`)**: Wired **Gates 42–43**, exposed HD-2D camera/fog/shadow/zone overrides in `tools/classic_creator_studio.py` (`window.tabs.count() == 7`), and added `tools/export_resolve_lookdev_kit.py` (`3/3` unit tests PASS; authentic Resolve assets exported strictly outside Git to `..\Captain-Majid-analysis\resolve_lookdev_kit`).
+- **Full Milestone Verification (`a1f25d4`)**: Release **`221/221` PASS (`78.37s`)** & Debug **`221/221` PASS (`147.88s`)**, `verify_all_offline.py --skip-ctest` **`42/42` non-CTest gates (`43/43` total gates) PASS (`1441.39s`)**, live Gate 44 PASS (`3.58s`), `git fsck --no-dangling` exit `0`, portable bundle `..\Captain-Majid-analysis\portable-release-20261206-sprint15` **`valid=True files=33 errors=0`**. Unmeasured overall progress; next: cherry-pick audited `9f2df04` (Sprint 13A + `hd2d_camera_morph` active-FX fix) & `aaeaeba` (Sprint 7D / 21st 6502 suite) onto `work` and continue Sprint 16A / 8A / 13B / 9C nonstop. Suggested model: Gemini 4 Neon (High).
+
 ## 2026-12-06 - Sprint 12B–14D / 41-Gate Verified Swarm Checkpoint (`2a23f54`..`c21c100`)
 
 Advanced all 4 `/swarm` tracks cleanly on branch `work` through `c21c100`:
