@@ -92,6 +92,7 @@ struct ValidatedModPackSnapshot {
     LightingSchedule lighting_schedule{};
     ParticleEmitterProfileTable particle_emitters{};
     agy::PitchTriggerZoneTable pitch_zones{};
+    agy::BossEventPackSceneSummary boss_scene_summary{};
     std::optional<ClassicStoryScript> story_script{};
     std::optional<ClassicEventTriggerGraph> trigger_graph{};
     std::optional<ClassicShaderPreset> shader_preset{};

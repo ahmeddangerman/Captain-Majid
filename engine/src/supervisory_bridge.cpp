@@ -1836,6 +1836,78 @@ SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
     return snap;
 }
 
+void apply_boss_scene_summary_to_ecs(
+    const agy::BossEventPackSceneSummary& summary,
+    PresentationEcsWorld& ecs,
+    bool allow_rebirth_fx) {
+    if (!allow_rebirth_fx) {
+        return;
+    }
+    if (summary.has_weather) {
+        (void)ecs.apply_weather_effect(summary.weather_kind, summary.weather_intensity, true);
+    }
+    if (summary.has_environment) {
+        if (!summary.has_weather) {
+            ecs.cancel_weather_cross_fade();
+        }
+        ecs.environment_lights().upsert(kEnvironmentEntityId, summary.environment);
+    }
+    if (summary.has_render_layers) {
+        ecs.set_render_layers(summary.render_layers, true);
+    }
+    if (summary.has_shader_uniforms) {
+        ecs.set_shader_tuning(summary.shader_uniforms, true);
+    }
+    if (summary.has_camera_director) {
+        if (summary.camera_director_active) {
+            ecs.set_camera_override(
+                summary.camera_zoom,
+                summary.camera_pan_x,
+                summary.camera_pan_y,
+                true);
+        } else {
+            ecs.clear_camera_override();
+        }
+    }
+    if (summary.has_lights) {
+        ecs.point_lights().clear();
+        ecs.spot_lights().clear();
+        for (const auto& l : summary.lights) {
+            ecs.transforms().upsert(l.entity_id, Transform2D{
+                l.x, l.y, 1.0f, 1.0f, 0.0f, 5u
+            });
+            if (l.is_spot) {
+                SpotLight2D sp{};
+                sp.offset_x = l.offset_x;
+                sp.offset_y = l.offset_y;
+                sp.direction_rad = l.direction_rad;
+                sp.cone_half_angle_rad = l.cone_half_angle_rad;
+                sp.softness = l.softness;
+                sp.range = l.range_or_radius;
+                sp.intensity = l.intensity;
+                sp.r = l.r;
+                sp.g = l.g;
+                sp.b = l.b;
+                sp.active = l.active;
+                sp.attached_player_id = l.attached_player_id;
+                ecs.spot_lights().upsert(l.entity_id, sp);
+            } else {
+                PointLight2D pt{};
+                pt.offset_x = l.offset_x;
+                pt.offset_y = l.offset_y;
+                pt.radius = l.range_or_radius;
+                pt.intensity = l.intensity;
+                pt.r = l.r;
+                pt.g = l.g;
+                pt.b = l.b;
+                pt.active = l.active;
+                pt.attached_player_id = l.attached_player_id;
+                ecs.point_lights().upsert(l.entity_id, pt);
+            }
+        }
+    }
+}
+
 bool apply_supervisory_command(
     const SupervisoryCommand& cmd,
     PresentationEcsWorld& ecs,
@@ -1850,18 +1922,32 @@ bool apply_supervisory_command(
         if (!cmd.mod_reload.snapshot) {
             return false;
         }
-        if (cmd.mod_reload.snapshot->shader_preset.has_value()) {
-            const ClassicShaderPreset& candidate_shader = *cmd.mod_reload.snapshot->shader_preset;
+        const auto& snap = *cmd.mod_reload.snapshot;
+        if (snap.has_boss_events && snap.boss_scene_summary.has_custom_shader &&
+            snap.boss_scene_summary.custom_shader_active) {
+            std::string sandbox_err;
+            if (!validate_sandboxed_glsl_330_fragment_shader(
+                    snap.boss_scene_summary.custom_shader_source, sandbox_err)) {
+                return false;
+            }
+        }
+        ClassicShaderPreset next_shader = active_shader;
+        if (snap.shader_preset.has_value()) {
+            const ClassicShaderPreset& candidate_shader = *snap.shader_preset;
             try {
                 validate_classic_shader_preset(candidate_shader);
             } catch (...) {
                 return false;
             }
             if (backend != nullptr) {
-                if (cmd.mod_reload.snapshot->custom_glsl_source.has_value()) {
-                    std::string glsl_err;
-                    (void)backend->set_custom_fragment_shader(
-                        *cmd.mod_reload.snapshot->custom_glsl_source, glsl_err);
+                if (snap.custom_glsl_source.has_value()) {
+                    if (backend->kind() == RenderBackendKind::opengl_33_core) {
+                        std::string glsl_err;
+                        if (!backend->set_custom_fragment_shader(
+                                *snap.custom_glsl_source, glsl_err)) {
+                            return false;
+                        }
+                    }
                 } else {
                     backend->clear_custom_fragment_shader();
                     if (!backend->set_shader_preset(candidate_shader)) {
@@ -1869,7 +1955,42 @@ bool apply_supervisory_command(
                     }
                 }
             }
-            active_shader = candidate_shader;
+            next_shader = candidate_shader;
+        }
+        if (snap.has_boss_events && snap.boss_scene_summary.has_custom_shader &&
+            (!snap.shader_preset.has_value() || !snap.custom_glsl_source.has_value()) &&
+            !original_rules_locked) {
+            if (snap.boss_scene_summary.custom_shader_active) {
+                if (backend != nullptr && backend->kind() == RenderBackendKind::opengl_33_core) {
+                    std::string gl_err;
+                    if (!backend->set_custom_fragment_shader(
+                            snap.boss_scene_summary.custom_shader_source, gl_err)) {
+                        return false;
+                    }
+                }
+            } else if (backend != nullptr) {
+                backend->clear_custom_fragment_shader();
+                (void)backend->set_shader_preset(next_shader);
+            }
+        }
+        active_shader = next_shader;
+        if (!original_rules_locked) {
+            if (snap.has_boss_events) {
+                if (boss_dispatcher != nullptr) {
+                    (void)boss_dispatcher->set_rules(
+                        snap.boss_event_rules.data(), snap.boss_event_rule_count);
+                    boss_dispatcher->set_emitter_profiles(snap.particle_emitters);
+                    boss_dispatcher->set_pitch_zones(snap.pitch_zones);
+                }
+                ecs.set_lighting_schedule(snap.lighting_schedule, true);
+                ecs.set_particle_emitter_profiles(snap.particle_emitters, true);
+                apply_boss_scene_summary_to_ecs(snap.boss_scene_summary, ecs, true);
+            } else if (boss_dispatcher != nullptr) {
+                boss_dispatcher->load_default_rebirth_rules();
+                boss_dispatcher->clear_pitch_zones();
+                ecs.set_lighting_schedule(LightingSchedule{}, true);
+                ecs.set_particle_emitter_profiles(ParticleEmitterProfileTable{}, true);
+            }
         }
         return true;
     }
@@ -2066,70 +2187,7 @@ bool apply_supervisory_command(
             boss_dispatcher->set_pitch_zones(imp.pitch_zones);
             ecs.set_lighting_schedule(imp.lighting_schedule, true);
             ecs.set_particle_emitter_profiles(imp.particle_emitters, true);
-            if (imp.summary.has_weather) {
-                (void)ecs.apply_weather_effect(
-                    imp.summary.weather_kind, imp.summary.weather_intensity, true);
-            }
-            if (imp.summary.has_environment) {
-                if (!imp.summary.has_weather) {
-                    ecs.cancel_weather_cross_fade();
-                }
-                ecs.environment_lights().upsert(kEnvironmentEntityId, imp.summary.environment);
-            }
-            if (imp.summary.has_render_layers) {
-                ecs.set_render_layers(imp.summary.render_layers, true);
-            }
-            if (imp.summary.has_shader_uniforms) {
-                ecs.set_shader_tuning(imp.summary.shader_uniforms, true);
-            }
-            if (imp.summary.has_camera_director) {
-                if (imp.summary.camera_director_active) {
-                    ecs.set_camera_override(
-                        imp.summary.camera_zoom,
-                        imp.summary.camera_pan_x,
-                        imp.summary.camera_pan_y,
-                        true);
-                } else {
-                    ecs.clear_camera_override();
-                }
-            }
-            if (imp.summary.has_lights) {
-                ecs.point_lights().clear();
-                ecs.spot_lights().clear();
-                for (const auto& l : imp.summary.lights) {
-                    ecs.transforms().upsert(l.entity_id, Transform2D{
-                        l.x, l.y, 1.0f, 1.0f, 0.0f, 5u
-                    });
-                    if (l.is_spot) {
-                        SpotLight2D sp{};
-                        sp.offset_x = l.offset_x;
-                        sp.offset_y = l.offset_y;
-                        sp.direction_rad = l.direction_rad;
-                        sp.cone_half_angle_rad = l.cone_half_angle_rad;
-                        sp.softness = l.softness;
-                        sp.range = l.range_or_radius;
-                        sp.intensity = l.intensity;
-                        sp.r = l.r;
-                        sp.g = l.g;
-                        sp.b = l.b;
-                        sp.active = l.active;
-                        sp.attached_player_id = l.attached_player_id;
-                        ecs.spot_lights().upsert(l.entity_id, sp);
-                    } else {
-                        PointLight2D pt{};
-                        pt.offset_x = l.offset_x;
-                        pt.offset_y = l.offset_y;
-                        pt.radius = l.range_or_radius;
-                        pt.intensity = l.intensity;
-                        pt.r = l.r;
-                        pt.g = l.g;
-                        pt.b = l.b;
-                        pt.active = l.active;
-                        pt.attached_player_id = l.attached_player_id;
-                        ecs.point_lights().upsert(l.entity_id, pt);
-                    }
-                }
-            }
+            apply_boss_scene_summary_to_ecs(imp.summary, ecs, true);
             return true;
         }
     }

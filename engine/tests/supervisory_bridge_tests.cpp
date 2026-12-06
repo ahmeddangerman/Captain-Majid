@@ -2583,6 +2583,149 @@ void test_replay_fx_window_filtering_and_set_shader_uniforms() {
     bridge.stop();
 }
 
+void test_multi_pack_reload_mod_pack_atomic_rollback_and_digest_invariance() {
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() /
+        ("cmj_sb_multipack_" + std::to_string(static_cast<unsigned long long>(
+                                   std::chrono::steady_clock::now().time_since_epoch().count())));
+    struct Cleanup {
+        std::filesystem::path p;
+        ~Cleanup() {
+            std::error_code ec;
+            std::filesystem::remove_all(p, ec);
+        }
+    } cleanup{root};
+    const std::filesystem::path pack_a = root / "pack_a";
+    const std::filesystem::path pack_b = root / "pack_b";
+    std::filesystem::create_directories(pack_a / "shaders");
+    std::filesystem::create_directories(pack_b / "shaders");
+
+    auto write_pack = [](const std::filesystem::path& dir, const char* id, const char* glsl, const char* boss_json) {
+        std::ofstream mf(dir / "manifest.json", std::ios::binary | std::ios::trunc);
+        mf << "{\"schema_version\":1,\"pack_id\":\"" << id << "\",\"version\":\"1.0.0\","
+              "\"title\":{\"en\":\"P\",\"ar\":\"ح\",\"ja\":\"パ\"},"
+              "\"author\":\"QA\",\"license\":\"MIT\",\"target_engine_api\":\"1.0.0\","
+              "\"layers\":{\"rules\":\"rules.json\",\"shader\":\"shader_preset.json\"}}";
+        std::ofstream rf(dir / "rules.json", std::ios::binary | std::ios::trunc);
+        rf << "{\"schema_version\":1,\"preset\":\"original\"}";
+        std::ofstream sf(dir / "shader_preset.json", std::ios::binary | std::ios::trunc);
+        sf << "{\"id\":\"custom_external\",\"name\":\"p_sh\",\"shader_language\":\"glsl_330\",\"external_shader_path\":\"shaders/fx.glsl\",\"bloom_strength\":0.3}";
+        std::ofstream gf(dir / "shaders" / "fx.glsl", std::ios::binary | std::ios::trunc);
+        gf << glsl;
+        std::ofstream bf(dir / "boss_events.json", std::ios::binary | std::ios::trunc);
+        bf << boss_json;
+    };
+
+    const char* valid_glsl_a =
+        "#version 330 core\nin vec2 vTexCoord; out vec4 FragColor;\nuniform sampler2D uTexture;\n"
+        "uniform float u_bloom_boost;\nvoid main(){ FragColor = texture(uTexture, vTexCoord); }\n";
+    const char* valid_glsl_b =
+        "#version 330 core\nin vec2 vTexCoord; out vec4 FragColor;\nuniform sampler2D uTexture;\n"
+        "uniform float u_grade_warmth;\nvoid main(){ FragColor = texture(uTexture, vTexCoord); }\n";
+
+    write_pack(
+        pack_a, "sb.pack.a", valid_glsl_a,
+        "{\"schema_version\":1,\"rules\":[{\"event_kind\":\"goal_scored\",\"archetype\":\"overdrive_aura\",\"cooldown_frames\":30,\"enabled\":true}],"
+        "\"shader_uniforms\":{\"bloom_boost\":1.1,\"vignette_strength\":0.4,\"grade_warmth\":0.2}}");
+    write_pack(
+        pack_b, "sb.pack.b", valid_glsl_b,
+        "{\"schema_version\":1,\"rules\":[{\"event_kind\":\"special_shot_launch\",\"archetype\":\"floodlight_surge\",\"cooldown_frames\":40,\"enabled\":true},"
+        "{\"event_kind\":\"goal_scored\",\"archetype\":\"overdrive_aura\",\"cooldown_frames\":30,\"enabled\":true}],"
+        "\"shader_uniforms\":{\"bloom_boost\":0.6,\"vignette_strength\":0.7,\"grade_warmth\":-0.5}}");
+
+    HotReloadWatcher watcher;
+    std::string err;
+    check(watcher.attach(pack_a, err, 0u, false), "attach pack_a cleanly");
+
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto disp = std::make_unique<agy::BossEventRuleDispatcher>();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    ClassicShaderPreset shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+
+    SupervisoryBridge bridge(0u, false);
+    bridge.set_original_rules_locked(false);
+    bridge.set_hot_reload_watcher(&watcher);
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(disp.get());
+    check(bridge.start(), "bridge starts for multi-pack rollback test");
+
+    // Apply initial pack_a state via force reload_mod_pack.
+    const std::string init_a = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":901,\"method\":\"reload_mod_pack\",\"params\":{\"force\":true}}");
+    check(init_a.find("\"reloaded\":true") != std::string::npos, "pack_a force reload succeeds");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "pack_a applies rules and shader_uniforms to ECS");
+    }
+    const std::uint64_t base_digest = ecs->compute_fx_scene_digest();
+    check(disp->rule_count() == 1u &&
+          std::abs(ecs->shader_tuning().bloom_boost - 1.1f) < 0.001f,
+        "pack_a active rule_count=1 and bloom_boost=1.1");
+
+    // Malformed boss_events.json in pack_b -> reload_mod_pack rolls back atomically, digest & tuning invariant!
+    write_pack(pack_b, "sb.pack.b", valid_glsl_b, "{ broken json");
+    const std::string bad_b = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":902,\"method\":\"reload_mod_pack\",\"params\":{\"path\":" +
+        escape_rpc_string(pack_b.u8string()) + "}}");
+    check(bad_b.find("\"reloaded\":false") != std::string::npos &&
+          bad_b.find("\"rolled_back\":true") != std::string::npos &&
+          bridge.drain_commands().empty() &&
+          ecs->compute_fx_scene_digest() == base_digest &&
+          disp->rule_count() == 1u &&
+          std::abs(ecs->shader_tuning().bloom_boost - 1.1f) < 0.001f,
+        "malformed pack_b rolls back leaving digest, rule_count, and shader_uniforms byte-for-byte invariant");
+
+    // Forbidden while loop GLSL in pack_b -> rolls back atomically!
+    write_pack(
+        pack_b, "sb.pack.b",
+        "#version 330 core\nout vec4 FragColor;\nvoid main(){ while(true){} FragColor=vec4(1.0); }\n",
+        "{\"schema_version\":1,\"rules\":[],\"shader_uniforms\":{\"bloom_boost\":0.2,\"vignette_strength\":0.1,\"grade_warmth\":0.0}}");
+    const std::string bad_glsl = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":903,\"method\":\"reload_mod_pack\",\"params\":{\"path\":" +
+        escape_rpc_string(pack_b.u8string()) + "}}");
+    check(bad_glsl.find("\"rolled_back\":true") != std::string::npos &&
+          ecs->compute_fx_scene_digest() == base_digest &&
+          disp->rule_count() == 1u,
+        "forbidden while loop GLSL in pack_b rolls back leaving digest and rule_count invariant");
+
+    // Out-of-range shader_uniforms in pack_b -> rolls back atomically!
+    write_pack(
+        pack_b, "sb.pack.b", valid_glsl_b,
+        "{\"schema_version\":1,\"rules\":[],\"shader_uniforms\":{\"bloom_boost\":5.5}}");
+    const std::string bad_uni = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":904,\"method\":\"reload_mod_pack\",\"params\":{\"path\":" +
+        escape_rpc_string(pack_b.u8string()) + "}}");
+    check(bad_uni.find("\"rolled_back\":true") != std::string::npos &&
+          ecs->compute_fx_scene_digest() == base_digest &&
+          std::abs(ecs->shader_tuning().bloom_boost - 1.1f) < 0.001f,
+        "out-of-range shader_uniforms in pack_b rolls back preserving shader_tuning and digest");
+
+    // Restore valid pack_b -> switches cleanly and updates rule_count, shader_tuning, and digest!
+    write_pack(
+        pack_b, "sb.pack.b", valid_glsl_b,
+        "{\"schema_version\":1,\"rules\":[{\"event_kind\":\"special_shot_launch\",\"archetype\":\"floodlight_surge\",\"cooldown_frames\":40,\"enabled\":true},"
+        "{\"event_kind\":\"goal_scored\",\"archetype\":\"overdrive_aura\",\"cooldown_frames\":30,\"enabled\":true}],"
+        "\"shader_uniforms\":{\"bloom_boost\":0.6,\"vignette_strength\":0.7,\"grade_warmth\":-0.5}}");
+    const std::string ok_b = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":905,\"method\":\"reload_mod_pack\",\"params\":{\"path\":" +
+        escape_rpc_string(pack_b.u8string()) + "}}");
+    check(ok_b.find("\"reloaded\":true") != std::string::npos &&
+          ok_b.find("\"rolled_back\":false") != std::string::npos &&
+          ok_b.find("sb.pack.b") != std::string::npos,
+        "valid pack_b hot-swaps cleanly after rollbacks");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "pack_b applies updated rules and shader_uniforms cleanly");
+    }
+    check(disp->rule_count() == 2u &&
+          std::abs(ecs->shader_tuning().bloom_boost - 0.6f) < 0.001f &&
+          std::abs(ecs->shader_tuning().grade_warmth + 0.5f) < 0.001f &&
+          ecs->compute_fx_scene_digest() != base_digest,
+        "valid pack_b recovery updates rules, shader_uniforms, and digest cleanly");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -2611,6 +2754,7 @@ int main() {
         test_trigger_emitter_overrides_and_enriched_entity_summary();
         test_universal_dry_run_spot_light_weather_and_emitter_parity();
         test_replay_fx_window_filtering_and_set_shader_uniforms();
+        test_multi_pack_reload_mod_pack_atomic_rollback_and_digest_invariance();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

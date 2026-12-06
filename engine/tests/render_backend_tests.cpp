@@ -507,6 +507,54 @@ void verify_gl33_live_showcase_shader_swaps(
             "positive vignette_strength + warm grade attenuates corner blue channel on GPU");
     }
 
+    // Valid -> sandbox-rejected (while / #include) -> syntax-error fallback -> valid recovery with 0 GL errors!
+    {
+        std::string glsl_err;
+        check(gpu.set_custom_fragment_shader(bloom_glsl, glsl_err) && gpu.has_custom_fragment_shader(),
+            "real GPU activates night_stadium_bloom before rollback/recovery sequence");
+        auto exec_and_grab = [&]() {
+            scratch.begin_frame();
+            RenderCommandList rcmds(scratch);
+            populate_render_commands(*swap_ecs, rcmds, 128, 128);
+            check(gpu.execute(rcmds) && gpu.last_gl_error() == 0u,
+                "real GPU renders with 0 GL errors during multi-swap rollback test");
+            const ClassicRgbaSurface* s = gpu.present_surface();
+            if (s == nullptr) {
+                throw std::runtime_error("multi-swap readback null");
+            }
+            std::vector<std::uint8_t> out = s->pixels;
+            scratch.end_frame();
+            return out;
+        };
+        const std::vector<std::uint8_t> before_bad = exec_and_grab();
+        const std::uint64_t rb_before = gpu.custom_shader_rollback_count();
+        check(!gpu.set_custom_fragment_shader(
+                  "#version 330 core\nout vec4 FragColor; void main(){ while(true){} FragColor = vec4(1.0); }\n",
+                  glsl_err) &&
+              gpu.has_custom_fragment_shader() &&
+              gpu.custom_shader_rollback_count() == rb_before + 1u &&
+              exec_and_grab() == before_bad,
+            "real GPU rejects while-loop custom shader preserving active program and pixels byte-for-byte");
+        check(!gpu.set_custom_fragment_shader(
+                  "#version 330 core\nin vec2 vTexCoord; out vec4 FragColor; void main(){ FragColor = missing_sym; }\n",
+                  glsl_err) &&
+              !gpu.has_custom_fragment_shader() &&
+              gpu.last_gl_error() == 0u &&
+              gpu.execute([&]() {
+                  scratch.begin_frame();
+                  RenderCommandList r(scratch);
+                  populate_render_commands(*swap_ecs, r, 128, 128);
+                  return r;
+              }()),
+            "real GPU falls back cleanly to built-in postprocess shader on GL compile error with 0 GL errors");
+        scratch.end_frame();
+        check(gpu.set_custom_fragment_shader(golden_glsl, glsl_err) &&
+              gpu.has_custom_fragment_shader() &&
+              gpu.last_gl_error() == 0u &&
+              !exec_and_grab().empty(),
+            "real GPU recovers cleanly to stadium_golden_hour.glsl after syntax rollback");
+    }
+
     gpu.clear_custom_fragment_shader();
     check(!gpu.has_custom_fragment_shader() && gpu.last_gl_error() == 0u,
         "real GPU releases custom shader programs cleanly after rapid showcase swaps");

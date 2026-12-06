@@ -590,9 +590,19 @@ std::shared_ptr<const ValidatedModPackSnapshot> load_and_validate_snapshot(
                     &snap->lighting_schedule,
                     &snap->particle_emitters,
                     &snap->pitch_zones,
+                    &snap->boss_scene_summary,
                     be_err)) {
                 out_error = "Invalid boss_events.json: " + be_err;
                 return nullptr;
+            }
+            if (snap->boss_scene_summary.has_custom_shader &&
+                snap->boss_scene_summary.custom_shader_active) {
+                std::string glsl_err;
+                if (!validate_sandboxed_glsl_330_fragment_shader(
+                        snap->boss_scene_summary.custom_shader_source, glsl_err)) {
+                    out_error = "Invalid boss_events.json custom_shader: " + glsl_err;
+                    return nullptr;
+                }
             }
             snap->has_boss_events = true;
         }

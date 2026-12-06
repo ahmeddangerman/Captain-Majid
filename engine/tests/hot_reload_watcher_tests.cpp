@@ -765,6 +765,65 @@ void test_validate_pack_dry_run_non_mutating() {
         "validate_pack_dry_run reports malformed candidate error without bumping rollback_count or last_error");
 }
 
+void test_multi_pack_hot_swap_and_atomic_boss_scene_rollback() {
+    TempModDir pack_a("multi_a");
+    TempModDir pack_b("multi_b");
+    populate_full_mod_pack(pack_a.path);
+    populate_full_mod_pack(pack_b.path);
+    write_text_file(
+        pack_a.path / "boss_events.json",
+        "{\"schema_version\":1,\"rules\":[],\"shader_uniforms\":{\"bloom_boost\":0.8,\"vignette_strength\":0.25,\"grade_warmth\":0.15}}");
+    write_text_file(
+        pack_b.path / "manifest.json",
+        "{\"schema_version\":1,\"pack_id\":\"demo.pack.b\",\"version\":\"1.0.0\","
+        "\"title\":{\"en\":\"Pack B\",\"ar\":\"حزمة ب\",\"ja\":\"パックB\"},"
+        "\"author\":\"QA\",\"license\":\"MIT\",\"target_engine_api\":\"1.0.0\","
+        "\"layers\":{\"rules\":\"rules.json\",\"shader\":\"shader_preset.json\"}}");
+    write_text_file(
+        pack_b.path / "boss_events.json",
+        "{\"schema_version\":1,\"rules\":[],\"shader_uniforms\":{\"bloom_boost\":1.5,\"vignette_strength\":0.6,\"grade_warmth\":-0.3}}");
+
+    HotReloadWatcher watcher;
+    std::string err;
+    check(watcher.attach(pack_a.path, err, 0u, false) && watcher.generation() == 1u,
+        "watcher attaches pack_a with bounded shader_uniforms");
+    check(watcher.active_snapshot()->has_boss_events &&
+          watcher.active_snapshot()->boss_scene_summary.has_shader_uniforms &&
+          std::abs(watcher.active_snapshot()->boss_scene_summary.shader_uniforms.bloom_boost - 0.8f) < 0.001f,
+        "watcher captures boss_scene_summary shader_uniforms from pack_a");
+
+    // Bad candidate pack C (out-of-range shader_uniforms in boss_events.json) rolls back atomically to pack_a.
+    TempModDir pack_c("multi_bad");
+    populate_full_mod_pack(pack_c.path);
+    write_text_file(
+        pack_c.path / "boss_events.json",
+        "{\"schema_version\":1,\"rules\":[],\"shader_uniforms\":{\"bloom_boost\":9.9}}");
+    const HotReloadResult rb_uniform = watcher.reload_now(pack_c.path, false, false, 100u);
+    check(!rb_uniform.ok && rb_uniform.rolled_back &&
+          watcher.generation() == 1u && watcher.rollback_count() == 1u &&
+          watcher.active_snapshot()->manifest.pack_id == "test.hot.reload" &&
+          std::abs(watcher.active_snapshot()->boss_scene_summary.shader_uniforms.bloom_boost - 0.8f) < 0.001f,
+        "out-of-range shader_uniforms in candidate pack_c rolls back preserving pack_a");
+
+    // Bad custom_shader (while loop) inside boss_events.json also rolls back atomically.
+    write_text_file(
+        pack_c.path / "boss_events.json",
+        "{\"schema_version\":1,\"rules\":[],\"custom_shader\":{\"active\":true,\"source\":\"#version 330 core\\nout vec4 FragColor; void main(){ while(true){} FragColor=vec4(1.0); }\"}}");
+    const HotReloadResult rb_glsl = watcher.reload_now(pack_c.path, false, false, 200u);
+    check(!rb_glsl.ok && rb_glsl.rolled_back &&
+          watcher.generation() == 1u && watcher.rollback_count() == 2u &&
+          watcher.active_snapshot()->manifest.pack_id == "test.hot.reload",
+        "forbidden while loop in boss_events.json custom_shader rolls back cleanly");
+
+    // Switching to valid pack_b succeeds and recovers clean status.
+    const HotReloadResult sw_b = watcher.reload_now(pack_b.path, false, false, 300u);
+    check(sw_b.ok && sw_b.reloaded && !sw_b.rolled_back &&
+          watcher.generation() == 2u && watcher.last_error().empty() &&
+          watcher.active_snapshot()->manifest.pack_id == "demo.pack.b" &&
+          std::abs(watcher.active_snapshot()->boss_scene_summary.shader_uniforms.bloom_boost - 1.5f) < 0.001f,
+        "valid reload_now switches root cleanly to pack_b and clears error");
+}
+
 } // namespace
 
 int main() {
@@ -778,6 +837,7 @@ int main() {
         test_discover_validated_mod_shaders();
         test_poll_if_due_interval_gating_and_debounce();
         test_validate_pack_dry_run_non_mutating();
+        test_multi_pack_hot_swap_and_atomic_boss_scene_rollback();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

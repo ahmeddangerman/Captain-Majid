@@ -937,6 +937,99 @@ void test_runtime_tick_poll_if_due_and_20k_steady_zero_alloc() {
     rt->shutdown();
 }
 
+void test_runtime_multi_pack_swap_rollback_and_boss_scene_recovery() {
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() /
+        ("cmj_rt_multipack_" + std::to_string(static_cast<unsigned long long>(
+                                   std::chrono::steady_clock::now().time_since_epoch().count())));
+    struct Cleanup {
+        std::filesystem::path p;
+        ~Cleanup() {
+            std::error_code ec;
+            std::filesystem::remove_all(p, ec);
+        }
+    } cleanup{root};
+    const std::filesystem::path pack_a = root / "pack_a";
+    const std::filesystem::path pack_b = root / "pack_b";
+    std::filesystem::create_directories(pack_a / "shaders");
+    std::filesystem::create_directories(pack_b / "shaders");
+
+    auto write_text = [](const std::filesystem::path& p, const std::string& s) {
+        std::ofstream f(p, std::ios::binary | std::ios::trunc);
+        f << s;
+    };
+    auto populate = [&](const std::filesystem::path& dir, const char* id, const char* be_json, const char* glsl) {
+        write_text(dir / "manifest.json",
+            std::string("{\"schema_version\":1,\"pack_id\":\"") + id + "\",\"version\":\"1.0.0\","
+            "\"title\":{\"en\":\"RT\",\"ar\":\"تجربة\",\"ja\":\"テスト\"},"
+            "\"author\":\"QA\",\"license\":\"MIT\",\"target_engine_api\":\"1.0.0\","
+            "\"layers\":{\"rules\":\"rules.json\",\"shader\":\"shader_preset.json\"}}");
+        write_text(dir / "rules.json", "{\"schema_version\":1,\"preset\":\"original\"}");
+        write_text(dir / "shader_preset.json",
+            "{\"id\":\"custom_external\",\"name\":\"rt_fx\",\"shader_language\":\"glsl_330\","
+            "\"external_shader_path\":\"shaders/fx.glsl\",\"bloom_strength\":0.3}");
+        write_text(dir / "shaders" / "fx.glsl", glsl);
+        write_text(dir / "boss_events.json", be_json);
+    };
+
+    const char* valid_glsl =
+        "#version 330 core\nin vec2 vTexCoord; out vec4 FragColor;\nuniform sampler2D uTexture;\n"
+        "void main(){ FragColor = texture(uTexture, vTexCoord); }\n";
+    populate(pack_a, "rt.pack.a",
+        "{\"schema_version\":1,\"rules\":[{\"event_kind\":\"goal_scored\",\"archetype\":\"overdrive_aura\",\"cooldown_frames\":25,\"enabled\":true}],"
+        "\"shader_uniforms\":{\"bloom_boost\":1.25,\"vignette_strength\":0.45,\"grade_warmth\":0.35}}",
+        valid_glsl);
+    populate(pack_b, "rt.pack.b",
+        "{\"schema_version\":1,\"rules\":[],\"shader_uniforms\":{\"bloom_boost\":9.0}}",
+        valid_glsl);
+
+    ClassicFoundationHostConfig cfg{};
+    cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+    cfg.original_rules_locked = false;
+    cfg.supervisory_port = std::uint16_t{0u};
+    auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+    check(rt->initialize(cfg), "runtime initializes for multi-pack rollback check");
+    std::string err;
+    check(rt->attach_mod_pack(pack_a, err, 0u) && err.empty(), "runtime attaches pack_a cleanly");
+    const std::uint64_t digest_a = rt->ecs().compute_fx_scene_digest();
+    check(rt->boss_event_dispatcher().rule_count() == 1u &&
+          std::abs(rt->shader_tuning().bloom_boost - 1.25f) < 0.001f,
+        "runtime applies pack_a boss_events rules and shader_uniforms");
+
+    // Failed reload_mod_pack to malformed pack_b keeps all live runtime state & digest invariant.
+    const std::string esc_b = pack_b.generic_string();
+    const std::string fail_rpc = rt->supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":701,\"method\":\"reload_mod_pack\",\"params\":{\"path\":\"" + esc_b + "\"}}");
+    check(fail_rpc.find("\"rolled_back\":true") != std::string::npos,
+        "runtime supervisory reload_mod_pack rolls back invalid pack_b shader_uniforms");
+    rt->poll_supervisory();
+    check(rt->ecs().compute_fx_scene_digest() == digest_a &&
+          rt->boss_event_dispatcher().rule_count() == 1u &&
+          std::abs(rt->shader_tuning().bloom_boost - 1.25f) < 0.001f &&
+          rt->hot_reload_watcher().generation() == 1u,
+        "failed runtime reload_mod_pack keeps fx_scene_digest, rules, tuning, and generation unchanged");
+
+    // Restoring valid pack_b -> hot-swaps cleanly across runtime poll_supervisory().
+    populate(pack_b, "rt.pack.b",
+        "{\"schema_version\":1,\"rules\":[{\"event_kind\":\"special_shot_launch\",\"archetype\":\"floodlight_surge\",\"cooldown_frames\":20,\"enabled\":true},"
+        "{\"event_kind\":\"goal_scored\",\"archetype\":\"overdrive_aura\",\"cooldown_frames\":25,\"enabled\":true}],"
+        "\"shader_uniforms\":{\"bloom_boost\":0.75,\"vignette_strength\":0.65,\"grade_warmth\":-0.20}}",
+        valid_glsl);
+    const std::string ok_rpc = rt->supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":702,\"method\":\"reload_mod_pack\",\"params\":{\"path\":\"" + esc_b + "\"}}");
+    check(ok_rpc.find("\"reloaded\":true") != std::string::npos,
+        "runtime supervisory reload_mod_pack succeeds after restoring valid pack_b");
+    rt->poll_supervisory();
+    check(rt->hot_reload_watcher().generation() == 2u &&
+          rt->boss_event_dispatcher().rule_count() == 2u &&
+          std::abs(rt->shader_tuning().bloom_boost - 0.75f) < 0.001f &&
+          std::abs(rt->shader_tuning().grade_warmth + 0.20f) < 0.001f &&
+          rt->ecs().compute_fx_scene_digest() != digest_a,
+        "runtime poll_supervisory commits valid pack_b rules, shader_tuning, and digest");
+
+    rt->shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -949,6 +1042,7 @@ int main() {
         test_runtime_conditional_rule_and_render_layers_reset();
         test_runtime_50_cycle_original_rebirth_determinism_and_lockout();
         test_runtime_tick_poll_if_due_and_20k_steady_zero_alloc();
+        test_runtime_multi_pack_swap_rollback_and_boss_scene_recovery();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

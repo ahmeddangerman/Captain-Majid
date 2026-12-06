@@ -286,6 +286,13 @@ struct SupervisoryCommand {
     ShaderUniformTuning shader_tuning{};
 };
 
+// Applies validated BossEventPackSceneSummary overrides (weather, environment,
+// render_layers, shader_uniforms, camera_director, lights) atomically to ECS.
+void apply_boss_scene_summary_to_ecs(
+    const agy::BossEventPackSceneSummary& summary,
+    PresentationEcsWorld& ecs,
+    bool allow_rebirth_fx);
+
 // Applies a presentation command ONLY when original_rules_locked == false.
 // Never mutates MatchRuntimeState or gameplay rules.
 bool apply_supervisory_command(

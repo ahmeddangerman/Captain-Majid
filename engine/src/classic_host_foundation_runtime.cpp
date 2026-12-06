@@ -1031,41 +1031,81 @@ bool ClassicHostFoundationRuntime::apply_mod_snapshot(
     if (!snap || (config_.original_rules_locked && affects_rules)) {
         return false;
     }
+    ClassicShaderPreset candidate_shader = active_shader_;
+    bool has_candidate_shader = false;
+    bool next_custom_active = custom_shader_status_.active;
+    std::string next_custom_path = custom_shader_status_.path;
+    bool bump_custom_revision = false;
+
     if (snap->shader_preset.has_value()) {
         try {
             validate_classic_shader_preset(*snap->shader_preset);
         } catch (...) {
             return false;
         }
-        if (backend_) {
-            if (snap->custom_glsl_source.has_value()) {
-                if (backend_->kind() == RenderBackendKind::opengl_33_core) {
-                    std::string glsl_err;
-                    if (backend_->set_custom_fragment_shader(*snap->custom_glsl_source, glsl_err)) {
-                        custom_shader_status_.active = true;
-                        custom_shader_status_.path = snap->custom_glsl_relative_path;
-                        custom_shader_status_.validation_ok = true;
-                        custom_shader_status_.last_error.clear();
-                        ++custom_glsl_revision_;
-                    } else {
-                        ++custom_shader_status_.rollback_count;
-                        custom_shader_status_.validation_ok = false;
-                        custom_shader_status_.last_error = glsl_err;
-                    }
+        candidate_shader = *snap->shader_preset;
+        has_candidate_shader = true;
+        if (snap->custom_glsl_source.has_value()) {
+            if (backend_ && backend_->kind() == RenderBackendKind::opengl_33_core) {
+                std::string glsl_err;
+                if (!backend_->set_custom_fragment_shader(*snap->custom_glsl_source, glsl_err)) {
+                    ++custom_shader_status_.rollback_count;
+                    custom_shader_status_.validation_ok = false;
+                    custom_shader_status_.last_error = glsl_err;
+                    return false;
                 }
-            } else {
+                next_custom_active = true;
+                next_custom_path = snap->custom_glsl_relative_path;
+                bump_custom_revision = true;
+            }
+        } else {
+            if (backend_) {
                 backend_->clear_custom_fragment_shader();
-                custom_shader_status_.active = false;
-                custom_shader_status_.path.clear();
-                custom_shader_status_.validation_ok = true;
-                custom_shader_status_.last_error.clear();
-                if (!backend_->set_shader_preset(*snap->shader_preset)) {
+                if (!backend_->set_shader_preset(candidate_shader)) {
                     return false;
                 }
             }
+            next_custom_active = false;
+            next_custom_path.clear();
         }
-        active_shader_ = *snap->shader_preset;
     }
+
+    if (snap->has_boss_events && snap->boss_scene_summary.has_custom_shader &&
+        (!snap->shader_preset.has_value() || !snap->custom_glsl_source.has_value()) &&
+        !config_.original_rules_locked) {
+        if (snap->boss_scene_summary.custom_shader_active) {
+            if (backend_ && backend_->kind() == RenderBackendKind::opengl_33_core) {
+                std::string glsl_err;
+                if (!backend_->set_custom_fragment_shader(
+                        snap->boss_scene_summary.custom_shader_source, glsl_err)) {
+                    ++custom_shader_status_.rollback_count;
+                    custom_shader_status_.validation_ok = false;
+                    custom_shader_status_.last_error = glsl_err;
+                    return false;
+                }
+                next_custom_active = true;
+                next_custom_path = snap->boss_scene_summary.custom_shader_path;
+                bump_custom_revision = true;
+            }
+        } else if (backend_) {
+            backend_->clear_custom_fragment_shader();
+            (void)backend_->set_shader_preset(has_candidate_shader ? candidate_shader : active_shader_);
+            next_custom_active = false;
+            next_custom_path.clear();
+        }
+    }
+
+    if (has_candidate_shader) {
+        active_shader_ = candidate_shader;
+    }
+    custom_shader_status_.active = next_custom_active;
+    custom_shader_status_.path = std::move(next_custom_path);
+    custom_shader_status_.validation_ok = true;
+    custom_shader_status_.last_error.clear();
+    if (bump_custom_revision) {
+        ++custom_glsl_revision_;
+    }
+
     if (snap->has_scripts && schema_matches_boss_moment(snap->script_registry.variables())) {
         hot_reloaded_boss_scripts_ = snap->script_registry;
         has_hot_reloaded_boss_scripts_ = true;
@@ -1080,6 +1120,9 @@ bool ClassicHostFoundationRuntime::apply_mod_snapshot(
         boss_event_dispatcher_.set_pitch_zones(snap->pitch_zones);
         ecs_.set_lighting_schedule(snap->lighting_schedule, !config_.original_rules_locked);
         ecs_.set_particle_emitter_profiles(snap->particle_emitters, !config_.original_rules_locked);
+        if (!config_.original_rules_locked) {
+            apply_boss_scene_summary_to_ecs(snap->boss_scene_summary, ecs_, true);
+        }
     } else {
         boss_event_dispatcher_.load_default_rebirth_rules();
         boss_event_dispatcher_.clear_pitch_zones();
@@ -1087,7 +1130,10 @@ bool ClassicHostFoundationRuntime::apply_mod_snapshot(
         ecs_.set_particle_emitter_profiles(ParticleEmitterProfileTable{}, !config_.original_rules_locked);
     }
     active_mod_snapshot_ = snap;
-    if (!config_.original_rules_locked && snap->custom_glsl_source.has_value()) {
+    if (!config_.original_rules_locked &&
+        (snap->custom_glsl_source.has_value() ||
+         (snap->has_boss_events && snap->boss_scene_summary.has_custom_shader &&
+          snap->boss_scene_summary.custom_shader_active))) {
         record_replay_fx_state(
             last_replay_step_sequence_,
             last_replay_progress_pct_,
