@@ -645,6 +645,8 @@ void test_get_foundation_manifest_rpc() {
           manifest.find("\"max_particles\":1024") != std::string::npos &&
           manifest.find("\"max_boss_event_rules\":16") != std::string::npos &&
           manifest.find("\"max_lighting_keyframes\":8") != std::string::npos &&
+          manifest.find("\"rule_count\":0") != std::string::npos &&
+          manifest.find("\"required_zone_rule_count\":0") != std::string::npos &&
           manifest.find("\"supported_weather\":[\"clear\",") != std::string::npos &&
           manifest.find("\"night_championship\"") != std::string::npos &&
           manifest.find("\"supported_archetypes\":[\"overdrive_aura\",") != std::string::npos &&
@@ -1748,12 +1750,51 @@ void test_get_ecs_entity_summary_rpc_diagnostics() {
         "get_event_trace exposes rule_diagnostics (total_rule_fires, zone_filtered_skips, last_fired_rule_id, per_rule_fires) in Rebirth");
 
     bridge.set_original_rules_locked(true);
+    const std::string orig_manifest = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":306,\"method\":\"get_foundation_manifest\",\"params\":{}}");
+    check(orig_manifest.find("\"rule_count\":1") != std::string::npos &&
+          orig_manifest.find("\"required_zone_rule_count\":1") != std::string::npos,
+        "get_foundation_manifest reports active rule_count and required_zone_rule_count read-only in Classic Original mode");
     const std::string orig_trace = bridge.process_json_rpc_line(
         "{\"jsonrpc\":\"2.0\",\"id\":305,\"method\":\"get_event_trace\",\"params\":{}}");
     check(orig_trace.find("\"total_rule_fires\":0") != std::string::npos &&
           orig_trace.find("\"zone_filtered_skips\":0") != std::string::npos &&
           orig_trace.find("\"last_fired_rule_id\":\"none\"") != std::string::npos,
         "get_event_trace zeroes rule diagnostics in Classic Original mode");
+
+    // Verify required_zone preserves across export_fx_scene_json -> reset_fx_scene -> import_fx_scene_json.
+    bridge.set_original_rules_locked(false);
+    const std::string exported = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":307,\"method\":\"export_fx_scene_json\",\"params\":{}}");
+    const ClassicJsonParseResult parsed_exp = parse_classic_json(exported);
+    const ClassicJsonValue* res_obj = parsed_exp.ok ? parsed_exp.root.find("result") : nullptr;
+    const ClassicJsonValue* json_val = res_obj != nullptr ? res_obj->find("json") : nullptr;
+    const ClassicJsonValue* digest_val = res_obj != nullptr ? res_obj->find("fx_scene_digest") : nullptr;
+    check(json_val != nullptr && json_val->type == ClassicJsonType::string &&
+              digest_val != nullptr && digest_val->type == ClassicJsonType::string &&
+              json_val->string_value.find("\"required_zone\":\"box_zone\"") != std::string::npos,
+        "export_fx_scene_json serializes required_zone cleanly");
+
+    check(bridge.process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":308,\"method\":\"reset_fx_scene\",\"params\":{}}")
+              .find("\"accepted\":true") != std::string::npos,
+        "reset_fx_scene accepted before re-import");
+    (void)bridge.drain_commands();
+
+    const std::string reimport_req =
+        "{\"jsonrpc\":\"2.0\",\"id\":309,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":" +
+        escape_rpc_string(json_val->string_value) + "}}";
+    check(bridge.process_json_rpc_line(reimport_req).find("\"accepted\":true") != std::string::npos,
+        "re-importing exported boss_events JSON accepted cleanly");
+    ClassicShaderPreset rt_shader{};
+    for (const SupervisoryCommand& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, nullptr, rt_shader, false, disp.get()),
+            "re-imported scene command applies cleanly");
+    }
+    check(disp->rule_count() == 1u &&
+          std::string_view(disp->rules()[0].required_zone.data()) == "box_zone" &&
+          !digest_val->string_value.empty(),
+        "round-tripped import -> export -> import preserves required_zone on BossEventRule");
 
     bridge.stop();
 }

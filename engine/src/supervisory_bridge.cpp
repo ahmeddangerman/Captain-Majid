@@ -1737,6 +1737,20 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         res += ",\"max_boss_event_rules\":" + std::to_string(agy::kMaxBossEventRules);
         res += ",\"max_pitch_trigger_zones\":" + std::to_string(agy::kMaxPitchTriggerZones);
         res += ",\"max_lighting_keyframes\":" + std::to_string(kMaxLightingKeyframes);
+        const std::size_t active_rule_count =
+            external_boss_dispatcher_ != nullptr ? external_boss_dispatcher_->rule_count() : 0u;
+        std::size_t active_zone_rule_count = 0u;
+        if (external_boss_dispatcher_ != nullptr) {
+            const auto& loaded_rules = external_boss_dispatcher_->rules();
+            const std::size_t bounded = (std::min)(active_rule_count, agy::kMaxBossEventRules);
+            for (std::size_t r = 0u; r < bounded; ++r) {
+                if (loaded_rules[r].required_zone[0] != '\0') {
+                    ++active_zone_rule_count;
+                }
+            }
+        }
+        res += ",\"rule_count\":" + std::to_string(active_rule_count);
+        res += ",\"required_zone_rule_count\":" + std::to_string(active_zone_rule_count);
         res += ",\"supported_weather\":[";
         for (std::size_t w = 0u; w < 7u; ++w) {
             if (w > 0u) res.push_back(',');

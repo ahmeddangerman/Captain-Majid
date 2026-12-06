@@ -563,6 +563,11 @@ void ClassicHostFoundationRuntime::end_frame(double measured_fps) {
     if (!initialized_) {
         return;
     }
+    if (hot_reload_watcher_.is_attached() &&
+        config_.auto_poll_hot_reload_on_end_frame &&
+        config_.hot_reload_poll_interval_ms > 0u) {
+        (void)poll_hot_reload_steady_if_due(false, nullptr);
+    }
     if (frame_active_) {
         frame_scratch_.end_frame();
         frame_active_ = false;
@@ -1152,6 +1157,63 @@ HotReloadResult ClassicHostFoundationRuntime::poll_hot_reload(
 
 HotReloadResult ClassicHostFoundationRuntime::poll_hot_reload_steady(bool force) {
     return poll_hot_reload(HotReloadWatcher::steady_clock_ms(), force);
+}
+
+bool ClassicHostFoundationRuntime::poll_hot_reload_if_due(
+    std::uint64_t now_ms,
+    bool force,
+    HotReloadResult* out_result) {
+    if (!initialized_) {
+        if (out_result != nullptr) {
+            *out_result = HotReloadResult{};
+            out_result->ok = false;
+            out_result->error = "ClassicHostFoundationRuntime not initialized";
+        }
+        return false;
+    }
+    if (!hot_reload_watcher_.is_attached()) {
+        if (out_result != nullptr) {
+            *out_result = HotReloadResult{};
+            out_result->ok = false;
+            out_result->error = "No mod pack attached to HotReloadWatcher";
+        }
+        return false;
+    }
+    HotReloadResult res{};
+    if (!hot_reload_watcher_.poll_if_due(
+            now_ms,
+            config_.hot_reload_poll_interval_ms,
+            force,
+            config_.original_rules_locked,
+            &res)) {
+        return false;
+    }
+    if (res.ok && res.reloaded) {
+        (void)apply_mod_snapshot(hot_reload_watcher_.active_snapshot(), res.affects_rules);
+    }
+    if (supervisory_ && (res.reloaded || res.rolled_back || res.locked_out)) {
+        supervisory_->update_telemetry(current_telemetry_snapshot());
+    }
+    if (out_result != nullptr) {
+        *out_result = std::move(res);
+    }
+    return true;
+}
+
+bool ClassicHostFoundationRuntime::poll_hot_reload_steady_if_due(
+    bool force,
+    HotReloadResult* out_result) {
+    return poll_hot_reload_if_due(HotReloadWatcher::steady_clock_ms(), force, out_result);
+}
+
+void ClassicHostFoundationRuntime::tick(std::uint64_t now_ms, bool force_hot_reload) {
+    if (!initialized_) {
+        return;
+    }
+    (void)poll_hot_reload_if_due(now_ms, force_hot_reload, nullptr);
+    if (supervisory_) {
+        (void)poll_supervisory();
+    }
 }
 
 void ClassicHostFoundationRuntime::set_original_rules_locked(bool locked) noexcept {

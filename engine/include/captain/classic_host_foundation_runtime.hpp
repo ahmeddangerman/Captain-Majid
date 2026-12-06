@@ -45,6 +45,8 @@ struct ClassicFoundationHostConfig {
     ClassicPixelFormat pixel_format = ClassicPixelFormat::rgba8888;
     std::size_t frame_scratch_bytes = kDefaultFrameScratchBytes;
     std::size_t match_persistent_bytes = kDefaultMatchPersistentBytes;
+    std::uint64_t hot_reload_poll_interval_ms = 250u;
+    bool auto_poll_hot_reload_on_end_frame = true;
 };
 
 // Parses `--supervisory-port <0..65535>` and `--renderer sw|gl|auto` while leaving
@@ -144,6 +146,14 @@ public:
         std::uint64_t now_ms = 0u);
     HotReloadResult poll_hot_reload(std::uint64_t now_ms, bool force = false);
     HotReloadResult poll_hot_reload_steady(bool force = false);
+    bool poll_hot_reload_if_due(
+        std::uint64_t now_ms,
+        bool force = false,
+        HotReloadResult* out_result = nullptr);
+    bool poll_hot_reload_steady_if_due(
+        bool force = false,
+        HotReloadResult* out_result = nullptr);
+    void tick(std::uint64_t now_ms, bool force_hot_reload = false);
     HotReloadWatcher& hot_reload_watcher() noexcept { return hot_reload_watcher_; }
     const HotReloadWatcher& hot_reload_watcher() const noexcept { return hot_reload_watcher_; }
     std::shared_ptr<const ValidatedModPackSnapshot> active_mod_snapshot() const noexcept {

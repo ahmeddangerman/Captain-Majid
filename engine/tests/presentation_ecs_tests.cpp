@@ -684,6 +684,15 @@ void test_fx_scene_digest_determinism() {
           sum.spot_light_occupancy_pct > 0.0 &&
           sum.fx_scene_digest == d_cam,
         "PresentationEcsWorld::entity_summary reports active light slots, player emitter mask, occupancy %, and digest");
+
+    ecs->reset();
+    const PresentationEcsEntitySummary reset_sum = ecs->entity_summary();
+    check(reset_sum.active_point_lights == 0u &&
+          reset_sum.active_spot_lights == 0u &&
+          reset_sum.player_attached_emitters == 0u &&
+          reset_sum.active_emitter_player_mask == 0u &&
+          reset_sum.fx_scene_digest == PresentationEcsWorld::baseline_fx_scene_digest(),
+        "PresentationEcsWorld::reset zeroes entity_summary counters and restores baseline fx_scene_digest");
 }
 
 } // namespace

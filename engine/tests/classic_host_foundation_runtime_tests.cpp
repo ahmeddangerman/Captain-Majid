@@ -1,12 +1,15 @@
 #include "captain/classic_host_foundation_runtime.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -21,6 +24,49 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
+
+namespace {
+
+thread_local bool g_track_thread_heap_allocs = false;
+std::atomic<std::size_t> g_tracked_heap_allocs{0u};
+
+} // namespace
+
+#ifdef _MSC_VER
+_NODISCARD _Ret_notnull_ _Post_writable_byte_size_(size) _VCRT_ALLOCATOR
+#endif
+void* operator new(std::size_t size) {
+    if (g_track_thread_heap_allocs) {
+        g_tracked_heap_allocs.fetch_add(1u, std::memory_order_relaxed);
+    }
+    if (void* ptr = std::malloc(size == 0u ? 1u : size)) {
+        return ptr;
+    }
+    throw std::bad_alloc();
+}
+
+#ifdef _MSC_VER
+_NODISCARD _Ret_notnull_ _Post_writable_byte_size_(size) _VCRT_ALLOCATOR
+#endif
+void* operator new[](std::size_t size) {
+    return ::operator new(size);
+}
+
+void operator delete(void* ptr) noexcept {
+    std::free(ptr);
+}
+
+void operator delete(void* ptr, std::size_t) noexcept {
+    std::free(ptr);
+}
+
+void operator delete[](void* ptr) noexcept {
+    std::free(ptr);
+}
+
+void operator delete[](void* ptr, std::size_t) noexcept {
+    std::free(ptr);
+}
 
 namespace {
 
@@ -807,6 +853,90 @@ void test_runtime_50_cycle_original_rebirth_determinism_and_lockout() {
     rt->shutdown();
 }
 
+void test_runtime_tick_poll_if_due_and_20k_steady_zero_alloc() {
+    ScopedTempRuntimeModDir dir("rt_tick_due");
+    write_runtime_test_file(
+        dir.path / "manifest.json",
+        "{\"schema_version\":1,\"pack_id\":\"runtime.due.mod\",\"version\":\"1.0.0\","
+        "\"title\":{\"en\":\"Runtime Due\",\"ar\":\"تجربة\",\"ja\":\"テスト\"},"
+        "\"author\":\"QA\",\"license\":\"MIT\",\"target_engine_api\":\"1.0.0\","
+        "\"layers\":{\"shader\":\"shader_preset.json\",\"rules\":\"rules.json\"}}");
+    write_runtime_test_file(
+        dir.path / "shader_preset.json",
+        "{\"id\":\"crt_scanlines\",\"name\":\"due_crt_1\",\"scanline_strength\":0.25}");
+    write_runtime_test_file(
+        dir.path / "rules.json",
+        "{\"schema_version\":1,\"preset\":\"original\"}");
+
+    ClassicFoundationHostConfig cfg{};
+    cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+    cfg.original_rules_locked = false;
+    cfg.hot_reload_poll_interval_ms = 250u;
+    cfg.auto_poll_hot_reload_on_end_frame = false;
+
+    auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+    check(rt->initialize(cfg), "runtime initializes for tick poll_if_due + 20k zero-alloc test");
+
+    std::string err;
+    check(rt->attach_mod_pack(dir.path, err, 1000u) && err.empty(),
+        "runtime attaches mod pack at t=1000ms");
+    check(rt->active_shader().name == "due_crt_1" && rt->hot_reload_watcher().generation() == 1u,
+        "initial attached shader is due_crt_1 at generation 1");
+
+    // Modify shader_preset.json; intra-interval tick skips cleanly, due tick enters debounce & reloads cleanly!
+    write_runtime_test_file(
+        dir.path / "shader_preset.json",
+        "{\"id\":\"ntsc_warm\",\"name\":\"due_ntsc_2\",\"warmth\":0.22}");
+    rt->tick(1100u);
+    check(rt->hot_reload_watcher().generation() == 1u && rt->active_shader().name == "due_crt_1",
+        "runtime.tick skips filesystem poll before 250ms watch interval");
+
+    rt->tick(1250u); // Starts 150ms debounce window
+    check(rt->hot_reload_watcher().generation() == 1u,
+        "runtime.tick starts debounce on 250ms boundary");
+
+    rt->tick(1450u); // Pending debounce completes inside tick without waiting another 250ms
+    check(rt->hot_reload_watcher().generation() == 2u && rt->active_shader().name == "due_ntsc_2",
+        "runtime.tick completes debounced hot-reload cleanly at generation 2");
+
+    auto st = std::make_unique<MatchRuntimeState>();
+    auto step = std::make_unique<MatchStepResult>();
+    st->session.current.clock.remaining = 80u;
+    st->session.score = MatchScoreContext{1u, 0u, 0u};
+    st->session.current.field.ball_owner = 9u;
+
+    for (std::uint64_t w = 1u; w <= 60u; ++w) {
+        st->last_sequence = w;
+        st->session.phase =
+            (w % 2u == 0u) ? FieldSessionPhase::field : FieldSessionPhase::shot_flight_pending;
+        rt->begin_frame();
+        rt->tick(1500u + (w % 100u));
+        rt->consume_match_step(*st, *step, nullptr, true, 1.0f / 60.0f, false);
+        rt->end_frame(60.0);
+    }
+
+    st->session.phase = FieldSessionPhase::field;
+    g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+    g_track_thread_heap_allocs = true;
+    for (std::uint64_t f = 1u; f <= 20000u; ++f) {
+        st->last_sequence = 100u + f;
+        st->session.current.field.ball_x = static_cast<std::uint8_t>((f % 180u) + 40u);
+        rt->begin_frame();
+        rt->tick(1500u + (f % 200u));
+        rt->consume_match_step(*st, *step, nullptr, true, 1.0f / 60.0f, false);
+        rt->end_frame(60.0);
+    }
+    g_track_thread_heap_allocs = false;
+
+    const std::size_t steady_allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+    check(steady_allocs == 0u &&
+          rt->hot_reload_watcher().generation() == 2u &&
+          rt->hot_reload_watcher().rollback_count() == 0u &&
+          rt->current_telemetry_snapshot().arena_telemetry.overflow_count == 0u,
+        "20k ClassicHostFoundationRuntime::tick + consume_match_step steady frames execute with 0 heap allocations and 0 unexpected reloads");
+    rt->shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -818,6 +948,7 @@ int main() {
         test_runtime_custom_shader_rpc_rollback_and_sim_events_stream();
         test_runtime_conditional_rule_and_render_layers_reset();
         test_runtime_50_cycle_original_rebirth_determinism_and_lockout();
+        test_runtime_tick_poll_if_due_and_20k_steady_zero_alloc();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";
