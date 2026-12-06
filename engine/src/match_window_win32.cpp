@@ -4779,7 +4779,15 @@ void render(HDC dc,const App& app) {
    fill(dc,bx,r.y+3,bw,r.h-6,ph.is_gl33 ? RGB(20,76,56) : RGB(24,54,76));
    outline(dc,bx,r.y+3,bw,r.h-6,ph.is_gl33 ? RGB(110,235,168) : gold,1);
    label(dc,ph.backend_badge,bx+2,r.y+5,bw-4,r.h-10,10,ph.is_gl33 ? RGB(190,255,212) : gold,true,centered,true);
-   label(dc,ph.metrics_line,mx,r.y+5,mw,r.h-10,11,paper,true,aligned,true);
+   label(dc,ph.metrics_line,mx,r.y+(ph.duck_active ? 3 : 5),mw,r.h-10,11,paper,true,aligned,true);
+   if(ph.duck_active && mw>=36) {
+    const int bar_w=mw-4;
+    const int fill_w=std::max(2,(bar_w*ph.bgm_duck_pct)/100);
+    const int fx=ph.right_to_left ? (mx+2+bar_w-fill_w) : (mx+2);
+    fill(dc,mx+2,r.y+r.h-6,bar_w,4,RGB(18,40,56));
+    fill(dc,fx,r.y+r.h-6,fill_w,4,gold);
+    outline(dc,mx+2,r.y+r.h-6,bar_w,4,RGB(72,132,168),1);
+   }
    fill(dc,cx,r.y+3,cw,r.h-6,RGB(20,44,62));
    outline(dc,cx,r.y+3,cw,r.h-6,RGB(96,158,186),1);
    label(dc,ph.context_badge,cx+2,r.y+5,cw-4,r.h-10,10,RGB(187,228,236),true,centered,true);
@@ -7356,10 +7364,8 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    if(launch_goal_flash_preview) {
     (void)apply_classic_mod_boss_moment_hook(
      app->foundation,sreg,agy::ScriptHook::on_goal,app->state,preview_events,rebirth_fx,true,true);
-    if(rebirth_fx && !app->foundation.original_rules_locked()) {
-     app->foundation.ecs().trigger_goalpost_celebration(196.0f,SimTeamSide::home,1.25f,true);
-     app->foundation.ecs().step_presentation(0.06f);
-    }
+    trigger_classic_foundation_goal_showcase_preview(
+     app->foundation,app->state,sreg,rebirth_fx,true);
    } else if(launch_cutin_preview) {
     if(*launch_cutin_preview==ClassicDuelCutInBeatKind::keeper_duel ||
        *launch_cutin_preview==ClassicDuelCutInBeatKind::stunned_keeper) {

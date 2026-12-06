@@ -930,10 +930,8 @@ void init_classic_sdl_foundation(Match& match,const Options& options) {
         if(options.goal_flash_preview) {
             (void)apply_classic_mod_boss_moment_hook(
                 match.foundation,sreg,agy::ScriptHook::on_goal,match.state,preview_events,rebirth_fx,true,true);
-            if(rebirth_fx && !match.foundation.original_rules_locked()) {
-                match.foundation.ecs().trigger_goalpost_celebration(196.0f,SimTeamSide::home,1.25f,true);
-                match.foundation.ecs().step_presentation(0.06f);
-            }
+            trigger_classic_foundation_goal_showcase_preview(
+                match.foundation,match.state,sreg,rebirth_fx,true);
         } else if(options.cutin_preview) {
             if(*options.cutin_preview==ClassicDuelCutInBeatKind::keeper_duel ||
                *options.cutin_preview==ClassicDuelCutInBeatKind::stunned_keeper) {
@@ -5288,7 +5286,15 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             cache.draw_label(renderer,ph.backend_badge,ph.is_gl33 ? "GL 3.3" : "SW",
                              bx+2,r.y+4,bw-4,r.h-8,9,ph.is_gl33 ? SDL_Color{190,255,212,255} : gold,true,rtl,true,false);
             cache.draw_label(renderer,ph.metrics_line,ascii_text(ph.metrics_line),
-                             mx,r.y+4,mw,r.h-8,10,paper,true,rtl,false,false);
+                             mx,r.y+(ph.duck_active ? 2 : 4),mw,r.h-(ph.duck_active ? 8 : 8),10,paper,true,rtl,false,false);
+            if(ph.duck_active && mw>=32) {
+                const int bar_w=mw-4;
+                const int fill_w=std::max(2,(bar_w*ph.bgm_duck_pct)/100);
+                const int fx=rtl ? (mx+2+bar_w-fill_w) : (mx+2);
+                fill(renderer,mx+2,r.y+r.h-6,bar_w,4,SDL_Color{18,40,56,255});
+                fill(renderer,fx,r.y+r.h-6,fill_w,4,gold);
+                outline(renderer,{mx+2,r.y+r.h-6,bar_w,4},SDL_Color{72,132,168,255});
+            }
             fill(renderer,cx,r.y+3,cw,r.h-6,SDL_Color{20,44,62,255});
             outline(renderer,{cx,r.y+3,cw,r.h-6},SDL_Color{96,158,186,255});
             cache.draw_label(renderer,ph.context_badge,ascii_text(ph.context_badge),

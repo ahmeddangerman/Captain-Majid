@@ -1389,14 +1389,54 @@ inline void trigger_classic_foundation_boss_moment_preview(
         fx_y = tx->y;
     }
 
-    ecs.boss_auras().clear();
-    ecs.point_lights().clear();
-    ecs.particles().clear();
     ecs.transforms().upsert(target_entity, Transform2D{fx_x, fx_y, 1.0f, 1.0f, 0.0f, 20u});
+    if (ecs.particles().size() == 0u) {
+        if (const ParticleEmitterProfile* spark =
+                foundation.boss_event_dispatcher().emitter_profiles().find_by_id("gold_spark_burst")) {
+            ecs.spawn_particle_profile_burst(fx_x, fx_y, *spark, true);
+        }
+    }
 
     (void)foundation.trigger_boss_moment_archetype(
         agy::BossMomentArchetype::overdrive_aura, target_entity);
     ecs.step_presentation(0.06f);
+}
+
+inline void trigger_classic_foundation_goal_showcase_preview(
+    ClassicHostFoundationRuntime& foundation,
+    const MatchRuntimeState& state,
+    const agy::ScriptHookRegistry* script_registry,
+    bool allow_rebirth_fx,
+    bool is_boss_stage = true) {
+    if (!allow_rebirth_fx || foundation.original_rules_locked() || !foundation.is_initialized()) {
+        return;
+    }
+    MatchRuntimeState goal_state = state;
+    goal_state.session.phase = FieldSessionPhase::goal_celebration_pending;
+    if (!goal_state.session.score.has_value()) {
+        goal_state.session.score = MatchScoreContext{1u, 0u, 0u};
+    } else if (goal_state.session.score->left_goals < 99u) {
+        ++goal_state.session.score->left_goals;
+    }
+    MatchStepResult goal_step{};
+    goal_step.state = goal_state;
+    foundation.consume_match_step(
+        goal_state, goal_step, script_registry, true, 0.016f, is_boss_stage);
+    auto env = foundation.ecs().active_environment_lighting();
+    env.ambient_r = std::min(env.ambient_r, 0.68f);
+    env.ambient_g = std::min(env.ambient_g, 0.72f);
+    env.ambient_b = std::min(env.ambient_b, 0.85f);
+    env.ambient_intensity = std::min(env.ambient_intensity, 0.76f);
+    env.chromatic_pulse = std::max(env.chromatic_pulse, 0.85f);
+    env.contrast_boost = std::max(env.contrast_boost, 0.36f);
+    env.flash_alpha = std::min(env.flash_alpha, 0.08f);
+    foundation.ecs().environment_lights().upsert(kEnvironmentEntityId, env);
+    foundation.ecs().trigger_goalpost_celebration(196.0f, SimTeamSide::home, 0.65f, true);
+    if (const ParticleEmitterProfile* fountain =
+            foundation.boss_event_dispatcher().emitter_profiles().find_by_id("goal_fountain_gold")) {
+        foundation.ecs().spawn_particle_profile_burst(208.0f, 118.0f, *fountain, true);
+    }
+    foundation.ecs().step_presentation(0.06f);
 }
 
 inline void clamp_classic_foundation_fx_transforms_to_pitch(
@@ -1479,8 +1519,15 @@ inline bool apply_classic_mod_boss_moment_hook(
     const EntityId target_entity = (field.ball_owner >= 1u && field.ball_owner <= 21u)
         ? (kFieldPlayerEntityBase + static_cast<EntityId>(field.ball_owner))
         : kBallEntityId;
+    const auto prev_env = foundation.ecs().active_environment_lighting();
     if (!agy::apply_boss_moment_outputs(outputs, foundation.ecs(), target_entity, true)) {
         return false;
+    }
+    if (prev_env.chromatic_pulse > 0.0f || prev_env.contrast_boost > 0.0f) {
+        auto env = foundation.ecs().active_environment_lighting();
+        env.chromatic_pulse = std::max(env.chromatic_pulse, prev_env.chromatic_pulse);
+        env.contrast_boost = std::max(env.contrast_boost, prev_env.contrast_boost);
+        foundation.ecs().environment_lights().upsert(kEnvironmentEntityId, env);
     }
     clamp_classic_foundation_fx_transforms_to_pitch(foundation, state, true);
     if (step_once) {
@@ -1770,6 +1817,8 @@ struct ClassicPerfHudView {
     bool active = false;
     bool right_to_left = false;
     bool is_gl33 = false;
+    bool duck_active = false;
+    int bgm_duck_pct = 100;
     std::wstring backend_badge{};
     std::wstring metrics_line{};
     std::wstring context_badge{};
@@ -1847,15 +1896,17 @@ inline ClassicPerfHudView build_classic_perf_hud_view(
     out.active = true;
     out.right_to_left = rtl;
     out.is_gl33 = is_gl33;
+    out.bgm_duck_pct = std::clamp(bgm_duck_pct, 0, 100);
+    out.duck_active = (out.bgm_duck_pct < 98);
     out.backend_badge = is_gl33
         ? std::wstring(classic_cutin_pick(language, L"GL 3.3", L"\u0645\u0633\u0631\u0651\u0639 GL 3.3", L"GL 3.3\u63CF\u753B"))
         : std::wstring(classic_cutin_pick(language, L"SW", L"\u0628\u0631\u0645\u062C\u064A SW", L"\u30BD\u30D5\u30C8SW"));
     out.metrics_line =
         classic_cutin_rtl_num(fps_val, rtl) + L" FPS \u00B7 " + ms_wrapped + L"ms";
-    if (bgm_duck_pct >= 0 && bgm_duck_pct < 98) {
+    if (out.duck_active) {
         out.metrics_line += L" \u00B7 " +
             std::wstring(classic_cutin_pick(language, L"Duck ", L"\u062E\u0641\u0636 ", L"\u30C0\u30C3\u30AF")) +
-            classic_cutin_rtl_num(static_cast<unsigned>(bgm_duck_pct), rtl) + L"%";
+            classic_cutin_rtl_num(static_cast<unsigned>(out.bgm_duck_pct), rtl) + L"%";
     }
     out.context_badge = localized_stadium_weather_label(foundation.ecs().weather_state().kind, language);
     if (!mod_title.empty()) {

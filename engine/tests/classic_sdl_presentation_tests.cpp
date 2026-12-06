@@ -1674,6 +1674,63 @@ void check_sprint4_wave_a_audio_ducking_and_boss_carrier_halo(
     require(m->host_audio.current_bgm_duck_q12()==4096,
             "BGM ducking envelope did not decay cleanly back to 100%");
 }
+
+void check_sprint4_wave_b_chromatic_emitters_and_duck_bar(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+    require(fs::exists(kit_dir/"boss_events.json"),"Missing showcase boss_events.json for Sprint 4 Wave B");
+
+    Options wb_opts=options;
+    wb_opts.difficulty="story";
+    wb_opts.mod_pack=kit_dir;
+    auto m=std::make_unique<Match>();
+    load(*m,wb_opts);
+
+    // 1. Trigger goal showcase emitters ("goal_fountain_gold") + chromatic_pulse + contrast_boost on SW.
+    trigger_classic_foundation_goal_showcase_preview(m->foundation,m->state,nullptr,true,true);
+    require(m->foundation.ecs().particles().size()>=16u,
+            "Sprint 4 Wave B did not spawn showcase goal_fountain_gold particles");
+    const auto env=m->foundation.ecs().active_environment_lighting();
+    require(env.chromatic_pulse>0.4f && env.contrast_boost>0.25f,
+            "Sprint 4 Wave B missing chromatic_pulse or contrast_boost after goal showcase");
+    m->perf_hud_visible=true;
+    m->host_audio.trigger_bgm_duck(45u,2662,8u);
+    for(const auto lang:{ClassicLanguage::english,ClassicLanguage::arabic,ClassicLanguage::japanese}) {
+        m->language=lang;
+        draw(renderer,960,*m,false,{},false);
+        SDL_RenderPresent(renderer);
+        const auto ph_rect=compute_classic_perf_hud_rect(
+            lang==ClassicLanguage::arabic ? 359 : 26,144,575,345,lang==ClassicLanguage::arabic,false);
+        require(any_pixel_color(surface,ph_rect.x,ph_rect.bottom()-7,ph_rect.right(),ph_rect.bottom()-2,gold),
+                "Sprint 4 Wave B Perf HUD micro duck bar did not render in gold");
+        present(renderer,960,*m,false,{},false);
+    }
+
+    // 2. Verify live GL 3.3 Core pass with gravity gold particles + chromatic_pulse + contrast_boost.
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=wb_opts;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        trigger_classic_foundation_goal_showcase_preview(gm->foundation,gm->state,nullptr,true,true);
+        ClassicSdlRenderCache cache{};
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 4 Wave B GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave B2 emitters + chromatic_pulse + contrast_boost active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Wave B2 shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -1758,6 +1815,7 @@ int main(int argc,char** argv) {
         check_sprint3_wave_c_lighting_schedule_zoom_and_swatch_hud(renderer.get(),surface.get(),options);
         check_sprint3_wave_d_camera_director_and_replay_fx_pins(renderer.get(),surface.get(),options);
         check_sprint4_wave_a_audio_ducking_and_boss_carrier_halo(renderer.get(),surface.get(),options);
+        check_sprint4_wave_b_chromatic_emitters_and_duck_bar(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

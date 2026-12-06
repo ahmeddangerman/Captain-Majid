@@ -5405,6 +5405,71 @@ void test_sprint4_wave_a_audio_ducking_and_boss_carrier_halo() {
     rt.shutdown();
 }
 
+void test_sprint4_wave_b_chromatic_emitters_and_duck_bar() {
+    ++g_groups;
+
+    std::filesystem::path kit_dir = std::filesystem::path("examples/rebirth_showcase_kit");
+    if (!std::filesystem::exists(kit_dir / "manifest.json")) {
+        kit_dir = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() /
+            "examples" / "rebirth_showcase_kit";
+    }
+    CHECK(std::filesystem::exists(kit_dir / "boss_events.json"));
+
+    // 1. Showcase particle_emitters + chromatic_pulse + contrast_boost on goal/special preview.
+    captain::ClassicHostFoundationRuntime rt;
+    captain::ClassicFoundationHostConfig cfg{};
+    cfg.original_rules_locked = false;
+    cfg.canvas_width = 640;
+    cfg.canvas_height = 480;
+    CHECK(rt.initialize(cfg));
+    std::string err;
+    CHECK(captain::attach_classic_mod_pack_with_showcase_glsl(rt, kit_dir, err));
+    CHECK(rt.boss_event_dispatcher().emitter_profiles().find_by_id("gold_spark_burst") != nullptr);
+    CHECK(rt.boss_event_dispatcher().emitter_profiles().find_by_id("goal_fountain_gold") != nullptr);
+
+    captain::MatchRuntimeState st{};
+    st.session.current.field.ball_owner = 10u;
+    captain::trigger_classic_foundation_goal_showcase_preview(rt, st, nullptr, true, true);
+    CHECK(rt.ecs().particles().size() >= 16u);
+    const auto env = rt.ecs().active_environment_lighting();
+    CHECK(env.chromatic_pulse > 0.4f && env.contrast_boost > 0.25f);
+
+    // SW backend renders chromatic_pulse + contrast_boost + particles cleanly.
+    auto sw_surf = captain::ClassicRgbaSurface::create(640, 480, captain::ClassicPixelFormat::bgra8888);
+    sw_surf.clear(captain::ClassicRgbaColor{24, 96, 52, 255});
+    captain::ClassicPresentViewport vp{};
+    vp.content_x = 16;
+    vp.content_y = 48;
+    vp.content_width = 560;
+    vp.content_height = 336;
+    vp.logical_width = 256;
+    vp.logical_height = 240;
+    CHECK(rt.render_fx_and_lighting(
+        sw_surf, vp, captain::builtin_classic_shader_preset(captain::ClassicShaderPresetId::crisp_pixel)));
+
+    // 2. Classic Original mode keeps 0 particles & 0 chromatic/contrast effect even if preview invoked.
+    captain::ClassicHostFoundationRuntime orig_rt;
+    captain::ClassicFoundationHostConfig orig_cfg{};
+    orig_cfg.original_rules_locked = true;
+    orig_cfg.canvas_width = 640;
+    orig_cfg.canvas_height = 480;
+    CHECK(orig_rt.initialize(orig_cfg));
+    captain::trigger_classic_foundation_goal_showcase_preview(orig_rt, st, nullptr, false, true);
+    CHECK(orig_rt.ecs().particles().size() == 0u);
+    const auto orig_env = orig_rt.ecs().active_environment_lighting();
+    CHECK(orig_env.chromatic_pulse == 0.0f && orig_env.contrast_boost == 0.0f);
+    orig_rt.shutdown();
+
+    // 3. Perf HUD view exposes duck_active & bgm_duck_pct cleanly for EN/AR/JA micro-bar.
+    const auto ph_duck = captain::build_classic_perf_hud_view(
+        rt, captain::ClassicLanguage::arabic, true, L"Rebirth", 65);
+    CHECK(ph_duck.active && ph_duck.duck_active && ph_duck.bgm_duck_pct == 65);
+    const auto ph_full = captain::build_classic_perf_hud_view(
+        rt, captain::ClassicLanguage::english, true, L"Rebirth", 100);
+    CHECK(ph_full.active && !ph_full.duck_active && ph_full.bgm_duck_pct == 100);
+    rt.shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -5471,6 +5536,7 @@ int main() {
         test_sprint3_wave_c_lighting_schedule_zoom_framing_and_swatch();
         test_sprint3_wave_d_camera_director_and_replay_fx_pins();
         test_sprint4_wave_a_audio_ducking_and_boss_carrier_halo();
+        test_sprint4_wave_b_chromatic_emitters_and_duck_bar();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;
