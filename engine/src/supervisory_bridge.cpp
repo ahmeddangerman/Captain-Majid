@@ -760,7 +760,9 @@ struct SupervisoryBridge::Impl {
     HotReloadWatcher owned_watcher_{};
     HotReloadWatcher* external_watcher_ = nullptr;
     const SimPresentationEventBus* external_event_bus_ = nullptr;
+    const MatchReplayFxRecorder* external_replay_fx_ = nullptr;
     std::array<SimPresentationEvent, kSimEventRingCapacity> trace_scratch_{};
+    std::array<ReplayFxKeyframe, kReplayFxKeyframeCapacity> replay_scratch_{};
 
     HotReloadWatcher* active_watcher() noexcept {
         return external_watcher_ != nullptr ? external_watcher_ : &owned_watcher_;
@@ -941,6 +943,91 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             res += json_escape(sim_presentation_event_kind_name(static_cast<SimPresentationEventKind>(k)));
         }
         res += "]}";
+        return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
+    }
+
+    if (method == "get_replay_fx_keyframes") {
+        for (const auto& kv : params->object_value) {
+            if (kv.first != "since_sequence") {
+                return make_jsonrpc_error(
+                    id_val, kJsonRpcInvalidParams, "Unknown get_replay_fx_keyframes parameter: " + kv.first);
+            }
+        }
+        std::uint32_t since_seq = 0u;
+        bool has_since = false;
+        if (const ClassicJsonValue* since_val = params->find("since_sequence")) {
+            if (since_val->type != ClassicJsonType::null_value) {
+                if (!read_u32_opt(*params, "since_sequence", 0u, 0xFFFFFFFFu, since_seq)) {
+                    return make_jsonrpc_error(
+                        id_val, kJsonRpcInvalidParams, "since_sequence must be an unsigned 32-bit integer");
+                }
+                has_since = true;
+            }
+        }
+
+        std::size_t avail_count = 0u;
+        std::uint64_t total_recorded = 0u;
+        if (external_replay_fx_ != nullptr) {
+            avail_count = external_replay_fx_->copy_keyframes(
+                replay_scratch_.data(), kReplayFxKeyframeCapacity);
+            total_recorded = external_replay_fx_->total_recorded();
+        }
+
+        std::size_t returned_count = 0u;
+        std::string frames_json = "[";
+        for (std::size_t i = 0u; i < avail_count; ++i) {
+            const ReplayFxKeyframe& kf = replay_scratch_[i];
+            if (has_since && kf.step_sequence <= static_cast<std::uint64_t>(since_seq)) {
+                continue;
+            }
+            if (returned_count > 0u) {
+                frames_json.push_back(',');
+            }
+            const std::string_view weather_name =
+                kf.weather_kind_id < 7u
+                    ? stadium_weather_kind_name(static_cast<StadiumWeatherKind>(kf.weather_kind_id))
+                    : std::string_view("clear");
+            const std::string_view boss_name =
+                (kf.boss_archetype_id < 7u)
+                    ? agy::boss_moment_archetype_name(static_cast<agy::BossMomentArchetype>(kf.boss_archetype_id))
+                    : std::string_view("none");
+
+            frames_json += "{";
+            frames_json += "\"step_sequence\":" + std::to_string(kf.step_sequence);
+            frames_json += ",\"period_progress_pct\":" + format_double(kf.period_progress_pct);
+            frames_json += ",\"weather\":" + json_escape(weather_name);
+            frames_json += ",\"boss_archetype\":" + json_escape(boss_name);
+            frames_json += ",\"wind_x\":" + format_double(kf.wind_x);
+            frames_json += ",\"camera_trauma\":" + format_double(kf.camera_trauma);
+            frames_json += ",\"ball_x\":" + format_double(kf.ball_x);
+            frames_json += ",\"ball_y\":" + format_double(kf.ball_y);
+            frames_json += ",\"custom_glsl_active\":" + std::string(kf.custom_glsl_active ? "true" : "false");
+            frames_json += ",\"reasons\":[";
+            bool first_reason = true;
+            auto append_reason = [&](std::uint8_t flag, std::string_view label) {
+                if ((kf.reason_mask & flag) != 0u) {
+                    if (!first_reason) {
+                        frames_json.push_back(',');
+                    }
+                    frames_json += json_escape(label);
+                    first_reason = false;
+                }
+            };
+            append_reason(kReplayFxReasonWeatherChange, "weather_change");
+            append_reason(kReplayFxReasonBossMoment, "boss_moment");
+            append_reason(kReplayFxReasonCustomGlslReload, "custom_glsl_reload");
+            append_reason(kReplayFxReasonMajorSimEvent, "major_sim_event");
+            frames_json += "]}";
+            ++returned_count;
+        }
+        frames_json.push_back(']');
+
+        std::string res = "{";
+        res += "\"since_sequence\":" + std::to_string(since_seq);
+        res += ",\"total_recorded\":" + std::to_string(total_recorded);
+        res += ",\"returned_count\":" + std::to_string(returned_count);
+        res += ",\"keyframes\":" + frames_json;
+        res += "}";
         return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
     }
 
@@ -1456,6 +1543,14 @@ void SupervisoryBridge::set_sim_event_bus(const SimPresentationEventBus* bus) no
 
 const SimPresentationEventBus* SupervisoryBridge::sim_event_bus() const noexcept {
     return impl_->external_event_bus_;
+}
+
+void SupervisoryBridge::set_replay_fx_recorder(const MatchReplayFxRecorder* recorder) noexcept {
+    impl_->external_replay_fx_ = recorder;
+}
+
+const MatchReplayFxRecorder* SupervisoryBridge::replay_fx_recorder() const noexcept {
+    return impl_->external_replay_fx_;
 }
 
 void SupervisoryBridge::update_telemetry(const SupervisoryTelemetrySnapshot& snapshot) {

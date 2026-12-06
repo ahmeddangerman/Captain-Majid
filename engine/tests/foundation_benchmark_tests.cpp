@@ -395,6 +395,7 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
     auto ecs = std::make_unique<PresentationEcsWorld>();
     ecs->set_lighting_schedule(showcase_snap->lighting_schedule, true);
     auto bus = std::make_unique<SimPresentationEventBus>();
+    auto replay_fx = std::make_unique<MatchReplayFxRecorder>();
     auto boss_dispatcher = std::make_unique<agy::BossEventRuleDispatcher>();
     check(boss_dispatcher->set_rules(
               showcase_snap->boss_event_rules.data(), showcase_snap->boss_event_rule_count) == 6u,
@@ -472,8 +473,35 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
         if (ev_cnt > 0u) {
             ecs->apply_sim_presentation_events(bus->last_step_events_data(), ev_cnt, true);
         }
-        (void)boss_dispatcher->evaluate_events(
+        const std::size_t boss_hits = boss_dispatcher->evaluate_events(
             bus->last_step_events_data(), ev_cnt, 0u, *ecs, kBallEntityId, true);
+
+        bool has_major = false;
+        for (std::size_t ei = 0u; ei < ev_cnt; ++ei) {
+            if (is_major_sim_presentation_event(bus->last_step_event_at(ei).kind)) {
+                has_major = true;
+                break;
+            }
+        }
+        ReplayFxObserveInputs fx_in{};
+        fx_in.step_sequence = active->last_sequence;
+        fx_in.period_progress_pct = static_cast<float>(frame % 100u);
+        fx_in.weather_kind_id = static_cast<std::uint8_t>(ecs->weather_state().kind);
+        fx_in.boss_moment_triggered = (boss_hits > 0u);
+        fx_in.boss_archetype_id =
+            (boss_hits > 0u)
+                ? static_cast<std::uint8_t>(boss_dispatcher->telemetry().last_triggered_archetype)
+                : kReplayFxBossArchetypeNone;
+        fx_in.custom_glsl_active = true;
+        fx_in.custom_glsl_revision = 1u;
+        fx_in.has_major_sim_event = has_major;
+        fx_in.wind_x = ecs->weather_state().wind_x;
+        fx_in.camera_trauma = ecs->active_camera_impulse().trauma;
+        if (const auto btx = ecs->transforms().read(kBallEntityId)) {
+            fx_in.ball_x = btx->x;
+            fx_in.ball_y = btx->y;
+        }
+        (void)replay_fx->record_if_triggered(fx_in, true);
 
         RenderCommandList cmds(*scratch);
         populate_render_commands(*ecs, cmds, 256, 240);
@@ -495,8 +523,10 @@ void test_combined_10000_frame_multi_system_stress_and_gpu() {
             std::to_string(steady_allocs));
     }
     ++g_checks;
-    check(boss_dispatcher->triggers_fired() >= 500u,
-        "BossEventRuleDispatcher fires deterministically across 10,000 multi-system frames");
+    check(boss_dispatcher->triggers_fired() >= 500u &&
+          replay_fx->keyframe_count() == kReplayFxKeyframeCapacity &&
+          replay_fx->total_recorded() >= 1000u,
+        "BossEventRuleDispatcher and MatchReplayFxRecorder capture 10,000 combined frames deterministically");
     check(total_commands > 200000u && ecs->budget_metrics().particle_capacity >= kMaxActivePresentationParticles,
         "10,000 multi-system frames emit full render command streams with bounded pre-reserved pools");
 

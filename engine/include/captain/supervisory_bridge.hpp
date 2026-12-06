@@ -262,6 +262,9 @@ public:
     void set_sim_event_bus(const SimPresentationEventBus* bus) noexcept;
     const SimPresentationEventBus* sim_event_bus() const noexcept;
 
+    void set_replay_fx_recorder(const MatchReplayFxRecorder* recorder) noexcept;
+    const MatchReplayFxRecorder* replay_fx_recorder() const noexcept;
+
     void update_telemetry(const SupervisoryTelemetrySnapshot& snapshot);
     SupervisoryCustomShaderStatus custom_shader_status() const;
     void poll();

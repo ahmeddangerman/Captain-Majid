@@ -600,4 +600,109 @@ SimPresentationEventSummary SimPresentationEventBus::summary() const noexcept {
     return out;
 }
 
+bool is_major_sim_presentation_event(SimPresentationEventKind kind) noexcept {
+    switch (kind) {
+        case SimPresentationEventKind::special_shot_launch:
+        case SimPresentationEventKind::goal_scored:
+        case SimPresentationEventKind::keeper_save_or_deflect:
+        case SimPresentationEventKind::halftime_or_fulltime_whistle:
+        case SimPresentationEventKind::pk_shot_launch:
+            return true;
+        case SimPresentationEventKind::ball_kick:
+        case SimPresentationEventKind::tackle_duel_impact:
+        default:
+            return false;
+    }
+}
+
+void MatchReplayFxRecorder::reset() noexcept {
+    ring_.fill(ReplayFxKeyframe{});
+    ring_head_ = 0u;
+    ring_count_ = 0u;
+    total_recorded_ = 0u;
+    initialized_ = false;
+    prev_weather_kind_id_ = 0u;
+    prev_custom_glsl_active_ = false;
+    prev_custom_glsl_revision_ = 0u;
+}
+
+bool MatchReplayFxRecorder::record_if_triggered(
+    const ReplayFxObserveInputs& inputs,
+    bool allow_rebirth_fx) noexcept {
+    if (!allow_rebirth_fx) {
+        return false;
+    }
+
+    std::uint8_t reason = 0u;
+    if (!initialized_) {
+        if (inputs.weather_kind_id != 0u) {
+            reason |= kReplayFxReasonWeatherChange;
+        }
+        if (inputs.custom_glsl_active || inputs.custom_glsl_revision != 0u) {
+            reason |= kReplayFxReasonCustomGlslReload;
+        }
+    } else {
+        if (inputs.weather_kind_id != prev_weather_kind_id_) {
+            reason |= kReplayFxReasonWeatherChange;
+        }
+        if (inputs.custom_glsl_revision != prev_custom_glsl_revision_ ||
+            inputs.custom_glsl_active != prev_custom_glsl_active_) {
+            reason |= kReplayFxReasonCustomGlslReload;
+        }
+    }
+    if (inputs.boss_moment_triggered) {
+        reason |= kReplayFxReasonBossMoment;
+    }
+    if (inputs.has_major_sim_event) {
+        reason |= kReplayFxReasonMajorSimEvent;
+    }
+
+    initialized_ = true;
+    prev_weather_kind_id_ = inputs.weather_kind_id;
+    prev_custom_glsl_active_ = inputs.custom_glsl_active;
+    prev_custom_glsl_revision_ = inputs.custom_glsl_revision;
+
+    if (reason == 0u) {
+        return false;
+    }
+
+    ReplayFxKeyframe kf{};
+    kf.step_sequence = inputs.step_sequence;
+    kf.period_progress_pct = std::clamp(inputs.period_progress_pct, 0.0f, 100.0f);
+    kf.wind_x = std::isfinite(inputs.wind_x) ? inputs.wind_x : 0.0f;
+    kf.camera_trauma = clamp01(std::isfinite(inputs.camera_trauma) ? inputs.camera_trauma : 0.0f);
+    kf.ball_x = std::isfinite(inputs.ball_x) ? inputs.ball_x : 128.0f;
+    kf.ball_y = std::isfinite(inputs.ball_y) ? inputs.ball_y : 120.0f;
+    kf.weather_kind_id = inputs.weather_kind_id;
+    kf.boss_archetype_id =
+        inputs.boss_moment_triggered ? inputs.boss_archetype_id : kReplayFxBossArchetypeNone;
+    kf.reason_mask = reason;
+    kf.custom_glsl_active = inputs.custom_glsl_active;
+
+    const std::size_t write_idx = (ring_head_ + ring_count_) % kReplayFxKeyframeCapacity;
+    ring_[write_idx] = kf;
+    if (ring_count_ < kReplayFxKeyframeCapacity) {
+        ++ring_count_;
+    } else {
+        ring_head_ = (ring_head_ + 1u) % kReplayFxKeyframeCapacity;
+    }
+    ++total_recorded_;
+    return true;
+}
+
+std::size_t MatchReplayFxRecorder::copy_keyframes(
+    ReplayFxKeyframe* out_keyframes,
+    std::size_t max_count) const noexcept {
+    if (!out_keyframes || max_count == 0u || ring_count_ == 0u) {
+        return 0u;
+    }
+    const std::size_t count = std::min(max_count, ring_count_);
+    const std::size_t start_offset = ring_count_ - count;
+    for (std::size_t i = 0u; i < count; ++i) {
+        const std::size_t idx = (ring_head_ + start_offset + i) % kReplayFxKeyframeCapacity;
+        out_keyframes[i] = ring_[idx];
+    }
+    return count;
+}
+
 } // namespace captain

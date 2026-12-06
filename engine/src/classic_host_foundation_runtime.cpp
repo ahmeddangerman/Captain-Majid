@@ -445,6 +445,9 @@ bool parse_classic_foundation_cli_args(
     return parse_classic_foundation_cli_tokens(tokens, inout_config, out_error);
 }
 
+ClassicHostFoundationRuntime::ClassicHostFoundationRuntime()
+    : replay_fx_recorder_(std::make_unique<MatchReplayFxRecorder>()) {}
+
 ClassicHostFoundationRuntime::~ClassicHostFoundationRuntime() {
     shutdown();
 }
@@ -479,6 +482,7 @@ bool ClassicHostFoundationRuntime::initialize(const ClassicFoundationHostConfig&
             *config.supervisory_port, config.original_rules_locked);
         supervisory_->set_hot_reload_watcher(&hot_reload_watcher_);
         supervisory_->set_sim_event_bus(&sim_event_bus_);
+        supervisory_->set_replay_fx_recorder(replay_fx_recorder_.get());
         if (!supervisory_->start()) {
             shutdown();
             return false;
@@ -488,6 +492,14 @@ bool ClassicHostFoundationRuntime::initialize(const ClassicFoundationHostConfig&
     profiler_.reset();
     hot_reload_watcher_.detach();
     sim_event_bus_.reset();
+    if (!replay_fx_recorder_) {
+        replay_fx_recorder_ = std::make_unique<MatchReplayFxRecorder>();
+    } else {
+        replay_fx_recorder_->reset();
+    }
+    last_replay_step_sequence_ = 0u;
+    last_replay_progress_pct_ = 0.0f;
+    custom_glsl_revision_ = 0u;
     boss_event_dispatcher_.load_default_rebirth_rules();
     custom_shader_status_ = SupervisoryCustomShaderStatus{};
     active_mod_snapshot_.reset();
@@ -505,11 +517,18 @@ void ClassicHostFoundationRuntime::shutdown() noexcept {
     if (supervisory_) {
         supervisory_->set_hot_reload_watcher(nullptr);
         supervisory_->set_sim_event_bus(nullptr);
+        supervisory_->set_replay_fx_recorder(nullptr);
         supervisory_->stop();
         supervisory_.reset();
     }
     hot_reload_watcher_.detach();
     sim_event_bus_.reset();
+    if (replay_fx_recorder_) {
+        replay_fx_recorder_->reset();
+    }
+    last_replay_step_sequence_ = 0u;
+    last_replay_progress_pct_ = 0.0f;
+    custom_glsl_revision_ = 0u;
     boss_event_dispatcher_.clear_rules();
     custom_shader_status_ = SupervisoryCustomShaderStatus{};
     active_mod_snapshot_.reset();
@@ -651,6 +670,31 @@ void ClassicHostFoundationRuntime::consume_match_step(
     if (ecs_us > 0) {
         profiler_.add_ecs_us(static_cast<std::uint64_t>(ecs_us));
     }
+
+    const float rem = static_cast<float>(state.session.current.clock.remaining);
+    const float denom = rem > 180.0f ? 210.0f : 180.0f;
+    const float pct = std::clamp(((denom - rem) / denom) * 100.0f, 0.0f, 100.0f);
+    last_replay_step_sequence_ = state.last_sequence;
+    last_replay_progress_pct_ = pct;
+
+    bool has_major = false;
+    for (std::size_t ei = 0u; ei < emitted_sim_events; ++ei) {
+        if (is_major_sim_presentation_event(sim_event_bus_.last_step_event_at(ei).kind)) {
+            has_major = true;
+            break;
+        }
+    }
+    const bool boss_fired = fired_rules > 0u && last_rebirth_fx_allowed_;
+    const std::uint8_t boss_arch =
+        boss_fired
+            ? static_cast<std::uint8_t>(boss_event_dispatcher_.telemetry().last_triggered_archetype)
+            : kReplayFxBossArchetypeNone;
+    record_replay_fx_state(
+        state.last_sequence,
+        pct,
+        boss_fired,
+        boss_arch,
+        has_major);
 }
 
 std::size_t ClassicHostFoundationRuntime::poll_supervisory() {
@@ -696,6 +740,13 @@ std::size_t ClassicHostFoundationRuntime::poll_supervisory() {
                         custom_shader_status_.path = cmd.custom_shader.path;
                         custom_shader_status_.validation_ok = true;
                         custom_shader_status_.last_error.clear();
+                        ++custom_glsl_revision_;
+                        record_replay_fx_state(
+                            last_replay_step_sequence_,
+                            last_replay_progress_pct_,
+                            false,
+                            kReplayFxBossArchetypeNone,
+                            false);
                     } else {
                         ++custom_shader_status_.rollback_count;
                         custom_shader_status_.validation_ok = false;
@@ -715,11 +766,32 @@ std::size_t ClassicHostFoundationRuntime::poll_supervisory() {
                 custom_shader_status_.path.clear();
                 custom_shader_status_.validation_ok = true;
                 custom_shader_status_.last_error.clear();
+                ++custom_glsl_revision_;
+                record_replay_fx_state(
+                    last_replay_step_sequence_,
+                    last_replay_progress_pct_,
+                    false,
+                    kReplayFxBossArchetypeNone,
+                    false);
             }
         } else if (apply_supervisory_command(
-                       cmd, ecs_, backend_.get(), active_shader_, config_.original_rules_locked) &&
-                   cmd.kind == SupervisoryCommandKind::trigger_boss_moment) {
-            active_boss_banner_ = agy::builtin_boss_moment_archetype(cmd.boss_moment.archetype).banner;
+                       cmd, ecs_, backend_.get(), active_shader_, config_.original_rules_locked)) {
+            if (cmd.kind == SupervisoryCommandKind::trigger_boss_moment) {
+                active_boss_banner_ = agy::builtin_boss_moment_archetype(cmd.boss_moment.archetype).banner;
+                record_replay_fx_state(
+                    last_replay_step_sequence_,
+                    last_replay_progress_pct_,
+                    true,
+                    static_cast<std::uint8_t>(cmd.boss_moment.archetype),
+                    false);
+            } else if (cmd.kind == SupervisoryCommandKind::trigger_weather) {
+                record_replay_fx_state(
+                    last_replay_step_sequence_,
+                    last_replay_progress_pct_,
+                    false,
+                    kReplayFxBossArchetypeNone,
+                    false);
+            }
         }
     }
     if (telemetry_dirty || !cmds.empty()) {
@@ -739,6 +811,12 @@ bool ClassicHostFoundationRuntime::trigger_boss_moment_archetype(
         return false;
     }
     active_boss_banner_ = banner;
+    record_replay_fx_state(
+        last_replay_step_sequence_,
+        last_replay_progress_pct_,
+        true,
+        static_cast<std::uint8_t>(archetype),
+        false);
     return true;
 }
 
@@ -748,7 +826,16 @@ bool ClassicHostFoundationRuntime::trigger_weather_effect(
     if (!initialized_ || config_.original_rules_locked) {
         return false;
     }
-    return ecs_.apply_weather_effect(kind, intensity, true);
+    if (!ecs_.apply_weather_effect(kind, intensity, true)) {
+        return false;
+    }
+    record_replay_fx_state(
+        last_replay_step_sequence_,
+        last_replay_progress_pct_,
+        false,
+        kReplayFxBossArchetypeNone,
+        false);
+    return true;
 }
 
 bool ClassicHostFoundationRuntime::render_fx_and_lighting(
@@ -838,6 +925,7 @@ bool ClassicHostFoundationRuntime::apply_mod_snapshot(
                         custom_shader_status_.path = snap->custom_glsl_relative_path;
                         custom_shader_status_.validation_ok = true;
                         custom_shader_status_.last_error.clear();
+                        ++custom_glsl_revision_;
                     } else {
                         ++custom_shader_status_.rollback_count;
                         custom_shader_status_.validation_ok = false;
@@ -873,7 +961,42 @@ bool ClassicHostFoundationRuntime::apply_mod_snapshot(
         ecs_.set_lighting_schedule(LightingSchedule{}, !config_.original_rules_locked);
     }
     active_mod_snapshot_ = snap;
+    if (!config_.original_rules_locked && snap->custom_glsl_source.has_value()) {
+        record_replay_fx_state(
+            last_replay_step_sequence_,
+            last_replay_progress_pct_,
+            false,
+            kReplayFxBossArchetypeNone,
+            false);
+    }
     return true;
+}
+
+void ClassicHostFoundationRuntime::record_replay_fx_state(
+    std::uint64_t step_sequence,
+    float period_progress_pct,
+    bool boss_moment_triggered,
+    std::uint8_t boss_archetype_id,
+    bool has_major_sim_event) noexcept {
+    if (!replay_fx_recorder_ || config_.original_rules_locked) {
+        return;
+    }
+    ReplayFxObserveInputs inputs{};
+    inputs.step_sequence = step_sequence;
+    inputs.period_progress_pct = period_progress_pct;
+    inputs.weather_kind_id = static_cast<std::uint8_t>(ecs_.weather_state().kind);
+    inputs.boss_moment_triggered = boss_moment_triggered;
+    inputs.boss_archetype_id = boss_archetype_id;
+    inputs.custom_glsl_active = custom_shader_status_.active;
+    inputs.custom_glsl_revision = custom_glsl_revision_;
+    inputs.has_major_sim_event = has_major_sim_event;
+    inputs.wind_x = ecs_.weather_state().wind_x;
+    inputs.camera_trauma = ecs_.active_camera_impulse().trauma;
+    if (const auto ball_tx = ecs_.transforms().read(kBallEntityId)) {
+        inputs.ball_x = ball_tx->x;
+        inputs.ball_y = ball_tx->y;
+    }
+    (void)replay_fx_recorder_->record_if_triggered(inputs, !config_.original_rules_locked);
 }
 
 bool ClassicHostFoundationRuntime::attach_mod_pack(

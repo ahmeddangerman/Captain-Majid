@@ -259,6 +259,67 @@ void test_rebirth_runtime_triggers_particles_rings_spotlights_and_shake() {
     rt->shutdown();
 }
 
+void test_match_replay_fx_recorder_ring_triggers_and_original_lock() {
+    auto rec = std::make_unique<MatchReplayFxRecorder>();
+    ReplayFxObserveInputs in{};
+    in.step_sequence = 10u;
+    in.weather_kind_id = 4u; // stadium_snow
+    in.boss_moment_triggered = true;
+    in.boss_archetype_id = 4u;
+    in.wind_x = -12.0f;
+    in.camera_trauma = 0.65f;
+    in.ball_x = 180.0f;
+    in.ball_y = 92.0f;
+    check(!rec->record_if_triggered(in, false) &&
+          rec->keyframe_count() == 0u &&
+          rec->total_recorded() == 0u,
+        "Classic Original lock ensures MatchReplayFxRecorder records 0 keyframes");
+
+    in.boss_moment_triggered = false;
+    in.weather_kind_id = 0u;
+    check(!rec->record_if_triggered(in, true) && rec->keyframe_count() == 0u,
+        "Baseline quiet frame does not spuriously emit a keyframe");
+
+    // Trigger 1: weather change
+    in.step_sequence = 20u;
+    in.weather_kind_id = 6u; // night_championship
+    check(rec->record_if_triggered(in, true), "weather change triggers keyframe");
+
+    // Quiet repeat on same weather -> skipped
+    in.step_sequence = 21u;
+    check(!rec->record_if_triggered(in, true), "unchanged state skips redundant keyframe");
+
+    // Trigger 2: boss moment + custom GLSL reload + major sim event
+    in.step_sequence = 30u;
+    in.period_progress_pct = 45.5f;
+    in.boss_moment_triggered = true;
+    in.boss_archetype_id = 1u;
+    in.custom_glsl_active = true;
+    in.custom_glsl_revision = 1u;
+    in.has_major_sim_event = true;
+    check(rec->record_if_triggered(in, true), "combined triggers record single deterministic keyframe");
+
+    // Push past 128 capacity to verify bounded ring wrap without heap allocs.
+    for (std::uint64_t seq = 40u; seq < 190u; ++seq) {
+        in.step_sequence = seq;
+        in.boss_moment_triggered = true;
+        in.boss_archetype_id = 2u;
+        in.custom_glsl_revision = 1u;
+        in.has_major_sim_event = false;
+        check(rec->record_if_triggered(in, true), "loop boss trigger records cleanly");
+    }
+    check(rec->keyframe_count() == kReplayFxKeyframeCapacity &&
+          rec->total_recorded() == 152u,
+        "MatchReplayFxRecorder wraps cleanly at 128 keyframes");
+
+    auto out = std::make_unique<std::array<ReplayFxKeyframe, kReplayFxKeyframeCapacity>>();
+    const std::size_t copied = rec->copy_keyframes(out->data(), kReplayFxKeyframeCapacity);
+    check(copied == kReplayFxKeyframeCapacity &&
+          (*out)[0].step_sequence == 62u &&
+          (*out)[kReplayFxKeyframeCapacity - 1u].step_sequence == 189u,
+        "copy_keyframes returns oldest-to-newest bounded window");
+}
+
 } // namespace
 
 int main() {
@@ -266,6 +327,7 @@ int main() {
         test_all_seven_event_kinds_coords_velocity_and_immutability();
         test_original_mode_emits_zero_events_and_zero_ecs_mutations();
         test_rebirth_runtime_triggers_particles_rings_spotlights_and_shake();
+        test_match_replay_fx_recorder_ring_triggers_and_original_lock();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

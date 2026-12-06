@@ -65,7 +65,7 @@ bool parse_classic_foundation_cli_args(
 // Boss-Moment Script VM bindings without mutating Classic simulation state.
 class ClassicHostFoundationRuntime {
 public:
-    ClassicHostFoundationRuntime() = default;
+    ClassicHostFoundationRuntime();
     ~ClassicHostFoundationRuntime();
 
     ClassicHostFoundationRuntime(const ClassicHostFoundationRuntime&) = delete;
@@ -162,6 +162,7 @@ public:
     float camera_zoom_bias() const noexcept;
     const ClassicShaderPreset& active_shader() const noexcept { return active_shader_; }
     const SimPresentationEventBus& sim_event_bus() const noexcept { return sim_event_bus_; }
+    const MatchReplayFxRecorder& replay_fx_recorder() const noexcept { return *replay_fx_recorder_; }
     const agy::BossEventRuleDispatcher& boss_event_dispatcher() const noexcept {
         return boss_event_dispatcher_;
     }
@@ -184,12 +185,19 @@ private:
     FrameProfiler profiler_{};
     HotReloadWatcher hot_reload_watcher_{};
     SimPresentationEventBus sim_event_bus_{};
+    std::unique_ptr<MatchReplayFxRecorder> replay_fx_recorder_{};
     agy::BossEventRuleDispatcher boss_event_dispatcher_{};
     SupervisoryCustomShaderStatus custom_shader_status_{};
     std::shared_ptr<const ValidatedModPackSnapshot> active_mod_snapshot_{};
     agy::ScriptHookRegistry hot_reloaded_boss_scripts_{};
     bool has_hot_reloaded_boss_scripts_ = false;
 
+    void record_replay_fx_state(
+        std::uint64_t step_sequence,
+        float period_progress_pct,
+        bool boss_moment_triggered,
+        std::uint8_t boss_archetype_id,
+        bool has_major_sim_event) noexcept;
     bool apply_mod_snapshot(
         const std::shared_ptr<const ValidatedModPackSnapshot>& snap,
         bool affects_rules);
@@ -203,6 +211,9 @@ private:
     std::uint16_t last_match_clock_ = 0u;
     std::uint8_t last_home_goals_ = 0u;
     std::uint8_t last_away_goals_ = 0u;
+    std::uint64_t last_replay_step_sequence_ = 0u;
+    float last_replay_progress_pct_ = 0.0f;
+    std::uint32_t custom_glsl_revision_ = 0u;
 };
 
 } // namespace captain

@@ -15,6 +15,7 @@ inline constexpr std::size_t kSimEventRingCapacity = 64u;
 inline constexpr std::size_t kMaxSimEventsPerStep = 16u;
 inline constexpr std::size_t kSimRecentSummaryCapacity = 8u;
 inline constexpr std::size_t kSimEventKindCount = 7u;
+inline constexpr std::size_t kReplayFxKeyframeCapacity = 128u;
 
 enum class SimPresentationEventKind : std::uint8_t {
     ball_kick = 0u,
@@ -137,6 +138,77 @@ private:
     std::uint64_t total_emitted_ = 0u;
     std::uint64_t last_step_sequence_ = 0u;
     std::array<std::uint64_t, kSimEventKindCount> counts_by_kind_{};
+};
+
+inline constexpr std::uint8_t kReplayFxReasonWeatherChange = 1u << 0u;
+inline constexpr std::uint8_t kReplayFxReasonBossMoment = 1u << 1u;
+inline constexpr std::uint8_t kReplayFxReasonCustomGlslReload = 1u << 2u;
+inline constexpr std::uint8_t kReplayFxReasonMajorSimEvent = 1u << 3u;
+
+inline constexpr std::uint8_t kReplayFxBossArchetypeNone = 0xFFu;
+
+bool is_major_sim_presentation_event(SimPresentationEventKind kind) noexcept;
+
+struct ReplayFxKeyframe {
+    std::uint64_t step_sequence = 0u;
+    float period_progress_pct = 0.0f;
+    float wind_x = 0.0f;
+    float camera_trauma = 0.0f;
+    float ball_x = 128.0f;
+    float ball_y = 120.0f;
+    std::uint8_t weather_kind_id = 0u;
+    std::uint8_t boss_archetype_id = kReplayFxBossArchetypeNone;
+    std::uint8_t reason_mask = 0u;
+    bool custom_glsl_active = false;
+};
+
+struct ReplayFxObserveInputs {
+    std::uint64_t step_sequence = 0u;
+    float period_progress_pct = 0.0f;
+    std::uint8_t weather_kind_id = 0u;
+    bool boss_moment_triggered = false;
+    std::uint8_t boss_archetype_id = kReplayFxBossArchetypeNone;
+    bool custom_glsl_active = false;
+    std::uint32_t custom_glsl_revision = 0u;
+    bool has_major_sim_event = false;
+    float wind_x = 0.0f;
+    float camera_trauma = 0.0f;
+    float ball_x = 128.0f;
+    float ball_y = 120.0f;
+};
+
+// Fixed-capacity (128-slot), heap-allocation-free presentation keyframe recorder
+// for Replay Theater / Creator Studio deterministic scrubbing. Strictly no-op
+// when `allow_rebirth_fx == false` (Classic Original).
+class MatchReplayFxRecorder {
+public:
+    MatchReplayFxRecorder() noexcept = default;
+
+    void reset() noexcept;
+
+    // Evaluates current presentation state against previous recorded baselines;
+    // appends a ReplayFxKeyframe iff allow_rebirth_fx is true and at least one
+    // trigger condition holds (weather change, Boss-Moment trigger, custom GLSL
+    // reload, or major SimPresentationEvent).
+    bool record_if_triggered(
+        const ReplayFxObserveInputs& inputs,
+        bool allow_rebirth_fx) noexcept;
+
+    std::size_t keyframe_count() const noexcept { return ring_count_; }
+    std::uint64_t total_recorded() const noexcept { return total_recorded_; }
+    std::size_t copy_keyframes(
+        ReplayFxKeyframe* out_keyframes,
+        std::size_t max_count) const noexcept;
+
+private:
+    std::array<ReplayFxKeyframe, kReplayFxKeyframeCapacity> ring_{};
+    std::size_t ring_head_ = 0u;
+    std::size_t ring_count_ = 0u;
+    std::uint64_t total_recorded_ = 0u;
+    bool initialized_ = false;
+    std::uint8_t prev_weather_kind_id_ = 0u;
+    bool prev_custom_glsl_active_ = false;
+    std::uint32_t prev_custom_glsl_revision_ = 0u;
 };
 
 } // namespace captain

@@ -431,11 +431,24 @@ void test_runtime_custom_shader_rpc_rollback_and_sim_events_stream() {
           rt.camera_zoom_bias() == 1.0f,
         "host camera getters return strictly neutral 0.0f / 0.0f / 1.0f when Original locked");
 
+    // Verify host replay_fx_recorder() captured the Rebirth goal/boss keyframe, skipped
+    // the locked Original step, and serves get_replay_fx_keyframes cleanly.
+    const std::size_t kf_before_lock = rt.replay_fx_recorder().keyframe_count();
+    check(kf_before_lock >= 1u,
+        "runtime replay_fx_recorder captures Rebirth goal/boss keyframe");
+
     const std::string manifest_resp = rt.supervisory_bridge()->process_json_rpc_line(
         "{\"jsonrpc\":\"2.0\",\"id\":95,\"method\":\"get_foundation_manifest\",\"params\":{}}");
     check(manifest_resp.find("\"max_lighting_keyframes\":8") != std::string::npos &&
           manifest_resp.find("\"max_boss_event_rules\":16") != std::string::npos,
         "runtime wired get_foundation_manifest returns foundation capabilities");
+
+    const std::string replay_resp = rt.supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":96,\"method\":\"get_replay_fx_keyframes\",\"params\":{}}");
+    check(replay_resp.find("\"returned_count\":") != std::string::npos &&
+          replay_resp.find("\"step_sequence\":11") != std::string::npos &&
+          replay_resp.find("\"boss_archetype\":\"floodlight_surge\"") != std::string::npos,
+        "runtime wired get_replay_fx_keyframes serves recorded FX timeline even when Original locked");
     rt.shutdown();
 }
 

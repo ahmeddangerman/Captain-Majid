@@ -640,6 +640,60 @@ void test_get_foundation_manifest_rpc() {
     bridge.stop();
 }
 
+void test_get_replay_fx_keyframes_rpc() {
+    auto rec = std::make_unique<MatchReplayFxRecorder>();
+    ReplayFxObserveInputs k1{};
+    k1.step_sequence = 15u;
+    k1.period_progress_pct = 25.0f;
+    k1.weather_kind_id = static_cast<std::uint8_t>(StadiumWeatherKind::stadium_snow);
+    k1.boss_moment_triggered = true;
+    k1.boss_archetype_id = static_cast<std::uint8_t>(agy::BossMomentArchetype::stadium_snow);
+    k1.wind_x = -12.0f;
+    k1.camera_trauma = 0.70f;
+    k1.ball_x = 192.0f;
+    k1.ball_y = 104.0f;
+    check(rec->record_if_triggered(k1, true), "replay fx k1 recorded");
+
+    ReplayFxObserveInputs k2 = k1;
+    k2.step_sequence = 42u;
+    k2.period_progress_pct = 62.5f;
+    k2.custom_glsl_active = true;
+    k2.custom_glsl_revision = 1u;
+    k2.has_major_sim_event = true;
+    k2.boss_moment_triggered = false;
+    check(rec->record_if_triggered(k2, true), "replay fx k2 recorded");
+
+    SupervisoryBridge bridge(0u, true);
+    check(bridge.start(), "bridge starts for replay fx keyframe query in Original mode");
+    bridge.set_replay_fx_recorder(rec.get());
+
+    const std::string all_kf = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":105,\"method\":\"get_replay_fx_keyframes\",\"params\":{}}");
+    check(all_kf.find("\"total_recorded\":2") != std::string::npos &&
+          all_kf.find("\"returned_count\":2") != std::string::npos &&
+          all_kf.find("\"step_sequence\":15") != std::string::npos &&
+          all_kf.find("\"weather\":\"stadium_snow\"") != std::string::npos &&
+          all_kf.find("\"boss_archetype\":\"stadium_snow\"") != std::string::npos &&
+          all_kf.find("\"custom_glsl_active\":true") != std::string::npos &&
+          all_kf.find("\"custom_glsl_reload\"") != std::string::npos,
+        "get_replay_fx_keyframes returns deterministic scrubbing payload cleanly");
+
+    const std::string filt_kf = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":106,\"method\":\"get_replay_fx_keyframes\",\"params\":{\"since_sequence\":20}}");
+    check(filt_kf.find("\"since_sequence\":20") != std::string::npos &&
+          filt_kf.find("\"returned_count\":1") != std::string::npos &&
+          filt_kf.find("\"step_sequence\":15") == std::string::npos &&
+          filt_kf.find("\"step_sequence\":42") != std::string::npos,
+        "get_replay_fx_keyframes since_sequence filters strictly > since_sequence");
+
+    const std::string bad_kf = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":107,\"method\":\"get_replay_fx_keyframes\",\"params\":{\"bogus\":1}}");
+    check(bad_kf.find("-32602") != std::string::npos,
+        "unknown get_replay_fx_keyframes parameter rejected with -32602");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -650,6 +704,7 @@ int main() {
         test_custom_shader_rpc_and_recent_sim_events_telemetry();
         test_get_event_trace_timeline_and_since_sequence();
         test_get_foundation_manifest_rpc();
+        test_get_replay_fx_keyframes_rpc();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";
