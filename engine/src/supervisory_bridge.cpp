@@ -505,6 +505,8 @@ std::string serialize_hd2d_camera_spec(
     out += ",\"dof_strength\":" + format_double(c.dof_strength);
     out += ",\"horizon_fog_density\":" + format_double(c.horizon_fog_density);
     out += ",\"ground_shadow_strength\":" + format_double(c.ground_shadow_strength);
+    out += ",\"shadow_softness\":" + format_double(c.shadow_softness);
+    out += ",\"ambient_contrast\":" + format_double(c.ambient_contrast);
     out += "}";
     return out;
 }
@@ -1221,7 +1223,9 @@ inline bool hd2d_cameras_differ(
            float_differs(a.dof_focal_distance, b.dof_focal_distance) ||
            float_differs(a.dof_strength, b.dof_strength) ||
            float_differs(a.horizon_fog_density, b.horizon_fog_density) ||
-           float_differs(a.ground_shadow_strength, b.ground_shadow_strength);
+           float_differs(a.ground_shadow_strength, b.ground_shadow_strength) ||
+           float_differs(a.shadow_softness, b.shadow_softness) ||
+           float_differs(a.ambient_contrast, b.ambient_contrast);
 }
 
 bool rules_differ(
@@ -2263,7 +2267,9 @@ std::string handle_set_hd2d_camera_rpc(
             kv.first == "dof_focal_distance" ||
             kv.first == "dof_strength" ||
             kv.first == "horizon_fog_density" ||
-            kv.first == "ground_shadow_strength") {
+            kv.first == "ground_shadow_strength" ||
+            kv.first == "shadow_softness" ||
+            kv.first == "ambient_contrast") {
             has_field = true;
         } else if (kv.first != "dry_run" && kv.first != "morph_frames") {
             return fail_hd2d("Unknown set_hd2d_camera parameter: " + kv.first);
@@ -2307,10 +2313,23 @@ std::string handle_set_hd2d_camera_rpc(
             "ground_shadow_strength",
             kHd2dMinGroundShadowStrength,
             kHd2dMaxGroundShadowStrength,
-            next.ground_shadow_strength)) {
+            next.ground_shadow_strength) ||
+        !read_float_opt(
+            params,
+            "shadow_softness",
+            kHd2dMinShadowSoftness,
+            kHd2dMaxShadowSoftness,
+            next.shadow_softness) ||
+        !read_float_opt(
+            params,
+            "ambient_contrast",
+            kHd2dMinAmbientContrast,
+            kHd2dMaxAmbientContrast,
+            next.ambient_contrast)) {
         return fail_hd2d(
             "Invalid set_hd2d_camera parameters (pitch_tilt_deg in 0..45, fov_deg in 20..75, "
-            "camera_height in 60..400, dof_focal_distance in 50..500, dof_strength/fog/shadow in 0..1)");
+            "camera_height in 60..400, dof_focal_distance in 50..500, dof_strength/fog/shadow/shadow_softness in 0..1, "
+            "ambient_contrast in 0.5..1.5)");
     }
 
     std::uint64_t morph_frames_u64 = 0u;

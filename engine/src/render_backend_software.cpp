@@ -145,12 +145,19 @@ bool draw_base_geometry_command(
 
 void draw_ground_shadow_on_surface(
     ClassicRgbaSurface& surface,
-    const RenderBillboardShadowSpec& shadow) noexcept {
+    const RenderBillboardShadowSpec& shadow,
+    float shadow_softness = 0.0f) noexcept {
     if (shadow.opacity <= 0.001f || surface.empty()) {
         return;
     }
-    const int rx = std::max(1, static_cast<int>(std::ceil(shadow.radius_x)));
-    const int ry = std::max(1, static_cast<int>(std::ceil(shadow.radius_y)));
+    const float soft = std::isfinite(shadow_softness)
+        ? std::max(0.0f, std::min(1.0f, shadow_softness))
+        : 0.0f;
+    const bool use_soft = soft > 0.0001f;
+    const float pad_scale = use_soft ? (1.0f + soft * 0.50f) : 1.0f;
+    const float d2_limit = use_soft ? (1.0f + soft * 1.25f) : 1.0f;
+    const int rx = std::max(1, static_cast<int>(std::ceil(shadow.radius_x * pad_scale)));
+    const int ry = std::max(1, static_cast<int>(std::ceil(shadow.radius_y * pad_scale)));
     const int cx = static_cast<int>(std::round(shadow.ground_x));
     const int cy = static_cast<int>(std::round(shadow.ground_y));
     const float inv_rx = 1.0f / std::max(1.0f, shadow.radius_x);
@@ -171,10 +178,17 @@ void draw_ground_shadow_on_surface(
             }
             const float nx = static_cast<float>(dx) * inv_rx - ny * shadow.tilt_skew;
             const float d2 = nx * nx + ny * ny;
-            if (d2 >= 1.0f) {
+            if (d2 >= d2_limit) {
                 continue;
             }
-            const float alpha_f = (1.0f - d2) * shadow.opacity;
+            float falloff = 1.0f - d2;
+            if (use_soft) {
+                const float hard_w = std::max(0.0f, 1.0f - d2);
+                const float soft_t = std::max(0.0f, std::min(1.0f, 1.0f - d2 / d2_limit));
+                const float soft_w = soft_t * soft_t * (3.0f - 2.0f * soft_t) * (1.0f - 0.15f * soft);
+                falloff = hard_w + (soft_w - hard_w) * soft;
+            }
+            const float alpha_f = falloff * shadow.opacity;
             const std::uint8_t alpha_u8 = clamp_u8(alpha_f * 255.0f);
             if (alpha_u8 > 0u) {
                 surface.blend_pixel(px, py, ClassicRgbaColor{8u, 14u, 10u, alpha_u8});
@@ -674,6 +688,7 @@ void SoftwareRenderBackend::apply_lighting_and_particles(
     float cam_x,
     float cam_y) {
     const bool need_horizon_fog = last_perspective_camera_.horizon_fog_density > 0.0001f;
+    const bool need_hd2d_contrast = std::abs(last_perspective_camera_.ambient_contrast - 1.0f) > 0.0001f;
     const bool need_env_pass =
         std::abs(env.ambient_r - 1.0f) > 0.001f ||
         std::abs(env.ambient_g - 1.0f) > 0.001f ||
@@ -685,6 +700,7 @@ void SoftwareRenderBackend::apply_lighting_and_particles(
         env.chromatic_pulse > 0.001f ||
         env.contrast_boost > 0.001f ||
         need_horizon_fog ||
+        need_hd2d_contrast ||
         light_count > 0u ||
         spot_light_count > 0u;
 
@@ -824,6 +840,15 @@ void SoftwareRenderBackend::apply_lighting_and_particles(
                     b = b * (1.0f - fog_w) + (fog_rgb.b * 255.0f) * fog_w;
                 }
 
+                if (need_hd2d_contrast) {
+                    const float ac = std::max(
+                        kHd2dMinAmbientContrast,
+                        std::min(kHd2dMaxAmbientContrast, last_perspective_camera_.ambient_contrast));
+                    r = (r - 127.5f) * ac + 127.5f;
+                    g = (g - 127.5f) * ac + 127.5f;
+                    b = (b - 127.5f) * ac + 127.5f;
+                }
+
                 surface_.set_pixel(x, y, ClassicRgbaColor{clamp_u8(r), clamp_u8(g), clamp_u8(b), px.a});
             }
         }
@@ -945,7 +970,7 @@ bool SoftwareRenderBackend::execute_base_geometry_sorted_hd2d(
                 out_shadows[out_shadow_count++] = sh;
             }
             if (rasterize_shadows) {
-                draw_ground_shadow_on_surface(surface_, sh);
+                draw_ground_shadow_on_surface(surface_, sh, cam.shadow_softness);
             }
         }
     }

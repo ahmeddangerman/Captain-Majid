@@ -1848,6 +1848,92 @@ void test_sprint16_wave_b_rule_and_zone_hd2d_presets() {
     }
 }
 
+void test_sprint17_wave_a_shadow_softness_and_contrast_rules_zones() {
+    const std::string pack = R"({
+        "schema_version": 1,
+        "hd2d_camera": {
+            "preset": "hd2d_diorama",
+            "shadow_softness": 0.72,
+            "ambient_contrast": 1.24
+        },
+        "rules": [
+            {
+                "id": "s17a_rule",
+                "event_kind": "goal_scored",
+                "archetype": "overdrive_aura",
+                "hd2d_camera": {
+                    "preset": "hd2d_duel_closeup",
+                    "shadow_softness": 0.85,
+                    "ambient_contrast": 1.38
+                }
+            }
+        ],
+        "pitch_zones": [
+            {
+                "id": "s17a_zone",
+                "min_x": 150,
+                "max_x": 250,
+                "min_y": 20,
+                "max_y": 210,
+                "archetype": "stadium_rain",
+                "hd2d_camera": {
+                    "preset": "hd2d_night_rain",
+                    "shadow_softness": 0.90,
+                    "ambient_contrast": 0.82
+                }
+            }
+        ]
+    })";
+    auto rules = std::make_unique<std::array<BossEventRule, kMaxBossEventRules>>();
+    std::size_t rcount = 0u;
+    auto zones = std::make_unique<PitchTriggerZoneTable>();
+    auto scene = std::make_unique<BossEventPackSceneSummary>();
+    std::string err;
+    check(parse_boss_event_rules_json(pack, *rules, rcount, nullptr, nullptr, zones.get(), scene.get(), err) &&
+          rcount == 1u &&
+          zones->count == 1u &&
+          scene->has_hd2d_camera &&
+          std::abs(scene->hd2d_camera.shadow_softness - 0.72f) < 1e-4f &&
+          std::abs(scene->hd2d_camera.ambient_contrast - 1.24f) < 1e-4f &&
+          std::abs((*rules)[0].hd2d_camera.shadow_softness - 0.85f) < 1e-4f &&
+          std::abs((*rules)[0].hd2d_camera.ambient_contrast - 1.38f) < 1e-4f &&
+          std::abs(zones->zones[0].hd2d_camera.shadow_softness - 0.90f) < 1e-4f &&
+          std::abs(zones->zones[0].hd2d_camera.ambient_contrast - 0.82f) < 1e-4f,
+        "Sprint 17 A parses scene/rule/zone shadow_softness and ambient_contrast cleanly");
+
+    auto disp = std::make_unique<BossEventRuleDispatcher>();
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    (void)disp->set_rules(rules->data(), rcount);
+    disp->set_pitch_zones(*zones);
+    ecs->set_hd2d_camera(scene->hd2d_camera, true);
+    const std::string rt_json = serialize_boss_event_pack_json(*disp, *ecs);
+    auto rules2 = std::make_unique<std::array<BossEventRule, kMaxBossEventRules>>();
+    std::size_t rcount2 = 0u;
+    auto zones2 = std::make_unique<PitchTriggerZoneTable>();
+    auto scene2 = std::make_unique<BossEventPackSceneSummary>();
+    std::string rerr;
+    check(parse_boss_event_rules_json(rt_json, *rules2, rcount2, nullptr, nullptr, zones2.get(), scene2.get(), rerr) &&
+          std::abs(scene2->hd2d_camera.shadow_softness - 0.72f) < 1e-4f &&
+          std::abs(scene2->hd2d_camera.ambient_contrast - 1.24f) < 1e-4f &&
+          std::abs((*rules2)[0].hd2d_camera.shadow_softness - 0.85f) < 1e-4f &&
+          std::abs(zones2->zones[0].hd2d_camera.ambient_contrast - 0.82f) < 1e-4f,
+        "Sprint 17 A serialize/parse round-trips shadow_softness and ambient_contrast cleanly");
+
+    const char* bad_packs[] = {
+        "{\"schema_version\":1,\"rules\":[{\"id\":\"r\",\"event_kind\":\"goal_scored\",\"archetype\":\"overdrive_aura\",\"hd2d_camera\":{\"shadow_softness\":1.2}}]}",
+        "{\"schema_version\":1,\"rules\":[{\"id\":\"r\",\"event_kind\":\"goal_scored\",\"archetype\":\"overdrive_aura\",\"hd2d_camera\":{\"ambient_contrast\":0.4}}]}",
+        "{\"schema_version\":1,\"rules\":[],\"pitch_zones\":[{\"id\":\"z\",\"min_x\":0,\"max_x\":50,\"min_y\":0,\"max_y\":50,\"archetype\":\"overdrive_aura\",\"hd2d_camera\":{\"ambient_contrast\":1.6}}]}"
+    };
+    for (const char* bad : bad_packs) {
+        std::string berr;
+        check(!parse_boss_event_rules_json(bad, *rules2, rcount2, nullptr, nullptr, zones2.get(), scene2.get(), berr) &&
+              !berr.empty() &&
+              rcount2 == 1u &&
+              zones2->count == 1u,
+            "Sprint 17 A atomically rejects out-of-range shadow_softness and ambient_contrast");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1873,6 +1959,7 @@ int main() {
         test_sprint15_wave_b_rule_and_zone_hd2d_camera_overrides();
         test_sprint15_wave_c_hd2d_camera_morph_rules_and_zones();
         test_sprint16_wave_b_rule_and_zone_hd2d_presets();
+        test_sprint17_wave_a_shadow_softness_and_contrast_rules_zones();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

@@ -1619,7 +1619,9 @@ inline bool parse_hd2d_camera_object(
             kv.first != "dof_focal_distance" &&
             kv.first != "dof_strength" &&
             kv.first != "horizon_fog_density" &&
-            kv.first != "ground_shadow_strength") {
+            kv.first != "ground_shadow_strength" &&
+            kv.first != "shadow_softness" &&
+            kv.first != "ambient_contrast") {
             out_error = std::string("Unknown field in ") + context + " hd2d_camera: " + kv.first;
             return false;
         }
@@ -1686,7 +1688,9 @@ inline bool parse_hd2d_camera_object(
         !read_scene_float_opt(val, "dof_focal_distance", kHd2dMinDofFocalDistance, kHd2dMaxDofFocalDistance, cam.dof_focal_distance, out_error, context) ||
         !read_scene_float_opt(val, "dof_strength", kHd2dMinDofStrength, kHd2dMaxDofStrength, cam.dof_strength, out_error, context) ||
         !read_scene_float_opt(val, "horizon_fog_density", kHd2dMinHorizonFogDensity, kHd2dMaxHorizonFogDensity, cam.horizon_fog_density, out_error, context) ||
-        !read_scene_float_opt(val, "ground_shadow_strength", kHd2dMinGroundShadowStrength, kHd2dMaxGroundShadowStrength, cam.ground_shadow_strength, out_error, context)) {
+        !read_scene_float_opt(val, "ground_shadow_strength", kHd2dMinGroundShadowStrength, kHd2dMaxGroundShadowStrength, cam.ground_shadow_strength, out_error, context) ||
+        !read_scene_float_opt(val, "shadow_softness", kHd2dMinShadowSoftness, kHd2dMaxShadowSoftness, cam.shadow_softness, out_error, context) ||
+        !read_scene_float_opt(val, "ambient_contrast", kHd2dMinAmbientContrast, kHd2dMaxAmbientContrast, cam.ambient_contrast, out_error, context)) {
         return false;
     }
     if (has_active_flag && !active_flag) {
@@ -1694,6 +1698,8 @@ inline bool parse_hd2d_camera_object(
         cam.dof_strength = 0.0f;
         cam.horizon_fog_density = 0.0f;
         cam.ground_shadow_strength = 0.0f;
+        cam.shadow_softness = 0.0f;
+        cam.ambient_contrast = 1.0f;
     }
     out_cam = cam;
     return true;
@@ -1705,12 +1711,35 @@ inline bool parse_scene_hd2d_camera(
     std::string& out_error) {
     RenderPerspectiveCameraSpec cam{};
     std::uint16_t mf = 0u;
-    if (!parse_hd2d_camera_object(val, cam, out_error, "boss_events.json", &mf)) {
+    Hd2dCameraPresetId nested_preset = Hd2dCameraPresetId::classic_flat;
+    bool has_nested_preset = false;
+    const RenderPerspectiveCameraSpec* base_cam =
+        out_summary.has_hd2d_camera ? &out_summary.hd2d_camera : nullptr;
+    if (!parse_hd2d_camera_object(
+            val,
+            cam,
+            out_error,
+            "boss_events.json",
+            &mf,
+            nullptr,
+            &nested_preset,
+            &has_nested_preset,
+            base_cam)) {
         return false;
     }
     out_summary.has_hd2d_camera = true;
     out_summary.hd2d_camera = cam;
     out_summary.hd2d_camera_morph_frames = static_cast<std::uint32_t>(mf);
+    if (has_nested_preset) {
+        out_summary.has_hd2d_camera_preset = true;
+        Hd2dCameraPresetId resolved = Hd2dCameraPresetId::classic_flat;
+        if (infer_hd2d_camera_preset(cam, resolved)) {
+            out_summary.hd2d_camera_preset = resolved;
+            out_summary.hd2d_camera_preset_custom = false;
+        } else {
+            out_summary.hd2d_camera_preset_custom = true;
+        }
+    }
     return true;
 }
 
@@ -3073,7 +3102,9 @@ inline void append_hd2d_camera_json(
         ",\"dof_focal_distance\":" + format_boss_pack_float(hc.dof_focal_distance) +
         ",\"dof_strength\":" + format_boss_pack_float(hc.dof_strength) +
         ",\"horizon_fog_density\":" + format_boss_pack_float(hc.horizon_fog_density) +
-        ",\"ground_shadow_strength\":" + format_boss_pack_float(hc.ground_shadow_strength) + "}";
+        ",\"ground_shadow_strength\":" + format_boss_pack_float(hc.ground_shadow_strength) +
+        ",\"shadow_softness\":" + format_boss_pack_float(hc.shadow_softness) +
+        ",\"ambient_contrast\":" + format_boss_pack_float(hc.ambient_contrast) + "}";
 }
 
 inline void append_morph_summary_json(

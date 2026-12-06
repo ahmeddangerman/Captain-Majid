@@ -4993,6 +4993,118 @@ void test_sprint16_wave_c_hd2d_replay_keyframes_rpc_and_lockout() {
     bridge.stop();
 }
 
+void test_sprint17_wave_a_shadow_softness_and_contrast_rpc() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    check(backend->initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "Sprint 17 A SW backend initializes cleanly");
+    ClassicShaderPreset shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+    auto disp = std::make_unique<agy::BossEventRuleDispatcher>();
+    auto st = std::make_unique<MatchRuntimeState>();
+    FrameScratchArena scratch(64u * 1024u);
+    MatchPersistentArena persistent(64u * 1024u);
+
+    SupervisoryBridge bridge(static_cast<std::uint16_t>(0u), false);
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(disp.get());
+    auto sync_tel = [&](bool locked) {
+        bridge.update_telemetry(make_supervisory_telemetry_snapshot(
+            *st, scratch, persistent, *ecs, backend.get(), shader, 60.0, locked));
+    };
+    sync_tel(false);
+
+    // 1. Out-of-range shadow_softness / ambient_contrast rejected with -32602 atomically.
+    for (const char* bad_rpc : {
+             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"set_hd2d_camera\",\"params\":{\"shadow_softness\":1.25}}",
+             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"set_hd2d_camera\",\"params\":{\"ambient_contrast\":0.45}}",
+             "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"set_hd2d_camera\",\"params\":{\"ambient_contrast\":1.60}}"}) {
+        const ClassicJsonParseResult p_bad = parse_classic_json(bridge.process_json_rpc_line(bad_rpc));
+        check(p_bad.ok &&
+              p_bad.root.find("error")->find("code")->int_value == kJsonRpcInvalidParams &&
+              bridge.drain_commands().empty(),
+            "Sprint 17 A set_hd2d_camera rejects out-of-range shadow_softness/ambient_contrast with -32602");
+    }
+
+    // 2. dry_run: true returns parsed look-dev payload without mutating ECS.
+    const ClassicJsonParseResult p_dry = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"set_hd2d_camera\","
+        "\"params\":{\"preset\":\"hd2d_diorama\",\"shadow_softness\":0.85,\"ambient_contrast\":1.30,\"dry_run\":true}}"));
+    const ClassicJsonValue* dry_cam = (p_dry.ok && p_dry.root.find("result") != nullptr)
+        ? p_dry.root.find("result")->find("hd2d_camera")
+        : nullptr;
+    check(dry_cam != nullptr &&
+          p_dry.root.find("result")->find("dry_run")->bool_value == true &&
+          std::abs(dry_cam->find("shadow_softness")->number_value - 0.85) < 0.01 &&
+          std::abs(dry_cam->find("ambient_contrast")->number_value - 1.30) < 0.01 &&
+          bridge.drain_commands().empty() &&
+          ecs->hd2d_camera_preset() == Hd2dCameraPresetId::classic_flat,
+        "Sprint 17 A set_hd2d_camera dry_run validates shadow_softness/ambient_contrast without mutation");
+
+    // 3. Apply live set_hd2d_camera -> verify export/diff roundtrip -> import_fx_scene_json.
+    const ClassicJsonParseResult p_ok = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"set_hd2d_camera\","
+        "\"params\":{\"preset\":\"hd2d_diorama\",\"shadow_softness\":0.85,\"ambient_contrast\":1.30,\"morph_frames\":6}}"));
+    check(p_ok.ok && p_ok.root.find("result")->find("accepted")->bool_value == true,
+        "Sprint 17 A valid set_hd2d_camera queued");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "Sprint 17 A command applies cleanly");
+    }
+    for (int f = 0; f < 6; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    sync_tel(false);
+
+    const ClassicJsonParseResult p_exp = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"export_fx_scene_json\",\"params\":{}}"));
+    const ClassicJsonValue* exp_res = (p_exp.ok && p_exp.root.find("result") != nullptr)
+        ? p_exp.root.find("result")
+        : nullptr;
+    const ClassicJsonParseResult p_scene = (exp_res != nullptr && exp_res->find("json") != nullptr)
+        ? parse_classic_json(exp_res->find("json")->string_value)
+        : ClassicJsonParseResult{};
+    const ClassicJsonValue* sc_cam = (p_scene.ok) ? p_scene.root.find("hd2d_camera") : nullptr;
+    check(sc_cam != nullptr &&
+          std::abs(sc_cam->find("shadow_softness")->number_value - 0.85) < 0.01 &&
+          std::abs(sc_cam->find("ambient_contrast")->number_value - 1.30) < 0.01,
+        "Sprint 17 A export_fx_scene_json persists shadow_softness and ambient_contrast");
+
+    const std::string esc_scene = (exp_res != nullptr && exp_res->find("json") != nullptr)
+        ? agy::detail::escape_boss_pack_json_string(exp_res->find("json")->string_value)
+        : std::string{};
+    const ClassicJsonParseResult p_diff = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":" + esc_scene + "}}"));
+    check(p_diff.ok &&
+          p_diff.root.find("result") != nullptr &&
+          p_diff.root.find("result")->find("digest_match")->bool_value == true &&
+          p_diff.root.find("result")->find("hd2d_camera_changed")->bool_value == false,
+        "Sprint 17 A diff_fx_scene matches exported shadow_softness and ambient_contrast");
+
+    // 4. import_fx_scene_json with tweaked ambient_contrast -> updates ECS, then Classic lockout (-32001).
+    const ClassicJsonParseResult p_imp = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":"
+        "\"{\\\"schema_version\\\":1,\\\"rules\\\":[],\\\"hd2d_camera\\\":{\\\"preset\\\":\\\"hd2d_night_rain\\\",\\\"shadow_softness\\\":0.92,\\\"ambient_contrast\\\":0.78}}\"}}"));
+    check(p_imp.ok &&
+          p_imp.root.find("result") != nullptr &&
+          p_imp.root.find("result")->find("accepted")->bool_value == true,
+        "Sprint 17 A import_fx_scene_json accepts nested shadow_softness/ambient_contrast");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "Sprint 17 A import command applies");
+    }
+    check(std::abs(ecs->hd2d_camera().shadow_softness - 0.92f) < 1e-3f &&
+          std::abs(ecs->hd2d_camera().ambient_contrast - 0.78f) < 1e-3f,
+        "Sprint 17 A import updates ECS shadow_softness and ambient_contrast accurately");
+
+    bridge.set_original_rules_locked(true);
+    const ClassicJsonParseResult p_lock = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"set_hd2d_camera\",\"params\":{\"shadow_softness\":0.5,\"ambient_contrast\":1.2}}"));
+    check(p_lock.ok && p_lock.root.find("error")->find("code")->int_value == kJsonRpcOriginalLockedOut,
+        "Sprint 17 A Classic Original locks out set_hd2d_camera with -32001");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -5042,6 +5154,7 @@ int main() {
         test_sprint16_wave_a_preset_persistence_and_atomic_rollback();
         test_sprint16_wave_b_zone_presets_shadow_count_and_diff();
         test_sprint16_wave_c_hd2d_replay_keyframes_rpc_and_lockout();
+        test_sprint17_wave_a_shadow_softness_and_contrast_rpc();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

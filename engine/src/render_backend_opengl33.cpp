@@ -310,8 +310,13 @@ std::string emit_hd2d_ground_shadow_shader_chunk() {
         "        vec2 delta = (uv - uHd2dShadows[i].xy) / rad;\n"
         "        delta.x -= delta.y * 0.22;\n"
         "        float d2 = dot(delta, delta);\n"
-        "        if (d2 < 1.0) {\n"
-        "            float w = (1.0 - d2) * clamp(uHd2dShadowOpacities[i], 0.0, 0.85);\n"
+        "        float soft = clamp(uHd2dShadowSoftness, 0.0, 1.0);\n"
+        "        float d2Limit = 1.0 + soft * 1.25;\n"
+        "        if (d2 < d2Limit) {\n"
+        "            float hardW = max(0.0, 1.0 - d2);\n"
+        "            float softT = clamp(1.0 - d2 / d2Limit, 0.0, 1.0);\n"
+        "            float softW = softT * softT * (3.0 - 2.0 * softT) * (1.0 - 0.15 * soft);\n"
+        "            float w = mix(hardW, softW, soft) * clamp(uHd2dShadowOpacities[i], 0.0, 0.85);\n"
         "            occ = max(occ, w);\n"
         "        }\n"
         "    }\n"
@@ -336,7 +341,9 @@ std::string emit_hd2d_postprocess_fragment_shader(const ClassicShaderPreset& pre
             "uniform float uHd2dDofStrength = 0.0;\n"
             "uniform float uHd2dHorizonFogDensity = 0.0;\n"
             "uniform vec3 uHd2dHorizonFogColor = vec3(0.76, 0.84, 0.94);\n"
-            "uniform float uHd2dGroundShadowStrength = 0.0;\n\n" +
+            "uniform float uHd2dGroundShadowStrength = 0.0;\n"
+            "uniform float uHd2dShadowSoftness = 0.0;\n"
+            "uniform float uHd2dAmbientContrast = 1.0;\n\n" +
                 emit_hd2d_ground_shadow_shader_chunk());
     }
     const std::size_t pos_sc = src.find(src_coord_line);
@@ -387,6 +394,10 @@ std::string emit_hd2d_postprocess_fragment_shader(const ClassicShaderPreset& pre
             "    if (uHd2dHorizonFogDensity > 0.0001) {\n"
             "        float fogWeight = smoothstep(0.25, 1.0, uv.y) * clamp(uHd2dHorizonFogDensity, 0.0, 1.0) * 0.55;\n"
             "        col = mix(col, clamp(uHd2dHorizonFogColor, 0.0, 1.0), fogWeight);\n"
+            "    }\n"
+            "    if (abs(uHd2dAmbientContrast - 1.0) > 0.0001) {\n"
+            "        float ac = clamp(uHd2dAmbientContrast, 0.5, 1.5);\n"
+            "        col = clamp((col - vec3(0.5)) * ac + vec3(0.5), 0.0, 1.0);\n"
             "    }\n");
     }
     return src;
@@ -1263,6 +1274,8 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
         }
     }
     set_opt_f("uHd2dGroundShadowStrength", perspective_cam.ground_shadow_strength);
+    set_opt_f("uHd2dShadowSoftness", perspective_cam.shadow_softness);
+    set_opt_f("uHd2dAmbientContrast", perspective_cam.ambient_contrast);
     if (gl_.glGetUniformLocation && gl_.glUniform1i) {
         const int shadow_cnt_loc = gl_.glGetUniformLocation(active_post_prog, "uHd2dShadowCount");
         if (shadow_cnt_loc >= 0) {

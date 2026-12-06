@@ -1261,6 +1261,60 @@ void test_sprint16_wave_d_sprint14_to_16_pod_abi_and_morph_lockout() {
         "Sprint 16 D Classic Original (!allow_rebirth_fx) locks out HD-2D preset, morph, and shadows");
 }
 
+void test_sprint17_wave_a_shadow_softness_and_ambient_contrast() {
+    static_assert(std::is_trivially_copyable<RenderPerspectiveCameraSpec>::value &&
+                      sizeof(RenderPerspectiveCameraSpec) <= 48u,
+        "RenderPerspectiveCameraSpec remains <= 48B POD with shadow_softness & ambient_contrast");
+
+    const RenderPerspectiveCameraSpec flat = make_hd2d_camera_preset(Hd2dCameraPresetId::classic_flat);
+    const RenderPerspectiveCameraSpec diorama = make_hd2d_camera_preset(Hd2dCameraPresetId::hd2d_diorama);
+    check(!is_hd2d_camera_active(flat) &&
+          flat.shadow_softness == 0.0f &&
+          flat.ambient_contrast == 1.0f &&
+          is_hd2d_camera_active(diorama) &&
+          std::abs(diorama.shadow_softness - 0.35f) < 1e-4f &&
+          std::abs(diorama.ambient_contrast - 1.08f) < 1e-4f,
+        "Sprint 17 A presets preserve 2D identity on classic_flat and set look-dev defaults on HD-2D presets");
+
+    RenderPerspectiveCameraSpec contrast_only{};
+    contrast_only.ambient_contrast = 1.25f;
+    RenderPerspectiveCameraSpec soft_only{};
+    soft_only.shadow_softness = 0.60f;
+    check(is_hd2d_camera_active(contrast_only) && is_hd2d_camera_active(soft_only),
+        "Sprint 17 A non-neutral shadow_softness or ambient_contrast activates HD-2D spec");
+
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    RenderPerspectiveCameraSpec target = diorama;
+    target.shadow_softness = 0.90f;
+    target.ambient_contrast = 1.32f;
+    ecs->set_hd2d_camera(target, true, 12u);
+    for (int f = 0; f < 6; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    check(ecs->hd2d_camera_morph_summary().active &&
+          ecs->hd2d_camera().shadow_softness > 0.1f &&
+          ecs->hd2d_camera().shadow_softness < 0.85f &&
+          ecs->hd2d_camera().ambient_contrast > 1.05f &&
+          ecs->hd2d_camera().ambient_contrast < 1.28f,
+        "Sprint 17 A Hd2dCameraMorphState smoothstep-interpolates shadow_softness and ambient_contrast");
+
+    for (int f = 0; f < 6; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    check(!ecs->hd2d_camera_morph_summary().active &&
+          std::abs(ecs->hd2d_camera().shadow_softness - 0.90f) < 1e-4f &&
+          std::abs(ecs->hd2d_camera().ambient_contrast - 1.32f) < 1e-4f &&
+          ecs->hd2d_camera_preset_is_custom(),
+        "Sprint 17 A settles target shadow_softness/ambient_contrast and marks custom preset");
+
+    MatchRuntimeState st{};
+    ecs->sync_from_simulation(st, {}, 1.0f / 60.0f, false);
+    check(ecs->hd2d_camera().shadow_softness == 0.0f &&
+          ecs->hd2d_camera().ambient_contrast == 1.0f &&
+          !is_hd2d_camera_active(ecs->hd2d_camera()),
+        "Sprint 17 A Classic Original lockout resets shadow_softness=0 and ambient_contrast=1");
+}
+
 } // namespace
 
 int main() {
@@ -1285,6 +1339,7 @@ int main() {
         test_sprint16_wave_a_hd2d_preset_persistence_and_lockout();
         test_sprint16_wave_b_shadow_count_diagnostic_and_lockout();
         test_sprint16_wave_d_sprint14_to_16_pod_abi_and_morph_lockout();
+        test_sprint17_wave_a_shadow_softness_and_ambient_contrast();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

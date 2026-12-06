@@ -1040,13 +1040,13 @@ RenderPerspectiveCameraSpec make_hd2d_camera_preset(Hd2dCameraPresetId id) noexc
         case Hd2dCameraPresetId::classic_flat:
             return RenderPerspectiveCameraSpec{};
         case Hd2dCameraPresetId::hd2d_diorama:
-            return RenderPerspectiveCameraSpec{28.0f, 38.0f, 220.0f, 185.0f, 0.72f, 0.25f, 0.45f};
+            return RenderPerspectiveCameraSpec{28.0f, 38.0f, 220.0f, 185.0f, 0.72f, 0.25f, 0.45f, 0.35f, 1.08f};
         case Hd2dCameraPresetId::hd2d_broadcast:
-            return RenderPerspectiveCameraSpec{18.0f, 45.0f, 260.0f, 220.0f, 0.35f, 0.30f, 0.35f};
+            return RenderPerspectiveCameraSpec{18.0f, 45.0f, 260.0f, 220.0f, 0.35f, 0.30f, 0.35f, 0.25f, 1.04f};
         case Hd2dCameraPresetId::hd2d_duel_closeup:
-            return RenderPerspectiveCameraSpec{34.0f, 32.0f, 145.0f, 150.0f, 0.85f, 0.18f, 0.65f};
+            return RenderPerspectiveCameraSpec{34.0f, 32.0f, 145.0f, 150.0f, 0.85f, 0.18f, 0.65f, 0.50f, 1.15f};
         case Hd2dCameraPresetId::hd2d_night_rain:
-            return RenderPerspectiveCameraSpec{24.0f, 40.0f, 210.0f, 190.0f, 0.58f, 0.78f, 0.60f};
+            return RenderPerspectiveCameraSpec{24.0f, 40.0f, 210.0f, 190.0f, 0.58f, 0.78f, 0.60f, 0.60f, 1.12f};
     }
     return RenderPerspectiveCameraSpec{};
 }
@@ -1076,7 +1076,9 @@ bool infer_hd2d_camera_preset(
             eq_f(clean.dof_focal_distance, p.dof_focal_distance) &&
             eq_f(clean.dof_strength, p.dof_strength) &&
             eq_f(clean.horizon_fog_density, p.horizon_fog_density) &&
-            eq_f(clean.ground_shadow_strength, p.ground_shadow_strength)) {
+            eq_f(clean.ground_shadow_strength, p.ground_shadow_strength) &&
+            eq_f(clean.shadow_softness, p.shadow_softness) &&
+            eq_f(clean.ambient_contrast, p.ambient_contrast)) {
             out_id = id;
             return true;
         }
@@ -2585,6 +2587,12 @@ void PresentationEcsWorld::step_presentation(float dt_sec) {
             cur.ground_shadow_strength = lerp_cam(
                 hd2d_camera_morph_.start_camera.ground_shadow_strength,
                 hd2d_camera_morph_.target_camera.ground_shadow_strength);
+            cur.shadow_softness = lerp_cam(
+                hd2d_camera_morph_.start_camera.shadow_softness,
+                hd2d_camera_morph_.target_camera.shadow_softness);
+            cur.ambient_contrast = lerp_cam(
+                hd2d_camera_morph_.start_camera.ambient_contrast,
+                hd2d_camera_morph_.target_camera.ambient_contrast);
             hd2d_camera_ = sanitize_render_perspective_camera(cur);
         }
     }
@@ -3385,6 +3393,8 @@ std::uint64_t compute_fx_scene_digest_from_fields(
         fnv1a_q1000(h, hd2d_camera.dof_strength);
         fnv1a_q1000(h, hd2d_camera.horizon_fog_density);
         fnv1a_q1000(h, hd2d_camera.ground_shadow_strength);
+        fnv1a_q1000(h, hd2d_camera.shadow_softness);
+        fnv1a_q1000(h, hd2d_camera.ambient_contrast);
     }
     return h;
 }
@@ -3634,25 +3644,25 @@ PresentationEcsEntitySummary PresentationEcsWorld::entity_summary(
         }
     }
     s.particle_occupancy_pct = std::clamp(
-        (static_cast<double>(s.particle_count) * 100.0) / static_cast<double>(kMaxActivePresentationParticles),
-        0.0,
-        100.0);
+        (static_cast<float>(s.particle_count) * 100.0f) / static_cast<float>(kMaxActivePresentationParticles),
+        0.0f,
+        100.0f);
     s.shockwave_occupancy_pct = std::clamp(
-        (static_cast<double>(s.shockwave_ring_count) * 100.0) / static_cast<double>(kMaxActiveShockwaveRings),
-        0.0,
-        100.0);
+        (static_cast<float>(s.shockwave_ring_count) * 100.0f) / static_cast<float>(kMaxActiveShockwaveRings),
+        0.0f,
+        100.0f);
     s.aura_occupancy_pct = std::clamp(
-        (static_cast<double>(s.active_auras) * 100.0) / static_cast<double>(kMaxActiveBossMomentAuras),
-        0.0,
-        100.0);
+        (static_cast<float>(s.active_auras) * 100.0f) / static_cast<float>(kMaxActiveBossMomentAuras),
+        0.0f,
+        100.0f);
     s.point_light_occupancy_pct = std::clamp(
-        (static_cast<double>(s.active_point_lights) * 100.0) / 16.0,
-        0.0,
-        100.0);
+        (static_cast<float>(s.active_point_lights) * 100.0f) / 16.0f,
+        0.0f,
+        100.0f);
     s.spot_light_occupancy_pct = std::clamp(
-        (static_cast<double>(s.active_spot_lights) * 100.0) / 8.0,
-        0.0,
-        100.0);
+        (static_cast<float>(s.active_spot_lights) * 100.0f) / 8.0f,
+        0.0f,
+        100.0f);
     s.render_layers = render_layers_;
     s.shader_tuning = shader_tuning_;
     s.shader_morph = shader_morph_summary();

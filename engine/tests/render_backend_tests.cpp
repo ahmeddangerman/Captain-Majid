@@ -1434,6 +1434,8 @@ void test_real_hardware_gpu_opengl33_if_available() {
                 RenderPerspectiveCameraSpec cam = make_hd2d_camera_preset(Hd2dCameraPresetId::hd2d_diorama);
                 cam.dof_strength = 0.0f;
                 cam.ground_shadow_strength = 0.0f;
+                cam.shadow_softness = 0.0f;
+                cam.ambient_contrast = 1.0f;
                 cam.horizon_fog_density = fog_density;
 
                 scratch.begin_frame();
@@ -1526,6 +1528,55 @@ void test_real_hardware_gpu_opengl33_if_available() {
             check(gpu.execute(cmds_flat_restore) && gpu.last_gl_error() == 0u && gpu.last_hd2d_shadow_count() == 0u,
                 "real GPU restores flat 2D pass with 0 HD-2D shadows cleanly");
             scratch.end_frame();
+
+            // Sprint 17 Wave A: Live GL 3.3 Core uHd2dShadowSoftness + uHd2dAmbientContrast + 2D bypass.
+            {
+                auto run_gpu_shadow = [&](float softness) -> std::pair<ClassicRgbaColor, ClassicRgbaColor> {
+                    RenderPerspectiveCameraSpec cam{};
+                    cam.ground_shadow_strength = 0.90f;
+                    cam.shadow_softness = softness;
+                    scratch.begin_frame();
+                    RenderCommandList cs(scratch);
+                    cs.push_clear(ClassicRgbaColor{90u, 150u, 90u, 255u});
+                    cs.push_perspective_camera(cam);
+                    cs.push_sprite_quad(RenderSpriteQuadPayload{
+                        32.0f, 88.0f, 16.0f, 16.0f, 8.0f, 8.0f, 3u,
+                        ClassicRgbaColor{240u, 240u, 240u, 255u}, 0u, false, false}, 2u);
+                    check(gpu.execute(cs) && gpu.last_gl_error() == 0u && gpu.present_surface() != nullptr,
+                        "real GPU renders Sprint 17 A shadow softness pass");
+                    const ClassicRgbaColor center = gpu.present_surface()->get_pixel(32, 97);
+                    const ClassicRgbaColor penumbra = gpu.present_surface()->get_pixel(32, 100);
+                    scratch.end_frame();
+                    return {center, penumbra};
+                };
+                const auto [c_hard, p_hard] = run_gpu_shadow(0.0f);
+                const auto [c_soft, p_soft] = run_gpu_shadow(1.0f);
+                check(p_soft.g < p_hard.g && c_soft.g >= c_hard.g,
+                    "real GPU widens feathered outer penumbra and softens shadow core with uHd2dShadowSoftness");
+
+                auto run_gpu_contrast = [&](float contrast, bool push_cam) -> ClassicRgbaColor {
+                    RenderPerspectiveCameraSpec cam{};
+                    cam.ambient_contrast = contrast;
+                    scratch.begin_frame();
+                    RenderCommandList cc(scratch);
+                    cc.push_clear(ClassicRgbaColor{180u, 180u, 180u, 255u});
+                    if (push_cam) {
+                        cc.push_perspective_camera(cam);
+                    }
+                    check(gpu.execute(cc) && gpu.last_gl_error() == 0u && gpu.present_surface() != nullptr,
+                        "real GPU renders Sprint 17 A ambient contrast pass");
+                    const ClassicRgbaColor px = gpu.present_surface()->get_pixel(64, 64);
+                    scratch.end_frame();
+                    return px;
+                };
+                const ClassicRgbaColor px_c_flat = run_gpu_contrast(1.0f, false);
+                const ClassicRgbaColor px_c_neutral = run_gpu_contrast(1.0f, true);
+                const ClassicRgbaColor px_c_hi = run_gpu_contrast(1.35f, true);
+                const ClassicRgbaColor px_c_lo = run_gpu_contrast(0.65f, true);
+                check(px_c_neutral.r == px_c_flat.r && px_c_neutral.g == px_c_flat.g &&
+                      px_c_hi.r > px_c_neutral.r && px_c_lo.r < px_c_neutral.r,
+                    "real GPU applies uHd2dAmbientContrast and preserves bit-exact 2D neutral contrast");
+            }
         }
 
         std::cout << "[GPU_GL33_PASS] " << gpu.capabilities().diagnostic << "\n";
@@ -2010,6 +2061,8 @@ void test_sprint16_wave_c_horizon_fog_ambient_rig_tint() {
         RenderPerspectiveCameraSpec cam = make_hd2d_camera_preset(Hd2dCameraPresetId::hd2d_diorama);
         cam.dof_strength = 0.0f;
         cam.ground_shadow_strength = 0.0f;
+        cam.shadow_softness = 0.0f;
+        cam.ambient_contrast = 1.0f;
         cam.horizon_fog_density = fog_density;
 
         scratch.begin_frame();
@@ -2110,6 +2163,65 @@ void test_sprint16_wave_d_sw_gl33_determinism_regression() {
     run_twice(true);
 }
 
+void test_sprint17_wave_a_shadow_softness_and_ambient_contrast() {
+    auto sw = std::make_unique<SoftwareRenderBackend>();
+    auto gl_fallback = std::make_unique<OpenGl33RenderBackend>();
+    check(sw->initialize(128, 128, ClassicPixelFormat::rgba8888) &&
+          gl_fallback->initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "Sprint 17 A SW and GL33 fallback backends initialize cleanly");
+
+    FrameScratchArena scratch(64u * 1024u);
+    for (IRenderBackend* be : {static_cast<IRenderBackend*>(sw.get()), static_cast<IRenderBackend*>(gl_fallback.get())}) {
+        auto eval_shadow = [&](float softness) -> std::pair<ClassicRgbaColor, ClassicRgbaColor> {
+            RenderPerspectiveCameraSpec cam{};
+            cam.ground_shadow_strength = 0.90f;
+            cam.shadow_softness = softness;
+            scratch.begin_frame();
+            RenderCommandList c(scratch);
+            c.push_clear(ClassicRgbaColor{90u, 150u, 90u, 255u});
+            c.push_perspective_camera(cam);
+            c.push_sprite_quad(RenderSpriteQuadPayload{
+                32.0f, 88.0f, 16.0f, 16.0f, 8.0f, 8.0f, 3u,
+                ClassicRgbaColor{240u, 240u, 240u, 255u}, 0u, false, false}, 2u);
+            check(be->execute(c) && be->present_surface() != nullptr,
+                "Sprint 17 A shadow softness pass executes");
+            const ClassicRgbaColor core = be->present_surface()->get_pixel(32, 97);
+            const ClassicRgbaColor outer = be->present_surface()->get_pixel(32, 100);
+            scratch.end_frame();
+            return {core, outer};
+        };
+        const auto [core_hard, outer_hard] = eval_shadow(0.0f);
+        const auto [core_soft, outer_soft] = eval_shadow(1.0f);
+        check(outer_soft.g < outer_hard.g && core_soft.g >= core_hard.g,
+            "Sprint 17 A SW and GL33 fallback soften core and feather penumbra cleanly");
+
+        auto eval_contrast = [&](float contrast, bool push_cam) {
+            RenderPerspectiveCameraSpec cam{};
+            cam.ambient_contrast = contrast;
+            scratch.begin_frame();
+            RenderCommandList c(scratch);
+            c.push_clear(ClassicRgbaColor{180u, 180u, 180u, 255u});
+            if (push_cam) {
+                c.push_perspective_camera(cam);
+            }
+            check(be->execute(c) && be->present_surface() != nullptr,
+                "Sprint 17 A ambient contrast pass executes");
+            std::vector<std::uint8_t> px = be->present_surface()->pixels;
+            const ClassicRgbaColor sample = be->present_surface()->get_pixel(64, 64);
+            scratch.end_frame();
+            return std::pair<ClassicRgbaColor, std::vector<std::uint8_t>>{sample, px};
+        };
+        const auto [s_flat, b_flat] = eval_contrast(1.0f, false);
+        const auto [s_neutral, b_neutral] = eval_contrast(1.0f, true);
+        const auto [s_hi, b_hi] = eval_contrast(1.35f, true);
+        const auto [s_lo, b_lo] = eval_contrast(0.65f, true);
+        (void)b_hi;
+        (void)b_lo;
+        check(b_neutral == b_flat && s_hi.r > s_neutral.r && s_lo.r < s_neutral.r,
+            "Sprint 17 A SW and GL33 fallback modulate ambient_contrast and preserve bit-exact 2D neutral parity");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2126,6 +2238,7 @@ int main() {
         test_sprint16_wave_b_shadow_count_and_shader_coexistence();
         test_sprint16_wave_c_horizon_fog_ambient_rig_tint();
         test_sprint16_wave_d_sw_gl33_determinism_regression();
+        test_sprint17_wave_a_shadow_softness_and_ambient_contrast();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

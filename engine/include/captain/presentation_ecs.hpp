@@ -155,6 +155,10 @@ inline constexpr float kHd2dMinHorizonFogDensity = 0.0f;
 inline constexpr float kHd2dMaxHorizonFogDensity = 1.0f;
 inline constexpr float kHd2dMinGroundShadowStrength = 0.0f;
 inline constexpr float kHd2dMaxGroundShadowStrength = 1.0f;
+inline constexpr float kHd2dMinShadowSoftness = 0.0f;
+inline constexpr float kHd2dMaxShadowSoftness = 1.0f;
+inline constexpr float kHd2dMinAmbientContrast = 0.5f;
+inline constexpr float kHd2dMaxAmbientContrast = 1.5f;
 
 enum class Hd2dCameraPresetId : std::uint8_t {
     classic_flat = 0u,
@@ -167,7 +171,7 @@ enum class Hd2dCameraPresetId : std::uint8_t {
 inline constexpr std::size_t kHd2dCameraPresetCount = 5u;
 
 // Zero-alloc POD HD-2D perspective camera & tilt-shift DOF seam.
-// Default state (pitch_tilt_deg = 0.0f, dof_strength = 0.0f, fog/shadow = 0.0f) is strictly 2D identity.
+// Default state (pitch_tilt_deg = 0.0f, dof/fog/shadow/softness = 0.0f, ambient_contrast = 1.0f) is strictly 2D identity.
 struct RenderPerspectiveCameraSpec {
     float pitch_tilt_deg = 0.0f;         // [0..45]
     float fov_deg = 45.0f;               // [20..75]
@@ -176,6 +180,8 @@ struct RenderPerspectiveCameraSpec {
     float dof_strength = 0.0f;           // [0..1]
     float horizon_fog_density = 0.0f;    // [0..1]
     float ground_shadow_strength = 0.0f; // [0..1]
+    float shadow_softness = 0.0f;        // [0..1]
+    float ambient_contrast = 1.0f;       // [0.5..1.5]
 };
 
 std::string_view hd2d_camera_preset_name(Hd2dCameraPresetId id) noexcept;
@@ -188,7 +194,9 @@ inline bool is_hd2d_camera_active(const RenderPerspectiveCameraSpec& spec) noexc
     return spec.pitch_tilt_deg > 0.0001f ||
            spec.dof_strength > 0.0001f ||
            spec.horizon_fog_density > 0.0001f ||
-           spec.ground_shadow_strength > 0.0001f;
+           spec.ground_shadow_strength > 0.0001f ||
+           spec.shadow_softness > 0.0001f ||
+           std::fabs(spec.ambient_contrast - 1.0f) > 0.0001f;
 }
 
 inline RenderPerspectiveCameraSpec sanitize_render_perspective_camera(
@@ -210,6 +218,10 @@ inline RenderPerspectiveCameraSpec sanitize_render_perspective_camera(
         spec.horizon_fog_density, kHd2dMinHorizonFogDensity, kHd2dMaxHorizonFogDensity, 0.0f);
     clean.ground_shadow_strength = clamp_finite(
         spec.ground_shadow_strength, kHd2dMinGroundShadowStrength, kHd2dMaxGroundShadowStrength, 0.0f);
+    clean.shadow_softness = clamp_finite(
+        spec.shadow_softness, kHd2dMinShadowSoftness, kHd2dMaxShadowSoftness, 0.0f);
+    clean.ambient_contrast = clamp_finite(
+        spec.ambient_contrast, kHd2dMinAmbientContrast, kHd2dMaxAmbientContrast, 1.0f);
     return clean;
 }
 
@@ -728,11 +740,11 @@ struct PresentationEcsEntitySummary {
     std::uint32_t active_emitter_player_mask = 0u;
     std::size_t active_point_lights = 0u;
     std::size_t active_spot_lights = 0u;
-    double particle_occupancy_pct = 0.0;
-    double shockwave_occupancy_pct = 0.0;
-    double aura_occupancy_pct = 0.0;
-    double point_light_occupancy_pct = 0.0;
-    double spot_light_occupancy_pct = 0.0;
+    float particle_occupancy_pct = 0.0f;
+    float shockwave_occupancy_pct = 0.0f;
+    float aura_occupancy_pct = 0.0f;
+    float point_light_occupancy_pct = 0.0f;
+    float spot_light_occupancy_pct = 0.0f;
     RenderLayerMask render_layers{};
     ShaderUniformTuning shader_tuning{};
     ShaderUniformMorphSummary shader_morph{};
