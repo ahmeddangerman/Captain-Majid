@@ -1,5 +1,7 @@
 #pragma once
 
+#include "captain/classic_agy_match_clock_view.hpp"
+#include "captain/classic_agy_match_flow.hpp"
 #include "captain/classic_agy_sprite_pack.hpp"
 #include "captain/classic_host_foundation_runtime.hpp"
 #include "captain/classic_localization.hpp"
@@ -4797,6 +4799,267 @@ inline ClassicSetPieceSelectorView build_classic_set_piece_selector_view(
     out.pitch_hint_label = std::wstring(classic_cutin_pick(
         lang, L"Target Arc", L"\u0642\u0648\u0633 \u0627\u0644\u062A\u0645\u0631\u064A\u0631", L"\u30D1\u30B9\u5F3E\u9053"));
 
+    return out;
+}
+
+enum class ClassicPauseMenuActionId : std::uint8_t {
+    resume = 0u,
+    tactics_subs = 1u,
+    save_load = 2u,
+    settings_audio = 3u,
+    controls_help = 4u,
+    return_title = 5u,
+};
+
+struct ClassicPauseMenuActionPill {
+    ClassicPauseMenuActionId id{ClassicPauseMenuActionId::resume};
+    std::wstring label{};
+    std::wstring shortcut_tag{};
+    bool selected{false};
+};
+
+struct ClassicPauseMenuBuildInput {
+    ClassicMatchFlowStage flow_stage{ClassicMatchFlowStage::playing};
+    ClassicMatchPeriod flow_period{ClassicMatchPeriod::first_half};
+    std::wstring stage_badge{};
+    std::wstring difficulty_label{};
+    std::wstring shader_label{};
+    std::wstring sound_label{};
+    std::wstring focus_loss_title{};
+    std::wstring focus_loss_help{};
+    std::wstring custom_message{};
+    bool audio_muted{false};
+    bool focus_loss{false};
+    bool play_stopped{false};
+    std::uint8_t selected_index{0u};
+    bool active{true};
+};
+
+struct ClassicPauseMenuOverlayView {
+    bool active{false};
+    bool right_to_left{false};
+    bool focus_loss{false};
+    bool play_stopped{false};
+    bool audio_muted{false};
+    std::uint8_t selected_index{0u};
+    std::wstring title{};
+    std::wstring subtitle{};
+    std::wstring stage_badge{};
+    std::wstring summary_score_pill{};
+    std::wstring summary_period_pill{};
+    std::wstring summary_clock_pill{};
+    std::wstring difficulty_pill{};
+    std::wstring language_pill{};
+    std::wstring shader_pill{};
+    std::wstring mute_pill{};
+    std::array<std::wstring, 3> top_summary_display_pills{};
+    std::array<std::wstring, 4> config_display_pills{};
+    std::array<ClassicPauseMenuActionPill, 6> actions{};
+    std::wstring footer_hint{};
+};
+
+inline std::wstring classic_pause_period_label(
+    const PhaseSessionState& session,
+    ClassicMatchFlowStage flow_stage,
+    ClassicMatchPeriod flow_period,
+    ClassicLanguage lang) {
+    if (flow_stage == ClassicMatchFlowStage::penalties) {
+        return std::wstring(classic_cutin_pick(
+            lang, L"PK", L"\u0631\u0643\u0644\u0627\u062A \u0627\u0644\u062A\u0631\u062C\u064A\u062D", L"PK\u6226"));
+    }
+    if (flow_stage == ClassicMatchFlowStage::interval) {
+        return std::wstring(classic_cutin_pick(
+            lang, L"Halftime", L"\u0627\u0633\u062A\u0631\u0627\u062D\u0629", L"\u30CF\u30FC\u30D5\u30BF\u30A4\u30E0"));
+    }
+    if (flow_stage == ClassicMatchFlowStage::finished ||
+        session.phase == FieldSessionPhase::match_result_pending) {
+        return std::wstring(classic_cutin_pick(
+            lang, L"Full Time", L"\u0646\u0647\u0627\u064A\u0629 \u0627\u0644\u0645\u0628\u0627\u0631\u0627\u0629", L"\u8A66\u5408\u7D42\u4E86"));
+    }
+    const std::uint8_t p_raw = (session.lifecycle && session.lifecycle->period27 && *session.lifecycle->period27 <= 3u)
+        ? *session.lifecycle->period27
+        : static_cast<std::uint8_t>(flow_period == ClassicMatchPeriod::second_half ? 1u
+            : (flow_period == ClassicMatchPeriod::extra_first_half ? 2u
+            : (flow_period == ClassicMatchPeriod::extra_second_half ? 3u : 0u)));
+    switch (p_raw) {
+    case 1u:
+        return std::wstring(classic_cutin_pick(
+            lang, L"2nd Half", L"\u0627\u0644\u0634\u0648\u0637 \u0662", L"\u5F8C\u534A"));
+    case 2u:
+        return std::wstring(classic_cutin_pick(
+            lang, L"ET 1", L"\u0625\u0636\u0627\u0641\u064A \u0661", L"\u5EF6\u9577\u524D\u534A"));
+    case 3u:
+        return std::wstring(classic_cutin_pick(
+            lang, L"ET 2", L"\u0625\u0636\u0627\u0641\u064A \u0662", L"\u5EF6\u9577\u5F8C\u534A"));
+    case 0u:
+    default:
+        return std::wstring(classic_cutin_pick(
+            lang, L"1st Half", L"\u0627\u0644\u0634\u0648\u0637 \u0661", L"\u524D\u534A"));
+    }
+}
+
+inline ClassicPauseMenuOverlayView build_classic_pause_menu_overlay_view(
+    const MatchRuntimeState& state,
+    const ClassicPauseMenuBuildInput& input,
+    ClassicLanguage lang) {
+    ClassicPauseMenuOverlayView out{};
+    if (!input.active) {
+        return out;
+    }
+    const bool rtl = is_classic_rtl(lang);
+    out.active = true;
+    out.right_to_left = rtl;
+    out.focus_loss = input.focus_loss;
+    out.play_stopped = input.play_stopped;
+    out.audio_muted = input.audio_muted;
+    out.selected_index = static_cast<std::uint8_t>(std::min<unsigned>(input.selected_index, 5u));
+    out.stage_badge = input.stage_badge;
+
+    if (input.play_stopped) {
+        out.title = std::wstring(classic_cutin_pick(
+            lang, L"Play Stopped", L"\u062A\u0648\u0642\u0641 \u0627\u0644\u0644\u0639\u0628", L"\u518D\u751F\u505C\u6B62"));
+    } else if (input.focus_loss && !input.focus_loss_title.empty()) {
+        out.title = input.focus_loss_title;
+    } else {
+        out.title = std::wstring(classic_cutin_pick(
+            lang, L"PAUSED", L"\u0625\u064A\u0642\u0627\u0641 \u0645\u0624\u0642\u062A", L"\u4E00\u6642\u505C\u6B62"));
+    }
+
+    if (!input.custom_message.empty()) {
+        out.subtitle = input.custom_message;
+    } else if (input.focus_loss && !input.focus_loss_help.empty()) {
+        out.subtitle = input.focus_loss_help;
+    } else {
+        out.subtitle = std::wstring(classic_cutin_pick(
+            lang,
+            L"Choose an option below or press Space to resume",
+            L"\u0627\u062E\u062A\u0631 \u0625\u062C\u0631\u0627\u0621\u064B \u0623\u062F\u0646\u0627\u0647 \u0623\u0648 \u0627\u0636\u063A\u0637 \u202ASpace\u202C \u0644\u0644\u0645\u062A\u0627\u0628\u0639\u0629",
+            L"\u9805\u76EE\u3092\u9078\u629E\u3059\u308B\u304B Space \u3067\u518D\u958B"));
+    }
+
+    const auto& session = state.session;
+    const unsigned home_goals = session.score ? session.score->left_goals : 0u;
+    const unsigned away_goals = session.score ? session.score->right_goals : 0u;
+    if (rtl) {
+        out.summary_score_pill = L"\u0627\u0644\u0646\u062A\u064A\u062C\u0629 \u202A" +
+            std::to_wstring(home_goals) + L" : " + std::to_wstring(away_goals) + L"\u202C";
+    } else {
+        out.summary_score_pill = std::wstring(classic_cutin_pick(
+            lang, L"Score ", L"", L"\u30B9\u30B3\u30A2 ")) +
+            std::to_wstring(home_goals) + L" : " + std::to_wstring(away_goals);
+    }
+
+    const std::uint8_t p_raw = (session.lifecycle && session.lifecycle->period27 && *session.lifecycle->period27 <= 3u)
+        ? *session.lifecycle->period27
+        : static_cast<std::uint8_t>(input.flow_period == ClassicMatchPeriod::second_half ? 1u
+            : (input.flow_period == ClassicMatchPeriod::extra_first_half ? 2u
+            : (input.flow_period == ClassicMatchPeriod::extra_second_half ? 3u : 0u)));
+    const auto period_enum = (p_raw <= 3u)
+        ? static_cast<ClassicMatchPeriod>(p_raw)
+        : ClassicMatchPeriod::first_half;
+    const std::uint16_t min_half = (p_raw >= 2u) ? std::uint16_t{90u} : std::uint16_t{180u};
+    const std::uint16_t half_clock = std::max<std::uint16_t>(min_half, session.current.clock.remaining);
+    const auto minute = classic_match_minute(period_enum, half_clock, session.current.clock.remaining);
+    const auto formatted_min = format_classic_match_minute(minute);
+    const std::wstring wmin(formatted_min.begin(), formatted_min.end());
+    out.summary_period_pill = classic_pause_period_label(session, input.flow_stage, input.flow_period, lang);
+    const std::uint16_t raw_clk = session.current.clock.remaining;
+    if (rtl) {
+        out.summary_clock_pill = L"\u0627\u0644\u0648\u0642\u062A \u202A" +
+            std::to_wstring(raw_clk) + L" (" + wmin + L")\u202C";
+    } else {
+        out.summary_clock_pill = std::wstring(classic_cutin_pick(
+            lang, L"Clock ", L"", L"\u6642\u9593 ")) +
+            std::to_wstring(raw_clk) + L" (" + wmin + L")";
+    }
+
+    out.difficulty_pill = input.difficulty_label;
+    out.language_pill = std::wstring(classic_cutin_pick(
+        lang, L"English", L"\u0627\u0644\u0639\u0631\u0628\u064A\u0629", L"\u65E5\u672C\u8A9E"));
+    out.shader_pill = input.shader_label;
+    out.mute_pill = input.sound_label;
+
+    const std::array<std::wstring, 3> top_logical{
+        out.summary_score_pill,
+        out.summary_period_pill,
+        out.summary_clock_pill,
+    };
+    const std::array<std::wstring, 4> cfg_logical{
+        out.difficulty_pill,
+        out.language_pill,
+        out.shader_pill,
+        out.mute_pill,
+    };
+    for (std::size_t i = 0u; i < 3u; ++i) {
+        out.top_summary_display_pills[i] = rtl ? top_logical[2u - i] : top_logical[i];
+    }
+    for (std::size_t i = 0u; i < 4u; ++i) {
+        out.config_display_pills[i] = rtl ? cfg_logical[3u - i] : cfg_logical[i];
+    }
+
+    auto make_tag = [rtl](std::wstring_view raw) -> std::wstring {
+        if (!rtl) {
+            return std::wstring(raw);
+        }
+        return L"\u202A" + std::wstring(raw) + L"\u202C";
+    };
+
+    struct ActionDef {
+        ClassicPauseMenuActionId id;
+        std::wstring_view en;
+        std::wstring_view ar;
+        std::wstring_view ja;
+        std::wstring_view tag;
+    };
+    const std::array<ActionDef, 6> defs{{
+        {ClassicPauseMenuActionId::resume,
+         L"Resume",
+         L"\u0627\u0633\u062A\u0626\u0646\u0627\u0641",
+         L"\u518D\u958B",
+         L"Space"},
+        {ClassicPauseMenuActionId::tactics_subs,
+         L"Tactics & Subs",
+         L"\u0627\u0644\u062A\u0643\u062A\u064A\u0643 \u0648\u0627\u0644\u062A\u0628\u062F\u064A\u0644",
+         L"\u4F5C\u6226\u30FB\u4EA4\u4EE3",
+         L"T"},
+        {ClassicPauseMenuActionId::save_load,
+         L"Save / Load",
+         L"\u062D\u0641\u0638 / \u062A\u062D\u0645\u064A\u0644",
+         L"\u30BB\u30FC\u30D6\u30FB\u30ED\u30FC\u30C9",
+         L"F10"},
+        {ClassicPauseMenuActionId::settings_audio,
+         L"Settings / Audio",
+         L"\u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A / \u0627\u0644\u0635\u0648\u062A",
+         L"\u8A2D\u5B9A\u30FB\u30B5\u30A6\u30F3\u30C9",
+         L"M"},
+        {ClassicPauseMenuActionId::controls_help,
+         L"Controls",
+         L"\u0627\u0644\u062A\u062D\u0643\u0645",
+         L"\u64CD\u4F5C\u8AAC\u660E",
+         L"F1"},
+        {ClassicPauseMenuActionId::return_title,
+         L"Return to Title",
+         L"\u0627\u0644\u0639\u0648\u062F\u0629 \u0644\u0644\u0639\u0646\u0648\u0627\u0646",
+         L"\u30BF\u30A4\u30C8\u30EB\u3078\u623B\u308B",
+         L"Title"},
+    }};
+    for (std::size_t i = 0u; i < 6u; ++i) {
+        out.actions[i].id = defs[i].id;
+        out.actions[i].label = std::wstring(classic_cutin_pick(lang, defs[i].en, defs[i].ar, defs[i].ja));
+        if (defs[i].id == ClassicPauseMenuActionId::return_title) {
+            out.actions[i].shortcut_tag = std::wstring(classic_cutin_pick(
+                lang, L"Menu", L"\u0627\u0644\u0642\u0627\u0626\u0645\u0629", L"\u30E1\u30CB\u30E5\u30FC"));
+        } else {
+            out.actions[i].shortcut_tag = make_tag(defs[i].tag);
+        }
+        out.actions[i].selected = (i == static_cast<std::size_t>(out.selected_index));
+    }
+
+    out.footer_hint = std::wstring(classic_cutin_pick(
+        lang,
+        L"Arrows Choose \u00B7 Enter Confirm \u00B7 Space Resume",
+        L"\u0627\u0644\u0623\u0633\u0647\u0645 \u0627\u062E\u062A\u064A\u0627\u0631 \u00B7 \u202AEnter\u202C \u062A\u0623\u0643\u064A\u062F \u00B7 \u202ASpace\u202C \u0627\u0633\u062A\u0626\u0646\u0627\u0641",
+        L"\u5341\u5B57\u30AD\u30FC \u9078\u629E \u00B7 Enter \u6C7A\u5B9A \u00B7 Space \u518D\u958B"));
     return out;
 }
 

@@ -2913,6 +2913,110 @@ void check_sprint8_wave_b_set_piece_and_boundary_restart(
         gl_ctx.reset();
     }
 }
+
+void check_sprint8_wave_c_pause_menu_overlay(
+    SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
+    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+    }
+    auto row_pair_match=[&](int x_start,int y,auto pred) {
+        int hits=0;
+        for(int x=x_start;x<x_start+12 && x<960;++x) {
+            if(pred(pixel(surface,x,y)))++hits;
+        }
+        return hits>=2;
+    };
+
+    // 1. Original unflagged --render-check must NEVER draw the structured Pause card modal.
+    {
+        auto m=std::make_unique<Match>();
+        load(*m,options);
+        m->extras.set_render_check_active(true);
+        m->extras.set_focus_loss_paused(false);
+        m->preview_pause_menu=false;
+        present(renderer,960,*m,true,{},false);
+        const SDL_Color top_edge=pixel(surface,120,170);
+        require(!(top_edge.r>220 && top_edge.g>180 && top_edge.b<120),
+                "Sprint 8 Wave C original unflagged render-check leaked pause modal border");
+    }
+
+    // 2. EN + AR(RTL) Pause Menu Overlay with 3px RTL-mirrored active border strip & Kit/Shader Swatch.
+    {
+        Options pm_opts=options;
+        pm_opts.difficulty="story";
+        if(fs::exists(kit_dir/"manifest.json"))pm_opts.mod_pack=kit_dir;
+        auto m=std::make_unique<Match>();
+        load(*m,pm_opts);
+        m->extras.set_render_check_active(true);
+        m->preview_pause_menu=true;
+        m->language=ClassicLanguage::english;
+        m->pause_menu_cursor=0u;
+        present(renderer,960,*m,true,{},false);
+        require(row_pair_match(80,170,[](SDL_Color c){return c.r>220 && c.g>180 && c.b<120;}),
+                "Sprint 8 Wave C EN Pause modal missing outer gold border");
+        const SDL_Color ltr_strip=pixel(surface,70,264);
+        require(ltr_strip.r>230 && ltr_strip.g>180 && ltr_strip.b<110,
+                "Sprint 8 Wave C EN selected Resume pill missing left 3px gold accent strip");
+
+        m->language=ClassicLanguage::arabic;
+        present(renderer,960,*m,true,{},false);
+        require(row_pair_match(420,170,[](SDL_Color c){return c.r>220 && c.g>180 && c.b<120;}),
+                "Sprint 8 Wave C AR(RTL) Pause modal missing outer gold border");
+        const SDL_Color rtl_strip=pixel(surface,887,264);
+        require(rtl_strip.r>230 && rtl_strip.g>180 && rtl_strip.b<110,
+                "Sprint 8 Wave C AR(RTL) selected Resume pill missing RTL-mirrored right 3px gold accent strip");
+    }
+
+    // 3. Live OpenGL 3.3 Core showcase verification across EN, AR(RTL), JA.
+    ClassicSdlGlContext gl_ctx{};
+    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
+        Options gl_opts=options;
+        gl_opts.difficulty="story";
+        if(fs::exists(kit_dir/"manifest.json"))gl_opts.mod_pack=kit_dir;
+        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+        auto gm=std::make_unique<Match>();
+        load(*gm,gl_opts);
+        gm->extras.set_render_check_active(true);
+        gm->preview_pause_menu=true;
+        ClassicSdlRenderCache cache{};
+
+        gm->language=ClassicLanguage::english;
+        gm->pause_menu_cursor=1u;
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,true,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        require(row_pair_match(80,170,[](SDL_Color c){return c.r>220 && c.g>180 && c.b<120;}),
+                "Sprint 8 Wave C GL33 EN Pause modal missing outer gold border");
+
+        gm->language=ClassicLanguage::arabic;
+        gm->pause_menu_cursor=0u;
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,true,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        const SDL_Color gl_rtl_strip=pixel(surface,887,264);
+        require(gl_rtl_strip.r>230 && gl_rtl_strip.g>180 && gl_rtl_strip.b<110,
+                "Sprint 8 Wave C GL33 AR(RTL) Pause modal missing RTL gold accent strip");
+
+        gm->language=ClassicLanguage::japanese;
+        gm->pause_menu_cursor=3u;
+        gm->audio_mixer.set_muted(true);
+        gm->foundation.begin_frame();
+        present(renderer,960,*gm,true,{},false,cache,&gl_ctx);
+        gm->foundation.end_frame(60.0);
+        require(row_pair_match(80,170,[](SDL_Color c){return c.r>220 && c.g>180 && c.b<120;}),
+                "Sprint 8 Wave C GL33 JA Pause modal missing outer gold border");
+
+        cache.reset();
+        const auto caps=gm->foundation.backend_capabilities();
+        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
+                "Sprint 8 Wave C GL33 pass fell back to software");
+        std::cout<<"[GPU_GL33_PASS] Wave C Sprint 8 Match Pause Menu Overlay & Summary Strip active\n";
+        require(gl_ctx.make_current(),"Lost GL context before Sprint 8 Wave C shutdown");
+        gm->foundation.shutdown();
+        gl_ctx.reset();
+    }
+}
 }
 
 int main(int argc,char** argv) {
@@ -3014,6 +3118,7 @@ int main(int argc,char** argv) {
         check_sprint7_wave_d_pk_shootout_and_goal_celebration(renderer.get(),surface.get(),options);
         check_sprint8_wave_a_action_menu_and_special_picker(renderer.get(),surface.get(),options);
         check_sprint8_wave_b_set_piece_and_boundary_restart(renderer.get(),surface.get(),options);
+        check_sprint8_wave_c_pause_menu_overlay(renderer.get(),surface.get(),options);
         std::cout<<"Classic SDL presentation checks passed\n";
         return 0;
     } catch(const std::exception& error) {

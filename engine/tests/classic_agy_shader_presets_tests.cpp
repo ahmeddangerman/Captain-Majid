@@ -6424,6 +6424,73 @@ void test_sprint8_wave_b_set_piece_and_boundary_restart_hud() {
     }
 }
 
+void test_sprint8_wave_c_pause_menu_overlay_and_summary_pills() {
+    captain::MatchRuntimeState st{};
+    st.session.score.emplace();
+    st.session.score->left_goals = 2u;
+    st.session.score->right_goals = 1u;
+    st.session.current.clock.remaining = 120u;
+    st.session.lifecycle.emplace();
+    st.session.lifecycle->period27 = std::uint8_t{1};
+
+    captain::ClassicPauseMenuBuildInput idle{};
+    idle.active = false;
+    CHECK(!captain::build_classic_pause_menu_overlay_view(st, idle, captain::ClassicLanguage::english).active);
+
+    captain::ClassicPauseMenuBuildInput in{};
+    in.active = true;
+    in.flow_stage = captain::ClassicMatchFlowStage::playing;
+    in.flow_period = captain::ClassicMatchPeriod::second_half;
+    in.stage_badge = L"Stage 4: Toho";
+    in.difficulty_label = L"Story";
+    in.shader_label = L"CRT";
+    in.sound_label = L"Muted";
+    in.audio_muted = true;
+    in.selected_index = 9u;  // Clamped to 5.
+
+    const auto en = captain::build_classic_pause_menu_overlay_view(st, in, captain::ClassicLanguage::english);
+    CHECK(en.active && !en.right_to_left);
+    CHECK(en.selected_index == 5u && en.actions[5].selected && !en.actions[0].selected);
+    CHECK(en.actions[0].id == captain::ClassicPauseMenuActionId::resume && en.actions[0].label == L"Resume");
+    CHECK(en.actions[1].id == captain::ClassicPauseMenuActionId::tactics_subs && en.actions[1].shortcut_tag == L"T");
+    CHECK(en.actions[2].id == captain::ClassicPauseMenuActionId::save_load && en.actions[2].shortcut_tag == L"F10");
+    CHECK(en.actions[3].id == captain::ClassicPauseMenuActionId::settings_audio);
+    CHECK(en.actions[4].id == captain::ClassicPauseMenuActionId::controls_help);
+    CHECK(en.actions[5].id == captain::ClassicPauseMenuActionId::return_title);
+    CHECK(en.summary_score_pill == L"Score 2 : 1");
+    CHECK(en.summary_period_pill == L"2nd Half");
+    CHECK(en.summary_clock_pill.find(L"120") != std::wstring::npos);
+    CHECK(en.difficulty_pill == L"Story" && en.language_pill == L"English");
+    CHECK(en.shader_pill == L"CRT" && en.mute_pill == L"Muted" && en.audio_muted);
+    CHECK(en.top_summary_display_pills[0] == en.summary_score_pill);
+    CHECK(en.top_summary_display_pills[1] == en.summary_period_pill);
+    CHECK(en.top_summary_display_pills[2] == en.summary_clock_pill);
+    CHECK(en.config_display_pills[0] == L"Story" && en.config_display_pills[3] == L"Muted");
+
+    in.selected_index = 2u;
+    in.focus_loss = true;
+    in.focus_loss_title = L"\u0645\u062A\u0648\u0642\u0641 \u0645\u0624\u0642\u062A\u0627\u064B";
+    in.focus_loss_help = L"\u0627\u0636\u063A\u0637 \u202ASpace\u202C";
+    in.stage_badge = L"\u0627\u0644\u0645\u0631\u062D\u0644\u0629 \u0664";
+    const auto ar = captain::build_classic_pause_menu_overlay_view(st, in, captain::ClassicLanguage::arabic);
+    CHECK(ar.active && ar.right_to_left && ar.focus_loss);
+    CHECK(ar.selected_index == 2u && ar.actions[2].selected);
+    CHECK(ar.title == in.focus_loss_title && ar.subtitle == in.focus_loss_help);
+    CHECK(ar.top_summary_display_pills[0] == ar.summary_clock_pill);
+    CHECK(ar.top_summary_display_pills[1] == ar.summary_period_pill);
+    CHECK(ar.top_summary_display_pills[2] == ar.summary_score_pill);
+    CHECK(ar.config_display_pills[0] == L"Muted" && ar.config_display_pills[3] == L"Story");
+    CHECK(ar.language_pill == L"\u0627\u0644\u0639\u0631\u0628\u064A\u0629");
+
+    in.focus_loss = false;
+    in.play_stopped = true;
+    in.flow_stage = captain::ClassicMatchFlowStage::penalties;
+    const auto ja = captain::build_classic_pause_menu_overlay_view(st, in, captain::ClassicLanguage::japanese);
+    CHECK(ja.active && !ja.right_to_left && ja.play_stopped);
+    CHECK(ja.summary_period_pill == L"PK\u6226");
+    CHECK(ja.language_pill == L"\u65E5\u672C\u8A9E");
+}
+
 } // namespace
 
 int main() {
@@ -6507,6 +6574,7 @@ int main() {
         test_sprint7_wave_d_pk_shootout_card_and_keeper_headline_dedup();
         test_sprint8_wave_a_action_menu_and_special_picker_sidebar();
         test_sprint8_wave_b_set_piece_and_boundary_restart_hud();
+        test_sprint8_wave_c_pause_menu_overlay_and_summary_pills();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

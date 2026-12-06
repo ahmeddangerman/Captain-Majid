@@ -124,6 +124,7 @@ struct Options {
     bool action_menu_preview=false;
     bool special_picker_preview=false;
     std::optional<ClassicSetPieceSelectorKind> restart_preview{};
+    bool pause_menu_preview=false;
     bool pk_shootout_preview=false;
     bool story_cutscene_preview=false;
     bool boss_moment_preview=false;
@@ -200,6 +201,10 @@ Options parse(int argc,char** argv) {
         }
         if(option=="--preview-set-piece" && !result.set_piece_preview) {
             result.set_piece_preview=true;
+            continue;
+        }
+        if(option=="--preview-pause-menu" && !result.pause_menu_preview) {
+            result.pause_menu_preview=true;
             continue;
         }
         if(option=="--preview-special-banner" && !result.special_banner_preview) {
@@ -487,6 +492,8 @@ struct Match {
     bool debug_overlay=false;
     bool perf_hud_visible=false;
     bool preview_special_picker=false;
+    bool preview_pause_menu=false;
+    std::uint8_t pause_menu_cursor=0u;
     ClassicSetPieceSelectorKind preview_restart_kind=ClassicSetPieceSelectorKind::none;
     mutable ClassicHostStoryController story{};
     ClassicDuelCutInPresenter duel_cutin{};
@@ -881,6 +888,9 @@ void load(Match& match,const Options& options) {
     }
     if(options.restart_preview) {
         match.preview_restart_kind=*options.restart_preview;
+    }
+    if(options.pause_menu_preview) {
+        match.preview_pause_menu=true;
     }
     if(options.pk_shootout_preview) {
         match.extras.set_preview_pk_shootout(true);
@@ -5915,43 +5925,125 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         !match.extras.mod_browser().active() &&
         !match.extras.campaign_loop().intro_active()) || !message.empty()) {
         const auto pause_sb=match.extras.build_campaign_stage_badge(state,match.flow,match.language);
-        if(paused && message.empty() && match.extras.focus_loss_paused()) {
-            const int bw=std::min(460,pitch.w-32),bh=142;
-            const int bx=pitch.x+(pitch.w-bw)/2,by=pitch.y+(pitch.h-bh)/2;
+        const bool legacy_pause_render_check=
+            match.extras.render_check_active() &&
+            match.extras.difficulty().id==agy::DifficultyProfileId::original &&
+            !match.perf_hud_visible &&
+            !match.mod_manager.has_mod() &&
+            !match.preview_pause_menu;
+        const bool show_pause_modal=paused &&
+            ((message.empty() &&
+              (match.extras.focus_loss_paused() || match.preview_pause_menu || !match.extras.render_check_active())) ||
+             (!message.empty() && !match.extras.render_check_active()));
+        if(show_pause_modal) {
+            const auto pcfg=match.extras.build_pause_config_strip(state,match.flow,match.audio_mixer,match.language);
+            const auto [ftitle,fhelp]=ClassicHostOfflineExtras::focus_loss_pause_texts(match.language);
+            ClassicPauseMenuBuildInput pbi{};
+            pbi.flow_stage=match.flow.stage;
+            pbi.flow_period=match.flow.period;
+            pbi.stage_badge=pause_sb.badge_text;
+            pbi.difficulty_label=pcfg.difficulty_label;
+            pbi.shader_label=pcfg.shader_label;
+            pbi.sound_label=pcfg.sound_label;
+            pbi.focus_loss_title=std::wstring(ftitle);
+            pbi.focus_loss_help=std::wstring(fhelp);
+            pbi.custom_message=std::wstring(message.begin(),message.end());
+            pbi.audio_muted=pcfg.audio_muted;
+            pbi.focus_loss=match.extras.focus_loss_paused();
+            pbi.play_stopped=!message.empty();
+            pbi.selected_index=match.pause_menu_cursor;
+            pbi.active=true;
+            const auto pmv=build_classic_pause_menu_overlay_view(state,pbi,match.language);
+
+            const int bw=std::min(516,pitch.w-24),bh=236;
+            const int bx=pitch.x+(pitch.w-bw)/2;
+            const int by=std::max(pitch.y+8,pitch.y+(pitch.h-bh)/2-28);
             fill(renderer,bx,by,bw,bh,ink);
             outline(renderer,{bx,by,bw,bh},gold);
             outline(renderer,{bx+3,by+3,bw-6,bh-6},paper);
-            constexpr int sb_w=138;
+
+            constexpr int sb_w=156;
             const int sb_x=rtl ? (bx+14) : (bx+bw-14-sb_w);
-            fill(renderer,sb_x,by+16,sb_w,20,SDL_Color{22,74,56,255});
-            outline(renderer,{sb_x,by+16,sb_w,20},gold);
-            cache.draw_label(renderer,pause_sb.badge_text,ascii_text(pause_sb.badge_text),
-                             sb_x+4,by+17,sb_w-8,18,10,SDL_Color{196,255,214,255},true,rtl,true,false);
-            const auto [ftitle,fhelp]=ClassicHostOfflineExtras::focus_loss_pause_texts(match.language);
-            const int ftx=rtl ? (bx+14+sb_w+8) : (bx+16);
-            cache.draw_label(renderer,std::wstring(ftitle),"Paused (window unfocused)",ftx,by+14,bw-30-sb_w-8,30,18,gold,true,rtl,false,false);
-            cache.draw_label(renderer,std::wstring(fhelp),"Press Space or click window to resume",bx+16,by+50,bw-32,40,14,paper,false,rtl,true,true);
-            const auto pcfg=match.extras.build_pause_config_strip(state,match.flow,match.audio_mixer,match.language);
+            fill(renderer,sb_x,by+12,sb_w,20,SDL_Color{22,74,56,255});
+            outline(renderer,{sb_x,by+12,sb_w,20},gold);
+            cache.draw_label(renderer,pmv.stage_badge,ascii_text(pmv.stage_badge),
+                             sb_x+4,by+13,sb_w-8,18,10,SDL_Color{196,255,214,255},true,rtl,true,false);
+            const int ftx=rtl ? (bx+14+sb_w+10) : (bx+16);
+            const int ftw=bw-30-sb_w-10;
+            cache.draw_label(renderer,pmv.title,ascii_text(pmv.title),
+                             ftx,by+10,ftw,24,18,pmv.focus_loss ? gold : paper,true,rtl,false,false);
+            cache.draw_label(renderer,pmv.subtitle,ascii_text(pmv.subtitle),
+                             bx+16,by+34,bw-32,18,11,SDL_Color{214,228,220,255},false,rtl,false,true);
+
+            constexpr int top_gap=6;
+            const int top_w=(bw-28-top_gap*2)/3;
+            const int top_y=by+55;
+            for(std::size_t col=0u;col<3u;++col) {
+                const int tx_p=bx+14+static_cast<int>(col)*(top_w+top_gap);
+                const std::size_t logical_top=rtl ? (2u-col) : col;
+                const bool is_score_pill=(logical_top==0u);
+                const SDL_Color tbg=is_score_pill ? SDL_Color{26,64,54,255} : SDL_Color{20,44,60,255};
+                const SDL_Color tbd=is_score_pill ? gold : SDL_Color{90,136,154,255};
+                const SDL_Color tfg=is_score_pill ? SDL_Color{255,244,196,255} : SDL_Color{214,238,242,255};
+                fill(renderer,tx_p,top_y,top_w,21,tbg);
+                outline(renderer,{tx_p,top_y,top_w,21},tbd);
+                cache.draw_label(renderer,pmv.top_summary_display_pills[col],
+                                 ascii_text(pmv.top_summary_display_pills[col]),
+                                 tx_p+4,top_y+2,top_w-8,17,10,tfg,true,rtl,true,false);
+            }
+
+            constexpr int col_gap=8,row_gap=5,row_h=26;
+            const int col_w=(bw-28-col_gap)/2;
+            const int grid_y=by+82;
+            for(std::size_t r=0u;r<3u;++r) {
+                const int ay=grid_y+static_cast<int>(r)*(row_h+row_gap);
+                for(std::size_t c=0u;c<2u;++c) {
+                    const std::size_t logical_c=rtl ? (1u-c) : c;
+                    const std::size_t idx=r*2u+logical_c;
+                    const auto& act=pmv.actions[idx];
+                    const int ax=bx+14+static_cast<int>(c)*(col_w+col_gap);
+                    const SDL_Color abg=act.selected ? SDL_Color{28,86,66,255} : SDL_Color{20,40,54,255};
+                    const SDL_Color abd=act.selected ? gold : SDL_Color{72,106,124,255};
+                    const SDL_Color afg=act.selected ? SDL_Color{255,246,204,255} : SDL_Color{226,238,232,255};
+                    fill(renderer,ax,ay,col_w,row_h,abg);
+                    outline(renderer,{ax,ay,col_w,row_h},abd);
+                    if(act.selected) {
+                        const int strip_x=rtl ? (ax+col_w-4) : (ax+1);
+                        fill(renderer,strip_x,ay+2,3,row_h-4,SDL_Color{255,208,84,255});
+                    }
+                    constexpr int tag_w=54;
+                    const int tag_x=rtl ? (ax+6) : (ax+col_w-6-tag_w);
+                    const SDL_Color tag_bg=act.selected ? SDL_Color{18,54,42,255} : SDL_Color{16,32,44,255};
+                    const SDL_Color tag_bd=act.selected ? SDL_Color{214,180,82,255} : SDL_Color{78,108,124,255};
+                    const SDL_Color tag_fg=act.selected ? gold : SDL_Color{174,208,200,255};
+                    fill(renderer,tag_x,ay+4,tag_w,row_h-8,tag_bg);
+                    outline(renderer,{tag_x,ay+4,tag_w,row_h-8},tag_bd);
+                    cache.draw_label(renderer,act.shortcut_tag,ascii_text(act.shortcut_tag),
+                                     tag_x+2,ay+5,tag_w-4,row_h-10,10,tag_fg,true,rtl,true,false);
+                    const int lbl_x=rtl ? (tag_x+tag_w+6) : (ax+10);
+                    const int lbl_w=col_w-tag_w-22;
+                    cache.draw_label(renderer,act.label,ascii_text(act.label),
+                                     lbl_x,ay+3,lbl_w,row_h-6,13,afg,act.selected,rtl,false,false);
+                }
+            }
+
             constexpr int cfg_gap=5;
             const int cfg_w=(bw-28-cfg_gap*3)/4;
-            const int cfg_y=by+bh-34;
+            const int cfg_y=by+176;
             for(std::size_t col=0u;col<4u;++col) {
                 const int cx_p=bx+14+static_cast<int>(col)*(cfg_w+cfg_gap);
                 const std::size_t logical_idx=rtl ? (3u-col) : col;
-                const bool is_muted_pill=(logical_idx==2u && pcfg.audio_muted);
+                const bool is_muted_pill=(logical_idx==3u && pmv.audio_muted);
                 const SDL_Color cbg=is_muted_pill ? SDL_Color{118,32,36,255} : SDL_Color{22,48,64,255};
                 const SDL_Color cbd=is_muted_pill ? SDL_Color{255,196,86,255} : SDL_Color{86,120,136,255};
                 const SDL_Color cfg=is_muted_pill ? SDL_Color{255,228,162,255} : SDL_Color{204,236,222,255};
                 fill(renderer,cx_p,cfg_y,cfg_w,22,cbg);
                 outline(renderer,{cx_p,cfg_y,cfg_w,22},cbd);
-                cache.draw_label(renderer,pcfg.display_pills[col],ascii_text(pcfg.display_pills[col]),
+                cache.draw_label(renderer,pmv.config_display_pills[col],ascii_text(pmv.config_display_pills[col]),
                                  cx_p+3,cfg_y+2,cfg_w-6,18,10,cfg,true,rtl,true,false);
             }
-            const bool legacy_pause_render_check=
-                match.extras.render_check_active() &&
-                match.extras.difficulty().id==agy::DifficultyProfileId::original &&
-                !match.perf_hud_visible &&
-                !match.mod_manager.has_mod();
+            cache.draw_label(renderer,pmv.footer_hint,ascii_text(pmv.footer_hint),
+                             bx+14,by+206,bw-28,20,11,SDL_Color{188,216,204,255},false,rtl,true,false);
             if(!legacy_pause_render_check) {
                 const std::uint8_t p_stage=session.experience ? session.experience->opponent_stage : std::uint8_t{0};
                 const std::uint8_t p_away=static_cast<std::uint8_t>((static_cast<unsigned>(p_stage)+3u)%classic_team_kit_count);
@@ -6677,12 +6769,78 @@ void dispatch_classic_sdl_gamepad_nav(Match& match,PracticeSdlInput& input,bool&
         if(st && !stopped){input.toggle_pause();clear_classic_sdl_keys(match,input);nmi_timing.reset(ClassicNmiFrameAccumulator::Clock::now());}
         return;
     }
-    if(input.paused && !stopped && (st || (ok && match.extras.focus_loss_paused()))) {
-        input.paused=false;
-        match.extras.set_focus_loss_paused(false);
-        clear_classic_sdl_keys(match,input);
-        nmi_timing.reset(ClassicNmiFrameAccumulator::Clock::now());
-        message.clear();
+    if(input.paused && !stopped) {
+        if(up) {
+            match.pause_menu_cursor=static_cast<std::uint8_t>((match.pause_menu_cursor+4u)%6u);
+            ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer);
+            return;
+        }
+        if(dn) {
+            match.pause_menu_cursor=static_cast<std::uint8_t>((match.pause_menu_cursor+2u)%6u);
+            ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer);
+            return;
+        }
+        if(lf || rt) {
+            match.pause_menu_cursor=static_cast<std::uint8_t>(match.pause_menu_cursor^1u);
+            ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer);
+            return;
+        }
+        if(st || (ok && (match.extras.focus_loss_paused() || match.pause_menu_cursor==0u))) {
+            input.paused=false;
+            match.extras.set_focus_loss_paused(false);
+            clear_classic_sdl_keys(match,input);
+            nmi_timing.reset(ClassicNmiFrameAccumulator::Clock::now());
+            ClassicAudioEventRouter::play_menu_confirm(match.audio_mixer);
+            message.clear();
+            return;
+        }
+        if(ok) {
+            switch(static_cast<ClassicPauseMenuActionId>(match.pause_menu_cursor)) {
+            case ClassicPauseMenuActionId::tactics_subs:
+                match.tactics_overlay=true;
+                sync_tactics_ui_from_session(match);
+                input.paused=false;
+                match.extras.set_focus_loss_paused(false);
+                clear_classic_sdl_keys(match,input);
+                nmi_timing.reset(ClassicNmiFrameAccumulator::Clock::now());
+                break;
+            case ClassicPauseMenuActionId::save_load:
+                match.extras.mutable_keybind_help().close();
+                match.extras.mutable_stats_drawer().close();
+                match.extras.mutable_settings_card().close();
+                match.extras.mutable_save_browser().open(match.extras,match.identity,match.language);
+                break;
+            case ClassicPauseMenuActionId::settings_audio:
+                match.extras.mutable_save_browser().close();
+                match.extras.mutable_keybind_help().close();
+                match.extras.mutable_stats_drawer().close();
+                match.extras.mutable_settings_card().open();
+                break;
+            case ClassicPauseMenuActionId::controls_help:
+                match.extras.mutable_save_browser().close();
+                match.extras.mutable_stats_drawer().close();
+                match.extras.mutable_settings_card().close();
+                match.extras.mutable_keybind_help().open();
+                break;
+            case ClassicPauseMenuActionId::return_title:
+                match.extras.mutable_save_browser().close();
+                match.extras.mutable_keybind_help().close();
+                match.extras.mutable_stats_drawer().close();
+                match.extras.mutable_settings_card().close();
+                match.extras.set_focus_loss_paused(false);
+                match.extras.enable_frontend_shell(match.language);
+                break;
+            case ClassicPauseMenuActionId::resume:
+            default:
+                input.paused=false;
+                match.extras.set_focus_loss_paused(false);
+                clear_classic_sdl_keys(match,input);
+                nmi_timing.reset(ClassicNmiFrameAccumulator::Clock::now());
+                break;
+            }
+            ClassicAudioEventRouter::play_menu_confirm(match.audio_mixer);
+            message.clear();
+        }
     }
 }
 
@@ -7138,6 +7296,7 @@ int play(const Options& options,Match& match) {
                           !match.extras.frontend_active() &&
                           match.password_ui.mode==ClassicPasswordOverlayMode::hidden) {
                     input.toggle_pause();
+                    if(input.paused)match.pause_menu_cursor=0u;
                     match.extras.set_focus_loss_paused(false);
                     clear_classic_sdl_keys(match,input);
                     nmi_timing.reset(ClassicNmiFrameAccumulator::Clock::now());
@@ -7393,6 +7552,68 @@ int play(const Options& options,Match& match) {
                     else {
                         const auto mask=sdl_pad_mask_for_event(event.key.keysym,&kb);
                         if(mask)handle_classic_tactics_input(match,mask);
+                    }
+                } else if(input.paused && !stopped && !replay && !match.extras.preview_story_cutscene() &&
+                          match.password_ui.mode==ClassicPasswordOverlayMode::hidden) {
+                    if(scancode==SDL_SCANCODE_UP) {
+                        match.pause_menu_cursor=static_cast<std::uint8_t>((match.pause_menu_cursor+4u)%6u);
+                        ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer);
+                    } else if(scancode==SDL_SCANCODE_DOWN) {
+                        match.pause_menu_cursor=static_cast<std::uint8_t>((match.pause_menu_cursor+2u)%6u);
+                        ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer);
+                    } else if(scancode==SDL_SCANCODE_LEFT || scancode==SDL_SCANCODE_RIGHT) {
+                        match.pause_menu_cursor=static_cast<std::uint8_t>(match.pause_menu_cursor^1u);
+                        ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer);
+                    } else if(scancode==SDL_SCANCODE_TAB) {
+                        match.pause_menu_cursor=static_cast<std::uint8_t>((match.pause_menu_cursor+1u)%6u);
+                        ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer);
+                    } else if((vk!=0u && vk==kb.confirm_vk) || scancode==SDL_SCANCODE_Z ||
+                              scancode==SDL_SCANCODE_RETURN || scancode==SDL_SCANCODE_KP_ENTER) {
+                        switch(static_cast<ClassicPauseMenuActionId>(match.pause_menu_cursor)) {
+                        case ClassicPauseMenuActionId::resume:
+                            input.paused=false;
+                            match.extras.set_focus_loss_paused(false);
+                            clear_classic_sdl_keys(match,input);
+                            nmi_timing.reset(ClassicNmiFrameAccumulator::Clock::now());
+                            message.clear();
+                            break;
+                        case ClassicPauseMenuActionId::tactics_subs:
+                            match.tactics_overlay=true;
+                            sync_tactics_ui_from_session(match);
+                            input.paused=false;
+                            match.extras.set_focus_loss_paused(false);
+                            clear_classic_sdl_keys(match,input);
+                            nmi_timing.reset(ClassicNmiFrameAccumulator::Clock::now());
+                            message.clear();
+                            break;
+                        case ClassicPauseMenuActionId::save_load:
+                            match.extras.mutable_keybind_help().close();
+                            match.extras.mutable_stats_drawer().close();
+                            match.extras.mutable_settings_card().close();
+                            match.extras.mutable_save_browser().open(match.extras,match.identity,match.language);
+                            break;
+                        case ClassicPauseMenuActionId::settings_audio:
+                            match.extras.mutable_save_browser().close();
+                            match.extras.mutable_keybind_help().close();
+                            match.extras.mutable_stats_drawer().close();
+                            match.extras.mutable_settings_card().open();
+                            break;
+                        case ClassicPauseMenuActionId::controls_help:
+                            match.extras.mutable_save_browser().close();
+                            match.extras.mutable_stats_drawer().close();
+                            match.extras.mutable_settings_card().close();
+                            match.extras.mutable_keybind_help().open();
+                            break;
+                        case ClassicPauseMenuActionId::return_title:
+                            match.extras.mutable_save_browser().close();
+                            match.extras.mutable_keybind_help().close();
+                            match.extras.mutable_stats_drawer().close();
+                            match.extras.mutable_settings_card().close();
+                            match.extras.set_focus_loss_paused(false);
+                            match.extras.enable_frontend_shell(match.language);
+                            break;
+                        }
+                        ClassicAudioEventRouter::play_menu_confirm(match.audio_mixer);
                     }
                 } else if(!input.paused) {
                     bool cutin_consumed=false;
