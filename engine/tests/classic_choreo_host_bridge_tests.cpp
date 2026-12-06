@@ -7,11 +7,17 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <limits>
+#include <locale>
 #include <memory>
 #include <new>
+#include <sstream>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 
 namespace {
@@ -324,10 +330,303 @@ void test_replay_seek_determinism_and_zero_alloc_steady_state() {
           "steady host bridge sync, step, presentation resolve, and replay seek perform 0 allocs");
 }
 
+std::string hex64(std::uint64_t v) {
+    std::ostringstream oss;
+    oss.imbue(std::locale::classic());
+    oss << std::hex << std::setw(16) << std::setfill('0') << v;
+    return oss.str();
+}
+
+std::string build_manifest_json() {
+    std::ostringstream oss;
+    oss.imbue(std::locale::classic());
+    oss << "{\"schema_version\":1,\"clip_keys\":[";
+    for (std::size_t i = 0u; i < kClassicChoreoSpriteClipCount; ++i) {
+        if (i > 0u) oss << ',';
+        oss << '"' << classic_choreo_sprite_clip_key(static_cast<ClassicChoreoSpriteClip>(i)) << '"';
+    }
+    oss << "],\"portrait_expressions\":[";
+    for (std::size_t i = 0u; i < kClassicChoreoPortraitExpressionCount; ++i) {
+        if (i > 0u) oss << ',';
+        oss << '"' << classic_choreo_portrait_expression_key(
+                          static_cast<ClassicChoreoPortraitExpression>(i))
+            << '"';
+    }
+    oss << "],\"shot_archetypes\":[";
+    for (std::size_t i = 0u; i < kClassicChoreoShotArchetypeCount; ++i) {
+        if (i > 0u) oss << ',';
+        const auto arch = static_cast<ClassicChoreoShotArchetype>(i);
+        const auto& spec = classic_choreo_shot_archetype_spec(arch);
+        oss << "{\"name\":\"" << classic_choreo_shot_archetype_name(arch)
+            << "\",\"windup_frames\":" << spec.windup_frames
+            << ",\"launch_frames\":" << spec.launch_frames
+            << ",\"flight_frames\":" << spec.flight_frames
+            << ",\"hitstop_ticks\":" << static_cast<unsigned>(spec.hitstop_ticks)
+            << ",\"shake_impulse_px\":" << static_cast<unsigned>(spec.shake_impulse_px)
+            << ",\"windup_clip\":\"" << classic_choreo_sprite_clip_key(spec.windup_clip)
+            << "\",\"launch_clip\":\"" << classic_choreo_sprite_clip_key(spec.launch_clip)
+            << "\",\"windup_expr\":\"" << classic_choreo_portrait_expression_key(spec.windup_expr)
+            << "\",\"launch_expr\":\"" << classic_choreo_portrait_expression_key(spec.launch_expr)
+            << "\"}";
+    }
+    oss << "],\"keeper_reactions\":[";
+    for (std::size_t i = 0u; i < kClassicChoreoKeeperReactionCount; ++i) {
+        if (i > 0u) oss << ',';
+        oss << '"' << classic_choreo_keeper_reaction_name(static_cast<ClassicChoreoKeeperReaction>(i))
+            << '"';
+    }
+    oss << "],\"pk_outcomes\":[";
+    for (std::size_t i = 0u; i < kClassicChoreoPkOutcomeCount; ++i) {
+        if (i > 0u) oss << ',';
+        oss << '"' << classic_choreo_pk_outcome_name(static_cast<ClassicChoreoPkOutcome>(i)) << '"';
+    }
+    oss << "],\"ceremonies\":[";
+    for (std::size_t i = 0u; i < kClassicChoreoCeremonyKindCount; ++i) {
+        if (i > 0u) oss << ',';
+        oss << '"' << classic_choreo_ceremony_kind_name(static_cast<ClassicChoreoCeremonyKind>(i)) << '"';
+    }
+    oss << "]}";
+    return oss.str();
+}
+
+std::string export_single_timeline_json(
+    const std::string& timeline_id,
+    const std::string& category_kind,
+    const ClassicChoreoDirectorPlan& plan,
+    const ClassicChoreoHostSnapshot& snapshot) {
+    auto bridge = std::make_unique<ClassicChoreoHostBridge>();
+    if (bridge->sync_snapshot(snapshot) != ClassicChoreoStatus::ok) {
+        throw std::runtime_error("Failed to sync snapshot for timeline " + timeline_id);
+    }
+
+    std::ostringstream oss;
+    oss.imbue(std::locale::classic());
+    oss << std::fixed << std::setprecision(4);
+    oss << "{\"schema_version\":1,\"timeline_id\":\"" << timeline_id
+        << "\",\"category\":\"" << category_kind
+        << "\",\"script\":" << export_choreography_script_json(plan)
+        << ",\"frames\":[";
+
+    float max_net_ripple = 0.0f;
+    float max_post_disp = 0.0f;
+    std::uint32_t total_frames = 0u;
+    std::uint64_t mid_digest = 0u;
+    std::uint32_t mid_tick = 0u;
+    bool has_mid = false;
+
+    for (std::uint32_t tick = 0u; tick <= 200u; ++tick) {
+        const auto clips = bridge->resolve_presentation();
+        const std::uint64_t dig = bridge->state_digest();
+        if (tick == 12u) {
+            mid_digest = dig;
+            mid_tick = bridge->current_tick();
+            has_mid = true;
+        }
+        if (clips.net_ripple_norm > max_net_ripple) {
+            max_net_ripple = clips.net_ripple_norm;
+        }
+        const float px = std::fabs(clips.post_clang_disp_x);
+        const float py = std::fabs(clips.post_clang_disp_y);
+        if (px > max_post_disp) max_post_disp = px;
+        if (py > max_post_disp) max_post_disp = py;
+
+        if (tick > 0u) {
+            oss << ',';
+        }
+        oss << "{\"tick\":" << bridge->current_tick()
+            << ",\"active\":" << (clips.active ? "true" : "false")
+            << ",\"beat\":\"" << classic_choreo_beat_name(clips.beat_kind)
+            << "\",\"sub_phase\":\"" << classic_choreo_sub_phase_name(clips.sub_phase)
+            << "\",\"primary_clip\":\"" << clips.primary_clip_key()
+            << "\",\"secondary_clip\":\"" << clips.secondary_clip_key()
+            << "\",\"primary_expr\":\"" << clips.primary_expr_key()
+            << "\",\"secondary_expr\":\"" << clips.secondary_expr_key()
+            << "\",\"camera_zoom\":" << clips.camera_zoom
+            << ",\"net_ripple_norm\":" << clips.net_ripple_norm
+            << ",\"post_clang_disp_x\":" << clips.post_clang_disp_x
+            << ",\"post_clang_disp_y\":" << clips.post_clang_disp_y
+            << ",\"state_digest\":\"" << hex64(dig) << "\"}";
+
+        total_frames = tick + 1u;
+        if (!clips.active && tick > 0u) {
+            break;
+        }
+        if (bridge->step_frame(1u) != ClassicChoreoStatus::ok) {
+            throw std::runtime_error("step_frame failed for timeline " + timeline_id);
+        }
+    }
+
+    const std::uint32_t end_tick = bridge->current_tick();
+    const std::uint64_t final_digest = bridge->state_digest();
+    if (has_mid) {
+        if (bridge->seek_replay_frame(mid_tick) != ClassicChoreoStatus::ok ||
+            bridge->state_digest() != mid_digest) {
+            throw std::runtime_error("mid-timeline seek mismatch for " + timeline_id);
+        }
+    }
+    if (bridge->seek_replay_frame(end_tick) != ClassicChoreoStatus::ok) {
+        throw std::runtime_error("end-timeline seek failed for " + timeline_id);
+    }
+    const std::uint64_t seek_roundtrip_digest = bridge->state_digest();
+
+    oss << "],\"total_frames\":" << total_frames
+        << ",\"max_net_ripple_norm\":" << max_net_ripple
+        << ",\"max_post_clang_disp\":" << max_post_disp
+        << ",\"replay_seek_verified\":" << (seek_roundtrip_digest == final_digest ? "true" : "false")
+        << ",\"final_state_digest\":\"" << hex64(final_digest)
+        << "\",\"seek_roundtrip_digest\":\"" << hex64(seek_roundtrip_digest)
+        << "\"}";
+    return oss.str();
+}
+
+void write_text_file_or_throw(const std::filesystem::path& p, const std::string& content) {
+    std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+    if (!ofs) {
+        throw std::runtime_error("Failed to open output file: " + p.string());
+    }
+    ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
+    if (!ofs) {
+        throw std::runtime_error("Failed writing output file: " + p.string());
+    }
+}
+
+int run_export_sequence_json(const std::filesystem::path& out_dir) {
+    if (out_dir.empty()) {
+        std::cerr << "Error: empty output directory.\n";
+        return 2;
+    }
+    if (std::filesystem::exists(out_dir) && !std::filesystem::is_directory(out_dir)) {
+        std::cerr << "Error: output path exists and is not a directory: " << out_dir << "\n";
+        return 2;
+    }
+    std::filesystem::create_directories(out_dir);
+
+    std::size_t exported_count = 0u;
+    std::ostringstream index_oss;
+    index_oss.imbue(std::locale::classic());
+    index_oss << "{\"schema_version\":1,\"files\":[";
+
+    auto add_file = [&](const std::string& filename, const std::string& json_body) {
+        write_text_file_or_throw(out_dir / filename, json_body);
+        if (exported_count > 0u) {
+            index_oss << ',';
+        }
+        index_oss << '"' << filename << '"';
+        ++exported_count;
+    };
+
+    // 1. All 10 CT2 shot archetypes.
+    for (std::size_t i = 0u; i < kClassicChoreoShotArchetypeCount; ++i) {
+        const auto arch = static_cast<ClassicChoreoShotArchetype>(i);
+        const auto reaction = (arch == ClassicChoreoShotArchetype::tiger ||
+                               arch == ClassicChoreoShotArchetype::fire)
+            ? ClassicChoreoKeeperReaction::blow_away_net
+            : ClassicChoreoKeeperReaction::catch_clean;
+        ClassicChoreoHostSnapshot s = make_base_snapshot(FieldSessionPhase::special_callback);
+        s.has_special_move = true;
+        s.shot_archetype = arch;
+        s.keeper_reaction = reaction;
+
+        ClassicChoreoDirectorInput din{};
+        din.shot_archetype = arch;
+        din.keeper_reaction = reaction;
+        din.phase_category = ClassicChoreoMatchPhaseCategory::shot_windup;
+        din.origin_x_px = s.ball_x_px;
+        din.origin_y_px = s.ball_y_px;
+        din.velocity_x = s.ball_vx;
+        din.velocity_y = s.ball_vy;
+        ClassicChoreoDirectorPlan plan{};
+        if (classic_choreo_build_director_plan(din, plan) != ClassicChoreoStatus::ok) {
+            throw std::runtime_error("build_director_plan failed in export");
+        }
+        const std::string name = std::string("shot_") + classic_choreo_shot_archetype_name(arch) + ".json";
+        add_file(name, export_single_timeline_json(name, "shot_archetype", plan, s));
+    }
+
+    // 2. All 5 keeper reactions.
+    for (std::size_t i = 0u; i < kClassicChoreoKeeperReactionCount; ++i) {
+        const auto react = static_cast<ClassicChoreoKeeperReaction>(i);
+        ClassicChoreoHostSnapshot s = make_base_snapshot(FieldSessionPhase::special_callback);
+        s.has_special_move = true;
+        s.shot_archetype = ClassicChoreoShotArchetype::drive;
+        s.keeper_reaction = react;
+
+        ClassicChoreoDirectorInput din{};
+        din.shot_archetype = ClassicChoreoShotArchetype::drive;
+        din.keeper_reaction = react;
+        din.phase_category = ClassicChoreoMatchPhaseCategory::shot_windup;
+        din.origin_x_px = s.ball_x_px;
+        din.origin_y_px = s.ball_y_px;
+        din.velocity_x = s.ball_vx;
+        din.velocity_y = s.ball_vy;
+        ClassicChoreoDirectorPlan plan{};
+        if (classic_choreo_build_director_plan(din, plan) != ClassicChoreoStatus::ok) {
+            throw std::runtime_error("build_director_plan failed in keeper export");
+        }
+        const std::string name = std::string("keeper_") + classic_choreo_keeper_reaction_name(react) + ".json";
+        add_file(name, export_single_timeline_json(name, "keeper_reaction", plan, s));
+    }
+
+    // 3. All 3 PK outcomes.
+    for (std::size_t i = 0u; i < kClassicChoreoPkOutcomeCount; ++i) {
+        const auto outcome = static_cast<ClassicChoreoPkOutcome>(i);
+        ClassicChoreoHostSnapshot s = make_base_snapshot(FieldSessionPhase::penalty_shootout_pending);
+        s.is_pk_active = true;
+        s.pk_outcome = outcome;
+        s.shot_archetype = ClassicChoreoShotArchetype::drive;
+
+        ClassicChoreoPkInput pk_in{};
+        pk_in.outcome = outcome;
+        pk_in.shot_archetype = ClassicChoreoShotArchetype::drive;
+        ClassicChoreoDirectorPlan plan{};
+        if (classic_choreo_build_pk_plan(pk_in, plan) != ClassicChoreoStatus::ok) {
+            throw std::runtime_error("build_pk_plan failed in export");
+        }
+        const std::string name = std::string("pk_") + classic_choreo_pk_outcome_name(outcome) + ".json";
+        add_file(name, export_single_timeline_json(name, "pk_outcome", plan, s));
+    }
+
+    // 4. All 4 match ceremonies.
+    for (std::size_t i = 0u; i < kClassicChoreoCeremonyKindCount; ++i) {
+        const auto cer = static_cast<ClassicChoreoCeremonyKind>(i);
+        ClassicChoreoHostSnapshot s = make_base_snapshot(FieldSessionPhase::kickoff_control_pending);
+        s.is_ceremony_active = true;
+        s.ceremony = cer;
+
+        ClassicChoreoCeremonyInput cer_in{};
+        cer_in.ceremony = cer;
+        ClassicChoreoDirectorPlan plan{};
+        if (classic_choreo_build_ceremony_plan(cer_in, plan) != ClassicChoreoStatus::ok) {
+            throw std::runtime_error("build_ceremony_plan failed in export");
+        }
+        const std::string name = std::string("ceremony_") + classic_choreo_ceremony_kind_name(cer) + ".json";
+        add_file(name, export_single_timeline_json(name, "ceremony", plan, s));
+    }
+
+    index_oss << "],\"exported_count\":" << exported_count
+              << ",\"manifest\":" << build_manifest_json() << "}";
+    write_text_file_or_throw(out_dir / "manifest.json", index_oss.str());
+    std::cout << index_oss.str() << "\n";
+    return 0;
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     try {
+        if (argc == 2 && std::string_view(argv[1]) == "--export-manifest") {
+            std::cout << build_manifest_json() << "\n";
+            return 0;
+        }
+        if (argc == 3 && std::string_view(argv[1]) == "--export-sequence-json") {
+            return run_export_sequence_json(std::filesystem::path(argv[2]));
+        }
+        if (argc != 1) {
+            std::cerr << "Usage: " << (argc > 0 ? argv[0] : "host-bridge-tests")
+                      << " [--export-manifest | --export-sequence-json <out_dir>]\n";
+            return 2;
+        }
+
         test_phase_transitions_and_clip_resolution();
         test_atomic_invalid_snapshot_and_seek_rejection();
         test_replay_seek_determinism_and_zero_alloc_steady_state();
