@@ -651,6 +651,18 @@ def run_attack_clock_shot_approach_and_restart_options_differential_if_available
     return _run_optional_6502_script(repo_root, build_dir, "check_attack_clock_shot_approach_and_restart_options_original.py")
 
 
+def run_area_action4_keeper_result_and_restart_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_area_action4_keeper_result_and_restart_original.py")
+
+
+def run_ordinary_return_shot_blocked_recovery_and_goal_area_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_ordinary_return_shot_blocked_recovery_and_goal_area_original.py")
+
+
+def run_ordinary_pass_flight_reception_and_keeper_event_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_ordinary_pass_flight_reception_and_keeper_event_original.py")
+
+
 def run_area_pass_flight_and_blocked_recovery_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
     return _run_optional_6502_script(repo_root, build_dir, "check_area_pass_flight_and_blocked_recovery_original.py")
 
@@ -1347,6 +1359,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ("94. Area Pass Flight & Blocked Rec 6502", run_area_pass_flight_and_blocked_recovery_differential_if_available),
         ("95. Area Action6 Race & Action4 6502", run_area_action6_race_and_action4_continuation_differential_if_available),
         ("96. Staged Shot Recovery & Story 6502", run_staged_shot_defense_selected_recovery_and_field_story_differential_if_available),
+        ("97. Area Action4 Keeper & Restart 6502", run_area_action4_keeper_result_and_restart_differential_if_available),
+        ("98. Ordinary Return Shot & Goal Area 6502", run_ordinary_return_shot_blocked_recovery_and_goal_area_differential_if_available),
+        ("99. Ordinary Pass Flight & Keeper Ev 6502", run_ordinary_pass_flight_reception_and_keeper_event_differential_if_available),
     ):
         t0 = time.monotonic()
         try:

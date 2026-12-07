@@ -270,10 +270,11 @@ inline ClassicRgbaSurface decode_classic_story_portrait_surface(
     auto unflipped = ClassicRgbaSurface::create(dim, dim, format);
     unflipped.clear(backdrop);
 
+    const std::uint8_t safe_team_id = static_cast<std::uint8_t>(std::min<unsigned>(slot.team_id, 33u));
     if (!chosen_key.empty()) {
-        renderer.draw_sprite(unflipped, chosen_key, 0, 0, false, false, s, slot.team_id, slot.away_kit, false, nullptr);
+        renderer.draw_sprite(unflipped, chosen_key, 0, 0, false, false, s, safe_team_id, slot.away_kit, false, nullptr);
     } else {
-        renderer.draw_portrait(unflipped, slot.actor_id, 0, 0, s, slot.team_id, slot.away_kit, false);
+        renderer.draw_portrait(unflipped, slot.actor_id, 0, 0, s, safe_team_id, slot.away_kit, false);
     }
 
     auto surface = ClassicRgbaSurface::create(dim, dim, format);
@@ -1203,7 +1204,9 @@ public:
             speaker_slot.expression = std::string(classic_story_flow_expression_key(sv.portrait_expression));
             const bool sp_home = classic_story_flow_speaker_is_home(sv.speaker_id);
             speaker_slot.away_kit = !sp_home;
-            speaker_slot.team_id = sp_home ? std::uint8_t{0u} : sv.opponent_team_id;
+            speaker_slot.team_id = sp_home
+                ? std::uint8_t{0u}
+                : static_cast<std::uint8_t>(std::min<unsigned>(sv.opponent_team_id, 33u));
             if (speaker_slot.actor_id == 0u) {
                 speaker_slot.visible = false;
             }
@@ -1216,7 +1219,7 @@ public:
                     counter_slot.actor_id = static_cast<std::uint8_t>(((sv.stage > 0u ? sv.stage - 1u : 0u) % 9u) + 2u);
                     counter_slot.portrait_id = std::string(sv.opponent_name);
                     counter_slot.away_kit = true;
-                    counter_slot.team_id = sv.opponent_team_id;
+                    counter_slot.team_id = static_cast<std::uint8_t>(std::min<unsigned>(sv.opponent_team_id, 33u));
                     counter_slot.expression = "determined";
                 } else {
                     counter_slot.actor_id = 10u;
