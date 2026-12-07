@@ -6099,6 +6099,154 @@ void test_sprint19_wave_a_camera_track_rpc_diff_telemetry_and_lockout() {
     bridge.stop();
 }
 
+void test_sprint19_wave_b_boss_camera_track_rpc_export_diff_and_lockout() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto disp = std::make_unique<agy::BossEventRuleDispatcher>();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    ClassicShaderPreset shader = builtin_classic_shader_preset(ClassicShaderPresetId::crisp_pixel);
+
+    SupervisoryBridge bridge(0u, false);
+    bridge.set_original_rules_locked(false);
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(disp.get());
+    check(bridge.start(), "Sprint 19 B bridge starts cleanly");
+
+    // 1. Invalid rule camera_track_beat / conflicts fail atomically with -32602.
+    const char* bad_imports[] = {
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":"
+        "\"{\\\"schema_version\\\":1,\\\"rules\\\":[{\\\"event_kind\\\":\\\"goal_scored\\\",\\\"archetype\\\":\\\"overdrive_aura\\\",\\\"camera_track_beat\\\":\\\"bad_beat\\\"}]}\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":"
+        "\"{\\\"schema_version\\\":1,\\\"rules\\\":[{\\\"event_kind\\\":\\\"goal_scored\\\",\\\"archetype\\\":\\\"overdrive_aura\\\",\\\"camera_track_blend_frames\\\":500,\\\"camera_track_beat\\\":\\\"kickoff_sweep\\\"}]}\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":"
+        "\"{\\\"schema_version\\\":1,\\\"rules\\\":[{\\\"event_kind\\\":\\\"goal_scored\\\",\\\"archetype\\\":\\\"overdrive_aura\\\",\\\"camera_track_beat\\\":\\\"kickoff_sweep\\\",\\\"camera_track\\\":\\\"halftime_crane\\\"}]}\"}}"
+    };
+    for (const char* bad : bad_imports) {
+        const ClassicJsonParseResult p_bad = parse_classic_json(bridge.process_json_rpc_line(bad));
+        check(p_bad.ok &&
+              p_bad.root.find("error") != nullptr &&
+              p_bad.root.find("error")->find("code")->int_value == kJsonRpcInvalidParams &&
+              disp->rule_count() == 0u,
+            "Sprint 19 B invalid rule camera_track_beat rejects atomically with -32602");
+    }
+
+    // 2. Import valid boss camera_track rules via import_fx_scene_json.
+    const std::string imp_req =
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":"
+        "\"{\\\"schema_version\\\":1,\\\"rules\\\":["
+        "{\\\"id\\\":\\\"b_goal\\\",\\\"event_kind\\\":\\\"goal_scored\\\",\\\"archetype\\\":\\\"night_championship\\\",\\\"priority\\\":45,\\\"cooldown_frames\\\":0,\\\"camera_track_beat\\\":\\\"goal_orbit_celebration\\\",\\\"camera_track_blend_frames\\\":8},"
+        "{\\\"id\\\":\\\"b_shot\\\",\\\"event_kind\\\":\\\"special_shot\\\",\\\"archetype\\\":\\\"floodlight_surge\\\",\\\"priority\\\":10,\\\"cooldown_frames\\\":0,\\\"camera_track_beat\\\":\\\"shot_dramatic_push\\\"}"
+        "]}\"}}";
+    const ClassicJsonParseResult p_imp = parse_classic_json(bridge.process_json_rpc_line(imp_req));
+    check(p_imp.ok && p_imp.root.find("result")->find("accepted")->bool_value == true,
+        "Sprint 19 B import_fx_scene_json accepts rules with camera_track_beat cleanly");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "Sprint 19 B applies imported boss camera track rules cleanly");
+    }
+    check(disp->rule_count() == 2u &&
+          disp->rules()[0].has_camera_track_beat &&
+          disp->rules()[0].camera_track_beat == Hd2dCameraTrackBeatId::goal_orbit_celebration &&
+          disp->rules()[0].camera_track_blend_frames == 8u,
+        "Sprint 19 B imported dispatcher preserves rule camera_track_beat and blend frames");
+
+    // 3. Fire goal_scored event -> auto triggers camera_track_beat & exposes in telemetry + export + diff.
+    SimPresentationEvent ev_goal{};
+    ev_goal.kind = SimPresentationEventKind::goal_scored;
+    ev_goal.intensity = 1.8f;
+    agy::BossMomentBannerText banner{};
+    check(disp->evaluate_events(&ev_goal, 1u, 1u, *ecs, kBallEntityId, true, &banner) == 1u,
+        "Sprint 19 B evaluates goal_scored rule cleanly");
+    for (int f = 0; f < 4; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+
+    const ClassicJsonParseResult p_tel = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"get_telemetry\",\"params\":{}}"));
+    const ClassicJsonValue* r_tel = p_tel.ok ? p_tel.root.find("result") : nullptr;
+    const ClassicJsonValue* tel_ct = r_tel != nullptr ? r_tel->find("camera_track") : nullptr;
+    const ClassicJsonValue* tel_rd = r_tel != nullptr ? r_tel->find("rule_diagnostics") : nullptr;
+    check(tel_ct != nullptr &&
+          tel_ct->find("active")->bool_value == true &&
+          tel_ct->find("beat")->string_value == "goal_orbit_celebration" &&
+          tel_ct->find("current_frame")->int_value == 4 &&
+          tel_ct->find("triggered_by_boss")->bool_value == true &&
+          tel_ct->find("triggered_rule_id")->string_value == "b_goal" &&
+          tel_ct->find("priority")->int_value == 45 &&
+          tel_ct->find("blend_frames_total")->int_value == 8 &&
+          tel_ct->find("blend_frames_remaining")->int_value == 4 &&
+          tel_rd != nullptr &&
+          tel_rd->find("camera_track_triggers")->int_value == 1 &&
+          tel_rd->find("last_camera_track_beat")->string_value == "goal_orbit_celebration" &&
+          tel_rd->find("last_camera_track_rule_id")->string_value == "b_goal" &&
+          tel_rd->find("last_camera_track_priority")->int_value == 45 &&
+          tel_rd->find("last_camera_track_blend_frames")->int_value == 8,
+        "Sprint 19 B get_telemetry surfaces live boss camera_track metadata and rule_diagnostics");
+
+    // Step past 30-frame weather crossfade while goal_orbit_celebration (120 frames) stays active for lossless export/diff parity.
+    for (int f = 4; f < 40; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+
+    const ClassicJsonParseResult p_exp = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"export_fx_scene_json\",\"params\":{}}"));
+    const ClassicJsonValue* r_exp = p_exp.ok ? p_exp.root.find("result") : nullptr;
+    const std::string exported_json = r_exp != nullptr ? r_exp->find("json")->string_value : std::string{};
+    check(r_exp != nullptr &&
+          r_exp->find("camera_track")->find("triggered_by_boss")->bool_value == true &&
+          r_exp->find("camera_track")->find("triggered_rule_id")->string_value == "b_goal" &&
+          exported_json.find("\"camera_track_beat\":\"goal_orbit_celebration\"") != std::string::npos,
+        "Sprint 19 B export_fx_scene_json exposes rule camera_track_beat and active boss track metadata");
+
+    // Self-diff of exported JSON must produce digest_match:true, rules_changed:false, camera_track_changed:false!
+    const std::string self_diff_raw = bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":" +
+        escape_rpc_string(exported_json) + "}}");
+    const ClassicJsonParseResult p_self_diff = parse_classic_json(self_diff_raw);
+    const ClassicJsonValue* r_sd = p_self_diff.ok ? p_self_diff.root.find("result") : nullptr;
+    if (r_sd == nullptr ||
+        !r_sd->find("digest_match")->bool_value ||
+        r_sd->find("rules_changed")->bool_value ||
+        r_sd->find("camera_track_changed")->bool_value) {
+        std::cerr << "[SELF_DIFF_DIAG] " << self_diff_raw << "\n";
+    }
+    check(r_sd != nullptr &&
+          r_sd->find("digest_match")->bool_value == true &&
+          r_sd->find("rules_changed")->bool_value == false &&
+          r_sd->find("camera_track_changed")->bool_value == false,
+        "Sprint 19 B diff_fx_scene confirms lossless round-trip parity with live ECS and rules");
+
+    // Candidate differing in rule camera_track_beat reports rules_changed:true!
+    const std::string alt_json =
+        "{\"schema_version\":1,\"rules\":["
+        "{\"id\":\"b_goal\",\"event_kind\":\"goal_scored\",\"archetype\":\"night_championship\",\"priority\":45,\"cooldown_frames\":0,\"camera_track_beat\":\"halftime_crane\",\"camera_track_blend_frames\":8},"
+        "{\"id\":\"b_shot\",\"event_kind\":\"special_shot\",\"archetype\":\"floodlight_surge\",\"priority\":10,\"cooldown_frames\":0,\"camera_track_beat\":\"shot_dramatic_push\"}"
+        "]}";
+    const ClassicJsonParseResult p_alt_diff = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":" +
+        escape_rpc_string(alt_json) + "}}"));
+    const ClassicJsonValue* r_ad = p_alt_diff.ok ? p_alt_diff.root.find("result") : nullptr;
+    check(r_ad != nullptr && r_ad->find("rules_changed")->bool_value == true,
+        "Sprint 19 B diff_fx_scene detects rule camera_track_beat changes cleanly");
+
+    // 4. Classic Original masks telemetry & locks out mutations with -32001.
+    bridge.set_original_rules_locked(true);
+    const ClassicJsonParseResult p_lock_imp = parse_classic_json(bridge.process_json_rpc_line(imp_req));
+    const ClassicJsonParseResult p_lock_tel = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"get_telemetry\",\"params\":{}}"));
+    const ClassicJsonValue* r_lt = p_lock_tel.ok ? p_lock_tel.root.find("result") : nullptr;
+    check(p_lock_imp.ok &&
+          p_lock_imp.root.find("error")->find("code")->int_value == kJsonRpcOriginalLockedOut &&
+          r_lt != nullptr &&
+          r_lt->find("camera_track")->find("triggered_by_boss")->bool_value == false &&
+          r_lt->find("camera_track")->find("beat")->string_value == "none" &&
+          r_lt->find("rule_diagnostics")->find("camera_track_triggers")->int_value == 0 &&
+          r_lt->find("rule_diagnostics")->find("last_camera_track_beat")->string_value == "none" &&
+          r_lt->find("rule_diagnostics")->find("last_camera_track_rule_id")->string_value == "none",
+        "Sprint 19 B Classic Original returns -32001 and masks boss camera_track telemetry cleanly");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -6157,6 +6305,7 @@ int main() {
         test_sprint18_wave_c_atmosphere_rpc_morph_diff_and_lockout();
         test_sprint18_wave_d_look_bundle_presets_rpc_dual_backend_diff_and_lockout();
         test_sprint19_wave_a_camera_track_rpc_diff_telemetry_and_lockout();
+        test_sprint19_wave_b_boss_camera_track_rpc_export_diff_and_lockout();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

@@ -1423,6 +1423,156 @@ void test_sprint14_wave_d_hd2d_camera_runtime_lifecycle() {
     rt->shutdown();
 }
 
+void test_sprint19_wave_b_runtime_auto_camera_track_match_events() {
+    ClassicFoundationHostConfig cfg{};
+    cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+    cfg.original_rules_locked = false;
+    cfg.supervisory_port = static_cast<std::uint16_t>(0u);
+
+    auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+    check(rt->initialize(cfg), "Sprint 19 B runtime initializes cleanly");
+
+    const std::string scene_json =
+        "{"
+        "\"schema_version\":1,"
+        "\"rules\":["
+        "{\"id\":\"kickoff_cam\",\"event_kind\":\"kickoff\",\"archetype\":\"overdrive_aura\",\"cooldown_frames\":0,\"priority\":5,\"camera_track_beat\":\"kickoff_sweep\",\"camera_track_blend_frames\":4},"
+        "{\"id\":\"shot_cam\",\"event_kind\":\"special_shot\",\"archetype\":\"floodlight_surge\",\"cooldown_frames\":0,\"priority\":20,\"camera_track_beat\":\"shot_dramatic_push\",\"camera_track_blend_frames\":6},"
+        "{\"id\":\"goal_cam\",\"event_kind\":\"goal_scored\",\"archetype\":\"night_championship\",\"cooldown_frames\":0,\"priority\":40,\"camera_track_beat\":\"goal_orbit_celebration\",\"camera_track_blend_frames\":8},"
+        "{\"id\":\"half_cam\",\"event_kind\":\"halftime\",\"archetype\":\"dusk_sunset\",\"cooldown_frames\":0,\"priority\":15,\"camera_track_beat\":\"halftime_crane\",\"camera_track_blend_frames\":6},"
+        "{\"id\":\"pk_cam\",\"event_kind\":\"pk\",\"archetype\":\"keeper_iron_wall\",\"cooldown_frames\":0,\"priority\":60,\"camera_track_beat\":\"shot_dramatic_push\",\"camera_track_blend_frames\":4}"
+        "]"
+        "}";
+    std::string esc;
+    for (const char c : scene_json) {
+        if (c == '"') {
+            esc += "\\\"";
+        } else {
+            esc.push_back(c);
+        }
+    }
+    check(rt->supervisory_bridge()->process_json_rpc_line(
+              "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":\"" +
+              esc + "\"}}").find("\"accepted\":true") != std::string::npos,
+        "Sprint 19 B runtime import_fx_scene_json loads match-event camera track rules");
+    (void)rt->poll_supervisory();
+
+    auto st = std::make_unique<MatchRuntimeState>();
+    st->session.phase = FieldSessionPhase::field;
+    st->session.score.emplace();
+    st->session.score->left_goals = 0u;
+    st->session.score->right_goals = 0u;
+    MatchStepResult step{};
+    rt->begin_frame();
+    rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+    rt->end_frame(60.0);
+
+    // 1. Kickoff ball kick launches kickoff_sweep automatically.
+    st->last_sequence = 1u;
+    st->session.phase = FieldSessionPhase::ball_advance_ready;
+    rt->begin_frame();
+    rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+    rt->end_frame(60.0);
+    check(rt->ecs().camera_track_player().active &&
+          rt->ecs().camera_track_player().beat_id == Hd2dCameraTrackBeatId::kickoff_sweep &&
+          std::string_view(rt->ecs().camera_track_player().triggered_rule_id.data()) == "kickoff_cam",
+        "Sprint 19 B runtime kickoff transition triggers kickoff_sweep automatically");
+
+    // 2. Special shot preempts kickoff_sweep with shot_dramatic_push (prio 20 >= 5).
+    st->last_sequence = 2u;
+    st->session.phase = FieldSessionPhase::shot_flight_pending;
+    SpecialMoveSessionContext sm{};
+    sm.move_cost43f = static_cast<std::uint16_t>(220u);
+    st->session.special_move_context = sm;
+    rt->begin_frame();
+    rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+    rt->end_frame(60.0);
+    st->session.special_move_context.reset();
+    check(rt->ecs().camera_track_player().beat_id == Hd2dCameraTrackBeatId::shot_dramatic_push &&
+          std::string_view(rt->ecs().camera_track_player().triggered_rule_id.data()) == "shot_cam",
+        "Sprint 19 B runtime special_shot triggers shot_dramatic_push automatically");
+
+    // 3. Goal scored preempts with goal_orbit_celebration (prio 40 >= 20).
+    st->last_sequence = 3u;
+    st->session.phase = FieldSessionPhase::goal_celebration_pending;
+    st->session.score->left_goals = 1u;
+    rt->begin_frame();
+    rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+    rt->end_frame(60.0);
+    check(rt->ecs().camera_track_player().beat_id == Hd2dCameraTrackBeatId::goal_orbit_celebration &&
+          std::string_view(rt->ecs().camera_track_player().triggered_rule_id.data()) == "goal_cam" &&
+          rt->boss_event_dispatcher().telemetry().camera_track_triggers == 3u,
+        "Sprint 19 B runtime goal_scored triggers goal_orbit_celebration automatically");
+
+    // Advance past goal_orbit_celebration total_frames (120) so halftime_crane (prio 15) can trigger next.
+    st->session.phase = FieldSessionPhase::field;
+    for (int f = 0; f < 120; ++f) {
+        st->last_sequence = static_cast<std::uint64_t>(4 + f);
+        rt->begin_frame();
+        rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+        rt->end_frame(60.0);
+    }
+    check(rt->ecs().camera_track_player().finished && !rt->ecs().camera_track_player().active,
+        "Sprint 19 B runtime track finishes cleanly after advancing through total_frames");
+
+    // 4. Halftime whistle triggers halftime_crane.
+    st->last_sequence = 120u;
+    st->session.phase = FieldSessionPhase::period_end;
+    rt->begin_frame();
+    rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+    rt->end_frame(60.0);
+    check(rt->ecs().camera_track_player().active &&
+          rt->ecs().camera_track_player().beat_id == Hd2dCameraTrackBeatId::halftime_crane &&
+          std::string_view(rt->ecs().camera_track_player().triggered_rule_id.data()) == "half_cam",
+        "Sprint 19 B runtime halftime whistle triggers halftime_crane automatically");
+
+    // 5. PK shot launch triggers pk_cam (prio 60) + get_telemetry exposes live camera_track metadata!
+    st->last_sequence = 121u;
+    st->session.phase = FieldSessionPhase::penalty_shootout_pending;
+    rt->begin_frame();
+    rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+    rt->end_frame(60.0);
+    check(rt->ecs().camera_track_player().beat_id == Hd2dCameraTrackBeatId::shot_dramatic_push &&
+          std::string_view(rt->ecs().camera_track_player().triggered_rule_id.data()) == "pk_cam" &&
+          rt->boss_event_dispatcher().telemetry().camera_track_triggers == 5u,
+        "Sprint 19 B runtime pk triggers pk_cam cleanly across all 5 match-event beats");
+
+    const ClassicJsonParseResult p_tel = parse_classic_json(rt->supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"get_telemetry\",\"params\":{}}"));
+    const ClassicJsonValue* r_tel = p_tel.ok ? p_tel.root.find("result") : nullptr;
+    const ClassicJsonValue* ct = r_tel != nullptr ? r_tel->find("camera_track") : nullptr;
+    const ClassicJsonValue* rd = r_tel != nullptr ? r_tel->find("rule_diagnostics") : nullptr;
+    check(ct != nullptr &&
+          ct->find("triggered_by_boss")->bool_value == true &&
+          ct->find("triggered_rule_id")->string_value == "pk_cam" &&
+          ct->find("priority")->int_value == 60 &&
+          ct->find("blend_frames_total")->int_value == 4 &&
+          rd != nullptr &&
+          rd->find("camera_track_triggers")->int_value == 5 &&
+          rd->find("last_camera_track_rule_id")->string_value == "pk_cam" &&
+          rd->find("last_camera_track_priority")->int_value == 60,
+        "Sprint 19 B runtime get_telemetry exposes triggered boss camera track and rule_diagnostics");
+
+    // 6. Classic Original lockout resets/masks boss camera track and refuses -32001 RPCs.
+    rt->set_original_rules_locked(true);
+    st->last_sequence = 122u;
+    rt->begin_frame();
+    rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+    rt->end_frame(60.0);
+    const ClassicJsonParseResult p_lock_tel = parse_classic_json(rt->supervisory_bridge()->process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"get_telemetry\",\"params\":{}}"));
+    const ClassicJsonValue* r_lt = p_lock_tel.ok ? p_lock_tel.root.find("result") : nullptr;
+    check(!rt->ecs().camera_track_player().active &&
+          !is_hd2d_camera_active(rt->hd2d_camera()) &&
+          r_lt != nullptr &&
+          r_lt->find("camera_track")->find("triggered_by_boss")->bool_value == false &&
+          r_lt->find("rule_diagnostics")->find("camera_track_triggers")->int_value == 0 &&
+          r_lt->find("rule_diagnostics")->find("last_camera_track_beat")->string_value == "none",
+        "Sprint 19 B Classic Original lockout resets camera track to classic_flat and zeroes telemetry");
+
+    rt->shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -1442,6 +1592,7 @@ int main() {
         test_sprint14_wave_a_runtime_shader_morph_and_ambient_rig();
         test_sprint14_wave_c_event_triggered_rig_and_morph_lifecycle();
         test_sprint14_wave_d_hd2d_camera_runtime_lifecycle();
+        test_sprint19_wave_b_runtime_auto_camera_track_match_events();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

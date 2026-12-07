@@ -2639,6 +2639,200 @@ void test_sprint19_wave_a_camera_track_pack_parsing_and_roundtrip() {
     }
 }
 
+void test_sprint19_wave_b_boss_rule_camera_track_dispatch_and_priority() {
+    const std::string pack_json = R"({
+        "schema_version": 1,
+        "rules": [
+            {
+                "id": "r_kickoff",
+                "event_kind": "kickoff",
+                "archetype": "overdrive_aura",
+                "priority": 10,
+                "cooldown_frames": 0,
+                "camera_track_beat": "kickoff_sweep",
+                "camera_track_blend_frames": 6
+            },
+            {
+                "id": "r_shot_hi",
+                "event_kind": "special_shot",
+                "archetype": "floodlight_surge",
+                "priority": 30,
+                "cooldown_frames": 0,
+                "camera_track": {
+                    "beat": "shot_dramatic_push",
+                    "blend_frames": 8,
+                    "priority": 35,
+                    "loop": false
+                }
+            },
+            {
+                "id": "r_goal_hi",
+                "event_kind": "goal_scored",
+                "archetype": "night_championship",
+                "priority": 50,
+                "cooldown_frames": 0,
+                "camera_track_beat": "goal_orbit_celebration",
+                "camera_track_blend_frames": 10,
+                "camera_track_priority": 55
+            },
+            {
+                "id": "r_half",
+                "event_kind": "halftime",
+                "archetype": "dusk_sunset",
+                "priority": 5,
+                "cooldown_frames": 0,
+                "camera_track_beat": "halftime_crane"
+            },
+            {
+                "id": "r_pk",
+                "event_kind": "pk",
+                "archetype": "keeper_iron_wall",
+                "priority": 40,
+                "cooldown_frames": 0,
+                "camera_track_beat": "shot_dramatic_push"
+            }
+        ]
+    })";
+
+    BossEventRuleDispatcher disp;
+    std::string err;
+    check(parse_boss_event_rules_json(pack_json, disp, err) &&
+          err.empty() &&
+          disp.rule_count() == 5u &&
+          disp.rules()[0].event_kind == SimPresentationEventKind::ball_kick &&
+          disp.rules()[0].has_camera_track_beat &&
+          disp.rules()[0].camera_track_beat == Hd2dCameraTrackBeatId::kickoff_sweep &&
+          disp.rules()[0].camera_track_blend_frames == 6u &&
+          disp.rules()[1].event_kind == SimPresentationEventKind::special_shot_launch &&
+          disp.rules()[1].camera_track_beat == Hd2dCameraTrackBeatId::shot_dramatic_push &&
+          disp.rules()[1].camera_track_blend_frames == 8u &&
+          disp.rules()[1].has_camera_track_priority &&
+          disp.rules()[1].camera_track_priority == 35 &&
+          disp.rules()[2].event_kind == SimPresentationEventKind::goal_scored &&
+          disp.rules()[2].camera_track_beat == Hd2dCameraTrackBeatId::goal_orbit_celebration &&
+          disp.rules()[3].event_kind == SimPresentationEventKind::halftime_or_fulltime_whistle &&
+          disp.rules()[4].event_kind == SimPresentationEventKind::pk_shot_launch,
+        "Sprint 19 B parses rule camera_track_beat + blend/priority + event aliases cleanly");
+
+    // 1. Atomic rejection on invalid/conflicting rule camera_track fields preserves existing 5 rules.
+    const char* bad_rules[] = {
+        "{\"schema_version\":1,\"rules\":[{\"event_kind\":\"goal_scored\",\"archetype\":\"overdrive_aura\",\"camera_track_beat\":\"none\"}]}",
+        "{\"schema_version\":1,\"rules\":[{\"event_kind\":\"goal_scored\",\"archetype\":\"overdrive_aura\",\"camera_track_beat\":\"bogus\"}]}",
+        "{\"schema_version\":1,\"rules\":[{\"event_kind\":\"goal_scored\",\"archetype\":\"overdrive_aura\",\"camera_track_blend_frames\":10}]}",
+        "{\"schema_version\":1,\"rules\":[{\"event_kind\":\"goal_scored\",\"archetype\":\"overdrive_aura\",\"camera_track_beat\":\"kickoff_sweep\",\"camera_track_blend_frames\":301}]}",
+        "{\"schema_version\":1,\"rules\":[{\"event_kind\":\"goal_scored\",\"archetype\":\"overdrive_aura\",\"camera_track_beat\":\"kickoff_sweep\",\"camera_track_priority\":1500}]}",
+        "{\"schema_version\":1,\"rules\":[{\"event_kind\":\"goal_scored\",\"archetype\":\"overdrive_aura\",\"camera_track_beat\":\"kickoff_sweep\",\"camera_track\":\"halftime_crane\"}]}",
+        "{\"schema_version\":1,\"rules\":[{\"event_kind\":\"goal_scored\",\"archetype\":\"overdrive_aura\",\"camera_track_beat\":\"kickoff_sweep\",\"camera_track_blend_frames\":6,\"camera_track\":{\"beat\":\"kickoff_sweep\",\"blend_frames\":12}}]}"
+    };
+    for (const char* bad : bad_rules) {
+        std::string berr;
+        check(!parse_boss_event_rules_json(bad, disp, berr) &&
+              !berr.empty() &&
+              disp.rule_count() == 5u,
+            "Sprint 19 B rejects invalid/conflicting rule camera_track JSON atomically");
+    }
+
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto ecs_locked = std::make_unique<PresentationEcsWorld>();
+    const RenderPerspectiveCameraSpec flat_cam{};
+
+    // 2. Classic Original (allow_rebirth_fx=false) blocks boss camera track triggers completely.
+    SimPresentationEvent ev_kick{};
+    ev_kick.kind = SimPresentationEventKind::ball_kick;
+    ev_kick.intensity = 1.5f;
+    BossMomentBannerText banner{};
+    check(disp.evaluate_events(&ev_kick, 1u, 1u, *ecs_locked, kBallEntityId, false, &banner) == 0u &&
+          !ecs_locked->camera_track_player().active &&
+          !is_hd2d_camera_active(ecs_locked->hd2d_camera()) &&
+          disp.telemetry().camera_track_triggers == 0u,
+        "Sprint 19 B Classic Original gate blocks boss camera_track triggers cleanly");
+
+    // 3. Rebirth triggers kickoff_sweep (prio 10, blend 6), blocks lower prio halftime (5), preempts on goal (55).
+    check(disp.evaluate_events(&ev_kick, 1u, 1u, *ecs, kBallEntityId, true, &banner) == 1u &&
+          ecs->camera_track_player().active &&
+          ecs->camera_track_player().triggered_by_boss &&
+          std::string_view(ecs->camera_track_player().triggered_rule_id.data()) == "r_kickoff" &&
+          ecs->camera_track_player().beat_id == Hd2dCameraTrackBeatId::kickoff_sweep &&
+          ecs->camera_track_player().blend_frames_total == 6u &&
+          ecs->camera_track_player().blend_frames_remaining == 6u &&
+          std::abs(ecs->hd2d_camera().pitch_tilt_deg - flat_cam.pitch_tilt_deg) < 0.001f &&
+          disp.telemetry().camera_track_triggers == 1u,
+        "Sprint 19 B triggers blended boss camera track without initial jump at frame 0");
+
+    for (int f = 0; f < 3; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    const RenderPerspectiveCameraSpec mid_cam = ecs->hd2d_camera();
+    check(ecs->camera_track_player().current_frame == 3u &&
+          ecs->camera_track_player().blend_frames_remaining == 3u &&
+          is_hd2d_camera_active(mid_cam),
+        "Sprint 19 B advances smoothstep blend deterministically across 60Hz ticks");
+
+    // Lower-priority rule (r_half prio 5 < active 10) is skipped cleanly!
+    SimPresentationEvent ev_half{};
+    ev_half.kind = SimPresentationEventKind::halftime_or_fulltime_whistle;
+    ev_half.intensity = 1.5f;
+    check(disp.evaluate_events(&ev_half, 1u, 2u, *ecs, kBallEntityId, true, &banner) == 1u &&
+          ecs->camera_track_player().beat_id == Hd2dCameraTrackBeatId::kickoff_sweep &&
+          disp.telemetry().camera_track_triggers == 1u &&
+          disp.telemetry().camera_track_priority_skips == 1u,
+        "Sprint 19 B lower-priority camera_track rule skips cleanly while higher-priority beat runs");
+
+    // Higher-priority rule (r_goal_hi prio 55 >= 10) preempts and blends from live mid_cam!
+    SimPresentationEvent ev_goal{};
+    ev_goal.kind = SimPresentationEventKind::goal_scored;
+    ev_goal.intensity = 1.8f;
+    check(disp.evaluate_events(&ev_goal, 1u, 2u, *ecs, kBallEntityId, true, &banner) == 1u &&
+          ecs->camera_track_player().beat_id == Hd2dCameraTrackBeatId::goal_orbit_celebration &&
+          ecs->camera_track_player().active_priority == 55 &&
+          std::string_view(ecs->camera_track_player().triggered_rule_id.data()) == "r_goal_hi" &&
+          ecs->camera_track_player().blend_frames_total == 10u &&
+          std::abs(ecs->hd2d_camera().pitch_tilt_deg - mid_cam.pitch_tilt_deg) < 0.01f &&
+          disp.telemetry().camera_track_triggers == 2u &&
+          disp.telemetry().last_camera_track_beat == Hd2dCameraTrackBeatId::goal_orbit_celebration &&
+          std::string_view(disp.telemetry().last_camera_track_rule_id.data()) == "r_goal_hi",
+        "Sprint 19 B higher-priority rule preempts active camera track smoothly from live pose");
+
+    // Verify step vs seek bit-parity on active blended boss track (with weather crossfade settled).
+    ecs->cancel_weather_cross_fade();
+    auto ecs_seek = std::make_unique<PresentationEcsWorld>();
+    *ecs_seek = *ecs;
+    for (int f = 0; f < 15; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    ecs_seek->seek_camera_track_frame(15u, true);
+    check(ecs->hd2d_camera().pitch_tilt_deg == ecs_seek->hd2d_camera().pitch_tilt_deg &&
+          ecs->hd2d_camera().fov_deg == ecs_seek->hd2d_camera().fov_deg &&
+          ecs->hd2d_camera().camera_height == ecs_seek->hd2d_camera().camera_height &&
+          ecs->camera_track_player().blend_frames_remaining == 0u &&
+          ecs->compute_fx_scene_digest() == ecs_seek->compute_fx_scene_digest(),
+        "Sprint 19 B boss-triggered blended track step vs seek produces bit-identical camera and digest");
+
+    // Serialize -> parse round-trip preserves rule camera_track_beat + triggered player metadata!
+    const std::string exported = serialize_boss_event_pack_json(disp, *ecs);
+    BossEventRuleDispatcher disp_rt;
+    BossEventPackSceneSummary sum_rt{};
+    auto rules_rt = std::make_unique<std::array<BossEventRule, kMaxBossEventRules>>();
+    std::size_t rcount_rt = 0u;
+    auto zones_rt = std::make_unique<PitchTriggerZoneTable>();
+    LightingSchedule sched_rt{};
+    auto emit_rt = std::make_unique<ParticleEmitterProfileTable>();
+    check(parse_boss_event_rules_json(
+              exported, *rules_rt, rcount_rt, &sched_rt, emit_rt.get(), zones_rt.get(), &sum_rt, err) &&
+          err.empty() &&
+          rcount_rt == 5u &&
+          (*rules_rt)[0].has_camera_track_beat &&
+          (*rules_rt)[0].camera_track_beat == Hd2dCameraTrackBeatId::kickoff_sweep &&
+          (*rules_rt)[0].camera_track_blend_frames == 6u &&
+          (*rules_rt)[2].camera_track_priority == 55 &&
+          sum_rt.has_camera_track &&
+          sum_rt.camera_track_triggered_by_boss &&
+          sum_rt.camera_track_triggered_rule_id == "r_goal_hi" &&
+          sum_rt.camera_track_priority == 55 &&
+          sum_rt.camera_track_blend_frames == 10u,
+        "Sprint 19 B serialize -> parse round-trips rule camera_track_beat and active boss metadata losslessly");
+}
+
 } // namespace
 
 int main() {
@@ -2673,6 +2867,7 @@ int main() {
         test_sprint18_wave_c_atmosphere_look_bundle_roundtrip();
         test_sprint18_wave_d_named_look_bundle_pack_parsing_and_roundtrip();
         test_sprint19_wave_a_camera_track_pack_parsing_and_roundtrip();
+        test_sprint19_wave_b_boss_rule_camera_track_dispatch_and_priority();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

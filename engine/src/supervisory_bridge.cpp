@@ -368,6 +368,27 @@ std::string serialize_rule_diagnostics_telemetry(
         original_rules_locked ? 0ull : sh.shader_morph_triggers;
     const std::uint64_t hd2d_triggers =
         original_rules_locked ? 0ull : sh.hd2d_camera_triggers;
+    const std::uint64_t ct_triggers =
+        original_rules_locked ? 0ull : sh.camera_track_triggers;
+    const std::uint64_t ct_skips =
+        original_rules_locked ? 0ull : sh.camera_track_priority_skips;
+    const std::string_view ct_beat =
+        (!original_rules_locked && sh.has_camera_track_trigger)
+            ? hd2d_camera_track_beat_name(sh.last_camera_track_beat)
+            : std::string_view("none");
+    const std::string_view ct_rule =
+        (!original_rules_locked && sh.has_camera_track_trigger &&
+         sh.last_camera_track_rule_id[0] != '\0')
+            ? std::string_view(sh.last_camera_track_rule_id.data())
+            : std::string_view("none");
+    const int ct_prio =
+        (!original_rules_locked && sh.has_camera_track_trigger)
+            ? static_cast<int>(sh.last_camera_track_priority)
+            : 0;
+    const std::uint16_t ct_blend =
+        (!original_rules_locked && sh.has_camera_track_trigger)
+            ? sh.last_camera_track_blend_frames
+            : 0u;
     std::string out = "{";
     out += "\"rule_fire_count\":" + std::to_string(rule_fires);
     out += ",\"total_rule_fires\":" + std::to_string(rule_fires);
@@ -380,6 +401,12 @@ std::string serialize_rule_diagnostics_telemetry(
     out += ",\"ambient_rig_transitions\":" + std::to_string(rig_transitions);
     out += ",\"shader_morph_triggers\":" + std::to_string(morph_triggers);
     out += ",\"hd2d_camera_triggers\":" + std::to_string(hd2d_triggers);
+    out += ",\"camera_track_triggers\":" + std::to_string(ct_triggers);
+    out += ",\"camera_track_priority_skips\":" + std::to_string(ct_skips);
+    out += ",\"last_camera_track_beat\":" + json_escape(ct_beat);
+    out += ",\"last_camera_track_rule_id\":" + json_escape(ct_rule);
+    out += ",\"last_camera_track_priority\":" + std::to_string(ct_prio);
+    out += ",\"last_camera_track_blend_frames\":" + std::to_string(static_cast<unsigned>(ct_blend));
     if (include_per_rule_fires) {
         out += ",\"per_rule_fires\":[";
         const std::size_t rcnt = std::min<std::size_t>(sh.rules_loaded, agy::kMaxBossEventRules);
@@ -644,7 +671,8 @@ std::string serialize_telemetry_snapshot_json(
     std::uint64_t passed_override = 0u,
     std::uint64_t rejected_override = 0u,
     bool use_dry_run_overrides = false,
-    const PresentationEcsWorld* external_ecs = nullptr) {
+    const PresentationEcsWorld* external_ecs = nullptr,
+    const agy::BossEventRuleDispatcher* external_dispatcher = nullptr) {
     std::string snap = "{";
     snap += "\"frame_index\":" + std::to_string(s.frame_index);
     snap += ",\"fps\":" + format_double(s.fps);
@@ -676,9 +704,12 @@ std::string serialize_telemetry_snapshot_json(
         s.hot_reload, passed_override, rejected_override, use_dry_run_overrides);
     snap += ",\"custom_shader\":" + serialize_custom_shader_status(s.custom_shader);
     snap += ",\"recent_sim_events\":" + serialize_sim_events_summary(s.recent_sim_events);
-    snap += ",\"script_hooks\":" + serialize_script_hooks_telemetry(s.script_hooks);
+    const agy::BossScriptHooksTelemetry eff_sh = original_rules_locked
+        ? agy::BossScriptHooksTelemetry{}
+        : ((external_dispatcher != nullptr) ? external_dispatcher->telemetry() : s.script_hooks);
+    snap += ",\"script_hooks\":" + serialize_script_hooks_telemetry(eff_sh);
     snap += ",\"rule_diagnostics\":" +
-        serialize_rule_diagnostics_telemetry(s.script_hooks, original_rules_locked);
+        serialize_rule_diagnostics_telemetry(eff_sh, original_rules_locked);
     snap += ",\"stage_cache\":" + serialize_stage_cache_telemetry(s.stage_cache);
     snap += ",\"weather_blend_pct\":" + format_double(original_rules_locked ? 0.0 : s.weather_blend_pct);
     snap += ",\"tension_scalar\":" + format_double(original_rules_locked ? 1.0 : s.tension_scalar);
@@ -1436,7 +1467,14 @@ bool rules_differ(
             (a.has_hd2d_camera && hd2d_cameras_differ(a.hd2d_camera, b.hd2d_camera)) ||
             a.has_sprite_rim != b.has_sprite_rim ||
             (a.has_sprite_rim &&
-             sprite_rims_differ(unpack_sprite_rim(a.sprite_rim), unpack_sprite_rim(b.sprite_rim)))) {
+             sprite_rims_differ(unpack_sprite_rim(a.sprite_rim), unpack_sprite_rim(b.sprite_rim))) ||
+            a.has_camera_track_beat != b.has_camera_track_beat ||
+            (a.has_camera_track_beat &&
+             (a.camera_track_beat != b.camera_track_beat ||
+              a.camera_track_loop != b.camera_track_loop ||
+              a.camera_track_blend_frames != b.camera_track_blend_frames ||
+              a.has_camera_track_priority != b.has_camera_track_priority ||
+              (a.has_camera_track_priority && a.camera_track_priority != b.camera_track_priority)))) {
             return true;
         }
     }
@@ -1765,6 +1803,22 @@ std::string handle_import_fx_scene_json_rpc(
         latest_camera_track_player.keyframe_count = latest_camera_track.keyframe_count;
         latest_camera_track_player.total_frames = max_f;
         latest_camera_track_player.current_frame = nf;
+        latest_camera_track_player.elapsed_frames = sf;
+        latest_camera_track_player.triggered_by_boss = payload->summary.camera_track_triggered_by_boss;
+        latest_camera_track_player.active_priority = payload->summary.camera_track_priority;
+        latest_camera_track_player.blend_frames_total = payload->summary.camera_track_blend_frames;
+        latest_camera_track_player.blend_frames_remaining =
+            (sf < payload->summary.camera_track_blend_frames)
+                ? static_cast<std::uint16_t>(payload->summary.camera_track_blend_frames - sf)
+                : 0u;
+        const std::size_t trn = (std::min)(
+            payload->summary.camera_track_triggered_rule_id.size(),
+            latest_camera_track_player.triggered_rule_id.size() - 1u);
+        for (std::size_t ti = 0u; ti < trn; ++ti) {
+            latest_camera_track_player.triggered_rule_id[ti] =
+                payload->summary.camera_track_triggered_rule_id[ti];
+        }
+        latest_camera_track_player.triggered_rule_id[trn] = '\0';
         latest_camera_track_player.finished = (!latest_camera_track.loop && sf >= max_f && latest_camera_track.keyframe_count > 0u);
         latest_camera_track_player.active = (latest_camera_track.keyframe_count > 0u && !latest_camera_track_player.finished);
         if (latest_camera_track.keyframe_count > 0u) {
@@ -3432,6 +3486,20 @@ void apply_boss_scene_summary_to_ecs(
             ecs.clear_camera_override();
         }
     }
+    bool camera_track_already_matching = false;
+    if (summary.has_camera_track) {
+        const std::uint32_t target_seek =
+            summary.has_camera_track_seek ? summary.camera_track_seek_frame : 0u;
+        const Hd2dCameraTrackPlayer& cur_p = ecs.camera_track_player();
+        camera_track_already_matching =
+            camera_tracks_equal(ecs.camera_track(), summary.camera_track) &&
+            cur_p.current_frame == target_seek &&
+            cur_p.triggered_by_boss == summary.camera_track_triggered_by_boss &&
+            cur_p.blend_frames_total == summary.camera_track_blend_frames &&
+            cur_p.active_priority == summary.camera_track_priority &&
+            std::string_view(cur_p.triggered_rule_id.data()) ==
+                summary.camera_track_triggered_rule_id;
+    }
     if (summary.has_hd2d_camera ||
         (summary.has_hd2d_camera_preset && !summary.hd2d_camera_preset_custom) ||
         summary.has_sprite_rim ||
@@ -3439,8 +3507,9 @@ void apply_boss_scene_summary_to_ecs(
         summary.has_color_grade ||
         summary.has_atmosphere) {
         const bool has_cam =
-            summary.has_hd2d_camera ||
-            (summary.has_hd2d_camera_preset && !summary.hd2d_camera_preset_custom);
+            !camera_track_already_matching &&
+            (summary.has_hd2d_camera ||
+             (summary.has_hd2d_camera_preset && !summary.hd2d_camera_preset_custom));
         const RenderPerspectiveCameraSpec cam_target = summary.has_hd2d_camera
             ? summary.hd2d_camera
             : make_hd2d_camera_preset(summary.hd2d_camera_preset);
@@ -3487,10 +3556,38 @@ void apply_boss_scene_summary_to_ecs(
         ecs.set_look_bundle_name({}, true);
     }
     if (summary.has_camera_track) {
-        ecs.set_camera_track(
-            summary.camera_track,
-            true,
-            summary.has_camera_track_seek ? summary.camera_track_seek_frame : 0u);
+        const std::uint32_t target_seek =
+            summary.has_camera_track_seek ? summary.camera_track_seek_frame : 0u;
+        const Hd2dCameraTrackPlayer& cur_p = ecs.camera_track_player();
+        const bool already_matching =
+            camera_tracks_equal(ecs.camera_track(), summary.camera_track) &&
+            cur_p.current_frame == target_seek &&
+            cur_p.triggered_by_boss == summary.camera_track_triggered_by_boss &&
+            cur_p.blend_frames_total == summary.camera_track_blend_frames &&
+            cur_p.active_priority == summary.camera_track_priority &&
+            std::string_view(cur_p.triggered_rule_id.data()) ==
+                summary.camera_track_triggered_rule_id;
+        if (!already_matching) {
+            if (summary.camera_track_triggered_by_boss &&
+                !summary.camera_track.custom &&
+                summary.camera_track.beat_id != Hd2dCameraTrackBeatId::none) {
+                (void)ecs.trigger_boss_camera_track_beat(
+                    summary.camera_track.beat_id,
+                    true,
+                    summary.camera_track_priority,
+                    summary.camera_track_blend_frames,
+                    summary.camera_track.loop,
+                    summary.camera_track_triggered_rule_id);
+                if (summary.has_camera_track_seek) {
+                    ecs.seek_camera_track_frame(summary.camera_track_seek_frame, true);
+                }
+            } else {
+                ecs.set_camera_track(
+                    summary.camera_track,
+                    true,
+                    target_seek);
+            }
+        }
     }
     if (summary.has_lights) {
         ecs.point_lights().clear();
@@ -3619,10 +3716,10 @@ std::string handle_diff_fx_scene_rpc(
             &live_ecs.color_grade(),
             &live_ecs.atmosphere());
         if (live_ecs.camera_track().keyframe_count > 0u) {
-            cand_ecs->set_camera_track(
+            cand_ecs->restore_camera_track_state(
                 live_ecs.camera_track(),
-                true,
-                live_ecs.camera_track_player().current_frame);
+                live_ecs.camera_track_player(),
+                true);
         }
         if (const auto env_opt = live_ecs.environment_lights().read(kEnvironmentEntityId)) {
             cand_ecs->environment_lights().upsert(kEnvironmentEntityId, *env_opt);
@@ -3807,7 +3904,12 @@ std::string handle_diff_fx_scene_rpc(
     const bool camera_track_changed =
         !camera_tracks_equal(live_ecs.camera_track(), cand_ecs->camera_track()) ||
         live_ecs.camera_track_player().active != cand_ecs->camera_track_player().active ||
-        live_ecs.camera_track_player().current_frame != cand_ecs->camera_track_player().current_frame;
+        live_ecs.camera_track_player().current_frame != cand_ecs->camera_track_player().current_frame ||
+        live_ecs.camera_track_player().triggered_by_boss != cand_ecs->camera_track_player().triggered_by_boss ||
+        live_ecs.camera_track_player().active_priority != cand_ecs->camera_track_player().active_priority ||
+        live_ecs.camera_track_player().blend_frames_total != cand_ecs->camera_track_player().blend_frames_total ||
+        std::string_view(live_ecs.camera_track_player().triggered_rule_id.data()) !=
+            std::string_view(cand_ecs->camera_track_player().triggered_rule_id.data());
     const bool look_bundle_name_changed =
         (live_ecs.effective_look_bundle_name() != cand_ecs->effective_look_bundle_name());
     const bool look_bundle_changed =
@@ -5174,7 +5276,13 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         const std::uint64_t rejected =
             (w != nullptr ? w->dry_run_rejected_count() : 0u) + bridge_dry_run_rejected_count_;
         const std::string res = serialize_telemetry_snapshot_json(
-            latest_telemetry, original_rules_locked, passed, rejected, true, external_ecs_);
+            latest_telemetry,
+            original_rules_locked,
+            passed,
+            rejected,
+            true,
+            external_ecs_,
+            external_boss_dispatcher_);
         return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
     }
 
@@ -6330,7 +6438,13 @@ SupervisoryCustomShaderStatus SupervisoryBridge::custom_shader_status() const {
 std::string SupervisoryBridge::serialize_telemetry_json(
     const SupervisoryTelemetrySnapshot& s) const {
     return serialize_telemetry_snapshot_json(
-        s, impl_->original_rules_locked, 0u, 0u, false, impl_->external_ecs_);
+        s,
+        impl_->original_rules_locked,
+        0u,
+        0u,
+        false,
+        impl_->external_ecs_,
+        impl_->external_boss_dispatcher_);
 }
 
 std::string SupervisoryBridge::process_json_rpc_line(std::string_view line) {

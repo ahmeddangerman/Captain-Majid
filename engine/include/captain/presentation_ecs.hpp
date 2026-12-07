@@ -744,13 +744,20 @@ struct Hd2dCameraTrackPlayer {
     float tick_accum_sec = 0.0f;
     std::uint32_t current_frame = 0u;
     std::uint32_t total_frames = 0u;
+    std::uint32_t elapsed_frames = 0u;
     PackedHd2dCameraSpec current_packed{};
+    PackedHd2dCameraSpec blend_start_packed{};
+    std::uint16_t blend_frames_total = 0u;
+    std::uint16_t blend_frames_remaining = 0u;
+    std::int16_t active_priority = 0;
     Hd2dCameraTrackBeatId beat_id = Hd2dCameraTrackBeatId::none;
     std::uint8_t keyframe_count = 0u;
     bool active = false;
     bool finished = false;
     bool loop = false;
     bool custom = false;
+    bool triggered_by_boss = false;
+    std::array<char, 48> triggered_rule_id{};
 };
 
 std::string_view hd2d_camera_track_beat_name(Hd2dCameraTrackBeatId id) noexcept;
@@ -1512,9 +1519,26 @@ public:
         bool allow_rebirth_fx,
         bool loop = false,
         std::uint32_t initial_frame = 0u) noexcept;
+    bool trigger_boss_camera_track_beat(
+        Hd2dCameraTrackBeatId beat_id,
+        bool allow_rebirth_fx,
+        std::int16_t priority = 0,
+        std::uint16_t blend_frames = 0u,
+        bool loop = false,
+        std::string_view rule_id = {}) noexcept;
     void seek_camera_track_frame(
         std::uint32_t frame,
         bool allow_rebirth_fx = true) noexcept;
+    void restore_camera_track_state(
+        const RenderCameraTrackSpec& spec,
+        const Hd2dCameraTrackPlayer& player,
+        bool allow_rebirth_fx = true) noexcept {
+        if (!allow_rebirth_fx) {
+            return;
+        }
+        camera_track_ = sanitize_render_camera_track(spec);
+        camera_track_player_ = player;
+    }
     void reset_camera_track() noexcept {
         camera_track_ = RenderCameraTrackSpec{};
         camera_track_player_ = Hd2dCameraTrackPlayer{};
@@ -1653,7 +1677,9 @@ public:
         std::uint64_t custom_shader_hash = 0u) const noexcept;
 
 private:
-    void apply_camera_track_at_frame(std::uint32_t raw_frame) noexcept;
+    void apply_camera_track_at_frame(
+        std::uint32_t raw_frame,
+        std::uint32_t next_elapsed) noexcept;
     void append_particle_bounded(
         float x,
         float y,

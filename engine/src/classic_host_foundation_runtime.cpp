@@ -1461,6 +1461,36 @@ SupervisoryTelemetrySnapshot ClassicHostFoundationRuntime::current_telemetry_sna
     snap.hd2d_camera = config_.original_rules_locked
         ? RenderPerspectiveCameraSpec{}
         : ecs_.hd2d_camera();
+    snap.hd2d_camera_preset = config_.original_rules_locked
+        ? Hd2dCameraPresetId::classic_flat
+        : ecs_.hd2d_camera_preset();
+    snap.hd2d_camera_preset_custom = config_.original_rules_locked
+        ? false
+        : ecs_.hd2d_camera_preset_is_custom();
+    snap.hd2d_camera_morph = config_.original_rules_locked
+        ? Hd2dCameraMorphSummary{}
+        : ecs_.hd2d_camera_morph_summary();
+    snap.hd2d_shadow_count = config_.original_rules_locked
+        ? 0u
+        : static_cast<std::uint32_t>(ecs_.active_hd2d_shadow_count());
+    snap.sprite_rim = config_.original_rules_locked
+        ? RenderSpriteRimSpec{}
+        : ecs_.sprite_rim();
+    snap.dof_bloom = config_.original_rules_locked
+        ? RenderDofBloomSpec{}
+        : ecs_.dof_bloom();
+    snap.color_grade = config_.original_rules_locked
+        ? RenderColorGradeSpec{}
+        : ecs_.color_grade();
+    snap.atmosphere = config_.original_rules_locked
+        ? RenderAtmosphereSpec{}
+        : ecs_.atmosphere();
+    snap.camera_track = config_.original_rules_locked
+        ? RenderCameraTrackSpec{}
+        : ecs_.camera_track();
+    snap.camera_track_player = config_.original_rules_locked
+        ? Hd2dCameraTrackPlayer{}
+        : ecs_.camera_track_player();
     return snap;
 }
 

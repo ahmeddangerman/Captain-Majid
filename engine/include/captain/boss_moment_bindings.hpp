@@ -576,6 +576,31 @@ inline bool apply_boss_moment_archetype(
     return true;
 }
 
+inline bool parse_boss_rule_event_kind(
+    std::string_view name,
+    SimPresentationEventKind& out_kind) noexcept {
+    if (parse_sim_presentation_event_kind(name, out_kind)) {
+        return true;
+    }
+    if (name == "special_shot") {
+        out_kind = SimPresentationEventKind::special_shot_launch;
+        return true;
+    }
+    if (name == "halftime") {
+        out_kind = SimPresentationEventKind::halftime_or_fulltime_whistle;
+        return true;
+    }
+    if (name == "kickoff") {
+        out_kind = SimPresentationEventKind::ball_kick;
+        return true;
+    }
+    if (name == "pk") {
+        out_kind = SimPresentationEventKind::pk_shot_launch;
+        return true;
+    }
+    return false;
+}
+
 inline constexpr std::size_t kMaxBossEventRules = 16u;
 inline constexpr std::size_t kMaxPitchTriggerZones = 8u;
 
@@ -608,7 +633,15 @@ struct BossEventRule {
     Hd2dCameraPresetId hd2d_camera_preset = Hd2dCameraPresetId::classic_flat;
     bool has_sprite_rim = false;
     PackedSpriteRimSpec sprite_rim{};
+    bool has_camera_track_beat = false;
+    Hd2dCameraTrackBeatId camera_track_beat = Hd2dCameraTrackBeatId::none;
+    bool camera_track_loop = false;
+    bool has_camera_track_priority = false;
+    std::uint16_t camera_track_blend_frames = 0u;
+    std::int16_t camera_track_priority = 0;
 };
+
+using BossMomentRule = BossEventRule;
 
 struct PitchTriggerZone {
     std::array<char, 48> id{};
@@ -685,6 +718,13 @@ struct BossScriptHooksTelemetry {
     std::uint64_t ambient_rig_transitions = 0u;
     std::uint64_t shader_morph_triggers = 0u;
     std::uint64_t hd2d_camera_triggers = 0u;
+    std::uint64_t camera_track_triggers = 0u;
+    std::uint64_t camera_track_priority_skips = 0u;
+    Hd2dCameraTrackBeatId last_camera_track_beat = Hd2dCameraTrackBeatId::none;
+    bool has_camera_track_trigger = false;
+    std::int16_t last_camera_track_priority = 0;
+    std::uint16_t last_camera_track_blend_frames = 0u;
+    std::array<char, 48> last_camera_track_rule_id{};
 };
 
 // Fixed-size POD dispatcher binding SimPresentationEvent transitions onto
@@ -715,6 +755,13 @@ public:
         ambient_rig_transitions_ = 0u;
         shader_morph_triggers_ = 0u;
         hd2d_camera_triggers_ = 0u;
+        camera_track_triggers_ = 0u;
+        camera_track_priority_skips_ = 0u;
+        last_camera_track_beat_ = Hd2dCameraTrackBeatId::none;
+        has_camera_track_trigger_ = false;
+        last_camera_track_priority_ = 0;
+        last_camera_track_blend_frames_ = 0u;
+        last_camera_track_rule_id_.fill('\0');
         last_triggered_pitch_zone_.fill('\0');
         last_fired_rule_id_.fill('\0');
     }
@@ -936,6 +983,15 @@ public:
                     continue;
                 }
 
+                std::array<char, 48> rule_label_buf{};
+                if (rule.id[0] != '\0') {
+                    rule_label_buf = rule.id;
+                } else {
+                    std::snprintf(rule_label_buf.data(), rule_label_buf.size(), "rule_%zu", r);
+                    rule_label_buf.back() = '\0';
+                }
+                const std::int16_t eff_track_prio =
+                    rule.has_camera_track_priority ? rule.camera_track_priority : rule.priority;
                 if (apply_triggered_boss_presentation(
                         rule.archetype,
                         rule.weather_override,
@@ -958,7 +1014,13 @@ public:
                         rule.sprite_rim,
                         ecs,
                         target_entity,
-                        out_banner)) {
+                        out_banner,
+                        rule.has_camera_track_beat,
+                        rule.camera_track_beat,
+                        rule.camera_track_loop,
+                        rule.camera_track_blend_frames,
+                        eff_track_prio,
+                        std::string_view(rule_label_buf.data()))) {
                     last_fired_frame_[r] = frame_counter_;
                     if (rule.once_per_half) {
                         fired_this_half_[r] = 1u;
@@ -975,16 +1037,7 @@ public:
                     last_archetype_ = rule.archetype;
                     last_event_kind_ = ev.kind;
                     last_fired_rule_priority_ = rule.priority;
-                    if (rule.id[0] != '\0') {
-                        last_fired_rule_id_ = rule.id;
-                    } else {
-                        std::snprintf(
-                            last_fired_rule_id_.data(),
-                            last_fired_rule_id_.size(),
-                            "rule_%zu",
-                            r);
-                        last_fired_rule_id_.back() = '\0';
-                    }
+                    last_fired_rule_id_ = rule_label_buf;
                 }
             }
         }
@@ -1097,6 +1150,13 @@ public:
         t.ambient_rig_transitions = ambient_rig_transitions_;
         t.shader_morph_triggers = shader_morph_triggers_;
         t.hd2d_camera_triggers = hd2d_camera_triggers_;
+        t.camera_track_triggers = camera_track_triggers_;
+        t.camera_track_priority_skips = camera_track_priority_skips_;
+        t.last_camera_track_beat = last_camera_track_beat_;
+        t.has_camera_track_trigger = has_camera_track_trigger_;
+        t.last_camera_track_priority = last_camera_track_priority_;
+        t.last_camera_track_blend_frames = last_camera_track_blend_frames_;
+        t.last_camera_track_rule_id = last_camera_track_rule_id_;
         return t;
     }
 
@@ -1159,7 +1219,13 @@ private:
         const PackedSpriteRimSpec& packed_sprite_rim,
         PresentationEcsWorld& ecs,
         EntityId target_entity,
-        BossMomentBannerText* out_banner) noexcept {
+        BossMomentBannerText* out_banner,
+        bool has_camera_track_beat = false,
+        Hd2dCameraTrackBeatId camera_track_beat = Hd2dCameraTrackBeatId::none,
+        bool camera_track_loop = false,
+        std::uint16_t camera_track_blend_frames = 0u,
+        std::int16_t camera_track_priority = 0,
+        std::string_view camera_track_rule_id = {}) noexcept {
         const BossMomentArchetypePreset preset = builtin_boss_moment_archetype(archetype);
         const StadiumWeatherKind effective_weather =
             (weather_override != StadiumWeatherKind::clear)
@@ -1212,6 +1278,29 @@ private:
                 static_cast<std::uint32_t>(hd2d_morph_frames));
             ++hd2d_camera_triggers_;
         }
+        if (has_camera_track_beat && camera_track_beat != Hd2dCameraTrackBeatId::none) {
+            if (ecs.trigger_boss_camera_track_beat(
+                    camera_track_beat,
+                    true,
+                    camera_track_priority,
+                    camera_track_blend_frames,
+                    camera_track_loop,
+                    camera_track_rule_id)) {
+                ++camera_track_triggers_;
+                has_camera_track_trigger_ = true;
+                last_camera_track_beat_ = camera_track_beat;
+                last_camera_track_priority_ = camera_track_priority;
+                last_camera_track_blend_frames_ = camera_track_blend_frames;
+                last_camera_track_rule_id_.fill('\0');
+                const std::size_t rn = (std::min)(
+                    camera_track_rule_id.size(), last_camera_track_rule_id_.size() - 1u);
+                for (std::size_t ri = 0u; ri < rn; ++ri) {
+                    last_camera_track_rule_id_[ri] = camera_track_rule_id[ri];
+                }
+            } else {
+                ++camera_track_priority_skips_;
+            }
+        }
         if (out_banner != nullptr) {
             *out_banner = preset.banner;
         }
@@ -1260,6 +1349,13 @@ private:
     std::uint64_t ambient_rig_transitions_ = 0u;
     std::uint64_t shader_morph_triggers_ = 0u;
     std::uint64_t hd2d_camera_triggers_ = 0u;
+    std::uint64_t camera_track_triggers_ = 0u;
+    std::uint64_t camera_track_priority_skips_ = 0u;
+    Hd2dCameraTrackBeatId last_camera_track_beat_ = Hd2dCameraTrackBeatId::none;
+    bool has_camera_track_trigger_ = false;
+    std::int16_t last_camera_track_priority_ = 0;
+    std::uint16_t last_camera_track_blend_frames_ = 0u;
+    std::array<char, 48> last_camera_track_rule_id_{};
     ParticleEmitterProfileTable emitter_profiles_{};
     PitchTriggerZoneTable pitch_zones_{};
     std::array<std::uint64_t, kMaxPitchTriggerZones> zone_last_fired_frame_{};
@@ -1391,6 +1487,10 @@ struct BossEventPackSceneSummary {
     RenderCameraTrackSpec camera_track{};
     bool has_camera_track_seek = false;
     std::uint32_t camera_track_seek_frame = 0u;
+    bool camera_track_triggered_by_boss = false;
+    std::int16_t camera_track_priority = 0;
+    std::uint16_t camera_track_blend_frames = 0u;
+    std::string camera_track_triggered_rule_id{};
 };
 
 namespace scene_detail {
@@ -2172,6 +2272,18 @@ inline bool parse_environment_lighting_fields(
     return true;
 }
 
+struct BossCameraTrackParseMeta {
+    bool has_triggered_by_boss = false;
+    bool triggered_by_boss = false;
+    bool has_priority = false;
+    std::int16_t priority = 0;
+    bool has_blend_frames = false;
+    std::uint16_t blend_frames_total = 0u;
+    std::uint16_t blend_frames_remaining = 0u;
+    bool has_triggered_rule_id = false;
+    std::string triggered_rule_id{};
+};
+
 inline bool parse_camera_track_json_value(
     const ClassicJsonValue& val,
     RenderCameraTrackSpec& out_track,
@@ -2179,9 +2291,13 @@ inline bool parse_camera_track_json_value(
     std::uint32_t& out_seek_frame,
     std::string& out_error,
     std::string_view context = "boss_events.json camera_track",
-    const RenderCameraTrackSpec* opt_existing = nullptr) {
+    const RenderCameraTrackSpec* opt_existing = nullptr,
+    BossCameraTrackParseMeta* opt_meta = nullptr) {
     out_has_seek = false;
     out_seek_frame = 0u;
+    if (opt_meta != nullptr) {
+        *opt_meta = BossCameraTrackParseMeta{};
+    }
     if (val.type == ClassicJsonType::string) {
         Hd2dCameraTrackBeatId beat_id = Hd2dCameraTrackBeatId::none;
         if (!parse_hd2d_camera_track_beat(val.string_value, beat_id)) {
@@ -2204,10 +2320,86 @@ inline bool parse_camera_track_json_value(
             kv.first != "current_frame" &&
             kv.first != "active" &&
             kv.first != "custom" &&
-            kv.first != "keyframe_count") {
+            kv.first != "keyframe_count" &&
+            kv.first != "triggered_by_boss" &&
+            kv.first != "triggered_rule_id" &&
+            kv.first != "priority" &&
+            kv.first != "blend_frames" &&
+            kv.first != "blend_frames_total" &&
+            kv.first != "blend_frames_remaining") {
             out_error = std::string("Unknown field in ") + std::string(context) + ": " + kv.first;
             return false;
         }
+    }
+
+    BossCameraTrackParseMeta parsed_meta{};
+    if (const ClassicJsonValue* tbv = val.find("triggered_by_boss")) {
+        if (tbv->type != ClassicJsonType::boolean) {
+            out_error = std::string(context) + " triggered_by_boss must be boolean";
+            return false;
+        }
+        parsed_meta.has_triggered_by_boss = true;
+        parsed_meta.triggered_by_boss = tbv->bool_value;
+    }
+    if (const ClassicJsonValue* trv = val.find("triggered_rule_id")) {
+        if (trv->type != ClassicJsonType::null_value) {
+            if (trv->type != ClassicJsonType::string ||
+                trv->string_value.size() >= 48u ||
+                contains_scene_control_chars(trv->string_value)) {
+                out_error = std::string(context) + " triggered_rule_id must be printable string (0..47 chars)";
+                return false;
+            }
+            parsed_meta.has_triggered_rule_id = true;
+            parsed_meta.triggered_rule_id = trv->string_value;
+        }
+    }
+    if (const ClassicJsonValue* pv = val.find("priority")) {
+        if (pv->type != ClassicJsonType::number || !pv->is_integer ||
+            pv->int_value < -1000 || pv->int_value > 1000) {
+            out_error = std::string(context) + " priority must be integer in -1000..1000";
+            return false;
+        }
+        parsed_meta.has_priority = true;
+        parsed_meta.priority = static_cast<std::int16_t>(pv->int_value);
+    }
+    if (const ClassicJsonValue* btv = val.find("blend_frames_total")) {
+        if (btv->type != ClassicJsonType::number || !btv->is_integer ||
+            btv->int_value < 0 || btv->int_value > static_cast<std::int64_t>(kMaxHd2dCameraMorphFrames)) {
+            out_error = std::string(context) + " blend_frames_total must be integer in 0..300";
+            return false;
+        }
+        parsed_meta.has_blend_frames = true;
+        parsed_meta.blend_frames_total = static_cast<std::uint16_t>(btv->int_value);
+    }
+    if (const ClassicJsonValue* bfv = val.find("blend_frames")) {
+        if (bfv->type != ClassicJsonType::number || !bfv->is_integer ||
+            bfv->int_value < 0 || bfv->int_value > static_cast<std::int64_t>(kMaxHd2dCameraMorphFrames)) {
+            out_error = std::string(context) + " blend_frames must be integer in 0..300";
+            return false;
+        }
+        if (parsed_meta.has_blend_frames &&
+            parsed_meta.blend_frames_total != static_cast<std::uint16_t>(bfv->int_value)) {
+            out_error = std::string(context) + " conflicting blend_frames and blend_frames_total";
+            return false;
+        }
+        parsed_meta.has_blend_frames = true;
+        parsed_meta.blend_frames_total = static_cast<std::uint16_t>(bfv->int_value);
+    }
+    if (const ClassicJsonValue* brv = val.find("blend_frames_remaining")) {
+        if (brv->type != ClassicJsonType::number || !brv->is_integer ||
+            brv->int_value < 0 || brv->int_value > static_cast<std::int64_t>(kMaxHd2dCameraMorphFrames)) {
+            out_error = std::string(context) + " blend_frames_remaining must be integer in 0..300";
+            return false;
+        }
+        parsed_meta.blend_frames_remaining = static_cast<std::uint16_t>(brv->int_value);
+        if (parsed_meta.has_blend_frames &&
+            parsed_meta.blend_frames_remaining > parsed_meta.blend_frames_total) {
+            out_error = std::string(context) + " blend_frames_remaining cannot exceed blend_frames_total";
+            return false;
+        }
+    }
+    if (opt_meta != nullptr) {
+        *opt_meta = parsed_meta;
     }
 
     bool has_beat = false;
@@ -3291,6 +3483,194 @@ inline bool parse_trigger_morph_and_rig_fields(
     return true;
 }
 
+inline bool parse_rule_camera_track_fields(
+    const ClassicJsonValue& obj,
+    BossEventRule& out_rule,
+    std::string& out_error) {
+    bool has_beat = false;
+    Hd2dCameraTrackBeatId beat_id = Hd2dCameraTrackBeatId::none;
+    if (const ClassicJsonValue* ctb = obj.find("camera_track_beat")) {
+        if (ctb->type != ClassicJsonType::null_value) {
+            if (ctb->type != ClassicJsonType::string ||
+                !parse_hd2d_camera_track_beat(ctb->string_value, beat_id) ||
+                beat_id == Hd2dCameraTrackBeatId::none) {
+                out_error =
+                    "boss_events.json rule camera_track_beat must be "
+                    "kickoff_sweep|shot_dramatic_push|goal_orbit_celebration|halftime_crane";
+                return false;
+            }
+            has_beat = true;
+        }
+    }
+
+    bool has_loop = false;
+    bool loop_val = false;
+    if (const ClassicJsonValue* ctl = obj.find("camera_track_loop")) {
+        if (ctl->type != ClassicJsonType::boolean) {
+            out_error = "boss_events.json rule camera_track_loop must be boolean";
+            return false;
+        }
+        has_loop = true;
+        loop_val = ctl->bool_value;
+    }
+
+    bool has_blend = false;
+    std::uint16_t blend_val = 0u;
+    if (const ClassicJsonValue* ctbl = obj.find("camera_track_blend_frames")) {
+        if (!parse_morph_frames_u16(*ctbl, blend_val, out_error, "boss_events.json rule", "camera_track_blend_frames")) {
+            return false;
+        }
+        has_blend = true;
+    }
+    if (const ClassicJsonValue* ctmf = obj.find("camera_track_morph_frames")) {
+        std::uint16_t mf_val = 0u;
+        if (!parse_morph_frames_u16(*ctmf, mf_val, out_error, "boss_events.json rule", "camera_track_morph_frames")) {
+            return false;
+        }
+        if (has_blend && blend_val != mf_val) {
+            out_error = "boss_events.json rule conflicting camera_track_blend_frames and camera_track_morph_frames";
+            return false;
+        }
+        has_blend = true;
+        blend_val = mf_val;
+    }
+
+    bool has_prio = false;
+    std::int16_t prio_val = 0;
+    if (const ClassicJsonValue* ctp = obj.find("camera_track_priority")) {
+        if (ctp->type != ClassicJsonType::number || !ctp->is_integer ||
+            ctp->int_value < -1000 || ctp->int_value > 1000) {
+            out_error = "boss_events.json rule camera_track_priority must be integer in -1000..1000";
+            return false;
+        }
+        has_prio = true;
+        prio_val = static_cast<std::int16_t>(ctp->int_value);
+    }
+
+    if (const ClassicJsonValue* cto = obj.find("camera_track")) {
+        if (cto->type != ClassicJsonType::null_value) {
+            if (cto->type == ClassicJsonType::string) {
+                Hd2dCameraTrackBeatId nested_beat = Hd2dCameraTrackBeatId::none;
+                if (!parse_hd2d_camera_track_beat(cto->string_value, nested_beat) ||
+                    nested_beat == Hd2dCameraTrackBeatId::none) {
+                    out_error =
+                        "boss_events.json rule camera_track string must be "
+                        "kickoff_sweep|shot_dramatic_push|goal_orbit_celebration|halftime_crane";
+                    return false;
+                }
+                if (has_beat && beat_id != nested_beat) {
+                    out_error = "boss_events.json rule conflicting camera_track_beat and camera_track";
+                    return false;
+                }
+                has_beat = true;
+                beat_id = nested_beat;
+            } else if (cto->type == ClassicJsonType::object && !cto->object_value.empty()) {
+                for (const auto& kv : cto->object_value) {
+                    if (kv.first != "beat" &&
+                        kv.first != "loop" &&
+                        kv.first != "blend_frames" &&
+                        kv.first != "morph_frames" &&
+                        kv.first != "priority") {
+                        out_error = "Unknown field in boss_events.json rule camera_track: " + kv.first;
+                        return false;
+                    }
+                }
+                const ClassicJsonValue* nbv = cto->find("beat");
+                if (nbv == nullptr || nbv->type != ClassicJsonType::string) {
+                    out_error = "boss_events.json rule camera_track requires 'beat' string";
+                    return false;
+                }
+                Hd2dCameraTrackBeatId nested_beat = Hd2dCameraTrackBeatId::none;
+                if (!parse_hd2d_camera_track_beat(nbv->string_value, nested_beat) ||
+                    nested_beat == Hd2dCameraTrackBeatId::none) {
+                    out_error =
+                        "boss_events.json rule camera_track.beat must be "
+                        "kickoff_sweep|shot_dramatic_push|goal_orbit_celebration|halftime_crane";
+                    return false;
+                }
+                if (has_beat && beat_id != nested_beat) {
+                    out_error = "boss_events.json rule conflicting camera_track_beat and camera_track.beat";
+                    return false;
+                }
+                has_beat = true;
+                beat_id = nested_beat;
+
+                if (const ClassicJsonValue* nlv = cto->find("loop")) {
+                    if (nlv->type != ClassicJsonType::boolean) {
+                        out_error = "boss_events.json rule camera_track.loop must be boolean";
+                        return false;
+                    }
+                    if (has_loop && loop_val != nlv->bool_value) {
+                        out_error = "boss_events.json rule conflicting camera_track_loop and camera_track.loop";
+                        return false;
+                    }
+                    has_loop = true;
+                    loop_val = nlv->bool_value;
+                }
+                std::uint16_t n_blend = 0u;
+                bool has_n_blend = false;
+                if (const ClassicJsonValue* nb_val = cto->find("blend_frames")) {
+                    if (!parse_morph_frames_u16(*nb_val, n_blend, out_error, "boss_events.json rule", "camera_track.blend_frames")) {
+                        return false;
+                    }
+                    has_n_blend = true;
+                }
+                if (const ClassicJsonValue* nm_val = cto->find("morph_frames")) {
+                    std::uint16_t m_val = 0u;
+                    if (!parse_morph_frames_u16(*nm_val, m_val, out_error, "boss_events.json rule", "camera_track.morph_frames")) {
+                        return false;
+                    }
+                    if (has_n_blend && n_blend != m_val) {
+                        out_error = "boss_events.json rule conflicting camera_track.blend_frames and camera_track.morph_frames";
+                        return false;
+                    }
+                    has_n_blend = true;
+                    n_blend = m_val;
+                }
+                if (has_n_blend) {
+                    if (has_blend && blend_val != n_blend) {
+                        out_error = "boss_events.json rule conflicting camera_track_blend_frames and camera_track.blend_frames";
+                        return false;
+                    }
+                    has_blend = true;
+                    blend_val = n_blend;
+                }
+                if (const ClassicJsonValue* npv = cto->find("priority")) {
+                    if (npv->type != ClassicJsonType::number || !npv->is_integer ||
+                        npv->int_value < -1000 || npv->int_value > 1000) {
+                        out_error = "boss_events.json rule camera_track.priority must be integer in -1000..1000";
+                        return false;
+                    }
+                    const std::int16_t np = static_cast<std::int16_t>(npv->int_value);
+                    if (has_prio && prio_val != np) {
+                        out_error = "boss_events.json rule conflicting camera_track_priority and camera_track.priority";
+                        return false;
+                    }
+                    has_prio = true;
+                    prio_val = np;
+                }
+            } else {
+                out_error = "boss_events.json rule camera_track must be beat string or non-empty object";
+                return false;
+            }
+        }
+    }
+
+    if (!has_beat && (has_loop || has_blend || has_prio)) {
+        out_error =
+            "boss_events.json rule camera_track_loop/blend_frames/priority require camera_track_beat";
+        return false;
+    }
+
+    out_rule.has_camera_track_beat = has_beat;
+    out_rule.camera_track_beat = beat_id;
+    out_rule.camera_track_loop = loop_val;
+    out_rule.camera_track_blend_frames = blend_val;
+    out_rule.has_camera_track_priority = has_prio;
+    out_rule.camera_track_priority = prio_val;
+    return true;
+}
+
 } // namespace scene_detail
 
 // Atomically parses and validates a boss_events.json manifest into a fixed-capacity
@@ -3598,16 +3978,23 @@ inline bool parse_boss_event_rules_json(
     }
     if (const ClassicJsonValue* ct_val = parsed.root.find("camera_track")) {
         if (ct_val->type != ClassicJsonType::null_value) {
+            scene_detail::BossCameraTrackParseMeta ct_meta{};
             if (!scene_detail::parse_camera_track_json_value(
                     *ct_val,
                     staged_summary.camera_track,
                     staged_summary.has_camera_track_seek,
                     staged_summary.camera_track_seek_frame,
                     out_error,
-                    "boss_events.json camera_track")) {
+                    "boss_events.json camera_track",
+                    nullptr,
+                    &ct_meta)) {
                 return false;
             }
             staged_summary.has_camera_track = true;
+            staged_summary.camera_track_triggered_by_boss = ct_meta.triggered_by_boss;
+            staged_summary.camera_track_priority = ct_meta.priority;
+            staged_summary.camera_track_blend_frames = ct_meta.blend_frames_total;
+            staged_summary.camera_track_triggered_rule_id = ct_meta.triggered_rule_id;
         }
     }
     if (const ClassicJsonValue* l_val = parsed.root.find("lights")) {
@@ -3961,7 +4348,13 @@ inline bool parse_boss_event_rules_json(
                 kv.first != "shader_uniforms" &&
                 kv.first != "hd2d_camera" &&
                 kv.first != "hd2d_camera_preset" &&
-                kv.first != "sprite_rim") {
+                kv.first != "sprite_rim" &&
+                kv.first != "camera_track_beat" &&
+                kv.first != "camera_track_loop" &&
+                kv.first != "camera_track_blend_frames" &&
+                kv.first != "camera_track_morph_frames" &&
+                kv.first != "camera_track_priority" &&
+                kv.first != "camera_track") {
                 out_error = "Unknown field in boss_events.json rule: " + kv.first;
                 return false;
             }
@@ -3970,7 +4363,7 @@ inline bool parse_boss_event_rules_json(
         BossEventRule r{};
         const ClassicJsonValue* ev_val = obj.find("event_kind");
         if (ev_val == nullptr || ev_val->type != ClassicJsonType::string ||
-            !parse_sim_presentation_event_kind(ev_val->string_value, r.event_kind)) {
+            !parse_boss_rule_event_kind(ev_val->string_value, r.event_kind)) {
             out_error = "boss_events.json rule missing or invalid 'event_kind'";
             return false;
         }
@@ -4145,6 +4538,9 @@ inline bool parse_boss_event_rules_json(
                 r.sprite_rim,
                 out_error,
                 "boss_events.json rule")) {
+            return false;
+        }
+        if (!scene_detail::parse_rule_camera_track_fields(obj, r, out_error)) {
             return false;
         }
 
@@ -4684,7 +5080,22 @@ inline void append_camera_track_json(
         out += ",\"ambient_contrast\":" + format_boss_pack_float(cam.ambient_contrast);
         out += "}";
     }
-    out += "]}";
+    const bool triggered_by_boss = opt_player != nullptr && opt_player->triggered_by_boss;
+    const std::string_view rule_id =
+        (opt_player != nullptr && opt_player->triggered_rule_id[0] != '\0')
+            ? std::string_view(opt_player->triggered_rule_id.data())
+            : std::string_view("");
+    const int prio = opt_player != nullptr ? static_cast<int>(opt_player->active_priority) : 0;
+    const unsigned b_tot = opt_player != nullptr ? static_cast<unsigned>(opt_player->blend_frames_total) : 0u;
+    const unsigned b_rem = opt_player != nullptr ? static_cast<unsigned>(opt_player->blend_frames_remaining) : 0u;
+    out += "],\"triggered_by_boss\":";
+    out += (triggered_by_boss ? "true" : "false");
+    out += ",\"triggered_rule_id\":";
+    out += escape_boss_pack_json_string(rule_id);
+    out += ",\"priority\":" + std::to_string(prio);
+    out += ",\"blend_frames_total\":" + std::to_string(b_tot);
+    out += ",\"blend_frames_remaining\":" + std::to_string(b_rem);
+    out += "}";
 }
 
 } // namespace detail
@@ -4801,6 +5212,21 @@ inline std::string serialize_boss_event_pack_json(
         }
         if (r.hd2d_morph_frames > 0u) {
             out += ",\"hd2d_morph_frames\":" + std::to_string(r.hd2d_morph_frames);
+        }
+        if (r.has_camera_track_beat && r.camera_track_beat != Hd2dCameraTrackBeatId::none) {
+            out += ",\"camera_track_beat\":" +
+                detail::escape_boss_pack_json_string(hd2d_camera_track_beat_name(r.camera_track_beat));
+            if (r.camera_track_loop) {
+                out += ",\"camera_track_loop\":true";
+            }
+            if (r.camera_track_blend_frames > 0u) {
+                out += ",\"camera_track_blend_frames\":" +
+                    std::to_string(static_cast<unsigned>(r.camera_track_blend_frames));
+            }
+            if (r.has_camera_track_priority) {
+                out += ",\"camera_track_priority\":" +
+                    std::to_string(static_cast<int>(r.camera_track_priority));
+            }
         }
         out += ",\"enabled\":" + std::string(r.enabled ? "true" : "false");
         out += "}";

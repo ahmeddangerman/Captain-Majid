@@ -3070,7 +3070,9 @@ void PresentationEcsWorld::step_presentation(float dt_sec) {
             if (camera_track_player_.tick_accum_sec < 1e-6f) {
                 camera_track_player_.tick_accum_sec = 0.0f;
             }
-            apply_camera_track_at_frame(camera_track_player_.current_frame + 1u);
+            apply_camera_track_at_frame(
+                camera_track_player_.current_frame + 1u,
+                camera_track_player_.elapsed_frames + 1u);
         }
     }
 
@@ -3667,6 +3669,9 @@ void PresentationEcsWorld::set_hd2d_look_bundle_preset(
     if (!allow_rebirth_fx) {
         return;
     }
+    if (preset_id == Hd2dLookBundlePresetId::classic_flat && morph_frames == 0u) {
+        reset_camera_track();
+    }
     const Hd2dLookDevBundlePreset bundle = make_hd2d_look_bundle_preset(preset_id);
     set_hd2d_camera_and_sprite_rim(
         &bundle.camera,
@@ -3733,7 +3738,9 @@ void PresentationEcsWorld::set_atmosphere(
     set_hd2d_camera_and_sprite_rim(nullptr, nullptr, allow_rebirth_fx, morph_frames, nullptr, nullptr, &spec);
 }
 
-void PresentationEcsWorld::apply_camera_track_at_frame(std::uint32_t raw_frame) noexcept {
+void PresentationEcsWorld::apply_camera_track_at_frame(
+    std::uint32_t raw_frame,
+    std::uint32_t next_elapsed) noexcept {
     if (camera_track_.keyframe_count == 0u ||
         (camera_track_.beat_id == Hd2dCameraTrackBeatId::none && !camera_track_.custom)) {
         camera_track_ = RenderCameraTrackSpec{};
@@ -3755,7 +3762,38 @@ void PresentationEcsWorld::apply_camera_track_at_frame(std::uint32_t raw_frame) 
     }
     const RenderPerspectiveCameraSpec eval_cam =
         evaluate_camera_track_at_frame(camera_track_, norm_frame);
-    hd2d_camera_ = eval_cam;
+    RenderPerspectiveCameraSpec out_cam = eval_cam;
+    if (camera_track_player_.blend_frames_total > 0u) {
+        const std::uint32_t total_b = static_cast<std::uint32_t>(camera_track_player_.blend_frames_total);
+        if (next_elapsed >= total_b) {
+            camera_track_player_.blend_frames_remaining = 0u;
+        } else {
+            camera_track_player_.blend_frames_remaining =
+                static_cast<std::uint16_t>(total_b - next_elapsed);
+            const float t = static_cast<float>(next_elapsed) / static_cast<float>(total_b);
+            const float s = t * t * (3.0f - 2.0f * t);
+            auto lerp_f = [s](float va, float vb) noexcept {
+                return va + (vb - va) * s;
+            };
+            const RenderPerspectiveCameraSpec start_cam =
+                unpack_hd2d_camera(camera_track_player_.blend_start_packed);
+            RenderPerspectiveCameraSpec blended{};
+            blended.pitch_tilt_deg = lerp_f(start_cam.pitch_tilt_deg, eval_cam.pitch_tilt_deg);
+            blended.fov_deg = lerp_f(start_cam.fov_deg, eval_cam.fov_deg);
+            blended.camera_height = lerp_f(start_cam.camera_height, eval_cam.camera_height);
+            blended.dof_focal_distance =
+                lerp_f(start_cam.dof_focal_distance, eval_cam.dof_focal_distance);
+            blended.dof_strength = lerp_f(start_cam.dof_strength, eval_cam.dof_strength);
+            blended.horizon_fog_density =
+                lerp_f(start_cam.horizon_fog_density, eval_cam.horizon_fog_density);
+            blended.ground_shadow_strength =
+                lerp_f(start_cam.ground_shadow_strength, eval_cam.ground_shadow_strength);
+            blended.shadow_softness = lerp_f(start_cam.shadow_softness, eval_cam.shadow_softness);
+            blended.ambient_contrast = lerp_f(start_cam.ambient_contrast, eval_cam.ambient_contrast);
+            out_cam = sanitize_render_perspective_camera(blended);
+        }
+    }
+    hd2d_camera_ = out_cam;
     hd2d_camera_morph_.morph_camera = false;
     hd2d_camera_morph_.start_camera = PackedHd2dCameraSpec{};
     hd2d_camera_morph_.target_camera = PackedHd2dCameraSpec{};
@@ -3774,11 +3812,12 @@ void PresentationEcsWorld::apply_camera_track_at_frame(std::uint32_t raw_frame) 
     }
     camera_track_player_.current_frame = norm_frame;
     camera_track_player_.total_frames = max_f;
+    camera_track_player_.elapsed_frames = next_elapsed;
     camera_track_player_.keyframe_count = camera_track_.keyframe_count;
     camera_track_player_.beat_id = camera_track_.beat_id;
     camera_track_player_.loop = camera_track_.loop;
     camera_track_player_.custom = camera_track_.custom;
-    camera_track_player_.current_packed = pack_hd2d_camera(eval_cam);
+    camera_track_player_.current_packed = pack_hd2d_camera(out_cam);
     camera_track_player_.active = next_active;
     camera_track_player_.finished = next_finished;
 }
@@ -3801,7 +3840,7 @@ void PresentationEcsWorld::set_camera_track(
     }
     camera_track_ = clean;
     camera_track_player_ = Hd2dCameraTrackPlayer{};
-    apply_camera_track_at_frame(initial_frame);
+    apply_camera_track_at_frame(initial_frame, initial_frame);
 }
 
 void PresentationEcsWorld::set_camera_track_beat(
@@ -3819,6 +3858,43 @@ void PresentationEcsWorld::set_camera_track_beat(
     set_camera_track(make_hd2d_camera_track_beat(beat_id, loop), true, initial_frame);
 }
 
+bool PresentationEcsWorld::trigger_boss_camera_track_beat(
+    Hd2dCameraTrackBeatId beat_id,
+    bool allow_rebirth_fx,
+    std::int16_t priority,
+    std::uint16_t blend_frames,
+    bool loop,
+    std::string_view rule_id) noexcept {
+    if (!allow_rebirth_fx || beat_id == Hd2dCameraTrackBeatId::none) {
+        return false;
+    }
+    if (camera_track_player_.active &&
+        !camera_track_player_.finished &&
+        priority < camera_track_player_.active_priority) {
+        return false;
+    }
+    const RenderPerspectiveCameraSpec start_cam = hd2d_camera_;
+    const std::uint16_t clamped_blend = static_cast<std::uint16_t>(
+        std::min<std::uint32_t>(blend_frames, kMaxHd2dCameraMorphFrames));
+    camera_track_ = make_hd2d_camera_track_beat(beat_id, loop);
+    camera_track_player_ = Hd2dCameraTrackPlayer{};
+    camera_track_player_.blend_start_packed = pack_hd2d_camera(start_cam);
+    camera_track_player_.blend_frames_total = clamped_blend;
+    camera_track_player_.blend_frames_remaining = clamped_blend;
+    camera_track_player_.active_priority = priority;
+    camera_track_player_.triggered_by_boss = true;
+    if (!rule_id.empty()) {
+        const std::size_t n =
+            std::min<std::size_t>(rule_id.size(), camera_track_player_.triggered_rule_id.size() - 1u);
+        for (std::size_t i = 0u; i < n; ++i) {
+            camera_track_player_.triggered_rule_id[i] = rule_id[i];
+        }
+        camera_track_player_.triggered_rule_id[n] = '\0';
+    }
+    apply_camera_track_at_frame(0u, 0u);
+    return true;
+}
+
 void PresentationEcsWorld::seek_camera_track_frame(
     std::uint32_t frame,
     bool allow_rebirth_fx) noexcept {
@@ -3826,7 +3902,7 @@ void PresentationEcsWorld::seek_camera_track_frame(
         return;
     }
     camera_track_player_.tick_accum_sec = 0.0f;
-    apply_camera_track_at_frame(frame);
+    apply_camera_track_at_frame(frame, frame);
 }
 
 std::size_t PresentationEcsWorld::active_hd2d_shadow_count() const noexcept {
@@ -4230,6 +4306,19 @@ std::uint64_t compute_fx_scene_digest_from_fields(
             fnv1a_u32(h, opt_player->current_frame);
             fnv1a_byte(h, opt_player->active ? 1u : 0u);
             fnv1a_byte(h, opt_player->finished ? 1u : 0u);
+            if (opt_player->triggered_by_boss || opt_player->blend_frames_total > 0u) {
+                fnv1a_byte(h, 0x55u);
+                fnv1a_byte(h, opt_player->triggered_by_boss ? 1u : 0u);
+                fnv1a_u32(h, static_cast<std::uint32_t>(static_cast<std::int32_t>(opt_player->active_priority)));
+                fnv1a_u32(h, opt_player->blend_frames_total);
+                fnv1a_u32(h, opt_player->blend_frames_remaining);
+                for (const char ch : opt_player->triggered_rule_id) {
+                    if (ch == '\0') {
+                        break;
+                    }
+                    fnv1a_byte(h, static_cast<std::uint8_t>(ch));
+                }
+            }
         }
     }
     return h;

@@ -1985,6 +1985,48 @@ void test_real_hardware_gpu_opengl33_if_available() {
                       gpu_step24 != gpu_flat &&
                       gpu_restore == gpu_flat,
                     "real GPU produces bit-identical camera-track step vs seek frames and exact classic_flat restore");
+
+                // Sprint 19 Wave B: BossEventRuleDispatcher triggers blended camera track on live GL33 GPU.
+                agy::BossEventRuleDispatcher gpu_disp;
+                std::string gpu_rule_err;
+                const std::string gpu_pack =
+                    "{\"schema_version\":1,\"rules\":[{\"id\":\"gpu_goal\",\"event_kind\":\"goal_scored\","
+                    "\"archetype\":\"overdrive_aura\",\"priority\":50,\"cooldown_frames\":0,"
+                    "\"camera_track_beat\":\"goal_orbit_celebration\",\"camera_track_blend_frames\":10}]}";
+                check(agy::parse_boss_event_rules_json(gpu_pack, gpu_disp, gpu_rule_err),
+                    "real GPU parses Sprint 19 B boss camera_track rule cleanly");
+                SimPresentationEvent gpu_ev{};
+                gpu_ev.kind = SimPresentationEventKind::goal_scored;
+                gpu_ev.intensity = 1.8f;
+                ecs_step->reset_hd2d_camera();
+                check(gpu_disp.evaluate_events(&gpu_ev, 1u, 1u, *ecs_step, kBallEntityId, true) == 1u,
+                    "real GPU evaluates Sprint 19 B boss camera track rule cleanly");
+                (void)ecs_step->apply_weather_effect(StadiumWeatherKind::clear, 0.0f, true);
+                ecs_step->cancel_weather_cross_fade();
+                ecs_step->reset_ambient_light_rig();
+                ecs_step->environment_lights().upsert(kEnvironmentEntityId, EnvironmentLightingState{});
+                ecs_step->camera_impulses().upsert(kCameraEntityId, CameraImpulse{});
+                ecs_step->point_lights().clear();
+                ecs_step->boss_auras().clear();
+                ecs_step->particles().clear();
+                *ecs_seek = *ecs_step;
+                for (int f = 0; f < 6; ++f) {
+                    ecs_step->step_presentation(1.0f / 60.0f);
+                }
+                ecs_seek->seek_camera_track_frame(6u, true);
+                const std::vector<std::uint8_t> gpu_wb_step = render_ecs_gpu(*ecs_step);
+                const std::vector<std::uint8_t> gpu_wb_seek = render_ecs_gpu(*ecs_seek);
+                ecs_step->set_hd2d_look_bundle_preset(Hd2dLookBundlePresetId::classic_flat, true);
+                const std::vector<std::uint8_t> gpu_wb_flat = render_ecs_gpu(*ecs_step);
+                if (gpu_wb_step != gpu_wb_seek || gpu_wb_step == gpu_flat || gpu_wb_flat != gpu_flat) {
+                    std::cerr << "[GPU_WB_DIAG] eq=" << (gpu_wb_step == gpu_wb_seek)
+                              << " neq_flat=" << (gpu_wb_step != gpu_flat)
+                              << " flat_eq=" << (gpu_wb_flat == gpu_flat) << "\n";
+                }
+                check(gpu_wb_step == gpu_wb_seek &&
+                      gpu_wb_step != gpu_flat &&
+                      gpu_wb_flat == gpu_flat,
+                    "real GPU produces bit-identical blended boss camera-track step vs seek and classic_flat restore");
             }
         }
 
@@ -3160,6 +3202,101 @@ void test_sprint19_wave_a_camera_track_dual_backend_seek_parity() {
         "Sprint 19 A camera track step vs seek produces bit-exact SW/GL33 fallback parity and exact 2D restore");
 }
 
+void test_sprint19_wave_b_boss_camera_track_dual_backend_parity() {
+    auto sw = std::make_unique<SoftwareRenderBackend>();
+    auto gl_fallback = std::make_unique<OpenGl33RenderBackend>();
+    check(sw->initialize(128, 128, ClassicPixelFormat::rgba8888) &&
+          gl_fallback->initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "Sprint 19 B dual backends initialize cleanly");
+
+    const std::string pack_json =
+        "{\"schema_version\":1,\"rules\":[{\"id\":\"sw_goal\",\"event_kind\":\"goal_scored\","
+        "\"archetype\":\"night_championship\",\"priority\":40,\"cooldown_frames\":0,"
+        "\"camera_track_beat\":\"goal_orbit_celebration\",\"camera_track_blend_frames\":10}]}";
+    agy::BossEventRuleDispatcher disp;
+    std::string err;
+    check(agy::parse_boss_event_rules_json(pack_json, disp, err),
+        "Sprint 19 B parses boss rule camera_track_beat cleanly");
+
+    auto make_scene_ecs = []() {
+        auto w = std::make_unique<PresentationEcsWorld>();
+        for (int idx = 0; idx < 4; ++idx) {
+            const EntityId eid = kFieldPlayerEntityBase + static_cast<EntityId>(idx + 1);
+            const Transform2D tx{28.0f + idx * 48.0f, 40.0f + idx * 36.0f, 1.0f, 1.0f, 0.0f, 0u};
+            const SpriteQuad sq{static_cast<std::uint32_t>(30 + idx), 16.0f, 18.0f, 8.0f, 9.0f, 0xDCE8F8FFu, static_cast<std::uint8_t>(idx & 1), false, false, true};
+            (void)w->transforms().upsert(eid, tx);
+            (void)w->sprites().upsert(eid, sq);
+        }
+        return w;
+    };
+
+    FrameScratchArena scratch(64u * 1024u);
+    auto render_pair = [&](const PresentationEcsWorld& w) {
+        scratch.begin_frame();
+        RenderCommandList c_sw(scratch);
+        RenderCommandList c_gl(scratch);
+        populate_render_commands(w, c_sw, 128, 128);
+        populate_render_commands(w, c_gl, 128, 128);
+        check(sw->execute(c_sw) && gl_fallback->execute(c_gl) &&
+              sw->present_surface()->pixels == gl_fallback->present_surface()->pixels,
+            "Sprint 19 B SW and GL33 fallback render identical frame");
+        std::vector<std::uint8_t> px = sw->present_surface()->pixels;
+        scratch.end_frame();
+        return px;
+    };
+
+    auto ecs_locked = make_scene_ecs();
+    auto ecs_step = make_scene_ecs();
+    auto ecs_seek = make_scene_ecs();
+    const std::vector<std::uint8_t> px_flat = render_pair(*ecs_locked);
+
+    SimPresentationEvent ev{};
+    ev.kind = SimPresentationEventKind::goal_scored;
+    ev.intensity = 1.8f;
+
+    // 1. Classic Original locked out -> 0 triggers and bit-identical classic_flat render.
+    check(disp.evaluate_events(&ev, 1u, 1u, *ecs_locked, kBallEntityId, false) == 0u &&
+          !ecs_locked->camera_track_player().active &&
+          render_pair(*ecs_locked) == px_flat,
+        "Sprint 19 B Classic Original boss event leaves SW/GL33 framebuffer bit-identical to classic_flat");
+
+    // 2. Rebirth HD-2D blended boss trigger: step(5) vs seek(5) and classic_flat restore parity.
+    check(disp.evaluate_events(&ev, 1u, 1u, *ecs_step, kBallEntityId, true) == 1u,
+        "Sprint 19 B triggers goal_orbit_celebration blend on Rebirth world");
+    (void)ecs_step->apply_weather_effect(StadiumWeatherKind::clear, 0.0f, true);
+    ecs_step->cancel_weather_cross_fade();
+    ecs_step->reset_ambient_light_rig();
+    ecs_step->environment_lights().upsert(kEnvironmentEntityId, EnvironmentLightingState{});
+    ecs_step->camera_impulses().upsert(kCameraEntityId, CameraImpulse{});
+    ecs_step->point_lights().clear();
+    ecs_step->spot_lights().clear();
+    ecs_step->boss_auras().clear();
+    ecs_step->particles().clear();
+    *ecs_seek = *ecs_step;
+    for (int f = 0; f < 5; ++f) {
+        ecs_step->step_presentation(1.0f / 60.0f);
+    }
+    ecs_seek->seek_camera_track_frame(5u, true);
+    const std::vector<std::uint8_t> px_blend5_step = render_pair(*ecs_step);
+    const std::vector<std::uint8_t> px_blend5_seek = render_pair(*ecs_seek);
+
+    for (int f = 5; f < 25; ++f) {
+        ecs_step->step_presentation(1.0f / 60.0f);
+    }
+    ecs_seek->seek_camera_track_frame(25u, true);
+    const std::vector<std::uint8_t> px_frame25_step = render_pair(*ecs_step);
+    const std::vector<std::uint8_t> px_frame25_seek = render_pair(*ecs_seek);
+
+    ecs_step->reset_hd2d_camera();
+    const std::vector<std::uint8_t> px_restored = render_pair(*ecs_step);
+    check(px_blend5_step == px_blend5_seek &&
+          px_frame25_step == px_frame25_seek &&
+          px_blend5_step != px_flat &&
+          px_frame25_step != px_blend5_step &&
+          px_restored == px_flat,
+        "Sprint 19 B SW/GL33 fallback produce bit-identical blended step vs seek frames and exact classic_flat restore");
+}
+
 } // namespace
 
 int main() {
@@ -3184,6 +3321,7 @@ int main() {
         test_sprint18_wave_c_atmosphere_dual_backend_parity();
         test_sprint18_wave_d_named_bundle_dual_backend_diff_matrix();
         test_sprint19_wave_a_camera_track_dual_backend_seek_parity();
+        test_sprint19_wave_b_boss_camera_track_dual_backend_parity();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";
