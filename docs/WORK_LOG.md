@@ -1,5 +1,18 @@
 # Development log
 
+## 2026-12-07 - Shift-3 Checkpoint 2: First-Run Config, Audio Router, Anim Timeline, Suites 39–41 & 71-Gate QA (`fc053b51`)
+
+- **PC Single-Player Foundations Integrated (`7c68061d`..`fc053b51`)**:
+  - **Zero-CLI First-Run & Persistent User Config (`classic_pc_first_run_config.*`, `154/154` checks)**: Atomic JSON + IEEE CRC32 user profile (`classic_user_config.json`) supporting portable/OS storage, deterministic content/save root discovery (`CAPTAIN_CONTENT_DIR` -> exe dir -> `../Captain-Majid-analysis` -> `examples/`), fallback on corrupt/missing config, and zero-CLI frontend startup hooks in both `captain-classic-sdl.exe` and `captain-match-window.exe`.
+  - **Zero-Alloc In-Match SFX & Weather Ambience Router (`classic_match_audio_director.*`, `261/261` assertions, `allocs=0`)**: JSON-overridable 13 gameplay cues + 5 `WeatherAmbientSfxCue` ambience channels onto fixed-capacity polyphonic slots with priority ducking, cooldown anti-spam, Q12 envelopes, and audio-device hot-plug recovery state machine.
+  - **Zero-Alloc 60fps Sprite-Sheet & Duel Cut-In Timeline (`classic_sprite_animation_timeline.*`, `128/128` assertions, `allocs=0`)**: Overflow-safe atlas bounds validation, Q12 interpolation, hitstop countdowns, H-flip anchor mirroring, ball spin, and split-screen duel/special-shot beat markers (`duel_clash`, `charge_peak`, `release_impact`, `keeper_dive_stretch`).
+- **Hooked 6502 Parity Suites 39–41 & Gates 66–71 (`894b72b2`, `fc053b51`)**:
+  - Added Suites 39–41 covering ET/PK fatigue & overtime clocks, set-piece restarts/foul-walls/interruptions, and special-combo & keeper catch/punch/rebound branching (**41** hooked 6502 differential suites total) and wired Gates 66–71 into `tools/verify_all_offline.py`.
+- **Verification Receipts (`fc053b51`)**:
+  - MSVC Release CTest (`build\task013-msvc-final`): **`240/240 PASS`**; sequential MSVC Debug CTest (`build\task013-debug-final`): **`240/240 PASS` (`452.79s`)**; Debug COFF `NumberOfSections` `< 65279` (`61088` / `63637` / `64053`, zero `/bigobj`); Rel/Dbg `foundation-benchmark-tests.exe` `allocs=0` + `[GPU_GL33_PASS]`; `/analyze:only /analyze:stacksize16384 /we6262` `0` warnings.
+  - Cross-host byte-identical CLI parity (`11/11` flags including `--first-run-self-check` `355` B, `--audio-director-self-check` `268` B, `--anim-timeline-self-check` `263` B, `--self-check-all` `17815` B).
+  - Full **71-gate** `tools/verify_all_offline.py --build-dir build\task013-msvc-final --skip-ctest`: **`Overall: PASS` (`1132.67s`)** (Gate 9 `766` tuples `Hard errors: 0`; Gate 10 `cpp_files=693, core_synced=201, hygiene_entries=1632, violations=0`; Gate 22 `54/54 OK` in `415.882s`; Gates 60 & 66–71 PASS); `git fsck --no-dangling` clean; portable bundle staged outside Git at `..\Captain-Majid-analysis\portable-release-20261207-shift3-71gates` (`valid=True files=48 errors=0`).
+
 ## 2026-12-07 - Shift-3 Checkpoint 1: Weather Cycle, SP Foundations, 38 Hooked 6502 Suites & 65-Gate QA (`9f6d408b` / `4a759b48`)
 
 - **Weather Report & Day-to-Night Cycle (`3081efec`, `88069dcf`)**:

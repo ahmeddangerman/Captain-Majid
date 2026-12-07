@@ -1,5 +1,14 @@
 # Codex CLI handoff
 
+## 2026-12-07 - Shift-3 Checkpoint 2: First-Run Config, Audio Router, Anim Timeline & 71-Gate Parity (`fc053b51`)
+
+- **Current Verified Tip (`work`)**: `fc053b51` (+ Checkpoint 2 doc update) on branch `work`. Clean `git fsck --no-dangling`; user's local unstaged edits in `docs/ROADMAP.md` and `examples/classic_mod_kit/arabic_dub_template.csv` stay untouched outside commits; ROMs/packs/portable bundles stay outside Git in `..\Captain-Majid-analysis\`.
+- **Integrated Commits (`7c68061d`..`fc053b51`)**: Persistent atomic CRC32 first-run config (`7c68061d`), zero-alloc match audio & weather ambience director (`0319c2f6`), zero-alloc 60fps sprite & duel timeline engine (`80ca51f6`), 6502 differential Suites 39–41 (`894b72b2`), and dual-host PIMPL + `CMakeLists.txt`/`Makefile` + QA Gates 66–71 integration (`fc053b51`).
+- **Verification Summary on `fc053b51`**:
+  - `.\.venv\Scripts\python.exe tools\verify_all_offline.py --build-dir build\task013-msvc-final --skip-ctest`: **`Overall: PASS` (`1132.67s`)** across all **71** gates (Gate 9 `766` tuples `Hard errors: 0`; Gate 10 `cpp_files=693, core_synced=201, violations=0`; Gate 22 `54/54 OK` in `415.882s`; Gates 60 & 66–71 PASS -> **41** hooked 6502 suites total).
+  - Release CTest **`240/240 PASS`**; sequential Debug CTest **`240/240 PASS` (`452.79s`, zero `/bigobj`, Debug COFF `< 65279`)**; Rel/Dbg `foundation-benchmark-tests.exe` `allocs=0` + `[GPU_GL33_PASS]`; cross-host byte-identical parity across `11/11` flags (`--first-run-self-check`, `--audio-director-self-check`, `--anim-timeline-self-check`, `--self-check-all`, etc.); portable release `..\Captain-Majid-analysis\portable-release-20261207-shift3-71gates` (`valid=True files=48 errors=0`).
+- **Active Next Step**: Build **Phase 0: Lightweight HD-2D Look-Dev Toybox** (`hd2d_cube_lut`, `captain-hd2d-toybox`, PySide6 Control Deck) strictly additive outside `captain_core`, then wire live `ClassicHostSpRuntime` audio/anim/config runtime bridges & 6502 Suites 42–44 before the `06:30 AM` Final Morning Gate.
+
 ## 2026-12-07 - Shift-3 Checkpoint 1: Weather Cycle, SP Foundations & 65-Gate Parity (`4a759b48`)
 
 - **Current Verified Tip (`work`)**: `4a759b48` (+ Checkpoint 1 doc update) on branch `work`. Clean `git fsck --no-dangling`; user's local unstaged edits in `docs/ROADMAP.md` and `examples/classic_mod_kit/arabic_dub_template.csv` remain untouched outside commits; ROMs/packs/portable bundles stay outside Git in `..\Captain-Majid-analysis\`.
