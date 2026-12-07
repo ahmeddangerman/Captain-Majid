@@ -7491,7 +7491,7 @@ void test_sprint16_wave_b_keybind_tactics_and_self_check_all() {
         captain::ClassicViewportAspect::aspect_4_3, captain::ClassicCameraMode::fit_pitch, false);
     CHECK(rep1.all_checks_passed &&
           rep1.sprite_pack_ok && rep1.audio_pack_ok && rep1.mod_pack_ok &&
-          rep1.story_ok && rep1.campaign_ok && rep1.dub_ok);
+          rep1.story_ok && rep1.campaign_ok && rep1.dub_ok && rep1.ui_layout_ok);
     CHECK(rep1.unified_digest != 0u && rep1.unified_digest == rep2.unified_digest);
 
     const std::string all_json1 = captain::format_classic_all_self_checks_json(rep1);
@@ -7610,6 +7610,86 @@ void test_sprint16_wave_c_dub_self_check_pk_turn_and_save_delete() {
     std::filesystem::remove_all(tmp_dir, ec);
 }
 
+void test_sprint16_wave_d_ui_layout_self_check_and_contextual_legend() {
+    ++g_groups;
+
+    // 1. --ui-layout-self-check report & JSON determinism.
+    const auto rep1 = captain::run_classic_ui_layout_self_check();
+    const auto rep2 = captain::run_classic_ui_layout_self_check();
+    CHECK(rep1.all_checks_passed &&
+          rep1.resolution_count == 4u &&
+          rep1.language_count == 3u &&
+          rep1.layout_case_count == 36u &&
+          rep1.cinema_case_count == 24u &&
+          rep1.host_stage_case_count == 24u &&
+          rep1.legend_case_count == 18u &&
+          rep1.overlap_violation_count == 0u &&
+          rep1.safe_area_violation_count == 0u &&
+          rep1.rtl_mirror_violation_count == 0u &&
+          rep1.missing_legend_count == 0u &&
+          rep1.layout_digest != 0u &&
+          rep1.layout_digest == rep2.layout_digest);
+
+    const std::string json1 = captain::format_classic_ui_layout_self_check_json(rep1);
+    const std::string json2 = captain::format_classic_ui_layout_self_check_json(rep2);
+    CHECK(json1 == json2 &&
+          captain::is_classic_json_object_balanced(json1) &&
+          json1.find("\"schema\":\"captain.classic.ui_layout_self_check.v1\"") != std::string::npos &&
+          json1.find("\"all_checks_passed\":true") != std::string::npos &&
+          json1.find("\"resolution_count\":4") != std::string::npos &&
+          json1.find("\"overlap_violation_count\":0") != std::string::npos);
+
+    // 2. Host safe-stage metrics across 960x720, 1200x760, 1280x720, and 1920x1080 in LTR & RTL.
+    constexpr std::array<std::pair<int, int>, 4> kRes{{
+        {960, 720}, {1200, 760}, {1280, 720}, {1920, 1080}
+    }};
+    for (const auto& [w, h] : kRes) {
+        const auto ltr = captain::compute_classic_host_safe_stage_metrics(w, h, false, true);
+        const auto rtl = captain::compute_classic_host_safe_stage_metrics(w, h, true, true);
+        CHECK(captain::classic_safe_area_rect_contains(ltr.safe_bounds, ltr.pitch_rect));
+        CHECK(captain::classic_safe_area_rect_contains(ltr.safe_bounds, ltr.sidebar_rect));
+        CHECK(captain::classic_safe_area_rect_contains(ltr.safe_bounds, ltr.footer_rect));
+        CHECK(!captain::classic_safe_area_rects_overlap(ltr.pitch_rect, ltr.sidebar_rect));
+        CHECK(!captain::classic_safe_area_rects_overlap(ltr.pitch_rect, ltr.footer_rect));
+        CHECK(rtl.sidebar_rect.x < rtl.pitch_rect.x && ltr.pitch_rect.x < ltr.sidebar_rect.x);
+    }
+
+    // 3. Contextual Input Legend Strip across all 6 overlay contexts in EN / AR(RTL) / JA.
+    constexpr std::array<captain::ClassicContextualLegendContext, 6> kContexts{{
+        captain::ClassicContextualLegendContext::title,
+        captain::ClassicContextualLegendContext::tactics,
+        captain::ClassicContextualLegendContext::replay_theater,
+        captain::ClassicContextualLegendContext::password,
+        captain::ClassicContextualLegendContext::save_browser,
+        captain::ClassicContextualLegendContext::pk_hud,
+    }};
+    for (const auto ctx : kContexts) {
+        const auto en = captain::build_classic_contextual_legend_strip(ctx, captain::ClassicLanguage::english);
+        const auto ar = captain::build_classic_contextual_legend_strip(ctx, captain::ClassicLanguage::arabic);
+        const auto ja = captain::build_classic_contextual_legend_strip(ctx, captain::ClassicLanguage::japanese);
+        const std::size_t expected_count = (ctx == captain::ClassicContextualLegendContext::title) ? 5u : 4u;
+        CHECK(en.active_pill_count == expected_count &&
+              ar.active_pill_count == expected_count &&
+              ja.active_pill_count == expected_count);
+        CHECK(!en.right_to_left && ar.right_to_left && !ja.right_to_left);
+        for (std::size_t col = 0u; col < expected_count; ++col) {
+            CHECK(!en.pills[col].key_tag.empty() && !en.pills[col].label.empty());
+            CHECK(!ar.pills[col].key_tag.empty() && !ar.pills[col].label.empty());
+            CHECK(!ja.pills[col].key_tag.empty() && !ja.pills[col].label.empty());
+            CHECK(ar.pills[col].key_tag == en.pills[expected_count - 1u - col].key_tag);
+            CHECK(ar.pills[col].formatted_text.find(L"\u202A[") != std::wstring::npos);
+        }
+    }
+
+    // Save Browser Load vs Save primary flag parity in RTL (Save sits at col 2 RTL, Load at col 3 RTL).
+    const auto sb_save_ar = captain::build_classic_contextual_legend_strip(
+        captain::ClassicContextualLegendContext::save_browser, captain::ClassicLanguage::arabic, false);
+    const auto sb_load_ar = captain::build_classic_contextual_legend_strip(
+        captain::ClassicContextualLegendContext::save_browser, captain::ClassicLanguage::arabic, true);
+    CHECK(sb_save_ar.pills[2].primary && !sb_save_ar.pills[3].primary);
+    CHECK(sb_load_ar.pills[3].primary && !sb_load_ar.pills[2].primary);
+}
+
 } // namespace
 
 int main() {
@@ -7714,6 +7794,7 @@ int main() {
         test_sprint16_wave_a_campaign_replay_password_and_pause_parity();
         test_sprint16_wave_b_keybind_tactics_and_self_check_all();
         test_sprint16_wave_c_dub_self_check_pk_turn_and_save_delete();
+        test_sprint16_wave_d_ui_layout_self_check_and_contextual_legend();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

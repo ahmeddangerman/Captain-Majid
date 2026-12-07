@@ -473,6 +473,26 @@ void test_sprint16_wave_c_pk_campaign_flow_and_dub_settings_parity() {
         CHECK(shell.current_screen() == FrontEndScreen::TitleScreen);
     }
 }
+void test_sprint16_wave_d_aspect_ratio_and_shell_legend_flow() {
+    for (const auto language : {Language::EN, Language::AR, Language::JA}) {
+        for (const auto aspect : {AspectRatio::Ratio4x3, AspectRatio::Ratio16x9}) {
+            auto settings = make_default_qol_settings();
+            settings.language = language;
+            settings.aspect_ratio = aspect;
+            const auto json = serialize_qol_settings_json(settings);
+            auto parsed = make_default_qol_settings();
+            CHECK(parse_qol_settings_json(json, parsed).ok());
+            CHECK(parsed.aspect_ratio == aspect && parsed.language == language);
+
+            FrontEndShell shell(settings);
+            CHECK(shell.is_rtl() == (language == Language::AR));
+            shell.navigate_to(FrontEndScreen::ReplayTheaterMenu);
+            CHECK(shell.current_screen() == FrontEndScreen::ReplayTheaterMenu && !shell.current_hint().empty());
+            shell.handle_input(NavInput::Cancel);
+            CHECK(shell.current_screen() == FrontEndScreen::TitleScreen && !shell.current_hint().empty());
+        }
+    }
+}
 } // namespace
 
 int main() {
@@ -484,5 +504,6 @@ int main() {
     test_every_navigation_route_and_modal_isolation();
     test_sprint16_wave_a_trilingual_campaign_and_shell_return_parity();
     test_sprint16_wave_c_pk_campaign_flow_and_dub_settings_parity();
+    test_sprint16_wave_d_aspect_ratio_and_shell_legend_flow();
     std::cout << "frontend: " << checks << " checks passed\n";
 }

@@ -11,6 +11,7 @@
 #include "captain/classic_agy_save_slots.hpp"
 #include "captain/classic_agy_shader_presets.hpp"
 #include "captain/classic_agy_tactics.hpp"
+#include "captain/classic_agy_widescreen_layout.hpp"
 #include "captain/classic_campaign.hpp"
 #include "captain/classic_fixture_content.hpp"
 #include "captain/classic_localization.hpp"
@@ -11919,6 +11920,460 @@ inline std::string format_classic_dub_self_check_json(const ClassicDubSelfCheckR
 }
 
 // ---------------------------------------------------------------------------
+// Sprint 16 Wave D: Contextual Input Legend Strip & --ui-layout-self-check
+// ---------------------------------------------------------------------------
+
+enum class ClassicContextualLegendContext : std::uint8_t {
+    title = 0u,
+    tactics = 1u,
+    replay_theater = 2u,
+    password = 3u,
+    save_browser = 4u,
+    pk_hud = 5u
+};
+
+struct ClassicContextualLegendPill {
+    std::wstring key_tag{};
+    std::wstring label{};
+    std::wstring formatted_text{};
+    bool primary = false;
+};
+
+struct ClassicContextualLegendStripView {
+    ClassicContextualLegendContext context{ClassicContextualLegendContext::title};
+    bool right_to_left = false;
+    std::size_t active_pill_count = 0u;
+    std::array<ClassicContextualLegendPill, 5> pills{};
+    std::wstring summary_line{};
+};
+
+inline ClassicContextualLegendStripView build_classic_contextual_legend_strip(
+    ClassicContextualLegendContext ctx,
+    ClassicLanguage lang,
+    bool alt_flag = false) {
+    ClassicContextualLegendStripView out{};
+    const bool rtl = is_classic_rtl(lang);
+    out.context = ctx;
+    out.right_to_left = rtl;
+
+    struct LegendSpec {
+        const char* key;
+        std::wstring_view label;
+        bool primary;
+    };
+
+    std::array<LegendSpec, 5> specs{};
+    std::size_t count = 4u;
+    switch (ctx) {
+        case ClassicContextualLegendContext::title:
+            count = 5u;
+            specs = {{
+                {"Enter/A", ClassicHostOfflineExtras::extras_pick(lang, L"Start", L"\u0628\u062F\u0621", L"\u958B\u59CB"), true},
+                {"Tab/Sel", ClassicHostOfflineExtras::extras_pick(lang, L"Codex", L"\u0627\u0644\u0633\u062C\u0644", L"\u56F3\u9451"), false},
+                {"L/R", ClassicHostOfflineExtras::extras_pick(lang, L"Stage", L"\u0627\u0644\u0645\u0631\u062D\u0644\u0629", L"\u6BB5\u968E"), false},
+                {"F6/Y", ClassicHostOfflineExtras::extras_pick(lang, L"Shader", L"\u0627\u0644\u0645\u0638\u0647\u0631", L"\u63CF\u753B"), false},
+                {"Esc/B", ClassicHostOfflineExtras::extras_pick(lang, L"Back", L"\u0631\u062C\u0648\u0639", L"\u623B\u308B"), false},
+            }};
+            break;
+        case ClassicContextualLegendContext::tactics:
+            count = 4u;
+            specs = {{
+                {"Enter/A", ClassicHostOfflineExtras::extras_pick(lang, L"Apply", L"\u062A\u0637\u0628\u064A\u0642", L"\u6C7A\u5B9A"), true},
+                {"Tab/LB", ClassicHostOfflineExtras::extras_pick(lang, L"Tab", L"\u0627\u0644\u062A\u0628\u0648\u064A\u0628", L"\u30BF\u30D6"), false},
+                {"Arrows/DPad", ClassicHostOfflineExtras::extras_pick(lang, L"Select", L"\u0627\u062E\u062A\u064A\u0627\u0631", L"\u9078\u629E"), false},
+                {"T/B", ClassicHostOfflineExtras::extras_pick(lang, L"Close", L"\u0625\u063A\u0644\u0627\u0642", L"\u9589\u3058\u308B"), false},
+                {},
+            }};
+            break;
+        case ClassicContextualLegendContext::replay_theater:
+            count = 4u;
+            specs = {{
+                {"Space/A", ClassicHostOfflineExtras::extras_pick(lang, L"Play", L"\u062A\u0634\u063A\u064A\u0644", L"\u518D\u751F"), true},
+                {"L/R/DPad", ClassicHostOfflineExtras::extras_pick(lang, L"Scrub", L"\u062A\u0645\u0631\u064A\u0631", L"\u79FB\u52D5"), false},
+                {"G/Y", ClassicHostOfflineExtras::extras_pick(lang, L"Goal", L"\u0627\u0644\u0647\u062F\u0641", L"\u5F97\u70B9"), false},
+                {"F11/B", ClassicHostOfflineExtras::extras_pick(lang, L"Exit", L"\u062E\u0631\u0648\u062C", L"\u7D42\u4E86"), false},
+                {},
+            }};
+            break;
+        case ClassicContextualLegendContext::password:
+            count = 4u;
+            specs = {{
+                {"Enter/St", ClassicHostOfflineExtras::extras_pick(lang, L"Confirm", L"\u062A\u0623\u0643\u064A\u062F", L"\u78BA\u5B9A"), true},
+                {"Z/A", ClassicHostOfflineExtras::extras_pick(lang, L"Type", L"\u0625\u062F\u062E\u0627\u0644", L"\u5165\u529B"), false},
+                {"Arrows/DPad", ClassicHostOfflineExtras::extras_pick(lang, L"Slot", L"\u062E\u0627\u0646\u0629", L"\u4F4D\u7F6E"), false},
+                {"Esc/B", ClassicHostOfflineExtras::extras_pick(lang, L"Close", L"\u0625\u063A\u0644\u0627\u0642", L"\u9589\u3058\u308B"), false},
+                {},
+            }};
+            break;
+        case ClassicContextualLegendContext::save_browser:
+            count = 4u;
+            // Column layout matches ClassicSaveBrowserDecorView so primary Load/Save stays aligned.
+            specs = {{
+                {"Enter/A", ClassicHostOfflineExtras::extras_pick(lang, L"Load", L"\u062A\u062D\u0645\u064A\u0644", L"\u8AAD\u8FBC"), alt_flag},
+                {"F5/X", ClassicHostOfflineExtras::extras_pick(lang, L"Save", L"\u062D\u0641\u0638", L"\u4FDD\u5B58"), !alt_flag},
+                {"Del/Y", ClassicHostOfflineExtras::extras_pick(lang, L"Delete", L"\u062D\u0630\u0641", L"\u524A\u9664"), false},
+                {"Esc/B", ClassicHostOfflineExtras::extras_pick(lang, L"Back", L"\u0631\u062C\u0648\u0639", L"\u623B\u308B"), false},
+                {},
+            }};
+            break;
+        case ClassicContextualLegendContext::pk_hud:
+            count = 4u;
+            specs = {{
+                {"Z/A", ClassicHostOfflineExtras::extras_pick(lang, L"Kick/Dive", L"\u062A\u0635\u0648\u064A\u0628", L"\u8E74\u30FB\u9632"), true},
+                {"L/R/DPad", ClassicHostOfflineExtras::extras_pick(lang, L"Aim", L"\u062A\u0648\u062C\u064A\u0647", L"\u72D9\u3044"), false},
+                {"Enter/St", ClassicHostOfflineExtras::extras_pick(lang, L"Fast", L"\u0633\u0631\u064A\u0639", L"\u5373\u6C7A"), false},
+                {"F1/Sel", ClassicHostOfflineExtras::extras_pick(lang, L"Help", L"\u062A\u062D\u0643\u0645", L"\u64CD\u4F5C"), false},
+                {},
+            }};
+            break;
+    }
+
+    out.active_pill_count = count;
+    for (std::size_t col = 0u; col < count; ++col) {
+        const auto& sp = specs[rtl ? (count - 1u - col) : col];
+        auto& dst = out.pills[col];
+        dst.key_tag.assign(sp.key, sp.key + std::strlen(sp.key));
+        dst.label.assign(sp.label);
+        dst.primary = sp.primary;
+        if (rtl) {
+            dst.formatted_text.assign(dst.label);
+            dst.formatted_text += L" \u00B7 \u202A[";
+            dst.formatted_text += dst.key_tag;
+            dst.formatted_text += L"]\u202C";
+        } else {
+            dst.formatted_text.assign(L"[");
+            dst.formatted_text += dst.key_tag;
+            dst.formatted_text += L"] ";
+            dst.formatted_text += dst.label;
+        }
+        if (!out.summary_line.empty()) {
+            out.summary_line += L"  |  ";
+        }
+        out.summary_line += dst.formatted_text;
+    }
+    return out;
+}
+
+struct ClassicSafeAreaRect {
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+
+    int right() const noexcept { return x + width; }
+    int bottom() const noexcept { return y + height; }
+};
+
+inline bool classic_safe_area_rect_contains(const ClassicSafeAreaRect& outer, const ClassicSafeAreaRect& inner) noexcept {
+    return inner.width > 0 && inner.height > 0 &&
+           inner.x >= outer.x && inner.y >= outer.y &&
+           inner.right() <= outer.right() && inner.bottom() <= outer.bottom();
+}
+
+inline bool classic_safe_area_rects_overlap(const ClassicSafeAreaRect& a, const ClassicSafeAreaRect& b) noexcept {
+    return a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 &&
+           a.x < b.right() && b.x < a.right() &&
+           a.y < b.bottom() && b.y < a.bottom();
+}
+
+inline ClassicSafeAreaRect classic_safe_area_from_wide(const agy::WidescreenRect& r) noexcept {
+    return ClassicSafeAreaRect{r.x, r.y, r.width, r.height};
+}
+
+struct ClassicHostSafeStageMetrics {
+    ClassicSafeAreaRect safe_bounds{};
+    ClassicSafeAreaRect pitch_rect{};
+    ClassicSafeAreaRect sidebar_rect{};
+    ClassicSafeAreaRect footer_rect{};
+    bool right_to_left = false;
+    bool widescreen = false;
+};
+
+inline ClassicHostSafeStageMetrics compute_classic_host_safe_stage_metrics(
+    int canvas_w,
+    int canvas_h,
+    bool rtl,
+    bool rebirth_fx) noexcept {
+    ClassicHostSafeStageMetrics out{};
+    out.right_to_left = rtl;
+    out.widescreen = (canvas_w > 1000);
+    const int margin = (canvas_w >= 1200) ? 26 : 24;
+    const int gutter = 25;
+    const int hud_top = (canvas_h >= 760) ? 144 : std::max(120, canvas_h / 5);
+    const int footer_h = 26;
+    const int footer_y = canvas_h - margin - footer_h;
+    const int avail_h = std::max(120, footer_y - 12 - hud_top);
+    int sidebar_w = (out.widescreen && rebirth_fx) ? 363 : 308;
+    int pitch_w = std::max(120, canvas_w - margin * 2 - gutter - sidebar_w);
+    if (out.widescreen) {
+        const int cap_w = rebirth_fx ? std::min(1260, (canvas_w * 68) / 100) : std::min(1280, (canvas_w * 70) / 100);
+        if (pitch_w > cap_w) {
+            pitch_w = cap_w;
+            sidebar_w = std::max(308, canvas_w - margin * 2 - gutter - pitch_w);
+        }
+    }
+    const int pitch_h = std::min(avail_h, std::max(90, (pitch_w * 3) / 5));
+    const int pitch_x = rtl ? (margin + sidebar_w + gutter) : margin;
+    const int sidebar_x = rtl ? margin : (pitch_x + pitch_w + gutter);
+    out.safe_bounds = ClassicSafeAreaRect{16, 16, std::max(0, canvas_w - 32), std::max(0, canvas_h - 32)};
+    out.pitch_rect = ClassicSafeAreaRect{pitch_x, hud_top, pitch_w, pitch_h};
+    out.sidebar_rect = ClassicSafeAreaRect{sidebar_x, hud_top, sidebar_w, pitch_h};
+    out.footer_rect = ClassicSafeAreaRect{margin, footer_y, canvas_w - margin * 2, footer_h};
+    return out;
+}
+
+struct ClassicUiLayoutSelfCheckReport {
+    bool all_checks_passed = false;
+    std::size_t resolution_count = 0u;
+    std::size_t language_count = 0u;
+    std::size_t layout_case_count = 0u;
+    std::size_t cinema_case_count = 0u;
+    std::size_t host_stage_case_count = 0u;
+    std::size_t legend_case_count = 0u;
+    std::size_t overlap_violation_count = 0u;
+    std::size_t safe_area_violation_count = 0u;
+    std::size_t rtl_mirror_violation_count = 0u;
+    std::size_t missing_legend_count = 0u;
+    std::uint64_t layout_digest = 0u;
+};
+
+inline void classic_ui_layout_hash_rect(std::uint64_t& h, const ClassicSafeAreaRect& r) noexcept {
+    h = classic_campaign_fnv_u64(h, static_cast<std::uint64_t>(static_cast<std::uint32_t>(r.x)));
+    h = classic_campaign_fnv_u64(h, static_cast<std::uint64_t>(static_cast<std::uint32_t>(r.y)));
+    h = classic_campaign_fnv_u64(h, static_cast<std::uint64_t>(static_cast<std::uint32_t>(r.width)));
+    h = classic_campaign_fnv_u64(h, static_cast<std::uint64_t>(static_cast<std::uint32_t>(r.height)));
+}
+
+inline bool classic_ui_layout_is_reflected(
+    const ClassicSafeAreaRect& a,
+    const ClassicSafeAreaRect& b,
+    const ClassicSafeAreaRect& canvas) noexcept {
+    return b.x == 2 * canvas.x + canvas.width - a.x - a.width &&
+           a.y == b.y && a.width == b.width && a.height == b.height;
+}
+
+inline ClassicUiLayoutSelfCheckReport run_classic_ui_layout_self_check() {
+    ClassicUiLayoutSelfCheckReport rep{};
+    struct ResSpec {
+        int w;
+        int h;
+    };
+    static constexpr std::array<ResSpec, 4> kResolutions{{
+        {960, 720},
+        {1200, 760},
+        {1280, 720},
+        {1920, 1080},
+    }};
+    static constexpr std::array<ClassicLanguage, 3> kLanguages{{
+        ClassicLanguage::english,
+        ClassicLanguage::arabic,
+        ClassicLanguage::japanese,
+    }};
+    static constexpr std::array<agy::WidescreenLayoutMode, 3> kLayoutModes{{
+        agy::WidescreenLayoutMode::Classic4x3,
+        agy::WidescreenLayoutMode::Widescreen16x9ExpandedPitch,
+        agy::WidescreenLayoutMode::Widescreen16x9SideHud,
+    }};
+    static constexpr std::array<agy::CinemaFramingMode, 2> kCinemaModes{{
+        agy::CinemaFramingMode::Framed4x3WithSideArt,
+        agy::CinemaFramingMode::Panoramic16x9SafeZone,
+    }};
+    static constexpr std::array<ClassicContextualLegendContext, 6> kLegendContexts{{
+        ClassicContextualLegendContext::title,
+        ClassicContextualLegendContext::tactics,
+        ClassicContextualLegendContext::replay_theater,
+        ClassicContextualLegendContext::password,
+        ClassicContextualLegendContext::save_browser,
+        ClassicContextualLegendContext::pk_hud,
+    }};
+
+    rep.resolution_count = kResolutions.size();
+    rep.language_count = kLanguages.size();
+    std::uint64_t h = 14695981039346656037ULL;
+    h = classic_campaign_fnv_step(h, "captain.classic.ui_layout_self_check.v1");
+
+    for (const auto& res : kResolutions) {
+        const ClassicSafeAreaRect win_rect{0, 0, res.w, res.h};
+        for (const auto mode : kLayoutModes) {
+            agy::WidescreenLayoutConfig cfg{};
+            cfg.mode = mode;
+            const auto ltr_lay = agy::compute_widescreen_layout(res.w, res.h, cfg, false);
+            for (const auto lang : kLanguages) {
+                ++rep.layout_case_count;
+                const bool rtl = is_classic_rtl(lang);
+                const auto lay = agy::compute_widescreen_layout(res.w, res.h, cfg, rtl);
+                const ClassicSafeAreaRect content = classic_safe_area_from_wide(lay.content);
+                if (!classic_safe_area_rect_contains(win_rect, content)) {
+                    ++rep.safe_area_violation_count;
+                }
+                const std::array<ClassicSafeAreaRect, 4> regions{{
+                    classic_safe_area_from_wide(lay.pitch_viewport),
+                    classic_safe_area_from_wide(lay.scoreboard_hud),
+                    classic_safe_area_from_wide(lay.radar_panel),
+                    classic_safe_area_from_wide(lay.action_menu_dock),
+                }};
+                for (std::size_t i = 0u; i < regions.size(); ++i) {
+                    classic_ui_layout_hash_rect(h, regions[i]);
+                    if (!classic_safe_area_rect_contains(content, regions[i])) {
+                        ++rep.safe_area_violation_count;
+                    }
+                    for (std::size_t j = i + 1u; j < regions.size(); ++j) {
+                        if (classic_safe_area_rects_overlap(regions[i], regions[j])) {
+                            ++rep.overlap_violation_count;
+                        }
+                    }
+                }
+                if (rtl) {
+                    const std::array<ClassicSafeAreaRect, 4> ltr_regions{{
+                        classic_safe_area_from_wide(ltr_lay.pitch_viewport),
+                        classic_safe_area_from_wide(ltr_lay.scoreboard_hud),
+                        classic_safe_area_from_wide(ltr_lay.radar_panel),
+                        classic_safe_area_from_wide(ltr_lay.action_menu_dock),
+                    }};
+                    for (std::size_t i = 0u; i < regions.size(); ++i) {
+                        if (!classic_ui_layout_is_reflected(ltr_regions[i], regions[i], content)) {
+                            ++rep.rtl_mirror_violation_count;
+                        }
+                    }
+                }
+            }
+        }
+
+        for (const auto cmode : kCinemaModes) {
+            agy::WidescreenLayoutConfig cfg{};
+            cfg.mode = agy::WidescreenLayoutMode::Widescreen16x9ExpandedPitch;
+            cfg.cinema_mode = cmode;
+            const auto ltr_cin = agy::compute_widescreen_layout(res.w, res.h, cfg, false);
+            for (const auto lang : kLanguages) {
+                ++rep.cinema_case_count;
+                const bool rtl = is_classic_rtl(lang);
+                const auto lay = agy::compute_widescreen_layout(res.w, res.h, cfg, rtl);
+                const ClassicSafeAreaRect vp = classic_safe_area_from_wide(lay.cinema.viewport);
+                const ClassicSafeAreaRect sa = classic_safe_area_from_wide(lay.cinema.safe_action);
+                const ClassicSafeAreaRect st = classic_safe_area_from_wide(lay.cinema.safe_title);
+                const ClassicSafeAreaRect dlg = classic_safe_area_from_wide(lay.cinema.dialogue);
+                const ClassicSafeAreaRect prt = classic_safe_area_from_wide(lay.cinema.portrait);
+                if (!classic_safe_area_rect_contains(vp, sa) ||
+                    !classic_safe_area_rect_contains(sa, st) ||
+                    !classic_safe_area_rect_contains(st, dlg) ||
+                    !classic_safe_area_rect_contains(st, prt)) {
+                    ++rep.safe_area_violation_count;
+                }
+                if (classic_safe_area_rects_overlap(dlg, prt)) {
+                    ++rep.overlap_violation_count;
+                }
+                if (rtl) {
+                    const ClassicSafeAreaRect ltr_vp = classic_safe_area_from_wide(ltr_cin.cinema.viewport);
+                    if (!classic_ui_layout_is_reflected(classic_safe_area_from_wide(ltr_cin.cinema.portrait), prt, ltr_vp) ||
+                        !classic_ui_layout_is_reflected(classic_safe_area_from_wide(ltr_cin.cinema.dialogue), dlg, ltr_vp)) {
+                        ++rep.rtl_mirror_violation_count;
+                    }
+                }
+                classic_ui_layout_hash_rect(h, st);
+                classic_ui_layout_hash_rect(h, dlg);
+                classic_ui_layout_hash_rect(h, prt);
+            }
+        }
+
+        for (const bool rebirth : {false, true}) {
+            const auto ltr_host = compute_classic_host_safe_stage_metrics(res.w, res.h, false, rebirth);
+            for (const auto lang : kLanguages) {
+                ++rep.host_stage_case_count;
+                const bool rtl = is_classic_rtl(lang);
+                const auto host = compute_classic_host_safe_stage_metrics(res.w, res.h, rtl, rebirth);
+                if (!classic_safe_area_rect_contains(host.safe_bounds, host.pitch_rect) ||
+                    !classic_safe_area_rect_contains(host.safe_bounds, host.sidebar_rect) ||
+                    !classic_safe_area_rect_contains(host.safe_bounds, host.footer_rect)) {
+                    ++rep.safe_area_violation_count;
+                }
+                if (classic_safe_area_rects_overlap(host.pitch_rect, host.sidebar_rect) ||
+                    classic_safe_area_rects_overlap(host.pitch_rect, host.footer_rect) ||
+                    classic_safe_area_rects_overlap(host.sidebar_rect, host.footer_rect)) {
+                    ++rep.overlap_violation_count;
+                }
+                if (rtl) {
+                    const ClassicSafeAreaRect full_canvas{0, 0, res.w, res.h};
+                    if (!classic_ui_layout_is_reflected(ltr_host.pitch_rect, host.pitch_rect, full_canvas) ||
+                        !classic_ui_layout_is_reflected(ltr_host.sidebar_rect, host.sidebar_rect, full_canvas)) {
+                        ++rep.rtl_mirror_violation_count;
+                    }
+                }
+                classic_ui_layout_hash_rect(h, host.pitch_rect);
+                classic_ui_layout_hash_rect(h, host.sidebar_rect);
+                classic_ui_layout_hash_rect(h, host.footer_rect);
+            }
+        }
+    }
+
+    for (const auto ctx : kLegendContexts) {
+        const auto en_strip = build_classic_contextual_legend_strip(ctx, ClassicLanguage::english, false);
+        for (const auto lang : kLanguages) {
+            ++rep.legend_case_count;
+            const auto strip = build_classic_contextual_legend_strip(ctx, lang, false);
+            if (strip.active_pill_count < 4u || strip.summary_line.empty()) {
+                ++rep.missing_legend_count;
+            }
+            for (std::size_t col = 0u; col < strip.active_pill_count; ++col) {
+                const auto& p = strip.pills[col];
+                if (p.key_tag.empty() || p.label.empty() || p.formatted_text.empty()) {
+                    ++rep.missing_legend_count;
+                }
+                if (lang == ClassicLanguage::arabic) {
+                    if (p.formatted_text.find(L"\u202A[") == std::wstring::npos ||
+                        p.formatted_text.find(L"]\u202C") == std::wstring::npos ||
+                        p.key_tag != en_strip.pills[strip.active_pill_count - 1u - col].key_tag) {
+                        ++rep.rtl_mirror_violation_count;
+                    }
+                }
+                h = classic_campaign_fnv_u64(h, p.label.size() + p.key_tag.size() * 11u + col * 3u);
+            }
+        }
+    }
+
+    rep.all_checks_passed =
+        rep.overlap_violation_count == 0u &&
+        rep.safe_area_violation_count == 0u &&
+        rep.rtl_mirror_violation_count == 0u &&
+        rep.missing_legend_count == 0u &&
+        rep.layout_case_count == 36u &&
+        rep.cinema_case_count == 24u &&
+        rep.host_stage_case_count == 24u &&
+        rep.legend_case_count == 18u;
+    rep.layout_digest = classic_campaign_fnv_u64(h, rep.all_checks_passed ? 1ULL : 0ULL);
+    return rep;
+}
+
+inline std::string format_classic_ui_layout_self_check_json(const ClassicUiLayoutSelfCheckReport& rep) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(512u);
+    out += "{\"schema\":\"captain.classic.ui_layout_self_check.v1\",\"all_checks_passed\":";
+    out += (rep.all_checks_passed ? "true" : "false");
+    const std::size_t vals[10] = {
+        rep.resolution_count, rep.language_count, rep.layout_case_count,
+        rep.cinema_case_count, rep.host_stage_case_count, rep.legend_case_count,
+        rep.overlap_violation_count, rep.safe_area_violation_count,
+        rep.rtl_mirror_violation_count, rep.missing_legend_count
+    };
+    static constexpr const char* kKeys[10] = {
+        ",\"resolution_count\":", ",\"language_count\":", ",\"layout_case_count\":",
+        ",\"cinema_case_count\":", ",\"host_stage_case_count\":", ",\"legend_case_count\":",
+        ",\"overlap_violation_count\":", ",\"safe_area_violation_count\":",
+        ",\"rtl_mirror_violation_count\":", ",\"missing_legend_count\":"
+    };
+    for (std::size_t i = 0u; i < 10u; ++i) {
+        out += kKeys[i];
+        out += std::to_string(vals[i]);
+    }
+    out += ",\"layout_digest\":\"0x";
+    for (int b = 15; b >= 0; --b) {
+        out.push_back(kHex[(rep.layout_digest >> (b * 4)) & 0xfu]);
+    }
+    out += "\"}";
+    return out;
+}
+
+// ---------------------------------------------------------------------------
 // Composite Deterministic --self-check-all Bundle & Schema Validator
 // ---------------------------------------------------------------------------
 
@@ -11930,6 +12385,7 @@ struct ClassicAllSelfChecksReport {
     bool story_ok = false;
     bool campaign_ok = false;
     bool dub_ok = false;
+    bool ui_layout_ok = false;
     std::uint64_t unified_digest = 0u;
     std::string json{};
 };
@@ -12018,7 +12474,8 @@ inline bool validate_classic_all_self_checks_json(std::string_view json, std::st
         "\"mod_pack\":{",
         "\"story\":{",
         "\"campaign\":{",
-        "\"dub\":{"
+        "\"dub\":{",
+        "\"ui_layout\":{"
     };
     for (const char* sec : kRequiredSections) {
         if (json.find(sec) == std::string_view::npos) {
@@ -12090,13 +12547,20 @@ inline ClassicAllSelfChecksReport build_classic_all_self_checks_report(
         dub_rep.all_checks_passed &&
         is_classic_json_object_balanced(dub_json);
 
+    const auto ui_layout_rep = run_classic_ui_layout_self_check();
+    const std::string ui_layout_json = format_classic_ui_layout_self_check_json(ui_layout_rep);
+    out.ui_layout_ok =
+        ui_layout_rep.all_checks_passed &&
+        is_classic_json_object_balanced(ui_layout_json);
+
     out.all_checks_passed =
         out.sprite_pack_ok &&
         out.audio_pack_ok &&
         out.mod_pack_ok &&
         out.story_ok &&
         out.campaign_ok &&
-        out.dub_ok;
+        out.dub_ok &&
+        out.ui_layout_ok;
 
     std::uint64_t h = 14695981039346656037ULL;
     h = classic_campaign_fnv_step(h, "captain.classic.all_self_checks.v1");
@@ -12107,18 +12571,20 @@ inline ClassicAllSelfChecksReport build_classic_all_self_checks_report(
     h = classic_campaign_fnv_u64(h, out.story_ok ? 1ULL : 0ULL);
     h = classic_campaign_fnv_u64(h, out.campaign_ok ? 1ULL : 0ULL);
     h = classic_campaign_fnv_u64(h, out.dub_ok ? 1ULL : 0ULL);
+    h = classic_campaign_fnv_u64(h, out.ui_layout_ok ? 1ULL : 0ULL);
     h = classic_campaign_fnv_step(h, sprite_json.c_str());
     h = classic_campaign_fnv_step(h, audio_json.c_str());
     h = classic_campaign_fnv_step(h, mod_pack_json.c_str());
     h = classic_campaign_fnv_step(h, story_json.c_str());
     h = classic_campaign_fnv_step(h, campaign_json.c_str());
     h = classic_campaign_fnv_step(h, dub_json.c_str());
+    h = classic_campaign_fnv_step(h, ui_layout_json.c_str());
     out.unified_digest = h;
 
     static constexpr char kHex[] = "0123456789abcdef";
     out.json.reserve(
         sprite_json.size() + audio_json.size() + mod_pack_json.size() +
-        story_json.size() + campaign_json.size() + dub_json.size() + 340u);
+        story_json.size() + campaign_json.size() + dub_json.size() + ui_layout_json.size() + 380u);
     out.json += "{\"schema\":\"captain.classic.all_self_checks.v1\",\"all_checks_passed\":";
     out.json += (out.all_checks_passed ? "true" : "false");
     out.json += ",\"unified_digest\":\"0x";
@@ -12137,6 +12603,8 @@ inline ClassicAllSelfChecksReport build_classic_all_self_checks_report(
     out.json += (out.campaign_ok ? "true" : "false");
     out.json += ",\"dub\":";
     out.json += (out.dub_ok ? "true" : "false");
+    out.json += ",\"ui_layout\":";
+    out.json += (out.ui_layout_ok ? "true" : "false");
     out.json += "},\"sprite_pack\":";
     out.json += (is_classic_json_object_balanced(sprite_json) ? sprite_json : "{}");
     out.json += ",\"audio_pack\":";
@@ -12149,6 +12617,8 @@ inline ClassicAllSelfChecksReport build_classic_all_self_checks_report(
     out.json += (is_classic_json_object_balanced(campaign_json) ? campaign_json : "{}");
     out.json += ",\"dub\":";
     out.json += (is_classic_json_object_balanced(dub_json) ? dub_json : "{}");
+    out.json += ",\"ui_layout\":";
+    out.json += (is_classic_json_object_balanced(ui_layout_json) ? ui_layout_json : "{}");
     out.json += "}";
     return out;
 }

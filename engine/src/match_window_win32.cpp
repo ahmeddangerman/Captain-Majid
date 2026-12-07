@@ -1960,6 +1960,39 @@ void render_classic_result_overlay(HDC dc,const App& app,const MatchRuntimeState
   }
  }
 }
+void draw_win32_contextual_legend_strip(
+    HDC dc,
+    int strip_x,
+    int strip_y,
+    int strip_w,
+    int strip_h,
+    ClassicContextualLegendContext ctx,
+    ClassicLanguage language,
+    bool alt_flag,
+    COLORREF primary_bg,
+    COLORREF primary_bar,
+    bool outline_primary_gold) {
+ const bool rtl=is_classic_rtl(language);
+ const UINT centered=DT_TOP|DT_CENTER|(rtl ? DT_RTLREADING : 0);
+ const auto leg=build_classic_contextual_legend_strip(ctx,language,alt_flag);
+ const std::size_t n=leg.active_pill_count;
+ if(n==0u)return;
+ const int lgap=(n>=5u) ? 6 : 8;
+ const int pw=(strip_w-lgap*static_cast<int>(n-1u))/static_cast<int>(n);
+ const COLORREF gold=RGB(242,202,82),paper=RGB(244,248,240);
+ for(std::size_t col=0u;col<n;++col) {
+  const auto& pill=leg.pills[col];
+  const int px=strip_x+static_cast<int>(col)*(pw+lgap);
+  const COLORREF pbg=pill.primary ? primary_bg : RGB(18,40,56);
+  const COLORREF pbd=pill.primary ? (outline_primary_gold ? gold : RGB(96,214,152)) : RGB(76,122,148);
+  fill(dc,px,strip_y,pw,strip_h,pbg);
+  outline(dc,px,strip_y,pw,strip_h,pbd,1);
+  if(pill.primary) {
+   fill(dc,rtl ? (px+pw-3) : px,strip_y,3,strip_h,primary_bar);
+  }
+  label(dc,pill.formatted_text,px+4,strip_y+2,pw-8,strip_h-4,11,pill.primary ? gold : paper,pill.primary,centered,true);
+ }
+}
 void render_classic_password_overlay(HDC dc,const App& app,ClassicLanguage language) {
  const auto& state=app.classic_playback ? app.classic_playback->state()
   : (app.extras.replay_theater().active() && app.extras.replay_theater().displayed_state())
@@ -2082,8 +2115,10 @@ void render_classic_password_overlay(HDC dc,const App& app,ClassicLanguage langu
   label(dc,app.password_ui.info,card_x+16,card_y+72,card_w-32,28,12,RGB(172,240,192),true,aligned|DT_WORDBREAK,true);
  }
 
- label(dc,view.gamepad_hint,bx+24,by+bh-56,bw-48,22,13,gold,true,centered,true);
- label(dc,view.keyboard_hint,bx+24,by+bh-30,bw-48,22,12,RGB(187,212,198),false,centered,true);
+ label(dc,view.gamepad_hint,bx+24,by+bh-54,bw-48,18,12,gold,true,centered,true);
+ draw_win32_contextual_legend_strip(
+  dc,bx+18,by+bh-32,bw-36,24,ClassicContextualLegendContext::password,language,false,
+  RGB(24,78,62),gold,true);
 }
 std::wstring classic_hud_clock_text(const MatchRuntimeState& state,ClassicLanguage language) {
  const bool rtl=is_classic_rtl(language);
@@ -2300,27 +2335,9 @@ void render_classic_save_browser_overlay(HDC dc,const App& app,ClassicLanguage l
   const COLORREF msg_col=browser.delete_confirm_armed() ? RGB(255,188,128) : RGB(168,232,184);
   label(dc,browser.status_message(),bx+18,by+bh-52,bw-36,20,13,msg_col,true,centered,true);
  }
- {
-  const auto sb_decor=build_classic_save_browser_decor_view(is_load,language);
-  constexpr int sgap=8;
-  const int fy=by+bh-30,fh=22,fbx=bx+18,fbw=bw-36;
-  const int fw=(fbw-sgap*3)/4;
-  for(std::size_t col=0u;col<4u;++col) {
-   const auto& act=sb_decor.footer_actions[col];
-   const int fx=fbx+static_cast<int>(col)*(fw+sgap);
-   const COLORREF bg=act.primary ? RGB(24,78,62) : RGB(18,40,56);
-   const COLORREF bd=act.primary ? gold : RGB(76,122,148);
-   fill(dc,fx,fy,fw,fh,bg);
-   outline(dc,fx,fy,fw,fh,bd,1);
-   if(act.primary) {
-    fill(dc,rtl ? (fx+fw-3) : fx,fy,3,fh,gold);
-   }
-   const std::wstring pill_txt=rtl
-    ? (act.label+L" \u00B7 ["+act.key_tag+L"]")
-    : (L"["+act.key_tag+L"] "+act.label);
-   label(dc,pill_txt,fx+4,fy+2,fw-8,fh-4,11,act.primary ? gold : paper,act.primary,centered,true);
-  }
- }
+ draw_win32_contextual_legend_strip(
+  dc,bx+18,by+bh-30,bw-36,22,ClassicContextualLegendContext::save_browser,language,is_load,
+  RGB(24,78,62),gold,true);
 }
 void render_classic_frontend_overlay(HDC dc,const App& app,ClassicLanguage language,int pitch_left) {
  const auto& shell=app.extras.frontend_shell();
@@ -2689,26 +2706,9 @@ void render_classic_frontend_overlay(HDC dc,const App& app,ClassicLanguage langu
  }
 
  label(dc,classic_story_utf8_to_wide(shell.current_hint()),inner_x,by+bh-54,inner_w,18,12,RGB(185,212,196),false,aligned,true);
- {
-  constexpr int agap=6;
-  const int ay=by+bh-32,ah=24;
-  const int aw=(inner_w-agap*4)/5;
-  for(std::size_t col=0u;col<5u;++col) {
-   const auto& act=tdec.footer_actions[col];
-   const int ax=inner_x+static_cast<int>(col)*(aw+agap);
-   const COLORREF bg=act.primary ? RGB(24,78,62) : RGB(18,40,56);
-   const COLORREF bd=act.primary ? gold : RGB(76,122,148);
-   fill(dc,ax,ay,aw,ah,bg);
-   outline(dc,ax,ay,aw,ah,bd,1);
-   if(act.primary) {
-    fill(dc,rtl ? (ax+aw-3) : ax,ay,3,ah,gold);
-   }
-   const std::wstring pill_txt=rtl
-    ? (act.label+L" \u00B7 ["+act.key_tag+L"]")
-    : (L"["+act.key_tag+L"] "+act.label);
-   label(dc,pill_txt,ax+4,ay+3,aw-8,18,11,act.primary ? gold : paper,act.primary,centered,true);
-  }
- }
+ draw_win32_contextual_legend_strip(
+  dc,inner_x,by+bh-32,inner_w,24,ClassicContextualLegendContext::title,language,false,
+  RGB(24,78,62),gold,true);
 }
 void step_classic_win32_tactics_tab(App& app,int physical_delta,bool is_cycle) {
  const auto next=app.extras.step_tactics_workspace_tab(physical_delta,app.classic_language,is_cycle);
@@ -5807,27 +5807,9 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
       label(dc,tv.strategy_effect_hint,s_x+16,sy+7,s_w-32,18,11,ef_fg,true,centered,true);
      }
 
-     {
-      const auto tdec=build_classic_tactics_drawer_decor_view(ClassicTacticsDrawerDecorInput{},language);
-      constexpr int act_gap=8;
-      const int act_y=by+bh-32,act_h=24,act_w=(bw-32-act_gap*3)/4;
-      for(std::size_t col=0u;col<4u;++col) {
-       const auto& act=tdec.footer_actions[col];
-       const int ax=bx+16+static_cast<int>(col)*(act_w+act_gap);
-       const COLORREF abg=act.primary ? RGB(28,82,62) : RGB(20,42,58);
-       const COLORREF abd=act.primary ? gold : RGB(76,112,132);
-       fill(dc,ax,act_y,act_w,act_h,abg);
-       outline(dc,ax,act_y,act_w,act_h,abd,1);
-       if(act.primary)fill(dc,rtl ? (ax+act_w-4) : (ax+1),act_y+2,3,act_h-4,RGB(255,208,84));
-       constexpr int ktag_w=46;
-       const int kx=rtl ? (ax+5) : (ax+act_w-5-ktag_w);
-       fill(dc,kx,act_y+3,ktag_w,act_h-6,RGB(16,32,44));
-       outline(dc,kx,act_y+3,ktag_w,act_h-6,act.primary ? gold : RGB(82,118,136),1);
-       label(dc,act.key_tag,kx+2,act_y+4,ktag_w-4,act_h-8,10,act.primary ? gold : paper,true,centered,true);
-       const int flx=rtl ? (kx+ktag_w+5) : (ax+8);
-       label(dc,act.label,flx,act_y+2,act_w-ktag_w-16,act_h-4,11,act.primary ? gold : paper,act.primary,centered,true);
-      }
-     }
+     draw_win32_contextual_legend_strip(
+      dc,bx+16,by+bh-32,bw-32,24,ClassicContextualLegendContext::tactics,language,false,
+      RGB(28,82,62),RGB(255,208,84),true);
     }
    }
   }
@@ -6283,12 +6265,9 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
     label(dc,ps_decor.keeper_stamina_tech_pill,keep_px+6,st_y+4,st_w-12,18,11,RGB(255,188,182),true,centered,true);
     label(dc,pk_decor.aim_zone_summary,bx+28,pr_y+95,bw-56,20,12,gold,true,centered,true);
 
-    const int hint_w=std::min(bw-36,440);
-    const int hint_x=bx+(bw-hint_w)/2;
-    const int hint_y=by+bh-28;
-    fill(dc,hint_x,hint_y,hint_w,22,RGB(20,56,46));
-    outline(dc,hint_x,hint_y,hint_w,22,gold,1);
-    label(dc,ps_decor.quick_aim_hint_pill,hint_x+8,hint_y+3,hint_w-16,16,11,gold,true,centered,true);
+    draw_win32_contextual_legend_strip(
+     dc,bx+18,by+bh-30,bw-36,24,ClassicContextualLegendContext::pk_hud,language,false,
+     RGB(20,56,46),gold,true);
    }
   }
   {
@@ -6565,25 +6544,9 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
   if(!rt.status_message().empty()) {
    label(dc,rt.status_message(),bx+18,by+136,bw-36,18,12,gold,true,aligned,true);
   }
-  {
-   constexpr int tp_gap=8;
-   const int tp_y=by+bh-34,tp_h=24,tp_bx=bx+18,tp_bw=bw-36;
-   const int tp_w=(tp_bw-tp_gap*3)/4;
-   for(std::size_t col=0u;col<4u;++col) {
-    const auto& pill=rsd.controls[col];
-    const int px_pill=tp_bx+static_cast<int>(col)*(tp_w+tp_gap);
-    fill(dc,px_pill,tp_y,tp_w,tp_h,pill.primary ? RGB(22,68,54) : RGB(20,42,56));
-    outline(dc,px_pill,tp_y,tp_w,tp_h,pill.primary ? RGB(96,214,152) : RGB(78,116,136),1);
-    if(pill.primary) {
-     fill(dc,rtl ? (px_pill+tp_w-3) : px_pill,tp_y,3,tp_h,gold);
-    }
-    const std::wstring pill_txt=rtl
-     ? (pill.label+L" \u00B7 ["+pill.key_tag+L"]")
-     : (L"["+pill.key_tag+L"] "+pill.label);
-    label(dc,pill_txt,px_pill+5,tp_y+3,tp_w-10,tp_h-6,11,
-          pill.primary ? RGB(198,255,218) : paper,pill.primary,centered,true);
-   }
-  }
+  draw_win32_contextual_legend_strip(
+   dc,bx+18,by+bh-34,bw-36,24,ClassicContextualLegendContext::replay_theater,language,false,
+   RGB(22,68,54),gold,false);
  }
  if(app.extras.keybind_help().active()) {
   const auto& help=app.extras.keybind_help();
@@ -9719,6 +9682,12 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    LocalFree(argv);
    return 0;
   }
+  if(argc==2 && std::wstring_view(argv[1])==L"--ui-layout-self-check") {
+   std::cout<<format_classic_ui_layout_self_check_json(
+       run_classic_ui_layout_self_check())<<'\n';
+   LocalFree(argv);
+   return 0;
+  }
   if(argc==2 && std::wstring_view(argv[1])==L"--self-check-all") {
    const ClassicAudioMixer mixer{};
    const ClassicStoryScript story=build_default_classic_story_script();
@@ -9777,7 +9746,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
   bool launch_muted_preview=false,launch_stats_compare_preview=false,launch_keybinds_preview=false;
   bool launch_save_browser_preview=false,launch_mod_browser_preview=false,launch_frontend_preview=false,launch_campaign_bracket_preview=false,launch_codex_preview=false,launch_password_preview=false;
-  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_special_picker_preview=false,launch_pause_menu_preview=false,launch_pk_shootout_preview=false,launch_penalty_scoreboard_preview=false,launch_story_cutscene_preview=false,launch_result_xp_preview=false,launch_perf_hud_preview=false,launch_debug_overlay_preview=false,sprite_pack_self_check=false,audio_pack_self_check=false,mod_pack_self_check=false,story_self_check=false,campaign_self_check=false,dub_self_check=false,self_check_all=false;
+  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_special_picker_preview=false,launch_pause_menu_preview=false,launch_pk_shootout_preview=false,launch_penalty_scoreboard_preview=false,launch_story_cutscene_preview=false,launch_result_xp_preview=false,launch_perf_hud_preview=false,launch_debug_overlay_preview=false,sprite_pack_self_check=false,audio_pack_self_check=false,mod_pack_self_check=false,story_self_check=false,campaign_self_check=false,dub_self_check=false,ui_layout_self_check=false,self_check_all=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -9949,6 +9918,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--story-self-check" && !story_self_check)story_self_check=true;
    else if(option==L"--campaign-self-check" && !campaign_self_check)campaign_self_check=true;
    else if(option==L"--dub-self-check" && !dub_self_check)dub_self_check=true;
+   else if(option==L"--ui-layout-self-check" && !ui_layout_self_check)ui_layout_self_check=true;
    else if(option==L"--self-check-all" && !self_check_all)self_check_all=true;
    else throw std::invalid_argument("Invalid, incomplete or repeated option");
   }
@@ -10284,6 +10254,12 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
            app->mod_manager.name_overrides(ClassicLanguage::english),
            app->mod_manager.name_overrides(ClassicLanguage::arabic),
            app->mod_manager.name_overrides(ClassicLanguage::japanese)))<<'\n';
+   LocalFree(argv);
+   return 0;
+  }
+  if(ui_layout_self_check) {
+   std::cout<<format_classic_ui_layout_self_check_json(
+       run_classic_ui_layout_self_check())<<'\n';
    LocalFree(argv);
    return 0;
   }

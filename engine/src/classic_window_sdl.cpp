@@ -142,6 +142,7 @@ struct Options {
     bool story_self_check=false;
     bool campaign_self_check=false;
     bool dub_self_check=false;
+    bool ui_layout_self_check=false;
     bool self_check_all=false;
     bool ct2_cinematic=false;
     ClassicCt2SceneKind ct2_preview_scene=ClassicCt2SceneKind::none;
@@ -396,6 +397,10 @@ Options parse(int argc,char** argv) {
         }
         if(option=="--dub-self-check" && !result.dub_self_check) {
             result.dub_self_check=true;
+            continue;
+        }
+        if(option=="--ui-layout-self-check" && !result.ui_layout_self_check) {
+            result.ui_layout_self_check=true;
             continue;
         }
         if(option=="--self-check-all" && !result.self_check_all) {
@@ -2322,6 +2327,43 @@ enum class ClassicSdlDrawLayer : std::uint8_t {
     world_only = 1,
     ui_and_modals_only = 2
 };
+
+void draw_sdl_contextual_legend_strip(
+    SDL_Renderer* renderer,
+    ClassicSdlRenderCache& cache,
+    ClassicLanguage lang,
+    int strip_x,
+    int strip_y,
+    int strip_w,
+    int strip_h,
+    ClassicContextualLegendContext ctx,
+    bool alt_flag,
+    SDL_Color primary_bg,
+    SDL_Color primary_bar,
+    bool outline_primary_gold) {
+    const bool rtl=is_classic_rtl(lang);
+    const auto leg=build_classic_contextual_legend_strip(ctx,lang,alt_flag);
+    const std::size_t n=leg.active_pill_count;
+    if(n==0u)return;
+    const int lgap=(n>=5u) ? 5 : 6;
+    const int pw=(strip_w-lgap*static_cast<int>(n-1u))/static_cast<int>(n);
+    for(std::size_t col=0u;col<n;++col) {
+        const auto& pill=leg.pills[col];
+        const int px=strip_x+static_cast<int>(col)*(pw+lgap);
+        const SDL_Color pbg=pill.primary ? primary_bg : SDL_Color{18,40,56,255};
+        const SDL_Color pbd=pill.primary
+            ? (outline_primary_gold ? gold : SDL_Color{96,214,152,255})
+            : SDL_Color{76,122,148,255};
+        fill(renderer,px,strip_y,pw,strip_h,pbg);
+        outline(renderer,{px,strip_y,pw,strip_h},pbd);
+        if(pill.primary) {
+            fill(renderer,rtl ? (px+pw-3) : px,strip_y,3,strip_h,primary_bar);
+        }
+        cache.draw_label(renderer,pill.formatted_text,ascii_text(pill.formatted_text),
+                         px+4,strip_y+2,pw-8,strip_h-4,9,
+                         pill.primary ? gold : paper,pill.primary,rtl,true,false);
+    }
+}
 
 void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const std::string& message,bool recording,
           ClassicSdlRenderCache& cache,ClassicSdlDrawLayer layer=ClassicSdlDrawLayer::all) {
@@ -5123,29 +5165,10 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                                          s_x+12,sy+4,s_w-24,16,10,ef_fg,true,rtl,true,false);
                     }
 
-                    {
-                        const auto tdec=build_classic_tactics_drawer_decor_view(ClassicTacticsDrawerDecorInput{},match.language);
-                        constexpr int act_gap=6;
-                        const int act_y=by+bh-25,act_h=20,act_w=(bw-24-act_gap*3)/4;
-                        for(std::size_t col=0u;col<4u;++col) {
-                            const auto& act=tdec.footer_actions[col];
-                            const int ax=bx+12+static_cast<int>(col)*(act_w+act_gap);
-                            const SDL_Color abg=act.primary ? SDL_Color{28,82,62,255} : SDL_Color{20,42,58,255};
-                            const SDL_Color abd=act.primary ? gold : SDL_Color{76,112,132,255};
-                            fill(renderer,ax,act_y,act_w,act_h,abg);
-                            outline(renderer,{ax,act_y,act_w,act_h},abd);
-                            if(act.primary)fill(renderer,rtl ? (ax+act_w-4) : (ax+1),act_y+2,3,act_h-4,SDL_Color{255,208,84,255});
-                            constexpr int ktag_w=38;
-                            const int kx=rtl ? (ax+4) : (ax+act_w-4-ktag_w);
-                            fill(renderer,kx,act_y+3,ktag_w,act_h-6,SDL_Color{16,32,44,255});
-                            outline(renderer,{kx,act_y+3,ktag_w,act_h-6},act.primary ? gold : SDL_Color{82,118,136,255});
-                            cache.draw_label(renderer,act.key_tag,ascii_text(act.key_tag),
-                                             kx+1,act_y+3,ktag_w-2,act_h-6,9,act.primary ? gold : paper,true,rtl,true,false);
-                            const int flx=rtl ? (kx+ktag_w+4) : (ax+7);
-                            cache.draw_label(renderer,act.label,ascii_text(act.label),
-                                             flx,act_y+2,act_w-ktag_w-13,act_h-4,10,act.primary ? gold : paper,act.primary,rtl,true,false);
-                        }
-                    }
+                    draw_sdl_contextual_legend_strip(
+                        renderer,cache,match.language,
+                        bx+12,by+bh-25,bw-24,20,ClassicContextualLegendContext::tactics,false,
+                        SDL_Color{28,82,62,255},SDL_Color{255,208,84,255},true);
                 }
             }
         }
@@ -5650,12 +5673,10 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                 cache.draw_label(renderer,pk_decor.aim_zone_summary,"Target Zone",
                                  bx+18,pr_y+71+pr_pad,bw-36,16,10,gold,true,rtl,true,false);
 
-                const int hint_w=std::min(bw-28,360);
-                const int hint_x=bx+(bw-hint_w)/2;
-                fill(renderer,hint_x,hint_y,hint_w,18,SDL_Color{20,56,46,255});
-                outline(renderer,{hint_x,hint_y,hint_w,18},gold);
-                cache.draw_label(renderer,ps_decor.quick_aim_hint_pill,ascii_text(ps_decor.quick_aim_hint_pill),
-                                 hint_x+6,hint_y+1,hint_w-12,16,10,gold,true,rtl,true,false);
+                draw_sdl_contextual_legend_strip(
+                    renderer,cache,match.language,
+                    bx+12,hint_y-1,bw-24,19,ClassicContextualLegendContext::pk_hud,false,
+                    SDL_Color{20,56,46,255},gold,true);
             }
         }
         {
@@ -6417,24 +6438,10 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
 
         cache.draw_label(renderer,classic_story_utf8_to_wide(shell.current_hint()),"Hint",inner_x,hint_y,inner_w,15,10,paper,false,rtl,false,false);
 
-        constexpr int agap=5;
-        const int act_w=(inner_w-agap*4)/5;
-        for(std::size_t col=0u;col<5u;++col) {
-            const auto& act=tdec.footer_actions[col];
-            const int ax=inner_x+static_cast<int>(col)*(act_w+agap);
-            const SDL_Color bg=act.primary ? SDL_Color{24,78,62,255} : SDL_Color{18,40,56,255};
-            const SDL_Color bd=act.primary ? gold : SDL_Color{76,122,148,255};
-            fill(renderer,ax,ctrl_y,act_w,ctrl_h,bg);
-            outline(renderer,{ax,ctrl_y,act_w,ctrl_h},bd);
-            if(act.primary) {
-                fill(renderer,rtl ? (ax+act_w-3) : ax,ctrl_y,3,ctrl_h,gold);
-            }
-            const std::wstring pill_txt=rtl
-                ? (act.label+L" \u00B7 ["+act.key_tag+L"]")
-                : (L"["+act.key_tag+L"] "+act.label);
-            cache.draw_label(renderer,pill_txt,ascii_text(pill_txt),
-                             ax+3,ctrl_y+2,act_w-6,ctrl_h-4,9,act.primary ? gold : paper,act.primary,rtl,true,false);
-        }
+        draw_sdl_contextual_legend_strip(
+            renderer,cache,match.language,
+            inner_x,ctrl_y,inner_w,ctrl_h,ClassicContextualLegendContext::title,false,
+            SDL_Color{24,78,62,255},gold,true);
         }
     }
     auto draw_kit_shader_swatch=[&](int sx,int sy,int sw,int sh,const ClassicKitShaderSwatchView& ksv) {
@@ -6718,27 +6725,10 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                 : SDL_Color{168,232,184,255};
             cache.draw_label(renderer,browser.status_message(),"Status",bx+14,by+bh-44,bw-28,17,12,msg_col,true,rtl,true,false);
         }
-        {
-            constexpr int sgap=6;
-            const int fy=by+bh-25,fh=20,fbx=bx+14,fbw=bw-28;
-            const int fw=(fbw-sgap*3)/4;
-            for(std::size_t col=0u;col<4u;++col) {
-                const auto& act=sb_decor.footer_actions[col];
-                const int fx=fbx+static_cast<int>(col)*(fw+sgap);
-                const SDL_Color bg=act.primary ? SDL_Color{24,78,62,255} : SDL_Color{18,40,56,255};
-                const SDL_Color bd=act.primary ? gold : SDL_Color{76,122,148,255};
-                fill(renderer,fx,fy,fw,fh,bg);
-                outline(renderer,{fx,fy,fw,fh},bd);
-                if(act.primary) {
-                    fill(renderer,rtl ? (fx+fw-3) : fx,fy,3,fh,gold);
-                }
-                const std::wstring pill_txt=rtl
-                    ? (act.label+L" \u00B7 ["+act.key_tag+L"]")
-                    : (L"["+act.key_tag+L"] "+act.label);
-                cache.draw_label(renderer,pill_txt,ascii_text(pill_txt),
-                                 fx+4,fy+2,fw-8,fh-4,10,act.primary ? gold : paper,act.primary,rtl,true,false);
-            }
-        }
+        draw_sdl_contextual_legend_strip(
+            renderer,cache,match.language,
+            bx+14,by+bh-25,bw-28,20,ClassicContextualLegendContext::save_browser,is_load,
+            SDL_Color{24,78,62,255},gold,true);
     }
     if(match.password_ui.mode!=ClassicPasswordOverlayMode::hidden) {
         std::optional<std::string> current_ascii;
@@ -6869,12 +6859,14 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                          prv_x+4,card_y+10,prv_w-8,18,10,bdg_fg,true,rtl,true,false);
         cache.draw_label(renderer,view.status_detail,"Status",card_x+12,card_y+35,card_w-24,52,11,paper,true,rtl,false,true);
 
-        const int ctrl_y=by+bh-21;
-        const int gp_y=ctrl_y-20;
+        const int ctrl_y=by+bh-25;
+        const int gp_y=ctrl_y-19;
         cache.draw_label(renderer,view.gamepad_hint,"D-Pad L/R Slot | U/D Symbol | A Apply | B/X Close",
-                         bx+12,gp_y,bw-24,18,10,gold,true,rtl,true,false);
-        cache.draw_label(renderer,view.keyboard_hint,"Type Symbols | Enter Apply | Esc Close",
-                         bx+12,ctrl_y,bw-24,18,10,SDL_Color{187,212,198,255},false,rtl,true,false);
+                         bx+12,gp_y,bw-24,16,9,gold,true,rtl,true,false);
+        draw_sdl_contextual_legend_strip(
+            renderer,cache,match.language,
+            bx+14,ctrl_y,bw-28,20,ClassicContextualLegendContext::password,false,
+            SDL_Color{24,78,62,255},gold,true);
     }
     if(match.extras.replay_theater().active()) {
         const auto& rt=match.extras.replay_theater();
@@ -7009,27 +7001,10 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             cache.draw_label(renderer,rt.status_message(),"Status",
                              bx+14,by+123,bw-28,18,11,gold,true,rtl,true,false);
         }
-        {
-            constexpr int tp_gap=6;
-            const int tp_y=by+bh-29,tp_h=20,tp_bx=bx+14,tp_bw=bw-28;
-            const int tp_w=(tp_bw-tp_gap*3)/4;
-            for(std::size_t col=0u;col<4u;++col) {
-                const auto& pill=rsd.controls[col];
-                const int px_pill=tp_bx+static_cast<int>(col)*(tp_w+tp_gap);
-                fill(renderer,px_pill,tp_y,tp_w,tp_h,
-                     pill.primary ? SDL_Color{22,68,54,255} : SDL_Color{20,42,56,255});
-                outline(renderer,{px_pill,tp_y,tp_w,tp_h},
-                        pill.primary ? SDL_Color{96,214,152,255} : SDL_Color{78,116,136,255});
-                if(pill.primary) {
-                    fill(renderer,rtl ? (px_pill+tp_w-3) : px_pill,tp_y,3,tp_h,gold);
-                }
-                const std::wstring txt=rtl
-                    ? (pill.label+L" \u00B7 ["+pill.key_tag+L"]")
-                    : (L"["+pill.key_tag+L"] "+pill.label);
-                cache.draw_label(renderer,txt,ascii_text(txt),px_pill+4,tp_y+2,tp_w-8,tp_h-4,9,
-                                 pill.primary ? SDL_Color{198,255,218,255} : paper,pill.primary,rtl,true,false);
-            }
-        }
+        draw_sdl_contextual_legend_strip(
+            renderer,cache,match.language,
+            bx+14,by+bh-29,bw-28,20,ClassicContextualLegendContext::replay_theater,false,
+            SDL_Color{22,68,54,255},gold,false);
     }
     if(match.extras.keybind_help().active()) {
         const auto& help=match.extras.keybind_help();
@@ -9832,6 +9807,11 @@ int main(int argc,char** argv) {
                 run_classic_dub_self_check(mixer,story))<<'\n';
             return 0;
         }
+        if(argc==2 && std::string_view(argv[1])=="--ui-layout-self-check") {
+            std::cout<<format_classic_ui_layout_self_check_json(
+                run_classic_ui_layout_self_check())<<'\n';
+            return 0;
+        }
         if(argc==2 && std::string_view(argv[1])=="--self-check-all") {
             const ClassicAudioMixer mixer{};
             const ClassicStoryScript story=build_default_classic_story_script();
@@ -9892,6 +9872,11 @@ int main(int argc,char** argv) {
                     match->mod_manager.name_overrides(ClassicLanguage::english),
                     match->mod_manager.name_overrides(ClassicLanguage::arabic),
                     match->mod_manager.name_overrides(ClassicLanguage::japanese)))<<'\n';
+            return 0;
+        }
+        if(options.ui_layout_self_check) {
+            std::cout<<format_classic_ui_layout_self_check_json(
+                run_classic_ui_layout_self_check())<<'\n';
             return 0;
         }
         if(options.self_check_all) {

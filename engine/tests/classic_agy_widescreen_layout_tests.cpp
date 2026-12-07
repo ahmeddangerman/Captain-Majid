@@ -649,6 +649,46 @@ void test_determinism_and_locale_independence() {
     std::locale::global(previous);
 }
 
+void test_sprint16_wave_d_safe_area_resolutions_and_rtl_bounds() {
+    ++groups;
+    constexpr std::array<std::pair<int, int>, 4> resolutions{{
+        {960, 720},
+        {1200, 760},
+        {1280, 720},
+        {1920, 1080},
+    }};
+    for (const auto& [w, h] : resolutions) {
+        const WidescreenRect win{0, 0, w, h};
+        for (const auto mode : modes) {
+            WidescreenLayoutConfig config;
+            config.mode = mode;
+            const auto ltr = compute_widescreen_layout(w, h, config, false);
+            const auto rtl = compute_widescreen_layout(w, h, config, true);
+            check_geometry(ltr, config);
+            check_geometry(rtl, config);
+            CHECK(contains(win, ltr.content) && contains(win, rtl.content));
+            CHECK(same(ltr.content, rtl.content));
+            CHECK(reflected(ltr.pitch_viewport, rtl.pitch_viewport, ltr.content));
+            CHECK(reflected(ltr.scoreboard_hud, rtl.scoreboard_hud, ltr.content));
+            CHECK(reflected(ltr.radar_panel, rtl.radar_panel, ltr.content));
+            CHECK(reflected(ltr.action_menu_dock, rtl.action_menu_dock, ltr.content));
+        }
+        for (const auto cmode : cinema_modes) {
+            WidescreenLayoutConfig config;
+            config.mode = WidescreenLayoutMode::Widescreen16x9ExpandedPitch;
+            config.cinema_mode = cmode;
+            const auto ltr = compute_widescreen_layout(w, h, config, false);
+            const auto rtl = compute_widescreen_layout(w, h, config, true);
+            CHECK(contains(ltr.cinema.safe_action, ltr.cinema.safe_title));
+            CHECK(contains(ltr.cinema.safe_title, ltr.cinema.dialogue));
+            CHECK(contains(ltr.cinema.safe_title, ltr.cinema.portrait));
+            CHECK(!overlaps(ltr.cinema.dialogue, ltr.cinema.portrait));
+            CHECK(reflected(ltr.cinema.portrait, rtl.cinema.portrait, ltr.cinema.viewport));
+            CHECK(reflected(ltr.cinema.dialogue, rtl.cinema.dialogue, ltr.cinema.viewport));
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -668,6 +708,7 @@ int main() {
         test_config_bounds_and_serialization_atomicity();
         test_malformed_json_atomicity();
         test_determinism_and_locale_independence();
+        test_sprint16_wave_d_safe_area_resolutions_and_rtl_bounds();
     } catch (const std::exception& error) {
         std::cerr << "Unexpected exception: " << error.what() << '\n';
         return EXIT_FAILURE;

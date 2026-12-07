@@ -19,6 +19,86 @@ void present_cached(SDL_Renderer* renderer,int width,Match& match,bool paused,co
     }
 }
 
+void present_gl33(SDL_Renderer* renderer,Match& gm,ClassicSdlRenderCache& cache,ClassicSdlGlContext& gl_ctx,int width=960,bool paused=false) {
+    gm.foundation.begin_frame();
+    present(renderer,width,gm,paused,{},false,cache,&gl_ctx);
+    gm.foundation.end_frame(60.0);
+}
+
+bool open_gl33(ClassicSdlGlContext& gl_ctx,Options gl_opts,std::unique_ptr<Match>& gm) {
+    if(!gl_ctx.try_create(true) || !gl_ctx.make_current())return false;
+    gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
+    gm=std::make_unique<Match>();
+    load(*gm,gl_opts);
+    return true;
+}
+
+bool open_gl33_story(ClassicSdlGlContext& gl_ctx,Options gl_opts,std::unique_ptr<Match>& gm,const fs::path& kit_dir) {
+    gl_opts.difficulty="story";
+    if(!kit_dir.empty() && fs::exists(kit_dir/"manifest.json"))gl_opts.mod_pack=kit_dir;
+    return open_gl33(gl_ctx,std::move(gl_opts),gm);
+}
+
+std::unique_ptr<Match> load_match(const Options& o) {
+    auto m=std::make_unique<Match>();
+    load(*m,o);
+    return m;
+}
+
+Options parse_cli_raw(
+    const char* a0,const char* a1,const char* a2=nullptr,const char* a3=nullptr,const char* a4=nullptr,
+    const char* a5=nullptr,const char* a6=nullptr,const char* a7=nullptr,const char* a8=nullptr,
+    const char* a9=nullptr,const char* a10=nullptr,const char* a11=nullptr) {
+    const char* raw[12]={a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10,a11};
+    char* argv[12]{};
+    int argc=0;
+    while(argc<12 && raw[argc]) {
+        argv[argc]=const_cast<char*>(raw[argc]);
+        ++argc;
+    }
+    return parse(argc,argv);
+}
+
+Options parse_cli_opts(
+    const Options& base,
+    const char* e0=nullptr,const char* e1=nullptr,const char* e2=nullptr,
+    const char* e3=nullptr,const char* e4=nullptr,const char* e5=nullptr) {
+    const std::string pack_s=base.pack.u8string();
+    const std::string res_s=base.resume ? base.resume->u8string() : std::string{};
+    return parse_cli_raw("captain-classic-sdl",pack_s.c_str(),"--resume",res_s.c_str(),e0,e1,e2,e3,e4,e5);
+}
+
+void finish_gl33(ClassicSdlGlContext& gl_ctx,ClassicSdlRenderCache& cache,Match& gm,const char* tag,const char* err_msg) {
+    cache.reset();
+    const auto caps=gm.foundation.backend_capabilities();
+    require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,err_msg);
+    std::cout<<tag<<'\n';
+    require(gl_ctx.make_current(),"Lost GL context before shutdown");
+    gm.foundation.shutdown();
+    gl_ctx.reset();
+}
+
+struct Gl33Session {
+    ClassicSdlGlContext gl_ctx{};
+    std::unique_ptr<Match> gm{};
+    ClassicSdlRenderCache cache{};
+    bool open(Options gl_opts) { return open_gl33(gl_ctx,std::move(gl_opts),gm); }
+    bool open_story(Options gl_opts,const fs::path& kit_dir) { return open_gl33_story(gl_ctx,std::move(gl_opts),gm,kit_dir); }
+};
+
+fs::path resolve_showcase_kit(const Options& options) {
+    fs::path kit_dir=fs::path("examples")/"rebirth_showcase_kit";
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        const fs::path alt=options.pack.parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+        if(fs::exists(alt/"manifest.json"))kit_dir=alt;
+    }
+    if(!fs::exists(kit_dir/"manifest.json")) {
+        const fs::path alt2=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
+        if(fs::exists(alt2/"manifest.json"))kit_dir=alt2;
+    }
+    return kit_dir;
+}
+
 SDL_Color pixel(SDL_Surface* surface,int x,int y) {
     const auto* row=static_cast<const std::uint8_t*>(surface->pixels)+y*surface->pitch;
     std::uint32_t value=0;
@@ -94,6 +174,76 @@ bool surface_horiz_run_match(SDL_Surface* surface,int x_start,int span,int y,boo
 }
 
 bool is_gold_border(SDL_Color c) { return c.r>220 && c.g>180 && c.b<120; }
+bool is_gold_200_160(SDL_Color c) { return c.r>200 && c.g>160; }
+bool is_gold_200_160_b140(SDL_Color c) { return c.r>200 && c.g>160 && c.b<140; }
+bool is_warm_200_130(SDL_Color c) { return c.r>200 && c.g>130; }
+bool is_white_200(SDL_Color c) { return c.r>200 && c.g>200 && c.b>200; }
+bool is_amber_180_150(SDL_Color c) { return c.r>180 && c.g>150; }
+bool is_green_50_red_80(SDL_Color c) { return c.g>50 || c.r>80; }
+bool is_gold_180_140(SDL_Color c) { return c.r>180 && c.g>140; }
+bool is_emerald_170_110(SDL_Color c) { return c.g>170 && c.b>110; }
+bool is_mint_150_90(SDL_Color c) { return c.g>150 && c.b>90; }
+bool is_cyan_140(SDL_Color c) { return c.g>140 && c.b>100; }
+bool is_blue_140_110(SDL_Color c) { return c.b>140 && c.g>110; }
+bool is_green_140(SDL_Color c) { return c.g>140; }
+
+std::vector<std::uint8_t> read_surface_bytes(SDL_Surface* s) {
+    if(SDL_MUSTLOCK(s))SDL_LockSurface(s);
+    const std::size_t row_bytes=static_cast<std::size_t>(s->w)*4u;
+    std::vector<std::uint8_t> buf(row_bytes*static_cast<std::size_t>(s->h));
+    const auto* src=static_cast<const std::uint8_t*>(s->pixels);
+    for(int y=0;y<s->h;++y) {
+        std::memcpy(buf.data()+static_cast<std::size_t>(y)*row_bytes,
+                    src+static_cast<std::size_t>(y)*static_cast<std::size_t>(s->pitch),
+                    row_bytes);
+    }
+    if(SDL_MUSTLOCK(s))SDL_UnlockSurface(s);
+    return buf;
+}
+
+bool has_lit_magenta_band(SDL_Surface* surface,int y0,int y1) {
+    for(int y=y0;y<y1;++y) {
+        for(int x=30;x<930;++x) {
+            const SDL_Color c=pixel(surface,x,y);
+            if(c.r>=120u && c.g<=70u && c.b>=60u && static_cast<int>(c.r)>static_cast<int>(c.g)+65)return true;
+        }
+    }
+    return false;
+}
+
+bool has_glsl_border_band(SDL_Surface* surface,int y0,int y1) {
+    for(int y=y0;y<y1;++y) {
+        for(int x=30;x<930;++x) {
+            const SDL_Color c=pixel(surface,x,y);
+            if(c.g>=110u && c.b>=80u && static_cast<int>(c.g)>static_cast<int>(c.r)+35)return true;
+        }
+    }
+    return false;
+}
+
+void write_wav_pcm16_test(const fs::path& p,std::int16_t amp) {
+    std::uint8_t hdr[52]={'R','I','F','F',44,0,0,0,'W','A','V','E','f','m','t',' ',16,0,0,0,1,0,1,0,0x44,0xAC,0,0,0x88,0x58,1,0,2,0,16,0,'d','a','t','a',8,0,0,0};
+    for(int i=0;i<4;++i){const std::uint16_t s=static_cast<std::uint16_t>(i%2==0?amp:-amp);hdr[44+i*2]=static_cast<std::uint8_t>(s&0xFFu);hdr[45+i*2]=static_cast<std::uint8_t>((s>>8u)&0xFFu);}
+    std::ofstream o(p,std::ios::binary|std::ios::trunc);
+    o.write(reinterpret_cast<const char*>(hdr),52);
+}
+
+template <typename EcsType>
+void verify_hd2d_cam_morph(EcsType& ecs,Match& gm) {
+    if constexpr (foundation_has_hd2d_cam_morph<EcsType>::value && foundation_has_hd2d_cam<EcsType>::value) {
+        ecs.reset_hd2d_camera();
+        auto hd_spec=ecs.hd2d_camera();
+        hd_spec.pitch_tilt_deg=22.0f;
+        ecs.set_hd2d_camera(hd_spec,true,30u);
+        require(classic_foundation_has_active_fx(gm.foundation) &&
+                ecs.hd2d_camera_morph().active &&
+                ecs.hd2d_camera_morph().morph_frames_remaining==30u,
+                "Sprint 13 Wave A hd2d_camera_morph frame-0 active_fx check failed");
+        ecs.step_presentation(1.0f/60.0f);
+        require(ecs.hd2d_camera_morph().morph_frames_remaining<30u,
+                "Sprint 13 Wave A hd2d_camera_morph failed to advance");
+    }
+}
 
 void write_test_solid_png_rgba(const fs::path& dst,std::uint8_t r,std::uint8_t g,std::uint8_t b) {
     std::vector<std::uint8_t> raw(4u*4u*4u,0xFFu);
@@ -129,7 +279,7 @@ bool any_pixel_color(SDL_Surface* surface,int x0,int y0,int x1,int y1,SDL_Color 
     return false;
 }
 
-std::pair<ClassicOriginalPasswordContent,ShotContent> make_bridge_pack_data(const ShotContent& base) {
+ClassicOriginalPasswordContent apply_bridge_pack_data(ShotContent& shot) {
     ClassicOriginalPasswordContent pwd{};
     for(unsigned i=0;i<64u;++i) {
         pwd.level_thresholds[i]=static_cast<std::uint16_t>(100u*i);
@@ -148,7 +298,6 @@ std::pair<ClassicOriginalPasswordContent,ShotContent> make_bridge_pack_data(cons
     pwd.movement_raw.fill(1u);
     pwd.movement_raw[0]=0u;
 
-    ShotContent shot=base;
     auto prog=std::make_shared<ClassicProgressionContent>();
     for(unsigned i=0;i<64u;++i)prog->levels.thresholds[i]=static_cast<std::uint16_t>(100u*i);
     for(std::size_t row=0;row<3u;++row)
@@ -168,10 +317,10 @@ std::pair<ClassicOriginalPasswordContent,ShotContent> make_bridge_pack_data(cons
     shot.experience=xp;
 
     auto fixtures=std::make_shared<ClassicFixtureCatalog>();
-    const std::array<std::uint8_t,11> act0{2u,3u,4u,5u,6u,7u,8u,9u,10u,1u,11u};
-    const std::array<std::uint8_t,11> act1{15u,13u,14u,20u,16u,12u,19u,18u,21u,17u,22u};
-    const std::array<std::uint8_t,11> act2{34u,27u,28u,20u,29u,23u,24u,17u,26u,1u,21u};
-    const std::array<std::uint8_t,10> res2{25u,31u,16u,18u,19u,22u,30u,32u,33u,15u};
+    static constexpr std::uint8_t act0[11]={2u,3u,4u,5u,6u,7u,8u,9u,10u,1u,11u};
+    static constexpr std::uint8_t act1[11]={15u,13u,14u,20u,16u,12u,19u,18u,21u,17u,22u};
+    static constexpr std::uint8_t act2[11]={34u,27u,28u,20u,29u,23u,24u,17u,26u,1u,21u};
+    static constexpr std::uint8_t res2[10]={25u,31u,16u,18u,19u,22u,30u,32u,33u,15u};
     for(std::size_t i=0;i<11u;++i) {
         fixtures->home_seeds[i]=act0[i];
         fixtures->home_seeds[12u+i]=act1[i];
@@ -183,7 +332,7 @@ std::pair<ClassicOriginalPasswordContent,ShotContent> make_bridge_pack_data(cons
     for(std::size_t i=0;i<10u;++i)fixtures->home_seeds[35u+i]=res2[i];
     fixtures->team_records[0]=std::vector<std::uint8_t>{0u,0u,0u,0u,0u,0u,0u,0u,0u,15u};
     shot.classic_fixtures=fixtures;
-    return {pwd,shot};
+    return pwd;
 }
 
 bool contains_substr(const std::vector<std::string>& lines,std::string_view needle) {
@@ -197,8 +346,7 @@ bool contains_wsubstr(const std::vector<std::wstring>& lines,std::wstring_view n
 }
 
 void check_match_flow_stats_and_localization(SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    auto match=std::make_unique<Match>();
-    load(*match,options);
+    auto match=load_match(options);
 
     // Observe possession ticks + goal + keeper save + pass completion.
     auto snap1=std::make_unique<MatchRuntimeState>(match->state);
@@ -328,8 +476,7 @@ void check_match_flow_stats_and_localization(SDL_Renderer* renderer,SDL_Surface*
 }
 
 void check_interactive_tactics(SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    auto match=std::make_unique<Match>();
-    load(*match,options);
+    auto match=load_match(options);
 
     PhaseSessionState s{};
     s.phase=FieldSessionPhase::restart_tactics;
@@ -426,11 +573,8 @@ void check_interactive_tactics(SDL_Renderer* renderer,SDL_Surface* surface,const
 }
 
 void check_original_password_display_and_resume(SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    auto match=std::make_unique<Match>();
-    load(*match,options);
-    auto [pwd,shot]=make_bridge_pack_data(*match->content.data);
-    match->content.data=shot;
-    match->password_content=pwd;
+    auto match=load_match(options);
+    match->password_content=apply_bridge_pack_data(*match->content.data);
 
     // Encode stage 16 campaign continue state -> display overlay.
     match->campaign_continue=ClassicOriginalCampaignContinueState{};
@@ -495,7 +639,7 @@ void check_original_password_display_and_resume(SDL_Renderer* renderer,SDL_Surfa
 
     // Stage < 16 resume via decoded password leaves all 10 reserves empty.
     const auto decoded5=decode_classic_original_password(
-        std::vector<std::uint8_t>(valid_symbols.begin(),valid_symbols.end()),pwd);
+        std::vector<std::uint8_t>(valid_symbols.begin(),valid_symbols.end()),*match->password_content);
     require(decoded5.has_value(),"Valid symbols failed standalone decode");
     auto d5=*decoded5;
     d5.stage26=5u;
@@ -509,8 +653,7 @@ void check_original_password_display_and_resume(SDL_Renderer* renderer,SDL_Surfa
 }
 
 void check_trilingual_rtl_postmatch_and_mod_banner(SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    auto match=std::make_unique<Match>();
-    load(*match,options);
+    auto match=load_match(options);
     match->language=ClassicLanguage::arabic;
 
     // 1. Arabic tactics & password panels carry localized lines (no raw English-only prompt lines).
@@ -613,8 +756,7 @@ void check_keybind_rebind_and_frontend_stage_jump(SDL_Renderer* renderer,SDL_Sur
 
     Options opts=options;
     opts.save_dir=temp_dir;
-    auto match=std::make_unique<Match>();
-    load(*match,opts);
+    auto match=load_match(opts);
     match->language=ClassicLanguage::arabic;
 
     // 1. Live rebind in SDL F1 Keybind Help updates Match::input_map, Match::kb_buttons, and keybinds.json.
@@ -636,8 +778,7 @@ void check_keybind_rebind_and_frontend_stage_jump(SDL_Renderer* renderer,SDL_Sur
 
     // Reloading from --save-dir picks up persisted keybinds.json into Match::input_map.
     {
-        auto reloaded=std::make_unique<Match>();
-        load(*reloaded,opts);
+        auto reloaded=load_match(opts);
         require(reloaded->extras.custom_keybinds().confirm_vk=='K',
                 "Reloaded SDL Match did not restore keybinds.json");
         require(sample_classic_pad(ClassicPadSampler{},reloaded->input_map,std::vector<std::uint16_t>{'K'}).buttons.held==0x80u,
@@ -646,11 +787,9 @@ void check_keybind_rebind_and_frontend_stage_jump(SDL_Renderer* renderer,SDL_Sur
     fs::remove_all(temp_dir,ec);
 
     // 2. Frontend 34-stage selector & stage jump in SDL.
-    auto pwd_and_shot=make_bridge_pack_data(*match->content.data);
-    auto fixtures_copy=std::make_shared<ClassicFixtureCatalog>(*pwd_and_shot.second.classic_fixtures);
-    fixtures_copy->team_records[16]=std::vector<std::uint8_t>{0x12u,0u,0u,0u,0u,0u,0u,0u,0u,15u};
-    pwd_and_shot.second.classic_fixtures=fixtures_copy;
-    match->content.data=pwd_and_shot.second;
+    match->password_content=apply_bridge_pack_data(*match->content.data);
+    const_cast<ClassicFixtureCatalog&>(*match->content.data->classic_fixtures).team_records[16]=
+        std::vector<std::uint8_t>{0x12u,0u,0u,0u,0u,0u,0u,0u,0u,15u};
     match->extras.enable_frontend_shell(ClassicLanguage::arabic);
     match->extras.set_selected_campaign_stage(16u);
     match->extras.cycle_difficulty(1);
@@ -714,11 +853,8 @@ void check_duel_action_card_and_campaign_loop(SDL_Renderer* renderer,SDL_Surface
     Options opts=options;
     opts.duel_preview=true;
     opts.save_dir=temp_dir;
-    auto match=std::make_unique<Match>();
-    load(*match,opts);
-    auto pwd_and_shot=make_bridge_pack_data(*match->content.data);
-    match->content.data=pwd_and_shot.second;
-    match->password_content=pwd_and_shot.first;
+    auto match=load_match(opts);
+    match->password_content=apply_bridge_pack_data(*match->content.data);
 
     // 1. --duel-preview renders Clash Card with portraits & power bar across EN and Arabic RTL.
     match->state.session.current.field.roster[10]={10u,9u,780u};
@@ -772,8 +908,7 @@ void check_duel_action_card_and_campaign_loop(SDL_Renderer* renderer,SDL_Surface
 }
 
 void check_duel_cutin_presenter_beats(SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    auto match=std::make_unique<Match>();
-    load(*match,options);
+    auto match=load_match(options);
     require(!match->duel_cutin.active(),"Default headless load must not activate duel cut-in without events or preview flag");
 
     match->state.session.current.field.ball_owner=10u;
@@ -833,8 +968,7 @@ void check_duel_cutin_presenter_beats(SDL_Renderer* renderer,SDL_Surface* surfac
     // Verify deterministic preview mode via CLI option.
     Options pv_opts=options;
     pv_opts.cutin_preview=ClassicDuelCutInBeatKind::keeper_duel;
-    auto pv_match=std::make_unique<Match>();
-    load(*pv_match,pv_opts);
+    auto pv_match=load_match(pv_opts);
     require(pv_match->duel_cutin.preview_active() &&
             pv_match->duel_cutin.active_beat_kind()==ClassicDuelCutInBeatKind::keeper_duel,
             "Options::cutin_preview did not activate deterministic preview beat");
@@ -844,17 +978,8 @@ void check_foundation_host_cli_lockout_and_boss_preview(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
     // 1. CLI parser supports --renderer, --supervisory-port, and --preview-boss-moment.
     {
-        const std::string pack_s=options.pack.u8string();
-        const std::string res_s=options.resume->u8string();
-        std::array<std::string,9> storage{
-            "captain-classic-sdl",pack_s,"--resume",res_s,
-            "--renderer","auto","--supervisory-port=0","--preview-boss-moment","--difficulty"
-        };
-        std::vector<char*> argv_vec;
-        for(auto& s:storage)argv_vec.push_back(s.data());
-        std::string diff_val="story";
-        argv_vec.push_back(diff_val.data());
-        const auto parsed=parse(static_cast<int>(argv_vec.size()),argv_vec.data());
+        const auto parsed=parse_cli_opts(options,"--renderer","auto","--supervisory-port=0","--preview-boss-moment","--difficulty"
+        ,"story");
         require(parsed.foundation.renderer_mode==ClassicFoundationRendererMode::auto_select,
                 "SDL CLI did not parse --renderer auto");
         require(parsed.foundation.supervisory_port.has_value() && *parsed.foundation.supervisory_port==0u,
@@ -863,32 +988,16 @@ void check_foundation_host_cli_lockout_and_boss_preview(
         require(parsed.difficulty && *parsed.difficulty=="story","SDL CLI did not parse --difficulty story");
     }
 
-    auto read_surface_bytes=[](SDL_Surface* s) {
-        if(SDL_MUSTLOCK(s))SDL_LockSurface(s);
-        const std::size_t row_bytes=static_cast<std::size_t>(s->w)*4u;
-        std::vector<std::uint8_t> buf(row_bytes*static_cast<std::size_t>(s->h));
-        const auto* src=static_cast<const std::uint8_t*>(s->pixels);
-        for(int y=0;y<s->h;++y) {
-            std::memcpy(buf.data()+static_cast<std::size_t>(y)*row_bytes,
-                        src+static_cast<std::size_t>(y)*static_cast<std::size_t>(s->pitch),
-                        row_bytes);
-        }
-        if(SDL_MUSTLOCK(s))SDL_UnlockSurface(s);
-        return buf;
-    };
-
     // 2. Classic Original lockout keeps boss_moment_preview disabled and surface bytes 100% invariant.
     Options orig_base_opts=options;
     orig_base_opts.difficulty="original";
-    auto orig_base=std::make_unique<Match>();
-    load(*orig_base,orig_base_opts);
+    auto orig_base=load_match(orig_base_opts);
     present_cached(renderer,960,*orig_base,true,{},false);
     const auto base_bytes=read_surface_bytes(surface);
 
     Options orig_boss_opts=orig_base_opts;
     orig_boss_opts.boss_moment_preview=true;
-    auto orig_boss=std::make_unique<Match>();
-    load(*orig_boss,orig_boss_opts);
+    auto orig_boss=load_match(orig_boss_opts);
     require(orig_boss->foundation.original_rules_locked(),"Original difficulty did not lock foundation rules");
     require(!classic_foundation_has_active_fx(orig_boss->foundation),"Original lockout leaked foundation FX");
     require(!build_classic_boss_moment_banner_view(
@@ -902,8 +1011,7 @@ void check_foundation_host_cli_lockout_and_boss_preview(
     Options rb_opts=options;
     rb_opts.difficulty="story";
     rb_opts.boss_moment_preview=true;
-    auto rb_en=std::make_unique<Match>();
-    load(*rb_en,rb_opts);
+    auto rb_en=load_match(rb_opts);
     require(!rb_en->foundation.original_rules_locked(),"Rebirth difficulty did not unlock foundation rules");
     require(classic_foundation_has_active_fx(rb_en->foundation),"Rebirth boss preview did not activate FX");
     require(rb_en->foundation.active_boss_banner().has_value(),"Rebirth boss preview missing active banner");
@@ -912,8 +1020,7 @@ void check_foundation_host_cli_lockout_and_boss_preview(
     require(rb_en_bytes!=base_bytes,"Rebirth Boss Moment preview did not render FX onto SDL surface");
 
     rb_opts.language=ClassicLanguage::arabic;
-    auto rb_ar=std::make_unique<Match>();
-    load(*rb_ar,rb_opts);
+    auto rb_ar=load_match(rb_opts);
     const auto bm_ar=build_classic_boss_moment_banner_view(
         rb_ar->foundation,rb_ar->state,ClassicLanguage::arabic,true);
     require(bm_ar.active && bm_ar.right_to_left,"AR Boss Moment banner not RTL");
@@ -928,8 +1035,7 @@ void check_procedural_chiptune_and_host_audio_wiring(const Options& options) {
     live_opts.no_audio=false;
     live_opts.difficulty="story";
     live_opts.boss_moment_preview=true;
-    auto m=std::make_unique<Match>();
-    load(*m,live_opts);
+    auto m=load_match(live_opts);
     require(!m->audio_mixer.is_headless_silent(),"Live SDL host audio should not be headless-silent");
     sync_classic_sdl_audio(*m,m->state,std::nullopt);
     require(m->host_audio.synth().current_bgm_track()==ClassicChiptuneBgmTrack::boss_overdrive,
@@ -940,8 +1046,7 @@ void check_procedural_chiptune_and_host_audio_wiring(const Options& options) {
     orig_opts.no_audio=false;
     orig_opts.difficulty="original";
     orig_opts.boss_moment_preview=true;
-    auto orig_m=std::make_unique<Match>();
-    load(*orig_m,orig_opts);
+    auto orig_m=load_match(orig_opts);
     orig_m->flow.stage=ClassicMatchFlowStage::playing;
     orig_m->flow.period=ClassicMatchPeriod::first_half;
     orig_m->state.session.current.clock.remaining=180u;
@@ -1003,8 +1108,7 @@ void check_procedural_chiptune_and_host_audio_wiring(const Options& options) {
     // 3. --no-audio preserves deterministic silence.
     Options no_audio_opts=options;
     no_audio_opts.no_audio=true;
-    auto na=std::make_unique<Match>();
-    load(*na,no_audio_opts);
+    auto na=load_match(no_audio_opts);
     require(na->audio_mixer.is_headless_silent(),"--no-audio did not enable headless_silent");
     na->host_audio.play_sfx(ClassicChiptuneSfx::whistle_short,na->audio_mixer);
     const auto na_pcm=na->host_audio.render_frames(na->audio_mixer,256u);
@@ -1016,9 +1120,10 @@ void check_procedural_chiptune_and_host_audio_wiring(const Options& options) {
 void check_wave_b_duel_cutin_tactical_and_fx_rendering(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
     // 1. Verify compact & full layout invariants at 320x240, 640x480, 960x720.
-    for(const auto& dims:std::array<std::pair<int,int>,3>{{{320,240},{640,480},{960,720}}}) {
+    static constexpr int dims_arr[3][2]={{320,240},{640,480},{960,720}};
+    for(const auto& dims:dims_arr) {
         for(const bool rtl:{false,true}) {
-            const auto lay=compute_classic_duel_cutin_layout(0,0,dims.first,dims.second,rtl,true,true);
+            const auto lay=compute_classic_duel_cutin_layout(0,0,dims[0],dims[1],rtl,true,true);
             require(lay.card.valid() && lay.tactical_badge.valid() && lay.guts_bar.valid(),
                     "Wave B cut-in layout missing tactical badge or guts bar");
             require(!lay.tactical_badge.overlaps(lay.special_badge) &&
@@ -1031,8 +1136,7 @@ void check_wave_b_duel_cutin_tactical_and_fx_rendering(
 
     // 2. Render special-move shot_approach + aerial_high, keeper_duel dive freeze + hitstop,
     //    and goal_celebration net ripple across EN and AR(RTL) on the real SDL surface.
-    auto match=std::make_unique<Match>();
-    load(*match,options);
+    auto match=load_match(options);
     match->state.session.current.field.ball_owner=10u;
     match->state.session.current.field.roster[10]={10u,12u,780u};
     match->state.session.current.field.roster[11]={1u,10u,420u};
@@ -1103,20 +1207,11 @@ void check_wave_c_opengl33_spotlight_hotreload_and_profiler(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
     // 1. Verify --preview-weather CLI parsing & Original lockout vs Rebirth SpotLight2D activation.
     {
-        const std::string pack_s=options.pack.u8string();
-        const std::string res_s=options.resume->u8string();
-        std::array<std::string,8> args_orig{
-            "captain-classic-sdl",pack_s,"--resume",res_s,
-            "--preview-weather","night_championship","--renderer=sw","--no-audio"
-        };
-        std::vector<char*> argv_orig;
-        for(auto& s:args_orig)argv_orig.push_back(s.data());
-        const auto orig_opts=parse(static_cast<int>(argv_orig.size()),argv_orig.data());
+        const auto orig_opts=parse_cli_opts(options,"--preview-weather","night_championship","--renderer=sw","--no-audio");
         require(orig_opts.weather_preview.has_value() &&
                 *orig_opts.weather_preview==StadiumWeatherKind::night_championship,
                 "--preview-weather CLI flag failed to parse night_championship");
-        auto orig_m=std::make_unique<Match>();
-        load(*orig_m,orig_opts);
+        auto orig_m=load_match(orig_opts);
         require(orig_m->foundation.ecs().spot_lights().size()==0u &&
                 !classic_foundation_has_active_fx(orig_m->foundation),
                 "Night championship weather must stay locked out in Classic Original");
@@ -1134,8 +1229,7 @@ void check_wave_c_opengl33_spotlight_hotreload_and_profiler(
         const bool gl_created=gl_ctx.try_create(true);
         if(gl_created) {
             require(gl_ctx.make_current(),"Failed to make SDL OpenGL 3.3 Core context current");
-            auto gl_match=std::make_unique<Match>();
-            load(*gl_match,gl_opts);
+            auto gl_match=load_match(gl_opts);
             const auto caps=gl_match->foundation.backend_capabilities();
             require(gl_match->foundation.active_backend_kind()==RenderBackendKind::opengl_33_core &&
                     caps.gl_33_context_available && !caps.fell_back_to_software,
@@ -1157,8 +1251,7 @@ void check_wave_c_opengl33_spotlight_hotreload_and_profiler(
             gl_ctx.reset();
         } else {
             // Verify graceful software fallback when SDL_VIDEODRIVER=dummy rejects SDL_WINDOW_OPENGL.
-            auto fb_match=std::make_unique<Match>();
-            load(*fb_match,gl_opts);
+            auto fb_match=load_match(gl_opts);
             const auto caps=fb_match->foundation.backend_capabilities();
             require(fb_match->foundation.active_backend_kind()==RenderBackendKind::software_reference &&
                     caps.fell_back_to_software,
@@ -1195,8 +1288,7 @@ void check_wave_c_opengl33_spotlight_hotreload_and_profiler(
         Options hr_opts=options;
         hr_opts.difficulty="story";
         hr_opts.mod_pack=hr_dir;
-        auto hr_match=std::make_unique<Match>();
-        load(*hr_match,hr_opts);
+        auto hr_match=load_match(hr_opts);
         require(hr_match->foundation.hot_reload_watcher().is_attached(),
                 "SDL host did not attach HotReloadWatcher for --mod-pack");
 
@@ -1221,24 +1313,14 @@ void check_wave_c_opengl33_spotlight_hotreload_and_profiler(
 void check_wave_d_perf_hud_overlay_and_parity(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
     // Off by default on plain load.
-    auto def_m=std::make_unique<Match>();
-    load(*def_m,options);
+    auto def_m=load_match(options);
     require(!def_m->perf_hud_visible,"Perf HUD must default to false when --preview-perf-hud is omitted");
 
     // --preview-perf-hud parses cleanly and draws mirrored corner pill in EN & AR(RTL).
-    const std::string pack_s=options.pack.u8string();
-    const std::string res_s=options.resume->u8string();
-    std::array<std::string,8> args{
-        "captain-classic-sdl",pack_s,"--resume",res_s,
-        "--preview-perf-hud","--difficulty","story","--no-audio"
-    };
-    std::vector<char*> argv;
-    for(auto& s:args)argv.push_back(s.data());
-    const auto opts=parse(static_cast<int>(argv.size()),argv.data());
+    const auto opts=parse_cli_opts(options,"--preview-perf-hud","--difficulty","story","--no-audio");
     require(opts.perf_hud_preview,"--preview-perf-hud flag did not parse");
 
-    auto hud_m=std::make_unique<Match>();
-    load(*hud_m,opts);
+    auto hud_m=load_match(opts);
     require(hud_m->perf_hud_visible,"--preview-perf-hud did not enable perf_hud_visible");
     hud_m->language=ClassicLanguage::english;
     present_cached(renderer,960,*hud_m,false,{},false);
@@ -1255,8 +1337,7 @@ void check_sprint3_wave_a_scoreboard_pk_toolbar_and_mod_palette(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
     // 1. Unflagged render_check keeps baseline 6-pill footer; live mode shows Stage Badge + 7 pills (Shift+F10 HUD).
     {
-        auto m=std::make_unique<Match>();
-        load(*m,options);
+        auto m=load_match(options);
         m->extras.set_render_check_active(true);
         m->language=ClassicLanguage::english;
         present_cached(renderer,960,*m,false,{},false);
@@ -1288,8 +1369,7 @@ void check_sprint3_wave_a_scoreboard_pk_toolbar_and_mod_palette(
 
     // 2. Animated Scoreboard Goal Flash + Whistle Banner Card + PK Kick Tally Dots.
     {
-        auto m=std::make_unique<Match>();
-        load(*m,options);
+        auto m=load_match(options);
         m->extras.set_render_check_active(false);
         m->extras.goal_fx().set_preview(true);
         m->language=ClassicLanguage::english;
@@ -1331,17 +1411,13 @@ void check_sprint3_wave_a_scoreboard_pk_toolbar_and_mod_palette(
 
     // 3. Custom Mod Kit (examples/rebirth_showcase_kit/) + Mod Sprite Pack & Custom Palette Override.
     {
-        fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-        if(!fs::exists(kit_dir/"manifest.json")) {
-            kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-        }
+        const fs::path kit_dir=resolve_showcase_kit(options);
         require(fs::exists(kit_dir/"manifest.json"),"Missing examples/rebirth_showcase_kit/manifest.json");
 
         Options kit_opts=options;
         kit_opts.difficulty="story";
         kit_opts.mod_pack=kit_dir;
-        auto km=std::make_unique<Match>();
-        load(*km,kit_opts);
+        auto km=load_match(kit_opts);
         require(km->mod_manager.has_mod() && km->extras.shader().name=="night_stadium_bloom",
                 "rebirth_showcase_kit failed to mount active night_stadium_bloom shader in SDL host");
         km->sprite_renderer.emplace();
@@ -1405,8 +1481,7 @@ void check_sprint3_wave_a_scoreboard_pk_toolbar_and_mod_palette(
         }
         Options sp_opts=options;
         sp_opts.mod_pack=smod_dir;
-        auto sm=std::make_unique<Match>();
-        load(*sm,sp_opts);
+        auto sm=load_match(sp_opts);
         require(sm->sprite_renderer.has_value() && sm->sprite_renderer->pack_name()==std::optional<std::string>{"wavea_palette_mod"},
                 "SDL load() reset mod-loaded sprite_renderer");
         fs::remove_all(smod_dir,ec);
@@ -1417,8 +1492,7 @@ void check_sprint3_wave_b_shake_clamp_and_night_bloom_gl33(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
     // 1. PK modal + Perf HUD avoids bottom-modal controls_hint overlap (#478).
     {
-        auto m=std::make_unique<Match>();
-        load(*m,options);
+        auto m=load_match(options);
         m->perf_hud_visible=true;
         m->extras.set_preview_pk_shootout(true);
         m->language=ClassicLanguage::english;
@@ -1430,18 +1504,14 @@ void check_sprint3_wave_b_shake_clamp_and_night_bloom_gl33(
     }
 
     // 2. Original isolation + clamped Rebirth camera shake + showcase GLSL/boss_events auto-attach on GL3.3.
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
     require(fs::exists(kit_dir/"boss_events.json"),"Missing examples/rebirth_showcase_kit/boss_events.json");
 
     {
         Options orig_opts=options;
         orig_opts.difficulty="original";
         orig_opts.mod_pack=kit_dir;
-        auto om=std::make_unique<Match>();
-        load(*om,orig_opts);
+        auto om=load_match(orig_opts);
         require(om->foundation.original_rules_locked() && !om->foundation.custom_shader_status().active,
                 "Showcase custom GLSL must stay locked out in Original mode");
         om->foundation.ecs().camera_impulses().upsert(
@@ -1461,8 +1531,7 @@ void check_sprint3_wave_b_shake_clamp_and_night_bloom_gl33(
         if(gl_created) {
             require(gl_ctx.make_current(),"Failed to make SDL OpenGL 3.3 Core context current for Wave B");
         }
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+        auto gm=load_match(gl_opts);
         require(gm->foundation.boss_event_dispatcher().telemetry().rules_loaded>=6u,
                 "Showcase boss_events.json did not load into SDL host foundation");
         require(gm->foundation.active_mod_snapshot()!=nullptr &&
@@ -1493,9 +1562,7 @@ void check_sprint3_wave_b_shake_clamp_and_night_bloom_gl33(
 
         if(gl_created) {
             ClassicSdlRenderCache cache{};
-            gm->foundation.begin_frame();
-            present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-            gm->foundation.end_frame(60.0);
+            present_gl33(renderer,*gm,cache,gl_ctx);
             cache.reset();
             const auto caps=gm->foundation.backend_capabilities();
             require(caps.active_kind==RenderBackendKind::opengl_33_core &&
@@ -1513,18 +1580,14 @@ void check_sprint3_wave_b_shake_clamp_and_night_bloom_gl33(
 
 void check_sprint3_wave_c_lighting_schedule_zoom_and_swatch_hud(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
     require(fs::exists(kit_dir/"boss_events.json"),"Missing showcase boss_events.json for Wave C");
 
     // 1. LightingSchedule time-of-day progression + clamped zoom_bias framing.
     Options wc_opts=options;
     wc_opts.difficulty="story";
     wc_opts.mod_pack=kit_dir;
-    auto m=std::make_unique<Match>();
-    load(*m,wc_opts);
+    auto m=load_match(wc_opts);
     m->extras.set_render_check_active(false);
     m->state.session.current.clock.remaining=180u;
     sync_classic_lighting_schedule_from_state(m->foundation,m->state,true);
@@ -1554,39 +1617,17 @@ void check_sprint3_wave_c_lighting_schedule_zoom_and_swatch_hud(
     ckit.jersey_secondary={0xFF,0xEE,0x44,0xFF};
     m->sprite_renderer->set_custom_team_kit(0u,false,ckit);
     m->extras.mutable_mod_browser().open(m->extras,fs::temp_directory_path(),ClassicLanguage::english);
-    auto has_lit_magenta=[&](int y0,int y1) {
-        for(int y=y0;y<y1;++y) {
-            for(int x=30;x<930;++x) {
-                const SDL_Color c=pixel(surface,x,y);
-                if(c.r>=120u && c.g<=70u && c.b>=60u && static_cast<int>(c.r)>static_cast<int>(c.g)+65) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    };
     const auto sw_chk=build_classic_kit_shader_swatch_view(
         m->foundation,m->sprite_renderer ? &*m->sprite_renderer : nullptr,
         3u,m->extras.shader_label(ClassicLanguage::english),ClassicLanguage::english);
     require(sw_chk.custom_glsl_active && sw_chk.has_custom_kit_override,
             "Wave C Mod Browser Kit/Shader Swatch view missing GLSL or custom kit override");
-    auto has_glsl_border=[&](int y0,int y1) {
-        for(int y=y0;y<y1;++y) {
-            for(int x=30;x<930;++x) {
-                const SDL_Color c=pixel(surface,x,y);
-                if(c.g>=110u && c.b>=80u && static_cast<int>(c.g)>static_cast<int>(c.r)+35) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    };
     for(const auto lang:{ClassicLanguage::english,ClassicLanguage::arabic}) {
         m->language=lang;
         present_cached(renderer,960,*m,false,{},false);
-        require(has_lit_magenta(150,210),
+        require(has_lit_magenta_band(surface,150,210),
                 "Wave C Mod Browser Kit/Shader Swatch did not render custom kit color");
-        require(has_glsl_border(150,210),
+        require(has_glsl_border_band(surface,150,210),
                 "Wave C Mod Browser Kit/Shader Swatch missing custom GLSL badge border");
     }
     m->extras.mutable_mod_browser().close();
@@ -1596,24 +1637,20 @@ void check_sprint3_wave_c_lighting_schedule_zoom_and_swatch_hud(
     for(const auto lang:{ClassicLanguage::english,ClassicLanguage::arabic}) {
         m->language=lang;
         present_cached(renderer,960,*m,true,{},false);
-        require(has_lit_magenta(360,440),
+        require(has_lit_magenta_band(surface,360,440),
                 "Wave C Pause Overlay Kit/Shader Swatch did not render custom kit color");
     }
 }
 
 void check_sprint3_wave_d_camera_director_and_replay_fx_pins(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
     require(fs::exists(kit_dir/"boss_events.json"),"Missing showcase boss_events.json for Wave D");
 
     Options wd_opts=options;
     wd_opts.difficulty="story";
     wd_opts.mod_pack=kit_dir;
-    auto m=std::make_unique<Match>();
-    load(*m,wd_opts);
+    auto m=load_match(wd_opts);
 
     // 1. Supervisory Camera Director pan/zoom updates SDL foundation viewport and resets under render_check/Original.
     const auto base_vp=classic_sdl_foundation_viewport(960,*m);
@@ -1638,26 +1675,15 @@ void check_sprint3_wave_d_camera_director_and_replay_fx_pins(
     // 2. Goalpost celebration sweep & fountains render cleanly under GL33 when available.
     m->foundation.ecs().trigger_goalpost_celebration(196.0f,SimTeamSide::home,1.25f,true);
     m->foundation.ecs().step_presentation(0.06f);
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=wd_opts;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(wd_opts)) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->foundation.ecs().trigger_goalpost_celebration(196.0f,SimTeamSide::home,1.25f,true);
         gm->foundation.ecs().step_presentation(0.06f);
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Wave D Goalpost celebration GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave D goalpost sweep & fountains active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Wave D shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        present_gl33(renderer,*gm,cache,gl_ctx);
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave D goalpost sweep & fountains active","Wave D Goalpost celebration GL33 pass fell back to software");
     }
 
     // 3. F11 Replay Theater FX keyframe pins in EN/AR(RTL)/JA + zero change when Original active.
@@ -1703,17 +1729,13 @@ void check_sprint3_wave_d_camera_director_and_replay_fx_pins(
 
 void check_sprint4_wave_a_audio_ducking_and_boss_carrier_halo(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
     require(fs::exists(kit_dir/"boss_events.json"),"Missing showcase boss_events.json for Sprint 4 Wave A");
 
     Options wa_opts=options;
     wa_opts.difficulty="story";
     wa_opts.mod_pack=kit_dir;
-    auto m=std::make_unique<Match>();
-    load(*m,wa_opts);
+    auto m=load_match(wa_opts);
 
     // 1. Trigger Boss Moment attached to ball carrier & verify halo + crown + pitch ticker render cleanly in EN/AR/JA.
     const std::uint8_t carrier_id=4u;
@@ -1765,17 +1787,13 @@ void check_sprint4_wave_a_audio_ducking_and_boss_carrier_halo(
 
 void check_sprint4_wave_b_chromatic_emitters_and_duck_bar(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
     require(fs::exists(kit_dir/"boss_events.json"),"Missing showcase boss_events.json for Sprint 4 Wave B");
 
     Options wb_opts=options;
     wb_opts.difficulty="story";
     wb_opts.mod_pack=kit_dir;
-    auto m=std::make_unique<Match>();
-    load(*m,wb_opts);
+    auto m=load_match(wb_opts);
 
     // 1. Trigger goal showcase emitters ("goal_fountain_gold") + chromatic_pulse + contrast_boost on SW.
     trigger_classic_foundation_goal_showcase_preview(m->foundation,m->state,nullptr,true,true);
@@ -1798,42 +1816,27 @@ void check_sprint4_wave_b_chromatic_emitters_and_duck_bar(
     }
 
     // 2. Verify live GL 3.3 Core pass with gravity gold particles + chromatic_pulse + contrast_boost.
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=wb_opts;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(wb_opts)) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         trigger_classic_foundation_goal_showcase_preview(gm->foundation,gm->state,nullptr,true,true);
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 4 Wave B GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave B2 emitters + chromatic_pulse + contrast_boost active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Wave B2 shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        present_gl33(renderer,*gm,cache,gl_ctx);
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave B2 emitters + chromatic_pulse + contrast_boost active","Sprint 4 Wave B GL33 pass fell back to software");
     }
 }
 
 void check_sprint4_wave_c_balanced_lighting_wireframes_and_perf_hud(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
     require(fs::exists(kit_dir/"boss_events.json"),"Missing showcase boss_events.json for Sprint 4 Wave C");
 
     // 1. Simultaneous Boss + Goal Flash + Night Cup keeps balanced contrast & crisp Perf HUD badge.
     Options wc_opts=options;
     wc_opts.difficulty="story";
     wc_opts.mod_pack=kit_dir;
-    auto m=std::make_unique<Match>();
-    load(*m,wc_opts);
+    auto m=load_match(wc_opts);
     require(m->foundation.trigger_weather_effect(StadiumWeatherKind::night_championship,1.0f),
             "Failed to trigger night_championship weather for Sprint 4 Wave C");
     trigger_classic_foundation_boss_moment_preview(m->foundation,m->state,nullptr,true,true);
@@ -1881,52 +1884,36 @@ void check_sprint4_wave_c_balanced_lighting_wireframes_and_perf_hud(
     // 3. Original rules never draw Rebirth pitch zone wireframes even when debug_overlay is toggled on.
     Options orig_opts=options;
     orig_opts.difficulty="original";
-    auto om=std::make_unique<Match>();
-    load(*om,orig_opts);
+    auto om=load_match(orig_opts);
     require(build_classic_pitch_zone_wireframes(
                 om->foundation,true,false,ClassicCutInRect{26,144,575,345}).empty(),
             "Original mode must not emit Rebirth pitch zone wireframes");
 
     // 4. Live GL 3.3 Core pass verifies balanced combined floodlights + F3 wireframes with zero software fallback.
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=wc_opts;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(wc_opts)) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         (void)gm->foundation.trigger_weather_effect(StadiumWeatherKind::night_championship,1.0f);
         trigger_classic_foundation_boss_moment_preview(gm->foundation,gm->state,nullptr,true,true);
         trigger_classic_foundation_goal_showcase_preview(gm->foundation,gm->state,nullptr,true,true);
         gm->perf_hud_visible=true;
         gm->debug_overlay=true;
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 4 Wave C GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave C balanced floodlights + pitch zone wireframes active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Wave C shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        present_gl33(renderer,*gm,cache,gl_ctx);
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave C balanced floodlights + pitch zone wireframes active","Sprint 4 Wave C GL33 pass fell back to software");
     }
 }
 
 void check_sprint4_wave_d_pitch_clip_and_zone_blend_telemetry(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
     require(fs::exists(kit_dir/"boss_events.json"),"Missing showcase boss_events.json for Sprint 4 Wave D");
 
     Options wd_opts=options;
     wd_opts.difficulty="story";
     wd_opts.mod_pack=kit_dir;
-    auto m=std::make_unique<Match>();
-    load(*m,wd_opts);
+    auto m=load_match(wd_opts);
     require(m->foundation.trigger_weather_effect(StadiumWeatherKind::stadium_snow,1.0f),
             "Failed to trigger stadium_snow cross-fade for Sprint 4 Wave D");
     m->foundation.ecs().step_presentation(0.25f);
@@ -1952,12 +1939,11 @@ void check_sprint4_wave_d_pitch_clip_and_zone_blend_telemetry(
             "Sprint 4 Wave D SW FX bled into header above top-left pitch border");
 
     // Verify GL 3.3 Core present keeps zero bleed outside pitch border.
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=wd_opts;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(wd_opts)) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         (void)gm->foundation.trigger_weather_effect(StadiumWeatherKind::night_championship,1.0f);
         gm->foundation.ecs().step_presentation(0.25f);
         (void)gm->foundation.boss_event_dispatcher().evaluate_pitch_zones(
@@ -1966,10 +1952,7 @@ void check_sprint4_wave_d_pitch_clip_and_zone_blend_telemetry(
         trigger_classic_foundation_goal_showcase_preview(gm->foundation,gm->state,nullptr,true,true);
         gm->perf_hud_visible=true;
         gm->debug_overlay=true;
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
         cache.reset();
         const auto caps=gm->foundation.backend_capabilities();
         require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
@@ -1988,8 +1971,7 @@ void check_sprint4_wave_d_pitch_clip_and_zone_blend_telemetry(
 void check_sprint5_wave_a_kit_tactics_stats_and_xp_gauges(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
     // 1. Tactics Formation card renders custom active ClassicTeamKit + formation link lines in EN & AR(RTL).
-    auto m=std::make_unique<Match>();
-    load(*m,options);
+    auto m=load_match(options);
     if(!m->sprite_renderer)m->sprite_renderer.emplace();
     ClassicTeamKit custom_kit=default_team_kit(0u,false);
     custom_kit.jersey_primary=ClassicRgbaColor{240u,130u,40u,255u};
@@ -2040,18 +2022,14 @@ void check_sprint5_wave_a_kit_tactics_stats_and_xp_gauges(
 
 void check_sprint5_wave_b_modal_zorder_and_p99_tension_hud(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
     require(fs::exists(kit_dir/"boss_events.json"),"Missing showcase boss_events.json for Sprint 5 Wave B");
 
     // 1. Active pitch particles/point-lights never draw on top of F12 modal surface.
     Options wb_opts=options;
     wb_opts.difficulty="story";
     wb_opts.mod_pack=kit_dir;
-    auto m=std::make_unique<Match>();
-    load(*m,wb_opts);
+    auto m=load_match(wb_opts);
     trigger_classic_foundation_boss_moment_preview(m->foundation,m->state,nullptr,true,true);
     trigger_classic_foundation_goal_showcase_preview(m->foundation,m->state,nullptr,true,true);
     m->extras.mutable_stats_drawer().open();
@@ -2067,12 +2045,11 @@ void check_sprint5_wave_b_modal_zorder_and_p99_tension_hud(
     }
 
     // 2. Live GL 3.3 Core pass with Arabic RTL Tactics + P99 & Tension Perf HUD.
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=wb_opts;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(wb_opts)) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->language=ClassicLanguage::arabic;
         gm->state.session.score=MatchScoreContext{1u,1u,0u};
         gm->state.session.current.clock.remaining=25u;
@@ -2091,27 +2068,14 @@ void check_sprint5_wave_b_modal_zorder_and_p99_tension_hud(
                 "Sprint 5 Wave B expected live P99 and Tension telemetry on Perf HUD");
         gm->perf_hud_visible=true;
         gm->extras.set_preview_tactics(true);
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 5 Wave B GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave B modal Z-order + P99/Tension Perf HUD active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 5 Wave B shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        present_gl33(renderer,*gm,cache,gl_ctx);
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave B modal Z-order + P99/Tension Perf HUD active","Sprint 5 Wave B GL33 pass fell back to software");
     }
 }
 
 void check_sprint5_wave_c_cutin_audio_pulse_and_tactics_perf_hud_nudge(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
     require(fs::exists(kit_dir/"boss_events.json"),"Missing showcase boss_events.json for Sprint 5 Wave C");
 
     Options wc_opts=options;
@@ -2120,8 +2084,7 @@ void check_sprint5_wave_c_cutin_audio_pulse_and_tactics_perf_hud_nudge(
 
     // 1. Arabic T Tactics and English F12 Stats both nudge Perf HUD cleanly above pitch (y < 144).
     {
-        auto m=std::make_unique<Match>();
-        load(*m,wc_opts);
+        auto m=load_match(wc_opts);
         m->language=ClassicLanguage::arabic;
         m->perf_hud_visible=true;
         m->extras.set_preview_tactics(true);
@@ -2139,8 +2102,7 @@ void check_sprint5_wave_c_cutin_audio_pulse_and_tactics_perf_hud_nudge(
                 "Sprint 5 Wave C Perf HUD still rendered at pitch bottom over Arabic T Tactics footer");
     }
     {
-        auto m=std::make_unique<Match>();
-        load(*m,wc_opts);
+        auto m=load_match(wc_opts);
         m->language=ClassicLanguage::english;
         m->perf_hud_visible=true;
         m->extras.mutable_stats_drawer().open();
@@ -2152,12 +2114,11 @@ void check_sprint5_wave_c_cutin_audio_pulse_and_tactics_perf_hud_nudge(
     }
 
     // 2. Live GL 3.3 Core pass with duel cut-in start/impact audio pulse + goal pulse.
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=wc_opts;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(wc_opts)) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->language=ClassicLanguage::english;
         gm->foundation.set_original_rules_locked(false);
         gm->extras.set_render_check_active(false);
@@ -2190,27 +2151,14 @@ void check_sprint5_wave_c_cutin_audio_pulse_and_tactics_perf_hud_nudge(
         require(maybe_trigger_classic_goal_audio_pulse(gm->foundation,prev,goal_curr,false),
                 "Sprint 5 Wave C expected goal celebration audio pulse in Rebirth GL33");
 
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 5 Wave C GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave C cut-in audio pulse + Tactics/Stats Perf HUD nudge active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 5 Wave C shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        present_gl33(renderer,*gm,cache,gl_ctx);
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave C cut-in audio pulse + Tactics/Stats Perf HUD nudge active","Sprint 5 Wave C GL33 pass fell back to software");
     }
 }
 
 void check_sprint5_wave_d_save_browser_audio_settings_and_lineup_scouting(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
     require(fs::exists(kit_dir/"boss_events.json"),"Missing showcase boss_events.json for Sprint 5 Wave D");
 
     Options wd_opts=options;
@@ -2219,8 +2167,7 @@ void check_sprint5_wave_d_save_browser_audio_settings_and_lineup_scouting(
 
     // 1. English Audio Settings Card renders BGM/SFX mixer fill bars + 4-Ch Synth / Duck strip.
     {
-        auto m=std::make_unique<Match>();
-        load(*m,wd_opts);
+        auto m=load_match(wd_opts);
         m->language=ClassicLanguage::english;
         m->audio_mixer.set_bgm_volume(0.80f);
         m->audio_mixer.set_sfx_volume(0.65f);
@@ -2237,8 +2184,7 @@ void check_sprint5_wave_d_save_browser_audio_settings_and_lineup_scouting(
 
     // 2. Arabic RTL F10 8-Slot Save Browser renders occupancy summary pill cleanly.
     {
-        auto m=std::make_unique<Match>();
-        load(*m,wd_opts);
+        auto m=load_match(wd_opts);
         m->language=ClassicLanguage::arabic;
         m->extras.mutable_save_browser().open_preview(m->extras,m->identity,ClassicLanguage::arabic);
         present_cached(renderer,960,*m,false,{},false);
@@ -2249,35 +2195,21 @@ void check_sprint5_wave_d_save_browser_audio_settings_and_lineup_scouting(
     }
 
     // 3. Live GL 3.3 Core pass with Arabic Starting XI Scouting + Rival Intro alignment.
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=wd_opts;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(wd_opts)) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->language=ClassicLanguage::arabic;
         gm->extras.set_preview_lineup(true);
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 5 Wave D GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave D Audio Settings, Save Browser & Scouting polish active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 5 Wave D shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        present_gl33(renderer,*gm,cache,gl_ctx);
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave D Audio Settings, Save Browser & Scouting polish active","Sprint 5 Wave D GL33 pass fell back to software");
     }
 }
 
 void check_sprint6_wave_a_audio_settings_spacing_and_f3_render_layers(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
     require(fs::exists(kit_dir/"boss_events.json"),"Missing showcase boss_events.json for Sprint 6 Wave A");
 
     Options s6_opts=options;
@@ -2286,8 +2218,7 @@ void check_sprint6_wave_a_audio_settings_spacing_and_f3_render_layers(
 
     // 1. Arabic Audio Settings modal: zero overlap between row 8 (idx=7) and Audio Mix bar.
     {
-        auto m=std::make_unique<Match>();
-        load(*m,s6_opts);
+        auto m=load_match(s6_opts);
         m->language=ClassicLanguage::arabic;
         m->extras.mutable_settings_card().open();
         m->extras.mutable_settings_card().move_cursor(-1); // select row 8 (idx=7)
@@ -2302,12 +2233,11 @@ void check_sprint6_wave_a_audio_settings_spacing_and_f3_render_layers(
     }
 
     // 2. Live GL 3.3 Core with F3 RenderLayerMask telemetry + conditional late_clutch_overdrive.
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=s6_opts;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(s6_opts)) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->language=ClassicLanguage::english;
         gm->foundation.set_original_rules_locked(false);
         gm->debug_overlay=true;
@@ -2325,27 +2255,14 @@ void check_sprint6_wave_a_audio_settings_spacing_and_f3_render_layers(
         gm->state.session.current.clock.remaining=30u;        // late clutch clock <= 45
         std::vector<MatchEvent> evs{};
         gm->foundation.ecs().sync_from_simulation(gm->state,evs,0.016f,true);
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 6 Wave A GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave A Sprint 6 Audio Settings spacing & F3 RenderLayerMask active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 6 Wave A shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        present_gl33(renderer,*gm,cache,gl_ctx);
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave A Sprint 6 Audio Settings spacing & F3 RenderLayerMask active","Sprint 6 Wave A GL33 pass fell back to software");
     }
 }
 
 void check_sprint6_wave_b_boss_toast_spacing_whistle_and_result(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
     require(fs::exists(kit_dir/"boss_events.json"),"Missing showcase boss_events.json for Sprint 6 Wave B");
 
     Options wb_opts=options;
@@ -2354,8 +2271,7 @@ void check_sprint6_wave_b_boss_toast_spacing_whistle_and_result(
 
     // 1. Arabic RTL Halftime Whistle Card renders stamina balance bar + 3-pill Shots/Passes/Stamina strip.
     {
-        auto m=std::make_unique<Match>();
-        load(*m,wb_opts);
+        auto m=load_match(wb_opts);
         m->language=ClassicLanguage::arabic;
         m->extras.set_preview_period_banner(true);
         m->stats.teams[0].shots=5u;
@@ -2373,18 +2289,14 @@ void check_sprint6_wave_b_boss_toast_spacing_whistle_and_result(
     }
 
     // 2. Boss Moment + Carrier Halo vertical separation + GL 3.3 Core showcase pass.
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=wb_opts;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(wb_opts)) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->language=ClassicLanguage::english;
         trigger_classic_foundation_boss_moment_preview(gm->foundation,gm->state,nullptr,true,true);
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
         const int ty=compute_classic_carrier_halo_ticker_y(144,345,22,false,true,64);
         require(ty>=144+80,"Sprint 6 Wave B Carrier Halo ticker must sit >=80px below pitch top when Boss Banner is active");
         const auto shk=compute_classic_foundation_camera_shake(gm->foundation,false);
@@ -2397,23 +2309,13 @@ void check_sprint6_wave_b_boss_toast_spacing_whistle_and_result(
         const SDL_Color halo_bd=pixel(surface,220+shk.offset_x,py_shk+82);
         require(halo_bd.g>150,
                 "Sprint 6 Wave B expected Carrier Halo ticker top border at y=pitch_y+82");
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 6 Wave B GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave B Sprint 6 Boss toast spacing, Whistle stats & Result active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 6 Wave B shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave B Sprint 6 Boss toast spacing, Whistle stats & Result active","Sprint 6 Wave B GL33 pass fell back to software");
     }
 }
 
 void check_sprint6_wave_c_stage_select_and_rival_intro_swatches(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
     require(fs::exists(kit_dir/"boss_events.json"),"Missing showcase boss_events.json for Sprint 6 Wave C");
 
     Options wc_opts=options;
@@ -2422,8 +2324,7 @@ void check_sprint6_wave_c_stage_select_and_rival_intro_swatches(
 
     // 1. Arabic RTL Campaign 1..34 Stage Select bar renders tier badge, kit swatches & progress underline.
     {
-        auto m=std::make_unique<Match>();
-        load(*m,wc_opts);
+        auto m=load_match(wc_opts);
         m->language=ClassicLanguage::arabic;
         m->extras.set_selected_campaign_stage(13u);
         m->extras.enable_frontend_shell(ClassicLanguage::arabic);
@@ -2435,19 +2336,15 @@ void check_sprint6_wave_c_stage_select_and_rival_intro_swatches(
     }
 
     // 2. Japanese Pre-Match Rival Intro renders Home/Rival kit swatches + Rival Ace Move pill on GL 3.3 Core.
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=wc_opts;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(wc_opts)) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->language=ClassicLanguage::japanese;
         gm->extras.mutable_campaign_loop().open_pre_match_intro(
             7u,agy::DifficultyProfileId::story,std::nullopt);
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
         // Pitch x=26, y=144; intro bx=46, by=156; portrait kit swatch at y=156+117=273
         const SDL_Color kswatch_bd=pixel(surface,62,273);
         require(kswatch_bd.r>180 && kswatch_bd.g>180 && kswatch_bd.b>160,
@@ -2455,23 +2352,13 @@ void check_sprint6_wave_c_stage_select_and_rival_intro_swatches(
         const SDL_Color move_bd=pixel(surface,160,156+138);
         require(move_bd.r>180 && move_bd.g>140,
                 "Sprint 6 Wave C expected Rival Ace Move callout gold border");
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 6 Wave C GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave C Sprint 6 Stage Select & Rival Intro swatches active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 6 Wave C shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave C Sprint 6 Stage Select & Rival Intro swatches active","Sprint 6 Wave C GL33 pass fell back to software");
     }
 }
 
 void check_sprint6_wave_d_replay_scrubber_password_and_mod_pill(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
     require(fs::exists(kit_dir/"boss_events.json"),"Missing showcase boss_events.json for Sprint 6 Wave D");
 
     Options wd_opts=options;
@@ -2480,8 +2367,7 @@ void check_sprint6_wave_d_replay_scrubber_password_and_mod_pill(
 
     // 1. Arabic Frontend Active Mod pill renders cleanly without "..." truncation.
     {
-        auto fm=std::make_unique<Match>();
-        load(*fm,wd_opts);
+        auto fm=load_match(wd_opts);
         fm->language=ClassicLanguage::arabic;
         const std::wstring mod_t=compact_classic_mod_pill_label(
             classic_mod_display_title(fm->mod_manager.manifest(),fm->language));
@@ -2493,12 +2379,11 @@ void check_sprint6_wave_d_replay_scrubber_password_and_mod_pill(
     }
 
     // 2. Arabic RTL Replay Theater renders step counter pill, FX pin badge & 4 transport pills on GL 3.3 Core.
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=wd_opts;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(wd_opts)) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->language=ClassicLanguage::arabic;
         require(gm->foundation.trigger_weather_effect(StadiumWeatherKind::stadium_rain,0.85f),
                 "Sprint 6 Wave D weather trigger failed");
@@ -2514,37 +2399,24 @@ void check_sprint6_wave_d_replay_scrubber_password_and_mod_pill(
         }
         require(gm->extras.open_replay_theater(gm->state,ClassicLanguage::arabic),
                 "Sprint 6 Wave D Replay Theater open failed");
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
         // Arabic RTL pitch_x=359+shake, pitch_w=575 -> bx=373+sx, by=293+sy
         const auto fshake=compute_classic_foundation_camera_shake(gm->foundation,gm->extras.render_check_active());
         const int bx=359+14+fshake.offset_x,by=144+575*3/5-186-10+fshake.offset_y,bw=575-28;
-        require(surface_row_pair_match(surface,bx+14,by+53,[](SDL_Color c){return c.b>170 && c.g>140;}),
+        require(surface_row_pair_match(surface,bx+14,by+53,is_blue_140_110),
                 "Sprint 6 Wave D expected Arabic Replay Theater FX pin badge cyan border");
-        require(surface_row_pair_match(surface,bx+bw-14-1,by+99,[](SDL_Color c){return c.g>140 && c.b>100;}),
+        require(surface_row_pair_match(surface,bx+bw-14-1,by+99,is_cyan_140),
                 "Sprint 6 Wave D expected Arabic Replay Theater step counter badge border");
         const int tp3_x=bx+14+3*(((bw-28)-18)/4+6);
-        require(surface_row_pair_match(surface,tp3_x,by+186-29,[](SDL_Color c){return c.g>140;}),
+        require(surface_row_pair_match(surface,tp3_x,by+186-29,is_green_140),
                 "Sprint 6 Wave D expected highlighted Replay Theater transport pill border");
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 6 Wave D GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave D Sprint 6 Replay Theater scrubber & Password modal active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 6 Wave D shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave D Sprint 6 Replay Theater scrubber & Password modal active","Sprint 6 Wave D GL33 pass fell back to software");
     }
 
     // 3. Password CMJPWD01 modal renders 3 group headers + Valid Stage target badge cleanly in EN.
     {
-        auto pm=std::make_unique<Match>();
-        load(*pm,wd_opts);
-        auto [pwd,shot]=make_bridge_pack_data(*pm->content.data);
-        pm->content.data=shot;
-        pm->password_content=pwd;
+        auto pm=load_match(wd_opts);
+        pm->password_content=apply_bridge_pack_data(*pm->content.data);
         pm->campaign_continue=ClassicOriginalCampaignContinueState{};
         pm->campaign_continue.campaign.current_stage=16u;
         pm->campaign_continue.campaign_act=2u;
@@ -2567,10 +2439,7 @@ void check_sprint6_wave_d_replay_scrubber_password_and_mod_pill(
 
 void check_sprint7_wave_a_mod_browser_and_crt_shader_cycle(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
     require(fs::exists(kit_dir/"shaders"/"retro_scanlines_vignette.glsl"),
             "Missing showcase retro_scanlines_vignette.glsl for Sprint 7 Wave A");
 
@@ -2580,8 +2449,7 @@ void check_sprint7_wave_a_mod_browser_and_crt_shader_cycle(
 
     // 1. Arabic RTL Mod Browser renders Audio/Shader summary strip + 2-Shader gold pill cleanly.
     {
-        auto mm=std::make_unique<Match>();
-        load(*mm,w7a_opts);
+        auto mm=load_match(w7a_opts);
         mm->language=ClassicLanguage::arabic;
         mm->extras.mutable_mod_browser().open_preview(mm->extras,mm->mod_manager.mod_root(),mm->language);
         present_cached(renderer,960,*mm,false,{},false);
@@ -2597,23 +2465,19 @@ void check_sprint7_wave_a_mod_browser_and_crt_shader_cycle(
     }
 
     // 2. GL 3.3 Core swaps cleanly to retro_scanlines_vignette.glsl + renders understated corner Shader toast pill.
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=w7a_opts;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(w7a_opts)) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->language=ClassicLanguage::english;
         const auto cyc=cycle_classic_mod_custom_shader(gm->foundation,kit_dir,gm->language);
         require(cyc.switched && cyc.shader_name=="retro_scanlines_vignette",
                 "Sprint 7 Wave A expected Shift+F6 helper to cycle to retro_scanlines_vignette");
         gm->extras.trigger_action_toast(ClassicEventToastKind::shader_switched,cyc.toast_label);
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
         // English pitch_x=26, pitch_y=144; etoast tx=36, ty=152 (emerald border 96,214,152)
-        require(surface_row_pair_match(surface,36,152,[](SDL_Color c){return c.g>140 && c.b>100;}),
+        require(surface_row_pair_match(surface,36,152,is_cyan_140),
                 "Sprint 7 Wave A expected understated corner Shader toast emerald border");
         cache.reset();
         const auto caps=gm->foundation.backend_capabilities();
@@ -2634,50 +2498,34 @@ void check_sprint7_wave_a_mod_browser_and_crt_shader_cycle(
 
 void check_sprint7_wave_b_structured_f1_controls_card(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
     Options w7b_opts=options;
     w7b_opts.difficulty="story";
     w7b_opts.mod_pack=kit_dir;
 
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=w7b_opts;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(w7b_opts)) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
 
         // 1. Arabic RTL structured 3-section F1 Keycap Controls card on GL 3.3 Core.
         gm->language=ClassicLanguage::arabic;
         gm->extras.mutable_keybind_help().open();
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
         // Arabic RTL pitch_x=359, pitch_y=144 -> bx=375, by=154, bw=543;
         // s1_y=by+26=180; sec_y=by+165=319; sec_w=(543-24-8)/2=255 -> hud_x=375+12+255+8=650, reb_x=387
-        require(surface_row_pair_match(surface,375+20,154+26,[](SDL_Color c){return c.b>140 && c.g>110;}),
+        require(surface_row_pair_match(surface,375+20,154+26,is_blue_140_110),
                 "Sprint 7 Wave B expected Arabic F1 Field & Menu section border");
-        require(surface_row_pair_match(surface,375+12+((543-32)/2)+8+10,154+165,[](SDL_Color c){return c.g>170 && c.b>120;}),
+        require(surface_row_pair_match(surface,375+12+((543-32)/2)+8+10,154+165,is_emerald_170_110),
                 "Sprint 7 Wave B expected Arabic F1 Match HUD section emerald border");
-        require(surface_row_pair_match(surface,375+20,154+165,[](SDL_Color c){return c.r>180 && c.g>140;}),
+        require(surface_row_pair_match(surface,375+20,154+165,is_gold_180_140),
                 "Sprint 7 Wave B expected Arabic F1 Rebirth / Debug section gold border");
 
         // 2. Japanese structured 3-section F1 card renders cleanly with zero fallback.
         gm->language=ClassicLanguage::japanese;
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 7 Wave B GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave B Sprint 7 structured F1 Controls card active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 7 Wave B shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        present_gl33(renderer,*gm,cache,gl_ctx);
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave B Sprint 7 structured F1 Controls card active","Sprint 7 Wave B GL33 pass fell back to software");
     }
 }
 
@@ -2688,30 +2536,17 @@ void check_sprint7_wave_c_cutin_banner_and_keeper_dive(
 
     // Verify CLI parsing for --preview-cutin-beat special_shot.
     {
-        std::array<std::string,8> cli_args{
-            "captain-classic-sdl",pack_s,"--resume",res_s,
-            "--preview-cutin-beat","special_shot","--lang","ja"
-        };
-        std::vector<char*> argv;
-        for(auto& s:cli_args)argv.push_back(s.data());
-        const auto parsed=parse(static_cast<int>(argv.size()),argv.data());
+        const auto parsed=parse_cli_opts(options,"--preview-cutin-beat","special_shot","--lang","ja");
         require(parsed.cutin_preview==ClassicDuelCutInBeatKind::shot_windup && parsed.cutin_preview_special,
                 "Sprint 7 Wave C expected special_shot CLI preview flag");
     }
 
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-        if(!fs::exists(kit_dir/"manifest.json")) {
-            kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-        }
-
-        Options gl_opts=options;
-        gl_opts.difficulty="story";
-        gl_opts.mod_pack=kit_dir;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    const fs::path kit_dir=resolve_showcase_kit(options);
+    Gl33Session gl;
+    if(gl.open_story(options,kit_dir)) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
 
 
         // 1. Japanese Special Shot duel cut-in on GL 3.3 Core.
@@ -2719,20 +2554,17 @@ void check_sprint7_wave_c_cutin_banner_and_keeper_dive(
         gm->state.session.current.field.roster[10].stamina=740u;
         gm->state.session.current.field.roster[11].stamina=370u;
         gm->duel_cutin.set_preview_beat(ClassicDuelCutInBeatKind::shot_windup,gm->state,true);
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
 
         const auto lay_ja=compute_classic_duel_cutin_layout(26,144,575,345,false,true,false);
         require(surface_row_pair_match(surface,lay_ja.special_badge.x+2,lay_ja.special_badge.y+4,
-                               [](SDL_Color c){return c.r>200 && c.g>160 && c.b<140;}),
+                               is_gold_200_160_b140),
                 "Sprint 7 Wave C expected Special Shot leading gold accent in JA");
         require(surface_row_pair_match(surface,lay_ja.outcome_pill.x+2,lay_ja.outcome_pill.y+4,
-                               [](SDL_Color c){return c.r>200 && c.g>130;}),
+                               is_warm_200_130),
                 "Sprint 7 Wave C expected Special Shot outcome pill accent in JA");
         require(surface_row_pair_match(surface,lay_ja.stamina_strip.x+4,lay_ja.stamina_strip.bottom()-3,
-                               [](SDL_Color c){return c.g>150 && c.b>90;}),
+                               is_mint_150_90),
                 "Sprint 7 Wave C expected stamina comparison split bar in JA");
 
         // 2. Arabic RTL Keeper Dive card + goalpost/net framing on GL 3.3 Core.
@@ -2743,60 +2575,42 @@ void check_sprint7_wave_c_cutin_banner_and_keeper_dive(
         gm->state.session.area_contact=AreaContactContext{};
         gm->state.session.area_contact->defender_power=180u;
         gm->duel_cutin.set_preview_beat(ClassicDuelCutInBeatKind::keeper_duel,gm->state,false);
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
 
         const auto lay_ar=compute_classic_duel_cutin_layout(359,144,575,345,true,false,false);
         require(surface_row_pair_match(surface,lay_ar.card.x+6,lay_ar.left_portrait.y+8,
-                               [](SDL_Color c){return c.r>200 && c.g>200 && c.b>200;}),
+                               is_white_200),
                 "Sprint 7 Wave C expected Arabic RTL keeper goalpost upright along left goal frame");
         require(surface_row_pair_match(surface,lay_ar.outcome_pill.right()-3,lay_ar.outcome_pill.y+4,
-                               [](SDL_Color c){return c.r>180 && c.g>150;}),
+                               is_amber_180_150),
                 "Sprint 7 Wave C expected Arabic RTL keeper dive outcome pill accent");
         require(surface_row_pair_match(surface,lay_ar.stamina_strip.x+4,lay_ar.stamina_strip.bottom()-3,
-                               [](SDL_Color c){return c.g>150 && c.b>90;}),
+                               is_mint_150_90),
                 "Sprint 7 Wave C expected Arabic RTL stamina comparison strip");
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 7 Wave C GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave C Sprint 7 Special Shot banner and Keeper Dive telemetry active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 7 Wave C shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave C Sprint 7 Special Shot banner and Keeper Dive telemetry active","Sprint 7 Wave C GL33 pass fell back to software");
     }
 }
 
 void check_sprint7_wave_d_pk_shootout_and_goal_celebration(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-        if(!fs::exists(kit_dir/"manifest.json")) {
-            kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-        }
-        Options gl_opts=options;
-        gl_opts.difficulty="story";
-        gl_opts.mod_pack=kit_dir;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    const fs::path kit_dir=resolve_showcase_kit(options);
+    Gl33Session gl;
+    if(gl.open_story(options,kit_dir)) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
 
 
         // 1. Arabic RTL Penalty Shootout PK card on GL 3.3 Core.
         gm->language=ClassicLanguage::arabic;
         gm->extras.set_preview_pk_shootout(true);
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
 
         // Arabic pitch_x=359, pitch_y=144, pitch_w=575, pitch_h=345 -> bx=367, by=150, bw=559.
         const int bx=359+8,by=144+6;
         // mode_chip at rnd_x + rnd_w + 5 = bx + 10 + 120 + 5 = bx + 135; emerald bg {20,76,58} + gold border.
-        require(surface_row_pair_match(surface,bx+136,by+4,[](SDL_Color c){return c.r>180 && c.g>140;}),
+        require(surface_row_pair_match(surface,bx+136,by+4,is_gold_180_140),
                 "Sprint 7 Wave D expected PK5 mode chip gold border in AR");
         // PK scored O-ring mint dot + active pending gold pip outline in pip bar (pk_y=by+28).
         require(any_pixel_color(surface,bx+16,by+28,bx+540,by+58,SDL_Color{190,255,212,255}),
@@ -2806,23 +2620,14 @@ void check_sprint7_wave_d_pk_shootout_and_goal_celebration(
         gm->extras.set_preview_pk_shootout(false);
         gm->language=ClassicLanguage::japanese;
         gm->duel_cutin.set_preview_beat(ClassicDuelCutInBeatKind::goal_celebration,gm->state,false);
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
 
         const auto lay_ja=compute_classic_duel_cutin_layout(26,144,575,345,false,false,false);
         require(surface_row_pair_match(surface,lay_ja.outcome_pill.x+2,lay_ja.outcome_pill.y+4,
-                               [](SDL_Color c){return c.r>200 && c.g>160;}),
+                               is_gold_200_160),
                 "Sprint 7 Wave D expected Goal celebration outcome pill accent in JA");
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 7 Wave D GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave D Sprint 7 PK Shootout cards and Goal celebration active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 7 Wave D shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave D Sprint 7 PK Shootout cards and Goal celebration active","Sprint 7 Wave D GL33 pass fell back to software");
     }
 }
 
@@ -2830,31 +2635,17 @@ void check_sprint8_wave_a_action_menu_and_special_picker(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
     // 1. CLI parsing check for --preview-special-picker.
     {
-        const std::string pack_s=options.pack.u8string();
-        const std::string res_s=options.resume->u8string();
-        std::array<std::string,7> cli_args{
-            "captain-classic-sdl",pack_s,"--resume",res_s,
-            "--preview-special-picker","--lang","ja"
-        };
-        std::vector<char*> argv;
-        for(auto& s:cli_args)argv.push_back(s.data());
-        const auto parsed=parse(static_cast<int>(argv.size()),argv.data());
+        const auto parsed=parse_cli_opts(options,"--preview-special-picker","--lang","ja");
         require(parsed.special_picker_preview && parsed.language==ClassicLanguage::japanese,
                 "Sprint 8 Wave A expected --preview-special-picker CLI parse");
     }
 
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-        if(!fs::exists(kit_dir/"manifest.json")) {
-            kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-        }
-        Options gl_opts=options;
-        gl_opts.difficulty="story";
-        gl_opts.mod_pack=kit_dir;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    const fs::path kit_dir=resolve_showcase_kit(options);
+    Gl33Session gl;
+    if(gl.open_story(options,kit_dir)) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
 
 
         // 2. Arabic RTL Field Action Menu (pitch action card + left sidebar action pills).
@@ -2862,40 +2653,28 @@ void check_sprint8_wave_a_action_menu_and_special_picker(
         for(auto& p:gm->state.session.current.field.roster)p.stamina=740u;
         gm->extras.set_preview_action_menu(true);
         gm->preview_special_picker=false;
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
 
         // Arabic RTL sidebar sits at side=26, sidebar_width=315; context pill at y=186, action pills start y=216.
-        require(surface_row_pair_match(surface,26+315-3,216+2+4*30,[](SDL_Color c){return c.r>200 && c.g>160;}),
+        require(surface_row_pair_match(surface,26+315-3,216+2+4*30,is_gold_200_160),
                 "Sprint 8 Wave A expected Arabic RTL active border accent on right edge of selected Special pill");
         // Pitch Action Menu card: bx=359+8=367, bw=559, acc_x=bx+bw-15=911 (3px wide -> 912 center).
-        require(surface_row_pair_match(surface,359+8+559-14,144+6+137+4*25+4,[](SDL_Color c){return c.r>200 && c.g>160;}),
+        require(surface_row_pair_match(surface,359+8+559-14,144+6+137+4*25+4,is_gold_200_160),
                 "Sprint 8 Wave A expected Arabic RTL active border accent on pitch Action Menu Special row");
 
         // 3. Japanese Special Move Picker sidebar (right sidebar at side=619).
         gm->extras.set_preview_action_menu(false);
         gm->preview_special_picker=true;
         gm->language=ClassicLanguage::japanese;
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
 
         // Japanese LTR sidebar sits at side=619, row 1 (Drive Shot selected) at y=216+30=246.
-        require(surface_row_pair_match(surface,619+2,246+4,[](SDL_Color c){return c.r>200 && c.g>160;}),
+        require(surface_row_pair_match(surface,619+2,246+4,is_gold_200_160),
                 "Sprint 8 Wave A expected Japanese LTR gold leading accent on selected Special Move pill");
-        require(surface_row_pair_match(surface,619+315-20,246+12,[](SDL_Color c){return c.g>50 || c.r>80;}),
+        require(surface_row_pair_match(surface,619+315-20,246+12,is_green_50_red_80),
                 "Sprint 8 Wave A expected bordered Guts cost pill in Japanese Special Move picker");
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 8 Wave A GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave A Sprint 8 Action Menu and Special Move sidebar active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 8 Wave A shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave A Sprint 8 Action Menu and Special Move sidebar active","Sprint 8 Wave A GL33 pass fell back to software");
     }
 }
 
@@ -2903,46 +2682,29 @@ void check_sprint8_wave_b_set_piece_and_boundary_restart(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
     // 1. CLI parsing check for --preview-restart.
     {
-        const std::string pack_s=options.pack.u8string();
-        const std::string res_s=options.resume->u8string();
-        std::array<std::string,8> cli_args{
-            "captain-classic-sdl",pack_s,"--resume",res_s,
-            "--preview-restart","corner","--lang","ar"
-        };
-        std::vector<char*> argv;
-        for(auto& s:cli_args)argv.push_back(s.data());
-        const auto parsed=parse(static_cast<int>(argv.size()),argv.data());
+        const auto parsed=parse_cli_opts(options,"--preview-restart","corner","--lang","ar");
         require(parsed.restart_preview==ClassicSetPieceSelectorKind::corner_kick &&
                 parsed.language==ClassicLanguage::arabic,
                 "Sprint 8 Wave B expected --preview-restart corner CLI parse");
     }
 
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-        if(!fs::exists(kit_dir/"manifest.json")) {
-            kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-        }
-        Options gl_opts=options;
-        gl_opts.difficulty="story";
-        gl_opts.mod_pack=kit_dir;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    const fs::path kit_dir=resolve_showcase_kit(options);
+    Gl33Session gl;
+    if(gl.open_story(options,kit_dir)) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
 
 
         // 2. Arabic RTL Corner Set-Piece banner + directional arc + sidebar strategy card.
         gm->language=ClassicLanguage::arabic;
         gm->preview_restart_kind=ClassicSetPieceSelectorKind::corner_kick;
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
 
         // Arabic pitch bx=359+20=379, by=144+8=152; emerald border {96,214,152} & sidebar card at side=26, y=186.
-        require(surface_row_pair_match(surface,359+20+10,144+8,[](SDL_Color c){return c.g>170 && c.b>110;}),
+        require(surface_row_pair_match(surface,359+20+10,144+8,is_emerald_170_110),
                 "Sprint 8 Wave B expected Arabic Corner Set-Piece banner emerald border");
-        require(surface_row_pair_match(surface,26+4,216,[](SDL_Color c){return c.r>200 && c.g>160;}),
+        require(surface_row_pair_match(surface,26+4,216,is_gold_200_160),
                 "Sprint 8 Wave B expected Arabic sidebar Set-Piece strategy gold border");
         // Pitch target arc / target ring cyan on pitch (shader-adjusted scan).
         bool found_cyan_ring=false;
@@ -2961,37 +2723,24 @@ void check_sprint8_wave_b_set_piece_and_boundary_restart(
         // 3. Japanese Kickoff Set-Piece selector on GL 3.3 Core.
         gm->language=ClassicLanguage::japanese;
         gm->preview_restart_kind=ClassicSetPieceSelectorKind::kickoff;
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
 
-        require(surface_row_pair_match(surface,26+20+10,144+8,[](SDL_Color c){return c.g>170 && c.b>110;}),
+        require(surface_row_pair_match(surface,26+20+10,144+8,is_emerald_170_110),
                 "Sprint 8 Wave B expected Japanese Kickoff Set-Piece banner emerald border");
-        require(surface_row_pair_match(surface,619+4,216,[](SDL_Color c){return c.r>200 && c.g>160;}),
+        require(surface_row_pair_match(surface,619+4,216,is_gold_200_160),
                 "Sprint 8 Wave B expected Japanese sidebar Kickoff strategy gold border");
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 8 Wave B GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave B Sprint 8 Set-Piece and Boundary Restart HUD active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 8 Wave B shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave B Sprint 8 Set-Piece and Boundary Restart HUD active","Sprint 8 Wave B GL33 pass fell back to software");
     }
 }
 
 void check_sprint8_wave_c_pause_menu_overlay(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
 
     // 1. Original unflagged --render-check must NEVER draw the structured Pause card modal.
     {
-        auto m=std::make_unique<Match>();
-        load(*m,options);
+        auto m=load_match(options);
         m->extras.set_render_check_active(true);
         m->extras.set_focus_loss_paused(false);
         m->preview_pause_menu=false;
@@ -3006,8 +2755,7 @@ void check_sprint8_wave_c_pause_menu_overlay(
         Options pm_opts=options;
         pm_opts.difficulty="story";
         if(fs::exists(kit_dir/"manifest.json"))pm_opts.mod_pack=kit_dir;
-        auto m=std::make_unique<Match>();
-        load(*m,pm_opts);
+        auto m=load_match(pm_opts);
         m->extras.set_render_check_active(true);
         m->preview_pause_menu=true;
         m->language=ClassicLanguage::english;
@@ -3029,31 +2777,23 @@ void check_sprint8_wave_c_pause_menu_overlay(
     }
 
     // 3. Live OpenGL 3.3 Core showcase verification across EN, AR(RTL), JA.
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=options;
-        gl_opts.difficulty="story";
-        if(fs::exists(kit_dir/"manifest.json"))gl_opts.mod_pack=kit_dir;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open_story(options,kit_dir)) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->extras.set_render_check_active(true);
         gm->preview_pause_menu=true;
-        ClassicSdlRenderCache cache{};
 
         gm->language=ClassicLanguage::english;
         gm->pause_menu_cursor=1u;
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,true,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx,960,true);
         require(surface_horiz_run_match(surface,80,12,170,is_gold_border),
                 "Sprint 8 Wave C GL33 EN Pause modal missing outer gold border");
 
         gm->language=ClassicLanguage::arabic;
         gm->pause_menu_cursor=0u;
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,true,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx,960,true);
         const SDL_Color gl_rtl_strip=pixel(surface,887,264);
         require(gl_rtl_strip.r>230 && gl_rtl_strip.g>180 && gl_rtl_strip.b<110,
                 "Sprint 8 Wave C GL33 AR(RTL) Pause modal missing RTL gold accent strip");
@@ -3061,37 +2801,24 @@ void check_sprint8_wave_c_pause_menu_overlay(
         gm->language=ClassicLanguage::japanese;
         gm->pause_menu_cursor=3u;
         gm->audio_mixer.set_muted(true);
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,true,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx,960,true);
         require(surface_horiz_run_match(surface,80,12,170,is_gold_border),
                 "Sprint 8 Wave C GL33 JA Pause modal missing outer gold border");
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 8 Wave C GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave C Sprint 8 Match Pause Menu Overlay & Summary Strip active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 8 Wave C shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave C Sprint 8 Match Pause Menu Overlay & Summary Strip active","Sprint 8 Wave C GL33 pass fell back to software");
     }
 }
 
 void check_sprint8_wave_d_story_intermission_and_campaign_transition(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
 
     // 1. Story Intermission AR(RTL) + JA checks in software renderer.
     {
         Options wd_opts=options;
         wd_opts.difficulty="story";
         if(fs::exists(kit_dir/"manifest.json"))wd_opts.mod_pack=kit_dir;
-        auto m=std::make_unique<Match>();
-        load(*m,wd_opts);
+        auto m=load_match(wd_opts);
         m->extras.set_render_check_active(true);
         m->extras.set_preview_story_cutscene(true);
 
@@ -3125,22 +2852,16 @@ void check_sprint8_wave_d_story_intermission_and_campaign_transition(
     }
 
     // 2. Live OpenGL 3.3 Core verification across AR(RTL) Story Intermission & JA Campaign Transition.
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=options;
-        gl_opts.difficulty="story";
-        if(fs::exists(kit_dir/"manifest.json"))gl_opts.mod_pack=kit_dir;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open_story(options,kit_dir)) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->extras.set_render_check_active(true);
-        ClassicSdlRenderCache cache{};
 
         gm->language=ClassicLanguage::arabic;
         gm->extras.set_preview_story_cutscene(true);
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
         require(surface_horiz_run_match(surface,400,14,150,is_gold_border),
                 "Sprint 8 Wave D GL33 AR(RTL) Story Intermission missing top vignette gold border");
 
@@ -3148,39 +2869,26 @@ void check_sprint8_wave_d_story_intermission_and_campaign_transition(
         gm->language=ClassicLanguage::japanese;
         gm->extras.mutable_campaign_loop().open_pre_match_intro(
             7u,agy::DifficultyProfileId::story,std::nullopt);
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
         // Pitch.x=26 -> bx=46, by=156, act_y=446; JA Kick Off at col=0 (leftmost)
         const SDL_Color ja_kick_strip=pixel(surface,46+14+2,456);
         require(ja_kick_strip.r>230 && ja_kick_strip.g>180 && ja_kick_strip.b<110,
                 "Sprint 8 Wave D GL33 JA Campaign Intro Kick Off pill missing left gold strip");
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 8 Wave D GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave D Sprint 8 Story Intermission & Campaign Transition cards active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 8 Wave D shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave D Sprint 8 Story Intermission & Campaign Transition cards active","Sprint 8 Wave D GL33 pass fell back to software");
     }
 }
 
 void check_sprint9_wave_a_tactics_subs_and_formation(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
 
     // 1. Software Subs & Tactics drawers: swap strip, RTL 3px gold bar, structured 4-pill footer, zero radar bleed.
     {
         Options s9_opts=options;
         s9_opts.difficulty="story";
         if(fs::exists(kit_dir/"manifest.json"))s9_opts.mod_pack=kit_dir;
-        auto m=std::make_unique<Match>();
-        load(*m,s9_opts);
+        auto m=load_match(s9_opts);
         m->extras.set_render_check_active(true);
 
         // Subs AR(RTL): pitch.x=359 -> bx=369, bw=555, by=152, bh=329 -> act_y=456
@@ -3221,22 +2929,16 @@ void check_sprint9_wave_a_tactics_subs_and_formation(
     }
 
     // 2. Live OpenGL 3.3 Core showcase verification across Subs AR(RTL) & Tactics EN(LTR).
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=options;
-        gl_opts.difficulty="story";
-        if(fs::exists(kit_dir/"manifest.json"))gl_opts.mod_pack=kit_dir;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open_story(options,kit_dir)) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->extras.set_render_check_active(true);
-        ClassicSdlRenderCache cache{};
 
         gm->language=ClassicLanguage::arabic;
         gm->extras.set_preview_subs(true);
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
         const int rtl_act_w=(555-24-18)/4;
         const int rtl_apply_x=369+12+3*(rtl_act_w+6);
         const SDL_Color gl_subs_strip=pixel(surface,rtl_apply_x+rtl_act_w-3,466);
@@ -3246,21 +2948,12 @@ void check_sprint9_wave_a_tactics_subs_and_formation(
         gm->extras.set_preview_subs(false);
         gm->extras.set_preview_tactics(true);
         gm->language=ClassicLanguage::english;
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
         const SDL_Color gl_tac_strip=pixel(surface,36+12+2,466);
         require(gl_tac_strip.r>230 && gl_tac_strip.g>180 && gl_tac_strip.b<110,
                 "Sprint 9 Wave A GL33 EN Tactics drawer missing left gold Apply bar");
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 9 Wave A GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave A Sprint 9 Tactics Formation & Sub Bench drawers active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 9 Wave A shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave A Sprint 9 Tactics Formation & Sub Bench drawers active","Sprint 9 Wave A GL33 pass fell back to software");
     }
 }
 
@@ -3268,20 +2961,14 @@ void check_sprint9_wave_b_result_xp_and_campaign_advance(SDL_Renderer* renderer,
     constexpr SDL_Color radar_bg{12,36,28,255};
 
     // 1. CLI --preview-result-xp flag initializes result_pending + CMJPWD01 state deterministically.
-    const std::string pack_utf8=options.pack.u8string();
-    const std::string res_utf8=options.resume ? options.resume->u8string() : std::string{};
-    const char* argv_res[]={"captain-classic-sdl",pack_utf8.c_str(),"--resume",res_utf8.c_str(),"--preview-result-xp"};
-    const auto res_opt=parse(5,const_cast<char**>(argv_res));
+    const auto res_opt=parse_cli_opts(options,"--preview-result-xp");
     require(res_opt.result_xp_preview,"--preview-result-xp option did not parse");
-    auto match=std::make_unique<Match>();
-    load(*match,res_opt);
+    auto match=load_match(res_opt);
     require(match->preview_result_xp && match->state.session.phase==FieldSessionPhase::match_result_pending &&
             match->flow.stage==ClassicMatchFlowStage::finished,
             "Sprint 9 Wave B --preview-result-xp did not populate match_result_pending");
     {
-        auto pwd_and_shot=make_bridge_pack_data(*match->content.data);
-        match->content.data=pwd_and_shot.second;
-        match->password_content=pwd_and_shot.first;
+        match->password_content=apply_bridge_pack_data(*match->content.data);
         match->state.session.phase=FieldSessionPhase::ordinary_human_pass_target;
         sync_classic_match_flow(match->state,match->flow);
         match->extras.mutable_campaign_loop().observe_match_state(
@@ -3325,42 +3012,28 @@ void check_sprint9_wave_b_result_xp_and_campaign_advance(SDL_Renderer* renderer,
             "Sprint 9 Wave B AR XP Level-Up overlay did not render gold chrome");
 
     // 4. Native OpenGL 3.3 Core showcase pass.
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=res_opt;
+    Options gl_opts=res_opt;
         gl_opts.difficulty="story";
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(std::move(gl_opts))) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->extras.set_render_check_active(true);
-        ClassicSdlRenderCache cache{};
         gm->language=ClassicLanguage::japanese;
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
         require(any_pixel_color(surface,54,455,57,525,gold),
                 "Sprint 9 Wave B GL33 JA Result overlay missing left gold active edge strip");
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 9 Wave B GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave B Sprint 9 Post-Match Result & XP Level-Up overlay active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 9 Wave B shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave B Sprint 9 Post-Match Result & XP Level-Up overlay active","Sprint 9 Wave B GL33 pass fell back to software");
     }
 }
 
 void check_sprint9_wave_c_title_mode_selector_gl33(SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
     // 1. Classic Original EN(LTR): left mode card active + left primary [Enter] Start footer strip.
-    const std::string pack_utf8=options.pack.u8string();
-    const std::string res_utf8=options.resume ? options.resume->u8string() : std::string{};
-    const char* argv_fe[]={"captain-classic-sdl",pack_utf8.c_str(),"--resume",res_utf8.c_str(),"--preview-frontend"};
-    const auto fe_opt=parse(5,const_cast<char**>(argv_fe));
+    const auto fe_opt=parse_cli_opts(options,"--preview-frontend");
     require(fe_opt.frontend_preview,"--preview-frontend option did not parse");
-    auto match=std::make_unique<Match>();
-    load(*match,fe_opt);
+    auto match=load_match(fe_opt);
     require(match->extras.frontend_active(),"Sprint 9 Wave C --preview-frontend did not activate frontend");
 
     match->language=ClassicLanguage::english;
@@ -3381,8 +3054,7 @@ void check_sprint9_wave_c_title_mode_selector_gl33(SDL_Renderer* renderer,SDL_Su
     Options reb_opt=fe_opt;
     reb_opt.difficulty="story";
     if(fs::exists(kit_dir/"manifest.json"))reb_opt.mod_pack=kit_dir;
-    auto rmatch=std::make_unique<Match>();
-    load(*rmatch,reb_opt);
+    auto rmatch=load_match(reb_opt);
     rmatch->language=ClassicLanguage::arabic;
     present_cached(renderer,960,*rmatch,false,{},false);
     // AR RTL: pitch.x=359, bx=367, bw=559, inner_x=377, inner_w=539 -> inner_right=916.
@@ -3394,32 +3066,21 @@ void check_sprint9_wave_c_title_mode_selector_gl33(SDL_Renderer* renderer,SDL_Su
             "Sprint 9 Wave C AR Title footer missing right-mirrored gold Start bar");
 
     // 3. Live OpenGL 3.3 Core Title/Mode Selector verification.
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=reb_opt;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(reb_opt)) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->extras.set_render_check_active(true);
-        ClassicSdlRenderCache cache{};
         gm->language=ClassicLanguage::english;
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
         // EN LTR Rebirth mode is right card (mode_cards[1]): mx = 44 + 265 + 8 = 317 -> left gold bar at 317..320.
         require(any_pixel_color(surface,317,174,321,216,gold),
                 "Sprint 9 Wave C GL33 EN Rebirth mode card missing left gold active edge strip");
         require(any_pixel_color(surface,44,458,47,482,gold),
                 "Sprint 9 Wave C GL33 EN Title footer missing left gold Start bar");
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 9 Wave C GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave C Sprint 9 Title/Mode Selector & Difficulty cards active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 9 Wave C shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave C Sprint 9 Title/Mode Selector & Difficulty cards active","Sprint 9 Wave C GL33 pass fell back to software");
     }
 }
 
@@ -3436,8 +3097,7 @@ void check_sprint9_wave_d_replay_and_save_browser_gl33(SDL_Renderer* renderer,SD
 
     // 1. AR(RTL) Replay Theater: right dock 3px gold accent, mirrored Pause pill, zero radar bleed.
     {
-        auto m=std::make_unique<Match>();
-        load(*m,wd_opts);
+        auto m=load_match(wd_opts);
         m->language=ClassicLanguage::arabic;
         require(m->extras.open_replay_theater(m->state,ClassicLanguage::arabic),
                 "Sprint 9 Wave D Replay Theater open failed");
@@ -3451,8 +3111,7 @@ void check_sprint9_wave_d_replay_and_save_browser_gl33(SDL_Renderer* renderer,SD
 
     // 2. AR(RTL) Save Browser: right-mirrored gold active strip on slot 0 + right primary Load footer pill.
     {
-        auto m=std::make_unique<Match>();
-        load(*m,wd_opts);
+        auto m=load_match(wd_opts);
         m->language=ClassicLanguage::arabic;
         m->extras.mutable_save_browser().open_preview(m->extras,m->identity,ClassicLanguage::arabic);
         present_cached(renderer,960,*m,false,{},false);
@@ -3466,33 +3125,22 @@ void check_sprint9_wave_d_replay_and_save_browser_gl33(SDL_Renderer* renderer,SD
     }
 
     // 3. Live OpenGL 3.3 Core JA Save Browser verification.
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=wd_opts;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(wd_opts)) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->extras.set_render_check_active(true);
         gm->language=ClassicLanguage::japanese;
         gm->extras.mutable_save_browser().open_preview(gm->extras,gm->identity,ClassicLanguage::japanese);
         gm->extras.mutable_save_browser().set_action(ClassicSaveBrowserAction::load);
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
         require(any_pixel_color(surface,56,180,59,220,gold),
                 "Sprint 9 Wave D GL33 JA Save Browser slot 0 missing left gold active edge strip");
         require(any_pixel_color(surface,56,450,59,480,gold),
                 "Sprint 9 Wave D GL33 JA Save Browser missing left primary Load gold strip");
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 9 Wave D GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave D Sprint 9 Replay Theater & Save/Password Browser polish active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 9 Wave D shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave D Sprint 9 Replay Theater & Save/Password Browser polish active","Sprint 9 Wave D GL33 pass fell back to software");
     }
 }
 
@@ -3509,8 +3157,7 @@ void check_sprint10_wave_a_live_hud_carrier_and_toasts_gl33(SDL_Renderer* render
 
     // 1. EN(LTR): Top-left Weather/Shader toast + bottom-left Carrier Stamina Pill + left scoreboard gold strip.
     {
-        auto m=std::make_unique<Match>();
-        load(*m,wa_opts);
+        auto m=load_match(wa_opts);
         m->language=ClassicLanguage::english;
         m->state.session.current.field.ball_owner=10u;
         m->state.session.current.field.roster[10]={1u,7u,720u};
@@ -3533,8 +3180,7 @@ void check_sprint10_wave_a_live_hud_carrier_and_toasts_gl33(SDL_Renderer* render
         Options ar_opts=wa_opts;
         ar_opts.weather_preview=StadiumWeatherKind::golden_overdrive;
         ar_opts.low_guts_preview=true;
-        auto m=std::make_unique<Match>();
-        load(*m,ar_opts);
+        auto m=load_match(ar_opts);
         m->language=ClassicLanguage::arabic;
         m->state.session.current.field.ball_owner=10u;
         m->state.session.current.field.roster[10]={1u,7u,55u};
@@ -3551,42 +3197,28 @@ void check_sprint10_wave_a_live_hud_carrier_and_toasts_gl33(SDL_Renderer* render
     }
 
     // 3. Live OpenGL 3.3 Core JA Showcase Live HUD pass.
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=wa_opts;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(wa_opts)) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->extras.set_render_check_active(true);
         gm->language=ClassicLanguage::japanese;
         gm->state.session.current.field.ball_owner=10u;
         gm->state.session.current.field.roster[10]={1u,7u,810u};
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
         require(any_pixel_color(surface,34,445,38,482,gold),
                 "Sprint 10 Wave A GL33 JA Carrier Pill missing left gold strip");
         require(any_pixel_color(surface,36,152,40,188,SDL_Color{96,214,255,255}),
                 "Sprint 10 Wave A GL33 JA Weather Toast missing left cyan strip");
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 10 Wave A GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave A Sprint 10 Live Carrier Guts pill & Weather/Shader toast active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 10 Wave A shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave A Sprint 10 Live Carrier Guts pill & Weather/Shader toast active","Sprint 10 Wave A GL33 pass fell back to software");
     }
 }
 
 void check_sprint10_wave_b_duel_clash_and_keeper_gl33(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
     Options wb_opts=options;
     wb_opts.difficulty="story";
     wb_opts.mod_pack=kit_dir;
@@ -3595,8 +3227,7 @@ void check_sprint10_wave_b_duel_clash_and_keeper_gl33(
     {
         Options ar_opts=wb_opts;
         ar_opts.duel_preview=true;
-        auto m=std::make_unique<Match>();
-        load(*m,ar_opts);
+        auto m=load_match(ar_opts);
         m->language=ClassicLanguage::arabic;
         m->state.session.current.field.ball_owner=10u;
         m->state.session.action=ActionContext{};
@@ -3615,12 +3246,11 @@ void check_sprint10_wave_b_duel_clash_and_keeper_gl33(
     }
 
     // 2. Live OpenGL 3.3 Core Showcase EN Special Move Clash / Keeper Reaction card.
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=wb_opts;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(wb_opts)) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->extras.set_render_check_active(true);
         gm->language=ClassicLanguage::english;
         gm->state.session.current.field.ball_owner=10u;
@@ -3632,10 +3262,7 @@ void check_sprint10_wave_b_duel_clash_and_keeper_gl33(
         gm->state.session.area_contact->defender_power=195u;
         gm->duel_cutin.set_preview_beat(ClassicDuelCutInBeatKind::keeper_duel,gm->state,true);
 
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
 
         const auto lay_en=compute_classic_duel_cutin_layout(26,144,575,345,false,true,false);
         // Left 3px active edge strip at lay_en.card.x + 1..3.
@@ -3649,23 +3276,13 @@ void check_sprint10_wave_b_duel_clash_and_keeper_gl33(
                                 lay_en.left_portrait.right(),lay_en.left_portrait.bottom()+36,gold),
                 "Sprint 10 Wave B GL33 EN Cut-In missing attacker move power pill");
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 10 Wave B GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave B Sprint 10 Duel Clash & Keeper Reaction overlays active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 10 Wave B shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave B Sprint 10 Duel Clash & Keeper Reaction overlays active","Sprint 10 Wave B GL33 pass fell back to software");
     }
 }
 
 void check_sprint10_wave_c_widescreen_and_portrait_hygiene_gl33(
     SDL_Renderer* /*renderer43*/,SDL_Surface* /*surface43*/,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
     SdlPtr<SDL_Surface,SDL_FreeSurface> wide_surf(
         SDL_CreateRGBSurfaceWithFormat(0,1280,height,32,SDL_PIXELFORMAT_ARGB8888),SDL_FreeSurface);
     require(static_cast<bool>(wide_surf),SDL_GetError());
@@ -3680,8 +3297,7 @@ void check_sprint10_wave_c_widescreen_and_portrait_hygiene_gl33(
 
     // 1. AR(RTL) 16:9 Widescreen Layout: symmetrical 363px left sidebar + 840x504 right pitch + right 3px accent strips.
     {
-        auto m=std::make_unique<Match>();
-        load(*m,wc_opts);
+        auto m=load_match(wc_opts);
         m->language=ClassicLanguage::arabic;
         present(wide_ren.get(),1280,*m,false,{},false);
         const auto ar_geo=compute_classic_widescreen_stage_geometry(1280,true,true);
@@ -3697,17 +3313,15 @@ void check_sprint10_wave_c_widescreen_and_portrait_hygiene_gl33(
     }
 
     // 2. Live OpenGL 3.3 Core 16:9 EN Showcase + opaque Cut-In portrait backing mat hygiene.
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=wc_opts;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(wc_opts)) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->extras.set_render_check_active(true);
         gm->language=ClassicLanguage::english;
         gm->duel_cutin.set_preview_beat(ClassicDuelCutInBeatKind::keeper_duel,gm->state,true);
 
-        ClassicSdlRenderCache cache{};
         gm->foundation.begin_frame();
         present(wide_ren.get(),1280,*gm,false,{},false,cache,&gl_ctx);
         gm->foundation.end_frame(60.0);
@@ -3727,31 +3341,20 @@ void check_sprint10_wave_c_widescreen_and_portrait_hygiene_gl33(
         require(corner.r<60 && corner.g<60 && corner.b<60,
                 "Sprint 10 Wave C expected opaque dark portrait backing mat corner without white sliver");
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 10 Wave C GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave C Sprint 10 16:9 Widescreen & Cut-In portrait framing active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 10 Wave C shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave C Sprint 10 16:9 Widescreen & Cut-In portrait framing active","Sprint 10 Wave C GL33 pass fell back to software");
     }
 }
 
 void check_sprint10_wave_d_settings_and_controls_gl33(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
     Options wd_opts=options;
     wd_opts.difficulty="story";
     wd_opts.mod_pack=kit_dir;
 
     // 1. AR(RTL) Audio/Settings Modal: right 3px gold edge strip, shader/difficulty row, RTL footer action pills.
     {
-        auto m=std::make_unique<Match>();
-        load(*m,wd_opts);
+        auto m=load_match(wd_opts);
         m->language=ClassicLanguage::arabic;
         m->audio_mixer.set_bgm_volume(0.80f);
         m->audio_mixer.set_sfx_volume(0.65f);
@@ -3769,20 +3372,16 @@ void check_sprint10_wave_d_settings_and_controls_gl33(
     }
 
     // 2. Live OpenGL 3.3 Core Showcase JA F1 Quick-Controls Cheat-Sheet overlay.
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=wd_opts;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(wd_opts)) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->extras.set_render_check_active(true);
         gm->language=ClassicLanguage::japanese;
         gm->extras.mutable_keybind_help().open();
 
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
 
         // JA pitch x=26, y=144, w=575, h=345 -> bx=42, by=154, bw=543, bh=325 -> left 3px gold edge strip x=43..45.
         require(any_pixel_color(surface,42,160,47,470,gold),
@@ -3791,33 +3390,20 @@ void check_sprint10_wave_d_settings_and_controls_gl33(
         require(any_pixel_color(surface,54,457,175,475,SDL_Color{22,74,56,255}),
                 "Sprint 10 Wave D GL33 JA F1 Controls missing Rebind footer pill");
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 10 Wave D GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave D Sprint 10 Settings & F1 Controls Cheat-Sheet active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 10 Wave D shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave D Sprint 10 Settings & F1 Controls Cheat-Sheet active","Sprint 10 Wave D GL33 pass fell back to software");
     }
 }
 
 void check_sprint11_wave_a_campaign_bracket_and_radar_gl33(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
-    const char* argv_b[]={
-        "captain-classic-sdl",
+    const fs::path kit_dir=resolve_showcase_kit(options);
+    const Options parsed=parse_cli_raw("captain-classic-sdl",
         "pack",
         "--resume", "save",
         "--preview-campaign-bracket",
         "--frontend-stage","15",
         "--difficulty","story",
-        "--lang","ar"
-    };
-    const Options parsed=parse(static_cast<int>(std::size(argv_b)),const_cast<char**>(argv_b));
+        "--lang","ar");
     require(parsed.campaign_bracket_preview && parsed.frontend_stage==15u &&
             parsed.language==ClassicLanguage::arabic,
             "Sprint 11 Wave A failed to parse --preview-campaign-bracket");
@@ -3830,8 +3416,7 @@ void check_sprint11_wave_a_campaign_bracket_and_radar_gl33(
 
     // 1. AR(RTL) Campaign Tournament Bracket & Stage Preview: right 3px gold strip, 5 cups, stage pips, footer pills.
     {
-        auto m=std::make_unique<Match>();
-        load(*m,w_opts);
+        auto m=load_match(w_opts);
         m->language=ClassicLanguage::arabic;
         present_cached(renderer,960,*m,false,{},false);
         // AR pitch x=359, y=144, w=575, h=345 -> bx=367, by=148, bw=559, bh=337 -> right 3px gold strip x=922..924.
@@ -3854,8 +3439,7 @@ void check_sprint11_wave_a_campaign_bracket_and_radar_gl33(
         r_opts.difficulty="story";
         r_opts.mod_pack=kit_dir;
         r_opts.language=ClassicLanguage::english;
-        auto m=std::make_unique<Match>();
-        load(*m,r_opts);
+        auto m=load_match(r_opts);
         m->extras.mutable_settings_card().open();
         present_cached(renderer,960,*m,false,{},false);
         // EN pitch x=26, y=144, w=575, h=345 -> radar bottom-right corner at x=411..591, y=435..483.
@@ -3869,19 +3453,16 @@ void check_sprint11_wave_a_campaign_bracket_and_radar_gl33(
     }
 
     // 3. Live OpenGL 3.3 Core Showcase EN Campaign Tournament Bracket.
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=w_opts;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        gl_opts.language=ClassicLanguage::english;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Options gl_opts=w_opts;
+    gl_opts.language=ClassicLanguage::english;
+    Gl33Session gl;
+    if(gl.open(std::move(gl_opts))) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->extras.set_render_check_active(true);
 
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
 
         // EN pitch x=26, y=144, w=575, h=345 -> bx=34, by=148 -> left 3px gold edge strip x=35..37.
         require(any_pixel_color(surface,34,156,39,476,gold),
@@ -3890,33 +3471,20 @@ void check_sprint11_wave_a_campaign_bracket_and_radar_gl33(
         require(any_pixel_color(surface,44,461,180,481,SDL_Color{24,78,62,255}),
                 "Sprint 11 Wave A GL33 EN Campaign Bracket missing Select Stage footer pill");
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 11 Wave A GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave A Sprint 11 Campaign Tournament Bracket & Settings/F1 Radar suppression active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 11 Wave A shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave A Sprint 11 Campaign Tournament Bracket & Settings/F1 Radar suppression active","Sprint 11 Wave A GL33 pass fell back to software");
     }
 }
 
 void check_sprint11_wave_b_codex_drawer_and_gl33(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
-    const char* argv_c[]={
-        "captain-classic-sdl",
+    const fs::path kit_dir=resolve_showcase_kit(options);
+    const Options parsed=parse_cli_raw("captain-classic-sdl",
         "pack",
         "--resume","save",
         "--preview-codex",
         "--frontend-stage","15",
         "--difficulty","story",
-        "--lang","ar"
-    };
-    const Options parsed=parse(static_cast<int>(std::size(argv_c)),const_cast<char**>(argv_c));
+        "--lang","ar");
     require(parsed.codex_preview && parsed.frontend_stage==15u &&
             parsed.language==ClassicLanguage::arabic,
             "Sprint 11 Wave B failed to parse --preview-codex");
@@ -3929,8 +3497,7 @@ void check_sprint11_wave_b_codex_drawer_and_gl33(
 
     // 1. AR(RTL) Rival & Keeper Codex Drawer: right 3px gold edge strip, catch/punch bars, RTL footer Close pill, radar suppressed.
     {
-        auto m=std::make_unique<Match>();
-        load(*m,c_opts);
+        auto m=load_match(c_opts);
         m->language=ClassicLanguage::arabic;
         present_cached(renderer,960,*m,false,{},false);
         // AR pitch x=359, y=144, w=575, h=345 -> bx=367, by=148, bw=559, bh=337 -> right 3px gold strip x=922..924.
@@ -3950,21 +3517,18 @@ void check_sprint11_wave_b_codex_drawer_and_gl33(
     }
 
     // 2. Live OpenGL 3.3 Core Showcase JA Rival & Keeper Codex Drawer.
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=c_opts;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        gl_opts.language=ClassicLanguage::japanese;
+    Options gl_opts=c_opts;
+    gl_opts.language=ClassicLanguage::japanese;
         gl_opts.difficulty="hard";
         gl_opts.frontend_stage=28u;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(std::move(gl_opts))) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->extras.set_render_check_active(true);
 
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
 
         // JA pitch x=26, y=144, w=575, h=345 -> bx=34, by=148 -> left 3px gold edge strip x=35..37.
         require(any_pixel_color(surface,34,156,39,476,gold),
@@ -3978,23 +3542,13 @@ void check_sprint11_wave_b_codex_drawer_and_gl33(
         require(any_pixel_color(surface,446,461,584,481,SDL_Color{24,78,62,255}),
                 "Sprint 11 Wave B GL33 JA Codex Drawer missing Close Codex footer pill");
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 11 Wave B GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave B Sprint 11 Rival & Keeper Codex Drawer active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 11 Wave B shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave B Sprint 11 Rival & Keeper Codex Drawer active","Sprint 11 Wave B GL33 pass fell back to software");
     }
 }
 
 void check_sprint11_wave_c_side_rail_and_gl33(
     SDL_Renderer* /*renderer43*/,SDL_Surface* /*surface43*/,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
     SdlPtr<SDL_Surface,SDL_FreeSurface> wide_surf(
         SDL_CreateRGBSurfaceWithFormat(0,1280,height,32,SDL_PIXELFORMAT_ARGB8888),SDL_FreeSurface);
     require(static_cast<bool>(wide_surf),SDL_GetError());
@@ -4009,8 +3563,7 @@ void check_sprint11_wave_c_side_rail_and_gl33(
 
     // 1. AR(RTL) 16:9 Side Rail Stage Scout card + Legend rows + clean modal suppression when Settings is open.
     {
-        auto m=std::make_unique<Match>();
-        load(*m,wc_opts);
+        auto m=load_match(wc_opts);
         ClassicSdlRenderCache wide_cache{};
         m->language=ClassicLanguage::arabic;
         present(wide_ren.get(),1280,*m,false,{},false,wide_cache,nullptr);
@@ -4043,17 +3596,16 @@ void check_sprint11_wave_c_side_rail_and_gl33(
     }
 
     // 2. Live OpenGL 3.3 Core 16:9 Showcase EN Side Rail + Weather/Shader telemetry.
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=wc_opts;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        gl_opts.language=ClassicLanguage::english;
+    Options gl_opts=wc_opts;
+    gl_opts.language=ClassicLanguage::english;
         gl_opts.weather_preview=StadiumWeatherKind::stadium_rain;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(std::move(gl_opts))) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->extras.set_render_check_active(true);
 
-        ClassicSdlRenderCache cache{};
         gm->foundation.begin_frame();
         present(wide_ren.get(),1280,*gm,false,{},false,cache,&gl_ctx);
         gm->foundation.end_frame(60.0);
@@ -4073,31 +3625,20 @@ void check_sprint11_wave_c_side_rail_and_gl33(
                                 en_geo.sidebar_x+90,636,SDL_Color{88,154,186,255}),
                 "Sprint 11 Wave C GL33 EN 16:9 Legend Card missing 5th structured keycap row");
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 11 Wave C GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave C Sprint 11 16:9 Side-Rail Stage Scout & Legend Telemetry active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 11 Wave C shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave C Sprint 11 16:9 Side-Rail Stage Scout & Legend Telemetry active","Sprint 11 Wave C GL33 pass fell back to software");
     }
 }
 
 void check_sprint11_wave_d_period_stats_and_gl33(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
     Options wd_opts=options;
     wd_opts.difficulty="story";
     wd_opts.mod_pack=kit_dir;
 
     // 1. AR(RTL) Halftime Whistle + Match Stats Comparison & 3-Pill Footer.
     {
-        auto m=std::make_unique<Match>();
-        load(*m,wd_opts);
+        auto m=load_match(wd_opts);
         m->language=ClassicLanguage::arabic;
         m->extras.set_preview_period_banner(true);
         m->stats.teams[0].shots=7u;
@@ -4124,8 +3665,7 @@ void check_sprint11_wave_d_period_stats_and_gl33(
     {
         Options o_opts=options;
         o_opts.difficulty="original";
-        auto m=std::make_unique<Match>();
-        load(*m,o_opts);
+        auto m=load_match(o_opts);
         m->language=ClassicLanguage::english;
         m->extras.set_render_check_active(true);
         m->extras.set_preview_period_banner(true);
@@ -4135,21 +3675,18 @@ void check_sprint11_wave_d_period_stats_and_gl33(
     }
 
     // 3. Live OpenGL 3.3 Core Showcase JA Halftime Briefing + Match Stats Summary + 3-Pill Footer.
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=wd_opts;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        gl_opts.language=ClassicLanguage::japanese;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Options gl_opts=wd_opts;
+    gl_opts.language=ClassicLanguage::japanese;
+    Gl33Session gl;
+    if(gl.open(std::move(gl_opts))) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->extras.set_render_check_active(true);
         gm->extras.set_preview_period_banner(true);
         gm->extras.set_preview_match_stats(true);
 
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
 
         // JA pitch x=26, y=144, w=575, h=345 -> bx=42, by=154 -> left 3px gold edge strip x=43..45.
         require(any_pixel_color(surface,42,160,47,470,gold),
@@ -4158,32 +3695,19 @@ void check_sprint11_wave_d_period_stats_and_gl33(
         require(any_pixel_color(surface,54,450,220,478,SDL_Color{24,78,62,255}),
                 "Sprint 11 Wave D GL33 JA Halftime Stats card missing Continue footer pill");
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 11 Wave D GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave D Sprint 11 Halftime / Period Stats Summary & Footer active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 11 Wave D shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave D Sprint 11 Halftime / Period Stats Summary & Footer active","Sprint 11 Wave D GL33 pass fell back to software");
     }
 }
 
 void check_sprint12_wave_a_kickoff_and_gl33(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
-    const char* argv_k[]={
-        "captain-classic-sdl",
+    const fs::path kit_dir=resolve_showcase_kit(options);
+    const Options parsed=parse_cli_raw("captain-classic-sdl",
         "pack",
         "--resume","save",
         "--preview-kickoff",
         "--preview-weather","fog_derby",
-        "--lang","ar"
-    };
-    const Options parsed=parse(static_cast<int>(std::size(argv_k)),const_cast<char**>(argv_k));
+        "--lang","ar");
     require(parsed.kickoff_preview && parsed.weather_preset_preview &&
             *parsed.weather_preset_preview=="fog_derby" &&
             parsed.language==ClassicLanguage::arabic,
@@ -4198,8 +3722,7 @@ void check_sprint12_wave_a_kickoff_and_gl33(
 
     // 1. AR(RTL) Top/Bottom Split Kickoff Intro Card + Radar Suppression + Settings Suppression.
     {
-        auto m=std::make_unique<Match>();
-        load(*m,k_opts);
+        auto m=load_match(k_opts);
         m->language=ClassicLanguage::arabic;
         present_cached(renderer,960,*m,false,{},false);
         // AR pitch x=359, y=144, w=575, h=345 -> kx=373, kw=547, right=920 -> right 3px gold strips x=916..919.
@@ -4221,21 +3744,18 @@ void check_sprint12_wave_a_kickoff_and_gl33(
     }
 
     // 2. Live OpenGL 3.3 Core Showcase EN Top/Bottom Split Kickoff Intro Card.
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=k_opts;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        gl_opts.language=ClassicLanguage::english;
+    Options gl_opts=k_opts;
+    gl_opts.language=ClassicLanguage::english;
         gl_opts.weather_preview=StadiumWeatherKind::stadium_rain;
         gl_opts.weather_preset_preview=std::string("stadium_rain");
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(std::move(gl_opts))) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->extras.set_render_check_active(true);
 
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
 
         // EN pitch x=26, y=144, w=575, h=345 -> kx=40, kw=547 -> left 3px gold strips x=41..43.
         require(any_pixel_color(surface,40,155,45,202,gold),
@@ -4246,32 +3766,19 @@ void check_sprint12_wave_a_kickoff_and_gl33(
         require(any_pixel_color(surface,431,449,577,473,SDL_Color{24,78,62,255}),
                 "Sprint 12 Wave A GL33 EN Kickoff missing prompt pill");
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 12 Wave A GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave A Sprint 12 Pre-Match Kickoff & Stadium Weather Card active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 12 Wave A shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave A Sprint 12 Pre-Match Kickoff & Stadium Weather Card active","Sprint 12 Wave A GL33 pass fell back to software");
     }
 }
 
 void check_sprint12_wave_b_penalty_scoreboard_and_gl33(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
 
-    const char* argv_p[]={
-        "captain-classic-sdl",
+    const Options parsed=parse_cli_raw("captain-classic-sdl",
         "pack",
         "--resume","save",
         "--preview-penalty-scoreboard",
-        "--lang","ar"
-    };
-    const Options parsed=parse(static_cast<int>(std::size(argv_p)),const_cast<char**>(argv_p));
+        "--lang","ar");
     require(parsed.penalty_scoreboard_preview && parsed.language==ClassicLanguage::arabic,
             "Sprint 12 Wave B failed to parse --preview-penalty-scoreboard");
 
@@ -4282,8 +3789,7 @@ void check_sprint12_wave_b_penalty_scoreboard_and_gl33(
 
     // 1. AR(RTL) Penalty Shootout Scoreboard & Kick-Order Card + Settings/Pause Suppression.
     {
-        auto m=std::make_unique<Match>();
-        load(*m,p_opts);
+        auto m=load_match(p_opts);
         m->language=ClassicLanguage::arabic;
         present_cached(renderer,960,*m,false,{},false);
         // AR pitch x=359, y=144, w=575, h=345 -> bx=367, bw=559 -> right 3px gold edge at x=922..924.
@@ -4308,19 +3814,16 @@ void check_sprint12_wave_b_penalty_scoreboard_and_gl33(
     }
 
     // 2. Live OpenGL 3.3 Core Showcase EN Penalty Shootout Scoreboard & Kick-Order Card.
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=p_opts;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        gl_opts.language=ClassicLanguage::english;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Options gl_opts=p_opts;
+    gl_opts.language=ClassicLanguage::english;
+    Gl33Session gl;
+    if(gl.open(std::move(gl_opts))) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->extras.set_render_check_active(true);
 
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
 
         // EN pitch x=26, y=144, w=575, h=345 -> bx=34 -> left 3px gold edge at x=35..37.
         require(any_pixel_color(surface,34,160,39,470,gold),
@@ -4329,28 +3832,17 @@ void check_sprint12_wave_b_penalty_scoreboard_and_gl33(
         require(any_pixel_color(surface,130,458,490,480,SDL_Color{20,56,46,255}),
                 "Sprint 12 Wave B GL33 EN PK Scoreboard missing quick-aim hint pill");
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 12 Wave B GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave B Sprint 12 Penalty Shootout Scoreboard & Kick-Order Card active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 12 Wave B shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave B Sprint 12 Penalty Shootout Scoreboard & Kick-Order Card active","Sprint 12 Wave B GL33 pass fell back to software");
     }
 }
 
 void check_ct2_cinematic_poc_wave1_gl33(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
 
     // 1. CLI parsing for --ct2-cinematic + --preview-ct2-* flags.
     {
-        const char* argv_d[]={"captain-classic-sdl","pack","--resume","save","--ct2-cinematic","--preview-ct2-duel","--lang","ar"};
-        const Options parsed=parse(static_cast<int>(std::size(argv_d)),const_cast<char**>(argv_d));
+        const Options parsed=parse_cli_raw("captain-classic-sdl","pack","--resume","save","--ct2-cinematic","--preview-ct2-duel","--lang","ar");
         require(parsed.ct2_cinematic && parsed.ct2_preview_scene==ClassicCt2SceneKind::duel &&
                 parsed.language==ClassicLanguage::arabic,
                 "CT2 PoC failed to parse --ct2-cinematic --preview-ct2-duel --lang ar");
@@ -4365,8 +3857,7 @@ void check_ct2_cinematic_poc_wave1_gl33(
     {
         Options ar_opts=c_opts;
         ar_opts.ct2_preview_scene=ClassicCt2SceneKind::duel;
-        auto m=std::make_unique<Match>();
-        load(*m,ar_opts);
+        auto m=load_match(ar_opts);
         m->language=ClassicLanguage::arabic;
         present_cached(renderer,960,*m,false,{},false);
 
@@ -4382,20 +3873,17 @@ void check_ct2_cinematic_poc_wave1_gl33(
     }
 
     // 3. Live OpenGL 3.3 Core CT2 Dribble & Shot/Keeper scenes.
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=c_opts;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        gl_opts.ct2_preview_scene=ClassicCt2SceneKind::dribble;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Options gl_opts=c_opts;
+    gl_opts.ct2_preview_scene=ClassicCt2SceneKind::dribble;
+    Gl33Session gl;
+    if(gl.open(std::move(gl_opts))) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->language=ClassicLanguage::english;
         gm->extras.set_render_check_active(true);
 
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
 
         // EN pitch x=26, y=144, w=575, h=345 -> stage y=145..368, panel y=368..488.
         // Left Green Radar x=29..222, Right Royal-Blue NES box x=228..598.
@@ -4407,9 +3895,7 @@ void check_ct2_cinematic_poc_wave1_gl33(
 
         // Switch to Shot/Keeper scene on same live GL33 context & verify distinct stage frame.
         gm->ct2_preview_scene=ClassicCt2SceneKind::shot_keeper;
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
 
         // Goalpost white pixels in Shot/Keeper top stage.
         require(any_pixel_color(surface,85,175,540,210,SDL_Color{246,250,255,255}),
@@ -4418,33 +3904,23 @@ void check_ct2_cinematic_poc_wave1_gl33(
         require(!same_rgb(drib_sample,shot_sample) || any_pixel_color(surface,130,220,240,310,SDL_Color{255,214,72,255}),
                 "CT2 PoC GL33 Shot/Keeper did not produce distinct fiery shot comet frame");
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "CT2 PoC GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] CT2 Cinematic PoC Wave 1 Dribble, Duel & Shot/Keeper scenes active\n";
-        require(gl_ctx.make_current(),"Lost GL context before CT2 PoC shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] CT2 Cinematic PoC Wave 1 Dribble, Duel & Shot/Keeper scenes active","CT2 PoC GL33 pass fell back to software");
     }
 }
 
 void check_sprint12_wave_c_sprite_anims_camera_damping_and_gl33(
     SDL_Renderer* renderer,SDL_Surface* surface,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
 
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=options;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        gl_opts.difficulty="story";
+    Options gl_opts=options;
+    gl_opts.difficulty="story";
         gl_opts.mod_pack=kit_dir;
         gl_opts.camera_mode=ClassicCameraMode::follow_ball;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(std::move(gl_opts))) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->language=ClassicLanguage::english;
 
         // 1. Trigger shader morph & verify classic_foundation_has_active_fx remains true.
@@ -4487,31 +3963,19 @@ void check_sprint12_wave_c_sprite_anims_camera_damping_and_gl33(
         gm->state.session.current.field.motion[field_motion_index(10)].x=static_cast<std::uint16_t>(176u<<8u);
         gm->state.session.current.field.motion[field_motion_index(10)].y=static_cast<std::uint16_t>(128u<<8u);
 
-        ClassicSdlRenderCache cache{};
         gm->sprite_anim_tick=0u;
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
         require(gm->has_smoothed_follow_x,"Wave C failed to initialize smoothed_follow_x_8_8");
 
         // Move ball left & verify smooth camera interpolation steps monotonically rather than teleporting.
         gm->state.session.current.field.ball_x=96u;
         gm->sprite_anim_tick=4u;
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
         require(gm->smoothed_follow_x_8_8<static_cast<std::uint16_t>(176u<<8u) &&
                 gm->smoothed_follow_x_8_8>static_cast<std::uint16_t>(96u<<8u),
                 "Wave C camera follow did not smoothly damp ball X transition");
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 12 Wave C GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave C Sprint 12 Multi-Frame Sprite Animations, Smooth Follow Camera & Morph Tick active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 12 Wave C shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave C Sprint 12 Multi-Frame Sprite Animations, Smooth Follow Camera & Morph Tick active","Sprint 12 Wave C GL33 pass fell back to software");
     }
 }
 
@@ -4538,10 +4002,7 @@ void check_sprint12_wave_d_actor_anims_ball_spin_and_atomic_reload_gl33(
         raw_out.write(reinterpret_cast<const char*>(rgba_raw.data()),static_cast<std::streamsize>(rgba_raw.size()));
     }
     const fs::path manifest_path=tmp_dir/"manifest.json";
-    const auto write_manifest=[&](const std::string& json) {
-        write_test_text_file(manifest_path,json);
-    };
-    write_manifest(R"({
+    write_test_text_file(manifest_path,R"({
         "format_version":1,
         "pack_name":"WaveDHostV1",
         "sheets":{"main":{"image":"sheet.raw","format":"raw_rgba","width":8,"height":4}},
@@ -4556,13 +4017,13 @@ void check_sprint12_wave_d_actor_anims_ball_spin_and_atomic_reload_gl33(
         }
     })");
 
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=options;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        gl_opts.sprite_pack=manifest_path;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Options gl_opts=options;
+    gl_opts.sprite_pack=manifest_path;
+    Gl33Session gl;
+    if(gl.open(std::move(gl_opts))) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->language=ClassicLanguage::english;
         require(gm->sprite_pack_path && *gm->sprite_pack_path==manifest_path,
                 "Wave D failed to record sprite_pack_path on SDL host Match");
@@ -4575,15 +4036,12 @@ void check_sprint12_wave_d_actor_anims_ball_spin_and_atomic_reload_gl33(
         gm->state.session.current.field.motion[field_motion_index(10)].x=static_cast<std::uint16_t>(128u<<8u);
         gm->state.session.current.field.motion[field_motion_index(10)].y=static_cast<std::uint16_t>(128u<<8u);
 
-        ClassicSdlRenderCache cache{};
         gm->sprite_anim_tick=0u;
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
         const auto pixels_v1=gm->sprite_surface.pixels;
 
         // Swap manifest on disk to V2 (crimson sprite) and trigger atomic host reload!
-        write_manifest(R"({
+        write_test_text_file(manifest_path,R"({
             "format_version":1,
             "pack_name":"WaveDHostV2",
             "sheets":{"main":{"image":"sheet.raw","format":"raw_rgba","width":8,"height":4}},
@@ -4606,14 +4064,12 @@ void check_sprint12_wave_d_actor_anims_ball_spin_and_atomic_reload_gl33(
                 toast_ok.label.find(L"[3S/2C #1]")!=std::wstring::npos,
                 "Wave D reload success toast or telemetry missing");
 
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
         require(gm->sprite_surface.pixels!=pixels_v1,
                 "Wave D reloaded sprite pack did not update rendered frame");
 
         // Corrupt manifest on disk & confirm atomic rollback keeps WaveDHostV2 alive + failure toast!
-        write_manifest("{ bad_json ");
+        write_test_text_file(manifest_path,"{ bad_json ");
         require(!reload_classic_sdl_sprite_pack(*gm),"Wave D corrupted manifest unexpectedly succeeded");
         require(gm->sprite_renderer->pack_name().value_or("")=="WaveDHostV2",
                 "Wave D failed reload corrupted previous loaded pack");
@@ -4623,24 +4079,14 @@ void check_sprint12_wave_d_actor_anims_ball_spin_and_atomic_reload_gl33(
                 toast_fail.label.find(L"[3S/2C #1]")!=std::wstring::npos,
                 "Wave D reload failure toast or telemetry missing");
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 12 Wave D GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave D Sprint 12 Per-Actor Animations, Ball Spin & Atomic Live Reload active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 12 Wave D shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave D Sprint 12 Per-Actor Animations, Ball Spin & Atomic Live Reload active","Sprint 12 Wave D GL33 pass fell back to software");
     }
     fs::remove_all(tmp_dir,ec);
 }
 
 void check_sprint13_wave_a_portrait_action_diagnostics_and_fx_preservation_gl33(
     SDL_Renderer* renderer,SDL_Surface* /*surface*/,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
     const fs::path tmp_dir=fs::temp_directory_path()/"cmj_sdl_sprint13_wave_a";
     std::error_code ec;
     fs::remove_all(tmp_dir,ec);
@@ -4680,15 +4126,15 @@ void check_sprint13_wave_a_portrait_action_diagnostics_and_fx_preservation_gl33(
         })";
     }
 
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=options;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        gl_opts.difficulty="story";
+    Options gl_opts=options;
+    gl_opts.difficulty="story";
         gl_opts.mod_pack=kit_dir;
         gl_opts.sprite_pack=manifest_path;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(std::move(gl_opts))) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->language=ClassicLanguage::english;
 
         require(gm->sprite_renderer &&
@@ -4736,7 +4182,6 @@ void check_sprint13_wave_a_portrait_action_diagnostics_and_fx_preservation_gl33(
                 "Sprint 13 Wave A shader/audio/reload toggles dropped active morph");
 
         // Advance presentation & present under GL 3.3 Core to verify monotonic morph stepping!
-        ClassicSdlRenderCache cache{};
         gm->foundation.begin_frame();
         gm->foundation.ecs().step_presentation(1.0f/60.0f);
         present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
@@ -4746,42 +4191,16 @@ void check_sprint13_wave_a_portrait_action_diagnostics_and_fx_preservation_gl33(
 
         // Also verify Sprint 15C HD-2D camera morph from classic_flat keeps classic_foundation_has_active_fx
         // true on frame 0 and advances monotonically when hd2d_camera_morph() is present.
-        auto verify_hd2d_cam_morph=[&](auto& ecs) {
-            using EcsType=std::decay_t<decltype(ecs)>;
-            if constexpr (foundation_has_hd2d_cam_morph<EcsType>::value && foundation_has_hd2d_cam<EcsType>::value) {
-                ecs.reset_hd2d_camera();
-                auto hd_spec=ecs.hd2d_camera();
-                hd_spec.pitch_tilt_deg=22.0f;
-                ecs.set_hd2d_camera(hd_spec,true,30u);
-                require(classic_foundation_has_active_fx(gm->foundation) &&
-                        ecs.hd2d_camera_morph().active &&
-                        ecs.hd2d_camera_morph().morph_frames_remaining==30u,
-                        "Sprint 13 Wave A hd2d_camera_morph frame-0 active_fx check failed");
-                ecs.step_presentation(1.0f/60.0f);
-                require(ecs.hd2d_camera_morph().morph_frames_remaining<30u,
-                        "Sprint 13 Wave A hd2d_camera_morph failed to advance");
-            }
-        };
-        verify_hd2d_cam_morph(gm->foundation.ecs());
+        verify_hd2d_cam_morph(gm->foundation.ecs(),*gm);
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 13 Wave A GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave A Sprint 13 Portrait/Action Clips, Reload Counters & FX Morph Preservation active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 13 Wave A shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave A Sprint 13 Portrait/Action Clips, Reload Counters & FX Morph Preservation active","Sprint 13 Wave A GL33 pass fell back to software");
     }
     fs::remove_all(tmp_dir,ec);
 }
 
 void check_sprint13_wave_b_kit_overrides_and_diagnostic_hud_gl33(
     SDL_Renderer* renderer,SDL_Surface* /*surface*/,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
     const fs::path tmp_dir=fs::temp_directory_path()/"cmj_sdl_sprint13_wave_b";
     std::error_code ec;
     fs::remove_all(tmp_dir,ec);
@@ -4812,15 +4231,15 @@ void check_sprint13_wave_b_kit_overrides_and_diagnostic_hud_gl33(
         })";
     }
 
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=options;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        gl_opts.difficulty="story";
+    Options gl_opts=options;
+    gl_opts.difficulty="story";
         gl_opts.mod_pack=kit_dir;
         gl_opts.sprite_pack=manifest_path;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(std::move(gl_opts))) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
 
         require(gm->sprite_renderer &&
                 gm->sprite_renderer->team_kit(0u,false).jersey_primary==(ClassicRgbaColor{240,60,40,255}) &&
@@ -4836,10 +4255,7 @@ void check_sprint13_wave_b_kit_overrides_and_diagnostic_hud_gl33(
         gm->state.session.current.field.motion[field_motion_index(10)].x=static_cast<std::uint16_t>(128u<<8u);
         gm->state.session.current.field.motion[field_motion_index(10)].y=static_cast<std::uint16_t>(128u<<8u);
 
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
 
         // Verify audio balance + mute + F6/Shift+F6 + reload diagnostics across EN/AR(RTL)/JA!
         gm->audio_mixer.set_muted(false);
@@ -4871,24 +4287,14 @@ void check_sprint13_wave_b_kit_overrides_and_diagnostic_hud_gl33(
                     "Sprint 13 Wave B custom shader cycle failed");
         }
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 13 Wave B GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave B Sprint 13 Team/Actor Kit Overrides & Diagnostic HUD active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 13 Wave B shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave B Sprint 13 Team/Actor Kit Overrides & Diagnostic HUD active","Sprint 13 Wave B GL33 pass fell back to software");
     }
     fs::remove_all(tmp_dir,ec);
 }
 
 void check_sprint13_wave_c_ping_pong_depth_and_cam_telemetry_gl33(
     SDL_Renderer* renderer,SDL_Surface* /*surface*/,const Options& options) {
-    fs::path kit_dir=fs::path("examples/rebirth_showcase_kit");
-    if(!fs::exists(kit_dir/"manifest.json")) {
-        kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
-    }
+    const fs::path kit_dir=resolve_showcase_kit(options);
     ClassicVirtualFileMap vfiles;
     std::vector<std::uint8_t> rgba_raw(12u*4u*4u,0u);
     for(int y=0;y<4;++y) {
@@ -4915,15 +4321,15 @@ void check_sprint13_wave_c_ping_pong_depth_and_cam_telemetry_gl33(
         }
     })";
 
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=options;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        gl_opts.difficulty="story";
+    Options gl_opts=options;
+    gl_opts.difficulty="story";
         gl_opts.mod_pack=kit_dir;
         gl_opts.camera_mode=ClassicCameraMode::follow_ball;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(std::move(gl_opts))) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
         gm->sprite_renderer.emplace();
         gm->sprite_renderer->load_manifest_memory(json,vfiles);
 
@@ -4936,11 +4342,8 @@ void check_sprint13_wave_c_ping_pong_depth_and_cam_telemetry_gl33(
         gm->audio_mixer.set_bgm_volume(0.9f);
         gm->audio_mixer.set_sfx_volume(0.7f);
 
-        ClassicSdlRenderCache cache{};
         gm->sprite_anim_tick=6u; // 6*16=96ms -> ping-pong bounce frame pp1/pp2
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
 
         const std::uint16_t cam_fx=gm->has_smoothed_follow_x
             ? gm->smoothed_follow_x_8_8
@@ -4953,14 +4356,7 @@ void check_sprint13_wave_c_ping_pong_depth_and_cam_telemetry_gl33(
                 dbg.find(L"Cam=Flw@")!=std::wstring::npos,
                 "Sprint 13 Wave C diagnostic overlay missing Spr/Rld/Aud/Cam telemetry");
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 13 Wave C GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave C Sprint 13 Ping-Pong Clips, Y-Depth & Cam Telemetry active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 13 Wave C shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave C Sprint 13 Ping-Pong Clips, Y-Depth & Cam Telemetry active","Sprint 13 Wave C GL33 pass fell back to software");
     }
 }
 
@@ -4977,10 +4373,7 @@ void check_sprint13_wave_d_error_recovery_clip_validation_gl33(
         raw_out.write(reinterpret_cast<const char*>(rgba_raw.data()),static_cast<std::streamsize>(rgba_raw.size()));
     }
     const fs::path manifest_path=tmp_dir/"manifest.json";
-    const auto write_manifest=[&](const std::string& json) {
-        write_test_text_file(manifest_path,json);
-    };
-    write_manifest(R"({
+    write_test_text_file(manifest_path,R"({
         "format_version":1,
         "pack_name":"Sprint13WaveDMiss",
         "sheets":{"main":{"image":"s.raw","format":"raw_rgba","width":4,"height":4}},
@@ -4988,13 +4381,13 @@ void check_sprint13_wave_d_error_recovery_clip_validation_gl33(
         "animations":{"dribble":{"frames":["v1_ok","missing_key"],"frame_duration_ms":64,"loop":true}}
     })");
 
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=options;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        gl_opts.sprite_pack=manifest_path;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Options gl_opts=options;
+    gl_opts.sprite_pack=manifest_path;
+    Gl33Session gl;
+    if(gl.open(std::move(gl_opts))) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
 
         const std::wstring dbg0=build_classic_debug_foundation_suffix(
             gm->foundation,&*gm->sprite_renderer,&gm->audio_mixer);
@@ -5003,7 +4396,7 @@ void check_sprint13_wave_d_error_recovery_clip_validation_gl33(
                 "Sprint 13 Wave D initial ClipMiss/SprErr state unexpected");
 
         // Trigger failed reload -> SprErr= surfaces while Sprint13WaveDMiss remains intact
-        write_manifest("{ broken_json");
+        write_test_text_file(manifest_path,"{ broken_json");
         require(!reload_classic_sdl_sprite_pack(*gm),"Sprint 13 Wave D broken reload unexpectedly succeeded");
         require(gm->sprite_renderer->pack_name().value_or("")=="Sprint13WaveDMiss",
                 "Sprint 13 Wave D broken reload corrupted existing pack");
@@ -5013,13 +4406,10 @@ void check_sprint13_wave_d_error_recovery_clip_validation_gl33(
                 dbg_err.find(L"Rld=0/1")!=std::wstring::npos,
                 "Sprint 13 Wave D debug HUD missing SprErr= after failed reload");
 
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
 
         // Recover with valid manifest -> SprErr= and ClipMiss= both clear cleanly!
-        write_manifest(R"({
+        write_test_text_file(manifest_path,R"({
             "format_version":1,
             "pack_name":"Sprint13WaveDRecovered",
             "sheets":{"main":{"image":"s.raw","format":"raw_rgba","width":4,"height":4}},
@@ -5034,14 +4424,7 @@ void check_sprint13_wave_d_error_recovery_clip_validation_gl33(
                 dbg_rec.find(L"Rld=1/1")!=std::wstring::npos,
                 "Sprint 13 Wave D recovery failed to clear SprErr=/ClipMiss=");
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 13 Wave D GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave D Sprint 13 Error Summary, Clip Validation & Recovery HUD active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 13 Wave D shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave D Sprint 13 Error Summary, Clip Validation & Recovery HUD active","Sprint 13 Wave D GL33 pass fell back to software");
     }
     fs::remove_all(tmp_dir,ec);
 }
@@ -5101,14 +4484,14 @@ void check_sprint14_wave_a_host_sprite_parity_and_hud_gl33(
         })";
     }
 
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=options;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        gl_opts.sprite_pack=manifest_path;
+    Options gl_opts=options;
+    gl_opts.sprite_pack=manifest_path;
         gl_opts.camera_mode=ClassicCameraMode::follow_ball;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(std::move(gl_opts))) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
 
         gm->state.session.current.field.ball_owner=10u;
         gm->state.session.current.field.ball_x=136u;
@@ -5159,19 +4542,9 @@ void check_sprint14_wave_a_host_sprite_parity_and_hud_gl33(
                 dbg2.find(L"Cam=Flw@")!=std::wstring::npos,
                 "Sprint 14 Wave A unified debug HUD lines missing expected tokens");
 
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 14 Wave A GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave A Sprint 14 Sprite-Pack Determinism & Host HUD Parity active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 14 Wave A shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave A Sprint 14 Sprite-Pack Determinism & Host HUD Parity active","Sprint 14 Wave A GL33 pass fell back to software");
     }
     fs::remove_all(tmp_dir,ec);
 }
@@ -5238,14 +4611,14 @@ void check_sprint14_wave_b_companion_character_assets_and_reload_gl33(
                 "Sprint 14 Wave B mod companion discovery failed");
     }
 
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=options;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        gl_opts.sprite_pack=manifest_path;
+    Options gl_opts=options;
+    gl_opts.sprite_pack=manifest_path;
         gl_opts.camera_mode=ClassicCameraMode::follow_ball;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(std::move(gl_opts))) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
 
         require(gm->sprite_renderer.has_value() &&
                 gm->sprite_renderer->character_asset_profile_count()==1u &&
@@ -5275,19 +4648,9 @@ void check_sprint14_wave_b_companion_character_assets_and_reload_gl33(
         require(dbg_ok.find(L"Rld=1/1")!=std::wstring::npos && dbg_ok.find(L"SprErr=")==std::wstring::npos,
                 "Sprint 14 Wave B companion recovery telemetry mismatch");
 
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 14 Wave B GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave B Sprint 14 Character-Assets Bridge & Companion Hot-Reload active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 14 Wave B shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave B Sprint 14 Character-Assets Bridge & Companion Hot-Reload active","Sprint 14 Wave B GL33 pass fell back to software");
     }
     fs::remove_all(tmp_dir,ec);
 }
@@ -5342,14 +4705,14 @@ void check_sprint14_wave_c_char_validation_char_miss_and_multi_actor_gl33(
     })";
     write_test_text_file(tmp_dir/"character_assets.json",char_ok);
 
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=options;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        gl_opts.sprite_pack=manifest_path;
+    Options gl_opts=options;
+    gl_opts.sprite_pack=manifest_path;
         gl_opts.camera_mode=ClassicCameraMode::fit_pitch;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(std::move(gl_opts))) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
 
         gm->state.session.current.field.ball_owner=10u;
         gm->state.session.current.field.ball_x=132u;
@@ -5410,19 +4773,9 @@ void check_sprint14_wave_c_char_validation_char_miss_and_multi_actor_gl33(
                 dbg_ok.find(L"Chr=2")!=std::wstring::npos,
                 "Sprint 14 Wave C CharMiss= failed to clear on recovery");
 
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 14 Wave C GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave C Sprint 14 Character Validation, CharMiss HUD & Multi-Actor Kit Parity active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 14 Wave C shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave C Sprint 14 Character Validation, CharMiss HUD & Multi-Actor Kit Parity active","Sprint 14 Wave C GL33 pass fell back to software");
     }
     fs::remove_all(tmp_dir,ec);
 }
@@ -5463,27 +4816,20 @@ void check_sprint14_wave_d_self_check_summary_and_stress_gl33(
 
     // Verify CLI flag --sprite-pack-self-check parses cleanly
     {
-        std::string a0="captain-classic-sdl";
-        std::string a1=options.pack.u8string();
-        std::string a2="--resume";
-        std::string a3=options.resume->u8string();
-        std::string a4="--sprite-pack";
-        std::string a5=manifest_path.u8string();
-        std::string a6="--sprite-pack-self-check";
-        char* argv_sc[]={a0.data(),a1.data(),a2.data(),a3.data(),a4.data(),a5.data(),a6.data()};
-        const Options parsed=parse(7,argv_sc);
+        const std::string a5_tmp=manifest_path.u8string();
+        const Options parsed=parse_cli_opts(options,"--sprite-pack",a5_tmp.c_str(),"--sprite-pack-self-check");
         require(parsed.sprite_pack_self_check && parsed.sprite_pack==manifest_path,
                 "Sprint 14 Wave D --sprite-pack-self-check CLI parse failed");
     }
 
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=options;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        gl_opts.sprite_pack=manifest_path;
+    Options gl_opts=options;
+    gl_opts.sprite_pack=manifest_path;
         gl_opts.camera_mode=ClassicCameraMode::fit_pitch;
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(std::move(gl_opts))) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
 
         const std::string sc_json_1=build_classic_host_sprite_pack_self_check_json(
             &*gm->sprite_renderer,gm->state,ClassicViewportAspect::aspect_4_3,ClassicCameraMode::fit_pitch,false);
@@ -5520,19 +4866,9 @@ void check_sprint14_wave_d_self_check_summary_and_stress_gl33(
         require(gm->sprite_renderer->unresolved_character_asset_count()==0u,
                 "Sprint 14 Wave D final stress recovery did not clear unresolved count");
 
-        ClassicSdlRenderCache cache{};
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
 
-        cache.reset();
-        const auto caps=gm->foundation.backend_capabilities();
-        require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
-                "Sprint 14 Wave D GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave D Sprint 14 Character Summary JSON, Reload Stress & Cue Parity active\n";
-        require(gl_ctx.make_current(),"Lost GL context before Sprint 14 Wave D shutdown");
-        gm->foundation.shutdown();
-        gl_ctx.reset();
+        finish_gl33(gl_ctx,cache,*gm,"[GPU_GL33_PASS] Wave D Sprint 14 Character Summary JSON, Reload Stress & Cue Parity active","Sprint 14 Wave D GL33 pass fell back to software");
     }
     fs::remove_all(tmp_dir,ec);
 }
@@ -5543,46 +4879,36 @@ void check_sprint15_waves_abc_combined_gl33(
     std::error_code ec;
     fs::remove_all(tmp_dir,ec);
     fs::create_directories(tmp_dir,ec);
-
-    auto write_wav_pcm16=[](const fs::path& p,std::int16_t amp){
-        std::uint8_t hdr[52]={'R','I','F','F',44,0,0,0,'W','A','V','E','f','m','t',' ',16,0,0,0,1,0,1,0,0x44,0xAC,0,0,0x88,0x58,1,0,2,0,16,0,'d','a','t','a',8,0,0,0};
-        for(int i=0;i<4;++i){const std::uint16_t s=static_cast<std::uint16_t>(i%2==0?amp:-amp);hdr[44+i*2]=static_cast<std::uint8_t>(s&0xFFu);hdr[45+i*2]=static_cast<std::uint8_t>((s>>8u)&0xFFu);}
-        std::ofstream o(p,std::ios::binary|std::ios::trunc);
-        o.write(reinterpret_cast<const char*>(hdr),52);
-    };
-    write_wav_pcm16(tmp_dir/"shot.wav",20000);
-    write_wav_pcm16(tmp_dir/"punch.wav",18000);
+    write_wav_pcm16_test(tmp_dir/"shot.wav",20000);
+    write_wav_pcm16_test(tmp_dir/"punch.wav",18000);
     {
         std::ofstream o(tmp_dir/"audio_pack.json",std::ios::binary|std::ios::trunc);
         o<<R"({"format_version":1,"pack_name":"S15WaveAAudio","track_overrides":{"ball_kick_shot":{"path":"shot.wav"},"keeper_punch":{"path":"punch.wav"}}})";
     }
 
     {
-        std::string a0="captain-classic-sdl",a1=options.pack.u8string(),a2="--resume",a3=options.resume->u8string();
-        std::string a4="--audio-pack",a5=(tmp_dir/"audio_pack.json").u8string(),a6="--audio-pack-self-check";
-        char* argv_ac[]={a0.data(),a1.data(),a2.data(),a3.data(),a4.data(),a5.data(),a6.data()};
-        const Options parsed=parse(7,argv_ac);
+        const std::string a5_tmp=(tmp_dir/"audio_pack.json").u8string();
+        const Options parsed=parse_cli_opts(options,"--audio-pack",a5_tmp.c_str(),"--audio-pack-self-check");
         require(parsed.audio_pack_self_check && parsed.audio_pack==(tmp_dir/"audio_pack.json"),
                 "Sprint 15 Wave A --audio-pack-self-check CLI parse failed");
-        const char* kFlags[]={"--mod-pack-self-check","--story-self-check","--campaign-self-check","--dub-self-check"};
-        for(int fi=0;fi<4;++fi){
-            std::string fl(kFlags[fi]);
-            char* av[]={a0.data(),a1.data(),a2.data(),a3.data(),fl.data()};
-            const Options po=parse(5,av);
+        const char* kFlags[]={"--mod-pack-self-check","--story-self-check","--campaign-self-check","--dub-self-check","--ui-layout-self-check"};
+        for(int fi=0;fi<5;++fi){
+            const Options po=parse_cli_opts(options,kFlags[fi]);
             require((fi==0 && po.mod_pack_self_check)||(fi==1 && po.story_self_check)||
-                    (fi==2 && po.campaign_self_check)||(fi==3 && po.dub_self_check),
+                    (fi==2 && po.campaign_self_check)||(fi==3 && po.dub_self_check)||
+                    (fi==4 && po.ui_layout_self_check),
                     "CLI self-check flag parse failed");
         }
     }
 
-    ClassicSdlGlContext gl_ctx{};
-    if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
-        Options gl_opts=options;
-        gl_opts.foundation.renderer_mode=ClassicFoundationRendererMode::gl;
-        gl_opts.audio_pack=tmp_dir/"audio_pack.json";
+    Options gl_opts=options;
+    gl_opts.audio_pack=tmp_dir/"audio_pack.json";
         gl_opts.save_dir=tmp_dir/"saves";
-        auto gm=std::make_unique<Match>();
-        load(*gm,gl_opts);
+    Gl33Session gl;
+    if(gl.open(std::move(gl_opts))) {
+        auto& gl_ctx=gl.gl_ctx;
+        auto& gm=gl.gm;
+        auto& cache=gl.cache;
 
         // Wave C save-browser delete cycle verified while gm->state is freshly loaded.
         {
@@ -5764,11 +5090,8 @@ void check_sprint15_waves_abc_combined_gl33(
                     "Sprint 15 Wave D story skip_all failed");
         }
 
-        ClassicSdlRenderCache cache{};
         gm->preview_penalty_scoreboard=true;
-        gm->foundation.begin_frame();
-        present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-        gm->foundation.end_frame(60.0);
+        present_gl33(renderer,*gm,cache,gl_ctx);
         cache.draw_label(
             renderer,
             L"VeryLongTrilingualHudHeadline_Arabic_Japanese_English_OverflowTruncationCheck_1234567890",
@@ -5812,9 +5135,7 @@ void check_sprint15_waves_abc_combined_gl33(
                     "Sprint 16 Wave A goal jump forward failed");
             gm->extras.notify_replay_goal_jump(true,rt.goal_bookmark_count(),ClassicLanguage::arabic);
             gm->language=ClassicLanguage::arabic;
-            gm->foundation.begin_frame();
-            present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-            gm->foundation.end_frame(60.0);
+            present_gl33(renderer,*gm,cache,gl_ctx);
             require(rt.jump_goal_bookmark(-1,ClassicLanguage::japanese) && rt.current_frame()==28u,
                     "Sprint 16 Wave A goal jump backward wrap failed");
             require(rt.localized_rate_label(ClassicLanguage::english).find(L"1x")!=std::wstring::npos,
@@ -5828,9 +5149,7 @@ void check_sprint15_waves_abc_combined_gl33(
                     gm->extras.frontend_active(),
                     "Sprint 16 Wave A return_to_frontend_title failed");
             gm->language=ClassicLanguage::english;
-            gm->foundation.begin_frame();
-            present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-            gm->foundation.end_frame(60.0);
+            present_gl33(renderer,*gm,cache,gl_ctx);
             gm->extras.close_frontend_shell();
 
             // Sprint 16 Wave B: Keybind scroll/rollback + Tactics atomic slot swap + composite --self-check-all.
@@ -5848,9 +5167,7 @@ void check_sprint15_waves_abc_combined_gl33(
                     gm->extras.custom_keybinds().confirm_vk=='Z',
                     "Sprint 16 Wave B duplicate keybinds.json rollback failed");
             gm->language=ClassicLanguage::arabic;
-            gm->foundation.begin_frame();
-            present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-            gm->foundation.end_frame(60.0);
+            present_gl33(renderer,*gm,cache,gl_ctx);
             help.reset_to_defaults(gm->extras,gm->input_map,ClassicLanguage::english);
             help.close();
 
@@ -5882,10 +5199,11 @@ void check_sprint15_waves_abc_combined_gl33(
             std::string all_err;
             require(all_json.find("\"all_checks_passed\":true")!=std::string::npos &&
                     all_json.find("\"dub\":{")!=std::string::npos &&
+                    all_json.find("\"ui_layout\":{")!=std::string::npos &&
                     validate_classic_all_self_checks_json(all_json,all_err),
                     "Sprint 16 Wave B composite --self-check-all failed on loaded pack");
 
-            // Wave C: --dub-self-check report & PK Turn/Sudden-Death banners on GL33.
+            // Wave C & D: --dub-self-check, --ui-layout-self-check, PK & Password contextual legend banners on GL33.
             const auto dub_rep=run_classic_dub_self_check(
                 gm->audio_mixer,gm->story.script(),
                 gm->mod_manager.name_overrides(ClassicLanguage::english),
@@ -5894,12 +5212,20 @@ void check_sprint15_waves_abc_combined_gl33(
             require(dub_rep.all_checks_passed && dub_rep.dub_digest!=0u,
                     "Sprint 16 Wave C dub self-check failed on SDL host");
 
+            const auto lay_rep=run_classic_ui_layout_self_check();
+            require(lay_rep.all_checks_passed && lay_rep.layout_digest!=0u &&
+                    lay_rep.overlap_violation_count==0u && lay_rep.safe_area_violation_count==0u &&
+                    lay_rep.rtl_mirror_violation_count==0u,
+                    "Sprint 16 Wave D UI layout self-check failed on SDL host");
+
             gm->extras.set_preview_pk_shootout(true);
             gm->language=ClassicLanguage::arabic;
-            gm->foundation.begin_frame();
-            present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
-            gm->foundation.end_frame(60.0);
+            present_gl33(renderer,*gm,cache,gl_ctx);
             gm->extras.set_preview_pk_shootout(false);
+
+            open_classic_password_entry(*gm);
+            present_gl33(renderer,*gm,cache,gl_ctx);
+            gm->password_ui.mode=ClassicPasswordOverlayMode::hidden;
             gm->language=ClassicLanguage::english;
         }
         if(auto live=gm->extras.close_replay_theater()) {
@@ -5916,7 +5242,8 @@ void check_sprint15_waves_abc_combined_gl33(
             "[GPU_GL33_PASS] Wave D Sprint 15 34-Stage Story Dialogue, Expression & CLI Parity active",
             "[GPU_GL33_PASS] Wave A Sprint 16 Campaign Self-Check, Replay Goal Jump, Password & Pause Parity active",
             "[GPU_GL33_PASS] Wave B Sprint 16 Keybind Scroll/Rollback, Tactics Slot-Swap & Composite Self-Check Parity active",
-            "[GPU_GL33_PASS] Wave C Sprint 16 Dub Self-Check, PK Turn/Sudden-Death & Save Delete Parity active"
+            "[GPU_GL33_PASS] Wave C Sprint 16 Dub Self-Check, PK Turn/Sudden-Death & Save Delete Parity active",
+            "[GPU_GL33_PASS] Wave D Sprint 16 Contextual Legend, Safe-Area & UI Layout Self-Check Parity active"
         };
         for(const char* tag:kGl33Tags)std::cout<<tag<<'\n';
         require(gl_ctx.make_current(),"Lost GL context before Sprint 15 shutdown");
@@ -5934,8 +5261,7 @@ int main(int argc,char** argv) {
         Options options;
         options.pack=fs::u8path(argv[1]);
         options.resume=fs::u8path(argv[2]);
-        auto match=std::make_unique<Match>();
-        load(*match,options);
+        auto match=load_match(options);
         SDL_SetMainReady();
         require(SDL_Init(SDL_INIT_VIDEO)==0,SDL_GetError());
         struct Quit {~Quit(){SDL_Quit();}} quit;
