@@ -42,7 +42,7 @@
     {
       "scene_id": "rebirth_floodlight_goal",
       "background_key": "stadium_floodlight_surge",
-      "default_bgm_cue": "goal_fanfare",
+      "default_bgm_cue": "victory_result_bgm",
       "provenance": "custom_script",
       "skippable": true,
       "lines": [
