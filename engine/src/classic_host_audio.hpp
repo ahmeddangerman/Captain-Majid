@@ -2,6 +2,7 @@
 
 #include "captain/classic_agy_audio_mixer.hpp"
 #include "captain/classic_agy_match_flow.hpp"
+#include "captain/classic_chiptune_host_bridge.hpp"
 #include "captain/match_runtime.hpp"
 #include "captain/pass_outcome.hpp"
 
@@ -11,8 +12,10 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -1099,8 +1102,11 @@ public:
                 oldest_idx = i;
             }
         }
-        if (target == kMaxSfxVoices) {
+        if (target >= kMaxSfxVoices) {
             target = oldest_idx;
+        }
+        if (target >= kMaxSfxVoices) {
+            return; // unreachable (oldest_idx < kMaxSfxVoices); keeps static analysis bounds-exact
         }
         auto& v = sfx_voices_[target];
         v.reset();
@@ -1485,11 +1491,231 @@ private:
     std::uint64_t bgm_duck_release_pos_ = 0u;
 };
 
+// ============================================================================
+// Live NES chiptune bridge glue (ClassicChiptuneHostBridge active by default)
+// ============================================================================
+
+// Fixed mono scratch block used to mix ClassicChiptuneHostBridge PCM into the
+// host's interleaved stereo stream without any heap allocation on the render path.
+inline constexpr std::size_t kClassicLiveChiptuneMixChunkFrames = 256u;
+
+// Maps one ClassicAudioMixer BGM cue onto the bridge's standard mod audio_pack
+// cue names ("bgm_sao_paulo", ...). Returns the number of names written.
+// Cues without an honest bridge theme equivalent (pre_match_briefing,
+// penalty_area_tension_bgm) map to nothing; while such a WAV is actually playing
+// the host adds the bridge's live theme bit dynamically instead.
+inline std::size_t classic_live_chiptune_cue_names_for_audio_cue(
+    ClassicAudioCue cue,
+    std::array<std::string_view, 4>& names_out) noexcept {
+    switch (cue) {
+    case ClassicAudioCue::title_theme:
+        names_out[0] = "bgm_title";
+        return 1u;
+    case ClassicAudioCue::home_possession_bgm:
+    case ClassicAudioCue::away_possession_bgm:
+        names_out[0] = "bgm_sao_paulo";
+        names_out[1] = "bgm_japan_youth";
+        names_out[2] = "bgm_world_youth";
+        names_out[3] = "bgm_brazil_final";
+        return 4u;
+    case ClassicAudioCue::special_duel_bgm:
+        names_out[0] = "bgm_rival_duel";
+        names_out[1] = "bgm_special_shot";
+        return 2u;
+    case ClassicAudioCue::halftime_tactics_bgm:
+        names_out[0] = "bgm_halftime";
+        return 1u;
+    case ClassicAudioCue::victory_result_bgm:
+        names_out[0] = "bgm_victory";
+        return 1u;
+    case ClassicAudioCue::defeat_result_bgm:
+        names_out[0] = "bgm_defeat";
+        return 1u;
+    case ClassicAudioCue::penalty_shootout_bgm:
+        names_out[0] = "bgm_penalty";
+        return 1u;
+    case ClassicAudioCue::pre_match_briefing:
+    case ClassicAudioCue::penalty_area_tension_bgm:
+    default:
+        return 0u;
+    }
+}
+
+// Builds the bridge custom_pack_track_mask from the mixer's loaded --audio-pack
+// BGM WAV overrides via build_custom_pack_track_mask_from_cue_names. Zero-alloc.
+inline std::uint32_t classic_live_chiptune_custom_pack_mask(const ClassicAudioMixer& mixer) noexcept {
+    std::array<std::string_view, 32> names{};
+    std::size_t count = 0u;
+    for (const ClassicAudioCue cue : all_classic_audio_cues()) {
+        if (!is_bgm_audio_cue(cue) || !mixer.has_override(cue)) {
+            continue;
+        }
+        std::array<std::string_view, 4> cue_names{};
+        const std::size_t n = classic_live_chiptune_cue_names_for_audio_cue(cue, cue_names);
+        for (std::size_t i = 0u; i < n && count < names.size(); ++i) {
+            names[count++] = cue_names[i];
+        }
+    }
+    std::uint32_t mask = 0u;
+    if (!build_custom_pack_track_mask_from_cue_names(names.data(), count, mask)) {
+        return 0u;
+    }
+    return mask;
+}
+
+// WAV --audio-pack cue that may replace the SFX layer of a live bridge event.
+inline constexpr std::optional<ClassicAudioCue> classic_audio_cue_for_live_event(
+    ClassicHostAudioEventKind ev) noexcept {
+    switch (ev) {
+    case ClassicHostAudioEventKind::menu_cursor: return ClassicAudioCue::menu_cursor;
+    case ClassicHostAudioEventKind::menu_confirm: return ClassicAudioCue::menu_confirm;
+    case ClassicHostAudioEventKind::menu_cancel: return ClassicAudioCue::menu_cancel;
+    case ClassicHostAudioEventKind::whistle_kickoff: return ClassicAudioCue::referee_whistle_short;
+    case ClassicHostAudioEventKind::whistle_halftime: return ClassicAudioCue::referee_whistle_long;
+    case ClassicHostAudioEventKind::whistle_fulltime: return ClassicAudioCue::referee_whistle_long;
+    case ClassicHostAudioEventKind::pass_kick: return ClassicAudioCue::ball_kick_pass;
+    case ClassicHostAudioEventKind::tackle_clash: return ClassicAudioCue::tackle_impact;
+    case ClassicHostAudioEventKind::special_shot_charge: return ClassicAudioCue::special_shot_charge;
+    case ClassicHostAudioEventKind::special_shot_launch: return ClassicAudioCue::ball_kick_shot;
+    case ClassicHostAudioEventKind::keeper_catch: return ClassicAudioCue::keeper_catch;
+    case ClassicHostAudioEventKind::keeper_dive: return ClassicAudioCue::player_blow_away;
+    case ClassicHostAudioEventKind::goal_scored: return ClassicAudioCue::crowd_goal_cheer;
+    case ClassicHostAudioEventKind::goal_post_clang: return ClassicAudioCue::goal_post_clang;
+    case ClassicHostAudioEventKind::none:
+    case ClassicHostAudioEventKind::menu_error:
+    case ClassicHostAudioEventKind::password_valid:
+    case ClassicHostAudioEventKind::dribble_step:
+    case ClassicHostAudioEventKind::near_shot_miss:
+    case ClassicHostAudioEventKind::level_up:
+    case ClassicHostAudioEventKind::stage_clear:
+    case ClassicHostAudioEventKind::rival_intro:
+    default:
+        return std::nullopt;
+    }
+}
+
+// Legacy procedural-synth SFX used when the live bridge is disabled.
+inline constexpr std::optional<ClassicChiptuneSfx> classic_legacy_sfx_for_live_event(
+    ClassicHostAudioEventKind ev) noexcept {
+    switch (ev) {
+    case ClassicHostAudioEventKind::menu_cursor: return ClassicChiptuneSfx::menu_cursor;
+    case ClassicHostAudioEventKind::menu_confirm: return ClassicChiptuneSfx::menu_confirm;
+    case ClassicHostAudioEventKind::menu_cancel: return ClassicChiptuneSfx::menu_cancel;
+    case ClassicHostAudioEventKind::menu_error: return ClassicChiptuneSfx::menu_cancel;
+    case ClassicHostAudioEventKind::password_valid: return ClassicChiptuneSfx::menu_confirm;
+    case ClassicHostAudioEventKind::whistle_kickoff: return ClassicChiptuneSfx::whistle_short;
+    case ClassicHostAudioEventKind::whistle_halftime: return ClassicChiptuneSfx::whistle_long;
+    case ClassicHostAudioEventKind::whistle_fulltime: return ClassicChiptuneSfx::whistle_long;
+    case ClassicHostAudioEventKind::pass_kick: return ClassicChiptuneSfx::pass_blip;
+    case ClassicHostAudioEventKind::tackle_clash: return ClassicChiptuneSfx::tackle_clash;
+    case ClassicHostAudioEventKind::special_shot_charge: return ClassicChiptuneSfx::special_shot_charge;
+    case ClassicHostAudioEventKind::special_shot_launch: return ClassicChiptuneSfx::kick_thump;
+    case ClassicHostAudioEventKind::keeper_catch: return ClassicChiptuneSfx::keeper_catch_thud;
+    case ClassicHostAudioEventKind::keeper_dive: return ClassicChiptuneSfx::keeper_dive_whoosh;
+    case ClassicHostAudioEventKind::goal_scored: return ClassicChiptuneSfx::crowd_roar_swell;
+    case ClassicHostAudioEventKind::goal_post_clang: return ClassicChiptuneSfx::post_clang;
+    case ClassicHostAudioEventKind::stage_clear: return ClassicChiptuneSfx::trophy_fanfare;
+    case ClassicHostAudioEventKind::none:
+    case ClassicHostAudioEventKind::dribble_step:
+    case ClassicHostAudioEventKind::near_shot_miss:
+    case ClassicHostAudioEventKind::level_up:
+    case ClassicHostAudioEventKind::rival_intro:
+    default:
+        return std::nullopt;
+    }
+}
+
+// Bridge event whose stinger/crowd layer accompanies a legacy procedural SFX cue.
+inline constexpr ClassicHostAudioEventKind classic_live_event_for_legacy_sfx(
+    ClassicChiptuneSfx sfx,
+    bool fulltime_context) noexcept {
+    switch (sfx) {
+    case ClassicChiptuneSfx::whistle_short: return ClassicHostAudioEventKind::whistle_kickoff;
+    case ClassicChiptuneSfx::whistle_long:
+        return fulltime_context ? ClassicHostAudioEventKind::whistle_fulltime
+                                : ClassicHostAudioEventKind::whistle_halftime;
+    case ClassicChiptuneSfx::special_shot_charge: return ClassicHostAudioEventKind::special_shot_charge;
+    case ClassicChiptuneSfx::crowd_roar_swell: return ClassicHostAudioEventKind::goal_scored;
+    case ClassicChiptuneSfx::post_clang: return ClassicHostAudioEventKind::goal_post_clang;
+    case ClassicChiptuneSfx::trophy_fanfare: return ClassicHostAudioEventKind::stage_clear;
+    case ClassicChiptuneSfx::kick_thump: return ClassicHostAudioEventKind::special_shot_launch;
+    case ClassicChiptuneSfx::pass_blip: return ClassicHostAudioEventKind::pass_kick;
+    case ClassicChiptuneSfx::tackle_clash: return ClassicHostAudioEventKind::tackle_clash;
+    case ClassicChiptuneSfx::keeper_dive_whoosh: return ClassicHostAudioEventKind::keeper_dive;
+    case ClassicChiptuneSfx::keeper_catch_thud: return ClassicHostAudioEventKind::keeper_catch;
+    case ClassicChiptuneSfx::menu_cursor: return ClassicHostAudioEventKind::menu_cursor;
+    case ClassicChiptuneSfx::menu_confirm: return ClassicHostAudioEventKind::menu_confirm;
+    case ClassicChiptuneSfx::menu_cancel: return ClassicHostAudioEventKind::menu_cancel;
+    case ClassicChiptuneSfx::net_swish:
+    default:
+        return ClassicHostAudioEventKind::none;
+    }
+}
+
+inline std::uint8_t classic_live_volume_percent(float volume) noexcept {
+    const float clamped = std::clamp(volume, 0.0f, 1.0f);
+    return static_cast<std::uint8_t>(std::lround(clamped * 100.0f));
+}
+
+namespace detail {
+
+// Heap-held live bridge runtime: keeps sizeof(ClassicHostAudioEngine) small for
+// Win32 / analyze stack budgets. Allocated once at construction (never on the
+// render/sync/dispatch path); copies deep-copy the deterministic bridge state.
+struct ClassicLiveChiptuneRuntime {
+    ClassicChiptuneHostBridge bridge{kClassicChiptuneSampleRate};
+    std::array<std::int16_t, kClassicLiveChiptuneMixChunkFrames> mono_scratch{};
+    ClassicReplayScrubMode scrub_mode = ClassicReplayScrubMode::normal;
+    bool paused = false;
+    bool fulltime_context = false;
+    std::uint32_t pack_track_mask = 0u;
+};
+
+class ClassicLiveChiptuneHolder {
+public:
+    ClassicLiveChiptuneHolder() : ptr_(std::make_unique<ClassicLiveChiptuneRuntime>()) {}
+    ClassicLiveChiptuneHolder(const ClassicLiveChiptuneHolder& other)
+        : ptr_(std::make_unique<ClassicLiveChiptuneRuntime>(*other.ptr_)) {}
+    ClassicLiveChiptuneHolder(ClassicLiveChiptuneHolder&& other)
+        : ptr_(std::make_unique<ClassicLiveChiptuneRuntime>(*other.ptr_)) {}
+    ClassicLiveChiptuneHolder& operator=(const ClassicLiveChiptuneHolder& other) {
+        if (this != &other) {
+            *ptr_ = *other.ptr_;
+        }
+        return *this;
+    }
+    ClassicLiveChiptuneHolder& operator=(ClassicLiveChiptuneHolder&& other) {
+        if (this != &other) {
+            *ptr_ = *other.ptr_;
+        }
+        return *this;
+    }
+    ~ClassicLiveChiptuneHolder() = default;
+
+    ClassicLiveChiptuneRuntime& get() noexcept { return *ptr_; }
+    const ClassicLiveChiptuneRuntime& get() const noexcept { return *ptr_; }
+
+private:
+    std::unique_ptr<ClassicLiveChiptuneRuntime> ptr_;
+};
+
+} // namespace detail
+
 // Coordinates procedural 4-channel NES chiptune synthesis with ClassicAudioMixer
 // WAV pack overrides (--audio-pack / --mod-pack), volume sliders, mute, and --no-audio.
+//
+// The live ClassicChiptuneHostBridge (34-stage BGM director, 16 SFX, 6 stingers,
+// crowd ambience, urgency tempo ramp, Replay Theater scrub ducking) is ACTIVE BY
+// DEFAULT: whenever the mixer is not headless-silent (--no-audio) it owns the
+// chiptune BGM unless the current theme is overridden by an --audio-pack WAV, in
+// which case the WAV (or the legacy procedural track as fallback) plays instead.
+// Exactly one BGM source is audible at a time. Legacy play_sfx() keeps its
+// procedural/WAV SFX voices and forwards only the bridge's stinger/crowd layer;
+// dispatch_live_cue() sends the complete cue through the bridge.
 class ClassicHostAudioEngine {
 public:
     void reset() noexcept {
+        reset_live_chiptune();
         synth_.reset();
         last_phase_.reset();
         last_pass_sequence_.reset();
@@ -1515,7 +1741,7 @@ public:
     void trigger_bgm_duck(std::uint32_t release_frames = ClassicProceduralChiptuneSynth::kDefaultDuckReleaseFrames,
                           std::int32_t target_q12 = ClassicProceduralChiptuneSynth::kDefaultDuckTargetQ12,
                           std::uint32_t hold_frames = ClassicProceduralChiptuneSynth::kDefaultDuckHoldFrames) noexcept {
-        synth_.trigger_bgm_duck(release_frames, target_q12, hold_frames);
+        duck_bgm_layers(release_frames, target_q12, hold_frames);
     }
 
     std::int32_t current_bgm_duck_q12() const noexcept { return synth_.current_bgm_duck_q12(); }
@@ -1530,6 +1756,7 @@ public:
         mixer.set_muted(next_muted);
         if (next_muted) {
             host_audio.synth().stop_all_sfx();
+            host_audio.stop_live_chiptune_voices();
         } else {
             host_audio.play_sfx(ClassicChiptuneSfx::menu_cursor, mixer);
         }
@@ -1543,13 +1770,13 @@ public:
             synth_.trigger_sfx(ClassicChiptuneSfx::menu_confirm, 0, 256u);
         }
         if (!mixer.has_override(ClassicAudioCue::referee_whistle_short)) {
-            synth_.trigger_bgm_duck(32u, 2662, 8u);
+            duck_bgm_layers(32u, 2662, 8u);
             synth_.trigger_sfx(ClassicChiptuneSfx::whistle_short, 0, 180u);
         }
     }
 
     void notify_story_voice_dub(ClassicAudioMixer& mixer, bool play_blip = false) {
-        synth_.trigger_bgm_duck(45u, 2662, 12u);
+        duck_bgm_layers(45u, 2662, 12u);
         if (play_blip && mixer.has_override(ClassicAudioCue::text_typewriter_blip)) {
             mixer.play_sfx(ClassicAudioCue::text_typewriter_blip, false);
         }
@@ -1607,26 +1834,8 @@ public:
         if (mixer.is_headless_silent() || mixer.is_muted()) {
             return;
         }
-        switch (sfx) {
-        case ClassicChiptuneSfx::trophy_fanfare:
-        case ClassicChiptuneSfx::crowd_roar_swell:
-        case ClassicChiptuneSfx::net_swish:
-        case ClassicChiptuneSfx::special_shot_charge:
-            synth_.trigger_bgm_duck(45u, ClassicProceduralChiptuneSynth::kDefaultDuckTargetQ12, 10u);
-            break;
-        case ClassicChiptuneSfx::whistle_short:
-        case ClassicChiptuneSfx::whistle_long:
-            synth_.trigger_bgm_duck(32u, 2662, 8u);
-            break;
-        case ClassicChiptuneSfx::tackle_clash:
-        case ClassicChiptuneSfx::post_clang:
-        case ClassicChiptuneSfx::keeper_catch_thud:
-        case ClassicChiptuneSfx::keeper_dive_whoosh:
-            synth_.trigger_bgm_duck(22u, 3072, 5u);
-            break;
-        default:
-            break;
-        }
+        apply_sfx_bgm_duck(sfx);
+        forward_live_extras(classic_live_event_for_legacy_sfx(sfx, live_.get().fulltime_context), mixer);
         if (const auto mapped = classic_audio_cue_for_chiptune_sfx(sfx)) {
             if (mixer.has_override(*mapped)) {
                 mixer.play_sfx(*mapped, std::clamp(pan, -1.0f, 1.0f), std::clamp(gain_scale, 0.0f, 2.0f));
@@ -1653,6 +1862,9 @@ public:
         bool allow_boss_overdrive,
         ClassicAudioMixer& mixer) {
         synth_.set_sample_rate(mixer.sample_rate());
+        live_.get().fulltime_context =
+            flow.stage == ClassicMatchFlowStage::finished ||
+            state.session.phase == FieldSessionPhase::match_result_pending;
         const auto track = select_bgm_track(
             state, flow, story_active, boss_overdrive_active, allow_boss_overdrive);
         const auto mapped_bgm = classic_audio_cue_for_chiptune_bgm(
@@ -1670,6 +1882,16 @@ public:
             synth_.set_bgm_track(track);
         }
 
+        // Live bridge BGM director follows the same snapshot; the mixer WAV decision
+        // above feeds the custom-pack mask so only one BGM source is ever audible.
+        {
+            ClassicHostAudioFrameInput live_input = build_live_chiptune_frame_input(
+                state, flow, story_active, boss_overdrive_active, allow_boss_overdrive);
+            live_input.scrub_mode = live_.get().scrub_mode;
+            live_input.paused = live_.get().paused;
+            (void)sync_live_chiptune(live_input, mixer);
+        }
+
         const bool overdrive_now = allow_boss_overdrive && boss_overdrive_active;
         if (overdrive_now && !was_boss_overdrive_) {
             play_sfx(ClassicChiptuneSfx::special_shot_charge, mixer, 0.0f, 0.9f);
@@ -1677,7 +1899,7 @@ public:
         was_boss_overdrive_ = overdrive_now;
 
         if (story_active && !was_story_active_) {
-            synth_.trigger_bgm_duck(45u, 2662, 12u);
+            duck_bgm_layers(45u, 2662, 12u);
         }
         was_story_active_ = story_active;
 
@@ -1930,7 +2152,10 @@ public:
             std::lround(std::clamp(mixer.sfx_volume(), 0.0f, 1.0f) * 4096.0f));
 
         const std::int32_t pre_duck_q12 = synth_.current_bgm_duck_q12();
-        synth_.render_frames(interleaved_stereo_out, frame_count, master_q12, bgm_q12, sfx_q12);
+        // When the live bridge owns BGM the legacy procedural track keeps its cursor
+        // and telemetry but contributes no BGM samples (one audible BGM source).
+        const std::int32_t legacy_bgm_q12 = live_chiptune_owns_bgm() ? 0 : bgm_q12;
+        synth_.render_frames(interleaved_stereo_out, frame_count, master_q12, legacy_bgm_q12, sfx_q12);
         const std::int32_t post_duck_q12 = synth_.current_bgm_duck_q12();
 
         const bool mixer_has_audio =
@@ -1956,6 +2181,7 @@ public:
                 interleaved_stereo_out[i] = detail::soft_limit_int16(sum);
             }
         }
+        mix_live_chiptune_into(mixer, interleaved_stereo_out, frame_count, bgm_q12 > 0 || sfx_q12 > 0);
     }
 
     std::vector<std::int16_t> render_frames(ClassicAudioMixer& mixer, std::size_t frame_count) {
@@ -1966,7 +2192,337 @@ public:
         return out;
     }
 
+    // ------------------------------------------------------------------------
+    // Live ClassicChiptuneHostBridge API (active by default)
+    // ------------------------------------------------------------------------
+
+    void set_live_chiptune_enabled(bool enabled) noexcept {
+        if (live_enabled_ && !enabled) {
+            reset_live_chiptune();
+        }
+        live_enabled_ = enabled;
+    }
+    bool live_chiptune_enabled() const noexcept { return live_enabled_; }
+
+    ClassicChiptuneHostBridge& live_chiptune() noexcept { return live_.get().bridge; }
+    const ClassicChiptuneHostBridge& live_chiptune() const noexcept { return live_.get().bridge; }
+    ClassicHostAudioBridgeStatus live_chiptune_status() const noexcept { return live_.get().bridge.status(); }
+
+    // True when the bridge sequencer is the audible BGM source (synced, playing, and
+    // the active theme is not overridden by an --audio-pack WAV).
+    bool live_chiptune_owns_bgm() const noexcept {
+        if (!live_enabled_) {
+            return false;
+        }
+        const auto& bridge = live_.get().bridge;
+        return bridge.status().sync_tick_count > 0u &&
+            bridge.sequencer().is_playing() &&
+            !bridge.sequencer().is_overridden_by_custom_pack();
+    }
+
+    // Replay Theater integration (slow_mo halves tempo, pause_scrub fades BGM out).
+    void set_live_scrub_mode(ClassicReplayScrubMode mode) noexcept { live_.get().scrub_mode = mode; }
+    ClassicReplayScrubMode live_scrub_mode() const noexcept { return live_.get().scrub_mode; }
+    void set_live_paused(bool paused) noexcept { live_.get().paused = paused; }
+    bool live_paused() const noexcept { return live_.get().paused; }
+
+    void stop_live_chiptune_voices() noexcept {
+        auto& seq = live_.get().bridge.sequencer();
+        seq.stop_all_sfx();
+        seq.stop_stinger();
+    }
+
+    // Read-only Classic snapshot -> bridge frame input (pure, zero-alloc).
+    static ClassicHostAudioFrameInput build_live_chiptune_frame_input(
+        const MatchRuntimeState& state,
+        const ClassicMatchFlowState& flow,
+        bool story_active,
+        bool boss_overdrive_active,
+        bool allow_boss_overdrive) noexcept {
+        const auto& session = state.session;
+        ClassicHostAudioFrameInput in{};
+        const std::uint8_t stage_index = std::min<std::uint8_t>(flow.original.stage, std::uint8_t{33u});
+        in.stage_number = static_cast<std::uint8_t>(stage_index + 1u);
+
+        const bool in_penalties =
+            flow.stage == ClassicMatchFlowStage::penalties || session.original_penalty.has_value();
+        if (in_penalties) {
+            in.period = 5u;
+        } else {
+            switch (flow.period) {
+            case ClassicMatchPeriod::second_half: in.period = 2u; break;
+            case ClassicMatchPeriod::extra_first_half: in.period = 3u; break;
+            case ClassicMatchPeriod::extra_second_half: in.period = 4u; break;
+            case ClassicMatchPeriod::first_half:
+            default: in.period = 1u; break;
+            }
+        }
+
+        // Remaining 0 means "clock not running" (same rule as the legacy director).
+        const std::uint16_t rem = session.current.clock.remaining;
+        in.clock_seconds_remaining = (rem == 0u) ? std::uint16_t{180u} : rem;
+
+        const int left = session.score ? static_cast<int>(session.score->left_goals)
+                                       : static_cast<int>(flow.home_goals);
+        const int right = session.score ? static_cast<int>(session.score->right_goals)
+                                        : static_cast<int>(flow.away_goals);
+        in.goal_diff = static_cast<std::int8_t>(std::clamp(left - right, -127, 127));
+
+        const bool boss_now = allow_boss_overdrive && boss_overdrive_active;
+        in.is_boss_or_rival_match = boss_now;
+        in.is_sudden_death = session.original_penalty.has_value() &&
+            session.original_penalty->stage == ClassicOriginalPenaltyStage::sudden_death_presentation;
+
+        const bool in_special_choosing = session.special_move_context &&
+            session.special_move_context->menu &&
+            session.special_move_context->menu->stage == SpecialMoveMenuStage::choosing;
+
+        if (flow.stage == ClassicMatchFlowStage::finished ||
+            session.phase == FieldSessionPhase::match_result_pending) {
+            in.flow_state = (left >= right) ? ClassicHostMatchFlowState::victory_result
+                                            : ClassicHostMatchFlowState::defeat_result;
+        } else if (in_penalties) {
+            in.flow_state = ClassicHostMatchFlowState::penalty_shootout;
+        } else if (story_active ||
+                   flow.stage == ClassicMatchFlowStage::interval ||
+                   session.phase == FieldSessionPhase::restart_tactics ||
+                   session.phase == FieldSessionPhase::period_end ||
+                   (session.phase >= FieldSessionPhase::observed_period_display &&
+                    session.phase <= FieldSessionPhase::observed_interval_restart)) {
+            in.flow_state = ClassicHostMatchFlowState::halftime_tactics;
+        } else if (boss_now) {
+            in.flow_state = ClassicHostMatchFlowState::rival_duel;
+        } else if (in_special_choosing) {
+            in.flow_state = ClassicHostMatchFlowState::special_shot_cinematic;
+        } else if (in.period >= 3u) {
+            in.flow_state = ClassicHostMatchFlowState::extra_time;
+        } else if (session.phase == FieldSessionPhase::goal_kickoff_pending) {
+            in.flow_state = ClassicHostMatchFlowState::kickoff;
+        } else {
+            in.flow_state = ClassicHostMatchFlowState::field_play;
+        }
+        return in;
+    }
+
+    // Syncs the live bridge from an explicit frame snapshot (menus, Replay Theater,
+    // custom hosts). --no-audio leaves the bridge untouched. Zero-alloc.
+    ClassicHostAudioBridgeStatus sync_live_chiptune(
+        const ClassicHostAudioFrameInput& input,
+        const ClassicAudioMixer& mixer) noexcept {
+        auto& rt = live_.get();
+        if (!live_enabled_ || mixer.is_headless_silent()) {
+            return rt.bridge.status();
+        }
+        (void)rt.bridge.set_sample_rate(mixer.sample_rate());
+        apply_live_gains(mixer);
+        (void)rt.bridge.sync_simulation_state(input);
+        std::uint32_t mask = classic_live_chiptune_custom_pack_mask(mixer);
+        if (mixer.current_bgm().has_value()) {
+            // A WAV BGM is audible right now: the live theme must yield to it.
+            mask |= classic_chiptune_theme_mask_bit(rt.bridge.sequencer().current_theme());
+        }
+        if (mask != rt.pack_track_mask || mask != rt.bridge.status().custom_pack_track_mask) {
+            if (mask == 0u) {
+                rt.bridge.clear_custom_pack();
+            } else {
+                rt.bridge.set_custom_pack_track_mask(mask, true, ClassicBgmSourceFormat::custom_wav);
+            }
+            rt.pack_track_mask = mask;
+        }
+        return rt.bridge.status();
+    }
+
+    // Dispatches one discrete gameplay/UI cue through the live bridge (SFX +
+    // stinger + crowd layers). A WAV --audio-pack override replaces only the SFX
+    // layer. Falls back to the legacy procedural synth when the bridge is disabled.
+    void dispatch_live_cue(ClassicHostAudioEventKind ev, ClassicAudioMixer& mixer) {
+        if (ev == ClassicHostAudioEventKind::none || mixer.is_headless_silent() || mixer.is_muted()) {
+            return;
+        }
+        if (!live_enabled_) {
+            if (const auto legacy = classic_legacy_sfx_for_live_event(ev)) {
+                play_sfx(*legacy, mixer);
+            }
+            return;
+        }
+        if (const auto legacy = classic_legacy_sfx_for_live_event(ev)) {
+            apply_sfx_bgm_duck(*legacy);
+        }
+        apply_live_gains(mixer);
+        const auto wav = classic_audio_cue_for_live_event(ev);
+        if (wav && mixer.has_override(*wav)) {
+            mixer.play_sfx(*wav, 0.0f, 1.0f);
+            forward_live_extras(ev, mixer);
+            return;
+        }
+        live_.get().bridge.dispatch_event(ev);
+    }
+
 private:
+    void reset_live_chiptune() noexcept {
+        auto& rt = live_.get();
+        rt.bridge.reset();
+        rt.bridge.clear_custom_pack();
+        rt.mono_scratch.fill(0);
+        rt.scrub_mode = ClassicReplayScrubMode::normal;
+        rt.paused = false;
+        rt.fulltime_context = false;
+        rt.pack_track_mask = 0u;
+    }
+
+    void apply_live_gains(const ClassicAudioMixer& mixer) noexcept {
+        const std::uint8_t master_pct = classic_live_volume_percent(mixer.master_volume());
+        const std::uint8_t bgm_pct = classic_live_volume_percent(mixer.bgm_volume());
+        const std::uint8_t sfx_pct = classic_live_volume_percent(mixer.sfx_volume());
+        auto& bridge = live_.get().bridge;
+        if (bridge.master_gain_percent() != master_pct || bridge.bgm_gain_percent() != bgm_pct ||
+            bridge.sfx_gain_percent() != sfx_pct || bridge.crowd_gain_percent() != sfx_pct ||
+            bridge.stinger_gain_percent() != bgm_pct) {
+            // Crowd ambience follows the SFX slider; musical stingers follow BGM.
+            bridge.set_channel_mix_percentages(master_pct, bgm_pct, sfx_pct, sfx_pct, bgm_pct);
+        }
+    }
+
+    // Mirrors legacy BGM ducks onto the bridge sequencer duck envelope.
+    void duck_bgm_layers(std::uint32_t release_frames,
+                         std::int32_t target_q12,
+                         std::uint32_t hold_frames) noexcept {
+        synth_.trigger_bgm_duck(release_frames, target_q12, hold_frames);
+        if (live_enabled_) {
+            const std::uint16_t target = static_cast<std::uint16_t>(
+                std::clamp<std::int32_t>(target_q12, 0, static_cast<std::int32_t>(kClassicChiptuneUnityQ12)));
+            const std::uint32_t hold_ms = (std::min<std::uint32_t>(hold_frames, 600u) * 1000u) / 60u;
+            const std::uint32_t release_ms =
+                (std::clamp<std::uint32_t>(release_frames, 1u, 600u) * 1000u) / 60u;
+            live_.get().bridge.sequencer().trigger_duck_envelope(target, hold_ms, release_ms);
+        }
+    }
+
+    void apply_sfx_bgm_duck(ClassicChiptuneSfx sfx) noexcept {
+        switch (sfx) {
+        case ClassicChiptuneSfx::trophy_fanfare:
+        case ClassicChiptuneSfx::crowd_roar_swell:
+        case ClassicChiptuneSfx::net_swish:
+        case ClassicChiptuneSfx::special_shot_charge:
+            duck_bgm_layers(45u, ClassicProceduralChiptuneSynth::kDefaultDuckTargetQ12, 10u);
+            break;
+        case ClassicChiptuneSfx::whistle_short:
+        case ClassicChiptuneSfx::whistle_long:
+            duck_bgm_layers(32u, 2662, 8u);
+            break;
+        case ClassicChiptuneSfx::tackle_clash:
+        case ClassicChiptuneSfx::post_clang:
+        case ClassicChiptuneSfx::keeper_catch_thud:
+        case ClassicChiptuneSfx::keeper_dive_whoosh:
+            duck_bgm_layers(22u, 3072, 5u);
+            break;
+        default:
+            break;
+        }
+    }
+
+    // Stinger + crowd layer of the bridge's dispatch table (mirrors
+    // ClassicChiptuneHostBridge::dispatch_event) for cues whose SFX layer is already
+    // voiced by the legacy synth or a WAV override, so no SFX is ever doubled.
+    void forward_live_extras(ClassicHostAudioEventKind ev, const ClassicAudioMixer& mixer) noexcept {
+        if (!live_enabled_ || ev == ClassicHostAudioEventKind::none ||
+            mixer.is_headless_silent() || mixer.is_muted()) {
+            return;
+        }
+        apply_live_gains(mixer);
+        auto& bridge = live_.get().bridge;
+        auto& seq = bridge.sequencer();
+        const std::uint16_t stinger_q12 = static_cast<std::uint16_t>(
+            (static_cast<std::uint32_t>(bridge.stinger_gain_percent()) * kClassicChiptuneUnityQ12) / 100u);
+        const bool crowd = bridge.auto_crowd_enabled();
+        switch (ev) {
+        case ClassicHostAudioEventKind::password_valid:
+            seq.trigger_stinger(ClassicChiptuneStinger::password_valid_chime, stinger_q12);
+            break;
+        case ClassicHostAudioEventKind::whistle_kickoff:
+            if (crowd) {
+                seq.set_crowd_envelope(ClassicCrowdEnvelopeKind::kickoff_buzz, 2000u);
+            }
+            break;
+        case ClassicHostAudioEventKind::whistle_halftime:
+            seq.trigger_stinger(ClassicChiptuneStinger::whistle_break, stinger_q12);
+            break;
+        case ClassicHostAudioEventKind::special_shot_charge:
+            if (crowd) {
+                seq.set_crowd_envelope(ClassicCrowdEnvelopeKind::near_shot_gasp, 1500u);
+            }
+            break;
+        case ClassicHostAudioEventKind::near_shot_miss:
+            if (crowd) {
+                seq.set_crowd_envelope(ClassicCrowdEnvelopeKind::near_shot_gasp, 1400u);
+            }
+            break;
+        case ClassicHostAudioEventKind::goal_scored:
+            seq.trigger_stinger(ClassicChiptuneStinger::goal_sting, stinger_q12);
+            if (crowd) {
+                seq.set_crowd_envelope(ClassicCrowdEnvelopeKind::goal_swell, 3500u);
+            }
+            break;
+        case ClassicHostAudioEventKind::goal_post_clang:
+            if (crowd) {
+                seq.set_crowd_envelope(ClassicCrowdEnvelopeKind::near_shot_gasp, 1200u);
+            }
+            break;
+        case ClassicHostAudioEventKind::level_up:
+            seq.trigger_stinger(ClassicChiptuneStinger::level_up_jingle, stinger_q12);
+            break;
+        case ClassicHostAudioEventKind::stage_clear:
+            seq.trigger_stinger(ClassicChiptuneStinger::stage_clear_chime, stinger_q12);
+            break;
+        case ClassicHostAudioEventKind::rival_intro:
+            seq.trigger_stinger(ClassicChiptuneStinger::rival_intro_sting, stinger_q12);
+            break;
+        default:
+            break;
+        }
+    }
+
+    bool live_chiptune_has_output() const noexcept {
+        if (!live_enabled_) {
+            return false;
+        }
+        const auto& seq = live_.get().bridge.sequencer();
+        return seq.is_playing() || seq.is_stinger_active() || seq.active_sfx_count() > 0u ||
+            seq.crowd_envelope() != ClassicCrowdEnvelopeKind::off;
+    }
+
+    // Adds the bridge's mono int16 PCM onto both stereo channels in fixed-size
+    // blocks; the int32 sum is clamped into [-32767, 32767]. Zero heap allocations.
+    void mix_live_chiptune_into(const ClassicAudioMixer& mixer,
+                                std::int16_t* interleaved_stereo_out,
+                                std::size_t frame_count,
+                                bool audible) noexcept {
+        if (!live_chiptune_has_output()) {
+            return;
+        }
+        auto& rt = live_.get();
+        (void)rt.bridge.set_sample_rate(mixer.sample_rate());
+        apply_live_gains(mixer);
+        std::size_t done = 0u;
+        while (done < frame_count) {
+            const std::size_t n = std::min(kClassicLiveChiptuneMixChunkFrames, frame_count - done);
+            rt.bridge.render_pcm_frames(rt.mono_scratch.data(), n);
+            if (audible) {
+                std::int16_t* out = interleaved_stereo_out + done * 2u;
+                for (std::size_t i = 0u; i < n; ++i) {
+                    const std::int32_t live = static_cast<std::int32_t>(rt.mono_scratch[i]);
+                    out[i * 2u] = clamp_chiptune_pcm_i16(static_cast<std::int32_t>(out[i * 2u]) + live);
+                    out[i * 2u + 1u] =
+                        clamp_chiptune_pcm_i16(static_cast<std::int32_t>(out[i * 2u + 1u]) + live);
+                }
+            }
+            done += n;
+        }
+    }
+
+    detail::ClassicLiveChiptuneHolder live_{};
+    bool live_enabled_ = true;
+
     ClassicProceduralChiptuneSynth synth_{};
     std::vector<std::int16_t> mixer_scratch_{};
     std::optional<FieldSessionPhase> last_phase_{};
@@ -2243,5 +2799,413 @@ private:
     bool was_shot_flight_ = false;
     bool was_special_choosing_ = false;
 };
+
+// ============================================================================
+// Live chiptune self-check (captain.classic.chiptune_self_check.v1)
+// ============================================================================
+
+inline constexpr std::string_view kClassicChiptuneSelfCheckSchema = "captain.classic.chiptune_self_check.v1";
+
+struct ClassicChiptuneSelfCheckReport {
+    std::string schema{kClassicChiptuneSelfCheckSchema};
+    std::uint32_t sample_rate = kClassicChiptuneSampleRate;
+    std::uint32_t frames_per_scenario = 0u;
+    std::uint32_t stage_count = 34u;
+    std::uint32_t stage_theme_valid_count = 0u;
+    std::uint32_t theme_count = static_cast<std::uint32_t>(kClassicChiptuneThemeCount);
+    std::uint32_t themes_rendered_nonzero = 0u;
+    std::uint32_t sfx_cue_count = static_cast<std::uint32_t>(kClassicChiptuneSfxCueCount);
+    std::uint32_t sfx_cues_nonzero = 0u;
+    std::uint32_t stinger_count = static_cast<std::uint32_t>(kClassicChiptuneStingerCount);
+    std::uint32_t stingers_nonzero = 0u;
+    std::uint32_t event_count = static_cast<std::uint32_t>(kClassicHostAudioEventCount - 1u);
+    std::uint32_t events_with_output = 0u;
+    std::uint32_t custom_pack_track_mask = 0u;
+    std::uint32_t peak_pcm_abs = 0u;
+    std::uint64_t stage_bgm_digest = 0u;
+    std::uint64_t sfx_digest = 0u;
+    std::uint64_t stinger_digest = 0u;
+    std::uint64_t event_digest = 0u;
+    std::uint64_t ducking_digest = 0u;
+    std::uint64_t custom_pack_digest = 0u;
+    std::uint64_t pcm_digest = 0u;
+    bool peak_limit_valid = false;
+    bool deterministic_pcm_match = false;
+    bool stage_mapping_ok = false;
+    bool ducking_ok = false;
+    bool slow_mo_ok = false;
+    bool pause_scrub_ok = false;
+    bool custom_pack_mask_ok = false;
+    bool custom_pack_fallback_ok = false;
+    bool live_default_active_ok = false;
+    bool no_audio_silence_ok = false;
+    bool all_checks_passed = false;
+};
+
+namespace detail {
+
+inline std::uint64_t chiptune_self_check_fold(std::uint64_t acc, std::uint64_t digest) noexcept {
+    for (unsigned shift = 0u; shift < 64u; shift += 8u) {
+        acc ^= static_cast<std::uint8_t>((digest >> shift) & 0xFFu);
+        acc *= 0x100000001B3ULL;
+    }
+    return acc;
+}
+
+struct ChiptuneSelfCheckPcmStats {
+    std::uint64_t digest = 0u;
+    std::uint32_t peak = 0u;
+    std::uint64_t sum_abs = 0u;
+    bool nonzero = false;
+};
+
+inline ChiptuneSelfCheckPcmStats chiptune_self_check_stats(const std::vector<std::int16_t>& pcm) noexcept {
+    ChiptuneSelfCheckPcmStats st{};
+    st.digest = fnv1a_64_pcm(pcm.data(), pcm.size());
+    for (std::size_t i = 0u; i < pcm.size(); ++i) {
+        const std::int32_t v = static_cast<std::int32_t>(pcm[i]);
+        const std::uint32_t a = static_cast<std::uint32_t>(v < 0 ? -v : v);
+        st.peak = std::max(st.peak, a);
+        st.sum_abs += a;
+        if (a != 0u) {
+            st.nonzero = true;
+        }
+    }
+    return st;
+}
+
+inline ClassicHostAudioFrameInput chiptune_self_check_input(
+    ClassicHostMatchFlowState flow_state,
+    std::uint8_t stage_number) noexcept {
+    ClassicHostAudioFrameInput in{};
+    in.stage_number = stage_number;
+    in.period = (flow_state == ClassicHostMatchFlowState::penalty_shootout) ? std::uint8_t{5u} : std::uint8_t{1u};
+    in.clock_seconds_remaining = 180u;
+    in.flow_state = flow_state;
+    return in;
+}
+
+inline void run_classic_chiptune_self_check_pass(
+    std::size_t frames,
+    ClassicChiptuneSelfCheckReport& rep) {
+    rep.frames_per_scenario = static_cast<std::uint32_t>(frames);
+    std::vector<std::int16_t> pcm(frames, 0);
+    std::uint32_t peak = 0u;
+    auto render = [&](ClassicChiptuneHostBridge& bridge) {
+        std::fill(pcm.begin(), pcm.end(), std::int16_t{0});
+        bridge.render_pcm_frames(pcm.data(), pcm.size());
+        const auto st = chiptune_self_check_stats(pcm);
+        peak = std::max(peak, st.peak);
+        return st;
+    };
+    auto fresh_bridge = [](bool auto_crowd) {
+        auto bridge = std::make_unique<ClassicChiptuneHostBridge>(kClassicChiptuneSampleRate);
+        bridge->set_auto_crowd_enabled(auto_crowd);
+        return bridge;
+    };
+
+    // 1. 34-stage arc mapping + all 12 themes rendered by the live director.
+    std::uint32_t stage_valid = 0u;
+    for (std::uint8_t s = 1u; s <= 34u; ++s) {
+        ClassicBgmDirectorContext ctx{};
+        ctx.stage_number = s;
+        ctx.phase = ClassicBgmMatchPhase::kickoff_or_field_play;
+        ctx.clock_seconds_remaining = 180u;
+        const auto d = select_classic_bgm_theme_for_context(ctx);
+        const ClassicChiptuneTheme expected = (s >= 34u) ? ClassicChiptuneTheme::brazil_final_match
+            : (s >= 16u) ? ClassicChiptuneTheme::world_youth_match
+            : (s >= 7u) ? ClassicChiptuneTheme::japan_youth_match
+            : ClassicChiptuneTheme::sao_paulo_match;
+        if (d.stage_valid && d.theme == expected) {
+            ++stage_valid;
+        }
+    }
+    rep.stage_theme_valid_count = stage_valid;
+    rep.stage_mapping_ok = (stage_valid == 34u);
+
+    struct ThemeProbe {
+        ClassicChiptuneTheme theme;
+        ClassicHostMatchFlowState flow;
+        std::uint8_t stage;
+    };
+    const std::array<ThemeProbe, kClassicChiptuneThemeCount> probes{{
+        {ClassicChiptuneTheme::title_theme, ClassicHostMatchFlowState::title, 1u},
+        {ClassicChiptuneTheme::password_menu, ClassicHostMatchFlowState::password_menu, 1u},
+        {ClassicChiptuneTheme::sao_paulo_match, ClassicHostMatchFlowState::field_play, 1u},
+        {ClassicChiptuneTheme::japan_youth_match, ClassicHostMatchFlowState::field_play, 7u},
+        {ClassicChiptuneTheme::world_youth_match, ClassicHostMatchFlowState::field_play, 16u},
+        {ClassicChiptuneTheme::brazil_final_match, ClassicHostMatchFlowState::field_play, 34u},
+        {ClassicChiptuneTheme::rival_duel_tension, ClassicHostMatchFlowState::rival_duel, 12u},
+        {ClassicChiptuneTheme::special_shot_climax, ClassicHostMatchFlowState::special_shot_cinematic, 20u},
+        {ClassicChiptuneTheme::halftime_tactics, ClassicHostMatchFlowState::halftime_tactics, 3u},
+        {ClassicChiptuneTheme::victory_fanfare, ClassicHostMatchFlowState::victory_result, 34u},
+        {ClassicChiptuneTheme::defeat_reflect, ClassicHostMatchFlowState::defeat_result, 9u},
+        {ClassicChiptuneTheme::penalty_shootout, ClassicHostMatchFlowState::penalty_shootout, 28u},
+    }};
+    std::uint64_t stage_digest = 0xCBF29CE484222325ULL;
+    std::uint32_t themes_ok = 0u;
+    for (const auto& probe : probes) {
+        auto bridge = fresh_bridge(false);
+        const auto status = bridge->sync_simulation_state(chiptune_self_check_input(probe.flow, probe.stage));
+        const auto st = render(*bridge);
+        if (status.active_bgm_theme == probe.theme && st.nonzero) {
+            ++themes_ok;
+        }
+        stage_digest = chiptune_self_check_fold(stage_digest, st.digest);
+    }
+    rep.themes_rendered_nonzero = themes_ok;
+    rep.stage_bgm_digest = stage_digest;
+
+    // 2. All 16 SFX cues.
+    std::uint64_t sfx_digest = 0xCBF29CE484222325ULL;
+    std::uint32_t sfx_ok = 0u;
+    for (const ClassicChiptuneSfxCue cue : all_classic_chiptune_sfx_cues()) {
+        auto bridge = fresh_bridge(false);
+        bridge->sequencer().trigger_sfx(cue);
+        const auto st = render(*bridge);
+        if (st.nonzero) {
+            ++sfx_ok;
+        }
+        sfx_digest = chiptune_self_check_fold(sfx_digest, st.digest);
+    }
+    rep.sfx_cues_nonzero = sfx_ok;
+    rep.sfx_digest = sfx_digest;
+
+    // 3. All 6 match stingers.
+    std::uint64_t stinger_digest = 0xCBF29CE484222325ULL;
+    std::uint32_t stingers_ok = 0u;
+    for (const ClassicChiptuneStinger stinger : all_classic_chiptune_stingers()) {
+        auto bridge = fresh_bridge(false);
+        bridge->sequencer().trigger_stinger(stinger);
+        const auto st = render(*bridge);
+        if (st.nonzero) {
+            ++stingers_ok;
+        }
+        stinger_digest = chiptune_self_check_fold(stinger_digest, st.digest);
+    }
+    rep.stingers_nonzero = stingers_ok;
+    rep.stinger_digest = stinger_digest;
+
+    // 4. Every discrete gameplay/UI cue dispatched through the bridge.
+    std::uint64_t event_digest = 0xCBF29CE484222325ULL;
+    std::uint32_t events_ok = 0u;
+    for (std::size_t bit = 1u; bit < kClassicHostAudioEventCount; ++bit) {
+        auto bridge = fresh_bridge(true);
+        bridge->set_bgm_gain_percent(0u);
+        bridge->dispatch_event(static_cast<ClassicHostAudioEventKind>(bit));
+        const auto status = bridge->status();
+        const bool reacted = status.active_sfx_count > 0u || status.stinger_active ||
+            status.active_crowd != ClassicCrowdEnvelopeKind::off;
+        const auto st = render(*bridge);
+        if (reacted && st.nonzero) {
+            ++events_ok;
+        }
+        event_digest = chiptune_self_check_fold(event_digest, st.digest);
+    }
+    rep.events_with_output = events_ok;
+    rep.event_digest = event_digest;
+
+    // 5. Ducking envelope, Replay Theater slow_mo tempo and pause_scrub fade.
+    std::uint64_t duck_digest = 0xCBF29CE484222325ULL;
+    {
+        const auto field = chiptune_self_check_input(ClassicHostMatchFlowState::field_play, 1u);
+        auto dry = fresh_bridge(false);
+        auto ducked = fresh_bridge(false);
+        (void)dry->sync_simulation_state(field);
+        (void)ducked->sync_simulation_state(field);
+        ducked->sequencer().trigger_duck_envelope(1024u, 2000u, 200u);
+        const auto dry_st = render(*dry);
+        const auto duck_st = render(*ducked);
+        rep.ducking_ok = dry_st.sum_abs > 0u && duck_st.sum_abs > 0u && duck_st.sum_abs < dry_st.sum_abs &&
+            ducked->status().effective_duck_q12 < kClassicChiptuneUnityQ12;
+        duck_digest = chiptune_self_check_fold(duck_digest, duck_st.digest);
+
+        auto slow = fresh_bridge(false);
+        (void)slow->sync_simulation_state(field);
+        const std::uint16_t normal_tempo = slow->status().tempo_scale_q12;
+        auto slow_in = field;
+        slow_in.scrub_mode = ClassicReplayScrubMode::slow_mo;
+        const auto slow_status = slow->sync_simulation_state(slow_in);
+        const auto slow_st = render(*slow);
+        const auto back_status = slow->sync_simulation_state(field);
+        rep.slow_mo_ok = normal_tempo == kClassicChiptuneUnityQ12 &&
+            slow_status.scrub_mode == ClassicReplayScrubMode::slow_mo &&
+            slow_status.tempo_scale_q12 == static_cast<std::uint16_t>(kClassicChiptuneUnityQ12 / 2u) &&
+            back_status.tempo_scale_q12 == kClassicChiptuneUnityQ12 && slow_st.nonzero;
+        duck_digest = chiptune_self_check_fold(duck_digest, slow_st.digest);
+
+        auto pause = fresh_bridge(false);
+        (void)pause->sync_simulation_state(field);
+        auto pause_in = field;
+        pause_in.scrub_mode = ClassicReplayScrubMode::pause_scrub;
+        const auto pause_status = pause->sync_simulation_state(pause_in);
+        const auto fade_st = render(*pause);
+        for (int guard = 0; guard < 256 && pause->sequencer().is_pause_fading(); ++guard) {
+            (void)render(*pause);
+        }
+        const auto held_st = render(*pause);
+        (void)pause->sync_simulation_state(field);
+        const auto resume_st = render(*pause);
+        rep.pause_scrub_ok = pause_status.paused && pause_status.scrub_mode == ClassicReplayScrubMode::pause_scrub &&
+            fade_st.nonzero && !held_st.nonzero && resume_st.nonzero;
+        duck_digest = chiptune_self_check_fold(duck_digest, fade_st.digest);
+        duck_digest = chiptune_self_check_fold(duck_digest, resume_st.digest);
+    }
+    rep.ducking_digest = duck_digest;
+
+    // 6. Custom --audio-pack fallback mask (synth BGM yields per theme; SFX continue).
+    std::uint64_t pack_digest = 0xCBF29CE484222325ULL;
+    {
+        const std::array<std::string_view, 1> names{{"bgm_sao_paulo"}};
+        std::uint32_t mask = 0u;
+        const bool built = build_custom_pack_track_mask_from_cue_names(names.data(), names.size(), mask);
+        const std::array<std::string_view, 2> bad_names{{"bgm_sao_paulo", "bgm_not_a_theme"}};
+        std::uint32_t untouched = 0xA5A5A5A5u;
+        const bool rejected = !build_custom_pack_track_mask_from_cue_names(bad_names.data(), bad_names.size(), untouched);
+        auto mixer = std::make_unique<ClassicAudioMixer>();
+        const std::uint32_t empty_mixer_mask = classic_live_chiptune_custom_pack_mask(*mixer);
+        rep.custom_pack_track_mask = mask;
+        rep.custom_pack_mask_ok = built && rejected && untouched == 0xA5A5A5A5u && empty_mixer_mask == 0u &&
+            mask == classic_chiptune_theme_mask_bit(ClassicChiptuneTheme::sao_paulo_match);
+
+        auto bridge = fresh_bridge(false);
+        bridge->set_custom_pack_track_mask(mask, true, ClassicBgmSourceFormat::custom_wav);
+        const auto over = bridge->sync_simulation_state(
+            chiptune_self_check_input(ClassicHostMatchFlowState::field_play, 1u));
+        const auto yielded_st = render(*bridge);
+        bridge->dispatch_event(ClassicHostAudioEventKind::pass_kick);
+        const auto sfx_st = render(*bridge);
+        const auto other = bridge->sync_simulation_state(
+            chiptune_self_check_input(ClassicHostMatchFlowState::field_play, 7u));
+        const auto fallback_st = render(*bridge);
+        rep.custom_pack_fallback_ok = over.bgm_overridden_by_custom_pack &&
+            over.bgm_source == BgmPlaybackSource::custom_pack_wav && !yielded_st.nonzero &&
+            sfx_st.nonzero && !other.bgm_overridden_by_custom_pack &&
+            other.active_bgm_theme == ClassicChiptuneTheme::japan_youth_match && fallback_st.nonzero;
+        pack_digest = chiptune_self_check_fold(pack_digest, sfx_st.digest);
+        pack_digest = chiptune_self_check_fold(pack_digest, fallback_st.digest);
+    }
+    rep.custom_pack_digest = pack_digest;
+
+    // 7. Host engine: bridge active by default; --no-audio stays 100% silent.
+    {
+        auto state = std::make_unique<MatchRuntimeState>();
+        state->last_sequence = 1u;
+        state->session.current.clock.remaining = 180u;
+        ClassicMatchFlowState flow{};
+        flow.stage = ClassicMatchFlowStage::playing;
+
+        auto live_mixer = std::make_unique<ClassicAudioMixer>();
+        auto live_engine = std::make_unique<ClassicHostAudioEngine>();
+        (void)live_engine->sync_match_audio(*state, flow, false, std::nullopt, false, false, *live_mixer);
+        std::vector<std::int16_t> stereo(frames * 2u, 0);
+        live_engine->render_frames(*live_mixer, stereo.data(), frames);
+        const auto live_st = chiptune_self_check_stats(stereo);
+        peak = std::max(peak, live_st.peak);
+        rep.live_default_active_ok = live_engine->live_chiptune_enabled() &&
+            live_engine->live_chiptune_owns_bgm() &&
+            live_engine->live_chiptune_status().sync_tick_count == 1u && live_st.nonzero;
+
+        auto silent_mixer = std::make_unique<ClassicAudioMixer>();
+        silent_mixer->set_headless_silent(true);
+        auto silent_engine = std::make_unique<ClassicHostAudioEngine>();
+        (void)silent_engine->sync_match_audio(*state, flow, false, std::nullopt, false, false, *silent_mixer);
+        silent_engine->dispatch_live_cue(ClassicHostAudioEventKind::goal_scored, *silent_mixer);
+        silent_engine->play_sfx(ClassicChiptuneSfx::whistle_short, *silent_mixer);
+        std::fill(stereo.begin(), stereo.end(), std::int16_t{1});
+        silent_engine->render_frames(*silent_mixer, stereo.data(), frames);
+        const auto silent_st = chiptune_self_check_stats(stereo);
+        rep.no_audio_silence_ok = !silent_st.nonzero &&
+            silent_engine->live_chiptune_status().sync_tick_count == 0u &&
+            !silent_engine->live_chiptune_owns_bgm();
+    }
+
+    rep.peak_pcm_abs = peak;
+    rep.peak_limit_valid = peak > 0u && peak <= 32767u;
+    std::uint64_t all = 0xCBF29CE484222325ULL;
+    all = chiptune_self_check_fold(all, rep.stage_bgm_digest);
+    all = chiptune_self_check_fold(all, rep.sfx_digest);
+    all = chiptune_self_check_fold(all, rep.stinger_digest);
+    all = chiptune_self_check_fold(all, rep.event_digest);
+    all = chiptune_self_check_fold(all, rep.ducking_digest);
+    all = chiptune_self_check_fold(all, rep.custom_pack_digest);
+    rep.pcm_digest = all;
+}
+
+} // namespace detail
+
+// Deterministic live chiptune verification across representative stage BGM, all
+// SFX/stingers/cues, ducking + Replay Theater scrub, custom-pack fallback mask,
+// default-on host routing and the --no-audio silence invariant. Runs twice and
+// compares digests. Not a steady-path API (allocates its probes on the heap).
+inline ClassicChiptuneSelfCheckReport run_classic_chiptune_self_check(std::size_t frames_per_scenario = 2048u) {
+    const std::size_t frames = std::clamp<std::size_t>(frames_per_scenario, 256u, 44100u);
+    ClassicChiptuneSelfCheckReport first{};
+    ClassicChiptuneSelfCheckReport second{};
+    detail::run_classic_chiptune_self_check_pass(frames, first);
+    detail::run_classic_chiptune_self_check_pass(frames, second);
+    first.deterministic_pcm_match = first.pcm_digest == second.pcm_digest &&
+        first.peak_pcm_abs == second.peak_pcm_abs;
+    first.all_checks_passed =
+        first.deterministic_pcm_match && first.peak_limit_valid && first.stage_mapping_ok &&
+        first.themes_rendered_nonzero == first.theme_count &&
+        first.sfx_cues_nonzero == first.sfx_cue_count &&
+        first.stingers_nonzero == first.stinger_count &&
+        first.events_with_output == first.event_count &&
+        first.ducking_ok && first.slow_mo_ok && first.pause_scrub_ok &&
+        first.custom_pack_mask_ok && first.custom_pack_fallback_ok &&
+        first.live_default_active_ok && first.no_audio_silence_ok;
+    return first;
+}
+
+inline std::string format_classic_chiptune_self_check_json(const ClassicChiptuneSelfCheckReport& rep) {
+    auto hex64 = [](std::uint64_t v) {
+        static constexpr char kDigits[] = "0123456789abcdef";
+        std::string s(16u, '0');
+        for (std::size_t i = 0u; i < 16u; ++i) {
+            s[15u - i] = kDigits[static_cast<std::size_t>((v >> (i * 4u)) & 0xFu)];
+        }
+        return s;
+    };
+    auto b = [](bool v) { return std::string(v ? "true" : "false"); };
+    auto u = [](std::uint64_t v) { return std::to_string(v); };
+    std::string out;
+    out.reserve(1024u);
+    out += "{\"schema\":\"" + rep.schema + "\"";
+    out += ",\"sample_rate\":" + u(rep.sample_rate);
+    out += ",\"frames_per_scenario\":" + u(rep.frames_per_scenario);
+    out += ",\"stage_count\":" + u(rep.stage_count);
+    out += ",\"stage_theme_valid_count\":" + u(rep.stage_theme_valid_count);
+    out += ",\"theme_count\":" + u(rep.theme_count);
+    out += ",\"themes_rendered_nonzero\":" + u(rep.themes_rendered_nonzero);
+    out += ",\"sfx_cue_count\":" + u(rep.sfx_cue_count);
+    out += ",\"sfx_cues_nonzero\":" + u(rep.sfx_cues_nonzero);
+    out += ",\"stinger_count\":" + u(rep.stinger_count);
+    out += ",\"stingers_nonzero\":" + u(rep.stingers_nonzero);
+    out += ",\"event_count\":" + u(rep.event_count);
+    out += ",\"events_with_output\":" + u(rep.events_with_output);
+    out += ",\"custom_pack_track_mask\":" + u(rep.custom_pack_track_mask);
+    out += ",\"stage_bgm_digest\":\"" + hex64(rep.stage_bgm_digest) + "\"";
+    out += ",\"sfx_digest\":\"" + hex64(rep.sfx_digest) + "\"";
+    out += ",\"stinger_digest\":\"" + hex64(rep.stinger_digest) + "\"";
+    out += ",\"event_digest\":\"" + hex64(rep.event_digest) + "\"";
+    out += ",\"ducking_digest\":\"" + hex64(rep.ducking_digest) + "\"";
+    out += ",\"custom_pack_digest\":\"" + hex64(rep.custom_pack_digest) + "\"";
+    out += ",\"pcm_digest\":\"" + hex64(rep.pcm_digest) + "\"";
+    out += ",\"peak_pcm_abs\":" + u(rep.peak_pcm_abs);
+    out += ",\"peak_limit_valid\":" + b(rep.peak_limit_valid);
+    out += ",\"deterministic_pcm_match\":" + b(rep.deterministic_pcm_match);
+    out += ",\"stage_mapping_ok\":" + b(rep.stage_mapping_ok);
+    out += ",\"ducking_ok\":" + b(rep.ducking_ok);
+    out += ",\"slow_mo_ok\":" + b(rep.slow_mo_ok);
+    out += ",\"pause_scrub_ok\":" + b(rep.pause_scrub_ok);
+    out += ",\"custom_pack_mask_ok\":" + b(rep.custom_pack_mask_ok);
+    out += ",\"custom_pack_fallback_ok\":" + b(rep.custom_pack_fallback_ok);
+    out += ",\"live_default_active_ok\":" + b(rep.live_default_active_ok);
+    out += ",\"no_audio_silence_ok\":" + b(rep.no_audio_silence_ok);
+    out += ",\"all_checks_passed\":" + b(rep.all_checks_passed);
+    out += "}";
+    return out;
+}
 
 } // namespace captain

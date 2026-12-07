@@ -12,6 +12,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -1410,6 +1411,62 @@ void test_sprint15_wave_b_ducking_fanfare_pk_setpiece_mute_and_mod_self_check() 
     CHECK(unmuted_nz);
 }
 
+// ============================================================================
+// Test Group 13: Live ClassicChiptuneHostBridge default-on parity
+// ============================================================================
+void test_live_chiptune_bridge_default_on_parity() {
+    auto mixer = std::make_unique<ClassicAudioMixer>();
+    auto host_audio = std::make_unique<ClassicHostAudioEngine>();
+    auto st = std::make_unique<MatchRuntimeState>();
+    auto flow = std::make_unique<ClassicMatchFlowState>();
+    flow->stage = ClassicMatchFlowStage::playing;
+    st->last_sequence = 1u;
+    st->session.phase = FieldSessionPhase::control_ready;
+    st->session.current.clock.remaining = 180u;
+
+    // --audio-pack-self-check pcm_digest is a mixer-only contract: unaffected by the bridge.
+    const auto rep_before = run_classic_audio_pack_self_check(*mixer, 512u);
+    CHECK(host_audio->live_chiptune_enabled());
+    (void)host_audio->sync_match_audio(*st, *flow, false, std::nullopt, false, false, *mixer);
+    CHECK(host_audio->live_chiptune_owns_bgm());
+    CHECK(host_audio->synth().current_bgm_track() == ClassicChiptuneBgmTrack::play_first_half);
+    std::vector<std::int16_t> pcm(2048u * 2u, 0);
+    host_audio->render_frames(*mixer, pcm.data(), 2048u);
+    CHECK(!all_zero(pcm));
+    for (const std::int16_t s : pcm) {
+        CHECK(s >= -32767 && s <= 32767);
+    }
+    const auto rep_after = run_classic_audio_pack_self_check(*mixer, 512u);
+    CHECK(rep_before.pcm_digest == rep_after.pcm_digest);
+    CHECK(format_classic_audio_pack_self_check_json(rep_before) ==
+          format_classic_audio_pack_self_check_json(rep_after));
+
+    // Router helpers keep working through the live engine (stinger layer forwarded).
+    ClassicAudioEventRouter::play_duel_cutin_cue(
+        ClassicAudioEventRouter::DuelBeatCueKind::goal_celebration, *mixer, false, 0.0f, host_audio.get());
+    CHECK(host_audio->live_chiptune_status().stinger_active);
+    CHECK(host_audio->live_chiptune_status().active_crowd == ClassicCrowdEnvelopeKind::goal_swell);
+    CHECK(host_audio->live_chiptune_status().active_sfx_count == 0u);
+    CHECK(host_audio->synth().active_sfx_count() >= 2u);
+
+    // --no-audio: bridge never syncs, output is exact silence.
+    auto silent_mixer = std::make_unique<ClassicAudioMixer>();
+    silent_mixer->set_headless_silent(true);
+    auto silent_audio = std::make_unique<ClassicHostAudioEngine>();
+    (void)silent_audio->sync_match_audio(*st, *flow, false, std::nullopt, false, false, *silent_mixer);
+    silent_audio->dispatch_live_cue(ClassicHostAudioEventKind::goal_scored, *silent_mixer);
+    std::fill(pcm.begin(), pcm.end(), std::int16_t{7});
+    silent_audio->render_frames(*silent_mixer, pcm.data(), 2048u);
+    CHECK(all_zero(pcm));
+    CHECK(silent_audio->live_chiptune_status().sync_tick_count == 0u);
+
+    // Live chiptune self-check passes and is deterministic.
+    const auto chip = run_classic_chiptune_self_check(512u);
+    CHECK(chip.all_checks_passed);
+    CHECK(format_classic_chiptune_self_check_json(chip).find(
+              "\"schema\":\"captain.classic.chiptune_self_check.v1\"") != std::string::npos);
+}
+
 } // namespace
 
 int main() {
@@ -1426,12 +1483,13 @@ int main() {
         test_sprint14_wave_d_audio_sprite_reload_stress_and_cue_parity();
         test_sprint15_wave_a_gameplay_sfx_routing_and_self_check_json();
         test_sprint15_wave_b_ducking_fanfare_pk_setpiece_mute_and_mod_self_check();
+        test_live_chiptune_bridge_default_on_parity();
     } catch (const std::exception& ex) {
         std::cerr << "[FAIL] " << ex.what() << "\n";
         return 1;
     }
 
-    std::cout << "[PASS] classic_agy_audio_mixer_tests: 12 test groups, "
+    std::cout << "[PASS] classic_agy_audio_mixer_tests: 13 test groups, "
               << g_assertions << " assertions passed.\n";
     return 0;
 }
