@@ -394,6 +394,100 @@ void apply_color_grade_on_surface(
     }
 }
 
+void apply_atmosphere_on_surface(
+    ClassicRgbaSurface& surface,
+    const EnvironmentLightingState& env,
+    const RenderAtmosphereSpec& raw_at) noexcept {
+    const RenderAtmosphereSpec at = sanitize_render_atmosphere(raw_at);
+    if (!is_atmosphere_active(at) || surface.empty()) {
+        return;
+    }
+    const int w = surface.width;
+    const int h = surface.height;
+    const float inv_w = (w > 0) ? (1.0f / static_cast<float>(w)) : 0.0f;
+    const float inv_h = (h > 0) ? (1.0f / static_cast<float>(h)) : 0.0f;
+    const RenderHorizonFogColor fog_rgb = compute_hd2d_horizon_fog_color(env);
+    const float sky_r = std::clamp(fog_rgb.r * 0.92f, 0.0f, 1.0f);
+    const float sky_g = std::clamp(fog_rgb.g * 0.98f, 0.0f, 1.0f);
+    const float sky_b = std::clamp(fog_rgb.b * 1.08f, 0.0f, 1.0f);
+    const float shaft_col_r = std::clamp(fog_rgb.r * 0.65f + 0.35f, 0.0f, 1.0f);
+    const float shaft_col_g = std::clamp(fog_rgb.g * 0.65f + 0.34f, 0.0f, 1.0f);
+    const float shaft_col_b = std::clamp(fog_rgb.b * 0.65f + 0.28f, 0.0f, 1.0f);
+
+    constexpr float kDegToRad = 0.017453292519943295f;
+    const float az_rad = at.sun_azimuth_deg * kDegToRad;
+    const float cos_az = std::cos(az_rad);
+    const float origin_x = 0.5f + 0.42f * cos_az;
+    const float origin_y = 0.96f;
+    const float bx_raw = -cos_az * 0.65f;
+    const float by_raw = -0.76f;
+    const float b_inv_len = 1.0f / std::sqrt(bx_raw * bx_raw + by_raw * by_raw);
+    const float beam_dx = bx_raw * b_inv_len;
+    const float beam_dy = by_raw * b_inv_len;
+    const float sheen_cx = 0.5f + 0.18f * cos_az;
+    const float sheen_cy = 0.34f;
+
+    const bool has_sky = at.sky_horizon_mix > 0.0001f;
+    const bool has_shafts = at.sun_shaft_intensity > 0.0001f;
+    const bool has_sheen = at.weather_sheen > 0.0001f;
+    auto smooth01 = [](float edge0, float edge1, float x) noexcept {
+        const float span = edge1 - edge0;
+        const float t = std::clamp((span > 0.0f) ? ((x - edge0) / span) : ((edge0 - x) / (-span)), 0.0f, 1.0f);
+        return t * t * (3.0f - 2.0f * t);
+    };
+
+    for (int y = 0; y < h; ++y) {
+        const float uv_y = 1.0f - (static_cast<float>(y) + 0.5f) * inv_h;
+        const float sky_w = has_sky ? (smooth01(0.42f, 1.0f, uv_y) * at.sky_horizon_mix * 0.62f) : 0.0f;
+        const float shaft_vy = has_shafts ? smooth01(0.05f, 0.65f, uv_y) : 0.0f;
+        const float sheen_vy = has_sheen ? (1.0f - smooth01(0.12f, 0.75f, uv_y)) : 0.0f;
+        for (int x = 0; x < w; ++x) {
+            const float uv_x = (static_cast<float>(x) + 0.5f) * inv_w;
+            const ClassicRgbaColor px = surface.get_pixel(x, y);
+            float r = static_cast<float>(px.r) / 255.0f;
+            float g = static_cast<float>(px.g) / 255.0f;
+            float b = static_cast<float>(px.b) / 255.0f;
+
+            if (has_sky && sky_w > 0.0f) {
+                r += (sky_r - r) * sky_w;
+                g += (sky_g - g) * sky_w;
+                b += (sky_b - b) * sky_w;
+            }
+            if (has_shafts && shaft_vy > 0.0f) {
+                const float dx = uv_x - origin_x;
+                const float dy = uv_y - origin_y;
+                const float along = std::clamp(dx * beam_dx + dy * beam_dy, 0.0f, 1.25f);
+                const float perp = std::fabs(dx * (-beam_dy) + dy * beam_dx);
+                const float bw = 0.10f + 0.28f * along;
+                const float core = std::exp(-(perp * perp) / std::max(bw * bw * 0.5f, 0.001f));
+                const float rays = 0.72f + 0.28f * std::sin(
+                    (uv_x * beam_dy - uv_y * beam_dx) * 34.0f + at.sun_azimuth_deg * 0.05f);
+                const float falloff = (1.0f - smooth01(0.05f, 1.25f, along)) * shaft_vy;
+                const float mask = std::clamp(core * rays * falloff * at.sun_shaft_intensity * 0.42f, 0.0f, 0.55f);
+                r = std::clamp(r + shaft_col_r * mask, 0.0f, 1.0f);
+                g = std::clamp(g + shaft_col_g * mask, 0.0f, 1.0f);
+                b = std::clamp(b + shaft_col_b * mask, 0.0f, 1.0f);
+            }
+            if (has_sheen && sheen_vy > 0.0f) {
+                const float sdx = uv_x - sheen_cx;
+                const float sdy = (uv_y - sheen_cy) * 1.8f;
+                const float sz = std::exp(-(sdx * sdx + sdy * sdy) * 5.2f) * sheen_vy;
+                const float turf_luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                const float lift = std::clamp(sz * (0.25f + 0.75f * turf_luma) * at.weather_sheen * 0.36f, 0.0f, 0.45f);
+                r = std::clamp(r + 0.78f * lift, 0.0f, 1.0f);
+                g = std::clamp(g + 0.90f * lift, 0.0f, 1.0f);
+                b = std::clamp(b + 1.00f * lift, 0.0f, 1.0f);
+            }
+            surface.set_pixel(x, y, ClassicRgbaColor{
+                clamp_u8(r * 255.0f),
+                clamp_u8(g * 255.0f),
+                clamp_u8(b * 255.0f),
+                px.a
+            });
+        }
+    }
+}
+
 void draw_ground_shadow_on_surface(
     ClassicRgbaSurface& surface,
     const RenderBillboardShadowSpec& shadow,
@@ -707,6 +801,13 @@ bool RenderCommandList::push_color_grade(const RenderColorGradeSpec& spec) noexc
     return push(cmd);
 }
 
+bool RenderCommandList::push_atmosphere(const RenderAtmosphereSpec& spec) noexcept {
+    RenderCommand cmd;
+    cmd.type = RenderCommandType::set_atmosphere;
+    cmd.atmosphere = sanitize_render_atmosphere(spec);
+    return push(cmd);
+}
+
 void populate_render_commands(
     const PresentationEcsWorld& ecs,
     RenderCommandList& out_commands,
@@ -740,6 +841,9 @@ void populate_render_commands(
     }
     if (is_color_grade_active(ecs.color_grade())) {
         out_commands.push_color_grade(ecs.color_grade());
+    }
+    if (is_atmosphere_active(ecs.atmosphere())) {
+        out_commands.push_atmosphere(ecs.atmosphere());
     }
     out_commands.push_environment_lighting(env);
 
@@ -1185,6 +1289,7 @@ bool SoftwareRenderBackend::execute_base_geometry_only(const RenderCommandList& 
     last_sprite_rim_ = RenderSpriteRimSpec{};
     last_dof_bloom_ = RenderDofBloomSpec{};
     last_color_grade_ = RenderColorGradeSpec{};
+    last_atmosphere_ = RenderAtmosphereSpec{};
     return true;
 }
 
@@ -1280,6 +1385,7 @@ bool SoftwareRenderBackend::execute_base_geometry_sorted_hd2d(
     last_sprite_rim_ = cmd_rim;
     last_dof_bloom_ = RenderDofBloomSpec{};
     last_color_grade_ = RenderColorGradeSpec{};
+    last_atmosphere_ = RenderAtmosphereSpec{};
     return true;
 }
 
@@ -1296,6 +1402,7 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
     RenderSpriteRimSpec sprite_rim{};
     RenderDofBloomSpec dof_bloom{};
     RenderColorGradeSpec color_grade{};
+    RenderAtmosphereSpec atmosphere{};
     bool has_custom_uniforms = false;
     commands.for_each([&](const RenderCommand& cmd) {
         if (cmd.type == RenderCommandType::set_perspective_camera) {
@@ -1306,6 +1413,8 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
             dof_bloom = sanitize_render_dof_bloom(cmd.dof_bloom);
         } else if (cmd.type == RenderCommandType::set_color_grade) {
             color_grade = sanitize_render_color_grade(cmd.color_grade);
+        } else if (cmd.type == RenderCommandType::set_atmosphere) {
+            atmosphere = sanitize_render_atmosphere(cmd.atmosphere);
         }
     });
     const bool hd2d_sorted =
@@ -1353,6 +1462,7 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
             case RenderCommandType::set_sprite_rim:
             case RenderCommandType::set_dof_bloom:
             case RenderCommandType::set_color_grade:
+            case RenderCommandType::set_atmosphere:
                 break;
             case RenderCommandType::add_point_light:
                 if (lights.size() < kMaxGpuPointLights) {
@@ -1380,6 +1490,7 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
     last_sprite_rim_ = sprite_rim;
     last_dof_bloom_ = dof_bloom;
     last_color_grade_ = color_grade;
+    last_atmosphere_ = atmosphere;
 
     apply_lighting_and_particles(
         env,
@@ -1394,6 +1505,7 @@ bool SoftwareRenderBackend::execute(const RenderCommandList& commands) {
     apply_tilt_shift_dof_on_surface(surface_, fx_scratch_surface_, perspective_cam, dof_bloom);
     apply_soft_threshold_bloom_on_surface(
         surface_, fx_scratch_surface_, shader_preset_.bloom_strength, dof_bloom);
+    apply_atmosphere_on_surface(surface_, env, atmosphere);
     apply_color_grade_on_surface(surface_, color_grade);
 
     ClassicShaderPreset post_preset = shader_preset_;

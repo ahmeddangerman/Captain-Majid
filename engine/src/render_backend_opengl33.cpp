@@ -388,7 +388,11 @@ std::string emit_hd2d_postprocess_fragment_shader(const ClassicShaderPreset& pre
             "uniform float uHd2dGradeVignette = 0.0;\n"
             "uniform vec3 uHd2dShadowTint = vec3(1.0, 1.0, 1.0);\n"
             "uniform float uHd2dGradeSaturation = 1.0;\n"
-            "uniform float uHd2dGradeContrast = 1.0;\n\n"
+            "uniform float uHd2dGradeContrast = 1.0;\n"
+            "uniform float uHd2dAtmosSkyMix = 0.0;\n"
+            "uniform float uHd2dAtmosSunShaft = 0.0;\n"
+            "uniform float uHd2dAtmosSunAzimuthDeg = 45.0;\n"
+            "uniform float uHd2dAtmosWeatherSheen = 0.0;\n\n"
             "vec3 evalSoftBloomTap(vec3 c, float thresh, float knee) {\n"
             "    float br = max(c.r, max(c.g, c.b));\n"
             "    float soft = clamp(br - thresh + knee, 0.0, 2.0 * knee);\n"
@@ -455,6 +459,35 @@ std::string emit_hd2d_postprocess_fragment_shader(const ClassicShaderPreset& pre
             "        vec3 b3 = evalSoftBloomTap(texture(uTexture, clamp(crispUv - vec2(0.0, texel.y), 0.0, 1.0)).rgb, bThresh, bKnee);\n"
             "        vec3 halo = 0.25 * (b0 + b1 + b2 + b3);\n"
             "        col = clamp(col + halo * (effBloom * 0.35), 0.0, 1.0);\n"
+            "    }\n"
+            "    if (uHd2dAtmosSkyMix > 0.0001) {\n"
+            "        float skyBand = smoothstep(0.42, 1.0, uv.y);\n"
+            "        vec3 skyCol = clamp(uHd2dHorizonFogColor * vec3(0.92, 0.98, 1.08), 0.0, 1.0);\n"
+            "        col = mix(col, skyCol, clamp(uHd2dAtmosSkyMix, 0.0, 1.0) * 0.62 * skyBand);\n"
+            "    }\n"
+            "    if (uHd2dAtmosSunShaft > 0.0001) {\n"
+            "        float azRad = radians(uHd2dAtmosSunAzimuthDeg);\n"
+            "        vec2 shaftOrigin = vec2(0.5 + 0.42 * cos(azRad), 0.96);\n"
+            "        vec2 toPx = uv - shaftOrigin;\n"
+            "        vec2 beamDir = normalize(vec2(-cos(azRad) * 0.65, -0.76));\n"
+            "        float along = clamp(dot(toPx, beamDir), 0.0, 1.25);\n"
+            "        float perp = abs(toPx.x * (-beamDir.y) + toPx.y * beamDir.x);\n"
+            "        float bw = 0.10 + 0.28 * along;\n"
+            "        float beamCore = exp(-(perp * perp) / max(bw * bw * 0.5, 0.001));\n"
+            "        float rays = 0.72 + 0.28 * sin((uv.x * beamDir.y - uv.y * beamDir.x) * 34.0 + uHd2dAtmosSunAzimuthDeg * 0.05);\n"
+            "        float shaftFalloff = smoothstep(1.25, 0.05, along) * smoothstep(0.05, 0.65, uv.y);\n"
+            "        float shaftMask = clamp(beamCore * rays * shaftFalloff * uHd2dAtmosSunShaft * 0.42, 0.0, 0.55);\n"
+            "        vec3 shaftColor = clamp(uHd2dHorizonFogColor * 0.65 + vec3(0.35, 0.34, 0.28), 0.0, 1.0);\n"
+            "        col = clamp(col + shaftColor * shaftMask, 0.0, 1.0);\n"
+            "    }\n"
+            "    if (uHd2dAtmosWeatherSheen > 0.0001) {\n"
+            "        float azR2 = radians(uHd2dAtmosSunAzimuthDeg);\n"
+            "        vec2 sheenCenter = vec2(0.5 + 0.18 * cos(azR2), 0.34);\n"
+            "        vec2 sd = (uv - sheenCenter) * vec2(1.0, 1.8);\n"
+            "        float sheenZone = exp(-dot(sd, sd) * 5.2) * smoothstep(0.75, 0.12, uv.y);\n"
+            "        float turfLuma = dot(col, vec3(0.2126, 0.7152, 0.0722));\n"
+            "        float sheenLift = clamp(sheenZone * (0.25 + 0.75 * turfLuma) * uHd2dAtmosWeatherSheen * 0.36, 0.0, 0.45);\n"
+            "        col = clamp(col + vec3(0.78, 0.90, 1.00) * sheenLift, 0.0, 1.0);\n"
             "    }\n"
             "    if (any(greaterThan(abs(uHd2dShadowTint - vec3(1.0)), vec3(0.0001)))) {\n"
             "        float gradeLuma = dot(col, vec3(0.2126, 0.7152, 0.0722));\n"
@@ -1198,6 +1231,7 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
     RenderSpriteRimSpec sprite_rim{};
     RenderDofBloomSpec dof_bloom{};
     RenderColorGradeSpec color_grade{};
+    RenderAtmosphereSpec atmosphere{};
     bool has_custom_uniforms = false;
     struct GpuRimSpriteBox {
         float u = 0.0f;
@@ -1231,6 +1265,8 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
             dof_bloom = sanitize_render_dof_bloom(cmd.dof_bloom);
         } else if (cmd.type == RenderCommandType::set_color_grade) {
             color_grade = sanitize_render_color_grade(cmd.color_grade);
+        } else if (cmd.type == RenderCommandType::set_atmosphere) {
+            atmosphere = sanitize_render_atmosphere(cmd.atmosphere);
         } else if (cmd.type == RenderCommandType::draw_sprite_quad) {
             if (rim_box_count < rim_boxes.size() && width_ > 0 && height_ > 0) {
                 const float inv_w = 1.0f / static_cast<float>(width_);
@@ -1285,6 +1321,7 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
     last_sprite_rim_ = sprite_rim;
     last_dof_bloom_ = dof_bloom;
     last_color_grade_ = color_grade;
+    last_atmosphere_ = atmosphere;
 
     // Upload bottom-up RGBA base scene so OpenGL texture UV (0,0)=bottom-left matches FBO orientation.
     const std::vector<std::uint8_t> rgba_upload = software_backend_.raw_surface().to_rgba_bytes(true);
@@ -1441,6 +1478,10 @@ bool OpenGl33RenderBackend::execute(const RenderCommandList& commands) {
     }
     set_opt_f("uHd2dGradeSaturation", color_grade.saturation);
     set_opt_f("uHd2dGradeContrast", color_grade.contrast);
+    set_opt_f("uHd2dAtmosSkyMix", atmosphere.sky_horizon_mix);
+    set_opt_f("uHd2dAtmosSunShaft", atmosphere.sun_shaft_intensity);
+    set_opt_f("uHd2dAtmosSunAzimuthDeg", atmosphere.sun_azimuth_deg);
+    set_opt_f("uHd2dAtmosWeatherSheen", atmosphere.weather_sheen);
     if (gl_.glGetUniformLocation && gl_.glUniform1i) {
         const int shadow_cnt_loc = gl_.glGetUniformLocation(active_post_prog, "uHd2dShadowCount");
         if (shadow_cnt_loc >= 0) {

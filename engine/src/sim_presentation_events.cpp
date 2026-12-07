@@ -649,13 +649,18 @@ void MatchReplayFxRecorder::reset() noexcept {
     prev_shadow_tint_b_q10k_ = 10000u;
     prev_color_saturation_q10k_ = 10000u;
     prev_color_contrast_q10k_ = 10000u;
+    prev_sky_horizon_mix_q10k_ = 0u;
+    prev_sun_shaft_intensity_q10k_ = 0u;
+    prev_sun_azimuth_cdeg_ = 4500u;
+    prev_weather_sheen_q10k_ = 0u;
 }
 
 bool MatchReplayFxRecorder::record_if_triggered(
     const ReplayFxObserveInputs& inputs,
     bool allow_rebirth_fx,
     const RenderDofBloomSpec* opt_dof_bloom,
-    const RenderColorGradeSpec* opt_color_grade) noexcept {
+    const RenderColorGradeSpec* opt_color_grade,
+    const RenderAtmosphereSpec* opt_atmosphere) noexcept {
     if (!allow_rebirth_fx) {
         return false;
     }
@@ -707,6 +712,18 @@ bool MatchReplayFxRecorder::record_if_triggered(
         clean_cg.saturation, kHd2dMinColorGradeSaturation, kHd2dMaxColorGradeSaturation);
     const std::uint16_t safe_cg_con_q10k = encode_replay_fx_q10k(
         clean_cg.contrast, kHd2dMinColorGradeContrast, kHd2dMaxColorGradeContrast);
+    const RenderAtmosphereSpec clean_at = (opt_atmosphere != nullptr)
+        ? sanitize_render_atmosphere(*opt_atmosphere)
+        : RenderAtmosphereSpec{};
+    const std::uint16_t safe_sky_mix_q10k = encode_replay_fx_q10k(
+        clean_at.sky_horizon_mix, kHd2dMinSkyHorizonMix, kHd2dMaxSkyHorizonMix);
+    const std::uint16_t safe_sun_shaft_q10k = encode_replay_fx_q10k(
+        clean_at.sun_shaft_intensity, kHd2dMinSunShaftIntensity, kHd2dMaxSunShaftIntensity);
+    const std::uint16_t safe_sun_az_cdeg =
+        static_cast<std::uint16_t>(encode_replay_fx_q100(
+            clean_at.sun_azimuth_deg, kHd2dMinSunAzimuthDeg, kHd2dMaxSunAzimuthDeg) % 36000u);
+    const std::uint16_t safe_sheen_q10k = encode_replay_fx_q10k(
+        clean_at.weather_sheen, kHd2dMinWeatherSheen, kHd2dMaxWeatherSheen);
 
     auto qdiff = [](std::uint16_t a, std::uint16_t b) noexcept -> std::uint16_t {
         return (a >= b) ? static_cast<std::uint16_t>(a - b) : static_cast<std::uint16_t>(b - a);
@@ -733,7 +750,10 @@ bool MatchReplayFxRecorder::record_if_triggered(
             safe_tint_g_q10k != 10000u ||
             safe_tint_b_q10k != 10000u ||
             safe_cg_sat_q10k != 10000u ||
-            safe_cg_con_q10k != 10000u) {
+            safe_cg_con_q10k != 10000u ||
+            safe_sky_mix_q10k > 1u ||
+            safe_sun_shaft_q10k > 1u ||
+            safe_sheen_q10k > 1u) {
             reason |= kReplayFxReasonHd2dCameraChange;
         }
     } else {
@@ -750,6 +770,14 @@ bool MatchReplayFxRecorder::record_if_triggered(
             ((safe_rim_int_q10k > 1u) &&
              (qdiff(safe_rim_thick_q100, prev_sprite_rim_thickness_q100_) > 2u ||
               qdiff(safe_rim_ang_cdeg, prev_sprite_rim_angle_cdeg_) > 50u));
+        const bool atmos_active_or_changed =
+            ((safe_sky_mix_q10k > 1u || safe_sun_shaft_q10k > 1u || safe_sheen_q10k > 1u) !=
+             (prev_sky_horizon_mix_q10k_ > 1u || prev_sun_shaft_intensity_q10k_ > 1u || prev_weather_sheen_q10k_ > 1u)) ||
+            qdiff(safe_sky_mix_q10k, prev_sky_horizon_mix_q10k_) > 50u ||
+            qdiff(safe_sun_shaft_q10k, prev_sun_shaft_intensity_q10k_) > 50u ||
+            qdiff(safe_sheen_q10k, prev_weather_sheen_q10k_) > 50u ||
+            ((safe_sun_shaft_q10k > 1u || safe_sheen_q10k > 1u) &&
+             qdiff(safe_sun_az_cdeg, prev_sun_azimuth_cdeg_) > 50u);
         if (inputs.hd2d_preset_id != prev_hd2d_preset_id_ ||
             inputs.hd2d_preset_custom != prev_hd2d_preset_custom_ ||
             std::abs(safe_tilt - prev_hd2d_pitch_tilt_deg_) > 0.01f ||
@@ -767,7 +795,8 @@ bool MatchReplayFxRecorder::record_if_triggered(
             qdiff(safe_tint_b_q10k, prev_shadow_tint_b_q10k_) > 50u ||
             qdiff(safe_cg_sat_q10k, prev_color_saturation_q10k_) > 50u ||
             qdiff(safe_cg_con_q10k, prev_color_contrast_q10k_) > 50u ||
-            rim_active_or_changed) {
+            rim_active_or_changed ||
+            atmos_active_or_changed) {
             reason |= kReplayFxReasonHd2dCameraChange;
         }
     }
@@ -802,6 +831,10 @@ bool MatchReplayFxRecorder::record_if_triggered(
     prev_shadow_tint_b_q10k_ = safe_tint_b_q10k;
     prev_color_saturation_q10k_ = safe_cg_sat_q10k;
     prev_color_contrast_q10k_ = safe_cg_con_q10k;
+    prev_sky_horizon_mix_q10k_ = safe_sky_mix_q10k;
+    prev_sun_shaft_intensity_q10k_ = safe_sun_shaft_q10k;
+    prev_sun_azimuth_cdeg_ = safe_sun_az_cdeg;
+    prev_weather_sheen_q10k_ = safe_sheen_q10k;
 
     if (reason == 0u) {
         return false;
@@ -810,47 +843,71 @@ bool MatchReplayFxRecorder::record_if_triggered(
     const float safe_wind_x = std::isfinite(inputs.wind_x)
         ? std::clamp(inputs.wind_x, -320.0f, 320.0f)
         : 0.0f;
-    const long wind_scaled = std::lround(safe_wind_x * 100.0f);
-    const std::uint16_t safe_trauma_q10k = encode_replay_fx_q10k(
-        clamp01(std::isfinite(inputs.camera_trauma) ? inputs.camera_trauma : 0.0f), 0.0f, 1.0f);
-    auto q10k_to_u10 = [](std::uint16_t v_q10k) noexcept -> std::uint64_t {
-        return static_cast<std::uint64_t>(
-            std::min<std::uint32_t>((static_cast<std::uint32_t>(v_q10k) + 5u) / 10u, 1000u));
+    const float safe_period = std::isfinite(inputs.period_progress_pct)
+        ? std::clamp(inputs.period_progress_pct, 0.0f, 100.0f)
+        : 0.0f;
+    const float safe_ball_x = std::isfinite(inputs.ball_x)
+        ? std::clamp(inputs.ball_x, 0.0f, 650.0f)
+        : 128.0f;
+    const float safe_ball_y = std::isfinite(inputs.ball_y)
+        ? std::clamp(inputs.ball_y, 0.0f, 650.0f)
+        : 120.0f;
+    const float safe_trauma = clamp01(std::isfinite(inputs.camera_trauma) ? inputs.camera_trauma : 0.0f);
+
+    auto pack_span = [](double v, double lo, double hi, std::uint64_t scale) noexcept -> std::uint64_t {
+        const double span = hi - lo;
+        const double t = (span > 0.0) ? std::clamp((v - lo) / span, 0.0, 1.0) : 0.0;
+        const long long r = std::llround(t * static_cast<double>(scale));
+        return static_cast<std::uint64_t>(r < 0 ? 0 : (static_cast<std::uint64_t>(r) > scale ? scale : static_cast<std::uint64_t>(r)));
     };
+    auto pack_q10k = [&pack_span](std::uint16_t v_q10k, double lo, double hi, std::uint64_t scale) noexcept -> std::uint64_t {
+        return pack_span(static_cast<double>(v_q10k) / 10000.0, lo, hi, scale);
+    };
+
     ReplayFxKeyframe kf{};
     kf.step_sequence = inputs.step_sequence;
-    kf.fx_pack_lo =
-        q10k_to_u10(safe_trauma_q10k) |
-        (q10k_to_u10(safe_soft_q10k) << 10) |
-        (q10k_to_u10(static_cast<std::uint16_t>(safe_contrast_q10k - 5000u)) << 20) |
-        (q10k_to_u10(safe_rim_int_q10k) << 30) |
-        (q10k_to_u10(safe_focal_y_q10k) << 40) |
-        (q10k_to_u10(safe_focal_band_q10k) << 50);
-    kf.fx_pack_hi =
-        q10k_to_u10(safe_bloom_thresh_q10k) |
-        (q10k_to_u10(safe_bloom_knee_q10k) << 10) |
-        (q10k_to_u10(safe_vig_q10k) << 20) |
-        (q10k_to_u10(safe_tint_r_q10k) << 30) |
-        (q10k_to_u10(safe_tint_g_q10k) << 40) |
-        (q10k_to_u10(safe_tint_b_q10k) << 50);
-    const std::uint32_t sat_q500 =
-        std::min<std::uint32_t>((static_cast<std::uint32_t>(safe_cg_sat_q10k) + 10u) / 20u, 1000u);
-    const std::uint32_t con_q1000 =
-        static_cast<std::uint32_t>(q10k_to_u10(static_cast<std::uint16_t>(safe_cg_con_q10k - 5000u)));
-    const std::uint32_t thick_u9 =
-        static_cast<std::uint32_t>(std::min<std::uint16_t>(safe_rim_thick_q100, 400u));
-    kf.fx_pack_ext = sat_q500 | (con_q1000 << 10u) | (thick_u9 << 20u);
+    kf.fx_pack_0 =
+        pack_span(safe_trauma, 0.0, 1.0, 510ULL) |
+        (pack_q10k(safe_soft_q10k, 0.0, 1.0, 510ULL) << 9) |
+        (pack_q10k(safe_contrast_q10k, 0.5, 1.5, 510ULL) << 18) |
+        (pack_q10k(safe_rim_int_q10k, 0.0, 1.0, 510ULL) << 27) |
+        (static_cast<std::uint64_t>(std::clamp<std::uint32_t>(
+            safe_rim_thick_q100 >= 50u ? safe_rim_thick_q100 - 50u : 0u, 0u, 350u)) << 36) |
+        (pack_q10k(safe_focal_y_q10k, 0.15, 0.85, 510ULL) << 45) |
+        (pack_q10k(safe_focal_band_q10k, 0.10, 1.00, 510ULL) << 54);
+    kf.fx_pack_1 =
+        pack_q10k(safe_bloom_knee_q10k, 0.00, 0.50, 255ULL) |
+        (pack_q10k(safe_bloom_thresh_q10k, 0.35, 1.00, 511ULL) << 8) |
+        (pack_q10k(safe_vig_q10k, 0.00, 0.75, 511ULL) << 17) |
+        (pack_q10k(safe_tint_r_q10k, 0.0, 1.0, 510ULL) << 26) |
+        (pack_q10k(safe_tint_g_q10k, 0.0, 1.0, 510ULL) << 35) |
+        (pack_q10k(safe_tint_b_q10k, 0.0, 1.0, 510ULL) << 44) |
+        (pack_q10k(safe_cg_sat_q10k, 0.0, 2.0, 1020ULL) << 53);
+    const std::uint64_t rim_ang_u12 =
+        std::min<std::uint64_t>((static_cast<std::uint64_t>(safe_rim_ang_cdeg) + 5ULL) / 10ULL, 3599ULL);
+    const std::uint64_t sun_az_u12 =
+        std::min<std::uint64_t>((static_cast<std::uint64_t>(safe_sun_az_cdeg) + 5ULL) / 10ULL, 3599ULL);
+    const std::uint64_t ball_x_u13 =
+        static_cast<std::uint64_t>(std::clamp<long>(std::lround(safe_ball_x * 10.0f), 0l, 6500l));
+    kf.fx_pack_2 =
+        pack_q10k(safe_cg_con_q10k, 0.5, 1.5, 510ULL) |
+        (pack_q10k(safe_sun_shaft_q10k, 0.0, 1.0, 510ULL) << 9) |
+        (pack_q10k(safe_sheen_q10k, 0.0, 1.0, 510ULL) << 18) |
+        (sun_az_u12 << 27) |
+        (rim_ang_u12 << 39) |
+        (ball_x_u13 << 51);
+    const std::uint32_t wind_u13 =
+        static_cast<std::uint32_t>(std::clamp<long>(std::lround((safe_wind_x + 320.0f) * 10.0f), 0l, 6400l));
+    const std::uint32_t period_u10 =
+        static_cast<std::uint32_t>(std::clamp<long>(std::lround(safe_period * 10.0f), 0l, 1000l));
+    const std::uint32_t sky_u9 =
+        static_cast<std::uint32_t>(pack_q10k(safe_sky_mix_q10k, 0.0, 1.0, 510ULL));
+    kf.fx_pack_3 = wind_u13 | (period_u10 << 13u) | (sky_u9 << 23u);
+    kf.fx_pack_4 = static_cast<std::uint16_t>(
+        std::clamp<long>(std::lround(safe_ball_y * 10.0f), 0l, 6500l));
     kf.hd2d_pitch_tilt_deg = safe_tilt;
     kf.hd2d_dof_strength = safe_dof;
     kf.hd2d_ground_shadow_strength = safe_shadow;
-    kf.period_progress_q100 = encode_replay_fx_q100(inputs.period_progress_pct, 0.0f, 100.0f);
-    kf.wind_x_q100 = static_cast<std::int16_t>(
-        wind_scaled < -32767l ? -32767l : (wind_scaled > 32767l ? 32767l : wind_scaled));
-    kf.ball_x_q100 = encode_replay_fx_q100(
-        std::isfinite(inputs.ball_x) ? inputs.ball_x : 128.0f, 0.0f, 650.0f);
-    kf.ball_y_q100 = encode_replay_fx_q100(
-        std::isfinite(inputs.ball_y) ? inputs.ball_y : 120.0f, 0.0f, 650.0f);
-    kf.sprite_rim_angle_cdeg = safe_rim_ang_cdeg;
     kf.weather_kind_id = inputs.weather_kind_id;
     kf.boss_archetype_id =
         inputs.boss_moment_triggered ? inputs.boss_archetype_id : kReplayFxBossArchetypeNone;
@@ -985,6 +1042,10 @@ std::string serialize_replay_fx_keyframes_json_filtered(
         out += ",\"hd2d_shadow_tint_b\":" + fmt_float(kf.shadow_tint_b());
         out += ",\"hd2d_color_saturation\":" + fmt_float(kf.saturation());
         out += ",\"hd2d_color_contrast\":" + fmt_float(kf.contrast());
+        out += ",\"hd2d_sky_horizon_mix\":" + fmt_float(kf.sky_horizon_mix());
+        out += ",\"hd2d_sun_shaft_intensity\":" + fmt_float(kf.sun_shaft_intensity());
+        out += ",\"hd2d_sun_azimuth_deg\":" + fmt_float(kf.sun_azimuth_deg());
+        out += ",\"hd2d_weather_sheen\":" + fmt_float(kf.weather_sheen());
         out += ",\"reasons\":[";
         bool first_reason = true;
         const auto append_reason = [&](std::uint8_t flag, std::string_view label) {

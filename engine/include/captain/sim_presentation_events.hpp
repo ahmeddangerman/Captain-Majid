@@ -14,6 +14,7 @@ namespace captain {
 
 struct RenderDofBloomSpec;
 struct RenderColorGradeSpec;
+struct RenderAtmosphereSpec;
 
 inline constexpr float kClassicPitchWidthPx = 256.0f;
 inline constexpr float kClassicPitchHeightPx = 240.0f;
@@ -165,17 +166,17 @@ inline constexpr std::uint32_t kDefaultReplayFxPackExt =
 
 struct ReplayFxKeyframe {
     std::uint64_t step_sequence = 0u;
-    std::uint64_t fx_pack_lo = kDefaultReplayFxPackLo;
-    std::uint64_t fx_pack_hi = kDefaultReplayFxPackHi;
-    std::uint32_t fx_pack_ext = kDefaultReplayFxPackExt;
+    std::uint64_t fx_pack_0 =
+        (255ULL << 18) | (100ULL << 36) | (255ULL << 45) | (510ULL << 54);
+    std::uint64_t fx_pack_1 =
+        77ULL | (338ULL << 8) | (510ULL << 26) | (510ULL << 35) | (510ULL << 44) | (510ULL << 53);
+    std::uint64_t fx_pack_2 =
+        255ULL | (450ULL << 27) | (450ULL << 39) | (1280ULL << 51);
     float hd2d_pitch_tilt_deg = 0.0f;
     float hd2d_dof_strength = 0.0f;
     float hd2d_ground_shadow_strength = 0.0f;
-    std::uint16_t period_progress_q100 = 0u;
-    std::int16_t wind_x_q100 = 0;
-    std::uint16_t ball_x_q100 = 12800u;
-    std::uint16_t ball_y_q100 = 12000u;
-    std::uint16_t sprite_rim_angle_cdeg = 4500u;
+    std::uint32_t fx_pack_3 = 3200u;
+    std::uint16_t fx_pack_4 = 1200u;
     std::uint8_t weather_kind_id = 0u;
     std::uint8_t boss_archetype_id = kReplayFxBossArchetypeNone;
     std::uint8_t reason_mask = 0u;
@@ -184,64 +185,76 @@ struct ReplayFxKeyframe {
     bool hd2d_preset_custom = false;
 
     float period_progress_pct() const noexcept {
-        return static_cast<float>(period_progress_q100) / 100.0f;
+        return static_cast<float>((fx_pack_3 >> 13u) & 0x3FFu) / 10.0f;
     }
     float wind_x() const noexcept {
-        return static_cast<float>(wind_x_q100) / 100.0f;
+        return (static_cast<float>(fx_pack_3 & 0x1FFFu) / 10.0f) - 320.0f;
     }
     float camera_trauma() const noexcept {
-        return static_cast<float>(fx_pack_lo & 0x3FFULL) / 1000.0f;
+        return static_cast<float>(fx_pack_0 & 0x1FFULL) / 510.0f;
     }
     float ball_x() const noexcept {
-        return static_cast<float>(ball_x_q100) / 100.0f;
+        return static_cast<float>((fx_pack_2 >> 51) & 0x1FFFULL) / 10.0f;
     }
     float ball_y() const noexcept {
-        return static_cast<float>(ball_y_q100) / 100.0f;
+        return static_cast<float>(fx_pack_4 & 0x1FFFu) / 10.0f;
     }
     float shadow_softness() const noexcept {
-        return static_cast<float>((fx_pack_lo >> 10) & 0x3FFULL) / 1000.0f;
+        return static_cast<float>((fx_pack_0 >> 9) & 0x1FFULL) / 510.0f;
     }
     float ambient_contrast() const noexcept {
-        return 0.5f + static_cast<float>((fx_pack_lo >> 20) & 0x3FFULL) / 1000.0f;
+        return 0.5f + static_cast<float>((fx_pack_0 >> 18) & 0x1FFULL) / 510.0f;
     }
     float sprite_rim_intensity() const noexcept {
-        return static_cast<float>((fx_pack_lo >> 30) & 0x3FFULL) / 1000.0f;
+        return static_cast<float>((fx_pack_0 >> 27) & 0x1FFULL) / 510.0f;
     }
     float sprite_rim_thickness_px() const noexcept {
-        return static_cast<float>((fx_pack_ext >> 20) & 0x1FFu) / 100.0f;
+        return 0.5f + static_cast<float>((fx_pack_0 >> 36) & 0x1FFULL) / 100.0f;
     }
     float sprite_rim_angle_deg() const noexcept {
-        return static_cast<float>(sprite_rim_angle_cdeg) / 100.0f;
+        return static_cast<float>((fx_pack_2 >> 39) & 0xFFFULL) / 10.0f;
     }
     float focal_y() const noexcept {
-        return static_cast<float>((fx_pack_lo >> 40) & 0x3FFULL) / 1000.0f;
+        return 0.15f + (static_cast<float>((fx_pack_0 >> 45) & 0x1FFULL) / 510.0f) * 0.70f;
     }
     float focal_band() const noexcept {
-        return static_cast<float>((fx_pack_lo >> 50) & 0x3FFULL) / 1000.0f;
+        return 0.10f + (static_cast<float>((fx_pack_0 >> 54) & 0x1FFULL) / 510.0f) * 0.90f;
     }
     float bloom_threshold() const noexcept {
-        return static_cast<float>(fx_pack_hi & 0x3FFULL) / 1000.0f;
+        return 0.35f + (static_cast<float>((fx_pack_1 >> 8) & 0x1FFULL) / 511.0f) * 0.65f;
     }
     float bloom_knee() const noexcept {
-        return static_cast<float>((fx_pack_hi >> 10) & 0x3FFULL) / 1000.0f;
+        return (static_cast<float>(fx_pack_1 & 0xFFULL) / 255.0f) * 0.50f;
     }
     float vignette_strength() const noexcept {
-        return static_cast<float>((fx_pack_hi >> 20) & 0x3FFULL) / 1000.0f;
+        return (static_cast<float>((fx_pack_1 >> 17) & 0x1FFULL) / 511.0f) * 0.75f;
     }
     float shadow_tint_r() const noexcept {
-        return static_cast<float>((fx_pack_hi >> 30) & 0x3FFULL) / 1000.0f;
+        return static_cast<float>((fx_pack_1 >> 26) & 0x1FFULL) / 510.0f;
     }
     float shadow_tint_g() const noexcept {
-        return static_cast<float>((fx_pack_hi >> 40) & 0x3FFULL) / 1000.0f;
+        return static_cast<float>((fx_pack_1 >> 35) & 0x1FFULL) / 510.0f;
     }
     float shadow_tint_b() const noexcept {
-        return static_cast<float>((fx_pack_hi >> 50) & 0x3FFULL) / 1000.0f;
+        return static_cast<float>((fx_pack_1 >> 44) & 0x1FFULL) / 510.0f;
     }
     float saturation() const noexcept {
-        return static_cast<float>(fx_pack_ext & 0x3FFu) / 500.0f;
+        return (static_cast<float>((fx_pack_1 >> 53) & 0x3FFULL) / 1020.0f) * 2.0f;
     }
     float contrast() const noexcept {
-        return 0.5f + static_cast<float>((fx_pack_ext >> 10) & 0x3FFu) / 1000.0f;
+        return 0.5f + static_cast<float>(fx_pack_2 & 0x1FFULL) / 510.0f;
+    }
+    float sky_horizon_mix() const noexcept {
+        return static_cast<float>((fx_pack_3 >> 23u) & 0x1FFu) / 510.0f;
+    }
+    float sun_shaft_intensity() const noexcept {
+        return static_cast<float>((fx_pack_2 >> 9) & 0x1FFULL) / 510.0f;
+    }
+    float weather_sheen() const noexcept {
+        return static_cast<float>((fx_pack_2 >> 18) & 0x1FFULL) / 510.0f;
+    }
+    float sun_azimuth_deg() const noexcept {
+        return static_cast<float>((fx_pack_2 >> 27) & 0xFFFULL) / 10.0f;
     }
 };
 
@@ -305,7 +318,8 @@ public:
         const ReplayFxObserveInputs& inputs,
         bool allow_rebirth_fx,
         const RenderDofBloomSpec* opt_dof_bloom = nullptr,
-        const RenderColorGradeSpec* opt_color_grade = nullptr) noexcept;
+        const RenderColorGradeSpec* opt_color_grade = nullptr,
+        const RenderAtmosphereSpec* opt_atmosphere = nullptr) noexcept;
 
     std::size_t keyframe_count() const noexcept { return ring_count_; }
     std::uint64_t total_recorded() const noexcept { return total_recorded_; }
@@ -342,6 +356,10 @@ private:
     std::uint16_t prev_shadow_tint_b_q10k_ = 10000u;
     std::uint16_t prev_color_saturation_q10k_ = 10000u;
     std::uint16_t prev_color_contrast_q10k_ = 10000u;
+    std::uint16_t prev_sky_horizon_mix_q10k_ = 0u;
+    std::uint16_t prev_sun_shaft_intensity_q10k_ = 0u;
+    std::uint16_t prev_sun_azimuth_cdeg_ = 4500u;
+    std::uint16_t prev_weather_sheen_q10k_ = 0u;
 };
 
 std::string serialize_replay_fx_keyframes_json(

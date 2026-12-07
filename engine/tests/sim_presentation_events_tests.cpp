@@ -730,6 +730,61 @@ void test_sprint18_wave_b_color_grade_replay_fx_keyframes() {
         "Sprint 18 B filtered replay JSON serializes hd2d_vignette_strength, shadow_tint_r/g/b, saturation, contrast");
 }
 
+void test_sprint18_wave_c_atmosphere_replay_fx_keyframes() {
+    static_assert(std::is_trivially_copyable<ReplayFxKeyframe>::value &&
+                      sizeof(ReplayFxKeyframe) <= 64u,
+        "ReplayFxKeyframe must stay trivially copyable and <= 64B");
+    static_assert(std::is_trivially_copyable<ReplayFxObserveInputs>::value &&
+                      sizeof(ReplayFxObserveInputs) <= 64u,
+        "ReplayFxObserveInputs must stay trivially copyable and <= 64B");
+    static_assert(sizeof(MatchReplayFxRecorder) <= 8192u,
+        "MatchReplayFxRecorder stack footprint must stay <= 8 KiB");
+
+    auto rec = std::make_unique<MatchReplayFxRecorder>();
+    ReplayFxObserveInputs in{};
+    in.step_sequence = 30u;
+    RenderAtmosphereSpec at{};
+    at.sky_horizon_mix = 0.62f;
+    at.sun_shaft_intensity = 0.74f;
+    at.sun_azimuth_deg = 128.0f;
+    at.weather_sheen = 0.56f;
+
+    check(!rec->record_if_triggered(in, false, nullptr, nullptr, &at) && rec->keyframe_count() == 0u,
+        "Sprint 18 C Classic Original suppresses atmosphere keyframe recording");
+    check(rec->record_if_triggered(in, true, nullptr, nullptr, &at) && rec->keyframe_count() == 1u,
+        "Sprint 18 C active RenderAtmosphereSpec emits ReplayFxKeyframe");
+
+    ReplayFxKeyframe kf{};
+    check(rec->copy_keyframes(&kf, 1u) == 1u &&
+          (kf.reason_mask & kReplayFxReasonHd2dCameraChange) != 0u &&
+          std::abs(kf.sky_horizon_mix() - 0.62f) < 1e-3f &&
+          std::abs(kf.sun_shaft_intensity() - 0.74f) < 1e-3f &&
+          std::abs(kf.sun_azimuth_deg() - 128.0f) < 0.1f &&
+          std::abs(kf.weather_sheen() - 0.56f) < 1e-3f,
+        "Sprint 18 C ReplayFxKeyframe captures sky_horizon_mix, sun_shaft_intensity, sun_azimuth_deg, weather_sheen");
+
+    in.step_sequence = 31u;
+    check(!rec->record_if_triggered(in, true, nullptr, nullptr, &at) && rec->keyframe_count() == 1u,
+        "Sprint 18 C unchanged atmosphere suppresses duplicate keyframe");
+
+    in.step_sequence = 36u;
+    at.sun_azimuth_deg = 215.0f;
+    check(rec->record_if_triggered(in, true, nullptr, nullptr, &at) && rec->keyframe_count() == 2u,
+        "Sprint 18 C sun_azimuth_deg delta emits second keyframe");
+
+    const std::string json = serialize_replay_fx_keyframes_json_filtered(
+        *rec, std::nullopt, kReplayFxKeyframeCapacity, nullptr,
+        std::nullopt, std::nullopt, kReplayFxReasonHd2dCameraChange);
+    const ClassicJsonParseResult parsed = parse_classic_json(json);
+    const ClassicJsonValue* arr = parsed.ok ? parsed.root.find("keyframes") : nullptr;
+    check(parsed.ok && arr != nullptr && arr->array_value.size() == 2u &&
+          std::abs(arr->array_value[1].find("hd2d_sky_horizon_mix")->number_value - 0.62) < 0.01 &&
+          std::abs(arr->array_value[1].find("hd2d_sun_shaft_intensity")->number_value - 0.74) < 0.01 &&
+          std::abs(arr->array_value[1].find("hd2d_sun_azimuth_deg")->number_value - 215.0) < 0.5 &&
+          std::abs(arr->array_value[1].find("hd2d_weather_sheen")->number_value - 0.56) < 0.01,
+        "Sprint 18 C filtered replay JSON serializes hd2d_sky_horizon_mix, sun_shaft_intensity, sun_azimuth_deg, weather_sheen");
+}
+
 } // namespace
 
 int main() {
@@ -744,6 +799,7 @@ int main() {
         test_sprint17_wave_c_rim_lookdev_replay_keyframes();
         test_sprint18_wave_a_dof_bloom_replay_fx_keyframes();
         test_sprint18_wave_b_color_grade_replay_fx_keyframes();
+        test_sprint18_wave_c_atmosphere_replay_fx_keyframes();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

@@ -183,6 +183,18 @@ inline constexpr float kHd2dDefaultColorGradeSaturation = 1.00f;
 inline constexpr float kHd2dMinColorGradeContrast = 0.50f;
 inline constexpr float kHd2dMaxColorGradeContrast = 1.50f;
 inline constexpr float kHd2dDefaultColorGradeContrast = 1.00f;
+inline constexpr float kHd2dMinSkyHorizonMix = 0.00f;
+inline constexpr float kHd2dMaxSkyHorizonMix = 1.00f;
+inline constexpr float kHd2dDefaultSkyHorizonMix = 0.00f;
+inline constexpr float kHd2dMinSunShaftIntensity = 0.00f;
+inline constexpr float kHd2dMaxSunShaftIntensity = 1.00f;
+inline constexpr float kHd2dDefaultSunShaftIntensity = 0.00f;
+inline constexpr float kHd2dMinSunAzimuthDeg = 0.00f;
+inline constexpr float kHd2dMaxSunAzimuthDeg = 360.0f;
+inline constexpr float kHd2dDefaultSunAzimuthDeg = 45.0f;
+inline constexpr float kHd2dMinWeatherSheen = 0.00f;
+inline constexpr float kHd2dMaxWeatherSheen = 1.00f;
+inline constexpr float kHd2dDefaultWeatherSheen = 0.00f;
 
 inline constexpr float kSpriteRimMinIntensity = 0.0f;
 inline constexpr float kSpriteRimMaxIntensity = 1.0f;
@@ -529,6 +541,92 @@ inline RenderSpriteRimSpec unpack_sprite_rim_morph(const PackedSpriteRimMorphSpe
     out.b = static_cast<float>(p.b_q16) / 65535.0f;
     return sanitize_render_sprite_rim(out);
 }
+
+// Zero-alloc POD HD-2D horizon atmosphere gradient, directional stadium floodlight
+// shafts, and wet-pitch weather sheen. Neutral defaults (sky_horizon_mix=0.0f,
+// sun_shaft_intensity=0.0f, sun_azimuth_deg=45.0f, weather_sheen=0.0f) leave
+// classic_flat / unflagged 2D Classic renders bit-identical.
+struct RenderAtmosphereSpec {
+    float sky_horizon_mix = kHd2dDefaultSkyHorizonMix;       // [0.00..1.00]
+    float sun_shaft_intensity = kHd2dDefaultSunShaftIntensity; // [0.00..1.00]
+    float sun_azimuth_deg = kHd2dDefaultSunAzimuthDeg;       // [0.00..360.0]
+    float weather_sheen = kHd2dDefaultWeatherSheen;           // [0.00..1.00]
+};
+
+inline bool is_atmosphere_active(const RenderAtmosphereSpec& spec) noexcept {
+    return spec.sky_horizon_mix > 0.0001f ||
+           spec.sun_shaft_intensity > 0.0001f ||
+           spec.weather_sheen > 0.0001f;
+}
+
+inline RenderAtmosphereSpec sanitize_render_atmosphere(
+    const RenderAtmosphereSpec& spec) noexcept {
+    auto clamp_finite = [](float v, float lo, float hi, float def_v) noexcept {
+        if (!std::isfinite(v)) {
+            return def_v;
+        }
+        return (v < lo) ? lo : ((v > hi) ? hi : v);
+    };
+    RenderAtmosphereSpec clean{};
+    clean.sky_horizon_mix = clamp_finite(
+        spec.sky_horizon_mix, kHd2dMinSkyHorizonMix, kHd2dMaxSkyHorizonMix, kHd2dDefaultSkyHorizonMix);
+    clean.sun_shaft_intensity = clamp_finite(
+        spec.sun_shaft_intensity,
+        kHd2dMinSunShaftIntensity,
+        kHd2dMaxSunShaftIntensity,
+        kHd2dDefaultSunShaftIntensity);
+    float az = std::isfinite(spec.sun_azimuth_deg)
+        ? std::fmod(spec.sun_azimuth_deg, 360.0f)
+        : kHd2dDefaultSunAzimuthDeg;
+    if (az < 0.0f) {
+        az += 360.0f;
+    }
+    clean.sun_azimuth_deg = az;
+    clean.weather_sheen = clamp_finite(
+        spec.weather_sheen, kHd2dMinWeatherSheen, kHd2dMaxWeatherSheen, kHd2dDefaultWeatherSheen);
+    return clean;
+}
+
+struct PackedAtmosphereSpec {
+    std::uint16_t sky_horizon_mix_q10k = 0u;
+    std::uint16_t sun_shaft_intensity_q10k = 0u;
+    std::uint16_t sun_azimuth_cdeg = 4500u;
+    std::uint16_t weather_sheen_q10k = 0u;
+};
+
+inline PackedAtmosphereSpec pack_atmosphere(const RenderAtmosphereSpec& raw) noexcept {
+    const RenderAtmosphereSpec clean = sanitize_render_atmosphere(raw);
+    auto q10k = [](float v) noexcept -> std::uint16_t {
+        const long r = std::lround(v * 10000.0f);
+        return static_cast<std::uint16_t>(r < 0l ? 0l : (r > 10000l ? 10000l : r));
+    };
+    const long az_r = std::lround(clean.sun_azimuth_deg * 100.0f);
+    PackedAtmosphereSpec out{};
+    out.sky_horizon_mix_q10k = q10k(clean.sky_horizon_mix);
+    out.sun_shaft_intensity_q10k = q10k(clean.sun_shaft_intensity);
+    out.sun_azimuth_cdeg = static_cast<std::uint16_t>(
+        (az_r < 0l ? 0l : (az_r > 36000l ? 36000l : az_r)) % 36000l);
+    out.weather_sheen_q10k = q10k(clean.weather_sheen);
+    return out;
+}
+
+inline RenderAtmosphereSpec unpack_atmosphere(const PackedAtmosphereSpec& packed) noexcept {
+    RenderAtmosphereSpec out{};
+    out.sky_horizon_mix = static_cast<float>(packed.sky_horizon_mix_q10k) / 10000.0f;
+    out.sun_shaft_intensity = static_cast<float>(packed.sun_shaft_intensity_q10k) / 10000.0f;
+    out.sun_azimuth_deg = static_cast<float>(packed.sun_azimuth_cdeg) / 100.0f;
+    out.weather_sheen = static_cast<float>(packed.weather_sheen_q10k) / 10000.0f;
+    return sanitize_render_atmosphere(out);
+}
+
+struct Hd2dAtmosphereMorphState {
+    float tick_accum_sec = 0.0f;
+    PackedAtmosphereSpec start_atmosphere{};
+    PackedAtmosphereSpec target_atmosphere{};
+    std::uint16_t morph_frames_total = 0u;
+    std::uint16_t morph_frames_remaining = 0u;
+    bool active = false;
+};
 
 inline PackedHd2dCameraSpec pack_hd2d_camera(const RenderPerspectiveCameraSpec& raw) noexcept {
     const RenderPerspectiveCameraSpec clean = sanitize_render_perspective_camera(raw);
@@ -1247,13 +1345,19 @@ public:
         const RenderColorGradeSpec& spec,
         bool allow_rebirth_fx,
         std::uint32_t morph_frames) noexcept;
+    void set_atmosphere(const RenderAtmosphereSpec& spec, bool allow_rebirth_fx) noexcept;
+    void set_atmosphere(
+        const RenderAtmosphereSpec& spec,
+        bool allow_rebirth_fx,
+        std::uint32_t morph_frames) noexcept;
     void set_hd2d_camera_and_sprite_rim(
         const RenderPerspectiveCameraSpec* opt_camera,
         const RenderSpriteRimSpec* opt_rim,
         bool allow_rebirth_fx,
         std::uint32_t morph_frames = 0u,
         const RenderDofBloomSpec* opt_dof_bloom = nullptr,
-        const RenderColorGradeSpec* opt_color_grade = nullptr) noexcept;
+        const RenderColorGradeSpec* opt_color_grade = nullptr,
+        const RenderAtmosphereSpec* opt_atmosphere = nullptr) noexcept;
     void reset_sprite_rim() noexcept {
         sprite_rim_ = RenderSpriteRimSpec{};
         hd2d_camera_morph_.morph_rim = false;
@@ -1287,9 +1391,15 @@ public:
             hd2d_camera_morph_ = Hd2dCameraMorphState{};
         }
     }
+    void reset_atmosphere() noexcept {
+        atmosphere_ = RenderAtmosphereSpec{};
+        atmosphere_morph_ = Hd2dAtmosphereMorphState{};
+    }
     const RenderSpriteRimSpec& sprite_rim() const noexcept { return sprite_rim_; }
     const RenderDofBloomSpec& dof_bloom() const noexcept { return dof_bloom_; }
     const RenderColorGradeSpec& color_grade() const noexcept { return color_grade_; }
+    const RenderAtmosphereSpec& atmosphere() const noexcept { return atmosphere_; }
+    const Hd2dAtmosphereMorphState& atmosphere_morph() const noexcept { return atmosphere_morph_; }
     const RenderPerspectiveCameraSpec& hd2d_camera() const noexcept { return hd2d_camera_; }
     const Hd2dCameraMorphState& hd2d_camera_morph() const noexcept { return hd2d_camera_morph_; }
     Hd2dCameraMorphSummary hd2d_camera_morph_summary() const noexcept;
@@ -1455,6 +1565,8 @@ private:
     RenderSpriteRimSpec sprite_rim_{};
     RenderDofBloomSpec dof_bloom_{};
     RenderColorGradeSpec color_grade_{};
+    RenderAtmosphereSpec atmosphere_{};
+    Hd2dAtmosphereMorphState atmosphere_morph_{};
     std::array<char, 48> custom_look_bundle_name_{};
     RenderLayerMask render_layers_{};
     ShaderUniformTuning shader_tuning_{};
@@ -1544,5 +1656,14 @@ static_assert(std::is_trivially_copyable<RenderColorGradeSpec>::value &&
 static_assert(std::is_trivially_copyable<PackedColorGradeSpec>::value &&
                   sizeof(PackedColorGradeSpec) <= 12u,
     "PackedColorGradeSpec must remain trivially copyable and <= 12B");
+static_assert(std::is_trivially_copyable<RenderAtmosphereSpec>::value &&
+                  sizeof(RenderAtmosphereSpec) <= 24u,
+    "RenderAtmosphereSpec must remain trivially copyable and <= 24B");
+static_assert(std::is_trivially_copyable<PackedAtmosphereSpec>::value &&
+                  sizeof(PackedAtmosphereSpec) <= 8u,
+    "PackedAtmosphereSpec must remain trivially copyable and <= 8B");
+static_assert(std::is_trivially_copyable<Hd2dAtmosphereMorphState>::value &&
+                  sizeof(Hd2dAtmosphereMorphState) <= 48u,
+    "Hd2dAtmosphereMorphState must remain trivially copyable and <= 48B");
 
 } // namespace captain

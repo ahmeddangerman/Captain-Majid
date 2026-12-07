@@ -1533,6 +1533,8 @@ void PresentationEcsWorld::reset() noexcept {
     sprite_rim_ = RenderSpriteRimSpec{};
     dof_bloom_ = RenderDofBloomSpec{};
     color_grade_ = RenderColorGradeSpec{};
+    atmosphere_ = RenderAtmosphereSpec{};
+    atmosphere_morph_ = Hd2dAtmosphereMorphState{};
     custom_look_bundle_name_.fill('\0');
     render_layers_ = RenderLayerMask{};
     shader_tuning_ = ShaderUniformTuning{};
@@ -1785,6 +1787,8 @@ void PresentationEcsWorld::sync_from_simulation(
         sprite_rim_ = RenderSpriteRimSpec{};
         dof_bloom_ = RenderDofBloomSpec{};
         color_grade_ = RenderColorGradeSpec{};
+        atmosphere_ = RenderAtmosphereSpec{};
+        atmosphere_morph_ = Hd2dAtmosphereMorphState{};
         custom_look_bundle_name_.fill('\0');
         active_ambient_rig_ = make_ambient_light_rig_preset(AmbientLightRigPresetId::daylight);
         start_ambient_rig_ = active_ambient_rig_;
@@ -2668,6 +2672,51 @@ void PresentationEcsWorld::step_presentation(float dt_sec) {
             }
         }
     }
+    if (atmosphere_morph_.active) {
+        constexpr float kFixedStep60HzSec = 1.0f / 60.0f;
+        constexpr float kTickEps = 1e-5f;
+        atmosphere_morph_.tick_accum_sec += dt_sec;
+        while (atmosphere_morph_.active &&
+               (atmosphere_morph_.tick_accum_sec + kTickEps) >= kFixedStep60HzSec) {
+            atmosphere_morph_.tick_accum_sec =
+                std::max(0.0f, atmosphere_morph_.tick_accum_sec - kFixedStep60HzSec);
+            if (atmosphere_morph_.tick_accum_sec < 1e-6f) {
+                atmosphere_morph_.tick_accum_sec = 0.0f;
+            }
+            if (atmosphere_morph_.morph_frames_remaining <= 1u ||
+                atmosphere_morph_.morph_frames_total == 0u) {
+                atmosphere_morph_.morph_frames_remaining = 0u;
+                atmosphere_ = unpack_atmosphere(atmosphere_morph_.target_atmosphere);
+                atmosphere_morph_.active = false;
+                atmosphere_morph_.tick_accum_sec = 0.0f;
+                break;
+            }
+            --atmosphere_morph_.morph_frames_remaining;
+            const std::uint32_t completed =
+                static_cast<std::uint32_t>(atmosphere_morph_.morph_frames_total) -
+                static_cast<std::uint32_t>(atmosphere_morph_.morph_frames_remaining);
+            const float t = static_cast<float>(completed) /
+                            static_cast<float>(atmosphere_morph_.morph_frames_total);
+            const float s = t * t * (3.0f - 2.0f * t);
+            auto lerp_f = [s](float a, float b) noexcept {
+                return a + (b - a) * s;
+            };
+            const RenderAtmosphereSpec start_at =
+                unpack_atmosphere(atmosphere_morph_.start_atmosphere);
+            const RenderAtmosphereSpec target_at =
+                unpack_atmosphere(atmosphere_morph_.target_atmosphere);
+            RenderAtmosphereSpec cur_at{};
+            cur_at.sky_horizon_mix = lerp_f(start_at.sky_horizon_mix, target_at.sky_horizon_mix);
+            cur_at.sun_shaft_intensity = lerp_f(
+                start_at.sun_shaft_intensity, target_at.sun_shaft_intensity);
+            const float delta_deg = std::fmod(
+                (target_at.sun_azimuth_deg - start_at.sun_azimuth_deg) + 540.0f,
+                360.0f) - 180.0f;
+            cur_at.sun_azimuth_deg = start_at.sun_azimuth_deg + delta_deg * s;
+            cur_at.weather_sheen = lerp_f(start_at.weather_sheen, target_at.weather_sheen);
+            atmosphere_ = sanitize_render_atmosphere(cur_at);
+        }
+    }
 
     // 6. Advance BossMomentAura phase and decay intensity.
     for (std::size_t i = 0u; i < boss_auras_.size(); ++i) {
@@ -3102,12 +3151,14 @@ void PresentationEcsWorld::set_hd2d_camera_and_sprite_rim(
     bool allow_rebirth_fx,
     std::uint32_t morph_frames,
     const RenderDofBloomSpec* opt_dof_bloom,
-    const RenderColorGradeSpec* opt_color_grade) noexcept {
+    const RenderColorGradeSpec* opt_color_grade,
+    const RenderAtmosphereSpec* opt_atmosphere) noexcept {
     if (!allow_rebirth_fx ||
         (opt_camera == nullptr &&
          opt_rim == nullptr &&
          opt_dof_bloom == nullptr &&
-         opt_color_grade == nullptr)) {
+         opt_color_grade == nullptr &&
+         opt_atmosphere == nullptr)) {
         return;
     }
     RenderPerspectiveCameraSpec clean_cam{};
@@ -3133,6 +3184,10 @@ void PresentationEcsWorld::set_hd2d_camera_and_sprite_rim(
     RenderColorGradeSpec clean_cg{};
     if (opt_color_grade != nullptr) {
         clean_cg = sanitize_render_color_grade(*opt_color_grade);
+    }
+    RenderAtmosphereSpec clean_at{};
+    if (opt_atmosphere != nullptr) {
+        clean_at = sanitize_render_atmosphere(*opt_atmosphere);
     }
 
     const std::uint32_t clamped_frames = std::min(morph_frames, kMaxHd2dCameraMorphFrames);
@@ -3167,40 +3222,60 @@ void PresentationEcsWorld::set_hd2d_camera_and_sprite_rim(
             !hd2d_camera_morph_.morph_color_grade) {
             hd2d_camera_morph_ = Hd2dCameraMorphState{};
         }
+        if (opt_atmosphere != nullptr) {
+            atmosphere_ = clean_at;
+            atmosphere_morph_ = Hd2dAtmosphereMorphState{};
+        }
         return;
     }
 
-    hd2d_camera_morph_.active = true;
-    hd2d_camera_morph_.morph_frames_total = static_cast<std::uint16_t>(clamped_frames);
-    hd2d_camera_morph_.morph_frames_remaining = static_cast<std::uint16_t>(clamped_frames);
-    hd2d_camera_morph_.tick_accum_sec = 0.0f;
-    if (opt_camera != nullptr) {
-        hd2d_camera_morph_.morph_camera = true;
-        hd2d_camera_morph_.start_camera = pack_hd2d_camera(hd2d_camera_);
-        hd2d_camera_morph_.target_camera = pack_hd2d_camera(clean_cam);
-    } else if (hd2d_camera_morph_.morph_camera) {
-        hd2d_camera_morph_.start_camera = pack_hd2d_camera(hd2d_camera_);
+    const bool has_core_morph =
+        (opt_camera != nullptr || opt_rim != nullptr ||
+         opt_dof_bloom != nullptr || opt_color_grade != nullptr ||
+         hd2d_camera_morph_.active);
+    if (has_core_morph) {
+        hd2d_camera_morph_.active = true;
+        hd2d_camera_morph_.morph_frames_total = static_cast<std::uint16_t>(clamped_frames);
+        hd2d_camera_morph_.morph_frames_remaining = static_cast<std::uint16_t>(clamped_frames);
+        hd2d_camera_morph_.tick_accum_sec = 0.0f;
+        if (opt_camera != nullptr) {
+            hd2d_camera_morph_.morph_camera = true;
+            hd2d_camera_morph_.start_camera = pack_hd2d_camera(hd2d_camera_);
+            hd2d_camera_morph_.target_camera = pack_hd2d_camera(clean_cam);
+        } else if (hd2d_camera_morph_.morph_camera) {
+            hd2d_camera_morph_.start_camera = pack_hd2d_camera(hd2d_camera_);
+        }
+        if (opt_rim != nullptr) {
+            hd2d_camera_morph_.morph_rim = true;
+            hd2d_camera_morph_.start_rim = pack_sprite_rim_morph(sprite_rim_);
+            hd2d_camera_morph_.target_rim = pack_sprite_rim_morph(clean_rim);
+        } else if (hd2d_camera_morph_.morph_rim) {
+            hd2d_camera_morph_.start_rim = pack_sprite_rim_morph(sprite_rim_);
+        }
+        if (opt_dof_bloom != nullptr) {
+            hd2d_camera_morph_.morph_dof_bloom = true;
+            hd2d_camera_morph_.start_dof_bloom = pack_dof_bloom(dof_bloom_);
+            hd2d_camera_morph_.target_dof_bloom = pack_dof_bloom(clean_db);
+        } else if (hd2d_camera_morph_.morph_dof_bloom) {
+            hd2d_camera_morph_.start_dof_bloom = pack_dof_bloom(dof_bloom_);
+        }
+        if (opt_color_grade != nullptr) {
+            hd2d_camera_morph_.morph_color_grade = true;
+            hd2d_camera_morph_.start_color_grade = pack_color_grade(color_grade_);
+            hd2d_camera_morph_.target_color_grade = pack_color_grade(clean_cg);
+        } else if (hd2d_camera_morph_.morph_color_grade) {
+            hd2d_camera_morph_.start_color_grade = pack_color_grade(color_grade_);
+        }
     }
-    if (opt_rim != nullptr) {
-        hd2d_camera_morph_.morph_rim = true;
-        hd2d_camera_morph_.start_rim = pack_sprite_rim_morph(sprite_rim_);
-        hd2d_camera_morph_.target_rim = pack_sprite_rim_morph(clean_rim);
-    } else if (hd2d_camera_morph_.morph_rim) {
-        hd2d_camera_morph_.start_rim = pack_sprite_rim_morph(sprite_rim_);
-    }
-    if (opt_dof_bloom != nullptr) {
-        hd2d_camera_morph_.morph_dof_bloom = true;
-        hd2d_camera_morph_.start_dof_bloom = pack_dof_bloom(dof_bloom_);
-        hd2d_camera_morph_.target_dof_bloom = pack_dof_bloom(clean_db);
-    } else if (hd2d_camera_morph_.morph_dof_bloom) {
-        hd2d_camera_morph_.start_dof_bloom = pack_dof_bloom(dof_bloom_);
-    }
-    if (opt_color_grade != nullptr) {
-        hd2d_camera_morph_.morph_color_grade = true;
-        hd2d_camera_morph_.start_color_grade = pack_color_grade(color_grade_);
-        hd2d_camera_morph_.target_color_grade = pack_color_grade(clean_cg);
-    } else if (hd2d_camera_morph_.morph_color_grade) {
-        hd2d_camera_morph_.start_color_grade = pack_color_grade(color_grade_);
+    if (opt_atmosphere != nullptr || atmosphere_morph_.active) {
+        atmosphere_morph_.active = true;
+        atmosphere_morph_.morph_frames_total = static_cast<std::uint16_t>(clamped_frames);
+        atmosphere_morph_.morph_frames_remaining = static_cast<std::uint16_t>(clamped_frames);
+        atmosphere_morph_.tick_accum_sec = 0.0f;
+        atmosphere_morph_.start_atmosphere = pack_atmosphere(atmosphere_);
+        if (opt_atmosphere != nullptr) {
+            atmosphere_morph_.target_atmosphere = pack_atmosphere(clean_at);
+        }
     }
 }
 
@@ -3266,6 +3341,19 @@ void PresentationEcsWorld::set_color_grade(
     set_hd2d_camera_and_sprite_rim(nullptr, nullptr, allow_rebirth_fx, morph_frames, nullptr, &spec);
 }
 
+void PresentationEcsWorld::set_atmosphere(
+    const RenderAtmosphereSpec& spec,
+    bool allow_rebirth_fx) noexcept {
+    set_hd2d_camera_and_sprite_rim(nullptr, nullptr, allow_rebirth_fx, 0u, nullptr, nullptr, &spec);
+}
+
+void PresentationEcsWorld::set_atmosphere(
+    const RenderAtmosphereSpec& spec,
+    bool allow_rebirth_fx,
+    std::uint32_t morph_frames) noexcept {
+    set_hd2d_camera_and_sprite_rim(nullptr, nullptr, allow_rebirth_fx, morph_frames, nullptr, nullptr, &spec);
+}
+
 std::size_t PresentationEcsWorld::active_hd2d_shadow_count() const noexcept {
     if (hd2d_camera_.ground_shadow_strength <= 0.0001f) {
         return 0u;
@@ -3285,21 +3373,31 @@ std::size_t PresentationEcsWorld::active_hd2d_shadow_count() const noexcept {
 
 Hd2dCameraMorphSummary PresentationEcsWorld::hd2d_camera_morph_summary() const noexcept {
     Hd2dCameraMorphSummary out{};
-    out.active = hd2d_camera_morph_.active;
-    out.remaining_frames = hd2d_camera_morph_.morph_frames_remaining;
-    out.total_frames = hd2d_camera_morph_.morph_frames_total;
-    if (hd2d_camera_morph_.morph_frames_total == 0u) {
+    const bool cam_active = hd2d_camera_morph_.active;
+    const bool at_active = atmosphere_morph_.active;
+    out.active = cam_active || at_active;
+    if (cam_active && (!at_active || hd2d_camera_morph_.morph_frames_remaining >= atmosphere_morph_.morph_frames_remaining)) {
+        out.remaining_frames = hd2d_camera_morph_.morph_frames_remaining;
+        out.total_frames = hd2d_camera_morph_.morph_frames_total;
+    } else if (at_active) {
+        out.remaining_frames = atmosphere_morph_.morph_frames_remaining;
+        out.total_frames = atmosphere_morph_.morph_frames_total;
+    } else {
+        out.remaining_frames = 0u;
+        out.total_frames = std::max(hd2d_camera_morph_.morph_frames_total, atmosphere_morph_.morph_frames_total);
+    }
+    if (out.total_frames == 0u) {
         out.progress_pct = 0.0f;
-    } else if (!hd2d_camera_morph_.active) {
+    } else if (!out.active) {
         out.progress_pct = 100.0f;
     } else {
         const std::uint32_t done =
-            static_cast<std::uint32_t>(hd2d_camera_morph_.morph_frames_total) -
+            static_cast<std::uint32_t>(out.total_frames) -
             static_cast<std::uint32_t>(
-                std::min(hd2d_camera_morph_.morph_frames_remaining, hd2d_camera_morph_.morph_frames_total));
+                std::min(out.remaining_frames, out.total_frames));
         out.progress_pct = std::clamp(
             (static_cast<float>(done) * 100.0f) /
-                static_cast<float>(hd2d_camera_morph_.morph_frames_total),
+                static_cast<float>(out.total_frames),
             0.0f,
             100.0f);
     }
@@ -3543,7 +3641,8 @@ std::uint64_t compute_fx_scene_digest_from_fields(
     const RenderPerspectiveCameraSpec& hd2d_camera = RenderPerspectiveCameraSpec{},
     const RenderSpriteRimSpec& sprite_rim = RenderSpriteRimSpec{},
     const RenderDofBloomSpec& dof_bloom = RenderDofBloomSpec{},
-    const RenderColorGradeSpec& color_grade = RenderColorGradeSpec{}) noexcept {
+    const RenderColorGradeSpec& color_grade = RenderColorGradeSpec{},
+    const RenderAtmosphereSpec& atmosphere = RenderAtmosphereSpec{}) noexcept {
     std::uint64_t h = kFnv1a64Offset;
     fnv1a_byte(h, 1u); // digest schema version
 
@@ -3619,6 +3718,13 @@ std::uint64_t compute_fx_scene_digest_from_fields(
         fnv1a_q1000(h, color_grade.shadow_tint_b);
         fnv1a_q1000(h, color_grade.saturation);
         fnv1a_q1000(h, color_grade.contrast);
+    }
+    if (is_atmosphere_active(atmosphere)) {
+        fnv1a_byte(h, 0x41u);
+        fnv1a_q1000(h, atmosphere.sky_horizon_mix);
+        fnv1a_q1000(h, atmosphere.sun_shaft_intensity);
+        fnv1a_q1000(h, atmosphere.sun_azimuth_deg);
+        fnv1a_q1000(h, atmosphere.weather_sheen);
     }
     return h;
 }
@@ -3831,7 +3937,8 @@ std::uint64_t PresentationEcsWorld::compute_fx_scene_digest(
         hd2d_camera_,
         sprite_rim_,
         dof_bloom_,
-        color_grade_);
+        color_grade_,
+        atmosphere_);
 }
 
 PresentationEcsEntitySummary PresentationEcsWorld::entity_summary(

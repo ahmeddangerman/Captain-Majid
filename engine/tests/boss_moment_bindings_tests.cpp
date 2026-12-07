@@ -2388,6 +2388,86 @@ void test_sprint18_wave_b_color_grade_look_bundle_roundtrip() {
     }
 }
 
+void test_sprint18_wave_c_atmosphere_look_bundle_roundtrip() {
+    static_assert(sizeof(RenderAtmosphereSpec) <= 24u, "RenderAtmosphereSpec must stay <= 24B");
+    static_assert(sizeof(Hd2dAtmosphereMorphState) <= 48u, "Hd2dAtmosphereMorphState must stay <= 48B");
+
+    const char* pack = R"({
+        "schema_version": 1,
+        "hd2d_look_bundle": {
+            "name": "floodlight_atmosphere_match",
+            "hd2d_camera_preset": "hd2d_diorama",
+            "hd2d_camera": {
+                "dof_strength": 0.60,
+                "shadow_softness": 0.65,
+                "ambient_contrast": 1.12
+            },
+            "atmosphere": {
+                "sky_horizon_mix": 0.62,
+                "sun_shaft_intensity": 0.74,
+                "sun_azimuth_deg": 135.0,
+                "weather_sheen": 0.55,
+                "morph_frames": 10
+            },
+            "sprite_rim": {
+                "intensity": 0.58,
+                "angle_deg": 135.0
+            }
+        },
+        "rules": []
+    })";
+
+    auto rules = std::make_unique<std::array<BossEventRule, kMaxBossEventRules>>();
+    std::size_t rcount = 0u;
+    auto zones = std::make_unique<PitchTriggerZoneTable>();
+    auto scene = std::make_unique<BossEventPackSceneSummary>();
+    std::string err;
+    check(parse_boss_event_rules_json(pack, *rules, rcount, nullptr, nullptr, zones.get(), scene.get(), err) &&
+          scene->has_look_bundle &&
+          scene->look_bundle_name == "floodlight_atmosphere_match" &&
+          scene->has_atmosphere &&
+          scene->hd2d_camera_morph_frames == 10u &&
+          std::abs(scene->atmosphere.sky_horizon_mix - 0.62f) < 1e-4f &&
+          std::abs(scene->atmosphere.sun_shaft_intensity - 0.74f) < 1e-4f &&
+          std::abs(scene->atmosphere.sun_azimuth_deg - 135.0f) < 1e-2f &&
+          std::abs(scene->atmosphere.weather_sheen - 0.55f) < 1e-4f,
+        "Sprint 18 C parses hd2d_look_bundle with atmosphere cleanly");
+
+    auto disp = std::make_unique<BossEventRuleDispatcher>();
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    ecs->set_hd2d_camera_and_sprite_rim(
+        &scene->hd2d_camera, &scene->sprite_rim, true, 0u, nullptr, nullptr, &scene->atmosphere);
+    ecs->set_look_bundle_name(scene->look_bundle_name, true);
+    const std::string exported = serialize_boss_event_pack_json(*disp, *ecs);
+
+    auto scene2 = std::make_unique<BossEventPackSceneSummary>();
+    std::string rerr;
+    check(parse_boss_event_rules_json(exported, *rules, rcount, nullptr, nullptr, zones.get(), scene2.get(), rerr) &&
+          scene2->has_atmosphere &&
+          std::abs(scene2->atmosphere.sky_horizon_mix - 0.62f) < 1e-4f &&
+          std::abs(scene2->atmosphere.sun_shaft_intensity - 0.74f) < 1e-4f &&
+          std::abs(scene2->atmosphere.sun_azimuth_deg - 135.0f) < 1e-2f &&
+          std::abs(scene2->atmosphere.weather_sheen - 0.55f) < 1e-4f,
+        "Sprint 18 C serialize/parse round-trips atmosphere inside hd2d_look_bundle losslessly");
+
+    const char* bad_packs[] = {
+        "{\"schema_version\":1,\"atmosphere\":{},\"rules\":[]}",
+        "{\"schema_version\":1,\"atmosphere\":{\"sky_horizon_mix\":1.25},\"rules\":[]}",
+        "{\"schema_version\":1,\"atmosphere\":{\"sun_shaft_intensity\":-0.1},\"rules\":[]}",
+        "{\"schema_version\":1,\"atmosphere\":{\"sun_azimuth_deg\":400.0},\"rules\":[]}",
+        "{\"schema_version\":1,\"atmosphere\":{\"weather_sheen\":1.4},\"rules\":[]}",
+        "{\"schema_version\":1,\"atmosphere\":{\"bogus\":1},\"rules\":[]}",
+        "{\"schema_version\":1,\"atmosphere\":{\"sky_horizon_mix\":0.2},\"hd2d_look_bundle\":{\"atmosphere\":{\"sky_horizon_mix\":0.8}},\"rules\":[]}"
+    };
+    for (const char* bad : bad_packs) {
+        std::string berr;
+        check(!parse_boss_event_rules_json(bad, *rules, rcount, nullptr, nullptr, zones.get(), scene2.get(), berr) &&
+              !berr.empty() &&
+              std::abs(scene2->atmosphere.sky_horizon_mix - 0.62f) < 1e-4f,
+            "Sprint 18 C atomically rejects out-of-range or conflicting atmosphere bundles");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2419,6 +2499,7 @@ int main() {
         test_sprint17_wave_d_lookdev_bundle_roundtrip();
         test_sprint18_wave_a_dof_bloom_look_bundle_roundtrip();
         test_sprint18_wave_b_color_grade_look_bundle_roundtrip();
+        test_sprint18_wave_c_atmosphere_look_bundle_roundtrip();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

@@ -1592,6 +1592,90 @@ void test_sprint18_wave_b_color_grade_pod_morph_and_lockout() {
         "Sprint 18 B Classic Original lockout resets RenderColorGradeSpec to neutral defaults");
 }
 
+void test_sprint18_wave_c_atmosphere_pod_morph_and_lockout() {
+    static_assert(std::is_trivially_copyable<RenderAtmosphereSpec>::value &&
+                      sizeof(RenderAtmosphereSpec) <= 24u,
+        "RenderAtmosphereSpec must remain trivially copyable and <= 24B");
+    static_assert(std::is_trivially_copyable<PackedAtmosphereSpec>::value &&
+                      sizeof(PackedAtmosphereSpec) <= 8u,
+        "PackedAtmosphereSpec must remain trivially copyable and <= 8B");
+    static_assert(std::is_trivially_copyable<Hd2dAtmosphereMorphState>::value &&
+                      sizeof(Hd2dAtmosphereMorphState) <= 48u,
+        "Hd2dAtmosphereMorphState must remain trivially copyable and <= 48B");
+    static_assert(std::is_trivially_copyable<Hd2dCameraMorphState>::value &&
+                      sizeof(Hd2dCameraMorphState) <= 128u,
+        "Hd2dCameraMorphState must remain trivially copyable and <= 128B");
+
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    const std::uint64_t baseline = PresentationEcsWorld::baseline_fx_scene_digest();
+    check(!is_atmosphere_active(ecs->atmosphere()) &&
+          std::abs(ecs->atmosphere().sky_horizon_mix - 0.0f) < 1e-5f &&
+          std::abs(ecs->atmosphere().sun_shaft_intensity - 0.0f) < 1e-5f &&
+          std::abs(ecs->atmosphere().sun_azimuth_deg - 45.0f) < 1e-5f &&
+          std::abs(ecs->atmosphere().weather_sheen - 0.0f) < 1e-5f &&
+          ecs->compute_fx_scene_digest() == baseline,
+        "Sprint 18 C neutral RenderAtmosphereSpec matches baseline FX digest");
+
+    RenderAtmosphereSpec at_start{};
+    at_start.sky_horizon_mix = 0.20f;
+    at_start.sun_shaft_intensity = 0.20f;
+    at_start.sun_azimuth_deg = 350.0f;
+    at_start.weather_sheen = 0.15f;
+    ecs->set_atmosphere(at_start, true, 0u);
+
+    RenderAtmosphereSpec at_end{};
+    at_end.sky_horizon_mix = 0.68f;
+    at_end.sun_shaft_intensity = 0.78f;
+    at_end.sun_azimuth_deg = 10.0f;
+    at_end.weather_sheen = 0.65f;
+    ecs->set_atmosphere(at_end, true, 12u);
+    check(ecs->atmosphere_morph().active &&
+          ecs->hd2d_camera_morph_summary().active &&
+          ecs->atmosphere_morph().morph_frames_total == 12u,
+        "Sprint 18 C timed set_atmosphere arms smoothstep morph cleanly");
+
+    for (int f = 0; f < 6; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    const std::uint64_t mid_digest = ecs->compute_fx_scene_digest();
+    check(ecs->atmosphere_morph().active &&
+          ecs->atmosphere().sky_horizon_mix > 0.35f && ecs->atmosphere().sky_horizon_mix < 0.55f &&
+          ecs->atmosphere().sun_shaft_intensity > 0.35f && ecs->atmosphere().sun_shaft_intensity < 0.65f &&
+          (ecs->atmosphere().sun_azimuth_deg >= 359.0f || ecs->atmosphere().sun_azimuth_deg <= 1.0f) &&
+          ecs->atmosphere().weather_sheen > 0.28f && ecs->atmosphere().weather_sheen < 0.52f &&
+          mid_digest != baseline,
+        "Sprint 18 C mid-morph smoothstep interpolates sky mix, shafts, sheen, and shortest-arc sun_azimuth_deg");
+
+    for (int f = 0; f < 6; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    check(!ecs->atmosphere_morph().active &&
+          !ecs->hd2d_camera_morph_summary().active &&
+          std::abs(ecs->atmosphere().sky_horizon_mix - 0.68f) < 1e-4f &&
+          std::abs(ecs->atmosphere().sun_shaft_intensity - 0.78f) < 1e-4f &&
+          std::abs(ecs->atmosphere().sun_azimuth_deg - 10.0f) < 1e-2f &&
+          std::abs(ecs->atmosphere().weather_sheen - 0.65f) < 1e-4f &&
+          ecs->compute_fx_scene_digest() != mid_digest,
+        "Sprint 18 C morph settles accurately onto target RenderAtmosphereSpec");
+
+    ecs->reset_atmosphere();
+    check(!is_atmosphere_active(ecs->atmosphere()) &&
+          ecs->compute_fx_scene_digest() == baseline,
+        "Sprint 18 C reset_atmosphere restores neutral defaults and baseline digest");
+
+    ecs->set_atmosphere(at_end, true, 8u);
+    ecs->set_atmosphere(RenderAtmosphereSpec{}, false, 4u);
+    check(ecs->atmosphere_morph().active &&
+          ecs->atmosphere_morph().morph_frames_total == 8u,
+        "Sprint 18 C set_atmosphere(!allow_rebirth_fx) is strict no-op");
+    MatchRuntimeState st{};
+    ecs->sync_from_simulation(st, {}, 1.0f / 60.0f, false);
+    check(!is_atmosphere_active(ecs->atmosphere()) &&
+          !ecs->atmosphere_morph().active &&
+          ecs->compute_fx_scene_digest() == baseline,
+        "Sprint 18 C Classic Original lockout resets RenderAtmosphereSpec to neutral defaults");
+}
+
 } // namespace
 
 int main() {
@@ -1621,6 +1705,7 @@ int main() {
         test_sprint17_wave_c_timed_rim_softness_morph_and_lockout();
         test_sprint18_wave_a_dof_bloom_pod_morph_and_lockout();
         test_sprint18_wave_b_color_grade_pod_morph_and_lockout();
+        test_sprint18_wave_c_atmosphere_pod_morph_and_lockout();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

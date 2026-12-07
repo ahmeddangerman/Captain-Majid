@@ -598,6 +598,33 @@ bool color_grades_differ(
            std::fabs(ca.contrast - cb.contrast) > 0.0001f;
 }
 
+std::string serialize_atmosphere_spec(
+    const RenderAtmosphereSpec& atmosphere,
+    bool original_rules_locked) {
+    const RenderAtmosphereSpec clean = original_rules_locked
+        ? RenderAtmosphereSpec{}
+        : sanitize_render_atmosphere(atmosphere);
+    std::string out = "{\"active\":";
+    out += (is_atmosphere_active(clean) ? "true" : "false");
+    out += ",\"sky_horizon_mix\":" + format_double(clean.sky_horizon_mix);
+    out += ",\"sun_shaft_intensity\":" + format_double(clean.sun_shaft_intensity);
+    out += ",\"sun_azimuth_deg\":" + format_double(clean.sun_azimuth_deg);
+    out += ",\"weather_sheen\":" + format_double(clean.weather_sheen);
+    out += "}";
+    return out;
+}
+
+bool atmospheres_differ(
+    const RenderAtmosphereSpec& a,
+    const RenderAtmosphereSpec& b) noexcept {
+    const RenderAtmosphereSpec ca = sanitize_render_atmosphere(a);
+    const RenderAtmosphereSpec cb = sanitize_render_atmosphere(b);
+    return std::fabs(ca.sky_horizon_mix - cb.sky_horizon_mix) > 0.0001f ||
+           std::fabs(ca.sun_shaft_intensity - cb.sun_shaft_intensity) > 0.0001f ||
+           std::fabs(ca.sun_azimuth_deg - cb.sun_azimuth_deg) > 0.01f ||
+           std::fabs(ca.weather_sheen - cb.weather_sheen) > 0.0001f;
+}
+
 std::string_view hd2d_preset_label_for(
     Hd2dCameraPresetId id,
     bool custom,
@@ -716,6 +743,10 @@ std::string serialize_telemetry_snapshot_json(
         ? RenderColorGradeSpec{}
         : ((external_ecs != nullptr) ? external_ecs->color_grade() : s.color_grade);
     snap += ",\"color_grade\":" + serialize_color_grade_spec(cg, original_rules_locked);
+    const RenderAtmosphereSpec at = original_rules_locked
+        ? RenderAtmosphereSpec{}
+        : ((external_ecs != nullptr) ? external_ecs->atmosphere() : s.atmosphere);
+    snap += ",\"atmosphere\":" + serialize_atmosphere_spec(at, original_rules_locked);
     snap += "}";
     return snap;
 }
@@ -1061,7 +1092,8 @@ std::string format_get_ecs_entity_summary_result(
     std::uint32_t latest_hd2d_shadow_count,
     const RenderSpriteRimSpec& latest_sprite_rim,
     const RenderDofBloomSpec& latest_dof_bloom,
-    const RenderColorGradeSpec& latest_color_grade) {
+    const RenderColorGradeSpec& latest_color_grade,
+    const RenderAtmosphereSpec& latest_atmosphere) {
     PresentationEcsEntitySummary summary{};
     std::array<char, 17> digest_hex{};
     if (!original_rules_locked && external_ecs != nullptr) {
@@ -1229,6 +1261,10 @@ std::string format_get_ecs_entity_summary_result(
         ? RenderColorGradeSpec{}
         : ((external_ecs != nullptr) ? external_ecs->color_grade() : latest_color_grade);
     res += ",\"color_grade\":" + serialize_color_grade_spec(cg_summary, original_rules_locked);
+    const RenderAtmosphereSpec at_summary = original_rules_locked
+        ? RenderAtmosphereSpec{}
+        : ((external_ecs != nullptr) ? external_ecs->atmosphere() : latest_atmosphere);
+    res += ",\"atmosphere\":" + serialize_atmosphere_spec(at_summary, original_rules_locked);
     const agy::BossScriptHooksTelemetry sh_summary = original_rules_locked
         ? agy::BossScriptHooksTelemetry{}
         : ((external_dispatcher != nullptr) ? external_dispatcher->telemetry() : latest_script_hooks);
@@ -1553,6 +1589,7 @@ std::string handle_import_fx_scene_json_rpc(
     RenderSpriteRimSpec& latest_sprite_rim,
     RenderDofBloomSpec& latest_dof_bloom,
     RenderColorGradeSpec& latest_color_grade,
+    RenderAtmosphereSpec& latest_atmosphere,
     std::string& latest_look_bundle_name,
     std::vector<SupervisoryCommand>& pending_commands,
     std::uint64_t& dry_run_passed_count,
@@ -1677,6 +1714,15 @@ std::string handle_import_fx_scene_json_rpc(
                payload->summary.has_sprite_rim ||
                payload->summary.has_dof_bloom) {
         latest_color_grade = RenderColorGradeSpec{};
+    }
+    if (payload->summary.has_atmosphere) {
+        latest_atmosphere = payload->summary.atmosphere;
+    } else if (payload->summary.has_hd2d_camera ||
+               payload->summary.has_look_bundle ||
+               payload->summary.has_sprite_rim ||
+               payload->summary.has_dof_bloom ||
+               payload->summary.has_color_grade) {
+        latest_atmosphere = RenderAtmosphereSpec{};
     }
     if (payload->summary.has_look_bundle && !payload->summary.look_bundle_name.empty()) {
         latest_look_bundle_name = payload->summary.look_bundle_name;
@@ -2395,6 +2441,7 @@ std::string handle_set_hd2d_camera_rpc(
     RenderSpriteRimSpec& latest_sprite_rim,
     RenderDofBloomSpec& latest_dof_bloom,
     RenderColorGradeSpec& latest_color_grade,
+    RenderAtmosphereSpec& latest_atmosphere,
     std::string& latest_look_bundle_name,
     std::uint64_t& dry_run_passed_count,
     std::uint64_t& dry_run_rejected_count) {
@@ -2417,6 +2464,8 @@ std::string handle_set_hd2d_camera_rpc(
     bool has_dof_bloom_flat = false;
     bool has_color_grade_obj = false;
     bool has_color_grade_flat = false;
+    bool has_atmosphere_obj = false;
+    bool has_atmosphere_flat = false;
     bool has_bundle_name_param = false;
     for (const auto& kv : params.object_value) {
         if (kv.first == "preset" ||
@@ -2447,6 +2496,13 @@ std::string handle_set_hd2d_camera_rpc(
             has_color_grade_flat = true;
         } else if (kv.first == "color_grade") {
             has_color_grade_obj = true;
+        } else if (kv.first == "sky_horizon_mix" ||
+                   kv.first == "sun_shaft_intensity" ||
+                   kv.first == "sun_azimuth_deg" ||
+                   kv.first == "weather_sheen") {
+            has_atmosphere_flat = true;
+        } else if (kv.first == "atmosphere") {
+            has_atmosphere_obj = true;
         } else if (kv.first == "sprite_rim") {
             has_sprite_rim_param = true;
         } else if (kv.first == "look_bundle_name") {
@@ -2457,13 +2513,15 @@ std::string handle_set_hd2d_camera_rpc(
     }
     const bool has_dof_bloom_param = has_dof_bloom_obj || has_dof_bloom_flat;
     const bool has_color_grade_param = has_color_grade_obj || has_color_grade_flat;
+    const bool has_atmosphere_param = has_atmosphere_obj || has_atmosphere_flat;
     if (!has_hd2d_field &&
         !has_sprite_rim_param &&
         !has_dof_bloom_param &&
         !has_color_grade_param &&
+        !has_atmosphere_param &&
         !has_bundle_name_param) {
         return fail_hd2d(
-            "set_hd2d_camera requires preset, sprite_rim, dof_bloom, color_grade, look_bundle_name, or camera parameter");
+            "set_hd2d_camera requires preset, sprite_rim, dof_bloom, color_grade, atmosphere, look_bundle_name, or camera parameter");
     }
 
     std::string next_bundle_name;
@@ -2696,6 +2754,66 @@ std::string handle_set_hd2d_camera_rpc(
         next_color_grade = flat_cg;
     }
 
+    auto read_atmosphere_fields = [](
+        const ClassicJsonValue& src_obj,
+        RenderAtmosphereSpec& inout_at,
+        bool check_unknown,
+        std::string& out_err) -> bool {
+        if (check_unknown) {
+            for (const auto& kv : src_obj.object_value) {
+                if (kv.first != "sky_horizon_mix" &&
+                    kv.first != "sun_shaft_intensity" &&
+                    kv.first != "sun_azimuth_deg" &&
+                    kv.first != "weather_sheen") {
+                    out_err = "Unknown atmosphere parameter: " + kv.first;
+                    return false;
+                }
+            }
+        }
+        if (!read_float_opt(
+                src_obj, "sky_horizon_mix", kHd2dMinSkyHorizonMix, kHd2dMaxSkyHorizonMix,
+                inout_at.sky_horizon_mix) ||
+            !read_float_opt(
+                src_obj, "sun_shaft_intensity", kHd2dMinSunShaftIntensity, kHd2dMaxSunShaftIntensity,
+                inout_at.sun_shaft_intensity) ||
+            !read_float_opt(
+                src_obj, "sun_azimuth_deg", kHd2dMinSunAzimuthDeg, kHd2dMaxSunAzimuthDeg,
+                inout_at.sun_azimuth_deg) ||
+            !read_float_opt(
+                src_obj, "weather_sheen", kHd2dMinWeatherSheen, kHd2dMaxWeatherSheen,
+                inout_at.weather_sheen)) {
+            out_err =
+                "Invalid atmosphere parameters (sky_horizon_mix/sun_shaft_intensity/weather_sheen in 0.00..1.00, "
+                "sun_azimuth_deg in 0.0..360.0)";
+            return false;
+        }
+        return true;
+    };
+
+    RenderAtmosphereSpec next_atmosphere = sanitize_render_atmosphere(
+        (external_ecs != nullptr) ? external_ecs->atmosphere() : latest_atmosphere);
+    if (has_atmosphere_obj) {
+        const ClassicJsonValue* at_val = params.find("atmosphere");
+        if (at_val == nullptr || at_val->type != ClassicJsonType::object || at_val->object_value.empty()) {
+            return fail_hd2d("Invalid set_hd2d_camera atmosphere (expected non-empty object)");
+        }
+        std::string at_err;
+        if (!read_atmosphere_fields(*at_val, next_atmosphere, true, at_err)) {
+            return fail_hd2d(at_err);
+        }
+    }
+    if (has_atmosphere_flat) {
+        RenderAtmosphereSpec flat_at = next_atmosphere;
+        std::string at_err;
+        if (!read_atmosphere_fields(params, flat_at, false, at_err)) {
+            return fail_hd2d(at_err);
+        }
+        if (has_atmosphere_obj && atmospheres_differ(next_atmosphere, flat_at)) {
+            return fail_hd2d("Conflicting top-level and nested atmosphere values in set_hd2d_camera");
+        }
+        next_atmosphere = flat_at;
+    }
+
     std::uint64_t morph_frames_u64 = 0u;
     if (!read_u64_opt(params, "morph_frames", 0u, kMaxHd2dCameraMorphFrames, morph_frames_u64)) {
         return fail_hd2d("Invalid set_hd2d_camera morph_frames (expected integer in 0..300)");
@@ -2706,6 +2824,7 @@ std::string handle_set_hd2d_camera_rpc(
     const std::string rim_json = serialize_sprite_rim_spec(next_rim, false);
     const std::string db_json = serialize_dof_bloom_spec(next_dof_bloom, false);
     const std::string cg_json = serialize_color_grade_spec(next_color_grade, false);
+    const std::string at_json = serialize_atmosphere_spec(next_atmosphere, false);
     const std::string preset_suffix = has_preset
         ? (",\"preset\":" + json_escape(hd2d_camera_preset_name(preset_id)))
         : std::string{};
@@ -2723,6 +2842,7 @@ std::string handle_set_hd2d_camera_rpc(
                 cam_json + ",\"sprite_rim\":" + rim_json +
                 ",\"dof_bloom\":" + db_json +
                 ",\"color_grade\":" + cg_json +
+                ",\"atmosphere\":" + at_json +
                 ",\"morph_frames\":" + std::to_string(morph_frames) + preset_suffix + bundle_suffix + "}");
     }
 
@@ -2742,6 +2862,9 @@ std::string handle_set_hd2d_camera_rpc(
         }
         if (has_color_grade_param) {
             latest_color_grade = next_color_grade;
+        }
+        if (has_atmosphere_param) {
+            latest_atmosphere = next_atmosphere;
         }
         latest_hd2d_camera_morph = Hd2dCameraMorphSummary{};
     } else {
@@ -2768,6 +2891,8 @@ std::string handle_set_hd2d_camera_rpc(
     cmd.dof_bloom = next_dof_bloom;
     cmd.has_color_grade = has_color_grade_param;
     cmd.color_grade = next_color_grade;
+    cmd.has_atmosphere = has_atmosphere_param;
+    cmd.atmosphere = next_atmosphere;
     cmd.has_look_bundle_name = has_bundle_name_param || has_preset;
     if (has_bundle_name_param) {
         const std::size_t n = (next_bundle_name.size() < cmd.look_bundle_name.size())
@@ -2786,6 +2911,7 @@ std::string handle_set_hd2d_camera_rpc(
         "{\"accepted\":true,\"hd2d_camera\":" + cam_json +
             ",\"dof_bloom\":" + db_json +
             ",\"color_grade\":" + cg_json +
+            ",\"atmosphere\":" + at_json +
             ",\"morph_frames\":" + std::to_string(morph_frames) + preset_suffix + "}");
 }
 
@@ -3059,6 +3185,9 @@ SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
     snap.color_grade = original_rules_locked
         ? RenderColorGradeSpec{}
         : sanitize_render_color_grade(ecs.color_grade());
+    snap.atmosphere = original_rules_locked
+        ? RenderAtmosphereSpec{}
+        : sanitize_render_atmosphere(ecs.atmosphere());
     return snap;
 }
 
@@ -3105,7 +3234,8 @@ void apply_boss_scene_summary_to_ecs(
         (summary.has_hd2d_camera_preset && !summary.hd2d_camera_preset_custom) ||
         summary.has_sprite_rim ||
         summary.has_dof_bloom ||
-        summary.has_color_grade) {
+        summary.has_color_grade ||
+        summary.has_atmosphere) {
         const bool has_cam =
             summary.has_hd2d_camera ||
             (summary.has_hd2d_camera_preset && !summary.hd2d_camera_preset_custom);
@@ -3122,14 +3252,23 @@ void apply_boss_scene_summary_to_ecs(
         const RenderDofBloomSpec neutral_db{};
         const RenderDofBloomSpec* opt_db = summary.has_dof_bloom
             ? &summary.dof_bloom
-            : ((summary.has_hd2d_camera || summary.has_look_bundle || summary.has_sprite_rim || summary.has_color_grade)
+            : ((summary.has_hd2d_camera || summary.has_look_bundle || summary.has_sprite_rim ||
+                summary.has_color_grade || summary.has_atmosphere)
                    ? &neutral_db
                    : nullptr);
         const RenderColorGradeSpec neutral_cg{};
         const RenderColorGradeSpec* opt_cg = summary.has_color_grade
             ? &summary.color_grade
-            : ((summary.has_hd2d_camera || summary.has_look_bundle || summary.has_sprite_rim || summary.has_dof_bloom)
+            : ((summary.has_hd2d_camera || summary.has_look_bundle || summary.has_sprite_rim ||
+                summary.has_dof_bloom || summary.has_atmosphere)
                    ? &neutral_cg
+                   : nullptr);
+        const RenderAtmosphereSpec neutral_at{};
+        const RenderAtmosphereSpec* opt_at = summary.has_atmosphere
+            ? &summary.atmosphere
+            : ((summary.has_hd2d_camera || summary.has_look_bundle || summary.has_sprite_rim ||
+                summary.has_dof_bloom || summary.has_color_grade)
+                   ? &neutral_at
                    : nullptr);
         ecs.set_hd2d_camera_and_sprite_rim(
             has_cam ? &cam_target : nullptr,
@@ -3137,7 +3276,8 @@ void apply_boss_scene_summary_to_ecs(
             true,
             eff_morph_frames,
             opt_db,
-            opt_cg);
+            opt_cg,
+            opt_at);
     }
     if (summary.has_look_bundle) {
         ecs.set_look_bundle_name(summary.look_bundle_name, true);
@@ -3441,6 +3581,8 @@ std::string handle_diff_fx_scene_rpc(
         live_ecs.dof_bloom(), cand_ecs->dof_bloom());
     const bool color_grade_changed = color_grades_differ(
         live_ecs.color_grade(), cand_ecs->color_grade());
+    const bool atmosphere_changed = atmospheres_differ(
+        live_ecs.atmosphere(), cand_ecs->atmosphere());
     const bool look_bundle_name_changed =
         (live_ecs.effective_look_bundle_name() != cand_ecs->effective_look_bundle_name());
     const bool look_bundle_changed =
@@ -3450,6 +3592,7 @@ std::string handle_diff_fx_scene_rpc(
         sprite_rim_changed ||
         dof_bloom_changed ||
         color_grade_changed ||
+        atmosphere_changed ||
         environment_changed ||
         ambient_rig_changed;
     const bool digest_match = (live_digest_val == cand_digest_val);
@@ -3481,6 +3624,7 @@ std::string handle_diff_fx_scene_rpc(
     res += ",\"sprite_rim_changed\":" + std::string(sprite_rim_changed ? "true" : "false");
     res += ",\"dof_bloom_changed\":" + std::string(dof_bloom_changed ? "true" : "false");
     res += ",\"color_grade_changed\":" + std::string(color_grade_changed ? "true" : "false");
+    res += ",\"atmosphere_changed\":" + std::string(atmosphere_changed ? "true" : "false");
     res += ",\"look_bundle_changed\":" + std::string(look_bundle_changed ? "true" : "false");
     res += ",\"look_bundle_name_changed\":" + std::string(look_bundle_name_changed ? "true" : "false");
     res += ",\"candidate_rules_count\":" + std::to_string(payload->rule_count);
@@ -3543,11 +3687,14 @@ std::string handle_export_fx_scene_json_rpc(
         const RenderColorGradeSpec cg = original_rules_locked
             ? RenderColorGradeSpec{}
             : latest_telemetry.color_grade;
+        const RenderAtmosphereSpec at = original_rules_locked
+            ? RenderAtmosphereSpec{}
+            : latest_telemetry.atmosphere;
         const std::string_view bn = original_rules_locked
             ? std::string_view("classic_flat")
             : (latest_look_bundle_name.empty() ? hp : std::string_view(latest_look_bundle_name));
         return agy::serialize_boss_event_pack_json(
-            disp, nullptr, nullptr, &w, &env, &su, &ar, &sm, &hc, &hm, hp, &sr, bn, &db, &cg);
+            disp, nullptr, nullptr, &w, &env, &su, &ar, &sm, &hc, &hm, hp, &sr, bn, &db, &cg, &at);
     };
     const std::string exported = build_export();
     std::array<char, 17> digest_hex{};
@@ -3612,6 +3759,12 @@ std::string handle_export_fx_scene_json_rpc(
             : (original_rules_locked
                    ? RenderColorGradeSpec{}
                    : latest_telemetry.color_grade);
+    const RenderAtmosphereSpec exp_at =
+        (!original_rules_locked && external_ecs != nullptr)
+            ? external_ecs->atmosphere()
+            : (original_rules_locked
+                   ? RenderAtmosphereSpec{}
+                   : latest_telemetry.atmosphere);
     const std::string_view exp_bundle_name = original_rules_locked
         ? std::string_view("classic_flat")
         : ((external_ecs != nullptr)
@@ -3636,11 +3789,13 @@ std::string handle_export_fx_scene_json_rpc(
     res += ",\"sprite_rim\":" + serialize_sprite_rim_spec(exp_rim, original_rules_locked);
     res += ",\"dof_bloom\":" + serialize_dof_bloom_spec(exp_db, original_rules_locked);
     res += ",\"color_grade\":" + serialize_color_grade_spec(exp_cg, original_rules_locked);
+    res += ",\"atmosphere\":" + serialize_atmosphere_spec(exp_at, original_rules_locked);
     res += ",\"hd2d_look_bundle\":{\"name\":" + json_escape(exp_bundle_name);
     res += ",\"hd2d_camera_preset\":" + json_escape(exp_hd2d_preset);
     res += ",\"hd2d_camera\":" + serialize_hd2d_camera_spec(exp_hd2d, original_rules_locked);
     res += ",\"dof_bloom\":" + serialize_dof_bloom_spec(exp_db, original_rules_locked);
     res += ",\"color_grade\":" + serialize_color_grade_spec(exp_cg, original_rules_locked);
+    res += ",\"atmosphere\":" + serialize_atmosphere_spec(exp_at, original_rules_locked);
     res += ",\"sprite_rim\":" + serialize_sprite_rim_spec(exp_rim, original_rules_locked);
     res += ",\"env_lighting\":{\"ambient_rig\":" + json_escape(ambient_light_rig_preset_name(exp_rig.id));
     res += ",\"ambient_r\":" + format_double(exp_env.ambient_r);
@@ -4112,7 +4267,8 @@ bool apply_supervisory_command(
                 true,
                 cmd.hd2d_morph_frames,
                 cmd.has_dof_bloom ? &cmd.dof_bloom : nullptr,
-                cmd.has_color_grade ? &cmd.color_grade : nullptr);
+                cmd.has_color_grade ? &cmd.color_grade : nullptr,
+                cmd.has_atmosphere ? &cmd.atmosphere : nullptr);
             if (cmd.has_look_bundle_name) {
                 ecs.set_look_bundle_name(std::string_view(cmd.look_bundle_name.data()), true);
             }
@@ -4133,6 +4289,7 @@ bool apply_supervisory_command(
             ecs.reset_sprite_rim();
             ecs.reset_dof_bloom();
             ecs.reset_color_grade();
+            ecs.reset_atmosphere();
             ecs.set_look_bundle_name({}, true);
             ecs.reset_render_layers();
             ecs.reset_shader_tuning();
@@ -4593,6 +4750,10 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             frames_json += ",\"hd2d_shadow_tint_b\":" + format_double(kf.shadow_tint_b());
             frames_json += ",\"hd2d_color_saturation\":" + format_double(kf.saturation());
             frames_json += ",\"hd2d_color_contrast\":" + format_double(kf.contrast());
+            frames_json += ",\"hd2d_sky_horizon_mix\":" + format_double(kf.sky_horizon_mix());
+            frames_json += ",\"hd2d_sun_shaft_intensity\":" + format_double(kf.sun_shaft_intensity());
+            frames_json += ",\"hd2d_sun_azimuth_deg\":" + format_double(kf.sun_azimuth_deg());
+            frames_json += ",\"hd2d_weather_sheen\":" + format_double(kf.weather_sheen());
             frames_json += ",\"reasons\":[";
             bool first_reason = true;
             auto append_reason = [&](std::uint8_t flag, std::string_view label) {
@@ -4739,7 +4900,8 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             latest_telemetry.hd2d_shadow_count,
             latest_telemetry.sprite_rim,
             latest_telemetry.dof_bloom,
-            latest_telemetry.color_grade);
+            latest_telemetry.color_grade,
+            latest_telemetry.atmosphere);
         return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
     }
 
@@ -5476,6 +5638,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             latest_telemetry.sprite_rim,
             latest_telemetry.dof_bloom,
             latest_telemetry.color_grade,
+            latest_telemetry.atmosphere,
             latest_look_bundle_name_,
             bridge_dry_run_passed_count_,
             bridge_dry_run_rejected_count_);
@@ -5530,6 +5693,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         latest_telemetry.sprite_rim = RenderSpriteRimSpec{};
         latest_telemetry.dof_bloom = RenderDofBloomSpec{};
         latest_telemetry.color_grade = RenderColorGradeSpec{};
+        latest_telemetry.atmosphere = RenderAtmosphereSpec{};
         latest_look_bundle_name_.clear();
 
         SupervisoryCommand cmd;
@@ -5620,6 +5784,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             latest_telemetry.sprite_rim,
             latest_telemetry.dof_bloom,
             latest_telemetry.color_grade,
+            latest_telemetry.atmosphere,
             latest_look_bundle_name_,
             pending_commands,
             bridge_dry_run_passed_count_,

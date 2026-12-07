@@ -1383,6 +1383,8 @@ struct BossEventPackSceneSummary {
     RenderDofBloomSpec dof_bloom{};
     bool has_color_grade = false;
     RenderColorGradeSpec color_grade{};
+    bool has_atmosphere = false;
+    RenderAtmosphereSpec atmosphere{};
     bool has_look_bundle = false;
     std::string look_bundle_name{};
 };
@@ -2007,6 +2009,78 @@ inline bool parse_color_grade_object(
     return true;
 }
 
+inline bool parse_atmosphere_object(
+    const ClassicJsonValue& val,
+    RenderAtmosphereSpec& out_at,
+    std::string& out_error,
+    const char* context,
+    std::uint16_t* out_morph_frames = nullptr,
+    bool* out_has_morph_frames = nullptr) {
+    if (val.type != ClassicJsonType::object) {
+        out_error = std::string(context) + " atmosphere must be an object";
+        return false;
+    }
+    bool any_field = false;
+    for (const auto& kv : val.object_value) {
+        if (kv.first != "active" &&
+            kv.first != "sky_horizon_mix" &&
+            kv.first != "sun_shaft_intensity" &&
+            kv.first != "sun_azimuth_deg" &&
+            kv.first != "weather_sheen" &&
+            !(out_morph_frames != nullptr && kv.first == "morph_frames")) {
+            out_error = std::string("Unknown field in ") + context + " atmosphere: " + kv.first;
+            return false;
+        }
+        any_field = true;
+    }
+    if (!any_field) {
+        out_error = std::string(context) + " atmosphere requires at least one atmosphere field";
+        return false;
+    }
+    bool has_active_flag = false;
+    bool active_flag = true;
+    if (const ClassicJsonValue* act_val = val.find("active")) {
+        if (act_val->type != ClassicJsonType::boolean) {
+            out_error = std::string(context) + " atmosphere active must be a boolean";
+            return false;
+        }
+        has_active_flag = true;
+        active_flag = act_val->bool_value;
+    }
+    if (out_morph_frames != nullptr) {
+        if (const ClassicJsonValue* mf_val = val.find("morph_frames")) {
+            std::uint16_t mf_u16 = 0u;
+            if (!parse_morph_frames_u16(*mf_val, mf_u16, out_error, context, "atmosphere.morph_frames")) {
+                return false;
+            }
+            *out_morph_frames = mf_u16;
+            if (out_has_morph_frames != nullptr) {
+                *out_has_morph_frames = true;
+            }
+        }
+    }
+    RenderAtmosphereSpec at{};
+    if (!read_scene_float_opt(
+            val, "sky_horizon_mix", kHd2dMinSkyHorizonMix, kHd2dMaxSkyHorizonMix,
+            at.sky_horizon_mix, out_error, context) ||
+        !read_scene_float_opt(
+            val, "sun_shaft_intensity", kHd2dMinSunShaftIntensity, kHd2dMaxSunShaftIntensity,
+            at.sun_shaft_intensity, out_error, context) ||
+        !read_scene_float_opt(
+            val, "sun_azimuth_deg", kHd2dMinSunAzimuthDeg, kHd2dMaxSunAzimuthDeg,
+            at.sun_azimuth_deg, out_error, context) ||
+        !read_scene_float_opt(
+            val, "weather_sheen", kHd2dMinWeatherSheen, kHd2dMaxWeatherSheen,
+            at.weather_sheen, out_error, context)) {
+        return false;
+    }
+    if (has_active_flag && !active_flag) {
+        at = RenderAtmosphereSpec{};
+    }
+    out_at = sanitize_render_atmosphere(at);
+    return true;
+}
+
 inline bool parse_environment_lighting_fields(
     const ClassicJsonValue& env_val,
     EnvironmentLightingState& out_env,
@@ -2108,6 +2182,7 @@ inline bool parse_scene_hd2d_look_bundle(
             kv.first != "hd2d_camera" &&
             kv.first != "dof_bloom" &&
             kv.first != "color_grade" &&
+            kv.first != "atmosphere" &&
             kv.first != "sprite_rim" &&
             kv.first != "env_lighting" &&
             kv.first != "ambient_rig") {
@@ -2329,6 +2404,36 @@ inline bool parse_scene_hd2d_look_bundle(
             }
             out_summary.has_color_grade = true;
             out_summary.color_grade = b_cg;
+        }
+    }
+
+    if (const ClassicJsonValue* at_val = val.find("atmosphere")) {
+        if (at_val->type != ClassicJsonType::null_value) {
+            RenderAtmosphereSpec b_at{};
+            std::uint16_t b_mf = 0u;
+            bool has_b_mf = false;
+            if (!parse_atmosphere_object(
+                    *at_val, b_at, out_error, "boss_events.json hd2d_look_bundle", &b_mf, &has_b_mf)) {
+                return false;
+            }
+            if (out_summary.has_atmosphere &&
+                (diff_f(out_summary.atmosphere.sky_horizon_mix, b_at.sky_horizon_mix) ||
+                 diff_f(out_summary.atmosphere.sun_shaft_intensity, b_at.sun_shaft_intensity) ||
+                 diff_f(out_summary.atmosphere.sun_azimuth_deg, b_at.sun_azimuth_deg) ||
+                 diff_f(out_summary.atmosphere.weather_sheen, b_at.weather_sheen))) {
+                out_error = "boss_events.json conflicting top-level and hd2d_look_bundle atmosphere values";
+                return false;
+            }
+            if (has_b_mf && b_mf > 0u) {
+                if (out_summary.hd2d_camera_morph_frames > 0u &&
+                    out_summary.hd2d_camera_morph_frames != static_cast<std::uint32_t>(b_mf)) {
+                    out_error = "boss_events.json conflicting morph_frames in hd2d_look_bundle.atmosphere";
+                    return false;
+                }
+                out_summary.hd2d_camera_morph_frames = static_cast<std::uint32_t>(b_mf);
+            }
+            out_summary.has_atmosphere = true;
+            out_summary.atmosphere = b_at;
         }
     }
 
@@ -2788,6 +2893,7 @@ inline bool parse_boss_event_rules_json(
             kv.first != "hd2d_camera_preset" &&
             kv.first != "dof_bloom" &&
             kv.first != "color_grade" &&
+            kv.first != "atmosphere" &&
             kv.first != "sprite_rim" &&
             kv.first != "hd2d_look_bundle") {
             out_error = "Unknown top-level key in boss_events.json: " + kv.first;
@@ -2899,6 +3005,27 @@ inline bool parse_boss_event_rules_json(
             }
             staged_summary.has_color_grade = true;
             staged_summary.color_grade = cg;
+        }
+    }
+    if (const ClassicJsonValue* at_val = parsed.root.find("atmosphere")) {
+        if (at_val->type != ClassicJsonType::null_value) {
+            RenderAtmosphereSpec at{};
+            std::uint16_t at_mf = 0u;
+            bool has_at_mf = false;
+            if (!scene_detail::parse_atmosphere_object(
+                    *at_val, at, out_error, "boss_events.json", &at_mf, &has_at_mf)) {
+                return false;
+            }
+            if (has_at_mf) {
+                if (staged_summary.hd2d_camera_morph_frames > 0u &&
+                    staged_summary.hd2d_camera_morph_frames != static_cast<std::uint32_t>(at_mf)) {
+                    out_error = "boss_events.json conflicting hd2d_camera.morph_frames and atmosphere.morph_frames values";
+                    return false;
+                }
+                staged_summary.hd2d_camera_morph_frames = static_cast<std::uint32_t>(at_mf);
+            }
+            staged_summary.has_atmosphere = true;
+            staged_summary.atmosphere = at;
         }
     }
     if (const ClassicJsonValue* l_val = parsed.root.find("lights")) {
@@ -3856,6 +3983,18 @@ inline void append_color_grade_json(
         ",\"contrast\":" + format_boss_pack_float(cg.contrast) + "}";
 }
 
+inline void append_atmosphere_json(
+    std::string& out,
+    const RenderAtmosphereSpec& atmosphere) {
+    const RenderAtmosphereSpec at = sanitize_render_atmosphere(atmosphere);
+    out += ",\"atmosphere\":{\"active\":" +
+        std::string(is_atmosphere_active(at) ? "true" : "false") +
+        ",\"sky_horizon_mix\":" + format_boss_pack_float(at.sky_horizon_mix) +
+        ",\"sun_shaft_intensity\":" + format_boss_pack_float(at.sun_shaft_intensity) +
+        ",\"sun_azimuth_deg\":" + format_boss_pack_float(at.sun_azimuth_deg) +
+        ",\"weather_sheen\":" + format_boss_pack_float(at.weather_sheen) + "}";
+}
+
 inline void append_morph_summary_json(
     std::string& out,
     const char* key,
@@ -3881,7 +4020,8 @@ inline void append_hd2d_look_bundle_json(
     const EnvironmentLightingState* environment,
     const AmbientLightRigPreset* ambient_rig,
     const RenderDofBloomSpec* dof_bloom = nullptr,
-    const RenderColorGradeSpec* color_grade = nullptr) {
+    const RenderColorGradeSpec* color_grade = nullptr,
+    const RenderAtmosphereSpec* atmosphere = nullptr) {
     const std::string_view eff_name = bundle_name.empty() ? preset_label : bundle_name;
     out += ",\"hd2d_look_bundle\":{\"name\":";
     out += escape_boss_pack_json_string(eff_name);
@@ -3893,6 +4033,9 @@ inline void append_hd2d_look_bundle_json(
     }
     if (color_grade != nullptr) {
         append_color_grade_json(out, *color_grade);
+    }
+    if (atmosphere != nullptr) {
+        append_atmosphere_json(out, *atmosphere);
     }
     append_sprite_rim_json(out, rim);
     if (environment != nullptr || ambient_rig != nullptr) {
@@ -3943,7 +4086,8 @@ inline std::string serialize_boss_event_pack_json(
     const RenderSpriteRimSpec* sprite_rim = nullptr,
     std::string_view look_bundle_name = {},
     const RenderDofBloomSpec* dof_bloom = nullptr,
-    const RenderColorGradeSpec* color_grade = nullptr) {
+    const RenderColorGradeSpec* color_grade = nullptr,
+    const RenderAtmosphereSpec* atmosphere = nullptr) {
     const ParticleEmitterProfileTable& emitters =
         (emitter_profiles_override != nullptr && emitter_profiles_override->count > 0u)
             ? *emitter_profiles_override
@@ -4201,7 +4345,10 @@ inline std::string serialize_boss_event_pack_json(
     if (color_grade != nullptr) {
         detail::append_color_grade_json(out, *color_grade);
     }
-    if (hd2d_camera != nullptr || sprite_rim != nullptr || dof_bloom != nullptr || color_grade != nullptr) {
+    if (atmosphere != nullptr) {
+        detail::append_atmosphere_json(out, *atmosphere);
+    }
+    if (hd2d_camera != nullptr || sprite_rim != nullptr || dof_bloom != nullptr || color_grade != nullptr || atmosphere != nullptr) {
         const RenderPerspectiveCameraSpec b_cam =
             hd2d_camera != nullptr ? *hd2d_camera : RenderPerspectiveCameraSpec{};
         const RenderSpriteRimSpec b_rim =
@@ -4210,6 +4357,8 @@ inline std::string serialize_boss_event_pack_json(
             dof_bloom != nullptr ? *dof_bloom : RenderDofBloomSpec{};
         const RenderColorGradeSpec b_cg =
             color_grade != nullptr ? *color_grade : RenderColorGradeSpec{};
+        const RenderAtmosphereSpec b_at =
+            atmosphere != nullptr ? *atmosphere : RenderAtmosphereSpec{};
         const std::string_view b_preset = hd2d_camera_preset_label.empty()
             ? infer_hd2d_camera_preset_label(b_cam)
             : hd2d_camera_preset_label;
@@ -4222,7 +4371,8 @@ inline std::string serialize_boss_event_pack_json(
             environment,
             ambient_rig,
             dof_bloom != nullptr ? &b_db : nullptr,
-            color_grade != nullptr ? &b_cg : nullptr);
+            color_grade != nullptr ? &b_cg : nullptr,
+            atmosphere != nullptr ? &b_at : nullptr);
     }
 
     out.push_back('}');
@@ -4244,6 +4394,7 @@ inline std::string serialize_boss_event_pack_json(
     const RenderSpriteRimSpec& sprite_rim = ecs.sprite_rim();
     const RenderDofBloomSpec& dof_bloom = ecs.dof_bloom();
     const RenderColorGradeSpec& color_grade = ecs.color_grade();
+    const RenderAtmosphereSpec& atmosphere = ecs.atmosphere();
     return serialize_boss_event_pack_json(
         dispatcher,
         sched.enabled ? &sched : nullptr,
@@ -4259,7 +4410,8 @@ inline std::string serialize_boss_event_pack_json(
         &sprite_rim,
         ecs.effective_look_bundle_name(),
         &dof_bloom,
-        &color_grade);
+        &color_grade,
+        &atmosphere);
 }
 
 } // namespace captain::agy

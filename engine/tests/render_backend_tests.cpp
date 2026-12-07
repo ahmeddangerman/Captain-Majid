@@ -1827,6 +1827,67 @@ void test_real_hardware_gpu_opengl33_if_available() {
                       g_vivid.shadow_px.r < g_flat.shadow_px.r,
                     "real GPU enforces uHd2dGradeVignette, uHd2dShadowTint, filmic uHd2dGradeSaturation, and uHd2dGradeContrast cleanly");
             }
+
+            // Sprint 18 Wave C: Live GL 3.3 Core horizon atmosphere gradient, directional stadium shafts, and wet-pitch sheen.
+            {
+                auto run_s18_atmos_gpu = [&](bool push_at, const RenderAtmosphereSpec& at_spec) {
+                    scratch.begin_frame();
+                    RenderCommandList c(scratch);
+                    c.push_clear(ClassicRgbaColor{28u, 112u, 48u, 255u});
+                    if (push_at) {
+                        c.push_atmosphere(at_spec);
+                    }
+                    check(gpu.execute(c) && gpu.last_gl_error() == 0u && gpu.present_surface() != nullptr,
+                        "real GPU renders Sprint 18 C atmosphere scene");
+                    struct AtmosRes {
+                        ClassicRgbaColor top_horizon;
+                        ClassicRgbaColor bot_edge;
+                        ClassicRgbaColor left_upper;
+                        ClassicRgbaColor right_upper;
+                        ClassicRgbaColor lower_mid;
+                        std::vector<std::uint8_t> pixels;
+                    } out{
+                        gpu.present_surface()->get_pixel(64, 4),
+                        gpu.present_surface()->get_pixel(64, 122),
+                        gpu.present_surface()->get_pixel(24, 40),
+                        gpu.present_surface()->get_pixel(96, 40),
+                        gpu.present_surface()->get_pixel(64, 84),
+                        gpu.present_surface()->pixels
+                    };
+                    scratch.end_frame();
+                    return out;
+                };
+
+                const auto a_flat = run_s18_atmos_gpu(false, RenderAtmosphereSpec{});
+                const auto a_neutral = run_s18_atmos_gpu(true, RenderAtmosphereSpec{});
+                RenderAtmosphereSpec sky_at{};
+                sky_at.sky_horizon_mix = 0.72f;
+                const auto a_sky = run_s18_atmos_gpu(true, sky_at);
+                RenderAtmosphereSpec shaft25{};
+                shaft25.sun_shaft_intensity = 0.85f;
+                shaft25.sun_azimuth_deg = 25.0f;
+                const auto a_shaft25 = run_s18_atmos_gpu(true, shaft25);
+                RenderAtmosphereSpec shaft155{};
+                shaft155.sun_shaft_intensity = 0.85f;
+                shaft155.sun_azimuth_deg = 155.0f;
+                const auto a_shaft155 = run_s18_atmos_gpu(true, shaft155);
+                RenderAtmosphereSpec sheen_at{};
+                sheen_at.weather_sheen = 0.80f;
+                sheen_at.sun_azimuth_deg = 90.0f;
+                const auto a_sheen = run_s18_atmos_gpu(true, sheen_at);
+                const auto a_restore = run_s18_atmos_gpu(false, RenderAtmosphereSpec{});
+
+                check(a_neutral.pixels == a_flat.pixels &&
+                      a_restore.pixels == a_flat.pixels &&
+                      a_sky.top_horizon.b > a_flat.top_horizon.b &&
+                      a_sky.bot_edge.b == a_flat.bot_edge.b &&
+                      a_shaft25.right_upper.r > a_flat.right_upper.r &&
+                      a_shaft25.right_upper.r > a_shaft25.left_upper.r &&
+                      a_shaft155.left_upper.r > a_shaft155.right_upper.r &&
+                      a_sheen.lower_mid.b > a_flat.lower_mid.b &&
+                      a_sheen.top_horizon.b == a_flat.top_horizon.b,
+                    "real GPU enforces uHd2dAtmosSkyMix, directional uHd2dAtmosSunShaft/SunAzimuthDeg, and uHd2dAtmosWeatherSheen cleanly");
+            }
         }
 
         std::cout << "[GPU_GL33_PASS] " << gpu.capabilities().diagnostic << "\n";
@@ -2774,6 +2835,82 @@ void test_sprint18_wave_b_color_grade_dual_backend_parity() {
     }
 }
 
+void test_sprint18_wave_c_atmosphere_dual_backend_parity() {
+    auto sw = std::make_unique<SoftwareRenderBackend>();
+    auto gl_fallback = std::make_unique<OpenGl33RenderBackend>();
+    check(sw->initialize(128, 128, ClassicPixelFormat::rgba8888) &&
+          gl_fallback->initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "Sprint 18 C SW and GL33 fallback backends initialize cleanly");
+
+    FrameScratchArena scratch(64u * 1024u);
+    for (IRenderBackend* be : {static_cast<IRenderBackend*>(sw.get()), static_cast<IRenderBackend*>(gl_fallback.get())}) {
+        auto eval_at = [&](bool push_at, const RenderAtmosphereSpec& at_spec) {
+            scratch.begin_frame();
+            RenderCommandList c(scratch);
+            c.push_clear(ClassicRgbaColor{28u, 112u, 48u, 255u});
+            if (push_at) {
+                c.push_atmosphere(at_spec);
+            }
+            check(be->execute(c) && be->present_surface() != nullptr,
+                "Sprint 18 C backend renders atmosphere frame");
+            struct AtmosSamples {
+                ClassicRgbaColor top_horizon;
+                ClassicRgbaColor bot_edge;
+                ClassicRgbaColor left_upper;
+                ClassicRgbaColor right_upper;
+                ClassicRgbaColor lower_mid;
+                std::vector<std::uint8_t> pixels;
+            } out{
+                be->present_surface()->get_pixel(64, 4),
+                be->present_surface()->get_pixel(64, 122),
+                be->present_surface()->get_pixel(24, 40),
+                be->present_surface()->get_pixel(96, 40),
+                be->present_surface()->get_pixel(64, 84),
+                be->present_surface()->pixels
+            };
+            scratch.end_frame();
+            return out;
+        };
+
+        const auto a_flat = eval_at(false, RenderAtmosphereSpec{});
+        const auto a_neutral = eval_at(true, RenderAtmosphereSpec{});
+
+        RenderAtmosphereSpec sky_at{};
+        sky_at.sky_horizon_mix = 0.72f;
+        const auto a_sky = eval_at(true, sky_at);
+        check(std::abs(be->last_atmosphere().sky_horizon_mix - 0.72f) < 1e-4f,
+            "Sprint 18 C backend tracks last_atmosphere()");
+
+        RenderAtmosphereSpec shaft25{};
+        shaft25.sun_shaft_intensity = 0.85f;
+        shaft25.sun_azimuth_deg = 25.0f;
+        const auto a_shaft25 = eval_at(true, shaft25);
+
+        RenderAtmosphereSpec shaft155{};
+        shaft155.sun_shaft_intensity = 0.85f;
+        shaft155.sun_azimuth_deg = 155.0f;
+        const auto a_shaft155 = eval_at(true, shaft155);
+
+        RenderAtmosphereSpec sheen_at{};
+        sheen_at.weather_sheen = 0.80f;
+        sheen_at.sun_azimuth_deg = 90.0f;
+        const auto a_sheen = eval_at(true, sheen_at);
+
+        const auto a_restore = eval_at(true, RenderAtmosphereSpec{});
+        check(a_neutral.pixels == a_flat.pixels &&
+              a_restore.pixels == a_flat.pixels &&
+              !is_atmosphere_active(be->last_atmosphere()) &&
+              a_sky.top_horizon.b > a_flat.top_horizon.b &&
+              a_sky.bot_edge.b == a_flat.bot_edge.b &&
+              a_shaft25.right_upper.r > a_flat.right_upper.r &&
+              a_shaft25.right_upper.r > a_shaft25.left_upper.r &&
+              a_shaft155.left_upper.r > a_shaft155.right_upper.r &&
+              a_sheen.lower_mid.b > a_flat.lower_mid.b &&
+              a_sheen.top_horizon.b == a_flat.top_horizon.b,
+            "Sprint 18 C SW and GL33 fallback enforce horizon gradient, azimuth shafts, wet sheen, and 2D restore");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2795,6 +2932,7 @@ int main() {
         test_sprint17_wave_d_lookdev_dual_backend_snapshot_parity();
         test_sprint18_wave_a_dof_bloom_dual_backend_parity();
         test_sprint18_wave_b_color_grade_dual_backend_parity();
+        test_sprint18_wave_c_atmosphere_dual_backend_parity();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";
