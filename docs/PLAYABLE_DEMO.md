@@ -1,5 +1,7 @@
 # Provisional match development window
 
+> **Where to look.** The Classic launchers, command-line options and hotkeys are in [Classic Mode: launchers, command-line options and hotkeys](#classic-mode-launchers-command-line-options-and-hotkeys-windows-and-sdl) at the end of this page. Audio, story, dub and look-dev modding: [AUDIO_AND_STORY_MODDING_GUIDE.md](AUDIO_AND_STORY_MODDING_GUIDE.md). Online play (library code only, not yet playable): [ONLINE_MULTIPLAYER_GUIDE.md](ONLINE_MULTIPLAYER_GUIDE.md).
+
 ## Try the Cedar Cup game folder
 
 For an offline Windows build, extract `build/Cedar Cup Editor - Windows 20261127 Arabic Scene.zip` and open **Cedar Cup Editor.exe**. This opens the two-scene introduction. Keep the extracted folder together.
@@ -522,27 +524,101 @@ $analysis = 'F:\Captain-Majid-analysis'
 
 To try the two-defender menu from the November 23 recording, use the same command with `--resume "$analysis\native-pass-qa-20261123\real-timer-clock103-recording\defense-menu.cmjmatch"`. Press Space, then Down and Z for each defender. Press Z again when the window says the defenders are set. Skip is the supported choice in this menu.
 
-## Classic Mode Hosts, Hotkeys, Starter Mod Kit & Creator Studio (Windows)
+## Classic Mode: launchers, command-line options and hotkeys (Windows and SDL)
 
-- **1-click Launchers (root folder):**
-  - [Play Classic Match.cmd](../Play%20Classic%20Match.cmd) — launches `captain-match-window.exe` in Classic mode with input recording.
-  - [Review Classic Recording.cmd](../Review%20Classic%20Recording.cmd) — reviews saved recordings.
-  - [Open Creator Studio.cmd](../Open%20Creator%20Studio.cmd) — opens the trilingual scene/character/lineup/stage/script/mod pack studio with starter templates, mod-pack import, shader/audio preview, RTL linter, self-audit, and **Preview in Classic**.
-  - [Open Scene Editor.cmd](../Open%20Scene%20Editor.cmd) — opens the Rebirth/Cedar Cup scene & timeline editor.
-- **In-Match Classic Controls (Win32 & SDL2):**
-  - `Arrows` move / select · `Z` / `Enter` confirm · `X` / `Backspace` menu / back out of Tactics · `Space` pause/resume · `M` mute/unmute
-  - `F1` toggle Keybind & Quick Help Card (with live keyboard rebinding via `Enter`/`R` saved to `--save-dir/keybinds.json` + XInput/Gamepad button badges, or launch with `--help-card`)
-  - `F2` cycle UI language (`English` / `Arabic RTL` / `Japanese`) · `F3` toggle Debug Inspector bar
-  - `F4` toggle Story Auto-Next · `Tab` cycle dialogue speed (`1x` / `2x` / `MAX`) · `F7` toggle story cutscene preview (`--story-preview`)
-  - `F5` / `F9` quick-save & quick-load slot · `F10` 8-Slot Persistent Save Browser (all three require `--save-dir PATH`)
-  - `F6` cycle CRT/NTSC/LCD shader preset · `F8` toggle 90-frame instant highlight rewind
-  - `F11` toggle interactive Replay Theater & highlight `.cmjmatch` export (`G` toggles opt-in auto-replay on goal, displays clip tag & UTC timestamp; or launch with `--replay-theater`)
-  - `F12` toggle Live Match Stats & Campaign Progress Drawer (`--stats-drawer`, RTL mirrored in Arabic)
-  - `--frontend` title menu adds Stage `1..34` Selector (`[ / ]`), Mod Pack Browser (`Manage Mods` / `--mod-browser`), and Classic Audio/Game Settings Card (`Settings` / `A` inside `F1` / `--settings-card`, saved to `--save-dir/audio_settings.json`)
-  - `T` tactics, RTL mini-pitch formation radar & substitution drawer (Interval / Control) · `P` Classic continue password dialog
-- **Starter Mod Kit & Script VM (`--mod-pack`):** Pass `--mod-pack examples\classic_mod_kit` (or export a folder or portable `.zip` archive with SHA-256 checksums & `EXPORT_AUDIT_REPORT` from Creator Studio) to test custom trilingual Arabic RTL story scenes with branching choices, triggers, 34-stage/rival AI/name-bank/kit-palette overrides, quantized PNG portraits, retro shaders, custom/routed WAV audio cues, and sandboxed `scripts.json` hooks (`on_kickoff`, `on_halftime`, `on_goal`, `on_stamina_tick`) without modifying ROMs or executables. Original difficulty locks out script gameplay modifiers to preserve NES fidelity.
-- **Additional Classic Overlays & HUD Indicators:** Includes Pre-Match Rival Intro with Stage/Cup Tier badge & Difficulty hints (`D`), Starting XI Scouting, Halftime Bench Substitutions & Freshness tiers (`FRESH`/`READY`/`TIRED`/`EXHAUSTED`), Penalty Shootout & Tie-Breaker pills, Live Goal-Scorer Log, Match Stats Shot Accuracy % & Milestone badges, Post-Match XP & Champion (`34/34`) ribbon + Next-Stage teaser, 8-Slot Save Browser status pills, and live Mute toolbar indicator.
-- **Portable Release Packaging & Offline QA:**
-  - `python -m tools.package_windows_release --build-dir build/task013-msvc-final --output-dir <NEW_DIR>` assembles a self-contained portable Windows folder with SHA-256 verification and strict exclusion of private files (latest daytime snapshot staged outside Git in `..\Captain-Majid-analysis\portable-release-20261205-daytime`).
-  - `python tools/verify_all_offline.py --build-dir build/task013-msvc-final` runs the full 23-Gate offline QA, Release CTests, 334+ Creator Studio Python/Qt tests, portable ZIP smoke, Creator-to-Engine E2E, trilingual/cross-platform hygiene audits, 76-render host matrix, and optional 6502 differential suites (`--quick` skips the full CTest & Qt editor suites).
+Every option, key and launcher below was checked against `engine/src/match_window_win32.cpp` (`captain-match-window`), `engine/src/classic_window_sdl.cpp` (`captain-classic-sdl`) and the root `.cmd` files. This is still a development window, not a complete match: see the verification status sections above for what has actually been played.
 
+### One-click launchers (project root)
+
+| Launcher | What it runs |
+| --- | --- |
+| [Play Classic Match.cmd](../Play%20Classic%20Match.cmd) | `build\task013-msvc-final\captain-match-window.exe` with `field-ai-pipe-20261204.cmjpack`, `--first-match`, the private distance and velocity tables, `--aspect 4:3`, `--save-dir ..\Captain-Majid-analysis\classic-saves` and `--record ..\Captain-Majid-analysis\classic-playtests\match-<timestamp>`. It prints "Missing file" and stops if the executable or a private file is absent. It passes no language option, so the game starts in English; press **F2** to switch. |
+| [Review Classic Recording.cmd](../Review%20Classic%20Recording.cmd) | Runs `tools\review_classic_recording.ps1` against the same executable (restart provider `field-ai-n-20261201.cmjpack`). An optional first argument preselects a recording. |
+| [Open Creator Studio.cmd](../Open%20Creator%20Studio.cmd) | Creates `build\rebirth-editor-python` if needed, installs `tools\editor-requirements.txt` when PySide6 is missing, then opens `tools\classic_creator_studio.py`. Extra arguments are passed through. |
+| [Open Scene Editor.cmd](../Open%20Scene%20Editor.cmd) | Same setup, opens `tools\scene_editor.py` (Rebirth/Cedar Cup scenes). |
+
+### Command line
+
+Both Classic programs take the content pack first and the launch mode second:
+
+```powershell
+.\build\task013-msvc-final\captain-match-window.exe PACK --first-match --distance FILE --velocity FILE [options]
+.\build\task013-msvc-final\captain-match-window.exe PACK --resume SAVE.cmjmatch [--distance FILE] [--velocity FILE] [options]
+.\build\task013-msvc-final\captain-match-window.exe PACK --watch RECORDING_DIRECTORY [--at-sequence N] [options]
+.\build\task013-msvc-final\captain-classic-sdl.exe   PACK --first-match --distance FILE --velocity FILE [options]
+```
+
+Unknown or repeated options are rejected ("Invalid or repeated option"). Common options:
+
+| Option | Meaning |
+| --- | --- |
+| `--language en\|ar\|ja` (Windows) / `--lang en\|ar\|ja` (SDL) | Display language. **The two programs spell it differently** and each rejects the other's spelling. The Practice window and `captain-practice-sdl` use `--language`. |
+| `--aspect 4:3\|16:9`, `--camera fit\|follow`, `--socd` | Frame shape; whole-pitch or ball-following camera; SOCD handling for opposing directions |
+| `--seed N` | Provisional random seed (first match only; 1 to 4294967295; default 3) |
+| `--record NEW_DIRECTORY` | Record accepted inputs, checkpoints and any stop diagnostic |
+| `--render-check FILE.bmp` | Write one frame to a bitmap without opening a window |
+| `--no-audio` | Silent, deterministic audio mixer |
+| `--save-dir DIR` | Quick-save slots, the save browser, `keybinds.json` and `audio_settings.json` (needed by **F5**/**F9**/**F10** below) |
+| `--mod-pack DIR` | Mod folder (dialogue, triggers, roster, shader, audio, rules, sprites layers) |
+| `--restart-provider PACK` | Explicit old-content restart compatibility pack |
+| `--audio-pack PATH`, `--story-pack FILE`, `--trigger-pack FILE`, `--sprite-pack JSON`, `--chr-rom FILE` | Individual replacement layers. See [AUDIO_AND_STORY_MODDING_GUIDE.md](AUDIO_AND_STORY_MODDING_GUIDE.md) |
+| `--shader NAME`, `--mod-shader NAME` | `crisp_pixel`, `crt_scanlines`, `crt_aperture_grille`, `ntsc_warm`, `lcd_handheld`; a pack-supplied shader |
+| `--difficulty NAME` | `original` (the faithful reference setting), `story` or `hard` |
+| `--frontend`, `--frontend-stage N` | Title menu (Stage 1 to 34 selector); start on stage N |
+| `--help-card`, `--stats-drawer`, `--replay-theater`, `--save-browser`, `--mod-browser`, `--settings-card`, `--tactics-preview`, `--story-preview`, `--campaign-intro` | Open that overlay at launch |
+| `--preview-*` (for example `--preview-kickoff`, `--preview-pk-shootout`, `--preview-weather NAME`) | Draw one presentation state for screenshot checks |
+| `--renderer`, `--supervisory-port` | Foundation-host options for the rendering back end and the supervisory bridge |
+| Windows only | `--original-password TEXT`, `--password-provider PACK`, `--manual-ticks` (externally scheduled QA), `--ball-fractions`, `--retained-defense-action`, `--home-keeper-y`, `--score` (development snapshots) |
+| SDL only | `--password-content FILE` |
+
+Self-checks print a JSON report. These four work with no other arguments (verified on both programs, exit 0, `all_checks_passed:true`):
+
+```powershell
+.\build\task013-msvc-final\captain-match-window.exe --dub-self-check
+.\build\task013-msvc-final\captain-match-window.exe --campaign-self-check
+.\build\task013-msvc-final\captain-match-window.exe --ui-layout-self-check
+.\build\task013-msvc-final\captain-match-window.exe --self-check-all
+```
+
+`--sprite-pack-self-check`, `--audio-pack-self-check`, `--mod-pack-self-check` and `--story-self-check` inspect loaded content, so add them to a normal launch.
+
+**Not available yet:** there are no `--online-host`, `--online-join` or `--online-relay` options and no `captain-online-relay` program. The online library code is described in [ONLINE_MULTIPLAYER_GUIDE.md](ONLINE_MULTIPLAYER_GUIDE.md).
+
+### In-match controls
+
+Movement, menus and confirmation: **Arrows** move or choose, **Z** or **Enter** confirms, **X** or **Backspace** opens the action menu or goes back, **Space** pauses, **Esc** closes. **T** opens tactics and **P** the Classic continue password (both rebindable).
+
+| Key | Action |
+| --- | --- |
+| **F1** | Keybind and quick-help card. Inside it: Up/Down choose, **Enter** or **R** rebinds (saved to `--save-dir\keybinds.json`), **Del** or **Backspace** resets to defaults, **A** opens the settings card |
+| **F2** | Cycle language: English, Arabic (right-to-left), Japanese |
+| **F3** | Debug overlay |
+| **F4** | Story auto-advance on/off |
+| **F5** | With `--save-dir`: quick-save slot 1. While recording (`--record`, as the launcher does): pause and write `checkpoint-N.cmjmatch` instead |
+| **F6** | Cycle shader preset. **Shift+F6** cycles the mod pack's custom shader (not under Original rules) |
+| **F7** | While a story scene is showing: skip the whole story. Otherwise: toggle the CT2 cinematic overlay. **Shift+F7** previews the story entry scene |
+| **F8** | Start or stop the instant-replay rewind of the last moments |
+| **F9** | With `--save-dir`: quick-load slot 1. **Shift+F9** (or without a save directory, with a sprite pack loaded) reloads the sprite pack |
+| **F10** | Save browser. Up/Down choose, Left/Right switch action, **S** save, **L** load, **Z**/**Enter** confirm, **Del** or **Backspace** delete the selected save (asks again; **Esc** cancels). **Shift+F10** toggles the performance HUD |
+| **F11** | Replay Theater (below) |
+| **F12** | Live match statistics and campaign progress drawer |
+| **M** | Mute or unmute (ignored if you rebound that letter to another action). The state is saved with `--save-dir` |
+| **Tab** | During a story scene: dialogue speed 1x, 2x, MAX |
+| **Ctrl+V** | Toggle the CT2 cinematic overlay (Windows) |
+
+**Replay Theater (F11):** **Space**, **Z** or **Enter** plays and pauses. **Left/Right** (also `[` `]` or `,` `.`) step one frame. **Up/Page Up** and **Down/Page Down** jump between bookmarks. **J** and **K** jump to the previous and next goal. **Tab** or **R** cycles playback speed. **G** toggles automatic replay after a goal (saved with the audio settings). **E** or **S** exports the highlight clip. **Esc** or **F11** returns to the live match.
+
+Gamepad navigation works in the overlays, and focus loss pauses play. The Windows and SDL hosts share these keys; the Practice window keeps the separate controls described earlier in this document.
+
+### Mods, languages and creators
+
+- **Starter mod kit:** add `--mod-pack examples\classic_mod_kit` (a folder, or an exported archive with checksums, from Creator Studio). It carries trilingual dialogue with choices, trigger rules, player-name and Arabic dub overrides, a retro shader and two sample WAV cues. Scripts cannot change gameplay at `--difficulty original`.
+- **Guides:** [AUDIO_AND_STORY_MODDING_GUIDE.md](AUDIO_AND_STORY_MODDING_GUIDE.md) covers per-cue audio overrides, the chiptune synthesizer, the 34-stage story and the Arabic dub workflow. [ONLINE_MULTIPLAYER_GUIDE.md](ONLINE_MULTIPLAYER_GUIDE.md) covers the `CMJNET01` protocol and what is wired.
+- **Overlays you may see:** rival introduction with stage badge, starting-lineup scouting, halftime substitutions with freshness tiers, penalty-shootout indicators, live goal log, shot accuracy and milestone badges, post-match XP with the champion ribbon, save-slot status and a mute indicator. These are development presentations with placeholder art.
+
+### Portable release and offline checks
+
+- `python -m tools.package_windows_release --build-dir build/task013-msvc-final --output-dir <NEW_DIR>` assembles a portable Windows folder with SHA-256 verification and excludes private files. The latest staged snapshot lives outside Git in `..\Captain-Majid-analysis\portable-release-20261205-daytime`.
+- `python tools/verify_all_offline.py --build-dir build/task013-msvc-final` runs the offline quality gates (build tests, Creator Studio tests, packaging, hygiene audits and the optional 6502 differential suites). `--quick` skips the slow CTest and editor suites.
+- `.\.venv\Scripts\python.exe -B -m unittest tools.test_repo_docs_and_audio_integrity -v` checks the starter audio pack, both hosts' acceptance of it, and repository hygiene.
+- `.\.venv\Scripts\python.exe tools\audit_cross_platform_safety.py` must report `violations=0`.
