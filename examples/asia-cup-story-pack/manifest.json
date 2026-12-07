@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "pack_id": "expansion.asia-cup.story-pack",
+  "version": "1.0.0",
+  "title": {
+    "en": "Asian Cup Expansion Story Pack",
+    "ar": "حزمة توسعة قصة كأس آسيا",
+    "ja": "アジアカップ・ストーリー拡張パック"
+  },
+  "description": {
+    "en": "Zero-ROM single-player Asian Cup tournament expansion featuring trilingual AR(RTL)/EN/JA match stories, rival dialogue beats, halftime tactical hooks, and optional Rebirth Boss-Moment triggers.",
+    "ar": "حزمة توسعة خالية من الروم لبطولة كأس آسيا للعب الفردي تضم قصص المباريات ثلاثية اللغات وحوارات المنافسين وتكتيكات الاستراحة ومحفزات لحظات الزعماء الاختيارية.",
+    "ja": "ROM不要のシングルプレイ用アジアカップ拡張パック。3言語（日・英・アラビア語RTL）の試合ストーリー、ライバル会話、戦術フック、リバース・ボス演出トリガーを収録。"
+  },
+  "author": "Captain Majid Reconstruction Contributors",
+  "license": "MIT",
+  "target_engine_api": "1.0.0",
+  "layers": {
+    "dialogue": "story_pack.json",
+    "events": "triggers.json",
+    "roster": "roster_override.json",
+    "rules": "rules.json",
+    "shader": "shader_preset.json"
+  }
+}

@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "mod_id": "asia_cup_tournament_roster",
+  "version": "1.0.0",
+  "title": {
+    "en": "Asian Cup Tournament Roster & Rivals",
+    "ar": "تشكيلة بطولة كأس آسيا والمنافسون",
+    "ja": "アジアカップ出場選手＆ライバル名簿"
+  },
+  "author": "Captain Majid Reconstruction Contributors",
+  "target_mode": "classic_override",
+  "players": [
+    {
+      "actor_id": 1,
+      "display_name": {
+        "en": "Tsubasa Ozora",
+        "ar": "تسوباسا أوزورا",
+        "ja": "大空翼"
+      },
+      "base_guts": 150
+    },
+    {
+      "actor_id": 2,
+      "display_name": {
+        "en": "Taro Misaki",
+        "ar": "تارو ميساكي",
+        "ja": "岬太郎"
+      },
+      "base_guts": 140
+    },
+    {
+      "actor_id": 3,
+      "display_name": {
+        "en": "Kojiro Hyuga",
+        "ar": "كوجيرو هيوغا",
+        "ja": "日向小次郎"
+      },
+      "base_guts": 160
+    },
+    {
+      "actor_id": 32,
+      "display_name": {
+        "en": "Jun Misugi",
+        "ar": "جون ميسوغي",
+        "ja": "三杉淳"
+      },
+      "base_guts": 120
+    },
+    {
+      "actor_id": 33,
+      "display_name": {
+        "en": "Genzo Wakabayashi",
+        "ar": "غينزو واكاباياشي",
+        "ja": "若林源三"
+      },
+      "base_guts": 165
+    },
+    {
+      "actor_id": 35,
+      "display_name": {
+        "en": "Mark Owairan",
+        "ar": "مارك أويران",
+        "ja": "マーク・オワイラン"
+      },
+      "base_guts": 145
+    },
+    {
+      "actor_id": 36,
+      "display_name": {
+        "en": "Xiao Junguang",
+        "ar": "شياو جونغوانغ",
+        "ja": "肖俊光"
+      },
+      "base_guts": 155
+    },
+    {
+      "actor_id": 37,
+      "display_name": {
+        "en": "Cha In-cheon",
+        "ar": "تشا إن-تشيون",
+        "ja": "車仁天"
+      },
+      "base_guts": 160
+    }
+  ]
+}

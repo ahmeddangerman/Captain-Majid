@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "graph_id": "asia_cup_triggers",
+  "rules": [
+    {
+      "rule_id": "asia_cup_kickoff_briefing",
+      "priority": 100,
+      "fire_policy": "once_per_match",
+      "when": { "kind": "match_event", "event": "kickoff" },
+      "then": [{ "kind": "play_cutscene", "scene_id": "asia_cup_opening_briefing", "pause_clock": true }]
+    },
+    {
+      "rule_id": "asia_cup_halftime_sandstorm_tactics",
+      "priority": 95,
+      "fire_policy": "once_per_match",
+      "when": { "kind": "match_event", "event": "halftime" },
+      "then": [{ "kind": "play_cutscene", "scene_id": "asia_cup_owairan_sandstorm", "pause_clock": true }]
+    },
+    {
+      "rule_id": "asia_cup_special_shot_clash",
+      "priority": 90,
+      "fire_policy": "once_per_match",
+      "when": { "kind": "match_event", "event": "shot_fired" },
+      "then": [{ "kind": "play_cutscene", "scene_id": "asia_cup_xiao_dragon_counter", "pause_clock": true }]
+    },
+    {
+      "rule_id": "asia_cup_keeper_duel_showdown",
+      "priority": 85,
+      "fire_policy": "once_per_match",
+      "when": { "kind": "match_event", "event": "keeper_duel" },
+      "then": [{ "kind": "play_cutscene", "scene_id": "asia_cup_cha_tiger_clash", "pause_clock": true }]
+    },
+    {
+      "rule_id": "asia_cup_fulltime_champion",
+      "priority": 80,
+      "fire_policy": "once_per_match",
+      "when": { "kind": "match_event", "event": "fulltime" },
+      "then": [{ "kind": "play_cutscene", "scene_id": "asia_cup_champion_epilogue", "pause_clock": true }]
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "id": "crt_scanlines",
+  "name": "asia_cup_hd2d_warm",
+  "scanline_strength": 0.18,
+  "mask_strength": 0.08,
+  "warmth": 0.12
+}

@@ -1,0 +1,175 @@
+{
+  "schema_version": 1,
+  "rules": [
+    {
+      "id": "asia_cup_special_overdrive",
+      "event_kind": "special_shot_launch",
+      "min_intensity_x100": 105,
+      "cooldown_frames": 18,
+      "once_per_half": false,
+      "archetype": "overdrive_aura",
+      "weather_override": "night_championship",
+      "camera_trauma_boost": 0.14,
+      "emitter_id": "asia_cup_gold_flare",
+      "enabled": true
+    },
+    {
+      "id": "asia_cup_goal_fireworks_surge",
+      "event_kind": "goal_scored",
+      "min_intensity_x100": 100,
+      "cooldown_frames": 0,
+      "once_per_half": false,
+      "archetype": "floodlight_surge",
+      "weather_override": "night_championship",
+      "camera_trauma_boost": 0.18,
+      "emitter_id": "asia_cup_goal_fireworks",
+      "enabled": true
+    },
+    {
+      "id": "asia_cup_keeper_iron_defense",
+      "event_kind": "keeper_save_or_deflect",
+      "min_intensity_x100": 100,
+      "cooldown_frames": 15,
+      "once_per_half": false,
+      "archetype": "keeper_iron_wall",
+      "weather_override": "dusk_sunset",
+      "camera_trauma_boost": 0.09,
+      "enabled": true
+    },
+    {
+      "id": "asia_cup_final_clutch_overdrive",
+      "event_kind": "special_shot_launch",
+      "min_intensity_x100": 100,
+      "cooldown_frames": 30,
+      "once_per_half": false,
+      "archetype": "overdrive_aura",
+      "weather_override": "golden_overdrive",
+      "camera_trauma_boost": 0.24,
+      "min_clock": 0,
+      "max_clock": 45,
+      "min_score_diff": -10,
+      "max_score_diff": 0,
+      "required_zone": "asia_cup_penalty_surge",
+      "emitter_id": "asia_cup_goal_fireworks",
+      "enabled": true
+    },
+    {
+      "id": "asia_cup_halftime_whistle_dusk",
+      "event_kind": "halftime_or_fulltime_whistle",
+      "min_intensity_x100": 100,
+      "cooldown_frames": 30,
+      "once_per_half": false,
+      "archetype": "dusk_sunset",
+      "weather_override": "dusk_sunset",
+      "camera_trauma_boost": 0.06,
+      "enabled": true
+    },
+    {
+      "id": "asia_cup_midfield_duel_spark",
+      "event_kind": "tackle_duel_impact",
+      "min_intensity_x100": 105,
+      "cooldown_frames": 24,
+      "once_per_half": false,
+      "archetype": "night_championship",
+      "weather_override": "night_championship",
+      "camera_trauma_boost": 0.07,
+      "required_zone": "asia_cup_midfield_duel",
+      "emitter_id": "asia_cup_gold_flare",
+      "enabled": true
+    }
+  ],
+  "lighting_schedule": [
+    {
+      "progress_pct": 0,
+      "ambient_r": 1.08,
+      "ambient_g": 0.90,
+      "ambient_b": 0.72,
+      "ambient_intensity": 0.96,
+      "floodlight_scalar": 0.65,
+      "weather_tint_weight": 0.22
+    },
+    {
+      "progress_pct": 35,
+      "ambient_r": 0.94,
+      "ambient_g": 0.80,
+      "ambient_b": 0.84,
+      "ambient_intensity": 0.90,
+      "floodlight_scalar": 0.90,
+      "weather_tint_weight": 0.32
+    },
+    {
+      "progress_pct": 70,
+      "ambient_r": 0.58,
+      "ambient_g": 0.66,
+      "ambient_b": 0.88,
+      "ambient_intensity": 0.80,
+      "floodlight_scalar": 1.18,
+      "weather_tint_weight": 0.42
+    },
+    {
+      "progress_pct": 100,
+      "ambient_r": 0.48,
+      "ambient_g": 0.56,
+      "ambient_b": 0.82,
+      "ambient_intensity": 0.74,
+      "floodlight_scalar": 1.38,
+      "weather_tint_weight": 0.48
+    }
+  ],
+  "particle_emitters": [
+    {
+      "id": "asia_cup_gold_flare",
+      "emit_rate": 0.0,
+      "burst_count": 26,
+      "speed_min": 36.0,
+      "speed_max": 102.0,
+      "spread_half_angle_rad": 3.1415,
+      "gravity": 26.0,
+      "lifetime_frames": 32,
+      "size_px": 2.4,
+      "color_start_rgba": "#FFD84BFF",
+      "color_end_rgba": "#FF7A1A20",
+      "additive": true
+    },
+    {
+      "id": "asia_cup_goal_fireworks",
+      "emit_rate": 18.0,
+      "burst_count": 36,
+      "speed_min": 44.0,
+      "speed_max": 120.0,
+      "spread_half_angle_rad": 0.72,
+      "gravity": 72.0,
+      "lifetime_frames": 48,
+      "size_px": 2.6,
+      "color_start_rgba": "#FFF485FF",
+      "color_end_rgba": "#3AD8FF30",
+      "additive": true
+    }
+  ],
+  "pitch_zones": [
+    {
+      "id": "asia_cup_penalty_surge",
+      "min_x": 196,
+      "max_x": 248,
+      "min_y": 64,
+      "max_y": 176,
+      "require_possession": true,
+      "cooldown_frames": 60,
+      "archetype": "floodlight_surge",
+      "emitter_id": "asia_cup_goal_fireworks",
+      "enabled": true
+    },
+    {
+      "id": "asia_cup_midfield_duel",
+      "min_x": 104,
+      "max_x": 152,
+      "min_y": 92,
+      "max_y": 148,
+      "require_possession": false,
+      "cooldown_frames": 45,
+      "archetype": "overdrive_aura",
+      "emitter_id": "asia_cup_gold_flare",
+      "enabled": true
+    }
+  ]
+}

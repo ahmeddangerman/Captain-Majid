@@ -1,0 +1,97 @@
+{
+  "version": 1,
+  "variables": [
+    {
+      "name": "asia_cup_tactic_mode",
+      "type": "integer",
+      "min": 0,
+      "max": 3,
+      "initial": 0,
+      "writable": true
+    },
+    {
+      "name": "away_score",
+      "type": "integer",
+      "min": 0,
+      "max": 99,
+      "initial": 0,
+      "writable": false
+    },
+    {
+      "name": "banner_code",
+      "type": "integer",
+      "min": 0,
+      "max": 9999,
+      "initial": 0,
+      "writable": true
+    },
+    {
+      "name": "difficulty_id",
+      "type": "integer",
+      "min": 0,
+      "max": 3,
+      "initial": 0,
+      "writable": false
+    },
+    {
+      "name": "goals_observed",
+      "type": "integer",
+      "min": 0,
+      "max": 99,
+      "initial": 0,
+      "writable": true
+    },
+    {
+      "name": "halftime_stamina_boost_bps",
+      "type": "basis_points",
+      "min": -2500,
+      "max": 5000,
+      "initial": 0,
+      "writable": true
+    },
+    {
+      "name": "home_score",
+      "type": "integer",
+      "min": 0,
+      "max": 99,
+      "initial": 0,
+      "writable": false
+    },
+    {
+      "name": "match_period",
+      "type": "integer",
+      "min": 0,
+      "max": 5,
+      "initial": 1,
+      "writable": false
+    },
+    {
+      "name": "rival_press_triggered",
+      "type": "boolean",
+      "min": 0,
+      "max": 1,
+      "initial": 0,
+      "writable": true
+    }
+  ],
+  "scripts": [
+    {
+      "id": "asia_cup_kickoff_formation",
+      "hook": "on_kickoff",
+      "enabled": true,
+      "source": "if (match_period == 1) { asia_cup_tactic_mode = 1; banner_code = 101; } else { asia_cup_tactic_mode = 2; banner_code = 102; }"
+    },
+    {
+      "id": "asia_cup_halftime_tactical_shift",
+      "hook": "on_halftime",
+      "enabled": true,
+      "source": "if (difficulty_id != 0) { if (home_score < away_score) { halftime_stamina_boost_bps = 1200bp; asia_cup_tactic_mode = 3; rival_press_triggered = true; } else { halftime_stamina_boost_bps = 600bp; asia_cup_tactic_mode = 2; } banner_code = 201; }"
+    },
+    {
+      "id": "asia_cup_clutch_goal_morale",
+      "hook": "on_goal",
+      "enabled": true,
+      "source": "goals_observed = min(goals_observed + 1, 99); banner_code = 301;"
+    }
+  ]
+}

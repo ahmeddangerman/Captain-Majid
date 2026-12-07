@@ -1,0 +1,441 @@
+{
+  "format_version": 1,
+  "script_id": "asia_cup_story_pack",
+  "entry_scene_id": "asia_cup_opening_briefing",
+  "scenes": [
+    {
+      "scene_id": "asia_cup_opening_briefing",
+      "background_key": "stadium_night_floodlights",
+      "default_bgm_cue": "pre_match_briefing",
+      "provenance": "custom_script",
+      "skippable": true,
+      "lines": [
+        {
+          "left_portrait": {"portrait_id": "tsubasa", "expression": "determined", "mirror_horizontal": false},
+          "right_portrait": {"portrait_id": "misaki", "expression": "focused", "mirror_horizontal": true},
+          "active_slot": "left",
+          "bgm_cue": "pre_match_briefing",
+          "sfx_cue": "menu_confirm",
+          "speaker": {
+            "en": "Tsubasa Ozora",
+            "ar": "تسوباسا أوزورا",
+            "ja": "大空翼"
+          },
+          "body": {
+            "en": "Asian Cup Championship kickoff! Asia's finest captains stand in our path from the group stage to the final.",
+            "ar": "انطلاقة بطولة كأس آسيا! نخبة قادة آسيا يقفون في طريقنا من دور المجموعات حتى النهائي.",
+            "ja": "アジアカップ開幕！グループリーグから決勝まで、アジア最強のキャプテンたちが立ちはだかる。"
+          },
+          "choices": [
+            {
+              "choice_id": "enter_group_saudi",
+              "label": {"en": "Group Match: Desert Falcons", "ar": "المجموعة: صقور الصحراء", "ja": "グループ戦：砂漠の鷹"},
+              "next_scene_id": "asia_cup_group_saudi"
+            },
+            {
+              "choice_id": "enter_group_thailand",
+              "label": {"en": "Group Match: Bangkok Strikers", "ar": "المجموعة: مهاجمو بانكوك", "ja": "グループ戦：バンコクの牙"},
+              "next_scene_id": "asia_cup_group_thailand"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "scene_id": "asia_cup_group_saudi",
+      "background_key": "dusk_sunset_stadium",
+      "default_bgm_cue": "home_possession_bgm",
+      "provenance": "custom_script",
+      "skippable": true,
+      "lines": [
+        {
+          "left_portrait": {"portrait_id": "tsubasa", "expression": "focused", "mirror_horizontal": false},
+          "right_portrait": {"portrait_id": "rival_captain", "expression": "confident", "mirror_horizontal": true},
+          "active_slot": "right",
+          "bgm_cue": "home_possession_bgm",
+          "sfx_cue": "referee_whistle_short",
+          "speaker": {
+            "en": "Mark Owairan",
+            "ar": "مارك أويران",
+            "ja": "マーク・オワイラン"
+          },
+          "body": {
+            "en": "Our desert defensive net closes every lane. Show us if your Golden Trio can break our offside trap!",
+            "ar": "شبكتنا الدفاعية تغلق كل المساحات. أرونا إن كان ثلاثيكم الذهبي قادرًا على كسر مصيدة التسلل!",
+            "ja": "砂漠の守備網はあらゆるコースを封じる。黄金トリオが我々のオフサイドトラップを破れるか見せてもらおう！"
+          },
+          "choices": [
+            {
+              "choice_id": "counter_sandstorm",
+              "label": {"en": "Counter the Sandstorm Trap", "ar": "مواجهة مصيدة العاصفة", "ja": "砂嵐の罠を突破する"},
+              "next_scene_id": "asia_cup_owairan_sandstorm"
+            },
+            {
+              "choice_id": "rotate_to_thailand",
+              "label": {"en": "Next Group Fixture", "ar": "مباراة المجموعة التالية", "ja": "次のグループ戦へ"},
+              "next_scene_id": "asia_cup_group_thailand"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "scene_id": "asia_cup_owairan_sandstorm",
+      "background_key": "dusk_sunset_stadium",
+      "default_bgm_cue": "special_duel_bgm",
+      "provenance": "custom_script",
+      "skippable": true,
+      "lines": [
+        {
+          "left_portrait": {"portrait_id": "misugi", "expression": "calm", "mirror_horizontal": false},
+          "right_portrait": {"portrait_id": "tsubasa", "expression": "determined", "mirror_horizontal": true},
+          "active_slot": "left",
+          "bgm_cue": "halftime_tactics_bgm",
+          "sfx_cue": "text_typewriter_blip",
+          "speaker": {
+            "en": "Jun Misugi",
+            "ar": "جون ميسوغي",
+            "ja": "三杉淳"
+          },
+          "body": {
+            "en": "Tactical Hook: Switch to quick one-two passes behind Owairan's high line and conserve stamina for the second half.",
+            "ar": "توجيه تكتيكي: اعتمد التمريرة الثنائية السريعة خلف خط أويران المتقدم واحفظ اللياقة للشوط الثاني.",
+            "ja": "戦術ヒント：オワイランの高いラインの裏へワンツーで抜け出し、後半に向けてガッツを温存しよう。"
+          },
+          "choices": [
+            {
+              "choice_id": "advance_semifinal",
+              "label": {"en": "Advance to Semifinal", "ar": "التأهل إلى نصف النهائي", "ja": "準決勝へ進出"},
+              "next_scene_id": "asia_cup_semi_china"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "scene_id": "asia_cup_group_thailand",
+      "background_key": "pitch_kickoff",
+      "default_bgm_cue": "penalty_area_tension_bgm",
+      "provenance": "custom_script",
+      "skippable": true,
+      "lines": [
+        {
+          "left_portrait": {"portrait_id": "hyuga", "expression": "shouting", "mirror_horizontal": false},
+          "right_portrait": {"portrait_id": "wakashimazu", "expression": "focused", "mirror_horizontal": true},
+          "active_slot": "left",
+          "bgm_cue": "penalty_area_tension_bgm",
+          "sfx_cue": "special_shot_roar",
+          "screen_flash": true,
+          "shake_frames": 6,
+          "speaker": {
+            "en": "Kojiro Hyuga",
+            "ar": "كوجيرو هيوغا",
+            "ja": "日向小次郎"
+          },
+          "body": {
+            "en": "Their twin aerial volleys hit hard, so I will answer with a full-power Tiger Shot straight through the midfield!",
+            "ar": "ضرباتهم الهوائية المزدوجة قوية، لذا سأرد بتسديدة النمر الكاملة عبر منتصف الملعب!",
+            "ja": "タイの空中コンビネーションは強烈だが、正面からタイガーショットで打ち抜いてやる！"
+          },
+          "choices": [
+            {
+              "choice_id": "proceed_to_semi_china",
+              "label": {"en": "Proceed to Semifinal", "ar": "الانتقال إلى نصف النهائي", "ja": "準決勝へ進む"},
+              "next_scene_id": "asia_cup_semi_china"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "scene_id": "asia_cup_semi_china",
+      "background_key": "stadium_floodlight_surge",
+      "default_bgm_cue": "special_duel_bgm",
+      "provenance": "custom_script",
+      "skippable": true,
+      "lines": [
+        {
+          "left_portrait": {"portrait_id": "tsubasa", "expression": "shocked", "mirror_horizontal": false},
+          "right_portrait": {"portrait_id": "rival_ace", "expression": "intense", "mirror_horizontal": true},
+          "active_slot": "right",
+          "bgm_cue": "special_duel_bgm",
+          "sfx_cue": "special_shot_charge",
+          "speaker": {
+            "en": "Xiao Junguang",
+            "ar": "شياو جونغوانغ",
+            "ja": "肖俊光"
+          },
+          "body": {
+            "en": "Shoot as hard as you want! My Recoil Cannon turns your strongest strike into a faster counter shot!",
+            "ar": "سدد بأقصى قوتك كما تشاء! مدفع الارتداد يحول أقوى تسديداتك إلى هجمة مرتدة أسرع!",
+            "ja": "どんなシュートでも撃ってくるがいい！反動蹴速迅砲がお前の必殺シュートを倍の威力で跳ね返す！"
+          },
+          "choices": [
+            {
+              "choice_id": "trigger_dragon_clash",
+              "label": {"en": "Confront the Dragon Cannon", "ar": "مواجهة مدفع التنين", "ja": "反動蹴速迅砲に挑む"},
+              "next_scene_id": "asia_cup_xiao_dragon_counter"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "scene_id": "asia_cup_xiao_dragon_counter",
+      "background_key": "stadium_floodlight_surge",
+      "default_bgm_cue": "special_duel_bgm",
+      "provenance": "custom_script",
+      "skippable": true,
+      "lines": [
+        {
+          "left_portrait": {"portrait_id": "wakabayashi", "expression": "intense", "mirror_horizontal": false},
+          "right_portrait": {"portrait_id": "tsubasa", "expression": "determined", "mirror_horizontal": true},
+          "active_slot": "left",
+          "bgm_cue": "special_duel_bgm",
+          "sfx_cue": "keeper_catch",
+          "screen_flash": true,
+          "shake_frames": 8,
+          "speaker": {
+            "en": "Genzo Wakabayashi",
+            "ar": "غينزو واكاباياشي",
+            "ja": "若林源三"
+          },
+          "body": {
+            "en": "Watch Xiao's timing inside the box! Use short lofted passes instead of a straight shot until we break his stance.",
+            "ar": "راقبوا توقيت شياو داخل المنطقة! اعتمدوا التمريرات القصيرة المرتفعة بدل التسديد المباشر لكسر توازنه.",
+            "ja": "ペナルティエリア内の肖の動きを見極めろ！正面のシュートは避け、浮き球のパスで体勢を崩せ！"
+          },
+          "choices": [
+            {
+              "choice_id": "advance_final_korea",
+              "label": {"en": "Reach the Asian Cup Final", "ar": "بلوغ نهائي كأس آسيا", "ja": "アジアカップ決勝へ"},
+              "next_scene_id": "asia_cup_final_korea"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "scene_id": "asia_cup_final_korea",
+      "background_key": "stadium_night_floodlights",
+      "default_bgm_cue": "penalty_shootout_bgm",
+      "provenance": "custom_script",
+      "skippable": true,
+      "lines": [
+        {
+          "left_portrait": {"portrait_id": "tsubasa", "expression": "determined", "mirror_horizontal": false},
+          "right_portrait": {"portrait_id": "rival_striker", "expression": "shouting", "mirror_horizontal": true},
+          "active_slot": "right",
+          "bgm_cue": "penalty_shootout_bgm",
+          "sfx_cue": "referee_whistle_long",
+          "speaker": {
+            "en": "Cha In-cheon",
+            "ar": "تشا إن-تشيون",
+            "ja": "車仁天"
+          },
+          "body": {
+            "en": "The Asian Cup Final decides the true champion of the continent. Ninety minutes of relentless pace start now!",
+            "ar": "نهائي كأس آسيا يحدد بطل القارة الحقيقي. تسعون دقيقة من الإيقاع المتواصل تبدأ الآن!",
+            "ja": "アジアカップ決勝でアジア真の王者が決まる。息を呑む死闘のキックオフだ！"
+          },
+          "choices": [
+            {
+              "choice_id": "trigger_final_clash",
+              "label": {"en": "Unleash Twin Overdrive", "ar": "إطلاق التسديدة المزدوجة الخارقة", "ja": "オーバードライブ・ツインシュート"},
+              "next_scene_id": "asia_cup_cha_tiger_clash"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "scene_id": "asia_cup_cha_tiger_clash",
+      "background_key": "stadium_floodlight_surge",
+      "default_bgm_cue": "special_duel_bgm",
+      "provenance": "custom_script",
+      "skippable": true,
+      "lines": [
+        {
+          "left_portrait": {"portrait_id": "tsubasa", "expression": "shouting", "mirror_horizontal": false},
+          "right_portrait": {"portrait_id": "misaki", "expression": "determined", "mirror_horizontal": true},
+          "active_slot": "left",
+          "bgm_cue": "special_duel_bgm",
+          "sfx_cue": "crowd_goal_cheer",
+          "screen_flash": true,
+          "shake_frames": 10,
+          "speaker": {
+            "en": "Tsubasa & Misaki",
+            "ar": "تسوباسا وميساكي",
+            "ja": "翼＆岬"
+          },
+          "body": {
+            "en": "Here goes our combined Drive Twin Shot! Every training session across Asia leads to this decisive strike!",
+            "ar": "ها هي تسديدتنا المزدوجة الخارقة! كل تدريبنا عبر آسيا يقودنا إلى هذه اللحظة الحاسمة!",
+            "ja": "これが俺たちのドライブツインシュートだ！アジアでの激闘すべてをこの一撃に込める！"
+          },
+          "choices": [
+            {
+              "choice_id": "lift_asian_cup",
+              "label": {"en": "Lift the Asian Cup Trophy", "ar": "رفع كأس بطولة آسيا", "ja": "アジアカップ優勝トロフィーを掲げる"},
+              "next_scene_id": "asia_cup_champion_epilogue"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "scene_id": "asia_cup_champion_epilogue",
+      "background_key": "stadium_night_floodlights",
+      "default_bgm_cue": "victory_result_bgm",
+      "provenance": "custom_script",
+      "skippable": true,
+      "lines": [
+        {
+          "left_portrait": {"portrait_id": "tsubasa", "expression": "smiling", "mirror_horizontal": false},
+          "right_portrait": {"portrait_id": "wakabayashi", "expression": "smiling", "mirror_horizontal": true},
+          "active_slot": "left",
+          "bgm_cue": "victory_result_bgm",
+          "sfx_cue": "crowd_goal_cheer",
+          "speaker": {
+            "en": "Tsubasa Ozora",
+            "ar": "تسوباسا أوزورا",
+            "ja": "大空翼"
+          },
+          "body": {
+            "en": "Asian Champions! Check your Player Level & Stat Growth window and replay our best tournament goals in Highlight Theater!",
+            "ar": "أبطال آسيا! راجعوا نافذة مستوى اللاعب ونمو المهارات وأعيدوا مشاهدة أجمل أهداف البطولة في مسرح الإعادة!",
+            "ja": "アジア制覇達成！選手レベル＆能力成長ウィンドウを確認し、ハイライト再生で大会のベストゴールを振り返ろう！"
+          }
+        }
+      ]
+    }
+  ],
+  "overrides": [
+    {
+      "beat_id": "stage_17_pre_match",
+      "stage": 17,
+      "kind": "pre_match",
+      "score_condition": "any",
+      "speaker_id": "tsubasa",
+      "speaker_name": {
+        "en": "Tsubasa Ozora",
+        "ar": "تسوباسا أوزورا",
+        "ja": "大空翼"
+      },
+      "portrait_expression": "determined",
+      "bgm_theme": "world_youth_match",
+      "sfx_cue": "menu_confirm",
+      "dwell_frames": 180,
+      "text": {
+        "en": "Asian Cup Group Opener! Break the rival pressing line with crisp one-two passes.",
+        "ar": "افتتاح دور المجموعات في كأس آسيا! اخترقوا ضغط المنافس بتمريرات ثنائية سريعة.",
+        "ja": "アジアカップ・グループ初戦！鋭いワンツーパスで相手のプレス網を切り裂こう。"
+      }
+    },
+    {
+      "beat_id": "stage_18_pre_match",
+      "stage": 18,
+      "kind": "pre_match",
+      "score_condition": "any",
+      "speaker_id": "hyuga",
+      "speaker_name": {
+        "en": "Kojiro Hyuga",
+        "ar": "كوجيرو هيوغا",
+        "ja": "日向小次郎"
+      },
+      "portrait_expression": "shouting",
+      "bgm_theme": "world_youth_match",
+      "sfx_cue": "special_shot_roar",
+      "dwell_frames": 180,
+      "text": {
+        "en": "Group Match 2 against Bangkok Strikers! Answer their aerial volleys with a direct Tiger Shot.",
+        "ar": "المباراة الثانية في المجموعة ضد مهاجمي بانكوك! ردوا على كراتهم الهوائية بتسديدة النمر.",
+        "ja": "グループ第2戦！タイの空中戦には正面からタイガーショットで迎え撃つ！"
+      }
+    },
+    {
+      "beat_id": "stage_19_pre_match",
+      "stage": 19,
+      "kind": "pre_match",
+      "score_condition": "any",
+      "speaker_id": "misugi",
+      "speaker_name": {
+        "en": "Jun Misugi",
+        "ar": "جون ميسوغي",
+        "ja": "三杉淳"
+      },
+      "portrait_expression": "determined",
+      "bgm_theme": "halftime_tactics",
+      "sfx_cue": "text_typewriter_blip",
+      "dwell_frames": 180,
+      "text": {
+        "en": "Desert Falcons deploy a high offside trap. Time your through balls cleanly and guard stamina.",
+        "ar": "صقور الصحراء يطبقون مصيدة التسلل المتقدمة. اضبطوا توقيت التمريرات البينية وحافظوا على اللياقة.",
+        "ja": "砂漠の鷹のオフサイドトラップに要注意。スルーパスのタイミングを見極めてスタミナを保とう。"
+      }
+    },
+    {
+      "beat_id": "stage_20_pre_match",
+      "stage": 20,
+      "kind": "pre_match",
+      "score_condition": "any",
+      "speaker_id": "wakabayashi",
+      "speaker_name": {
+        "en": "Genzo Wakabayashi",
+        "ar": "غينزو واكاباياشي",
+        "ja": "若林源三"
+      },
+      "portrait_expression": "shouting",
+      "bgm_theme": "rival_duel_tension",
+      "sfx_cue": "keeper_catch",
+      "dwell_frames": 180,
+      "text": {
+        "en": "Semifinal vs China! Beware Xiao Junguang's Recoil Cannon inside the penalty box.",
+        "ar": "نصف النهائي أمام الصين! احذروا مدفع الارتداد لشياو جونغوانغ داخل منطقة الجزاء.",
+        "ja": "準決勝・中国戦！エリア内での肖俊光の反動蹴速迅砲に警戒しろ！"
+      }
+    },
+    {
+      "beat_id": "stage_21_pre_match",
+      "stage": 21,
+      "kind": "pre_match",
+      "score_condition": "any",
+      "speaker_id": "tsubasa",
+      "speaker_name": {
+        "en": "Tsubasa Ozora",
+        "ar": "تسوباسا أوزورا",
+        "ja": "大空翼"
+      },
+      "portrait_expression": "shouting",
+      "bgm_theme": "special_shot_climax",
+      "sfx_cue": "referee_whistle_long",
+      "dwell_frames": 180,
+      "text": {
+        "en": "Asian Cup Final vs South Korea! Unleash the Drive Twin Shot for the continental crown!",
+        "ar": "نهائي كأس آسيا أمام كوريا الجنوبية! أطلقوا التسديدة المزدوجة الخارقة لحسم اللقب القاري!",
+        "ja": "アジアカップ決勝・韓国戦！ドライブツインシュートでアジアの頂点を掴み取ろう！"
+      }
+    },
+    {
+      "beat_id": "stage_21_post_match_victory",
+      "stage": 21,
+      "kind": "post_match",
+      "score_condition": "victory",
+      "speaker_id": "tsubasa",
+      "speaker_name": {
+        "en": "Tsubasa Ozora",
+        "ar": "تسوباسا أوزورا",
+        "ja": "大空翼"
+      },
+      "portrait_expression": "smiling",
+      "bgm_theme": "victory_fanfare",
+      "sfx_cue": "crowd_goal_cheer",
+      "dwell_frames": 240,
+      "text": {
+        "en": "Asian Cup Champions! Review player level growth and replay your best tournament goals!",
+        "ar": "أبطال كأس آسيا! راجعوا تطور مستوى اللاعبين وأعيدوا مشاهدة أجمل أهداف البطولة!",
+        "ja": "アジアカップ制覇！選手レベルの成長とハイライトリプレイを確認しよう！"
+      }
+    }
+  ]
+}
