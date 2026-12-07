@@ -343,6 +343,10 @@ PhaseSessionState acknowledge_session_keeper_goal(const PhaseSessionState& input
     keeper.stun = 0;
     state.score->kickoff = 4;
     discard_attack_context(state);
+    if (state.boundary_restart && state.boundary_restart->caller == BoundaryRestartCaller::scored_goal &&
+        state.boundary_restart->scored_goal) {
+        state.boundary_restart.reset();
+    }
     state.phase = Phase::goal_kickoff_pending;
     validate_phase_session(state);
     return state;

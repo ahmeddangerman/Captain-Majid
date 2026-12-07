@@ -36,7 +36,9 @@ bool area_shot_pipeline_needs_acknowledgement(const PhaseSessionState& s) noexce
 }
 bool supports_area_shot_pipeline(const PhaseSessionState& s) noexcept {
  if(is_opponent_area_shot_continuation_state(s) || is_opponent_area_shot_terminal_state(s) ||
-    is_general_keeper_session_state(s) || is_session_keeper_outcome_handoff(s))return true;
+    is_general_keeper_session_state(s) || is_session_keeper_outcome_handoff(s) ||
+    (s.phase==P::goal_celebration_pending && s.boundary_restart && s.boundary_restart->scored_goal &&
+     s.keeper_decision && s.ball_trajectory))return true;
  return s.current.field.side==11 && s.action && !s.action->action && s.area_defense &&
   s.area_ai_target && s.keeper_area &&
   s.phase>=P::keeper_area_defenders_announced && s.phase<=P::keeper_area_attack_continuation;
