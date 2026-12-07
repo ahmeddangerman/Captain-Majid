@@ -41,6 +41,7 @@ ALLOWED_STAGED_NATIVE = {
     "captain-match-window.exe",
     "captain-classic-sdl.exe",
     "captain-online-relay.exe",
+    "captain-hd2d-toybox.exe",
     "SDL2.dll",
 }
 SPECIALIST_OFFLINE_SUITE_SCRIPTS = (

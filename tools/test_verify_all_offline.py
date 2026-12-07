@@ -23,6 +23,7 @@ from tools import verify_all_offline as vao  # noqa: E402
 class VerifyAllOfflineTests(unittest.TestCase):
     def test_allowed_staged_native_includes_online_relay_and_rejects_forbidden(self) -> None:
         self.assertIn("captain-online-relay.exe", vao.ALLOWED_STAGED_NATIVE)
+        self.assertIn("captain-hd2d-toybox.exe", vao.ALLOWED_STAGED_NATIVE)
         self.assertIn("captain-classic-sdl.exe", vao.ALLOWED_STAGED_NATIVE)
         self.assertIn("captain-match-window.exe", vao.ALLOWED_STAGED_NATIVE)
         self.assertIn("SDL2.dll", vao.ALLOWED_STAGED_NATIVE)
@@ -30,10 +31,10 @@ class VerifyAllOfflineTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="captain_vao_stage_") as tmp:
             staged = pathlib.Path(tmp) / "portable"
             staged.mkdir()
-            for name in ("captain-classic-sdl.exe", "captain-match-window.exe", "captain-online-relay.exe", "SDL2.dll"):
+            for name in ("captain-classic-sdl.exe", "captain-match-window.exe", "captain-online-relay.exe", "captain-hd2d-toybox.exe", "SDL2.dll"):
                 (staged / name).write_bytes(b"stub")
             (staged / "Play Classic SDL (Arabic).cmd").write_text("@echo off\r\n", encoding="ascii")
-            self.assertEqual(vao.audit_staged_tree(staged), 5)
+            self.assertEqual(vao.audit_staged_tree(staged), 6)
 
             rogue = staged / "unexpected_tool.exe"
             rogue.write_bytes(b"bad")
