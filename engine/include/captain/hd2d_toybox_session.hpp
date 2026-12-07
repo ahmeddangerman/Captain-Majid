@@ -55,17 +55,30 @@ enum class Hd2dToyboxBackend : std::uint8_t {
     gl33 = 2u
 };
 
+enum class Hd2dToyboxShowcaseScene : std::uint8_t {
+    dribble = 0u,
+    duel_clash = 1u,
+    special_shot = 2u,
+    keeper_save = 3u,
+    goal_celebration = 4u
+};
+
 std::string_view to_string(Hd2dToyboxWeatherMood mood) noexcept;
 std::string_view to_string(Hd2dToyboxTextureTier tier) noexcept;
 std::string_view to_string(Hd2dToyboxCompareMode mode) noexcept;
 std::string_view to_string(Hd2dToyboxBurstKind kind) noexcept;
 std::string_view to_string(Hd2dToyboxBackend backend) noexcept;
+std::string_view to_string(Hd2dToyboxShowcaseScene scene) noexcept;
 
 bool parse_hd2d_toybox_weather_mood(std::string_view name, Hd2dToyboxWeatherMood& out) noexcept;
 bool parse_hd2d_toybox_texture_tier(std::string_view name, Hd2dToyboxTextureTier& out) noexcept;
 bool parse_hd2d_toybox_compare_mode(std::string_view name, Hd2dToyboxCompareMode& out) noexcept;
 bool parse_hd2d_toybox_burst_kind(std::string_view name, Hd2dToyboxBurstKind& out) noexcept;
 bool parse_hd2d_toybox_backend(std::string_view name, Hd2dToyboxBackend& out) noexcept;
+bool parse_hd2d_toybox_showcase_scene(std::string_view name, Hd2dToyboxShowcaseScene& out) noexcept;
+
+inline constexpr std::string_view kHd2dToyboxScenesSchema = "captain.hd2d.toybox_scenes.v1";
+std::string serialize_hd2d_toybox_scenes_json();
 
 // External JSON look-development preset for the Phase 0 Toybox workbench.
 struct Hd2dToyboxLookSpec {
@@ -141,6 +154,7 @@ struct Hd2dToyboxRenderStats {
     bool custom_sprite_active = false;
     bool custom_shader_active = false;
     Hd2dToyboxBackend active_backend = Hd2dToyboxBackend::cpu;
+    Hd2dToyboxShowcaseScene showcase_scene = Hd2dToyboxShowcaseScene::dribble;
     std::uint64_t frame_hash_fnv1a = 0u;
     std::uint32_t lut_size = 0u;
     bool lut_synthesized = false;
@@ -177,6 +191,12 @@ public:
         depth_dirty_ = true;
     }
     Hd2dToyboxCompareMode compare_mode() const noexcept { return compare_mode_; }
+    void set_showcase_scene(Hd2dToyboxShowcaseScene scene) noexcept {
+        showcase_scene_ = scene;
+        depth_dirty_ = true;
+    }
+    bool set_showcase_scene_by_name(std::string_view name, std::string* error_out = nullptr);
+    Hd2dToyboxShowcaseScene showcase_scene() const noexcept { return showcase_scene_; }
     void set_split_ratio(float ratio) noexcept;
     float split_ratio() const noexcept { return split_ratio_; }
 
@@ -279,6 +299,7 @@ private:
     Hd2dToyboxLookSpec look_a_ = make_default_hd2d_toybox_look();
     Hd2dToyboxLookSpec look_b_ = make_preset_hd2d_toybox_look(Hd2dToyboxWeatherMood::golden_sunset);
     Hd2dToyboxCompareMode compare_mode_ = Hd2dToyboxCompareMode::slot_a;
+    Hd2dToyboxShowcaseScene showcase_scene_ = Hd2dToyboxShowcaseScene::dribble;
     float split_ratio_ = 0.5f;
 
     bool has_lut_a_ = false;
@@ -310,13 +331,14 @@ private:
     std::unique_ptr<Hd2dGlPostprocessPass> cpu_pass_{};
 };
 
-// Analytic deterministic normalized [0.0, 1.0] scene depth evaluator for a look preset.
+// Analytic deterministic normalized [0.0, 1.0] scene depth evaluator for a look preset & showcase scene.
 float sample_hd2d_toybox_scene_depth_at_uv(
     const Hd2dToyboxLookSpec& spec,
     float u,
     float v,
     std::uint32_t frame_index = 1u,
-    bool classic_flat = false) noexcept;
+    bool classic_flat = false,
+    Hd2dToyboxShowcaseScene scene = Hd2dToyboxShowcaseScene::dribble) noexcept;
 
 // Writes RGBA8 top-down framebuffer as standard 24-bit uncompressed BMP outside Git.
 bool write_hd2d_toybox_bmp_file(

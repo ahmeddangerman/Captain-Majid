@@ -355,6 +355,7 @@ int main() {
     const std::string sc = run_hd2d_toybox_self_check_json();
     CHECK(sc.find("\"all_checks_passed\":true") != std::string::npos);
     CHECK(sc.find("\"synth_lut_ok\":true") != std::string::npos);
+    CHECK(sc.find("\"scenes_ok\":true") != std::string::npos);
 
     // Phase 1.6 Procedural 3D .cube LUT synthesis into runtime slots + zero-alloc hot grading + safe export.
     {
@@ -411,6 +412,84 @@ int main() {
         CHECK(load_hd2d_cube_lut_file(ext_cube.u8string(), loaded_b, &err));
         CHECK(loaded_b.size == 33u);
         std::filesystem::remove(ext_cube, ec);
+    }
+
+    // Phase 1.7 Multi-Scene Match/Cut-In Showcase Camera Views: parsing, atomic rejection, distinct digests, depth & ZeroAllocScope.
+    {
+        Hd2dToyboxShowcaseScene parsed_sc = Hd2dToyboxShowcaseScene::keeper_save;
+        CHECK(!parse_hd2d_toybox_showcase_scene("unknown_scene", parsed_sc) && parsed_sc == Hd2dToyboxShowcaseScene::keeper_save);
+        CHECK(!parse_hd2d_toybox_showcase_scene("", parsed_sc) && parsed_sc == Hd2dToyboxShowcaseScene::keeper_save);
+        CHECK(parse_hd2d_toybox_showcase_scene("dribble", parsed_sc) && parsed_sc == Hd2dToyboxShowcaseScene::dribble);
+        CHECK(parse_hd2d_toybox_showcase_scene("duel_clash", parsed_sc) && parsed_sc == Hd2dToyboxShowcaseScene::duel_clash);
+        CHECK(parse_hd2d_toybox_showcase_scene("special_shot", parsed_sc) && parsed_sc == Hd2dToyboxShowcaseScene::special_shot);
+        CHECK(parse_hd2d_toybox_showcase_scene("keeper_save", parsed_sc) && parsed_sc == Hd2dToyboxShowcaseScene::keeper_save);
+        CHECK(parse_hd2d_toybox_showcase_scene("goal_celebration", parsed_sc) && parsed_sc == Hd2dToyboxShowcaseScene::goal_celebration);
+
+        const std::string scenes_json = serialize_hd2d_toybox_scenes_json();
+        CHECK(scenes_json.find("captain.hd2d.toybox_scenes.v1") != std::string::npos);
+        for (const char* nm : {"dribble", "duel_clash", "special_shot", "keeper_save", "goal_celebration"}) {
+            CHECK(scenes_json.find(nm) != std::string::npos);
+        }
+
+        renderer->set_look_a(night);
+        renderer->set_lut_a(nullptr);
+        renderer->set_showcase_scene(Hd2dToyboxShowcaseScene::dribble);
+        CHECK(!renderer->set_showcase_scene_by_name("bad_scene", &err) && !err.empty());
+        CHECK(renderer->showcase_scene() == Hd2dToyboxShowcaseScene::dribble);
+        CHECK(renderer->set_showcase_scene_by_name("special_shot", &err) && err.empty());
+        CHECK(renderer->showcase_scene() == Hd2dToyboxShowcaseScene::special_shot);
+
+        const std::array<Hd2dToyboxShowcaseScene, 5> all_scenes = {{
+            Hd2dToyboxShowcaseScene::dribble,
+            Hd2dToyboxShowcaseScene::duel_clash,
+            Hd2dToyboxShowcaseScene::special_shot,
+            Hd2dToyboxShowcaseScene::keeper_save,
+            Hd2dToyboxShowcaseScene::goal_celebration
+        }};
+        for (const auto mode : {
+                 Hd2dToyboxCompareMode::slot_a,
+                 Hd2dToyboxCompareMode::side_by_side,
+                 Hd2dToyboxCompareMode::depth_map}) {
+            renderer->set_compare_mode(mode);
+            std::array<std::uint64_t, 5> mode_hashes{};
+            for (std::size_t si = 0u; si < all_scenes.size(); ++si) {
+                renderer->set_showcase_scene(all_scenes[si]);
+                renderer->step_frame(5u);
+                CHECK(renderer->render_sandbox_frame());
+                const auto st = renderer->last_stats();
+                CHECK(st.showcase_scene == all_scenes[si]);
+                mode_hashes[si] = st.frame_hash_fnv1a;
+                for (std::size_t sj = 0u; sj < si; ++sj) {
+                    CHECK(mode_hashes[si] != mode_hashes[sj]);
+                }
+            }
+        }
+
+        // Scene-aware depth sampling: keeper_save diving keeper at (0.68, 0.44) vs special_shot ball at (0.66, 0.46)
+        renderer->set_compare_mode(Hd2dToyboxCompareMode::slot_a);
+        renderer->set_showcase_scene(Hd2dToyboxShowcaseScene::keeper_save);
+        renderer->step_frame(1u);
+        CHECK(renderer->render_sandbox_frame());
+        const float d_keeper = renderer->sample_scene_depth_at_uv(0.68f, 0.44f);
+        CHECK(std::fabs(d_keeper - 0.54f) < 0.03f);
+
+        renderer->set_showcase_scene(Hd2dToyboxShowcaseScene::special_shot);
+        renderer->step_frame(1u);
+        CHECK(renderer->render_sandbox_frame());
+        const float d_shot_ball = renderer->sample_scene_depth_at_uv(0.66f, 0.46f);
+        CHECK(std::fabs(d_shot_ball - 0.40f) < 0.03f);
+
+        // Zero-alloc loop cycling across all 5 showcase scenes
+        {
+            ZeroAllocScope scene_guard;
+            for (const auto sc_item : all_scenes) {
+                renderer->set_showcase_scene(sc_item);
+                renderer->step_frame(9u);
+                CHECK(renderer->render_sandbox_frame());
+            }
+            CHECK(scene_guard.count() == 0u);
+        }
+        renderer->set_showcase_scene(Hd2dToyboxShowcaseScene::dribble);
     }
 
     // Release earlier renderer before testing explicit backend switching / GL33 parity.
@@ -495,6 +574,48 @@ int main() {
             }
         }
         CHECK(worst_diff <= 2);
+    }
+
+    // CPU vs GL33 parity and ZeroAllocScope across all 5 showcase scenes.
+    {
+        const std::array<Hd2dToyboxShowcaseScene, 5> all_scenes = {{
+            Hd2dToyboxShowcaseScene::dribble,
+            Hd2dToyboxShowcaseScene::duel_clash,
+            Hd2dToyboxShowcaseScene::special_shot,
+            Hd2dToyboxShowcaseScene::keeper_save,
+            Hd2dToyboxShowcaseScene::goal_celebration
+        }};
+        cpu_r->set_compare_mode(Hd2dToyboxCompareMode::slot_a);
+        auto_r->set_compare_mode(Hd2dToyboxCompareMode::slot_a);
+        for (const auto sc_item : all_scenes) {
+            cpu_r->set_showcase_scene(sc_item);
+            auto_r->set_showcase_scene(sc_item);
+            {
+                ZeroAllocScope cpu_sc_guard;
+                cpu_r->step_frame(11u);
+                CHECK(cpu_r->render_sandbox_frame());
+                CHECK(cpu_sc_guard.count() == 0u);
+            }
+            {
+                ZeroAllocScope auto_sc_guard;
+                auto_r->step_frame(11u);
+                CHECK(auto_r->render_sandbox_frame());
+                CHECK(auto_sc_guard.count() == 0u);
+            }
+            const auto* c_px = cpu_r->rgba_data();
+            const auto* a_px = auto_r->rgba_data();
+            const std::size_t nbytes = cpu_r->rgba_size_bytes();
+            int max_d = 0;
+            for (std::size_t i = 0u; i < nbytes; ++i) {
+                const int d = std::abs(static_cast<int>(c_px[i]) - static_cast<int>(a_px[i]));
+                if (d > max_d) {
+                    max_d = d;
+                }
+            }
+            CHECK(max_d <= 2);
+        }
+        cpu_r->set_showcase_scene(Hd2dToyboxShowcaseScene::dribble);
+        auto_r->set_showcase_scene(Hd2dToyboxShowcaseScene::dribble);
     }
 
     // Check explicit gl33 enforcement vs atomic error on hosts without GL33.

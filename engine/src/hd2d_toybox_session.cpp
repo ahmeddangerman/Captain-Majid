@@ -102,7 +102,7 @@ constexpr std::array<std::uint8_t, kSynBallW * kSynBallH> kSynBallRows = {
 
 void synthetic_palette_rgba(
     std::uint8_t idx,
-    bool defender_variant,
+    std::uint8_t kit_variant,
     bool classic_flat,
     std::uint8_t out_rgba[4]) noexcept {
     if (idx == 0u) {
@@ -112,11 +112,13 @@ void synthetic_palette_rgba(
         out_rgba[3] = 0u;
         return;
     }
+    const bool defender_variant = (kit_variant == 1u);
+    const bool keeper_variant = (kit_variant == 2u);
     switch (idx) {
     case 1u: // Hair / cap
-        out_rgba[0] = defender_variant ? 40u : 56u;
-        out_rgba[1] = defender_variant ? 36u : 32u;
-        out_rgba[2] = defender_variant ? 44u : 24u;
+        out_rgba[0] = keeper_variant ? 22u : (defender_variant ? 40u : 56u);
+        out_rgba[1] = keeper_variant ? 48u : (defender_variant ? 36u : 32u);
+        out_rgba[2] = keeper_variant ? 64u : (defender_variant ? 44u : 24u);
         break;
     case 2u: // Skin
         out_rgba[0] = 248u;
@@ -124,19 +126,19 @@ void synthetic_palette_rgba(
         out_rgba[2] = 160u;
         break;
     case 3u: // Jersey / socks
-        out_rgba[0] = defender_variant ? 216u : 32u;
-        out_rgba[1] = defender_variant ? 48u : 124u;
-        out_rgba[2] = defender_variant ? 52u : 236u;
+        out_rgba[0] = keeper_variant ? 240u : (defender_variant ? 216u : 32u);
+        out_rgba[1] = keeper_variant ? 184u : (defender_variant ? 48u : 124u);
+        out_rgba[2] = keeper_variant ? 36u : (defender_variant ? 52u : 236u);
         break;
-    case 4u: // White / trim
-        out_rgba[0] = classic_flat ? 248u : 244u;
-        out_rgba[1] = classic_flat ? 248u : 246u;
-        out_rgba[2] = 252u;
+    case 4u: // White / shorts / trim
+        out_rgba[0] = keeper_variant ? 32u : (classic_flat ? 248u : 244u);
+        out_rgba[1] = keeper_variant ? 44u : (classic_flat ? 248u : 246u);
+        out_rgba[2] = keeper_variant ? 72u : 252u;
         break;
-    default: // Boots / dark trim
-        out_rgba[0] = 24u;
-        out_rgba[1] = 28u;
-        out_rgba[2] = 38u;
+    default: // Boots / gloves / dark trim
+        out_rgba[0] = keeper_variant ? 244u : 24u;
+        out_rgba[1] = keeper_variant ? 248u : 28u;
+        out_rgba[2] = keeper_variant ? 252u : 38u;
         break;
     }
     out_rgba[3] = 255u;
@@ -299,6 +301,8 @@ struct PitchProj {
     std::size_t horizon_y = 0u;
     float eff_zoom = 1.0f;
     float scale_basis = 1.0f;
+    float pan_x = 0.0f;
+    float pitch_zoom = 1.0f;
     bool classic_flat = false;
 
     float ground_depth(float ground_v) const noexcept {
@@ -311,8 +315,9 @@ struct PitchProj {
     }
 
     void project(float world_x, float ground_v, float height_px, int& out_px, int& out_py) const noexcept {
-        const float proj_div = classic_flat ? 1.0f : (0.35f + ground_v * 0.95f) / eff_zoom;
-        const float vx = (world_x - 0.5f) * std::max(0.20f, proj_div) + 0.5f;
+        const float base_div = classic_flat ? 1.0f : (0.35f + ground_v * 0.95f) / eff_zoom;
+        const float proj_div = base_div * pitch_zoom;
+        const float vx = ((world_x + pan_x) - 0.5f) * std::max(0.20f, proj_div) + 0.5f;
         const float ground_span = static_cast<float>(std::max<std::size_t>(1u, h - horizon_y));
         const float base_y = static_cast<float>(horizon_y) + ground_v * ground_span;
         out_px = static_cast<int>(vp_x0) + static_cast<int>(std::lround(vx * static_cast<float>(w)));
@@ -560,15 +565,133 @@ struct CameraMetrics {
     float run_bob = 0.0f;
 };
 
+struct SceneCameraView {
+    float pan_x = 0.0f;
+    float pitch_zoom = 1.0f;
+    float horizon_bias = 0.0f;
+    float shadow_contrast = 1.0f;
+    float flood_boost = 1.0f;
+    float spotlight_u = 0.50f;
+    float spotlight_v = 0.62f;
+    float spotlight_gain = 0.0f;
+};
+
+struct SceneActorSpec {
+    std::size_t slot = 0u;
+    float cx = 0.5f;
+    float foot_y = 0.65f;
+    float height_px = 0.0f;
+    float depth = 0.5f;
+    float scale = 2.5f;
+    std::uint8_t kit_variant = 0u;
+    bool is_ball = false;
+    bool flip_x = false;
+    bool active = true;
+};
+
+struct SceneStage {
+    SceneCameraView cam{};
+    std::array<SceneActorSpec, 4> actors{};
+    bool draw_clash_aura = false;
+    bool draw_ball_trail = false;
+    float trail_dx = -0.10f;
+    float trail_dy = 0.05f;
+    bool draw_goal_net_ripple = false;
+    bool draw_celebration_confetti = false;
+};
+
+SceneCameraView get_scene_camera_view(Hd2dToyboxShowcaseScene scene) noexcept {
+    switch (scene) {
+    case Hd2dToyboxShowcaseScene::dribble:
+        return {0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.50f, 0.66f, 0.0f};
+    case Hd2dToyboxShowcaseScene::duel_clash:
+        return {0.02f, 1.18f, -0.02f, 1.12f, 1.15f, 0.49f, 0.63f, 0.16f};
+    case Hd2dToyboxShowcaseScene::special_shot:
+        return {-0.22f, 1.14f, -0.015f, 1.18f, 1.32f, 0.58f, 0.54f, 0.24f};
+    case Hd2dToyboxShowcaseScene::keeper_save:
+        return {-0.34f, 1.26f, 0.02f, 1.15f, 1.25f, 0.62f, 0.50f, 0.22f};
+    case Hd2dToyboxShowcaseScene::goal_celebration:
+        return {-0.28f, 1.16f, -0.03f, 1.08f, 1.40f, 0.46f, 0.56f, 0.26f};
+    default:
+        return {0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.50f, 0.66f, 0.0f};
+    }
+}
+
+SceneStage build_scene_stage(
+    Hd2dToyboxShowcaseScene scene,
+    float eff_zoom,
+    float anim_phase,
+    float run_bob) noexcept {
+    SceneStage st{};
+    st.cam = get_scene_camera_view(scene);
+    const float wave = std::sin(anim_phase * 2.0f * kPi);
+    const float abs_wave = std::fabs(wave);
+
+    switch (scene) {
+    case Hd2dToyboxShowcaseScene::dribble:
+        st.actors = {{
+            {1u, 0.67f, 0.53f, 0.0f, 0.62f, 2.5f * eff_zoom, 1u, false, true,  true},
+            {0u, 0.46f, 0.69f + run_bob, 0.0f, 0.49f, 3.1f * eff_zoom, 0u, false, false, true},
+            {2u, 0.56f, 0.70f, 0.0f, 0.48f, 2.2f * eff_zoom, 0u, true,  false, true},
+            {0u, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
+        }};
+        break;
+    case Hd2dToyboxShowcaseScene::duel_clash:
+        st.actors = {{
+            {1u, 0.74f, 0.48f, 0.0f, 0.70f, 2.1f * eff_zoom, 1u, false, true,  true},
+            {1u, 0.59f, 0.68f, 0.0f, 0.45f, 3.4f * eff_zoom, 1u, false, true,  true},
+            {0u, 0.39f, 0.71f + run_bob * 0.6f, 0.0f, 0.42f, 3.5f * eff_zoom, 0u, false, false, true},
+            {2u, 0.49f, 0.64f, 6.0f + abs_wave * 2.5f, 0.41f, 2.4f * eff_zoom, 0u, true,  false, true}
+        }};
+        st.draw_clash_aura = true;
+        break;
+    case Hd2dToyboxShowcaseScene::special_shot:
+        st.actors = {{
+            {1u, 0.54f, 0.57f, 0.0f, 0.56f, 2.6f * eff_zoom, 1u, false, true,  true},
+            {0u, 0.30f, 0.71f + run_bob * 0.4f, 0.0f, 0.46f, 3.3f * eff_zoom, 0u, false, false, true},
+            {2u, 0.66f, 0.56f, 18.0f + wave * 3.5f, 0.40f, 2.5f * eff_zoom, 0u, true,  false, true},
+            {0u, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
+        }};
+        st.draw_ball_trail = true;
+        st.trail_dx = -0.14f;
+        st.trail_dy = 0.05f;
+        break;
+    case Hd2dToyboxShowcaseScene::keeper_save:
+        st.actors = {{
+            {1u, 0.68f, 0.58f, 11.0f + abs_wave * 5.0f, 0.54f, 3.1f * eff_zoom, 2u, false, true,  true},
+            {2u, 0.56f, 0.52f, 23.0f, 0.45f, 2.4f * eff_zoom, 0u, true,  false, true},
+            {0u, 0.25f, 0.78f, 0.0f, 0.34f, 3.4f * eff_zoom, 0u, false, false, true},
+            {0u, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
+        }};
+        st.draw_ball_trail = true;
+        st.trail_dx = -0.12f;
+        st.trail_dy = 0.08f;
+        break;
+    case Hd2dToyboxShowcaseScene::goal_celebration:
+        st.actors = {{
+            {1u, 0.59f, 0.54f, 0.0f, 0.64f, 2.4f * eff_zoom, 1u, false, true,  true},
+            {2u, 0.80f, 0.53f, 4.0f + abs_wave * 2.0f, 0.60f, 2.1f * eff_zoom, 0u, true,  false, true},
+            {0u, 0.43f, 0.67f, 12.0f * abs_wave, 0.43f, 3.4f * eff_zoom, 0u, false, false, true},
+            {0u, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
+        }};
+        st.draw_goal_net_ripple = true;
+        st.draw_celebration_confetti = true;
+        break;
+    }
+    return st;
+}
+
 CameraMetrics compute_camera_metrics(
     const Hd2dToyboxLookSpec& spec,
     std::uint32_t frame_index,
-    bool classic_flat) noexcept {
+    bool classic_flat,
+    Hd2dToyboxShowcaseScene scene = Hd2dToyboxShowcaseScene::dribble) noexcept {
+    const SceneCameraView cv = get_scene_camera_view(scene);
     CameraMetrics m{};
     m.tilt_norm = classic_flat ? 0.0f : clampf(spec.tilt_deg / 45.0f, 0.0f, 1.0f);
     m.horizon_frac = classic_flat
         ? 0.28f
-        : clampf(0.18f + m.tilt_norm * 0.16f - (spec.camera_height - 1.25f) * 0.06f, 0.12f, 0.42f);
+        : clampf(0.18f + m.tilt_norm * 0.16f - (spec.camera_height - 1.25f) * 0.06f + cv.horizon_bias, 0.12f, 0.42f);
     const float fov_scale = classic_flat ? 1.0f : (42.0f / clampf(spec.fov_deg, 25.0f, 75.0f));
     m.eff_zoom = classic_flat ? 1.0f : clampf(spec.zoom, 0.5f, 2.0f) * fov_scale;
     m.anim_phase = static_cast<float>(frame_index % 180u) / 180.0f;
@@ -705,6 +828,17 @@ std::string_view to_string(Hd2dToyboxBackend backend) noexcept {
     }
 }
 
+std::string_view to_string(Hd2dToyboxShowcaseScene scene) noexcept {
+    switch (scene) {
+    case Hd2dToyboxShowcaseScene::dribble: return "dribble";
+    case Hd2dToyboxShowcaseScene::duel_clash: return "duel_clash";
+    case Hd2dToyboxShowcaseScene::special_shot: return "special_shot";
+    case Hd2dToyboxShowcaseScene::keeper_save: return "keeper_save";
+    case Hd2dToyboxShowcaseScene::goal_celebration: return "goal_celebration";
+    default: return "dribble";
+    }
+}
+
 bool parse_hd2d_toybox_weather_mood(std::string_view name, Hd2dToyboxWeatherMood& out) noexcept {
     if (name == "clear_day") { out = Hd2dToyboxWeatherMood::clear_day; return true; }
     if (name == "golden_sunset") { out = Hd2dToyboxWeatherMood::golden_sunset; return true; }
@@ -742,6 +876,53 @@ bool parse_hd2d_toybox_backend(std::string_view name, Hd2dToyboxBackend& out) no
     if (name == "cpu") { out = Hd2dToyboxBackend::cpu; return true; }
     if (name == "gl33") { out = Hd2dToyboxBackend::gl33; return true; }
     return false;
+}
+
+bool parse_hd2d_toybox_showcase_scene(std::string_view name, Hd2dToyboxShowcaseScene& out) noexcept {
+    if (name == "dribble") { out = Hd2dToyboxShowcaseScene::dribble; return true; }
+    if (name == "duel_clash") { out = Hd2dToyboxShowcaseScene::duel_clash; return true; }
+    if (name == "special_shot") { out = Hd2dToyboxShowcaseScene::special_shot; return true; }
+    if (name == "keeper_save") { out = Hd2dToyboxShowcaseScene::keeper_save; return true; }
+    if (name == "goal_celebration") { out = Hd2dToyboxShowcaseScene::goal_celebration; return true; }
+    return false;
+}
+
+std::string serialize_hd2d_toybox_scenes_json() {
+    struct SceneMeta {
+        Hd2dToyboxShowcaseScene scene;
+        const char* label;
+        const char* pitch_zone;
+        float recommended_focal;
+    };
+    static constexpr std::array<SceneMeta, 5> kMeta = {{
+        {Hd2dToyboxShowcaseScene::dribble, "Midfield Dribble", "midfield", 0.49f},
+        {Hd2dToyboxShowcaseScene::duel_clash, "Midfield Duel Clash", "center_circle", 0.42f},
+        {Hd2dToyboxShowcaseScene::special_shot, "Special Shot Wind-Up", "penalty_arc", 0.44f},
+        {Hd2dToyboxShowcaseScene::keeper_save, "Keeper Save Dive", "goal_mouth", 0.54f},
+        {Hd2dToyboxShowcaseScene::goal_celebration, "Goal Net Celebration", "corner_net", 0.44f},
+    }};
+    std::string out;
+    out.reserve(640u);
+    out += "{\"schema\":\"";
+    out += kHd2dToyboxScenesSchema;
+    out += "\",\"scenes\":[";
+    for (std::size_t i = 0u; i < kMeta.size(); ++i) {
+        if (i > 0u) {
+            out.push_back(',');
+        }
+        char buf[220]{};
+        std::snprintf(
+            buf,
+            sizeof(buf),
+            "{\"scene\":\"%s\",\"label\":\"%s\",\"pitch_zone\":\"%s\",\"recommended_focal_distance\":%.2f}",
+            std::string(to_string(kMeta[i].scene)).c_str(),
+            kMeta[i].label,
+            kMeta[i].pitch_zone,
+            static_cast<double>(kMeta[i].recommended_focal));
+        out += buf;
+    }
+    out += "]}";
+    return out;
 }
 
 Hd2dToyboxLookSpec make_default_hd2d_toybox_look() {
@@ -1309,6 +1490,21 @@ void Hd2dToyboxRenderer::set_split_ratio(float ratio) noexcept {
     split_ratio_ = clampf(ratio, 0.0f, 1.0f);
 }
 
+bool Hd2dToyboxRenderer::set_showcase_scene_by_name(std::string_view name, std::string* error_out) {
+    Hd2dToyboxShowcaseScene parsed = showcase_scene_;
+    if (!parse_hd2d_toybox_showcase_scene(name, parsed)) {
+        set_err(error_out, "Invalid showcase scene (expected dribble|duel_clash|special_shot|keeper_save|goal_celebration)");
+        last_error_ = (error_out != nullptr) ? *error_out : std::string("Invalid showcase scene");
+        return false;
+    }
+    set_showcase_scene(parsed);
+    last_error_.clear();
+    if (error_out != nullptr) {
+        error_out->clear();
+    }
+    return true;
+}
+
 void Hd2dToyboxRenderer::set_lut_a(const Hd2dCubeLut3D* lut) {
     if (lut != nullptr && lut->is_valid()) {
         lut_a_ = *lut;
@@ -1585,20 +1781,31 @@ void Hd2dToyboxRenderer::render_view_into(
         return;
     }
 
-    const CameraMetrics cam = compute_camera_metrics(spec, frame_counter_, classic_flat);
+    const CameraMetrics cam = compute_camera_metrics(spec, frame_counter_, classic_flat, showcase_scene_);
     const float tilt_norm = cam.tilt_norm;
     const std::size_t horizon_y = static_cast<std::size_t>(std::lround(cam.horizon_frac * static_cast<float>(h)));
     const float eff_zoom = cam.eff_zoom;
     const float horizon_frac = cam.horizon_frac;
     const float anim_phase = cam.anim_phase;
     const float run_bob = cam.run_bob;
+    const SceneStage stage = build_scene_stage(showcase_scene_, eff_zoom, anim_phase, run_bob);
     const float scale_basis = (sub_w < stride_w)
         ? std::min(static_cast<float>(sub_w) / 640.0f, static_cast<float>(h) / 360.0f)
         : (static_cast<float>(h) / 360.0f);
     const float sprite_scale_basis = (sub_w < stride_w)
         ? std::min(static_cast<float>(sub_w) / 480.0f, static_cast<float>(h) / 270.0f)
         : (static_cast<float>(h) / 270.0f);
-    const PitchProj proj{stride_w, sub_x0, sub_w, h, horizon_y, eff_zoom, scale_basis, classic_flat};
+    const PitchProj proj{
+        stride_w,
+        sub_x0,
+        sub_w,
+        h,
+        horizon_y,
+        eff_zoom,
+        scale_basis,
+        stage.cam.pan_x,
+        stage.cam.pitch_zoom,
+        classic_flat};
 
     // 1. Background sky + distant stadium stands + perimeter ad-boards + perspective mowed grass pitch + depth buffer
     for (std::size_t y = 0u; y < h; ++y) {
@@ -1670,8 +1877,9 @@ void Hd2dToyboxRenderer::render_view_into(
                     : clampf(0.16f + ground_v * (0.84f + 0.20f * tilt_norm), 0.12f, 1.0f);
                 depth = proj.ground_depth(ground_v);
 
-                const float proj_div = classic_flat ? 1.0f : (0.35f + ground_v * 0.95f) / eff_zoom;
-                const float world_x = (vx - 0.5f) / std::max(0.20f, proj_div) + 0.5f;
+                const float base_div = classic_flat ? 1.0f : (0.35f + ground_v * 0.95f) / eff_zoom;
+                const float proj_div = base_div * stage.cam.pitch_zoom;
+                const float world_x = (vx - 0.5f) / std::max(0.20f, proj_div) + 0.5f - stage.cam.pan_x;
                 const float world_z = persp_z * 14.0f;
 
                 const int stripe = static_cast<int>(std::floor(world_x * 11.0f)) & 1;
@@ -1762,13 +1970,18 @@ void Hd2dToyboxRenderer::render_view_into(
                     b *= spec.ambient_b;
                 }
 
-                // Additive floodlight cones anchored at top corners.
+                // Additive floodlight cones anchored at top corners + scene focal spotlight.
                 if (spec.floodlight_intensity > 0.01f) {
                     const float d_left = std::hypot(vx - 0.16f, vy - 0.10f);
                     const float d_right = std::hypot(vx - 0.84f, vy - 0.10f);
-                    const float beam = (std::max(0.0f, 1.0f - d_left * 1.5f) +
-                                        std::max(0.0f, 1.0f - d_right * 1.5f)) *
-                                       0.24f * spec.floodlight_intensity;
+                    float beam = (std::max(0.0f, 1.0f - d_left * 1.5f) +
+                                  std::max(0.0f, 1.0f - d_right * 1.5f)) *
+                                 0.24f * spec.floodlight_intensity * stage.cam.flood_boost;
+                    if (stage.cam.spotlight_gain > 0.01f) {
+                        const float d_spot = std::hypot(vx - stage.cam.spotlight_u, vy - stage.cam.spotlight_v);
+                        beam += std::max(0.0f, 1.0f - d_spot * 2.2f) *
+                                stage.cam.spotlight_gain * spec.floodlight_intensity;
+                    }
                     r += beam * 0.96f;
                     g += beam * 0.98f;
                     b += beam * 1.05f;
@@ -1785,37 +1998,86 @@ void Hd2dToyboxRenderer::render_view_into(
     }
 
     // 1b. 2.5D Stadium goalposts + net mesh lines + animated corner flags.
+    const float right_back_x = (stage.draw_goal_net_ripple && !classic_flat)
+        ? (0.942f + 0.010f * std::sin(anim_phase * 6.0f * kPi))
+        : 0.942f;
     draw_stadium_goal(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.110f, 0.058f);
-    draw_stadium_goal(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.890f, 0.942f);
+    draw_stadium_goal(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.890f, right_back_x);
     draw_corner_flag(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.110f, 0.085f, anim_phase, 0, false);
     draw_corner_flag(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.890f, 0.085f, anim_phase, 1, true);
     draw_corner_flag(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.110f, 0.900f, anim_phase, 2, false);
     draw_corner_flag(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.890f, 0.900f, anim_phase, 3, true);
 
-    // Helper for drawing a grounded directional shadow & crisp upright pixel sprite.
-    struct ActorPlacement {
-        std::size_t slot;
-        float cx;
-        float foot_y;
-        float depth;
-        float scale;
-        bool defender;
-        bool is_ball;
-        bool flip_x;
-    };
-    const std::array<ActorPlacement, 3> actors = {{
-        {1u, 0.67f, 0.53f, 0.62f, 2.5f * eff_zoom, true,  false, true},
-        {0u, 0.46f, 0.69f + run_bob, 0.49f, 3.1f * eff_zoom, false, false, false},
-        {2u, 0.56f, 0.70f, 0.48f, 2.2f * eff_zoom, false, true,  false}
-    }};
+    // 1c. Scene-specific energy trails & clash shock rays (HD-2D only, zero heap allocation).
+    if (!classic_flat && stage.draw_clash_aura) {
+        const int cx_px = static_cast<int>(sub_x0) + static_cast<int>(std::lround(0.49f * static_cast<float>(sub_w)));
+        const int cy_px = static_cast<int>(std::lround(0.57f * static_cast<float>(h)));
+        const float pulse = 0.85f + 0.15f * std::sin(anim_phase * 4.0f * kPi);
+        const int ray_len = std::max(8, static_cast<int>(std::lround(26.0f * scale_basis * pulse)));
+        for (int r_idx = 0; r_idx < 8; ++r_idx) {
+            const float ang = static_cast<float>(r_idx) * (kPi * 0.25f) + anim_phase * 0.6f;
+            const int rx = cx_px + static_cast<int>(std::lround(std::cos(ang) * static_cast<float>(ray_len)));
+            const int ry = cy_px + static_cast<int>(std::lround(std::sin(ang) * static_cast<float>(ray_len)));
+            draw_line_depth(
+                target_rgba,
+                depth_buf_,
+                proj,
+                cx_px,
+                cy_px,
+                rx,
+                ry,
+                0.42f,
+                0.42f,
+                252u,
+                220u,
+                118u,
+                0.68f,
+                0);
+        }
+    }
 
+    if (!classic_flat && stage.draw_ball_trail) {
+        for (const SceneActorSpec& act : stage.actors) {
+            if (!act.active || !act.is_ball) {
+                continue;
+            }
+            for (int k = 4; k >= 1; --k) {
+                const float frac = static_cast<float>(k) * 0.25f;
+                const float tx = act.cx + stage.trail_dx * frac;
+                const float ty = act.foot_y + stage.trail_dy * frac;
+                const float th = act.height_px * (1.0f - 0.12f * static_cast<float>(k));
+                const int t_px = static_cast<int>(sub_x0) + static_cast<int>(std::lround(tx * static_cast<float>(sub_w)));
+                const int t_py = static_cast<int>(std::lround(ty * static_cast<float>(h))) -
+                                 static_cast<int>(std::lround(th * scale_basis * eff_zoom)) -
+                                 std::max(3, static_cast<int>(std::lround(4.0f * act.scale * sprite_scale_basis * 0.5f)));
+                const int rad = std::max(2, static_cast<int>(std::lround((6.0f - static_cast<float>(k)) * scale_basis)));
+                const float alpha = 0.58f - static_cast<float>(k) * 0.10f;
+                const float td = clampf(act.depth + static_cast<float>(k) * 0.015f, 0.15f, 0.90f);
+                const std::uint8_t tr = (showcase_scene_ == Hd2dToyboxShowcaseScene::special_shot) ? 252u : 136u;
+                const std::uint8_t tg = (showcase_scene_ == Hd2dToyboxShowcaseScene::special_shot) ? 186u : 224u;
+                const std::uint8_t tb = (showcase_scene_ == Hd2dToyboxShowcaseScene::special_shot) ? 72u : 255u;
+                for (int oy = -rad; oy <= rad; ++oy) {
+                    for (int ox = -rad; ox <= rad; ++ox) {
+                        if (ox * ox + oy * oy <= rad * rad) {
+                            blend_pixel_depth(target_rgba, depth_buf_, proj, t_px + ox, t_py + oy, td, tr, tg, tb, alpha);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Helper for drawing a grounded directional shadow & crisp upright pixel sprite.
     const float az_rad = spec.sun_azimuth_deg * (kPi / 180.0f);
     const float el_rad = spec.sun_elevation_deg * (kPi / 180.0f);
     const float shadow_len = 0.85f / std::max(0.20f, std::tan(el_rad));
     const float sh_dx = std::cos(az_rad) * shadow_len;
     const float sh_dy = std::max(0.22f, std::sin(az_rad) * 0.35f + 0.38f);
 
-    for (const ActorPlacement& act : actors) {
+    for (const SceneActorSpec& act : stage.actors) {
+        if (!act.active) {
+            continue;
+        }
         const CustomSpriteBuffer& custom = custom_sprites_[act.slot];
         const bool has_custom = !custom.rgba.empty() && custom.w > 0u && custom.h > 0u;
         const std::uint32_t spr_w = has_custom ? custom.w : (act.is_ball ? kSynBallW : kSynStrikerW);
@@ -1825,17 +2087,25 @@ void Hd2dToyboxRenderer::render_view_into(
         const float px_scale = std::max(1.0f, act.scale * tier_mult * sprite_scale_basis);
         const int draw_w = std::max(4, static_cast<int>(std::lround(static_cast<float>(spr_w) * px_scale)));
         const int draw_h = std::max(4, static_cast<int>(std::lround(static_cast<float>(spr_h) * px_scale)));
-        const int foot_px = static_cast<int>(std::lround(act.foot_y * static_cast<float>(h)));
+        const int ground_foot_px = static_cast<int>(std::lround(act.foot_y * static_cast<float>(h)));
+        const int lift_px = static_cast<int>(std::lround(act.height_px * scale_basis * eff_zoom));
+        const int foot_px = ground_foot_px - lift_px;
         const int center_px = static_cast<int>(sub_x0) + static_cast<int>(std::lround(act.cx * static_cast<float>(sub_w)));
         const int x0 = center_px - draw_w / 2;
         const int y0 = foot_px - draw_h;
 
-        // Grounded directional shadow silhouette (skipped in classic_flat if disabled).
+        // Grounded directional shadow silhouette (stays on turf even when ball/keeper is airborne).
         if (!classic_flat && spec.shadows_enabled && spec.shadow_opacity > 0.01f) {
             const int sh_h = std::max(3, static_cast<int>(std::lround(static_cast<float>(draw_h) * 0.42f)));
+            const int lift_sh_x = static_cast<int>(std::lround(static_cast<float>(lift_px) * sh_dx * 0.35f));
+            const int lift_sh_y = static_cast<int>(std::lround(static_cast<float>(lift_px) * sh_dy * 0.20f));
+            const float eff_shadow_op = clampf(
+                (spec.shadow_opacity * stage.cam.shadow_contrast) / (1.0f + act.height_px * 0.018f),
+                0.0f,
+                0.95f);
             for (int sy = 0; sy < sh_h; ++sy) {
                 const float t = static_cast<float>(sy) / static_cast<float>(std::max(1, sh_h - 1));
-                const int py = foot_px + static_cast<int>(std::lround(t * static_cast<float>(sh_h) * sh_dy));
+                const int py = ground_foot_px + lift_sh_y + static_cast<int>(std::lround(t * static_cast<float>(sh_h) * sh_dy));
                 if (py < static_cast<int>(horizon_y) || py >= static_cast<int>(h)) {
                     continue;
                 }
@@ -1847,12 +2117,12 @@ void Hd2dToyboxRenderer::render_view_into(
                         : ((sx >= draw_w)
                                ? 1.0f - static_cast<float>(sx - draw_w + 1) / static_cast<float>(std::max(1, soft_pad + 1))
                                : 1.0f);
-                    const int px = x0 + skew_x + sx;
+                    const int px = x0 + lift_sh_x + skew_x + sx;
                     if (px < static_cast<int>(sub_x0) || px >= static_cast<int>(sub_x0 + sub_w)) {
                         continue;
                     }
                     const std::size_t di = static_cast<std::size_t>(py) * stride_w + static_cast<std::size_t>(px);
-                    const float falloff = clampf(edge, 0.0f, 1.0f) * (1.0f - t * 0.45f) * spec.shadow_opacity;
+                    const float falloff = clampf(edge, 0.0f, 1.0f) * (1.0f - t * 0.45f) * eff_shadow_op;
                     const std::size_t pi = di * 4u;
                     target_rgba[pi + 0u] = clamp_u8(static_cast<int>(static_cast<float>(target_rgba[pi + 0u]) * (1.0f - falloff)));
                     target_rgba[pi + 1u] = clamp_u8(static_cast<int>(static_cast<float>(target_rgba[pi + 1u]) * (1.0f - falloff * 0.92f)));
@@ -1892,10 +2162,10 @@ void Hd2dToyboxRenderer::render_view_into(
                     rgba_px[3] = custom.rgba[si + 3u];
                 } else if (act.is_ball) {
                     const std::uint8_t pal = kSynBallRows[static_cast<std::size_t>(src_y) * spr_w + src_x];
-                    synthetic_palette_rgba(pal, false, classic_flat, rgba_px);
+                    synthetic_palette_rgba(pal, 0u, classic_flat, rgba_px);
                 } else {
                     const std::uint8_t pal = kSynStrikerRows[static_cast<std::size_t>(src_y) * spr_w + src_x];
-                    synthetic_palette_rgba(pal, act.defender, classic_flat, rgba_px);
+                    synthetic_palette_rgba(pal, act.kit_variant, classic_flat, rgba_px);
                 }
                 if (rgba_px[3] < 16u) {
                     continue;
@@ -1910,7 +2180,7 @@ void Hd2dToyboxRenderer::render_view_into(
                     gg *= (0.70f + 0.35f * spec.ambient_g);
                     bb *= (0.70f + 0.35f * spec.ambient_b);
                     if ((dx < 2 || dx >= draw_w - 2 || dy < 2) && spec.rim_light_strength > 0.01f) {
-                        const float rim = 0.24f * spec.rim_light_strength;
+                        const float rim = 0.24f * spec.rim_light_strength * stage.cam.flood_boost;
                         rr += rim * (0.85f + std::max(0.0f, spec.warmth) * 0.25f);
                         gg += rim * 0.90f;
                         bb += rim * (0.95f - std::max(0.0f, spec.warmth) * 0.25f);
@@ -1924,6 +2194,23 @@ void Hd2dToyboxRenderer::render_view_into(
                 target_rgba[pi + 1u] = float_to_u8(gg);
                 target_rgba[pi + 2u] = float_to_u8(bb);
                 target_rgba[pi + 3u] = 255u;
+            }
+        }
+    }
+
+    if (!classic_flat && stage.draw_celebration_confetti) {
+        for (int ci = 0; ci < 24; ++ci) {
+            const float fx = 0.14f + 0.72f * (static_cast<float>((ci * 37 + 11) % 100) / 100.0f);
+            const float fy = 0.14f + std::fmod(0.07f * static_cast<float>(ci) + anim_phase * 0.85f, 0.42f);
+            const int cpx = static_cast<int>(sub_x0) + static_cast<int>(std::lround(fx * static_cast<float>(sub_w)));
+            const int cpy = static_cast<int>(std::lround(fy * static_cast<float>(h)));
+            const std::uint8_t cr = (ci % 3 == 0) ? 250u : ((ci % 3 == 1) ? 92u : 252u);
+            const std::uint8_t cg = (ci % 3 == 0) ? 215u : ((ci % 3 == 1) ? 196u : 246u);
+            const std::uint8_t cb = (ci % 3 == 0) ? 72u : ((ci % 3 == 1) ? 255u : 244u);
+            for (int oy = 0; oy <= 1; ++oy) {
+                for (int ox = 0; ox <= 1; ++ox) {
+                    blend_pixel_depth(target_rgba, depth_buf_, proj, cpx + ox, cpy + oy, 0.38f, cr, cg, cb, 0.90f);
+                }
             }
         }
     }
@@ -2128,6 +2415,7 @@ bool Hd2dToyboxRenderer::render_sandbox_frame() noexcept {
     next_stats.width = width_;
     next_stats.height = height_;
     next_stats.active_backend = active_backend_;
+    next_stats.showcase_scene = showcase_scene_;
     for (const Particle& p : particles_) {
         if (p.active) {
             ++next_stats.active_particles;
@@ -2336,7 +2624,7 @@ float Hd2dToyboxRenderer::sample_scene_depth_at_uv(float u, float v) const noexc
     const float vc = clampf(v, 0.0f, 1.0f);
     if (compare_mode_ == Hd2dToyboxCompareMode::side_by_side) {
         if (uc < 0.5f) {
-            return sample_hd2d_toybox_scene_depth_at_uv(look_a_, uc * 2.0f, vc, frame_counter_, true);
+            return sample_hd2d_toybox_scene_depth_at_uv(look_a_, uc * 2.0f, vc, frame_counter_, true, showcase_scene_);
         }
         if (!depth_dirty_ && width_ > 0u && height_ > 0u &&
             depth_buf_.size() >= static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_)) {
@@ -2350,7 +2638,7 @@ float Hd2dToyboxRenderer::sample_scene_depth_at_uv(float u, float v) const noexc
                 static_cast<std::size_t>(std::lround(vc * static_cast<float>(height_ - 1u))));
             return clampf(depth_buf_[py * width_ + px], 0.0f, 1.0f);
         }
-        return sample_hd2d_toybox_scene_depth_at_uv(look_a_, (uc - 0.5f) * 2.0f, vc, frame_counter_, false);
+        return sample_hd2d_toybox_scene_depth_at_uv(look_a_, (uc - 0.5f) * 2.0f, vc, frame_counter_, false, showcase_scene_);
     }
     if (!depth_dirty_ && width_ > 0u && height_ > 0u &&
         depth_buf_.size() >= static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_)) {
@@ -2364,7 +2652,7 @@ float Hd2dToyboxRenderer::sample_scene_depth_at_uv(float u, float v) const noexc
     }
     const Hd2dToyboxLookSpec& active = (compare_mode_ == Hd2dToyboxCompareMode::slot_b) ? look_b_ : look_a_;
     const bool classic_flat = (compare_mode_ == Hd2dToyboxCompareMode::classic_original);
-    return sample_hd2d_toybox_scene_depth_at_uv(active, uc, vc, frame_counter_, classic_flat);
+    return sample_hd2d_toybox_scene_depth_at_uv(active, uc, vc, frame_counter_, classic_flat, showcase_scene_);
 }
 
 float sample_hd2d_toybox_scene_depth_at_uv(
@@ -2372,7 +2660,8 @@ float sample_hd2d_toybox_scene_depth_at_uv(
     float u,
     float v,
     std::uint32_t frame_index,
-    bool classic_flat) noexcept {
+    bool classic_flat,
+    Hd2dToyboxShowcaseScene scene) noexcept {
     const float tilt_deg = clampf(spec.tilt_deg, 0.0f, 45.0f);
     const float fov_deg = clampf(spec.fov_deg, 25.0f, 75.0f);
     const float camera_height = clampf(spec.camera_height, 0.5f, 3.0f);
@@ -2381,10 +2670,11 @@ float sample_hd2d_toybox_scene_depth_at_uv(
 
     const float uc = clampf(u, 0.0f, 1.0f);
     const float vc = clampf(v, 0.0f, 1.0f);
+    const SceneCameraView cv = get_scene_camera_view(scene);
     const float tilt_norm = classic_flat ? 0.0f : clampf(tilt_deg / 45.0f, 0.0f, 1.0f);
     const float horizon_frac = classic_flat
         ? 0.28f
-        : clampf(0.18f + tilt_norm * 0.16f - (camera_height - 1.25f) * 0.06f, 0.12f, 0.42f);
+        : clampf(0.18f + tilt_norm * 0.16f - (camera_height - 1.25f) * 0.06f + cv.horizon_bias, 0.12f, 0.42f);
     const float fov_scale = classic_flat ? 1.0f : (42.0f / clampf(fov_deg, 25.0f, 75.0f));
     const float eff_zoom = classic_flat ? 1.0f : clampf(zoom, 0.5f, 2.0f) * fov_scale;
     const float anim_phase = static_cast<float>(frame_index % 180u) / 180.0f;
@@ -2396,28 +2686,31 @@ float sample_hd2d_toybox_scene_depth_at_uv(
         return focal_distance;
     }
 
-    struct ActorBox {
-        float cx;
-        float foot_y;
-        float depth;
-        float scale;
-        std::uint32_t spr_w;
-        std::uint32_t spr_h;
-    };
-    const std::array<ActorBox, 3> actors = {{
-        {0.56f, 0.70f, 0.48f, 2.2f * eff_zoom, kSynBallW, kSynBallH},
-        {0.46f, 0.69f + run_bob, 0.49f, 3.1f * eff_zoom, kSynStrikerW, kSynStrikerH},
-        {0.67f, 0.53f, 0.62f, 2.5f * eff_zoom, kSynStrikerW, kSynStrikerH}
-    }};
-    for (const ActorBox& act : actors) {
-        const float px_scale = act.scale * (360.0f / 270.0f);
-        const float box_w = (static_cast<float>(act.spr_w) * px_scale) / 640.0f;
-        const float box_h = (static_cast<float>(act.spr_h) * px_scale) / 360.0f;
-        const float x0 = act.cx - box_w * 0.5f;
-        const float y0 = act.foot_y - box_h;
-        if (uc >= x0 && uc <= x0 + box_w && vc >= y0 && vc <= act.foot_y) {
-            return act.depth;
+    const SceneStage stage = build_scene_stage(scene, eff_zoom, anim_phase, run_bob);
+    bool hit_actor = false;
+    float best_actor_depth = 1.0f;
+    for (const SceneActorSpec& act : stage.actors) {
+        if (!act.active) {
+            continue;
         }
+        const std::uint32_t spr_w = act.is_ball ? kSynBallW : kSynStrikerW;
+        const std::uint32_t spr_h = act.is_ball ? kSynBallH : kSynStrikerH;
+        const float px_scale = act.scale * (360.0f / 270.0f);
+        const float box_w = (static_cast<float>(spr_w) * px_scale) / 640.0f;
+        const float box_h = (static_cast<float>(spr_h) * px_scale) / 360.0f;
+        const float lift_v = (act.height_px * eff_zoom) / 360.0f;
+        const float y1 = act.foot_y - lift_v;
+        const float x0 = act.cx - box_w * 0.5f;
+        const float y0 = y1 - box_h;
+        if (uc >= x0 && uc <= x0 + box_w && vc >= y0 && vc <= y1) {
+            if (!hit_actor || act.depth < best_actor_depth) {
+                best_actor_depth = act.depth;
+                hit_actor = true;
+            }
+        }
+    }
+    if (hit_actor) {
+        return best_actor_depth;
     }
 
     if (vc < horizon_frac) {
@@ -2427,8 +2720,9 @@ float sample_hd2d_toybox_scene_depth_at_uv(
         (vc - horizon_frac) / std::max(0.001f, 1.0f - horizon_frac),
         0.0f,
         1.0f);
-    const float proj_div = classic_flat ? 1.0f : (0.35f + ground_v * 0.95f) / eff_zoom;
-    const float world_x = (uc - 0.5f) / std::max(0.20f, proj_div) + 0.5f;
+    const float base_div = classic_flat ? 1.0f : (0.35f + ground_v * 0.95f) / eff_zoom;
+    const float proj_div = base_div * cv.pitch_zoom;
+    const float world_x = (uc - 0.5f) / std::max(0.20f, proj_div) + 0.5f - cv.pan_x;
     if (ground_v < 0.065f && world_x >= 0.04f && world_x <= 0.96f) {
         return 0.89f;
     }
@@ -2554,6 +2848,33 @@ std::string run_hd2d_toybox_self_check_json() {
         st_synth.lut_size == 17u &&
         st_synth.frame_hash_fnv1a != st_a.frame_hash_fnv1a;
 
+    // Phase 1.7 Showcase Scenes distinct digest + atomic rejection check.
+    const std::array<Hd2dToyboxShowcaseScene, 5> all_scenes = {{
+        Hd2dToyboxShowcaseScene::dribble,
+        Hd2dToyboxShowcaseScene::duel_clash,
+        Hd2dToyboxShowcaseScene::special_shot,
+        Hd2dToyboxShowcaseScene::keeper_save,
+        Hd2dToyboxShowcaseScene::goal_celebration
+    }};
+    std::array<std::uint64_t, 5> scene_hashes{};
+    bool scenes_ok = !r->set_showcase_scene_by_name("invalid_scene_name", &err) &&
+                     r->showcase_scene() == Hd2dToyboxShowcaseScene::dribble;
+    std::uint64_t scenes_mix = 0u;
+    for (std::size_t si = 0u; si < all_scenes.size(); ++si) {
+        r->set_showcase_scene(all_scenes[si]);
+        r->set_compare_mode(Hd2dToyboxCompareMode::slot_a);
+        const bool ok_s = r->render_sandbox_frame();
+        render_ok = render_ok && ok_s;
+        scene_hashes[si] = r->last_stats().frame_hash_fnv1a;
+        scenes_mix ^= scene_hashes[si] * (1315423911ULL + si * 2654435761ULL);
+        for (std::size_t sj = 0u; sj < si; ++sj) {
+            if (scene_hashes[si] == scene_hashes[sj]) {
+                scenes_ok = false;
+            }
+        }
+    }
+    r->set_showcase_scene(Hd2dToyboxShowcaseScene::dribble);
+
     const bool distinct_ok =
         st_a.lut_applied && st_a.shadows_drawn && st_a.dof_applied &&
         st_a.active_particles > 0u &&
@@ -2563,13 +2884,15 @@ std::string run_hd2d_toybox_self_check_json() {
         st_sbs.frame_hash_fnv1a != st_a.frame_hash_fnv1a &&
         st_sbs.frame_hash_fnv1a != st_orig.frame_hash_fnv1a &&
         st_sbs.frame_hash_fnv1a != st_split.frame_hash_fnv1a &&
-        synth_ok;
+        synth_ok &&
+        scenes_ok;
 
     const std::uint64_t digest =
         st_a.frame_hash_fnv1a ^
         (st_orig.frame_hash_fnv1a * 1315423911ULL) ^
         st_split.frame_hash_fnv1a ^
-        (st_sbs.frame_hash_fnv1a * 2654435761ULL);
+        (st_sbs.frame_hash_fnv1a * 2654435761ULL) ^
+        scenes_mix;
     static constexpr char kHex[] = "0123456789abcdef";
     std::string hex = "0x";
     for (int b = 15; b >= 0; --b) {
@@ -2577,7 +2900,7 @@ std::string run_hd2d_toybox_self_check_json() {
     }
     const bool all_ok = json_ok && reject_ok && render_ok && distinct_ok;
     std::string out;
-    out.reserve(320u);
+    out.reserve(384u);
     out += "{\"schema\":\"captain.hd2d.toybox_self_check.v1\",\"all_checks_passed\":";
     out += (all_ok ? "true" : "false");
     out += ",\"json_ok\":";
@@ -2590,6 +2913,8 @@ std::string run_hd2d_toybox_self_check_json() {
     out += (distinct_ok ? "true" : "false");
     out += ",\"synth_lut_ok\":";
     out += (synth_ok ? "true" : "false");
+    out += ",\"scenes_ok\":";
+    out += (scenes_ok ? "true" : "false");
     out += ",\"digest\":\"";
     out += hex;
     out += "\"}";

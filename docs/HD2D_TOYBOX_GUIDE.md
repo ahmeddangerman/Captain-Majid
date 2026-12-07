@@ -23,11 +23,11 @@ The **HD-2D Look-Dev Toybox** (`tools/hd2d_lookdev_toybox.py` + `captain-hd2d-to
   .\build\rebirth-editor-python\Scripts\python.exe -B tools\hd2d_lookdev_toybox.py --build-dir build\task013-msvc-final --headless-smoke
   ```
 - **Native CLI (`captain-hd2d-toybox.exe`):**
-  Supports `--self-check`, `--print-default-json`, and `--render-bmp OUT.bmp` with `--look`, `--look-b`, `--lut`, `--custom-glsl`, `--compare`, `--split-ratio`, `--backend`, `--pick-focus-uv U V`, `--trigger-burst`, `--pixel-grid`, `--frame`, `--width`, `--height`, and `--sprite-rgba`.
+  Supports `--self-check`, `--print-default-json`, `--print-synth-presets`, `--print-scenes`, and `--render-bmp OUT.bmp` with `--look`, `--look-b`, `--lut`, `--synth-lut-preset` / `--synth-lut-size` / `--synth-lut-lift|gamma|gain|contrast|saturation|warmth|rolloff` / `--synth-lut-apply` / `--export-cube`, `--custom-glsl`, `--compare`, `--scene`, `--split-ratio`, `--backend`, `--pick-focus-uv U V`, `--trigger-burst`, `--pixel-grid`, `--frame`, `--width`, `--height`, and `--sprite-rgba`.
 
 ---
 
-## 2. Viewport, Shortcuts & Controls (Phase 0–1.4)
+## 2. Viewport, Shortcuts & Controls (Phases 0–1.7)
 
 - **View Modes & Shortcuts:**
   - `1`: `slot_a` (Look A)
@@ -35,8 +35,16 @@ The **HD-2D Look-Dev Toybox** (`tools/hd2d_lookdev_toybox.py` + `captain-hd2d-to
   - `3`: `classic_original` (unprocessed 2D Classic baseline)
   - `4`: `split_wipe` (interactive split between **CLASSIC** and **HD-2D**)
   - `5`: `depth_map` (Phase 1.3 Optical DoF depth-zone heatmap)
+  - `6`: `side_by_side` (Phase 1.5 **Classic | HD-2D** side-by-side comparison viewport with centered half-pitch framing and 2px divider)
   - `Space`: Play / Pause frame animation (`Animate`)
   - `Ctrl+Z` / `Ctrl+Y`: **Undo / Redo** (32-step look history stack)
+- **5 Match / Cut-In Showcase Camera Scenes (Phase 1.7):**
+  - Use the **`Scene:`** selector in the top toolbar, quick hotkeys **`F1`–`F5`**, or CLI `--scene <name>` (`--print-scenes` lists all metadata as JSON) to inspect how DoF, floodlights, directional shadows, `.cube` LUTs, `side_by_side`, and `depth_map` respond across 5 authentic match situations:
+    - `F1` — **`dribble`** (*Midfield Dribble*): Broadcast midfield camera with striker, trailing ball, and closing defender.
+    - `F2` — **`duel_clash`** (*Midfield Duel Clash*): Tight low-angle 1v1 confrontation with radial clash energy rays and a deep sweeper silhouette for DoF contrast.
+    - `F3` — **`special_shot`** (*Special Shot Wind-Up*): Penalty-arc shot framing with elevated blazing ball + multi-node energy trail toward the right goal.
+    - `F4` — **`keeper_save`** (*Keeper Save Dive*): Goal-mouth framing with diving gold-kit goalkeeper, high incoming shot ball + turf shadow separation, and near-foreground striker silhouette.
+    - `F5` — **`goal_celebration`** (*Goal Net Celebration*): Rippling goal net, leaping striker celebration, and stadium floodlight confetti sweep.
 - **Viewport Mouse Controls:**
   - **Split-Wipe Drag:** Left-drag directly across the preview viewport (or move `Split Wipe`) when in `split_wipe` mode. Double-click the viewport to reset `Zoom` (`Fit`) and `Split Wipe` (`50%`).
   - **Camera Drag:** Right-drag (or `Alt + Left-drag`) adjusts camera `Tilt (deg)` and `Height` (`Shift` locks height-only).
@@ -51,6 +59,9 @@ The **HD-2D Look-Dev Toybox** (`tools/hd2d_lookdev_toybox.py` + `captain-hd2d-to
 - **Optical DoF Depth-Map Heatmap & Focus Picker (Phase 1.3):**
   - Switch to **`depth_map`** (`5`) to inspect focus bands (`NEAR: AMBER`, `FOCUS: EMERALD`, `FAR: BLUE`, plus active `F=...` readout and picked-UV crosshair).
   - Use **`Shift + Left-click`** or **`Pick Focus on Click`** in the UI, or query exact normalized depth on CLI with `--compare depth_map --pick-focus-uv 0.5 0.6`.
+- **Procedural 3D `.cube` LUT Studio (Phase 1.6):**
+  - In the **`3D LUT Synth`** deck panel, pick a starter preset (**`classic_neutral`**, **`stadium_golden_hour`**, **`championship_night`**, **`cool_drizzle`**, **`retro_crt_warm`**) and cube resolution (**`17x17x17`** or **`33x33x33`**), then sculpt **Lift R/G/B**, **Gamma R/G/B**, **Gain R/G/B**, **LUT Contrast**, **LUT Saturation**, **LUT Warmth**, and **Highlight Rolloff**.
+  - Click **`Apply to Live Toybox`** to synthesize and apply the 3D LUT immediately to the active look slot, or **`Export .cube Outside Repo`** to write a standard DaVinci Resolve `.cube` file strictly outside Git (or via CLI `--synth-lut-preset ... --export-cube OUT.cube`).
 - **Scopes, Snapshots, Camera, Shadows, Moods & Sprites:**
   - Toggle **`Scopes`** for real-time **`RGB Parade`** and **`Luma Hist`** (`Avg`, `Shad`, `Hi` clipping readouts).
   - Use **`Look Snapshot Shelf`** (`Save Snap 1..4`, **`Recall -> Look A / Look B`**) and **`Copy A -> B`**.
@@ -85,12 +96,14 @@ The **HD-2D Look-Dev Toybox** (`tools/hd2d_lookdev_toybox.py` + `captain-hd2d-to
   - افتح **`Open HD-2D Look-Dev Toybox.cmd`** من الحزمة المحمولة (يبحث تلقائياً عن بيئة Python تحتوي على `PySide6`، وإذا لم تتوفر يطبع رسالة إرشادية ويشغّل الفحص الذاتي `captain-hd2d-toybox.exe --self-check`).
   - من داخل **`Open Creator Studio.cmd`**، اضغط **`Open HD-2D Look-Dev Toybox...`** لفتح الأداة بالإعداد الحالي، ثم استخدم **`Import Toybox Look...`** لاستعادة ملف `.json` المعدّل إلى Creator Studio.
   - للتشغيل المباشر من الطرفية: `tools/hd2d_lookdev_toybox.py --build-dir <مسار البناء>` (مع خيار `--headless-smoke` للفحص بدون واجهة).
-- **المعاينة والاختصارات والواجهة الخلفية GPU:**
-  - **أوضاع العرض (`1`–`5`):** `1` (`slot_a`)، `2` (`slot_b`)، `3` (`classic_original`)، `4` (`split_wipe` بالسحب بالزر الأيسر والنقر المزدوج لإعادة الضبط)، و`5` (`depth_map`).
+- **المعاينة والاختصارات والمشاهد والواجهة الخلفية GPU:**
+  - **أوضاع العرض (`1`–`6`):** `1` (`slot_a`)، `2` (`slot_b`)، `3` (`classic_original`)، `4` (`split_wipe` بالسحب بالزر الأيسر والنقر المزدوج لإعادة الضبط)، `5` (`depth_map`)، و`6` (`side_by_side` المرحلة 1.5 لمقارنة **CLASSIC | HD-2D** جنباً إلى جنب).
+  - **مشاهد العرض الخمسة (`F1`–`F5`، المرحلة 1.7):** اختر من قائمة **`Scene:`** أو اضغط `F1` (`dribble`)، `F2` (`duel_clash`)، `F3` (`special_shot`)، `F4` (`keeper_save`)، أو `F5` (`goal_celebration`) (أو عبر سطر الأوامر `--scene <name>` و`--print-scenes`) لمعاينة عمق الميدان والأضواء الكاشفة والظلال وجداول LUT عبر مواقف المباراة المختلفة.
   - **التحكم والاختصارات:** السحب بالزر الأيمن (أو `Alt + Left-drag`) لتعديل الميلان والارتفاع (`Shift` للارتفاع فقط)، وعجلة الفأرة لضبط `Focal Distance` (`Shift` خشن / `Ctrl` دقيق)، و`Space` للتشغيل/الإيقاف، و**`Ctrl+Z` / `Ctrl+Y`** للتراجع والإعادة (32 خطوة).
   - **المرحلة 1.1 (`OpenGL 3.3`):** اختر **`Backend`** (`auto` / `gpu gl33` / `cpu`) أو مرّر `--backend auto|gl33|cpu` لتظهر حالة التشغيل **`GPU: OpenGL 3.3`** أو **`CPU Reference`**.
   - **المرحلة 1.2 (مظلّلات GLSL `.frag`):** استخدم **`Export Starter .frag...`** و**`Load Custom .frag...`** (أو `--custom-glsl`) مع **`Auto Hot-Reload`** لتحديث الصور و`.cube` و`.frag` تلقائياً.
   - **المرحلة 1.3 (خريطة العمق والتحديد بالنقر):** استخدم وضع **`depth_map`** (`5`) مع **`Shift+Click`** أو خيار **`Pick Focus on Click`** (أو `--compare depth_map --pick-focus-uv 0.5 0.6` عبر سطر الأوامر) لضبط `Focal Distance` بدقة.
+  - **المرحلة 1.6 (مُولِّد جداول `.cube` ثلاثية الأبعاد):** من قسم **`3D LUT Synth`** اختر أحد الإعدادات الجاهزة الخمسة (`classic_neutral`..`retro_crt_warm`) والحجم (`17x17x17` أو `33x33x33`) وعدّل **Lift / Gamma / Gain / Contrast / Saturation / Warmth / Highlight Rolloff** ثم اضغط **`Apply to Live Toybox`** أو **`Export .cube Outside Repo`** (خارج مستودع Git).
 - **التصدير بدقة 1080p/HD ومؤشر قياس الأداء (المرحلة 1.4):**
   1. اختر الدقة من **`Export Res:`** (`640x360` أو `1280x720 (HD)` أو `1920x1080 (Full HD)`).
   2. اضغط **`Export Still (BMP/PNG)...`** لتصدير لقطة ثابتة (BMP يعمل بدون اعتماديات إضافية، وPNG عبر `QImage` أو `Pillow`)، أو **`Export 4-Mood Sheet...`** لورقة مقارنة 2x2 للأجواء الأربعة.

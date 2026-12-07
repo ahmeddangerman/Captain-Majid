@@ -142,8 +142,9 @@ std::string hex_u64(std::uint64_t v) {
 
 void print_usage() {
     std::cout
-        << "captain-hd2d-toybox [--self-check | --print-default-json | --print-synth-presets |\n"
+        << "captain-hd2d-toybox [--self-check | --print-default-json | --print-synth-presets | --print-scenes |\n"
         << "  --render-bmp OUT.bmp [--look A.json] [--look-b B.json] [--lut FILE.cube]\n"
+        << "  [--scene dribble|duel_clash|special_shot|keeper_save|goal_celebration]\n"
         << "  [--synth-lut-preset classic_neutral|stadium_golden_hour|championship_night|cool_drizzle|retro_crt_warm]\n"
         << "  [--synth-lut-size 17|33] [--synth-lut-title TITLE] [--synth-lut-apply]\n"
         << "  [--synth-lut-lift R G B] [--synth-lut-gamma R G B] [--synth-lut-gain R G B]\n"
@@ -166,6 +167,7 @@ int main(int argc, char** argv) {
         bool self_check = false;
         bool print_default_json = false;
         bool print_synth_presets = false;
+        bool print_scenes = false;
         bool print_synth_lut_json = false;
         bool force_pixel_grid = false;
         bool pick_focus = false;
@@ -201,6 +203,7 @@ int main(int argc, char** argv) {
         float synth_rolloff = 0.0f;
 
         captain::Hd2dToyboxCompareMode compare_mode = captain::Hd2dToyboxCompareMode::slot_a;
+        captain::Hd2dToyboxShowcaseScene showcase_scene = captain::Hd2dToyboxShowcaseScene::dribble;
         captain::Hd2dToyboxBackend backend = captain::Hd2dToyboxBackend::auto_detect;
         float split_ratio = 0.5f;
         std::uint32_t frame_num = 1u;
@@ -223,6 +226,8 @@ int main(int argc, char** argv) {
                 print_default_json = true;
             } else if (opt == "--print-synth-presets") {
                 print_synth_presets = true;
+            } else if (opt == "--print-scenes") {
+                print_scenes = true;
             } else if (opt == "--print-synth-lut-json") {
                 print_synth_lut_json = true;
                 synth_requested = true;
@@ -327,6 +332,11 @@ int main(int argc, char** argv) {
                     std::cerr << "Invalid --compare value\n";
                     return 2;
                 }
+            } else if (opt == "--scene" && i < argc) {
+                if (!captain::parse_hd2d_toybox_showcase_scene(argv[i++], showcase_scene)) {
+                    std::cerr << "Invalid --scene value (expected dribble|duel_clash|special_shot|keeper_save|goal_celebration)\n";
+                    return 2;
+                }
             } else if (opt == "--backend" && i < argc) {
                 if (!captain::parse_hd2d_toybox_backend(argv[i++], backend)) {
                     std::cerr << "Invalid --backend value (expected auto|cpu|gl33)\n";
@@ -398,6 +408,10 @@ int main(int argc, char** argv) {
                     captain::make_preset_cube_lut_synth_params(p, synth_size));
             }
             std::cout << "]}\n";
+            return 0;
+        }
+        if (print_scenes) {
+            std::cout << captain::serialize_hd2d_toybox_scenes_json() << '\n';
             return 0;
         }
 
@@ -484,6 +498,7 @@ int main(int argc, char** argv) {
         renderer->set_look_a(look_a);
         renderer->set_look_b(look_b);
         renderer->set_compare_mode(compare_mode);
+        renderer->set_showcase_scene(showcase_scene);
         renderer->set_split_ratio(split_ratio);
 
         if (synth_requested) {
@@ -582,6 +597,7 @@ int main(int argc, char** argv) {
                 << ",\"width\":" << st.width
                 << ",\"height\":" << st.height
                 << ",\"compare_mode\":\"" << captain::to_string(compare_mode) << "\""
+                << ",\"showcase_scene\":\"" << captain::to_string(st.showcase_scene) << "\""
                 << ",\"requested_backend\":\"" << captain::to_string(renderer->requested_backend()) << "\""
                 << ",\"active_backend\":\"" << captain::to_string(st.active_backend) << "\""
                 << ",\"frame_hash\":" << st.frame_hash_fnv1a << "}\n";
@@ -600,6 +616,7 @@ int main(int argc, char** argv) {
             << ",\"custom_shader_active\":" << (st.custom_shader_active ? "true" : "false")
             << ",\"requested_backend\":\"" << captain::to_string(renderer->requested_backend()) << "\""
             << ",\"active_backend\":\"" << captain::to_string(st.active_backend) << "\""
+            << ",\"showcase_scene\":\"" << captain::to_string(st.showcase_scene) << "\""
             << ",\"frame_hash\":" << st.frame_hash_fnv1a;
         if (st.lut_synthesized) {
             std::cout << ",\"synth_preset\":\"" << captain::to_string(synth_params.preset) << "\"";

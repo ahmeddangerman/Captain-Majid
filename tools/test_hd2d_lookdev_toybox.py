@@ -2107,6 +2107,164 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
             win.close()
             app.processEvents()
 
+    def test_phase17_showcase_scenes_fallback_no_pil_and_cli(self) -> None:
+        self.assertEqual(
+            toybox.SHOWCASE_SCENES,
+            ("dribble", "duel_clash", "special_shot", "keeper_save", "goal_celebration"),
+        )
+        with self.assertRaises(ValueError):
+            toybox.normalize_showcase_scene("unknown_scene")
+
+        look_a = toybox.make_default_look()
+        look_b = toybox.make_default_look()
+        look_b.update(toybox.MOOD_STARTERS["night_floodlight"])
+
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_p17_fb_") as tmp:
+            troot = Path(tmp)
+            with mock.patch.dict(sys.modules, {"PIL": None, "PIL.Image": None}):
+                fb_hashes: list[bytes] = []
+                for sc in toybox.SHOWCASE_SCENES:
+                    bmp_p = troot / f"fb_{sc}.bmp"
+                    st = toybox.render_toybox_bmp(
+                        None,
+                        look_a,
+                        look_b,
+                        compare_mode="slot_a",
+                        showcase_scene=sc,
+                        width=240,
+                        height=135,
+                        out_bmp=bmp_p,
+                    )
+                    self.assertTrue(st["ok"])
+                    self.assertEqual(st["showcase_scene"], sc)
+                    fb_hashes.append(bmp_p.read_bytes())
+                self.assertEqual(len(set(fb_hashes)), 5, "Fallback BMPs must differ across all 5 showcase scenes")
+
+                d_keeper = toybox.pick_focus_depth_at_uv(
+                    None, look_a, u=0.68, v=0.44, showcase_scene="keeper_save"
+                )
+                d_shot = toybox.pick_focus_depth_at_uv(
+                    None, look_a, u=0.66, v=0.46, showcase_scene="special_shot"
+                )
+                self.assertEqual(d_keeper["showcase_scene"], "keeper_save")
+                self.assertAlmostEqual(float(d_keeper["depth"]), 0.54, delta=0.03)
+                self.assertAlmostEqual(float(d_shot["depth"]), 0.40, delta=0.03)
+
+        exe = toybox.find_toybox_binary()
+        if exe is None:
+            return
+
+        scenes_proc = subprocess.run(
+            [str(exe), "--print-scenes"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=20,
+            check=True,
+        )
+        scenes_doc = json.loads(scenes_proc.stdout.strip())
+        self.assertEqual(scenes_doc.get("schema"), "captain.hd2d.toybox_scenes.v1")
+        self.assertEqual([s["scene"] for s in scenes_doc["scenes"]], list(toybox.SHOWCASE_SCENES))
+
+        bad_scene_cli = subprocess.run(
+            [str(exe), "--scene", "bad_scene"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=20,
+        )
+        self.assertNotEqual(bad_scene_cli.returncode, 0)
+
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_p17_cli_") as tmp:
+            troot = Path(tmp)
+            for mode in ("slot_a", "side_by_side", "depth_map"):
+                hashes: list[int] = []
+                for sc in toybox.SHOWCASE_SCENES:
+                    bmp_p = troot / f"{mode}_{sc}.bmp"
+                    st = toybox.render_toybox_bmp(
+                        exe,
+                        look_a,
+                        look_b,
+                        compare_mode=mode,
+                        showcase_scene=sc,
+                        width=240,
+                        height=135,
+                        out_bmp=bmp_p,
+                    )
+                    self.assertTrue(st["ok"])
+                    self.assertEqual(st["showcase_scene"], sc)
+                    self.assertEqual(bmp_p.read_bytes()[:2], b"BM")
+                    hashes.append(int(st["frame_hash"]))
+                self.assertEqual(len(set(hashes)), 5, f"Expected 5 distinct scene hashes for {mode}: {hashes}")
+
+            seq_dir = troot / "seq_shot"
+            seq_res = toybox.export_toybox_sequence_outside_repo(
+                seq_dir,
+                look_a,
+                look_b,
+                toybox_exe=exe,
+                showcase_scene="special_shot",
+                frame_count=2,
+                width=240,
+                height=135,
+                repo_root=REPO_ROOT,
+            )
+            self.assertTrue(seq_res["ok"])
+            self.assertEqual(seq_res["showcase_scene"], "special_shot")
+            manifest = json.loads((seq_dir / "sequence_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest.get("showcase_scene"), "special_shot")
+
+    def test_pyside6_phase17_showcase_scenes_combo_and_hotkeys_ui(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PySide6.QtCore import Qt  # type: ignore[import-not-found]
+            from PySide6.QtTest import QTest  # type: ignore[import-not-found]
+            from PySide6.QtWidgets import QApplication  # type: ignore[import-not-found]
+        except Exception:
+            self.skipTest("PySide6 not installed in active interpreter")
+
+        app = QApplication.instance() or QApplication([])
+        with mock.patch.dict(sys.modules, {"PIL": None, "PIL.Image": None}):
+            win = toybox.launch_toybox_ui()
+            try:
+                combo_scenes = [win.scene_combo.itemText(i) for i in range(win.scene_combo.count())]
+                self.assertEqual(combo_scenes, list(toybox.SHOWCASE_SCENES))
+                self.assertIn("F1-F5: Scene", win.status_label.text())
+
+                # Atomic rejection of invalid scene keeps current scene intact
+                with self.assertRaises(ValueError):
+                    win.set_showcase_scene("not_a_scene")
+                self.assertEqual(win.showcase_scene, "dribble")
+
+                # Switch via combo box
+                win.scene_combo.setCurrentText("special_shot")
+                app.processEvents()
+                self.assertEqual(win.showcase_scene, "special_shot")
+                self.assertTrue(win.last_render_stats.get("ok"))
+                self.assertEqual(win.last_render_stats.get("showcase_scene"), "special_shot")
+
+                # Quick hotkeys F1..F5 cycle all 5 showcase scenes cleanly
+                win.preview_label.setFocus()
+                hotkey_pairs = (
+                    (Qt.Key.Key_F2, "duel_clash"),
+                    (Qt.Key.Key_F3, "special_shot"),
+                    (Qt.Key.Key_F4, "keeper_save"),
+                    (Qt.Key.Key_F5, "goal_celebration"),
+                    (Qt.Key.Key_F1, "dribble"),
+                )
+                for qkey, expected_scene in hotkey_pairs:
+                    QTest.keyClick(win, qkey)
+                    app.processEvents()
+                    self.assertEqual(win.showcase_scene, expected_scene)
+                    self.assertEqual(win.scene_combo.currentText(), expected_scene)
+                    self.assertEqual(win.last_render_stats.get("showcase_scene"), expected_scene)
+                    self.assertIsNotNone(win.last_scope_metrics)
+            finally:
+                win.close()
+                app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

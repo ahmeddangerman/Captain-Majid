@@ -53,6 +53,27 @@ COMPARE_MODES: tuple[str, ...] = (
     "depth_map",
     "side_by_side",
 )
+SHOWCASE_SCENES: tuple[str, ...] = (
+    "dribble",
+    "duel_clash",
+    "special_shot",
+    "keeper_save",
+    "goal_celebration",
+)
+SHOWCASE_SCENE_LABELS: dict[str, str] = {
+    "dribble": "Midfield Dribble",
+    "duel_clash": "Midfield Duel Clash",
+    "special_shot": "Special Shot Wind-Up",
+    "keeper_save": "Keeper Save Dive",
+    "goal_celebration": "Goal Net Celebration",
+}
+
+
+def normalize_showcase_scene(scene: str) -> str:
+    norm = str(scene or "").strip().lower()
+    if norm not in SHOWCASE_SCENES:
+        raise ValueError(f"Invalid showcase_scene {scene!r}; expected one of {SHOWCASE_SCENES}")
+    return norm
 EXPORT_RESOLUTIONS: dict[str, tuple[int, int]] = {
     "640x360": (640, 360),
     "1280x720 (HD)": (1280, 720),
@@ -1048,8 +1069,10 @@ def _write_rgb24_bmp(
     look: dict[str, Any] | None = None,
     *,
     compare_mode: str = "slot_a",
+    showcase_scene: str = "dribble",
 ) -> None:
     """Write an uncompressed 24-bit BMP placeholder frame using stdlib only."""
+    scene_arg = normalize_showcase_scene(showcase_scene)
     w = max(1, int(width))
     h = max(1, int(height))
     row_stride = (w * 3 + 3) & ~3
@@ -1069,6 +1092,14 @@ def _write_rgb24_bmp(
     buf = bytearray(pixel_size)
     sky_start_from_bottom = h - (h // 3)
     cx = w // 2
+    scene_line_shift = {
+        "dribble": 0,
+        "duel_clash": int(round(w * 0.02)),
+        "special_shot": -int(round(w * 0.16)),
+        "keeper_save": -int(round(w * 0.24)),
+        "goal_celebration": -int(round(w * 0.20)),
+    }[scene_arg]
+    scene_cx = max(2, min(w - 3, cx + scene_line_shift))
     if compare_mode == "depth_map":
         focal = _clamp_float(float((look or {}).get("focal_distance", 0.52)), 0.0, 1.0)
         near_fall = max(0.02, _clamp_float(float((look or {}).get("near_falloff", 0.22)), 0.02, 1.0))
@@ -1077,7 +1108,7 @@ def _write_rgb24_bmp(
         for row_idx in range(h):
             row_off = row_idx * row_stride
             v = float(h - 1 - row_idx) / float(max(1, h - 1))
-            d = sample_scene_depth_fallback_at_uv(look or {}, 0.5, v)
+            d = sample_scene_depth_fallback_at_uv(look or {}, 0.5, v, showcase_scene=scene_arg)
             dist = d - focal
             abs_dist = abs(dist)
             if abs_dist <= deadzone:
@@ -1090,7 +1121,7 @@ def _write_rgb24_bmp(
                 heat = (242, _clamp_u8((0.82 - 0.50 * t) * 240.0), 28)  # BGR cyan-blue
             for x in range(w):
                 px = row_off + x * 3
-                if abs(x - cx) <= 1 and v >= 0.28:
+                if abs(x - scene_cx) <= 1 and v >= 0.28:
                     buf[px] = min(255, heat[0] + 45)
                     buf[px + 1] = min(255, heat[1] + 45)
                     buf[px + 2] = min(255, heat[2] + 45)
@@ -1103,8 +1134,8 @@ def _write_rgb24_bmp(
         classic_turf_bgr = (41, 163, 20)
         classic_line_bgr = (240, 240, 240)
         half_w = w // 2
-        left_cx = max(0, half_w // 2)
-        right_cx = half_w + max(0, (w - half_w) // 2)
+        left_cx = max(0, min(half_w - 1, half_w // 2 + scene_line_shift // 2))
+        right_cx = max(half_w, min(w - 1, half_w + (w - half_w) // 2 + scene_line_shift // 2))
         div_bgr = (238, 232, 228)
         for row_idx in range(h):
             row_off = row_idx * row_stride
@@ -1129,7 +1160,7 @@ def _write_rgb24_bmp(
                 buf[px + 1] = bgr[1]
                 buf[px + 2] = bgr[2]
     else:
-        # Bottom-up BGR rows: pitch green, top-third sky blue, white center line, optional rain streaks.
+        # Bottom-up BGR rows: pitch green, top-third sky blue, scene-shifted pitch line, optional rain streaks.
         for row_idx in range(h):
             row_off = row_idx * row_stride
             is_sky = row_idx >= sky_start_from_bottom
@@ -1138,13 +1169,55 @@ def _write_rgb24_bmp(
                 px = row_off + x * 3
                 if rain_density > 0.15 and ((x * 7 + row_idx * 3) % 29 == 0) and (row_idx % 5 < 3):
                     bgr = rain_bgr
-                elif not is_sky and abs(x - cx) <= 1:
+                elif not is_sky and abs(x - scene_cx) <= 1:
                     bgr = line_bgr
                 else:
                     bgr = base_bgr
                 buf[px] = bgr[0]
                 buf[px + 1] = bgr[1]
                 buf[px + 2] = bgr[2]
+
+        # Distinct deterministic scene marker silhouette in fallback mode so all 5 scenes render uniquely.
+        scene_markers: dict[str, tuple[tuple[float, float, float, float, tuple[int, int, int]], ...]] = {
+            "dribble": (
+                (0.46, 0.56, 0.04, 0.13, (236, 124, 32)),
+                (0.56, 0.65, 0.03, 0.05, (245, 245, 245)),
+                (0.67, 0.43, 0.03, 0.10, (52, 48, 216)),
+            ),
+            "duel_clash": (
+                (0.39, 0.57, 0.05, 0.14, (236, 124, 32)),
+                (0.59, 0.54, 0.05, 0.14, (52, 48, 216)),
+                (0.49, 0.56, 0.04, 0.06, (118, 220, 252)),
+            ),
+            "special_shot": (
+                (0.30, 0.57, 0.04, 0.14, (236, 124, 32)),
+                (0.54, 0.46, 0.03, 0.11, (52, 48, 216)),
+                (0.66, 0.44, 0.05, 0.07, (72, 186, 252)),
+            ),
+            "keeper_save": (
+                (0.68, 0.43, 0.05, 0.13, (36, 184, 240)),
+                (0.56, 0.39, 0.03, 0.05, (255, 224, 136)),
+                (0.25, 0.63, 0.05, 0.15, (236, 124, 32)),
+            ),
+            "goal_celebration": (
+                (0.43, 0.50, 0.05, 0.14, (236, 124, 32)),
+                (0.80, 0.46, 0.03, 0.05, (245, 245, 245)),
+                (0.59, 0.43, 0.03, 0.11, (52, 48, 216)),
+            ),
+        }
+        for mx, my_top, mw, mh, mbgr in scene_markers[scene_arg]:
+            x0 = max(0, int(round((mx - mw * 0.5) * w)))
+            x1 = min(w, max(x0 + 2, int(round((mx + mw * 0.5) * w))))
+            # top-down y -> bottom-up row_idx = h - 1 - y
+            y_top_px = max(0, int(round(my_top * h)))
+            y_bot_px = min(h, max(y_top_px + 2, int(round((my_top + mh) * h))))
+            for y_td in range(y_top_px, y_bot_px):
+                row_off = (h - 1 - y_td) * row_stride
+                for x in range(x0, x1):
+                    px = row_off + x * 3
+                    buf[px] = mbgr[0]
+                    buf[px + 1] = mbgr[1]
+                    buf[px + 2] = mbgr[2]
 
     file_header = struct.pack("<2sIHHI", b"BM", file_size, 0, 0, 54)
     info_header = struct.pack("<IIIHHIIIIII", 40, w, h, 1, 24, 0, pixel_size, 2835, 2835, 0, 0)
@@ -1402,10 +1475,12 @@ def export_mood_contact_sheet_outside_repo(
     gap: int = 6,
     frame_num: int = 1,
     backend: str = "auto",
+    showcase_scene: str = "dribble",
     also_png: bool = True,
     repo_root: Path = REPO_ROOT,
 ) -> dict[str, Any]:
     """Render all 4 weather moods of the active look and compose a 2x2 BMP (and optional PNG) outside Git repo."""
+    scene_arg = normalize_showcase_scene(showcase_scene)
     target = check_safe_sandbox_output_path(out_path, repo_root=repo_root)
     tw = max(64, min(1920, int(tile_width)))
     th = max(36, min(1080, int(tile_height)))
@@ -1440,6 +1515,7 @@ def export_mood_contact_sheet_outside_repo(
                 variant,
                 variant,
                 compare_mode="slot_a",
+                showcase_scene=scene_arg,
                 frame_num=frame_num,
                 width=tw,
                 height=th,
@@ -1500,6 +1576,7 @@ def export_mood_contact_sheet_outside_repo(
         "height": sheet_h,
         "tile_width": tw,
         "tile_height": th,
+        "showcase_scene": scene_arg,
         "moods": list(MOOD_CONTACT_SHEET_ORDER),
         "variants": variants_meta,
     }
@@ -1515,9 +1592,11 @@ def export_resolve_look_bundle_outside_repo(
     lut_size: int = 17,
     frame_num: int = 1,
     backend: str = "auto",
+    showcase_scene: str = "dribble",
     repo_root: Path = REPO_ROOT,
 ) -> dict[str, Any]:
     """Export a self-contained DaVinci Resolve grading bundle strictly outside the Git repository."""
+    scene_arg = normalize_showcase_scene(showcase_scene)
     target_dir = check_safe_sandbox_output_path(bundle_dir, repo_root=repo_root)
     sw = max(160, min(1920, int(still_width)))
     sh = max(90, min(1080, int(still_height)))
@@ -1542,6 +1621,7 @@ def export_resolve_look_bundle_outside_repo(
         merged_look,
         merged_look,
         compare_mode="slot_a",
+        showcase_scene=scene_arg,
         frame_num=frame_num,
         width=sw,
         height=sh,
@@ -1598,6 +1678,7 @@ def export_resolve_look_bundle_outside_repo(
         },
         "still_width": sw,
         "still_height": sh,
+        "showcase_scene": scene_arg,
         "still_stats": still_stats,
     }
 
@@ -1634,6 +1715,7 @@ def export_rendered_still_outside_repo(
     *,
     toybox_exe: Path | None = None,
     compare_mode: str = "slot_a",
+    showcase_scene: str = "dribble",
     split_ratio: float = 0.5,
     frame_num: int = 1,
     width: int = 1920,
@@ -1646,6 +1728,7 @@ def export_rendered_still_outside_repo(
     repo_root: Path = REPO_ROOT,
 ) -> dict[str, Any]:
     """Render a BMP or PNG still frame at the requested resolution strictly outside Git."""
+    scene_arg = normalize_showcase_scene(showcase_scene)
     target = check_safe_sandbox_output_path(out_path, repo_root=repo_root)
     ext = target.suffix.lower()
     if ext not in (".bmp", ".png"):
@@ -1673,6 +1756,7 @@ def export_rendered_still_outside_repo(
                 merged_a,
                 merged_b,
                 compare_mode=compare_mode,
+                showcase_scene=scene_arg,
                 split_ratio=split_ratio,
                 frame_num=frame_num,
                 width=sw,
@@ -1696,6 +1780,7 @@ def export_rendered_still_outside_repo(
                 merged_a,
                 merged_b,
                 compare_mode=compare_mode,
+                showcase_scene=scene_arg,
                 split_ratio=split_ratio,
                 frame_num=frame_num,
                 width=sw,
@@ -1719,6 +1804,7 @@ def export_rendered_still_outside_repo(
         "width": sw,
         "height": sh,
         "compare_mode": compare_mode,
+        "showcase_scene": scene_arg,
         "frame_num": int(frame_num),
         "requested_backend": str(stats.get("requested_backend") or normalize_toybox_backend(backend)),
         "active_backend": str(stats.get("active_backend") or "cpu"),
@@ -1737,6 +1823,7 @@ def export_toybox_sequence_outside_repo(
     *,
     toybox_exe: Path | None = None,
     compare_mode: str = "slot_a",
+    showcase_scene: str = "dribble",
     split_ratio: float = 0.5,
     start_frame: int = 1,
     frame_count: int = 24,
@@ -1748,6 +1835,7 @@ def export_toybox_sequence_outside_repo(
     repo_root: Path = REPO_ROOT,
 ) -> dict[str, Any]:
     """Render a deterministic BMP image sequence + DaVinci Resolve manifest strictly outside Git."""
+    scene_arg = normalize_showcase_scene(showcase_scene)
     target_dir = check_safe_sandbox_output_path(out_dir, repo_root=repo_root)
     count = max(1, min(60, int(frame_count)))
     f_start = max(1, int(start_frame))
@@ -1780,6 +1868,7 @@ def export_toybox_sequence_outside_repo(
             merged_a,
             merged_b,
             compare_mode=compare_mode,
+            showcase_scene=scene_arg,
             split_ratio=split_ratio,
             frame_num=f_num,
             width=sw,
@@ -1813,6 +1902,7 @@ def export_toybox_sequence_outside_repo(
         "width": sw,
         "height": sh,
         "compare_mode": compare_mode,
+        "showcase_scene": scene_arg,
         "split_ratio": round(float(split_ratio), 4),
         "look_name": str(merged_a.get("look_name") or "sandbox_look"),
         "weather_mood": str(merged_a.get("weather_mood") or "clear_day"),
@@ -1834,6 +1924,7 @@ def export_toybox_sequence_outside_repo(
         "width": sw,
         "height": sh,
         "fps": fps_val,
+        "showcase_scene": scene_arg,
         "frames": [str(p) for p in written_frames],
         "manifest": manifest,
     }
@@ -2199,6 +2290,7 @@ def render_toybox_bmp(
     look_b: dict[str, Any],
     *,
     compare_mode: str = "slot_a",
+    showcase_scene: str = "dribble",
     split_ratio: float = 0.5,
     frame_num: int = 1,
     width: int = 640,
@@ -2211,6 +2303,7 @@ def render_toybox_bmp(
     out_bmp: Path,
 ) -> dict[str, Any]:
     backend_arg = normalize_toybox_backend(backend)
+    scene_arg = normalize_showcase_scene(showcase_scene)
     with tempfile.TemporaryDirectory(prefix="captain_toybox_run_") as tmp:
         tdir = Path(tmp)
         path_a = tdir / "look_a.json"
@@ -2229,6 +2322,8 @@ def render_toybox_bmp(
                 str(path_b),
                 "--compare",
                 compare_mode,
+                "--scene",
+                scene_arg,
                 "--split-ratio",
                 f"{split_ratio:.4f}",
                 "--backend",
@@ -2285,7 +2380,14 @@ def render_toybox_bmp(
 
         # Pure-Python stdlib fallback frame when running offline without compiled binary.
         t0 = time.perf_counter()
-        _write_rgb24_bmp(out_bmp, int(width), int(height), look=look_a, compare_mode=compare_mode)
+        _write_rgb24_bmp(
+            out_bmp,
+            int(width),
+            int(height),
+            look=look_a,
+            compare_mode=compare_mode,
+            showcase_scene=scene_arg,
+        )
         render_ms = round(max(0.0, (time.perf_counter() - t0) * 1000.0), 3)
         return {
             "ok": True,
@@ -2294,6 +2396,7 @@ def render_toybox_bmp(
             "fallback": True,
             "requested_backend": backend_arg,
             "active_backend": "cpu",
+            "showcase_scene": scene_arg,
             "render_ms": render_ms,
         }
 
@@ -2304,6 +2407,7 @@ def benchmark_toybox_backends(
     look_b: dict[str, Any] | None = None,
     *,
     compare_mode: str = "slot_a",
+    showcase_scene: str = "dribble",
     split_ratio: float = 0.5,
     frame_num: int = 1,
     width: int = 1280,
@@ -2315,6 +2419,7 @@ def benchmark_toybox_backends(
     sprite_folder: str = "",
 ) -> dict[str, Any]:
     """Deterministically benchmark cpu vs gl33 frame render latency at the requested resolution."""
+    scene_arg = normalize_showcase_scene(showcase_scene)
     iters = max(1, min(20, int(iterations)))
     sw = max(64, min(1920, int(width)))
     sh = max(36, min(1080, int(height)))
@@ -2346,6 +2451,7 @@ def benchmark_toybox_backends(
                 merged_a,
                 merged_b,
                 compare_mode=compare_mode,
+                showcase_scene=scene_arg,
                 split_ratio=split_ratio,
                 frame_num=frame_num,
                 width=sw,
@@ -2369,6 +2475,7 @@ def benchmark_toybox_backends(
                     merged_a,
                     merged_b,
                     compare_mode=compare_mode,
+                    showcase_scene=scene_arg,
                     split_ratio=split_ratio,
                     frame_num=frame_num,
                     width=sw,
@@ -2417,6 +2524,7 @@ def benchmark_toybox_backends(
         "height": sh,
         "iterations": iters,
         "compare_mode": compare_mode,
+        "showcase_scene": scene_arg,
         "frame_num": int(frame_num),
         "cpu_available": True,
         "cpu_active_backend": str(cpu_stats_last.get("active_backend") or "cpu"),
@@ -2447,8 +2555,10 @@ def sample_scene_depth_fallback_at_uv(
     *,
     frame_num: int = 1,
     classic_flat: bool = False,
+    showcase_scene: str = "dribble",
 ) -> float:
     """Pure-Python deterministic normalized [0.0, 1.0] depth fallback matching C++ scene geometry."""
+    scene_arg = normalize_showcase_scene(showcase_scene)
     uc = _clamp_float(u, 0.0, 1.0)
     vc = _clamp_float(v, 0.0, 1.0)
     tilt_deg = _clamp_float(float(look.get("tilt_deg", 24.0)), 0.0, 45.0)
@@ -2456,40 +2566,84 @@ def sample_scene_depth_fallback_at_uv(
     cam_h = _clamp_float(float(look.get("camera_height", 1.25)), 0.5, 3.0)
     zoom = _clamp_float(float(look.get("zoom", 1.0)), 0.5, 2.0)
 
+    scene_cam = {
+        "dribble": (0.0, 1.0, 0.0),
+        "duel_clash": (0.02, 1.18, -0.02),
+        "special_shot": (-0.22, 1.14, -0.015),
+        "keeper_save": (-0.34, 1.26, 0.02),
+        "goal_celebration": (-0.28, 1.16, -0.03),
+    }[scene_arg]
+    pan_x, pitch_zoom, horizon_bias = scene_cam
+
     tilt_norm = 0.0 if classic_flat else _clamp_float(tilt_deg / 45.0, 0.0, 1.0)
     horizon_frac = (
         0.28
         if classic_flat
-        else _clamp_float(0.18 + tilt_norm * 0.16 - (cam_h - 1.25) * 0.06, 0.12, 0.42)
+        else _clamp_float(0.18 + tilt_norm * 0.16 - (cam_h - 1.25) * 0.06 + horizon_bias, 0.12, 0.42)
     )
     eff_zoom = 1.0 if classic_flat else zoom * (42.0 / fov_deg)
     anim_phase = float(max(0, int(frame_num)) % 180) / 180.0
-    run_bob = math.sin(anim_phase * 2.0 * math.pi) * 0.008
+    wave = math.sin(anim_phase * 2.0 * math.pi)
+    abs_wave = abs(wave)
+    run_bob = wave * 0.008
 
     if not classic_flat and bool(look.get("show_cutin_overlay", False)):
         if (1.0 / 36.0) <= uc <= (1.0 / 36.0 + 0.25) and (1.0 / 24.0) <= vc <= (1.0 / 24.0 + 0.20):
             return _clamp_float(float(look.get("focal_distance", 0.52)), 0.0, 1.0)
 
-    actors = (
-        (0.56, 0.70, 0.48, 2.2 * eff_zoom, 8, 8),
-        (0.46, 0.69 + run_bob, 0.49, 3.1 * eff_zoom, 12, 16),
-        (0.67, 0.53, 0.62, 2.5 * eff_zoom, 12, 16),
-    )
-    for cx, foot_y, depth, scale, spr_w, spr_h in actors:
+    if scene_arg == "dribble":
+        actors = (
+            (0.56, 0.70, 0.0, 0.48, 2.2 * eff_zoom, 8, 8),
+            (0.46, 0.69 + run_bob, 0.0, 0.49, 3.1 * eff_zoom, 12, 16),
+            (0.67, 0.53, 0.0, 0.62, 2.5 * eff_zoom, 12, 16),
+        )
+    elif scene_arg == "duel_clash":
+        actors = (
+            (0.49, 0.64, 6.0 + abs_wave * 2.5, 0.41, 2.4 * eff_zoom, 8, 8),
+            (0.39, 0.71 + run_bob * 0.6, 0.0, 0.42, 3.5 * eff_zoom, 12, 16),
+            (0.59, 0.68, 0.0, 0.45, 3.4 * eff_zoom, 12, 16),
+            (0.74, 0.48, 0.0, 0.70, 2.1 * eff_zoom, 12, 16),
+        )
+    elif scene_arg == "special_shot":
+        actors = (
+            (0.66, 0.56, 18.0 + wave * 3.5, 0.40, 2.5 * eff_zoom, 8, 8),
+            (0.30, 0.71 + run_bob * 0.4, 0.0, 0.46, 3.3 * eff_zoom, 12, 16),
+            (0.54, 0.57, 0.0, 0.56, 2.6 * eff_zoom, 12, 16),
+        )
+    elif scene_arg == "keeper_save":
+        actors = (
+            (0.25, 0.78, 0.0, 0.34, 3.4 * eff_zoom, 12, 16),
+            (0.56, 0.52, 23.0, 0.45, 2.4 * eff_zoom, 8, 8),
+            (0.68, 0.58, 11.0 + abs_wave * 5.0, 0.54, 3.1 * eff_zoom, 12, 16),
+        )
+    else:  # goal_celebration
+        actors = (
+            (0.43, 0.67, 12.0 * abs_wave, 0.43, 3.4 * eff_zoom, 12, 16),
+            (0.80, 0.53, 4.0 + abs_wave * 2.0, 0.60, 2.1 * eff_zoom, 8, 8),
+            (0.59, 0.54, 0.0, 0.64, 2.4 * eff_zoom, 12, 16),
+        )
+
+    best_actor_depth: float | None = None
+    for cx, foot_y, height_px, depth, scale, spr_w, spr_h in actors:
         px_scale = scale * (360.0 / 270.0)
         box_w = (spr_w * px_scale) / 640.0
         box_h = (spr_h * px_scale) / 360.0
+        y1 = foot_y - (height_px * eff_zoom) / 360.0
         x0 = cx - box_w * 0.5
-        y0 = foot_y - box_h
-        if x0 <= uc <= x0 + box_w and y0 <= vc <= foot_y:
-            return depth
+        y0 = y1 - box_h
+        if x0 <= uc <= x0 + box_w and y0 <= vc <= y1:
+            if best_actor_depth is None or depth < best_actor_depth:
+                best_actor_depth = depth
+    if best_actor_depth is not None:
+        return best_actor_depth
 
     if vc < horizon_frac:
         return 0.92
 
     ground_v = _clamp_float((vc - horizon_frac) / max(0.001, 1.0 - horizon_frac), 0.0, 1.0)
-    proj_div = 1.0 if classic_flat else (0.35 + ground_v * 0.95) / eff_zoom
-    world_x = (uc - 0.5) / max(0.20, proj_div) + 0.5
+    base_div = 1.0 if classic_flat else (0.35 + ground_v * 0.95) / eff_zoom
+    proj_div = base_div * pitch_zoom
+    world_x = (uc - 0.5) / max(0.20, proj_div) + 0.5 - pan_x
     if ground_v < 0.065 and 0.04 <= world_x <= 0.96:
         return 0.89
     return _clamp_float(1.0 - ground_v * 0.78, 0.15, 0.90)
@@ -2503,6 +2657,7 @@ def pick_focus_depth_at_uv(
     u: float,
     v: float,
     compare_mode: str = "slot_a",
+    showcase_scene: str = "dribble",
     frame_num: int = 1,
     width: int = 640,
     height: int = 360,
@@ -2513,6 +2668,7 @@ def pick_focus_depth_at_uv(
     uc = _clamp_float(u, 0.0, 1.0)
     vc = _clamp_float(v, 0.0, 1.0)
     backend_arg = normalize_toybox_backend(backend)
+    scene_arg = normalize_showcase_scene(showcase_scene)
     merged_a = make_default_look()
     merged_a.update(look_a)
     merged_b = make_default_look()
@@ -2536,6 +2692,8 @@ def pick_focus_depth_at_uv(
                 str(path_b),
                 "--compare",
                 compare_mode,
+                "--scene",
+                scene_arg,
                 "--backend",
                 backend_arg,
                 "--frame",
@@ -2579,6 +2737,7 @@ def pick_focus_depth_at_uv(
             vc,
             frame_num=frame_num,
             classic_flat=(uc < 0.5),
+            showcase_scene=scene_arg,
         )
     else:
         depth = sample_scene_depth_fallback_at_uv(
@@ -2587,6 +2746,7 @@ def pick_focus_depth_at_uv(
             vc,
             frame_num=frame_num,
             classic_flat=(compare_mode == "classic_original"),
+            showcase_scene=scene_arg,
         )
     return {
         "ok": True,
@@ -2597,6 +2757,7 @@ def pick_focus_depth_at_uv(
         "width": int(width),
         "height": int(height),
         "compare_mode": compare_mode,
+        "showcase_scene": scene_arg,
         "fallback": True,
         "requested_backend": backend_arg,
         "active_backend": "cpu",
@@ -3392,7 +3553,7 @@ def launch_toybox_ui(
             seed_look_a: dict[str, Any] | None = None,
         ) -> None:
             super().__init__(parent)
-            self.setWindowTitle("Captain Tsubasa II — HD-2D Look-Dev Toybox (Phase 1.6)")
+            self.setWindowTitle("Captain Tsubasa II — HD-2D Look-Dev Toybox (Phase 1.7)")
             self.resize(1380, 900)
             self.toybox_exe = find_toybox_binary(bdir)
             self.look_a = make_default_look()
@@ -3403,6 +3564,7 @@ def launch_toybox_ui(
             self.look_b = make_default_look()
             self.look_b.update(MOOD_STARTERS["golden_sunset"])
             self.compare_mode = "split_wipe"
+            self.showcase_scene = "dribble"
             self.split_ratio = 0.50
             self.zoom_mode = "Fit"
             self.backend_mode = "auto"
@@ -3442,6 +3604,19 @@ def launch_toybox_ui(
             self.compare_combo.addItems(list(COMPARE_MODES))
             self.compare_combo.currentTextChanged.connect(self._on_compare_changed)
 
+            self.scene_combo = QComboBox()
+            for idx, sc_name in enumerate(SHOWCASE_SCENES):
+                self.scene_combo.addItem(sc_name, sc_name)
+                self.scene_combo.setItemData(
+                    idx,
+                    f"F{idx + 1}: {SHOWCASE_SCENE_LABELS.get(sc_name, sc_name)}",
+                    Qt.ItemDataRole.ToolTipRole,
+                )
+            self.scene_combo.setToolTip(
+                "Showcase Match Camera Scene (F1: dribble, F2: duel_clash, F3: special_shot, F4: keeper_save, F5: goal_celebration)"
+            )
+            self.scene_combo.currentTextChanged.connect(self._on_scene_changed)
+
             self.split_slider = QSlider(Qt.Orientation.Horizontal)
             self.split_slider.setRange(0, 100)
             self.split_slider.setValue(50)
@@ -3478,6 +3653,8 @@ def launch_toybox_ui(
 
             compare_bar.addWidget(QLabel("View:"))
             compare_bar.addWidget(self.compare_combo)
+            compare_bar.addWidget(QLabel("Scene:"))
+            compare_bar.addWidget(self.scene_combo)
             compare_bar.addWidget(QLabel("Split Wipe:"))
             compare_bar.addWidget(self.split_slider, 1)
             compare_bar.addWidget(QLabel("Zoom:"))
@@ -3566,7 +3743,7 @@ def launch_toybox_ui(
             status_bar = QHBoxLayout()
             self.status_label = QLabel(
                 f"Backend: {self.toybox_exe.name if self.toybox_exe else 'Python fallback'} | "
-                "Space: Play | 1-6: View | Shift+Click: Pick Focus | Ctrl+Z/Y: Undo/Redo"
+                "Space: Play | 1-6: View | F1-F5: Scene | Shift+Click: Pick Focus | Ctrl+Z/Y: Undo/Redo"
             )
             self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             self.status_label.setMinimumWidth(140)
@@ -3902,6 +4079,13 @@ def launch_toybox_ui(
             self.side_by_side_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
             self.side_by_side_shortcut.activated.connect(lambda: self.set_compare_mode("side_by_side"))
 
+            self.scene_shortcuts: dict[str, QShortcut] = {}
+            for sc_idx, sc_name in enumerate(SHOWCASE_SCENES):
+                sc_key = QShortcut(QKeySequence(f"F{sc_idx + 1}"), self)
+                sc_key.setContext(Qt.ShortcutContext.WindowShortcut)
+                sc_key.activated.connect(lambda s=sc_name: self.set_showcase_scene(s))
+                self.scene_shortcuts[sc_name] = sc_key
+
             self._anim_timer = QTimer(self)
             self._anim_timer.setInterval(80)
             self._anim_timer.timeout.connect(self._on_anim_tick)
@@ -3996,6 +4180,24 @@ def launch_toybox_ui(
             else:
                 self._on_compare_changed(mode)
 
+        def set_showcase_scene(self, scene: str) -> dict[str, Any]:
+            norm = normalize_showcase_scene(scene)
+            self.showcase_scene = norm
+            if self.scene_combo.currentText() != norm:
+                self.scene_combo.blockSignals(True)
+                self.scene_combo.setCurrentText(norm)
+                self.scene_combo.blockSignals(False)
+            stats = self.refresh_preview()
+            if stats.get("ok"):
+                self.status_label.setText(
+                    f"Scene: {norm} ({SHOWCASE_SCENE_LABELS.get(norm, norm)})"
+                )
+            return stats
+
+        def _on_scene_changed(self, scene: str) -> None:
+            if scene in SHOWCASE_SCENES:
+                self.set_showcase_scene(scene)
+
         def set_pick_focus_mode(self, enabled: bool) -> None:
             self.pick_focus_mode = bool(enabled)
             if self.pick_focus_chk.isChecked() != self.pick_focus_mode:
@@ -4028,6 +4230,7 @@ def launch_toybox_ui(
                 u=uc,
                 v=vc,
                 compare_mode=self.compare_mode,
+                showcase_scene=self.showcase_scene,
                 frame_num=self.frame_num,
                 width=640,
                 height=360,
@@ -4060,6 +4263,18 @@ def launch_toybox_ui(
                     return
                 if key == Qt.Key.Key_Y:
                     self.redo_look()
+                    event.accept()
+                    return
+            if not (mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)):
+                scene_key_map = {
+                    Qt.Key.Key_F1: SHOWCASE_SCENES[0],
+                    Qt.Key.Key_F2: SHOWCASE_SCENES[1],
+                    Qt.Key.Key_F3: SHOWCASE_SCENES[2],
+                    Qt.Key.Key_F4: SHOWCASE_SCENES[3],
+                    Qt.Key.Key_F5: SHOWCASE_SCENES[4],
+                }
+                if key in scene_key_map:
+                    self.set_showcase_scene(scene_key_map[key])
                     event.accept()
                     return
             focused = QApplication.focusWidget()
@@ -4198,8 +4413,8 @@ def launch_toybox_ui(
         def _set_idle_backend_status(self, stats: dict[str, Any] | None = None) -> None:
             label = format_active_backend_label(stats if stats is not None else self.last_render_stats)
             self.status_label.setText(
-                f"Backend: {label} | "
-                "Space: Play | 1-6: View | Shift+Click: Pick Focus | Ctrl+Z/Y: Undo/Redo"
+                f"Backend: {label} | Scene: {self.showcase_scene} | "
+                "Space: Play | 1-6: View | F1-F5: Scene | Shift+Click: Pick Focus | Ctrl+Z/Y: Undo/Redo"
             )
 
         def _update_timing_hud(self, stats: dict[str, Any] | None = None) -> None:
@@ -4718,6 +4933,7 @@ def launch_toybox_ui(
                 tile_height=tile_height,
                 frame_num=self.frame_num,
                 backend=self.backend_mode,
+                showcase_scene=self.showcase_scene,
                 also_png=also_png,
             )
             msg = f"Exported 4-Mood Contact Sheet: {res['bmp_path']}"
@@ -4786,6 +5002,7 @@ def launch_toybox_ui(
                 self.look_b,
                 toybox_exe=self.toybox_exe,
                 compare_mode=self.compare_mode,
+                showcase_scene=self.showcase_scene,
                 split_ratio=self.split_ratio,
                 frame_num=f_num,
                 width=sw,
@@ -4829,6 +5046,7 @@ def launch_toybox_ui(
                 self.look_a,
                 self.look_b,
                 compare_mode=self.compare_mode,
+                showcase_scene=self.showcase_scene,
                 split_ratio=self.split_ratio,
                 frame_num=self.frame_num,
                 width=sw,
@@ -4863,6 +5081,7 @@ def launch_toybox_ui(
                 lut_size=lut_size,
                 frame_num=self.frame_num,
                 backend=self.backend_mode,
+                showcase_scene=self.showcase_scene,
             )
             self.status_label.setText(f"Exported DaVinci Resolve Bundle ({sw}x{sh}): {res['bundle_dir']}")
             return res
@@ -5004,6 +5223,7 @@ def launch_toybox_ui(
                 self.look_b,
                 toybox_exe=self.toybox_exe,
                 compare_mode=self.compare_mode,
+                showcase_scene=self.showcase_scene,
                 split_ratio=self.split_ratio,
                 start_frame=f_start,
                 frame_count=count,
@@ -5099,6 +5319,7 @@ def launch_toybox_ui(
                     self.look_a,
                     self.look_b,
                     compare_mode=self.compare_mode,
+                    showcase_scene=self.showcase_scene,
                     split_ratio=self.split_ratio,
                     frame_num=self.frame_num,
                     width=640,
@@ -5142,6 +5363,7 @@ def launch_toybox_ui(
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=None)
+    parser.add_argument("--scene", type=str, default="dribble", choices=SHOWCASE_SCENES)
     parser.add_argument("--headless-smoke", action="store_true")
     args = parser.parse_args(argv)
 
@@ -5152,6 +5374,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     app = QApplication.instance() or QApplication(sys.argv[:1])
     win = launch_toybox_ui(build_dir=args.build_dir)
+    if args.scene and args.scene != "dribble":
+        win.set_showcase_scene(args.scene)
     if args.headless_smoke:
         stats = win.refresh_preview()
         win.close()

@@ -336,6 +336,59 @@ class PortableReleaseE2ETests(unittest.TestCase):
             self.assertEqual(sc_proc.returncode, 0, f"Packaged toybox --self-check failed:\n{sc_proc.stdout}\n{sc_proc.stderr}")
             sc_json = json.loads(sc_proc.stdout.strip().splitlines()[-1])
             self.assertTrue(sc_json.get("all_checks_passed"), f"Packaged toybox self-check failed: {sc_json}")
+            self.assertTrue(sc_json.get("scenes_ok"), f"Packaged toybox scenes self-check failed: {sc_json}")
+
+            synth_list_proc = subprocess.run(
+                [str(staged_toybox), "--print-synth-presets"],
+                cwd=str(self.packaged_dir),
+                env=iso_env,
+                startupinfo=_win32_hidden_startupinfo(),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=20,
+            )
+            self.assertEqual(
+                synth_list_proc.returncode,
+                0,
+                f"Packaged toybox --print-synth-presets failed:\n{synth_list_proc.stdout}\n{synth_list_proc.stderr}",
+            )
+            synth_list_json = json.loads(synth_list_proc.stdout.strip().splitlines()[-1])
+            self.assertEqual(synth_list_json.get("schema"), "captain.hd2d.cube_lut_synth_presets.v1")
+            self.assertEqual(
+                [p.get("preset") for p in synth_list_json.get("presets", [])],
+                [
+                    "classic_neutral",
+                    "stadium_golden_hour",
+                    "championship_night",
+                    "cool_drizzle",
+                    "retro_crt_warm",
+                ],
+            )
+
+            scenes_list_proc = subprocess.run(
+                [str(staged_toybox), "--print-scenes"],
+                cwd=str(self.packaged_dir),
+                env=iso_env,
+                startupinfo=_win32_hidden_startupinfo(),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=20,
+            )
+            self.assertEqual(
+                scenes_list_proc.returncode,
+                0,
+                f"Packaged toybox --print-scenes failed:\n{scenes_list_proc.stdout}\n{scenes_list_proc.stderr}",
+            )
+            scenes_list_json = json.loads(scenes_list_proc.stdout.strip().splitlines()[-1])
+            self.assertEqual(scenes_list_json.get("schema"), "captain.hd2d.toybox_scenes.v1")
+            self.assertEqual(
+                [s.get("scene") for s in scenes_list_json.get("scenes", [])],
+                ["dribble", "duel_clash", "special_shot", "keeper_save", "goal_celebration"],
+            )
 
             toybox_bmp = self.scratch_dir / "portable_toybox_split.bmp"
             render_proc = subprocess.run(
