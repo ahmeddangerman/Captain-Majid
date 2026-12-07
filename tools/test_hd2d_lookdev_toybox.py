@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from pathlib import Path
 import socket
@@ -3395,6 +3396,179 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
                 finally:
                     win.close()
                     app.processEvents()
+
+    def test_phase22_zero_pil_clipping_and_classic_vs_hd2d_delta_metrics(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_p22_metrics_") as tmp:
+            troot = Path(tmp)
+            with mock.patch.dict(sys.modules, {"PIL": None, "PIL.Image": None}):
+                # 1. Extended scope metrics preserve all prior keys & add crush/channel/range telemetry
+                grad_bmp = troot / "grad.bmp"
+                _write_test_bmp(
+                    grad_bmp,
+                    4,
+                    2,
+                    lambda x, _y: (0, 0, 0) if x == 0 else ((255, 255, 255) if x == 1 else (255, 10, 128)),
+                    bpp=24,
+                )
+                sm = toybox.compute_bmp_scope_metrics(grad_bmp, bins=16)
+                self.assertEqual(sm["pixel_count"], 8)
+                self.assertAlmostEqual(sm["shadow_clip_pct"], 25.0, places=3)
+                self.assertAlmostEqual(sm["shadow_crush_pct"], 25.0, places=3)
+                self.assertAlmostEqual(sm["highlight_clip_pct"], 25.0, places=3)
+                self.assertAlmostEqual(sm["channel_shadow_crush_pct"], 25.0, places=3)
+                self.assertAlmostEqual(sm["channel_highlight_clip_pct"], 75.0, places=3)
+                self.assertAlmostEqual(sm["min_luma"], 0.0, places=5)
+                self.assertAlmostEqual(sm["max_luma"], 1.0, places=5)
+                self.assertEqual(len(sm["mean_rgb"]), 3)
+
+                # 2. Identical 24bpp (bottom-up) vs 32bpp (top-down) BMP bytes yield zero delta
+                ref_24 = troot / "ref24.bmp"
+                _write_test_bmp(ref_24, 4, 2, lambda x, y: (20 + x * 30, 40 + y * 50, 180), bpp=24)
+                td_w, td_h = 4, 2
+                td_px = bytearray(td_w * td_h * 4)
+                for y in range(td_h):
+                    src_y = td_h - 1 - y
+                    for x in range(td_w):
+                        off = (y * td_w + x) * 4
+                        td_px[off : off + 4] = bytes((180, 40 + src_y * 50, 20 + x * 30, 255))
+                td_32_bytes = (
+                    struct.pack("<2sIHHI", b"BM", 54 + len(td_px), 0, 0, 54)
+                    + struct.pack("<IiiHHIIIIII", 40, td_w, -td_h, 1, 32, 3, len(td_px), 2835, 2835, 0, 0)
+                    + bytes(td_px)
+                )
+                zero_delta = toybox.compute_classic_vs_hd2d_delta_metrics(ref_24.read_bytes(), td_32_bytes)
+                self.assertAlmostEqual(zero_delta["mean_luma_delta"], 0.0, places=6)
+                self.assertAlmostEqual(zero_delta["rms_color_diff"], 0.0, places=6)
+                self.assertEqual(zero_delta["max_channel_delta_u8"], 0)
+                self.assertAlmostEqual(zero_delta["max_channel_delta"], 0.0, places=6)
+                self.assertAlmostEqual(zero_delta["changed_pixel_pct"], 0.0, places=4)
+
+                # 3. Known synthetic contrast/clipping pair verifies exact delta & clipping percentages
+                classic_bmp = troot / "classic_uniform.bmp"
+                hd2d_bmp = troot / "hd2d_split_clip.bmp"
+                _write_test_bmp(classic_bmp, 4, 2, lambda _x, _y: (100, 100, 100), bpp=24)
+                _write_test_bmp(hd2d_bmp, 4, 2, lambda x, _y: (255, 255, 255) if x < 2 else (0, 0, 0), bpp=24)
+                syn_delta = toybox.compute_classic_vs_hd2d_delta_metrics(
+                    classic_bmp.read_bytes(),
+                    hd2d_bmp.read_bytes(),
+                )
+                self.assertAlmostEqual(syn_delta["highlight_clip_pct"], 50.0, places=3)
+                self.assertAlmostEqual(syn_delta["shadow_crush_pct"], 50.0, places=3)
+                self.assertAlmostEqual(syn_delta["classic_highlight_clip_pct"], 0.0, places=3)
+                self.assertAlmostEqual(syn_delta["classic_shadow_crush_pct"], 0.0, places=3)
+                self.assertEqual(syn_delta["max_channel_delta_u8"], 155)
+                self.assertAlmostEqual(syn_delta["max_channel_delta"], 155.0 / 255.0, places=5)
+                expected_rms_u8 = math.sqrt((155 * 155 + 100 * 100) / 2.0)
+                self.assertAlmostEqual(syn_delta["rms_color_diff_u8"], expected_rms_u8, places=3)
+                expected_mean_luma_delta = ((255.0 + 0.0) / 2.0 - 100.0) / 255.0
+                self.assertAlmostEqual(syn_delta["mean_luma_delta"], expected_mean_luma_delta, places=5)
+
+                # 4. Clipping overlay mask + telemetry summary formatting
+                _w, _h, bgr_buf = toybox._read_bmp_top_down_bgr24(hd2d_bmp)
+                overlaid, hi_n, sh_n = toybox.apply_clipping_overlay_bgr24(bgr_buf, 4, 2)
+                self.assertEqual((hi_n, sh_n), (4, 4))
+                self.assertEqual(tuple(overlaid[:3]), (48, 92, 255))
+                self.assertEqual(tuple(overlaid[6:9]), (255, 210, 40))
+                summary = toybox.format_scope_telemetry_summary(sm, syn_delta)
+                self.assertIn("HiClip 25.00%", summary)
+                self.assertIn("ShadCrush 25.00%", summary)
+                self.assertIn("Classic->HD2D dLuma", summary)
+                self.assertIn("MaxCh 155", summary)
+
+                # 5. Dimension mismatch & invalid BMP bytes raise ValueError cleanly
+                mismatch_bmp = troot / "mismatch.bmp"
+                _write_test_bmp(mismatch_bmp, 2, 2, lambda _x, _y: (10, 20, 30), bpp=24)
+                with self.assertRaisesRegex(ValueError, "dimensions must match"):
+                    toybox.compute_classic_vs_hd2d_delta_metrics(classic_bmp.read_bytes(), mismatch_bmp.read_bytes())
+                with self.assertRaises(ValueError):
+                    toybox.compute_classic_vs_hd2d_delta_metrics(b"BAD", hd2d_bmp.read_bytes())
+
+                # 6. Fallback Classic vs Sunset HD-2D render delta
+                fb_classic = troot / "fb_classic.bmp"
+                fb_hd2d = troot / "fb_hd2d.bmp"
+                sunset = toybox.make_default_look()
+                sunset.update(toybox.MOOD_STARTERS["golden_sunset"])
+                toybox.render_toybox_bmp(
+                    None,
+                    sunset,
+                    sunset,
+                    compare_mode="classic_original",
+                    showcase_scene="dribble",
+                    width=160,
+                    height=90,
+                    out_bmp=fb_classic,
+                )
+                toybox.render_toybox_bmp(
+                    None,
+                    sunset,
+                    sunset,
+                    compare_mode="slot_a",
+                    showcase_scene="dribble",
+                    width=160,
+                    height=90,
+                    out_bmp=fb_hd2d,
+                )
+                fb_delta = toybox.compute_classic_vs_hd2d_delta_metrics(fb_classic.read_bytes(), fb_hd2d.read_bytes())
+                self.assertGreater(fb_delta["rms_color_diff"], 0.0)
+                self.assertGreater(fb_delta["max_channel_delta_u8"], 0)
+
+    def test_pyside6_phase22_zero_pil_scopes_telemetry_and_clip_overlay_ui(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PySide6.QtWidgets import QApplication  # type: ignore[import-not-found]
+        except Exception:
+            self.skipTest("PySide6 not installed in active interpreter")
+
+        app = QApplication.instance() or QApplication([])
+        with mock.patch.dict(sys.modules, {"PIL": None, "PIL.Image": None}):
+            win = toybox.launch_toybox_ui()
+            try:
+                app.processEvents()
+                self.assertIsNotNone(win.last_scope_metrics)
+                self.assertIsNotNone(win.last_delta_metrics)
+                self.assertIn("shadow_crush_pct", win.last_scope_metrics)
+                self.assertIn("rms_color_diff", win.last_delta_metrics)
+                self.assertIn("max_channel_delta_u8", win.last_delta_metrics)
+
+                telemetry_initial = win.scopes_widget.telemetry_label.text()
+                self.assertIn("HiClip", telemetry_initial)
+                self.assertIn("ShadCrush", telemetry_initial)
+                self.assertIn("Classic->HD2D", telemetry_initial)
+                self.assertIn("RMS", telemetry_initial)
+                self.assertIn("MaxCh", telemetry_initial)
+
+                # Changing mood & contrast updates live Classic-vs-HD-2D telemetry
+                win.apply_mood_starter("night_floodlight")
+                win._spin_controls["contrast"].setValue(1.65)
+                app.processEvents()
+                telemetry_night = win.scopes_widget.telemetry_label.text()
+                self.assertNotEqual(telemetry_night, telemetry_initial)
+                self.assertGreater(win.last_delta_metrics["rms_color_diff"], 0.0)
+
+                # Highlight/Shadow Clipping Overlay toggle renders cleanly without altering preview BMP metrics
+                self.assertFalse(win.highlight_clip_overlay)
+                win.clip_overlay_chk.setChecked(True)
+                app.processEvents()
+                self.assertTrue(win.highlight_clip_overlay)
+                self.assertIsNotNone(win.preview_label.pixmap())
+                self.assertFalse(win.preview_label.pixmap().isNull())
+                win.scopes_widget.repaint()
+
+                win.set_highlight_clip_overlay(False)
+                app.processEvents()
+                self.assertFalse(win.highlight_clip_overlay)
+
+                # Hiding Scopes hides telemetry label alongside scope graphs; re-enabling restores both
+                win.scopes_chk.setChecked(False)
+                app.processEvents()
+                self.assertFalse(win.scopes_widget.isVisible())
+                win.scopes_chk.setChecked(True)
+                app.processEvents()
+                self.assertTrue(win.scopes_widget.isVisible())
+                self.assertTrue(win.scopes_widget.telemetry_label.isVisible())
+            finally:
+                win.close()
+                app.processEvents()
 
 
 if __name__ == "__main__":

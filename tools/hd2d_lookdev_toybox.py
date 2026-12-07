@@ -1834,17 +1834,17 @@ _FONT_5X7: dict[str, tuple[str, ...]] = {
 }
 
 
-def _read_bmp_top_down_bgr24(bmp_path: Path | str) -> tuple[int, int, bytearray]:
-    """Decode an uncompressed 24/32-bit BMP into a top-down tightly packed BGR24 buffer."""
-    raw = Path(bmp_path).read_bytes()
-    if len(raw) < 54 or raw[:2] != b"BM":
+def _decode_bmp_bytes_top_down_bgr24(raw: bytes | bytearray | memoryview) -> tuple[int, int, bytearray]:
+    """Decode uncompressed 24/32-bit BMP bytes into a top-down tightly packed BGR24 buffer."""
+    mv = memoryview(raw)
+    if len(mv) < 54 or bytes(mv[:2]) != b"BM":
         raise ValueError("Invalid BMP header (expected 'BM' signature and >= 54 bytes)")
 
-    pixel_offset, dib_size = struct.unpack_from("<II", raw, 10)
+    pixel_offset, dib_size = struct.unpack_from("<II", mv, 10)
     if dib_size < 40 or pixel_offset < 54:
         raise ValueError(f"Unsupported BMP DIB header: dib={dib_size}, offset={pixel_offset}")
 
-    width, height_signed, planes, bpp, compression = struct.unpack_from("<iiHHI", raw, 18)
+    width, height_signed, planes, bpp, compression = struct.unpack_from("<iiHHI", mv, 18)
     abs_h = abs(height_signed)
     if width <= 0 or abs_h <= 0 or width > 8192 or abs_h > 8192:
         raise ValueError(f"Unsupported BMP dimensions: {width}x{height_signed}")
@@ -1856,12 +1856,11 @@ def _read_bmp_top_down_bgr24(bmp_path: Path | str) -> tuple[int, int, bytearray]
     bytes_per_px = bpp // 8
     src_stride = (width * bytes_per_px + 3) & ~3
     required_end = pixel_offset + src_stride * abs_h
-    if required_end > len(raw):
-        raise ValueError(f"Truncated BMP pixel data: need {required_end} bytes, got {len(raw)}")
+    if required_end > len(mv):
+        raise ValueError(f"Truncated BMP pixel data: need {required_end} bytes, got {len(mv)}")
 
     dst_stride = width * 3
     out = bytearray(dst_stride * abs_h)
-    mv = memoryview(raw)
     top_down_src = height_signed < 0
 
     for y in range(abs_h):
@@ -1879,6 +1878,11 @@ def _read_bmp_top_down_bgr24(bmp_path: Path | str) -> tuple[int, int, bytearray]
                 out[di + 1] = row_mv[si + 1]
                 out[di + 2] = row_mv[si + 2]
     return width, abs_h, out
+
+
+def _read_bmp_top_down_bgr24(bmp_path: Path | str) -> tuple[int, int, bytearray]:
+    """Decode an uncompressed 24/32-bit BMP into a top-down tightly packed BGR24 buffer."""
+    return _decode_bmp_bytes_top_down_bgr24(Path(bmp_path).read_bytes())
 
 
 def _write_top_down_bgr24_bmp(path: Path, width: int, height: int, top_down_bgr: bytes | bytearray) -> Path:
@@ -3510,13 +3514,13 @@ def scan_external_look_library(
     return entries
 
 
-def compute_bmp_scope_metrics(bmp_path: Path | str, bins: int = 64) -> dict[str, Any]:
+def compute_bmp_scope_metrics(bmp_path: Path | str | bytes | bytearray | memoryview, bins: int = 64) -> dict[str, Any]:
     """Analyze an uncompressed 24/32-bit BMP into deterministic RGB/Luma scope metrics (zero PIL)."""
     n_bins = int(bins)
     if n_bins < 2 or n_bins > 256:
         raise ValueError(f"bins must be between 2 and 256, got {bins}")
 
-    raw = Path(bmp_path).read_bytes()
+    raw = bytes(bmp_path) if isinstance(bmp_path, (bytes, bytearray, memoryview)) else Path(bmp_path).read_bytes()
     if len(raw) < 54 or raw[:2] != b"BM":
         raise ValueError("Invalid BMP header (expected 'BM' signature and >= 54 bytes)")
 
@@ -3554,8 +3558,15 @@ def compute_bmp_scope_metrics(bmp_path: Path | str, bins: int = 64) -> dict[str,
     col_map = [(x * waveform_cols) // width for x in range(width)]
 
     luma_sum = 0
+    r_sum = 0
+    g_sum = 0
+    b_sum = 0
+    min_luma_u8 = 255
+    max_luma_u8 = 0
     shadow_clip = 0
     highlight_clip = 0
+    ch_shadow_crush = 0
+    ch_highlight_clip = 0
     mv = memoryview(raw)
     row_bytes_len = width * bytes_per_px
 
@@ -3586,12 +3597,25 @@ def compute_bmp_scope_metrics(bmp_path: Path | str, bins: int = 64) -> dict[str,
             b_parade[col][bb] += 1
 
             luma_sum += luma_u8
+            r_sum += rv
+            g_sum += gv
+            b_sum += bv
+            if luma_u8 < min_luma_u8:
+                min_luma_u8 = luma_u8
+            if luma_u8 > max_luma_u8:
+                max_luma_u8 = luma_u8
             if luma_u8 <= 4:
                 shadow_clip += 1
             elif luma_u8 >= 251:
                 highlight_clip += 1
+            if rv <= 4 or gv <= 4 or bv <= 4:
+                ch_shadow_crush += 1
+            if rv >= 251 or gv >= 251 or bv >= 251:
+                ch_highlight_clip += 1
 
     pixel_count = width * abs_h
+    shadow_pct = round(100.0 * shadow_clip / pixel_count, 4)
+    highlight_pct = round(100.0 * highlight_clip / pixel_count, 4)
     return {
         "width": width,
         "height": abs_h,
@@ -3607,9 +3631,194 @@ def compute_bmp_scope_metrics(bmp_path: Path | str, bins: int = 64) -> dict[str,
         "g_parade": g_parade,
         "b_parade": b_parade,
         "avg_luma": round(luma_sum / (255.0 * pixel_count), 6),
-        "shadow_clip_pct": round(100.0 * shadow_clip / pixel_count, 4),
-        "highlight_clip_pct": round(100.0 * highlight_clip / pixel_count, 4),
+        "shadow_clip_pct": shadow_pct,
+        "highlight_clip_pct": highlight_pct,
+        "shadow_crush_pct": shadow_pct,
+        "channel_shadow_crush_pct": round(100.0 * ch_shadow_crush / pixel_count, 4),
+        "channel_highlight_clip_pct": round(100.0 * ch_highlight_clip / pixel_count, 4),
+        "min_luma": round(min_luma_u8 / 255.0, 6),
+        "max_luma": round(max_luma_u8 / 255.0, 6),
+        "mean_rgb": (
+            round(r_sum / (255.0 * pixel_count), 6),
+            round(g_sum / (255.0 * pixel_count), 6),
+            round(b_sum / (255.0 * pixel_count), 6),
+        ),
     }
+
+
+def _coerce_bmp_bytes(src: bytes | bytearray | memoryview | Path | str) -> bytes | bytearray | memoryview:
+    if isinstance(src, (bytes, bytearray, memoryview)):
+        return src
+    if isinstance(src, (Path, str)):
+        return Path(src).read_bytes()
+    raise ValueError(f"Expected BMP bytes or Path/str, got {type(src).__name__}")
+
+
+def compute_classic_vs_hd2d_delta_metrics(
+    classic_bmp_bytes: bytes | bytearray | memoryview | Path | str,
+    hd2d_bmp_bytes: bytes | bytearray | memoryview | Path | str,
+) -> dict[str, Any]:
+    """Compare Classic vs HD-2D BMP frames in pure Python stdlib (zero PIL)."""
+    cw, ch, c_bgr = _decode_bmp_bytes_top_down_bgr24(_coerce_bmp_bytes(classic_bmp_bytes))
+    hw, hh, h_bgr = _decode_bmp_bytes_top_down_bgr24(_coerce_bmp_bytes(hd2d_bmp_bytes))
+    if (cw, ch) != (hw, hh):
+        raise ValueError(f"BMP dimensions must match for delta comparison: classic={cw}x{ch}, hd2d={hw}x{hh}")
+
+    c_bytes = bytes(c_bgr)
+    h_bytes = bytes(h_bgr)
+    pixel_count = cw * ch
+    total_bytes = pixel_count * 3
+
+    c_luma_sum = 0
+    h_luma_sum = 0
+    classic_hi_clip = 0
+    classic_sh_crush = 0
+    hd2d_hi_clip = 0
+    hd2d_sh_crush = 0
+    hd2d_ch_hi_clip = 0
+    hd2d_ch_sh_crush = 0
+    sq_diff_sum = 0
+    max_ch_delta_u8 = 0
+    changed_pixels = 0
+
+    for i in range(0, total_bytes, 3):
+        cb = c_bytes[i]
+        cg = c_bytes[i + 1]
+        cr = c_bytes[i + 2]
+        hb = h_bytes[i]
+        hg = h_bytes[i + 1]
+        hr = h_bytes[i + 2]
+
+        c_luma = (218 * cr + 732 * cg + 74 * cb + 512) >> 10
+        h_luma = (218 * hr + 732 * hg + 74 * hb + 512) >> 10
+        c_luma_sum += c_luma
+        h_luma_sum += h_luma
+
+        if c_luma >= 251:
+            classic_hi_clip += 1
+        elif c_luma <= 4:
+            classic_sh_crush += 1
+
+        if h_luma >= 251:
+            hd2d_hi_clip += 1
+        elif h_luma <= 4:
+            hd2d_sh_crush += 1
+
+        if hr >= 251 or hg >= 251 or hb >= 251:
+            hd2d_ch_hi_clip += 1
+        if hr <= 4 or hg <= 4 or hb <= 4:
+            hd2d_ch_sh_crush += 1
+
+        db = hb - cb
+        dg = hg - cg
+        dr = hr - cr
+        sq_diff_sum += db * db + dg * dg + dr * dr
+        adb = -db if db < 0 else db
+        adg = -dg if dg < 0 else dg
+        adr = -dr if dr < 0 else dr
+        px_max = adr if adr >= adg and adr >= adb else (adg if adg >= adb else adb)
+        if px_max > max_ch_delta_u8:
+            max_ch_delta_u8 = px_max
+        if px_max > 0:
+            changed_pixels += 1
+
+    rms_u8 = math.sqrt(sq_diff_sum / (3.0 * pixel_count))
+    luma_delta_u8 = (h_luma_sum - c_luma_sum) / pixel_count
+    hi_pct = round(100.0 * hd2d_hi_clip / pixel_count, 4)
+    sh_pct = round(100.0 * hd2d_sh_crush / pixel_count, 4)
+    c_hi_pct = round(100.0 * classic_hi_clip / pixel_count, 4)
+    c_sh_pct = round(100.0 * classic_sh_crush / pixel_count, 4)
+    return {
+        "width": cw,
+        "height": ch,
+        "pixel_count": pixel_count,
+        "highlight_clip_pct": hi_pct,
+        "shadow_crush_pct": sh_pct,
+        "classic_highlight_clip_pct": c_hi_pct,
+        "classic_shadow_crush_pct": c_sh_pct,
+        "highlight_clip_delta_pct": round(100.0 * (hd2d_hi_clip - classic_hi_clip) / pixel_count, 4),
+        "shadow_crush_delta_pct": round(100.0 * (hd2d_sh_crush - classic_sh_crush) / pixel_count, 4),
+        "channel_highlight_clip_pct": round(100.0 * hd2d_ch_hi_clip / pixel_count, 4),
+        "channel_shadow_crush_pct": round(100.0 * hd2d_ch_sh_crush / pixel_count, 4),
+        "classic_avg_luma": round(c_luma_sum / (255.0 * pixel_count), 6),
+        "hd2d_avg_luma": round(h_luma_sum / (255.0 * pixel_count), 6),
+        "mean_luma_delta": round(luma_delta_u8 / 255.0, 6),
+        "mean_luma_delta_pct": round(100.0 * luma_delta_u8 / 255.0, 4),
+        "rms_color_diff": round(rms_u8 / 255.0, 6),
+        "rms_color_diff_u8": round(rms_u8, 4),
+        "max_channel_delta": round(max_ch_delta_u8 / 255.0, 6),
+        "max_channel_delta_u8": int(max_ch_delta_u8),
+        "changed_pixel_pct": round(100.0 * changed_pixels / pixel_count, 4),
+    }
+
+
+def apply_clipping_overlay_bgr24(
+    top_down_bgr: bytes | bytearray | memoryview,
+    width: int,
+    height: int,
+    *,
+    highlight_threshold: int = 251,
+    shadow_threshold: int = 4,
+) -> tuple[bytearray, int, int]:
+    """Highlight clipped highlights (amber-red) and crushed shadows (cyan) in a BGR24 buffer."""
+    w = int(width)
+    h = int(height)
+    expected = w * h * 3
+    src = bytes(top_down_bgr)
+    if w <= 0 or h <= 0 or len(src) != expected:
+        raise ValueError(f"Expected {expected} BGR bytes for {w}x{h}, got {len(src)}")
+
+    out = bytearray(expected)
+    hi_count = 0
+    sh_count = 0
+    hi_thr = int(highlight_threshold)
+    sh_thr = int(shadow_threshold)
+
+    for i in range(0, expected, 3):
+        bv = src[i]
+        gv = src[i + 1]
+        rv = src[i + 2]
+        luma_u8 = (218 * rv + 732 * gv + 74 * bv + 512) >> 10
+        if luma_u8 >= hi_thr:
+            out[i] = 48
+            out[i + 1] = 92
+            out[i + 2] = 255
+            hi_count += 1
+        elif luma_u8 <= sh_thr:
+            out[i] = 255
+            out[i + 1] = 210
+            out[i + 2] = 40
+            sh_count += 1
+        else:
+            out[i] = (bv * 3) >> 2
+            out[i + 1] = (gv * 3) >> 2
+            out[i + 2] = (rv * 3) >> 2
+    return out, hi_count, sh_count
+
+
+def format_scope_telemetry_summary(
+    scope_metrics: dict[str, Any] | None,
+    delta_metrics: dict[str, Any] | None = None,
+) -> str:
+    """Format concise live clipping + Classic-vs-HD-2D delta readout for the Scopes panel."""
+    if not scope_metrics and not delta_metrics:
+        return "Telemetry: awaiting render..."
+
+    src_clip = scope_metrics if scope_metrics is not None else delta_metrics
+    hi_pct = float((src_clip or {}).get("highlight_clip_pct", 0.0))
+    sh_pct = float((src_clip or {}).get("shadow_crush_pct", (src_clip or {}).get("shadow_clip_pct", 0.0)))
+    parts = [f"HiClip {hi_pct:.2f}%", f"ShadCrush {sh_pct:.2f}%"]
+    if delta_metrics:
+        dl_pct = float(delta_metrics.get("mean_luma_delta_pct", float(delta_metrics.get("mean_luma_delta", 0.0)) * 100.0))
+        rms_n = float(delta_metrics.get("rms_color_diff", 0.0))
+        rms_u8 = float(delta_metrics.get("rms_color_diff_u8", rms_n * 255.0))
+        max_u8 = int(delta_metrics.get("max_channel_delta_u8", round(float(delta_metrics.get("max_channel_delta", 0.0)) * 255.0)))
+        parts.append(f"Classic->HD2D dLuma {dl_pct:+.2f}%")
+        parts.append(f"RMS {rms_n:.4f} ({rms_u8:.1f})")
+        parts.append(f"MaxCh {max_u8}")
+    else:
+        parts.append("Classic->HD2D: --")
+    return " | ".join(parts)
 
 
 def scan_sprite_folder_overrides(folder: Path, scratch_dir: Path) -> list[tuple[int, int, int, Path]]:
@@ -4610,12 +4819,48 @@ def launch_toybox_ui(
         def __init__(self, parent: QWidget | None = None) -> None:
             super().__init__(parent)
             self._metrics: dict[str, Any] | None = None
-            self.setMinimumHeight(140)
-            self.setMaximumHeight(168)
+            self._delta_metrics: dict[str, Any] | None = None
+            self.setMinimumHeight(164)
+            self.setMaximumHeight(196)
             self.setMinimumWidth(520)
+
+            layout = QVBoxLayout(self)
+            layout.setContentsMargins(6, 0, 6, 4)
+            layout.setSpacing(0)
+            layout.addStretch(1)
+            self.telemetry_label = QLabel("Telemetry: awaiting render...", self)
+            self.telemetry_label.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+            self.telemetry_label.setStyleSheet(
+                "QLabel { color: #b8cbe2; background-color: transparent; font-size: 10px; padding: 1px 2px; }"
+            )
+            layout.addWidget(self.telemetry_label)
+
+        def _refresh_telemetry_label(self) -> None:
+            summary = format_scope_telemetry_summary(self._metrics, self._delta_metrics)
+            self.telemetry_label.setText(summary)
+            if self._delta_metrics:
+                d = self._delta_metrics
+                self.telemetry_label.setToolTip(
+                    f"Classic vs HD-2D: Classic Luma={float(d.get('classic_avg_luma', 0.0)) * 100.0:.2f}%, "
+                    f"HD-2D Luma={float(d.get('hd2d_avg_luma', 0.0)) * 100.0:.2f}%, "
+                    f"Mean Luma Delta={float(d.get('mean_luma_delta', 0.0)):+.6f} "
+                    f"({float(d.get('mean_luma_delta_pct', 0.0)):+.2f}%), "
+                    f"RMS Diff={float(d.get('rms_color_diff', 0.0)):.6f} "
+                    f"({float(d.get('rms_color_diff_u8', 0.0)):.2f}/255), "
+                    f"Max Channel Delta={int(d.get('max_channel_delta_u8', 0))}/255, "
+                    f"Changed Pixels={float(d.get('changed_pixel_pct', 0.0)):.2f}%"
+                )
+            else:
+                self.telemetry_label.setToolTip("")
 
         def set_metrics(self, metrics: dict[str, Any] | None) -> None:
             self._metrics = metrics
+            self._refresh_telemetry_label()
+            self.update()
+
+        def set_delta_metrics(self, delta_metrics: dict[str, Any] | None) -> None:
+            self._delta_metrics = delta_metrics
+            self._refresh_telemetry_label()
             self.update()
 
         def paintEvent(self, event: Any) -> None:  # noqa: N802
@@ -4635,12 +4880,12 @@ def launch_toybox_ui(
             metrics = self._metrics
             if not metrics:
                 painter.setPen(QColor(150, 165, 190))
-                painter.drawText(QRectF(8.0, 4.0, w - 16.0, h - 8.0), Qt.AlignmentFlag.AlignCenter, "Scopes awaiting render...")
+                painter.drawText(QRectF(8.0, 4.0, w - 16.0, max(20.0, h - 26.0)), Qt.AlignmentFlag.AlignCenter, "Scopes awaiting render...")
                 painter.end()
                 return
 
             avg_pct = float(metrics.get("avg_luma", 0.0)) * 100.0
-            sh_pct = float(metrics.get("shadow_clip_pct", 0.0))
+            sh_pct = float(metrics.get("shadow_crush_pct", metrics.get("shadow_clip_pct", 0.0)))
             hi_pct = float(metrics.get("highlight_clip_pct", 0.0))
 
             painter.setPen(QColor(135, 195, 235))
@@ -4667,7 +4912,8 @@ def launch_toybox_ui(
             )
 
             pad_x = 8.0
-            pad_bot = 8.0
+            footer_h = float(max(18, self.telemetry_label.height() + 4)) if self.telemetry_label.isVisible() else 0.0
+            pad_bot = 6.0 + footer_h
             gap = 10.0
             scope_top = header_h + 2.0
             scope_h = max(24.0, h - scope_top - pad_bot)
@@ -5022,6 +5268,10 @@ def launch_toybox_ui(
             self.pending_bursts: list[str] = []
             self.hot_reload_count = 0
             self.last_scope_metrics: dict[str, Any] | None = None
+            self.last_delta_metrics: dict[str, Any] | None = None
+            self.highlight_clip_overlay = False
+            self._classic_bmp_cache: tuple[tuple[Any, ...], bytes] | None = None
+            self._hd2d_bmp_cache: tuple[tuple[Any, ...], bytes] | None = None
             self.snapshots: list[dict[str, Any] | None] = [None, None, None, None]
             self.history = LookHistoryStack(
                 max_steps=32,
@@ -5111,6 +5361,12 @@ def launch_toybox_ui(
             self.scopes_chk = QCheckBox("Scopes")
             self.scopes_chk.setChecked(True)
             self.scopes_chk.toggled.connect(self.set_scopes_visible)
+            self.clip_overlay_chk = QCheckBox("Clip Overlay")
+            self.clip_overlay_chk.setChecked(False)
+            self.clip_overlay_chk.setToolTip(
+                "Overlay clipped highlights (amber-red, luma >= 251) and crushed shadows (cyan, luma <= 4) on preview"
+            )
+            self.clip_overlay_chk.toggled.connect(self.set_highlight_clip_overlay)
 
             compare_bar.addWidget(QLabel("View:"))
             compare_bar.addWidget(self.compare_combo)
@@ -5127,6 +5383,7 @@ def launch_toybox_ui(
             compare_bar.addWidget(self.redo_btn)
             compare_bar.addWidget(self.play_anim_chk)
             compare_bar.addWidget(self.scopes_chk)
+            compare_bar.addWidget(self.clip_overlay_chk)
             left_col.addLayout(compare_bar)
 
             self.preview_label = ToyboxPreviewLabel(self)
@@ -6366,6 +6623,20 @@ def launch_toybox_ui(
             if show and self._preview_bmp.is_file():
                 self._update_scopes_from_preview()
 
+        def set_highlight_clip_overlay(self, enabled: bool) -> None:
+            show = bool(enabled)
+            self.highlight_clip_overlay = show
+            if self.clip_overlay_chk.isChecked() != show:
+                self.clip_overlay_chk.blockSignals(True)
+                self.clip_overlay_chk.setChecked(show)
+                self.clip_overlay_chk.blockSignals(False)
+            self._apply_preview_pixmap()
+            self.status_label.setText(
+                "Clipping Overlay enabled (amber-red: highlight clip, cyan: shadow crush)"
+                if show
+                else "Clipping Overlay disabled"
+            )
+
         def nudge_camera_from_drag(self, dx: float, dy: float, *, height_only: bool = False) -> None:
             active = self._active_look()
             if not height_only:
@@ -7345,8 +7616,23 @@ def launch_toybox_ui(
                     return True
             return super().eventFilter(watched, event)
 
-        def _apply_preview_pixmap(self) -> None:
+        def _display_pixmap(self) -> QPixmap | None:
             pm = self._last_pixmap
+            if pm is None or pm.isNull():
+                return None
+            if not self.highlight_clip_overlay or not self._preview_bmp.is_file():
+                return pm
+            try:
+                w, h, bgr = _decode_bmp_bytes_top_down_bgr24(self._preview_bmp.read_bytes())
+                overlaid, _hi_n, _sh_n = apply_clipping_overlay_bgr24(bgr, w, h)
+                qimg = QImage(bytes(overlaid), w, h, w * 3, QImage.Format.Format_BGR888).copy()
+                over_pm = QPixmap.fromImage(qimg)
+                return over_pm if not over_pm.isNull() else pm
+            except Exception:
+                return pm
+
+        def _apply_preview_pixmap(self) -> None:
+            pm = self._display_pixmap()
             if pm is None or pm.isNull():
                 return
             if self.zoom_mode == "1x":
@@ -7372,11 +7658,94 @@ def launch_toybox_ui(
             if not self._preview_bmp.is_file():
                 return
             try:
-                metrics = compute_bmp_scope_metrics(self._preview_bmp, bins=64)
+                preview_bytes = self._preview_bmp.read_bytes()
+                metrics = compute_bmp_scope_metrics(preview_bytes, bins=64)
             except Exception:
                 return
             self.last_scope_metrics = metrics
             self.scopes_widget.set_metrics(metrics)
+
+            delta_metrics: dict[str, Any] | None = None
+            try:
+                active = self._active_look()
+                sprite_folder = str(active.get("sprite_folder_override") or "")
+                lut_override = str(active.get("lut_cube_path") or "")
+                classic_key = (
+                    str(self.toybox_exe or ""),
+                    self.showcase_scene,
+                    int(self.frame_num),
+                    640,
+                    360,
+                    self.backend_mode,
+                    sprite_folder,
+                )
+                if self.compare_mode == "classic_original":
+                    classic_bytes = preview_bytes
+                    self._classic_bmp_cache = (classic_key, classic_bytes)
+                elif self._classic_bmp_cache is not None and self._classic_bmp_cache[0] == classic_key:
+                    classic_bytes = self._classic_bmp_cache[1]
+                else:
+                    classic_ref = Path(self._tmp_dir.name) / "classic_scope_ref.bmp"
+                    render_toybox_bmp(
+                        self.toybox_exe,
+                        self.look_a,
+                        self.look_b,
+                        compare_mode="classic_original",
+                        showcase_scene=self.showcase_scene,
+                        split_ratio=0.5,
+                        frame_num=self.frame_num,
+                        width=640,
+                        height=360,
+                        backend=self.backend_mode,
+                        sprite_folder=sprite_folder,
+                        out_bmp=classic_ref,
+                    )
+                    classic_bytes = classic_ref.read_bytes()
+                    self._classic_bmp_cache = (classic_key, classic_bytes)
+
+                hd2d_look = self.look_b if self.compare_mode == "slot_b" else self.look_a
+                hd2d_mode = "slot_b" if self.compare_mode == "slot_b" else "slot_a"
+                hd2d_key = (
+                    json.dumps(_native_cli_look_payload(hd2d_look), sort_keys=True),
+                    str(self.toybox_exe or ""),
+                    self.showcase_scene,
+                    int(self.frame_num),
+                    640,
+                    360,
+                    self.backend_mode,
+                    lut_override,
+                    sprite_folder,
+                )
+                if self.compare_mode in ("slot_a", "slot_b"):
+                    hd2d_bytes = preview_bytes
+                    self._hd2d_bmp_cache = (hd2d_key, hd2d_bytes)
+                elif self._hd2d_bmp_cache is not None and self._hd2d_bmp_cache[0] == hd2d_key:
+                    hd2d_bytes = self._hd2d_bmp_cache[1]
+                else:
+                    hd2d_ref = Path(self._tmp_dir.name) / "hd2d_scope_ref.bmp"
+                    render_toybox_bmp(
+                        self.toybox_exe,
+                        self.look_a,
+                        self.look_b,
+                        compare_mode=hd2d_mode,
+                        showcase_scene=self.showcase_scene,
+                        split_ratio=0.5,
+                        frame_num=self.frame_num,
+                        width=640,
+                        height=360,
+                        backend=self.backend_mode,
+                        lut_override=lut_override,
+                        sprite_folder=sprite_folder,
+                        out_bmp=hd2d_ref,
+                    )
+                    hd2d_bytes = hd2d_ref.read_bytes()
+                    self._hd2d_bmp_cache = (hd2d_key, hd2d_bytes)
+
+                delta_metrics = compute_classic_vs_hd2d_delta_metrics(classic_bytes, hd2d_bytes)
+            except Exception:
+                delta_metrics = None
+            self.last_delta_metrics = delta_metrics
+            self.scopes_widget.set_delta_metrics(delta_metrics)
 
         def refresh_preview(self) -> dict[str, Any]:
             bursts = list(self.pending_bursts)
