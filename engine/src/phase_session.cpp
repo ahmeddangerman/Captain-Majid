@@ -469,7 +469,7 @@ void validate_scored_restart(const PhaseSessionState& s) {
  if(!c.scored_goal || (c.caller!=BoundaryRestartCaller::corner && c.caller!=BoundaryRestartCaller::field_foul && !mini && !general) ||
     (!options && !kickoff && p!=FieldSessionPhase::goal_celebration_pending) ||
     !s.score || !s.action || !s.control || !s.recovery || !s.scheduling || !s.experience ||
-    (f.side!=0 && f.side!=11) || f.ball_owner>21 || f.selected_defenders>5 || s.current.clock.ball_mode ||
+    (f.side!=0 && f.side!=11) || f.ball_owner>21 || f.selected_defenders>5 || (p!=FieldSessionPhase::goal_celebration_pending && s.current.clock.ball_mode) ||
     s.action->menu_route>=6 || (s.recovery->attack_subtype&(mini?127u:64u)) || s.recovery->opposing_player>21 || s.recovery->ball_variant>2 ||
     ((direct_keeper && !attack_side)?s.control->controlled_player>10:(s.control->controlled_player<1 || s.control->controlled_player>10)) ||
     (s.control->facing!=0 && s.control->facing!=64) ||
