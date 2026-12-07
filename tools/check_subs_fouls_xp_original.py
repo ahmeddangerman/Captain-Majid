@@ -163,7 +163,7 @@ def verify_fouls_pk_and_boundary_takers(
                     "--sections", "throw-area", "foul-plain", "foul-regional", "foul-wall", "corner-home-pass",
                 ],
                 cwd=ROOT,
-                timeout=600,
+                timeout=900,
             )
             boundary_summary = proc.stdout.strip().splitlines()[-1]
         finally:

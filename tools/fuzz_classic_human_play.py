@@ -2714,6 +2714,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "check_campaign_password_edges_and_late_whistle_original.py",
             "check_cpu_ai_movement_and_match_stats_original.py",
             "check_keeper_divergence_and_combo_shots_original.py",
+            "check_aerial_shots_wall_blocks_and_captain_morale_original.py",
         ):
             rom_diff_script = repo_root / "tools" / script_name
             if rom_diff_script.is_file():

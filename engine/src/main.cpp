@@ -191,6 +191,9 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--keeper-combo-batch") {
         return captain::research::run_foul_and_clock_pack_batch("keepercombo", argv[2]);
     }
+    if (argc == 3 && std::string(argv[1]) == "--aerial-wall-captain-batch") {
+        return captain::research::run_foul_and_clock_pack_batch("aerialwallcaptain", argv[2]);
+    }
     if (argc == 3 && std::string(argv[1]) == "--foul-region-batch") {
         return captain::research::run_foul_and_clock_pack_batch("foulregion", argv[2]);
     }
