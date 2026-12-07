@@ -452,6 +452,27 @@ void test_sprint16_wave_a_trilingual_campaign_and_shell_return_parity() {
         CHECK(shell.current_screen() == FrontEndScreen::TitleScreen);
     }
 }
+
+void test_sprint16_wave_c_pk_campaign_flow_and_dub_settings_parity() {
+    for (const auto language : {Language::EN, Language::AR, Language::JA}) {
+        auto settings = make_default_qol_settings();
+        settings.language = language;
+        settings.master_volume = 85;
+        settings.bgm_volume = 60;
+        settings.sfx_volume = 90;
+        const auto json = serialize_qol_settings_json(settings);
+        auto parsed = make_default_qol_settings();
+        CHECK(parse_qol_settings_json(json, parsed).ok());
+        CHECK(parsed == settings);
+
+        FrontEndShell shell(settings);
+        CHECK(shell.is_rtl() == (language == Language::AR));
+        shell.navigate_to(FrontEndScreen::SettingsMenu);
+        CHECK(shell.current_screen() == FrontEndScreen::SettingsMenu);
+        shell.handle_input(NavInput::Cancel);
+        CHECK(shell.current_screen() == FrontEndScreen::TitleScreen);
+    }
+}
 } // namespace
 
 int main() {
@@ -462,5 +483,6 @@ int main() {
     test_all_settings_fields_and_bounds();
     test_every_navigation_route_and_modal_isolation();
     test_sprint16_wave_a_trilingual_campaign_and_shell_return_parity();
+    test_sprint16_wave_c_pk_campaign_flow_and_dub_settings_parity();
     std::cout << "frontend: " << checks << " checks passed\n";
 }

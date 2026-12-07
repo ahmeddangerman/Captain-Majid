@@ -141,6 +141,7 @@ struct Options {
     bool mod_pack_self_check=false;
     bool story_self_check=false;
     bool campaign_self_check=false;
+    bool dub_self_check=false;
     bool self_check_all=false;
     bool ct2_cinematic=false;
     ClassicCt2SceneKind ct2_preview_scene=ClassicCt2SceneKind::none;
@@ -391,6 +392,10 @@ Options parse(int argc,char** argv) {
         }
         if(option=="--campaign-self-check" && !result.campaign_self_check) {
             result.campaign_self_check=true;
+            continue;
+        }
+        if(option=="--dub-self-check" && !result.dub_self_check) {
+            result.dub_self_check=true;
             continue;
         }
         if(option=="--self-check-all" && !result.self_check_all) {
@@ -5564,11 +5569,32 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                            !pk_card.display_left_is_kicker ? pk_decor.shooter_stance_badge : pk_decor.keeper_stance_badge,
                            pk_card.display_right_name,pk_card.display_right_stats,pk_card.display_right_portrait);
 
+                // Turn Banner + Sudden-Death Indicator Strip
+                {
+                    const int turn_y=by+123,turn_h=19;
+                    constexpr int sd_w=172,gap_t=8;
+                    const int sd_x=rtl ? (bx+12) : (bx+bw-12-sd_w);
+                    const int tb_x=rtl ? (sd_x+sd_w+gap_t) : (bx+12);
+                    const int tb_w=std::max(140,bw-24-sd_w-gap_t);
+                    const SDL_Color tbg=pk_card.home_kicking ? SDL_Color{18,58,84,255} : SDL_Color{76,34,42,255};
+                    const SDL_Color tbd=pk_card.home_kicking ? SDL_Color{96,196,246,255} : SDL_Color{246,162,96,255};
+                    fill(renderer,tb_x,turn_y,tb_w,turn_h,tbg);
+                    outline(renderer,{tb_x,turn_y,tb_w,turn_h},tbd);
+                    cache.draw_label(renderer,pk_card.turn_banner,pk_card.home_kicking ? "YOUR TURN: KICKER" : "YOUR TURN: KEEPER",
+                                     tb_x+6,turn_y+2,tb_w-12,turn_h-4,10,gold,true,rtl,true,false);
+                    const SDL_Color sbg=pk_card.sudden_death ? SDL_Color{124,28,36,255} : SDL_Color{18,52,66,255};
+                    const SDL_Color sbd=pk_card.sudden_death ? SDL_Color{246,118,108,255} : SDL_Color{84,148,172,255};
+                    fill(renderer,sd_x,turn_y,sd_w,turn_h,sbg);
+                    outline(renderer,{sd_x,turn_y,sd_w,turn_h},sbd);
+                    cache.draw_label(renderer,pk_card.sudden_death_badge,pk_card.sudden_death ? "SUDDEN DEATH" : "5-KICK SERIES",
+                                     sd_x+4,turn_y+2,sd_w-8,turn_h-4,9,pk_card.sudden_death ? gold : paper,true,rtl,true,false);
+                }
+
                 // 3-Column Shot / Dive Direction Selector
-                const int dir_hdr_y=by+126;
+                const int dir_hdr_y=by+145;
                 cache.draw_label(renderer,pk_card.direction_heading,"Aim Direction",
                                  bx+12,dir_hdr_y,bw-24,15,10,gold,true,rtl,true,false);
-                const int dir_y=by+144,dir_h=50,dir_gap=8;
+                const int dir_y=by+162,dir_h=45,dir_gap=8;
                 const int btn_w=(bw-24-2*dir_gap)/3;
                 for(std::size_t idx=0u;idx<3u;++idx) {
                     const bool sel=(idx==pk_card.selected_direction);
@@ -5587,12 +5613,12 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                     }
                     const std::wstring lbl=(sel ? L"\u25B6 " : L"") + pk_card.direction_labels[idx];
                     cache.draw_label(renderer,lbl,ascii_text(pk_card.direction_labels[idx]),
-                                     dx+6,dir_y+14,btn_w-12,22,13,sel ? gold : paper,true,rtl,true,false);
+                                     dx+6,dir_y+12,btn_w-12,22,13,sel ? gold : paper,true,rtl,true,false);
                 }
 
                 // Pressure, Stamina/Tech Pills & Accuracy Box
                 const int hint_y=by+bh-23;
-                const int pr_y=by+202;
+                const int pr_y=by+213;
                 const int pr_h=std::max(98,hint_y-pr_y-10);
                 const int pr_pad=std::max(0,(pr_h-98)/2);
                 fill(renderer,bx+12,pr_y,bw-24,pr_h,SDL_Color{16,36,50,255});
@@ -6610,14 +6636,16 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             const int ry=list_top+static_cast<int>(idx)*row_step;
             const auto card=browser.slot_card_view(idx,match.mod_manager.has_mod(),match.language);
             const bool sel=card.selected;
-            const SDL_Color row_bg=sel
-                ? SDL_Color{34,74,98,255}
-                : (card.has_error ? SDL_Color{48,22,28,255} : (card.occupied ? SDL_Color{20,52,66,255} : SDL_Color{16,32,44,255}));
+            const bool del_arm=browser.delete_confirm_active_at(idx);
+            const SDL_Color row_bg=del_arm
+                ? SDL_Color{86,26,34,255}
+                : (sel ? SDL_Color{34,74,98,255}
+                       : (card.has_error ? SDL_Color{48,22,28,255} : (card.occupied ? SDL_Color{20,52,66,255} : SDL_Color{16,32,44,255})));
             fill(renderer,bx+14,ry,bw-28,row_h,row_bg);
             outline(renderer,{bx+14,ry,bw-28,row_h},
-                    sel ? gold : (card.has_error ? SDL_Color{216,96,92,255} : (card.occupied ? SDL_Color{72,112,128,255} : SDL_Color{44,64,76,255})));
+                    del_arm ? SDL_Color{246,118,108,255} : (sel ? gold : (card.has_error ? SDL_Color{216,96,92,255} : (card.occupied ? SDL_Color{72,112,128,255} : SDL_Color{44,64,76,255}))));
             if(sel) {
-                fill(renderer,rtl ? (bx+bw-14-3) : (bx+14),ry,3,row_h,gold);
+                fill(renderer,rtl ? (bx+bw-14-3) : (bx+14),ry,3,row_h,del_arm ? SDL_Color{246,118,108,255} : gold);
             }
             constexpr int slot_w=28,stat_w=88,score_w=46,mod_w=40,pad=4;
             const int sx=rtl ? (bx+bw-18-slot_w) : (bx+18);
@@ -6685,7 +6713,10 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             }
         }
         if(!browser.status_message().empty()) {
-            cache.draw_label(renderer,browser.status_message(),"Status",bx+14,by+bh-44,bw-28,17,12,SDL_Color{168,232,184,255},true,rtl,true,false);
+            const SDL_Color msg_col=browser.delete_confirm_armed()
+                ? SDL_Color{255,188,128,255}
+                : SDL_Color{168,232,184,255};
+            cache.draw_label(renderer,browser.status_message(),"Status",bx+14,by+bh-44,bw-28,17,12,msg_col,true,rtl,true,false);
         }
         {
             constexpr int sgap=6;
@@ -8228,6 +8259,21 @@ bool classic_sdl_overlay_nav_active(const Match& match,const PracticeSdlInput& i
            match.story.active() || tactics_active(match) || input.paused;
 }
 
+void sdl_save_browser_apply_result(Match& match,ClassicSaveBrowserOverlay& browser,ClassicSaveBrowserResult res) {
+    if(res==ClassicSaveBrowserResult::loaded) {
+        sync_telemetry_on_load(match);
+        if(!browser.status_message().empty())match.extras.trigger_action_toast(ClassicEventToastKind::quick_saved,browser.status_message());
+        ClassicAudioEventRouter::play_menu_confirm(match.audio_mixer,&match.host_audio);
+    } else if(res==ClassicSaveBrowserResult::saved || res==ClassicSaveBrowserResult::deleted) {
+        if(!browser.status_message().empty())match.extras.trigger_action_toast(ClassicEventToastKind::quick_saved,browser.status_message());
+        ClassicAudioEventRouter::play_menu_confirm(match.audio_mixer,&match.host_audio);
+    } else if(res==ClassicSaveBrowserResult::confirm_delete_pending) {
+        ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer,&match.host_audio);
+    } else {
+        ClassicAudioEventRouter::play_menu_cancel(match.audio_mixer,&match.host_audio);
+    }
+}
+
 void dispatch_classic_sdl_gamepad_nav(Match& match,PracticeSdlInput& input,bool& redraw,
                                       ClassicNmiFrameAccumulator& nmi_timing,bool stopped,
                                       std::string& message,bool deterministic_ts,std::uint16_t pressed) {
@@ -8311,19 +8357,14 @@ void dispatch_classic_sdl_gamepad_nav(Match& match,PracticeSdlInput& input,bool&
         if(up){browser.move_cursor(-1);ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer,&match.host_audio);}
         if(dn){browser.move_cursor(1);ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer,&match.host_audio);}
         if(lf||rt){browser.toggle_action();ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer,&match.host_audio);}
-        if(no||st){browser.close();ClassicAudioEventRouter::play_menu_cancel(match.audio_mixer,&match.host_audio);}
-        else if(ok) {
-            const auto res=browser.confirm_selected(match.extras,match.state,match.identity,match.campaign_continue.campaign,match.language);
-            if(res==ClassicSaveBrowserResult::loaded) {
-                sync_telemetry_on_load(match);
-                if(!browser.status_message().empty())match.extras.trigger_action_toast(ClassicEventToastKind::quick_saved,browser.status_message());
-                ClassicAudioEventRouter::play_menu_confirm(match.audio_mixer,&match.host_audio);
-            } else if(res==ClassicSaveBrowserResult::saved) {
-                if(!browser.status_message().empty())match.extras.trigger_action_toast(ClassicEventToastKind::quick_saved,browser.status_message());
-                ClassicAudioEventRouter::play_menu_confirm(match.audio_mixer,&match.host_audio);
-            } else {
-                ClassicAudioEventRouter::play_menu_cancel(match.audio_mixer,&match.host_audio);
-            }
+        if(no||st){
+            if(browser.delete_confirm_armed()){browser.cancel_delete_confirm();browser.set_status_message(L"");}
+            else browser.close();
+            ClassicAudioEventRouter::play_menu_cancel(match.audio_mixer,&match.host_audio);
+        } else if(ex) {
+            sdl_save_browser_apply_result(match,browser,browser.delete_selected(match.extras,match.identity,match.language));
+        } else if(ok) {
+            sdl_save_browser_apply_result(match,browser,browser.confirm_selected(match.extras,match.state,match.identity,match.campaign_continue.campaign,match.language));
         }
         return;
     }
@@ -8866,8 +8907,15 @@ int play(const Options& options,Match& match) {
                         match.language=static_cast<ClassicLanguage>((static_cast<unsigned>(match.language)+1u)%3u);
                         browser.refresh(match.extras,match.identity,match.language);
                     } else if(sc==SDL_SCANCODE_ESCAPE) {
-                        browser.close();
+                        if(browser.delete_confirm_armed()) {
+                            browser.cancel_delete_confirm();
+                            browser.set_status_message(L"");
+                        } else {
+                            browser.close();
+                        }
                         ClassicAudioEventRouter::play_menu_cancel(match.audio_mixer,&match.host_audio);
+                    } else if(sc==SDL_SCANCODE_DELETE || sc==SDL_SCANCODE_BACKSPACE) {
+                        sdl_save_browser_apply_result(match,browser,browser.delete_selected(match.extras,match.identity,match.language));
                     } else if(sc==SDL_SCANCODE_UP) {
                         browser.move_cursor(-1);
                         ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer,&match.host_audio);
@@ -8878,34 +8926,11 @@ int play(const Options& options,Match& match) {
                         browser.toggle_action();
                         ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer,&match.host_audio);
                     } else if(sc==SDL_SCANCODE_S) {
-                        const auto res=browser.save_selected(match.extras,match.state,match.identity,match.campaign_continue.campaign,match.language);
-                        if(res==ClassicSaveBrowserResult::saved) {
-                            if(!browser.status_message().empty())match.extras.trigger_action_toast(ClassicEventToastKind::quick_saved,browser.status_message());
-                            ClassicAudioEventRouter::play_menu_confirm(match.audio_mixer,&match.host_audio);
-                        } else {
-                            ClassicAudioEventRouter::play_menu_cancel(match.audio_mixer,&match.host_audio);
-                        }
+                        sdl_save_browser_apply_result(match,browser,browser.save_selected(match.extras,match.state,match.identity,match.campaign_continue.campaign,match.language));
                     } else if(sc==SDL_SCANCODE_L) {
-                        const auto res=browser.load_selected(match.extras,match.state,match.identity,match.language);
-                        if(res==ClassicSaveBrowserResult::loaded) {
-                            sync_telemetry_on_load(match);
-                            if(!browser.status_message().empty())match.extras.trigger_action_toast(ClassicEventToastKind::quick_saved,browser.status_message());
-                            ClassicAudioEventRouter::play_menu_confirm(match.audio_mixer,&match.host_audio);
-                        } else {
-                            ClassicAudioEventRouter::play_menu_cancel(match.audio_mixer,&match.host_audio);
-                        }
+                        sdl_save_browser_apply_result(match,browser,browser.load_selected(match.extras,match.state,match.identity,match.language));
                     } else if(sc==SDL_SCANCODE_Z || sc==SDL_SCANCODE_RETURN || sc==SDL_SCANCODE_KP_ENTER) {
-                        const auto res=browser.confirm_selected(match.extras,match.state,match.identity,match.campaign_continue.campaign,match.language);
-                        if(res==ClassicSaveBrowserResult::loaded) {
-                            sync_telemetry_on_load(match);
-                            if(!browser.status_message().empty())match.extras.trigger_action_toast(ClassicEventToastKind::quick_saved,browser.status_message());
-                            ClassicAudioEventRouter::play_menu_confirm(match.audio_mixer,&match.host_audio);
-                        } else if(res==ClassicSaveBrowserResult::saved) {
-                            if(!browser.status_message().empty())match.extras.trigger_action_toast(ClassicEventToastKind::quick_saved,browser.status_message());
-                            ClassicAudioEventRouter::play_menu_confirm(match.audio_mixer,&match.host_audio);
-                        } else {
-                            ClassicAudioEventRouter::play_menu_cancel(match.audio_mixer,&match.host_audio);
-                        }
+                        sdl_save_browser_apply_result(match,browser,browser.confirm_selected(match.extras,match.state,match.identity,match.campaign_continue.campaign,match.language));
                     }
                     redraw=true;
                     continue;
@@ -9783,11 +9808,13 @@ std::string build_sdl_all_self_checks_json(
     ClassicViewportAspect asp,
     ClassicCameraMode cam,
     bool is_rtl,
-    const ClassicNameBankOverride* names) {
+    const ClassicNameBankOverride* names,
+    const ClassicNameBankOverride* en_names = nullptr,
+    const ClassicNameBankOverride* ja_names = nullptr) {
     const std::string mod_json=build_classic_host_mod_pack_self_check_json(
         minfo,spr,mixer,state,asp,cam,is_rtl);
     return build_classic_all_self_checks_report(
-        spr,mixer,mod_json,story,content,state,asp,cam,is_rtl,names).json;
+        spr,mixer,mod_json,story,content,state,asp,cam,is_rtl,names,en_names,ja_names).json;
 }
 }
 
@@ -9796,6 +9823,13 @@ int main(int argc,char** argv) {
         if(argc==2 && std::string_view(argv[1])=="--campaign-self-check") {
             std::cout<<format_classic_campaign_self_check_json(
                 run_classic_campaign_self_check(MatchContent{}))<<'\n';
+            return 0;
+        }
+        if(argc==2 && std::string_view(argv[1])=="--dub-self-check") {
+            const ClassicAudioMixer mixer{};
+            const ClassicStoryScript story=build_default_classic_story_script();
+            std::cout<<format_classic_dub_self_check_json(
+                run_classic_dub_self_check(mixer,story))<<'\n';
             return 0;
         }
         if(argc==2 && std::string_view(argv[1])=="--self-check-all") {
@@ -9850,6 +9884,16 @@ int main(int argc,char** argv) {
                 run_classic_campaign_self_check(match->content))<<'\n';
             return 0;
         }
+        if(options.dub_self_check) {
+            std::cout<<format_classic_dub_self_check_json(
+                run_classic_dub_self_check(
+                    match->audio_mixer,
+                    match->story.script(),
+                    match->mod_manager.name_overrides(ClassicLanguage::english),
+                    match->mod_manager.name_overrides(ClassicLanguage::arabic),
+                    match->mod_manager.name_overrides(ClassicLanguage::japanese)))<<'\n';
+            return 0;
+        }
         if(options.self_check_all) {
             ClassicModPackSelfCheckManifestInfo minfo{};
             minfo.has_mod=match->mod_manager.has_mod();
@@ -9864,7 +9908,9 @@ int main(int argc,char** argv) {
             std::cout<<build_sdl_all_self_checks_json(
                 minfo,spr,match->audio_mixer,match->story.script(),
                 match->content,match->view_state(),asp,options.camera_mode,is_rtl,
-                match->mod_manager.name_overrides(options.language))<<'\n';
+                match->mod_manager.name_overrides(ClassicLanguage::arabic),
+                match->mod_manager.name_overrides(ClassicLanguage::english),
+                match->mod_manager.name_overrides(ClassicLanguage::japanese))<<'\n';
             return 0;
         }
         SDL_SetMainReady();

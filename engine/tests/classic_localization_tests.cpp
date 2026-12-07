@@ -173,6 +173,27 @@ int main() {
             }
         }
 
+        // 11. Sprint 16 Wave C: Japanese-transliterated Arabic defaults + dub override parity across all 63 slots
+        {
+            for (std::uint8_t id = 1u; id <= 63u; ++id) {
+                const auto en_n = classic_player_type_name(id, ClassicLanguage::english);
+                const auto ar_n = classic_player_type_name(id, ClassicLanguage::arabic);
+                const auto ja_n = classic_player_type_name(id, ClassicLanguage::japanese);
+                require(!en_n.empty() && !ar_n.empty() && !ja_n.empty(), "missing default actor name");
+            }
+            require(classic_player_type_name(32u, ClassicLanguage::arabic) == L"\u0645\u064A\u0633\u0648\u063A\u064A",
+                    "AR default for actor 32 must preserve Japanese transliteration");
+            const ClassicNameBankOverride dub_pair{
+                {std::uint8_t{1u}, L"\u0645\u0627\u062C\u062F"},
+                {std::uint8_t{32u}, L"\u0645\u0627\u0632\u0646"}};
+            require(classic_player_type_name(1u, ClassicLanguage::arabic, &dub_pair) == L"\u0645\u0627\u062C\u062F",
+                    "AR dub override failed for actor 1");
+            require(classic_player_type_name(32u, ClassicLanguage::arabic, &dub_pair) == L"\u0645\u0627\u0632\u0646",
+                    "AR dub override failed for actor 32");
+            require(!classic_player_type_name(2u, ClassicLanguage::arabic, &dub_pair).empty(),
+                    "Unoverridden actor 2 fallback empty");
+        }
+
         std::cout << "PASS classic_localization_tests\n";
         return 0;
     } catch (const std::exception& e) {

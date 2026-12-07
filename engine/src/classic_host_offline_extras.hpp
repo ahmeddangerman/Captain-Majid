@@ -29,7 +29,10 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <ctime>
+#include <cwchar>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -54,7 +57,9 @@ enum class ClassicSaveBrowserResult : std::uint8_t {
     none = 0,
     saved = 1,
     loaded = 2,
-    failed = 3
+    failed = 3,
+    confirm_delete_pending = 4,
+    deleted = 5
 };
 
 struct ClassicSaveSlotSummary {
@@ -1554,6 +1559,7 @@ public:
 
     void set_cursor(std::size_t index) noexcept {
         cursor_ = index % kSlotCount;
+        delete_confirm_armed_ = false;
     }
 
     void move_cursor(int delta) noexcept {
@@ -1563,17 +1569,31 @@ public:
         const std::ptrdiff_t count = static_cast<std::ptrdiff_t>(kSlotCount);
         std::ptrdiff_t next = (static_cast<std::ptrdiff_t>(cursor_) + (delta % count) + count) % count;
         cursor_ = static_cast<std::size_t>(next);
+        delete_confirm_armed_ = false;
     }
 
-    void set_action(ClassicSaveBrowserAction act) noexcept { action_ = act; }
+    void set_action(ClassicSaveBrowserAction act) noexcept {
+        action_ = act;
+        delete_confirm_armed_ = false;
+    }
     void toggle_action() noexcept {
         action_ = (action_ == ClassicSaveBrowserAction::save)
             ? ClassicSaveBrowserAction::load
             : ClassicSaveBrowserAction::save;
+        delete_confirm_armed_ = false;
     }
 
+    bool delete_confirm_armed() const noexcept { return delete_confirm_armed_; }
+    bool delete_confirm_active_at(std::size_t index) const noexcept {
+        return delete_confirm_armed_ && cursor_ == index;
+    }
+    void cancel_delete_confirm() noexcept { delete_confirm_armed_ = false; }
+
     void set_status_message(std::wstring msg) { status_message_ = std::move(msg); }
-    void close() noexcept { active_ = false; }
+    void close() noexcept {
+        active_ = false;
+        delete_confirm_armed_ = false;
+    }
 
     void open(const ClassicHostOfflineExtras& extras,
               const MatchContentIdentity& identity,
@@ -1601,6 +1621,10 @@ public:
                                               const MatchContentIdentity& identity,
                                               const ClassicCampaignState& campaign,
                                               ClassicLanguage lang);
+
+    ClassicSaveBrowserResult delete_selected(ClassicHostOfflineExtras& extras,
+                                             const MatchContentIdentity& identity,
+                                             ClassicLanguage lang);
 
     bool preview_samples_active() const noexcept { return preview_samples_active_; }
     void open_preview(const ClassicHostOfflineExtras& extras,
@@ -1637,6 +1661,7 @@ private:
     ClassicSaveBrowserAction action_ = ClassicSaveBrowserAction::save;
     std::array<ClassicSaveSlotSummary, kSlotCount> slots_{};
     std::wstring status_message_{};
+    bool delete_confirm_armed_ = false;
 };
 
 struct ClassicFrontendProfilePill {
@@ -2370,6 +2395,8 @@ struct ClassicPenaltyShootoutView {
     std::wstring direction_heading{};
     std::array<std::wstring, 3> direction_labels{};
     std::wstring pressure_banner{};
+    std::wstring turn_banner{};
+    std::wstring sudden_death_badge{};
     std::wstring controls_hint{};
     ClassicStoryPortraitSlotView kicker_portrait{};
     ClassicStoryPortraitSlotView keeper_portrait{};
@@ -2915,6 +2942,72 @@ public:
         std::wstring msg;
         (void)load_slot_with_status(slot_index, out_state, identity, lang, msg);
         return msg;
+    }
+
+    bool delete_slot_with_status(std::size_t slot_index,
+                                 ClassicLanguage lang,
+                                 std::wstring& out_message) {
+        if (!save_dir_) {
+            out_message = std::wstring(extras_pick(
+                lang,
+                L"Pass --save-dir PATH to enable save slots",
+                L"\u0645\u0631\u0651\u0631 --save-dir \u0644\u062A\u0641\u0639\u064A\u0644 \u062E\u0627\u0646\u0627\u062A \u0627\u0644\u062D\u0641\u0638",
+                L"--save-dir \u3092\u6307\u5B9A\u3057\u3066\u30BB\u30FC\u30D6\u6A5F\u80FD\u3092\u6709\u52B9\u5316"));
+            return false;
+        }
+        if (slot_index >= agy::kCampaignSaveSlotCount) {
+            out_message = std::wstring(extras_pick(
+                lang, L"Invalid slot", L"\u062E\u0627\u0646\u0629 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629", L"\u7121\u52B9\u306A\u30B9\u30ED\u30C3\u30C8"));
+            return false;
+        }
+        const auto slot_txt = format_slot_number(slot_index, lang);
+        char fname[24];
+        std::snprintf(fname, sizeof(fname), "slot_%u.cmjmatch", static_cast<unsigned>(slot_index));
+        std::filesystem::path target = *save_dir_;
+        target /= fname;
+        const bool had_rec = (save_slots_.slot(slot_index) != nullptr);
+        std::error_code ec;
+        const bool had_file = std::filesystem::exists(target, ec);
+        if (!had_rec && !had_file) {
+            out_message.assign(extras_pick(
+                lang, L"Slot ", L"\u0627\u0644\u062E\u0627\u0646\u0629 ", L"\u30B9\u30ED\u30C3\u30C8"));
+            out_message += slot_txt;
+            out_message += extras_pick(
+                lang, L" is empty", L" \u0641\u0627\u0631\u063A\u0629", L"\u306F\u7A7A\u3067\u3059");
+            return false;
+        }
+        if (had_file) {
+            ec.clear();
+            std::filesystem::remove(target, ec);
+            if (ec) {
+                out_message.assign(extras_pick(
+                    lang,
+                    L"Failed deleting slot file",
+                    L"\u0641\u0634\u0644 \u062D\u0630\u0641 \u0645\u0644\u0641 \u0627\u0644\u062E\u0627\u0646\u0629",
+                    L"\u30B9\u30ED\u30C3\u30C8\u30D5\u30A1\u30A4\u30EB\u306E\u524A\u9664\u306B\u5931\u6557\u3057\u307E\u3057\u305F"));
+                return false;
+            }
+        }
+        if (had_rec) {
+            target = *save_dir_;
+            target /= "classic_save_slots.bin";
+            if (save_slots_.erase_slot(slot_index) != agy::SaveSlotsError::ok ||
+                save_slots_.save_file(target) != agy::SaveSlotsError::ok) {
+                out_message.assign(extras_pick(
+                    lang,
+                    L"Failed updating save slots",
+                    L"\u0641\u0634\u0644 \u062A\u062D\u062F\u064A\u062B \u062E\u0627\u0646\u0627\u062A \u0627\u0644\u062D\u0641\u0638",
+                    L"\u30BB\u30FC\u30D6\u30B9\u30ED\u30C3\u30C8\u306E\u66F4\u65B0\u306B\u5931\u6557\u3057\u307E\u3057\u305F"));
+                return false;
+            }
+        }
+        out_message.assign(extras_pick(
+            lang, L"Deleted Slot ", L"\u062A\u0645 \u062D\u0630\u0641 \u0627\u0644\u062E\u0627\u0646\u0629 ", L"\u30B9\u30ED\u30C3\u30C8"));
+        out_message += slot_txt;
+        if (lang == ClassicLanguage::japanese) {
+            out_message += L"\u3092\u524A\u9664\u3057\u307E\u3057\u305F";
+        }
+        return true;
     }
 
     ClassicSaveSlotSummary inspect_save_slot(std::size_t slot_index,
@@ -6657,6 +6750,7 @@ inline void ClassicSaveBrowserOverlay::open(const ClassicHostOfflineExtras& extr
                                             ClassicLanguage lang) {
     active_ = true;
     preview_samples_active_ = false;
+    delete_confirm_armed_ = false;
     status_message_.clear();
     refresh(extras, identity, lang);
 }
@@ -6734,6 +6828,7 @@ inline ClassicSaveBrowserResult ClassicSaveBrowserOverlay::save_selected(
     const ClassicCampaignState& campaign,
     ClassicLanguage lang) {
     action_ = ClassicSaveBrowserAction::save;
+    delete_confirm_armed_ = false;
     std::wstring msg;
     const bool ok = extras.save_slot_with_status(cursor_, state, identity, campaign, lang, msg);
     status_message_ = std::move(msg);
@@ -6747,6 +6842,7 @@ inline ClassicSaveBrowserResult ClassicSaveBrowserOverlay::load_selected(
     const MatchContentIdentity& identity,
     ClassicLanguage lang) {
     action_ = ClassicSaveBrowserAction::load;
+    delete_confirm_armed_ = false;
     std::wstring msg;
     const bool ok = extras.load_slot_with_status(cursor_, out_state, identity, lang, msg);
     status_message_ = std::move(msg);
@@ -6768,6 +6864,44 @@ inline ClassicSaveBrowserResult ClassicSaveBrowserOverlay::confirm_selected(
         return load_selected(extras, in_out_state, identity, lang);
     }
     return save_selected(extras, in_out_state, identity, campaign, lang);
+}
+
+inline ClassicSaveBrowserResult ClassicSaveBrowserOverlay::delete_selected(
+    ClassicHostOfflineExtras& extras,
+    const MatchContentIdentity& identity,
+    ClassicLanguage lang) {
+    if (cursor_ >= kSlotCount) {
+        delete_confirm_armed_ = false;
+        return ClassicSaveBrowserResult::failed;
+    }
+    std::wstring msg;
+    if (!extras.has_save_directory() || !slots_[cursor_].occupied) {
+        delete_confirm_armed_ = false;
+        (void)extras.delete_slot_with_status(cursor_, lang, msg);
+        status_message_ = std::move(msg);
+        return ClassicSaveBrowserResult::failed;
+    }
+    if (!delete_confirm_armed_) {
+        delete_confirm_armed_ = true;
+        const auto slot_txt = ClassicHostOfflineExtras::format_slot_number(cursor_, lang);
+        status_message_.assign(ClassicHostOfflineExtras::extras_pick(
+            lang,
+            L"Press Del/Y again to delete Slot ",
+            L"\u0627\u0636\u063A\u0637 \u202ADel/Y\u202C \u0645\u062C\u062F\u062F\u0627\u064B \u0644\u062D\u0630\u0641 \u0627\u0644\u062E\u0627\u0646\u0629 ",
+            L"\u3082\u3046\u4E00\u5EA6 Del/Y \u3067\u30B9\u30ED\u30C3\u30C8"));
+        status_message_ += slot_txt;
+        status_message_ += ClassicHostOfflineExtras::extras_pick(
+            lang,
+            L" (Esc cancels)",
+            L" (\u202AEsc\u202C \u0644\u0644\u0625\u0644\u063A\u0627\u0621)",
+            L"\u3092\u524A\u9664 (Esc\u3067\u4E2D\u6B62)");
+        return ClassicSaveBrowserResult::confirm_delete_pending;
+    }
+    delete_confirm_armed_ = false;
+    const bool ok = extras.delete_slot_with_status(cursor_, lang, msg);
+    status_message_ = std::move(msg);
+    refresh(extras, identity, lang);
+    return ok ? ClassicSaveBrowserResult::deleted : ClassicSaveBrowserResult::failed;
 }
 
 inline std::wstring ClassicSaveBrowserOverlay::title_text(ClassicLanguage lang) const {
@@ -6796,9 +6930,9 @@ inline std::wstring ClassicSaveBrowserOverlay::mode_badge_text(ClassicLanguage l
 inline std::wstring ClassicSaveBrowserOverlay::controls_hint_text(ClassicLanguage lang) const {
     return std::wstring(ClassicHostOfflineExtras::extras_pick(
         lang,
-        L"Up/Down Slot \u00B7 Left/Right Mode \u00B7 S Save \u00B7 L Load \u00B7 Enter/Z Apply \u00B7 Esc/F10 Close",
-        L"\u0623\u0639\u0644\u0649/\u0623\u0633\u0641\u0644 \u062E\u0627\u0646\u0629 \u00B7 \u064A\u0645\u064A\u0646/\u064A\u0633\u0627\u0631 \u0627\u0644\u0648\u0636\u0639 \u00B7 S \u062D\u0641\u0638 \u00B7 L \u062A\u062D\u0645\u064A\u0644 \u00B7 Enter/Z \u062A\u0646\u0641\u064A\u0630 \u00B7 Esc/F10 \u0625\u063A\u0644\u0627\u0642",
-        L"\u4E0A\u4E0B \u30B9\u30ED\u30C3\u30C8 \u00B7 \u5DE6\u53F3 \u5207\u66FF \u00B7 S \u4FDD\u5B58 \u00B7 L \u8AAD\u8FBC \u00B7 Enter/Z \u6C7A\u5B9A \u00B7 Esc/F10 \u9589\u3058\u308B"));
+        L"Up/Down Slot \u00B7 Left/Right Mode \u00B7 S Save \u00B7 L Load \u00B7 Del Delete \u00B7 Enter/Z Apply \u00B7 Esc/F10 Close",
+        L"\u0623\u0639\u0644\u0649/\u0623\u0633\u0641\u0644 \u062E\u0627\u0646\u0629 \u00B7 \u064A\u0645\u064A\u0646/\u064A\u0633\u0627\u0631 \u0627\u0644\u0648\u0636\u0639 \u00B7 S \u062D\u0641\u0638 \u00B7 L \u062A\u062D\u0645\u064A\u0644 \u00B7 Del \u062D\u0630\u0641 \u00B7 Enter/Z \u062A\u0646\u0641\u064A\u0630 \u00B7 Esc/F10 \u0625\u063A\u0644\u0627\u0642",
+        L"\u4E0A\u4E0B \u30B9\u30ED\u30C3\u30C8 \u00B7 \u5DE6\u53F3 \u5207\u66FF \u00B7 S \u4FDD\u5B58 \u00B7 L \u8AAD\u8FBC \u00B7 Del \u524A\u9664 \u00B7 Enter/Z \u6C7A\u5B9A \u00B7 Esc/F10 \u9589\u3058\u308B"));
 }
 
 inline std::wstring ClassicSaveBrowserOverlay::no_save_dir_hint(ClassicLanguage lang) const {
@@ -8464,17 +8598,15 @@ inline ClassicActionMenuCardView ClassicHostOfflineExtras::build_action_menu_car
     const std::uint16_t carrier_guts = preview_low_guts_ ? std::uint16_t{120u} : carrier.stamina;
     out.carrier_guts = carrier_guts;
 
-    const auto rtl_wrap = [&](const std::wstring& s) -> std::wstring {
+    auto rtl_wrap = [rtl](std::wstring s) -> std::wstring {
+        return rtl ? (L"\u202A" + std::move(s) + L"\u202C") : s;
+    };
+    auto num_str = [rtl](unsigned v) -> std::wstring {
+        const auto s = std::to_wstring(v);
         return rtl ? (L"\u202A" + s + L"\u202C") : s;
     };
-    const auto num_str = [&](unsigned v) -> std::wstring {
-        return rtl_wrap(std::to_wstring(v));
-    };
-    const auto shirt_num_of = [](std::uint8_t slot) -> unsigned {
-        if (slot == 0u || slot == 11u) {
-            return 1u;
-        }
-        return slot < 11u ? unsigned(slot) : unsigned(slot - 10u);
+    auto shirt_num_of = [](std::uint8_t slot) noexcept -> unsigned {
+        return (slot == 0u || slot == 11u) ? 1u : (slot < 11u ? unsigned(slot) : unsigned(slot - 10u));
     };
 
     const std::wstring carrier_num = std::to_wstring(shirt_num_of(carrier_slot));
@@ -8850,18 +8982,19 @@ inline ClassicPenaltyShootoutView ClassicHostOfflineExtras::build_penalty_shooto
         out.sudden_death = false;
     }
 
-    const auto rtl_wrap = [&](const std::wstring& s) -> std::wstring {
-        return rtl ? (L"\u202A" + s + L"\u202C") : s;
+    auto app_u = [](std::wstring& dst, unsigned v, bool wrap_rtl) {
+        wchar_t wbuf[16];
+        std::swprintf(wbuf, 16, L"%u", v);
+        if (wrap_rtl) dst.push_back(L'\u202A');
+        dst += wbuf;
+        if (wrap_rtl) dst.push_back(L'\u202C');
     };
-    const auto num_str = [&](unsigned v) -> std::wstring {
-        return rtl_wrap(std::to_wstring(v));
-    };
-    const auto shirt_num_of = [](std::uint8_t slot) -> unsigned {
-        if (slot == 0u || slot == 11u) {
-            return 1u;
-        }
-        return slot < 11u ? unsigned(slot) : unsigned(slot - 10u);
-    };
+    const std::uint8_t k_shirt = (kicker_slot == 0u || kicker_slot == 11u) ? 1u
+        : (kicker_slot < 11u ? kicker_slot : static_cast<std::uint8_t>(kicker_slot - 10u));
+    const std::uint8_t g_shirt = (keeper_slot == 0u || keeper_slot == 11u) ? 1u
+        : (keeper_slot < 11u ? keeper_slot : static_cast<std::uint8_t>(keeper_slot - 10u));
+    const unsigned k_num = k_shirt;
+    const unsigned g_num = g_shirt;
 
     const auto& kicker = field.roster[kicker_slot < 22u ? kicker_slot : 10u];
     const auto& keeper = field.roster[keeper_slot < 22u ? keeper_slot : 11u];
@@ -8885,111 +9018,191 @@ inline ClassicPenaltyShootoutView ClassicHostOfflineExtras::build_penalty_shooto
         ? classic_player_type_name(keeper.type, lang, name_overrides)
         : classic_player_slot_text(keeper_slot, lang);
 
-    const std::wstring h_tag = std::wstring(extras_pick(lang, L"HOME", L"\u0641\u0631\u064A\u0642\u0643", L"\u81EA"));
-    const std::wstring a_tag = std::wstring(extras_pick(lang, L"AWAY", L"\u0627\u0644\u062E\u0635\u0645", L"\u6575"));
-    out.left_team_tag = rtl ? a_tag : h_tag;
-    out.right_team_tag = rtl ? h_tag : a_tag;
+    const std::wstring_view h_tag = extras_pick(lang, L"HOME", L"\u0641\u0631\u064A\u0642\u0643", L"\u81EA");
+    const std::wstring_view a_tag = extras_pick(lang, L"AWAY", L"\u0627\u0644\u062E\u0635\u0645", L"\u6575");
+    out.left_team_tag.assign(rtl ? a_tag : h_tag);
+    out.right_team_tag.assign(rtl ? h_tag : a_tag);
 
-    const auto pip_mark = [](ClassicPkPipKind p) noexcept -> wchar_t {
-        switch (p) {
-        case ClassicPkPipKind::scored: return L'O';
-        case ClassicPkPipKind::missed: return L'X';
-        case ClassicPkPipKind::pending:
-        default: return L'-';
-        }
-    };
     for (std::size_t i = 0u; i < 5u; ++i) {
-        if (rtl) {
-            out.display_left_pips[i] = out.away_pips_logical[4u - i];
-            out.display_right_pips[i] = out.home_pips_logical[4u - i];
-        } else {
-            out.display_left_pips[i] = out.home_pips_logical[i];
-            out.display_right_pips[i] = out.away_pips_logical[i];
-        }
-        out.display_left_marks[i] = pip_mark(out.display_left_pips[i]);
-        out.display_right_marks[i] = pip_mark(out.display_right_pips[i]);
+        const auto lp = rtl ? out.away_pips_logical[4u - i] : out.home_pips_logical[i];
+        const auto rp = rtl ? out.home_pips_logical[4u - i] : out.away_pips_logical[i];
+        out.display_left_pips[i] = lp;
+        out.display_right_pips[i] = rp;
+        out.display_left_marks[i] = (lp == ClassicPkPipKind::scored) ? L'O' : ((lp == ClassicPkPipKind::missed) ? L'X' : L'-');
+        out.display_right_marks[i] = (rp == ClassicPkPipKind::scored) ? L'O' : ((rp == ClassicPkPipKind::missed) ? L'X' : L'-');
     }
 
-    const unsigned k_num = shirt_num_of(kicker_slot);
-    const unsigned g_num = shirt_num_of(keeper_slot);
     switch (lang) {
     case ClassicLanguage::arabic:
-        out.title = L"\u0631\u0643\u0644\u0627\u062A \u0627\u0644\u062A\u0631\u062C\u064A\u062D  \u00B7  \u0627\u0644\u0645\u0633\u062F\u062F \u0645\u0642\u0627\u0628\u0644 \u0627\u0644\u062D\u0627\u0631\u0633";
-        out.round_badge = out.sudden_death
-            ? (L"\u0627\u0644\u062D\u0633\u0645 \u0627\u0644\u0645\u0628\u0627\u0634\u0631  \u00B7  \u0627\u0644\u062C\u0648\u0644\u0629 " + num_str(out.round_number))
-            : (L"\u0627\u0644\u062C\u0648\u0644\u0629 " + rtl_wrap(std::to_wstring(out.round_number) + L"/5"));
-        out.score_line = L"\u062A\u0631\u062C\u064A\u062D " + rtl_wrap(std::to_wstring(out.away_scored) + L" : " + std::to_wstring(out.home_scored));
-        out.kicker_badge = L"\u0627\u0644\u0645\u0633\u062F\u062F \u00B7 " + num_str(k_num);
-        out.keeper_badge = L"\u0627\u0644\u062D\u0627\u0631\u0633 \u00B7 " + num_str(g_num);
-        out.kicker_stats_line = L"\u0645." + num_str(kicker.level) + L"  \u00B7  \u0627\u0644\u062A\u0633\u062F\u064A\u062F " + num_str(kick_val);
-        out.keeper_stats_line = L"\u0645." + num_str(keeper.level) + L"  \u00B7  \u0627\u0644\u062A\u0635\u062F\u064A " + num_str(keep_val);
-        out.direction_heading = home_kicking
+        out.title.assign(L"\u0631\u0643\u0644\u0627\u062A \u0627\u0644\u062A\u0631\u062C\u064A\u062D  \u00B7  \u0627\u0644\u0645\u0633\u062F\u062F \u0645\u0642\u0627\u0628\u0644 \u0627\u0644\u062D\u0627\u0631\u0633");
+        if (out.sudden_death) {
+            out.round_badge.assign(L"\u0627\u0644\u062D\u0633\u0645 \u0627\u0644\u0645\u0628\u0627\u0634\u0631  \u00B7  \u0627\u0644\u062C\u0648\u0644\u0629 ");
+            app_u(out.round_badge, out.round_number, true);
+        } else {
+            out.round_badge.assign(L"\u0627\u0644\u062C\u0648\u0644\u0629 \u202A");
+            app_u(out.round_badge, out.round_number, false);
+            out.round_badge += L"/5\u202C";
+        }
+        out.score_line.assign(L"\u062A\u0631\u062C\u064A\u062D \u202A");
+        app_u(out.score_line, out.away_scored, false);
+        out.score_line += L" : ";
+        app_u(out.score_line, out.home_scored, false);
+        out.score_line.push_back(L'\u202C');
+        out.kicker_badge.assign(L"\u0627\u0644\u0645\u0633\u062F\u062F \u00B7 ");
+        app_u(out.kicker_badge, k_num, true);
+        out.keeper_badge.assign(L"\u0627\u0644\u062D\u0627\u0631\u0633 \u00B7 ");
+        app_u(out.keeper_badge, g_num, true);
+        out.kicker_stats_line.assign(L"\u0645.");
+        app_u(out.kicker_stats_line, kicker.level, true);
+        out.kicker_stats_line += L"  \u00B7  \u0627\u0644\u062A\u0633\u062F\u064A\u062F ";
+        app_u(out.kicker_stats_line, kick_val, true);
+        out.keeper_stats_line.assign(L"\u0645.");
+        app_u(out.keeper_stats_line, keeper.level, true);
+        out.keeper_stats_line += L"  \u00B7  \u0627\u0644\u062A\u0635\u062F\u064A ";
+        app_u(out.keeper_stats_line, keep_val, true);
+        out.direction_heading.assign(home_kicking
             ? L"\u0627\u062E\u062A\u0631 \u0632\u0627\u0648\u064A\u0629 \u0627\u0644\u062A\u0633\u062F\u064A\u062F"
-            : L"\u0627\u062E\u062A\u0631 \u062C\u0647\u0629 \u0627\u0644\u062A\u0635\u062F\u064A";
-        out.direction_labels = {L"\u064A\u0633\u0627\u0631", L"\u0648\u0633\u0637", L"\u064A\u0645\u064A\u0646"};
-        out.pressure_banner = L"\u062F\u0642\u0629 \u0627\u0644\u062A\u0633\u062F\u064A\u062F " + rtl_wrap(std::to_wstring(out.accuracy_pct) + L"%") +
-                              L"  \u00B7  \u062A\u0648\u0642\u0639 \u0627\u0644\u062D\u0627\u0631\u0633 " + rtl_wrap(std::to_wstring(out.keeper_read_pct) + L"%") +
-                              L"  \u00B7  " + (out.sudden_death ? L"\u0631\u0643\u0644\u0629 \u062D\u0627\u0633\u0645\u0629!" : L"\u0636\u063A\u0637 \u0639\u0627\u0644\u064D");
-        out.controls_hint = L"\u064A\u0633\u0627\u0631/\u064A\u0645\u064A\u0646 \u0644\u0644\u062A\u0635\u0648\u064A\u0628  \u00B7  " +
-                            rtl_wrap(L"Z/Enter") + L" \u0644\u0644\u062A\u0646\u0641\u064A\u0630";
+            : L"\u0627\u062E\u062A\u0631 \u062C\u0647\u0629 \u0627\u0644\u062A\u0635\u062F\u064A");
+        out.direction_labels[0].assign(L"\u064A\u0633\u0627\u0631");
+        out.direction_labels[1].assign(L"\u0648\u0633\u0637");
+        out.direction_labels[2].assign(L"\u064A\u0645\u064A\u0646");
+        out.pressure_banner.assign(L"\u062F\u0642\u0629 \u0627\u0644\u062A\u0633\u062F\u064A\u062F \u202A");
+        app_u(out.pressure_banner, out.accuracy_pct, false);
+        out.pressure_banner += L"%\u202C  \u00B7  \u062A\u0648\u0642\u0639 \u0627\u0644\u062D\u0627\u0631\u0633 \u202A";
+        app_u(out.pressure_banner, out.keeper_read_pct, false);
+        out.pressure_banner += L"%\u202C  \u00B7  ";
+        out.pressure_banner += (out.sudden_death ? L"\u0631\u0643\u0644\u0629 \u062D\u0627\u0633\u0645\u0629!" : L"\u0636\u063A\u0637 \u0639\u0627\u0644\u064D");
+        out.turn_banner.assign(home_kicking ? L"\u062F\u0648\u0631\u0643: \u0627\u0644\u0645\u0633\u062F\u062F " : L"\u062F\u0648\u0631\u0643: \u0627\u0644\u062D\u0627\u0631\u0633 ");
+        out.turn_banner += home_kicking ? out.kicker_name : out.keeper_name;
+        out.turn_banner += L" \u00B7 ";
+        app_u(out.turn_banner, home_kicking ? k_num : g_num, true);
+        if (out.sudden_death) {
+            out.sudden_death_badge.assign(L"\u0627\u0644\u0645\u0648\u062A \u0627\u0644\u0645\u0641\u0627\u062C\u0626 \u00B7 ");
+            app_u(out.sudden_death_badge, out.round_number, true);
+        } else {
+            out.sudden_death_badge.assign(L"\u0633\u0644\u0633\u0644\u0629 \u202A5\u202C \u0631\u0643\u0644\u0627\u062A");
+        }
+        out.controls_hint.assign(L"\u064A\u0633\u0627\u0631/\u064A\u0645\u064A\u0646 \u0644\u0644\u062A\u0635\u0648\u064A\u0628  \u00B7  \u202AZ/Enter\u202C \u0644\u0644\u062A\u0646\u0641\u064A\u0630");
         break;
     case ClassicLanguage::japanese:
-        out.title = L"PK\u6226  \u00B7  \u30AD\u30C3\u30AB\u30FC vs \u30AD\u30FC\u30D1\u30FC";
-        out.round_badge = out.sudden_death
-            ? (L"\u30B5\u30C9\u30F3\u30C7\u30B9  \u00B7  \u7B2C" + std::to_wstring(out.round_number) + L"\u56DE")
-            : (L"\u7B2C" + std::to_wstring(out.round_number) + L"/5\u56DE");
-        out.score_line = L"PK\u6226 " + std::to_wstring(out.home_scored) + L" : " + std::to_wstring(out.away_scored);
-        out.kicker_badge = L"#" + std::to_wstring(k_num) + L" \u30AD\u30C3\u30AB\u30FC";
-        out.keeper_badge = L"\u30AD\u30FC\u30D1\u30FC #" + std::to_wstring(g_num);
-        out.kicker_stats_line = L"\u30EC\u30D9\u30EB" + std::to_wstring(kicker.level) + L"  \u00B7  \u30AD\u30C3\u30AF " + std::to_wstring(kick_val);
-        out.keeper_stats_line = L"\u30EC\u30D9\u30EB" + std::to_wstring(keeper.level) + L"  \u00B7  \u5B88\u5099 " + std::to_wstring(keep_val);
-        out.direction_heading = home_kicking
+        out.title.assign(L"PK\u6226  \u00B7  \u30AD\u30C3\u30AB\u30FC vs \u30AD\u30FC\u30D1\u30FC");
+        if (out.sudden_death) {
+            out.round_badge.assign(L"\u30B5\u30C9\u30F3\u30C7\u30B9  \u00B7  \u7B2C");
+            app_u(out.round_badge, out.round_number, false);
+            out.round_badge += L"\u56DE";
+        } else {
+            out.round_badge.assign(L"\u7B2C");
+            app_u(out.round_badge, out.round_number, false);
+            out.round_badge += L"/5\u56DE";
+        }
+        out.score_line.assign(L"PK\u6226 ");
+        app_u(out.score_line, out.home_scored, false);
+        out.score_line += L" : ";
+        app_u(out.score_line, out.away_scored, false);
+        out.kicker_badge.assign(L"#");
+        app_u(out.kicker_badge, k_num, false);
+        out.kicker_badge += L" \u30AD\u30C3\u30AB\u30FC";
+        out.keeper_badge.assign(L"\u30AD\u30FC\u30D1\u30FC #");
+        app_u(out.keeper_badge, g_num, false);
+        out.kicker_stats_line.assign(L"\u30EC\u30D9\u30EB");
+        app_u(out.kicker_stats_line, kicker.level, false);
+        out.kicker_stats_line += L"  \u00B7  \u30AD\u30C3\u30AF ";
+        app_u(out.kicker_stats_line, kick_val, false);
+        out.keeper_stats_line.assign(L"\u30EC\u30D9\u30EB");
+        app_u(out.keeper_stats_line, keeper.level, false);
+        out.keeper_stats_line += L"  \u00B7  \u5B88\u5099 ";
+        app_u(out.keeper_stats_line, keep_val, false);
+        out.direction_heading.assign(home_kicking
             ? L"\u30B7\u30E5\u30FC\u30C8\u65B9\u5411\u3092\u9078\u629E"
-            : L"\u30BB\u30FC\u30D6\u65B9\u5411\u3092\u9078\u629E";
-        out.direction_labels = {L"\u5DE6", L"\u4E2D\u592E", L"\u53F3"};
-        out.pressure_banner = L"\u30AD\u30C3\u30AF\u7CBE\u5EA6 " + std::to_wstring(out.accuracy_pct) + L"%  \u00B7  GK\u8AAD\u307F " +
-                              std::to_wstring(out.keeper_read_pct) + L"%  \u00B7  " +
-                              (out.sudden_death ? L"\u6C7A\u7740\u306E\u4E00\u8E74\uFF01" : L"\u7DCA\u5F35\u306E\u77AC\u9593");
-        out.controls_hint = L"\u5DE6\u53F3 \u65B9\u5411\u9078\u629E  \u00B7  Z/Enter \u6C7A\u5B9A  \u00B7  5\u672C\u5236 / \u30B5\u30C9\u30F3\u30C7\u30B9";
+            : L"\u30BB\u30FC\u30D6\u65B9\u5411\u3092\u9078\u629E");
+        out.direction_labels[0].assign(L"\u5DE6");
+        out.direction_labels[1].assign(L"\u4E2D\u592E");
+        out.direction_labels[2].assign(L"\u53F3");
+        out.pressure_banner.assign(L"\u30AD\u30C3\u30AF\u7CBE\u5EA6 ");
+        app_u(out.pressure_banner, out.accuracy_pct, false);
+        out.pressure_banner += L"%  \u00B7  GK\u8AAD\u307F ";
+        app_u(out.pressure_banner, out.keeper_read_pct, false);
+        out.pressure_banner += L"%  \u00B7  ";
+        out.pressure_banner += (out.sudden_death ? L"\u6C7A\u7740\u306E\u4E00\u8E74\uFF01" : L"\u7DCA\u5F35\u306E\u77AC\u9593");
+        out.turn_banner.assign(home_kicking ? L"\u3042\u306A\u305F\u306E\u756A: \u30AD\u30C3\u30AB\u30FC #" : L"\u3042\u306A\u305F\u306E\u756A: \u30AD\u30FC\u30D1\u30FC #");
+        app_u(out.turn_banner, home_kicking ? k_num : g_num, false);
+        out.turn_banner.push_back(L' ');
+        out.turn_banner += home_kicking ? out.kicker_name : out.keeper_name;
+        if (out.sudden_death) {
+            out.sudden_death_badge.assign(L"\u30B5\u30C9\u30F3\u30C7\u30B9 \u00B7 R");
+            app_u(out.sudden_death_badge, out.round_number, false);
+        } else {
+            out.sudden_death_badge.assign(L"5\u672C\u5236PK");
+        }
+        out.controls_hint.assign(L"\u5DE6\u53F3 \u65B9\u5411\u9078\u629E  \u00B7  Z/Enter \u6C7A\u5B9A  \u00B7  5\u672C\u5236 / \u30B5\u30C9\u30F3\u30C7\u30B9");
         break;
     case ClassicLanguage::english:
     default:
-        out.title = L"PENALTY SHOOTOUT  \u00B7  KICKER VS KEEPER";
-        out.round_badge = out.sudden_death
-            ? (L"SUDDEN DEATH  \u00B7  R" + std::to_wstring(out.round_number))
-            : (L"ROUND " + std::to_wstring(out.round_number) + L"/5");
-        out.score_line = L"PK " + std::to_wstring(out.home_scored) + L" : " + std::to_wstring(out.away_scored);
-        out.kicker_badge = L"#" + std::to_wstring(k_num) + L" KICKER";
-        out.keeper_badge = L"RIVAL KEEPER #" + std::to_wstring(g_num);
-        out.kicker_stats_line = L"Lv" + std::to_wstring(kicker.level) + L"  \u00B7  Kick " + std::to_wstring(kick_val);
-        out.keeper_stats_line = L"Lv" + std::to_wstring(keeper.level) + L"  \u00B7  Save " + std::to_wstring(keep_val);
-        out.direction_heading = home_kicking ? L"AIM SHOT DIRECTION" : L"KEEPER DIVE DIRECTION";
-        out.direction_labels = {L"LEFT", L"CENTER", L"RIGHT"};
-        out.pressure_banner = L"Kick Accuracy " + std::to_wstring(out.accuracy_pct) + L"%  \u00B7  Keeper Read " +
-                              std::to_wstring(out.keeper_read_pct) + L"%  \u00B7  " +
-                              (out.sudden_death ? L"DECISIVE KICK!" : L"HIGH PRESSURE");
-        out.controls_hint = L"Left/Right Aim  \u00B7  Z/Enter Shoot or Dive  \u00B7  First to 5 / Sudden Death";
+        out.title.assign(L"PENALTY SHOOTOUT  \u00B7  KICKER VS KEEPER");
+        if (out.sudden_death) {
+            out.round_badge.assign(L"SUDDEN DEATH  \u00B7  R");
+            app_u(out.round_badge, out.round_number, false);
+        } else {
+            out.round_badge.assign(L"ROUND ");
+            app_u(out.round_badge, out.round_number, false);
+            out.round_badge += L"/5";
+        }
+        out.score_line.assign(L"PK ");
+        app_u(out.score_line, out.home_scored, false);
+        out.score_line += L" : ";
+        app_u(out.score_line, out.away_scored, false);
+        out.kicker_badge.assign(L"#");
+        app_u(out.kicker_badge, k_num, false);
+        out.kicker_badge += L" KICKER";
+        out.keeper_badge.assign(L"RIVAL KEEPER #");
+        app_u(out.keeper_badge, g_num, false);
+        out.kicker_stats_line.assign(L"Lv");
+        app_u(out.kicker_stats_line, kicker.level, false);
+        out.kicker_stats_line += L"  \u00B7  Kick ";
+        app_u(out.kicker_stats_line, kick_val, false);
+        out.keeper_stats_line.assign(L"Lv");
+        app_u(out.keeper_stats_line, keeper.level, false);
+        out.keeper_stats_line += L"  \u00B7  Save ";
+        app_u(out.keeper_stats_line, keep_val, false);
+        out.direction_heading.assign(home_kicking ? L"AIM SHOT DIRECTION" : L"KEEPER DIVE DIRECTION");
+        out.direction_labels[0].assign(L"LEFT");
+        out.direction_labels[1].assign(L"CENTER");
+        out.direction_labels[2].assign(L"RIGHT");
+        out.pressure_banner.assign(L"Kick Accuracy ");
+        app_u(out.pressure_banner, out.accuracy_pct, false);
+        out.pressure_banner += L"%  \u00B7  Keeper Read ";
+        app_u(out.pressure_banner, out.keeper_read_pct, false);
+        out.pressure_banner += L"%  \u00B7  ";
+        out.pressure_banner += (out.sudden_death ? L"DECISIVE KICK!" : L"HIGH PRESSURE");
+        out.turn_banner.assign(home_kicking ? L"YOUR TURN: KICKER #" : L"YOUR TURN: KEEPER #");
+        app_u(out.turn_banner, home_kicking ? k_num : g_num, false);
+        out.turn_banner.push_back(L' ');
+        out.turn_banner += home_kicking ? out.kicker_name : out.keeper_name;
+        if (out.sudden_death) {
+            out.sudden_death_badge.assign(L"SUDDEN DEATH \u00B7 R");
+            app_u(out.sudden_death_badge, out.round_number, false);
+        } else {
+            out.sudden_death_badge.assign(L"5-KICK SERIES");
+        }
+        out.controls_hint.assign(L"Left/Right Aim  \u00B7  Z/Enter Shoot or Dive  \u00B7  First to 5 / Sudden Death");
         break;
     }
 
-    const auto make_port = [&](std::uint8_t slot, std::uint8_t type, bool is_kicker) {
-        ClassicStoryPortraitSlotView p{};
-        std::uint8_t aid = type;
-        if (aid == 0u) {
-            aid = static_cast<std::uint8_t>(shirt_num_of(slot));
-        }
+    auto fill_port = [&](ClassicStoryPortraitSlotView& p, std::uint8_t slot, std::uint8_t type, bool is_kicker) {
+        const std::uint8_t aid = (type != 0u) ? type : ((slot == 0u || slot == 11u) ? std::uint8_t{1u}
+            : (slot < 11u ? slot : static_cast<std::uint8_t>(slot - 10u)));
         p.visible = true;
         p.active = is_kicker;
         p.actor_id = aid;
-        p.portrait_id = "actor_" + std::to_string(static_cast<unsigned>(aid));
+        p.portrait_id = "actor_";
+        p.portrait_id += std::to_string(static_cast<unsigned>(aid));
         p.expression = is_kicker ? "determined" : "focused";
         p.team_id = (slot < 11u) ? std::uint8_t{0u} : away_team_id;
         p.away_kit = (slot >= 11u);
         p.mirror_horizontal = is_kicker ? rtl : !rtl;
-        return p;
     };
-    out.kicker_portrait = make_port(kicker_slot, kicker.type, true);
-    out.keeper_portrait = make_port(keeper_slot, keeper.type, false);
+    fill_port(out.kicker_portrait, kicker_slot, kicker.type, true);
+    fill_port(out.keeper_portrait, keeper_slot, keeper.type, false);
     out.display_left_is_kicker = !rtl;
     if (rtl) {
         out.display_left_badge = out.keeper_badge;
@@ -11438,6 +11651,274 @@ inline std::string format_classic_campaign_self_check_json(const ClassicCampaign
 }
 
 // ---------------------------------------------------------------------------
+// Voice-Dub Cue, Subtitle & WAV Path Validation (--dub-self-check)
+// ---------------------------------------------------------------------------
+
+enum class ClassicDubWavValidationStatus : std::uint8_t {
+    valid = 0,
+    empty_path = 1,
+    unsafe_path = 2,
+    invalid_extension = 3,
+    missing_file = 4
+};
+
+inline ClassicDubWavValidationStatus validate_classic_dub_wav_path(
+    std::string_view relative_path,
+    const std::filesystem::path* pack_root = nullptr,
+    bool check_disk = false) noexcept {
+    if (relative_path.empty()) {
+        return ClassicDubWavValidationStatus::empty_path;
+    }
+    if (relative_path.front() == '/' || relative_path.front() == '\\' ||
+        relative_path.back() == ' ' || relative_path.back() == '.') {
+        return ClassicDubWavValidationStatus::unsafe_path;
+    }
+    for (unsigned char c : relative_path) {
+        if (c < 0x20u || c == 0x7fu || c == ':') {
+            return ClassicDubWavValidationStatus::unsafe_path;
+        }
+    }
+    std::size_t seg_start = 0u;
+    while (seg_start <= relative_path.size()) {
+        const auto sep = relative_path.find_first_of("/\\", seg_start);
+        const std::size_t seg_end = (sep == std::string_view::npos) ? relative_path.size() : sep;
+        const auto seg = relative_path.substr(seg_start, seg_end - seg_start);
+        if (seg.empty() || seg == "." || seg == "..") {
+            return ClassicDubWavValidationStatus::unsafe_path;
+        }
+        if (sep == std::string_view::npos) {
+            break;
+        }
+        seg_start = sep + 1u;
+    }
+    if (relative_path.size() < 4u) {
+        return ClassicDubWavValidationStatus::invalid_extension;
+    }
+    const auto ext = relative_path.substr(relative_path.size() - 4u);
+    if (ext[0] != '.' ||
+        (ext[1] != 'w' && ext[1] != 'W') ||
+        (ext[2] != 'a' && ext[2] != 'A') ||
+        (ext[3] != 'v' && ext[3] != 'V')) {
+        return ClassicDubWavValidationStatus::invalid_extension;
+    }
+    if (check_disk && pack_root != nullptr) {
+        try {
+            const auto resolved = resolve_safe_pack_relative_path(*pack_root, relative_path);
+            std::error_code ec{};
+            if (!std::filesystem::is_regular_file(resolved, ec) || ec) {
+                return ClassicDubWavValidationStatus::missing_file;
+            }
+        } catch (const std::exception&) {
+            return ClassicDubWavValidationStatus::unsafe_path;
+        }
+    }
+    return ClassicDubWavValidationStatus::valid;
+}
+
+inline bool is_valid_classic_dub_story_cue(std::string_view cue_id) noexcept {
+    if (cue_id.empty()) {
+        return false;
+    }
+    if (parse_classic_audio_cue(cue_id).has_value()) {
+        return true;
+    }
+    if (cue_id.size() > 72u) {
+        return false;
+    }
+    char buf[80];
+    std::memcpy(buf, cue_id.data(), cue_id.size());
+    std::memcpy(buf + cue_id.size(), "_bgm", 4u);
+    return parse_classic_audio_cue(std::string_view(buf, cue_id.size() + 4u)).has_value();
+}
+
+struct ClassicDubSelfCheckReport {
+    bool all_checks_passed = false;
+    std::size_t audio_cue_count = kClassicAudioCueCount;
+    std::size_t invalid_cue_count = 0u;
+    std::size_t story_audio_cue_count = 0u;
+    std::size_t unresolved_story_cue_count = 0u;
+    std::size_t overridden_wav_cue_count = 0u;
+    std::size_t synth_fallback_cue_count = 0u;
+    std::size_t declared_wav_path_count = 0u;
+    std::size_t unsafe_wav_path_count = 0u;
+    std::size_t missing_wav_file_count = 0u;
+    std::size_t subtitle_line_count = 0u;
+    std::size_t localized_en_subtitles = 0u;
+    std::size_t localized_ar_subtitles = 0u;
+    std::size_t localized_ja_subtitles = 0u;
+    std::size_t ar_rtl_shaped_subtitles = 0u;
+    std::size_t missing_subtitle_count = 0u;
+    std::size_t actor_dub_slot_count = 63u;
+    std::size_t missing_actor_dub_count = 0u;
+    std::size_t overridden_ar_dub_names = 0u;
+    std::uint64_t dub_digest = 0u;
+};
+
+inline void classic_dub_check_trilingual(ClassicDubSelfCheckReport& rep, const ClassicTrilingualText& txt) {
+    ++rep.subtitle_line_count;
+    const bool en_ok = !txt.en.empty() && is_valid_utf8(txt.en);
+    const bool ar_ok = !txt.ar.empty() && is_valid_utf8(txt.ar);
+    const bool ja_ok = !txt.ja.empty() && is_valid_utf8(txt.ja);
+    rep.localized_en_subtitles += en_ok ? 1u : 0u;
+    rep.localized_ja_subtitles += ja_ok ? 1u : 0u;
+    if (ar_ok) {
+        ++rep.localized_ar_subtitles;
+        if (!shape_arabic_utf8(txt.ar).empty() &&
+            !reorder_bidi_visual_line_utf8(txt.ar, true).empty()) {
+            ++rep.ar_rtl_shaped_subtitles;
+        }
+    }
+    if (!en_ok || !ar_ok || !ja_ok) {
+        ++rep.missing_subtitle_count;
+    }
+}
+
+inline ClassicDubSelfCheckReport run_classic_dub_self_check(
+    const ClassicAudioMixer& audio_mixer,
+    const ClassicStoryScript& story_script,
+    const ClassicNameBankOverride* en_names = nullptr,
+    const ClassicNameBankOverride* ar_names = nullptr,
+    const ClassicNameBankOverride* ja_names = nullptr) {
+    ClassicDubSelfCheckReport rep{};
+    std::uint64_t h = 14695981039346656037ULL;
+    h = classic_campaign_fnv_step(h, "captain.classic.dub_self_check.v1");
+
+    const auto& cues = all_classic_audio_cues();
+    rep.audio_cue_count = cues.size();
+    for (const auto cue : cues) {
+        const auto cid = classic_audio_cue_id(cue);
+        const auto parsed = parse_classic_audio_cue(cid);
+        const auto info = audio_mixer.track_info(cue);
+        if (cid.empty() || !parsed || *parsed != cue || info.total_samples == 0u) {
+            ++rep.invalid_cue_count;
+        }
+        if (audio_mixer.has_override(cue)) {
+            ++rep.overridden_wav_cue_count;
+        } else {
+            ++rep.synth_fallback_cue_count;
+        }
+        h = classic_campaign_fnv_step(h, cid.data());
+        h = classic_campaign_fnv_u64(h, audio_mixer.has_override(cue) ? 1ULL : 0ULL);
+    }
+
+    if (const auto pack_info = audio_mixer.loaded_pack_info()) {
+        if (!pack_info->manifest_path.empty()) {
+            const auto pack_root = pack_info->manifest_path.parent_path();
+            std::ifstream in(pack_info->manifest_path, std::ios::binary);
+            if (!in) {
+                ++rep.missing_wav_file_count;
+            } else {
+                try {
+                    const std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                    const auto manifest = parse_audio_pack_manifest_json(raw);
+                    rep.declared_wav_path_count = manifest.track_overrides.size();
+                    for (const auto& entry : manifest.track_overrides) {
+                        const auto st = validate_classic_dub_wav_path(entry.relative_path, &pack_root, true);
+                        if (st == ClassicDubWavValidationStatus::missing_file) {
+                            ++rep.missing_wav_file_count;
+                        } else if (st != ClassicDubWavValidationStatus::valid) {
+                            ++rep.unsafe_wav_path_count;
+                        }
+                        h = classic_campaign_fnv_step(h, entry.relative_path.c_str());
+                    }
+                } catch (const std::exception&) {
+                    ++rep.unsafe_wav_path_count;
+                }
+            }
+        }
+    }
+
+    for (const auto& scene : story_script.scenes) {
+        if (!scene.default_bgm_cue.empty()) {
+            ++rep.story_audio_cue_count;
+            if (!is_valid_classic_dub_story_cue(scene.default_bgm_cue)) ++rep.unresolved_story_cue_count;
+            h = classic_campaign_fnv_step(h, scene.default_bgm_cue.c_str());
+        }
+        for (const auto& line : scene.lines) {
+            if (!line.bgm_cue.empty()) {
+                ++rep.story_audio_cue_count;
+                if (!is_valid_classic_dub_story_cue(line.bgm_cue)) ++rep.unresolved_story_cue_count;
+            }
+            if (!line.sfx_cue.empty()) {
+                ++rep.story_audio_cue_count;
+                if (!is_valid_classic_dub_story_cue(line.sfx_cue)) ++rep.unresolved_story_cue_count;
+            }
+            classic_dub_check_trilingual(rep, line.speaker);
+            classic_dub_check_trilingual(rep, line.body);
+            for (const auto& ch : line.choices) classic_dub_check_trilingual(rep, ch.label);
+        }
+    }
+    for (std::uint8_t s0 = 0u; s0 < 34u; ++s0) {
+        const auto sum = classic_stage_story_summary(s0);
+        classic_dub_check_trilingual(rep, sum.interlude_title);
+        classic_dub_check_trilingual(rep, sum.interlude_line);
+    }
+
+    for (std::uint8_t actor_id = 1u; actor_id <= 63u; ++actor_id) {
+        const auto en_n = classic_player_type_name(actor_id, ClassicLanguage::english, en_names);
+        const auto ar_n = classic_player_type_name(actor_id, ClassicLanguage::arabic, ar_names);
+        const auto ja_n = classic_player_type_name(actor_id, ClassicLanguage::japanese, ja_names);
+        if (en_n.empty() || ar_n.empty() || ja_n.empty()) {
+            ++rep.missing_actor_dub_count;
+        }
+        if (ar_names && ar_names->find(actor_id) != ar_names->end()) {
+            ++rep.overridden_ar_dub_names;
+        }
+        h = classic_campaign_fnv_u64(h, actor_id);
+        h = classic_campaign_fnv_u64(h, en_n.size() + ar_n.size() * 7u + ja_n.size() * 13u);
+    }
+
+    h = classic_campaign_fnv_u64(h, rep.subtitle_line_count);
+    h = classic_campaign_fnv_u64(h, rep.story_audio_cue_count);
+    h = classic_campaign_fnv_u64(h, rep.overridden_ar_dub_names);
+
+    rep.all_checks_passed =
+        rep.invalid_cue_count == 0u &&
+        rep.unresolved_story_cue_count == 0u &&
+        rep.unsafe_wav_path_count == 0u &&
+        rep.missing_wav_file_count == 0u &&
+        rep.missing_subtitle_count == 0u &&
+        rep.missing_actor_dub_count == 0u &&
+        rep.ar_rtl_shaped_subtitles == rep.localized_ar_subtitles;
+    rep.dub_digest = classic_campaign_fnv_u64(h, rep.all_checks_passed ? 1ULL : 0ULL);
+    return rep;
+}
+
+inline std::string format_classic_dub_self_check_json(const ClassicDubSelfCheckReport& rep) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(640u);
+    out += "{\"schema\":\"captain.classic.dub_self_check.v1\",\"all_checks_passed\":";
+    out += (rep.all_checks_passed ? "true" : "false");
+    const std::size_t vals[18] = {
+        rep.audio_cue_count, rep.invalid_cue_count, rep.story_audio_cue_count,
+        rep.unresolved_story_cue_count, rep.overridden_wav_cue_count, rep.synth_fallback_cue_count,
+        rep.declared_wav_path_count, rep.unsafe_wav_path_count, rep.missing_wav_file_count,
+        rep.subtitle_line_count, rep.localized_en_subtitles, rep.localized_ar_subtitles,
+        rep.localized_ja_subtitles, rep.ar_rtl_shaped_subtitles, rep.missing_subtitle_count,
+        rep.actor_dub_slot_count, rep.missing_actor_dub_count, rep.overridden_ar_dub_names
+    };
+    static constexpr const char* kKeys[18] = {
+        ",\"audio_cue_count\":", ",\"invalid_cue_count\":", ",\"story_audio_cue_count\":",
+        ",\"unresolved_story_cue_count\":", ",\"overridden_wav_cue_count\":", ",\"synth_fallback_cue_count\":",
+        ",\"declared_wav_path_count\":", ",\"unsafe_wav_path_count\":", ",\"missing_wav_file_count\":",
+        ",\"subtitle_line_count\":", ",\"localized_en_subtitles\":", ",\"localized_ar_subtitles\":",
+        ",\"localized_ja_subtitles\":", ",\"ar_rtl_shaped_subtitles\":", ",\"missing_subtitle_count\":",
+        ",\"actor_dub_slot_count\":", ",\"missing_actor_dub_count\":", ",\"overridden_ar_dub_names\":"
+    };
+    for (std::size_t i = 0u; i < 18u; ++i) {
+        out += kKeys[i];
+        out += std::to_string(vals[i]);
+    }
+    out += ",\"dub_digest\":\"0x";
+    for (int b = 15; b >= 0; --b) {
+        out.push_back(kHex[(rep.dub_digest >> (b * 4)) & 0xfu]);
+    }
+    out += "\"}";
+    return out;
+}
+
+// ---------------------------------------------------------------------------
 // Composite Deterministic --self-check-all Bundle & Schema Validator
 // ---------------------------------------------------------------------------
 
@@ -11448,6 +11929,7 @@ struct ClassicAllSelfChecksReport {
     bool mod_pack_ok = false;
     bool story_ok = false;
     bool campaign_ok = false;
+    bool dub_ok = false;
     std::uint64_t unified_digest = 0u;
     std::string json{};
 };
@@ -11535,7 +12017,8 @@ inline bool validate_classic_all_self_checks_json(std::string_view json, std::st
         "\"audio_pack\":{",
         "\"mod_pack\":{",
         "\"story\":{",
-        "\"campaign\":{"
+        "\"campaign\":{",
+        "\"dub\":{"
     };
     for (const char* sec : kRequiredSections) {
         if (json.find(sec) == std::string_view::npos) {
@@ -11557,7 +12040,9 @@ inline ClassicAllSelfChecksReport build_classic_all_self_checks_report(
     ClassicViewportAspect aspect = ClassicViewportAspect::aspect_4_3,
     ClassicCameraMode camera_mode = ClassicCameraMode::fit_pitch,
     bool rtl_hud = false,
-    const ClassicNameBankOverride* custom_names = nullptr) {
+    const ClassicNameBankOverride* custom_names = nullptr,
+    const ClassicNameBankOverride* custom_en_names = nullptr,
+    const ClassicNameBankOverride* custom_ja_names = nullptr) {
     ClassicAllSelfChecksReport out{};
 
     ClassicSpritePackRenderer empty_fallback;
@@ -11598,12 +12083,20 @@ inline ClassicAllSelfChecksReport build_classic_all_self_checks_report(
         campaign_rep.all_checks_passed &&
         is_classic_json_object_balanced(campaign_json);
 
+    const auto dub_rep = run_classic_dub_self_check(
+        audio_mixer, story_script, custom_en_names, custom_names, custom_ja_names);
+    const std::string dub_json = format_classic_dub_self_check_json(dub_rep);
+    out.dub_ok =
+        dub_rep.all_checks_passed &&
+        is_classic_json_object_balanced(dub_json);
+
     out.all_checks_passed =
         out.sprite_pack_ok &&
         out.audio_pack_ok &&
         out.mod_pack_ok &&
         out.story_ok &&
-        out.campaign_ok;
+        out.campaign_ok &&
+        out.dub_ok;
 
     std::uint64_t h = 14695981039346656037ULL;
     h = classic_campaign_fnv_step(h, "captain.classic.all_self_checks.v1");
@@ -11613,17 +12106,19 @@ inline ClassicAllSelfChecksReport build_classic_all_self_checks_report(
     h = classic_campaign_fnv_u64(h, out.mod_pack_ok ? 1ULL : 0ULL);
     h = classic_campaign_fnv_u64(h, out.story_ok ? 1ULL : 0ULL);
     h = classic_campaign_fnv_u64(h, out.campaign_ok ? 1ULL : 0ULL);
+    h = classic_campaign_fnv_u64(h, out.dub_ok ? 1ULL : 0ULL);
     h = classic_campaign_fnv_step(h, sprite_json.c_str());
     h = classic_campaign_fnv_step(h, audio_json.c_str());
     h = classic_campaign_fnv_step(h, mod_pack_json.c_str());
     h = classic_campaign_fnv_step(h, story_json.c_str());
     h = classic_campaign_fnv_step(h, campaign_json.c_str());
+    h = classic_campaign_fnv_step(h, dub_json.c_str());
     out.unified_digest = h;
 
     static constexpr char kHex[] = "0123456789abcdef";
     out.json.reserve(
         sprite_json.size() + audio_json.size() + mod_pack_json.size() +
-        story_json.size() + campaign_json.size() + 320u);
+        story_json.size() + campaign_json.size() + dub_json.size() + 340u);
     out.json += "{\"schema\":\"captain.classic.all_self_checks.v1\",\"all_checks_passed\":";
     out.json += (out.all_checks_passed ? "true" : "false");
     out.json += ",\"unified_digest\":\"0x";
@@ -11640,6 +12135,8 @@ inline ClassicAllSelfChecksReport build_classic_all_self_checks_report(
     out.json += (out.story_ok ? "true" : "false");
     out.json += ",\"campaign\":";
     out.json += (out.campaign_ok ? "true" : "false");
+    out.json += ",\"dub\":";
+    out.json += (out.dub_ok ? "true" : "false");
     out.json += "},\"sprite_pack\":";
     out.json += (is_classic_json_object_balanced(sprite_json) ? sprite_json : "{}");
     out.json += ",\"audio_pack\":";
@@ -11650,6 +12147,8 @@ inline ClassicAllSelfChecksReport build_classic_all_self_checks_report(
     out.json += (is_classic_json_object_balanced(story_json) ? story_json : "{}");
     out.json += ",\"campaign\":";
     out.json += (is_classic_json_object_balanced(campaign_json) ? campaign_json : "{}");
+    out.json += ",\"dub\":";
+    out.json += (is_classic_json_object_balanced(dub_json) ? dub_json : "{}");
     out.json += "}";
     return out;
 }

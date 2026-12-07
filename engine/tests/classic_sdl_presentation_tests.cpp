@@ -93,6 +93,8 @@ bool surface_horiz_run_match(SDL_Surface* surface,int x_start,int span,int y,boo
     return hits>=2;
 }
 
+bool is_gold_border(SDL_Color c) { return c.r>220 && c.g>180 && c.b<120; }
+
 void write_test_solid_png_rgba(const fs::path& dst,std::uint8_t r,std::uint8_t g,std::uint8_t b) {
     std::vector<std::uint8_t> raw(4u*4u*4u,0xFFu);
     for(std::size_t i=0;i<16u;++i){raw[i*4u]=r;raw[i*4u+1u]=g;raw[i*4u+2u]=b;raw[i*4u+3u]=0xFFu;}
@@ -113,9 +115,17 @@ void check_deadlines() {
     require(next==origin+std::chrono::milliseconds(10100),"Timer did not resume its cadence after a stall");
 }
 bool any_pixel_color(SDL_Surface* surface,int x0,int y0,int x1,int y1,SDL_Color color) {
-    for(int y=y0;y<y1;++y)
-        for(int x=x0;x<x1;++x)
-            if(same_rgb(pixel(surface,x,y),color))return true;
+    const std::uint32_t rgb_mask=surface->format->Rmask | surface->format->Gmask | surface->format->Bmask;
+    const std::uint32_t want=SDL_MapRGBA(surface->format,color.r,color.g,color.b,255) & rgb_mask;
+    const auto* base=static_cast<const std::uint8_t*>(surface->pixels);
+    for(int y=y0;y<y1;++y) {
+        const auto* row=base+y*surface->pitch;
+        for(int x=x0;x<x1;++x) {
+            std::uint32_t value=0;
+            std::memcpy(&value,row+x*4,4);
+            if((value & rgb_mask)==want)return true;
+        }
+    }
     return false;
 }
 
@@ -2375,7 +2385,6 @@ void check_sprint6_wave_b_boss_toast_spacing_whistle_and_result(
         gm->foundation.begin_frame();
         present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
         gm->foundation.end_frame(60.0);
-        cache.reset();
         const int ty=compute_classic_carrier_halo_ticker_y(144,345,22,false,true,64);
         require(ty>=144+80,"Sprint 6 Wave B Carrier Halo ticker must sit >=80px below pitch top when Boss Banner is active");
         const auto shk=compute_classic_foundation_camera_shake(gm->foundation,false);
@@ -2388,6 +2397,7 @@ void check_sprint6_wave_b_boss_toast_spacing_whistle_and_result(
         const SDL_Color halo_bd=pixel(surface,220+shk.offset_x,py_shk+82);
         require(halo_bd.g>150,
                 "Sprint 6 Wave B expected Carrier Halo ticker top border at y=pitch_y+82");
+        cache.reset();
         const auto caps=gm->foundation.backend_capabilities();
         require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
                 "Sprint 6 Wave B GL33 pass fell back to software");
@@ -2438,7 +2448,6 @@ void check_sprint6_wave_c_stage_select_and_rival_intro_swatches(
         gm->foundation.begin_frame();
         present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
         gm->foundation.end_frame(60.0);
-        cache.reset();
         // Pitch x=26, y=144; intro bx=46, by=156; portrait kit swatch at y=156+117=273
         const SDL_Color kswatch_bd=pixel(surface,62,273);
         require(kswatch_bd.r>180 && kswatch_bd.g>180 && kswatch_bd.b>160,
@@ -2446,6 +2455,7 @@ void check_sprint6_wave_c_stage_select_and_rival_intro_swatches(
         const SDL_Color move_bd=pixel(surface,160,156+138);
         require(move_bd.r>180 && move_bd.g>140,
                 "Sprint 6 Wave C expected Rival Ace Move callout gold border");
+        cache.reset();
         const auto caps=gm->foundation.backend_capabilities();
         require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
                 "Sprint 6 Wave C GL33 pass fell back to software");
@@ -2508,20 +2518,17 @@ void check_sprint6_wave_d_replay_scrubber_password_and_mod_pill(
         gm->foundation.begin_frame();
         present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
         gm->foundation.end_frame(60.0);
-        cache.reset();
         // Arabic RTL pitch_x=359+shake, pitch_w=575 -> bx=373+sx, by=293+sy
         const auto fshake=compute_classic_foundation_camera_shake(gm->foundation,gm->extras.render_check_active());
         const int bx=359+14+fshake.offset_x,by=144+575*3/5-186-10+fshake.offset_y,bw=575-28;
-        const auto row_pair_match=[surface](int x,int y0,bool(*pred)(SDL_Color)) {
-            return surface_row_pair_match(surface,x,y0,pred);
-        };
-        require(row_pair_match(bx+14,by+53,[](SDL_Color c){return c.b>170 && c.g>140;}),
+        require(surface_row_pair_match(surface,bx+14,by+53,[](SDL_Color c){return c.b>170 && c.g>140;}),
                 "Sprint 6 Wave D expected Arabic Replay Theater FX pin badge cyan border");
-        require(row_pair_match(bx+bw-14-1,by+99,[](SDL_Color c){return c.g>140 && c.b>100;}),
+        require(surface_row_pair_match(surface,bx+bw-14-1,by+99,[](SDL_Color c){return c.g>140 && c.b>100;}),
                 "Sprint 6 Wave D expected Arabic Replay Theater step counter badge border");
         const int tp3_x=bx+14+3*(((bw-28)-18)/4+6);
-        require(row_pair_match(tp3_x,by+186-29,[](SDL_Color c){return c.g>140;}),
+        require(surface_row_pair_match(surface,tp3_x,by+186-29,[](SDL_Color c){return c.g>140;}),
                 "Sprint 6 Wave D expected highlighted Replay Theater transport pill border");
+        cache.reset();
         const auto caps=gm->foundation.backend_capabilities();
         require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
                 "Sprint 6 Wave D GL33 pass fell back to software");
@@ -2605,13 +2612,10 @@ void check_sprint7_wave_a_mod_browser_and_crt_shader_cycle(
         gm->foundation.begin_frame();
         present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
         gm->foundation.end_frame(60.0);
-        cache.reset();
-        const auto row_pair_match=[surface](int x,int y0,bool(*pred)(SDL_Color)) {
-            return surface_row_pair_match(surface,x,y0,pred);
-        };
         // English pitch_x=26, pitch_y=144; etoast tx=36, ty=152 (emerald border 96,214,152)
-        require(row_pair_match(36,152,[](SDL_Color c){return c.g>140 && c.b>100;}),
+        require(surface_row_pair_match(surface,36,152,[](SDL_Color c){return c.g>140 && c.b>100;}),
                 "Sprint 7 Wave A expected understated corner Shader toast emerald border");
+        cache.reset();
         const auto caps=gm->foundation.backend_capabilities();
         require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
                 "Sprint 7 Wave A GL33 pass fell back to software");
@@ -2654,14 +2658,11 @@ void check_sprint7_wave_b_structured_f1_controls_card(
         gm->foundation.end_frame(60.0);
         // Arabic RTL pitch_x=359, pitch_y=144 -> bx=375, by=154, bw=543;
         // s1_y=by+26=180; sec_y=by+165=319; sec_w=(543-24-8)/2=255 -> hud_x=375+12+255+8=650, reb_x=387
-        const auto row_pair_match=[surface](int x,int y0,bool(*pred)(SDL_Color)) {
-            return surface_row_pair_match(surface,x,y0,pred);
-        };
-        require(row_pair_match(375+20,154+26,[](SDL_Color c){return c.b>140 && c.g>110;}),
+        require(surface_row_pair_match(surface,375+20,154+26,[](SDL_Color c){return c.b>140 && c.g>110;}),
                 "Sprint 7 Wave B expected Arabic F1 Field & Menu section border");
-        require(row_pair_match(375+12+((543-32)/2)+8+10,154+165,[](SDL_Color c){return c.g>170 && c.b>120;}),
+        require(surface_row_pair_match(surface,375+12+((543-32)/2)+8+10,154+165,[](SDL_Color c){return c.g>170 && c.b>120;}),
                 "Sprint 7 Wave B expected Arabic F1 Match HUD section emerald border");
-        require(row_pair_match(375+20,154+165,[](SDL_Color c){return c.r>180 && c.g>140;}),
+        require(surface_row_pair_match(surface,375+20,154+165,[](SDL_Color c){return c.r>180 && c.g>140;}),
                 "Sprint 7 Wave B expected Arabic F1 Rebirth / Debug section gold border");
 
         // 2. Japanese structured 3-section F1 card renders cleanly with zero fallback.
@@ -2712,9 +2713,6 @@ void check_sprint7_wave_c_cutin_banner_and_keeper_dive(
         auto gm=std::make_unique<Match>();
         load(*gm,gl_opts);
 
-        const auto row_pair_match=[surface](int x,int y0,bool(*pred)(SDL_Color)) {
-            return surface_row_pair_match(surface,x,y0,pred);
-        };
 
         // 1. Japanese Special Shot duel cut-in on GL 3.3 Core.
         gm->language=ClassicLanguage::japanese;
@@ -2727,13 +2725,13 @@ void check_sprint7_wave_c_cutin_banner_and_keeper_dive(
         gm->foundation.end_frame(60.0);
 
         const auto lay_ja=compute_classic_duel_cutin_layout(26,144,575,345,false,true,false);
-        require(row_pair_match(lay_ja.special_badge.x+2,lay_ja.special_badge.y+4,
+        require(surface_row_pair_match(surface,lay_ja.special_badge.x+2,lay_ja.special_badge.y+4,
                                [](SDL_Color c){return c.r>200 && c.g>160 && c.b<140;}),
                 "Sprint 7 Wave C expected Special Shot leading gold accent in JA");
-        require(row_pair_match(lay_ja.outcome_pill.x+2,lay_ja.outcome_pill.y+4,
+        require(surface_row_pair_match(surface,lay_ja.outcome_pill.x+2,lay_ja.outcome_pill.y+4,
                                [](SDL_Color c){return c.r>200 && c.g>130;}),
                 "Sprint 7 Wave C expected Special Shot outcome pill accent in JA");
-        require(row_pair_match(lay_ja.stamina_strip.x+4,lay_ja.stamina_strip.bottom()-3,
+        require(surface_row_pair_match(surface,lay_ja.stamina_strip.x+4,lay_ja.stamina_strip.bottom()-3,
                                [](SDL_Color c){return c.g>150 && c.b>90;}),
                 "Sprint 7 Wave C expected stamina comparison split bar in JA");
 
@@ -2750,13 +2748,13 @@ void check_sprint7_wave_c_cutin_banner_and_keeper_dive(
         gm->foundation.end_frame(60.0);
 
         const auto lay_ar=compute_classic_duel_cutin_layout(359,144,575,345,true,false,false);
-        require(row_pair_match(lay_ar.card.x+6,lay_ar.left_portrait.y+8,
+        require(surface_row_pair_match(surface,lay_ar.card.x+6,lay_ar.left_portrait.y+8,
                                [](SDL_Color c){return c.r>200 && c.g>200 && c.b>200;}),
                 "Sprint 7 Wave C expected Arabic RTL keeper goalpost upright along left goal frame");
-        require(row_pair_match(lay_ar.outcome_pill.right()-3,lay_ar.outcome_pill.y+4,
+        require(surface_row_pair_match(surface,lay_ar.outcome_pill.right()-3,lay_ar.outcome_pill.y+4,
                                [](SDL_Color c){return c.r>180 && c.g>150;}),
                 "Sprint 7 Wave C expected Arabic RTL keeper dive outcome pill accent");
-        require(row_pair_match(lay_ar.stamina_strip.x+4,lay_ar.stamina_strip.bottom()-3,
+        require(surface_row_pair_match(surface,lay_ar.stamina_strip.x+4,lay_ar.stamina_strip.bottom()-3,
                                [](SDL_Color c){return c.g>150 && c.b>90;}),
                 "Sprint 7 Wave C expected Arabic RTL stamina comparison strip");
 
@@ -2786,9 +2784,6 @@ void check_sprint7_wave_d_pk_shootout_and_goal_celebration(
         auto gm=std::make_unique<Match>();
         load(*gm,gl_opts);
 
-        const auto row_pair_match=[surface](int x,int y0,bool(*pred)(SDL_Color)) {
-            return surface_row_pair_match(surface,x,y0,pred);
-        };
 
         // 1. Arabic RTL Penalty Shootout PK card on GL 3.3 Core.
         gm->language=ClassicLanguage::arabic;
@@ -2801,7 +2796,7 @@ void check_sprint7_wave_d_pk_shootout_and_goal_celebration(
         // Arabic pitch_x=359, pitch_y=144, pitch_w=575, pitch_h=345 -> bx=367, by=150, bw=559.
         const int bx=359+8,by=144+6;
         // mode_chip at rnd_x + rnd_w + 5 = bx + 10 + 120 + 5 = bx + 135; emerald bg {20,76,58} + gold border.
-        require(row_pair_match(bx+136,by+4,[](SDL_Color c){return c.r>180 && c.g>140;}),
+        require(surface_row_pair_match(surface,bx+136,by+4,[](SDL_Color c){return c.r>180 && c.g>140;}),
                 "Sprint 7 Wave D expected PK5 mode chip gold border in AR");
         // PK scored O-ring mint dot + active pending gold pip outline in pip bar (pk_y=by+28).
         require(any_pixel_color(surface,bx+16,by+28,bx+540,by+58,SDL_Color{190,255,212,255}),
@@ -2816,7 +2811,7 @@ void check_sprint7_wave_d_pk_shootout_and_goal_celebration(
         gm->foundation.end_frame(60.0);
 
         const auto lay_ja=compute_classic_duel_cutin_layout(26,144,575,345,false,false,false);
-        require(row_pair_match(lay_ja.outcome_pill.x+2,lay_ja.outcome_pill.y+4,
+        require(surface_row_pair_match(surface,lay_ja.outcome_pill.x+2,lay_ja.outcome_pill.y+4,
                                [](SDL_Color c){return c.r>200 && c.g>160;}),
                 "Sprint 7 Wave D expected Goal celebration outcome pill accent in JA");
 
@@ -2861,9 +2856,6 @@ void check_sprint8_wave_a_action_menu_and_special_picker(
         auto gm=std::make_unique<Match>();
         load(*gm,gl_opts);
 
-        const auto row_pair_match=[surface](int x,int y0,bool(*pred)(SDL_Color)) {
-            return surface_row_pair_match(surface,x,y0,pred);
-        };
 
         // 2. Arabic RTL Field Action Menu (pitch action card + left sidebar action pills).
         gm->language=ClassicLanguage::arabic;
@@ -2876,10 +2868,10 @@ void check_sprint8_wave_a_action_menu_and_special_picker(
         gm->foundation.end_frame(60.0);
 
         // Arabic RTL sidebar sits at side=26, sidebar_width=315; context pill at y=186, action pills start y=216.
-        require(row_pair_match(26+315-3,216+2+4*30,[](SDL_Color c){return c.r>200 && c.g>160;}),
+        require(surface_row_pair_match(surface,26+315-3,216+2+4*30,[](SDL_Color c){return c.r>200 && c.g>160;}),
                 "Sprint 8 Wave A expected Arabic RTL active border accent on right edge of selected Special pill");
         // Pitch Action Menu card: bx=359+8=367, bw=559, acc_x=bx+bw-15=911 (3px wide -> 912 center).
-        require(row_pair_match(359+8+559-14,144+6+137+4*25+4,[](SDL_Color c){return c.r>200 && c.g>160;}),
+        require(surface_row_pair_match(surface,359+8+559-14,144+6+137+4*25+4,[](SDL_Color c){return c.r>200 && c.g>160;}),
                 "Sprint 8 Wave A expected Arabic RTL active border accent on pitch Action Menu Special row");
 
         // 3. Japanese Special Move Picker sidebar (right sidebar at side=619).
@@ -2891,9 +2883,9 @@ void check_sprint8_wave_a_action_menu_and_special_picker(
         gm->foundation.end_frame(60.0);
 
         // Japanese LTR sidebar sits at side=619, row 1 (Drive Shot selected) at y=216+30=246.
-        require(row_pair_match(619+2,246+4,[](SDL_Color c){return c.r>200 && c.g>160;}),
+        require(surface_row_pair_match(surface,619+2,246+4,[](SDL_Color c){return c.r>200 && c.g>160;}),
                 "Sprint 8 Wave A expected Japanese LTR gold leading accent on selected Special Move pill");
-        require(row_pair_match(619+315-20,246+12,[](SDL_Color c){return c.g>50 || c.r>80;}),
+        require(surface_row_pair_match(surface,619+315-20,246+12,[](SDL_Color c){return c.g>50 || c.r>80;}),
                 "Sprint 8 Wave A expected bordered Guts cost pill in Japanese Special Move picker");
 
         cache.reset();
@@ -2938,9 +2930,6 @@ void check_sprint8_wave_b_set_piece_and_boundary_restart(
         auto gm=std::make_unique<Match>();
         load(*gm,gl_opts);
 
-        const auto row_pair_match=[surface](int x,int y0,bool(*pred)(SDL_Color)) {
-            return surface_row_pair_match(surface,x,y0,pred);
-        };
 
         // 2. Arabic RTL Corner Set-Piece banner + directional arc + sidebar strategy card.
         gm->language=ClassicLanguage::arabic;
@@ -2951,9 +2940,9 @@ void check_sprint8_wave_b_set_piece_and_boundary_restart(
         gm->foundation.end_frame(60.0);
 
         // Arabic pitch bx=359+20=379, by=144+8=152; emerald border {96,214,152} & sidebar card at side=26, y=186.
-        require(row_pair_match(359+20+10,144+8,[](SDL_Color c){return c.g>170 && c.b>110;}),
+        require(surface_row_pair_match(surface,359+20+10,144+8,[](SDL_Color c){return c.g>170 && c.b>110;}),
                 "Sprint 8 Wave B expected Arabic Corner Set-Piece banner emerald border");
-        require(row_pair_match(26+4,216,[](SDL_Color c){return c.r>200 && c.g>160;}),
+        require(surface_row_pair_match(surface,26+4,216,[](SDL_Color c){return c.r>200 && c.g>160;}),
                 "Sprint 8 Wave B expected Arabic sidebar Set-Piece strategy gold border");
         // Pitch target arc / target ring cyan on pitch (shader-adjusted scan).
         bool found_cyan_ring=false;
@@ -2976,9 +2965,9 @@ void check_sprint8_wave_b_set_piece_and_boundary_restart(
         present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
         gm->foundation.end_frame(60.0);
 
-        require(row_pair_match(26+20+10,144+8,[](SDL_Color c){return c.g>170 && c.b>110;}),
+        require(surface_row_pair_match(surface,26+20+10,144+8,[](SDL_Color c){return c.g>170 && c.b>110;}),
                 "Sprint 8 Wave B expected Japanese Kickoff Set-Piece banner emerald border");
-        require(row_pair_match(619+4,216,[](SDL_Color c){return c.r>200 && c.g>160;}),
+        require(surface_row_pair_match(surface,619+4,216,[](SDL_Color c){return c.r>200 && c.g>160;}),
                 "Sprint 8 Wave B expected Japanese sidebar Kickoff strategy gold border");
 
         cache.reset();
@@ -2998,9 +2987,6 @@ void check_sprint8_wave_c_pause_menu_overlay(
     if(!fs::exists(kit_dir/"manifest.json")) {
         kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
     }
-    const auto row_pair_match=[surface](int x_start,int y,bool(*pred)(SDL_Color)) {
-        return surface_horiz_run_match(surface,x_start,12,y,pred);
-    };
 
     // 1. Original unflagged --render-check must NEVER draw the structured Pause card modal.
     {
@@ -3027,7 +3013,7 @@ void check_sprint8_wave_c_pause_menu_overlay(
         m->language=ClassicLanguage::english;
         m->pause_menu_cursor=0u;
         present_cached(renderer,960,*m,true,{},false);
-        require(row_pair_match(80,170,[](SDL_Color c){return c.r>220 && c.g>180 && c.b<120;}),
+        require(surface_horiz_run_match(surface,80,12,170,is_gold_border),
                 "Sprint 8 Wave C EN Pause modal missing outer gold border");
         const SDL_Color ltr_strip=pixel(surface,70,264);
         require(ltr_strip.r>230 && ltr_strip.g>180 && ltr_strip.b<110,
@@ -3035,7 +3021,7 @@ void check_sprint8_wave_c_pause_menu_overlay(
 
         m->language=ClassicLanguage::arabic;
         present_cached(renderer,960,*m,true,{},false);
-        require(row_pair_match(420,170,[](SDL_Color c){return c.r>220 && c.g>180 && c.b<120;}),
+        require(surface_horiz_run_match(surface,420,12,170,is_gold_border),
                 "Sprint 8 Wave C AR(RTL) Pause modal missing outer gold border");
         const SDL_Color rtl_strip=pixel(surface,887,264);
         require(rtl_strip.r>230 && rtl_strip.g>180 && rtl_strip.b<110,
@@ -3060,7 +3046,7 @@ void check_sprint8_wave_c_pause_menu_overlay(
         gm->foundation.begin_frame();
         present(renderer,960,*gm,true,{},false,cache,&gl_ctx);
         gm->foundation.end_frame(60.0);
-        require(row_pair_match(80,170,[](SDL_Color c){return c.r>220 && c.g>180 && c.b<120;}),
+        require(surface_horiz_run_match(surface,80,12,170,is_gold_border),
                 "Sprint 8 Wave C GL33 EN Pause modal missing outer gold border");
 
         gm->language=ClassicLanguage::arabic;
@@ -3078,7 +3064,7 @@ void check_sprint8_wave_c_pause_menu_overlay(
         gm->foundation.begin_frame();
         present(renderer,960,*gm,true,{},false,cache,&gl_ctx);
         gm->foundation.end_frame(60.0);
-        require(row_pair_match(80,170,[](SDL_Color c){return c.r>220 && c.g>180 && c.b<120;}),
+        require(surface_horiz_run_match(surface,80,12,170,is_gold_border),
                 "Sprint 8 Wave C GL33 JA Pause modal missing outer gold border");
 
         cache.reset();
@@ -3098,9 +3084,6 @@ void check_sprint8_wave_d_story_intermission_and_campaign_transition(
     if(!fs::exists(kit_dir/"manifest.json")) {
         kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
     }
-    const auto row_pair_match=[surface](int x_start,int y,bool(*pred)(SDL_Color)) {
-        return surface_horiz_run_match(surface,x_start,14,y,pred);
-    };
 
     // 1. Story Intermission AR(RTL) + JA checks in software renderer.
     {
@@ -3158,7 +3141,7 @@ void check_sprint8_wave_d_story_intermission_and_campaign_transition(
         gm->foundation.begin_frame();
         present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
         gm->foundation.end_frame(60.0);
-        require(row_pair_match(400,150,[](SDL_Color c){return c.r>220 && c.g>180 && c.b<120;}),
+        require(surface_horiz_run_match(surface,400,14,150,is_gold_border),
                 "Sprint 8 Wave D GL33 AR(RTL) Story Intermission missing top vignette gold border");
 
         gm->extras.set_preview_story_cutscene(false);
@@ -5200,30 +5183,17 @@ void check_sprint14_wave_b_companion_character_assets_and_reload_gl33(
     fs::remove_all(tmp_dir,ec);
     fs::create_directories(tmp_dir/"chars"/"10",ec);
 
-    const auto write_pam_from_png=[](const fs::path& dst,const std::vector<std::uint8_t>& raw,int w,int h) {
-        write_test_png_rgba(dst,raw,w,h);
-    };
-
-    auto make_rgba_tile=[](std::uint8_t r,std::uint8_t g,std::uint8_t b){
-        std::vector<std::uint8_t> px(4u*4u*4u,0xFFu);
-        for(std::size_t i=0;i<16u;++i){px[i*4u]=r;px[i*4u+1u]=g;px[i*4u+2u]=b;px[i*4u+3u]=0xFFu;}
-        return px;
-    };
-    write_pam_from_png(tmp_dir/"chars"/"10"/"dribble0.png",make_rgba_tile(0x4Cu,0x9Du,0xE3u),4,4);
-    write_pam_from_png(tmp_dir/"chars"/"10"/"dribble1.png",make_rgba_tile(0x20u,0xE8u,0xC0u),4,4);
-    write_pam_from_png(tmp_dir/"chars"/"10"/"p_det.png",make_rgba_tile(0xE8u,0x40u,0x30u),4,4);
+    write_test_solid_png_rgba(tmp_dir/"chars"/"10"/"dribble0.png",0x4Cu,0x9Du,0xE3u);
+    write_test_solid_png_rgba(tmp_dir/"chars"/"10"/"dribble1.png",0x20u,0xE8u,0xC0u);
+    write_test_solid_png_rgba(tmp_dir/"chars"/"10"/"p_det.png",0xE8u,0x40u,0x30u);
 
     {
         std::ofstream r(tmp_dir/"base.raw",std::ios::binary|std::ios::trunc);
-        const std::vector<std::uint8_t> raw=make_rgba_tile(0xF5u,0xF7u,0xEBu);
+        const std::vector<std::uint8_t> raw(4u*4u*4u,0xFFu);
         r.write(reinterpret_cast<const char*>(raw.data()),static_cast<std::streamsize>(raw.size()));
     }
     const fs::path manifest_path=tmp_dir/"sprite_pack.json";
-    auto write_text=[](const fs::path& p,const std::string& s){
-        std::ofstream o(p,std::ios::binary|std::ios::trunc);
-        o.write(s.data(),static_cast<std::streamsize>(s.size()));
-    };
-    write_text(manifest_path,R"({
+    write_test_text_file(manifest_path,R"({
         "format_version": 1,
         "pack_name": "Sprint14WaveBSdlPack",
         "sheets": { "main": { "image": "base.raw", "format": "raw_rgba", "width": 4, "height": 4 } },
@@ -5243,7 +5213,7 @@ void check_sprint14_wave_b_companion_character_assets_and_reload_gl33(
             }
         ]
     })";
-    write_text(tmp_dir/"character_assets.json",char_ok);
+    write_test_text_file(tmp_dir/"character_assets.json",char_ok);
 
     // Mod-pack companion test (no sprites layer in mod_manifest.json, companion character_assets.json present)
     {
@@ -5251,7 +5221,7 @@ void check_sprint14_wave_b_companion_character_assets_and_reload_gl33(
         fs::create_directories(mod_dir/"chars"/"10",ec);
         fs::copy_file(tmp_dir/"chars"/"10"/"dribble0.png",mod_dir/"chars"/"10"/"dribble0.png",ec);
         fs::copy_file(tmp_dir/"chars"/"10"/"p_det.png",mod_dir/"chars"/"10"/"p_det.png",ec);
-        write_text(mod_dir/"character_assets.json",R"({
+        write_test_text_file(mod_dir/"character_assets.json",R"({
             "version": 1,
             "characters": [{
                 "id": 10,
@@ -5289,7 +5259,7 @@ void check_sprint14_wave_b_companion_character_assets_and_reload_gl33(
         require(dbg0.find(L"Chr=1")!=std::wstring::npos,"Sprint 14 Wave B Chr=1 HUD token missing");
 
         // Trigger failing companion reload -> atomic rollback preserves clips & surfaces SprErr=
-        write_text(tmp_dir/"character_assets.json",R"({"version":1,"characters":[{"id":10,"portraits":{"determined":"../outside.png"}}]})");
+        write_test_text_file(tmp_dir/"character_assets.json",R"({"version":1,"characters":[{"id":10,"portraits":{"determined":"../outside.png"}}]})");
         require(!reload_classic_sdl_sprite_pack(*gm),"Unsafe companion reload should fail");
         require(gm->sprite_renderer->has_animation_clip("actor_10_dribble"),"Atomic rollback lost actor_10_dribble");
         const std::wstring dbg_err=build_classic_debug_foundation_suffix(
@@ -5298,7 +5268,7 @@ void check_sprint14_wave_b_companion_character_assets_and_reload_gl33(
                 "Sprint 14 Wave B companion reload error telemetry missing");
 
         // Recover companion cleanly
-        write_text(tmp_dir/"character_assets.json",char_ok);
+        write_test_text_file(tmp_dir/"character_assets.json",char_ok);
         require(reload_classic_sdl_sprite_pack(*gm),"Recovered companion reload failed");
         const std::wstring dbg_ok=build_classic_debug_foundation_suffix(
             gm->foundation,&*gm->sprite_renderer,&gm->audio_mixer,gm->camera_mode);
@@ -5330,25 +5300,18 @@ void check_sprint14_wave_c_char_validation_char_miss_and_multi_actor_gl33(
     fs::create_directories(tmp_dir/"chars"/"9",ec);
     fs::create_directories(tmp_dir/"chars"/"10",ec);
 
-    const auto write_png_rgba=[](const fs::path& dst,std::uint8_t r,std::uint8_t g,std::uint8_t b){
-        write_test_solid_png_rgba(dst,r,g,b);
-    };
-    write_png_rgba(tmp_dir/"chars"/"9"/"run0.png",0x4Cu,0x9Du,0xE3u);
-    write_png_rgba(tmp_dir/"chars"/"9"/"p_neutral.png",0xE8u,0x40u,0x40u);
-    write_png_rgba(tmp_dir/"chars"/"10"/"dribble0.png",0x4Cu,0x9Du,0xE3u);
-    write_png_rgba(tmp_dir/"chars"/"10"/"shoot0.png",0x4Cu,0x9Du,0xE3u);
-    write_png_rgba(tmp_dir/"chars"/"10"/"p_det.png",0x20u,0xE8u,0xB0u);
+    write_test_solid_png_rgba(tmp_dir/"chars"/"9"/"run0.png",0x4Cu,0x9Du,0xE3u);
+    write_test_solid_png_rgba(tmp_dir/"chars"/"9"/"p_neutral.png",0xE8u,0x40u,0x40u);
+    write_test_solid_png_rgba(tmp_dir/"chars"/"10"/"dribble0.png",0x4Cu,0x9Du,0xE3u);
+    write_test_solid_png_rgba(tmp_dir/"chars"/"10"/"shoot0.png",0x4Cu,0x9Du,0xE3u);
+    write_test_solid_png_rgba(tmp_dir/"chars"/"10"/"p_det.png",0x20u,0xE8u,0xB0u);
     {
         std::ofstream r(tmp_dir/"base.raw",std::ios::binary|std::ios::trunc);
         std::vector<std::uint8_t> raw(4u*4u*4u,0xFFu);
         r.write(reinterpret_cast<const char*>(raw.data()),static_cast<std::streamsize>(raw.size()));
     }
-    auto write_text=[](const fs::path& p,const std::string& s){
-        std::ofstream o(p,std::ios::binary|std::ios::trunc);
-        o.write(s.data(),static_cast<std::streamsize>(s.size()));
-    };
     const fs::path manifest_path=tmp_dir/"sprite_pack.json";
-    write_text(manifest_path,R"({
+    write_test_text_file(manifest_path,R"({
         "format_version":1,
         "pack_name":"Sprint14WaveCSdl",
         "sheets":{"main":{"image":"base.raw","format":"raw_rgba","width":4,"height":4}},
@@ -5377,7 +5340,7 @@ void check_sprint14_wave_c_char_validation_char_miss_and_multi_actor_gl33(
             }
         ]
     })";
-    write_text(tmp_dir/"character_assets.json",char_ok);
+    write_test_text_file(tmp_dir/"character_assets.json",char_ok);
 
     ClassicSdlGlContext gl_ctx{};
     if(gl_ctx.try_create(true) && gl_ctx.make_current()) {
@@ -5428,7 +5391,7 @@ void check_sprint14_wave_c_char_validation_char_miss_and_multi_actor_gl33(
         })";
         const auto vissues=gm->sprite_renderer->validate_character_assets_overlay(char_bad,tmp_dir);
         require(vissues.size()>=3u,"Sprint 14 Wave C validate_character_assets_overlay missed errors");
-        write_text(tmp_dir/"character_assets.json",char_bad);
+        write_test_text_file(tmp_dir/"character_assets.json",char_bad);
         require(!reload_classic_sdl_sprite_pack(*gm),"Sprint 14 Wave C invalid character_assets should fail reload");
         require(gm->sprite_renderer->has_animation_clip("actor_10_shoot"),"Sprint 14 Wave C atomic rollback failed");
         const std::wstring dbg_err=build_classic_debug_foundation_suffix(
@@ -5438,7 +5401,7 @@ void check_sprint14_wave_c_char_validation_char_miss_and_multi_actor_gl33(
                 "Sprint 14 Wave C CharMiss=/SprErr= HUD diagnostic missing");
 
         // Recover cleanly -> CharMiss= and SprErr= disappear
-        write_text(tmp_dir/"character_assets.json",char_ok);
+        write_test_text_file(tmp_dir/"character_assets.json",char_ok);
         require(reload_classic_sdl_sprite_pack(*gm),"Sprint 14 Wave C recovery reload failed");
         const std::wstring dbg_ok=build_classic_debug_foundation_suffix(
             gm->foundation,&*gm->sprite_renderer,&gm->audio_mixer,gm->camera_mode);
@@ -5471,22 +5434,15 @@ void check_sprint14_wave_d_self_check_summary_and_stress_gl33(
     fs::remove_all(tmp_dir,ec);
     fs::create_directories(tmp_dir/"chars"/"10",ec);
 
-    const auto write_png_rgba=[](const fs::path& dst,std::uint8_t r,std::uint8_t g,std::uint8_t b){
-        write_test_solid_png_rgba(dst,r,g,b);
-    };
-    write_png_rgba(tmp_dir/"chars"/"10"/"dribble0.png",0x4Cu,0x9Du,0xE3u);
-    write_png_rgba(tmp_dir/"chars"/"10"/"p_det.png",0x20u,0xE8u,0xB0u);
+    write_test_solid_png_rgba(tmp_dir/"chars"/"10"/"dribble0.png",0x4Cu,0x9Du,0xE3u);
+    write_test_solid_png_rgba(tmp_dir/"chars"/"10"/"p_det.png",0x20u,0xE8u,0xB0u);
     {
         std::ofstream r(tmp_dir/"base.raw",std::ios::binary|std::ios::trunc);
         std::vector<std::uint8_t> raw(4u*4u*4u,0xFFu);
         r.write(reinterpret_cast<const char*>(raw.data()),static_cast<std::streamsize>(raw.size()));
     }
-    auto write_text=[](const fs::path& p,const std::string& s){
-        std::ofstream o(p,std::ios::binary|std::ios::trunc);
-        o.write(s.data(),static_cast<std::streamsize>(s.size()));
-    };
     const fs::path manifest_path=tmp_dir/"sprite_pack.json";
-    write_text(manifest_path,R"({
+    write_test_text_file(manifest_path,R"({
         "format_version":1,
         "pack_name":"Sprint14WaveDSdl",
         "sheets":{"main":{"image":"base.raw","format":"raw_rgba","width":4,"height":4}},
@@ -5503,7 +5459,7 @@ void check_sprint14_wave_d_self_check_summary_and_stress_gl33(
             }
         ]
     })";
-    write_text(tmp_dir/"character_assets.json",char_ok);
+    write_test_text_file(tmp_dir/"character_assets.json",char_ok);
 
     // Verify CLI flag --sprite-pack-self-check parses cleanly
     {
@@ -5548,12 +5504,12 @@ void check_sprint14_wave_d_self_check_summary_and_stress_gl33(
             gm->language=langs[cycle%langs.size()];
             const bool fail_cycle=(cycle%2u)==0u;
             if(fail_cycle) {
-                write_text(tmp_dir/"character_assets.json","{ malformed");
+                write_test_text_file(tmp_dir/"character_assets.json","{ malformed");
                 require(!reload_classic_sdl_sprite_pack(*gm),"Sprint 14 Wave D stress bad reload succeeded");
                 require(gm->sprite_renderer->has_animation_clip("actor_10_dribble"),
                         "Sprint 14 Wave D stress lost clip on rollback");
             } else {
-                write_text(tmp_dir/"character_assets.json",char_ok);
+                write_test_text_file(tmp_dir/"character_assets.json",char_ok);
                 require(reload_classic_sdl_sprite_pack(*gm),"Sprint 14 Wave D stress recovery failed");
             }
             const auto sum=gm->sprite_renderer->summarize_character_assets_status();
@@ -5589,15 +5545,10 @@ void check_sprint15_waves_abc_combined_gl33(
     fs::create_directories(tmp_dir,ec);
 
     auto write_wav_pcm16=[](const fs::path& p,std::int16_t amp){
-        std::vector<std::uint8_t> b;
-        auto put32=[&](std::uint32_t v){for(int s=0;s<32;s+=8)b.push_back(static_cast<std::uint8_t>((v>>s)&0xFFu));};
-        auto put16=[&](std::uint16_t v){b.push_back(static_cast<std::uint8_t>(v&0xFFu));b.push_back(static_cast<std::uint8_t>((v>>8u)&0xFFu));};
-        b.insert(b.end(),{'R','I','F','F'}); put32(36u+8u); b.insert(b.end(),{'W','A','V','E'});
-        b.insert(b.end(),{'f','m','t',' '}); put32(16u); put16(1u); put16(1u); put32(44100u); put32(88200u); put16(2u); put16(16u);
-        b.insert(b.end(),{'d','a','t','a'}); put32(8u);
-        for(int i=0;i<4;++i)put16(static_cast<std::uint16_t>(i%2==0 ? amp : -amp));
+        std::uint8_t hdr[52]={'R','I','F','F',44,0,0,0,'W','A','V','E','f','m','t',' ',16,0,0,0,1,0,1,0,0x44,0xAC,0,0,0x88,0x58,1,0,2,0,16,0,'d','a','t','a',8,0,0,0};
+        for(int i=0;i<4;++i){const std::uint16_t s=static_cast<std::uint16_t>(i%2==0?amp:-amp);hdr[44+i*2]=static_cast<std::uint8_t>(s&0xFFu);hdr[45+i*2]=static_cast<std::uint8_t>((s>>8u)&0xFFu);}
         std::ofstream o(p,std::ios::binary|std::ios::trunc);
-        o.write(reinterpret_cast<const char*>(b.data()),static_cast<std::streamsize>(b.size()));
+        o.write(reinterpret_cast<const char*>(hdr),52);
     };
     write_wav_pcm16(tmp_dir/"shot.wav",20000);
     write_wav_pcm16(tmp_dir/"punch.wav",18000);
@@ -5606,31 +5557,22 @@ void check_sprint15_waves_abc_combined_gl33(
         o<<R"({"format_version":1,"pack_name":"S15WaveAAudio","track_overrides":{"ball_kick_shot":{"path":"shot.wav"},"keeper_punch":{"path":"punch.wav"}}})";
     }
 
-    // Verify --audio-pack-self-check & --mod-pack-self-check CLI flags parse cleanly
     {
-        std::string a0="captain-classic-sdl";
-        std::string a1=options.pack.u8string();
-        std::string a2="--resume";
-        std::string a3=options.resume->u8string();
-        std::string a4="--audio-pack";
-        std::string a5=(tmp_dir/"audio_pack.json").u8string();
-        std::string a6="--audio-pack-self-check";
+        std::string a0="captain-classic-sdl",a1=options.pack.u8string(),a2="--resume",a3=options.resume->u8string();
+        std::string a4="--audio-pack",a5=(tmp_dir/"audio_pack.json").u8string(),a6="--audio-pack-self-check";
         char* argv_ac[]={a0.data(),a1.data(),a2.data(),a3.data(),a4.data(),a5.data(),a6.data()};
         const Options parsed=parse(7,argv_ac);
         require(parsed.audio_pack_self_check && parsed.audio_pack==(tmp_dir/"audio_pack.json"),
                 "Sprint 15 Wave A --audio-pack-self-check CLI parse failed");
-        std::string a7="--mod-pack-self-check";
-        char* argv_mc[]={a0.data(),a1.data(),a2.data(),a3.data(),a7.data()};
-        const Options parsed_mc=parse(5,argv_mc);
-        require(parsed_mc.mod_pack_self_check,"Sprint 15 Wave B --mod-pack-self-check parse failed");
-        std::string a8="--story-self-check";
-        char* argv_sc[]={a0.data(),a1.data(),a2.data(),a3.data(),a8.data()};
-        const Options parsed_sc=parse(5,argv_sc);
-        require(parsed_sc.story_self_check,"Sprint 15 Wave D --story-self-check parse failed");
-        std::string a9="--campaign-self-check";
-        char* argv_cmp[]={a0.data(),a1.data(),a2.data(),a3.data(),a9.data()};
-        const Options parsed_cmp=parse(5,argv_cmp);
-        require(parsed_cmp.campaign_self_check,"Sprint 16 Wave A --campaign-self-check parse failed");
+        const char* kFlags[]={"--mod-pack-self-check","--story-self-check","--campaign-self-check","--dub-self-check"};
+        for(int fi=0;fi<4;++fi){
+            std::string fl(kFlags[fi]);
+            char* av[]={a0.data(),a1.data(),a2.data(),a3.data(),fl.data()};
+            const Options po=parse(5,av);
+            require((fi==0 && po.mod_pack_self_check)||(fi==1 && po.story_self_check)||
+                    (fi==2 && po.campaign_self_check)||(fi==3 && po.dub_self_check),
+                    "CLI self-check flag parse failed");
+        }
     }
 
     ClassicSdlGlContext gl_ctx{};
@@ -5641,6 +5583,21 @@ void check_sprint15_waves_abc_combined_gl33(
         gl_opts.save_dir=tmp_dir/"saves";
         auto gm=std::make_unique<Match>();
         load(*gm,gl_opts);
+
+        // Wave C save-browser delete cycle verified while gm->state is freshly loaded.
+        {
+            auto& sb=gm->extras.mutable_save_browser();
+            sb.open(gm->extras,gm->identity,ClassicLanguage::english);
+            sb.set_cursor(1u);
+            require(sb.save_selected(gm->extras,gm->state,gm->identity,gm->campaign_continue.campaign,ClassicLanguage::english)==ClassicSaveBrowserResult::saved,
+                    "Sprint 16 Wave C SDL save failed");
+            require(sb.delete_selected(gm->extras,gm->identity,ClassicLanguage::arabic)==ClassicSaveBrowserResult::confirm_delete_pending,
+                    "Sprint 16 Wave C SDL delete confirm prompt failed");
+            require(sb.delete_selected(gm->extras,gm->identity,ClassicLanguage::arabic)==ClassicSaveBrowserResult::deleted,
+                    "Sprint 16 Wave C SDL delete confirm execute failed");
+            gm->extras.trigger_action_toast(ClassicEventToastKind::quick_saved,sb.status_message());
+            sb.close();
+        }
 
         // Wave A & B: unified audio + sprite + mod-pack self-check (64-frame probe)
         gm->audio_mixer.set_headless_silent(false);
@@ -5924,22 +5881,44 @@ void check_sprint15_waves_abc_combined_gl33(
                 ClassicViewportAspect::aspect_4_3,ClassicCameraMode::fit_pitch,false,nullptr);
             std::string all_err;
             require(all_json.find("\"all_checks_passed\":true")!=std::string::npos &&
+                    all_json.find("\"dub\":{")!=std::string::npos &&
                     validate_classic_all_self_checks_json(all_json,all_err),
                     "Sprint 16 Wave B composite --self-check-all failed on loaded pack");
+
+            // Wave C: --dub-self-check report & PK Turn/Sudden-Death banners on GL33.
+            const auto dub_rep=run_classic_dub_self_check(
+                gm->audio_mixer,gm->story.script(),
+                gm->mod_manager.name_overrides(ClassicLanguage::english),
+                gm->mod_manager.name_overrides(ClassicLanguage::arabic),
+                gm->mod_manager.name_overrides(ClassicLanguage::japanese));
+            require(dub_rep.all_checks_passed && dub_rep.dub_digest!=0u,
+                    "Sprint 16 Wave C dub self-check failed on SDL host");
+
+            gm->extras.set_preview_pk_shootout(true);
+            gm->language=ClassicLanguage::arabic;
+            gm->foundation.begin_frame();
+            present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+            gm->foundation.end_frame(60.0);
+            gm->extras.set_preview_pk_shootout(false);
+            gm->language=ClassicLanguage::english;
         }
-        cache.reset();
         if(auto live=gm->extras.close_replay_theater()) {
             gm->state=*live;
         }
+        cache.reset();
         const auto caps=gm->foundation.backend_capabilities();
         require(caps.active_kind==RenderBackendKind::opengl_33_core && !caps.fell_back_to_software,
                 "Sprint 15 GL33 pass fell back to software");
-        std::cout<<"[GPU_GL33_PASS] Wave A Sprint 15 Audio Routing, Peak-Limit & Self-Check Parity active\n";
-        std::cout<<"[GPU_GL33_PASS] Wave B Sprint 15 Audio Ducking, Mod Self-Check & AR-RTL/EN/JA HUD Parity active\n";
-        std::cout<<"[GPU_GL33_PASS] Wave C Sprint 15 Replay/Save/Extras UX & Trilingual AR-RTL/EN/JA Parity active\n";
-        std::cout<<"[GPU_GL33_PASS] Wave D Sprint 15 34-Stage Story Dialogue, Expression & CLI Parity active\n";
-        std::cout<<"[GPU_GL33_PASS] Wave A Sprint 16 Campaign Self-Check, Replay Goal Jump, Password & Pause Parity active\n";
-        std::cout<<"[GPU_GL33_PASS] Wave B Sprint 16 Keybind Scroll/Rollback, Tactics Slot-Swap & Composite Self-Check Parity active\n";
+        static constexpr const char* kGl33Tags[]={
+            "[GPU_GL33_PASS] Wave A Sprint 15 Audio Routing, Peak-Limit & Self-Check Parity active",
+            "[GPU_GL33_PASS] Wave B Sprint 15 Audio Ducking, Mod Self-Check & AR-RTL/EN/JA HUD Parity active",
+            "[GPU_GL33_PASS] Wave C Sprint 15 Replay/Save/Extras UX & Trilingual AR-RTL/EN/JA Parity active",
+            "[GPU_GL33_PASS] Wave D Sprint 15 34-Stage Story Dialogue, Expression & CLI Parity active",
+            "[GPU_GL33_PASS] Wave A Sprint 16 Campaign Self-Check, Replay Goal Jump, Password & Pause Parity active",
+            "[GPU_GL33_PASS] Wave B Sprint 16 Keybind Scroll/Rollback, Tactics Slot-Swap & Composite Self-Check Parity active",
+            "[GPU_GL33_PASS] Wave C Sprint 16 Dub Self-Check, PK Turn/Sudden-Death & Save Delete Parity active"
+        };
+        for(const char* tag:kGl33Tags)std::cout<<tag<<'\n';
         require(gl_ctx.make_current(),"Lost GL context before Sprint 15 shutdown");
         gm->foundation.shutdown();
         gl_ctx.reset();

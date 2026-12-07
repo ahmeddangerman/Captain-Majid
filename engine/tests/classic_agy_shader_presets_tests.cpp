@@ -7491,7 +7491,7 @@ void test_sprint16_wave_b_keybind_tactics_and_self_check_all() {
         captain::ClassicViewportAspect::aspect_4_3, captain::ClassicCameraMode::fit_pitch, false);
     CHECK(rep1.all_checks_passed &&
           rep1.sprite_pack_ok && rep1.audio_pack_ok && rep1.mod_pack_ok &&
-          rep1.story_ok && rep1.campaign_ok);
+          rep1.story_ok && rep1.campaign_ok && rep1.dub_ok);
     CHECK(rep1.unified_digest != 0u && rep1.unified_digest == rep2.unified_digest);
 
     const std::string all_json1 = captain::format_classic_all_self_checks_json(rep1);
@@ -7502,6 +7502,112 @@ void test_sprint16_wave_b_keybind_tactics_and_self_check_all() {
     CHECK(verr.empty());
     CHECK(!captain::validate_classic_all_self_checks_json("{\"schema\":\"bad\"}", verr) && !verr.empty());
     CHECK(!captain::validate_classic_all_self_checks_json(all_json1 + "}", verr));
+}
+
+void test_sprint16_wave_c_dub_self_check_pk_turn_and_save_delete() {
+    ++g_groups;
+
+    // 1. --dub-self-check validation: cues, EN/AR-RTL/JA subtitles, 63 actor dub slots, and WAV path security.
+    captain::ClassicAudioMixer mixer;
+    mixer.set_headless_silent(true);
+    const auto story = captain::build_default_classic_story_script();
+    const auto dub1 = captain::run_classic_dub_self_check(mixer, story);
+    const auto dub2 = captain::run_classic_dub_self_check(mixer, story);
+    CHECK(dub1.all_checks_passed && dub1.audio_cue_count == captain::kClassicAudioCueCount);
+    CHECK(dub1.invalid_cue_count == 0u && dub1.unresolved_story_cue_count == 0u);
+    CHECK(dub1.unsafe_wav_path_count == 0u && dub1.missing_wav_file_count == 0u);
+    CHECK(dub1.missing_subtitle_count == 0u && dub1.missing_actor_dub_count == 0u);
+    CHECK(dub1.localized_ar_subtitles == dub1.ar_rtl_shaped_subtitles && dub1.subtitle_line_count >= 68u);
+    CHECK(dub1.dub_digest != 0u && dub1.dub_digest == dub2.dub_digest);
+    const auto dub_json = captain::format_classic_dub_self_check_json(dub1);
+    CHECK(dub_json.find("\"schema\":\"captain.classic.dub_self_check.v1\"") != std::string::npos);
+    CHECK(dub_json.find("\"all_checks_passed\":true") != std::string::npos);
+
+    // Unsafe / non-wav / missing WAV path checks.
+    CHECK(captain::validate_classic_dub_wav_path("") == captain::ClassicDubWavValidationStatus::empty_path);
+    CHECK(captain::validate_classic_dub_wav_path("../escape.wav") == captain::ClassicDubWavValidationStatus::unsafe_path);
+    CHECK(captain::validate_classic_dub_wav_path("/abs.wav") == captain::ClassicDubWavValidationStatus::unsafe_path);
+    CHECK(captain::validate_classic_dub_wav_path("C:ads.wav") == captain::ClassicDubWavValidationStatus::unsafe_path);
+    CHECK(captain::validate_classic_dub_wav_path("dub/line.ogg") == captain::ClassicDubWavValidationStatus::invalid_extension);
+    const auto tmp_dir = std::filesystem::temp_directory_path() / "cmj_s16c_dub_save_test";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp_dir, ec);
+    std::filesystem::create_directories(tmp_dir / "dub", ec);
+    CHECK(captain::validate_classic_dub_wav_path("dub/missing.wav", &tmp_dir, true) ==
+          captain::ClassicDubWavValidationStatus::missing_file);
+    {
+        std::ofstream wav_out(tmp_dir / "dub" / "ok.wav", std::ios::binary);
+        wav_out << "RIFF";
+    }
+    CHECK(captain::validate_classic_dub_wav_path("dub/ok.wav", &tmp_dir, true) ==
+          captain::ClassicDubWavValidationStatus::valid);
+
+    // 2. Penalty Shootout Kicker/Keeper Turn Banner & Sudden-Death Indicator (EN / AR-RTL / JA).
+    captain::ClassicHostOfflineExtras extras;
+    const auto pk_st = make_valid_state(44u, 2u, 2u, 1u, 180u);
+    captain::ClassicMatchFlowState pk_flow{};
+    pk_flow.stage = captain::ClassicMatchFlowStage::penalties;
+    extras.set_preview_pk_shootout(true);
+    for (const auto lang : {captain::ClassicLanguage::english, captain::ClassicLanguage::arabic, captain::ClassicLanguage::japanese}) {
+        auto st_kick = pk_st;
+        st_kick.session.original_penalty.emplace();
+        st_kick.session.original_penalty->stage = captain::ClassicOriginalPenaltyStage::action_menu;
+        st_kick.session.original_penalty->goals610 = {2u, 2u};
+        st_kick.session.original_penalty->first_side619 = std::uint8_t{10u}; // home kicking
+        const auto kick_v = extras.build_penalty_shootout_view(st_kick, pk_flow, lang);
+        CHECK(kick_v.active && kick_v.home_kicking && !kick_v.sudden_death);
+        CHECK(!kick_v.turn_banner.empty() && !kick_v.sudden_death_badge.empty());
+
+        auto st_keep = pk_st;
+        st_keep.session.original_penalty.emplace();
+        st_keep.session.original_penalty->stage = captain::ClassicOriginalPenaltyStage::sudden_death_presentation;
+        st_keep.session.original_penalty->goals610 = {5u, 5u};
+        st_keep.session.original_penalty->first_side619 = std::uint8_t{20u}; // away kicking -> keeper turn
+        const auto keep_v = extras.build_penalty_shootout_view(st_keep, pk_flow, lang);
+        CHECK(keep_v.active && !keep_v.home_kicking && keep_v.sudden_death);
+        CHECK(keep_v.turn_banner != kick_v.turn_banner);
+        CHECK(keep_v.sudden_death_badge != kick_v.sudden_death_badge);
+    }
+
+    // 3. Save Browser two-step delete confirmation, persistence, cancel, and empty rejection.
+    extras.configure_save_directory(tmp_dir);
+    auto& browser = extras.mutable_save_browser();
+    captain::MatchContentIdentity id{};
+    id[0] = 0xA1u;
+    id[31] = 0x5Au;
+    const captain::ClassicCampaignState camp{};
+    browser.open(extras, id, captain::ClassicLanguage::english);
+    browser.set_cursor(2u);
+    CHECK(browser.save_selected(extras, pk_st, id, camp, captain::ClassicLanguage::english) ==
+          captain::ClassicSaveBrowserResult::saved);
+    CHECK(browser.slots()[2].occupied);
+
+    // First delete arms confirmation without erasing slot.
+    CHECK(browser.delete_selected(extras, id, captain::ClassicLanguage::arabic) ==
+          captain::ClassicSaveBrowserResult::confirm_delete_pending);
+    CHECK(browser.delete_confirm_active_at(2u));
+    CHECK(browser.slots()[2].occupied);
+
+    // Moving cursor cancels pending delete safely.
+    browser.move_cursor(1);
+    CHECK(!browser.delete_confirm_armed());
+    CHECK(browser.delete_selected(extras, id, captain::ClassicLanguage::japanese) ==
+          captain::ClassicSaveBrowserResult::failed); // slot 3 is empty
+
+    // Confirm delete on slot 2 erases file + persists empty slot across reload.
+    browser.set_cursor(2u);
+    CHECK(browser.delete_selected(extras, id, captain::ClassicLanguage::english) ==
+          captain::ClassicSaveBrowserResult::confirm_delete_pending);
+    CHECK(browser.delete_selected(extras, id, captain::ClassicLanguage::english) ==
+          captain::ClassicSaveBrowserResult::deleted);
+    CHECK(!browser.delete_confirm_armed());
+    CHECK(!browser.slots()[2].occupied);
+    CHECK(!std::filesystem::exists(tmp_dir / "slot_2.cmjmatch"));
+
+    captain::ClassicHostOfflineExtras reloaded;
+    reloaded.configure_save_directory(tmp_dir);
+    CHECK(!reloaded.inspect_save_slot(2u, id, captain::ClassicLanguage::english).occupied);
+    std::filesystem::remove_all(tmp_dir, ec);
 }
 
 } // namespace
@@ -7607,6 +7713,7 @@ int main() {
         test_sprint12_wave_c_fx_tick_animation_audio_and_camera();
         test_sprint16_wave_a_campaign_replay_password_and_pause_parity();
         test_sprint16_wave_b_keybind_tactics_and_self_check_all();
+        test_sprint16_wave_c_dub_self_check_pk_turn_and_save_delete();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

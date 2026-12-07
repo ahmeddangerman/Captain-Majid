@@ -2243,11 +2243,12 @@ void render_classic_save_browser_overlay(HDC dc,const App& app,ClassicLanguage l
   const int ry=list_top+static_cast<int>(i)*row_step;
   const auto card=browser.slot_card_view(i,app.mod_manager.has_mod(),language);
   const bool sel=card.selected;
-  const COLORREF row_bg=sel ? RGB(34,74,98) : (card.has_error ? RGB(48,22,28) : (card.occupied ? RGB(20,52,66) : RGB(16,32,44)));
+  const bool del_arm=browser.delete_confirm_active_at(i);
+  const COLORREF row_bg=del_arm ? RGB(86,26,34) : (sel ? RGB(34,74,98) : (card.has_error ? RGB(48,22,28) : (card.occupied ? RGB(20,52,66) : RGB(16,32,44))));
   fill(dc,bx+18,ry,bw-36,row_h,row_bg);
-  outline(dc,bx+18,ry,bw-36,row_h,sel ? gold : (card.has_error ? RGB(216,96,92) : (card.occupied ? RGB(78,122,140) : RGB(44,64,76))),sel ? 2 : 1);
+  outline(dc,bx+18,ry,bw-36,row_h,del_arm ? RGB(246,118,108) : (sel ? gold : (card.has_error ? RGB(216,96,92) : (card.occupied ? RGB(78,122,140) : RGB(44,64,76)))),(sel || del_arm) ? 2 : 1);
   if(sel) {
-   fill(dc,rtl ? (bx+bw-18-3) : (bx+18),ry,3,row_h,gold);
+   fill(dc,rtl ? (bx+bw-18-3) : (bx+18),ry,3,row_h,del_arm ? RGB(246,118,108) : gold);
   }
   constexpr int slot_w=36,stat_w=96,score_w=58,mod_w=46,pad=4;
   const int sx=rtl ? (bx+bw-22-slot_w) : (bx+22);
@@ -2296,7 +2297,8 @@ void render_classic_save_browser_overlay(HDC dc,const App& app,ClassicLanguage l
   }
  }
  if(!browser.status_message().empty()) {
-  label(dc,browser.status_message(),bx+18,by+bh-52,bw-36,20,13,RGB(168,232,184),true,centered,true);
+  const COLORREF msg_col=browser.delete_confirm_armed() ? RGB(255,188,128) : RGB(168,232,184);
+  label(dc,browser.status_message(),bx+18,by+bh-52,bw-36,20,13,msg_col,true,centered,true);
  }
  {
   const auto sb_decor=build_classic_save_browser_decor_view(is_load,language);
@@ -6210,10 +6212,29 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
                !pk_card.display_left_is_kicker ? pk_decor.shooter_stance_badge : pk_decor.keeper_stance_badge,
                pk_card.display_right_name,pk_card.display_right_stats,pk_card.display_right_portrait);
 
+    // Turn Banner + Sudden-Death Indicator Strip
+    {
+     const int turn_y=by+167,turn_h=24;
+     constexpr int sd_w=210,gap_t=10;
+     const int sd_x=rtl ? (bx+16) : (bx+bw-16-sd_w);
+     const int tb_x=rtl ? (sd_x+sd_w+gap_t) : (bx+16);
+     const int tb_w=std::max(160,bw-32-sd_w-gap_t);
+     const COLORREF tbg=pk_card.home_kicking ? RGB(18,58,84) : RGB(76,34,42);
+     const COLORREF tbd=pk_card.home_kicking ? RGB(96,196,246) : RGB(246,162,96);
+     fill(dc,tb_x,turn_y,tb_w,turn_h,tbg);
+     outline(dc,tb_x,turn_y,tb_w,turn_h,tbd,1);
+     label(dc,pk_card.turn_banner,tb_x+8,turn_y+4,tb_w-16,16,12,gold,true,centered,true);
+     const COLORREF sbg=pk_card.sudden_death ? RGB(124,28,36) : RGB(18,52,66);
+     const COLORREF sbd=pk_card.sudden_death ? RGB(246,118,108) : RGB(84,148,172);
+     fill(dc,sd_x,turn_y,sd_w,turn_h,sbg);
+     outline(dc,sd_x,turn_y,sd_w,turn_h,sbd,1);
+     label(dc,pk_card.sudden_death_badge,sd_x+6,turn_y+4,sd_w-12,16,11,pk_card.sudden_death ? gold : paper,true,centered,true);
+    }
+
     // 3-Column Shot / Dive Direction Selector
-    const int dir_hdr_y=by+170;
+    const int dir_hdr_y=by+196;
     label(dc,pk_card.direction_heading,bx+16,dir_hdr_y,bw-32,20,13,gold,true,centered,true);
-    const int dir_y=by+194,dir_h=64,dir_gap=12;
+    const int dir_y=by+218,dir_h=56,dir_gap=12;
     const int btn_w=(bw-36-2*dir_gap)/3;
     for(std::size_t idx=0u;idx<3u;++idx) {
      const bool sel=(idx==pk_card.selected_direction);
@@ -6231,11 +6252,11 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
       fill(dc,dx+btn_w-8,dir_y+6,2,10,gcol);
      }
      const std::wstring lbl=(sel ? L"\u25B6 " : L"") + pk_card.direction_labels[idx];
-     label(dc,lbl,dx+8,dir_y+18,btn_w-16,26,16,sel ? gold : paper,true,centered,true);
+     label(dc,lbl,dx+8,dir_y+16,btn_w-16,24,16,sel ? gold : paper,true,centered,true);
     }
 
     // Pressure, Stamina/Tech Pills & Accuracy Banner Box
-    const int pr_y=by+268,pr_h=130;
+    const int pr_y=by+282,pr_h=124;
     fill(dc,bx+18,pr_y,bw-36,pr_h,RGB(16,36,50));
     outline(dc,bx+18,pr_y,bw-36,pr_h,RGB(68,112,136),1);
     label(dc,pk_card.pressure_banner,bx+28,pr_y+10,bw-56,20,13,paper,true,centered,true);
@@ -7627,8 +7648,22 @@ void dispatch_classic_gamepad_nav(HWND window,App& app,std::uint16_t pressed) {
   if(up){b.move_cursor(-1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);}
   if(dn){b.move_cursor(1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);}
   if(lf||rt){b.toggle_action();ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);}
-  if(no||st){b.close();ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer,&app.host_audio);}
-  else if(ok) {
+  if(no||st){
+   if(b.delete_confirm_armed()){b.cancel_delete_confirm();b.set_status_message(L"");}
+   else b.close();
+   ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer,&app.host_audio);
+  } else if(ex) {
+   const auto res=b.delete_selected(app.extras,app.identity,app.classic_language);
+   app.checkpoint_message=b.status_message();
+   if(res==ClassicSaveBrowserResult::deleted) {
+    if(!b.status_message().empty())app.extras.trigger_action_toast(ClassicEventToastKind::quick_saved,b.status_message());
+    ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer,&app.host_audio);
+   } else if(res==ClassicSaveBrowserResult::confirm_delete_pending) {
+    ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);
+   } else {
+    ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer,&app.host_audio);
+   }
+  } else if(ok) {
    const auto res=b.confirm_selected(app.extras,app.state,app.identity,camp,app.classic_language);
    app.checkpoint_message=b.status_message();
    if(res==ClassicSaveBrowserResult::loaded){app.extras.clear_goal_log();refresh_classic_flow(app,app.state);sync_bench_slots_from_state(app,true);}
@@ -8298,7 +8333,13 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     return 0;
    }
    if(wparam==VK_ESCAPE && !repeated) {
-    app->extras.mutable_save_browser().close();
+    auto& browser=app->extras.mutable_save_browser();
+    if(browser.delete_confirm_armed()) {
+     browser.cancel_delete_confirm();
+     browser.set_status_message(L"");
+    } else {
+     browser.close();
+    }
     ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
     InvalidateRect(window,nullptr,FALSE);
     return 0;
@@ -8308,7 +8349,18 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     ClassicCampaignState camp{};
     if(app->classic_continue_state)camp=app->classic_continue_state->campaign;
     else if(app->classic_flow.original.stage<34u)camp.current_stage=app->classic_flow.original.stage;
-    if(wparam==VK_UP) {
+    if(wparam==VK_DELETE || wparam==VK_BACK) {
+     const auto res=browser.delete_selected(app->extras,app->identity,app->classic_language);
+     app->checkpoint_message=browser.status_message();
+     if(res==ClassicSaveBrowserResult::deleted) {
+      if(!browser.status_message().empty())app->extras.trigger_action_toast(ClassicEventToastKind::quick_saved,browser.status_message());
+      ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
+     } else if(res==ClassicSaveBrowserResult::confirm_delete_pending) {
+      ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
+     } else {
+      ClassicAudioEventRouter::play_menu_cancel(app->audio_mixer,&app->host_audio);
+     }
+    } else if(wparam==VK_UP) {
      browser.move_cursor(-1);
      ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
     } else if(wparam==VK_DOWN) {
@@ -9659,6 +9711,14 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    LocalFree(argv);
    return 0;
   }
+  if(argc==2 && std::wstring_view(argv[1])==L"--dub-self-check") {
+   const ClassicAudioMixer mixer{};
+   const ClassicStoryScript story=build_default_classic_story_script();
+   std::cout<<format_classic_dub_self_check_json(
+       run_classic_dub_self_check(mixer,story))<<'\n';
+   LocalFree(argv);
+   return 0;
+  }
   if(argc==2 && std::wstring_view(argv[1])==L"--self-check-all") {
    const ClassicAudioMixer mixer{};
    const ClassicStoryScript story=build_default_classic_story_script();
@@ -9717,7 +9777,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
   bool launch_muted_preview=false,launch_stats_compare_preview=false,launch_keybinds_preview=false;
   bool launch_save_browser_preview=false,launch_mod_browser_preview=false,launch_frontend_preview=false,launch_campaign_bracket_preview=false,launch_codex_preview=false,launch_password_preview=false;
-  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_special_picker_preview=false,launch_pause_menu_preview=false,launch_pk_shootout_preview=false,launch_penalty_scoreboard_preview=false,launch_story_cutscene_preview=false,launch_result_xp_preview=false,launch_perf_hud_preview=false,launch_debug_overlay_preview=false,sprite_pack_self_check=false,audio_pack_self_check=false,mod_pack_self_check=false,story_self_check=false,campaign_self_check=false,self_check_all=false;
+  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_special_picker_preview=false,launch_pause_menu_preview=false,launch_pk_shootout_preview=false,launch_penalty_scoreboard_preview=false,launch_story_cutscene_preview=false,launch_result_xp_preview=false,launch_perf_hud_preview=false,launch_debug_overlay_preview=false,sprite_pack_self_check=false,audio_pack_self_check=false,mod_pack_self_check=false,story_self_check=false,campaign_self_check=false,dub_self_check=false,self_check_all=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -9888,6 +9948,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--mod-pack-self-check" && !mod_pack_self_check)mod_pack_self_check=true;
    else if(option==L"--story-self-check" && !story_self_check)story_self_check=true;
    else if(option==L"--campaign-self-check" && !campaign_self_check)campaign_self_check=true;
+   else if(option==L"--dub-self-check" && !dub_self_check)dub_self_check=true;
    else if(option==L"--self-check-all" && !self_check_all)self_check_all=true;
    else throw std::invalid_argument("Invalid, incomplete or repeated option");
   }
@@ -10215,6 +10276,17 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    LocalFree(argv);
    return 0;
   }
+  if(dub_self_check) {
+   std::cout<<format_classic_dub_self_check_json(
+       run_classic_dub_self_check(
+           app->audio_mixer,
+           app->story.script(),
+           app->mod_manager.name_overrides(ClassicLanguage::english),
+           app->mod_manager.name_overrides(ClassicLanguage::arabic),
+           app->mod_manager.name_overrides(ClassicLanguage::japanese)))<<'\n';
+   LocalFree(argv);
+   return 0;
+  }
   if(self_check_all) {
    ClassicModPackSelfCheckManifestInfo minfo{};
    minfo.has_mod=app->mod_manager.has_mod();
@@ -10231,7 +10303,9 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    const auto rep=build_classic_all_self_checks_report(
        spr,app->audio_mixer,mod_json,app->story.script(),
        app->content,app->state,aspect,app->camera_mode,is_rtl,
-       app->mod_manager.name_overrides(app->classic_language));
+       app->mod_manager.name_overrides(ClassicLanguage::arabic),
+       app->mod_manager.name_overrides(ClassicLanguage::english),
+       app->mod_manager.name_overrides(ClassicLanguage::japanese));
    std::cout<<format_classic_all_self_checks_json(rep)<<'\n';
    LocalFree(argv);
    return 0;
