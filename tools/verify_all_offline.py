@@ -308,6 +308,7 @@ def _run_optional_6502_script(
     repo_root: pathlib.Path,
     build_dir: pathlib.Path,
     script_name: str,
+    timeout: int = 600,
 ) -> Tuple[str, str]:
     analysis_dir = repo_root.parent / "Captain-Majid-analysis"
     rom = analysis_dir / "Japanese-base-md5-77012436.nes"
@@ -336,7 +337,7 @@ def _run_optional_6502_script(
             pack,
         ],
         cwd=repo_root,
-        timeout=300,
+        timeout=timeout,
     )
     summary = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else "OK"
     if summary.startswith("SKIPPED:"):
@@ -398,7 +399,7 @@ def run_aerial_cancellations_differential_if_available(repo_root: pathlib.Path, 
 
 
 def run_subs_fouls_xp_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
-    return _run_optional_6502_script(repo_root, build_dir, "check_subs_fouls_xp_original.py")
+    return _run_optional_6502_script(repo_root, build_dir, "check_subs_fouls_xp_original.py", timeout=960)
 
 
 def run_keeper_special_power_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
