@@ -639,6 +639,18 @@ def run_scored_goal_keeper_saves_and_ball_flight_differential_if_available(repo_
     return _run_optional_6502_script(repo_root, build_dir, "check_scored_goal_keeper_saves_and_ball_flight_original.py")
 
 
+def run_area_ai_defender_sequence_and_dispatch_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_area_ai_defender_sequence_and_dispatch_original.py")
+
+
+def run_ordinary_pass_cursor_target_and_field_handoff_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_ordinary_pass_cursor_target_and_field_handoff_original.py")
+
+
+def run_attack_clock_shot_approach_and_restart_options_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_attack_clock_shot_approach_and_restart_options_original.py")
+
+
 def run_pc_foundation_gate(
     repo_root: pathlib.Path,
     build_dir: pathlib.Path,
@@ -1317,6 +1329,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ("88. Kickoff Control Round & Menu 6502", run_kickoff_control_round_and_menu_differential_if_available),
         ("89. Area Defense Options & Contact 6502", run_area_defense_options_redraw_and_contact_differential_if_available),
         ("90. Scored Goal Saves & Ball Flight 6502", run_scored_goal_keeper_saves_and_ball_flight_differential_if_available),
+        ("91. Area AI Sequence & Dispatch 6502", run_area_ai_defender_sequence_and_dispatch_differential_if_available),
+        ("92. Ordinary Pass Cursor & Handoff 6502", run_ordinary_pass_cursor_target_and_field_handoff_differential_if_available),
+        ("93. Attack Clock, Approach & Restart 6502", run_attack_clock_shot_approach_and_restart_options_differential_if_available),
     ):
         t0 = time.monotonic()
         try:
