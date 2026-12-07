@@ -371,6 +371,19 @@ void direct_keeper_result_one_preserves_the_original_side_only_turnover() {
         "Actual DDFD temporary handoff fabricated flight or discarded the four known physical choice aliases");
     require(!opponent_area_shot_consumes_random(outlet),"Positioned DDFD temporary state requested a second random operation");
 }
+void direct_keeper_result_one_with_nonzero_elapsed_preserves_outlet_handoff() {
+    auto s=direct_stunned_decision(true);s.current.field.elapsed=2;
+    const auto out=turnover_roundtrip(acknowledge_session_keeper_outcome(s,*s.score,content()).state);
+    require(out.phase==FieldSessionPhase::keeper_outlet_entry && out.current.field.side==0 &&
+        out.current.field.elapsed==2 && out.current.field.keepers[0].stun==6 && !out.area_contact,
+        "Direct stunned keeper result1 rejected preserved field elapsed on outlet entry");
+    validate_opponent_area_shot_session_continuation(out);
+    const auto outlet=turnover_roundtrip(prepare_session_keeper_outlet(out,std::uint8_t{100}).state);
+    require(outlet.phase==FieldSessionPhase::keeper_possession && outlet.current.field.elapsed==2 &&
+        outlet.action->action==1 && !outlet.current.field.ball_owner,
+        "Direct DDFD keeper outlet rejected preserved field elapsed");
+    validate_opponent_area_shot_session_continuation(outlet);
+}
 void unknown_fifth_remains_valid_at_the_direct_turnover_save_boundary() {
     const auto s=direct_stunned_decision(false);const auto out=turnover_roundtrip(acknowledge_session_keeper_outcome(s,*s.score,content()).state);
     require(out.phase==FieldSessionPhase::keeper_outlet_entry && !out.human_defense_choices && out.area_defense &&
@@ -1646,7 +1659,8 @@ int main() {
         {"action4_keeper_goal_mouth_outlet",lifecycle_action4_keeper_catch_enters_goal_mouth_outlet_pending},
         {"wave2_cursor_race_elapsed_terminal",wave2_retained_special_cursor_race_elapsed_and_stale_terminal_cell},
         {"action4_empty_stale_cursor",lifecycle_action4_empty_defenders_tolerates_stale_cursor_five},
-        {"special_shot_intercept_control_ready",lifecycle_special_shot_intercept_enters_control_ready}};
+        {"special_shot_intercept_control_ready",lifecycle_special_shot_intercept_enters_control_ready},
+        {"direct_stunned_nonzero_elapsed_outlet",direct_keeper_result_one_with_nonzero_elapsed_preserves_outlet_handoff}};
     unsigned failed=0;for(const auto& test:tests)try{test.second();std::cout<<"PASS "<<test.first<<'\n';}
     catch(const std::exception& error){++failed;std::cerr<<"FAIL "<<test.first<<": "<<error.what()<<'\n';}
     return failed?1:0;

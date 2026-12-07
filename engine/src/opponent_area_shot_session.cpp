@@ -355,8 +355,10 @@ void validate_opponent_area_shot_session_continuation(const PhaseSessionState& s
         if(id>10 || seen[id] || (!id && s.action->menu_route==2))invalid();seen[id]=true;
     }
     if(p==P::keeper_outlet_entry || (p==P::keeper_possession && s.action->action==1)) {
+        // 26:$8605 -> 30:$C633 -> 30:$DDFD -> 31:$E6EC preserves $05FA (elapsed)
+        // on direct stunned-keeper turnover (!area_contact).
         if(!s.area_defense || s.shot_flight || s.ball_trajectory || s.keeper_decision || f.side ||
-            s.recovery->opposing_player || s.action->menu_route!=1 || f.elapsed)invalid();
+            s.recovery->opposing_player || s.action->menu_route!=1 || (s.area_contact && f.elapsed))invalid();
         if(p==P::keeper_outlet_entry) {
             // Actual8605/C633 after the initial-area stunned resolver flips
             // only5FB. It neither transfers441 nor rewrites43D/43E/cost.
