@@ -112,7 +112,16 @@ target_sources(captain_core PRIVATE
     engine/src/supervisory_bridge.cpp
     engine/src/hot_reload_watcher.cpp
     engine/src/sim_presentation_events.cpp
-    engine/src/classic_host_foundation_runtime.cpp)
+    engine/src/classic_host_foundation_runtime.cpp
+    engine/src/classic_chiptune_sequencer.cpp
+    engine/src/classic_chiptune_host_bridge.cpp
+    engine/src/classic_cinematic_choreography.cpp
+    engine/src/classic_choreo_host_bridge.cpp
+    engine/src/classic_campaign_story_catalog.cpp
+    engine/src/classic_story_flow_bridge.cpp
+    engine/src/classic_online_protocol.cpp
+    engine/src/classic_online_transport.cpp
+    engine/src/classic_online_match_bridge.cpp)
 if(MSVC)
     set_property(SOURCE
         engine/src/memory_arena.cpp
@@ -123,6 +132,15 @@ if(MSVC)
         engine/src/hot_reload_watcher.cpp
         engine/src/sim_presentation_events.cpp
         engine/src/classic_host_foundation_runtime.cpp
+        engine/src/classic_chiptune_sequencer.cpp
+        engine/src/classic_chiptune_host_bridge.cpp
+        engine/src/classic_cinematic_choreography.cpp
+        engine/src/classic_choreo_host_bridge.cpp
+        engine/src/classic_campaign_story_catalog.cpp
+        engine/src/classic_story_flow_bridge.cpp
+        engine/src/classic_online_protocol.cpp
+        engine/src/classic_online_transport.cpp
+        engine/src/classic_online_match_bridge.cpp
         APPEND PROPERTY COMPILE_OPTIONS /W4 /WX /permissive- /utf-8)
 endif()
 if(WIN32)
@@ -367,7 +385,7 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME ${task010_integration} COMMAND ${task010_target}-tests)
     endforeach()
-    foreach(foundation_test IN ITEMS memory_arena presentation_ecs render_backend supervisory_bridge hot_reload_watcher sim_presentation_events boss_moment_bindings classic_host_foundation_runtime foundation_benchmark)
+    foreach(foundation_test IN ITEMS memory_arena presentation_ecs render_backend supervisory_bridge hot_reload_watcher sim_presentation_events boss_moment_bindings classic_host_foundation_runtime foundation_benchmark classic_chiptune_sequencer classic_chiptune_host_bridge classic_cinematic_choreography classic_choreo_host_bridge classic_campaign_story_catalog classic_story_flow_bridge classic_online_protocol classic_online_transport classic_online_match_bridge)
         string(REPLACE "_" "-" foundation_target ${foundation_test})
         add_executable(${foundation_target}-tests engine/tests/${foundation_test}_tests.cpp)
         target_link_libraries(${foundation_target}-tests PRIVATE captain_core)
