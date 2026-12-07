@@ -15738,6 +15738,111 @@ SUPERVISORY_HD2D_LOOK_BUNDLE_PRESETS = (
 SUPERVISORY_HD2D_ALL_PRESETS = SUPERVISORY_HD2D_CAMERA_PRESETS + tuple(
     p for p in SUPERVISORY_HD2D_LOOK_BUNDLE_PRESETS if p not in SUPERVISORY_HD2D_CAMERA_PRESETS
 )
+SUPERVISORY_HD2D_WEATHER_MOODS = (
+    "clear_day",
+    "golden_sunset",
+    "night_floodlight",
+    "rain_derby",
+    "snow",
+)
+SUPERVISORY_HD2D_WEATHER_MOOD_ALIASES: dict[str, str] = {
+    "afternoon": "clear_day",
+    "sunset": "golden_sunset",
+    "night": "night_floodlight",
+    "rain": "rain_derby",
+    "snow": "snow",
+    "snow_match": "snow",
+    "snow_derby": "snow",
+}
+SUPERVISORY_HD2D_SHOWCASE_SCENES = (
+    "dribble",
+    "duel_clash",
+    "special_shot",
+    "keeper_save",
+    "goal_celebration",
+)
+SUPERVISORY_HD2D_SYNTH_LUT_PRESETS = (
+    "classic_neutral",
+    "stadium_golden_hour",
+    "championship_night",
+    "cool_drizzle",
+    "retro_crt_warm",
+)
+SUPERVISORY_HD2D_SYNTH_LUT_PRESET_SPECS: dict[str, dict[str, Any]] = {
+    "classic_neutral": {
+        "lift": [0.0, 0.0, 0.0],
+        "gamma": [1.0, 1.0, 1.0],
+        "gain": [1.0, 1.0, 1.0],
+        "contrast": 1.0,
+        "saturation": 1.0,
+        "warmth": 0.0,
+        "highlight_rolloff": 0.0,
+    },
+    "stadium_golden_hour": {
+        "lift": [-0.010, -0.004, 0.014],
+        "gamma": [1.05, 1.00, 0.91],
+        "gain": [1.12, 1.02, 0.84],
+        "contrast": 1.08,
+        "saturation": 1.14,
+        "warmth": 0.28,
+        "highlight_rolloff": 0.35,
+    },
+    "championship_night": {
+        "lift": [-0.024, -0.004, 0.036],
+        "gamma": [0.95, 1.00, 1.08],
+        "gain": [0.96, 1.02, 1.12],
+        "contrast": 1.14,
+        "saturation": 1.04,
+        "warmth": -0.16,
+        "highlight_rolloff": 0.40,
+    },
+    "cool_drizzle": {
+        "lift": [-0.015, 0.005, 0.025],
+        "gamma": [0.96, 0.99, 1.04],
+        "gain": [0.92, 0.97, 1.05],
+        "contrast": 1.04,
+        "saturation": 0.84,
+        "warmth": -0.22,
+        "highlight_rolloff": 0.25,
+    },
+    "retro_crt_warm": {
+        "lift": [0.018, 0.012, 0.004],
+        "gamma": [1.06, 1.02, 0.94],
+        "gain": [1.06, 1.00, 0.90],
+        "contrast": 1.06,
+        "saturation": 1.10,
+        "warmth": 0.22,
+        "highlight_rolloff": 0.45,
+    },
+}
+SUPERVISORY_HD2D_BUNDLE_DEFAULT_MOOD: dict[str, str] = {
+    "classic_flat": "clear_day",
+    "tsubasa_hd2d_noon": "clear_day",
+    "tsubasa_hd2d_night_floodlight": "night_floodlight",
+    "tsubasa_hd2d_rain_derby": "rain_derby",
+}
+SUPERVISORY_HD2D_BUNDLE_DEFAULT_SYNTH: dict[str, str] = {
+    "classic_flat": "classic_neutral",
+    "tsubasa_hd2d_noon": "classic_neutral",
+    "tsubasa_hd2d_night_floodlight": "championship_night",
+    "tsubasa_hd2d_rain_derby": "cool_drizzle",
+}
+
+
+def _normalize_supervisory_weather_mood(name: str) -> str:
+    norm = str(name or "").strip().lower()
+    if norm in SUPERVISORY_HD2D_WEATHER_MOOD_ALIASES:
+        return SUPERVISORY_HD2D_WEATHER_MOOD_ALIASES[norm]
+    if norm in SUPERVISORY_HD2D_WEATHER_MOODS:
+        return norm
+    raise ValueError(f"Unsupported HD-2D Look weather_mood: {name!r}")
+
+
+def _normalize_supervisory_showcase_scene(scene: str) -> str:
+    norm = str(scene or "").strip().lower()
+    if norm not in SUPERVISORY_HD2D_SHOWCASE_SCENES:
+        raise ValueError(f"Unsupported HD-2D Look showcase_scene: {scene!r}")
+    return norm
 SUPERVISORY_HD2D_CAMERA_PRESET_SPECS: dict[str, dict[str, Any]] = {
     "classic_flat": {
         "active": False,
@@ -25816,6 +25921,7 @@ def _qt_types():
             self._last_telemetry_snap: dict[str, Any] | None = None
             self._toybox_window: Any | None = None
             self._last_toybox_lut_cube_path: str = ""
+            self._custom_synth_lut_size: int | None = None
 
             outer = QVBoxLayout(self)
             outer.setContentsMargins(0, 0, 0, 0)
@@ -26406,6 +26512,50 @@ def _qt_types():
                 "Import HD-2D Look-Dev Toybox JSON (captain.hd2d.toybox_look.v1) saved outside the Git repo onto active Studio Look controls"
             )
             self.import_hd2d_toybox_button.clicked.connect(self._on_import_hd2d_toybox_clicked)
+            self.hd2d_weather_mood_combo = QComboBox()
+            for mood_name in SUPERVISORY_HD2D_WEATHER_MOODS:
+                self.hd2d_weather_mood_combo.addItem(mood_name, mood_name)
+            self.hd2d_weather_mood_combo.setToolTip(
+                "Toybox Weather / Time-of-Day mood bridged with HD-2D Look-Dev Toybox"
+            )
+            self.hd2d_showcase_scene_combo = QComboBox()
+            for sc_name in SUPERVISORY_HD2D_SHOWCASE_SCENES:
+                self.hd2d_showcase_scene_combo.addItem(sc_name, sc_name)
+            self.hd2d_showcase_scene_combo.setToolTip(
+                "Toybox Showcase Scene bridged with HD-2D Look-Dev Toybox"
+            )
+            self.hd2d_synth_lut_preset_combo = QComboBox()
+            for synth_name in SUPERVISORY_HD2D_SYNTH_LUT_PRESETS:
+                self.hd2d_synth_lut_preset_combo.addItem(synth_name, synth_name)
+            self.hd2d_synth_lut_preset_combo.setToolTip(
+                "3D LUT Synth Preset bridged with HD-2D Look-Dev Toybox"
+            )
+            self.hd2d_synth_lut_preset_combo.currentIndexChanged.connect(self._on_hd2d_synth_lut_preset_changed)
+            self.hd2d_synth_lut_size_combo = QComboBox()
+            self.hd2d_synth_lut_size_combo.addItem("17x17x17", 17)
+            self.hd2d_synth_lut_size_combo.addItem("33x33x33", 33)
+            self.hd2d_synth_lut_size_combo.setToolTip("3D LUT Synth cube size bridged with HD-2D Look-Dev Toybox")
+            self.hd2d_synth_lut_size_combo.currentIndexChanged.connect(self._on_hd2d_synth_lut_size_changed)
+
+            def _make_synth_spin(lo: float, hi: float, val: float, step: float, decimals: int = 3) -> QDoubleSpinBox:
+                sp = self._make_float_spin(lo, hi, val, step)
+                sp.setDecimals(decimals)
+                sp.setValue(val)
+                return sp
+
+            self.hd2d_synth_lift_r_spin = _make_synth_spin(-0.50, 0.50, 0.00, 0.02)
+            self.hd2d_synth_lift_g_spin = _make_synth_spin(-0.50, 0.50, 0.00, 0.02)
+            self.hd2d_synth_lift_b_spin = _make_synth_spin(-0.50, 0.50, 0.00, 0.02)
+            self.hd2d_synth_gamma_r_spin = _make_synth_spin(0.25, 3.00, 1.00, 0.05)
+            self.hd2d_synth_gamma_g_spin = _make_synth_spin(0.25, 3.00, 1.00, 0.05)
+            self.hd2d_synth_gamma_b_spin = _make_synth_spin(0.25, 3.00, 1.00, 0.05)
+            self.hd2d_synth_gain_r_spin = _make_synth_spin(0.25, 2.50, 1.00, 0.05)
+            self.hd2d_synth_gain_g_spin = _make_synth_spin(0.25, 2.50, 1.00, 0.05)
+            self.hd2d_synth_gain_b_spin = _make_synth_spin(0.25, 2.50, 1.00, 0.05)
+            self.hd2d_synth_contrast_spin = _make_synth_spin(0.50, 1.80, 1.00, 0.05)
+            self.hd2d_synth_saturation_spin = _make_synth_spin(0.00, 2.00, 1.00, 0.05)
+            self.hd2d_synth_warmth_spin = _make_synth_spin(-1.00, 1.00, 0.00, 0.05)
+            self.hd2d_synth_rolloff_spin = _make_synth_spin(0.00, 1.00, 0.00, 0.05)
             cam_grid.addWidget(QLabel("HD2D Tilt/FOV/H"), 3, 0)
             cam_grid.addWidget(self.hd2d_pitch_tilt_spin, 3, 1)
             cam_grid.addWidget(self.hd2d_fov_spin, 3, 2)
@@ -26464,6 +26614,30 @@ def _qt_types():
             cam_look_row.addWidget(self.import_hd2d_toybox_button)
             cam_grid.addWidget(QLabel("Look Preset JSON"), 17, 0)
             cam_grid.addLayout(cam_look_row, 17, 1, 1, 3)
+            cam_grid.addWidget(QLabel("Toybox Mood / Scene"), 18, 0)
+            cam_grid.addWidget(self.hd2d_weather_mood_combo, 18, 1)
+            cam_grid.addWidget(self.hd2d_showcase_scene_combo, 18, 2, 1, 2)
+            cam_grid.addWidget(QLabel("LUT Synth / Size"), 19, 0)
+            cam_grid.addWidget(self.hd2d_synth_lut_preset_combo, 19, 1, 1, 2)
+            cam_grid.addWidget(self.hd2d_synth_lut_size_combo, 19, 3)
+            cam_grid.addWidget(QLabel("Synth Lift RGB"), 20, 0)
+            cam_grid.addWidget(self.hd2d_synth_lift_r_spin, 20, 1)
+            cam_grid.addWidget(self.hd2d_synth_lift_g_spin, 20, 2)
+            cam_grid.addWidget(self.hd2d_synth_lift_b_spin, 20, 3)
+            cam_grid.addWidget(QLabel("Synth Gamma RGB"), 21, 0)
+            cam_grid.addWidget(self.hd2d_synth_gamma_r_spin, 21, 1)
+            cam_grid.addWidget(self.hd2d_synth_gamma_g_spin, 21, 2)
+            cam_grid.addWidget(self.hd2d_synth_gamma_b_spin, 21, 3)
+            cam_grid.addWidget(QLabel("Synth Gain RGB"), 22, 0)
+            cam_grid.addWidget(self.hd2d_synth_gain_r_spin, 22, 1)
+            cam_grid.addWidget(self.hd2d_synth_gain_g_spin, 22, 2)
+            cam_grid.addWidget(self.hd2d_synth_gain_b_spin, 22, 3)
+            cam_grid.addWidget(QLabel("Synth Con / Sat"), 23, 0)
+            cam_grid.addWidget(self.hd2d_synth_contrast_spin, 23, 1)
+            cam_grid.addWidget(self.hd2d_synth_saturation_spin, 23, 2)
+            cam_grid.addWidget(QLabel("Synth Warm / Roll"), 24, 0)
+            cam_grid.addWidget(self.hd2d_synth_warmth_spin, 24, 1)
+            cam_grid.addWidget(self.hd2d_synth_rolloff_spin, 24, 2)
             ctrl_layout.addWidget(cam_box)
 
             # Sprint 19A/B: Camera Track Player & Boss Auto-Trigger (Rebirth only; -32001 in Classic Original)
@@ -27006,6 +27180,9 @@ def _qt_types():
             self._set_dof_bloom_inputs(None)
             self._set_color_grade_inputs(None)
             self._set_atmosphere_inputs(None)
+            self._set_hd2d_weather_mood_combo("clear_day")
+            self._set_hd2d_showcase_scene_combo("dribble")
+            self._set_synth_lut_inputs(None)
             self.hd2d_look_bundle_name_edit.clear()
             self.hd2d_morph_frames_spin.setValue(0)
             self.zone_attach_hd2d_check.setChecked(False)
@@ -27478,6 +27655,10 @@ def _qt_types():
                 self._set_dof_bloom_inputs(spec["dof_bloom"])
                 self._set_color_grade_inputs(spec["color_grade"])
                 self._set_atmosphere_inputs(spec["atmosphere"])
+                self._set_hd2d_weather_mood_combo(SUPERVISORY_HD2D_BUNDLE_DEFAULT_MOOD.get(target, "clear_day"))
+                self._set_synth_lut_inputs(
+                    {"preset": SUPERVISORY_HD2D_BUNDLE_DEFAULT_SYNTH.get(target, "classic_neutral"), "size": 17}
+                )
                 self.hd2d_look_bundle_name_edit.setText("" if target == "classic_flat" else target)
 
         def _on_hd2d_look_bundle_preset_changed(self, _index: int) -> None:
@@ -27661,6 +27842,144 @@ def _qt_types():
                 and abs(self.hd2d_atmos_sun_azimuth_spin.value() - 45.0) <= 1e-2
                 and abs(self.hd2d_atmos_weather_sheen_spin.value() - 0.00) <= 1e-3
             )
+
+        def _set_hd2d_weather_mood_combo(self, mood: str | None) -> None:
+            try:
+                norm = _normalize_supervisory_weather_mood(str(mood or "clear_day"))
+            except ValueError:
+                norm = "clear_day"
+            idx = self.hd2d_weather_mood_combo.findData(norm)
+            if idx < 0:
+                idx = 0
+            self.hd2d_weather_mood_combo.blockSignals(True)
+            try:
+                self.hd2d_weather_mood_combo.setCurrentIndex(idx)
+            finally:
+                self.hd2d_weather_mood_combo.blockSignals(False)
+
+        def _set_hd2d_showcase_scene_combo(self, scene: str | None) -> None:
+            try:
+                norm = _normalize_supervisory_showcase_scene(str(scene or "dribble"))
+            except ValueError:
+                norm = "dribble"
+            idx = self.hd2d_showcase_scene_combo.findData(norm)
+            if idx < 0:
+                idx = 0
+            self.hd2d_showcase_scene_combo.blockSignals(True)
+            try:
+                self.hd2d_showcase_scene_combo.setCurrentIndex(idx)
+            finally:
+                self.hd2d_showcase_scene_combo.blockSignals(False)
+
+        def _on_hd2d_synth_lut_preset_changed(self, _index: int) -> None:
+            preset_key = str(self.hd2d_synth_lut_preset_combo.currentData() or "classic_neutral")
+            if preset_key not in SUPERVISORY_HD2D_SYNTH_LUT_PRESET_SPECS:
+                preset_key = "classic_neutral"
+            spec = SUPERVISORY_HD2D_SYNTH_LUT_PRESET_SPECS[preset_key]
+            sz = self._custom_synth_lut_size or int(self.hd2d_synth_lut_size_combo.currentData() or 17)
+            self._set_synth_lut_inputs({"preset": preset_key, "size": sz, **spec})
+
+        def _on_hd2d_synth_lut_size_changed(self, _index: int) -> None:
+            self._custom_synth_lut_size = None
+
+        def _set_synth_lut_inputs(self, synth: dict[str, Any] | None) -> None:
+            src = synth if isinstance(synth, dict) else {}
+            raw_preset = str(src.get("preset") or src.get("synth_lut_preset") or "classic_neutral").strip()
+            if raw_preset not in SUPERVISORY_HD2D_SYNTH_LUT_PRESET_SPECS:
+                raw_preset = "classic_neutral"
+            base = SUPERVISORY_HD2D_SYNTH_LUT_PRESET_SPECS[raw_preset]
+            p_idx = self.hd2d_synth_lut_preset_combo.findData(raw_preset)
+            if p_idx < 0:
+                p_idx = 0
+            self.hd2d_synth_lut_preset_combo.blockSignals(True)
+            try:
+                self.hd2d_synth_lut_preset_combo.setCurrentIndex(p_idx)
+            finally:
+                self.hd2d_synth_lut_preset_combo.blockSignals(False)
+
+            raw_size = src.get("size") if src.get("size") is not None else src.get("synth_lut_size", 17)
+            try:
+                sz = max(2, min(65, int(raw_size)))
+            except (TypeError, ValueError):
+                sz = 17
+            sz_idx = self.hd2d_synth_lut_size_combo.findData(sz)
+            self.hd2d_synth_lut_size_combo.blockSignals(True)
+            try:
+                if sz_idx >= 0:
+                    self.hd2d_synth_lut_size_combo.setCurrentIndex(sz_idx)
+                    self._custom_synth_lut_size = None
+                else:
+                    self._custom_synth_lut_size = sz
+            finally:
+                self.hd2d_synth_lut_size_combo.blockSignals(False)
+
+            def _triplet(key: str, default_triplet: list[float]) -> list[float]:
+                raw = src.get(key)
+                if isinstance(raw, (list, tuple)) and len(raw) == 3:
+                    return [float(raw[i]) for i in range(3)]
+                rk, gk, bk = f"{key}_r", f"{key}_g", f"{key}_b"
+                if rk in src or gk in src or bk in src:
+                    return [
+                        float(src.get(rk, default_triplet[0])),
+                        float(src.get(gk, default_triplet[1])),
+                        float(src.get(bk, default_triplet[2])),
+                    ]
+                return list(default_triplet)
+
+            lift = _triplet("lift", list(base["lift"]))
+            gamma = _triplet("gamma", list(base["gamma"]))
+            gain = _triplet("gain", list(base["gain"]))
+            raw_rolloff = src["highlight_rolloff"] if "highlight_rolloff" in src else src.get("rolloff", base["highlight_rolloff"])
+            vals = (
+                (self.hd2d_synth_lift_r_spin, lift[0]),
+                (self.hd2d_synth_lift_g_spin, lift[1]),
+                (self.hd2d_synth_lift_b_spin, lift[2]),
+                (self.hd2d_synth_gamma_r_spin, gamma[0]),
+                (self.hd2d_synth_gamma_g_spin, gamma[1]),
+                (self.hd2d_synth_gamma_b_spin, gamma[2]),
+                (self.hd2d_synth_gain_r_spin, gain[0]),
+                (self.hd2d_synth_gain_g_spin, gain[1]),
+                (self.hd2d_synth_gain_b_spin, gain[2]),
+                (self.hd2d_synth_contrast_spin, float(src.get("contrast", base["contrast"]))),
+                (self.hd2d_synth_saturation_spin, float(src.get("saturation", base["saturation"]))),
+                (self.hd2d_synth_warmth_spin, float(src.get("warmth", base["warmth"]))),
+                (self.hd2d_synth_rolloff_spin, float(raw_rolloff)),
+            )
+            for spin, val in vals:
+                spin.blockSignals(True)
+                try:
+                    spin.setValue(val)
+                finally:
+                    spin.blockSignals(False)
+
+        def _synth_lut_from_spins(self) -> dict[str, Any]:
+            preset_key = str(self.hd2d_synth_lut_preset_combo.currentData() or "classic_neutral")
+            if preset_key not in SUPERVISORY_HD2D_SYNTH_LUT_PRESET_SPECS:
+                preset_key = "classic_neutral"
+            sz = self._custom_synth_lut_size or int(self.hd2d_synth_lut_size_combo.currentData() or 17)
+            return {
+                "preset": preset_key,
+                "size": int(sz),
+                "lift": [
+                    round(float(self.hd2d_synth_lift_r_spin.value()), 4),
+                    round(float(self.hd2d_synth_lift_g_spin.value()), 4),
+                    round(float(self.hd2d_synth_lift_b_spin.value()), 4),
+                ],
+                "gamma": [
+                    round(float(self.hd2d_synth_gamma_r_spin.value()), 4),
+                    round(float(self.hd2d_synth_gamma_g_spin.value()), 4),
+                    round(float(self.hd2d_synth_gamma_b_spin.value()), 4),
+                ],
+                "gain": [
+                    round(float(self.hd2d_synth_gain_r_spin.value()), 4),
+                    round(float(self.hd2d_synth_gain_g_spin.value()), 4),
+                    round(float(self.hd2d_synth_gain_b_spin.value()), 4),
+                ],
+                "contrast": round(float(self.hd2d_synth_contrast_spin.value()), 4),
+                "saturation": round(float(self.hd2d_synth_saturation_spin.value()), 4),
+                "warmth": round(float(self.hd2d_synth_warmth_spin.value()), 4),
+                "highlight_rolloff": round(float(self.hd2d_synth_rolloff_spin.value()), 4),
+            }
 
         def _on_zoom_slider_changed(self, value: int) -> None:
             target = round(float(value) / 100.0, 2)
@@ -29371,6 +29690,9 @@ def _qt_types():
                 "color_grade": self._color_grade_from_spins(),
                 "atmosphere": self._atmosphere_from_spins(),
                 "sprite_rim": self._sprite_rim_from_spins(),
+                "weather_mood": str(self.hd2d_weather_mood_combo.currentData() or "clear_day"),
+                "showcase_scene": str(self.hd2d_showcase_scene_combo.currentData() or "dribble"),
+                "synth_lut": self._synth_lut_from_spins(),
                 "morph_frames": int(self.hd2d_morph_frames_spin.value()),
             }
             if bundle_name:
@@ -29486,7 +29808,22 @@ def _qt_types():
                 "shadow_softness": (0.0, 1.0),
                 "ambient_contrast": (0.5, 1.5),
             }
-            allowed_keys = set(bounds.keys()) | {"schema_version", "preset", "morph_frames", "sprite_rim", "dof_bloom", "color_grade", "atmosphere", "look_bundle_name", "hd2d_look_bundle"}
+            allowed_keys = set(bounds.keys()) | {
+                "schema_version",
+                "preset",
+                "morph_frames",
+                "sprite_rim",
+                "dof_bloom",
+                "color_grade",
+                "atmosphere",
+                "look_bundle_name",
+                "hd2d_look_bundle",
+                "weather_mood",
+                "showcase_scene",
+                "synth_lut",
+                "synth_lut_preset",
+                "synth_lut_size",
+            }
             unknown = sorted(set(raw_obj.keys()) - allowed_keys)
             if unknown:
                 return None, f"Unknown HD-2D Look JSON key(s): {', '.join(unknown)}"
@@ -29551,6 +29888,10 @@ def _qt_types():
                     parsed[k] = fval
                     has_numeric = True
             has_bundle_obj = isinstance(raw_obj.get("hd2d_look_bundle"), dict) and bool(raw_obj.get("hd2d_look_bundle"))
+            has_phase21_fields = any(
+                k in raw_obj and raw_obj[k] is not None
+                for k in ("weather_mood", "showcase_scene", "synth_lut", "synth_lut_preset", "synth_lut_size")
+            )
             if (
                 not has_numeric
                 and not (isinstance(preset, str) and preset in SUPERVISORY_HD2D_ALL_PRESETS)
@@ -29560,6 +29901,7 @@ def _qt_types():
                 and "color_grade" not in raw_obj
                 and "atmosphere" not in raw_obj
                 and not has_bundle_obj
+                and not has_phase21_fields
             ):
                 return None, "HD-2D Look JSON requires a named preset or camera parameter fields"
             rim_bounds: dict[str, tuple[float, float]] = {
@@ -29871,6 +30213,186 @@ def _qt_types():
             parsed["dof_bloom"] = db_parsed
             parsed["color_grade"] = cg_parsed
             parsed["atmosphere"] = at_parsed
+            if "weather_mood" in raw_obj and raw_obj["weather_mood"] is not None:
+                wm_raw = raw_obj["weather_mood"]
+                if not isinstance(wm_raw, str) or not wm_raw.strip():
+                    return None, "HD-2D Look JSON 'weather_mood' must be a non-empty string"
+                try:
+                    parsed["weather_mood"] = _normalize_supervisory_weather_mood(wm_raw)
+                except ValueError as exc:
+                    return None, str(exc)
+            else:
+                parsed["weather_mood"] = (
+                    SUPERVISORY_HD2D_BUNDLE_DEFAULT_MOOD.get(builtin_bundle_name, "clear_day")
+                    if builtin_bundle_name is not None
+                    else "clear_day"
+                )
+
+            if "showcase_scene" in raw_obj and raw_obj["showcase_scene"] is not None:
+                sc_raw = raw_obj["showcase_scene"]
+                if not isinstance(sc_raw, str) or not sc_raw.strip():
+                    return None, "HD-2D Look JSON 'showcase_scene' must be a non-empty string"
+                try:
+                    parsed["showcase_scene"] = _normalize_supervisory_showcase_scene(sc_raw)
+                except ValueError as exc:
+                    return None, str(exc)
+            else:
+                parsed["showcase_scene"] = "dribble"
+
+            top_synth_preset = raw_obj.get("synth_lut_preset")
+            if "synth_lut_preset" in raw_obj and top_synth_preset is not None:
+                if not isinstance(top_synth_preset, str) or top_synth_preset not in SUPERVISORY_HD2D_SYNTH_LUT_PRESETS:
+                    return None, f"Unsupported HD-2D Look synth_lut_preset: {top_synth_preset!r}"
+            top_synth_size = raw_obj.get("synth_lut_size")
+            if "synth_lut_size" in raw_obj and top_synth_size is not None:
+                if isinstance(top_synth_size, bool) or not isinstance(top_synth_size, int) or not (2 <= top_synth_size <= 65):
+                    return None, "HD-2D Look JSON 'synth_lut_size' must be an integer in 2..65"
+
+            eff_synth_preset = (
+                str(top_synth_preset)
+                if isinstance(top_synth_preset, str)
+                else (
+                    SUPERVISORY_HD2D_BUNDLE_DEFAULT_SYNTH.get(builtin_bundle_name, "classic_neutral")
+                    if builtin_bundle_name is not None
+                    else "classic_neutral"
+                )
+            )
+            eff_synth_size = int(top_synth_size) if isinstance(top_synth_size, int) and not isinstance(top_synth_size, bool) else 17
+            raw_sl = raw_obj.get("synth_lut")
+            if "synth_lut" in raw_obj and raw_sl is not None:
+                if not isinstance(raw_sl, dict) or not raw_sl:
+                    return None, "HD-2D Look JSON 'synth_lut' must be a non-empty object"
+                allowed_sl = {
+                    "preset",
+                    "synth_lut_preset",
+                    "title",
+                    "size",
+                    "synth_lut_size",
+                    "lift",
+                    "gamma",
+                    "gain",
+                    "lift_r",
+                    "lift_g",
+                    "lift_b",
+                    "gamma_r",
+                    "gamma_g",
+                    "gamma_b",
+                    "gain_r",
+                    "gain_g",
+                    "gain_b",
+                    "contrast",
+                    "saturation",
+                    "warmth",
+                    "highlight_rolloff",
+                    "rolloff",
+                }
+                bad_sl = sorted(set(raw_sl.keys()) - allowed_sl)
+                if bad_sl:
+                    return None, f"Unknown HD-2D Look JSON synth_lut key(s): {', '.join(bad_sl)}"
+                sl_preset = raw_sl.get("preset")
+                sl_preset_alt = raw_sl.get("synth_lut_preset")
+                for cand_p in (sl_preset, sl_preset_alt):
+                    if cand_p is not None and (not isinstance(cand_p, str) or cand_p not in SUPERVISORY_HD2D_SYNTH_LUT_PRESETS):
+                        return None, f"Unsupported HD-2D Look synth_lut preset: {cand_p!r}"
+                if sl_preset is not None and sl_preset_alt is not None and sl_preset != sl_preset_alt:
+                    return None, "Conflicting synth_lut.preset and synth_lut.synth_lut_preset"
+                sub_p = sl_preset if sl_preset is not None else sl_preset_alt
+                if sub_p is not None:
+                    if isinstance(top_synth_preset, str) and top_synth_preset != sub_p:
+                        return None, "Conflicting synth_lut_preset and synth_lut.preset"
+                    eff_synth_preset = str(sub_p)
+
+                sl_size = raw_sl.get("size")
+                sl_size_alt = raw_sl.get("synth_lut_size")
+                for cand_sz in (sl_size, sl_size_alt):
+                    if cand_sz is not None and (isinstance(cand_sz, bool) or not isinstance(cand_sz, int) or not (2 <= cand_sz <= 65)):
+                        return None, "HD-2D Look JSON synth_lut size must be an integer in 2..65"
+                if sl_size is not None and sl_size_alt is not None and sl_size != sl_size_alt:
+                    return None, "Conflicting synth_lut.size and synth_lut.synth_lut_size"
+                sub_sz = sl_size if sl_size is not None else sl_size_alt
+                if sub_sz is not None:
+                    if isinstance(top_synth_size, int) and not isinstance(top_synth_size, bool) and int(top_synth_size) != int(sub_sz):
+                        return None, "Conflicting synth_lut_size and synth_lut.size"
+                    eff_synth_size = int(sub_sz)
+
+            sl_spec = SUPERVISORY_HD2D_SYNTH_LUT_PRESET_SPECS[eff_synth_preset]
+            sl_parsed: dict[str, Any] = {
+                "preset": eff_synth_preset,
+                "size": eff_synth_size,
+                "lift": list(sl_spec["lift"]),
+                "gamma": list(sl_spec["gamma"]),
+                "gain": list(sl_spec["gain"]),
+                "contrast": float(sl_spec["contrast"]),
+                "saturation": float(sl_spec["saturation"]),
+                "warmth": float(sl_spec["warmth"]),
+                "highlight_rolloff": float(sl_spec["highlight_rolloff"]),
+            }
+            if isinstance(raw_sl, dict):
+                triplet_bounds = {
+                    "lift": (-0.50, 0.50),
+                    "gamma": (0.25, 3.00),
+                    "gain": (0.25, 2.50),
+                }
+                for axis, (alo, ahi) in triplet_bounds.items():
+                    if axis in raw_sl and raw_sl[axis] is not None:
+                        arr = raw_sl[axis]
+                        if not isinstance(arr, list) or len(arr) != 3:
+                            return None, f"HD-2D Look JSON synth_lut.{axis} must be a 3-number array"
+                        parsed_vec: list[float] = []
+                        for elem in arr:
+                            if isinstance(elem, bool) or not isinstance(elem, (int, float)) or not math.isfinite(float(elem)):
+                                return None, f"HD-2D Look JSON synth_lut.{axis} entries must be finite numbers"
+                            fe = float(elem)
+                            if not (alo <= fe <= ahi):
+                                return None, f"HD-2D Look JSON synth_lut.{axis} value {fe} out of bounds ({alo}..{ahi})"
+                            parsed_vec.append(fe)
+                        sl_parsed[axis] = parsed_vec
+                    for idx_c, ch in enumerate(("r", "g", "b")):
+                        ckey = f"{axis}_{ch}"
+                        if ckey in raw_sl and raw_sl[ckey] is not None:
+                            cval = raw_sl[ckey]
+                            if isinstance(cval, bool) or not isinstance(cval, (int, float)) or not math.isfinite(float(cval)):
+                                return None, f"HD-2D Look JSON synth_lut.{ckey} must be a finite number"
+                            fc = float(cval)
+                            if not (alo <= fc <= ahi):
+                                return None, f"HD-2D Look JSON synth_lut.{ckey}={fc} out of bounds ({alo}..{ahi})"
+                            if axis in raw_sl and abs(sl_parsed[axis][idx_c] - fc) > 1e-3:
+                                return None, f"Conflicting synth_lut.{axis} and synth_lut.{ckey}"
+                            sl_parsed[axis][idx_c] = fc
+
+                scalar_bounds = {
+                    "contrast": (0.50, 1.80),
+                    "saturation": (0.00, 2.00),
+                    "warmth": (-1.00, 1.00),
+                }
+                for sk, (slo, shi) in scalar_bounds.items():
+                    if sk in raw_sl and raw_sl[sk] is not None:
+                        sval = raw_sl[sk]
+                        if isinstance(sval, bool) or not isinstance(sval, (int, float)) or not math.isfinite(float(sval)):
+                            return None, f"HD-2D Look JSON synth_lut.{sk} must be a finite number"
+                        fs = float(sval)
+                        if not (slo <= fs <= shi):
+                            return None, f"HD-2D Look JSON synth_lut.{sk}={fs} out of bounds ({slo}..{shi})"
+                        sl_parsed[sk] = fs
+
+                has_hr = "highlight_rolloff" in raw_sl and raw_sl["highlight_rolloff"] is not None
+                has_ro = "rolloff" in raw_sl and raw_sl["rolloff"] is not None
+                for rk_name, present in (("highlight_rolloff", has_hr), ("rolloff", has_ro)):
+                    if present:
+                        rval = raw_sl[rk_name]
+                        if isinstance(rval, bool) or not isinstance(rval, (int, float)) or not math.isfinite(float(rval)):
+                            return None, f"HD-2D Look JSON synth_lut.{rk_name} must be a finite number"
+                        fr = float(rval)
+                        if not (0.0 <= fr <= 1.0):
+                            return None, f"HD-2D Look JSON synth_lut.{rk_name}={fr} out of bounds (0.0..1.0)"
+                if has_hr and has_ro and abs(float(raw_sl["highlight_rolloff"]) - float(raw_sl["rolloff"])) > 1e-4:
+                    return None, "Conflicting synth_lut.highlight_rolloff and synth_lut.rolloff"
+                if has_hr:
+                    sl_parsed["highlight_rolloff"] = float(raw_sl["highlight_rolloff"])
+                elif has_ro:
+                    sl_parsed["highlight_rolloff"] = float(raw_sl["rolloff"])
+
+            parsed["synth_lut"] = sl_parsed
             mf = raw_obj.get("morph_frames", 0)
             if isinstance(mf, bool) or not isinstance(mf, int) or not (0 <= mf <= 300):
                 return None, "HD-2D Look JSON 'morph_frames' must be an integer in 0..300"
@@ -30001,6 +30523,9 @@ def _qt_types():
             self._set_dof_bloom_inputs(parsed["dof_bloom"])
             self._set_color_grade_inputs(parsed["color_grade"])
             self._set_atmosphere_inputs(parsed["atmosphere"])
+            self._set_hd2d_weather_mood_combo(parsed.get("weather_mood"))
+            self._set_hd2d_showcase_scene_combo(parsed.get("showcase_scene"))
+            self._set_synth_lut_inputs(parsed.get("synth_lut"))
             self.hd2d_look_bundle_name_edit.setText(str(parsed.get("look_bundle_name") or ""))
             self.hd2d_morph_frames_spin.setValue(int(parsed["morph_frames"]))
 
@@ -30048,9 +30573,14 @@ def _qt_types():
                 self.status_label.setText(err)
                 return {"ok": False, "error": err, "code": -32602}
 
-            merged_toy = toy_mod.make_default_look()
-            merged_toy.update(raw_obj)
+            merged_toy = copy.deepcopy(toy_mod.make_default_look())
+            merged_toy.update(copy.deepcopy(raw_obj))
             try:
+                if "weather_mood" in raw_obj:
+                    merged_toy["weather_mood"] = toy_mod.normalize_weather_mood(str(raw_obj["weather_mood"]))
+                if "showcase_scene" in raw_obj:
+                    merged_toy["showcase_scene"] = toy_mod.normalize_showcase_scene(str(raw_obj["showcase_scene"]))
+                merged_toy["synth_lut"] = toy_mod._extract_synth_lut_from_payload(merged_toy)
                 studio_payload = toy_mod.toybox_look_to_studio_preset(merged_toy)
             except Exception as exc:
                 self.last_error_text = str(exc)
@@ -30656,6 +31186,9 @@ def _qt_types():
                 self._set_dof_bloom_inputs(None)
                 self._set_color_grade_inputs(None)
                 self._set_atmosphere_inputs(None)
+                self._set_hd2d_weather_mood_combo("clear_day")
+                self._set_hd2d_showcase_scene_combo("dribble")
+                self._set_synth_lut_inputs(None)
                 self.hd2d_look_bundle_name_edit.clear()
                 self.hd2d_morph_frames_spin.setValue(0)
                 self.zone_attach_hd2d_check.setChecked(False)

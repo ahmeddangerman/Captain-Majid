@@ -269,6 +269,7 @@ def make_default_look() -> dict[str, Any]:
         "shadow_softness": 0.35,
         "shadow_opacity": 0.58,
         "weather_mood": "clear_day",
+        "showcase_scene": "dribble",
         "floodlight_intensity": 0.35,
         "rim_light_strength": 0.45,
         "ambient_r": 0.96,
@@ -283,6 +284,18 @@ def make_default_look() -> dict[str, Any]:
         "lut_cube_path": "",
         "lut_mood_preset": "",
         "lut_intensity": 0.85,
+        "synth_lut": {
+            "preset": "classic_neutral",
+            "title": "classic_neutral",
+            "size": 17,
+            "lift": [0.0, 0.0, 0.0],
+            "gamma": [1.0, 1.0, 1.0],
+            "gain": [1.0, 1.0, 1.0],
+            "contrast": 1.0,
+            "saturation": 1.0,
+            "warmth": 0.0,
+            "highlight_rolloff": 0.0,
+        },
         "custom_glsl_path": "",
         "texture_tier": "classic_1x",
         "sprite_folder_override": "",
@@ -313,10 +326,13 @@ def check_safe_sandbox_output_path(path: Path, *, repo_root: Path = REPO_ROOT) -
 
 def save_look_json_outside_repo(path: Path, look: dict[str, Any], *, repo_root: Path = REPO_ROOT) -> Path:
     target = check_safe_sandbox_output_path(path, repo_root=repo_root)
-    payload = dict(make_default_look())
+    payload = copy.deepcopy(make_default_look())
     payload.update(look)
     payload["schema"] = LOOK_SCHEMA
     payload["format_version"] = 1
+    payload["weather_mood"] = normalize_weather_mood(str(payload.get("weather_mood") or "clear_day"))
+    payload["showcase_scene"] = normalize_showcase_scene(str(payload.get("showcase_scene") or "dribble"))
+    payload["synth_lut"] = _extract_synth_lut_from_payload(payload)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_suffix(target.suffix + ".tmp")
     tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -328,10 +344,16 @@ def load_look_json(path: Path) -> dict[str, Any]:
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(raw, dict) or raw.get("schema") != LOOK_SCHEMA:
         raise ValueError("Invalid HD-2D Toybox look JSON schema")
-    merged = make_default_look()
+    merged = copy.deepcopy(make_default_look())
     merged.update(raw)
     if "weather_mood" in raw:
         merged["weather_mood"] = normalize_weather_mood(str(raw["weather_mood"]))
+    if "showcase_scene" in raw:
+        merged["showcase_scene"] = normalize_showcase_scene(str(raw["showcase_scene"]))
+    if has_explicit_synth_lut_fields(raw):
+        merged["synth_lut"] = _extract_synth_lut_from_payload(raw)
+    else:
+        merged["synth_lut"] = clamp_lut_synth_params(merged.get("synth_lut") or {})
     return merged
 
 
@@ -684,10 +706,13 @@ def _clamp_finite(val: Any, lo: float, hi: float, fallback: float) -> float:
 
 
 def clamp_lut_synth_params(params: dict[str, Any]) -> dict[str, Any]:
-    preset = str(params.get("preset") or "classic_neutral").strip()
+    if not isinstance(params, dict):
+        params = {}
+    raw_preset = params.get("preset") if params.get("preset") is not None else params.get("synth_lut_preset")
+    preset = str(raw_preset or "classic_neutral").strip()
     if preset not in LUT_SYNTH_PRESETS:
         preset = "classic_neutral"
-    size_raw = params.get("size", 17)
+    size_raw = params.get("size") if params.get("size") is not None else params.get("synth_lut_size", 17)
     try:
         sz = int(size_raw)
     except (TypeError, ValueError):
@@ -696,11 +721,16 @@ def clamp_lut_synth_params(params: dict[str, Any]) -> dict[str, Any]:
     title = str(params.get("title") or preset).replace('"', "'").strip()[:64] or preset
 
     def _triplet(key: str, lo: float, hi: float, default_v: float) -> list[float]:
-        raw = params.get(key, (default_v, default_v, default_v))
+        raw = params.get(key)
         if not isinstance(raw, (list, tuple)) or len(raw) != 3:
-            raw = (default_v, default_v, default_v)
+            rk, gk, bk = f"{key}_r", f"{key}_g", f"{key}_b"
+            if rk in params or gk in params or bk in params:
+                raw = (params.get(rk, default_v), params.get(gk, default_v), params.get(bk, default_v))
+            else:
+                raw = (default_v, default_v, default_v)
         return [round(_clamp_finite(raw[i], lo, hi, default_v), 4) for i in range(3)]
 
+    raw_rolloff = params["highlight_rolloff"] if "highlight_rolloff" in params else params.get("rolloff", 0.0)
     return {
         "preset": preset,
         "title": title,
@@ -711,7 +741,7 @@ def clamp_lut_synth_params(params: dict[str, Any]) -> dict[str, Any]:
         "contrast": round(_clamp_finite(params.get("contrast", 1.0), 0.5, 1.8, 1.0), 4),
         "saturation": round(_clamp_finite(params.get("saturation", 1.0), 0.0, 2.0, 1.0), 4),
         "warmth": round(_clamp_finite(params.get("warmth", 0.0), -1.0, 1.0, 0.0), 4),
-        "highlight_rolloff": round(_clamp_finite(params.get("highlight_rolloff", 0.0), 0.0, 1.0, 0.0), 4),
+        "highlight_rolloff": round(_clamp_finite(raw_rolloff, 0.0, 1.0, 0.0), 4),
     }
 
 
@@ -739,6 +769,104 @@ def make_lut_synth_params(
     }
     payload.update(overrides)
     return clamp_lut_synth_params(payload)
+
+
+_SYNTH_LUT_FLAT_KEYS: tuple[str, ...] = (
+    "synth_lut_preset",
+    "synth_lut_size",
+    "synth_lut_title",
+    "synth_lut_lift",
+    "synth_lut_gamma",
+    "synth_lut_gain",
+    "synth_lut_contrast",
+    "synth_lut_saturation",
+    "synth_lut_warmth",
+    "synth_lut_highlight_rolloff",
+    "synth_lut_rolloff",
+)
+
+
+def has_explicit_synth_lut_fields(payload: dict[str, Any]) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    if isinstance(payload.get("synth_lut"), dict):
+        return True
+    return any(k in payload and payload[k] is not None for k in _SYNTH_LUT_FLAT_KEYS)
+
+
+def _native_cli_look_payload(look: dict[str, Any]) -> dict[str, Any]:
+    """Strip bridge-only metadata fields before passing a look JSON to captain-hd2d-toybox CLI."""
+    out = dict(look)
+    out.pop("showcase_scene", None)
+    out.pop("synth_lut", None)
+    for fk in _SYNTH_LUT_FLAT_KEYS:
+        out.pop(fk, None)
+    return out
+
+
+def _extract_synth_lut_from_payload(
+    payload: dict[str, Any],
+    *,
+    fallback_preset: str = "classic_neutral",
+    fallback_size: int = 17,
+) -> dict[str, Any]:
+    """Normalize nested ``synth_lut`` or flat ``synth_lut_*`` keys into clamped LUT synth params."""
+    src = payload if isinstance(payload, dict) else {}
+    sub = dict(src["synth_lut"]) if isinstance(src.get("synth_lut"), dict) else {}
+    raw_preset = (
+        src.get("synth_lut_preset")
+        if src.get("synth_lut_preset") is not None
+        else (
+            sub.get("preset")
+            if sub.get("preset") is not None
+            else sub.get("synth_lut_preset", fallback_preset)
+        )
+    )
+    preset = str(raw_preset or fallback_preset).strip()
+    if preset not in LUT_SYNTH_PRESETS:
+        preset = fallback_preset if fallback_preset in LUT_SYNTH_PRESETS else "classic_neutral"
+    raw_size = (
+        src.get("synth_lut_size")
+        if src.get("synth_lut_size") is not None
+        else (
+            sub.get("size")
+            if sub.get("size") is not None
+            else sub.get("synth_lut_size", fallback_size)
+        )
+    )
+    try:
+        eff_size = int(raw_size)
+    except (TypeError, ValueError):
+        eff_size = fallback_size
+    merged = make_lut_synth_params(preset, size=max(2, min(65, eff_size)))
+    if sub:
+        for k in ("title", "lift", "gamma", "gain", "contrast", "saturation", "warmth", "highlight_rolloff"):
+            if k in sub and sub[k] is not None:
+                merged[k] = sub[k]
+        if "highlight_rolloff" not in sub and "rolloff" in sub and sub["rolloff"] is not None:
+            merged["highlight_rolloff"] = sub["rolloff"]
+        for axis in ("lift", "gamma", "gain"):
+            if axis not in sub and any(f"{axis}_{ch}" in sub for ch in ("r", "g", "b")):
+                merged[axis] = [
+                    sub.get(f"{axis}_r", merged[axis][0]),
+                    sub.get(f"{axis}_g", merged[axis][1]),
+                    sub.get(f"{axis}_b", merged[axis][2]),
+                ]
+    flat_map = (
+        ("synth_lut_title", "title"),
+        ("synth_lut_lift", "lift"),
+        ("synth_lut_gamma", "gamma"),
+        ("synth_lut_gain", "gain"),
+        ("synth_lut_contrast", "contrast"),
+        ("synth_lut_saturation", "saturation"),
+        ("synth_lut_warmth", "warmth"),
+        ("synth_lut_rolloff", "highlight_rolloff"),
+        ("synth_lut_highlight_rolloff", "highlight_rolloff"),
+    )
+    for fk, target_k in flat_map:
+        if fk in src and src[fk] is not None:
+            merged[target_k] = src[fk]
+    return clamp_lut_synth_params(merged)
 
 
 def _apply_highlight_rolloff_py(v: float, amount: float) -> float:
@@ -985,7 +1113,7 @@ def export_look_pack_outside_repo(
         with tempfile.TemporaryDirectory(prefix="captain_toybox_pack_exp_") as tmp:
             tdir = Path(tmp)
             look_tmp = tdir / "look_in.json"
-            look_in = dict(merged_look)
+            look_in = _native_cli_look_payload(merged_look)
             eff_lut_file = str(look_in.get("lut_cube_path") or "").strip()
             has_valid_ext_lut = bool(eff_lut_file and Path(eff_lut_file).is_file())
             if not has_valid_ext_lut:
@@ -2478,8 +2606,8 @@ def export_camera_sweep_outside_repo(
             tdir = Path(tmp)
             path_a = tdir / "look_a.json"
             path_b = tdir / "look_b.json"
-            path_a.write_text(json.dumps(merged_a), encoding="utf-8")
-            path_b.write_text(json.dumps(merged_b), encoding="utf-8")
+            path_a.write_text(json.dumps(_native_cli_look_payload(merged_a)), encoding="utf-8")
+            path_b.write_text(json.dumps(_native_cli_look_payload(merged_b)), encoding="utf-8")
             cmd = [
                 str(toybox_exe),
                 "--export-camera-sweep",
@@ -2803,7 +2931,7 @@ def export_resolve_reference_bundle_outside_repo(
     if toybox_exe is not None and Path(toybox_exe).is_file():
         with tempfile.TemporaryDirectory(prefix="captain_toybox_resref_") as tmp:
             tmp_look = Path(tmp) / "look.json"
-            tmp_look.write_text(json.dumps(merged_look, indent=2), encoding="utf-8")
+            tmp_look.write_text(json.dumps(_native_cli_look_payload(merged_look), indent=2), encoding="utf-8")
             cmd = [
                 str(toybox_exe),
                 "--look",
@@ -3065,7 +3193,7 @@ def export_mood_matrix_outside_repo(
         with tempfile.TemporaryDirectory(prefix="captain_toybox_matrix_") as tmp:
             tdir = Path(tmp)
             look_p = tdir / "look_in.json"
-            look_p.write_text(json.dumps(merged_look), encoding="utf-8")
+            look_p.write_text(json.dumps(_native_cli_look_payload(merged_look)), encoding="utf-8")
             cmd = [
                 str(toybox_exe),
                 "--export-mood-matrix",
@@ -3568,8 +3696,8 @@ def render_toybox_bmp(
         tdir = Path(tmp)
         path_a = tdir / "look_a.json"
         path_b = tdir / "look_b.json"
-        path_a.write_text(json.dumps(look_a), encoding="utf-8")
-        path_b.write_text(json.dumps(look_b), encoding="utf-8")
+        path_a.write_text(json.dumps(_native_cli_look_payload(look_a)), encoding="utf-8")
+        path_b.write_text(json.dumps(_native_cli_look_payload(look_b)), encoding="utf-8")
 
         if toybox_exe is not None and toybox_exe.is_file():
             cmd = [
@@ -3939,8 +4067,8 @@ def pick_focus_depth_at_uv(
             tdir = Path(tmp)
             path_a = tdir / "look_a.json"
             path_b = tdir / "look_b.json"
-            path_a.write_text(json.dumps(merged_a), encoding="utf-8")
-            path_b.write_text(json.dumps(merged_b), encoding="utf-8")
+            path_a.write_text(json.dumps(_native_cli_look_payload(merged_a)), encoding="utf-8")
+            path_b.write_text(json.dumps(_native_cli_look_payload(merged_b)), encoding="utf-8")
             cmd = [
                 str(toybox_exe),
                 "--pick-focus-uv",
@@ -4130,9 +4258,9 @@ def studio_preset_to_toybox_look(
     at = studio_preset.get("atmosphere") if isinstance(studio_preset.get("atmosphere"), dict) else {}
     rim = studio_preset.get("sprite_rim") if isinstance(studio_preset.get("sprite_rim"), dict) else {}
 
-    look = dict(make_default_look())
+    look = copy.deepcopy(make_default_look())
     if isinstance(base_look, dict):
-        look.update(base_look)
+        look.update(copy.deepcopy(base_look))
     look["schema"] = LOOK_SCHEMA
     look["format_version"] = 1
 
@@ -4146,7 +4274,12 @@ def studio_preset_to_toybox_look(
     sg = _clamp_float(float(cg.get("shadow_tint_g", 1.0)), 0.0, 1.0)
     sb = _clamp_float(float(cg.get("shadow_tint_b", 1.0)), 0.0, 1.0)
 
-    if "rain" in preset_tag or weather_sheen >= 0.45:
+    raw_weather_mood = studio_preset.get("weather_mood")
+    if raw_weather_mood is not None and str(raw_weather_mood).strip():
+        weather_mood = normalize_weather_mood(str(raw_weather_mood))
+    elif "snow" in preset_tag:
+        weather_mood = "snow"
+    elif "rain" in preset_tag or weather_sheen >= 0.45:
         weather_mood = "rain_derby"
     elif "night" in preset_tag or "floodlight" in preset_tag or ((sb - sr) >= 0.15 and sun_shaft >= 0.65):
         weather_mood = "night_floodlight"
@@ -4155,6 +4288,12 @@ def studio_preset_to_toybox_look(
     else:
         weather_mood = "clear_day"
     look["weather_mood"] = weather_mood
+
+    raw_scene = studio_preset.get("showcase_scene")
+    if raw_scene is not None and str(raw_scene).strip():
+        look["showcase_scene"] = normalize_showcase_scene(str(raw_scene))
+    else:
+        look["showcase_scene"] = normalize_showcase_scene(str(look.get("showcase_scene") or "dribble"))
 
     look["tilt_deg"] = round(_clamp_float(_pick("pitch_tilt_deg", 0.0), 0.0, 45.0), 4)
     look["fov_deg"] = round(_clamp_float(_pick("fov_deg", 45.0), 25.0, 75.0), 4)
@@ -4194,9 +4333,26 @@ def studio_preset_to_toybox_look(
     look["warmth"] = round(_clamp_float((sr - sb) * 0.75, -1.0, 1.0), 4)
 
     look["floodlight_intensity"] = round(_clamp_float(sun_shaft * 1.5, 0.0, 2.0), 4)
-    look["rain_density"] = round(weather_sheen, 4)
+    if weather_mood == "snow":
+        look["rain_density"] = 0.0
+        if "snow_density" in studio_preset and studio_preset["snow_density"] is not None:
+            look["snow_density"] = round(_clamp_float(float(studio_preset["snow_density"]), 0.0, 1.0), 4)
+        elif weather_sheen > 0.0:
+            look["snow_density"] = round(weather_sheen, 4)
+        else:
+            look["snow_density"] = float(MOOD_STARTERS["snow"]["snow_density"])
+    else:
+        look["rain_density"] = round(weather_sheen, 4)
+        look["snow_density"] = 0.0
     rim_int = _clamp_float(float(rim.get("intensity", 0.0)), 0.0, 1.0)
     look["rim_light_strength"] = round(_clamp_float(rim_int * 1.25, 0.0, 2.0), 4)
+
+    if has_explicit_synth_lut_fields(studio_preset):
+        synth_p = _extract_synth_lut_from_payload(studio_preset)
+        look["synth_lut"] = synth_p
+        look["lut_mood_preset"] = str(synth_p["preset"])
+    else:
+        look["synth_lut"] = _extract_synth_lut_from_payload(look)
 
     raw_lut = lut_cube_path if lut_cube_path else studio_preset.get("lut_cube_path", "")
     look["lut_cube_path"] = _validate_optional_cube_lut_path(raw_lut)
@@ -4211,8 +4367,8 @@ def toybox_look_to_studio_preset(toybox_look: dict[str, Any]) -> dict[str, Any]:
     if schema is not None and schema != LOOK_SCHEMA:
         raise ValueError("Invalid HD-2D Toybox look JSON schema")
 
-    src = dict(make_default_look())
-    src.update(toybox_look)
+    src = copy.deepcopy(make_default_look())
+    src.update(copy.deepcopy(toybox_look))
 
     tilt_deg = round(_clamp_float(float(src["tilt_deg"]), 0.0, 45.0), 4)
     fov_deg = round(_clamp_float(float(src["fov_deg"]), 20.0, 75.0), 4)
@@ -4245,7 +4401,10 @@ def toybox_look_to_studio_preset(toybox_look: dict[str, Any]) -> dict[str, Any]:
     shadow_tint_g = round(_clamp_float(amb_g, 0.00, 1.00), 4)
     shadow_tint_b = round(_clamp_float(amb_b - warmth_delta * 0.25, 0.00, 1.00), 4)
 
-    mood = str(src.get("weather_mood") or "clear_day").strip()
+    mood = normalize_weather_mood(str(src.get("weather_mood") or "clear_day"))
+    showcase_scene = normalize_showcase_scene(str(src.get("showcase_scene") or "dribble"))
+    synth_lut = _extract_synth_lut_from_payload(src)
+
     is_flat = (
         tilt_deg == 0.0
         and dof_strength == 0.0
@@ -4254,9 +4413,12 @@ def toybox_look_to_studio_preset(toybox_look: dict[str, Any]) -> dict[str, Any]:
         and float(src.get("floodlight_intensity", 0.0)) == 0.0
         and float(src.get("rim_light_strength", 0.0)) == 0.0
         and float(src.get("rain_density", 0.0)) == 0.0
+        and float(src.get("snow_density", 0.0)) == 0.0
     )
     if mood == "rain_derby":
         horizon_fog_density, sky_horizon_mix, vignette_strength = 0.78, 0.68, 0.38
+    elif mood == "snow":
+        horizon_fog_density, sky_horizon_mix, vignette_strength = 0.66, 0.72, 0.22
     elif mood == "night_floodlight":
         horizon_fog_density, sky_horizon_mix, vignette_strength = 0.48, 0.32, 0.44
     elif mood == "golden_sunset":
@@ -4268,7 +4430,8 @@ def toybox_look_to_studio_preset(toybox_look: dict[str, Any]) -> dict[str, Any]:
 
     sun_azimuth_deg = round(float(src["sun_azimuth_deg"]) % 360.0, 4)
     sun_shaft_intensity = round(_clamp_float(float(src["floodlight_intensity"]) / 1.5, 0.00, 1.00), 4)
-    weather_sheen = round(_clamp_float(float(src["rain_density"]), 0.00, 1.00), 4)
+    eff_sheen = float(src.get("snow_density", 0.0)) if (mood == "snow" and float(src.get("rain_density", 0.0)) == 0.0) else float(src.get("rain_density", 0.0))
+    weather_sheen = round(_clamp_float(eff_sheen, 0.00, 1.00), 4)
 
     rim_intensity = round(_clamp_float(float(src["rim_light_strength"]) / 1.25, 0.00, 1.00), 4)
     rim_r = 1.0 if is_flat else round(_clamp_float(amb_r, 0.0, 1.0), 4)
@@ -4317,6 +4480,19 @@ def toybox_look_to_studio_preset(toybox_look: dict[str, Any]) -> dict[str, Any]:
             "g": rim_g,
             "b": rim_b,
             "angle_deg": sun_azimuth_deg,
+        },
+        "weather_mood": mood,
+        "showcase_scene": showcase_scene,
+        "synth_lut": {
+            "preset": str(synth_lut["preset"]),
+            "size": int(synth_lut["size"]),
+            "lift": list(synth_lut["lift"]),
+            "gamma": list(synth_lut["gamma"]),
+            "gain": list(synth_lut["gain"]),
+            "contrast": float(synth_lut["contrast"]),
+            "saturation": float(synth_lut["saturation"]),
+            "warmth": float(synth_lut["warmth"]),
+            "highlight_rolloff": float(synth_lut["highlight_rolloff"]),
         },
         "morph_frames": 0,
     }
@@ -4818,15 +4994,22 @@ def launch_toybox_ui(
             self.setWindowTitle("Captain Tsubasa II — HD-2D Look-Dev Toybox (Phase 2.0)")
             self.resize(1380, 900)
             self.toybox_exe = find_toybox_binary(bdir)
-            self.look_a = make_default_look()
+            self.look_a = copy.deepcopy(make_default_look())
             if isinstance(seed_look_a, dict):
-                self.look_a.update(seed_look_a)
+                self.look_a.update(copy.deepcopy(seed_look_a))
                 self.look_a["schema"] = LOOK_SCHEMA
                 self.look_a["format_version"] = 1
-            self.look_b = make_default_look()
+                self.look_a["weather_mood"] = normalize_weather_mood(
+                    str(self.look_a.get("weather_mood") or "clear_day")
+                )
+                self.look_a["showcase_scene"] = normalize_showcase_scene(
+                    str(self.look_a.get("showcase_scene") or "dribble")
+                )
+                self.look_a["synth_lut"] = _extract_synth_lut_from_payload(self.look_a)
+            self.look_b = copy.deepcopy(make_default_look())
             self.look_b.update(MOOD_STARTERS["golden_sunset"])
             self.compare_mode = "split_wipe"
-            self.showcase_scene = "dribble"
+            self.showcase_scene = normalize_showcase_scene(str(self.look_a.get("showcase_scene") or "dribble"))
             self.split_ratio = 0.50
             self.zoom_mode = "Fit"
             self.backend_mode = "auto"
@@ -4860,7 +5043,8 @@ def launch_toybox_ui(
                 if self.favorites_path is not None
                 else set()
             )
-            self.lut_synth_params: dict[str, Any] = make_lut_synth_params("classic_neutral", size=17)
+            self.lut_synth_params: dict[str, Any] = _extract_synth_lut_from_payload(self.look_a)
+            self.look_a["synth_lut"] = copy.deepcopy(self.lut_synth_params)
             self._in_gesture_edit = False
             self._updating_library = False
             self._updating_lut_synth = False
@@ -4891,6 +5075,7 @@ def launch_toybox_ui(
             self.scene_combo.setToolTip(
                 "Showcase Match Camera Scene (F1: dribble, F2: duel_clash, F3: special_shot, F4: keeper_save, F5: goal_celebration)"
             )
+            self.scene_combo.setCurrentText(self.showcase_scene)
             self.scene_combo.currentTextChanged.connect(self._on_scene_changed)
 
             self.split_slider = QSlider(Qt.Orientation.Horizontal)
@@ -5502,16 +5687,19 @@ def launch_toybox_ui(
             self._set_idle_backend_status(init_stats)
 
         def set_look_slot_a(self, look: dict[str, Any]) -> dict[str, Any]:
-            merged = make_default_look()
-            merged.update(look)
+            merged = copy.deepcopy(make_default_look())
+            merged.update(copy.deepcopy(look))
             merged["schema"] = LOOK_SCHEMA
             merged["format_version"] = 1
+            merged["weather_mood"] = normalize_weather_mood(str(merged.get("weather_mood") or "clear_day"))
+            merged["showcase_scene"] = normalize_showcase_scene(str(merged.get("showcase_scene") or "dribble"))
+            merged["synth_lut"] = _extract_synth_lut_from_payload(merged)
             self.look_a = merged
             self._sync_controls_from_look()
             self._record_history("slot_a")
             self._reset_watch_baseline()
             self.refresh_preview()
-            return dict(self.look_a)
+            return copy.deepcopy(self.look_a)
 
         def _active_look(self) -> dict[str, Any]:
             return self.look_b if self.compare_mode == "slot_b" else self.look_a
@@ -5585,6 +5773,8 @@ def launch_toybox_ui(
         def set_showcase_scene(self, scene: str) -> dict[str, Any]:
             norm = normalize_showcase_scene(scene)
             self.showcase_scene = norm
+            self.look_a["showcase_scene"] = norm
+            self.look_b["showcase_scene"] = norm
             if self.scene_combo.currentText() != norm:
                 self.scene_combo.blockSignals(True)
                 self.scene_combo.setCurrentText(norm)
@@ -5768,6 +5958,18 @@ def launch_toybox_ui(
                 self.weather_tod_combo.blockSignals(True)
                 self.weather_tod_combo.setCurrentText(tod_mood)
                 self.weather_tod_combo.blockSignals(False)
+                raw_scene = str(active.get("showcase_scene") or self.showcase_scene or "dribble")
+                try:
+                    norm_scene = normalize_showcase_scene(raw_scene)
+                except ValueError:
+                    norm_scene = "dribble"
+                self.showcase_scene = norm_scene
+                self.scene_combo.blockSignals(True)
+                self.scene_combo.setCurrentText(norm_scene)
+                self.scene_combo.blockSignals(False)
+                if has_explicit_synth_lut_fields(active):
+                    self.lut_synth_params = _extract_synth_lut_from_payload(active)
+                    self._sync_lut_synth_controls()
                 self.tier_combo.setCurrentText(str(active.get("texture_tier", "classic_1x")))
                 self._sync_custom_frag_label()
             finally:
@@ -5804,6 +6006,7 @@ def launch_toybox_ui(
             if apply_lut:
                 synth_p = make_weather_mood_lut_synth_params(internal_mood, size=int(self.lut_synth_params.get("size", 17)))
                 self.lut_synth_params = synth_p
+                active["synth_lut"] = copy.deepcopy(synth_p)
                 self._sync_lut_synth_controls()
                 slot_name = self._active_slot_name()
                 out_cube = Path(self._tmp_dir.name) / f"weather_mood_{slot_name}_{tod_mood}.cube"
@@ -6041,7 +6244,7 @@ def launch_toybox_ui(
                     self.status_label.setText(f"5-Mood Matrix export rejected: {exc}")
 
         def copy_a_to_b(self) -> None:
-            self.look_b = dict(self.look_a)
+            self.look_b = copy.deepcopy(self.look_a)
             self._record_history("slot_b")
             self._reset_watch_baseline()
             self.status_label.setText("Copied Look A -> Look B")
@@ -6191,7 +6394,7 @@ def launch_toybox_ui(
         def save_snapshot(self, slot_index: int) -> dict[str, Any]:
             if slot_index < 0 or slot_index >= len(self.snapshots):
                 raise IndexError(f"Snapshot slot out of range: {slot_index}")
-            snap_look = dict(self._active_look())
+            snap_look = copy.deepcopy(self._active_look())
             pm = self._last_pixmap
             thumb_pm: QPixmap | None = None
             if pm is not None and not pm.isNull():
@@ -6233,7 +6436,7 @@ def launch_toybox_ui(
             if entry is None:
                 self.status_label.setText(f"Snapshot {slot_index + 1} is empty")
                 return None
-            recalled = dict(entry["look"])
+            recalled = copy.deepcopy(entry["look"])
             norm_target = str(target).strip().lower()
             is_b = norm_target in ("slot_b", "look b", "b")
             if is_b:
@@ -6487,8 +6690,10 @@ def launch_toybox_ui(
 
         def set_lut_synth_params(self, params: dict[str, Any]) -> dict[str, Any]:
             self.lut_synth_params = clamp_lut_synth_params(params)
+            self._active_look()["synth_lut"] = copy.deepcopy(self.lut_synth_params)
+            self._active_look()["lut_mood_preset"] = str(self.lut_synth_params["preset"])
             self._sync_lut_synth_controls()
-            return dict(self.lut_synth_params)
+            return copy.deepcopy(self.lut_synth_params)
 
         def apply_lut_synth_preset(self, preset: str) -> dict[str, Any]:
             clean = str(preset or "").lstrip("★ ").strip()
@@ -6496,9 +6701,11 @@ def launch_toybox_ui(
                 return self.current_lut_synth_params()
             sz = int(self.lut_synth_size_combo.currentData() or 17)
             self.lut_synth_params = make_lut_synth_params(clean, size=sz)
+            self._active_look()["synth_lut"] = copy.deepcopy(self.lut_synth_params)
+            self._active_look()["lut_mood_preset"] = str(self.lut_synth_params["preset"])
             self._sync_lut_synth_controls()
             self.status_label.setText(f"Loaded 3D LUT Synth preset: {clean} ({sz}^3)")
-            return dict(self.lut_synth_params)
+            return copy.deepcopy(self.lut_synth_params)
 
         def _on_lut_synth_size_changed(self, index: int) -> None:
             if self._updating_lut_synth or index < 0:
@@ -6506,6 +6713,7 @@ def launch_toybox_ui(
             sz = int(self.lut_synth_size_combo.itemData(index) or 17)
             self.lut_synth_params["size"] = sz
             self.lut_synth_params = clamp_lut_synth_params(self.lut_synth_params)
+            self._active_look()["synth_lut"] = copy.deepcopy(self.lut_synth_params)
 
         def _on_lut_synth_slider_changed(self, key: str, raw_int: int) -> None:
             fval = float(raw_int) / 100.0
@@ -6524,6 +6732,7 @@ def launch_toybox_ui(
             else:
                 self.lut_synth_params[key] = fval
             self.lut_synth_params = clamp_lut_synth_params(self.lut_synth_params)
+            self._active_look()["synth_lut"] = copy.deepcopy(self.lut_synth_params)
 
         def apply_synthesized_lut_to_live_toybox(self) -> dict[str, Any]:
             params = self.current_lut_synth_params()

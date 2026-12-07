@@ -174,6 +174,135 @@ class StudioToyboxBridgePureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "schema"):
             toybox.toybox_look_to_studio_preset({"schema": "wrong.schema.v0"})
 
+    def test_phase21_weather_scene_and_synth_lut_roundtrip_and_compat(self) -> None:
+        from unittest import mock
+
+        # 1. Full Phase 1.8-2.0 roundtrip across moods, showcase scenes, and synth LUT parameters
+        with mock.patch.dict(sys.modules, {"PIL": None, "PIL.Image": None}):
+            for scene in toybox.SHOWCASE_SCENES:
+                for mood_in, mood_norm in (
+                    ("clear_day", "clear_day"),
+                    ("afternoon", "clear_day"),
+                    ("sunset", "golden_sunset"),
+                    ("night_floodlight", "night_floodlight"),
+                    ("rain", "rain_derby"),
+                    ("snow", "snow"),
+                ):
+                    studio_in = {
+                        "schema_version": 1,
+                        "preset": "custom",
+                        "pitch_tilt_deg": 27.5,
+                        "fov_deg": 37.0,
+                        "camera_height": 230.0,
+                        "dof_focal_distance": 195.0,
+                        "dof_strength": 0.62,
+                        "horizon_fog_density": 0.50,
+                        "ground_shadow_strength": 0.65,
+                        "shadow_softness": 0.52,
+                        "ambient_contrast": 1.12,
+                        "weather_mood": mood_in,
+                        "showcase_scene": scene,
+                        "synth_lut": {
+                            "preset": "retro_crt_warm",
+                            "size": 33,
+                            "lift": [-0.025, 0.012, 0.031],
+                            "gamma": [1.08, 1.01, 0.92],
+                            "gain": [1.14, 1.00, 0.88],
+                            "contrast": 1.16,
+                            "saturation": 1.22,
+                            "warmth": 0.34,
+                            "rolloff": 0.58,
+                        },
+                        "morph_frames": 0,
+                    }
+                    with self.subTest(scene=scene, mood=mood_in):
+                        toy = toybox.studio_preset_to_toybox_look(studio_in)
+                        self.assertEqual(toy["weather_mood"], mood_norm)
+                        self.assertEqual(toy["showcase_scene"], scene)
+                        if mood_norm == "snow":
+                            self.assertGreater(toy["snow_density"], 0.7)
+                            self.assertEqual(toy["rain_density"], 0.0)
+                        sl = toy["synth_lut"]
+                        self.assertEqual(sl["preset"], "retro_crt_warm")
+                        self.assertEqual(sl["size"], 33)
+                        self.assertEqual(sl["lift"], [-0.025, 0.012, 0.031])
+                        self.assertEqual(sl["gamma"], [1.08, 1.01, 0.92])
+                        self.assertEqual(sl["gain"], [1.14, 1.0, 0.88])
+                        self.assertAlmostEqual(sl["contrast"], 1.16, places=4)
+                        self.assertAlmostEqual(sl["saturation"], 1.22, places=4)
+                        self.assertAlmostEqual(sl["warmth"], 0.34, places=4)
+                        self.assertAlmostEqual(sl["highlight_rolloff"], 0.58, places=4)
+
+                        rt = toybox.toybox_look_to_studio_preset(toy)
+                        self.assertEqual(rt["weather_mood"], mood_norm)
+                        self.assertEqual(rt["showcase_scene"], scene)
+                        for k in (
+                            "preset",
+                            "size",
+                            "lift",
+                            "gamma",
+                            "gain",
+                            "contrast",
+                            "saturation",
+                            "warmth",
+                            "highlight_rolloff",
+                        ):
+                            self.assertEqual(rt["synth_lut"][k], sl[k])
+
+        # 2. Backward compatibility: legacy Studio/Toybox payloads without Phase 1.8-2.0 keys get clean defaults
+        legacy_studio = {"preset": "tsubasa_hd2d_noon", "pitch_tilt_deg": 28.0}
+        toy_legacy = toybox.studio_preset_to_toybox_look(legacy_studio)
+        self.assertEqual(toy_legacy["weather_mood"], "clear_day")
+        self.assertEqual(toy_legacy["showcase_scene"], "dribble")
+        self.assertEqual(toy_legacy["synth_lut"]["preset"], "classic_neutral")
+        self.assertEqual(toy_legacy["synth_lut"]["size"], 17)
+
+        legacy_toy = {
+            "schema": toybox.LOOK_SCHEMA,
+            "look_name": "legacy_v1",
+            "tilt_deg": 22.0,
+            "weather_mood": "sunset",
+        }
+        rt_legacy = toybox.toybox_look_to_studio_preset(legacy_toy)
+        self.assertEqual(rt_legacy["weather_mood"], "golden_sunset")
+        self.assertEqual(rt_legacy["showcase_scene"], "dribble")
+        self.assertEqual(rt_legacy["synth_lut"]["preset"], "classic_neutral")
+        self.assertEqual(rt_legacy["synth_lut"]["size"], 17)
+
+        # 3. Flat synth_lut_preset / synth_lut_size + numeric clamping on Toybox->Studio
+        flat_studio = {
+            "preset": "custom",
+            "pitch_tilt_deg": 24.0,
+            "synth_lut_preset": "championship_night",
+            "synth_lut_size": 33,
+        }
+        toy_flat = toybox.studio_preset_to_toybox_look(flat_studio)
+        self.assertEqual(toy_flat["synth_lut"]["preset"], "championship_night")
+        self.assertEqual(toy_flat["synth_lut"]["size"], 33)
+        self.assertEqual(toy_flat["synth_lut"]["lift"], [-0.024, -0.004, 0.036])
+
+        unclamped_toy = toybox.make_default_look()
+        unclamped_toy["synth_lut"] = {
+            "preset": "stadium_golden_hour",
+            "size": 999,
+            "lift": [-2.0, 0.0, 2.0],
+            "gamma": [0.05, 1.0, 9.0],
+            "gain": [0.0, 1.0, 5.0],
+            "contrast": 9.0,
+            "saturation": -3.0,
+            "warmth": 4.0,
+            "highlight_rolloff": 2.5,
+        }
+        clamped_rt = toybox.toybox_look_to_studio_preset(unclamped_toy)
+        self.assertEqual(clamped_rt["synth_lut"]["size"], 65)
+        self.assertEqual(clamped_rt["synth_lut"]["lift"], [-0.5, 0.0, 0.5])
+        self.assertEqual(clamped_rt["synth_lut"]["gamma"], [0.25, 1.0, 3.0])
+        self.assertEqual(clamped_rt["synth_lut"]["gain"], [0.25, 1.0, 2.5])
+        self.assertAlmostEqual(clamped_rt["synth_lut"]["contrast"], 1.8, places=4)
+        self.assertAlmostEqual(clamped_rt["synth_lut"]["saturation"], 0.0, places=4)
+        self.assertAlmostEqual(clamped_rt["synth_lut"]["warmth"], 1.0, places=4)
+        self.assertAlmostEqual(clamped_rt["synth_lut"]["highlight_rolloff"], 1.0, places=4)
+
 
 class StudioToyboxBridgeQtTests(unittest.TestCase):
     def test_offscreen_qt_studio_seeding_and_toybox_import(self) -> None:
@@ -260,6 +389,146 @@ class StudioToyboxBridgeQtTests(unittest.TestCase):
             self.assertFalse(bad_res["ok"])
             self.assertAlmostEqual(sw.hd2d_pitch_tilt_spin.value(), 33.5, places=2)
 
+        self.assertEqual(window.tabs.count(), 7)
+
+    def test_offscreen_qt_phase21_bidirectional_state_roundtrip_and_lockout(self) -> None:
+        from unittest import mock
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication  # type: ignore[import-not-found]
+
+        app = QApplication.instance() or QApplication(sys.argv[:1])
+        window = studio.create_window(studio.StudioController(studio.StudioProject.new()), REPO_ROOT)
+        self.addCleanup(window.close)
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+
+        with mock.patch.dict(sys.modules, {"PIL": None, "PIL.Image": None}):
+            # 1. Set Phase 1.8-2.0 controls in Studio and verify payload + seeding into Toybox
+            sw._set_hd2d_weather_mood_combo("snow")
+            sw._set_hd2d_showcase_scene_combo("special_shot")
+            sw._set_synth_lut_inputs(
+                {
+                    "preset": "retro_crt_warm",
+                    "size": 33,
+                    "lift": [-0.018, 0.005, 0.024],
+                    "gamma": [1.10, 1.02, 0.90],
+                    "gain": [1.16, 1.00, 0.85],
+                    "contrast": 1.18,
+                    "saturation": 1.25,
+                    "warmth": 0.36,
+                    "highlight_rolloff": 0.62,
+                }
+            )
+            app.processEvents()
+
+            payload = sw.current_hd2d_look_payload()
+            self.assertEqual(payload["weather_mood"], "snow")
+            self.assertEqual(payload["showcase_scene"], "special_shot")
+            self.assertEqual(payload["synth_lut"]["preset"], "retro_crt_warm")
+            self.assertEqual(payload["synth_lut"]["size"], 33)
+            self.assertEqual(payload["synth_lut"]["lift"], [-0.018, 0.005, 0.024])
+            self.assertAlmostEqual(payload["synth_lut"]["highlight_rolloff"], 0.62, places=3)
+
+            toy_win = sw.open_hd2d_lookdev_toybox()
+            try:
+                self.assertEqual(toy_win.look_a["weather_mood"], "snow")
+                self.assertEqual(toy_win.weather_tod_combo.currentText(), "snow")
+                self.assertEqual(toy_win.showcase_scene, "special_shot")
+                self.assertEqual(toy_win.scene_combo.currentText(), "special_shot")
+                self.assertEqual(toy_win.lut_synth_params["preset"], "retro_crt_warm")
+                self.assertEqual(toy_win.lut_synth_params["size"], 33)
+                self.assertEqual(toy_win.lut_synth_preset_combo.currentData(), "retro_crt_warm")
+                self.assertEqual(toy_win.lut_synth_size_combo.currentData(), 33)
+                self.assertEqual(toy_win.lut_synth_sliders["highlight_rolloff"].value(), 62)
+
+                # 2. Mutate Phase 1.8-2.0 state inside Toybox, save outside repo, and import back to Studio
+                toy_win.set_showcase_scene("keeper_save")
+                toy_win.apply_weather_mood("sunset", apply_lut=False)
+                toy_win.apply_lut_synth_preset("championship_night")
+                toy_win.lut_synth_size_combo.setCurrentIndex(1)  # 33x33x33
+                toy_win.lut_synth_sliders["warmth"].setValue(-28)
+                toy_win.lut_synth_sliders["highlight_rolloff"].setValue(74)
+                app.processEvents()
+
+                with tempfile.TemporaryDirectory(prefix="captain_bridge_p21_") as tmp:
+                    out_json = Path(tmp) / "toybox_roundtrip_p21.json"
+                    saved_json = toybox.save_look_json_outside_repo(out_json, toy_win.look_a, repo_root=REPO_ROOT)
+
+                    imp = sw.import_toybox_look_json(saved_json)
+                    self.assertTrue(imp["ok"], imp)
+                    self.assertEqual(sw.hd2d_weather_mood_combo.currentData(), "golden_sunset")
+                    self.assertEqual(sw.hd2d_showcase_scene_combo.currentData(), "keeper_save")
+                    self.assertEqual(sw.hd2d_synth_lut_preset_combo.currentData(), "championship_night")
+                    self.assertEqual(sw.hd2d_synth_lut_size_combo.currentData(), 33)
+                    self.assertAlmostEqual(sw.hd2d_synth_warmth_spin.value(), -0.28, places=3)
+                    self.assertAlmostEqual(sw.hd2d_synth_rolloff_spin.value(), 0.74, places=3)
+
+                    rt_payload = sw.current_hd2d_look_payload()
+                    self.assertEqual(rt_payload["weather_mood"], "golden_sunset")
+                    self.assertEqual(rt_payload["showcase_scene"], "keeper_save")
+                    self.assertEqual(rt_payload["synth_lut"]["preset"], "championship_night")
+                    self.assertEqual(rt_payload["synth_lut"]["size"], 33)
+                    self.assertAlmostEqual(rt_payload["synth_lut"]["warmth"], -0.28, places=3)
+                    self.assertAlmostEqual(rt_payload["synth_lut"]["highlight_rolloff"], 0.74, places=3)
+
+                    # 3. Atomic rejection on invalid showcase_scene leaves Studio controls intact
+                    bad_scene_json = Path(tmp) / "bad_scene.json"
+                    bad_scene_doc = dict(toy_win.look_a)
+                    bad_scene_doc["showcase_scene"] = "nonexistent_scene"
+                    bad_scene_json.write_text(json.dumps(bad_scene_doc), encoding="utf-8")
+                    bad_res = sw.import_toybox_look_json(bad_scene_json)
+                    self.assertFalse(bad_res["ok"])
+                    self.assertEqual(sw.hd2d_showcase_scene_combo.currentData(), "keeper_save")
+                    self.assertEqual(sw.hd2d_weather_mood_combo.currentData(), "golden_sunset")
+            finally:
+                toy_win.close()
+                app.processEvents()
+
+        # 3b. Strict validation accepts valid Phase 1.8-2.0 Studio Look JSON and rejects invalid bounds/enums
+        rt_ok = toybox.toybox_look_to_studio_preset(toybox.make_default_look())
+        validated_ok, err_ok = sw._validate_hd2d_look_payload(rt_ok)
+        self.assertIsNotNone(validated_ok, err_ok)
+        for bad_obj in (
+            {"preset": "custom", "weather_mood": "monsoon_bad"},
+            {"preset": "custom", "showcase_scene": "bad_scene"},
+            {"preset": "custom", "synth_lut": {"preset": "unknown_synth"}},
+            {"preset": "custom", "synth_lut": {"size": 128}},
+            {"preset": "custom", "synth_lut": {"lift": [1.5, 0.0, 0.0]}},
+            {"preset": "custom", "synth_lut": {"highlight_rolloff": 0.2, "rolloff": 0.8}},
+        ):
+            parsed_bad, err_bad = sw._validate_hd2d_look_payload(bad_obj)
+            self.assertIsNone(parsed_bad, f"Expected rejection for {bad_obj}")
+            self.assertTrue(bool(err_bad))
+
+        # 4. Classic Original -32001 lockout disables new controls and blocks live RPC mutation atomically
+        sw._sync_controls_lock_state(connected=True, locked=True)
+        self.assertFalse(sw.controls_group.isEnabled())
+        self.assertFalse(sw.hd2d_weather_mood_combo.isEnabled())
+        self.assertFalse(sw.hd2d_showcase_scene_combo.isEnabled())
+        self.assertFalse(sw.hd2d_synth_lut_preset_combo.isEnabled())
+        self.assertFalse(sw.hd2d_synth_lut_size_combo.isEnabled())
+        self.assertFalse(sw.hd2d_synth_lift_r_spin.isEnabled())
+        self.assertFalse(sw.open_hd2d_toybox_button.isEnabled())
+        self.assertFalse(sw.import_hd2d_toybox_button.isEnabled())
+        self.assertIn("-32001", sw.lock_banner.text())
+
+        with mock.patch.object(sw.client, "_connected", True, create=True), mock.patch.object(
+            type(sw.client), "connected", new_callable=mock.PropertyMock, return_value=True
+        ), mock.patch.object(
+            sw.client,
+            "set_hd2d_camera",
+            side_effect=studio.SupervisoryRpcError(-32001, "Classic Original locked"),
+        ):
+            locked_look = toybox.make_default_look()
+            locked_look["weather_mood"] = "rain_derby"
+            locked_look["showcase_scene"] = "goal_celebration"
+            locked_res = sw.import_toybox_look_json(locked_look)
+            self.assertFalse(locked_res["ok"])
+            self.assertEqual(sw.hd2d_weather_mood_combo.currentData(), "golden_sunset")
+            self.assertEqual(sw.hd2d_showcase_scene_combo.currentData(), "keeper_save")
+
+        sw._sync_controls_lock_state(connected=False, locked=True)
         self.assertEqual(window.tabs.count(), 7)
 
 

@@ -3338,6 +3338,64 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
                     win.close()
                     app.processEvents()
 
+    def test_phase21_zero_pil_look_json_and_ui_state_roundtrip(self) -> None:
+        has_qt = True
+        try:
+            os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+            from PySide6.QtWidgets import QApplication  # type: ignore[import-not-found]
+        except Exception:
+            has_qt = False
+            QApplication = None  # type: ignore[assignment]
+
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_p21_json_") as tmp:
+            troot = Path(tmp)
+            with mock.patch.dict(sys.modules, {"PIL": None, "PIL.Image": None}):
+                look = toybox.make_default_look()
+                look["weather_mood"] = "snow"
+                look["showcase_scene"] = "goal_celebration"
+                look["synth_lut"] = toybox.make_lut_synth_params(
+                    "stadium_golden_hour",
+                    size=33,
+                    lift=[-0.02, 0.01, 0.03],
+                    gamma=[1.05, 1.0, 0.92],
+                    gain=[1.12, 1.01, 0.86],
+                    contrast=1.15,
+                    saturation=1.18,
+                    warmth=0.32,
+                    highlight_rolloff=0.55,
+                )
+                saved = toybox.save_look_json_outside_repo(troot / "p21_look.json", look, repo_root=REPO_ROOT)
+                loaded = toybox.load_look_json(saved)
+                self.assertEqual(loaded["weather_mood"], "snow")
+                self.assertEqual(loaded["showcase_scene"], "goal_celebration")
+                self.assertEqual(loaded["synth_lut"]["preset"], "stadium_golden_hour")
+                self.assertEqual(loaded["synth_lut"]["size"], 33)
+                self.assertAlmostEqual(loaded["synth_lut"]["highlight_rolloff"], 0.55, places=4)
+
+                if not has_qt or QApplication is None:
+                    return
+                app = QApplication.instance() or QApplication([])
+                win = toybox.launch_toybox_ui(initial_look_a=loaded)
+                try:
+                    self.assertEqual(win.showcase_scene, "goal_celebration")
+                    self.assertEqual(win.scene_combo.currentText(), "goal_celebration")
+                    self.assertEqual(win.weather_tod_combo.currentText(), "snow")
+                    self.assertEqual(win.lut_synth_params["preset"], "stadium_golden_hour")
+                    self.assertEqual(win.lut_synth_params["size"], 33)
+                    self.assertEqual(win.lut_synth_size_combo.currentData(), 33)
+                    self.assertEqual(win.lut_synth_sliders["highlight_rolloff"].value(), 55)
+
+                    # Snapshot isolation: deep-copied synth_lut is not mutated by subsequent slider edits
+                    win.save_snapshot(0)
+                    win.lut_synth_sliders["warmth"].setValue(-50)
+                    app.processEvents()
+                    self.assertAlmostEqual(win.snapshots[0]["look"]["synth_lut"]["warmth"], 0.32, places=3)
+                    win.recall_snapshot(0, "slot_a")
+                    self.assertAlmostEqual(win.lut_synth_params["warmth"], 0.32, places=3)
+                finally:
+                    win.close()
+                    app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
