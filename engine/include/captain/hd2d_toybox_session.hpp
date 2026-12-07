@@ -102,6 +102,7 @@ struct Hd2dToyboxLookSpec {
     float kick_spark_intensity = 0.65f;
     float rain_density = 0.0f;
     bool show_cutin_overlay = false;
+    bool show_pixel_grid = false;
 };
 
 Hd2dToyboxLookSpec make_default_hd2d_toybox_look();

@@ -289,6 +289,262 @@ void set_err(std::string* err, std::string_view msg) {
     }
 }
 
+struct PitchProj {
+    std::size_t w = 0u;
+    std::size_t h = 0u;
+    std::size_t horizon_y = 0u;
+    float eff_zoom = 1.0f;
+    bool classic_flat = false;
+
+    float ground_depth(float ground_v) const noexcept {
+        return clampf(1.0f - ground_v * 0.78f, 0.15f, 0.90f);
+    }
+
+    float scale_at_v(float ground_v) const noexcept {
+        const float persp = classic_flat ? 1.0f : (0.42f + ground_v * 0.68f) * eff_zoom;
+        return std::max(0.35f, persp * (static_cast<float>(h) / 360.0f));
+    }
+
+    void project(float world_x, float ground_v, float height_px, int& out_px, int& out_py) const noexcept {
+        const float proj_div = classic_flat ? 1.0f : (0.35f + ground_v * 0.95f) / eff_zoom;
+        const float vx = (world_x - 0.5f) * std::max(0.20f, proj_div) + 0.5f;
+        const float ground_span = static_cast<float>(std::max<std::size_t>(1u, h - horizon_y));
+        const float base_y = static_cast<float>(horizon_y) + ground_v * ground_span;
+        out_px = static_cast<int>(std::lround(vx * static_cast<float>(w)));
+        out_py = static_cast<int>(std::lround(base_y - height_px * scale_at_v(ground_v)));
+    }
+};
+
+void blend_pixel_depth(
+    std::vector<std::uint8_t>& rgba,
+    std::vector<float>& depth_buf,
+    std::size_t w,
+    std::size_t h,
+    int px,
+    int py,
+    float depth,
+    std::uint8_t r,
+    std::uint8_t g,
+    std::uint8_t b,
+    float alpha) noexcept {
+    if (px < 0 || py < 0 || px >= static_cast<int>(w) || py >= static_cast<int>(h)) {
+        return;
+    }
+    const std::size_t di = static_cast<std::size_t>(py) * w + static_cast<std::size_t>(px);
+    if (depth > depth_buf[di] + 0.03f) {
+        return;
+    }
+    const float a = clampf(alpha, 0.0f, 1.0f);
+    const std::size_t pi = di * 4u;
+    if (a >= 0.999f) {
+        rgba[pi + 0u] = r;
+        rgba[pi + 1u] = g;
+        rgba[pi + 2u] = b;
+        depth_buf[di] = std::min(depth_buf[di], depth);
+    } else {
+        rgba[pi + 0u] = clamp_u8(static_cast<int>(std::lround(static_cast<float>(rgba[pi + 0u]) * (1.0f - a) + static_cast<float>(r) * a)));
+        rgba[pi + 1u] = clamp_u8(static_cast<int>(std::lround(static_cast<float>(rgba[pi + 1u]) * (1.0f - a) + static_cast<float>(g) * a)));
+        rgba[pi + 2u] = clamp_u8(static_cast<int>(std::lround(static_cast<float>(rgba[pi + 2u]) * (1.0f - a) + static_cast<float>(b) * a)));
+        if (a >= 0.55f) {
+            depth_buf[di] = std::min(depth_buf[di], depth);
+        }
+    }
+}
+
+void draw_line_depth(
+    std::vector<std::uint8_t>& rgba,
+    std::vector<float>& depth_buf,
+    std::size_t w,
+    std::size_t h,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    float depth0,
+    float depth1,
+    std::uint8_t r,
+    std::uint8_t g,
+    std::uint8_t b,
+    float alpha,
+    int half_thick) noexcept {
+    const int dx = x1 - x0;
+    const int dy = y1 - y0;
+    const int steps = std::max(1, std::max(std::abs(dx), std::abs(dy)));
+    for (int s = 0; s <= steps; ++s) {
+        const float t = static_cast<float>(s) / static_cast<float>(steps);
+        const int cx = static_cast<int>(std::lround(static_cast<float>(x0) + static_cast<float>(dx) * t));
+        const int cy = static_cast<int>(std::lround(static_cast<float>(y0) + static_cast<float>(dy) * t));
+        const float d = depth0 + (depth1 - depth0) * t;
+        for (int oy = -half_thick; oy <= half_thick; ++oy) {
+            for (int ox = -half_thick; ox <= half_thick; ++ox) {
+                blend_pixel_depth(rgba, depth_buf, w, h, cx + ox, cy + oy, d, r, g, b, alpha);
+            }
+        }
+    }
+}
+
+void draw_stadium_goal(
+    const PitchProj& proj,
+    const Hd2dToyboxLookSpec& spec,
+    std::vector<std::uint8_t>& rgba,
+    std::vector<float>& depth_buf,
+    float goal_x,
+    float back_x) noexcept {
+    const float v_far = 0.34f;
+    const float v_near = 0.68f;
+    const float goal_h = 44.0f;
+    const float back_h = 39.0f;
+
+    int fx0 = 0, fy0 = 0, fx1 = 0, fy1 = 0;
+    int tx0 = 0, ty0 = 0, tx1 = 0, ty1 = 0;
+    int bx0 = 0, by0 = 0, bx1 = 0, by1 = 0;
+    int btx0 = 0, bty0 = 0, btx1 = 0, bty1 = 0;
+
+    proj.project(goal_x, v_far, 0.0f, fx0, fy0);
+    proj.project(goal_x, v_near, 0.0f, fx1, fy1);
+    proj.project(goal_x, v_far, goal_h, tx0, ty0);
+    proj.project(goal_x, v_near, goal_h, tx1, ty1);
+
+    proj.project(back_x, v_far, 0.0f, bx0, by0);
+    proj.project(back_x, v_near, 0.0f, bx1, by1);
+    proj.project(back_x, v_far, back_h, btx0, bty0);
+    proj.project(back_x, v_near, back_h, btx1, bty1);
+
+    const float d_far = proj.ground_depth(v_far);
+    const float d_near = proj.ground_depth(v_near);
+
+    // Grounded directional shadow of goal frame on turf in HD-2D mode.
+    if (!proj.classic_flat && spec.shadows_enabled && spec.shadow_opacity > 0.01f) {
+        const float az_rad = spec.sun_azimuth_deg * (kPi / 180.0f);
+        const float el_rad = spec.sun_elevation_deg * (kPi / 180.0f);
+        const float sh_len = 0.55f / std::max(0.25f, std::tan(el_rad));
+        const int sdx = static_cast<int>(std::lround(std::cos(az_rad) * sh_len * 20.0f));
+        const int sdy = static_cast<int>(std::lround((std::sin(az_rad) * 0.35f + 0.35f) * sh_len * 10.0f));
+        const float sh_a = clampf(spec.shadow_opacity * 0.55f, 0.05f, 0.65f);
+        draw_line_depth(rgba, depth_buf, proj.w, proj.h, fx0, fy0, fx0 + sdx, fy0 + sdy, d_far + 0.01f, d_far + 0.01f, 12u, 36u, 18u, sh_a, 1);
+        draw_line_depth(rgba, depth_buf, proj.w, proj.h, fx1, fy1, fx1 + sdx, fy1 + sdy, d_near + 0.01f, d_near + 0.01f, 12u, 36u, 18u, sh_a, 1);
+        draw_line_depth(rgba, depth_buf, proj.w, proj.h, fx0 + sdx, fy0 + sdy, fx1 + sdx, fy1 + sdy, d_far + 0.01f, d_near + 0.01f, 12u, 36u, 18u, sh_a, 1);
+    }
+
+    // Net mesh lines (back face, side wings, and top roof).
+    const std::uint8_t net_r = proj.classic_flat ? 215u : float_to_u8(0.84f * spec.ambient_r);
+    const std::uint8_t net_g = proj.classic_flat ? 220u : float_to_u8(0.88f * spec.ambient_g);
+    const std::uint8_t net_b = proj.classic_flat ? 230u : float_to_u8(0.92f * spec.ambient_b);
+    const float net_a = proj.classic_flat ? 0.42f : 0.52f;
+
+    // Horizontal & vertical mesh on back wall
+    for (int row = 1; row <= 4; ++row) {
+        const float h_frac = static_cast<float>(row) / 5.0f;
+        int lx = 0, ly = 0, rx = 0, ry = 0;
+        proj.project(back_x, v_far, back_h * h_frac, lx, ly);
+        proj.project(back_x, v_near, back_h * h_frac, rx, ry);
+        draw_line_depth(rgba, depth_buf, proj.w, proj.h, lx, ly, rx, ry, d_far, d_near, net_r, net_g, net_b, net_a, 0);
+    }
+    for (int col = 1; col <= 7; ++col) {
+        const float v = v_far + (v_near - v_far) * (static_cast<float>(col) / 8.0f);
+        const float dv = proj.ground_depth(v);
+        int gx = 0, gy = 0, ux = 0, uy = 0;
+        proj.project(back_x, v, 0.0f, gx, gy);
+        proj.project(back_x, v, back_h, ux, uy);
+        draw_line_depth(rgba, depth_buf, proj.w, proj.h, gx, gy, ux, uy, dv, dv, net_r, net_g, net_b, net_a, 0);
+    }
+    // Side net wings (far and near)
+    for (int side = 0; side < 2; ++side) {
+        const float sv = (side == 0) ? v_far : v_near;
+        const float sd = (side == 0) ? d_far : d_near;
+        for (int row = 1; row <= 4; ++row) {
+            const float h_frac = static_cast<float>(row) / 5.0f;
+            int p0x = 0, p0y = 0, p1x = 0, p1y = 0;
+            proj.project(goal_x, sv, goal_h * h_frac, p0x, p0y);
+            proj.project(back_x, sv, back_h * h_frac, p1x, p1y);
+            draw_line_depth(rgba, depth_buf, proj.w, proj.h, p0x, p0y, p1x, p1y, sd, sd, net_r, net_g, net_b, net_a, 0);
+        }
+        for (int s = 1; s <= 2; ++s) {
+            const float mx = goal_x + (back_x - goal_x) * (static_cast<float>(s) / 3.0f);
+            const float mh = goal_h + (back_h - goal_h) * (static_cast<float>(s) / 3.0f);
+            int gpx = 0, gpy = 0, upx = 0, upy = 0;
+            proj.project(mx, sv, 0.0f, gpx, gpy);
+            proj.project(mx, sv, mh, upx, upy);
+            draw_line_depth(rgba, depth_buf, proj.w, proj.h, gpx, gpy, upx, upy, sd, sd, net_r, net_g, net_b, net_a, 0);
+        }
+    }
+    // Roof net lines
+    for (int col = 1; col <= 6; ++col) {
+        const float v = v_far + (v_near - v_far) * (static_cast<float>(col) / 7.0f);
+        const float dv = proj.ground_depth(v);
+        int ux = 0, uy = 0, bux = 0, buy = 0;
+        proj.project(goal_x, v, goal_h, ux, uy);
+        proj.project(back_x, v, back_h, bux, buy);
+        draw_line_depth(rgba, depth_buf, proj.w, proj.h, ux, uy, bux, buy, dv, dv, net_r, net_g, net_b, net_a * 0.9f, 0);
+    }
+
+    // Rear stanchions + ground base bars
+    const std::uint8_t frame_r = proj.classic_flat ? 245u : float_to_u8(0.95f * spec.ambient_r);
+    const std::uint8_t frame_g = proj.classic_flat ? 245u : float_to_u8(0.96f * spec.ambient_g);
+    const std::uint8_t frame_b = proj.classic_flat ? 248u : float_to_u8(0.98f * spec.ambient_b);
+    draw_line_depth(rgba, depth_buf, proj.w, proj.h, bx0, by0, btx0, bty0, d_far, d_far, frame_r, frame_g, frame_b, 0.85f, 0);
+    draw_line_depth(rgba, depth_buf, proj.w, proj.h, bx1, by1, btx1, bty1, d_near, d_near, frame_r, frame_g, frame_b, 0.85f, 0);
+    draw_line_depth(rgba, depth_buf, proj.w, proj.h, btx0, bty0, btx1, bty1, d_far, d_near, frame_r, frame_g, frame_b, 0.85f, 0);
+    draw_line_depth(rgba, depth_buf, proj.w, proj.h, fx0, fy0, bx0, by0, d_far, d_far, frame_r, frame_g, frame_b, 0.80f, 0);
+    draw_line_depth(rgba, depth_buf, proj.w, proj.h, fx1, fy1, bx1, by1, d_near, d_near, frame_r, frame_g, frame_b, 0.80f, 0);
+    draw_line_depth(rgba, depth_buf, proj.w, proj.h, tx0, ty0, btx0, bty0, d_far, d_far, frame_r, frame_g, frame_b, 0.88f, 0);
+    draw_line_depth(rgba, depth_buf, proj.w, proj.h, tx1, ty1, btx1, bty1, d_near, d_near, frame_r, frame_g, frame_b, 0.88f, 0);
+
+    // Crisp front goalposts & crossbar
+    const int thick = (proj.w >= 480u) ? 1 : 0;
+    draw_line_depth(rgba, depth_buf, proj.w, proj.h, fx0, fy0, tx0, ty0, d_far, d_far, frame_r, frame_g, frame_b, 1.0f, thick);
+    draw_line_depth(rgba, depth_buf, proj.w, proj.h, fx1, fy1, tx1, ty1, d_near, d_near, frame_r, frame_g, frame_b, 1.0f, thick);
+    draw_line_depth(rgba, depth_buf, proj.w, proj.h, tx0, ty0, tx1, ty1, d_far, d_near, frame_r, frame_g, frame_b, 1.0f, thick);
+}
+
+void draw_corner_flag(
+    const PitchProj& proj,
+    const Hd2dToyboxLookSpec& spec,
+    std::vector<std::uint8_t>& rgba,
+    std::vector<float>& depth_buf,
+    float world_x,
+    float ground_v,
+    float anim_phase,
+    int corner_idx,
+    bool right_side) noexcept {
+    int bx = 0, by = 0, tx = 0, ty = 0;
+    proj.project(world_x, ground_v, 0.0f, bx, by);
+    proj.project(world_x, ground_v, 18.0f, tx, ty);
+    const float d = proj.ground_depth(ground_v);
+    const float scale = proj.scale_at_v(ground_v);
+
+    // Grounded flag shadow in HD-2D
+    if (!proj.classic_flat && spec.shadows_enabled && spec.shadow_opacity > 0.01f) {
+        const float az_rad = spec.sun_azimuth_deg * (kPi / 180.0f);
+        const int sdx = static_cast<int>(std::lround(std::cos(az_rad) * 10.0f * scale));
+        const int sdy = static_cast<int>(std::lround((std::sin(az_rad) * 0.35f + 0.35f) * 6.0f * scale));
+        draw_line_depth(rgba, depth_buf, proj.w, proj.h, bx, by, bx + sdx, by + sdy, d + 0.01f, d + 0.01f, 12u, 36u, 18u, spec.shadow_opacity * 0.6f, 0);
+    }
+
+    // Pole
+    const std::uint8_t pole_r = proj.classic_flat ? 248u : float_to_u8(0.94f * spec.ambient_r);
+    const std::uint8_t pole_g = proj.classic_flat ? 228u : float_to_u8(0.90f * spec.ambient_g);
+    const std::uint8_t pole_b = proj.classic_flat ? 80u : float_to_u8(0.45f * spec.ambient_b);
+    draw_line_depth(rgba, depth_buf, proj.w, proj.h, bx, by, tx, ty, d, d, pole_r, pole_g, pole_b, 1.0f, 0);
+
+    // Waving pennant
+    const int flag_w = std::max(3, static_cast<int>(std::lround(7.0f * scale)));
+    const int flag_h = std::max(2, static_cast<int>(std::lround(4.0f * scale)));
+    const int dir = right_side ? -1 : 1;
+    const float wave = std::sin(anim_phase * 4.0f * kPi + static_cast<float>(corner_idx) * 1.4f);
+    const std::uint8_t fl_r = right_side ? 48u : 228u;
+    const std::uint8_t fl_g = right_side ? 140u : 52u;
+    const std::uint8_t fl_b = right_side ? 245u : 58u;
+    for (int fx = 1; fx <= flag_w; ++fx) {
+        const float taper = 1.0f - static_cast<float>(fx - 1) / static_cast<float>(flag_w);
+        const int rows = std::max(1, static_cast<int>(std::lround(static_cast<float>(flag_h) * taper)));
+        const int wy = static_cast<int>(std::lround(wave * (static_cast<float>(fx) / static_cast<float>(flag_w)) * 1.4f));
+        for (int fy = 0; fy < rows; ++fy) {
+            blend_pixel_depth(rgba, depth_buf, proj.w, proj.h, tx + dir * fx, ty + fy + wy, d, fl_r, fl_g, fl_b, 1.0f);
+        }
+    }
+}
+
 } // namespace
 
 std::string_view to_string(Hd2dToyboxWeatherMood mood) noexcept {
@@ -552,6 +808,8 @@ bool parse_hd2d_toybox_look_json(
             if (!parse_json_bool(c, candidate.shadows_enabled)) { set_err(error_out, "Invalid shadows_enabled"); return false; }
         } else if (key == "show_cutin_overlay") {
             if (!parse_json_bool(c, candidate.show_cutin_overlay)) { set_err(error_out, "Invalid show_cutin_overlay"); return false; }
+        } else if (key == "show_pixel_grid") {
+            if (!parse_json_bool(c, candidate.show_pixel_grid)) { set_err(error_out, "Invalid show_pixel_grid"); return false; }
         } else if (key == "tilt_deg") {
             if (!parse_json_float(c, candidate.tilt_deg)) { set_err(error_out, "Invalid float"); return false; }
         } else if (key == "fov_deg") {
@@ -674,7 +932,8 @@ std::string serialize_hd2d_toybox_look_json(const Hd2dToyboxLookSpec& raw) {
     append_json_float(out, "turf_dust_rate", s.turf_dust_rate, true);
     append_json_float(out, "kick_spark_intensity", s.kick_spark_intensity, true);
     append_json_float(out, "rain_density", s.rain_density, true);
-    append_json_bool(out, "show_cutin_overlay", s.show_cutin_overlay, false);
+    append_json_bool(out, "show_cutin_overlay", s.show_cutin_overlay, true);
+    append_json_bool(out, "show_pixel_grid", s.show_pixel_grid, false);
     out.push_back('}');
     return out;
 }
@@ -855,8 +1114,9 @@ void Hd2dToyboxRenderer::render_view_into(
 
     const float anim_phase = static_cast<float>(frame_counter_ % 180u) / 180.0f;
     const float run_bob = std::sin(anim_phase * 2.0f * kPi) * 0.008f;
+    const PitchProj proj{w, h, horizon_y, eff_zoom, classic_flat};
 
-    // 1. Background sky + distant stadium stands + perspective mowed grass pitch + depth buffer
+    // 1. Background sky + distant stadium stands + perimeter ad-boards + perspective mowed grass pitch + depth buffer
     for (std::size_t y = 0u; y < h; ++y) {
         const float vy = static_cast<float>(y) / static_cast<float>(h);
         for (std::size_t x = 0u; x < w; ++x) {
@@ -892,6 +1152,21 @@ void Hd2dToyboxRenderer::render_view_into(
                         g = 0.48f + 0.28f * sky_t;
                         b = 0.86f + 0.10f * sky_t;
                     }
+                    // Floodlight pylon towers at left/right stadium corners
+                    const bool left_pylon = std::fabs(vx - 0.16f) < 0.008f && vy >= 0.07f;
+                    const bool right_pylon = std::fabs(vx - 0.84f) < 0.008f && vy >= 0.07f;
+                    const bool lamp_head = (std::fabs(vx - 0.16f) < 0.025f || std::fabs(vx - 0.84f) < 0.025f) &&
+                                           vy >= 0.065f && vy <= 0.105f;
+                    if (lamp_head) {
+                        const float glow = 0.55f + 0.45f * std::min(1.0f, spec.floodlight_intensity);
+                        r = 0.92f * glow;
+                        g = 0.94f * glow;
+                        b = 0.98f * glow;
+                    } else if (left_pylon || right_pylon) {
+                        r = 0.14f;
+                        g = 0.16f;
+                        b = 0.22f;
+                    }
                     // Stadium stands silhouette band + crowd flecks
                     const float stand_top = horizon_frac - 0.09f;
                     if (vy >= stand_top) {
@@ -908,7 +1183,7 @@ void Hd2dToyboxRenderer::render_view_into(
                 const float persp_z = classic_flat
                     ? ground_v
                     : clampf(0.16f + ground_v * (0.84f + 0.20f * tilt_norm), 0.12f, 1.0f);
-                depth = clampf(1.0f - ground_v * 0.78f, 0.15f, 0.90f);
+                depth = proj.ground_depth(ground_v);
 
                 const float proj_div = classic_flat ? 1.0f : (0.35f + ground_v * 0.95f) / eff_zoom;
                 const float world_x = (vx - 0.5f) / std::max(0.20f, proj_div) + 0.5f;
@@ -930,14 +1205,68 @@ void Hd2dToyboxRenderer::render_view_into(
                     b = ((stripe != 0) ? 0.14f : 0.18f);
                 }
 
-                // Crisp white pitch markings (touchline, halfway, penalty box).
-                const bool on_half = std::fabs(world_x - 0.50f) < 0.008f;
-                const bool on_box_h = std::fabs(ground_v - 0.16f) < 0.015f || std::fabs(ground_v - 0.92f) < 0.015f;
-                const bool on_mid_arc = std::fabs(std::hypot((world_x - 0.50f) * 1.15f, (ground_v - 0.54f)) - 0.16f) < 0.012f;
-                if (on_half || on_box_h || on_mid_arc) {
-                    r = 0.93f;
-                    g = 0.95f;
-                    b = 0.94f;
+                // Perimeter ad-boards along far touchline (ground_v in [0.00, 0.065]).
+                if (ground_v < 0.065f && world_x >= 0.04f && world_x <= 0.96f) {
+                    const float board_u = (world_x - 0.04f) / 0.92f;
+                    const float board_v = ground_v / 0.065f;
+                    const float scaled_panel = board_u * 8.0f;
+                    const int panel_idx = static_cast<int>(std::floor(scaled_panel)) & 3;
+                    const float panel_u = scaled_panel - std::floor(scaled_panel);
+                    if (board_v < 0.14f || board_v > 0.88f || panel_u < 0.05f || panel_u > 0.95f) {
+                        r = 0.12f;
+                        g = 0.14f;
+                        b = 0.20f;
+                    } else if (classic_flat) {
+                        const bool alt_panel = (panel_idx & 1) != 0;
+                        const bool emblem = board_v > 0.34f && board_v < 0.66f && panel_u > 0.22f && panel_u < 0.78f;
+                        r = emblem ? 0.92f : (alt_panel ? 0.72f : 0.14f);
+                        g = emblem ? 0.92f : (alt_panel ? 0.18f : 0.32f);
+                        b = emblem ? 0.95f : (alt_panel ? 0.22f : 0.74f);
+                    } else {
+                        const bool motif =
+                            (board_v > 0.32f && board_v < 0.68f && panel_u > 0.18f && panel_u < 0.82f) &&
+                            (((static_cast<int>(panel_u * 6.0f) + static_cast<int>(board_v * 3.0f)) & 1) == 0);
+                        const float led_boost = 1.0f + std::min(0.45f, spec.floodlight_intensity * 0.25f);
+                        if (panel_idx == 0) {
+                            r = (motif ? 0.94f : 0.10f) * led_boost;
+                            g = (motif ? 0.96f : 0.30f) * led_boost;
+                            b = (motif ? 0.98f : 0.78f) * led_boost;
+                        } else if (panel_idx == 1) {
+                            r = (motif ? 0.96f : 0.76f) * led_boost;
+                            g = (motif ? 0.80f : 0.14f) * led_boost;
+                            b = (motif ? 0.22f : 0.18f) * led_boost;
+                        } else if (panel_idx == 2) {
+                            r = (motif ? 0.94f : 0.10f) * led_boost;
+                            g = (motif ? 0.96f : 0.52f) * led_boost;
+                            b = (motif ? 0.90f : 0.28f) * led_boost;
+                        } else {
+                            r = (motif ? 0.24f : 0.12f) * led_boost;
+                            g = (motif ? 0.80f : 0.16f) * led_boost;
+                            b = (motif ? 0.96f : 0.34f) * led_boost;
+                        }
+                    }
+                    depth = 0.89f;
+                } else {
+                    // Crisp white pitch markings (touchlines, goal lines, halfway, center circle, penalty boxes).
+                    const bool in_pitch_x = world_x >= 0.105f && world_x <= 0.895f;
+                    const bool in_pitch_v = ground_v >= 0.080f && ground_v <= 0.905f;
+                    const bool on_half = in_pitch_v && std::fabs(world_x - 0.50f) < 0.007f;
+                    const bool on_touch = in_pitch_x && (std::fabs(ground_v - 0.085f) < 0.012f || std::fabs(ground_v - 0.900f) < 0.014f);
+                    const bool on_goal_line = in_pitch_v && (std::fabs(world_x - 0.110f) < 0.007f || std::fabs(world_x - 0.890f) < 0.007f);
+                    const bool in_box_v = ground_v >= 0.24f && ground_v <= 0.78f;
+                    const bool on_box_h = (world_x >= 0.110f && world_x <= 0.250f) || (world_x >= 0.750f && world_x <= 0.890f);
+                    const bool on_box_top_bot = on_box_h && (std::fabs(ground_v - 0.24f) < 0.011f || std::fabs(ground_v - 0.78f) < 0.011f);
+                    const bool on_box_edge = in_box_v && (std::fabs(world_x - 0.250f) < 0.006f || std::fabs(world_x - 0.750f) < 0.006f);
+                    const bool on_mid_arc = std::fabs(std::hypot((world_x - 0.50f) * 1.15f, (ground_v - 0.50f)) - 0.15f) < 0.011f;
+                    const bool on_pen_spot =
+                        (std::hypot((world_x - 0.195f) * 1.1f, ground_v - 0.51f) < 0.014f) ||
+                        (std::hypot((world_x - 0.805f) * 1.1f, ground_v - 0.51f) < 0.014f) ||
+                        (std::hypot((world_x - 0.50f) * 1.1f, ground_v - 0.50f) < 0.014f);
+                    if (on_half || on_touch || on_goal_line || on_box_top_bot || on_box_edge || on_mid_arc || on_pen_spot) {
+                        r = 0.93f;
+                        g = 0.95f;
+                        b = 0.94f;
+                    }
                 }
             }
 
@@ -967,6 +1296,14 @@ void Hd2dToyboxRenderer::render_view_into(
             target_rgba[p + 3u] = 255u;
         }
     }
+
+    // 1b. 2.5D Stadium goalposts + net mesh lines + animated corner flags.
+    draw_stadium_goal(proj, spec, target_rgba, depth_buf_, 0.110f, 0.058f);
+    draw_stadium_goal(proj, spec, target_rgba, depth_buf_, 0.890f, 0.942f);
+    draw_corner_flag(proj, spec, target_rgba, depth_buf_, 0.110f, 0.085f, anim_phase, 0, false);
+    draw_corner_flag(proj, spec, target_rgba, depth_buf_, 0.890f, 0.085f, anim_phase, 1, true);
+    draw_corner_flag(proj, spec, target_rgba, depth_buf_, 0.110f, 0.900f, anim_phase, 2, false);
+    draw_corner_flag(proj, spec, target_rgba, depth_buf_, 0.890f, 0.900f, anim_phase, 3, true);
 
     // Helper for drawing a grounded directional shadow & crisp upright pixel sprite.
     struct ActorPlacement {
@@ -1239,6 +1576,24 @@ void Hd2dToyboxRenderer::render_view_into(
         }
         if (lut != nullptr && lut->is_valid() && spec.lut_intensity > 0.001f) {
             lut->apply_rgba8_buffer(target_rgba.data(), px_count, spec.lut_intensity);
+        }
+
+        // 5. Optional crisp pixel-grid overlay (kept sharp post-DoF & post-grade).
+        if (spec.show_pixel_grid) {
+            for (std::size_t y = 0u; y < h; ++y) {
+                const bool grid_y = (y % 3u) == 0u;
+                for (std::size_t x = 0u; x < w; ++x) {
+                    const bool grid_x = (x % 3u) == 0u;
+                    if (!grid_x && !grid_y) {
+                        continue;
+                    }
+                    const float atten = (grid_x && grid_y) ? 0.80f : 0.88f;
+                    const std::size_t pi = (y * w + x) * 4u;
+                    target_rgba[pi + 0u] = clamp_u8(static_cast<int>(std::lround(static_cast<float>(target_rgba[pi + 0u]) * atten)));
+                    target_rgba[pi + 1u] = clamp_u8(static_cast<int>(std::lround(static_cast<float>(target_rgba[pi + 1u]) * atten)));
+                    target_rgba[pi + 2u] = clamp_u8(static_cast<int>(std::lround(static_cast<float>(target_rgba[pi + 2u]) * atten)));
+                }
+            }
         }
     }
 }

@@ -64,8 +64,8 @@ void print_usage() {
         << "captain-hd2d-toybox [--self-check | --print-default-json |\n"
         << "  --render-bmp OUT.bmp [--look A.json] [--look-b B.json] [--lut FILE.cube]\n"
         << "  [--compare slot_a|slot_b|classic_original|split_wipe] [--split-ratio 0.5]\n"
-        << "  [--trigger-burst dust|spark|rain] [--frame N] [--width 640] [--height 360]\n"
-        << "  [--sprite-rgba SLOT W H RAW_BIN]]\n";
+        << "  [--trigger-burst dust|spark|rain] [--pixel-grid] [--frame N]\n"
+        << "  [--width 640] [--height 360] [--sprite-rgba SLOT W H RAW_BIN]]\n";
 }
 
 } // namespace
@@ -78,6 +78,7 @@ int main(int argc, char** argv) {
         }
         bool self_check = false;
         bool print_default_json = false;
+        bool force_pixel_grid = false;
         std::string render_bmp_path;
         std::string look_a_path;
         std::string look_b_path;
@@ -126,6 +127,8 @@ int main(int argc, char** argv) {
                 width = static_cast<std::uint32_t>(std::strtoul(argv[i++], nullptr, 10));
             } else if (opt == "--height" && i < argc) {
                 height = static_cast<std::uint32_t>(std::strtoul(argv[i++], nullptr, 10));
+            } else if (opt == "--pixel-grid") {
+                force_pixel_grid = true;
             } else if (opt == "--trigger-burst" && i < argc) {
                 captain::Hd2dToyboxBurstKind b{};
                 if (!captain::parse_hd2d_toybox_burst_kind(argv[i++], b)) {
@@ -182,6 +185,10 @@ int main(int argc, char** argv) {
             }
         }
 
+        if (force_pixel_grid) {
+            look_a.show_pixel_grid = true;
+            look_b.show_pixel_grid = true;
+        }
         renderer->set_look_a(look_a);
         renderer->set_look_b(look_b);
         renderer->set_compare_mode(compare_mode);

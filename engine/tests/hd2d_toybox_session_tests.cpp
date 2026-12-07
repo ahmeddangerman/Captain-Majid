@@ -96,6 +96,19 @@ int main() {
     CHECK(parsed.weather_mood == Hd2dToyboxWeatherMood::golden_sunset);
     CHECK(std::fabs(parsed.sun_azimuth_deg - sunset.sun_azimuth_deg) < 0.01f);
 
+    Hd2dToyboxLookSpec parsed_legacy{};
+    const char* legacy_json = "{\"schema\":\"captain.hd2d.toybox_look.v1\",\"format_version\":1,\"look_name\":\"phase0_legacy\",\"show_cutin_overlay\":true}";
+    CHECK(parse_hd2d_toybox_look_json(legacy_json, parsed_legacy, &err));
+    CHECK(parsed_legacy.look_name == "phase0_legacy");
+    CHECK(parsed_legacy.show_cutin_overlay);
+    CHECK(!parsed_legacy.show_pixel_grid);
+
+    auto grid_look = sunset;
+    grid_look.show_pixel_grid = true;
+    Hd2dToyboxLookSpec parsed_grid{};
+    CHECK(parse_hd2d_toybox_look_json(serialize_hd2d_toybox_look_json(grid_look), parsed_grid, &err));
+    CHECK(parsed_grid.show_pixel_grid);
+
     Hd2dToyboxLookSpec sentinel = sunset;
     CHECK(!parse_hd2d_toybox_look_json("{\"unknown_field\":123}", sentinel, &err));
     CHECK(sentinel.look_name == sunset.look_name);
@@ -148,7 +161,16 @@ int main() {
     CHECK(renderer->render_sandbox_frame());
     CHECK(renderer->last_stats().custom_sprite_active);
 
-    // Zero-alloc steady loop check across particles + step + render.
+    // Pixel-grid overlay toggle deterministically updates frame hash.
+    auto with_grid = def;
+    with_grid.show_pixel_grid = true;
+    renderer->set_look_a(with_grid);
+    renderer->set_lut_a(nullptr);
+    renderer->set_compare_mode(Hd2dToyboxCompareMode::slot_a);
+    CHECK(renderer->render_sandbox_frame());
+    CHECK(renderer->last_stats().frame_hash_fnv1a != st_default.frame_hash_fnv1a);
+
+    // Zero-alloc steady loop check across particles + step + render (with pixel grid + stadium details).
     {
         ZeroAllocScope guard;
         renderer->trigger_particle_burst(Hd2dToyboxBurstKind::turf_dust, 1.0f);

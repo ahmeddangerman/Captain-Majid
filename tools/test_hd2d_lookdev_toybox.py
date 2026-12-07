@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 import zlib
 
 sys.dont_write_bytecode = True
@@ -55,6 +56,57 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
             self.assertEqual(loaded["schema"], toybox.LOOK_SCHEMA)
             self.assertEqual(loaded["weather_mood"], "night_floodlight")
             self.assertAlmostEqual(float(loaded["floodlight_intensity"]), 1.35, places=3)
+
+    def test_asc_cdl_and_cube_export_outside_git_guard(self) -> None:
+        look = toybox.make_default_look()
+        look.update(toybox.MOOD_STARTERS["golden_sunset"])
+        look["look_name"] = "sunset_cdl_test"
+
+        illegal_cdl = REPO_ROOT / "build" / "illegal_inside_repo.cdl"
+        illegal_cube = REPO_ROOT / "build" / "illegal_inside_repo.cube"
+        with self.assertRaisesRegex(ValueError, "inside Git repo"):
+            toybox.save_cdl_outside_repo(illegal_cdl, look, repo_root=REPO_ROOT)
+        with self.assertRaisesRegex(ValueError, "inside Git repo"):
+            toybox.save_cube_lut_outside_repo(illegal_cube, look, repo_root=REPO_ROOT)
+
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_cdl_") as tmp:
+            troot = Path(tmp)
+            cdl_path = troot / "resolve" / "sunset.cdl"
+            cube_path = troot / "resolve" / "sunset.cube"
+            saved_cdl = toybox.save_cdl_outside_repo(cdl_path, look, repo_root=REPO_ROOT)
+            saved_cube = toybox.save_cube_lut_outside_repo(cube_path, look, size=5, repo_root=REPO_ROOT)
+
+            root = ET.fromstring(saved_cdl.read_text(encoding="utf-8"))
+            self.assertIn("urn:ASC:CDL:v1.01", root.tag)
+            slope_el = root.find(".//{urn:ASC:CDL:v1.01}Slope")
+            sat_el = root.find(".//{urn:ASC:CDL:v1.01}Saturation")
+            self.assertIsNotNone(slope_el)
+            self.assertIsNotNone(sat_el)
+            self.assertEqual(len((slope_el.text or "").split()), 3)
+            self.assertAlmostEqual(float(sat_el.text or "0"), 1.14, places=3)
+
+            cube_lines = saved_cube.read_text(encoding="utf-8").splitlines()
+            self.assertIn("LUT_3D_SIZE 5", cube_lines)
+            self.assertEqual(len(cube_lines), 4 + 5 * 5 * 5)
+
+    def test_hot_reload_signature_helper(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_sig_") as tmp:
+            troot = Path(tmp)
+            spr_dir = troot / "sprites"
+            spr_dir.mkdir()
+            png_p = spr_dir / "striker.png"
+            _write_solid_rgba_png(png_p, 12, 16, (255, 0, 0, 255))
+            lut_p = troot / "grade.cube"
+            lut_p.write_text("TITLE \"A\"\nLUT_3D_SIZE 2\n", encoding="utf-8")
+
+            sig1 = toybox.compute_hot_reload_signature(str(spr_dir), [str(lut_p)])
+            _write_solid_rgba_png(png_p, 24, 32, (0, 255, 0, 255))
+            sig2 = toybox.compute_hot_reload_signature(str(spr_dir), [str(lut_p)])
+            self.assertNotEqual(sig1, sig2)
+
+            lut_p.write_text("TITLE \"B\"\nLUT_3D_SIZE 2\n0 0 0\n", encoding="utf-8")
+            sig3 = toybox.compute_hot_reload_signature(str(spr_dir), [str(lut_p)])
+            self.assertNotEqual(sig2, sig3)
 
     def test_scan_sprite_folder_overrides_and_fallback_render(self) -> None:
         with tempfile.TemporaryDirectory(prefix="captain_toybox_spr_") as tmp:
@@ -157,9 +209,23 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
             self.assertEqual(bmp_a.read_bytes()[:2], b"BM")
             self.assertEqual(bmp_split.read_bytes()[:2], b"BM")
 
+            grid_proc = subprocess.run(
+                [str(exe), "--pixel-grid", "--width", "240", "--height", "135"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=20,
+                check=True,
+            )
+            grid_stats = json.loads(grid_proc.stdout.strip())
+            self.assertTrue(grid_stats["ok"])
+
     def test_pyside6_toybox_ui_when_installed(self) -> None:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         try:
+            from PySide6.QtCore import QEvent, QPointF, Qt  # type: ignore[import-not-found]
+            from PySide6.QtGui import QMouseEvent  # type: ignore[import-not-found]
             from PySide6.QtWidgets import QApplication  # type: ignore[import-not-found]
         except Exception:
             self.skipTest("PySide6 not installed in active interpreter")
@@ -173,6 +239,75 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
             stats = win.refresh_preview()
             self.assertTrue(stats["ok"])
             self.assertGreater(len(win._spin_controls), 10)
+
+            # Zoom selector modes: 1x (640x360), 2x (1280x720), Fit
+            win.set_zoom_mode("1x")
+            self.assertEqual((win.preview_label.width(), win.preview_label.height()), (640, 360))
+            win.set_zoom_mode("2x")
+            self.assertEqual((win.preview_label.width(), win.preview_label.height()), (1280, 720))
+
+            # Interactive mouse-drag Split-Wipe curtain + double-click reset
+            win.compare_combo.setCurrentText("split_wipe")
+            img_rect = win.preview_label.image_rect()
+            drag_x = img_rect.left() + img_rect.width() * 0.25
+            drag_y = img_rect.top() + img_rect.height() * 0.50
+            press = QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                QPointF(drag_x, drag_y),
+                QPointF(drag_x, drag_y),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            move_x = img_rect.left() + img_rect.width() * 0.72
+            move = QMouseEvent(
+                QEvent.Type.MouseMove,
+                QPointF(move_x, drag_y),
+                QPointF(move_x, drag_y),
+                Qt.MouseButton.NoButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            rel = QMouseEvent(
+                QEvent.Type.MouseButtonRelease,
+                QPointF(move_x, drag_y),
+                QPointF(move_x, drag_y),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            win.preview_label.mousePressEvent(press)
+            win.preview_label.mouseMoveEvent(move)
+            win.preview_label.mouseReleaseEvent(rel)
+            self.assertAlmostEqual(win.split_ratio, 0.72, delta=0.03)
+            self.assertEqual(win.split_slider.value(), int(round(win.split_ratio * 100.0)))
+
+            dbl = QMouseEvent(
+                QEvent.Type.MouseButtonDblClick,
+                QPointF(move_x, drag_y),
+                QPointF(move_x, drag_y),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            win.preview_label.mouseDoubleClickEvent(dbl)
+            self.assertEqual(win.zoom_mode, "Fit")
+            self.assertAlmostEqual(win.split_ratio, 0.50, delta=0.01)
+
+            # Auto Hot-Reload watcher detects external PNG update safely
+            with tempfile.TemporaryDirectory(prefix="captain_toybox_watch_") as tmp:
+                spr_dir = Path(tmp) / "sprites"
+                spr_dir.mkdir()
+                png_p = spr_dir / "striker.png"
+                _write_solid_rgba_png(png_p, 12, 16, (255, 40, 40, 255))
+                win._active_look()["sprite_folder_override"] = str(spr_dir)
+                win.set_auto_hot_reload(True)
+                self.assertTrue(win.auto_reload_chk.isChecked())
+                self.assertEqual(win.hot_reload_count, 0)
+                _write_solid_rgba_png(png_p, 24, 32, (40, 255, 80, 255))
+                self.assertTrue(win.poll_hot_reload())
+                self.assertEqual(win.hot_reload_count, 1)
+                win.set_auto_hot_reload(False)
         finally:
             win.close()
             app.processEvents()

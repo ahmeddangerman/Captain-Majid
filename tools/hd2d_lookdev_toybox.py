@@ -158,6 +158,7 @@ def make_default_look() -> dict[str, Any]:
         "kick_spark_intensity": 0.65,
         "rain_density": 0.0,
         "show_cutin_overlay": False,
+        "show_pixel_grid": False,
     }
 
 
@@ -197,6 +198,159 @@ def load_look_json(path: Path) -> dict[str, Any]:
     merged = make_default_look()
     merged.update(raw)
     return merged
+
+
+def _xml_escape(text: str) -> str:
+    return (
+        text.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+    )
+
+
+def look_to_asc_cdl(look: dict[str, Any]) -> dict[str, Any]:
+    """Convert Toybox color-grade controls into an ASC-CDL dictionary."""
+    contrast = max(0.0, float(look.get("contrast", 1.0)))
+    saturation = max(0.0, float(look.get("saturation", 1.0)))
+    warmth = float(look.get("warmth", 0.0))
+    amb_r = max(0.0, float(look.get("ambient_r", 1.0)))
+    amb_g = max(0.0, float(look.get("ambient_g", 1.0)))
+    amb_b = max(0.0, float(look.get("ambient_b", 1.0)))
+
+    slope = [contrast * amb_r, contrast * amb_g, contrast * amb_b]
+    base_off = 0.5 * (1.0 - contrast)
+    offset = [
+        base_off + warmth * 0.08,
+        base_off + warmth * 0.02,
+        base_off - warmth * 0.08,
+    ]
+    power = [1.0, 1.0, 1.0]
+    look_id = str(look.get("look_name") or "sandbox_look").strip()[:64] or "sandbox_look"
+    return {
+        "id": look_id,
+        "slope": [round(v, 6) for v in slope],
+        "offset": [round(v, 6) for v in offset],
+        "power": power,
+        "saturation": round(saturation, 6),
+    }
+
+
+def format_asc_cdl_xml(cdl: dict[str, Any], *, description: str = "") -> str:
+    """Format an ASC-CDL dictionary as standard DaVinci Resolve .cdl XML (v1.01)."""
+    cid = _xml_escape(str(cdl.get("id", "sandbox_look")))
+    slope = " ".join(f"{float(v):.6f}" for v in cdl.get("slope", (1.0, 1.0, 1.0)))
+    offset = " ".join(f"{float(v):.6f}" for v in cdl.get("offset", (0.0, 0.0, 0.0)))
+    power = " ".join(f"{float(v):.6f}" for v in cdl.get("power", (1.0, 1.0, 1.0)))
+    sat = f"{float(cdl.get('saturation', 1.0)):.6f}"
+    desc_line = f"            <Description>{_xml_escape(description)}</Description>\n" if description else ""
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<ColorDecisionList xmlns="urn:ASC:CDL:v1.01">\n'
+        "    <ColorDecision>\n"
+        f'        <ColorCorrection id="{cid}">\n'
+        f"{desc_line}"
+        "            <SOPNode>\n"
+        f"                <Slope>{slope}</Slope>\n"
+        f"                <Offset>{offset}</Offset>\n"
+        f"                <Power>{power}</Power>\n"
+        "            </SOPNode>\n"
+        "            <SatNode>\n"
+        f"                <Saturation>{sat}</Saturation>\n"
+        "            </SatNode>\n"
+        "        </ColorCorrection>\n"
+        "    </ColorDecision>\n"
+        "</ColorDecisionList>\n"
+    )
+
+
+def save_cdl_outside_repo(path: Path, look: dict[str, Any], *, repo_root: Path = REPO_ROOT) -> Path:
+    """Export DaVinci Resolve ASC-CDL (.cdl XML) strictly outside the Git repository."""
+    target = check_safe_sandbox_output_path(path, repo_root=repo_root)
+    cdl = look_to_asc_cdl(look)
+    xml_text = format_asc_cdl_xml(cdl, description=f"Captain Tsubasa II HD-2D Toybox ({cdl['id']})")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    tmp.write_text(xml_text, encoding="utf-8", newline="\n")
+    os.replace(tmp, target)
+    return target
+
+
+def format_cube_lut_text(look: dict[str, Any], *, size: int = 17) -> str:
+    """Bake Toybox ambient/contrast/saturation/warmth into a DaVinci Resolve 3D .cube LUT."""
+    sz = max(2, min(33, int(size)))
+    title = str(look.get("look_name") or "sandbox_look").replace('"', "'")
+    contrast = float(look.get("contrast", 1.0))
+    saturation = float(look.get("saturation", 1.0))
+    warmth = float(look.get("warmth", 0.0))
+    amb_r = float(look.get("ambient_r", 1.0))
+    amb_g = float(look.get("ambient_g", 1.0))
+    amb_b = float(look.get("ambient_b", 1.0))
+
+    lines = [
+        f'TITLE "{title}"',
+        f"LUT_3D_SIZE {sz}",
+        "DOMAIN_MIN 0.0 0.0 0.0",
+        "DOMAIN_MAX 1.0 1.0 1.0",
+    ]
+    denom = float(sz - 1)
+    for bi in range(sz):
+        b0 = bi / denom
+        for gi in range(sz):
+            g0 = gi / denom
+            for ri in range(sz):
+                r0 = ri / denom
+                r = (r0 * amb_r - 0.5) * contrast + 0.5
+                g = (g0 * amb_g - 0.5) * contrast + 0.5
+                b = (b0 * amb_b - 0.5) * contrast + 0.5
+                lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                r = min(1.0, max(0.0, lum + (r - lum) * saturation + warmth * 0.08))
+                g = min(1.0, max(0.0, lum + (g - lum) * saturation + warmth * 0.02))
+                b = min(1.0, max(0.0, lum + (b - lum) * saturation - warmth * 0.08))
+                lines.append(f"{r:.6f} {g:.6f} {b:.6f}")
+    return "\n".join(lines) + "\n"
+
+
+def save_cube_lut_outside_repo(
+    path: Path, look: dict[str, Any], *, size: int = 17, repo_root: Path = REPO_ROOT
+) -> Path:
+    """Export a DaVinci Resolve 3D .cube LUT strictly outside the Git repository."""
+    target = check_safe_sandbox_output_path(path, repo_root=repo_root)
+    cube_text = format_cube_lut_text(look, size=size)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    tmp.write_text(cube_text, encoding="utf-8", newline="\n")
+    os.replace(tmp, target)
+    return target
+
+
+def compute_hot_reload_signature(sprite_folder: str, lut_paths: Sequence[str] = ()) -> tuple[Any, ...]:
+    """Return a deterministic mtime/size snapshot for active PNG sprite folder and .cube LUT files."""
+    sprite_entries: list[tuple[str, int, int]] = []
+    if sprite_folder:
+        sdir = Path(sprite_folder)
+        try:
+            if sdir.is_dir():
+                for item in sorted(sdir.iterdir(), key=lambda p: p.name.lower()):
+                    if item.is_file() and item.suffix.lower() == ".png":
+                        st = item.stat()
+                        sprite_entries.append((item.name, int(st.st_mtime_ns), int(st.st_size)))
+        except OSError:
+            pass
+
+    lut_entries: list[tuple[str, int, int]] = []
+    for lp in lut_paths:
+        if not lp:
+            continue
+        p = Path(lp)
+        try:
+            if p.is_file():
+                st = p.stat()
+                lut_entries.append((str(p), int(st.st_mtime_ns), int(st.st_size)))
+        except OSError:
+            pass
+
+    return (tuple(sprite_entries), tuple(lut_entries))
 
 
 def find_toybox_binary(build_dir: Path | None = None) -> Path | None:
@@ -452,8 +606,8 @@ def push_look_to_live_host_rpc(look: dict[str, Any], *, port: int = 47820) -> di
 
 def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = None) -> Any:
     """Create and show the interactive PySide6 HD-2D Look-Dev Toybox window."""
-    from PySide6.QtCore import Qt, QTimer  # type: ignore[import-not-found]
-    from PySide6.QtGui import QPixmap  # type: ignore[import-not-found]
+    from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QTimer  # type: ignore[import-not-found]
+    from PySide6.QtGui import QColor, QPainter, QPen, QPixmap  # type: ignore[import-not-found]
     from PySide6.QtWidgets import (  # type: ignore[import-not-found]
         QCheckBox,
         QComboBox,
@@ -471,28 +625,128 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
         QWidget,
     )
 
+    class ToyboxPreviewLabel(QLabel):
+        """Interactive preview viewport supporting Split-Wipe drag, hairline overlay, and double-click reset."""
+
+        def __init__(self, owner: "Hd2dLookDevToyboxWindow", parent: QWidget | None = None) -> None:
+            super().__init__("Rendering sandbox...", parent)
+            self._owner = owner
+            self._dragging_split = False
+            self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.setMinimumSize(640, 360)
+            self.setStyleSheet("background-color: #12151c; border: 1px solid #2b3344;")
+            self.setMouseTracking(True)
+
+        def image_rect(self) -> QRectF:
+            pm = self.pixmap()
+            if pm is None or pm.isNull():
+                return QRectF(0.0, 0.0, float(max(1, self.width())), float(max(1, self.height())))
+            pw = float(pm.width())
+            ph = float(pm.height())
+            x = max(0.0, (float(self.width()) - pw) * 0.5)
+            y = max(0.0, (float(self.height()) - ph) * 0.5)
+            return QRectF(x, y, max(1.0, pw), max(1.0, ph))
+
+        def _ratio_from_pos_x(self, pos_x: float) -> float:
+            rect = self.image_rect()
+            ratio = (pos_x - rect.left()) / max(1.0, rect.width())
+            return max(0.0, min(1.0, ratio))
+
+        def mousePressEvent(self, event: Any) -> None:  # noqa: N802
+            if event.button() == Qt.MouseButton.LeftButton and self._owner.compare_mode == "split_wipe":
+                self._dragging_split = True
+                self._owner.set_split_ratio(self._ratio_from_pos_x(float(event.position().x())), refresh=True)
+                event.accept()
+                return
+            super().mousePressEvent(event)
+
+        def mouseMoveEvent(self, event: Any) -> None:  # noqa: N802
+            if self._owner.compare_mode == "split_wipe":
+                self.setCursor(Qt.CursorShape.SplitHCursor)
+                if self._dragging_split and (event.buttons() & Qt.MouseButton.LeftButton):
+                    self._owner.set_split_ratio(self._ratio_from_pos_x(float(event.position().x())), refresh=True)
+                    event.accept()
+                    return
+            else:
+                self.setCursor(Qt.CursorShape.ArrowCursor)
+            super().mouseMoveEvent(event)
+
+        def mouseReleaseEvent(self, event: Any) -> None:  # noqa: N802
+            if event.button() == Qt.MouseButton.LeftButton and self._dragging_split:
+                self._dragging_split = False
+                self._owner.set_split_ratio(self._ratio_from_pos_x(float(event.position().x())), refresh=True)
+                event.accept()
+                return
+            super().mouseReleaseEvent(event)
+
+        def mouseDoubleClickEvent(self, event: Any) -> None:  # noqa: N802
+            if event.button() == Qt.MouseButton.LeftButton:
+                self._dragging_split = False
+                self._owner.reset_viewport()
+                event.accept()
+                return
+            super().mouseDoubleClickEvent(event)
+
+        def paintEvent(self, event: Any) -> None:  # noqa: N802
+            super().paintEvent(event)
+            if self._owner.compare_mode != "split_wipe":
+                return
+            pm = self.pixmap()
+            if pm is None or pm.isNull():
+                return
+            rect = self.image_rect()
+            split_x = rect.left() + self._owner.split_ratio * rect.width()
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setPen(QPen(QColor(12, 16, 24, 210), 3.0))
+            painter.drawLine(int(round(split_x)), int(round(rect.top())), int(round(split_x)), int(round(rect.bottom())))
+            painter.setPen(QPen(QColor(120, 230, 255, 245), 1.5))
+            painter.drawLine(int(round(split_x)), int(round(rect.top())), int(round(split_x)), int(round(rect.bottom())))
+
+            mid_y = rect.top() + rect.height() * 0.5
+            handle = QRectF(split_x - 10.0, mid_y - 16.0, 20.0, 32.0)
+            painter.setBrush(QColor(18, 24, 36, 220))
+            painter.setPen(QPen(QColor(120, 230, 255, 240), 1.5))
+            painter.drawRoundedRect(handle, 5.0, 5.0)
+            painter.setPen(QPen(QColor(240, 248, 255, 230), 1.2))
+            for dx in (-3, 0, 3):
+                painter.drawLine(int(round(split_x + dx)), int(round(mid_y - 8)), int(round(split_x + dx)), int(round(mid_y + 8)))
+
+            if rect.width() >= 220.0:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(14, 18, 26, 175))
+                painter.drawRoundedRect(QRectF(rect.left() + 8.0, rect.top() + 8.0, 74.0, 20.0), 4.0, 4.0)
+                painter.drawRoundedRect(QRectF(rect.right() - 78.0, rect.top() + 8.0, 70.0, 20.0), 4.0, 4.0)
+                painter.setPen(QColor(235, 242, 255, 235))
+                painter.drawText(QRectF(rect.left() + 8.0, rect.top() + 8.0, 74.0, 20.0), Qt.AlignmentFlag.AlignCenter, "CLASSIC")
+                painter.drawText(QRectF(rect.right() - 78.0, rect.top() + 8.0, 70.0, 20.0), Qt.AlignmentFlag.AlignCenter, "HD-2D")
+            painter.end()
+
     class Hd2dLookDevToyboxWindow(QMainWindow):
         def __init__(self, bdir: Path | None = None, parent: QWidget | None = None) -> None:
             super().__init__(parent)
-            self.setWindowTitle("Captain Tsubasa II — HD-2D Look-Dev Toybox (Phase 0)")
-            self.resize(1280, 760)
+            self.setWindowTitle("Captain Tsubasa II — HD-2D Look-Dev Toybox (Phase 0.5)")
+            self.resize(1320, 780)
             self.toybox_exe = find_toybox_binary(bdir)
             self.look_a = make_default_look()
             self.look_b = make_default_look()
             self.look_b.update(MOOD_STARTERS["golden_sunset"])
             self.compare_mode = "split_wipe"
             self.split_ratio = 0.50
+            self.zoom_mode = "Fit"
             self.frame_num = 1
             self.pending_bursts: list[str] = []
+            self.hot_reload_count = 0
             self._tmp_dir = tempfile.TemporaryDirectory(prefix="captain_toybox_ui_")
             self._preview_bmp = Path(self._tmp_dir.name) / "preview.bmp"
+            self._last_pixmap: QPixmap | None = None
             self._updating_controls = False
 
             central = QWidget(self)
             self.setCentralWidget(central)
             root_layout = QHBoxLayout(central)
 
-            # Left: Live Viewport + Comparison Bar
+            # Left: Live Viewport + Comparison / Zoom Bar
             left_col = QVBoxLayout()
             compare_bar = QHBoxLayout()
             self.compare_combo = QComboBox()
@@ -504,6 +758,10 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             self.split_slider.setValue(50)
             self.split_slider.valueChanged.connect(self._on_split_changed)
 
+            self.zoom_combo = QComboBox()
+            self.zoom_combo.addItems(["Fit", "1x", "2x"])
+            self.zoom_combo.currentTextChanged.connect(self.set_zoom_mode)
+
             self.copy_a_to_b_btn = QPushButton("Copy A -> B")
             self.copy_a_to_b_btn.clicked.connect(self.copy_a_to_b)
             self.play_anim_chk = QCheckBox("Animate")
@@ -513,18 +771,24 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             compare_bar.addWidget(self.compare_combo)
             compare_bar.addWidget(QLabel("Split Wipe:"))
             compare_bar.addWidget(self.split_slider, 1)
+            compare_bar.addWidget(QLabel("Zoom:"))
+            compare_bar.addWidget(self.zoom_combo)
             compare_bar.addWidget(self.copy_a_to_b_btn)
             compare_bar.addWidget(self.play_anim_chk)
             left_col.addLayout(compare_bar)
 
-            self.preview_label = QLabel("Rendering sandbox...")
-            self.preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.preview_label.setMinimumSize(640, 360)
-            self.preview_label.setStyleSheet("background-color: #12151c; border: 1px solid #2b3344;")
-            left_col.addWidget(self.preview_label, 1)
+            self.preview_label = ToyboxPreviewLabel(self)
+            self.preview_scroll = QScrollArea()
+            self.preview_scroll.setWidgetResizable(False)
+            self.preview_scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.preview_scroll.setStyleSheet("background-color: #12151c; border: 1px solid #2b3344;")
+            self.preview_scroll.setMinimumSize(640, 360)
+            self.preview_scroll.setWidget(self.preview_label)
+            self.preview_scroll.viewport().installEventFilter(self)
+            left_col.addWidget(self.preview_scroll, 1)
 
             self.status_label = QLabel(
-                f"Backend: {self.toybox_exe.name if self.toybox_exe else 'Python fallback'} | Look A editing active"
+                f"Backend: {self.toybox_exe.name if self.toybox_exe else 'Python fallback'} | Drag preview to wipe, double-click to reset"
             )
             left_col.addWidget(self.status_label)
             root_layout.addLayout(left_col, 3)
@@ -611,10 +875,16 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             self.tier_combo.addItems(["classic_1x", "detailed_2x", "hybrid"])
             self.tier_combo.currentTextChanged.connect(lambda val: self._set_field("texture_tier", val))
             sp_form.addRow("Texture Tier", self.tier_combo)
+            sprite_row = QHBoxLayout()
             self.hot_reload_btn = QPushButton("Hot-Reload Sprite Folder...")
             self.hot_reload_btn.clicked.connect(self._on_browse_sprites)
-            sp_form.addRow(self.hot_reload_btn)
+            self.auto_reload_chk = QCheckBox("Auto Hot-Reload")
+            self.auto_reload_chk.toggled.connect(self._on_auto_reload_toggled)
+            sprite_row.addWidget(self.hot_reload_btn)
+            sprite_row.addWidget(self.auto_reload_chk)
+            sp_form.addRow(sprite_row)
             add_chk(sp_form, "show_cutin_overlay", "Show Duel Cut-In Overlay")
+            add_chk(sp_form, "show_pixel_grid", "Pixel-Grid Overlay")
             add_spin(sp_form, "rain_density", "Rain Density", 0.0, 1.0, 0.05)
             burst_row = QHBoxLayout()
             self.dust_btn = QPushButton("Kick Turf Dust")
@@ -637,6 +907,15 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             io_row.addWidget(self.load_btn)
             io_row.addWidget(self.push_rpc_btn)
             deck_layout.addLayout(io_row)
+
+            export_row = QHBoxLayout()
+            self.export_cdl_btn = QPushButton("Export .cdl XML...")
+            self.export_cdl_btn.clicked.connect(self._on_export_cdl)
+            self.export_cube_btn = QPushButton("Export .cube LUT...")
+            self.export_cube_btn.clicked.connect(self._on_export_cube)
+            export_row.addWidget(self.export_cdl_btn)
+            export_row.addWidget(self.export_cube_btn)
+            deck_layout.addLayout(export_row)
             deck_layout.addStretch(1)
 
             scroll.setWidget(deck_widget)
@@ -646,10 +925,50 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             self._anim_timer.setInterval(80)
             self._anim_timer.timeout.connect(self._on_anim_tick)
 
+            self._watch_timer = QTimer(self)
+            self._watch_timer.setInterval(400)
+            self._watch_timer.timeout.connect(self.poll_hot_reload)
+            self._watch_signature = self._current_watch_signature()
+
             self.refresh_preview()
 
         def _active_look(self) -> dict[str, Any]:
             return self.look_b if self.compare_mode == "slot_b" else self.look_a
+
+        def _current_watch_signature(self) -> tuple[Any, ...]:
+            active = self._active_look()
+            return compute_hot_reload_signature(
+                str(active.get("sprite_folder_override") or ""),
+                [
+                    str(self.look_a.get("lut_cube_path") or ""),
+                    str(self.look_b.get("lut_cube_path") or ""),
+                ],
+            )
+
+        def _reset_watch_baseline(self) -> None:
+            self._watch_signature = self._current_watch_signature()
+
+        def set_auto_hot_reload(self, enabled: bool) -> None:
+            self.auto_reload_chk.setChecked(bool(enabled))
+
+        def _on_auto_reload_toggled(self, enabled: bool) -> None:
+            self._reset_watch_baseline()
+            if enabled:
+                self._watch_timer.start()
+                self.status_label.setText("Auto Hot-Reload active (watching Sprite PNGs & .cube LUT)")
+            else:
+                self._watch_timer.stop()
+                self.status_label.setText("Auto Hot-Reload paused")
+
+        def poll_hot_reload(self) -> bool:
+            sig = self._current_watch_signature()
+            if sig == self._watch_signature:
+                return False
+            self._watch_signature = sig
+            self.hot_reload_count += 1
+            self.refresh_preview()
+            self.status_label.setText(f"Auto hot-reloaded external assets (#{self.hot_reload_count})")
+            return True
 
         def _set_field(self, key: str, value: Any) -> None:
             if self._updating_controls:
@@ -681,18 +1000,47 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
 
         def copy_a_to_b(self) -> None:
             self.look_b = dict(self.look_a)
+            self._reset_watch_baseline()
             self.status_label.setText("Copied Look A -> Look B")
             self.refresh_preview()
 
         def _on_compare_changed(self, mode: str) -> None:
             self.compare_mode = mode
             self._sync_controls_from_look()
+            self._reset_watch_baseline()
             self.refresh_preview()
+
+        def set_split_ratio(self, ratio: float, *, refresh: bool = True) -> None:
+            clamped = max(0.0, min(1.0, float(ratio)))
+            self.split_ratio = clamped
+            slider_val = int(round(clamped * 100.0))
+            self.split_slider.blockSignals(True)
+            self.split_slider.setValue(slider_val)
+            self.split_slider.blockSignals(False)
+            self.preview_label.update()
+            if refresh and self.compare_mode == "split_wipe":
+                self.refresh_preview()
 
         def _on_split_changed(self, val: int) -> None:
             self.split_ratio = float(val) / 100.0
+            self.preview_label.update()
             if self.compare_mode == "split_wipe":
                 self.refresh_preview()
+
+        def set_zoom_mode(self, mode: str) -> None:
+            if mode not in ("Fit", "1x", "2x"):
+                return
+            self.zoom_mode = mode
+            if self.zoom_combo.currentText() != mode:
+                self.zoom_combo.blockSignals(True)
+                self.zoom_combo.setCurrentText(mode)
+                self.zoom_combo.blockSignals(False)
+            self._apply_preview_pixmap()
+
+        def reset_viewport(self) -> None:
+            self.set_zoom_mode("Fit")
+            self.set_split_ratio(0.50, refresh=True)
+            self.status_label.setText("Reset preview zoom (Fit) and Split Wipe (50%)")
 
         def _on_animate_toggled(self, enabled: bool) -> None:
             if enabled:
@@ -711,6 +1059,7 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
 
         def clear_lut(self) -> None:
             self._active_look()["lut_cube_path"] = ""
+            self._reset_watch_baseline()
             self.status_label.setText("Cleared Resolve .cube LUT")
             self.refresh_preview()
 
@@ -720,6 +1069,7 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             )
             if chosen:
                 self._active_look()["lut_cube_path"] = chosen
+                self._reset_watch_baseline()
                 self.status_label.setText(f"Loaded LUT: {Path(chosen).name}")
                 self.refresh_preview()
 
@@ -727,6 +1077,7 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             chosen = QFileDialog.getExistingDirectory(self, "Choose Sprite PNG Folder (striker.png / defender.png / ball.png)")
             if chosen:
                 self._active_look()["sprite_folder_override"] = chosen
+                self._reset_watch_baseline()
                 self.status_label.setText(f"Hot-reloaded sprites: {chosen}")
                 self.refresh_preview()
 
@@ -757,10 +1108,41 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
                     else:
                         self.look_a = loaded
                     self._sync_controls_from_look()
+                    self._reset_watch_baseline()
                     self.status_label.setText(f"Loaded look preset: {Path(chosen).name}")
                     self.refresh_preview()
                 except Exception as exc:
                     self.status_label.setText(f"Load failed: {exc}")
+
+        def _on_export_cdl(self) -> None:
+            DEFAULT_SANDBOX_PACK_DIR.mkdir(parents=True, exist_ok=True)
+            chosen, _ = QFileDialog.getSaveFileName(
+                self,
+                "Export DaVinci Resolve ASC-CDL (OUTSIDE Git repo)",
+                str(DEFAULT_SANDBOX_PACK_DIR / "my_look.cdl"),
+                "ASC CDL XML (*.cdl)",
+            )
+            if chosen:
+                try:
+                    out_p = save_cdl_outside_repo(Path(chosen), self._active_look())
+                    self.status_label.setText(f"Exported Resolve ASC-CDL: {out_p}")
+                except Exception as exc:
+                    self.status_label.setText(f"CDL export rejected: {exc}")
+
+        def _on_export_cube(self) -> None:
+            DEFAULT_SANDBOX_PACK_DIR.mkdir(parents=True, exist_ok=True)
+            chosen, _ = QFileDialog.getSaveFileName(
+                self,
+                "Export DaVinci Resolve 3D .cube LUT (OUTSIDE Git repo)",
+                str(DEFAULT_SANDBOX_PACK_DIR / "my_look.cube"),
+                "3D LUT (*.cube)",
+            )
+            if chosen:
+                try:
+                    out_p = save_cube_lut_outside_repo(Path(chosen), self._active_look())
+                    self.status_label.setText(f"Exported Resolve .cube LUT: {out_p}")
+                except Exception as exc:
+                    self.status_label.setText(f"LUT export rejected: {exc}")
 
         def _on_push_rpc(self) -> None:
             res = push_look_to_live_host_rpc(self._active_look())
@@ -768,6 +1150,35 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
                 self.status_label.setText("Applied compatible Look fields to live host (127.0.0.1:47820)")
             else:
                 self.status_label.setText(f"Live host not updated: {res.get('error')}")
+
+        def eventFilter(self, watched: Any, event: Any) -> bool:  # noqa: N802
+            if watched is self.preview_scroll.viewport() and event.type() == QEvent.Type.Resize:
+                if self.zoom_mode == "Fit":
+                    self._apply_preview_pixmap()
+            return super().eventFilter(watched, event)
+
+        def _apply_preview_pixmap(self) -> None:
+            pm = self._last_pixmap
+            if pm is None or pm.isNull():
+                return
+            if self.zoom_mode == "1x":
+                target = pm.size()
+                self.preview_label.resize(target)
+                self.preview_label.setPixmap(pm)
+            elif self.zoom_mode == "2x":
+                target = QSize(pm.width() * 2, pm.height() * 2)
+                self.preview_label.resize(target)
+                self.preview_label.setPixmap(
+                    pm.scaled(target, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation)
+                )
+            else:
+                vp_size = self.preview_scroll.viewport().size()
+                target = QSize(max(640, vp_size.width()), max(360, vp_size.height()))
+                self.preview_label.resize(target)
+                self.preview_label.setPixmap(
+                    pm.scaled(target, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation)
+                )
+            self.preview_label.update()
 
         def refresh_preview(self) -> dict[str, Any]:
             bursts = list(self.pending_bursts)
@@ -789,17 +1200,13 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             )
             pm = QPixmap(str(self._preview_bmp))
             if not pm.isNull():
-                self.preview_label.setPixmap(
-                    pm.scaled(
-                        self.preview_label.size(),
-                        Qt.AspectRatioMode.KeepAspectRatio,
-                        Qt.TransformationMode.FastTransformation,
-                    )
-                )
+                self._last_pixmap = pm
+                self._apply_preview_pixmap()
             return stats
 
         def closeEvent(self, event: Any) -> None:  # noqa: N802
             self._anim_timer.stop()
+            self._watch_timer.stop()
             self._tmp_dir.cleanup()
             super().closeEvent(event)
 
