@@ -12,8 +12,13 @@ of Captain Tsubasa II, not a complete playable PC port.
   and potentially additional participants are central long-term goals.
 - Continue routine authorized engineering without repeated approval requests.
   Verify meaningful changes and keep an honest dated work log.
-- After each update report overall progress, next steps and suggested model.
-  Overall percentage is unmeasured; the old7% estimate was unsupported and retired.
+- After each update report what changed and concrete next steps (never invent a
+  completion percentage, do not repeat "unmeasured / old 7%" disclaimers, and do
+  not include a "suggested model" line).
+- Build data-driven engine foundations, hooks, schemas, and authoring tools — let the
+  owner direct and design creative content requiring human input (achievements,
+  tutorials, story/dialogue, art, and custom game design). Keep any built-in sample
+  content strictly minimal and replaceable via external data/JSON packs.
 - Explain findings plainly. Prefer a complete playable match milestone over
   interpreting component counts as percentage progress.
 
