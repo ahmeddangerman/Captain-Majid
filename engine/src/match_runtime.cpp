@@ -7122,7 +7122,7 @@ static void step_match_selected_into(const MatchRuntimeState& input,const MatchI
  if(input.session.phase==FieldSessionPhase::field_restart_pending) {
   step_field_restart_pending_into(input,event,result);return;
  }
- if(input.session.boundary_restart) {
+ if(input.session.boundary_restart && !(content.area_shot_observation && !content.boundary_restart_observation && supports_area_shot_pipeline(input.session))) {
   step_active_boundary_restart_into(input,event,content,result);return;
  }
  step_match_selected_tail_into(input,event,content,result);
