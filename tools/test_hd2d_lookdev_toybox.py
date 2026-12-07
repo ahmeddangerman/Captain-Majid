@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 import xml.etree.ElementTree as ET
 import zlib
 
@@ -1543,6 +1544,225 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
             win.undo_look()
             win.undo_look()
             self.assertAlmostEqual(float(win.look_a["focal_distance"]), base_focal, places=4)
+        finally:
+            win.close()
+            app.processEvents()
+
+    def test_phase14_export_resolutions_still_export_and_guards(self) -> None:
+        self.assertEqual(
+            list(toybox.EXPORT_RESOLUTIONS.keys()),
+            ["640x360", "1280x720 (HD)", "1920x1080 (Full HD)"],
+        )
+        self.assertEqual(toybox.resolve_export_resolution("640x360"), (640, 360))
+        self.assertEqual(toybox.resolve_export_resolution("1280x720 (HD)"), (1280, 720))
+        self.assertEqual(toybox.resolve_export_resolution("1920x1080 (Full HD)"), (1920, 1080))
+        self.assertEqual(toybox.resolve_export_resolution("1920x1080"), (1920, 1080))
+        with self.assertRaises(ValueError):
+            toybox.resolve_export_resolution("invalid_res")
+
+        look = toybox.make_default_look()
+        illegal_still = REPO_ROOT / "build" / "illegal_inside_repo_still.bmp"
+        with self.assertRaisesRegex(ValueError, "inside Git repo"):
+            toybox.export_rendered_still_outside_repo(illegal_still, look, repo_root=REPO_ROOT)
+
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_still_p14_") as tmp:
+            troot = Path(tmp)
+            with self.assertRaisesRegex(ValueError, "Unsupported still export format"):
+                toybox.export_rendered_still_outside_repo(troot / "bad.jpg", look, repo_root=REPO_ROOT)
+
+            # Simulate an environment with neither PySide6.QtGui nor Pillow:
+            # BMP export MUST succeed with zero dependencies, while PNG must fail cleanly.
+            with mock.patch.dict(
+                sys.modules,
+                {"PySide6": None, "PySide6.QtGui": None, "PIL": None, "PIL.Image": None},
+            ):
+                bmp_1080 = troot / "still_1080_nodeps.bmp"
+                res_bmp = toybox.export_rendered_still_outside_repo(
+                    bmp_1080,
+                    look,
+                    toybox_exe=None,
+                    width=1920,
+                    height=1080,
+                    repo_root=REPO_ROOT,
+                )
+                self.assertTrue(res_bmp["ok"])
+                self.assertEqual(res_bmp["format"], "bmp")
+                self.assertEqual((res_bmp["width"], res_bmp["height"]), (1920, 1080))
+                self.assertGreaterEqual(float(res_bmp["render_ms"]), 0.0)
+                raw_bmp = bmp_1080.read_bytes()
+                self.assertEqual(raw_bmp[:2], b"BM")
+                bw, bh = struct.unpack("<ii", raw_bmp[18:26])
+                self.assertEqual((bw, abs(bh)), (1920, 1080))
+
+                png_blocked = troot / "still_no_encoder.png"
+                with self.assertRaisesRegex(RuntimeError, "PySide6.QtGui.QImage or Pillow"):
+                    toybox.export_rendered_still_outside_repo(
+                        png_blocked,
+                        look,
+                        toybox_exe=None,
+                        width=1280,
+                        height=720,
+                        repo_root=REPO_ROOT,
+                    )
+                self.assertFalse(png_blocked.exists())
+
+            # Active interpreter has either PySide6 (rebirth-editor-python) or Pillow (.venv):
+            if toybox._has_png_encoder():
+                png_720 = troot / "still_720.png"
+                res_png = toybox.export_rendered_still_outside_repo(
+                    png_720,
+                    look,
+                    toybox_exe=toybox.find_toybox_binary(),
+                    width=1280,
+                    height=720,
+                    repo_root=REPO_ROOT,
+                )
+                self.assertTrue(res_png["ok"])
+                self.assertEqual(res_png["format"], "png")
+                self.assertEqual((res_png["width"], res_png["height"]), (1280, 720))
+                raw_png = png_720.read_bytes()
+                self.assertEqual(raw_png[:8], b"\x89PNG\r\n\x1a\n")
+                pw, ph = struct.unpack(">II", raw_png[16:24])
+                self.assertEqual((pw, ph), (1280, 720))
+
+    def test_phase14_render_ms_and_benchmark_toybox_backends(self) -> None:
+        look_a = toybox.make_default_look()
+        look_b = toybox.make_default_look()
+        look_b.update(toybox.MOOD_STARTERS["night_floodlight"])
+
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_ms_fb_") as tmp:
+            fb_bmp = Path(tmp) / "fb.bmp"
+            st_fb = toybox.render_toybox_bmp(
+                None,
+                look_a,
+                look_b,
+                width=320,
+                height=180,
+                out_bmp=fb_bmp,
+            )
+            self.assertTrue(st_fb["ok"])
+            self.assertIn("render_ms", st_fb)
+            self.assertIsInstance(st_fb["render_ms"], float)
+            self.assertGreaterEqual(st_fb["render_ms"], 0.0)
+
+        bench_fb = toybox.benchmark_toybox_backends(
+            None,
+            look_a,
+            look_b,
+            width=640,
+            height=360,
+            iterations=2,
+        )
+        self.assertTrue(bench_fb["ok"])
+        self.assertTrue(bench_fb["cpu_available"])
+        self.assertEqual(len(bench_fb["cpu_times_ms"]), 2)
+        self.assertGreaterEqual(float(bench_fb["cpu_avg_ms"]), 0.0)
+        self.assertFalse(bench_fb["gl33_available"])
+        self.assertIsNone(bench_fb["gl33_avg_ms"])
+        self.assertIsNone(bench_fb["speedup"])
+        self.assertIn("CPU", bench_fb["summary"])
+
+        exe = toybox.find_toybox_binary()
+        if exe is None:
+            return
+
+        bench_native = toybox.benchmark_toybox_backends(
+            exe,
+            look_a,
+            look_b,
+            compare_mode="split_wipe",
+            width=1280,
+            height=720,
+            iterations=2,
+        )
+        self.assertTrue(bench_native["ok"])
+        self.assertTrue(bench_native["cpu_available"])
+        self.assertTrue(bench_native["cpu_deterministic"])
+        self.assertGreater(float(bench_native["cpu_avg_ms"]), 0.0)
+        if bench_native["gl33_available"]:
+            self.assertTrue(bench_native["gl33_deterministic"])
+            self.assertGreater(float(bench_native["gl33_avg_ms"]), 0.0)
+            self.assertGreater(float(bench_native["speedup"]), 0.0)
+            self.assertIn("GL33", bench_native["summary"])
+            self.assertIn("CPU", bench_native["summary"])
+
+    def test_pyside6_phase14_export_resolution_still_and_bench_hud_ui(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PySide6.QtWidgets import QApplication  # type: ignore[import-not-found]
+        except Exception:
+            self.skipTest("PySide6 not installed in active interpreter")
+
+        app = QApplication.instance() or QApplication([])
+        win = toybox.launch_toybox_ui()
+        try:
+            res_items = [win.export_res_combo.itemText(i) for i in range(win.export_res_combo.count())]
+            self.assertEqual(res_items, ["640x360", "1280x720 (HD)", "1920x1080 (Full HD)"])
+            self.assertEqual(win.export_still_btn.text(), "Export Still (BMP/PNG)...")
+            self.assertEqual(win.bench_backends_btn.text(), "Bench GL33 vs CPU")
+            self.assertIn("ms", win.timing_label.text())
+            self.assertIn("render_ms", win.last_render_stats)
+
+            with tempfile.TemporaryDirectory(prefix="captain_toybox_ui_p14_") as tmp:
+                troot = Path(tmp)
+
+                # Select 1920x1080 (Full HD) and verify Still (PNG & BMP) + Resolve Bundle use it
+                win.set_export_resolution("1920x1080 (Full HD)")
+                self.assertEqual(win.selected_export_resolution(), (1920, 1080))
+
+                still_png = troot / "hero_1080p.png"
+                res_png = win.export_rendered_still(still_png)
+                self.assertTrue(res_png["ok"])
+                self.assertEqual((res_png["width"], res_png["height"]), (1920, 1080))
+                raw_png = still_png.read_bytes()
+                self.assertEqual(raw_png[:8], b"\x89PNG\r\n\x1a\n")
+                self.assertEqual(struct.unpack(">II", raw_png[16:24]), (1920, 1080))
+
+                still_bmp = troot / "hero_1080p.bmp"
+                res_bmp = win.export_rendered_still(still_bmp)
+                self.assertTrue(res_bmp["ok"])
+                self.assertEqual((res_bmp["width"], res_bmp["height"]), (1920, 1080))
+                raw_bmp = still_bmp.read_bytes()
+                self.assertEqual(raw_bmp[:2], b"BM")
+                bw, bh = struct.unpack("<ii", raw_bmp[18:26])
+                self.assertEqual((bw, abs(bh)), (1920, 1080))
+
+                bundle_res = win.export_resolve_bundle(troot / "resolve_1080p", lut_size=4)
+                self.assertTrue(bundle_res["ok"])
+                self.assertEqual((bundle_res["still_width"], bundle_res["still_height"]), (1920, 1080))
+                bundle_still_raw = Path(bundle_res["files"]["toybox_still"]).read_bytes()
+                bbw, bbh = struct.unpack("<ii", bundle_still_raw[18:26])
+                self.assertEqual((bbw, abs(bbh)), (1920, 1080))
+
+                # Select 1280x720 (HD) and verify Export Sequence uses it
+                win.export_res_combo.setCurrentText("1280x720 (HD)")
+                self.assertEqual(win.selected_export_resolution(), (1280, 720))
+                seq_dir = troot / "seq_720p"
+                seq_res = win.export_sequence(seq_dir, frame_count=2)
+                self.assertTrue(seq_res["ok"])
+                self.assertEqual((seq_res["width"], seq_res["height"]), (1280, 720))
+                manifest = json.loads((seq_dir / "sequence_manifest.json").read_text(encoding="utf-8"))
+                self.assertEqual((manifest["width"], manifest["height"]), (1280, 720))
+                seq1_raw = (seq_dir / "seq_0001.bmp").read_bytes()
+                sw, sh = struct.unpack("<ii", seq1_raw[18:26])
+                self.assertEqual((sw, abs(sh)), (1280, 720))
+
+            # Click "Bench GL33 vs CPU" button and verify timing_label & status_label readout
+            win.bench_backends_btn.click()
+            app.processEvents()
+            self.assertIsNotNone(win.last_benchmark_result)
+            self.assertEqual((win.last_benchmark_result["width"], win.last_benchmark_result["height"]), (1280, 720))
+            self.assertIn("CPU", win.timing_label.text())
+            self.assertIn("Bench:", win.status_label.text())
+            if win.last_benchmark_result["gl33_available"]:
+                self.assertIn("GL33", win.timing_label.text())
+                self.assertIn("x)", win.timing_label.text())
+
+            # Subsequent preview refresh preserves benchmark HUD alongside live frame render_ms
+            st_ref = win.refresh_preview()
+            self.assertTrue(st_ref["ok"])
+            self.assertIn("Frame (", win.timing_label.text())
+            self.assertIn("CPU", win.timing_label.text())
         finally:
             win.close()
             app.processEvents()

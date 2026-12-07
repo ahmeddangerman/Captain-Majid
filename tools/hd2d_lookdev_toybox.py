@@ -27,6 +27,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Any, Callable, Sequence
 import xml.etree.ElementTree as ET
 import zlib
@@ -51,6 +52,12 @@ COMPARE_MODES: tuple[str, ...] = (
     "classic_original",
     "depth_map",
 )
+EXPORT_RESOLUTIONS: dict[str, tuple[int, int]] = {
+    "640x360": (640, 360),
+    "1280x720 (HD)": (1280, 720),
+    "1920x1080 (Full HD)": (1920, 1080),
+}
+DEFAULT_EXPORT_RESOLUTION_LABEL = "1280x720 (HD)"
 MOOD_CONTACT_SHEET_ORDER: tuple[str, ...] = (
     "clear_day",
     "golden_sunset",
@@ -1035,6 +1042,20 @@ def _draw_text_5x7_bgr24(
         cursor_x += 6 * sc
 
 
+def _has_png_encoder() -> bool:
+    """Return True if either PySide6.QtGui.QImage or Pillow Image is importable."""
+    try:
+        from PySide6.QtGui import QImage  # type: ignore[import-not-found]  # noqa: F401
+        return True
+    except Exception:
+        pass
+    try:
+        from PIL import Image  # type: ignore[import-not-found]  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
 def _save_bmp_as_png_optional(bmp_path: Path, png_path: Path) -> Path | None:
     """Convert an existing BMP to PNG using PySide6.QtGui.QImage or Pillow if installed."""
     png_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1286,7 +1307,134 @@ def export_resolve_look_bundle_outside_repo(
             "toybox_still": str(still_path),
             "readme": str(readme_path),
         },
+        "still_width": sw,
+        "still_height": sh,
         "still_stats": still_stats,
+    }
+
+
+def resolve_export_resolution(spec: str | tuple[int, int] | list[int] | None = None) -> tuple[int, int]:
+    """Resolve an export resolution label or (width, height) pair into clamped (width, height)."""
+    if spec is None:
+        return EXPORT_RESOLUTIONS[DEFAULT_EXPORT_RESOLUTION_LABEL]
+    if isinstance(spec, (tuple, list)):
+        if len(spec) != 2:
+            raise ValueError(f"Expected (width, height) resolution pair, got {spec!r}")
+        return max(64, min(1920, int(spec[0]))), max(36, min(1080, int(spec[1])))
+    text = str(spec).strip()
+    if text in EXPORT_RESOLUTIONS:
+        return EXPORT_RESOLUTIONS[text]
+    for label, wh in EXPORT_RESOLUTIONS.items():
+        if text == f"{wh[0]}x{wh[1]}" or text.lower() == label.lower():
+            return wh
+    m = re.fullmatch(r"(\d+)\s*[xX]\s*(\d+)(?:\s*\([^)]*\))?", text)
+    if m:
+        w = int(m.group(1))
+        h = int(m.group(2))
+        if 64 <= w <= 1920 and 36 <= h <= 1080:
+            return w, h
+    raise ValueError(
+        f"Unsupported export resolution {spec!r}; expected one of {tuple(EXPORT_RESOLUTIONS)} or WxH"
+    )
+
+
+def export_rendered_still_outside_repo(
+    out_path: Path,
+    look_a: dict[str, Any],
+    look_b: dict[str, Any] | None = None,
+    *,
+    toybox_exe: Path | None = None,
+    compare_mode: str = "slot_a",
+    split_ratio: float = 0.5,
+    frame_num: int = 1,
+    width: int = 1920,
+    height: int = 1080,
+    backend: str = "auto",
+    bursts: Sequence[str] = (),
+    lut_override: str = "",
+    custom_glsl_override: str = "",
+    sprite_folder: str = "",
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, Any]:
+    """Render a BMP or PNG still frame at the requested resolution strictly outside Git."""
+    target = check_safe_sandbox_output_path(out_path, repo_root=repo_root)
+    ext = target.suffix.lower()
+    if ext not in (".bmp", ".png"):
+        raise ValueError(f"Unsupported still export format {target.suffix!r}; expected .bmp or .png")
+
+    sw = max(64, min(1920, int(width)))
+    sh = max(36, min(1080, int(height)))
+    is_png = ext == ".png"
+    if is_png and not _has_png_encoder():
+        raise RuntimeError("PNG still export requires PySide6.QtGui.QImage or Pillow")
+
+    merged_a = make_default_look()
+    merged_a.update(look_a)
+    merged_b = make_default_look()
+    merged_b.update(look_b if look_b is not None else merged_a)
+    active_for_assets = merged_b if compare_mode == "slot_b" else merged_a
+    eff_lut = lut_override or str(active_for_assets.get("lut_cube_path") or "")
+    eff_spr = sprite_folder or str(active_for_assets.get("sprite_folder_override") or "")
+
+    if is_png:
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_still_") as tmp:
+            tmp_bmp = Path(tmp) / "still.bmp"
+            stats = render_toybox_bmp(
+                toybox_exe,
+                merged_a,
+                merged_b,
+                compare_mode=compare_mode,
+                split_ratio=split_ratio,
+                frame_num=frame_num,
+                width=sw,
+                height=sh,
+                backend=backend,
+                bursts=bursts,
+                lut_override=eff_lut,
+                custom_glsl_override=custom_glsl_override,
+                sprite_folder=eff_spr,
+                out_bmp=tmp_bmp,
+            )
+            png_written = _save_bmp_as_png_optional(tmp_bmp, target)
+            if png_written is None:
+                raise RuntimeError("PNG still export requires PySide6.QtGui.QImage or Pillow")
+    else:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp_bmp = target.with_name(target.stem + ".tmp.bmp")
+        try:
+            stats = render_toybox_bmp(
+                toybox_exe,
+                merged_a,
+                merged_b,
+                compare_mode=compare_mode,
+                split_ratio=split_ratio,
+                frame_num=frame_num,
+                width=sw,
+                height=sh,
+                backend=backend,
+                bursts=bursts,
+                lut_override=eff_lut,
+                custom_glsl_override=custom_glsl_override,
+                sprite_folder=eff_spr,
+                out_bmp=tmp_bmp,
+            )
+            os.replace(tmp_bmp, target)
+        finally:
+            if tmp_bmp.exists():
+                tmp_bmp.unlink(missing_ok=True)
+
+    return {
+        "ok": True,
+        "path": str(target),
+        "format": "png" if is_png else "bmp",
+        "width": sw,
+        "height": sh,
+        "compare_mode": compare_mode,
+        "frame_num": int(frame_num),
+        "requested_backend": str(stats.get("requested_backend") or normalize_toybox_backend(backend)),
+        "active_backend": str(stats.get("active_backend") or "cpu"),
+        "render_ms": float(stats.get("render_ms", 0.0)),
+        "stats": stats,
     }
 
 
@@ -1824,6 +1972,7 @@ def render_toybox_bmp(
                 startupinfo = subprocess.STARTUPINFO()
                 startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
                 startupinfo.wShowWindow = 0
+            t0 = time.perf_counter()
             proc = subprocess.run(
                 cmd,
                 cwd=str(REPO_ROOT),
@@ -1834,15 +1983,21 @@ def render_toybox_bmp(
                 errors="replace",
                 timeout=30,
             )
+            render_ms = round(max(0.0, (time.perf_counter() - t0) * 1000.0), 3)
             if proc.returncode != 0:
                 raise RuntimeError((proc.stderr or proc.stdout).strip() or "captain-hd2d-toybox failed")
-            return json.loads(proc.stdout.strip().splitlines()[-1])
+            stats = json.loads(proc.stdout.strip().splitlines()[-1])
+            if isinstance(stats, dict):
+                stats["render_ms"] = render_ms
+            return stats
 
         if backend_arg == "gl33":
             raise RuntimeError("OpenGL 3.3 backend requires compiled captain-hd2d-toybox binary")
 
         # Pure-Python stdlib fallback frame when running offline without compiled binary.
+        t0 = time.perf_counter()
         _write_rgb24_bmp(out_bmp, int(width), int(height), look=look_a, compare_mode=compare_mode)
+        render_ms = round(max(0.0, (time.perf_counter() - t0) * 1000.0), 3)
         return {
             "ok": True,
             "width": int(width),
@@ -1850,7 +2005,150 @@ def render_toybox_bmp(
             "fallback": True,
             "requested_backend": backend_arg,
             "active_backend": "cpu",
+            "render_ms": render_ms,
         }
+
+
+def benchmark_toybox_backends(
+    toybox_exe: Path | None,
+    look_a: dict[str, Any],
+    look_b: dict[str, Any] | None = None,
+    *,
+    compare_mode: str = "slot_a",
+    split_ratio: float = 0.5,
+    frame_num: int = 1,
+    width: int = 1280,
+    height: int = 720,
+    iterations: int = 3,
+    bursts: Sequence[str] = (),
+    lut_override: str = "",
+    custom_glsl_override: str = "",
+    sprite_folder: str = "",
+) -> dict[str, Any]:
+    """Deterministically benchmark cpu vs gl33 frame render latency at the requested resolution."""
+    iters = max(1, min(20, int(iterations)))
+    sw = max(64, min(1920, int(width)))
+    sh = max(36, min(1080, int(height)))
+
+    merged_a = make_default_look()
+    merged_a.update(look_a)
+    merged_b = make_default_look()
+    merged_b.update(look_b if look_b is not None else merged_a)
+    active_for_assets = merged_b if compare_mode == "slot_b" else merged_a
+    eff_lut = lut_override or str(active_for_assets.get("lut_cube_path") or "")
+    eff_spr = sprite_folder or str(active_for_assets.get("sprite_folder_override") or "")
+
+    cpu_times: list[float] = []
+    cpu_hashes: list[Any] = []
+    cpu_stats_last: dict[str, Any] = {}
+    gl33_times: list[float] = []
+    gl33_hashes: list[Any] = []
+    gl33_available = False
+    gl33_error = ""
+
+    with tempfile.TemporaryDirectory(prefix="captain_toybox_bench_") as tmp:
+        tdir = Path(tmp)
+        cpu_bmp = tdir / "bench_cpu.bmp"
+        gl_bmp = tdir / "bench_gl33.bmp"
+
+        for _ in range(iters):
+            st = render_toybox_bmp(
+                toybox_exe,
+                merged_a,
+                merged_b,
+                compare_mode=compare_mode,
+                split_ratio=split_ratio,
+                frame_num=frame_num,
+                width=sw,
+                height=sh,
+                backend="cpu",
+                bursts=bursts,
+                lut_override=eff_lut,
+                custom_glsl_override=custom_glsl_override,
+                sprite_folder=eff_spr,
+                out_bmp=cpu_bmp,
+            )
+            cpu_stats_last = st
+            cpu_times.append(round(float(st.get("render_ms", 0.0)), 3))
+            if "frame_hash" in st:
+                cpu_hashes.append(st["frame_hash"])
+
+        try:
+            for _ in range(iters):
+                st_gl = render_toybox_bmp(
+                    toybox_exe,
+                    merged_a,
+                    merged_b,
+                    compare_mode=compare_mode,
+                    split_ratio=split_ratio,
+                    frame_num=frame_num,
+                    width=sw,
+                    height=sh,
+                    backend="gl33",
+                    bursts=bursts,
+                    lut_override=eff_lut,
+                    custom_glsl_override=custom_glsl_override,
+                    sprite_folder=eff_spr,
+                    out_bmp=gl_bmp,
+                )
+                if str(st_gl.get("active_backend") or "").lower() != "gl33":
+                    raise RuntimeError(
+                        f"Requested gl33 but active_backend={st_gl.get('active_backend')!r}"
+                    )
+                gl33_times.append(round(float(st_gl.get("render_ms", 0.0)), 3))
+                if "frame_hash" in st_gl:
+                    gl33_hashes.append(st_gl["frame_hash"])
+            gl33_available = True
+        except Exception as exc:
+            gl33_available = False
+            gl33_error = str(exc)
+            gl33_times = []
+            gl33_hashes = []
+
+    cpu_avg = round(sum(cpu_times) / len(cpu_times), 3)
+    cpu_min = round(min(cpu_times), 3)
+    cpu_max = round(max(cpu_times), 3)
+
+    if gl33_available and gl33_times:
+        gl_avg = round(sum(gl33_times) / len(gl33_times), 3)
+        gl_min = round(min(gl33_times), 3)
+        gl_max = round(max(gl33_times), 3)
+        speedup: float | None = round(cpu_avg / max(0.001, gl_avg), 2)
+        summary = f"GL33 {gl_avg:.1f}ms vs CPU {cpu_avg:.1f}ms ({speedup:.2f}x) @ {sw}x{sh}"
+    else:
+        gl_avg = None
+        gl_min = None
+        gl_max = None
+        speedup = None
+        summary = f"CPU {cpu_avg:.1f}ms | GL33 unavailable @ {sw}x{sh}"
+
+    return {
+        "ok": True,
+        "width": sw,
+        "height": sh,
+        "iterations": iters,
+        "compare_mode": compare_mode,
+        "frame_num": int(frame_num),
+        "cpu_available": True,
+        "cpu_active_backend": str(cpu_stats_last.get("active_backend") or "cpu"),
+        "cpu_fallback": bool(cpu_stats_last.get("fallback", False)),
+        "cpu_times_ms": cpu_times,
+        "cpu_avg_ms": cpu_avg,
+        "cpu_min_ms": cpu_min,
+        "cpu_max_ms": cpu_max,
+        "cpu_frame_hash": cpu_hashes[0] if cpu_hashes else None,
+        "cpu_deterministic": len(set(cpu_hashes)) <= 1,
+        "gl33_available": gl33_available,
+        "gl33_error": gl33_error,
+        "gl33_times_ms": gl33_times,
+        "gl33_avg_ms": gl_avg,
+        "gl33_min_ms": gl_min,
+        "gl33_max_ms": gl_max,
+        "gl33_frame_hash": gl33_hashes[0] if gl33_hashes else None,
+        "gl33_deterministic": (len(set(gl33_hashes)) <= 1) if gl33_available else None,
+        "speedup": speedup,
+        "summary": summary,
+    }
 
 
 def sample_scene_depth_fallback_at_uv(
@@ -2341,6 +2639,7 @@ def launch_toybox_ui(
         QMainWindow,
         QPushButton,
         QScrollArea,
+        QSizePolicy,
         QSlider,
         QSpinBox,
         QVBoxLayout,
@@ -2769,8 +3068,8 @@ def launch_toybox_ui(
             seed_look_a: dict[str, Any] | None = None,
         ) -> None:
             super().__init__(parent)
-            self.setWindowTitle("Captain Tsubasa II — HD-2D Look-Dev Toybox (Phase 0.8)")
-            self.resize(1360, 860)
+            self.setWindowTitle("Captain Tsubasa II — HD-2D Look-Dev Toybox (Phase 1.4)")
+            self.resize(1380, 900)
             self.toybox_exe = find_toybox_binary(bdir)
             self.look_a = make_default_look()
             if isinstance(seed_look_a, dict):
@@ -2787,6 +3086,7 @@ def launch_toybox_ui(
             self.pick_focus_mode = False
             self.last_picked_uv: tuple[float, float] | None = None
             self.last_render_stats: dict[str, Any] = {}
+            self.last_benchmark_result: dict[str, Any] | None = None
             self.frame_num = 1
             self.pending_bursts: list[str] = []
             self.hot_reload_count = 0
@@ -2915,10 +3215,40 @@ def launch_toybox_ui(
             snap_row.addStretch(1)
             left_col.addWidget(snap_grp)
 
+            export_bar = QHBoxLayout()
+            export_bar.addWidget(QLabel("Export Res:"))
+            self.export_res_combo = QComboBox()
+            self.export_res_combo.addItems(list(EXPORT_RESOLUTIONS.keys()))
+            self.export_res_combo.setCurrentText(DEFAULT_EXPORT_RESOLUTION_LABEL)
+            self.export_res_combo.setToolTip("Output resolution for Still, Sequence, Resolve Bundle, and Benchmark")
+            self.export_res_combo.currentTextChanged.connect(self._on_export_resolution_changed)
+            export_bar.addWidget(self.export_res_combo)
+
+            self.export_still_btn = QPushButton("Export Still (BMP/PNG)...")
+            self.export_still_btn.setToolTip("Render and export a BMP or PNG still outside Git at selected resolution")
+            self.export_still_btn.clicked.connect(self._on_export_still)
+            export_bar.addWidget(self.export_still_btn)
+
+            export_bar.addStretch(1)
+
+            self.bench_backends_btn = QPushButton("Bench GL33 vs CPU")
+            self.bench_backends_btn.setToolTip("Benchmark OpenGL 3.3 vs CPU frame render latency at current look & export resolution")
+            self.bench_backends_btn.clicked.connect(self._on_bench_backends)
+            export_bar.addWidget(self.bench_backends_btn)
+            left_col.addLayout(export_bar)
+
             status_bar = QHBoxLayout()
             self.status_label = QLabel(
                 f"Backend: {self.toybox_exe.name if self.toybox_exe else 'Python fallback'} | "
                 "Space: Play | 1-5: View | Shift+Click: Pick Focus | Ctrl+Z/Y: Undo/Redo"
+            )
+            self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            self.status_label.setMinimumWidth(140)
+            self.timing_label = QLabel("Frame: -- ms")
+            self.timing_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self.timing_label.setStyleSheet(
+                "QLabel { padding: 2px 8px; border-radius: 3px; font-weight: bold; "
+                "background-color: #18202c; color: #9cd6ff; border: 1px solid #30415c; }"
             )
             self.backend_status_label = QLabel("CPU Reference")
             self.backend_status_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -2927,6 +3257,7 @@ def launch_toybox_ui(
                 "background-color: #1f2735; color: #b8c7dc; border: 1px solid #354158; }"
             )
             status_bar.addWidget(self.status_label, 1)
+            status_bar.addWidget(self.timing_label)
             status_bar.addWidget(self.backend_status_label)
             left_col.addLayout(status_bar)
             root_layout.addLayout(left_col, 3)
@@ -2934,6 +3265,7 @@ def launch_toybox_ui(
             # Right: Director Control Deck
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
+            scroll.setMinimumWidth(380)
             deck_widget = QWidget()
             deck_layout = QVBoxLayout(deck_widget)
             self._spin_controls: dict[str, QDoubleSpinBox] = {}
@@ -3460,6 +3792,26 @@ def launch_toybox_ui(
                 "Space: Play | 1-5: View | Shift+Click: Pick Focus | Ctrl+Z/Y: Undo/Redo"
             )
 
+        def _update_timing_hud(self, stats: dict[str, Any] | None = None) -> None:
+            parts: list[str] = []
+            if stats and stats.get("ok"):
+                active_b = str(stats.get("active_backend") or "cpu").upper()
+                render_ms = float(stats.get("render_ms", 0.0))
+                parts.append(f"Frame ({active_b}): {render_ms:.1f}ms")
+            bench = self.last_benchmark_result
+            if bench and bench.get("ok"):
+                if bench.get("gl33_available"):
+                    parts.append(
+                        f"GL33 {float(bench['gl33_avg_ms']):.1f}ms vs "
+                        f"CPU {float(bench['cpu_avg_ms']):.1f}ms ({float(bench['speedup']):.2f}x) "
+                        f"@ {bench['width']}x{bench['height']}"
+                    )
+                else:
+                    parts.append(
+                        f"CPU {float(bench['cpu_avg_ms']):.1f}ms | GL33 N/A @ {bench['width']}x{bench['height']}"
+                    )
+            self.timing_label.setText(" | ".join(parts) if parts else "Frame: -- ms")
+
         def _update_backend_badge(self, stats: dict[str, Any] | None, *, error_text: str = "") -> None:
             if error_text:
                 self.backend_status_label.setText("GL33 Unavailable")
@@ -3845,25 +4197,130 @@ def launch_toybox_ui(
                 except Exception as exc:
                     self.status_label.setText(f"4-Mood sheet export rejected: {exc}")
 
+        def selected_export_resolution(self) -> tuple[int, int]:
+            return resolve_export_resolution(self.export_res_combo.currentText())
+
+        def set_export_resolution(self, resolution: str | tuple[int, int]) -> tuple[int, int]:
+            wh = resolve_export_resolution(resolution)
+            target_text = next(
+                (label for label, pair in EXPORT_RESOLUTIONS.items() if pair == wh),
+                None,
+            )
+            if target_text is not None and self.export_res_combo.currentText() != target_text:
+                self.export_res_combo.setCurrentText(target_text)
+            elif target_text is None:
+                custom_label = f"{wh[0]}x{wh[1]}"
+                if self.export_res_combo.findText(custom_label) < 0:
+                    self.export_res_combo.addItem(custom_label)
+                self.export_res_combo.setCurrentText(custom_label)
+            return wh
+
+        def _on_export_resolution_changed(self, text: str) -> None:
+            try:
+                sw, sh = resolve_export_resolution(text)
+            except Exception:
+                return
+            self.status_label.setText(
+                f"Export resolution set to {sw}x{sh} (applies to Still, Sequence & Resolve Bundle)"
+            )
+
+        def export_rendered_still(
+            self,
+            out_path: Path,
+            *,
+            width: int | None = None,
+            height: int | None = None,
+            frame_num: int | None = None,
+        ) -> dict[str, Any]:
+            sel_w, sel_h = self.selected_export_resolution()
+            sw = sel_w if width is None else int(width)
+            sh = sel_h if height is None else int(height)
+            f_num = self.frame_num if frame_num is None else int(frame_num)
+            res = export_rendered_still_outside_repo(
+                out_path,
+                self.look_a,
+                self.look_b,
+                toybox_exe=self.toybox_exe,
+                compare_mode=self.compare_mode,
+                split_ratio=self.split_ratio,
+                frame_num=f_num,
+                width=sw,
+                height=sh,
+                backend=self.backend_mode,
+            )
+            self.status_label.setText(
+                f"Exported {res['width']}x{res['height']} {res['format'].upper()} still: "
+                f"{res['path']} ({res['render_ms']:.1f} ms)"
+            )
+            return res
+
+        def _on_export_still(self) -> None:
+            DEFAULT_SANDBOX_PACK_DIR.mkdir(parents=True, exist_ok=True)
+            slug = re.sub(r"[^A-Za-z0-9_-]+", "_", str(self._active_look().get("look_name") or "my_look")).strip("_") or "my_look"
+            sw, sh = self.selected_export_resolution()
+            chosen, _ = QFileDialog.getSaveFileName(
+                self,
+                f"Export HD-2D Still {sw}x{sh} (OUTSIDE Git repo)",
+                str(DEFAULT_SANDBOX_PACK_DIR / f"{slug}_{sw}x{sh}.png"),
+                "PNG Image (*.png);;BMP Image (*.bmp)",
+            )
+            if chosen:
+                try:
+                    self.export_rendered_still(Path(chosen))
+                except Exception as exc:
+                    self.status_label.setText(f"Still export rejected: {exc}")
+
+        def run_backend_benchmark(
+            self,
+            *,
+            iterations: int = 2,
+            width: int | None = None,
+            height: int | None = None,
+        ) -> dict[str, Any]:
+            sel_w, sel_h = self.selected_export_resolution()
+            sw = sel_w if width is None else int(width)
+            sh = sel_h if height is None else int(height)
+            res = benchmark_toybox_backends(
+                self.toybox_exe,
+                self.look_a,
+                self.look_b,
+                compare_mode=self.compare_mode,
+                split_ratio=self.split_ratio,
+                frame_num=self.frame_num,
+                width=sw,
+                height=sh,
+                iterations=iterations,
+            )
+            self.last_benchmark_result = res
+            self._update_timing_hud(self.last_render_stats)
+            self.status_label.setText(f"Bench: {res['summary']}")
+            return res
+
+        def _on_bench_backends(self) -> None:
+            self.run_backend_benchmark()
+
         def export_resolve_bundle(
             self,
             bundle_dir: Path,
             *,
-            still_width: int = 1280,
-            still_height: int = 720,
+            still_width: int | None = None,
+            still_height: int | None = None,
             lut_size: int = 17,
         ) -> dict[str, Any]:
+            sel_w, sel_h = self.selected_export_resolution()
+            sw = sel_w if still_width is None else int(still_width)
+            sh = sel_h if still_height is None else int(still_height)
             res = export_resolve_look_bundle_outside_repo(
                 bundle_dir,
                 self._active_look(),
                 toybox_exe=self.toybox_exe,
-                still_width=still_width,
-                still_height=still_height,
+                still_width=sw,
+                still_height=sh,
                 lut_size=lut_size,
                 frame_num=self.frame_num,
                 backend=self.backend_mode,
             )
-            self.status_label.setText(f"Exported DaVinci Resolve Bundle: {res['bundle_dir']}")
+            self.status_label.setText(f"Exported DaVinci Resolve Bundle ({sw}x{sh}): {res['bundle_dir']}")
             return res
 
         def _on_export_resolve_bundle(self) -> None:
@@ -3987,13 +4444,16 @@ def launch_toybox_ui(
             out_dir: Path,
             *,
             frame_count: int | None = None,
-            width: int = 640,
-            height: int = 360,
+            width: int | None = None,
+            height: int | None = None,
             start_frame: int | None = None,
             fps: float = 24.0,
         ) -> dict[str, Any]:
             count = int(self.seq_frames_spin.value()) if frame_count is None else int(frame_count)
             f_start = self.frame_num if start_frame is None else int(start_frame)
+            sel_w, sel_h = self.selected_export_resolution()
+            sw = sel_w if width is None else int(width)
+            sh = sel_h if height is None else int(height)
             res = export_toybox_sequence_outside_repo(
                 out_dir,
                 self.look_a,
@@ -4003,13 +4463,13 @@ def launch_toybox_ui(
                 split_ratio=self.split_ratio,
                 start_frame=f_start,
                 frame_count=count,
-                width=width,
-                height=height,
+                width=sw,
+                height=sh,
                 fps=fps,
                 backend=self.backend_mode,
             )
             self.status_label.setText(
-                f"Exported {res['frame_count']}-frame Resolve sequence -> {res['output_dir']}"
+                f"Exported {res['frame_count']}-frame Resolve sequence ({sw}x{sh}) -> {res['output_dir']}"
             )
             return res
 
@@ -4113,6 +4573,7 @@ def launch_toybox_ui(
             self.active_backend = str(stats.get("active_backend") or "cpu")
             self.last_render_stats = dict(stats)
             self._update_backend_badge(stats)
+            self._update_timing_hud(stats)
 
             img = QImage(str(self._preview_bmp))
             pm = QPixmap.fromImage(img) if not img.isNull() else QPixmap()
