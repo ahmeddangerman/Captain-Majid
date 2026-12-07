@@ -17,14 +17,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
+import re
 import socket
 import struct
 import subprocess
 import sys
 import tempfile
 from typing import Any, Callable, Sequence
+import xml.etree.ElementTree as ET
 
 sys.dont_write_bytecode = True
 
@@ -276,6 +279,171 @@ def save_cdl_outside_repo(path: Path, look: dict[str, Any], *, repo_root: Path =
     return target
 
 
+_CDL_FORBIDDEN_DECL_RE = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
+
+
+def _xml_local_name(tag: str) -> str:
+    return tag.split("}", 1)[-1] if "}" in tag else tag
+
+
+def _parse_cdl_triplet(text: str | None, field_name: str, *, min_val: float | None = None) -> list[float]:
+    if text is None or not text.strip():
+        raise ValueError(f"Missing ASC-CDL {field_name} values")
+    parts = text.strip().split()
+    if len(parts) != 3:
+        raise ValueError(f"ASC-CDL {field_name} must contain exactly 3 floats, got {len(parts)}")
+    vals: list[float] = []
+    for raw in parts:
+        try:
+            v = float(raw)
+        except ValueError as exc:
+            raise ValueError(f"Invalid float in ASC-CDL {field_name}: {raw!r}") from exc
+        if not math.isfinite(v):
+            raise ValueError(f"Non-finite float in ASC-CDL {field_name}: {raw!r}")
+        if min_val is not None and v < min_val:
+            raise ValueError(f"ASC-CDL {field_name} value {v} is below minimum {min_val}")
+        vals.append(v)
+    return vals
+
+
+def import_asc_cdl_xml(xml_text: str) -> dict[str, Any]:
+    """Parse DaVinci Resolve ASC-CDL XML safely using stdlib ElementTree only."""
+    if not isinstance(xml_text, str):
+        raise ValueError("ASC-CDL XML payload must be a string")
+    if not xml_text.strip():
+        raise ValueError("Empty ASC-CDL XML payload")
+    if len(xml_text) > 262144:
+        raise ValueError("ASC-CDL XML exceeds 256 KiB safety limit")
+    if "\x00" in xml_text:
+        raise ValueError("Null byte is forbidden in ASC-CDL XML")
+    if _CDL_FORBIDDEN_DECL_RE.search(xml_text):
+        raise ValueError("DOCTYPE/ENTITY declarations are forbidden in ASC-CDL XML")
+
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError as exc:
+        raise ValueError(f"Malformed ASC-CDL XML: {exc}") from exc
+
+    root_name = _xml_local_name(root.tag)
+    if root_name not in ("ColorDecisionList", "ColorCorrection"):
+        raise ValueError(f"Unsupported ASC-CDL root element: {root_name!r}")
+
+    corr = root if root_name == "ColorCorrection" else None
+    if corr is None:
+        for el in root.iter():
+            if _xml_local_name(el.tag) == "ColorCorrection":
+                corr = el
+                break
+    if corr is None:
+        raise ValueError("Missing ColorCorrection element in ASC-CDL XML")
+
+    cid = str(corr.attrib.get("id") or "imported_cdl").strip()[:64] or "imported_cdl"
+
+    sop_node = None
+    sat_node = None
+    for child in corr:
+        cname = _xml_local_name(child.tag)
+        if cname == "SOPNode" and sop_node is None:
+            sop_node = child
+        elif cname == "SatNode" and sat_node is None:
+            sat_node = child
+
+    if sop_node is None and sat_node is None:
+        raise ValueError("ColorCorrection must contain SOPNode or SatNode")
+
+    slope = [1.0, 1.0, 1.0]
+    offset = [0.0, 0.0, 0.0]
+    power = [1.0, 1.0, 1.0]
+    if sop_node is not None:
+        for sub in sop_node:
+            sname = _xml_local_name(sub.tag)
+            if sname == "Slope":
+                slope = _parse_cdl_triplet(sub.text, "Slope", min_val=0.0)
+            elif sname == "Offset":
+                offset = _parse_cdl_triplet(sub.text, "Offset")
+            elif sname == "Power":
+                power = _parse_cdl_triplet(sub.text, "Power", min_val=1e-4)
+
+    saturation = 1.0
+    if sat_node is not None:
+        for sub in sat_node:
+            if _xml_local_name(sub.tag) == "Saturation":
+                if sub.text is None or not sub.text.strip():
+                    raise ValueError("Missing ASC-CDL Saturation value")
+                try:
+                    sat_val = float(sub.text.strip())
+                except ValueError as exc:
+                    raise ValueError(f"Invalid ASC-CDL Saturation: {sub.text!r}") from exc
+                if not math.isfinite(sat_val) or sat_val < 0.0:
+                    raise ValueError(f"Invalid ASC-CDL Saturation range: {sat_val}")
+                saturation = sat_val
+
+    return {
+        "id": cid,
+        "slope": [round(v, 6) for v in slope],
+        "offset": [round(v, 6) for v in offset],
+        "power": [round(v, 6) for v in power],
+        "saturation": round(saturation, 6),
+    }
+
+
+def load_cdl_xml_file(path: Path) -> dict[str, Any]:
+    """Load and safely parse an external .cdl XML file."""
+    p = Path(path)
+    raw = p.read_text(encoding="utf-8")
+    return import_asc_cdl_xml(raw)
+
+
+def apply_cdl_to_look(cdl: dict[str, Any], look: dict[str, Any]) -> dict[str, Any]:
+    """Map an ASC-CDL dict back onto Toybox color-grade controls (roundtrip-compatible)."""
+    if not isinstance(cdl, dict):
+        raise ValueError("cdl must be a dictionary")
+    slope = cdl.get("slope", (1.0, 1.0, 1.0))
+    offset = cdl.get("offset", (0.0, 0.0, 0.0))
+    power = cdl.get("power", (1.0, 1.0, 1.0))
+    if len(slope) != 3 or len(offset) != 3 or len(power) != 3:
+        raise ValueError("ASC-CDL slope, offset, and power must each have 3 components")
+
+    sr, sg, sb = (float(slope[0]), float(slope[1]), float(slope[2]))
+    or_, og, ob = (float(offset[0]), float(offset[1]), float(offset[2]))
+    pr, pg, pb = (float(power[0]), float(power[1]), float(power[2]))
+    sat = float(cdl.get("saturation", look.get("saturation", 1.0)))
+    for v in (sr, sg, sb, or_, og, ob, pr, pg, pb, sat):
+        if not math.isfinite(v):
+            raise ValueError("Non-finite value in ASC-CDL")
+
+    warmth = (or_ - ob) / 0.16
+    base_off = 0.5 * (or_ + ob)
+    contrast = 1.0 - 2.0 * base_off
+
+    avg_power = (pr + pg + pb) / 3.0
+    if abs(avg_power - 1.0) > 1e-5:
+        contrast += (avg_power - 1.0) * 0.35
+    if abs(or_ - ob) < 1e-6 and abs(pr - pb) > 1e-5:
+        warmth += (pb - pr) * 0.5
+
+    contrast = max(0.5, min(1.8, contrast))
+    warmth = max(-1.0, min(1.0, warmth))
+    sat = max(0.0, min(2.0, sat))
+
+    amb_r = max(0.1, min(1.8, sr / contrast))
+    amb_g = max(0.1, min(1.8, sg / contrast))
+    amb_b = max(0.1, min(1.8, sb / contrast))
+
+    updated = dict(make_default_look())
+    updated.update(look)
+    cid = str(cdl.get("id") or "").strip()
+    if cid:
+        updated["look_name"] = cid[:64]
+    updated["contrast"] = round(contrast, 4)
+    updated["saturation"] = round(sat, 4)
+    updated["warmth"] = round(warmth, 4)
+    updated["ambient_r"] = round(amb_r, 4)
+    updated["ambient_g"] = round(amb_g, 4)
+    updated["ambient_b"] = round(amb_b, 4)
+    return updated
+
+
 def format_cube_lut_text(look: dict[str, Any], *, size: int = 17) -> str:
     """Bake Toybox ambient/contrast/saturation/warmth into a DaVinci Resolve 3D .cube LUT."""
     sz = max(2, min(33, int(size)))
@@ -448,6 +616,108 @@ def _write_rgb24_bmp(path: Path, width: int, height: int) -> None:
     path.write_bytes(file_header + info_header + bytes(buf))
 
 
+def compute_bmp_scope_metrics(bmp_path: Path | str, bins: int = 64) -> dict[str, Any]:
+    """Analyze an uncompressed 24/32-bit BMP into deterministic RGB/Luma scope metrics (zero PIL)."""
+    n_bins = int(bins)
+    if n_bins < 2 or n_bins > 256:
+        raise ValueError(f"bins must be between 2 and 256, got {bins}")
+
+    raw = Path(bmp_path).read_bytes()
+    if len(raw) < 54 or raw[:2] != b"BM":
+        raise ValueError("Invalid BMP header (expected 'BM' signature and >= 54 bytes)")
+
+    pixel_offset, dib_size = struct.unpack_from("<II", raw, 10)
+    if dib_size < 40 or pixel_offset < 54:
+        raise ValueError(f"Unsupported BMP DIB header: dib={dib_size}, offset={pixel_offset}")
+
+    width, height_signed, planes, bpp, compression = struct.unpack_from("<iiHHI", raw, 18)
+    abs_h = abs(height_signed)
+    if width <= 0 or abs_h <= 0 or width > 8192 or abs_h > 8192:
+        raise ValueError(f"Unsupported BMP dimensions: {width}x{height_signed}")
+    if planes != 1 or bpp not in (24, 32):
+        raise ValueError(f"Unsupported BMP format: planes={planes}, bpp={bpp}")
+    if compression not in (0, 3) or (compression == 3 and bpp != 32):
+        raise ValueError(f"Unsupported BMP compression: {compression} at {bpp}bpp")
+
+    bytes_per_px = bpp // 8
+    row_stride = (width * bytes_per_px + 3) & ~3
+    required_end = pixel_offset + row_stride * abs_h
+    if required_end > len(raw):
+        raise ValueError(f"Truncated BMP pixel data: need {required_end} bytes, got {len(raw)}")
+
+    r_hist = [0] * n_bins
+    g_hist = [0] * n_bins
+    b_hist = [0] * n_bins
+    luma_hist = [0] * n_bins
+
+    waveform_cols = min(64, width)
+    luma_waveform = [[0] * n_bins for _ in range(waveform_cols)]
+    r_parade = [[0] * n_bins for _ in range(waveform_cols)]
+    g_parade = [[0] * n_bins for _ in range(waveform_cols)]
+    b_parade = [[0] * n_bins for _ in range(waveform_cols)]
+
+    bin_map = [min(n_bins - 1, (v * n_bins) >> 8) for v in range(256)]
+    col_map = [(x * waveform_cols) // width for x in range(width)]
+
+    luma_sum = 0
+    shadow_clip = 0
+    highlight_clip = 0
+    mv = memoryview(raw)
+    row_bytes_len = width * bytes_per_px
+
+    for row in range(abs_h):
+        row_start = pixel_offset + row * row_stride
+        row_mv = mv[row_start : row_start + row_bytes_len]
+        for x in range(width):
+            px_off = x * bytes_per_px
+            bv = row_mv[px_off]
+            gv = row_mv[px_off + 1]
+            rv = row_mv[px_off + 2]
+
+            rb = bin_map[rv]
+            gb = bin_map[gv]
+            bb = bin_map[bv]
+            r_hist[rb] += 1
+            g_hist[gb] += 1
+            b_hist[bb] += 1
+
+            luma_u8 = (218 * rv + 732 * gv + 74 * bv + 512) >> 10
+            lb = bin_map[luma_u8]
+            luma_hist[lb] += 1
+
+            col = col_map[x]
+            luma_waveform[col][lb] += 1
+            r_parade[col][rb] += 1
+            g_parade[col][gb] += 1
+            b_parade[col][bb] += 1
+
+            luma_sum += luma_u8
+            if luma_u8 <= 4:
+                shadow_clip += 1
+            elif luma_u8 >= 251:
+                highlight_clip += 1
+
+    pixel_count = width * abs_h
+    return {
+        "width": width,
+        "height": abs_h,
+        "bins": n_bins,
+        "pixel_count": pixel_count,
+        "waveform_cols": waveform_cols,
+        "r_hist": r_hist,
+        "g_hist": g_hist,
+        "b_hist": b_hist,
+        "luma_hist": luma_hist,
+        "luma_waveform": luma_waveform,
+        "r_parade": r_parade,
+        "g_parade": g_parade,
+        "b_parade": b_parade,
+        "avg_luma": round(luma_sum / (255.0 * pixel_count), 6),
+        "shadow_clip_pct": round(100.0 * shadow_clip / pixel_count, 4),
+        "highlight_clip_pct": round(100.0 * highlight_clip / pixel_count, 4),
+    }
+
+
 def scan_sprite_folder_overrides(folder: Path, scratch_dir: Path) -> list[tuple[int, int, int, Path]]:
     """Decode optional striker/defender/ball PNG overrides into raw RGBA scratch files for C++."""
     if not folder.is_dir():
@@ -606,8 +876,8 @@ def push_look_to_live_host_rpc(look: dict[str, Any], *, port: int = 47820) -> di
 
 def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = None) -> Any:
     """Create and show the interactive PySide6 HD-2D Look-Dev Toybox window."""
-    from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QTimer  # type: ignore[import-not-found]
-    from PySide6.QtGui import QColor, QPainter, QPen, QPixmap  # type: ignore[import-not-found]
+    from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer  # type: ignore[import-not-found]
+    from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap  # type: ignore[import-not-found]
     from PySide6.QtWidgets import (  # type: ignore[import-not-found]
         QCheckBox,
         QComboBox,
@@ -625,16 +895,174 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
         QWidget,
     )
 
+    class _WheelSafeSpinBox(QDoubleSpinBox):
+        """QDoubleSpinBox that ignores accidental wheel events unless explicitly focused."""
+
+        def __init__(self, parent: QWidget | None = None) -> None:
+            super().__init__(parent)
+            self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+        def wheelEvent(self, event: Any) -> None:  # noqa: N802
+            if not self.hasFocus():
+                event.ignore()
+                return
+            super().wheelEvent(event)
+
+    class ToyboxScopesWidget(QWidget):
+        """DaVinci-style RGB Parade + Luma Histogram + Shadow/Highlight Clipping scope panel."""
+
+        def __init__(self, parent: QWidget | None = None) -> None:
+            super().__init__(parent)
+            self._metrics: dict[str, Any] | None = None
+            self.setMinimumHeight(140)
+            self.setMaximumHeight(168)
+            self.setMinimumWidth(520)
+
+        def set_metrics(self, metrics: dict[str, Any] | None) -> None:
+            self._metrics = metrics
+            self.update()
+
+        def paintEvent(self, event: Any) -> None:  # noqa: N802
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            w = float(self.width())
+            h = float(self.height())
+            painter.fillRect(QRectF(0.0, 0.0, w, h), QColor(14, 17, 24))
+            painter.setPen(QPen(QColor(43, 51, 68), 1.0))
+            painter.drawRect(QRectF(0.5, 0.5, max(1.0, w - 1.0), max(1.0, h - 1.0)))
+
+            header_h = 20.0
+            font = QFont()
+            font.setPointSize(8)
+            painter.setFont(font)
+
+            metrics = self._metrics
+            if not metrics:
+                painter.setPen(QColor(150, 165, 190))
+                painter.drawText(QRectF(8.0, 4.0, w - 16.0, h - 8.0), Qt.AlignmentFlag.AlignCenter, "Scopes awaiting render...")
+                painter.end()
+                return
+
+            avg_pct = float(metrics.get("avg_luma", 0.0)) * 100.0
+            sh_pct = float(metrics.get("shadow_clip_pct", 0.0))
+            hi_pct = float(metrics.get("highlight_clip_pct", 0.0))
+
+            painter.setPen(QColor(135, 195, 235))
+            painter.drawText(QRectF(8.0, 2.0, 220.0, header_h), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, "SCOPES: RGB PARADE | LUMA HIST")
+
+            clip_x = max(210.0, w - 340.0)
+            painter.setPen(QColor(210, 220, 236))
+            painter.drawText(
+                QRectF(clip_x, 2.0, 110.0, header_h),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+                f"Avg: {avg_pct:.1f}%",
+            )
+            painter.setPen(QColor(100, 210, 255) if sh_pct <= 1.0 else QColor(255, 112, 67))
+            painter.drawText(
+                QRectF(clip_x + 112.0, 2.0, 108.0, header_h),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+                f"Shad: {sh_pct:.2f}%",
+            )
+            painter.setPen(QColor(210, 220, 236) if hi_pct <= 1.0 else QColor(255, 180, 75))
+            painter.drawText(
+                QRectF(clip_x + 220.0, 2.0, w - (clip_x + 228.0), header_h),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+                f"Hi: {hi_pct:.2f}%",
+            )
+
+            pad_x = 8.0
+            pad_bot = 8.0
+            gap = 10.0
+            scope_top = header_h + 2.0
+            scope_h = max(24.0, h - scope_top - pad_bot)
+            parade_w = max(120.0, (w - pad_x * 2.0 - gap) * 0.58)
+            hist_x = pad_x + parade_w + gap
+            hist_w = max(80.0, w - pad_x - hist_x)
+
+            # Graticule lines across both scopes
+            for rect in (QRectF(pad_x, scope_top, parade_w, scope_h), QRectF(hist_x, scope_top, hist_w, scope_h)):
+                painter.fillRect(rect, QColor(10, 13, 19))
+                painter.setPen(QPen(QColor(30, 37, 52), 1.0))
+                for frac in (0.25, 0.5, 0.75):
+                    gy = rect.top() + rect.height() * frac
+                    painter.drawLine(int(round(rect.left())), int(round(gy)), int(round(rect.right())), int(round(gy)))
+                painter.setPen(QPen(QColor(40, 48, 66), 1.0))
+                painter.drawRect(rect)
+
+            # RGB Parade (3 side-by-side waveforms)
+            sub_w = parade_w / 3.0
+            n_bins = max(2, int(metrics.get("bins", 64)))
+            channels = (
+                ("R", metrics.get("r_parade", ()), QColor(242, 82, 82)),
+                ("G", metrics.get("g_parade", ()), QColor(92, 214, 112)),
+                ("B", metrics.get("b_parade", ()), QColor(82, 168, 250)),
+            )
+            for idx, (label, parade, base_col) in enumerate(channels):
+                sx = pad_x + idx * sub_w
+                if idx > 0:
+                    painter.setPen(QPen(QColor(36, 44, 60), 1.0))
+                    painter.drawLine(int(round(sx)), int(round(scope_top)), int(round(sx)), int(round(scope_top + scope_h)))
+                n_cols = max(1, len(parade))
+                col_w = max(1.0, (sub_w - 2.0) / n_cols)
+                bin_h = max(1.0, scope_h / n_bins)
+                for cx_i, col_bins in enumerate(parade):
+                    col_max = max(col_bins) if col_bins else 0
+                    if col_max <= 0:
+                        continue
+                    denom = math.log1p(float(col_max))
+                    px = sx + 1.0 + cx_i * col_w
+                    for b_i, cnt in enumerate(col_bins):
+                        if cnt <= 0:
+                            continue
+                        norm = math.log1p(float(cnt)) / denom if denom > 0.0 else 1.0
+                        alpha = min(250, max(55, int(round(55.0 + norm * 195.0))))
+                        col = QColor(base_col.red(), base_col.green(), base_col.blue(), alpha)
+                        py = scope_top + scope_h - ((b_i + 1) / n_bins) * scope_h
+                        painter.fillRect(QRectF(px, py, max(1.0, col_w), max(1.2, bin_h)), col)
+                painter.setPen(QColor(base_col.red(), base_col.green(), base_col.blue(), 220))
+                painter.drawText(QRectF(sx + 4.0, scope_top + 2.0, 18.0, 14.0), Qt.AlignmentFlag.AlignLeft, label)
+
+            # Luma Histogram bars
+            l_hist = metrics.get("luma_hist", ())
+            max_l = max(l_hist) if l_hist else 0
+            if max_l > 0 and len(l_hist) > 0:
+                n_h = len(l_hist)
+                bar_w = max(1.0, (hist_w - 4.0) / n_h)
+                denom_l = math.log1p(float(max_l))
+                for b_i, cnt in enumerate(l_hist):
+                    if cnt <= 0:
+                        continue
+                    # Blend linear and log height so peaks and shadows both read cleanly.
+                    lin = float(cnt) / float(max_l)
+                    logv = math.log1p(float(cnt)) / denom_l if denom_l > 0.0 else lin
+                    frac = 0.45 * lin + 0.55 * logv
+                    bh = max(1.5, frac * (scope_h - 6.0))
+                    bx = hist_x + 2.0 + b_i * bar_w
+                    by = scope_top + scope_h - bh
+                    if b_i == 0 and sh_pct > 1.0:
+                        bar_col = QColor(90, 200, 255, 225)
+                    elif b_i == n_h - 1 and hi_pct > 1.0:
+                        bar_col = QColor(255, 190, 80, 230)
+                    else:
+                        bar_col = QColor(210, 222, 238, 210)
+                    painter.fillRect(QRectF(bx, by, max(1.0, bar_w - 0.5), bh), bar_col)
+            painter.setPen(QColor(180, 195, 218, 210))
+            painter.drawText(QRectF(hist_x + 5.0, scope_top + 2.0, hist_w - 10.0, 14.0), Qt.AlignmentFlag.AlignLeft, "LUMA")
+            painter.end()
+
     class ToyboxPreviewLabel(QLabel):
-        """Interactive preview viewport supporting Split-Wipe drag, hairline overlay, and double-click reset."""
+        """Interactive preview viewport: Split-Wipe drag, Right/Alt+Left camera drag, Wheel DoF scrub, dbl-click reset."""
 
         def __init__(self, owner: "Hd2dLookDevToyboxWindow", parent: QWidget | None = None) -> None:
             super().__init__("Rendering sandbox...", parent)
             self._owner = owner
             self._dragging_split = False
+            self._dragging_camera = False
+            self._cam_drag_last = QPointF(0.0, 0.0)
             self.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.setMinimumSize(640, 360)
             self.setStyleSheet("background-color: #12151c; border: 1px solid #2b3344;")
+            self.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
             self.setMouseTracking(True)
 
         def image_rect(self) -> QRectF:
@@ -653,6 +1081,15 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             return max(0.0, min(1.0, ratio))
 
         def mousePressEvent(self, event: Any) -> None:  # noqa: N802
+            alt_held = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
+            if event.button() == Qt.MouseButton.RightButton or (
+                event.button() == Qt.MouseButton.LeftButton and alt_held
+            ):
+                self._dragging_camera = True
+                self._cam_drag_last = QPointF(float(event.position().x()), float(event.position().y()))
+                self.setCursor(Qt.CursorShape.ClosedHandCursor)
+                event.accept()
+                return
             if event.button() == Qt.MouseButton.LeftButton and self._owner.compare_mode == "split_wipe":
                 self._dragging_split = True
                 self._owner.set_split_ratio(self._ratio_from_pos_x(float(event.position().x())), refresh=True)
@@ -661,6 +1098,18 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             super().mousePressEvent(event)
 
         def mouseMoveEvent(self, event: Any) -> None:  # noqa: N802
+            if self._dragging_camera and (
+                (event.buttons() & Qt.MouseButton.RightButton)
+                or (event.buttons() & Qt.MouseButton.LeftButton)
+            ):
+                pos = QPointF(float(event.position().x()), float(event.position().y()))
+                dx = pos.x() - self._cam_drag_last.x()
+                dy = pos.y() - self._cam_drag_last.y()
+                self._cam_drag_last = pos
+                height_only = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+                self._owner.nudge_camera_from_drag(dx, dy, height_only=height_only)
+                event.accept()
+                return
             if self._owner.compare_mode == "split_wipe":
                 self.setCursor(Qt.CursorShape.SplitHCursor)
                 if self._dragging_split and (event.buttons() & Qt.MouseButton.LeftButton):
@@ -672,6 +1121,18 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             super().mouseMoveEvent(event)
 
         def mouseReleaseEvent(self, event: Any) -> None:  # noqa: N802
+            if self._dragging_camera and event.button() in (
+                Qt.MouseButton.RightButton,
+                Qt.MouseButton.LeftButton,
+            ):
+                self._dragging_camera = False
+                self.setCursor(
+                    Qt.CursorShape.SplitHCursor
+                    if self._owner.compare_mode == "split_wipe"
+                    else Qt.CursorShape.ArrowCursor
+                )
+                event.accept()
+                return
             if event.button() == Qt.MouseButton.LeftButton and self._dragging_split:
                 self._dragging_split = False
                 self._owner.set_split_ratio(self._ratio_from_pos_x(float(event.position().x())), refresh=True)
@@ -679,9 +1140,33 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
                 return
             super().mouseReleaseEvent(event)
 
+        def wheelEvent(self, event: Any) -> None:  # noqa: N802
+            mods = event.modifiers()
+            has_mod = bool(mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier))
+            if self._owner.zoom_mode == "2x" and not has_mod:
+                super().wheelEvent(event)
+                return
+            dy = float(event.angleDelta().y())
+            if abs(dy) > 0.0:
+                steps = dy / 120.0
+            else:
+                steps = float(event.pixelDelta().y()) / 60.0
+            if abs(steps) < 1e-4:
+                super().wheelEvent(event)
+                return
+            if mods & Qt.KeyboardModifier.ShiftModifier:
+                step_size = 0.08
+            elif mods & Qt.KeyboardModifier.ControlModifier:
+                step_size = 0.02
+            else:
+                step_size = 0.04
+            self._owner.scrub_dof_focal_distance(steps * step_size)
+            event.accept()
+
         def mouseDoubleClickEvent(self, event: Any) -> None:  # noqa: N802
             if event.button() == Qt.MouseButton.LeftButton:
                 self._dragging_split = False
+                self._dragging_camera = False
                 self._owner.reset_viewport()
                 event.accept()
                 return
@@ -725,8 +1210,8 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
     class Hd2dLookDevToyboxWindow(QMainWindow):
         def __init__(self, bdir: Path | None = None, parent: QWidget | None = None) -> None:
             super().__init__(parent)
-            self.setWindowTitle("Captain Tsubasa II — HD-2D Look-Dev Toybox (Phase 0.5)")
-            self.resize(1320, 780)
+            self.setWindowTitle("Captain Tsubasa II — HD-2D Look-Dev Toybox (Phase 0.6)")
+            self.resize(1360, 860)
             self.toybox_exe = find_toybox_binary(bdir)
             self.look_a = make_default_look()
             self.look_b = make_default_look()
@@ -737,6 +1222,8 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             self.frame_num = 1
             self.pending_bursts: list[str] = []
             self.hot_reload_count = 0
+            self.last_scope_metrics: dict[str, Any] | None = None
+            self.snapshots: list[dict[str, Any] | None] = [None, None, None, None]
             self._tmp_dir = tempfile.TemporaryDirectory(prefix="captain_toybox_ui_")
             self._preview_bmp = Path(self._tmp_dir.name) / "preview.bmp"
             self._last_pixmap: QPixmap | None = None
@@ -746,7 +1233,7 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             self.setCentralWidget(central)
             root_layout = QHBoxLayout(central)
 
-            # Left: Live Viewport + Comparison / Zoom Bar
+            # Left: Live Viewport + Comparison / Zoom Bar + Scopes + 4-Slot Snapshot Shelf
             left_col = QVBoxLayout()
             compare_bar = QHBoxLayout()
             self.compare_combo = QComboBox()
@@ -766,6 +1253,9 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             self.copy_a_to_b_btn.clicked.connect(self.copy_a_to_b)
             self.play_anim_chk = QCheckBox("Animate")
             self.play_anim_chk.toggled.connect(self._on_animate_toggled)
+            self.scopes_chk = QCheckBox("Scopes")
+            self.scopes_chk.setChecked(True)
+            self.scopes_chk.toggled.connect(self.set_scopes_visible)
 
             compare_bar.addWidget(QLabel("View:"))
             compare_bar.addWidget(self.compare_combo)
@@ -775,6 +1265,7 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             compare_bar.addWidget(self.zoom_combo)
             compare_bar.addWidget(self.copy_a_to_b_btn)
             compare_bar.addWidget(self.play_anim_chk)
+            compare_bar.addWidget(self.scopes_chk)
             left_col.addLayout(compare_bar)
 
             self.preview_label = ToyboxPreviewLabel(self)
@@ -787,8 +1278,49 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             self.preview_scroll.viewport().installEventFilter(self)
             left_col.addWidget(self.preview_scroll, 1)
 
+            self.scopes_widget = ToyboxScopesWidget(self)
+            left_col.addWidget(self.scopes_widget)
+
+            snap_grp = QGroupBox("Look Snapshot Shelf (Click Thumbnail to Recall)")
+            snap_row = QHBoxLayout(snap_grp)
+            snap_row.setContentsMargins(6, 4, 6, 4)
+            snap_ctrl = QVBoxLayout()
+            snap_ctrl.addWidget(QLabel("Recall ->"))
+            self.snap_target_combo = QComboBox()
+            self.snap_target_combo.addItems(["Look A", "Look B"])
+            snap_ctrl.addWidget(self.snap_target_combo)
+            snap_ctrl.addStretch(1)
+            snap_row.addLayout(snap_ctrl)
+
+            self.snap_thumb_btns: list[QPushButton] = []
+            self.snap_save_btns: list[QPushButton] = []
+            for slot_idx in range(4):
+                slot_col = QVBoxLayout()
+                slot_col.setSpacing(2)
+                thumb_btn = QPushButton(f"Snap {slot_idx + 1}\n(Empty)")
+                thumb_btn.setFixedSize(124, 66)
+                thumb_btn.setIconSize(QSize(116, 60))
+                thumb_btn.setStyleSheet(
+                    "QPushButton { background-color: #161b26; color: #9cb0cc; border: 1px solid #2d374c; font-size: 11px; }"
+                    "QPushButton:hover { border-color: #5ea8e8; }"
+                )
+                thumb_btn.clicked.connect(
+                    lambda _checked=False, idx=slot_idx: self.recall_snapshot(idx, self.snap_target_combo.currentText())
+                )
+                save_btn = QPushButton(f"Save Snap {slot_idx + 1}")
+                save_btn.setFixedHeight(22)
+                save_btn.clicked.connect(lambda _checked=False, idx=slot_idx: self.save_snapshot(idx))
+                slot_col.addWidget(thumb_btn)
+                slot_col.addWidget(save_btn)
+                snap_row.addLayout(slot_col)
+                self.snap_thumb_btns.append(thumb_btn)
+                self.snap_save_btns.append(save_btn)
+            snap_row.addStretch(1)
+            left_col.addWidget(snap_grp)
+
             self.status_label = QLabel(
-                f"Backend: {self.toybox_exe.name if self.toybox_exe else 'Python fallback'} | Drag preview to wipe, double-click to reset"
+                f"Backend: {self.toybox_exe.name if self.toybox_exe else 'Python fallback'} | "
+                "L-Drag: Wipe | R/Alt-Drag: Tilt/Height | Wheel: DoF | DblClick: Reset"
             )
             left_col.addWidget(self.status_label)
             root_layout.addLayout(left_col, 3)
@@ -802,7 +1334,7 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             self._check_controls: dict[str, QCheckBox] = {}
 
             def add_spin(form: QFormLayout, key: str, label: str, lo: float, hi: float, step: float) -> QDoubleSpinBox:
-                sp = QDoubleSpinBox()
+                sp = _WheelSafeSpinBox()
                 sp.setRange(lo, hi)
                 sp.setSingleStep(step)
                 sp.setDecimals(2)
@@ -911,9 +1443,12 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             export_row = QHBoxLayout()
             self.export_cdl_btn = QPushButton("Export .cdl XML...")
             self.export_cdl_btn.clicked.connect(self._on_export_cdl)
+            self.import_cdl_btn = QPushButton("Import .cdl XML...")
+            self.import_cdl_btn.clicked.connect(self._on_import_cdl)
             self.export_cube_btn = QPushButton("Export .cube LUT...")
             self.export_cube_btn.clicked.connect(self._on_export_cube)
             export_row.addWidget(self.export_cdl_btn)
+            export_row.addWidget(self.import_cdl_btn)
             export_row.addWidget(self.export_cube_btn)
             deck_layout.addLayout(export_row)
             deck_layout.addStretch(1)
@@ -1042,6 +1577,98 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             self.set_split_ratio(0.50, refresh=True)
             self.status_label.setText("Reset preview zoom (Fit) and Split Wipe (50%)")
 
+        def set_scopes_visible(self, visible: bool) -> None:
+            show = bool(visible)
+            self.scopes_widget.setVisible(show)
+            if self.scopes_chk.isChecked() != show:
+                self.scopes_chk.blockSignals(True)
+                self.scopes_chk.setChecked(show)
+                self.scopes_chk.blockSignals(False)
+            if show and self._preview_bmp.is_file():
+                self._update_scopes_from_preview()
+
+        def nudge_camera_from_drag(self, dx: float, dy: float, *, height_only: bool = False) -> None:
+            active = self._active_look()
+            if not height_only:
+                tilt = max(0.0, min(45.0, float(active.get("tilt_deg", 24.0)) - float(dy) * 0.22))
+                active["tilt_deg"] = round(tilt, 3)
+            h_delta = (-float(dy) * 0.012) if height_only else (-float(dy) * 0.006 + float(dx) * 0.004)
+            cam_h = max(0.5, min(3.0, float(active.get("camera_height", 1.25)) + h_delta))
+            active["camera_height"] = round(cam_h, 3)
+            self._sync_controls_from_look()
+            self.status_label.setText(
+                f"Camera Tilt: {float(active['tilt_deg']):.1f} deg | Height: {float(active['camera_height']):.2f}"
+            )
+            self.refresh_preview()
+
+        def scrub_dof_focal_distance(self, delta: float) -> None:
+            active = self._active_look()
+            focal = max(0.0, min(1.0, float(active.get("focal_distance", 0.52)) + float(delta)))
+            active["focal_distance"] = round(focal, 4)
+            self._sync_controls_from_look()
+            self.status_label.setText(f"DoF Focal Distance: {focal:.2f}")
+            self.refresh_preview()
+
+        def save_snapshot(self, slot_index: int) -> dict[str, Any]:
+            if slot_index < 0 or slot_index >= len(self.snapshots):
+                raise IndexError(f"Snapshot slot out of range: {slot_index}")
+            snap_look = dict(self._active_look())
+            pm = self._last_pixmap
+            thumb_pm: QPixmap | None = None
+            if pm is not None and not pm.isNull():
+                thumb_pm = pm.scaled(
+                    QSize(116, 60),
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                ).copy()
+                painter = QPainter(thumb_pm)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(12, 16, 24, 190))
+                painter.drawRoundedRect(QRectF(3.0, 3.0, 26.0, 15.0), 3.0, 3.0)
+                painter.setPen(QColor(135, 225, 255))
+                badge_font = QFont()
+                badge_font.setPointSize(7)
+                badge_font.setBold(True)
+                painter.setFont(badge_font)
+                painter.drawText(QRectF(3.0, 3.0, 26.0, 15.0), Qt.AlignmentFlag.AlignCenter, f"S{slot_index + 1}")
+                painter.end()
+
+            self.snapshots[slot_index] = {"look": snap_look, "pixmap": thumb_pm}
+            btn = self.snap_thumb_btns[slot_index]
+            name = str(snap_look.get("look_name") or f"snap_{slot_index + 1}")
+            mood = str(snap_look.get("weather_mood") or "clear_day")
+            if thumb_pm is not None and not thumb_pm.isNull():
+                btn.setText("")
+                btn.setIcon(QIcon(thumb_pm))
+            else:
+                btn.setIcon(QIcon())
+                btn.setText(f"Snap {slot_index + 1}\n{name[:12]}")
+            btn.setToolTip(f"Snap {slot_index + 1}: {name} ({mood}) — Click to recall")
+            self.status_label.setText(f"Saved Look Snapshot {slot_index + 1} ({name})")
+            return dict(snap_look)
+
+        def recall_snapshot(self, slot_index: int, target: str = "slot_a") -> dict[str, Any] | None:
+            if slot_index < 0 or slot_index >= len(self.snapshots):
+                raise IndexError(f"Snapshot slot out of range: {slot_index}")
+            entry = self.snapshots[slot_index]
+            if entry is None:
+                self.status_label.setText(f"Snapshot {slot_index + 1} is empty")
+                return None
+            recalled = dict(entry["look"])
+            norm_target = str(target).strip().lower()
+            is_b = norm_target in ("slot_b", "look b", "b")
+            if is_b:
+                self.look_b = recalled
+                dest_label = "Look B"
+            else:
+                self.look_a = recalled
+                dest_label = "Look A"
+            self._sync_controls_from_look()
+            self._reset_watch_baseline()
+            self.status_label.setText(f"Recalled Snapshot {slot_index + 1} -> {dest_label}")
+            self.refresh_preview()
+            return dict(recalled)
+
         def _on_animate_toggled(self, enabled: bool) -> None:
             if enabled:
                 self._anim_timer.start()
@@ -1129,6 +1756,33 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
                 except Exception as exc:
                     self.status_label.setText(f"CDL export rejected: {exc}")
 
+        def import_cdl_text(self, xml_text: str) -> dict[str, Any]:
+            cdl = import_asc_cdl_xml(xml_text)
+            updated = apply_cdl_to_look(cdl, self._active_look())
+            if self.compare_mode == "slot_b":
+                self.look_b = updated
+            else:
+                self.look_a = updated
+            self._sync_controls_from_look()
+            self._reset_watch_baseline()
+            self.status_label.setText(f"Imported Resolve ASC-CDL: {cdl['id']}")
+            self.refresh_preview()
+            return cdl
+
+        def _on_import_cdl(self) -> None:
+            chosen, _ = QFileDialog.getOpenFileName(
+                self,
+                "Import DaVinci Resolve ASC-CDL XML",
+                str(DEFAULT_SANDBOX_PACK_DIR),
+                "ASC CDL XML (*.cdl *.xml)",
+            )
+            if chosen:
+                try:
+                    xml_text = Path(chosen).read_text(encoding="utf-8")
+                    self.import_cdl_text(xml_text)
+                except Exception as exc:
+                    self.status_label.setText(f"CDL import rejected: {exc}")
+
         def _on_export_cube(self) -> None:
             DEFAULT_SANDBOX_PACK_DIR.mkdir(parents=True, exist_ok=True)
             chosen, _ = QFileDialog.getSaveFileName(
@@ -1180,6 +1834,16 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
                 )
             self.preview_label.update()
 
+        def _update_scopes_from_preview(self) -> None:
+            if not self._preview_bmp.is_file():
+                return
+            try:
+                metrics = compute_bmp_scope_metrics(self._preview_bmp, bins=64)
+            except Exception:
+                return
+            self.last_scope_metrics = metrics
+            self.scopes_widget.set_metrics(metrics)
+
         def refresh_preview(self) -> dict[str, Any]:
             bursts = list(self.pending_bursts)
             self.pending_bursts.clear()
@@ -1202,6 +1866,8 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             if not pm.isNull():
                 self._last_pixmap = pm
                 self._apply_preview_pixmap()
+            if self.scopes_chk.isChecked():
+                self._update_scopes_from_preview()
             return stats
 
         def closeEvent(self, event: Any) -> None:  # noqa: N802
