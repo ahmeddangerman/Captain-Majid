@@ -46,9 +46,29 @@ if str(TOOLS_DIR) not in sys.path:
 from tools import classic_creator_studio as studio  # noqa: E402
 from tools import verify_all_offline as offline  # noqa: E402
 
-BUILD_DIR = Path(
-    os.environ.get("CAPTAIN_BUILD_DIR", str(REPO_ROOT / "build" / "task013-msvc-final"))
-).resolve()
+def _resolve_build_dir(
+    explicit_dir: Optional[Path] = None,
+    env: Optional[dict[str, str]] = None,
+) -> Path:
+    """Resolve build dir from --build-dir or CAPTAIN_BUILD_DIR, anchoring relative paths cleanly."""
+    if explicit_dir is not None:
+        cand = explicit_dir
+        if not cand.is_absolute():
+            cwd_cand = (Path.cwd() / cand).resolve()
+            repo_cand = (REPO_ROOT / cand).resolve()
+            cand = cwd_cand if cwd_cand.exists() else repo_cand
+        return cand.resolve()
+    env_map = os.environ if env is None else env
+    raw = env_map.get("CAPTAIN_BUILD_DIR", "").strip()
+    if raw:
+        p = Path(raw)
+        if not p.is_absolute():
+            p = REPO_ROOT / p
+        return p.resolve()
+    return (REPO_ROOT / "build" / "task013-msvc-final").resolve()
+
+
+BUILD_DIR = _resolve_build_dir()
 
 USER_CONFIG_FILENAME = "classic_user_config.json"
 USER_CONFIG_SCHEMA = "captain.classic.user_config.v1"
@@ -628,6 +648,55 @@ class SinglePlayerPcE2ESoakTests(unittest.TestCase):
         res_win_zero = _close_live_host_cleanly([self.bins["win32"]], cwd=z_root, env=z_env)
         self.assertEqual(res_win_zero["returncode"], 0, f"Win32 zero-CLI failed: {res_win_zero['stderr']}")
 
+        # True zero-CLI launch with pre-persisted Arabic RTL + 16:9 + scale=4 + audio volumes/mute
+        z_ar_root = self.work / "zero_cli_ar_persisted"
+        z_ar_content = z_ar_root / "content"
+        z_ar_saves = z_ar_content / "saves"
+        z_ar_saves.mkdir(parents=True, exist_ok=True)
+        (z_ar_content / "zero.cmjpack").write_bytes(self.pack_path.read_bytes())
+        (z_ar_content / "zero.cmjpdist").write_bytes(self.dist_path.read_bytes())
+        (z_ar_content / "zero.cmjball").write_text(self.vel_path.read_text(encoding="ascii"), encoding="ascii")
+        z_ar_cfg = z_ar_saves / USER_CONFIG_FILENAME
+        z_ar_cfg.write_text(
+            _make_signed_user_config_json(
+                z_ar_saves,
+                language="ar",
+                fullscreen=False,
+                window_scale=4,
+                aspect_mode="16:9",
+                master_volume=55,
+                bgm_volume=40,
+                sfx_volume=65,
+                muted=True,
+                shader_preset="crt_scanlines",
+                weather_physics_opt_in=False,
+                first_run_completed=True,
+            ),
+            encoding="utf-8",
+        )
+        z_ar_env = _isolated_host_env(z_ar_root, build_dir=BUILD_DIR, sdl_dummy=False, content_dir=z_ar_content)
+        res_sdl_ar_zero = _close_live_host_cleanly([self.bins["sdl"]], cwd=z_ar_root, env=z_ar_env)
+        self.assertEqual(res_sdl_ar_zero["returncode"], 0, f"SDL Arabic zero-CLI failed: {res_sdl_ar_zero['stderr']}")
+        self.assertTrue(res_sdl_ar_zero["windows"], "SDL Arabic zero-CLI created no window")
+        _hwnd, _title, (w_zero, h_zero) = res_sdl_ar_zero["windows"][0]
+        self.assertEqual((w_zero, h_zero), (1280, 720))
+        persisted_ar = _validate_user_config_file(z_ar_cfg, expected_language="ar")
+        self.assertEqual(persisted_ar["window_scale"], 4)
+        self.assertEqual(persisted_ar["aspect_mode"], "16:9")
+        self.assertEqual(persisted_ar["bgm_volume"], 40)
+        self.assertEqual(persisted_ar["sfx_volume"], 65)
+        self.assertTrue(persisted_ar["muted"])
+
+        # True zero-CLI minimal built-in fallback when CAPTAIN_CONTENT_DIR has no packs
+        z_empty_root = self.work / "zero_cli_empty"
+        z_empty_content = z_empty_root / "empty_content"
+        z_empty_content.mkdir(parents=True, exist_ok=True)
+        z_empty_env = _isolated_host_env(
+            z_empty_root, build_dir=BUILD_DIR, sdl_dummy=False, content_dir=z_empty_content
+        )
+        res_win_empty = _close_live_host_cleanly([self.bins["win32"]], cwd=z_empty_root, env=z_empty_env)
+        self.assertEqual(res_win_empty["returncode"], 0, f"Win32 empty zero-CLI failed: {res_win_empty['stderr']}")
+
         # B. Explicit --save-dir live boot + --render-check on BOTH hosts
         hosts = (
             ("sdl", self.bins["sdl"], (960, 720)),
@@ -678,11 +747,13 @@ class SinglePlayerPcE2ESoakTests(unittest.TestCase):
         )
         tampered_obj = json.loads(valid_ar)
         tampered_obj["crc32"] = "00000000" if tampered_obj["crc32"] != "00000000" else "11111111"
-        corrupt_cases = (
-            ("truncated_json", '{"schema":"captain.classic.user_config.v1","language":"ar"'),
-            ("empty_file", ""),
-            ("trailing_junk", valid_ar.strip() + " trailing_garbage"),
-            ("crc_tampered", json.dumps(tampered_obj, separators=(",", ":")) + "\n"),
+        corrupt_cases: tuple[tuple[str, bytes], ...] = (
+            ("truncated_json", b'{"schema":"captain.classic.user_config.v1","language":"ar"'),
+            ("empty_file", b""),
+            ("trailing_junk", (valid_ar.strip() + " trailing_garbage").encode("utf-8")),
+            ("crc_tampered", (json.dumps(tampered_obj, separators=(",", ":")) + "\n").encode("utf-8")),
+            ("invalid_utf8", b'{"schema":"captain.classic.user_config.v1",\xff\xfe\x00bad}'),
+            ("out_of_range_scale", valid_ar.replace('"window_scale":3', '"window_scale":99').encode("utf-8")),
         )
 
         for hname, exe in (("sdl", self.bins["sdl"]), ("win32", self.bins["win32"])):
@@ -692,7 +763,8 @@ class SinglePlayerPcE2ESoakTests(unittest.TestCase):
                     sdir = c_root / "saves"
                     sdir.mkdir(parents=True, exist_ok=True)
                     cfg_path = sdir / USER_CONFIG_FILENAME
-                    cfg_path.write_text(bad_payload, encoding="utf-8")
+                    bak_path = sdir / f"{USER_CONFIG_FILENAME}.bak"
+                    cfg_path.write_bytes(bad_payload)
 
                     env_live = _isolated_host_env(c_root, build_dir=BUILD_DIR, sdl_dummy=False)
                     res = _close_live_host_cleanly(
@@ -705,14 +777,24 @@ class SinglePlayerPcE2ESoakTests(unittest.TestCase):
                         0,
                         f"{hname} crashed/failed on corrupt config ({cname}): {res['stderr']}",
                     )
+                    self.assertTrue(
+                        bak_path.is_file(),
+                        f"{hname} did not preserve corrupt backup .bak for ({cname})",
+                    )
+                    self.assertEqual(
+                        bak_path.read_bytes(),
+                        bad_payload,
+                        f"{hname} .bak bytes did not match original corrupt payload ({cname})",
+                    )
                     recovered = _validate_user_config_file(cfg_path, expected_language="en")
                     self.assertEqual(recovered["aspect_mode"], "4:3")
+                    self.assertEqual(recovered["window_scale"], 3)
                     self.assertEqual(recovered["shader_preset"], "crisp_pixel")
                     self.assertFalse(recovered["weather_physics_opt_in"])
                     self.assertFalse(recovered["muted"])
 
                     # Headless --render-check with corrupt file also exits 0 safely
-                    cfg_path.write_text(bad_payload, encoding="utf-8")
+                    cfg_path.write_bytes(bad_payload)
                     env_rc = _isolated_host_env(c_root, build_dir=BUILD_DIR, sdl_dummy=(hname == "sdl"))
                     bmp = c_root / f"rc_{hname}_{cname}.bmp"
                     _run_checked(
@@ -951,6 +1033,17 @@ class SinglePlayerPcE2ESoakTests(unittest.TestCase):
             win_all.stdout,
             "SDL2 and Win32 --self-check-all JSON outputs were not byte-identical",
         )
+        sdl_menu = _run_checked([self.bins["sdl"], "--sp-menu-self-check"], cwd=REPO_ROOT, env=sdl_env)
+        win_menu = _run_checked([self.bins["win32"], "--sp-menu-self-check"], cwd=REPO_ROOT, env=win_env)
+        self.assertEqual(
+            sdl_menu.stdout,
+            win_menu.stdout,
+            "SDL2 and Win32 --sp-menu-self-check JSON outputs were not byte-identical",
+        )
+        menu_payload = json.loads(sdl_menu.stdout)
+        self.assertTrue(menu_payload.get("all_checks_passed"), menu_payload)
+        self.assertTrue(menu_payload.get("trilingual_cards_ok"), menu_payload)
+        self.assertTrue(menu_payload.get("back_nav_contract_ok"), menu_payload)
         payload = json.loads(sdl_all.stdout)
         self.assertTrue(payload.get("all_checks_passed"), payload)
         self.assertTrue(payload.get("unified_digest"), payload)
@@ -1152,6 +1245,68 @@ class SinglePlayerPcE2ESoakTests(unittest.TestCase):
         # Cross-host SDL2 vs Win32 simulation invariance on identical resume checkpoint
         self.assertEqual(len(set(all_rec_hashes)), 1, f"Recording outputs diverged: {all_rec_hashes}")
 
+    def test_06_captain_build_dir_and_language_switching_persistence(self) -> None:
+        """CAPTAIN_BUILD_DIR resolution + sequential EN->AR->JA->EN persisted language switching."""
+        # 1. Verify _resolve_build_dir handles unset, empty, relative, and absolute CAPTAIN_BUILD_DIR cleanly.
+        default_dir = (REPO_ROOT / "build" / "task013-msvc-final").resolve()
+        self.assertEqual(_resolve_build_dir(env={}), default_dir)
+        self.assertEqual(_resolve_build_dir(env={"CAPTAIN_BUILD_DIR": "   "}), default_dir)
+        self.assertEqual(
+            _resolve_build_dir(env={"CAPTAIN_BUILD_DIR": "build/custom-candidate"}),
+            (REPO_ROOT / "build" / "custom-candidate").resolve(),
+        )
+        self.assertEqual(_resolve_build_dir(env={"CAPTAIN_BUILD_DIR": str(BUILD_DIR)}), BUILD_DIR)
+
+        self._require_ready()
+
+        # 2. Sequential persisted language switching EN -> AR -> JA -> EN across live SDL2 & Win32 hosts
+        expected_win32_titles = {
+            "en": "Captain Majid",
+            "ar": "\u0627\u0644\u0643\u0627\u0628\u062a\u0646 \u0645\u0627\u062c\u062f",
+            "ja": "\u30ad\u30e3\u30d7\u30c6\u30f3\u7ffcII",
+        }
+        for hname, exe in (("sdl", self.bins["sdl"]), ("win32", self.bins["win32"])):
+            l_root = self.work / f"lang_switch_{hname}"
+            sdir = l_root / "saves"
+            sdir.mkdir(parents=True, exist_ok=True)
+            cfg_path = sdir / USER_CONFIG_FILENAME
+            env_live = _isolated_host_env(l_root, build_dir=BUILD_DIR, sdl_dummy=False)
+            seen_titles: dict[str, str] = {}
+            for lang in ("en", "ar", "ja", "en"):
+                with self.subTest(host=hname, lang=lang):
+                    cfg_path.write_text(
+                        _make_signed_user_config_json(
+                            sdir,
+                            language=lang,
+                            window_scale=2,
+                            aspect_mode="4:3",
+                            master_volume=70,
+                            bgm_volume=55,
+                            sfx_volume=80,
+                            muted=False,
+                            shader_preset="crisp_pixel",
+                            weather_physics_opt_in=False,
+                            first_run_completed=True,
+                        ),
+                        encoding="utf-8",
+                    )
+                    res = _close_live_host_cleanly(
+                        [exe, self.pack_path, "--resume", self.save_path, "--save-dir", sdir],
+                        cwd=l_root,
+                        env=env_live,
+                    )
+                    self.assertEqual(res["returncode"], 0, f"{hname} lang={lang} failed: {res['stderr']}")
+                    self.assertTrue(res["windows"], f"{hname} lang={lang} created no window")
+                    _hwnd, title, _geom = res["windows"][0]
+                    seen_titles[lang] = title
+                    if hname == "win32":
+                        self.assertIn(expected_win32_titles[lang], title)
+                    persisted = _validate_user_config_file(cfg_path, expected_language=lang)
+                    self.assertEqual(persisted["window_scale"], 2)
+                    self.assertEqual(persisted["bgm_volume"], 55)
+            if hname == "win32":
+                self.assertEqual(len(set(seen_titles.values())), 3, f"{hname} titles did not vary: {seen_titles}")
+
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     global BUILD_DIR
@@ -1159,11 +1314,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument(
         "--build-dir",
         type=Path,
-        default=BUILD_DIR,
-        help="Path to compiled Classic build directory (default: build/task013-msvc-final)",
+        default=None,
+        help="Path to compiled Classic build directory (default: CAPTAIN_BUILD_DIR or build/task013-msvc-final)",
     )
     args, remaining = parser.parse_known_args(argv)
-    BUILD_DIR = args.build_dir.resolve()
+    BUILD_DIR = _resolve_build_dir(args.build_dir)
+    os.environ["CAPTAIN_BUILD_DIR"] = str(BUILD_DIR)
 
     _bins, missing = _resolve_binaries(BUILD_DIR)
     if missing:

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "captain/classic_agy_frontend_shell.hpp"
+#include "captain/classic_agy_shader_presets.hpp"
 #include "captain/classic_agy_story_dialogue.hpp"
 #include "captain/classic_localization.hpp"
 
@@ -78,6 +79,7 @@ public:
 
     void select_next() noexcept;
     void select_prev() noexcept;
+    void clamp_selection() noexcept;
     bool select_by_id(std::string_view pack_id) noexcept;
     bool toggle_selected_enabled() noexcept;
     bool set_pack_enabled(std::string_view pack_id, bool enabled) noexcept;
@@ -116,6 +118,8 @@ struct ClassicSpQuickToggleBarView {
 };
 
 void clamp_sp_quick_toggles(ClassicSpQuickToggles& toggles) noexcept;
+bool is_valid_classic_sp_quick_toggles(const ClassicSpQuickToggles& toggles) noexcept;
+ClassicLanguage clamp_classic_language(ClassicLanguage language) noexcept;
 void toggle_sp_pause(ClassicSpQuickToggles& toggles) noexcept;
 void toggle_sp_stats_drawer(ClassicSpQuickToggles& toggles) noexcept;
 void toggle_sp_auto_next(ClassicSpQuickToggles& toggles) noexcept;
@@ -174,6 +178,7 @@ public:
     explicit ClassicSpBackNavStateMachine(ClassicSpNavScreen root = ClassicSpNavScreen::title) noexcept;
 
     void reset(ClassicSpNavScreen root = ClassicSpNavScreen::title) noexcept;
+    void set_language(ClassicLanguage language) noexcept;
     ClassicSpNavScreen current_screen() const noexcept { return current_; }
     ClassicLanguage language() const noexcept { return language_; }
     bool is_rtl() const noexcept { return is_classic_rtl(language_); }
@@ -198,6 +203,108 @@ private:
     bool settings_applied_latch_ = false;
     bool mods_applied_latch_ = false;
 };
+
+ClassicSpNavScreen clamp_classic_sp_nav_screen(ClassicSpNavScreen screen) noexcept;
+
+// ---------------------------------------------------------------------------
+// Trilingual (AR RTL / EN / JA) Menu Accessibility Legend & Badge Formatters
+// ---------------------------------------------------------------------------
+
+enum class ClassicSpBadgeKind : std::uint8_t {
+    enabled = 0u,
+    disabled = 1u,
+    installed = 2u,
+    builtin = 3u,
+    expansion = 4u,
+    original_authentic = 5u,
+    rtl_active = 6u,
+    muted = 7u,
+    audible = 8u,
+    fullscreen = 9u,
+    windowed = 10u
+};
+
+enum class ClassicSpLegendAction : std::uint8_t {
+    navigate = 0u,
+    adjust = 1u,
+    confirm = 2u,
+    back = 3u,
+    continue_action = 4u,
+    language = 5u,
+    pause = 6u,
+    stats = 7u,
+    auto_next = 8u,
+    level_panel = 9u,
+    mute = 10u
+};
+
+enum class ClassicSpLayerKind : std::uint8_t {
+    story = 0u,
+    events = 1u,
+    scripts = 2u,
+    roster = 3u,
+    shader = 4u,
+    audio = 5u,
+    rules = 6u,
+    sprites = 7u
+};
+
+struct ClassicSpLegendItemView {
+    ClassicSpLegendAction action = ClassicSpLegendAction::navigate;
+    std::string key_hint{};
+    std::string label{};
+    std::string formatted_chip{};
+};
+
+struct ClassicSpAccessibilityLegendView {
+    ClassicSpNavScreen screen = ClassicSpNavScreen::title;
+    ClassicLanguage language = ClassicLanguage::english;
+    bool right_to_left = false;
+    std::string screen_badge{};
+    std::string direction_badge{};
+    std::string accessibility_note{};
+    std::vector<ClassicSpLegendItemView> items{};
+    std::string formatted_line{};
+};
+
+std::string format_classic_sp_badge(
+    ClassicSpBadgeKind kind,
+    ClassicLanguage language,
+    bool visual_bidi = true);
+
+std::string format_classic_sp_layer_badge(
+    ClassicSpLayerKind kind,
+    ClassicLanguage language,
+    bool visual_bidi = true);
+
+std::string format_classic_sp_layer_badge_by_key(
+    std::string_view canonical_key,
+    ClassicLanguage language,
+    bool visual_bidi = true);
+
+std::string format_classic_sp_key_hint_badge(
+    std::string_view key_hint,
+    std::string_view action_label_utf8,
+    ClassicLanguage language,
+    bool visual_bidi = true);
+
+std::string format_classic_sp_volume_badge(
+    std::uint8_t volume_percent,
+    bool muted,
+    ClassicLanguage language,
+    bool visual_bidi = true);
+
+std::string format_classic_sp_display_badge(
+    ClassicAspectMode aspect_mode,
+    int window_scale,
+    bool fullscreen,
+    ClassicLanguage language,
+    bool visual_bidi = true);
+
+ClassicSpAccessibilityLegendView build_classic_sp_accessibility_legend(
+    ClassicSpNavScreen screen,
+    ClassicLanguage language,
+    bool visual_bidi = true);
 
 struct ClassicSpBackNavContractReport {
     bool all_paths_verified = false;

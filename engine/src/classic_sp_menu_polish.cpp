@@ -12,6 +12,30 @@
 namespace captain {
 namespace {
 
+struct TrilingualEntry {
+    std::string_view en{};
+    std::string_view ar{};
+    std::string_view ja{};
+};
+
+constexpr std::string_view pick_entry(const TrilingualEntry& entry, ClassicLanguage lang) noexcept {
+    switch (lang) {
+    case ClassicLanguage::arabic: return entry.ar;
+    case ClassicLanguage::japanese: return entry.ja;
+    case ClassicLanguage::english:
+    default: return entry.en;
+    }
+}
+
+std::string wrap_ltr_isolate(std::string_view text) {
+    std::string out;
+    out.reserve(text.size() + 6u);
+    out += "\xE2\x81\xA6";
+    out.append(text);
+    out += "\xE2\x81\xA9";
+    return out;
+}
+
 std::string format_visual(std::string_view logical, ClassicLanguage lang) {
     if (is_classic_rtl(lang)) {
         return reorder_bidi_visual_line_utf8(logical, true);
@@ -19,39 +43,267 @@ std::string format_visual(std::string_view logical, ClassicLanguage lang) {
     return std::string(logical);
 }
 
+std::string format_directional(std::string_view logical, ClassicLanguage lang, bool visual_bidi) {
+    if (visual_bidi) {
+        return format_visual(logical, lang);
+    }
+    return std::string(logical);
+}
+
+std::string format_ltr_token(std::string_view token, ClassicLanguage lang, bool visual_bidi) {
+    if (!visual_bidi && is_classic_rtl(lang)) {
+        return wrap_ltr_isolate(token);
+    }
+    return std::string(token);
+}
+
 std::string_view pick_text(const ClassicTrilingualText& txt, ClassicLanguage lang) noexcept {
     return text_for_language(txt, lang, true);
 }
 
+struct BadgeTableEntry {
+    ClassicSpBadgeKind kind;
+    TrilingualEntry label;
+};
+
+constexpr std::array<BadgeTableEntry, 11> kBadgeTable{{
+    {ClassicSpBadgeKind::enabled,            {"ON",               u8"مفعّل",            u8"オン"}},
+    {ClassicSpBadgeKind::disabled,           {"OFF",              u8"معطّل",            u8"オフ"}},
+    {ClassicSpBadgeKind::installed,          {"Installed",        u8"مثبتة",            u8"検出済み"}},
+    {ClassicSpBadgeKind::builtin,            {"Built-in",         u8"مدمجة",            u8"内蔵"}},
+    {ClassicSpBadgeKind::expansion,          {"Expansion",        u8"توسعة قصة",        u8"拡張パック"}},
+    {ClassicSpBadgeKind::original_authentic, {"Classic Original", u8"الكلاسيكي الأصلي", u8"原作準拠"}},
+    {ClassicSpBadgeKind::rtl_active,         {"RTL",              u8"من اليمين لليسار", u8"右から左"}},
+    {ClassicSpBadgeKind::muted,              {"Muted",            u8"مكتوم",            u8"ミュート"}},
+    {ClassicSpBadgeKind::audible,            {"Audio ON",         u8"الصوت مفعّل",      u8"音声オン"}},
+    {ClassicSpBadgeKind::fullscreen,         {"Fullscreen",       u8"ملء الشاشة",       u8"フルスクリーン"}},
+    {ClassicSpBadgeKind::windowed,           {"Windowed",         u8"نافذة",            u8"ウィンドウ"}},
+}};
+
+struct LayerTableEntry {
+    ClassicSpLayerKind kind;
+    std::string_view canonical_key;
+    TrilingualEntry label;
+};
+
+constexpr std::array<LayerTableEntry, 8> kLayerTable{{
+    {ClassicSpLayerKind::story,   "Story",   {"Story",   u8"القصة",    u8"ストーリー"}},
+    {ClassicSpLayerKind::events,  "Events",  {"Events",  u8"الأحداث",  u8"イベント"}},
+    {ClassicSpLayerKind::scripts, "Scripts", {"Scripts", u8"النصوص",   u8"スクリプト"}},
+    {ClassicSpLayerKind::roster,  "Roster",  {"Roster",  u8"التشكيلة", u8"選手名簿"}},
+    {ClassicSpLayerKind::shader,  "Shader",  {"Shader",  u8"المظهر",   u8"シェーダー"}},
+    {ClassicSpLayerKind::audio,   "Audio",   {"Audio",   u8"الصوت",    u8"音声"}},
+    {ClassicSpLayerKind::rules,   "Rules",   {"Rules",   u8"القواعد",  u8"ルール"}},
+    {ClassicSpLayerKind::sprites, "Sprites", {"Sprites", u8"الرسوم",   u8"スプライト"}},
+}};
+
+struct LegendActionEntry {
+    ClassicSpLegendAction action;
+    std::string_view key_hint;
+    TrilingualEntry label;
+};
+
+constexpr std::array<LegendActionEntry, 11> kLegendActionTable{{
+    {ClassicSpLegendAction::navigate,        "Up/Down",    {"Select",       u8"اختيار",       u8"選択"}},
+    {ClassicSpLegendAction::adjust,          "Left/Right", {"Adjust",       u8"تعديل",        u8"調整"}},
+    {ClassicSpLegendAction::confirm,         "Enter/Z",    {"Confirm",      u8"تأكيد",        u8"決定"}},
+    {ClassicSpLegendAction::back,            "Esc/X",      {"Back",         u8"رجوع",         u8"戻る"}},
+    {ClassicSpLegendAction::continue_action, "C",          {"Continue",     u8"متابعة",       u8"続行"}},
+    {ClassicSpLegendAction::language,        "F2",         {"Language",     u8"اللغة",        u8"言語"}},
+    {ClassicSpLegendAction::pause,           "P",          {"Pause",        u8"إيقاف مؤقت",   u8"一時停止"}},
+    {ClassicSpLegendAction::stats,           "F12",        {"Stats",        u8"الإحصائيات",   u8"統計"}},
+    {ClassicSpLegendAction::auto_next,       "F4",         {"Auto-Next",    u8"تقدم تلقائي",  u8"自動送り"}},
+    {ClassicSpLegendAction::level_panel,     "L",          {"Level Panel",  u8"نافذة المستوى", u8"レベル表示"}},
+    {ClassicSpLegendAction::mute,            "M",          {"Mute",         u8"كتم الصوت",    u8"消音"}},
+}};
+
+struct ModBrowserUiStrings {
+    TrilingualEntry title;
+    TrilingualEntry subtitle;
+    TrilingualEntry controls_hint;
+    TrilingualEntry pipe_separator;
+    TrilingualEntry dot_separator;
+    std::string_view creator_author;
+};
+
+constexpr ModBrowserUiStrings kModBrowserUiStrings{
+    {"Single-Player Mod & Expansion Browser",
+     u8"متصفح التعديلات وحزم التوسعة الفردية",
+     u8"1人用モッド・拡張パック一覧"},
+    {"Toggle mods or story expansions, then Continue/Apply or press Back anytime",
+     u8"اختر حزمة تعديل أو قصة إضافية ثم اضغط متابعة أو رجوع",
+     u8"モッドや拡張ストーリーパックを選択して適用・戻る操作を行えます"},
+    {"Up/Down Select | Enter/Z Toggle | C Continue | Esc Back",
+     u8"↑/↓ اختيار  ·  Enter/Z تفعيل  ·  C متابعة  ·  Esc رجوع",
+     u8"↑/↓ 選択  ·  Enter/Z 有効化  ·  C 続行  ·  Esc 戻る"},
+    {" | ", u8" · ", u8" · "},
+    {"  |  ", "  |  ", "  |  "},
+    "Captain Majid Reconstruction Contributors"
+};
+
+struct QuickToggleEntry {
+    std::string_view key_hint;
+    TrilingualEntry label;
+};
+
+constexpr std::array<QuickToggleEntry, 4> kQuickToggleTable{{
+    {"P",   {"Pause",       u8"إيقاف مؤقت",      u8"一時停止"}},
+    {"F12", {"Stats",       u8"الإحصائيات",      u8"統計"}},
+    {"F4",  {"Auto-Next",   u8"تقدم تلقائي للنص", u8"自動送り"}},
+    {"L",   {"Level Panel", u8"نافذة المستوى",    u8"レベル表示"}},
+}};
+
+struct ScreenUiEntry {
+    ClassicSpNavScreen screen;
+    TrilingualEntry title;
+    TrilingualEntry access_note;
+    std::array<ClassicSpLegendAction, 5> actions;
+    std::size_t action_count;
+};
+
+constexpr std::array<ScreenUiEntry, 8> kScreenUiTable{{
+    {
+        ClassicSpNavScreen::title,
+        {"Captain Majid", u8"الكابتن ماجد", u8"キャプテン翼"},
+        {"Use arrows and Enter/Z to launch; F2 cycles EN/AR/JA",
+         u8"استخدم الأسهم و Enter/Z للبدء · F2 لتبديل اللغة",
+         u8"矢印キーと Enter/Z で選択 · F2 で言語切替"},
+        {ClassicSpLegendAction::navigate, ClassicSpLegendAction::confirm, ClassicSpLegendAction::language, ClassicSpLegendAction::mute, ClassicSpLegendAction::navigate},
+        4u
+    },
+    {
+        ClassicSpNavScreen::campaign_setup,
+        {"Campaign", u8"القصة", u8"シナリオ"},
+        {"Choose stage and confirm; Esc/X returns to Title",
+         u8"اختر المرحلة ثم أكّد · Esc/X للعودة للعنوان",
+         u8"ステージを選択して決定 · Esc/X でタイトルへ戻る"},
+        {ClassicSpLegendAction::navigate, ClassicSpLegendAction::confirm, ClassicSpLegendAction::back, ClassicSpLegendAction::language, ClassicSpLegendAction::navigate},
+        4u
+    },
+    {
+        ClassicSpNavScreen::match_play,
+        {"Match Play", u8"المباراة", u8"試合中"},
+        {"P pauses match · F12 stats · F4 auto-next · L level panel",
+         u8"P إيقاف مؤقت · F12 الإحصائيات · F4 تقدم تلقائي · L المستوى",
+         u8"P 一時停止 · F12 統計 · F4 自動送り · L レベル表示"},
+        {ClassicSpLegendAction::pause, ClassicSpLegendAction::stats, ClassicSpLegendAction::auto_next, ClassicSpLegendAction::level_panel, ClassicSpLegendAction::mute},
+        5u
+    },
+    {
+        ClassicSpNavScreen::pause_menu,
+        {"Game Paused", u8"إيقاف مؤقت", u8"ポーズメニュー"},
+        {"Select Settings or Mods, or Esc/X to resume match",
+         u8"اختر الإعدادات أو التعديلات أو Esc/X لاستئناف المباراة",
+         u8"設定やモッドを選択、または Esc/X で試合再開"},
+        {ClassicSpLegendAction::navigate, ClassicSpLegendAction::confirm, ClassicSpLegendAction::back, ClassicSpLegendAction::mute, ClassicSpLegendAction::navigate},
+        4u
+    },
+    {
+        ClassicSpNavScreen::stats_view,
+        {"Match Statistics", u8"إحصائيات المباراة", u8"試合統計"},
+        {"Review live team/player stats · Esc/X returns",
+         u8"استعرض إحصائيات الفريق واللاعبين · Esc/X للرجوع",
+         u8"チーム・選手統計を確認 · Esc/X で戻る"},
+        {ClassicSpLegendAction::navigate, ClassicSpLegendAction::back, ClassicSpLegendAction::stats, ClassicSpLegendAction::navigate, ClassicSpLegendAction::navigate},
+        3u
+    },
+    {
+        ClassicSpNavScreen::settings_menu,
+        {"Settings", u8"الإعدادات", u8"設定"},
+        {"Adjust display, audio, and language · Esc/X always returns",
+         u8"عدّل العرض والصوت واللغة · Esc/X للرجوع دائماً",
+         u8"表示・音声・言語を調整 · Esc/X でいつでも戻る"},
+        {ClassicSpLegendAction::navigate, ClassicSpLegendAction::adjust, ClassicSpLegendAction::confirm, ClassicSpLegendAction::language, ClassicSpLegendAction::back},
+        5u
+    },
+    {
+        ClassicSpNavScreen::mod_browser,
+        {"Modifications", u8"صفحة التعديلات", u8"モッド設定"},
+        {"Toggle packs with Enter/Z · C continues · Esc/X returns",
+         u8"فعّل الحزم بـ Enter/Z · C للمتابعة · Esc/X للرجوع",
+         u8"Enter/Z で切替 · C で続行 · Esc/X で戻る"},
+        {ClassicSpLegendAction::navigate, ClassicSpLegendAction::confirm, ClassicSpLegendAction::continue_action, ClassicSpLegendAction::back, ClassicSpLegendAction::navigate},
+        4u
+    },
+    {
+        ClassicSpNavScreen::mod_apply_confirm,
+        {"Continue / Apply Modifications", u8"متابعة / تأكيد التعديلات", u8"モッド適用確認"},
+        {"Confirm mod load order · Esc/X returns to Mod Browser",
+         u8"تأكيد ترتيب الحزم · Esc/X للعودة لمتصفح التعديلات",
+         u8"モッド適用を確認 · Esc/X でモッド一覧へ戻る"},
+        {ClassicSpLegendAction::confirm, ClassicSpLegendAction::back, ClassicSpLegendAction::language, ClassicSpLegendAction::navigate, ClassicSpLegendAction::navigate},
+        3u
+    },
+}};
+
+struct NavFeedbackStrings {
+    TrilingualEntry settings_applied;
+    TrilingualEntry mods_applied;
+    TrilingualEntry back_hint;
+    TrilingualEntry volume_prefix;
+    TrilingualEntry display_prefix;
+    TrilingualEntry aspect_4_3;
+    TrilingualEntry aspect_16_9;
+    TrilingualEntry dir_ltr_badge;
+};
+
+constexpr NavFeedbackStrings kNavFeedbackStrings{
+    {"Settings applied. Press Back to return.",
+     u8"تم تطبيق الإعدادات. اضغط رجوع للعودة.",
+     u8"設定を適用しました。戻るで前の画面に戻ります。"},
+    {"Modifications applied. Press Back to return.",
+     u8"تم تطبيق التعديلات. اضغط رجوع للعودة.",
+     u8"モッド設定を適用しました。戻るで前の画面に戻ります。"},
+    {"Esc / B: Back", u8"Esc / B: رجوع", u8"Esc / B: 戻る"},
+    {"Volume", u8"الصوت", u8"音量"},
+    {"Display", u8"العرض", u8"画面"},
+    {"4:3", "4:3", "4:3"},
+    {"16:9", "16:9", "16:9"},
+    {"LTR", u8"يسار-يمين", u8"左から右"}
+};
+
 std::string_view bool_badge(bool on, ClassicLanguage lang) noexcept {
-    if (on) {
-        switch (lang) {
-        case ClassicLanguage::arabic: return u8"مفعّل";
-        case ClassicLanguage::japanese: return u8"オン";
-        case ClassicLanguage::english:
-        default: return "ON";
+    const ClassicSpBadgeKind k = on ? ClassicSpBadgeKind::enabled : ClassicSpBadgeKind::disabled;
+    return pick_entry(kBadgeTable[static_cast<std::size_t>(k)].label, lang);
+}
+
+const LayerTableEntry* find_layer_entry_by_key(std::string_view key) noexcept {
+    for (const auto& entry : kLayerTable) {
+        if (entry.canonical_key == key) {
+            return &entry;
         }
     }
-    switch (lang) {
-    case ClassicLanguage::arabic: return u8"معطّل";
-    case ClassicLanguage::japanese: return u8"オフ";
-    case ClassicLanguage::english:
-    default: return "OFF";
+    return nullptr;
+}
+
+const LegendActionEntry& find_legend_action_entry(ClassicSpLegendAction action) noexcept {
+    const std::size_t idx = static_cast<std::size_t>(action);
+    if (idx < kLegendActionTable.size()) {
+        return kLegendActionTable[idx];
     }
+    return kLegendActionTable[0];
+}
+
+const ScreenUiEntry& find_screen_ui_entry(ClassicSpNavScreen screen) noexcept {
+    const std::size_t idx = static_cast<std::size_t>(screen);
+    if (idx < kScreenUiTable.size()) {
+        return kScreenUiTable[idx];
+    }
+    return kScreenUiTable[0];
 }
 
 std::vector<std::string> layers_from_manifest(const agy::ModPackManifest& manifest,
                                               const std::filesystem::path& dir) {
     std::vector<std::string> layers;
     std::error_code ec;
-    if (!manifest.layers.dialogue_path.empty()) layers.emplace_back("Story");
-    if (!manifest.layers.events_path.empty()) layers.emplace_back("Events");
-    if (std::filesystem::exists(dir / "scripts.json", ec)) layers.emplace_back("Scripts");
-    if (!manifest.layers.roster_path.empty()) layers.emplace_back("Roster");
-    if (!manifest.layers.shader_path.empty()) layers.emplace_back("Shader");
-    if (!manifest.layers.audio_path.empty()) layers.emplace_back("Audio");
-    if (!manifest.layers.rules_path.empty()) layers.emplace_back("Rules");
-    if (!manifest.layers.sprites_path.empty()) layers.emplace_back("Sprites");
+    if (!manifest.layers.dialogue_path.empty()) layers.emplace_back(kLayerTable[0].canonical_key);
+    if (!manifest.layers.events_path.empty()) layers.emplace_back(kLayerTable[1].canonical_key);
+    if (std::filesystem::exists(dir / "scripts.json", ec)) layers.emplace_back(kLayerTable[2].canonical_key);
+    if (!manifest.layers.roster_path.empty()) layers.emplace_back(kLayerTable[3].canonical_key);
+    if (!manifest.layers.shader_path.empty()) layers.emplace_back(kLayerTable[4].canonical_key);
+    if (!manifest.layers.audio_path.empty()) layers.emplace_back(kLayerTable[5].canonical_key);
+    if (!manifest.layers.rules_path.empty()) layers.emplace_back(kLayerTable[6].canonical_key);
+    if (!manifest.layers.sprites_path.empty()) layers.emplace_back(kLayerTable[7].canonical_key);
     return layers;
 }
 
@@ -62,7 +314,7 @@ std::vector<ClassicSpModPackItem> builtin_sp_pack_catalog() {
             "example.classic.starter-kit",
             "examples/classic_mod_kit",
             "1.0.0",
-            "Captain Majid Reconstruction Contributors",
+            std::string(kModBrowserUiStrings.creator_author),
             ClassicSpPackKind::mod_kit,
             false,
             false,
@@ -84,7 +336,7 @@ std::vector<ClassicSpModPackItem> builtin_sp_pack_catalog() {
             "example.rebirth.boss-showcase",
             "examples/rebirth_showcase_kit",
             "1.0.0",
-            "Captain Majid Reconstruction Contributors",
+            std::string(kModBrowserUiStrings.creator_author),
             ClassicSpPackKind::showcase_kit,
             false,
             false,
@@ -106,7 +358,7 @@ std::vector<ClassicSpModPackItem> builtin_sp_pack_catalog() {
             "example.classic.asia-cup-story",
             "examples/asia-cup-story-pack",
             "1.0.0",
-            "Captain Majid Reconstruction Contributors",
+            std::string(kModBrowserUiStrings.creator_author),
             ClassicSpPackKind::story_expansion,
             false,
             false,
@@ -132,13 +384,17 @@ void skip_ws(std::string_view s, std::size_t& pos) noexcept {
     }
 }
 
-bool parse_json_key(std::string_view s, std::size_t& pos, std::string& out) {
+bool parse_json_key_fixed(
+    std::string_view s,
+    std::size_t& pos,
+    std::array<char, 64>& buf,
+    std::size_t& len_out) noexcept {
     skip_ws(s, pos);
     if (pos >= s.size() || s[pos] != '"') {
         return false;
     }
     ++pos;
-    out.clear();
+    len_out = 0u;
     while (pos < s.size()) {
         const char ch = s[pos++];
         if (ch == '"') {
@@ -147,7 +403,10 @@ bool parse_json_key(std::string_view s, std::size_t& pos, std::string& out) {
         if (ch == '\\' || static_cast<unsigned char>(ch) < 0x20u) {
             return false;
         }
-        out.push_back(ch);
+        if (len_out >= buf.size()) {
+            return false;
+        }
+        buf[len_out++] = ch;
     }
     return false;
 }
@@ -241,11 +500,20 @@ void ClassicSpModBrowserModel::scan_workspace_packs(const std::filesystem::path&
             !std::filesystem::is_regular_file(manifest_path, ec)) {
             return;
         }
+        const auto sz = std::filesystem::file_size(manifest_path, ec);
+        if (ec || sz == 0u || sz > 262144u) {
+            return;
+        }
         std::ifstream in(manifest_path, std::ios::binary);
         if (!in) {
             return;
         }
-        std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        std::string raw(static_cast<std::size_t>(sz), '\0');
+        in.read(raw.data(), static_cast<std::streamsize>(raw.size()));
+        if (!in && !in.eof()) {
+            return;
+        }
+        raw.resize(static_cast<std::size_t>(in.gcount()));
         agy::ModPackManifest manifest{};
         std::string err;
         if (!agy::parse_manifest_json(raw, manifest, err) ||
@@ -304,6 +572,7 @@ void ClassicSpModBrowserModel::scan_workspace_packs(const std::filesystem::path&
         }
         probe_dir(entry.path(), dir_name);
     }
+    clamp_selection();
 }
 
 const ClassicSpModPackItem* ClassicSpModBrowserModel::selected_item() const noexcept {
@@ -328,6 +597,14 @@ void ClassicSpModBrowserModel::select_next() noexcept {
 void ClassicSpModBrowserModel::select_prev() noexcept {
     if (!items_.empty()) {
         selected_index_ = selected_index_ == 0u ? (items_.size() - 1u) : (selected_index_ - 1u);
+    }
+}
+
+void ClassicSpModBrowserModel::clamp_selection() noexcept {
+    if (items_.empty()) {
+        selected_index_ = 0u;
+    } else if (selected_index_ >= items_.size()) {
+        selected_index_ = items_.size() - 1u;
     }
 }
 
@@ -370,64 +647,48 @@ std::size_t ClassicSpModBrowserModel::enabled_count() const noexcept {
 }
 
 ClassicSpModBrowserView ClassicSpModBrowserModel::build_view(ClassicLanguage language) const {
+    const ClassicLanguage safe_lang = clamp_classic_language(language);
     ClassicSpModBrowserView view{};
-    view.right_to_left = is_classic_rtl(language);
-    view.selected_index = selected_index_;
+    view.right_to_left = is_classic_rtl(safe_lang);
+    view.selected_index = items_.empty() ? 0u : std::min(selected_index_, items_.size() - 1u);
     view.total_count = items_.size();
     view.enabled_count = enabled_count();
 
-    switch (language) {
-    case ClassicLanguage::arabic:
-        view.title = format_visual(u8"متصفح التعديلات وحزم التوسعة الفردية", language);
-        view.subtitle = format_visual(u8"اختر حزمة تعديل أو قصة إضافية ثم اضغط متابعة أو رجوع", language);
-        view.controls_hint = format_visual(u8"↑/↓ اختيار  ·  Enter/Z تفعيل  ·  C متابعة  ·  Esc رجوع", language);
-        break;
-    case ClassicLanguage::japanese:
-        view.title = u8"1人用モッド・拡張パック一覧";
-        view.subtitle = u8"モッドや拡張ストーリーパックを選択して適用・戻る操作を行えます";
-        view.controls_hint = u8"↑/↓ 選択  ·  Enter/Z 有効化  ·  C 続行  ·  Esc 戻る";
-        break;
-    case ClassicLanguage::english:
-    default:
-        view.title = "Single-Player Mod & Expansion Browser";
-        view.subtitle = "Toggle mods or story expansions, then Continue/Apply or press Back anytime";
-        view.controls_hint = "Up/Down Select | Enter/Z Toggle | C Continue | Esc Back";
-        break;
-    }
+    view.title = format_visual(pick_entry(kModBrowserUiStrings.title, safe_lang), safe_lang);
+    view.subtitle = format_visual(pick_entry(kModBrowserUiStrings.subtitle, safe_lang), safe_lang);
+    view.controls_hint = format_visual(pick_entry(kModBrowserUiStrings.controls_hint, safe_lang), safe_lang);
+
+    const std::string_view pipe_sep = pick_entry(kModBrowserUiStrings.pipe_separator, safe_lang);
 
     view.cards.reserve(items_.size());
     for (std::size_t i = 0u; i < items_.size(); ++i) {
         const auto& item = items_[i];
         ClassicSpModCardView card{};
         card.pack_id = item.pack_id;
-        card.selected = (i == selected_index_);
+        card.selected = (i == view.selected_index);
         card.enabled = item.enabled;
         card.installed_on_disk = item.installed_on_disk;
         card.is_expansion = item.is_expansion;
         card.right_to_left = view.right_to_left;
-        card.title = format_visual(pick_text(item.title, language), language);
-        card.description = format_visual(pick_text(item.description, language), language);
+        card.title = format_visual(pick_text(item.title, safe_lang), safe_lang);
+        card.description = format_visual(pick_text(item.description, safe_lang), safe_lang);
 
         std::string badge;
         if (item.is_expansion) {
-            switch (language) {
-            case ClassicLanguage::arabic: badge = u8"توسعة قصة · "; break;
-            case ClassicLanguage::japanese: badge = u8"拡張パック · "; break;
-            case ClassicLanguage::english:
-            default: badge = "Expansion | "; break;
-            }
+            badge += pick_entry(kBadgeTable[static_cast<std::size_t>(ClassicSpBadgeKind::expansion)].label, safe_lang);
+            badge += pipe_sep;
         }
-        badge += bool_badge(item.enabled, language);
+        badge += bool_badge(item.enabled, safe_lang);
         if (item.installed_on_disk) {
-            switch (language) {
-            case ClassicLanguage::arabic: badge += u8" · مثبتة"; break;
-            case ClassicLanguage::japanese: badge += u8" · 検出済み"; break;
-            case ClassicLanguage::english:
-            default: badge += " | Installed"; break;
-            }
+            badge += pipe_sep;
+            badge += pick_entry(kBadgeTable[static_cast<std::size_t>(ClassicSpBadgeKind::installed)].label, safe_lang);
         }
-        card.status_badge = format_visual(badge, language);
-        card.layer_badges = item.layers;
+        card.status_badge = format_visual(badge, safe_lang);
+        card.layer_badges.reserve(item.layers.size());
+        for (const auto& layer_key : item.layers) {
+            card.layer_badges.push_back(
+                format_classic_sp_layer_badge_by_key(layer_key, safe_lang, true));
+        }
         if (view.right_to_left) {
             std::reverse(card.layer_badges.begin(), card.layer_badges.end());
         }
@@ -439,6 +700,27 @@ ClassicSpModBrowserView ClassicSpModBrowserModel::build_view(ClassicLanguage lan
 void clamp_sp_quick_toggles(ClassicSpQuickToggles& toggles) noexcept {
     toggles.auto_next_delay_frames = std::clamp(
         toggles.auto_next_delay_frames, kMinSpAutoNextDelayFrames, kMaxSpAutoNextDelayFrames);
+}
+
+bool is_valid_classic_sp_quick_toggles(const ClassicSpQuickToggles& toggles) noexcept {
+    return toggles.auto_next_delay_frames >= kMinSpAutoNextDelayFrames &&
+           toggles.auto_next_delay_frames <= kMaxSpAutoNextDelayFrames;
+}
+
+ClassicLanguage clamp_classic_language(ClassicLanguage language) noexcept {
+    if (static_cast<std::uint8_t>(language) >
+        static_cast<std::uint8_t>(ClassicLanguage::japanese)) {
+        return ClassicLanguage::english;
+    }
+    return language;
+}
+
+ClassicSpNavScreen clamp_classic_sp_nav_screen(ClassicSpNavScreen screen) noexcept {
+    if (static_cast<std::uint8_t>(screen) >
+        static_cast<std::uint8_t>(ClassicSpNavScreen::mod_apply_confirm)) {
+        return ClassicSpNavScreen::title;
+    }
+    return screen;
 }
 
 void toggle_sp_pause(ClassicSpQuickToggles& toggles) noexcept {
@@ -454,54 +736,55 @@ void toggle_sp_auto_next(ClassicSpQuickToggles& toggles) noexcept {
 }
 
 void step_sp_auto_next_delay(ClassicSpQuickToggles& toggles, int delta_frames) noexcept {
-    const int next = static_cast<int>(toggles.auto_next_delay_frames) + delta_frames;
-    toggles.auto_next_delay_frames = static_cast<std::uint16_t>(
-        std::clamp(next, static_cast<int>(kMinSpAutoNextDelayFrames),
-                   static_cast<int>(kMaxSpAutoNextDelayFrames)));
+    const long long base = static_cast<long long>(
+        std::clamp(toggles.auto_next_delay_frames, kMinSpAutoNextDelayFrames, kMaxSpAutoNextDelayFrames));
+    const long long next = std::clamp<long long>(
+        base + static_cast<long long>(delta_frames),
+        static_cast<long long>(kMinSpAutoNextDelayFrames),
+        static_cast<long long>(kMaxSpAutoNextDelayFrames));
+    toggles.auto_next_delay_frames = static_cast<std::uint16_t>(next);
 }
 
 ClassicSpQuickToggleBarView build_classic_sp_quick_toggle_bar(
     const ClassicSpQuickToggles& toggles,
     ClassicLanguage language) {
+    const ClassicLanguage safe_lang = clamp_classic_language(language);
     ClassicSpQuickToggles clean = toggles;
     clamp_sp_quick_toggles(clean);
 
     ClassicSpQuickToggleBarView view{};
-    view.right_to_left = is_classic_rtl(language);
+    view.right_to_left = is_classic_rtl(safe_lang);
 
-    const auto make_pill = [&](std::string key, const ClassicTrilingualText& lbl, bool active,
+    const auto make_pill = [&](const QuickToggleEntry& entry, bool active,
                                std::string extra = {}) -> ClassicSpQuickTogglePill {
-        std::string state = std::string(bool_badge(active, language));
+        std::string state = std::string(bool_badge(active, safe_lang));
         if (!extra.empty()) {
             state += " (" + extra + ")";
         }
         return {
-            std::move(key),
-            format_visual(pick_text(lbl, language), language),
-            format_visual(state, language),
+            std::string(entry.key_hint),
+            format_visual(pick_entry(entry.label, safe_lang), safe_lang),
+            format_visual(state, safe_lang),
             active
         };
     };
 
-    view.pills.push_back(make_pill("P", {"Pause", u8"إيقاف مؤقت", u8"一時停止"}, clean.paused));
-    view.pills.push_back(make_pill("F12", {"Stats", u8"الإحصائيات", u8"統計"}, clean.stats_drawer_open));
+    view.pills.push_back(make_pill(kQuickToggleTable[0], clean.paused));
+    view.pills.push_back(make_pill(kQuickToggleTable[1], clean.stats_drawer_open));
     view.pills.push_back(make_pill(
-        "F4",
-        {"Auto-Next", u8"تقدم تلقائي للنص", u8"自動送り"},
+        kQuickToggleTable[2],
         clean.auto_next_text,
         std::to_string(clean.auto_next_delay_frames) + "f"));
-    view.pills.push_back(make_pill(
-        "L",
-        {"Level Panel", u8"نافذة المستوى", u8"レベル表示"},
-        clean.show_player_level_side_window));
+    view.pills.push_back(make_pill(kQuickToggleTable[3], clean.show_player_level_side_window));
 
     if (view.right_to_left) {
         std::reverse(view.pills.begin(), view.pills.end());
     }
 
+    const std::string_view sep = pick_entry(kModBrowserUiStrings.dot_separator, safe_lang);
     for (std::size_t i = 0u; i < view.pills.size(); ++i) {
         if (i != 0u) {
-            view.summary_line += "  |  ";
+            view.summary_line += sep;
         }
         view.summary_line += view.pills[i].key_hint + ": " + view.pills[i].label + " [" +
                              view.pills[i].state_text + "]";
@@ -545,16 +828,18 @@ bool parse_classic_sp_quick_toggles_json(std::string_view json, ClassicSpQuickTo
     bool seen_delay = false;
     bool seen_level = false;
 
-    std::string key;
+    std::array<char, 64> key_buf{};
+    std::size_t key_len = 0u;
     while (true) {
         skip_ws(json, pos);
         if (pos < json.size() && json[pos] == '}') {
             ++pos;
             break;
         }
-        if (!parse_json_key(json, pos, key)) {
+        if (!parse_json_key_fixed(json, pos, key_buf, key_len)) {
             return false;
         }
+        const std::string_view key(key_buf.data(), key_len);
         skip_ws(json, pos);
         if (pos >= json.size() || json[pos] != ':') {
             return false;
@@ -620,6 +905,10 @@ void ClassicSpBackNavStateMachine::reset(ClassicSpNavScreen root) noexcept {
     toggles_.paused = (current_ == ClassicSpNavScreen::pause_menu);
     settings_applied_latch_ = false;
     mods_applied_latch_ = false;
+}
+
+void ClassicSpBackNavStateMachine::set_language(ClassicLanguage language) noexcept {
+    language_ = clamp_classic_language(language);
 }
 
 bool ClassicSpBackNavStateMachine::can_navigate_back() const noexcept {
@@ -721,10 +1010,7 @@ ClassicSpBackNavStepResult ClassicSpBackNavStateMachine::dispatch(ClassicSpNavCo
             res.transition_applied = true;
             res.settings_applied = true;
             res.status_banner = format_visual(
-                pick_text({"Settings applied. Press Back to return.",
-                           u8"تم تطبيق الإعدادات. اضغط رجوع للعودة.",
-                           u8"設定を適用しました。戻るで前の画面に戻ります。"},
-                          language_),
+                pick_entry(kNavFeedbackStrings.settings_applied, language_),
                 language_);
         }
         break;
@@ -735,10 +1021,7 @@ ClassicSpBackNavStepResult ClassicSpBackNavStateMachine::dispatch(ClassicSpNavCo
             res.transition_applied = true;
             res.mods_applied = true;
             res.status_banner = format_visual(
-                pick_text({"Modifications applied. Press Back to return.",
-                           u8"تم تطبيق التعديلات. اضغط رجوع للعودة.",
-                           u8"モッド設定を適用しました。戻るで前の画面に戻ります。"},
-                          language_),
+                pick_entry(kNavFeedbackStrings.mods_applied, language_),
                 language_);
         }
         break;
@@ -753,6 +1036,8 @@ ClassicSpBackNavStepResult ClassicSpBackNavStateMachine::dispatch(ClassicSpNavCo
         res.back_progressed = pop_back();
         res.transition_applied = res.back_progressed;
         break;
+    default:
+        break;
     }
 
     res.screen = current_;
@@ -763,43 +1048,161 @@ ClassicSpBackNavStepResult ClassicSpBackNavStateMachine::dispatch(ClassicSpNavCo
 }
 
 std::string ClassicSpBackNavStateMachine::current_screen_title() const {
-    ClassicTrilingualText txt{};
-    switch (current_) {
-    case ClassicSpNavScreen::title:
-        txt = {"Captain Majid", u8"الكابتن ماجد", u8"キャプテン翼"};
-        break;
-    case ClassicSpNavScreen::campaign_setup:
-        txt = {"Campaign", u8"القصة", u8"シナリオ"};
-        break;
-    case ClassicSpNavScreen::match_play:
-        txt = {"Match Play", u8"المباراة", u8"試合中"};
-        break;
-    case ClassicSpNavScreen::pause_menu:
-        txt = {"Game Paused", u8"إيقاف مؤقت", u8"ポーズメニュー"};
-        break;
-    case ClassicSpNavScreen::stats_view:
-        txt = {"Match Statistics", u8"إحصائيات المباراة", u8"試合統計"};
-        break;
-    case ClassicSpNavScreen::settings_menu:
-        txt = {"Settings", u8"الإعدادات", u8"設定"};
-        break;
-    case ClassicSpNavScreen::mod_browser:
-        txt = {"Modifications", u8"صفحة التعديلات", u8"モッド設定"};
-        break;
-    case ClassicSpNavScreen::mod_apply_confirm:
-        txt = {"Continue / Apply Modifications", u8"متابعة / تأكيد التعديلات", u8"モッド適用確認"};
-        break;
-    }
-    return format_visual(pick_text(txt, language_), language_);
+    const auto& entry = find_screen_ui_entry(current_);
+    return format_visual(pick_entry(entry.title, language_), language_);
 }
 
 std::string ClassicSpBackNavStateMachine::back_hint_text() const {
     if (is_root_screen(current_)) {
         return {};
     }
-    return format_visual(
-        pick_text({"Esc / B: Back", u8"Esc / B: رجوع", u8"Esc / B: 戻る"}, language_),
-        language_);
+    return format_visual(pick_entry(kNavFeedbackStrings.back_hint, language_), language_);
+}
+
+std::string format_classic_sp_badge(
+    ClassicSpBadgeKind kind,
+    ClassicLanguage language,
+    bool visual_bidi) {
+    const ClassicLanguage safe_lang = clamp_classic_language(language);
+    const std::size_t idx = static_cast<std::size_t>(kind);
+    const auto& entry = (idx < kBadgeTable.size()) ? kBadgeTable[idx] : kBadgeTable[0];
+    return format_directional(pick_entry(entry.label, safe_lang), safe_lang, visual_bidi);
+}
+
+std::string format_classic_sp_layer_badge(
+    ClassicSpLayerKind kind,
+    ClassicLanguage language,
+    bool visual_bidi) {
+    const ClassicLanguage safe_lang = clamp_classic_language(language);
+    const std::size_t idx = static_cast<std::size_t>(kind);
+    const auto& entry = (idx < kLayerTable.size()) ? kLayerTable[idx] : kLayerTable[0];
+    return format_directional(pick_entry(entry.label, safe_lang), safe_lang, visual_bidi);
+}
+
+std::string format_classic_sp_layer_badge_by_key(
+    std::string_view canonical_key,
+    ClassicLanguage language,
+    bool visual_bidi) {
+    const ClassicLanguage safe_lang = clamp_classic_language(language);
+    if (const auto* entry = find_layer_entry_by_key(canonical_key)) {
+        return format_directional(pick_entry(entry->label, safe_lang), safe_lang, visual_bidi);
+    }
+    return format_directional(canonical_key, safe_lang, visual_bidi);
+}
+
+std::string format_classic_sp_key_hint_badge(
+    std::string_view key_hint,
+    std::string_view action_label_utf8,
+    ClassicLanguage language,
+    bool visual_bidi) {
+    const ClassicLanguage safe_lang = clamp_classic_language(language);
+    std::string logical;
+    logical.reserve(key_hint.size() + action_label_utf8.size() + 12u);
+    logical.push_back('[');
+    logical.append(format_ltr_token(key_hint, safe_lang, visual_bidi));
+    logical += "] ";
+    logical.append(action_label_utf8);
+    return format_directional(logical, safe_lang, visual_bidi);
+}
+
+std::string format_classic_sp_volume_badge(
+    std::uint8_t volume_percent,
+    bool muted,
+    ClassicLanguage language,
+    bool visual_bidi) {
+    const ClassicLanguage safe_lang = clamp_classic_language(language);
+    const unsigned clamped_pct = std::min<unsigned>(volume_percent, 100u);
+    const std::string pct_str = std::to_string(clamped_pct) + "%";
+    const std::string_view prefix = pick_entry(kNavFeedbackStrings.volume_prefix, safe_lang);
+    const std::string_view state = pick_entry(
+        kBadgeTable[static_cast<std::size_t>(
+            muted ? ClassicSpBadgeKind::muted : ClassicSpBadgeKind::audible)].label,
+        safe_lang);
+    const std::string_view sep = pick_entry(kModBrowserUiStrings.pipe_separator, safe_lang);
+
+    std::string logical;
+    logical.reserve(prefix.size() + pct_str.size() + state.size() + sep.size() + 16u);
+    logical.append(prefix);
+    logical += ": ";
+    logical.append(format_ltr_token(pct_str, safe_lang, visual_bidi));
+    logical.append(sep);
+    logical.append(state);
+    return format_directional(logical, safe_lang, visual_bidi);
+}
+
+std::string format_classic_sp_display_badge(
+    ClassicAspectMode aspect_mode,
+    int window_scale,
+    bool fullscreen,
+    ClassicLanguage language,
+    bool visual_bidi) {
+    const ClassicLanguage safe_lang = clamp_classic_language(language);
+    const int clamped_scale = std::clamp(window_scale, 1, 4);
+    const std::string_view aspect_str =
+        (aspect_mode == ClassicAspectMode::aspect_16_9)
+            ? pick_entry(kNavFeedbackStrings.aspect_16_9, safe_lang)
+            : pick_entry(kNavFeedbackStrings.aspect_4_3, safe_lang);
+    const std::string spec_token = std::string(aspect_str) + " " + std::to_string(clamped_scale) + "x";
+    const std::string_view prefix = pick_entry(kNavFeedbackStrings.display_prefix, safe_lang);
+    const std::string_view mode_str = pick_entry(
+        kBadgeTable[static_cast<std::size_t>(
+            fullscreen ? ClassicSpBadgeKind::fullscreen : ClassicSpBadgeKind::windowed)].label,
+        safe_lang);
+    const std::string_view sep = pick_entry(kModBrowserUiStrings.pipe_separator, safe_lang);
+
+    std::string logical;
+    logical.reserve(prefix.size() + spec_token.size() + mode_str.size() + sep.size() + 16u);
+    logical.append(prefix);
+    logical += ": ";
+    logical.append(format_ltr_token(spec_token, safe_lang, visual_bidi));
+    logical.append(sep);
+    logical.append(mode_str);
+    return format_directional(logical, safe_lang, visual_bidi);
+}
+
+ClassicSpAccessibilityLegendView build_classic_sp_accessibility_legend(
+    ClassicSpNavScreen screen,
+    ClassicLanguage language,
+    bool visual_bidi) {
+    const ClassicLanguage safe_lang = clamp_classic_language(language);
+    const ClassicSpNavScreen safe_screen = clamp_classic_sp_nav_screen(screen);
+    const auto& screen_entry = find_screen_ui_entry(safe_screen);
+
+    ClassicSpAccessibilityLegendView view{};
+    view.screen = safe_screen;
+    view.language = safe_lang;
+    view.right_to_left = is_classic_rtl(safe_lang);
+    view.screen_badge = format_directional(pick_entry(screen_entry.title, safe_lang), safe_lang, visual_bidi);
+    view.direction_badge = view.right_to_left
+        ? format_classic_sp_badge(ClassicSpBadgeKind::rtl_active, safe_lang, visual_bidi)
+        : format_directional(pick_entry(kNavFeedbackStrings.dir_ltr_badge, safe_lang), safe_lang, visual_bidi);
+    view.accessibility_note = format_directional(
+        pick_entry(screen_entry.access_note, safe_lang), safe_lang, visual_bidi);
+
+    view.items.reserve(screen_entry.action_count);
+    for (std::size_t i = 0u; i < screen_entry.action_count; ++i) {
+        const auto& act = find_legend_action_entry(screen_entry.actions[i]);
+        const std::string_view lbl = pick_entry(act.label, safe_lang);
+        ClassicSpLegendItemView item{};
+        item.action = act.action;
+        item.key_hint = format_ltr_token(act.key_hint, safe_lang, visual_bidi);
+        item.label = format_directional(lbl, safe_lang, visual_bidi);
+        item.formatted_chip = format_classic_sp_key_hint_badge(act.key_hint, lbl, safe_lang, visual_bidi);
+        view.items.push_back(std::move(item));
+    }
+
+    if (view.right_to_left) {
+        std::reverse(view.items.begin(), view.items.end());
+    }
+
+    const std::string_view sep = pick_entry(kModBrowserUiStrings.dot_separator, safe_lang);
+    for (std::size_t i = 0u; i < view.items.size(); ++i) {
+        if (i != 0u) {
+            view.formatted_line += sep;
+        }
+        view.formatted_line += view.items[i].formatted_chip;
+    }
+    return view;
 }
 
 ClassicSpBackNavContractReport verify_classic_sp_back_nav_contract() {
@@ -937,7 +1340,13 @@ ClassicSpMenuPolishSelfCheckReport run_classic_sp_menu_polish_self_check() {
     bool cards_ok = !browser.items().empty();
     for (const auto lang : {ClassicLanguage::english, ClassicLanguage::arabic, ClassicLanguage::japanese}) {
         const auto view = browser.build_view(lang);
-        if (view.cards.size() != browser.size() || view.title.empty() || view.controls_hint.empty()) {
+        const auto legend = build_classic_sp_accessibility_legend(ClassicSpNavScreen::mod_browser, lang, true);
+        const auto vol_badge = format_classic_sp_volume_badge(75u, false, lang, true);
+        const auto disp_badge = format_classic_sp_display_badge(ClassicAspectMode::aspect_16_9, 3, false, lang, true);
+        if (view.cards.size() != browser.size() || view.title.empty() || view.controls_hint.empty() ||
+            legend.items.empty() || legend.formatted_line.empty() || legend.accessibility_note.empty() ||
+            !is_valid_utf8(legend.formatted_line) || !is_valid_utf8(vol_badge) || !is_valid_utf8(disp_badge) ||
+            vol_badge.empty() || disp_badge.empty()) {
             cards_ok = false;
             break;
         }
@@ -950,6 +1359,9 @@ ClassicSpMenuPolishSelfCheckReport run_classic_sp_menu_polish_self_check() {
             h = fnv_step(h, card.pack_id);
             h = fnv_step(h, card.title);
         }
+        h = fnv_step(h, legend.formatted_line);
+        h = fnv_step(h, vol_badge);
+        h = fnv_step(h, disp_badge);
     }
     rep.trilingual_cards_ok = cards_ok;
 

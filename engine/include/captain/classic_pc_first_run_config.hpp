@@ -96,6 +96,26 @@ struct ClassicUserConfigLoadResult {
     std::filesystem::path config_path{};
     std::uint32_t verified_crc32 = 0u;
     std::string diagnostic{};
+    bool corrupt_backup_created = false;
+    bool recovered_defaults_persisted = false;
+    std::filesystem::path backup_path{};
+};
+
+struct ClassicDisplayDimensions {
+    int width = 960;
+    int height = 720;
+    int scale = kDefaultClassicWindowScale;
+    ClassicAspectMode aspect_mode = ClassicAspectMode::aspect_4_3;
+    bool fullscreen = false;
+};
+
+struct ClassicEffectiveAudioLevels {
+    std::uint8_t master_volume = 80u;
+    std::uint8_t bgm_volume = 75u;
+    std::uint8_t sfx_volume = 85u;
+    bool muted = false;
+    std::uint8_t effective_bgm_volume = 60u;
+    std::uint8_t effective_sfx_volume = 68u;
 };
 
 // Injectable host environment snapshot so discovery & config storage resolution
@@ -179,9 +199,61 @@ struct ClassicPcFirstRunStartupPlan {
 
 // Defaults, clamping & validation.
 ClassicUserConfig make_default_classic_user_config();
+int clamp_classic_window_scale(int scale) noexcept;
+std::uint8_t clamp_classic_audio_volume(int volume_percent) noexcept;
+bool is_valid_classic_shader_preset_id(std::string_view shader_preset) noexcept;
 void clamp_classic_user_config(ClassicUserConfig& config) noexcept;
 ClassicUserConfigError validate_classic_user_config(
     const ClassicUserConfig& config,
+    std::string* error_out = nullptr);
+
+// Display/scale & audio mute/volume calculation and atomic persistence helpers.
+ClassicDisplayDimensions compute_classic_display_dimensions(
+    ClassicAspectMode aspect_mode,
+    int window_scale,
+    bool fullscreen) noexcept;
+
+void apply_classic_display_settings(
+    ClassicUserConfig& config,
+    ClassicAspectMode aspect_mode,
+    int window_scale,
+    bool fullscreen) noexcept;
+
+void step_classic_window_scale(ClassicUserConfig& config, int delta) noexcept;
+bool apply_classic_shader_preset(ClassicUserConfig& config, std::string_view shader_preset);
+
+void apply_classic_audio_settings(
+    ClassicUserConfig& config,
+    std::uint8_t master_volume,
+    std::uint8_t bgm_volume,
+    std::uint8_t sfx_volume,
+    bool muted) noexcept;
+
+void toggle_classic_audio_mute(ClassicUserConfig& config) noexcept;
+
+void step_classic_audio_volume(
+    ClassicUserConfig& config,
+    int master_delta,
+    int bgm_delta,
+    int sfx_delta) noexcept;
+
+ClassicEffectiveAudioLevels compute_classic_effective_audio_levels(
+    const ClassicUserConfig& config) noexcept;
+
+ClassicUserConfigError persist_classic_display_settings_atomic(
+    const std::filesystem::path& path,
+    ClassicAspectMode aspect_mode,
+    int window_scale,
+    bool fullscreen,
+    std::optional<std::string_view> shader_preset = std::nullopt,
+    std::string* error_out = nullptr);
+
+ClassicUserConfigError persist_classic_audio_settings_atomic(
+    const std::filesystem::path& path,
+    std::uint8_t master_volume,
+    std::uint8_t bgm_volume,
+    std::uint8_t sfx_volume,
+    bool muted,
     std::string* error_out = nullptr);
 
 // IEEE 802.3 CRC-32 (0xEDB88320) over canonical payload UTF-8 JSON.
@@ -208,7 +280,19 @@ ClassicUserConfigError load_classic_user_config_strict(
     std::uint32_t* out_crc32 = nullptr,
     std::string* error_out = nullptr);
 
-// Safe clean fallback when missing, truncated, corrupted, or CRC-mismatched.
+// Safe clean fallback when missing, truncated, corrupted, or CRC-mismatched,
+// preserving corrupt on-disk files as `.bak` and optionally healing disk defaults.
+std::filesystem::path classic_user_config_backup_path(const std::filesystem::path& config_path);
+
+ClassicUserConfigError backup_corrupt_classic_user_config(
+    const std::filesystem::path& config_path,
+    std::filesystem::path* out_backup_path = nullptr,
+    std::string* error_out = nullptr);
+
+ClassicUserConfigLoadResult load_and_recover_classic_user_config(
+    const std::filesystem::path& path,
+    bool persist_recovered_defaults = true);
+
 ClassicUserConfigLoadResult load_classic_user_config_with_fallback(
     const std::filesystem::path& path);
 

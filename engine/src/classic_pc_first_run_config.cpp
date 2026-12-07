@@ -165,7 +165,7 @@ bool has_ascii_control_chars(std::string_view text) noexcept {
 }
 
 bool is_safe_shader_identifier(std::string_view text) noexcept {
-    if (text.empty() || text.size() > 64u) {
+    if (text.empty() || text.size() > 64u || text == "." || text.front() == '.') {
         return false;
     }
     for (const char ch : text) {
@@ -518,6 +518,89 @@ ClassicUserConfigError set_error(
     return code;
 }
 
+ClassicUserConfigError write_bytes_atomic_file(
+    const std::filesystem::path& path,
+    std::string_view bytes,
+    std::string_view temp_prefix,
+    std::string* error_out) {
+    if (path.empty() || path.filename().empty()) {
+        return set_error(ClassicUserConfigError::io_error, "Invalid config destination path", error_out);
+    }
+    try {
+        std::error_code ec;
+        if (std::filesystem::is_directory(path, ec)) {
+            return set_error(ClassicUserConfigError::io_error, "Config destination is a directory", error_out);
+        }
+        const auto parent = path.has_parent_path() ? path.parent_path() : std::filesystem::path(".");
+        if (!std::filesystem::exists(parent, ec)) {
+            if (!std::filesystem::create_directories(parent, ec) || ec) {
+                return set_error(ClassicUserConfigError::io_error,
+                                 "Cannot create parent directory for config", error_out);
+            }
+        } else if (!std::filesystem::is_directory(parent, ec)) {
+            return set_error(ClassicUserConfigError::io_error,
+                             "Config parent path exists and is not a directory", error_out);
+        }
+
+        TempWriteGuard guard;
+        static std::atomic<std::uint64_t> seq{0u};
+        bool created_temp = false;
+        for (unsigned attempt = 0u; attempt < 32u; ++attempt) {
+            const auto suffix =
+                std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+                "-" + std::to_string(seq.fetch_add(1u, std::memory_order_relaxed));
+            const auto candidate_tmp = parent / (std::string(temp_prefix) + suffix);
+            if (!std::filesystem::exists(candidate_tmp, ec)) {
+                guard.file = candidate_tmp;
+                created_temp = true;
+                break;
+            }
+        }
+        if (!created_temp) {
+            return set_error(ClassicUserConfigError::io_error,
+                             "Failed to allocate temporary config filename", error_out);
+        }
+
+        {
+            std::ofstream out(guard.file, std::ios::binary | std::ios::trunc);
+            if (!out) {
+                return set_error(ClassicUserConfigError::io_error, "Cannot open temp config file", error_out);
+            }
+            if (!bytes.empty()) {
+                out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+            }
+            out.flush();
+            out.close();
+            if (!out) {
+                return set_error(ClassicUserConfigError::io_error, "Failed writing temp config file", error_out);
+            }
+        }
+
+#ifdef _WIN32
+        if (!MoveFileExW(guard.file.c_str(), path.c_str(),
+                         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            return set_error(ClassicUserConfigError::io_error,
+                             "Atomic MoveFileExW replace failed", error_out);
+        }
+        guard.file.clear();
+#else
+        std::filesystem::rename(guard.file, path, ec);
+        if (ec) {
+            return set_error(ClassicUserConfigError::io_error, "Atomic rename failed", error_out);
+        }
+        guard.file.clear();
+#endif
+        if (error_out != nullptr) {
+            error_out->clear();
+        }
+        return ClassicUserConfigError::ok;
+    } catch (const std::filesystem::filesystem_error&) {
+        return set_error(ClassicUserConfigError::io_error, "Filesystem error writing config", error_out);
+    } catch (const std::ios_base::failure&) {
+        return set_error(ClassicUserConfigError::io_error, "Stream error writing config", error_out);
+    }
+}
+
 std::optional<std::string> read_process_env(const char* ascii_name) {
 #ifdef _WIN32
     if (ascii_name == nullptr || *ascii_name == '\0') {
@@ -721,20 +804,101 @@ std::string wrap_ltr_isolate(std::string_view text) {
     return out;
 }
 
-std::string pick_trilingual(
-    ClassicLanguage lang,
-    std::string_view en,
-    std::string_view ar,
-    std::string_view ja) {
+struct TrilingualConfigText {
+    std::string_view en{};
+    std::string_view ar{};
+    std::string_view ja{};
+};
+
+struct FirstRunPromptStringTable {
+    std::array<std::string_view, 3> language_options{};
+    TrilingualConfigText title{};
+    TrilingualConfigText subtitle{};
+    TrilingualConfigText aspect_prefix{};
+    TrilingualConfigText weather_on{};
+    TrilingualConfigText weather_off{};
+    TrilingualConfigText content_prefix{};
+    TrilingualConfigText content_minimal{};
+    TrilingualConfigText save_dir_prefix{};
+    TrilingualConfigText confirm_suffix{};
+};
+
+constexpr FirstRunPromptStringTable kFirstRunPromptStrings{
+    {
+        "English",
+        "\xD8\xA7\xD9\x84\xD8\xB9\xD8\xB1\xD8\xA8\xD9\x8A\xD8\xA9",
+        "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E"
+    },
+    {
+        "First-Run Setup",
+        "\xD8\xA5\xD8\xB9\xD8\xAF\xD8\xA7\xD8\xAF \xD8\xA7\xD9\x84\xD8\xAA\xD8\xB4\xD8\xBA\xD9\x8A\xD9\x84 \xD8\xA7\xD9\x84\xD8\xA3\xD9\x88\xD9\x84",
+        "\xE5\x88\x9D\xE5\x9B\x9E\xE8\xB5\xB7\xE5\x8B\x95\xE8\xA8\xAD\xE5\xAE\x9A"
+    },
+    {
+        "Choose language, display aspect, and save folder.",
+        "\xD8\xA7\xD8\xAE\xD8\xAA\xD8\xB1 \xD8\xA7\xD9\x84\xD9\x84\xD8\xBA\xD8\xA9 \xD9\x88\xD9\x86\xD8\xB3\xD8\xA8\xD8\xA9 \xD8\xA7\xD9\x84\xD8\xB9\xD8\xB1\xD8\xB6 \xD9\x88\xD9\x85\xD8\xAC\xD9\x84\xD8\xAF \xD8\xA7\xD9\x84\xD8\xAD\xD9\x81\xD8\xB8.",
+        "\xE8\xA8\x80\xE8\xAA\x9E\xE3\x83\xBB\xE7\x94\xBB\xE9\x9D\xA2\xE6\xAF\x94\xE7\x8E\x87\xE3\x83\xBB\xE3\x82\xBB\xE3\x83\xBC\xE3\x83\x96\xE5\x85\x88\xE3\x82\x92\xE9\x81\xB8\xE6\x8A\x9E\xE3\x81\x97\xE3\x81\xA6\xE3\x81\x8F\xE3\x81\xA0\xE3\x81\x95\xE3\x81\x84\xE3\x80\x82"
+    },
+    {
+        "Aspect: ",
+        "\xD9\x86\xD8\xB3\xD8\xA8\xD8\xA9 \xD8\xA7\xD9\x84\xD8\xB9\xD8\xB1\xD8\xB6: ",
+        "\xE7\x94\xBB\xE9\x9D\xA2\xE6\xAF\x94\xE7\x8E\x87: "
+    },
+    {
+        "Weather physics: Optional ON",
+        "\xD9\x81\xD9\x8A\xD8\xB2\xD9\x8A\xD8\xA7\xD8\xA1 \xD8\xA7\xD9\x84\xD8\xB7\xD9\x82\xD8\xB3: \xD9\x85\xD9\x81\xD8\xB9\xD9\x91\xD9\x84\xD8\xA9 \xD8\xA7\xD8\xAE\xD8\xAA\xD9\x8A\xD8\xA7\xD8\xB1\xD9\x8A\xD8\xA7\xD9\x8B",
+        "\xE5\xA4\xA9\xE5\x80\x99\xE7\x89\xA9\xE7\x90\x86: \xE3\x82\xAA\xE3\x83\x97\xE3\x82\xB7\xE3\x83\xA7\xE3\x83\xB3 ON"
+    },
+    {
+        "Weather physics: OFF (Classic Original)",
+        "\xD9\x81\xD9\x8A\xD8\xB2\xD9\x8A\xD8\xA7\xD8\xA1 \xD8\xA7\xD9\x84\xD8\xB7\xD9\x82\xD8\xB3: \xD9\x85\xD8\xB9\xD8\xB7\xD9\x84\xD8\xA9 (\xD8\xA7\xD9\x84\xD9\x86\xD9\x85\xD8\xB7 \xD8\xA7\xD9\x84\xD9\x83\xD9\x84\xD8\xA7\xD8\xB3\xD9\x8A\xD9\x83\xD9\x8A \xD8\xA7\xD9\x84\xD8\xA3\xD8\xB5\xD9\x84\xD9\x8A)",
+        "\xE5\xA4\xA9\xE5\x80\x99\xE7\x89\xA9\xE7\x90\x86: OFF (\xE3\x82\xAF\xE3\x83\xA9\xE3\x82\xB7\xE3\x83\x83\xE3\x82\xAF\xE5\x8E\x9F\xE4\xBD\x9C\xE6\xBA\x96\xE6\x8B\xA0)"
+    },
+    {
+        "Content: ",
+        "\xD8\xAD\xD8\xB2\xD9\x85\xD8\xA9 \xD8\xA7\xD9\x84\xD9\x85\xD8\xAD\xD8\xAA\xD9\x88\xD9\x89: ",
+        "\xE3\x82\xB3\xE3\x83\xB3\xE3\x83\x86\xE3\x83\xB3\xE3\x83\x84: "
+    },
+    {
+        "Content: Minimal built-in mode (no external pack found)",
+        "\xD8\xA7\xD9\x84\xD9\x85\xD8\xAD\xD8\xAA\xD9\x88\xD9\x89: \xD8\xA7\xD9\x84\xD9\x88\xD8\xB6\xD8\xB9 \xD8\xA7\xD9\x84\xD8\xA3\xD8\xB3\xD8\xA7\xD8\xB3\xD9\x8A \xD8\xA7\xD9\x84\xD9\x85\xD8\xAF\xD9\x85\xD8\xAC (\xD9\x84\xD9\x85 \xD9\x8A\xD9\x8F\xD8\xB9\xD8\xAB\xD8\xB1 \xD8\xB9\xD9\x84\xD9\x89 \xD8\xAD\xD8\xB2\xD9\x85\xD8\xA9 \xD8\xAE\xD8\xA7\xD8\xB1\xD8\xAC\xD9\x8A\xD8\xA9)",
+        "\xE3\x82\xB3\xE3\x83\xB3\xE3\x83\x86\xE3\x83\xB3\xE3\x83\x84: \xE6\x9C\x80\xE5\xB0\x8F\xE5\x86\x85\xE8\x94\xB5\xE3\x83\xA2\xE3\x83\xBC\xE3\x83\x89 (\xE5\xA4\x96\xE9\x83\xA8\xE3\x83\x91\xE3\x83\x83\xE3\x82\xAF\xE6\x9C\xAA\xE6\xA4\x9C\xE5\x87\xBA)"
+    },
+    {
+        "Save Dir: ",
+        "\xD9\x85\xD8\xAC\xD9\x84\xD8\xAF \xD8\xA7\xD9\x84\xD8\xAD\xD9\x81\xD8\xB8: ",
+        "\xE3\x82\xBB\xE3\x83\xBC\xE3\x83\x96\xE5\x85\x88: "
+    },
+    {
+        "Save & Continue",
+        "\xD8\xAD\xD9\x81\xD8\xB8 \xD9\x88\xD9\x85\xD8\xAA\xD8\xA7\xD8\xA8\xD8\xB9\xD8\xA9",
+        "\xE4\xBF\x9D\xE5\xAD\x98\xE3\x81\x97\xE3\x81\xA6\xE7\xB6\x9A\xE8\xA1\x8C"
+    }
+};
+
+std::string pick_trilingual_entry(ClassicLanguage lang, const TrilingualConfigText& entry) {
     switch (lang) {
         case ClassicLanguage::english:
-            return std::string(en);
+            return std::string(entry.en);
         case ClassicLanguage::arabic:
-            return std::string(ar);
+            return std::string(entry.ar);
         case ClassicLanguage::japanese:
-            return std::string(ja);
+            return std::string(entry.ja);
     }
-    return std::string(en);
+    return std::string(entry.en);
+}
+
+std::string format_prefixed_rtl_safe(
+    ClassicLanguage lang,
+    const TrilingualConfigText& prefix,
+    std::string_view value) {
+    std::string out = pick_trilingual_entry(lang, prefix);
+    if (lang == ClassicLanguage::arabic) {
+        out += wrap_ltr_isolate(value);
+    } else {
+        out.append(value);
+    }
+    return out;
 }
 
 bool is_headless_self_check_flag(std::string_view arg) noexcept {
@@ -848,31 +1012,203 @@ ClassicUserConfig make_default_classic_user_config() {
     return ClassicUserConfig{};
 }
 
+int clamp_classic_window_scale(int scale) noexcept {
+    if (scale < kMinClassicWindowScale) {
+        return kMinClassicWindowScale;
+    }
+    if (scale > kMaxClassicWindowScale) {
+        return kMaxClassicWindowScale;
+    }
+    return scale;
+}
+
+std::uint8_t clamp_classic_audio_volume(int volume_percent) noexcept {
+    if (volume_percent <= static_cast<int>(kMinClassicAudioVolume)) {
+        return kMinClassicAudioVolume;
+    }
+    if (volume_percent >= static_cast<int>(kMaxClassicAudioVolume)) {
+        return kMaxClassicAudioVolume;
+    }
+    return static_cast<std::uint8_t>(volume_percent);
+}
+
+bool is_valid_classic_shader_preset_id(std::string_view shader_preset) noexcept {
+    return is_safe_shader_identifier(shader_preset);
+}
+
 void clamp_classic_user_config(ClassicUserConfig& config) noexcept {
     config.format_version = kClassicUserConfigFormatVersion;
     if (static_cast<std::uint8_t>(config.language) > static_cast<std::uint8_t>(ClassicLanguage::japanese)) {
         config.language = ClassicLanguage::english;
     }
-    if (config.window_scale < kMinClassicWindowScale) {
-        config.window_scale = kMinClassicWindowScale;
-    } else if (config.window_scale > kMaxClassicWindowScale) {
-        config.window_scale = kMaxClassicWindowScale;
-    }
+    config.window_scale = clamp_classic_window_scale(config.window_scale);
     if (static_cast<std::uint8_t>(config.aspect_mode) > static_cast<std::uint8_t>(ClassicAspectMode::aspect_16_9)) {
         config.aspect_mode = ClassicAspectMode::aspect_4_3;
     }
-    if (config.master_volume > kMaxClassicAudioVolume) {
-        config.master_volume = kMaxClassicAudioVolume;
-    }
-    if (config.bgm_volume > kMaxClassicAudioVolume) {
-        config.bgm_volume = kMaxClassicAudioVolume;
-    }
-    if (config.sfx_volume > kMaxClassicAudioVolume) {
-        config.sfx_volume = kMaxClassicAudioVolume;
-    }
+    config.master_volume = clamp_classic_audio_volume(config.master_volume);
+    config.bgm_volume = clamp_classic_audio_volume(config.bgm_volume);
+    config.sfx_volume = clamp_classic_audio_volume(config.sfx_volume);
     if (!is_safe_shader_identifier(config.shader_preset)) {
         config.shader_preset = "crisp_pixel";
     }
+    if (config.save_dir.size() > 1024u ||
+        !is_valid_utf8(config.save_dir) ||
+        has_ascii_control_chars(config.save_dir)) {
+        config.save_dir.clear();
+    }
+    if (config.last_mod_pack.size() > 512u ||
+        !is_valid_utf8(config.last_mod_pack) ||
+        has_ascii_control_chars(config.last_mod_pack) ||
+        contains_parent_traversal(config.last_mod_pack)) {
+        config.last_mod_pack.clear();
+    }
+}
+
+ClassicDisplayDimensions compute_classic_display_dimensions(
+    ClassicAspectMode aspect_mode,
+    int window_scale,
+    bool fullscreen) noexcept {
+    ClassicDisplayDimensions out{};
+    out.aspect_mode = (static_cast<std::uint8_t>(aspect_mode) <=
+                       static_cast<std::uint8_t>(ClassicAspectMode::aspect_16_9))
+                          ? aspect_mode
+                          : ClassicAspectMode::aspect_4_3;
+    out.scale = clamp_classic_window_scale(window_scale);
+    out.fullscreen = fullscreen;
+    out.height = 240 * out.scale;
+    if (out.aspect_mode == ClassicAspectMode::aspect_16_9) {
+        // Keep exact 1280x720 at default scale 3 and even pixel widths for all scales 1..4.
+        out.width = ((out.height * 16 + 9) / 18) * 2;
+    } else {
+        out.width = 320 * out.scale;
+    }
+    return out;
+}
+
+void apply_classic_display_settings(
+    ClassicUserConfig& config,
+    ClassicAspectMode aspect_mode,
+    int window_scale,
+    bool fullscreen) noexcept {
+    config.aspect_mode = aspect_mode;
+    config.window_scale = clamp_classic_window_scale(window_scale);
+    config.fullscreen = fullscreen;
+    clamp_classic_user_config(config);
+}
+
+void step_classic_window_scale(ClassicUserConfig& config, int delta) noexcept {
+    const long long summed = static_cast<long long>(clamp_classic_window_scale(config.window_scale)) +
+                             static_cast<long long>(delta);
+    const long long clamped = std::clamp<long long>(
+        summed, kMinClassicWindowScale, kMaxClassicWindowScale);
+    config.window_scale = static_cast<int>(clamped);
+}
+
+bool apply_classic_shader_preset(ClassicUserConfig& config, std::string_view shader_preset) {
+    if (!is_valid_classic_shader_preset_id(shader_preset)) {
+        return false;
+    }
+    config.shader_preset = std::string(shader_preset);
+    return true;
+}
+
+void apply_classic_audio_settings(
+    ClassicUserConfig& config,
+    std::uint8_t master_volume,
+    std::uint8_t bgm_volume,
+    std::uint8_t sfx_volume,
+    bool muted) noexcept {
+    config.master_volume = clamp_classic_audio_volume(master_volume);
+    config.bgm_volume = clamp_classic_audio_volume(bgm_volume);
+    config.sfx_volume = clamp_classic_audio_volume(sfx_volume);
+    config.muted = muted;
+}
+
+void toggle_classic_audio_mute(ClassicUserConfig& config) noexcept {
+    config.muted = !config.muted;
+}
+
+void step_classic_audio_volume(
+    ClassicUserConfig& config,
+    int master_delta,
+    int bgm_delta,
+    int sfx_delta) noexcept {
+    const auto step_one = [](std::uint8_t cur, int delta) noexcept -> std::uint8_t {
+        const long long base = static_cast<long long>(clamp_classic_audio_volume(cur));
+        const long long next = std::clamp<long long>(
+            base + static_cast<long long>(delta),
+            static_cast<long long>(kMinClassicAudioVolume),
+            static_cast<long long>(kMaxClassicAudioVolume));
+        return static_cast<std::uint8_t>(next);
+    };
+    config.master_volume = step_one(config.master_volume, master_delta);
+    config.bgm_volume = step_one(config.bgm_volume, bgm_delta);
+    config.sfx_volume = step_one(config.sfx_volume, sfx_delta);
+}
+
+ClassicEffectiveAudioLevels compute_classic_effective_audio_levels(
+    const ClassicUserConfig& config) noexcept {
+    ClassicEffectiveAudioLevels out{};
+    out.master_volume = clamp_classic_audio_volume(config.master_volume);
+    out.bgm_volume = clamp_classic_audio_volume(config.bgm_volume);
+    out.sfx_volume = clamp_classic_audio_volume(config.sfx_volume);
+    out.muted = config.muted;
+    if (out.muted) {
+        out.effective_bgm_volume = 0u;
+        out.effective_sfx_volume = 0u;
+        return out;
+    }
+    const auto scale_pct = [master = static_cast<unsigned>(out.master_volume)](
+                               std::uint8_t ch) noexcept -> std::uint8_t {
+        const unsigned scaled = (master * static_cast<unsigned>(ch) + 50u) / 100u;
+        return clamp_classic_audio_volume(static_cast<int>(scaled));
+    };
+    out.effective_bgm_volume = scale_pct(out.bgm_volume);
+    out.effective_sfx_volume = scale_pct(out.sfx_volume);
+    return out;
+}
+
+ClassicUserConfigError persist_classic_display_settings_atomic(
+    const std::filesystem::path& path,
+    ClassicAspectMode aspect_mode,
+    int window_scale,
+    bool fullscreen,
+    std::optional<std::string_view> shader_preset,
+    std::string* error_out) {
+    if (path.empty() || path.filename().empty()) {
+        return set_error(ClassicUserConfigError::io_error, "Invalid config destination path", error_out);
+    }
+    if (static_cast<std::uint8_t>(aspect_mode) >
+        static_cast<std::uint8_t>(ClassicAspectMode::aspect_16_9)) {
+        return set_error(ClassicUserConfigError::invalid_value, "Invalid aspect_mode enum value", error_out);
+    }
+    if (shader_preset.has_value() && !is_valid_classic_shader_preset_id(*shader_preset)) {
+        return set_error(ClassicUserConfigError::invalid_value,
+                         "shader_preset must be a safe ASCII identifier (1..64 chars)", error_out);
+    }
+    ClassicUserConfig next = load_and_recover_classic_user_config(path, false).config;
+    apply_classic_display_settings(next, aspect_mode, window_scale, fullscreen);
+    if (shader_preset.has_value()) {
+        next.shader_preset = std::string(*shader_preset);
+    }
+    clamp_classic_user_config(next);
+    return save_classic_user_config_atomic(path, next, error_out);
+}
+
+ClassicUserConfigError persist_classic_audio_settings_atomic(
+    const std::filesystem::path& path,
+    std::uint8_t master_volume,
+    std::uint8_t bgm_volume,
+    std::uint8_t sfx_volume,
+    bool muted,
+    std::string* error_out) {
+    if (path.empty() || path.filename().empty()) {
+        return set_error(ClassicUserConfigError::io_error, "Invalid config destination path", error_out);
+    }
+    ClassicUserConfig next = load_and_recover_classic_user_config(path, false).config;
+    apply_classic_audio_settings(next, master_volume, bgm_volume, sfx_volume, muted);
+    clamp_classic_user_config(next);
+    return save_classic_user_config_atomic(path, next, error_out);
 }
 
 ClassicUserConfigError validate_classic_user_config(
@@ -1309,78 +1645,7 @@ ClassicUserConfigError save_classic_user_config_atomic(
     if (json_bytes.empty()) {
         return set_error(ClassicUserConfigError::invalid_value, "Failed to serialize config JSON", error_out);
     }
-
-    try {
-        std::error_code ec;
-        if (std::filesystem::is_directory(path, ec)) {
-            return set_error(ClassicUserConfigError::io_error, "Config destination is a directory", error_out);
-        }
-        const auto parent = path.has_parent_path() ? path.parent_path() : std::filesystem::path(".");
-        if (!std::filesystem::exists(parent, ec)) {
-            if (!std::filesystem::create_directories(parent, ec) || ec) {
-                return set_error(ClassicUserConfigError::io_error,
-                                 "Cannot create parent directory for config", error_out);
-            }
-        } else if (!std::filesystem::is_directory(parent, ec)) {
-            return set_error(ClassicUserConfigError::io_error,
-                             "Config parent path exists and is not a directory", error_out);
-        }
-
-        TempWriteGuard guard;
-        static std::atomic<std::uint64_t> seq{0u};
-        bool created_temp = false;
-        for (unsigned attempt = 0u; attempt < 32u; ++attempt) {
-            const auto suffix =
-                std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
-                "-" + std::to_string(seq.fetch_add(1u, std::memory_order_relaxed));
-            const auto candidate_tmp = parent / (".classic_user_config.tmp." + suffix);
-            if (!std::filesystem::exists(candidate_tmp, ec)) {
-                guard.file = candidate_tmp;
-                created_temp = true;
-                break;
-            }
-        }
-        if (!created_temp) {
-            return set_error(ClassicUserConfigError::io_error,
-                             "Failed to allocate temporary config filename", error_out);
-        }
-
-        {
-            std::ofstream out(guard.file, std::ios::binary | std::ios::trunc);
-            if (!out) {
-                return set_error(ClassicUserConfigError::io_error, "Cannot open temp config file", error_out);
-            }
-            out.write(json_bytes.data(), static_cast<std::streamsize>(json_bytes.size()));
-            out.flush();
-            out.close();
-            if (!out) {
-                return set_error(ClassicUserConfigError::io_error, "Failed writing temp config file", error_out);
-            }
-        }
-
-#ifdef _WIN32
-        if (!MoveFileExW(guard.file.c_str(), path.c_str(),
-                         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-            return set_error(ClassicUserConfigError::io_error,
-                             "Atomic MoveFileExW replace failed", error_out);
-        }
-        guard.file.clear();
-#else
-        std::filesystem::rename(guard.file, path, ec);
-        if (ec) {
-            return set_error(ClassicUserConfigError::io_error, "Atomic rename failed", error_out);
-        }
-        guard.file.clear();
-#endif
-        if (error_out != nullptr) {
-            error_out->clear();
-        }
-        return ClassicUserConfigError::ok;
-    } catch (const std::filesystem::filesystem_error&) {
-        return set_error(ClassicUserConfigError::io_error, "Filesystem error writing config", error_out);
-    } catch (const std::ios_base::failure&) {
-        return set_error(ClassicUserConfigError::io_error, "Stream error writing config", error_out);
-    }
+    return write_bytes_atomic_file(path, json_bytes, ".classic_user_config.tmp.", error_out);
 }
 
 ClassicUserConfigError load_classic_user_config_strict(
@@ -1442,8 +1707,66 @@ ClassicUserConfigError load_classic_user_config_strict(
     }
 }
 
-ClassicUserConfigLoadResult load_classic_user_config_with_fallback(
-    const std::filesystem::path& path) {
+std::filesystem::path classic_user_config_backup_path(const std::filesystem::path& config_path) {
+    if (config_path.empty()) {
+        return {};
+    }
+    std::filesystem::path bak = config_path;
+    bak += ".bak";
+    return bak;
+}
+
+ClassicUserConfigError backup_corrupt_classic_user_config(
+    const std::filesystem::path& config_path,
+    std::filesystem::path* out_backup_path,
+    std::string* error_out) {
+    if (config_path.empty() || config_path.filename().empty()) {
+        return set_error(ClassicUserConfigError::file_not_found, "Empty config path", error_out);
+    }
+    if (!is_regular_file_safe(config_path)) {
+        return set_error(ClassicUserConfigError::file_not_found,
+                         "Corrupt config path is not a regular file", error_out);
+    }
+    try {
+        std::error_code ec;
+        const auto sz = std::filesystem::file_size(config_path, ec);
+        if (ec) {
+            return set_error(ClassicUserConfigError::io_error, "Cannot stat corrupt config file", error_out);
+        }
+        constexpr std::uintmax_t kMaxBackupBytes = 4u * kMaxClassicConfigJsonBytes;
+        const std::size_t to_read = static_cast<std::size_t>(std::min<std::uintmax_t>(sz, kMaxBackupBytes));
+        std::string raw(to_read, '\0');
+        if (to_read > 0u) {
+            std::ifstream in(config_path, std::ios::binary);
+            if (!in) {
+                return set_error(ClassicUserConfigError::io_error, "Cannot open corrupt config file", error_out);
+            }
+            in.read(raw.data(), static_cast<std::streamsize>(to_read));
+            if (!in && !in.eof()) {
+                return set_error(ClassicUserConfigError::io_error, "Failed reading corrupt config file", error_out);
+            }
+            raw.resize(static_cast<std::size_t>(in.gcount()));
+        }
+        const std::filesystem::path bak_path = classic_user_config_backup_path(config_path);
+        const auto write_err = write_bytes_atomic_file(
+            bak_path, raw, ".classic_user_config_bak.tmp.", error_out);
+        if (write_err != ClassicUserConfigError::ok) {
+            return write_err;
+        }
+        if (out_backup_path != nullptr) {
+            *out_backup_path = bak_path;
+        }
+        return ClassicUserConfigError::ok;
+    } catch (const std::filesystem::filesystem_error&) {
+        return set_error(ClassicUserConfigError::io_error, "Filesystem error backing up corrupt config", error_out);
+    } catch (const std::ios_base::failure&) {
+        return set_error(ClassicUserConfigError::io_error, "Stream error backing up corrupt config", error_out);
+    }
+}
+
+ClassicUserConfigLoadResult load_and_recover_classic_user_config(
+    const std::filesystem::path& path,
+    bool persist_recovered_defaults) {
     ClassicUserConfigLoadResult res{};
     res.config = make_default_classic_user_config();
     res.config_path = path;
@@ -1459,14 +1782,32 @@ ClassicUserConfigLoadResult load_classic_user_config_with_fallback(
         res.used_fallback_defaults = false;
         res.verified_crc32 = crc;
         res.diagnostic.clear();
-    } else {
-        res.config = make_default_classic_user_config();
-        res.loaded_from_disk = false;
-        res.used_fallback_defaults = true;
-        res.verified_crc32 = 0u;
-        res.diagnostic = std::move(err_msg);
+        return res;
+    }
+
+    res.config = make_default_classic_user_config();
+    res.loaded_from_disk = false;
+    res.used_fallback_defaults = true;
+    res.verified_crc32 = 0u;
+    res.diagnostic = std::move(err_msg);
+
+    if (err != ClassicUserConfigError::file_not_found && is_regular_file_safe(path)) {
+        std::filesystem::path bak_path{};
+        if (backup_corrupt_classic_user_config(path, &bak_path) == ClassicUserConfigError::ok) {
+            res.corrupt_backup_created = true;
+            res.backup_path = std::move(bak_path);
+        }
+        if (persist_recovered_defaults &&
+            save_classic_user_config_atomic(path, res.config) == ClassicUserConfigError::ok) {
+            res.recovered_defaults_persisted = true;
+        }
     }
     return res;
+}
+
+ClassicUserConfigLoadResult load_classic_user_config_with_fallback(
+    const std::filesystem::path& path) {
+    return load_and_recover_classic_user_config(path, true);
 }
 
 ClassicPcDiscoveryEnvironment capture_host_pc_discovery_environment(const char* argv0) {
@@ -1701,90 +2042,46 @@ ClassicFirstRunPromptView build_classic_first_run_prompt_view(
         view.selected_language_index = 0u;
     }
 
-    // Trilingual labels encoded with pure ASCII \x UTF-8 escapes so MSVC builds
-    // without `/utf-8` preserve exact UTF-8 byte sequences.
     view.language_options = {
-        "English",
-        "\xD8\xA7\xD9\x84\xD8\xB9\xD8\xB1\xD8\xA8\xD9\x8A\xD8\xA9", // العربية
-        "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E"                      // 日本語
+        std::string(kFirstRunPromptStrings.language_options[0]),
+        std::string(kFirstRunPromptStrings.language_options[1]),
+        std::string(kFirstRunPromptStrings.language_options[2])
     };
 
-    view.title = pick_trilingual(
-        config.language,
-        "First-Run Setup",
-        "\xD8\xA5\xD8\xB9\xD8\xAF\xD8\xA7\xD8\xAF \xD8\xA7\xD9\x84\xD8\xAA\xD8\xB4\xD8\xBA\xD9\x8A\xD9\x84 \xD8\xA7\xD9\x84\xD8\xA3\xD9\x88\xD9\x84", // إعداد التشغيل الأول
-        "\xE5\x88\x9D\xE5\x9B\x9E\xE8\xB5\xB7\xE5\x8B\x95\xE8\xA8\xAD\xE5\xAE\x9A"); // 初回起動設定
-
-    view.subtitle = pick_trilingual(
-        config.language,
-        "Choose language, display aspect, and save folder.",
-        "\xD8\xA7\xD8\xAE\xD8\xAA\xD8\xB1 \xD8\xA7\xD9\x84\xD9\x84\xD8\xBA\xD8\xA9 \xD9\x88\xD9\x86\xD8\xB3\xD8\xA8\xD8\xA9 \xD8\xA7\xD9\x84\xD8\xB9\xD8\xB1\xD8\xB6 \xD9\x88\xD9\x85\xD8\xAC\xD9\x84\xD8\xAF \xD8\xA7\xD9\x84\xD8\xAD\xD9\x81\xD8\xB8.", // اختر اللغة ونسبة العرض ومجلد الحفظ.
-        "\xE8\xA8\x80\xE8\xAA\x9E\xE3\x83\xBB\xE7\x94\xBB\xE9\x9D\xA2\xE6\xAF\x94\xE7\x8E\x87\xE3\x83\xBB\xE3\x82\xBB\xE3\x83\xBC\xE3\x83\x96\xE5\x85\x88\xE3\x82\x92\xE9\x81\xB8\xE6\x8A\x9E\xE3\x81\x97\xE3\x81\xA6\xE3\x81\x8F\xE3\x81\xA0\xE3\x81\x95\xE3\x81\x84\xE3\x80\x82"); // 言語・画面比率・セーブ先を選択してください。
+    view.title = pick_trilingual_entry(config.language, kFirstRunPromptStrings.title);
+    view.subtitle = pick_trilingual_entry(config.language, kFirstRunPromptStrings.subtitle);
 
     const std::string_view asp = aspect_mode_code_str(config.aspect_mode);
-    if (config.language == ClassicLanguage::arabic) {
-        view.aspect_label = std::string("\xD9\x86\xD8\xB3\xD8\xA8\xD8\xA9 \xD8\xA7\xD9\x84\xD8\xB9\xD8\xB1\xD8\xB6: ") +
-                            wrap_ltr_isolate(asp); // نسبة العرض: ⁦4:3⁩
-    } else if (config.language == ClassicLanguage::japanese) {
-        view.aspect_label = std::string("\xE7\x94\xBB\xE9\x9D\xA2\xE6\xAF\x94\xE7\x8E\x87: ") + std::string(asp); // 画面比率:
-    } else {
-        view.aspect_label = std::string("Aspect: ") + std::string(asp);
-    }
+    view.aspect_label = format_prefixed_rtl_safe(
+        config.language, kFirstRunPromptStrings.aspect_prefix, asp);
 
-    if (config.weather_physics_opt_in) {
-        view.weather_physics_note = pick_trilingual(
-            config.language,
-            "Weather physics: Optional ON",
-            "\xD9\x81\xD9\x8A\xD8\xB2\xD9\x8A\xD8\xA7\xD8\xA1 \xD8\xA7\xD9\x84\xD8\xB7\xD9\x82\xD8\xB3: \xD9\x85\xD9\x81\xD8\xB9\xD9\x91\xD9\x84\xD8\xA9 \xD8\xA7\xD8\xAE\xD8\xAA\xD9\x8A\xD8\xA7\xD8\xB1\xD9\x8A\xD8\xA7\xD9\x8B", // فيزياء الطقس: مفعّلة اختيارياً
-            "\xE5\xA4\xA9\xE5\x80\x99\xE7\x89\xA9\xE7\x90\x86: \xE3\x82\xAA\xE3\x83\x97\xE3\x82\xB7\xE3\x83\xA7\xE3\x83\xB3 ON"); // 天候物理: オプション ON
-    } else {
-        view.weather_physics_note = pick_trilingual(
-            config.language,
-            "Weather physics: OFF (Classic Original)",
-            "\xD9\x81\xD9\x8A\xD8\xB2\xD9\x8A\xD8\xA7\xD8\xA1 \xD8\xA7\xD9\x84\xD8\xB7\xD9\x82\xD8\xB3: \xD9\x85\xD8\xB9\xD8\xB7\xD9\x84\xD8\xA9 (\xD8\xA7\xD9\x84\xD9\x86\xD9\x85\xD8\xB7 \xD8\xA7\xD9\x84\xD9\x83\xD9\x84\xD8\xA7\xD8\xB3\xD9\x8A\xD9\x83\xD9\x8A \xD8\xA7\xD9\x84\xD8\xA3\xD8\xB5\xD9\x84\xD9\x8A)", // فيزياء الطقس: معطلة (النمط الكلاسيكي الأصلي)
-            "\xE5\xA4\xA9\xE5\x80\x99\xE7\x89\xA9\xE7\x90\x86: OFF (\xE3\x82\xAF\xE3\x83\xA9\xE3\x82\xB7\xE3\x83\x83\xE3\x82\xAF\xE5\x8E\x9F\xE4\xBD\x9C\xE6\xBA\x96\xE6\x8B\xA0)"); // 天候物理: OFF (クラシック原作準拠)
-    }
+    view.weather_physics_note = pick_trilingual_entry(
+        config.language,
+        config.weather_physics_opt_in
+            ? kFirstRunPromptStrings.weather_on
+            : kFirstRunPromptStrings.weather_off);
 
     if (discovery.has_playable_pack && discovery.primary_content_root) {
-        const std::string root_str = discovery.primary_content_root->u8string();
-        if (config.language == ClassicLanguage::arabic) {
-            view.content_status_line =
-                std::string("\xD8\xAD\xD8\xB2\xD9\x85\xD8\xA9 \xD8\xA7\xD9\x84\xD9\x85\xD8\xAD\xD8\xAA\xD9\x88\xD9\x89: ") +
-                wrap_ltr_isolate(root_str); // حزمة المحتوى: ...
-        } else if (config.language == ClassicLanguage::japanese) {
-            view.content_status_line =
-                std::string("\xE3\x82\xB3\xE3\x83\xB3\xE3\x83\x86\xE3\x83\xB3\xE3\x83\x84: ") + root_str; // コンテンツ:
-        } else {
-            view.content_status_line = std::string("Content: ") + root_str;
-        }
-    } else {
-        view.content_status_line = pick_trilingual(
+        view.content_status_line = format_prefixed_rtl_safe(
             config.language,
-            "Content: Minimal built-in mode (no external pack found)",
-            "\xD8\xA7\xD9\x84\xD9\x85\xD8\xAD\xD8\xAA\xD9\x88\xD9\x89: \xD8\xA7\xD9\x84\xD9\x88\xD8\xB6\xD8\xB9 \xD8\xA7\xD9\x84\xD8\xA3\xD8\xB3\xD8\xA7\xD8\xB3\xD9\x8A \xD8\xA7\xD9\x84\xD9\x85\xD8\xAF\xD9\x85\xD8\xAC (\xD9\x84\xD9\x85 \xD9\x8A\xD9\x8F\xD8\xB9\xD8\xAB\xD8\xB1 \xD8\xB9\xD9\x84\xD9\x89 \xD8\xAD\xD8\xB2\xD9\x85\xD8\xA9 \xD8\xAE\xD8\xA7\xD8\xB1\xD8\xAC\xD9\x8A\xD8\xA9)", // المحتوى: الوضع الأساسي المدمج (لم يُعثر على حزمة خارجية)
-            "\xE3\x82\xB3\xE3\x83\xB3\xE3\x83\x86\xE3\x83\xB3\xE3\x83\x84: \xE6\x9C\x80\xE5\xB0\x8F\xE5\x86\x85\xE8\x94\xB5\xE3\x83\xA2\xE3\x83\xBC\xE3\x83\x89 (\xE5\xA4\x96\xE9\x83\xA8\xE3\x83\x91\xE3\x83\x83\xE3\x82\xAF\xE6\x9C\xAA\xE6\xA4\x9C\xE5\x87\xBA)"); // コンテンツ: 最小内蔵モード (外部パック未検出)
+            kFirstRunPromptStrings.content_prefix,
+            discovery.primary_content_root->u8string());
+    } else {
+        view.content_status_line = pick_trilingual_entry(
+            config.language, kFirstRunPromptStrings.content_minimal);
     }
 
-    const std::string save_str = discovery.save_root.u8string();
-    if (config.language == ClassicLanguage::arabic) {
-        view.save_dir_line =
-            std::string("\xD9\x85\xD8\xAC\xD9\x84\xD8\xAF \xD8\xA7\xD9\x84\xD8\xAD\xD9\x81\xD8\xB8: ") +
-            wrap_ltr_isolate(save_str); // مجلد الحفظ: ...
-    } else if (config.language == ClassicLanguage::japanese) {
-        view.save_dir_line =
-            std::string("\xE3\x82\xBB\xE3\x83\xBC\xE3\x83\x96\xE5\x85\x88: ") + save_str; // セーブ先:
-    } else {
-        view.save_dir_line = std::string("Save Dir: ") + save_str;
-    }
+    view.save_dir_line = format_prefixed_rtl_safe(
+        config.language,
+        kFirstRunPromptStrings.save_dir_prefix,
+        discovery.save_root.u8string());
 
+    const std::string confirm_suffix =
+        pick_trilingual_entry(config.language, kFirstRunPromptStrings.confirm_suffix);
     if (config.language == ClassicLanguage::arabic) {
-        view.confirm_hint =
-            wrap_ltr_isolate("Enter / Space") +
-            std::string(" \xD8\xAD\xD9\x81\xD8\xB8 \xD9\x88\xD9\x85\xD8\xAA\xD8\xA7\xD8\xA8\xD8\xB9\xD8\xA9"); // حفظ ومتابعة
-    } else if (config.language == ClassicLanguage::japanese) {
-        view.confirm_hint = "Enter / Space \xE4\xBF\x9D\xE5\xAD\x98\xE3\x81\x97\xE3\x81\xA6\xE7\xB6\x9A\xE8\xA1\x8C"; // 保存して続行
+        view.confirm_hint = wrap_ltr_isolate("Enter / Space") + " " + confirm_suffix;
     } else {
-        view.confirm_hint = "Enter / Space Save & Continue";
+        view.confirm_hint = "Enter / Space " + confirm_suffix;
     }
     return view;
 }
@@ -1818,6 +2115,9 @@ ClassicPcFirstRunStartupPlan resolve_classic_first_run_startup(
     std::optional<std::string> cli_shader{};
     std::optional<std::string> cli_save_dir{};
     std::optional<std::string> cli_mod_pack{};
+    std::optional<int> cli_scale{};
+    std::optional<bool> cli_fullscreen{};
+    std::optional<bool> cli_muted{};
     bool cli_weather_physics = false;
 
     const std::size_t argc = args.size();
@@ -1840,9 +2140,15 @@ ClassicPcFirstRunStartupPlan resolve_classic_first_run_startup(
             cli_frontend = true;
         } else if (arg == "--weather-physics") {
             cli_weather_physics = true;
+        } else if (arg == "--fullscreen") {
+            cli_fullscreen = true;
+        } else if (arg == "--windowed") {
+            cli_fullscreen = false;
+        } else if (arg == "--no-audio" || arg == "--mute") {
+            cli_muted = true;
         } else if (arg == "--config" && i + 1u < argc) {
             cli_config_override = std::filesystem::u8path(args[++i]);
-        } else if (arg == "--lang" && i + 1u < argc) {
+        } else if ((arg == "--lang" || arg == "--language") && i + 1u < argc) {
             const auto parsed = parse_language_code_local(args[++i]);
             if (parsed) {
                 cli_lang = *parsed;
@@ -1853,6 +2159,13 @@ ClassicPcFirstRunStartupPlan resolve_classic_first_run_startup(
             const auto parsed = parse_aspect_mode_local(args[++i]);
             if (parsed) {
                 cli_aspect = *parsed;
+            }
+        } else if (arg == "--scale" && i + 1u < argc) {
+            int parsed_scale = 0;
+            const std::string_view val = args[++i];
+            const auto res = std::from_chars(val.data(), val.data() + val.size(), parsed_scale);
+            if (res.ec == std::errc{} && res.ptr == val.data() + val.size()) {
+                cli_scale = clamp_classic_window_scale(parsed_scale);
             }
         } else if (arg == "--shader" && i + 1u < argc) {
             if (is_safe_shader_identifier(args[i + 1u])) {
@@ -1892,6 +2205,15 @@ ClassicPcFirstRunStartupPlan resolve_classic_first_run_startup(
     }
     if (cli_aspect) {
         plan.effective_config.aspect_mode = *cli_aspect;
+    }
+    if (cli_scale) {
+        plan.effective_config.window_scale = *cli_scale;
+    }
+    if (cli_fullscreen.has_value()) {
+        plan.effective_config.fullscreen = *cli_fullscreen;
+    }
+    if (cli_muted.has_value()) {
+        plan.effective_config.muted = *cli_muted;
     }
     if (cli_shader) {
         plan.effective_config.shader_preset = *cli_shader;
@@ -2003,21 +2325,36 @@ ClassicPcFirstRunSelfCheckReport run_classic_pc_first_run_self_check() {
 
     const auto cfg_path = temp_root / "portable" / kClassicUserConfigFilename;
     const auto save_err = save_classic_user_config_atomic(cfg_path, custom);
+    const auto disp_save_err = persist_classic_display_settings_atomic(
+        cfg_path, ClassicAspectMode::aspect_16_9, 9, false, "crt_scanlines");
+    const auto audio_save_err = persist_classic_audio_settings_atomic(
+        cfg_path, 65u, 50u, 90u, true);
+    ClassicUserConfig custom_reloaded = custom;
+    custom_reloaded.window_scale = 4;
+    custom_reloaded.fullscreen = false;
     ClassicUserConfig strict_loaded = def;
     std::uint32_t strict_crc = 0u;
     const auto strict_err = load_classic_user_config_strict(cfg_path, strict_loaded, &strict_crc);
     const auto fb_ok = load_classic_user_config_with_fallback(cfg_path);
+    const auto dims_16_9 = compute_classic_display_dimensions(
+        strict_loaded.aspect_mode, strict_loaded.window_scale, strict_loaded.fullscreen);
+    const auto eff_audio = compute_classic_effective_audio_levels(strict_loaded);
     rep.atomic_save_load_ok =
         save_err == ClassicUserConfigError::ok &&
+        disp_save_err == ClassicUserConfigError::ok &&
+        audio_save_err == ClassicUserConfigError::ok &&
         strict_err == ClassicUserConfigError::ok &&
-        strict_loaded == custom &&
+        strict_loaded == custom_reloaded &&
         strict_crc != 0u &&
+        dims_16_9.width == 1706 &&
+        dims_16_9.height == 960 &&
+        eff_audio.effective_bgm_volume == 0u &&
         fb_ok.status == ClassicUserConfigError::ok &&
         fb_ok.loaded_from_disk &&
         !fb_ok.used_fallback_defaults &&
-        fb_ok.config == custom;
+        fb_ok.config == custom_reloaded;
 
-    // Verify atomic rejection & clean fallback on CRC mismatch, truncation, and missing file.
+    // Verify atomic rejection & clean fallback + `.bak` backup preservation on CRC mismatch, truncation, and missing file.
     ClassicUserConfig sentinel = custom;
     std::string bad_crc_json = json_text;
     const auto crc_pos = bad_crc_json.rfind("\"crc32\":\"");
@@ -2033,6 +2370,8 @@ ClassicPcFirstRunSelfCheckReport run_classic_pc_first_run_self_check() {
         bad_out.write(bad_crc_json.data(), static_cast<std::streamsize>(bad_crc_json.size()));
     }
     const auto disk_bad_crc_fb = load_classic_user_config_with_fallback(cfg_path);
+    ClassicUserConfig healed_loaded = custom;
+    const auto healed_err = load_classic_user_config_strict(cfg_path, healed_loaded);
     const auto missing_fb = load_classic_user_config_with_fallback(temp_root / "missing.json");
 
     rep.corruption_and_crc_fallback_ok =
@@ -2042,8 +2381,14 @@ ClassicPcFirstRunSelfCheckReport run_classic_pc_first_run_self_check() {
         disk_bad_crc_fb.status == ClassicUserConfigError::crc_mismatch &&
         disk_bad_crc_fb.used_fallback_defaults &&
         !disk_bad_crc_fb.loaded_from_disk &&
+        disk_bad_crc_fb.corrupt_backup_created &&
+        disk_bad_crc_fb.recovered_defaults_persisted &&
+        is_regular_file_safe(disk_bad_crc_fb.backup_path) &&
+        healed_err == ClassicUserConfigError::ok &&
+        healed_loaded == def &&
         disk_bad_crc_fb.config == def &&
         missing_fb.status == ClassicUserConfigError::file_not_found &&
+        !missing_fb.corrupt_backup_created &&
         missing_fb.used_fallback_defaults &&
         missing_fb.config == def;
 

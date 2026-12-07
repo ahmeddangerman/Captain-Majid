@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -115,6 +116,35 @@ void test_defaults_and_validation() {
     CHECK(clamped.sfx_volume == 100u);
     CHECK(clamped.shader_preset == "crisp_pixel");
     CHECK(validate_classic_user_config(clamped) == ClassicUserConfigError::ok);
+
+    // Clamp must also sanitize invalid paths & shader dot edge cases so validate == ok always holds.
+    ClassicUserConfig dirty = def;
+    dirty.format_version = 42u;
+    dirty.language = static_cast<ClassicLanguage>(99);
+    dirty.aspect_mode = static_cast<ClassicAspectMode>(77);
+    dirty.window_scale = -10;
+    dirty.shader_preset = ".";
+    dirty.save_dir = "bad\x01dir";
+    dirty.last_mod_pack = "mods/../../secret";
+    clamp_classic_user_config(dirty);
+    CHECK(dirty.format_version == kClassicUserConfigFormatVersion);
+    CHECK(dirty.language == ClassicLanguage::english);
+    CHECK(dirty.aspect_mode == ClassicAspectMode::aspect_4_3);
+    CHECK(dirty.window_scale == 1);
+    CHECK(dirty.shader_preset == "crisp_pixel");
+    CHECK(dirty.save_dir.empty());
+    CHECK(dirty.last_mod_pack.empty());
+    CHECK(validate_classic_user_config(dirty) == ClassicUserConfigError::ok);
+
+    CHECK(!is_valid_classic_shader_preset_id(""));
+    CHECK(!is_valid_classic_shader_preset_id("."));
+    CHECK(!is_valid_classic_shader_preset_id(".hidden"));
+    CHECK(!is_valid_classic_shader_preset_id("../bad"));
+    CHECK(is_valid_classic_shader_preset_id("crt_scanlines"));
+    CHECK(clamp_classic_window_scale(-5) == 1);
+    CHECK(clamp_classic_window_scale(99) == 4);
+    CHECK(clamp_classic_audio_volume(-10) == 0u);
+    CHECK(clamp_classic_audio_volume(255) == 100u);
 }
 
 void test_json_crc_roundtrip_and_atomicity() {
@@ -245,8 +275,9 @@ void test_atomic_disk_persistence_and_fallback() {
     CHECK(missing_res.used_fallback_defaults);
     CHECK(missing_res.config == make_default_classic_user_config());
 
-    // Truncated file fallback + strict sentinel atomicity.
-    write_text_file(cfg_path, before_disk.substr(0u, 24u));
+    // Truncated file fallback + strict sentinel atomicity + `.bak` backup preservation.
+    const std::string trunc_payload = before_disk.substr(0u, 24u);
+    write_text_file(cfg_path, trunc_payload);
     ClassicUserConfig strict_sentinel = cfg1;
     CHECK(load_classic_user_config_strict(cfg_path, strict_sentinel) ==
           ClassicUserConfigError::syntax_error);
@@ -254,14 +285,34 @@ void test_atomic_disk_persistence_and_fallback() {
     const auto trunc_res = load_classic_user_config_with_fallback(cfg_path);
     CHECK(trunc_res.status == ClassicUserConfigError::syntax_error);
     CHECK(trunc_res.used_fallback_defaults);
+    CHECK(trunc_res.corrupt_backup_created);
+    CHECK(trunc_res.recovered_defaults_persisted);
+    CHECK(trunc_res.backup_path == classic_user_config_backup_path(cfg_path));
+    CHECK(read_text_file(trunc_res.backup_path) == trunc_payload);
     CHECK(trunc_res.config == make_default_classic_user_config());
+    ClassicUserConfig healed{};
+    CHECK(load_classic_user_config_strict(cfg_path, healed) == ClassicUserConfigError::ok);
+    CHECK(healed == make_default_classic_user_config());
 
     // Empty file fallback.
     write_text_file(cfg_path, "");
     const auto empty_res = load_classic_user_config_with_fallback(cfg_path);
     CHECK(empty_res.status == ClassicUserConfigError::empty_input);
     CHECK(empty_res.used_fallback_defaults);
+    CHECK(empty_res.corrupt_backup_created);
+    CHECK(read_text_file(empty_res.backup_path).empty());
     CHECK(empty_res.config == make_default_classic_user_config());
+
+    // Invalid UTF-8 binary payload fallback preserves exact binary bytes in `.bak`.
+    const std::string binary_garbage("{\xFF\xFE\x00" "bad}", 8u);
+    write_text_file(cfg_path, binary_garbage);
+    const auto bin_res = load_and_recover_classic_user_config(cfg_path, false);
+    CHECK(bin_res.status == ClassicUserConfigError::syntax_error);
+    CHECK(bin_res.used_fallback_defaults);
+    CHECK(bin_res.corrupt_backup_created);
+    CHECK(!bin_res.recovered_defaults_persisted);
+    CHECK(read_text_file(bin_res.backup_path) == binary_garbage);
+    CHECK(read_text_file(cfg_path) == binary_garbage);
 
     // Corrupted CRC on disk fallback.
     std::string bad_disk = before_disk;
@@ -271,7 +322,97 @@ void test_atomic_disk_persistence_and_fallback() {
     const auto crc_res = load_classic_user_config_with_fallback(cfg_path);
     CHECK(crc_res.status == ClassicUserConfigError::crc_mismatch);
     CHECK(crc_res.used_fallback_defaults);
+    CHECK(crc_res.corrupt_backup_created);
+    CHECK(crc_res.recovered_defaults_persisted);
+    CHECK(read_text_file(crc_res.backup_path) == bad_disk);
     CHECK(crc_res.config == make_default_classic_user_config());
+
+    // Missing file must NOT create a `.bak` file.
+    const auto missing_path = tmp.dir / "does_not_exist" / "classic_user_config.json";
+    const auto missing_no_bak = load_classic_user_config_with_fallback(missing_path);
+    CHECK(missing_no_bak.status == ClassicUserConfigError::file_not_found);
+    CHECK(!missing_no_bak.corrupt_backup_created);
+    CHECK(!std::filesystem::exists(classic_user_config_backup_path(missing_path)));
+}
+
+void test_display_scale_and_audio_persistence_helpers() {
+    using namespace captain;
+    ScopedTempDir tmp("disp_audio");
+    const auto cfg_path = tmp.dir / "user" / "classic_user_config.json";
+
+    // Display dimensions calculation across 4:3 and 16:9 scales 1..4 (and clamped extremes).
+    const auto d43_3 = compute_classic_display_dimensions(ClassicAspectMode::aspect_4_3, 3, false);
+    CHECK(d43_3.width == 960 && d43_3.height == 720 && d43_3.scale == 3 && !d43_3.fullscreen);
+    const auto d169_3 = compute_classic_display_dimensions(ClassicAspectMode::aspect_16_9, 3, true);
+    CHECK(d169_3.width == 1280 && d169_3.height == 720 && d169_3.scale == 3 && d169_3.fullscreen);
+    const auto d_low = compute_classic_display_dimensions(ClassicAspectMode::aspect_4_3, -3, false);
+    CHECK(d_low.width == 320 && d_low.height == 240 && d_low.scale == 1);
+    const auto d_high = compute_classic_display_dimensions(ClassicAspectMode::aspect_16_9, 99, false);
+    CHECK(d_high.width == 1706 && d_high.height == 960 && d_high.scale == 4);
+
+    // Seed config with non-default language & save_dir, then update display and audio independently.
+    ClassicUserConfig base = make_default_classic_user_config();
+    base.language = ClassicLanguage::arabic;
+    base.save_dir = "saves/ar_slot";
+    base.first_run_completed = true;
+    CHECK(save_classic_user_config_atomic(cfg_path, base) == ClassicUserConfigError::ok);
+
+    // Invalid shader preset must fail atomically without altering disk file.
+    const std::string before_json = read_text_file(cfg_path);
+    CHECK(persist_classic_display_settings_atomic(
+              cfg_path, ClassicAspectMode::aspect_16_9, 2, true, "../bad") ==
+          ClassicUserConfigError::invalid_value);
+    CHECK(read_text_file(cfg_path) == before_json);
+
+    // Valid display persistence preserves language/save_dir/first_run_completed.
+    CHECK(persist_classic_display_settings_atomic(
+              cfg_path, ClassicAspectMode::aspect_16_9, 4, true, "ntsc_warm") ==
+          ClassicUserConfigError::ok);
+    ClassicUserConfig after_disp{};
+    CHECK(load_classic_user_config_strict(cfg_path, after_disp) == ClassicUserConfigError::ok);
+    CHECK(after_disp.language == ClassicLanguage::arabic);
+    CHECK(after_disp.save_dir == "saves/ar_slot");
+    CHECK(after_disp.first_run_completed);
+    CHECK(after_disp.aspect_mode == ClassicAspectMode::aspect_16_9);
+    CHECK(after_disp.window_scale == 4);
+    CHECK(after_disp.fullscreen);
+    CHECK(after_disp.shader_preset == "ntsc_warm");
+
+    // Step helpers & overflow safety.
+    step_classic_window_scale(after_disp, std::numeric_limits<int>::min());
+    CHECK(after_disp.window_scale == 1);
+    step_classic_window_scale(after_disp, std::numeric_limits<int>::max());
+    CHECK(after_disp.window_scale == 4);
+    CHECK(!apply_classic_shader_preset(after_disp, ".."));
+    CHECK(after_disp.shader_preset == "ntsc_warm");
+
+    // Audio persistence preserves display settings while updating volumes & mute.
+    CHECK(persist_classic_audio_settings_atomic(cfg_path, 50u, 80u, 40u, false) ==
+          ClassicUserConfigError::ok);
+    ClassicUserConfig after_audio{};
+    CHECK(load_classic_user_config_strict(cfg_path, after_audio) == ClassicUserConfigError::ok);
+    CHECK(after_audio.aspect_mode == ClassicAspectMode::aspect_16_9);
+    CHECK(after_audio.window_scale == 4);
+    CHECK(after_audio.shader_preset == "ntsc_warm");
+    CHECK(after_audio.master_volume == 50u);
+    CHECK(after_audio.bgm_volume == 80u);
+    CHECK(after_audio.sfx_volume == 40u);
+    CHECK(!after_audio.muted);
+
+    const auto eff_on = compute_classic_effective_audio_levels(after_audio);
+    CHECK(eff_on.effective_bgm_volume == 40u);
+    CHECK(eff_on.effective_sfx_volume == 20u);
+
+    toggle_classic_audio_mute(after_audio);
+    const auto eff_muted = compute_classic_effective_audio_levels(after_audio);
+    CHECK(eff_muted.muted);
+    CHECK(eff_muted.effective_bgm_volume == 0u);
+    CHECK(eff_muted.effective_sfx_volume == 0u);
+
+    step_classic_audio_volume(after_audio, 200, -500, 15);
+    CHECK(after_audio.master_volume == 100u);
+    CHECK(after_audio.bgm_volume == 0u);
+    CHECK(after_audio.sfx_volume == 55u);
 }
 
 void test_storage_modes_and_discovery_order() {
@@ -441,6 +582,16 @@ void test_zero_cli_startup_and_trilingual_first_run() {
     CHECK(!p_legacy.show_first_run_welcome);
     CHECK(p_legacy.effective_config.language == ClassicLanguage::japanese);
 
+    // Win32 --language alias + display/audio CLI overrides.
+    const auto p_win_cli = resolve_classic_first_run_startup(
+        {"captain-match-window.exe", "pack.cmjpack", "--resume", "s.cmjmatch",
+         "--language", "en", "--scale", "9", "--windowed", "--no-audio"},
+        env);
+    CHECK(p_win_cli.effective_config.language == ClassicLanguage::english);
+    CHECK(p_win_cli.effective_config.window_scale == 4);
+    CHECK(!p_win_cli.effective_config.fullscreen);
+    CHECK(p_win_cli.effective_config.muted);
+
     // 4. Trilingual prompt check for AR RTL & JA.
     const auto ar_view = build_classic_first_run_prompt_view(completed, p1.discovery, true);
     CHECK(ar_view.visible);
@@ -476,6 +627,7 @@ int main() {
     test_defaults_and_validation();
     test_json_crc_roundtrip_and_atomicity();
     test_atomic_disk_persistence_and_fallback();
+    test_display_scale_and_audio_persistence_helpers();
     test_storage_modes_and_discovery_order();
     test_zero_cli_startup_and_trilingual_first_run();
     test_self_check_json_determinism();
