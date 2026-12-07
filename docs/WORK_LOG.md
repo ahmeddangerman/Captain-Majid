@@ -1,5 +1,18 @@
 # Development log
 
+## 2026-12-07 - Shift-3 Checkpoint 1: Weather Cycle, SP Foundations, 38 Hooked 6502 Suites & 65-Gate QA (`9f6d408b` / `4a759b48`)
+
+- **Weather Report & Day-to-Night Cycle (`3081efec`, `88069dcf`)**:
+  - Landed deterministic pre-match Broadcast Weather Report card + live Q12 Afternoon -> Sunset -> Night and clear/rain/snow/fog match progression (`classic_match_weather_cycle.*`, `8339` unit assertions `PASS`, `allocs=0`, `0` `/analyze` warnings). Preserved exact Q12 identity physics (`4096/4096/4096/0`, `active=false`) in Classic Original (`SW_ORIGINAL_PARITY=6/6` byte-identical) with opt-in wet-pitch physics (`--weather-physics`) for Enhanced/Rebirth modes.
+- **Single-Player Engine Foundations & Tooling (`02501d4f`..`9f6d408b`)**:
+  - Landed PIMPL-isolated SP Campaign Flow (`classic_sp_campaign_flow.*`), Optional Tutorial Hooks (`classic_agy_tutorial.*`), Achievement Registry (`classic_agy_achievements.*`), and Menu Polish (`classic_sp_menu_polish.*`) wired identically into both `captain-classic-sdl.exe` and `captain-match-window.exe` via `classic_host_self_checks.cpp` (`CMakeLists.txt` & `Makefile` symmetrical, zero `/bigobj`), plus zero-ROM `examples/asia-cup-story-pack/`, Creator Studio chiptune WAV / scaffolder / Resolve grade-pack tools (`9f291519`), Windows JP GDI font selection (`Yu Gothic UI` / `Meiryo`, reducing i18n advisories `2 -> 1`), and multi-line JSON fix in `tools/verify_all_offline.py` Gate 60 (`4a759b48`).
+- **Hooked 6502 Parity Suites 34–38 (`7ef6c401`, `aa8a4020`, `9f6d408b`)**:
+  - Added Suites 34–38 (special-shot chains/deflections, AI defender/duel branching, late campaign boss AI/subs, password roundtrip/roster XP, replay checkpoint determinism -> **38** hooked 6502 differential suites total) with heap-allocated probes (`0` `C6262` warnings) and `22,518,374`-step live marathon fuzzer (`stops=0, stalls=0, exceptions=0`).
+- **Verification Receipts (`4a759b48`)**:
+  - MSVC Release CTest (`build\task013-msvc-final`): **`237/237 PASS` (`116.21s`)**; sequential MSVC Debug CTest (`build\task013-debug-final`): **`237/237 PASS` (`266.75s`)**, Debug COFF `NumberOfSections` `< 65279` (`61064` / `63625` / `64037`); Rel/Dbg `foundation-benchmark-tests.exe` `allocs=0` + `[GPU_GL33_PASS]`; `/analyze:only /analyze:stacksize16384 /we6262` `0` warnings.
+  - Cross-host byte-identical CLI parity (`8/8` flags: `--weather-self-check` `3036` B, `--sp-campaign-self-check` `1901` B, `--tutorial-self-check` `330` B, `--achievements-self-check` `358` B, `--sp-menu-self-check` `315` B, `--chiptune-self-check` `886` B, `--online-self-check` `143` B, `--self-check-all` `15335` B).
+  - Full **65-gate** `tools/verify_all_offline.py --build-dir build\task013-msvc-final --skip-ctest`: **`Overall: PASS` (`869.30s`)** (Gate 9 `766` tuples `Hard errors: 0`; Gate 10 `cpp_files=684, core_synced=198, hygiene_entries=1620, violations=0`; Gate 22 `54/54 OK` in `269.704s`; Gate 56 `6/6` OK; Gate 57 Online E2E `4/4`; Gate 60 `pass=5 skip=0 fail=0`; Gates 61–65 6502 parity PASS); `git fsck --no-dangling` clean; portable bundle staged outside Git at `..\Captain-Majid-analysis\portable-release-20261207-shift3` (`valid=True files=48 errors=0`).
+
 ## 2026-12-07 - Shift-2 Live Dual-Host Wiring, Online Relay & 59-Gate Parity (`f71de46b`..`99e9fd8e`)
 
 - **Shift-2 Worker Merges (`f71de46b`..`2e52c6ac`)**:

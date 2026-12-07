@@ -1,5 +1,15 @@
 # Codex CLI handoff
 
+## 2026-12-07 - Shift-3 Checkpoint 1: Weather Cycle, SP Foundations & 65-Gate Parity (`4a759b48`)
+
+- **Current Verified Tip (`work`)**: `4a759b48` (+ Checkpoint 1 doc update) on branch `work`. Clean `git fsck --no-dangling`; user's local unstaged edits in `docs/ROADMAP.md` and `examples/classic_mod_kit/arabic_dub_template.csv` remain untouched outside commits; ROMs/packs/portable bundles stay outside Git in `..\Captain-Majid-analysis\`.
+- **Shift-3 Checkpoint 1 Commits (`10687ed7`..`4a759b48`)**: Day/Night & Weather Cycle (`3081efec`, `88069dcf`), SP Campaign Flow (`02501d4f`), Tutorial & Menu Polish (`a1e9f7e9`), Achievements (`79527ea9`), Asian Cup pack (`5b2b4460`), Creator Studio upgrades + Android contract (`9f291519`), packager & wishlist gate (`1e13a1f0`), dual-host PIMPL wiring & JP GDI font fix (`59727e0c`), 6502 Suites 34–38 (`7ef6c401`, `aa8a4020`), Gates 60–65 (`9f6d408b`), and Gate 60 multi-line JSON fix (`4a759b48`).
+- **Verification Summary on `4a759b48`**:
+  - `.\.venv\Scripts\python.exe tools\verify_all_offline.py --build-dir build\task013-msvc-final --skip-ctest`: **`Overall: PASS` (`869.30s`)** across all **65** gates (Gate 9 `766` tuples `Hard errors: 0`; Gate 10 `cpp_files=684, core_synced=198, hygiene_entries=1620, violations=0`; Gate 22 `54/54 OK` in `269.704s`; Gate 56 `6/6` OK; Gate 57 Online E2E `4/4`; Gate 60 `pass=5 skip=0 fail=0`; Gates 61–65 6502 parity PASS -> **38** hooked 6502 suites total).
+  - Release CTest **`237/237 PASS` (`116.21s`)**; sequential Debug CTest **`237/237 PASS` (`266.75s`, zero `/bigobj`)**; Rel/Dbg `foundation-benchmark-tests.exe` `allocs=0` + `[GPU_GL33_PASS]`; cross-host byte-identical parity across all `8/8` flags (`--weather-self-check` `3036` B, `--sp-campaign-self-check` `1901` B, `--tutorial-self-check` `330` B, `--achievements-self-check` `358` B, `--sp-menu-self-check` `315` B, `--chiptune-self-check` `886` B, `--online-self-check` `143` B, `--self-check-all` `15335` B).
+  - Portable Windows release staged outside Git at `..\Captain-Majid-analysis\portable-release-20261207-shift3`: **`valid=True files=48 errors=0`** (includes `examples/asia-cup-story-pack` and `Play Asian Cup Mod (Arabic).cmd`).
+- **Active Next Step**: Cherry-pick the 4 completed PC Single-Player Swarm tracks (`pc-first-run` `efa2c402`, `pc-audio-router` `9d2693e2`, `pc-anim-timeline` `dd702223`, `core-parity-39-41` `d3643e7c`), wire into `CMakeLists.txt`, `Makefile`, SDL2/Win32 hosts (`classic_host_self_checks.cpp`), and QA Gates 66–71, and run full Rel/Dbg/71-gate verification before `08:00 AM`.
+
 ## 2026-12-07 - Shift-2 Live Dual-Host Wiring, Online Relay & 59-Gate Parity (`99e9fd8e`)
 
 - **Current Verified Tip (`work`)**: `99e9fd8e` (+ milestone doc update) on branch `work`. Clean `git fsck --no-dangling`; user's local unstaged edits in `docs/ROADMAP.md` and `examples/classic_mod_kit/arabic_dub_template.csv` remain untouched outside commits; ROMs/packs/portable bundles stay outside Git in `..\Captain-Majid-analysis\`.
