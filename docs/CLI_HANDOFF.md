@@ -1,5 +1,15 @@
 # Codex CLI handoff
 
+## 2026-12-07 - Shift-2 Live Dual-Host Wiring, Online Relay & 59-Gate Parity (`99e9fd8e`)
+
+- **Current Verified Tip (`work`)**: `99e9fd8e` (+ milestone doc update) on branch `work`. Clean `git fsck --no-dangling`; user's local unstaged edits in `docs/ROADMAP.md` and `examples/classic_mod_kit/arabic_dub_template.csv` remain untouched outside commits; ROMs/packs/portable bundles stay outside Git in `..\Captain-Majid-analysis\`.
+- **Shift-2 Integrated Commits (`f71de46b`..`99e9fd8e`)**: Default-on chiptune (`f71de46b`), `captain-online-relay` + shared adapter (`10dfa055`), portable launcher upgrade + Resolve HD-2D grade pack exporter (`a65694cd`), zero-ROM mod pack scaffolder (`0b9048d2`), Studio Sprint 19A/B + Gates 54–56 (`2bbd3f79`), 34-stage story/choreo wiring (`eeaddc43`), 6502 suites 32–33 (`2e52c6ac`), and dual-host chiptune/online/self-check/Gates 57–59 integration (`99e9fd8e`).
+- **Verification Summary on `99e9fd8e`**:
+  - `.\.venv\Scripts\python.exe tools\verify_all_offline.py --build-dir build\task013-msvc-final --skip-ctest`: **`Overall: PASS` (`1004.17s`)** across all **59** gates (Gate 10 `cpp_files=669, core_synced=193, hygiene_entries=1587, violations=0`; Gate 22 `54/54 OK` in `281.915s`; Gate 24 live `self_check_all_parity: true`; Gate 56 `6/6` OK; Gate 57 Online E2E `4/4` OK; Gates 58–59 6502 parity PASS).
+  - Release CTest **`232/232 PASS` (`118.24s`)**; sequential Debug CTest **`232/232 PASS` (`780.23s`, zero `/bigobj`)**; Rel/Dbg `foundation-benchmark-tests.exe` `allocs=0` + `[GPU_GL33_PASS]`; byte-identical `--chiptune-self-check` (`886` B) / `--online-self-check` (`143` B) / `--self-check-all` (`15335` B); `audit_trilingual_coverage.py` `766` tuples (`Hard errors: 0`).
+  - Portable Windows release staged outside Git at `..\Captain-Majid-analysis\portable-release-20261207-shift2`: **`valid=True files=38 errors=0`** (includes `SDL2.dll`, `captain-online-relay.exe`, and generated AR/EN/JA SDL + Relay `.cmd` launchers).
+- **Next Steps**: User playtest of the Shift-2 portable build (plus optional online LAN/relay or Resolve HD-2D grade pack check), and queue next Classic gameplay / online matchmaking expansion once ready.
+
 ## 2026-12-07 - Stage B Unified Swarm Checkpoint (`52a94842`)
 
 - **Current Verified Tip (`work`)**: `52a94842` (+ milestone doc update) on branch `work`. Clean `git fsck --no-dangling`; user's local unstaged edits in `docs/ROADMAP.md` and `examples/classic_mod_kit/arabic_dub_template.csv` remain untouched outside commits; ROMs/packs/portable bundles stay outside Git in `..\Captain-Majid-analysis\`.

@@ -1,5 +1,16 @@
 # Development log
 
+## 2026-12-07 - Shift-2 Live Dual-Host Wiring, Online Relay & 59-Gate Parity (`f71de46b`..`99e9fd8e`)
+
+- **Shift-2 Worker Merges (`f71de46b`..`2e52c6ac`)**:
+  - Audited and cherry-picked all Shift-2 worker tracks onto `work`: default-on 4-channel NES chiptune bridge (`f71de46b`), `captain-online-relay` CLI + shared adapter (`10dfa055`), portable launcher upgrade + DaVinci Resolve HD-2D grade pack exporter (`a65694cd`), zero-ROM mod pack scaffolder + modding guide (`0b9048d2`), Studio Sprint 19A/B Camera Track Player + boss auto-trigger + Offline Gates 54–56 (`2bbd3f79`), 34-stage trilingual story flow + duel/cut-in/replay choreography (`eeaddc43`), and 32nd–33rd hooked 6502 differential suites + `23,939,400`-step marathon fuzzer (`2e52c6ac`).
+- **Central Dual-Host Wiring & Build Hygiene (`99e9fd8e`)**:
+  - Added PIMPL online runtime wrapper (`classic_host_online_runtime.*`), extracted out-of-line self-check/chiptune helpers (`engine/src/classic_host_self_checks.cpp`) solving Debug COFF `C1128` without `/bigobj` (`< 65279` sections), wired `captain-classic-sdl.exe` and `captain-match-window.exe` identically for live default-on chiptune, Replay Theater scrub sync, direct/relay online CLI/HUD (`--online-host`/`--online-join`/`--online-relay`), and Offline Gates 57–59, kept `CMakeLists.txt` and `Makefile` symmetrical (`captain-online-relay`, `classic_host_audio_chiptune`, `classic_host_online`), and passed `/analyze` with `0` new warnings.
+- **Verification Receipts (`99e9fd8e`)**:
+  - MSVC Release CTest (`build\task013-msvc-final`): **`232/232 PASS` (`118.24s`)**; sequential MSVC Debug CTest (`build\task013-debug-final`): **`232/232 PASS` (`780.23s`)**; Rel/Dbg `foundation-benchmark-tests.exe` `allocs=0` + `[GPU_GL33_PASS]`.
+  - Cross-host byte-identical CLI parity: `--chiptune-self-check` (`886` B), `--online-self-check` (`143` B), `--self-check-all` (`15335` B); `captain-online-relay.exe --smoke-self-check` `ok:true` (`allocs=0`); `check_classic_online_e2e.py --require-live-hosts` `4/4 PASS` (`host_cli=wired`); `audit_cross_platform_safety.py` `PASS (cpp_files=669, core_synced=193, hygiene_entries=1587, violations=0)`; `audit_trilingual_coverage.py` `766` tuples, `Hard errors: 0`; `git fsck --no-dangling` clean.
+  - Full **59-gate** `tools/verify_all_offline.py --build-dir build\task013-msvc-final --skip-ctest`: **`Overall: PASS` (`1004.17s`)** (Gate 22 `54/54 OK` in `281.915s`, Gate 24 live `self_check_all_parity: true`, Gate 56 `6/6` specialist checks OK, Gate 57 Online E2E `4/4` OK, Gates 58–59 6502 parity PASS; **33** hooked 6502 differential suites total); portable Windows release staged outside Git at `..\Captain-Majid-analysis\portable-release-20261207-shift2` (`valid=True files=38 errors=0`). Note: `PracticeMatch` stays frozen, procedural CT2 art stays on hold, and overall % stays unmeasured.
+
 ## 2026-12-07 - Stage B Unified Swarm Milestone: 4 Specialist Engines + 53-Gate Parity (`c7bc1a9`..`52a94842`)
 
 - **Central Specialist Integration (`0de11592`)**:
