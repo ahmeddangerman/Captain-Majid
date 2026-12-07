@@ -1896,6 +1896,217 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
             win.close()
             app.processEvents()
 
+    def test_phase16_procedural_cube_lut_synth_and_cli(self) -> None:
+        self.assertEqual(
+            tuple(toybox.LUT_SYNTH_PRESETS.keys()),
+            (
+                "classic_neutral",
+                "stadium_golden_hour",
+                "championship_night",
+                "cool_drizzle",
+                "retro_crt_warm",
+            ),
+        )
+        # Verify classic_neutral synthesizes identity lattice in pure Python fallback.
+        neutral_params = toybox.make_lut_synth_params("classic_neutral", size=17)
+        neutral_txt = toybox.format_synth_cube_lut_text(neutral_params)
+        neutral_lines = neutral_txt.splitlines()
+        self.assertIn("LUT_3D_SIZE 17", neutral_lines)
+        self.assertEqual(len(neutral_lines), 4 + 17 * 17 * 17)
+        self.assertEqual(neutral_lines[4], "0.000000 0.000000 0.000000")
+        self.assertEqual(neutral_lines[-1], "1.000000 1.000000 1.000000")
+
+        # Outside-REPO_ROOT guard in pure-Python fallback.
+        illegal_cube = REPO_ROOT / "build" / "illegal_phase16_synth.cube"
+        with self.assertRaisesRegex(ValueError, "inside Git repo"):
+            toybox.synthesize_cube_lut_outside_repo(illegal_cube, neutral_params, toybox_exe=None, repo_root=REPO_ROOT)
+
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_p16_py_") as tmp:
+            troot = Path(tmp)
+            py_cube = troot / "golden_17_py.cube"
+            golden_params = toybox.make_lut_synth_params(
+                "stadium_golden_hour", size=17, lift=[-0.02, 0.0, 0.02], warmth=0.35
+            )
+            res_py = toybox.synthesize_cube_lut_outside_repo(
+                py_cube, golden_params, toybox_exe=None, repo_root=REPO_ROOT
+            )
+            self.assertTrue(res_py["ok"])
+            self.assertEqual(res_py["backend"], "python_fallback")
+            self.assertTrue(py_cube.is_file())
+            py_lines = py_cube.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(py_lines), 4 + 17 * 17 * 17)
+
+        exe = toybox.find_toybox_binary()
+        if exe is None:
+            return
+
+        # Native CLI preset listing & rejection inside Git repo.
+        presets_proc = subprocess.run(
+            [str(exe), "--print-synth-presets"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=20,
+            check=True,
+        )
+        presets_doc = json.loads(presets_proc.stdout.strip())
+        preset_names = [p["preset"] for p in presets_doc["presets"]]
+        self.assertEqual(preset_names, list(toybox.LUT_SYNTH_PRESETS.keys()))
+
+        bad_cli = subprocess.run(
+            [
+                str(exe),
+                "--synth-lut-preset",
+                "championship_night",
+                "--export-cube",
+                str(illegal_cube),
+                "--repo-root",
+                str(REPO_ROOT),
+            ],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=20,
+        )
+        self.assertNotEqual(bad_cli.returncode, 0)
+        self.assertFalse(illegal_cube.exists())
+
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_p16_cli_") as tmp:
+            troot = Path(tmp)
+            cpp_cube = troot / "golden_17_cpp.cube"
+            res_cli = toybox.synthesize_cube_lut_outside_repo(
+                cpp_cube, golden_params, toybox_exe=exe, repo_root=REPO_ROOT
+            )
+            self.assertTrue(res_cli["ok"])
+            self.assertEqual(res_cli["backend"], "native_cli")
+            self.assertEqual(res_cli["size"], 17)
+            self.assertTrue(cpp_cube.is_file())
+
+            # Verify Python vs C++ LUT synthesis numerical parity across sample rows.
+            cpp_lines = cpp_cube.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(cpp_lines), 4 + 17 * 17 * 17)
+            for row_idx in (4, 500, 2450, len(cpp_lines) - 1):
+                c_rgb = [float(x) for x in cpp_lines[row_idx].split()]
+                p_rgb = [float(x) for x in py_lines[row_idx].split()]
+                for ch in range(3):
+                    self.assertAlmostEqual(c_rgb[ch], p_rgb[ch], places=4)
+
+            # Direct CLI render with synthesized 33^3 LUT in runtime slot.
+            base_bmp = troot / "base.bmp"
+            synth_bmp = troot / "synth_night_33.bmp"
+            base_proc = subprocess.run(
+                [str(exe), "--render-bmp", str(base_bmp), "--width", "192", "--height", "108"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=20,
+                check=True,
+            )
+            synth_proc = subprocess.run(
+                [
+                    str(exe),
+                    "--synth-lut-preset",
+                    "championship_night",
+                    "--synth-lut-size",
+                    "33",
+                    "--synth-lut-apply",
+                    "--render-bmp",
+                    str(synth_bmp),
+                    "--width",
+                    "192",
+                    "--height",
+                    "108",
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=20,
+                check=True,
+            )
+            base_doc = json.loads(base_proc.stdout.strip())
+            synth_doc = json.loads(synth_proc.stdout.strip())
+            self.assertTrue(synth_doc["ok"] and synth_doc["lut_applied"] and synth_doc["lut_synthesized"])
+            self.assertEqual(synth_doc["lut_size"], 33)
+            self.assertEqual(synth_doc["synth_preset"], "championship_night")
+            self.assertNotEqual(base_doc["frame_hash"], synth_doc["frame_hash"])
+
+    def test_pyside6_phase16_lut_synth_control_deck_ui(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PySide6.QtWidgets import QApplication  # type: ignore[import-not-found]
+        except Exception:
+            self.skipTest("PySide6 not installed in active interpreter")
+
+        app = QApplication.instance() or QApplication([])
+        win = toybox.launch_toybox_ui()
+        try:
+            presets = [
+                win.lut_synth_preset_combo.itemText(i)
+                for i in range(win.lut_synth_preset_combo.count())
+            ]
+            self.assertEqual(presets, list(toybox.LUT_SYNTH_PRESETS.keys()))
+            self.assertEqual(win.lut_synth_size_combo.count(), 2)
+            for slider_key in (
+                "lift_r",
+                "lift_g",
+                "lift_b",
+                "gamma_r",
+                "gamma_g",
+                "gamma_b",
+                "gain_r",
+                "gain_g",
+                "gain_b",
+                "contrast",
+                "saturation",
+                "warmth",
+                "highlight_rolloff",
+            ):
+                self.assertIn(slider_key, win.lut_synth_sliders)
+
+            self.assertEqual(win.apply_lut_synth_btn.text(), "Apply to Live Toybox")
+            self.assertEqual(win.export_lut_synth_btn.text(), "Export .cube Outside Repo")
+
+            # Select preset + switch to 33^3 + adjust slider + Apply to Live Toybox
+            win.lut_synth_preset_combo.setCurrentText("retro_crt_warm")
+            win.lut_synth_size_combo.setCurrentIndex(1)  # 33x33x33
+            win.lut_synth_sliders["warmth"].setValue(42)
+            app.processEvents()
+
+            params_now = win.current_lut_synth_params()
+            self.assertEqual(params_now["preset"], "retro_crt_warm")
+            self.assertEqual(params_now["size"], 33)
+            self.assertAlmostEqual(float(params_now["warmth"]), 0.42, places=2)
+
+            apply_res = win.apply_synthesized_lut_to_live_toybox()
+            app.processEvents()
+            self.assertTrue(apply_res["ok"])
+            self.assertTrue(Path(apply_res["cube_path"]).is_file())
+            self.assertEqual(win._active_look()["lut_cube_path"], apply_res["cube_path"])
+            if win.toybox_exe is not None:
+                self.assertTrue(apply_res["stats"]["lut_applied"])
+            self.assertIsNotNone(win.last_scope_metrics)
+
+            # Reject export inside REPO_ROOT, allow export outside REPO_ROOT
+            illegal_out = REPO_ROOT / "build" / "illegal_ui_synth.cube"
+            with self.assertRaisesRegex(ValueError, "inside Git repo"):
+                win.export_synthesized_cube_outside_repo(illegal_out)
+
+            with tempfile.TemporaryDirectory(prefix="captain_toybox_p16_ui_") as tmp:
+                ext_out = Path(tmp) / "retro_crt_33.cube"
+                exp_res = win.export_synthesized_cube_outside_repo(ext_out)
+                self.assertTrue(exp_res["ok"])
+                self.assertTrue(ext_out.is_file())
+                lines = ext_out.read_text(encoding="utf-8").splitlines()
+                self.assertIn("LUT_3D_SIZE 33", lines)
+                self.assertEqual(len(lines), 4 + 33 * 33 * 33)
+        finally:
+            win.close()
+            app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

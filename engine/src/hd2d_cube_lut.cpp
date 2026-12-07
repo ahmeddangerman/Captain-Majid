@@ -39,6 +39,147 @@ float clamp01(float v) noexcept {
     return v;
 }
 
+float clamp_range(float v, float lo, float hi, float fallback) noexcept {
+    if (!std::isfinite(v)) {
+        return fallback;
+    }
+    return std::max(lo, std::min(hi, v));
+}
+
+char ascii_tolower(char ch) noexcept {
+    if (ch >= 'A' && ch <= 'Z') {
+        return static_cast<char>(ch - 'A' + 'a');
+    }
+    return ch;
+}
+
+bool iequals_ascii(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (std::size_t i = 0u; i < a.size(); ++i) {
+        if (ascii_tolower(a[i]) != ascii_tolower(b[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool path_component_equal(const std::filesystem::path& a, const std::filesystem::path& b) noexcept {
+    const std::string sa = a.u8string();
+    const std::string sb = b.u8string();
+#ifdef _WIN32
+    if (sa.size() != sb.size()) {
+        return false;
+    }
+    for (std::size_t i = 0u; i < sa.size(); ++i) {
+        if (ascii_tolower(sa[i]) != ascii_tolower(sb[i])) {
+            return false;
+        }
+    }
+    return true;
+#else
+    return sa == sb;
+#endif
+}
+
+std::vector<std::filesystem::path> normalized_components(const std::filesystem::path& p) {
+    std::vector<std::filesystem::path> parts;
+    for (const auto& comp : p.lexically_normal()) {
+        const std::string s = comp.u8string();
+        if (s.empty() || s == ".") {
+            continue;
+        }
+        parts.push_back(comp);
+    }
+    return parts;
+}
+
+bool is_path_within(const std::filesystem::path& child, const std::filesystem::path& parent) {
+    const auto p_parts = normalized_components(parent);
+    const auto c_parts = normalized_components(child);
+    if (p_parts.empty() || c_parts.size() < p_parts.size()) {
+        return false;
+    }
+    for (std::size_t i = 0u; i < p_parts.size(); ++i) {
+        if (!path_component_equal(c_parts[i], p_parts[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool has_git_ancestor(const std::filesystem::path& start_dir) noexcept {
+    std::error_code ec;
+    std::filesystem::path cur = start_dir.lexically_normal();
+    while (!cur.empty()) {
+        if (std::filesystem::exists(cur / ".git", ec)) {
+            return true;
+        }
+        const std::filesystem::path parent = cur.parent_path();
+        if (parent.empty() || parent == cur) {
+            break;
+        }
+        cur = parent;
+    }
+    return false;
+}
+
+bool has_symlink_component(const std::filesystem::path& abs_path) noexcept {
+    std::error_code ec;
+    std::filesystem::path cur;
+    for (const auto& comp : abs_path.lexically_normal()) {
+        cur /= comp;
+        const std::filesystem::file_status st = std::filesystem::symlink_status(cur, ec);
+        if (ec) {
+            continue;
+        }
+        if (std::filesystem::is_symlink(st)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+float apply_highlight_rolloff(float v, float amount) noexcept {
+    const float pos = std::max(0.0f, v);
+    if (amount <= 0.0f) {
+        return clamp01(pos);
+    }
+    constexpr float kKnee = 0.60f;
+    constexpr float kSpan = 1.0f - kKnee;
+    if (pos <= kKnee) {
+        return pos;
+    }
+    const float excess = pos - kKnee;
+    const float soft = kKnee + kSpan * (excess / (excess + kSpan));
+    const float hard = std::min(1.0f, pos);
+    return clamp01(hard + (soft - hard) * amount);
+}
+
+void append_json_escaped(std::string& out, std::string_view sv) {
+    out.push_back('"');
+    for (unsigned char ch : sv) {
+        switch (ch) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (ch < 0x20u) {
+                char hex_buf[8]{};
+                std::snprintf(hex_buf, sizeof(hex_buf), "\\u%04x", static_cast<unsigned>(ch));
+                out += hex_buf;
+            } else {
+                out.push_back(static_cast<char>(ch));
+            }
+            break;
+        }
+    }
+    out.push_back('"');
+}
+
 std::string_view trim_sv(std::string_view s) noexcept {
     while (!s.empty() &&
            (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n')) {
@@ -256,6 +397,371 @@ Hd2dCubeLut3D make_synthetic_test_cube_lut(std::uint32_t size) {
         e.b = clamp01(e.b * 0.90f);
     }
     return lut;
+}
+
+std::string_view to_string(Hd2dCubeLutMoodPreset preset) noexcept {
+    switch (preset) {
+    case Hd2dCubeLutMoodPreset::classic_neutral: return "classic_neutral";
+    case Hd2dCubeLutMoodPreset::stadium_golden_hour: return "stadium_golden_hour";
+    case Hd2dCubeLutMoodPreset::championship_night: return "championship_night";
+    case Hd2dCubeLutMoodPreset::cool_drizzle: return "cool_drizzle";
+    case Hd2dCubeLutMoodPreset::retro_crt_warm: return "retro_crt_warm";
+    default: return "classic_neutral";
+    }
+}
+
+bool parse_hd2d_cube_lut_mood_preset(
+    std::string_view name,
+    Hd2dCubeLutMoodPreset& out) noexcept {
+    if (name == "classic_neutral") { out = Hd2dCubeLutMoodPreset::classic_neutral; return true; }
+    if (name == "stadium_golden_hour") { out = Hd2dCubeLutMoodPreset::stadium_golden_hour; return true; }
+    if (name == "championship_night") { out = Hd2dCubeLutMoodPreset::championship_night; return true; }
+    if (name == "cool_drizzle") { out = Hd2dCubeLutMoodPreset::cool_drizzle; return true; }
+    if (name == "retro_crt_warm") { out = Hd2dCubeLutMoodPreset::retro_crt_warm; return true; }
+    return false;
+}
+
+Hd2dCubeLutSynthParams make_default_cube_lut_synth_params(std::uint32_t size) {
+    Hd2dCubeLutSynthParams p{};
+    p.size = std::clamp(size, kHd2dCubeLutMinSize, kHd2dCubeLutMaxSize);
+    p.title = "classic_neutral";
+    p.preset = Hd2dCubeLutMoodPreset::classic_neutral;
+    return p;
+}
+
+Hd2dCubeLutSynthParams make_preset_cube_lut_synth_params(
+    Hd2dCubeLutMoodPreset preset,
+    std::uint32_t size) {
+    Hd2dCubeLutSynthParams p = make_default_cube_lut_synth_params(size);
+    p.preset = preset;
+    p.title = std::string(to_string(preset));
+    switch (preset) {
+    case Hd2dCubeLutMoodPreset::classic_neutral:
+        break;
+    case Hd2dCubeLutMoodPreset::stadium_golden_hour:
+        p.lift = Hd2dCubeLutRgb{-0.010f, -0.004f, 0.014f};
+        p.gamma = Hd2dCubeLutRgb{1.05f, 1.00f, 0.91f};
+        p.gain = Hd2dCubeLutRgb{1.12f, 1.02f, 0.84f};
+        p.contrast = 1.08f;
+        p.saturation = 1.14f;
+        p.warmth = 0.28f;
+        p.highlight_rolloff = 0.35f;
+        break;
+    case Hd2dCubeLutMoodPreset::championship_night:
+        p.lift = Hd2dCubeLutRgb{-0.024f, -0.004f, 0.036f};
+        p.gamma = Hd2dCubeLutRgb{0.95f, 1.00f, 1.08f};
+        p.gain = Hd2dCubeLutRgb{0.96f, 1.02f, 1.12f};
+        p.contrast = 1.14f;
+        p.saturation = 1.04f;
+        p.warmth = -0.16f;
+        p.highlight_rolloff = 0.40f;
+        break;
+    case Hd2dCubeLutMoodPreset::cool_drizzle:
+        p.lift = Hd2dCubeLutRgb{-0.015f, 0.005f, 0.025f};
+        p.gamma = Hd2dCubeLutRgb{0.96f, 0.99f, 1.04f};
+        p.gain = Hd2dCubeLutRgb{0.92f, 0.97f, 1.05f};
+        p.contrast = 1.04f;
+        p.saturation = 0.84f;
+        p.warmth = -0.22f;
+        p.highlight_rolloff = 0.25f;
+        break;
+    case Hd2dCubeLutMoodPreset::retro_crt_warm:
+        p.lift = Hd2dCubeLutRgb{0.018f, 0.012f, 0.004f};
+        p.gamma = Hd2dCubeLutRgb{1.06f, 1.02f, 0.94f};
+        p.gain = Hd2dCubeLutRgb{1.06f, 1.00f, 0.90f};
+        p.contrast = 1.06f;
+        p.saturation = 1.10f;
+        p.warmth = 0.22f;
+        p.highlight_rolloff = 0.45f;
+        break;
+    }
+    clamp_hd2d_cube_lut_synth_params(p);
+    return p;
+}
+
+void clamp_hd2d_cube_lut_synth_params(Hd2dCubeLutSynthParams& params) noexcept {
+    params.size = std::clamp(params.size, kHd2dCubeLutMinSize, kHd2dCubeLutMaxSize);
+    params.lift.r = clamp_range(params.lift.r, -0.5f, 0.5f, 0.0f);
+    params.lift.g = clamp_range(params.lift.g, -0.5f, 0.5f, 0.0f);
+    params.lift.b = clamp_range(params.lift.b, -0.5f, 0.5f, 0.0f);
+    params.gamma.r = clamp_range(params.gamma.r, 0.25f, 3.0f, 1.0f);
+    params.gamma.g = clamp_range(params.gamma.g, 0.25f, 3.0f, 1.0f);
+    params.gamma.b = clamp_range(params.gamma.b, 0.25f, 3.0f, 1.0f);
+    params.gain.r = clamp_range(params.gain.r, 0.25f, 2.5f, 1.0f);
+    params.gain.g = clamp_range(params.gain.g, 0.25f, 2.5f, 1.0f);
+    params.gain.b = clamp_range(params.gain.b, 0.25f, 2.5f, 1.0f);
+    params.contrast = clamp_range(params.contrast, 0.5f, 1.8f, 1.0f);
+    params.saturation = clamp_range(params.saturation, 0.0f, 2.0f, 1.0f);
+    params.warmth = clamp_range(params.warmth, -1.0f, 1.0f, 0.0f);
+    params.highlight_rolloff = clamp_range(params.highlight_rolloff, 0.0f, 1.0f, 0.0f);
+}
+
+Hd2dCubeLutRgb evaluate_hd2d_cube_lut_synth_rgb(
+    const Hd2dCubeLutSynthParams& raw_params,
+    float r_in,
+    float g_in,
+    float b_in) noexcept {
+    Hd2dCubeLutSynthParams p{};
+    p.lift.r = clamp_range(raw_params.lift.r, -0.5f, 0.5f, 0.0f);
+    p.lift.g = clamp_range(raw_params.lift.g, -0.5f, 0.5f, 0.0f);
+    p.lift.b = clamp_range(raw_params.lift.b, -0.5f, 0.5f, 0.0f);
+    p.gamma.r = clamp_range(raw_params.gamma.r, 0.25f, 3.0f, 1.0f);
+    p.gamma.g = clamp_range(raw_params.gamma.g, 0.25f, 3.0f, 1.0f);
+    p.gamma.b = clamp_range(raw_params.gamma.b, 0.25f, 3.0f, 1.0f);
+    p.gain.r = clamp_range(raw_params.gain.r, 0.25f, 2.5f, 1.0f);
+    p.gain.g = clamp_range(raw_params.gain.g, 0.25f, 2.5f, 1.0f);
+    p.gain.b = clamp_range(raw_params.gain.b, 0.25f, 2.5f, 1.0f);
+    p.contrast = clamp_range(raw_params.contrast, 0.5f, 1.8f, 1.0f);
+    p.saturation = clamp_range(raw_params.saturation, 0.0f, 2.0f, 1.0f);
+    p.warmth = clamp_range(raw_params.warmth, -1.0f, 1.0f, 0.0f);
+    p.highlight_rolloff = clamp_range(raw_params.highlight_rolloff, 0.0f, 1.0f, 0.0f);
+
+    const float sr = clamp01(r_in);
+    const float sg = clamp01(g_in);
+    const float sb = clamp01(b_in);
+
+    auto lgg_channel = [](float x, float lift_v, float gamma_v, float gain_v) noexcept -> float {
+        const float lg = std::max(0.0f, x * gain_v + lift_v * (1.0f - x));
+        if (std::fabs(gamma_v - 1.0f) <= 1e-6f) {
+            return lg;
+        }
+        return std::pow(lg, 1.0f / gamma_v);
+    };
+
+    float r = lgg_channel(sr, p.lift.r, p.gamma.r, p.gain.r);
+    float g = lgg_channel(sg, p.lift.g, p.gamma.g, p.gain.g);
+    float b = lgg_channel(sb, p.lift.b, p.gamma.b, p.gain.b);
+
+    r = (r - 0.5f) * p.contrast + 0.5f;
+    g = (g - 0.5f) * p.contrast + 0.5f;
+    b = (b - 0.5f) * p.contrast + 0.5f;
+
+    const float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+    r = lum + (r - lum) * p.saturation + p.warmth * 0.08f;
+    g = lum + (g - lum) * p.saturation + p.warmth * 0.02f;
+    b = lum + (b - lum) * p.saturation - p.warmth * 0.08f;
+
+    return Hd2dCubeLutRgb{
+        apply_highlight_rolloff(r, p.highlight_rolloff),
+        apply_highlight_rolloff(g, p.highlight_rolloff),
+        apply_highlight_rolloff(b, p.highlight_rolloff)
+    };
+}
+
+bool synthesize_hd2d_cube_lut_into(
+    const Hd2dCubeLutSynthParams& params,
+    Hd2dCubeLut3D& out_lut,
+    std::string* error_out) {
+    if (params.size < kHd2dCubeLutMinSize || params.size > kHd2dCubeLutMaxSize) {
+        set_err(error_out, "Synthesized LUT size out of supported [2..65] range");
+        return false;
+    }
+
+    const std::string_view title_sv =
+        params.title.empty() ? to_string(params.preset) : std::string_view(params.title);
+    out_lut.title.assign(title_sv.data(), title_sv.size());
+    out_lut.size = params.size;
+    out_lut.domain_min = Hd2dCubeLutRgb{0.0f, 0.0f, 0.0f};
+    out_lut.domain_max = Hd2dCubeLutRgb{1.0f, 1.0f, 1.0f};
+
+    const std::size_t s = static_cast<std::size_t>(params.size);
+    const std::size_t total = s * s * s;
+    out_lut.entries.resize(total);
+
+    const float inv = 1.0f / static_cast<float>(params.size - 1u);
+    std::size_t idx = 0u;
+    for (std::uint32_t bi = 0u; bi < params.size; ++bi) {
+        const float fb = static_cast<float>(bi) * inv;
+        for (std::uint32_t gi = 0u; gi < params.size; ++gi) {
+            const float fg = static_cast<float>(gi) * inv;
+            for (std::uint32_t ri = 0u; ri < params.size; ++ri) {
+                const float fr = static_cast<float>(ri) * inv;
+                out_lut.entries[idx++] = evaluate_hd2d_cube_lut_synth_rgb(params, fr, fg, fb);
+            }
+        }
+    }
+
+    if (error_out != nullptr) {
+        error_out->clear();
+    }
+    return true;
+}
+
+Hd2dCubeLut3D synthesize_hd2d_cube_lut(const Hd2dCubeLutSynthParams& params) {
+    Hd2dCubeLutSynthParams clamped = params;
+    clamp_hd2d_cube_lut_synth_params(clamped);
+    Hd2dCubeLut3D lut{};
+    (void)synthesize_hd2d_cube_lut_into(clamped, lut, nullptr);
+    return lut;
+}
+
+std::string serialize_hd2d_cube_lut_synth_params_json(const Hd2dCubeLutSynthParams& raw) {
+    Hd2dCubeLutSynthParams p = raw;
+    clamp_hd2d_cube_lut_synth_params(p);
+    const std::string_view effective_title =
+        p.title.empty() ? to_string(p.preset) : std::string_view(p.title);
+
+    std::string out;
+    out.reserve(384u);
+    out += "{\"schema\":\"captain.hd2d.cube_lut_synth.v1\",\"preset\":";
+    append_json_escaped(out, to_string(p.preset));
+    out += ",\"title\":";
+    append_json_escaped(out, effective_title);
+    char buf[512]{};
+    std::snprintf(
+        buf,
+        sizeof(buf),
+        ",\"size\":%u,\"lift\":[%.4f,%.4f,%.4f],\"gamma\":[%.4f,%.4f,%.4f],"
+        "\"gain\":[%.4f,%.4f,%.4f],\"contrast\":%.4f,\"saturation\":%.4f,"
+        "\"warmth\":%.4f,\"highlight_rolloff\":%.4f}",
+        p.size,
+        static_cast<double>(p.lift.r),
+        static_cast<double>(p.lift.g),
+        static_cast<double>(p.lift.b),
+        static_cast<double>(p.gamma.r),
+        static_cast<double>(p.gamma.g),
+        static_cast<double>(p.gamma.b),
+        static_cast<double>(p.gain.r),
+        static_cast<double>(p.gain.g),
+        static_cast<double>(p.gain.b),
+        static_cast<double>(p.contrast),
+        static_cast<double>(p.saturation),
+        static_cast<double>(p.warmth),
+        static_cast<double>(p.highlight_rolloff));
+    out += buf;
+    return out;
+}
+
+bool validate_hd2d_cube_lut_export_path(
+    const std::string& path_utf8,
+    std::string* error_out,
+    const std::string& repo_root_utf8) {
+    if (path_utf8.empty() || path_utf8.find('\0') != std::string::npos) {
+        set_err(error_out, "Empty or invalid .cube LUT output path");
+        return false;
+    }
+
+    const std::filesystem::path raw_path = std::filesystem::u8path(path_utf8);
+    const std::string ext = raw_path.extension().u8string();
+    if (!iequals_ascii(ext, ".cube")) {
+        set_err(error_out, "LUT export path must use .cube extension");
+        return false;
+    }
+
+    std::error_code ec;
+    const std::filesystem::path abs_path = std::filesystem::absolute(raw_path, ec);
+    if (ec || abs_path.empty()) {
+        set_err(error_out, "Unable to resolve absolute .cube output path");
+        return false;
+    }
+    if (has_symlink_component(abs_path)) {
+        set_err(error_out, "Refusing to write .cube LUT through symlink/reparse point");
+        return false;
+    }
+
+    const std::filesystem::path abs_norm = abs_path.lexically_normal();
+    const std::filesystem::path canon = std::filesystem::weakly_canonical(abs_norm, ec);
+    const std::filesystem::path norm_target = ec ? abs_norm : canon.lexically_normal();
+
+    if (std::filesystem::is_directory(norm_target, ec)) {
+        set_err(error_out, "LUT export target path is an existing directory");
+        return false;
+    }
+
+    if (has_git_ancestor(abs_norm.parent_path()) || has_git_ancestor(norm_target.parent_path())) {
+        set_err(error_out, "Refusing to write .cube LUT inside Git repository");
+        return false;
+    }
+
+    if (!repo_root_utf8.empty()) {
+        const std::filesystem::path repo_abs = std::filesystem::absolute(
+            std::filesystem::u8path(repo_root_utf8), ec).lexically_normal();
+        if (!ec && !repo_abs.empty()) {
+            const std::filesystem::path repo_canon_raw = std::filesystem::weakly_canonical(repo_abs, ec);
+            const std::filesystem::path repo_canon = ec ? repo_abs : repo_canon_raw.lexically_normal();
+            if (is_path_within(abs_norm, repo_abs) ||
+                is_path_within(norm_target, repo_abs) ||
+                is_path_within(abs_norm, repo_canon) ||
+                is_path_within(norm_target, repo_canon)) {
+                set_err(error_out, "Refusing to write .cube LUT inside Git repository root");
+                return false;
+            }
+        }
+    }
+
+    if (error_out != nullptr) {
+        error_out->clear();
+    }
+    return true;
+}
+
+bool save_hd2d_cube_lut_file(
+    const std::string& path_utf8,
+    const Hd2dCubeLut3D& lut,
+    std::string* error_out,
+    const std::string& repo_root_utf8) {
+    if (!lut.is_valid()) {
+        set_err(error_out, "Cannot export invalid 3D .cube LUT");
+        return false;
+    }
+    if (!validate_hd2d_cube_lut_export_path(path_utf8, error_out, repo_root_utf8)) {
+        return false;
+    }
+
+    const std::string cube_text = serialize_hd2d_cube_lut_text(lut);
+    if (cube_text.empty()) {
+        set_err(error_out, "Failed serializing .cube LUT text");
+        return false;
+    }
+
+    std::error_code ec;
+    const std::filesystem::path target = std::filesystem::absolute(std::filesystem::u8path(path_utf8), ec).lexically_normal();
+    if (ec) {
+        set_err(error_out, "Failed normalizing .cube LUT output path");
+        return false;
+    }
+    if (target.has_parent_path()) {
+        std::filesystem::create_directories(target.parent_path(), ec);
+        if (ec) {
+            set_err(error_out, "Failed creating parent directory for .cube LUT export");
+            return false;
+        }
+    }
+
+    std::filesystem::path tmp_path = target;
+    tmp_path += ".tmp";
+    {
+        std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            set_err(error_out, "Unable to open temporary .cube LUT file for writing");
+            return false;
+        }
+        out.write(cube_text.data(), static_cast<std::streamsize>(cube_text.size()));
+        out.flush();
+        if (!out.good()) {
+            out.close();
+            std::filesystem::remove(tmp_path, ec);
+            set_err(error_out, "Failed writing .cube LUT bytes");
+            return false;
+        }
+    }
+
+    std::filesystem::rename(tmp_path, target, ec);
+    if (ec) {
+        std::error_code rm_ec;
+        std::filesystem::remove(target, rm_ec);
+        std::filesystem::rename(tmp_path, target, ec);
+        if (ec) {
+            std::filesystem::remove(tmp_path, rm_ec);
+            set_err(error_out, "Failed committing atomic .cube LUT file");
+            return false;
+        }
+    }
+
+    if (error_out != nullptr) {
+        error_out->clear();
+    }
+    return true;
 }
 
 bool parse_hd2d_cube_lut_text(
@@ -482,6 +988,22 @@ std::string run_hd2d_cube_lut_self_check_json() {
     const auto tex = parsed.export_rgb8_3d_texture();
     const bool apply_ok = (rgba[0] > 64u) && (rgba[2] < 192u) && (tex.size() == parsed.entries.size() * 3u);
 
+    const auto synth_neutral = synthesize_hd2d_cube_lut(
+        make_preset_cube_lut_synth_params(Hd2dCubeLutMoodPreset::classic_neutral, 17u));
+    const auto synth_golden = synthesize_hd2d_cube_lut(
+        make_preset_cube_lut_synth_params(Hd2dCubeLutMoodPreset::stadium_golden_hour, 17u));
+    const std::string synth_text = serialize_hd2d_cube_lut_text(synth_golden);
+    Hd2dCubeLut3D synth_parsed{};
+    const auto neutral_mid = synth_neutral.sample_trilinear(0.5f, 0.5f, 0.5f);
+    const bool synth_ok =
+        synth_neutral.is_valid() &&
+        synth_golden.is_valid() &&
+        std::fabs(neutral_mid.r - 0.5f) < 1e-4f &&
+        std::fabs(neutral_mid.g - 0.5f) < 1e-4f &&
+        std::fabs(neutral_mid.b - 0.5f) < 1e-4f &&
+        parse_hd2d_cube_lut_text(synth_text, synth_parsed, &err) &&
+        synth_parsed.size == 17u;
+
     std::uint64_t digest = kFnvOffset;
     digest = fnv_bytes(digest, rgba.data(), rgba.size());
     digest = fnv_bytes(digest, tex.data(), std::min<std::size_t>(tex.size(), 256u));
@@ -491,9 +1013,9 @@ std::string run_hd2d_cube_lut_self_check_json() {
     for (int b = 15; b >= 0; --b) {
         hex.push_back(kHex[(digest >> (b * 4)) & 0xFu]);
     }
-    const bool all_ok = roundtrip_ok && reject_ok && trilinear_ok && apply_ok;
+    const bool all_ok = roundtrip_ok && reject_ok && trilinear_ok && apply_ok && synth_ok;
     std::string out;
-    out.reserve(256u);
+    out.reserve(288u);
     out += "{\"schema\":\"captain.hd2d.cube_lut_self_check.v1\",\"all_checks_passed\":";
     out += (all_ok ? "true" : "false");
     out += ",\"roundtrip_ok\":";
@@ -504,6 +1026,8 @@ std::string run_hd2d_cube_lut_self_check_json() {
     out += (trilinear_ok ? "true" : "false");
     out += ",\"apply_ok\":";
     out += (apply_ok ? "true" : "false");
+    out += ",\"synth_ok\":";
+    out += (synth_ok ? "true" : "false");
     out += ",\"digest\":\"";
     out += hex;
     out += "\"}";

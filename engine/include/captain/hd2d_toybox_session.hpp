@@ -142,6 +142,8 @@ struct Hd2dToyboxRenderStats {
     bool custom_shader_active = false;
     Hd2dToyboxBackend active_backend = Hd2dToyboxBackend::cpu;
     std::uint64_t frame_hash_fnv1a = 0u;
+    std::uint32_t lut_size = 0u;
+    bool lut_synthesized = false;
 };
 
 // Lightweight 2.5D Look-Dev Sandbox Renderer (zero steady heap allocations).
@@ -184,6 +186,19 @@ public:
     // Set external LUT for slot A or B (empty/invalid clears LUT cleanly).
     void set_lut_a(const Hd2dCubeLut3D* lut);
     void set_lut_b(const Hd2dCubeLut3D* lut);
+
+    // Synthesize procedural 3D .cube LUT directly into runtime slot A or B (atomic on error).
+    bool set_synthesized_lut_a(const Hd2dCubeLutSynthParams& params, std::string* error_out = nullptr);
+    bool set_synthesized_lut_b(const Hd2dCubeLutSynthParams& params, std::string* error_out = nullptr);
+    const Hd2dCubeLut3D* lut_a() const noexcept { return has_lut_a_ ? &lut_a_ : nullptr; }
+    const Hd2dCubeLut3D* lut_b() const noexcept { return has_lut_b_ ? &lut_b_ : nullptr; }
+    bool lut_a_synthesized() const noexcept { return has_lut_a_ && lut_a_synthesized_; }
+    bool lut_b_synthesized() const noexcept { return has_lut_b_ && lut_b_synthesized_; }
+    bool export_active_lut_cube(
+        std::size_t slot_index,
+        const std::string& path_utf8,
+        std::string* error_out = nullptr,
+        const std::string& repo_root_utf8 = {}) const;
 
     // Atomic custom GLSL 3.30 fragment shader hot-swap (GL33 backend).
     // Validation/compile failure or unavailable GL33 context preserves prior shader and returns false.
@@ -268,6 +283,8 @@ private:
 
     bool has_lut_a_ = false;
     bool has_lut_b_ = false;
+    bool lut_a_synthesized_ = false;
+    bool lut_b_synthesized_ = false;
     bool depth_dirty_ = true;
     bool gl_lut_dirty_a_ = false;
     bool gl_lut_dirty_b_ = false;

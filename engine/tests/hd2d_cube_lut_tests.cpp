@@ -162,6 +162,113 @@ int main() {
 
     const std::string sc = run_hd2d_cube_lut_self_check_json();
     CHECK(sc.find("\"all_checks_passed\":true") != std::string::npos);
+    CHECK(sc.find("\"synth_ok\":true") != std::string::npos);
+
+    // Phase 1.6 Procedural 3D .cube LUT synthesis & split-tone presets.
+    {
+        Hd2dCubeLutMoodPreset parsed_preset = Hd2dCubeLutMoodPreset::classic_neutral;
+        for (const auto p : {
+                 Hd2dCubeLutMoodPreset::classic_neutral,
+                 Hd2dCubeLutMoodPreset::stadium_golden_hour,
+                 Hd2dCubeLutMoodPreset::championship_night,
+                 Hd2dCubeLutMoodPreset::cool_drizzle,
+                 Hd2dCubeLutMoodPreset::retro_crt_warm}) {
+            const std::string_view sv = to_string(p);
+            CHECK(!sv.empty());
+            CHECK(parse_hd2d_cube_lut_mood_preset(sv, parsed_preset) && parsed_preset == p);
+        }
+        parsed_preset = Hd2dCubeLutMoodPreset::retro_crt_warm;
+        CHECK(!parse_hd2d_cube_lut_mood_preset("unknown_mood_lut", parsed_preset));
+        CHECK(parsed_preset == Hd2dCubeLutMoodPreset::retro_crt_warm);
+
+        // classic_neutral matches identity at 17^3 and 33^3.
+        for (const std::uint32_t sz : {17u, 33u}) {
+            const auto neutral_params = make_preset_cube_lut_synth_params(Hd2dCubeLutMoodPreset::classic_neutral, sz);
+            const auto neutral_lut = synthesize_hd2d_cube_lut(neutral_params);
+            CHECK(neutral_lut.is_valid());
+            CHECK(neutral_lut.size == sz);
+            CHECK(neutral_lut.entries.size() == static_cast<std::size_t>(sz) * sz * sz);
+            for (float f : {0.0f, 0.25f, 0.5f, 0.75f, 1.0f}) {
+                const auto s = neutral_lut.sample_trilinear(f, 1.0f - f, 0.5f * f);
+                CHECK(std::fabs(s.r - f) < 1e-4f);
+                CHECK(std::fabs(s.g - (1.0f - f)) < 1e-4f);
+                CHECK(std::fabs(s.b - 0.5f * f) < 1e-4f);
+            }
+        }
+
+        // Golden hour vs Championship night produce distinct warm vs cool grades + valid DaVinci .cube text.
+        const auto golden_params = make_preset_cube_lut_synth_params(Hd2dCubeLutMoodPreset::stadium_golden_hour, 17u);
+        const auto night_params = make_preset_cube_lut_synth_params(Hd2dCubeLutMoodPreset::championship_night, 33u);
+        const auto golden_lut = synthesize_hd2d_cube_lut(golden_params);
+        const auto night_lut = synthesize_hd2d_cube_lut(night_params);
+        CHECK(golden_lut.is_valid() && golden_lut.size == 17u);
+        CHECK(night_lut.is_valid() && night_lut.size == 33u);
+
+        const auto g_mid = golden_lut.sample_trilinear(0.5f, 0.5f, 0.5f);
+        const auto n_mid = night_lut.sample_trilinear(0.5f, 0.5f, 0.5f);
+        CHECK(g_mid.r > g_mid.b);
+        CHECK(n_mid.b > n_mid.r);
+
+        const std::string golden_cube_txt = serialize_hd2d_cube_lut_text(golden_lut);
+        Hd2dCubeLut3D golden_rt{};
+        CHECK(parse_hd2d_cube_lut_text(golden_cube_txt, golden_rt, &err));
+        CHECK(golden_rt.size == 17u);
+        CHECK(golden_rt.entries.size() == 17u * 17u * 17u);
+
+        // Split-tone Lift/Gamma/Gain & highlight rolloff curve verification.
+        auto lgg = make_default_cube_lut_synth_params(17u);
+        lgg.lift = Hd2dCubeLutRgb{0.12f, 0.02f, -0.02f};
+        lgg.gain = Hd2dCubeLutRgb{1.35f, 1.35f, 1.35f};
+        lgg.highlight_rolloff = 0.0f;
+        const auto black_lifted = evaluate_hd2d_cube_lut_synth_rgb(lgg, 0.0f, 0.0f, 0.0f);
+        CHECK(black_lifted.r > 0.10f && black_lifted.b < 0.001f);
+        const auto hard_hi = evaluate_hd2d_cube_lut_synth_rgb(lgg, 0.85f, 0.85f, 0.85f);
+        lgg.highlight_rolloff = 1.0f;
+        const auto soft_hi = evaluate_hd2d_cube_lut_synth_rgb(lgg, 0.85f, 0.85f, 0.85f);
+        CHECK(hard_hi.r >= 0.99f && soft_hi.r < hard_hi.r && soft_hi.r > 0.60f);
+
+        // Atomic failure on invalid size + ZeroAllocScope on pre-reserved runtime slot & hot grading.
+        Hd2dCubeLut3D pre_slot{};
+        pre_slot.title.reserve(64u);
+        pre_slot.entries.reserve(33u * 33u * 33u);
+        CHECK(synthesize_hd2d_cube_lut_into(golden_params, pre_slot, &err));
+        auto bad_params = golden_params;
+        bad_params.size = 1u;
+        CHECK(!synthesize_hd2d_cube_lut_into(bad_params, pre_slot, &err) && !err.empty());
+        CHECK(pre_slot.size == 17u);
+
+        {
+            ZeroAllocScope synth_guard;
+            CHECK(synthesize_hd2d_cube_lut_into(night_params, pre_slot, &err));
+            for (int iter = 0; iter < 60; ++iter) {
+                const auto s = pre_slot.sample_trilinear(0.4f, 0.6f, 0.2f);
+                (void)s;
+                pre_slot.apply_rgba8_buffer(buf.data(), 64u, 0.85f);
+            }
+            CHECK(synth_guard.count() == 0u);
+        }
+
+        // Strict outside-Git-repo path guard & atomic .cube write/reload.
+        CHECK(!save_hd2d_cube_lut_file("illegal_inside_repo.cube", golden_lut, &err));
+        CHECK(!err.empty());
+        const auto cwd_build_illegal = std::filesystem::current_path(ec) / "build" / "illegal_inside_repo.cube";
+        CHECK(!save_hd2d_cube_lut_file(cwd_build_illegal.u8string(), golden_lut, &err));
+        const auto fake_repo = std::filesystem::temp_directory_path(ec) / "captain_fake_repo_guard";
+        CHECK(!save_hd2d_cube_lut_file((fake_repo / "sub" / "illegal.cube").u8string(), golden_lut, &err, fake_repo.u8string()));
+        CHECK(!save_hd2d_cube_lut_file((std::filesystem::temp_directory_path(ec) / "bad_ext.txt").u8string(), golden_lut, &err));
+
+        const auto ext_cube = std::filesystem::temp_directory_path(ec) / "captain_phase16_synth_test.cube";
+        CHECK(save_hd2d_cube_lut_file(ext_cube.u8string(), golden_lut, &err));
+        CHECK(err.empty());
+        Hd2dCubeLut3D reloaded{};
+        CHECK(load_hd2d_cube_lut_file(ext_cube.u8string(), reloaded, &err));
+        CHECK(reloaded.size == 17u && reloaded.entries.size() == golden_lut.entries.size());
+        std::filesystem::remove(ext_cube, ec);
+
+        const std::string params_json = serialize_hd2d_cube_lut_synth_params_json(golden_params);
+        CHECK(params_json.find("\"schema\":\"captain.hd2d.cube_lut_synth.v1\"") != std::string::npos);
+        CHECK(params_json.find("\"preset\":\"stadium_golden_hour\"") != std::string::npos);
+    }
 
     std::cout << "hd2d_cube_lut_tests: assertions=" << g_assertions << " failures=" << g_failures << '\n';
     return (g_failures == 0) ? 0 : 1;

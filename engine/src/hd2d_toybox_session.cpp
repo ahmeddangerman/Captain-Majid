@@ -1317,6 +1317,7 @@ void Hd2dToyboxRenderer::set_lut_a(const Hd2dCubeLut3D* lut) {
         lut_a_ = Hd2dCubeLut3D{};
         has_lut_a_ = false;
     }
+    lut_a_synthesized_ = false;
     gl_lut_dirty_a_ = true;
     cpu_lut_dirty_a_ = true;
 }
@@ -1329,8 +1330,80 @@ void Hd2dToyboxRenderer::set_lut_b(const Hd2dCubeLut3D* lut) {
         lut_b_ = Hd2dCubeLut3D{};
         has_lut_b_ = false;
     }
+    lut_b_synthesized_ = false;
     gl_lut_dirty_b_ = true;
     cpu_lut_dirty_b_ = true;
+}
+
+bool Hd2dToyboxRenderer::set_synthesized_lut_a(
+    const Hd2dCubeLutSynthParams& params,
+    std::string* error_out) {
+    if (params.size < kHd2dCubeLutMinSize || params.size > kHd2dCubeLutMaxSize) {
+        set_err(error_out, "Synthesized LUT size out of supported [2..65] range");
+        return false;
+    }
+    const std::size_t needed =
+        static_cast<std::size_t>(params.size) * params.size * params.size;
+    if (lut_a_.entries.capacity() >= needed) {
+        if (!synthesize_hd2d_cube_lut_into(params, lut_a_, error_out)) {
+            return false;
+        }
+    } else {
+        Hd2dCubeLut3D tmp;
+        if (!synthesize_hd2d_cube_lut_into(params, tmp, error_out)) {
+            return false;
+        }
+        lut_a_ = std::move(tmp);
+    }
+    has_lut_a_ = true;
+    lut_a_synthesized_ = true;
+    gl_lut_dirty_a_ = true;
+    cpu_lut_dirty_a_ = true;
+    return true;
+}
+
+bool Hd2dToyboxRenderer::set_synthesized_lut_b(
+    const Hd2dCubeLutSynthParams& params,
+    std::string* error_out) {
+    if (params.size < kHd2dCubeLutMinSize || params.size > kHd2dCubeLutMaxSize) {
+        set_err(error_out, "Synthesized LUT size out of supported [2..65] range");
+        return false;
+    }
+    const std::size_t needed =
+        static_cast<std::size_t>(params.size) * params.size * params.size;
+    if (lut_b_.entries.capacity() >= needed) {
+        if (!synthesize_hd2d_cube_lut_into(params, lut_b_, error_out)) {
+            return false;
+        }
+    } else {
+        Hd2dCubeLut3D tmp;
+        if (!synthesize_hd2d_cube_lut_into(params, tmp, error_out)) {
+            return false;
+        }
+        lut_b_ = std::move(tmp);
+    }
+    has_lut_b_ = true;
+    lut_b_synthesized_ = true;
+    gl_lut_dirty_b_ = true;
+    cpu_lut_dirty_b_ = true;
+    return true;
+}
+
+bool Hd2dToyboxRenderer::export_active_lut_cube(
+    std::size_t slot_index,
+    const std::string& path_utf8,
+    std::string* error_out,
+    const std::string& repo_root_utf8) const {
+    if (slot_index > 1u) {
+        set_err(error_out, "LUT slot index out of range (expected 0 or 1)");
+        return false;
+    }
+    const Hd2dCubeLut3D* slot = (slot_index == 0u) ? lut_a() : lut_b();
+    if (slot == nullptr || !slot->is_valid()) {
+        set_err(error_out, "No active valid LUT in requested slot");
+        return false;
+    }
+    return save_hd2d_cube_lut_file(path_utf8, *slot, error_out, repo_root_utf8);
 }
 
 bool Hd2dToyboxRenderer::set_custom_fragment_shader_source(
@@ -2168,6 +2241,10 @@ bool Hd2dToyboxRenderer::render_sandbox_frame() noexcept {
     }
 
     bool ok = false;
+    if (active_lut != nullptr) {
+        next_stats.lut_size = active_lut->size;
+        next_stats.lut_synthesized = (needed_lut_slot == 2u) ? lut_b_synthesized_ : lut_a_synthesized_;
+    }
     if (active_backend_ == Hd2dToyboxBackend::gl33 && gl_pass_) {
         if (sync_pass_lut(*gl_pass_, needed_lut_slot, active_lut, uploaded_gl_lut_slot_, gl_lut_dirty_a_, gl_lut_dirty_b_)) {
             try {
@@ -2465,6 +2542,18 @@ std::string run_hd2d_toybox_self_check_json() {
     render_ok = render_ok && r->render_sandbox_frame();
     const auto st_sbs = r->last_stats();
 
+    const auto synth_p = make_preset_cube_lut_synth_params(Hd2dCubeLutMoodPreset::stadium_golden_hour, 17u);
+    const bool synth_set_ok = r->set_synthesized_lut_a(synth_p, &err);
+    r->set_compare_mode(Hd2dToyboxCompareMode::slot_a);
+    render_ok = render_ok && synth_set_ok && r->render_sandbox_frame();
+    const auto st_synth = r->last_stats();
+    const bool synth_ok =
+        synth_set_ok &&
+        st_synth.lut_applied &&
+        st_synth.lut_synthesized &&
+        st_synth.lut_size == 17u &&
+        st_synth.frame_hash_fnv1a != st_a.frame_hash_fnv1a;
+
     const bool distinct_ok =
         st_a.lut_applied && st_a.shadows_drawn && st_a.dof_applied &&
         st_a.active_particles > 0u &&
@@ -2473,7 +2562,8 @@ std::string run_hd2d_toybox_self_check_json() {
         st_split.frame_hash_fnv1a != st_orig.frame_hash_fnv1a &&
         st_sbs.frame_hash_fnv1a != st_a.frame_hash_fnv1a &&
         st_sbs.frame_hash_fnv1a != st_orig.frame_hash_fnv1a &&
-        st_sbs.frame_hash_fnv1a != st_split.frame_hash_fnv1a;
+        st_sbs.frame_hash_fnv1a != st_split.frame_hash_fnv1a &&
+        synth_ok;
 
     const std::uint64_t digest =
         st_a.frame_hash_fnv1a ^
@@ -2498,6 +2588,8 @@ std::string run_hd2d_toybox_self_check_json() {
     out += (render_ok ? "true" : "false");
     out += ",\"distinct_ok\":";
     out += (distinct_ok ? "true" : "false");
+    out += ",\"synth_lut_ok\":";
+    out += (synth_ok ? "true" : "false");
     out += ",\"digest\":\"";
     out += hex;
     out += "\"}";

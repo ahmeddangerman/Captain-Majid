@@ -522,6 +522,260 @@ def save_cube_lut_outside_repo(
     return target
 
 
+LUT_SYNTH_PRESETS: dict[str, dict[str, Any]] = {
+    "classic_neutral": {
+        "lift": (0.0, 0.0, 0.0),
+        "gamma": (1.0, 1.0, 1.0),
+        "gain": (1.0, 1.0, 1.0),
+        "contrast": 1.0,
+        "saturation": 1.0,
+        "warmth": 0.0,
+        "highlight_rolloff": 0.0,
+    },
+    "stadium_golden_hour": {
+        "lift": (-0.010, -0.004, 0.014),
+        "gamma": (1.05, 1.00, 0.91),
+        "gain": (1.12, 1.02, 0.84),
+        "contrast": 1.08,
+        "saturation": 1.14,
+        "warmth": 0.28,
+        "highlight_rolloff": 0.35,
+    },
+    "championship_night": {
+        "lift": (-0.024, -0.004, 0.036),
+        "gamma": (0.95, 1.00, 1.08),
+        "gain": (0.96, 1.02, 1.12),
+        "contrast": 1.14,
+        "saturation": 1.04,
+        "warmth": -0.16,
+        "highlight_rolloff": 0.40,
+    },
+    "cool_drizzle": {
+        "lift": (-0.015, 0.005, 0.025),
+        "gamma": (0.96, 0.99, 1.04),
+        "gain": (0.92, 0.97, 1.05),
+        "contrast": 1.04,
+        "saturation": 0.84,
+        "warmth": -0.22,
+        "highlight_rolloff": 0.25,
+    },
+    "retro_crt_warm": {
+        "lift": (0.018, 0.012, 0.004),
+        "gamma": (1.06, 1.02, 0.94),
+        "gain": (1.06, 1.00, 0.90),
+        "contrast": 1.06,
+        "saturation": 1.10,
+        "warmth": 0.22,
+        "highlight_rolloff": 0.45,
+    },
+}
+
+
+def _clamp_finite(val: Any, lo: float, hi: float, fallback: float) -> float:
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return fallback
+    if not math.isfinite(f):
+        return fallback
+    return max(lo, min(hi, f))
+
+
+def clamp_lut_synth_params(params: dict[str, Any]) -> dict[str, Any]:
+    preset = str(params.get("preset") or "classic_neutral").strip()
+    if preset not in LUT_SYNTH_PRESETS:
+        preset = "classic_neutral"
+    size_raw = params.get("size", 17)
+    try:
+        sz = int(size_raw)
+    except (TypeError, ValueError):
+        sz = 17
+    sz = max(2, min(65, sz))
+    title = str(params.get("title") or preset).replace('"', "'").strip()[:64] or preset
+
+    def _triplet(key: str, lo: float, hi: float, default_v: float) -> list[float]:
+        raw = params.get(key, (default_v, default_v, default_v))
+        if not isinstance(raw, (list, tuple)) or len(raw) != 3:
+            raw = (default_v, default_v, default_v)
+        return [round(_clamp_finite(raw[i], lo, hi, default_v), 4) for i in range(3)]
+
+    return {
+        "preset": preset,
+        "title": title,
+        "size": sz,
+        "lift": _triplet("lift", -0.5, 0.5, 0.0),
+        "gamma": _triplet("gamma", 0.25, 3.0, 1.0),
+        "gain": _triplet("gain", 0.25, 2.5, 1.0),
+        "contrast": round(_clamp_finite(params.get("contrast", 1.0), 0.5, 1.8, 1.0), 4),
+        "saturation": round(_clamp_finite(params.get("saturation", 1.0), 0.0, 2.0, 1.0), 4),
+        "warmth": round(_clamp_finite(params.get("warmth", 0.0), -1.0, 1.0, 0.0), 4),
+        "highlight_rolloff": round(_clamp_finite(params.get("highlight_rolloff", 0.0), 0.0, 1.0, 0.0), 4),
+    }
+
+
+def make_lut_synth_params(
+    preset: str = "classic_neutral",
+    *,
+    size: int = 17,
+    **overrides: Any,
+) -> dict[str, Any]:
+    norm_preset = str(preset).strip()
+    if norm_preset not in LUT_SYNTH_PRESETS:
+        raise ValueError(f"Unknown 3D LUT synth preset: {preset!r}")
+    base = dict(LUT_SYNTH_PRESETS[norm_preset])
+    payload: dict[str, Any] = {
+        "preset": norm_preset,
+        "title": norm_preset,
+        "size": int(size),
+        "lift": list(base["lift"]),
+        "gamma": list(base["gamma"]),
+        "gain": list(base["gain"]),
+        "contrast": float(base["contrast"]),
+        "saturation": float(base["saturation"]),
+        "warmth": float(base["warmth"]),
+        "highlight_rolloff": float(base["highlight_rolloff"]),
+    }
+    payload.update(overrides)
+    return clamp_lut_synth_params(payload)
+
+
+def _apply_highlight_rolloff_py(v: float, amount: float) -> float:
+    pos = max(0.0, v)
+    if amount <= 0.0:
+        return min(1.0, pos)
+    knee = 0.60
+    span = 1.0 - knee
+    if pos <= knee:
+        return pos
+    excess = pos - knee
+    soft = knee + span * (excess / (excess + span))
+    hard = min(1.0, pos)
+    return max(0.0, min(1.0, hard + (soft - hard) * amount))
+
+
+def evaluate_lut_synth_rgb(
+    params: dict[str, Any], r_in: float, g_in: float, b_in: float
+) -> tuple[float, float, float]:
+    p = clamp_lut_synth_params(params)
+    lift = p["lift"]
+    gamma = p["gamma"]
+    gain = p["gain"]
+    contrast = p["contrast"]
+    saturation = p["saturation"]
+    warmth = p["warmth"]
+    rolloff = p["highlight_rolloff"]
+
+    def _lgg(x: float, l_v: float, gm_v: float, gn_v: float) -> float:
+        xc = max(0.0, min(1.0, x))
+        lg = max(0.0, xc * gn_v + l_v * (1.0 - xc))
+        if abs(gm_v - 1.0) <= 1e-6:
+            return lg
+        return math.pow(lg, 1.0 / gm_v)
+
+    r = (_lgg(r_in, lift[0], gamma[0], gain[0]) - 0.5) * contrast + 0.5
+    g = (_lgg(g_in, lift[1], gamma[1], gain[1]) - 0.5) * contrast + 0.5
+    b = (_lgg(b_in, lift[2], gamma[2], gain[2]) - 0.5) * contrast + 0.5
+    lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    r = lum + (r - lum) * saturation + warmth * 0.08
+    g = lum + (g - lum) * saturation + warmth * 0.02
+    b = lum + (b - lum) * saturation - warmth * 0.08
+    return (
+        _apply_highlight_rolloff_py(r, rolloff),
+        _apply_highlight_rolloff_py(g, rolloff),
+        _apply_highlight_rolloff_py(b, rolloff),
+    )
+
+
+def format_synth_cube_lut_text(params: dict[str, Any]) -> str:
+    p = clamp_lut_synth_params(params)
+    sz = int(p["size"])
+    lines = [
+        f'TITLE "{p["title"]}"',
+        f"LUT_3D_SIZE {sz}",
+        "DOMAIN_MIN 0.000000 0.000000 0.000000",
+        "DOMAIN_MAX 1.000000 1.000000 1.000000",
+    ]
+    denom = float(sz - 1)
+    for bi in range(sz):
+        fb = bi / denom
+        for gi in range(sz):
+            fg = gi / denom
+            for ri in range(sz):
+                fr = ri / denom
+                rr, gg, bb = evaluate_lut_synth_rgb(p, fr, fg, fb)
+                lines.append(f"{rr:.6f} {gg:.6f} {bb:.6f}")
+    return "\n".join(lines) + "\n"
+
+
+def synthesize_cube_lut_outside_repo(
+    out_path: Path,
+    params: dict[str, Any],
+    *,
+    toybox_exe: Path | None = None,
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, Any]:
+    """Synthesize a procedural 3D .cube LUT and write it strictly outside the Git repo."""
+    target = check_safe_sandbox_output_path(Path(out_path), repo_root=repo_root)
+    if target.suffix.lower() != ".cube":
+        raise ValueError(f"LUT export path must use .cube extension: {target}")
+    clean = clamp_lut_synth_params(params)
+    if toybox_exe is not None and Path(toybox_exe).is_file():
+        cmd = [
+            str(toybox_exe),
+            "--synth-lut-preset",
+            str(clean["preset"]),
+            "--synth-lut-size",
+            str(clean["size"]),
+            "--synth-lut-title",
+            str(clean["title"]),
+            "--synth-lut-lift",
+            *(f"{float(v):.6f}" for v in clean["lift"]),
+            "--synth-lut-gamma",
+            *(f"{float(v):.6f}" for v in clean["gamma"]),
+            "--synth-lut-gain",
+            *(f"{float(v):.6f}" for v in clean["gain"]),
+            "--synth-lut-contrast",
+            f"{float(clean['contrast']):.6f}",
+            "--synth-lut-saturation",
+            f"{float(clean['saturation']):.6f}",
+            "--synth-lut-warmth",
+            f"{float(clean['warmth']):.6f}",
+            "--synth-lut-rolloff",
+            f"{float(clean['highlight_rolloff']):.6f}",
+            "--export-cube",
+            str(target),
+            "--repo-root",
+            str(repo_root),
+            "--print-synth-lut-json",
+        ]
+        proc = subprocess.run(
+            cmd,
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=20,
+            check=True,
+        )
+        doc = json.loads(proc.stdout.strip())
+        doc["backend"] = "native_cli"
+        return doc
+
+    cube_text = format_synth_cube_lut_text(clean)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    tmp.write_text(cube_text, encoding="utf-8", newline="\n")
+    os.replace(tmp, target)
+    return {
+        "ok": True,
+        "backend": "python_fallback",
+        "size": int(clean["size"]),
+        "entries_count": int(clean["size"]) ** 3,
+        "synth": clean,
+        "exported_cube": str(target),
+    }
+
+
 def format_starter_custom_frag_shader() -> str:
     """Return a clean, compilable starter GLSL 3.30 Core fragment shader for the Toybox."""
     return (
@@ -698,6 +952,10 @@ def find_toybox_binary(build_dir: Path | None = None) -> Path | None:
     candidates: list[Path] = []
     if build_dir is not None:
         candidates.append(Path(build_dir) / exe_name)
+    else:
+        env_exe = os.environ.get("CAPTAIN_TOYBOX_EXE", "").strip()
+        if env_exe:
+            candidates.append(Path(env_exe))
     env_dir = os.environ.get("CAPTAIN_BUILD_DIR", "")
     if env_dir:
         candidates.append(Path(env_dir) / exe_name)
@@ -3134,7 +3392,7 @@ def launch_toybox_ui(
             seed_look_a: dict[str, Any] | None = None,
         ) -> None:
             super().__init__(parent)
-            self.setWindowTitle("Captain Tsubasa II — HD-2D Look-Dev Toybox (Phase 1.5)")
+            self.setWindowTitle("Captain Tsubasa II — HD-2D Look-Dev Toybox (Phase 1.6)")
             self.resize(1380, 900)
             self.toybox_exe = find_toybox_binary(bdir)
             self.look_a = make_default_look()
@@ -3164,8 +3422,10 @@ def launch_toybox_ui(
             )
             self.external_library_dir: Path | None = None
             self.external_library_entries: list[dict[str, Any]] = []
+            self.lut_synth_params: dict[str, Any] = make_lut_synth_params("classic_neutral", size=17)
             self._in_gesture_edit = False
             self._updating_library = False
+            self._updating_lut_synth = False
             self._tmp_dir = tempfile.TemporaryDirectory(prefix="captain_toybox_ui_")
             self._preview_bmp = Path(self._tmp_dir.name) / "preview.bmp"
             self._last_pixmap: QPixmap | None = None
@@ -3412,6 +3672,85 @@ def launch_toybox_ui(
             lut_row.addWidget(self.clear_lut_btn)
             lit_form.addRow(lut_row)
             deck_layout.addWidget(lit_grp)
+
+            lut_synth_grp = QGroupBox("3D LUT Synth")
+            lut_synth_form = QFormLayout(lut_synth_grp)
+            self.lut_synth_preset_combo = QComboBox()
+            self.lut_synth_preset_combo.addItems(list(LUT_SYNTH_PRESETS.keys()))
+            self.lut_synth_preset_combo.currentTextChanged.connect(self.apply_lut_synth_preset)
+            lut_synth_form.addRow("Synth Preset", self.lut_synth_preset_combo)
+
+            self.lut_synth_size_combo = QComboBox()
+            self.lut_synth_size_combo.addItem("17x17x17", 17)
+            self.lut_synth_size_combo.addItem("33x33x33", 33)
+            self.lut_synth_size_combo.currentIndexChanged.connect(self._on_lut_synth_size_changed)
+            lut_synth_form.addRow("Cube Size", self.lut_synth_size_combo)
+
+            self.lut_synth_sliders: dict[str, QSlider] = {}
+            self.lut_synth_value_labels: dict[str, QLabel] = {}
+            self._lut_synth_slider_specs: dict[str, tuple[float, float]] = {
+                "lift_r": (-0.50, 0.50),
+                "lift_g": (-0.50, 0.50),
+                "lift_b": (-0.50, 0.50),
+                "gamma_r": (0.25, 2.50),
+                "gamma_g": (0.25, 2.50),
+                "gamma_b": (0.25, 2.50),
+                "gain_r": (0.25, 2.00),
+                "gain_g": (0.25, 2.00),
+                "gain_b": (0.25, 2.00),
+                "contrast": (0.50, 1.80),
+                "saturation": (0.00, 2.00),
+                "warmth": (-1.00, 1.00),
+                "highlight_rolloff": (0.00, 1.00),
+            }
+            slider_labels = (
+                ("lift_r", "Lift R"),
+                ("lift_g", "Lift G"),
+                ("lift_b", "Lift B"),
+                ("gamma_r", "Gamma R"),
+                ("gamma_g", "Gamma G"),
+                ("gamma_b", "Gamma B"),
+                ("gain_r", "Gain R"),
+                ("gain_g", "Gain G"),
+                ("gain_b", "Gain B"),
+                ("contrast", "LUT Contrast"),
+                ("saturation", "LUT Saturation"),
+                ("warmth", "LUT Warmth"),
+                ("highlight_rolloff", "Highlight Rolloff"),
+            )
+            for skey, slabel in slider_labels:
+                lo, hi = self._lut_synth_slider_specs[skey]
+                row_w = QWidget()
+                row_h = QHBoxLayout(row_w)
+                row_h.setContentsMargins(0, 0, 0, 0)
+                slider = QSlider(Qt.Orientation.Horizontal)
+                slider.setRange(int(round(lo * 100.0)), int(round(hi * 100.0)))
+                slider.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+                val_lbl = QLabel("0.00")
+                val_lbl.setMinimumWidth(42)
+                val_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                slider.valueChanged.connect(lambda v, k=skey: self._on_lut_synth_slider_changed(k, v))
+                row_h.addWidget(slider, 1)
+                row_h.addWidget(val_lbl)
+                self.lut_synth_sliders[skey] = slider
+                self.lut_synth_value_labels[skey] = val_lbl
+                lut_synth_form.addRow(slabel, row_w)
+
+            synth_btn_row = QHBoxLayout()
+            self.apply_lut_synth_btn = QPushButton("Apply to Live Toybox")
+            self.apply_lut_synth_btn.clicked.connect(self._on_apply_lut_synth)
+            self.export_lut_synth_btn = QPushButton("Export .cube Outside Repo")
+            self.export_lut_synth_btn.clicked.connect(self._on_export_lut_synth)
+            self.reset_lut_synth_btn = QPushButton("Reset")
+            self.reset_lut_synth_btn.clicked.connect(
+                lambda: self.apply_lut_synth_preset(self.lut_synth_preset_combo.currentText())
+            )
+            synth_btn_row.addWidget(self.apply_lut_synth_btn)
+            synth_btn_row.addWidget(self.export_lut_synth_btn)
+            synth_btn_row.addWidget(self.reset_lut_synth_btn)
+            lut_synth_form.addRow(synth_btn_row)
+            self._sync_lut_synth_controls()
+            deck_layout.addWidget(lut_synth_grp)
 
             glsl_grp = QGroupBox("Custom GLSL 3.30 Shader (.frag)")
             glsl_vbox = QVBoxLayout(glsl_grp)
@@ -4228,6 +4567,140 @@ def launch_toybox_ui(
                     self.status_label.setText(f"Exported Resolve .cube LUT: {out_p}")
                 except Exception as exc:
                     self.status_label.setText(f"LUT export rejected: {exc}")
+
+        def current_lut_synth_params(self) -> dict[str, Any]:
+            return clamp_lut_synth_params(self.lut_synth_params)
+
+        def _sync_lut_synth_controls(self) -> None:
+            self._updating_lut_synth = True
+            try:
+                p = clamp_lut_synth_params(self.lut_synth_params)
+                self.lut_synth_params = p
+                self.lut_synth_preset_combo.setCurrentText(str(p["preset"]))
+                sz_idx = self.lut_synth_size_combo.findData(int(p["size"]))
+                if sz_idx >= 0:
+                    self.lut_synth_size_combo.setCurrentIndex(sz_idx)
+                flat_vals = {
+                    "lift_r": float(p["lift"][0]),
+                    "lift_g": float(p["lift"][1]),
+                    "lift_b": float(p["lift"][2]),
+                    "gamma_r": float(p["gamma"][0]),
+                    "gamma_g": float(p["gamma"][1]),
+                    "gamma_b": float(p["gamma"][2]),
+                    "gain_r": float(p["gain"][0]),
+                    "gain_g": float(p["gain"][1]),
+                    "gain_b": float(p["gain"][2]),
+                    "contrast": float(p["contrast"]),
+                    "saturation": float(p["saturation"]),
+                    "warmth": float(p["warmth"]),
+                    "highlight_rolloff": float(p["highlight_rolloff"]),
+                }
+                for key, fval in flat_vals.items():
+                    sl = self.lut_synth_sliders[key]
+                    sl.blockSignals(True)
+                    sl.setValue(int(round(fval * 100.0)))
+                    sl.blockSignals(False)
+                    self.lut_synth_value_labels[key].setText(f"{fval:.2f}")
+            finally:
+                self._updating_lut_synth = False
+
+        def set_lut_synth_params(self, params: dict[str, Any]) -> dict[str, Any]:
+            self.lut_synth_params = clamp_lut_synth_params(params)
+            self._sync_lut_synth_controls()
+            return dict(self.lut_synth_params)
+
+        def apply_lut_synth_preset(self, preset: str) -> dict[str, Any]:
+            if self._updating_lut_synth or preset not in LUT_SYNTH_PRESETS:
+                return self.current_lut_synth_params()
+            sz = int(self.lut_synth_size_combo.currentData() or 17)
+            self.lut_synth_params = make_lut_synth_params(preset, size=sz)
+            self._sync_lut_synth_controls()
+            self.status_label.setText(f"Loaded 3D LUT Synth preset: {preset} ({sz}^3)")
+            return dict(self.lut_synth_params)
+
+        def _on_lut_synth_size_changed(self, index: int) -> None:
+            if self._updating_lut_synth or index < 0:
+                return
+            sz = int(self.lut_synth_size_combo.itemData(index) or 17)
+            self.lut_synth_params["size"] = sz
+            self.lut_synth_params = clamp_lut_synth_params(self.lut_synth_params)
+
+        def _on_lut_synth_slider_changed(self, key: str, raw_int: int) -> None:
+            fval = float(raw_int) / 100.0
+            self.lut_synth_value_labels[key].setText(f"{fval:.2f}")
+            if self._updating_lut_synth:
+                return
+            if key.startswith("lift_"):
+                idx = ("lift_r", "lift_g", "lift_b").index(key)
+                self.lut_synth_params["lift"][idx] = fval
+            elif key.startswith("gamma_"):
+                idx = ("gamma_r", "gamma_g", "gamma_b").index(key)
+                self.lut_synth_params["gamma"][idx] = fval
+            elif key.startswith("gain_"):
+                idx = ("gain_r", "gain_g", "gain_b").index(key)
+                self.lut_synth_params["gain"][idx] = fval
+            else:
+                self.lut_synth_params[key] = fval
+            self.lut_synth_params = clamp_lut_synth_params(self.lut_synth_params)
+
+        def apply_synthesized_lut_to_live_toybox(self) -> dict[str, Any]:
+            params = self.current_lut_synth_params()
+            slot_name = self._active_slot_name()
+            out_cube = Path(self._tmp_dir.name) / f"synth_live_{slot_name}.cube"
+            synth_res = synthesize_cube_lut_outside_repo(
+                out_cube,
+                params,
+                toybox_exe=self.toybox_exe,
+                repo_root=REPO_ROOT,
+            )
+            active = self._active_look()
+            active["lut_cube_path"] = str(out_cube)
+            self._record_history()
+            self._reset_watch_baseline()
+            stats = self.refresh_preview()
+            self.status_label.setText(
+                f"Applied synthesized {params['size']}^3 LUT ({params['preset']}) to {slot_name}"
+            )
+            return {"ok": bool(stats.get("ok")), "synth": synth_res, "stats": stats, "cube_path": str(out_cube)}
+
+        def _on_apply_lut_synth(self) -> None:
+            try:
+                self.apply_synthesized_lut_to_live_toybox()
+            except Exception as exc:
+                self.status_label.setText(f"LUT Synth apply failed: {exc}")
+
+        def export_synthesized_cube_outside_repo(
+            self,
+            out_path: Path | str,
+            *,
+            repo_root: Path = REPO_ROOT,
+        ) -> dict[str, Any]:
+            params = self.current_lut_synth_params()
+            res = synthesize_cube_lut_outside_repo(
+                Path(out_path),
+                params,
+                toybox_exe=self.toybox_exe,
+                repo_root=repo_root,
+            )
+            self.status_label.setText(
+                f"Exported synthesized {params['size']}^3 .cube LUT: {res.get('exported_cube', out_path)}"
+            )
+            return res
+
+        def _on_export_lut_synth(self) -> None:
+            DEFAULT_SANDBOX_PACK_DIR.mkdir(parents=True, exist_ok=True)
+            preset = str(self.lut_synth_params.get("preset") or "synth_lut")
+            chosen, _ = QFileDialog.getSaveFileName(
+                self,
+                "Export Synthesized 3D .cube LUT (OUTSIDE Git repo)",
+                str(DEFAULT_SANDBOX_PACK_DIR / f"{preset}.cube"),
+                "3D LUT (*.cube)",
+            )
+            if chosen:
+                try:
+                    self.export_synthesized_cube_outside_repo(Path(chosen))
+                except Exception as exc:
+                    self.status_label.setText(f"LUT Synth export rejected: {exc}")
 
         def export_mood_contact_sheet(
             self,

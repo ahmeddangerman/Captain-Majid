@@ -354,6 +354,64 @@ int main() {
 
     const std::string sc = run_hd2d_toybox_self_check_json();
     CHECK(sc.find("\"all_checks_passed\":true") != std::string::npos);
+    CHECK(sc.find("\"synth_lut_ok\":true") != std::string::npos);
+
+    // Phase 1.6 Procedural 3D .cube LUT synthesis into runtime slots + zero-alloc hot grading + safe export.
+    {
+        renderer->set_look_a(def);
+        renderer->set_look_b(def);
+        renderer->set_lut_a(nullptr);
+        renderer->set_lut_b(nullptr);
+        renderer->set_compare_mode(Hd2dToyboxCompareMode::slot_a);
+        CHECK(renderer->render_sandbox_frame());
+        const auto st_no_lut = renderer->last_stats();
+        CHECK(!st_no_lut.lut_applied && !st_no_lut.lut_synthesized && st_no_lut.lut_size == 0u);
+
+        const auto golden_p = make_preset_cube_lut_synth_params(Hd2dCubeLutMoodPreset::stadium_golden_hour, 17u);
+        const auto night_p = make_preset_cube_lut_synth_params(Hd2dCubeLutMoodPreset::championship_night, 33u);
+        CHECK(renderer->set_synthesized_lut_a(golden_p, &err) && err.empty());
+        CHECK(renderer->lut_a() != nullptr && renderer->lut_a_synthesized());
+        CHECK(renderer->render_sandbox_frame());
+        const auto st_golden = renderer->last_stats();
+        CHECK(st_golden.lut_applied && st_golden.lut_synthesized && st_golden.lut_size == 17u);
+        CHECK(st_golden.frame_hash_fnv1a != st_no_lut.frame_hash_fnv1a);
+
+        // Atomic rejection of invalid synth size leaves slot A intact.
+        auto bad_p = night_p;
+        bad_p.size = 1u;
+        CHECK(!renderer->set_synthesized_lut_a(bad_p, &err) && !err.empty());
+        CHECK(renderer->lut_a() != nullptr && renderer->lut_a()->size == 17u);
+
+        // Slot B synthesized 33^3 LUT differs cleanly from slot A.
+        CHECK(renderer->set_synthesized_lut_b(night_p, &err) && err.empty());
+        CHECK(renderer->lut_b() != nullptr && renderer->lut_b_synthesized());
+        renderer->set_compare_mode(Hd2dToyboxCompareMode::slot_b);
+        CHECK(renderer->render_sandbox_frame());
+        const auto st_night_33 = renderer->last_stats();
+        CHECK(st_night_33.lut_applied && st_night_33.lut_synthesized && st_night_33.lut_size == 33u);
+        CHECK(st_night_33.frame_hash_fnv1a != st_golden.frame_hash_fnv1a);
+
+        // Zero-alloc hot ticks & grading after slot upload.
+        {
+            ZeroAllocScope lut_hot_guard;
+            for (std::uint32_t f = 1u; f <= 12u; ++f) {
+                renderer->step_frame(f);
+                CHECK(renderer->render_sandbox_frame());
+            }
+            CHECK(lut_hot_guard.count() == 0u);
+        }
+
+        // Safe export guard rejects inside-repo writes and succeeds outside repo.
+        const auto fake_repo = std::filesystem::temp_directory_path(ec) / "captain_toybox_fake_repo";
+        CHECK(!renderer->export_active_lut_cube(1u, (fake_repo / "bad.cube").u8string(), &err, fake_repo.u8string()));
+        CHECK(!err.empty());
+        const auto ext_cube = std::filesystem::temp_directory_path(ec) / "captain_toybox_synth_slot_b.cube";
+        CHECK(renderer->export_active_lut_cube(1u, ext_cube.u8string(), &err) && err.empty());
+        Hd2dCubeLut3D loaded_b{};
+        CHECK(load_hd2d_cube_lut_file(ext_cube.u8string(), loaded_b, &err));
+        CHECK(loaded_b.size == 33u);
+        std::filesystem::remove(ext_cube, ec);
+    }
 
     // Release earlier renderer before testing explicit backend switching / GL33 parity.
     renderer.reset();

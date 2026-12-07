@@ -80,10 +80,75 @@ bool parse_strict_float(const char* raw, float& out) noexcept {
     return true;
 }
 
+bool parse_strict_u32(const char* raw, std::uint32_t& out) noexcept {
+    if (raw == nullptr || *raw == '\0' || *raw == '-') {
+        return false;
+    }
+    char* end = nullptr;
+    const unsigned long parsed = std::strtoul(raw, &end, 10);
+    if (end == raw || end == nullptr || *end != '\0' || parsed > 0xFFFFFFFFUL) {
+        return false;
+    }
+    out = static_cast<std::uint32_t>(parsed);
+    return true;
+}
+
+std::string json_escape_str(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size() + 8u);
+    out.push_back('"');
+    for (unsigned char ch : sv) {
+        switch (ch) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (ch < 0x20u) {
+                char hex_buf[8]{};
+                std::snprintf(hex_buf, sizeof(hex_buf), "\\u%04x", static_cast<unsigned>(ch));
+                out += hex_buf;
+            } else {
+                out.push_back(static_cast<char>(ch));
+            }
+            break;
+        }
+    }
+    out.push_back('"');
+    return out;
+}
+
+std::uint64_t fnv1a_lut_digest(const captain::Hd2dCubeLut3D& lut) noexcept {
+    std::uint64_t h = 14695981039346656037ULL;
+    constexpr std::uint64_t kPrime = 1099511628211ULL;
+    const auto* bytes = reinterpret_cast<const unsigned char*>(lut.entries.data());
+    const std::size_t nbytes = lut.entries.size() * sizeof(captain::Hd2dCubeLutRgb);
+    for (std::size_t i = 0u; i < nbytes; ++i) {
+        h ^= static_cast<std::uint64_t>(bytes[i]);
+        h *= kPrime;
+    }
+    return h;
+}
+
+std::string hex_u64(std::uint64_t v) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string s = "0x";
+    for (int b = 15; b >= 0; --b) {
+        s.push_back(kHex[(v >> (b * 4)) & 0xFu]);
+    }
+    return s;
+}
+
 void print_usage() {
     std::cout
-        << "captain-hd2d-toybox [--self-check | --print-default-json |\n"
+        << "captain-hd2d-toybox [--self-check | --print-default-json | --print-synth-presets |\n"
         << "  --render-bmp OUT.bmp [--look A.json] [--look-b B.json] [--lut FILE.cube]\n"
+        << "  [--synth-lut-preset classic_neutral|stadium_golden_hour|championship_night|cool_drizzle|retro_crt_warm]\n"
+        << "  [--synth-lut-size 17|33] [--synth-lut-title TITLE] [--synth-lut-apply]\n"
+        << "  [--synth-lut-lift R G B] [--synth-lut-gamma R G B] [--synth-lut-gain R G B]\n"
+        << "  [--synth-lut-contrast C] [--synth-lut-saturation S] [--synth-lut-warmth W] [--synth-lut-rolloff R]\n"
+        << "  [--export-cube OUT.cube] [--repo-root DIR] [--print-synth-lut-json]\n"
         << "  [--custom-glsl FILE.frag] [--compare slot_a|slot_b|classic_original|split_wipe|depth_map|side_by_side]\n"
         << "  [--split-ratio 0.5] [--backend auto|cpu|gl33] [--trigger-burst dust|spark|rain]\n"
         << "  [--pick-focus-uv U V] [--pixel-grid] [--frame N] [--width 640] [--height 360]\n"
@@ -100,6 +165,8 @@ int main(int argc, char** argv) {
         }
         bool self_check = false;
         bool print_default_json = false;
+        bool print_synth_presets = false;
+        bool print_synth_lut_json = false;
         bool force_pixel_grid = false;
         bool pick_focus = false;
         float pick_u = 0.5f;
@@ -109,6 +176,30 @@ int main(int argc, char** argv) {
         std::string look_b_path;
         std::string lut_override_path;
         std::string custom_glsl_override_path;
+        std::string export_cube_path;
+        std::string repo_root_override;
+
+        bool synth_requested = false;
+        bool synth_apply_requested = false;
+        bool synth_has_title = false;
+        bool synth_has_lift = false;
+        bool synth_has_gamma = false;
+        bool synth_has_gain = false;
+        bool synth_has_contrast = false;
+        bool synth_has_saturation = false;
+        bool synth_has_warmth = false;
+        bool synth_has_rolloff = false;
+        captain::Hd2dCubeLutMoodPreset synth_preset = captain::Hd2dCubeLutMoodPreset::classic_neutral;
+        std::uint32_t synth_size = 17u;
+        std::string synth_title;
+        captain::Hd2dCubeLutRgb synth_lift{0.0f, 0.0f, 0.0f};
+        captain::Hd2dCubeLutRgb synth_gamma{1.0f, 1.0f, 1.0f};
+        captain::Hd2dCubeLutRgb synth_gain{1.0f, 1.0f, 1.0f};
+        float synth_contrast = 1.0f;
+        float synth_saturation = 1.0f;
+        float synth_warmth = 0.0f;
+        float synth_rolloff = 0.0f;
+
         captain::Hd2dToyboxCompareMode compare_mode = captain::Hd2dToyboxCompareMode::slot_a;
         captain::Hd2dToyboxBackend backend = captain::Hd2dToyboxBackend::auto_detect;
         float split_ratio = 0.5f;
@@ -130,6 +221,14 @@ int main(int argc, char** argv) {
                 self_check = true;
             } else if (opt == "--print-default-json") {
                 print_default_json = true;
+            } else if (opt == "--print-synth-presets") {
+                print_synth_presets = true;
+            } else if (opt == "--print-synth-lut-json") {
+                print_synth_lut_json = true;
+                synth_requested = true;
+            } else if (opt == "--synth-lut-apply") {
+                synth_apply_requested = true;
+                synth_requested = true;
             } else if (opt == "--help" || opt == "-h") {
                 print_usage();
                 return 0;
@@ -141,6 +240,86 @@ int main(int argc, char** argv) {
                 look_b_path = argv[i++];
             } else if (opt == "--lut" && i < argc) {
                 lut_override_path = argv[i++];
+            } else if (opt == "--export-cube" && i < argc) {
+                export_cube_path = argv[i++];
+            } else if (opt == "--repo-root" && i < argc) {
+                repo_root_override = argv[i++];
+            } else if (opt == "--synth-lut-preset" && i < argc) {
+                if (!captain::parse_hd2d_cube_lut_mood_preset(argv[i++], synth_preset)) {
+                    std::cerr << "Invalid --synth-lut-preset value\n";
+                    return 2;
+                }
+                synth_requested = true;
+            } else if (opt == "--synth-lut-size" && i < argc) {
+                if (!parse_strict_u32(argv[i++], synth_size) ||
+                    synth_size < captain::kHd2dCubeLutMinSize ||
+                    synth_size > captain::kHd2dCubeLutMaxSize) {
+                    std::cerr << "Invalid --synth-lut-size (expected 2..65, e.g. 17 or 33)\n";
+                    return 2;
+                }
+                synth_requested = true;
+            } else if (opt == "--synth-lut-title" && i < argc) {
+                synth_title = argv[i++];
+                synth_has_title = true;
+                synth_requested = true;
+            } else if (opt == "--synth-lut-lift" && i + 2 < argc) {
+                if (!parse_strict_float(argv[i], synth_lift.r) ||
+                    !parse_strict_float(argv[i + 1], synth_lift.g) ||
+                    !parse_strict_float(argv[i + 2], synth_lift.b)) {
+                    std::cerr << "Invalid --synth-lut-lift RGB values\n";
+                    return 2;
+                }
+                i += 3;
+                synth_has_lift = true;
+                synth_requested = true;
+            } else if (opt == "--synth-lut-gamma" && i + 2 < argc) {
+                if (!parse_strict_float(argv[i], synth_gamma.r) ||
+                    !parse_strict_float(argv[i + 1], synth_gamma.g) ||
+                    !parse_strict_float(argv[i + 2], synth_gamma.b)) {
+                    std::cerr << "Invalid --synth-lut-gamma RGB values\n";
+                    return 2;
+                }
+                i += 3;
+                synth_has_gamma = true;
+                synth_requested = true;
+            } else if (opt == "--synth-lut-gain" && i + 2 < argc) {
+                if (!parse_strict_float(argv[i], synth_gain.r) ||
+                    !parse_strict_float(argv[i + 1], synth_gain.g) ||
+                    !parse_strict_float(argv[i + 2], synth_gain.b)) {
+                    std::cerr << "Invalid --synth-lut-gain RGB values\n";
+                    return 2;
+                }
+                i += 3;
+                synth_has_gain = true;
+                synth_requested = true;
+            } else if (opt == "--synth-lut-contrast" && i < argc) {
+                if (!parse_strict_float(argv[i++], synth_contrast)) {
+                    std::cerr << "Invalid --synth-lut-contrast value\n";
+                    return 2;
+                }
+                synth_has_contrast = true;
+                synth_requested = true;
+            } else if (opt == "--synth-lut-saturation" && i < argc) {
+                if (!parse_strict_float(argv[i++], synth_saturation)) {
+                    std::cerr << "Invalid --synth-lut-saturation value\n";
+                    return 2;
+                }
+                synth_has_saturation = true;
+                synth_requested = true;
+            } else if (opt == "--synth-lut-warmth" && i < argc) {
+                if (!parse_strict_float(argv[i++], synth_warmth)) {
+                    std::cerr << "Invalid --synth-lut-warmth value\n";
+                    return 2;
+                }
+                synth_has_warmth = true;
+                synth_requested = true;
+            } else if (opt == "--synth-lut-rolloff" && i < argc) {
+                if (!parse_strict_float(argv[i++], synth_rolloff)) {
+                    std::cerr << "Invalid --synth-lut-rolloff value\n";
+                    return 2;
+                }
+                synth_has_rolloff = true;
+                synth_requested = true;
             } else if (opt == "--custom-glsl" && i < argc) {
                 custom_glsl_override_path = argv[i++];
             } else if (opt == "--compare" && i < argc) {
@@ -202,9 +381,74 @@ int main(int argc, char** argv) {
             std::cout << captain::serialize_hd2d_toybox_look_json(captain::make_default_hd2d_toybox_look()) << '\n';
             return 0;
         }
+        if (print_synth_presets) {
+            std::cout << "{\"schema\":\"captain.hd2d.cube_lut_synth_presets.v1\",\"presets\":[";
+            bool first_p = true;
+            for (const auto p : {
+                     captain::Hd2dCubeLutMoodPreset::classic_neutral,
+                     captain::Hd2dCubeLutMoodPreset::stadium_golden_hour,
+                     captain::Hd2dCubeLutMoodPreset::championship_night,
+                     captain::Hd2dCubeLutMoodPreset::cool_drizzle,
+                     captain::Hd2dCubeLutMoodPreset::retro_crt_warm}) {
+                if (!first_p) {
+                    std::cout << ',';
+                }
+                first_p = false;
+                std::cout << captain::serialize_hd2d_cube_lut_synth_params_json(
+                    captain::make_preset_cube_lut_synth_params(p, synth_size));
+            }
+            std::cout << "]}\n";
+            return 0;
+        }
+
+        captain::Hd2dCubeLutSynthParams synth_params =
+            captain::make_preset_cube_lut_synth_params(synth_preset, synth_size);
+        if (synth_has_title) { synth_params.title = synth_title; }
+        if (synth_has_lift) { synth_params.lift = synth_lift; }
+        if (synth_has_gamma) { synth_params.gamma = synth_gamma; }
+        if (synth_has_gain) { synth_params.gain = synth_gain; }
+        if (synth_has_contrast) { synth_params.contrast = synth_contrast; }
+        if (synth_has_saturation) { synth_params.saturation = synth_saturation; }
+        if (synth_has_warmth) { synth_params.warmth = synth_warmth; }
+        if (synth_has_rolloff) { synth_params.highlight_rolloff = synth_rolloff; }
+        captain::clamp_hd2d_cube_lut_synth_params(synth_params);
+
+        std::string err;
+        if ((!export_cube_path.empty() || print_synth_lut_json) &&
+            render_bmp_path.empty() &&
+            !pick_focus &&
+            !synth_apply_requested) {
+            captain::Hd2dCubeLut3D lut{};
+            if (!lut_override_path.empty() && !synth_requested) {
+                if (!captain::load_hd2d_cube_lut_file(lut_override_path, lut, &err)) {
+                    std::cerr << "Error loading LUT: " << err << '\n';
+                    return 1;
+                }
+            } else {
+                if (!captain::synthesize_hd2d_cube_lut_into(synth_params, lut, &err)) {
+                    std::cerr << "Error synthesizing LUT: " << err << '\n';
+                    return 1;
+                }
+            }
+            if (!export_cube_path.empty()) {
+                if (!captain::save_hd2d_cube_lut_file(export_cube_path, lut, &err, repo_root_override)) {
+                    std::cerr << "Error exporting .cube LUT: " << err << '\n';
+                    return 1;
+                }
+            }
+            std::cout
+                << "{\"ok\":true,\"size\":" << lut.size
+                << ",\"entries_count\":" << lut.entries.size()
+                << ",\"lut_digest\":\"" << hex_u64(fnv1a_lut_digest(lut)) << "\""
+                << ",\"synth\":" << captain::serialize_hd2d_cube_lut_synth_params_json(synth_params);
+            if (!export_cube_path.empty()) {
+                std::cout << ",\"exported_cube\":" << json_escape_str(export_cube_path);
+            }
+            std::cout << "}\n";
+            return 0;
+        }
 
         auto renderer = std::make_unique<captain::Hd2dToyboxRenderer>();
-        std::string err;
         if (!renderer->set_backend(backend, &err)) {
             std::cerr << "Backend initialization failed: " << err << '\n';
             return 1;
@@ -242,14 +486,21 @@ int main(int argc, char** argv) {
         renderer->set_compare_mode(compare_mode);
         renderer->set_split_ratio(split_ratio);
 
-        const std::string& lut_path_a = !lut_override_path.empty() ? lut_override_path : look_a.lut_cube_path;
-        if (!lut_path_a.empty()) {
-            captain::Hd2dCubeLut3D lut;
-            if (!captain::load_hd2d_cube_lut_file(lut_path_a, lut, &err)) {
-                std::cerr << "Error loading LUT: " << err << '\n';
+        if (synth_requested) {
+            if (!renderer->set_synthesized_lut_a(synth_params, &err)) {
+                std::cerr << "Error synthesizing LUT: " << err << '\n';
                 return 1;
             }
-            renderer->set_lut_a(&lut);
+        } else {
+            const std::string& lut_path_a = !lut_override_path.empty() ? lut_override_path : look_a.lut_cube_path;
+            if (!lut_path_a.empty()) {
+                captain::Hd2dCubeLut3D lut;
+                if (!captain::load_hd2d_cube_lut_file(lut_path_a, lut, &err)) {
+                    std::cerr << "Error loading LUT: " << err << '\n';
+                    return 1;
+                }
+                renderer->set_lut_a(&lut);
+            }
         }
         if (!look_b.lut_cube_path.empty()) {
             captain::Hd2dCubeLut3D lut_b;
@@ -258,6 +509,12 @@ int main(int argc, char** argv) {
                 return 1;
             }
             renderer->set_lut_b(&lut_b);
+        }
+        if (!export_cube_path.empty()) {
+            if (!renderer->export_active_lut_cube(0u, export_cube_path, &err, repo_root_override)) {
+                std::cerr << "Error exporting .cube LUT: " << err << '\n';
+                return 1;
+            }
         }
 
         std::string active_glsl_path = custom_glsl_override_path;
@@ -335,13 +592,22 @@ int main(int argc, char** argv) {
             << ",\"height\":" << st.height
             << ",\"active_particles\":" << st.active_particles
             << ",\"lut_applied\":" << (st.lut_applied ? "true" : "false")
+            << ",\"lut_size\":" << st.lut_size
+            << ",\"lut_synthesized\":" << (st.lut_synthesized ? "true" : "false")
             << ",\"shadows_drawn\":" << (st.shadows_drawn ? "true" : "false")
             << ",\"dof_applied\":" << (st.dof_applied ? "true" : "false")
             << ",\"custom_sprite_active\":" << (st.custom_sprite_active ? "true" : "false")
             << ",\"custom_shader_active\":" << (st.custom_shader_active ? "true" : "false")
             << ",\"requested_backend\":\"" << captain::to_string(renderer->requested_backend()) << "\""
             << ",\"active_backend\":\"" << captain::to_string(st.active_backend) << "\""
-            << ",\"frame_hash\":" << st.frame_hash_fnv1a << "}\n";
+            << ",\"frame_hash\":" << st.frame_hash_fnv1a;
+        if (st.lut_synthesized) {
+            std::cout << ",\"synth_preset\":\"" << captain::to_string(synth_params.preset) << "\"";
+        }
+        if (!export_cube_path.empty()) {
+            std::cout << ",\"exported_cube\":" << json_escape_str(export_cube_path);
+        }
+        std::cout << "}\n";
         return 0;
     } catch (const std::exception& exc) {
         std::cerr << "Fatal error: " << exc.what() << '\n';
