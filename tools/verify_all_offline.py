@@ -605,6 +605,32 @@ def run_pc_foundation_gate(
     return f"{first_line} | {host_flag} digest={payload.get('digest')}"
 
 
+def run_hd2d_lookdev_toybox_gate(
+    repo_root: pathlib.Path,
+    build_dir: pathlib.Path,
+    *,
+    editor_python: pathlib.Path | None = None,
+) -> str:
+    lut_exe = build_dir / ("hd2d-cube-lut-tests.exe" if os.name == "nt" else "hd2d-cube-lut-tests")
+    toy_test_exe = build_dir / ("hd2d-toybox-session-tests.exe" if os.name == "nt" else "hd2d-toybox-session-tests")
+    toy_cli_exe = build_dir / ("captain-hd2d-toybox.exe" if os.name == "nt" else "captain-hd2d-toybox")
+    for req_exe in (lut_exe, toy_test_exe, toy_cli_exe):
+        if not req_exe.is_file():
+            raise RuntimeError(f"Missing HD-2D Toybox binary: {req_exe}")
+    run_step([str(lut_exe)], cwd=repo_root, timeout=30)
+    run_step([str(toy_test_exe)], cwd=repo_root, timeout=30)
+    sc_proc = run_step([str(toy_cli_exe), "--self-check"], cwd=repo_root, timeout=30)
+    sc_doc = json.loads(sc_proc.stdout.strip() or "{}")
+    if not sc_doc.get("all_checks_passed"):
+        raise RuntimeError(f"captain-hd2d-toybox --self-check failed: {sc_doc}")
+    py_exe = _resolve_editor_python(repo_root, editor_python) or pathlib.Path(sys.executable)
+    env_py = dict(os.environ)
+    env_py["QT_QPA_PLATFORM"] = "offscreen"
+    env_py["CAPTAIN_BUILD_DIR"] = str(build_dir)
+    run_step([str(py_exe), repo_root / "tools" / "test_hd2d_lookdev_toybox.py"], cwd=repo_root, env=env_py, timeout=60)
+    return f"lut+toybox C++ tests PASS | self-check digest={sc_doc.get('digest')}"
+
+
 def run_sp_wishlist_self_checks_gate(repo_root: pathlib.Path, build_dir: pathlib.Path) -> str:
     proc = run_step(
         [
@@ -1236,6 +1262,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             build_dir,
             "classic-sprite-animation-timeline-tests",
             "--anim-timeline-self-check",
+        ),
+    )
+
+    # 72. Phase 0 HD-2D Look-Dev Toybox & DaVinci Resolve .cube LUT
+    record(
+        "72. HD-2D Look-Dev Toybox & .cube LUT",
+        lambda: run_hd2d_lookdev_toybox_gate(
+            repo_root,
+            build_dir,
+            editor_python=args.editor_python,
         ),
     )
 

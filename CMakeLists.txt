@@ -131,7 +131,9 @@ target_sources(captain_core PRIVATE
     engine/src/classic_match_weather_cycle.cpp
     engine/src/classic_pc_first_run_config.cpp
     engine/src/classic_match_audio_director.cpp
-    engine/src/classic_sprite_animation_timeline.cpp)
+    engine/src/classic_sprite_animation_timeline.cpp
+    engine/src/hd2d_cube_lut.cpp
+    engine/src/hd2d_toybox_session.cpp)
 if(MSVC)
     set_property(SOURCE
         engine/src/memory_arena.cpp
@@ -160,6 +162,8 @@ if(MSVC)
         engine/src/classic_pc_first_run_config.cpp
         engine/src/classic_match_audio_director.cpp
         engine/src/classic_sprite_animation_timeline.cpp
+        engine/src/hd2d_cube_lut.cpp
+        engine/src/hd2d_toybox_session.cpp
         APPEND PROPERTY COMPILE_OPTIONS /W4 /WX /permissive- /utf-8)
 endif()
 if(WIN32)
@@ -217,6 +221,15 @@ if(MSVC)
     target_link_options(captain-online-relay PRIVATE /STACK:8388608)
 elseif(MINGW)
     target_link_options(captain-online-relay PRIVATE "-Wl,--stack,8388608")
+endif()
+
+add_executable(captain-hd2d-toybox engine/src/hd2d_toybox_main.cpp)
+target_link_libraries(captain-hd2d-toybox PRIVATE captain_core)
+if(MSVC)
+    target_compile_options(captain-hd2d-toybox PRIVATE /W4 /WX /permissive- /utf-8)
+    target_link_options(captain-hd2d-toybox PRIVATE /STACK:8388608)
+elseif(MINGW)
+    target_link_options(captain-hd2d-toybox PRIVATE "-Wl,--stack,8388608")
 endif()
 
 option(CAPTAIN_BUILD_SDL_SCENE "Build optional SDL2 development shot window" OFF)
@@ -414,7 +427,7 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME ${task010_integration} COMMAND ${task010_target}-tests)
     endforeach()
-    foreach(foundation_test IN ITEMS memory_arena presentation_ecs render_backend supervisory_bridge hot_reload_watcher sim_presentation_events boss_moment_bindings classic_host_foundation_runtime foundation_benchmark classic_chiptune_sequencer classic_chiptune_host_bridge classic_cinematic_choreography classic_choreo_host_bridge classic_campaign_story_catalog classic_story_flow_bridge classic_online_protocol classic_online_transport classic_online_match_bridge classic_host_audio_chiptune classic_host_online classic_sp_campaign_flow classic_agy_tutorial classic_sp_menu_polish classic_agy_achievements classic_match_weather_cycle classic_pc_first_run_config classic_match_audio_director classic_sprite_animation_timeline)
+    foreach(foundation_test IN ITEMS memory_arena presentation_ecs render_backend supervisory_bridge hot_reload_watcher sim_presentation_events boss_moment_bindings classic_host_foundation_runtime foundation_benchmark classic_chiptune_sequencer classic_chiptune_host_bridge classic_cinematic_choreography classic_choreo_host_bridge classic_campaign_story_catalog classic_story_flow_bridge classic_online_protocol classic_online_transport classic_online_match_bridge classic_host_audio_chiptune classic_host_online classic_sp_campaign_flow classic_agy_tutorial classic_sp_menu_polish classic_agy_achievements classic_match_weather_cycle classic_pc_first_run_config classic_match_audio_director classic_sprite_animation_timeline hd2d_cube_lut hd2d_toybox_session)
         string(REPLACE "_" "-" foundation_target ${foundation_test})
         add_executable(${foundation_target}-tests engine/tests/${foundation_test}_tests.cpp)
         target_include_directories(${foundation_target}-tests PRIVATE engine/src)

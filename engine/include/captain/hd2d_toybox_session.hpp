@@ -1,0 +1,234 @@
+#pragma once
+
+#include "captain/hd2d_cube_lut.hpp"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace captain {
+
+inline constexpr std::string_view kHd2dToyboxLookSchema = "captain.hd2d.toybox_look.v1";
+inline constexpr std::uint32_t kHd2dToyboxLookFormatVersion = 1u;
+inline constexpr std::size_t kHd2dToyboxMaxJsonBytes = 65536u;
+inline constexpr std::size_t kHd2dToyboxMaxParticles = 160u;
+inline constexpr std::size_t kHd2dToyboxCustomSpriteSlots = 3u;
+
+enum class Hd2dToyboxWeatherMood : std::uint8_t {
+    clear_day = 0u,
+    golden_sunset = 1u,
+    night_floodlight = 2u,
+    rain_derby = 3u
+};
+
+enum class Hd2dToyboxTextureTier : std::uint8_t {
+    classic_1x = 0u,
+    detailed_2x = 1u,
+    hybrid = 2u
+};
+
+enum class Hd2dToyboxCompareMode : std::uint8_t {
+    slot_a = 0u,
+    slot_b = 1u,
+    classic_original = 2u,
+    split_wipe = 3u
+};
+
+enum class Hd2dToyboxBurstKind : std::uint8_t {
+    turf_dust = 0u,
+    kick_spark = 1u,
+    rain_splash = 2u
+};
+
+std::string_view to_string(Hd2dToyboxWeatherMood mood) noexcept;
+std::string_view to_string(Hd2dToyboxTextureTier tier) noexcept;
+std::string_view to_string(Hd2dToyboxCompareMode mode) noexcept;
+std::string_view to_string(Hd2dToyboxBurstKind kind) noexcept;
+
+bool parse_hd2d_toybox_weather_mood(std::string_view name, Hd2dToyboxWeatherMood& out) noexcept;
+bool parse_hd2d_toybox_texture_tier(std::string_view name, Hd2dToyboxTextureTier& out) noexcept;
+bool parse_hd2d_toybox_compare_mode(std::string_view name, Hd2dToyboxCompareMode& out) noexcept;
+bool parse_hd2d_toybox_burst_kind(std::string_view name, Hd2dToyboxBurstKind& out) noexcept;
+
+// External JSON look-development preset for the Phase 0 Toybox workbench.
+struct Hd2dToyboxLookSpec {
+    std::uint32_t format_version = kHd2dToyboxLookFormatVersion;
+    std::string look_name{"sandbox_look"};
+
+    // Camera
+    float tilt_deg = 24.0f;
+    float fov_deg = 42.0f;
+    float camera_height = 1.25f;
+    float zoom = 1.0f;
+
+    // Optical Depth of Field (DoF)
+    bool dof_enabled = true;
+    float focal_distance = 0.52f;
+    float aperture_blur = 0.42f;
+    float near_falloff = 0.22f;
+    float far_falloff = 0.24f;
+
+    // Grounded Directional Shadows
+    bool shadows_enabled = true;
+    float sun_azimuth_deg = 38.0f;
+    float sun_elevation_deg = 42.0f;
+    float shadow_softness = 0.35f;
+    float shadow_opacity = 0.58f;
+
+    // Lighting & Weather Mood
+    Hd2dToyboxWeatherMood weather_mood = Hd2dToyboxWeatherMood::clear_day;
+    float floodlight_intensity = 0.35f;
+    float rim_light_strength = 0.45f;
+    float ambient_r = 0.96f;
+    float ambient_g = 0.98f;
+    float ambient_b = 1.00f;
+    float bloom_threshold = 0.72f;
+    float bloom_intensity = 0.32f;
+
+    // Color Grade & DaVinci Resolve .cube LUT
+    float contrast = 1.05f;
+    float saturation = 1.08f;
+    float warmth = 0.02f;
+    std::string lut_cube_path{};
+    float lut_intensity = 0.85f;
+
+    // Sprites, Particles & Cut-In Preview
+    Hd2dToyboxTextureTier texture_tier = Hd2dToyboxTextureTier::classic_1x;
+    std::string sprite_folder_override{};
+    float turf_dust_rate = 0.55f;
+    float kick_spark_intensity = 0.65f;
+    float rain_density = 0.0f;
+    bool show_cutin_overlay = false;
+};
+
+Hd2dToyboxLookSpec make_default_hd2d_toybox_look();
+Hd2dToyboxLookSpec make_preset_hd2d_toybox_look(Hd2dToyboxWeatherMood mood);
+void clamp_hd2d_toybox_look(Hd2dToyboxLookSpec& spec) noexcept;
+
+// Strictly atomic JSON parser/serializer (on error, out_spec stays unchanged).
+bool parse_hd2d_toybox_look_json(
+    std::string_view json_utf8,
+    Hd2dToyboxLookSpec& out_spec,
+    std::string* error_out = nullptr);
+std::string serialize_hd2d_toybox_look_json(const Hd2dToyboxLookSpec& spec);
+
+struct Hd2dToyboxRenderStats {
+    std::uint32_t width = 0u;
+    std::uint32_t height = 0u;
+    std::uint32_t active_particles = 0u;
+    bool lut_applied = false;
+    bool shadows_drawn = false;
+    bool dof_applied = false;
+    bool custom_sprite_active = false;
+    std::uint64_t frame_hash_fnv1a = 0u;
+};
+
+// Lightweight 2.5D Look-Dev Sandbox Renderer (zero steady heap allocations).
+class Hd2dToyboxRenderer {
+public:
+    Hd2dToyboxRenderer() = default;
+
+    bool resize(std::uint32_t width, std::uint32_t height);
+    std::uint32_t width() const noexcept { return width_; }
+    std::uint32_t height() const noexcept { return height_; }
+
+    void set_look_a(const Hd2dToyboxLookSpec& spec);
+    void set_look_b(const Hd2dToyboxLookSpec& spec);
+    const Hd2dToyboxLookSpec& look_a() const noexcept { return look_a_; }
+    const Hd2dToyboxLookSpec& look_b() const noexcept { return look_b_; }
+
+    void set_compare_mode(Hd2dToyboxCompareMode mode) noexcept { compare_mode_ = mode; }
+    Hd2dToyboxCompareMode compare_mode() const noexcept { return compare_mode_; }
+    void set_split_ratio(float ratio) noexcept;
+    float split_ratio() const noexcept { return split_ratio_; }
+
+    // Set external LUT for slot A or B (empty/invalid clears LUT cleanly).
+    void set_lut_a(const Hd2dCubeLut3D* lut);
+    void set_lut_b(const Hd2dCubeLut3D* lut);
+
+    // Hot-reload custom pixel sprite sheet override (slot 0=striker, 1=defender, 2=ball).
+    // Empty rgba clears custom override back to built-in minimal test pixels.
+    bool set_custom_sprite_rgba(
+        std::size_t slot_index,
+        std::uint32_t w,
+        std::uint32_t h,
+        const std::uint8_t* rgba,
+        std::size_t rgba_size);
+    void clear_custom_sprites() noexcept;
+
+    // Zero-alloc particle simulation & rendering hot path.
+    void reset_particles() noexcept;
+    void trigger_particle_burst(Hd2dToyboxBurstKind kind, float intensity = 1.0f) noexcept;
+    void step_frame(std::uint32_t frame_index = 1u) noexcept;
+    bool render_sandbox_frame() noexcept;
+
+    const std::uint8_t* rgba_data() const noexcept {
+        return rgba_out_.empty() ? nullptr : rgba_out_.data();
+    }
+    std::size_t rgba_size_bytes() const noexcept { return rgba_out_.size(); }
+    Hd2dToyboxRenderStats last_stats() const noexcept { return last_stats_; }
+
+private:
+    struct Particle {
+        bool active = false;
+        Hd2dToyboxBurstKind kind = Hd2dToyboxBurstKind::turf_dust;
+        float x = 0.0f;
+        float y = 0.0f;
+        float z = 0.5f;
+        float vx = 0.0f;
+        float vy = 0.0f;
+        std::uint16_t life = 0u;
+        std::uint16_t max_life = 1u;
+    };
+
+    struct CustomSpriteBuffer {
+        std::uint32_t w = 0u;
+        std::uint32_t h = 0u;
+        std::vector<std::uint8_t> rgba{};
+    };
+
+    void render_view_into(
+        const Hd2dToyboxLookSpec& spec,
+        const Hd2dCubeLut3D* lut,
+        bool classic_flat,
+        std::vector<std::uint8_t>& target_rgba) noexcept;
+
+    std::uint32_t width_ = 0u;
+    std::uint32_t height_ = 0u;
+    std::uint32_t frame_counter_ = 0u;
+    std::uint32_t rng_state_ = 0x2468ACE1u;
+
+    Hd2dToyboxLookSpec look_a_ = make_default_hd2d_toybox_look();
+    Hd2dToyboxLookSpec look_b_ = make_preset_hd2d_toybox_look(Hd2dToyboxWeatherMood::golden_sunset);
+    Hd2dToyboxCompareMode compare_mode_ = Hd2dToyboxCompareMode::slot_a;
+    float split_ratio_ = 0.5f;
+
+    bool has_lut_a_ = false;
+    bool has_lut_b_ = false;
+    Hd2dCubeLut3D lut_a_{};
+    Hd2dCubeLut3D lut_b_{};
+
+    std::array<CustomSpriteBuffer, kHd2dToyboxCustomSpriteSlots> custom_sprites_{};
+    std::array<Particle, kHd2dToyboxMaxParticles> particles_{};
+
+    std::vector<std::uint8_t> rgba_out_{};
+    std::vector<std::uint8_t> rgba_left_tmp_{};
+    std::vector<float> depth_buf_{};
+    std::vector<std::uint8_t> blur_tmp_{};
+    Hd2dToyboxRenderStats last_stats_{};
+};
+
+// Writes RGBA8 top-down framebuffer as standard 24-bit uncompressed BMP outside Git.
+bool write_hd2d_toybox_bmp_file(
+    const std::string& path_utf8,
+    std::uint32_t width,
+    std::uint32_t height,
+    const std::uint8_t* rgba,
+    std::string* error_out = nullptr);
+
+std::string run_hd2d_toybox_self_check_json();
+
+} // namespace captain

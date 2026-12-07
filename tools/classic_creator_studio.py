@@ -26352,6 +26352,11 @@ def _qt_types():
                 "Batch-export DaVinci Resolve ASC CDL / CC / Look-Dev files outside the Git repo"
             )
             self.export_resolve_grade_pack_button.clicked.connect(self._on_export_resolve_grade_pack_clicked)
+            self.open_hd2d_toybox_button = QPushButton("Open HD-2D Look-Dev Toybox...")
+            self.open_hd2d_toybox_button.setToolTip(
+                "Open Phase 0 HD-2D Look-Dev Toybox (camera, DoF, shadows, .cube LUT, 1x/2x sprite hot-reload)"
+            )
+            self.open_hd2d_toybox_button.clicked.connect(self._on_open_hd2d_toybox_clicked)
             cam_grid.addWidget(QLabel("HD2D Tilt/FOV/H"), 3, 0)
             cam_grid.addWidget(self.hd2d_pitch_tilt_spin, 3, 1)
             cam_grid.addWidget(self.hd2d_fov_spin, 3, 2)
@@ -26406,6 +26411,7 @@ def _qt_types():
             cam_look_row.addWidget(self.save_hd2d_look_button)
             cam_look_row.addWidget(self.import_hd2d_look_button)
             cam_look_row.addWidget(self.export_resolve_grade_pack_button)
+            cam_look_row.addWidget(self.open_hd2d_toybox_button)
             cam_grid.addWidget(QLabel("Look Preset JSON"), 17, 0)
             cam_grid.addLayout(cam_look_row, 17, 1, 1, 3)
             ctrl_layout.addWidget(cam_box)
@@ -29390,6 +29396,16 @@ def _qt_types():
 
         def _on_export_resolve_grade_pack_clicked(self) -> None:
             self.export_resolve_hd2d_grade_pack()
+
+        def open_hd2d_lookdev_toybox(self, build_dir: str | Path | None = None):
+            toy_mod = _import_tool_sibling("hd2d_lookdev_toybox")
+            win = toy_mod.launch_toybox_ui(build_dir=Path(build_dir) if build_dir else None, parent_widget=self)
+            self._toybox_window = win
+            self.status_label.setText("Opened HD-2D Look-Dev Toybox (Phase 0 sandbox)")
+            return win
+
+        def _on_open_hd2d_toybox_clicked(self) -> None:
+            self.open_hd2d_lookdev_toybox()
 
         @staticmethod
         def _validate_hd2d_look_payload(raw_obj: Any) -> tuple[dict[str, Any] | None, str]:

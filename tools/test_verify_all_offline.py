@@ -268,6 +268,11 @@ class VerifyAllOfflineTests(unittest.TestCase):
                 self.assertEqual(status, "SKIPPED")
                 self.assertIn("Captain-Majid-analysis", detail)
 
+    def test_gate_72_toybox_wired(self) -> None:
+        src = (TOOLS_DIR / "verify_all_offline.py").read_text(encoding="utf-8")
+        self.assertIn("72. HD-2D Look-Dev Toybox & .cube LUT", src)
+        self.assertTrue(hasattr(vao, "run_hd2d_lookdev_toybox_gate"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
