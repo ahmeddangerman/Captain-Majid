@@ -16,6 +16,7 @@ Strictly additive look-development playground driving ``captain-hd2d-toybox``:
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import math
 import os
@@ -1097,6 +1098,308 @@ def export_resolve_look_bundle_outside_repo(
     }
 
 
+SEQUENCE_MANIFEST_SCHEMA = "captain.hd2d.toybox_sequence_manifest.v1"
+
+
+def export_toybox_sequence_outside_repo(
+    out_dir: Path,
+    look_a: dict[str, Any],
+    look_b: dict[str, Any] | None = None,
+    *,
+    toybox_exe: Path | None = None,
+    compare_mode: str = "slot_a",
+    split_ratio: float = 0.5,
+    start_frame: int = 1,
+    frame_count: int = 24,
+    width: int = 640,
+    height: int = 360,
+    fps: float = 24.0,
+    bursts_by_frame: dict[int, Sequence[str]] | None = None,
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, Any]:
+    """Render a deterministic BMP image sequence + DaVinci Resolve manifest strictly outside Git."""
+    target_dir = check_safe_sandbox_output_path(out_dir, repo_root=repo_root)
+    count = max(1, min(60, int(frame_count)))
+    f_start = max(1, int(start_frame))
+    sw = max(64, min(1920, int(width)))
+    sh = max(36, min(1080, int(height)))
+    fps_val = max(1.0, min(120.0, float(fps)))
+
+    merged_a = make_default_look()
+    merged_a.update(look_a)
+    merged_b = make_default_look()
+    merged_b.update(look_b if look_b is not None else merged_a)
+
+    manifest_path = check_safe_sandbox_output_path(target_dir / "sequence_manifest.json", repo_root=repo_root)
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    active_for_assets = merged_b if compare_mode == "slot_b" else merged_a
+    eff_lut = str(active_for_assets.get("lut_cube_path") or "")
+    eff_spr = str(active_for_assets.get("sprite_folder_override") or "")
+
+    written_frames: list[Path] = []
+    frame_entries: list[dict[str, Any]] = []
+    for idx in range(1, count + 1):
+        f_num = f_start + idx - 1
+        fname = f"seq_{idx:04d}.bmp"
+        fpath = check_safe_sandbox_output_path(target_dir / fname, repo_root=repo_root)
+        tmp_bmp = fpath.with_suffix(".bmp.tmp")
+        frame_bursts = tuple(bursts_by_frame.get(f_num, ())) if bursts_by_frame else ()
+        stats = render_toybox_bmp(
+            toybox_exe,
+            merged_a,
+            merged_b,
+            compare_mode=compare_mode,
+            split_ratio=split_ratio,
+            frame_num=f_num,
+            width=sw,
+            height=sh,
+            bursts=frame_bursts,
+            lut_override=eff_lut,
+            sprite_folder=eff_spr,
+            out_bmp=tmp_bmp,
+        )
+        os.replace(tmp_bmp, fpath)
+        written_frames.append(fpath)
+        frame_entries.append(
+            {
+                "index": idx,
+                "file": fname,
+                "frame_num": f_num,
+                "stats": stats,
+            }
+        )
+
+    manifest = {
+        "schema": SEQUENCE_MANIFEST_SCHEMA,
+        "format_version": 1,
+        "sequence_pattern": "seq_%04d.bmp",
+        "start_index": 1,
+        "end_index": count,
+        "frame_count": count,
+        "start_frame_num": f_start,
+        "fps": fps_val,
+        "width": sw,
+        "height": sh,
+        "compare_mode": compare_mode,
+        "split_ratio": round(float(split_ratio), 4),
+        "look_name": str(merged_a.get("look_name") or "sandbox_look"),
+        "weather_mood": str(merged_a.get("weather_mood") or "clear_day"),
+        "frames": frame_entries,
+        "resolve_import_note": (
+            f"Import seq_0001.bmp..seq_{count:04d}.bmp in DaVinci Resolve Media Storage "
+            "with Frame Display Mode set to Sequence."
+        ),
+    }
+    tmp_manifest = manifest_path.with_suffix(".json.tmp")
+    tmp_manifest.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp_manifest, manifest_path)
+
+    return {
+        "ok": True,
+        "output_dir": str(target_dir),
+        "manifest_path": str(manifest_path),
+        "frame_count": count,
+        "width": sw,
+        "height": sh,
+        "fps": fps_val,
+        "frames": [str(p) for p in written_frames],
+        "manifest": manifest,
+    }
+
+
+def _looks_equal(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    if a.keys() != b.keys():
+        return False
+    for k, va in a.items():
+        vb = b[k]
+        if isinstance(va, bool) or isinstance(vb, bool):
+            if type(va) is not type(vb) or va != vb:
+                return False
+        elif isinstance(va, (int, float)) and isinstance(vb, (int, float)):
+            if not math.isclose(float(va), float(vb), rel_tol=1e-9, abs_tol=1e-7):
+                return False
+        elif va != vb:
+            return False
+    return True
+
+
+class LookHistoryStack:
+    """Bounded pure-Python undo/redo history stack tracking (slot_name, look_dict) edits."""
+
+    def __init__(
+        self,
+        max_steps: int = 32,
+        *,
+        initial_looks: dict[str, dict[str, Any]] | None = None,
+    ) -> None:
+        self.max_steps = max(1, int(max_steps))
+        self._current: dict[str, dict[str, Any]] = {}
+        self._undo_stack: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+        self._redo_stack: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+        if initial_looks:
+            for slot_name, look_dict in initial_looks.items():
+                self.seed(slot_name, look_dict)
+
+    def seed(self, slot_name: str, look_dict: dict[str, Any]) -> None:
+        """Set baseline state for a slot without pushing an undo step."""
+        self._current[str(slot_name)] = copy.deepcopy(dict(look_dict))
+
+    def push(self, slot_name: str, look_dict: dict[str, Any]) -> bool:
+        """Record a look edit for ``slot_name``. Deduplicates no-op edits; returns True if pushed."""
+        slot = str(slot_name)
+        new_state = copy.deepcopy(dict(look_dict))
+        if slot not in self._current:
+            self._current[slot] = new_state
+            return False
+        prev_state = self._current[slot]
+        if _looks_equal(prev_state, new_state):
+            return False
+        self._undo_stack.append((slot, copy.deepcopy(prev_state), copy.deepcopy(new_state)))
+        if len(self._undo_stack) > self.max_steps:
+            overflow = len(self._undo_stack) - self.max_steps
+            del self._undo_stack[:overflow]
+        self._current[slot] = new_state
+        self._redo_stack.clear()
+        return True
+
+    def record(self, slot_name: str, look_dict: dict[str, Any]) -> bool:
+        """Alias for ``push``."""
+        return self.push(slot_name, look_dict)
+
+    @property
+    def can_undo(self) -> bool:
+        return bool(self._undo_stack)
+
+    @property
+    def can_redo(self) -> bool:
+        return bool(self._redo_stack)
+
+    @property
+    def undo_count(self) -> int:
+        return len(self._undo_stack)
+
+    @property
+    def redo_count(self) -> int:
+        return len(self._redo_stack)
+
+    def undo(self) -> tuple[str, dict[str, Any]] | None:
+        """Revert the latest edit and return ``(slot_name, restored_look_dict)``."""
+        if not self._undo_stack:
+            return None
+        slot, before_state, after_state = self._undo_stack.pop()
+        self._redo_stack.append((slot, before_state, after_state))
+        self._current[slot] = copy.deepcopy(before_state)
+        return slot, copy.deepcopy(before_state)
+
+    def redo(self) -> tuple[str, dict[str, Any]] | None:
+        """Re-apply the last undone edit and return ``(slot_name, restored_look_dict)``."""
+        if not self._redo_stack:
+            return None
+        slot, before_state, after_state = self._redo_stack.pop()
+        self._undo_stack.append((slot, before_state, after_state))
+        self._current[slot] = copy.deepcopy(after_state)
+        return slot, copy.deepcopy(after_state)
+
+    def current_look(self, slot_name: str) -> dict[str, Any] | None:
+        cur = self._current.get(str(slot_name))
+        return copy.deepcopy(cur) if cur is not None else None
+
+    def clear(self, *, keep_baselines: bool = True) -> None:
+        self._undo_stack.clear()
+        self._redo_stack.clear()
+        if not keep_baselines:
+            self._current.clear()
+
+
+def scan_external_look_library(
+    folder: Path,
+    *,
+    repo_root: Path = REPO_ROOT,
+    max_depth: int = 3,
+) -> list[dict[str, Any]]:
+    """Scan an external folder strictly outside Git for .cube, .cdl, and Toybox .json files."""
+    if folder is None or not str(folder).strip():
+        return []
+    resolved = Path(os.path.abspath(folder))
+    for root in {Path(os.path.abspath(repo_root)), Path(os.path.realpath(repo_root))}:
+        if _is_within(resolved, root) or _is_within(Path(os.path.realpath(resolved)), root):
+            raise ValueError(f"Refusing to scan Toybox library inside Git repo: {resolved}")
+    if validator.has_link_component(resolved):
+        raise ValueError(f"Toybox library folder traverses symlink/reparse point: {resolved}")
+    if not resolved.is_dir():
+        return []
+
+    entries: list[dict[str, Any]] = []
+
+    def _walk(cur_dir: Path, depth: int) -> None:
+        if depth > max_depth:
+            return
+        try:
+            children = sorted(cur_dir.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            return
+        for item in children:
+            if validator.is_link(item):
+                continue
+            if item.is_dir():
+                _walk(item, depth + 1)
+                continue
+            if not item.is_file():
+                continue
+            suf = item.suffix.lower()
+            if suf not in (".cube", ".cdl", ".json"):
+                continue
+            rel = item.relative_to(resolved).as_posix()
+            if suf == ".json":
+                try:
+                    raw = json.loads(item.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                if not isinstance(raw, dict) or raw.get("schema") != LOOK_SCHEMA:
+                    continue
+                look_name = str(raw.get("look_name") or item.stem).strip() or item.stem
+                entries.append(
+                    {
+                        "kind": "json",
+                        "name": look_name,
+                        "label": f"[JSON] {rel}",
+                        "path": str(item.resolve()),
+                        "rel_path": rel,
+                    }
+                )
+            elif suf == ".cube":
+                entries.append(
+                    {
+                        "kind": "cube",
+                        "name": item.stem,
+                        "label": f"[CUBE] {rel}",
+                        "path": str(item.resolve()),
+                        "rel_path": rel,
+                    }
+                )
+            elif suf == ".cdl":
+                cdl_id = item.stem
+                try:
+                    cdl_data = load_cdl_xml_file(item)
+                    cdl_id = str(cdl_data.get("id") or item.stem)
+                except Exception:
+                    pass
+                entries.append(
+                    {
+                        "kind": "cdl",
+                        "name": cdl_id,
+                        "label": f"[CDL] {rel}",
+                        "path": str(item.resolve()),
+                        "rel_path": rel,
+                    }
+                )
+
+    _walk(resolved, 0)
+    entries.sort(key=lambda e: (e["rel_path"].lower(), e["kind"]))
+    return entries
+
+
 def compute_bmp_scope_metrics(bmp_path: Path | str, bins: int = 64) -> dict[str, Any]:
     """Analyze an uncompressed 24/32-bit BMP into deterministic RGB/Luma scope metrics (zero PIL)."""
     n_bins = int(bins)
@@ -1379,8 +1682,19 @@ def push_look_to_live_host_rpc(look: dict[str, Any], *, port: int = 47820) -> di
 def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = None) -> Any:
     """Create and show the interactive PySide6 HD-2D Look-Dev Toybox window."""
     from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer  # type: ignore[import-not-found]
-    from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap  # type: ignore[import-not-found]
+    from PySide6.QtGui import (  # type: ignore[import-not-found]
+        QColor,
+        QFont,
+        QIcon,
+        QKeySequence,
+        QPainter,
+        QPen,
+        QPixmap,
+        QShortcut,
+    )
     from PySide6.QtWidgets import (  # type: ignore[import-not-found]
+        QAbstractSpinBox,
+        QApplication,
         QCheckBox,
         QComboBox,
         QDoubleSpinBox,
@@ -1389,10 +1703,12 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
         QGroupBox,
         QHBoxLayout,
         QLabel,
+        QLineEdit,
         QMainWindow,
         QPushButton,
         QScrollArea,
         QSlider,
+        QSpinBox,
         QVBoxLayout,
         QWidget,
     )
@@ -1403,6 +1719,54 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
         def __init__(self, parent: QWidget | None = None) -> None:
             super().__init__(parent)
             self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            if self.lineEdit() is not None:
+                self.lineEdit().installEventFilter(self)
+
+        def eventFilter(self, watched: Any, event: Any) -> bool:  # noqa: N802
+            if watched is self.lineEdit() and event.type() == QEvent.Type.ShortcutOverride:
+                mods = event.modifiers()
+                if not (mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)):
+                    if event.key() in (
+                        Qt.Key.Key_0,
+                        Qt.Key.Key_1,
+                        Qt.Key.Key_2,
+                        Qt.Key.Key_3,
+                        Qt.Key.Key_4,
+                        Qt.Key.Key_5,
+                        Qt.Key.Key_6,
+                        Qt.Key.Key_7,
+                        Qt.Key.Key_8,
+                        Qt.Key.Key_9,
+                        Qt.Key.Key_Period,
+                        Qt.Key.Key_Minus,
+                    ):
+                        event.accept()
+                        return True
+            return super().eventFilter(watched, event)
+
+        def wheelEvent(self, event: Any) -> None:  # noqa: N802
+            if not self.hasFocus():
+                event.ignore()
+                return
+            super().wheelEvent(event)
+
+    class _WheelSafeIntSpinBox(QSpinBox):
+        """QSpinBox that ignores accidental wheel events unless explicitly focused."""
+
+        def __init__(self, parent: QWidget | None = None) -> None:
+            super().__init__(parent)
+            self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            if self.lineEdit() is not None:
+                self.lineEdit().installEventFilter(self)
+
+        def eventFilter(self, watched: Any, event: Any) -> bool:  # noqa: N802
+            if watched is self.lineEdit() and event.type() == QEvent.Type.ShortcutOverride:
+                mods = event.modifiers()
+                if not (mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)):
+                    if Qt.Key.Key_0 <= event.key() <= Qt.Key.Key_9:
+                        event.accept()
+                        return True
+            return super().eventFilter(watched, event)
 
         def wheelEvent(self, event: Any) -> None:  # noqa: N802
             if not self.hasFocus():
@@ -1589,6 +1953,7 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             ):
                 self._dragging_camera = True
                 self._cam_drag_last = QPointF(float(event.position().x()), float(event.position().y()))
+                self._owner.begin_gesture_edit()
                 self.setCursor(Qt.CursorShape.ClosedHandCursor)
                 event.accept()
                 return
@@ -1628,6 +1993,7 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
                 Qt.MouseButton.LeftButton,
             ):
                 self._dragging_camera = False
+                self._owner.end_gesture_edit()
                 self.setCursor(
                     Qt.CursorShape.SplitHCursor
                     if self._owner.compare_mode == "split_wipe"
@@ -1668,7 +2034,9 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
         def mouseDoubleClickEvent(self, event: Any) -> None:  # noqa: N802
             if event.button() == Qt.MouseButton.LeftButton:
                 self._dragging_split = False
-                self._dragging_camera = False
+                if self._dragging_camera:
+                    self._dragging_camera = False
+                    self._owner.end_gesture_edit()
                 self._owner.reset_viewport()
                 event.accept()
                 return
@@ -1712,7 +2080,7 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
     class Hd2dLookDevToyboxWindow(QMainWindow):
         def __init__(self, bdir: Path | None = None, parent: QWidget | None = None) -> None:
             super().__init__(parent)
-            self.setWindowTitle("Captain Tsubasa II — HD-2D Look-Dev Toybox (Phase 0.7)")
+            self.setWindowTitle("Captain Tsubasa II — HD-2D Look-Dev Toybox (Phase 0.8)")
             self.resize(1360, 860)
             self.toybox_exe = find_toybox_binary(bdir)
             self.look_a = make_default_look()
@@ -1726,6 +2094,14 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             self.hot_reload_count = 0
             self.last_scope_metrics: dict[str, Any] | None = None
             self.snapshots: list[dict[str, Any] | None] = [None, None, None, None]
+            self.history = LookHistoryStack(
+                max_steps=32,
+                initial_looks={"slot_a": self.look_a, "slot_b": self.look_b},
+            )
+            self.external_library_dir: Path | None = None
+            self.external_library_entries: list[dict[str, Any]] = []
+            self._in_gesture_edit = False
+            self._updating_library = False
             self._tmp_dir = tempfile.TemporaryDirectory(prefix="captain_toybox_ui_")
             self._preview_bmp = Path(self._tmp_dir.name) / "preview.bmp"
             self._last_pixmap: QPixmap | None = None
@@ -1753,7 +2129,16 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
 
             self.copy_a_to_b_btn = QPushButton("Copy A -> B")
             self.copy_a_to_b_btn.clicked.connect(self.copy_a_to_b)
+            self.undo_btn = QPushButton("Undo")
+            self.undo_btn.setToolTip("Undo look edit (Ctrl+Z)")
+            self.undo_btn.setEnabled(False)
+            self.undo_btn.clicked.connect(self.undo_look)
+            self.redo_btn = QPushButton("Redo")
+            self.redo_btn.setToolTip("Redo look edit (Ctrl+Y)")
+            self.redo_btn.setEnabled(False)
+            self.redo_btn.clicked.connect(self.redo_look)
             self.play_anim_chk = QCheckBox("Animate")
+            self.play_anim_chk.setToolTip("Play/Pause frame animation (Space)")
             self.play_anim_chk.toggled.connect(self._on_animate_toggled)
             self.scopes_chk = QCheckBox("Scopes")
             self.scopes_chk.setChecked(True)
@@ -1766,6 +2151,8 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             compare_bar.addWidget(QLabel("Zoom:"))
             compare_bar.addWidget(self.zoom_combo)
             compare_bar.addWidget(self.copy_a_to_b_btn)
+            compare_bar.addWidget(self.undo_btn)
+            compare_bar.addWidget(self.redo_btn)
             compare_bar.addWidget(self.play_anim_chk)
             compare_bar.addWidget(self.scopes_chk)
             left_col.addLayout(compare_bar)
@@ -1822,7 +2209,7 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
 
             self.status_label = QLabel(
                 f"Backend: {self.toybox_exe.name if self.toybox_exe else 'Python fallback'} | "
-                "L-Drag: Wipe | R/Alt-Drag: Tilt/Height | Wheel: DoF | DblClick: Reset"
+                "Space: Play | 1-4: View | Ctrl+Z/Y: Undo/Redo | R/Alt-Drag: Tilt | Wheel: DoF"
             )
             left_col.addWidget(self.status_label)
             root_layout.addLayout(left_col, 3)
@@ -1903,6 +2290,25 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             lit_form.addRow(lut_row)
             deck_layout.addWidget(lit_grp)
 
+            lib_grp = QGroupBox("External LUT / Preset Library (Outside Git)")
+            lib_vbox = QVBoxLayout(lib_grp)
+            lib_btn_row = QHBoxLayout()
+            self.library_folder_btn = QPushButton("Library Folder...")
+            self.library_folder_btn.clicked.connect(self._on_browse_library)
+            self.library_reload_btn = QPushButton("Reload")
+            self.library_reload_btn.clicked.connect(self.reload_external_library)
+            self.library_apply_btn = QPushButton("Apply")
+            self.library_apply_btn.clicked.connect(self._on_apply_library_clicked)
+            lib_btn_row.addWidget(self.library_folder_btn)
+            lib_btn_row.addWidget(self.library_reload_btn)
+            lib_btn_row.addWidget(self.library_apply_btn)
+            lib_vbox.addLayout(lib_btn_row)
+            self.library_combo = QComboBox()
+            self.library_combo.addItem("(No external library folder selected)", None)
+            self.library_combo.currentIndexChanged.connect(self._on_library_combo_changed)
+            lib_vbox.addWidget(self.library_combo)
+            deck_layout.addWidget(lib_grp)
+
             sp_grp = QGroupBox("Sprites (1x/2x/Hybrid), Particles & Cut-In")
             sp_form = QFormLayout(sp_grp)
             self.tier_combo = QComboBox()
@@ -1962,10 +2368,51 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             phase07_row.addWidget(self.export_sheet_btn)
             phase07_row.addWidget(self.export_resolve_bundle_btn)
             deck_layout.addLayout(phase07_row)
+
+            phase08_row = QHBoxLayout()
+            phase08_row.addWidget(QLabel("Seq Frames:"))
+            self.seq_frames_spin = _WheelSafeIntSpinBox()
+            self.seq_frames_spin.setRange(1, 60)
+            self.seq_frames_spin.setValue(24)
+            self.seq_frames_spin.setMinimumWidth(78)
+            self.seq_frames_spin.setMaximumWidth(92)
+            self.export_sequence_btn = QPushButton("Export Sequence...")
+            self.export_sequence_btn.clicked.connect(self._on_export_sequence)
+            phase08_row.addWidget(self.seq_frames_spin)
+            phase08_row.addWidget(self.export_sequence_btn, 1)
+            deck_layout.addLayout(phase08_row)
             deck_layout.addStretch(1)
 
             scroll.setWidget(deck_widget)
             root_layout.addWidget(scroll, 2)
+
+            self.undo_shortcut = QShortcut(QKeySequence("Ctrl+Z"), self)
+            self.undo_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+            self.undo_shortcut.activated.connect(self.undo_look)
+
+            self.redo_shortcut = QShortcut(QKeySequence("Ctrl+Y"), self)
+            self.redo_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+            self.redo_shortcut.activated.connect(self.redo_look)
+
+            self.play_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Space), self)
+            self.play_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+            self.play_shortcut.activated.connect(self.toggle_animate)
+
+            self.slot_a_shortcut = QShortcut(QKeySequence("1"), self)
+            self.slot_a_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+            self.slot_a_shortcut.activated.connect(lambda: self.set_compare_mode("slot_a"))
+
+            self.slot_b_shortcut = QShortcut(QKeySequence("2"), self)
+            self.slot_b_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+            self.slot_b_shortcut.activated.connect(lambda: self.set_compare_mode("slot_b"))
+
+            self.classic_shortcut = QShortcut(QKeySequence("3"), self)
+            self.classic_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+            self.classic_shortcut.activated.connect(lambda: self.set_compare_mode("classic_original"))
+
+            self.split_shortcut = QShortcut(QKeySequence("4"), self)
+            self.split_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+            self.split_shortcut.activated.connect(lambda: self.set_compare_mode("split_wipe"))
 
             self._anim_timer = QTimer(self)
             self._anim_timer.setInterval(80)
@@ -1980,6 +2427,109 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
 
         def _active_look(self) -> dict[str, Any]:
             return self.look_b if self.compare_mode == "slot_b" else self.look_a
+
+        def _active_slot_name(self) -> str:
+            return "slot_b" if self.compare_mode == "slot_b" else "slot_a"
+
+        def _update_undo_redo_buttons(self) -> None:
+            self.undo_btn.setEnabled(self.history.can_undo)
+            self.redo_btn.setEnabled(self.history.can_redo)
+
+        def _record_history(self, slot_name: str | None = None) -> bool:
+            slot = slot_name or self._active_slot_name()
+            target = self.look_b if slot == "slot_b" else self.look_a
+            pushed = self.history.push(slot, target)
+            self._update_undo_redo_buttons()
+            return pushed
+
+        def begin_gesture_edit(self) -> None:
+            self._in_gesture_edit = True
+
+        def end_gesture_edit(self) -> None:
+            if self._in_gesture_edit:
+                self._in_gesture_edit = False
+                self._record_history()
+
+        def undo_look(self) -> tuple[str, dict[str, Any]] | None:
+            res = self.history.undo()
+            if res is None:
+                self._update_undo_redo_buttons()
+                self.status_label.setText("Nothing to undo")
+                return None
+            slot, restored = res
+            if slot == "slot_b":
+                self.look_b = restored
+            else:
+                self.look_a = restored
+            self._sync_controls_from_look()
+            self._reset_watch_baseline()
+            self._update_undo_redo_buttons()
+            self.status_label.setText(f"Undo ({slot}) — {self.history.undo_count} left")
+            self.refresh_preview()
+            return slot, dict(restored)
+
+        def redo_look(self) -> tuple[str, dict[str, Any]] | None:
+            res = self.history.redo()
+            if res is None:
+                self._update_undo_redo_buttons()
+                self.status_label.setText("Nothing to redo")
+                return None
+            slot, restored = res
+            if slot == "slot_b":
+                self.look_b = restored
+            else:
+                self.look_a = restored
+            self._sync_controls_from_look()
+            self._reset_watch_baseline()
+            self._update_undo_redo_buttons()
+            self.status_label.setText(f"Redo ({slot}) — {self.history.redo_count} left")
+            self.refresh_preview()
+            return slot, dict(restored)
+
+        def set_compare_mode(self, mode: str) -> None:
+            if mode not in ("split_wipe", "slot_a", "slot_b", "classic_original"):
+                return
+            if self.compare_combo.currentText() != mode:
+                self.compare_combo.setCurrentText(mode)
+            else:
+                self._on_compare_changed(mode)
+
+        def toggle_animate(self) -> bool:
+            next_state = not self.play_anim_chk.isChecked()
+            self.play_anim_chk.setChecked(next_state)
+            self.status_label.setText("Animation playing" if next_state else "Animation paused")
+            return next_state
+
+        def keyPressEvent(self, event: Any) -> None:  # noqa: N802
+            key = event.key()
+            mods = event.modifiers()
+            if mods & Qt.KeyboardModifier.ControlModifier:
+                if key == Qt.Key.Key_Z:
+                    self.undo_look()
+                    event.accept()
+                    return
+                if key == Qt.Key.Key_Y:
+                    self.redo_look()
+                    event.accept()
+                    return
+            focused = QApplication.focusWidget()
+            in_text = isinstance(focused, (QAbstractSpinBox, QLineEdit))
+            if not in_text and not (mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)):
+                mode_map = {
+                    Qt.Key.Key_1: "slot_a",
+                    Qt.Key.Key_2: "slot_b",
+                    Qt.Key.Key_3: "classic_original",
+                    Qt.Key.Key_4: "split_wipe",
+                }
+                if key in mode_map:
+                    self.set_compare_mode(mode_map[key])
+                    event.accept()
+                    return
+                if key == Qt.Key.Key_Space:
+                    self.toggle_animate()
+                    event.accept()
+                    return
+            super().keyPressEvent(event)
 
         def _current_watch_signature(self) -> tuple[Any, ...]:
             active = self._active_look()
@@ -2020,6 +2570,7 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             if self._updating_controls:
                 return
             self._active_look()[key] = value
+            self._record_history()
             self.refresh_preview()
 
         def _sync_controls_from_look(self) -> None:
@@ -2042,10 +2593,12 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
                 return
             self._active_look().update(MOOD_STARTERS[mood])
             self._sync_controls_from_look()
+            self._record_history()
             self.refresh_preview()
 
         def copy_a_to_b(self) -> None:
             self.look_b = dict(self.look_a)
+            self._record_history("slot_b")
             self._reset_watch_baseline()
             self.status_label.setText("Copied Look A -> Look B")
             self.refresh_preview()
@@ -2107,6 +2660,8 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             cam_h = max(0.5, min(3.0, float(active.get("camera_height", 1.25)) + h_delta))
             active["camera_height"] = round(cam_h, 3)
             self._sync_controls_from_look()
+            if not self._in_gesture_edit:
+                self._record_history()
             self.status_label.setText(
                 f"Camera Tilt: {float(active['tilt_deg']):.1f} deg | Height: {float(active['camera_height']):.2f}"
             )
@@ -2117,6 +2672,7 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             focal = max(0.0, min(1.0, float(active.get("focal_distance", 0.52)) + float(delta)))
             active["focal_distance"] = round(focal, 4)
             self._sync_controls_from_look()
+            self._record_history()
             self.status_label.setText(f"DoF Focal Distance: {focal:.2f}")
             self.refresh_preview()
 
@@ -2171,10 +2727,13 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             if is_b:
                 self.look_b = recalled
                 dest_label = "Look B"
+                hist_slot = "slot_b"
             else:
                 self.look_a = recalled
                 dest_label = "Look A"
+                hist_slot = "slot_a"
             self._sync_controls_from_look()
+            self._record_history(hist_slot)
             self._reset_watch_baseline()
             self.status_label.setText(f"Recalled Snapshot {slot_index + 1} -> {dest_label}")
             self.refresh_preview()
@@ -2197,6 +2756,7 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
 
         def clear_lut(self) -> None:
             self._active_look()["lut_cube_path"] = ""
+            self._record_history()
             self._reset_watch_baseline()
             self.status_label.setText("Cleared Resolve .cube LUT")
             self.refresh_preview()
@@ -2207,6 +2767,7 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             )
             if chosen:
                 self._active_look()["lut_cube_path"] = chosen
+                self._record_history()
                 self._reset_watch_baseline()
                 self.status_label.setText(f"Loaded LUT: {Path(chosen).name}")
                 self.refresh_preview()
@@ -2215,6 +2776,7 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             chosen = QFileDialog.getExistingDirectory(self, "Choose Sprite PNG Folder (striker.png / defender.png / ball.png)")
             if chosen:
                 self._active_look()["sprite_folder_override"] = chosen
+                self._record_history()
                 self._reset_watch_baseline()
                 self.status_label.setText(f"Hot-reloaded sprites: {chosen}")
                 self.refresh_preview()
@@ -2246,6 +2808,7 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
                     else:
                         self.look_a = loaded
                     self._sync_controls_from_look()
+                    self._record_history()
                     self._reset_watch_baseline()
                     self.status_label.setText(f"Loaded look preset: {Path(chosen).name}")
                     self.refresh_preview()
@@ -2275,6 +2838,7 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             else:
                 self.look_a = updated
             self._sync_controls_from_look()
+            self._record_history()
             self._reset_watch_baseline()
             self.status_label.setText(f"Imported Resolve ASC-CDL: {cdl['id']}")
             self.refresh_preview()
@@ -2383,6 +2947,152 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
                     self.export_resolve_bundle(chosen_path)
                 except Exception as exc:
                     self.status_label.setText(f"Resolve bundle export rejected: {exc}")
+
+        def set_external_library_folder(self, folder: Path) -> list[dict[str, Any]]:
+            entries = scan_external_look_library(folder)
+            self.external_library_dir = Path(os.path.abspath(folder))
+            self.external_library_entries = entries
+            self._populate_library_combo()
+            self.status_label.setText(
+                f"Scanned library ({len(entries)} items): {self.external_library_dir.name}"
+            )
+            return entries
+
+        def reload_external_library(self) -> list[dict[str, Any]]:
+            if self.external_library_dir is None:
+                self.status_label.setText("Choose an external library folder first")
+                return []
+            return self.set_external_library_folder(self.external_library_dir)
+
+        def _populate_library_combo(self) -> None:
+            self._updating_library = True
+            self.library_combo.blockSignals(True)
+            try:
+                self.library_combo.clear()
+                if not self.external_library_entries:
+                    msg = "(No .cube / .cdl / Toybox .json files found)" if self.external_library_dir else "(No external library folder selected)"
+                    self.library_combo.addItem(msg, None)
+                    return
+                self.library_combo.addItem(
+                    f"(Select from {len(self.external_library_entries)} external grades/presets...)",
+                    None,
+                )
+                for entry in self.external_library_entries:
+                    self.library_combo.addItem(entry["label"], entry)
+            finally:
+                self.library_combo.blockSignals(False)
+                self._updating_library = False
+
+        def apply_external_library_entry(self, entry: dict[str, Any]) -> bool:
+            kind = str(entry.get("kind") or "")
+            fpath = Path(str(entry.get("path") or ""))
+            if not fpath.is_file():
+                self.status_label.setText(f"Library item missing: {fpath.name}")
+                return False
+            if kind == "cube":
+                self._active_look()["lut_cube_path"] = str(fpath)
+                self._record_history()
+                self._reset_watch_baseline()
+                self.status_label.setText(f"Applied library .cube LUT: {fpath.name}")
+                self.refresh_preview()
+                return True
+            if kind == "cdl":
+                xml_text = fpath.read_text(encoding="utf-8")
+                self.import_cdl_text(xml_text)
+                return True
+            if kind == "json":
+                loaded = load_look_json(fpath)
+                if self.compare_mode == "slot_b":
+                    self.look_b = loaded
+                else:
+                    self.look_a = loaded
+                self._sync_controls_from_look()
+                self._record_history()
+                self._reset_watch_baseline()
+                self.status_label.setText(f"Applied library Look JSON: {fpath.name}")
+                self.refresh_preview()
+                return True
+            return False
+
+        def _on_library_combo_changed(self, index: int) -> None:
+            if self._updating_library or index < 0:
+                return
+            entry = self.library_combo.itemData(index)
+            if isinstance(entry, dict):
+                try:
+                    self.apply_external_library_entry(entry)
+                except Exception as exc:
+                    self.status_label.setText(f"Library apply failed: {exc}")
+
+        def _on_apply_library_clicked(self) -> None:
+            entry = self.library_combo.currentData()
+            if not isinstance(entry, dict):
+                self.status_label.setText("Select a .cube, .cdl, or .json item from the library dropdown")
+                return
+            try:
+                self.apply_external_library_entry(entry)
+            except Exception as exc:
+                self.status_label.setText(f"Library apply failed: {exc}")
+
+        def _on_browse_library(self) -> None:
+            start_dir = str(self.external_library_dir or DEFAULT_SANDBOX_PACK_DIR)
+            chosen = QFileDialog.getExistingDirectory(
+                self,
+                "Choose External LUT / Preset Library Folder (OUTSIDE Git repo)",
+                start_dir,
+            )
+            if chosen:
+                try:
+                    self.set_external_library_folder(Path(chosen))
+                except Exception as exc:
+                    self.status_label.setText(f"Library folder rejected: {exc}")
+
+        def export_sequence(
+            self,
+            out_dir: Path,
+            *,
+            frame_count: int | None = None,
+            width: int = 640,
+            height: int = 360,
+            start_frame: int | None = None,
+            fps: float = 24.0,
+        ) -> dict[str, Any]:
+            count = int(self.seq_frames_spin.value()) if frame_count is None else int(frame_count)
+            f_start = self.frame_num if start_frame is None else int(start_frame)
+            res = export_toybox_sequence_outside_repo(
+                out_dir,
+                self.look_a,
+                self.look_b,
+                toybox_exe=self.toybox_exe,
+                compare_mode=self.compare_mode,
+                split_ratio=self.split_ratio,
+                start_frame=f_start,
+                frame_count=count,
+                width=width,
+                height=height,
+                fps=fps,
+            )
+            self.status_label.setText(
+                f"Exported {res['frame_count']}-frame Resolve sequence -> {res['output_dir']}"
+            )
+            return res
+
+        def _on_export_sequence(self) -> None:
+            DEFAULT_SANDBOX_PACK_DIR.mkdir(parents=True, exist_ok=True)
+            chosen = QFileDialog.getExistingDirectory(
+                self,
+                "Choose Image Sequence Output Folder (OUTSIDE Git repo)",
+                str(DEFAULT_SANDBOX_PACK_DIR),
+            )
+            if chosen:
+                try:
+                    chosen_path = Path(chosen)
+                    if chosen_path.resolve() == DEFAULT_SANDBOX_PACK_DIR.resolve():
+                        slug = re.sub(r"[^A-Za-z0-9_-]+", "_", str(self._active_look().get("look_name") or "my_look")).strip("_") or "my_look"
+                        chosen_path = chosen_path / f"{slug}_sequence"
+                    self.export_sequence(chosen_path)
+                except Exception as exc:
+                    self.status_label.setText(f"Sequence export rejected: {exc}")
 
         def push_to_live_host(self, *, port: int = 47820) -> dict[str, Any]:
             res = push_look_to_live_host_rpc(self._active_look(), port=port)

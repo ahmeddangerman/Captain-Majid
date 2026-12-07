@@ -917,6 +917,269 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
             win.close()
             app.processEvents()
 
+    def test_toybox_sequence_export_deterministic_and_outside_git_guard(self) -> None:
+        look = toybox.make_default_look()
+        look.update(toybox.MOOD_STARTERS["night_floodlight"])
+        look["look_name"] = "seq_night_check"
+
+        illegal_dir = REPO_ROOT / "build" / "illegal_seq_dir"
+        with self.assertRaisesRegex(ValueError, "inside Git repo"):
+            toybox.export_toybox_sequence_outside_repo(illegal_dir, look, frame_count=4, repo_root=REPO_ROOT)
+
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_seq_") as tmp:
+            troot = Path(tmp)
+            # Verify frame_count clamps cleanly (0 -> 1, 999 -> 60 without rendering 999)
+            clamped_min = toybox.export_toybox_sequence_outside_repo(
+                troot / "clamp_min",
+                look,
+                toybox_exe=None,
+                frame_count=0,
+                width=160,
+                height=90,
+                repo_root=REPO_ROOT,
+            )
+            self.assertEqual(clamped_min["frame_count"], 1)
+            self.assertTrue((troot / "clamp_min" / "seq_0001.bmp").is_file())
+
+            exe = toybox.find_toybox_binary()
+            seq_a = toybox.export_toybox_sequence_outside_repo(
+                troot / "seq_a",
+                look,
+                toybox_exe=exe,
+                frame_count=4,
+                start_frame=10,
+                width=240,
+                height=135,
+                fps=24.0,
+                repo_root=REPO_ROOT,
+            )
+            seq_b = toybox.export_toybox_sequence_outside_repo(
+                troot / "seq_b",
+                look,
+                toybox_exe=exe,
+                frame_count=4,
+                start_frame=10,
+                width=240,
+                height=135,
+                fps=24.0,
+                repo_root=REPO_ROOT,
+            )
+            self.assertTrue(seq_a["ok"])
+            self.assertEqual(seq_a["frame_count"], 4)
+            manifest_p = Path(seq_a["manifest_path"])
+            self.assertTrue(manifest_p.is_file())
+            manifest = json.loads(manifest_p.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["schema"], toybox.SEQUENCE_MANIFEST_SCHEMA)
+            self.assertEqual(manifest["sequence_pattern"], "seq_%04d.bmp")
+            self.assertEqual(manifest["frame_count"], 4)
+            self.assertEqual(manifest["start_frame_num"], 10)
+            self.assertEqual(len(manifest["frames"]), 4)
+
+            for idx in range(1, 5):
+                fa = troot / "seq_a" / f"seq_{idx:04d}.bmp"
+                fb = troot / "seq_b" / f"seq_{idx:04d}.bmp"
+                self.assertTrue(fa.is_file())
+                self.assertEqual(fa.read_bytes()[:2], b"BM")
+                self.assertEqual(fa.read_bytes(), fb.read_bytes(), f"Non-deterministic sequence frame {idx}")
+
+    def test_look_history_stack_undo_redo_dedup_and_cap(self) -> None:
+        look_a0 = toybox.make_default_look()
+        look_b0 = toybox.make_default_look()
+        look_b0.update(toybox.MOOD_STARTERS["golden_sunset"])
+        hist = toybox.LookHistoryStack(max_steps=32, initial_looks={"slot_a": look_a0, "slot_b": look_b0})
+
+        self.assertFalse(hist.can_undo)
+        self.assertFalse(hist.can_redo)
+        # No-op duplicate push is ignored
+        self.assertFalse(hist.push("slot_a", dict(look_a0)))
+        self.assertEqual(hist.undo_count, 0)
+
+        # Cross-slot edits
+        look_a1 = dict(look_a0)
+        look_a1["contrast"] = 1.35
+        self.assertTrue(hist.push("slot_a", look_a1))
+        self.assertFalse(hist.push("slot_a", dict(look_a1)))  # deduplicated
+
+        look_b1 = dict(look_b0)
+        look_b1["saturation"] = 0.65
+        self.assertTrue(hist.push("slot_b", look_b1))
+
+        look_a2 = dict(look_a1)
+        look_a2["focal_distance"] = 0.80
+        self.assertTrue(hist.push("slot_a", look_a2))
+        self.assertEqual(hist.undo_count, 3)
+
+        u1 = hist.undo()
+        self.assertIsNotNone(u1)
+        self.assertEqual(u1[0], "slot_a")
+        self.assertAlmostEqual(u1[1]["focal_distance"], look_a0["focal_distance"], places=4)
+        self.assertAlmostEqual(u1[1]["contrast"], 1.35, places=4)
+
+        u2 = hist.undo()
+        self.assertEqual(u2[0], "slot_b")
+        self.assertAlmostEqual(u2[1]["saturation"], look_b0["saturation"], places=4)
+
+        r1 = hist.redo()
+        self.assertEqual(r1[0], "slot_b")
+        self.assertAlmostEqual(r1[1]["saturation"], 0.65, places=4)
+
+        # New edit after undo clears redo stack
+        look_a3 = dict(look_a1)
+        look_a3["warmth"] = -0.25
+        self.assertTrue(hist.push("slot_a", look_a3))
+        self.assertFalse(hist.can_redo)
+
+        # Cap at 32 steps
+        for step in range(40):
+            edited = dict(look_a3)
+            edited["tilt_deg"] = 10.0 + float(step) * 0.5
+            self.assertTrue(hist.push("slot_a", edited))
+        self.assertEqual(hist.undo_count, 32)
+
+    def test_scan_external_look_library_filters_and_outside_git_guard(self) -> None:
+        with self.assertRaisesRegex(ValueError, "inside Git repo"):
+            toybox.scan_external_look_library(REPO_ROOT / "tools", repo_root=REPO_ROOT)
+
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_lib_") as tmp:
+            troot = Path(tmp)
+            self.assertEqual(toybox.scan_external_look_library(troot / "missing_dir", repo_root=REPO_ROOT), [])
+
+            sub = troot / "resolve_pack"
+            sub.mkdir()
+            look = toybox.make_default_look()
+            look.update(toybox.MOOD_STARTERS["rain_derby"])
+            look["look_name"] = "rain_grade"
+            toybox.save_look_json_outside_repo(troot / "rain_look.json", look, repo_root=REPO_ROOT)
+            toybox.save_cube_lut_outside_repo(sub / "warm.cube", look, size=4, repo_root=REPO_ROOT)
+            toybox.save_cdl_outside_repo(sub / "derby.cdl", look, repo_root=REPO_ROOT)
+            # Non-Toybox JSON & non-grade files must be ignored cleanly.
+            (troot / "sequence_manifest.json").write_text('{"schema": "other.v1"}\n', encoding="utf-8")
+            (troot / "notes.txt").write_text("ignore me\n", encoding="utf-8")
+
+            entries = toybox.scan_external_look_library(troot, repo_root=REPO_ROOT)
+            self.assertEqual(len(entries), 3)
+            kinds_by_rel = {e["rel_path"]: e["kind"] for e in entries}
+            self.assertEqual(
+                kinds_by_rel,
+                {
+                    "rain_look.json": "json",
+                    "resolve_pack/derby.cdl": "cdl",
+                    "resolve_pack/warm.cube": "cube",
+                },
+            )
+
+    def test_pyside6_phase08_undo_library_shortcuts_and_sequence_ui(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PySide6.QtCore import Qt  # type: ignore[import-not-found]
+            from PySide6.QtTest import QTest  # type: ignore[import-not-found]
+            from PySide6.QtWidgets import QApplication  # type: ignore[import-not-found]
+        except Exception:
+            self.skipTest("PySide6 not installed in active interpreter")
+
+        app = QApplication.instance() or QApplication([])
+        win = toybox.launch_toybox_ui()
+        try:
+            self.assertEqual(win.export_sequence_btn.text(), "Export Sequence...")
+            self.assertFalse(win.undo_btn.isEnabled())
+            self.assertFalse(win.redo_btn.isEnabled())
+
+            # 1. Undo / Redo via buttons & Ctrl+Z / Ctrl+Y shortcuts
+            base_contrast = float(win.look_a["contrast"])
+            win._spin_controls["contrast"].setValue(1.45)
+            self.assertTrue(win.undo_btn.isEnabled())
+            self.assertAlmostEqual(win.look_a["contrast"], 1.45, places=3)
+
+            win.apply_mood_starter("night_floodlight")
+            self.assertEqual(win.look_a["weather_mood"], "night_floodlight")
+
+            QTest.keyClick(win, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+            app.processEvents()
+            self.assertAlmostEqual(win.look_a["contrast"], 1.45, places=3)
+            self.assertTrue(win.redo_btn.isEnabled())
+
+            win.undo_btn.click()
+            self.assertAlmostEqual(win.look_a["contrast"], base_contrast, places=3)
+
+            QTest.keyClick(win, Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier)
+            app.processEvents()
+            self.assertAlmostEqual(win.look_a["contrast"], 1.45, places=3)
+
+            # 2. Keyboard shortcuts (1/2/3/4 View modes + Space Animate toggle)
+            win.preview_label.setFocus()
+            QTest.keyClick(win, Qt.Key.Key_1)
+            self.assertEqual(win.compare_mode, "slot_a")
+            QTest.keyClick(win, Qt.Key.Key_2)
+            self.assertEqual(win.compare_mode, "slot_b")
+            QTest.keyClick(win, Qt.Key.Key_3)
+            self.assertEqual(win.compare_mode, "classic_original")
+            QTest.keyClick(win, Qt.Key.Key_4)
+            self.assertEqual(win.compare_mode, "split_wipe")
+
+            self.assertFalse(win.play_anim_chk.isChecked())
+            QTest.keyClick(win, Qt.Key.Key_Space)
+            self.assertTrue(win.play_anim_chk.isChecked())
+            QTest.keyClick(win, Qt.Key.Key_Space)
+            self.assertFalse(win.play_anim_chk.isChecked())
+
+            # Spinbox focus preserves digit entry instead of triggering view shortcut '1'
+            win.set_compare_mode("split_wipe")
+            tilt_spin = win._spin_controls["tilt_deg"]
+            tilt_spin.setFocus()
+            tilt_spin.selectAll()
+            QTest.keyClick(tilt_spin.lineEdit(), Qt.Key.Key_1)
+            app.processEvents()
+            self.assertEqual(win.compare_mode, "split_wipe")
+            win.preview_label.setFocus()
+
+            # 3. External LUT / Preset Library Scanner in UI
+            with tempfile.TemporaryDirectory(prefix="captain_toybox_ui_p08_") as tmp:
+                troot = Path(tmp)
+                lib_dir = troot / "library"
+                lib_dir.mkdir()
+                sunset = toybox.make_default_look()
+                sunset.update(toybox.MOOD_STARTERS["golden_sunset"])
+                sunset["look_name"] = "lib_sunset_preset"
+                toybox.save_cube_lut_outside_repo(lib_dir / "a_grade.cube", sunset, size=4, repo_root=REPO_ROOT)
+                toybox.save_cdl_outside_repo(lib_dir / "b_grade.cdl", sunset, repo_root=REPO_ROOT)
+                toybox.save_look_json_outside_repo(lib_dir / "c_look.json", sunset, repo_root=REPO_ROOT)
+
+                entries = win.set_external_library_folder(lib_dir)
+                self.assertEqual(len(entries), 3)
+                # Index 0 is placeholder, 1..3 are scanned entries
+                self.assertEqual(win.library_combo.count(), 4)
+
+                # Select .cube entry
+                win.library_combo.setCurrentIndex(1)
+                self.assertTrue(str(win.look_a.get("lut_cube_path", "")).endswith("a_grade.cube"))
+
+                # Select .cdl entry
+                win.library_combo.setCurrentIndex(2)
+                self.assertAlmostEqual(win.look_a["warmth"], sunset["warmth"], places=3)
+
+                # Add another .json and reload library
+                night = toybox.make_default_look()
+                night.update(toybox.MOOD_STARTERS["night_floodlight"])
+                night["look_name"] = "lib_night_preset"
+                toybox.save_look_json_outside_repo(lib_dir / "d_night.json", night, repo_root=REPO_ROOT)
+                reloaded = win.reload_external_library()
+                self.assertEqual(len(reloaded), 4)
+                win.library_combo.setCurrentIndex(4)
+                self.assertEqual(win.look_a["weather_mood"], "night_floodlight")
+
+                # 4. DaVinci Resolve Image Sequence Export via UI method
+                seq_dir = troot / "ui_seq"
+                seq_res = win.export_sequence(seq_dir, frame_count=3, width=160, height=90)
+                self.assertTrue(seq_res["ok"])
+                self.assertEqual(seq_res["frame_count"], 3)
+                self.assertTrue((seq_dir / "seq_0001.bmp").is_file())
+                self.assertTrue((seq_dir / "seq_0003.bmp").is_file())
+                self.assertTrue((seq_dir / "sequence_manifest.json").is_file())
+                self.assertIn("Resolve sequence", win.status_label.text())
+        finally:
+            win.close()
+            app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
