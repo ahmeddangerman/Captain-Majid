@@ -566,6 +566,45 @@ def run_replay_checkpoint_determinism_differential_if_available(repo_root: pathl
     return _run_optional_6502_script(repo_root, build_dir, "check_replay_checkpoint_determinism_original.py")
 
 
+def run_et_pk_fatigue_and_overtime_clock_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_et_pk_fatigue_and_overtime_clock_original.py")
+
+
+def run_set_piece_restarts_and_possession_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_set_piece_restarts_and_possession_original.py")
+
+
+def run_special_combos_and_keeper_catch_punch_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_special_combos_and_keeper_catch_punch_original.py")
+
+
+def run_pc_foundation_gate(
+    repo_root: pathlib.Path,
+    build_dir: pathlib.Path,
+    test_stem: str,
+    host_flag: str,
+) -> str:
+    exe_name = f"{test_stem}.exe" if os.name == "nt" else test_stem
+    test_exe = build_dir / exe_name
+    if not test_exe.is_file():
+        raise RuntimeError(f"Missing PC foundation test binary: {test_exe}")
+    test_proc = run_step([str(test_exe)], cwd=repo_root, timeout=60)
+    sdl_exe = build_dir / ("captain-classic-sdl.exe" if os.name == "nt" else "captain-classic-sdl")
+    win_exe = build_dir / ("captain-match-window.exe" if os.name == "nt" else "captain-match-window")
+    if not sdl_exe.is_file() or not win_exe.is_file():
+        raise RuntimeError(f"Missing desktop host binaries in {build_dir}")
+    sdl_env = dict(os.environ, SDL_VIDEODRIVER="dummy")
+    sdl_proc = run_step([str(sdl_exe), host_flag], cwd=repo_root, env=sdl_env, timeout=30)
+    win_proc = run_step([str(win_exe), host_flag], cwd=repo_root, timeout=30)
+    if sdl_proc.stdout != win_proc.stdout:
+        raise RuntimeError(f"{host_flag} stdout mismatch between SDL2 and Win32")
+    payload = json.loads(sdl_proc.stdout.strip() or "{}")
+    if not payload.get("all_checks_passed"):
+        raise RuntimeError(f"{host_flag} returned all_checks_passed=false: {payload}")
+    first_line = test_proc.stdout.strip().splitlines()[-1] if test_proc.stdout.strip() else f"{exe_name} OK"
+    return f"{first_line} | {host_flag} digest={payload.get('digest')}"
+
+
 def run_sp_wishlist_self_checks_gate(repo_root: pathlib.Path, build_dir: pathlib.Path) -> str:
     proc = run_step(
         [
@@ -1129,6 +1168,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ("63. Late Campaign Boss AI & Subs 6502 Parity", run_late_campaign_boss_ai_and_subs_differential_if_available),
         ("64. Password Roundtrip & Roster XP 6502 Parity", run_password_roundtrip_and_roster_xp_differential_if_available),
         ("65. Replay & Checkpoint Determinism 6502 Parity", run_replay_checkpoint_determinism_differential_if_available),
+        ("69. ET/PK Fatigue & OT Clock 6502", run_et_pk_fatigue_and_overtime_clock_differential_if_available),
+        ("70. Set-Piece Restarts & Fouls 6502", run_set_piece_restarts_and_possession_differential_if_available),
+        ("71. Combos & Keeper Catch/Punch 6502", run_special_combos_and_keeper_catch_punch_differential_if_available),
     ):
         t0 = time.monotonic()
         try:
@@ -1163,6 +1205,39 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return detail
 
     record("60. SP Wishlist, Weather & Asia Cup Self-Checks", gate_sp_wishlist_self_checks)
+
+    # 66. PC First-Run Persistent Config & Zero-CLI Self-Check Parity
+    record(
+        "66. PC First-Run Config & Launcher",
+        lambda: run_pc_foundation_gate(
+            repo_root,
+            build_dir,
+            "classic-pc-first-run-config-tests",
+            "--first-run-self-check",
+        ),
+    )
+
+    # 67. Match SFX & Weather Ambience Audio Router
+    record(
+        "67. Match Audio & Ambience Director",
+        lambda: run_pc_foundation_gate(
+            repo_root,
+            build_dir,
+            "classic-match-audio-director-tests",
+            "--audio-director-self-check",
+        ),
+    )
+
+    # 68. Sprite-Sheet & Duel Cut-In Animation Timeline
+    record(
+        "68. Sprite & Cut-In Anim Timeline",
+        lambda: run_pc_foundation_gate(
+            repo_root,
+            build_dir,
+            "classic-sprite-animation-timeline-tests",
+            "--anim-timeline-self-check",
+        ),
+    )
 
     elapsed = time.monotonic() - started
     print("\n--- Offline QA Summary ---")

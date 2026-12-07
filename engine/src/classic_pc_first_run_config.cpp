@@ -1969,7 +1969,7 @@ ClassicPcFirstRunSelfCheckReport run_classic_pc_first_run_self_check() {
     custom.muted = true;
     custom.shader_preset = "crt_scanlines";
     custom.weather_physics_opt_in = true;
-    custom.save_dir = "saves\\slot_ar";
+    custom.save_dir = "saves/slot_ar";
     custom.last_mod_pack = "classic_mod_kit";
     custom.first_run_completed = true;
 
@@ -1983,10 +1983,21 @@ ClassicPcFirstRunSelfCheckReport run_classic_pc_first_run_self_check() {
 
     h = fnv_step(h, json_text);
 
-    // Isolated temp directory self-check (cleaned up completely).
+    // Isolated per-process/per-call temp directory self-check (cleaned up completely).
+    static std::atomic<std::uint64_t> self_check_seq{0u};
+    const std::uint64_t seq_id = self_check_seq.fetch_add(1u, std::memory_order_relaxed);
+#ifdef _WIN32
+    const unsigned long long pid_val = static_cast<unsigned long long>(GetCurrentProcessId());
+#else
+    const unsigned long long pid_val = static_cast<unsigned long long>(getpid());
+#endif
     std::error_code ec;
-    const auto temp_root =
-        std::filesystem::temp_directory_path(ec) / "captain_pc_first_run_self_check";
+    std::filesystem::path base_tmp = std::filesystem::temp_directory_path(ec);
+    if (ec || base_tmp.empty()) {
+        base_tmp = std::filesystem::current_path(ec);
+    }
+    const auto temp_root = base_tmp /
+        ("captain_pc_first_run_self_check_" + std::to_string(pid_val) + "_" + std::to_string(seq_id));
     std::filesystem::remove_all(temp_root, ec);
     std::filesystem::create_directories(temp_root, ec);
 

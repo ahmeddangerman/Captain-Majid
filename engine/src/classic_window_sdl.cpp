@@ -152,6 +152,9 @@ struct Options {
     bool achievements_self_check=false;
     bool sp_menu_self_check=false;
     bool weather_self_check=false;
+    bool first_run_self_check=false;
+    bool audio_director_self_check=false;
+    bool anim_timeline_self_check=false;
     bool preview_sp_level_panel=false;
     bool preview_weather_report=false;
     bool weather_physics_flag=false;
@@ -166,6 +169,34 @@ struct Options {
 };
 
 Options parse(int argc,char** argv) {
+    if(argc==1) {
+        const auto zdef=resolve_classic_host_zero_cli_defaults(
+            (argv!=nullptr && argv[0]!=nullptr) ? argv[0] : "captain-classic-sdl");
+        if(zdef.has_playable_pack && !zdef.content_pack_utf8.empty()) {
+            Options result;
+            result.pack=fs::u8path(zdef.content_pack_utf8);
+            if(!zdef.distance_table_utf8.empty())result.distance=fs::u8path(zdef.distance_table_utf8);
+            if(!zdef.velocity_table_utf8.empty())result.velocity=fs::u8path(zdef.velocity_table_utf8);
+            if(!zdef.save_dir_utf8.empty())result.save_dir=fs::u8path(zdef.save_dir_utf8);
+            if(!zdef.mod_pack_utf8.empty()) {
+                std::error_code ec;
+                const auto mp=fs::u8path(zdef.mod_pack_utf8);
+                if(fs::exists(mp,ec))result.mod_pack=mp;
+            }
+            if(!zdef.shader_preset.empty() && zdef.shader_preset!="crisp_pixel") {
+                result.shader=zdef.shader_preset;
+            }
+            result.language=zdef.language;
+            result.no_audio=zdef.audio_muted;
+            result.weather_physics_flag=zdef.weather_physics_opt_in;
+            result.frontend=true;
+            return result;
+        }
+        throw std::invalid_argument(
+            "No content pack found in CAPTAIN_CONTENT_DIR, executable dir, or ../Captain-Majid-analysis.\n"
+            "Usage: captain-classic-sdl PACK --first-match --distance FILE --velocity FILE [--seed N]\n"
+            "       captain-classic-sdl PACK --resume SAVE [--distance FILE] [--velocity FILE]");
+    }
     if(argc<3)throw std::invalid_argument(
         "Usage: captain-classic-sdl PACK --first-match --distance FILE --velocity FILE [--seed N]\n"
         "       captain-classic-sdl PACK --resume SAVE [--distance FILE] [--velocity FILE]\n"
@@ -460,6 +491,18 @@ Options parse(int argc,char** argv) {
         }
         if(option=="--weather-self-check" && !result.weather_self_check) {
             result.weather_self_check=true;
+            continue;
+        }
+        if(option=="--first-run-self-check" && !result.first_run_self_check) {
+            result.first_run_self_check=true;
+            continue;
+        }
+        if(option=="--audio-director-self-check" && !result.audio_director_self_check) {
+            result.audio_director_self_check=true;
+            continue;
+        }
+        if(option=="--anim-timeline-self-check" && !result.anim_timeline_self_check) {
+            result.anim_timeline_self_check=true;
             continue;
         }
         if(option=="--preview-weather-report" && !result.preview_weather_report) {
@@ -10499,6 +10542,18 @@ int main(int argc,char** argv) {
             std::cout<<run_classic_host_weather_cycle_self_check_json()<<'\n';
             return 0;
         }
+        if(argc==2 && std::string_view(argv[1])=="--first-run-self-check") {
+            std::cout<<run_classic_host_first_run_config_self_check_json()<<'\n';
+            return 0;
+        }
+        if(argc==2 && std::string_view(argv[1])=="--audio-director-self-check") {
+            std::cout<<run_classic_host_audio_director_self_check_json()<<'\n';
+            return 0;
+        }
+        if(argc==2 && std::string_view(argv[1])=="--anim-timeline-self-check") {
+            std::cout<<run_classic_host_anim_timeline_self_check_json()<<'\n';
+            return 0;
+        }
         if(argc==2 && std::string_view(argv[1])=="--self-check-all") {
             const ClassicAudioMixer mixer{};
             const ClassicStoryScript story=build_default_classic_story_script();
@@ -10553,6 +10608,18 @@ int main(int argc,char** argv) {
         }
         if(options.weather_self_check) {
             std::cout<<run_classic_host_weather_cycle_self_check_json()<<'\n';
+            return 0;
+        }
+        if(options.first_run_self_check) {
+            std::cout<<run_classic_host_first_run_config_self_check_json()<<'\n';
+            return 0;
+        }
+        if(options.audio_director_self_check) {
+            std::cout<<run_classic_host_audio_director_self_check_json()<<'\n';
+            return 0;
+        }
+        if(options.anim_timeline_self_check) {
+            std::cout<<run_classic_host_anim_timeline_self_check_json()<<'\n';
             return 0;
         }
         if(options.mod_pack_self_check) {

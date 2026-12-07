@@ -11572,6 +11572,9 @@ struct ClassicAllSelfChecksReport {
     bool campaign_ok = false;
     bool dub_ok = false;
     bool ui_layout_ok = false;
+    bool first_run_ok = false;
+    bool audio_director_ok = false;
+    bool anim_timeline_ok = false;
     std::uint64_t unified_digest = 0u;
     std::string json{};
 };
@@ -11606,6 +11609,26 @@ std::string run_classic_host_tutorial_self_check_json();
 std::string run_classic_host_achievements_self_check_json();
 std::string run_classic_host_sp_menu_polish_self_check_json();
 std::string run_classic_host_weather_cycle_self_check_json();
+std::string run_classic_host_first_run_config_self_check_json();
+std::string run_classic_host_audio_director_self_check_json();
+std::string run_classic_host_anim_timeline_self_check_json();
+
+struct ClassicHostZeroCliDefaults {
+    bool resolved = false;
+    bool has_playable_pack = false;
+    bool show_first_run_welcome = false;
+    bool weather_physics_opt_in = false;
+    bool audio_muted = false;
+    ClassicLanguage language = ClassicLanguage::english;
+    std::string content_pack_utf8{};
+    std::string distance_table_utf8{};
+    std::string velocity_table_utf8{};
+    std::string mod_pack_utf8{};
+    std::string save_dir_utf8{};
+    std::string shader_preset{};
+};
+
+ClassicHostZeroCliDefaults resolve_classic_host_zero_cli_defaults(const char* argv0_utf8);
 
 class PresentationEcsWorld;
 

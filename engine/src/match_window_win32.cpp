@@ -9960,6 +9960,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
  try {
   auto app=std::make_unique<App>();
   if(argc==1 || std::wstring(argv[1])==L"--practice") {
+   const auto zdef=(argc==1) ? resolve_classic_host_zero_cli_defaults("captain-match-window") : ClassicHostZeroCliDefaults{};
    unsigned half_seconds=30,lineup=1;
    bool have_half=false,have_lineup=false,latest_shared=false;
    bool choose_setup=argc==1,series=false;
@@ -10060,7 +10061,12 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
      "       Add --recovery-challenge N to win the ball back before halftime.\n"
      "       Add --save-directory DIRECTORY to save and continue matches from setup.");
    }
-   app->practice_language=language.value_or(PracticeLanguage::english);
+   PracticeLanguage fallback_lang=PracticeLanguage::english;
+   if(zdef.resolved) {
+    if(zdef.language==ClassicLanguage::arabic)fallback_lang=PracticeLanguage::arabic;
+    else if(zdef.language==ClassicLanguage::japanese)fallback_lang=PracticeLanguage::japanese;
+   }
+   app->practice_language=language.value_or(fallback_lang);
    if(app->completion_report!=PracticeCompletionReport::none && (!rebirth_path || render_output))
     throw std::invalid_argument("Match completion reporting requires a live Rebirth match");
    if(log_path && render_output)throw std::invalid_argument("Practice input logging requires a live window");
@@ -10224,6 +10230,21 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    LocalFree(argv);
    return 0;
   }
+  if(argc==2 && std::wstring_view(argv[1])==L"--first-run-self-check") {
+   std::cout<<run_classic_host_first_run_config_self_check_json()<<'\n';
+   LocalFree(argv);
+   return 0;
+  }
+  if(argc==2 && std::wstring_view(argv[1])==L"--audio-director-self-check") {
+   std::cout<<run_classic_host_audio_director_self_check_json()<<'\n';
+   LocalFree(argv);
+   return 0;
+  }
+  if(argc==2 && std::wstring_view(argv[1])==L"--anim-timeline-self-check") {
+   std::cout<<run_classic_host_anim_timeline_self_check_json()<<'\n';
+   LocalFree(argv);
+   return 0;
+  }
   if(argc==2 && std::wstring_view(argv[1])==L"--self-check-all") {
    const ClassicAudioMixer mixer{};
    const ClassicStoryScript story=build_default_classic_story_script();
@@ -10283,7 +10304,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
   bool launch_muted_preview=false,launch_stats_compare_preview=false,launch_keybinds_preview=false;
   bool launch_save_browser_preview=false,launch_mod_browser_preview=false,launch_frontend_preview=false,launch_campaign_bracket_preview=false,launch_codex_preview=false,launch_password_preview=false;
-  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_special_picker_preview=false,launch_pause_menu_preview=false,launch_pk_shootout_preview=false,launch_penalty_scoreboard_preview=false,launch_story_cutscene_preview=false,launch_result_xp_preview=false,launch_perf_hud_preview=false,launch_debug_overlay_preview=false,sprite_pack_self_check=false,audio_pack_self_check=false,chiptune_self_check=false,mod_pack_self_check=false,story_self_check=false,campaign_self_check=false,dub_self_check=false,ui_layout_self_check=false,online_self_check=false,self_check_all=false,sp_campaign_self_check=false,tutorial_self_check=false,achievements_self_check=false,sp_menu_self_check=false,weather_self_check=false,preview_sp_level_panel=false,preview_weather_report=false,weather_physics_flag=false,tutorial_flag=false,achievements_flag=false;
+  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_special_picker_preview=false,launch_pause_menu_preview=false,launch_pk_shootout_preview=false,launch_penalty_scoreboard_preview=false,launch_story_cutscene_preview=false,launch_result_xp_preview=false,launch_perf_hud_preview=false,launch_debug_overlay_preview=false,sprite_pack_self_check=false,audio_pack_self_check=false,chiptune_self_check=false,mod_pack_self_check=false,story_self_check=false,campaign_self_check=false,dub_self_check=false,ui_layout_self_check=false,online_self_check=false,self_check_all=false,sp_campaign_self_check=false,tutorial_self_check=false,achievements_self_check=false,sp_menu_self_check=false,weather_self_check=false,first_run_self_check=false,audio_director_self_check=false,anim_timeline_self_check=false,preview_sp_level_panel=false,preview_weather_report=false,weather_physics_flag=false,tutorial_flag=false,achievements_flag=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -10472,6 +10493,9 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--achievements-self-check" && !achievements_self_check)achievements_self_check=true;
    else if(option==L"--sp-menu-self-check" && !sp_menu_self_check)sp_menu_self_check=true;
    else if(option==L"--weather-self-check" && !weather_self_check)weather_self_check=true;
+   else if(option==L"--first-run-self-check" && !first_run_self_check)first_run_self_check=true;
+   else if(option==L"--audio-director-self-check" && !audio_director_self_check)audio_director_self_check=true;
+   else if(option==L"--anim-timeline-self-check" && !anim_timeline_self_check)anim_timeline_self_check=true;
    else if(option==L"--preview-weather-report" && !preview_weather_report)preview_weather_report=true;
    else if(option==L"--weather-physics" && !weather_physics_flag)weather_physics_flag=true;
    else if(option==L"--preview-sp-level-panel" && !preview_sp_level_panel)preview_sp_level_panel=true;
@@ -10839,6 +10863,21 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   }
   if(weather_self_check) {
    std::cout<<run_classic_host_weather_cycle_self_check_json()<<'\n';
+   LocalFree(argv);
+   return 0;
+  }
+  if(first_run_self_check) {
+   std::cout<<run_classic_host_first_run_config_self_check_json()<<'\n';
+   LocalFree(argv);
+   return 0;
+  }
+  if(audio_director_self_check) {
+   std::cout<<run_classic_host_audio_director_self_check_json()<<'\n';
+   LocalFree(argv);
+   return 0;
+  }
+  if(anim_timeline_self_check) {
+   std::cout<<run_classic_host_anim_timeline_self_check_json()<<'\n';
    LocalFree(argv);
    return 0;
   }

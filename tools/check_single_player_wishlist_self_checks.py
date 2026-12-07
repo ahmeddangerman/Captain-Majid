@@ -49,6 +49,9 @@ WISHLIST_CPP_TEST_STEMS = (
     "classic-agy-achievements-tests",
     "classic-sp-campaign-flow-tests",
     "classic-match-weather-cycle-tests",
+    "classic-pc-first-run-config-tests",
+    "classic-match-audio-director-tests",
+    "classic-sprite-animation-timeline-tests",
 )
 
 
@@ -123,6 +126,9 @@ def check_host_self_check_parity(
         "--achievements-self-check",
         "--sp-menu-self-check",
         "--weather-self-check",
+        "--first-run-self-check",
+        "--audio-director-self-check",
+        "--anim-timeline-self-check",
     ):
         sdl_proc = _run_hidden([str(sdl_exe), flag], cwd=repo_root, env=sdl_env, timeout=30)
         win_proc = _run_hidden([str(win_exe), flag], cwd=repo_root, env=None, timeout=30)

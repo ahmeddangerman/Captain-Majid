@@ -2,9 +2,12 @@
 
 #include "captain/classic_agy_achievements.hpp"
 #include "captain/classic_agy_tutorial.hpp"
+#include "captain/classic_match_audio_director.hpp"
 #include "captain/classic_match_weather_cycle.hpp"
+#include "captain/classic_pc_first_run_config.hpp"
 #include "captain/classic_sp_campaign_flow.hpp"
 #include "captain/classic_sp_menu_polish.hpp"
+#include "captain/classic_sprite_animation_timeline.hpp"
 #include "captain/presentation_ecs.hpp"
 
 namespace captain {
@@ -1796,7 +1799,10 @@ bool validate_classic_all_self_checks_json(std::string_view json, std::string& e
         "\"story\":{",
         "\"campaign\":{",
         "\"dub\":{",
-        "\"ui_layout\":{"
+        "\"ui_layout\":{",
+        "\"first_run\":{",
+        "\"audio_director\":{",
+        "\"anim_timeline\":{"
     };
     for (const char* sec : kRequiredSections) {
         if (json.find(sec) == std::string_view::npos) {
@@ -1874,6 +1880,21 @@ ClassicAllSelfChecksReport build_classic_all_self_checks_report(
         ui_layout_rep.all_checks_passed &&
         is_classic_json_object_balanced(ui_layout_json);
 
+    const std::string first_run_json = run_classic_pc_first_run_self_check_json();
+    out.first_run_ok =
+        is_classic_json_object_balanced(first_run_json) &&
+        first_run_json.find("\"all_checks_passed\":true") != std::string::npos;
+
+    const std::string audio_director_json = run_classic_audio_director_self_check_json();
+    out.audio_director_ok =
+        is_classic_json_object_balanced(audio_director_json) &&
+        audio_director_json.find("\"all_checks_passed\":true") != std::string::npos;
+
+    const std::string anim_timeline_json = run_classic_anim_timeline_self_check_json();
+    out.anim_timeline_ok =
+        is_classic_json_object_balanced(anim_timeline_json) &&
+        anim_timeline_json.find("\"all_checks_passed\":true") != std::string::npos;
+
     out.all_checks_passed =
         out.sprite_pack_ok &&
         out.audio_pack_ok &&
@@ -1881,7 +1902,10 @@ ClassicAllSelfChecksReport build_classic_all_self_checks_report(
         out.story_ok &&
         out.campaign_ok &&
         out.dub_ok &&
-        out.ui_layout_ok;
+        out.ui_layout_ok &&
+        out.first_run_ok &&
+        out.audio_director_ok &&
+        out.anim_timeline_ok;
 
     std::uint64_t h = 14695981039346656037ULL;
     h = classic_campaign_fnv_step(h, "captain.classic.all_self_checks.v1");
@@ -1893,6 +1917,9 @@ ClassicAllSelfChecksReport build_classic_all_self_checks_report(
     h = classic_campaign_fnv_u64(h, out.campaign_ok ? 1ULL : 0ULL);
     h = classic_campaign_fnv_u64(h, out.dub_ok ? 1ULL : 0ULL);
     h = classic_campaign_fnv_u64(h, out.ui_layout_ok ? 1ULL : 0ULL);
+    h = classic_campaign_fnv_u64(h, out.first_run_ok ? 1ULL : 0ULL);
+    h = classic_campaign_fnv_u64(h, out.audio_director_ok ? 1ULL : 0ULL);
+    h = classic_campaign_fnv_u64(h, out.anim_timeline_ok ? 1ULL : 0ULL);
     h = classic_campaign_fnv_step(h, sprite_json.c_str());
     h = classic_campaign_fnv_step(h, audio_json.c_str());
     h = classic_campaign_fnv_step(h, mod_pack_json.c_str());
@@ -1900,12 +1927,16 @@ ClassicAllSelfChecksReport build_classic_all_self_checks_report(
     h = classic_campaign_fnv_step(h, campaign_json.c_str());
     h = classic_campaign_fnv_step(h, dub_json.c_str());
     h = classic_campaign_fnv_step(h, ui_layout_json.c_str());
+    h = classic_campaign_fnv_step(h, first_run_json.c_str());
+    h = classic_campaign_fnv_step(h, audio_director_json.c_str());
+    h = classic_campaign_fnv_step(h, anim_timeline_json.c_str());
     out.unified_digest = h;
 
     static constexpr char kHex[] = "0123456789abcdef";
     out.json.reserve(
         sprite_json.size() + audio_json.size() + mod_pack_json.size() +
-        story_json.size() + campaign_json.size() + dub_json.size() + ui_layout_json.size() + 380u);
+        story_json.size() + campaign_json.size() + dub_json.size() + ui_layout_json.size() +
+        first_run_json.size() + audio_director_json.size() + anim_timeline_json.size() + 512u);
     out.json += "{\"schema\":\"captain.classic.all_self_checks.v1\",\"all_checks_passed\":";
     out.json += (out.all_checks_passed ? "true" : "false");
     out.json += ",\"unified_digest\":\"0x";
@@ -1926,6 +1957,12 @@ ClassicAllSelfChecksReport build_classic_all_self_checks_report(
     out.json += (out.dub_ok ? "true" : "false");
     out.json += ",\"ui_layout\":";
     out.json += (out.ui_layout_ok ? "true" : "false");
+    out.json += ",\"first_run\":";
+    out.json += (out.first_run_ok ? "true" : "false");
+    out.json += ",\"audio_director\":";
+    out.json += (out.audio_director_ok ? "true" : "false");
+    out.json += ",\"anim_timeline\":";
+    out.json += (out.anim_timeline_ok ? "true" : "false");
     out.json += "},\"sprite_pack\":";
     out.json += (is_classic_json_object_balanced(sprite_json) ? sprite_json : "{}");
     out.json += ",\"audio_pack\":";
@@ -1940,6 +1977,12 @@ ClassicAllSelfChecksReport build_classic_all_self_checks_report(
     out.json += (is_classic_json_object_balanced(dub_json) ? dub_json : "{}");
     out.json += ",\"ui_layout\":";
     out.json += (is_classic_json_object_balanced(ui_layout_json) ? ui_layout_json : "{}");
+    out.json += ",\"first_run\":";
+    out.json += (is_classic_json_object_balanced(first_run_json) ? first_run_json : "{}");
+    out.json += ",\"audio_director\":";
+    out.json += (is_classic_json_object_balanced(audio_director_json) ? audio_director_json : "{}");
+    out.json += ",\"anim_timeline\":";
+    out.json += (is_classic_json_object_balanced(anim_timeline_json) ? anim_timeline_json : "{}");
     out.json += "}";
     return out;
 }
@@ -1966,6 +2009,49 @@ std::string run_classic_host_sp_menu_polish_self_check_json() {
 
 std::string run_classic_host_weather_cycle_self_check_json() {
     return run_classic_weather_cycle_self_check_json();
+}
+
+std::string run_classic_host_first_run_config_self_check_json() {
+    return run_classic_pc_first_run_self_check_json();
+}
+
+std::string run_classic_host_audio_director_self_check_json() {
+    return run_classic_audio_director_self_check_json();
+}
+
+std::string run_classic_host_anim_timeline_self_check_json() {
+    return run_classic_anim_timeline_self_check_json();
+}
+
+ClassicHostZeroCliDefaults resolve_classic_host_zero_cli_defaults(const char* argv0_utf8) {
+    ClassicHostZeroCliDefaults out{};
+    const char* safe_argv0 = (argv0_utf8 != nullptr && argv0_utf8[0] != '\0') ? argv0_utf8 : "captain-classic";
+    const ClassicPcFirstRunStartupPlan plan = resolve_classic_first_run_startup(1, &safe_argv0);
+    out.resolved = true;
+    out.has_playable_pack = plan.discovery.has_playable_pack;
+    out.show_first_run_welcome = plan.show_first_run_welcome;
+    out.weather_physics_opt_in = plan.effective_config.weather_physics_opt_in;
+    out.audio_muted = plan.effective_config.muted;
+    out.language = plan.effective_config.language;
+    if (plan.discovery.cmjpack_path.has_value()) {
+        out.content_pack_utf8 = plan.discovery.cmjpack_path->u8string();
+    }
+    if (plan.discovery.distance_table_path.has_value()) {
+        out.distance_table_utf8 = plan.discovery.distance_table_path->u8string();
+    }
+    if (plan.discovery.velocity_table_path.has_value()) {
+        out.velocity_table_utf8 = plan.discovery.velocity_table_path->u8string();
+    }
+    if (!plan.effective_config.last_mod_pack.empty()) {
+        out.mod_pack_utf8 = plan.effective_config.last_mod_pack;
+    }
+    if (!plan.effective_config.save_dir.empty()) {
+        out.save_dir_utf8 = plan.effective_config.save_dir;
+    } else if (!plan.discovery.save_root.empty()) {
+        out.save_dir_utf8 = plan.discovery.save_root.u8string();
+    }
+    out.shader_preset = plan.effective_config.shader_preset;
+    return out;
 }
 
 namespace {
