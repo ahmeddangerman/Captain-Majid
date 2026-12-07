@@ -151,7 +151,7 @@ void print_usage() {
         << "  [--sweep-start-tilt DEG] [--sweep-end-tilt DEG] [--sweep-start-fov DEG] [--sweep-end-fov DEG]\n"
         << "  [--sweep-start-focal D] [--sweep-end-focal D] [--sweep-start-dof S] [--sweep-end-dof S]\n"
         << "  [--sweep-start-bloom B] [--sweep-end-bloom B]\n"
-        << "  [--export-mood-matrix DIR]\n"
+        << "  [--export-mood-matrix DIR] [--export-resolve-bundle DIR]\n"
         << "  [--synth-lut-preset classic_neutral|stadium_golden_hour|championship_night|cool_drizzle|retro_crt_warm]\n"
         << "  [--synth-lut-size 17|33] [--synth-lut-title TITLE] [--synth-lut-apply]\n"
         << "  [--synth-lut-lift R G B] [--synth-lut-gamma R G B] [--synth-lut-gain R G B]\n"
@@ -191,6 +191,7 @@ int main(int argc, char** argv) {
         std::string import_look_pack_dir;
         std::string export_camera_sweep_dir;
         std::string export_mood_matrix_dir;
+        std::string export_resolve_bundle_dir;
         std::string repo_root_override;
         bool weather_mood_requested = false;
         captain::Hd2dToyboxWeatherMood requested_weather_mood = captain::Hd2dToyboxWeatherMood::clear_day;
@@ -304,6 +305,8 @@ int main(int argc, char** argv) {
                 export_camera_sweep_dir = argv[i++];
             } else if (opt == "--export-mood-matrix" && i < argc) {
                 export_mood_matrix_dir = argv[i++];
+            } else if (opt == "--export-resolve-bundle" && i < argc) {
+                export_resolve_bundle_dir = argv[i++];
             } else if (opt == "--sweep-frames" && i < argc) {
                 if (!parse_strict_u32(argv[i++], sweep_frames) ||
                     sweep_frames == 0u ||
@@ -823,6 +826,49 @@ int main(int argc, char** argv) {
             }
         }
 
+        bool has_exported_resolve_bundle = false;
+        captain::Hd2dToyboxResolveBundleResult resolve_bundle_res{};
+        if (!export_resolve_bundle_dir.empty()) {
+            if (!renderer->export_resolve_reference_bundle(
+                    export_resolve_bundle_dir,
+                    std::max(1u, frame_num),
+                    &resolve_bundle_res,
+                    &err,
+                    repo_root_override)) {
+                std::cerr << "Error exporting Resolve reference bundle: " << err << '\n';
+                return 1;
+            }
+            has_exported_resolve_bundle = true;
+            if (render_bmp_path.empty() && !pick_focus) {
+                std::cout
+                    << "{\"ok\":true,\"action\":\"export_resolve_bundle\""
+                    << ",\"output_dir\":" << json_escape_str(resolve_bundle_res.output_dir)
+                    << ",\"manifest_path\":" << json_escape_str(resolve_bundle_res.manifest_path)
+                    << ",\"width\":" << resolve_bundle_res.width
+                    << ",\"height\":" << resolve_bundle_res.height
+                    << ",\"frame_num\":" << resolve_bundle_res.frame_num
+                    << ",\"lut_size\":" << resolve_bundle_res.lut_size
+                    << ",\"lut_digest\":\"" << hex_u64(resolve_bundle_res.lut_digest_fnv1a) << "\""
+                    << ",\"classic_frame_hash\":" << resolve_bundle_res.classic_frame_hash_fnv1a
+                    << ",\"hd2d_frame_hash\":" << resolve_bundle_res.hd2d_frame_hash_fnv1a
+                    << ",\"depth_frame_hash\":" << resolve_bundle_res.depth_frame_hash_fnv1a
+                    << ",\"showcase_scene\":\"" << captain::to_string(resolve_bundle_res.showcase_scene) << "\""
+                    << ",\"weather_mood\":\"" << captain::to_string(resolve_bundle_res.weather_mood) << "\""
+                    << ",\"weather_tod\":\"" << captain::to_weather_tod_string(resolve_bundle_res.weather_mood) << "\""
+                    << ",\"active_backend\":\"" << captain::to_string(resolve_bundle_res.active_backend) << "\""
+                    << ",\"files\":{\"classic_ref\":" << json_escape_str(resolve_bundle_res.classic_ref_path)
+                    << ",\"hd2d_ref\":" << json_escape_str(resolve_bundle_res.hd2d_ref_path)
+                    << ",\"depth_ref\":" << json_escape_str(resolve_bundle_res.depth_ref_path)
+                    << ",\"cube\":" << json_escape_str(resolve_bundle_res.cube_path)
+                    << ",\"cdl\":" << json_escape_str(resolve_bundle_res.cdl_path)
+                    << ",\"camera_sweep\":" << json_escape_str(resolve_bundle_res.camera_sweep_path)
+                    << ",\"import_guide\":" << json_escape_str(resolve_bundle_res.import_guide_path)
+                    << ",\"manifest\":" << json_escape_str(resolve_bundle_res.manifest_path)
+                    << "}}\n";
+                return 0;
+            }
+        }
+
         renderer->step_frame(frame_num);
         if (!renderer->render_sandbox_frame()) {
             std::cerr << "Toybox frame render failed\n";
@@ -889,6 +935,9 @@ int main(int argc, char** argv) {
         }
         if (has_exported_pack) {
             std::cout << ",\"exported_look_pack\":" << json_escape_str(exported_pack.pack_dir);
+        }
+        if (has_exported_resolve_bundle) {
+            std::cout << ",\"exported_resolve_bundle\":" << json_escape_str(resolve_bundle_res.output_dir);
         }
         if (has_imported_pack) {
             std::cout

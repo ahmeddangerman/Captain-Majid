@@ -3180,6 +3180,373 @@ bool Hd2dToyboxRenderer::export_mood_matrix(
     return true;
 }
 
+bool Hd2dToyboxRenderer::export_resolve_reference_bundle(
+    const std::string& dir_utf8,
+    std::uint32_t frame_num,
+    Hd2dToyboxResolveBundleResult* result_out,
+    std::string* error_out,
+    const std::string& repo_root_utf8) {
+    return export_resolve_reference_bundle_impl(&dir_utf8, frame_num, result_out, error_out, repo_root_utf8);
+}
+
+bool Hd2dToyboxRenderer::export_resolve_reference_bundle_impl(
+    const std::string* dir_utf8_or_null,
+    std::uint32_t frame_num,
+    Hd2dToyboxResolveBundleResult* result_out,
+    std::string* error_out,
+    const std::string& repo_root_utf8) {
+    const bool write_files = (dir_utf8_or_null != nullptr);
+    if (write_files && !validate_hd2d_toybox_pack_dir_outside_repo(*dir_utf8_or_null, error_out, repo_root_utf8)) {
+        return false;
+    }
+    if (width_ == 0u || height_ == 0u || rgba_out_.empty()) {
+        set_err(error_out, "Renderer dimensions must be initialized before exporting Resolve reference bundle");
+        return false;
+    }
+
+    static constexpr std::array<const char*, 8> kBundleFiles = {{
+        "classic_ref.bmp",
+        "hd2d_ref.bmp",
+        "depth_ref.bmp",
+        "look.cube",
+        "look.cdl",
+        "camera_sweep.json",
+        "resolve_import_guide.txt",
+        "resolve_bundle.json"
+    }};
+    std::error_code ec;
+    std::filesystem::path target_dir;
+    if (write_files) {
+        target_dir = std::filesystem::absolute(std::filesystem::u8path(*dir_utf8_or_null), ec).lexically_normal();
+        if (ec || target_dir.empty()) {
+            set_err(error_out, "Failed normalizing Resolve reference bundle output directory");
+            return false;
+        }
+        for (const char* fname : kBundleFiles) {
+            const std::filesystem::path fp = target_dir / fname;
+            const std::filesystem::file_status st = std::filesystem::symlink_status(fp, ec);
+            if (!ec && std::filesystem::is_symlink(st)) {
+                set_err(error_out, std::string("Refusing Resolve bundle target file that is a symlink: ") + fp.u8string());
+                return false;
+            }
+        }
+    }
+
+    const std::filesystem::path classic_path = target_dir / "classic_ref.bmp";
+    const std::filesystem::path hd2d_path = target_dir / "hd2d_ref.bmp";
+    const std::filesystem::path depth_path = target_dir / "depth_ref.bmp";
+    const std::filesystem::path cube_path = target_dir / "look.cube";
+    const std::filesystem::path cdl_path = target_dir / "look.cdl";
+    const std::filesystem::path sweep_path = target_dir / "camera_sweep.json";
+    const std::filesystem::path guide_path = target_dir / "resolve_import_guide.txt";
+    const std::filesystem::path manifest_path = target_dir / "resolve_bundle.json";
+
+    if (write_files && !validate_hd2d_cube_lut_export_path(cube_path.u8string(), error_out, repo_root_utf8)) {
+        return false;
+    }
+
+    struct SavedBundleState {
+        Hd2dToyboxLookSpec look_a{};
+        Hd2dToyboxLookSpec look_b{};
+        Hd2dToyboxCompareMode compare_mode = Hd2dToyboxCompareMode::slot_a;
+        std::uint32_t frame_counter = 0u;
+        std::uint32_t rng_state = 0x2468ACE1u;
+        std::array<Particle, kHd2dToyboxMaxParticles> particles{};
+        Hd2dToyboxRenderStats stats{};
+        bool depth_dirty = true;
+    };
+    auto saved = std::make_unique<SavedBundleState>();
+    saved->look_a = look_a_;
+    saved->look_b = look_b_;
+    saved->compare_mode = compare_mode_;
+    saved->frame_counter = frame_counter_;
+    saved->rng_state = rng_state_;
+    saved->particles = particles_;
+    saved->stats = last_stats_;
+    saved->depth_dirty = depth_dirty_;
+
+    auto restore_state = [&]() {
+        look_a_ = saved->look_a;
+        look_b_ = saved->look_b;
+        compare_mode_ = saved->compare_mode;
+        frame_counter_ = saved->frame_counter;
+        rng_state_ = saved->rng_state;
+        particles_ = saved->particles;
+        last_stats_ = saved->stats;
+        depth_dirty_ = saved->depth_dirty;
+    };
+
+    const std::uint32_t eff_frame = (frame_num > 0u) ? frame_num : std::max(1u, saved->frame_counter);
+    const bool use_slot_b = (saved->compare_mode == Hd2dToyboxCompareMode::slot_b);
+    Hd2dToyboxLookSpec active_spec = use_slot_b ? saved->look_b : saved->look_a;
+    clamp_hd2d_toybox_look(active_spec);
+
+    const Hd2dCubeLut3D* slot_lut = nullptr;
+    if (use_slot_b && has_lut_b_) {
+        slot_lut = &lut_b_;
+    } else if (has_lut_a_) {
+        slot_lut = &lut_a_;
+    }
+
+    Hd2dCubeLut3D eff_lut{};
+    if (slot_lut != nullptr && slot_lut->is_valid()) {
+        eff_lut = *slot_lut;
+    } else {
+        Hd2dCubeLutMoodPreset mood_lut_p = Hd2dCubeLutMoodPreset::classic_neutral;
+        const Hd2dCubeLutSynthParams synth_p =
+            (!active_spec.lut_mood_preset.empty() &&
+             parse_hd2d_cube_lut_mood_preset(active_spec.lut_mood_preset, mood_lut_p))
+            ? make_preset_cube_lut_synth_params(mood_lut_p, 17u)
+            : make_weather_mood_lut_synth_params(active_spec.weather_mood, 17u);
+        if (!synthesize_hd2d_cube_lut_into(synth_p, eff_lut, error_out)) {
+            return false;
+        }
+    }
+
+    const std::string cube_text = serialize_hd2d_cube_lut_text(eff_lut);
+    const std::string cdl_text = serialize_hd2d_toybox_cdl_xml(active_spec);
+    if (cube_text.empty() || cdl_text.empty()) {
+        set_err(error_out, "Failed serializing Resolve bundle LUT or CDL payload");
+        return false;
+    }
+
+    const bool dir_existed = write_files ? std::filesystem::exists(target_dir, ec) : true;
+    if (write_files && !dir_existed) {
+        std::filesystem::create_directories(target_dir, ec);
+        if (ec) {
+            set_err(error_out, "Failed creating Resolve reference bundle output directory");
+            return false;
+        }
+    }
+
+    auto rollback_partial = [&]() {
+        if (write_files) {
+            std::error_code r_ec;
+            for (const char* fname : kBundleFiles) {
+                std::filesystem::remove(target_dir / (std::string(fname) + ".tmp"), r_ec);
+            }
+            if (!dir_existed) {
+                std::filesystem::remove_all(target_dir, r_ec);
+            }
+        }
+        restore_state();
+    };
+
+    auto render_ref_frame = [&](Hd2dToyboxCompareMode mode, const std::filesystem::path& out_bmp, std::uint64_t& out_hash) -> bool {
+        look_a_ = active_spec;
+        particles_ = saved->particles;
+        rng_state_ = saved->rng_state;
+        set_compare_mode(mode);
+        step_frame(eff_frame);
+        if (!render_sandbox_frame()) {
+            set_err(error_out, "Resolve reference bundle frame render failed");
+            return false;
+        }
+        out_hash = last_stats_.frame_hash_fnv1a;
+        if (!write_files) {
+            return true;
+        }
+        return write_bmp_atomic_file(out_bmp, width_, height_, rgba_data(), error_out);
+    };
+
+    std::uint64_t classic_hash = 0u;
+    std::uint64_t hd2d_hash = 0u;
+    std::uint64_t depth_hash = 0u;
+    if (!render_ref_frame(Hd2dToyboxCompareMode::classic_original, classic_path, classic_hash) ||
+        !render_ref_frame(use_slot_b ? Hd2dToyboxCompareMode::slot_b : Hd2dToyboxCompareMode::slot_a, hd2d_path, hd2d_hash) ||
+        !render_ref_frame(Hd2dToyboxCompareMode::depth_map, depth_path, depth_hash)) {
+        rollback_partial();
+        return false;
+    }
+
+    const Hd2dToyboxBackend eff_backend = active_backend_;
+    restore_state();
+
+    Hd2dToyboxCameraSweepSpec sweep_spec = make_default_hd2d_toybox_camera_sweep(active_spec);
+    sweep_spec.start_frame_num = eff_frame;
+    clamp_hd2d_toybox_camera_sweep_spec(sweep_spec);
+
+    std::string sweep_json;
+    sweep_json.reserve(1024u + sweep_spec.frame_count * 220u);
+    sweep_json += "{\"schema\":";
+    append_json_escaped(sweep_json, kHd2dToyboxCameraSweepSchema);
+    sweep_json += ",\"format_version\":1,\"interpolation\":\"smoothstep\"";
+    {
+        char hdr[320]{};
+        std::snprintf(
+            hdr,
+            sizeof(hdr),
+            ",\"frame_count\":%u,\"start_frame_num\":%u,\"fps\":%.2f,\"width\":%u,\"height\":%u",
+            static_cast<unsigned>(sweep_spec.frame_count),
+            static_cast<unsigned>(sweep_spec.start_frame_num),
+            static_cast<double>(sweep_spec.fps),
+            static_cast<unsigned>(width_),
+            static_cast<unsigned>(height_));
+        sweep_json += hdr;
+    }
+    sweep_json += ",\"showcase_scene\":";
+    append_json_escaped(sweep_json, to_string(showcase_scene_));
+    sweep_json += ",\"weather_mood\":";
+    append_json_escaped(sweep_json, to_string(active_spec.weather_mood));
+    sweep_json += ",\"weather_tod\":";
+    append_json_escaped(sweep_json, to_weather_tod_string(active_spec.weather_mood));
+    sweep_json += ",\"active_backend\":";
+    append_json_escaped(sweep_json, to_string(eff_backend));
+    sweep_json += ",\"start_keyframe\":";
+    append_keyframe_json(sweep_json, sweep_spec.start);
+    sweep_json += ",\"end_keyframe\":";
+    append_keyframe_json(sweep_json, sweep_spec.end);
+    sweep_json += ",\"frames\":[";
+    for (std::uint32_t i = 0u; i < sweep_spec.frame_count; ++i) {
+        if (i > 0u) {
+            sweep_json.push_back(',');
+        }
+        const float t = (sweep_spec.frame_count <= 1u)
+            ? 0.0f
+            : static_cast<float>(i) / static_cast<float>(sweep_spec.frame_count - 1u);
+        const float smooth_t = hd2d_toybox_smoothstep(t);
+        const CameraKeyframe kf = interpolate_hd2d_toybox_camera_keyframe(sweep_spec.start, sweep_spec.end, t);
+        char fbuf[192]{};
+        std::snprintf(
+            fbuf,
+            sizeof(fbuf),
+            "{\"index\":%u,\"frame_num\":%u,\"t\":%.6f,\"smooth_t\":%.6f,\"keyframe\":",
+            static_cast<unsigned>(i + 1u),
+            static_cast<unsigned>(sweep_spec.start_frame_num + i),
+            static_cast<double>(t),
+            static_cast<double>(smooth_t));
+        sweep_json += fbuf;
+        append_keyframe_json(sweep_json, kf);
+        sweep_json.push_back('}');
+    }
+    sweep_json += "]}\n";
+
+    std::string guide_txt;
+    guide_txt.reserve(1536u);
+    guide_txt += "Captain Tsubasa II HD-2D Look-Dev Toybox — DaVinci Resolve Reference Bundle\n";
+    guide_txt += "=========================================================================\n\n";
+    guide_txt += "Look Name    : " + active_spec.look_name + "\n";
+    guide_txt += "Scene        : " + std::string(to_string(showcase_scene_)) + "\n";
+    guide_txt += "Weather Mood : " + std::string(to_string(active_spec.weather_mood)) +
+                 " (" + std::string(to_weather_tod_string(active_spec.weather_mood)) + ")\n";
+    guide_txt += "Resolution   : " + std::to_string(width_) + "x" + std::to_string(height_) +
+                 " (frame " + std::to_string(eff_frame) + ")\n\n";
+    guide_txt += "Bundle Contents:\n";
+    guide_txt += "  - classic_ref.bmp        : Flat ungraded Classic reference frame\n";
+    guide_txt += "  - hd2d_ref.bmp           : Current HD-2D graded target frame\n";
+    guide_txt += "  - depth_ref.bmp          : Optical DoF depth heatmap (emerald=focus, amber=near, blue=far)\n";
+    guide_txt += "  - look.cube              : 3D LUT (" + std::to_string(eff_lut.size) + "^3 DaVinci .cube)\n";
+    guide_txt += "  - look.cdl               : ASC-CDL v1.01 XML grade\n";
+    guide_txt += "  - camera_sweep.json      : Smoothstep camera turntable keyframe schedule\n";
+    guide_txt += "  - resolve_bundle.json    : Bundle manifest & full Toybox look parameters\n\n";
+    guide_txt += "DaVinci Resolve Setup Steps:\n";
+    guide_txt += "  1. Import classic_ref.bmp, hd2d_ref.bmp, and depth_ref.bmp into the Media Pool.\n";
+    guide_txt += "  2. Place classic_ref.bmp on V1 and hd2d_ref.bmp on V2 (or load as Reference Stills)\n";
+    guide_txt += "     to compare ungraded Classic pixels against the HD-2D look.\n";
+    guide_txt += "  3. In the Color page, load look.cube onto a serial node as a 3D LUT or import\n";
+    guide_txt += "     look.cdl via Color -> Color Decision List -> Import CDL.\n";
+    guide_txt += "  4. Use depth_ref.bmp as a visual matte guide when tuning DoF blur and haze.\n";
+    guide_txt += "  5. Export your updated .cube LUT or .cdl XML outside the Git repository and\n";
+    guide_txt += "     load it back in the HD-2D Toybox Control Deck.\n";
+
+    const std::uint64_t lut_digest = eff_lut.entries.empty()
+        ? kFnvOffset
+        : fnv_bytes(kFnvOffset, eff_lut.entries.data(), eff_lut.entries.size() * sizeof(Hd2dCubeLutRgb));
+
+    Hd2dToyboxLookSpec packed_spec = active_spec;
+    packed_spec.lut_cube_path = "look.cube";
+
+    std::string bundle_json;
+    bundle_json.reserve(2048u);
+    bundle_json += "{\"schema\":";
+    append_json_escaped(bundle_json, kHd2dToyboxResolveBundleSchema);
+    bundle_json += ",\"format_version\":1,\"look_name\":";
+    append_json_escaped(bundle_json, active_spec.look_name);
+    {
+        char hdr[220]{};
+        std::snprintf(
+            hdr,
+            sizeof(hdr),
+            ",\"width\":%u,\"height\":%u,\"frame_num\":%u,\"lut_size\":%u",
+            static_cast<unsigned>(width_),
+            static_cast<unsigned>(height_),
+            static_cast<unsigned>(eff_frame),
+            static_cast<unsigned>(eff_lut.size));
+        bundle_json += hdr;
+    }
+    bundle_json += ",\"lut_digest\":";
+    append_json_escaped(bundle_json, hex_u64_local(lut_digest));
+    bundle_json += ",\"showcase_scene\":";
+    append_json_escaped(bundle_json, to_string(showcase_scene_));
+    bundle_json += ",\"weather_mood\":";
+    append_json_escaped(bundle_json, to_string(active_spec.weather_mood));
+    bundle_json += ",\"weather_tod\":";
+    append_json_escaped(bundle_json, to_weather_tod_string(active_spec.weather_mood));
+    bundle_json += ",\"active_backend\":";
+    append_json_escaped(bundle_json, to_string(eff_backend));
+    bundle_json += ",\"frame_hashes\":{\"classic_ref\":";
+    bundle_json += std::to_string(static_cast<unsigned long long>(classic_hash));
+    bundle_json += ",\"hd2d_ref\":";
+    bundle_json += std::to_string(static_cast<unsigned long long>(hd2d_hash));
+    bundle_json += ",\"depth_ref\":";
+    bundle_json += std::to_string(static_cast<unsigned long long>(depth_hash));
+    bundle_json += "},\"files\":{\"classic_ref\":\"classic_ref.bmp\",\"hd2d_ref\":\"hd2d_ref.bmp\","
+                   "\"depth_ref\":\"depth_ref.bmp\",\"cube\":\"look.cube\",\"cdl\":\"look.cdl\","
+                   "\"camera_sweep\":\"camera_sweep.json\",\"import_guide\":\"resolve_import_guide.txt\","
+                   "\"manifest\":\"resolve_bundle.json\"},\"look\":";
+    bundle_json += serialize_hd2d_toybox_look_json(packed_spec);
+    bundle_json += "}\n";
+
+    if (write_files) {
+        if (!write_bytes_atomic_file(cube_path, cube_text, error_out) ||
+            !write_bytes_atomic_file(cdl_path, cdl_text, error_out) ||
+            !write_bytes_atomic_file(sweep_path, sweep_json, error_out) ||
+            !write_bytes_atomic_file(guide_path, guide_txt, error_out) ||
+            !write_bytes_atomic_file(manifest_path, bundle_json, error_out)) {
+            rollback_partial();
+            return false;
+        }
+    } else {
+        Hd2dCubeLut3D check_lut{};
+        Hd2dToyboxAscCdl check_cdl{};
+        if (!parse_hd2d_cube_lut_text(cube_text, check_lut, error_out) ||
+            !parse_hd2d_toybox_cdl_xml(cdl_text, check_cdl, error_out) ||
+            sweep_json.empty() ||
+            guide_txt.empty() ||
+            bundle_json.empty()) {
+            return false;
+        }
+    }
+
+    if (result_out != nullptr) {
+        result_out->output_dir = target_dir.u8string();
+        result_out->manifest_path = manifest_path.u8string();
+        result_out->classic_ref_path = classic_path.u8string();
+        result_out->hd2d_ref_path = hd2d_path.u8string();
+        result_out->depth_ref_path = depth_path.u8string();
+        result_out->cube_path = cube_path.u8string();
+        result_out->cdl_path = cdl_path.u8string();
+        result_out->camera_sweep_path = sweep_path.u8string();
+        result_out->import_guide_path = guide_path.u8string();
+        result_out->width = width_;
+        result_out->height = height_;
+        result_out->frame_num = eff_frame;
+        result_out->lut_size = eff_lut.size;
+        result_out->lut_digest_fnv1a = lut_digest;
+        result_out->classic_frame_hash_fnv1a = classic_hash;
+        result_out->hd2d_frame_hash_fnv1a = hd2d_hash;
+        result_out->depth_frame_hash_fnv1a = depth_hash;
+        result_out->showcase_scene = showcase_scene_;
+        result_out->weather_mood = active_spec.weather_mood;
+        result_out->active_backend = eff_backend;
+    }
+    last_error_.clear();
+    if (error_out != nullptr) {
+        error_out->clear();
+    }
+    return true;
+}
+
 bool Hd2dToyboxRenderer::set_custom_fragment_shader_source(
     std::string_view fs_source,
     std::string* error_out) {
@@ -4567,6 +4934,58 @@ std::string run_hd2d_toybox_self_check_json() {
         }
     }
 
+    // Phase 2.0 DaVinci Resolve Reference Bundle export + atomic outside-repo check.
+    bool resolve_bundle_ok = false;
+    std::uint64_t resolve_bundle_mix = 0u;
+    {
+        std::error_code tmp_ec;
+        r->set_weather_mood_by_name("sunset", true, &err);
+        r->set_showcase_scene(Hd2dToyboxShowcaseScene::special_shot);
+        r->set_compare_mode(Hd2dToyboxCompareMode::slot_a);
+        const bool empty_rejected = !r->export_resolve_reference_bundle("", 7u, nullptr, &err);
+        Hd2dToyboxResolveBundleResult rb_res{};
+        bool io_or_mem_ok = false;
+
+        const auto tmp_base = std::filesystem::temp_directory_path(tmp_ec);
+        bool disk_writable = false;
+        std::filesystem::path sc_dir;
+        if (!tmp_ec && !tmp_base.empty()) {
+            sc_dir = tmp_base / "captain_toybox_selfcheck_resolve_bundle";
+            std::filesystem::remove_all(sc_dir, tmp_ec);
+            if (std::filesystem::create_directories(sc_dir, tmp_ec) && !tmp_ec) {
+                disk_writable = true;
+            }
+        }
+        if (disk_writable) {
+            const bool exp_ok = r->export_resolve_reference_bundle(sc_dir.u8string(), 7u, &rb_res, &err);
+            io_or_mem_ok =
+                exp_ok &&
+                std::filesystem::is_regular_file(sc_dir / "classic_ref.bmp", tmp_ec) &&
+                std::filesystem::is_regular_file(sc_dir / "hd2d_ref.bmp", tmp_ec) &&
+                std::filesystem::is_regular_file(sc_dir / "depth_ref.bmp", tmp_ec) &&
+                std::filesystem::is_regular_file(sc_dir / "look.cube", tmp_ec) &&
+                std::filesystem::is_regular_file(sc_dir / "look.cdl", tmp_ec) &&
+                std::filesystem::is_regular_file(sc_dir / "camera_sweep.json", tmp_ec) &&
+                std::filesystem::is_regular_file(sc_dir / "resolve_import_guide.txt", tmp_ec) &&
+                std::filesystem::is_regular_file(sc_dir / "resolve_bundle.json", tmp_ec);
+            std::filesystem::remove_all(sc_dir, tmp_ec);
+        } else {
+            io_or_mem_ok = r->export_resolve_reference_bundle_impl(nullptr, 7u, &rb_res, &err, {});
+        }
+        const bool hashes_distinct =
+            rb_res.classic_frame_hash_fnv1a != 0u &&
+            rb_res.hd2d_frame_hash_fnv1a != 0u &&
+            rb_res.depth_frame_hash_fnv1a != 0u &&
+            rb_res.classic_frame_hash_fnv1a != rb_res.hd2d_frame_hash_fnv1a &&
+            rb_res.hd2d_frame_hash_fnv1a != rb_res.depth_frame_hash_fnv1a &&
+            rb_res.classic_frame_hash_fnv1a != rb_res.depth_frame_hash_fnv1a;
+        resolve_bundle_ok = empty_rejected && io_or_mem_ok && hashes_distinct;
+        resolve_bundle_mix =
+            rb_res.classic_frame_hash_fnv1a ^
+            (rb_res.hd2d_frame_hash_fnv1a * 1315423911ULL) ^
+            (rb_res.depth_frame_hash_fnv1a * 2654435761ULL);
+    }
+
     const bool distinct_ok =
         st_a.lut_applied && st_a.shadows_drawn && st_a.dof_applied &&
         st_a.active_particles > 0u &&
@@ -4579,7 +4998,8 @@ std::string run_hd2d_toybox_self_check_json() {
         synth_ok &&
         scenes_ok &&
         weather_moods_ok &&
-        camera_sweep_ok;
+        camera_sweep_ok &&
+        resolve_bundle_ok;
 
     const std::uint64_t digest =
         st_a.frame_hash_fnv1a ^
@@ -4588,7 +5008,8 @@ std::string run_hd2d_toybox_self_check_json() {
         (st_sbs.frame_hash_fnv1a * 2654435761ULL) ^
         scenes_mix ^
         moods_mix ^
-        sweep_mix;
+        sweep_mix ^
+        resolve_bundle_mix;
     static constexpr char kHex[] = "0123456789abcdef";
     std::string hex = "0x";
     for (int b = 15; b >= 0; --b) {
@@ -4596,7 +5017,7 @@ std::string run_hd2d_toybox_self_check_json() {
     }
     const bool all_ok = json_ok && reject_ok && render_ok && distinct_ok;
     std::string out;
-    out.reserve(460u);
+    out.reserve(490u);
     out += "{\"schema\":\"captain.hd2d.toybox_self_check.v1\",\"all_checks_passed\":";
     out += (all_ok ? "true" : "false");
     out += ",\"json_ok\":";
@@ -4615,6 +5036,8 @@ std::string run_hd2d_toybox_self_check_json() {
     out += (weather_moods_ok ? "true" : "false");
     out += ",\"camera_sweep_ok\":";
     out += (camera_sweep_ok ? "true" : "false");
+    out += ",\"resolve_bundle_ok\":";
+    out += (resolve_bundle_ok ? "true" : "false");
     out += ",\"digest\":\"";
     out += hex;
     out += "\"}";

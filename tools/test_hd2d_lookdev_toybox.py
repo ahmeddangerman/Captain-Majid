@@ -2775,6 +2775,245 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
                 win.close()
                 app.processEvents()
 
+    def test_phase20_resolve_reference_bundle_cli_and_fallback(self) -> None:
+        look = toybox.make_default_look()
+        look.update(toybox.MOOD_STARTERS["golden_sunset"])
+        look["look_name"] = "phase20_sunset_ref"
+
+        illegal_bundle = REPO_ROOT / "build" / "illegal_phase20_resolve_bundle"
+        illegal_favs = REPO_ROOT / "build" / "illegal_phase20_favorites.json"
+        with self.assertRaisesRegex(ValueError, "inside Git repo"):
+            toybox.export_resolve_reference_bundle_outside_repo(
+                illegal_bundle, look, toybox_exe=None, repo_root=REPO_ROOT
+            )
+        with self.assertRaisesRegex(ValueError, "inside Git repo"):
+            toybox.save_favorites_outside_repo(
+                illegal_favs, {"synth:retro_crt_warm"}, repo_root=REPO_ROOT
+            )
+        self.assertFalse(illegal_bundle.exists())
+        self.assertFalse(illegal_favs.exists())
+
+        # Pure-Python filter & favorites persistence outside Git (PIL=None).
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_p20_fb_") as tmp:
+            troot = Path(tmp)
+            with mock.patch.dict(sys.modules, {"PIL": None, "PIL.Image": None}):
+                fav_file = troot / "favorites.json"
+                saved_fav = toybox.save_favorites_outside_repo(
+                    fav_file,
+                    [
+                        toybox.preset_favorite_id("synth", "retro_crt_warm"),
+                        toybox.preset_favorite_id("external", "sunset_pack.json"),
+                    ],
+                    repo_root=REPO_ROOT,
+                )
+                loaded_favs = set(toybox.load_favorites_outside_repo(saved_fav, repo_root=REPO_ROOT))
+                self.assertEqual(loaded_favs, {"external:sunset_pack.json", "synth:retro_crt_warm"})
+
+                self.assertEqual(
+                    toybox.filter_synth_preset_names(
+                        list(toybox.LUT_SYNTH_PRESETS.keys()),
+                        search_text="crt",
+                    ),
+                    ["retro_crt_warm"],
+                )
+                self.assertEqual(
+                    toybox.filter_synth_preset_names(
+                        list(toybox.LUT_SYNTH_PRESETS.keys()),
+                        favorites=loaded_favs,
+                        favorites_only=True,
+                    ),
+                    ["retro_crt_warm"],
+                )
+
+                fb_bundle = troot / "fb_resolve_bundle"
+                fb_res = toybox.export_resolve_reference_bundle_outside_repo(
+                    fb_bundle,
+                    look,
+                    toybox_exe=None,
+                    width=240,
+                    height=135,
+                    lut_size=5,
+                    frame_num=4,
+                    showcase_scene="special_shot",
+                    repo_root=REPO_ROOT,
+                )
+                self.assertTrue(fb_res["ok"])
+                self.assertEqual(fb_res["backend"], "python_fallback")
+                req_files = (
+                    "classic_ref.bmp",
+                    "hd2d_ref.bmp",
+                    "depth_ref.bmp",
+                    "look.cube",
+                    "look.cdl",
+                    "camera_sweep.json",
+                    "resolve_import_guide.txt",
+                    "resolve_bundle.json",
+                )
+                for fn in req_files:
+                    self.assertTrue((fb_bundle / fn).is_file(), f"Missing {fn}")
+                bmp_bytes = [(fb_bundle / b).read_bytes() for b in ("classic_ref.bmp", "hd2d_ref.bmp", "depth_ref.bmp")]
+                for bdata in bmp_bytes:
+                    self.assertEqual(bdata[:2], b"BM")
+                self.assertEqual(len(set(bmp_bytes)), 3, "classic_ref, hd2d_ref, depth_ref must differ")
+                manifest = json.loads((fb_bundle / "resolve_bundle.json").read_text(encoding="utf-8"))
+                self.assertEqual(manifest["schema"], toybox.RESOLVE_BUNDLE_SCHEMA)
+                sweep_doc = json.loads((fb_bundle / "camera_sweep.json").read_text(encoding="utf-8"))
+                self.assertEqual(sweep_doc["schema"], toybox.CAMERA_SWEEP_SCHEMA)
+
+        exe = toybox.find_toybox_binary()
+        if exe is None:
+            return
+
+        sc_proc = subprocess.run(
+            [str(exe), "--self-check"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=20,
+            check=True,
+        )
+        sc_doc = json.loads(sc_proc.stdout.strip().splitlines()[-1])
+        self.assertTrue(sc_doc.get("all_checks_passed"), sc_doc)
+        self.assertTrue(sc_doc.get("resolve_bundle_ok"), sc_doc)
+
+        bad_proc = subprocess.run(
+            [str(exe), "--export-resolve-bundle", str(illegal_bundle), "--repo-root", str(REPO_ROOT)],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=20,
+        )
+        self.assertNotEqual(bad_proc.returncode, 0)
+        self.assertFalse(illegal_bundle.exists())
+
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_p20_cli_") as tmp:
+            troot = Path(tmp)
+            cli_dir = troot / "cli_resolve_bundle"
+            cli_res = toybox.export_resolve_reference_bundle_outside_repo(
+                cli_dir,
+                look,
+                toybox_exe=exe,
+                width=240,
+                height=135,
+                frame_num=7,
+                showcase_scene="special_shot",
+                repo_root=REPO_ROOT,
+            )
+            self.assertTrue(cli_res["ok"])
+            self.assertEqual(cli_res["backend"], "native_cli")
+            self.assertEqual(len({
+                cli_res["classic_frame_hash"],
+                cli_res["hd2d_frame_hash"],
+                cli_res["depth_frame_hash"],
+            }), 3)
+            for fn in (
+                "classic_ref.bmp",
+                "hd2d_ref.bmp",
+                "depth_ref.bmp",
+                "look.cube",
+                "look.cdl",
+                "camera_sweep.json",
+                "resolve_import_guide.txt",
+                "resolve_bundle.json",
+            ):
+                self.assertTrue((cli_dir / fn).is_file(), f"Missing native bundle file: {fn}")
+            cdl_root = ET.fromstring((cli_dir / "look.cdl").read_text(encoding="utf-8"))
+            self.assertIn("urn:ASC:CDL:v1.01", cdl_root.tag)
+            cube_lines = (cli_dir / "look.cube").read_text(encoding="utf-8").splitlines()
+            self.assertTrue(any(line.startswith("LUT_3D_SIZE ") for line in cube_lines))
+            guide_txt = (cli_dir / "resolve_import_guide.txt").read_text(encoding="utf-8")
+            self.assertIn("DaVinci Resolve", guide_txt)
+            self.assertIn("classic_ref.bmp", guide_txt)
+
+    def test_pyside6_phase20_resolve_bundle_search_and_favorites_ui(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PySide6.QtWidgets import QApplication  # type: ignore[import-not-found]
+        except Exception:
+            self.skipTest("PySide6 not installed in active interpreter")
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_p20_ui_") as tmp:
+            troot = Path(tmp)
+            lib_dir = troot / "ext_lib"
+            lib_dir.mkdir()
+            sunset = toybox.make_default_look()
+            sunset.update(toybox.MOOD_STARTERS["golden_sunset"])
+            sunset["look_name"] = "sunset_stadium"
+            night = toybox.make_default_look()
+            night.update(toybox.MOOD_STARTERS["night_floodlight"])
+            night["look_name"] = "night_derby"
+            toybox.save_look_json_outside_repo(lib_dir / "sunset_stadium.json", sunset, repo_root=REPO_ROOT)
+            toybox.save_look_json_outside_repo(lib_dir / "night_derby.json", night, repo_root=REPO_ROOT)
+            toybox.save_cube_lut_outside_repo(lib_dir / "warm_crt.cube", sunset, size=4, repo_root=REPO_ROOT)
+            fav_file = troot / "ui_favorites.json"
+
+            with mock.patch.dict(sys.modules, {"PIL": None, "PIL.Image": None}):
+                win = toybox.launch_toybox_ui(favorites_path=fav_file)
+                try:
+                    self.assertEqual(win.export_resolve_ref_bundle_btn.text(), "Export Resolve Bundle Outside Repo")
+                    win.set_external_library_folder(lib_dir)
+                    self.assertEqual(win.library_combo.count(), 4)
+
+                    # Search filter narrows both external library & synth LUT presets
+                    win.preset_search_edit.setText("night")
+                    app.processEvents()
+                    synth_filtered = [
+                        win.lut_synth_preset_combo.itemData(i)
+                        for i in range(win.lut_synth_preset_combo.count())
+                    ]
+                    self.assertEqual(synth_filtered, ["championship_night"])
+                    self.assertEqual(win.library_combo.count(), 2)  # placeholder + night_derby.json
+
+                    # Star championship_night and night_derby.json, then clear search and toggle ★ Favorites Only
+                    win.toggle_favorite_current_synth_preset()
+                    win.library_combo.setCurrentIndex(1)
+                    win.toggle_favorite_current_library_entry()
+                    win.preset_search_edit.clear()
+                    win.favorites_only_btn.setChecked(True)
+                    app.processEvents()
+                    self.assertEqual(
+                        [win.lut_synth_preset_combo.itemData(i) for i in range(win.lut_synth_preset_combo.count())],
+                        ["championship_night"],
+                    )
+                    self.assertIn("★ championship_night", win.lut_synth_preset_combo.itemText(0))
+                    self.assertEqual(win.library_combo.count(), 2)
+                    self.assertTrue(fav_file.is_file())
+
+                    # Reject Resolve Reference Bundle export inside REPO_ROOT
+                    with self.assertRaisesRegex(ValueError, "inside Git repo"):
+                        win.export_resolve_reference_bundle(REPO_ROOT / "build" / "illegal_p20_ui_bundle")
+
+                    # Export Resolve Reference Bundle outside REPO_ROOT
+                    out_bundle = troot / "ui_resolve_ref_bundle"
+                    res = win.export_resolve_reference_bundle(out_bundle, width=240, height=135)
+                    self.assertTrue(res["ok"])
+                    for fn in (
+                        "classic_ref.bmp",
+                        "hd2d_ref.bmp",
+                        "depth_ref.bmp",
+                        "look.cube",
+                        "look.cdl",
+                        "camera_sweep.json",
+                        "resolve_import_guide.txt",
+                        "resolve_bundle.json",
+                    ):
+                        self.assertTrue((out_bundle / fn).is_file(), f"Missing UI bundle file: {fn}")
+                    self.assertIn("Resolve Reference Bundle", win.status_label.text())
+                finally:
+                    win.close()
+                    app.processEvents()
+
+                # Reloading a fresh window with the same outside-Git favorites file restores ★ stars
+                win2 = toybox.launch_toybox_ui(favorites_path=fav_file)
+                try:
+                    self.assertTrue(win2.is_synth_preset_favorite("championship_night"))
+                finally:
+                    win2.close()
+                    app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

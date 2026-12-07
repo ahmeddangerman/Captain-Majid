@@ -84,6 +84,7 @@ inline constexpr std::string_view kHd2dToyboxScenesSchema = "captain.hd2d.toybox
 inline constexpr std::string_view kHd2dToyboxWeatherMoodsSchema = "captain.hd2d.toybox_weather_moods.v1";
 inline constexpr std::string_view kHd2dToyboxCameraSweepSchema = "captain.hd2d.toybox_camera_sweep.v1";
 inline constexpr std::string_view kHd2dToyboxMoodMatrixSchema = "captain.hd2d.toybox_mood_matrix.v1";
+inline constexpr std::string_view kHd2dToyboxResolveBundleSchema = "captain.hd2d.toybox_resolve_bundle.v1";
 inline constexpr std::uint32_t kHd2dToyboxMaxSweepFrames = 60u;
 std::string serialize_hd2d_toybox_scenes_json();
 std::string serialize_hd2d_toybox_weather_moods_json();
@@ -237,6 +238,29 @@ struct Hd2dToyboxMoodMatrixResult {
     std::vector<Hd2dToyboxMoodMatrixEntry> entries{};
 };
 
+struct Hd2dToyboxResolveBundleResult {
+    std::string output_dir{};
+    std::string manifest_path{};
+    std::string classic_ref_path{};
+    std::string hd2d_ref_path{};
+    std::string depth_ref_path{};
+    std::string cube_path{};
+    std::string cdl_path{};
+    std::string camera_sweep_path{};
+    std::string import_guide_path{};
+    std::uint32_t width = 0u;
+    std::uint32_t height = 0u;
+    std::uint32_t frame_num = 1u;
+    std::uint32_t lut_size = 0u;
+    std::uint64_t lut_digest_fnv1a = 0u;
+    std::uint64_t classic_frame_hash_fnv1a = 0u;
+    std::uint64_t hd2d_frame_hash_fnv1a = 0u;
+    std::uint64_t depth_frame_hash_fnv1a = 0u;
+    Hd2dToyboxShowcaseScene showcase_scene = Hd2dToyboxShowcaseScene::dribble;
+    Hd2dToyboxWeatherMood weather_mood = Hd2dToyboxWeatherMood::clear_day;
+    Hd2dToyboxBackend active_backend = Hd2dToyboxBackend::cpu;
+};
+
 float hd2d_toybox_smoothstep(float t) noexcept;
 CameraKeyframe make_hd2d_toybox_camera_keyframe(const Hd2dToyboxLookSpec& spec) noexcept;
 void clamp_hd2d_toybox_camera_keyframe(CameraKeyframe& kf) noexcept;
@@ -339,6 +363,13 @@ public:
         const std::string& dir_utf8,
         std::uint32_t frame_num = 1u,
         Hd2dToyboxMoodMatrixResult* result_out = nullptr,
+        std::string* error_out = nullptr,
+        const std::string& repo_root_utf8 = {});
+
+    bool export_resolve_reference_bundle(
+        const std::string& dir_utf8,
+        std::uint32_t frame_num = 0u,
+        Hd2dToyboxResolveBundleResult* result_out = nullptr,
         std::string* error_out = nullptr,
         const std::string& repo_root_utf8 = {});
 
@@ -455,6 +486,13 @@ private:
 
     bool ensure_gl_pass_ready(std::string* error_out);
     bool ensure_cpu_pass_ready(std::string* error_out);
+    bool export_resolve_reference_bundle_impl(
+        const std::string* dir_utf8_or_null,
+        std::uint32_t frame_num,
+        Hd2dToyboxResolveBundleResult* result_out,
+        std::string* error_out,
+        const std::string& repo_root_utf8);
+    friend std::string run_hd2d_toybox_self_check_json();
     bool sync_pass_lut(
         Hd2dGlPostprocessPass& pass,
         std::uint8_t needed_slot,

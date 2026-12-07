@@ -44,6 +44,8 @@ if str(TOOLS_DIR) not in sys.path:
 from tools import classic_mod_validator as validator  # noqa: E402
 
 LOOK_SCHEMA = "captain.hd2d.toybox_look.v1"
+RESOLVE_BUNDLE_SCHEMA = "captain.hd2d.toybox_resolve_bundle.v1"
+FAVORITES_SCHEMA = "captain.hd2d.toybox_favorites.v1"
 DEFAULT_SANDBOX_PACK_DIR = REPO_ROOT.parent / "Captain-Majid-analysis" / "hd2d_sandbox_packs"
 COMPARE_MODES: tuple[str, ...] = (
     "split_wipe",
@@ -1467,13 +1469,20 @@ def _write_rgb24_bmp(
     pixel_size = row_stride * h
     file_size = 54 + pixel_size
 
-    sky_bgr = _apply_fallback_look_to_bgr((168, 88, 40), look)
-    turf_bgr = _apply_fallback_look_to_bgr((48, 118, 34), look)
-    line_bgr = _apply_fallback_look_to_bgr((240, 240, 240), look)
-    rain_density = float(look.get("rain_density", 0.0)) if look else 0.0
-    snow_density = float(look.get("snow_density", 0.0)) if look else 0.0
-    horizon_haze = float(look.get("horizon_haze", 0.14)) if look else 0.14
-    raw_mood = str((look or {}).get("weather_mood") or "clear_day")
+    is_classic_flat = compare_mode == "classic_original"
+    eff_look = None if is_classic_flat else look
+    if is_classic_flat:
+        sky_bgr = (245, 148, 66)
+        turf_bgr = (41, 163, 20)
+        line_bgr = (240, 240, 240)
+    else:
+        sky_bgr = _apply_fallback_look_to_bgr((168, 88, 40), eff_look)
+        turf_bgr = _apply_fallback_look_to_bgr((48, 118, 34), eff_look)
+        line_bgr = _apply_fallback_look_to_bgr((240, 240, 240), eff_look)
+    rain_density = float(eff_look.get("rain_density", 0.0)) if eff_look else 0.0
+    snow_density = float(eff_look.get("snow_density", 0.0)) if eff_look else 0.0
+    horizon_haze = float(eff_look.get("horizon_haze", 0.14)) if eff_look else 0.0
+    raw_mood = str((eff_look or {}).get("weather_mood") or "clear_day")
     if raw_mood == "snow" or snow_density > 0.2:
         frost = max(0.25 if raw_mood == "snow" else 0.0, snow_density * 0.65)
         turf_bgr = (
@@ -2644,6 +2653,386 @@ def export_camera_sweep_outside_repo(
         "frames": [str(p) for p in written_frames],
         "manifest": manifest,
     }
+
+
+def preset_favorite_id(kind: str, identifier: str) -> str:
+    clean_kind = str(kind or "").strip().lower()
+    if clean_kind not in ("synth", "external"):
+        raise ValueError(f"Unsupported favorite preset kind {kind!r}")
+    clean_id = str(identifier or "").strip()
+    if not clean_id:
+        raise ValueError("Preset favorite identifier cannot be empty")
+    return f"{clean_kind}:{clean_id}"
+
+
+def save_favorites_outside_repo(
+    path: Path,
+    favorites: Sequence[str] | set[str],
+    *,
+    repo_root: Path = REPO_ROOT,
+) -> Path:
+    """Persist toybox preset favorites strictly outside the Git repository."""
+    target = check_safe_sandbox_output_path(Path(path), repo_root=repo_root)
+    cleaned = sorted({str(x).strip() for x in favorites if str(x).strip()})
+    payload = {
+        "schema": FAVORITES_SCHEMA,
+        "format_version": 1,
+        "favorites": cleaned,
+    }
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, target)
+    return target
+
+
+def load_favorites_outside_repo(
+    path: Path,
+    *,
+    repo_root: Path = REPO_ROOT,
+) -> list[str]:
+    """Load toybox preset favorites strictly outside the Git repository."""
+    target = check_safe_sandbox_output_path(Path(path), repo_root=repo_root)
+    if not target.is_file():
+        return []
+    raw = json.loads(target.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict) or raw.get("schema") != FAVORITES_SCHEMA:
+        raise ValueError("Invalid HD-2D Toybox favorites JSON schema")
+    items = raw.get("favorites")
+    if not isinstance(items, list):
+        raise ValueError("Invalid HD-2D Toybox favorites list")
+    return sorted({str(x).strip() for x in items if isinstance(x, str) and x.strip()})
+
+
+def filter_external_preset_entries(
+    entries: Sequence[dict[str, Any]],
+    *,
+    search_text: str = "",
+    favorites: set[str] | None = None,
+    favorites_only: bool = False,
+) -> list[dict[str, Any]]:
+    query = str(search_text or "").strip().lower()
+    favs = favorites or set()
+    out: list[dict[str, Any]] = []
+    for entry in entries:
+        rel_or_path = str(entry.get("rel_path") or entry.get("path") or entry.get("name") or "")
+        fav_id = preset_favorite_id("external", rel_or_path) if rel_or_path else ""
+        if favorites_only and fav_id not in favs:
+            continue
+        if query:
+            hay = " ".join(
+                [
+                    str(entry.get("name") or ""),
+                    str(entry.get("label") or ""),
+                    str(entry.get("rel_path") or ""),
+                    str(entry.get("kind") or ""),
+                ]
+            ).lower()
+            if query not in hay:
+                continue
+        out.append(entry)
+    return out
+
+
+def filter_synth_preset_names(
+    preset_names: Sequence[str],
+    *,
+    search_text: str = "",
+    favorites: set[str] | None = None,
+    favorites_only: bool = False,
+) -> list[str]:
+    query = str(search_text or "").strip().lower()
+    favs = favorites or set()
+    out: list[str] = []
+    for name in preset_names:
+        fav_id = preset_favorite_id("synth", name)
+        if favorites_only and fav_id not in favs:
+            continue
+        if query:
+            preset_meta = LUT_SYNTH_PRESETS.get(name, {})
+            hay = f"{name} {preset_meta.get('title', '')}".lower()
+            if query not in hay:
+                continue
+        out.append(name)
+    return out
+
+
+def export_resolve_reference_bundle_outside_repo(
+    bundle_dir: Path,
+    look: dict[str, Any],
+    *,
+    toybox_exe: Path | None = None,
+    width: int = 1280,
+    height: int = 720,
+    lut_size: int = 17,
+    frame_num: int = 1,
+    backend: str = "auto",
+    showcase_scene: str = "dribble",
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, Any]:
+    """Export Phase 2.0 DaVinci Resolve reference bundle strictly outside the Git repository."""
+    scene_arg = normalize_showcase_scene(showcase_scene)
+    backend_arg = normalize_toybox_backend(backend)
+    target_dir = check_safe_sandbox_output_path(Path(bundle_dir), repo_root=repo_root)
+    if target_dir.is_file():
+        raise ValueError(f"Resolve bundle target path is an existing file: {target_dir}")
+
+    sw = max(160, min(1920, int(width)))
+    sh = max(90, min(1080, int(height)))
+    f_num = max(1, int(frame_num))
+    l_sz = max(2, min(33, int(lut_size)))
+
+    merged_look = make_default_look()
+    merged_look.update(look)
+    merged_look["schema"] = LOOK_SCHEMA
+    merged_look["format_version"] = 1
+
+    bundle_filenames = (
+        "classic_ref.bmp",
+        "hd2d_ref.bmp",
+        "depth_ref.bmp",
+        "look.cube",
+        "look.cdl",
+        "camera_sweep.json",
+        "resolve_import_guide.txt",
+        "resolve_bundle.json",
+    )
+    for fname in bundle_filenames:
+        check_safe_sandbox_output_path(target_dir / fname, repo_root=repo_root)
+
+    if toybox_exe is not None and Path(toybox_exe).is_file():
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_resref_") as tmp:
+            tmp_look = Path(tmp) / "look.json"
+            tmp_look.write_text(json.dumps(merged_look, indent=2), encoding="utf-8")
+            cmd = [
+                str(toybox_exe),
+                "--look",
+                str(tmp_look),
+                "--scene",
+                scene_arg,
+                "--backend",
+                backend_arg,
+                "--width",
+                str(sw),
+                "--height",
+                str(sh),
+                "--frame",
+                str(f_num),
+                "--export-resolve-bundle",
+                str(target_dir),
+                "--repo-root",
+                str(repo_root),
+            ]
+            lut_path = str(merged_look.get("lut_cube_path") or "").strip()
+            if lut_path and Path(lut_path).is_file():
+                cmd.extend(["--lut", lut_path])
+            startupinfo = None
+            if os.name == "nt":
+                startupinfo = subprocess.STARTUPINFO()
+                startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                startupinfo.wShowWindow = 0
+            proc = subprocess.run(
+                cmd,
+                cwd=str(repo_root),
+                startupinfo=startupinfo,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError(
+                    (proc.stderr or proc.stdout).strip() or "captain-hd2d-toybox --export-resolve-bundle failed"
+                )
+            doc = json.loads(proc.stdout.strip().splitlines()[-1])
+            manifest = json.loads((target_dir / "resolve_bundle.json").read_text(encoding="utf-8"))
+            return {
+                **doc,
+                "backend": "native_cli",
+                "bundle_dir": str(target_dir),
+                "manifest": manifest,
+            }
+
+    dir_existed = target_dir.exists()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        classic_path = target_dir / "classic_ref.bmp"
+        hd2d_path = target_dir / "hd2d_ref.bmp"
+        depth_path = target_dir / "depth_ref.bmp"
+        cube_path = target_dir / "look.cube"
+        cdl_path = target_dir / "look.cdl"
+        sweep_path = target_dir / "camera_sweep.json"
+        guide_path = target_dir / "resolve_import_guide.txt"
+        manifest_path = target_dir / "resolve_bundle.json"
+
+        for bmp_path, cmp_mode in (
+            (classic_path, "classic_original"),
+            (hd2d_path, "slot_a"),
+            (depth_path, "depth_map"),
+        ):
+            tmp_bmp = bmp_path.with_suffix(".bmp.tmp")
+            _write_rgb24_bmp(
+                tmp_bmp,
+                sw,
+                sh,
+                look=merged_look,
+                compare_mode=cmp_mode,
+                showcase_scene=scene_arg,
+            )
+            os.replace(tmp_bmp, bmp_path)
+
+        save_cube_lut_outside_repo(cube_path, merged_look, size=l_sz, repo_root=repo_root)
+        save_cdl_outside_repo(cdl_path, merged_look, repo_root=repo_root)
+
+        kf_start, kf_end = make_default_camera_sweep_keyframes(merged_look)
+        sweep_frames = []
+        sweep_count = 24
+        for idx in range(sweep_count):
+            t = float(idx) / float(sweep_count - 1)
+            sweep_frames.append(
+                {
+                    "index": idx + 1,
+                    "frame_num": f_num + idx,
+                    "t": round(t, 6),
+                    "smooth_t": round(smoothstep(t), 6),
+                    "keyframe": interpolate_camera_keyframe(kf_start, kf_end, t),
+                }
+            )
+        active_mood = str(merged_look.get("weather_mood") or "clear_day")
+        sweep_manifest = {
+            "schema": CAMERA_SWEEP_SCHEMA,
+            "format_version": 1,
+            "interpolation": "smoothstep",
+            "frame_count": sweep_count,
+            "start_frame_num": f_num,
+            "fps": 24.0,
+            "width": sw,
+            "height": sh,
+            "showcase_scene": scene_arg,
+            "weather_mood": active_mood,
+            "weather_tod": weather_mood_to_tod(active_mood),
+            "active_backend": "cpu",
+            "start_keyframe": kf_start,
+            "end_keyframe": kf_end,
+            "frames": sweep_frames,
+        }
+        tmp_sweep = sweep_path.with_suffix(".json.tmp")
+        tmp_sweep.write_text(json.dumps(sweep_manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp_sweep, sweep_path)
+
+        look_name = str(merged_look.get("look_name") or "sandbox_look")
+        guide_lines = [
+            f"Captain Tsubasa II HD-2D Look-Dev Toybox — DaVinci Resolve Reference Bundle ({look_name})",
+            "=" * 74,
+            "",
+            f"Look Name    : {look_name}",
+            f"Scene        : {scene_arg}",
+            f"Weather Mood : {active_mood} ({weather_mood_to_tod(active_mood)})",
+            f"Resolution   : {sw}x{sh} (frame {f_num})",
+            "",
+            "Bundle Contents:",
+            "  - classic_ref.bmp        : Flat ungraded Classic reference frame",
+            "  - hd2d_ref.bmp           : Current HD-2D graded target frame",
+            "  - depth_ref.bmp          : Optical DoF depth heatmap (emerald=focus, amber=near, blue=far)",
+            f"  - look.cube              : 3D LUT ({l_sz}^3 DaVinci .cube)",
+            "  - look.cdl               : ASC-CDL v1.01 XML grade",
+            "  - camera_sweep.json      : Smoothstep camera turntable keyframe schedule",
+            "  - resolve_bundle.json    : Bundle manifest & full Toybox look parameters",
+            "",
+            "DaVinci Resolve Setup Steps:",
+            "  1. Import classic_ref.bmp, hd2d_ref.bmp, and depth_ref.bmp into the Media Pool.",
+            "  2. Place classic_ref.bmp on V1 and hd2d_ref.bmp on V2 (or Reference Stills) to compare Classic vs HD-2D.",
+            "  3. In the Color page, load look.cube as a 3D LUT or import look.cdl via Color -> Import CDL.",
+            "  4. Use depth_ref.bmp as a visual matte guide when tuning DoF blur and haze.",
+            "  5. Export updated .cube / .cdl files outside the Git repository to roundtrip into the Toybox.",
+            "",
+        ]
+        tmp_guide = guide_path.with_suffix(".txt.tmp")
+        tmp_guide.write_text("\n".join(guide_lines), encoding="utf-8", newline="\n")
+        os.replace(tmp_guide, guide_path)
+
+        classic_hash = zlib.crc32(classic_path.read_bytes()) & 0xFFFFFFFF
+        hd2d_hash = zlib.crc32(hd2d_path.read_bytes()) & 0xFFFFFFFF
+        depth_hash = zlib.crc32(depth_path.read_bytes()) & 0xFFFFFFFF
+        manifest_look = dict(merged_look)
+        manifest_look["lut_cube_path"] = "look.cube"
+        manifest = {
+            "schema": RESOLVE_BUNDLE_SCHEMA,
+            "format_version": 1,
+            "look_name": look_name,
+            "width": sw,
+            "height": sh,
+            "frame_num": f_num,
+            "lut_size": l_sz,
+            "showcase_scene": scene_arg,
+            "weather_mood": active_mood,
+            "weather_tod": weather_mood_to_tod(active_mood),
+            "active_backend": "cpu",
+            "frame_hashes": {
+                "classic_ref": classic_hash,
+                "hd2d_ref": hd2d_hash,
+                "depth_ref": depth_hash,
+            },
+            "files": {
+                "classic_ref": "classic_ref.bmp",
+                "hd2d_ref": "hd2d_ref.bmp",
+                "depth_ref": "depth_ref.bmp",
+                "cube": "look.cube",
+                "cdl": "look.cdl",
+                "camera_sweep": "camera_sweep.json",
+                "import_guide": "resolve_import_guide.txt",
+                "manifest": "resolve_bundle.json",
+            },
+            "look": manifest_look,
+        }
+        tmp_manifest = manifest_path.with_suffix(".json.tmp")
+        tmp_manifest.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp_manifest, manifest_path)
+
+        return {
+            "ok": True,
+            "action": "export_resolve_bundle",
+            "backend": "python_fallback",
+            "output_dir": str(target_dir),
+            "bundle_dir": str(target_dir),
+            "manifest_path": str(manifest_path),
+            "width": sw,
+            "height": sh,
+            "frame_num": f_num,
+            "lut_size": l_sz,
+            "classic_frame_hash": classic_hash,
+            "hd2d_frame_hash": hd2d_hash,
+            "depth_frame_hash": depth_hash,
+            "showcase_scene": scene_arg,
+            "weather_mood": active_mood,
+            "weather_tod": weather_mood_to_tod(active_mood),
+            "active_backend": "cpu",
+            "files": {
+                "classic_ref": str(classic_path),
+                "hd2d_ref": str(hd2d_path),
+                "depth_ref": str(depth_path),
+                "cube": str(cube_path),
+                "cdl": str(cdl_path),
+                "camera_sweep": str(sweep_path),
+                "import_guide": str(guide_path),
+                "manifest": str(manifest_path),
+            },
+            "manifest": manifest,
+        }
+    except Exception:
+        for fname in bundle_filenames:
+            tmp_f = target_dir / (fname + ".tmp")
+            if tmp_f.exists():
+                try:
+                    tmp_f.unlink()
+                except OSError:
+                    pass
+        if not dir_existed:
+            import shutil
+
+            shutil.rmtree(target_dir, ignore_errors=True)
+        raise
 
 
 def export_mood_matrix_outside_repo(
@@ -3941,6 +4330,7 @@ def launch_toybox_ui(
     parent_widget: Any | None = None,
     *,
     initial_look_a: dict[str, Any] | None = None,
+    favorites_path: Path | None = None,
 ) -> Any:
     """Create and show the interactive PySide6 HD-2D Look-Dev Toybox window."""
     from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer  # type: ignore[import-not-found]
@@ -4422,9 +4812,10 @@ def launch_toybox_ui(
             parent: QWidget | None = None,
             *,
             seed_look_a: dict[str, Any] | None = None,
+            favorites_path: Path | None = None,
         ) -> None:
             super().__init__(parent)
-            self.setWindowTitle("Captain Tsubasa II — HD-2D Look-Dev Toybox (Phase 1.9)")
+            self.setWindowTitle("Captain Tsubasa II — HD-2D Look-Dev Toybox (Phase 2.0)")
             self.resize(1380, 900)
             self.toybox_exe = find_toybox_binary(bdir)
             self.look_a = make_default_look()
@@ -4455,6 +4846,20 @@ def launch_toybox_ui(
             )
             self.external_library_dir: Path | None = None
             self.external_library_entries: list[dict[str, Any]] = []
+            self.filtered_library_entries: list[dict[str, Any]] = []
+            self.filtered_synth_presets: list[str] = list(LUT_SYNTH_PRESETS.keys())
+            self.preset_search_query: str = ""
+            self.favorites_only: bool = False
+            self.favorites_path: Path | None = (
+                check_safe_sandbox_output_path(Path(favorites_path), repo_root=REPO_ROOT)
+                if favorites_path is not None
+                else None
+            )
+            self.favorite_presets: set[str] = (
+                set(load_favorites_outside_repo(self.favorites_path, repo_root=REPO_ROOT))
+                if self.favorites_path is not None
+                else set()
+            )
             self.lut_synth_params: dict[str, Any] = make_lut_synth_params("classic_neutral", size=17)
             self._in_gesture_edit = False
             self._updating_library = False
@@ -4727,12 +5132,36 @@ def launch_toybox_ui(
             lit_form.addRow(lut_row)
             deck_layout.addWidget(lit_grp)
 
+            preset_filter_grp = QGroupBox("Preset Search & Favorites (★)")
+            preset_filter_row = QHBoxLayout(preset_filter_grp)
+            self.preset_search_edit = QLineEdit()
+            self.preset_search_edit.setPlaceholderText("Search external / synth presets...")
+            self.preset_search_edit.setClearButtonEnabled(True)
+            self.preset_search_edit.installEventFilter(self)
+            self.preset_search_edit.textChanged.connect(self.set_preset_search_query)
+            self.favorites_only_btn = QPushButton("★")
+            self.favorites_only_btn.setCheckable(True)
+            self.favorites_only_btn.setToolTip("Filter external & synth presets to Favorites (★) only")
+            self.favorites_only_btn.setMaximumWidth(42)
+            self.favorites_only_btn.toggled.connect(self.set_favorites_only)
+            preset_filter_row.addWidget(self.preset_search_edit, 1)
+            preset_filter_row.addWidget(self.favorites_only_btn)
+            deck_layout.addWidget(preset_filter_grp)
+
             lut_synth_grp = QGroupBox("3D LUT Synth")
             lut_synth_form = QFormLayout(lut_synth_grp)
+            synth_preset_row = QHBoxLayout()
             self.lut_synth_preset_combo = QComboBox()
-            self.lut_synth_preset_combo.addItems(list(LUT_SYNTH_PRESETS.keys()))
             self.lut_synth_preset_combo.currentTextChanged.connect(self.apply_lut_synth_preset)
-            lut_synth_form.addRow("Synth Preset", self.lut_synth_preset_combo)
+            self.synth_favorite_btn = QPushButton("☆")
+            self.synth_favorite_btn.setCheckable(True)
+            self.synth_favorite_btn.setMaximumWidth(34)
+            self.synth_favorite_btn.setToolTip("Toggle Favorite (★) for selected synth preset")
+            self.synth_favorite_btn.clicked.connect(self.toggle_favorite_current_synth_preset)
+            synth_preset_row.addWidget(self.lut_synth_preset_combo, 1)
+            synth_preset_row.addWidget(self.synth_favorite_btn)
+            lut_synth_form.addRow("Synth Preset", synth_preset_row)
+            self._populate_lut_synth_preset_combo()
 
             self.lut_synth_size_combo = QComboBox()
             self.lut_synth_size_combo.addItem("17x17x17", 17)
@@ -4837,10 +5266,18 @@ def launch_toybox_ui(
             lib_btn_row.addWidget(self.library_reload_btn)
             lib_btn_row.addWidget(self.library_apply_btn)
             lib_vbox.addLayout(lib_btn_row)
+            lib_combo_row = QHBoxLayout()
             self.library_combo = QComboBox()
             self.library_combo.addItem("(No external library folder selected)", None)
             self.library_combo.currentIndexChanged.connect(self._on_library_combo_changed)
-            lib_vbox.addWidget(self.library_combo)
+            self.library_favorite_btn = QPushButton("☆")
+            self.library_favorite_btn.setCheckable(True)
+            self.library_favorite_btn.setMaximumWidth(34)
+            self.library_favorite_btn.setToolTip("Toggle Favorite (★) for selected external preset")
+            self.library_favorite_btn.clicked.connect(self.toggle_favorite_current_library_entry)
+            lib_combo_row.addWidget(self.library_combo, 1)
+            lib_combo_row.addWidget(self.library_favorite_btn)
+            lib_vbox.addLayout(lib_combo_row)
             deck_layout.addWidget(lib_grp)
 
             sp_grp = QGroupBox("Sprites (1x/2x/Hybrid), Particles & Cut-In")
@@ -4917,6 +5354,16 @@ def launch_toybox_ui(
             phase07_row.addWidget(self.export_sheet_btn)
             phase07_row.addWidget(self.export_resolve_bundle_btn)
             deck_layout.addLayout(phase07_row)
+
+            phase20_row = QHBoxLayout()
+            self.export_resolve_ref_bundle_btn = QPushButton("Export Resolve Bundle Outside Repo")
+            self.export_resolve_ref_bundle_btn.setToolTip(
+                "Export Phase 2.0 Resolve Reference Bundle (classic_ref.bmp, hd2d_ref.bmp, depth_ref.bmp, "
+                "look.cube, look.cdl, camera_sweep.json, resolve_import_guide.txt, resolve_bundle.json) outside Git"
+            )
+            self.export_resolve_ref_bundle_btn.clicked.connect(self._on_export_resolve_reference_bundle)
+            phase20_row.addWidget(self.export_resolve_ref_bundle_btn)
+            deck_layout.addLayout(phase20_row)
 
             phase08_row = QHBoxLayout()
             phase08_row.addWidget(QLabel("Seq Frames:"))
@@ -6004,7 +6451,13 @@ def launch_toybox_ui(
             try:
                 p = clamp_lut_synth_params(self.lut_synth_params)
                 self.lut_synth_params = p
-                self.lut_synth_preset_combo.setCurrentText(str(p["preset"]))
+                preset_key = str(p["preset"])
+                p_idx = self.lut_synth_preset_combo.findData(preset_key)
+                if p_idx >= 0:
+                    self.lut_synth_preset_combo.setCurrentIndex(p_idx)
+                else:
+                    self.lut_synth_preset_combo.setCurrentText(preset_key)
+                self._sync_favorite_buttons()
                 sz_idx = self.lut_synth_size_combo.findData(int(p["size"]))
                 if sz_idx >= 0:
                     self.lut_synth_size_combo.setCurrentIndex(sz_idx)
@@ -6038,12 +6491,13 @@ def launch_toybox_ui(
             return dict(self.lut_synth_params)
 
         def apply_lut_synth_preset(self, preset: str) -> dict[str, Any]:
-            if self._updating_lut_synth or preset not in LUT_SYNTH_PRESETS:
+            clean = str(preset or "").lstrip("★ ").strip()
+            if self._updating_lut_synth or clean not in LUT_SYNTH_PRESETS:
                 return self.current_lut_synth_params()
             sz = int(self.lut_synth_size_combo.currentData() or 17)
-            self.lut_synth_params = make_lut_synth_params(preset, size=sz)
+            self.lut_synth_params = make_lut_synth_params(clean, size=sz)
             self._sync_lut_synth_controls()
-            self.status_label.setText(f"Loaded 3D LUT Synth preset: {preset} ({sz}^3)")
+            self.status_label.setText(f"Loaded 3D LUT Synth preset: {clean} ({sz}^3)")
             return dict(self.lut_synth_params)
 
         def _on_lut_synth_size_changed(self, index: int) -> None:
@@ -6316,6 +6770,163 @@ def launch_toybox_ui(
                 except Exception as exc:
                     self.status_label.setText(f"Resolve bundle export rejected: {exc}")
 
+        def export_resolve_reference_bundle(
+            self,
+            bundle_dir: Path,
+            *,
+            width: int | None = None,
+            height: int | None = None,
+            lut_size: int = 17,
+        ) -> dict[str, Any]:
+            sel_w, sel_h = self.selected_export_resolution()
+            sw = sel_w if width is None else int(width)
+            sh = sel_h if height is None else int(height)
+            res = export_resolve_reference_bundle_outside_repo(
+                bundle_dir,
+                self._active_look(),
+                toybox_exe=self.toybox_exe,
+                width=sw,
+                height=sh,
+                lut_size=lut_size,
+                frame_num=self.frame_num,
+                backend=self.backend_mode,
+                showcase_scene=self.showcase_scene,
+            )
+            self.status_label.setText(
+                f"Exported Resolve Reference Bundle ({sw}x{sh}): {res['bundle_dir']}"
+            )
+            return res
+
+        def _on_export_resolve_reference_bundle(self) -> None:
+            DEFAULT_SANDBOX_PACK_DIR.mkdir(parents=True, exist_ok=True)
+            chosen = QFileDialog.getExistingDirectory(
+                self,
+                "Choose Resolve Reference Bundle Output Folder (OUTSIDE Git repo)",
+                str(DEFAULT_SANDBOX_PACK_DIR),
+            )
+            if chosen:
+                try:
+                    chosen_path = Path(chosen)
+                    if chosen_path.resolve() == DEFAULT_SANDBOX_PACK_DIR.resolve():
+                        slug = re.sub(r"[^A-Za-z0-9_-]+", "_", str(self._active_look().get("look_name") or "my_look")).strip("_") or "my_look"
+                        chosen_path = chosen_path / f"{slug}_resolve_ref_bundle"
+                    self.export_resolve_reference_bundle(chosen_path)
+                except Exception as exc:
+                    self.status_label.setText(f"Resolve reference bundle export rejected: {exc}")
+
+        def _entry_favorite_id(self, entry: dict[str, Any]) -> str:
+            ident = str(entry.get("rel_path") or entry.get("path") or entry.get("name") or "")
+            return preset_favorite_id("external", ident)
+
+        def is_synth_preset_favorite(self, preset_name: str) -> bool:
+            return preset_favorite_id("synth", str(preset_name)) in self.favorite_presets
+
+        def is_library_entry_favorite(self, entry: dict[str, Any]) -> bool:
+            return self._entry_favorite_id(entry) in self.favorite_presets
+
+        def _persist_favorites_if_configured(self) -> None:
+            if self.favorites_path is not None:
+                save_favorites_outside_repo(self.favorites_path, self.favorite_presets, repo_root=REPO_ROOT)
+
+        def _sync_favorite_buttons(self) -> None:
+            if hasattr(self, "synth_favorite_btn"):
+                cur_synth = str(self.lut_synth_preset_combo.currentData() or self.lut_synth_params.get("preset") or "")
+                s_fav = bool(cur_synth) and self.is_synth_preset_favorite(cur_synth)
+                self.synth_favorite_btn.blockSignals(True)
+                self.synth_favorite_btn.setChecked(s_fav)
+                self.synth_favorite_btn.setText("★" if s_fav else "☆")
+                self.synth_favorite_btn.blockSignals(False)
+            if hasattr(self, "library_favorite_btn"):
+                cur_entry = self.library_combo.currentData()
+                l_fav = isinstance(cur_entry, dict) and self.is_library_entry_favorite(cur_entry)
+                self.library_favorite_btn.blockSignals(True)
+                self.library_favorite_btn.setChecked(l_fav)
+                self.library_favorite_btn.setText("★" if l_fav else "☆")
+                self.library_favorite_btn.blockSignals(False)
+
+        def set_preset_favorite(self, fav_id: str, starred: bool) -> bool:
+            clean_id = str(fav_id or "").strip()
+            if starred:
+                self.favorite_presets.add(clean_id)
+            else:
+                self.favorite_presets.discard(clean_id)
+            self._persist_favorites_if_configured()
+            self._populate_lut_synth_preset_combo()
+            self._populate_library_combo()
+            self._sync_favorite_buttons()
+            return starred
+
+        def toggle_favorite_current_synth_preset(self) -> bool:
+            preset_key = str(self.lut_synth_preset_combo.currentData() or self.lut_synth_params.get("preset") or "")
+            if not preset_key or preset_key not in LUT_SYNTH_PRESETS:
+                return False
+            fav_id = preset_favorite_id("synth", preset_key)
+            next_state = fav_id not in self.favorite_presets
+            self.set_preset_favorite(fav_id, next_state)
+            self.status_label.setText(
+                f"{'Starred ★' if next_state else 'Unstarred'} synth preset: {preset_key}"
+            )
+            return next_state
+
+        def toggle_favorite_current_library_entry(self) -> bool:
+            entry = self.library_combo.currentData()
+            if not isinstance(entry, dict):
+                self.status_label.setText("Select an external library item to star")
+                return False
+            fav_id = self._entry_favorite_id(entry)
+            next_state = fav_id not in self.favorite_presets
+            self.set_preset_favorite(fav_id, next_state)
+            self.status_label.setText(
+                f"{'Starred ★' if next_state else 'Unstarred'} external preset: {entry.get('name', '')}"
+            )
+            return next_state
+
+        def set_preset_search_query(self, query: str) -> None:
+            self.preset_search_query = str(query or "")
+            if self.preset_search_edit.text() != self.preset_search_query:
+                self.preset_search_edit.blockSignals(True)
+                self.preset_search_edit.setText(self.preset_search_query)
+                self.preset_search_edit.blockSignals(False)
+            self._populate_lut_synth_preset_combo()
+            self._populate_library_combo()
+
+        def set_favorites_only(self, enabled: bool) -> None:
+            self.favorites_only = bool(enabled)
+            if self.favorites_only_btn.isChecked() != self.favorites_only:
+                self.favorites_only_btn.blockSignals(True)
+                self.favorites_only_btn.setChecked(self.favorites_only)
+                self.favorites_only_btn.blockSignals(False)
+            self._populate_lut_synth_preset_combo()
+            self._populate_library_combo()
+
+        def _populate_lut_synth_preset_combo(self) -> None:
+            cur_data = self.lut_synth_preset_combo.currentData()
+            active_key = str(cur_data or self.lut_synth_params.get("preset") or "")
+            filtered = filter_synth_preset_names(
+                list(LUT_SYNTH_PRESETS.keys()),
+                search_text=self.preset_search_query,
+                favorites=self.favorite_presets,
+                favorites_only=self.favorites_only,
+            )
+            self.filtered_synth_presets = filtered
+            self._updating_lut_synth = True
+            self.lut_synth_preset_combo.blockSignals(True)
+            try:
+                self.lut_synth_preset_combo.clear()
+                if not filtered:
+                    self.lut_synth_preset_combo.addItem("(No matching synth presets)", None)
+                else:
+                    for key in filtered:
+                        label = f"★ {key}" if self.is_synth_preset_favorite(key) else key
+                        self.lut_synth_preset_combo.addItem(label, key)
+                    idx = self.lut_synth_preset_combo.findData(active_key)
+                    if idx >= 0:
+                        self.lut_synth_preset_combo.setCurrentIndex(idx)
+            finally:
+                self.lut_synth_preset_combo.blockSignals(False)
+                self._updating_lut_synth = False
+            self._sync_favorite_buttons()
+
         def set_external_library_folder(self, folder: Path) -> list[dict[str, Any]]:
             entries = scan_external_look_library(folder)
             self.external_library_dir = Path(os.path.abspath(folder))
@@ -6333,6 +6944,15 @@ def launch_toybox_ui(
             return self.set_external_library_folder(self.external_library_dir)
 
         def _populate_library_combo(self) -> None:
+            cur_entry = self.library_combo.currentData()
+            cur_path = str(cur_entry.get("path") or "") if isinstance(cur_entry, dict) else ""
+            filtered = filter_external_preset_entries(
+                self.external_library_entries,
+                search_text=self.preset_search_query,
+                favorites=self.favorite_presets,
+                favorites_only=self.favorites_only,
+            )
+            self.filtered_library_entries = filtered
             self._updating_library = True
             self.library_combo.blockSignals(True)
             try:
@@ -6341,15 +6961,34 @@ def launch_toybox_ui(
                     msg = "(No .cube / .cdl / Toybox .json files found)" if self.external_library_dir else "(No external library folder selected)"
                     self.library_combo.addItem(msg, None)
                     return
+                if not filtered:
+                    self.library_combo.addItem(
+                        f"(No matching presets out of {len(self.external_library_entries)})",
+                        None,
+                    )
+                    return
+                is_filtered = bool(self.preset_search_query.strip()) or self.favorites_only
+                hdr_count = (
+                    f"{len(filtered)}/{len(self.external_library_entries)}"
+                    if is_filtered
+                    else str(len(self.external_library_entries))
+                )
                 self.library_combo.addItem(
-                    f"(Select from {len(self.external_library_entries)} external grades/presets...)",
+                    f"(Select from {hdr_count} external grades/presets...)",
                     None,
                 )
-                for entry in self.external_library_entries:
-                    self.library_combo.addItem(entry["label"], entry)
+                restore_idx = 0
+                for idx, entry in enumerate(filtered, start=1):
+                    lbl = f"★ {entry['label']}" if self.is_library_entry_favorite(entry) else entry["label"]
+                    self.library_combo.addItem(lbl, entry)
+                    if cur_path and str(entry.get("path") or "") == cur_path:
+                        restore_idx = idx
+                if restore_idx > 0:
+                    self.library_combo.setCurrentIndex(restore_idx)
             finally:
                 self.library_combo.blockSignals(False)
                 self._updating_library = False
+                self._sync_favorite_buttons()
 
         def apply_external_library_entry(self, entry: dict[str, Any]) -> bool:
             kind = str(entry.get("kind") or "")
@@ -6383,6 +7022,7 @@ def launch_toybox_ui(
             return False
 
         def _on_library_combo_changed(self, index: int) -> None:
+            self._sync_favorite_buttons()
             if self._updating_library or index < 0:
                 return
             entry = self.library_combo.itemData(index)
@@ -6484,9 +7124,16 @@ def launch_toybox_ui(
             self.push_to_live_host()
 
         def eventFilter(self, watched: Any, event: Any) -> bool:  # noqa: N802
-            if watched is self.preview_scroll.viewport() and event.type() == QEvent.Type.Resize:
+            preview_scroll = getattr(self, "preview_scroll", None)
+            preset_search = getattr(self, "preset_search_edit", None)
+            if preview_scroll is not None and watched is preview_scroll.viewport() and event.type() == QEvent.Type.Resize:
                 if self.zoom_mode == "Fit":
                     self._apply_preview_pixmap()
+            elif preset_search is not None and watched is preset_search and event.type() == QEvent.Type.ShortcutOverride:
+                mods = event.modifiers()
+                if not (mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)):
+                    event.accept()
+                    return True
             return super().eventFilter(watched, event)
 
         def _apply_preview_pixmap(self) -> None:
@@ -6568,7 +7215,12 @@ def launch_toybox_ui(
             self._tmp_dir.cleanup()
             super().closeEvent(event)
 
-    win = Hd2dLookDevToyboxWindow(build_dir, parent_widget, seed_look_a=initial_look_a)
+    win = Hd2dLookDevToyboxWindow(
+        build_dir,
+        parent_widget,
+        seed_look_a=initial_look_a,
+        favorites_path=favorites_path,
+    )
     win.show()
     return win
 

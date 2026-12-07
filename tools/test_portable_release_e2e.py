@@ -337,6 +337,7 @@ class PortableReleaseE2ETests(unittest.TestCase):
             sc_json = json.loads(sc_proc.stdout.strip().splitlines()[-1])
             self.assertTrue(sc_json.get("all_checks_passed"), f"Packaged toybox self-check failed: {sc_json}")
             self.assertTrue(sc_json.get("scenes_ok"), f"Packaged toybox scenes self-check failed: {sc_json}")
+            self.assertTrue(sc_json.get("resolve_bundle_ok"), f"Packaged toybox resolve_bundle_ok failed: {sc_json}")
 
             synth_list_proc = subprocess.run(
                 [str(staged_toybox), "--print-synth-presets"],
@@ -389,6 +390,107 @@ class PortableReleaseE2ETests(unittest.TestCase):
                 [s.get("scene") for s in scenes_list_json.get("scenes", [])],
                 ["dribble", "duel_clash", "special_shot", "keeper_save", "goal_celebration"],
             )
+
+            moods_list_proc = subprocess.run(
+                [str(staged_toybox), "--print-weather-moods"],
+                cwd=str(self.packaged_dir),
+                env=iso_env,
+                startupinfo=_win32_hidden_startupinfo(),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=20,
+            )
+            self.assertEqual(
+                moods_list_proc.returncode,
+                0,
+                f"Packaged toybox --print-weather-moods failed:\n{moods_list_proc.stdout}\n{moods_list_proc.stderr}",
+            )
+            moods_list_json = json.loads(moods_list_proc.stdout.strip().splitlines()[-1])
+            self.assertEqual(moods_list_json.get("schema"), "captain.hd2d.toybox_weather_moods.v1")
+            self.assertEqual(
+                [m.get("mood") for m in moods_list_json.get("moods", [])],
+                ["afternoon", "sunset", "night", "rain", "snow"],
+            )
+
+            illegal_portable_rb = REPO_ROOT / "build" / "illegal_portable_resolve_bundle"
+            bad_rb_proc = subprocess.run(
+                [
+                    str(staged_toybox),
+                    "--export-resolve-bundle",
+                    str(illegal_portable_rb),
+                    "--repo-root",
+                    str(REPO_ROOT),
+                ],
+                cwd=str(self.packaged_dir),
+                env=iso_env,
+                startupinfo=_win32_hidden_startupinfo(),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=20,
+            )
+            self.assertNotEqual(bad_rb_proc.returncode, 0)
+            self.assertFalse(illegal_portable_rb.exists())
+
+            portable_rb_dir = self.scratch_dir / "portable_resolve_bundle"
+            rb_proc = subprocess.run(
+                [
+                    str(staged_toybox),
+                    "--scene",
+                    "special_shot",
+                    "--weather-mood",
+                    "sunset",
+                    "--width",
+                    "240",
+                    "--height",
+                    "135",
+                    "--export-resolve-bundle",
+                    str(portable_rb_dir),
+                    "--repo-root",
+                    str(REPO_ROOT),
+                ],
+                cwd=str(self.packaged_dir),
+                env=iso_env,
+                startupinfo=_win32_hidden_startupinfo(),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+            )
+            self.assertEqual(
+                rb_proc.returncode,
+                0,
+                f"Packaged toybox --export-resolve-bundle failed:\n{rb_proc.stdout}\n{rb_proc.stderr}",
+            )
+            rb_json = json.loads(rb_proc.stdout.strip().splitlines()[-1])
+            self.assertTrue(rb_json.get("ok"), rb_json)
+            self.assertEqual(rb_json.get("action"), "export_resolve_bundle")
+            for req_fn in (
+                "classic_ref.bmp",
+                "hd2d_ref.bmp",
+                "depth_ref.bmp",
+                "look.cube",
+                "look.cdl",
+                "camera_sweep.json",
+                "resolve_import_guide.txt",
+                "resolve_bundle.json",
+            ):
+                self.assertTrue((portable_rb_dir / req_fn).is_file(), f"Missing {req_fn}")
+            bmp_hashes = []
+            for bmp_fn in ("classic_ref.bmp", "hd2d_ref.bmp", "depth_ref.bmp"):
+                bw, bh, bn = offline.verify_bmp(portable_rb_dir / bmp_fn)
+                self.assertEqual((bw, bh), (240, 135))
+                self.assertGreater(bn, 10_000)
+                bmp_hashes.append(_sha256(portable_rb_dir / bmp_fn))
+            self.assertEqual(len(set(bmp_hashes)), 3, "Portable Resolve bundle BMPs must differ")
+            rb_manifest = json.loads((portable_rb_dir / "resolve_bundle.json").read_text(encoding="utf-8"))
+            self.assertEqual(rb_manifest.get("schema"), "captain.hd2d.toybox_resolve_bundle.v1")
+            rb_sweep = json.loads((portable_rb_dir / "camera_sweep.json").read_text(encoding="utf-8"))
+            self.assertEqual(rb_sweep.get("schema"), "captain.hd2d.toybox_camera_sweep.v1")
 
             toybox_bmp = self.scratch_dir / "portable_toybox_split.bmp"
             render_proc = subprocess.run(
