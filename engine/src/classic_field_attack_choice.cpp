@@ -114,7 +114,8 @@ std::optional<std::uint8_t> apply_classic_field_ai_story_prelude(PhaseSessionSta
     if(*candidate==8) {
         if(s.recovery && (s.recovery->special_owner_flags&128u))return std::nullopt;
         if(s.recovery)s.recovery->special_owner_flags=128u;
-        f.roster[12].stamina=static_cast<std::uint16_t>((201u<<8)|128u);
+        // 28:$88A8 writes $03F1/$03F2, which is roster slot 20 (0x0300 + 12*20 + 1).
+        f.roster[20].stamina=static_cast<std::uint16_t>((201u<<8)|128u);
         s.current.clock.script_flags&=0xbfu;
         return std::uint8_t{22};
     }

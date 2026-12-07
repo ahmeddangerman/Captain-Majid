@@ -2674,6 +2674,8 @@ void validate_phase_session(const PhaseSessionState& state) {
         throw std::invalid_argument("Captured pass requires the defending player as owner");
     if((phase>=134 && phase<=141) && (state.area_sequence_result!=2 || state.current.field.selected_defenders || state.area_defender_cursor>3 || ((phase==135 || phase==137 || phase==138) && state.current.field.elapsed) || ((phase>=139 && phase<=141) && state.current.field.elapsed>1) || (phase>=139 && state.current.field.side!=0)))
         throw std::invalid_argument("Blocked pass recovery needs a cleared defender queue");
+    if(phase==136 && state.current.field.ball_x>=48 && state.current.field.ball_x<208 && state.current.field.ball_y>=80 && state.current.field.ball_y<176)
+        throw std::invalid_argument("Blocked pass boundary requires an out-of-play ball");
     if((pass_capture_tick || pass_blocked_tick) && (state.area_sequence_result!=(pass_capture_tick ? 3 : 2) || state.current.field.selected_defenders || state.current.field.elapsed!=1))
         throw std::invalid_argument("Area pass control tick requires its completed clock state");
     if((phase==81 && state.area_sequence_result!=0) ||
@@ -3173,7 +3175,7 @@ void validate_phase_session(const PhaseSessionState& state) {
             state.action && state.action->action==1 && field.ball_x==field.keepers[0].penalty_duration &&
             field.ball_x<48 && field.ball_y>=80 && field.ball_y<176 && field.ball_cell==255;
         // Before kickoff placement, the original can still hold an uninitialized ball position.
-        if (!captured_initial_kickoff && !captured_interval_kickoff && !(phase==90 && field.side==11 && state.action && state.action->action==5 && field.ball_x<48 && field.ball_y>=80 && field.ball_y<176) && !(goal_restart_area && field.ball_x<48) && !keeper_outlet_position && phase!=499 && phase!=500 && phase!=501 && phase!=61 && phase!=62 && phase!=177 && phase!=178 && phase!=179 && (field.ball_x < 48 || field.ball_x >= 208 || field.ball_y < 80 || field.ball_y >= 176))
+        if (!captured_initial_kickoff && !captured_interval_kickoff && !(phase==90 && field.side==11 && state.action && state.action->action==5 && field.ball_x<48 && field.ball_y>=80 && field.ball_y<176) && !(goal_restart_area && field.ball_x<48) && !keeper_outlet_position && phase!=136 && phase!=499 && phase!=500 && phase!=501 && phase!=61 && phase!=62 && phase!=177 && phase!=178 && phase!=179 && (field.ball_x < 48 || field.ball_x >= 208 || field.ball_y < 80 || field.ball_y >= 176))
             throw std::invalid_argument("Recovered-owner continuation requires an interior ball");
     }
     if (static_cast<unsigned>(state.phase) >= 9 && (!state.control || !state.experience))

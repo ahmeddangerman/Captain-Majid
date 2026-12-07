@@ -33,6 +33,7 @@
 #include "captain/classic_original_roster_progression.hpp"
 #include "captain/approach_session.hpp"
 #include "captain/attack_clock.hpp"
+#include "captain/classic_field_attack_choice.hpp"
 #include "captain/ball_step.hpp"
 #include "captain/ball_velocity.hpp"
 #include "captain/boundary_restart_session.hpp"
@@ -7161,6 +7162,67 @@ int run_password_xp_batch(const captain::ShotContent& content) {
     return std::cin.bad() ? 1 : 0;
 }
 
+int run_story_prelude_batch(const captain::ShotContent& content) {
+    if (!content.ai_field_choice || !content.ai_area_choice) return 2;
+    unsigned pid, ptype, flags, alt, bx, by, r1, r2, sp_flags, sp_owner, script_flags, again;
+    while (std::cin >> pid >> ptype >> flags >> alt >> bx >> by >> r1 >> r2 >> sp_flags >> sp_owner >> script_flags >> again) {
+        if (pid < 12 || pid > 21 || ptype > 255 || flags > 255 || alt > 255 || bx > 255 || by > 255 ||
+            r1 > 255 || r2 > 255 || sp_flags > 255 || sp_owner > 255 || script_flags > 255 || again > 1) {
+            return 2;
+        }
+        try {
+            auto s = std::make_unique<captain::PhaseSessionState>();
+            s->phase = captain::FieldSessionPhase::field_defense_menu;
+            s->action = captain::ActionContext{};
+            s->recovery = captain::RecoveryContext{};
+            s->control = captain::ControlContext{};
+            s->control->controlled_player = 1;
+            s->scheduling = captain::SchedulingContext{};
+            s->experience = captain::ExperienceState{};
+            s->current.clock.remaining = 200;
+            s->current.clock.script_flags = static_cast<std::uint8_t>(script_flags);
+            s->scheduling->special_flags = static_cast<std::uint8_t>(sp_flags);
+            s->recovery->special_owner_flags = static_cast<std::uint8_t>(sp_owner);
+            auto& f = s->current.field;
+            f.side = 11;
+            f.ball_owner = static_cast<std::uint8_t>(pid);
+            f.ball_x = static_cast<std::uint8_t>(bx);
+            f.ball_y = static_cast<std::uint8_t>(by);
+            f.ball_cell = captain::field_cell_at(f.ball_x, f.ball_y);
+            f.random_first = static_cast<std::uint8_t>(r1);
+            f.random_second = static_cast<std::uint8_t>(r2);
+            for (auto& m : f.motion) {
+                m.x = 180u << 8;
+                m.y = 120u << 8;
+            }
+            f.roster[pid] = {static_cast<std::uint8_t>(ptype), 4,
+                             static_cast<std::uint16_t>(flags | (alt << 8))};
+            f.selected_defenders = 1;
+            s->scheduling->selected_ids = {5, 0, 0, 0, 0};
+            s->human_defense_choices = captain::HumanDefenseChoices{};
+            s->human_defense_choices->actions = {6, 255, 255, 255, 255};
+            captain::validate_phase_session(*s);
+            const auto chosen = captain::choose_classic_field_attack(*s, content);
+            const auto script = captain::apply_classic_field_ai_story_prelude(*s, chosen.story_candidate);
+            const auto repeat = again ? captain::apply_classic_field_ai_story_prelude(*s, chosen.story_candidate)
+                                      : std::optional<std::uint8_t>{};
+            std::cout << unsigned(chosen.action) << ' ' << unsigned(chosen.raw_subtype) << ' '
+                      << (chosen.story_candidate ? unsigned(*chosen.story_candidate) : 0u) << ' '
+                      << (script ? int(*script) : -1) << ' '
+                      << (repeat ? int(*repeat) : -1) << ' '
+                      << unsigned(s->scheduling->special_flags) << ' '
+                      << unsigned(s->recovery->special_owner_flags) << ' '
+                      << unsigned(s->current.clock.script_flags) << ' '
+                      << unsigned(s->current.field.roster[12].stamina) << ' '
+                      << unsigned(s->current.field.roster[20].stamina) << ' '
+                      << unsigned(s->current.field.roster[21].stamina) << '\n';
+        } catch (const std::invalid_argument&) {
+            std::cout << "reject\n";
+        }
+    }
+    return std::cin.bad() ? 1 : 0;
+}
+
 int run_replay_checkpoint_batch(const captain::ShotContent& content, const char* pack_path) {
     if (!content.world_step || !content.classic_fixtures || !content.classic_progression ||
         !content.classic_fixture_restarts || !content.action_menu || !content.goal_foul ||
@@ -8431,6 +8493,7 @@ int run_foul_and_clock_pack_batch(const char* mode, const char* pack_path) {
     if (mode_str == "latebosssubs") return run_late_boss_subs_batch(*content, pack_path);
     if (mode_str == "passwordxp") return run_password_xp_batch(*content);
     if (mode_str == "replaycheckpoint") return run_replay_checkpoint_batch(*content, pack_path);
+    if (mode_str == "storyprelude") return run_story_prelude_batch(*content);
     return 2;
 }
 }

@@ -1061,8 +1061,8 @@ void story_prelude_and_named_route3_keeper_checks() {
                 "Candidate 7 prelude did not arm special_flags and away roster stamina");
         } else {
             require(work.recovery->special_owner_flags==128 &&
-                work.current.field.roster[12].stamina==static_cast<std::uint16_t>((201u<<8)|128u),
-                "Candidate 8 prelude did not arm special_owner_flags and roster12 stamina");
+                work.current.field.roster[20].stamina==static_cast<std::uint16_t>((201u<<8)|128u),
+                "Candidate 8 prelude did not arm special_owner_flags and roster20 stamina");
         }
         require(!apply_classic_field_ai_story_prelude(work,chosen.story_candidate),
             "Story prelude repeated after its guard bit was already set");

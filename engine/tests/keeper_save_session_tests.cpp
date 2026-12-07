@@ -28,6 +28,29 @@ void check(bool v,const char*m){if(!v){std::cerr<<m<<'\n';std::exit(1);}}
 template<class F>void reject_test(F f,int line){bool v=false;try{f();}catch(const std::invalid_argument&){v=true;}if(!v){std::cerr<<"Expected invalid state rejection at test line "<<line<<'\n';std::exit(1);}}
 #define rejects(f) reject_test(f,__LINE__)
 std::string bytes(const captain::PhaseSessionState&s){std::ostringstream o;captain::write_phase_session(o,s);return o.str();}
+void verify_area_pass_blocked_boundary(
+    const captain::PhaseSessionState& blocked_recovery,
+    const captain::PlayerProfileMappings& profiles,
+    const captain::FieldPhaseContent& movement) {
+ using namespace captain;
+ auto boundary_fixture=std::make_unique<PhaseSessionState>(blocked_recovery);
+ boundary_fixture->current.field.ball_x=48;boundary_fixture->current.field.ball_y=80;
+ boundary_fixture->ball_trajectory->x=(48u<<8)|1u;boundary_fixture->ball_trajectory->y=(80u<<8)|2u;
+ boundary_fixture->current.field.random_first=0x82;boundary_fixture->current.field.random_second=0x11;
+ const auto boundary_recovered=std::make_unique<RecoverySessionResult>(
+     advance_session_area_pass_blocked_recovery(*boundary_fixture,profiles,movement));
+ const auto& bf=boundary_recovered->state.current.field;
+ check(static_cast<unsigned>(boundary_recovered->state.phase)==136 &&
+       (bf.ball_x<48 || bf.ball_x>=208 || bf.ball_y<80 || bf.ball_y>=176) &&
+       !boundary_recovered->recipient && boundary_recovered->state.area_pass_contact,
+       "Blocked pass out-of-play jitter produces area_pass_blocked_boundary and preserves pass history");
+ const auto boundary_bytes=bytes(boundary_recovered->state);std::istringstream boundary_stream(boundary_bytes);
+ check(bytes(load_phase_session(boundary_stream))==boundary_bytes,"Blocked pass boundary snapshot roundtrips");
+ rejects([&]{continue_session_area_pass_blocked_recovery(boundary_recovered->state,0,0);});
+ auto bad_interior=std::make_unique<PhaseSessionState>(boundary_recovered->state);
+ bad_interior->current.field.ball_x=88;bad_interior->current.field.ball_y=88;
+ rejects([&]{validate_phase_session(*bad_interior);});
+}
 void check_match_save_roundtrip(const captain::MatchRuntimeState& runtime,
     const captain::MatchContentIdentity& id,const char* message) {
  using namespace captain;
@@ -2263,6 +2286,7 @@ int main(){try{
  const auto pass_recovered_bytes=bytes(pass_recovered.state);std::istringstream pass_recovered_stream(pass_recovered_bytes);
  check(bytes(load_phase_session(pass_recovered_stream))==pass_recovered_bytes,"Blocked pass recovered owner snapshot roundtrips");
  rejects([&]{advance_session_area_pass_blocked_recovery(pass_recovered.state,area6_race_profiles,area6_race_movement);});
+ verify_area_pass_blocked_boundary(blocked_recovery,area6_race_profiles,area6_race_movement);
  const auto pass_recovery_control=continue_session_area_pass_blocked_recovery(pass_recovered.state,0,0);
  check(static_cast<unsigned>(pass_recovery_control.phase)==137 && pass_recovery_control.current.field.ball_owner==pass_recovered.state.current.field.ball_owner &&
        pass_recovery_control.control->facing==0 && bytes(pass_recovered.state)==pass_recovered_bytes,
