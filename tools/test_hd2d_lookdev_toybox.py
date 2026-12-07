@@ -243,6 +243,72 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
             )
             grid_stats = json.loads(grid_proc.stdout.strip())
             self.assertTrue(grid_stats["ok"])
+            self.assertIn(grid_stats["active_backend"], ("gl33", "cpu"))
+
+            # Backend selection parity: --backend cpu vs auto/gl33 & invalid backend error
+            bmp_cpu = troot / "backend_cpu.bmp"
+            bmp_auto = troot / "backend_auto.bmp"
+            st_cpu = toybox.render_toybox_bmp(
+                exe,
+                look_a,
+                look_b,
+                compare_mode="split_wipe",
+                split_ratio=0.45,
+                backend="cpu",
+                lut_override=str(lut_p),
+                width=192,
+                height=108,
+                out_bmp=bmp_cpu,
+            )
+            st_auto = toybox.render_toybox_bmp(
+                exe,
+                look_a,
+                look_b,
+                compare_mode="split_wipe",
+                split_ratio=0.45,
+                backend="auto",
+                lut_override=str(lut_p),
+                width=192,
+                height=108,
+                out_bmp=bmp_auto,
+            )
+            self.assertEqual(st_cpu["requested_backend"], "cpu")
+            self.assertEqual(st_cpu["active_backend"], "cpu")
+            self.assertEqual(st_auto["requested_backend"], "auto")
+            self.assertIn(st_auto["active_backend"], ("gl33", "cpu"))
+
+            if st_auto["active_backend"] == "gl33":
+                bmp_gl = troot / "backend_gl33.bmp"
+                st_gl = toybox.render_toybox_bmp(
+                    exe,
+                    look_a,
+                    look_b,
+                    compare_mode="split_wipe",
+                    split_ratio=0.45,
+                    backend="gl33",
+                    lut_override=str(lut_p),
+                    width=192,
+                    height=108,
+                    out_bmp=bmp_gl,
+                )
+                self.assertEqual(st_gl["active_backend"], "gl33")
+                w_c, h_c, bgr_c = toybox._read_bmp_top_down_bgr24(bmp_cpu)
+                w_g, h_g, bgr_g = toybox._read_bmp_top_down_bgr24(bmp_gl)
+                self.assertEqual((w_c, h_c), (w_g, h_g))
+                worst_diff = max(abs(a - b) for a, b in zip(bgr_c, bgr_g))
+                self.assertLessEqual(worst_diff, 3)
+
+            bad_cli = subprocess.run(
+                [str(exe), "--backend", "invalid_backend"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=20,
+            )
+            self.assertNotEqual(bad_cli.returncode, 0)
+            with self.assertRaises(ValueError):
+                toybox.normalize_toybox_backend("vulkan")
 
     def test_pyside6_toybox_ui_when_installed(self) -> None:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -1176,6 +1242,27 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
                 self.assertTrue((seq_dir / "seq_0003.bmp").is_file())
                 self.assertTrue((seq_dir / "sequence_manifest.json").is_file())
                 self.assertIn("Resolve sequence", win.status_label.text())
+
+            # 5. Toolbar Backend selector & live active_backend status indicator
+            combo_items = [win.backend_combo.itemText(i) for i in range(win.backend_combo.count())]
+            self.assertEqual(combo_items, ["auto", "gpu gl33", "cpu"])
+            st_cpu = win.set_backend_mode("cpu")
+            self.assertTrue(st_cpu["ok"])
+            self.assertEqual(win.active_backend, "cpu")
+            self.assertIn("CPU Reference", win.backend_status_label.text())
+            self.assertIn("CPU Reference", win.status_label.text())
+
+            win.backend_combo.setCurrentText("auto")
+            self.assertEqual(win.backend_mode, "auto")
+            if win.active_backend == "gl33":
+                self.assertEqual(win.backend_status_label.text(), "GPU: OpenGL 3.3")
+                self.assertIn("GPU: OpenGL 3.3", win.status_label.text())
+                win.backend_combo.setCurrentText("gpu gl33")
+                self.assertEqual(win.backend_mode, "gl33")
+                self.assertEqual(win.active_backend, "gl33")
+                self.assertEqual(win.backend_status_label.text(), "GPU: OpenGL 3.3")
+            else:
+                self.assertIn("CPU Reference", win.backend_status_label.text())
         finally:
             win.close()
             app.processEvents()

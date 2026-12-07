@@ -1,4 +1,5 @@
 #include "captain/hd2d_cube_lut.hpp"
+#include "captain/hd2d_gl_postprocess.hpp"
 #include "captain/hd2d_toybox_session.hpp"
 
 #include <array>
@@ -190,6 +191,103 @@ int main() {
 
     const std::string sc = run_hd2d_toybox_self_check_json();
     CHECK(sc.find("\"all_checks_passed\":true") != std::string::npos);
+
+    // Release earlier renderer before testing explicit backend switching / GL33 parity.
+    renderer.reset();
+
+    // 3. Backend parsing (atomic failure), cpu vs auto/gl33 parity & zero-alloc verification.
+    {
+        Hd2dToyboxBackend parsed_be = Hd2dToyboxBackend::cpu;
+        CHECK(parse_hd2d_toybox_backend("auto", parsed_be) && parsed_be == Hd2dToyboxBackend::auto_detect);
+        CHECK(parse_hd2d_toybox_backend("gl33", parsed_be) && parsed_be == Hd2dToyboxBackend::gl33);
+        CHECK(parse_hd2d_toybox_backend("cpu", parsed_be) && parsed_be == Hd2dToyboxBackend::cpu);
+        CHECK(!parse_hd2d_toybox_backend("vulkan_invalid", parsed_be) && parsed_be == Hd2dToyboxBackend::cpu);
+        CHECK(to_string(Hd2dToyboxBackend::auto_detect) == "auto");
+        CHECK(to_string(Hd2dToyboxBackend::cpu) == "cpu");
+        CHECK(to_string(Hd2dToyboxBackend::gl33) == "gl33");
+    }
+
+    auto cpu_r = std::make_unique<Hd2dToyboxRenderer>();
+    CHECK(cpu_r->set_backend(Hd2dToyboxBackend::cpu, &err));
+    CHECK(cpu_r->resize(192u, 108u));
+    auto auto_r = std::make_unique<Hd2dToyboxRenderer>();
+    CHECK(auto_r->set_backend(Hd2dToyboxBackend::auto_detect, &err));
+    CHECK(auto_r->resize(192u, 108u));
+
+    auto sunset_grid = sunset;
+    sunset_grid.show_pixel_grid = true;
+    const auto lut_parity = make_synthetic_test_cube_lut(9u);
+
+    for (Hd2dToyboxRenderer* r_ptr : {cpu_r.get(), auto_r.get()}) {
+        r_ptr->set_look_a(def);
+        r_ptr->set_look_b(sunset_grid);
+        r_ptr->set_lut_a(&lut_parity);
+        r_ptr->set_lut_b(&lut_parity);
+        r_ptr->trigger_particle_burst(Hd2dToyboxBurstKind::turf_dust, 1.0f);
+        r_ptr->step_frame(7u);
+    }
+
+    // Check CPU zero-alloc loop explicitly.
+    CHECK(cpu_r->render_sandbox_frame());
+    CHECK(cpu_r->last_stats().active_backend == Hd2dToyboxBackend::cpu);
+    {
+        ZeroAllocScope guard;
+        for (std::uint32_t f = 8u; f <= 15u; ++f) {
+            cpu_r->step_frame(f);
+            CHECK(cpu_r->render_sandbox_frame());
+        }
+        CHECK(guard.count() == 0u);
+    }
+
+    // Reset both to deterministic frame 7 for parity comparison across all compare modes.
+    for (Hd2dToyboxRenderer* r_ptr : {cpu_r.get(), auto_r.get()}) {
+        r_ptr->reset_particles();
+        r_ptr->step_frame(7u);
+    }
+
+    const std::array<Hd2dToyboxCompareMode, 4> modes = {{
+        Hd2dToyboxCompareMode::slot_a,
+        Hd2dToyboxCompareMode::slot_b,
+        Hd2dToyboxCompareMode::classic_original,
+        Hd2dToyboxCompareMode::split_wipe
+    }};
+
+    for (const auto mode : modes) {
+        cpu_r->set_compare_mode(mode);
+        cpu_r->set_split_ratio(0.45f);
+        auto_r->set_compare_mode(mode);
+        auto_r->set_split_ratio(0.45f);
+        CHECK(cpu_r->render_sandbox_frame());
+        CHECK(auto_r->render_sandbox_frame());
+
+        const auto* cpu_px = cpu_r->rgba_data();
+        const auto* auto_px = auto_r->rgba_data();
+        const std::size_t bytes = cpu_r->rgba_size_bytes();
+        CHECK(cpu_px != nullptr && auto_px != nullptr && bytes == auto_r->rgba_size_bytes());
+        int worst_diff = 0;
+        for (std::size_t i = 0u; i < bytes; ++i) {
+            const int d = std::abs(static_cast<int>(cpu_px[i]) - static_cast<int>(auto_px[i]));
+            if (d > worst_diff) {
+                worst_diff = d;
+            }
+        }
+        CHECK(worst_diff <= 2);
+    }
+
+    // Check explicit gl33 enforcement vs atomic error on hosts without GL33.
+    if (auto_r->active_backend() == Hd2dToyboxBackend::gl33) {
+        CHECK(auto_r->set_backend(Hd2dToyboxBackend::gl33, &err) && err.empty());
+        auto_r->set_compare_mode(Hd2dToyboxCompareMode::slot_a);
+        CHECK(auto_r->render_sandbox_frame());
+        CHECK(auto_r->last_stats().active_backend == Hd2dToyboxBackend::gl33);
+        std::cout << "[TOYBOX_GL33_PASS] " << auto_r->backend_diagnostic() << '\n';
+    } else {
+        CHECK(auto_r->last_stats().active_backend == Hd2dToyboxBackend::cpu);
+        CHECK(!cpu_r->set_backend(Hd2dToyboxBackend::gl33, &err));
+        CHECK(!err.empty());
+        CHECK(cpu_r->requested_backend() == Hd2dToyboxBackend::cpu);
+        CHECK(cpu_r->active_backend() == Hd2dToyboxBackend::cpu);
+    }
 
     std::cout << "hd2d_toybox_session_tests: assertions=" << g_assertions << " failures=" << g_failures << '\n';
     return (g_failures == 0) ? 0 : 1;

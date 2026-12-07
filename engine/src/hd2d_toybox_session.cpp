@@ -1,5 +1,7 @@
 #include "captain/hd2d_toybox_session.hpp"
 
+#include "captain/hd2d_gl_postprocess.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -386,6 +388,7 @@ void draw_line_depth(
 void draw_stadium_goal(
     const PitchProj& proj,
     const Hd2dToyboxLookSpec& spec,
+    bool skip_postprocess,
     std::vector<std::uint8_t>& rgba,
     std::vector<float>& depth_buf,
     float goal_x,
@@ -427,9 +430,9 @@ void draw_stadium_goal(
     }
 
     // Net mesh lines (back face, side wings, and top roof).
-    const std::uint8_t net_r = proj.classic_flat ? 215u : float_to_u8(0.84f * spec.ambient_r);
-    const std::uint8_t net_g = proj.classic_flat ? 220u : float_to_u8(0.88f * spec.ambient_g);
-    const std::uint8_t net_b = proj.classic_flat ? 230u : float_to_u8(0.92f * spec.ambient_b);
+    const std::uint8_t net_r = (proj.classic_flat || skip_postprocess) ? 215u : float_to_u8(0.84f * spec.ambient_r);
+    const std::uint8_t net_g = (proj.classic_flat || skip_postprocess) ? 220u : float_to_u8(0.88f * spec.ambient_g);
+    const std::uint8_t net_b = (proj.classic_flat || skip_postprocess) ? 230u : float_to_u8(0.92f * spec.ambient_b);
     const float net_a = proj.classic_flat ? 0.42f : 0.52f;
 
     // Horizontal & vertical mesh on back wall
@@ -479,9 +482,9 @@ void draw_stadium_goal(
     }
 
     // Rear stanchions + ground base bars
-    const std::uint8_t frame_r = proj.classic_flat ? 245u : float_to_u8(0.95f * spec.ambient_r);
-    const std::uint8_t frame_g = proj.classic_flat ? 245u : float_to_u8(0.96f * spec.ambient_g);
-    const std::uint8_t frame_b = proj.classic_flat ? 248u : float_to_u8(0.98f * spec.ambient_b);
+    const std::uint8_t frame_r = (proj.classic_flat || skip_postprocess) ? 245u : float_to_u8(0.95f * spec.ambient_r);
+    const std::uint8_t frame_g = (proj.classic_flat || skip_postprocess) ? 245u : float_to_u8(0.96f * spec.ambient_g);
+    const std::uint8_t frame_b = (proj.classic_flat || skip_postprocess) ? 248u : float_to_u8(0.98f * spec.ambient_b);
     draw_line_depth(rgba, depth_buf, proj.w, proj.h, bx0, by0, btx0, bty0, d_far, d_far, frame_r, frame_g, frame_b, 0.85f, 0);
     draw_line_depth(rgba, depth_buf, proj.w, proj.h, bx1, by1, btx1, bty1, d_near, d_near, frame_r, frame_g, frame_b, 0.85f, 0);
     draw_line_depth(rgba, depth_buf, proj.w, proj.h, btx0, bty0, btx1, bty1, d_far, d_near, frame_r, frame_g, frame_b, 0.85f, 0);
@@ -500,6 +503,7 @@ void draw_stadium_goal(
 void draw_corner_flag(
     const PitchProj& proj,
     const Hd2dToyboxLookSpec& spec,
+    bool skip_postprocess,
     std::vector<std::uint8_t>& rgba,
     std::vector<float>& depth_buf,
     float world_x,
@@ -522,9 +526,9 @@ void draw_corner_flag(
     }
 
     // Pole
-    const std::uint8_t pole_r = proj.classic_flat ? 248u : float_to_u8(0.94f * spec.ambient_r);
-    const std::uint8_t pole_g = proj.classic_flat ? 228u : float_to_u8(0.90f * spec.ambient_g);
-    const std::uint8_t pole_b = proj.classic_flat ? 80u : float_to_u8(0.45f * spec.ambient_b);
+    const std::uint8_t pole_r = (proj.classic_flat || skip_postprocess) ? 248u : float_to_u8(0.94f * spec.ambient_r);
+    const std::uint8_t pole_g = (proj.classic_flat || skip_postprocess) ? 228u : float_to_u8(0.90f * spec.ambient_g);
+    const std::uint8_t pole_b = (proj.classic_flat || skip_postprocess) ? 80u : float_to_u8(0.45f * spec.ambient_b);
     draw_line_depth(rgba, depth_buf, proj.w, proj.h, bx, by, tx, ty, d, d, pole_r, pole_g, pole_b, 1.0f, 0);
 
     // Waving pennant
@@ -585,6 +589,15 @@ std::string_view to_string(Hd2dToyboxBurstKind kind) noexcept {
     }
 }
 
+std::string_view to_string(Hd2dToyboxBackend backend) noexcept {
+    switch (backend) {
+    case Hd2dToyboxBackend::auto_detect: return "auto";
+    case Hd2dToyboxBackend::cpu: return "cpu";
+    case Hd2dToyboxBackend::gl33: return "gl33";
+    default: return "cpu";
+    }
+}
+
 bool parse_hd2d_toybox_weather_mood(std::string_view name, Hd2dToyboxWeatherMood& out) noexcept {
     if (name == "clear_day") { out = Hd2dToyboxWeatherMood::clear_day; return true; }
     if (name == "golden_sunset") { out = Hd2dToyboxWeatherMood::golden_sunset; return true; }
@@ -612,6 +625,13 @@ bool parse_hd2d_toybox_burst_kind(std::string_view name, Hd2dToyboxBurstKind& ou
     if (name == "turf_dust" || name == "dust") { out = Hd2dToyboxBurstKind::turf_dust; return true; }
     if (name == "kick_spark" || name == "spark") { out = Hd2dToyboxBurstKind::kick_spark; return true; }
     if (name == "rain_splash" || name == "rain") { out = Hd2dToyboxBurstKind::rain_splash; return true; }
+    return false;
+}
+
+bool parse_hd2d_toybox_backend(std::string_view name, Hd2dToyboxBackend& out) noexcept {
+    if (name == "auto") { out = Hd2dToyboxBackend::auto_detect; return true; }
+    if (name == "cpu") { out = Hd2dToyboxBackend::cpu; return true; }
+    if (name == "gl33") { out = Hd2dToyboxBackend::gl33; return true; }
     return false;
 }
 
@@ -938,6 +958,208 @@ std::string serialize_hd2d_toybox_look_json(const Hd2dToyboxLookSpec& raw) {
     return out;
 }
 
+Hd2dToyboxRenderer::Hd2dToyboxRenderer() = default;
+
+Hd2dToyboxRenderer::~Hd2dToyboxRenderer() {
+    if (gl_pass_) {
+        gl_pass_->shutdown();
+        gl_pass_.reset();
+    }
+    if (gl_ctx_) {
+        gl_ctx_->destroy();
+        gl_ctx_.reset();
+    }
+    if (cpu_pass_) {
+        cpu_pass_->shutdown();
+        cpu_pass_.reset();
+    }
+}
+
+bool Hd2dToyboxRenderer::ensure_gl_pass_ready(std::string* error_out) {
+    if (!gl_pass_ || !gl_pass_->status().gl_context_available || gl_pass_->status().using_cpu_fallback) {
+        if (gl_pass_) {
+            gl_pass_->shutdown();
+            gl_pass_.reset();
+        }
+        Hd2dGl33Dispatch probe_tbl{};
+        std::string probe_diag;
+        if (!probe_current_hd2d_gl33_dispatch(probe_tbl, probe_diag)) {
+            if (!gl_ctx_) {
+                gl_ctx_ = std::make_unique<Hd2dGlOffscreenContext>();
+            }
+            if (!gl_ctx_->is_valid()) {
+                std::string ctx_diag;
+                if (!gl_ctx_->create(&ctx_diag)) {
+                    gl_ctx_.reset();
+                    set_err(error_out, ctx_diag.empty() ? "OpenGL 3.3 Core context unavailable" : ctx_diag);
+                    return false;
+                }
+            }
+        }
+        auto pass = std::make_unique<Hd2dGlPostprocessPass>();
+        if (!pass->status().gl_context_available || pass->status().using_cpu_fallback) {
+            const std::string diag = pass->status().diagnostic.empty()
+                ? std::string("OpenGL 3.3 Core dispatch unavailable")
+                : pass->status().diagnostic;
+            pass->shutdown();
+            if (gl_ctx_) {
+                gl_ctx_->destroy();
+                gl_ctx_.reset();
+            }
+            set_err(error_out, diag);
+            return false;
+        }
+        gl_pass_ = std::move(pass);
+        uploaded_gl_lut_slot_ = 0u;
+        gl_lut_dirty_a_ = has_lut_a_;
+        gl_lut_dirty_b_ = has_lut_b_;
+    }
+
+    if (width_ > 0u && height_ > 0u) {
+        const auto& st = gl_pass_->status();
+        if (!st.initialized || st.width != width_ || st.height != height_) {
+            std::string init_err;
+            if (!gl_pass_->initialize(width_, height_, &init_err) ||
+                !gl_pass_->status().gl_context_available ||
+                gl_pass_->status().using_cpu_fallback) {
+                const std::string diag = !init_err.empty()
+                    ? init_err
+                    : (!gl_pass_->status().diagnostic.empty()
+                           ? gl_pass_->status().diagnostic
+                           : std::string("OpenGL 3.3 postprocess initialization failed"));
+                gl_pass_->shutdown();
+                gl_pass_.reset();
+                if (gl_ctx_) {
+                    gl_ctx_->destroy();
+                    gl_ctx_.reset();
+                }
+                set_err(error_out, diag);
+                return false;
+            }
+        }
+    }
+
+    if (error_out != nullptr) {
+        error_out->clear();
+    }
+    return true;
+}
+
+bool Hd2dToyboxRenderer::ensure_cpu_pass_ready(std::string* error_out) {
+    if (!cpu_pass_) {
+        cpu_pass_ = std::make_unique<Hd2dGlPostprocessPass>(Hd2dGl33Dispatch{});
+        uploaded_cpu_lut_slot_ = 0u;
+        cpu_lut_dirty_a_ = has_lut_a_;
+        cpu_lut_dirty_b_ = has_lut_b_;
+    }
+    if (width_ > 0u && height_ > 0u) {
+        const auto& st = cpu_pass_->status();
+        if (!st.initialized || st.width != width_ || st.height != height_) {
+            if (!cpu_pass_->initialize(width_, height_, error_out)) {
+                return false;
+            }
+        }
+    }
+    if (error_out != nullptr) {
+        error_out->clear();
+    }
+    return true;
+}
+
+bool Hd2dToyboxRenderer::sync_pass_lut(
+    Hd2dGlPostprocessPass& pass,
+    std::uint8_t needed_slot,
+    const Hd2dCubeLut3D* active_lut,
+    std::uint8_t& uploaded_slot,
+    bool& dirty_a,
+    bool& dirty_b) noexcept {
+    const bool need_sync =
+        (uploaded_slot != needed_slot) ||
+        (needed_slot == 1u && dirty_a) ||
+        (needed_slot == 2u && dirty_b);
+    if (!need_sync) {
+        return true;
+    }
+    try {
+        if (!pass.set_lut(active_lut, nullptr)) {
+            return false;
+        }
+    } catch (...) {
+        return false;
+    }
+    uploaded_slot = needed_slot;
+    if (needed_slot == 1u) {
+        dirty_a = false;
+    } else if (needed_slot == 2u) {
+        dirty_b = false;
+    }
+    return true;
+}
+
+bool Hd2dToyboxRenderer::set_backend(Hd2dToyboxBackend backend, std::string* error_out) {
+    if (backend == Hd2dToyboxBackend::cpu) {
+        std::string cpu_err;
+        if (!ensure_cpu_pass_ready(&cpu_err)) {
+            last_error_ = cpu_err;
+            set_err(error_out, cpu_err);
+            return false;
+        }
+        requested_backend_ = Hd2dToyboxBackend::cpu;
+        active_backend_ = Hd2dToyboxBackend::cpu;
+        backend_diagnostic_ = "CPU Reference active";
+        last_error_.clear();
+        if (error_out != nullptr) {
+            error_out->clear();
+        }
+        return true;
+    }
+
+    if (backend == Hd2dToyboxBackend::gl33) {
+        std::string gl_err;
+        if (!ensure_gl_pass_ready(&gl_err)) {
+            last_error_ = gl_err;
+            set_err(error_out, gl_err);
+            return false;
+        }
+        requested_backend_ = Hd2dToyboxBackend::gl33;
+        active_backend_ = Hd2dToyboxBackend::gl33;
+        backend_diagnostic_ = gl_pass_->status().diagnostic;
+        last_error_.clear();
+        if (error_out != nullptr) {
+            error_out->clear();
+        }
+        return true;
+    }
+
+    // auto_detect: prefer GL33 when available, fall back cleanly to CPU otherwise.
+    std::string gl_diag;
+    if (ensure_gl_pass_ready(&gl_diag)) {
+        requested_backend_ = Hd2dToyboxBackend::auto_detect;
+        active_backend_ = Hd2dToyboxBackend::gl33;
+        backend_diagnostic_ = gl_pass_->status().diagnostic;
+        last_error_.clear();
+        if (error_out != nullptr) {
+            error_out->clear();
+        }
+        return true;
+    }
+
+    std::string cpu_err;
+    if (!ensure_cpu_pass_ready(&cpu_err)) {
+        last_error_ = cpu_err;
+        set_err(error_out, cpu_err);
+        return false;
+    }
+    requested_backend_ = Hd2dToyboxBackend::auto_detect;
+    active_backend_ = Hd2dToyboxBackend::cpu;
+    backend_diagnostic_ = gl_diag.empty() ? std::string("CPU fallback active") : gl_diag;
+    last_error_.clear();
+    if (error_out != nullptr) {
+        error_out->clear();
+    }
+    return true;
+}
+
 bool Hd2dToyboxRenderer::resize(std::uint32_t width, std::uint32_t height) {
     if (width == 0u || height == 0u || width > 1920u || height > 1080u) {
         return false;
@@ -947,9 +1169,10 @@ bool Hd2dToyboxRenderer::resize(std::uint32_t width, std::uint32_t height) {
     height_ = height;
     rgba_out_.assign(px_count * 4u, 0u);
     rgba_left_tmp_.assign(px_count * 4u, 0u);
+    rgba_scene_tmp_.assign(px_count * 4u, 0u);
     depth_buf_.assign(px_count, 1.0f);
     blur_tmp_.assign(px_count * 4u, 0u);
-    return true;
+    return set_backend(requested_backend_, nullptr);
 }
 
 void Hd2dToyboxRenderer::set_look_a(const Hd2dToyboxLookSpec& spec) {
@@ -974,6 +1197,8 @@ void Hd2dToyboxRenderer::set_lut_a(const Hd2dCubeLut3D* lut) {
         lut_a_ = Hd2dCubeLut3D{};
         has_lut_a_ = false;
     }
+    gl_lut_dirty_a_ = true;
+    cpu_lut_dirty_a_ = true;
 }
 
 void Hd2dToyboxRenderer::set_lut_b(const Hd2dCubeLut3D* lut) {
@@ -984,6 +1209,8 @@ void Hd2dToyboxRenderer::set_lut_b(const Hd2dCubeLut3D* lut) {
         lut_b_ = Hd2dCubeLut3D{};
         has_lut_b_ = false;
     }
+    gl_lut_dirty_b_ = true;
+    cpu_lut_dirty_b_ = true;
 }
 
 bool Hd2dToyboxRenderer::set_custom_sprite_rgba(
@@ -1097,6 +1324,7 @@ void Hd2dToyboxRenderer::render_view_into(
     const Hd2dToyboxLookSpec& spec,
     const Hd2dCubeLut3D* lut,
     bool classic_flat,
+    bool skip_postprocess,
     std::vector<std::uint8_t>& target_rgba) noexcept {
     const std::size_t w = width_;
     const std::size_t h = height_;
@@ -1271,9 +1499,11 @@ void Hd2dToyboxRenderer::render_view_into(
             }
 
             if (!classic_flat) {
-                r *= spec.ambient_r;
-                g *= spec.ambient_g;
-                b *= spec.ambient_b;
+                if (!skip_postprocess) {
+                    r *= spec.ambient_r;
+                    g *= spec.ambient_g;
+                    b *= spec.ambient_b;
+                }
 
                 // Additive floodlight cones anchored at top corners.
                 if (spec.floodlight_intensity > 0.01f) {
@@ -1298,12 +1528,12 @@ void Hd2dToyboxRenderer::render_view_into(
     }
 
     // 1b. 2.5D Stadium goalposts + net mesh lines + animated corner flags.
-    draw_stadium_goal(proj, spec, target_rgba, depth_buf_, 0.110f, 0.058f);
-    draw_stadium_goal(proj, spec, target_rgba, depth_buf_, 0.890f, 0.942f);
-    draw_corner_flag(proj, spec, target_rgba, depth_buf_, 0.110f, 0.085f, anim_phase, 0, false);
-    draw_corner_flag(proj, spec, target_rgba, depth_buf_, 0.890f, 0.085f, anim_phase, 1, true);
-    draw_corner_flag(proj, spec, target_rgba, depth_buf_, 0.110f, 0.900f, anim_phase, 2, false);
-    draw_corner_flag(proj, spec, target_rgba, depth_buf_, 0.890f, 0.900f, anim_phase, 3, true);
+    draw_stadium_goal(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.110f, 0.058f);
+    draw_stadium_goal(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.890f, 0.942f);
+    draw_corner_flag(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.110f, 0.085f, anim_phase, 0, false);
+    draw_corner_flag(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.890f, 0.085f, anim_phase, 1, true);
+    draw_corner_flag(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.110f, 0.900f, anim_phase, 2, false);
+    draw_corner_flag(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.890f, 0.900f, anim_phase, 3, true);
 
     // Helper for drawing a grounded directional shadow & crisp upright pixel sprite.
     struct ActorPlacement {
@@ -1418,7 +1648,7 @@ void Hd2dToyboxRenderer::render_view_into(
                 float gg = static_cast<float>(rgba_px[1]) / 255.0f;
                 float bb = static_cast<float>(rgba_px[2]) / 255.0f;
 
-                if (!classic_flat) {
+                if (!classic_flat && !skip_postprocess) {
                     rr *= (0.70f + 0.35f * spec.ambient_r);
                     gg *= (0.70f + 0.35f * spec.ambient_g);
                     bb *= (0.70f + 0.35f * spec.ambient_b);
@@ -1506,7 +1736,7 @@ void Hd2dToyboxRenderer::render_view_into(
     }
 
     // 3. Depth-based Optical DoF (true per-pixel CoC blur driven by depth_buf_).
-    if (!classic_flat && spec.dof_enabled && spec.aperture_blur > 0.01f && blur_tmp_.size() >= w * h * 4u) {
+    if (!classic_flat && !skip_postprocess && spec.dof_enabled && spec.aperture_blur > 0.01f && blur_tmp_.size() >= w * h * 4u) {
         std::memcpy(blur_tmp_.data(), target_rgba.data(), w * h * 4u);
         for (std::size_t y = 0u; y < h; ++y) {
             for (std::size_t x = 0u; x < w; ++x) {
@@ -1545,7 +1775,7 @@ void Hd2dToyboxRenderer::render_view_into(
     }
 
     // 4. Bloom + Contrast/Saturation/Warmth + Optional Resolve .cube 3D LUT.
-    if (!classic_flat) {
+    if (!classic_flat && !skip_postprocess) {
         const std::size_t px_count = w * h;
         for (std::size_t i = 0u; i < px_count; ++i) {
             const std::size_t pi = i * 4u;
@@ -1599,66 +1829,156 @@ void Hd2dToyboxRenderer::render_view_into(
 }
 
 bool Hd2dToyboxRenderer::render_sandbox_frame() noexcept {
-    if (width_ == 0u || height_ == 0u || rgba_out_.empty()) {
+    if (width_ == 0u || height_ == 0u || rgba_out_.empty() || rgba_scene_tmp_.empty()) {
         return false;
     }
 
-    last_stats_ = Hd2dToyboxRenderStats{};
-    last_stats_.width = width_;
-    last_stats_.height = height_;
+    if (active_backend_ == Hd2dToyboxBackend::gl33) {
+        if (!gl_pass_ || !gl_pass_->status().initialized ||
+            gl_pass_->status().using_cpu_fallback ||
+            gl_pass_->status().width != width_ || gl_pass_->status().height != height_) {
+            try {
+                if (!set_backend(requested_backend_, nullptr)) {
+                    return false;
+                }
+            } catch (...) {
+                return false;
+            }
+        }
+    } else {
+        if (!cpu_pass_ || !cpu_pass_->status().initialized ||
+            cpu_pass_->status().width != width_ || cpu_pass_->status().height != height_) {
+            try {
+                if (!ensure_cpu_pass_ready(nullptr)) {
+                    return false;
+                }
+            } catch (...) {
+                return false;
+            }
+        }
+    }
+
+    Hd2dToyboxRenderStats next_stats{};
+    next_stats.width = width_;
+    next_stats.height = height_;
+    next_stats.active_backend = active_backend_;
     for (const Particle& p : particles_) {
         if (p.active) {
-            ++last_stats_.active_particles;
+            ++next_stats.active_particles;
         }
     }
     for (const auto& cs : custom_sprites_) {
         if (!cs.rgba.empty()) {
-            last_stats_.custom_sprite_active = true;
+            next_stats.custom_sprite_active = true;
             break;
         }
     }
 
+    const Hd2dToyboxLookSpec* active_spec = &look_a_;
+    const Hd2dCubeLut3D* active_lut = nullptr;
+    std::uint8_t needed_lut_slot = 0u;
+
     if (compare_mode_ == Hd2dToyboxCompareMode::classic_original) {
-        render_view_into(look_a_, nullptr, true, rgba_out_);
+        render_view_into(look_a_, nullptr, true, true, rgba_scene_tmp_);
     } else if (compare_mode_ == Hd2dToyboxCompareMode::slot_b) {
-        const Hd2dCubeLut3D* lb = has_lut_b_ ? &lut_b_ : (has_lut_a_ ? &lut_a_ : nullptr);
-        render_view_into(look_b_, lb, false, rgba_out_);
-        last_stats_.lut_applied = (lb != nullptr && look_b_.lut_intensity > 0.001f);
-        last_stats_.shadows_drawn = look_b_.shadows_enabled;
-        last_stats_.dof_applied = look_b_.dof_enabled && look_b_.aperture_blur > 0.01f;
+        active_spec = &look_b_;
+        if (has_lut_b_) {
+            active_lut = &lut_b_;
+            needed_lut_slot = 2u;
+        } else if (has_lut_a_) {
+            active_lut = &lut_a_;
+            needed_lut_slot = 1u;
+        }
+        render_view_into(look_b_, nullptr, false, true, rgba_scene_tmp_);
+        next_stats.lut_applied = (active_lut != nullptr && look_b_.lut_intensity > 0.001f);
+        next_stats.shadows_drawn = look_b_.shadows_enabled;
+        next_stats.dof_applied = look_b_.dof_enabled && look_b_.aperture_blur > 0.01f;
     } else if (compare_mode_ == Hd2dToyboxCompareMode::split_wipe) {
-        render_view_into(look_a_, nullptr, true, rgba_left_tmp_);
-        const Hd2dCubeLut3D* la = has_lut_a_ ? &lut_a_ : nullptr;
-        render_view_into(look_a_, la, false, rgba_out_);
-        last_stats_.lut_applied = (la != nullptr && look_a_.lut_intensity > 0.001f);
-        last_stats_.shadows_drawn = look_a_.shadows_enabled;
-        last_stats_.dof_applied = look_a_.dof_enabled && look_a_.aperture_blur > 0.01f;
+        active_spec = &look_a_;
+        if (has_lut_a_) {
+            active_lut = &lut_a_;
+            needed_lut_slot = 1u;
+        }
+        render_view_into(look_a_, nullptr, true, true, rgba_left_tmp_);
+        render_view_into(look_a_, nullptr, false, true, rgba_scene_tmp_);
         const std::size_t split_x = std::min<std::size_t>(
             width_,
-            static_cast<std::size_t>(std::lround(split_ratio_ * static_cast<float>(width_))));
-        for (std::size_t y = 0u; y < height_; ++y) {
-            for (std::size_t x = 0u; x < width_; ++x) {
-                const std::size_t pi = (y * width_ + x) * 4u;
-                if (x + 1u >= split_x && x <= split_x + 1u) {
-                    rgba_out_[pi + 0u] = 250u;
-                    rgba_out_[pi + 1u] = 250u;
-                    rgba_out_[pi + 2u] = 250u;
-                } else if (x < split_x) {
-                    rgba_out_[pi + 0u] = rgba_left_tmp_[pi + 0u];
-                    rgba_out_[pi + 1u] = rgba_left_tmp_[pi + 1u];
-                    rgba_out_[pi + 2u] = rgba_left_tmp_[pi + 2u];
-                }
+            static_cast<std::size_t>(std::floor(clampf(split_ratio_, 0.0f, 1.0f) * static_cast<float>(width_) + 0.5f)));
+        if (split_x > 0u) {
+            const std::size_t copy_bytes = split_x * 4u;
+            const std::size_t row_bytes = static_cast<std::size_t>(width_) * 4u;
+            for (std::size_t y = 0u; y < height_; ++y) {
+                std::memcpy(rgba_scene_tmp_.data() + y * row_bytes, rgba_left_tmp_.data() + y * row_bytes, copy_bytes);
             }
         }
+        next_stats.lut_applied = (active_lut != nullptr && look_a_.lut_intensity > 0.001f);
+        next_stats.shadows_drawn = look_a_.shadows_enabled;
+        next_stats.dof_applied = look_a_.dof_enabled && look_a_.aperture_blur > 0.01f;
     } else {
-        const Hd2dCubeLut3D* la = has_lut_a_ ? &lut_a_ : nullptr;
-        render_view_into(look_a_, la, false, rgba_out_);
-        last_stats_.lut_applied = (la != nullptr && look_a_.lut_intensity > 0.001f);
-        last_stats_.shadows_drawn = look_a_.shadows_enabled;
-        last_stats_.dof_applied = look_a_.dof_enabled && look_a_.aperture_blur > 0.01f;
+        active_spec = &look_a_;
+        if (has_lut_a_) {
+            active_lut = &lut_a_;
+            needed_lut_slot = 1u;
+        }
+        render_view_into(look_a_, nullptr, false, true, rgba_scene_tmp_);
+        next_stats.lut_applied = (active_lut != nullptr && look_a_.lut_intensity > 0.001f);
+        next_stats.shadows_drawn = look_a_.shadows_enabled;
+        next_stats.dof_applied = look_a_.dof_enabled && look_a_.aperture_blur > 0.01f;
     }
 
-    last_stats_.frame_hash_fnv1a = fnv_bytes(kFnvOffset, rgba_out_.data(), rgba_out_.size());
+    bool ok = false;
+    if (active_backend_ == Hd2dToyboxBackend::gl33 && gl_pass_) {
+        if (sync_pass_lut(*gl_pass_, needed_lut_slot, active_lut, uploaded_gl_lut_slot_, gl_lut_dirty_a_, gl_lut_dirty_b_)) {
+            try {
+                ok = gl_pass_->execute(
+                    rgba_scene_tmp_.data(), rgba_scene_tmp_.size(),
+                    depth_buf_.data(), depth_buf_.size(),
+                    *active_spec, compare_mode_, split_ratio_,
+                    rgba_out_.data(), rgba_out_.size(),
+                    nullptr);
+            } catch (...) {
+                ok = false;
+            }
+        }
+        if (!ok) {
+            if (requested_backend_ == Hd2dToyboxBackend::gl33) {
+                return false;
+            }
+            // Auto fallback to CPU reference on runtime GL error.
+            try {
+                if (!ensure_cpu_pass_ready(nullptr)) {
+                    return false;
+                }
+            } catch (...) {
+                return false;
+            }
+            active_backend_ = Hd2dToyboxBackend::cpu;
+            next_stats.active_backend = Hd2dToyboxBackend::cpu;
+        }
+    }
+
+    if (!ok) {
+        if (!cpu_pass_ ||
+            !sync_pass_lut(*cpu_pass_, needed_lut_slot, active_lut, uploaded_cpu_lut_slot_, cpu_lut_dirty_a_, cpu_lut_dirty_b_)) {
+            return false;
+        }
+        try {
+            ok = cpu_pass_->execute_cpu_reference(
+                rgba_scene_tmp_.data(), rgba_scene_tmp_.size(),
+                depth_buf_.data(), depth_buf_.size(),
+                *active_spec, compare_mode_, split_ratio_,
+                rgba_out_.data(), rgba_out_.size(),
+                nullptr);
+        } catch (...) {
+            return false;
+        }
+        if (!ok) {
+            return false;
+        }
+    }
+
+    next_stats.frame_hash_fnv1a = fnv_bytes(kFnvOffset, rgba_out_.data(), rgba_out_.size());
+    last_stats_ = next_stats;
     return true;
 }
 
@@ -1731,10 +2051,11 @@ bool write_hd2d_toybox_bmp_file(
 
 std::string run_hd2d_toybox_self_check_json() {
     auto r = std::make_unique<Hd2dToyboxRenderer>();
+    std::string err;
+    const bool backend_ok = r->set_backend(Hd2dToyboxBackend::cpu, &err);
     const Hd2dToyboxLookSpec def = make_default_hd2d_toybox_look();
     const std::string json = serialize_hd2d_toybox_look_json(def);
     Hd2dToyboxLookSpec parsed{};
-    std::string err;
     const bool json_ok = parse_hd2d_toybox_look_json(json, parsed, &err) &&
                          parsed.look_name == def.look_name &&
                          std::fabs(parsed.tilt_deg - def.tilt_deg) < 0.01f;
@@ -1743,7 +2064,7 @@ std::string run_hd2d_toybox_self_check_json() {
     const bool reject_ok = !parse_hd2d_toybox_look_json("{\"unknown_x\":1}", sentinel, &err) &&
                            sentinel.look_name == parsed.look_name;
 
-    bool render_ok = r->resize(320u, 180u);
+    bool render_ok = backend_ok && r->resize(320u, 180u);
     const auto lut = make_synthetic_test_cube_lut(9u);
     r->set_look_a(def);
     r->set_look_b(make_preset_hd2d_toybox_look(Hd2dToyboxWeatherMood::night_floodlight));

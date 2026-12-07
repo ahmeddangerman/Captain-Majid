@@ -903,6 +903,7 @@ def export_mood_contact_sheet_outside_repo(
     tile_height: int = 180,
     gap: int = 6,
     frame_num: int = 1,
+    backend: str = "auto",
     also_png: bool = True,
     repo_root: Path = REPO_ROOT,
 ) -> dict[str, Any]:
@@ -944,6 +945,7 @@ def export_mood_contact_sheet_outside_repo(
                 frame_num=frame_num,
                 width=tw,
                 height=th,
+                backend=backend,
                 lut_override=str(variant.get("lut_cube_path") or ""),
                 sprite_folder=str(variant.get("sprite_folder_override") or ""),
                 out_bmp=tile_bmp,
@@ -1014,6 +1016,7 @@ def export_resolve_look_bundle_outside_repo(
     still_height: int = 720,
     lut_size: int = 17,
     frame_num: int = 1,
+    backend: str = "auto",
     repo_root: Path = REPO_ROOT,
 ) -> dict[str, Any]:
     """Export a self-contained DaVinci Resolve grading bundle strictly outside the Git repository."""
@@ -1044,6 +1047,7 @@ def export_resolve_look_bundle_outside_repo(
         frame_num=frame_num,
         width=sw,
         height=sh,
+        backend=backend,
         lut_override=str(merged_look.get("lut_cube_path") or ""),
         sprite_folder=str(merged_look.get("sprite_folder_override") or ""),
         out_bmp=still_tmp,
@@ -1114,6 +1118,7 @@ def export_toybox_sequence_outside_repo(
     width: int = 640,
     height: int = 360,
     fps: float = 24.0,
+    backend: str = "auto",
     bursts_by_frame: dict[int, Sequence[str]] | None = None,
     repo_root: Path = REPO_ROOT,
 ) -> dict[str, Any]:
@@ -1154,6 +1159,7 @@ def export_toybox_sequence_outside_repo(
             frame_num=f_num,
             width=sw,
             height=sh,
+            backend=backend,
             bursts=frame_bursts,
             lut_override=eff_lut,
             sprite_folder=eff_spr,
@@ -1542,6 +1548,26 @@ def scan_sprite_folder_overrides(folder: Path, scratch_dir: Path) -> list[tuple[
     return out
 
 
+def normalize_toybox_backend(backend: str) -> str:
+    val = str(backend or "auto").strip().lower()
+    if val in ("auto", "cpu", "gl33"):
+        return val
+    if val in ("gpu", "gpu gl33", "gpu_gl33", "opengl", "opengl33"):
+        return "gl33"
+    raise ValueError(f"Unsupported backend {backend!r}; expected auto, gl33, or cpu")
+
+
+def format_active_backend_label(stats: dict[str, Any] | None) -> str:
+    if not stats:
+        return "CPU Reference"
+    active = str(stats.get("active_backend") or "").strip().lower()
+    if active == "gl33":
+        return "GPU: OpenGL 3.3"
+    if stats.get("fallback"):
+        return "CPU Reference (Python fallback)"
+    return "CPU Reference"
+
+
 def render_toybox_bmp(
     toybox_exe: Path | None,
     look_a: dict[str, Any],
@@ -1552,11 +1578,13 @@ def render_toybox_bmp(
     frame_num: int = 1,
     width: int = 640,
     height: int = 360,
+    backend: str = "auto",
     bursts: Sequence[str] = (),
     lut_override: str = "",
     sprite_folder: str = "",
     out_bmp: Path,
 ) -> dict[str, Any]:
+    backend_arg = normalize_toybox_backend(backend)
     with tempfile.TemporaryDirectory(prefix="captain_toybox_run_") as tmp:
         tdir = Path(tmp)
         path_a = tdir / "look_a.json"
@@ -1577,6 +1605,8 @@ def render_toybox_bmp(
                 compare_mode,
                 "--split-ratio",
                 f"{split_ratio:.4f}",
+                "--backend",
+                backend_arg,
                 "--frame",
                 str(max(1, int(frame_num))),
                 "--width",
@@ -1611,9 +1641,19 @@ def render_toybox_bmp(
                 raise RuntimeError((proc.stderr or proc.stdout).strip() or "captain-hd2d-toybox failed")
             return json.loads(proc.stdout.strip().splitlines()[-1])
 
+        if backend_arg == "gl33":
+            raise RuntimeError("OpenGL 3.3 backend requires compiled captain-hd2d-toybox binary")
+
         # Pure-Python stdlib fallback frame when running offline without compiled binary.
         _write_rgb24_bmp(out_bmp, int(width), int(height), look=look_a)
-        return {"ok": True, "width": int(width), "height": int(height), "fallback": True}
+        return {
+            "ok": True,
+            "width": int(width),
+            "height": int(height),
+            "fallback": True,
+            "requested_backend": backend_arg,
+            "active_backend": "cpu",
+        }
 
 
 def _recv_jsonrpc_line(sock: socket.socket, *, max_bytes: int = 65536) -> str:
@@ -2342,6 +2382,9 @@ def launch_toybox_ui(
             self.compare_mode = "split_wipe"
             self.split_ratio = 0.50
             self.zoom_mode = "Fit"
+            self.backend_mode = "auto"
+            self.active_backend = "cpu"
+            self.last_render_stats: dict[str, Any] = {}
             self.frame_num = 1
             self.pending_bursts: list[str] = []
             self.hot_reload_count = 0
@@ -2374,11 +2417,19 @@ def launch_toybox_ui(
             self.split_slider = QSlider(Qt.Orientation.Horizontal)
             self.split_slider.setRange(0, 100)
             self.split_slider.setValue(50)
+            self.split_slider.setMinimumWidth(65)
             self.split_slider.valueChanged.connect(self._on_split_changed)
 
             self.zoom_combo = QComboBox()
             self.zoom_combo.addItems(["Fit", "1x", "2x"])
             self.zoom_combo.currentTextChanged.connect(self.set_zoom_mode)
+
+            self.backend_combo = QComboBox()
+            self.backend_combo.addItem("auto", "auto")
+            self.backend_combo.addItem("gpu gl33", "gl33")
+            self.backend_combo.addItem("cpu", "cpu")
+            self.backend_combo.setToolTip("Select rendering backend (auto / gpu gl33 / cpu)")
+            self.backend_combo.currentIndexChanged.connect(self._on_backend_combo_changed)
 
             self.copy_a_to_b_btn = QPushButton("Copy A -> B")
             self.copy_a_to_b_btn.clicked.connect(self.copy_a_to_b)
@@ -2403,6 +2454,8 @@ def launch_toybox_ui(
             compare_bar.addWidget(self.split_slider, 1)
             compare_bar.addWidget(QLabel("Zoom:"))
             compare_bar.addWidget(self.zoom_combo)
+            compare_bar.addWidget(QLabel("Backend:"))
+            compare_bar.addWidget(self.backend_combo)
             compare_bar.addWidget(self.copy_a_to_b_btn)
             compare_bar.addWidget(self.undo_btn)
             compare_bar.addWidget(self.redo_btn)
@@ -2460,11 +2513,20 @@ def launch_toybox_ui(
             snap_row.addStretch(1)
             left_col.addWidget(snap_grp)
 
+            status_bar = QHBoxLayout()
             self.status_label = QLabel(
                 f"Backend: {self.toybox_exe.name if self.toybox_exe else 'Python fallback'} | "
                 "Space: Play | 1-4: View | Ctrl+Z/Y: Undo/Redo | R/Alt-Drag: Tilt | Wheel: DoF"
             )
-            left_col.addWidget(self.status_label)
+            self.backend_status_label = QLabel("CPU Reference")
+            self.backend_status_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self.backend_status_label.setStyleSheet(
+                "QLabel { padding: 2px 8px; border-radius: 3px; font-weight: bold; "
+                "background-color: #1f2735; color: #b8c7dc; border: 1px solid #354158; }"
+            )
+            status_bar.addWidget(self.status_label, 1)
+            status_bar.addWidget(self.backend_status_label)
+            left_col.addLayout(status_bar)
             root_layout.addLayout(left_col, 3)
 
             # Right: Director Control Deck
@@ -2677,7 +2739,8 @@ def launch_toybox_ui(
             self._watch_signature = self._current_watch_signature()
 
             self._sync_controls_from_look()
-            self.refresh_preview()
+            init_stats = self.refresh_preview()
+            self._set_idle_backend_status(init_stats)
 
         def set_look_slot_a(self, look: dict[str, Any]) -> dict[str, Any]:
             merged = make_default_look()
@@ -2891,6 +2954,54 @@ def launch_toybox_ui(
             self.preview_label.update()
             if self.compare_mode == "split_wipe":
                 self.refresh_preview()
+
+        def _set_idle_backend_status(self, stats: dict[str, Any] | None = None) -> None:
+            label = format_active_backend_label(stats if stats is not None else self.last_render_stats)
+            self.status_label.setText(
+                f"Backend: {label} | "
+                "Space: Play | 1-4: View | Ctrl+Z/Y: Undo/Redo | R/Alt-Drag: Tilt | Wheel: DoF"
+            )
+
+        def _update_backend_badge(self, stats: dict[str, Any] | None, *, error_text: str = "") -> None:
+            if error_text:
+                self.backend_status_label.setText("GL33 Unavailable")
+                self.backend_status_label.setStyleSheet(
+                    "QLabel { padding: 2px 8px; border-radius: 3px; font-weight: bold; "
+                    "background-color: #3d1d22; color: #ffb3b8; border: 1px solid #8a3a45; }"
+                )
+                return
+            label = format_active_backend_label(stats)
+            self.backend_status_label.setText(label)
+            if str((stats or {}).get("active_backend") or "").lower() == "gl33":
+                self.backend_status_label.setStyleSheet(
+                    "QLabel { padding: 2px 8px; border-radius: 3px; font-weight: bold; "
+                    "background-color: #13382c; color: #7ef2be; border: 1px solid #2b7a5d; }"
+                )
+            else:
+                self.backend_status_label.setStyleSheet(
+                    "QLabel { padding: 2px 8px; border-radius: 3px; font-weight: bold; "
+                    "background-color: #1f2735; color: #e2c578; border: 1px solid #4e5b73; }"
+                )
+
+        def set_backend_mode(self, mode: str) -> dict[str, Any]:
+            norm = normalize_toybox_backend(mode)
+            self.backend_mode = norm
+            idx = self.backend_combo.findData(norm)
+            if idx >= 0 and self.backend_combo.currentIndex() != idx:
+                self.backend_combo.blockSignals(True)
+                self.backend_combo.setCurrentIndex(idx)
+                self.backend_combo.blockSignals(False)
+            stats = self.refresh_preview()
+            if stats.get("ok"):
+                self._set_idle_backend_status(stats)
+            return stats
+
+        def _on_backend_combo_changed(self, index: int) -> None:
+            if index < 0:
+                return
+            data = self.backend_combo.itemData(index)
+            mode = str(data if data is not None else self.backend_combo.currentText())
+            self.set_backend_mode(mode)
 
         def set_zoom_mode(self, mode: str) -> None:
             if mode not in ("Fit", "1x", "2x"):
@@ -3154,6 +3265,7 @@ def launch_toybox_ui(
                 tile_width=tile_width,
                 tile_height=tile_height,
                 frame_num=self.frame_num,
+                backend=self.backend_mode,
                 also_png=also_png,
             )
             msg = f"Exported 4-Mood Contact Sheet: {res['bmp_path']}"
@@ -3193,6 +3305,7 @@ def launch_toybox_ui(
                 still_height=still_height,
                 lut_size=lut_size,
                 frame_num=self.frame_num,
+                backend=self.backend_mode,
             )
             self.status_label.setText(f"Exported DaVinci Resolve Bundle: {res['bundle_dir']}")
             return res
@@ -3337,6 +3450,7 @@ def launch_toybox_ui(
                 width=width,
                 height=height,
                 fps=fps,
+                backend=self.backend_mode,
             )
             self.status_label.setText(
                 f"Exported {res['frame_count']}-frame Resolve sequence -> {res['output_dir']}"
@@ -3419,20 +3533,31 @@ def launch_toybox_ui(
             bursts = list(self.pending_bursts)
             self.pending_bursts.clear()
             active = self._active_look()
-            stats = render_toybox_bmp(
-                self.toybox_exe,
-                self.look_a,
-                self.look_b,
-                compare_mode=self.compare_mode,
-                split_ratio=self.split_ratio,
-                frame_num=self.frame_num,
-                width=640,
-                height=360,
-                bursts=bursts,
-                lut_override=str(active.get("lut_cube_path") or ""),
-                sprite_folder=str(active.get("sprite_folder_override") or ""),
-                out_bmp=self._preview_bmp,
-            )
+            try:
+                stats = render_toybox_bmp(
+                    self.toybox_exe,
+                    self.look_a,
+                    self.look_b,
+                    compare_mode=self.compare_mode,
+                    split_ratio=self.split_ratio,
+                    frame_num=self.frame_num,
+                    width=640,
+                    height=360,
+                    backend=self.backend_mode,
+                    bursts=bursts,
+                    lut_override=str(active.get("lut_cube_path") or ""),
+                    sprite_folder=str(active.get("sprite_folder_override") or ""),
+                    out_bmp=self._preview_bmp,
+                )
+            except Exception as exc:
+                self._update_backend_badge(None, error_text=str(exc))
+                self.status_label.setText(f"Render error ({self.backend_mode}): {exc}")
+                return {"ok": False, "error": str(exc), "active_backend": self.active_backend}
+
+            self.active_backend = str(stats.get("active_backend") or "cpu")
+            self.last_render_stats = dict(stats)
+            self._update_backend_badge(stats)
+
             pm = QPixmap(str(self._preview_bmp))
             if not pm.isNull():
                 self._last_pixmap = pm

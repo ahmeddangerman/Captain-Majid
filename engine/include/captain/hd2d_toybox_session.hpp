@@ -5,11 +5,15 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace captain {
+
+class Hd2dGlOffscreenContext;
+class Hd2dGlPostprocessPass;
 
 inline constexpr std::string_view kHd2dToyboxLookSchema = "captain.hd2d.toybox_look.v1";
 inline constexpr std::uint32_t kHd2dToyboxLookFormatVersion = 1u;
@@ -43,15 +47,23 @@ enum class Hd2dToyboxBurstKind : std::uint8_t {
     rain_splash = 2u
 };
 
+enum class Hd2dToyboxBackend : std::uint8_t {
+    auto_detect = 0u,
+    cpu = 1u,
+    gl33 = 2u
+};
+
 std::string_view to_string(Hd2dToyboxWeatherMood mood) noexcept;
 std::string_view to_string(Hd2dToyboxTextureTier tier) noexcept;
 std::string_view to_string(Hd2dToyboxCompareMode mode) noexcept;
 std::string_view to_string(Hd2dToyboxBurstKind kind) noexcept;
+std::string_view to_string(Hd2dToyboxBackend backend) noexcept;
 
 bool parse_hd2d_toybox_weather_mood(std::string_view name, Hd2dToyboxWeatherMood& out) noexcept;
 bool parse_hd2d_toybox_texture_tier(std::string_view name, Hd2dToyboxTextureTier& out) noexcept;
 bool parse_hd2d_toybox_compare_mode(std::string_view name, Hd2dToyboxCompareMode& out) noexcept;
 bool parse_hd2d_toybox_burst_kind(std::string_view name, Hd2dToyboxBurstKind& out) noexcept;
+bool parse_hd2d_toybox_backend(std::string_view name, Hd2dToyboxBackend& out) noexcept;
 
 // External JSON look-development preset for the Phase 0 Toybox workbench.
 struct Hd2dToyboxLookSpec {
@@ -124,13 +136,26 @@ struct Hd2dToyboxRenderStats {
     bool shadows_drawn = false;
     bool dof_applied = false;
     bool custom_sprite_active = false;
+    Hd2dToyboxBackend active_backend = Hd2dToyboxBackend::cpu;
     std::uint64_t frame_hash_fnv1a = 0u;
 };
 
 // Lightweight 2.5D Look-Dev Sandbox Renderer (zero steady heap allocations).
 class Hd2dToyboxRenderer {
 public:
-    Hd2dToyboxRenderer() = default;
+    Hd2dToyboxRenderer();
+    ~Hd2dToyboxRenderer();
+
+    Hd2dToyboxRenderer(const Hd2dToyboxRenderer&) = delete;
+    Hd2dToyboxRenderer& operator=(const Hd2dToyboxRenderer&) = delete;
+
+    // Atomic backend selection (auto | cpu | gl33).
+    // Returns false and preserves prior backend/state if gl33 is explicitly requested without an active GL 3.3 Core context.
+    bool set_backend(Hd2dToyboxBackend backend, std::string* error_out = nullptr);
+    Hd2dToyboxBackend requested_backend() const noexcept { return requested_backend_; }
+    Hd2dToyboxBackend active_backend() const noexcept { return active_backend_; }
+    const std::string& backend_diagnostic() const noexcept { return backend_diagnostic_; }
+    const std::string& last_error() const noexcept { return last_error_; }
 
     bool resize(std::uint32_t width, std::uint32_t height);
     std::uint32_t width() const noexcept { return width_; }
@@ -195,12 +220,28 @@ private:
         const Hd2dToyboxLookSpec& spec,
         const Hd2dCubeLut3D* lut,
         bool classic_flat,
+        bool skip_postprocess,
         std::vector<std::uint8_t>& target_rgba) noexcept;
+
+    bool ensure_gl_pass_ready(std::string* error_out);
+    bool ensure_cpu_pass_ready(std::string* error_out);
+    bool sync_pass_lut(
+        Hd2dGlPostprocessPass& pass,
+        std::uint8_t needed_slot,
+        const Hd2dCubeLut3D* active_lut,
+        std::uint8_t& uploaded_slot,
+        bool& dirty_a,
+        bool& dirty_b) noexcept;
 
     std::uint32_t width_ = 0u;
     std::uint32_t height_ = 0u;
     std::uint32_t frame_counter_ = 0u;
     std::uint32_t rng_state_ = 0x2468ACE1u;
+
+    Hd2dToyboxBackend requested_backend_ = Hd2dToyboxBackend::auto_detect;
+    Hd2dToyboxBackend active_backend_ = Hd2dToyboxBackend::cpu;
+    std::string backend_diagnostic_{};
+    std::string last_error_{};
 
     Hd2dToyboxLookSpec look_a_ = make_default_hd2d_toybox_look();
     Hd2dToyboxLookSpec look_b_ = make_preset_hd2d_toybox_look(Hd2dToyboxWeatherMood::golden_sunset);
@@ -209,6 +250,12 @@ private:
 
     bool has_lut_a_ = false;
     bool has_lut_b_ = false;
+    bool gl_lut_dirty_a_ = false;
+    bool gl_lut_dirty_b_ = false;
+    bool cpu_lut_dirty_a_ = false;
+    bool cpu_lut_dirty_b_ = false;
+    std::uint8_t uploaded_gl_lut_slot_ = 0u;
+    std::uint8_t uploaded_cpu_lut_slot_ = 0u;
     Hd2dCubeLut3D lut_a_{};
     Hd2dCubeLut3D lut_b_{};
 
@@ -217,9 +264,14 @@ private:
 
     std::vector<std::uint8_t> rgba_out_{};
     std::vector<std::uint8_t> rgba_left_tmp_{};
+    std::vector<std::uint8_t> rgba_scene_tmp_{};
     std::vector<float> depth_buf_{};
     std::vector<std::uint8_t> blur_tmp_{};
     Hd2dToyboxRenderStats last_stats_{};
+
+    std::unique_ptr<Hd2dGlOffscreenContext> gl_ctx_{};
+    std::unique_ptr<Hd2dGlPostprocessPass> gl_pass_{};
+    std::unique_ptr<Hd2dGlPostprocessPass> cpu_pass_{};
 };
 
 // Writes RGBA8 top-down framebuffer as standard 24-bit uncompressed BMP outside Git.

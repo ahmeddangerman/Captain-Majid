@@ -64,7 +64,7 @@ void print_usage() {
         << "captain-hd2d-toybox [--self-check | --print-default-json |\n"
         << "  --render-bmp OUT.bmp [--look A.json] [--look-b B.json] [--lut FILE.cube]\n"
         << "  [--compare slot_a|slot_b|classic_original|split_wipe] [--split-ratio 0.5]\n"
-        << "  [--trigger-burst dust|spark|rain] [--pixel-grid] [--frame N]\n"
+        << "  [--backend auto|cpu|gl33] [--trigger-burst dust|spark|rain] [--pixel-grid] [--frame N]\n"
         << "  [--width 640] [--height 360] [--sprite-rgba SLOT W H RAW_BIN]]\n";
 }
 
@@ -84,6 +84,7 @@ int main(int argc, char** argv) {
         std::string look_b_path;
         std::string lut_override_path;
         captain::Hd2dToyboxCompareMode compare_mode = captain::Hd2dToyboxCompareMode::slot_a;
+        captain::Hd2dToyboxBackend backend = captain::Hd2dToyboxBackend::auto_detect;
         float split_ratio = 0.5f;
         std::uint32_t frame_num = 1u;
         std::uint32_t width = 640u;
@@ -117,6 +118,11 @@ int main(int argc, char** argv) {
             } else if (opt == "--compare" && i < argc) {
                 if (!captain::parse_hd2d_toybox_compare_mode(argv[i++], compare_mode)) {
                     std::cerr << "Invalid --compare value\n";
+                    return 2;
+                }
+            } else if (opt == "--backend" && i < argc) {
+                if (!captain::parse_hd2d_toybox_backend(argv[i++], backend)) {
+                    std::cerr << "Invalid --backend value (expected auto|cpu|gl33)\n";
                     return 2;
                 }
             } else if (opt == "--split-ratio" && i < argc) {
@@ -159,12 +165,15 @@ int main(int argc, char** argv) {
         }
 
         auto renderer = std::make_unique<captain::Hd2dToyboxRenderer>();
+        std::string err;
+        if (!renderer->set_backend(backend, &err)) {
+            std::cerr << "Backend initialization failed: " << err << '\n';
+            return 1;
+        }
         if (!renderer->resize(width, height)) {
             std::cerr << "Invalid Toybox dimensions\n";
             return 1;
         }
-
-        std::string err;
         captain::Hd2dToyboxLookSpec look_a = captain::make_default_hd2d_toybox_look();
         if (!look_a_path.empty()) {
             std::string raw;
@@ -251,6 +260,8 @@ int main(int argc, char** argv) {
             << ",\"shadows_drawn\":" << (st.shadows_drawn ? "true" : "false")
             << ",\"dof_applied\":" << (st.dof_applied ? "true" : "false")
             << ",\"custom_sprite_active\":" << (st.custom_sprite_active ? "true" : "false")
+            << ",\"requested_backend\":\"" << captain::to_string(renderer->requested_backend()) << "\""
+            << ",\"active_backend\":\"" << captain::to_string(st.active_backend) << "\""
             << ",\"frame_hash\":" << st.frame_hash_fnv1a << "}\n";
         return 0;
     } catch (const std::exception& exc) {
