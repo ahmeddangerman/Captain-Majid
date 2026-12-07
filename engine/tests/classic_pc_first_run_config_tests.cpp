@@ -1,0 +1,491 @@
+#include "captain/classic_pc_first_run_config.hpp"
+
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <vector>
+
+namespace {
+
+int g_assertions = 0;
+int g_failures = 0;
+
+void check_impl(bool cond, const char* expr, int line) {
+    ++g_assertions;
+    if (!cond) {
+        ++g_failures;
+        std::cerr << "FAIL [line " << line << "]: " << expr << '\n';
+    }
+}
+
+#define CHECK(expr) check_impl(static_cast<bool>(expr), #expr, __LINE__)
+
+struct ScopedTempDir {
+    std::filesystem::path dir{};
+    explicit ScopedTempDir(std::string_view tag) {
+        std::error_code ec;
+        const auto base = std::filesystem::temp_directory_path(ec);
+        const auto stamp = std::to_string(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+        dir = base / (std::string("captain_pc_fr_test_") + std::string(tag) + "_" + stamp);
+        std::filesystem::remove_all(dir, ec);
+        std::filesystem::create_directories(dir, ec);
+    }
+    ~ScopedTempDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+};
+
+void write_text_file(const std::filesystem::path& p, std::string_view content) {
+    std::error_code ec;
+    if (p.has_parent_path()) {
+        std::filesystem::create_directories(p.parent_path(), ec);
+    }
+    std::ofstream out(p, std::ios::binary | std::ios::trunc);
+    out.write(content.data(), static_cast<std::streamsize>(content.size()));
+    out.flush();
+}
+
+std::string read_text_file(const std::filesystem::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+void test_defaults_and_validation() {
+    using namespace captain;
+    const auto def = make_default_classic_user_config();
+    CHECK(def.format_version == kClassicUserConfigFormatVersion);
+    CHECK(def.language == ClassicLanguage::english);
+    CHECK(!def.fullscreen);
+    CHECK(def.window_scale == 3);
+    CHECK(def.aspect_mode == ClassicAspectMode::aspect_4_3);
+    CHECK(def.master_volume == 80u);
+    CHECK(def.bgm_volume == 75u);
+    CHECK(def.sfx_volume == 85u);
+    CHECK(!def.muted);
+    CHECK(def.shader_preset == "crisp_pixel");
+    CHECK(!def.weather_physics_opt_in);
+    CHECK(def.save_dir.empty());
+    CHECK(def.last_mod_pack.empty());
+    CHECK(!def.first_run_completed);
+    CHECK(validate_classic_user_config(def) == ClassicUserConfigError::ok);
+
+    ClassicUserConfig bad = def;
+    bad.window_scale = 0;
+    CHECK(validate_classic_user_config(bad) == ClassicUserConfigError::out_of_range);
+    bad.window_scale = 5;
+    CHECK(validate_classic_user_config(bad) == ClassicUserConfigError::out_of_range);
+
+    bad = def;
+    bad.master_volume = 101u;
+    CHECK(validate_classic_user_config(bad) == ClassicUserConfigError::out_of_range);
+
+    bad = def;
+    bad.shader_preset = "../evil";
+    CHECK(validate_classic_user_config(bad) == ClassicUserConfigError::invalid_value);
+
+    bad = def;
+    bad.save_dir = "bad\npath";
+    CHECK(validate_classic_user_config(bad) == ClassicUserConfigError::invalid_value);
+
+    bad = def;
+    bad.last_mod_pack = "../escape";
+    CHECK(validate_classic_user_config(bad) == ClassicUserConfigError::invalid_value);
+
+    bad = def;
+    bad.format_version = 99u;
+    CHECK(validate_classic_user_config(bad) == ClassicUserConfigError::unsupported_version);
+
+    ClassicUserConfig clamped = def;
+    clamped.window_scale = 99;
+    clamped.master_volume = 250u;
+    clamped.bgm_volume = 180u;
+    clamped.sfx_volume = 120u;
+    clamped.shader_preset = "bad/shader";
+    clamp_classic_user_config(clamped);
+    CHECK(clamped.window_scale == 4);
+    CHECK(clamped.master_volume == 100u);
+    CHECK(clamped.bgm_volume == 100u);
+    CHECK(clamped.sfx_volume == 100u);
+    CHECK(clamped.shader_preset == "crisp_pixel");
+    CHECK(validate_classic_user_config(clamped) == ClassicUserConfigError::ok);
+}
+
+void test_json_crc_roundtrip_and_atomicity() {
+    using namespace captain;
+    ClassicUserConfig cfg = make_default_classic_user_config();
+    cfg.language = ClassicLanguage::arabic;
+    cfg.fullscreen = true;
+    cfg.window_scale = 4;
+    cfg.aspect_mode = ClassicAspectMode::aspect_16_9;
+    cfg.master_volume = 70u;
+    cfg.bgm_volume = 60u;
+    cfg.sfx_volume = 95u;
+    cfg.muted = true;
+    cfg.shader_preset = "ntsc_warm";
+    cfg.weather_physics_opt_in = true;
+    cfg.save_dir = "C:\\Users\\Majid\\\xD8\xAD\xD9\x81\xD8\xB8\\saves";
+    cfg.last_mod_pack = "asia-cup-story-pack";
+    cfg.first_run_completed = true;
+
+    const std::string json = serialize_classic_user_config_json(cfg);
+    CHECK(!json.empty());
+    CHECK(json.find("\"crc32\":\"") != std::string::npos);
+
+    ClassicUserConfig parsed{};
+    CHECK(parse_classic_user_config_json(json, parsed) == ClassicUserConfigError::ok);
+    CHECK(parsed == cfg);
+
+    // Sentinel must remain completely unchanged on all rejection cases.
+    ClassicUserConfig sentinel = cfg;
+    CHECK(parse_classic_user_config_json("", sentinel) == ClassicUserConfigError::empty_input);
+    CHECK(sentinel == cfg);
+
+    CHECK(parse_classic_user_config_json("   \n\t ", sentinel) == ClassicUserConfigError::empty_input);
+    CHECK(sentinel == cfg);
+
+    CHECK(parse_classic_user_config_json(json.substr(0u, json.size() / 2u), sentinel) ==
+          ClassicUserConfigError::syntax_error);
+    CHECK(sentinel == cfg);
+
+    CHECK(parse_classic_user_config_json(json + " trailing", sentinel) ==
+          ClassicUserConfigError::syntax_error);
+    CHECK(sentinel == cfg);
+
+    // Corrupt CRC hex digit.
+    std::string bad_crc = json;
+    const auto crc_idx = bad_crc.rfind("\"crc32\":\"");
+    CHECK(crc_idx != std::string::npos);
+    bad_crc[crc_idx + 9u] = (bad_crc[crc_idx + 9u] == 'a') ? 'b' : 'a';
+    CHECK(parse_classic_user_config_json(bad_crc, sentinel) ==
+          ClassicUserConfigError::crc_mismatch);
+    CHECK(sentinel == cfg);
+
+    // Modify a semantic field without updating CRC -> crc_mismatch.
+    std::string tampered = json;
+    const auto mut_idx = tampered.find("\"muted\":true");
+    CHECK(mut_idx != std::string::npos);
+    tampered.replace(mut_idx, 12u, "\"muted\":false");
+    CHECK(parse_classic_user_config_json(tampered, sentinel) ==
+          ClassicUserConfigError::crc_mismatch);
+    CHECK(sentinel == cfg);
+
+    // Missing CRC32 when required -> crc_missing; when optional -> ok.
+    const std::string payload_only = serialize_classic_user_config_payload_json(cfg);
+    CHECK(parse_classic_user_config_json(payload_only, sentinel, true) ==
+          ClassicUserConfigError::crc_missing);
+    CHECK(sentinel == cfg);
+
+    ClassicUserConfig no_crc_out{};
+    CHECK(parse_classic_user_config_json(payload_only, no_crc_out, false) ==
+          ClassicUserConfigError::ok);
+    CHECK(no_crc_out == cfg);
+
+    // Duplicate & unknown keys.
+    std::string dup = payload_only;
+    dup.pop_back();
+    dup += ",\"muted\":false}";
+    CHECK(parse_classic_user_config_json(dup, sentinel, false) ==
+          ClassicUserConfigError::duplicate_key);
+    CHECK(sentinel == cfg);
+
+    std::string unk = payload_only;
+    unk.pop_back();
+    unk += ",\"extra_field\":1}";
+    CHECK(parse_classic_user_config_json(unk, sentinel, false) ==
+          ClassicUserConfigError::unknown_key);
+    CHECK(sentinel == cfg);
+}
+
+void test_atomic_disk_persistence_and_fallback() {
+    using namespace captain;
+    ScopedTempDir tmp("disk");
+    const auto cfg_path = tmp.dir / "nested" / "classic_user_config.json";
+
+    ClassicUserConfig cfg1 = make_default_classic_user_config();
+    cfg1.language = ClassicLanguage::japanese;
+    cfg1.window_scale = 2;
+    cfg1.save_dir = (tmp.dir / "saves").u8string();
+    cfg1.first_run_completed = true;
+
+    CHECK(save_classic_user_config_atomic(cfg_path, cfg1) == ClassicUserConfigError::ok);
+    CHECK(std::filesystem::is_regular_file(cfg_path));
+
+    // Verify no temporary files remain.
+    std::size_t file_count = 0u;
+    for (const auto& e : std::filesystem::directory_iterator(cfg_path.parent_path())) {
+        (void)e;
+        ++file_count;
+    }
+    CHECK(file_count == 1u);
+
+    ClassicUserConfig loaded{};
+    std::uint32_t crc = 0u;
+    CHECK(load_classic_user_config_strict(cfg_path, loaded, &crc) == ClassicUserConfigError::ok);
+    CHECK(loaded == cfg1);
+    CHECK(crc != 0u);
+
+    // Invalid config save must fail atomically and preserve prior disk file.
+    const std::string before_disk = read_text_file(cfg_path);
+    ClassicUserConfig invalid = cfg1;
+    invalid.window_scale = 9;
+    CHECK(save_classic_user_config_atomic(cfg_path, invalid) == ClassicUserConfigError::out_of_range);
+    CHECK(read_text_file(cfg_path) == before_disk);
+
+    // Missing file fallback.
+    const auto missing_res = load_classic_user_config_with_fallback(tmp.dir / "nope.json");
+    CHECK(missing_res.status == ClassicUserConfigError::file_not_found);
+    CHECK(!missing_res.loaded_from_disk);
+    CHECK(missing_res.used_fallback_defaults);
+    CHECK(missing_res.config == make_default_classic_user_config());
+
+    // Truncated file fallback + strict sentinel atomicity.
+    write_text_file(cfg_path, before_disk.substr(0u, 24u));
+    ClassicUserConfig strict_sentinel = cfg1;
+    CHECK(load_classic_user_config_strict(cfg_path, strict_sentinel) ==
+          ClassicUserConfigError::syntax_error);
+    CHECK(strict_sentinel == cfg1);
+    const auto trunc_res = load_classic_user_config_with_fallback(cfg_path);
+    CHECK(trunc_res.status == ClassicUserConfigError::syntax_error);
+    CHECK(trunc_res.used_fallback_defaults);
+    CHECK(trunc_res.config == make_default_classic_user_config());
+
+    // Empty file fallback.
+    write_text_file(cfg_path, "");
+    const auto empty_res = load_classic_user_config_with_fallback(cfg_path);
+    CHECK(empty_res.status == ClassicUserConfigError::empty_input);
+    CHECK(empty_res.used_fallback_defaults);
+    CHECK(empty_res.config == make_default_classic_user_config());
+
+    // Corrupted CRC on disk fallback.
+    std::string bad_disk = before_disk;
+    const auto pos = bad_disk.rfind("\"crc32\":\"");
+    bad_disk[pos + 9u] = (bad_disk[pos + 9u] == '0') ? '1' : '0';
+    write_text_file(cfg_path, bad_disk);
+    const auto crc_res = load_classic_user_config_with_fallback(cfg_path);
+    CHECK(crc_res.status == ClassicUserConfigError::crc_mismatch);
+    CHECK(crc_res.used_fallback_defaults);
+    CHECK(crc_res.config == make_default_classic_user_config());
+}
+
+void test_storage_modes_and_discovery_order() {
+    using namespace captain;
+    ScopedTempDir tmp("disc");
+
+    const auto content_env_dir = tmp.dir / "env_content";
+    const auto exe_dir = tmp.dir / "app_bin";
+    const auto sibling_dir = tmp.dir / "Captain-Majid-analysis";
+    const auto examples_dir = exe_dir / "examples";
+    const auto appdata_dir = tmp.dir / "appdata";
+
+    std::filesystem::create_directories(content_env_dir);
+    std::filesystem::create_directories(exe_dir);
+    std::filesystem::create_directories(sibling_dir);
+    std::filesystem::create_directories(examples_dir / "classic_mod_kit");
+    std::filesystem::create_directories(appdata_dir);
+
+    write_text_file(content_env_dir / "from_env.cmjpack", "ENV");
+    write_text_file(content_env_dir / "pass.cmjpdist", "DIST");
+    write_text_file(content_env_dir / "ball.cmjball", "VEL");
+    write_text_file(exe_dir / "from_exe.cmjpack", "EXE");
+    write_text_file(sibling_dir / "from_sibling.cmjpack", "SIB");
+    write_text_file(examples_dir / "classic_mod_kit" / "manifest.json", "{}");
+    write_text_file(examples_dir / "classic_mod_kit" / "story_pack.json", "{}");
+
+    // 1. OS config dir by default when no portable marker is present.
+    ClassicPcDiscoveryEnvironment env{};
+    env.executable_dir = exe_dir;
+    env.current_working_dir = exe_dir;
+    env.captain_content_dir_env = content_env_dir.u8string();
+    env.appdata_env = appdata_dir.u8string();
+
+    const auto os_storage = resolve_classic_config_storage_path(env);
+    CHECK(os_storage.mode == ClassicConfigStorageMode::os_config_dir);
+    CHECK(os_storage.config_dir == appdata_dir / "CaptainMajid");
+    CHECK(os_storage.config_file == appdata_dir / "CaptainMajid" / "classic_user_config.json");
+
+    // Portable marker switches to executable dir.
+    write_text_file(exe_dir / "portable.txt", "");
+    const auto port_storage = resolve_classic_config_storage_path(env);
+    CHECK(port_storage.mode == ClassicConfigStorageMode::portable_dir);
+    CHECK(port_storage.portable_marker_detected);
+    CHECK(port_storage.config_dir == exe_dir);
+
+    // 2. Discovery order: CAPTAIN_CONTENT_DIR -> exe -> ../Captain-Majid-analysis -> examples/
+    const auto d1 = discover_classic_content_and_save_roots(env, port_storage);
+    CHECK(d1.probed_sources.size() >= 4u);
+    CHECK(d1.probed_sources[0] == ClassicContentSourceKind::captain_content_dir);
+    CHECK(d1.probed_sources[1] == ClassicContentSourceKind::executable_dir);
+    CHECK(d1.probed_sources[2] == ClassicContentSourceKind::sibling_analysis_dir);
+    CHECK(d1.probed_sources[3] == ClassicContentSourceKind::examples_dir);
+    CHECK(d1.primary_content_source == ClassicContentSourceKind::captain_content_dir);
+    CHECK(d1.cmjpack_path && d1.cmjpack_path->filename() == "from_env.cmjpack");
+    CHECK(d1.distance_table_path && d1.distance_table_path->filename() == "pass.cmjpdist");
+    CHECK(d1.velocity_table_path && d1.velocity_table_path->filename() == "ball.cmjball");
+    CHECK(d1.has_playable_pack);
+    CHECK(!d1.fallback_minimal_mode);
+    CHECK(d1.mod_packs.size() == 1u);
+    CHECK(d1.mod_packs[0].pack_id == "classic_mod_kit");
+    CHECK(d1.mod_packs[0].has_story_pack);
+
+    // Remove CAPTAIN_CONTENT_DIR -> exe dir wins.
+    env.captain_content_dir_env.reset();
+    const auto d2 = discover_classic_content_and_save_roots(env, port_storage);
+    CHECK(d2.primary_content_source == ClassicContentSourceKind::executable_dir);
+    CHECK(d2.cmjpack_path && d2.cmjpack_path->filename() == "from_exe.cmjpack");
+
+    // Remove exe .cmjpack -> sibling ../Captain-Majid-analysis wins.
+    std::error_code ec;
+    std::filesystem::remove(exe_dir / "from_exe.cmjpack", ec);
+    const auto d3 = discover_classic_content_and_save_roots(env, port_storage);
+    CHECK(d3.primary_content_source == ClassicContentSourceKind::sibling_analysis_dir);
+    CHECK(d3.cmjpack_path && d3.cmjpack_path->filename() == "from_sibling.cmjpack");
+
+    // Remove sibling .cmjpack -> examples/ mod pack wins.
+    std::filesystem::remove(sibling_dir / "from_sibling.cmjpack", ec);
+    const auto d4 = discover_classic_content_and_save_roots(env, port_storage);
+    CHECK(d4.primary_content_source == ClassicContentSourceKind::examples_dir);
+    CHECK(!d4.cmjpack_path.has_value());
+    CHECK(d4.has_playable_pack);
+
+    // Save-root discovery priority.
+    std::filesystem::create_directories(sibling_dir / "saves");
+    const auto d5 = discover_classic_content_and_save_roots(env, port_storage);
+    CHECK(d5.save_root_source == ClassicContentSourceKind::sibling_analysis_dir);
+
+    ClassicUserConfig custom_save = make_default_classic_user_config();
+    custom_save.save_dir = (tmp.dir / "custom_saves").u8string();
+    const auto d6 = discover_classic_content_and_save_roots(env, port_storage, &custom_save);
+    CHECK(d6.save_root_source == ClassicContentSourceKind::user_config_override);
+    CHECK(d6.save_root == tmp.dir / "custom_saves");
+
+    // All absent -> graceful fallback.
+    ClassicPcDiscoveryEnvironment absent_env{};
+    absent_env.executable_dir = tmp.dir / "isolated" / "nonexistent_exe";
+    absent_env.current_working_dir = tmp.dir / "isolated" / "nonexistent_cwd";
+    absent_env.appdata_env = appdata_dir.u8string();
+    const auto absent_storage = resolve_classic_config_storage_path(absent_env);
+    const auto d_absent = discover_classic_content_and_save_roots(absent_env, absent_storage);
+    CHECK(!d_absent.has_playable_pack);
+    CHECK(d_absent.fallback_minimal_mode);
+    CHECK(d_absent.primary_content_source == ClassicContentSourceKind::none);
+    CHECK(d_absent.save_root == absent_storage.config_dir / "saves");
+}
+
+void test_zero_cli_startup_and_trilingual_first_run() {
+    using namespace captain;
+    ScopedTempDir tmp("startup");
+
+    ClassicPcDiscoveryEnvironment env{};
+    env.executable_dir = tmp.dir / "bin";
+    env.current_working_dir = tmp.dir / "bin";
+    env.appdata_env = (tmp.dir / "appdata").u8string();
+    std::filesystem::create_directories(env.executable_dir);
+
+    // 1. Zero-CLI double click -> First-Run welcome + frontend menu.
+    const auto p0 = resolve_classic_first_run_startup({"captain-classic-sdl.exe"}, env);
+    CHECK(p0.zero_cli_launch);
+    CHECK(!p0.explicit_cli_args);
+    CHECK(p0.launch_mode == ClassicStartupLaunchMode::zero_cli_double_click);
+    CHECK(p0.enter_frontend_menu);
+    CHECK(p0.show_first_run_welcome);
+    CHECK(p0.first_run_prompt.visible);
+    CHECK(!p0.effective_config.weather_physics_opt_in);
+
+    // Complete first-run selection in Arabic RTL and persist atomically.
+    ClassicUserConfig completed = p0.effective_config;
+    apply_classic_first_run_selection(
+        completed, ClassicLanguage::arabic, ClassicAspectMode::aspect_16_9, true, false);
+    CHECK(completed.first_run_completed);
+    CHECK(completed.language == ClassicLanguage::arabic);
+    CHECK(completed.aspect_mode == ClassicAspectMode::aspect_16_9);
+    CHECK(completed.fullscreen);
+    CHECK(!completed.weather_physics_opt_in);
+    CHECK(save_classic_user_config_atomic(p0.storage.config_file, completed) ==
+          ClassicUserConfigError::ok);
+
+    // 2. Subsequent zero-CLI launch loads persisted config and skips first-run prompt.
+    const auto p1 = resolve_classic_first_run_startup({"captain-classic-sdl.exe"}, env);
+    CHECK(p1.config_load.loaded_from_disk);
+    CHECK(!p1.config_load.used_fallback_defaults);
+    CHECK(p1.effective_config == completed);
+    CHECK(p1.enter_frontend_menu);
+    CHECK(!p1.show_first_run_welcome);
+    CHECK(!p1.first_run_prompt.visible);
+
+    // 3. Explicit CLI flags (--render-check, --self-check-all, legacy positional pack).
+    const auto p_render = resolve_classic_first_run_startup(
+        {"captain-classic-sdl.exe", "--render-check", "out.bmp"}, env);
+    CHECK(p_render.has_headless_flag);
+    CHECK(p_render.launch_mode == ClassicStartupLaunchMode::explicit_cli_headless_check);
+    CHECK(!p_render.show_first_run_welcome);
+    CHECK(!p_render.enter_frontend_menu);
+
+    const auto p_self = resolve_classic_first_run_startup(
+        {"captain-classic-sdl.exe", "--self-check-all"}, env);
+    CHECK(p_self.has_headless_flag);
+    CHECK(!p_self.show_first_run_welcome);
+
+    const auto p_legacy = resolve_classic_first_run_startup(
+        {"captain-classic-sdl.exe", "pack.cmjpack", "--first-match",
+         "--distance", "p.cmjpdist", "--velocity", "v.cmjball", "--lang", "ja"},
+        env);
+    CHECK(p_legacy.has_legacy_positional_pack_cli);
+    CHECK(!p_legacy.enter_frontend_menu);
+    CHECK(!p_legacy.show_first_run_welcome);
+    CHECK(p_legacy.effective_config.language == ClassicLanguage::japanese);
+
+    // 4. Trilingual prompt check for AR RTL & JA.
+    const auto ar_view = build_classic_first_run_prompt_view(completed, p1.discovery, true);
+    CHECK(ar_view.visible);
+    CHECK(ar_view.right_to_left);
+    CHECK(ar_view.selected_language_index == 1u);
+    CHECK(ar_view.save_dir_line.find("\xE2\x81\xA6") != std::string::npos);
+    CHECK(ar_view.save_dir_line.find("\xE2\x81\xA9") != std::string::npos);
+
+    ClassicUserConfig ja_cfg = make_default_classic_user_config();
+    ja_cfg.language = ClassicLanguage::japanese;
+    const auto ja_view = build_classic_first_run_prompt_view(ja_cfg, p1.discovery, true);
+    CHECK(!ja_view.right_to_left);
+    CHECK(ja_view.selected_language_index == 2u);
+    CHECK(!ja_view.title.empty());
+    CHECK(!ja_view.subtitle.empty());
+}
+
+void test_self_check_json_determinism() {
+    using namespace captain;
+    const std::string j1 = run_classic_pc_first_run_self_check_json();
+    const std::string j2 = run_classic_pc_first_run_self_check_json();
+    std::cout << "SELF_CHECK_JSON=" << j1 << '\n';
+    CHECK(!j1.empty());
+    CHECK(j1 == j2);
+    CHECK(j1.find('\n') == std::string::npos);
+    CHECK(j1.find("\"all_checks_passed\":true") != std::string::npos);
+    CHECK(j1.find("\"digest\":\"0x") != std::string::npos);
+}
+
+} // namespace
+
+int main() {
+    test_defaults_and_validation();
+    test_json_crc_roundtrip_and_atomicity();
+    test_atomic_disk_persistence_and_fallback();
+    test_storage_modes_and_discovery_order();
+    test_zero_cli_startup_and_trilingual_first_run();
+    test_self_check_json_determinism();
+
+    if (g_failures != 0) {
+        std::cerr << "classic_pc_first_run_config_tests FAILED ("
+                  << g_failures << " of " << g_assertions << " checks)\n";
+        return 1;
+    }
+    std::cout << "classic_pc_first_run_config_tests PASSED ("
+              << g_assertions << " checks)\n";
+    return 0;
+}
