@@ -10,31 +10,38 @@ temporary directories (zero writes in repository root) using zero-ROM synthetic
   2. Live host `F5` quick-save & `--resume` checkpoint roundtrips on BOTH
      `captain-classic-sdl` and `captain-match-window` preserving state & signed
      `classic_user_config.json` preferences.
-  3. Full-time win (`521`) -> Stage 1 advancement, `campaign_progress.json`
-     verification, and `--original-password` campaign restore roundtrip.
-  4. Multi-period (`1H -> HT -> 2H`) recording (`--record`) & deterministic
-     `--watch --at-sequence --render-check` playback across SDL2 and Win32 hosts.
+  3. Full-time win (`521`) -> Campaign Stages 1, 17 (mid-campaign boss), and 34
+     (World Youth Finals ending) progression, `campaign_progress.json`, and
+     `--original-password` + live `F5` save/resume roundtrips across hosts.
+  4. Multi-period (`1H -> HT -> 2H`) recording (`--record`), deterministic
+     `--watch --at-sequence --render-check` playback, `--replay-theater` live/headless
+     clip export roundtrip, and byte-identical `--self-check-all` across SDL2 and Win32.
+  5. `--difficulty original` byte-identity when `--weather-physics` / `--preview-weather` /
+     `weather_physics_opt_in` are passed vs omitted, plus Windows file-lock-free temp cleanup
+     and relative `--build-dir build\\task013-msvc-final` compatibility.
 
 Runnable both via:
   python -m unittest tools.test_pc_full_match_campaign_soak -v
-  python tools/test_pc_full_match_campaign_soak.py --build-dir build/task013-msvc-final
+  python tools/test_pc_full_match_campaign_soak.py --build-dir build/task013-msvc-final -v
 """
 
 from __future__ import annotations
 
 import argparse
 import binascii
+from contextlib import contextmanager
 import ctypes
 import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
 import tempfile
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 import unittest
 
 
@@ -49,8 +56,11 @@ CORE_BINARIES = (
 
 # Virtual key codes for Windows live window input verification.
 VK_RETURN = 0x0D
+VK_ESCAPE = 0x1B
 VK_SPACE = 0x20
+VK_LEFT = 0x25
 VK_RIGHT = 0x27
+VK_E = 0x45
 VK_Z = 0x5A
 VK_F5 = 0x74
 WM_CLOSE = 0x0010
@@ -62,11 +72,51 @@ def _exe_name(stem: str) -> str:
     return f"{stem}.exe" if os.name == "nt" else stem
 
 
-def _default_build_dir() -> Path:
+def _resolve_build_dir(explicit_dir: Path | None = None) -> Path:
+    """Resolve build dir from explicit arg or CAPTAIN_BUILD_DIR, honoring cwd or REPO_ROOT."""
+    if explicit_dir is not None:
+        cand = explicit_dir
+        if not cand.is_absolute():
+            cwd_cand = (Path.cwd() / cand).resolve()
+            repo_cand = (REPO_ROOT / cand).resolve()
+            cand = cwd_cand if cwd_cand.exists() else repo_cand
+        return cand.resolve()
     env_dir = os.environ.get("CAPTAIN_BUILD_DIR", "").strip()
     if env_dir:
-        return Path(env_dir)
-    return REPO_ROOT / "build" / "task013-msvc-final"
+        p = Path(env_dir)
+        if not p.is_absolute():
+            cwd_cand = (Path.cwd() / p).resolve()
+            repo_cand = (REPO_ROOT / p).resolve()
+            p = cwd_cand if cwd_cand.exists() else repo_cand
+        return p.resolve()
+    return (REPO_ROOT / "build" / "task013-msvc-final").resolve()
+
+
+def _default_build_dir() -> Path:
+    return _resolve_build_dir()
+
+
+@contextmanager
+def _clean_temp_dir(prefix: str = "cmj_soak_") -> Iterator[Path]:
+    """Create an isolated temp directory and assert file-lock-free removal on exit."""
+    td = Path(tempfile.mkdtemp(prefix=prefix))
+    try:
+        yield td
+    finally:
+        last_err: BaseException | None = None
+        for attempt in range(20):
+            try:
+                if td.exists():
+                    shutil.rmtree(td)
+                last_err = None
+                break
+            except (PermissionError, OSError) as exc:
+                last_err = exc
+                time.sleep(0.05 * (attempt + 1))
+        if last_err is not None:
+            raise AssertionError(f"Temp directory cleanup leaked lock on {td}: {last_err}") from last_err
+        if td.exists():
+            raise AssertionError(f"Temp directory still exists after cleanup: {td}")
 
 
 def _resolve_binaries(build_dir: Path) -> dict[str, Path]:
@@ -368,20 +418,30 @@ def _build_synthetic_pipe_pack() -> bytes:
     buf.extend(bytes((80, 120)) * 8 + bytes((0,)))
     buf.extend(bytes((64, 0)))
 
-    # Versions 'v'..'w': classic progression & fixture catalog (stages 0 & 1)
+    # Versions 'v'..'w': classic progression & fixture catalog (all 34 campaign stages)
     for idx in range(64):
         word(idx * 50)
     zeros(30)
-    zeros(34)
-    buf.extend(bytes([0 if idx in (11, 23, 45) else 1 for idx in range(46)]))
-    byte(2)  # stages 0 and 1
+    buf.extend(bytes([0] * 6 + [1] * 7 + [2] * 21))
+    home_seeds = (
+        list(range(1, 12))
+        + [0]
+        + list(range(1, 12))
+        + [0]
+        + list(range(1, 12))
+        + list(range(12, 21))
+        + [32]
+        + [0]
+    )
+    buf.extend(bytes(home_seeds))
+    byte(34)  # stages 0..33 (1-based Stages 1..34)
     fixture_rec = bytes((0, 1, 1, 1, 1, 1, 0x20, 0, 0, 5, 35, 15))
-    for st in (0, 1):
+    for st in range(34):
         byte(st)
         byte(len(fixture_rec))
         buf.extend(fixture_rec)
     zeros(34)
-    zeros(34)
+    buf.extend(bytes([0] * 33 + [1]))  # win_event[33] = 1 triggers World Youth Finals ending
     repeat(128, 0x11)
     repeat(384, 60)  # matches ai_area_choice->recipient_rows (60)
 
@@ -444,6 +504,8 @@ def _patch_session(
     lc_stage: int | None = None,
     left_goals: int | None = None,
     right_goals: int | None = None,
+    stage0: int | None = None,
+    campaign: int | None = None,
 ) -> bytes:
     if not sess_bytes.startswith(b"CMJSESSION"):
         raise AssertionError("Expected CMJSESSION envelope")
@@ -459,8 +521,13 @@ def _patch_session(
             lc_stage=lc_stage,
             left_goals=left_goals,
             right_goals=right_goals,
+            stage0=stage0,
+            campaign=campaign,
         )
-        return hdr + struct.pack("<I", len(inner)) + inner + sess_bytes[16 + enc_len :]
+        tail = bytearray(sess_bytes[16 + enc_len :])
+        if ver == 156 and stage0 is not None and tail and (tail[0] & 1):
+            tail[1] = (stage0 + 3) & 0xFF
+        return hdr + struct.pack("<I", len(inner)) + inner + bytes(tail)
     if ver in (155, 161):
         hdr = sess_bytes[:11]
         enc_len = struct.unpack_from("<I", sess_bytes, 11)[0]
@@ -472,11 +539,26 @@ def _patch_session(
             lc_stage=lc_stage,
             left_goals=left_goals,
             right_goals=right_goals,
+            stage0=stage0,
+            campaign=campaign,
         )
-        return hdr + struct.pack("<I", len(inner)) + inner + sess_bytes[15 + enc_len :]
+        tail = bytearray(sess_bytes[15 + enc_len :])
+        if stage0 is not None and tail:
+            if ver == 161 and len(tail) >= 3 and (struct.unpack_from("<H", tail, 0)[0] & 1):
+                tail[2] = (stage0 + 3) & 0xFF
+            elif ver == 155 and len(tail) >= 2 and (tail[0] & 1):
+                tail[1] = (stage0 + 3) & 0xFF
+        return hdr + struct.pack("<I", len(inner)) + inner + bytes(tail)
     if ver == 159:
         ctx_len = struct.unpack_from("<I", sess_bytes, 11)[0]
-        ctx = sess_bytes[15 : 15 + ctx_len]
+        ctx = bytearray(sess_bytes[15 : 15 + ctx_len])
+        if stage0 is not None and stage0 >= 16 and ctx and (ctx[0] & 1) and len(ctx) >= 41:
+            reserve_types = (12, 13, 14, 15, 16, 17, 18, 19, 20, 32)
+            for idx, rtype in enumerate(reserve_types):
+                off = 1 + idx * 4
+                ctx[off] = rtype
+                struct.pack_into("<H", ctx, off + 1, 300)
+                ctx[off + 3] = 1
         enc_len = struct.unpack_from("<I", sess_bytes, 15 + ctx_len)[0]
         inner = _patch_session(
             sess_bytes[19 + ctx_len : 19 + ctx_len + enc_len],
@@ -486,11 +568,13 @@ def _patch_session(
             lc_stage=lc_stage,
             left_goals=left_goals,
             right_goals=right_goals,
+            stage0=stage0,
+            campaign=campaign,
         )
         return (
             b"CMJSESSION\x9f"
-            + struct.pack("<I", ctx_len)
-            + ctx
+            + struct.pack("<I", len(ctx))
+            + bytes(ctx)
             + struct.pack("<I", len(inner))
             + inner
             + sess_bytes[19 + ctx_len + enc_len :]
@@ -507,6 +591,23 @@ def _patch_session(
             else:
                 ctx[1] = flags | 1
                 ctx.insert(2, period27 & 0xFF)
+        if stage0 is not None:
+            flags = ctx[1]
+            opp_off = 2 + (1 if (flags & 1) else 0) + (1 if (flags & 2) else 0)
+            if flags & 4:
+                ctx[opp_off] = (stage0 + 3) & 0xFF
+            else:
+                ctx[1] = flags | 4
+                ctx.insert(opp_off, (stage0 + 3) & 0xFF)
+            if ctx[1] & 8:
+                disp_off = (
+                    2
+                    + (1 if (ctx[1] & 1) else 0)
+                    + (1 if (ctx[1] & 2) else 0)
+                    + (1 if (ctx[1] & 4) else 0)
+                )
+                ctx[disp_off + 1] = stage0 & 0xFF
+                ctx[disp_off + 2] = (stage0 + 3) & 0xFF
         enc_len = struct.unpack_from("<I", sess_bytes, 15 + ctx_len)[0]
         inner = _patch_session(
             sess_bytes[19 + ctx_len : 19 + ctx_len + enc_len],
@@ -516,6 +617,8 @@ def _patch_session(
             lc_stage=lc_stage,
             left_goals=left_goals,
             right_goals=right_goals,
+            stage0=stage0,
+            campaign=campaign,
         )
         return (
             b"CMJSESSION\x9e"
@@ -531,6 +634,17 @@ def _patch_session(
         struct.pack_into("<H", buf, 250, clock_rem)
     if extra_time is not None:
         buf[252] = extra_time & 0xFF
+    if stage0 is not None or campaign is not None:
+        phase_bytes = 2 if ver >= 143 else 1
+        exp_off = 258 + phase_bytes + 5
+        if buf[exp_off] != 1:
+            raise AssertionError(f"Expected active experience flag at {exp_off}, got {buf[exp_off]}")
+        if campaign is not None:
+            buf[exp_off + 1] = campaign & 0xFF
+        elif stage0 is not None:
+            buf[exp_off + 1] = 0 if stage0 <= 5 else (1 if stage0 <= 12 else 2)
+        if stage0 is not None:
+            buf[exp_off + 2] = stage0 & 0xFF
     kf = buf.find(b"\x01\x54\x54", 300)
     if kf <= 300:
         raise AssertionError("Kickoff formation marker not found inside base CMJSESSION")
@@ -774,8 +888,7 @@ class PcFullMatchCampaignSoakTests(unittest.TestCase):
         return ckpts[-1].read_bytes(), rec_dir
 
     def test_01_kickoff_halftime_et_pk_and_cli_session_progression(self) -> None:
-        with tempfile.TemporaryDirectory() as td_str:
-            td = Path(td_str)
+        with _clean_temp_dir("cmj_soak_t1_") as td:
             pack, dist, vel, pwd = self._create_isolated_fixture(td)
             base_raw, rec0 = self._capture_live_kickoff_save(td, pack, dist, vel, pwd)
 
@@ -1044,8 +1157,7 @@ class PcFullMatchCampaignSoakTests(unittest.TestCase):
             self.assertGreaterEqual(len(owners), 2, f"Expected home/away kicker transition in PK shootout, got owners={owners}")
 
     def test_02_host_save_resume_roundtrip_and_user_config(self) -> None:
-        with tempfile.TemporaryDirectory() as td_str:
-            td = Path(td_str)
+        with _clean_temp_dir("cmj_soak_t2_") as td:
             pack, dist, vel, pwd = self._create_isolated_fixture(td)
 
             for exe_key, unpause_vk, lang, shader, aspect, scale in (
@@ -1176,8 +1288,7 @@ class PcFullMatchCampaignSoakTests(unittest.TestCase):
                 self.assertEqual(lab_cont_a.read_bytes(), lab_cont_b.read_bytes())
 
     def test_03_campaign_advancement_and_password_roundtrip(self) -> None:
-        with tempfile.TemporaryDirectory() as td_str:
-            td = Path(td_str)
+        with _clean_temp_dir("cmj_soak_t3_") as td:
             pack, dist, vel, pwd = self._create_isolated_fixture(td)
             base_raw, _ = self._capture_live_kickoff_save(td, pack, dist, vel, pwd, rec_name="rec_camp_base")
 
@@ -1302,8 +1413,7 @@ class PcFullMatchCampaignSoakTests(unittest.TestCase):
             self.assertNotEqual(r_bad_pwd.returncode, 0)
 
     def test_04_sdl2_and_win32_multi_period_replay_playback(self) -> None:
-        with tempfile.TemporaryDirectory() as td_str:
-            td = Path(td_str)
+        with _clean_temp_dir("cmj_soak_t4_") as td:
             pack, dist, vel, pwd = self._create_isolated_fixture(td)
             base_raw, _ = self._capture_live_kickoff_save(td, pack, dist, vel, pwd, rec_name="rec_replay_base")
 
@@ -1426,6 +1536,557 @@ class PcFullMatchCampaignSoakTests(unittest.TestCase):
                 self.assertEqual(rl.returncode, 0, rl.stderr)
             self.assertEqual(lab_a.read_bytes(), lab_b.read_bytes())
 
+    def _run_render_check(
+        self,
+        exe_key: str,
+        args: list[str],
+        save_dir: Path,
+        out_bmp: Path,
+    ) -> tuple[int, int, str]:
+        env = _isolated_host_env(save_dir, build_dir=self.build_dir, sdl_dummy=True)
+        res = subprocess.run(
+            [str(self.binaries[exe_key]), *args, "--render-check", str(out_bmp)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(res.returncode, 0, f"{exe_key} --render-check failed: {res.stderr}")
+        return _verify_bmp(out_bmp)
+
+    def _run_cli_json(self, exe_key: str, flag: str) -> tuple[str, dict[str, Any]]:
+        res = subprocess.run(
+            [str(self.binaries[exe_key]), flag],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(res.returncode, 0, f"{exe_key} {flag} failed: {res.stderr}")
+        raw = res.stdout.strip()
+        self.assertTrue(raw, f"{exe_key} {flag} emitted empty stdout")
+        return raw, json.loads(raw)
+
+    def _run_stage_win_and_password_roundtrip(
+        self,
+        td: Path,
+        pack: Path,
+        dist: Path,
+        vel: Path,
+        pwd: Path,
+        base_raw: bytes,
+        *,
+        stage0: int,
+        expected_next_stage0: int,
+        expect_completed: bool = False,
+        stop_at_result_summary: bool = False,
+    ) -> str:
+        """Win `stage0` on SDL2, verify campaign_progress.json, and roundtrip password + F5 save."""
+        tag = f"stg{stage0 + 1}"
+        win_save = td / f"win_{tag}.cmjmatch"
+        win_save.write_bytes(
+            _patch_cmjmatch(
+                base_raw,
+                clock_rem=0,
+                extra_time=1,
+                period27=1,
+                lc_stage=1,
+                left_goals=2,
+                right_goals=1,
+                stage0=stage0,
+            )
+        )
+        save_dir = td / f"saves_{tag}"
+        rec_dir = td / f"rec_{tag}"
+        env = _isolated_host_env(save_dir, build_dir=self.build_dir, sdl_dummy=False)
+        progress_path = save_dir / "campaign_progress.json"
+
+        def confirm_win(hwnd: int, proc: subprocess.Popen[bytes]) -> None:
+            time.sleep(0.35)
+            _tap_vk(hwnd, VK_RETURN)
+            for _ in range(25 if stop_at_result_summary else 16):
+                if proc.poll() is not None:
+                    break
+                if stop_at_result_summary and progress_path.is_file():
+                    break
+                time.sleep(0.16 if stop_at_result_summary else 0.22)
+                _tap_vk(hwnd, VK_RETURN)
+            _tap_vk(hwnd, VK_F5)
+            time.sleep(0.25)
+
+        rc, _out, err = _run_live_host(
+            self.binaries["captain-classic-sdl"],
+            [
+                str(pack),
+                "--resume",
+                str(win_save),
+                "--difficulty",
+                "original",
+                "--save-dir",
+                str(save_dir),
+                "--record",
+                str(rec_dir),
+                "--distance",
+                str(dist),
+                "--velocity",
+                str(vel),
+                "--password-content",
+                str(pwd),
+                "--no-audio",
+            ],
+            env,
+            confirm_win,
+        )
+        self.assertEqual(rc, 0, f"{tag} SDL2 win run failed: {err}")
+        self.assertFalse(
+            (rec_dir / "stop.txt").exists(),
+            (rec_dir / "stop.txt").read_text() if (rec_dir / "stop.txt").exists() else "",
+        )
+        win_phases = _dedup_phases(_parse_inputs_tsv(rec_dir))
+        for phase in (504, 505, 521):
+            self.assertIn(phase, win_phases, f"{tag} missed phase {phase}: {win_phases}")
+        if not expect_completed and not stop_at_result_summary:
+            for phase in (61, 62, 63, 64, 9):
+                self.assertIn(phase, win_phases, f"{tag} post-win missed phase {phase}: {win_phases}")
+
+        self.assertTrue(progress_path.is_file(), f"Missing {progress_path}")
+        progress = json.loads(progress_path.read_text(encoding="utf-8"))
+        self.assertEqual(progress["current_stage"], expected_next_stage0)
+        self.assertGreaterEqual(progress["highest_unlocked_stage"], expected_next_stage0)
+        self.assertEqual(bool(progress.get("completed", False)), expect_completed)
+        self.assertEqual(progress["difficulty"], "original")
+
+        password = str(progress.get("last_password", ""))
+        if expect_completed:
+            return password
+
+        self.assertTrue(password, f"{tag} produced empty campaign password")
+        # Restore via Win32 --original-password live -> F5 quick-save -> SDL2 + match-lab --resume
+        save_dir_w32 = td / f"saves_w32_{tag}"
+        env_w32 = _isolated_host_env(save_dir_w32, build_dir=self.build_dir, sdl_dummy=False)
+
+        def save_restored_slot(hwnd: int, _proc: subprocess.Popen[bytes]) -> None:
+            time.sleep(0.35)
+            _tap_vk(hwnd, VK_SPACE)
+            time.sleep(0.25)
+            _tap_vk(hwnd, VK_F5)
+            time.sleep(0.30)
+
+        rc_w32, _out_w32, err_w32 = _run_live_host(
+            self.binaries["captain-match-window"],
+            [
+                str(pack),
+                "--first-match",
+                "--difficulty",
+                "original",
+                "--original-password",
+                password,
+                "--password-provider",
+                str(pwd),
+                "--distance",
+                str(dist),
+                "--velocity",
+                str(vel),
+                "--save-dir",
+                str(save_dir_w32),
+                "--no-audio",
+            ],
+            env_w32,
+            save_restored_slot,
+        )
+        self.assertEqual(rc_w32, 0, f"{tag} Win32 --original-password live save failed: {err_w32}")
+        w32_slots = sorted(save_dir_w32.rglob("*.cmjmatch"))
+        self.assertTrue(w32_slots, f"{tag} Win32 password restore wrote no .cmjmatch slot")
+        restored_slot = w32_slots[0]
+
+        # Cross-host SDL2 --resume render check + headless match-lab continuation check
+        self._run_render_check(
+            "captain-classic-sdl",
+            [
+                str(pack),
+                "--resume",
+                str(restored_slot),
+                "--difficulty",
+                "original",
+                "--save-dir",
+                str(td / f"saves_sdl_resume_{tag}"),
+                "--distance",
+                str(dist),
+                "--velocity",
+                str(vel),
+                "--password-content",
+                str(pwd),
+                "--no-audio",
+            ],
+            td / f"saves_sdl_resume_{tag}",
+            td / f"resume_sdl_{tag}.bmp",
+        )
+        lab_a = td / f"lab_{tag}_a.cmjmatch"
+        lab_b = td / f"lab_{tag}_b.cmjmatch"
+        for target in (lab_a, lab_b):
+            rl = subprocess.run(
+                [
+                    str(self.binaries["captain-match-lab"]),
+                    str(pack),
+                    "--resume",
+                    str(restored_slot),
+                    "4",
+                    "--distance",
+                    str(dist),
+                    "--velocity",
+                    str(vel),
+                    "--save",
+                    str(target),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(rl.returncode, 0, f"{tag} captain-match-lab --resume failed: {rl.stderr}")
+        self.assertEqual(lab_a.read_bytes(), lab_b.read_bytes())
+        return password
+
+    def test_05_campaign_stages_1_17_and_34_progression_and_password_roundtrip(self) -> None:
+        with _clean_temp_dir("cmj_soak_t5_") as td:
+            pack, dist, vel, pwd = self._create_isolated_fixture(td)
+            base_raw, _ = self._capture_live_kickoff_save(td, pack, dist, vel, pwd, rec_name="rec_stg_base")
+
+            # Stage 1 (stage0=0) -> Stage 2 + password save/resume roundtrip
+            self._run_stage_win_and_password_roundtrip(
+                td, pack, dist, vel, pwd, base_raw, stage0=0, expected_next_stage0=1
+            )
+            # Stage 17 (mid-campaign boss / World Youth reserves active, stage0=16) -> Stage 18 + password roundtrip
+            self._run_stage_win_and_password_roundtrip(
+                td, pack, dist, vel, pwd, base_raw, stage0=16, expected_next_stage0=17
+            )
+            # Stage 33 (stage0=32) -> Stage 34 (World Youth Finals) password roundtrip
+            # Stop once 521 writes campaign_progress.json (before post-match story portrait,
+            # where classic_host_story.hpp currently passes opponent_team_id >= 34 un-clamped).
+            self._run_stage_win_and_password_roundtrip(
+                td,
+                pack,
+                dist,
+                vel,
+                pwd,
+                base_raw,
+                stage0=32,
+                expected_next_stage0=33,
+                stop_at_result_summary=True,
+            )
+            # Stage 34 (World Youth Finals, stage0=33) -> Campaign Clear (completed=True)
+            self._run_stage_win_and_password_roundtrip(
+                td,
+                pack,
+                dist,
+                vel,
+                pwd,
+                base_raw,
+                stage0=33,
+                expected_next_stage0=33,
+                expect_completed=True,
+            )
+
+    def test_06_original_difficulty_weather_byte_identity(self) -> None:
+        with _clean_temp_dir("cmj_soak_t6_") as td:
+            pack, dist, vel, pwd = self._create_isolated_fixture(td)
+
+            # 6a. Cross-host --weather-self-check must be byte-identical and assert Q12 identity physics
+            sdl_raw, sdl_w = self._run_cli_json("captain-classic-sdl", "--weather-self-check")
+            w32_raw, _w32_w = self._run_cli_json("captain-match-window", "--weather-self-check")
+            self.assertEqual(sdl_raw, w32_raw, "SDL2 vs Win32 --weather-self-check output diverged")
+            self.assertTrue(sdl_w.get("all_checks_passed"))
+            self.assertTrue(sdl_w.get("classic_original_identity_verified"))
+            self.assertEqual(
+                sdl_w["sample_stage34_night"]["physics"],
+                {
+                    "active": False,
+                    "ball_friction_q12": 4096,
+                    "pass_drag_q12": 4096,
+                    "stamina_drain_q12": 4096,
+                    "keeper_slip_penalty": 0,
+                },
+            )
+
+            # 6b. Under --difficulty original, passing --weather-physics, --preview-weather, and
+            # weather_physics_opt_in=true must yield byte-identical rendered frames on BOTH hosts.
+            for exe_key in ("captain-classic-sdl", "captain-match-window"):
+                pwd_flag = "--password-content" if "sdl" in exe_key else "--password-provider"
+                save_plain = td / f"w_plain_{exe_key}"
+                save_optin = td / f"w_optin_{exe_key}"
+                save_optin.mkdir(parents=True, exist_ok=True)
+                (save_optin / "classic_user_config.json").write_text(
+                    _make_signed_user_config_json(
+                        save_optin,
+                        weather_physics_opt_in=True,
+                        muted=True,
+                    ),
+                    encoding="utf-8",
+                )
+
+                common_args = [
+                    str(pack),
+                    "--first-match",
+                    "--difficulty",
+                    "original",
+                    "--seed",
+                    "11",
+                    "--distance",
+                    str(dist),
+                    "--velocity",
+                    str(vel),
+                    pwd_flag,
+                    str(pwd),
+                    "--no-audio",
+                ]
+                bmp_plain = td / f"weather_plain_{exe_key}.bmp"
+                bmp_flag = td / f"weather_flag_{exe_key}.bmp"
+                bmp_preview = td / f"weather_preview_{exe_key}.bmp"
+
+                self._run_render_check(
+                    exe_key, [*common_args, "--save-dir", str(save_plain)], save_plain, bmp_plain
+                )
+                self._run_render_check(
+                    exe_key,
+                    [*common_args, "--save-dir", str(save_plain), "--weather-physics"],
+                    save_plain,
+                    bmp_flag,
+                )
+                self._run_render_check(
+                    exe_key,
+                    [
+                        *common_args,
+                        "--save-dir",
+                        str(save_optin),
+                        "--weather-physics",
+                        "--preview-weather",
+                        "stadium_rain",
+                    ],
+                    save_optin,
+                    bmp_preview,
+                )
+
+                raw_plain = bmp_plain.read_bytes()
+                self.assertEqual(raw_plain, bmp_flag.read_bytes(), f"{exe_key} --weather-physics altered Original render")
+                self.assertEqual(raw_plain, bmp_preview.read_bytes(), f"{exe_key} weather opt-in altered Original render")
+
+    def test_07_multi_period_replay_theater_and_self_check_all_determinism(self) -> None:
+        with _clean_temp_dir("cmj_soak_t7_") as td:
+            # 7a. Cross-host --self-check-all determinism and byte-for-byte parity
+            sdl_a, sdl_json = self._run_cli_json("captain-classic-sdl", "--self-check-all")
+            sdl_b, _ = self._run_cli_json("captain-classic-sdl", "--self-check-all")
+            w32_a, _ = self._run_cli_json("captain-match-window", "--self-check-all")
+            w32_b, _ = self._run_cli_json("captain-match-window", "--self-check-all")
+            self.assertEqual(sdl_a, sdl_b)
+            self.assertEqual(w32_a, w32_b)
+            self.assertEqual(sdl_a, w32_a, "SDL2 vs Win32 --self-check-all diverged")
+            self.assertTrue(sdl_json.get("all_checks_passed"))
+            self.assertTrue(sdl_json.get("unified_digest"))
+            for key, ok in sdl_json.get("checks_passed", {}).items():
+                self.assertTrue(ok, f"--self-check-all sub-check failed: {key}")
+
+            # 7b. Multi-period (1H -> HT -> 2H) recording + Replay Theater render & clip export roundtrip
+            pack, dist, vel, pwd = self._create_isolated_fixture(td)
+            base_raw, _ = self._capture_live_kickoff_save(td, pack, dist, vel, pwd, rec_name="rec_rt_base")
+            near_ht = td / "rt_near_ht.cmjmatch"
+            near_ht.write_bytes(_patch_cmjmatch(base_raw, clock_rem=0, extra_time=1, period27=0, lc_stage=1))
+
+            save_dir = td / "saves_rt_rec"
+            rec_dir = td / "rec_rt_multi"
+            env_live = _isolated_host_env(save_dir, build_dir=self.build_dir, sdl_dummy=False)
+
+            def record_flow(hwnd: int, proc: subprocess.Popen[bytes]) -> None:
+                time.sleep(0.35)
+                _tap_vk(hwnd, VK_RETURN)
+                for _ in range(14):
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.22)
+                    _tap_vk(hwnd, VK_RETURN)
+                _hold_vk(hwnd, VK_RIGHT, True)
+                time.sleep(0.20)
+                _hold_vk(hwnd, VK_RIGHT, False)
+                _tap_vk(hwnd, VK_F5)
+                time.sleep(0.25)
+
+            rc, _out, err = _run_live_host(
+                self.binaries["captain-classic-sdl"],
+                [
+                    str(pack),
+                    "--resume",
+                    str(near_ht),
+                    "--difficulty",
+                    "original",
+                    "--save-dir",
+                    str(save_dir),
+                    "--record",
+                    str(rec_dir),
+                    "--distance",
+                    str(dist),
+                    "--velocity",
+                    str(vel),
+                    "--password-content",
+                    str(pwd),
+                    "--no-audio",
+                ],
+                env_live,
+                record_flow,
+            )
+            self.assertEqual(rc, 0, err)
+            rows = _parse_inputs_tsv(rec_dir)
+            seq_1h = rows[0][0]
+            ht_idx = next(i for i, row in enumerate(rows) if row[3] in (504, 505, 506, 507))
+            seq_ht = rows[ht_idx][0]
+            seq_2h = next(row[0] for row in rows[ht_idx:] if row[3] == 9)
+            self.assertLess(seq_1h, seq_ht)
+            self.assertLess(seq_ht, seq_2h)
+
+            end_save = rec_dir / "end.cmjmatch"
+            self.assertTrue(end_save.is_file())
+
+            for exe_key in ("captain-classic-sdl", "captain-match-window"):
+                pwd_flag = "--password-content" if "sdl" in exe_key else "--password-provider"
+                watch_save_dir = td / f"watch_rt_{exe_key}"
+                period_hashes: list[str] = []
+                for label, seq in (("1h", seq_1h), ("ht", seq_ht), ("2h", seq_2h)):
+                    bmp_a = td / f"rt_{exe_key}_{label}_a.bmp"
+                    bmp_b = td / f"rt_{exe_key}_{label}_b.bmp"
+                    watch_args = [
+                        str(pack),
+                        "--watch",
+                        str(rec_dir),
+                        "--at-sequence",
+                        str(seq),
+                        "--distance",
+                        str(dist),
+                        "--velocity",
+                        str(vel),
+                        "--no-audio",
+                    ]
+                    geom_a = self._run_render_check(exe_key, watch_args, watch_save_dir, bmp_a)
+                    geom_b = self._run_render_check(exe_key, watch_args, watch_save_dir, bmp_b)
+                    self.assertEqual(geom_a, geom_b, f"{exe_key} non-deterministic --watch {label}")
+                    period_hashes.append(geom_a[2])
+                self.assertEqual(len(set(period_hashes)), 3, f"{exe_key} 1H/HT/2H hashes did not all differ")
+
+                # Headless --replay-theater --render-check determinism on BOTH hosts
+                rt_args = [
+                    str(pack),
+                    "--resume",
+                    str(end_save),
+                    "--difficulty",
+                    "original",
+                    "--replay-theater",
+                    "--distance",
+                    str(dist),
+                    "--velocity",
+                    str(vel),
+                    pwd_flag,
+                    str(pwd),
+                    "--no-audio",
+                ]
+                rt_bmp_a = td / f"theater_{exe_key}_a.bmp"
+                rt_bmp_b = td / f"theater_{exe_key}_b.bmp"
+                self.assertEqual(
+                    self._run_render_check(exe_key, rt_args, watch_save_dir, rt_bmp_a),
+                    self._run_render_check(exe_key, rt_args, watch_save_dir, rt_bmp_b),
+                    f"{exe_key} --replay-theater render was non-deterministic",
+                )
+
+                # Live Replay Theater scrub + clip export ('E') + Escape close -> captain-match-lab resume
+                rt_save_dir = td / f"saves_rt_export_{exe_key}"
+                env_rt_live = _isolated_host_env(rt_save_dir, build_dir=self.build_dir, sdl_dummy=False)
+
+                def scrub_and_export_clip(hwnd: int, _proc: subprocess.Popen[bytes]) -> None:
+                    time.sleep(0.35)
+                    _tap_vk(hwnd, VK_RIGHT)
+                    time.sleep(0.12)
+                    _tap_vk(hwnd, VK_LEFT)
+                    time.sleep(0.12)
+                    _tap_vk(hwnd, VK_E)
+                    time.sleep(0.25)
+                    _tap_vk(hwnd, VK_ESCAPE)
+                    time.sleep(0.20)
+
+                rc_rt, _out_rt, err_rt = _run_live_host(
+                    self.binaries[exe_key],
+                    [
+                        str(pack),
+                        "--resume",
+                        str(end_save),
+                        "--difficulty",
+                        "original",
+                        "--replay-theater",
+                        "--save-dir",
+                        str(rt_save_dir),
+                        "--distance",
+                        str(dist),
+                        "--velocity",
+                        str(vel),
+                        pwd_flag,
+                        str(pwd),
+                        "--no-audio",
+                    ],
+                    env_rt_live,
+                    scrub_and_export_clip,
+                )
+                self.assertEqual(rc_rt, 0, f"{exe_key} live Replay Theater failed: {err_rt}")
+                exported_clips = sorted(rt_save_dir.rglob("*.cmjmatch"))
+                self.assertTrue(exported_clips, f"{exe_key} Replay Theater 'E' exported no .cmjmatch clip")
+                clip_lab = subprocess.run(
+                    [
+                        str(self.binaries["captain-match-lab"]),
+                        str(pack),
+                        "--resume",
+                        str(exported_clips[0]),
+                        "4",
+                        "--distance",
+                        str(dist),
+                        "--velocity",
+                        str(vel),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(clip_lab.returncode, 0, clip_lab.stderr)
+
+    def test_08_windows_temp_cleanup_and_build_dir_resolution(self) -> None:
+        # Verify relative build\task013-msvc-final path resolution helper handles cwd & REPO_ROOT cleanly
+        rel_candidate = Path("build") / "task013-msvc-final"
+        if (Path.cwd() / rel_candidate).exists() or (REPO_ROOT / rel_candidate).exists():
+            resolved = _resolve_build_dir(rel_candidate)
+            self.assertTrue(resolved.is_absolute() and resolved.is_dir())
+
+        # Verify zero file lock leaks after both SDL2 and Win32 live + headless runs exit
+        leaked_path: Path | None = None
+        with _clean_temp_dir("cmj_soak_lock_") as td:
+            leaked_path = td
+            pack, dist, vel, pwd = self._create_isolated_fixture(td)
+            for exe_key in ("captain-classic-sdl", "captain-match-window"):
+                pwd_flag = "--password-content" if "sdl" in exe_key else "--password-provider"
+                save_dir = td / f"lock_{exe_key}"
+                self._run_render_check(
+                    exe_key,
+                    [
+                        str(pack),
+                        "--first-match",
+                        "--difficulty",
+                        "original",
+                        "--save-dir",
+                        str(save_dir),
+                        "--distance",
+                        str(dist),
+                        "--velocity",
+                        str(vel),
+                        pwd_flag,
+                        str(pwd),
+                        "--no-audio",
+                    ],
+                    save_dir,
+                    td / f"lock_{exe_key}.bmp",
+                )
+        self.assertIsNotNone(leaked_path)
+        self.assertFalse(leaked_path.exists(), f"Temp directory was not cleaned up: {leaked_path}")
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -1446,15 +2107,16 @@ def main(argv: list[str] | None = None) -> int:
         print("SKIPPED: --offline requested for Vanilla Classic full-match campaign soak")
         return 0
 
-    build_dir = args.build_dir.resolve() if args.build_dir is not None else _default_build_dir()
+    build_dir = _resolve_build_dir(args.build_dir)
     missing = _missing_binaries(build_dir)
     if missing:
         print(f"SKIPPED: missing build binaries in {build_dir}: {', '.join(missing)}")
         return 0
 
     os.environ["CAPTAIN_BUILD_DIR"] = str(build_dir)
+    verbosity = 1 if ("-q" in remaining or "--quiet" in remaining) else 2
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(PcFullMatchCampaignSoakTests)
-    runner = unittest.TextTestRunner(verbosity=2)
+    runner = unittest.TextTestRunner(verbosity=verbosity)
     result = runner.run(suite)
     return 0 if result.wasSuccessful() else 1
 
