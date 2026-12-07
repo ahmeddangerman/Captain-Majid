@@ -44,8 +44,10 @@ from typing import List, Optional, Sequence
 CPP_HARNESS_SOURCE = r'''
 #include "classic_match_playback.hpp"
 #include "classic_match_recording.hpp"
+#include "captain/classic_agy_input_map.hpp"
 #include "captain/classic_agy_match_flow.hpp"
 #include "captain/classic_agy_tactics.hpp"
+#include "captain/classic_agy_touch_controls.hpp"
 #include "captain/classic_campaign.hpp"
 #include "captain/classic_fixture_catalog.hpp"
 #include "captain/classic_fixture_content.hpp"
@@ -268,6 +270,10 @@ struct EpisodeCounters {
     std::uint64_t osc_one_two_cancel = 0;
     std::uint64_t osc_pass_cancel = 0;
     std::uint64_t socd_chord_inputs = 0;
+    std::uint64_t socd_chords_cleaned = 0;
+    std::uint64_t stage_checkpoint_saves = 0;
+    std::array<bool, 34> stages_reached{};
+    std::array<bool, 34> stages_fulltime{};
     std::array<std::uint64_t, 9> save_by_category{};
     std::array<std::uint64_t, 9> corrupt_by_category{};
     std::set<std::uint16_t> phases_seen{};
@@ -384,10 +390,67 @@ std::uint8_t find_dir_for_action(const MatchActionMenuView& view, std::uint8_t w
     return 0u;
 }
 
+struct SocdCheckContext {
+    ClassicInputMap map{};
+    ClassicPadSampler sampler{};
+    bool enabled = true;
+};
+
+SocdCheckContext make_socd_check_context() {
+    SocdCheckContext ctx{};
+    ctx.map = default_classic_keyboard_map();
+    ctx.map.neutralize_opposite_directions = true;
+    return ctx;
+}
+
+std::uint8_t verify_and_clean_socd_chord(
+    std::uint8_t raw_mask,
+    std::uint64_t step_idx,
+    SocdCheckContext* socd_ctx,
+    EpisodeCounters* totals,
+    std::map<std::string, std::uint64_t>* exceptions) {
+    const std::uint8_t cleaned = agy::clean_socd_mask(raw_mask);
+    if (totals) {
+        ++totals->socd_chord_inputs;
+        if (socd_ctx && socd_ctx->enabled) {
+            static constexpr std::array<ClassicPadButton, 8> kPadButtons{
+                ClassicPadButton::right, ClassicPadButton::left, ClassicPadButton::down, ClassicPadButton::up,
+                ClassicPadButton::start, ClassicPadButton::select, ClassicPadButton::b, ClassicPadButton::a};
+            std::vector<std::uint16_t> codes_down;
+            codes_down.reserve(8u);
+            for (const auto btn : kPadButtons) {
+                const std::uint8_t bit = classic_pad_mask(btn);
+                if ((raw_mask & bit) != 0u) {
+                    for (const auto& binding : socd_ctx->map.bindings) {
+                        if (binding.button == btn) {
+                            codes_down.push_back(binding.physical_code);
+                            break;
+                        }
+                    }
+                }
+            }
+            const std::uint8_t prev_held = socd_ctx->sampler.previous_held;
+            const auto pad_sample = sample_classic_pad(socd_ctx->sampler, socd_ctx->map, codes_down);
+            socd_ctx->sampler = pad_sample.sampler;
+            if (pad_sample.buttons.held != cleaned ||
+                (cleaned & 0x03u) == 0x03u ||
+                (cleaned & 0x0Cu) == 0x0Cu ||
+                (cleaned & 0xF0u) != (raw_mask & 0xF0u) ||
+                pad_sample.buttons.pressed != static_cast<std::uint8_t>(cleaned & ~prev_held)) {
+                if (exceptions) ++(*exceptions)["SOCD_cleaning_invariant_violation"];
+            }
+        }
+        ++totals->socd_chords_cleaned;
+    }
+    return ((step_idx & 1u) == 0u) ? cleaned : raw_mask;
+}
+
 std::uint8_t choose_policy_button(
     int policy, std::uint32_t& prng, const MatchRuntimeState& st,
     const ShotContent& content, std::uint64_t step_idx,
-    AdversarialState* adv = nullptr, EpisodeCounters* totals = nullptr) {
+    AdversarialState* adv = nullptr, EpisodeCounters* totals = nullptr,
+    SocdCheckContext* socd_ctx = nullptr,
+    std::map<std::string, std::uint64_t>* exceptions = nullptr) {
     const auto& s = st.session;
     const auto p = s.phase;
     const auto& f = s.current.field;
@@ -451,8 +514,8 @@ std::uint8_t choose_policy_button(
         if (policy == 8 && (r % 5u) == 0u) return 64u;
         if (policy == 12 && (step_idx % 4u) == 0u) {
             static constexpr std::array<std::uint8_t, 4> menu_chords{0x0Cu, 0xF0u, 0xC0u, 0x0Fu};
-            if (totals) ++totals->socd_chord_inputs;
-            return menu_chords[(step_idx >> 2u) % menu_chords.size()];
+            const std::uint8_t raw_mask = menu_chords[(step_idx >> 2u) % menu_chords.size()];
+            return verify_and_clean_socd_chord(raw_mask, step_idx, socd_ctx, totals, exceptions);
         }
         if ((policy == 3 || policy == 4 || policy == 9 || policy == 10 || policy == 12) &&
             !menu.chooser.special_options.empty()) {
@@ -472,8 +535,8 @@ std::uint8_t choose_policy_button(
         if (policy == 11 && totals) ++totals->osc_penalty_kick;
         if (s.original_penalty->stage == ClassicOriginalPenaltyStage::order_menu) {
             if (policy == 12 && (step_idx % 4u) == 0u) {
-                if (totals) ++totals->socd_chord_inputs;
-                return static_cast<std::uint8_t>((step_idx % 8u) == 0u ? 0x0Cu : 0xF0u);
+                const std::uint8_t raw_mask = static_cast<std::uint8_t>((step_idx % 8u) == 0u ? 0x0Cu : 0xF0u);
+                return verify_and_clean_socd_chord(raw_mask, step_idx, socd_ctx, totals, exceptions);
             }
             if ((policy == 8 || policy == 11) && (r % 4u) == 0u) return 4u;
             return 128u;
@@ -497,9 +560,9 @@ std::uint8_t choose_policy_button(
                 }
             }
             if (policy == 12 && (step_idx % 3u) == 0u) {
-                if (totals) ++totals->socd_chord_inputs;
                 const std::uint8_t socd = static_cast<std::uint8_t>((step_idx & 1u) ? 0x0Cu : 0x03u);
-                return static_cast<std::uint8_t>(0xF0u | socd | dir);
+                const std::uint8_t raw_mask = static_cast<std::uint8_t>(0xF0u | socd | dir);
+                return verify_and_clean_socd_chord(raw_mask, step_idx, socd_ctx, totals, exceptions);
             }
             if (dir) return static_cast<std::uint8_t>(128u | dir);
         }
@@ -641,8 +704,8 @@ std::uint8_t choose_policy_button(
     // Human attack or direct-keeper action menu
     if (p == FieldSessionPhase::human_action_menu) {
         if (policy == 13 && (step_idx % 9u) == 3u) {
-            if (totals) ++totals->socd_chord_inputs;
-            return static_cast<std::uint8_t>((step_idx % 18u) == 3u ? 0x20u : 0x30u); // Start/Select pause cadence
+            const std::uint8_t raw_mask = static_cast<std::uint8_t>((step_idx % 18u) == 3u ? 0x20u : 0x30u); // Start/Select pause cadence
+            return verify_and_clean_socd_chord(raw_mask, step_idx, socd_ctx, totals, exceptions);
         }
         const auto view = match_action_menu_view(s, content);
         if (view) {
@@ -685,8 +748,8 @@ std::uint8_t choose_policy_button(
             }
             else if (policy == 10 || policy == 11 || policy == 12 || policy == 13) {
                 if ((policy == 12 || policy == 13) && (step_idx % 5u) == 0u) {
-                    if (totals) ++totals->socd_chord_inputs;
-                    return static_cast<std::uint8_t>((step_idx % 10u) == 0u ? 0xF3u : 0xCCu);
+                    const std::uint8_t raw_mask = static_cast<std::uint8_t>((step_idx % 10u) == 0u ? 0xF3u : 0xCCu);
+                    return verify_and_clean_socd_chord(raw_mask, step_idx, socd_ctx, totals, exceptions);
                 }
                 if (policy == 11 && adv && adv->menu_cancels > 0u && adv->menu_cancels < 2u) {
                     desired = adv->desired_attack;
@@ -754,8 +817,8 @@ std::uint8_t choose_policy_button(
             if ((step_idx % 4u) == 2u) {
                 static constexpr std::array<std::uint8_t, 8> socd_chords{
                     0x03u, 0x0Cu, 0x0Fu, 0x30u, 0x20u, 0xF0u, 0xF3u, 0xFFu};
-                if (totals) ++totals->socd_chord_inputs;
-                return socd_chords[(r + step_idx) % socd_chords.size()];
+                const std::uint8_t raw_mask = socd_chords[(r + step_idx) % socd_chords.size()];
+                return verify_and_clean_socd_chord(raw_mask, step_idx, socd_ctx, totals, exceptions);
             }
             if (f.ball_x >= 132u && (step_idx % 10u) == 5u) {
                 return 64u;
@@ -1401,6 +1464,7 @@ void run_pk_from_snapshot(
         if (!rt->demo_rng) rt->demo_rng = 1u;
         std::uint32_t prng = rt->demo_rng;
         ClientButtons buttons;
+        SocdCheckContext socd_ctx = make_socd_check_context();
         bool reached_sd = false;
         bool checked_mid_pk_save = false;
 
@@ -1446,7 +1510,9 @@ void run_pk_from_snapshot(
                 }
                 break;
             }
-            const std::uint8_t mask = choose_policy_button(policy, prng, *rt, *content.data, static_cast<std::uint64_t>(s));
+            const std::uint8_t mask = choose_policy_button(
+                policy, prng, *rt, *content.data, static_cast<std::uint64_t>(s),
+                nullptr, &totals, &socd_ctx, &exceptions);
             buttons.clear();
             if (mask) buttons.press(mask);
             const auto smp = buttons.take(*rt);
@@ -1486,7 +1552,11 @@ void run_single_episode(
     EpisodeCounters& totals) {
     std::uint32_t prng = seed ? seed : 1u;
     auto rt = init_stage_match(fx, seed);
+    if (stage1 >= 1 && stage1 <= 34) {
+        totals.stages_reached[static_cast<std::size_t>(stage1 - 1)] = true;
+    }
     ClientButtons buttons;
+    SocdCheckContext socd_ctx = make_socd_check_context();
     bool did_halftime_sub = false;
     bool counted_halftime = false;
     bool counted_fulltime = false;
@@ -1636,6 +1706,9 @@ void run_single_episode(
         }
 
         if (rt->session.phase == FieldSessionPhase::match_result_pending) {
+            if (stage1 >= 1 && stage1 <= 34) {
+                totals.stages_fulltime[static_cast<std::size_t>(stage1 - 1)] = true;
+            }
             if (verify_saves && !cat_checked[8u]) {
                 cat_checked[8u] = true;
                 verify_mid_duel_save_resume(*rt, content, identity, policy, prng, static_cast<std::uint64_t>(step_i), adv, totals, exceptions);
@@ -1670,10 +1743,18 @@ void run_single_episode(
             break;
         }
 
-        const std::uint8_t mask = choose_policy_button(policy, prng, *rt, *content.data, static_cast<std::uint64_t>(step_i), &adv, &totals);
+        const std::uint8_t mask = choose_policy_button(
+            policy, prng, *rt, *content.data, static_cast<std::uint64_t>(step_i),
+            &adv, &totals, &socd_ctx, &exceptions);
         buttons.clear();
         if (mask) buttons.press(mask);
         const auto sample = buttons.take(*rt);
+        if (((mask & 0x03u) != 0x03u && (mask & 0x0Cu) != 0x0Cu) &&
+            ((sample.held & 0x03u) == 0x03u || (sample.held & 0x0Cu) == 0x0Cu ||
+             (sample.pressed & 0x03u) == 0x03u || (sample.pressed & 0x0Cu) == 0x0Cu)) {
+            ++exceptions["SOCD_leaked_through_ClientButtons"];
+            break;
+        }
         if (!classic_host_can_step(rt->session, sample.pressed)) {
             break;
         }
@@ -1792,6 +1873,7 @@ void run_full_campaign_progression(
     std::uint16_t simulated_retries = 0;
 
     for (std::uint8_t expected_stage = 0; expected_stage < 34u; ++expected_stage) {
+        totals.stages_reached[expected_stage] = true;
         if (!rt->session.experience || rt->session.experience->opponent_stage != expected_stage) {
             ++exceptions["CAMPAIGN_stage_mismatch_expected_" + std::to_string(unsigned(expected_stage))];
             break;
@@ -1927,9 +2009,35 @@ void run_full_campaign_progression(
                         }
                     }
                     ++totals.campaign_stages_cleared;
+                    totals.stages_fulltime[expected_stage] = true;
+                    if (expected_stage + 1u < 34u) {
+                        if (rt->session.score && (rt->session.score->left_goals != 0u || rt->session.score->right_goals != 0u)) {
+                            ++exceptions["CAMPAIGN_next_stage_score_not_reset_" + std::to_string(unsigned(expected_stage + 1u))];
+                        }
+                        if (!rt->session.lifecycle || rt->session.lifecycle->stage != ClassicMatchLifecycleStage::opening_kickoff ||
+                            !rt->session.lifecycle->period27 || *rt->session.lifecycle->period27 != 0u) {
+                            ++exceptions["CAMPAIGN_next_stage_lifecycle_mismatch_" + std::to_string(unsigned(expected_stage + 1u))];
+                        }
+                        if (!rt->session.experience || rt->session.experience->opponent_stage != expected_stage + 1u) {
+                            ++exceptions["CAMPAIGN_next_stage_opponent_mismatch_" + std::to_string(unsigned(expected_stage + 1u))];
+                        }
+                        for (std::size_t li = 0; li < 11u; ++li) {
+                            if ((rt->session.current.field.roster[li].stamina & 0x8000u) != 0u) {
+                                ++exceptions["CAMPAIGN_next_stage_stamina_underflow_" + std::to_string(unsigned(expected_stage + 1u))];
+                                break;
+                            }
+                        }
+                        auto next_content = std::make_unique<MatchContent>();
+                        next_content->data = select_classic_fixture_content(base_data, static_cast<std::uint8_t>(expected_stage + 1u));
+                        next_content->pass_distance = pass_dist;
+                        next_content->ball_velocity = ball_vel;
+                        verify_mid_duel_save_resume(*rt, *next_content, identity, policy, prng, 0u, AdversarialState{}, totals, exceptions);
+                        ++totals.stage_checkpoint_saves;
+                    }
                     stage_done = true;
                 } else if (rt->session.lifecycle && rt->session.lifecycle->stage == ClassicMatchLifecycleStage::ending) {
                     ++totals.campaign_stages_cleared;
+                    totals.stages_fulltime[expected_stage] = true;
                     stage_done = true;
                 }
                 break;
@@ -1982,6 +2090,7 @@ void run_full_campaign_progression(
         if (rt->session.lifecycle && rt->session.lifecycle->stage == ClassicMatchLifecycleStage::ending) {
             // Normal campaign route reaches Ending on Stage 33 (index 32); also verify Stage 34 (index 33) -> Ending.
             if (expected_stage < 33u && fixtures.size() >= 34u) {
+                totals.stages_reached[33] = true;
                 auto st34 = init_stage_match(fixtures[33], 0xCAFE2034u);
                 if (pwd_content) {
                     validate_password_for_session(st34->session, base_data, *pwd_content, simulated_retries, totals, exceptions);
@@ -2004,6 +2113,7 @@ void run_full_campaign_progression(
                 for (int s34 = 0; s34 < 12; ++s34) {
                     if (st34->session.lifecycle && st34->session.lifecycle->stage == ClassicMatchLifecycleStage::ending) {
                         ++totals.campaign_stages_cleared;
+                        totals.stages_fulltime[33] = true;
                         ++totals.endings_reached;
                         break;
                     }
@@ -2069,7 +2179,7 @@ void run_full_campaign_progression(
 
 int main(int argc, char** argv) try {
     if (argc < 4) {
-        std::cerr << "Usage: fuzz_harness PACK DIST VEL [--pwd FILE] [--mode full-match|et-pk|campaign|adversarial-determinism|all] [--stages 1..34] [--steps N] [--seeds N] [--policies CSV] [--verify-saves] [--save-interval N]\n";
+        std::cerr << "Usage: fuzz_harness PACK DIST VEL [--pwd FILE] [--mode full-match|et-pk|campaign|adversarial-determinism|all] [--stages 1..34] [--steps N] [--seeds N] [--seed-list CSV] [--policies CSV] [--verify-saves] [--save-interval N]\n";
         return 2;
     }
     const std::string pack_path = argv[1];
@@ -2081,6 +2191,7 @@ int main(int argc, char** argv) try {
     std::vector<int> stages;
     int max_steps = 2500;
     int num_seeds = 3;
+    std::vector<std::uint32_t> seed_list;
     std::vector<int> policies = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13};
     bool verify_saves = false;
     int save_interval = 250;
@@ -2109,6 +2220,15 @@ int main(int argc, char** argv) try {
             max_steps = std::stoi(argv[++i]);
         } else if (opt == "--seeds" && i + 1 < argc) {
             num_seeds = std::stoi(argv[++i]);
+        } else if (opt == "--seed-list" && i + 1 < argc) {
+            seed_list.clear();
+            std::stringstream ss(argv[++i]);
+            std::string item;
+            while (std::getline(ss, item, ',')) {
+                if (!item.empty()) {
+                    seed_list.push_back(static_cast<std::uint32_t>(std::stoul(item)));
+                }
+            }
         } else if (opt == "--policies" && i + 1 < argc) {
             policies.clear();
             std::stringstream ss(argv[++i]);
@@ -2165,12 +2285,19 @@ int main(int argc, char** argv) try {
             content->pass_distance = *pass_dist;
             content->ball_velocity = *ball_vel;
 
+            const std::size_t seed_count = seed_list.empty()
+                ? static_cast<std::size_t>(std::max(num_seeds, 0))
+                : seed_list.size();
             for (int policy : policies) {
-                for (int seed_idx = 0; seed_idx < num_seeds; ++seed_idx) {
+                for (std::size_t seed_idx = 0; seed_idx < seed_count; ++seed_idx) {
                     ++episodes;
-                    const std::uint32_t seed = static_cast<std::uint32_t>(
+                    const std::uint32_t base_seed = seed_list.empty()
+                        ? static_cast<std::uint32_t>(seed_idx + 1u)
+                        : seed_list[seed_idx];
+                    const std::uint32_t raw_seed = static_cast<std::uint32_t>(
                         0x9e3779b9u ^ (unsigned(stage1) * 2654435761u) ^
-                        (unsigned(policy + 1) * 2246822519u) ^ (unsigned(seed_idx + 1) * 3266489917u));
+                        (unsigned(policy + 1) * 2246822519u) ^ (base_seed * 3266489917u));
+                    const std::uint32_t seed = raw_seed ? raw_seed : 1u;
                     run_single_episode(
                         stage1, policy, seed, max_steps, false, verify_saves, save_interval,
                         fixtures[stage0], *content, identity,
@@ -2190,8 +2317,12 @@ int main(int argc, char** argv) try {
             content->pass_distance = *pass_dist;
             content->ball_velocity = *ball_vel;
 
+            const std::uint32_t list_mix = seed_list.empty()
+                ? 0u
+                : static_cast<std::uint32_t>(seed_list[static_cast<std::size_t>(stage1 - 1) % seed_list.size()] * 1597334677u);
             ++episodes;
-            const std::uint32_t seed = static_cast<std::uint32_t>(0xA5A55A5Au ^ (unsigned(stage1) * 2654435761u));
+            const std::uint32_t raw_seed = static_cast<std::uint32_t>(0xA5A55A5Au ^ (unsigned(stage1) * 2654435761u) ^ list_mix);
+            const std::uint32_t seed = raw_seed ? raw_seed : 1u;
             run_single_episode(
                 stage1, 10, seed, et_steps, true, true, 500,
                 fixtures[stage0], *content, identity,
@@ -2210,15 +2341,20 @@ int main(int argc, char** argv) try {
             content->pass_distance = *pass_dist;
             content->ball_velocity = *ball_vel;
 
+            const std::uint32_t list_mix = seed_list.empty()
+                ? 0u
+                : static_cast<std::uint32_t>(seed_list[static_cast<std::size_t>(stage1 - 1) % seed_list.size()] * 1597334677u);
             ++episodes;
-            const std::uint32_t seed_norm = static_cast<std::uint32_t>(0xD15EA5E1u ^ (unsigned(stage1) * 2654435761u));
+            const std::uint32_t raw_norm = static_cast<std::uint32_t>(0xD15EA5E1u ^ (unsigned(stage1) * 2654435761u) ^ list_mix);
+            const std::uint32_t seed_norm = raw_norm ? raw_norm : 1u;
             run_single_episode(
                 stage1, 11, seed_norm, adv_steps, false, true, adv_save_interval,
                 fixtures[stage0], *content, identity,
                 stops, legacy_hits, stalls, exceptions, totals);
 
             ++episodes;
-            const std::uint32_t seed_et = static_cast<std::uint32_t>(0xBAADF00Du ^ (unsigned(stage1) * 2654435761u));
+            const std::uint32_t raw_et = static_cast<std::uint32_t>(0xBAADF00Du ^ (unsigned(stage1) * 2654435761u) ^ list_mix);
+            const std::uint32_t seed_et = raw_et ? raw_et : 1u;
             run_single_episode(
                 stage1, 11, seed_et, adv_steps, true, true, adv_save_interval,
                 fixtures[stage0], *content, identity,
@@ -2226,7 +2362,8 @@ int main(int argc, char** argv) try {
 
             // Policy 12 SOCD + multi-button chord multi-seed stress + Replay Theater lockstep
             ++episodes;
-            const std::uint32_t seed_socd = static_cast<std::uint32_t>(0x50C0D12Cu ^ (unsigned(stage1) * 1664525u));
+            const std::uint32_t raw_socd = static_cast<std::uint32_t>(0x50C0D12Cu ^ (unsigned(stage1) * 1664525u) ^ list_mix);
+            const std::uint32_t seed_socd = raw_socd ? raw_socd : 1u;
             run_single_episode(
                 stage1, 12, seed_socd, adv_steps, (stage1 % 2) == 0, true, adv_save_interval,
                 fixtures[stage0], *content, identity,
@@ -2234,7 +2371,8 @@ int main(int argc, char** argv) try {
 
             // Dedicated full kickoff Replay Theater -> seek -> mid-replay CMJMATCH resume lockstep
             ++episodes;
-            const std::uint32_t seed_rep = static_cast<std::uint32_t>(0x5245504Cu ^ (unsigned(stage1) * 2246822519u));
+            const std::uint32_t raw_rep = static_cast<std::uint32_t>(0x5245504Cu ^ (unsigned(stage1) * 2246822519u) ^ list_mix);
+            const std::uint32_t seed_rep = raw_rep ? raw_rep : 1u;
             auto rep_start = init_stage_match(fixtures[stage0], seed_rep);
             const int rep_policy = (stage1 % 5 == 0) ? 12 : (stage1 % 4 == 0) ? 10 : (stage1 % 4 == 1) ? 9 : (stage1 % 4 == 2) ? 3 : 11;
             verify_replay_theater_lockstep(*rep_start, *content, identity, rep_policy, seed_rep, 900, totals, exceptions);
@@ -2256,11 +2394,21 @@ int main(int argc, char** argv) try {
     for (auto cnt : totals.corrupt_by_category) {
         if (cnt > 0u) ++corrupt_categories_verified;
     }
+    std::size_t stages_reached_count = 0;
+    for (bool hit : totals.stages_reached) {
+        if (hit) ++stages_reached_count;
+    }
+    std::size_t stages_fulltime_count = 0;
+    for (bool hit : totals.stages_fulltime) {
+        if (hit) ++stages_fulltime_count;
+    }
 
     std::cout << "{\n";
     std::cout << "  \"mode\": \"" << json_escape(mode) << "\",\n";
     std::cout << "  \"episodes\": " << episodes << ",\n";
     std::cout << "  \"total_steps\": " << totals.steps << ",\n";
+    std::cout << "  \"stages_reached\": " << stages_reached_count << ",\n";
+    std::cout << "  \"stages_fulltime\": " << stages_fulltime_count << ",\n";
     std::cout << "  \"distinct_phases\": " << totals.phases_seen.size() << ",\n";
     std::cout << "  \"halftimes_reached\": " << totals.halftimes << ",\n";
     std::cout << "  \"episodes_halftime\": " << totals.episodes_halftime << ",\n";
@@ -2303,8 +2451,11 @@ int main(int argc, char** argv) try {
               << "\"away_area_defense\": " << totals.osc_away_area_defense << ", "
               << "\"one_two_cancel\": " << totals.osc_one_two_cancel << ", "
               << "\"pass_cancel\": " << totals.osc_pass_cancel << ", "
-              << "\"socd_chord_inputs\": " << totals.socd_chord_inputs
+              << "\"socd_chord_inputs\": " << totals.socd_chord_inputs << ", "
+              << "\"socd_chords_cleaned\": " << totals.socd_chords_cleaned
               << "},\n";
+    std::cout << "  \"socd_chords_cleaned\": " << totals.socd_chords_cleaned << ",\n";
+    std::cout << "  \"stage_checkpoint_saves\": " << totals.stage_checkpoint_saves << ",\n";
     std::cout << "  \"password_checks\": " << totals.password_checks << ",\n";
     std::cout << "  \"campaign_stages_cleared\": " << totals.campaign_stages_cleared << ",\n";
 
@@ -2570,7 +2721,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     parser.add_argument("--stages", default="1-34", help="Stage range/list 1..34 (default: 1-34)")
     parser.add_argument("--steps", type=int, default=2500, help="Max steps per episode (default: 2500)")
-    parser.add_argument("--seeds", type=int, default=4, help="Seeds per (stage, policy) (default: 4)")
+    parser.add_argument(
+        "--seeds",
+        type=int,
+        nargs="+",
+        default=[4],
+        help="Seed count per (stage, policy) when 1 value is given, or explicit seed list when multiple values are given (default: 4)",
+    )
     parser.add_argument("--policies", default="0,1,2,3,4,5,6,7,8,9,10,12,13", help="Comma-separated policy IDs 0..13")
     parser.add_argument("--verify-saves", action="store_true", help="Verify CMJMATCH + CMJSESSION binary save/resume determinism mid-match")
     parser.add_argument("--save-interval", type=int, default=250, help="Step interval for periodic save/resume checks")
@@ -2588,6 +2745,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="Exit non-zero if any policy stalls >300 steps on a single phase",
     )
     args = parser.parse_args(argv)
+
+    if any(s <= 0 for s in args.seeds):
+        print("ERROR: --seeds values must all be positive integers", file=sys.stderr)
+        return 2
 
     missing = [p for p in (args.pack, args.distance, args.velocity) if not p.is_file()]
     if missing:
@@ -2619,8 +2780,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             args.stages,
             "--steps",
             str(args.steps),
-            "--seeds",
-            str(args.seeds),
+            *(["--seeds", str(args.seeds[0])] if len(args.seeds) == 1 else ["--seed-list", ",".join(str(s) for s in args.seeds)]),
             "--policies",
             args.policies,
             "--save-interval",
@@ -2660,6 +2820,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     osc = report.get("oscillations", {})
     print(
         f"FUZZ SUMMARY [{report['mode']}] ({elapsed:.2f}s): episodes={report['episodes']}, steps={report['total_steps']}, "
+        f"stages={report.get('stages_reached', 0)}/34 (ft={report.get('stages_fulltime', 0)}/34), "
         f"distinct_phases={report['distinct_phases']}, ht_ep={report['episodes_halftime']}, "
         f"ft_ep={report['episodes_fulltime']}, endings={report['endings_reached']}, "
         f"subs={report['halftime_subs_applied']}, swaps={report['slot_swaps_applied']}, "
@@ -2668,7 +2829,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         f"goals={report['goals_scored']}, specials_sel={report['special_moves_selected']}, "
         f"aerial_box={report['aerial_box_actions']}, saves={report['save_resume_checks']} "
         f"(cmjsession={report.get('cmjsession_resume_checks', 0)}, cats={report.get('save_categories_verified', 0)}/9, "
-        f"corrupt_ok={report.get('save_corruption_checks', 0)}/{report.get('save_corruption_categories_verified', 0)}cats), "
+        f"corrupt_ok={report.get('save_corruption_checks', 0)}/{report.get('save_corruption_categories_verified', 0)}cats, "
+        f"stage_ckpts={report.get('stage_checkpoint_saves', 0)}), "
         f"replays={report.get('replay_lockstep_checks', 0)} ({report.get('replay_steps_verified', 0)} steps), "
         f"pwds={report['password_checks']}, camp_cleared={report['campaign_stages_cleared']}"
     )
@@ -2678,7 +2840,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             f"aerial_hi={osc.get('aerial_high', 0)}, aerial_lo={osc.get('aerial_low', 0)}, "
             f"corner={osc.get('corner_kick', 0)}, fk={osc.get('free_kick', 0)}, pk={osc.get('penalty_kick', 0)}, "
             f"away_def={osc.get('away_area_defense', 0)}, one_two_cancel={osc.get('one_two_cancel', 0)}, "
-            f"pass_cancel={osc.get('pass_cancel', 0)}, socd_chords={osc.get('socd_chord_inputs', 0)}"
+            f"pass_cancel={osc.get('pass_cancel', 0)}, socd_chords={osc.get('socd_chord_inputs', 0)}, "
+            f"socd_cleaned={osc.get('socd_chords_cleaned', report.get('socd_chords_cleaned', 0))}"
         )
     print(f"Deduplicated UnsupportedCapability stops: {len(stops)}")
     for idx, stop in enumerate(sorted(stops, key=lambda x: -x["count"]), 1):
@@ -2759,7 +2922,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     print(rom_proc.stderr, file=sys.stderr)
                     return 1
 
-    if args.fail_on_stops and (stops or legacy or exceptions):
+    socd_inputs = osc.get("socd_chord_inputs", 0)
+    socd_cleaned = osc.get("socd_chords_cleaned", report.get("socd_chords_cleaned", 0))
+    if args.fail_on_stops and (stops or legacy or exceptions or socd_cleaned != socd_inputs):
         return 1
     if args.fail_on_stalls and stalls:
         return 1
