@@ -578,6 +578,18 @@ def run_special_combos_and_keeper_catch_punch_differential_if_available(repo_roo
     return _run_optional_6502_script(repo_root, build_dir, "check_special_combos_and_keeper_catch_punch_original.py")
 
 
+def run_campaign_fixture_roster_and_cleanup_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_campaign_fixture_roster_and_cleanup_original.py")
+
+
+def run_original_pk_order_cursor_and_runtime_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_original_pk_order_cursor_and_runtime_original.py")
+
+
+def run_field_prep_postcompare_and_travel_profile_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_field_prep_postcompare_and_travel_profile_original.py")
+
+
 def run_pc_foundation_gate(
     repo_root: pathlib.Path,
     build_dir: pathlib.Path,
@@ -1197,6 +1209,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ("69. ET/PK Fatigue & OT Clock 6502", run_et_pk_fatigue_and_overtime_clock_differential_if_available),
         ("70. Set-Piece Restarts & Fouls 6502", run_set_piece_restarts_and_possession_differential_if_available),
         ("71. Combos & Keeper Catch/Punch 6502", run_special_combos_and_keeper_catch_punch_differential_if_available),
+        ("73. Campaign Fixture & Cleanup 6502", run_campaign_fixture_roster_and_cleanup_differential_if_available),
+        ("74. PK Order Cursor & Shootout 6502", run_original_pk_order_cursor_and_runtime_differential_if_available),
+        ("75. Field Prep, Postcompare & Travel 6502", run_field_prep_postcompare_and_travel_profile_differential_if_available),
     ):
         t0 = time.monotonic()
         try:
