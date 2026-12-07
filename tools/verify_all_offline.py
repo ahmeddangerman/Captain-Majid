@@ -644,6 +644,20 @@ def run_hd2d_lookdev_toybox_gate(
     return f"lut+toybox C++ tests PASS | self-check digest={sc_doc.get('digest')}"
 
 
+def run_pc_single_player_e2e_soak_gate(repo_root: pathlib.Path, build_dir: pathlib.Path) -> str:
+    env_py = dict(os.environ)
+    existing_pp = env_py.get("PYTHONPATH", "")
+    env_py["PYTHONPATH"] = os.pathsep.join([str(repo_root)] + ([existing_pp] if existing_pp else []))
+    proc = run_step(
+        [sys.executable, repo_root / "tools" / "test_pc_single_player_e2e_soak.py", "--build-dir", build_dir],
+        cwd=repo_root,
+        env=env_py,
+        timeout=180,
+    )
+    last = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else "OK"
+    return last
+
+
 def run_sp_wishlist_self_checks_gate(repo_root: pathlib.Path, build_dir: pathlib.Path) -> str:
     proc = run_step(
         [
@@ -1289,6 +1303,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             build_dir,
             editor_python=args.editor_python,
         ),
+    )
+
+    # 79. PC Single-Player Persistence, Trilingual & Original Determinism Soak
+    record(
+        "79. PC Single-Player E2E Soak",
+        lambda: run_pc_single_player_e2e_soak_gate(repo_root, build_dir),
     )
 
     elapsed = time.monotonic() - started

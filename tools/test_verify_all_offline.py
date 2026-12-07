@@ -291,6 +291,11 @@ class VerifyAllOfflineTests(unittest.TestCase):
                 self.assertEqual(status, "SKIPPED")
                 self.assertIn("Captain-Majid-analysis", detail)
 
+    def test_gate_79_pc_sp_e2e_soak_wired(self) -> None:
+        src = (TOOLS_DIR / "verify_all_offline.py").read_text(encoding="utf-8")
+        self.assertIn("79. PC Single-Player E2E Soak", src)
+        self.assertTrue(hasattr(vao, "run_pc_single_player_e2e_soak_gate"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
