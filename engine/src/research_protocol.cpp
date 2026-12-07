@@ -66,6 +66,9 @@
 #include "captain/classic_agy_save_slots.hpp"
 #include "captain/prepared_attack.hpp"
 #include "captain/restart_options.hpp"
+#include "captain/classic_penalty_session.hpp"
+#include "captain/classic_original_penalty_session.hpp"
+#include "captain/phase_session_io.hpp"
 
 #include <array>
 #include <charconv>
@@ -4045,6 +4048,369 @@ int run_et_subs_restart_batch(const captain::ShotContent& content, const char* p
     return std::cin.bad() ? 1 : 0;
 }
 
+int run_pk_shootout_batch(const captain::ShotContent& content, const char* pack_path) {
+    if (!content.goal_foul || !content.action_menu || !content.goal_foul_menu || !content.world_step) {
+        return 2;
+    }
+    const auto pack_id = captain::match_content_identity(
+        pack_path, std::nullopt, std::nullopt);
+    auto session = std::make_unique<captain::PhaseSessionState>();
+    auto alt_session = std::make_unique<captain::PhaseSessionState>();
+    auto runtime = std::make_unique<captain::MatchRuntimeState>();
+    auto restored = std::make_unique<captain::MatchRuntimeState>();
+    auto pk_session = std::make_unique<captain::ClassicPenaltySessionState>();
+    auto round_state = std::make_unique<captain::ClassicPenaltyRoundState>();
+    auto selected = std::make_unique<captain::ShotContent>();
+
+    const auto make_pk_phase = [](std::uint8_t first_side, std::uint8_t m0, std::uint8_t m1, captain::PhaseSessionState& out) {
+        out = captain::PhaseSessionState{};
+        out.phase = captain::FieldSessionPhase::penalty_shootout_pending;
+        auto& f = out.current.field;
+        f.side = first_side;
+        f.ball_owner = first_side ? 20u : 2u;
+        f.ball_x = 108u;
+        f.ball_y = 120u;
+        f.ball_cell = captain::field_cell_at(f.ball_x, f.ball_y);
+        for (std::uint8_t s = 0u; s < 22u; ++s) {
+            f.roster[s] = {static_cast<std::uint8_t>((s % 10u) + 1u), 5u, 400u};
+        }
+        out.score = captain::MatchScoreContext{m0, m1, 0u};
+        out.experience = captain::ExperienceState{};
+        out.action = captain::ActionContext{};
+        out.recovery = captain::RecoveryContext{};
+        out.control = captain::ControlContext{};
+        out.control->controlled_player = 1u;
+        out.scheduling = captain::SchedulingContext{};
+    };
+
+    const auto verify_cmj_roundtrip = [&](const captain::PhaseSessionState& ps, bool& out_match_ok, bool& out_session_ok) {
+        std::ostringstream s1(std::ios::binary);
+        captain::write_phase_session(s1, ps);
+        std::istringstream is1(s1.str(), std::ios::binary);
+        *alt_session = captain::load_phase_session(is1);
+        std::ostringstream s2(std::ios::binary);
+        captain::write_phase_session(s2, *alt_session);
+        out_session_ok = (s1.str() == s2.str());
+
+        *runtime = captain::MatchRuntimeState{};
+        runtime->session = ps;
+        std::ostringstream m1(std::ios::binary);
+        captain::write_match_save(m1, *runtime, pack_id);
+        std::istringstream im1(m1.str(), std::ios::binary);
+        *restored = captain::load_match_save(im1, pack_id);
+        std::ostringstream m2(std::ios::binary);
+        captain::write_match_save(m2, *restored, pack_id);
+        out_match_ok = (m1.str() == m2.str());
+    };
+
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        std::istringstream stream(line);
+        std::string cmd;
+        if (!(stream >> cmd)) return 1;
+        try {
+            if (cmd == "pkstep") {
+                std::array<std::uint32_t, 13> v{};
+                if (!read_fields(stream, v, v.size())) return 1;
+                const std::array<std::uint8_t, 5> sel{
+                    static_cast<std::uint8_t>(v[8]), static_cast<std::uint8_t>(v[9]),
+                    static_cast<std::uint8_t>(v[10]), static_cast<std::uint8_t>(v[11]),
+                    static_cast<std::uint8_t>(v[12])};
+                const auto order = captain::complete_classic_penalty_kicker_order(sel);
+                const auto pair = captain::classic_penalty_pair_index(static_cast<std::uint8_t>(v[0]));
+                const auto kicker = captain::select_classic_penalty_order_kicker(
+                    order, static_cast<std::uint8_t>(v[7]), static_cast<std::uint8_t>(v[1]));
+                const captain::ClassicPenaltyRoundState before{
+                    static_cast<std::uint8_t>(v[0]),
+                    static_cast<std::uint8_t>(v[1]),
+                    {static_cast<std::uint8_t>(v[2]), static_cast<std::uint8_t>(v[3])}};
+                const auto credited = captain::credit_classic_penalty_result(before, static_cast<std::uint8_t>(v[4]));
+                const auto adv = captain::advance_classic_penalty_round(credited);
+                const auto merged = captain::merge_classic_penalty_scores(
+                    {static_cast<std::uint8_t>(v[5]), static_cast<std::uint8_t>(v[6])},
+                    adv.state.goals610);
+                std::cout << static_cast<unsigned>(pair) << ' '
+                          << static_cast<unsigned>(kicker) << ' '
+                          << static_cast<unsigned>(adv.state.counter616) << ' '
+                          << static_cast<unsigned>(adv.state.current_side) << ' '
+                          << static_cast<unsigned>(adv.state.goals610[0]) << ' '
+                          << static_cast<unsigned>(adv.state.goals610[1]) << ' '
+                          << static_cast<unsigned>(adv.remaining_bound3a) << ' '
+                          << (adv.continues ? 1u : 0u) << ' '
+                          << static_cast<unsigned>(merged[0]) << ' '
+                          << static_cast<unsigned>(merged[1]) << '\n';
+            } else if (cmd == "pkledger") {
+                std::array<std::uint32_t, 11> v{};
+                for (auto& field_val : v) {
+                    if (!next_number(stream, field_val, 65535u)) return 1;
+                }
+                const auto stage = static_cast<std::uint8_t>(v[0]);
+                const auto first_side = static_cast<std::uint8_t>(v[1]);
+                const std::array<std::uint8_t, 5> sel{
+                    static_cast<std::uint8_t>(v[2]), static_cast<std::uint8_t>(v[3]),
+                    static_cast<std::uint8_t>(v[4]), static_cast<std::uint8_t>(v[5]),
+                    static_cast<std::uint8_t>(v[6])};
+                const auto m0 = static_cast<std::uint8_t>(v[7]);
+                const auto m1 = static_cast<std::uint8_t>(v[8]);
+                const auto mode = v[9];
+                const auto num_kicks = v[10];
+                std::vector<std::array<std::uint32_t, 3>> kicks(num_kicks);
+                for (std::uint32_t k = 0u; k < num_kicks; ++k) {
+                    for (auto& kv : kicks[k]) {
+                        if (!next_number(stream, kv, 255u)) return 1;
+                    }
+                }
+                std::string extra;
+                if (stream >> extra) return 1;
+                const auto korder = captain::complete_classic_penalty_kicker_order(sel);
+                captain::ClassicPenaltyOrder pk_order{};
+                for (std::size_t idx = 0u; idx < 5u; ++idx) {
+                    pk_order.home_kickers[idx] = korder.ids[idx];
+                    pk_order.away_kickers[idx] = static_cast<std::uint8_t>(korder.ids[9u - idx] + 11u);
+                }
+                if (mode == 3u) {
+                    (void)captain::start_classic_penalty_session(pk_order, 5u);
+                    return 1;
+                }
+                captain::ClassicOriginalPeriodContext orig{};
+                orig.stage = stage;
+                orig.opponent_team = static_cast<std::uint8_t>(stage + 3u);
+                orig.opening_kickoff_side = 0u;
+                orig.penalty_start_random = static_cast<std::uint8_t>(first_side ? 0x80u : 0x00u);
+                const auto et_res = captain::resolve_original_classic_period_end(
+                    captain::ClassicMatchPeriod::extra_second_half, {m0, m1}, orig);
+                if (et_res.action != captain::ClassicPeriodActionKind::start_penalty_shootout ||
+                    et_res.penalty_first_kicker_side != std::optional<std::uint8_t>{first_side}) {
+                    return 1;
+                }
+
+                *pk_session = captain::start_classic_penalty_session(pk_order, first_side);
+                *round_state = captain::ClassicPenaltyRoundState{0u, first_side, {0u, 0u}};
+                make_pk_phase(first_side, m0, m1, *session);
+
+                bool mid_match_ok = true;
+                bool mid_session_ok = true;
+                unsigned h_taken_mask = 0u, h_goals_mask = 0u;
+                unsigned a_taken_mask = 0u, a_goals_mask = 0u;
+                unsigned last_bound = 0u, last_kicker = 0u;
+                bool cont = true;
+                for (std::uint32_t k = 0u; k < num_kicks; ++k) {
+                    if (mode == 2u && k == 0u) {
+                        const auto before_tally = pk_session->tally;
+                        const auto before_hist = pk_session->history.size();
+                        bool threw = false;
+                        try {
+                            (void)captain::apply_classic_penalty_kick_outcome(
+                                *pk_session,
+                                static_cast<captain::ClassicPenaltyDirection>(3u),
+                                captain::ClassicPenaltyDirection::center,
+                                false);
+                        } catch (const std::invalid_argument&) {
+                            threw = (pk_session->tally.home_taken == before_tally.home_taken &&
+                                     pk_session->tally.away_taken == before_tally.away_taken &&
+                                     pk_session->history.size() == before_hist);
+                        }
+                        if (!threw) return 1;
+                        throw std::invalid_argument("Atomic invalid direction verified");
+                    }
+                    const auto kick_side = pk_session->tally.current_side;
+                    const auto k_idx = (kick_side == 0u) ? pk_session->tally.home_taken : pk_session->tally.away_taken;
+                    const auto pk5_kicker = captain::current_classic_penalty_kicker(*pk_session);
+                    last_kicker = captain::select_classic_penalty_order_kicker(
+                        korder, static_cast<std::uint8_t>(k_idx), kick_side);
+                    if (k_idx < 5u && pk5_kicker != last_kicker) return 1;
+                    const auto expected_keeper = captain::current_classic_penalty_keeper(*pk_session);
+                    if (expected_keeper != static_cast<std::uint8_t>(kick_side ^ 11u)) return 1;
+                    const auto dk = static_cast<captain::ClassicPenaltyDirection>(kicks[k][0]);
+                    const auto dkp = static_cast<captain::ClassicPenaltyDirection>(kicks[k][1]);
+                    const auto res_code = static_cast<std::uint8_t>(kicks[k][2]);
+                    if (res_code > 2u) throw std::invalid_argument("Invalid kick result code");
+                    *pk_session = captain::apply_classic_penalty_kick_outcome(*pk_session, dk, dkp, res_code == 0u);
+                    const auto credited = captain::credit_classic_penalty_result(*round_state, res_code);
+                    const auto adv = captain::advance_classic_penalty_round(credited);
+                    *round_state = adv.state;
+                    cont = adv.continues;
+                    last_bound = adv.remaining_bound3a;
+                    if (pk_session->tally.complete != !adv.continues ||
+                        pk_session->tally.home_scored != adv.state.goals610[0] ||
+                        pk_session->tally.away_scored != adv.state.goals610[1]) {
+                        return 1;
+                    }
+                    if (k_idx < 16u) {
+                        if (kick_side == 0u) {
+                            h_taken_mask |= (1u << k_idx);
+                            if (res_code == 0u) h_goals_mask |= (1u << k_idx);
+                        } else {
+                            a_taken_mask |= (1u << k_idx);
+                            if (res_code == 0u) a_goals_mask |= (1u << k_idx);
+                        }
+                    }
+                    if (k == 2u && !pk_session->tally.complete) {
+                        captain::ClassicOriginalPenaltyEntry pe{};
+                        pe.actual_goals610 = std::array<std::uint8_t, 2>{0u, 0u};
+                        pe.count430 = std::uint8_t{10u};
+                        pe.cursor624 = std::uint8_t{0u};
+                        pe.first_side619 = first_side;
+                        pe.retained_distance62b = std::uint8_t{0u};
+                        pe.order431 = korder.ids;
+                        pe.order_known_mask = 1023u;
+                        *alt_session = captain::begin_classic_original_penalty_session(*session, pe);
+                        alt_session->original_penalty->stage = captain::ClassicOriginalPenaltyStage::kicker_presentation;
+                        alt_session->original_penalty->goals610 = adv.state.goals610;
+                        alt_session->area_defender_cursor = adv.state.counter616;
+                        alt_session->current.field.side = adv.state.current_side;
+                        alt_session->control->last_carrier_cell = captain::classic_penalty_pair_index(adv.state.counter616);
+                        alt_session->current.field.ball_owner = captain::select_classic_penalty_order_kicker(
+                            korder, alt_session->control->last_carrier_cell, adv.state.current_side);
+                        bool m_ok = false, s_ok = false;
+                        verify_cmj_roundtrip(*alt_session, m_ok, s_ok);
+                        mid_match_ok = mid_match_ok && m_ok;
+                        mid_session_ok = mid_session_ok && s_ok;
+                    }
+                }
+                if (mode == 4u) {
+                    const auto before_hist = pk_session->history.size();
+                    bool threw = false;
+                    try {
+                        (void)captain::apply_classic_penalty_kick_outcome(
+                            *pk_session, captain::ClassicPenaltyDirection::left,
+                            captain::ClassicPenaltyDirection::left, true);
+                    } catch (const std::invalid_argument&) {
+                        threw = (pk_session->history.size() == before_hist);
+                    }
+                    if (!threw) return 1;
+                    throw std::invalid_argument("Atomic post-completion kick verified");
+                }
+                if (mode == 5u) {
+                    *alt_session = *session;
+                    alt_session->phase = captain::FieldSessionPhase::control_ready;
+                    std::ostringstream b1(std::ios::binary);
+                    captain::write_phase_session(b1, *alt_session);
+                    bool threw = false;
+                    try {
+                        (void)captain::finish_classic_penalty_session(
+                            *alt_session, captain::ClassicMatchPeriod::extra_second_half, *pk_session);
+                    } catch (const std::invalid_argument&) {
+                        std::ostringstream b2(std::ios::binary);
+                        captain::write_phase_session(b2, *alt_session);
+                        threw = (b1.str() == b2.str());
+                    }
+                    if (!threw) return 1;
+                    throw std::invalid_argument("Atomic wrong-phase finish verified");
+                }
+
+                const auto merged = captain::merge_classic_penalty_scores(
+                    {m0, m1},
+                    std::array<std::uint8_t, 2>{pk_session->tally.home_scored, pk_session->tally.away_scored});
+                if (pk_session->tally.complete) {
+                    const auto fin = captain::finish_classic_penalty_session(
+                        *session, captain::ClassicMatchPeriod::extra_second_half, *pk_session);
+                    bool m_ok = false, s_ok = false;
+                    verify_cmj_roundtrip(fin.state, m_ok, s_ok);
+                    mid_match_ok = mid_match_ok && m_ok;
+                    mid_session_ok = mid_session_ok && s_ok;
+                }
+                std::cout << num_kicks << ' '
+                          << (cont ? 1u : 0u) << ' '
+                          << (pk_session->tally.complete ? 1u : 0u) << ' '
+                          << (pk_session->tally.winner ? static_cast<unsigned>(*pk_session->tally.winner) : 255u) << ' '
+                          << static_cast<unsigned>(pk_session->tally.home_scored) << ' '
+                          << static_cast<unsigned>(pk_session->tally.away_scored) << ' '
+                          << static_cast<unsigned>(merged[0]) << ' '
+                          << static_cast<unsigned>(merged[1]) << ' '
+                          << h_taken_mask << ' '
+                          << h_goals_mask << ' '
+                          << a_taken_mask << ' '
+                          << a_goals_mask << ' '
+                          << last_bound << ' '
+                          << last_kicker << ' '
+                          << (mid_match_ok ? 1u : 0u) << ' '
+                          << (mid_session_ok ? 1u : 0u) << '\n';
+            } else if (cmd == "pkduel") {
+                std::array<std::uint32_t, 21> v{};
+                if (!read_fields(stream, v, v.size())) return 1;
+                const auto mode = v[19];
+                if (v[20] >= 34u) throw std::invalid_argument("Invalid fixture stage");
+                captain::select_classic_fixture_content_into(content, static_cast<std::uint8_t>(v[20]), *selected);
+                if (mode == 4u) {
+                    make_pk_phase(0u, 1u, 1u, *session);
+                    captain::ClassicOriginalPenaltyEntry pe{};
+                    pe.actual_goals610 = std::array<std::uint8_t, 2>{0u, 0u};
+                    pe.count430 = std::uint8_t{10u};
+                    pe.cursor624 = std::uint8_t{0u};
+                    pe.first_side619 = std::uint8_t{0u};
+                    pe.retained_distance62b = std::uint8_t{0u};
+                    pe.order431 = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+                    pe.order_known_mask = 1023u;
+                    *session = captain::begin_classic_original_penalty_session(*session, pe);
+                    std::ostringstream b1(std::ios::binary);
+                    captain::write_phase_session(b1, *session);
+                    const captain::ClassicOriginalPenaltyContent pc{
+                        &selected->field_players, &selected->goalkeepers, &selected->attack.strength_curve,
+                        &*selected->goal_foul, &*selected->action_menu, &*selected->goal_foul_menu};
+                    captain::ClassicOriginalPenaltyInput inp{};
+                    inp.event = captain::ClassicOriginalPenaltyEvent::buttons;
+                    inp.pressed = 128u;
+                    bool threw = false;
+                    try {
+                        (void)captain::advance_classic_original_penalty_session(*session, inp, pc);
+                    } catch (const std::invalid_argument&) {
+                        std::ostringstream b2(std::ios::binary);
+                        captain::write_phase_session(b2, *session);
+                        threw = (b1.str() == b2.str());
+                    }
+                    if (!threw) return 1;
+                    throw std::invalid_argument("Atomic wrong-stage advance verified");
+                }
+                const auto side = static_cast<std::uint8_t>(v[0]);
+                const auto act = captain::choose_goal_foul_actions(
+                    side, static_cast<std::uint8_t>(v[9]),
+                    static_cast<std::uint8_t>(v[10]), static_cast<std::uint8_t>(v[11]),
+                    *selected->goal_foul);
+                captain::ClassicPenaltyDuelInput duel{};
+                duel.side = side;
+                duel.attacker = {
+                    static_cast<std::uint8_t>(v[1]), static_cast<std::uint8_t>(v[2]),
+                    static_cast<std::uint8_t>(v[3] & 255u), static_cast<std::uint8_t>(v[3] >> 8u),
+                    static_cast<std::uint8_t>(v[4])};
+                duel.keeper = {
+                    static_cast<std::uint8_t>(v[5]), static_cast<std::uint8_t>(v[6]),
+                    static_cast<std::uint8_t>(v[7] & 255u), static_cast<std::uint8_t>(v[7] >> 8u),
+                    static_cast<std::uint8_t>(v[8])};
+                duel.attack_action = act.attack;
+                duel.defense_action = act.defense;
+                duel.attack_random = {static_cast<std::uint8_t>(v[12]), static_cast<std::uint8_t>(v[13])};
+                duel.comparison_random = {static_cast<std::uint8_t>(v[14]), static_cast<std::uint8_t>(v[15])};
+                duel.keeper_timer = static_cast<std::uint8_t>(v[16]);
+                duel.keeper_penalty = static_cast<std::uint8_t>(v[17]);
+                duel.retained_distance62b = static_cast<std::uint8_t>(v[18]);
+                const auto res = captain::resolve_classic_penalty_duel(
+                    duel, selected->field_players, selected->goalkeepers,
+                    selected->attack.strength_curve, *selected->goal_foul);
+                std::cout << static_cast<unsigned>(act.attack) << ' '
+                          << static_cast<unsigned>(act.defense) << ' '
+                          << static_cast<unsigned>(res.attack.energy.stamina) << ' '
+                          << (res.attack.energy.weakened ? 1u : 0u) << ' '
+                          << static_cast<unsigned>(res.attack.action_power.power) << ' '
+                          << static_cast<unsigned>(res.keeper.base_strength) << ' '
+                          << static_cast<unsigned>(res.keeper.move_effect) << ' '
+                          << static_cast<unsigned>(res.keeper.stamina_cost) << ' '
+                          << static_cast<unsigned>(res.comparison.strength) << ' '
+                          << static_cast<unsigned>(res.comparison.subtype) << ' '
+                          << static_cast<unsigned>(res.comparison.score) << ' '
+                          << static_cast<unsigned>(res.comparison.result) << '\n';
+            } else {
+                return 1;
+            }
+        } catch (const std::invalid_argument&) {
+            std::cout << "reject\n";
+        } catch (const std::out_of_range&) {
+            std::cout << "reject\n";
+        }
+    }
+    return std::cin.bad() ? 1 : 0;
+}
+
 int run_foul_and_clock_pack_batch(const char* mode, const char* pack_path) {
     if (!mode || !pack_path) return 2;
     const std::string mode_str(mode);
@@ -4960,6 +5326,7 @@ int run_foul_and_clock_pack_batch(const char* mode, const char* pack_path) {
     if (mode_str == "keepercombo") return run_keeper_combo_batch(*content);
     if (mode_str == "aerialwallcaptain") return run_aerial_wall_captain_batch(*content);
     if (mode_str == "etsubsrestart") return run_et_subs_restart_batch(*content, pack_path);
+    if (mode_str == "pkshootout") return run_pk_shootout_batch(*content, pack_path);
     return 2;
 }
 }
