@@ -86,11 +86,33 @@ MOOD_CONTACT_SHEET_ORDER: tuple[str, ...] = (
     "night_floodlight",
     "rain_derby",
 )
+WEATHER_TOD_PRESETS: tuple[str, ...] = (
+    "afternoon",
+    "sunset",
+    "night",
+    "rain",
+    "snow",
+)
+WEATHER_TOD_TO_INTERNAL_MOOD: dict[str, str] = {
+    "afternoon": "clear_day",
+    "sunset": "golden_sunset",
+    "night": "night_floodlight",
+    "rain": "rain_derby",
+    "snow": "snow",
+}
+INTERNAL_MOOD_TO_WEATHER_TOD: dict[str, str] = {
+    "clear_day": "afternoon",
+    "golden_sunset": "sunset",
+    "night_floodlight": "night",
+    "rain_derby": "rain",
+    "snow": "snow",
+}
 MOOD_DISPLAY_LABELS: dict[str, str] = {
     "clear_day": "CLEAR DAY",
     "golden_sunset": "GOLDEN SUNSET",
     "night_floodlight": "NIGHT FLOODLIGHT",
     "rain_derby": "RAIN DERBY",
+    "snow": "WINTER SNOW",
 }
 
 MOOD_STARTERS: dict[str, dict[str, Any]] = {
@@ -106,12 +128,15 @@ MOOD_STARTERS: dict[str, dict[str, Any]] = {
         "ambient_r": 0.98,
         "ambient_g": 1.00,
         "ambient_b": 1.02,
+        "horizon_haze": 0.14,
         "bloom_threshold": 0.72,
         "bloom_intensity": 0.30,
         "contrast": 1.05,
         "saturation": 1.08,
         "warmth": 0.03,
         "rain_density": 0.0,
+        "snow_density": 0.0,
+        "lut_mood_preset": "classic_neutral",
     },
     "golden_sunset": {
         "look_name": "mood_golden_sunset",
@@ -125,12 +150,15 @@ MOOD_STARTERS: dict[str, dict[str, Any]] = {
         "ambient_r": 1.08,
         "ambient_g": 0.88,
         "ambient_b": 0.72,
+        "horizon_haze": 0.38,
         "bloom_threshold": 0.68,
         "bloom_intensity": 0.54,
         "contrast": 1.08,
         "saturation": 1.14,
         "warmth": 0.34,
         "rain_density": 0.0,
+        "snow_density": 0.0,
+        "lut_mood_preset": "stadium_golden_hour",
     },
     "night_floodlight": {
         "look_name": "mood_night_floodlight",
@@ -144,12 +172,15 @@ MOOD_STARTERS: dict[str, dict[str, Any]] = {
         "ambient_r": 0.62,
         "ambient_g": 0.74,
         "ambient_b": 0.96,
+        "horizon_haze": 0.26,
         "bloom_threshold": 0.62,
         "bloom_intensity": 0.76,
         "contrast": 1.14,
         "saturation": 1.04,
         "warmth": -0.18,
         "rain_density": 0.0,
+        "snow_density": 0.0,
+        "lut_mood_preset": "championship_night",
     },
     "rain_derby": {
         "look_name": "mood_rain_derby",
@@ -163,14 +194,57 @@ MOOD_STARTERS: dict[str, dict[str, Any]] = {
         "ambient_r": 0.64,
         "ambient_g": 0.76,
         "ambient_b": 0.88,
+        "horizon_haze": 0.58,
         "bloom_threshold": 0.64,
         "bloom_intensity": 0.62,
         "contrast": 1.10,
         "saturation": 0.90,
         "warmth": -0.12,
         "rain_density": 0.78,
+        "snow_density": 0.0,
+        "lut_mood_preset": "cool_drizzle",
+    },
+    "snow": {
+        "look_name": "mood_snow",
+        "weather_mood": "snow",
+        "sun_azimuth_deg": -18.0,
+        "sun_elevation_deg": 36.0,
+        "shadow_softness": 0.82,
+        "shadow_opacity": 0.36,
+        "floodlight_intensity": 0.85,
+        "rim_light_strength": 0.72,
+        "ambient_r": 0.86,
+        "ambient_g": 0.94,
+        "ambient_b": 1.08,
+        "horizon_haze": 0.66,
+        "bloom_threshold": 0.66,
+        "bloom_intensity": 0.56,
+        "contrast": 1.03,
+        "saturation": 0.86,
+        "warmth": -0.24,
+        "rain_density": 0.0,
+        "snow_density": 0.82,
+        "lut_mood_preset": "cool_drizzle",
     },
 }
+
+
+def normalize_weather_mood(name: str) -> str:
+    norm = str(name or "").strip().lower()
+    if norm in WEATHER_TOD_TO_INTERNAL_MOOD:
+        return WEATHER_TOD_TO_INTERNAL_MOOD[norm]
+    if norm in ("snow_match", "snow_derby"):
+        return "snow"
+    if norm in MOOD_STARTERS:
+        return norm
+    raise ValueError(
+        f"Unsupported weather mood {name!r}; expected one of {WEATHER_TOD_PRESETS} or {tuple(MOOD_STARTERS)}"
+    )
+
+
+def weather_mood_to_tod(name: str) -> str:
+    internal = normalize_weather_mood(name)
+    return INTERNAL_MOOD_TO_WEATHER_TOD.get(internal, "afternoon")
 
 
 def make_default_look() -> dict[str, Any]:
@@ -198,12 +272,14 @@ def make_default_look() -> dict[str, Any]:
         "ambient_r": 0.96,
         "ambient_g": 0.98,
         "ambient_b": 1.00,
+        "horizon_haze": 0.14,
         "bloom_threshold": 0.72,
         "bloom_intensity": 0.32,
         "contrast": 1.05,
         "saturation": 1.08,
         "warmth": 0.02,
         "lut_cube_path": "",
+        "lut_mood_preset": "",
         "lut_intensity": 0.85,
         "custom_glsl_path": "",
         "texture_tier": "classic_1x",
@@ -211,6 +287,7 @@ def make_default_look() -> dict[str, Any]:
         "turf_dust_rate": 0.55,
         "kick_spark_intensity": 0.65,
         "rain_density": 0.0,
+        "snow_density": 0.0,
         "show_cutin_overlay": False,
         "show_pixel_grid": False,
     }
@@ -251,6 +328,8 @@ def load_look_json(path: Path) -> dict[str, Any]:
         raise ValueError("Invalid HD-2D Toybox look JSON schema")
     merged = make_default_look()
     merged.update(raw)
+    if "weather_mood" in raw:
+        merged["weather_mood"] = normalize_weather_mood(str(raw["weather_mood"]))
     return merged
 
 
@@ -797,6 +876,314 @@ def synthesize_cube_lut_outside_repo(
     }
 
 
+def make_weather_mood_lut_synth_params(mood: str, *, size: int = 17) -> dict[str, Any]:
+    internal = normalize_weather_mood(mood)
+    if internal == "clear_day":
+        return make_lut_synth_params("classic_neutral", size=size)
+    if internal == "golden_sunset":
+        return make_lut_synth_params("stadium_golden_hour", size=size)
+    if internal == "night_floodlight":
+        return make_lut_synth_params("championship_night", size=size)
+    if internal == "rain_derby":
+        return make_lut_synth_params("cool_drizzle", size=size)
+    return make_lut_synth_params(
+        "cool_drizzle",
+        size=size,
+        title="winter_snow",
+        lift=[-0.008, 0.004, 0.022],
+        gamma=[0.98, 1.01, 1.06],
+        gain=[0.98, 1.02, 1.08],
+        contrast=1.03,
+        saturation=0.86,
+        warmth=-0.24,
+        highlight_rolloff=0.35,
+    )
+
+
+def _validate_cube_lut_text_py(cube_text: str) -> int:
+    if not cube_text or not cube_text.strip():
+        raise ValueError("Empty .cube LUT file")
+    if len(cube_text.encode("utf-8", errors="replace")) > 16 * 1024 * 1024:
+        raise ValueError(".cube LUT file exceeds 16 MiB limit")
+    lut_size: int | None = None
+    row_count = 0
+    for raw_line in cube_text.splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("TITLE") and (len(line) == 5 or line[5] in (" ", "\t")):
+            continue
+        toks = line.split()
+        if not toks:
+            continue
+        if toks[0] == "LUT_1D_SIZE":
+            raise ValueError("1D .cube LUTs are not supported")
+        if toks[0] == "LUT_3D_SIZE":
+            if lut_size is not None or len(toks) != 2:
+                raise ValueError("Duplicate or malformed LUT_3D_SIZE header")
+            sz = int(toks[1])
+            if sz < 2 or sz > 65:
+                raise ValueError(f"LUT_3D_SIZE {sz} out of supported [2..65] range")
+            lut_size = sz
+            continue
+        if toks[0] in ("DOMAIN_MIN", "DOMAIN_MAX"):
+            if len(toks) != 4:
+                raise ValueError(f"Malformed {toks[0]} row")
+            for raw_v in toks[1:]:
+                val = float(raw_v)
+                if not math.isfinite(val):
+                    raise ValueError(f"Non-finite value in {toks[0]}")
+            continue
+        if toks[0] == "LUT_3D_INPUT_RANGE":
+            continue
+        if lut_size is None:
+            raise ValueError("RGB entries found before LUT_3D_SIZE")
+        if len(toks) != 3:
+            raise ValueError("Malformed RGB triplet in .cube LUT")
+        for raw_v in toks:
+            val = float(raw_v)
+            if not math.isfinite(val):
+                raise ValueError("Non-finite RGB entry in .cube LUT")
+        row_count += 1
+        if row_count > lut_size ** 3:
+            raise ValueError("Too many RGB rows for declared LUT_3D_SIZE")
+    if lut_size is None or row_count != lut_size ** 3:
+        raise ValueError("Incomplete or missing RGB lattice rows in .cube LUT")
+    return lut_size
+
+
+def export_look_pack_outside_repo(
+    pack_dir: Path | str,
+    look: dict[str, Any],
+    *,
+    toybox_exe: Path | None = None,
+    lut_size: int = 17,
+    lut_synth_params: dict[str, Any] | None = None,
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, Any]:
+    """Export a Look Pack folder (look_preset.json + grade.cube + grade.cdl) strictly outside Git."""
+    target_dir = check_safe_sandbox_output_path(Path(pack_dir), repo_root=repo_root)
+    if target_dir.is_file():
+        raise ValueError(f"Look Pack target path is an existing file: {target_dir}")
+
+    merged_look = dict(make_default_look())
+    merged_look.update(look)
+    merged_look["schema"] = LOOK_SCHEMA
+    merged_look["format_version"] = 1
+    internal_mood = normalize_weather_mood(str(merged_look.get("weather_mood") or "clear_day"))
+    merged_look["weather_mood"] = internal_mood
+
+    eff_synth = (
+        clamp_lut_synth_params(lut_synth_params)
+        if lut_synth_params is not None
+        else make_weather_mood_lut_synth_params(internal_mood, size=lut_size)
+    )
+
+    if toybox_exe is not None and Path(toybox_exe).is_file():
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_pack_exp_") as tmp:
+            tdir = Path(tmp)
+            look_tmp = tdir / "look_in.json"
+            look_in = dict(merged_look)
+            eff_lut_file = str(look_in.get("lut_cube_path") or "").strip()
+            has_valid_ext_lut = bool(eff_lut_file and Path(eff_lut_file).is_file())
+            if not has_valid_ext_lut:
+                look_in["lut_cube_path"] = ""
+            look_tmp.write_text(json.dumps(look_in, indent=2), encoding="utf-8")
+            cmd = [
+                str(toybox_exe),
+                "--look",
+                str(look_tmp),
+                "--export-look-pack",
+                str(target_dir),
+                "--repo-root",
+                str(repo_root),
+            ]
+            if not has_valid_ext_lut:
+                cmd.extend(
+                    [
+                        "--synth-lut-preset",
+                        str(eff_synth["preset"]),
+                        "--synth-lut-size",
+                        str(eff_synth["size"]),
+                        "--synth-lut-title",
+                        str(eff_synth["title"]),
+                        "--synth-lut-lift",
+                        *(f"{float(v):.6f}" for v in eff_synth["lift"]),
+                        "--synth-lut-gamma",
+                        *(f"{float(v):.6f}" for v in eff_synth["gamma"]),
+                        "--synth-lut-gain",
+                        *(f"{float(v):.6f}" for v in eff_synth["gain"]),
+                        "--synth-lut-contrast",
+                        f"{float(eff_synth['contrast']):.6f}",
+                        "--synth-lut-saturation",
+                        f"{float(eff_synth['saturation']):.6f}",
+                        "--synth-lut-warmth",
+                        f"{float(eff_synth['warmth']):.6f}",
+                        "--synth-lut-rolloff",
+                        f"{float(eff_synth['highlight_rolloff']):.6f}",
+                    ]
+                )
+            proc = subprocess.run(
+                cmd,
+                cwd=str(repo_root),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError((proc.stderr or proc.stdout).strip() or "captain-hd2d-toybox --export-look-pack failed")
+            doc = json.loads(proc.stdout.strip().splitlines()[-1])
+            doc["backend"] = "native_cli"
+            return doc
+
+    json_path = check_safe_sandbox_output_path(target_dir / "look_preset.json", repo_root=repo_root)
+    cube_path = check_safe_sandbox_output_path(target_dir / "grade.cube", repo_root=repo_root)
+    cdl_path = check_safe_sandbox_output_path(target_dir / "grade.cdl", repo_root=repo_root)
+
+    packed_look = dict(merged_look)
+    packed_look["lut_cube_path"] = "grade.cube"
+    if not packed_look.get("lut_mood_preset"):
+        packed_look["lut_mood_preset"] = str(eff_synth.get("preset") or "classic_neutral")
+
+    ext_cube = str(merged_look.get("lut_cube_path") or "").strip()
+    if ext_cube and Path(ext_cube).is_file() and not validator.has_link_component(Path(ext_cube)):
+        cube_text = Path(ext_cube).read_text(encoding="utf-8")
+        actual_lut_size = _validate_cube_lut_text_py(cube_text)
+    else:
+        cube_text = format_synth_cube_lut_text(eff_synth)
+        actual_lut_size = int(eff_synth["size"])
+
+    cdl = look_to_asc_cdl(packed_look)
+    cdl_text = format_asc_cdl_xml(cdl, description=f"Captain Tsubasa II HD-2D Toybox ({cdl['id']})")
+    json_text = json.dumps(packed_look, indent=2, ensure_ascii=False) + "\n"
+
+    dir_existed = target_dir.exists()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    tmp_files = [
+        json_path.with_suffix(".json.tmp"),
+        cube_path.with_suffix(".cube.tmp"),
+        cdl_path.with_suffix(".cdl.tmp"),
+    ]
+    try:
+        tmp_files[0].write_text(json_text, encoding="utf-8", newline="\n")
+        tmp_files[1].write_text(cube_text, encoding="utf-8", newline="\n")
+        tmp_files[2].write_text(cdl_text, encoding="utf-8", newline="\n")
+        os.replace(tmp_files[0], json_path)
+        os.replace(tmp_files[1], cube_path)
+        os.replace(tmp_files[2], cdl_path)
+    except Exception:
+        for tf in tmp_files:
+            tf.unlink(missing_ok=True)
+        if not dir_existed:
+            try:
+                if not any(target_dir.iterdir()):
+                    target_dir.rmdir()
+            except OSError:
+                pass
+        raise
+
+    return {
+        "ok": True,
+        "backend": "python_fallback",
+        "pack_dir": str(target_dir),
+        "weather_mood": internal_mood,
+        "weather_tod": weather_mood_to_tod(internal_mood),
+        "lut_size": actual_lut_size,
+        "files": {
+            "look_preset": str(json_path),
+            "cube": str(cube_path),
+            "cdl": str(cdl_path),
+        },
+    }
+
+
+def import_look_pack(
+    pack_dir: Path | str,
+    *,
+    toybox_exe: Path | None = None,
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, Any]:
+    """Validate and load a Look Pack folder (look_preset.json + .cube + .cdl) atomically."""
+    raw_dir = Path(pack_dir)
+    resolved_dir = Path(os.path.abspath(raw_dir))
+    if validator.has_link_component(resolved_dir) or validator.is_link(resolved_dir):
+        raise ValueError(f"Look Pack path traverses symlink/reparse point: {resolved_dir}")
+    if not resolved_dir.is_dir():
+        raise ValueError(f"Look Pack directory not found: {resolved_dir}")
+
+    json_path = resolved_dir / "look_preset.json"
+    if validator.is_link(json_path) or not json_path.is_file():
+        raise ValueError(f"Look Pack missing look_preset.json: {resolved_dir}")
+    loaded_look = load_look_json(json_path)
+
+    rel_lut = str(loaded_look.get("lut_cube_path") or "").strip()
+    if rel_lut:
+        if "\\" in rel_lut or ":" in rel_lut or rel_lut.startswith("/") or "\x00" in rel_lut:
+            raise ValueError(f"Look Pack lut_cube_path must be relative inside pack: {rel_lut!r}")
+        rel_p = Path(rel_lut)
+        if rel_p.is_absolute() or ".." in rel_p.parts or rel_p.suffix.lower() != ".cube":
+            raise ValueError(f"Look Pack lut_cube_path invalid or escapes pack: {rel_lut!r}")
+        cube_path = Path(os.path.abspath(resolved_dir / rel_p))
+        if not _is_within(cube_path, resolved_dir):
+            raise ValueError(f"Look Pack .cube escapes directory: {cube_path}")
+    else:
+        cube_path = resolved_dir / "grade.cube"
+
+    if validator.has_link_component(cube_path) or validator.is_link(cube_path) or not cube_path.is_file():
+        raise ValueError(f"Look Pack missing .cube LUT: {cube_path}")
+    lut_size = _validate_cube_lut_text_py(cube_path.read_text(encoding="utf-8"))
+
+    cdl_path = resolved_dir / "grade.cdl"
+    if not cdl_path.exists():
+        cdl_candidates = [
+            p
+            for p in sorted(resolved_dir.iterdir(), key=lambda item: item.name.lower())
+            if not validator.is_link(p) and p.is_file() and p.suffix.lower() == ".cdl"
+        ]
+        if len(cdl_candidates) == 1:
+            cdl_path = cdl_candidates[0]
+    if validator.has_link_component(cdl_path) or validator.is_link(cdl_path) or not cdl_path.is_file():
+        raise ValueError(f"Look Pack missing .cdl file: {cdl_path}")
+    cdl_data = load_cdl_xml_file(cdl_path)
+
+    if toybox_exe is not None and Path(toybox_exe).is_file():
+        proc = subprocess.run(
+            [
+                str(toybox_exe),
+                "--import-look-pack",
+                str(resolved_dir),
+                "--width",
+                "160",
+                "--height",
+                "90",
+            ],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+        if proc.returncode != 0:
+            raise ValueError((proc.stderr or proc.stdout).strip() or "captain-hd2d-toybox --import-look-pack failed")
+
+    loaded_look["lut_cube_path"] = str(cube_path)
+    internal_mood = normalize_weather_mood(str(loaded_look.get("weather_mood") or "clear_day"))
+    return {
+        "ok": True,
+        "pack_dir": str(resolved_dir),
+        "look": loaded_look,
+        "cube_path": str(cube_path),
+        "cdl_path": str(cdl_path),
+        "cdl": cdl_data,
+        "lut_size": lut_size,
+        "weather_mood": internal_mood,
+        "weather_tod": weather_mood_to_tod(internal_mood),
+    }
+
+
 def format_starter_custom_frag_shader() -> str:
     """Return a clean, compilable starter GLSL 3.30 Core fragment shader for the Toybox."""
     return (
@@ -1083,11 +1470,39 @@ def _write_rgb24_bmp(
     turf_bgr = _apply_fallback_look_to_bgr((48, 118, 34), look)
     line_bgr = _apply_fallback_look_to_bgr((240, 240, 240), look)
     rain_density = float(look.get("rain_density", 0.0)) if look else 0.0
+    snow_density = float(look.get("snow_density", 0.0)) if look else 0.0
+    horizon_haze = float(look.get("horizon_haze", 0.14)) if look else 0.14
+    raw_mood = str((look or {}).get("weather_mood") or "clear_day")
+    if raw_mood == "snow" or snow_density > 0.2:
+        frost = max(0.25 if raw_mood == "snow" else 0.0, snow_density * 0.65)
+        turf_bgr = (
+            _clamp_u8(turf_bgr[0] + frost * 52.0),
+            _clamp_u8(turf_bgr[1] + frost * 34.0),
+            _clamp_u8(turf_bgr[2] + frost * 32.0),
+        )
+    if horizon_haze > 0.01:
+        if raw_mood in ("golden_sunset", "sunset"):
+            haze_bgr = (98, 158, 244)
+        elif raw_mood in ("night_floodlight", "night"):
+            haze_bgr = (96, 56, 36)
+        elif raw_mood in ("rain_derby", "rain"):
+            haze_bgr = (132, 108, 88)
+        elif raw_mood == "snow":
+            haze_bgr = (242, 220, 198)
+        else:
+            haze_bgr = (242, 208, 174)
+        hz_k = min(0.45, max(0.0, horizon_haze) * 0.42)
+        sky_bgr = (
+            _clamp_u8(sky_bgr[0] + (haze_bgr[0] - sky_bgr[0]) * hz_k),
+            _clamp_u8(sky_bgr[1] + (haze_bgr[1] - sky_bgr[1]) * hz_k),
+            _clamp_u8(sky_bgr[2] + (haze_bgr[2] - sky_bgr[2]) * hz_k),
+        )
     rain_bgr = (
         min(255, sky_bgr[0] + 55),
         min(255, sky_bgr[1] + 55),
         min(255, sky_bgr[2] + 55),
     )
+    snow_bgr = (255, 244, 236)
 
     buf = bytearray(pixel_size)
     sky_start_from_bottom = h - (h // 3)
@@ -1150,7 +1565,9 @@ def _write_rgb24_bmp(
                     else:
                         bgr = classic_sky_bgr if is_sky else classic_turf_bgr
                 else:
-                    if rain_density > 0.15 and ((x * 7 + row_idx * 3) % 29 == 0) and (row_idx % 5 < 3):
+                    if snow_density > 0.15 and ((x * 11 + row_idx * 5) % 41 == 0) and ((row_idx + x) % 4 < 2):
+                        bgr = snow_bgr
+                    elif rain_density > 0.15 and ((x * 7 + row_idx * 3) % 29 == 0) and (row_idx % 5 < 3):
                         bgr = rain_bgr
                     elif not is_sky and abs(x - right_cx) <= 1:
                         bgr = line_bgr
@@ -1167,7 +1584,9 @@ def _write_rgb24_bmp(
             base_bgr = sky_bgr if is_sky else turf_bgr
             for x in range(w):
                 px = row_off + x * 3
-                if rain_density > 0.15 and ((x * 7 + row_idx * 3) % 29 == 0) and (row_idx % 5 < 3):
+                if snow_density > 0.15 and ((x * 11 + row_idx * 5) % 41 == 0) and ((row_idx + x) % 4 < 2):
+                    bgr = snow_bgr
+                elif rain_density > 0.15 and ((x * 7 + row_idx * 3) % 29 == 0) and (row_idx % 5 < 3):
                     bgr = rain_bgr
                 elif not is_sky and abs(x - scene_cx) <= 1:
                     bgr = line_bgr
@@ -1453,15 +1872,14 @@ def _save_bmp_as_png_optional(bmp_path: Path, png_path: Path) -> Path | None:
 
 def build_mood_variant_look(base_look: dict[str, Any], mood: str) -> dict[str, Any]:
     """Create a weather-mood look variant while preserving camera, DoF, shadow toggle, and LUT settings."""
-    if mood not in MOOD_STARTERS:
-        raise ValueError(f"Unsupported weather mood {mood!r}; expected one of {tuple(MOOD_STARTERS)}")
+    internal_mood = normalize_weather_mood(mood)
     variant = make_default_look()
     variant.update(base_look)
     base_name = str(base_look.get("look_name") or "sandbox_look").strip()
-    variant.update(MOOD_STARTERS[mood])
-    variant["weather_mood"] = mood
+    variant.update(MOOD_STARTERS[internal_mood])
+    variant["weather_mood"] = internal_mood
     if base_name:
-        variant["look_name"] = f"{base_name}_{mood}"[:64]
+        variant["look_name"] = f"{base_name}_{internal_mood}"[:64]
     return variant
 
 
@@ -3553,7 +3971,7 @@ def launch_toybox_ui(
             seed_look_a: dict[str, Any] | None = None,
         ) -> None:
             super().__init__(parent)
-            self.setWindowTitle("Captain Tsubasa II — HD-2D Look-Dev Toybox (Phase 1.7)")
+            self.setWindowTitle("Captain Tsubasa II — HD-2D Look-Dev Toybox (Phase 1.8)")
             self.resize(1380, 900)
             self.toybox_exe = find_toybox_binary(bdir)
             self.look_a = make_default_look()
@@ -3829,10 +4247,16 @@ def launch_toybox_ui(
 
             lit_grp = QGroupBox("Lighting, Weather Mood & Resolve .cube LUT")
             lit_form = QFormLayout(lit_grp)
+            self.weather_tod_combo = QComboBox()
+            self.weather_tod_combo.addItems(list(WEATHER_TOD_PRESETS))
+            self.weather_tod_combo.setToolTip("Weather / Time-of-Day preset (afternoon, sunset, night, rain, snow)")
+            self.weather_tod_combo.currentTextChanged.connect(self._on_weather_tod_changed)
+            lit_form.addRow("Weather / Time-of-Day", self.weather_tod_combo)
             self.mood_combo = QComboBox()
             self.mood_combo.addItems(list(MOOD_STARTERS.keys()))
             self.mood_combo.currentTextChanged.connect(self.apply_mood_starter)
             lit_form.addRow("Mood Starter", self.mood_combo)
+            add_spin(lit_form, "horizon_haze", "Horizon Haze", 0.0, 1.0, 0.05)
             add_spin(lit_form, "floodlight_intensity", "Floodlights", 0.0, 2.0, 0.05)
             add_spin(lit_form, "rim_light_strength", "Rim Highlight", 0.0, 2.0, 0.05)
             add_spin(lit_form, "bloom_intensity", "Bloom", 0.0, 2.0, 0.05)
@@ -3983,13 +4407,17 @@ def launch_toybox_ui(
             add_chk(sp_form, "show_cutin_overlay", "Show Duel Cut-In Overlay")
             add_chk(sp_form, "show_pixel_grid", "Pixel-Grid Overlay")
             add_spin(sp_form, "rain_density", "Rain Density", 0.0, 1.0, 0.05)
+            add_spin(sp_form, "snow_density", "Snow Density", 0.0, 1.0, 0.05)
             burst_row = QHBoxLayout()
             self.dust_btn = QPushButton("Kick Turf Dust")
             self.dust_btn.clicked.connect(lambda: self.trigger_burst("dust"))
             self.spark_btn = QPushButton("Shot Sparks")
             self.spark_btn.clicked.connect(lambda: self.trigger_burst("spark"))
+            self.snow_btn = QPushButton("Snow Flakes")
+            self.snow_btn.clicked.connect(lambda: self.trigger_burst("snow"))
             burst_row.addWidget(self.dust_btn)
             burst_row.addWidget(self.spark_btn)
+            burst_row.addWidget(self.snow_btn)
             sp_form.addRow(burst_row)
             deck_layout.addWidget(sp_grp)
 
@@ -4004,6 +4432,17 @@ def launch_toybox_ui(
             io_row.addWidget(self.load_btn)
             io_row.addWidget(self.push_rpc_btn)
             deck_layout.addLayout(io_row)
+
+            pack_row = QHBoxLayout()
+            self.export_look_pack_btn = QPushButton("Export Look Pack Outside Repo")
+            self.export_look_pack_btn.setToolTip("Export look_preset.json + .cube + .cdl folder strictly outside Git")
+            self.export_look_pack_btn.clicked.connect(self._on_export_look_pack)
+            self.import_look_pack_btn = QPushButton("Import Look Pack")
+            self.import_look_pack_btn.setToolTip("Import and validate a Look Pack folder (look_preset.json + .cube + .cdl)")
+            self.import_look_pack_btn.clicked.connect(self._on_import_look_pack)
+            pack_row.addWidget(self.export_look_pack_btn)
+            pack_row.addWidget(self.import_look_pack_btn)
+            deck_layout.addLayout(pack_row)
 
             export_row = QHBoxLayout()
             self.export_cdl_btn = QPushButton("Export .cdl XML...")
@@ -4355,7 +4794,17 @@ def launch_toybox_ui(
                 for key, cb in self._check_controls.items():
                     if key in active:
                         cb.setChecked(bool(active[key]))
-                self.mood_combo.setCurrentText(str(active.get("weather_mood", "clear_day")))
+                raw_mood = str(active.get("weather_mood", "clear_day"))
+                try:
+                    internal_mood = normalize_weather_mood(raw_mood)
+                    tod_mood = weather_mood_to_tod(internal_mood)
+                except ValueError:
+                    internal_mood = "clear_day"
+                    tod_mood = "afternoon"
+                self.mood_combo.setCurrentText(internal_mood)
+                self.weather_tod_combo.blockSignals(True)
+                self.weather_tod_combo.setCurrentText(tod_mood)
+                self.weather_tod_combo.blockSignals(False)
                 self.tier_combo.setCurrentText(str(active.get("texture_tier", "classic_1x")))
                 self._sync_custom_frag_label()
             finally:
@@ -4373,12 +4822,112 @@ def launch_toybox_ui(
                 self.custom_frag_label.setStyleSheet("color: #9cb0cc;")
 
         def apply_mood_starter(self, mood: str) -> None:
-            if self._updating_controls or mood not in MOOD_STARTERS:
+            if self._updating_controls:
                 return
-            self._active_look().update(MOOD_STARTERS[mood])
+            try:
+                internal_mood = normalize_weather_mood(mood)
+            except ValueError:
+                return
+            self._active_look().update(MOOD_STARTERS[internal_mood])
             self._sync_controls_from_look()
             self._record_history()
             self.refresh_preview()
+
+        def apply_weather_mood(self, mood_name: str, *, apply_lut: bool = True) -> dict[str, Any]:
+            internal_mood = normalize_weather_mood(mood_name)
+            tod_mood = weather_mood_to_tod(internal_mood)
+            active = self._active_look()
+            active.update(MOOD_STARTERS[internal_mood])
+            if apply_lut:
+                synth_p = make_weather_mood_lut_synth_params(internal_mood, size=int(self.lut_synth_params.get("size", 17)))
+                self.lut_synth_params = synth_p
+                self._sync_lut_synth_controls()
+                slot_name = self._active_slot_name()
+                out_cube = Path(self._tmp_dir.name) / f"weather_mood_{slot_name}_{tod_mood}.cube"
+                synthesize_cube_lut_outside_repo(
+                    out_cube,
+                    synth_p,
+                    toybox_exe=self.toybox_exe,
+                    repo_root=REPO_ROOT,
+                )
+                active["lut_cube_path"] = str(out_cube)
+            self._sync_controls_from_look()
+            self._record_history()
+            self._reset_watch_baseline()
+            stats = self.refresh_preview()
+            self.status_label.setText(f"Applied Weather / Time-of-Day mood: {tod_mood}")
+            return {"ok": bool(stats.get("ok")), "weather_tod": tod_mood, "weather_mood": internal_mood, "stats": stats}
+
+        def _on_weather_tod_changed(self, mood_name: str) -> None:
+            if self._updating_controls:
+                return
+            if mood_name in WEATHER_TOD_PRESETS:
+                self.apply_weather_mood(mood_name, apply_lut=True)
+
+        def export_look_pack(
+            self,
+            pack_dir: Path | str,
+            *,
+            repo_root: Path = REPO_ROOT,
+            lut_size: int = 17,
+        ) -> dict[str, Any]:
+            res = export_look_pack_outside_repo(
+                Path(pack_dir),
+                self._active_look(),
+                toybox_exe=self.toybox_exe,
+                lut_size=lut_size,
+                repo_root=repo_root,
+            )
+            self.status_label.setText(f"Exported Look Pack outside repo: {res['pack_dir']}")
+            return res
+
+        def import_look_pack_dir(self, pack_dir: Path | str) -> dict[str, Any]:
+            res = import_look_pack(
+                Path(pack_dir),
+                toybox_exe=self.toybox_exe,
+                repo_root=REPO_ROOT,
+            )
+            loaded = dict(res["look"])
+            if self.compare_mode == "slot_b":
+                self.look_b = loaded
+            else:
+                self.look_a = loaded
+            self._sync_controls_from_look()
+            self._record_history()
+            self._reset_watch_baseline()
+            stats = self.refresh_preview()
+            self.status_label.setText(f"Imported Look Pack: {Path(res['pack_dir']).name} ({res['weather_tod']})")
+            return {**res, "stats": stats}
+
+        def _on_export_look_pack(self) -> None:
+            DEFAULT_SANDBOX_PACK_DIR.mkdir(parents=True, exist_ok=True)
+            chosen = QFileDialog.getExistingDirectory(
+                self,
+                "Export Look Pack Folder (OUTSIDE Git repo)",
+                str(DEFAULT_SANDBOX_PACK_DIR),
+            )
+            if chosen:
+                try:
+                    chosen_path = Path(chosen)
+                    if chosen_path.resolve() == DEFAULT_SANDBOX_PACK_DIR.resolve():
+                        slug = re.sub(r"[^A-Za-z0-9_-]+", "_", str(self._active_look().get("look_name") or "my_look")).strip("_") or "my_look"
+                        chosen_path = chosen_path / f"{slug}_look_pack"
+                    self.export_look_pack(chosen_path)
+                except Exception as exc:
+                    self.status_label.setText(f"Look Pack export rejected: {exc}")
+
+        def _on_import_look_pack(self) -> None:
+            DEFAULT_SANDBOX_PACK_DIR.mkdir(parents=True, exist_ok=True)
+            chosen = QFileDialog.getExistingDirectory(
+                self,
+                "Import Look Pack Folder (look_preset.json + .cube + .cdl)",
+                str(DEFAULT_SANDBOX_PACK_DIR),
+            )
+            if chosen:
+                try:
+                    self.import_look_pack_dir(Path(chosen))
+                except Exception as exc:
+                    self.status_label.setText(f"Look Pack import rejected (rolled back): {exc}")
 
         def copy_a_to_b(self) -> None:
             self.look_b = dict(self.look_a)

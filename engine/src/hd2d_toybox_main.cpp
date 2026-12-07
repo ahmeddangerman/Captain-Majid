@@ -142,16 +142,18 @@ std::string hex_u64(std::uint64_t v) {
 
 void print_usage() {
     std::cout
-        << "captain-hd2d-toybox [--self-check | --print-default-json | --print-synth-presets | --print-scenes |\n"
+        << "captain-hd2d-toybox [--self-check | --print-default-json | --print-synth-presets | --print-scenes | --print-weather-moods |\n"
         << "  --render-bmp OUT.bmp [--look A.json] [--look-b B.json] [--lut FILE.cube]\n"
         << "  [--scene dribble|duel_clash|special_shot|keeper_save|goal_celebration]\n"
+        << "  [--weather-mood afternoon|sunset|night|rain|snow]\n"
+        << "  [--export-look-pack DIR] [--import-look-pack DIR]\n"
         << "  [--synth-lut-preset classic_neutral|stadium_golden_hour|championship_night|cool_drizzle|retro_crt_warm]\n"
         << "  [--synth-lut-size 17|33] [--synth-lut-title TITLE] [--synth-lut-apply]\n"
         << "  [--synth-lut-lift R G B] [--synth-lut-gamma R G B] [--synth-lut-gain R G B]\n"
         << "  [--synth-lut-contrast C] [--synth-lut-saturation S] [--synth-lut-warmth W] [--synth-lut-rolloff R]\n"
         << "  [--export-cube OUT.cube] [--repo-root DIR] [--print-synth-lut-json]\n"
         << "  [--custom-glsl FILE.frag] [--compare slot_a|slot_b|classic_original|split_wipe|depth_map|side_by_side]\n"
-        << "  [--split-ratio 0.5] [--backend auto|cpu|gl33] [--trigger-burst dust|spark|rain]\n"
+        << "  [--split-ratio 0.5] [--backend auto|cpu|gl33] [--trigger-burst dust|spark|rain|snow]\n"
         << "  [--pick-focus-uv U V] [--pixel-grid] [--frame N] [--width 640] [--height 360]\n"
         << "  [--sprite-rgba SLOT W H RAW_BIN]]\n";
 }
@@ -168,6 +170,7 @@ int main(int argc, char** argv) {
         bool print_default_json = false;
         bool print_synth_presets = false;
         bool print_scenes = false;
+        bool print_weather_moods = false;
         bool print_synth_lut_json = false;
         bool force_pixel_grid = false;
         bool pick_focus = false;
@@ -179,7 +182,11 @@ int main(int argc, char** argv) {
         std::string lut_override_path;
         std::string custom_glsl_override_path;
         std::string export_cube_path;
+        std::string export_look_pack_dir;
+        std::string import_look_pack_dir;
         std::string repo_root_override;
+        bool weather_mood_requested = false;
+        captain::Hd2dToyboxWeatherMood requested_weather_mood = captain::Hd2dToyboxWeatherMood::clear_day;
 
         bool synth_requested = false;
         bool synth_apply_requested = false;
@@ -228,6 +235,8 @@ int main(int argc, char** argv) {
                 print_synth_presets = true;
             } else if (opt == "--print-scenes") {
                 print_scenes = true;
+            } else if (opt == "--print-weather-moods") {
+                print_weather_moods = true;
             } else if (opt == "--print-synth-lut-json") {
                 print_synth_lut_json = true;
                 synth_requested = true;
@@ -247,6 +256,16 @@ int main(int argc, char** argv) {
                 lut_override_path = argv[i++];
             } else if (opt == "--export-cube" && i < argc) {
                 export_cube_path = argv[i++];
+            } else if (opt == "--export-look-pack" && i < argc) {
+                export_look_pack_dir = argv[i++];
+            } else if (opt == "--import-look-pack" && i < argc) {
+                import_look_pack_dir = argv[i++];
+            } else if (opt == "--weather-mood" && i < argc) {
+                if (!captain::parse_hd2d_toybox_weather_mood(argv[i++], requested_weather_mood)) {
+                    std::cerr << "Invalid --weather-mood value (expected afternoon|sunset|night|rain|snow)\n";
+                    return 2;
+                }
+                weather_mood_requested = true;
             } else if (opt == "--repo-root" && i < argc) {
                 repo_root_override = argv[i++];
             } else if (opt == "--synth-lut-preset" && i < argc) {
@@ -414,6 +433,10 @@ int main(int argc, char** argv) {
             std::cout << captain::serialize_hd2d_toybox_scenes_json() << '\n';
             return 0;
         }
+        if (print_weather_moods) {
+            std::cout << captain::serialize_hd2d_toybox_weather_moods_json() << '\n';
+            return 0;
+        }
 
         captain::Hd2dCubeLutSynthParams synth_params =
             captain::make_preset_cube_lut_synth_params(synth_preset, synth_size);
@@ -501,6 +524,15 @@ int main(int argc, char** argv) {
         renderer->set_showcase_scene(showcase_scene);
         renderer->set_split_ratio(split_ratio);
 
+        if (weather_mood_requested) {
+            const bool apply_mood_lut = !synth_requested && lut_override_path.empty() && look_a.lut_cube_path.empty();
+            if (!renderer->set_weather_mood_preset(requested_weather_mood, apply_mood_lut, &err)) {
+                std::cerr << "Error applying --weather-mood: " << err << '\n';
+                return 1;
+            }
+            look_a = renderer->look_a();
+        }
+
         if (synth_requested) {
             if (!renderer->set_synthesized_lut_a(synth_params, &err)) {
                 std::cerr << "Error synthesizing LUT: " << err << '\n';
@@ -524,6 +556,41 @@ int main(int argc, char** argv) {
                 return 1;
             }
             renderer->set_lut_b(&lut_b);
+        }
+
+        bool has_imported_pack = false;
+        captain::Hd2dToyboxLookPackResult imported_pack{};
+        if (!import_look_pack_dir.empty()) {
+            if (!renderer->import_look_pack(0u, import_look_pack_dir, &err, &imported_pack)) {
+                std::cerr << "Error importing Look Pack: " << err << '\n';
+                return 1;
+            }
+            look_a = renderer->look_a();
+            has_imported_pack = true;
+        }
+
+        bool has_exported_pack = false;
+        captain::Hd2dToyboxLookPackResult exported_pack{};
+        if (!export_look_pack_dir.empty()) {
+            if (!renderer->export_look_pack(0u, export_look_pack_dir, &err, repo_root_override, &exported_pack)) {
+                std::cerr << "Error exporting Look Pack: " << err << '\n';
+                return 1;
+            }
+            has_exported_pack = true;
+            if (render_bmp_path.empty() && !pick_focus && export_cube_path.empty()) {
+                std::cout
+                    << "{\"ok\":true,\"action\":\"export_look_pack\""
+                    << ",\"pack_dir\":" << json_escape_str(exported_pack.pack_dir)
+                    << ",\"weather_mood\":\"" << captain::to_string(exported_pack.look.weather_mood) << "\""
+                    << ",\"weather_tod\":\"" << captain::to_weather_tod_string(exported_pack.look.weather_mood) << "\""
+                    << ",\"lut_size\":" << exported_pack.lut.size
+                    << ",\"lut_digest\":\"" << hex_u64(fnv1a_lut_digest(exported_pack.lut)) << "\""
+                    << ",\"files\":{\"look_preset\":" << json_escape_str(exported_pack.look_preset_path)
+                    << ",\"cube\":" << json_escape_str(exported_pack.cube_path)
+                    << ",\"cdl\":" << json_escape_str(exported_pack.cdl_path)
+                    << "}}\n";
+                return 0;
+            }
         }
         if (!export_cube_path.empty()) {
             if (!renderer->export_active_lut_cube(0u, export_cube_path, &err, repo_root_override)) {
@@ -617,12 +684,22 @@ int main(int argc, char** argv) {
             << ",\"requested_backend\":\"" << captain::to_string(renderer->requested_backend()) << "\""
             << ",\"active_backend\":\"" << captain::to_string(st.active_backend) << "\""
             << ",\"showcase_scene\":\"" << captain::to_string(st.showcase_scene) << "\""
+            << ",\"weather_mood\":\"" << captain::to_string(st.weather_mood) << "\""
+            << ",\"weather_tod\":\"" << captain::to_weather_tod_string(st.weather_mood) << "\""
             << ",\"frame_hash\":" << st.frame_hash_fnv1a;
         if (st.lut_synthesized) {
             std::cout << ",\"synth_preset\":\"" << captain::to_string(synth_params.preset) << "\"";
         }
         if (!export_cube_path.empty()) {
             std::cout << ",\"exported_cube\":" << json_escape_str(export_cube_path);
+        }
+        if (has_exported_pack) {
+            std::cout << ",\"exported_look_pack\":" << json_escape_str(exported_pack.pack_dir);
+        }
+        if (has_imported_pack) {
+            std::cout
+                << ",\"imported_look_pack\":" << json_escape_str(imported_pack.pack_dir)
+                << ",\"look\":" << captain::serialize_hd2d_toybox_look_json(imported_pack.look);
         }
         std::cout << "}\n";
         return 0;

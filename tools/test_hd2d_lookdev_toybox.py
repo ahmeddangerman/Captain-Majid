@@ -2265,6 +2265,258 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
                 win.close()
                 app.processEvents()
 
+    def test_phase18_weather_tod_presets_look_pack_and_cli(self) -> None:
+        self.assertEqual(
+            toybox.WEATHER_TOD_PRESETS,
+            ("afternoon", "sunset", "night", "rain", "snow"),
+        )
+        self.assertEqual(toybox.normalize_weather_mood("afternoon"), "clear_day")
+        self.assertEqual(toybox.normalize_weather_mood("sunset"), "golden_sunset")
+        self.assertEqual(toybox.normalize_weather_mood("night"), "night_floodlight")
+        self.assertEqual(toybox.normalize_weather_mood("rain"), "rain_derby")
+        self.assertEqual(toybox.normalize_weather_mood("snow"), "snow")
+        self.assertEqual(toybox.weather_mood_to_tod("golden_sunset"), "sunset")
+        with self.assertRaises(ValueError):
+            toybox.normalize_weather_mood("monsoon_invalid")
+
+        # Pure-Python fallback (PIL=None) renders 5 distinct Weather/ToD BMPs + safe Look Pack export/import.
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_p18_py_") as tmp:
+            troot = Path(tmp)
+            with mock.patch.dict(sys.modules, {"PIL": None, "PIL.Image": None}):
+                fb_bytes: list[bytes] = []
+                for tod in toybox.WEATHER_TOD_PRESETS:
+                    look = toybox.build_mood_variant_look(toybox.make_default_look(), tod)
+                    bmp_p = troot / f"fb_{tod}.bmp"
+                    st = toybox.render_toybox_bmp(
+                        None, look, look, compare_mode="slot_a", width=192, height=108, out_bmp=bmp_p
+                    )
+                    self.assertTrue(st["ok"])
+                    fb_bytes.append(bmp_p.read_bytes())
+                self.assertEqual(len(set(fb_bytes)), 5, "Fallback BMPs must differ across all 5 Weather/ToD moods")
+
+                illegal_pack = REPO_ROOT / "build" / "illegal_phase18_pack"
+                snow_look = toybox.build_mood_variant_look(toybox.make_default_look(), "snow")
+                with self.assertRaisesRegex(ValueError, "inside Git repo"):
+                    toybox.export_look_pack_outside_repo(
+                        illegal_pack, snow_look, toybox_exe=None, repo_root=REPO_ROOT
+                    )
+                self.assertFalse(illegal_pack.exists())
+
+                py_pack_dir = troot / "snow_pack_py"
+                exp_py = toybox.export_look_pack_outside_repo(
+                    py_pack_dir, snow_look, toybox_exe=None, repo_root=REPO_ROOT
+                )
+                self.assertTrue(exp_py["ok"])
+                self.assertEqual(exp_py["weather_tod"], "snow")
+                self.assertTrue((py_pack_dir / "look_preset.json").is_file())
+                self.assertTrue((py_pack_dir / "grade.cube").is_file())
+                self.assertTrue((py_pack_dir / "grade.cdl").is_file())
+
+                imp_py = toybox.import_look_pack(py_pack_dir, toybox_exe=None, repo_root=REPO_ROOT)
+                self.assertTrue(imp_py["ok"])
+                self.assertEqual(imp_py["weather_tod"], "snow")
+                self.assertEqual(imp_py["look"]["weather_mood"], "snow")
+                self.assertGreater(float(imp_py["look"]["snow_density"]), 0.7)
+
+                # Malformed Look Packs rejected atomically.
+                bad_trav = troot / "bad_trav_pack"
+                bad_trav.mkdir()
+                trav_json = json.loads((py_pack_dir / "look_preset.json").read_text(encoding="utf-8"))
+                trav_json["lut_cube_path"] = "../outside.cube"
+                (bad_trav / "look_preset.json").write_text(json.dumps(trav_json), encoding="utf-8")
+                (bad_trav / "grade.cube").write_text((py_pack_dir / "grade.cube").read_text(encoding="utf-8"), encoding="utf-8")
+                (bad_trav / "grade.cdl").write_text((py_pack_dir / "grade.cdl").read_text(encoding="utf-8"), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    toybox.import_look_pack(bad_trav, toybox_exe=None)
+
+                bad_cdl_dir = troot / "bad_cdl_pack"
+                bad_cdl_dir.mkdir()
+                (bad_cdl_dir / "look_preset.json").write_text((py_pack_dir / "look_preset.json").read_text(encoding="utf-8"), encoding="utf-8")
+                (bad_cdl_dir / "grade.cube").write_text((py_pack_dir / "grade.cube").read_text(encoding="utf-8"), encoding="utf-8")
+                (bad_cdl_dir / "grade.cdl").write_text("<!DOCTYPE x><ColorDecisionList/>", encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    toybox.import_look_pack(bad_cdl_dir, toybox_exe=None)
+
+        exe = toybox.find_toybox_binary()
+        if exe is None:
+            return
+
+        moods_proc = subprocess.run(
+            [str(exe), "--print-weather-moods"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=20,
+            check=True,
+        )
+        moods_doc = json.loads(moods_proc.stdout.strip())
+        self.assertEqual(moods_doc.get("schema"), "captain.hd2d.toybox_weather_moods.v1")
+        self.assertEqual([m["mood"] for m in moods_doc["moods"]], list(toybox.WEATHER_TOD_PRESETS))
+
+        bad_mood_cli = subprocess.run(
+            [str(exe), "--weather-mood", "bad_weather"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=20,
+        )
+        self.assertNotEqual(bad_mood_cli.returncode, 0)
+
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_p18_cli_") as tmp:
+            troot = Path(tmp)
+            mood_hashes: list[int] = []
+            for tod in toybox.WEATHER_TOD_PRESETS:
+                bmp_p = troot / f"cli_{tod}.bmp"
+                proc = subprocess.run(
+                    [
+                        str(exe),
+                        "--weather-mood",
+                        tod,
+                        "--render-bmp",
+                        str(bmp_p),
+                        "--frame",
+                        "14",
+                        "--width",
+                        "192",
+                        "--height",
+                        "108",
+                    ],
+                    cwd=str(REPO_ROOT),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=20,
+                    check=True,
+                )
+                doc = json.loads(proc.stdout.strip().splitlines()[-1])
+                self.assertTrue(doc["ok"] and doc["lut_applied"])
+                self.assertEqual(doc["weather_tod"], tod)
+                self.assertEqual(bmp_p.read_bytes()[:2], b"BM")
+                mood_hashes.append(int(doc["frame_hash"]))
+            self.assertEqual(len(set(mood_hashes)), 5, f"Expected 5 distinct weather mood hashes: {mood_hashes}")
+
+            # Reject CLI export inside Git repo
+            bad_exp_cli = subprocess.run(
+                [
+                    str(exe),
+                    "--weather-mood",
+                    "snow",
+                    "--export-look-pack",
+                    str(illegal_pack),
+                    "--repo-root",
+                    str(REPO_ROOT),
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=20,
+            )
+            self.assertNotEqual(bad_exp_cli.returncode, 0)
+            self.assertFalse(illegal_pack.exists())
+
+            # Export & import Look Pack via C++ CLI + Python wrapper
+            cli_pack_dir = troot / "snow_pack_cli"
+            snow_look = toybox.build_mood_variant_look(toybox.make_default_look(), "snow")
+            exp_cli = toybox.export_look_pack_outside_repo(
+                cli_pack_dir, snow_look, toybox_exe=exe, repo_root=REPO_ROOT
+            )
+            self.assertTrue(exp_cli["ok"])
+            self.assertEqual(exp_cli["backend"], "native_cli")
+            self.assertEqual(exp_cli["weather_tod"], "snow")
+            self.assertTrue((cli_pack_dir / "look_preset.json").is_file())
+            self.assertTrue((cli_pack_dir / "grade.cube").is_file())
+            self.assertTrue((cli_pack_dir / "grade.cdl").is_file())
+
+            imp_cli = toybox.import_look_pack(cli_pack_dir, toybox_exe=exe, repo_root=REPO_ROOT)
+            self.assertTrue(imp_cli["ok"])
+            self.assertEqual(imp_cli["weather_tod"], "snow")
+            self.assertEqual(imp_cli["look"]["weather_mood"], "snow")
+
+    def test_pyside6_phase18_weather_mood_selector_and_look_pack_ui(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PySide6.QtWidgets import QApplication  # type: ignore[import-not-found]
+        except Exception:
+            self.skipTest("PySide6 not installed in active interpreter")
+
+        app = QApplication.instance() or QApplication([])
+        with mock.patch.dict(sys.modules, {"PIL": None, "PIL.Image": None}):
+            win = toybox.launch_toybox_ui()
+            try:
+                tod_items = [win.weather_tod_combo.itemText(i) for i in range(win.weather_tod_combo.count())]
+                self.assertEqual(tod_items, list(toybox.WEATHER_TOD_PRESETS))
+                self.assertEqual(win.export_look_pack_btn.text(), "Export Look Pack Outside Repo")
+                self.assertEqual(win.import_look_pack_btn.text(), "Import Look Pack")
+                self.assertIn("horizon_haze", win._spin_controls)
+                self.assertIn("snow_density", win._spin_controls)
+                self.assertEqual(win.snow_btn.text(), "Snow Flakes")
+
+                # Select snow mood via Weather/Time-of-Day combo
+                win.weather_tod_combo.setCurrentText("snow")
+                app.processEvents()
+                self.assertEqual(win.look_a["weather_mood"], "snow")
+                self.assertEqual(win.mood_combo.currentText(), "snow")
+                self.assertGreater(float(win.look_a["snow_density"]), 0.7)
+                self.assertGreater(float(win.look_a["horizon_haze"]), 0.5)
+                self.assertTrue(win.last_render_stats.get("ok"))
+                self.assertIsNotNone(win.last_scope_metrics)
+
+                # Trigger snow burst button
+                win.snow_btn.click()
+                app.processEvents()
+                if win.toybox_exe is not None:
+                    self.assertGreater(int(win.last_render_stats.get("active_particles", 0)), 0)
+
+                # Reject Look Pack export inside REPO_ROOT
+                illegal_ui_pack = REPO_ROOT / "build" / "illegal_ui_look_pack"
+                with self.assertRaisesRegex(ValueError, "inside Git repo"):
+                    win.export_look_pack(illegal_ui_pack)
+                self.assertFalse(illegal_ui_pack.exists())
+
+                with tempfile.TemporaryDirectory(prefix="captain_toybox_p18_ui_") as tmp:
+                    troot = Path(tmp)
+                    pack_dir = troot / "ui_snow_pack"
+                    exp_res = win.export_look_pack(pack_dir)
+                    self.assertTrue(exp_res["ok"])
+                    self.assertTrue((pack_dir / "look_preset.json").is_file())
+                    self.assertTrue((pack_dir / "grade.cube").is_file())
+                    self.assertTrue((pack_dir / "grade.cdl").is_file())
+
+                    # Switch to sunset, then test atomic rollback on malformed pack import
+                    win.weather_tod_combo.setCurrentText("sunset")
+                    app.processEvents()
+                    self.assertEqual(win.look_a["weather_mood"], "golden_sunset")
+                    sunset_haze = win._spin_controls["horizon_haze"].value()
+
+                    bad_pack = troot / "malformed_pack"
+                    bad_pack.mkdir()
+                    (bad_pack / "look_preset.json").write_text(
+                        (pack_dir / "look_preset.json").read_text(encoding="utf-8"), encoding="utf-8"
+                    )
+                    (bad_pack / "grade.cube").write_text("LUT_3D_SIZE 4\n0 0 0\n", encoding="utf-8")
+                    (bad_pack / "grade.cdl").write_text(
+                        (pack_dir / "grade.cdl").read_text(encoding="utf-8"), encoding="utf-8"
+                    )
+                    with self.assertRaises(ValueError):
+                        win.import_look_pack_dir(bad_pack)
+                    self.assertEqual(win.look_a["weather_mood"], "golden_sunset")
+                    self.assertEqual(win.weather_tod_combo.currentText(), "sunset")
+                    self.assertAlmostEqual(win._spin_controls["horizon_haze"].value(), sunset_haze, places=3)
+
+                    # Valid Look Pack import restores snow mood cleanly
+                    imp_res = win.import_look_pack_dir(pack_dir)
+                    app.processEvents()
+                    self.assertTrue(imp_res["ok"])
+                    self.assertEqual(win.look_a["weather_mood"], "snow")
+                    self.assertEqual(win.weather_tod_combo.currentText(), "snow")
+                    self.assertTrue(win.last_render_stats.get("ok"))
+            finally:
+                win.close()
+                app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

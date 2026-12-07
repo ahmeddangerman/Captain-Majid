@@ -25,7 +25,8 @@ enum class Hd2dToyboxWeatherMood : std::uint8_t {
     clear_day = 0u,
     golden_sunset = 1u,
     night_floodlight = 2u,
-    rain_derby = 3u
+    rain_derby = 3u,
+    snow = 4u
 };
 
 enum class Hd2dToyboxTextureTier : std::uint8_t {
@@ -46,7 +47,8 @@ enum class Hd2dToyboxCompareMode : std::uint8_t {
 enum class Hd2dToyboxBurstKind : std::uint8_t {
     turf_dust = 0u,
     kick_spark = 1u,
-    rain_splash = 2u
+    rain_splash = 2u,
+    snow_flake = 3u
 };
 
 enum class Hd2dToyboxBackend : std::uint8_t {
@@ -64,6 +66,7 @@ enum class Hd2dToyboxShowcaseScene : std::uint8_t {
 };
 
 std::string_view to_string(Hd2dToyboxWeatherMood mood) noexcept;
+std::string_view to_weather_tod_string(Hd2dToyboxWeatherMood mood) noexcept;
 std::string_view to_string(Hd2dToyboxTextureTier tier) noexcept;
 std::string_view to_string(Hd2dToyboxCompareMode mode) noexcept;
 std::string_view to_string(Hd2dToyboxBurstKind kind) noexcept;
@@ -78,7 +81,9 @@ bool parse_hd2d_toybox_backend(std::string_view name, Hd2dToyboxBackend& out) no
 bool parse_hd2d_toybox_showcase_scene(std::string_view name, Hd2dToyboxShowcaseScene& out) noexcept;
 
 inline constexpr std::string_view kHd2dToyboxScenesSchema = "captain.hd2d.toybox_scenes.v1";
+inline constexpr std::string_view kHd2dToyboxWeatherMoodsSchema = "captain.hd2d.toybox_weather_moods.v1";
 std::string serialize_hd2d_toybox_scenes_json();
+std::string serialize_hd2d_toybox_weather_moods_json();
 
 // External JSON look-development preset for the Phase 0 Toybox workbench.
 struct Hd2dToyboxLookSpec {
@@ -112,6 +117,7 @@ struct Hd2dToyboxLookSpec {
     float ambient_r = 0.96f;
     float ambient_g = 0.98f;
     float ambient_b = 1.00f;
+    float horizon_haze = 0.14f;
     float bloom_threshold = 0.72f;
     float bloom_intensity = 0.32f;
 
@@ -120,6 +126,7 @@ struct Hd2dToyboxLookSpec {
     float saturation = 1.08f;
     float warmth = 0.02f;
     std::string lut_cube_path{};
+    std::string lut_mood_preset{};
     float lut_intensity = 0.85f;
     std::string custom_glsl_path{};
 
@@ -129,13 +136,60 @@ struct Hd2dToyboxLookSpec {
     float turf_dust_rate = 0.55f;
     float kick_spark_intensity = 0.65f;
     float rain_density = 0.0f;
+    float snow_density = 0.0f;
     bool show_cutin_overlay = false;
     bool show_pixel_grid = false;
 };
 
 Hd2dToyboxLookSpec make_default_hd2d_toybox_look();
 Hd2dToyboxLookSpec make_preset_hd2d_toybox_look(Hd2dToyboxWeatherMood mood);
+Hd2dCubeLutSynthParams make_weather_mood_lut_synth_params(
+    Hd2dToyboxWeatherMood mood,
+    std::uint32_t size = 17u);
 void clamp_hd2d_toybox_look(Hd2dToyboxLookSpec& spec) noexcept;
+
+struct Hd2dToyboxAscCdl {
+    std::string id{"sandbox_look"};
+    std::array<float, 3> slope{{1.0f, 1.0f, 1.0f}};
+    std::array<float, 3> offset{{0.0f, 0.0f, 0.0f}};
+    std::array<float, 3> power{{1.0f, 1.0f, 1.0f}};
+    float saturation = 1.0f;
+};
+
+struct Hd2dToyboxLookPackResult {
+    std::string pack_dir{};
+    std::string look_preset_path{};
+    std::string cube_path{};
+    std::string cdl_path{};
+    Hd2dToyboxLookSpec look{};
+    Hd2dCubeLut3D lut{};
+    Hd2dToyboxAscCdl cdl{};
+};
+
+Hd2dToyboxAscCdl make_hd2d_toybox_asc_cdl(const Hd2dToyboxLookSpec& spec) noexcept;
+std::string serialize_hd2d_toybox_cdl_xml(const Hd2dToyboxLookSpec& spec);
+bool parse_hd2d_toybox_cdl_xml(
+    std::string_view xml_utf8,
+    Hd2dToyboxAscCdl& out_cdl,
+    std::string* error_out = nullptr);
+
+bool validate_hd2d_toybox_pack_dir_outside_repo(
+    const std::string& dir_utf8,
+    std::string* error_out = nullptr,
+    const std::string& repo_root_utf8 = {});
+
+bool export_hd2d_toybox_look_pack(
+    const std::string& dir_utf8,
+    const Hd2dToyboxLookSpec& spec,
+    const Hd2dCubeLut3D* lut,
+    Hd2dToyboxLookPackResult* result_out = nullptr,
+    std::string* error_out = nullptr,
+    const std::string& repo_root_utf8 = {});
+
+bool import_hd2d_toybox_look_pack(
+    const std::string& dir_utf8,
+    Hd2dToyboxLookPackResult& out_pack,
+    std::string* error_out = nullptr);
 
 // Strictly atomic JSON parser/serializer (on error, out_spec stays unchanged).
 bool parse_hd2d_toybox_look_json(
@@ -155,6 +209,7 @@ struct Hd2dToyboxRenderStats {
     bool custom_shader_active = false;
     Hd2dToyboxBackend active_backend = Hd2dToyboxBackend::cpu;
     Hd2dToyboxShowcaseScene showcase_scene = Hd2dToyboxShowcaseScene::dribble;
+    Hd2dToyboxWeatherMood weather_mood = Hd2dToyboxWeatherMood::clear_day;
     std::uint64_t frame_hash_fnv1a = 0u;
     std::uint32_t lut_size = 0u;
     bool lut_synthesized = false;
@@ -185,6 +240,27 @@ public:
     void set_look_b(const Hd2dToyboxLookSpec& spec);
     const Hd2dToyboxLookSpec& look_a() const noexcept { return look_a_; }
     const Hd2dToyboxLookSpec& look_b() const noexcept { return look_b_; }
+
+    bool set_weather_mood_preset(
+        Hd2dToyboxWeatherMood mood,
+        bool apply_lut = true,
+        std::string* error_out = nullptr);
+    bool set_weather_mood_by_name(
+        std::string_view name,
+        bool apply_lut = true,
+        std::string* error_out = nullptr);
+
+    bool export_look_pack(
+        std::size_t slot_index,
+        const std::string& dir_utf8,
+        std::string* error_out = nullptr,
+        const std::string& repo_root_utf8 = {},
+        Hd2dToyboxLookPackResult* result_out = nullptr) const;
+    bool import_look_pack(
+        std::size_t slot_index,
+        const std::string& dir_utf8,
+        std::string* error_out = nullptr,
+        Hd2dToyboxLookPackResult* result_out = nullptr);
 
     void set_compare_mode(Hd2dToyboxCompareMode mode) noexcept {
         compare_mode_ = mode;

@@ -287,6 +287,307 @@ void append_json_bool(std::string& out, const char* key, bool val, bool trailing
     }
 }
 
+bool iequals_ascii_sv(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (std::size_t i = 0u; i < a.size(); ++i) {
+        char ca = a[i];
+        char cb = b[i];
+        if (ca >= 'A' && ca <= 'Z') { ca = static_cast<char>(ca - 'A' + 'a'); }
+        if (cb >= 'A' && cb <= 'Z') { cb = static_cast<char>(cb - 'A' + 'a'); }
+        if (ca != cb) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool contains_ci_substr(std::string_view haystack, std::string_view needle) noexcept {
+    if (needle.empty() || haystack.size() < needle.size()) {
+        return false;
+    }
+    for (std::size_t i = 0u; i + needle.size() <= haystack.size(); ++i) {
+        if (iequals_ascii_sv(haystack.substr(i, needle.size()), needle)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool path_component_eq_local(const std::filesystem::path& a, const std::filesystem::path& b) noexcept {
+    const std::string sa = a.u8string();
+    const std::string sb = b.u8string();
+#ifdef _WIN32
+    return iequals_ascii_sv(sa, sb);
+#else
+    return sa == sb;
+#endif
+}
+
+std::vector<std::filesystem::path> normalized_path_parts(const std::filesystem::path& p) {
+    std::vector<std::filesystem::path> parts;
+    for (const auto& comp : p.lexically_normal()) {
+        const std::string s = comp.u8string();
+        if (s.empty() || s == ".") {
+            continue;
+        }
+        parts.push_back(comp);
+    }
+    return parts;
+}
+
+bool is_path_within_dir(const std::filesystem::path& child, const std::filesystem::path& parent) {
+    const auto p_parts = normalized_path_parts(parent);
+    const auto c_parts = normalized_path_parts(child);
+    if (p_parts.empty() || c_parts.size() < p_parts.size()) {
+        return false;
+    }
+    for (std::size_t i = 0u; i < p_parts.size(); ++i) {
+        if (!path_component_eq_local(c_parts[i], p_parts[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool has_git_ancestor_dir(const std::filesystem::path& start_dir) noexcept {
+    std::error_code ec;
+    std::filesystem::path cur = start_dir.lexically_normal();
+    while (!cur.empty()) {
+        if (std::filesystem::exists(cur / ".git", ec)) {
+            return true;
+        }
+        const std::filesystem::path parent = cur.parent_path();
+        if (parent.empty() || parent == cur) {
+            break;
+        }
+        cur = parent;
+    }
+    return false;
+}
+
+bool has_symlink_component_path(const std::filesystem::path& abs_path) noexcept {
+    std::error_code ec;
+    std::filesystem::path cur;
+    for (const auto& comp : abs_path.lexically_normal()) {
+        cur /= comp;
+        const std::filesystem::file_status st = std::filesystem::symlink_status(cur, ec);
+        if (ec) {
+            continue;
+        }
+        if (std::filesystem::is_symlink(st)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string_view trim_sv_local(std::string_view s) noexcept {
+    while (!s.empty() &&
+           (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n')) {
+        s.remove_prefix(1u);
+    }
+    while (!s.empty() &&
+           (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n')) {
+        s.remove_suffix(1u);
+    }
+    return s;
+}
+
+void append_xml_escaped(std::string& out, std::string_view sv) {
+    for (const char ch : sv) {
+        switch (ch) {
+        case '&': out += "&amp;"; break;
+        case '<': out += "&lt;"; break;
+        case '>': out += "&gt;"; break;
+        case '"': out += "&quot;"; break;
+        default: out.push_back(ch); break;
+        }
+    }
+}
+
+bool parse_cdl_triplet_sv(
+    std::string_view text,
+    std::array<float, 3>& out_vals,
+    bool has_min,
+    float min_val,
+    std::string_view field_name,
+    std::string* err) {
+    const std::string_view trimmed = trim_sv_local(text);
+    if (trimmed.empty()) {
+        if (err != nullptr) { *err = std::string("Missing ASC-CDL ") + std::string(field_name); }
+        return false;
+    }
+    std::array<float, 3> parsed{};
+    std::size_t count = 0u;
+    std::size_t i = 0u;
+    while (i < trimmed.size()) {
+        while (i < trimmed.size() &&
+               (trimmed[i] == ' ' || trimmed[i] == '\t' || trimmed[i] == '\r' || trimmed[i] == '\n')) {
+            ++i;
+        }
+        if (i >= trimmed.size()) {
+            break;
+        }
+        const std::size_t start = i;
+        while (i < trimmed.size() &&
+               trimmed[i] != ' ' && trimmed[i] != '\t' && trimmed[i] != '\r' && trimmed[i] != '\n') {
+            ++i;
+        }
+        const std::string_view tok = trimmed.substr(start, i - start);
+        if (count >= 3u || tok.size() > 64u) {
+            if (err != nullptr) { *err = std::string("Malformed ASC-CDL ") + std::string(field_name) + " triplet"; }
+            return false;
+        }
+        std::array<char, 65> buf{};
+        std::memcpy(buf.data(), tok.data(), tok.size());
+        buf[tok.size()] = '\0';
+        char* end = nullptr;
+        const float v = std::strtof(buf.data(), &end);
+        if (end != buf.data() + tok.size() || !std::isfinite(v) || (has_min && v < min_val)) {
+            if (err != nullptr) { *err = std::string("Invalid ASC-CDL ") + std::string(field_name) + " value"; }
+            return false;
+        }
+        parsed[count++] = v;
+    }
+    if (count != 3u) {
+        if (err != nullptr) { *err = std::string("ASC-CDL ") + std::string(field_name) + " must contain 3 floats"; }
+        return false;
+    }
+    out_vals = parsed;
+    return true;
+}
+
+bool parse_cdl_scalar_sv(std::string_view text, float& out_val, std::string* err) {
+    const std::string_view trimmed = trim_sv_local(text);
+    if (trimmed.empty() || trimmed.size() > 64u) {
+        if (err != nullptr) { *err = "Missing or invalid ASC-CDL Saturation"; }
+        return false;
+    }
+    std::array<char, 65> buf{};
+    std::memcpy(buf.data(), trimmed.data(), trimmed.size());
+    buf[trimmed.size()] = '\0';
+    char* end = nullptr;
+    const float v = std::strtof(buf.data(), &end);
+    if (end != buf.data() + trimmed.size() || !std::isfinite(v) || v < 0.0f) {
+        if (err != nullptr) { *err = "Invalid ASC-CDL Saturation value"; }
+        return false;
+    }
+    out_val = v;
+    return true;
+}
+
+bool extract_xml_element_inner(
+    std::string_view xml,
+    std::string_view tag_name,
+    std::string_view& out_inner,
+    std::string_view* out_attrs = nullptr) noexcept {
+    std::size_t pos = 0u;
+    while (pos < xml.size()) {
+        const std::size_t open = xml.find('<', pos);
+        if (open == std::string_view::npos) {
+            return false;
+        }
+        if (open + 1u + tag_name.size() <= xml.size() &&
+            xml.substr(open + 1u, tag_name.size()) == tag_name) {
+            const char after = (open + 1u + tag_name.size() < xml.size())
+                ? xml[open + 1u + tag_name.size()]
+                : '\0';
+            if (after == '>' || after == ' ' || after == '\t' || after == '\r' || after == '\n') {
+                const std::size_t tag_end = xml.find('>', open + 1u + tag_name.size());
+                if (tag_end == std::string_view::npos) {
+                    return false;
+                }
+                if (tag_end > open && xml[tag_end - 1u] == '/') {
+                    return false;
+                }
+                if (out_attrs != nullptr) {
+                    *out_attrs = xml.substr(open + 1u + tag_name.size(), tag_end - (open + 1u + tag_name.size()));
+                }
+                std::string close_pat = "</";
+                close_pat.append(tag_name);
+                close_pat.push_back('>');
+                const std::size_t close_pos = xml.find(close_pat, tag_end + 1u);
+                if (close_pos == std::string_view::npos) {
+                    return false;
+                }
+                out_inner = xml.substr(tag_end + 1u, close_pos - (tag_end + 1u));
+                return true;
+            }
+        }
+        pos = open + 1u;
+    }
+    return false;
+}
+
+bool write_bytes_atomic_file(
+    const std::filesystem::path& target,
+    std::string_view content,
+    std::string* error_out) {
+    std::error_code ec;
+    std::filesystem::path tmp = target;
+    tmp += ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            if (error_out != nullptr) { *error_out = "Unable to open temp file for writing: " + tmp.u8string(); }
+            return false;
+        }
+        if (!content.empty()) {
+            out.write(content.data(), static_cast<std::streamsize>(content.size()));
+        }
+        out.flush();
+        if (!out.good()) {
+            out.close();
+            std::filesystem::remove(tmp, ec);
+            if (error_out != nullptr) { *error_out = "Failed writing temp file bytes: " + tmp.u8string(); }
+            return false;
+        }
+    }
+    std::filesystem::rename(tmp, target, ec);
+    if (ec) {
+        std::error_code rm_ec;
+        std::filesystem::remove(target, rm_ec);
+        std::filesystem::rename(tmp, target, ec);
+        if (ec) {
+            std::filesystem::remove(tmp, rm_ec);
+            if (error_out != nullptr) { *error_out = "Failed committing atomic file: " + target.u8string(); }
+            return false;
+        }
+    }
+    return true;
+}
+
+bool read_utf8_file_bounded(
+    const std::filesystem::path& p,
+    std::size_t max_bytes,
+    std::string& out_text,
+    std::string* error_out) {
+    std::error_code ec;
+    const std::filesystem::file_status st = std::filesystem::symlink_status(p, ec);
+    if (ec || std::filesystem::is_symlink(st) || !std::filesystem::is_regular_file(p, ec)) {
+        if (error_out != nullptr) { *error_out = "Missing or non-regular file: " + p.u8string(); }
+        return false;
+    }
+    const auto sz = std::filesystem::file_size(p, ec);
+    if (ec || sz == 0u || sz > max_bytes) {
+        if (error_out != nullptr) { *error_out = "Invalid file size: " + p.u8string(); }
+        return false;
+    }
+    std::ifstream in(p, std::ios::binary);
+    if (!in) {
+        if (error_out != nullptr) { *error_out = "Unable to open file: " + p.u8string(); }
+        return false;
+    }
+    out_text.assign(static_cast<std::size_t>(sz), '\0');
+    if (!in.read(out_text.data(), static_cast<std::streamsize>(sz))) {
+        if (error_out != nullptr) { *error_out = "Failed reading file: " + p.u8string(); }
+        return false;
+    }
+    return true;
+}
+
 void set_err(std::string* err, std::string_view msg) {
     if (err != nullptr) {
         *err = std::string(msg);
@@ -785,7 +1086,19 @@ std::string_view to_string(Hd2dToyboxWeatherMood mood) noexcept {
     case Hd2dToyboxWeatherMood::golden_sunset: return "golden_sunset";
     case Hd2dToyboxWeatherMood::night_floodlight: return "night_floodlight";
     case Hd2dToyboxWeatherMood::rain_derby: return "rain_derby";
+    case Hd2dToyboxWeatherMood::snow: return "snow";
     default: return "clear_day";
+    }
+}
+
+std::string_view to_weather_tod_string(Hd2dToyboxWeatherMood mood) noexcept {
+    switch (mood) {
+    case Hd2dToyboxWeatherMood::clear_day: return "afternoon";
+    case Hd2dToyboxWeatherMood::golden_sunset: return "sunset";
+    case Hd2dToyboxWeatherMood::night_floodlight: return "night";
+    case Hd2dToyboxWeatherMood::rain_derby: return "rain";
+    case Hd2dToyboxWeatherMood::snow: return "snow";
+    default: return "afternoon";
     }
 }
 
@@ -815,6 +1128,7 @@ std::string_view to_string(Hd2dToyboxBurstKind kind) noexcept {
     case Hd2dToyboxBurstKind::turf_dust: return "turf_dust";
     case Hd2dToyboxBurstKind::kick_spark: return "kick_spark";
     case Hd2dToyboxBurstKind::rain_splash: return "rain_splash";
+    case Hd2dToyboxBurstKind::snow_flake: return "snow_flake";
     default: return "turf_dust";
     }
 }
@@ -840,10 +1154,11 @@ std::string_view to_string(Hd2dToyboxShowcaseScene scene) noexcept {
 }
 
 bool parse_hd2d_toybox_weather_mood(std::string_view name, Hd2dToyboxWeatherMood& out) noexcept {
-    if (name == "clear_day") { out = Hd2dToyboxWeatherMood::clear_day; return true; }
-    if (name == "golden_sunset") { out = Hd2dToyboxWeatherMood::golden_sunset; return true; }
-    if (name == "night_floodlight") { out = Hd2dToyboxWeatherMood::night_floodlight; return true; }
-    if (name == "rain_derby") { out = Hd2dToyboxWeatherMood::rain_derby; return true; }
+    if (name == "clear_day" || name == "afternoon") { out = Hd2dToyboxWeatherMood::clear_day; return true; }
+    if (name == "golden_sunset" || name == "sunset") { out = Hd2dToyboxWeatherMood::golden_sunset; return true; }
+    if (name == "night_floodlight" || name == "night") { out = Hd2dToyboxWeatherMood::night_floodlight; return true; }
+    if (name == "rain_derby" || name == "rain") { out = Hd2dToyboxWeatherMood::rain_derby; return true; }
+    if (name == "snow" || name == "snow_match" || name == "snow_derby") { out = Hd2dToyboxWeatherMood::snow; return true; }
     return false;
 }
 
@@ -868,6 +1183,7 @@ bool parse_hd2d_toybox_burst_kind(std::string_view name, Hd2dToyboxBurstKind& ou
     if (name == "turf_dust" || name == "dust") { out = Hd2dToyboxBurstKind::turf_dust; return true; }
     if (name == "kick_spark" || name == "spark") { out = Hd2dToyboxBurstKind::kick_spark; return true; }
     if (name == "rain_splash" || name == "rain") { out = Hd2dToyboxBurstKind::rain_splash; return true; }
+    if (name == "snow_flake" || name == "snow") { out = Hd2dToyboxBurstKind::snow_flake; return true; }
     return false;
 }
 
@@ -925,6 +1241,84 @@ std::string serialize_hd2d_toybox_scenes_json() {
     return out;
 }
 
+std::string serialize_hd2d_toybox_weather_moods_json() {
+    struct MoodMeta {
+        Hd2dToyboxWeatherMood mood;
+        const char* label;
+    };
+    static constexpr std::array<MoodMeta, 5> kMoods = {{
+        {Hd2dToyboxWeatherMood::clear_day, "Afternoon Stadium"},
+        {Hd2dToyboxWeatherMood::golden_sunset, "Golden Sunset"},
+        {Hd2dToyboxWeatherMood::night_floodlight, "Championship Night"},
+        {Hd2dToyboxWeatherMood::rain_derby, "Rain Derby"},
+        {Hd2dToyboxWeatherMood::snow, "Winter Snow"}
+    }};
+    std::string out;
+    out.reserve(1280u);
+    out += "{\"schema\":\"";
+    out += kHd2dToyboxWeatherMoodsSchema;
+    out += "\",\"moods\":[";
+    for (std::size_t i = 0u; i < kMoods.size(); ++i) {
+        if (i > 0u) {
+            out.push_back(',');
+        }
+        const Hd2dToyboxLookSpec spec = make_preset_hd2d_toybox_look(kMoods[i].mood);
+        char buf[384]{};
+        std::snprintf(
+            buf,
+            sizeof(buf),
+            "{\"mood\":\"%s\",\"internal_mood\":\"%s\",\"label\":\"%s\",\"lut_mood_preset\":\"%s\","
+            "\"sun_azimuth_deg\":%.2f,\"sun_elevation_deg\":%.2f,\"horizon_haze\":%.2f,"
+            "\"shadow_softness\":%.2f,\"shadow_opacity\":%.2f,\"rain_density\":%.2f,\"snow_density\":%.2f}",
+            std::string(to_weather_tod_string(kMoods[i].mood)).c_str(),
+            std::string(to_string(kMoods[i].mood)).c_str(),
+            kMoods[i].label,
+            spec.lut_mood_preset.c_str(),
+            static_cast<double>(spec.sun_azimuth_deg),
+            static_cast<double>(spec.sun_elevation_deg),
+            static_cast<double>(spec.horizon_haze),
+            static_cast<double>(spec.shadow_softness),
+            static_cast<double>(spec.shadow_opacity),
+            static_cast<double>(spec.rain_density),
+            static_cast<double>(spec.snow_density));
+        out += buf;
+    }
+    out += "]}";
+    return out;
+}
+
+Hd2dCubeLutSynthParams make_weather_mood_lut_synth_params(
+    Hd2dToyboxWeatherMood mood,
+    std::uint32_t size) {
+    const std::uint32_t clamped_sz = std::clamp(size, kHd2dCubeLutMinSize, kHd2dCubeLutMaxSize);
+    switch (mood) {
+    case Hd2dToyboxWeatherMood::clear_day:
+        return make_preset_cube_lut_synth_params(Hd2dCubeLutMoodPreset::classic_neutral, clamped_sz);
+    case Hd2dToyboxWeatherMood::golden_sunset:
+        return make_preset_cube_lut_synth_params(Hd2dCubeLutMoodPreset::stadium_golden_hour, clamped_sz);
+    case Hd2dToyboxWeatherMood::night_floodlight:
+        return make_preset_cube_lut_synth_params(Hd2dCubeLutMoodPreset::championship_night, clamped_sz);
+    case Hd2dToyboxWeatherMood::rain_derby:
+        return make_preset_cube_lut_synth_params(Hd2dCubeLutMoodPreset::cool_drizzle, clamped_sz);
+    case Hd2dToyboxWeatherMood::snow: {
+        Hd2dCubeLutSynthParams p = make_preset_cube_lut_synth_params(
+            Hd2dCubeLutMoodPreset::cool_drizzle, clamped_sz);
+        p.title = "winter_snow";
+        p.lift = Hd2dCubeLutRgb{-0.008f, 0.004f, 0.022f};
+        p.gamma = Hd2dCubeLutRgb{0.98f, 1.01f, 1.06f};
+        p.gain = Hd2dCubeLutRgb{0.98f, 1.02f, 1.08f};
+        p.contrast = 1.03f;
+        p.saturation = 0.86f;
+        p.warmth = -0.24f;
+        p.highlight_rolloff = 0.35f;
+        clamp_hd2d_cube_lut_synth_params(p);
+        return p;
+    }
+    default:
+        return make_preset_cube_lut_synth_params(Hd2dCubeLutMoodPreset::classic_neutral, clamped_sz);
+    }
+}
+
 Hd2dToyboxLookSpec make_default_hd2d_toybox_look() {
     Hd2dToyboxLookSpec s{};
     clamp_hd2d_toybox_look(s);
@@ -939,14 +1333,18 @@ Hd2dToyboxLookSpec make_preset_hd2d_toybox_look(Hd2dToyboxWeatherMood mood) {
         s.look_name = "mood_clear_day";
         s.sun_azimuth_deg = 38.0f;
         s.sun_elevation_deg = 48.0f;
+        s.shadow_softness = 0.35f;
         s.shadow_opacity = 0.56f;
         s.floodlight_intensity = 0.25f;
         s.rim_light_strength = 0.38f;
         s.ambient_r = 0.98f;
         s.ambient_g = 1.00f;
         s.ambient_b = 1.02f;
+        s.horizon_haze = 0.14f;
         s.warmth = 0.03f;
         s.rain_density = 0.0f;
+        s.snow_density = 0.0f;
+        s.lut_mood_preset = "classic_neutral";
         break;
     case Hd2dToyboxWeatherMood::golden_sunset:
         s.look_name = "mood_golden_sunset";
@@ -959,10 +1357,13 @@ Hd2dToyboxLookSpec make_preset_hd2d_toybox_look(Hd2dToyboxWeatherMood mood) {
         s.ambient_r = 1.08f;
         s.ambient_g = 0.88f;
         s.ambient_b = 0.72f;
+        s.horizon_haze = 0.38f;
         s.bloom_intensity = 0.54f;
         s.saturation = 1.14f;
         s.warmth = 0.34f;
         s.rain_density = 0.0f;
+        s.snow_density = 0.0f;
+        s.lut_mood_preset = "stadium_golden_hour";
         break;
     case Hd2dToyboxWeatherMood::night_floodlight:
         s.look_name = "mood_night_floodlight";
@@ -975,11 +1376,14 @@ Hd2dToyboxLookSpec make_preset_hd2d_toybox_look(Hd2dToyboxWeatherMood mood) {
         s.ambient_r = 0.62f;
         s.ambient_g = 0.74f;
         s.ambient_b = 0.96f;
+        s.horizon_haze = 0.26f;
         s.bloom_threshold = 0.62f;
         s.bloom_intensity = 0.76f;
         s.contrast = 1.14f;
         s.warmth = -0.18f;
         s.rain_density = 0.0f;
+        s.snow_density = 0.0f;
+        s.lut_mood_preset = "championship_night";
         break;
     case Hd2dToyboxWeatherMood::rain_derby:
         s.look_name = "mood_rain_derby";
@@ -992,10 +1396,34 @@ Hd2dToyboxLookSpec make_preset_hd2d_toybox_look(Hd2dToyboxWeatherMood mood) {
         s.ambient_r = 0.64f;
         s.ambient_g = 0.76f;
         s.ambient_b = 0.88f;
+        s.horizon_haze = 0.58f;
         s.bloom_intensity = 0.62f;
         s.saturation = 0.90f;
         s.warmth = -0.12f;
         s.rain_density = 0.78f;
+        s.snow_density = 0.0f;
+        s.lut_mood_preset = "cool_drizzle";
+        break;
+    case Hd2dToyboxWeatherMood::snow:
+        s.look_name = "mood_snow";
+        s.sun_azimuth_deg = -18.0f;
+        s.sun_elevation_deg = 36.0f;
+        s.shadow_softness = 0.82f;
+        s.shadow_opacity = 0.36f;
+        s.floodlight_intensity = 0.85f;
+        s.rim_light_strength = 0.72f;
+        s.ambient_r = 0.86f;
+        s.ambient_g = 0.94f;
+        s.ambient_b = 1.08f;
+        s.horizon_haze = 0.66f;
+        s.bloom_threshold = 0.66f;
+        s.bloom_intensity = 0.56f;
+        s.contrast = 1.03f;
+        s.saturation = 0.86f;
+        s.warmth = -0.24f;
+        s.rain_density = 0.0f;
+        s.snow_density = 0.82f;
+        s.lut_mood_preset = "cool_drizzle";
         break;
     }
     clamp_hd2d_toybox_look(s);
@@ -1026,6 +1454,7 @@ void clamp_hd2d_toybox_look(Hd2dToyboxLookSpec& s) noexcept {
     s.ambient_r = clampf(s.ambient_r, 0.1f, 1.8f);
     s.ambient_g = clampf(s.ambient_g, 0.1f, 1.8f);
     s.ambient_b = clampf(s.ambient_b, 0.1f, 1.8f);
+    s.horizon_haze = clampf(s.horizon_haze, 0.0f, 1.0f);
     s.bloom_threshold = clampf(s.bloom_threshold, 0.1f, 1.0f);
     s.bloom_intensity = clampf(s.bloom_intensity, 0.0f, 2.0f);
 
@@ -1037,6 +1466,7 @@ void clamp_hd2d_toybox_look(Hd2dToyboxLookSpec& s) noexcept {
     s.turf_dust_rate = clampf(s.turf_dust_rate, 0.0f, 1.0f);
     s.kick_spark_intensity = clampf(s.kick_spark_intensity, 0.0f, 1.0f);
     s.rain_density = clampf(s.rain_density, 0.0f, 1.0f);
+    s.snow_density = clampf(s.snow_density, 0.0f, 1.0f);
 }
 
 bool parse_hd2d_toybox_look_json(
@@ -1093,6 +1523,11 @@ bool parse_hd2d_toybox_look_json(
         } else if (key == "lut_cube_path") {
             if (!parse_json_string(c, candidate.lut_cube_path)) {
                 set_err(error_out, "Invalid lut_cube_path");
+                return false;
+            }
+        } else if (key == "lut_mood_preset") {
+            if (!parse_json_string(c, candidate.lut_mood_preset)) {
+                set_err(error_out, "Invalid lut_mood_preset");
                 return false;
             }
         } else if (key == "custom_glsl_path") {
@@ -1159,6 +1594,8 @@ bool parse_hd2d_toybox_look_json(
             if (!parse_json_float(c, candidate.ambient_g)) { set_err(error_out, "Invalid float"); return false; }
         } else if (key == "ambient_b") {
             if (!parse_json_float(c, candidate.ambient_b)) { set_err(error_out, "Invalid float"); return false; }
+        } else if (key == "horizon_haze") {
+            if (!parse_json_float(c, candidate.horizon_haze)) { set_err(error_out, "Invalid float"); return false; }
         } else if (key == "bloom_threshold") {
             if (!parse_json_float(c, candidate.bloom_threshold)) { set_err(error_out, "Invalid float"); return false; }
         } else if (key == "bloom_intensity") {
@@ -1177,6 +1614,8 @@ bool parse_hd2d_toybox_look_json(
             if (!parse_json_float(c, candidate.kick_spark_intensity)) { set_err(error_out, "Invalid float"); return false; }
         } else if (key == "rain_density") {
             if (!parse_json_float(c, candidate.rain_density)) { set_err(error_out, "Invalid float"); return false; }
+        } else if (key == "snow_density") {
+            if (!parse_json_float(c, candidate.snow_density)) { set_err(error_out, "Invalid float"); return false; }
         } else {
             set_err(error_out, "Unknown field key in Toybox look JSON");
             return false;
@@ -1229,6 +1668,7 @@ std::string serialize_hd2d_toybox_look_json(const Hd2dToyboxLookSpec& raw) {
     append_json_float(out, "ambient_r", s.ambient_r, true);
     append_json_float(out, "ambient_g", s.ambient_g, true);
     append_json_float(out, "ambient_b", s.ambient_b, true);
+    append_json_float(out, "horizon_haze", s.horizon_haze, true);
     append_json_float(out, "bloom_threshold", s.bloom_threshold, true);
     append_json_float(out, "bloom_intensity", s.bloom_intensity, true);
     append_json_float(out, "contrast", s.contrast, true);
@@ -1236,6 +1676,9 @@ std::string serialize_hd2d_toybox_look_json(const Hd2dToyboxLookSpec& raw) {
     append_json_float(out, "warmth", s.warmth, true);
     out += "\"lut_cube_path\":";
     append_json_escaped(out, s.lut_cube_path);
+    out.push_back(',');
+    out += "\"lut_mood_preset\":";
+    append_json_escaped(out, s.lut_mood_preset);
     out.push_back(',');
     append_json_float(out, "lut_intensity", s.lut_intensity, true);
     out += "\"custom_glsl_path\":";
@@ -1250,10 +1693,453 @@ std::string serialize_hd2d_toybox_look_json(const Hd2dToyboxLookSpec& raw) {
     append_json_float(out, "turf_dust_rate", s.turf_dust_rate, true);
     append_json_float(out, "kick_spark_intensity", s.kick_spark_intensity, true);
     append_json_float(out, "rain_density", s.rain_density, true);
+    append_json_float(out, "snow_density", s.snow_density, true);
     append_json_bool(out, "show_cutin_overlay", s.show_cutin_overlay, true);
     append_json_bool(out, "show_pixel_grid", s.show_pixel_grid, false);
     out.push_back('}');
     return out;
+}
+
+Hd2dToyboxAscCdl make_hd2d_toybox_asc_cdl(const Hd2dToyboxLookSpec& raw_spec) noexcept {
+    Hd2dToyboxLookSpec s = raw_spec;
+    clamp_hd2d_toybox_look(s);
+    Hd2dToyboxAscCdl cdl{};
+    if (!s.look_name.empty()) {
+        cdl.id = s.look_name.substr(0u, 64u);
+    } else {
+        cdl.id = "sandbox_look";
+    }
+    cdl.slope = {{
+        s.contrast * s.ambient_r,
+        s.contrast * s.ambient_g,
+        s.contrast * s.ambient_b
+    }};
+    const float base_off = 0.5f * (1.0f - s.contrast);
+    cdl.offset = {{
+        base_off + s.warmth * 0.08f,
+        base_off + s.warmth * 0.02f,
+        base_off - s.warmth * 0.08f
+    }};
+    cdl.power = {{1.0f, 1.0f, 1.0f}};
+    cdl.saturation = s.saturation;
+    return cdl;
+}
+
+std::string serialize_hd2d_toybox_cdl_xml(const Hd2dToyboxLookSpec& spec) {
+    const Hd2dToyboxAscCdl cdl = make_hd2d_toybox_asc_cdl(spec);
+    std::string out;
+    out.reserve(512u);
+    out += "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+    out += "<ColorDecisionList xmlns=\"urn:ASC:CDL:v1.01\">\n";
+    out += "    <ColorDecision>\n";
+    out += "        <ColorCorrection id=\"";
+    append_xml_escaped(out, cdl.id);
+    out += "\">\n";
+    out += "            <Description>Captain Tsubasa II HD-2D Toybox (";
+    append_xml_escaped(out, cdl.id);
+    out += ")</Description>\n";
+    char buf[512]{};
+    const int n = std::snprintf(
+        buf,
+        sizeof(buf),
+        "            <SOPNode>\n"
+        "                <Slope>%.6f %.6f %.6f</Slope>\n"
+        "                <Offset>%.6f %.6f %.6f</Offset>\n"
+        "                <Power>%.6f %.6f %.6f</Power>\n"
+        "            </SOPNode>\n"
+        "            <SatNode>\n"
+        "                <Saturation>%.6f</Saturation>\n"
+        "            </SatNode>\n",
+        static_cast<double>(cdl.slope[0]),
+        static_cast<double>(cdl.slope[1]),
+        static_cast<double>(cdl.slope[2]),
+        static_cast<double>(cdl.offset[0]),
+        static_cast<double>(cdl.offset[1]),
+        static_cast<double>(cdl.offset[2]),
+        static_cast<double>(cdl.power[0]),
+        static_cast<double>(cdl.power[1]),
+        static_cast<double>(cdl.power[2]),
+        static_cast<double>(cdl.saturation));
+    if (n > 0 && static_cast<std::size_t>(n) < sizeof(buf)) {
+        out.append(buf, static_cast<std::size_t>(n));
+    }
+    out += "        </ColorCorrection>\n";
+    out += "    </ColorDecision>\n";
+    out += "</ColorDecisionList>\n";
+    return out;
+}
+
+bool parse_hd2d_toybox_cdl_xml(
+    std::string_view xml_utf8,
+    Hd2dToyboxAscCdl& out_cdl,
+    std::string* error_out) {
+    const std::string_view trimmed = trim_sv_local(xml_utf8);
+    if (trimmed.empty() || trimmed.size() > 262144u) {
+        set_err(error_out, "Empty or oversized ASC-CDL XML");
+        return false;
+    }
+    if (trimmed.find('\0') != std::string_view::npos) {
+        set_err(error_out, "Null byte is forbidden in ASC-CDL XML");
+        return false;
+    }
+    if (contains_ci_substr(trimmed, "<!DOCTYPE") || contains_ci_substr(trimmed, "<!ENTITY")) {
+        set_err(error_out, "DOCTYPE/ENTITY declarations are forbidden in ASC-CDL XML");
+        return false;
+    }
+
+    // Basic tag bracket sanity check to catch truncated XML.
+    int angle_depth = 0;
+    for (const char ch : trimmed) {
+        if (ch == '<') {
+            if (angle_depth != 0) {
+                set_err(error_out, "Malformed XML tag nesting in ASC-CDL");
+                return false;
+            }
+            ++angle_depth;
+        } else if (ch == '>') {
+            if (angle_depth != 1) {
+                set_err(error_out, "Malformed XML closing bracket in ASC-CDL");
+                return false;
+            }
+            --angle_depth;
+        }
+    }
+    if (angle_depth != 0) {
+        set_err(error_out, "Truncated XML tag in ASC-CDL");
+        return false;
+    }
+
+    std::string_view cdl_body = trimmed;
+    std::string_view list_inner{};
+    if (extract_xml_element_inner(trimmed, "ColorDecisionList", list_inner)) {
+        cdl_body = list_inner;
+    } else if (trimmed.find("<ColorCorrection") == std::string_view::npos) {
+        set_err(error_out, "Unsupported or malformed ASC-CDL root element");
+        return false;
+    }
+
+    std::string_view corr_inner{};
+    std::string_view corr_attrs{};
+    if (!extract_xml_element_inner(cdl_body, "ColorCorrection", corr_inner, &corr_attrs)) {
+        set_err(error_out, "Missing ColorCorrection element in ASC-CDL XML");
+        return false;
+    }
+
+    Hd2dToyboxAscCdl cand{};
+    cand.id = "imported_cdl";
+    const std::size_t id_pos = corr_attrs.find("id=");
+    if (id_pos != std::string_view::npos && id_pos + 4u < corr_attrs.size()) {
+        const char quote = corr_attrs[id_pos + 3u];
+        if (quote == '"' || quote == '\'') {
+            const std::size_t end_q = corr_attrs.find(quote, id_pos + 4u);
+            if (end_q != std::string_view::npos && end_q > id_pos + 4u) {
+                cand.id = std::string(corr_attrs.substr(id_pos + 4u, end_q - (id_pos + 4u))).substr(0u, 64u);
+            }
+        }
+    }
+
+    std::string_view sop_inner{};
+    std::string_view sat_inner{};
+    const bool has_sop = extract_xml_element_inner(corr_inner, "SOPNode", sop_inner);
+    const bool has_sat = extract_xml_element_inner(corr_inner, "SatNode", sat_inner);
+    if (!has_sop && !has_sat) {
+        set_err(error_out, "ASC-CDL ColorCorrection must contain SOPNode or SatNode");
+        return false;
+    }
+
+    if (has_sop) {
+        std::string_view val_inner{};
+        if (extract_xml_element_inner(sop_inner, "Slope", val_inner)) {
+            if (!parse_cdl_triplet_sv(val_inner, cand.slope, true, 0.0f, "Slope", error_out)) {
+                return false;
+            }
+        }
+        if (extract_xml_element_inner(sop_inner, "Offset", val_inner)) {
+            if (!parse_cdl_triplet_sv(val_inner, cand.offset, false, 0.0f, "Offset", error_out)) {
+                return false;
+            }
+        }
+        if (extract_xml_element_inner(sop_inner, "Power", val_inner)) {
+            if (!parse_cdl_triplet_sv(val_inner, cand.power, true, 1e-4f, "Power", error_out)) {
+                return false;
+            }
+        }
+    }
+    if (has_sat) {
+        std::string_view sat_val{};
+        if (extract_xml_element_inner(sat_inner, "Saturation", sat_val)) {
+            if (!parse_cdl_scalar_sv(sat_val, cand.saturation, error_out)) {
+                return false;
+            }
+        }
+    }
+
+    out_cdl = std::move(cand);
+    if (error_out != nullptr) {
+        error_out->clear();
+    }
+    return true;
+}
+
+bool validate_hd2d_toybox_pack_dir_outside_repo(
+    const std::string& dir_utf8,
+    std::string* error_out,
+    const std::string& repo_root_utf8) {
+    if (dir_utf8.empty() || dir_utf8.find('\0') != std::string::npos) {
+        set_err(error_out, "Empty or invalid Look Pack directory path");
+        return false;
+    }
+    const std::filesystem::path raw_dir = std::filesystem::u8path(dir_utf8);
+    std::error_code ec;
+    const std::filesystem::path abs_dir = std::filesystem::absolute(raw_dir, ec);
+    if (ec || abs_dir.empty()) {
+        set_err(error_out, "Unable to resolve Look Pack directory path");
+        return false;
+    }
+    if (has_symlink_component_path(abs_dir)) {
+        set_err(error_out, "Refusing Look Pack path traversing symlink/reparse point");
+        return false;
+    }
+    const std::filesystem::path abs_norm = abs_dir.lexically_normal();
+    const std::filesystem::path canon = std::filesystem::weakly_canonical(abs_norm, ec);
+    const std::filesystem::path norm_target = ec ? abs_norm : canon.lexically_normal();
+
+    if (std::filesystem::is_regular_file(norm_target, ec)) {
+        set_err(error_out, "Look Pack target path is an existing regular file");
+        return false;
+    }
+    if (has_git_ancestor_dir(abs_norm) || has_git_ancestor_dir(norm_target)) {
+        set_err(error_out, "Refusing to write Look Pack inside Git repository");
+        return false;
+    }
+    if (!repo_root_utf8.empty()) {
+        const std::filesystem::path repo_abs =
+            std::filesystem::absolute(std::filesystem::u8path(repo_root_utf8), ec).lexically_normal();
+        if (!ec && !repo_abs.empty()) {
+            const std::filesystem::path repo_canon_raw = std::filesystem::weakly_canonical(repo_abs, ec);
+            const std::filesystem::path repo_canon = ec ? repo_abs : repo_canon_raw.lexically_normal();
+            if (is_path_within_dir(abs_norm, repo_abs) ||
+                is_path_within_dir(norm_target, repo_abs) ||
+                is_path_within_dir(abs_norm, repo_canon) ||
+                is_path_within_dir(norm_target, repo_canon)) {
+                set_err(error_out, "Refusing to write Look Pack inside Git repository root");
+                return false;
+            }
+        }
+    }
+    if (error_out != nullptr) {
+        error_out->clear();
+    }
+    return true;
+}
+
+bool export_hd2d_toybox_look_pack(
+    const std::string& dir_utf8,
+    const Hd2dToyboxLookSpec& spec,
+    const Hd2dCubeLut3D* lut,
+    Hd2dToyboxLookPackResult* result_out,
+    std::string* error_out,
+    const std::string& repo_root_utf8) {
+    if (!validate_hd2d_toybox_pack_dir_outside_repo(dir_utf8, error_out, repo_root_utf8)) {
+        return false;
+    }
+
+    std::error_code ec;
+    const std::filesystem::path target_dir =
+        std::filesystem::absolute(std::filesystem::u8path(dir_utf8), ec).lexically_normal();
+    if (ec) {
+        set_err(error_out, "Failed normalizing Look Pack output directory");
+        return false;
+    }
+
+    const std::filesystem::path json_path = target_dir / "look_preset.json";
+    const std::filesystem::path cube_path = target_dir / "grade.cube";
+    const std::filesystem::path cdl_path = target_dir / "grade.cdl";
+
+    if (!validate_hd2d_cube_lut_export_path(cube_path.u8string(), error_out, repo_root_utf8)) {
+        return false;
+    }
+
+    Hd2dCubeLut3D eff_lut{};
+    if (lut != nullptr && lut->is_valid()) {
+        eff_lut = *lut;
+    } else {
+        Hd2dCubeLutMoodPreset mood_lut_p = Hd2dCubeLutMoodPreset::classic_neutral;
+        Hd2dCubeLutSynthParams synth_p = (!spec.lut_mood_preset.empty() &&
+                                          parse_hd2d_cube_lut_mood_preset(spec.lut_mood_preset, mood_lut_p))
+            ? make_preset_cube_lut_synth_params(mood_lut_p, 17u)
+            : make_weather_mood_lut_synth_params(spec.weather_mood, 17u);
+        if (!synthesize_hd2d_cube_lut_into(synth_p, eff_lut, error_out)) {
+            return false;
+        }
+    }
+
+    Hd2dToyboxLookSpec packed_spec = spec;
+    clamp_hd2d_toybox_look(packed_spec);
+    packed_spec.lut_cube_path = "grade.cube";
+    if (packed_spec.lut_mood_preset.empty()) {
+        packed_spec.lut_mood_preset = std::string(
+            make_weather_mood_lut_synth_params(packed_spec.weather_mood, 17u).title);
+    }
+
+    const std::string json_text = serialize_hd2d_toybox_look_json(packed_spec) + "\n";
+    const std::string cube_text = serialize_hd2d_cube_lut_text(eff_lut);
+    const std::string cdl_text = serialize_hd2d_toybox_cdl_xml(packed_spec);
+    if (cube_text.empty() || cdl_text.empty()) {
+        set_err(error_out, "Failed serializing Look Pack LUT or CDL payload");
+        return false;
+    }
+
+    const bool dir_existed = std::filesystem::exists(target_dir, ec);
+    if (!dir_existed) {
+        std::filesystem::create_directories(target_dir, ec);
+        if (ec) {
+            set_err(error_out, "Failed creating Look Pack output directory");
+            return false;
+        }
+    }
+
+    auto rollback_partial = [&]() {
+        std::error_code r_ec;
+        std::filesystem::remove(target_dir / "look_preset.json.tmp", r_ec);
+        std::filesystem::remove(target_dir / "grade.cube.tmp", r_ec);
+        std::filesystem::remove(target_dir / "grade.cdl.tmp", r_ec);
+        if (!dir_existed) {
+            std::filesystem::remove_all(target_dir, r_ec);
+        }
+    };
+
+    if (!write_bytes_atomic_file(json_path, json_text, error_out) ||
+        !write_bytes_atomic_file(cube_path, cube_text, error_out) ||
+        !write_bytes_atomic_file(cdl_path, cdl_text, error_out)) {
+        rollback_partial();
+        return false;
+    }
+
+    if (result_out != nullptr) {
+        result_out->pack_dir = target_dir.u8string();
+        result_out->look_preset_path = json_path.u8string();
+        result_out->cube_path = cube_path.u8string();
+        result_out->cdl_path = cdl_path.u8string();
+        result_out->look = std::move(packed_spec);
+        result_out->lut = std::move(eff_lut);
+        result_out->cdl = make_hd2d_toybox_asc_cdl(result_out->look);
+    }
+    if (error_out != nullptr) {
+        error_out->clear();
+    }
+    return true;
+}
+
+bool import_hd2d_toybox_look_pack(
+    const std::string& dir_utf8,
+    Hd2dToyboxLookPackResult& out_pack,
+    std::string* error_out) {
+    if (dir_utf8.empty() || dir_utf8.find('\0') != std::string::npos) {
+        set_err(error_out, "Empty or invalid Look Pack directory path");
+        return false;
+    }
+    std::error_code ec;
+    const std::filesystem::path raw_dir = std::filesystem::u8path(dir_utf8);
+    const std::filesystem::path abs_dir = std::filesystem::absolute(raw_dir, ec).lexically_normal();
+    if (ec || abs_dir.empty() || has_symlink_component_path(abs_dir)) {
+        set_err(error_out, "Look Pack directory invalid or traverses symlink/reparse point");
+        return false;
+    }
+    const std::filesystem::file_status dir_st = std::filesystem::symlink_status(abs_dir, ec);
+    if (ec || std::filesystem::is_symlink(dir_st) || !std::filesystem::is_directory(abs_dir, ec)) {
+        set_err(error_out, "Look Pack directory not found: " + dir_utf8);
+        return false;
+    }
+
+    const std::filesystem::path json_path = abs_dir / "look_preset.json";
+    std::string json_raw;
+    if (!read_utf8_file_bounded(json_path, kHd2dToyboxMaxJsonBytes, json_raw, error_out)) {
+        return false;
+    }
+    Hd2dToyboxLookSpec cand_look{};
+    if (!parse_hd2d_toybox_look_json(json_raw, cand_look, error_out)) {
+        return false;
+    }
+
+    std::filesystem::path cube_path = abs_dir / "grade.cube";
+    if (!cand_look.lut_cube_path.empty()) {
+        if (cand_look.lut_cube_path.find('\0') != std::string::npos ||
+            cand_look.lut_cube_path.find('\\') != std::string::npos ||
+            cand_look.lut_cube_path.find(':') != std::string::npos) {
+            set_err(error_out, "Look Pack lut_cube_path must be a clean relative path inside pack");
+            return false;
+        }
+        const std::filesystem::path rel_cube = std::filesystem::u8path(cand_look.lut_cube_path);
+        if (rel_cube.is_absolute() || !iequals_ascii_sv(rel_cube.extension().u8string(), ".cube")) {
+            set_err(error_out, "Look Pack lut_cube_path must be a relative .cube file inside pack");
+            return false;
+        }
+        for (const auto& part : rel_cube) {
+            if (part.u8string() == "..") {
+                set_err(error_out, "Look Pack lut_cube_path must not escape pack directory");
+                return false;
+            }
+        }
+        cube_path = (abs_dir / rel_cube).lexically_normal();
+        if (!is_path_within_dir(cube_path, abs_dir)) {
+            set_err(error_out, "Look Pack lut_cube_path escapes pack directory");
+            return false;
+        }
+    }
+    if (has_symlink_component_path(cube_path)) {
+        set_err(error_out, "Look Pack .cube file traverses symlink/reparse point");
+        return false;
+    }
+    Hd2dCubeLut3D cand_lut{};
+    if (!load_hd2d_cube_lut_file(cube_path.u8string(), cand_lut, error_out)) {
+        return false;
+    }
+
+    std::filesystem::path cdl_path = abs_dir / "grade.cdl";
+    if (!std::filesystem::exists(cdl_path, ec)) {
+        std::vector<std::filesystem::path> cdl_candidates;
+        for (const auto& entry : std::filesystem::directory_iterator(abs_dir, ec)) {
+            if (ec) {
+                break;
+            }
+            const auto est = std::filesystem::symlink_status(entry.path(), ec);
+            if (!ec && !std::filesystem::is_symlink(est) && entry.is_regular_file(ec) &&
+                iequals_ascii_sv(entry.path().extension().u8string(), ".cdl")) {
+                cdl_candidates.push_back(entry.path());
+            }
+        }
+        if (cdl_candidates.size() == 1u) {
+            cdl_path = cdl_candidates.front();
+        }
+    }
+    if (has_symlink_component_path(cdl_path)) {
+        set_err(error_out, "Look Pack .cdl file traverses symlink/reparse point");
+        return false;
+    }
+    std::string cdl_raw;
+    if (!read_utf8_file_bounded(cdl_path, 262144u, cdl_raw, error_out)) {
+        return false;
+    }
+    Hd2dToyboxAscCdl cand_cdl{};
+    if (!parse_hd2d_toybox_cdl_xml(cdl_raw, cand_cdl, error_out)) {
+        return false;
+    }
+
+    cand_look.lut_cube_path = cube_path.u8string();
+    Hd2dToyboxLookPackResult res{};
+    res.pack_dir = abs_dir.u8string();
+    res.look_preset_path = json_path.u8string();
+    res.cube_path = cube_path.u8string();
+    res.cdl_path = cdl_path.u8string();
+    res.look = std::move(cand_look);
+    res.lut = std::move(cand_lut);
+    res.cdl = std::move(cand_cdl);
+    out_pack = std::move(res);
+    if (error_out != nullptr) {
+        error_out->clear();
+    }
+    return true;
 }
 
 Hd2dToyboxRenderer::Hd2dToyboxRenderer() = default;
@@ -1602,6 +2488,100 @@ bool Hd2dToyboxRenderer::export_active_lut_cube(
     return save_hd2d_cube_lut_file(path_utf8, *slot, error_out, repo_root_utf8);
 }
 
+bool Hd2dToyboxRenderer::set_weather_mood_preset(
+    Hd2dToyboxWeatherMood mood,
+    bool apply_lut,
+    std::string* error_out) {
+    Hd2dToyboxLookSpec next_look = make_preset_hd2d_toybox_look(mood);
+    next_look.tilt_deg = look_a_.tilt_deg;
+    next_look.fov_deg = look_a_.fov_deg;
+    next_look.camera_height = look_a_.camera_height;
+    next_look.zoom = look_a_.zoom;
+    next_look.dof_enabled = look_a_.dof_enabled;
+    next_look.focal_distance = look_a_.focal_distance;
+    next_look.aperture_blur = look_a_.aperture_blur;
+    next_look.near_falloff = look_a_.near_falloff;
+    next_look.far_falloff = look_a_.far_falloff;
+    next_look.shadows_enabled = look_a_.shadows_enabled;
+    next_look.texture_tier = look_a_.texture_tier;
+    next_look.sprite_folder_override = look_a_.sprite_folder_override;
+    next_look.custom_glsl_path = look_a_.custom_glsl_path;
+    next_look.show_cutin_overlay = look_a_.show_cutin_overlay;
+    next_look.show_pixel_grid = look_a_.show_pixel_grid;
+    clamp_hd2d_toybox_look(next_look);
+
+    if (apply_lut) {
+        const Hd2dCubeLutSynthParams synth_p = make_weather_mood_lut_synth_params(mood, 17u);
+        if (!set_synthesized_lut_a(synth_p, error_out)) {
+            return false;
+        }
+    }
+    set_look_a(next_look);
+    last_error_.clear();
+    if (error_out != nullptr) {
+        error_out->clear();
+    }
+    return true;
+}
+
+bool Hd2dToyboxRenderer::set_weather_mood_by_name(
+    std::string_view name,
+    bool apply_lut,
+    std::string* error_out) {
+    Hd2dToyboxWeatherMood parsed = look_a_.weather_mood;
+    if (!parse_hd2d_toybox_weather_mood(name, parsed)) {
+        set_err(error_out, "Invalid weather mood (expected afternoon|sunset|night|rain|snow)");
+        last_error_ = (error_out != nullptr) ? *error_out : std::string("Invalid weather mood");
+        return false;
+    }
+    return set_weather_mood_preset(parsed, apply_lut, error_out);
+}
+
+bool Hd2dToyboxRenderer::export_look_pack(
+    std::size_t slot_index,
+    const std::string& dir_utf8,
+    std::string* error_out,
+    const std::string& repo_root_utf8,
+    Hd2dToyboxLookPackResult* result_out) const {
+    if (slot_index > 1u) {
+        set_err(error_out, "Look Pack slot index out of range (expected 0 or 1)");
+        return false;
+    }
+    const Hd2dToyboxLookSpec& spec = (slot_index == 0u) ? look_a_ : look_b_;
+    const Hd2dCubeLut3D* slot_lut = (slot_index == 0u) ? lut_a() : lut_b();
+    return export_hd2d_toybox_look_pack(dir_utf8, spec, slot_lut, result_out, error_out, repo_root_utf8);
+}
+
+bool Hd2dToyboxRenderer::import_look_pack(
+    std::size_t slot_index,
+    const std::string& dir_utf8,
+    std::string* error_out,
+    Hd2dToyboxLookPackResult* result_out) {
+    if (slot_index > 1u) {
+        set_err(error_out, "Look Pack slot index out of range (expected 0 or 1)");
+        return false;
+    }
+    Hd2dToyboxLookPackResult loaded{};
+    if (!import_hd2d_toybox_look_pack(dir_utf8, loaded, error_out)) {
+        if (error_out != nullptr && !error_out->empty()) {
+            last_error_ = *error_out;
+        }
+        return false;
+    }
+    if (slot_index == 0u) {
+        set_look_a(loaded.look);
+        set_lut_a(&loaded.lut);
+    } else {
+        set_look_b(loaded.look);
+        set_lut_b(&loaded.lut);
+    }
+    last_error_.clear();
+    if (result_out != nullptr) {
+        *result_out = std::move(loaded);
+    }
+    return true;
+}
+
 bool Hd2dToyboxRenderer::set_custom_fragment_shader_source(
     std::string_view fs_source,
     std::string* error_out) {
@@ -1693,7 +2673,9 @@ void Hd2dToyboxRenderer::reset_particles() noexcept {
 
 void Hd2dToyboxRenderer::trigger_particle_burst(Hd2dToyboxBurstKind kind, float intensity) noexcept {
     const float clamped_i = clampf(intensity, 0.1f, 2.0f);
-    const std::size_t spawn_target = (kind == Hd2dToyboxBurstKind::rain_splash) ? 32u : 18u;
+    const std::size_t spawn_target =
+        (kind == Hd2dToyboxBurstKind::rain_splash) ? 32u :
+        ((kind == Hd2dToyboxBurstKind::snow_flake) ? 24u : 18u);
     std::size_t spawned = 0u;
     for (Particle& p : particles_) {
         if (p.active) {
@@ -1721,6 +2703,13 @@ void Hd2dToyboxRenderer::trigger_particle_burst(Hd2dToyboxBurstKind kind, float 
             p.vx = std::cos(ang) * spd;
             p.vy = std::sin(ang) * spd;
             p.max_life = 22u;
+        } else if (kind == Hd2dToyboxBurstKind::snow_flake) {
+            p.x = u1;
+            p.y = 0.08f + u2 * 0.74f;
+            p.z = clampf(0.15f + u2 * 0.70f, 0.1f, 0.9f);
+            p.vx = (u1 - 0.5f) * 0.006f;
+            p.vy = (0.006f + u2 * 0.008f) * clamped_i;
+            p.max_life = 44u;
         } else {
             p.x = u1;
             p.y = 0.25f + u2 * 0.55f;
@@ -1741,8 +2730,13 @@ void Hd2dToyboxRenderer::step_frame(std::uint32_t frame_index) noexcept {
     depth_dirty_ = true;
     const float rain_d = (compare_mode_ == Hd2dToyboxCompareMode::slot_b)
         ? look_b_.rain_density : look_a_.rain_density;
+    const float snow_d = (compare_mode_ == Hd2dToyboxCompareMode::slot_b)
+        ? look_b_.snow_density : look_a_.snow_density;
     if (rain_d > 0.08f && (frame_index % 2u) == 0u) {
         trigger_particle_burst(Hd2dToyboxBurstKind::rain_splash, rain_d);
+    }
+    if (snow_d > 0.08f && (frame_index % 2u) == 0u) {
+        trigger_particle_burst(Hd2dToyboxBurstKind::snow_flake, snow_d);
     }
     for (Particle& p : particles_) {
         if (!p.active) {
@@ -1752,6 +2746,8 @@ void Hd2dToyboxRenderer::step_frame(std::uint32_t frame_index) noexcept {
         p.y += p.vy;
         if (p.kind == Hd2dToyboxBurstKind::turf_dust) {
             p.vy += 0.0005f;
+        } else if (p.kind == Hd2dToyboxBurstKind::snow_flake) {
+            p.x += 0.0012f * std::sin(static_cast<float>(frame_index + p.life) * 0.25f);
         }
         if (p.life <= 1u || p.x < -0.05f || p.x > 1.05f || p.y < -0.05f || p.y > 1.05f) {
             p.active = false;
@@ -1839,6 +2835,10 @@ void Hd2dToyboxRenderer::render_view_into(
                         r = 0.44f + 0.48f * sky_t;
                         g = 0.24f + 0.36f * sky_t;
                         b = 0.36f + 0.14f * sky_t;
+                    } else if (spec.weather_mood == Hd2dToyboxWeatherMood::snow) {
+                        r = 0.44f + 0.26f * sky_t;
+                        g = 0.52f + 0.26f * sky_t;
+                        b = 0.66f + 0.22f * sky_t;
                     } else {
                         r = 0.18f + 0.32f * sky_t;
                         g = 0.48f + 0.28f * sky_t;
@@ -1893,9 +2893,12 @@ void Hd2dToyboxRenderer::render_view_into(
                          spec.texture_tier == Hd2dToyboxTextureTier::hybrid)
                             ? 0.03f * std::sin(world_x * 90.0f) * std::cos(world_z * 6.0f)
                             : 0.0f;
-                    r = ((stripe != 0) ? 0.07f : 0.12f) + detail_boost;
-                    g = ((stripe != 0) ? 0.56f : 0.66f) + detail_boost * 1.4f;
-                    b = ((stripe != 0) ? 0.14f : 0.18f);
+                    const float frost = (spec.weather_mood == Hd2dToyboxWeatherMood::snow)
+                        ? std::max(0.25f, spec.snow_density)
+                        : (spec.snow_density * 0.75f);
+                    r = ((stripe != 0) ? 0.07f : 0.12f) + detail_boost + frost * 0.18f;
+                    g = ((stripe != 0) ? 0.56f : 0.66f) + detail_boost * 1.4f + frost * 0.14f;
+                    b = ((stripe != 0) ? 0.14f : 0.18f) + frost * 0.26f;
                 }
 
                 // Perimeter ad-boards along far touchline (ground_v in [0.00, 0.065]).
@@ -1964,6 +2967,34 @@ void Hd2dToyboxRenderer::render_view_into(
             }
 
             if (!classic_flat) {
+                if (spec.horizon_haze > 0.005f) {
+                    float haze_band = 0.0f;
+                    if (y < horizon_y) {
+                        const float sky_t_h = static_cast<float>(y) / static_cast<float>(std::max<std::size_t>(1u, horizon_y));
+                        haze_band = sky_t_h * sky_t_h;
+                    } else {
+                        const float ground_v_h = static_cast<float>(y - horizon_y) /
+                                                 static_cast<float>(std::max<std::size_t>(1u, h - horizon_y));
+                        haze_band = std::max(0.0f, 1.0f - ground_v_h * 3.0f);
+                    }
+                    const float haze_mix = clampf(spec.horizon_haze, 0.0f, 1.0f) * haze_band * 0.58f;
+                    if (haze_mix > 0.001f) {
+                        float hz_r = 0.68f, hz_g = 0.82f, hz_b = 0.96f;
+                        if (spec.weather_mood == Hd2dToyboxWeatherMood::golden_sunset) {
+                            hz_r = 0.96f; hz_g = 0.62f; hz_b = 0.38f;
+                        } else if (spec.weather_mood == Hd2dToyboxWeatherMood::night_floodlight) {
+                            hz_r = 0.14f; hz_g = 0.22f; hz_b = 0.38f;
+                        } else if (spec.weather_mood == Hd2dToyboxWeatherMood::rain_derby) {
+                            hz_r = 0.34f; hz_g = 0.42f; hz_b = 0.52f;
+                        } else if (spec.weather_mood == Hd2dToyboxWeatherMood::snow) {
+                            hz_r = 0.78f; hz_g = 0.86f; hz_b = 0.96f;
+                        }
+                        r = r + (hz_r - r) * haze_mix;
+                        g = g + (hz_g - g) * haze_mix;
+                        b = b + (hz_b - b) * haze_mix;
+                    }
+                }
+
                 if (!skip_postprocess) {
                     r *= spec.ambient_r;
                     g *= spec.ambient_g;
@@ -2271,6 +3302,11 @@ void Hd2dToyboxRenderer::render_view_into(
                         target_rgba[pi + 0u] = clamp_u8(static_cast<int>(static_cast<float>(target_rgba[pi + 0u]) * (1.0f - k) + 178.0f * k));
                         target_rgba[pi + 1u] = clamp_u8(static_cast<int>(static_cast<float>(target_rgba[pi + 1u]) * (1.0f - k) + 166.0f * k));
                         target_rgba[pi + 2u] = clamp_u8(static_cast<int>(static_cast<float>(target_rgba[pi + 2u]) * (1.0f - k) + 132.0f * k));
+                    } else if (p.kind == Hd2dToyboxBurstKind::snow_flake) {
+                        const float sk = fade * clampf(0.40f + spec.snow_density * 0.60f, 0.40f, 1.0f);
+                        target_rgba[pi + 0u] = clamp_u8(static_cast<int>(static_cast<float>(target_rgba[pi + 0u]) * (1.0f - sk) + 236.0f * sk));
+                        target_rgba[pi + 1u] = clamp_u8(static_cast<int>(static_cast<float>(target_rgba[pi + 1u]) * (1.0f - sk) + 244.0f * sk));
+                        target_rgba[pi + 2u] = clamp_u8(static_cast<int>(static_cast<float>(target_rgba[pi + 2u]) * (1.0f - sk) + 255.0f * sk));
                     } else {
                         target_rgba[pi + 0u] = clamp_u8(static_cast<int>(target_rgba[pi + 0u]) + 45);
                         target_rgba[pi + 1u] = clamp_u8(static_cast<int>(target_rgba[pi + 1u]) + 70);
@@ -2533,6 +3569,7 @@ bool Hd2dToyboxRenderer::render_sandbox_frame() noexcept {
         next_stats.lut_size = active_lut->size;
         next_stats.lut_synthesized = (needed_lut_slot == 2u) ? lut_b_synthesized_ : lut_a_synthesized_;
     }
+    next_stats.weather_mood = active_spec->weather_mood;
     if (active_backend_ == Hd2dToyboxBackend::gl33 && gl_pass_) {
         if (sync_pass_lut(*gl_pass_, needed_lut_slot, active_lut, uploaded_gl_lut_slot_, gl_lut_dirty_a_, gl_lut_dirty_b_)) {
             try {
@@ -2875,6 +3912,33 @@ std::string run_hd2d_toybox_self_check_json() {
     }
     r->set_showcase_scene(Hd2dToyboxShowcaseScene::dribble);
 
+    // Phase 1.8 Weather/Time-of-Day presets (afternoon, sunset, night, rain, snow) distinct digest + atomic rejection check.
+    bool weather_moods_ok = !r->set_weather_mood_by_name("invalid_weather_mood", true, &err) &&
+                            (to_weather_tod_string(Hd2dToyboxWeatherMood::snow) == "snow");
+    const std::array<const char*, 5> all_tod_names = {{"afternoon", "sunset", "night", "rain", "snow"}};
+    std::array<std::uint64_t, 5> mood_hashes{};
+    std::uint64_t moods_mix = 0u;
+    for (std::size_t mi = 0u; mi < all_tod_names.size(); ++mi) {
+        if (!r->set_weather_mood_by_name(all_tod_names[mi], true, &err)) {
+            weather_moods_ok = false;
+        }
+        r->step_frame(14u);
+        r->set_compare_mode(Hd2dToyboxCompareMode::slot_a);
+        const bool ok_m = r->render_sandbox_frame();
+        render_ok = render_ok && ok_m;
+        mood_hashes[mi] = r->last_stats().frame_hash_fnv1a;
+        moods_mix ^= mood_hashes[mi] * (1315423911ULL + mi * 2654435761ULL);
+        for (std::size_t mj = 0u; mj < mi; ++mj) {
+            if (mood_hashes[mi] == mood_hashes[mj]) {
+                weather_moods_ok = false;
+            }
+        }
+    }
+    const auto snow_spec = make_preset_hd2d_toybox_look(Hd2dToyboxWeatherMood::snow);
+    if (snow_spec.snow_density <= 0.5f || snow_spec.horizon_haze <= 0.5f) {
+        weather_moods_ok = false;
+    }
+
     const bool distinct_ok =
         st_a.lut_applied && st_a.shadows_drawn && st_a.dof_applied &&
         st_a.active_particles > 0u &&
@@ -2885,14 +3949,16 @@ std::string run_hd2d_toybox_self_check_json() {
         st_sbs.frame_hash_fnv1a != st_orig.frame_hash_fnv1a &&
         st_sbs.frame_hash_fnv1a != st_split.frame_hash_fnv1a &&
         synth_ok &&
-        scenes_ok;
+        scenes_ok &&
+        weather_moods_ok;
 
     const std::uint64_t digest =
         st_a.frame_hash_fnv1a ^
         (st_orig.frame_hash_fnv1a * 1315423911ULL) ^
         st_split.frame_hash_fnv1a ^
         (st_sbs.frame_hash_fnv1a * 2654435761ULL) ^
-        scenes_mix;
+        scenes_mix ^
+        moods_mix;
     static constexpr char kHex[] = "0123456789abcdef";
     std::string hex = "0x";
     for (int b = 15; b >= 0; --b) {
@@ -2900,7 +3966,7 @@ std::string run_hd2d_toybox_self_check_json() {
     }
     const bool all_ok = json_ok && reject_ok && render_ok && distinct_ok;
     std::string out;
-    out.reserve(384u);
+    out.reserve(416u);
     out += "{\"schema\":\"captain.hd2d.toybox_self_check.v1\",\"all_checks_passed\":";
     out += (all_ok ? "true" : "false");
     out += ",\"json_ok\":";
@@ -2915,6 +3981,8 @@ std::string run_hd2d_toybox_self_check_json() {
     out += (synth_ok ? "true" : "false");
     out += ",\"scenes_ok\":";
     out += (scenes_ok ? "true" : "false");
+    out += ",\"weather_moods_ok\":";
+    out += (weather_moods_ok ? "true" : "false");
     out += ",\"digest\":\"";
     out += hex;
     out += "\"}";

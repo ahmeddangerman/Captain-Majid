@@ -356,6 +356,7 @@ int main() {
     CHECK(sc.find("\"all_checks_passed\":true") != std::string::npos);
     CHECK(sc.find("\"synth_lut_ok\":true") != std::string::npos);
     CHECK(sc.find("\"scenes_ok\":true") != std::string::npos);
+    CHECK(sc.find("\"weather_moods_ok\":true") != std::string::npos);
 
     // Phase 1.6 Procedural 3D .cube LUT synthesis into runtime slots + zero-alloc hot grading + safe export.
     {
@@ -492,6 +493,177 @@ int main() {
         renderer->set_showcase_scene(Hd2dToyboxShowcaseScene::dribble);
     }
 
+    // Phase 1.8 Weather/Time-of-Day presets (afternoon, sunset, night, rain, snow) & Look Pack import/export.
+    {
+        Hd2dToyboxWeatherMood parsed_m = Hd2dToyboxWeatherMood::clear_day;
+        CHECK(!parse_hd2d_toybox_weather_mood("blizzard_invalid", parsed_m) && parsed_m == Hd2dToyboxWeatherMood::clear_day);
+        CHECK(parse_hd2d_toybox_weather_mood("afternoon", parsed_m) && parsed_m == Hd2dToyboxWeatherMood::clear_day);
+        CHECK(parse_hd2d_toybox_weather_mood("sunset", parsed_m) && parsed_m == Hd2dToyboxWeatherMood::golden_sunset);
+        CHECK(parse_hd2d_toybox_weather_mood("night", parsed_m) && parsed_m == Hd2dToyboxWeatherMood::night_floodlight);
+        CHECK(parse_hd2d_toybox_weather_mood("rain", parsed_m) && parsed_m == Hd2dToyboxWeatherMood::rain_derby);
+        CHECK(parse_hd2d_toybox_weather_mood("snow", parsed_m) && parsed_m == Hd2dToyboxWeatherMood::snow);
+        CHECK(to_weather_tod_string(Hd2dToyboxWeatherMood::clear_day) == "afternoon");
+        CHECK(to_weather_tod_string(Hd2dToyboxWeatherMood::golden_sunset) == "sunset");
+        CHECK(to_weather_tod_string(Hd2dToyboxWeatherMood::night_floodlight) == "night");
+        CHECK(to_weather_tod_string(Hd2dToyboxWeatherMood::rain_derby) == "rain");
+        CHECK(to_weather_tod_string(Hd2dToyboxWeatherMood::snow) == "snow");
+
+        Hd2dToyboxBurstKind parsed_bk = Hd2dToyboxBurstKind::turf_dust;
+        CHECK(parse_hd2d_toybox_burst_kind("snow", parsed_bk) && parsed_bk == Hd2dToyboxBurstKind::snow_flake);
+        CHECK(to_string(Hd2dToyboxBurstKind::snow_flake) == "snow_flake");
+
+        const std::string moods_json = serialize_hd2d_toybox_weather_moods_json();
+        CHECK(moods_json.find("captain.hd2d.toybox_weather_moods.v1") != std::string::npos);
+        for (const char* nm : {"afternoon", "sunset", "night", "rain", "snow"}) {
+            CHECK(moods_json.find(nm) != std::string::npos);
+        }
+
+        const auto snow_p = make_preset_hd2d_toybox_look(Hd2dToyboxWeatherMood::snow);
+        CHECK(snow_p.snow_density > 0.7f && snow_p.horizon_haze > 0.5f && snow_p.shadow_softness > 0.7f);
+        Hd2dToyboxLookSpec snow_rt{};
+        CHECK(parse_hd2d_toybox_look_json(serialize_hd2d_toybox_look_json(snow_p), snow_rt, &err));
+        CHECK(snow_rt.weather_mood == Hd2dToyboxWeatherMood::snow);
+        CHECK(std::fabs(snow_rt.snow_density - snow_p.snow_density) < 0.01f);
+        CHECK(std::fabs(snow_rt.horizon_haze - snow_p.horizon_haze) < 0.01f);
+
+        // Distinct renders & ZeroAllocScope across all 5 Weather/Time-of-Day moods.
+        renderer->set_compare_mode(Hd2dToyboxCompareMode::slot_a);
+        renderer->set_showcase_scene(Hd2dToyboxShowcaseScene::dribble);
+        CHECK(!renderer->set_weather_mood_by_name("bad_mood", true, &err) && !err.empty());
+        const std::array<const char*, 5> tod_names = {{"afternoon", "sunset", "night", "rain", "snow"}};
+        std::array<std::uint64_t, 5> tod_hashes{};
+        for (std::size_t mi = 0u; mi < tod_names.size(); ++mi) {
+            CHECK(renderer->set_weather_mood_by_name(tod_names[mi], true, &err) && err.empty());
+            renderer->step_frame(10u + static_cast<std::uint32_t>(mi));
+            CHECK(renderer->render_sandbox_frame());
+            tod_hashes[mi] = renderer->last_stats().frame_hash_fnv1a;
+            CHECK(renderer->last_stats().lut_applied);
+            {
+                ZeroAllocScope mood_guard;
+                for (std::uint32_t hf = 1u; hf <= 4u; ++hf) {
+                    renderer->step_frame(20u + hf);
+                    CHECK(renderer->render_sandbox_frame());
+                }
+                CHECK(mood_guard.count() == 0u);
+            }
+            for (std::size_t mj = 0u; mj < mi; ++mj) {
+                CHECK(tod_hashes[mi] != tod_hashes[mj]);
+            }
+        }
+
+        // Look Pack export/import outside Git + strict repo rejection + atomic malformed pack rollback.
+        const auto fake_repo_pack = std::filesystem::temp_directory_path(ec) / "captain_toybox_fake_repo_pack";
+        std::filesystem::create_directories(fake_repo_pack / ".git", ec);
+        CHECK(!renderer->export_look_pack(0u, (fake_repo_pack / "illegal_pack").u8string(), &err, fake_repo_pack.u8string()));
+        CHECK(!err.empty());
+        CHECK(!std::filesystem::exists(fake_repo_pack / "illegal_pack", ec));
+        std::filesystem::remove_all(fake_repo_pack, ec);
+
+        const auto pack_dir = std::filesystem::temp_directory_path(ec) / "captain_toybox_phase18_snow_pack";
+        std::filesystem::remove_all(pack_dir, ec);
+
+        auto pack_direct = std::make_unique<Hd2dToyboxRenderer>();
+        CHECK(pack_direct->set_backend(renderer->active_backend(), &err));
+        CHECK(pack_direct->resize(240u, 135u));
+        CHECK(pack_direct->set_weather_mood_by_name("snow", true, &err) && err.empty());
+        pack_direct->step_frame(12u);
+        CHECK(pack_direct->render_sandbox_frame());
+        const std::uint64_t snow_hash = pack_direct->last_stats().frame_hash_fnv1a;
+
+        Hd2dToyboxLookPackResult exp_res{};
+        CHECK(pack_direct->export_look_pack(0u, pack_dir.u8string(), &err, "", &exp_res) && err.empty());
+        CHECK(std::filesystem::is_regular_file(pack_dir / "look_preset.json", ec));
+        CHECK(std::filesystem::is_regular_file(pack_dir / "grade.cube", ec));
+        CHECK(std::filesystem::is_regular_file(pack_dir / "grade.cdl", ec));
+
+        // Import into a separate renderer seeded with a different mood and confirm identical render hash.
+        auto pack_imp = std::make_unique<Hd2dToyboxRenderer>();
+        CHECK(pack_imp->set_backend(renderer->active_backend(), &err));
+        CHECK(pack_imp->resize(240u, 135u));
+        CHECK(pack_imp->set_weather_mood_by_name("sunset", true, &err) && err.empty());
+        CHECK(pack_imp->render_sandbox_frame());
+        const std::uint64_t sunset_hash = pack_imp->last_stats().frame_hash_fnv1a;
+        CHECK(sunset_hash != snow_hash);
+
+        Hd2dToyboxLookPackResult imp_res{};
+        CHECK(pack_imp->import_look_pack(0u, pack_dir.u8string(), &err, &imp_res) && err.empty());
+        CHECK(pack_imp->look_a().weather_mood == Hd2dToyboxWeatherMood::snow);
+        CHECK(std::fabs(pack_imp->look_a().snow_density - pack_direct->look_a().snow_density) < 0.001f);
+        CHECK(std::fabs(pack_imp->look_a().horizon_haze - pack_direct->look_a().horizon_haze) < 0.001f);
+        CHECK(pack_imp->lut_a() != nullptr && pack_imp->lut_a()->is_valid() && pack_imp->lut_a()->size == 17u);
+        pack_imp->step_frame(12u);
+        CHECK(pack_imp->render_sandbox_frame());
+        {
+            const auto* dir_px = pack_direct->rgba_data();
+            const auto* imp_px = pack_imp->rgba_data();
+            const std::size_t pbytes = pack_direct->rgba_size_bytes();
+            CHECK(dir_px != nullptr && imp_px != nullptr && pbytes == pack_imp->rgba_size_bytes());
+            int pack_max_diff = 0;
+            for (std::size_t pi = 0u; pi < pbytes; ++pi) {
+                const int d = std::abs(static_cast<int>(dir_px[pi]) - static_cast<int>(imp_px[pi]));
+                if (d > pack_max_diff) {
+                    pack_max_diff = d;
+                }
+            }
+            CHECK(pack_max_diff <= 1);
+        }
+        auto pack_imp2 = std::make_unique<Hd2dToyboxRenderer>();
+        CHECK(pack_imp2->set_backend(renderer->active_backend(), &err));
+        CHECK(pack_imp2->resize(240u, 135u));
+        CHECK(pack_imp2->import_look_pack(0u, pack_dir.u8string(), &err) && err.empty());
+        pack_imp2->step_frame(12u);
+        CHECK(pack_imp2->render_sandbox_frame());
+        CHECK(pack_imp2->last_stats().frame_hash_fnv1a == pack_imp->last_stats().frame_hash_fnv1a);
+
+        // Atomic rollback tests: malformed JSON, malformed .cube, XXE .cdl, traversal path.
+        CHECK(renderer->set_weather_mood_by_name("sunset", true, &err) && err.empty());
+        renderer->step_frame(12u);
+        CHECK(renderer->render_sandbox_frame());
+        const std::uint64_t sentinel_hash = renderer->last_stats().frame_hash_fnv1a;
+
+        auto write_str = [](const std::filesystem::path& p, const std::string& txt) {
+            std::ofstream out(p, std::ios::binary | std::ios::trunc);
+            out.write(txt.data(), static_cast<std::streamsize>(txt.size()));
+        };
+
+        // 1) Malformed JSON
+        const auto bad_json_pack = std::filesystem::temp_directory_path(ec) / "captain_toybox_bad_json_pack";
+        std::filesystem::create_directories(bad_json_pack, ec);
+        write_str(bad_json_pack / "look_preset.json", "{broken_json");
+        std::filesystem::copy_file(pack_dir / "grade.cube", bad_json_pack / "grade.cube", std::filesystem::copy_options::overwrite_existing, ec);
+        std::filesystem::copy_file(pack_dir / "grade.cdl", bad_json_pack / "grade.cdl", std::filesystem::copy_options::overwrite_existing, ec);
+        CHECK(!renderer->import_look_pack(0u, bad_json_pack.u8string(), &err) && !err.empty());
+        CHECK(renderer->look_a().weather_mood == Hd2dToyboxWeatherMood::golden_sunset);
+        CHECK(renderer->render_sandbox_frame() && renderer->last_stats().frame_hash_fnv1a == sentinel_hash);
+
+        // 2) Malformed .cube
+        const auto bad_cube_pack = std::filesystem::temp_directory_path(ec) / "captain_toybox_bad_cube_pack";
+        std::filesystem::create_directories(bad_cube_pack, ec);
+        std::filesystem::copy_file(pack_dir / "look_preset.json", bad_cube_pack / "look_preset.json", std::filesystem::copy_options::overwrite_existing, ec);
+        write_str(bad_cube_pack / "grade.cube", "LUT_3D_SIZE 4\n0.0 0.0 0.0\n");
+        std::filesystem::copy_file(pack_dir / "grade.cdl", bad_cube_pack / "grade.cdl", std::filesystem::copy_options::overwrite_existing, ec);
+        CHECK(!renderer->import_look_pack(0u, bad_cube_pack.u8string(), &err) && !err.empty());
+        CHECK(renderer->look_a().weather_mood == Hd2dToyboxWeatherMood::golden_sunset);
+        CHECK(renderer->render_sandbox_frame() && renderer->last_stats().frame_hash_fnv1a == sentinel_hash);
+
+        // 3) XXE / malformed .cdl
+        const auto bad_cdl_pack = std::filesystem::temp_directory_path(ec) / "captain_toybox_bad_cdl_pack";
+        std::filesystem::create_directories(bad_cdl_pack, ec);
+        std::filesystem::copy_file(pack_dir / "look_preset.json", bad_cdl_pack / "look_preset.json", std::filesystem::copy_options::overwrite_existing, ec);
+        std::filesystem::copy_file(pack_dir / "grade.cube", bad_cdl_pack / "grade.cube", std::filesystem::copy_options::overwrite_existing, ec);
+        write_str(bad_cdl_pack / "grade.cdl", "<?xml version=\"1.0\"?><!DOCTYPE x><ColorDecisionList/>");
+        CHECK(!renderer->import_look_pack(0u, bad_cdl_pack.u8string(), &err) && !err.empty());
+        CHECK(renderer->look_a().weather_mood == Hd2dToyboxWeatherMood::golden_sunset);
+        CHECK(renderer->render_sandbox_frame() && renderer->last_stats().frame_hash_fnv1a == sentinel_hash);
+
+        std::filesystem::remove_all(pack_dir, ec);
+        std::filesystem::remove_all(bad_json_pack, ec);
+        std::filesystem::remove_all(bad_cube_pack, ec);
+        std::filesystem::remove_all(bad_cdl_pack, ec);
+        renderer->set_look_a(def);
+        renderer->set_lut_a(nullptr);
+    }
+
     // Release earlier renderer before testing explicit backend switching / GL33 parity.
     renderer.reset();
 
@@ -616,6 +788,47 @@ int main() {
         }
         cpu_r->set_showcase_scene(Hd2dToyboxShowcaseScene::dribble);
         auto_r->set_showcase_scene(Hd2dToyboxShowcaseScene::dribble);
+    }
+
+    // CPU vs GL33 parity and ZeroAllocScope across all 5 Weather/Time-of-Day moods.
+    {
+        for (const char* mood_nm : {"afternoon", "sunset", "night", "rain", "snow"}) {
+            CHECK(cpu_r->set_weather_mood_by_name(mood_nm, true, &err));
+            CHECK(auto_r->set_weather_mood_by_name(mood_nm, true, &err));
+            cpu_r->reset_particles();
+            auto_r->reset_particles();
+            cpu_r->step_frame(14u);
+            auto_r->step_frame(14u);
+            CHECK(cpu_r->render_sandbox_frame());
+            CHECK(auto_r->render_sandbox_frame());
+            {
+                ZeroAllocScope cpu_m_guard;
+                for (std::uint32_t hf = 1u; hf <= 3u; ++hf) {
+                    cpu_r->step_frame(14u + hf);
+                    CHECK(cpu_r->render_sandbox_frame());
+                }
+                CHECK(cpu_m_guard.count() == 0u);
+            }
+            {
+                ZeroAllocScope auto_m_guard;
+                for (std::uint32_t hf = 1u; hf <= 3u; ++hf) {
+                    auto_r->step_frame(14u + hf);
+                    CHECK(auto_r->render_sandbox_frame());
+                }
+                CHECK(auto_m_guard.count() == 0u);
+            }
+            const auto* c_px = cpu_r->rgba_data();
+            const auto* a_px = auto_r->rgba_data();
+            const std::size_t nbytes = cpu_r->rgba_size_bytes();
+            int max_d = 0;
+            for (std::size_t i = 0u; i < nbytes; ++i) {
+                const int d = std::abs(static_cast<int>(c_px[i]) - static_cast<int>(a_px[i]));
+                if (d > max_d) {
+                    max_d = d;
+                }
+            }
+            CHECK(max_d <= 2);
+        }
     }
 
     // Check explicit gl33 enforcement vs atomic error on hosts without GL33.
