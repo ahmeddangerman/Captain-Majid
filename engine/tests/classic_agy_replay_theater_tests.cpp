@@ -1,4 +1,5 @@
 #include "captain/classic_agy_replay_theater.hpp"
+#include "captain/classic_choreo_host_bridge.hpp"
 
 #include <cstdint>
 #include <iostream>
@@ -343,6 +344,62 @@ void sprint16_wave_a_goal_bookmarks_and_playback_rates() {
     CHECK(ctrl.speed() == spd);
   }
 }
+
+void choreo_bridge_replay_theater_seek_lockstep() {
+  using namespace captain;
+  ClassicChoreoHostBridge bridge;
+  ClassicChoreoHostSnapshot snap{};
+  snap.phase = FieldSessionPhase::goal_kickoff_pending;
+  snap.is_ceremony_active = true;
+  snap.ceremony = ClassicChoreoCeremonyKind::kickoff_whistle;
+  snap.primary_actor_id = 10u;
+  snap.secondary_actor_id = 1u;
+  snap.primary_team_id = 0u;
+  snap.secondary_team_id = 3u;
+  snap.ball_x_px = 128.0f;
+  snap.ball_y_px = 120.0f;
+  CHECK(bridge.sync_snapshot(snap) == ClassicChoreoStatus::ok);
+
+  std::array<std::uint64_t, 12> expected_digests{};
+  for (std::uint32_t f = 0u; f < 12u; ++f) {
+    if (f == 4u) {
+      snap.phase = FieldSessionPhase::goal_celebration_pending;
+      snap.is_ceremony_active = false;
+      snap.is_goal_scored = true;
+      snap.has_special_move = true;
+      snap.shot_archetype = ClassicChoreoShotArchetype::drive;
+      snap.keeper_reaction = ClassicChoreoKeeperReaction::blow_away_net;
+      CHECK(bridge.sync_snapshot(snap) == ClassicChoreoStatus::ok);
+    }
+    expected_digests[f] = bridge.state_digest();
+    if (f + 1u < 12u) {
+      CHECK(bridge.step_frame(1u) == ClassicChoreoStatus::ok);
+    }
+  }
+
+  ReplayEntry entry{};
+  entry.recording_id = "choreo-seek-lockstep";
+  entry.title = u8"Replay Choreo | إعادة | リプレイ";
+  entry.total_input_frames = 12u;
+  entry.final_state_sha256 = std::string(64u, 'd');
+  entry.bookmarks = {{0u, ReplayBookmarkKind::kickoff, "Kickoff"},
+                     {4u, ReplayBookmarkKind::goal, "Goal"}};
+  ReplayPlaybackController ctrl;
+  OK(ctrl.load(entry));
+  CHECK(ctrl.seek_next_bookmark());
+  CHECK(ctrl.current_frame() == 4u);
+  CHECK(bridge.seek_replay_frame(ctrl.current_frame()) == ClassicChoreoStatus::ok);
+  CHECK(bridge.state_digest() == expected_digests[4u]);
+
+  OK(ctrl.seek_frame(2u));
+  CHECK(bridge.seek_replay_frame(ctrl.current_frame()) == ClassicChoreoStatus::ok);
+  CHECK(bridge.state_digest() == expected_digests[2u]);
+
+  OK(ctrl.seek_frame(9u));
+  CHECK(bridge.seek_replay_frame(ctrl.current_frame()) == ClassicChoreoStatus::ok);
+  CHECK(bridge.state_digest() == expected_digests[9u]);
+  CHECK(bridge.resolve_presentation().primary_clip_key() == "celebrate");
+}
 }  // namespace
 int main() {
   run("validation", validation); run("invalid enums", invalid_enums); run("invalid UTF-8", invalid_utf8);
@@ -354,6 +411,7 @@ int main() {
   run("JSON roundtrip", json_roundtrip); run("JSON atomic errors", json_atomic_errors);
   run("Sprint 15 Wave C trilingual titles & bookmarks", sprint15_wave_c_trilingual_titles_and_bookmark_labels);
   run("Sprint 16 Wave A goal bookmarks & playback rates", sprint16_wave_a_goal_bookmarks_and_playback_rates);
+  run("Choreo host bridge Replay Theater seek lockstep", choreo_bridge_replay_theater_seek_lockstep);
   std::cout << groups - failures << '/' << groups << " groups, " << checks << " checks, " << failures << " failures\n";
   return failures == 0 ? 0 : 1;
 }

@@ -6,6 +6,7 @@
 #include "captain/classic_agy_mod_manifest.hpp"
 #include "captain/classic_agy_shader_presets.hpp"
 #include "captain/classic_agy_sprite_pack.hpp"
+#include "captain/classic_choreo_host_bridge.hpp"
 #include "captain/classic_host_foundation_runtime.hpp"
 #include "captain/classic_localization.hpp"
 #include "captain/control_session.hpp"
@@ -309,7 +310,233 @@ struct ClassicDuelCutInView {
 
     ClassicDuelCutInActorView display_left{};
     ClassicDuelCutInActorView display_right{};
+    ClassicChoreoHostResolvedClips choreo_clips{};
+    ClassicChoreoCutInFraming choreo_framing{};
 };
+
+inline ClassicChoreoSpeedMode to_classic_choreo_speed_mode(ClassicDialogueSpeedMode mode) noexcept {
+    switch (mode) {
+    case ClassicDialogueSpeedMode::fast_2x:
+        return ClassicChoreoSpeedMode::fast_2x;
+    case ClassicDialogueSpeedMode::instant:
+        return ClassicChoreoSpeedMode::instant;
+    case ClassicDialogueSpeedMode::normal_1x:
+    default:
+        return ClassicChoreoSpeedMode::normal_1x;
+    }
+}
+
+inline ClassicChoreoHostSnapshot build_classic_choreo_host_snapshot(
+    const MatchRuntimeState& state,
+    ClassicLanguage lang = ClassicLanguage::english,
+    float ball_vx = 0.0f,
+    float ball_vy = 0.0f) noexcept {
+    ClassicChoreoHostSnapshot snap{};
+    const auto& session = state.session;
+    const auto& field = session.current.field;
+
+    const std::uint16_t raw_phase = static_cast<std::uint16_t>(session.phase);
+    snap.phase = (raw_phase <= kClassicChoreoMaxKnownFieldPhase)
+        ? session.phase
+        : FieldSessionPhase::field;
+
+    snap.has_special_move =
+        (session.special_move_context && session.special_move_context->menu &&
+         session.special_move_context->menu->stage != SpecialMoveMenuStage::choosing) ||
+        (session.action && (session.action->action == 6u || session.action->move_flags != 0u)) ||
+        (session.recovery && (session.recovery->attack_subtype & 64u) != 0u);
+
+    snap.is_keeper_interaction =
+        (snap.phase == FieldSessionPhase::keeper_presentation_pending ||
+         snap.phase == FieldSessionPhase::direct_keeper_result_pending ||
+         snap.phase == FieldSessionPhase::stunned_keeper_decided ||
+         snap.phase == FieldSessionPhase::keeper_outlet_pending ||
+         snap.phase == FieldSessionPhase::keeper_area_defense_poll ||
+         snap.phase == FieldSessionPhase::keeper_area_special_poll ||
+         snap.phase == FieldSessionPhase::direct_keeper_menu_pending);
+
+    snap.is_goal_scored =
+        (snap.phase == FieldSessionPhase::goal_celebration_pending ||
+         snap.phase == FieldSessionPhase::area_action4_keeper_result0_goal ||
+         snap.phase == FieldSessionPhase::player3_area_goal_scored ||
+         snap.phase == FieldSessionPhase::ordinary_return_goal_area_goal_scored);
+
+    snap.is_pk_active =
+        !snap.is_goal_scored &&
+        (session.original_penalty.has_value() ||
+         snap.phase == FieldSessionPhase::penalty_shootout_pending);
+
+    snap.is_ceremony_active =
+        (snap.phase == FieldSessionPhase::goal_kickoff_pending ||
+         snap.phase == FieldSessionPhase::kickoff_formation_placed ||
+         snap.phase == FieldSessionPhase::kickoff_receiver_selected ||
+         snap.phase == FieldSessionPhase::kickoff_ball_placed ||
+         snap.phase == FieldSessionPhase::kickoff_control_pending ||
+         snap.phase == FieldSessionPhase::observed_period_display ||
+         snap.phase == FieldSessionPhase::observed_period_dispatch ||
+         snap.phase == FieldSessionPhase::period_end ||
+         snap.phase == FieldSessionPhase::match_result_pending);
+
+    const std::uint8_t owner_slot = (field.ball_owner < 22u)
+        ? field.ball_owner
+        : (field.side == 0u ? std::uint8_t{10u} : std::uint8_t{20u});
+    snap.primary_is_home = (owner_slot < 11u);
+    snap.primary_facing_left = !snap.primary_is_home;
+    snap.rtl_layout = is_classic_rtl(lang);
+
+    std::uint8_t opp_slot = snap.primary_is_home ? std::uint8_t{11u} : std::uint8_t{0u};
+    if (!snap.is_keeper_interaction) {
+        if (session.recovery && session.recovery->opposing_player < 22u &&
+            session.recovery->opposing_player != owner_slot) {
+            opp_slot = session.recovery->opposing_player;
+        } else if (session.shot_progress && session.shot_progress->defender_id < 22u &&
+                   session.shot_progress->defender_id != owner_slot) {
+            opp_slot = session.shot_progress->defender_id;
+        }
+    }
+
+    const auto slot_to_actor = [](const auto& roster, std::uint8_t slot) noexcept -> std::uint8_t {
+        if (slot < 22u && roster[slot].type != 0u) {
+            return roster[slot].type;
+        }
+        if (slot == 0u || slot == 11u) {
+            return 1u;
+        }
+        return static_cast<std::uint8_t>(slot < 11u ? slot : (slot - 10u));
+    };
+
+    snap.primary_actor_id = slot_to_actor(field.roster, owner_slot);
+    snap.secondary_actor_id = slot_to_actor(field.roster, opp_slot);
+
+    const std::uint8_t stage0 = (session.experience && session.experience->opponent_stage < 34u)
+        ? session.experience->opponent_stage
+        : std::uint8_t{0u};
+    const std::uint8_t away_id = static_cast<std::uint8_t>(
+        (static_cast<unsigned>(stage0) + 3u) % kClassicChoreoMaxTeamCount);
+    snap.primary_team_id = snap.primary_is_home ? std::uint8_t{0u} : away_id;
+    snap.secondary_team_id = snap.primary_is_home ? away_id : std::uint8_t{0u};
+
+    const auto stam_to_pct = [](std::uint16_t stamina) noexcept -> std::uint8_t {
+        return static_cast<std::uint8_t>(
+            std::clamp<unsigned>((static_cast<unsigned>(stamina) * 100u) / 999u, 1u, 100u));
+    };
+    snap.primary_stamina_pct = stam_to_pct(field.roster[owner_slot < 22u ? owner_slot : 0u].stamina);
+    snap.secondary_stamina_pct = stam_to_pct(field.roster[opp_slot < 22u ? opp_slot : 11u].stamina);
+
+    const std::uint8_t ball_v = session.recovery
+        ? session.recovery->ball_variant
+        : (session.area_pass_contact ? session.area_pass_contact->saved_ball_variant : std::uint8_t{0u});
+    if (snap.has_special_move) {
+        if (snap.primary_actor_id == 9u) {
+            snap.shot_archetype = ClassicChoreoShotArchetype::tiger;
+        } else if (snap.primary_actor_id == 10u) {
+            snap.shot_archetype = (ball_v == 2u)
+                ? ClassicChoreoShotArchetype::overhead
+                : ClassicChoreoShotArchetype::drive;
+        } else if (snap.primary_actor_id == 11u) {
+            snap.shot_archetype = ClassicChoreoShotArchetype::twin;
+        } else if (snap.primary_actor_id == 14u) {
+            snap.shot_archetype = ClassicChoreoShotArchetype::cyclone;
+        } else if (away_id >= 20u && !snap.primary_is_home) {
+            snap.shot_archetype = ClassicChoreoShotArchetype::fire;
+        } else {
+            snap.shot_archetype = ClassicChoreoShotArchetype::falcon;
+        }
+    } else if (ball_v == 2u) {
+        snap.shot_archetype = ClassicChoreoShotArchetype::volley;
+    } else {
+        snap.shot_archetype = ClassicChoreoShotArchetype::ordinary;
+    }
+
+    if (snap.phase == FieldSessionPhase::stunned_keeper_decided) {
+        snap.keeper_reaction = ClassicChoreoKeeperReaction::stunned_recovery;
+    } else if (snap.is_goal_scored) {
+        snap.keeper_reaction = snap.has_special_move
+            ? ClassicChoreoKeeperReaction::blow_away_net
+            : ClassicChoreoKeeperReaction::catch_clean;
+    } else if (snap.phase == FieldSessionPhase::keeper_outlet_pending) {
+        snap.keeper_reaction = ClassicChoreoKeeperReaction::catch_clean;
+    } else if (snap.phase == FieldSessionPhase::direct_keeper_result_pending) {
+        snap.keeper_reaction = snap.has_special_move
+            ? ClassicChoreoKeeperReaction::post_ricochet
+            : ClassicChoreoKeeperReaction::punch_rebound;
+    } else {
+        snap.keeper_reaction = ClassicChoreoKeeperReaction::catch_clean;
+    }
+
+    snap.pk_outcome = snap.is_goal_scored
+        ? ClassicChoreoPkOutcome::goal_scored
+        : (snap.has_special_move ? ClassicChoreoPkOutcome::post_miss : ClassicChoreoPkOutcome::keeper_save);
+    if (snap.phase == FieldSessionPhase::observed_period_display ||
+        snap.phase == FieldSessionPhase::observed_period_dispatch ||
+        snap.phase == FieldSessionPhase::period_end) {
+        snap.ceremony = ClassicChoreoCeremonyKind::halftime_whistle;
+    } else if (snap.phase == FieldSessionPhase::match_result_pending) {
+        snap.ceremony = ClassicChoreoCeremonyKind::trophy_lift;
+    } else {
+        snap.ceremony = ClassicChoreoCeremonyKind::kickoff_whistle;
+    }
+
+    snap.kick_direction = snap.primary_is_home ? std::uint8_t{2u} : std::uint8_t{0u};
+    snap.keeper_direction = (snap.primary_is_home ? std::uint8_t{0u} : std::uint8_t{2u});
+    snap.ball_x_px = std::clamp(static_cast<float>(field.ball_x), 0.0f, kClassicChoreoPitchWidthPx);
+    snap.ball_y_px = std::clamp(static_cast<float>(field.ball_y), 0.0f, kClassicChoreoPitchHeightPx);
+    snap.ball_vx = std::isfinite(ball_vx)
+        ? std::clamp(ball_vx, -kClassicChoreoMaxVelocityPxPerFrame, kClassicChoreoMaxVelocityPxPerFrame)
+        : 0.0f;
+    snap.ball_vy = std::isfinite(ball_vy)
+        ? std::clamp(ball_vy, -kClassicChoreoMaxVelocityPxPerFrame, kClassicChoreoMaxVelocityPxPerFrame)
+        : 0.0f;
+    snap.intensity = snap.has_special_move ? 1.5f : 1.0f;
+    return snap;
+}
+
+inline std::wstring classic_cutin_rtl_num(std::uint64_t value, bool rtl);
+inline std::wstring_view classic_cutin_pick(
+    ClassicLanguage language,
+    std::wstring_view en,
+    std::wstring_view ar,
+    std::wstring_view ja) noexcept;
+
+inline std::wstring build_classic_choreo_replay_telemetry_line(
+    const ClassicChoreoHostResolvedClips& clips,
+    std::uint32_t tick,
+    ClassicLanguage lang) {
+    const bool rtl = is_classic_rtl(lang);
+    const std::wstring tick_txt = classic_cutin_rtl_num(tick, rtl);
+    const auto ascii_to_wide = [](std::string_view sv) {
+        return std::wstring(sv.begin(), sv.end());
+    };
+    const std::wstring clip_w = rtl
+        ? (std::wstring(1u, L'\u200e') + ascii_to_wide(clips.primary_clip_key()) + std::wstring(1u, L'\u200e'))
+        : ascii_to_wide(clips.primary_clip_key());
+    const std::wstring expr_w = rtl
+        ? (std::wstring(1u, L'\u200e') + ascii_to_wide(clips.primary_expr_key()) + std::wstring(1u, L'\u200e'))
+        : ascii_to_wide(clips.primary_expr_key());
+
+    std::wstring line = std::wstring(classic_cutin_pick(
+        lang,
+        L"Choreo #",
+        L"\u0627\u0644\u062A\u062D\u0631\u064A\u0643 #",
+        L"\u6F14\u51FA #")) + tick_txt + L" \u00B7 " +
+        std::wstring(classic_cutin_pick(lang, L"Clip ", L"\u0627\u0644\u062D\u0631\u0643\u0629 ", L"\u52D5\u4F5C ")) + clip_w + L" \u00B7 " +
+        std::wstring(classic_cutin_pick(lang, L"Expr ", L"\u0627\u0644\u062A\u0639\u0628\u064A\u0631 ", L"\u8868\u60C5 ")) + expr_w;
+
+    if (clips.net_active) {
+        const unsigned pct = static_cast<unsigned>(std::clamp(clips.net_ripple_norm * 100.0f, 0.0f, 100.0f));
+        line += std::wstring(classic_cutin_pick(
+            lang, L" \u00B7 Net ", L" \u00B7 \u0627\u0644\u0634\u0628\u0627\u0643 ", L" \u00B7 \u30CD\u30C3\u30C8 ")) +
+            classic_cutin_rtl_num(pct, rtl) + L"%";
+    } else if (clips.post_clang_active) {
+        line += std::wstring(classic_cutin_pick(
+            lang, L" \u00B7 Post Clang", L" \u00B7 \u0627\u0631\u062A\u062F\u0627\u062F \u0627\u0644\u0642\u0627\u0626\u0645", L" \u00B7 \u30DD\u30B9\u30C8\u53CD\u5F3E"));
+    } else if (clips.hitstop_active) {
+        line += std::wstring(classic_cutin_pick(
+            lang, L" \u00B7 Hitstop", L" \u00B7 \u062A\u062C\u0645\u064A\u062F \u0627\u0644\u0635\u062F\u0645\u0629", L" \u00B7 \u30D2\u30C3\u30C8\u30B9\u30C8\u30C3\u30D7"));
+    }
+    return line;
+}
+
 
 inline std::wstring classic_cutin_rtl_num(std::uint64_t value, bool rtl) {
     const std::wstring digits = std::to_wstring(value);
@@ -573,6 +800,10 @@ public:
         active_beat_.reset();
         queue_.clear();
         preview_locked_ = false;
+        choreo_bridge_.reset();
+        has_prev_ball_ = false;
+        prev_ball_x_ = 128u;
+        prev_ball_y_ = 120u;
     }
 
     void set_enabled(bool enabled) noexcept {
@@ -586,6 +817,7 @@ public:
 
     void set_speed_mode(ClassicDialogueSpeedMode mode) noexcept {
         speed_mode_ = mode;
+        (void)choreo_bridge_.set_speed_mode(to_classic_choreo_speed_mode(mode));
     }
 
     ClassicDialogueSpeedMode speed_mode() const noexcept {
@@ -605,6 +837,7 @@ public:
             speed_mode_ = ClassicDialogueSpeedMode::normal_1x;
             break;
         }
+        (void)choreo_bridge_.set_speed_mode(to_classic_choreo_speed_mode(speed_mode_));
         if (speed_mode_ == ClassicDialogueSpeedMode::instant && active_beat_ && !preview_locked_) {
             (void)skip_beat(nullptr);
         }
@@ -658,6 +891,63 @@ public:
         queue_.clear();
         active_beat_ = rec;
         preview_locked_ = true;
+
+        auto snap = build_classic_choreo_host_snapshot(state);
+        if (force_special_move) {
+            snap.has_special_move = true;
+            if (snap.shot_archetype == ClassicChoreoShotArchetype::ordinary) {
+                snap.shot_archetype = ClassicChoreoShotArchetype::drive;
+            }
+        }
+        if (kind == ClassicDuelCutInBeatKind::goal_celebration) {
+            snap.phase = FieldSessionPhase::goal_celebration_pending;
+            snap.is_goal_scored = true;
+            snap.keeper_reaction = ClassicChoreoKeeperReaction::blow_away_net;
+        } else if (kind == ClassicDuelCutInBeatKind::keeper_duel) {
+            snap.phase = FieldSessionPhase::direct_keeper_result_pending;
+            snap.is_keeper_interaction = true;
+        } else if (kind == ClassicDuelCutInBeatKind::stunned_keeper) {
+            snap.phase = FieldSessionPhase::stunned_keeper_decided;
+            snap.is_keeper_interaction = true;
+            snap.keeper_reaction = ClassicChoreoKeeperReaction::stunned_recovery;
+        } else if (kind == ClassicDuelCutInBeatKind::keeper_outlet) {
+            snap.phase = FieldSessionPhase::keeper_outlet_pending;
+            snap.is_keeper_interaction = true;
+            snap.keeper_reaction = ClassicChoreoKeeperReaction::catch_clean;
+        } else if (kind == ClassicDuelCutInBeatKind::shot_approach ||
+                   kind == ClassicDuelCutInBeatKind::ball_flight_streak) {
+            snap.phase = FieldSessionPhase::shot_flight_pending;
+        }
+        (void)choreo_bridge_.sync_snapshot(snap);
+        (void)choreo_bridge_.step_frame(rec.elapsed_frames);
+    }
+
+    void sync_choreo_from_state(
+        const MatchRuntimeState& state,
+        ClassicLanguage lang = ClassicLanguage::english,
+        float ball_vx = 0.0f,
+        float ball_vy = 0.0f) noexcept {
+        if (preview_locked_) {
+            return;
+        }
+        const auto snap = build_classic_choreo_host_snapshot(state, lang, ball_vx, ball_vy);
+        (void)choreo_bridge_.sync_snapshot(snap);
+        prev_ball_x_ = state.session.current.field.ball_x;
+        prev_ball_y_ = state.session.current.field.ball_y;
+        has_prev_ball_ = true;
+    }
+
+    ClassicChoreoStatus seek_choreo_replay_frame(std::uint32_t target_tick) noexcept {
+        return choreo_bridge_.seek_replay_frame(target_tick);
+    }
+
+    const ClassicChoreoHostBridge& choreo_bridge() const noexcept { return choreo_bridge_; }
+    ClassicChoreoHostBridge& mutable_choreo_bridge() noexcept { return choreo_bridge_; }
+    ClassicChoreoHostResolvedClips resolved_choreo() const noexcept {
+        return choreo_bridge_.resolve_presentation();
+    }
+    ClassicChoreoCutInFraming resolved_choreo_framing() const noexcept {
+        return choreo_bridge_.resolve_cutin_framing();
     }
 
     // Zero-simulation-mutation observer: reads MatchStepResult::events and immutable states only.
@@ -671,6 +961,11 @@ public:
         if (!enabled_ || preview_locked_) {
             return;
         }
+        const float vx = static_cast<float>(static_cast<int>(current.session.current.field.ball_x) -
+                                            static_cast<int>(previous.session.current.field.ball_x));
+        const float vy = static_cast<float>(static_cast<int>(current.session.current.field.ball_y) -
+                                            static_cast<int>(previous.session.current.field.ball_y));
+        sync_choreo_from_state(current, ClassicLanguage::english, vx, vy);
 
         bool saw_goal_beat = false;
         bool saw_flight_beat = false;
@@ -729,6 +1024,9 @@ public:
               ClassicHostAudioEngine* host_audio = nullptr,
               ClassicHostFoundationRuntime* foundation = nullptr,
               bool render_check_active = false) {
+        if (!preview_locked_ && enabled_) {
+            (void)choreo_bridge_.step_frame(1u);
+        }
         if (!active_beat_) {
             return start_next_if_idle(mixer, host_audio, foundation, render_check_active);
         }
@@ -816,6 +1114,16 @@ public:
                    !preview_locked_ && f < 10u) {
             fx.shake_offset_x = (f % 2u == 0u) ? 2 : -2;
         }
+        const auto c = choreo_bridge_.resolve_presentation();
+        if (c.active) {
+            if (c.flash_alpha > fx.flash_alpha) {
+                fx.flash_alpha = c.flash_alpha;
+            }
+            if (!preview_locked_ && c.shake_impulse_px > 0u && fx.shake_offset_x == 0) {
+                const int mag = std::clamp<int>(static_cast<int>(c.shake_impulse_px), 1, 6);
+                fx.shake_offset_x = (f % 2u == 0u) ? mag : -mag;
+            }
+        }
         return fx;
     }
 
@@ -872,6 +1180,8 @@ public:
         view.net_ripple_phase = static_cast<std::uint8_t>((beat.elapsed_frames / 3u) % 8u);
         view.queued_remaining = queue_.size();
         view.speed_mode = speed_mode_;
+        view.choreo_clips = choreo_bridge_.resolve_presentation();
+        view.choreo_framing = choreo_bridge_.resolve_cutin_framing();
         view.screen_fx = current_screen_fx();
 
         const std::uint8_t away_team_id = static_cast<std::uint8_t>(
@@ -911,14 +1221,17 @@ public:
             actor.portrait.active = is_attacker || (beat.kind == ClassicDuelCutInBeatKind::keeper_outlet);
             actor.portrait.actor_id = aid;
             actor.portrait.portrait_id = "actor_" + std::to_string(static_cast<unsigned>(aid));
-            if (beat.kind == ClassicDuelCutInBeatKind::goal_celebration) {
-                actor.portrait.expression = is_attacker ? "joy" : "shock";
+            if (view.choreo_clips.active) {
+                actor.portrait.expression = std::string(
+                    is_attacker ? view.choreo_clips.primary_expr_key() : view.choreo_clips.secondary_expr_key());
+            } else if (beat.kind == ClassicDuelCutInBeatKind::goal_celebration) {
+                actor.portrait.expression = is_attacker ? "smiling" : "shocked";
             } else if (beat.kind == ClassicDuelCutInBeatKind::stunned_keeper && !is_attacker) {
-                actor.portrait.expression = "shock";
+                actor.portrait.expression = "shocked";
             } else if (beat.kind == ClassicDuelCutInBeatKind::keeper_outlet && !is_attacker) {
                 actor.portrait.expression = "determined";
             } else {
-                actor.portrait.expression = is_attacker ? "determined" : "focused";
+                actor.portrait.expression = is_attacker ? "determined" : "neutral";
             }
             actor.portrait.team_id = actor.is_home ? std::uint8_t{0u} : away_team_id;
             actor.portrait.away_kit = !actor.is_home;
@@ -1497,6 +1810,10 @@ private:
     ClassicDialogueSpeedMode speed_mode_ = ClassicDialogueSpeedMode::normal_1x;
     std::optional<BeatRecord> active_beat_{};
     std::deque<BeatRecord> queue_{};
+    ClassicChoreoHostBridge choreo_bridge_{};
+    std::uint16_t prev_ball_x_ = 128u;
+    std::uint16_t prev_ball_y_ = 120u;
+    bool has_prev_ball_ = false;
 };
 
 struct ClassicBossMomentBannerView {

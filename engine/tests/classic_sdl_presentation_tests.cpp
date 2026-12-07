@@ -5227,6 +5227,85 @@ void check_sprint15_waves_abc_combined_gl33(
             present_gl33(renderer,*gm,cache,gl_ctx);
             gm->password_ui.mode=ClassicPasswordOverlayMode::hidden;
             gm->language=ClassicLanguage::english;
+
+            // Live 34-stage ClassicStoryFlowController + ClassicChoreoHostBridge + Replay Theater sync
+            require(gm->story.begin_campaign_stage(1u,true) && gm->story.active(),
+                    "Stage 1 story flow failed to start");
+            gm->story.set_speed_mode(ClassicDialogueSpeedMode::instant);
+            PracticeSdlInput dummy_input;
+            for(int guard=0;guard<8 && gm->story.active();++guard) {
+                (void)handle_classic_sdl_story_action(*gm,ClassicStoryActionInput::confirm,&dummy_input,true);
+            }
+            require(!gm->story.active() && gm->story.story_flow().phase()==StoryFlowPhase::in_play,
+                    "Story flow did not advance into in_play");
+
+            MatchRuntimeState s_ht=gm->state;
+            s_ht.session.phase=FieldSessionPhase::observed_period_display;
+            s_ht.session.score.emplace();
+            s_ht.session.score->left_goals=2u;
+            s_ht.session.score->right_goals=1u;
+            gm->story.observe_match_state(s_ht.session,gm->stats,&gm->audio_mixer);
+            require(gm->story.active() && gm->story.story_flow().phase()==StoryFlowPhase::halftime,
+                    "Halftime beat did not fire");
+            (void)handle_classic_sdl_story_action(*gm,ClassicStoryActionInput::skip_scene,&dummy_input,true);
+
+            s_ht.session.phase=FieldSessionPhase::keeper_presentation_pending;
+            gm->story.observe_match_state(s_ht.session,gm->stats,&gm->audio_mixer);
+            require(gm->story.active() && gm->story.story_flow().phase()==StoryFlowPhase::rival_showdown,
+                    "Rival showdown did not fire");
+            (void)handle_classic_sdl_story_action(*gm,ClassicStoryActionInput::confirm,&dummy_input,true);
+
+            s_ht.session.phase=FieldSessionPhase::match_result_pending;
+            gm->story.observe_match_state(s_ht.session,gm->stats,&gm->audio_mixer);
+            require(gm->story.active() && gm->story.story_flow().phase()==StoryFlowPhase::post_match,
+                    "Post-match beat did not fire");
+            gm->language=ClassicLanguage::arabic;
+            present_gl33(renderer,*gm,cache,gl_ctx);
+
+            save_classic_sdl_slot_cmsf(*gm,0u);
+            (void)handle_classic_sdl_story_action(*gm,ClassicStoryActionInput::confirm,&dummy_input,true);
+            require(gm->story.story_flow().current_stage()==2u,
+                    "Next Stage choice did not advance to Stage 2");
+            load_classic_sdl_slot_cmsf(*gm,0u);
+            require(gm->story.story_flow().current_stage()==1u &&
+                    gm->story.story_flow().phase()==StoryFlowPhase::post_match,
+                    "CMSF sidecar reload did not restore Stage 1 post_match");
+            const auto bad_cmsf=classic_sdl_slot_cmsf(*gm,0u);
+            {
+                std::ofstream bad_out(bad_cmsf,std::ios::binary|std::ios::trunc);
+                const std::uint8_t junk[40]{0xAAu,0x55u};
+                bad_out.write(reinterpret_cast<const char*>(junk),sizeof(junk));
+            }
+            const auto before_corrupt=gm->story.export_story_flow_snapshot();
+            require(!gm->story.load_story_flow_snapshot_file(bad_cmsf),
+                    "Corrupt CMSF unexpectedly loaded");
+            const auto after_corrupt=gm->story.export_story_flow_snapshot();
+            require(std::memcmp(&before_corrupt,&after_corrupt,sizeof(before_corrupt))==0,
+                    "Corrupt CMSF mutated story flow state");
+            gm->story.reset_story_flow();
+
+            gm->duel_cutin.reset();
+            MatchRuntimeState prev_c=gm->state;
+            MatchRuntimeState goal_c=gm->state;
+            goal_c.session.phase=FieldSessionPhase::goal_celebration_pending;
+            goal_c.session.action=ActionContext{};
+            goal_c.session.action->action=6u;
+            goal_c.session.action->move_flags=1u;
+            gm->duel_cutin.observe_step({},prev_c,goal_c,&gm->audio_mixer,&gm->host_audio,&gm->foundation,false);
+            for(int t=0;t<4;++t)(void)gm->duel_cutin.tick(&gm->audio_mixer,&gm->host_audio,&gm->foundation,false);
+            const auto cv=gm->duel_cutin.build_view(ClassicLanguage::arabic);
+            require(cv.choreo_clips.active && cv.choreo_clips.net_active &&
+                    cv.choreo_clips.primary_clip_key()=="celebrate",
+                    "Choreo host bridge failed goal clip mapping");
+            std::deque<MatchRuntimeState> clip_frames{prev_c,goal_c,goal_c,goal_c};
+            gm->extras.mutable_replay_theater().open_from_frames(std::move(clip_frames),gm->state,ClassicLanguage::arabic);
+            gm->extras.mutable_replay_theater().step_frame(-1);
+            sync_classic_sdl_choreo_replay_theater(*gm);
+            require(gm->duel_cutin.resolved_choreo().active,
+                    "Replay Theater choreo seek sync inactive");
+            present_gl33(renderer,*gm,cache,gl_ctx);
+            (void)gm->extras.close_replay_theater();
+            gm->language=ClassicLanguage::english;
         }
         if(auto live=gm->extras.close_replay_theater()) {
             gm->state=*live;

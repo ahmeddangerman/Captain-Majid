@@ -6,12 +6,15 @@
 #include "captain/classic_agy_sprite_pack.hpp"
 #include "captain/classic_agy_story_dialogue.hpp"
 #include "captain/classic_localization.hpp"
+#include "captain/classic_story_flow_bridge.hpp"
 #include "captain/phase_session.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -83,7 +86,106 @@ struct ClassicStoryBoxView {
     ClassicStoryPortraitSlotView display_right_portrait{};
     ClassicPortraitSlot display_active_slot = ClassicPortraitSlot::none;
     ClassicStoryScreenFx screen_fx{};
+    bool story_flow_active = false;
+    bool password_prompt_open = false;
+    std::uint8_t story_flow_stage = 0;
+    StoryFlowPhase story_flow_phase = StoryFlowPhase::idle;
+    std::array<CampaignStoryChoiceAction, 4> choice_actions{};
+    std::wstring subtitle_line{};
+    std::wstring extra_info_line{};
 };
+
+inline std::string_view classic_story_flow_expression_key(StoryPortraitExpression expr) noexcept {
+    switch (expr) {
+    case StoryPortraitExpression::determined: return "determined";
+    case StoryPortraitExpression::shocked: return "shocked";
+    case StoryPortraitExpression::shouting: return "shouting";
+    case StoryPortraitExpression::smiling: return "smiling";
+    case StoryPortraitExpression::exhausted: return "exhausted";
+    case StoryPortraitExpression::neutral:
+    default:
+        return "neutral";
+    }
+}
+
+inline bool classic_story_flow_speaker_is_home(std::string_view speaker_id) noexcept {
+    std::string lower;
+    lower.reserve(speaker_id.size());
+    for (unsigned char ch : speaker_id) {
+        lower.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    return lower.empty() || lower == "narrator" || lower == "commentator" || lower == "coach" ||
+        lower == "tsubasa" || lower == "majid" || lower == "ozora" ||
+        lower == "misaki" || lower == "yasin" || lower == "taro" ||
+        lower == "wakabayashi" || lower == "walid" || lower == "genzo" ||
+        lower == "hyuga" || lower == "bassam" || lower == "kojiro" ||
+        lower == "misugi" || lower == "jun" ||
+        lower == "matsuyama" || lower == "hikaru" ||
+        lower == "ishizaki" || lower == "ryo" ||
+        lower == "morisaki" || lower == "yuzo" ||
+        lower == "roberto" || lower == "hongo" ||
+        lower == "katagiri" || lower == "mikami" ||
+        lower == "nankatsu" || lower == "japan" || lower == "sao_paulo";
+}
+
+inline std::uint8_t resolve_classic_story_portrait_actor_id(std::string_view portrait_id) noexcept;
+
+inline std::uint8_t classic_story_flow_actor_id(std::string_view speaker_id, std::uint8_t stage1) noexcept {
+    const std::uint8_t base = resolve_classic_story_portrait_actor_id(speaker_id);
+    if (base != 0u) {
+        return base;
+    }
+    std::string lower;
+    lower.reserve(speaker_id.size());
+    for (unsigned char ch : speaker_id) {
+        lower.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    if (lower.empty() || lower == "narrator" || lower == "commentator" || lower == "announcer") {
+        return 0u;
+    }
+    if (lower.find("wakabayashi") != std::string::npos || lower.find("hernandez") != std::string::npos ||
+        lower.find("muller") != std::string::npos || lower.find("wakashimazu") != std::string::npos ||
+        lower.find("morisaki") != std::string::npos) {
+        return 1u;
+    }
+    if (lower.find("schneider") != std::string::npos || lower.find("napoleon") != std::string::npos ||
+        lower.find("hyuga") != std::string::npos || lower.find("santana") != std::string::npos) {
+        return 9u;
+    }
+    if (lower.find("diaz") != std::string::npos || lower.find("carlos") != std::string::npos ||
+        lower.find("coimbra") != std::string::npos || lower.find("tsubasa") != std::string::npos) {
+        return 10u;
+    }
+    if (lower.find("pierre") != std::string::npos || lower.find("misaki") != std::string::npos ||
+        lower.find("tachibana") != std::string::npos) {
+        return 11u;
+    }
+    return static_cast<std::uint8_t>(((stage1 > 0u ? stage1 - 1u : 0u) % 9u) + 2u);
+}
+
+inline std::size_t classic_utf8_codepoint_count(std::string_view utf8) noexcept {
+    std::size_t count = 0u;
+    for (unsigned char b : utf8) {
+        if ((b & 0xC0u) != 0x80u) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+inline std::string_view classic_utf8_prefix_codepoints(std::string_view utf8, std::size_t max_cps) noexcept {
+    std::size_t count = 0u;
+    for (std::size_t i = 0u; i < utf8.size(); ++i) {
+        const unsigned char b = static_cast<unsigned char>(utf8[i]);
+        if ((b & 0xC0u) != 0x80u) {
+            if (count == max_cps) {
+                return utf8.substr(0u, i);
+            }
+            ++count;
+        }
+    }
+    return utf8;
+}
 
 inline std::uint8_t resolve_classic_story_portrait_actor_id(std::string_view portrait_id) noexcept {
     if (portrait_id.empty()) {
@@ -411,7 +513,24 @@ public:
         }
         std::string json{std::istreambuf_iterator<char>(input), {}};
         script_ = parse_classic_story_script_json(json);
+        (void)story_flow_.attach_custom_story_pack_json(json, nullptr);
         story_enabled_ = true;
+    }
+
+    bool load_story_flow_override_json(std::string_view json_utf8, std::string* error_out = nullptr) {
+        const bool ok = story_flow_.attach_custom_story_pack_json(json_utf8, error_out);
+        if (ok) {
+            story_enabled_ = true;
+        }
+        return ok;
+    }
+
+    void clear_story_flow_override() noexcept {
+        story_flow_.clear_custom_story_pack();
+    }
+
+    bool has_custom_story_flow_pack() const noexcept {
+        return story_flow_.has_custom_story_pack();
     }
 
     void load_trigger_pack(const std::filesystem::path& path) {
@@ -428,12 +547,206 @@ public:
     void set_story_enabled(bool enabled) noexcept { story_enabled_ = enabled; }
     bool is_story_enabled() const noexcept { return story_enabled_; }
 
+    bool story_flow_active() const noexcept {
+        const auto ph = story_flow_.phase();
+        return ph == StoryFlowPhase::milestone_intro ||
+               ph == StoryFlowPhase::pre_match ||
+               ph == StoryFlowPhase::halftime ||
+               ph == StoryFlowPhase::rival_showdown ||
+               ph == StoryFlowPhase::post_match ||
+               ph == StoryFlowPhase::arc_ending;
+    }
+
     bool active() const noexcept {
-        return runner_.has_value() && !runner_->state().finished;
+        return story_flow_active() || (runner_.has_value() && !runner_->state().finished);
+    }
+
+    bool begin_campaign_stage(std::uint8_t stage1, bool play_milestone_intro = true) {
+        if (!story_flow_.begin_stage(stage1, play_milestone_intro)) {
+            return false;
+        }
+        runner_.reset();
+        story_enabled_ = true;
+        story_flow_halftime_shown_ = false;
+        story_flow_rival_shown_ = false;
+        story_flow_post_match_shown_ = false;
+        last_dispatched_choice_ = CampaignStoryChoiceAction::none;
+        reset_story_flow_page_state();
+        return true;
+    }
+
+    bool begin_campaign_stage0(std::uint8_t stage0, bool play_milestone_intro = true) {
+        if (stage0 >= 34u) {
+            return false;
+        }
+        return begin_campaign_stage(static_cast<std::uint8_t>(stage0 + 1u), play_milestone_intro);
+    }
+
+    bool trigger_story_flow_halftime(std::uint8_t home_goals, std::uint8_t away_goals) {
+        if (!story_flow_.trigger_halftime(home_goals, away_goals)) {
+            return false;
+        }
+        runner_.reset();
+        story_enabled_ = true;
+        story_flow_halftime_shown_ = true;
+        reset_story_flow_page_state();
+        return true;
+    }
+
+    bool trigger_story_flow_rival_showdown(bool include_special_cue = true) {
+        if (!story_flow_.trigger_rival_showdown(include_special_cue)) {
+            return false;
+        }
+        runner_.reset();
+        story_enabled_ = true;
+        story_flow_rival_shown_ = true;
+        reset_story_flow_page_state();
+        return true;
+    }
+
+    bool trigger_story_flow_post_match(
+        std::uint8_t home_goals,
+        std::uint8_t away_goals,
+        bool home_won_shootout = false) {
+        if (!story_flow_.trigger_post_match(home_goals, away_goals, home_won_shootout)) {
+            return false;
+        }
+        runner_.reset();
+        story_enabled_ = true;
+        story_flow_post_match_shown_ = true;
+        reset_story_flow_page_state();
+        return true;
+    }
+
+    void reset_story_flow() noexcept {
+        story_flow_.reset();
+        story_flow_halftime_shown_ = false;
+        story_flow_rival_shown_ = false;
+        story_flow_post_match_shown_ = false;
+        story_flow_choice_cursor_ = 0u;
+        story_flow_choice_moved_ = false;
+        last_dispatched_choice_ = CampaignStoryChoiceAction::none;
+        story_flow_revealed_cps_ = 0u;
+        story_flow_last_key_ = 0u;
+    }
+
+    const ClassicStoryFlowController& story_flow() const noexcept { return story_flow_; }
+    ClassicStoryFlowController& mutable_story_flow() noexcept { return story_flow_; }
+
+    bool has_story_flow_choices() const noexcept {
+        if (!story_flow_active()) {
+            return false;
+        }
+        return story_flow_.current_view().choice_count > 0u;
+    }
+
+    bool select_story_flow_choice(CampaignStoryChoiceAction action) {
+        const auto prev_stage = story_flow_.current_stage();
+        const auto prev_phase = story_flow_.phase();
+        if (!story_flow_.select_choice(action)) {
+            return false;
+        }
+        last_dispatched_choice_ = action;
+        if (action == CampaignStoryChoiceAction::retry_match) {
+            story_flow_halftime_shown_ = false;
+            story_flow_rival_shown_ = false;
+            story_flow_post_match_shown_ = false;
+            reset_story_flow_page_state();
+        } else if (action == CampaignStoryChoiceAction::next_stage) {
+            if (story_flow_.current_stage() != prev_stage) {
+                story_flow_halftime_shown_ = false;
+                story_flow_rival_shown_ = false;
+                story_flow_post_match_shown_ = false;
+            }
+            if (story_flow_.phase() != prev_phase || story_flow_.current_stage() != prev_stage) {
+                reset_story_flow_page_state();
+            }
+        } else if (action == CampaignStoryChoiceAction::review_tactics &&
+                   prev_phase == StoryFlowPhase::halftime) {
+            story_flow_choice_moved_ = false;
+        }
+        return true;
+    }
+
+    CampaignStoryChoiceAction last_dispatched_choice() const noexcept {
+        return last_dispatched_choice_;
+    }
+
+    CampaignStoryChoiceAction consume_last_dispatched_choice() noexcept {
+        const auto act = last_dispatched_choice_;
+        last_dispatched_choice_ = CampaignStoryChoiceAction::none;
+        return act;
+    }
+
+    ClassicStoryFlowSnapshot export_story_flow_snapshot() const noexcept {
+        return story_flow_.export_snapshot();
+    }
+
+    bool restore_story_flow_snapshot(const ClassicStoryFlowSnapshot& snap) {
+        if (!story_flow_.restore_snapshot(snap)) {
+            return false;
+        }
+        runner_.reset();
+        story_enabled_ = story_flow_.current_stage() != 0u || story_enabled_;
+        const auto ph = story_flow_.phase();
+        if (ph == StoryFlowPhase::halftime) {
+            story_flow_halftime_shown_ = true;
+        } else if (ph == StoryFlowPhase::rival_showdown) {
+            story_flow_rival_shown_ = true;
+        } else if (ph == StoryFlowPhase::post_match || ph == StoryFlowPhase::arc_ending ||
+                   ph == StoryFlowPhase::completed) {
+            story_flow_post_match_shown_ = true;
+        } else if (ph == StoryFlowPhase::milestone_intro || ph == StoryFlowPhase::pre_match ||
+                   ph == StoryFlowPhase::idle) {
+            story_flow_halftime_shown_ = false;
+            story_flow_rival_shown_ = false;
+            story_flow_post_match_shown_ = false;
+        }
+        reset_story_flow_page_state();
+        return true;
+    }
+
+    bool save_story_flow_snapshot_file(const std::filesystem::path& path) const {
+        std::error_code ec;
+        if (path.has_parent_path()) {
+            std::filesystem::create_directories(path.parent_path(), ec);
+            if (ec) {
+                return false;
+            }
+        }
+        const ClassicStoryFlowSnapshot snap = export_story_flow_snapshot();
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            return false;
+        }
+        out.write(reinterpret_cast<const char*>(&snap), sizeof(snap));
+        return static_cast<bool>(out);
+    }
+
+    bool load_story_flow_snapshot_file(const std::filesystem::path& path) {
+        std::ifstream in(path, std::ios::binary | std::ios::ate);
+        if (!in) {
+            return false;
+        }
+        const auto sz = in.tellg();
+        if (sz != static_cast<std::streamoff>(sizeof(ClassicStoryFlowSnapshot))) {
+            return false;
+        }
+        in.seekg(0, std::ios::beg);
+        ClassicStoryFlowSnapshot snap{};
+        in.read(reinterpret_cast<char*>(&snap), sizeof(snap));
+        if (!in) {
+            return false;
+        }
+        return restore_story_flow_snapshot(snap);
     }
 
     bool auto_next() const noexcept { return auto_next_; }
-    void set_auto_next(bool enabled) noexcept { auto_next_ = enabled; auto_wait_ticks_ = 0; }
+    void set_auto_next(bool enabled) noexcept {
+        auto_next_ = enabled;
+        auto_wait_ticks_ = 0;
+        story_flow_.set_auto_advance(enabled);
+    }
     void toggle_auto_next() noexcept { set_auto_next(!auto_next_); }
 
     ClassicDialogueSpeedMode speed_mode() const noexcept { return speed_mode_; }
@@ -524,6 +837,37 @@ public:
         if (!active()) {
             return;
         }
+        if (story_flow_active()) {
+            const auto sv = story_flow_.current_view();
+            const std::size_t total_cps = classic_utf8_codepoint_count(sv.dialogue_text);
+            if (story_flow_revealed_cps_ < total_cps &&
+                speed_mode_ != ClassicDialogueSpeedMode::instant) {
+                story_flow_revealed_cps_ = total_cps;
+                auto_wait_ticks_ = 0;
+                return;
+            }
+            const bool is_post_or_completed =
+                sv.phase == StoryFlowPhase::post_match || sv.phase == StoryFlowPhase::completed;
+            const bool is_last_ending_page =
+                sv.phase == StoryFlowPhase::arc_ending &&
+                (sv.page_index + 1u >= sv.page_count || story_flow_choice_moved_);
+            const bool is_halftime_choice =
+                sv.phase == StoryFlowPhase::halftime && story_flow_choice_moved_;
+            if (sv.choice_count > 0u &&
+                (is_post_or_completed || is_last_ending_page || is_halftime_choice)) {
+                const std::size_t idx = std::min<std::size_t>(story_flow_choice_cursor_, sv.choice_count - 1u);
+                if (sv.choices[idx].enabled &&
+                    select_story_flow_choice(sv.choices[idx].action)) {
+                    auto_wait_ticks_ = 0;
+                    return;
+                }
+            }
+            if (story_flow_.advance()) {
+                reset_story_flow_page_state();
+            }
+            auto_wait_ticks_ = 0;
+            return;
+        }
         runner_->confirm();
         auto_wait_ticks_ = 0;
         last_revealed_glyphs_ = runner_->state().revealed_glyphs;
@@ -538,12 +882,40 @@ public:
         if (!active()) {
             return;
         }
+        if (story_flow_active()) {
+            const auto sv = story_flow_.current_view();
+            if (sv.choice_count == 0u) {
+                return;
+            }
+            std::size_t cur = std::min<std::size_t>(story_flow_choice_cursor_, sv.choice_count - 1u);
+            const int dir = delta < 0 ? -1 : 1;
+            for (std::size_t step = 0u; step < sv.choice_count; ++step) {
+                const std::size_t n = sv.choice_count;
+                cur = static_cast<std::size_t>(
+                    (static_cast<long long>(cur) + dir + static_cast<long long>(n)) %
+                    static_cast<long long>(n));
+                if (sv.choices[cur].enabled) {
+                    story_flow_choice_cursor_ = cur;
+                    story_flow_choice_moved_ = true;
+                    break;
+                }
+            }
+            return;
+        }
         runner_->move_choice(delta);
     }
 
     bool skip_scene() {
         if (!active()) {
             return false;
+        }
+        if (story_flow_active()) {
+            const bool ok = story_flow_.skip();
+            if (ok) {
+                reset_story_flow_page_state();
+                auto_wait_ticks_ = 0;
+            }
+            return ok;
         }
         const bool ok = runner_->skip_scene();
         if (ok && runner_->state().finished) {
@@ -557,6 +929,16 @@ public:
     bool skip_all() {
         if (!active()) {
             return false;
+        }
+        if (story_flow_active()) {
+            while (story_flow_active()) {
+                if (!story_flow_.skip()) {
+                    break;
+                }
+            }
+            reset_story_flow_page_state();
+            auto_wait_ticks_ = 0;
+            return true;
         }
         const bool ok = runner_->skip_all();
         if (ok && runner_->state().finished) {
@@ -577,6 +959,30 @@ public:
             }
         }
         if (!active()) {
+            return;
+        }
+        if (story_flow_active()) {
+            sync_story_flow_page_key();
+            const auto sv = story_flow_.current_view();
+            const std::size_t total_cps = classic_utf8_codepoint_count(sv.dialogue_text);
+            const std::size_t prev_cps = story_flow_revealed_cps_;
+            if (speed_mode_ == ClassicDialogueSpeedMode::instant) {
+                story_flow_revealed_cps_ = total_cps;
+            } else {
+                const std::size_t inc = (speed_mode_ == ClassicDialogueSpeedMode::fast_2x) ? 2u : 1u;
+                story_flow_revealed_cps_ = std::min<std::size_t>(total_cps, story_flow_revealed_cps_ + inc);
+            }
+            if (story_flow_revealed_cps_ > prev_cps && mixer && (story_flow_revealed_cps_ % 3u) == 1u) {
+                mixer->play_sfx(ClassicAudioCue::text_typewriter_blip, false);
+            }
+            if (auto_next_ && story_flow_revealed_cps_ >= total_cps && sv.choice_count == 0u) {
+                story_flow_.set_auto_advance(true);
+                if (story_flow_.tick_frame()) {
+                    reset_story_flow_page_state();
+                }
+            } else {
+                auto_wait_ticks_ = 0;
+            }
             return;
         }
         const auto view_before = runner_->current_view();
@@ -623,6 +1029,48 @@ public:
         }
         const auto prev = last_phase_;
         last_phase_ = session.phase;
+
+        if (story_flow_.current_stage() != 0u) {
+            const std::uint8_t home_goals = session.score ? session.score->left_goals : std::uint8_t{0u};
+            const std::uint8_t away_goals = session.score ? session.score->right_goals : std::uint8_t{0u};
+            if (session.phase == FieldSessionPhase::observed_period_display &&
+                !story_flow_halftime_shown_) {
+                if (trigger_story_flow_halftime(home_goals, away_goals)) {
+                    if (mixer) {
+                        mixer->play_bgm(ClassicAudioCue::halftime_tactics_bgm, 200u);
+                    }
+                    return;
+                }
+            }
+            if (session.phase == FieldSessionPhase::keeper_presentation_pending &&
+                !story_flow_rival_shown_ &&
+                story_flow_.phase() == StoryFlowPhase::in_play) {
+                const bool special_cue = !session.action || session.action->move_flags != 0u ||
+                    (session.current.field.ball_owner < 22u);
+                if (trigger_story_flow_rival_showdown(special_cue)) {
+                    if (mixer) {
+                        mixer->play_bgm(ClassicAudioCue::special_duel_bgm, 200u);
+                    }
+                    return;
+                }
+            }
+            if (session.phase == FieldSessionPhase::match_result_pending &&
+                !story_flow_post_match_shown_) {
+                bool home_won_shootout = (home_goals > away_goals);
+                if (home_goals == away_goals) {
+                    if (session.original_penalty) {
+                        home_won_shootout =
+                            session.original_penalty->goals610[0] > session.original_penalty->goals610[1];
+                    } else if (session.campaign && session.campaign->last_result) {
+                        home_won_shootout =
+                            session.campaign->last_result->route == ClassicResultRoute::home_win_scene;
+                    }
+                }
+                if (trigger_story_flow_post_match(home_goals, away_goals, home_won_shootout)) {
+                    return;
+                }
+            }
+        }
 
         ClassicMatchEventKind ev = ClassicMatchEventKind::none;
         if (!prev.has_value() && session.phase == FieldSessionPhase::goal_kickoff_pending) {
@@ -687,6 +1135,129 @@ public:
         ClassicStoryBoxView box{};
         box.screen_fx = current_screen_fx();
         if (!active()) {
+            return box;
+        }
+        if (story_flow_active()) {
+            story_flow_.set_language(language);
+            sync_story_flow_page_key();
+            const auto sv = story_flow_.current_view();
+            const bool rtl = sv.right_to_left;
+            box.active = true;
+            box.story_flow_active = true;
+            box.password_prompt_open = sv.password_prompt_open;
+            box.story_flow_stage = sv.stage;
+            box.story_flow_phase = sv.phase;
+            box.right_to_left = rtl;
+            box.scene_id = std::string(sv.scene_or_beat_id);
+            box.background_key = sv.phase == StoryFlowPhase::halftime
+                ? "locker_room"
+                : (sv.phase == StoryFlowPhase::rival_showdown ? "stadium_duel" : "campaign_story");
+            box.speaker = classic_story_utf8_to_wide(sv.speaker_name);
+            box.subtitle_line = classic_story_utf8_to_wide(sv.stage_title);
+            if (sv.has_tactical_hint && !sv.tactical_hint.empty() &&
+                (story_flow_.tactical_hint_pinned() || sv.phase == StoryFlowPhase::halftime)) {
+                box.extra_info_line = classic_story_utf8_to_wide(sv.tactical_hint);
+            } else if (sv.has_special_cue && !sv.special_cue_caption.empty()) {
+                box.extra_info_line = classic_story_utf8_to_wide(sv.special_cue_caption);
+            } else if (sv.has_next_stage_teaser && !sv.next_stage_teaser.empty()) {
+                box.extra_info_line = classic_story_utf8_to_wide(sv.next_stage_teaser);
+            }
+
+            const std::size_t total_cps = classic_utf8_codepoint_count(sv.dialogue_text);
+            const std::size_t shown_cps = (speed_mode_ == ClassicDialogueSpeedMode::instant)
+                ? total_cps
+                : std::min<std::size_t>(story_flow_revealed_cps_, total_cps);
+            const bool fully_revealed = shown_cps >= total_cps;
+            const auto revealed_utf8 = classic_utf8_prefix_codepoints(sv.dialogue_text, shown_cps);
+            const auto raw_body = classic_story_utf8_to_wide(revealed_utf8);
+
+            const bool waiting_choice = sv.choice_count > 0u &&
+                (sv.phase == StoryFlowPhase::post_match ||
+                 sv.phase == StoryFlowPhase::completed ||
+                 sv.phase == StoryFlowPhase::halftime ||
+                 sv.phase == StoryFlowPhase::arc_ending);
+            box.waiting_for_choice = waiting_choice;
+            box.page_fully_revealed = fully_revealed;
+            box.body_with_indicator = classic_dialogue_prompt_text(
+                raw_body, fully_revealed && !waiting_choice, language);
+            for (std::size_t i = 0u; i < sv.choice_count && i < 4u; ++i) {
+                if (sv.choices[i].enabled) {
+                    box.choice_labels.push_back(classic_story_utf8_to_wide(sv.choices[i].label));
+                    box.choice_actions[box.choice_labels.size() - 1u] = sv.choices[i].action;
+                }
+            }
+            if (!box.choice_labels.empty()) {
+                box.selected_choice_index = std::min<std::size_t>(
+                    story_flow_choice_cursor_, box.choice_labels.size() - 1u);
+            }
+            box.page_index = sv.page_index;
+            box.page_count = std::max<std::size_t>(1u, sv.page_count);
+            box.auto_next = auto_next_;
+            box.speed_mode = speed_mode_;
+
+            ClassicStoryPortraitSlotView speaker_slot{};
+            speaker_slot.visible = true;
+            speaker_slot.active = true;
+            speaker_slot.actor_id = classic_story_flow_actor_id(sv.speaker_id, sv.stage);
+            speaker_slot.portrait_id = std::string(sv.speaker_id);
+            speaker_slot.expression = std::string(classic_story_flow_expression_key(sv.portrait_expression));
+            const bool sp_home = classic_story_flow_speaker_is_home(sv.speaker_id);
+            speaker_slot.away_kit = !sp_home;
+            speaker_slot.team_id = sp_home ? std::uint8_t{0u} : sv.opponent_team_id;
+            if (speaker_slot.actor_id == 0u) {
+                speaker_slot.visible = false;
+            }
+
+            ClassicStoryPortraitSlotView counter_slot{};
+            if (sv.phase == StoryFlowPhase::rival_showdown || sv.phase == StoryFlowPhase::pre_match) {
+                counter_slot.visible = true;
+                counter_slot.active = false;
+                if (sp_home) {
+                    counter_slot.actor_id = static_cast<std::uint8_t>(((sv.stage > 0u ? sv.stage - 1u : 0u) % 9u) + 2u);
+                    counter_slot.portrait_id = std::string(sv.opponent_name);
+                    counter_slot.away_kit = true;
+                    counter_slot.team_id = sv.opponent_team_id;
+                    counter_slot.expression = "determined";
+                } else {
+                    counter_slot.actor_id = 10u;
+                    counter_slot.portrait_id = "tsubasa";
+                    counter_slot.away_kit = false;
+                    counter_slot.team_id = 0u;
+                    counter_slot.expression = "determined";
+                }
+            }
+
+            if (rtl) {
+                speaker_slot.mirror_horizontal = true;
+                counter_slot.mirror_horizontal = true;
+                box.display_right_portrait = speaker_slot;
+                box.display_left_portrait = counter_slot;
+                box.display_active_slot = ClassicPortraitSlot::right;
+            } else {
+                box.display_left_portrait = speaker_slot;
+                box.display_right_portrait = counter_slot;
+                box.display_active_slot = ClassicPortraitSlot::left;
+            }
+
+            const auto speed_tag = speed_mode_ == ClassicDialogueSpeedMode::instant
+                ? L"MAX"
+                : speed_mode_ == ClassicDialogueSpeedMode::fast_2x ? L"2x" : L"1x";
+            if (language == ClassicLanguage::arabic) {
+                box.status_badge = std::wstring(auto_next_ ? L"\u062A\u0644\u0642\u0627\u0626\u064A " : L"\u064A\u062F\u0648\u064A ") + speed_tag;
+                box.controls_hint = waiting_choice
+                    ? L"\u064A\u0645\u064A\u0646/\u064A\u0633\u0627\u0631 \u0627\u062E\u062A\u064A\u0627\u0631 \u00B7 Z/\u0625\u062F\u062E\u0627\u0644 \u062A\u0623\u0643\u064A\u062F \u00B7 X \u062A\u062E\u0637\u064A"
+                    : L"Z/\u0625\u062F\u062E\u0627\u0644 \u062A\u0642\u062F\u0645 \u00B7 F4 \u062A\u0644\u0642\u0627\u0626\u064A \u00B7 Tab \u0627\u0644\u0633\u0631\u0639\u0629 \u00B7 X \u062A\u062E\u0637\u064A";
+            } else if (language == ClassicLanguage::japanese) {
+                box.status_badge = std::wstring(auto_next_ ? L"\u81EA\u52D5 " : L"\u624B\u52D5 ") + speed_tag;
+                box.controls_hint = waiting_choice
+                    ? L"\u5DE6\u53F3 \u9078\u629E \u00B7 Z/\u6C7A\u5B9A \u00B7 X \u30B9\u30AD\u30C3\u30D7"
+                    : L"Z \u9001\u308B \u00B7 F4 \u81EA\u52D5 \u00B7 Tab \u901F\u5EA6 \u00B7 X \u30B9\u30AD\u30C3\u30D7";
+            } else {
+                box.status_badge = std::wstring(auto_next_ ? L"AUTO " : L"MANUAL ") + speed_tag;
+                box.controls_hint = waiting_choice
+                    ? L"Left/Right Choice \u00B7 Z/Enter Select \u00B7 X Skip"
+                    : L"Z/Enter Next \u00B7 F4 Auto \u00B7 Tab Speed \u00B7 X Skip";
+            }
             return box;
         }
         runner_->set_language(language);
@@ -791,10 +1362,51 @@ private:
         trigger_screen_fx(flash, cv.shake_frames);
     }
 
+    std::uint64_t compute_story_flow_page_key() const noexcept {
+        const auto sv = story_flow_.current_view();
+        return (static_cast<std::uint64_t>(sv.stage) << 32) |
+               (static_cast<std::uint64_t>(static_cast<std::uint8_t>(sv.phase)) << 24) |
+               (static_cast<std::uint64_t>(static_cast<std::uint8_t>(sv.score_condition)) << 16) |
+               static_cast<std::uint64_t>(sv.page_index & 0xFFFFu);
+    }
+
+    void reset_story_flow_page_state() noexcept {
+        story_flow_choice_cursor_ = 0u;
+        story_flow_choice_moved_ = false;
+        story_flow_last_key_ = compute_story_flow_page_key();
+        story_flow_revealed_cps_ = 0u;
+        auto_wait_ticks_ = 0u;
+        if (story_flow_active()) {
+            const auto sv = story_flow_.current_view();
+            if (sv.has_special_cue || sv.phase == StoryFlowPhase::rival_showdown) {
+                trigger_screen_fx(4u, 6u);
+            } else if (sv.portrait_expression == StoryPortraitExpression::shouting ||
+                       sv.portrait_expression == StoryPortraitExpression::shocked) {
+                trigger_screen_fx(2u, 4u);
+            }
+        }
+    }
+
+    void sync_story_flow_page_key() noexcept {
+        const std::uint64_t key = compute_story_flow_page_key();
+        if (key != story_flow_last_key_) {
+            reset_story_flow_page_state();
+        }
+    }
+
     ClassicStoryScript script_{};
     ClassicEventTriggerGraph trigger_graph_{};
     ClassicTriggerRuntimeState trigger_state_{};
     std::optional<ClassicCutsceneRunner> runner_{};
+    ClassicStoryFlowController story_flow_{};
+    bool story_flow_halftime_shown_ = false;
+    bool story_flow_rival_shown_ = false;
+    bool story_flow_post_match_shown_ = false;
+    std::size_t story_flow_choice_cursor_ = 0u;
+    bool story_flow_choice_moved_ = false;
+    CampaignStoryChoiceAction last_dispatched_choice_ = CampaignStoryChoiceAction::none;
+    std::uint64_t story_flow_last_key_ = 0u;
+    std::size_t story_flow_revealed_cps_ = 0u;
     std::optional<FieldSessionPhase> last_phase_{};
     bool story_enabled_ = false;
     bool auto_next_ = false;

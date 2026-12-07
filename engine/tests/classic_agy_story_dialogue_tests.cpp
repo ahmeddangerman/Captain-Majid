@@ -1107,6 +1107,113 @@ void test_sprint15_wave_d_34_stages_expressions_and_story_self_check() {
     CHECK(!bad_expr_rep.all_checks_passed && bad_expr_rep.invalid_expression_count == 1u);
 }
 
+void test_host_story_controller_live_34_stage_story_flow_and_cmsf_snapshot() {
+    captain::ClassicHostStoryController story{};
+    CHECK(!story.begin_campaign_stage(0u, true));
+    CHECK(!story.begin_campaign_stage(35u, true));
+    CHECK(!story.begin_campaign_stage0(34u, true));
+
+    // Verify all 34 stages initialize and expose trilingual views cleanly.
+    story.set_speed_mode(captain::ClassicDialogueSpeedMode::instant);
+    for (std::uint8_t stg = 1u; stg <= 34u; ++stg) {
+        CHECK(story.begin_campaign_stage(stg, true));
+        CHECK(story.active() && story.story_flow_active());
+        story.tick();
+        const auto en_v = story.current_box_view(captain::ClassicLanguage::english);
+        const auto ar_v = story.current_box_view(captain::ClassicLanguage::arabic);
+        const auto ja_v = story.current_box_view(captain::ClassicLanguage::japanese);
+        CHECK(en_v.story_flow_active && en_v.story_flow_stage == stg);
+        CHECK(ar_v.right_to_left && !ar_v.speaker.empty() && !ar_v.body_with_indicator.empty());
+        CHECK(!ja_v.right_to_left && !ja_v.speaker.empty() && !ja_v.body_with_indicator.empty());
+    }
+
+    // Drive Stage 1 through milestone -> pre_match -> in_play -> halftime -> rival -> post_match choices -> arc_ending -> next stage.
+    CHECK(story.begin_campaign_stage(6u, true));
+    story.set_speed_mode(captain::ClassicDialogueSpeedMode::instant);
+    while (story.story_flow().phase() == captain::StoryFlowPhase::milestone_intro ||
+           story.story_flow().phase() == captain::StoryFlowPhase::pre_match) {
+        story.confirm();
+    }
+    CHECK(!story.active());
+    CHECK(story.story_flow().phase() == captain::StoryFlowPhase::in_play);
+
+    captain::PhaseSessionState ht_sess{};
+    ht_sess.phase = captain::FieldSessionPhase::observed_period_display;
+    ht_sess.score.emplace();
+    ht_sess.score->left_goals = 2u;
+    ht_sess.score->right_goals = 1u;
+    captain::ClassicMatchStats stats{};
+    story.observe_match_state(ht_sess, stats);
+    CHECK(story.active() && story.story_flow().phase() == captain::StoryFlowPhase::halftime);
+    const auto ht_ar = story.current_box_view(captain::ClassicLanguage::arabic);
+    CHECK(ht_ar.right_to_left && ht_ar.waiting_for_choice && ht_ar.choice_labels.size() == 2u);
+    story.skip_scene(); // Resume 2nd half cleanly
+    CHECK(!story.active() && story.story_flow().phase() == captain::StoryFlowPhase::in_play);
+
+    // Rival showdown on keeper presentation
+    ht_sess.phase = captain::FieldSessionPhase::keeper_presentation_pending;
+    story.observe_match_state(ht_sess, stats);
+    CHECK(story.active() && story.story_flow().phase() == captain::StoryFlowPhase::rival_showdown);
+    story.confirm();
+    CHECK(!story.active() && story.story_flow().phase() == captain::StoryFlowPhase::in_play);
+
+    // Post-match interactive choices (Won Stage 6 -> 4 choices -> Review Tactics / View Password / Next Stage -> 3-page arc_ending -> Stage 7)
+    ht_sess.phase = captain::FieldSessionPhase::match_result_pending;
+    story.observe_match_state(ht_sess, stats);
+    CHECK(story.active() && story.story_flow().phase() == captain::StoryFlowPhase::post_match);
+    const auto pm_en = story.current_box_view(captain::ClassicLanguage::english);
+    CHECK(pm_en.waiting_for_choice && pm_en.choice_labels.size() == 4u);
+    CHECK(pm_en.choice_actions[0] == captain::CampaignStoryChoiceAction::next_stage);
+    CHECK(pm_en.choice_actions[1] == captain::CampaignStoryChoiceAction::review_tactics);
+    CHECK(pm_en.choice_actions[2] == captain::CampaignStoryChoiceAction::view_campaign_password);
+    CHECK(pm_en.choice_actions[3] == captain::CampaignStoryChoiceAction::retry_match);
+
+    // Review Tactics via move_choice + confirm
+    story.move_choice(1);
+    story.confirm();
+    CHECK(story.consume_last_dispatched_choice() == captain::CampaignStoryChoiceAction::review_tactics);
+    CHECK(!story.current_box_view(captain::ClassicLanguage::english).extra_info_line.empty());
+
+    // View Password via move_choice + confirm
+    story.move_choice(1);
+    story.confirm();
+    CHECK(story.consume_last_dispatched_choice() == captain::CampaignStoryChoiceAction::view_campaign_password);
+    CHECK(story.current_box_view(captain::ClassicLanguage::english).password_prompt_open);
+
+    // Save CMSF snapshot <= 40B, corrupt a copy and verify atomic rollback (memcmp == 0), then restore valid snapshot
+    const auto snap = story.export_story_flow_snapshot();
+    static_assert(sizeof(snap) <= 40u, "CMSF snapshot must stay <= 40 bytes");
+    auto bad = snap;
+    bad.checksum_fnv1a ^= 0x12345678u;
+    const auto before_bad = story.export_story_flow_snapshot();
+    CHECK(!story.restore_story_flow_snapshot(bad));
+    const auto after_bad = story.export_story_flow_snapshot();
+    CHECK(std::memcmp(&before_bad, &after_bad, sizeof(snap)) == 0);
+
+    // Next Stage on Stage 6 enters 3-page arc_ending then advances to Stage 7
+    CHECK(story.select_story_flow_choice(captain::CampaignStoryChoiceAction::next_stage));
+    CHECK(story.story_flow().phase() == captain::StoryFlowPhase::arc_ending);
+    CHECK(story.current_box_view(captain::ClassicLanguage::english).page_count == 3u);
+    story.confirm();
+    CHECK(story.current_box_view(captain::ClassicLanguage::english).page_index == 1u);
+    story.confirm();
+    CHECK(story.current_box_view(captain::ClassicLanguage::english).page_index == 2u);
+    story.confirm(); // Last page selects default Next Stage choice -> Stage 7!
+    CHECK(story.story_flow().current_stage() == 7u);
+    CHECK(story.restore_story_flow_snapshot(snap));
+    CHECK(story.story_flow().current_stage() == 6u);
+    CHECK(story.story_flow().phase() == captain::StoryFlowPhase::post_match);
+
+    // Defeat retry flow (3 choices -> retry_match -> pre_match)
+    CHECK(story.begin_campaign_stage(34u, false));
+    CHECK(story.trigger_story_flow_post_match(0u, 2u, false));
+    const auto loss_v = story.current_box_view(captain::ClassicLanguage::japanese);
+    CHECK(loss_v.choice_labels.size() == 3u && loss_v.choice_actions[0] == captain::CampaignStoryChoiceAction::retry_match);
+    story.confirm();
+    CHECK(story.consume_last_dispatched_choice() == captain::CampaignStoryChoiceAction::retry_match);
+    CHECK(story.story_flow().phase() == captain::StoryFlowPhase::pre_match && story.story_flow().current_stage() == 34u);
+}
+
 } // namespace
 
 int main() {
@@ -1123,6 +1230,7 @@ int main() {
     test_story_portraits_rtl_mirror_and_screen_fx();
     test_sprint15_wave_b_long_ar_ja_en_wrap_shaping_and_pagination();
     test_sprint15_wave_d_34_stages_expressions_and_story_self_check();
+    test_host_story_controller_live_34_stage_story_flow_and_cmsf_snapshot();
 
     if (g_failures > 0) {
         std::cerr << "classic_agy_story_dialogue_tests: " << g_failures
@@ -1130,6 +1238,6 @@ int main() {
         return 1;
     }
     std::cout << "classic_agy_story_dialogue_tests: all " << g_assertions
-              << " assertions passed across 13 test groups.\n";
+              << " assertions passed across 14 test groups.\n";
     return 0;
 }
