@@ -1,5 +1,15 @@
 # Codex CLI handoff
 
+## 2026-12-07 - Stage B Unified Swarm Checkpoint (`52a94842`)
+
+- **Current Verified Tip (`work`)**: `52a94842` (+ milestone doc update) on branch `work`. Clean `git fsck --no-dangling`; user's local unstaged edits in `docs/ROADMAP.md` and `examples/classic_mod_kit/arabic_dub_template.csv` remain untouched outside commits; ROMs/packs/portable bundles stay outside Git in `..\Captain-Majid-analysis\`.
+- **Stage B Integrated Commits (`c7bc1a9`..`52a94842`)**: All 4 specialist engines (+9 `.cpp` modules & +9 CTests wired in `0de11592` across `CMakeLists.txt` and `Makefile`, `221 -> 230`), Track 1 suites 29–31 (`cae82d1`..`cbce68d`), Track 2 Sprint 16A–D + showcase story audio cue fix (`d8413bd`..`c4e5377`, `52a94842`), Track 3 Sprint 18A–19B (`1a8a3a4`..`826fee2`), and Track 4 Sprint 11C–12A (`bf7d324`..`46a87c7`).
+- **Verification Summary on `52a94842`**:
+  - `.\.venv\Scripts\python.exe tools\verify_all_offline.py --build-dir build\task013-msvc-final --skip-ctest`: **`53/53` gates `Overall: PASS` (`2572.39s`)** (Gate 10 `cpp_files=662, core_synced=191, violations=0`; Gate 22 `53/53 OK` in `850.208s`; Gate 24 live `self_check_all_parity: true`; Gate 26 `601.11s`; Gates 50–53 PASS).
+  - Release CTest **`230/230 PASS` (`211.60s`)**; sequential Debug CTest **`230/230 PASS` (`560.71s`)**; Rel/Dbg `foundation-benchmark-tests.exe`, specialist Python suites (`17/17 OK`), and standalone live 6502 suites 30–31 PASS.
+  - Portable release staged outside Git at `..\Captain-Majid-analysis\portable-release-20261207-unified`: `valid=True files=33 errors=0`.
+- **Active Shift-2 Next Step**: Cherry-pick audited `docs-player-guides` (`f597f75e`) & `resolve-lookdev-bridge` (`5d56b736`), retire Shift-1 workers, and launch the 4 Shift-2 tracks (`live-audio` Opus, `live-online` Sonnet, `live-story-choreo` & `core-studio-qa` Gemini) to wire all 4 specialist engines live into SDL2/Win32 hosts + reach 56+ gates before `18:45+03:00`.
+
 ## 2026-12-07 - Sprint 8D–17D / 50-Gate Verified Stage A Swarm Checkpoint (`db39b94`)
 
 - **Current Verified Tip (`work`)**: `db39b94` (+ milestone doc commit) on branch `work`. Clean `git fsck --no-dangling`; user's local unstaged edits in `docs/ROADMAP.md` and `examples/classic_mod_kit/arabic_dub_template.csv` remain untouched outside commits; all ROMs/packs/portable bundles stay outside Git in `..\Captain-Majid-analysis\`.

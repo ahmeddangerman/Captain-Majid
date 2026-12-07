@@ -1,5 +1,22 @@
 # Development log
 
+## 2026-12-07 - Stage B Unified Swarm Milestone: 4 Specialist Engines + 53-Gate Parity (`c7bc1a9`..`52a94842`)
+
+- **Central Specialist Integration (`0de11592`)**:
+  - Merged and wired all **4** newly built specialist C++17 engines (+9 `.cpp` modules into `captain_core` identically across `CMakeLists.txt` and `Makefile`, +9 CTest unit suites bringing total CTest count from `221` to **`230`**):
+    * **NES 4-Channel Chiptune Engine**: `classic_chiptune_sequencer.*`, `classic_chiptune_host_bridge.*`, `tools/export_chiptune_preview_wavs.py`, `tools/test_classic_chiptune_sequencer.py`.
+    * **Match & Cut-In Choreography**: `classic_cinematic_choreography.*`, `classic_choreo_host_bridge.*`, `tools/export_choreography_preview.py`, `tools/test_classic_cinematic_choreography.py`.
+    * **Full 34-Stage Trilingual Story Flow**: `classic_campaign_story_catalog.*`, `classic_story_flow_bridge.*`, `tools/audit_campaign_story_34_stages.py`, `tools/test_audit_campaign_story_34_stages.py`.
+    * **Online UDP/Rollback Netcode Foundation**: `classic_online_protocol.*`, `classic_online_transport.*`, `classic_online_match_bridge.*`.
+- **Main-Track Advances Integrated**:
+  - **Track 1 (Core Parity, `cae82d1`, `f16e678`, `cbce68d`)**: Expanded hooked 6502 differential suites from **28** to **31** (`check_extra_time_substitution_fatigue_and_restart_clock_original.py`, `check_pk_shootout_order_dive_and_sudden_death_original.py`, `check_throwin_corner_goalkick_and_replay_parity_original.py`), zero-alloc/zero-stall `50k x 5` marathon fuzzer green across `23,939,400` steps.
+  - **Track 2 (Host UX & Self-Checks, `d8413bd`, `647ab8f`, `9f8d32d`, `c4e5377`)**: Landed `--campaign-self-check`, `--dub-self-check`, `--ui-layout-self-check`, composite `--self-check-all`, keybind rollback, tactics slot-swap feedback, PK turn banners, two-step save deletion, and contextual legend strip across SDL2 and Win32; fixed `examples/rebirth_showcase_kit/story_pack.json` cue (`goal_fanfare` -> `victory_result_bgm`, `52a94842`).
+  - **Track 3 (HD-2D Engine Foundation, `1a8a3a4`..`826fee2`)**: Landed `RenderDofBloomSpec`, `RenderColorGradeSpec`, `RenderAtmosphereSpec`, named look-dev presets (`classic_flat`, `tsubasa_hd2d_noon`, `tsubasa_hd2d_night_floodlight`, `tsubasa_hd2d_rain_derby`), `Hd2dCameraTrackPlayer`, and `BossMomentRule::camera_track_beat` auto-triggers with zero steady heap allocs across Release & Debug (`[GPU_GL33_PASS]`).
+  - **Track 4 (Creator Studio & QA, `bf7d324`, `1bf97ad`, `46a87c7`)**: Wired Gates **51–53**, DoF/color-grade/atmosphere/preset Studio UI (`window.tabs.count() == 7`), and Gate 22 (`1800s`/`2400s`) + Gate 26 (`960s`) timeouts.
+- **Verification Receipts**:
+  - Release CTest (`build\task013-msvc-final`): **`230/230 PASS` (`211.60s`)**; sequential Debug CTest (`build\task013-debug-final`): **`230/230 PASS` (`560.71s`)**; Release & Debug `foundation-benchmark-tests.exe`, specialist Python suites (`34/34` story audit + `17/17` OK in `16.934s`), and live 6502 suites 30–31 PASS.
+  - Full **53-gate** `tools/verify_all_offline.py --build-dir build\task013-msvc-final --skip-ctest` on `52a94842`: **`Overall: PASS` (`2572.39s`)** (Gate 10 `cpp_files=662, core_synced=191, hygiene_entries=1566, violations=0`; Gate 22 `53/53 OK` in `850.208s`; Gate 24 live Win32+SDL2 `self_check_all_parity: true`; Gate 26 `601.11s`; Gates 50–53 PASS); clean `git fsck --no-dangling`; portable bundle staged outside Git at `..\Captain-Majid-analysis\portable-release-20261207-unified` (`valid=True files=33 errors=0`). Note: `PracticeMatch` stays frozen, procedural CT2 art stays on hold, and overall % stays unmeasured; also built the 4-track `CT2_Original_LookDev_1080p` sandbox timeline in DaVinci Resolve Studio `21.2.0.6` (`37/37` clips verified online).
+
 ## 2026-12-07 - Sprint 8D–17D / 50-Gate Verified Stage A Swarm Milestone (`e5f24d0`..`db39b94`)
 
 - **Classic Simulation & 6502 Parity (Track 1 — Vanilla Core)**:
