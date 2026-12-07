@@ -6,10 +6,12 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import socket
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import xml.etree.ElementTree as ET
 import zlib
@@ -587,6 +589,330 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
             win.snap_target_combo.setCurrentText("Look B")
             win.snap_thumb_btns[1].click()
             self.assertEqual(win.look_b["weather_mood"], "rain_derby")
+        finally:
+            win.close()
+            app.processEvents()
+
+    def test_mood_contact_sheet_pure_python_and_outside_git_guard(self) -> None:
+        look = toybox.make_default_look()
+        look["look_name"] = "custom_cam"
+        look["tilt_deg"] = 31.5
+        look["fov_deg"] = 48.0
+        look["focal_distance"] = 0.67
+        look["shadows_enabled"] = False
+        look["lut_intensity"] = 0.60
+
+        illegal_bmp = REPO_ROOT / "build" / "illegal_sheet.bmp"
+        illegal_png = REPO_ROOT / "build" / "illegal_sheet.png"
+        with self.assertRaisesRegex(ValueError, "inside Git repo"):
+            toybox.export_mood_contact_sheet_outside_repo(illegal_bmp, look, repo_root=REPO_ROOT)
+        with self.assertRaisesRegex(ValueError, "inside Git repo"):
+            toybox.export_mood_contact_sheet_outside_repo(illegal_png, look, repo_root=REPO_ROOT)
+
+        for mood in toybox.MOOD_CONTACT_SHEET_ORDER:
+            variant = toybox.build_mood_variant_look(look, mood)
+            self.assertEqual(variant["weather_mood"], mood)
+            self.assertAlmostEqual(variant["tilt_deg"], 31.5, places=3)
+            self.assertAlmostEqual(variant["fov_deg"], 48.0, places=3)
+            self.assertAlmostEqual(variant["focal_distance"], 0.67, places=3)
+            self.assertFalse(variant["shadows_enabled"])
+            self.assertAlmostEqual(variant["lut_intensity"], 0.60, places=3)
+
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_sheet_") as tmp:
+            troot = Path(tmp)
+            # Test both pure-Python fallback composition (toybox_exe=None) and native binary when available.
+            for label, exe in [("fallback", None), ("active", toybox.find_toybox_binary())]:
+                if label == "active" and exe is None:
+                    continue
+                sheet_bmp = troot / f"sheet_{label}.bmp"
+                res = toybox.export_mood_contact_sheet_outside_repo(
+                    sheet_bmp,
+                    look,
+                    toybox_exe=exe,
+                    tile_width=240,
+                    tile_height=135,
+                    gap=6,
+                    also_png=True,
+                    repo_root=REPO_ROOT,
+                )
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["width"], 240 * 2 + 6 * 3)
+                self.assertEqual(res["height"], 135 * 2 + 6 * 3)
+                self.assertEqual(res["moods"], list(toybox.MOOD_CONTACT_SHEET_ORDER))
+                self.assertTrue(sheet_bmp.is_file())
+                self.assertEqual(sheet_bmp.read_bytes()[:2], b"BM")
+
+                w, h, bgr = toybox._read_bmp_top_down_bgr24(sheet_bmp)
+                self.assertEqual((w, h), (res["width"], res["height"]))
+
+                # Verify all 4 quadrants have distinct pixel content.
+                quad_samples: list[bytes] = []
+                for idx in range(4):
+                    col = idx % 2
+                    row = idx // 2
+                    qx = 6 + col * (240 + 6) + 120
+                    qy = 6 + row * (135 + 6) + 90
+                    off = (qy * w + qx) * 3
+                    quad_samples.append(bytes(bgr[off : off + 30]))
+                self.assertEqual(len(set(quad_samples)), 4, f"Expected 4 distinct mood quadrants ({label})")
+
+                if res["png_path"] is not None:
+                    png_p = Path(res["png_path"])
+                    self.assertTrue(png_p.is_file())
+                    self.assertEqual(png_p.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
+    def test_resolve_look_bundle_export_and_outside_git_guard(self) -> None:
+        look = toybox.make_default_look()
+        look.update(toybox.MOOD_STARTERS["night_floodlight"])
+        look["look_name"] = "derby_night_bundle"
+        look["tilt_deg"] = 27.5
+        look["focal_distance"] = 0.61
+
+        illegal_dir = REPO_ROOT / "build" / "illegal_resolve_bundle"
+        with self.assertRaisesRegex(ValueError, "inside Git repo"):
+            toybox.export_resolve_look_bundle_outside_repo(illegal_dir, look, repo_root=REPO_ROOT)
+
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_bundle_") as tmp:
+            bundle_dir = Path(tmp) / "derby_night_resolve"
+            res = toybox.export_resolve_look_bundle_outside_repo(
+                bundle_dir,
+                look,
+                toybox_exe=toybox.find_toybox_binary(),
+                still_width=1280,
+                still_height=720,
+                lut_size=5,
+                repo_root=REPO_ROOT,
+            )
+            self.assertTrue(res["ok"])
+            files = res["files"]
+            spec_p = Path(files["look_spec"])
+            cube_p = Path(files["grade_cube"])
+            cdl_p = Path(files["grade_cdl"])
+            still_p = Path(files["toybox_still"])
+            readme_p = Path(files["readme"])
+            for p in (spec_p, cube_p, cdl_p, still_p, readme_p):
+                self.assertTrue(p.is_file(), f"Missing Resolve bundle file: {p}")
+
+            loaded_spec = toybox.load_look_json(spec_p)
+            self.assertEqual(loaded_spec["look_name"], "derby_night_bundle")
+            self.assertAlmostEqual(loaded_spec["tilt_deg"], 27.5, places=3)
+            self.assertAlmostEqual(loaded_spec["focal_distance"], 0.61, places=3)
+
+            cube_lines = cube_p.read_text(encoding="utf-8").splitlines()
+            self.assertIn("LUT_3D_SIZE 5", cube_lines)
+            self.assertEqual(len(cube_lines), 4 + 5 * 5 * 5)
+
+            parsed_cdl = toybox.load_cdl_xml_file(cdl_p)
+            roundtrip = toybox.apply_cdl_to_look(parsed_cdl, toybox.make_default_look())
+            self.assertAlmostEqual(roundtrip["contrast"], look["contrast"], places=3)
+            self.assertAlmostEqual(roundtrip["saturation"], look["saturation"], places=3)
+            self.assertAlmostEqual(roundtrip["warmth"], look["warmth"], places=3)
+
+            self.assertEqual(still_p.read_bytes()[:2], b"BM")
+            still_metrics = toybox.compute_bmp_scope_metrics(still_p, bins=32)
+            self.assertEqual((still_metrics["width"], still_metrics["height"]), (1280, 720))
+
+            readme_txt = readme_p.read_text(encoding="utf-8")
+            self.assertIn("toybox_still.bmp", readme_txt)
+            self.assertIn("grade.cube", readme_txt)
+            self.assertIn("grade.cdl", readme_txt)
+            self.assertIn("Import .cdl XML...", readme_txt)
+
+    def test_jsonrpc_loopback_roundtrip_and_errors(self) -> None:
+        received_requests: list[dict] = []
+        mode = {"kind": "ok"}
+
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(8)
+        port = srv.getsockname()[1]
+        stop_evt = threading.Event()
+
+        def serve() -> None:
+            srv.settimeout(0.1)
+            while not stop_evt.is_set():
+                try:
+                    conn, _addr = srv.accept()
+                except TimeoutError:
+                    continue
+                except OSError:
+                    break
+                with conn:
+                    buf = bytearray()
+                    while True:
+                        chunk = conn.recv(4096)
+                        if not chunk:
+                            break
+                        buf.extend(chunk)
+                        if b"\n" in chunk:
+                            break
+                    if buf:
+                        req_obj = json.loads(buf.decode("utf-8").strip())
+                        received_requests.append(req_obj)
+                    k = mode["kind"]
+                    if k == "ok":
+                        payload = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"accepted": True}}) + "\n"
+                        mid = len(payload) // 2
+                        conn.sendall(payload[:mid].encode("utf-8"))
+                        conn.sendall(payload[mid:].encode("utf-8"))
+                    elif k == "rpc_error":
+                        payload = json.dumps(
+                            {"jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": "Method not found"}}
+                        ) + "\n"
+                        conn.sendall(payload.encode("utf-8"))
+                    elif k == "empty":
+                        pass
+                    elif k == "malformed":
+                        conn.sendall(b"{not-valid-json\n")
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        try:
+            look = toybox.make_default_look()
+            look.update(toybox.MOOD_STARTERS["golden_sunset"])
+            look["look_name"] = "rpc_sunset_check"
+            look["tilt_deg"] = 29.0
+            look["fov_deg"] = 46.0
+            look["camera_height"] = 1.65
+            look["focal_distance"] = 0.58
+            look["aperture_blur"] = 0.64
+            look["far_falloff"] = 0.31
+            look["bloom_threshold"] = 0.66
+            look["bloom_intensity"] = 0.51
+            look["shadow_opacity"] = 0.71
+            look["shadow_softness"] = 0.49
+
+            res_ok = toybox.push_look_to_live_host_rpc(look, port=port)
+            self.assertTrue(res_ok["ok"], res_ok)
+            self.assertEqual(res_ok["response"]["result"], {"accepted": True})
+            self.assertEqual(len(received_requests), 1)
+            req = received_requests[-1]
+            self.assertEqual(req["jsonrpc"], "2.0")
+            self.assertEqual(req["method"], "apply_hd2d_look_bundle")
+            params = req["params"]
+            self.assertEqual(params["name"], "rpc_sunset_check")
+
+            cam = params["hd2d_camera"]
+            self.assertAlmostEqual(cam["pitch_tilt_deg"], 29.0, places=4)
+            self.assertAlmostEqual(cam["fov_deg"], 46.0, places=4)
+            self.assertAlmostEqual(cam["camera_height"], 1.65, places=4)
+            self.assertAlmostEqual(cam["dof_focal_distance"], 0.58, places=4)
+            self.assertAlmostEqual(cam["dof_strength"], 0.64, places=4)
+            self.assertAlmostEqual(cam["ground_shadow_opacity"], 0.71, places=4)
+            self.assertAlmostEqual(cam["shadow_softness"], 0.49, places=4)
+            self.assertAlmostEqual(cam["ambient_contrast"], look["contrast"], places=4)
+
+            bloom = params["dof_bloom"]
+            self.assertAlmostEqual(bloom["focal_y"], 0.58, places=4)
+            self.assertAlmostEqual(bloom["focal_band"], 0.31, places=4)
+            self.assertAlmostEqual(bloom["bloom_threshold"], 0.66, places=4)
+            self.assertAlmostEqual(bloom["bloom_knee"], 0.51, places=4)
+
+            cg = params["color_grade"]
+            self.assertAlmostEqual(cg["contrast"], look["contrast"], places=4)
+            self.assertAlmostEqual(cg["saturation"], look["saturation"], places=4)
+            self.assertAlmostEqual(cg["vignette"], 0.18, places=4)
+            self.assertAlmostEqual(cg["shadow_tint_r"], look["ambient_r"] * 0.12, places=4)
+            self.assertAlmostEqual(cg["shadow_tint_g"], look["ambient_g"] * 0.12, places=4)
+            self.assertAlmostEqual(cg["shadow_tint_b"], look["ambient_b"] * 0.14, places=4)
+
+            # Disabled DoF / shadows zero out corresponding RPC strengths
+            disabled_look = dict(look)
+            disabled_look["dof_enabled"] = False
+            disabled_look["shadows_enabled"] = False
+            res_dis = toybox.push_look_to_live_host_rpc(disabled_look, port=port)
+            self.assertTrue(res_dis["ok"])
+            dis_cam = received_requests[-1]["params"]["hd2d_camera"]
+            self.assertEqual(dis_cam["dof_strength"], 0.0)
+            self.assertEqual(dis_cam["ground_shadow_opacity"], 0.0)
+
+            mode["kind"] = "rpc_error"
+            res_err = toybox.push_look_to_live_host_rpc(look, port=port)
+            self.assertFalse(res_err["ok"])
+            self.assertEqual(res_err["error"]["code"], -32601)
+
+            mode["kind"] = "empty"
+            res_empty = toybox.push_look_to_live_host_rpc(look, port=port)
+            self.assertFalse(res_empty["ok"])
+
+            mode["kind"] = "malformed"
+            res_bad = toybox.push_look_to_live_host_rpc(look, port=port)
+            self.assertFalse(res_bad["ok"])
+        finally:
+            stop_evt.set()
+            srv.close()
+            thread.join(timeout=2.0)
+
+        # Unreachable port returns ok=False cleanly
+        res_closed = toybox.push_look_to_live_host_rpc(toybox.make_default_look(), port=port)
+        self.assertFalse(res_closed["ok"])
+
+    def test_pyside6_phase07_contact_sheet_resolve_bundle_and_rpc_ui(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PySide6.QtWidgets import QApplication  # type: ignore[import-not-found]
+        except Exception:
+            self.skipTest("PySide6 not installed in active interpreter")
+
+        app = QApplication.instance() or QApplication([])
+        win = toybox.launch_toybox_ui()
+        try:
+            self.assertEqual(win.export_sheet_btn.text(), "Export 4-Mood Sheet...")
+            self.assertEqual(win.export_resolve_bundle_btn.text(), "Export Resolve Bundle...")
+
+            win.apply_mood_starter("golden_sunset")
+            with tempfile.TemporaryDirectory(prefix="captain_toybox_ui_p07_") as tmp:
+                troot = Path(tmp)
+                sheet_res = win.export_mood_contact_sheet(
+                    troot / "ui_sheet.bmp",
+                    tile_width=200,
+                    tile_height=112,
+                    also_png=True,
+                )
+                self.assertTrue(sheet_res["ok"])
+                self.assertTrue(Path(sheet_res["bmp_path"]).is_file())
+                self.assertIsNotNone(sheet_res["png_path"])
+                self.assertTrue(Path(sheet_res["png_path"]).is_file())
+                self.assertIn("4-Mood Contact Sheet", win.status_label.text())
+
+                bundle_res = win.export_resolve_bundle(
+                    troot / "ui_resolve_bundle",
+                    still_width=640,
+                    still_height=360,
+                    lut_size=5,
+                )
+                self.assertTrue(bundle_res["ok"])
+                for fpath in bundle_res["files"].values():
+                    self.assertTrue(Path(fpath).is_file())
+                self.assertIn("Resolve Bundle", win.status_label.text())
+
+            # Mock RPC UI feedback (error on closed ephemeral port, then ok on mock server)
+            probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            probe.bind(("127.0.0.1", 0))
+            closed_port = probe.getsockname()[1]
+            probe.close()
+            fail_res = win.push_to_live_host(port=closed_port)
+            self.assertFalse(fail_res["ok"])
+            self.assertIn("Live host not updated", win.status_label.text())
+
+            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(2)
+            live_port = srv.getsockname()[1]
+
+            def accept_one() -> None:
+                with srv:
+                    conn, _ = srv.accept()
+                    with conn:
+                        conn.recv(4096)
+                        conn.sendall(b'{"jsonrpc":"2.0","id":1,"result":{"accepted":true}}\n')
+
+            t = threading.Thread(target=accept_one, daemon=True)
+            t.start()
+            ok_res = win.push_to_live_host(port=live_port)
+            t.join(timeout=2.0)
+            self.assertTrue(ok_res["ok"])
+            self.assertIn("Applied compatible Look fields", win.status_label.text())
         finally:
             win.close()
             app.processEvents()

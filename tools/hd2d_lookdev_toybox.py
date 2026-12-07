@@ -42,6 +42,18 @@ from tools import classic_mod_validator as validator  # noqa: E402
 
 LOOK_SCHEMA = "captain.hd2d.toybox_look.v1"
 DEFAULT_SANDBOX_PACK_DIR = REPO_ROOT.parent / "Captain-Majid-analysis" / "hd2d_sandbox_packs"
+MOOD_CONTACT_SHEET_ORDER: tuple[str, ...] = (
+    "clear_day",
+    "golden_sunset",
+    "night_floodlight",
+    "rain_derby",
+)
+MOOD_DISPLAY_LABELS: dict[str, str] = {
+    "clear_day": "CLEAR DAY",
+    "golden_sunset": "GOLDEN SUNSET",
+    "night_floodlight": "NIGHT FLOODLIGHT",
+    "rain_derby": "RAIN DERBY",
+}
 
 MOOD_STARTERS: dict[str, dict[str, Any]] = {
     "clear_day": {
@@ -585,7 +597,33 @@ def _decode_png_rgba(path: Path) -> tuple[int, int, bytes] | None:
     return w, h, bytes(packed)
 
 
-def _write_rgb24_bmp(path: Path, width: int, height: int) -> None:
+def _clamp_u8(val: float) -> int:
+    return max(0, min(255, int(round(val))))
+
+
+def _apply_fallback_look_to_bgr(bgr: tuple[int, int, int], look: dict[str, Any] | None) -> tuple[int, int, int]:
+    if not look:
+        return bgr
+    amb_r = float(look.get("ambient_r", 1.0))
+    amb_g = float(look.get("ambient_g", 1.0))
+    amb_b = float(look.get("ambient_b", 1.0))
+    contrast = float(look.get("contrast", 1.0))
+    saturation = float(look.get("saturation", 1.0))
+    warmth = float(look.get("warmth", 0.0))
+    flood = float(look.get("floodlight_intensity", 0.35))
+
+    gain = 0.88 + min(0.45, max(0.0, flood) * 0.14)
+    r = ((bgr[2] / 255.0) * amb_r * gain - 0.5) * contrast + 0.5
+    g = ((bgr[1] / 255.0) * amb_g * gain - 0.5) * contrast + 0.5
+    b = ((bgr[0] / 255.0) * amb_b * gain - 0.5) * contrast + 0.5
+    lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    r = lum + (r - lum) * saturation + warmth * 0.10
+    g = lum + (g - lum) * saturation + warmth * 0.02
+    b = lum + (b - lum) * saturation - warmth * 0.10
+    return (_clamp_u8(b * 255.0), _clamp_u8(g * 255.0), _clamp_u8(r * 255.0))
+
+
+def _write_rgb24_bmp(path: Path, width: int, height: int, look: dict[str, Any] | None = None) -> None:
     """Write an uncompressed 24-bit BMP placeholder frame using stdlib only."""
     w = max(1, int(width))
     h = max(1, int(height))
@@ -593,27 +631,470 @@ def _write_rgb24_bmp(path: Path, width: int, height: int) -> None:
     pixel_size = row_stride * h
     file_size = 54 + pixel_size
 
+    sky_bgr = _apply_fallback_look_to_bgr((168, 88, 40), look)
+    turf_bgr = _apply_fallback_look_to_bgr((48, 118, 34), look)
+    line_bgr = _apply_fallback_look_to_bgr((240, 240, 240), look)
+    rain_density = float(look.get("rain_density", 0.0)) if look else 0.0
+    rain_bgr = (
+        min(255, sky_bgr[0] + 55),
+        min(255, sky_bgr[1] + 55),
+        min(255, sky_bgr[2] + 55),
+    )
+
     buf = bytearray(pixel_size)
     sky_start_from_bottom = h - (h // 3)
     cx = w // 2
-    # Bottom-up BGR rows: pitch green (34, 118, 48), top-third sky blue (40, 88, 168), white center line.
+    # Bottom-up BGR rows: pitch green, top-third sky blue, white center line, optional rain streaks.
     for row_idx in range(h):
         row_off = row_idx * row_stride
         is_sky = row_idx >= sky_start_from_bottom
-        bgr = (168, 88, 40) if is_sky else (48, 118, 34)
+        base_bgr = sky_bgr if is_sky else turf_bgr
         for x in range(w):
             px = row_off + x * 3
-            if not is_sky and abs(x - cx) <= 1:
-                buf[px : px + 3] = b"\xf0\xf0\xf0"
+            if rain_density > 0.15 and ((x * 7 + row_idx * 3) % 29 == 0) and (row_idx % 5 < 3):
+                bgr = rain_bgr
+            elif not is_sky and abs(x - cx) <= 1:
+                bgr = line_bgr
             else:
-                buf[px] = bgr[0]
-                buf[px + 1] = bgr[1]
-                buf[px + 2] = bgr[2]
+                bgr = base_bgr
+            buf[px] = bgr[0]
+            buf[px + 1] = bgr[1]
+            buf[px + 2] = bgr[2]
 
     file_header = struct.pack("<2sIHHI", b"BM", file_size, 0, 0, 54)
     info_header = struct.pack("<IIIHHIIIIII", 40, w, h, 1, 24, 0, pixel_size, 2835, 2835, 0, 0)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(file_header + info_header + bytes(buf))
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_bytes(file_header + info_header + bytes(buf))
+    os.replace(tmp, path)
+
+
+_FONT_5X7: dict[str, tuple[str, ...]] = {
+    " ": ("00000", "00000", "00000", "00000", "00000", "00000", "00000"),
+    "-": ("00000", "00000", "00000", "11111", "00000", "00000", "00000"),
+    "_": ("00000", "00000", "00000", "00000", "00000", "00000", "11111"),
+    ":": ("00000", "00100", "00100", "00000", "00100", "00100", "00000"),
+    ".": ("00000", "00000", "00000", "00000", "00000", "00100", "00100"),
+    "/": ("00001", "00010", "00010", "00100", "01000", "01000", "10000"),
+    "0": ("01110", "10001", "10011", "10101", "11001", "10001", "01110"),
+    "1": ("00100", "01100", "00100", "00100", "00100", "00100", "01110"),
+    "2": ("01110", "10001", "00001", "00110", "01000", "10000", "11111"),
+    "3": ("11110", "00001", "00001", "01110", "00001", "00001", "11110"),
+    "4": ("00010", "00110", "01010", "10010", "11111", "00010", "00010"),
+    "5": ("11111", "10000", "11110", "00001", "00001", "10001", "01110"),
+    "6": ("00110", "01000", "10000", "11110", "10001", "10001", "01110"),
+    "7": ("11111", "00001", "00010", "00100", "01000", "01000", "01000"),
+    "8": ("01110", "10001", "10001", "01110", "10001", "10001", "01110"),
+    "9": ("01110", "10001", "10001", "01111", "00001", "00010", "01100"),
+    "A": ("01110", "10001", "10001", "11111", "10001", "10001", "10001"),
+    "B": ("11110", "10001", "10001", "11110", "10001", "10001", "11110"),
+    "C": ("01110", "10001", "10000", "10000", "10000", "10001", "01110"),
+    "D": ("11100", "10010", "10001", "10001", "10001", "10010", "11100"),
+    "E": ("11111", "10000", "10000", "11110", "10000", "10000", "11111"),
+    "F": ("11111", "10000", "10000", "11110", "10000", "10000", "10000"),
+    "G": ("01110", "10001", "10000", "10111", "10001", "10001", "01110"),
+    "H": ("10001", "10001", "10001", "11111", "10001", "10001", "10001"),
+    "I": ("01110", "00100", "00100", "00100", "00100", "00100", "01110"),
+    "J": ("00111", "00010", "00010", "00010", "10010", "10010", "01100"),
+    "K": ("10001", "10010", "10100", "11000", "10100", "10010", "10001"),
+    "L": ("10000", "10000", "10000", "10000", "10000", "10000", "11111"),
+    "M": ("10001", "11011", "10101", "10101", "10001", "10001", "10001"),
+    "N": ("10001", "11001", "10101", "10011", "10001", "10001", "10001"),
+    "O": ("01110", "10001", "10001", "10001", "10001", "10001", "01110"),
+    "P": ("11110", "10001", "10001", "11110", "10000", "10000", "10000"),
+    "Q": ("01110", "10001", "10001", "10001", "10101", "10010", "01101"),
+    "R": ("11110", "10001", "10001", "11110", "10100", "10010", "10001"),
+    "S": ("01111", "10000", "10000", "01110", "00001", "00001", "11110"),
+    "T": ("11111", "00100", "00100", "00100", "00100", "00100", "00100"),
+    "U": ("10001", "10001", "10001", "10001", "10001", "10001", "01110"),
+    "V": ("10001", "10001", "10001", "10001", "10001", "01010", "00100"),
+    "W": ("10001", "10001", "10001", "10101", "10101", "11011", "10001"),
+    "X": ("10001", "10001", "01010", "00100", "01010", "10001", "10001"),
+    "Y": ("10001", "10001", "01010", "00100", "00100", "00100", "00100"),
+    "Z": ("11111", "00001", "00010", "00100", "01000", "10000", "11111"),
+}
+
+
+def _read_bmp_top_down_bgr24(bmp_path: Path | str) -> tuple[int, int, bytearray]:
+    """Decode an uncompressed 24/32-bit BMP into a top-down tightly packed BGR24 buffer."""
+    raw = Path(bmp_path).read_bytes()
+    if len(raw) < 54 or raw[:2] != b"BM":
+        raise ValueError("Invalid BMP header (expected 'BM' signature and >= 54 bytes)")
+
+    pixel_offset, dib_size = struct.unpack_from("<II", raw, 10)
+    if dib_size < 40 or pixel_offset < 54:
+        raise ValueError(f"Unsupported BMP DIB header: dib={dib_size}, offset={pixel_offset}")
+
+    width, height_signed, planes, bpp, compression = struct.unpack_from("<iiHHI", raw, 18)
+    abs_h = abs(height_signed)
+    if width <= 0 or abs_h <= 0 or width > 8192 or abs_h > 8192:
+        raise ValueError(f"Unsupported BMP dimensions: {width}x{height_signed}")
+    if planes != 1 or bpp not in (24, 32):
+        raise ValueError(f"Unsupported BMP format: planes={planes}, bpp={bpp}")
+    if compression not in (0, 3) or (compression == 3 and bpp != 32):
+        raise ValueError(f"Unsupported BMP compression: {compression} at {bpp}bpp")
+
+    bytes_per_px = bpp // 8
+    src_stride = (width * bytes_per_px + 3) & ~3
+    required_end = pixel_offset + src_stride * abs_h
+    if required_end > len(raw):
+        raise ValueError(f"Truncated BMP pixel data: need {required_end} bytes, got {len(raw)}")
+
+    dst_stride = width * 3
+    out = bytearray(dst_stride * abs_h)
+    mv = memoryview(raw)
+    top_down_src = height_signed < 0
+
+    for y in range(abs_h):
+        src_row = y if top_down_src else (abs_h - 1 - y)
+        src_off = pixel_offset + src_row * src_stride
+        dst_off = y * dst_stride
+        if bpp == 24:
+            out[dst_off : dst_off + dst_stride] = mv[src_off : src_off + dst_stride]
+        else:
+            row_mv = mv[src_off : src_off + width * 4]
+            for x in range(width):
+                si = x * 4
+                di = dst_off + x * 3
+                out[di] = row_mv[si]
+                out[di + 1] = row_mv[si + 1]
+                out[di + 2] = row_mv[si + 2]
+    return width, abs_h, out
+
+
+def _write_top_down_bgr24_bmp(path: Path, width: int, height: int, top_down_bgr: bytes | bytearray) -> Path:
+    """Write a top-down BGR24 buffer as a standard uncompressed bottom-up 24-bit BMP."""
+    w = int(width)
+    h = int(height)
+    if w <= 0 or h <= 0:
+        raise ValueError(f"Invalid BMP output dimensions: {w}x{h}")
+    src_stride = w * 3
+    if len(top_down_bgr) != src_stride * h:
+        raise ValueError(f"Expected {src_stride * h} BGR bytes, got {len(top_down_bgr)}")
+
+    dst_stride = (w * 3 + 3) & ~3
+    pixel_size = dst_stride * h
+    file_size = 54 + pixel_size
+    buf = bytearray(pixel_size)
+    mv = memoryview(top_down_bgr)
+    for y in range(h):
+        src_row = h - 1 - y
+        src_off = src_row * src_stride
+        dst_off = y * dst_stride
+        buf[dst_off : dst_off + src_stride] = mv[src_off : src_off + src_stride]
+
+    file_header = struct.pack("<2sIHHI", b"BM", file_size, 0, 0, 54)
+    info_header = struct.pack("<IIIHHIIIIII", 40, w, h, 1, 24, 0, pixel_size, 2835, 2835, 0, 0)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_bytes(file_header + info_header + bytes(buf))
+    os.replace(tmp, path)
+    return path
+
+
+def _fill_rect_bgr24(
+    canvas: bytearray,
+    canvas_w: int,
+    canvas_h: int,
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+    bgr: tuple[int, int, int],
+) -> None:
+    x0 = max(0, x)
+    y0 = max(0, y)
+    x1 = min(canvas_w, x + w)
+    y1 = min(canvas_h, y + h)
+    if x0 >= x1 or y0 >= y1:
+        return
+    row_bytes = bytes(bgr) * (x1 - x0)
+    stride = canvas_w * 3
+    for py in range(y0, y1):
+        off = py * stride + x0 * 3
+        canvas[off : off + len(row_bytes)] = row_bytes
+
+
+def _draw_text_5x7_bgr24(
+    canvas: bytearray,
+    canvas_w: int,
+    canvas_h: int,
+    x: int,
+    y: int,
+    text: str,
+    bgr: tuple[int, int, int],
+    *,
+    scale: int = 1,
+) -> None:
+    sc = max(1, int(scale))
+    cursor_x = int(x)
+    for ch in text.upper():
+        glyph = _FONT_5X7.get(ch, _FONT_5X7[" "])
+        for gy, row_bits in enumerate(glyph):
+            for gx, bit in enumerate(row_bits):
+                if bit == "1":
+                    _fill_rect_bgr24(
+                        canvas,
+                        canvas_w,
+                        canvas_h,
+                        cursor_x + gx * sc,
+                        y + gy * sc,
+                        sc,
+                        sc,
+                        bgr,
+                    )
+        cursor_x += 6 * sc
+
+
+def _save_bmp_as_png_optional(bmp_path: Path, png_path: Path) -> Path | None:
+    """Convert an existing BMP to PNG using PySide6.QtGui.QImage or Pillow if installed."""
+    png_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_png = png_path.with_name(png_path.stem + ".tmp" + png_path.suffix)
+    try:
+        from PySide6.QtGui import QImage  # type: ignore[import-not-found]
+    except Exception:
+        QImage = None  # type: ignore[assignment]
+
+    if QImage is not None:
+        qimg = QImage(str(bmp_path))
+        if not qimg.isNull() and qimg.save(str(tmp_png), "PNG"):
+            os.replace(tmp_png, png_path)
+            return png_path
+        if tmp_png.exists():
+            tmp_png.unlink(missing_ok=True)
+
+    try:
+        from PIL import Image  # type: ignore[import-not-found]
+    except Exception:
+        return None
+
+    try:
+        with Image.open(bmp_path) as im:
+            im.save(tmp_png, format="PNG")
+        os.replace(tmp_png, png_path)
+        return png_path
+    except Exception:
+        if tmp_png.exists():
+            tmp_png.unlink(missing_ok=True)
+        return None
+
+
+def build_mood_variant_look(base_look: dict[str, Any], mood: str) -> dict[str, Any]:
+    """Create a weather-mood look variant while preserving camera, DoF, shadow toggle, and LUT settings."""
+    if mood not in MOOD_STARTERS:
+        raise ValueError(f"Unsupported weather mood {mood!r}; expected one of {tuple(MOOD_STARTERS)}")
+    variant = make_default_look()
+    variant.update(base_look)
+    base_name = str(base_look.get("look_name") or "sandbox_look").strip()
+    variant.update(MOOD_STARTERS[mood])
+    variant["weather_mood"] = mood
+    if base_name:
+        variant["look_name"] = f"{base_name}_{mood}"[:64]
+    return variant
+
+
+def export_mood_contact_sheet_outside_repo(
+    out_path: Path,
+    look: dict[str, Any],
+    *,
+    toybox_exe: Path | None = None,
+    tile_width: int = 320,
+    tile_height: int = 180,
+    gap: int = 6,
+    frame_num: int = 1,
+    also_png: bool = True,
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, Any]:
+    """Render all 4 weather moods of the active look and compose a 2x2 BMP (and optional PNG) outside Git repo."""
+    target = check_safe_sandbox_output_path(out_path, repo_root=repo_root)
+    tw = max(64, min(1920, int(tile_width)))
+    th = max(36, min(1080, int(tile_height)))
+    pad = max(0, min(64, int(gap)))
+
+    is_png_target = target.suffix.lower() == ".png"
+    bmp_target = check_safe_sandbox_output_path(target.with_suffix(".bmp"), repo_root=repo_root) if is_png_target else target
+    if is_png_target:
+        png_target: Path | None = target
+    elif also_png:
+        png_target = check_safe_sandbox_output_path(target.with_suffix(".png"), repo_root=repo_root)
+    else:
+        png_target = None
+
+    sheet_w = tw * 2 + pad * 3
+    sheet_h = th * 2 + pad * 3
+    canvas = bytearray(sheet_w * sheet_h * 3)
+    # Dark slate canvas (#10141c -> BGR 28, 20, 16)
+    _fill_rect_bgr24(canvas, sheet_w, sheet_h, 0, 0, sheet_w, sheet_h, (28, 20, 16))
+
+    merged_base = make_default_look()
+    merged_base.update(look)
+    variants_meta: list[dict[str, Any]] = []
+
+    with tempfile.TemporaryDirectory(prefix="captain_toybox_sheet_") as tmp:
+        tdir = Path(tmp)
+        for idx, mood in enumerate(MOOD_CONTACT_SHEET_ORDER):
+            variant = build_mood_variant_look(merged_base, mood)
+            tile_bmp = tdir / f"tile_{idx}_{mood}.bmp"
+            stats = render_toybox_bmp(
+                toybox_exe,
+                variant,
+                variant,
+                compare_mode="slot_a",
+                frame_num=frame_num,
+                width=tw,
+                height=th,
+                lut_override=str(variant.get("lut_cube_path") or ""),
+                sprite_folder=str(variant.get("sprite_folder_override") or ""),
+                out_bmp=tile_bmp,
+            )
+            rw, rh, tile_bgr = _read_bmp_top_down_bgr24(tile_bmp)
+            if rw != tw or rh != th:
+                raise RuntimeError(f"Unexpected tile dimensions for {mood}: {rw}x{rh} != {tw}x{th}")
+
+            col = idx % 2
+            row = idx // 2
+            ox = pad + col * (tw + pad)
+            oy = pad + row * (th + pad)
+
+            if pad >= 2:
+                _fill_rect_bgr24(canvas, sheet_w, sheet_h, ox - 1, oy - 1, tw + 2, th + 2, (72, 56, 44))
+
+            src_stride = tw * 3
+            dst_stride = sheet_w * 3
+            tile_mv = memoryview(tile_bgr)
+            for ty in range(th):
+                src_off = ty * src_stride
+                dst_off = (oy + ty) * dst_stride + ox * 3
+                canvas[dst_off : dst_off + src_stride] = tile_mv[src_off : src_off + src_stride]
+
+            label = MOOD_DISPLAY_LABELS.get(mood, mood.upper())
+            text_scale = 2 if tw >= 280 else 1
+            badge_w = min(tw - 8, len(label) * 6 * text_scale + 10)
+            badge_h = 7 * text_scale + 8
+            _fill_rect_bgr24(canvas, sheet_w, sheet_h, ox + 4, oy + 4, badge_w, badge_h, (24, 18, 14))
+            _draw_text_5x7_bgr24(
+                canvas,
+                sheet_w,
+                sheet_h,
+                ox + 9,
+                oy + 8,
+                label,
+                (250, 238, 210),
+                scale=text_scale,
+            )
+            variants_meta.append({"mood": mood, "label": label, "stats": stats})
+
+    _write_top_down_bgr24_bmp(bmp_target, sheet_w, sheet_h, canvas)
+    png_written: Path | None = None
+    if png_target is not None:
+        png_written = _save_bmp_as_png_optional(bmp_target, png_target)
+        if is_png_target and png_written is None:
+            raise RuntimeError("PNG contact sheet export requires PySide6.QtGui.QImage or Pillow")
+
+    return {
+        "ok": True,
+        "bmp_path": str(bmp_target),
+        "png_path": str(png_written) if png_written is not None else None,
+        "width": sheet_w,
+        "height": sheet_h,
+        "tile_width": tw,
+        "tile_height": th,
+        "moods": list(MOOD_CONTACT_SHEET_ORDER),
+        "variants": variants_meta,
+    }
+
+
+def export_resolve_look_bundle_outside_repo(
+    bundle_dir: Path,
+    look: dict[str, Any],
+    *,
+    toybox_exe: Path | None = None,
+    still_width: int = 1280,
+    still_height: int = 720,
+    lut_size: int = 17,
+    frame_num: int = 1,
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, Any]:
+    """Export a self-contained DaVinci Resolve grading bundle strictly outside the Git repository."""
+    target_dir = check_safe_sandbox_output_path(bundle_dir, repo_root=repo_root)
+    sw = max(160, min(1920, int(still_width)))
+    sh = max(90, min(1080, int(still_height)))
+
+    merged_look = make_default_look()
+    merged_look.update(look)
+
+    spec_path = check_safe_sandbox_output_path(target_dir / "look_spec.json", repo_root=repo_root)
+    cube_path = check_safe_sandbox_output_path(target_dir / "grade.cube", repo_root=repo_root)
+    cdl_path = check_safe_sandbox_output_path(target_dir / "grade.cdl", repo_root=repo_root)
+    still_path = check_safe_sandbox_output_path(target_dir / "toybox_still.bmp", repo_root=repo_root)
+    readme_path = check_safe_sandbox_output_path(target_dir / "README_RESOLVE.txt", repo_root=repo_root)
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    saved_spec = save_look_json_outside_repo(spec_path, merged_look, repo_root=repo_root)
+    saved_cube = save_cube_lut_outside_repo(cube_path, merged_look, size=lut_size, repo_root=repo_root)
+    saved_cdl = save_cdl_outside_repo(cdl_path, merged_look, repo_root=repo_root)
+
+    still_tmp = still_path.with_suffix(".bmp.tmp")
+    still_stats = render_toybox_bmp(
+        toybox_exe,
+        merged_look,
+        merged_look,
+        compare_mode="slot_a",
+        frame_num=frame_num,
+        width=sw,
+        height=sh,
+        lut_override=str(merged_look.get("lut_cube_path") or ""),
+        sprite_folder=str(merged_look.get("sprite_folder_override") or ""),
+        out_bmp=still_tmp,
+    )
+    os.replace(still_tmp, still_path)
+
+    look_name = str(merged_look.get("look_name") or "sandbox_look")
+    mood = str(merged_look.get("weather_mood") or "clear_day")
+    readme_text = "\n".join(
+        [
+            f"Captain Tsubasa II HD-2D Look-Dev Toybox — DaVinci Resolve Bundle ({look_name})",
+            "=" * 74,
+            "",
+            f"Look Name    : {look_name}",
+            f"Weather Mood : {mood}",
+            f"Reference    : toybox_still.bmp ({sw}x{sh} uncompressed 24-bit BMP)",
+            f"3D LUT       : grade.cube ({max(2, min(33, int(lut_size)))}^3 DaVinci .cube)",
+            "ASC-CDL      : grade.cdl (ASC CDL v1.01 XML)",
+            "Toybox Spec  : look_spec.json (full camera, DoF, shadow & mood preset)",
+            "",
+            "1. Grade in DaVinci Resolve:",
+            "   - Import toybox_still.bmp into the Media Pool and place it on a Timeline.",
+            "   - Open the Color page and either load grade.cube as a 3D LUT or import",
+            "     grade.cdl (Color -> Color Decision List / Import CDL) as your starting grade.",
+            "   - Adjust Lift/Gamma/Gain, Slope/Offset/Power, or Saturation as desired.",
+            "",
+            "2. Roundtrip Back into the HD-2D Toybox:",
+            "   - Export a 3D .cube LUT (17x17 or 33x33) from Resolve and click",
+            "     'Load .cube LUT...' in the Toybox.",
+            "   - Or export an ASC-CDL (.cdl) from Resolve and click 'Import .cdl XML...'",
+            "     in the Toybox to map Slope/Offset/Power/Saturation directly onto sliders.",
+            "",
+            "Note: Keep all sandbox packs, LUTs, and stills outside the Git repository.",
+            "",
+        ]
+    )
+    readme_tmp = readme_path.with_suffix(".txt.tmp")
+    readme_tmp.write_text(readme_text, encoding="utf-8", newline="\n")
+    os.replace(readme_tmp, readme_path)
+
+    return {
+        "ok": True,
+        "bundle_dir": str(target_dir),
+        "files": {
+            "look_spec": str(saved_spec),
+            "grade_cube": str(saved_cube),
+            "grade_cdl": str(saved_cdl),
+            "toybox_still": str(still_path),
+            "readme": str(readme_path),
+        },
+        "still_stats": still_stats,
+    }
 
 
 def compute_bmp_scope_metrics(bmp_path: Path | str, bins: int = 64) -> dict[str, Any]:
@@ -828,8 +1309,22 @@ def render_toybox_bmp(
             return json.loads(proc.stdout.strip().splitlines()[-1])
 
         # Pure-Python stdlib fallback frame when running offline without compiled binary.
-        _write_rgb24_bmp(out_bmp, int(width), int(height))
+        _write_rgb24_bmp(out_bmp, int(width), int(height), look=look_a)
         return {"ok": True, "width": int(width), "height": int(height), "fallback": True}
+
+
+def _recv_jsonrpc_line(sock: socket.socket, *, max_bytes: int = 65536) -> str:
+    chunks: list[bytes] = []
+    total = 0
+    while total < max_bytes:
+        chunk = sock.recv(4096)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+        if b"\n" in chunk:
+            break
+    return b"".join(chunks).decode("utf-8", errors="replace").strip()
 
 
 def push_look_to_live_host_rpc(look: dict[str, Any], *, port: int = 47820) -> dict[str, Any]:
@@ -865,10 +1360,17 @@ def push_look_to_live_host_rpc(look: dict[str, Any], *, port: int = 47820) -> di
     try:
         with socket.create_connection(("127.0.0.1", int(port)), timeout=1.5) as sock:
             sock.sendall(req.encode("utf-8"))
-            raw = sock.recv(65536).decode("utf-8", errors="replace").strip()
-        resp = json.loads(raw) if raw else {}
+            raw = _recv_jsonrpc_line(sock)
+        if not raw:
+            return {"ok": False, "error": "Empty response from live host"}
+        line = raw.splitlines()[0].strip()
+        resp = json.loads(line)
+        if not isinstance(resp, dict):
+            return {"ok": False, "error": "Invalid JSON-RPC response payload"}
         if "error" in resp:
             return {"ok": False, "error": resp["error"]}
+        if "result" not in resp:
+            return {"ok": False, "error": "JSON-RPC response missing 'result'"}
         return {"ok": True, "response": resp}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
@@ -1210,7 +1712,7 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
     class Hd2dLookDevToyboxWindow(QMainWindow):
         def __init__(self, bdir: Path | None = None, parent: QWidget | None = None) -> None:
             super().__init__(parent)
-            self.setWindowTitle("Captain Tsubasa II — HD-2D Look-Dev Toybox (Phase 0.6)")
+            self.setWindowTitle("Captain Tsubasa II — HD-2D Look-Dev Toybox (Phase 0.7)")
             self.resize(1360, 860)
             self.toybox_exe = find_toybox_binary(bdir)
             self.look_a = make_default_look()
@@ -1451,6 +1953,15 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             export_row.addWidget(self.import_cdl_btn)
             export_row.addWidget(self.export_cube_btn)
             deck_layout.addLayout(export_row)
+
+            phase07_row = QHBoxLayout()
+            self.export_sheet_btn = QPushButton("Export 4-Mood Sheet...")
+            self.export_sheet_btn.clicked.connect(self._on_export_mood_sheet)
+            self.export_resolve_bundle_btn = QPushButton("Export Resolve Bundle...")
+            self.export_resolve_bundle_btn.clicked.connect(self._on_export_resolve_bundle)
+            phase07_row.addWidget(self.export_sheet_btn)
+            phase07_row.addWidget(self.export_resolve_bundle_btn)
+            deck_layout.addLayout(phase07_row)
             deck_layout.addStretch(1)
 
             scroll.setWidget(deck_widget)
@@ -1798,12 +2309,96 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
                 except Exception as exc:
                     self.status_label.setText(f"LUT export rejected: {exc}")
 
-        def _on_push_rpc(self) -> None:
-            res = push_look_to_live_host_rpc(self._active_look())
+        def export_mood_contact_sheet(
+            self,
+            out_path: Path,
+            *,
+            tile_width: int = 320,
+            tile_height: int = 180,
+            also_png: bool = True,
+        ) -> dict[str, Any]:
+            res = export_mood_contact_sheet_outside_repo(
+                out_path,
+                self._active_look(),
+                toybox_exe=self.toybox_exe,
+                tile_width=tile_width,
+                tile_height=tile_height,
+                frame_num=self.frame_num,
+                also_png=also_png,
+            )
+            msg = f"Exported 4-Mood Contact Sheet: {res['bmp_path']}"
+            if res.get("png_path"):
+                msg += f" (+ PNG)"
+            self.status_label.setText(msg)
+            return res
+
+        def _on_export_mood_sheet(self) -> None:
+            DEFAULT_SANDBOX_PACK_DIR.mkdir(parents=True, exist_ok=True)
+            slug = re.sub(r"[^A-Za-z0-9_-]+", "_", str(self._active_look().get("look_name") or "my_look")).strip("_") or "my_look"
+            chosen, _ = QFileDialog.getSaveFileName(
+                self,
+                "Export 4-Mood Comparison Contact Sheet (OUTSIDE Git repo)",
+                str(DEFAULT_SANDBOX_PACK_DIR / f"{slug}_4mood_sheet.bmp"),
+                "BMP Contact Sheet (*.bmp);;PNG Contact Sheet (*.png)",
+            )
+            if chosen:
+                try:
+                    self.export_mood_contact_sheet(Path(chosen))
+                except Exception as exc:
+                    self.status_label.setText(f"4-Mood sheet export rejected: {exc}")
+
+        def export_resolve_bundle(
+            self,
+            bundle_dir: Path,
+            *,
+            still_width: int = 1280,
+            still_height: int = 720,
+            lut_size: int = 17,
+        ) -> dict[str, Any]:
+            res = export_resolve_look_bundle_outside_repo(
+                bundle_dir,
+                self._active_look(),
+                toybox_exe=self.toybox_exe,
+                still_width=still_width,
+                still_height=still_height,
+                lut_size=lut_size,
+                frame_num=self.frame_num,
+            )
+            self.status_label.setText(f"Exported DaVinci Resolve Bundle: {res['bundle_dir']}")
+            return res
+
+        def _on_export_resolve_bundle(self) -> None:
+            DEFAULT_SANDBOX_PACK_DIR.mkdir(parents=True, exist_ok=True)
+            chosen = QFileDialog.getExistingDirectory(
+                self,
+                "Choose Resolve Bundle Output Folder (OUTSIDE Git repo)",
+                str(DEFAULT_SANDBOX_PACK_DIR),
+            )
+            if chosen:
+                try:
+                    chosen_path = Path(chosen)
+                    if chosen_path.resolve() == DEFAULT_SANDBOX_PACK_DIR.resolve():
+                        slug = re.sub(r"[^A-Za-z0-9_-]+", "_", str(self._active_look().get("look_name") or "my_look")).strip("_") or "my_look"
+                        chosen_path = chosen_path / f"{slug}_resolve_bundle"
+                    self.export_resolve_bundle(chosen_path)
+                except Exception as exc:
+                    self.status_label.setText(f"Resolve bundle export rejected: {exc}")
+
+        def push_to_live_host(self, *, port: int = 47820) -> dict[str, Any]:
+            res = push_look_to_live_host_rpc(self._active_look(), port=port)
             if res.get("ok"):
-                self.status_label.setText("Applied compatible Look fields to live host (127.0.0.1:47820)")
+                self.status_label.setText(f"Applied compatible Look fields to live host (127.0.0.1:{int(port)})")
             else:
-                self.status_label.setText(f"Live host not updated: {res.get('error')}")
+                err = res.get("error")
+                if isinstance(err, dict):
+                    err_text = f"{err.get('message', err)} (code {err.get('code', '?')})"
+                else:
+                    err_text = str(err)
+                self.status_label.setText(f"Live host not updated: {err_text}")
+            return res
+
+        def _on_push_rpc(self) -> None:
+            self.push_to_live_host()
 
         def eventFilter(self, watched: Any, event: Any) -> bool:  # noqa: N802
             if watched is self.preview_scroll.viewport() and event.type() == QEvent.Type.Resize:
