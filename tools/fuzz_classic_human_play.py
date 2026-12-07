@@ -1695,6 +1695,20 @@ void run_single_episode(
                     break;
                 }
             }
+            bool roster_underflow = false;
+            for (std::size_t slot = 0u; slot <= 10u; ++slot) {
+                if ((rt->session.current.field.roster[slot].stamina & 0x8000u) != 0u) {
+                    ++exceptions["ROSTER_stamina_underflow"];
+                    roster_underflow = true;
+                    break;
+                }
+            }
+            if (roster_underflow) break;
+            if (rt->session.current.clock.remaining > 210u ||
+                (rt->session.current.field.side != 0u && rt->session.current.field.side != 11u)) {
+                ++exceptions["CLOCK_OR_SIDE_invariant_violation"];
+                break;
+            }
             if (rt->session.boundary_restart &&
                 (rt->session.phase == FieldSessionPhase::restart_taker_poll ||
                  rt->session.phase == FieldSessionPhase::restart_target_poll) &&
@@ -2720,6 +2734,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "check_throwin_corner_goalkick_and_replay_parity_original.py",
             "check_campaign_full_loop_parity_original.py",
             "check_special_matchups_and_keeper_edges_original.py",
+            "check_special_shot_chains_and_deflections_original.py",
+            "check_ai_defender_and_duel_branching_original.py",
+            "check_late_campaign_boss_ai_and_subs_original.py",
+            "check_password_roundtrip_and_roster_xp_original.py",
+            "check_replay_checkpoint_determinism_original.py",
         ):
             rom_diff_script = repo_root / "tools" / script_name
             if rom_diff_script.is_file():
