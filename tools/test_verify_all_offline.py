@@ -227,6 +227,24 @@ class VerifyAllOfflineTests(unittest.TestCase):
                 self.assertEqual(status, "SKIPPED")
                 self.assertIn("Captain-Majid-analysis", detail)
 
+    def test_gate_60_parses_multiline_json_payload(self) -> None:
+        multiline = (
+            "{\n"
+            '  "ok": true,\n'
+            '  "passed": 5,\n'
+            '  "skipped": 0,\n'
+            '  "failed": 0\n'
+            "}\n"
+        )
+        fake_proc = subprocess.CompletedProcess(args=[], returncode=0, stdout=multiline, stderr="")
+        with mock.patch.object(vao, "run_step", return_value=fake_proc) as mocked_step:
+            summary = vao.run_sp_wishlist_self_checks_gate(
+                REPO_ROOT,
+                REPO_ROOT / "build" / "task013-msvc-final",
+            )
+        self.assertEqual(summary, "pass=5 skip=0 fail=0")
+        self.assertIn("--json", mocked_step.call_args.args[0])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -581,8 +581,8 @@ def run_sp_wishlist_self_checks_gate(repo_root: pathlib.Path, build_dir: pathlib
         cwd=repo_root,
         timeout=180,
     )
-    last = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else "{}"
-    payload = json.loads(last)
+    raw = proc.stdout.strip() or "{}"
+    payload = json.loads(raw)
     if not payload.get("ok"):
         raise RuntimeError(f"check_single_player_wishlist_self_checks failed: {payload}")
     return f"pass={payload.get('passed')} skip={payload.get('skipped')} fail={payload.get('failed')}"
@@ -603,8 +603,8 @@ def run_classic_online_e2e_gate(repo_root: pathlib.Path, build_dir: pathlib.Path
         cwd=repo_root,
         timeout=180,
     )
-    last = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else "{}"
-    payload = json.loads(last)
+    raw = proc.stdout.strip() or "{}"
+    payload = json.loads(raw)
     if not payload.get("ok"):
         raise RuntimeError(f"check_classic_online_e2e failed: {payload}")
     checks = payload.get("checks", [])
