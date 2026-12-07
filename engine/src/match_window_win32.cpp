@@ -7876,6 +7876,18 @@ std::uint8_t classic_xinput_axis(SHORT value,std::uint8_t positive,std::uint8_t 
  if(value<=-threshold)return negative;
  return 0;
 }
+void sync_win32_sp_settings(App& app,bool persist) {
+ app.sp_runtime.set_language(app.classic_language);
+ app.sp_runtime.set_difficulty(app.extras.difficulty().id);
+ const std::uint8_t master_pct=static_cast<std::uint8_t>(
+  (app.sp_runtime.status_snapshot().audio_master_gain_q12*100u+2048u)/4096u);
+ const auto& as=app.extras.audio_settings();
+ app.sp_runtime.set_audio_director_volumes(
+  master_pct,static_cast<std::uint8_t>(as.sfx_volume_percent),100u,as.muted);
+ if(persist && !app.extras.render_check_active() && app.extras.has_save_directory()) {
+  (void)app.sp_runtime.sync_runtime_to_user_config(true);
+ }
+}
 void cycle_classic_language(HWND window,App& app) {
  switch(app.classic_language) {
  case ClassicLanguage::english:app.classic_language=ClassicLanguage::arabic;break;
@@ -7883,7 +7895,7 @@ void cycle_classic_language(HWND window,App& app) {
  case ClassicLanguage::japanese:app.classic_language=ClassicLanguage::english;break;
  }
  SetWindowTextW(window,classic_window_title(app).data());
- app.sp_runtime.set_language(app.classic_language);
+ sync_win32_sp_settings(app,true);
  ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);
  InvalidateRect(window,nullptr,FALSE);
 }
@@ -8012,14 +8024,16 @@ void dispatch_classic_gamepad_nav(HWND window,App& app,std::uint16_t pressed) {
   else if(lf||rt) {
    const auto before_lang=app.classic_language;
    if(scard.adjust_or_activate(lf?-1:1,app.extras,app.audio_mixer,app.classic_language)) {
-    if(app.classic_language!=before_lang){SetWindowTextW(window,classic_window_title(app).data());app.sp_runtime.set_language(app.classic_language);}
+    if(app.classic_language!=before_lang)SetWindowTextW(window,classic_window_title(app).data());
+    sync_win32_sp_settings(app,true);
     ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);
    }
   } else if(ok) {
    const auto row=scard.cursor();
    const auto before_lang=app.classic_language;
    if(scard.adjust_or_activate(0,app.extras,app.audio_mixer,app.classic_language)) {
-    if(app.classic_language!=before_lang){SetWindowTextW(window,classic_window_title(app).data());app.sp_runtime.set_language(app.classic_language);}
+    if(app.classic_language!=before_lang)SetWindowTextW(window,classic_window_title(app).data());
+    sync_win32_sp_settings(app,true);
     app.sp_runtime.nav_apply_settings();
     if(row==7u)app.host_audio.play_test_chime_chiptune_fallback(app.audio_mixer);
     else ClassicAudioEventRouter::play_menu_confirm(app.audio_mixer,&app.host_audio);
@@ -8050,7 +8064,7 @@ void dispatch_classic_gamepad_nav(HWND window,App& app,std::uint16_t pressed) {
   if(app.codex_open) {
    if(tp||lf){app.extras.cycle_selected_campaign_stage(-1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);redraw();}
    else if(tn||rt){app.extras.cycle_selected_campaign_stage(1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);redraw();}
-   else if(ex){app.extras.cycle_difficulty(1);app.extras.notify_difficulty_cycled(app.classic_language);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);redraw();}
+   else if(ex){app.extras.cycle_difficulty(1);app.sp_runtime.set_difficulty(app.extras.difficulty().id);app.extras.notify_difficulty_cycled(app.classic_language);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);redraw();}
    else if(sel_btn){cycle_classic_language(window,app);}
    else if(no||st){app.codex_open=false;ClassicAudioEventRouter::play_menu_cancel(app.audio_mixer,&app.host_audio);redraw();}
    return;
@@ -8060,7 +8074,7 @@ void dispatch_classic_gamepad_nav(HWND window,App& app,std::uint16_t pressed) {
    (shell.current_screen()==agy::FrontEndScreen::CampaignMenu && shell.focused_index()==0u));
   if(tp||(stage_row&&lf)){app.extras.cycle_selected_campaign_stage(-1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);redraw();return;}
   if(tn||(stage_row&&rt)){app.extras.cycle_selected_campaign_stage(1);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);redraw();return;}
-  if(ex){app.extras.cycle_difficulty(1);app.extras.notify_difficulty_cycled(app.classic_language);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);redraw();return;}
+  if(ex){app.extras.cycle_difficulty(1);app.sp_runtime.set_difficulty(app.extras.difficulty().id);app.extras.notify_difficulty_cycled(app.classic_language);ClassicAudioEventRouter::play_menu_cursor(app.audio_mixer,&app.host_audio);redraw();return;}
   if(sel_btn){cycle_classic_language(window,app);return;}
   std::optional<agy::NavInput> nav;
   if(up)nav=agy::NavInput::Up;
@@ -8120,6 +8134,7 @@ void dispatch_classic_gamepad_nav(HWND window,App& app,std::uint16_t pressed) {
   if(sel_btn)cycle_classic_language(window,app);
   else if(ex) {
    app.extras.cycle_difficulty(1);
+   app.sp_runtime.set_difficulty(app.extras.difficulty().id);
    app.extras.mutable_campaign_loop().mutable_progress().difficulty_id=app.extras.difficulty().id;
    (void)app.extras.save_campaign_progress_if_configured();
    app.extras.notify_difficulty_cycled(app.classic_language);
@@ -8778,6 +8793,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     ClassicHostAudioEngine::toggle_mute_with_feedback(app->audio_mixer,app->host_audio);
     app->extras.mutable_audio_settings().muted=app->audio_mixer.is_muted();
     (void)app->extras.save_audio_settings_if_configured();
+    sync_win32_sp_settings(*app,true);
     app->extras.notify_audio_toggled(app->audio_mixer.is_muted(),app->classic_language);
     InvalidateRect(window,nullptr,FALSE);
     return 0;
@@ -8954,14 +8970,16 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     } else if(wparam==VK_LEFT || wparam==VK_RIGHT) {
      const auto before_lang=app->classic_language;
      if(scard.adjust_or_activate(wparam==VK_LEFT ? -1 : 1,app->extras,app->audio_mixer,app->classic_language)) {
-      if(app->classic_language!=before_lang){SetWindowTextW(window,classic_window_title(*app).data());app->sp_runtime.set_language(app->classic_language);}
+      if(app->classic_language!=before_lang)SetWindowTextW(window,classic_window_title(*app).data());
+      sync_win32_sp_settings(*app,true);
       ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
      }
     } else if(wparam==VK_RETURN || wparam=='Z' || wparam==VK_SPACE || wparam==kb.confirm_vk) {
      const auto row=scard.cursor();
      const auto before_lang=app->classic_language;
      if(scard.adjust_or_activate(0,app->extras,app->audio_mixer,app->classic_language)) {
-      if(app->classic_language!=before_lang){SetWindowTextW(window,classic_window_title(*app).data());app->sp_runtime.set_language(app->classic_language);}
+      if(app->classic_language!=before_lang)SetWindowTextW(window,classic_window_title(*app).data());
+      sync_win32_sp_settings(*app,true);
       app->sp_runtime.nav_apply_settings();
       if(row==7u)app->host_audio.play_test_chime_chiptune_fallback(app->audio_mixer);
       else ClassicAudioEventRouter::play_menu_confirm(app->audio_mixer,&app->host_audio);
@@ -9018,6 +9036,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
       InvalidateRect(window,nullptr,FALSE);
      } else if(wparam=='D') {
       app->extras.cycle_difficulty(1);
+      app->sp_runtime.set_difficulty(app->extras.difficulty().id);
       app->extras.notify_difficulty_cycled(app->classic_language);
       ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
       InvalidateRect(window,nullptr,FALSE);
@@ -9052,6 +9071,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
     }
     if(wparam=='D') {
      app->extras.cycle_difficulty(1);
+     app->sp_runtime.set_difficulty(app->extras.difficulty().id);
      app->extras.notify_difficulty_cycled(app->classic_language);
      ClassicAudioEventRouter::play_menu_cursor(app->audio_mixer,&app->host_audio);
      InvalidateRect(window,nullptr,FALSE);
@@ -9128,6 +9148,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
      cycle_classic_language(window,*app);
     } else if(wparam=='D') {
      app->extras.cycle_difficulty(1);
+     app->sp_runtime.set_difficulty(app->extras.difficulty().id);
      app->extras.mutable_campaign_loop().mutable_progress().difficulty_id=app->extras.difficulty().id;
      (void)app->extras.save_campaign_progress_if_configured();
      app->extras.notify_difficulty_cycled(app->classic_language);
@@ -9946,7 +9967,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
   if(update)DeleteObject(update);
   return 0;
  }
- case WM_DESTROY:KillTimer(window,1);app->wave_out.close();if(app->online_runtime)app->online_runtime->stop();PostQuitMessage(app->completion_status);return 0;
+ case WM_DESTROY:KillTimer(window,1);app->wave_out.close();if(app->online_runtime)app->online_runtime->stop();if(!app->practice && !app->practice_setup && !app->playback && !app->classic_playback && !app->extras.render_check_active() && app->extras.has_save_directory())(void)app->sp_runtime.sync_runtime_to_user_config(true);PostQuitMessage(app->completion_status);return 0;
  default:return DefWindowProcW(window,message,wparam,lparam);
  }
 }
@@ -10533,6 +10554,36 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   if(save_dir_path)app->extras.configure_save_directory(std::filesystem::path(save_dir_path));
   app->extras.audio_settings().apply_to_audio_mixer(app->audio_mixer);
   app->extras.custom_keybinds().apply_to_input_map(app->classic_input_map);
+  {
+   std::error_code ec;
+   app->sp_runtime.initialize(
+    app->extras.has_save_directory() ? app->extras.save_directory() : std::optional<std::filesystem::path>{},
+    std::filesystem::current_path(ec),app->classic_language,app->extras.difficulty().id);
+  }
+  if(app->extras.has_save_directory() && !render_output && !self_check_all) {
+   if(app->sp_runtime.load_or_fallback_user_config()) {
+    const auto ucfg=app->sp_runtime.user_config_snapshot();
+    if(!language)app->classic_language=ucfg.language;
+    if(!app->aspect) {
+     app->aspect=(ucfg.aspect_mode==ClassicAspectMode::aspect_16_9)
+      ? MatchDisplayAspect::wide : MatchDisplayAspect::standard;
+    }
+    if(!shader_arg && !ucfg.shader_preset.empty()) {
+     (void)app->extras.set_shader_by_name(ucfg.shader_preset);
+    }
+    if(!app->no_audio) {
+     auto& as=app->extras.mutable_audio_settings();
+     as.bgm_volume_percent=ucfg.bgm_volume;
+     as.sfx_volume_percent=ucfg.sfx_volume;
+     as.muted=ucfg.muted;
+     as.apply_to_audio_mixer(app->audio_mixer);
+    }
+   }
+  }
+  app->sp_runtime.set_audio_director_headless_silent(
+   app->no_audio || render_output.has_value() || self_check_all || audio_director_self_check);
+  if(weather_physics_flag)app->sp_runtime.set_weather_physics_enabled(true);
+  sync_win32_sp_settings(*app,false);
   if(frontend_stage_arg) {
    if(*frontend_stage_arg<1u || *frontend_stage_arg>34u)throw std::invalid_argument("Frontend stage must be 1..34");
    app->extras.set_selected_campaign_stage(static_cast<std::uint8_t>(*frontend_stage_arg-1u));
@@ -10627,17 +10678,9 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   }
   if(record_directory)app->recording.emplace(*record_directory,app->state,identity);
   app->extras.push_highlight_frame(app->state, render_output ? 1700000000ULL : 0u);
-  {
-   std::error_code ec;
-   const std::filesystem::path ws_root=std::filesystem::current_path(ec);
-   app->sp_runtime.initialize(
-    app->extras.has_save_directory() ? app->extras.save_directory() : std::optional<std::filesystem::path>{},
-    ws_root,app->classic_language,app->extras.difficulty().id);
-  }
   if(app->foundation_mod_pack_path && app->mod_manager.has_mod()) {
    app->sp_runtime.set_active_mod_pack(app->mod_manager.manifest().pack_id,*app->foundation_mod_pack_path);
   }
-  app->sp_runtime.set_weather_physics_enabled(weather_physics_flag);
   app->preview_weather_report=preview_weather_report;
   app->sp_runtime.on_match_started(app->state,app->classic_language);
   if(preview_sp_level_panel)app->sp_runtime.set_level_panel_pinned(true);
