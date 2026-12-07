@@ -131,6 +131,34 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
             sig3 = toybox.compute_hot_reload_signature(str(spr_dir), [str(lut_p)])
             self.assertNotEqual(sig2, sig3)
 
+            frag_p = troot / "custom.frag"
+            frag_p.write_text(toybox.format_starter_custom_frag_shader(), encoding="utf-8")
+            sig4 = toybox.compute_hot_reload_signature(str(spr_dir), [str(lut_p)], [str(frag_p)])
+            self.assertNotEqual(sig3, sig4)
+            frag_p.write_text(
+                toybox.format_starter_custom_frag_shader().replace("0.35", "0.55"),
+                encoding="utf-8",
+            )
+            sig5 = toybox.compute_hot_reload_signature(str(spr_dir), [str(lut_p)], [str(frag_p)])
+            self.assertNotEqual(sig4, sig5)
+
+    def test_starter_frag_format_and_outside_git_guard(self) -> None:
+        src = toybox.format_starter_custom_frag_shader()
+        self.assertTrue(src.startswith("#version 330 core"))
+        self.assertIn("FragColor", src)
+        self.assertIn("void main()", src)
+        self.assertNotIn("__", src)
+
+        illegal_frag = REPO_ROOT / "build" / "illegal_inside_repo.frag"
+        with self.assertRaisesRegex(ValueError, "inside Git repo"):
+            toybox.save_starter_frag_outside_repo(illegal_frag, repo_root=REPO_ROOT)
+
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_frag_") as tmp:
+            ext_frag = Path(tmp) / "shaders" / "starter.frag"
+            saved = toybox.save_starter_frag_outside_repo(ext_frag, repo_root=REPO_ROOT)
+            self.assertEqual(saved, Path(os.path.abspath(ext_frag)))
+            self.assertEqual(saved.read_text(encoding="utf-8"), src)
+
     def test_scan_sprite_folder_overrides_and_fallback_render(self) -> None:
         with tempfile.TemporaryDirectory(prefix="captain_toybox_spr_") as tmp:
             troot = Path(tmp)
@@ -309,6 +337,49 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
             self.assertNotEqual(bad_cli.returncode, 0)
             with self.assertRaises(ValueError):
                 toybox.normalize_toybox_backend("vulkan")
+
+            # Custom .frag CLI (--custom-glsl) valid + invalid atomic failure
+            frag_p = troot / "cli_custom.frag"
+            frag_p.write_text(
+                "#version 330 core\n"
+                "in vec2 vTexCoord;\n"
+                "out vec4 FragColor;\n"
+                "uniform sampler2D uSceneTex;\n"
+                "void main() {\n"
+                "    vec4 c = texture(uSceneTex, vTexCoord);\n"
+                "    FragColor = vec4(1.0 - c.rgb, c.a);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            if st_auto["active_backend"] == "gl33":
+                bmp_frag = troot / "cli_frag.bmp"
+                st_frag = toybox.render_toybox_bmp(
+                    exe,
+                    look_a,
+                    look_b,
+                    compare_mode="slot_a",
+                    backend="gl33",
+                    custom_glsl_override=str(frag_p),
+                    width=192,
+                    height=108,
+                    out_bmp=bmp_frag,
+                )
+                self.assertTrue(st_frag["ok"])
+                self.assertTrue(st_frag["custom_shader_active"])
+                self.assertNotEqual(st_frag["frame_hash"], st_auto["frame_hash"])
+
+            bad_frag_p = troot / "bad_cli.frag"
+            bad_frag_p.write_text("#version 330 core\nvoid main() { FragColor = broken_symbol; }\n", encoding="utf-8")
+            bad_frag_cli = subprocess.run(
+                [str(exe), "--custom-glsl", str(bad_frag_p)],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=20,
+            )
+            self.assertNotEqual(bad_frag_cli.returncode, 0)
+            self.assertTrue(bool((bad_frag_cli.stderr or "").strip()))
 
     def test_pyside6_toybox_ui_when_installed(self) -> None:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -1263,6 +1334,48 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
                 self.assertEqual(win.backend_status_label.text(), "GPU: OpenGL 3.3")
             else:
                 self.assertIn("CPU Reference", win.backend_status_label.text())
+
+            # 6. Phase 1.2 Custom GLSL .frag controls, export, atomic error & hot-reload
+            self.assertEqual(win.load_frag_btn.text(), "Load Custom .frag...")
+            self.assertEqual(win.clear_frag_btn.text(), "Clear .frag")
+            self.assertEqual(win.export_starter_frag_btn.text(), "Export Starter .frag...")
+
+            with tempfile.TemporaryDirectory(prefix="captain_toybox_ui_frag_") as ftmp:
+                froot = Path(ftmp)
+                exported_frag = win.export_starter_frag(froot / "starter_custom.frag")
+                self.assertTrue(exported_frag.is_file())
+                self.assertIn("Exported starter GLSL .frag", win.status_label.text())
+
+                win.set_backend_mode("auto")
+                win.set_compare_mode("slot_a")
+                if win.active_backend == "gl33":
+                    st_loaded = win.load_custom_frag(exported_frag)
+                    self.assertTrue(st_loaded["ok"])
+                    self.assertTrue(st_loaded.get("custom_shader_active"))
+                    self.assertEqual(win.look_a["custom_glsl_path"], str(exported_frag))
+                    self.assertIn("starter_custom.frag", win.custom_frag_label.text())
+
+                    # Invalid .frag rolls back custom_glsl_path atomically in UI
+                    bad_frag = froot / "broken.frag"
+                    bad_frag.write_text("#version 330 core\nvoid main() { FragColor = invalid_var; }\n", encoding="utf-8")
+                    st_bad = win.load_custom_frag(bad_frag)
+                    self.assertFalse(st_bad["ok"])
+                    self.assertEqual(win.look_a["custom_glsl_path"], str(exported_frag))
+
+                    # Auto Hot-Reload detects external edit to active .frag
+                    win.set_auto_hot_reload(True)
+                    base_reloads = win.hot_reload_count
+                    exported_frag.write_text(
+                        toybox.format_starter_custom_frag_shader().replace("0.35", "0.60"),
+                        encoding="utf-8",
+                    )
+                    self.assertTrue(win.poll_hot_reload())
+                    self.assertEqual(win.hot_reload_count, base_reloads + 1)
+                    win.set_auto_hot_reload(False)
+
+                    win.clear_custom_frag()
+                    self.assertEqual(win.look_a["custom_glsl_path"], "")
+                    self.assertIn("Built-in HD-2D shader", win.custom_frag_label.text())
         finally:
             win.close()
             app.processEvents()

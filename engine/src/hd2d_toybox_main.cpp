@@ -1,4 +1,5 @@
 #include "captain/hd2d_cube_lut.hpp"
+#include "captain/hd2d_gl_postprocess.hpp"
 #include "captain/hd2d_toybox_session.hpp"
 
 #include <cstdint>
@@ -13,7 +14,11 @@
 
 namespace {
 
-bool read_text_file(const std::string& path_utf8, std::string& out_text, std::string& err) {
+bool read_text_file(
+    const std::string& path_utf8,
+    std::string& out_text,
+    std::string& err,
+    std::size_t max_bytes = captain::kHd2dToyboxMaxJsonBytes) {
     std::error_code ec;
     const auto p = std::filesystem::u8path(path_utf8);
     if (!std::filesystem::is_regular_file(p, ec)) {
@@ -21,7 +26,7 @@ bool read_text_file(const std::string& path_utf8, std::string& out_text, std::st
         return false;
     }
     const auto sz = std::filesystem::file_size(p, ec);
-    if (ec || sz > captain::kHd2dToyboxMaxJsonBytes) {
+    if (ec || sz > max_bytes) {
         err = "Invalid file size: " + path_utf8;
         return false;
     }
@@ -63,9 +68,10 @@ void print_usage() {
     std::cout
         << "captain-hd2d-toybox [--self-check | --print-default-json |\n"
         << "  --render-bmp OUT.bmp [--look A.json] [--look-b B.json] [--lut FILE.cube]\n"
-        << "  [--compare slot_a|slot_b|classic_original|split_wipe] [--split-ratio 0.5]\n"
-        << "  [--backend auto|cpu|gl33] [--trigger-burst dust|spark|rain] [--pixel-grid] [--frame N]\n"
-        << "  [--width 640] [--height 360] [--sprite-rgba SLOT W H RAW_BIN]]\n";
+        << "  [--custom-glsl FILE.frag] [--compare slot_a|slot_b|classic_original|split_wipe]\n"
+        << "  [--split-ratio 0.5] [--backend auto|cpu|gl33] [--trigger-burst dust|spark|rain]\n"
+        << "  [--pixel-grid] [--frame N] [--width 640] [--height 360]\n"
+        << "  [--sprite-rgba SLOT W H RAW_BIN]]\n";
 }
 
 } // namespace
@@ -83,6 +89,7 @@ int main(int argc, char** argv) {
         std::string look_a_path;
         std::string look_b_path;
         std::string lut_override_path;
+        std::string custom_glsl_override_path;
         captain::Hd2dToyboxCompareMode compare_mode = captain::Hd2dToyboxCompareMode::slot_a;
         captain::Hd2dToyboxBackend backend = captain::Hd2dToyboxBackend::auto_detect;
         float split_ratio = 0.5f;
@@ -115,6 +122,8 @@ int main(int argc, char** argv) {
                 look_b_path = argv[i++];
             } else if (opt == "--lut" && i < argc) {
                 lut_override_path = argv[i++];
+            } else if (opt == "--custom-glsl" && i < argc) {
+                custom_glsl_override_path = argv[i++];
             } else if (opt == "--compare" && i < argc) {
                 if (!captain::parse_hd2d_toybox_compare_mode(argv[i++], compare_mode)) {
                     std::cerr << "Invalid --compare value\n";
@@ -221,6 +230,23 @@ int main(int argc, char** argv) {
             renderer->set_lut_b(&lut_b);
         }
 
+        std::string active_glsl_path = custom_glsl_override_path;
+        if (active_glsl_path.empty()) {
+            if (compare_mode == captain::Hd2dToyboxCompareMode::slot_b) {
+                active_glsl_path = look_b.custom_glsl_path;
+            } else if (compare_mode != captain::Hd2dToyboxCompareMode::classic_original) {
+                active_glsl_path = look_a.custom_glsl_path;
+            }
+        }
+        if (!active_glsl_path.empty()) {
+            std::string frag_src;
+            if (!read_text_file(active_glsl_path, frag_src, err, captain::kHd2dGlMaxShaderBytes) ||
+                !renderer->set_custom_fragment_shader_source(frag_src, &err)) {
+                std::cerr << "Error loading custom GLSL shader: " << err << '\n';
+                return 1;
+            }
+        }
+
         for (const auto& sa : sprite_args) {
             std::vector<std::uint8_t> raw;
             if (!read_raw_bytes(sa.bin_path, raw, err) ||
@@ -260,6 +286,7 @@ int main(int argc, char** argv) {
             << ",\"shadows_drawn\":" << (st.shadows_drawn ? "true" : "false")
             << ",\"dof_applied\":" << (st.dof_applied ? "true" : "false")
             << ",\"custom_sprite_active\":" << (st.custom_sprite_active ? "true" : "false")
+            << ",\"custom_shader_active\":" << (st.custom_shader_active ? "true" : "false")
             << ",\"requested_backend\":\"" << captain::to_string(renderer->requested_backend()) << "\""
             << ",\"active_backend\":\"" << captain::to_string(st.active_backend) << "\""
             << ",\"frame_hash\":" << st.frame_hash_fnv1a << "}\n";

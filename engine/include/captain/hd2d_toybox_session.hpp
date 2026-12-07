@@ -106,6 +106,7 @@ struct Hd2dToyboxLookSpec {
     float warmth = 0.02f;
     std::string lut_cube_path{};
     float lut_intensity = 0.85f;
+    std::string custom_glsl_path{};
 
     // Sprites, Particles & Cut-In Preview
     Hd2dToyboxTextureTier texture_tier = Hd2dToyboxTextureTier::classic_1x;
@@ -136,6 +137,7 @@ struct Hd2dToyboxRenderStats {
     bool shadows_drawn = false;
     bool dof_applied = false;
     bool custom_sprite_active = false;
+    bool custom_shader_active = false;
     Hd2dToyboxBackend active_backend = Hd2dToyboxBackend::cpu;
     std::uint64_t frame_hash_fnv1a = 0u;
 };
@@ -174,6 +176,12 @@ public:
     // Set external LUT for slot A or B (empty/invalid clears LUT cleanly).
     void set_lut_a(const Hd2dCubeLut3D* lut);
     void set_lut_b(const Hd2dCubeLut3D* lut);
+
+    // Atomic custom GLSL 3.30 fragment shader hot-swap (GL33 backend).
+    // Validation/compile failure or unavailable GL33 context preserves prior shader and returns false.
+    bool set_custom_fragment_shader_source(std::string_view fs_source, std::string* error_out = nullptr);
+    void clear_custom_fragment_shader() noexcept;
+    bool using_custom_shader() const noexcept;
 
     // Hot-reload custom pixel sprite sheet override (slot 0=striker, 1=defender, 2=ball).
     // Empty rgba clears custom override back to built-in minimal test pixels.

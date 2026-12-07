@@ -103,12 +103,15 @@ int main() {
     CHECK(parsed_legacy.look_name == "phase0_legacy");
     CHECK(parsed_legacy.show_cutin_overlay);
     CHECK(!parsed_legacy.show_pixel_grid);
+    CHECK(parsed_legacy.custom_glsl_path.empty());
 
     auto grid_look = sunset;
     grid_look.show_pixel_grid = true;
+    grid_look.custom_glsl_path = "C:/sandbox/shaders/night_stadium.frag";
     Hd2dToyboxLookSpec parsed_grid{};
     CHECK(parse_hd2d_toybox_look_json(serialize_hd2d_toybox_look_json(grid_look), parsed_grid, &err));
     CHECK(parsed_grid.show_pixel_grid);
+    CHECK(parsed_grid.custom_glsl_path == grid_look.custom_glsl_path);
 
     Hd2dToyboxLookSpec sentinel = sunset;
     CHECK(!parse_hd2d_toybox_look_json("{\"unknown_field\":123}", sentinel, &err));
@@ -275,11 +278,77 @@ int main() {
     }
 
     // Check explicit gl33 enforcement vs atomic error on hosts without GL33.
+    const std::string valid_custom_frag_a =
+        "#version 330 core\n"
+        "in vec2 vTexCoord;\n"
+        "out vec4 FragColor;\n"
+        "uniform sampler2D uSceneTex;\n"
+        "uniform float uContrast;\n"
+        "void main() {\n"
+        "    vec4 src = texture(uSceneTex, vTexCoord);\n"
+        "    vec3 tinted = clamp(vec3(1.0 - src.r, src.g * 0.5 + 0.25, src.b * uContrast), 0.0, 1.0);\n"
+        "    FragColor = vec4(tinted, src.a);\n"
+        "}\n";
+    const std::string valid_custom_frag_b =
+        "#version 330 core\n"
+        "in vec2 vTexCoord;\n"
+        "out vec4 FragColor;\n"
+        "uniform sampler2D uSceneTex;\n"
+        "void main() {\n"
+        "    vec4 src = texture(uSceneTex, vTexCoord);\n"
+        "    FragColor = vec4(src.bgr, src.a);\n"
+        "}\n";
+    const std::string invalid_compile_frag =
+        "#version 330 core\n"
+        "in vec2 vTexCoord;\n"
+        "out vec4 FragColor;\n"
+        "void main() {\n"
+        "    FragColor = undeclared_custom_symbol;\n"
+        "}\n";
+
+    // CPU backend rejects custom GLSL shaders atomically without modifying state.
+    CHECK(!cpu_r->set_custom_fragment_shader_source("", &err) && !err.empty());
+    CHECK(!cpu_r->set_custom_fragment_shader_source(valid_custom_frag_a, &err) && !err.empty());
+    CHECK(!cpu_r->using_custom_shader());
+
     if (auto_r->active_backend() == Hd2dToyboxBackend::gl33) {
         CHECK(auto_r->set_backend(Hd2dToyboxBackend::gl33, &err) && err.empty());
         auto_r->set_compare_mode(Hd2dToyboxCompareMode::slot_a);
         CHECK(auto_r->render_sandbox_frame());
-        CHECK(auto_r->last_stats().active_backend == Hd2dToyboxBackend::gl33);
+        const auto st_builtin = auto_r->last_stats();
+        CHECK(st_builtin.active_backend == Hd2dToyboxBackend::gl33);
+        CHECK(!st_builtin.custom_shader_active);
+        CHECK(!auto_r->using_custom_shader());
+
+        // Valid custom GLSL 3.30 override alters rendered pixels.
+        CHECK(auto_r->set_custom_fragment_shader_source(valid_custom_frag_a, &err) && err.empty());
+        CHECK(auto_r->using_custom_shader());
+        CHECK(auto_r->render_sandbox_frame());
+        const auto st_custom_a = auto_r->last_stats();
+        CHECK(st_custom_a.custom_shader_active);
+        CHECK(st_custom_a.frame_hash_fnv1a != st_builtin.frame_hash_fnv1a);
+
+        // Invalid GLSL (validator rejection + GL compiler error) preserves prior valid custom shader atomically.
+        CHECK(!auto_r->set_custom_fragment_shader_source("#version 120\nvoid main(){}\n", &err) && !err.empty());
+        CHECK(auto_r->using_custom_shader());
+        CHECK(!auto_r->set_custom_fragment_shader_source(invalid_compile_frag, &err) && !err.empty());
+        CHECK(auto_r->using_custom_shader());
+        CHECK(auto_r->render_sandbox_frame());
+        CHECK(auto_r->last_stats().custom_shader_active);
+        CHECK(auto_r->last_stats().frame_hash_fnv1a == st_custom_a.frame_hash_fnv1a);
+
+        // Hot-swap to second valid custom shader updates output.
+        CHECK(auto_r->set_custom_fragment_shader_source(valid_custom_frag_b, &err) && err.empty());
+        CHECK(auto_r->render_sandbox_frame());
+        CHECK(auto_r->last_stats().frame_hash_fnv1a != st_custom_a.frame_hash_fnv1a);
+
+        // Clearing custom shader restores exact built-in HD-2D shader output.
+        auto_r->clear_custom_fragment_shader();
+        CHECK(!auto_r->using_custom_shader());
+        CHECK(auto_r->render_sandbox_frame());
+        CHECK(!auto_r->last_stats().custom_shader_active);
+        CHECK(auto_r->last_stats().frame_hash_fnv1a == st_builtin.frame_hash_fnv1a);
+
         std::cout << "[TOYBOX_GL33_PASS] " << auto_r->backend_diagnostic() << '\n';
     } else {
         CHECK(auto_r->last_stats().active_backend == Hd2dToyboxBackend::cpu);
@@ -287,6 +356,8 @@ int main() {
         CHECK(!err.empty());
         CHECK(cpu_r->requested_backend() == Hd2dToyboxBackend::cpu);
         CHECK(cpu_r->active_backend() == Hd2dToyboxBackend::cpu);
+        CHECK(!auto_r->set_custom_fragment_shader_source(valid_custom_frag_a, &err) && !err.empty());
+        CHECK(!auto_r->using_custom_shader());
     }
 
     std::cout << "hd2d_toybox_session_tests: assertions=" << g_assertions << " failures=" << g_failures << '\n';

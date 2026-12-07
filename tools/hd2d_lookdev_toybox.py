@@ -29,6 +29,7 @@ import sys
 import tempfile
 from typing import Any, Callable, Sequence
 import xml.etree.ElementTree as ET
+import zlib
 
 sys.dont_write_bytecode = True
 
@@ -168,6 +169,7 @@ def make_default_look() -> dict[str, Any]:
         "warmth": 0.02,
         "lut_cube_path": "",
         "lut_intensity": 0.85,
+        "custom_glsl_path": "",
         "texture_tier": "classic_1x",
         "sprite_folder_override": "",
         "turf_dust_rate": 0.55,
@@ -505,8 +507,128 @@ def save_cube_lut_outside_repo(
     return target
 
 
-def compute_hot_reload_signature(sprite_folder: str, lut_paths: Sequence[str] = ()) -> tuple[Any, ...]:
-    """Return a deterministic mtime/size snapshot for active PNG sprite folder and .cube LUT files."""
+def format_starter_custom_frag_shader() -> str:
+    """Return a clean, compilable starter GLSL 3.30 Core fragment shader for the Toybox."""
+    return (
+        "#version 330 core\n"
+        "// Captain Tsubasa II HD-2D Look-Dev Toybox - Starter Custom Fragment Shader\n"
+        "// Edit and save externally with Auto Hot-Reload enabled to live-reload OpenGL 3.3.\n"
+        "\n"
+        "in vec2 vTexCoord;\n"
+        "out vec4 FragColor;\n"
+        "\n"
+        "uniform sampler2D uSceneTex;\n"
+        "uniform sampler2D uDepthTex;\n"
+        "uniform sampler3D uLutTex;\n"
+        "uniform vec2 uResolution;\n"
+        "uniform vec2 uTexelSize;\n"
+        "\n"
+        "uniform float uFocalDistance;\n"
+        "uniform float uApertureBlur;\n"
+        "uniform float uBloomThreshold;\n"
+        "uniform float uBloomIntensity;\n"
+        "uniform float uRimLightStrength;\n"
+        "uniform float uFloodlightIntensity;\n"
+        "uniform vec3 uAmbient;\n"
+        "uniform float uContrast;\n"
+        "uniform float uSaturation;\n"
+        "uniform float uWarmth;\n"
+        "uniform float uLutIntensity;\n"
+        "uniform float uLutSize;\n"
+        "uniform vec3 uLutDomainMin;\n"
+        "uniform vec3 uLutDomainMax;\n"
+        "uniform int uCompareMode;\n"
+        "uniform float uSplitRatio;\n"
+        "uniform int uShowPixelGrid;\n"
+        "\n"
+        "void main() {\n"
+        "    vec2 halfTexel = 0.5 * uTexelSize;\n"
+        "    vec2 uv = clamp(vTexCoord, halfTexel, max(halfTexel, vec2(1.0) - halfTexel));\n"
+        "    vec4 baseSample = texture(uSceneTex, uv);\n"
+        "\n"
+        "    int ix = int(floor(clamp(vTexCoord.x, 0.0, 0.999999) * uResolution.x));\n"
+        "    int iy = int(floor(clamp(vTexCoord.y, 0.0, 0.999999) * uResolution.y));\n"
+        "    int splitX = int(floor(clamp(uSplitRatio, 0.0, 1.0) * uResolution.x + 0.5));\n"
+        "\n"
+        "    if (uCompareMode == 2) {\n"
+        "        FragColor = baseSample;\n"
+        "        return;\n"
+        "    }\n"
+        "\n"
+        "    float depth = texture(uDepthTex, uv).r;\n"
+        "    vec3 col = baseSample.rgb;\n"
+        "\n"
+        "    if (uRimLightStrength > 0.01) {\n"
+        "        float dR = texture(uDepthTex, min(uv + vec2(uTexelSize.x, 0.0), vec2(1.0) - halfTexel)).r;\n"
+        "        float dD = texture(uDepthTex, min(uv + vec2(0.0, uTexelSize.y), vec2(1.0) - halfTexel)).r;\n"
+        "        float edge = clamp((max(dR, dD) - depth - 0.04) * 6.0, 0.0, 1.0);\n"
+        "        col = clamp(col + vec3(0.95, 0.92, 0.84) * (edge * uRimLightStrength * 0.25), 0.0, 1.0);\n"
+        "    }\n"
+        "\n"
+        "    float floodBoost = 1.0 + clamp(uFloodlightIntensity, 0.0, 2.0) * 0.04;\n"
+        "    col = clamp(col * clamp(uAmbient, 0.0, 2.0) * floodBoost, 0.0, 1.0);\n"
+        "    col = clamp((col - vec3(0.5)) * uContrast + vec3(0.5), 0.0, 1.0);\n"
+        "    float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));\n"
+        "    col = vec3(luma) + (col - vec3(luma)) * uSaturation;\n"
+        "    col += vec3(uWarmth * 0.08, uWarmth * 0.02, -uWarmth * 0.08);\n"
+        "\n"
+        "    vec2 centered = vTexCoord - vec2(0.5);\n"
+        "    float vig = 1.0 - dot(centered, centered) * 0.35;\n"
+        "    col = clamp(col * vig, 0.0, 1.0);\n"
+        "\n"
+        "    if (uLutIntensity > 0.001 && uLutSize >= 2.0) {\n"
+        "        vec3 domSpan = max(uLutDomainMax - uLutDomainMin, vec3(0.00001));\n"
+        "        vec3 lutNorm = clamp((col - uLutDomainMin) / domSpan, 0.0, 1.0);\n"
+        "        vec3 lutCoord = (lutNorm * (uLutSize - 1.0) + 0.5) / uLutSize;\n"
+        "        vec3 lutCol = clamp(texture(uLutTex, lutCoord).rgb, 0.0, 1.0);\n"
+        "        col = mix(col, lutCol, clamp(uLutIntensity, 0.0, 1.0));\n"
+        "    }\n"
+        "\n"
+        "    if (uShowPixelGrid != 0) {\n"
+        "        bool gx = (ix - (ix / 3) * 3) == 0;\n"
+        "        bool gy = (iy - (iy / 3) * 3) == 0;\n"
+        "        if (gx || gy) {\n"
+        "            col *= (gx && gy) ? 0.80 : 0.88;\n"
+        "        }\n"
+        "    }\n"
+        "\n"
+        "    if (uCompareMode == 3) {\n"
+        "        if (ix + 1 >= splitX && ix <= splitX + 1) {\n"
+        "            col = vec3(250.0 / 255.0);\n"
+        "        } else if (ix < splitX) {\n"
+        "            col = baseSample.rgb;\n"
+        "        }\n"
+        "    }\n"
+        "\n"
+        "    FragColor = vec4(clamp(col, 0.0, 1.0), baseSample.a);\n"
+        "}\n"
+    )
+
+
+def save_starter_frag_outside_repo(
+    path: Path,
+    *,
+    source: str | None = None,
+    repo_root: Path = REPO_ROOT,
+) -> Path:
+    """Export a starter GLSL 3.30 .frag shader strictly outside the Git repository."""
+    target = check_safe_sandbox_output_path(path, repo_root=repo_root)
+    glsl_text = format_starter_custom_frag_shader() if source is None else str(source)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    tmp.write_text(glsl_text, encoding="utf-8", newline="\n")
+    os.replace(tmp, target)
+    return target
+
+
+def compute_hot_reload_signature(
+    sprite_folder: str,
+    lut_paths: Sequence[str] = (),
+    custom_glsl_paths: Sequence[str] | str = (),
+    *,
+    custom_glsl_path: str = "",
+) -> tuple[Any, ...]:
+    """Return a deterministic mtime/size/CRC snapshot for PNG sprites, .cube LUTs, and .frag shaders."""
     sprite_entries: list[tuple[str, int, int]] = []
     if sprite_folder:
         sdir = Path(sprite_folder)
@@ -531,7 +653,29 @@ def compute_hot_reload_signature(sprite_folder: str, lut_paths: Sequence[str] = 
         except OSError:
             pass
 
-    return (tuple(sprite_entries), tuple(lut_entries))
+    frag_inputs: list[str] = []
+    if isinstance(custom_glsl_paths, (str, Path)):
+        if str(custom_glsl_paths):
+            frag_inputs.append(str(custom_glsl_paths))
+    else:
+        for gp in custom_glsl_paths:
+            if gp:
+                frag_inputs.append(str(gp))
+    if custom_glsl_path:
+        frag_inputs.append(str(custom_glsl_path))
+
+    glsl_entries: list[tuple[str, int, int, int]] = []
+    for gp in frag_inputs:
+        p = Path(gp)
+        try:
+            if p.is_file():
+                st = p.stat()
+                crc = (zlib.crc32(p.read_bytes()) & 0xFFFFFFFF) if st.st_size <= 65536 else 0
+                glsl_entries.append((str(p), int(st.st_mtime_ns), int(st.st_size), crc))
+        except OSError:
+            pass
+
+    return (tuple(sprite_entries), tuple(lut_entries), tuple(glsl_entries))
 
 
 def find_toybox_binary(build_dir: Path | None = None) -> Path | None:
@@ -1581,6 +1725,7 @@ def render_toybox_bmp(
     backend: str = "auto",
     bursts: Sequence[str] = (),
     lut_override: str = "",
+    custom_glsl_override: str = "",
     sprite_folder: str = "",
     out_bmp: Path,
 ) -> dict[str, Any]:
@@ -1617,6 +1762,12 @@ def render_toybox_bmp(
             eff_lut = lut_override or str(look_a.get("lut_cube_path") or "")
             if eff_lut and Path(eff_lut).is_file():
                 cmd.extend(["--lut", eff_lut])
+            frag_source_look = look_b if compare_mode == "slot_b" else look_a
+            eff_frag = custom_glsl_override or (
+                "" if compare_mode == "classic_original" else str(frag_source_look.get("custom_glsl_path") or "")
+            )
+            if eff_frag and Path(eff_frag).is_file():
+                cmd.extend(["--custom-glsl", eff_frag])
             for b in bursts:
                 cmd.extend(["--trigger-burst", b])
             if sprite_folder:
@@ -2605,6 +2756,24 @@ def launch_toybox_ui(
             lit_form.addRow(lut_row)
             deck_layout.addWidget(lit_grp)
 
+            glsl_grp = QGroupBox("Custom GLSL 3.30 Shader (.frag)")
+            glsl_vbox = QVBoxLayout(glsl_grp)
+            self.custom_frag_label = QLabel("(Built-in HD-2D shader active)")
+            self.custom_frag_label.setStyleSheet("color: #9cb0cc;")
+            glsl_vbox.addWidget(self.custom_frag_label)
+            glsl_btn_row = QHBoxLayout()
+            self.load_frag_btn = QPushButton("Load Custom .frag...")
+            self.load_frag_btn.clicked.connect(self._on_browse_frag)
+            self.clear_frag_btn = QPushButton("Clear .frag")
+            self.clear_frag_btn.clicked.connect(self.clear_custom_frag)
+            self.export_starter_frag_btn = QPushButton("Export Starter .frag...")
+            self.export_starter_frag_btn.clicked.connect(self._on_export_starter_frag)
+            glsl_btn_row.addWidget(self.load_frag_btn)
+            glsl_btn_row.addWidget(self.clear_frag_btn)
+            glsl_btn_row.addWidget(self.export_starter_frag_btn)
+            glsl_vbox.addLayout(glsl_btn_row)
+            deck_layout.addWidget(glsl_grp)
+
             lib_grp = QGroupBox("External LUT / Preset Library (Outside Git)")
             lib_vbox = QVBoxLayout(lib_grp)
             lib_btn_row = QHBoxLayout()
@@ -2868,6 +3037,10 @@ def launch_toybox_ui(
                     str(self.look_a.get("lut_cube_path") or ""),
                     str(self.look_b.get("lut_cube_path") or ""),
                 ],
+                [
+                    str(self.look_a.get("custom_glsl_path") or ""),
+                    str(self.look_b.get("custom_glsl_path") or ""),
+                ],
             )
 
         def _reset_watch_baseline(self) -> None:
@@ -2880,7 +3053,7 @@ def launch_toybox_ui(
             self._reset_watch_baseline()
             if enabled:
                 self._watch_timer.start()
-                self.status_label.setText("Auto Hot-Reload active (watching Sprite PNGs & .cube LUT)")
+                self.status_label.setText("Auto Hot-Reload active (watching Sprite PNGs, .cube LUT & .frag Shader)")
             else:
                 self._watch_timer.stop()
                 self.status_label.setText("Auto Hot-Reload paused")
@@ -2891,8 +3064,9 @@ def launch_toybox_ui(
                 return False
             self._watch_signature = sig
             self.hot_reload_count += 1
-            self.refresh_preview()
-            self.status_label.setText(f"Auto hot-reloaded external assets (#{self.hot_reload_count})")
+            stats = self.refresh_preview()
+            if stats.get("ok"):
+                self.status_label.setText(f"Auto hot-reloaded external assets (#{self.hot_reload_count})")
             return True
 
         def _set_field(self, key: str, value: Any) -> None:
@@ -2914,8 +3088,20 @@ def launch_toybox_ui(
                         cb.setChecked(bool(active[key]))
                 self.mood_combo.setCurrentText(str(active.get("weather_mood", "clear_day")))
                 self.tier_combo.setCurrentText(str(active.get("texture_tier", "classic_1x")))
+                self._sync_custom_frag_label()
             finally:
                 self._updating_controls = False
+
+        def _sync_custom_frag_label(self) -> None:
+            frag_path = str(self._active_look().get("custom_glsl_path") or "").strip()
+            if frag_path:
+                self.custom_frag_label.setText(f"Active .frag: {Path(frag_path).name}")
+                self.custom_frag_label.setToolTip(frag_path)
+                self.custom_frag_label.setStyleSheet("color: #7ef2be; font-weight: bold;")
+            else:
+                self.custom_frag_label.setText("(Built-in HD-2D shader active)")
+                self.custom_frag_label.setToolTip("")
+                self.custom_frag_label.setStyleSheet("color: #9cb0cc;")
 
         def apply_mood_starter(self, mood: str) -> None:
             if self._updating_controls or mood not in MOOD_STARTERS:
@@ -3137,6 +3323,64 @@ def launch_toybox_ui(
             self._reset_watch_baseline()
             self.status_label.setText("Cleared Resolve .cube LUT")
             self.refresh_preview()
+
+        def load_custom_frag(self, path: Path | str) -> dict[str, Any]:
+            p = Path(path)
+            if not p.is_file():
+                msg = f"Custom .frag not found: {p}"
+                self.status_label.setText(msg)
+                return {"ok": False, "error": msg}
+            active = self._active_look()
+            prev_path = str(active.get("custom_glsl_path") or "")
+            active["custom_glsl_path"] = str(p)
+            stats = self.refresh_preview()
+            if not stats.get("ok"):
+                active["custom_glsl_path"] = prev_path
+                self._sync_custom_frag_label()
+                return stats
+            self._record_history()
+            self._reset_watch_baseline()
+            self._sync_custom_frag_label()
+            self.status_label.setText(f"Loaded custom GLSL .frag: {p.name}")
+            return stats
+
+        def clear_custom_frag(self) -> None:
+            self._active_look()["custom_glsl_path"] = ""
+            self._record_history()
+            self._reset_watch_baseline()
+            self._sync_custom_frag_label()
+            self.status_label.setText("Cleared custom GLSL .frag (built-in shader active)")
+            self.refresh_preview()
+
+        def export_starter_frag(self, out_path: Path | str) -> Path:
+            out_p = save_starter_frag_outside_repo(Path(out_path))
+            self.status_label.setText(f"Exported starter GLSL .frag: {out_p}")
+            return out_p
+
+        def _on_browse_frag(self) -> None:
+            DEFAULT_SANDBOX_PACK_DIR.mkdir(parents=True, exist_ok=True)
+            chosen, _ = QFileDialog.getOpenFileName(
+                self,
+                "Load Custom GLSL 3.30 Fragment Shader (.frag)",
+                str(DEFAULT_SANDBOX_PACK_DIR),
+                "GLSL Fragment Shader (*.frag *.glsl)",
+            )
+            if chosen:
+                self.load_custom_frag(Path(chosen))
+
+        def _on_export_starter_frag(self) -> None:
+            DEFAULT_SANDBOX_PACK_DIR.mkdir(parents=True, exist_ok=True)
+            chosen, _ = QFileDialog.getSaveFileName(
+                self,
+                "Export Starter GLSL 3.30 .frag Shader (OUTSIDE Git repo)",
+                str(DEFAULT_SANDBOX_PACK_DIR / "custom_hd2d_starter.frag"),
+                "GLSL Fragment Shader (*.frag)",
+            )
+            if chosen:
+                try:
+                    self.export_starter_frag(Path(chosen))
+                except Exception as exc:
+                    self.status_label.setText(f"Starter .frag export rejected: {exc}")
 
         def _on_browse_lut(self) -> None:
             chosen, _ = QFileDialog.getOpenFileName(

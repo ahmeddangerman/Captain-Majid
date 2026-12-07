@@ -805,6 +805,11 @@ bool parse_hd2d_toybox_look_json(
                 set_err(error_out, "Invalid lut_cube_path");
                 return false;
             }
+        } else if (key == "custom_glsl_path") {
+            if (!parse_json_string(c, candidate.custom_glsl_path)) {
+                set_err(error_out, "Invalid custom_glsl_path");
+                return false;
+            }
         } else if (key == "sprite_folder_override") {
             if (!parse_json_string(c, candidate.sprite_folder_override)) {
                 set_err(error_out, "Invalid sprite_folder_override");
@@ -943,6 +948,9 @@ std::string serialize_hd2d_toybox_look_json(const Hd2dToyboxLookSpec& raw) {
     append_json_escaped(out, s.lut_cube_path);
     out.push_back(',');
     append_json_float(out, "lut_intensity", s.lut_intensity, true);
+    out += "\"custom_glsl_path\":";
+    append_json_escaped(out, s.custom_glsl_path);
+    out.push_back(',');
     out += "\"texture_tier\":";
     append_json_escaped(out, to_string(s.texture_tier));
     out.push_back(',');
@@ -1211,6 +1219,56 @@ void Hd2dToyboxRenderer::set_lut_b(const Hd2dCubeLut3D* lut) {
     }
     gl_lut_dirty_b_ = true;
     cpu_lut_dirty_b_ = true;
+}
+
+bool Hd2dToyboxRenderer::set_custom_fragment_shader_source(
+    std::string_view fs_source,
+    std::string* error_out) {
+    if (!validate_hd2d_gl33_fragment_shader_source(fs_source, false, error_out)) {
+        if (error_out != nullptr && !error_out->empty()) {
+            last_error_ = *error_out;
+        }
+        return false;
+    }
+    if (requested_backend_ == Hd2dToyboxBackend::cpu) {
+        static constexpr std::string_view kCpuMsg =
+            "Custom GLSL shader compilation requires OpenGL 3.3 backend (currently cpu)";
+        last_error_ = std::string(kCpuMsg);
+        set_err(error_out, kCpuMsg);
+        return false;
+    }
+    std::string gl_err;
+    if (!ensure_gl_pass_ready(&gl_err)) {
+        last_error_ = gl_err;
+        set_err(error_out, gl_err);
+        return false;
+    }
+    active_backend_ = Hd2dToyboxBackend::gl33;
+    backend_diagnostic_ = gl_pass_->status().diagnostic;
+
+    std::string shader_err;
+    if (!gl_pass_->set_custom_fragment_shader(fs_source, &shader_err)) {
+        last_error_ = shader_err;
+        set_err(error_out, shader_err);
+        return false;
+    }
+    last_error_.clear();
+    if (error_out != nullptr) {
+        error_out->clear();
+    }
+    return true;
+}
+
+void Hd2dToyboxRenderer::clear_custom_fragment_shader() noexcept {
+    if (gl_pass_) {
+        gl_pass_->clear_custom_fragment_shader();
+    }
+}
+
+bool Hd2dToyboxRenderer::using_custom_shader() const noexcept {
+    return active_backend_ == Hd2dToyboxBackend::gl33 &&
+           gl_pass_ != nullptr &&
+           gl_pass_->status().using_custom_shader;
 }
 
 bool Hd2dToyboxRenderer::set_custom_sprite_rgba(
@@ -1940,7 +1998,9 @@ bool Hd2dToyboxRenderer::render_sandbox_frame() noexcept {
                 ok = false;
             }
         }
-        if (!ok) {
+        if (ok) {
+            next_stats.custom_shader_active = gl_pass_->status().using_custom_shader;
+        } else {
             if (requested_backend_ == Hd2dToyboxBackend::gl33) {
                 return false;
             }
@@ -1954,6 +2014,7 @@ bool Hd2dToyboxRenderer::render_sandbox_frame() noexcept {
             }
             active_backend_ = Hd2dToyboxBackend::cpu;
             next_stats.active_backend = Hd2dToyboxBackend::cpu;
+            next_stats.custom_shader_active = false;
         }
     }
 
