@@ -25,6 +25,14 @@
 #include "captain/kickoff_session.hpp"
 #include "captain/classic_direct_keeper_result.hpp"
 #include "captain/keeper_outcome_session.hpp"
+#include "captain/classic_keeper_event_tail.hpp"
+#include "captain/classic_keeper_event_recovery.hpp"
+#include "captain/classic_keeper_control_session.hpp"
+#include "captain/classic_direct_keeper_session.hpp"
+#include "captain/classic_area_dribble_session.hpp"
+#include "captain/special_flight_session.hpp"
+#include "captain/special_shot_story.hpp"
+#include "captain/special_move_phase.hpp"
 #include <array>
 #include <cctype>
 #include <cstdint>
@@ -35,6 +43,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -1584,8 +1593,9 @@ std::string direct_phase_token(captain::FieldSessionPhase phase) {
     }
 }
 
-captain::PhaseSessionState state_from_direct_ram(const std::vector<std::uint8_t>& r,
-    captain::FieldSessionPhase entry_phase) {
+void populate_base_state_from_ram(const std::vector<std::uint8_t>& r,
+    captain::FieldSessionPhase entry_phase, captain::PhaseSessionState& s,
+    bool allow_keeper_result_hdc_fallback) {
     if (r.size() != 2048u) {
         throw std::invalid_argument("ram_hex must decode to exactly 2048 bytes");
     }
@@ -1593,7 +1603,6 @@ captain::PhaseSessionState state_from_direct_ram(const std::vector<std::uint8_t>
         return static_cast<std::uint16_t>(unsigned(r[addr]) | (unsigned(r[addr + 1u]) << 8u));
     };
 
-    captain::PhaseSessionState s{};
     s.phase = entry_phase;
     auto& f = s.current.field;
     f.side = r[0x5fb];
@@ -1665,7 +1674,8 @@ captain::PhaseSessionState state_from_direct_ram(const std::vector<std::uint8_t>
             ? static_cast<std::uint8_t>(r[0x5fb] ^ 11u)
             : r[0x5fb];
     const auto history_subtype = static_cast<std::uint8_t>(r[0x43e] & 127u);
-    if (side_before_flip == 0u && (r[0x60b] != r[0x43d] || r[0x606] != history_subtype)) {
+    if (allow_keeper_result_hdc_fallback && side_before_flip == 0u &&
+        (r[0x60b] != r[0x43d] || r[0x606] != history_subtype)) {
         captain::KeeperAreaDefenseContext kad{};
         kad.actions = {r[0x43d], 255u, 255u, 255u};
         kad.subtypes = {history_subtype, 0u, 0u, 0u};
@@ -1688,7 +1698,8 @@ captain::PhaseSessionState state_from_direct_ram(const std::vector<std::uint8_t>
     contact.defender_power = word(0x32);
     contact.cost = word(0x43f);
     contact.loss = r[0x619];
-    if (entry_phase == captain::FieldSessionPhase::direct_keeper_result_pending) {
+    if (!allow_keeper_result_hdc_fallback ||
+        entry_phase == captain::FieldSessionPhase::direct_keeper_result_pending) {
         contact.strength = r[0x71];
         contact.result = r[0x612];
     } else {
@@ -1701,7 +1712,12 @@ captain::PhaseSessionState state_from_direct_ram(const std::vector<std::uint8_t>
     contact.score = r[0x6f];
     contact.weakened = (r[0x3a] & 128u) != 0u;
     s.area_contact = contact;
+}
 
+captain::PhaseSessionState state_from_direct_ram(const std::vector<std::uint8_t>& r,
+    captain::FieldSessionPhase entry_phase) {
+    captain::PhaseSessionState s{};
+    populate_base_state_from_ram(r, entry_phase, s, true);
     if (entry_phase == captain::FieldSessionPhase::direct_keeper_result_pending) {
         captain::validate_saved_classic_direct_keeper(s);
     } else {
@@ -1987,15 +2003,26 @@ void emit_direct_result_error(std::ostream& out, std::string_view message,
     out << "}\n";
 }
 
-int run_direct_result_batch(const std::string& pack_path) {
-    captain::ShotContent content{};
+#ifdef _MSC_VER
+#define CAPTAIN_LAB_NOINLINE __declspec(noinline)
+#else
+#define CAPTAIN_LAB_NOINLINE
+#endif
+
+std::unique_ptr<captain::ShotContent> load_shot_content_unique(const std::string& pack_path) {
+    std::ifstream pack_stream(pack_path, std::ios::binary);
+    if (!pack_stream) {
+        throw std::invalid_argument(std::string("Unable to open shot pack: ") + pack_path);
+    }
+    auto content = std::make_unique<captain::ShotContent>();
+    *content = captain::load_shot_content(pack_stream);
+    return content;
+}
+
+CAPTAIN_LAB_NOINLINE int run_direct_result_batch(const std::string& pack_path) {
+    std::unique_ptr<captain::ShotContent> content;
     try {
-        std::ifstream pack_stream(pack_path, std::ios::binary);
-        if (!pack_stream) {
-            std::cerr << "Unable to open shot pack: " << pack_path << '\n';
-            return 1;
-        }
-        content = captain::load_shot_content(pack_stream);
+        content = load_shot_content_unique(pack_path);
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;
@@ -2023,7 +2050,7 @@ int run_direct_result_batch(const std::string& pack_path) {
             const auto parsed = JsonParser(line).parse();
             const auto req = parse_direct_result_request(
                 require_object(parsed, "request"), decoded_state, pre_session_hex);
-            const auto adv = execute_direct_result_request(req, content);
+            const auto adv = execute_direct_result_request(req, *content);
             emit_direct_result_success(std::cout, adv);
         } catch (const std::exception& e) {
             emit_direct_result_error(std::cout, e.what(), decoded_state, pre_session_hex);
@@ -2031,6 +2058,1065 @@ int run_direct_result_batch(const std::string& pack_path) {
     }
     std::cout.flush();
     return 0;
+}
+
+bool require_bool(const JsonValue& v, std::string_view label) {
+    if (!std::holds_alternative<bool>(v.data)) {
+        throw std::invalid_argument(std::string(label) + " must be a JSON boolean");
+    }
+    return std::get<bool>(v.data);
+}
+
+std::string_view presentation_kind_token(captain::ControlPresentationKind kind) {
+    using K = captain::ControlPresentationKind;
+    switch (kind) {
+    case K::display: return "display";
+    case K::script: return "script";
+    case K::field_map: return "field_map";
+    case K::sprite: return "sprite";
+    case K::clear_overlay: return "clear_overlay";
+    case K::wait_frames: return "wait_frames";
+    }
+    return "unknown";
+}
+
+std::string_view restart_kind_token(captain::BoundaryRestartKind kind) {
+    using R = captain::BoundaryRestartKind;
+    switch (kind) {
+    case R::throw_in: return "throw_in";
+    case R::corner: return "corner";
+    case R::goal_kick: return "goal_kick";
+    }
+    return "unknown";
+}
+
+std::string_view general_pass_route_token(captain::GeneralPassContactRoute route) {
+    using G = captain::GeneralPassContactRoute;
+    switch (route) {
+    case G::next_defender: return "next_defender";
+    case G::loop_complete: return "loop_complete";
+    case G::blocked_ball: return "blocked_ball";
+    case G::intercepted: return "intercepted";
+    case G::added_time: return "added_time";
+    case G::period_end: return "period_end";
+    }
+    return "unknown";
+}
+
+std::string_view clock_continuation_token(captain::ClockContinuation clk) {
+    using C = captain::ClockContinuation;
+    switch (clk) {
+    case C::ready: return "ready";
+    case C::added_time_presentation: return "added_time_presentation";
+    case C::period_end: return "period_end";
+    }
+    return "unknown";
+}
+
+CAPTAIN_LAB_NOINLINE void apply_batch_ram_options(const JsonObject& opt_obj, captain::PhaseSessionState& s) {
+    reject_unknown_keys(
+        opt_obj,
+        {"omit_area_contact", "omit_keeper_menu_action", "omit_lifecycle", "clear_special_32",
+         "clear_special_move_context", "clear_retained_area_counter61a", "keeper_area_present",
+         "keeper_area_counter", "area_ai_target", "shot_flight", "ball_trajectory",
+         "area_defense", "hdc_actions", "hdc_subtypes", "keeper_menu_action",
+         "omit_action", "omit_control", "omit_recovery", "omit_scheduling", "omit_score",
+         "omit_physical_ball_distance62b"},
+        "ram_options");
+    auto opt_bool = [&](std::string_view key, bool def) -> bool {
+        const auto it = opt_obj.find(std::string(key));
+        if (it == opt_obj.end() || std::holds_alternative<std::nullptr_t>(it->second.data)) return def;
+        return require_bool(it->second, key);
+    };
+    if (opt_bool("omit_area_contact", true)) s.area_contact.reset();
+    if (opt_bool("omit_keeper_menu_action", false)) s.keeper_menu_action.reset();
+    if (opt_bool("omit_lifecycle", false)) s.lifecycle.reset();
+    if (opt_bool("omit_action", false)) s.action.reset();
+    if (opt_bool("omit_control", false)) s.control.reset();
+    if (opt_bool("omit_recovery", false)) s.recovery.reset();
+    if (opt_bool("omit_scheduling", false)) s.scheduling.reset();
+    if (opt_bool("omit_score", false)) s.score.reset();
+    if (opt_bool("omit_physical_ball_distance62b", false)) s.physical_ball_distance62b.reset();
+    if (opt_bool("clear_special_move_context", false)) {
+        s.special_move_context.reset();
+    } else if (s.special_move_context) {
+        if (opt_bool("clear_special_32", false)) s.special_move_context->prepared_strength32.reset();
+        if (opt_bool("clear_retained_area_counter61a", false)) s.special_move_context->retained_area_counter61a.reset();
+    }
+    if (opt_bool("keeper_area_present", false)) {
+        std::uint8_t cnt = 255u;
+        if (const auto it = opt_obj.find("keeper_area_counter");
+            it != opt_obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+            cnt = require_uint8(it->second, "keeper_area_counter");
+        }
+        s.keeper_area = captain::KeeperAreaContext{cnt};
+    }
+    if (const auto it = opt_obj.find("keeper_menu_action");
+        it != opt_obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+        s.keeper_menu_action = require_uint8(it->second, "keeper_menu_action");
+    }
+    if (const auto it = opt_obj.find("area_ai_target");
+        it != opt_obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+        const auto& arr = require_array(it->second, "area_ai_target");
+        if (arr.size() != 3u) throw std::invalid_argument("area_ai_target requires 3 integers");
+        s.area_ai_target = captain::PhaseSessionState::AreaAiTarget{
+            require_uint8(arr[0], "area_ai_target[0]"),
+            require_uint8(arr[1], "area_ai_target[1]"),
+            require_uint16(arr[2], "area_ai_target[2]")};
+    }
+    if (const auto it = opt_obj.find("shot_flight");
+        it != opt_obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+        const auto& arr = require_array(it->second, "shot_flight");
+        if (arr.size() != 4u) throw std::invalid_argument("shot_flight requires 4 values");
+        s.shot_flight = captain::ShotFlightContext{
+            require_uint8(arr[0], "shot_flight[0]"),
+            require_uint8(arr[1], "shot_flight[1]"),
+            require_uint8(arr[2], "shot_flight[2]"),
+            require_bool(arr[3], "shot_flight[3]")};
+    }
+    if (const auto it = opt_obj.find("ball_trajectory");
+        it != opt_obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+        const auto& arr = require_array(it->second, "ball_trajectory");
+        if (arr.size() != 6u) throw std::invalid_argument("ball_trajectory requires 6 integers");
+        s.ball_trajectory = captain::BallTrajectoryContext{
+            require_uint16(arr[0], "ball_trajectory[0]"),
+            require_uint16(arr[1], "ball_trajectory[1]"),
+            require_uint16(arr[2], "ball_trajectory[2]"),
+            require_uint16(arr[3], "ball_trajectory[3]"),
+            require_uint8(arr[4], "ball_trajectory[4]"),
+            require_uint8(arr[5], "ball_trajectory[5]")};
+    }
+    if (const auto it = opt_obj.find("area_defense");
+        it != opt_obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+        const auto& ad_obj = require_object(it->second, "area_defense");
+        reject_unknown_keys(ad_obj, {"actions", "subtypes", "blink", "pressed"}, "area_defense");
+        captain::KeeperAreaDefenseContext kad{};
+        if (const auto ait = ad_obj.find("actions"); ait != ad_obj.end()) {
+            const auto& arr = require_array(ait->second, "area_defense.actions");
+            if (arr.size() != 4u) throw std::invalid_argument("area_defense.actions needs 4 bytes");
+            for (std::size_t i = 0; i < 4u; ++i) kad.actions[i] = require_uint8(arr[i], "actions[i]");
+        }
+        if (const auto sit = ad_obj.find("subtypes"); sit != ad_obj.end()) {
+            const auto& arr = require_array(sit->second, "area_defense.subtypes");
+            if (arr.size() != 4u) throw std::invalid_argument("area_defense.subtypes needs 4 bytes");
+            for (std::size_t i = 0; i < 4u; ++i) kad.subtypes[i] = require_uint8(arr[i], "subtypes[i]");
+        }
+        if (const auto bit = ad_obj.find("blink"); bit != ad_obj.end()) {
+            kad.blink = require_uint8(bit->second, "area_defense.blink");
+        }
+        if (const auto pit = ad_obj.find("pressed"); pit != ad_obj.end()) {
+            kad.pressed = require_uint8(pit->second, "area_defense.pressed");
+        }
+        s.area_defense = kad;
+    }
+    if (const auto it = opt_obj.find("hdc_actions");
+        it != opt_obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+        const auto& arr = require_array(it->second, "hdc_actions");
+        if (arr.size() != 5u) throw std::invalid_argument("hdc_actions requires 5 bytes");
+        if (!s.human_defense_choices) s.human_defense_choices = captain::HumanDefenseChoices{};
+        for (std::size_t i = 0; i < 5u; ++i) s.human_defense_choices->actions[i] = require_uint8(arr[i], "hdc_actions[i]");
+    }
+    if (const auto it = opt_obj.find("hdc_subtypes");
+        it != opt_obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+        const auto& arr = require_array(it->second, "hdc_subtypes");
+        if (arr.size() != 5u) throw std::invalid_argument("hdc_subtypes requires 5 bytes");
+        if (!s.human_defense_choices) s.human_defense_choices = captain::HumanDefenseChoices{};
+        for (std::size_t i = 0; i < 5u; ++i) s.human_defense_choices->subtypes[i] = require_uint8(arr[i], "hdc_subtypes[i]");
+    }
+}
+
+CAPTAIN_LAB_NOINLINE std::unique_ptr<captain::PhaseSessionState> decode_batch_session(const JsonObject& obj,
+    std::unique_ptr<captain::PhaseSessionState>& decoded_state, std::string& pre_session_hex) {
+    const auto ses_it = obj.find("session_hex");
+    const auto ram_it = obj.find("ram_hex");
+    const bool has_ses = ses_it != obj.end() && !std::holds_alternative<std::nullptr_t>(ses_it->second.data);
+    const bool has_ram = ram_it != obj.end() && !std::holds_alternative<std::nullptr_t>(ram_it->second.data);
+    if (has_ses == has_ram) {
+        throw std::invalid_argument("Supply exactly one of session_hex or ram_hex");
+    }
+    std::unique_ptr<captain::PhaseSessionState> state;
+    if (has_ram) {
+        const auto ep_it = obj.find("entry_phase");
+        if (ep_it == obj.end()) {
+            throw std::invalid_argument("entry_phase is required when ram_hex is supplied");
+        }
+        const auto phase_val = static_cast<captain::FieldSessionPhase>(require_uint16(ep_it->second, "entry_phase"));
+        const auto ram_bytes = decode_hex(require_string(ram_it->second, "ram_hex"), "ram_hex");
+        state = std::make_unique<captain::PhaseSessionState>();
+        populate_base_state_from_ram(ram_bytes, phase_val, *state, false);
+        state->area_contact.reset();
+        if (const auto opt_it = obj.find("ram_options");
+            opt_it != obj.end() && !std::holds_alternative<std::nullptr_t>(opt_it->second.data)) {
+            apply_batch_ram_options(require_object(opt_it->second, "ram_options"), *state);
+        }
+    } else {
+        const auto ses_bytes = decode_hex(require_string(ses_it->second, "session_hex"), "session_hex");
+        std::string raw(reinterpret_cast<const char*>(ses_bytes.data()), ses_bytes.size());
+        std::istringstream in(std::move(raw), std::ios::in | std::ios::binary);
+        state = std::make_unique<captain::PhaseSessionState>(captain::load_phase_session(in));
+    }
+    pre_session_hex = serialize_session_hex(*state);
+    decoded_state = std::make_unique<captain::PhaseSessionState>(*state);
+    return state;
+}
+
+void emit_batch_error(std::ostream& out, std::string_view message,
+    const std::unique_ptr<captain::PhaseSessionState>& decoded_state, std::string_view pre_session_hex) {
+    std::optional<captain::PhaseSessionState> opt;
+    if (decoded_state) {
+        opt = *decoded_state;
+    }
+    emit_direct_result_error(out, message, opt, pre_session_hex);
+}
+
+std::optional<captain::FieldEncounterPresentation> parse_optional_presentation(const JsonObject& obj,
+    std::string_view key = "presentation") {
+    const auto it = obj.find(std::string(key));
+    if (it == obj.end() || std::holds_alternative<std::nullptr_t>(it->second.data)) {
+        return std::nullopt;
+    }
+    return parse_presentation_json(require_object(it->second, key));
+}
+
+void emit_common_batch_header(std::ostream& out, const captain::PhaseSessionState& s,
+    const std::vector<captain::ControlPresentationRequest>& pres) {
+    const auto& f = s.current.field;
+    const auto ses_hex = serialize_session_hex(s);
+    out << "{\"ok\":true,\"session_hex\":";
+    write_json_string(out, ses_hex);
+    out << ",\"phase\":" << static_cast<unsigned>(s.phase)
+        << ",\"side\":" << unsigned(f.side)
+        << ",\"ball_owner\":" << unsigned(f.ball_owner)
+        << ",\"ball_x\":" << unsigned(f.ball_x)
+        << ",\"ball_y\":" << unsigned(f.ball_y)
+        << ",\"ball_cell\":" << unsigned(f.ball_cell)
+        << ",\"elapsed\":" << unsigned(f.elapsed)
+        << ",\"selected_defenders\":" << unsigned(f.selected_defenders)
+        << ",\"opposing_player\":" << unsigned(s.recovery ? s.recovery->opposing_player : 0u)
+        << ",\"area_defender_cursor\":" << unsigned(s.area_defender_cursor)
+        << ",\"area_sequence_result\":" << unsigned(s.area_sequence_result)
+        << ",\"action_present\":" << (s.action ? "true" : "false")
+        << ",\"action_id\":" << unsigned(s.action ? s.action->action : 0u)
+        << ",\"menu_route\":" << unsigned(s.action ? s.action->menu_route : 0u)
+        << ",\"cursor61e\":" << unsigned(s.action ? s.action->cursor : 0u)
+        << ",\"cursor61f\":" << unsigned(s.action ? s.action->flash_counter : 0u)
+        << ",\"attack_subtype\":" << unsigned(s.recovery ? s.recovery->attack_subtype : 0u)
+        << ",\"left_goals\":" << unsigned(s.score ? s.score->left_goals : 0u)
+        << ",\"right_goals\":" << unsigned(s.score ? s.score->right_goals : 0u)
+        << ",\"presentation\":[";
+    for (std::size_t i = 0; i < pres.size(); ++i) {
+        if (i != 0u) out << ',';
+        out << "{\"kind\":";
+        write_json_string(out, presentation_kind_token(pres[i].kind));
+        out << ",\"id\":" << unsigned(pres[i].id)
+            << ",\"slot\":" << unsigned(pres[i].slot) << '}';
+    }
+    out << ']';
+}
+
+struct KeeperEventBatchOutput {
+    std::unique_ptr<captain::PhaseSessionState> state{std::make_unique<captain::PhaseSessionState>()};
+    std::vector<captain::ControlPresentationRequest> presentation{};
+    bool prefix_complete{false};
+    captain::ClockContinuation clock{captain::ClockContinuation::ready};
+    unsigned rounds{0};
+    std::optional<std::uint8_t> winner{};
+    std::optional<captain::BoundaryRestartKind> restart{};
+};
+
+CAPTAIN_LAB_NOINLINE std::unique_ptr<KeeperEventBatchOutput> execute_keeper_event_request(
+    const JsonObject& obj, const captain::PhaseSessionState& input, const captain::ShotContent& content) {
+    reject_unknown_keys(
+        obj, {"version", "op", "session_hex", "ram_hex", "entry_phase", "ram_options",
+              "presentation", "random_values", "observed_motion532"},
+        "keeper_event_request");
+    const auto op_it = obj.find("op");
+    if (op_it == obj.end()) {
+        throw std::invalid_argument("Missing op in keeper event request");
+    }
+    const auto& op = require_string(op_it->second, "op");
+    const auto pres_opt = parse_optional_presentation(obj);
+    std::optional<std::array<std::uint8_t, 2>> rand_opt{};
+    if (const auto it = obj.find("random_values");
+        it != obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+        const auto& arr = require_array(it->second, "random_values");
+        if (arr.size() != 2u) {
+            throw std::invalid_argument("random_values must contain 2 bytes");
+        }
+        rand_opt = std::array<std::uint8_t, 2>{
+            require_uint8(arr[0], "random_values[0]"),
+            require_uint8(arr[1], "random_values[1]")};
+    }
+    std::optional<std::uint8_t> motion532{};
+    if (const auto it = obj.find("observed_motion532");
+        it != obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+        motion532 = require_uint8(it->second, "observed_motion532");
+    }
+
+    auto out = std::make_unique<KeeperEventBatchOutput>();
+    if (op == "begin_contacts") {
+        *out->state = captain::begin_keeper_event_contacts(input);
+    } else if (op == "compare_contact") {
+        auto adv = captain::compare_next_keeper_event_contact(input, content);
+        *out->state = std::move(adv.state);
+        out->prefix_complete = adv.prefix_complete;
+        out->presentation = std::move(adv.presentation);
+        out->clock = adv.clock;
+    } else if (op == "acknowledge_contact") {
+        if (!pres_opt) {
+            throw std::invalid_argument("acknowledge_contact requires presentation");
+        }
+        auto adv = captain::acknowledge_keeper_event_contact(input, *pres_opt, content);
+        *out->state = std::move(adv.state);
+        out->prefix_complete = adv.prefix_complete;
+        out->presentation = std::move(adv.presentation);
+        out->clock = adv.clock;
+    } else if (op == "resume_contact_clock") {
+        auto adv = captain::resume_keeper_event_contact_clock(input, content);
+        *out->state = std::move(adv.state);
+        out->prefix_complete = adv.prefix_complete;
+        out->presentation = std::move(adv.presentation);
+        out->clock = adv.clock;
+    } else if (op == "advance_contact") {
+        auto adv = captain::advance_keeper_event_contact(input);
+        *out->state = std::move(adv.state);
+        out->prefix_complete = adv.prefix_complete;
+        out->presentation = std::move(adv.presentation);
+        out->clock = adv.clock;
+    } else if (op == "race_ball") {
+        auto adv = captain::race_keeper_event_ball(input, content);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->restart = adv.restart;
+        out->winner = adv.winner;
+        out->rounds = adv.rounds;
+    } else if (op == "acknowledge_timeout") {
+        if (!pres_opt) {
+            throw std::invalid_argument("acknowledge_timeout requires presentation");
+        }
+        auto adv = captain::acknowledge_keeper_event_timeout(input, *pres_opt, rand_opt);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->restart = adv.restart;
+        out->winner = adv.winner;
+        out->rounds = adv.rounds;
+    } else if (op == "recover_ball") {
+        auto adv = captain::recover_keeper_event_ball(input, content, motion532);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->restart = adv.restart;
+        out->winner = adv.winner;
+        out->rounds = adv.rounds;
+    } else if (op == "continue_interception") {
+        auto adv = captain::continue_keeper_event_interception(input, motion532);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->restart = adv.restart;
+        out->winner = adv.winner;
+        out->rounds = adv.rounds;
+    } else if (op == "enter_area") {
+        auto adv = captain::enter_keeper_event_area(input);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->restart = adv.restart;
+        out->winner = adv.winner;
+        out->rounds = adv.rounds;
+    } else if (op == "begin_control") {
+        auto adv = captain::begin_classic_keeper_control(input);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+    } else if (op == "prepare_control") {
+        auto adv = captain::prepare_classic_keeper_control(input, pres_opt);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+    } else {
+        throw std::invalid_argument(std::string("Unsupported keeper event op: ") + op);
+    }
+    return out;
+}
+
+CAPTAIN_LAB_NOINLINE int run_keeper_event_batch(const std::string& pack_path) {
+    std::unique_ptr<captain::ShotContent> content;
+    try {
+        content = load_shot_content_unique(pack_path);
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        bool blank = true;
+        for (const unsigned char ch : line) {
+            if (!std::isspace(ch)) { blank = false; break; }
+        }
+        if (blank) continue;
+
+        std::unique_ptr<captain::PhaseSessionState> decoded_state{};
+        std::string pre_session_hex;
+        try {
+            const auto parsed = JsonParser(line).parse();
+            const auto& obj = require_object(parsed, "request");
+            const auto ver_it = obj.find("version");
+            if (ver_it == obj.end() || require_string(ver_it->second, "version") != "CMJKEEPEV1") {
+                throw std::invalid_argument("Expected CMJKEEPEV1 request version");
+            }
+            const auto input = decode_batch_session(obj, decoded_state, pre_session_hex);
+            const auto out = execute_keeper_event_request(obj, *input, *content);
+            emit_common_batch_header(std::cout, *out->state, out->presentation);
+            std::cout << ",\"prefix_complete\":" << (out->prefix_complete ? "true" : "false")
+                      << ",\"clock\":";
+            write_json_string(std::cout, clock_continuation_token(out->clock));
+            std::cout << ",\"rounds\":" << out->rounds << ",\"winner\":";
+            if (out->winner) std::cout << unsigned(*out->winner);
+            else std::cout << "null";
+            std::cout << ",\"restart\":";
+            if (out->restart) write_json_string(std::cout, restart_kind_token(*out->restart));
+            else std::cout << "null";
+            std::cout << "}\n";
+        } catch (const std::exception& e) {
+            emit_batch_error(std::cout, e.what(), decoded_state, pre_session_hex);
+        }
+    }
+    std::cout.flush();
+    return 0;
+}
+
+struct DmdfBatchOutput {
+    std::unique_ptr<captain::PhaseSessionState> state{std::make_unique<captain::PhaseSessionState>()};
+    std::vector<captain::ControlPresentationRequest> presentation{};
+    bool confirmed{false};
+    captain::ClockContinuation clock{captain::ClockContinuation::ready};
+    std::optional<captain::GeneralPassContactRoute> route{};
+    std::optional<std::uint8_t> special_cursor_y{};
+};
+
+void apply_flight_route_phase(captain::PhaseSessionState& s, captain::GeneralPassContactRoute route) {
+    using P = captain::FieldSessionPhase;
+    using R = captain::GeneralPassContactRoute;
+    switch (route) {
+    case R::next_defender: s.phase = P::flight_contact_pending; break;
+    case R::loop_complete: s.area_contact.reset(); s.phase = P::ball_arrival_callback; break;
+    case R::blocked_ball: s.phase = P::ball_recovery; break;
+    case R::intercepted: s.phase = P::player_control; break;
+    case R::added_time: s.phase = P::flight_contact_added_time; break;
+    case R::period_end: s.phase = P::period_end; break;
+    }
+}
+
+CAPTAIN_LAB_NOINLINE std::unique_ptr<DmdfBatchOutput> execute_dmdf_request(
+    const JsonObject& obj, const captain::PhaseSessionState& input, const captain::ShotContent& content) {
+    reject_unknown_keys(
+        obj, {"version", "op", "session_hex", "ram_hex", "entry_phase", "ram_options",
+              "presentation", "pressed", "recipient_index",
+              "human_keeper_labels", "omit_keeper_labels", "baseline_score"},
+        "dmdf_request");
+    const auto op_it = obj.find("op");
+    if (op_it == obj.end()) {
+        throw std::invalid_argument("Missing op in DMDF request");
+    }
+    const auto& op = require_string(op_it->second, "op");
+    const auto pres_opt = parse_optional_presentation(obj);
+
+    auto get_pressed = [&]() -> std::uint8_t {
+        const auto it = obj.find("pressed");
+        if (it == obj.end()) throw std::invalid_argument("Request requires pressed");
+        return require_uint8(it->second, "pressed");
+    };
+
+    auto out = std::make_unique<DmdfBatchOutput>();
+    if (op == "dk_begin") {
+        *out->state = captain::begin_classic_direct_keeper(input);
+    } else if (op == "dk_choose_ai") {
+        *out->state = captain::choose_classic_direct_keeper_ai(input, content);
+    } else if (op == "dk_open_menu") {
+        if (!content.action_menu) {
+            throw std::invalid_argument("Shot pack missing action_menu");
+        }
+        captain::ClassicDirectKeeperMenuContent mc{};
+        mc.actions = *content.action_menu;
+        bool omit = false;
+        if (const auto it = obj.find("omit_keeper_labels");
+            it != obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+            omit = require_bool(it->second, "omit_keeper_labels");
+        }
+        if (!omit) {
+            if (const auto it = obj.find("human_keeper_labels");
+                it != obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+                const auto& arr = require_array(it->second, "human_keeper_labels");
+                if (arr.size() != 2u) {
+                    throw std::invalid_argument("human_keeper_labels must contain 2 bytes");
+                }
+                mc.human_keeper_labels = std::array<std::uint8_t, 2>{
+                    require_uint8(arr[0], "human_keeper_labels[0]"),
+                    require_uint8(arr[1], "human_keeper_labels[1]")};
+            } else if (content.direct_keeper_flow) {
+                mc.human_keeper_labels = content.direct_keeper_flow->human_keeper_menu_headers;
+            }
+        }
+        auto adv = captain::open_classic_direct_keeper_menu(input, mc, pres_opt);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->confirmed = adv.confirmed;
+        out->special_cursor_y = adv.special_cursor_y;
+    } else if (op == "dk_poll_menu") {
+        auto adv = captain::poll_classic_direct_keeper_menu(input, get_pressed(), content);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->confirmed = adv.confirmed;
+        out->special_cursor_y = adv.special_cursor_y;
+    } else if (op == "dk_begin_attack_menu") {
+        *out->state = captain::begin_classic_direct_keeper_attack_menu(input, content);
+    } else if (op == "dk_inspect_attack_menu") {
+        *out->state = captain::inspect_classic_direct_keeper_attack_menu(input, content);
+    } else if (op == "dk_cancel_attack_menu") {
+        *out->state = captain::cancel_classic_direct_keeper_attack_menu(input);
+    } else if (op == "dk_finish_attack_menu") {
+        *out->state = captain::finish_classic_direct_keeper_attack_menu(input, pres_opt);
+    } else if (op == "dk_begin_pass_target") {
+        auto adv = captain::begin_classic_direct_keeper_pass_target(input);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->confirmed = adv.confirmed;
+        out->special_cursor_y = adv.special_cursor_y;
+    } else if (op == "dk_cancel_pass_target") {
+        *out->state = captain::cancel_classic_direct_keeper_pass_target(input);
+    } else if (op == "dk_confirm_pass_target") {
+        std::optional<std::uint8_t> rec_opt{};
+        if (const auto it = obj.find("recipient_index");
+            it != obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+            rec_opt = require_uint8(it->second, "recipient_index");
+        }
+        *out->state = captain::confirm_classic_direct_keeper_pass_target(input, rec_opt);
+    } else if (op == "dk_finish_pass_target") {
+        *out->state = captain::finish_classic_direct_keeper_pass_target(input);
+    } else if (op == "dk_ack_confirmation") {
+        *out->state = captain::acknowledge_classic_direct_keeper_confirmation(input, pres_opt);
+    } else if (op == "dribble_prepare_control") {
+        auto adv = captain::prepare_classic_area_dribble_control(input, pres_opt);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+    } else if (op == "dribble_ack_encounters") {
+        *out->state = captain::acknowledge_classic_area_dribble_encounters(input, pres_opt);
+    } else if (op == "flight_begin_contacts") {
+        *out->state = captain::begin_special_flight_contacts(input);
+    } else if (op == "flight_compare_contact") {
+        *out->state = captain::compare_special_flight_contact(input, content);
+    } else if (op == "flight_finish_contact") {
+        if (!pres_opt) {
+            throw std::invalid_argument("flight_finish_contact requires presentation");
+        }
+        auto adv = captain::finish_special_flight_contact(input, *pres_opt, content);
+        apply_flight_route_phase(adv.state, adv.route);
+        *out->state = std::move(adv.state);
+        out->clock = adv.clock;
+        out->route = adv.route;
+    } else if (op == "flight_resume_clock") {
+        auto adv = captain::resume_special_flight_contact_after_clock(input, content);
+        apply_flight_route_phase(adv.state, adv.route);
+        *out->state = std::move(adv.state);
+        out->clock = adv.clock;
+        out->route = adv.route;
+    } else if (op == "special_poll_menu") {
+        *out->state = captain::poll_session_special_move_menu(input, get_pressed());
+    } else if (op == "story_normalize_shot") {
+        auto adv = captain::normalize_session_special_shot(input);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+    } else if (op == "story_prepare_shot") {
+        auto adv = captain::prepare_session_scripted_shot(input, content);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+    } else if (op == "story_register_goal") {
+        const auto bs_it = obj.find("baseline_score");
+        if (bs_it == obj.end()) {
+            throw std::invalid_argument("story_register_goal requires baseline_score");
+        }
+        const auto& bs = require_array(bs_it->second, "baseline_score");
+        if (bs.size() != 3u) {
+            throw std::invalid_argument("baseline_score must be [left_goals, right_goals, kickoff]");
+        }
+        const captain::MatchScoreContext base_score{
+            require_uint8(bs[0], "baseline_score[0]"),
+            require_uint8(bs[1], "baseline_score[1]"),
+            require_uint8(bs[2], "baseline_score[2]")};
+        auto adv = captain::register_session_scripted_goal(input, base_score, content);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+    } else {
+        throw std::invalid_argument(std::string("Unsupported DMDF op: ") + op);
+    }
+    return out;
+}
+
+CAPTAIN_LAB_NOINLINE int run_direct_menu_dribble_flight_batch(const std::string& pack_path) {
+    std::unique_ptr<captain::ShotContent> content;
+    try {
+        content = load_shot_content_unique(pack_path);
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        bool blank = true;
+        for (const unsigned char ch : line) {
+            if (!std::isspace(ch)) { blank = false; break; }
+        }
+        if (blank) continue;
+
+        std::unique_ptr<captain::PhaseSessionState> decoded_state{};
+        std::string pre_session_hex;
+        try {
+            const auto parsed = JsonParser(line).parse();
+            const auto& obj = require_object(parsed, "request");
+            const auto ver_it = obj.find("version");
+            if (ver_it == obj.end() || require_string(ver_it->second, "version") != "CMJDMDF1") {
+                throw std::invalid_argument("Expected CMJDMDF1 request version");
+            }
+            const auto input = decode_batch_session(obj, decoded_state, pre_session_hex);
+            const auto out = execute_dmdf_request(obj, *input, *content);
+            emit_common_batch_header(std::cout, *out->state, out->presentation);
+            std::cout << ",\"confirmed\":" << (out->confirmed ? "true" : "false")
+                      << ",\"special_cursor_y\":";
+            if (out->special_cursor_y) std::cout << unsigned(*out->special_cursor_y);
+            else std::cout << "null";
+            std::cout << ",\"clock\":";
+            write_json_string(std::cout, clock_continuation_token(out->clock));
+            std::cout << ",\"route\":";
+            if (out->route) write_json_string(std::cout, general_pass_route_token(*out->route));
+            else std::cout << "null";
+            std::cout << ",\"move_flags\":" << unsigned(out->state->action ? out->state->action->move_flags : 0u)
+                      << ",\"move_effect\":" << unsigned(out->state->action ? out->state->action->move_effect : 0u)
+                      << ",\"power\":" << unsigned(out->state->action ? out->state->action->power : 0u)
+                      << ",\"ball_variant\":" << unsigned(out->state->recovery ? out->state->recovery->ball_variant : 0u)
+                      << ",\"special_cursor622\":";
+            if (out->state->special_move_context && out->state->special_move_context->cursor622)
+                std::cout << unsigned(*out->state->special_move_context->cursor622);
+            else std::cout << "null";
+            std::cout << ",\"story_flags448\":";
+            if (out->state->special_move_context && out->state->special_move_context->flags448)
+                std::cout << unsigned(*out->state->special_move_context->flags448);
+            else std::cout << "null";
+            std::cout << "}\n";
+        } catch (const std::exception& e) {
+            emit_batch_error(std::cout, e.what(), decoded_state, pre_session_hex);
+        }
+    }
+    std::cout.flush();
+    return 0;
+}
+CAPTAIN_LAB_NOINLINE void exec_main_file_ops(
+    captain::PhaseSessionState& state,
+    const captain::ShotContent& content,
+    const std::optional<std::string>& area_action4_restart_table,
+    const std::optional<std::string>& area_action4_restart_field,
+    const std::optional<std::string>& sampled_result4_formation_file,
+    const std::optional<std::string>& observed_pass_movement_file,
+    unsigned observed_pass_movement_index,
+    const std::optional<std::string>& ordinary_pass_distance_file,
+    const std::optional<std::string>& player2_opponent_pass_distance_file) {
+    if (area_action4_restart_table) {
+        std::ifstream table(*area_action4_restart_table, std::ios::binary);
+        if (!table) throw std::invalid_argument("Cannot open private restart formation table");
+        auto formation = std::make_unique<captain::AreaAction4RestartFormationContent>();
+        for (auto& cell : formation->cells) {
+            const auto value = table.get();
+            if (value == std::char_traits<char>::eof()) throw std::invalid_argument("Truncated restart formation table");
+            cell = static_cast<std::uint8_t>(value);
+        }
+        const auto owner = table.get();
+        if (owner == std::char_traits<char>::eof() || table.peek() != std::char_traits<char>::eof())
+            throw std::invalid_argument("Invalid restart formation table length");
+        formation->owner_cell = static_cast<std::uint8_t>(owner);
+        state = captain::compute_session_area_action4_restart_formation(state, *formation);
+    }
+    if (area_action4_restart_field) {
+        std::ifstream captured(*area_action4_restart_field, std::ios::binary);
+        if (!captured) throw std::invalid_argument("Cannot open captured restart field");
+        state = captain::acknowledge_session_area_action4_restart_formation(state, captain::load_field_state(captured));
+    }
+    if (sampled_result4_formation_file) {
+        std::ifstream captured(*sampled_result4_formation_file, std::ios::binary);
+        if (!captured) throw std::invalid_argument("Cannot open captured result4 formation");
+        state = captain::acknowledge_session_sampled_keeper_result4_formation(state, captain::load_field_state(captured));
+    }
+    if (observed_pass_movement_file) {
+        if (!content.movement) throw std::invalid_argument("Missing field movement content");
+        std::ifstream input(*observed_pass_movement_file);
+        if (!input) throw std::invalid_argument("Unable to open observed pass movement events");
+        const auto events = captain::load_observed_nmi_events(input);
+        const auto moved = captain::advance_observed_pass_field_movement(
+            state, content.field_players, *content.movement,
+            static_cast<std::uint8_t>(observed_pass_movement_index), events);
+        state = moved.state;
+        std::cout << "Observed field movement | final random index " << unsigned(moved.random_index)
+                  << "; captured events supplied, no frame/audio/presentation emulation.\n";
+    }
+    if (ordinary_pass_distance_file) {
+        std::ifstream input(*ordinary_pass_distance_file, std::ios::binary);
+        if (!input) throw std::invalid_argument("Unable to open pass distance table");
+        state = captain::resolve_ordinary_pass_flight_target(state, captain::read_pass_distance_content(input));
+    }
+    if (player2_opponent_pass_distance_file) {
+        std::ifstream input(*player2_opponent_pass_distance_file, std::ios::binary);
+        if (!input) throw std::invalid_argument("Unable to open private pass distance table");
+        state = captain::resolve_player2_opponent_pass_target(state, captain::read_pass_distance_content(input));
+    }
+}
+
+CAPTAIN_LAB_NOINLINE void exec_main_recovery_and_travel(
+    captain::PhaseSessionState& state,
+    const captain::ShotContent& content,
+    bool run_area_pass_recover,
+    bool run_area_pass_capture,
+    const std::optional<unsigned>& profiled_control_travel_input) {
+    if (run_area_pass_recover) {
+        if (!content.movement) throw std::invalid_argument("Blocked pass recovery needs movement content");
+        const auto recovered = captain::advance_session_area_pass_blocked_recovery(
+            state, content.field_players, *content.movement);
+        state = recovered.state;
+        std::cout << "Possession sound request " << recovered.request_possession_sound << '\n';
+    }
+    if (run_area_pass_capture) {
+        const auto captured = captain::capture_area_pass_defender(state);
+        state = captured.state;
+        std::cout << "Possession sound request " << captured.request_possession_sound << '\n';
+    }
+    if (profiled_control_travel_input) {
+        const auto held = static_cast<std::uint8_t>(*profiled_control_travel_input);
+        if (state.current.field.side == 0 && !(held & 15u)) {
+            state = captain::advance_session_control_travel(state, 0, held);
+            std::cout << "Control travel unchanged; no speed loaded.\n";
+        } else {
+            if (!content.movement || !content.control_movement)
+                throw std::invalid_argument("Profiled control travel requires private movement content");
+            const auto result = captain::advance_profiled_session_control_travel(
+                state, held, content.field_players, *content.movement, *content.control_movement);
+            state = result.state;
+            std::cout << "Advanced control travel | loaded speed " << *result.loaded_speed
+                      << "; no frame, random, audio or presentation work performed.\n";
+        }
+    }
+}
+
+CAPTAIN_LAB_NOINLINE int run_interactive_session(captain::PhaseSessionState& state, const captain::ShotContent& content) {
+        std::cout << "Commands: state, contact/rewarded-contact CODE DEFENDER ACTION SUBTYPE, resume, recover, continue-recovery, setup-control, poll-control HELD PRESSED, advance-control, resume-control-time, advance-world HELD PRESSED, advance-world-file FILE, open-action-menu, menu-input PRESSED, prepare-basic-shot, shot-defenders-file FILE, step-shot-defense ACTION SUBTYPE RANDOM1 RANDOM2, resume-shot-clock, dispatch-shot ELAPSED, resolve-shot-result, recover-selected-file FILE, continue-selected-recovery, prepare-clearance-file FILE, clearance-race-file FILE, continue-clearance, begin-ball-flight FILE LOWX LOWY, continue-flight-arrival, recover-shot-loose, prepare-kickoff-formation FILE SIDE, continue-prepared-goal-restart, prepare-scored-goal LEFT RIGHT KICKOFF, resolve-keeper-save, recover-keeper-punch, poll-keeper-area-special PRESSED, open-keeper-area-special, inspect-keeper-area-defense, prepare-keeper-area-defense, poll-keeper-area-defense PRESSED, open-keeper-area-defense, begin-keeper-area-defense BLINK, open-prepared-keeper-area-menu FACING, prepare-keeper-area, prepare-keeper-entry, resolve-prepared-keeper ACTION SUBTYPE OPPONENT_TEAM, resolve-stunned-keeper T0 T1, resolve-ball-cell, advance-ball-cell, prepare-shot-approach, continue-unopposed-attack ACTION, continue-prepared-attack, resume-attack-clock, dispatch-area-result, recover-area-result, route-selected-restart, open-prepared-restart-options, restart-options-input HELD PRESSED, advance N, save NEW.cmjsession, quit\n";
+        std::cout << "Area flight: begin-area-flight FILE LX LY DIST FACING MOTION VXLO VXHI VYLO VYHI; advance-area-ball-cell; resolve-area-ball-cell; continue-area-already-arrived; ack-area-pass-defender; prepare-area-pass-defender COSTLO COSTHI; compare-area-pass-defender FILE POWERLO POWERHI CONTEXT; begin-area-action4-encounters; continue-area-action4-control; prepare-area-action4-control\n"
+                     "Area actions: continue-area-action4 FACING MOTION; continue-area-action6 FILE FACING MOTION; continue-area-pass-received; prepare-area-pass-keeper\n";
+        std::string line;
+        while (std::cout << "> " && std::getline(std::cin, line)) {
+            try {
+                std::istringstream input(line);
+                std::string command, value, extra;
+                if (!(input >> command)) continue;
+                if (command == "state" || command == "quit" || command == "resume" || command == "dispatch-area-result" || command == "recover-area-result" ||
+                    command == "recover" || command == "continue-recovery" || command == "setup-control" ||
+                    command == "advance-control" || command == "resume-control-time" || command == "resume-shot-clock" || command == "resolve-shot-result" || command == "continue-selected-recovery" || command == "continue-clearance" || command == "route-selected-restart" || command == "open-prepared-restart-options" || command == "continue-prepared-attack" || command == "resume-attack-clock" || command == "prepare-shot-approach" || command == "advance-ball-cell" || command == "resolve-ball-cell" || command == "continue-flight-arrival" || command == "recover-shot-loose" || command == "prepare-keeper-entry" || command == "resolve-keeper-save" || command == "recover-keeper-punch" || command == "continue-prepared-goal-restart") {
+                    if (input >> extra) throw std::invalid_argument("Command takes no arguments");
+                    if (command == "quit") break;
+                    if(command=="dispatch-area-result")state=captain::advance_session_area_result_dispatch(state,content).state;
+                    if(command=="recover-area-result")state=captain::advance_session_area_result_recovery(state,content.field_players,*content.movement).state;
+                    if(command=="continue-prepared-goal-restart")state=captain::continue_prepared_goal_restart(state);
+                    if(command=="resolve-keeper-save")state=captain::resolve_session_keeper_save(state,content).state;
+                    if(command=="recover-keeper-punch")state=captain::advance_session_keeper_punch_recovery(state,content.field_players,*content.movement).state;
+                    if(command=="prepare-keeper-entry")state=captain::prepare_session_keeper_entry(state);
+                    if(command=="continue-flight-arrival")state=captain::continue_session_unopposed_arrival(state);
+                    if(command=="recover-shot-loose")state=captain::advance_session_shot_loose_recovery(state,content.field_players,*content.movement).state;
+                    if(command=="resolve-ball-cell")state=captain::resolve_session_ball_cell(state);
+                    if(command=="advance-ball-cell")state=captain::advance_prepared_session_ball_cell(state).state;
+                    if (command == "prepare-shot-approach") {
+                        if(!content.approach) throw std::invalid_argument("Missing shot approach content");
+                        state=captain::prepare_session_shot_approach(state,*content.approach).state;
+                    }
+                    if (command == "continue-prepared-attack") state=captain::continue_prepared_session_attack(state,*content.contact).state;
+                    if (command == "resume-attack-clock") state=captain::resume_session_attack_clock(state);
+                    if (command == "open-prepared-restart-options") state=captain::open_prepared_restart_options(state).state;
+                    if (command == "route-selected-restart") state=captain::route_session_selected_restart(state).state;
+                    if (command == "continue-clearance") state=captain::continue_session_clearance(state);
+                    if (command == "continue-selected-recovery") state = captain::continue_session_selected_recovery(state);
+                    if (command == "resolve-shot-result") resolve_shot_result(state,content);
+                    if (command == "resume-shot-clock") state = captain::resume_session_shot_clock(state);
+                    if (command == "resume") resume(state, content);
+                    if (command == "recover") recover(state, content);
+                    if (command == "continue-recovery") continue_recovery(state);
+                    if (command == "setup-control") setup_control(state);
+                    if (command == "advance-control" || command == "resume-control-time")
+                        advance_control(state, content, command == "resume-control-time");
+                    show(state);
+                } else if (command == "poll-keeper-area-special") {
+                    if(!(input>>value)||(input>>extra))throw std::invalid_argument("Expected sampled pressed byte");
+                    poll_area_special(state,content,number(value));show(state);
+                } else if(command=="advance-profiled-area-prefix-clock") {
+                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
+                    state=captain::advance_profiled_area_prefix_clock(state,content).state;show(state);
+                } else if(command=="advance-area-prefix-clock") {
+                    if(!(input>>value) || (input>>extra))throw std::invalid_argument("Expected area prefix elapsed byte");
+                    state=captain::advance_session_area_prefix_clock(state,number(value)).state;show(state);
+                } else if(command=="resume-area-prefix-clock") {
+                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
+                    state=captain::resume_session_area_prefix_clock(state);show(state);
+                } else if(command=="present-area-contact-result" || command=="advance-area-defender" || command=="skip-area-defender") {
+                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
+                    const auto result=command=="present-area-contact-result"?captain::present_session_area_contact_result(state):command=="advance-area-defender"?captain::advance_session_area_defender(state):captain::skip_session_area_defender(state);
+                    state=result.state;for(const auto& r:result.presentation)std::cout<<"Presentation request "<<unsigned(r.kind)<<" | id "<<unsigned(r.id)<<" | slot "<<unsigned(r.slot)<<'\n';show(state);
+                } else if (command == "advance-area-contact-clock") {
+                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
+                    if(!content.contact)throw std::invalid_argument("Missing contact timing content");
+                    state=captain::advance_session_area_contact_clock(state,*content.contact).state;show(state);
+                } else if (command == "resume-area-contact-clock") {
+                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
+                    state=captain::resume_session_area_contact_clock(state);show(state);
+                } else if (command == "resolve-area-defender") {
+                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
+                    state=captain::resolve_session_area_defender(state,content);show(state);
+                } else if (command == "prepare-area-action6-control") {
+                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
+                    state=captain::prepare_session_area_action6_control(state).state;show(state);
+                } else if (command == "continue-area-action6-recovery") {
+                    std::string second;
+                    if(!(input>>value>>second) || (input>>extra))throw std::invalid_argument("Expected captured facing and motion");
+                    state=captain::continue_session_area_action6_recovery(state,number(value),number(second));show(state);
+                } else if (command == "recover-area-action6") {
+                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
+                    state=captain::advance_session_area_action6_recovery(state,content.field_players,*content.movement).state;show(state);
+                } else if (command == "continue-area-action6-winner") {
+                    std::string second;
+                    if(!(input>>value>>second) || (input>>extra))throw std::invalid_argument("Expected captured facing and motion");
+                    state=captain::continue_session_area_action6_winner(state,number(value),number(second));show(state);
+                } else if (command == "area-action6-race-file") {
+                    std::string file;
+                    if(!(input>>std::quoted(file)) || (input>>extra))throw std::invalid_argument("Expected private area action6 race file");
+                    clearance_race_file(state,content,file,true);show(state);
+                } else if (command == "continue-area-action6") {
+                    std::string file,first,second;
+                    if(!(input>>std::quoted(file)>>first>>second) || (input>>extra))throw std::invalid_argument("Expected content file, facing and motion");
+                    continue_area_action6(state,file,number(first),number(second),content);show(state);
+                } else if (command == "continue-area-action4") {
+                    std::string second;
+                    if(!(input>>value>>second) || (input>>extra))throw std::invalid_argument("Expected captured facing and motion");
+                    state=captain::continue_session_area_action4(state,number(value),number(second),content.experience ? &*content.experience : nullptr);show(state);
+                } else if (command == "begin-area-action4-encounters") {
+                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
+                    state=captain::begin_session_area_action4_encounters(state);show(state);
+                } else if (command == "continue-area-action4-control") {
+                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
+                    state=captain::continue_session_area_action4_control(state);show(state);
+                } else if (command == "prepare-area-action4-control") {
+                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
+                    state=captain::prepare_session_area_action4_control(state).state;show(state);
+                } else if (command == "begin-area-action4-keeper") {
+                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
+                    state=captain::begin_session_area_action4_keeper(state);show(state);
+                } else if (command == "ack-area-action4-keeper") {
+                    std::string second;
+                    if(!(input>>value>>second) || (input>>extra))throw std::invalid_argument("Expected captured keeper facing and motion");
+                    state=captain::acknowledge_session_area_action4_keeper(state,number(value),number(second));show(state);
+                } else if (command == "prepare-area-action4-keeper") {
+                    std::string second,third,fourth;
+                    if(!(input>>value>>second>>third>>fourth) || (input>>extra))throw std::invalid_argument("Expected captured keeper cost and power bytes");
+                    state=captain::prepare_session_area_action4_keeper(state,static_cast<std::uint16_t>(number(value) | (unsigned(number(second))<<8)),static_cast<std::uint16_t>(number(third) | (unsigned(number(fourth))<<8)));show(state);
+                } else if (command == "prepare-area-pass-keeper") {
+                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
+                    state=captain::prepare_area_pass_keeper(state);show(state);
+                } else if (command == "continue-area-pass-received") {
+                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
+                    state=captain::continue_area_pass_received(state);show(state);
+                } else if (command == "prepare-area-pass-blocked-control") {
+                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
+                    state=captain::prepare_session_area_pass_blocked_control(state).state;show(state);
+                } else if (command == "prepare-area-pass-capture-control") {
+                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
+                    state=captain::prepare_session_area_pass_capture_control(state).state;show(state);
+                } else if (command == "continue-area-pass-capture") {
+                    std::string second;if(!(input>>value>>second) || (input>>extra) || !content.movement)throw std::invalid_argument("Expected captured facing, motion and movement content");
+                    state=captain::continue_area_pass_capture(state,content.field_players,*content.movement,number(value),number(second));show(state);
+                } else if (command == "capture-area-pass-defender") {
+                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
+                    const auto captured=captain::capture_area_pass_defender(state);state=captured.state;std::cout<<"Possession sound request "<<captured.request_possession_sound<<'\n';show(state);
+                } else if (command == "continue-area-pass-blocked-recovery") {
+                    std::string second;if(!(input>>value>>second) || (input>>extra))throw std::invalid_argument("Expected captured facing and motion");
+                    state=captain::continue_session_area_pass_blocked_recovery(state,number(value),number(second));show(state);
+                } else if (command == "recover-area-pass-blocked") {
+                    if(input>>extra || !content.movement)throw std::invalid_argument("Blocked pass recovery needs movement content");
+                    const auto recovered=captain::advance_session_area_pass_blocked_recovery(state,content.field_players,*content.movement);state=recovered.state;
+                    std::cout<<"Possession sound request "<<recovered.request_possession_sound<<'\n';show(state);
+                } else if (command == "enter-area-pass-blocked-recovery") {
+                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
+                    state=captain::enter_area_pass_blocked_recovery(state);show(state);
+                } else if (command == "resume-area-pass-added-time") {
+                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
+                    state=captain::resume_area_pass_added_time(state);show(state);
+                } else if (command == "advance-area-pass-terminal") {
+                    if(input>>extra || !content.contact || !content.experience)throw std::invalid_argument("Pass terminal clock needs contact and experience content");
+                    state=captain::advance_area_pass_terminal(state,*content.contact,*content.experience);show(state);
+                } else if (command == "advance-area-pass-blocked") {
+                    if(input>>extra || !content.experience)throw std::invalid_argument("Blocked pass requires experience content");
+                    state=captain::advance_area_pass_blocked(state,*content.experience);show(state);
+                } else if (command == "advance-area-pass-defender") {
+                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
+                    state=captain::advance_area_pass_defender(state);show(state);
+                } else if (command == "advance-area-pass-nonterminal") {
+                    if(input>>extra || !content.contact || !content.experience)throw std::invalid_argument("Pass handler needs contact and experience content");
+                    state=captain::advance_area_pass_nonterminal(state,*content.contact,*content.experience);show(state);
+                } else if (command == "ack-area-pass-result") {
+                    std::string second;if(!(input>>value>>second) || (input>>extra))throw std::invalid_argument("Expected captured facing and motion");
+                    state=captain::acknowledge_area_pass_result(state,number(value),number(second));show(state);
+                } else if (command == "restore-area-pass-variant") {
+                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
+                    state=captain::restore_area_pass_ball_variant(state);show(state);
+                } else if (command == "compare-area-pass-defender") {
+                    std::string file,low,high,context;
+                    if(!(input>>std::quoted(file)>>low>>high>>context) || (input>>extra))throw std::invalid_argument("Expected file, power low/high and context");
+                    compare_area_pass(state,file,number(low),number(high),number(context));show(state);
+                } else if (command == "prepare-area-pass-defender") {
+                    std::string second;if(!(input>>value>>second) || (input>>extra))throw std::invalid_argument("Expected captured cost low and high bytes");
+                    state=captain::prepare_area_pass_defender(state,static_cast<std::uint16_t>(number(value)|(number(second)<<8)));show(state);
+                } else if (command == "ack-area-pass-defender") {
+                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
+                    state=captain::acknowledge_area_pass_defender_announcement(state);show(state);
+                } else if (command == "continue-area-already-arrived" || command == "continue-area-unopposed-arrival") {
+                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
+                    state=captain::continue_area_already_arrived(state);show(state);
+                } else if (command == "resolve-area-ball-cell") {
+                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
+                    state=captain::resolve_session_area_ball_cell(state);show(state);
+                } else if (command == "advance-area-ball-cell") {
+                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
+                    state=captain::advance_prepared_area_ball_cell(state).state;show(state);
+                } else if (command == "begin-area-flight") {
+                    std::string file,token;
+                    if(!(input>>std::quoted(file)))throw std::invalid_argument("Expected area flight file and nine bytes");
+                    std::array<unsigned,9> v{};
+                    for(auto& item:v){if(!(input>>token))throw std::invalid_argument("Expected area flight file and nine bytes");item=number(token);}
+                    if(input>>extra)throw std::invalid_argument("Unexpected area flight argument");
+                    begin_area_flight(state,content,file,v);show(state);
+                } else if (command == "continue-area-ordinary-recovery") {
+                    if(!(input>>value) || (input>>extra))throw std::invalid_argument("Expected captured facing");
+                    state=captain::continue_session_area_ordinary_recovery(state,number(value));show(state);
+                } else if (command == "continue-area-story-recovery") {
+                    if(!(input>>value) || (input>>extra))throw std::invalid_argument("Expected captured facing");
+                    state=captain::continue_session_area_story_recovery(state,number(value));show(state);
+                } else if (command == "announce-prepared-area-defenders") {
+                    if(!(input>>value) || (input>>extra))throw std::invalid_argument("Expected captured facing");
+                    const auto result=captain::announce_prepared_area_defenders(state,number(value));state=result.state;
+                    for(const auto& r:result.presentation){std::cout<<"Presentation request "<<unsigned(r.kind)<<" | id "<<unsigned(r.id)<<" | slot "<<unsigned(r.slot)<<'\n';}show(state);
+                } else if (command == "begin-prepared-area-defense") {
+                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
+                    const auto result=captain::begin_prepared_area_defense(state);state=result.state;
+                    for(const auto& r:result.presentation){std::cout<<"Presentation request "<<unsigned(r.kind)<<" | id "<<unsigned(r.id)<<" | slot "<<unsigned(r.slot)<<'\n';}
+                    show(state);
+                } else if (command == "prepare-opponent-area-attack") {
+                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
+                    state=captain::prepare_session_area_attack(state,content);show(state);
+                } else if (command == "choose-keeper-area-action") {
+                    if(input>>extra || !content.ai_area_choice)throw std::invalid_argument("Expected private AI content and no arguments");
+                    state=captain::choose_session_area_action(state,*content.ai_area_choice);show(state);
+                } else if (command == "continue-keeper-area-special") {
+                    if(input>>extra)throw std::invalid_argument("Expected continue-keeper-area-special without arguments");
+                    continue_area_special(state,content);show(state);
+                } else if (command == "redraw-keeper-area-special") {
+                    if(input>>extra)throw std::invalid_argument("Expected redraw-keeper-area-special without arguments");
+                    redraw_area_special(state,content);show(state);
+                } else if (command == "resolve-keeper-area-special") {
+                    if(input>>extra)throw std::invalid_argument("Expected resolve-keeper-area-special without arguments");
+                    resolve_area_special(state,content);show(state);
+                } else if (command == "open-keeper-area-special") {
+                    if(input>>extra)throw std::invalid_argument("Expected open-keeper-area-special without arguments");
+                    open_area_special(state,content);show(state);
+                } else if (command == "inspect-keeper-area-defense") {
+                    if(input>>extra)throw std::invalid_argument("Expected inspect-keeper-area-defense without arguments");
+                    inspect_area_defense(state,content);show(state);
+                } else if (command == "prepare-keeper-area-defense") {
+                    if(input>>extra)throw std::invalid_argument("Expected prepare-keeper-area-defense without arguments");
+                    prepare_area_defense(state,content);show(state);
+                } else if (command == "poll-keeper-area-defense") {
+                    if(!(input>>value)||(input>>extra))throw std::invalid_argument("Expected sampled pressed byte");
+                    poll_area_defense(state,content,number(value));show(state);
+                } else if (command == "open-keeper-area-defense") {
+                    if(input>>extra)throw std::invalid_argument("Expected open-keeper-area-defense without arguments");
+                    open_area_defense_prompt(state,content);show(state);
+                } else if (command == "begin-keeper-area-defense") {
+                    if(!(input>>value)||(input>>extra))throw std::invalid_argument("Expected captured blink counter");
+                    state=captain::begin_keeper_area_defense(state,number(value));show(state);
+                } else if (command == "open-prepared-keeper-area-menu") {
+                    if(!(input>>value)||(input>>extra))throw std::invalid_argument("Expected captured facing");
+                    open_keeper_area_menu(state,content,number(value));show(state);
+                } else if (command == "prepare-keeper-area") {
+                    if(input>>extra)throw std::invalid_argument("Expected prepare-keeper-area without arguments");
+                    state=captain::prepare_session_keeper_area(state);show(state);
+                } else if (command == "prepare-kickoff-formation") {
+                    std::string file,side;
+                    if(!(input>>std::quoted(file)>>side)||(input>>extra))throw std::invalid_argument("Expected prepare-kickoff-formation FILE SIDE");
+                    prepare_kickoff_formation(state,file,number(side));show(state);
+                } else if (command == "prepare-scored-goal") {
+                    std::string left,right,kickoff;
+                    if(!(input>>left>>right>>kickoff)||(input>>extra))throw std::invalid_argument("Expected prepare-scored-goal LEFT RIGHT KICKOFF");
+                    state=captain::prepare_session_scored_goal(state,{static_cast<std::uint8_t>(number(left)),static_cast<std::uint8_t>(number(right)),static_cast<std::uint8_t>(number(kickoff))},content);show(state);
+                } else if (command == "resolve-prepared-keeper") {
+                    std::string keeper_action,keeper_subtype,keeper_team;
+                    if(!(input>>keeper_action>>keeper_subtype>>keeper_team)||(input>>extra))throw std::invalid_argument("Expected resolve-prepared-keeper ACTION SUBTYPE OPPONENT_TEAM");
+                    state=captain::resolve_prepared_session_keeper(state,number(keeper_action),number(keeper_subtype),number(keeper_team),content);show(state);
+                } else if (command == "resolve-stunned-keeper") {
+                    std::string t0,t1;
+                    if(!(input>>t0>>t1)||(input>>extra))throw std::invalid_argument("Expected resolve-stunned-keeper T0 T1");
+                    state=captain::resolve_session_stunned_keeper(state,{static_cast<std::uint8_t>(number(t0)),static_cast<std::uint8_t>(number(t1))});show(state);
+                } else if (command == "begin-ball-flight") {
+                    std::string file,lx,ly;
+                    if(!(input>>std::quoted(file)>>lx>>ly)||(input>>extra))throw std::invalid_argument("Expected begin-ball-flight FILE LOWX LOWY");
+                    begin_ball_flight(state,content,file,number(lx),number(ly));show(state);
+                } else if (command == "continue-unopposed-attack") {
+                    if (!(input >> value) || (input >> extra)) throw std::invalid_argument("Expected continue-unopposed-attack ACTION");
+                    state=captain::continue_prepared_session_attack(state,*content.contact,number(value)).state;
+                    show(state);
+                } else if (command == "poll-control" || command == "advance-world" || command == "restart-options-input") {
+                    std::string pressed;
+                    if (!(input >> value >> pressed) || (input >> extra))
+                        throw std::invalid_argument("Expected " + command + " HELD PRESSED");
+                    if (command == "restart-options-input") state=captain::poll_prepared_restart_options(state,number(value),number(pressed)).state;
+                    else if (command == "poll-control") poll_control(state, content, number(value), number(pressed));
+                    else advance_world(state, content, number(value), number(pressed));
+                    show(state);
+                } else if (command == "open-action-menu" || command == "prepare-basic-shot") {
+                    if (input >> extra) throw std::invalid_argument("Command takes no arguments");
+                    if (command == "open-action-menu") open_action_menu(state, content);
+                    else prepare_basic_shot(state, content);
+                    show(state);
+                } else if (command == "step-shot-defense") {
+                    std::array<unsigned,4> values{};
+                    for (auto& entry : values) {
+                        if (!(input >> value)) throw std::invalid_argument("Expected four defense bytes");
+                        entry = number(value);
+                    }
+                    if (input >> extra) throw std::invalid_argument("Expected exactly four defense bytes");
+                    staged_defense(state,content,values);show(state);
+                } else if (command == "dispatch-shot") {
+                    if (!(input >> value) || (input >> extra)) throw std::invalid_argument("Expected dispatch-shot ELAPSED");
+                    dispatch_shot(state,number(value));show(state);
+                } else if (command == "menu-input") {
+                    if (!(input >> value) || (input >> extra)) throw std::invalid_argument("Expected menu-input PRESSED");
+                    menu_input(state, content, number(value));
+                    show(state);
+                } else if (command == "advance" || command == "save" || command == "advance-world-file" || command == "shot-defenders-file" || command == "recover-selected-file" || command == "prepare-clearance-file" || command == "clearance-race-file") {
+                    if (!(input >> value) || (input >> extra)) throw std::invalid_argument("Expected command and one value");
+                    if (command == "save") save(value, state);
+                    else if (command == "clearance-race-file") { clearance_race_file(state,content,value); show(state); }
+                    else if (command == "prepare-clearance-file") { prepare_clearance_file(state,value); show(state); }
+                    else if (command == "recover-selected-file") { recover_selected_file(state,content,value); show(state); }
+                    else if (command == "shot-defenders-file") { shot_defenders_file(state, content, value); show(state); }
+                    else if (command == "advance-world-file") { advance_world_file(state, content, value); show(state); }
+                    else { advance(state, content, number(value)); show(state); }
+                } else if (command == "contact" || command == "rewarded-contact") {
+                    std::string id, defense, kind;
+                    if (!(input >> value >> id >> defense >> kind) || (input >> extra))
+                        throw std::invalid_argument("Expected contact CODE DEFENDER ACTION SUBTYPE");
+                    contact(state, content, number(value), number(id), number(defense), number(kind), command == "rewarded-contact");
+                    show(state);
+                } else throw std::invalid_argument("Unknown session command");
+            } catch (const std::exception& error) { std::cout << "Error: " << error.what() << '\n'; }
+        }
+        return std::cin.bad() ? 1 : 0;
 }
 }
 
@@ -2041,6 +3127,20 @@ int main(int argc, char** argv) {
             return 2;
         }
         return run_direct_result_batch(argv[2]);
+    }
+    if (argc >= 2 && std::string_view(argv[1]) == "--keeper-event") {
+        if (argc != 3) {
+            std::cerr << "Usage: captain-phase-session --keeper-event PACK\n";
+            return 2;
+        }
+        return run_keeper_event_batch(argv[2]);
+    }
+    if (argc >= 2 && std::string_view(argv[1]) == "--direct-menu-dribble-flight") {
+        if (argc != 3) {
+            std::cerr << "Usage: captain-phase-session --direct-menu-dribble-flight PACK\n";
+            return 2;
+        }
+        return run_direct_menu_dribble_flight_batch(argv[2]);
     }
     if (argc < 3) {
         std::cerr << "Usage: captain-phase-session PACK STATE [--contact CODE | --rewarded-contact CODE] --defender ID; "
@@ -2924,9 +4024,11 @@ int main(int argc, char** argv) {
             throw std::invalid_argument("Contact needs --contact and --defender");
         std::ifstream pack(argv[1], std::ios::binary), snapshot(argv[2], std::ios::binary);
         if (!pack || !snapshot) throw std::invalid_argument("Unable to open private content/session");
-        const auto content = captain::load_shot_content(pack);
+        const auto content_ptr = std::make_unique<captain::ShotContent>(captain::load_shot_content(pack));
+        const auto& content = *content_ptr;
         if (!content.movement || !content.contact) throw std::invalid_argument("Session requires version5 contact/movement content");
-        auto state = captain::load_phase_session(snapshot);
+        auto state_ptr = std::make_unique<captain::PhaseSessionState>(captain::load_phase_session(snapshot));
+        auto& state = *state_ptr;
         std::cout << "Captain Majid native phase session; development checkpoint, incomplete match.\n";
         if (code) contact(state, content, *code, *defender, action, subtype, rewarded);
         if (run_resume) resume(state, content);
@@ -2951,11 +4053,8 @@ int main(int argc, char** argv) {
         if (run_area_pass_next) state=captain::advance_area_pass_defender(state);
         if (run_area_pass_resume) state=captain::resume_area_pass_added_time(state);
         if (run_area_pass_recovery) state=captain::enter_area_pass_blocked_recovery(state);
-        if (run_area_pass_recover) {
-            if(!content.movement)throw std::invalid_argument("Blocked pass recovery needs movement content");
-            const auto recovered=captain::advance_session_area_pass_blocked_recovery(state,content.field_players,*content.movement);state=recovered.state;
-            std::cout<<"Possession sound request "<<recovered.request_possession_sound<<'\n';
-        }
+        exec_main_recovery_and_travel(
+            state, content, run_area_pass_recover, run_area_pass_capture, std::nullopt);
         if (area_pass_recovery_ack) state=captain::continue_session_area_pass_blocked_recovery(state,(*area_pass_recovery_ack)[0],(*area_pass_recovery_ack)[1]);
         if (run_area_pass_blocked) {
             if(!content.experience)throw std::invalid_argument("Blocked pass requires experience content");
@@ -2965,7 +4064,6 @@ int main(int argc, char** argv) {
             if(!content.contact || !content.experience)throw std::invalid_argument("Pass terminal clock needs contact and experience content");
             state=captain::advance_area_pass_terminal(state,*content.contact,*content.experience);
         }
-        if (run_area_pass_capture) {const auto captured=captain::capture_area_pass_defender(state);state=captured.state;std::cout<<"Possession sound request "<<captured.request_possession_sound<<'\n';}
         if (area_pass_capture_ack) {
             if(!content.movement)throw std::invalid_argument("Captured pass continuation needs movement content");
             state=captain::continue_area_pass_capture(state,content.field_players,*content.movement,(*area_pass_capture_ack)[0],(*area_pass_capture_ack)[1]);
@@ -2994,26 +4092,12 @@ int main(int argc, char** argv) {
         if (run_sampled_loose_defender) state=captain::prepare_session_sampled_loose_shot_defender(state);
         if (run_area_action4_postgoal) state=captain::continue_session_area_action4_keeper_result0_goal(state);
         if (run_area_action4_result0_goal) { if(!content.experience)throw std::invalid_argument("Result0 goal requires experience data");state=captain::prepare_session_area_action4_keeper_result0_goal(state,*content.experience); }
-        if (area_action4_restart_table) {
-            std::ifstream table(*area_action4_restart_table,std::ios::binary);if(!table)throw std::invalid_argument("Cannot open private restart formation table");
-            captain::AreaAction4RestartFormationContent formation{};
-            for(auto& cell:formation.cells){const auto value=table.get();if(value==std::char_traits<char>::eof())throw std::invalid_argument("Truncated restart formation table");cell=static_cast<std::uint8_t>(value);}
-            const auto owner=table.get();if(owner==std::char_traits<char>::eof() || table.peek()!=std::char_traits<char>::eof())throw std::invalid_argument("Invalid restart formation table length");
-            formation.owner_cell=static_cast<std::uint8_t>(owner);state=captain::compute_session_area_action4_restart_formation(state,formation);
-        }
-        if (area_action4_restart_field) {
-            std::ifstream captured(*area_action4_restart_field,std::ios::binary);
-            if(!captured)throw std::invalid_argument("Cannot open captured restart field");
-            state=captain::acknowledge_session_area_action4_restart_formation(state,captain::load_field_state(captured));
-        }
+        exec_main_file_ops(
+            state, content, area_action4_restart_table, area_action4_restart_field,
+            sampled_result4_formation_file, std::nullopt, 0, std::nullopt, std::nullopt);
         if (run_recover_sampled_result4_action) {if(!content.experience)throw std::invalid_argument("Missing private experience content");state=captain::recover_session_sampled_keeper_result4_action(state,*content.experience);}
         if (run_sampled_result4_extra_time) state=captain::advance_session_sampled_keeper_result4_extra_time(state);
         if (sampled_result4_action) state=captain::prepare_session_sampled_keeper_result4_action(state,(*sampled_result4_action)[0],(*sampled_result4_action)[1],(*sampled_result4_action)[2],(*sampled_result4_action)[3],(*sampled_result4_action)[4]);
-        if (sampled_result4_formation_file) {
-            std::ifstream captured(*sampled_result4_formation_file,std::ios::binary);
-            if(!captured)throw std::invalid_argument("Cannot open captured result4 formation");
-            state=captain::acknowledge_session_sampled_keeper_result4_formation(state,captain::load_field_state(captured));
-        }
         if (sampled_keeper_result4) state=captain::route_session_sampled_keeper_result4(state,(*sampled_keeper_result4)[0]!=0,(*sampled_keeper_result4)[1]);
         if (area_action4_keeper_restart_prep) state=captain::prepare_session_area_action4_keeper_restart(state,(*area_action4_keeper_restart_prep)[0],(*area_action4_keeper_restart_prep)[1],(*area_action4_keeper_restart_prep)[2],(*area_action4_keeper_restart_prep)[3]);
         if (area_action4_keeper_result_action) {
@@ -3036,21 +4120,7 @@ int main(int argc, char** argv) {
                                                             static_cast<std::uint8_t>(values[0]));
             std::cout << "Advanced control travel only; no frame, random, audio or presentation work performed.\n";
         }
-        if (profiled_control_travel_input) {
-            const auto held = static_cast<std::uint8_t>(*profiled_control_travel_input);
-            if (state.current.field.side == 0 && !(held & 15u)) {
-                state = captain::advance_session_control_travel(state, 0, held);
-                std::cout << "Control travel unchanged; no speed loaded.\n";
-            } else {
-                if (!content.movement || !content.control_movement)
-                    throw std::invalid_argument("Profiled control travel requires private movement content");
-                const auto result = captain::advance_profiled_session_control_travel(
-                    state, held, content.field_players, *content.movement, *content.control_movement);
-                state = result.state;
-                std::cout << "Advanced control travel | loaded speed " << *result.loaded_speed
-                          << "; no frame, random, audio or presentation work performed.\n";
-            }
-        }
+        exec_main_recovery_and_travel(state, content, false, false, profiled_control_travel_input);
         if (poll_input) poll_control(state, content, (*poll_input)[0], (*poll_input)[1]);
         if (run_control_tick || resume_control_time) advance_control(state, content, resume_control_time);
         if (world_input) advance_world(state, content, (*world_input)[0], (*world_input)[1]);
@@ -3064,32 +4134,15 @@ int main(int argc, char** argv) {
             state, content, *observed_nmi_clock_file, static_cast<std::uint8_t>(observed_nmi_clock_index));
         if (observed_nmi_sequence_file) advance_observed_nmi_sequence_file(
             state, *observed_nmi_sequence_file, static_cast<std::uint8_t>(observed_nmi_sequence_index));
-        if (observed_pass_movement_file) {
-            if (!content.movement) throw std::invalid_argument("Missing field movement content");
-            std::ifstream input(*observed_pass_movement_file);
-            if (!input) throw std::invalid_argument("Unable to open observed pass movement events");
-            const auto events=captain::load_observed_nmi_events(input);
-            const auto moved=captain::advance_observed_pass_field_movement(state,content.field_players,*content.movement,
-                static_cast<std::uint8_t>(observed_pass_movement_index),events);
-            state=moved.state;
-            std::cout << "Observed field movement | final random index " << unsigned(moved.random_index)
-                      << "; captured events supplied, no frame/audio/presentation emulation.\n";
-        }
         if(ordinary_return_file) {
             if(ordinary_return_kind=="poll") advance_observed_nmi_poll_file(state,content,*ordinary_return_file,static_cast<std::uint8_t>(ordinary_return_index),true);
             else if(ordinary_return_kind=="clock") advance_observed_nmi_clock_file(state,content,*ordinary_return_file,static_cast<std::uint8_t>(ordinary_return_index),true);
             else advance_observed_nmi_world_file(state,content,*ordinary_return_file,static_cast<std::uint8_t>(ordinary_return_index),true);
         }
-        if (ordinary_pass_distance_file) {
-            std::ifstream input(*ordinary_pass_distance_file,std::ios::binary);
-            if (!input) throw std::invalid_argument("Unable to open pass distance table");
-            state=captain::resolve_ordinary_pass_flight_target(state,captain::read_pass_distance_content(input));
-        }
-        if(player2_opponent_pass_distance_file) {
-            std::ifstream input(*player2_opponent_pass_distance_file,std::ios::binary);
-            if(!input)throw std::invalid_argument("Unable to open private pass distance table");
-            state=captain::resolve_player2_opponent_pass_target(state,captain::read_pass_distance_content(input));
-        }
+        exec_main_file_ops(
+            state, content, std::nullopt, std::nullopt, std::nullopt,
+            observed_pass_movement_file, observed_pass_movement_index,
+            ordinary_pass_distance_file, player2_opponent_pass_distance_file);
         if (run_open_action_menu) open_action_menu(state, content);
         if (menu_pressed) menu_input(state, content, *menu_pressed);
         if (run_prepare_basic_shot) prepare_basic_shot(state, content);
@@ -3452,321 +4505,7 @@ int main(int argc, char** argv) {
         show(state);
         if (!capture.empty()) save(capture, state);
         if (!interactive) return 0;
-        std::cout << "Commands: state, contact/rewarded-contact CODE DEFENDER ACTION SUBTYPE, resume, recover, continue-recovery, setup-control, poll-control HELD PRESSED, advance-control, resume-control-time, advance-world HELD PRESSED, advance-world-file FILE, open-action-menu, menu-input PRESSED, prepare-basic-shot, shot-defenders-file FILE, step-shot-defense ACTION SUBTYPE RANDOM1 RANDOM2, resume-shot-clock, dispatch-shot ELAPSED, resolve-shot-result, recover-selected-file FILE, continue-selected-recovery, prepare-clearance-file FILE, clearance-race-file FILE, continue-clearance, begin-ball-flight FILE LOWX LOWY, continue-flight-arrival, recover-shot-loose, prepare-kickoff-formation FILE SIDE, continue-prepared-goal-restart, prepare-scored-goal LEFT RIGHT KICKOFF, resolve-keeper-save, recover-keeper-punch, poll-keeper-area-special PRESSED, open-keeper-area-special, inspect-keeper-area-defense, prepare-keeper-area-defense, poll-keeper-area-defense PRESSED, open-keeper-area-defense, begin-keeper-area-defense BLINK, open-prepared-keeper-area-menu FACING, prepare-keeper-area, prepare-keeper-entry, resolve-prepared-keeper ACTION SUBTYPE OPPONENT_TEAM, resolve-stunned-keeper T0 T1, resolve-ball-cell, advance-ball-cell, prepare-shot-approach, continue-unopposed-attack ACTION, continue-prepared-attack, resume-attack-clock, dispatch-area-result, recover-area-result, route-selected-restart, open-prepared-restart-options, restart-options-input HELD PRESSED, advance N, save NEW.cmjsession, quit\n";
-        std::cout << "Area flight: begin-area-flight FILE LX LY DIST FACING MOTION VXLO VXHI VYLO VYHI; advance-area-ball-cell; resolve-area-ball-cell; continue-area-already-arrived; ack-area-pass-defender; prepare-area-pass-defender COSTLO COSTHI; compare-area-pass-defender FILE POWERLO POWERHI CONTEXT; begin-area-action4-encounters; continue-area-action4-control; prepare-area-action4-control\n"
-                     "Area actions: continue-area-action4 FACING MOTION; continue-area-action6 FILE FACING MOTION; continue-area-pass-received; prepare-area-pass-keeper\n";
-        std::string line;
-        while (std::cout << "> " && std::getline(std::cin, line)) {
-            try {
-                std::istringstream input(line);
-                std::string command, value, extra;
-                if (!(input >> command)) continue;
-                if (command == "state" || command == "quit" || command == "resume" || command == "dispatch-area-result" || command == "recover-area-result" ||
-                    command == "recover" || command == "continue-recovery" || command == "setup-control" ||
-                    command == "advance-control" || command == "resume-control-time" || command == "resume-shot-clock" || command == "resolve-shot-result" || command == "continue-selected-recovery" || command == "continue-clearance" || command == "route-selected-restart" || command == "open-prepared-restart-options" || command == "continue-prepared-attack" || command == "resume-attack-clock" || command == "prepare-shot-approach" || command == "advance-ball-cell" || command == "resolve-ball-cell" || command == "continue-flight-arrival" || command == "recover-shot-loose" || command == "prepare-keeper-entry" || command == "resolve-keeper-save" || command == "recover-keeper-punch" || command == "continue-prepared-goal-restart") {
-                    if (input >> extra) throw std::invalid_argument("Command takes no arguments");
-                    if (command == "quit") break;
-                    if(command=="dispatch-area-result")state=captain::advance_session_area_result_dispatch(state,content).state;
-                    if(command=="recover-area-result")state=captain::advance_session_area_result_recovery(state,content.field_players,*content.movement).state;
-                    if(command=="continue-prepared-goal-restart")state=captain::continue_prepared_goal_restart(state);
-                    if(command=="resolve-keeper-save")state=captain::resolve_session_keeper_save(state,content).state;
-                    if(command=="recover-keeper-punch")state=captain::advance_session_keeper_punch_recovery(state,content.field_players,*content.movement).state;
-                    if(command=="prepare-keeper-entry")state=captain::prepare_session_keeper_entry(state);
-                    if(command=="continue-flight-arrival")state=captain::continue_session_unopposed_arrival(state);
-                    if(command=="recover-shot-loose")state=captain::advance_session_shot_loose_recovery(state,content.field_players,*content.movement).state;
-                    if(command=="resolve-ball-cell")state=captain::resolve_session_ball_cell(state);
-                    if(command=="advance-ball-cell")state=captain::advance_prepared_session_ball_cell(state).state;
-                    if (command == "prepare-shot-approach") {
-                        if(!content.approach) throw std::invalid_argument("Missing shot approach content");
-                        state=captain::prepare_session_shot_approach(state,*content.approach).state;
-                    }
-                    if (command == "continue-prepared-attack") state=captain::continue_prepared_session_attack(state,*content.contact).state;
-                    if (command == "resume-attack-clock") state=captain::resume_session_attack_clock(state);
-                    if (command == "open-prepared-restart-options") state=captain::open_prepared_restart_options(state).state;
-                    if (command == "route-selected-restart") state=captain::route_session_selected_restart(state).state;
-                    if (command == "continue-clearance") state=captain::continue_session_clearance(state);
-                    if (command == "continue-selected-recovery") state = captain::continue_session_selected_recovery(state);
-                    if (command == "resolve-shot-result") resolve_shot_result(state,content);
-                    if (command == "resume-shot-clock") state = captain::resume_session_shot_clock(state);
-                    if (command == "resume") resume(state, content);
-                    if (command == "recover") recover(state, content);
-                    if (command == "continue-recovery") continue_recovery(state);
-                    if (command == "setup-control") setup_control(state);
-                    if (command == "advance-control" || command == "resume-control-time")
-                        advance_control(state, content, command == "resume-control-time");
-                    show(state);
-                } else if (command == "poll-keeper-area-special") {
-                    if(!(input>>value)||(input>>extra))throw std::invalid_argument("Expected sampled pressed byte");
-                    poll_area_special(state,content,number(value));show(state);
-                } else if(command=="advance-profiled-area-prefix-clock") {
-                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
-                    state=captain::advance_profiled_area_prefix_clock(state,content).state;show(state);
-                } else if(command=="advance-area-prefix-clock") {
-                    if(!(input>>value) || (input>>extra))throw std::invalid_argument("Expected area prefix elapsed byte");
-                    state=captain::advance_session_area_prefix_clock(state,number(value)).state;show(state);
-                } else if(command=="resume-area-prefix-clock") {
-                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
-                    state=captain::resume_session_area_prefix_clock(state);show(state);
-                } else if(command=="present-area-contact-result" || command=="advance-area-defender" || command=="skip-area-defender") {
-                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
-                    const auto result=command=="present-area-contact-result"?captain::present_session_area_contact_result(state):command=="advance-area-defender"?captain::advance_session_area_defender(state):captain::skip_session_area_defender(state);
-                    state=result.state;for(const auto& r:result.presentation)std::cout<<"Presentation request "<<unsigned(r.kind)<<" | id "<<unsigned(r.id)<<" | slot "<<unsigned(r.slot)<<'\n';show(state);
-                } else if (command == "advance-area-contact-clock") {
-                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
-                    if(!content.contact)throw std::invalid_argument("Missing contact timing content");
-                    state=captain::advance_session_area_contact_clock(state,*content.contact).state;show(state);
-                } else if (command == "resume-area-contact-clock") {
-                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
-                    state=captain::resume_session_area_contact_clock(state);show(state);
-                } else if (command == "resolve-area-defender") {
-                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
-                    state=captain::resolve_session_area_defender(state,content);show(state);
-                } else if (command == "prepare-area-action6-control") {
-                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
-                    state=captain::prepare_session_area_action6_control(state).state;show(state);
-                } else if (command == "continue-area-action6-recovery") {
-                    std::string second;
-                    if(!(input>>value>>second) || (input>>extra))throw std::invalid_argument("Expected captured facing and motion");
-                    state=captain::continue_session_area_action6_recovery(state,number(value),number(second));show(state);
-                } else if (command == "recover-area-action6") {
-                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
-                    state=captain::advance_session_area_action6_recovery(state,content.field_players,*content.movement).state;show(state);
-                } else if (command == "continue-area-action6-winner") {
-                    std::string second;
-                    if(!(input>>value>>second) || (input>>extra))throw std::invalid_argument("Expected captured facing and motion");
-                    state=captain::continue_session_area_action6_winner(state,number(value),number(second));show(state);
-                } else if (command == "area-action6-race-file") {
-                    std::string file;
-                    if(!(input>>std::quoted(file)) || (input>>extra))throw std::invalid_argument("Expected private area action6 race file");
-                    clearance_race_file(state,content,file,true);show(state);
-                } else if (command == "continue-area-action6") {
-                    std::string file,first,second;
-                    if(!(input>>std::quoted(file)>>first>>second) || (input>>extra))throw std::invalid_argument("Expected content file, facing and motion");
-                    continue_area_action6(state,file,number(first),number(second),content);show(state);
-                } else if (command == "continue-area-action4") {
-                    std::string second;
-                    if(!(input>>value>>second) || (input>>extra))throw std::invalid_argument("Expected captured facing and motion");
-                    state=captain::continue_session_area_action4(state,number(value),number(second),content.experience ? &*content.experience : nullptr);show(state);
-                } else if (command == "begin-area-action4-encounters") {
-                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
-                    state=captain::begin_session_area_action4_encounters(state);show(state);
-                } else if (command == "continue-area-action4-control") {
-                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
-                    state=captain::continue_session_area_action4_control(state);show(state);
-                } else if (command == "prepare-area-action4-control") {
-                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
-                    state=captain::prepare_session_area_action4_control(state).state;show(state);
-                } else if (command == "begin-area-action4-keeper") {
-                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
-                    state=captain::begin_session_area_action4_keeper(state);show(state);
-                } else if (command == "ack-area-action4-keeper") {
-                    std::string second;
-                    if(!(input>>value>>second) || (input>>extra))throw std::invalid_argument("Expected captured keeper facing and motion");
-                    state=captain::acknowledge_session_area_action4_keeper(state,number(value),number(second));show(state);
-                } else if (command == "prepare-area-action4-keeper") {
-                    std::string second,third,fourth;
-                    if(!(input>>value>>second>>third>>fourth) || (input>>extra))throw std::invalid_argument("Expected captured keeper cost and power bytes");
-                    state=captain::prepare_session_area_action4_keeper(state,static_cast<std::uint16_t>(number(value) | (unsigned(number(second))<<8)),static_cast<std::uint16_t>(number(third) | (unsigned(number(fourth))<<8)));show(state);
-                } else if (command == "prepare-area-pass-keeper") {
-                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
-                    state=captain::prepare_area_pass_keeper(state);show(state);
-                } else if (command == "continue-area-pass-received") {
-                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
-                    state=captain::continue_area_pass_received(state);show(state);
-                } else if (command == "prepare-area-pass-blocked-control") {
-                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
-                    state=captain::prepare_session_area_pass_blocked_control(state).state;show(state);
-                } else if (command == "prepare-area-pass-capture-control") {
-                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
-                    state=captain::prepare_session_area_pass_capture_control(state).state;show(state);
-                } else if (command == "continue-area-pass-capture") {
-                    std::string second;if(!(input>>value>>second) || (input>>extra) || !content.movement)throw std::invalid_argument("Expected captured facing, motion and movement content");
-                    state=captain::continue_area_pass_capture(state,content.field_players,*content.movement,number(value),number(second));show(state);
-                } else if (command == "capture-area-pass-defender") {
-                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
-                    const auto captured=captain::capture_area_pass_defender(state);state=captured.state;std::cout<<"Possession sound request "<<captured.request_possession_sound<<'\n';show(state);
-                } else if (command == "continue-area-pass-blocked-recovery") {
-                    std::string second;if(!(input>>value>>second) || (input>>extra))throw std::invalid_argument("Expected captured facing and motion");
-                    state=captain::continue_session_area_pass_blocked_recovery(state,number(value),number(second));show(state);
-                } else if (command == "recover-area-pass-blocked") {
-                    if(input>>extra || !content.movement)throw std::invalid_argument("Blocked pass recovery needs movement content");
-                    const auto recovered=captain::advance_session_area_pass_blocked_recovery(state,content.field_players,*content.movement);state=recovered.state;
-                    std::cout<<"Possession sound request "<<recovered.request_possession_sound<<'\n';show(state);
-                } else if (command == "enter-area-pass-blocked-recovery") {
-                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
-                    state=captain::enter_area_pass_blocked_recovery(state);show(state);
-                } else if (command == "resume-area-pass-added-time") {
-                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
-                    state=captain::resume_area_pass_added_time(state);show(state);
-                } else if (command == "advance-area-pass-terminal") {
-                    if(input>>extra || !content.contact || !content.experience)throw std::invalid_argument("Pass terminal clock needs contact and experience content");
-                    state=captain::advance_area_pass_terminal(state,*content.contact,*content.experience);show(state);
-                } else if (command == "advance-area-pass-blocked") {
-                    if(input>>extra || !content.experience)throw std::invalid_argument("Blocked pass requires experience content");
-                    state=captain::advance_area_pass_blocked(state,*content.experience);show(state);
-                } else if (command == "advance-area-pass-defender") {
-                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
-                    state=captain::advance_area_pass_defender(state);show(state);
-                } else if (command == "advance-area-pass-nonterminal") {
-                    if(input>>extra || !content.contact || !content.experience)throw std::invalid_argument("Pass handler needs contact and experience content");
-                    state=captain::advance_area_pass_nonterminal(state,*content.contact,*content.experience);show(state);
-                } else if (command == "ack-area-pass-result") {
-                    std::string second;if(!(input>>value>>second) || (input>>extra))throw std::invalid_argument("Expected captured facing and motion");
-                    state=captain::acknowledge_area_pass_result(state,number(value),number(second));show(state);
-                } else if (command == "restore-area-pass-variant") {
-                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
-                    state=captain::restore_area_pass_ball_variant(state);show(state);
-                } else if (command == "compare-area-pass-defender") {
-                    std::string file,low,high,context;
-                    if(!(input>>std::quoted(file)>>low>>high>>context) || (input>>extra))throw std::invalid_argument("Expected file, power low/high and context");
-                    compare_area_pass(state,file,number(low),number(high),number(context));show(state);
-                } else if (command == "prepare-area-pass-defender") {
-                    std::string second;if(!(input>>value>>second) || (input>>extra))throw std::invalid_argument("Expected captured cost low and high bytes");
-                    state=captain::prepare_area_pass_defender(state,static_cast<std::uint16_t>(number(value)|(number(second)<<8)));show(state);
-                } else if (command == "ack-area-pass-defender") {
-                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
-                    state=captain::acknowledge_area_pass_defender_announcement(state);show(state);
-                } else if (command == "continue-area-already-arrived" || command == "continue-area-unopposed-arrival") {
-                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
-                    state=captain::continue_area_already_arrived(state);show(state);
-                } else if (command == "resolve-area-ball-cell") {
-                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
-                    state=captain::resolve_session_area_ball_cell(state);show(state);
-                } else if (command == "advance-area-ball-cell") {
-                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
-                    state=captain::advance_prepared_area_ball_cell(state).state;show(state);
-                } else if (command == "begin-area-flight") {
-                    std::string file,token;
-                    if(!(input>>std::quoted(file)))throw std::invalid_argument("Expected area flight file and nine bytes");
-                    std::array<unsigned,9> v{};
-                    for(auto& item:v){if(!(input>>token))throw std::invalid_argument("Expected area flight file and nine bytes");item=number(token);}
-                    if(input>>extra)throw std::invalid_argument("Unexpected area flight argument");
-                    begin_area_flight(state,content,file,v);show(state);
-                } else if (command == "continue-area-ordinary-recovery") {
-                    if(!(input>>value) || (input>>extra))throw std::invalid_argument("Expected captured facing");
-                    state=captain::continue_session_area_ordinary_recovery(state,number(value));show(state);
-                } else if (command == "continue-area-story-recovery") {
-                    if(!(input>>value) || (input>>extra))throw std::invalid_argument("Expected captured facing");
-                    state=captain::continue_session_area_story_recovery(state,number(value));show(state);
-                } else if (command == "announce-prepared-area-defenders") {
-                    if(!(input>>value) || (input>>extra))throw std::invalid_argument("Expected captured facing");
-                    const auto result=captain::announce_prepared_area_defenders(state,number(value));state=result.state;
-                    for(const auto& r:result.presentation){std::cout<<"Presentation request "<<unsigned(r.kind)<<" | id "<<unsigned(r.id)<<" | slot "<<unsigned(r.slot)<<'\n';}show(state);
-                } else if (command == "begin-prepared-area-defense") {
-                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
-                    const auto result=captain::begin_prepared_area_defense(state);state=result.state;
-                    for(const auto& r:result.presentation){std::cout<<"Presentation request "<<unsigned(r.kind)<<" | id "<<unsigned(r.id)<<" | slot "<<unsigned(r.slot)<<'\n';}
-                    show(state);
-                } else if (command == "prepare-opponent-area-attack") {
-                    if(input>>extra)throw std::invalid_argument("Expected no arguments");
-                    state=captain::prepare_session_area_attack(state,content);show(state);
-                } else if (command == "choose-keeper-area-action") {
-                    if(input>>extra || !content.ai_area_choice)throw std::invalid_argument("Expected private AI content and no arguments");
-                    state=captain::choose_session_area_action(state,*content.ai_area_choice);show(state);
-                } else if (command == "continue-keeper-area-special") {
-                    if(input>>extra)throw std::invalid_argument("Expected continue-keeper-area-special without arguments");
-                    continue_area_special(state,content);show(state);
-                } else if (command == "redraw-keeper-area-special") {
-                    if(input>>extra)throw std::invalid_argument("Expected redraw-keeper-area-special without arguments");
-                    redraw_area_special(state,content);show(state);
-                } else if (command == "resolve-keeper-area-special") {
-                    if(input>>extra)throw std::invalid_argument("Expected resolve-keeper-area-special without arguments");
-                    resolve_area_special(state,content);show(state);
-                } else if (command == "open-keeper-area-special") {
-                    if(input>>extra)throw std::invalid_argument("Expected open-keeper-area-special without arguments");
-                    open_area_special(state,content);show(state);
-                } else if (command == "inspect-keeper-area-defense") {
-                    if(input>>extra)throw std::invalid_argument("Expected inspect-keeper-area-defense without arguments");
-                    inspect_area_defense(state,content);show(state);
-                } else if (command == "prepare-keeper-area-defense") {
-                    if(input>>extra)throw std::invalid_argument("Expected prepare-keeper-area-defense without arguments");
-                    prepare_area_defense(state,content);show(state);
-                } else if (command == "poll-keeper-area-defense") {
-                    if(!(input>>value)||(input>>extra))throw std::invalid_argument("Expected sampled pressed byte");
-                    poll_area_defense(state,content,number(value));show(state);
-                } else if (command == "open-keeper-area-defense") {
-                    if(input>>extra)throw std::invalid_argument("Expected open-keeper-area-defense without arguments");
-                    open_area_defense_prompt(state,content);show(state);
-                } else if (command == "begin-keeper-area-defense") {
-                    if(!(input>>value)||(input>>extra))throw std::invalid_argument("Expected captured blink counter");
-                    state=captain::begin_keeper_area_defense(state,number(value));show(state);
-                } else if (command == "open-prepared-keeper-area-menu") {
-                    if(!(input>>value)||(input>>extra))throw std::invalid_argument("Expected captured facing");
-                    open_keeper_area_menu(state,content,number(value));show(state);
-                } else if (command == "prepare-keeper-area") {
-                    if(input>>extra)throw std::invalid_argument("Expected prepare-keeper-area without arguments");
-                    state=captain::prepare_session_keeper_area(state);show(state);
-                } else if (command == "prepare-kickoff-formation") {
-                    std::string file,side;
-                    if(!(input>>std::quoted(file)>>side)||(input>>extra))throw std::invalid_argument("Expected prepare-kickoff-formation FILE SIDE");
-                    prepare_kickoff_formation(state,file,number(side));show(state);
-                } else if (command == "prepare-scored-goal") {
-                    std::string left,right,kickoff;
-                    if(!(input>>left>>right>>kickoff)||(input>>extra))throw std::invalid_argument("Expected prepare-scored-goal LEFT RIGHT KICKOFF");
-                    state=captain::prepare_session_scored_goal(state,{static_cast<std::uint8_t>(number(left)),static_cast<std::uint8_t>(number(right)),static_cast<std::uint8_t>(number(kickoff))},content);show(state);
-                } else if (command == "resolve-prepared-keeper") {
-                    std::string keeper_action,keeper_subtype,keeper_team;
-                    if(!(input>>keeper_action>>keeper_subtype>>keeper_team)||(input>>extra))throw std::invalid_argument("Expected resolve-prepared-keeper ACTION SUBTYPE OPPONENT_TEAM");
-                    state=captain::resolve_prepared_session_keeper(state,number(keeper_action),number(keeper_subtype),number(keeper_team),content);show(state);
-                } else if (command == "resolve-stunned-keeper") {
-                    std::string t0,t1;
-                    if(!(input>>t0>>t1)||(input>>extra))throw std::invalid_argument("Expected resolve-stunned-keeper T0 T1");
-                    state=captain::resolve_session_stunned_keeper(state,{static_cast<std::uint8_t>(number(t0)),static_cast<std::uint8_t>(number(t1))});show(state);
-                } else if (command == "begin-ball-flight") {
-                    std::string file,lx,ly;
-                    if(!(input>>std::quoted(file)>>lx>>ly)||(input>>extra))throw std::invalid_argument("Expected begin-ball-flight FILE LOWX LOWY");
-                    begin_ball_flight(state,content,file,number(lx),number(ly));show(state);
-                } else if (command == "continue-unopposed-attack") {
-                    if (!(input >> value) || (input >> extra)) throw std::invalid_argument("Expected continue-unopposed-attack ACTION");
-                    state=captain::continue_prepared_session_attack(state,*content.contact,number(value)).state;
-                    show(state);
-                } else if (command == "poll-control" || command == "advance-world" || command == "restart-options-input") {
-                    std::string pressed;
-                    if (!(input >> value >> pressed) || (input >> extra))
-                        throw std::invalid_argument("Expected " + command + " HELD PRESSED");
-                    if (command == "restart-options-input") state=captain::poll_prepared_restart_options(state,number(value),number(pressed)).state;
-                    else if (command == "poll-control") poll_control(state, content, number(value), number(pressed));
-                    else advance_world(state, content, number(value), number(pressed));
-                    show(state);
-                } else if (command == "open-action-menu" || command == "prepare-basic-shot") {
-                    if (input >> extra) throw std::invalid_argument("Command takes no arguments");
-                    if (command == "open-action-menu") open_action_menu(state, content);
-                    else prepare_basic_shot(state, content);
-                    show(state);
-                } else if (command == "step-shot-defense") {
-                    std::array<unsigned,4> values{};
-                    for (auto& entry : values) {
-                        if (!(input >> value)) throw std::invalid_argument("Expected four defense bytes");
-                        entry = number(value);
-                    }
-                    if (input >> extra) throw std::invalid_argument("Expected exactly four defense bytes");
-                    staged_defense(state,content,values);show(state);
-                } else if (command == "dispatch-shot") {
-                    if (!(input >> value) || (input >> extra)) throw std::invalid_argument("Expected dispatch-shot ELAPSED");
-                    dispatch_shot(state,number(value));show(state);
-                } else if (command == "menu-input") {
-                    if (!(input >> value) || (input >> extra)) throw std::invalid_argument("Expected menu-input PRESSED");
-                    menu_input(state, content, number(value));
-                    show(state);
-                } else if (command == "advance" || command == "save" || command == "advance-world-file" || command == "shot-defenders-file" || command == "recover-selected-file" || command == "prepare-clearance-file" || command == "clearance-race-file") {
-                    if (!(input >> value) || (input >> extra)) throw std::invalid_argument("Expected command and one value");
-                    if (command == "save") save(value, state);
-                    else if (command == "clearance-race-file") { clearance_race_file(state,content,value); show(state); }
-                    else if (command == "prepare-clearance-file") { prepare_clearance_file(state,value); show(state); }
-                    else if (command == "recover-selected-file") { recover_selected_file(state,content,value); show(state); }
-                    else if (command == "shot-defenders-file") { shot_defenders_file(state, content, value); show(state); }
-                    else if (command == "advance-world-file") { advance_world_file(state, content, value); show(state); }
-                    else { advance(state, content, number(value)); show(state); }
-                } else if (command == "contact" || command == "rewarded-contact") {
-                    std::string id, defense, kind;
-                    if (!(input >> value >> id >> defense >> kind) || (input >> extra))
-                        throw std::invalid_argument("Expected contact CODE DEFENDER ACTION SUBTYPE");
-                    contact(state, content, number(value), number(id), number(defense), number(kind), command == "rewarded-contact");
-                    show(state);
-                } else throw std::invalid_argument("Unknown session command");
-            } catch (const std::exception& error) { std::cout << "Error: " << error.what() << '\n'; }
-        }
-        return std::cin.bad() ? 1 : 0;
+        return run_interactive_session(state, content);
     } catch (const std::exception& error) {
         std::cerr << "Phase session stopped: " << error.what() << '\n';
         return 1;
