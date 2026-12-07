@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -17,7 +18,16 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from tools import classic_mod_validator as validator  # noqa: E402
-from tools.package_windows_release import ROOT_LAUNCHERS, package_windows_portable  # noqa: E402
+from tools.package_windows_release import (  # noqa: E402
+    GENERATED_LAUNCHERS,
+    PORTABLE_README,
+    RELAY_LAUNCHER,
+    ROOT_LAUNCHERS,
+    SDL2_FALLBACK_REL,
+    SDL_LAUNCHERS,
+    locate_runtime_dll,
+    package_windows_portable,
+)
 
 
 def _write_fake_pe(path: Path) -> None:
@@ -119,6 +129,7 @@ class PackageWindowsReleaseTests(unittest.TestCase):
                 "captain-classic-sdl.exe",
                 "SDL2.dll",
                 *ROOT_LAUNCHERS,
+                *(name for name, _ in SDL_LAUNCHERS),
                 "examples/classic_mod_kit/manifest.json",
                 "examples/classic_mod_kit/scripts.json",
                 "examples/classic_mod_kit/shader_preset.json",
@@ -261,6 +272,144 @@ class PackageWindowsReleaseTests(unittest.TestCase):
             )
             ww, wh, _ = _verify_bmp(win_bmp)
             self.assertEqual((ww, wh), (1200, 760))
+
+
+class PortableLauncherTests(unittest.TestCase):
+    """Generated one-click launchers, optional relay EXE and SDL2.dll auto-location."""
+
+    def _stage(self, root: Path, *, relay: bool, sdl_dll: bool, source_root: Path = REPO) -> tuple[dict, Path]:
+        build_dir = root / "build"
+        build_dir.mkdir()
+        _write_fake_pe(build_dir / "captain-match-window.exe")
+        _write_fake_pe(build_dir / "captain-classic-sdl.exe")
+        if relay:
+            _write_fake_pe(build_dir / "captain-online-relay.exe")
+        if sdl_dll:
+            _write_fake_pe(build_dir / "SDL2.dll")
+        out_dir = root / "portable-out"
+        return package_windows_portable(source_root, build_dir, out_dir), out_dir
+
+    def test_generated_sdl_launchers_use_lang_and_are_hashed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report, out_dir = self._stage(Path(tmp), relay=False, sdl_dll=True)
+            self.assertTrue(report["valid"], report["errors"])
+            for name, lang in SDL_LAUNCHERS:
+                text = (out_dir / name).read_bytes().decode("ascii")
+                self.assertIn("\r\n", text)
+                self.assertNotIn("\n", text.replace("\r\n", ""))
+                self.assertIn(f"--first-match", text)
+                self.assertIn(f"--lang {lang} ", text)
+                self.assertNotIn("--language", text)
+                self.assertIn('set "game=%~dp0captain-classic-sdl.exe"', text)
+                self.assertNotIn("captain-match-window.exe\"", text)
+            self.assertFalse((out_dir / RELAY_LAUNCHER).exists())
+            self.assertFalse((out_dir / "captain-online-relay.exe").exists())
+            _verify_sha256sums(out_dir)
+            sums = (out_dir / "SHA256SUMS").read_text(encoding="utf-8")
+            for name, _ in SDL_LAUNCHERS:
+                self.assertIn(f"  {name}\n", sums.replace("\r\n", "\n"))
+
+    def test_relay_exe_and_launcher_only_when_relay_in_build_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report, out_dir = self._stage(Path(tmp), relay=True, sdl_dll=True)
+            self.assertTrue(report["valid"], report["errors"])
+            self.assertTrue((out_dir / "captain-online-relay.exe").is_file())
+            text = (out_dir / RELAY_LAUNCHER).read_bytes().decode("ascii")
+            self.assertIn("captain-online-relay.exe", text)
+            self.assertIn("--port", text)
+            _verify_sha256sums(out_dir)
+            sums = (out_dir / "SHA256SUMS").read_text(encoding="utf-8")
+            self.assertIn("captain-online-relay.exe", sums)
+            self.assertIn(RELAY_LAUNCHER, sums)
+
+    def test_generated_launchers_stay_out_of_the_repo_root(self):
+        before = {p.name for p in REPO.glob("*.cmd")}
+        with tempfile.TemporaryDirectory() as tmp:
+            report, _ = self._stage(Path(tmp), relay=True, sdl_dll=True)
+            self.assertTrue(report["valid"], report["errors"])
+        self.assertEqual(before, {p.name for p in REPO.glob("*.cmd")})
+        for name in GENERATED_LAUNCHERS:
+            self.assertFalse((REPO / name).exists(), name)
+
+    def test_dry_run_creates_nothing_and_reports_generated_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build_dir = root / "build"
+            build_dir.mkdir()
+            _write_fake_pe(build_dir / "captain-match-window.exe")
+            _write_fake_pe(build_dir / "captain-classic-sdl.exe")
+            _write_fake_pe(build_dir / "SDL2.dll")
+            out_dir = root / "dry"
+            report = package_windows_portable(REPO, build_dir, out_dir, dry_run=True)
+            self.assertTrue(report["valid"], report["errors"])
+            self.assertFalse(out_dir.exists())
+            paths = {f["path"] for f in report["files"]}
+            for name, _ in SDL_LAUNCHERS:
+                self.assertIn(name, paths)
+
+    def test_sdl2_dll_falls_back_to_source_sdk_when_missing_in_build_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_source = root / "source"
+            shutil.copytree(REPO / "examples", fake_source / "examples")
+            (fake_source / "docs").mkdir()
+            sdk_bin = fake_source / Path(SDL2_FALLBACK_REL)
+            sdk_bin.mkdir(parents=True)
+            _write_fake_pe(sdk_bin / "SDL2.dll")
+            report, out_dir = self._stage(root, relay=False, sdl_dll=False, source_root=fake_source)
+            self.assertTrue(report["valid"], report["errors"])
+            self.assertEqual((out_dir / "SDL2.dll").read_bytes(), (sdk_bin / "SDL2.dll").read_bytes())
+            _verify_sha256sums(out_dir)
+
+    def test_build_dir_sdl2_dll_wins_over_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_source = root / "source"
+            shutil.copytree(REPO / "examples", fake_source / "examples")
+            sdk_bin = fake_source / Path(SDL2_FALLBACK_REL)
+            sdk_bin.mkdir(parents=True)
+            _write_fake_pe(sdk_bin / "SDL2.dll")
+            build_dir = root / "build"
+            build_dir.mkdir()
+            _write_fake_pe(build_dir / "captain-match-window.exe")
+            _write_fake_pe(build_dir / "captain-classic-sdl.exe")
+            _write_fake_pe(build_dir / "SDL2.dll")
+            with open(build_dir / "SDL2.dll", "ab") as handle:
+                handle.write(b"build-copy")
+            self.assertEqual(locate_runtime_dll(fake_source, build_dir, "SDL2.dll"), build_dir / "SDL2.dll")
+
+    def test_no_sdl2_dll_anywhere_is_not_fatal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_source = root / "source"
+            shutil.copytree(REPO / "examples", fake_source / "examples")
+            report, out_dir = self._stage(root, relay=False, sdl_dll=False, source_root=fake_source)
+            self.assertTrue(report["valid"], report["errors"])
+            self.assertFalse((out_dir / "SDL2.dll").exists())
+
+    def test_symlinked_sdl2_dll_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            real = root / "real.dll"
+            _write_fake_pe(real)
+            build_dir = root / "build"
+            build_dir.mkdir()
+            link = build_dir / "SDL2.dll"
+            try:
+                os.symlink(real, link)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlink creation not permitted")
+            fake_source = root / "source"
+            fake_source.mkdir()
+            self.assertIsNone(locate_runtime_dll(fake_source, build_dir, "SDL2.dll"))
+
+    def test_readme_documents_lang_vs_language_audio_and_relay(self):
+        for needle in ("--lang", "--language", "chiptune", "captain-online-relay", "--first-match", "SHA256SUMS"):
+            self.assertIn(needle, PORTABLE_README)
+        for name in GENERATED_LAUNCHERS:
+            self.assertIn(name, PORTABLE_README)
+        self.assertTrue(PORTABLE_README.isascii())
+        self.assertTrue(all(lang in PORTABLE_README for lang in ("--lang ar", "--lang en", "--lang ja")))
 
 
 if __name__ == "__main__":

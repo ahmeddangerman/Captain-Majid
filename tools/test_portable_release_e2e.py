@@ -28,6 +28,20 @@ BUILD_DIR = Path(
 ).resolve()
 
 
+def _audit_staged_tree(staged_dir: Path) -> int:
+    """Run the shared staged-tree audit, additionally allowing the optional online relay EXE.
+
+    verify_all_offline.ALLOWED_STAGED_NATIVE predates captain-online-relay.exe; the relay is the only
+    extra native binary the packager may stage, so it is allowed here (and only here) by name.
+    """
+    original = offline.ALLOWED_STAGED_NATIVE
+    offline.ALLOWED_STAGED_NATIVE = set(original) | set(packager.OPTIONAL_BINARIES)
+    try:
+        return offline.audit_staged_tree(staged_dir)
+    finally:
+        offline.ALLOWED_STAGED_NATIVE = original
+
+
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -126,10 +140,27 @@ class PortableReleaseE2ETests(unittest.TestCase):
         staged_win = self.packaged_dir / "captain-match-window.exe"
         self.assertTrue(staged_sdl.is_file(), f"Missing {staged_sdl}")
         self.assertTrue(staged_win.is_file(), f"Missing {staged_win}")
-        if (BUILD_DIR / "SDL2.dll").is_file():
-            self.assertTrue((self.packaged_dir / "SDL2.dll").is_file(), "Missing SDL2.dll in portable dir")
         self.assertTrue((self.packaged_dir / "README_PORTABLE.txt").is_file())
         self.assertTrue((self.packaged_dir / "SHA256SUMS").is_file())
+
+        # One-click launchers: SDL hosts use --lang, generated inside the bundle (never in the repo root).
+        for lname, lang in packager.SDL_LAUNCHERS:
+            ltext = (self.packaged_dir / lname).read_text(encoding="ascii")
+            self.assertIn(f"--lang {lang} ", ltext)
+            self.assertIn("--first-match", ltext)
+            self.assertIn("captain-classic-sdl.exe", ltext)
+            self.assertNotIn("captain-match-window.exe", ltext)
+            self.assertNotIn("--language ", ltext)
+        relay_present = (BUILD_DIR / "captain-online-relay.exe").is_file()
+        self.assertEqual((self.packaged_dir / "captain-online-relay.exe").is_file(), relay_present)
+        self.assertEqual((self.packaged_dir / packager.RELAY_LAUNCHER).is_file(), relay_present)
+        sums_text = (self.packaged_dir / "SHA256SUMS").read_text(encoding="utf-8")
+        for lname in packager.GENERATED_LAUNCHERS:
+            if (self.packaged_dir / lname).is_file():
+                self.assertIn(lname, sums_text)
+        # SDL2.dll resolves from the build dir or the repo SDK fallback, so SDL launchers need no PATH edits.
+        if packager.locate_runtime_dll(REPO_ROOT, BUILD_DIR, "SDL2.dll") is not None:
+            self.assertTrue((self.packaged_dir / "SDL2.dll").is_file())
 
         staged_kit = self.packaged_dir / "examples" / "classic_mod_kit"
         self.assertTrue((staged_kit / "manifest.json").is_file())
@@ -141,7 +172,7 @@ class PortableReleaseE2ETests(unittest.TestCase):
         self.assertEqual(val_report.get("errors"), [])
 
         # Confirm zero forbidden private/debug files in staged portable layout
-        offline.audit_staged_tree(self.packaged_dir)
+        _audit_staged_tree(self.packaged_dir)
 
         # Execute BOTH packaged EXEs directly from cwd=packaged_dir with BUILD_DIR stripped from PATH (no DLL leakage)
         def _isolated_env(extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -263,7 +294,7 @@ class PortableReleaseE2ETests(unittest.TestCase):
             for p in self.packaged_dir.rglob("*")
         )
         self.assertEqual(post_staged_tree, pre_staged_tree)
-        offline.audit_staged_tree(self.packaged_dir)
+        _audit_staged_tree(self.packaged_dir)
 
 
 def main(argv: list[str] | None = None) -> int:
