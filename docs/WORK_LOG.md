@@ -1,5 +1,18 @@
 # Development log
 
+## 2026-12-07 - Shift-3 Mid-Shift Checkpoint: HD-2D Toybox Phases 0–1.5, SP Host Wiring, 53 6502 Suites & 87-Gate QA (`16ab4107`)
+
+- **Lightweight HD-2D Look-Dev Toybox Phases 0–1.5 (`a54d53a3`..`16ab4107`)**:
+  - Shipped standalone C++17 + OpenGL 3.3 Core GLSL 330 look-dev viewer (`captain-hd2d-toybox.exe`, `hd2d_cube_lut.*`, `hd2d_gl_postprocess.*`, `hd2d_toybox_session.*`) paired with the pure-PySide6 Control Deck (`tools/hd2d_lookdev_toybox.py`, zero hard `PIL` dependency) and documented workflow (`docs/HD2D_TOYBOX_GUIDE.md` + `Open HD-2D Look-Dev Toybox.cmd`).
+  - Added interactive split-wipe curtain, Fit/1x/2x zoom, DoF/shadow/lighting controls, `depth_map` focus heatmap + `--pick-focus-uv` UV picker, `side_by_side` Classic vs HD-2D view, custom `.frag` hot-reload with atomic rollback, RGB Parade & Luma Histogram scopes, 32-step undo/redo history, 2x2 contact sheet, ASC-CDL `.cdl` & `.cube` LUT + 1–60 frame sequence exporters, 640x360/720p/1080p render presets, and bidirectional Studio <-> Toybox look preset bridge (`window.tabs.count() == 7` preserved).
+- **Single-Player Host Wiring, Classic Area-Goal Fixes & E2E Soak Gates (`dd9a7045`..`d9a80021`, `cc4fceee`, `226113b5`, `8d34b299`)**:
+  - Wired `ClassicHostSpRuntime` live config, audio-director, and sprite-animation timeline hooks into `classic_window_sdl.cpp` & `match_window_win32.cpp` while keeping `SW_ORIGINAL_PARITY=6/6` byte-identical, resolved authentic 6502 area-goal handoff and `area_shot_observation` routing bugs (`e3160d52`..`d9a80021`), and added Offline E2E Gates 79 (`test_pc_single_player_e2e_soak.py`, `5/5`), 83 (`test_pc_full_match_campaign_soak.py`, kickoff -> HT -> 2H -> ET -> PK `11->21` + `F5`/password), and 87 (`test_pc_audio_chiptune_and_fx_soak.py`, `4/4`).
+- **Hooked 6502 Parity Suites 42–53 & Gates 73–86 (`b5810b01`..`08c324e0`)**:
+  - Expanded hooked 6502 differential verification to **53** suites covering campaign fixtures/rosters, PK order cursors, field prep/travel profiles, opening cost/catalog & wait RNG, direct-keeper prep & shot lab, field encounter/pass defense, general pass/one-two/runtime, area-shot pipeline/keeper reentry, lifecycle/defense slot/projection, generic & goal-area AI, area menu/def-poll/special chooser, and keeper outcome/clearance races.
+- **Verification Receipts (`16ab4107`)**:
+  - MSVC Release CTest (`build\task013-msvc-final`): **`244/244 PASS` (`57.21s`)**; sequential MSVC Debug CTest (`build\task013-debug-final`): **`244/244 PASS` (`369.81s`)**; Debug COFF `NumberOfSections` `< 65279` (`63641` / `61092` / `64057`, zero `/bigobj`); Rel/Dbg `foundation-benchmark-tests.exe` `allocs=0` + `[GPU_GL33_PASS]`; Rel/Dbg `hd2d-gl-postprocess-tests.exe` `[HD2D_GL33_PASS]` (`905` assertions, `0` failures).
+  - Full **87-gate** `tools/verify_all_offline.py --build-dir build\task013-msvc-final --skip-ctest`: **`Overall: PASS` (`1424.31s`)** (Gate 9 `766` tuples / `1875` strings `Hard errors: 0`; Gate 10 `cpp_files=704, core_synced=204, hygiene_entries=1668, violations=0`; Gate 22 Studio `54/54 OK` in `405.486s`; Gate 24 live `supervisory_e2e_live` PASS; Gate 72 Toybox + GL33 `digest=0x82ad5a390eb8fb97`; Gates 73–87 PASS); `git fsck --no-dangling` clean; portable bundle staged outside Git at `..\Captain-Majid-analysis\portable-release-20261208-shift3-87gates` (`valid=True files=53 errors=0`).
+
 ## 2026-12-07 - Shift-3 Checkpoint 2: First-Run Config, Audio Router, Anim Timeline, Suites 39–41 & 71-Gate QA (`fc053b51`)
 
 - **PC Single-Player Foundations Integrated (`7c68061d`..`fc053b51`)**:

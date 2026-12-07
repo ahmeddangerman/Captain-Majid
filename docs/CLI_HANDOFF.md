@@ -1,5 +1,14 @@
 # Codex CLI handoff
 
+## 2026-12-07 - Shift-3 Mid-Shift Checkpoint: Toybox Phases 0–1.5, SP Wiring, 53 Suites & 87-Gate Parity (`16ab4107`)
+
+- **Current Verified Tip (`work`)**: `16ab4107` (+ Mid-Shift Checkpoint doc update) on branch `work`. Clean `git fsck --no-dangling`; user's local unstaged edits in `docs/ROADMAP.md` and `examples/classic_mod_kit/arabic_dub_template.csv` stay untouched outside commits; ROMs/packs/portable bundles stay outside Git in `..\Captain-Majid-analysis\`.
+- **Integrated Commits (`a54d53a3`..`16ab4107`)**: HD-2D Look-Dev Toybox Phases 0–1.5 (`captain-hd2d-toybox`, `hd2d_cube_lut.*`, `hd2d_gl_postprocess.*` OpenGL 3.3 Core GLSL 330, `.frag` hot-reload, `.cdl`/`.cube`/sequence/1080p exporters, `depth_map` `--pick-focus-uv` picker, `side_by_side` Classic vs HD-2D view, Studio <-> Toybox look bridge, `tools/hd2d_lookdev_toybox.py` without `PIL`); `ClassicHostSpRuntime` live host wiring (`dd9a7045`, `40e28d8d`); authentic Classic area-goal handoff & boundary routing fixes (`e3160d52`..`d9a80021`); Offline SP/Full-Match/Audio-FX E2E Soak Gates 79, 83, 87; and 6502 differential Suites 42–53 (`b5810b01`..`08c324e0`, Gates 73–78, 80–82, 84–86).
+- **Verification Summary on `16ab4107`**:
+  - `.\.venv\Scripts\python.exe tools\verify_all_offline.py --build-dir build\task013-msvc-final --skip-ctest`: **`Overall: PASS` (`1424.31s`)** across all **87** gates (Gate 9 `766` tuples / `1875` strings `Hard errors: 0`; Gate 10 `cpp_files=704, core_synced=204, hygiene_entries=1668, violations=0`; Gate 22 `54/54 OK` in `405.486s`; Gate 24 live `supervisory_e2e_live` PASS; Gate 72 `digest=0x82ad5a390eb8fb97`; Gates 73–87 PASS -> **53** hooked 6502 suites total).
+  - Release CTest **`244/244 PASS` (`57.21s`)**; sequential Debug CTest **`244/244 PASS` (`369.81s`, zero `/bigobj`, Debug COFF `63641` / `61092` / `64057 < 65279`)**; Rel/Dbg `foundation-benchmark-tests.exe` `allocs=0` + `[GPU_GL33_PASS]`; Rel/Dbg `hd2d-gl-postprocess-tests.exe` `[HD2D_GL33_PASS]` (`905` assertions, `0` failures); portable release `..\Captain-Majid-analysis\portable-release-20261208-shift3-87gates` (`valid=True files=53 errors=0`, includes `captain-hd2d-toybox.exe`, `Open HD-2D Look-Dev Toybox.cmd`, `docs/HD2D_TOYBOX_GUIDE.md`).
+- **Active Next Step (Wave 4 Before 06:30 AM Gate)**: Add hooked 6502 differential Suites 54–56 and a procedural 3D `.cube` LUT generator/preset studio inside the HD-2D Toybox, then run the 06:30 AM / 08:00 AM final Release + Debug + portable release gate.
+
 ## 2026-12-07 - Shift-3 Checkpoint 2: First-Run Config, Audio Router, Anim Timeline & 71-Gate Parity (`fc053b51`)
 
 - **Current Verified Tip (`work`)**: `fc053b51` (+ Checkpoint 2 doc update) on branch `work`. Clean `git fsck --no-dangling`; user's local unstaged edits in `docs/ROADMAP.md` and `examples/classic_mod_kit/arabic_dub_template.csv` stay untouched outside commits; ROMs/packs/portable bundles stay outside Git in `..\Captain-Majid-analysis\`.
