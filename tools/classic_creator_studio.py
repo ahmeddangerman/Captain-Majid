@@ -16230,6 +16230,19 @@ class LiveEngineSupervisorClient:
         focal_band: float | None = None,
         bloom_threshold: float | None = None,
         bloom_knee: float | None = None,
+        color_grade: dict[str, Any] | None = None,
+        vignette_strength: float | None = None,
+        shadow_tint_r: float | None = None,
+        shadow_tint_g: float | None = None,
+        shadow_tint_b: float | None = None,
+        shadow_tint_rgb: list[float] | tuple[float, float, float] | None = None,
+        saturation: float | None = None,
+        contrast: float | None = None,
+        atmosphere: dict[str, Any] | None = None,
+        sky_horizon_mix: float | None = None,
+        sun_shaft_intensity: float | None = None,
+        sun_azimuth_deg: float | None = None,
+        weather_sheen: float | None = None,
         sprite_rim: dict[str, Any] | None = None,
         look_bundle_name: str | None = None,
         morph_frames: int | None = None,
@@ -16253,11 +16266,27 @@ class LiveEngineSupervisorClient:
             ("focal_band", focal_band),
             ("bloom_threshold", bloom_threshold),
             ("bloom_knee", bloom_knee),
+            ("vignette_strength", vignette_strength),
+            ("shadow_tint_r", shadow_tint_r),
+            ("shadow_tint_g", shadow_tint_g),
+            ("shadow_tint_b", shadow_tint_b),
+            ("saturation", saturation),
+            ("contrast", contrast),
+            ("sky_horizon_mix", sky_horizon_mix),
+            ("sun_shaft_intensity", sun_shaft_intensity),
+            ("sun_azimuth_deg", sun_azimuth_deg),
+            ("weather_sheen", weather_sheen),
         ):
             if v is not None:
                 params[k] = float(v)
+        if shadow_tint_rgb is not None:
+            params["shadow_tint_rgb"] = [float(c) for c in shadow_tint_rgb]
         if dof_bloom is not None:
             params["dof_bloom"] = dict(dof_bloom)
+        if color_grade is not None:
+            params["color_grade"] = dict(color_grade)
+        if atmosphere is not None:
+            params["atmosphere"] = dict(atmosphere)
         if sprite_rim is not None:
             params["sprite_rim"] = dict(sprite_rim)
         if look_bundle_name is not None and str(look_bundle_name).strip():
@@ -25407,6 +25436,26 @@ def _qt_types():
             self.hd2d_bloom_threshold_spin.setToolTip("Soft-threshold HDR bloom luminance cutoff (0.35..1.00; default 0.78)")
             self.hd2d_bloom_knee_spin = self._make_float_spin(0.00, 0.50, 0.15, 0.02)
             self.hd2d_bloom_knee_spin.setToolTip("Soft-threshold HDR bloom knee softness (0.00..0.50; default 0.15)")
+            self.hd2d_cg_vignette_spin = self._make_float_spin(0.00, 0.75, 0.00, 0.05)
+            self.hd2d_cg_vignette_spin.setToolTip("HD-2D edge vignette strength (0.00..0.75; default 0.00)")
+            self.hd2d_cg_shadow_tint_r_spin = self._make_float_spin(0.00, 1.00, 1.00, 0.05)
+            self.hd2d_cg_shadow_tint_r_spin.setToolTip("HD-2D shadow-luma red tint multiplier (0..1; default 1.00)")
+            self.hd2d_cg_shadow_tint_g_spin = self._make_float_spin(0.00, 1.00, 1.00, 0.05)
+            self.hd2d_cg_shadow_tint_g_spin.setToolTip("HD-2D shadow-luma green tint multiplier (0..1; default 1.00)")
+            self.hd2d_cg_shadow_tint_b_spin = self._make_float_spin(0.00, 1.00, 1.00, 0.05)
+            self.hd2d_cg_shadow_tint_b_spin.setToolTip("HD-2D shadow-luma blue tint multiplier (0..1; default 1.00)")
+            self.hd2d_cg_saturation_spin = self._make_float_spin(0.00, 2.00, 1.00, 0.05)
+            self.hd2d_cg_saturation_spin.setToolTip("HD-2D filmic color saturation (0.00..2.00; default 1.00)")
+            self.hd2d_cg_contrast_spin = self._make_float_spin(0.50, 1.50, 1.00, 0.05)
+            self.hd2d_cg_contrast_spin.setToolTip("HD-2D filmic color contrast (0.50..1.50; default 1.00)")
+            self.hd2d_atmos_sky_mix_spin = self._make_float_spin(0.00, 1.00, 0.00, 0.05)
+            self.hd2d_atmos_sky_mix_spin.setToolTip("HD-2D horizon sky atmospheric blend (0.00..1.00; default 0.00)")
+            self.hd2d_atmos_sun_shaft_spin = self._make_float_spin(0.00, 1.00, 0.00, 0.05)
+            self.hd2d_atmos_sun_shaft_spin.setToolTip("HD-2D stadium floodlight shaft intensity (0.00..1.00; default 0.00)")
+            self.hd2d_atmos_sun_azimuth_spin = self._make_float_spin(0.00, 360.0, 45.0, 15.0)
+            self.hd2d_atmos_sun_azimuth_spin.setToolTip("HD-2D stadium floodlight shaft azimuth degrees (0..360; default 45)")
+            self.hd2d_atmos_weather_sheen_spin = self._make_float_spin(0.00, 1.00, 0.00, 0.05)
+            self.hd2d_atmos_weather_sheen_spin.setToolTip("HD-2D wet-pitch weather sheen (0.00..1.00; default 0.00)")
             self.hd2d_morph_frames_spin = QSpinBox()
             self.hd2d_morph_frames_spin.setRange(0, 300)
             self.hd2d_morph_frames_spin.setValue(0)
@@ -25464,15 +25513,29 @@ def _qt_types():
             cam_grid.addWidget(QLabel("HDR Bloom Thr/Knee"), 10, 0)
             cam_grid.addWidget(self.hd2d_bloom_threshold_spin, 10, 1)
             cam_grid.addWidget(self.hd2d_bloom_knee_spin, 10, 2)
-            cam_grid.addWidget(QLabel("HD2D Preset / Bundle"), 11, 0)
-            cam_grid.addWidget(self.hd2d_preset_combo, 11, 1, 1, 2)
-            cam_grid.addWidget(self.hd2d_look_bundle_name_edit, 11, 3)
+            cam_grid.addWidget(QLabel("Grade Vig/Sat/Con"), 11, 0)
+            cam_grid.addWidget(self.hd2d_cg_vignette_spin, 11, 1)
+            cam_grid.addWidget(self.hd2d_cg_saturation_spin, 11, 2)
+            cam_grid.addWidget(self.hd2d_cg_contrast_spin, 11, 3)
+            cam_grid.addWidget(QLabel("Shadow Tint RGB"), 12, 0)
+            cam_grid.addWidget(self.hd2d_cg_shadow_tint_r_spin, 12, 1)
+            cam_grid.addWidget(self.hd2d_cg_shadow_tint_g_spin, 12, 2)
+            cam_grid.addWidget(self.hd2d_cg_shadow_tint_b_spin, 12, 3)
+            cam_grid.addWidget(QLabel("Atmos Sky/Shaft"), 13, 0)
+            cam_grid.addWidget(self.hd2d_atmos_sky_mix_spin, 13, 1)
+            cam_grid.addWidget(self.hd2d_atmos_sun_shaft_spin, 13, 2)
+            cam_grid.addWidget(QLabel("Azimuth / Sheen"), 14, 0)
+            cam_grid.addWidget(self.hd2d_atmos_sun_azimuth_spin, 14, 1)
+            cam_grid.addWidget(self.hd2d_atmos_weather_sheen_spin, 14, 2)
+            cam_grid.addWidget(QLabel("HD2D Preset / Bundle"), 15, 0)
+            cam_grid.addWidget(self.hd2d_preset_combo, 15, 1, 1, 2)
+            cam_grid.addWidget(self.hd2d_look_bundle_name_edit, 15, 3)
             cam_look_row = QHBoxLayout()
             cam_look_row.addWidget(self.copy_hd2d_look_button)
             cam_look_row.addWidget(self.save_hd2d_look_button)
             cam_look_row.addWidget(self.import_hd2d_look_button)
-            cam_grid.addWidget(QLabel("Look Preset JSON"), 12, 0)
-            cam_grid.addLayout(cam_look_row, 12, 1, 1, 3)
+            cam_grid.addWidget(QLabel("Look Preset JSON"), 16, 0)
+            cam_grid.addLayout(cam_look_row, 16, 1, 1, 3)
             ctrl_layout.addWidget(cam_box)
 
             zones_box = QGroupBox("Pitch Trigger Zones (NES 0..255)")
@@ -25909,6 +25972,8 @@ def _qt_types():
             self._set_hd2d_preset_combo("classic_flat", sync_spins=True)
             self._set_sprite_rim_inputs(None)
             self._set_dof_bloom_inputs(None)
+            self._set_color_grade_inputs(None)
+            self._set_atmosphere_inputs(None)
             self.hd2d_look_bundle_name_edit.clear()
             self.hd2d_morph_frames_spin.setValue(0)
             self.zone_attach_hd2d_check.setChecked(False)
@@ -26081,6 +26146,8 @@ def _qt_types():
                 snap.get("sprite_rim") if isinstance(snap.get("sprite_rim"), dict) else None,
                 snap.get("look_bundle_name") if isinstance(snap.get("look_bundle_name"), str) else None,
                 snap.get("dof_bloom") if isinstance(snap.get("dof_bloom"), dict) else None,
+                snap.get("color_grade") if isinstance(snap.get("color_grade"), dict) else None,
+                snap.get("atmosphere") if isinstance(snap.get("atmosphere"), dict) else None,
             )
             prof_summary = self.sparkline_widget.push_telemetry(snap)
             if prof_summary["has_profiler"]:
@@ -26404,6 +26471,74 @@ def _qt_types():
                 and abs(self.hd2d_bloom_knee_spin.value() - 0.15) <= 1e-3
             )
 
+        def _set_color_grade_inputs(self, cg: dict[str, Any] | None) -> None:
+            src = cg if isinstance(cg, dict) else {}
+            vals = (
+                (self.hd2d_cg_vignette_spin, float(src.get("vignette_strength", 0.00) if "vignette_strength" in src else 0.00)),
+                (self.hd2d_cg_shadow_tint_r_spin, float(src.get("shadow_tint_r", 1.00) if "shadow_tint_r" in src else 1.00)),
+                (self.hd2d_cg_shadow_tint_g_spin, float(src.get("shadow_tint_g", 1.00) if "shadow_tint_g" in src else 1.00)),
+                (self.hd2d_cg_shadow_tint_b_spin, float(src.get("shadow_tint_b", 1.00) if "shadow_tint_b" in src else 1.00)),
+                (self.hd2d_cg_saturation_spin, float(src.get("saturation", 1.00) if "saturation" in src else 1.00)),
+                (self.hd2d_cg_contrast_spin, float(src.get("contrast", 1.00) if "contrast" in src else 1.00)),
+            )
+            for spin, val in vals:
+                spin.blockSignals(True)
+                try:
+                    spin.setValue(val)
+                finally:
+                    spin.blockSignals(False)
+
+        def _color_grade_from_spins(self) -> dict[str, float]:
+            return {
+                "vignette_strength": round(float(self.hd2d_cg_vignette_spin.value()), 4),
+                "shadow_tint_r": round(float(self.hd2d_cg_shadow_tint_r_spin.value()), 4),
+                "shadow_tint_g": round(float(self.hd2d_cg_shadow_tint_g_spin.value()), 4),
+                "shadow_tint_b": round(float(self.hd2d_cg_shadow_tint_b_spin.value()), 4),
+                "saturation": round(float(self.hd2d_cg_saturation_spin.value()), 4),
+                "contrast": round(float(self.hd2d_cg_contrast_spin.value()), 4),
+            }
+
+        def _color_grade_spins_are_default(self) -> bool:
+            return (
+                abs(self.hd2d_cg_vignette_spin.value() - 0.00) <= 1e-3
+                and abs(self.hd2d_cg_shadow_tint_r_spin.value() - 1.00) <= 1e-3
+                and abs(self.hd2d_cg_shadow_tint_g_spin.value() - 1.00) <= 1e-3
+                and abs(self.hd2d_cg_shadow_tint_b_spin.value() - 1.00) <= 1e-3
+                and abs(self.hd2d_cg_saturation_spin.value() - 1.00) <= 1e-3
+                and abs(self.hd2d_cg_contrast_spin.value() - 1.00) <= 1e-3
+            )
+
+        def _set_atmosphere_inputs(self, at: dict[str, Any] | None) -> None:
+            src = at if isinstance(at, dict) else {}
+            vals = (
+                (self.hd2d_atmos_sky_mix_spin, float(src.get("sky_horizon_mix", 0.00) if "sky_horizon_mix" in src else 0.00)),
+                (self.hd2d_atmos_sun_shaft_spin, float(src.get("sun_shaft_intensity", 0.00) if "sun_shaft_intensity" in src else 0.00)),
+                (self.hd2d_atmos_sun_azimuth_spin, float(src.get("sun_azimuth_deg", 45.0) if "sun_azimuth_deg" in src else 45.0)),
+                (self.hd2d_atmos_weather_sheen_spin, float(src.get("weather_sheen", 0.00) if "weather_sheen" in src else 0.00)),
+            )
+            for spin, val in vals:
+                spin.blockSignals(True)
+                try:
+                    spin.setValue(val)
+                finally:
+                    spin.blockSignals(False)
+
+        def _atmosphere_from_spins(self) -> dict[str, float]:
+            return {
+                "sky_horizon_mix": round(float(self.hd2d_atmos_sky_mix_spin.value()), 4),
+                "sun_shaft_intensity": round(float(self.hd2d_atmos_sun_shaft_spin.value()), 4),
+                "sun_azimuth_deg": round(float(self.hd2d_atmos_sun_azimuth_spin.value()), 4),
+                "weather_sheen": round(float(self.hd2d_atmos_weather_sheen_spin.value()), 4),
+            }
+
+        def _atmosphere_spins_are_default(self) -> bool:
+            return (
+                abs(self.hd2d_atmos_sky_mix_spin.value() - 0.00) <= 1e-3
+                and abs(self.hd2d_atmos_sun_shaft_spin.value() - 0.00) <= 1e-3
+                and abs(self.hd2d_atmos_sun_azimuth_spin.value() - 45.0) <= 1e-2
+                and abs(self.hd2d_atmos_weather_sheen_spin.value() - 0.00) <= 1e-3
+            )
+
         def _on_zoom_slider_changed(self, value: int) -> None:
             target = round(float(value) / 100.0, 2)
             if abs(self.camera_zoom_spin.value() - target) >= 0.005:
@@ -26693,6 +26828,26 @@ def _qt_types():
                     else None
                 )
             )
+            color_grade_src = (
+                ecs_sum.get("color_grade")
+                if isinstance(ecs_sum, dict) and isinstance(ecs_sum.get("color_grade"), dict)
+                else (
+                    self._last_telemetry_snap.get("color_grade")
+                    if isinstance(self._last_telemetry_snap, dict)
+                    and isinstance(self._last_telemetry_snap.get("color_grade"), dict)
+                    else None
+                )
+            )
+            atmosphere_src = (
+                ecs_sum.get("atmosphere")
+                if isinstance(ecs_sum, dict) and isinstance(ecs_sum.get("atmosphere"), dict)
+                else (
+                    self._last_telemetry_snap.get("atmosphere")
+                    if isinstance(self._last_telemetry_snap, dict)
+                    and isinstance(self._last_telemetry_snap.get("atmosphere"), dict)
+                    else None
+                )
+            )
             if hd2d_src is not None:
                 hd_active = bool(hd2d_src.get("active", False))
                 hd_preset_seg = (
@@ -26724,19 +26879,38 @@ def _qt_types():
                     if isinstance(dof_bloom_src, dict)
                     else ""
                 )
+                hd_cg_seg = (
+                    f" vig={float(color_grade_src.get('vignette_strength', 0.00) or 0.00):.2f}"
+                    f" sat={float(color_grade_src.get('saturation', 1.00) if 'saturation' in color_grade_src else 1.00):.2f}"
+                    f" ccon={float(color_grade_src.get('contrast', 1.00) if 'contrast' in color_grade_src else 1.00):.2f}"
+                    if isinstance(color_grade_src, dict)
+                    else ""
+                )
+                hd_at_seg = (
+                    f" sky={float(atmosphere_src.get('sky_horizon_mix', 0.00) or 0.00):.2f}"
+                    f" shaft={float(atmosphere_src.get('sun_shaft_intensity', 0.00) or 0.00):.2f}"
+                    f" az={float(atmosphere_src.get('sun_azimuth_deg', 45.0) if 'sun_azimuth_deg' in atmosphere_src else 45.0):.0f}"
+                    f" sheen={float(atmosphere_src.get('weather_sheen', 0.00) or 0.00):.2f}"
+                    if isinstance(atmosphere_src, dict)
+                    else ""
+                )
                 parts.append(
                     f"HD2D: active={'true' if hd_active else 'false'}"
                     f" tilt={float(hd2d_src.get('pitch_tilt_deg', 0.0) or 0.0):.1f}"
                     f" dof={float(hd2d_src.get('dof_strength', 0.0) or 0.0):.2f}"
                     f" fog={float(hd2d_src.get('horizon_fog_density', 0.0) or 0.0):.2f}"
                     f" shadow={float(hd2d_src.get('ground_shadow_strength', 0.0) or 0.0):.2f}"
-                    f"{hd_lookdev_seg}{hd_rim_seg}{hd_db_seg}{hd_preset_seg}{hd_bundle_seg}{hd_shadow_seg}"
+                    f"{hd_lookdev_seg}{hd_rim_seg}{hd_db_seg}{hd_cg_seg}{hd_at_seg}{hd_preset_seg}{hd_bundle_seg}{hd_shadow_seg}"
                 )
                 tooltip_parts.append(f"hd2d_camera: {json.dumps(hd2d_src, sort_keys=True)}")
             if isinstance(rim_src, dict):
                 tooltip_parts.append(f"sprite_rim: {json.dumps(rim_src, sort_keys=True)}")
             if isinstance(dof_bloom_src, dict):
                 tooltip_parts.append(f"dof_bloom: {json.dumps(dof_bloom_src, sort_keys=True)}")
+            if isinstance(color_grade_src, dict):
+                tooltip_parts.append(f"color_grade: {json.dumps(color_grade_src, sort_keys=True)}")
+            if isinstance(atmosphere_src, dict):
+                tooltip_parts.append(f"atmosphere: {json.dumps(atmosphere_src, sort_keys=True)}")
             if isinstance(hd2d_preset_src, str) and hd2d_preset_src.strip():
                 tooltip_parts.append(f"hd2d_camera_preset: {hd2d_preset_src.strip()}")
             if isinstance(bundle_name_src, str) and bundle_name_src.strip():
@@ -26792,15 +26966,30 @@ def _qt_types():
                     r_parts.append(f"fy={float(r_fy):.2f},band={float(r_fb):.2f}")
                 if isinstance(r_bt, (int, float)) and not isinstance(r_bt, bool) and isinstance(r_bk, (int, float)) and not isinstance(r_bk, bool):
                     r_parts.append(f"thr={float(r_bt):.2f},knee={float(r_bk):.2f}")
+                r_vig = latest_r.get("hd2d_vignette_strength")
+                r_sat = latest_r.get("hd2d_color_saturation")
+                r_ccon = latest_r.get("hd2d_color_contrast")
+                if isinstance(r_vig, (int, float)) and not isinstance(r_vig, bool) and isinstance(r_sat, (int, float)) and not isinstance(r_sat, bool):
+                    r_parts.append(f"vig={float(r_vig):.2f},sat={float(r_sat):.2f}")
+                if isinstance(r_ccon, (int, float)) and not isinstance(r_ccon, bool):
+                    r_parts.append(f"ccon={float(r_ccon):.2f}")
+                r_sky = latest_r.get("hd2d_sky_horizon_mix")
+                r_shf = latest_r.get("hd2d_sun_shaft_intensity")
+                r_az = latest_r.get("hd2d_sun_azimuth_deg")
+                r_shn = latest_r.get("hd2d_weather_sheen")
+                if isinstance(r_sky, (int, float)) and not isinstance(r_sky, bool) and isinstance(r_shf, (int, float)) and not isinstance(r_shf, bool):
+                    r_parts.append(f"sky={float(r_sky):.2f},shaft={float(r_shf):.2f}")
+                if isinstance(r_az, (int, float)) and not isinstance(r_az, bool) and isinstance(r_shn, (int, float)) and not isinstance(r_shn, bool):
+                    r_parts.append(f"az={float(r_az):.0f},sheen={float(r_shn):.2f}")
                 if r_parts:
                     r_seg += "(" + ",".join(r_parts) + ")"
                 parts.append(r_seg.strip())
                 tooltip_parts.append(
                     f"replay_hd2d_changes: {hd_chg} | latest_replay_hd2d: {json.dumps(latest_r, sort_keys=True)}"
                 )
-            if hd2d_src is not None or hd2d_morph_src is not None or hd2d_preset_src is not None or hd2d_shadow_src is not None or rim_src is not None or bundle_name_src is not None or dof_bloom_src is not None:
-                self._apply_hd2d_camera_label(hd2d_src, hd2d_morph_src, hd2d_preset_src, hd2d_shadow_src, rim_src, bundle_name_src, dof_bloom_src)
-            if ar_src is not None or sm_src is not None or hd2d_morph_src is not None or hd2d_preset_src is not None or hd2d_shadow_src is not None or rim_src is not None or bundle_name_src is not None or dof_bloom_src is not None:
+            if hd2d_src is not None or hd2d_morph_src is not None or hd2d_preset_src is not None or hd2d_shadow_src is not None or rim_src is not None or bundle_name_src is not None or dof_bloom_src is not None or color_grade_src is not None or atmosphere_src is not None:
+                self._apply_hd2d_camera_label(hd2d_src, hd2d_morph_src, hd2d_preset_src, hd2d_shadow_src, rim_src, bundle_name_src, dof_bloom_src, color_grade_src, atmosphere_src)
+            if ar_src is not None or sm_src is not None or hd2d_morph_src is not None or hd2d_preset_src is not None or hd2d_shadow_src is not None or rim_src is not None or bundle_name_src is not None or dof_bloom_src is not None or color_grade_src is not None or atmosphere_src is not None:
                 exp_tips: list[str] = []
                 if isinstance(ar_src, dict):
                     exp_tips.append(f"ambient_rig={ar_src.get('id', 'daylight')}")
@@ -26880,6 +27069,8 @@ def _qt_types():
             sprite_rim: dict[str, Any] | None = None,
             look_bundle_name: str | None = None,
             dof_bloom: dict[str, Any] | None = None,
+            color_grade: dict[str, Any] | None = None,
+            atmosphere: dict[str, Any] | None = None,
         ) -> None:
             preset_suffix = (
                 f" | preset={hd_preset.strip()}"
@@ -26911,6 +27102,24 @@ def _qt_types():
                 if isinstance(dof_bloom, dict)
                 else ""
             )
+            cg_suffix = (
+                f" | vig={float(color_grade.get('vignette_strength', 0.00) or 0.00):.2f}"
+                f" tint=({float(color_grade.get('shadow_tint_r', 1.00) if 'shadow_tint_r' in color_grade else 1.00):.2f},"
+                f"{float(color_grade.get('shadow_tint_g', 1.00) if 'shadow_tint_g' in color_grade else 1.00):.2f},"
+                f"{float(color_grade.get('shadow_tint_b', 1.00) if 'shadow_tint_b' in color_grade else 1.00):.2f})"
+                f" sat={float(color_grade.get('saturation', 1.00) if 'saturation' in color_grade else 1.00):.2f}"
+                f" ccon={float(color_grade.get('contrast', 1.00) if 'contrast' in color_grade else 1.00):.2f}"
+                if isinstance(color_grade, dict)
+                else ""
+            )
+            at_suffix = (
+                f" | sky={float(atmosphere.get('sky_horizon_mix', 0.00) or 0.00):.2f}"
+                f" shaft={float(atmosphere.get('sun_shaft_intensity', 0.00) or 0.00):.2f}"
+                f" az={float(atmosphere.get('sun_azimuth_deg', 45.0) if 'sun_azimuth_deg' in atmosphere else 45.0):.0f}"
+                f" sheen={float(atmosphere.get('weather_sheen', 0.00) or 0.00):.2f}"
+                if isinstance(atmosphere, dict)
+                else ""
+            )
             if not isinstance(hd, dict):
                 if isinstance(hd_morph, dict):
                     m_active = bool(hd_morph.get("active", False))
@@ -26918,11 +27127,11 @@ def _qt_types():
                     m_tot = int(hd_morph.get("total_frames", 0) or 0)
                     m_pct = float(hd_morph.get("progress_pct", 0.0) or 0.0)
                     self.hd2d_camera_label.setText(
-                        f"HD2D Camera: -{rim_suffix}{db_suffix}{preset_suffix} | morph=active:{'true' if m_active else 'false'} "
+                        f"HD2D Camera: -{rim_suffix}{db_suffix}{cg_suffix}{at_suffix}{preset_suffix} | morph=active:{'true' if m_active else 'false'} "
                         f"{m_rem}/{m_tot} ({m_pct:.1f}%){shadow_suffix}"
                     )
                 else:
-                    self.hd2d_camera_label.setText(f"HD2D Camera: - (legacy telemetry){rim_suffix}{db_suffix}{shadow_suffix}")
+                    self.hd2d_camera_label.setText(f"HD2D Camera: - (legacy telemetry){rim_suffix}{db_suffix}{cg_suffix}{at_suffix}{shadow_suffix}")
                 return
             active = bool(hd.get("active", False))
             tilt = float(hd.get("pitch_tilt_deg", 0.0) or 0.0)
@@ -26952,7 +27161,7 @@ def _qt_types():
                 f"HD2D Camera: active={'true' if active else 'false'} | "
                 f"tilt={tilt:.1f}deg | fov={fov:.1f} | h={h:.0f} | "
                 f"dof_dist={dist:.0f} | dof={strength:.2f} | fog={fog:.2f} | shadow={shadow:.2f}"
-                f"{lookdev_suffix}{rim_suffix}{db_suffix}{preset_suffix}{bundle_suffix}{morph_suffix}{shadow_suffix}"
+                f"{lookdev_suffix}{rim_suffix}{db_suffix}{cg_suffix}{at_suffix}{preset_suffix}{bundle_suffix}{morph_suffix}{shadow_suffix}"
             )
 
         def _update_shader_uniforms_label(self) -> None:
@@ -27650,6 +27859,16 @@ def _qt_types():
                         "hd2d_focal_band",
                         "bloom_threshold",
                         "bloom_knee",
+                        "hd2d_vignette_strength",
+                        "hd2d_shadow_tint_r",
+                        "hd2d_shadow_tint_g",
+                        "hd2d_shadow_tint_b",
+                        "hd2d_color_saturation",
+                        "hd2d_color_contrast",
+                        "hd2d_sky_horizon_mix",
+                        "hd2d_sun_shaft_intensity",
+                        "hd2d_sun_azimuth_deg",
+                        "hd2d_weather_sheen",
                     )
                     if isinstance(latest_r.get(rk), (int, float)) and not isinstance(latest_r.get(rk), bool)
                 },
@@ -27750,6 +27969,19 @@ def _qt_types():
             focal_band: float | None = None,
             bloom_threshold: float | None = None,
             bloom_knee: float | None = None,
+            color_grade: dict[str, Any] | None = None,
+            vignette_strength: float | None = None,
+            shadow_tint_r: float | None = None,
+            shadow_tint_g: float | None = None,
+            shadow_tint_b: float | None = None,
+            shadow_tint_rgb: list[float] | tuple[float, float, float] | None = None,
+            saturation: float | None = None,
+            contrast: float | None = None,
+            atmosphere: dict[str, Any] | None = None,
+            sky_horizon_mix: float | None = None,
+            sun_shaft_intensity: float | None = None,
+            sun_azimuth_deg: float | None = None,
+            weather_sheen: float | None = None,
             sprite_rim: dict[str, Any] | None = None,
             look_bundle_name: str | None = None,
             morph_frames: int | None = None,
@@ -27759,6 +27991,8 @@ def _qt_types():
             eff_morph = self.hd2d_morph_frames_spin.value() if morph_frames is None else int(morph_frames)
             eff_rim: dict[str, Any] | None = dict(sprite_rim) if isinstance(sprite_rim, dict) else None
             eff_dof_bloom: dict[str, Any] | None = dict(dof_bloom) if isinstance(dof_bloom, dict) else None
+            eff_color_grade: dict[str, Any] | None = dict(color_grade) if isinstance(color_grade, dict) else None
+            eff_atmosphere: dict[str, Any] | None = dict(atmosphere) if isinstance(atmosphere, dict) else None
             if any(v is not None for v in (focal_y, focal_band, bloom_threshold, bloom_knee)):
                 merged_db = dict(eff_dof_bloom) if eff_dof_bloom is not None else self._dof_bloom_from_spins()
                 for k, v in (
@@ -27770,6 +28004,32 @@ def _qt_types():
                     if v is not None:
                         merged_db[k] = float(v)
                 eff_dof_bloom = merged_db
+            if any(v is not None for v in (vignette_strength, shadow_tint_r, shadow_tint_g, shadow_tint_b, shadow_tint_rgb, saturation, contrast)):
+                merged_cg = dict(eff_color_grade) if eff_color_grade is not None else self._color_grade_from_spins()
+                for k, v in (
+                    ("vignette_strength", vignette_strength),
+                    ("shadow_tint_r", shadow_tint_r),
+                    ("shadow_tint_g", shadow_tint_g),
+                    ("shadow_tint_b", shadow_tint_b),
+                    ("saturation", saturation),
+                    ("contrast", contrast),
+                ):
+                    if v is not None:
+                        merged_cg[k] = float(v)
+                if shadow_tint_rgb is not None:
+                    merged_cg["shadow_tint_rgb"] = [float(c) for c in shadow_tint_rgb]
+                eff_color_grade = merged_cg
+            if any(v is not None for v in (sky_horizon_mix, sun_shaft_intensity, sun_azimuth_deg, weather_sheen)):
+                merged_at = dict(eff_atmosphere) if eff_atmosphere is not None else self._atmosphere_from_spins()
+                for k, v in (
+                    ("sky_horizon_mix", sky_horizon_mix),
+                    ("sun_shaft_intensity", sun_shaft_intensity),
+                    ("sun_azimuth_deg", sun_azimuth_deg),
+                    ("weather_sheen", weather_sheen),
+                ):
+                    if v is not None:
+                        merged_at[k] = float(v)
+                eff_atmosphere = merged_at
             eff_bundle_name = (
                 str(look_bundle_name).strip()
                 if look_bundle_name is not None
@@ -27828,6 +28088,10 @@ def _qt_types():
                 eff_rim = self._sprite_rim_from_spins()
             if eff_dof_bloom is None and not self._dof_bloom_spins_are_default():
                 eff_dof_bloom = self._dof_bloom_from_spins()
+            if eff_color_grade is None and not self._color_grade_spins_are_default():
+                eff_color_grade = self._color_grade_from_spins()
+            if eff_atmosphere is None and not self._atmosphere_spins_are_default():
+                eff_atmosphere = self._atmosphere_from_spins()
             res = self._run_mutation(
                 "set_hd2d_camera",
                 lambda: self.client.set_hd2d_camera(
@@ -27842,6 +28106,8 @@ def _qt_types():
                     shadow_softness=eff_soft,
                     ambient_contrast=eff_con,
                     dof_bloom=eff_dof_bloom,
+                    color_grade=eff_color_grade,
+                    atmosphere=eff_atmosphere,
                     sprite_rim=eff_rim,
                     look_bundle_name=eff_bundle_name,
                     morph_frames=eff_morph if (eff_morph != 0 or morph_frames is not None) else None,
@@ -27916,6 +28182,8 @@ def _qt_types():
                 "shadow_softness": round(float(self.hd2d_shadow_softness_spin.value()), 4),
                 "ambient_contrast": round(float(self.hd2d_ambient_contrast_spin.value()), 4),
                 "dof_bloom": self._dof_bloom_from_spins(),
+                "color_grade": self._color_grade_from_spins(),
+                "atmosphere": self._atmosphere_from_spins(),
                 "sprite_rim": self._sprite_rim_from_spins(),
                 "morph_frames": int(self.hd2d_morph_frames_spin.value()),
             }
@@ -27970,7 +28238,7 @@ def _qt_types():
                 "shadow_softness": (0.0, 1.0),
                 "ambient_contrast": (0.5, 1.5),
             }
-            allowed_keys = set(bounds.keys()) | {"schema_version", "preset", "morph_frames", "sprite_rim", "dof_bloom", "look_bundle_name", "hd2d_look_bundle"}
+            allowed_keys = set(bounds.keys()) | {"schema_version", "preset", "morph_frames", "sprite_rim", "dof_bloom", "color_grade", "atmosphere", "look_bundle_name", "hd2d_look_bundle"}
             unknown = sorted(set(raw_obj.keys()) - allowed_keys)
             if unknown:
                 return None, f"Unknown HD-2D Look JSON key(s): {', '.join(unknown)}"
@@ -28001,7 +28269,7 @@ def _qt_types():
                     parsed[k] = fval
                     has_numeric = True
             has_bundle_obj = isinstance(raw_obj.get("hd2d_look_bundle"), dict) and bool(raw_obj.get("hd2d_look_bundle"))
-            if not has_numeric and not (isinstance(preset, str) and preset in SUPERVISORY_HD2D_CAMERA_PRESETS) and "sprite_rim" not in raw_obj and "dof_bloom" not in raw_obj and not has_bundle_obj:
+            if not has_numeric and not (isinstance(preset, str) and preset in SUPERVISORY_HD2D_CAMERA_PRESETS) and "sprite_rim" not in raw_obj and "dof_bloom" not in raw_obj and "color_grade" not in raw_obj and "atmosphere" not in raw_obj and not has_bundle_obj:
                 return None, "HD-2D Look JSON requires a named preset or camera parameter fields"
             rim_bounds: dict[str, tuple[float, float]] = {
                 "intensity": (0.0, 1.0),
@@ -28064,11 +28332,104 @@ def _qt_types():
                         if not (dlo <= fd <= dhi):
                             return None, f"HD-2D Look JSON dof_bloom '{dk}'={fd} out of bounds ({dlo}..{dhi})"
                         db_parsed[dk] = fd
+            cg_bounds: dict[str, tuple[float, float]] = {
+                "vignette_strength": (0.00, 0.75),
+                "shadow_tint_r": (0.00, 1.00),
+                "shadow_tint_g": (0.00, 1.00),
+                "shadow_tint_b": (0.00, 1.00),
+                "saturation": (0.00, 2.00),
+                "contrast": (0.50, 1.50),
+            }
+            cg_defaults: dict[str, float] = {
+                "vignette_strength": 0.00,
+                "shadow_tint_r": 1.00,
+                "shadow_tint_g": 1.00,
+                "shadow_tint_b": 1.00,
+                "saturation": 1.00,
+                "contrast": 1.00,
+            }
+            def _parse_cg_obj(src_cg: Any, ctx_name: str) -> tuple[dict[str, float] | None, str]:
+                if not isinstance(src_cg, dict) or not src_cg:
+                    return None, f"HD-2D Look JSON '{ctx_name}' must be a non-empty object"
+                bad_cg = sorted(set(src_cg.keys()) - (set(cg_bounds.keys()) | {"shadow_tint_rgb", "active"}))
+                if bad_cg:
+                    return None, f"Unknown HD-2D Look JSON {ctx_name} key(s): {', '.join(bad_cg)}"
+                if "active" in src_cg and not isinstance(src_cg["active"], bool):
+                    return None, f"HD-2D Look JSON {ctx_name} 'active' must be a boolean"
+                out_cg = dict(cg_defaults)
+                for ck, (clo, chi) in cg_bounds.items():
+                    if ck in src_cg:
+                        cval = src_cg[ck]
+                        if isinstance(cval, bool) or not isinstance(cval, (int, float)) or not math.isfinite(float(cval)):
+                            return None, f"HD-2D Look JSON {ctx_name} '{ck}' must be a finite number"
+                        fc = float(cval)
+                        if not (clo <= fc <= chi):
+                            return None, f"HD-2D Look JSON {ctx_name} '{ck}'={fc} out of bounds ({clo}..{chi})"
+                        out_cg[ck] = fc
+                if "shadow_tint_rgb" in src_cg and src_cg["shadow_tint_rgb"] is not None:
+                    rgb = src_cg["shadow_tint_rgb"]
+                    if not isinstance(rgb, list) or len(rgb) != 3:
+                        return None, f"HD-2D Look JSON {ctx_name}.shadow_tint_rgb must be a 3-number array"
+                    rgb_f: list[float] = []
+                    for elem in rgb:
+                        if isinstance(elem, bool) or not isinstance(elem, (int, float)) or not math.isfinite(float(elem)) or not (0.0 <= float(elem) <= 1.0):
+                            return None, f"HD-2D Look JSON {ctx_name}.shadow_tint_rgb values must be in 0..1"
+                        rgb_f.append(float(elem))
+                    for idx, cname in enumerate(("shadow_tint_r", "shadow_tint_g", "shadow_tint_b")):
+                        if cname in src_cg and abs(out_cg[cname] - rgb_f[idx]) > 1e-3:
+                            return None, f"Conflicting {cname} and shadow_tint_rgb in {ctx_name}"
+                        out_cg[cname] = rgb_f[idx]
+                return out_cg, ""
+
+            at_bounds: dict[str, tuple[float, float]] = {
+                "sky_horizon_mix": (0.00, 1.00),
+                "sun_shaft_intensity": (0.00, 1.00),
+                "sun_azimuth_deg": (0.00, 360.0),
+                "weather_sheen": (0.00, 1.00),
+            }
+            at_defaults: dict[str, float] = {
+                "sky_horizon_mix": 0.00,
+                "sun_shaft_intensity": 0.00,
+                "sun_azimuth_deg": 45.0,
+                "weather_sheen": 0.00,
+            }
+            def _parse_at_obj(src_at: Any, ctx_name: str) -> tuple[dict[str, float] | None, str]:
+                if not isinstance(src_at, dict) or not src_at:
+                    return None, f"HD-2D Look JSON '{ctx_name}' must be a non-empty object"
+                bad_at = sorted(set(src_at.keys()) - (set(at_bounds.keys()) | {"active"}))
+                if bad_at:
+                    return None, f"Unknown HD-2D Look JSON {ctx_name} key(s): {', '.join(bad_at)}"
+                if "active" in src_at and not isinstance(src_at["active"], bool):
+                    return None, f"HD-2D Look JSON {ctx_name} 'active' must be a boolean"
+                out_at = dict(at_defaults)
+                for ak, (alo, ahi) in at_bounds.items():
+                    if ak in src_at:
+                        aval = src_at[ak]
+                        if isinstance(aval, bool) or not isinstance(aval, (int, float)) or not math.isfinite(float(aval)):
+                            return None, f"HD-2D Look JSON {ctx_name} '{ak}' must be a finite number"
+                        fa = float(aval)
+                        if not (alo <= fa <= ahi):
+                            return None, f"HD-2D Look JSON {ctx_name} '{ak}'={fa} out of bounds ({alo}..{ahi})"
+                        out_at[ak] = fa
+                return out_at, ""
+
+            cg_parsed = dict(cg_defaults)
+            if "color_grade" in raw_obj and raw_obj["color_grade"] is not None:
+                cg_p, cg_err = _parse_cg_obj(raw_obj["color_grade"], "color_grade")
+                if cg_p is None:
+                    return None, cg_err
+                cg_parsed = cg_p
+            at_parsed = dict(at_defaults)
+            if "atmosphere" in raw_obj and raw_obj["atmosphere"] is not None:
+                at_p, at_err = _parse_at_obj(raw_obj["atmosphere"], "atmosphere")
+                if at_p is None:
+                    return None, at_err
+                at_parsed = at_p
             if "hd2d_look_bundle" in raw_obj and raw_obj["hd2d_look_bundle"] is not None:
                 lb = raw_obj["hd2d_look_bundle"]
                 if not isinstance(lb, dict) or not lb:
                     return None, "HD-2D Look JSON 'hd2d_look_bundle' must be a non-empty object"
-                allowed_lb = {"name", "hd2d_camera_preset", "hd2d_camera", "dof_bloom", "sprite_rim", "env_lighting"}
+                allowed_lb = {"name", "hd2d_camera_preset", "hd2d_camera", "dof_bloom", "color_grade", "atmosphere", "sprite_rim", "env_lighting"}
                 bad_lb = sorted(set(lb.keys()) - allowed_lb)
                 if bad_lb:
                     return None, f"Unknown HD-2D Look JSON hd2d_look_bundle key(s): {', '.join(bad_lb)}"
@@ -28167,8 +28528,28 @@ def _qt_types():
                             return None, "Conflicting top-level and hd2d_look_bundle.dof_bloom"
                     else:
                         db_parsed = bundle_db
+                if "color_grade" in lb and lb["color_grade"] is not None:
+                    bundle_cg, b_cg_err = _parse_cg_obj(lb["color_grade"], "hd2d_look_bundle.color_grade")
+                    if bundle_cg is None:
+                        return None, b_cg_err
+                    if "color_grade" in raw_obj and raw_obj["color_grade"] is not None:
+                        if any(abs(cg_parsed[ck] - bundle_cg[ck]) > 1e-4 for ck in cg_bounds):
+                            return None, "Conflicting top-level and hd2d_look_bundle.color_grade"
+                    else:
+                        cg_parsed = bundle_cg
+                if "atmosphere" in lb and lb["atmosphere"] is not None:
+                    bundle_at, b_at_err = _parse_at_obj(lb["atmosphere"], "hd2d_look_bundle.atmosphere")
+                    if bundle_at is None:
+                        return None, b_at_err
+                    if "atmosphere" in raw_obj and raw_obj["atmosphere"] is not None:
+                        if any(abs(at_parsed[ak] - bundle_at[ak]) > 1e-4 for ak in at_bounds):
+                            return None, "Conflicting top-level and hd2d_look_bundle.atmosphere"
+                    else:
+                        at_parsed = bundle_at
             parsed["sprite_rim"] = rim_parsed
             parsed["dof_bloom"] = db_parsed
+            parsed["color_grade"] = cg_parsed
+            parsed["atmosphere"] = at_parsed
             mf = raw_obj.get("morph_frames", 0)
             if isinstance(mf, bool) or not isinstance(mf, int) or not (0 <= mf <= 300):
                 return None, "HD-2D Look JSON 'morph_frames' must be an integer in 0..300"
@@ -28239,6 +28620,8 @@ def _qt_types():
                 shadow_softness=float(parsed["shadow_softness"]),
                 ambient_contrast=float(parsed["ambient_contrast"]),
                 dof_bloom=dict(parsed["dof_bloom"]),
+                color_grade=dict(parsed["color_grade"]),
+                atmosphere=dict(parsed["atmosphere"]),
                 sprite_rim=dict(parsed["sprite_rim"]),
                 look_bundle_name=parsed.get("look_bundle_name"),
                 morph_frames=int(parsed["morph_frames"]),
@@ -28269,6 +28652,8 @@ def _qt_types():
                     spin.blockSignals(False)
             self._set_sprite_rim_inputs(parsed["sprite_rim"])
             self._set_dof_bloom_inputs(parsed["dof_bloom"])
+            self._set_color_grade_inputs(parsed["color_grade"])
+            self._set_atmosphere_inputs(parsed["atmosphere"])
             self.hd2d_look_bundle_name_edit.setText(str(parsed.get("look_bundle_name") or ""))
             self.hd2d_morph_frames_spin.setValue(int(parsed["morph_frames"]))
             self.status_label.setText(
@@ -28424,6 +28809,16 @@ def _qt_types():
                     exp_look_bundle.get("dof_bloom") if isinstance(exp_look_bundle, dict) and isinstance(exp_look_bundle.get("dof_bloom"), dict) else None
                 )
             )
+            exp_color_grade = res.get("color_grade") if isinstance(res.get("color_grade"), dict) else (
+                parsed.get("color_grade") if isinstance(parsed.get("color_grade"), dict) else (
+                    exp_look_bundle.get("color_grade") if isinstance(exp_look_bundle, dict) and isinstance(exp_look_bundle.get("color_grade"), dict) else None
+                )
+            )
+            exp_atmosphere = res.get("atmosphere") if isinstance(res.get("atmosphere"), dict) else (
+                parsed.get("atmosphere") if isinstance(parsed.get("atmosphere"), dict) else (
+                    exp_look_bundle.get("atmosphere") if isinstance(exp_look_bundle, dict) and isinstance(exp_look_bundle.get("atmosphere"), dict) else None
+                )
+            )
             rule_hd2d_ids = [
                 str(r.get("id") or "rule")
                 for r in (parsed.get("rules") or [])
@@ -28469,6 +28864,10 @@ def _qt_types():
                 tip_parts.append(f"sprite_rim: {json.dumps(exp_rim, sort_keys=True)}")
             if exp_dof_bloom is not None:
                 tip_parts.append(f"dof_bloom: {json.dumps(exp_dof_bloom, sort_keys=True)}")
+            if exp_color_grade is not None:
+                tip_parts.append(f"color_grade: {json.dumps(exp_color_grade, sort_keys=True)}")
+            if exp_atmosphere is not None:
+                tip_parts.append(f"atmosphere: {json.dumps(exp_atmosphere, sort_keys=True)}")
             if exp_look_bundle is not None:
                 tip_parts.append(f"hd2d_look_bundle: {json.dumps(exp_look_bundle, sort_keys=True)}")
             if rule_hd2d_ids or zone_hd2d_ids:
@@ -28491,6 +28890,8 @@ def _qt_types():
                 **({"hd2d_camera_morph": exp_hd2d_morph} if exp_hd2d_morph is not None else {}),
                 **({"sprite_rim": exp_rim} if exp_rim is not None else {}),
                 **({"dof_bloom": exp_dof_bloom} if exp_dof_bloom is not None else {}),
+                **({"color_grade": exp_color_grade} if exp_color_grade is not None else {}),
+                **({"atmosphere": exp_atmosphere} if exp_atmosphere is not None else {}),
                 **({"hd2d_look_bundle": exp_look_bundle} if exp_look_bundle is not None else {}),
                 **({"look_bundle_name": str(exp_look_bundle.get("name"))} if isinstance(exp_look_bundle, dict) and exp_look_bundle.get("name") else {}),
                 "rule_hd2d_count": len(rule_hd2d_ids),
@@ -28580,6 +28981,8 @@ def _qt_types():
                     "hd2d_camera_morph_changed",
                     "sprite_rim_changed",
                     "dof_bloom_changed",
+                    "color_grade_changed",
+                    "atmosphere_changed",
                     "look_bundle_changed",
                     "look_bundle_name_changed",
                 )
@@ -28602,6 +29005,8 @@ def _qt_types():
                 f"hd2d_camera_morph_changed={bool(res.get('hd2d_camera_morph_changed', False))} | "
                 f"sprite_rim_changed={bool(res.get('sprite_rim_changed', False))} | "
                 f"dof_bloom_changed={bool(res.get('dof_bloom_changed', False))} | "
+                f"color_grade_changed={bool(res.get('color_grade_changed', False))} | "
+                f"atmosphere_changed={bool(res.get('atmosphere_changed', False))} | "
                 f"look_bundle_changed={bool(res.get('look_bundle_changed', False))} | "
                 f"look_bundle_name_changed={bool(res.get('look_bundle_name_changed', False))}\n"
                 f"changed_flags=[{flags_txt}]"
@@ -28787,6 +29192,8 @@ def _qt_types():
                 self._set_hd2d_preset_combo("classic_flat", sync_spins=True)
                 self._set_sprite_rim_inputs(None)
                 self._set_dof_bloom_inputs(None)
+                self._set_color_grade_inputs(None)
+                self._set_atmosphere_inputs(None)
                 self.hd2d_look_bundle_name_edit.clear()
                 self.hd2d_morph_frames_spin.setValue(0)
                 self.zone_attach_hd2d_check.setChecked(False)
@@ -28977,6 +29384,56 @@ def _qt_types():
                 **(
                     {"latest_bloom_knee": float(latest_r["bloom_knee"])}
                     if isinstance(latest_r, dict) and isinstance(latest_r.get("bloom_knee"), (int, float))
+                    else {}
+                ),
+                **(
+                    {"latest_hd2d_vignette_strength": float(latest_r["hd2d_vignette_strength"])}
+                    if isinstance(latest_r, dict) and isinstance(latest_r.get("hd2d_vignette_strength"), (int, float))
+                    else {}
+                ),
+                **(
+                    {"latest_hd2d_shadow_tint_r": float(latest_r["hd2d_shadow_tint_r"])}
+                    if isinstance(latest_r, dict) and isinstance(latest_r.get("hd2d_shadow_tint_r"), (int, float))
+                    else {}
+                ),
+                **(
+                    {"latest_hd2d_shadow_tint_g": float(latest_r["hd2d_shadow_tint_g"])}
+                    if isinstance(latest_r, dict) and isinstance(latest_r.get("hd2d_shadow_tint_g"), (int, float))
+                    else {}
+                ),
+                **(
+                    {"latest_hd2d_shadow_tint_b": float(latest_r["hd2d_shadow_tint_b"])}
+                    if isinstance(latest_r, dict) and isinstance(latest_r.get("hd2d_shadow_tint_b"), (int, float))
+                    else {}
+                ),
+                **(
+                    {"latest_hd2d_color_saturation": float(latest_r["hd2d_color_saturation"])}
+                    if isinstance(latest_r, dict) and isinstance(latest_r.get("hd2d_color_saturation"), (int, float))
+                    else {}
+                ),
+                **(
+                    {"latest_hd2d_color_contrast": float(latest_r["hd2d_color_contrast"])}
+                    if isinstance(latest_r, dict) and isinstance(latest_r.get("hd2d_color_contrast"), (int, float))
+                    else {}
+                ),
+                **(
+                    {"latest_hd2d_sky_horizon_mix": float(latest_r["hd2d_sky_horizon_mix"])}
+                    if isinstance(latest_r, dict) and isinstance(latest_r.get("hd2d_sky_horizon_mix"), (int, float))
+                    else {}
+                ),
+                **(
+                    {"latest_hd2d_sun_shaft_intensity": float(latest_r["hd2d_sun_shaft_intensity"])}
+                    if isinstance(latest_r, dict) and isinstance(latest_r.get("hd2d_sun_shaft_intensity"), (int, float))
+                    else {}
+                ),
+                **(
+                    {"latest_hd2d_sun_azimuth_deg": float(latest_r["hd2d_sun_azimuth_deg"])}
+                    if isinstance(latest_r, dict) and isinstance(latest_r.get("hd2d_sun_azimuth_deg"), (int, float))
+                    else {}
+                ),
+                **(
+                    {"latest_hd2d_weather_sheen": float(latest_r["hd2d_weather_sheen"])}
+                    if isinstance(latest_r, dict) and isinstance(latest_r.get("hd2d_weather_sheen"), (int, float))
                     else {}
                 ),
                 "schema_version": int(res.get("schema_version", parsed.get("schema_version", 1)) or 1),

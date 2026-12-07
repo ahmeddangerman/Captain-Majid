@@ -4252,6 +4252,20 @@ class _MockSupervisoryRpcServer:
             "bloom_threshold": 0.78,
             "bloom_knee": 0.15,
         }
+        self.color_grade = {
+            "vignette_strength": 0.00,
+            "shadow_tint_r": 1.00,
+            "shadow_tint_g": 1.00,
+            "shadow_tint_b": 1.00,
+            "saturation": 1.00,
+            "contrast": 1.00,
+        }
+        self.atmosphere = {
+            "sky_horizon_mix": 0.00,
+            "sun_shaft_intensity": 0.00,
+            "sun_azimuth_deg": 45.0,
+            "weather_sheen": 0.00,
+        }
         self.hd2d_camera_morph = {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
         self.look_bundle_name = ""
         self.replay_fx_hd2d_kfs: list[dict] = []
@@ -4293,6 +4307,8 @@ class _MockSupervisoryRpcServer:
                 "hd2d": self.hd2d_camera,
                 "sprite_rim": self.sprite_rim,
                 "dof_bloom": self.dof_bloom,
+                "color_grade": self.color_grade,
+                "atmosphere": self.atmosphere,
                 "hd2d_preset": self._current_hd2d_preset_label(),
             },
             sort_keys=True,
@@ -4350,6 +4366,54 @@ class _MockSupervisoryRpcServer:
             "focal_band": fb,
             "bloom_threshold": bt,
             "bloom_knee": bk,
+        }
+
+    @staticmethod
+    def _serialize_color_grade(cg: dict | None) -> dict:
+        src = cg if isinstance(cg, dict) else {}
+        vig = float(src.get("vignette_strength", 0.00) if "vignette_strength" in src else 0.00)
+        tr = float(src.get("shadow_tint_r", 1.00) if "shadow_tint_r" in src else 1.00)
+        tg = float(src.get("shadow_tint_g", 1.00) if "shadow_tint_g" in src else 1.00)
+        tb = float(src.get("shadow_tint_b", 1.00) if "shadow_tint_b" in src else 1.00)
+        sat = float(src.get("saturation", 1.00) if "saturation" in src else 1.00)
+        con = float(src.get("contrast", 1.00) if "contrast" in src else 1.00)
+        active = (
+            abs(vig - 0.00) > 1e-4
+            or abs(tr - 1.00) > 1e-4
+            or abs(tg - 1.00) > 1e-4
+            or abs(tb - 1.00) > 1e-4
+            or abs(sat - 1.00) > 1e-4
+            or abs(con - 1.00) > 1e-4
+        )
+        return {
+            "active": active,
+            "vignette_strength": vig,
+            "shadow_tint_r": tr,
+            "shadow_tint_g": tg,
+            "shadow_tint_b": tb,
+            "saturation": sat,
+            "contrast": con,
+        }
+
+    @staticmethod
+    def _serialize_atmosphere(at: dict | None) -> dict:
+        src = at if isinstance(at, dict) else {}
+        sky = float(src.get("sky_horizon_mix", 0.00) if "sky_horizon_mix" in src else 0.00)
+        shf = float(src.get("sun_shaft_intensity", 0.00) if "sun_shaft_intensity" in src else 0.00)
+        az = float(src.get("sun_azimuth_deg", 45.0) if "sun_azimuth_deg" in src else 45.0)
+        shn = float(src.get("weather_sheen", 0.00) if "weather_sheen" in src else 0.00)
+        active = (
+            abs(sky - 0.00) > 1e-4
+            or abs(shf - 0.00) > 1e-4
+            or abs(az - 45.0) > 1e-2
+            or abs(shn - 0.00) > 1e-4
+        )
+        return {
+            "active": active,
+            "sky_horizon_mix": sky,
+            "sun_shaft_intensity": shf,
+            "sun_azimuth_deg": az,
+            "weather_sheen": shn,
         }
 
     def _snapshot(self) -> dict:
@@ -4528,6 +4592,8 @@ class _MockSupervisoryRpcServer:
                 else dict(self.sprite_rim)
             )
             snap["dof_bloom"] = self._serialize_dof_bloom(None if self.original_rules_locked else self.dof_bloom)
+            snap["color_grade"] = self._serialize_color_grade(None if self.original_rules_locked else self.color_grade)
+            snap["atmosphere"] = self._serialize_atmosphere(None if self.original_rules_locked else self.atmosphere)
             snap["hd2d_camera_morph"] = (
                 {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
                 if self.original_rules_locked
@@ -4838,6 +4904,8 @@ class _MockSupervisoryRpcServer:
                                             else dict(self.sprite_rim)
                                         ),
                                         "dof_bloom": self._serialize_dof_bloom(None if self.original_rules_locked else self.dof_bloom),
+                                        "color_grade": self._serialize_color_grade(None if self.original_rules_locked else self.color_grade),
+                                        "atmosphere": self._serialize_atmosphere(None if self.original_rules_locked else self.atmosphere),
                                         "hd2d_camera_morph": (
                                             {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
                                             if self.original_rules_locked
@@ -5011,12 +5079,16 @@ class _MockSupervisoryRpcServer:
                                     else dict(self.sprite_rim)
                                 )
                                 cur_db = self._serialize_dof_bloom(None if self.original_rules_locked else self.dof_bloom)
+                                cur_cg = self._serialize_color_grade(None if self.original_rules_locked else self.color_grade)
+                                cur_at = self._serialize_atmosphere(None if self.original_rules_locked else self.atmosphere)
                                 cur_bundle_name = "classic_flat" if self.original_rules_locked else (self.look_bundle_name or cur_hd2d_preset)
                                 cur_look_bundle = {
                                     "name": cur_bundle_name,
                                     "hd2d_camera_preset": cur_hd2d_preset,
                                     "hd2d_camera": cur_hd2d,
                                     "dof_bloom": cur_db,
+                                    "color_grade": cur_cg,
+                                    "atmosphere": cur_at,
                                     "sprite_rim": cur_rim,
                                     "env_lighting": {
                                         "ambient_rig": str(cur_rig.get("id") or "daylight"),
@@ -5041,6 +5113,8 @@ class _MockSupervisoryRpcServer:
                                     "hd2d_camera_morph": cur_hd2d_morph,
                                     "sprite_rim": cur_rim,
                                     "dof_bloom": cur_db,
+                                    "color_grade": cur_cg,
+                                    "atmosphere": cur_at,
                                     "hd2d_look_bundle": cur_look_bundle,
                                 })
                                 resp = {"jsonrpc": "2.0", "id": rid, "result": {
@@ -5054,6 +5128,8 @@ class _MockSupervisoryRpcServer:
                                     "hd2d_camera_morph": cur_hd2d_morph,
                                     "sprite_rim": cur_rim,
                                     "dof_bloom": cur_db,
+                                    "color_grade": cur_cg,
+                                    "atmosphere": cur_at,
                                     "hd2d_look_bundle": cur_look_bundle,
                                     "json": payload,
                                 }}
@@ -5267,6 +5343,38 @@ class _MockSupervisoryRpcServer:
                                         }
                                     else:
                                         self.dof_bloom = {"focal_y": 0.50, "focal_band": 1.00, "bloom_threshold": 0.78, "bloom_knee": 0.15}
+                                    imp_cg = doc.get("color_grade") if isinstance(doc.get("color_grade"), dict) else (
+                                        (doc.get("hd2d_look_bundle") or {}).get("color_grade")
+                                        if isinstance(doc.get("hd2d_look_bundle"), dict)
+                                        and isinstance((doc.get("hd2d_look_bundle") or {}).get("color_grade"), dict)
+                                        else None
+                                    )
+                                    if isinstance(imp_cg, dict):
+                                        self.color_grade = {
+                                            "vignette_strength": float(imp_cg.get("vignette_strength", 0.00)),
+                                            "shadow_tint_r": float(imp_cg.get("shadow_tint_r", 1.00)),
+                                            "shadow_tint_g": float(imp_cg.get("shadow_tint_g", 1.00)),
+                                            "shadow_tint_b": float(imp_cg.get("shadow_tint_b", 1.00)),
+                                            "saturation": float(imp_cg.get("saturation", 1.00)),
+                                            "contrast": float(imp_cg.get("contrast", 1.00)),
+                                        }
+                                    else:
+                                        self.color_grade = {"vignette_strength": 0.00, "shadow_tint_r": 1.00, "shadow_tint_g": 1.00, "shadow_tint_b": 1.00, "saturation": 1.00, "contrast": 1.00}
+                                    imp_at = doc.get("atmosphere") if isinstance(doc.get("atmosphere"), dict) else (
+                                        (doc.get("hd2d_look_bundle") or {}).get("atmosphere")
+                                        if isinstance(doc.get("hd2d_look_bundle"), dict)
+                                        and isinstance((doc.get("hd2d_look_bundle") or {}).get("atmosphere"), dict)
+                                        else None
+                                    )
+                                    if isinstance(imp_at, dict):
+                                        self.atmosphere = {
+                                            "sky_horizon_mix": float(imp_at.get("sky_horizon_mix", 0.00)),
+                                            "sun_shaft_intensity": float(imp_at.get("sun_shaft_intensity", 0.00)),
+                                            "sun_azimuth_deg": float(imp_at.get("sun_azimuth_deg", 45.0)),
+                                            "weather_sheen": float(imp_at.get("weather_sheen", 0.00)),
+                                        }
+                                    else:
+                                        self.atmosphere = {"sky_horizon_mix": 0.00, "sun_shaft_intensity": 0.00, "sun_azimuth_deg": 45.0, "weather_sheen": 0.00}
                                     resp = {"jsonrpc": "2.0", "id": rid, "result": {
                                         "accepted": True,
                                         "rules_count": len(doc.get("rules") or []),
@@ -5504,6 +5612,26 @@ class _MockSupervisoryRpcServer:
                                                 "bloom_threshold": float(db_src.get("bloom_threshold", 0.78)),
                                                 "bloom_knee": float(db_src.get("bloom_knee", 0.15)),
                                             })
+                                        live_cg = self._serialize_color_grade(None if self.original_rules_locked else self.color_grade)
+                                        cand_cg = dict(live_cg)
+                                        cg_src = doc_sc.get("color_grade") if isinstance(doc_sc.get("color_grade"), dict) else (
+                                            (doc_sc.get("hd2d_look_bundle") or {}).get("color_grade")
+                                            if isinstance(doc_sc.get("hd2d_look_bundle"), dict)
+                                            and isinstance((doc_sc.get("hd2d_look_bundle") or {}).get("color_grade"), dict)
+                                            else None
+                                        )
+                                        if isinstance(cg_src, dict):
+                                            cand_cg = self._serialize_color_grade(cg_src)
+                                        live_at = self._serialize_atmosphere(None if self.original_rules_locked else self.atmosphere)
+                                        cand_at = dict(live_at)
+                                        at_src = doc_sc.get("atmosphere") if isinstance(doc_sc.get("atmosphere"), dict) else (
+                                            (doc_sc.get("hd2d_look_bundle") or {}).get("atmosphere")
+                                            if isinstance(doc_sc.get("hd2d_look_bundle"), dict)
+                                            and isinstance((doc_sc.get("hd2d_look_bundle") or {}).get("atmosphere"), dict)
+                                            else None
+                                        )
+                                        if isinstance(at_src, dict):
+                                            cand_at = self._serialize_atmosphere(at_src)
                                         cand_mat = json.dumps({
                                             "weather": cand_weather,
                                             "render_layers": cand_rl,
@@ -5515,6 +5643,8 @@ class _MockSupervisoryRpcServer:
                                             "hd2d": cand_hd2d,
                                             "sprite_rim": cand_rim,
                                             "dof_bloom": cand_db,
+                                            "color_grade": cand_cg,
+                                            "atmosphere": cand_at,
                                             "hd2d_morph": cand_hd2d_morph,
                                             "zones": cand_zones,
                                             "rules": cand_rules,
@@ -5552,13 +5682,21 @@ class _MockSupervisoryRpcServer:
                                             abs(float(cand_db[k]) - float(live_db[k])) > 1e-4
                                             for k in ("focal_y", "focal_band", "bloom_threshold", "bloom_knee")
                                         )
+                                        color_grade_ch = any(
+                                            abs(float(cand_cg[k]) - float(live_cg[k])) > 1e-4
+                                            for k in ("vignette_strength", "shadow_tint_r", "shadow_tint_g", "shadow_tint_b", "saturation", "contrast")
+                                        )
+                                        atmosphere_ch = any(
+                                            abs(float(cand_at[k]) - float(live_at[k])) > 1e-2
+                                            for k in ("sky_horizon_mix", "sun_shaft_intensity", "sun_azimuth_deg", "weather_sheen")
+                                        )
                                         live_bundle_name = "classic_flat" if self.original_rules_locked else (self.look_bundle_name or live_hd2d_preset)
                                         cand_bundle_name = live_bundle_name
                                         if isinstance(doc_sc.get("hd2d_look_bundle"), dict) and isinstance(doc_sc["hd2d_look_bundle"].get("name"), str):
                                             cand_bundle_name = str(doc_sc["hd2d_look_bundle"]["name"])
                                         look_bundle_name_ch = (cand_bundle_name != live_bundle_name)
-                                        look_bundle_ch = look_bundle_name_ch or hd2d_ch or hd2d_preset_ch or sprite_rim_ch or dof_bloom_ch or rig_ch
-                                        any_ch = w_ch or z_ch or e_ch or r_ch or rl_ch or su_ch or rig_ch or morph_ch or hd2d_ch or hd2d_preset_ch or hd2d_morph_ch or sprite_rim_ch or dof_bloom_ch or look_bundle_ch
+                                        look_bundle_ch = look_bundle_name_ch or hd2d_ch or hd2d_preset_ch or sprite_rim_ch or dof_bloom_ch or color_grade_ch or atmosphere_ch or rig_ch
+                                        any_ch = w_ch or z_ch or e_ch or r_ch or rl_ch or su_ch or rig_ch or morph_ch or hd2d_ch or hd2d_preset_ch or hd2d_morph_ch or sprite_rim_ch or dof_bloom_ch or color_grade_ch or atmosphere_ch or look_bundle_ch
                                         cand_d = live_d if not any_ch else hashlib.sha1(cand_mat.encode("utf-8")).hexdigest()[:16]
                                         resp = {"jsonrpc": "2.0", "id": rid, "result": {
                                             "schema_version": 1,
@@ -5584,6 +5722,8 @@ class _MockSupervisoryRpcServer:
                                             "hd2d_camera_morph_changed": hd2d_morph_ch,
                                             "sprite_rim_changed": sprite_rim_ch,
                                             "dof_bloom_changed": dof_bloom_ch,
+                                            "color_grade_changed": color_grade_ch,
+                                            "atmosphere_changed": atmosphere_ch,
                                             "look_bundle_changed": look_bundle_ch,
                                             "look_bundle_name_changed": look_bundle_name_ch,
                                         }}
@@ -5987,13 +6127,27 @@ class _MockSupervisoryRpcServer:
                                         "bloom_threshold": (0.35, 1.00),
                                         "bloom_knee": (0.00, 0.50),
                                     }
-                                    unknown_hd = set(params.keys()) - (set(hd_bounds.keys()) | set(db_bounds.keys()) | {"dry_run", "morph_frames", "preset", "sprite_rim", "dof_bloom", "look_bundle_name"})
-                                    provided_hd = [k for k in (set(hd_bounds.keys()) | set(db_bounds.keys()) | {"preset", "sprite_rim", "dof_bloom", "look_bundle_name"}) if k in params]
+                                    cg_bounds = {
+                                        "vignette_strength": (0.00, 0.75),
+                                        "shadow_tint_r": (0.00, 1.00),
+                                        "shadow_tint_g": (0.00, 1.00),
+                                        "shadow_tint_b": (0.00, 1.00),
+                                        "saturation": (0.00, 2.00),
+                                        "contrast": (0.50, 1.50),
+                                    }
+                                    at_bounds = {
+                                        "sky_horizon_mix": (0.00, 1.00),
+                                        "sun_shaft_intensity": (0.00, 1.00),
+                                        "sun_azimuth_deg": (0.00, 360.0),
+                                        "weather_sheen": (0.00, 1.00),
+                                    }
+                                    unknown_hd = set(params.keys()) - (set(hd_bounds.keys()) | set(db_bounds.keys()) | set(cg_bounds.keys()) | set(at_bounds.keys()) | {"shadow_tint_rgb", "dry_run", "morph_frames", "preset", "sprite_rim", "dof_bloom", "color_grade", "atmosphere", "look_bundle_name"})
+                                    provided_hd = [k for k in (set(hd_bounds.keys()) | set(db_bounds.keys()) | set(cg_bounds.keys()) | set(at_bounds.keys()) | {"shadow_tint_rgb", "preset", "sprite_rim", "dof_bloom", "color_grade", "atmosphere", "look_bundle_name"}) if k in params]
                                     hd_err = ""
                                     if unknown_hd:
                                         hd_err = f"Unknown set_hd2d_camera parameter: {sorted(unknown_hd)[0]}"
                                     elif not provided_hd:
-                                        hd_err = "set_hd2d_camera requires preset, sprite_rim, dof_bloom, look_bundle_name, or camera parameter"
+                                        hd_err = "set_hd2d_camera requires preset, sprite_rim, dof_bloom, color_grade, atmosphere, look_bundle_name, or camera parameter"
                                     has_bundle_name = False
                                     next_bundle_name = ""
                                     if not hd_err and "look_bundle_name" in params:
@@ -6008,6 +6162,8 @@ class _MockSupervisoryRpcServer:
                                     next_hd = dict(self.hd2d_camera)
                                     next_rim = dict(self.sprite_rim)
                                     next_db = dict(self.dof_bloom)
+                                    next_cg = dict(self.color_grade)
+                                    next_at = dict(self.atmosphere)
                                     if not hd_err and "preset" in params:
                                         pv = params["preset"]
                                         if not isinstance(pv, str) or pv not in studio.SUPERVISORY_HD2D_CAMERA_PRESETS:
@@ -6076,6 +6232,71 @@ class _MockSupervisoryRpcServer:
                                             hd_err = "Conflicting top-level and nested dof_bloom values in set_hd2d_camera"
                                         elif not hd_err:
                                             next_db = flat_db
+                                    def _read_mock_cg(src_obj: dict, target_cg: dict, check_unknown: bool) -> str:
+                                        if check_unknown and (set(src_obj.keys()) - (set(cg_bounds.keys()) | {"shadow_tint_rgb"})):
+                                            bad = sorted(set(src_obj.keys()) - (set(cg_bounds.keys()) | {"shadow_tint_rgb"}))[0]
+                                            return f"Unknown color_grade parameter: {bad}"
+                                        for ck, (clo, chi) in cg_bounds.items():
+                                            if ck in src_obj:
+                                                cv = src_obj[ck]
+                                                if isinstance(cv, bool) or not isinstance(cv, (int, float)) or not math.isfinite(float(cv)) or not (clo <= float(cv) <= chi):
+                                                    return f"Invalid color_grade parameter {ck}"
+                                                target_cg[ck] = float(cv)
+                                        if "shadow_tint_rgb" in src_obj:
+                                            rgb = src_obj["shadow_tint_rgb"]
+                                            if not isinstance(rgb, list) or len(rgb) != 3:
+                                                return "Invalid color_grade shadow_tint_rgb"
+                                            rgb_f = []
+                                            for el in rgb:
+                                                if isinstance(el, bool) or not isinstance(el, (int, float)) or not math.isfinite(float(el)) or not (0.0 <= float(el) <= 1.0):
+                                                    return "Invalid color_grade shadow_tint_rgb element"
+                                                rgb_f.append(float(el))
+                                            for idx, ck in enumerate(("shadow_tint_r", "shadow_tint_g", "shadow_tint_b")):
+                                                if ck in src_obj and abs(target_cg[ck] - rgb_f[idx]) > 1e-3:
+                                                    return "Conflicting shadow_tint_rgb and scalar shadow_tint_*"
+                                                target_cg[ck] = rgb_f[idx]
+                                        return ""
+                                    has_cg_obj = "color_grade" in params
+                                    has_cg_flat = any(ck in params for ck in (set(cg_bounds.keys()) | {"shadow_tint_rgb"}))
+                                    if not hd_err and has_cg_obj:
+                                        cv = params["color_grade"]
+                                        if not isinstance(cv, dict) or not cv:
+                                            hd_err = "Invalid set_hd2d_camera color_grade (expected non-empty object)"
+                                        else:
+                                            hd_err = _read_mock_cg(cv, next_cg, True)
+                                    if not hd_err and has_cg_flat:
+                                        flat_cg = dict(next_cg)
+                                        hd_err = _read_mock_cg(params, flat_cg, False)
+                                        if not hd_err and has_cg_obj and any(abs(next_cg[ck] - flat_cg[ck]) > 1e-4 for ck in cg_bounds):
+                                            hd_err = "Conflicting top-level and nested color_grade values in set_hd2d_camera"
+                                        elif not hd_err:
+                                            next_cg = flat_cg
+                                    def _read_mock_at(src_obj: dict, target_at: dict, check_unknown: bool) -> str:
+                                        if check_unknown and (set(src_obj.keys()) - set(at_bounds.keys())):
+                                            bad = sorted(set(src_obj.keys()) - set(at_bounds.keys()))[0]
+                                            return f"Unknown atmosphere parameter: {bad}"
+                                        for ak, (alo, ahi) in at_bounds.items():
+                                            if ak in src_obj:
+                                                av = src_obj[ak]
+                                                if isinstance(av, bool) or not isinstance(av, (int, float)) or not math.isfinite(float(av)) or not (alo <= float(av) <= ahi):
+                                                    return f"Invalid atmosphere parameter {ak}"
+                                                target_at[ak] = float(av)
+                                        return ""
+                                    has_at_obj = "atmosphere" in params
+                                    has_at_flat = any(ak in params for ak in at_bounds)
+                                    if not hd_err and has_at_obj:
+                                        av = params["atmosphere"]
+                                        if not isinstance(av, dict) or not av:
+                                            hd_err = "Invalid set_hd2d_camera atmosphere (expected non-empty object)"
+                                        else:
+                                            hd_err = _read_mock_at(av, next_at, True)
+                                    if not hd_err and has_at_flat:
+                                        flat_at = dict(next_at)
+                                        hd_err = _read_mock_at(params, flat_at, False)
+                                        if not hd_err and has_at_obj and any(abs(next_at[ak] - flat_at[ak]) > 1e-2 for ak in at_bounds):
+                                            hd_err = "Conflicting top-level and nested atmosphere values in set_hd2d_camera"
+                                        elif not hd_err:
+                                            next_at = flat_at
                                     eff_hd2d_morph = 0
                                     if not hd_err and "morph_frames" in params:
                                         mf_hd = params["morph_frames"]
@@ -6103,6 +6324,8 @@ class _MockSupervisoryRpcServer:
                                                 "hd2d_camera": next_hd,
                                                 "sprite_rim": next_rim,
                                                 "dof_bloom": self._serialize_dof_bloom(next_db),
+                                                "color_grade": self._serialize_color_grade(next_cg),
+                                                "atmosphere": self._serialize_atmosphere(next_at),
                                                 "morph_frames": eff_hd2d_morph,
                                             }
                                             if has_hd_preset:
@@ -6113,6 +6336,8 @@ class _MockSupervisoryRpcServer:
                                         else:
                                             self.sprite_rim = next_rim
                                             self.dof_bloom = next_db
+                                            self.color_grade = next_cg
+                                            self.atmosphere = next_at
                                             if has_bundle_name:
                                                 self.look_bundle_name = next_bundle_name
                                             elif has_hd_preset:
@@ -6132,6 +6357,8 @@ class _MockSupervisoryRpcServer:
                                                 "hd2d_camera": next_hd,
                                                 "sprite_rim": next_rim,
                                                 "dof_bloom": self._serialize_dof_bloom(next_db),
+                                                "color_grade": self._serialize_color_grade(next_cg),
+                                                "atmosphere": self._serialize_atmosphere(next_at),
                                                 "morph_frames": eff_hd2d_morph,
                                             }
                                             if has_hd_preset:
@@ -6159,6 +6386,16 @@ class _MockSupervisoryRpcServer:
                                                 "hd2d_focal_band": float(next_db["focal_band"]),
                                                 "bloom_threshold": float(next_db["bloom_threshold"]),
                                                 "bloom_knee": float(next_db["bloom_knee"]),
+                                                "hd2d_vignette_strength": float(next_cg["vignette_strength"]),
+                                                "hd2d_shadow_tint_r": float(next_cg["shadow_tint_r"]),
+                                                "hd2d_shadow_tint_g": float(next_cg["shadow_tint_g"]),
+                                                "hd2d_shadow_tint_b": float(next_cg["shadow_tint_b"]),
+                                                "hd2d_color_saturation": float(next_cg["saturation"]),
+                                                "hd2d_color_contrast": float(next_cg["contrast"]),
+                                                "hd2d_sky_horizon_mix": float(next_at["sky_horizon_mix"]),
+                                                "hd2d_sun_shaft_intensity": float(next_at["sun_shaft_intensity"]),
+                                                "hd2d_sun_azimuth_deg": float(next_at["sun_azimuth_deg"]),
+                                                "hd2d_weather_sheen": float(next_at["weather_sheen"]),
                                                 "reasons": ["hd2d_camera_change"],
                                             })
                                             resp = {"jsonrpc": "2.0", "id": rid, "result": ok_res}
@@ -6219,6 +6456,20 @@ class _MockSupervisoryRpcServer:
                                         "focal_band": 1.00,
                                         "bloom_threshold": 0.78,
                                         "bloom_knee": 0.15,
+                                    }
+                                    self.color_grade = {
+                                        "vignette_strength": 0.00,
+                                        "shadow_tint_r": 1.00,
+                                        "shadow_tint_g": 1.00,
+                                        "shadow_tint_b": 1.00,
+                                        "saturation": 1.00,
+                                        "contrast": 1.00,
+                                    }
+                                    self.atmosphere = {
+                                        "sky_horizon_mix": 0.00,
+                                        "sun_shaft_intensity": 0.00,
+                                        "sun_azimuth_deg": 45.0,
+                                        "weather_sheen": 0.00,
                                     }
                                     self.hd2d_camera_morph = {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
                                     self.look_bundle_name = ""
@@ -12835,6 +13086,198 @@ class QtSmokeTests(unittest.TestCase):
         finally:
             sw.disconnect_client()
             self.assertAlmostEqual(sw.hd2d_focal_y_spin.value(), 0.50, places=2)
+            srv_orig.close()
+            srv.close()
+
+    def test_qt_sprint11_wave_d_color_grade_atmosphere_and_look_bundle_ui(self):
+        srv_orig = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv_orig.port)
+            sw.connect_client()
+            for lock_kwargs in (
+                {"color_grade": {"vignette_strength": 0.42, "shadow_tint_rgb": [0.75, 0.85, 1.0], "saturation": 1.35, "contrast": 1.18}},
+                {"atmosphere": {"sky_horizon_mix": 0.62, "sun_shaft_intensity": 0.55, "sun_azimuth_deg": 135.0, "weather_sheen": 0.48}},
+            ):
+                with self.assertRaises(studio.SupervisoryRpcError) as lock_ctx:
+                    sw.client.set_hd2d_camera(**lock_kwargs, dry_run=True)
+                self.assertEqual(lock_ctx.exception.code, -32001)
+            sw.disconnect_client()
+
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            self.app.processEvents()
+
+            for bad_json in (
+                '{"schema_version": 1, "color_grade": {"vignette_strength": 0.90}}',
+                '{"schema_version": 1, "color_grade": {"saturation": 2.50}}',
+                '{"schema_version": 1, "color_grade": {"contrast": 0.30}}',
+                '{"schema_version": 1, "color_grade": {"shadow_tint_rgb": [1.2, 0.5, 0.5]}}',
+                '{"schema_version": 1, "color_grade": {"shadow_tint_rgb": [0.75, 0.85, 1.0], "shadow_tint_r": 0.25}}',
+                '{"schema_version": 1, "color_grade": {}}',
+                '{"schema_version": 1, "atmosphere": {"sky_horizon_mix": 1.20}}',
+                '{"schema_version": 1, "atmosphere": {"sun_azimuth_deg": 400.0}}',
+                '{"schema_version": 1, "atmosphere": {}}',
+                '{"schema_version": 1, "color_grade": {"vignette_strength": 0.30}, "hd2d_look_bundle": {"color_grade": {"vignette_strength": 0.60}}}',
+                '{"schema_version": 1, "atmosphere": {"weather_sheen": 0.20}, "hd2d_look_bundle": {"atmosphere": {"weather_sheen": 0.80}}}',
+            ):
+                bad_res = sw.import_hd2d_look_json(bad_json)
+                self.assertFalse(bad_res["ok"])
+                self.assertEqual(bad_res.get("code"), -32602)
+            for conf_kwargs in (
+                {"color_grade": {"vignette_strength": 0.30}, "vignette_strength": 0.60},
+                {"atmosphere": {"sky_horizon_mix": 0.20}, "sky_horizon_mix": 0.70},
+            ):
+                with self.assertRaises(studio.SupervisoryRpcError) as conf_ctx:
+                    sw.client.set_hd2d_camera(**conf_kwargs, dry_run=True)
+                self.assertEqual(conf_ctx.exception.code, -32602)
+            self.assertAlmostEqual(sw.hd2d_cg_vignette_spin.value(), 0.00, places=2)
+            self.assertAlmostEqual(sw.hd2d_atmos_sky_mix_spin.value(), 0.00, places=2)
+
+            sw._set_hd2d_preset_combo("hd2d_diorama", sync_spins=True)
+            sw.hd2d_cg_vignette_spin.setValue(0.42)
+            sw.hd2d_cg_shadow_tint_r_spin.setValue(0.75)
+            sw.hd2d_cg_shadow_tint_g_spin.setValue(0.85)
+            sw.hd2d_cg_shadow_tint_b_spin.setValue(1.00)
+            sw.hd2d_cg_saturation_spin.setValue(1.35)
+            sw.hd2d_cg_contrast_spin.setValue(1.18)
+            sw.hd2d_atmos_sky_mix_spin.setValue(0.62)
+            sw.hd2d_atmos_sun_shaft_spin.setValue(0.55)
+            sw.hd2d_atmos_sun_azimuth_spin.setValue(135.0)
+            sw.hd2d_atmos_weather_sheen_spin.setValue(0.48)
+            sw.hd2d_look_bundle_name_edit.setText("stadium_dusk_grade")
+            sw.hd2d_morph_frames_spin.setValue(24)
+
+            dr_res = sw.apply_hd2d_camera(dry_run=True)
+            self.assertIsNotNone(dr_res)
+            self.assertTrue(dr_res.get("dry_run"))
+            self.assertAlmostEqual((dr_res.get("color_grade") or {}).get("vignette_strength", -1.0), 0.42, places=2)
+            self.assertAlmostEqual((dr_res.get("atmosphere") or {}).get("sky_horizon_mix", -1.0), 0.62, places=2)
+            self.assertAlmostEqual(srv.color_grade["vignette_strength"], 0.00, places=2)
+            self.assertAlmostEqual(srv.atmosphere["sky_horizon_mix"], 0.00, places=2)
+
+            res = sw.apply_hd2d_camera(morph_frames=0)
+            self.assertIsNotNone(res)
+            self.assertTrue(res.get("accepted"))
+            self.assertAlmostEqual(srv.color_grade["vignette_strength"], 0.42, places=2)
+            self.assertAlmostEqual(srv.color_grade["shadow_tint_r"], 0.75, places=2)
+            self.assertAlmostEqual(srv.color_grade["saturation"], 1.35, places=2)
+            self.assertAlmostEqual(srv.color_grade["contrast"], 1.18, places=2)
+            self.assertAlmostEqual(srv.atmosphere["sky_horizon_mix"], 0.62, places=2)
+            self.assertAlmostEqual(srv.atmosphere["sun_shaft_intensity"], 0.55, places=2)
+            self.assertAlmostEqual(srv.atmosphere["sun_azimuth_deg"], 135.0, places=1)
+            self.assertAlmostEqual(srv.atmosphere["weather_sheen"], 0.48, places=2)
+            self.assertIn("vig=0.42 tint=(0.75,0.85,1.00) sat=1.35 ccon=1.18", sw.hd2d_camera_label.text())
+            self.assertIn("sky=0.62 shaft=0.55 az=135 sheen=0.48", sw.hd2d_camera_label.text())
+            self.assertIn("color_grade:", sw.ecs_inspector_label.toolTip())
+            self.assertIn("atmosphere:", sw.ecs_inspector_label.toolTip())
+
+            delta = sw.pull_replay_fx_delta()
+            self.assertTrue(delta["ok"])
+            self.assertAlmostEqual(delta["latest_hd2d_vignette_strength"], 0.42, places=2)
+            self.assertAlmostEqual(delta["latest_hd2d_shadow_tint_r"], 0.75, places=2)
+            self.assertAlmostEqual(delta["latest_hd2d_color_saturation"], 1.35, places=2)
+            self.assertAlmostEqual(delta["latest_hd2d_color_contrast"], 1.18, places=2)
+            self.assertAlmostEqual(delta["latest_hd2d_sky_horizon_mix"], 0.62, places=2)
+            self.assertAlmostEqual(delta["latest_hd2d_sun_shaft_intensity"], 0.55, places=2)
+            self.assertAlmostEqual(delta["latest_hd2d_sun_azimuth_deg"], 135.0, places=1)
+            self.assertAlmostEqual(delta["latest_hd2d_weather_sheen"], 0.48, places=2)
+
+            with tempfile.TemporaryDirectory() as tmp:
+                tp = Path(tmp)
+                rfx_exp = sw.export_replay_fx_to_path(tp / "replay_18bc.json")
+                self.assertTrue(rfx_exp["ok"])
+                self.assertAlmostEqual(rfx_exp["latest_hd2d_vignette_strength"], 0.42, places=2)
+                self.assertAlmostEqual(rfx_exp["latest_hd2d_sky_horizon_mix"], 0.62, places=2)
+
+                fx_exp = sw.export_fx_scene_to_path(tp / "fx_18bc.json")
+                self.assertTrue(fx_exp["ok"])
+                self.assertAlmostEqual((fx_exp.get("color_grade") or {}).get("vignette_strength", -1.0), 0.42, places=2)
+                self.assertAlmostEqual(((fx_exp.get("hd2d_look_bundle") or {}).get("atmosphere") or {}).get("weather_sheen", -1.0), 0.48, places=2)
+
+                cand_cg = json.loads((tp / "fx_18bc.json").read_text(encoding="utf-8"))
+                cand_cg.pop("color_grade", None)
+                cand_cg.setdefault("hd2d_look_bundle", {}).setdefault("color_grade", {})["vignette_strength"] = 0.65
+                diff_cg = sw.diff_fx_scene(json_text=json.dumps(cand_cg))
+                self.assertTrue(diff_cg["ok"])
+                self.assertTrue(diff_cg["color_grade_changed"])
+                self.assertTrue(diff_cg["look_bundle_changed"])
+                self.assertIn("color_grade_changed", sw.diff_fx_scene_label.text())
+
+                cand_at = json.loads((tp / "fx_18bc.json").read_text(encoding="utf-8"))
+                cand_at.pop("atmosphere", None)
+                cand_at.setdefault("hd2d_look_bundle", {}).setdefault("atmosphere", {})["sky_horizon_mix"] = 0.90
+                diff_at = sw.diff_fx_scene(json_text=json.dumps(cand_at))
+                self.assertTrue(diff_at["ok"])
+                self.assertTrue(diff_at["atmosphere_changed"])
+                self.assertTrue(diff_at["look_bundle_changed"])
+                self.assertIn("atmosphere_changed", sw.diff_fx_scene_label.text())
+
+                look_p = tp / "look_18bc.json"
+                sw.save_hd2d_look_json_to_path(look_p)
+                sw.reset_fx_scene()
+                self.app.processEvents()
+                self.assertAlmostEqual(sw.hd2d_cg_vignette_spin.value(), 0.00, places=2)
+                self.assertAlmostEqual(sw.hd2d_cg_saturation_spin.value(), 1.00, places=2)
+                self.assertAlmostEqual(sw.hd2d_atmos_sky_mix_spin.value(), 0.00, places=2)
+                self.assertAlmostEqual(sw.hd2d_atmos_sun_azimuth_spin.value(), 45.0, places=1)
+                self.assertAlmostEqual(srv.color_grade["vignette_strength"], 0.00, places=2)
+                self.assertAlmostEqual(srv.atmosphere["sky_horizon_mix"], 0.00, places=2)
+
+                imp = sw.import_hd2d_look_json(look_p)
+                self.assertTrue(imp["ok"])
+                self.assertAlmostEqual(sw.hd2d_cg_vignette_spin.value(), 0.42, places=2)
+                self.assertAlmostEqual(sw.hd2d_cg_shadow_tint_r_spin.value(), 0.75, places=2)
+                self.assertAlmostEqual(sw.hd2d_cg_saturation_spin.value(), 1.35, places=2)
+                self.assertAlmostEqual(sw.hd2d_cg_contrast_spin.value(), 1.18, places=2)
+                self.assertAlmostEqual(sw.hd2d_atmos_sky_mix_spin.value(), 0.62, places=2)
+                self.assertAlmostEqual(sw.hd2d_atmos_sun_shaft_spin.value(), 0.55, places=2)
+                self.assertAlmostEqual(sw.hd2d_atmos_sun_azimuth_spin.value(), 135.0, places=1)
+                self.assertAlmostEqual(sw.hd2d_atmos_weather_sheen_spin.value(), 0.48, places=2)
+
+                sw.reset_fx_scene()
+                self.app.processEvents()
+                bundle_imp = sw.import_hd2d_look_json({
+                    "schema_version": 1,
+                    "hd2d_look_bundle": {
+                        "name": "nested_bundle_18bc",
+                        "hd2d_camera_preset": "hd2d_night_rain",
+                        "color_grade": {"vignette_strength": 0.35, "shadow_tint_rgb": [0.70, 0.80, 0.95], "saturation": 1.22, "contrast": 1.12},
+                        "atmosphere": {"sky_horizon_mix": 0.44, "sun_shaft_intensity": 0.33, "sun_azimuth_deg": 210.0, "weather_sheen": 0.65},
+                    },
+                })
+                self.assertTrue(bundle_imp["ok"])
+                self.assertEqual(sw.hd2d_look_bundle_name_edit.text(), "nested_bundle_18bc")
+                self.assertAlmostEqual(sw.hd2d_cg_vignette_spin.value(), 0.35, places=2)
+                self.assertAlmostEqual(sw.hd2d_cg_shadow_tint_r_spin.value(), 0.70, places=2)
+                self.assertAlmostEqual(sw.hd2d_atmos_sky_mix_spin.value(), 0.44, places=2)
+                self.assertAlmostEqual(sw.hd2d_atmos_weather_sheen_spin.value(), 0.65, places=2)
+
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            self.assertAlmostEqual(sw.hd2d_cg_vignette_spin.value(), 0.00, places=2)
+            self.assertAlmostEqual(sw.hd2d_atmos_sky_mix_spin.value(), 0.00, places=2)
             srv_orig.close()
             srv.close()
 

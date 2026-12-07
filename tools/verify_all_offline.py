@@ -502,6 +502,10 @@ def run_keeper_divergence_combo_shots_differential_if_available(repo_root: pathl
     return _run_optional_6502_script(repo_root, build_dir, "check_keeper_divergence_and_combo_shots_original.py")
 
 
+def run_aerial_wall_captain_morale_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_aerial_shots_wall_blocks_and_captain_morale_original.py")
+
+
 def _resolve_editor_python(repo_root: pathlib.Path, explicit: Optional[pathlib.Path] = None) -> Optional[pathlib.Path]:
     if explicit is not None:
         resolved = explicit.resolve()
@@ -989,6 +993,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ("49. Campaign Password Edges & Late-Whistle 6502", run_campaign_password_edges_late_whistle_differential_if_available),
         ("50. CPU AI Movement, XP & Match Stats 6502", run_cpu_ai_movement_match_stats_differential_if_available),
         ("51. Keeper Divergence & Combo Shots 6502", run_keeper_divergence_combo_shots_differential_if_available),
+        ("52. Aerial Shots, Foul-Wall & Morale 6502", run_aerial_wall_captain_morale_differential_if_available),
     ):
         t0 = time.monotonic()
         try:

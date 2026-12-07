@@ -3546,6 +3546,72 @@ with tempfile.TemporaryDirectory(prefix="captain_cleanup_sub_") as tmp:
         with self.assertRaises(AssertionError):
             e2e_mod._validate_story_self_check_doc({**sample_story, "invalid_expression_count": 1}, "bad_expr")
 
+    def test_sprint11_wave_d_gate52_and_self_check_all_contract(self):
+        import importlib.util
+        repo_root = Path(__file__).resolve().parent.parent
+        vao_path = repo_root / "tools" / "verify_all_offline.py"
+        spec_vao = importlib.util.spec_from_file_location("verify_all_offline", vao_path)
+        vao = importlib.util.module_from_spec(spec_vao)
+        assert spec_vao.loader is not None
+        spec_vao.loader.exec_module(vao)
+
+        vao_src = vao_path.read_text(encoding="utf-8")
+        self.assertIn("52. Aerial Shots, Foul-Wall & Morale 6502", vao_src)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_repo = Path(tmp) / "repo"
+            fake_repo.mkdir()
+            fake_build = Path(tmp) / "build"
+            fake_build.mkdir()
+            missing_rom = Path(tmp) / "missing_rom.nes"
+            runner_name = "run_aerial_wall_captain_morale_differential_if_available"
+            script_name = "check_aerial_shots_wall_blocks_and_captain_morale_original.py"
+            status, detail = getattr(vao, runner_name)(fake_repo, fake_build)
+            self.assertEqual(status, "SKIPPED")
+            self.assertTrue("SKIPPED" in detail or "Captain-Majid-analysis" in detail)
+
+            proc = subprocess.run(
+                [sys.executable, str(repo_root / "tools" / script_name), "--rom", str(missing_rom)],
+                cwd=repo_root,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f"{script_name}: {proc.stdout}\n{proc.stderr}")
+            self.assertIn("SKIPPED:", proc.stdout)
+
+        e2e_path = repo_root / "tools" / "test_supervisory_e2e_live.py"
+        e2e_src = e2e_path.read_text(encoding="utf-8")
+        for needle in (
+            "sprint11_wave_d_verified",
+            "campaign_self_check_parity",
+            "self_check_all_parity",
+            "--campaign-self-check",
+            "--self-check-all",
+            "color_grade_changed",
+            "atmosphere_changed",
+        ):
+            self.assertIn(needle, e2e_src)
+
+        spec_e2e = importlib.util.spec_from_file_location("test_supervisory_e2e_live", e2e_path)
+        e2e_mod = importlib.util.module_from_spec(spec_e2e)
+        assert spec_e2e.loader is not None
+        spec_e2e.loader.exec_module(e2e_mod)
+        sample_camp = {
+            "schema": "captain.classic.campaign_self_check.v1",
+            "all_checks_passed": True,
+            "stage_count": 34,
+            "covered_stage_count": 34,
+            "localized_en_count": 34,
+            "localized_ar_count": 34,
+            "localized_ja_count": 34,
+            "campaign_digest": "0x262106d6ec1e8d34",
+            "stages": [{"stage": i + 1} for i in range(34)],
+        }
+        e2e_mod._validate_campaign_self_check_doc(sample_camp, "integrity_test")
+        with self.assertRaises(AssertionError):
+            e2e_mod._validate_campaign_self_check_doc({**sample_camp, "localized_ar_count": 33}, "bad_camp")
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT

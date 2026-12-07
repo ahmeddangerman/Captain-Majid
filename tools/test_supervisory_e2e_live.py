@@ -491,6 +491,8 @@ def verify_live_host(
             ("pitch_zone_rim_morph_original_lockout", lambda: client.set_pitch_zone("orig_rim_morph_zone", 60, 120, 60, 140, sprite_rim={"intensity": 0.65, "thickness_px": 2.5, "angle_deg": 120.0}, hd2d_morph_frames=24, dry_run=True)),
             ("look_bundle_name_original_lockout", lambda: client.set_hd2d_camera(look_bundle_name="orig_bundle", dry_run=True)),
             ("dof_bloom_original_lockout", lambda: client.set_hd2d_camera(dof_bloom={"focal_y": 0.24, "focal_band": 0.18, "bloom_threshold": 0.42, "bloom_knee": 0.36}, dry_run=True)),
+            ("color_grade_original_lockout", lambda: client.set_hd2d_camera(color_grade={"vignette_strength": 0.42, "shadow_tint_rgb": [0.75, 0.85, 1.0], "saturation": 1.35, "contrast": 1.18}, dry_run=True)),
+            ("atmosphere_original_lockout", lambda: client.set_hd2d_camera(atmosphere={"sky_horizon_mix": 0.62, "sun_shaft_intensity": 0.55, "sun_azimuth_deg": 135.0, "weather_sheen": 0.48}, dry_run=True)),
             ("camera_director_original_lockout", lambda: client.set_camera_director(camera_zoom=1.2, pan_x=8.0)),
             ("camera_director_dry_run_original_lockout", lambda: client.set_camera_director(camera_zoom=1.2, pan_x=8.0, dry_run=True)),
             ("add_pitch_zone_original_lockout", lambda: client.add_pitch_zone("orig_prio", 40, 100, 60, 140, priority=200)),
@@ -2416,6 +2418,171 @@ def verify_live_host(
             _validate_story_self_check_doc(story_sc_doc, exe_path.name)
             results["story_self_check_json"] = story_sc_line
             results["sprint11_wave_c_verified"] = True
+
+            # Sprint 11 Wave D (18B + 18C + 16A/B): color_grade & atmosphere RPC/ReplayFX/diff/reset + --campaign-self-check & --self-check-all parity
+            for bad_18bc_name, bad_18bc_fn in (
+                ("cg_vignette_over_max", lambda: client_sc.set_hd2d_camera(vignette_strength=0.90, dry_run=True)),
+                ("cg_saturation_over_max", lambda: client_sc.set_hd2d_camera(saturation=2.50, dry_run=True)),
+                ("cg_contrast_under_min", lambda: client_sc.set_hd2d_camera(contrast=0.30, dry_run=True)),
+                ("cg_rgb_out_of_range", lambda: client_sc.set_hd2d_camera(color_grade={"shadow_tint_rgb": [1.2, 0.5, 0.5]}, dry_run=True)),
+                ("cg_rgb_scalar_conflict", lambda: client_sc.set_hd2d_camera(color_grade={"shadow_tint_rgb": [0.75, 0.85, 1.0], "shadow_tint_r": 0.25}, dry_run=True)),
+                ("cg_nested_flat_conflict", lambda: client_sc.set_hd2d_camera(color_grade={"vignette_strength": 0.30}, vignette_strength=0.60, dry_run=True)),
+                ("empty_color_grade", lambda: client_sc.set_hd2d_camera(color_grade={}, dry_run=True)),
+                ("at_sky_over_max", lambda: client_sc.set_hd2d_camera(sky_horizon_mix=1.20, dry_run=True)),
+                ("at_azimuth_over_max", lambda: client_sc.set_hd2d_camera(sun_azimuth_deg=400.0, dry_run=True)),
+                ("at_nested_flat_conflict", lambda: client_sc.set_hd2d_camera(atmosphere={"sky_horizon_mix": 0.20}, sky_horizon_mix=0.70, dry_run=True)),
+                ("empty_atmosphere", lambda: client_sc.set_hd2d_camera(atmosphere={}, dry_run=True)),
+            ):
+                try:
+                    bad_18bc_fn()
+                except studio.SupervisoryRpcError as exc:
+                    if exc.code != -32602:
+                        raise AssertionError(f"{exe_path.name} {bad_18bc_name} expected -32602, got {exc}") from exc
+                else:
+                    raise AssertionError(f"{exe_path.name} accepted invalid {bad_18bc_name}")
+
+            dr_18bc = client_sc.set_hd2d_camera(
+                color_grade={"vignette_strength": 0.42, "shadow_tint_rgb": [0.75, 0.85, 1.0], "saturation": 1.35, "contrast": 1.18},
+                atmosphere={"sky_horizon_mix": 0.62, "sun_shaft_intensity": 0.55, "sun_azimuth_deg": 135.0, "weather_sheen": 0.48},
+                morph_frames=24,
+                dry_run=True,
+            )
+            if (
+                not dr_18bc.get("dry_run")
+                or abs(float((dr_18bc.get("color_grade") or {}).get("vignette_strength", -1.0)) - 0.42) > 0.01
+                or abs(float((dr_18bc.get("atmosphere") or {}).get("sky_horizon_mix", -1.0)) - 0.62) > 0.01
+            ):
+                raise AssertionError(f"{exe_path.name} dry_run color_grade/atmosphere failed: {dr_18bc}")
+            if (
+                abs(float((client_sc.get_telemetry().get("color_grade") or {}).get("vignette_strength", -1.0))) > 0.01
+                or abs(float((client_sc.get_telemetry().get("atmosphere") or {}).get("sky_horizon_mix", -1.0))) > 0.01
+            ):
+                raise AssertionError(f"{exe_path.name} dry_run color_grade/atmosphere mutated telemetry")
+
+            morph_18bc = client_sc.set_hd2d_camera(
+                color_grade={"vignette_strength": 0.42, "shadow_tint_rgb": [0.75, 0.85, 1.0], "saturation": 1.35, "contrast": 1.18},
+                atmosphere={"sky_horizon_mix": 0.62, "sun_shaft_intensity": 0.55, "sun_azimuth_deg": 135.0, "weather_sheen": 0.48},
+                morph_frames=24,
+            )
+            if not morph_18bc.get("accepted") or int(morph_18bc.get("morph_frames", -1)) != 24:
+                raise AssertionError(f"{exe_path.name} morph color_grade/atmosphere failed: {morph_18bc}")
+            live_18bc = client_sc.set_hd2d_camera(
+                color_grade={"vignette_strength": 0.42, "shadow_tint_rgb": [0.75, 0.85, 1.0], "saturation": 1.35, "contrast": 1.18},
+                atmosphere={"sky_horizon_mix": 0.62, "sun_shaft_intensity": 0.55, "sun_azimuth_deg": 135.0, "weather_sheen": 0.48},
+            )
+            if not live_18bc.get("accepted"):
+                raise AssertionError(f"{exe_path.name} immediate color_grade/atmosphere failed: {live_18bc}")
+            time.sleep(0.06)
+            tel_18bc = client_sc.get_telemetry()
+            sum_18bc = client_sc.get_ecs_entity_summary()
+            tel_cg = tel_18bc.get("color_grade") or {}
+            sum_cg = sum_18bc.get("color_grade") or {}
+            tel_at = tel_18bc.get("atmosphere") or {}
+            sum_at = sum_18bc.get("atmosphere") or {}
+            if (
+                not tel_cg.get("active")
+                or abs(float(tel_cg.get("vignette_strength", -1.0)) - 0.42) > 0.01
+                or abs(float(tel_cg.get("shadow_tint_r", -1.0)) - 0.75) > 0.01
+                or abs(float(tel_cg.get("saturation", -1.0)) - 1.35) > 0.01
+                or abs(float(sum_cg.get("contrast", -1.0)) - 1.18) > 0.01
+                or not tel_at.get("active")
+                or abs(float(tel_at.get("sky_horizon_mix", -1.0)) - 0.62) > 0.01
+                or abs(float(tel_at.get("sun_shaft_intensity", -1.0)) - 0.55) > 0.01
+                or abs(float(tel_at.get("sun_azimuth_deg", -1.0)) - 135.0) > 0.2
+                or abs(float(sum_at.get("weather_sheen", -1.0)) - 0.48) > 0.01
+            ):
+                raise AssertionError(f"{exe_path.name} Sprint 18B/18C telemetry/summary mismatch: tel=({tel_cg},{tel_at}) sum=({sum_cg},{sum_at})")
+
+            rfx_18bc = client_sc.get_replay_fx_keyframes()
+            kfs_18bc = rfx_18bc.get("keyframes") if isinstance(rfx_18bc, dict) and isinstance(rfx_18bc.get("keyframes"), list) else []
+            if not kfs_18bc or not any(
+                isinstance(kf, dict)
+                and abs(float(kf.get("hd2d_vignette_strength", -1.0)) - 0.42) < 0.02
+                and abs(float(kf.get("hd2d_color_saturation", -1.0)) - 1.35) < 0.02
+                and abs(float(kf.get("hd2d_sky_horizon_mix", -1.0)) - 0.62) < 0.02
+                and abs(float(kf.get("hd2d_sun_azimuth_deg", -1.0)) - 135.0) < 0.5
+                for kf in kfs_18bc
+            ):
+                raise AssertionError(f"{exe_path.name} Replay FX keyframes missing Sprint 18B/18C fields: {kfs_18bc[-2:] if kfs_18bc else []}")
+
+            exp_18bc = client_sc.export_fx_scene_json()
+            exp_cg = exp_18bc.get("color_grade") if isinstance(exp_18bc, dict) else None
+            exp_at = exp_18bc.get("atmosphere") if isinstance(exp_18bc, dict) else None
+            exp_bundle = exp_18bc.get("hd2d_look_bundle") if isinstance(exp_18bc, dict) and isinstance(exp_18bc.get("hd2d_look_bundle"), dict) else {}
+            if (
+                not isinstance(exp_cg, dict)
+                or abs(float(exp_cg.get("vignette_strength", -1.0)) - 0.42) > 0.01
+                or abs(float(((exp_bundle.get("color_grade") or {}).get("contrast", -1.0))) - 1.18) > 0.01
+                or not isinstance(exp_at, dict)
+                or abs(float(exp_at.get("sky_horizon_mix", -1.0)) - 0.62) > 0.01
+                or abs(float(((exp_bundle.get("atmosphere") or {}).get("weather_sheen", -1.0))) - 0.48) > 0.01
+            ):
+                raise AssertionError(f"{exe_path.name} export_fx_scene_json missing color_grade/atmosphere: {exp_18bc}")
+            if not client_sc.diff_fx_scene(exp_18bc["json"]).get("digest_match"):
+                raise AssertionError(f"{exe_path.name} Sprint 18B/18C export->diff roundtrip mismatch")
+            cand_cg = json.loads(str(exp_18bc.get("json") or "{}"))
+            cand_cg.pop("hd2d_look_bundle", None)
+            cand_cg.setdefault("color_grade", {})["vignette_strength"] = 0.65
+            diff_cg = client_sc.diff_fx_scene(json.dumps(cand_cg))
+            if not diff_cg.get("color_grade_changed") or not diff_cg.get("look_bundle_changed"):
+                raise AssertionError(f"{exe_path.name} diff_fx_scene did not report color_grade_changed: {diff_cg}")
+            cand_at = json.loads(str(exp_18bc.get("json") or "{}"))
+            cand_at.pop("hd2d_look_bundle", None)
+            cand_at.setdefault("atmosphere", {})["sky_horizon_mix"] = 0.90
+            diff_at = client_sc.diff_fx_scene(json.dumps(cand_at))
+            if not diff_at.get("atmosphere_changed") or not diff_at.get("look_bundle_changed"):
+                raise AssertionError(f"{exe_path.name} diff_fx_scene did not report atmosphere_changed: {diff_at}")
+
+            client_sc.reset_fx_scene()
+            time.sleep(0.05)
+            tel_18bc_rst = client_sc.get_telemetry()
+            if (tel_18bc_rst.get("color_grade") or {}).get("active") or (tel_18bc_rst.get("atmosphere") or {}).get("active"):
+                raise AssertionError(f"{exe_path.name} reset_fx_scene did not restore neutral color_grade/atmosphere: {tel_18bc_rst}")
+
+            camp_sc_proc = subprocess.run(
+                [
+                    str(exe_path),
+                    str(pack_path),
+                    "--resume",
+                    str(save_path),
+                    "--no-audio",
+                    "--campaign-self-check",
+                ],
+                cwd=build_dir,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if camp_sc_proc.returncode != 0:
+                raise AssertionError(f"{exe_path.name} --campaign-self-check failed ({camp_sc_proc.returncode}): {camp_sc_proc.stderr}")
+            camp_sc_line = camp_sc_proc.stdout.strip().splitlines()[-1]
+            _validate_campaign_self_check_doc(json.loads(camp_sc_line), exe_path.name)
+            results["campaign_self_check_json"] = camp_sc_line
+
+            all_sc_proc = subprocess.run(
+                [
+                    str(exe_path),
+                    str(pack_path),
+                    "--resume",
+                    str(save_path),
+                    "--mod-pack",
+                    str(showcase_dir),
+                    "--no-audio",
+                    "--self-check-all",
+                ],
+                cwd=build_dir,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if all_sc_proc.returncode != 0:
+                raise AssertionError(f"{exe_path.name} --self-check-all failed ({all_sc_proc.returncode}): {all_sc_proc.stderr}")
+            all_sc_line = all_sc_proc.stdout.strip().splitlines()[-1]
+            _validate_all_self_checks_doc(json.loads(all_sc_line), exe_path.name)
+            results["self_check_all_json"] = all_sc_line
+            results["sprint11_wave_d_verified"] = True
             results["universal_dry_run_and_emitter_overrides_verified"] = True
             results["dry_run_counters_verified"] = True
             results["dry_run_validation_supported"] = True
@@ -2531,6 +2698,43 @@ def _validate_story_self_check_doc(doc: Any, label: str = "host") -> None:
         raise AssertionError(f"{label} --story-self-check invalid story_digest: {s_dig!r}")
 
 
+def _validate_campaign_self_check_doc(doc: Any, label: str = "host") -> None:
+    if not isinstance(doc, dict):
+        raise AssertionError(f"{label} --campaign-self-check output not a JSON object: {doc}")
+    if doc.get("schema") != "captain.classic.campaign_self_check.v1":
+        raise AssertionError(f"{label} --campaign-self-check bad schema: {doc.get('schema')!r}")
+    if not doc.get("all_checks_passed"):
+        raise AssertionError(f"{label} --campaign-self-check all_checks_passed is False: {doc}")
+    for ckey in ("stage_count", "covered_stage_count", "localized_en_count", "localized_ar_count", "localized_ja_count"):
+        if int(doc.get(ckey, -1)) != 34:
+            raise AssertionError(f"{label} --campaign-self-check expected {ckey}==34, got {doc.get(ckey)}")
+    dig = str(doc.get("campaign_digest") or "")
+    if not dig.startswith("0x") or len(dig) != 18 or any(ch not in "0123456789abcdef" for ch in dig[2:]):
+        raise AssertionError(f"{label} --campaign-self-check invalid campaign_digest: {dig!r}")
+    stages = doc.get("stages")
+    if not isinstance(stages, list) or len(stages) != 34:
+        raise AssertionError(f"{label} --campaign-self-check expected 34 stages array, got {len(stages) if isinstance(stages, list) else type(stages)}")
+
+
+def _validate_all_self_checks_doc(doc: Any, label: str = "host") -> None:
+    if not isinstance(doc, dict):
+        raise AssertionError(f"{label} --self-check-all output not a JSON object: {doc}")
+    if doc.get("schema") != "captain.classic.all_self_checks.v1":
+        raise AssertionError(f"{label} --self-check-all bad schema: {doc.get('schema')!r}")
+    if not doc.get("all_checks_passed"):
+        raise AssertionError(f"{label} --self-check-all all_checks_passed is False: {doc}")
+    udig = str(doc.get("unified_digest") or "")
+    if not udig.startswith("0x") or len(udig) != 18 or any(ch not in "0123456789abcdef" for ch in udig[2:]):
+        raise AssertionError(f"{label} --self-check-all invalid unified_digest: {udig!r}")
+    cp = doc.get("checks_passed")
+    if not isinstance(cp, dict) or not all(bool(cp.get(k)) for k in ("sprite_pack", "audio_pack", "mod_pack", "story", "campaign")):
+        raise AssertionError(f"{label} --self-check-all checks_passed invalid: {cp}")
+    _validate_audio_pack_self_check_doc(doc.get("audio_pack"), f"{label}.audio_pack")
+    _validate_mod_pack_self_check_doc(doc.get("mod_pack"), f"{label}.mod_pack")
+    _validate_story_self_check_doc(doc.get("story"), f"{label}.story")
+    _validate_campaign_self_check_doc(doc.get("campaign"), f"{label}.campaign")
+
+
 def run_supervisory_e2e(
     build_dir: pathlib.Path,
     *,
@@ -2605,6 +2809,18 @@ def run_supervisory_e2e(
                 raise AssertionError(f"Cross-host --story-self-check parity mismatch:\n{story_sc_jsons[0]}\nvs\n{story_sc_jsons[1]}")
             for r in live_results:
                 r["story_self_check_parity"] = True
+        camp_sc_jsons = [str(r.pop("campaign_self_check_json", "") or "") for r in live_results]
+        if len([s for s in camp_sc_jsons if s]) == 2:
+            if camp_sc_jsons[0] != camp_sc_jsons[1]:
+                raise AssertionError(f"Cross-host --campaign-self-check parity mismatch:\n{camp_sc_jsons[0]}\nvs\n{camp_sc_jsons[1]}")
+            for r in live_results:
+                r["campaign_self_check_parity"] = True
+        all_sc_jsons = [str(r.pop("self_check_all_json", "") or "") for r in live_results]
+        if len([s for s in all_sc_jsons if s]) == 2:
+            if all_sc_jsons[0] != all_sc_jsons[1]:
+                raise AssertionError(f"Cross-host --self-check-all parity mismatch:\n{all_sc_jsons[0]}\nvs\n{all_sc_jsons[1]}")
+            for r in live_results:
+                r["self_check_all_parity"] = True
 
     return {
         "ok": True,
@@ -2998,6 +3214,7 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             "check_campaign_password_edges_and_late_whistle_original.py",
             "check_cpu_ai_movement_and_match_stats_original.py",
             "check_keeper_divergence_and_combo_shots_original.py",
+            "check_aerial_shots_wall_blocks_and_captain_morale_original.py",
         ):
             proc = subprocess.run(
                 [sys.executable, str(REPO_ROOT / "tools" / script_name), "--rom", str(missing_rom)],
@@ -4429,6 +4646,175 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             _validate_story_self_check_doc({**sample_story, "covered_stage_count": 33}, "bad_stages")
         with self.assertRaises(AssertionError):
             _validate_story_self_check_doc({**sample_story, "invalid_expression_count": 1}, "bad_expr")
+
+    def test_sprint11_wave_d_gate52_color_grade_atmosphere_and_self_check_all_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv_orig = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        c_orig = studio.LiveEngineSupervisorClient()
+        try:
+            c_orig.connect("127.0.0.1", srv_orig.port)
+            for lock_kwargs in (
+                {"color_grade": {"vignette_strength": 0.42, "shadow_tint_rgb": [0.75, 0.85, 1.0], "saturation": 1.35, "contrast": 1.18}},
+                {"atmosphere": {"sky_horizon_mix": 0.62, "sun_shaft_intensity": 0.55, "sun_azimuth_deg": 135.0, "weather_sheen": 0.48}},
+            ):
+                with self.assertRaises(studio.SupervisoryRpcError) as lock_ctx:
+                    c_orig.set_hd2d_camera(**lock_kwargs, dry_run=True)
+                self.assertEqual(lock_ctx.exception.code, -32001)
+        finally:
+            c_orig.disconnect()
+            srv_orig.close()
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            for bad_kwargs in (
+                {"vignette_strength": 0.90},
+                {"saturation": 2.50},
+                {"contrast": 0.30},
+                {"color_grade": {"shadow_tint_rgb": [1.2, 0.5, 0.5]}},
+                {"color_grade": {"vignette_strength": 0.30}, "vignette_strength": 0.60},
+                {"sky_horizon_mix": 1.20},
+                {"sun_azimuth_deg": 400.0},
+                {"atmosphere": {"sky_horizon_mix": 0.20}, "sky_horizon_mix": 0.70},
+            ):
+                with self.assertRaises(studio.SupervisoryRpcError) as bad_ctx:
+                    client.set_hd2d_camera(**bad_kwargs, dry_run=True)
+                self.assertEqual(bad_ctx.exception.code, -32602)
+
+            dr = client.set_hd2d_camera(
+                color_grade={"vignette_strength": 0.42, "shadow_tint_rgb": [0.75, 0.85, 1.0], "saturation": 1.35, "contrast": 1.18},
+                atmosphere={"sky_horizon_mix": 0.62, "sun_shaft_intensity": 0.55, "sun_azimuth_deg": 135.0, "weather_sheen": 0.48},
+                morph_frames=24,
+                dry_run=True,
+            )
+            self.assertTrue(dr["dry_run"])
+            self.assertAlmostEqual(float((dr.get("color_grade") or {}).get("vignette_strength", -1.0)), 0.42, places=2)
+            self.assertAlmostEqual(float((dr.get("atmosphere") or {}).get("sky_horizon_mix", -1.0)), 0.62, places=2)
+            self.assertAlmostEqual(float((client.get_telemetry().get("color_grade") or {}).get("vignette_strength", -1.0)), 0.00, places=2)
+
+            res = client.set_hd2d_camera(
+                color_grade={"vignette_strength": 0.42, "shadow_tint_rgb": [0.75, 0.85, 1.0], "saturation": 1.35, "contrast": 1.18},
+                atmosphere={"sky_horizon_mix": 0.62, "sun_shaft_intensity": 0.55, "sun_azimuth_deg": 135.0, "weather_sheen": 0.48},
+                morph_frames=24,
+            )
+            self.assertTrue(res["accepted"])
+            kfs = client.get_replay_fx_keyframes()["keyframes"]
+            latest_hd = [k for k in kfs if "hd2d_camera_change" in (k.get("reasons") or [])][-1]
+            self.assertAlmostEqual(float(latest_hd["hd2d_vignette_strength"]), 0.42, places=2)
+            self.assertAlmostEqual(float(latest_hd["hd2d_color_saturation"]), 1.35, places=2)
+            self.assertAlmostEqual(float(latest_hd["hd2d_sky_horizon_mix"]), 0.62, places=2)
+            self.assertAlmostEqual(float(latest_hd["hd2d_sun_azimuth_deg"]), 135.0, places=1)
+
+            exp = client.export_fx_scene_json()
+            self.assertAlmostEqual(float(((exp.get("hd2d_look_bundle") or {}).get("color_grade") or {}).get("vignette_strength", -1.0)), 0.42, places=2)
+            self.assertAlmostEqual(float(((exp.get("hd2d_look_bundle") or {}).get("atmosphere") or {}).get("sky_horizon_mix", -1.0)), 0.62, places=2)
+            cand_cg = json.loads(exp["json"])
+            cand_cg.pop("color_grade", None)
+            cand_cg.setdefault("hd2d_look_bundle", {}).setdefault("color_grade", {})["vignette_strength"] = 0.65
+            diff_cg = client.diff_fx_scene(json.dumps(cand_cg))
+            self.assertTrue(diff_cg["color_grade_changed"])
+            self.assertTrue(diff_cg["look_bundle_changed"])
+            cand_at = json.loads(exp["json"])
+            cand_at.pop("atmosphere", None)
+            cand_at.setdefault("hd2d_look_bundle", {}).setdefault("atmosphere", {})["sky_horizon_mix"] = 0.90
+            diff_at = client.diff_fx_scene(json.dumps(cand_at))
+            self.assertTrue(diff_at["atmosphere_changed"])
+            self.assertTrue(diff_at["look_bundle_changed"])
+        finally:
+            client.disconnect()
+            srv.close()
+
+        sample_camp = {
+            "schema": "captain.classic.campaign_self_check.v1",
+            "all_checks_passed": True,
+            "stage_count": 34,
+            "covered_stage_count": 34,
+            "localized_en_count": 34,
+            "localized_ar_count": 34,
+            "localized_ja_count": 34,
+            "fixture_provider_loaded": True,
+            "fixture_selected_stage_count": 0,
+            "campaign_digest": "0x262106d6ec1e8d34",
+            "stages": [{"stage": i + 1} for i in range(34)],
+        }
+        _validate_campaign_self_check_doc(sample_camp, "self_test")
+        with self.assertRaises(AssertionError):
+            _validate_campaign_self_check_doc({**sample_camp, "covered_stage_count": 33}, "bad_camp")
+
+        sample_all = {
+            "schema": "captain.classic.all_self_checks.v1",
+            "all_checks_passed": True,
+            "unified_digest": "0x831ce4e09d27375d",
+            "checks_passed": {"sprite_pack": True, "audio_pack": True, "mod_pack": True, "story": True, "campaign": True},
+            "sprite_pack": {"frames_progressed": True, "bgra_rgba_roundtrip_exact": True},
+            "audio_pack": {
+                "total_cue_count": 26,
+                "bgm_cue_count": 10,
+                "sfx_cue_count": 16,
+                "custom_wav_cue_count": 0,
+                "synth_fallback_cue_count": 26,
+                "unresolved_cue_count": 0,
+                "sample_rate": 44100,
+                "peak_pcm_abs": 32767,
+                "peak_limit_valid": True,
+                "deterministic_pcm_match": True,
+                "pcm_digest": "1f88e69ca3d32a2e",
+            },
+            "mod_pack": {
+                "all_checks_passed": True,
+                "manifest": {"valid": True},
+                "sprite_pack": {"bgra_rgba_roundtrip_exact": True},
+                "audio_pack": {
+                    "total_cue_count": 26,
+                    "bgm_cue_count": 10,
+                    "sfx_cue_count": 16,
+                    "custom_wav_cue_count": 0,
+                    "synth_fallback_cue_count": 26,
+                    "unresolved_cue_count": 0,
+                    "sample_rate": 44100,
+                    "peak_pcm_abs": 32767,
+                    "peak_limit_valid": True,
+                    "deterministic_pcm_match": True,
+                    "pcm_digest": "1f88e69ca3d32a2e",
+                },
+                "shader_presets": {"builtin_count": 4, "all_builtin_valid": True, "shader_inventory_digest": "0123456789abcdef"},
+            },
+            "story": {
+                "all_checks_passed": True,
+                "script_valid": True,
+                "stage_count": 34,
+                "covered_stage_count": 34,
+                "halftime_cutscene_stage_count": 34,
+                "scene_count": 68,
+                "total_line_count": 204,
+                "canonical_expressions": ["determined", "focused", "confident", "shocked"],
+                "invalid_expression_count": 0,
+                "missing_en_count": 0,
+                "missing_ar_count": 0,
+                "missing_ja_count": 0,
+                "story_digest": "0123456789abcdef",
+            },
+            "campaign": sample_camp,
+        }
+        _validate_all_self_checks_doc(sample_all, "self_test")
+        with self.assertRaises(AssertionError):
+            _validate_all_self_checks_doc({**sample_all, "all_checks_passed": False}, "bad_all")
 
 
 def main(argv: list[str] | None = None) -> int:
