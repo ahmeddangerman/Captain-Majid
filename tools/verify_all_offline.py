@@ -615,6 +615,18 @@ def run_lifecycle_completion_defense_slot_and_projection_differential_if_availab
     return _run_optional_6502_script(repo_root, build_dir, "check_lifecycle_completion_defense_slot_and_projection_original.py")
 
 
+def run_generic_ai_field_area_and_pass_defense_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_generic_ai_field_area_and_pass_defense_original.py")
+
+
+def run_area_defense_menu_special_and_dribble_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_area_defense_menu_special_and_dribble_original.py")
+
+
+def run_keeper_outcome_clearance_race_and_initial_area_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_keeper_outcome_clearance_race_and_initial_area_original.py")
+
+
 def run_pc_foundation_gate(
     repo_root: pathlib.Path,
     build_dir: pathlib.Path,
@@ -693,6 +705,20 @@ def run_pc_full_match_campaign_soak_gate(repo_root: pathlib.Path, build_dir: pat
         cwd=repo_root,
         env=env_py,
         timeout=240,
+    )
+    last = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else "OK"
+    return last
+
+
+def run_pc_audio_chiptune_and_fx_soak_gate(repo_root: pathlib.Path, build_dir: pathlib.Path) -> str:
+    env_py = dict(os.environ)
+    existing_pp = env_py.get("PYTHONPATH", "")
+    env_py["PYTHONPATH"] = os.pathsep.join([str(repo_root)] + ([existing_pp] if existing_pp else []))
+    proc = run_step(
+        [sys.executable, repo_root / "tools" / "test_pc_audio_chiptune_and_fx_soak.py", "--build-dir", build_dir],
+        cwd=repo_root,
+        env=env_py,
+        timeout=180,
     )
     last = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else "OK"
     return last
@@ -1273,6 +1299,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ("80. General Pass, One-Two & Runtime 6502", run_general_pass_one_two_and_runtime_differential_if_available),
         ("81. Area Shot Pipeline & Reentry 6502", run_area_shot_pipeline_and_keeper_reentry_differential_if_available),
         ("82. Lifecycle, Defense Slot & Proj 6502", run_lifecycle_completion_defense_slot_and_projection_differential_if_available),
+        ("84. Generic AI & Pass Defense 6502", run_generic_ai_field_area_and_pass_defense_differential_if_available),
+        ("85. Area Menu, Def Poll & Special 6502", run_area_defense_menu_special_and_dribble_differential_if_available),
+        ("86. Keeper Outcome & Clearance Race 6502", run_keeper_outcome_clearance_race_and_initial_area_differential_if_available),
     ):
         t0 = time.monotonic()
         try:
@@ -1361,6 +1390,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     record(
         "83. PC Full-Match Campaign Soak",
         lambda: run_pc_full_match_campaign_soak_gate(repo_root, build_dir),
+    )
+
+    # 87. Dual-Host Audio, Chiptune, Weather Ambience & Showcase FX Soak
+    record(
+        "87. PC Audio, Chiptune & FX Soak",
+        lambda: run_pc_audio_chiptune_and_fx_soak_gate(repo_root, build_dir),
     )
 
     elapsed = time.monotonic() - started

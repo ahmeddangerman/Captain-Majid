@@ -335,6 +335,25 @@ class VerifyAllOfflineTests(unittest.TestCase):
         self.assertIn("83. PC Full-Match Campaign Soak", src)
         self.assertTrue(hasattr(vao, "run_pc_full_match_campaign_soak_gate"))
 
+    def test_gates_84_to_87_wired_and_offline_skipped_safe(self) -> None:
+        src = (TOOLS_DIR / "verify_all_offline.py").read_text(encoding="utf-8")
+        self.assertIn("87. PC Audio, Chiptune & FX Soak", src)
+        self.assertTrue(hasattr(vao, "run_pc_audio_chiptune_and_fx_soak_gate"))
+        for gate_title, runner, script_name in (
+            ("84. Generic AI & Pass Defense 6502", vao.run_generic_ai_field_area_and_pass_defense_differential_if_available, "check_generic_ai_field_area_and_pass_defense_original.py"),
+            ("85. Area Menu, Def Poll & Special 6502", vao.run_area_defense_menu_special_and_dribble_differential_if_available, "check_area_defense_menu_special_and_dribble_original.py"),
+            ("86. Keeper Outcome & Clearance Race 6502", vao.run_keeper_outcome_clearance_race_and_initial_area_differential_if_available, "check_keeper_outcome_clearance_race_and_initial_area_original.py"),
+        ):
+            self.assertIn(gate_title, src)
+            with self.subTest(script=script_name), tempfile.TemporaryDirectory(prefix="captain_vao_g84_") as tmp:
+                fake_repo = pathlib.Path(tmp) / "repo"
+                fake_repo.mkdir()
+                fake_build = pathlib.Path(tmp) / "build"
+                fake_build.mkdir()
+                status, detail = runner(fake_repo, fake_build)
+                self.assertEqual(status, "SKIPPED")
+                self.assertIn("Captain-Majid-analysis", detail)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
