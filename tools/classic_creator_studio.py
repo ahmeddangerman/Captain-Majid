@@ -3669,6 +3669,27 @@ def scaffold_zero_rom_mod_pack(
     return {"ok": True, **res}
 
 
+def studio_preset_to_toybox_look(
+    studio_preset: dict[str, Any],
+    *,
+    lut_cube_path: str = "",
+    base_look: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Convert a Creator Studio HD-2D Look Preset payload to a Toybox look dict."""
+    toy_mod = _import_tool_sibling("hd2d_lookdev_toybox")
+    return toy_mod.studio_preset_to_toybox_look(
+        studio_preset,
+        lut_cube_path=lut_cube_path,
+        base_look=base_look,
+    )
+
+
+def toybox_look_to_studio_preset(toybox_look: dict[str, Any]) -> dict[str, Any]:
+    """Convert a Toybox Look dict (captain.hd2d.toybox_look.v1) to a Creator Studio Look Preset."""
+    toy_mod = _import_tool_sibling("hd2d_lookdev_toybox")
+    return toy_mod.toybox_look_to_studio_preset(toybox_look)
+
+
 def export_resolve_hd2d_grade_pack_to_dir(
     output_dir: str | os.PathLike | None = None,
     *,
@@ -3694,6 +3715,27 @@ def export_resolve_hd2d_grade_pack_to_dir(
     except Exception as exc:
         raise ValidationError(f"Resolve HD-2D grade pack export failed: {exc}") from exc
     return {"ok": True, **res}
+
+
+def studio_preset_to_toybox_look(
+    studio_preset: dict[str, Any],
+    *,
+    lut_cube_path: str = "",
+    base_look: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Convert a Creator Studio HD-2D Look Preset payload to a Toybox look dict."""
+    toy_mod = _import_tool_sibling("hd2d_lookdev_toybox")
+    return toy_mod.studio_preset_to_toybox_look(
+        studio_preset,
+        lut_cube_path=lut_cube_path,
+        base_look=base_look,
+    )
+
+
+def toybox_look_to_studio_preset(toybox_look: dict[str, Any]) -> dict[str, Any]:
+    """Convert a Toybox Look dict (captain.hd2d.toybox_look.v1) to a Creator Studio Look Preset."""
+    toy_mod = _import_tool_sibling("hd2d_lookdev_toybox")
+    return toy_mod.toybox_look_to_studio_preset(toybox_look)
 
 
 def validate_expansion_story_pack(
@@ -25772,6 +25814,8 @@ def _qt_types():
             self._pitch_zones: list[dict[str, Any]] = []
             self._last_weather_blend_pct: float | None = None
             self._last_telemetry_snap: dict[str, Any] | None = None
+            self._toybox_window: Any | None = None
+            self._last_toybox_lut_cube_path: str = ""
 
             outer = QVBoxLayout(self)
             outer.setContentsMargins(0, 0, 0, 0)
@@ -26354,9 +26398,14 @@ def _qt_types():
             self.export_resolve_grade_pack_button.clicked.connect(self._on_export_resolve_grade_pack_clicked)
             self.open_hd2d_toybox_button = QPushButton("Open HD-2D Look-Dev Toybox...")
             self.open_hd2d_toybox_button.setToolTip(
-                "Open Phase 0 HD-2D Look-Dev Toybox (camera, DoF, shadows, .cube LUT, 1x/2x sprite hot-reload)"
+                "Open Phase 0 HD-2D Look-Dev Toybox seeded from current Studio Look Preset (camera, DoF, shadows, .cube LUT, 1x/2x sprite hot-reload)"
             )
             self.open_hd2d_toybox_button.clicked.connect(self._on_open_hd2d_toybox_clicked)
+            self.import_hd2d_toybox_button = QPushButton("Import Toybox Look...")
+            self.import_hd2d_toybox_button.setToolTip(
+                "Import HD-2D Look-Dev Toybox JSON (captain.hd2d.toybox_look.v1) saved outside the Git repo onto active Studio Look controls"
+            )
+            self.import_hd2d_toybox_button.clicked.connect(self._on_import_hd2d_toybox_clicked)
             cam_grid.addWidget(QLabel("HD2D Tilt/FOV/H"), 3, 0)
             cam_grid.addWidget(self.hd2d_pitch_tilt_spin, 3, 1)
             cam_grid.addWidget(self.hd2d_fov_spin, 3, 2)
@@ -26412,6 +26461,7 @@ def _qt_types():
             cam_look_row.addWidget(self.import_hd2d_look_button)
             cam_look_row.addWidget(self.export_resolve_grade_pack_button)
             cam_look_row.addWidget(self.open_hd2d_toybox_button)
+            cam_look_row.addWidget(self.import_hd2d_toybox_button)
             cam_grid.addWidget(QLabel("Look Preset JSON"), 17, 0)
             cam_grid.addLayout(cam_look_row, 17, 1, 1, 3)
             ctrl_layout.addWidget(cam_box)
@@ -29397,11 +29447,25 @@ def _qt_types():
         def _on_export_resolve_grade_pack_clicked(self) -> None:
             self.export_resolve_hd2d_grade_pack()
 
-        def open_hd2d_lookdev_toybox(self, build_dir: str | Path | None = None):
+        def open_hd2d_lookdev_toybox(
+            self,
+            build_dir: str | Path | None = None,
+            *,
+            lut_cube_path: str = "",
+        ):
             toy_mod = _import_tool_sibling("hd2d_lookdev_toybox")
-            win = toy_mod.launch_toybox_ui(build_dir=Path(build_dir) if build_dir else None, parent_widget=self)
+            studio_payload = self.current_hd2d_look_payload()
+            eff_lut = str(lut_cube_path or self._last_toybox_lut_cube_path or "").strip()
+            seeded_look = toy_mod.studio_preset_to_toybox_look(studio_payload, lut_cube_path=eff_lut)
+            win = toy_mod.launch_toybox_ui(
+                build_dir=Path(build_dir) if build_dir else None,
+                parent_widget=self,
+                initial_look_a=seeded_look,
+            )
             self._toybox_window = win
-            self.status_label.setText("Opened HD-2D Look-Dev Toybox (Phase 0 sandbox)")
+            self.status_label.setText(
+                f"Opened HD-2D Look-Dev Toybox seeded from Studio (preset={studio_payload['preset']}, tilt={studio_payload['pitch_tilt_deg']:.1f})"
+            )
             return win
 
         def _on_open_hd2d_toybox_clicked(self) -> None:
@@ -29893,12 +29957,25 @@ def _qt_types():
             if eff_dry:
                 return {"ok": True, "dry_run": True, "look": parsed, "result": res}
             # Sync UI spins/combo to the validated Look payload after host accepts
+            self._apply_parsed_hd2d_look_to_controls(parsed, prev_preset_data)
+            self.status_label.setText(
+                f"Imported HD-2D Look JSON (preset={parsed['preset']}, tilt={parsed['pitch_tilt_deg']:.1f}, morph={parsed['morph_frames']}f)"
+            )
+            _ = prev_payload
+            return {"ok": True, "look": parsed, "result": res}
+
+        def _apply_parsed_hd2d_look_to_controls(self, parsed: dict[str, Any], prev_preset_data: str) -> None:
+            preset_arg = parsed["preset"] if parsed["preset"] in SUPERVISORY_HD2D_ALL_PRESETS else None
             target_cam_preset = (
                 SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS[preset_arg]["camera_preset"]
                 if preset_arg in SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS
                 else preset_arg
             )
-            target_combo = target_cam_preset if (target_cam_preset and self._hd2d_spins_match_preset(target_cam_preset)) else prev_preset_data
+            target_combo = (
+                target_cam_preset
+                if (target_cam_preset and self._hd2d_spins_match_preset(target_cam_preset))
+                else prev_preset_data
+            )
             self._set_hd2d_preset_combo(target_combo, sync_spins=False)
             self._set_hd2d_look_bundle_preset_combo(
                 preset_arg if preset_arg in SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS else "classic_flat",
@@ -29926,11 +30003,6 @@ def _qt_types():
             self._set_atmosphere_inputs(parsed["atmosphere"])
             self.hd2d_look_bundle_name_edit.setText(str(parsed.get("look_bundle_name") or ""))
             self.hd2d_morph_frames_spin.setValue(int(parsed["morph_frames"]))
-            self.status_label.setText(
-                f"Imported HD-2D Look JSON (preset={parsed['preset']}, tilt={parsed['pitch_tilt_deg']:.1f}, morph={parsed['morph_frames']}f)"
-            )
-            _ = prev_payload
-            return {"ok": True, "look": parsed, "result": res}
 
         def _on_import_hd2d_look_clicked(self) -> None:
             chosen, _ = QFileDialog.getOpenFileName(
@@ -29941,6 +30013,125 @@ def _qt_types():
             )
             if chosen:
                 self.import_hd2d_look_json(chosen)
+
+        def import_toybox_look_json(
+            self,
+            source: str | Path | dict[str, Any],
+            *,
+            apply_to_host: bool | None = None,
+            dry_run: bool | None = None,
+        ) -> dict[str, Any]:
+            toy_mod = _import_tool_sibling("hd2d_lookdev_toybox")
+            if isinstance(source, dict):
+                raw_obj: Any = dict(source)
+            elif isinstance(source, Path) or (isinstance(source, str) and not source.lstrip().startswith("{")):
+                try:
+                    src_path = Path(source)
+                    _reject_links(src_path)
+                    raw_text = src_path.read_text(encoding="utf-8")
+                    raw_obj = json.loads(raw_text)
+                except Exception as exc:
+                    self.last_error_text = str(exc)
+                    self.status_label.setText(f"Import Toybox Look failed: {exc}")
+                    return {"ok": False, "error": str(exc)}
+            else:
+                try:
+                    raw_obj = json.loads(str(source))
+                except Exception as exc:
+                    self.last_error_text = str(exc)
+                    self.status_label.setText(f"Import Toybox Look failed: {exc}")
+                    return {"ok": False, "error": str(exc)}
+
+            if not isinstance(raw_obj, dict) or raw_obj.get("schema") != toy_mod.LOOK_SCHEMA:
+                err = f"Invalid HD-2D Toybox look JSON schema (expected {toy_mod.LOOK_SCHEMA})"
+                self.last_error_text = err
+                self.status_label.setText(err)
+                return {"ok": False, "error": err, "code": -32602}
+
+            merged_toy = toy_mod.make_default_look()
+            merged_toy.update(raw_obj)
+            try:
+                studio_payload = toy_mod.toybox_look_to_studio_preset(merged_toy)
+            except Exception as exc:
+                self.last_error_text = str(exc)
+                self.status_label.setText(f"Import Toybox Look failed: {exc}")
+                return {"ok": False, "error": str(exc), "code": -32602}
+
+            parsed, err = self._validate_hd2d_look_payload(studio_payload)
+            if parsed is None:
+                self.last_error_text = err
+                self.status_label.setText(err)
+                return {"ok": False, "error": err, "code": -32602}
+
+            eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
+            prev_preset_data = str(self.hd2d_preset_combo.currentData() or "classic_flat")
+            host_res: dict[str, Any] | None = None
+            should_push = bool(self.client.connected) if apply_to_host is None else (bool(apply_to_host) and bool(self.client.connected))
+            if should_push:
+                preset_arg = parsed["preset"] if parsed["preset"] in SUPERVISORY_HD2D_ALL_PRESETS else None
+                host_res = self.apply_hd2d_camera(
+                    preset=preset_arg,
+                    pitch_tilt_deg=float(parsed["pitch_tilt_deg"]),
+                    fov_deg=float(parsed["fov_deg"]),
+                    camera_height=float(parsed["camera_height"]),
+                    dof_focal_distance=float(parsed["dof_focal_distance"]),
+                    dof_strength=float(parsed["dof_strength"]),
+                    horizon_fog_density=float(parsed["horizon_fog_density"]),
+                    ground_shadow_strength=float(parsed["ground_shadow_strength"]),
+                    shadow_softness=float(parsed["shadow_softness"]),
+                    ambient_contrast=float(parsed["ambient_contrast"]),
+                    dof_bloom=dict(parsed["dof_bloom"]),
+                    color_grade=dict(parsed["color_grade"]),
+                    atmosphere=dict(parsed["atmosphere"]),
+                    sprite_rim=dict(parsed["sprite_rim"]),
+                    look_bundle_name=parsed.get("look_bundle_name"),
+                    morph_frames=int(parsed["morph_frames"]),
+                    dry_run=eff_dry,
+                )
+                if host_res is None:
+                    return {"ok": False, "error": self.last_error_text or "Import Toybox Look failed"}
+
+            if eff_dry:
+                return {
+                    "ok": True,
+                    "dry_run": True,
+                    "applied_offline": not should_push,
+                    "toybox_look": merged_toy,
+                    "look": parsed,
+                    **({"result": host_res} if host_res is not None else {}),
+                }
+
+            self._apply_parsed_hd2d_look_to_controls(parsed, prev_preset_data)
+            self._last_toybox_lut_cube_path = toy_mod._validate_optional_cube_lut_path(
+                merged_toy.get("lut_cube_path", "")
+            )
+            look_label = str(merged_toy.get("look_name") or parsed.get("look_bundle_name") or "toybox_look")
+            mood_label = str(merged_toy.get("weather_mood") or "clear_day")
+            mode_tag = "live host" if should_push else "offline"
+            self.status_label.setText(
+                f"Imported Toybox Look '{look_label}' ({mood_label}, tilt={parsed['pitch_tilt_deg']:.1f}) -> Studio ({mode_tag})"
+            )
+            return {
+                "ok": True,
+                "applied_offline": not should_push,
+                "toybox_look": merged_toy,
+                "look": parsed,
+                "lut_cube_path": self._last_toybox_lut_cube_path,
+                **({"result": host_res} if host_res is not None else {}),
+            }
+
+        def _on_import_hd2d_toybox_clicked(self) -> None:
+            toy_mod = _import_tool_sibling("hd2d_lookdev_toybox")
+            sandbox_dir = toy_mod.DEFAULT_SANDBOX_PACK_DIR
+            start_dir = str(sandbox_dir if sandbox_dir.is_dir() else (sandbox_dir.parent if sandbox_dir.parent.is_dir() else ""))
+            chosen, _ = QFileDialog.getOpenFileName(
+                self,
+                "Import HD-2D Toybox Look JSON (OUTSIDE Git repo)",
+                start_dir,
+                "JSON Files (*.json)",
+            )
+            if chosen:
+                self.import_toybox_look_json(chosen)
 
         def apply_pitch_zone(
             self,

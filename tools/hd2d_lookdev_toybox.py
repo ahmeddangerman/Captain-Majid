@@ -1679,7 +1679,250 @@ def push_look_to_live_host_rpc(look: dict[str, Any], *, port: int = 47820) -> di
         return {"ok": False, "error": str(exc)}
 
 
-def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = None) -> Any:
+def _clamp_float(value: float, lo: float, hi: float) -> float:
+    return max(lo, min(hi, float(value)))
+
+
+def _validate_optional_cube_lut_path(raw_path: Any) -> str:
+    """Return normalized path string only if *raw_path* points to an existing regular .cube file."""
+    text = str(raw_path or "").strip()
+    if not text or any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        return ""
+    p = Path(text)
+    if p.suffix.lower() != ".cube":
+        return ""
+    if validator.has_link_component(p) or not p.is_file():
+        return ""
+    return str(p)
+
+
+def studio_preset_to_toybox_look(
+    studio_preset: dict[str, Any],
+    *,
+    lut_cube_path: str = "",
+    base_look: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Convert a Creator Studio HD-2D Look Preset payload to a Toybox look dict (captain.hd2d.toybox_look.v1)."""
+    if not isinstance(studio_preset, dict):
+        raise ValueError("studio_preset must be a dictionary")
+
+    cam = studio_preset.get("hd2d_camera") if isinstance(studio_preset.get("hd2d_camera"), dict) else studio_preset
+
+    def _pick(key: str, default: float) -> float:
+        raw = studio_preset.get(key)
+        if raw is None:
+            raw = cam.get(key, default)
+        val = float(raw)
+        if not math.isfinite(val):
+            raise ValueError(f"Non-finite studio preset value for {key!r}")
+        return val
+
+    db = studio_preset.get("dof_bloom") if isinstance(studio_preset.get("dof_bloom"), dict) else {}
+    cg = studio_preset.get("color_grade") if isinstance(studio_preset.get("color_grade"), dict) else {}
+    at = studio_preset.get("atmosphere") if isinstance(studio_preset.get("atmosphere"), dict) else {}
+    rim = studio_preset.get("sprite_rim") if isinstance(studio_preset.get("sprite_rim"), dict) else {}
+
+    look = dict(make_default_look())
+    if isinstance(base_look, dict):
+        look.update(base_look)
+    look["schema"] = LOOK_SCHEMA
+    look["format_version"] = 1
+
+    raw_name = str(studio_preset.get("look_bundle_name") or studio_preset.get("preset") or "studio_look").strip()
+    look["look_name"] = raw_name[:64] or "studio_look"
+
+    preset_tag = str(studio_preset.get("preset") or studio_preset.get("look_bundle_name") or "").strip().lower()
+    weather_sheen = _clamp_float(float(at.get("weather_sheen", 0.0)), 0.0, 1.0)
+    sun_shaft = _clamp_float(float(at.get("sun_shaft_intensity", 0.0)), 0.0, 1.0)
+    sr = _clamp_float(float(cg.get("shadow_tint_r", 1.0)), 0.0, 1.0)
+    sg = _clamp_float(float(cg.get("shadow_tint_g", 1.0)), 0.0, 1.0)
+    sb = _clamp_float(float(cg.get("shadow_tint_b", 1.0)), 0.0, 1.0)
+
+    if "rain" in preset_tag or weather_sheen >= 0.45:
+        weather_mood = "rain_derby"
+    elif "night" in preset_tag or "floodlight" in preset_tag or ((sb - sr) >= 0.15 and sun_shaft >= 0.65):
+        weather_mood = "night_floodlight"
+    elif "sunset" in preset_tag or "dusk" in preset_tag or "golden" in preset_tag or (sr - sb) >= 0.15:
+        weather_mood = "golden_sunset"
+    else:
+        weather_mood = "clear_day"
+    look["weather_mood"] = weather_mood
+
+    look["tilt_deg"] = round(_clamp_float(_pick("pitch_tilt_deg", 0.0), 0.0, 45.0), 4)
+    look["fov_deg"] = round(_clamp_float(_pick("fov_deg", 45.0), 25.0, 75.0), 4)
+    studio_h = _clamp_float(_pick("camera_height", 180.0), 60.0, 400.0)
+    look["camera_height"] = round(0.5 + ((studio_h - 60.0) / 340.0) * 2.5, 4)
+
+    studio_dof_dist = _clamp_float(_pick("dof_focal_distance", 180.0), 50.0, 500.0)
+    look["focal_distance"] = round((studio_dof_dist - 50.0) / 450.0, 4)
+    dof_str = _clamp_float(_pick("dof_strength", 0.0), 0.0, 1.0)
+    look["aperture_blur"] = round(dof_str, 4)
+    look["dof_enabled"] = dof_str > 0.0
+
+    focal_band = _clamp_float(float(db.get("focal_band", 1.0)), 0.10, 1.00)
+    look["far_falloff"] = round(focal_band, 4)
+    look["near_falloff"] = round(_clamp_float(focal_band * 0.85, 0.02, 1.00), 4)
+    look["bloom_threshold"] = round(_clamp_float(float(db.get("bloom_threshold", 0.78)), 0.35, 1.00), 4)
+    bloom_knee = _clamp_float(float(db.get("bloom_knee", 0.15)), 0.00, 0.50)
+    look["bloom_intensity"] = round(_clamp_float(bloom_knee * 2.0, 0.0, 2.0), 4)
+
+    shadow_str = _clamp_float(_pick("ground_shadow_strength", 0.0), 0.0, 1.0)
+    look["shadow_opacity"] = round(shadow_str, 4)
+    look["shadows_enabled"] = shadow_str > 0.0
+    look["shadow_softness"] = round(_clamp_float(_pick("shadow_softness", 0.0), 0.0, 1.0), 4)
+
+    raw_az = float(at.get("sun_azimuth_deg", 45.0))
+    az = raw_az % 360.0
+    if az > 180.0:
+        az -= 360.0
+    look["sun_azimuth_deg"] = round(az, 4)
+
+    cg_contrast = float(cg["contrast"]) if "contrast" in cg else _pick("ambient_contrast", 1.0)
+    look["contrast"] = round(_clamp_float(cg_contrast, 0.5, 1.8), 4)
+    look["saturation"] = round(_clamp_float(float(cg.get("saturation", 1.0)), 0.0, 2.0), 4)
+    look["ambient_r"] = round(sr, 4)
+    look["ambient_g"] = round(sg, 4)
+    look["ambient_b"] = round(sb, 4)
+    look["warmth"] = round(_clamp_float((sr - sb) * 0.75, -1.0, 1.0), 4)
+
+    look["floodlight_intensity"] = round(_clamp_float(sun_shaft * 1.5, 0.0, 2.0), 4)
+    look["rain_density"] = round(weather_sheen, 4)
+    rim_int = _clamp_float(float(rim.get("intensity", 0.0)), 0.0, 1.0)
+    look["rim_light_strength"] = round(_clamp_float(rim_int * 1.25, 0.0, 2.0), 4)
+
+    raw_lut = lut_cube_path if lut_cube_path else studio_preset.get("lut_cube_path", "")
+    look["lut_cube_path"] = _validate_optional_cube_lut_path(raw_lut)
+    return look
+
+
+def toybox_look_to_studio_preset(toybox_look: dict[str, Any]) -> dict[str, Any]:
+    """Convert a Toybox Look dict (captain.hd2d.toybox_look.v1) to a Creator Studio Look Preset."""
+    if not isinstance(toybox_look, dict):
+        raise ValueError("toybox_look must be a dictionary")
+    schema = toybox_look.get("schema")
+    if schema is not None and schema != LOOK_SCHEMA:
+        raise ValueError("Invalid HD-2D Toybox look JSON schema")
+
+    src = dict(make_default_look())
+    src.update(toybox_look)
+
+    tilt_deg = round(_clamp_float(float(src["tilt_deg"]), 0.0, 45.0), 4)
+    fov_deg = round(_clamp_float(float(src["fov_deg"]), 20.0, 75.0), 4)
+    toy_h = _clamp_float(float(src["camera_height"]), 0.5, 3.0)
+    camera_height = round(60.0 + ((toy_h - 0.5) / 2.5) * 340.0, 4)
+
+    toy_focal = _clamp_float(float(src["focal_distance"]), 0.0, 1.0)
+    dof_focal_distance = round(50.0 + toy_focal * 450.0, 4)
+    dof_strength = round(_clamp_float(float(src["aperture_blur"]), 0.0, 1.0), 4) if bool(src.get("dof_enabled", True)) else 0.0
+    focal_band = round(_clamp_float(float(src["far_falloff"]), 0.10, 1.00), 4)
+    bloom_threshold = round(_clamp_float(float(src["bloom_threshold"]), 0.35, 1.00), 4)
+    bloom_knee = round(_clamp_float(float(src["bloom_intensity"]) * 0.5, 0.00, 0.50), 4)
+
+    ground_shadow_strength = (
+        round(_clamp_float(float(src["shadow_opacity"]), 0.0, 1.0), 4)
+        if bool(src.get("shadows_enabled", True))
+        else 0.0
+    )
+    shadow_softness = round(_clamp_float(float(src["shadow_softness"]), 0.0, 1.0), 4)
+
+    contrast = round(_clamp_float(float(src["contrast"]), 0.50, 1.50), 4)
+    saturation = round(_clamp_float(float(src["saturation"]), 0.00, 2.00), 4)
+    amb_r = _clamp_float(float(src["ambient_r"]), 0.00, 1.50)
+    amb_g = _clamp_float(float(src["ambient_g"]), 0.00, 1.50)
+    amb_b = _clamp_float(float(src["ambient_b"]), 0.00, 1.50)
+    warmth = _clamp_float(float(src["warmth"]), -1.0, 1.0)
+    base_warmth = _clamp_float((amb_r - amb_b) * 0.75, -1.0, 1.0)
+    warmth_delta = warmth - base_warmth
+    shadow_tint_r = round(_clamp_float(amb_r + warmth_delta * 0.25, 0.00, 1.00), 4)
+    shadow_tint_g = round(_clamp_float(amb_g, 0.00, 1.00), 4)
+    shadow_tint_b = round(_clamp_float(amb_b - warmth_delta * 0.25, 0.00, 1.00), 4)
+
+    mood = str(src.get("weather_mood") or "clear_day").strip()
+    is_flat = (
+        tilt_deg == 0.0
+        and dof_strength == 0.0
+        and ground_shadow_strength == 0.0
+        and shadow_softness == 0.0
+        and float(src.get("floodlight_intensity", 0.0)) == 0.0
+        and float(src.get("rim_light_strength", 0.0)) == 0.0
+        and float(src.get("rain_density", 0.0)) == 0.0
+    )
+    if mood == "rain_derby":
+        horizon_fog_density, sky_horizon_mix, vignette_strength = 0.78, 0.68, 0.38
+    elif mood == "night_floodlight":
+        horizon_fog_density, sky_horizon_mix, vignette_strength = 0.48, 0.32, 0.44
+    elif mood == "golden_sunset":
+        horizon_fog_density, sky_horizon_mix, vignette_strength = 0.30, 0.58, 0.24
+    else:
+        horizon_fog_density = 0.0 if is_flat else 0.22
+        sky_horizon_mix = 0.0 if is_flat else 0.46
+        vignette_strength = 0.0 if is_flat else 0.14
+
+    sun_azimuth_deg = round(float(src["sun_azimuth_deg"]) % 360.0, 4)
+    sun_shaft_intensity = round(_clamp_float(float(src["floodlight_intensity"]) / 1.5, 0.00, 1.00), 4)
+    weather_sheen = round(_clamp_float(float(src["rain_density"]), 0.00, 1.00), 4)
+
+    rim_intensity = round(_clamp_float(float(src["rim_light_strength"]) / 1.25, 0.00, 1.00), 4)
+    rim_r = 1.0 if is_flat else round(_clamp_float(amb_r, 0.0, 1.0), 4)
+    rim_g = 0.92 if is_flat else round(_clamp_float(amb_g, 0.0, 1.0), 4)
+    rim_b = 0.72 if is_flat else round(_clamp_float(amb_b, 0.0, 1.0), 4)
+
+    raw_name = "".join(ch for ch in str(src.get("look_name") or "").strip() if ord(ch) >= 0x20 and ord(ch) != 0x7F)
+    clean_name = raw_name[:47].strip()
+
+    preset_out: dict[str, Any] = {
+        "schema_version": 1,
+        "preset": "classic_flat" if (is_flat and clean_name == "classic_flat") else "custom",
+        "pitch_tilt_deg": tilt_deg,
+        "fov_deg": fov_deg,
+        "camera_height": camera_height,
+        "dof_focal_distance": dof_focal_distance,
+        "dof_strength": dof_strength,
+        "horizon_fog_density": horizon_fog_density,
+        "ground_shadow_strength": ground_shadow_strength,
+        "shadow_softness": shadow_softness,
+        "ambient_contrast": contrast,
+        "dof_bloom": {
+            "focal_y": 0.50,
+            "focal_band": focal_band,
+            "bloom_threshold": bloom_threshold,
+            "bloom_knee": bloom_knee,
+        },
+        "color_grade": {
+            "vignette_strength": vignette_strength,
+            "shadow_tint_r": shadow_tint_r,
+            "shadow_tint_g": shadow_tint_g,
+            "shadow_tint_b": shadow_tint_b,
+            "saturation": saturation,
+            "contrast": contrast,
+        },
+        "atmosphere": {
+            "sky_horizon_mix": sky_horizon_mix,
+            "sun_shaft_intensity": sun_shaft_intensity,
+            "sun_azimuth_deg": sun_azimuth_deg,
+            "weather_sheen": weather_sheen,
+        },
+        "sprite_rim": {
+            "intensity": rim_intensity,
+            "thickness_px": 1.5 if is_flat else 2.0,
+            "r": rim_r,
+            "g": rim_g,
+            "b": rim_b,
+            "angle_deg": sun_azimuth_deg,
+        },
+        "morph_frames": 0,
+    }
+    if clean_name and clean_name != "classic_flat":
+        preset_out["look_bundle_name"] = clean_name
+    return preset_out
+
+
+def launch_toybox_ui(
+    build_dir: Path | None = None,
+    parent_widget: Any | None = None,
+    *,
+    initial_look_a: dict[str, Any] | None = None,
+) -> Any:
     """Create and show the interactive PySide6 HD-2D Look-Dev Toybox window."""
     from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer  # type: ignore[import-not-found]
     from PySide6.QtGui import (  # type: ignore[import-not-found]
@@ -2078,12 +2321,22 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             painter.end()
 
     class Hd2dLookDevToyboxWindow(QMainWindow):
-        def __init__(self, bdir: Path | None = None, parent: QWidget | None = None) -> None:
+        def __init__(
+            self,
+            bdir: Path | None = None,
+            parent: QWidget | None = None,
+            *,
+            seed_look_a: dict[str, Any] | None = None,
+        ) -> None:
             super().__init__(parent)
             self.setWindowTitle("Captain Tsubasa II — HD-2D Look-Dev Toybox (Phase 0.8)")
             self.resize(1360, 860)
             self.toybox_exe = find_toybox_binary(bdir)
             self.look_a = make_default_look()
+            if isinstance(seed_look_a, dict):
+                self.look_a.update(seed_look_a)
+                self.look_a["schema"] = LOOK_SCHEMA
+                self.look_a["format_version"] = 1
             self.look_b = make_default_look()
             self.look_b.update(MOOD_STARTERS["golden_sunset"])
             self.compare_mode = "split_wipe"
@@ -2423,7 +2676,20 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             self._watch_timer.timeout.connect(self.poll_hot_reload)
             self._watch_signature = self._current_watch_signature()
 
+            self._sync_controls_from_look()
             self.refresh_preview()
+
+        def set_look_slot_a(self, look: dict[str, Any]) -> dict[str, Any]:
+            merged = make_default_look()
+            merged.update(look)
+            merged["schema"] = LOOK_SCHEMA
+            merged["format_version"] = 1
+            self.look_a = merged
+            self._sync_controls_from_look()
+            self._record_history("slot_a")
+            self._reset_watch_baseline()
+            self.refresh_preview()
+            return dict(self.look_a)
 
         def _active_look(self) -> dict[str, Any]:
             return self.look_b if self.compare_mode == "slot_b" else self.look_a
@@ -3181,7 +3447,7 @@ def launch_toybox_ui(build_dir: Path | None = None, parent_widget: Any | None = 
             self._tmp_dir.cleanup()
             super().closeEvent(event)
 
-    win = Hd2dLookDevToyboxWindow(build_dir, parent_widget)
+    win = Hd2dLookDevToyboxWindow(build_dir, parent_widget, seed_look_a=initial_look_a)
     win.show()
     return win
 
