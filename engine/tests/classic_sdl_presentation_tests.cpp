@@ -30,6 +30,75 @@ SDL_Color pixel(SDL_Surface* surface,int x,int y) {
 
 bool same_rgb(SDL_Color a,SDL_Color b) { return a.r==b.r && a.g==b.g && a.b==b.b; }
 
+void append_png_u32(std::vector<std::uint8_t>& out,std::uint32_t v) {
+    out.push_back(static_cast<std::uint8_t>((v>>24u)&0xFFu));
+    out.push_back(static_cast<std::uint8_t>((v>>16u)&0xFFu));
+    out.push_back(static_cast<std::uint8_t>((v>>8u)&0xFFu));
+    out.push_back(static_cast<std::uint8_t>(v&0xFFu));
+}
+
+void append_png_chunk(std::vector<std::uint8_t>& out,const char tag[4],const std::vector<std::uint8_t>& body) {
+    append_png_u32(out,static_cast<std::uint32_t>(body.size()));
+    const std::size_t start=out.size();
+    out.insert(out.end(),tag,tag+4);
+    out.insert(out.end(),body.begin(),body.end());
+    std::uint32_t c=0xFFFFFFFFu;
+    for(std::size_t i=start;i<out.size();++i){c^=out[i];for(int bit=0;bit<8;++bit)c=(c>>1u)^((c&1u)?0xEDB88320u:0u);}
+    append_png_u32(out,c^0xFFFFFFFFu);
+}
+
+void write_test_png_rgba(const fs::path& dst,const std::vector<std::uint8_t>& raw,int w,int h) {
+    std::vector<std::uint8_t> out{0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A};
+    std::vector<std::uint8_t> ihdr(13u,0u);
+    ihdr[3]=static_cast<std::uint8_t>(w);
+    ihdr[7]=static_cast<std::uint8_t>(h);
+    ihdr[8]=8u; ihdr[9]=6u;
+    append_png_chunk(out,"IHDR",ihdr);
+    std::vector<std::uint8_t> scan;
+    for(int y=0;y<h;++y){
+        scan.push_back(0u);
+        const std::size_t off=static_cast<std::size_t>(y)*static_cast<std::size_t>(w)*4u;
+        scan.insert(scan.end(),raw.begin()+off,raw.begin()+off+static_cast<std::size_t>(w)*4u);
+    }
+    std::vector<std::uint8_t> z{0x78u,0x01u,0x01u};
+    const std::uint16_t len=static_cast<std::uint16_t>(scan.size());
+    const std::uint16_t nlen=static_cast<std::uint16_t>(~len);
+    z.push_back(static_cast<std::uint8_t>(len&0xFFu)); z.push_back(static_cast<std::uint8_t>((len>>8u)&0xFFu));
+    z.push_back(static_cast<std::uint8_t>(nlen&0xFFu)); z.push_back(static_cast<std::uint8_t>((nlen>>8u)&0xFFu));
+    z.insert(z.end(),scan.begin(),scan.end());
+    std::uint32_t s1=1u,s2=0u;
+    for(std::size_t i=0;i<scan.size();++i){s1=(s1+scan[i])%65521u;s2=(s2+s1)%65521u;}
+    const std::uint32_t ad=(s2<<16u)|s1;
+    append_png_u32(z,ad);
+    append_png_chunk(out,"IDAT",z);
+    append_png_chunk(out,"IEND",{});
+    std::ofstream f(dst,std::ios::binary|std::ios::trunc);
+    f.write(reinterpret_cast<const char*>(out.data()),static_cast<std::streamsize>(out.size()));
+}
+
+void write_test_text_file(const fs::path& dst,const std::string& text) {
+    std::ofstream out(dst,std::ios::binary|std::ios::trunc);
+    out.write(text.data(),static_cast<std::streamsize>(text.size()));
+}
+
+bool surface_row_pair_match(SDL_Surface* surface,int x,int y0,bool (*pred)(SDL_Color)) {
+    return pred(pixel(surface,x,y0)) || pred(pixel(surface,x,y0+1));
+}
+
+bool surface_horiz_run_match(SDL_Surface* surface,int x_start,int span,int y,bool (*pred)(SDL_Color)) {
+    int hits=0;
+    for(int x=x_start;x<x_start+span && x<960;++x) {
+        if(pred(pixel(surface,x,y)))++hits;
+    }
+    return hits>=2;
+}
+
+void write_test_solid_png_rgba(const fs::path& dst,std::uint8_t r,std::uint8_t g,std::uint8_t b) {
+    std::vector<std::uint8_t> raw(4u*4u*4u,0xFFu);
+    for(std::size_t i=0;i<16u;++i){raw[i*4u]=r;raw[i*4u+1u]=g;raw[i*4u+2u]=b;raw[i*4u+3u]=0xFFu;}
+    write_test_png_rgba(dst,raw,4,4);
+}
+
 void check_deadlines() {
     const Clock::time_point origin{};
     auto next=origin+std::chrono::milliseconds(50);
@@ -2443,8 +2512,8 @@ void check_sprint6_wave_d_replay_scrubber_password_and_mod_pill(
         // Arabic RTL pitch_x=359+shake, pitch_w=575 -> bx=373+sx, by=293+sy
         const auto fshake=compute_classic_foundation_camera_shake(gm->foundation,gm->extras.render_check_active());
         const int bx=359+14+fshake.offset_x,by=144+575*3/5-186-10+fshake.offset_y,bw=575-28;
-        const auto row_pair_match=[&](int x,int y0,auto pred) {
-            return pred(pixel(surface,x,y0)) || pred(pixel(surface,x,y0+1));
+        const auto row_pair_match=[surface](int x,int y0,bool(*pred)(SDL_Color)) {
+            return surface_row_pair_match(surface,x,y0,pred);
         };
         require(row_pair_match(bx+14,by+53,[](SDL_Color c){return c.b>170 && c.g>140;}),
                 "Sprint 6 Wave D expected Arabic Replay Theater FX pin badge cyan border");
@@ -2537,8 +2606,8 @@ void check_sprint7_wave_a_mod_browser_and_crt_shader_cycle(
         present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
         gm->foundation.end_frame(60.0);
         cache.reset();
-        const auto row_pair_match=[&](int x,int y0,auto pred) {
-            return pred(pixel(surface,x,y0)) || pred(pixel(surface,x,y0+1));
+        const auto row_pair_match=[surface](int x,int y0,bool(*pred)(SDL_Color)) {
+            return surface_row_pair_match(surface,x,y0,pred);
         };
         // English pitch_x=26, pitch_y=144; etoast tx=36, ty=152 (emerald border 96,214,152)
         require(row_pair_match(36,152,[](SDL_Color c){return c.g>140 && c.b>100;}),
@@ -2585,8 +2654,8 @@ void check_sprint7_wave_b_structured_f1_controls_card(
         gm->foundation.end_frame(60.0);
         // Arabic RTL pitch_x=359, pitch_y=144 -> bx=375, by=154, bw=543;
         // s1_y=by+26=180; sec_y=by+165=319; sec_w=(543-24-8)/2=255 -> hud_x=375+12+255+8=650, reb_x=387
-        const auto row_pair_match=[&](int x,int y0,auto pred) {
-            return pred(pixel(surface,x,y0)) || pred(pixel(surface,x,y0+1));
+        const auto row_pair_match=[surface](int x,int y0,bool(*pred)(SDL_Color)) {
+            return surface_row_pair_match(surface,x,y0,pred);
         };
         require(row_pair_match(375+20,154+26,[](SDL_Color c){return c.b>140 && c.g>110;}),
                 "Sprint 7 Wave B expected Arabic F1 Field & Menu section border");
@@ -2643,8 +2712,8 @@ void check_sprint7_wave_c_cutin_banner_and_keeper_dive(
         auto gm=std::make_unique<Match>();
         load(*gm,gl_opts);
 
-        const auto row_pair_match=[&](int x,int y0,auto pred) {
-            return pred(pixel(surface,x,y0)) || pred(pixel(surface,x,y0+1));
+        const auto row_pair_match=[surface](int x,int y0,bool(*pred)(SDL_Color)) {
+            return surface_row_pair_match(surface,x,y0,pred);
         };
 
         // 1. Japanese Special Shot duel cut-in on GL 3.3 Core.
@@ -2717,8 +2786,8 @@ void check_sprint7_wave_d_pk_shootout_and_goal_celebration(
         auto gm=std::make_unique<Match>();
         load(*gm,gl_opts);
 
-        const auto row_pair_match=[&](int x,int y0,auto pred) {
-            return pred(pixel(surface,x,y0)) || pred(pixel(surface,x,y0+1));
+        const auto row_pair_match=[surface](int x,int y0,bool(*pred)(SDL_Color)) {
+            return surface_row_pair_match(surface,x,y0,pred);
         };
 
         // 1. Arabic RTL Penalty Shootout PK card on GL 3.3 Core.
@@ -2792,8 +2861,8 @@ void check_sprint8_wave_a_action_menu_and_special_picker(
         auto gm=std::make_unique<Match>();
         load(*gm,gl_opts);
 
-        const auto row_pair_match=[&](int x,int y0,auto pred) {
-            return pred(pixel(surface,x,y0)) || pred(pixel(surface,x,y0+1));
+        const auto row_pair_match=[surface](int x,int y0,bool(*pred)(SDL_Color)) {
+            return surface_row_pair_match(surface,x,y0,pred);
         };
 
         // 2. Arabic RTL Field Action Menu (pitch action card + left sidebar action pills).
@@ -2869,8 +2938,8 @@ void check_sprint8_wave_b_set_piece_and_boundary_restart(
         auto gm=std::make_unique<Match>();
         load(*gm,gl_opts);
 
-        const auto row_pair_match=[&](int x,int y0,auto pred) {
-            return pred(pixel(surface,x,y0)) || pred(pixel(surface,x,y0+1));
+        const auto row_pair_match=[surface](int x,int y0,bool(*pred)(SDL_Color)) {
+            return surface_row_pair_match(surface,x,y0,pred);
         };
 
         // 2. Arabic RTL Corner Set-Piece banner + directional arc + sidebar strategy card.
@@ -2929,12 +2998,8 @@ void check_sprint8_wave_c_pause_menu_overlay(
     if(!fs::exists(kit_dir/"manifest.json")) {
         kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
     }
-    auto row_pair_match=[&](int x_start,int y,auto pred) {
-        int hits=0;
-        for(int x=x_start;x<x_start+12 && x<960;++x) {
-            if(pred(pixel(surface,x,y)))++hits;
-        }
-        return hits>=2;
+    const auto row_pair_match=[surface](int x_start,int y,bool(*pred)(SDL_Color)) {
+        return surface_horiz_run_match(surface,x_start,12,y,pred);
     };
 
     // 1. Original unflagged --render-check must NEVER draw the structured Pause card modal.
@@ -3033,12 +3098,8 @@ void check_sprint8_wave_d_story_intermission_and_campaign_transition(
     if(!fs::exists(kit_dir/"manifest.json")) {
         kit_dir=fs::path(__FILE__).parent_path().parent_path().parent_path()/"examples"/"rebirth_showcase_kit";
     }
-    auto row_pair_match=[&](int x_start,int y,auto pred) {
-        int hits=0;
-        for(int x=x_start;x<x_start+14 && x<960;++x) {
-            if(pred(pixel(surface,x,y)))++hits;
-        }
-        return hits>=2;
+    const auto row_pair_match=[surface](int x_start,int y,bool(*pred)(SDL_Color)) {
+        return surface_horiz_run_match(surface,x_start,14,y,pred);
     };
 
     // 1. Story Intermission AR(RTL) + JA checks in software renderer.
@@ -4494,9 +4555,8 @@ void check_sprint12_wave_d_actor_anims_ball_spin_and_atomic_reload_gl33(
         raw_out.write(reinterpret_cast<const char*>(rgba_raw.data()),static_cast<std::streamsize>(rgba_raw.size()));
     }
     const fs::path manifest_path=tmp_dir/"manifest.json";
-    auto write_manifest=[&](const std::string& json) {
-        std::ofstream out(manifest_path,std::ios::binary|std::ios::trunc);
-        out.write(json.data(),static_cast<std::streamsize>(json.size()));
+    const auto write_manifest=[&](const std::string& json) {
+        write_test_text_file(manifest_path,json);
     };
     write_manifest(R"({
         "format_version":1,
@@ -4934,9 +4994,8 @@ void check_sprint13_wave_d_error_recovery_clip_validation_gl33(
         raw_out.write(reinterpret_cast<const char*>(rgba_raw.data()),static_cast<std::streamsize>(rgba_raw.size()));
     }
     const fs::path manifest_path=tmp_dir/"manifest.json";
-    auto write_manifest=[&](const std::string& json) {
-        std::ofstream out(manifest_path,std::ios::binary|std::ios::trunc);
-        out.write(json.data(),static_cast<std::streamsize>(json.size()));
+    const auto write_manifest=[&](const std::string& json) {
+        write_test_text_file(manifest_path,json);
     };
     write_manifest(R"({
         "format_version":1,
@@ -5141,59 +5200,8 @@ void check_sprint14_wave_b_companion_character_assets_and_reload_gl33(
     fs::remove_all(tmp_dir,ec);
     fs::create_directories(tmp_dir/"chars"/"10",ec);
 
-    auto write_pam_from_png=[](const fs::path& dst,const std::vector<std::uint8_t>& raw,int w,int h) {
-        // Minimal uncompressed RGBA PNG helper via ClassicRgbaSurface + zlib stored block?
-        // Actually reuse PAM -> no, character_assets enforces .png! Build valid PNG via minimal CRC32/Adler32.
-        auto crc32=[](const std::uint8_t* d,std::size_t n) {
-            std::uint32_t c=0xFFFFFFFFu;
-            for(std::size_t i=0;i<n;++i){c^=d[i];for(int b=0;b<8;++b)c=(c>>1u)^((c&1u)?0xEDB88320u:0u);}
-            return c^0xFFFFFFFFu;
-        };
-        auto adler32=[](const std::uint8_t* d,std::size_t n) {
-            std::uint32_t s1=1u,s2=0u;
-            for(std::size_t i=0;i<n;++i){s1=(s1+d[i])%65521u;s2=(s2+s1)%65521u;}
-            return (s2<<16u)|s1;
-        };
-        std::vector<std::uint8_t> out{0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A};
-        auto put_u32=[&](std::uint32_t v){
-            out.push_back(static_cast<std::uint8_t>((v>>24u)&0xFFu));
-            out.push_back(static_cast<std::uint8_t>((v>>16u)&0xFFu));
-            out.push_back(static_cast<std::uint8_t>((v>>8u)&0xFFu));
-            out.push_back(static_cast<std::uint8_t>(v&0xFFu));
-        };
-        auto chunk=[&](const char tag[4],const std::vector<std::uint8_t>& body){
-            put_u32(static_cast<std::uint32_t>(body.size()));
-            const std::size_t start=out.size();
-            out.insert(out.end(),tag,tag+4);
-            out.insert(out.end(),body.begin(),body.end());
-            put_u32(crc32(out.data()+start,out.size()-start));
-        };
-        std::vector<std::uint8_t> ihdr(13u,0u);
-        ihdr[3]=static_cast<std::uint8_t>(w);
-        ihdr[7]=static_cast<std::uint8_t>(h);
-        ihdr[8]=8u; ihdr[9]=6u;
-        chunk("IHDR",ihdr);
-        std::vector<std::uint8_t> scan;
-        for(int y=0;y<h;++y){
-            scan.push_back(0u);
-            const std::size_t off=static_cast<std::size_t>(y)*static_cast<std::size_t>(w)*4u;
-            scan.insert(scan.end(),raw.begin()+off,raw.begin()+off+static_cast<std::size_t>(w)*4u);
-        }
-        std::vector<std::uint8_t> z{0x78u,0x01u,0x01u};
-        const std::uint16_t len=static_cast<std::uint16_t>(scan.size());
-        const std::uint16_t nlen=static_cast<std::uint16_t>(~len);
-        z.push_back(static_cast<std::uint8_t>(len&0xFFu)); z.push_back(static_cast<std::uint8_t>((len>>8u)&0xFFu));
-        z.push_back(static_cast<std::uint8_t>(nlen&0xFFu)); z.push_back(static_cast<std::uint8_t>((nlen>>8u)&0xFFu));
-        z.insert(z.end(),scan.begin(),scan.end());
-        const std::uint32_t ad=adler32(scan.data(),scan.size());
-        z.push_back(static_cast<std::uint8_t>((ad>>24u)&0xFFu));
-        z.push_back(static_cast<std::uint8_t>((ad>>16u)&0xFFu));
-        z.push_back(static_cast<std::uint8_t>((ad>>8u)&0xFFu));
-        z.push_back(static_cast<std::uint8_t>(ad&0xFFu));
-        chunk("IDAT",z);
-        chunk("IEND",{});
-        std::ofstream f(dst,std::ios::binary|std::ios::trunc);
-        f.write(reinterpret_cast<const char*>(out.data()),static_cast<std::streamsize>(out.size()));
+    const auto write_pam_from_png=[](const fs::path& dst,const std::vector<std::uint8_t>& raw,int w,int h) {
+        write_test_png_rgba(dst,raw,w,h);
     };
 
     auto make_rgba_tile=[](std::uint8_t r,std::uint8_t g,std::uint8_t b){
@@ -5322,52 +5330,8 @@ void check_sprint14_wave_c_char_validation_char_miss_and_multi_actor_gl33(
     fs::create_directories(tmp_dir/"chars"/"9",ec);
     fs::create_directories(tmp_dir/"chars"/"10",ec);
 
-    auto write_png_rgba=[](const fs::path& dst,std::uint8_t r,std::uint8_t g,std::uint8_t b){
-        auto crc32=[](const std::uint8_t* d,std::size_t n){
-            std::uint32_t c=0xFFFFFFFFu;
-            for(std::size_t i=0;i<n;++i){c^=d[i];for(int bit=0;bit<8;++bit)c=(c>>1u)^((c&1u)?0xEDB88320u:0u);}
-            return c^0xFFFFFFFFu;
-        };
-        auto adler32=[](const std::uint8_t* d,std::size_t n){
-            std::uint32_t s1=1u,s2=0u;
-            for(std::size_t i=0;i<n;++i){s1=(s1+d[i])%65521u;s2=(s2+s1)%65521u;}
-            return (s2<<16u)|s1;
-        };
-        std::vector<std::uint8_t> out{0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A};
-        auto put_u32=[&](std::uint32_t v){
-            out.push_back(static_cast<std::uint8_t>((v>>24u)&0xFFu));
-            out.push_back(static_cast<std::uint8_t>((v>>16u)&0xFFu));
-            out.push_back(static_cast<std::uint8_t>((v>>8u)&0xFFu));
-            out.push_back(static_cast<std::uint8_t>(v&0xFFu));
-        };
-        auto chunk=[&](const char tag[4],const std::vector<std::uint8_t>& body){
-            put_u32(static_cast<std::uint32_t>(body.size()));
-            const std::size_t start=out.size();
-            out.insert(out.end(),tag,tag+4);
-            out.insert(out.end(),body.begin(),body.end());
-            put_u32(crc32(out.data()+start,out.size()-start));
-        };
-        chunk("IHDR",{0,0,0,4,0,0,0,4,8,6,0,0,0});
-        std::vector<std::uint8_t> scan;
-        for(int y=0;y<4;++y){
-            scan.push_back(0u);
-            for(int x=0;x<4;++x){scan.push_back(r);scan.push_back(g);scan.push_back(b);scan.push_back(0xFFu);}
-        }
-        std::vector<std::uint8_t> z{0x78u,0x01u,0x01u};
-        const std::uint16_t len=static_cast<std::uint16_t>(scan.size());
-        const std::uint16_t nlen=static_cast<std::uint16_t>(~len);
-        z.push_back(static_cast<std::uint8_t>(len&0xFFu)); z.push_back(static_cast<std::uint8_t>((len>>8u)&0xFFu));
-        z.push_back(static_cast<std::uint8_t>(nlen&0xFFu)); z.push_back(static_cast<std::uint8_t>((nlen>>8u)&0xFFu));
-        z.insert(z.end(),scan.begin(),scan.end());
-        const std::uint32_t ad=adler32(scan.data(),scan.size());
-        z.push_back(static_cast<std::uint8_t>((ad>>24u)&0xFFu));
-        z.push_back(static_cast<std::uint8_t>((ad>>16u)&0xFFu));
-        z.push_back(static_cast<std::uint8_t>((ad>>8u)&0xFFu));
-        z.push_back(static_cast<std::uint8_t>(ad&0xFFu));
-        chunk("IDAT",z);
-        chunk("IEND",{});
-        std::ofstream f(dst,std::ios::binary|std::ios::trunc);
-        f.write(reinterpret_cast<const char*>(out.data()),static_cast<std::streamsize>(out.size()));
+    const auto write_png_rgba=[](const fs::path& dst,std::uint8_t r,std::uint8_t g,std::uint8_t b){
+        write_test_solid_png_rgba(dst,r,g,b);
     };
     write_png_rgba(tmp_dir/"chars"/"9"/"run0.png",0x4Cu,0x9Du,0xE3u);
     write_png_rgba(tmp_dir/"chars"/"9"/"p_neutral.png",0xE8u,0x40u,0x40u);
@@ -5507,52 +5471,8 @@ void check_sprint14_wave_d_self_check_summary_and_stress_gl33(
     fs::remove_all(tmp_dir,ec);
     fs::create_directories(tmp_dir/"chars"/"10",ec);
 
-    auto write_png_rgba=[](const fs::path& dst,std::uint8_t r,std::uint8_t g,std::uint8_t b){
-        auto crc32=[](const std::uint8_t* d,std::size_t n){
-            std::uint32_t c=0xFFFFFFFFu;
-            for(std::size_t i=0;i<n;++i){c^=d[i];for(int bit=0;bit<8;++bit)c=(c>>1u)^((c&1u)?0xEDB88320u:0u);}
-            return c^0xFFFFFFFFu;
-        };
-        auto adler32=[](const std::uint8_t* d,std::size_t n){
-            std::uint32_t s1=1u,s2=0u;
-            for(std::size_t i=0;i<n;++i){s1=(s1+d[i])%65521u;s2=(s2+s1)%65521u;}
-            return (s2<<16u)|s1;
-        };
-        std::vector<std::uint8_t> out{0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A};
-        auto put_u32=[&](std::uint32_t v){
-            out.push_back(static_cast<std::uint8_t>((v>>24u)&0xFFu));
-            out.push_back(static_cast<std::uint8_t>((v>>16u)&0xFFu));
-            out.push_back(static_cast<std::uint8_t>((v>>8u)&0xFFu));
-            out.push_back(static_cast<std::uint8_t>(v&0xFFu));
-        };
-        auto chunk=[&](const char tag[4],const std::vector<std::uint8_t>& body){
-            put_u32(static_cast<std::uint32_t>(body.size()));
-            const std::size_t start=out.size();
-            out.insert(out.end(),tag,tag+4);
-            out.insert(out.end(),body.begin(),body.end());
-            put_u32(crc32(out.data()+start,out.size()-start));
-        };
-        chunk("IHDR",{0,0,0,4,0,0,0,4,8,6,0,0,0});
-        std::vector<std::uint8_t> scan;
-        for(int y=0;y<4;++y){
-            scan.push_back(0u);
-            for(int x=0;x<4;++x){scan.push_back(r);scan.push_back(g);scan.push_back(b);scan.push_back(0xFFu);}
-        }
-        std::vector<std::uint8_t> z{0x78u,0x01u,0x01u};
-        const std::uint16_t len=static_cast<std::uint16_t>(scan.size());
-        const std::uint16_t nlen=static_cast<std::uint16_t>(~len);
-        z.push_back(static_cast<std::uint8_t>(len&0xFFu)); z.push_back(static_cast<std::uint8_t>((len>>8u)&0xFFu));
-        z.push_back(static_cast<std::uint8_t>(nlen&0xFFu)); z.push_back(static_cast<std::uint8_t>((nlen>>8u)&0xFFu));
-        z.insert(z.end(),scan.begin(),scan.end());
-        const std::uint32_t ad=adler32(scan.data(),scan.size());
-        z.push_back(static_cast<std::uint8_t>((ad>>24u)&0xFFu));
-        z.push_back(static_cast<std::uint8_t>((ad>>16u)&0xFFu));
-        z.push_back(static_cast<std::uint8_t>((ad>>8u)&0xFFu));
-        z.push_back(static_cast<std::uint8_t>(ad&0xFFu));
-        chunk("IDAT",z);
-        chunk("IEND",{});
-        std::ofstream f(dst,std::ios::binary|std::ios::trunc);
-        f.write(reinterpret_cast<const char*>(out.data()),static_cast<std::streamsize>(out.size()));
+    const auto write_png_rgba=[](const fs::path& dst,std::uint8_t r,std::uint8_t g,std::uint8_t b){
+        write_test_solid_png_rgba(dst,r,g,b);
     };
     write_png_rgba(tmp_dir/"chars"/"10"/"dribble0.png",0x4Cu,0x9Du,0xE3u);
     write_png_rgba(tmp_dir/"chars"/"10"/"p_det.png",0x20u,0xE8u,0xB0u);
@@ -5955,6 +5875,57 @@ void check_sprint15_waves_abc_combined_gl33(
             present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
             gm->foundation.end_frame(60.0);
             gm->extras.close_frontend_shell();
+
+            // Sprint 16 Wave B: Keybind scroll/rollback + Tactics atomic slot swap + composite --self-check-all.
+            auto& help=gm->extras.mutable_keybind_help();
+            help.open();
+            help.scroll_rows(2);
+            require(help.scroll_offset()==2u,"Sprint 16 Wave B keybind scroll_rows(2) failed");
+            help.scroll_end();
+            require(help.scroll_offset()==3u,"Sprint 16 Wave B keybind scroll_end() failed");
+            help.begin_listening(ClassicLanguage::arabic);
+            require(!help.handle_listen_key(0x70u,gm->extras,gm->input_map,ClassicLanguage::arabic) &&
+                    help.status_is_error(),
+                    "Sprint 16 Wave B keybind reserved F1 rejection failed");
+            require(!gm->extras.load_keybinds_json("{\"confirm\":90,\"cancel\":90}",ClassicLanguage::arabic) &&
+                    gm->extras.custom_keybinds().confirm_vk=='Z',
+                    "Sprint 16 Wave B duplicate keybinds.json rollback failed");
+            gm->language=ClassicLanguage::arabic;
+            gm->foundation.begin_frame();
+            present(renderer,960,*gm,false,{},false,cache,&gl_ctx);
+            gm->foundation.end_frame(60.0);
+            help.reset_to_defaults(gm->extras,gm->input_map,ClassicLanguage::english);
+            help.close();
+
+            const auto r1_before=gm->state.session.current.field.roster[1];
+            const auto r6_before=gm->state.session.current.field.roster[6];
+            require(perform_classic_tactics_outfield_swap(*gm,1u,6u) &&
+                    gm->state.session.current.field.roster[1].type==r6_before.type &&
+                    gm->state.session.current.field.roster[6].type==r1_before.type &&
+                    !gm->tactics_ui.status_feedback.empty(),
+                    "Sprint 16 Wave B outfield slot swap confirmation failed");
+            require(!perform_classic_tactics_outfield_swap(*gm,0u,6u) &&
+                    !gm->tactics_ui.status_error.empty() &&
+                    !gm->tactics_ui.status_feedback.empty(),
+                    "Sprint 16 Wave B invalid GK swap rejection failed");
+            require(perform_classic_tactics_outfield_swap(*gm,1u,6u),
+                    "Sprint 16 Wave B outfield slot swap restore failed");
+
+            ClassicModPackSelfCheckManifestInfo minfo{};
+            minfo.has_mod=gm->mod_manager.has_mod();
+            minfo.has_scripts=gm->mod_manager.has_scripts();
+            minfo.has_ruleset=gm->mod_manager.ruleset().has_value();
+            minfo.manifest=gm->mod_manager.manifest();
+            minfo.active_shader_preset=gm->extras.shader().name;
+            const ClassicSpritePackRenderer* spr=gm->sprite_renderer ? &*gm->sprite_renderer : nullptr;
+            const std::string all_json=build_sdl_all_self_checks_json(
+                minfo,spr,gm->audio_mixer,gm->story.script(),
+                gm->content,gm->view_state(),
+                ClassicViewportAspect::aspect_4_3,ClassicCameraMode::fit_pitch,false,nullptr);
+            std::string all_err;
+            require(all_json.find("\"all_checks_passed\":true")!=std::string::npos &&
+                    validate_classic_all_self_checks_json(all_json,all_err),
+                    "Sprint 16 Wave B composite --self-check-all failed on loaded pack");
         }
         cache.reset();
         if(auto live=gm->extras.close_replay_theater()) {
@@ -5968,6 +5939,7 @@ void check_sprint15_waves_abc_combined_gl33(
         std::cout<<"[GPU_GL33_PASS] Wave C Sprint 15 Replay/Save/Extras UX & Trilingual AR-RTL/EN/JA Parity active\n";
         std::cout<<"[GPU_GL33_PASS] Wave D Sprint 15 34-Stage Story Dialogue, Expression & CLI Parity active\n";
         std::cout<<"[GPU_GL33_PASS] Wave A Sprint 16 Campaign Self-Check, Replay Goal Jump, Password & Pause Parity active\n";
+        std::cout<<"[GPU_GL33_PASS] Wave B Sprint 16 Keybind Scroll/Rollback, Tactics Slot-Swap & Composite Self-Check Parity active\n";
         require(gl_ctx.make_current(),"Lost GL context before Sprint 15 shutdown");
         gm->foundation.shutdown();
         gl_ctx.reset();

@@ -1,7 +1,9 @@
 #include "captain/classic_agy_tactics.hpp"
 #include "captain/restart_options.hpp"
+#include "../src/classic_host_offline_extras.hpp"
 
 #include <cassert>
+#include <cstdlib>
 #include <iostream>
 #include <stdexcept>
 
@@ -304,6 +306,80 @@ void test_restart_tactics_phase_transition() {
     assert(done.restart_options->cursor == 4u);
 }
 
+void test_tactics_host_check(bool cond, const char* msg) {
+    if (!cond) {
+        std::cerr << "classic_agy_tactics_tests FAIL: " << msg << '\n';
+        std::exit(1);
+    }
+}
+
+void test_sprint16_wave_b_atomic_slot_swap_confirmation_and_toasts() {
+    SampleData d{};
+    captain::MatchRuntimeState st{};
+    st.session.current.field = d.field;
+
+    captain::ClassicHostOfflineExtras extras;
+    captain::ClassicAudioMixer mixer;
+    mixer.set_headless_silent(true);
+    const captain::ClassicMatchFlowState flow{};
+
+    // 1. Valid 4-byte outfield slot swap across EN/AR(RTL)/JA emits confirmation + toast.
+    for (const auto lang : {captain::ClassicLanguage::english,
+                            captain::ClassicLanguage::arabic,
+                            captain::ClassicLanguage::japanese}) {
+        const auto m2_before = st.session.current.field.motion[captain::field_motion_index(2u)];
+        const auto m8_before = st.session.current.field.motion[captain::field_motion_index(8u)];
+        const auto r2_before = st.session.current.field.roster[2];
+        const auto r8_before = st.session.current.field.roster[8];
+        const auto res = extras.apply_classic_outfield_slot_swap(st, 2u, 8u, lang, mixer);
+        test_tactics_host_check(res.applied && res.slot_a == 2u && res.slot_b == 8u,
+                                "valid slot swap 2<->8 failed");
+        test_tactics_host_check(!res.toast_text.empty(), "slot swap toast_text empty");
+        test_tactics_host_check(st.session.current.field.roster[2].type == r8_before.type &&
+                                st.session.current.field.roster[8].type == r2_before.type,
+                                "slot swap did not exchange roster records");
+        test_tactics_host_check(st.session.current.field.motion[captain::field_motion_index(2u)].x == m2_before.x &&
+                                st.session.current.field.motion[captain::field_motion_index(8u)].x == m8_before.x,
+                                "slot swap mutated player coordinates");
+        const auto tv = extras.build_event_toast_view(st, flow, lang);
+        test_tactics_host_check(tv.active &&
+                                tv.right_to_left == captain::is_classic_rtl(lang) &&
+                                tv.label == res.toast_text,
+                                "slot swap action toast mismatch");
+    }
+
+    // 2. Invalid swaps (GK slot 0 or identical slot 4<->4) roll back atomically and emit localized error toast.
+    const auto field_snapshot = st.session.current.field;
+    for (const auto lang : {captain::ClassicLanguage::english,
+                            captain::ClassicLanguage::arabic,
+                            captain::ClassicLanguage::japanese}) {
+        const auto bad_gk = extras.apply_classic_outfield_slot_swap(st, 0u, 5u, lang, mixer);
+        test_tactics_host_check(!bad_gk.applied && !bad_gk.error_text.empty() && !bad_gk.toast_text.empty(),
+                                "GK swap 0<->5 should be rejected with localized toast");
+        const auto bad_same = extras.apply_classic_outfield_slot_swap(st, 4u, 4u, lang, mixer);
+        test_tactics_host_check(!bad_same.applied && !bad_same.error_text.empty(),
+                                "identical swap 4<->4 should be rejected");
+        for (std::size_t i = 0u; i < 11u; ++i) {
+            test_tactics_host_check(st.session.current.field.roster[i].type == field_snapshot.roster[i].type &&
+                                    st.session.current.field.roster[i].stamina == field_snapshot.roster[i].stamina,
+                                    "failed swap mutated roster");
+        }
+        const auto tv_err = extras.build_event_toast_view(st, flow, lang);
+        test_tactics_host_check(tv_err.active && tv_err.label == bad_same.toast_text,
+                                "failed swap toast mismatch");
+    }
+
+    // 3. Formation update & Tactics confirm quick-feedback toasts across EN/AR/JA.
+    extras.notify_tactics_formation_updated(1u, 2u, captain::ClassicLanguage::arabic);
+    const auto tv_form = extras.build_event_toast_view(st, flow, captain::ClassicLanguage::arabic);
+    test_tactics_host_check(tv_form.active && tv_form.right_to_left && tv_form.label.find(L"4-3-3") != std::wstring::npos,
+                            "AR formation quick toast missing 4-3-3");
+    extras.notify_tactics_confirmed(captain::ClassicLanguage::japanese);
+    const auto tv_conf = extras.build_event_toast_view(st, flow, captain::ClassicLanguage::japanese);
+    test_tactics_host_check(tv_conf.active && !tv_conf.right_to_left && !tv_conf.label.empty(),
+                            "JA tactics confirm toast missing");
+}
+
 } // namespace
 
 int main() {
@@ -313,6 +389,7 @@ int main() {
     test_halftime_preserves_bench_and_substitution_history();
     test_post_match_misugi_fatigue_44d();
     test_restart_tactics_phase_transition();
+    test_sprint16_wave_b_atomic_slot_swap_confirmation_and_toasts();
     std::cout << "PASS classic_agy_tactics_tests\n";
     return 0;
 }

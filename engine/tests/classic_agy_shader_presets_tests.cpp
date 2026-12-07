@@ -7432,6 +7432,78 @@ void test_sprint16_wave_a_campaign_replay_password_and_pause_parity() {
     CHECK(extras.frontend_active());
 }
 
+void test_sprint16_wave_b_keybind_tactics_and_self_check_all() {
+    ++g_groups;
+
+    // 1. Keybind overlay scroll/reset & malformed/duplicate JSON atomic rollback + AR/EN/JA toasts.
+    captain::ClassicHostOfflineExtras extras;
+    auto input_map = captain::default_classic_keyboard_map();
+    extras.custom_keybinds().apply_to_input_map(input_map);
+    auto& help = extras.mutable_keybind_help();
+    help.open();
+    CHECK(help.scroll_offset() == 0u && help.max_scroll_offset() == 3u);
+    help.scroll_rows(2);
+    CHECK(help.scroll_offset() == 2u);
+    help.scroll_end();
+    CHECK(help.scroll_offset() == 3u);
+    CHECK(help.rows_window_label(captain::ClassicLanguage::english) == L"Rows 4-9/9");
+
+    help.begin_listening(captain::ClassicLanguage::english);
+    CHECK(help.handle_listen_key('K', extras, input_map, captain::ClassicLanguage::english));
+    CHECK(!extras.load_keybinds_json("{not_valid_json", captain::ClassicLanguage::arabic));
+    CHECK(extras.custom_keybinds().confirm_vk == 'K' && help.status_is_error());
+    CHECK(!help.handle_listen_key(0x70u, extras, input_map, captain::ClassicLanguage::japanese)); // not listening
+    help.move_cursor(1);
+    help.begin_listening(captain::ClassicLanguage::japanese);
+    CHECK(!help.handle_listen_key('K', extras, input_map, captain::ClassicLanguage::japanese));
+    CHECK(extras.custom_keybinds().cancel_vk == 'X' && help.status_is_error());
+    help.reset_to_defaults(extras, input_map, captain::ClassicLanguage::english);
+    CHECK(extras.custom_keybinds().confirm_vk == 'Z' && !help.status_is_error() && help.scroll_offset() == 0u);
+
+    // 2. Tactics outfield slot swap atomic confirmation & localized toasts.
+    auto st = make_valid_state(44u, 2u, 2u, 1u, 180u);
+    captain::ClassicAudioMixer mixer;
+    mixer.set_headless_silent(true);
+    const auto r1_before = st.session.current.field.roster[1];
+    const auto r6_before = st.session.current.field.roster[6];
+    const auto m1_before = st.session.current.field.motion[captain::field_motion_index(1u)];
+    const auto swap_ok = extras.apply_classic_outfield_slot_swap(st, 1u, 6u, captain::ClassicLanguage::arabic, mixer);
+    CHECK(swap_ok.applied && !swap_ok.toast_text.empty());
+    CHECK(st.session.current.field.roster[1].type == r6_before.type &&
+          st.session.current.field.roster[6].type == r1_before.type);
+    CHECK(st.session.current.field.motion[captain::field_motion_index(1u)].x == m1_before.x);
+    const auto swap_err = extras.apply_classic_outfield_slot_swap(st, 0u, 6u, captain::ClassicLanguage::japanese, mixer);
+    CHECK(!swap_err.applied && !swap_err.error_text.empty() && !swap_err.toast_text.empty());
+    CHECK(st.session.current.field.roster[6].type == r1_before.type);
+
+    // 3. Composite --self-check-all bundle, deterministic FNV-1a digest & schema validation.
+    const captain::ClassicStoryScript story = captain::build_default_classic_story_script();
+    const captain::MatchContent empty_content{};
+    const captain::ClassicModPackSelfCheckManifestInfo minfo{};
+    const std::string mod_json1 = captain::build_classic_host_mod_pack_self_check_json(
+        minfo, nullptr, mixer, st,
+        captain::ClassicViewportAspect::aspect_4_3, captain::ClassicCameraMode::fit_pitch, false);
+    const auto rep1 = captain::build_classic_all_self_checks_report(
+        nullptr, mixer, mod_json1, story, empty_content, st,
+        captain::ClassicViewportAspect::aspect_4_3, captain::ClassicCameraMode::fit_pitch, false);
+    const auto rep2 = captain::build_classic_all_self_checks_report(
+        nullptr, mixer, mod_json1, story, empty_content, st,
+        captain::ClassicViewportAspect::aspect_4_3, captain::ClassicCameraMode::fit_pitch, false);
+    CHECK(rep1.all_checks_passed &&
+          rep1.sprite_pack_ok && rep1.audio_pack_ok && rep1.mod_pack_ok &&
+          rep1.story_ok && rep1.campaign_ok);
+    CHECK(rep1.unified_digest != 0u && rep1.unified_digest == rep2.unified_digest);
+
+    const std::string all_json1 = captain::format_classic_all_self_checks_json(rep1);
+    const std::string all_json2 = captain::format_classic_all_self_checks_json(rep2);
+    CHECK(all_json1 == all_json2);
+    std::string verr;
+    CHECK(captain::validate_classic_all_self_checks_json(all_json1, verr));
+    CHECK(verr.empty());
+    CHECK(!captain::validate_classic_all_self_checks_json("{\"schema\":\"bad\"}", verr) && !verr.empty());
+    CHECK(!captain::validate_classic_all_self_checks_json(all_json1 + "}", verr));
+}
+
 } // namespace
 
 int main() {
@@ -7534,6 +7606,7 @@ int main() {
         test_ct2_cinematic_poc_wave1();
         test_sprint12_wave_c_fx_tick_animation_audio_and_camera();
         test_sprint16_wave_a_campaign_replay_password_and_pause_parity();
+        test_sprint16_wave_b_keybind_tactics_and_self_check_all();
     } catch (const std::exception& err) {
         std::cerr << "EXCEPTION: " << err.what() << "\n";
         return 1;

@@ -1115,64 +1115,90 @@ struct ClassicHostCustomKeybinds {
         return os.str();
     }
 
-    static bool parse_json(std::string_view json, ClassicHostCustomKeybinds& out) {
-        const auto extract_u16 = [&](std::string_view key, std::uint16_t& val) -> bool {
-            const auto kpos = json.find(std::string("\"") + std::string(key) + "\"");
-            if (kpos == std::string_view::npos) {
-                return false;
-            }
-            const auto colon = json.find(':', kpos);
-            if (colon == std::string_view::npos) {
-                return false;
-            }
-            std::size_t p = colon + 1u;
-            while (p < json.size() && (json[p] == ' ' || json[p] == '\t')) {
-                ++p;
-            }
-            if (p >= json.size() || json[p] < '0' || json[p] > '9') {
-                return false;
-            }
-            unsigned parsed = 0u;
-            while (p < json.size() && json[p] >= '0' && json[p] <= '9') {
-                parsed = parsed * 10u + static_cast<unsigned>(json[p++] - '0');
-                if (parsed > 65535u) {
-                    return false;
-                }
-            }
-            if (!is_supported_bind_code(static_cast<std::uint16_t>(parsed))) {
-                return false;
-            }
-            val = static_cast<std::uint16_t>(parsed);
-            return true;
-        };
+    enum class KeybindParseStatus : std::uint8_t {
+        ok = 0u,
+        malformed_or_unsupported = 1u,
+        duplicate_slot = 2u
+    };
 
-        ClassicHostCustomKeybinds cand{};
-        if (!extract_u16("confirm", cand.confirm_vk) ||
-            !extract_u16("cancel", cand.cancel_vk) ||
-            !extract_u16("pause", cand.pause_vk) ||
-            !extract_u16("speed_tab", cand.speed_tab_vk) ||
-            !extract_u16("tactics", cand.tactics_vk) ||
-            !extract_u16("password", cand.password_vk)) {
+    static bool parse_u16_field(std::string_view json, const char* quoted_key, std::uint16_t& val) noexcept {
+        const auto kpos = json.find(quoted_key);
+        if (kpos == std::string_view::npos) {
             return false;
+        }
+        const auto colon = json.find(':', kpos);
+        if (colon == std::string_view::npos) {
+            return false;
+        }
+        std::size_t p = colon + 1u;
+        while (p < json.size() && (json[p] == ' ' || json[p] == '\t')) {
+            ++p;
+        }
+        if (p >= json.size() || json[p] < '0' || json[p] > '9') {
+            return false;
+        }
+        unsigned parsed = 0u;
+        while (p < json.size() && json[p] >= '0' && json[p] <= '9') {
+            parsed = parsed * 10u + static_cast<unsigned>(json[p++] - '0');
+            if (parsed > 65535u) {
+                return false;
+            }
+        }
+        if (!is_supported_bind_code(static_cast<std::uint16_t>(parsed))) {
+            return false;
+        }
+        val = static_cast<std::uint16_t>(parsed);
+        return true;
+    }
+
+    static KeybindParseStatus parse_json_detailed(std::string_view json, ClassicHostCustomKeybinds& out) noexcept {
+        ClassicHostCustomKeybinds cand{};
+        if (!parse_u16_field(json, "\"confirm\"", cand.confirm_vk) ||
+            !parse_u16_field(json, "\"cancel\"", cand.cancel_vk) ||
+            !parse_u16_field(json, "\"pause\"", cand.pause_vk) ||
+            !parse_u16_field(json, "\"speed_tab\"", cand.speed_tab_vk) ||
+            !parse_u16_field(json, "\"tactics\"", cand.tactics_vk) ||
+            !parse_u16_field(json, "\"password\"", cand.password_vk)) {
+            return KeybindParseStatus::malformed_or_unsupported;
         }
         for (std::size_t i = 0u; i < kRebindableCount; ++i) {
             for (std::size_t j = i + 1u; j < kRebindableCount; ++j) {
                 if (cand.slot_code(i) == cand.slot_code(j)) {
-                    return false;
+                    return KeybindParseStatus::duplicate_slot;
                 }
             }
         }
         out = cand;
-        return true;
+        return KeybindParseStatus::ok;
     }
+
+    static bool parse_json(std::string_view json, ClassicHostCustomKeybinds& out) {
+        return parse_json_detailed(json, out) == KeybindParseStatus::ok;
+    }
+};
+
+enum class ClassicKeybindFeedbackKind : std::uint8_t {
+    none = 0u,
+    rebound_ok = 1u,
+    reset_ok = 2u,
+    rejected_reserved = 3u,
+    rejected_duplicate = 4u,
+    rejected_malformed_json = 5u,
+    rejected_invalid_update = 6u
 };
 
 class ClassicKeybindHelpOverlay {
 public:
+    static constexpr std::size_t kVisibleRowCount = 6u;
+    static constexpr std::size_t kTotalRowCount = 9u;
+
     bool active() const noexcept { return active_; }
     void open() noexcept {
         active_ = true;
         listening_ = false;
+        scroll_offset_ = 0u;
+        status_is_error_ = false;
+        last_feedback_ = ClassicKeybindFeedbackKind::none;
         status_message_.clear();
     }
     void close() noexcept {
@@ -1190,6 +1216,7 @@ public:
     std::size_t cursor() const noexcept { return cursor_; }
     void set_cursor(std::size_t idx) noexcept {
         cursor_ = idx % ClassicHostCustomKeybinds::kRebindableCount;
+        scroll_offset_ = 0u;
     }
     void move_cursor(int delta) noexcept {
         if (listening_) {
@@ -1197,15 +1224,43 @@ public:
         }
         constexpr int n = static_cast<int>(ClassicHostCustomKeybinds::kRebindableCount);
         cursor_ = static_cast<std::size_t>(((static_cast<int>(cursor_) + delta) % n + n) % n);
+        scroll_offset_ = 0u;
     }
+
+    std::size_t scroll_offset() const noexcept { return scroll_offset_; }
+    std::size_t max_scroll_offset() const noexcept { return kTotalRowCount - kVisibleRowCount; }
+    void scroll_rows(int delta) noexcept;
+    void scroll_home() noexcept {
+        if (!listening_) {
+            cursor_ = 0u;
+            scroll_offset_ = 0u;
+        }
+    }
+    void scroll_end() noexcept {
+        if (!listening_) {
+            scroll_offset_ = max_scroll_offset();
+        }
+    }
+    std::wstring rows_window_label(ClassicLanguage lang) const;
 
     bool listening() const noexcept { return listening_; }
     void begin_listening(ClassicLanguage lang);
     void cancel_listening() noexcept {
         listening_ = false;
+        status_is_error_ = false;
+        last_feedback_ = ClassicKeybindFeedbackKind::none;
         status_message_.clear();
     }
     const std::wstring& status_message() const noexcept { return status_message_; }
+    bool status_is_error() const noexcept { return status_is_error_; }
+    ClassicKeybindFeedbackKind last_feedback() const noexcept { return last_feedback_; }
+    void set_status_feedback(std::wstring msg,
+                             bool is_error,
+                             ClassicKeybindFeedbackKind kind = ClassicKeybindFeedbackKind::none) {
+        status_message_ = std::move(msg);
+        status_is_error_ = is_error;
+        last_feedback_ = kind;
+    }
 
     bool handle_listen_key(std::uint16_t code,
                            ClassicHostOfflineExtras& extras,
@@ -1239,6 +1294,9 @@ private:
     bool active_ = false;
     bool listening_ = false;
     std::size_t cursor_ = 0u;
+    std::size_t scroll_offset_ = 0u;
+    bool status_is_error_ = false;
+    ClassicKeybindFeedbackKind last_feedback_ = ClassicKeybindFeedbackKind::none;
     std::wstring status_message_{};
 };
 
@@ -2579,10 +2637,7 @@ public:
             std::ifstream in(kb_file, std::ios::binary);
             if (in) {
                 const std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-                ClassicHostCustomKeybinds parsed{};
-                if (ClassicHostCustomKeybinds::parse_json(raw, parsed)) {
-                    custom_keybinds_ = parsed;
-                }
+                (void)load_keybinds_json(raw, ClassicLanguage::english);
             }
         }
         const auto audio_file = dir / "audio_settings.json";
@@ -3383,6 +3438,72 @@ public:
         sub_toast_is_error_ = false;
     }
 
+    struct ClassicTacticsSwapActionResult {
+        bool applied = false;
+        std::uint8_t slot_a = 0u;
+        std::uint8_t slot_b = 0u;
+        std::uint8_t player_a_type = 0u;
+        std::uint8_t player_b_type = 0u;
+        std::wstring toast_text{};
+        std::string error_text{};
+    };
+
+    ClassicTacticsSwapActionResult apply_classic_outfield_slot_swap(
+        MatchRuntimeState& state,
+        std::uint8_t slot_a,
+        std::uint8_t slot_b,
+        ClassicLanguage lang,
+        ClassicAudioMixer& mixer,
+        const ClassicNameBankOverride* name_overrides = nullptr,
+        ClassicHostAudioEngine* host_audio = nullptr) {
+        ClassicTacticsSwapActionResult res{};
+        res.slot_a = slot_a;
+        res.slot_b = slot_b;
+        const bool rtl = is_classic_rtl(lang);
+        try {
+            const auto swapped = swap_classic_active_outfield_slots(
+                state.session.current.field, slot_a, slot_b, false);
+            state.session.current.field = swapped;
+            res.applied = true;
+            res.player_a_type = swapped.roster[slot_a].type;
+            res.player_b_type = swapped.roster[slot_b].type;
+            (void)name_overrides;
+            const std::wstring pair =
+                L"#" + std::to_wstring(static_cast<unsigned>(slot_a)) +
+                L" <-> #" + std::to_wstring(static_cast<unsigned>(slot_b));
+            switch (lang) {
+            case ClassicLanguage::arabic:
+                res.toast_text = L"\u062A\u0645 \u062A\u0628\u062F\u064A\u0644 \u202A" + pair + L"\u202C";
+                break;
+            case ClassicLanguage::japanese:
+                res.toast_text = L"\u30DD\u30B8\u30B7\u30E7\u30F3\u4EA4\u4EE3: " + pair;
+                break;
+            case ClassicLanguage::english:
+            default:
+                res.toast_text = L"Swapped " + pair;
+                break;
+            }
+            (void)rtl;
+            sub_toast_text_ = res.toast_text;
+            sub_toast_is_error_ = false;
+            trigger_action_toast(ClassicEventToastKind::sub_confirmed, res.toast_text);
+            ClassicAudioEventRouter::play_menu_confirm(mixer, host_audio);
+        } catch (const std::exception& err) {
+            res.applied = false;
+            res.error_text = err.what();
+            res.toast_text = std::wstring(extras_pick(
+                lang,
+                L"Swap Blocked \u00B7 Invalid Slot",
+                L"\u062A\u0639\u0630\u0631 \u0627\u0644\u062A\u0628\u062F\u064A\u0644 \u00B7 \u062E\u0627\u0646\u0629 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629",
+                L"\u5165\u66FF\u4E0D\u53EF \u00B7 \u7121\u52B9\u306A\u30B9\u30ED\u30C3\u30C8"));
+            sub_toast_text_ = res.toast_text;
+            sub_toast_is_error_ = true;
+            trigger_action_toast(ClassicEventToastKind::sub_confirmed, res.toast_text);
+            ClassicAudioEventRouter::play_menu_cancel(mixer, host_audio);
+        }
+        return res;
+    }
+
     ClassicBenchSubActionResult apply_classic_bench_substitution(
         MatchRuntimeState& state,
         ClassicBenchState& bench,
@@ -3885,6 +4006,129 @@ public:
             break;
         }
         trigger_action_toast(ClassicEventToastKind::quick_saved, std::move(msg));
+    }
+
+    void notify_tactics_formation_updated(std::uint8_t formation,
+                                          std::uint8_t defense_tactic,
+                                          ClassicLanguage lang) {
+        const bool rtl = is_classic_rtl(lang);
+        const std::wstring fcode_raw(classic_formation_code_label(formation));
+        const std::wstring fcode = rtl ? (L"\u202A" + fcode_raw + L"\u202C") : fcode_raw;
+        std::wstring dname;
+        switch (defense_tactic % 3u) {
+        case 1u:
+            dname = std::wstring(extras_pick(lang, L"Press", L"\u0636\u063A\u0637", L"\u30D7\u30EC\u30B9"));
+            break;
+        case 2u:
+            dname = std::wstring(extras_pick(lang, L"Zone", L"\u0645\u0646\u0637\u0642\u0629", L"\u30BE\u30FC\u30F3"));
+            break;
+        case 0u:
+        default:
+            dname = std::wstring(extras_pick(lang, L"Man-Mark", L"\u0631\u0642\u0627\u0628\u0629", L"\u30DE\u30F3\u30DE\u30FC\u30AF"));
+            break;
+        }
+        std::wstring msg;
+        switch (lang) {
+        case ClassicLanguage::arabic:
+            msg = L"\u0627\u0644\u062E\u0637\u0629 " + fcode + L" \u00B7 " + dname;
+            break;
+        case ClassicLanguage::japanese:
+            msg = L"\u6226\u8853 " + fcode + L" \u00B7 " + dname;
+            break;
+        case ClassicLanguage::english:
+        default:
+            msg = L"Tactics " + fcode + L" \u00B7 " + dname;
+            break;
+        }
+        trigger_action_toast(ClassicEventToastKind::sub_confirmed, std::move(msg));
+    }
+
+    void notify_tactics_confirmed(ClassicLanguage lang) {
+        std::wstring msg(extras_pick(
+            lang,
+            L"Tactics Confirmed",
+            L"\u062A\u0645 \u062A\u0623\u0643\u064A\u062F \u0627\u0644\u062A\u0643\u062A\u064A\u0643",
+            L"\u6226\u8853\u3092\u78BA\u5B9A\u3057\u307E\u3057\u305F"));
+        trigger_action_toast(ClassicEventToastKind::sub_confirmed, std::move(msg));
+    }
+
+    static std::wstring keybind_feedback_message(
+        ClassicKeybindFeedbackKind kind,
+        std::uint16_t code,
+        ClassicLanguage lang) {
+        switch (kind) {
+        case ClassicKeybindFeedbackKind::rebound_ok: {
+            const std::wstring kname = ClassicKeybindHelpOverlay::format_physical_key_name(code, lang);
+            switch (lang) {
+            case ClassicLanguage::arabic:
+                return L"\u062A\u0645 \u0627\u0644\u062A\u0639\u064A\u064A\u0646 \u2190 " + kname;
+            case ClassicLanguage::japanese:
+                return L"\u5909\u66F4\u5B8C\u4E86: " + kname;
+            case ClassicLanguage::english:
+            default:
+                return L"Rebound to " + kname;
+            }
+        }
+        case ClassicKeybindFeedbackKind::reset_ok:
+            return std::wstring(extras_pick(
+                lang,
+                L"Restored default keybinds",
+                L"\u062A\u0645\u062A \u0627\u0633\u062A\u0639\u0627\u062F\u0629 \u0627\u0644\u0623\u0632\u0631\u0627\u0631 \u0627\u0644\u0627\u0641\u062A\u0631\u0627\u0636\u064A\u0629",
+                L"\u521D\u671F\u30AD\u30FC\u8A2D\u5B9A\u306B\u623B\u3057\u307E\u3057\u305F"));
+        case ClassicKeybindFeedbackKind::rejected_reserved:
+            return std::wstring(extras_pick(
+                lang,
+                L"Reserved key cannot be bound (F1-F12, Arrows, Enter, Esc, Del)",
+                L"\u0645\u0641\u062A\u0627\u062D \u0645\u062D\u062C\u0648\u0632 \u0644\u0627 \u064A\u0645\u0643\u0646 \u062A\u0639\u064A\u064A\u0646\u0647",
+                L"\u4E88\u7D04\u30AD\u30FC\u306F\u5272\u308A\u5F53\u3066\u3067\u304D\u307E\u305B\u3093"));
+        case ClassicKeybindFeedbackKind::rejected_duplicate:
+            return std::wstring(extras_pick(
+                lang,
+                L"Key already assigned to another action",
+                L"\u0647\u0630\u0627 \u0627\u0644\u0645\u0641\u062A\u0627\u062D \u0645\u0639\u064A\u0651\u0646 \u0628\u0627\u0644\u0641\u0639\u0644 \u0644\u0625\u062C\u0631\u0627\u0621 \u0622\u062E\u0631",
+                L"\u3053\u306E\u30AD\u30FC\u306F\u4ED6\u306E\u64CD\u4F5C\u306B\u4F7F\u7528\u4E2D\u3067\u3059"));
+        case ClassicKeybindFeedbackKind::rejected_malformed_json:
+            return std::wstring(extras_pick(
+                lang,
+                L"Malformed keybinds.json \u2014 rolled back",
+                L"\u0645\u0644\u0641 \u0627\u0644\u0623\u0632\u0631\u0627\u0631 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D \u00B7 \u062A\u0645 \u0627\u0644\u062A\u0631\u0627\u062C\u0639",
+                L"keybinds.json \u304C\u4E0D\u6B63\u306E\u305F\u3081\u5143\u306B\u623B\u3057\u307E\u3057\u305F"));
+        case ClassicKeybindFeedbackKind::rejected_invalid_update:
+        default:
+            return std::wstring(extras_pick(
+                lang,
+                L"Invalid keybind update \u2014 rolled back",
+                L"\u062A\u062D\u062F\u064A\u062B \u063A\u064A\u0631 \u0635\u0627\u0644\u062D \u00B7 \u062A\u0645 \u0627\u0644\u062A\u0631\u0627\u062C\u0639",
+                L"\u7121\u52B9\u306A\u30AD\u30FC\u8A2D\u5B9A\u306E\u305F\u3081\u5143\u306B\u623B\u3057\u307E\u3057\u305F"));
+        }
+    }
+
+    void notify_keybind_feedback(
+        ClassicKeybindFeedbackKind kind,
+        std::uint16_t code,
+        ClassicLanguage lang) {
+        if (kind == ClassicKeybindFeedbackKind::none) {
+            return;
+        }
+        trigger_action_toast(
+            ClassicEventToastKind::quick_saved,
+            keybind_feedback_message(kind, code, lang));
+    }
+
+    bool load_keybinds_json(std::string_view raw, ClassicLanguage lang = ClassicLanguage::english) {
+        ClassicHostCustomKeybinds parsed{};
+        const auto pstat = ClassicHostCustomKeybinds::parse_json_detailed(raw, parsed);
+        if (pstat != ClassicHostCustomKeybinds::KeybindParseStatus::ok) {
+            const auto kind = (pstat == ClassicHostCustomKeybinds::KeybindParseStatus::duplicate_slot)
+                ? ClassicKeybindFeedbackKind::rejected_duplicate
+                : ClassicKeybindFeedbackKind::rejected_malformed_json;
+            auto msg = keybind_feedback_message(kind, 0u, lang);
+            keybind_help_.set_status_feedback(msg, true, kind);
+            trigger_action_toast(ClassicEventToastKind::quick_saved, std::move(msg));
+            return false;
+        }
+        custom_keybinds_ = parsed;
+        return true;
     }
 
     void notify_sub_confirmed(std::uint8_t subs_remaining, std::uint8_t max_subs, ClassicLanguage lang) {
@@ -7137,8 +7381,36 @@ inline bool ClassicReplayTheaterOverlay::jump_goal_bookmark(int dir, ClassicLang
     return true;
 }
 
+inline void ClassicKeybindHelpOverlay::scroll_rows(int delta) noexcept {
+    if (listening_) {
+        return;
+    }
+    const int next = static_cast<int>(scroll_offset_) + delta;
+    const int max_off = static_cast<int>(max_scroll_offset());
+    scroll_offset_ = static_cast<std::size_t>(std::clamp(next, 0, max_off));
+}
+
+inline std::wstring ClassicKeybindHelpOverlay::rows_window_label(ClassicLanguage lang) const {
+    const std::size_t first1 = scroll_offset_ + 1u;
+    const std::size_t last1 = std::min<std::size_t>(scroll_offset_ + kVisibleRowCount, kTotalRowCount);
+    const std::wstring span =
+        std::to_wstring(first1) + L"-" + std::to_wstring(last1) + L"/" + std::to_wstring(kTotalRowCount);
+    switch (lang) {
+    case ClassicLanguage::arabic:
+        return L"\u0627\u0644\u0635\u0641\u0648\u0641 \u202A" + span + L"\u202C";
+    case ClassicLanguage::japanese:
+        return L"\u8868\u793A " + span;
+    case ClassicLanguage::english:
+    default:
+        return L"Rows " + span;
+    }
+}
+
 inline void ClassicKeybindHelpOverlay::begin_listening(ClassicLanguage lang) {
     listening_ = true;
+    scroll_offset_ = 0u;
+    status_is_error_ = false;
+    last_feedback_ = ClassicKeybindFeedbackKind::none;
     status_message_ = std::wstring(ClassicHostOfflineExtras::extras_pick(
         lang,
         L"Press any new key (A-Z, 0-9, Space, Tab) or Esc to cancel...",
@@ -7158,22 +7430,24 @@ inline bool ClassicKeybindHelpOverlay::handle_listen_key(std::uint16_t code,
         return false;
     }
     if (!ClassicHostCustomKeybinds::is_supported_bind_code(code)) {
-        status_message_ = std::wstring(ClassicHostOfflineExtras::extras_pick(
-            lang,
-            L"Reserved key cannot be bound (F1-F12, Arrows, Enter, Esc, Del)",
-            L"\u0645\u0641\u062A\u0627\u062D \u0645\u062D\u062C\u0648\u0632 \u0644\u0627 \u064A\u0645\u0643\u0646 \u062A\u0639\u064A\u064A\u0646\u0647",
-            L"\u4E88\u7D04\u30AD\u30FC\u306F\u5272\u308A\u5F53\u3066\u3067\u304D\u307E\u305B\u3093"));
+        set_status_feedback(
+            ClassicHostOfflineExtras::keybind_feedback_message(
+                ClassicKeybindFeedbackKind::rejected_reserved, code, lang),
+            true,
+            ClassicKeybindFeedbackKind::rejected_reserved);
+        extras.notify_keybind_feedback(ClassicKeybindFeedbackKind::rejected_reserved, code, lang);
         listening_ = false;
         return false;
     }
     auto candidate = extras.custom_keybinds();
     for (std::size_t idx = 0u; idx < ClassicHostCustomKeybinds::kRebindableCount; ++idx) {
         if (idx != cursor_ && candidate.slot_code(idx) == code) {
-            status_message_ = std::wstring(ClassicHostOfflineExtras::extras_pick(
-                lang,
-                L"Key already assigned to another action",
-                L"\u0647\u0630\u0627 \u0627\u0644\u0645\u0641\u062A\u0627\u062D \u0645\u0639\u064A\u0651\u0646 \u0628\u0627\u0644\u0641\u0639\u0644 \u0644\u0625\u062C\u0631\u0627\u0621 \u0622\u062E\u0631",
-                L"\u3053\u306E\u30AD\u30FC\u306F\u4ED6\u306E\u64CD\u4F5C\u306B\u4F7F\u7528\u4E2D\u3067\u3059"));
+            set_status_feedback(
+                ClassicHostOfflineExtras::keybind_feedback_message(
+                    ClassicKeybindFeedbackKind::rejected_duplicate, code, lang),
+                true,
+                ClassicKeybindFeedbackKind::rejected_duplicate);
+            extras.notify_keybind_feedback(ClassicKeybindFeedbackKind::rejected_duplicate, code, lang);
             listening_ = false;
             return false;
         }
@@ -7182,27 +7456,24 @@ inline bool ClassicKeybindHelpOverlay::handle_listen_key(std::uint16_t code,
     try {
         candidate.apply_to_input_map(input_map);
     } catch (...) {
-        status_message_ = std::wstring(ClassicHostOfflineExtras::extras_pick(
-            lang, L"Invalid keybind update", L"\u062A\u062D\u062F\u064A\u062B \u063A\u064A\u0631 \u0635\u0627\u0644\u062D", L"\u7121\u52B9\u306A\u30AD\u30FC\u8A2D\u5B9A"));
+        set_status_feedback(
+            ClassicHostOfflineExtras::keybind_feedback_message(
+                ClassicKeybindFeedbackKind::rejected_invalid_update, code, lang),
+            true,
+            ClassicKeybindFeedbackKind::rejected_invalid_update);
+        extras.notify_keybind_feedback(ClassicKeybindFeedbackKind::rejected_invalid_update, code, lang);
         listening_ = false;
         return false;
     }
     extras.mutable_custom_keybinds() = candidate;
     (void)extras.save_keybinds_if_configured();
     listening_ = false;
-    const auto kname = format_physical_key_name(code, lang);
-    switch (lang) {
-    case ClassicLanguage::arabic:
-        status_message_ = L"\u062A\u0645 \u0627\u0644\u062A\u0639\u064A\u064A\u0646 \u2190 " + kname;
-        break;
-    case ClassicLanguage::japanese:
-        status_message_ = L"\u5909\u66F4\u5B8C\u4E86: " + kname;
-        break;
-    case ClassicLanguage::english:
-    default:
-        status_message_ = L"Rebound to " + kname;
-        break;
-    }
+    set_status_feedback(
+        ClassicHostOfflineExtras::keybind_feedback_message(
+            ClassicKeybindFeedbackKind::rebound_ok, code, lang),
+        false,
+        ClassicKeybindFeedbackKind::rebound_ok);
+    extras.notify_keybind_feedback(ClassicKeybindFeedbackKind::rebound_ok, code, lang);
     return true;
 }
 
@@ -7210,15 +7481,17 @@ inline void ClassicKeybindHelpOverlay::reset_to_defaults(ClassicHostOfflineExtra
                                                        ClassicInputMap& input_map,
                                                        ClassicLanguage lang) {
     listening_ = false;
+    scroll_offset_ = 0u;
     ClassicHostCustomKeybinds defaults{};
     defaults.apply_to_input_map(input_map);
     extras.mutable_custom_keybinds() = defaults;
     (void)extras.save_keybinds_if_configured();
-    status_message_ = std::wstring(ClassicHostOfflineExtras::extras_pick(
-        lang,
-        L"Restored default keybinds",
-        L"\u062A\u0645\u062A \u0627\u0633\u062A\u0639\u0627\u062F\u0629 \u0627\u0644\u0623\u0632\u0631\u0627\u0631 \u0627\u0644\u0627\u0641\u062A\u0631\u0627\u0636\u064A\u0629",
-        L"\u521D\u671F\u30AD\u30FC\u8A2D\u5B9A\u306B\u623B\u3057\u307E\u3057\u305F"));
+    set_status_feedback(
+        ClassicHostOfflineExtras::keybind_feedback_message(
+            ClassicKeybindFeedbackKind::reset_ok, 0u, lang),
+        false,
+        ClassicKeybindFeedbackKind::reset_ok);
+    extras.notify_keybind_feedback(ClassicKeybindFeedbackKind::reset_ok, 0u, lang);
 }
 
 inline std::wstring ClassicKeybindHelpOverlay::format_physical_key_name(std::uint16_t code, ClassicLanguage lang) {
@@ -11162,6 +11435,227 @@ inline std::string format_classic_campaign_self_check_json(const ClassicCampaign
     }
     out += "]}";
     return out;
+}
+
+// ---------------------------------------------------------------------------
+// Composite Deterministic --self-check-all Bundle & Schema Validator
+// ---------------------------------------------------------------------------
+
+struct ClassicAllSelfChecksReport {
+    bool all_checks_passed = false;
+    bool sprite_pack_ok = false;
+    bool audio_pack_ok = false;
+    bool mod_pack_ok = false;
+    bool story_ok = false;
+    bool campaign_ok = false;
+    std::uint64_t unified_digest = 0u;
+    std::string json{};
+};
+
+inline bool is_classic_json_object_balanced(std::string_view json) noexcept {
+    if (json.size() < 2u || json.front() != '{' || json.back() != '}') {
+        return false;
+    }
+    bool in_string = false;
+    bool escaped = false;
+    int brace_depth = 0;
+    int bracket_depth = 0;
+    for (std::size_t i = 0u; i < json.size(); ++i) {
+        const unsigned char ch = static_cast<unsigned char>(json[i]);
+        if (in_string) {
+            if (escaped) {
+                escaped = false;
+            } else if (ch == '\\') {
+                escaped = true;
+            } else if (ch == '"') {
+                in_string = false;
+            } else if (ch < 0x20u) {
+                return false;
+            }
+            continue;
+        }
+        if (ch == '"') {
+            in_string = true;
+        } else if (ch == '{') {
+            ++brace_depth;
+        } else if (ch == '}') {
+            --brace_depth;
+            if (brace_depth < 0) {
+                return false;
+            }
+            if (brace_depth == 0 && i + 1u != json.size()) {
+                return false;
+            }
+        } else if (ch == '[') {
+            ++bracket_depth;
+        } else if (ch == ']') {
+            --bracket_depth;
+            if (bracket_depth < 0) {
+                return false;
+            }
+        }
+    }
+    return !in_string && !escaped && brace_depth == 0 && bracket_depth == 0;
+}
+
+inline bool validate_classic_all_self_checks_json(std::string_view json, std::string& error) {
+    if (!is_classic_json_object_balanced(json)) {
+        error = "Malformed or unbalanced composite self-check JSON";
+        return false;
+    }
+    if (json.find("\"schema\":\"captain.classic.all_self_checks.v1\"") == std::string_view::npos) {
+        error = "Missing schema captain.classic.all_self_checks.v1";
+        return false;
+    }
+    if (json.find("\"all_checks_passed\":") == std::string_view::npos ||
+        json.find("\"checks_passed\":{") == std::string_view::npos) {
+        error = "Missing aggregate pass summary fields";
+        return false;
+    }
+    const auto dpos = json.find("\"unified_digest\":\"0x");
+    if (dpos == std::string_view::npos) {
+        error = "Missing unified_digest";
+        return false;
+    }
+    const std::size_t hex_start = dpos + 20u;
+    if (hex_start + 17u > json.size() || json[hex_start + 16u] != '"') {
+        error = "Invalid unified_digest format";
+        return false;
+    }
+    for (std::size_t i = 0u; i < 16u; ++i) {
+        const char c = json[hex_start + i];
+        const bool is_hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+        if (!is_hex) {
+            error = "Non-hex character in unified_digest";
+            return false;
+        }
+    }
+    static constexpr const char* kRequiredSections[] = {
+        "\"sprite_pack\":{",
+        "\"audio_pack\":{",
+        "\"mod_pack\":{",
+        "\"story\":{",
+        "\"campaign\":{"
+    };
+    for (const char* sec : kRequiredSections) {
+        if (json.find(sec) == std::string_view::npos) {
+            error = std::string("Missing composite self-check section ") + sec;
+            return false;
+        }
+    }
+    error.clear();
+    return true;
+}
+
+inline ClassicAllSelfChecksReport build_classic_all_self_checks_report(
+    const ClassicSpritePackRenderer* sprite_renderer,
+    const ClassicAudioMixer& audio_mixer,
+    std::string mod_pack_json,
+    const ClassicStoryScript& story_script,
+    const MatchContent& content,
+    const MatchRuntimeState& state,
+    ClassicViewportAspect aspect = ClassicViewportAspect::aspect_4_3,
+    ClassicCameraMode camera_mode = ClassicCameraMode::fit_pitch,
+    bool rtl_hud = false,
+    const ClassicNameBankOverride* custom_names = nullptr) {
+    ClassicAllSelfChecksReport out{};
+
+    ClassicSpritePackRenderer empty_fallback;
+    const ClassicSpritePackRenderer& effective_spr =
+        sprite_renderer != nullptr ? *sprite_renderer : empty_fallback;
+    const ClassicViewportSpec spec{aspect, camera_mode, 1, rtl_hud, false, true};
+    const auto sprite_rep = run_classic_sprite_pack_self_check(
+        effective_spr, state, spec, 10u, "determined", "shot", 64u);
+    const auto char_status = summarize_character_assets_status(sprite_renderer);
+    const std::string sprite_json = format_classic_sprite_pack_self_check_json(sprite_rep, char_status);
+    out.sprite_pack_ok =
+        sprite_rep.bgra_rgba_roundtrip_exact &&
+        sprite_rep.frame_hashes_rgba[0] != 0u &&
+        char_status.unresolved_character_asset_count == 0u &&
+        is_classic_json_object_balanced(sprite_json);
+
+    const auto audio_rep = run_classic_audio_pack_self_check(audio_mixer);
+    const std::string audio_json = format_classic_audio_pack_self_check_json(audio_rep);
+    out.audio_pack_ok =
+        audio_rep.peak_limit_valid &&
+        audio_rep.deterministic_pcm_match &&
+        audio_rep.unresolved_cue_count == 0u &&
+        is_classic_json_object_balanced(audio_json);
+
+    out.mod_pack_ok =
+        is_classic_json_object_balanced(mod_pack_json) &&
+        mod_pack_json.find("\"all_checks_passed\":true") != std::string::npos;
+
+    const auto story_rep = run_classic_story_self_check(story_script);
+    const std::string story_json = format_classic_story_self_check_json(story_rep);
+    out.story_ok =
+        story_rep.all_checks_passed &&
+        is_classic_json_object_balanced(story_json);
+
+    const auto campaign_rep = run_classic_campaign_self_check(content, custom_names);
+    const std::string campaign_json = format_classic_campaign_self_check_json(campaign_rep);
+    out.campaign_ok =
+        campaign_rep.all_checks_passed &&
+        is_classic_json_object_balanced(campaign_json);
+
+    out.all_checks_passed =
+        out.sprite_pack_ok &&
+        out.audio_pack_ok &&
+        out.mod_pack_ok &&
+        out.story_ok &&
+        out.campaign_ok;
+
+    std::uint64_t h = 14695981039346656037ULL;
+    h = classic_campaign_fnv_step(h, "captain.classic.all_self_checks.v1");
+    h = classic_campaign_fnv_u64(h, out.all_checks_passed ? 1ULL : 0ULL);
+    h = classic_campaign_fnv_u64(h, out.sprite_pack_ok ? 1ULL : 0ULL);
+    h = classic_campaign_fnv_u64(h, out.audio_pack_ok ? 1ULL : 0ULL);
+    h = classic_campaign_fnv_u64(h, out.mod_pack_ok ? 1ULL : 0ULL);
+    h = classic_campaign_fnv_u64(h, out.story_ok ? 1ULL : 0ULL);
+    h = classic_campaign_fnv_u64(h, out.campaign_ok ? 1ULL : 0ULL);
+    h = classic_campaign_fnv_step(h, sprite_json.c_str());
+    h = classic_campaign_fnv_step(h, audio_json.c_str());
+    h = classic_campaign_fnv_step(h, mod_pack_json.c_str());
+    h = classic_campaign_fnv_step(h, story_json.c_str());
+    h = classic_campaign_fnv_step(h, campaign_json.c_str());
+    out.unified_digest = h;
+
+    static constexpr char kHex[] = "0123456789abcdef";
+    out.json.reserve(
+        sprite_json.size() + audio_json.size() + mod_pack_json.size() +
+        story_json.size() + campaign_json.size() + 320u);
+    out.json += "{\"schema\":\"captain.classic.all_self_checks.v1\",\"all_checks_passed\":";
+    out.json += (out.all_checks_passed ? "true" : "false");
+    out.json += ",\"unified_digest\":\"0x";
+    for (int b = 15; b >= 0; --b) {
+        out.json.push_back(kHex[(out.unified_digest >> (b * 4)) & 0xfu]);
+    }
+    out.json += "\",\"checks_passed\":{\"sprite_pack\":";
+    out.json += (out.sprite_pack_ok ? "true" : "false");
+    out.json += ",\"audio_pack\":";
+    out.json += (out.audio_pack_ok ? "true" : "false");
+    out.json += ",\"mod_pack\":";
+    out.json += (out.mod_pack_ok ? "true" : "false");
+    out.json += ",\"story\":";
+    out.json += (out.story_ok ? "true" : "false");
+    out.json += ",\"campaign\":";
+    out.json += (out.campaign_ok ? "true" : "false");
+    out.json += "},\"sprite_pack\":";
+    out.json += (is_classic_json_object_balanced(sprite_json) ? sprite_json : "{}");
+    out.json += ",\"audio_pack\":";
+    out.json += (is_classic_json_object_balanced(audio_json) ? audio_json : "{}");
+    out.json += ",\"mod_pack\":";
+    out.json += (is_classic_json_object_balanced(mod_pack_json) ? mod_pack_json : "{}");
+    out.json += ",\"story\":";
+    out.json += (is_classic_json_object_balanced(story_json) ? story_json : "{}");
+    out.json += ",\"campaign\":";
+    out.json += (is_classic_json_object_balanced(campaign_json) ? campaign_json : "{}");
+    out.json += "}";
+    return out;
+}
+
+inline const std::string& format_classic_all_self_checks_json(const ClassicAllSelfChecksReport& report) noexcept {
+    return report.json;
 }
 
 } // namespace captain

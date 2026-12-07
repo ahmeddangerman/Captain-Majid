@@ -141,6 +141,7 @@ struct Options {
     bool mod_pack_self_check=false;
     bool story_self_check=false;
     bool campaign_self_check=false;
+    bool self_check_all=false;
     bool ct2_cinematic=false;
     ClassicCt2SceneKind ct2_preview_scene=ClassicCt2SceneKind::none;
     std::optional<StadiumWeatherKind> weather_preview{};
@@ -392,6 +393,10 @@ Options parse(int argc,char** argv) {
             result.campaign_self_check=true;
             continue;
         }
+        if(option=="--self-check-all" && !result.self_check_all) {
+            result.self_check_all=true;
+            continue;
+        }
         if(option=="--supervisory-port" || option.rfind("--supervisory-port=",0)==0u) {
             std::vector<std::string> ftoks{option};
             if(option=="--supervisory-port") {
@@ -522,6 +527,7 @@ struct ClassicTacticsUiState {
     std::size_t bench_cursor=0;
     bool selecting_bench=true;
     std::string status_error;
+    std::wstring status_feedback;
 };
 
 enum class ClassicPasswordOverlayMode : std::uint8_t {
@@ -1236,6 +1242,7 @@ void cycle_classic_tactics_tab(Match& match) {
     match.tactics_ui.swap_first_slot.reset();
     match.tactics_ui.selecting_bench=true;
     match.tactics_ui.status_error.clear();
+    match.tactics_ui.status_feedback.clear();
     ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer,&match.host_audio);
 }
 
@@ -1247,6 +1254,7 @@ void step_classic_sdl_tactics_tab(Match& match,int physical_delta,bool is_cycle)
     match.tactics_ui.swap_first_slot.reset();
     match.tactics_ui.selecting_bench=true;
     match.tactics_ui.status_error.clear();
+    match.tactics_ui.status_feedback.clear();
     ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer,&match.host_audio);
 }
 
@@ -1256,25 +1264,29 @@ void select_classic_tactics_formation_defense(Match& match,std::uint8_t formatio
     match.state.session.current.field=apply_classic_team_tactics(
         match.state.session.current.field,0u,{formation,defense_tactic});
     match.tactics_ui.status_error.clear();
+    match.tactics_ui.status_feedback.clear();
+    match.extras.notify_tactics_formation_updated(formation,defense_tactic,match.language);
 }
 
 bool perform_classic_tactics_outfield_swap(Match& match,std::uint8_t slot_a,std::uint8_t slot_b) {
-    try {
-        match.state.session.current.field=swap_classic_active_outfield_slots(
-            match.state.session.current.field,slot_a,slot_b,false);
-        match.tactics_ui.swap_first_slot.reset();
+    const auto swap_res=match.extras.apply_classic_outfield_slot_swap(
+        match.state,slot_a,slot_b,match.language,match.audio_mixer,
+        match.mod_manager.name_overrides(match.language),&match.host_audio);
+    match.tactics_ui.swap_first_slot.reset();
+    match.tactics_ui.status_feedback=swap_res.toast_text;
+    if(swap_res.applied) {
         match.tactics_ui.status_error.clear();
         return true;
-    } catch(const std::exception& err) {
-        match.tactics_ui.status_error=err.what();
-        return false;
     }
+    match.tactics_ui.status_error=swap_res.error_text;
+    return false;
 }
 
 bool perform_classic_tactics_bench_substitution(Match& match,std::uint8_t active_slot,std::size_t bench_index) {
     const auto sub=match.extras.apply_classic_bench_substitution(
         match.state,match.bench,active_slot,bench_index,
         match.language,match.audio_mixer,match.mod_manager.name_overrides(match.language));
+    match.tactics_ui.status_feedback=sub.toast_text;
     if(sub.applied) {
         match.tactics_ui.selecting_bench=true;
         match.tactics_ui.status_error.clear();
@@ -1296,7 +1308,11 @@ bool confirm_classic_tactics(Match& match,bool return_to_options_menu=false) {
         }
         match.tactics_overlay=false;
         match.tactics_ui.status_error.clear();
+        match.tactics_ui.status_feedback.clear();
         match.extras.clear_bench_sub_toast();
+        if(!return_to_options_menu) {
+            match.extras.notify_tactics_confirmed(match.language);
+        }
         return true;
     } catch(const std::exception& err) {
         match.tactics_ui.status_error=err.what();
@@ -1317,8 +1333,10 @@ void handle_classic_tactics_input(Match& match,std::uint8_t pressed) {
         return;
     }
     const bool sub_confirm=(ui.tab==ClassicTacticsTab::substitution && !ui.selecting_bench);
+    const bool swap_confirm=(ui.tab==ClassicTacticsTab::outfield_swap &&
+        ui.swap_first_slot && *ui.swap_first_slot!=ui.cursor_slot);
     if(pressed & (1u | 2u | 4u | 8u))ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer,&match.host_audio);
-    if((pressed & 128u) && !sub_confirm)ClassicAudioEventRouter::play_menu_confirm(match.audio_mixer,&match.host_audio);
+    if((pressed & 128u) && !sub_confirm && !swap_confirm)ClassicAudioEventRouter::play_menu_confirm(match.audio_mixer,&match.host_audio);
     if(pressed & 64u)ClassicAudioEventRouter::play_menu_cancel(match.audio_mixer,&match.host_audio);
     if(ui.tab==ClassicTacticsTab::match_stats) {
         if(pressed & 64u)step_classic_sdl_tactics_tab(match,-1,false);
@@ -1788,7 +1806,9 @@ Panel tactics_panel_for(const Match& match) {
             L" \u00B7 "+pick_wide(lang,L"Stam ",L"\u0627\u0644\u0644\u064a\u0627\u0642\u0629 ",L"\u30ac\u30c3\u30c4 ")+ltr_embed(s_st,rtl),
             "Lv "+std::to_string(s_lv)+" Stam "+std::to_string(s_st));
     }
-    if(!ui.status_error.empty()) {
+    if(!ui.status_feedback.empty()) {
+        add_panel_line(panel,ui.status_feedback,ascii_text(ui.status_feedback));
+    } else if(!ui.status_error.empty()) {
         const auto short_err=ui.status_error.substr(0,22);
         add_panel_line(panel,std::wstring(short_err.begin(),short_err.end()),short_err);
     }
@@ -7013,12 +7033,18 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
         const int s1_x=bx+12,s1_y=by+26,s1_w=bw-24,s1_h=136;
         fill(renderer,s1_x,s1_y,s1_w,s1_h,SDL_Color{16,36,50,255});
         outline(renderer,{s1_x,s1_y,s1_w,s1_h},SDL_Color{78,138,168,255});
-        constexpr int rb_w=146;
-        const int s1_tx=rtl ? (s1_x+8+rb_w+8) : (s1_x+8);
-        const int s1_tw=std::max(100,s1_w-16-rb_w-8);
+        constexpr int rb_w=146,win_w=82;
+        const int s1_tx=rtl ? (s1_x+8+rb_w+6+win_w+8) : (s1_x+8);
+        const int s1_tw=std::max(80,s1_w-16-rb_w-win_w-14);
         const int rb_x=rtl ? (s1_x+8) : (s1_x+s1_w-8-rb_w);
+        const int win_x=rtl ? (rb_x+rb_w+6) : (rb_x-win_w-6);
         cache.draw_label(renderer,fdecor.field_section_title,"Field & Menu",
                          s1_tx,s1_y+2,s1_tw,15,10,gold,true,rtl,false,false);
+        const auto win_lbl=help.rows_window_label(match.language);
+        fill(renderer,win_x,s1_y+2,win_w,15,SDL_Color{22,48,66,255});
+        outline(renderer,{win_x,s1_y+2,win_w,15},SDL_Color{84,152,184,255});
+        cache.draw_label(renderer,win_lbl,ascii_text(win_lbl),
+                         win_x+3,s1_y+3,win_w-6,13,8,SDL_Color{188,234,252,255},true,rtl,true,false);
         fill(renderer,rb_x,s1_y+2,rb_w,15,help.listening() ? SDL_Color{96,52,28,255} : SDL_Color{24,56,74,255});
         outline(renderer,{rb_x,s1_y+2,rb_w,15},help.listening() ? SDL_Color{255,220,120,255} : SDL_Color{96,178,208,255});
         cache.draw_label(renderer,fdecor.rebind_badge,ascii_text(fdecor.rebind_badge),
@@ -7026,9 +7052,14 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                          true,rtl,true,false);
 
         const auto rows=help.build_rows(&match.input_map,&match.extras.custom_keybinds(),match.language);
+        const std::size_t first_row=std::min<std::size_t>(
+            help.scroll_offset(),
+            rows.size()>ClassicKeybindHelpOverlay::kVisibleRowCount
+                ? rows.size()-ClassicKeybindHelpOverlay::kVisibleRowCount : std::size_t{0u});
         const int row_h=19,key_w=114,pad_w=86;
-        for(std::size_t idx=0;idx<rows.size() && idx<6u;++idx) {
-            const int ry=s1_y+19+static_cast<int>(idx)*row_h;
+        for(std::size_t slot=0;slot<ClassicKeybindHelpOverlay::kVisibleRowCount && (first_row+slot)<rows.size();++slot) {
+            const std::size_t idx=first_row+slot;
+            const int ry=s1_y+19+static_cast<int>(slot)*row_h;
             const int kx=rtl ? (s1_x+s1_w-8-key_w) : (s1_x+8);
             const int px=rtl ? (kx-4-pad_w) : (kx+key_w+4);
             const int ax=rtl ? (s1_x+8) : (px+pad_w+8);
@@ -7099,7 +7130,8 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             }
         }
         if(!help.status_message().empty()) {
-            cache.draw_label(renderer,help.status_message(),"Status",bx+14,by+289,bw-28,13,9,gold,true,rtl,true,false);
+            const SDL_Color st_col=help.status_is_error() ? SDL_Color{255,136,118,255} : gold;
+            cache.draw_label(renderer,help.status_message(),"Status",bx+14,by+289,bw-28,13,9,st_col,true,rtl,true,false);
         }
         {
             const int fy=by+bh-22,fh=18,fx=bx+12,fw=bw-24;
@@ -8253,6 +8285,8 @@ void dispatch_classic_sdl_gamepad_nav(Match& match,PracticeSdlInput& input,bool&
         auto& help=match.extras.mutable_keybind_help();
         if(ex||sel_btn)match.language=static_cast<ClassicLanguage>((static_cast<unsigned>(match.language)+1u)%3u);
         if(up||dn){help.move_cursor(up?-1:1);ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer,&match.host_audio);}
+        else if(lf||tp){help.scroll_rows(-1);ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer,&match.host_audio);}
+        else if(rt||tn){help.scroll_rows(1);ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer,&match.host_audio);}
         if(no||st){if(help.listening())help.cancel_listening();else help.close();ClassicAudioEventRouter::play_menu_cancel(match.audio_mixer,&match.host_audio);}
         else if(ok){help.begin_listening(match.language);ClassicAudioEventRouter::play_menu_confirm(match.audio_mixer,&match.host_audio);}
         return;
@@ -8729,6 +8763,13 @@ int play(const Options& options,Match& match) {
                         ClassicAudioEventRouter::play_menu_cancel(match.audio_mixer,&match.host_audio);
                     } else if(sc==SDL_SCANCODE_UP || sc==SDL_SCANCODE_DOWN) {
                         help.move_cursor(sc==SDL_SCANCODE_UP ? -1 : 1);
+                        ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer,&match.host_audio);
+                    } else if(sc==SDL_SCANCODE_PAGEUP || sc==SDL_SCANCODE_LEFT ||
+                              sc==SDL_SCANCODE_PAGEDOWN || sc==SDL_SCANCODE_RIGHT) {
+                        help.scroll_rows((sc==SDL_SCANCODE_PAGEUP || sc==SDL_SCANCODE_LEFT) ? -1 : 1);
+                        ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer,&match.host_audio);
+                    } else if(sc==SDL_SCANCODE_HOME || sc==SDL_SCANCODE_END) {
+                        if(sc==SDL_SCANCODE_HOME)help.scroll_home();else help.scroll_end();
                         ClassicAudioEventRouter::play_menu_cursor(match.audio_mixer,&match.host_audio);
                     } else if(sc==SDL_SCANCODE_RETURN || sc==SDL_SCANCODE_KP_ENTER || sc==SDL_SCANCODE_R) {
                         help.begin_listening(match.language);
@@ -9732,6 +9773,22 @@ int play(const Options& options,Match& match) {
     if(recording)recording->save("end.cmjmatch",match.state);
     return 0;
 }
+std::string build_sdl_all_self_checks_json(
+    const ClassicModPackSelfCheckManifestInfo& minfo,
+    const ClassicSpritePackRenderer* spr,
+    const ClassicAudioMixer& mixer,
+    const ClassicStoryScript& story,
+    const MatchContent& content,
+    const MatchRuntimeState& state,
+    ClassicViewportAspect asp,
+    ClassicCameraMode cam,
+    bool is_rtl,
+    const ClassicNameBankOverride* names) {
+    const std::string mod_json=build_classic_host_mod_pack_self_check_json(
+        minfo,spr,mixer,state,asp,cam,is_rtl);
+    return build_classic_all_self_checks_report(
+        spr,mixer,mod_json,story,content,state,asp,cam,is_rtl,names).json;
+}
 }
 
 int main(int argc,char** argv) {
@@ -9739,6 +9796,17 @@ int main(int argc,char** argv) {
         if(argc==2 && std::string_view(argv[1])=="--campaign-self-check") {
             std::cout<<format_classic_campaign_self_check_json(
                 run_classic_campaign_self_check(MatchContent{}))<<'\n';
+            return 0;
+        }
+        if(argc==2 && std::string_view(argv[1])=="--self-check-all") {
+            const ClassicAudioMixer mixer{};
+            const ClassicStoryScript story=build_default_classic_story_script();
+            const MatchContent empty_content{};
+            const MatchRuntimeState empty_state{};
+            const ClassicModPackSelfCheckManifestInfo minfo{};
+            std::cout<<build_sdl_all_self_checks_json(
+                minfo,nullptr,mixer,story,empty_content,empty_state,
+                ClassicViewportAspect::aspect_4_3,ClassicCameraMode::fit_pitch,false,nullptr)<<'\n';
             return 0;
         }
         const auto options=parse(argc,argv);
@@ -9780,6 +9848,23 @@ int main(int argc,char** argv) {
         if(options.campaign_self_check) {
             std::cout<<format_classic_campaign_self_check_json(
                 run_classic_campaign_self_check(match->content))<<'\n';
+            return 0;
+        }
+        if(options.self_check_all) {
+            ClassicModPackSelfCheckManifestInfo minfo{};
+            minfo.has_mod=match->mod_manager.has_mod();
+            minfo.has_scripts=match->mod_manager.has_scripts();
+            minfo.has_ruleset=match->mod_manager.ruleset().has_value();
+            minfo.manifest=match->mod_manager.manifest();
+            minfo.active_shader_preset=match->extras.shader().name;
+            const ClassicSpritePackRenderer* spr=match->sprite_renderer ? &*match->sprite_renderer : nullptr;
+            const ClassicViewportAspect asp=options.width>1000
+                ? ClassicViewportAspect::aspect_16_9 : ClassicViewportAspect::aspect_4_3;
+            const bool is_rtl=(options.language==ClassicLanguage::arabic);
+            std::cout<<build_sdl_all_self_checks_json(
+                minfo,spr,match->audio_mixer,match->story.script(),
+                match->content,match->view_state(),asp,options.camera_mode,is_rtl,
+                match->mod_manager.name_overrides(options.language))<<'\n';
             return 0;
         }
         SDL_SetMainReady();
