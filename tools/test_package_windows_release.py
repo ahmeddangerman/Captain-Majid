@@ -19,6 +19,8 @@ if str(REPO) not in sys.path:
 
 from tools import classic_mod_validator as validator  # noqa: E402
 from tools.package_windows_release import (  # noqa: E402
+    ASIAN_CUP_LAUNCHER,
+    ASIAN_CUP_MOD_PACK,
     GENERATED_LAUNCHERS,
     PORTABLE_README,
     RELAY_LAUNCHER,
@@ -27,6 +29,8 @@ from tools.package_windows_release import (  # noqa: E402
     SDL_LAUNCHERS,
     locate_runtime_dll,
     package_windows_portable,
+    render_generated_launchers,
+    render_mod_pack_launcher,
 )
 
 
@@ -410,6 +414,84 @@ class PortableLauncherTests(unittest.TestCase):
             self.assertIn(name, PORTABLE_README)
         self.assertTrue(PORTABLE_README.isascii())
         self.assertTrue(all(lang in PORTABLE_README for lang in ("--lang ar", "--lang en", "--lang ja")))
+
+    def test_optional_asian_cup_mod_launcher_staged_when_pack_present(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_source = root / "source"
+            shutil.copytree(REPO / "examples" / "classic_mod_kit", fake_source / "examples" / "classic_mod_kit")
+            asia_dir = fake_source / "examples" / "asia-cup-story-pack"
+            asia_dir.mkdir(parents=True)
+            (asia_dir / "manifest.json").write_text(
+                json.dumps({
+                    "schema_version": 1,
+                    "pack_id": "test.asia.cup",
+                    "version": "1.0.0",
+                    "title": {"en": "Asian Cup", "ar": "بطولة آسيا", "ja": "アジア杯"},
+                    "description": {"en": "Asian Cup Mod", "ar": "تعديل بطولة آسيا", "ja": "アジア杯モッド"},
+                    "author": "QA",
+                    "license": "MIT",
+                    "target_engine_api": "1.0.0",
+                    "layers": {"dialogue": "story_pack.json"},
+                }, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            (asia_dir / "story_pack.json").write_text(
+                json.dumps({
+                    "format_version": 1,
+                    "script_id": "asia_cup",
+                    "entry_scene_id": "opener",
+                    "scenes": [{
+                        "scene_id": "opener",
+                        "lines": [{
+                            "speaker": {"en": "Tsubasa", "ar": "تسوباسا", "ja": "翼"},
+                            "body": {"en": "Kickoff!", "ar": "انطلاق!", "ja": "キックオフ！"},
+                        }],
+                    }],
+                }, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            (fake_source / "docs").mkdir()
+
+            report, out_dir = self._stage(root, relay=True, sdl_dll=True, source_root=fake_source)
+            self.assertTrue(report["valid"], report["errors"])
+            self.assertEqual(len(report["errors"]), 0)
+            self.assertTrue((out_dir / ASIAN_CUP_LAUNCHER).is_file())
+            self.assertTrue((out_dir / "examples" / "asia-cup-story-pack" / "manifest.json").is_file())
+            self.assertTrue((out_dir / RELAY_LAUNCHER).is_file())
+
+            cmd_text = (out_dir / ASIAN_CUP_LAUNCHER).read_bytes().decode("ascii")
+            self.assertIn("\r\n", cmd_text)
+            self.assertNotIn("\n", cmd_text.replace("\r\n", ""))
+            self.assertIn("--lang ar ", cmd_text)
+            self.assertIn('--mod-pack "%modpack%"', cmd_text)
+            self.assertIn("examples\\asia-cup-story-pack", cmd_text)
+            self.assertIn("--difficulty story", cmd_text)
+            self.assertIn("--story-preview", cmd_text)
+            _verify_sha256sums(out_dir)
+
+            # Injecting a forbidden file inside asia-cup-story-pack must fail cleanly
+            (asia_dir / "bad.nes").write_bytes(b"NES\x1a")
+            bad_out = root / "bad-asia-out"
+            bad_report = package_windows_portable(fake_source, root / "build", bad_out)
+            self.assertFalse(bad_report["valid"])
+            self.assertFalse(bad_out.exists())
+
+    def test_custom_mod_shortcut_validation_and_rendering(self):
+        launchers = render_generated_launchers(
+            False,
+            include_asian_cup=False,
+            mod_shortcuts=[("Play Starter Kit (Arabic).cmd", "examples/classic_mod_kit", "ar", "original")],
+        )
+        self.assertIn("Play Starter Kit (Arabic).cmd", launchers)
+        self.assertNotIn(ASIAN_CUP_LAUNCHER, launchers)
+        self.assertIn("--difficulty original", launchers["Play Starter Kit (Arabic).cmd"])
+        with self.assertRaises(ValueError):
+            render_mod_pack_launcher("../escape", lang="ar")
+        with self.assertRaises(ValueError):
+            render_mod_pack_launcher("examples/classic_mod_kit", lang="fr")
+        with self.assertRaises(ValueError):
+            render_generated_launchers(False, mod_shortcuts=[("bad/name.cmd", "examples/classic_mod_kit", "ar", "story")])
 
 
 if __name__ == "__main__":

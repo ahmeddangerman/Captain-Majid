@@ -9,6 +9,7 @@ import shutil
 import sys
 import tempfile
 import time
+from typing import Sequence
 
 from tools import classic_mod_validator as validator
 
@@ -29,7 +30,9 @@ SDL_LAUNCHERS = (
     ("Play Classic SDL (Japanese).cmd", "ja"),
 )
 RELAY_LAUNCHER = "Start Online Relay (2P-4P).cmd"
-GENERATED_LAUNCHERS = tuple(name for name, _ in SDL_LAUNCHERS) + (RELAY_LAUNCHER,)
+ASIAN_CUP_MOD_PACK = "examples/asia-cup-story-pack"
+ASIAN_CUP_LAUNCHER = "Play Asian Cup Mod (Arabic).cmd"
+GENERATED_LAUNCHERS = tuple(name for name, _ in SDL_LAUNCHERS) + (RELAY_LAUNCHER, ASIAN_CUP_LAUNCHER)
 
 _SDL_LAUNCHER_TEMPLATE = """@echo off
 setlocal
@@ -93,11 +96,83 @@ exit /b %errorlevel%
 """
 
 
-def render_generated_launchers(include_relay: bool) -> dict[str, str]:
+_MOD_SDL_LAUNCHER_TEMPLATE = """@echo off
+setlocal
+rem Portable one-click launcher: Captain Tsubasa II Classic (SDL2 host), mod "{mod_posix}", language "{lang}".
+rem SDL2.dll sits next to the EXE, so no PATH edits are needed.
+set "game=%~dp0captain-classic-sdl.exe"
+set "modpack=%~dp0{mod_win}"
+if not defined CAPTAIN_CONTENT_DIR set "CAPTAIN_CONTENT_DIR=%~dp0..\\Captain-Majid-analysis"
+set "content=%CAPTAIN_CONTENT_DIR%"
+set "pack=%content%\\field-ai-pipe-20261204.cmjpack"
+set "distance=%content%\\pass-distance-20261109.cmjpdist"
+set "velocity=%content%\\shot-velocity-20261111.cmjball"
+
+for %%F in ("%game%" "%pack%" "%distance%" "%velocity%") do (
+    if not exist "%%~fF" (
+        echo Missing file: "%%~fF"
+        echo Private content packs are NOT shipped in this folder. Set CAPTAIN_CONTENT_DIR to your own
+        echo content folder, or place it at ..\\Captain-Majid-analysis next to this folder.
+        pause
+        exit /b 1
+    )
+)
+if not exist "%modpack%\\manifest.json" (
+    echo Missing mod pack manifest: "%modpack%\\manifest.json"
+    pause
+    exit /b 1
+)
+set "saves=%content%\\classic-saves"
+if not exist "%saves%\\" mkdir "%saves%"
+if not exist "%saves%\\" (
+    echo Could not open the save folder: "%saves%"
+    pause
+    exit /b 1
+)
+cd /d "%~dp0"
+"%game%" "%pack%" --first-match --distance "%distance%" --velocity "%velocity%" --aspect 4:3 --lang {lang} --mod-pack "%modpack%" --difficulty {difficulty} --story-preview --save-dir "%saves%" %*
+if errorlevel 1 (
+    echo captain-classic-sdl.exe exited with code %errorlevel%.
+    pause
+)
+exit /b %errorlevel%
+"""
+
+
+def render_mod_pack_launcher(mod_rel_posix: str, *, lang: str = "ar", difficulty: str = "story") -> str:
+    """Return a self-contained .cmd launcher targeting a bundled zero-ROM mod pack."""
+    if lang not in ("ar", "en", "ja"):
+        raise ValueError(f"Unsupported launcher language: {lang!r}")
+    if validator.unsafe_path(mod_rel_posix):
+        raise ValueError(f"Unsafe mod pack relative path: {mod_rel_posix!r}")
+    if not difficulty or not difficulty.replace("_", "").isalnum():
+        raise ValueError(f"Invalid difficulty token: {difficulty!r}")
+    mod_posix = mod_rel_posix.strip("/")
+    return _MOD_SDL_LAUNCHER_TEMPLATE.format(
+        mod_posix=mod_posix,
+        mod_win=mod_posix.replace("/", "\\"),
+        lang=lang,
+        difficulty=difficulty,
+    )
+
+
+def render_generated_launchers(
+    include_relay: bool,
+    *,
+    include_asian_cup: bool = False,
+    mod_shortcuts: Sequence[tuple[str, str, str, str]] = (),
+) -> dict[str, str]:
     """Return {launcher file name: text} for the self-contained generated launchers (LF newlines, ASCII)."""
     launchers = {name: _SDL_LAUNCHER_TEMPLATE.format(lang=lang) for name, lang in SDL_LAUNCHERS}
     if include_relay:
         launchers[RELAY_LAUNCHER] = _RELAY_LAUNCHER_TEXT
+    shortcuts = list(mod_shortcuts)
+    if include_asian_cup:
+        shortcuts.append((ASIAN_CUP_LAUNCHER, ASIAN_CUP_MOD_PACK, "ar", "story"))
+    for cmd_name, mod_rel, lang, difficulty in shortcuts:
+        if not cmd_name.endswith(".cmd") or "/" in cmd_name or "\\" in cmd_name or ":" in cmd_name:
+            raise ValueError(f"Invalid generated launcher filename: {cmd_name!r}")
+        launchers[cmd_name] = render_mod_pack_launcher(mod_rel, lang=lang, difficulty=difficulty)
     return launchers
 
 
@@ -119,6 +194,7 @@ Quick Start (one-click launchers, SDL2 host - SDL2.dll is bundled next to the EX
 - Play Classic SDL (Arabic):    double-click "Play Classic SDL (Arabic).cmd"    (--lang ar --first-match)
 - Play Classic SDL (English):   double-click "Play Classic SDL (English).cmd"   (--lang en --first-match)
 - Play Classic SDL (Japanese):  double-click "Play Classic SDL (Japanese).cmd"  (--lang ja --first-match)
+- Play Asian Cup Mod (Arabic):  double-click "Play Asian Cup Mod (Arabic).cmd"  (if examples\asia-cup-story-pack was bundled)
 - Online relay (if present):    double-click "Start Online Relay (2P-4P).cmd"
 - Review Replay:                double-click "Review Classic Recording.cmd"
 - Author Mods/Scenes:           double-click "Open Creator Studio.cmd"
@@ -163,6 +239,7 @@ In-Match Controls:
 Mod Packs & Rebirth Showcase:
 Pass --mod-pack examples\\classic_mod_kit to try the included zero-ROM starter kit.
 Pass --mod-pack examples\\rebirth_showcase_kit --difficulty story --renderer gl (or sw) to preview Rebirth Boss-Moment FX.
+Pass --mod-pack examples\\asia-cup-story-pack --difficulty story --story-preview to play the Asian Cup Story Expansion (when bundled, "Play Asian Cup Mod (Arabic).cmd" launches it directly in Arabic RTL).
 Pass --supervisory-port 47820 to connect Creator Studio's Live Engine Supervisor dock.
 Private content packs (.cmjpack/.cmjpdist/.cmjball) remain external to this archive.
 Integrity: SHA256SUMS lists the SHA-256 of every file in this folder.
@@ -173,12 +250,15 @@ def package_windows_portable(source_root: str | Path,
                              build_dir: str | Path,
                              output_dir: str | Path,
                              *,
-                             dry_run: bool = False) -> dict:
+                             dry_run: bool = False,
+                             mod_shortcuts: Sequence[tuple[str, str, str, str]] = ()) -> dict:
     # Generated launchers are rendered into a private temp dir so they are audited and hashed exactly
     # like every other staged file (SHA256SUMS), and nothing is ever written to the repo root.
     gen_dir = Path(tempfile.mkdtemp(prefix="captain-portable-gen-"))
     try:
-        return _package_windows_portable(source_root, build_dir, output_dir, gen_dir, dry_run=dry_run)
+        return _package_windows_portable(
+            source_root, build_dir, output_dir, gen_dir, dry_run=dry_run, mod_shortcuts=mod_shortcuts
+        )
     finally:
         shutil.rmtree(gen_dir, ignore_errors=True)
 
@@ -188,7 +268,8 @@ def _package_windows_portable(source_root: str | Path,
                               output_dir: str | Path,
                               gen_dir: Path,
                               *,
-                              dry_run: bool = False) -> dict:
+                              dry_run: bool = False,
+                              mod_shortcuts: Sequence[tuple[str, str, str, str]] = ()) -> dict:
     source = Path(os.path.abspath(source_root))
     built = Path(os.path.abspath(build_dir))
     output = Path(os.path.abspath(output_dir))
@@ -215,7 +296,7 @@ def _package_windows_portable(source_root: str | Path,
                 fname = item.name
                 if validator.forbidden_extension(fname) and not fname.lower().endswith((".exe", ".dll", ".lib", ".pdb")):
                     validator.issue(errors, "forbidden_file", fname, f"Forbidden private/binary file in build folder: {fname}")
-    for kit_sub in ("classic_mod_kit", "rebirth_showcase_kit"):
+    for kit_sub in ("classic_mod_kit", "rebirth_showcase_kit", "asia-cup-story-pack"):
         kit_root = source / "examples" / kit_sub
         if kit_root.is_dir():
             for root_dir, _, filenames in os.walk(kit_root):
@@ -251,14 +332,6 @@ def _package_windows_portable(source_root: str | Path,
                     entries.append(entry)
                     sources[dll] = path
 
-        for cmd_name, text in render_generated_launchers("captain-online-relay.exe" in sources).items():
-            gen_path = gen_dir / cmd_name
-            gen_path.write_bytes(text.replace("\n", "\r\n").encode("ascii"))
-            entry, _ = validator.audit_file(gen_path, cmd_name, errors)
-            if entry:
-                entries.append(entry)
-                sources[cmd_name] = gen_path
-
         for cmd_name in ROOT_LAUNCHERS:
             path = source / cmd_name
             if path.is_file() and not validator.is_link(path):
@@ -279,15 +352,30 @@ def _package_windows_portable(source_root: str | Path,
                     entries.append(entry)
                     sources[dest_rel] = path
 
-        showcase_dir = source / "examples" / "rebirth_showcase_kit"
-        if showcase_dir.is_dir() and not validator.is_link(showcase_dir):
-            sfiles = validator.walk_files(showcase_dir, errors)
-            for rel, path in sorted(sfiles.items()):
-                dest_rel = "examples/rebirth_showcase_kit/" + rel
-                entry, _ = validator.audit_file(path, dest_rel, errors)
-                if entry:
-                    entries.append(entry)
-                    sources[dest_rel] = path
+        for optional_kit in ("rebirth_showcase_kit", "asia-cup-story-pack"):
+            opt_dir = source / "examples" / optional_kit
+            if opt_dir.is_dir() and not validator.is_link(opt_dir):
+                sfiles = validator.walk_files(opt_dir, errors)
+                for rel, path in sorted(sfiles.items()):
+                    dest_rel = f"examples/{optional_kit}/{rel}"
+                    entry, _ = validator.audit_file(path, dest_rel, errors)
+                    if entry:
+                        entries.append(entry)
+                        sources[dest_rel] = path
+
+        has_asian_cup = f"{ASIAN_CUP_MOD_PACK}/manifest.json" in sources
+        generated_map = render_generated_launchers(
+            "captain-online-relay.exe" in sources,
+            include_asian_cup=has_asian_cup,
+            mod_shortcuts=mod_shortcuts,
+        )
+        for cmd_name, text in generated_map.items():
+            gen_path = gen_dir / cmd_name
+            gen_path.write_bytes(text.replace("\n", "\r\n").encode("ascii"))
+            entry, _ = validator.audit_file(gen_path, cmd_name, errors)
+            if entry:
+                entries.append(entry)
+                sources[cmd_name] = gen_path
 
         for doc_rel in ("docs/PLAYABLE_DEMO.md", "docs/ENGINE_FOUNDATION_AND_MODDING.md"):
             doc_path = source / doc_rel
