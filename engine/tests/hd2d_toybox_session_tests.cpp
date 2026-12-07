@@ -202,6 +202,71 @@ int main() {
     CHECK(renderer->render_sandbox_frame());
     CHECK(renderer->last_stats().frame_hash_fnv1a != st_depth_mid.frame_hash_fnv1a);
 
+    // Side-by-Side (side_by_side / sbs) parsing, full-pitch left/right halves, 2px neutral divider, distinct hash & zero allocs.
+    {
+        Hd2dToyboxCompareMode parsed_sbs = Hd2dToyboxCompareMode::slot_a;
+        CHECK(static_cast<std::uint8_t>(Hd2dToyboxCompareMode::side_by_side) == 5u);
+        CHECK(parse_hd2d_toybox_compare_mode("side_by_side", parsed_sbs) && parsed_sbs == Hd2dToyboxCompareMode::side_by_side);
+        CHECK(parse_hd2d_toybox_compare_mode("sbs", parsed_sbs) && parsed_sbs == Hd2dToyboxCompareMode::side_by_side);
+        CHECK(to_string(Hd2dToyboxCompareMode::side_by_side) == "side_by_side");
+
+        renderer->set_look_a(night);
+        renderer->set_lut_a(nullptr);
+        renderer->set_compare_mode(Hd2dToyboxCompareMode::slot_a);
+        CHECK(renderer->render_sandbox_frame());
+        const auto st_night_a = renderer->last_stats();
+
+        renderer->set_compare_mode(Hd2dToyboxCompareMode::split_wipe);
+        renderer->set_split_ratio(0.5f);
+        CHECK(renderer->render_sandbox_frame());
+        const auto st_night_split = renderer->last_stats();
+
+        renderer->set_compare_mode(Hd2dToyboxCompareMode::side_by_side);
+        CHECK(renderer->render_sandbox_frame());
+        const auto st_sbs = renderer->last_stats();
+        CHECK(st_sbs.frame_hash_fnv1a != st_night_a.frame_hash_fnv1a);
+        CHECK(st_sbs.frame_hash_fnv1a != st_night_split.frame_hash_fnv1a);
+        CHECK(st_sbs.frame_hash_fnv1a != st_orig.frame_hash_fnv1a);
+        CHECK(st_sbs.frame_hash_fnv1a != st_depth_mid.frame_hash_fnv1a);
+
+        // Verify left half (Classic Original sky) vs right half (HD-2D night sky), centered halfway lines, and 2px neutral divider.
+        const auto* px = renderer->rgba_data();
+        const std::uint32_t rw = renderer->width();
+        const std::uint32_t rh = renderer->height();
+        CHECK(px != nullptr && rw == 240u && rh == 135u);
+        auto px_at = [&](std::uint32_t x, std::uint32_t y) -> std::array<std::uint8_t, 4> {
+            const std::size_t off = (static_cast<std::size_t>(y) * rw + x) * 4u;
+            return {{px[off + 0u], px[off + 1u], px[off + 2u], px[off + 3u]}};
+        };
+        const auto left_sky = px_at(rw / 4u, 6u);
+        const auto right_sky = px_at((rw * 3u) / 4u, 6u);
+        CHECK(left_sky[2] > 200u && left_sky[0] < 100u); // Classic bright blue sky
+        CHECK(right_sky[2] < left_sky[2] - 80u);           // Night floodlight HD-2D dark sky
+
+        // Both left & right halves render a centered full-pitch halfway white line near x = rw/4 and x = 3*rw/4.
+        const auto left_mid_pitch = px_at(rw / 4u, (rh * 2u) / 3u);
+        const auto right_mid_pitch = px_at((rw * 3u) / 4u, (rh * 2u) / 3u);
+        CHECK(left_mid_pitch[0] > 200u && left_mid_pitch[1] > 200u && left_mid_pitch[2] > 200u);
+        CHECK(right_mid_pitch[1] > 120u || right_mid_pitch[2] > 120u);
+
+        // Crisp 2px neutral divider at x = rw/2 - 1 and x = rw/2.
+        const auto div0 = px_at(rw / 2u - 1u, rh / 2u);
+        const auto div1 = px_at(rw / 2u, rh / 2u);
+        CHECK(div0[0] == 228u && div0[1] == 232u && div0[2] == 238u);
+        CHECK(div1[0] == 228u && div1[1] == 232u && div1[2] == 238u);
+
+        ZeroAllocScope sbs_guard;
+        for (std::uint32_t f = 1u; f <= 6u; ++f) {
+            renderer->step_frame(f);
+            CHECK(renderer->render_sandbox_frame());
+            const float dl = renderer->sample_scene_depth_at_uv(0.25f, 0.50f);
+            const float dr = renderer->sample_scene_depth_at_uv(0.75f, 0.50f);
+            CHECK(dl >= 0.0f && dl <= 1.0f && dr >= 0.0f && dr <= 1.0f);
+        }
+        CHECK(sbs_guard.count() == 0u);
+        renderer->set_look_a(def);
+    }
+
     // Zero-alloc check specifically for depth_map rendering & sample_scene_depth_at_uv().
     {
         ZeroAllocScope depth_guard;
@@ -343,12 +408,13 @@ int main() {
         r_ptr->step_frame(7u);
     }
 
-    const std::array<Hd2dToyboxCompareMode, 5> modes = {{
+    const std::array<Hd2dToyboxCompareMode, 6> modes = {{
         Hd2dToyboxCompareMode::slot_a,
         Hd2dToyboxCompareMode::slot_b,
         Hd2dToyboxCompareMode::classic_original,
         Hd2dToyboxCompareMode::split_wipe,
-        Hd2dToyboxCompareMode::depth_map
+        Hd2dToyboxCompareMode::depth_map,
+        Hd2dToyboxCompareMode::side_by_side
     }};
 
     for (const auto mode : modes) {

@@ -51,6 +51,7 @@ COMPARE_MODES: tuple[str, ...] = (
     "slot_b",
     "classic_original",
     "depth_map",
+    "side_by_side",
 )
 EXPORT_RESOLUTIONS: dict[str, tuple[int, int]] = {
     "640x360": (640, 360),
@@ -839,6 +840,36 @@ def _write_rgb24_bmp(
                     buf[px] = heat[0]
                     buf[px + 1] = heat[1]
                     buf[px + 2] = heat[2]
+    elif compare_mode == "side_by_side":
+        classic_sky_bgr = (245, 148, 66)
+        classic_turf_bgr = (41, 163, 20)
+        classic_line_bgr = (240, 240, 240)
+        half_w = w // 2
+        left_cx = max(0, half_w // 2)
+        right_cx = half_w + max(0, (w - half_w) // 2)
+        div_bgr = (238, 232, 228)
+        for row_idx in range(h):
+            row_off = row_idx * row_stride
+            is_sky = row_idx >= sky_start_from_bottom
+            for x in range(w):
+                px = row_off + x * 3
+                if w >= 2 and half_w > 0 and x in (half_w - 1, half_w):
+                    bgr = div_bgr
+                elif x < half_w:
+                    if not is_sky and abs(x - left_cx) <= 1:
+                        bgr = classic_line_bgr
+                    else:
+                        bgr = classic_sky_bgr if is_sky else classic_turf_bgr
+                else:
+                    if rain_density > 0.15 and ((x * 7 + row_idx * 3) % 29 == 0) and (row_idx % 5 < 3):
+                        bgr = rain_bgr
+                    elif not is_sky and abs(x - right_cx) <= 1:
+                        bgr = line_bgr
+                    else:
+                        bgr = sky_bgr if is_sky else turf_bgr
+                buf[px] = bgr[0]
+                buf[px + 1] = bgr[1]
+                buf[px + 2] = bgr[2]
     else:
         # Bottom-up BGR rows: pitch green, top-third sky blue, white center line, optional rain streaks.
         for row_idx in range(h):
@@ -2282,13 +2313,23 @@ def pick_focus_depth_at_uv(
             return doc
 
     active = merged_b if compare_mode == "slot_b" else merged_a
-    depth = sample_scene_depth_fallback_at_uv(
-        active,
-        uc,
-        vc,
-        frame_num=frame_num,
-        classic_flat=(compare_mode == "classic_original"),
-    )
+    if compare_mode == "side_by_side":
+        sub_u = uc * 2.0 if uc < 0.5 else (uc - 0.5) * 2.0
+        depth = sample_scene_depth_fallback_at_uv(
+            active,
+            sub_u,
+            vc,
+            frame_num=frame_num,
+            classic_flat=(uc < 0.5),
+        )
+    else:
+        depth = sample_scene_depth_fallback_at_uv(
+            active,
+            uc,
+            vc,
+            frame_num=frame_num,
+            classic_flat=(compare_mode == "classic_original"),
+        )
     return {
         "ok": True,
         "u": round(uc, 6),
@@ -3030,6 +3071,31 @@ def launch_toybox_ui(
                     painter.drawLine(int(round(px)), int(round(py + 3.0)), int(round(px)), int(round(py + 11.0)))
                 painter.end()
                 return
+            if self._owner.compare_mode == "side_by_side":
+                painter = QPainter(self)
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                badge_w = min(max(140.0, rect.width() - 16.0), 268.0)
+                badge_x = rect.left() + (rect.width() - badge_w) * 0.5
+                badge_rect = QRectF(badge_x, rect.top() + 8.0, badge_w, 22.0)
+                painter.setPen(QPen(QColor(72, 92, 122, 230), 1.0))
+                painter.setBrush(QColor(12, 16, 24, 210))
+                painter.drawRoundedRect(badge_rect, 4.0, 4.0)
+                bfont = QFont()
+                bfont.setPointSize(8)
+                bfont.setBold(True)
+                painter.setFont(bfont)
+                painter.setPen(QColor(235, 242, 255))
+                painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, "[SIDE BY SIDE: CLASSIC | HD-2D]")
+                if rect.width() >= 420.0:
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    painter.setBrush(QColor(14, 18, 26, 175))
+                    painter.drawRoundedRect(QRectF(rect.left() + 8.0, rect.top() + 8.0, 70.0, 20.0), 4.0, 4.0)
+                    painter.drawRoundedRect(QRectF(rect.right() - 74.0, rect.top() + 8.0, 66.0, 20.0), 4.0, 4.0)
+                    painter.setPen(QColor(235, 242, 255, 235))
+                    painter.drawText(QRectF(rect.left() + 8.0, rect.top() + 8.0, 70.0, 20.0), Qt.AlignmentFlag.AlignCenter, "CLASSIC")
+                    painter.drawText(QRectF(rect.right() - 74.0, rect.top() + 8.0, 66.0, 20.0), Qt.AlignmentFlag.AlignCenter, "HD-2D")
+                painter.end()
+                return
             if self._owner.compare_mode != "split_wipe":
                 return
             split_x = rect.left() + self._owner.split_ratio * rect.width()
@@ -3068,7 +3134,7 @@ def launch_toybox_ui(
             seed_look_a: dict[str, Any] | None = None,
         ) -> None:
             super().__init__(parent)
-            self.setWindowTitle("Captain Tsubasa II — HD-2D Look-Dev Toybox (Phase 1.4)")
+            self.setWindowTitle("Captain Tsubasa II — HD-2D Look-Dev Toybox (Phase 1.5)")
             self.resize(1380, 900)
             self.toybox_exe = find_toybox_binary(bdir)
             self.look_a = make_default_look()
@@ -3240,7 +3306,7 @@ def launch_toybox_ui(
             status_bar = QHBoxLayout()
             self.status_label = QLabel(
                 f"Backend: {self.toybox_exe.name if self.toybox_exe else 'Python fallback'} | "
-                "Space: Play | 1-5: View | Shift+Click: Pick Focus | Ctrl+Z/Y: Undo/Redo"
+                "Space: Play | 1-6: View | Shift+Click: Pick Focus | Ctrl+Z/Y: Undo/Redo"
             )
             self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             self.status_label.setMinimumWidth(140)
@@ -3493,6 +3559,10 @@ def launch_toybox_ui(
             self.depth_map_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
             self.depth_map_shortcut.activated.connect(lambda: self.set_compare_mode("depth_map"))
 
+            self.side_by_side_shortcut = QShortcut(QKeySequence("6"), self)
+            self.side_by_side_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+            self.side_by_side_shortcut.activated.connect(lambda: self.set_compare_mode("side_by_side"))
+
             self._anim_timer = QTimer(self)
             self._anim_timer.setInterval(80)
             self._anim_timer.timeout.connect(self._on_anim_tick)
@@ -3662,6 +3732,7 @@ def launch_toybox_ui(
                     Qt.Key.Key_3: "classic_original",
                     Qt.Key.Key_4: "split_wipe",
                     Qt.Key.Key_5: "depth_map",
+                    Qt.Key.Key_6: "side_by_side",
                 }
                 if key in mode_map:
                     self.set_compare_mode(mode_map[key])
@@ -3789,7 +3860,7 @@ def launch_toybox_ui(
             label = format_active_backend_label(stats if stats is not None else self.last_render_stats)
             self.status_label.setText(
                 f"Backend: {label} | "
-                "Space: Play | 1-5: View | Shift+Click: Pick Focus | Ctrl+Z/Y: Undo/Redo"
+                "Space: Play | 1-6: View | Shift+Click: Pick Focus | Ctrl+Z/Y: Undo/Redo"
             )
 
         def _update_timing_hud(self, stats: dict[str, Any] | None = None) -> None:

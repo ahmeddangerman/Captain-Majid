@@ -39,7 +39,8 @@ enum class Hd2dToyboxCompareMode : std::uint8_t {
     slot_b = 1u,
     classic_original = 2u,
     split_wipe = 3u,
-    depth_map = 4u
+    depth_map = 4u,
+    side_by_side = 5u
 };
 
 enum class Hd2dToyboxBurstKind : std::uint8_t {
@@ -236,7 +237,9 @@ private:
         const Hd2dCubeLut3D* lut,
         bool classic_flat,
         bool skip_postprocess,
-        std::vector<std::uint8_t>& target_rgba) noexcept;
+        std::vector<std::uint8_t>& target_rgba,
+        std::size_t vp_x0 = 0u,
+        std::size_t vp_w = 0u) noexcept;
 
     bool ensure_gl_pass_ready(std::string* error_out);
     bool ensure_cpu_pass_ready(std::string* error_out);

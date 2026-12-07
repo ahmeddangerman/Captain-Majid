@@ -1767,6 +1767,135 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
             win.close()
             app.processEvents()
 
+    def test_phase15_side_by_side_fallback_and_cli(self) -> None:
+        self.assertIn("side_by_side", toybox.COMPARE_MODES)
+
+        night_look = toybox.make_default_look()
+        night_look.update(toybox.MOOD_STARTERS["night_floodlight"])
+
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_sbs_fb_") as tmp:
+            troot = Path(tmp)
+            fb_sbs = troot / "fb_sbs.bmp"
+            st_fb = toybox.render_toybox_bmp(
+                None,
+                night_look,
+                night_look,
+                compare_mode="side_by_side",
+                width=240,
+                height=135,
+                out_bmp=fb_sbs,
+            )
+            self.assertTrue(st_fb["ok"])
+            w, h, bgr = toybox._read_bmp_top_down_bgr24(fb_sbs)
+            self.assertEqual((w, h), (240, 135))
+            # Top sky: left half is Classic bright blue (B > 200), right half reflects Look A grading
+            left_sky_off = (6 * w + w // 4) * 3
+            right_sky_off = (6 * w + (w * 3) // 4) * 3
+            self.assertGreater(bgr[left_sky_off], 200)
+            self.assertLess(bgr[right_sky_off], bgr[left_sky_off] - 40)
+            self.assertNotEqual(
+                tuple(bgr[left_sky_off : left_sky_off + 3]),
+                tuple(bgr[right_sky_off : right_sky_off + 3]),
+            )
+            # Crisp 2px neutral divider at w//2 - 1 and w//2
+            for dx in (w // 2 - 1, w // 2):
+                div_off = ((h // 2) * w + dx) * 3
+                self.assertEqual((bgr[div_off], bgr[div_off + 1], bgr[div_off + 2]), (238, 232, 228))
+
+            # Fallback focus picker in side_by_side distinguishes Classic left vs HD-2D right
+            d_left = toybox.pick_focus_depth_at_uv(None, night_look, u=0.25, v=0.05, compare_mode="side_by_side")
+            d_right = toybox.pick_focus_depth_at_uv(None, night_look, u=0.75, v=0.05, compare_mode="side_by_side")
+            self.assertTrue(d_left["ok"] and d_right["ok"])
+            self.assertGreaterEqual(d_left["depth"], 0.90)
+            self.assertGreaterEqual(d_right["depth"], 0.90)
+
+        exe = toybox.find_toybox_binary()
+        if exe is None:
+            return
+
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_sbs_cli_") as tmp:
+            troot = Path(tmp)
+            bmp_a = troot / "slot_a.bmp"
+            bmp_split = troot / "split_wipe.bmp"
+            bmp_sbs = troot / "side_by_side.bmp"
+            bmp_sbs_alias = troot / "sbs_alias.bmp"
+
+            st_a = toybox.render_toybox_bmp(
+                exe, night_look, night_look, compare_mode="slot_a", width=240, height=135, out_bmp=bmp_a
+            )
+            st_split = toybox.render_toybox_bmp(
+                exe, night_look, night_look, compare_mode="split_wipe", split_ratio=0.5, width=240, height=135, out_bmp=bmp_split
+            )
+            st_sbs = toybox.render_toybox_bmp(
+                exe, night_look, night_look, compare_mode="side_by_side", width=240, height=135, out_bmp=bmp_sbs
+            )
+            st_alias = toybox.render_toybox_bmp(
+                exe, night_look, night_look, compare_mode="sbs", width=240, height=135, out_bmp=bmp_sbs_alias
+            )
+            self.assertTrue(st_sbs["ok"] and st_alias["ok"])
+            self.assertEqual(st_sbs["frame_hash"], st_alias["frame_hash"])
+            self.assertNotEqual(st_sbs["frame_hash"], st_a["frame_hash"])
+            self.assertNotEqual(st_sbs["frame_hash"], st_split["frame_hash"])
+
+            # Still export in side_by_side mode works at 1280x720
+            still_sbs = troot / "sbs_720p.bmp"
+            st_still = toybox.export_rendered_still_outside_repo(
+                still_sbs,
+                night_look,
+                toybox_exe=exe,
+                compare_mode="side_by_side",
+                width=1280,
+                height=720,
+                repo_root=REPO_ROOT,
+            )
+            self.assertTrue(st_still["ok"])
+            self.assertEqual(st_still["compare_mode"], "side_by_side")
+            self.assertEqual(still_sbs.read_bytes()[:2], b"BM")
+
+    def test_pyside6_phase15_side_by_side_view_and_shortcut_6_ui(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PySide6.QtCore import Qt  # type: ignore[import-not-found]
+            from PySide6.QtTest import QTest  # type: ignore[import-not-found]
+            from PySide6.QtWidgets import QApplication  # type: ignore[import-not-found]
+        except Exception:
+            self.skipTest("PySide6 not installed in active interpreter")
+
+        app = QApplication.instance() or QApplication([])
+        win = toybox.launch_toybox_ui()
+        try:
+            combo_items = [win.compare_combo.itemText(i) for i in range(win.compare_combo.count())]
+            self.assertEqual(combo_items, list(toybox.COMPARE_MODES))
+            self.assertIn("side_by_side", combo_items)
+            self.assertIn("1-6: View", win.status_label.text())
+
+            # Shortcut '6' activates side_by_side view cleanly
+            win.preview_label.setFocus()
+            QTest.keyClick(win, Qt.Key.Key_6)
+            app.processEvents()
+            self.assertEqual(win.compare_mode, "side_by_side")
+            self.assertEqual(win.compare_combo.currentText(), "side_by_side")
+            win.preview_label.repaint()
+
+            # Spinbox focus preserves digit '6' instead of switching view mode
+            win.set_compare_mode("slot_a")
+            tilt_spin = win._spin_controls["tilt_deg"]
+            tilt_spin.setFocus()
+            tilt_spin.selectAll()
+            QTest.keyClick(tilt_spin.lineEdit(), Qt.Key.Key_6)
+            app.processEvents()
+            self.assertEqual(win.compare_mode, "slot_a")
+
+            # Selecting side_by_side via View combo box refreshes preview & scopes cleanly
+            win.compare_combo.setCurrentText("side_by_side")
+            app.processEvents()
+            self.assertEqual(win.compare_mode, "side_by_side")
+            self.assertTrue(win.last_render_stats.get("ok"))
+            self.assertIsNotNone(win.last_scope_metrics)
+        finally:
+            win.close()
+            app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
