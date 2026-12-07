@@ -296,6 +296,23 @@ class VerifyAllOfflineTests(unittest.TestCase):
         self.assertIn("79. PC Single-Player E2E Soak", src)
         self.assertTrue(hasattr(vao, "run_pc_single_player_e2e_soak_gate"))
 
+    def test_gates_76_to_78_wired_and_offline_skipped_safe(self) -> None:
+        src = (TOOLS_DIR / "verify_all_offline.py").read_text(encoding="utf-8")
+        for gate_title, runner, script_name in (
+            ("76. Opening Cost/Catalog & Wait RNG 6502", vao.run_classic_opening_cost_catalog_and_wait_rng_differential_if_available, "check_classic_opening_cost_catalog_and_wait_rng_original.py"),
+            ("77. Direct Keeper Prep & Shot Lab 6502", vao.run_direct_keeper_prep_shot_lab_and_reentry_differential_if_available, "check_direct_keeper_prep_shot_lab_and_reentry_original.py"),
+            ("78. Encounter, Pass Defense & Field Lab 6502", vao.run_field_encounter_driver_pass_defense_and_field_lab_differential_if_available, "check_field_encounter_driver_pass_defense_and_field_lab_original.py"),
+        ):
+            self.assertIn(gate_title, src)
+            with self.subTest(script=script_name), tempfile.TemporaryDirectory(prefix="captain_vao_g76_") as tmp:
+                fake_repo = pathlib.Path(tmp) / "repo"
+                fake_repo.mkdir()
+                fake_build = pathlib.Path(tmp) / "build"
+                fake_build.mkdir()
+                status, detail = runner(fake_repo, fake_build)
+                self.assertEqual(status, "SKIPPED")
+                self.assertIn("Captain-Majid-analysis", detail)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

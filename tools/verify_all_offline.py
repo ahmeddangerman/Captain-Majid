@@ -591,6 +591,18 @@ def run_field_prep_postcompare_and_travel_profile_differential_if_available(repo
     return _run_optional_6502_script(repo_root, build_dir, "check_field_prep_postcompare_and_travel_profile_original.py")
 
 
+def run_classic_opening_cost_catalog_and_wait_rng_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_classic_opening_cost_catalog_and_wait_rng_original.py")
+
+
+def run_direct_keeper_prep_shot_lab_and_reentry_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_direct_keeper_prep_shot_lab_and_reentry_original.py")
+
+
+def run_field_encounter_driver_pass_defense_and_field_lab_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_field_encounter_driver_pass_defense_and_field_lab_original.py")
+
+
 def run_pc_foundation_gate(
     repo_root: pathlib.Path,
     build_dir: pathlib.Path,
@@ -1227,6 +1239,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ("73. Campaign Fixture & Cleanup 6502", run_campaign_fixture_roster_and_cleanup_differential_if_available),
         ("74. PK Order Cursor & Shootout 6502", run_original_pk_order_cursor_and_runtime_differential_if_available),
         ("75. Field Prep, Postcompare & Travel 6502", run_field_prep_postcompare_and_travel_profile_differential_if_available),
+        ("76. Opening Cost/Catalog & Wait RNG 6502", run_classic_opening_cost_catalog_and_wait_rng_differential_if_available),
+        ("77. Direct Keeper Prep & Shot Lab 6502", run_direct_keeper_prep_shot_lab_and_reentry_differential_if_available),
+        ("78. Encounter, Pass Defense & Field Lab 6502", run_field_encounter_driver_pass_defense_and_field_lab_differential_if_available),
     ):
         t0 = time.monotonic()
         try:
