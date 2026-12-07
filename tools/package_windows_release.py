@@ -14,8 +14,17 @@ from typing import Sequence
 from tools import classic_mod_validator as validator
 
 REQUIRED_BINARIES = ("captain-match-window.exe", "captain-classic-sdl.exe")
-OPTIONAL_BINARIES = ("captain-online-relay.exe",)
+OPTIONAL_BINARIES = ("captain-online-relay.exe", "captain-hd2d-toybox.exe")
 OPTIONAL_RUNTIME_DLLS = ("SDL2.dll",)
+OPTIONAL_TOYBOX_TOOLS = (
+    "tools/hd2d_lookdev_toybox.py",
+    "tools/classic_mod_validator.py",
+)
+PORTABLE_DOCS = (
+    "docs/PLAYABLE_DEMO.md",
+    "docs/ENGINE_FOUNDATION_AND_MODDING.md",
+    "docs/HD2D_TOYBOX_GUIDE.md",
+)
 # Repo-relative fallback location of the portable MinGW SDL2 runtime (never a link/reparse point).
 SDL2_FALLBACK_REL = "build/sdl-sdk/SDL2-2.30.11/x86_64-w64-mingw32/bin"
 ROOT_LAUNCHERS = (
@@ -32,7 +41,12 @@ SDL_LAUNCHERS = (
 RELAY_LAUNCHER = "Start Online Relay (2P-4P).cmd"
 ASIAN_CUP_MOD_PACK = "examples/asia-cup-story-pack"
 ASIAN_CUP_LAUNCHER = "Play Asian Cup Mod (Arabic).cmd"
-GENERATED_LAUNCHERS = tuple(name for name, _ in SDL_LAUNCHERS) + (RELAY_LAUNCHER, ASIAN_CUP_LAUNCHER)
+TOYBOX_LAUNCHER = "Open HD-2D Look-Dev Toybox.cmd"
+GENERATED_LAUNCHERS = tuple(name for name, _ in SDL_LAUNCHERS) + (
+    RELAY_LAUNCHER,
+    ASIAN_CUP_LAUNCHER,
+    TOYBOX_LAUNCHER,
+)
 
 _SDL_LAUNCHER_TEMPLATE = """@echo off
 setlocal
@@ -139,6 +153,87 @@ exit /b %errorlevel%
 """
 
 
+_TOYBOX_LAUNCHER_TEXT = """@echo off
+setlocal
+rem Portable one-click launcher: Captain Tsubasa II HD-2D Look-Dev Toybox (Phase 0 sandbox).
+rem Tries bundled/local rebirth-editor-python, .venv, py -3, or python on PATH with PySide6.
+rem Falls back to captain-hd2d-toybox.exe --self-check when Python + PySide6 is not available.
+set "PYTHONDONTWRITEBYTECODE=1"
+set "toybox_exe=%~dp0captain-hd2d-toybox.exe"
+set "toybox_py=%~dp0tools\\hd2d_lookdev_toybox.py"
+cd /d "%~dp0"
+
+if not exist "%toybox_py%" goto fallback
+
+for %%P in (
+    "%~dp0rebirth-editor-python\\Scripts\\python.exe"
+    "%~dp0build\\rebirth-editor-python\\Scripts\\python.exe"
+    "%~dp0..\\build\\rebirth-editor-python\\Scripts\\python.exe"
+    "%~dp0.venv\\Scripts\\python.exe"
+    "%~dp0..\\.venv\\Scripts\\python.exe"
+) do (
+    if exist "%%~fP" (
+        "%%~fP" -B -c "from PySide6 import QtWidgets" >nul 2>nul
+        if not errorlevel 1 (
+            set "toybox_py_exe=%%~fP"
+            goto run_py_exe
+        )
+    )
+)
+
+where py >nul 2>nul
+if errorlevel 1 goto try_python
+py -3 -B -c "from PySide6 import QtWidgets" >nul 2>nul
+if errorlevel 1 goto try_python
+py -3 -B "%toybox_py%" --build-dir "%~dp0." %*
+set "rc=%errorlevel%"
+if not "%rc%"=="0" (
+    echo hd2d_lookdev_toybox.py exited with code %rc%.
+    pause
+)
+exit /b %rc%
+
+:try_python
+where python >nul 2>nul
+if errorlevel 1 goto fallback
+python -B -c "from PySide6 import QtWidgets" >nul 2>nul
+if errorlevel 1 goto fallback
+python -B "%toybox_py%" --build-dir "%~dp0." %*
+set "rc=%errorlevel%"
+if not "%rc%"=="0" (
+    echo hd2d_lookdev_toybox.py exited with code %rc%.
+    pause
+)
+exit /b %rc%
+
+:run_py_exe
+"%toybox_py_exe%" -B "%toybox_py%" --build-dir "%~dp0." %*
+set "rc=%errorlevel%"
+if not "%rc%"=="0" (
+    echo hd2d_lookdev_toybox.py exited with code %rc%.
+    pause
+)
+exit /b %rc%
+
+:fallback
+echo Python 3 with PySide6 is not installed in this environment.
+echo To launch the interactive HD-2D Look-Dev Toybox UI, install PySide6 (e.g. py -3 -m pip install PySide6)
+echo or run from a checkout with build\\rebirth-editor-python.
+if not exist "%toybox_exe%" goto missing_exe
+echo Running offline native fallback: "%toybox_exe%" --self-check
+"%toybox_exe%" --self-check
+set "rc=%errorlevel%"
+if not "%rc%"=="0" echo captain-hd2d-toybox.exe --self-check failed with code %rc%.
+pause
+exit /b %rc%
+
+:missing_exe
+echo Missing fallback binary: "%toybox_exe%"
+pause
+exit /b 1
+"""
+
+
 def render_mod_pack_launcher(mod_rel_posix: str, *, lang: str = "ar", difficulty: str = "story") -> str:
     """Return a self-contained .cmd launcher targeting a bundled zero-ROM mod pack."""
     if lang not in ("ar", "en", "ja"):
@@ -160,12 +255,15 @@ def render_generated_launchers(
     include_relay: bool,
     *,
     include_asian_cup: bool = False,
+    include_toybox: bool = False,
     mod_shortcuts: Sequence[tuple[str, str, str, str]] = (),
 ) -> dict[str, str]:
     """Return {launcher file name: text} for the self-contained generated launchers (LF newlines, ASCII)."""
     launchers = {name: _SDL_LAUNCHER_TEMPLATE.format(lang=lang) for name, lang in SDL_LAUNCHERS}
     if include_relay:
         launchers[RELAY_LAUNCHER] = _RELAY_LAUNCHER_TEXT
+    if include_toybox:
+        launchers[TOYBOX_LAUNCHER] = _TOYBOX_LAUNCHER_TEXT
     shortcuts = list(mod_shortcuts)
     if include_asian_cup:
         shortcuts.append((ASIAN_CUP_LAUNCHER, ASIAN_CUP_MOD_PACK, "ar", "story"))
@@ -196,6 +294,7 @@ Quick Start (one-click launchers, SDL2 host - SDL2.dll is bundled next to the EX
 - Play Classic SDL (Japanese):  double-click "Play Classic SDL (Japanese).cmd"  (--lang ja --first-match)
 - Play Asian Cup Mod (Arabic):  double-click "Play Asian Cup Mod (Arabic).cmd"  (if examples\asia-cup-story-pack was bundled)
 - Online relay (if present):    double-click "Start Online Relay (2P-4P).cmd"
+- HD-2D Look-Dev Toybox:        double-click "Open HD-2D Look-Dev Toybox.cmd"   (camera/DoF/Resolve LUT sandbox)
 - Review Replay:                double-click "Review Classic Recording.cmd"
 - Author Mods/Scenes:           double-click "Open Creator Studio.cmd"
 - Win32 host:                   "Play Classic Match.cmd"
@@ -363,10 +462,32 @@ def _package_windows_portable(source_root: str | Path,
                         entries.append(entry)
                         sources[dest_rel] = path
 
+        for tool_rel in OPTIONAL_TOYBOX_TOOLS:
+            if tool_rel in sources:
+                continue
+            tool_path = source / tool_rel
+            if tool_path.is_file() and not validator.is_link(tool_path):
+                entry, _ = validator.audit_file(tool_path, tool_rel, errors)
+                if entry:
+                    entries.append(entry)
+                    sources[tool_rel] = tool_path
+
+        for doc_rel in PORTABLE_DOCS:
+            if doc_rel in sources:
+                continue
+            doc_path = source / doc_rel
+            if doc_path.is_file() and not validator.is_link(doc_path):
+                entry, _ = validator.audit_file(doc_path, doc_rel, errors)
+                if entry:
+                    entries.append(entry)
+                    sources[doc_rel] = doc_path
+
         has_asian_cup = f"{ASIAN_CUP_MOD_PACK}/manifest.json" in sources
+        has_toybox = ("captain-hd2d-toybox.exe" in sources) or ("tools/hd2d_lookdev_toybox.py" in sources)
         generated_map = render_generated_launchers(
             "captain-online-relay.exe" in sources,
             include_asian_cup=has_asian_cup,
+            include_toybox=has_toybox,
             mod_shortcuts=mod_shortcuts,
         )
         for cmd_name, text in generated_map.items():
@@ -376,14 +497,6 @@ def _package_windows_portable(source_root: str | Path,
             if entry:
                 entries.append(entry)
                 sources[cmd_name] = gen_path
-
-        for doc_rel in ("docs/PLAYABLE_DEMO.md", "docs/ENGINE_FOUNDATION_AND_MODDING.md"):
-            doc_path = source / doc_rel
-            if doc_path.is_file() and not validator.is_link(doc_path):
-                entry, _ = validator.audit_file(doc_path, doc_rel, errors)
-                if entry:
-                    entries.append(entry)
-                    sources[doc_rel] = doc_path
 
     report = validator.final_report(entries, errors, platform="windows", dry_run=dry_run)
     if errors or dry_run:
@@ -415,6 +528,123 @@ def _package_windows_portable(source_root: str | Path,
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
     return report
+
+
+def _check_ascii_crlf_launcher(path: Path, rel: str, errors: list[dict]) -> str:
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        validator.issue(errors, "read", rel, "Cannot read launcher")
+        return ""
+    try:
+        text = raw.decode("ascii")
+    except UnicodeDecodeError:
+        validator.issue(errors, "launcher_ascii", rel, "Generated launcher must be strict ASCII")
+        return ""
+    if "\r\n" not in text or "\n" in text.replace("\r\n", ""):
+        validator.issue(errors, "launcher_eol", rel, "Generated launcher must use Windows CRLF line endings")
+    return text
+
+
+def validate_staged_bundle(staged_dir: str | Path) -> dict:
+    """Audit a staged portable Windows release directory for privacy, manifests, launchers, and mod packs."""
+    staged = Path(os.path.abspath(staged_dir))
+    errors: list[dict] = []
+    entries: list[dict] = []
+
+    if not staged.is_dir():
+        validator.issue(errors, "missing_input", ".", f"Staged folder missing: {staged}")
+        return validator.final_report(entries, errors, platform="windows")
+    if validator.has_link_component(staged):
+        validator.issue(errors, "link", ".", f"Links disallowed in staged path: {staged}")
+        return validator.final_report(entries, errors, platform="windows")
+
+    files = validator.walk_files(staged, errors)
+    allowed_native = set(REQUIRED_BINARIES) | set(OPTIONAL_BINARIES) | set(OPTIONAL_RUNTIME_DLLS)
+    hashed_map: dict[str, str] = {}
+
+    for rel, path in sorted(files.items()):
+        if rel in allowed_native:
+            entry, _ = validator.audit_file(path, rel, errors, native="windows")
+        elif rel.lower().endswith((".exe", ".dll")):
+            validator.issue(errors, "unexpected_native", rel, f"Unexpected native binary in staged bundle: {rel}")
+            entry = None
+        else:
+            entry, _ = validator.audit_file(path, rel, errors)
+        if entry:
+            entries.append(entry)
+            if rel not in ("SHA256SUMS", "README_PORTABLE.txt"):
+                hashed_map[rel] = entry["sha256"]
+
+    for req_exe in REQUIRED_BINARIES:
+        if req_exe not in files:
+            validator.issue(errors, "missing_binary", req_exe, f"Required staged binary missing: {req_exe}")
+    if "README_PORTABLE.txt" not in files:
+        validator.issue(errors, "missing_file", "README_PORTABLE.txt", "README_PORTABLE.txt missing")
+
+    if "SHA256SUMS" not in files:
+        validator.issue(errors, "missing_file", "SHA256SUMS", "SHA256SUMS missing")
+    else:
+        try:
+            sums_lines = [ln for ln in files["SHA256SUMS"].read_text(encoding="utf-8").splitlines() if ln.strip()]
+        except (OSError, UnicodeDecodeError):
+            validator.issue(errors, "sha256sums", "SHA256SUMS", "Cannot read SHA256SUMS as UTF-8")
+            sums_lines = []
+        recorded: dict[str, str] = {}
+        for ln in sums_lines:
+            if "  " not in ln:
+                validator.issue(errors, "sha256sums", "SHA256SUMS", f"Malformed SHA256SUMS line: {ln}")
+                continue
+            digest, rel = ln.split("  ", 1)
+            recorded[rel] = digest
+        for rel in sorted(hashed_map):
+            if rel not in recorded:
+                validator.issue(errors, "sha256sums", rel, f"File missing from SHA256SUMS: {rel}")
+            elif recorded[rel] != hashed_map[rel]:
+                validator.issue(errors, "sha256sums", rel, f"SHA-256 mismatch for {rel}")
+        for rel in sorted(set(recorded) - set(hashed_map)):
+            validator.issue(errors, "sha256sums", rel, f"Stale SHA256SUMS entry without file: {rel}")
+
+    for lname, lang in SDL_LAUNCHERS:
+        if lname not in files:
+            validator.issue(errors, "missing_launcher", lname, f"Missing SDL launcher: {lname}")
+        else:
+            ltext = _check_ascii_crlf_launcher(files[lname], lname, errors)
+            if ltext and (f"--lang {lang} " not in ltext or "--first-match" not in ltext or "captain-classic-sdl.exe" not in ltext):
+                validator.issue(errors, "launcher_content", lname, f"Unexpected SDL launcher content in {lname}")
+
+    if "captain-online-relay.exe" in files:
+        if RELAY_LAUNCHER not in files:
+            validator.issue(errors, "missing_launcher", RELAY_LAUNCHER, f"Missing relay launcher: {RELAY_LAUNCHER}")
+        else:
+            rtext = _check_ascii_crlf_launcher(files[RELAY_LAUNCHER], RELAY_LAUNCHER, errors)
+            if rtext and "captain-online-relay.exe" not in rtext:
+                validator.issue(errors, "launcher_content", RELAY_LAUNCHER, "Relay launcher missing executable reference")
+
+    if f"{ASIAN_CUP_MOD_PACK}/manifest.json" in files:
+        if ASIAN_CUP_LAUNCHER not in files:
+            validator.issue(errors, "missing_launcher", ASIAN_CUP_LAUNCHER, f"Missing mod launcher: {ASIAN_CUP_LAUNCHER}")
+        else:
+            atext = _check_ascii_crlf_launcher(files[ASIAN_CUP_LAUNCHER], ASIAN_CUP_LAUNCHER, errors)
+            if atext and ("--mod-pack" not in atext or "--lang ar " not in atext):
+                validator.issue(errors, "launcher_content", ASIAN_CUP_LAUNCHER, "Asian Cup launcher missing required flags")
+
+    if ("captain-hd2d-toybox.exe" in files) or ("tools/hd2d_lookdev_toybox.py" in files):
+        if TOYBOX_LAUNCHER not in files:
+            validator.issue(errors, "missing_launcher", TOYBOX_LAUNCHER, f"Missing Toybox launcher: {TOYBOX_LAUNCHER}")
+        else:
+            ttext = _check_ascii_crlf_launcher(files[TOYBOX_LAUNCHER], TOYBOX_LAUNCHER, errors)
+            if ttext and ('--build-dir "%~dp0' not in ttext or "captain-hd2d-toybox.exe" not in ttext or "--self-check" not in ttext):
+                validator.issue(errors, "launcher_content", TOYBOX_LAUNCHER, "Toybox launcher missing build-dir or self-check fallback")
+
+    for kit_sub in ("classic_mod_kit", "rebirth_showcase_kit", "asia-cup-story-pack"):
+        kit_dir = staged / "examples" / kit_sub
+        if kit_dir.is_dir():
+            kit_rep = validator.validate_pack(kit_dir)
+            for err in kit_rep.get("errors", []):
+                validator.issue(errors, err["code"], f"examples/{kit_sub}/{err['path']}", err["message"])
+
+    return validator.final_report(entries, errors, platform="windows")
 
 
 def main(argv: list[str] | None = None) -> int:

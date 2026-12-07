@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -154,10 +155,40 @@ class PortableReleaseE2ETests(unittest.TestCase):
         relay_present = (BUILD_DIR / "captain-online-relay.exe").is_file()
         self.assertEqual((self.packaged_dir / "captain-online-relay.exe").is_file(), relay_present)
         self.assertEqual((self.packaged_dir / packager.RELAY_LAUNCHER).is_file(), relay_present)
+
+        toybox_present = (BUILD_DIR / "captain-hd2d-toybox.exe").is_file()
+        self.assertEqual((self.packaged_dir / "captain-hd2d-toybox.exe").is_file(), toybox_present)
+        self.assertTrue((self.packaged_dir / "tools" / "hd2d_lookdev_toybox.py").is_file())
+        self.assertTrue((self.packaged_dir / "tools" / "classic_mod_validator.py").is_file())
+        self.assertTrue((self.packaged_dir / "docs" / "HD2D_TOYBOX_GUIDE.md").is_file())
+
+        toybox_cmd = self.packaged_dir / packager.TOYBOX_LAUNCHER
+        self.assertTrue(toybox_cmd.is_file(), f"Missing {toybox_cmd}")
+        toybox_cmd_text = toybox_cmd.read_bytes().decode("ascii")
+        self.assertIn("\r\n", toybox_cmd_text)
+        self.assertNotIn("\n", toybox_cmd_text.replace("\r\n", ""))
+        for needle in ("rebirth-editor-python", ".venv", "py -3", '--build-dir "%~dp0', "captain-hd2d-toybox.exe", "--self-check"):
+            self.assertIn(needle, toybox_cmd_text)
+
+        readme_text = (self.packaged_dir / "README_PORTABLE.txt").read_text(encoding="utf-8")
+        self.assertIn(packager.TOYBOX_LAUNCHER, readme_text)
+
         sums_text = (self.packaged_dir / "SHA256SUMS").read_text(encoding="utf-8")
         for lname in packager.GENERATED_LAUNCHERS:
             if (self.packaged_dir / lname).is_file():
                 self.assertIn(lname, sums_text)
+        for staged_rel in (
+            "tools/hd2d_lookdev_toybox.py",
+            "tools/classic_mod_validator.py",
+            "docs/HD2D_TOYBOX_GUIDE.md",
+        ):
+            self.assertIn(staged_rel, sums_text)
+        if toybox_present:
+            self.assertIn("captain-hd2d-toybox.exe", sums_text)
+
+        bundle_report = packager.validate_staged_bundle(self.packaged_dir)
+        self.assertTrue(bundle_report.get("valid"), f"validate_staged_bundle failed: {bundle_report}")
+        self.assertEqual(bundle_report.get("errors"), [])
         # SDL2.dll resolves from the build dir or the repo SDK fallback, so SDL launchers need no PATH edits.
         if packager.locate_runtime_dll(REPO_ROOT, BUILD_DIR, "SDL2.dll") is not None:
             self.assertTrue((self.packaged_dir / "SDL2.dll").is_file())
@@ -287,6 +318,106 @@ class PortableReleaseE2ETests(unittest.TestCase):
                     len(preview_modes),
                     f"Packaged {hname} preview modes collided: {ar_mode_hashes}",
                 )
+
+        if toybox_present:
+            staged_toybox = self.packaged_dir / "captain-hd2d-toybox.exe"
+            iso_env = _isolated_env()
+            sc_proc = subprocess.run(
+                [str(staged_toybox), "--self-check"],
+                cwd=str(self.packaged_dir),
+                env=iso_env,
+                startupinfo=_win32_hidden_startupinfo(),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+            )
+            self.assertEqual(sc_proc.returncode, 0, f"Packaged toybox --self-check failed:\n{sc_proc.stdout}\n{sc_proc.stderr}")
+            sc_json = json.loads(sc_proc.stdout.strip().splitlines()[-1])
+            self.assertTrue(sc_json.get("all_checks_passed"), f"Packaged toybox self-check failed: {sc_json}")
+
+            toybox_bmp = self.scratch_dir / "portable_toybox_split.bmp"
+            render_proc = subprocess.run(
+                [
+                    str(staged_toybox),
+                    "--render-bmp",
+                    str(toybox_bmp),
+                    "--compare",
+                    "split_wipe",
+                    "--width",
+                    "320",
+                    "--height",
+                    "180",
+                    "--frame",
+                    "1",
+                ],
+                cwd=str(self.packaged_dir),
+                env=iso_env,
+                startupinfo=_win32_hidden_startupinfo(),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+            )
+            self.assertEqual(render_proc.returncode, 0, f"Packaged toybox --render-bmp failed:\n{render_proc.stdout}\n{render_proc.stderr}")
+            tw, th, tn = offline.verify_bmp(toybox_bmp)
+            self.assertEqual((tw, th), (320, 180))
+            self.assertGreater(tn, 10_000)
+
+            py_probe_bmp = self.scratch_dir / "portable_toybox_py_probe.bmp"
+            py_env = _isolated_env({"PYTHONDONTWRITEBYTECODE": "1"})
+            py_probe = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "-c",
+                    (
+                        "from pathlib import Path; "
+                        "from tools import hd2d_lookdev_toybox as tb; "
+                        "exe = tb.find_toybox_binary(Path('.')); "
+                        "assert exe is not None and exe.name == 'captain-hd2d-toybox.exe', exe; "
+                        "la = tb.make_default_look(); lb = tb.make_default_look(); "
+                        f"res = tb.render_toybox_bmp(exe, la, lb, out_bmp=Path(r'{py_probe_bmp}')); "
+                        "assert res.get('ok'), res"
+                    ),
+                ],
+                cwd=str(self.packaged_dir),
+                env=py_env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+            )
+            self.assertEqual(py_probe.returncode, 0, f"Staged tools/hd2d_lookdev_toybox.py probe failed:\n{py_probe.stdout}\n{py_probe.stderr}")
+            offline.verify_bmp(py_probe_bmp)
+
+            if os.name == "nt":
+                sys_root = os.environ.get("SystemRoot", r"C:\Windows")
+                fallback_env = {
+                    "SystemRoot": sys_root,
+                    "WINDIR": os.environ.get("WINDIR", sys_root),
+                    "PATH": os.path.join(sys_root, "System32"),
+                    "PATHEXT": ".COM;.EXE;.BAT;.CMD",
+                    "COMSPEC": os.environ.get("COMSPEC", os.path.join(sys_root, "System32", "cmd.exe")),
+                }
+                fb_proc = subprocess.run(
+                    [fallback_env["COMSPEC"], "/c", str(toybox_cmd)],
+                    cwd=str(self.packaged_dir),
+                    env=fallback_env,
+                    stdin=subprocess.DEVNULL,
+                    startupinfo=_win32_hidden_startupinfo(),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=30,
+                )
+                self.assertEqual(fb_proc.returncode, 0, f"Toybox launcher fallback failed:\n{fb_proc.stdout}\n{fb_proc.stderr}")
+                self.assertIn("Python 3 with PySide6 is not installed", fb_proc.stdout)
+                self.assertIn('"all_checks_passed":true', fb_proc.stdout)
 
         # Confirm zero leftover artifacts created inside packaged_dir after running both hosts
         post_staged_tree = sorted(
