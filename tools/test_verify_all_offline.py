@@ -313,6 +313,23 @@ class VerifyAllOfflineTests(unittest.TestCase):
                 self.assertEqual(status, "SKIPPED")
                 self.assertIn("Captain-Majid-analysis", detail)
 
+    def test_gates_80_to_82_wired_and_offline_skipped_safe(self) -> None:
+        src = (TOOLS_DIR / "verify_all_offline.py").read_text(encoding="utf-8")
+        for gate_title, runner, script_name in (
+            ("80. General Pass, One-Two & Runtime 6502", vao.run_general_pass_one_two_and_runtime_differential_if_available, "check_general_pass_one_two_and_runtime_original.py"),
+            ("81. Area Shot Pipeline & Reentry 6502", vao.run_area_shot_pipeline_and_keeper_reentry_differential_if_available, "check_area_shot_pipeline_and_keeper_reentry_original.py"),
+            ("82. Lifecycle, Defense Slot & Proj 6502", vao.run_lifecycle_completion_defense_slot_and_projection_differential_if_available, "check_lifecycle_completion_defense_slot_and_projection_original.py"),
+        ):
+            self.assertIn(gate_title, src)
+            with self.subTest(script=script_name), tempfile.TemporaryDirectory(prefix="captain_vao_g80_") as tmp:
+                fake_repo = pathlib.Path(tmp) / "repo"
+                fake_repo.mkdir()
+                fake_build = pathlib.Path(tmp) / "build"
+                fake_build.mkdir()
+                status, detail = runner(fake_repo, fake_build)
+                self.assertEqual(status, "SKIPPED")
+                self.assertIn("Captain-Majid-analysis", detail)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

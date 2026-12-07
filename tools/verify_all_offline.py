@@ -603,6 +603,18 @@ def run_field_encounter_driver_pass_defense_and_field_lab_differential_if_availa
     return _run_optional_6502_script(repo_root, build_dir, "check_field_encounter_driver_pass_defense_and_field_lab_original.py")
 
 
+def run_general_pass_one_two_and_runtime_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_general_pass_one_two_and_runtime_original.py")
+
+
+def run_area_shot_pipeline_and_keeper_reentry_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_area_shot_pipeline_and_keeper_reentry_original.py")
+
+
+def run_lifecycle_completion_defense_slot_and_projection_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_lifecycle_completion_defense_slot_and_projection_original.py")
+
+
 def run_pc_foundation_gate(
     repo_root: pathlib.Path,
     build_dir: pathlib.Path,
@@ -1244,6 +1256,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ("76. Opening Cost/Catalog & Wait RNG 6502", run_classic_opening_cost_catalog_and_wait_rng_differential_if_available),
         ("77. Direct Keeper Prep & Shot Lab 6502", run_direct_keeper_prep_shot_lab_and_reentry_differential_if_available),
         ("78. Encounter, Pass Defense & Field Lab 6502", run_field_encounter_driver_pass_defense_and_field_lab_differential_if_available),
+        ("80. General Pass, One-Two & Runtime 6502", run_general_pass_one_two_and_runtime_differential_if_available),
+        ("81. Area Shot Pipeline & Reentry 6502", run_area_shot_pipeline_and_keeper_reentry_differential_if_available),
+        ("82. Lifecycle, Defense Slot & Proj 6502", run_lifecycle_completion_defense_slot_and_projection_differential_if_available),
     ):
         t0 = time.monotonic()
         try:
