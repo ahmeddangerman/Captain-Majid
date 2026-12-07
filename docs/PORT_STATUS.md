@@ -1,5 +1,12 @@
 # Port status and completion checkpoints
 
+## 2026-12-07 - Sprint 8D–17D / 50-Gate Verified Stage A Swarm Checkpoint (`db39b94`)
+
+- **Gate Matrix & Rel/Dbg Builds**: **`50/50` non-CTest Gates PASS (`51/51` with CTest)** on `db39b94` (`tools/verify_all_offline.py --skip-ctest`: `Overall: PASS` in `3209.69s`, Gate 22 `50/50` offscreen PySide6 tests `OK` in `1426.398s`, Gate 24 live `sprint11_wave_b_verified: true`, Gate 26 `595.75s` PASS, Gate 50 `0.88s` PASS) plus standalone live Gates 51 (`1.27s`) & 52 (`2.36s`), MSVC Release **`221/221 PASS` (`296.29 sec`)**, Debug CLI `4/4 PASS` (`1.53 sec`) after full Debug **`221/221 PASS` (`1870.63 sec`)** on `456dc4f`, clean `git fsck --no-dangling`, and verified portable bundle (`..\Captain-Majid-analysis\portable-release-20261207-50gates`: `valid=True files=33 errors=0`).
+- **6502 ROM Differential Coverage**: **28 hooked 6502 differential suites** wired in `tools/fuzz_classic_human_play.py` (added Gates 49–52 covering campaign passwords, late-whistle window, CPU AI movement & match stats, keeper divergence/combo decay, aerial cross-box/foul-wall/34-stage stamina parity).
+- **Host Self-Checks & HD-2D Look-Dev**: Cross-host SDL2/Win32 `--sprite-pack-self-check`, `--audio-pack-self-check`, `--mod-pack-self-check`, and `--story-self-check` CLI parity active alongside `RenderSpriteRimSpec`, pitch-zone smoothstep `hd2d_rim` morphing, `hd2d_look_bundle` (`BENCH_SPRINT17_D_30K` `allocs=0` Rel/Dbg bit-identical, `[GPU_GL33_PASS]`), and unflagged `SW_ORIGINAL_PARITY=6/6`.
+- **Parked / Frozen Scope & Active Staging Queue**: `PracticeMatch` remains frozen for new features; procedural CT2 cartoon art (`1e70702`, `b32e9d8`) and Phase 1B auto-Resolve timeline remain parked on hold; Stage B unified branch integration (4 completed specialist C++/Python modules + Track 1–4 wave completions) is queued next; overall % remains unmeasured.
+
 ## 2026-12-06 - Sprint 8C–17A / 47-Gate Verified Swarm Checkpoint (`b26ef1c`)
 
 - **Gate Matrix & Rel/Dbg Builds**: **`47/47` Gates PASS** on `b26ef1c` (`tools/verify_all_offline.py --skip-ctest`: `46/46` non-CTest gates in `1637.74s` + MSVC Release **`221/221` PASS (`82.26 sec`)** & Debug **`221/221` PASS (`266.80 sec`)**, plus standalone live Gate 48 `check_one_two_interceptions_and_halftime_flow_original.py` PASS in `2.06s`).

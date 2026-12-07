@@ -1,5 +1,17 @@
 # Development log
 
+## 2026-12-07 - Sprint 8D–17D / 50-Gate Verified Stage A Swarm Milestone (`e5f24d0`..`db39b94`)
+
+- **Classic Simulation & 6502 Parity (Track 1 — Vanilla Core)**:
+  - Integrated Sprint 8D (`e4c51d4`), Sprint 9A (`41ba55a`), Sprint 9B (`c74b8c5` -> `0dc87ed`), and Sprint 9C (`9029e5f` -> `6b83b98`): expanded hooked 6502 differential coverage from **24** to **28** suites (`check_campaign_passwords_and_late_whistle_original.py`, `check_cpu_ai_movement_and_match_stats_original.py`, `check_keeper_divergence_and_combo_shots_original.py`, `check_aerial_shots_wall_blocks_and_captain_morale_original.py`), added heap-allocated `research_protocol.cpp` CLI probes (`0` `C6262` warnings, `0` single-route whitelists, `0` route-specific `FieldSessionPhase` enums), and ran the `50k x 5` marathon offline fuzzer (`23,939,400` steps, `0` stops, `0` stalls, `0` exceptions).
+- **Classic Presentation, Audio & Story Self-Checks (Track 2 — Vanilla UX/Tools)**:
+  - Integrated Sprint 14D (`2baea44`), Sprint 15A (`b16b9f6`), Sprint 15B (`28bb5ed`), Sprint 15C (`321d51a` -> `0a57557`), and Sprint 15D (`124789b` -> `34e4306`): unified `--sprite-pack-self-check`, `--audio-pack-self-check`, `--mod-pack-self-check`, and 34-stage `--story-self-check` CLI JSON parities across SDL2 and Win32 hosts (`classic-agy-story-dialogue-tests.exe` PASS, `SW_ORIGINAL_PARITY=6/6` preserved byte-identical, procedural CT2 cartoon art and Phase 1B auto-Resolve timeline kept parked).
+- **Engine Foundation & HD-2D Look-Dev (Track 3 — Foundation Engine)**:
+  - Integrated Sprint 17B (`dea77c2`), Sprint 17C (`9e9e5cb`), and Sprint 17D (`5542573`) plus Debug soak guard (`3eebca0`): landed `RenderSpriteRimSpec`, pitch-zone smoothstep `hd2d_rim` morphing, `hd2d_look_bundle` (`look_bundle_name` + unified import/export/diff/reset + `-32001` Classic Original lockout), bit-identical Release/Debug `BENCH_SPRINT17_D_30K` (`allocs=0`, `digest=c5c08e01e17cc45c`), and live `[GPU_GL33_PASS]` OpenGL 3.3 Core parity.
+- **Creator Studio, E2E & Offline Verification (Track 4 — Studio QA)**:
+  - Integrated Sprint 10C (`9ec7556`), Sprint 10D (`fd2421c`), Sprint 11A (`49d7efb` -> `456dc4f`), and Sprint 11B (`4cf6249` -> `5c9e375`) plus multi-worker Gate 22 (`1800s`/`2400s`) and Gate 26 (`960s`) timeout hardening (`137c6e1`, `db39b94`): wired Gates 49 & 50, `hd2d_look_bundle` & `--mod-pack-self-check` live supervisory E2E across both Win32 & SDL2 (`skipped_hosts: []`).
+  - Verified full 50-gate `tools/verify_all_offline.py --build-dir build\task013-msvc-final --skip-ctest` on `db39b94` (`Overall: PASS` in `3209.69s`, Gate 22 `50/50 OK` with zero skipped, Gate 24 live `sprint11_wave_b_verified: true`, Gate 26 `595.75s` PASS, Gate 50 `0.88s` PASS), standalone live Gates 51 (`1.27s`) & 52 (`2.36s`), Release CTest `221/221 PASS` (`296.29s`), Debug CTest (`221/221 PASS` in `1870.63s` on `456dc4f`, Debug CLI `4/4 PASS` in `1.53s` on `6b83b98`), `git fsck --no-dangling`, and portable bundle staging (`..\Captain-Majid-analysis\portable-release-20261207-50gates`, `valid=True files=33 errors=0`). Note: `PracticeMatch` remains frozen for new gameplay features and overall completion % remains unmeasured.
+
 ## 2026-12-06 - Sprint 8C–17A / 47-Gate Verified Swarm Milestone (`82a92c0`..`b26ef1c`)
 
 - **Classic Simulation & 6502 Parity (Track 1 — Vanilla Core)**:

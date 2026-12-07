@@ -1,5 +1,15 @@
 # Codex CLI handoff
 
+## 2026-12-07 - Sprint 8D–17D / 50-Gate Verified Stage A Swarm Checkpoint (`db39b94`)
+
+- **Current Verified Tip (`work`)**: `db39b94` (+ milestone doc commit) on branch `work`. Clean `git fsck --no-dangling`; user's local unstaged edits in `docs/ROADMAP.md` and `examples/classic_mod_kit/arabic_dub_template.csv` remain untouched outside commits; all ROMs/packs/portable bundles stay outside Git in `..\Captain-Majid-analysis\`.
+- **Integrated Stage A Sprints**: Sprint 8D (`e4c51d4`), Sprint 9A–9C (`41ba55a`, `c74b8c5`, `9029e5f`), Sprint 10C–11B (`9ec7556`, `fd2421c`, `49d7efb`, `4cf6249`), Sprint 14D–15D (`2baea44`, `b16b9f6`, `28bb5ed`, `321d51a`, `124789b`), Sprint 17B–17D (`dea77c2`, `9e9e5cb`, `5542573`), Debug soak guard (`3eebca0`), and Gate 22/26 multi-worker timeout bumps (`137c6e1`, `db39b94`).
+- **Verification Summary on Stage A**:
+  - `.\.venv\Scripts\python.exe tools\verify_all_offline.py --build-dir build\task013-msvc-final --skip-ctest` on `db39b94`: **`50/50` gates `Overall: PASS` (`3209.69s`)** (Gate 22 `Ran 50 tests in 1426.398s (OK)`, Gate 24 live Win32+SDL2 `sprint11_wave_b_verified: true`, Gate 26 `595.75s` PASS, Gate 50 `0.88s` PASS).
+  - Live Gates 51 & 52 (`check_keeper_divergence_and_combo_shots_original.py`, `check_aerial_shots_wall_blocks_and_captain_morale_original.py`) PASS in `1.27s` and `2.36s`; Release CTest **`221/221 PASS` (`296.29 sec`)**; Debug CLI **`4/4 PASS` (`1.53 sec`)** after full sequential Debug CTest **`221/221 PASS` (`1870.63 sec`)** on `456dc4f`.
+  - Portable release staged outside Git at `..\Captain-Majid-analysis\portable-release-20261207-50gates`: `valid=True files=33 errors=0`.
+- **Immediate Next Step (Stage B)**: Merge the 4 completed specialist modules (`audio-soundtrack`, `vanilla-cinematics`, `story-script-34`, `online-netcode`) + audited main-track waves (`575069b`..`5172627`, `87ed055`..`ebc0e77`, `8ae1f30`..`382f9ee`, `9049e16`..`febd8b6`), wire the 9 new specialist C++ modules/tests (`221 -> 230`) into `CMakeLists.txt` and `Makefile`, and run full Rel/Dbg/benchmark/offline+live verification before 08:30 AM.
+
 ## 2026-12-06 - Sprint 8C–17A / 47-Gate Verified Swarm Checkpoint (`b26ef1c`)
 
 - **Current Verified Tip (`work`)**: `b26ef1c` (+ milestone doc update) on branch `work`. Clean `git fsck --no-dangling`; user's local unstaged edits in `docs/ROADMAP.md` and `examples/classic_mod_kit/arabic_dub_template.csv` remain untouched outside commits, and `Sprites/` + `..\Captain-Majid-analysis\` stay outside Git.
