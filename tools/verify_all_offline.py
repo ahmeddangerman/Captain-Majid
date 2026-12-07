@@ -627,6 +627,18 @@ def run_keeper_outcome_clearance_race_and_initial_area_differential_if_available
     return _run_optional_6502_script(repo_root, build_dir, "check_keeper_outcome_clearance_race_and_initial_area_original.py")
 
 
+def run_kickoff_control_round_and_menu_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_kickoff_control_round_and_menu_original.py")
+
+
+def run_area_defense_options_redraw_and_contact_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_area_defense_options_redraw_and_contact_original.py")
+
+
+def run_scored_goal_keeper_saves_and_ball_flight_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_scored_goal_keeper_saves_and_ball_flight_original.py")
+
+
 def run_pc_foundation_gate(
     repo_root: pathlib.Path,
     build_dir: pathlib.Path,
@@ -1302,6 +1314,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ("84. Generic AI & Pass Defense 6502", run_generic_ai_field_area_and_pass_defense_differential_if_available),
         ("85. Area Menu, Def Poll & Special 6502", run_area_defense_menu_special_and_dribble_differential_if_available),
         ("86. Keeper Outcome & Clearance Race 6502", run_keeper_outcome_clearance_race_and_initial_area_differential_if_available),
+        ("88. Kickoff Control Round & Menu 6502", run_kickoff_control_round_and_menu_differential_if_available),
+        ("89. Area Defense Options & Contact 6502", run_area_defense_options_redraw_and_contact_differential_if_available),
+        ("90. Scored Goal Saves & Ball Flight 6502", run_scored_goal_keeper_saves_and_ball_flight_differential_if_available),
     ):
         t0 = time.monotonic()
         try:
