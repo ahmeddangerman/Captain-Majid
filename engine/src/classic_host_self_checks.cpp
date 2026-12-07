@@ -2130,22 +2130,334 @@ struct ClassicHostSpRuntime::Impl {
     ClassicMatchWeatherForecast weather_forecast{};
     ClassicWeatherCycleSample weather_sample{};
 
+    ClassicMatchAudioDirector audio_director{};
+    ClassicSpriteAnimTimelinePlayer anim_player{};
+    ClassicUserConfig user_config{make_default_classic_user_config()};
+    ClassicUserConfigLoadResult user_config_load{};
+    std::optional<std::filesystem::path> explicit_user_config_path{};
+
     std::optional<std::filesystem::path> save_dir{};
     ClassicLanguage language = ClassicLanguage::english;
     agy::DifficultyProfileId difficulty = agy::DifficultyProfileId::original;
 
+    bool initialized = false;
     bool level_panel_pinned = false;
     bool achievements_gallery_open = false;
     std::size_t achievements_scroll_offset = 0u;
     bool asian_cup_active = false;
     bool has_weather_mod = false;
+    bool has_audio_mod = false;
+    bool has_anim_mod = false;
     bool weather_physics_enabled = false;
     bool trailed_before_winning = false;
     bool post_match_evaluated = false;
+    bool anim_was_duel_mode = false;
+
+    std::uint64_t audio_events_routed = 0u;
+    std::uint64_t anim_ticks_advanced = 0u;
 
     std::uint16_t tutorial_toast_ttl_frames = 0u;
     std::uint16_t achievement_toast_ttl_frames = 0u;
     static constexpr std::uint16_t kToastDurationFrames = 240u;
+
+    Impl() {
+        (void)anim_player.load_minimal_synthetic_pack();
+        (void)anim_player.play_clip_by_index(0u);
+    }
+
+    static std::uint16_t pct_to_q12(std::uint8_t pct) noexcept {
+        const std::uint32_t clamped = std::min<std::uint32_t>(pct, 100u);
+        return static_cast<std::uint16_t>((clamped * 4096u + 50u) / 100u);
+    }
+
+    static std::uint8_t q12_to_pct(std::uint16_t q12) noexcept {
+        const std::uint32_t clamped = std::min<std::uint32_t>(q12, 4096u);
+        return static_cast<std::uint8_t>((clamped * 100u + 2048u) / 4096u);
+    }
+
+    std::filesystem::path resolve_user_config_path(
+        const std::optional<std::filesystem::path>& override_path) const {
+        if (override_path.has_value() && !override_path->empty()) {
+            return *override_path;
+        }
+        if (explicit_user_config_path.has_value() && !explicit_user_config_path->empty()) {
+            return *explicit_user_config_path;
+        }
+        if (save_dir.has_value() && !save_dir->empty()) {
+            return *save_dir / kClassicUserConfigFilename;
+        }
+        return {};
+    }
+
+    void apply_user_config_to_audio_director() noexcept {
+        audio_director.set_master_gain_q12(pct_to_q12(user_config.master_volume));
+        audio_director.set_sfx_bus_gain_q12(pct_to_q12(user_config.sfx_volume));
+        audio_director.set_muted(user_config.muted);
+    }
+
+    bool load_user_config_internal(
+        const std::optional<std::filesystem::path>& override_path,
+        bool sync_runtime_lang_and_weather) {
+        if (override_path.has_value() && !override_path->empty()) {
+            explicit_user_config_path = *override_path;
+        }
+        const std::filesystem::path target = resolve_user_config_path(override_path);
+        if (target.empty()) {
+            user_config = make_default_classic_user_config();
+            user_config_load = ClassicUserConfigLoadResult{};
+            user_config_load.config = user_config;
+            user_config_load.status = ClassicUserConfigError::file_not_found;
+            user_config_load.loaded_from_disk = false;
+            user_config_load.used_fallback_defaults = true;
+        } else {
+            user_config_load = load_classic_user_config_with_fallback(target);
+            user_config = user_config_load.config;
+        }
+        apply_user_config_to_audio_director();
+        if (sync_runtime_lang_and_weather) {
+            language = user_config.language;
+            level_panel.set_language(language);
+            highlights.set_language(language);
+            weather_physics_enabled = user_config.weather_physics_opt_in;
+        }
+        return user_config_load.loaded_from_disk;
+    }
+
+    void load_audio_director_mod_from_dir(const std::filesystem::path& pack_dir) {
+        has_audio_mod = false;
+        audio_director.clear_mod_config();
+        apply_user_config_to_audio_director();
+        if (pack_dir.empty()) {
+            return;
+        }
+        std::error_code ec;
+        for (const char* name : {"audio_director.json", "audio_director_mod.json", "audio_overrides.json"}) {
+            const auto path = pack_dir / name;
+            if (!std::filesystem::is_regular_file(path, ec)) {
+                continue;
+            }
+            std::ifstream in(path, std::ios::binary);
+            if (!in) {
+                continue;
+            }
+            const std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            auto parsed = std::make_unique<ClassicAudioDirectorModConfig>();
+            if (parse_classic_audio_director_mod_json(raw, *parsed)) {
+                audio_director.apply_mod_config(*parsed);
+                apply_user_config_to_audio_director();
+                has_audio_mod = true;
+                return;
+            }
+        }
+    }
+
+    void load_anim_timeline_mod_from_dir(const std::filesystem::path& pack_dir) {
+        has_anim_mod = false;
+        if (!pack_dir.empty()) {
+            std::error_code ec;
+            for (const char* name : {"anim_timeline.json", "anim_timelines.json", "animation_timeline.json"}) {
+                const auto path = pack_dir / name;
+                if (!std::filesystem::is_regular_file(path, ec)) {
+                    continue;
+                }
+                std::ifstream in(path, std::ios::binary);
+                if (!in) {
+                    continue;
+                }
+                const std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                auto parsed = std::make_unique<ClassicAnimTimelineModPack>();
+                if (parse_classic_anim_timeline_mod_json(raw, *parsed) &&
+                    anim_player.load_mod_pack(*parsed)) {
+                    has_anim_mod = true;
+                    anim_was_duel_mode = false;
+                    (void)anim_player.play_clip_by_index(0u);
+                    return;
+                }
+            }
+        }
+        (void)anim_player.load_minimal_synthetic_pack();
+        anim_was_duel_mode = false;
+        (void)anim_player.play_clip_by_index(0u);
+    }
+
+    void trigger_audio_cue(MatchAudioEventKind ev) noexcept {
+        const auto st = audio_director.trigger_event(ev);
+        if (st == AudioTriggerStatus::triggered ||
+            st == AudioTriggerStatus::stole_lower_priority_slot) {
+            ++audio_events_routed;
+        }
+    }
+
+    void step_audio_from_transition(
+        const MatchRuntimeState& prev_state,
+        const MatchRuntimeState& next_state,
+        const ClassicMatchStats& prev_stats,
+        const ClassicMatchStats& next_stats,
+        const ClassicMatchFlowState& prev_flow,
+        const ClassicMatchFlowState& next_flow,
+        std::uint32_t elapsed_ms) noexcept {
+        const auto prev_phase = prev_state.session.phase;
+        const auto next_phase = next_state.session.phase;
+
+        const bool is_goal_score =
+            next_state.session.score &&
+            ((prev_state.session.score &&
+              (next_state.session.score->left_goals > prev_state.session.score->left_goals ||
+               next_state.session.score->right_goals > prev_state.session.score->right_goals)) ||
+             (!prev_state.session.score &&
+              (next_state.session.score->left_goals > 0u ||
+               next_state.session.score->right_goals > 0u)));
+        const bool is_goal =
+            (next_phase == FieldSessionPhase::goal_celebration_pending &&
+             prev_phase != FieldSessionPhase::goal_celebration_pending) ||
+            is_goal_score ||
+            (next_flow.home_goals > prev_flow.home_goals ||
+             next_flow.away_goals > prev_flow.away_goals) ||
+            (next_stats.teams[0].goals > prev_stats.teams[0].goals ||
+             next_stats.teams[1].goals > prev_stats.teams[1].goals);
+
+        const bool is_full_time =
+            (next_phase == FieldSessionPhase::match_result_pending &&
+             prev_phase != FieldSessionPhase::match_result_pending) ||
+            (prev_flow.stage != ClassicMatchFlowStage::finished &&
+             next_flow.stage == ClassicMatchFlowStage::finished);
+
+        const bool prev_obs_interval =
+            (prev_phase >= FieldSessionPhase::observed_period_display &&
+             prev_phase <= FieldSessionPhase::observed_interval_restart);
+        const bool next_obs_interval =
+            (next_phase >= FieldSessionPhase::observed_period_display &&
+             next_phase <= FieldSessionPhase::observed_interval_restart);
+        const bool is_halftime =
+            (next_phase == FieldSessionPhase::period_end &&
+             prev_phase != FieldSessionPhase::period_end) ||
+            (prev_flow.stage == ClassicMatchFlowStage::playing &&
+             next_flow.stage == ClassicMatchFlowStage::interval) ||
+            (next_obs_interval && !prev_obs_interval);
+
+        const bool is_kickoff =
+            (next_phase == FieldSessionPhase::goal_kickoff_pending &&
+             prev_phase != FieldSessionPhase::goal_kickoff_pending) ||
+            (next_phase == FieldSessionPhase::restart_action_poll &&
+             prev_phase != FieldSessionPhase::restart_action_poll) ||
+            (prev_flow.stage == ClassicMatchFlowStage::interval &&
+             next_flow.stage == ClassicMatchFlowStage::playing);
+
+        const bool is_pass =
+            (next_state.pass_stage != MatchPassStage::none &&
+             prev_state.pass_stage == MatchPassStage::none) ||
+            (next_state.pass_stage == MatchPassStage::handoff &&
+             prev_state.pass_stage != MatchPassStage::handoff) ||
+            (next_stats.teams[0].passes_attempted > prev_stats.teams[0].passes_attempted ||
+             next_stats.teams[1].passes_attempted > prev_stats.teams[1].passes_attempted);
+
+        const bool is_shot =
+            (next_state.session.shot_flight.has_value() &&
+             !prev_state.session.shot_flight.has_value()) ||
+            (next_phase == FieldSessionPhase::shot_flight_pending &&
+             prev_phase != FieldSessionPhase::shot_flight_pending) ||
+            (next_stats.teams[0].shots > prev_stats.teams[0].shots ||
+             next_stats.teams[1].shots > prev_stats.teams[1].shots);
+
+        const bool is_special =
+            (next_state.session.special_move_context.has_value() &&
+             !prev_state.session.special_move_context.has_value()) ||
+            (next_stats.teams[0].special_moves > prev_stats.teams[0].special_moves ||
+             next_stats.teams[1].special_moves > prev_stats.teams[1].special_moves);
+
+        const bool is_keeper_save =
+            (next_phase == FieldSessionPhase::keeper_possession &&
+             prev_phase != FieldSessionPhase::keeper_possession) ||
+            (next_phase == FieldSessionPhase::direct_keeper_possession &&
+             prev_phase != FieldSessionPhase::direct_keeper_possession) ||
+            (next_stats.teams[0].keeper_saves > prev_stats.teams[0].keeper_saves ||
+             next_stats.teams[1].keeper_saves > prev_stats.teams[1].keeper_saves);
+
+        const bool is_keeper_punch =
+            (next_phase == FieldSessionPhase::keeper_punch_recovery &&
+             prev_phase != FieldSessionPhase::keeper_punch_recovery);
+
+        const bool is_post_hit =
+            (next_phase == FieldSessionPhase::stunned_keeper_pending &&
+             prev_phase != FieldSessionPhase::stunned_keeper_pending);
+
+        const bool is_tackle =
+            (next_stats.teams[0].interceptions > prev_stats.teams[0].interceptions ||
+             next_stats.teams[1].interceptions > prev_stats.teams[1].interceptions) ||
+            ((next_phase == FieldSessionPhase::field_contact_compared ||
+              next_phase == FieldSessionPhase::restart_contact_compared) &&
+             prev_phase != next_phase);
+
+        const bool is_block =
+            (next_phase == FieldSessionPhase::area_pass_blocked_positioned &&
+             prev_phase != FieldSessionPhase::area_pass_blocked_positioned) ||
+            (next_phase == FieldSessionPhase::ordinary_return_shot_blocked_positioned &&
+             prev_phase != FieldSessionPhase::ordinary_return_shot_blocked_positioned);
+
+        const bool entered_keeper_duel =
+            ClassicDuelActionOverlay::is_keeper_duel_phase(next_phase) &&
+            !ClassicDuelActionOverlay::is_keeper_duel_phase(prev_phase);
+
+        if (is_kickoff) trigger_audio_cue(MatchAudioEventKind::kickoff_whistle);
+        if (is_halftime) trigger_audio_cue(MatchAudioEventKind::halftime_whistle);
+        if (is_full_time) trigger_audio_cue(MatchAudioEventKind::full_time_whistle);
+        if (is_pass) trigger_audio_cue(MatchAudioEventKind::pass_kick);
+        if (is_shot) trigger_audio_cue(MatchAudioEventKind::shot_kick);
+        if (is_special) trigger_audio_cue(MatchAudioEventKind::special_shot_sting);
+        if (is_tackle) trigger_audio_cue(MatchAudioEventKind::tackle_impact);
+        if (is_block) trigger_audio_cue(MatchAudioEventKind::block_deflect);
+        if (is_keeper_save) trigger_audio_cue(MatchAudioEventKind::keeper_save);
+        if (is_keeper_punch) trigger_audio_cue(MatchAudioEventKind::keeper_punch);
+        if (is_post_hit) trigger_audio_cue(MatchAudioEventKind::post_hit);
+        if (is_goal) {
+            trigger_audio_cue(MatchAudioEventKind::goal_roar);
+            trigger_audio_cue(MatchAudioEventKind::crowd_swell);
+        } else if (entered_keeper_duel) {
+            trigger_audio_cue(MatchAudioEventKind::crowd_swell);
+        }
+
+        audio_director.sync_weather_ambience(weather_sample);
+        if (elapsed_ms > 0u) {
+            audio_director.tick(elapsed_ms);
+        }
+    }
+
+    void step_anim_from_state(const MatchRuntimeState* state, std::uint32_t delta_ticks) noexcept {
+        if (!anim_player.is_loaded()) {
+            (void)anim_player.load_minimal_synthetic_pack();
+        }
+        if (state != nullptr) {
+            const bool in_duel = ClassicDuelActionOverlay::is_duel_or_action_phase(state->session);
+            const bool facing_left = (state->session.current.field.side != 0u);
+            anim_player.set_primary_facing_flip_x(facing_left);
+            anim_player.set_secondary_facing_flip_x(!facing_left);
+            const std::int32_t spin_speed =
+                (state->session.shot_flight.has_value() || state->pass_stage != MatchPassStage::none)
+                    ? 8192
+                    : kClassicAnimTimelineQ12Unity;
+            anim_player.set_ball_spin_speed_q12(spin_speed);
+            if (in_duel) {
+                if (!anim_was_duel_mode || !anim_player.sample_pose().timeline_mode) {
+                    if (!anim_player.play_timeline("synthetic_duel_cutin")) {
+                        (void)anim_player.play_timeline_by_index(0u);
+                    }
+                }
+                anim_was_duel_mode = true;
+            } else {
+                if (anim_was_duel_mode || anim_player.sample_pose().timeline_mode ||
+                    !anim_player.sample_pose().active) {
+                    if (!anim_player.play_clip("synthetic_stride")) {
+                        (void)anim_player.play_clip_by_index(0u);
+                    }
+                }
+                anim_was_duel_mode = false;
+            }
+        }
+        if (delta_ticks > 0u) {
+            anim_player.advance(delta_ticks);
+            anim_ticks_advanced += delta_ticks;
+        }
+    }
 
     void save_achievements_if_configured() const {
         if (!save_dir) {
@@ -2230,6 +2542,7 @@ void ClassicHostSpRuntime::initialize(
     const std::filesystem::path& workspace_root,
     ClassicLanguage lang,
     agy::DifficultyProfileId diff) {
+    impl_->initialized = true;
     impl_->save_dir = save_dir;
     impl_->language = lang;
     impl_->difficulty = diff;
@@ -2238,6 +2551,15 @@ void ClassicHostSpRuntime::initialize(
     impl_->highlights.set_language(lang);
     impl_->mod_browser.load_builtin_catalog();
     impl_->mod_browser.scan_workspace_packs(workspace_root);
+
+    impl_->audio_director.reset();
+    impl_->audio_events_routed = 0u;
+    (void)impl_->load_user_config_internal(std::nullopt, false);
+    impl_->weather_physics_enabled = impl_->user_config.weather_physics_opt_in;
+    (void)impl_->anim_player.load_minimal_synthetic_pack();
+    impl_->anim_was_duel_mode = false;
+    impl_->anim_ticks_advanced = 0u;
+    (void)impl_->anim_player.play_clip_by_index(0u);
 
     if (save_dir) {
         std::error_code ec;
@@ -2339,6 +2661,8 @@ void ClassicHostSpRuntime::set_active_mod_pack(
             }
         }
     }
+    impl_->load_audio_director_mod_from_dir(pack_dir);
+    impl_->load_anim_timeline_mod_from_dir(pack_dir);
 }
 
 void ClassicHostSpRuntime::on_match_started(const MatchRuntimeState& state, ClassicLanguage lang) {
@@ -2366,6 +2690,8 @@ void ClassicHostSpRuntime::on_match_started(const MatchRuntimeState& state, Clas
         impl_->weather_forecast,
         to_weather_cycle_period(per),
         0.0f);
+    impl_->audio_director.sync_weather_ambience(impl_->weather_sample);
+    impl_->step_anim_from_state(&state, 0u);
 }
 
 void ClassicHostSpRuntime::observe_live_tick(
@@ -2387,6 +2713,9 @@ void ClassicHostSpRuntime::observe_live_tick(
     impl_->language = lang;
     impl_->highlights.observe_tick(&prev_state, next_state, frame_index);
     impl_->update_level_panel_from_state(next_state, lang);
+    impl_->step_audio_from_transition(
+        prev_state, next_state, prev_stats, next_stats, prev_flow, next_flow, 16u);
+    impl_->step_anim_from_state(&next_state, 1u);
 
     const std::uint8_t hg = next_state.session.score ? next_state.session.score->left_goals : 0u;
     const std::uint8_t ag = next_state.session.score ? next_state.session.score->right_goals : 0u;
@@ -2875,6 +3204,7 @@ void ClassicHostSpRuntime::sync_weather_cycle(
         impl_->weather_forecast,
         to_weather_cycle_period(per),
         progress);
+    impl_->audio_director.sync_weather_ambience(impl_->weather_sample);
     if (ecs != nullptr && !suppress_ecs_mutation) {
         apply_weather_cycle_to_ecs(*ecs, impl_->weather_sample, allow_rebirth_fx);
     }
@@ -2903,6 +3233,311 @@ ClassicSpWeatherReportHostView ClassicHostSpRuntime::build_weather_report_view(C
         classic_story_utf8_to_wide(card.wind_label);
     out.transition_line = classic_story_utf8_to_wide(card.transition_forecast) + L" \u00B7 " +
         classic_story_utf8_to_wide(card.physics_badge);
+    return out;
+}
+
+bool ClassicHostSpRuntime::load_or_fallback_user_config(
+    const std::optional<std::filesystem::path>& config_path_override) {
+    return impl_->load_user_config_internal(config_path_override, true);
+}
+
+bool ClassicHostSpRuntime::update_and_save_user_config(
+    const ClassicSpUserConfigSnapshot& next_config,
+    const std::optional<std::filesystem::path>& config_path_override) {
+    const std::filesystem::path target = impl_->resolve_user_config_path(config_path_override);
+    if (target.empty()) {
+        return false;
+    }
+
+    ClassicUserConfig cand{};
+    cand.format_version = next_config.format_version;
+    cand.language = next_config.language;
+    cand.fullscreen = next_config.fullscreen;
+    cand.window_scale = next_config.window_scale;
+    cand.aspect_mode = next_config.aspect_mode;
+    cand.master_volume = next_config.master_volume;
+    cand.bgm_volume = next_config.bgm_volume;
+    cand.sfx_volume = next_config.sfx_volume;
+    cand.muted = next_config.muted;
+    cand.shader_preset = next_config.shader_preset;
+    cand.weather_physics_opt_in = next_config.weather_physics_opt_in;
+    cand.save_dir = next_config.save_dir;
+    cand.last_mod_pack = next_config.last_mod_pack;
+    cand.first_run_completed = next_config.first_run_completed;
+
+    if (validate_classic_user_config(cand) != ClassicUserConfigError::ok) {
+        return false;
+    }
+    if (save_classic_user_config_atomic(target, cand) != ClassicUserConfigError::ok) {
+        return false;
+    }
+
+    if (config_path_override.has_value() && !config_path_override->empty()) {
+        impl_->explicit_user_config_path = *config_path_override;
+    }
+    impl_->user_config = cand;
+    impl_->user_config_load.config = cand;
+    impl_->user_config_load.status = ClassicUserConfigError::ok;
+    impl_->user_config_load.loaded_from_disk = true;
+    impl_->user_config_load.used_fallback_defaults = false;
+    impl_->user_config_load.config_path = target;
+    impl_->user_config_load.verified_crc32 =
+        classic_user_config_crc32(serialize_classic_user_config_payload_json(cand));
+    impl_->user_config_load.diagnostic.clear();
+
+    impl_->language = cand.language;
+    impl_->level_panel.set_language(cand.language);
+    impl_->highlights.set_language(cand.language);
+    impl_->weather_physics_enabled = cand.weather_physics_opt_in;
+    impl_->apply_user_config_to_audio_director();
+    return true;
+}
+
+bool ClassicHostSpRuntime::sync_runtime_to_user_config(bool persist_atomic) {
+    ClassicUserConfig cand = impl_->user_config;
+    cand.language = impl_->language;
+    cand.weather_physics_opt_in = impl_->weather_physics_enabled;
+    const auto ad_snap = impl_->audio_director.snapshot();
+    cand.master_volume = Impl::q12_to_pct(ad_snap.master_gain_q12);
+    cand.sfx_volume = Impl::q12_to_pct(ad_snap.sfx_bus_gain_q12);
+    cand.muted = impl_->audio_director.is_muted();
+    if (impl_->save_dir.has_value() && cand.save_dir.empty()) {
+        cand.save_dir = impl_->save_dir->u8string();
+    }
+    if (validate_classic_user_config(cand) != ClassicUserConfigError::ok) {
+        return false;
+    }
+    if (!persist_atomic) {
+        impl_->user_config = cand;
+        impl_->user_config_load.config = cand;
+        return true;
+    }
+    const std::filesystem::path target = impl_->resolve_user_config_path(std::nullopt);
+    if (target.empty()) {
+        return false;
+    }
+    if (save_classic_user_config_atomic(target, cand) != ClassicUserConfigError::ok) {
+        return false;
+    }
+    impl_->user_config = cand;
+    impl_->user_config_load.config = cand;
+    impl_->user_config_load.status = ClassicUserConfigError::ok;
+    impl_->user_config_load.loaded_from_disk = true;
+    impl_->user_config_load.used_fallback_defaults = false;
+    impl_->user_config_load.config_path = target;
+    impl_->user_config_load.verified_crc32 =
+        classic_user_config_crc32(serialize_classic_user_config_payload_json(cand));
+    impl_->user_config_load.diagnostic.clear();
+    return true;
+}
+
+ClassicSpUserConfigSnapshot ClassicHostSpRuntime::user_config_snapshot() const {
+    ClassicSpUserConfigSnapshot out{};
+    out.format_version = impl_->user_config.format_version;
+    out.language = impl_->user_config.language;
+    out.fullscreen = impl_->user_config.fullscreen;
+    out.window_scale = impl_->user_config.window_scale;
+    out.aspect_mode = impl_->user_config.aspect_mode;
+    out.master_volume = impl_->user_config.master_volume;
+    out.bgm_volume = impl_->user_config.bgm_volume;
+    out.sfx_volume = impl_->user_config.sfx_volume;
+    out.muted = impl_->user_config.muted;
+    out.shader_preset = impl_->user_config.shader_preset;
+    out.weather_physics_opt_in = impl_->user_config.weather_physics_opt_in;
+    out.save_dir = impl_->user_config.save_dir;
+    out.last_mod_pack = impl_->user_config.last_mod_pack;
+    out.first_run_completed = impl_->user_config.first_run_completed;
+    out.loaded_from_disk = impl_->user_config_load.loaded_from_disk;
+    out.used_fallback_defaults = impl_->user_config_load.used_fallback_defaults;
+    out.verified_crc32 = impl_->user_config_load.verified_crc32;
+    out.config_path = impl_->user_config_load.config_path;
+    return out;
+}
+
+void ClassicHostSpRuntime::set_audio_director_volumes(
+    std::uint8_t master_percent,
+    std::uint8_t sfx_percent,
+    std::uint8_t ambience_percent,
+    bool muted) {
+    impl_->audio_director.set_master_gain_q12(Impl::pct_to_q12(master_percent));
+    impl_->audio_director.set_sfx_bus_gain_q12(Impl::pct_to_q12(sfx_percent));
+    impl_->audio_director.set_ambience_bus_gain_q12(Impl::pct_to_q12(ambience_percent));
+    impl_->audio_director.set_muted(muted);
+}
+
+void ClassicHostSpRuntime::set_audio_director_headless_silent(bool silent) {
+    impl_->audio_director.set_headless_silent(silent);
+}
+
+void ClassicHostSpRuntime::step_audio_director(
+    const MatchRuntimeState& prev_state,
+    const MatchRuntimeState& next_state,
+    const ClassicMatchStats& prev_stats,
+    const ClassicMatchStats& next_stats,
+    const ClassicMatchFlowState& prev_flow,
+    const ClassicMatchFlowState& next_flow,
+    std::uint32_t elapsed_ms) {
+    impl_->step_audio_from_transition(
+        prev_state, next_state, prev_stats, next_stats, prev_flow, next_flow, elapsed_ms);
+}
+
+void ClassicHostSpRuntime::render_audio_director_mix(
+    std::int16_t* interleaved_stereo_out,
+    std::size_t frame_count) noexcept {
+    if (!impl_) {
+        return;
+    }
+    impl_->audio_director.render_mix_frame(interleaved_stereo_out, frame_count);
+}
+
+bool ClassicHostSpRuntime::play_animation_clip(std::string_view clip_id) {
+    if (!impl_->anim_player.is_loaded()) {
+        (void)impl_->anim_player.load_minimal_synthetic_pack();
+    }
+    const bool ok = impl_->anim_player.play_clip(clip_id);
+    if (ok) {
+        impl_->anim_was_duel_mode = false;
+    }
+    return ok;
+}
+
+bool ClassicHostSpRuntime::play_animation_timeline(std::string_view timeline_id) {
+    if (!impl_->anim_player.is_loaded()) {
+        (void)impl_->anim_player.load_minimal_synthetic_pack();
+    }
+    const bool ok = impl_->anim_player.play_timeline(timeline_id);
+    if (ok) {
+        impl_->anim_was_duel_mode = true;
+    }
+    return ok;
+}
+
+void ClassicHostSpRuntime::reset_animation_playback() {
+    impl_->anim_player.reset_playback();
+    impl_->anim_was_duel_mode = false;
+}
+
+void ClassicHostSpRuntime::set_animation_facing(bool primary_flip_x, bool secondary_flip_x) {
+    impl_->anim_player.set_primary_facing_flip_x(primary_flip_x);
+    impl_->anim_player.set_secondary_facing_flip_x(secondary_flip_x);
+}
+
+void ClassicHostSpRuntime::set_animation_ball_spin_speed_q12(std::int32_t speed_q12) {
+    impl_->anim_player.set_ball_spin_speed_q12(speed_q12);
+}
+
+void ClassicHostSpRuntime::trigger_animation_hitstop(std::uint16_t freeze_ticks) {
+    impl_->anim_player.trigger_hitstop(freeze_ticks);
+}
+
+void ClassicHostSpRuntime::step_animation_timeline(
+    const MatchRuntimeState* state,
+    std::uint32_t delta_ticks) {
+    impl_->step_anim_from_state(state, delta_ticks);
+}
+
+ClassicSpAnimSampleHostView ClassicHostSpRuntime::sample_animation_timeline() const noexcept {
+    ClassicSpAnimSampleHostView out{};
+    if (!impl_) {
+        return out;
+    }
+    out.loaded = impl_->anim_player.is_loaded();
+    const auto s = impl_->anim_player.sample_pose();
+    out.active = s.active;
+    out.timeline_mode = s.timeline_mode;
+    out.completed = s.completed;
+    out.hitstop_active = s.hitstop_active;
+    out.lane_mode = static_cast<std::uint8_t>(s.lane_mode);
+    out.active_beat = static_cast<std::uint8_t>(s.active_beat);
+    out.last_triggered_beat = static_cast<std::uint8_t>(s.last_triggered_beat);
+    out.triggered_beat_mask = s.triggered_beat_mask;
+    out.ball_spin_phase = s.ball_spin_phase;
+    out.ball_spin_phase_count = s.ball_spin_phase_count;
+    out.hitstop_remaining_ticks = s.hitstop_remaining_ticks;
+    out.timeline_index = s.timeline_index;
+    out.timeline_tick = s.timeline_tick;
+    out.timeline_duration_ticks = s.timeline_duration_ticks;
+    out.active_beat_age_ticks = s.active_beat_age_ticks;
+    out.beat_trigger_count = s.beat_trigger_count;
+    out.ball_spin_subphase_q12 = s.ball_spin_subphase_q12;
+    out.split_divider_q12 = s.split_divider_q12;
+    out.speed_lines_intensity_q12 = s.speed_lines_intensity_q12;
+    out.shake_amplitude_q12 = s.shake_amplitude_q12;
+    out.flash_alpha_q12 = s.flash_alpha_q12;
+    out.timeline_progress_q12 = s.timeline_progress_q12;
+
+    const auto copy_pose = [](const ClassicAnimSpritePose& src) noexcept {
+        ClassicSpAnimPoseHostView dst{};
+        dst.valid = src.valid;
+        dst.flip_x = src.flip_x;
+        dst.sheet_index = src.sheet_index;
+        dst.clip_index = src.clip_index;
+        dst.frame_index = src.frame_index;
+        dst.next_frame_index = src.next_frame_index;
+        dst.x = src.x;
+        dst.y = src.y;
+        dst.w = src.w;
+        dst.h = src.h;
+        dst.anchor_x = src.anchor_x;
+        dst.anchor_y = src.anchor_y;
+        dst.offset_x_q12 = src.offset_x_q12;
+        dst.offset_y_q12 = src.offset_y_q12;
+        dst.scale_x_q12 = src.scale_x_q12;
+        dst.scale_y_q12 = src.scale_y_q12;
+        dst.opacity_q12 = src.opacity_q12;
+        dst.frame_progress_q12 = src.frame_progress_q12;
+        dst.clip_progress_q12 = src.clip_progress_q12;
+        dst.sheet_id_hash = src.sheet_id_hash;
+        dst.clip_id_hash = src.clip_id_hash;
+        return dst;
+    };
+
+    out.primary = copy_pose(s.primary);
+    out.secondary = copy_pose(s.secondary);
+    out.digest = s.digest;
+    return out;
+}
+
+ClassicSpRuntimeStatusSnapshot ClassicHostSpRuntime::status_snapshot() const noexcept {
+    ClassicSpRuntimeStatusSnapshot out{};
+    if (!impl_) {
+        return out;
+    }
+    out.language = impl_->language;
+    out.difficulty = impl_->difficulty;
+    out.initialized = impl_->initialized;
+    out.has_save_dir = impl_->save_dir.has_value();
+    out.user_config_loaded_from_disk = impl_->user_config_load.loaded_from_disk;
+    out.user_config_used_fallback = impl_->user_config_load.used_fallback_defaults;
+    out.weather_physics_enabled = impl_->weather_physics_enabled;
+    out.user_config_crc32 = impl_->user_config_load.verified_crc32;
+
+    const auto ad = impl_->audio_director.snapshot();
+    out.audio_muted = impl_->audio_director.is_muted();
+    out.audio_headless_silent = impl_->audio_director.is_headless_silent();
+    out.active_sfx_slots = ad.active_sfx_slots;
+    out.active_ambience_channels = ad.active_ambience_channels;
+    out.active_weather_cue = static_cast<std::uint8_t>(ad.active_weather_cue);
+    out.audio_master_gain_q12 = ad.master_gain_q12;
+    out.audio_bgm_duck_q12 = ad.bgm_duck_q12;
+    out.audio_triggered_count = ad.triggered_count;
+    out.audio_ticks_elapsed = ad.ticks_elapsed;
+    out.audio_events_routed = impl_->audio_events_routed;
+
+    const auto anim = impl_->anim_player.sample_pose();
+    out.anim_loaded = impl_->anim_player.is_loaded();
+    out.anim_active = anim.active;
+    out.anim_timeline_mode = anim.timeline_mode;
+    out.anim_hitstop_active = anim.hitstop_active;
+    out.anim_timeline_tick = anim.timeline_tick;
+    out.anim_ticks_advanced = impl_->anim_ticks_advanced;
+    out.anim_pose_digest = anim.digest;
+
+    out.level_panel_pinned = impl_->level_panel_pinned;
+    out.tutorial_enabled = impl_->tutorial.enabled;
+    out.achievements_gallery_open = impl_->achievements_gallery_open;
+    out.highlight_bookmark_count = impl_->highlights.bookmark_count();
+    out.unlocked_achievement_count = impl_->achievements.unlocked_count();
     return out;
 }
 

@@ -11725,6 +11725,113 @@ struct ClassicSpModPackHostBadge {
     std::wstring description{};
 };
 
+struct ClassicSpUserConfigSnapshot {
+    std::uint32_t format_version = 1u;
+    ClassicLanguage language = ClassicLanguage::english;
+    bool fullscreen = false;
+    int window_scale = 3;
+    ClassicAspectMode aspect_mode = ClassicAspectMode::aspect_4_3;
+    std::uint8_t master_volume = 80u;
+    std::uint8_t bgm_volume = 75u;
+    std::uint8_t sfx_volume = 85u;
+    bool muted = false;
+    std::string shader_preset{"crisp_pixel"};
+    bool weather_physics_opt_in = false;
+    std::string save_dir{};
+    std::string last_mod_pack{};
+    bool first_run_completed = false;
+    bool loaded_from_disk = false;
+    bool used_fallback_defaults = false;
+    std::uint32_t verified_crc32 = 0u;
+    std::filesystem::path config_path{};
+};
+
+struct ClassicSpAnimPoseHostView {
+    bool valid = false;
+    bool flip_x = false;
+    std::uint16_t sheet_index = 0u;
+    std::uint16_t clip_index = 0u;
+    std::uint16_t frame_index = 0u;
+    std::uint16_t next_frame_index = 0u;
+    std::int32_t x = 0;
+    std::int32_t y = 0;
+    std::int32_t w = 0;
+    std::int32_t h = 0;
+    std::int32_t anchor_x = 0;
+    std::int32_t anchor_y = 0;
+    std::int32_t offset_x_q12 = 0;
+    std::int32_t offset_y_q12 = 0;
+    std::int32_t scale_x_q12 = 4096;
+    std::int32_t scale_y_q12 = 4096;
+    std::int32_t opacity_q12 = 4096;
+    std::int32_t frame_progress_q12 = 0;
+    std::int32_t clip_progress_q12 = 0;
+    std::uint64_t sheet_id_hash = 0u;
+    std::uint64_t clip_id_hash = 0u;
+};
+
+struct ClassicSpAnimSampleHostView {
+    bool loaded = false;
+    bool active = false;
+    bool timeline_mode = false;
+    bool completed = false;
+    bool hitstop_active = false;
+    std::uint8_t lane_mode = 0u;
+    std::uint8_t active_beat = 0u;
+    std::uint8_t last_triggered_beat = 0u;
+    std::uint8_t triggered_beat_mask = 0u;
+    std::uint8_t ball_spin_phase = 0u;
+    std::uint8_t ball_spin_phase_count = 4u;
+    std::uint16_t hitstop_remaining_ticks = 0u;
+    std::uint16_t timeline_index = 0u;
+    std::uint32_t timeline_tick = 0u;
+    std::uint32_t timeline_duration_ticks = 0u;
+    std::uint32_t active_beat_age_ticks = 0u;
+    std::uint32_t beat_trigger_count = 0u;
+    std::int32_t ball_spin_subphase_q12 = 0;
+    std::int32_t split_divider_q12 = 2048;
+    std::int32_t speed_lines_intensity_q12 = 0;
+    std::int32_t shake_amplitude_q12 = 0;
+    std::int32_t flash_alpha_q12 = 0;
+    std::int32_t timeline_progress_q12 = 0;
+    ClassicSpAnimPoseHostView primary{};
+    ClassicSpAnimPoseHostView secondary{};
+    std::uint64_t digest = 0u;
+};
+
+struct ClassicSpRuntimeStatusSnapshot {
+    ClassicLanguage language = ClassicLanguage::english;
+    agy::DifficultyProfileId difficulty = agy::DifficultyProfileId::original;
+    bool initialized = false;
+    bool has_save_dir = false;
+    bool user_config_loaded_from_disk = false;
+    bool user_config_used_fallback = false;
+    bool weather_physics_enabled = false;
+    std::uint32_t user_config_crc32 = 0u;
+    bool audio_muted = false;
+    bool audio_headless_silent = false;
+    std::uint8_t active_sfx_slots = 0u;
+    std::uint8_t active_ambience_channels = 0u;
+    std::uint8_t active_weather_cue = 0u;
+    std::uint16_t audio_master_gain_q12 = 4096u;
+    std::uint16_t audio_bgm_duck_q12 = 4096u;
+    std::uint64_t audio_triggered_count = 0u;
+    std::uint64_t audio_ticks_elapsed = 0u;
+    std::uint64_t audio_events_routed = 0u;
+    bool anim_loaded = false;
+    bool anim_active = false;
+    bool anim_timeline_mode = false;
+    bool anim_hitstop_active = false;
+    std::uint32_t anim_timeline_tick = 0u;
+    std::uint64_t anim_ticks_advanced = 0u;
+    std::uint64_t anim_pose_digest = 0u;
+    bool level_panel_pinned = false;
+    bool tutorial_enabled = false;
+    bool achievements_gallery_open = false;
+    std::size_t highlight_bookmark_count = 0u;
+    std::size_t unlocked_achievement_count = 0u;
+};
+
 class ClassicHostSpRuntime {
 public:
     ClassicHostSpRuntime();
@@ -11820,6 +11927,45 @@ public:
         bool allow_rebirth_fx,
         bool suppress_ecs_mutation);
     ClassicSpWeatherReportHostView build_weather_report_view(ClassicLanguage lang) const;
+
+    bool load_or_fallback_user_config(
+        const std::optional<std::filesystem::path>& config_path_override = std::nullopt);
+    bool update_and_save_user_config(
+        const ClassicSpUserConfigSnapshot& next_config,
+        const std::optional<std::filesystem::path>& config_path_override = std::nullopt);
+    bool sync_runtime_to_user_config(bool persist_atomic = true);
+    ClassicSpUserConfigSnapshot user_config_snapshot() const;
+
+    void set_audio_director_volumes(
+        std::uint8_t master_percent,
+        std::uint8_t sfx_percent,
+        std::uint8_t ambience_percent,
+        bool muted);
+    void set_audio_director_headless_silent(bool silent);
+    void step_audio_director(
+        const MatchRuntimeState& prev_state,
+        const MatchRuntimeState& next_state,
+        const ClassicMatchStats& prev_stats,
+        const ClassicMatchStats& next_stats,
+        const ClassicMatchFlowState& prev_flow,
+        const ClassicMatchFlowState& next_flow,
+        std::uint32_t elapsed_ms = 16u);
+    void render_audio_director_mix(
+        std::int16_t* interleaved_stereo_out,
+        std::size_t frame_count) noexcept;
+
+    bool play_animation_clip(std::string_view clip_id);
+    bool play_animation_timeline(std::string_view timeline_id);
+    void reset_animation_playback();
+    void set_animation_facing(bool primary_flip_x, bool secondary_flip_x);
+    void set_animation_ball_spin_speed_q12(std::int32_t speed_q12);
+    void trigger_animation_hitstop(std::uint16_t freeze_ticks);
+    void step_animation_timeline(
+        const MatchRuntimeState* state = nullptr,
+        std::uint32_t delta_ticks = 1u);
+    ClassicSpAnimSampleHostView sample_animation_timeline() const noexcept;
+
+    ClassicSpRuntimeStatusSnapshot status_snapshot() const noexcept;
 
 private:
     struct Impl;
