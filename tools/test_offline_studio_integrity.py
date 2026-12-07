@@ -3612,6 +3612,61 @@ with tempfile.TemporaryDirectory(prefix="captain_cleanup_sub_") as tmp:
         with self.assertRaises(AssertionError):
             e2e_mod._validate_campaign_self_check_doc({**sample_camp, "localized_ar_count": 33}, "bad_camp")
 
+    def test_sprint12_wave_a_gate53_and_look_bundle_presets_contract(self):
+        import importlib.util
+        repo_root = Path(__file__).resolve().parent.parent
+        vao_path = repo_root / "tools" / "verify_all_offline.py"
+        spec_vao = importlib.util.spec_from_file_location("verify_all_offline", vao_path)
+        vao = importlib.util.module_from_spec(spec_vao)
+        assert spec_vao.loader is not None
+        spec_vao.loader.exec_module(vao)
+
+        vao_src = vao_path.read_text(encoding="utf-8")
+        self.assertIn("53. ET Recovery, 34-Stage Subs & Restart 6502", vao_src)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_repo = Path(tmp) / "repo"
+            fake_repo.mkdir()
+            fake_build = Path(tmp) / "build"
+            fake_build.mkdir()
+            missing_rom = Path(tmp) / "missing_rom.nes"
+            runner_name = "run_extra_time_subs_fatigue_restart_clock_differential_if_available"
+            script_name = "check_extra_time_substitution_fatigue_and_restart_clock_original.py"
+            status, detail = getattr(vao, runner_name)(fake_repo, fake_build)
+            self.assertEqual(status, "SKIPPED")
+            self.assertTrue("SKIPPED" in detail or "Captain-Majid-analysis" in detail)
+
+            proc = subprocess.run(
+                [sys.executable, str(repo_root / "tools" / script_name), "--rom", str(missing_rom)],
+                cwd=repo_root,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f"{script_name}: {proc.stdout}\n{proc.stderr}")
+            self.assertIn("SKIPPED:", proc.stdout)
+
+        e2e_src = (repo_root / "tools" / "test_supervisory_e2e_live.py").read_text(encoding="utf-8")
+        for needle in (
+            "sprint12_wave_a_verified",
+            "look_bundle_preset_original_lockout",
+            "tsubasa_hd2d_noon",
+            "tsubasa_hd2d_night_floodlight",
+            "tsubasa_hd2d_rain_derby",
+        ):
+            self.assertIn(needle, e2e_src)
+
+        studio_src = (repo_root / "tools" / "classic_creator_studio.py").read_text(encoding="utf-8")
+        for needle in (
+            "SUPERVISORY_HD2D_LOOK_BUNDLE_PRESETS",
+            "SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS",
+            "tsubasa_hd2d_noon",
+            "tsubasa_hd2d_night_floodlight",
+            "tsubasa_hd2d_rain_derby",
+            "apply_hd2d_look_bundle",
+        ):
+            self.assertIn(needle, studio_src)
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT

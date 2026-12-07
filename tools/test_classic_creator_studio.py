@@ -5272,6 +5272,8 @@ class _MockSupervisoryRpcServer:
                                             invalid_reason = f"'{list_key}' must be an array"
                                             break
                                 imp_preset_hd = None
+                                imp_bundle_spec = None
+                                imp_bundle_name_override = None
                                 if not invalid_reason and "hd2d_camera_preset" in doc and doc.get("hd2d_camera_preset") is not None:
                                     hp_imp = doc.get("hd2d_camera_preset")
                                     if not isinstance(hp_imp, str):
@@ -5280,6 +5282,35 @@ class _MockSupervisoryRpcServer:
                                         invalid_reason = f"boss_events.json unknown hd2d_camera_preset: {hp_imp}"
                                     elif hp_imp in studio.SUPERVISORY_HD2D_CAMERA_PRESET_SPECS:
                                         imp_preset_hd = dict(studio.SUPERVISORY_HD2D_CAMERA_PRESET_SPECS[hp_imp])
+                                lb_doc = (
+                                    doc.get("hd2d_look_bundle")
+                                    if (not invalid_reason and isinstance(doc, dict) and isinstance(doc.get("hd2d_look_bundle"), dict))
+                                    else None
+                                )
+                                if not invalid_reason and lb_doc is not None:
+                                    lb_p = lb_doc.get("preset")
+                                    lb_n = lb_doc.get("name")
+                                    if lb_n is not None:
+                                        if not isinstance(lb_n, str) or not lb_n or len(lb_n) >= 48:
+                                            invalid_reason = "boss_events.json invalid hd2d_look_bundle.name"
+                                        else:
+                                            imp_bundle_name_override = lb_n
+                                    if not invalid_reason and lb_p is not None:
+                                        if not isinstance(lb_p, str):
+                                            invalid_reason = "boss_events.json hd2d_look_bundle.preset must be a string"
+                                        elif lb_p in studio.SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS:
+                                            if isinstance(lb_n, str) and lb_n in studio.SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS and lb_n != lb_p:
+                                                invalid_reason = "boss_events.json conflicting hd2d_look_bundle.name and hd2d_look_bundle.preset"
+                                            else:
+                                                imp_bundle_spec = studio.SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS[lb_p]
+                                                imp_bundle_name_override = "" if lb_p == "classic_flat" else lb_p
+                                        elif lb_p not in studio.SUPERVISORY_HD2D_CAMERA_PRESETS:
+                                            invalid_reason = f"boss_events.json hd2d_look_bundle unknown preset: {lb_p}"
+                                        else:
+                                            imp_preset_hd = dict(studio.SUPERVISORY_HD2D_CAMERA_PRESET_SPECS[lb_p])
+                                    if not invalid_reason and imp_bundle_spec is None and isinstance(lb_n, str) and lb_n in studio.SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS:
+                                        imp_bundle_spec = studio.SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS[lb_n]
+                                        imp_bundle_name_override = "" if lb_n == "classic_flat" else lb_n
                                 if invalid_reason:
                                     if is_dry_run:
                                         self.dry_run_rejected_count += 1
@@ -5315,6 +5346,8 @@ class _MockSupervisoryRpcServer:
                                             next_imp_hd[k] > 0.0 for k in ("pitch_tilt_deg", "dof_strength", "horizon_fog_density", "ground_shadow_strength")
                                         )
                                         self.hd2d_camera = next_imp_hd
+                                    elif imp_bundle_spec is not None:
+                                        self.hd2d_camera = dict(imp_bundle_spec["hd2d_camera"])
                                     elif imp_preset_hd is not None:
                                         self.hd2d_camera = imp_preset_hd
                                     if isinstance(doc.get("sprite_rim"), dict):
@@ -5326,6 +5359,8 @@ class _MockSupervisoryRpcServer:
                                             "b": float(doc["sprite_rim"].get("b", 0.72)),
                                             "angle_deg": float(doc["sprite_rim"].get("angle_deg", 45.0)),
                                         }
+                                    elif imp_bundle_spec is not None:
+                                        self.sprite_rim = dict(imp_bundle_spec["sprite_rim"])
                                     else:
                                         self.sprite_rim = {"intensity": 0.0, "thickness_px": 1.5, "r": 1.0, "g": 0.92, "b": 0.72, "angle_deg": 45.0}
                                     imp_db = doc.get("dof_bloom") if isinstance(doc.get("dof_bloom"), dict) else (
@@ -5341,6 +5376,8 @@ class _MockSupervisoryRpcServer:
                                             "bloom_threshold": float(imp_db.get("bloom_threshold", 0.78)),
                                             "bloom_knee": float(imp_db.get("bloom_knee", 0.15)),
                                         }
+                                    elif imp_bundle_spec is not None:
+                                        self.dof_bloom = dict(imp_bundle_spec["dof_bloom"])
                                     else:
                                         self.dof_bloom = {"focal_y": 0.50, "focal_band": 1.00, "bloom_threshold": 0.78, "bloom_knee": 0.15}
                                     imp_cg = doc.get("color_grade") if isinstance(doc.get("color_grade"), dict) else (
@@ -5358,6 +5395,8 @@ class _MockSupervisoryRpcServer:
                                             "saturation": float(imp_cg.get("saturation", 1.00)),
                                             "contrast": float(imp_cg.get("contrast", 1.00)),
                                         }
+                                    elif imp_bundle_spec is not None:
+                                        self.color_grade = dict(imp_bundle_spec["color_grade"])
                                     else:
                                         self.color_grade = {"vignette_strength": 0.00, "shadow_tint_r": 1.00, "shadow_tint_g": 1.00, "shadow_tint_b": 1.00, "saturation": 1.00, "contrast": 1.00}
                                     imp_at = doc.get("atmosphere") if isinstance(doc.get("atmosphere"), dict) else (
@@ -5373,8 +5412,14 @@ class _MockSupervisoryRpcServer:
                                             "sun_azimuth_deg": float(imp_at.get("sun_azimuth_deg", 45.0)),
                                             "weather_sheen": float(imp_at.get("weather_sheen", 0.00)),
                                         }
+                                    elif imp_bundle_spec is not None:
+                                        self.atmosphere = dict(imp_bundle_spec["atmosphere"])
                                     else:
                                         self.atmosphere = {"sky_horizon_mix": 0.00, "sun_shaft_intensity": 0.00, "sun_azimuth_deg": 45.0, "weather_sheen": 0.00}
+                                    if imp_bundle_name_override is not None:
+                                        self.look_bundle_name = imp_bundle_name_override
+                                    elif imp_preset_hd is not None:
+                                        self.look_bundle_name = ""
                                     resp = {"jsonrpc": "2.0", "id": rid, "result": {
                                         "accepted": True,
                                         "rules_count": len(doc.get("rules") or []),
@@ -5496,6 +5541,29 @@ class _MockSupervisoryRpcServer:
                                         live_hd2d_preset = self._current_hd2d_preset_label()
                                         cand_hd2d_preset = live_hd2d_preset
                                         cand_hd2d_morph = {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
+                                        diff_bundle_spec = None
+                                        diff_bundle_name_cand = None
+                                        lb_sc = doc_sc.get("hd2d_look_bundle") if isinstance(doc_sc.get("hd2d_look_bundle"), dict) else None
+                                        if not rig_err and lb_sc is not None:
+                                            lb_sp = lb_sc.get("preset")
+                                            lb_sn = lb_sc.get("name")
+                                            if isinstance(lb_sn, str) and lb_sn:
+                                                diff_bundle_name_cand = lb_sn
+                                            if lb_sp is not None:
+                                                if not isinstance(lb_sp, str) or lb_sp not in studio.SUPERVISORY_HD2D_ALL_PRESETS:
+                                                    rig_err = f"boss_events.json hd2d_look_bundle unknown preset: {lb_sp}"
+                                                elif lb_sp in studio.SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS:
+                                                    diff_bundle_spec = studio.SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS[lb_sp]
+                                                    cand_hd2d = dict(diff_bundle_spec["hd2d_camera"])
+                                                    cand_hd2d_preset = str(diff_bundle_spec["camera_preset"])
+                                                    diff_bundle_name_cand = diff_bundle_name_cand or lb_sp
+                                                else:
+                                                    cand_hd2d_preset = lb_sp
+                                                    cand_hd2d = dict(studio.SUPERVISORY_HD2D_CAMERA_PRESET_SPECS[lb_sp])
+                                            elif isinstance(lb_sn, str) and lb_sn in studio.SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS:
+                                                diff_bundle_spec = studio.SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS[lb_sn]
+                                                cand_hd2d = dict(diff_bundle_spec["hd2d_camera"])
+                                                cand_hd2d_preset = str(diff_bundle_spec["camera_preset"])
                                         if not rig_err and "hd2d_camera_preset" in doc_sc and doc_sc["hd2d_camera_preset"] is not None:
                                             hp_sc = doc_sc["hd2d_camera_preset"]
                                             if not isinstance(hp_sc, str):
@@ -5586,7 +5654,7 @@ class _MockSupervisoryRpcServer:
                                             continue
                                         live_d = self._fx_scene_digest()
                                         live_rim = {"intensity": 0.0, "thickness_px": 1.5, "r": 1.0, "g": 0.92, "b": 0.72, "angle_deg": 45.0} if self.original_rules_locked else dict(self.sprite_rim)
-                                        cand_rim = dict(live_rim)
+                                        cand_rim = dict(diff_bundle_spec["sprite_rim"]) if diff_bundle_spec is not None else dict(live_rim)
                                         if "sprite_rim" in doc_sc and isinstance(doc_sc["sprite_rim"], dict):
                                             sr_sc = doc_sc["sprite_rim"]
                                             cand_rim = {
@@ -5598,7 +5666,7 @@ class _MockSupervisoryRpcServer:
                                                 "angle_deg": float(sr_sc.get("angle_deg", 45.0)),
                                             }
                                         live_db = self._serialize_dof_bloom(None if self.original_rules_locked else self.dof_bloom)
-                                        cand_db = dict(live_db)
+                                        cand_db = self._serialize_dof_bloom(diff_bundle_spec["dof_bloom"]) if diff_bundle_spec is not None else dict(live_db)
                                         db_src = doc_sc.get("dof_bloom") if isinstance(doc_sc.get("dof_bloom"), dict) else (
                                             (doc_sc.get("hd2d_look_bundle") or {}).get("dof_bloom")
                                             if isinstance(doc_sc.get("hd2d_look_bundle"), dict)
@@ -5613,7 +5681,7 @@ class _MockSupervisoryRpcServer:
                                                 "bloom_knee": float(db_src.get("bloom_knee", 0.15)),
                                             })
                                         live_cg = self._serialize_color_grade(None if self.original_rules_locked else self.color_grade)
-                                        cand_cg = dict(live_cg)
+                                        cand_cg = self._serialize_color_grade(diff_bundle_spec["color_grade"]) if diff_bundle_spec is not None else dict(live_cg)
                                         cg_src = doc_sc.get("color_grade") if isinstance(doc_sc.get("color_grade"), dict) else (
                                             (doc_sc.get("hd2d_look_bundle") or {}).get("color_grade")
                                             if isinstance(doc_sc.get("hd2d_look_bundle"), dict)
@@ -5623,7 +5691,7 @@ class _MockSupervisoryRpcServer:
                                         if isinstance(cg_src, dict):
                                             cand_cg = self._serialize_color_grade(cg_src)
                                         live_at = self._serialize_atmosphere(None if self.original_rules_locked else self.atmosphere)
-                                        cand_at = dict(live_at)
+                                        cand_at = self._serialize_atmosphere(diff_bundle_spec["atmosphere"]) if diff_bundle_spec is not None else dict(live_at)
                                         at_src = doc_sc.get("atmosphere") if isinstance(doc_sc.get("atmosphere"), dict) else (
                                             (doc_sc.get("hd2d_look_bundle") or {}).get("atmosphere")
                                             if isinstance(doc_sc.get("hd2d_look_bundle"), dict)
@@ -5691,9 +5759,7 @@ class _MockSupervisoryRpcServer:
                                             for k in ("sky_horizon_mix", "sun_shaft_intensity", "sun_azimuth_deg", "weather_sheen")
                                         )
                                         live_bundle_name = "classic_flat" if self.original_rules_locked else (self.look_bundle_name or live_hd2d_preset)
-                                        cand_bundle_name = live_bundle_name
-                                        if isinstance(doc_sc.get("hd2d_look_bundle"), dict) and isinstance(doc_sc["hd2d_look_bundle"].get("name"), str):
-                                            cand_bundle_name = str(doc_sc["hd2d_look_bundle"]["name"])
+                                        cand_bundle_name = diff_bundle_name_cand if diff_bundle_name_cand is not None else live_bundle_name
                                         look_bundle_name_ch = (cand_bundle_name != live_bundle_name)
                                         look_bundle_ch = look_bundle_name_ch or hd2d_ch or hd2d_preset_ch or sprite_rim_ch or dof_bloom_ch or color_grade_ch or atmosphere_ch or rig_ch
                                         any_ch = w_ch or z_ch or e_ch or r_ch or rl_ch or su_ch or rig_ch or morph_ch or hd2d_ch or hd2d_preset_ch or hd2d_morph_ch or sprite_rim_ch or dof_bloom_ch or color_grade_ch or atmosphere_ch or look_bundle_ch
@@ -6164,14 +6230,46 @@ class _MockSupervisoryRpcServer:
                                     next_db = dict(self.dof_bloom)
                                     next_cg = dict(self.color_grade)
                                     next_at = dict(self.atmosphere)
+                                    bn_is_builtin = has_bundle_name and next_bundle_name in studio.SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS
+                                    preset_is_bundle = False
+                                    preset_is_cam = False
+                                    req_preset_val = params.get("preset") if "preset" in params else None
                                     if not hd_err and "preset" in params:
                                         pv = params["preset"]
-                                        if not isinstance(pv, str) or pv not in studio.SUPERVISORY_HD2D_CAMERA_PRESETS:
-                                            hd_err = "Unsupported set_hd2d_camera preset (expected classic_flat|hd2d_diorama|hd2d_broadcast|hd2d_duel_closeup|hd2d_night_rain)"
+                                        if not isinstance(pv, str) or pv not in studio.SUPERVISORY_HD2D_ALL_PRESETS:
+                                            hd_err = (
+                                                "Unsupported set_hd2d_camera preset (expected classic_flat|hd2d_diorama|hd2d_broadcast|"
+                                                "hd2d_duel_closeup|hd2d_night_rain|tsubasa_hd2d_noon|tsubasa_hd2d_night_floodlight|tsubasa_hd2d_rain_derby)"
+                                            )
                                         else:
-                                            has_hd_preset = True
-                                            preset_str = pv
-                                            next_hd = dict(studio.SUPERVISORY_HD2D_CAMERA_PRESET_SPECS[pv])
+                                            preset_is_bundle = pv in studio.SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS
+                                            preset_is_cam = pv in studio.SUPERVISORY_HD2D_CAMERA_PRESETS
+                                            if preset_is_bundle and not preset_is_cam:
+                                                if has_bundle_name and next_bundle_name != pv:
+                                                    hd_err = "Conflicting preset and look_bundle_name in set_hd2d_camera"
+                                            elif preset_is_cam and not preset_is_bundle and bn_is_builtin:
+                                                hd_err = "Conflicting camera preset and built-in look_bundle_name in set_hd2d_camera"
+                                            elif preset_is_cam and preset_is_bundle and bn_is_builtin and next_bundle_name != pv:
+                                                hd_err = "Conflicting preset and look_bundle_name in set_hd2d_camera"
+                                            if not hd_err:
+                                                has_hd_preset = True
+                                                preset_str = pv
+                                    activate_builtin = not hd_err and ((preset_is_bundle and not preset_is_cam) or bn_is_builtin)
+                                    if activate_builtin:
+                                        active_bname = preset_str if (preset_is_bundle and not preset_is_cam) else next_bundle_name
+                                        bspec = studio.SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS[active_bname]
+                                        next_hd = dict(bspec["hd2d_camera"])
+                                        next_rim = dict(bspec["sprite_rim"])
+                                        next_db = dict(bspec["dof_bloom"])
+                                        next_cg = dict(bspec["color_grade"])
+                                        next_at = dict(bspec["atmosphere"])
+                                        has_hd_preset = True
+                                        if not preset_str or preset_str == "classic_flat":
+                                            preset_str = active_bname
+                                        has_bundle_name = True
+                                        next_bundle_name = "" if active_bname == "classic_flat" else active_bname
+                                    elif has_hd_preset and preset_is_cam:
+                                        next_hd = dict(studio.SUPERVISORY_HD2D_CAMERA_PRESET_SPECS[preset_str])
                                     if not hd_err:
                                         for k in hd_bounds:
                                             if k in params:
@@ -6331,7 +6429,7 @@ class _MockSupervisoryRpcServer:
                                             if has_hd_preset:
                                                 dr_res["preset"] = preset_str
                                             if has_bundle_name:
-                                                dr_res["look_bundle_name"] = next_bundle_name
+                                                dr_res["look_bundle_name"] = next_bundle_name or "classic_flat"
                                             resp = {"jsonrpc": "2.0", "id": rid, "result": dr_res}
                                         else:
                                             self.sprite_rim = next_rim
@@ -6363,6 +6461,8 @@ class _MockSupervisoryRpcServer:
                                             }
                                             if has_hd_preset:
                                                 ok_res["preset"] = preset_str
+                                            if has_bundle_name:
+                                                ok_res["look_bundle_name"] = next_bundle_name or "classic_flat"
                                             self.replay_fx_hd2d_kfs.append({
                                                 "sequence": 50 + len(self.replay_fx_hd2d_kfs) * 10,
                                                 "period_progress_pct": 62.5,
@@ -13278,6 +13378,129 @@ class QtSmokeTests(unittest.TestCase):
             sw.disconnect_client()
             self.assertAlmostEqual(sw.hd2d_cg_vignette_spin.value(), 0.00, places=2)
             self.assertAlmostEqual(sw.hd2d_atmos_sky_mix_spin.value(), 0.00, places=2)
+            srv_orig.close()
+            srv.close()
+
+    def test_qt_sprint12_wave_a_look_bundle_presets_ui_and_roundtrip(self):
+        srv_orig = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+        try:
+            self.assertEqual(
+                [sw.hd2d_look_bundle_preset_combo.itemData(i) for i in range(sw.hd2d_look_bundle_preset_combo.count())],
+                list(studio.SUPERVISORY_HD2D_LOOK_BUNDLE_PRESETS),
+            )
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv_orig.port)
+            sw.connect_client()
+            for lock_kwargs in (
+                {"preset": "tsubasa_hd2d_noon"},
+                {"look_bundle_name": "tsubasa_hd2d_night_floodlight"},
+            ):
+                with self.assertRaises(studio.SupervisoryRpcError) as lock_ctx:
+                    sw.client.set_hd2d_camera(**lock_kwargs, dry_run=True)
+                self.assertEqual(lock_ctx.exception.code, -32001)
+            sw.disconnect_client()
+
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            self.app.processEvents()
+
+            for bad_json in (
+                '{"schema_version": 1, "preset": "tsubasa_hd2d_unknown"}',
+                '{"schema_version": 1, "preset": "tsubasa_hd2d_noon", "look_bundle_name": "tsubasa_hd2d_rain_derby"}',
+                '{"schema_version": 1, "preset": "hd2d_broadcast", "look_bundle_name": "tsubasa_hd2d_noon"}',
+                '{"schema_version": 1, "hd2d_look_bundle": {"preset": "bad_bundle"}}',
+            ):
+                bad_res = sw.import_hd2d_look_json(bad_json)
+                self.assertFalse(bad_res["ok"])
+                self.assertEqual(bad_res.get("code"), -32602)
+
+            idx_noon = sw.hd2d_look_bundle_preset_combo.findData("tsubasa_hd2d_noon")
+            self.assertGreaterEqual(idx_noon, 0)
+            sw.hd2d_look_bundle_preset_combo.setCurrentIndex(idx_noon)
+            self.app.processEvents()
+            dr = sw.apply_hd2d_look_bundle(dry_run=True)
+            self.assertIsNotNone(dr)
+            self.assertTrue(dr.get("dry_run"))
+            self.assertEqual(dr.get("look_bundle_name"), "tsubasa_hd2d_noon")
+            self.assertFalse(srv.hd2d_camera["active"])
+
+            res_noon = sw.apply_hd2d_look_bundle()
+            self.assertIsNotNone(res_noon)
+            self.assertTrue(res_noon.get("accepted"))
+            self.assertEqual(srv.look_bundle_name, "tsubasa_hd2d_noon")
+            self.assertAlmostEqual(sw.hd2d_pitch_tilt_spin.value(), 28.0, places=1)
+            self.assertAlmostEqual(sw.hd2d_cg_vignette_spin.value(), 0.14, places=2)
+            self.assertAlmostEqual(sw.hd2d_atmos_sun_shaft_spin.value(), 0.58, places=2)
+
+            res_night = sw.apply_hd2d_look_bundle("tsubasa_hd2d_night_floodlight")
+            self.assertIsNotNone(res_night)
+            self.assertEqual(srv.look_bundle_name, "tsubasa_hd2d_night_floodlight")
+            self.assertEqual(sw.hd2d_look_bundle_name_edit.text(), "tsubasa_hd2d_night_floodlight")
+            self.assertAlmostEqual(sw.rim_intensity_spin.value(), 0.82, places=2)
+            self.assertAlmostEqual(sw.hd2d_atmos_sun_azimuth_spin.value(), 132.0, places=1)
+
+            with tempfile.TemporaryDirectory() as tmp:
+                tp = Path(tmp)
+                fx_night = sw.export_fx_scene_to_path(tp / "fx_night.json")
+                self.assertTrue(fx_night["ok"])
+                diff_rain = sw.diff_fx_scene(
+                    json_text=json.dumps({
+                        "schema_version": 1,
+                        "rules": [],
+                        "hd2d_look_bundle": {"preset": "tsubasa_hd2d_rain_derby"},
+                    })
+                )
+                self.assertTrue(diff_rain["ok"])
+                self.assertTrue(diff_rain["look_bundle_changed"])
+                self.assertTrue(diff_rain["color_grade_changed"])
+                self.assertTrue(diff_rain["atmosphere_changed"])
+
+                look_p = tp / "look_night.json"
+                saved = sw.save_hd2d_look_json_to_path(look_p)
+                self.assertEqual(saved["look"]["preset"], "tsubasa_hd2d_night_floodlight")
+                self.assertEqual(saved["look"].get("look_bundle_name"), "tsubasa_hd2d_night_floodlight")
+
+                imp_rain = sw.import_hd2d_look_json({"schema_version": 1, "preset": "tsubasa_hd2d_rain_derby"})
+                self.assertTrue(imp_rain["ok"])
+                self.assertEqual(srv.look_bundle_name, "tsubasa_hd2d_rain_derby")
+                self.assertAlmostEqual(sw.hd2d_atmos_weather_sheen_spin.value(), 0.82, places=2)
+                self.assertAlmostEqual(sw.hd2d_cg_saturation_spin.value(), 0.88, places=2)
+
+                res_flat = sw.apply_hd2d_look_bundle("classic_flat")
+                self.assertIsNotNone(res_flat)
+                self.assertFalse(srv.hd2d_camera["active"])
+                self.assertEqual(srv.look_bundle_name, "")
+                self.assertAlmostEqual(sw.hd2d_cg_vignette_spin.value(), 0.00, places=2)
+                self.assertAlmostEqual(sw.hd2d_atmos_weather_sheen_spin.value(), 0.00, places=2)
+
+                imp_night = sw.import_hd2d_look_json(look_p)
+                self.assertTrue(imp_night["ok"])
+                self.assertEqual(srv.look_bundle_name, "tsubasa_hd2d_night_floodlight")
+
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            self.assertEqual(sw.hd2d_look_bundle_preset_combo.currentData(), "classic_flat")
             srv_orig.close()
             srv.close()
 

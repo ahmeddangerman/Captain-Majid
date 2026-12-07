@@ -490,6 +490,7 @@ def verify_live_host(
             ("pitch_zone_hd2d_morph_original_lockout", lambda: client.set_pitch_zone("orig_hd2d_morph_zone", 60, 120, 60, 140, hd2d_camera={"pitch_tilt_deg": 18.0, "horizon_fog_density": 0.3}, hd2d_morph_frames=30, dry_run=True)),
             ("pitch_zone_rim_morph_original_lockout", lambda: client.set_pitch_zone("orig_rim_morph_zone", 60, 120, 60, 140, sprite_rim={"intensity": 0.65, "thickness_px": 2.5, "angle_deg": 120.0}, hd2d_morph_frames=24, dry_run=True)),
             ("look_bundle_name_original_lockout", lambda: client.set_hd2d_camera(look_bundle_name="orig_bundle", dry_run=True)),
+            ("look_bundle_preset_original_lockout", lambda: client.set_hd2d_camera(preset="tsubasa_hd2d_noon", dry_run=True)),
             ("dof_bloom_original_lockout", lambda: client.set_hd2d_camera(dof_bloom={"focal_y": 0.24, "focal_band": 0.18, "bloom_threshold": 0.42, "bloom_knee": 0.36}, dry_run=True)),
             ("color_grade_original_lockout", lambda: client.set_hd2d_camera(color_grade={"vignette_strength": 0.42, "shadow_tint_rgb": [0.75, 0.85, 1.0], "saturation": 1.35, "contrast": 1.18}, dry_run=True)),
             ("atmosphere_original_lockout", lambda: client.set_hd2d_camera(atmosphere={"sky_horizon_mix": 0.62, "sun_shaft_intensity": 0.55, "sun_azimuth_deg": 135.0, "weather_sheen": 0.48}, dry_run=True)),
@@ -2539,6 +2540,92 @@ def verify_live_host(
             if (tel_18bc_rst.get("color_grade") or {}).get("active") or (tel_18bc_rst.get("atmosphere") or {}).get("active"):
                 raise AssertionError(f"{exe_path.name} reset_fx_scene did not restore neutral color_grade/atmosphere: {tel_18bc_rst}")
 
+            for bad_b_kwargs in (
+                {"preset": "tsubasa_hd2d_unknown"},
+                {"preset": "tsubasa_hd2d_noon", "look_bundle_name": "tsubasa_hd2d_rain_derby"},
+                {"preset": "hd2d_broadcast", "look_bundle_name": "tsubasa_hd2d_noon"},
+                {"look_bundle_name": "tsubasa_hd2d_noon", "weather_sheen": 1.8},
+            ):
+                try:
+                    client_sc.set_hd2d_camera(**bad_b_kwargs, dry_run=True)
+                except studio.SupervisoryRpcError as exc:
+                    if exc.code != -32602:
+                        raise AssertionError(f"{exe_path.name} expected -32602 for {bad_b_kwargs}, got {exc}") from exc
+                else:
+                    raise AssertionError(f"{exe_path.name} failed to reject {bad_b_kwargs}")
+
+            dr_noon = client_sc.set_hd2d_camera(preset="tsubasa_hd2d_noon", dry_run=True)
+            if (
+                not dr_noon.get("dry_run")
+                or dr_noon.get("look_bundle_name") != "tsubasa_hd2d_noon"
+                or (client_sc.get_telemetry().get("hd2d_camera") or {}).get("active")
+            ):
+                raise AssertionError(f"{exe_path.name} Sprint 18D dry_run bundle check failed: {dr_noon}")
+
+            res_noon = client_sc.set_hd2d_camera(preset="tsubasa_hd2d_noon")
+            time.sleep(0.05)
+            tel_noon = client_sc.get_telemetry()
+            exp_noon = client_sc.export_fx_scene_json()
+            if (
+                not res_noon.get("accepted")
+                or res_noon.get("look_bundle_name") != "tsubasa_hd2d_noon"
+                or ((exp_noon.get("hd2d_look_bundle") or {}).get("name")) != "tsubasa_hd2d_noon"
+                or abs(float((tel_noon.get("atmosphere") or {}).get("sun_shaft_intensity", -1.0)) - 0.58) > 0.01
+            ):
+                raise AssertionError(f"{exe_path.name} tsubasa_hd2d_noon preset failed: res={res_noon} exp={exp_noon} tel={tel_noon}")
+
+            res_night = client_sc.set_hd2d_camera(look_bundle_name="tsubasa_hd2d_night_floodlight")
+            time.sleep(0.05)
+            tel_night = client_sc.get_telemetry()
+            exp_night = client_sc.export_fx_scene_json()
+            if (
+                not res_night.get("accepted")
+                or res_night.get("look_bundle_name") != "tsubasa_hd2d_night_floodlight"
+                or ((exp_night.get("hd2d_look_bundle") or {}).get("name")) != "tsubasa_hd2d_night_floodlight"
+                or abs(float((tel_night.get("sprite_rim") or {}).get("intensity", -1.0)) - 0.82) > 0.01
+            ):
+                raise AssertionError(f"{exe_path.name} tsubasa_hd2d_night_floodlight failed: res={res_night} exp={exp_night} tel={tel_night}")
+
+            imp_rain = client_sc.import_fx_scene_json(
+                json.dumps({
+                    "schema_version": 1,
+                    "rules": [],
+                    "hd2d_look_bundle": {"preset": "tsubasa_hd2d_rain_derby"},
+                })
+            )
+            time.sleep(0.05)
+            tel_rain = client_sc.get_telemetry()
+            exp_rain = client_sc.export_fx_scene_json()
+            if (
+                not imp_rain.get("accepted")
+                or ((exp_rain.get("hd2d_look_bundle") or {}).get("name")) != "tsubasa_hd2d_rain_derby"
+                or abs(float((tel_rain.get("atmosphere") or {}).get("weather_sheen", -1.0)) - 0.82) > 0.01
+                or not client_sc.diff_fx_scene(exp_rain["json"]).get("digest_match")
+            ):
+                raise AssertionError(f"{exe_path.name} tsubasa_hd2d_rain_derby import/telemetry mismatch: exp={exp_rain} tel={tel_rain}")
+
+            diff_noon = client_sc.diff_fx_scene(
+                json.dumps({
+                    "schema_version": 1,
+                    "rules": [],
+                    "hd2d_look_bundle": {"name": "tsubasa_hd2d_noon"},
+                })
+            )
+            if not diff_noon.get("look_bundle_changed") or not diff_noon.get("atmosphere_changed") or not diff_noon.get("color_grade_changed"):
+                raise AssertionError(f"{exe_path.name} Sprint 18D diff_fx_scene mismatch: {diff_noon}")
+
+            res_flat = client_sc.set_hd2d_camera(look_bundle_name="classic_flat")
+            time.sleep(0.05)
+            tel_flat = client_sc.get_telemetry()
+            if (
+                not res_flat.get("accepted")
+                or (tel_flat.get("hd2d_camera") or {}).get("active")
+                or (tel_flat.get("color_grade") or {}).get("active")
+                or (tel_flat.get("atmosphere") or {}).get("active")
+            ):
+                raise AssertionError(f"{exe_path.name} classic_flat bundle restore failed: {tel_flat}")
+            results["sprint12_wave_a_verified"] = True
+
             camp_sc_proc = subprocess.run(
                 [
                     str(exe_path),
@@ -3215,6 +3302,7 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             "check_cpu_ai_movement_and_match_stats_original.py",
             "check_keeper_divergence_and_combo_shots_original.py",
             "check_aerial_shots_wall_blocks_and_captain_morale_original.py",
+            "check_extra_time_substitution_fatigue_and_restart_clock_original.py",
         ):
             proc = subprocess.run(
                 [sys.executable, str(REPO_ROOT / "tools" / script_name), "--rom", str(missing_rom)],
@@ -4815,6 +4903,84 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
         _validate_all_self_checks_doc(sample_all, "self_test")
         with self.assertRaises(AssertionError):
             _validate_all_self_checks_doc({**sample_all, "all_checks_passed": False}, "bad_all")
+
+    def test_sprint12_wave_a_gate53_and_look_bundle_presets_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv_orig = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        c_orig = studio.LiveEngineSupervisorClient()
+        try:
+            c_orig.connect("127.0.0.1", srv_orig.port)
+            for lock_kwargs in (
+                {"preset": "tsubasa_hd2d_noon"},
+                {"look_bundle_name": "tsubasa_hd2d_rain_derby"},
+            ):
+                with self.assertRaises(studio.SupervisoryRpcError) as lock_ctx:
+                    c_orig.set_hd2d_camera(**lock_kwargs, dry_run=True)
+                self.assertEqual(lock_ctx.exception.code, -32001)
+        finally:
+            c_orig.disconnect()
+            srv_orig.close()
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            for bad_kwargs in (
+                {"preset": "tsubasa_hd2d_unknown"},
+                {"preset": "tsubasa_hd2d_noon", "look_bundle_name": "tsubasa_hd2d_rain_derby"},
+                {"preset": "hd2d_broadcast", "look_bundle_name": "tsubasa_hd2d_noon"},
+                {"look_bundle_name": "tsubasa_hd2d_noon", "weather_sheen": 1.8},
+            ):
+                with self.assertRaises(studio.SupervisoryRpcError) as bad_ctx:
+                    client.set_hd2d_camera(**bad_kwargs, dry_run=True)
+                self.assertEqual(bad_ctx.exception.code, -32602)
+
+            dr = client.set_hd2d_camera(preset="tsubasa_hd2d_noon", dry_run=True)
+            self.assertTrue(dr["dry_run"])
+            self.assertEqual(dr["look_bundle_name"], "tsubasa_hd2d_noon")
+            self.assertFalse(client.get_telemetry()["hd2d_camera"]["active"])
+
+            r_noon = client.set_hd2d_camera(preset="tsubasa_hd2d_noon")
+            self.assertTrue(r_noon["accepted"])
+            self.assertEqual(client.get_telemetry()["look_bundle_name"], "tsubasa_hd2d_noon")
+
+            r_night = client.set_hd2d_camera(look_bundle_name="tsubasa_hd2d_night_floodlight")
+            self.assertTrue(r_night["accepted"])
+            self.assertAlmostEqual(float(client.get_telemetry()["sprite_rim"]["intensity"]), 0.82, places=2)
+
+            r_rain = client.import_fx_scene_json(
+                json.dumps({"schema_version": 1, "rules": [], "hd2d_look_bundle": {"preset": "tsubasa_hd2d_rain_derby"}})
+            )
+            self.assertTrue(r_rain["accepted"])
+            self.assertAlmostEqual(float(client.get_telemetry()["atmosphere"]["weather_sheen"]), 0.82, places=2)
+            diff_noon = client.diff_fx_scene(
+                json.dumps({"schema_version": 1, "rules": [], "hd2d_look_bundle": {"name": "tsubasa_hd2d_noon"}})
+            )
+            self.assertTrue(diff_noon["look_bundle_changed"])
+            self.assertTrue(diff_noon["color_grade_changed"])
+            self.assertTrue(diff_noon["atmosphere_changed"])
+
+            r_flat = client.set_hd2d_camera(look_bundle_name="classic_flat")
+            self.assertTrue(r_flat["accepted"])
+            self.assertFalse(client.get_telemetry()["hd2d_camera"]["active"])
+        finally:
+            client.disconnect()
+            srv.close()
 
 
 def main(argv: list[str] | None = None) -> int:

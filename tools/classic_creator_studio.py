@@ -15313,6 +15313,15 @@ SUPERVISORY_HD2D_CAMERA_PRESETS = (
     "hd2d_duel_closeup",
     "hd2d_night_rain",
 )
+SUPERVISORY_HD2D_LOOK_BUNDLE_PRESETS = (
+    "classic_flat",
+    "tsubasa_hd2d_noon",
+    "tsubasa_hd2d_night_floodlight",
+    "tsubasa_hd2d_rain_derby",
+)
+SUPERVISORY_HD2D_ALL_PRESETS = SUPERVISORY_HD2D_CAMERA_PRESETS + tuple(
+    p for p in SUPERVISORY_HD2D_LOOK_BUNDLE_PRESETS if p not in SUPERVISORY_HD2D_CAMERA_PRESETS
+)
 SUPERVISORY_HD2D_CAMERA_PRESET_SPECS: dict[str, dict[str, Any]] = {
     "classic_flat": {
         "active": False,
@@ -15373,6 +15382,73 @@ SUPERVISORY_HD2D_CAMERA_PRESET_SPECS: dict[str, dict[str, Any]] = {
         "ground_shadow_strength": 0.60,
         "shadow_softness": 0.60,
         "ambient_contrast": 1.12,
+    },
+}
+SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS: dict[str, dict[str, Any]] = {
+    "classic_flat": {
+        "camera_preset": "classic_flat",
+        "hd2d_camera": dict(SUPERVISORY_HD2D_CAMERA_PRESET_SPECS["classic_flat"]),
+        "sprite_rim": {"intensity": 0.0, "thickness_px": 1.5, "r": 1.0, "g": 0.92, "b": 0.72, "angle_deg": 45.0},
+        "dof_bloom": {"focal_y": 0.50, "focal_band": 1.00, "bloom_threshold": 0.78, "bloom_knee": 0.15},
+        "color_grade": {"vignette_strength": 0.00, "shadow_tint_r": 1.00, "shadow_tint_g": 1.00, "shadow_tint_b": 1.00, "saturation": 1.00, "contrast": 1.00},
+        "atmosphere": {"sky_horizon_mix": 0.00, "sun_shaft_intensity": 0.00, "sun_azimuth_deg": 45.0, "weather_sheen": 0.00},
+    },
+    "tsubasa_hd2d_noon": {
+        "camera_preset": "hd2d_diorama",
+        "hd2d_camera": {
+            "active": True,
+            "pitch_tilt_deg": 28.0,
+            "fov_deg": 38.0,
+            "camera_height": 220.0,
+            "dof_focal_distance": 185.0,
+            "dof_strength": 0.58,
+            "horizon_fog_density": 0.22,
+            "ground_shadow_strength": 0.55,
+            "shadow_softness": 0.42,
+            "ambient_contrast": 1.12,
+        },
+        "sprite_rim": {"intensity": 0.55, "thickness_px": 2.0, "r": 1.0, "g": 0.94, "b": 0.72, "angle_deg": 40.0},
+        "dof_bloom": {"focal_y": 0.48, "focal_band": 0.34, "bloom_threshold": 0.72, "bloom_knee": 0.20},
+        "color_grade": {"vignette_strength": 0.14, "shadow_tint_r": 0.92, "shadow_tint_g": 0.98, "shadow_tint_b": 1.00, "saturation": 1.14, "contrast": 1.08},
+        "atmosphere": {"sky_horizon_mix": 0.46, "sun_shaft_intensity": 0.58, "sun_azimuth_deg": 38.0, "weather_sheen": 0.08},
+    },
+    "tsubasa_hd2d_night_floodlight": {
+        "camera_preset": "hd2d_diorama",
+        "hd2d_camera": {
+            "active": True,
+            "pitch_tilt_deg": 26.0,
+            "fov_deg": 40.0,
+            "camera_height": 215.0,
+            "dof_focal_distance": 190.0,
+            "dof_strength": 0.64,
+            "horizon_fog_density": 0.48,
+            "ground_shadow_strength": 0.68,
+            "shadow_softness": 0.68,
+            "ambient_contrast": 1.22,
+        },
+        "sprite_rim": {"intensity": 0.82, "thickness_px": 2.5, "r": 0.80, "g": 0.92, "b": 1.00, "angle_deg": 125.0},
+        "dof_bloom": {"focal_y": 0.50, "focal_band": 0.26, "bloom_threshold": 0.52, "bloom_knee": 0.34},
+        "color_grade": {"vignette_strength": 0.44, "shadow_tint_r": 0.70, "shadow_tint_g": 0.82, "shadow_tint_b": 1.00, "saturation": 1.18, "contrast": 1.18},
+        "atmosphere": {"sky_horizon_mix": 0.32, "sun_shaft_intensity": 0.82, "sun_azimuth_deg": 132.0, "weather_sheen": 0.28},
+    },
+    "tsubasa_hd2d_rain_derby": {
+        "camera_preset": "hd2d_night_rain",
+        "hd2d_camera": {
+            "active": True,
+            "pitch_tilt_deg": 24.0,
+            "fov_deg": 40.0,
+            "camera_height": 210.0,
+            "dof_focal_distance": 190.0,
+            "dof_strength": 0.60,
+            "horizon_fog_density": 0.78,
+            "ground_shadow_strength": 0.60,
+            "shadow_softness": 0.74,
+            "ambient_contrast": 1.16,
+        },
+        "sprite_rim": {"intensity": 0.68, "thickness_px": 2.25, "r": 0.66, "g": 0.84, "b": 1.00, "angle_deg": 155.0},
+        "dof_bloom": {"focal_y": 0.46, "focal_band": 0.28, "bloom_threshold": 0.58, "bloom_knee": 0.30},
+        "color_grade": {"vignette_strength": 0.38, "shadow_tint_r": 0.64, "shadow_tint_g": 0.78, "shadow_tint_b": 0.98, "saturation": 0.88, "contrast": 1.15},
+        "atmosphere": {"sky_horizon_mix": 0.68, "sun_shaft_intensity": 0.36, "sun_azimuth_deg": 158.0, "weather_sheen": 0.82},
     },
 }
 SUPERVISORY_BOSS_ARCHETYPE_BANNERS: dict[str, dict[str, Any]] = {
@@ -25467,6 +25543,16 @@ def _qt_types():
             for preset_name in SUPERVISORY_HD2D_CAMERA_PRESETS:
                 self.hd2d_preset_combo.addItem(preset_name, preset_name)
             self.hd2d_preset_combo.currentIndexChanged.connect(self._on_hd2d_preset_changed)
+            self.hd2d_look_bundle_preset_combo = QComboBox()
+            for bundle_preset_name in SUPERVISORY_HD2D_LOOK_BUNDLE_PRESETS:
+                self.hd2d_look_bundle_preset_combo.addItem(bundle_preset_name, bundle_preset_name)
+            self.hd2d_look_bundle_preset_combo.setToolTip(
+                "Named full HD-2D Look-Dev Bundle preset (classic_flat | tsubasa_hd2d_noon | tsubasa_hd2d_night_floodlight | tsubasa_hd2d_rain_derby)"
+            )
+            self.hd2d_look_bundle_preset_combo.currentIndexChanged.connect(self._on_hd2d_look_bundle_preset_changed)
+            self.apply_hd2d_look_bundle_button = QPushButton("Apply Look Bundle")
+            self.apply_hd2d_look_bundle_button.setToolTip("Apply the selected named HD-2D Look-Dev Bundle preset to the live host")
+            self.apply_hd2d_look_bundle_button.clicked.connect(lambda: self.apply_hd2d_look_bundle())
             self.hd2d_look_bundle_name_edit = QLineEdit()
             self.hd2d_look_bundle_name_edit.setMaxLength(47)
             self.hd2d_look_bundle_name_edit.setPlaceholderText("optional look_bundle_name (1..47)")
@@ -25530,12 +25616,15 @@ def _qt_types():
             cam_grid.addWidget(QLabel("HD2D Preset / Bundle"), 15, 0)
             cam_grid.addWidget(self.hd2d_preset_combo, 15, 1, 1, 2)
             cam_grid.addWidget(self.hd2d_look_bundle_name_edit, 15, 3)
+            cam_grid.addWidget(QLabel("Look Bundle Preset"), 16, 0)
+            cam_grid.addWidget(self.hd2d_look_bundle_preset_combo, 16, 1, 1, 2)
+            cam_grid.addWidget(self.apply_hd2d_look_bundle_button, 16, 3)
             cam_look_row = QHBoxLayout()
             cam_look_row.addWidget(self.copy_hd2d_look_button)
             cam_look_row.addWidget(self.save_hd2d_look_button)
             cam_look_row.addWidget(self.import_hd2d_look_button)
-            cam_grid.addWidget(QLabel("Look Preset JSON"), 16, 0)
-            cam_grid.addLayout(cam_look_row, 16, 1, 1, 3)
+            cam_grid.addWidget(QLabel("Look Preset JSON"), 17, 0)
+            cam_grid.addLayout(cam_look_row, 17, 1, 1, 3)
             ctrl_layout.addWidget(cam_box)
 
             zones_box = QGroupBox("Pitch Trigger Zones (NES 0..255)")
@@ -25969,6 +26058,7 @@ def _qt_types():
             self.health_summary_label.setText("Health: -")
             self.health_summary_label.setToolTip("")
             self._set_camera_inputs(1.0, 0.0, 0.0)
+            self._set_hd2d_look_bundle_preset_combo("classic_flat", sync_spins=True)
             self._set_hd2d_preset_combo("classic_flat", sync_spins=True)
             self._set_sprite_rim_inputs(None)
             self._set_dof_bloom_inputs(None)
@@ -26401,6 +26491,92 @@ def _qt_types():
                 and abs(self.hd2d_ground_shadow_spin.value() - float(spec["ground_shadow_strength"])) <= 1e-3
                 and abs(self.hd2d_shadow_softness_spin.value() - float(spec.get("shadow_softness", 0.0))) <= 1e-3
                 and abs(self.hd2d_ambient_contrast_spin.value() - float(spec.get("ambient_contrast", 1.0))) <= 1e-3
+            )
+
+        def _set_hd2d_look_bundle_preset_combo(self, bundle_name: str, *, sync_spins: bool = False) -> None:
+            target = str(bundle_name or "classic_flat")
+            idx = self.hd2d_look_bundle_preset_combo.findData(target)
+            if idx < 0:
+                idx = 0
+                target = "classic_flat"
+            self.hd2d_look_bundle_preset_combo.blockSignals(True)
+            try:
+                self.hd2d_look_bundle_preset_combo.setCurrentIndex(idx)
+            finally:
+                self.hd2d_look_bundle_preset_combo.blockSignals(False)
+            if sync_spins:
+                spec = SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS.get(
+                    target,
+                    SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS["classic_flat"],
+                )
+                self._set_hd2d_preset_combo(str(spec.get("camera_preset") or "classic_flat"), sync_spins=False)
+                cam = spec["hd2d_camera"]
+                for spin, key in (
+                    (self.hd2d_pitch_tilt_spin, "pitch_tilt_deg"),
+                    (self.hd2d_fov_spin, "fov_deg"),
+                    (self.hd2d_height_spin, "camera_height"),
+                    (self.hd2d_dof_dist_spin, "dof_focal_distance"),
+                    (self.hd2d_dof_strength_spin, "dof_strength"),
+                    (self.hd2d_horizon_fog_spin, "horizon_fog_density"),
+                    (self.hd2d_ground_shadow_spin, "ground_shadow_strength"),
+                    (self.hd2d_shadow_softness_spin, "shadow_softness"),
+                    (self.hd2d_ambient_contrast_spin, "ambient_contrast"),
+                ):
+                    spin.blockSignals(True)
+                    try:
+                        spin.setValue(float(cam[key]))
+                    finally:
+                        spin.blockSignals(False)
+                self._set_sprite_rim_inputs(spec["sprite_rim"])
+                self._set_dof_bloom_inputs(spec["dof_bloom"])
+                self._set_color_grade_inputs(spec["color_grade"])
+                self._set_atmosphere_inputs(spec["atmosphere"])
+                self.hd2d_look_bundle_name_edit.setText("" if target == "classic_flat" else target)
+
+        def _on_hd2d_look_bundle_preset_changed(self, _index: int) -> None:
+            bname = str(self.hd2d_look_bundle_preset_combo.currentData() or "classic_flat")
+            if bname in SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS:
+                self._set_hd2d_look_bundle_preset_combo(bname, sync_spins=True)
+
+        def _hd2d_spins_match_look_bundle_preset(self, bundle_name: str) -> bool:
+            spec = SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS.get(str(bundle_name or ""))
+            if spec is None:
+                return False
+            cam = spec["hd2d_camera"]
+            rim = spec["sprite_rim"]
+            db = spec["dof_bloom"]
+            cg = spec["color_grade"]
+            at = spec["atmosphere"]
+            return (
+                abs(self.hd2d_pitch_tilt_spin.value() - float(cam["pitch_tilt_deg"])) <= 1e-3
+                and abs(self.hd2d_fov_spin.value() - float(cam["fov_deg"])) <= 1e-3
+                and abs(self.hd2d_height_spin.value() - float(cam["camera_height"])) <= 1e-3
+                and abs(self.hd2d_dof_dist_spin.value() - float(cam["dof_focal_distance"])) <= 1e-3
+                and abs(self.hd2d_dof_strength_spin.value() - float(cam["dof_strength"])) <= 1e-3
+                and abs(self.hd2d_horizon_fog_spin.value() - float(cam["horizon_fog_density"])) <= 1e-3
+                and abs(self.hd2d_ground_shadow_spin.value() - float(cam["ground_shadow_strength"])) <= 1e-3
+                and abs(self.hd2d_shadow_softness_spin.value() - float(cam["shadow_softness"])) <= 1e-3
+                and abs(self.hd2d_ambient_contrast_spin.value() - float(cam["ambient_contrast"])) <= 1e-3
+                and abs(self.rim_intensity_spin.value() - float(rim["intensity"])) <= 1e-3
+                and abs(self.rim_thickness_spin.value() - float(rim["thickness_px"])) <= 1e-3
+                and abs(self.rim_r_spin.value() - float(rim["r"])) <= 1e-3
+                and abs(self.rim_g_spin.value() - float(rim["g"])) <= 1e-3
+                and abs(self.rim_b_spin.value() - float(rim["b"])) <= 1e-3
+                and abs(self.rim_angle_spin.value() - float(rim["angle_deg"])) <= 1e-2
+                and abs(self.hd2d_focal_y_spin.value() - float(db["focal_y"])) <= 1e-3
+                and abs(self.hd2d_focal_band_spin.value() - float(db["focal_band"])) <= 1e-3
+                and abs(self.hd2d_bloom_threshold_spin.value() - float(db["bloom_threshold"])) <= 1e-3
+                and abs(self.hd2d_bloom_knee_spin.value() - float(db["bloom_knee"])) <= 1e-3
+                and abs(self.hd2d_cg_vignette_spin.value() - float(cg["vignette_strength"])) <= 1e-3
+                and abs(self.hd2d_cg_shadow_tint_r_spin.value() - float(cg["shadow_tint_r"])) <= 1e-3
+                and abs(self.hd2d_cg_shadow_tint_g_spin.value() - float(cg["shadow_tint_g"])) <= 1e-3
+                and abs(self.hd2d_cg_shadow_tint_b_spin.value() - float(cg["shadow_tint_b"])) <= 1e-3
+                and abs(self.hd2d_cg_saturation_spin.value() - float(cg["saturation"])) <= 1e-3
+                and abs(self.hd2d_cg_contrast_spin.value() - float(cg["contrast"])) <= 1e-3
+                and abs(self.hd2d_atmos_sky_mix_spin.value() - float(at["sky_horizon_mix"])) <= 1e-3
+                and abs(self.hd2d_atmos_sun_shaft_spin.value() - float(at["sun_shaft_intensity"])) <= 1e-3
+                and abs(self.hd2d_atmos_sun_azimuth_spin.value() - float(at["sun_azimuth_deg"])) <= 1e-2
+                and abs(self.hd2d_atmos_weather_sheen_spin.value() - float(at["weather_sheen"])) <= 1e-3
             )
 
         def _set_sprite_rim_inputs(self, rim: dict[str, Any] | None) -> None:
@@ -28035,6 +28211,10 @@ def _qt_types():
                 if look_bundle_name is not None
                 else self.hd2d_look_bundle_name_edit.text().strip()
             ) or None
+            builtin_bundle_active = (
+                preset in SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS
+                or (preset is None and eff_bundle_name in SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS)
+            )
             if preset is not None:
                 eff_preset = str(preset).strip() or None
                 eff_tilt = float(pitch_tilt_deg) if pitch_tilt_deg is not None else None
@@ -28062,7 +28242,18 @@ def _qt_types():
                         ambient_contrast,
                     )
                 )
-                if not has_explicit_override and combo_preset and self._hd2d_spins_match_preset(combo_preset):
+                if builtin_bundle_active and not has_explicit_override:
+                    eff_preset = None
+                    eff_tilt = None
+                    eff_fov = None
+                    eff_h = None
+                    eff_dist = None
+                    eff_str = None
+                    eff_fog = None
+                    eff_shd = None
+                    eff_soft = None
+                    eff_con = None
+                elif not has_explicit_override and combo_preset and self._hd2d_spins_match_preset(combo_preset):
                     eff_preset = combo_preset
                     eff_tilt = None
                     eff_fov = None
@@ -28084,14 +28275,15 @@ def _qt_types():
                     eff_shd = self.hd2d_ground_shadow_spin.value() if ground_shadow_strength is None else float(ground_shadow_strength)
                     eff_soft = self.hd2d_shadow_softness_spin.value() if shadow_softness is None else float(shadow_softness)
                     eff_con = self.hd2d_ambient_contrast_spin.value() if ambient_contrast is None else float(ambient_contrast)
-            if eff_rim is None and not self._sprite_rim_spins_are_default():
-                eff_rim = self._sprite_rim_from_spins()
-            if eff_dof_bloom is None and not self._dof_bloom_spins_are_default():
-                eff_dof_bloom = self._dof_bloom_from_spins()
-            if eff_color_grade is None and not self._color_grade_spins_are_default():
-                eff_color_grade = self._color_grade_from_spins()
-            if eff_atmosphere is None and not self._atmosphere_spins_are_default():
-                eff_atmosphere = self._atmosphere_from_spins()
+            if not builtin_bundle_active:
+                if eff_rim is None and not self._sprite_rim_spins_are_default():
+                    eff_rim = self._sprite_rim_from_spins()
+                if eff_dof_bloom is None and not self._dof_bloom_spins_are_default():
+                    eff_dof_bloom = self._dof_bloom_from_spins()
+                if eff_color_grade is None and not self._color_grade_spins_are_default():
+                    eff_color_grade = self._color_grade_from_spins()
+                if eff_atmosphere is None and not self._atmosphere_spins_are_default():
+                    eff_atmosphere = self._atmosphere_from_spins()
             res = self._run_mutation(
                 "set_hd2d_camera",
                 lambda: self.client.set_hd2d_camera(
@@ -28118,7 +28310,7 @@ def _qt_types():
                 self._record_universal_dry_run_result("Hd2dCamera", res)
                 return res
             if res is not None:
-                if eff_preset and not any(
+                no_cam_overrides = not any(
                     v is not None
                     for v in (
                         pitch_tilt_deg,
@@ -28131,11 +28323,49 @@ def _qt_types():
                         shadow_softness,
                         ambient_contrast,
                     )
-                ):
+                )
+                no_sub_overrides = all(v is None for v in (eff_rim, eff_dof_bloom, eff_color_grade, eff_atmosphere))
+                matched_bundle = (
+                    eff_preset
+                    if (eff_preset in SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS and no_cam_overrides and no_sub_overrides)
+                    else (
+                        eff_bundle_name
+                        if (eff_bundle_name in SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS and no_cam_overrides and no_sub_overrides)
+                        else None
+                    )
+                )
+                if matched_bundle is not None:
+                    self._set_hd2d_look_bundle_preset_combo(matched_bundle, sync_spins=True)
+                elif eff_preset in SUPERVISORY_HD2D_CAMERA_PRESETS and no_cam_overrides:
                     self._set_hd2d_preset_combo(eff_preset, sync_spins=True)
                 self.refresh_telemetry()
                 self.refresh_scene_inspector()
             return res
+
+        def apply_hd2d_look_bundle(
+            self,
+            bundle_name: str | None = None,
+            *,
+            morph_frames: int | None = None,
+            dry_run: bool | None = None,
+        ) -> dict[str, Any] | None:
+            target = str(
+                bundle_name
+                if bundle_name is not None
+                else (self.hd2d_look_bundle_preset_combo.currentData() or "classic_flat")
+            ).strip() or "classic_flat"
+            if target in SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS:
+                return self.apply_hd2d_camera(
+                    preset=target,
+                    look_bundle_name=target,
+                    morph_frames=morph_frames,
+                    dry_run=dry_run,
+                )
+            return self.apply_hd2d_camera(
+                look_bundle_name=target,
+                morph_frames=morph_frames,
+                dry_run=dry_run,
+            )
 
         def _summarize_replay_hd2d_keyframes(self, keyframes: list[dict[str, Any]] | None = None) -> dict[str, Any]:
             if keyframes is not None:
@@ -28166,9 +28396,18 @@ def _qt_types():
 
         def current_hd2d_look_payload(self) -> dict[str, Any]:
             preset_name = str(self.hd2d_preset_combo.currentData() or "classic_flat").strip() or "classic_flat"
-            if not self._hd2d_spins_match_preset(preset_name):
-                preset_name = "custom"
             bundle_name = self.hd2d_look_bundle_name_edit.text().strip()
+            bundle_combo = str(self.hd2d_look_bundle_preset_combo.currentData() or "").strip()
+            if (
+                bundle_combo in SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS
+                and self._hd2d_spins_match_look_bundle_preset(bundle_combo)
+                and (not bundle_name or bundle_name == bundle_combo)
+            ):
+                preset_name = bundle_combo
+                if bundle_combo != "classic_flat":
+                    bundle_name = bundle_combo
+            elif not self._hd2d_spins_match_preset(preset_name):
+                preset_name = "custom"
             payload: dict[str, Any] = {
                 "schema_version": 1,
                 "preset": preset_name,
@@ -28248,10 +28487,44 @@ def _qt_types():
                     return None, "HD-2D Look JSON schema_version must be integer 1"
             preset = raw_obj.get("preset")
             if preset is not None:
-                if not isinstance(preset, str) or (preset != "custom" and preset not in SUPERVISORY_HD2D_CAMERA_PRESETS):
+                if not isinstance(preset, str) or (preset != "custom" and preset not in SUPERVISORY_HD2D_ALL_PRESETS):
                     return None, f"Unsupported HD-2D Look preset: {preset!r}"
+            raw_top_bundle_name = raw_obj.get("look_bundle_name")
+            if raw_top_bundle_name is not None:
+                if (
+                    not isinstance(raw_top_bundle_name, str)
+                    or not raw_top_bundle_name
+                    or len(raw_top_bundle_name) >= 48
+                    or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_top_bundle_name)
+                ):
+                    return None, "HD-2D Look JSON 'look_bundle_name' must be printable string (1..47 chars)"
+            raw_lb_preview = raw_obj.get("hd2d_look_bundle") if isinstance(raw_obj.get("hd2d_look_bundle"), dict) else {}
+            raw_lb_name = raw_lb_preview.get("name") if isinstance(raw_lb_preview.get("name"), str) else None
+            raw_lb_preset = raw_lb_preview.get("preset") if isinstance(raw_lb_preview.get("preset"), str) else None
+            builtin_bundle_name: str | None = None
+            for cand_b in (preset, raw_top_bundle_name, raw_lb_preset, raw_lb_name):
+                if isinstance(cand_b, str) and cand_b in SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS:
+                    if cand_b == "classic_flat" and preset == "classic_flat" and raw_top_bundle_name is None and raw_lb_preset is None and raw_lb_name is None:
+                        continue
+                    if builtin_bundle_name is not None and builtin_bundle_name != cand_b:
+                        return None, f"Conflicting Look-Dev bundle presets: {builtin_bundle_name!r} vs {cand_b!r}"
+                    builtin_bundle_name = cand_b
+            if (
+                isinstance(preset, str)
+                and preset in SUPERVISORY_HD2D_CAMERA_PRESETS
+                and preset != "classic_flat"
+                and builtin_bundle_name is not None
+                and builtin_bundle_name != preset
+            ):
+                return None, f"Conflicting camera preset {preset!r} and built-in Look-Dev bundle {builtin_bundle_name!r}"
             parsed: dict[str, Any] = {}
-            if preset and preset != "custom":
+            if builtin_bundle_name is not None:
+                bspec = SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS[builtin_bundle_name]
+                parsed.update(bspec["hd2d_camera"])
+                parsed["preset"] = builtin_bundle_name if (preset == builtin_bundle_name or preset is None) else preset
+                if builtin_bundle_name != "classic_flat":
+                    parsed["look_bundle_name"] = builtin_bundle_name
+            elif preset and preset != "custom":
                 parsed.update(SUPERVISORY_HD2D_CAMERA_PRESET_SPECS[preset])
                 parsed["preset"] = preset
             else:
@@ -28269,7 +28542,16 @@ def _qt_types():
                     parsed[k] = fval
                     has_numeric = True
             has_bundle_obj = isinstance(raw_obj.get("hd2d_look_bundle"), dict) and bool(raw_obj.get("hd2d_look_bundle"))
-            if not has_numeric and not (isinstance(preset, str) and preset in SUPERVISORY_HD2D_CAMERA_PRESETS) and "sprite_rim" not in raw_obj and "dof_bloom" not in raw_obj and "color_grade" not in raw_obj and "atmosphere" not in raw_obj and not has_bundle_obj:
+            if (
+                not has_numeric
+                and not (isinstance(preset, str) and preset in SUPERVISORY_HD2D_ALL_PRESETS)
+                and builtin_bundle_name is None
+                and "sprite_rim" not in raw_obj
+                and "dof_bloom" not in raw_obj
+                and "color_grade" not in raw_obj
+                and "atmosphere" not in raw_obj
+                and not has_bundle_obj
+            ):
                 return None, "HD-2D Look JSON requires a named preset or camera parameter fields"
             rim_bounds: dict[str, tuple[float, float]] = {
                 "intensity": (0.0, 1.0),
@@ -28279,14 +28561,18 @@ def _qt_types():
                 "b": (0.0, 1.0),
                 "angle_deg": (0.0, 360.0),
             }
-            rim_parsed: dict[str, float] = {
-                "intensity": 0.0,
-                "thickness_px": 1.5,
-                "r": 1.0,
-                "g": 0.92,
-                "b": 0.72,
-                "angle_deg": 45.0,
-            }
+            rim_parsed: dict[str, float] = dict(
+                SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS[builtin_bundle_name]["sprite_rim"]
+                if builtin_bundle_name is not None
+                else {
+                    "intensity": 0.0,
+                    "thickness_px": 1.5,
+                    "r": 1.0,
+                    "g": 0.92,
+                    "b": 0.72,
+                    "angle_deg": 45.0,
+                }
+            )
             if "sprite_rim" in raw_obj and raw_obj["sprite_rim"] is not None:
                 rv = raw_obj["sprite_rim"]
                 if not isinstance(rv, dict) or not rv:
@@ -28310,12 +28596,16 @@ def _qt_types():
                 "bloom_threshold": (0.35, 1.00),
                 "bloom_knee": (0.00, 0.50),
             }
-            db_parsed: dict[str, float] = {
-                "focal_y": 0.50,
-                "focal_band": 1.00,
-                "bloom_threshold": 0.78,
-                "bloom_knee": 0.15,
-            }
+            db_parsed: dict[str, float] = dict(
+                SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS[builtin_bundle_name]["dof_bloom"]
+                if builtin_bundle_name is not None
+                else {
+                    "focal_y": 0.50,
+                    "focal_band": 1.00,
+                    "bloom_threshold": 0.78,
+                    "bloom_knee": 0.15,
+                }
+            )
             if "dof_bloom" in raw_obj and raw_obj["dof_bloom"] is not None:
                 dv = raw_obj["dof_bloom"]
                 if not isinstance(dv, dict) or not dv:
@@ -28340,14 +28630,18 @@ def _qt_types():
                 "saturation": (0.00, 2.00),
                 "contrast": (0.50, 1.50),
             }
-            cg_defaults: dict[str, float] = {
-                "vignette_strength": 0.00,
-                "shadow_tint_r": 1.00,
-                "shadow_tint_g": 1.00,
-                "shadow_tint_b": 1.00,
-                "saturation": 1.00,
-                "contrast": 1.00,
-            }
+            cg_defaults: dict[str, float] = dict(
+                SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS[builtin_bundle_name]["color_grade"]
+                if builtin_bundle_name is not None
+                else {
+                    "vignette_strength": 0.00,
+                    "shadow_tint_r": 1.00,
+                    "shadow_tint_g": 1.00,
+                    "shadow_tint_b": 1.00,
+                    "saturation": 1.00,
+                    "contrast": 1.00,
+                }
+            )
             def _parse_cg_obj(src_cg: Any, ctx_name: str) -> tuple[dict[str, float] | None, str]:
                 if not isinstance(src_cg, dict) or not src_cg:
                     return None, f"HD-2D Look JSON '{ctx_name}' must be a non-empty object"
@@ -28387,12 +28681,16 @@ def _qt_types():
                 "sun_azimuth_deg": (0.00, 360.0),
                 "weather_sheen": (0.00, 1.00),
             }
-            at_defaults: dict[str, float] = {
-                "sky_horizon_mix": 0.00,
-                "sun_shaft_intensity": 0.00,
-                "sun_azimuth_deg": 45.0,
-                "weather_sheen": 0.00,
-            }
+            at_defaults: dict[str, float] = dict(
+                SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS[builtin_bundle_name]["atmosphere"]
+                if builtin_bundle_name is not None
+                else {
+                    "sky_horizon_mix": 0.00,
+                    "sun_shaft_intensity": 0.00,
+                    "sun_azimuth_deg": 45.0,
+                    "weather_sheen": 0.00,
+                }
+            )
             def _parse_at_obj(src_at: Any, ctx_name: str) -> tuple[dict[str, float] | None, str]:
                 if not isinstance(src_at, dict) or not src_at:
                     return None, f"HD-2D Look JSON '{ctx_name}' must be a non-empty object"
@@ -28429,10 +28727,23 @@ def _qt_types():
                 lb = raw_obj["hd2d_look_bundle"]
                 if not isinstance(lb, dict) or not lb:
                     return None, "HD-2D Look JSON 'hd2d_look_bundle' must be a non-empty object"
-                allowed_lb = {"name", "hd2d_camera_preset", "hd2d_camera", "dof_bloom", "color_grade", "atmosphere", "sprite_rim", "env_lighting"}
+                allowed_lb = {"name", "preset", "morph_frames", "hd2d_camera_preset", "hd2d_camera", "dof_bloom", "color_grade", "atmosphere", "sprite_rim", "env_lighting"}
                 bad_lb = sorted(set(lb.keys()) - allowed_lb)
                 if bad_lb:
                     return None, f"Unknown HD-2D Look JSON hd2d_look_bundle key(s): {', '.join(bad_lb)}"
+                if "morph_frames" in lb and lb["morph_frames"] is not None:
+                    lbm = lb["morph_frames"]
+                    if isinstance(lbm, bool) or not isinstance(lbm, int) or not (0 <= lbm <= 300):
+                        return None, "HD-2D Look JSON 'hd2d_look_bundle.morph_frames' must be an integer in 0..300"
+                    if "morph_frames" in raw_obj and int(raw_obj.get("morph_frames") or 0) > 0 and lbm > 0 and int(raw_obj["morph_frames"]) != int(lbm):
+                        return None, "Conflicting morph_frames and hd2d_look_bundle.morph_frames"
+                if "preset" in lb and lb["preset"] is not None:
+                    lbpr = lb["preset"]
+                    if not isinstance(lbpr, str) or lbpr not in SUPERVISORY_HD2D_ALL_PRESETS:
+                        return None, f"Unsupported HD-2D Look hd2d_look_bundle.preset: {lbpr!r}"
+                    if lbpr in SUPERVISORY_HD2D_CAMERA_PRESET_SPECS and builtin_bundle_name is None and "preset" not in raw_obj:
+                        parsed.update(SUPERVISORY_HD2D_CAMERA_PRESET_SPECS[lbpr])
+                        parsed["preset"] = lbpr
                 if "name" in lb and lb["name"] is not None:
                     lbn = lb["name"]
                     if (
@@ -28444,7 +28755,8 @@ def _qt_types():
                         return None, "HD-2D Look JSON 'hd2d_look_bundle.name' must be printable string (1..47 chars)"
                     if "look_bundle_name" in raw_obj and raw_obj["look_bundle_name"] is not None and raw_obj["look_bundle_name"] != lbn:
                         return None, "Conflicting look_bundle_name and hd2d_look_bundle.name"
-                    parsed["look_bundle_name"] = lbn
+                    if lbn != "classic_flat":
+                        parsed["look_bundle_name"] = lbn
                 if "hd2d_camera_preset" in lb and lb["hd2d_camera_preset"] is not None:
                     lbp = lb["hd2d_camera_preset"]
                     if not isinstance(lbp, str) or (lbp != "custom" and lbp not in SUPERVISORY_HD2D_CAMERA_PRESETS):
@@ -28607,9 +28919,13 @@ def _qt_types():
             prev_payload = self.current_hd2d_look_payload()
             prev_preset_data = str(self.hd2d_preset_combo.currentData() or "classic_flat")
 
-            preset_arg = parsed["preset"] if parsed["preset"] in SUPERVISORY_HD2D_CAMERA_PRESETS else None
+            preset_arg = parsed["preset"] if parsed["preset"] in SUPERVISORY_HD2D_ALL_PRESETS else None
+            if preset_arg is None and parsed.get("look_bundle_name") in SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS:
+                eff_imp_preset = None
+            else:
+                eff_imp_preset = preset_arg
             res = self.apply_hd2d_camera(
-                preset=preset_arg,
+                preset=eff_imp_preset,
                 pitch_tilt_deg=float(parsed["pitch_tilt_deg"]),
                 fov_deg=float(parsed["fov_deg"]),
                 camera_height=float(parsed["camera_height"]),
@@ -28632,8 +28948,17 @@ def _qt_types():
             if eff_dry:
                 return {"ok": True, "dry_run": True, "look": parsed, "result": res}
             # Sync UI spins/combo to the validated Look payload after host accepts
-            target_combo = parsed["preset"] if (preset_arg and self._hd2d_spins_match_preset(preset_arg)) else prev_preset_data
+            target_cam_preset = (
+                SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS[preset_arg]["camera_preset"]
+                if preset_arg in SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS
+                else preset_arg
+            )
+            target_combo = target_cam_preset if (target_cam_preset and self._hd2d_spins_match_preset(target_cam_preset)) else prev_preset_data
             self._set_hd2d_preset_combo(target_combo, sync_spins=False)
+            self._set_hd2d_look_bundle_preset_combo(
+                preset_arg if preset_arg in SUPERVISORY_HD2D_LOOK_BUNDLE_PRESET_SPECS else "classic_flat",
+                sync_spins=False,
+            )
             for spin, key in (
                 (self.hd2d_pitch_tilt_spin, "pitch_tilt_deg"),
                 (self.hd2d_fov_spin, "fov_deg"),
@@ -29189,6 +29514,7 @@ def _qt_types():
             if res is not None:
                 self.last_boss_banner = None
                 self._set_camera_inputs(1.0, 0.0, 0.0)
+                self._set_hd2d_look_bundle_preset_combo("classic_flat", sync_spins=True)
                 self._set_hd2d_preset_combo("classic_flat", sync_spins=True)
                 self._set_sprite_rim_inputs(None)
                 self._set_dof_bloom_inputs(None)
