@@ -33,6 +33,14 @@
 #include "captain/special_flight_session.hpp"
 #include "captain/special_shot_story.hpp"
 #include "captain/special_move_phase.hpp"
+#include "captain/home_area_shot_session.hpp"
+#include "captain/classic_away_area_menu_session.hpp"
+#include "captain/classic_area_menu_session.hpp"
+#include "captain/opponent_area_shot_session.hpp"
+#include "captain/special_move_selection.hpp"
+#include "captain/special_move_session.hpp"
+#include "captain/shot_sequence.hpp"
+#include "captain/shot_scene.hpp"
 #include <array>
 #include <cctype>
 #include <cstdint>
@@ -2121,7 +2129,8 @@ CAPTAIN_LAB_NOINLINE void apply_batch_ram_options(const JsonObject& opt_obj, cap
          "keeper_area_counter", "area_ai_target", "shot_flight", "ball_trajectory",
          "area_defense", "hdc_actions", "hdc_subtypes", "keeper_menu_action",
          "omit_action", "omit_control", "omit_recovery", "omit_scheduling", "omit_score",
-         "omit_physical_ball_distance62b"},
+         "omit_physical_ball_distance62b", "omit_human_defense_choices",
+         "clear_special_aliases", "clear_special_story", "boundary_restart_corner"},
         "ram_options");
     auto opt_bool = [&](std::string_view key, bool def) -> bool {
         const auto it = opt_obj.find(std::string(key));
@@ -2137,11 +2146,29 @@ CAPTAIN_LAB_NOINLINE void apply_batch_ram_options(const JsonObject& opt_obj, cap
     if (opt_bool("omit_scheduling", false)) s.scheduling.reset();
     if (opt_bool("omit_score", false)) s.score.reset();
     if (opt_bool("omit_physical_ball_distance62b", false)) s.physical_ball_distance62b.reset();
+    if (opt_bool("omit_human_defense_choices", false)) s.human_defense_choices.reset();
+    if (opt_bool("boundary_restart_corner", false)) {
+        captain::BoundaryRestartContext brc{};
+        brc.caller = captain::BoundaryRestartCaller::corner;
+        s.boundary_restart = brc;
+    }
     if (opt_bool("clear_special_move_context", false)) {
         s.special_move_context.reset();
     } else if (s.special_move_context) {
         if (opt_bool("clear_special_32", false)) s.special_move_context->prepared_strength32.reset();
         if (opt_bool("clear_retained_area_counter61a", false)) s.special_move_context->retained_area_counter61a.reset();
+        if (opt_bool("clear_special_aliases", false)) {
+            s.special_move_context->cursor622.reset();
+            s.special_move_context->defense_effect445.reset();
+            s.special_move_context->defense_subtype43e.reset();
+            s.special_move_context->move_cost43f.reset();
+            s.special_move_context->prepared_strength32.reset();
+            s.special_move_context->retained_area_counter61a.reset();
+        }
+        if (opt_bool("clear_special_story", false)) {
+            s.special_move_context->story_stage2b.reset();
+            s.special_move_context->flags448.reset();
+        }
     }
     if (opt_bool("keeper_area_present", false)) {
         std::uint8_t cnt = 255u;
@@ -2244,10 +2271,11 @@ CAPTAIN_LAB_NOINLINE std::unique_ptr<captain::PhaseSessionState> decode_batch_se
         const auto ram_bytes = decode_hex(require_string(ram_it->second, "ram_hex"), "ram_hex");
         state = std::make_unique<captain::PhaseSessionState>();
         populate_base_state_from_ram(ram_bytes, phase_val, *state, false);
-        state->area_contact.reset();
         if (const auto opt_it = obj.find("ram_options");
             opt_it != obj.end() && !std::holds_alternative<std::nullptr_t>(opt_it->second.data)) {
             apply_batch_ram_options(require_object(opt_it->second, "ram_options"), *state);
+        } else {
+            state->area_contact.reset();
         }
     } else {
         const auto ses_bytes = decode_hex(require_string(ses_it->second, "session_hex"), "session_hex");
@@ -2647,6 +2675,834 @@ CAPTAIN_LAB_NOINLINE std::unique_ptr<DmdfBatchOutput> execute_dmdf_request(
         throw std::invalid_argument(std::string("Unsupported DMDF op: ") + op);
     }
     return out;
+}
+
+struct HomeAreaShotBatchOutput {
+    std::unique_ptr<captain::PhaseSessionState> state{std::make_unique<captain::PhaseSessionState>()};
+    std::vector<captain::ControlPresentationRequest> presentation{};
+    captain::ClockContinuation clock{captain::ClockContinuation::ready};
+    std::optional<captain::BoundaryRestartKind> restart{};
+    bool side_music_requested{false};
+    unsigned rounds{0};
+    std::optional<std::uint8_t> winner{};
+};
+
+captain::HomeAreaShotPresentation parse_home_area_presentation(const JsonObject& obj) {
+    reject_unknown_keys(
+        obj, {"facing", "motion", "display_flags", "result_effect_random_first"},
+        "presentation");
+    captain::HomeAreaShotPresentation out{};
+    const auto fit = obj.find("facing");
+    const auto mit = obj.find("motion");
+    if (fit == obj.end() || mit == obj.end()) {
+        throw std::invalid_argument("Home area presentation requires facing and motion");
+    }
+    out.facing = require_uint8(fit->second, "presentation.facing");
+    out.motion = require_uint8(mit->second, "presentation.motion");
+    if (const auto dit = obj.find("display_flags");
+        dit != obj.end() && !std::holds_alternative<std::nullptr_t>(dit->second.data)) {
+        out.display_flags = require_uint8(dit->second, "presentation.display_flags");
+    }
+    if (const auto rit = obj.find("result_effect_random_first");
+        rit != obj.end() && !std::holds_alternative<std::nullptr_t>(rit->second.data)) {
+        const auto& arr = require_array(rit->second, "presentation.result_effect_random_first");
+        if (arr.size() != 2u) {
+            throw std::invalid_argument("result_effect_random_first requires 2 bytes");
+        }
+        out.result_effect_random_first = std::array<std::uint8_t, 2>{
+            require_uint8(arr[0], "result_effect_random_first[0]"),
+            require_uint8(arr[1], "result_effect_random_first[1]")};
+    }
+    return out;
+}
+
+CAPTAIN_LAB_NOINLINE std::unique_ptr<HomeAreaShotBatchOutput> execute_home_area_shot_request(
+    const JsonObject& obj, const captain::PhaseSessionState& input, const captain::ShotContent& content) {
+    reject_unknown_keys(
+        obj, {"version", "op", "session_hex", "ram_hex", "entry_phase", "ram_options",
+              "presentation", "observed_motion", "unopposed_defense_action",
+              "flight_pos", "distance", "quarter_wave", "defender", "stamina", "effect", "random_first"},
+        "home_area_shot_request");
+    const auto op_it = obj.find("op");
+    if (op_it == obj.end()) throw std::invalid_argument("Missing op in CMJHAS1 request");
+    const auto& op = require_string(op_it->second, "op");
+    auto out = std::make_unique<HomeAreaShotBatchOutput>();
+
+    auto req_pres = [&]() -> captain::HomeAreaShotPresentation {
+        const auto it = obj.find("presentation");
+        if (it == obj.end() || std::holds_alternative<std::nullptr_t>(it->second.data)) {
+            throw std::invalid_argument("Home area op requires presentation");
+        }
+        return parse_home_area_presentation(require_object(it->second, "presentation"));
+    };
+
+    if (op == "prepare_attack") {
+        auto adv = captain::prepare_home_area_shot_attack(input, content);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->clock = adv.clock;
+    } else if (op == "begin_prefix") {
+        auto adv = captain::begin_home_area_shot_prefix(input);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->clock = adv.clock;
+    } else if (op == "ack_prefix") {
+        auto adv = captain::acknowledge_home_area_shot_prefix(input, req_pres());
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->clock = adv.clock;
+    } else if (op == "compare_defender") {
+        auto adv = captain::compare_home_area_shot_defender(input, content);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->clock = adv.clock;
+    } else if (op == "advance_contact_clock") {
+        auto adv = captain::advance_home_area_shot_contact_clock(input, content);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->clock = adv.clock;
+    } else if (op == "resume_contact_clock") {
+        auto adv = captain::resume_home_area_shot_contact_clock(input);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->clock = adv.clock;
+    } else if (op == "ack_contact") {
+        auto adv = captain::acknowledge_home_area_shot_contact(input, req_pres());
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->clock = adv.clock;
+    } else if (op == "advance_defender") {
+        auto adv = captain::advance_home_area_shot_defender(input);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->clock = adv.clock;
+    } else if (op == "advance_prefix_clock") {
+        auto adv = captain::advance_home_area_shot_prefix_clock(input, content);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->clock = adv.clock;
+    } else if (op == "resume_prefix_clock") {
+        auto adv = captain::resume_home_area_shot_prefix_clock(input);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->clock = adv.clock;
+    } else if (op == "dispatch") {
+        std::optional<std::uint8_t> obs_motion{};
+        if (const auto it = obj.find("observed_motion");
+            it != obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+            obs_motion = require_uint8(it->second, "observed_motion");
+        }
+        auto adv = captain::dispatch_home_area_shot(input, content, obs_motion);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->clock = adv.clock;
+    } else if (op == "ack_attack") {
+        std::optional<std::uint8_t> unopp{};
+        if (const auto it = obj.find("unopposed_defense_action");
+            it != obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+            unopp = require_uint8(it->second, "unopposed_defense_action");
+        }
+        auto adv = captain::acknowledge_home_area_shot_attack(input, req_pres(), content, unopp);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->clock = adv.clock;
+    } else if (op == "resume_attack_clock") {
+        auto adv = captain::resume_home_area_shot_attack_clock(input);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->clock = adv.clock;
+    } else if (op == "begin_pass_flight") {
+        if (!content.movement) throw std::invalid_argument("Shot pack missing movement content");
+        const auto fit = obj.find("flight_pos");
+        const auto dit = obj.find("distance");
+        const auto qit = obj.find("quarter_wave");
+        if (fit == obj.end() || dit == obj.end() || qit == obj.end()) {
+            throw std::invalid_argument("begin_pass_flight requires flight_pos, distance, and quarter_wave");
+        }
+        const auto& arr = require_array(fit->second, "flight_pos");
+        if (arr.size() != 4u) throw std::invalid_argument("flight_pos requires 4 ints");
+        const auto& qarr = require_array(qit->second, "quarter_wave");
+        if (qarr.size() != 64u) throw std::invalid_argument("quarter_wave requires 64 ints");
+        auto vel = std::make_unique<captain::BallVelocityContent>();
+        for (std::size_t i = 0; i < 64u; ++i) vel->quarter_wave[i] = require_uint16(qarr[i], "quarter_wave[i]");
+        const captain::AreaShotFlightPosition pos{
+            require_uint8(arr[0], "flight_pos[0]"),
+            require_uint8(arr[1], "flight_pos[1]"),
+            require_uint16(arr[2], "flight_pos[2]"),
+            require_uint16(arr[3], "flight_pos[3]")};
+        const auto dist = require_uint8(dit->second, "distance");
+        *out->state = captain::begin_home_area_pass_flight(
+            input, pos, dist, content.movement->geometry, *vel);
+    } else if (op == "prepare_control") {
+        auto adv = captain::prepare_home_area_shot_control(input);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+    } else if (op == "recover_ball") {
+        auto rec = captain::recover_home_area_shot_ball(input, content);
+        *out->state = std::move(rec.state);
+        out->restart = rec.restart;
+        out->side_music_requested = rec.side_music_requested;
+    } else if (op == "prepare_deflection") {
+        if (!content.capture_clearance) throw std::invalid_argument("Shot pack missing capture_clearance");
+        auto res = captain::prepare_home_area_shot_deflection(input, *content.capture_clearance);
+        *out->state = std::move(res.state);
+        out->side_music_requested = res.request_side_music;
+    } else if (op == "resolve_deflection_race") {
+        auto res = captain::resolve_home_area_shot_deflection_race(input, content);
+        *out->state = std::move(res.state);
+        out->rounds = res.rounds;
+        out->winner = res.winner;
+        out->side_music_requested = res.request_side_music;
+    } else if (op == "ack_deflection_timeout") {
+        auto adv = captain::acknowledge_home_area_shot_deflection_timeout(input, req_pres());
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->clock = adv.clock;
+    } else {
+        throw std::invalid_argument(std::string("Unsupported CMJHAS1 op: ") + op);
+    }
+    return out;
+}
+
+CAPTAIN_LAB_NOINLINE void emit_home_area_shot_success(
+    std::ostream& out, const HomeAreaShotBatchOutput& res) {
+    const auto& s = *res.state;
+    const auto& f = s.current.field;
+    emit_common_batch_header(out, s, res.presentation);
+    out << ",\"clock\":";
+    write_json_string(out, clock_continuation_token(res.clock));
+    out << ",\"power\":" << unsigned(s.action ? s.action->power : 0u)
+        << ",\"move_effect\":" << unsigned(s.action ? s.action->move_effect : 0u)
+        << ",\"move_flags\":" << unsigned(s.action ? s.action->move_flags : 0u)
+        << ",\"ball_variant\":" << unsigned(s.recovery ? s.recovery->ball_variant : 0u)
+        << ",\"last_carrier_cell\":" << unsigned(s.control ? s.control->last_carrier_cell : 0u)
+        << ",\"facing\":" << unsigned(s.control ? s.control->facing : 0u)
+        << ",\"motion_requested\":" << unsigned(s.control ? s.control->motion_requested : 0u)
+        << ",\"clock_remaining\":" << unsigned(s.current.clock.remaining)
+        << ",\"clock_extra_time\":" << unsigned(s.current.clock.extra_time)
+        << ",\"keeper1_stun\":" << unsigned(f.keepers[1].stun)
+        << ",\"keeper1_penalty\":" << unsigned(f.keepers[1].penalty)
+        << ",\"keeper1_penalty_duration\":" << unsigned(f.keepers[1].penalty_duration)
+        << ",\"stamina_owner\":" << unsigned(f.ball_owner < 22u ? f.roster[f.ball_owner].stamina : 0u)
+        << ",\"stamina_opposing\":" << unsigned((s.recovery && s.recovery->opposing_player < 22u)
+                                                   ? f.roster[s.recovery->opposing_player].stamina : 0u)
+        << ",\"side_music_requested\":" << (res.side_music_requested ? "true" : "false")
+        << ",\"rounds\":" << res.rounds << ",\"winner\":";
+    if (res.winner) out << unsigned(*res.winner); else out << "null";
+    out << ",\"restart\":";
+    if (res.restart) write_json_string(out, restart_kind_token(*res.restart)); else out << "null";
+    out << ",\"xp_words\":[";
+    for (std::size_t i = 0; i < 11u; ++i) {
+        if (i != 0u) out << ',';
+        out << (s.experience ? unsigned(s.experience->totals[i]) : 0u);
+    }
+    out << "],\"move_cost43f\":";
+    if (s.special_move_context && s.special_move_context->move_cost43f) out << unsigned(*s.special_move_context->move_cost43f);
+    else out << "null";
+    out << ",\"prepared_strength32\":";
+    if (s.special_move_context && s.special_move_context->prepared_strength32) out << unsigned(*s.special_move_context->prepared_strength32);
+    else out << "null";
+    out << ",\"defense_subtype43e\":";
+    if (s.special_move_context && s.special_move_context->defense_subtype43e) out << unsigned(*s.special_move_context->defense_subtype43e);
+    else out << "null";
+    out << ",\"defense_effect445\":";
+    if (s.special_move_context && s.special_move_context->defense_effect445) out << unsigned(*s.special_move_context->defense_effect445);
+    else out << "null";
+    out << ",\"area_contact_result\":";
+    if (s.area_contact) out << unsigned(s.area_contact->result); else out << "null";
+    out << ",\"shot_flight_dist\":";
+    if (s.shot_flight) out << unsigned(s.shot_flight->distance); else out << "null";
+    out << ",\"shot_flight_dest\":";
+    if (s.shot_flight) out << unsigned(s.shot_flight->destination); else out << "null";
+    out << "}\n";
+}
+
+CAPTAIN_LAB_NOINLINE int run_home_area_shot_batch(const std::string& pack_path) {
+    std::unique_ptr<captain::ShotContent> content;
+    try {
+        content = load_shot_content_unique(pack_path);
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        bool blank = true;
+        for (const unsigned char ch : line) {
+            if (!std::isspace(ch)) { blank = false; break; }
+        }
+        if (blank) continue;
+
+        std::unique_ptr<captain::PhaseSessionState> decoded_state{};
+        std::string pre_session_hex;
+        try {
+            const auto parsed = JsonParser(line).parse();
+            const auto& obj = require_object(parsed, "request");
+            const auto ver_it = obj.find("version");
+            if (ver_it == obj.end() || require_string(ver_it->second, "version") != "CMJHAS1") {
+                throw std::invalid_argument("Expected CMJHAS1 request version");
+            }
+            const auto op_it = obj.find("op");
+            if (op_it == obj.end()) throw std::invalid_argument("Missing op in CMJHAS1 request");
+            const auto& op = require_string(op_it->second, "op");
+            if (op == "apply_effect") {
+                const auto r = captain::apply_home_area_shot_presentation_effect(
+                    require_uint16(obj.at("stamina"), "stamina"),
+                    require_uint8(obj.at("effect"), "effect"),
+                    require_uint8(obj.at("random_first"), "random_first"));
+                std::cout << "{\"ok\":true,\"stamina\":" << r.stamina
+                          << ",\"hit\":" << (r.hit ? "true" : "false") << "}\n";
+                continue;
+            }
+            const auto input = decode_batch_session(obj, decoded_state, pre_session_hex);
+            if (op == "choose_defense") {
+                const auto def_id = require_uint8(obj.at("defender"), "defender");
+                const auto choice = captain::choose_home_area_shot_defense_choice(*input, def_id, *content);
+                std::cout << "{\"ok\":true,\"action\":" << unsigned(choice.action)
+                          << ",\"raw_subtype\":" << unsigned(choice.raw_subtype) << "}\n";
+                continue;
+            }
+            const auto out = execute_home_area_shot_request(obj, *input, *content);
+            emit_home_area_shot_success(std::cout, *out);
+        } catch (const std::exception& e) {
+            emit_batch_error(std::cout, e.what(), decoded_state, pre_session_hex);
+        }
+    }
+    std::cout.flush();
+    return 0;
+}
+
+struct AwayAreaKeeperBatchOutput {
+    std::unique_ptr<captain::PhaseSessionState> state{std::make_unique<captain::PhaseSessionState>()};
+    std::vector<captain::ControlPresentationRequest> presentation{};
+    bool confirmed{false};
+};
+
+CAPTAIN_LAB_NOINLINE std::unique_ptr<AwayAreaKeeperBatchOutput> execute_away_area_keeper_request(
+    const JsonObject& obj, const captain::PhaseSessionState& input, const captain::ShotContent& content) {
+    reject_unknown_keys(
+        obj, {"version", "op", "session_hex", "ram_hex", "entry_phase", "ram_options",
+              "presentation", "retained_subtypes606", "blink620", "pressed", "home_keeper_y"},
+        "away_area_keeper_request");
+    const auto op_it = obj.find("op");
+    if (op_it == obj.end()) throw std::invalid_argument("Missing op in CMJAAK1 request");
+    const auto& op = require_string(op_it->second, "op");
+    const auto pres_opt = parse_optional_presentation(obj);
+    auto out = std::make_unique<AwayAreaKeeperBatchOutput>();
+
+    if (op == "away_open") {
+        if (!pres_opt) throw std::invalid_argument("away_open requires presentation");
+        captain::ClassicAwayAreaMenuObservation obs{};
+        obs.presentation = *pres_opt;
+        if (const auto it = obj.find("retained_subtypes606");
+            it != obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+            const auto& arr = require_array(it->second, "retained_subtypes606");
+            if (arr.size() != 4u) throw std::invalid_argument("retained_subtypes606 requires 4 bytes");
+            obs.retained_subtypes606 = std::array<std::uint8_t, 4>{
+                require_uint8(arr[0], "retained_subtypes606[0]"),
+                require_uint8(arr[1], "retained_subtypes606[1]"),
+                require_uint8(arr[2], "retained_subtypes606[2]"),
+                require_uint8(arr[3], "retained_subtypes606[3]")};
+        }
+        if (const auto it = obj.find("blink620");
+            it != obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+            obs.blink620 = require_uint8(it->second, "blink620");
+        }
+        auto adv = captain::open_saved_classic_away_area_menu(input, content, obs);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->confirmed = adv.confirmed;
+    } else if (op == "away_poll") {
+        const auto it = obj.find("pressed");
+        if (it == obj.end()) throw std::invalid_argument("away_poll requires pressed");
+        auto adv = captain::poll_saved_classic_away_area_menu(input, require_uint8(it->second, "pressed"), content);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->confirmed = adv.confirmed;
+    } else if (op == "away_register") {
+        auto adv = captain::register_saved_classic_away_area_choice(input, content);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->confirmed = adv.confirmed;
+    } else if (op == "home_open") {
+        if (!pres_opt) throw std::invalid_argument("home_open requires presentation");
+        auto adv = captain::open_saved_classic_home_area_menu(input, content, *pres_opt);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->confirmed = adv.confirmed;
+    } else if (op == "caught_home_control") {
+        const auto it = obj.find("home_keeper_y");
+        if (it == obj.end()) throw std::invalid_argument("caught_home_control requires home_keeper_y");
+        *out->state = captain::prepare_caught_home_keeper_control(input, require_uint8(it->second, "home_keeper_y"));
+    } else if (op == "resolve_ai_keeper") {
+        *out->state = captain::resolve_session_ai_keeper(input, content);
+    } else {
+        throw std::invalid_argument(std::string("Unsupported CMJAAK1 op: ") + op);
+    }
+    return out;
+}
+
+CAPTAIN_LAB_NOINLINE void emit_away_area_keeper_success(
+    std::ostream& out, const AwayAreaKeeperBatchOutput& res) {
+    const auto& s = *res.state;
+    const auto& f = s.current.field;
+    emit_common_batch_header(out, s, res.presentation);
+    out << ",\"confirmed\":" << (res.confirmed ? "true" : "false")
+        << ",\"selected_ids\":[";
+    for (std::size_t i = 0; i < 5u; ++i) {
+        if (i != 0u) out << ',';
+        out << unsigned(s.scheduling ? s.scheduling->selected_ids[i] : 0u);
+    }
+    out << "],\"area_defense\":";
+    if (s.area_defense) {
+        out << "{\"actions\":[";
+        for (std::size_t i = 0; i < 4u; ++i) {
+            if (i != 0u) out << ',';
+            out << unsigned(s.area_defense->actions[i]);
+        }
+        out << "],\"subtypes\":[";
+        for (std::size_t i = 0; i < 4u; ++i) {
+            if (i != 0u) out << ',';
+            out << unsigned(s.area_defense->subtypes[i]);
+        }
+        out << "],\"blink\":" << unsigned(s.area_defense->blink)
+            << ",\"pressed\":" << unsigned(s.area_defense->pressed) << '}';
+    } else {
+        out << "null";
+    }
+    out << ",\"hdc\":";
+    if (s.human_defense_choices) {
+        out << "{\"actions\":[";
+        for (std::size_t i = 0; i < 5u; ++i) {
+            if (i != 0u) out << ',';
+            out << unsigned(s.human_defense_choices->actions[i]);
+        }
+        out << "],\"subtypes\":[";
+        for (std::size_t i = 0; i < 5u; ++i) {
+            if (i != 0u) out << ',';
+            out << unsigned(s.human_defense_choices->subtypes[i]);
+        }
+        out << "]}";
+    } else {
+        out << "null";
+    }
+    out << ",\"keeper_menu_action\":";
+    if (s.keeper_menu_action) out << unsigned(*s.keeper_menu_action); else out << "null";
+    out << ",\"keeper_decision\":";
+    if (s.keeper_decision) {
+        out << "{\"result_code\":" << unsigned(s.keeper_decision->result_code)
+            << ",\"defense_action\":" << unsigned(s.keeper_decision->defense_action)
+            << ",\"defense_subtype\":" << unsigned(s.keeper_decision->defense_subtype)
+            << ",\"effect\":" << unsigned(s.keeper_decision->effect) << '}';
+    } else {
+        out << "null";
+    }
+    out << ",\"keeper0_stamina\":" << unsigned(f.roster[0].stamina)
+        << ",\"keeper1_stamina\":" << unsigned(f.roster[11].stamina)
+        << ",\"xp10\":" << unsigned(s.experience ? s.experience->totals[10] : 0u)
+        << ",\"decision_timer\":" << unsigned(s.control ? s.control->decision_timer : 0u)
+        << ",\"facing\":" << unsigned(s.control ? s.control->facing : 0u)
+        << ",\"display_parameter\":" << unsigned(s.control ? s.control->display_parameter : 0u)
+        << ",\"motion_requested\":" << unsigned(s.control ? s.control->motion_requested : 0u)
+        << ",\"script_flags\":" << unsigned(s.current.clock.script_flags)
+        << ",\"ball_mode\":" << unsigned(s.current.clock.ball_mode)
+        << ",\"movement_region\":" << unsigned(f.movement_region)
+        << "}\n";
+}
+
+CAPTAIN_LAB_NOINLINE int run_away_area_keeper_batch(const std::string& pack_path) {
+    std::unique_ptr<captain::ShotContent> content;
+    try {
+        content = load_shot_content_unique(pack_path);
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        bool blank = true;
+        for (const unsigned char ch : line) {
+            if (!std::isspace(ch)) { blank = false; break; }
+        }
+        if (blank) continue;
+
+        std::unique_ptr<captain::PhaseSessionState> decoded_state{};
+        std::string pre_session_hex;
+        try {
+            const auto parsed = JsonParser(line).parse();
+            const auto& obj = require_object(parsed, "request");
+            const auto ver_it = obj.find("version");
+            if (ver_it == obj.end() || require_string(ver_it->second, "version") != "CMJAAK1") {
+                throw std::invalid_argument("Expected CMJAAK1 request version");
+            }
+            const auto input = decode_batch_session(obj, decoded_state, pre_session_hex);
+            const auto out = execute_away_area_keeper_request(obj, *input, *content);
+            emit_away_area_keeper_success(std::cout, *out);
+        } catch (const std::exception& e) {
+            emit_batch_error(std::cout, e.what(), decoded_state, pre_session_hex);
+        }
+    }
+    std::cout.flush();
+    return 0;
+}
+
+struct OpponentKeeperSpecialSeqOutput {
+    std::unique_ptr<captain::PhaseSessionState> state{std::make_unique<captain::PhaseSessionState>()};
+    std::vector<captain::ControlPresentationRequest> presentation{};
+    captain::ClockContinuation clock{captain::ClockContinuation::ready};
+    std::optional<captain::BoundaryRestartKind> restart{};
+    bool side_music_requested{false};
+    unsigned rounds{0};
+    std::optional<std::uint8_t> winner{};
+};
+
+CAPTAIN_LAB_NOINLINE std::unique_ptr<OpponentKeeperSpecialSeqOutput> execute_okss_session_request(
+    const JsonObject& obj, const captain::PhaseSessionState& input, const captain::ShotContent& content) {
+    reject_unknown_keys(
+        obj, {"version", "op", "session_hex", "ram_hex", "entry_phase", "ram_options",
+              "presentation", "after66", "projection", "quarter_wave", "observed_motion", "actor",
+              "namespace_id", "action", "pressed"},
+        "okss_request");
+    const auto op_it = obj.find("op");
+    if (op_it == obj.end()) throw std::invalid_argument("Missing op in CMJOKSS1 request");
+    const auto& op = require_string(op_it->second, "op");
+    const auto pres_opt = parse_optional_presentation(obj);
+    std::optional<std::uint8_t> obs_motion{};
+    if (const auto it = obj.find("observed_motion");
+        it != obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+        obs_motion = require_uint8(it->second, "observed_motion");
+    }
+    auto out = std::make_unique<OpponentKeeperSpecialSeqOutput>();
+
+    if (op == "opp_choose_attack") {
+        auto adv = captain::choose_opponent_area_shot_attack(input, content);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->clock = adv.clock;
+    } else if (op == "opp_prepare_attack") {
+        auto adv = captain::prepare_opponent_area_shot_attack(input, content);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->clock = adv.clock;
+    } else if (op == "opp_project_keeper_event") {
+        const auto qit = obj.find("quarter_wave");
+        if (qit == obj.end()) throw std::invalid_argument("opp_project_keeper_event requires quarter_wave");
+        const auto& qarr = require_array(qit->second, "quarter_wave");
+        if (qarr.size() != 64u) throw std::invalid_argument("quarter_wave requires 64 ints");
+        auto vel = std::make_unique<captain::BallVelocityContent>();
+        for (std::size_t i = 0; i < 64u; ++i) vel->quarter_wave[i] = require_uint16(qarr[i], "quarter_wave[i]");
+        const auto after66 = parse_optional_presentation(obj, "after66");
+        std::optional<captain::OpponentAreaKeeperEventProjection> proj_opt{};
+        if (const auto it = obj.find("projection");
+            it != obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+            const auto& arr = require_array(it->second, "projection");
+            if (arr.size() != 3u) throw std::invalid_argument("projection requires 3 bytes");
+            proj_opt = captain::OpponentAreaKeeperEventProjection{
+                require_uint8(arr[0], "projection[0]"),
+                require_uint8(arr[1], "projection[1]"),
+                require_uint8(arr[2], "projection[2]")};
+        }
+        auto adv = captain::project_opponent_area_keeper_event(
+            input, after66, proj_opt, *vel);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->clock = adv.clock;
+    } else if (op == "opp_prepare_deflection") {
+        if (!content.capture_clearance) throw std::invalid_argument("Shot pack missing capture_clearance");
+        auto res = captain::prepare_opponent_area_shot_deflection(input, *content.capture_clearance, obs_motion);
+        *out->state = std::move(res.state);
+        out->side_music_requested = res.request_side_music;
+    } else if (op == "opp_resolve_deflection_race") {
+        auto res = captain::resolve_opponent_area_shot_deflection_race(input, content, obs_motion);
+        *out->state = std::move(res.state);
+        out->rounds = res.rounds;
+        out->winner = res.winner;
+        out->side_music_requested = res.request_side_music;
+    } else if (op == "opp_ack_timeout") {
+        if (!pres_opt) throw std::invalid_argument("opp_ack_timeout requires presentation");
+        auto adv = captain::acknowledge_opponent_area_shot_timeout(input, *pres_opt);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->clock = adv.clock;
+    } else if (op == "opp_prepare_control") {
+        auto res = captain::prepare_opponent_area_shot_control(input);
+        *out->state = std::move(res.state);
+        out->presentation = std::move(res.presentation);
+    } else if (op == "opp_recover_ball") {
+        auto rec = captain::recover_opponent_area_shot_ball(input, content, obs_motion);
+        *out->state = std::move(rec.state);
+        out->restart = rec.restart;
+        out->side_music_requested = rec.side_music_requested;
+    } else if (op == "sm_begin") {
+        const auto actor = require_uint8(obj.at("actor"), "actor");
+        const auto ns = static_cast<captain::SpecialMoveNamespace>(require_uint8(obj.at("namespace_id"), "namespace_id"));
+        const auto action = require_uint8(obj.at("action"), "action");
+        *out->state = captain::begin_session_special_move_menu(input, actor, ns, action, content);
+    } else if (op == "sm_poll") {
+        const auto pressed = require_uint8(obj.at("pressed"), "pressed");
+        *out->state = captain::poll_session_special_move_menu(input, pressed);
+    } else if (op == "sm_inspect") {
+        *out->state = captain::inspect_session_special_move_menu(input, content);
+    } else if (op == "sm_normalize") {
+        *out->state = captain::normalize_session_special_move_attack(input);
+    } else {
+        throw std::invalid_argument(std::string("Unsupported CMJOKSS1 session op: ") + op);
+    }
+    return out;
+}
+
+CAPTAIN_LAB_NOINLINE bool handle_okss_non_session_op(
+    std::string_view op, const JsonObject& obj, const captain::ShotContent& content, std::ostream& out) {
+    if (op == "home_keeper_special") {
+        if (!content.special_moves) throw std::invalid_argument("Shot pack missing special_moves");
+        const auto raw_type = require_uint8(obj.at("raw_type"), "raw_type");
+        const auto choice = captain::home_keeper_special_choice(raw_type, *content.special_moves);
+        out << "{\"ok\":true,\"eligible\":" << (choice ? "true" : "false") << ",\"action\":";
+        if (choice) out << unsigned(choice->action); else out << "null";
+        out << ",\"raw_subtype\":";
+        if (choice) out << unsigned(choice->raw_subtype); else out << "null";
+        out << "}\n";
+        return true;
+    }
+    if (op == "shot_seq_explicit" || op == "shot_seq_action0") {
+        const auto& gk_obj = require_object(obj.at("keeper"), "keeper");
+        const auto& out_obj = require_object(obj.at("outcome"), "outcome");
+        captain::GoalkeeperInput gk{};
+        gk.roll.base = require_uint16(gk_obj.at("base"), "keeper.base");
+        gk.roll.random_first = require_uint8(gk_obj.at("r1"), "keeper.r1");
+        gk.roll.random_second = require_uint8(gk_obj.at("r2"), "keeper.r2");
+        gk.roll.range = content.keeper_range;
+        gk.roll.offset = content.keeper_offset;
+        gk.roll.context = require_uint8(gk_obj.at("context"), "keeper.context");
+        gk.roll.defender_slot = require_uint8(gk_obj.at("defender_slot"), "keeper.defender_slot");
+        gk.roll.subtype = require_uint8(gk_obj.at("subtype"), "keeper.subtype");
+        gk.critical_threshold = require_uint8(gk_obj.at("critical_threshold"), "keeper.critical_threshold");
+        gk.stored_timer = require_uint8(gk_obj.at("stored_timer"), "keeper.stored_timer");
+        gk.elapsed = require_uint8(gk_obj.at("elapsed"), "keeper.elapsed");
+        gk.stored_penalty = require_uint8(gk_obj.at("stored_penalty"), "keeper.stored_penalty");
+        gk.thresholds = content.keeper_thresholds;
+
+        captain::ShotOutcomeInput soi{};
+        soi.possession_side = require_uint8(out_obj.at("possession_side"), "outcome.possession_side");
+        soi.opponent_team = require_uint8(out_obj.at("opponent_team"), "outcome.opponent_team");
+        soi.story_state = require_uint8(out_obj.at("story_state"), "outcome.story_state");
+        soi.defense_action = require_uint8(out_obj.at("defense_action"), "outcome.defense_action");
+        soi.random_first = require_uint8(out_obj.at("r1"), "outcome.r1");
+        soi.random_second = require_uint8(out_obj.at("r2"), "outcome.r2");
+        soi.timer_selector = require_uint8(out_obj.at("timer_selector"), "outcome.timer_selector");
+        soi.keeper_penalty_duration = require_uint8(out_obj.at("penalty_duration"), "outcome.penalty_duration");
+        soi.keeper_stun = require_uint8(out_obj.at("stun"), "outcome.stun");
+        soi.left_goals = require_uint8(out_obj.at("left_goals"), "outcome.left_goals");
+        soi.right_goals = require_uint8(out_obj.at("right_goals"), "outcome.right_goals");
+        soi.ball_owner = require_uint8(out_obj.at("ball_owner"), "outcome.ball_owner");
+        soi.ball_x = require_uint8(out_obj.at("ball_x"), "outcome.ball_x");
+        soi.ball_y = require_uint8(out_obj.at("ball_y"), "outcome.ball_y");
+        soi.defenders = require_uint8(out_obj.at("defenders"), "outcome.defenders");
+        soi.ball_active = require_uint8(out_obj.at("ball_active"), "outcome.ball_active");
+        soi.kickoff = require_uint8(out_obj.at("kickoff"), "outcome.kickoff");
+        soi.punch_intervals = content.punch_intervals;
+
+        if (op == "shot_seq_explicit") {
+            const auto& e_obj = require_object(obj.at("energy"), "energy");
+            const auto& a_obj = require_object(obj.at("action"), "action");
+            captain::ShotSequenceInput seq{};
+            seq.energy = {
+                require_uint16(e_obj.at("stamina"), "energy.stamina"),
+                require_uint16(e_obj.at("cost"), "energy.cost"),
+                require_uint8(e_obj.at("player_id"), "energy.player_id"),
+                require_uint8(e_obj.at("side"), "energy.side"),
+                require_uint8(e_obj.at("action"), "energy.action"),
+                require_uint8(e_obj.at("subtype"), "energy.subtype"),
+                require_bool(e_obj.at("skip_home_side"), "energy.skip_home_side"),
+                require_bool(e_obj.at("incoming_carry"), "energy.incoming_carry")};
+            seq.action = {
+                require_uint8(a_obj.at("base_strength"), "action.base_strength"),
+                require_uint8(a_obj.at("r1"), "action.r1"),
+                require_uint8(a_obj.at("r2"), "action.r2"),
+                false,
+                require_uint8(a_obj.at("subtype"), "action.subtype"),
+                require_bool(a_obj.at("carry"), "action.carry")};
+            seq.keeper = gk;
+            seq.outcome = soi;
+            const auto res = captain::resolve_explicit_shot(seq);
+            out << "{\"ok\":true,\"stamina\":" << res.energy.stamina
+                << ",\"weakened\":" << (res.energy.weakened ? "true" : "false")
+                << ",\"power\":" << res.action.power
+                << ",\"atk_subtype\":" << unsigned(res.action.subtype)
+                << ",\"gk_result\":" << unsigned(res.keeper.result_code)
+                << ",\"gk_score\":" << unsigned(res.keeper.score)
+                << ",\"event\":" << static_cast<unsigned>(res.outcome.event)
+                << ",\"left_goals\":" << unsigned(res.outcome.left_goals)
+                << ",\"right_goals\":" << unsigned(res.outcome.right_goals)
+                << ",\"out_side\":" << unsigned(res.outcome.possession_side)
+                << ",\"out_owner\":" << unsigned(res.outcome.ball_owner)
+                << ",\"out_timer\":" << unsigned(res.outcome.keeper_timer)
+                << ",\"out_penalty\":" << unsigned(res.outcome.keeper_penalty)
+                << ",\"out_stun\":" << unsigned(res.outcome.keeper_stun) << "}\n";
+            return true;
+        }
+        captain::Action0ShotContinuationInput a0{};
+        a0.action_code = require_uint8(obj.at("action_code"), "action_code");
+        a0.field_result_code = require_uint8(obj.at("field_result_code"), "field_result_code");
+        a0.post_loop_active_defenders = require_uint8(obj.at("post_loop_active_defenders"), "post_loop_active_defenders");
+        a0.field_proximity_carry = require_bool(obj.at("field_proximity_carry"), "field_proximity_carry");
+        a0.opposing_keeper_status = require_uint8(obj.at("opposing_keeper_status"), "opposing_keeper_status");
+        a0.power_after_contacts = require_uint16(obj.at("power_after_contacts"), "power_after_contacts");
+        a0.subtype_after_contacts = require_uint8(obj.at("subtype_after_contacts"), "subtype_after_contacts");
+        a0.keeper = gk;
+        a0.outcome = soi;
+        const auto res = captain::resolve_action0_shot_continuation(a0);
+        out << "{\"ok\":true,\"route\":" << static_cast<unsigned>(res.route)
+            << ",\"gk_result\":";
+        if (res.keeper) out << unsigned(res.keeper->result_code); else out << "null";
+        out << ",\"event\":";
+        if (res.outcome) out << static_cast<unsigned>(res.outcome->event); else out << "null";
+        out << ",\"out_side\":";
+        if (res.outcome) out << unsigned(res.outcome->possession_side); else out << "null";
+        out << ",\"out_owner\":";
+        if (res.outcome) out << unsigned(res.outcome->ball_owner); else out << "null";
+        out << "}\n";
+        return true;
+    }
+    if (op == "shot_scene_keeper") {
+        captain::ShotSceneOptions opts{};
+        opts.side = require_uint8(obj.at("side"), "side");
+        opts.keeper_timer = require_uint8(obj.at("keeper_timer"), "keeper_timer");
+        opts.keeper_duration = require_uint8(obj.at("keeper_duration"), "keeper_duration");
+        opts.keeper_penalty = require_uint8(obj.at("keeper_penalty"), "keeper_penalty");
+        opts.keeper_stun = require_uint8(obj.at("keeper_stun"), "keeper_stun");
+        const auto& arr = require_array(obj.at("recovery_steps"), "recovery_steps");
+        for (const auto& step : arr) opts.recovery_steps.push_back(require_uint8(step, "recovery_steps[]"));
+        const auto kstate = captain::resolve_shot_scene_keeper_state(opts);
+        out << "{\"ok\":true,\"timer\":" << unsigned(kstate.timer)
+            << ",\"penalty_duration\":" << unsigned(kstate.penalty_duration)
+            << ",\"penalty\":" << unsigned(kstate.penalty)
+            << ",\"stun\":" << unsigned(kstate.stun) << "}\n";
+        return true;
+    }
+    return false;
+}
+
+CAPTAIN_LAB_NOINLINE void emit_okss_session_success(
+    std::ostream& out, const OpponentKeeperSpecialSeqOutput& res) {
+    const auto& s = *res.state;
+    emit_common_batch_header(out, s, res.presentation);
+    out << ",\"clock\":";
+    write_json_string(out, clock_continuation_token(res.clock));
+    out << ",\"side_music_requested\":" << (res.side_music_requested ? "true" : "false")
+        << ",\"rounds\":" << res.rounds << ",\"winner\":";
+    if (res.winner) out << unsigned(*res.winner); else out << "null";
+    out << ",\"restart\":";
+    if (res.restart) write_json_string(out, restart_kind_token(*res.restart)); else out << "null";
+    out << ",\"sm_menu\":";
+    if (s.special_move_context && s.special_move_context->menu) {
+        const auto& m = *s.special_move_context->menu;
+        out << "{\"stage\":" << static_cast<unsigned>(m.stage)
+            << ",\"cursor\":" << unsigned(m.chooser.cursor)
+            << ",\"uses_chooser\":" << (m.uses_chooser ? "true" : "false")
+            << ",\"options\":[";
+        for (std::size_t i = 0; i < m.chooser.special_options.size(); ++i) {
+            if (i != 0u) out << ',';
+            out << unsigned(m.chooser.special_options[i]);
+        }
+        out << "],\"raw_result\":";
+        if (m.chooser.result) out << unsigned(*m.chooser.result); else out << "null";
+        out << ",\"selected_raw\":";
+        if (m.selected_raw_subtype) out << unsigned(*m.selected_raw_subtype); else out << "null";
+        out << ",\"normalized\":";
+        if (m.normalized_subtype) out << unsigned(*m.normalized_subtype); else out << "null";
+        out << ",\"inspection\":";
+        if (m.inspection) {
+            out << "{\"raw_cost\":" << m.inspection->raw_cost
+                << ",\"effect\":" << unsigned(m.inspection->effect)
+                << ",\"flags\":" << unsigned(m.inspection->flags)
+                << ",\"affordable\":" << (m.inspection->affordable ? "true" : "false") << '}';
+        } else {
+            out << "null";
+        }
+        out << '}';
+    } else {
+        out << "null";
+    }
+    out << ",\"move_cost43f\":";
+    if (s.special_move_context && s.special_move_context->move_cost43f) out << unsigned(*s.special_move_context->move_cost43f);
+    else out << "null";
+    out << ",\"prepared_strength32\":";
+    if (s.special_move_context && s.special_move_context->prepared_strength32) out << unsigned(*s.special_move_context->prepared_strength32);
+    else out << "null";
+    out << ",\"cursor622\":";
+    if (s.special_move_context && s.special_move_context->cursor622) out << unsigned(*s.special_move_context->cursor622);
+    else out << "null";
+    out << ",\"move_effect\":" << unsigned(s.action ? s.action->move_effect : 0u)
+        << ",\"move_flags\":" << unsigned(s.action ? s.action->move_flags : 0u)
+        << ",\"power\":" << unsigned(s.action ? s.action->power : 0u)
+        << ",\"ball_trajectory\":";
+    if (s.ball_trajectory) {
+        out << "{\"x\":" << s.ball_trajectory->x << ",\"y\":" << s.ball_trajectory->y
+            << ",\"vx\":" << s.ball_trajectory->vx << ",\"vy\":" << s.ball_trajectory->vy
+            << ",\"dir\":" << unsigned(s.ball_trajectory->direction) << '}';
+    } else {
+        out << "null";
+    }
+    out << "}\n";
+}
+
+CAPTAIN_LAB_NOINLINE int run_opponent_keeper_special_seq_batch(const std::string& pack_path) {
+    std::unique_ptr<captain::ShotContent> content;
+    try {
+        content = load_shot_content_unique(pack_path);
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        bool blank = true;
+        for (const unsigned char ch : line) {
+            if (!std::isspace(ch)) { blank = false; break; }
+        }
+        if (blank) continue;
+
+        std::unique_ptr<captain::PhaseSessionState> decoded_state{};
+        std::string pre_session_hex;
+        try {
+            const auto parsed = JsonParser(line).parse();
+            const auto& obj = require_object(parsed, "request");
+            const auto ver_it = obj.find("version");
+            if (ver_it == obj.end() || require_string(ver_it->second, "version") != "CMJOKSS1") {
+                throw std::invalid_argument("Expected CMJOKSS1 request version");
+            }
+            const auto op_it = obj.find("op");
+            if (op_it == obj.end()) throw std::invalid_argument("Missing op in CMJOKSS1 request");
+            const auto& op = require_string(op_it->second, "op");
+            if (handle_okss_non_session_op(op, obj, *content, std::cout)) {
+                continue;
+            }
+            const auto input = decode_batch_session(obj, decoded_state, pre_session_hex);
+            if (op == "sm_options") {
+                const auto actor = require_uint8(obj.at("actor"), "actor");
+                const auto ns = static_cast<captain::SpecialMoveNamespace>(require_uint8(obj.at("namespace_id"), "namespace_id"));
+                const auto action = require_uint8(obj.at("action"), "action");
+                const auto opts = captain::session_special_move_options(*input, actor, ns, action, *content);
+                std::cout << "{\"ok\":true,\"options\":[";
+                for (std::size_t i = 0; i < opts.size(); ++i) {
+                    if (i != 0u) std::cout << ',';
+                    std::cout << unsigned(opts[i]);
+                }
+                std::cout << "]}\n";
+                continue;
+            }
+            const auto out = execute_okss_session_request(obj, *input, *content);
+            emit_okss_session_success(std::cout, *out);
+        } catch (const std::exception& e) {
+            emit_batch_error(std::cout, e.what(), decoded_state, pre_session_hex);
+        }
+    }
+    std::cout.flush();
+    return 0;
 }
 
 CAPTAIN_LAB_NOINLINE int run_direct_menu_dribble_flight_batch(const std::string& pack_path) {
@@ -3141,6 +3997,27 @@ int main(int argc, char** argv) {
             return 2;
         }
         return run_direct_menu_dribble_flight_batch(argv[2]);
+    }
+    if (argc >= 2 && std::string_view(argv[1]) == "--home-area-shot") {
+        if (argc != 3) {
+            std::cerr << "Usage: captain-phase-session --home-area-shot PACK\n";
+            return 2;
+        }
+        return run_home_area_shot_batch(argv[2]);
+    }
+    if (argc >= 2 && std::string_view(argv[1]) == "--away-area-keeper") {
+        if (argc != 3) {
+            std::cerr << "Usage: captain-phase-session --away-area-keeper PACK\n";
+            return 2;
+        }
+        return run_away_area_keeper_batch(argv[2]);
+    }
+    if (argc >= 2 && std::string_view(argv[1]) == "--opponent-keeper-special-seq") {
+        if (argc != 3) {
+            std::cerr << "Usage: captain-phase-session --opponent-keeper-special-seq PACK\n";
+            return 2;
+        }
+        return run_opponent_keeper_special_seq_batch(argv[2]);
     }
     if (argc < 3) {
         std::cerr << "Usage: captain-phase-session PACK STATE [--contact CODE | --rewarded-contact CODE] --defender ID; "
