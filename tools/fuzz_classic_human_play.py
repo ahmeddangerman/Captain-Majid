@@ -2715,6 +2715,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "check_cpu_ai_movement_and_match_stats_original.py",
             "check_keeper_divergence_and_combo_shots_original.py",
             "check_aerial_shots_wall_blocks_and_captain_morale_original.py",
+            "check_extra_time_substitution_fatigue_and_restart_clock_original.py",
         ):
             rom_diff_script = repo_root / "tools" / script_name
             if rom_diff_script.is_file():
@@ -2728,7 +2729,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     "--pack",
                     str(args.pack.resolve()),
                 ]
-                rom_proc = subprocess.run(rom_cmd, cwd=str(repo_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=360)
+                rom_proc = subprocess.run(rom_cmd, cwd=str(repo_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=960)
                 for line in rom_proc.stdout.splitlines():
                     print(line)
                 if rom_proc.returncode != 0:

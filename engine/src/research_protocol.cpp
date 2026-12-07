@@ -63,7 +63,9 @@
 #include "captain/selected_dispatch.hpp"
 #include "captain/shot_content.hpp"
 #include "captain/classic_roster_setup.hpp"
+#include "captain/classic_agy_save_slots.hpp"
 #include "captain/prepared_attack.hpp"
+#include "captain/restart_options.hpp"
 
 #include <array>
 #include <charconv>
@@ -3739,6 +3741,310 @@ int run_aerial_wall_captain_batch(const captain::ShotContent& content) {
     return std::cin.bad() ? 1 : 0;
 }
 
+int run_et_subs_restart_batch(const captain::ShotContent& content, const char* pack_path) {
+    if (!content.world_step || !content.boundary_restart || !content.goal_kick_formation || !content.action_menu) {
+        return 2;
+    }
+    const auto pack_id = captain::match_content_identity(
+        pack_path, std::nullopt, std::nullopt);
+    auto field = std::make_unique<captain::FieldPhaseState>();
+    auto bench = std::make_unique<captain::ClassicBenchState>();
+    auto session = std::make_unique<captain::PhaseSessionState>();
+    auto runtime = std::make_unique<captain::MatchRuntimeState>();
+    auto restored = std::make_unique<captain::MatchRuntimeState>();
+    auto selected = std::make_unique<captain::ShotContent>();
+    auto slots = std::make_unique<captain::agy::CampaignSaveSlots>();
+
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        std::istringstream stream(line);
+        std::string cmd;
+        if (!(stream >> cmd)) return 1;
+        try {
+            if (cmd == "etrecovery") {
+                std::array<std::uint32_t, 13> v{};
+                if (!read_fields(stream, v, v.size())) return 1;
+                if (v[0] > 255u || v[3] > 99u || v[4] > 99u ||
+                    v[7] > 65535u || v[8] > 255u || v[9] > 255u || v[10] > 255u ||
+                    v[11] > 255u || v[12] > 255u) {
+                    return 1;
+                }
+                if (v[2] > 3u) throw std::invalid_argument("Invalid classic period index");
+                if (v[5] != 0u && v[5] != 11u) throw std::invalid_argument("Invalid opening kickoff side");
+                if (v[8] == 250u) {
+                    *session = captain::PhaseSessionState{};
+                    session->phase = captain::FieldSessionPhase::control_ready;
+                    (void)captain::transition_classic_period_session(
+                        *session, captain::ClassicPeriodEvent::tick, {},
+                        content.field_players, content.goalkeepers, &*content.world_step);
+                    return 1;
+                }
+                const auto period = static_cast<captain::ClassicMatchPeriod>(v[2]);
+                captain::ClassicOriginalPeriodContext orig{};
+                orig.stage = static_cast<std::uint8_t>(v[0]);
+                orig.opponent_team = static_cast<std::uint8_t>(v[1]);
+                orig.opening_kickoff_side = static_cast<std::uint8_t>(v[5]);
+                if (v[6] != 255u) orig.penalty_start_random = static_cast<std::uint8_t>(v[6]);
+                const auto decision = captain::resolve_original_classic_period_end(
+                    period, {static_cast<std::uint8_t>(v[3]), static_cast<std::uint8_t>(v[4])}, orig);
+
+                unsigned slot5_stam = 0u, slot9_stam = 0u, motion_clr = 1u, keepers_clr = 1u, post_m44d = 0u;
+                if (decision.action == captain::ClassicPeriodActionKind::start_next_period) {
+                    *field = captain::FieldPhaseState{};
+                    for (std::uint8_t s = 0u; s < 22u; ++s) {
+                        const std::uint8_t ptype = (s == 9u) ? 32u : (s == 10u ? 1u : (s < 10u ? std::uint8_t(s + 2u) : std::uint8_t(5u)));
+                        const std::uint16_t stam = (s >= 12u)
+                            ? static_cast<std::uint16_t>((v[7] & 0xFF00u) | 0x0044u)
+                            : static_cast<std::uint16_t>(v[7]);
+                        field->roster[s] = {ptype, 5u, stam};
+                    }
+                    field->motion[0].status = static_cast<std::uint8_t>(v[8]);
+                    field->motion[15].status = static_cast<std::uint8_t>(v[8]);
+                    field->keepers[0] = {0u, 0u, static_cast<std::uint8_t>(v[10]), static_cast<std::uint8_t>(v[9])};
+                    field->keepers[1] = {0u, 0u, static_cast<std::uint8_t>(v[10]), static_cast<std::uint8_t>(v[9])};
+                    const auto next = captain::prepare_classic_next_period_field(
+                        *field, decision, content.field_players, content.goalkeepers,
+                        *content.world_step, orig, static_cast<std::uint8_t>(v[11]));
+                    slot5_stam = next.roster[5].stamina;
+                    slot9_stam = next.roster[9].stamina;
+                    for (const auto& m : next.motion) {
+                        if (m.status != 0u) { motion_clr = 0u; break; }
+                    }
+                    if (next.keepers[0].stun != 0u || next.keepers[0].penalty != 0u ||
+                        next.keepers[1].stun != 0u || next.keepers[1].penalty != 0u) {
+                        keepers_clr = 0u;
+                    }
+                    *bench = captain::ClassicBenchState{};
+                    bench->campaign = 2u;
+                    post_m44d = captain::apply_classic_post_match_misugi_fatigue(
+                        next.roster, *bench, static_cast<std::uint8_t>(v[12]));
+                }
+                std::cout << static_cast<unsigned>(decision.action) << ' '
+                          << (decision.next_period ? static_cast<unsigned>(*decision.next_period) : 255u) << ' '
+                          << decision.next_clock_remaining << ' '
+                          << (decision.action == captain::ClassicPeriodActionKind::start_next_period
+                                  ? static_cast<unsigned>(decision.next_kickoff_side) : 255u) << ' '
+                          << static_cast<unsigned>(decision.stamina_recovery_index) << ' '
+                          << (decision.outcome ? static_cast<unsigned>(*decision.outcome) : 255u) << ' '
+                          << (decision.result_route ? static_cast<unsigned>(*decision.result_route) : 255u) << ' '
+                          << (decision.penalty_first_kicker_side ? static_cast<unsigned>(*decision.penalty_first_kicker_side) : 255u) << ' '
+                          << slot5_stam << ' '
+                          << slot9_stam << ' '
+                          << motion_clr << ' '
+                          << keepers_clr << ' '
+                          << post_m44d << '\n';
+            } else if (cmd == "subpersist") {
+                std::array<std::uint32_t, 10> v{};
+                if (!read_fields(stream, v, v.size())) return 1;
+                if (v[0] >= 34u) return 1;
+                captain::select_classic_fixture_content_into(content, static_cast<std::uint8_t>(v[0]), *selected);
+                captain::ClassicMatchFixtureSpec spec{};
+                spec.campaign = static_cast<std::uint8_t>(v[1]);
+                spec.opponent_stage = static_cast<std::uint8_t>(v[0]);
+                spec.half_clock = (v[0] == 14u || v[0] == 18u || v[0] >= 26u) ? 210u : 180u;
+                for (std::uint8_t i = 0u; i < 11u; ++i) {
+                    spec.home_lineup[i] = {static_cast<std::uint8_t>(i == 10u ? 1u : (i + 2u)), 5u, std::nullopt};
+                    spec.away_lineup[i] = {static_cast<std::uint8_t>(i == 0u ? 0u : 5u), 5u, std::nullopt};
+                }
+                *session = captain::create_classic_match_session(
+                    spec, selected->field_players, selected->goalkeepers, *selected->world_step);
+                for (std::uint8_t s = 1u; s <= 10u; ++s) {
+                    session->current.field.motion[s - 1u].x = static_cast<std::uint16_t>((64u + s) << 8u);
+                }
+                *bench = captain::ClassicBenchState{};
+                bench->campaign = static_cast<std::uint8_t>(v[1]);
+                for (std::size_t j = 0u; j < 8u; ++j) {
+                    bench->slots[j] = {static_cast<std::uint8_t>(j == 7u ? 32u : (24u + j)), 5u, 0u};
+                }
+                bench->slots[8] = {20u, 5u, 0u};
+                bench->slots[9] = {21u, 5u, 0u};
+                *bench = captain::initialize_classic_bench_stamina(
+                    *bench, static_cast<std::uint8_t>(v[2]),
+                    selected->field_players, selected->goalkeepers, *selected->world_step);
+                if (v[9] == 2u) {
+                    bench->slots[static_cast<std::size_t>(v[4])] = {0u, 0u, 0u};
+                }
+                const unsigned bench7_stam = bench->slots[captain::kClassicMisugiBenchIndex].stamina;
+                const auto sub1 = captain::substitute_classic_bench_player(
+                    session->current.field, *bench, static_cast<std::uint8_t>(v[3]), static_cast<std::size_t>(v[4]));
+                *field = sub1.field;
+                *bench = sub1.bench;
+                if (v[9] == 3u) {
+                    bench->substitutions_used = 3u;
+                }
+                *field = captain::swap_classic_active_outfield_slots(
+                    *field, static_cast<std::uint8_t>(v[5]), static_cast<std::uint8_t>(v[6]), false);
+                const auto swap_a_type = static_cast<unsigned>(field->roster[static_cast<std::size_t>(v[5])].type);
+                const auto swap_b_type = static_cast<unsigned>(field->roster[static_cast<std::size_t>(v[6])].type);
+                std::size_t use_b2 = static_cast<std::size_t>(v[8]);
+                if (v[9] == 1u) {
+                    use_b2 = static_cast<std::size_t>(v[4]); // Re-entry of subbed-out starter!
+                }
+                const auto sub2 = captain::substitute_classic_bench_player(
+                    *field, *bench, static_cast<std::uint8_t>(v[7]), use_b2);
+                *field = sub2.field;
+                *bench = sub2.bench;
+                unsigned coords_ok = 1u;
+                for (std::uint8_t s = 1u; s <= 10u; ++s) {
+                    if ((field->motion[s - 1u].x >> 8u) != unsigned(64u + s)) coords_ok = 0u;
+                }
+                *runtime = captain::MatchRuntimeState{};
+                runtime->session = *session;
+                runtime->session.current.field = *field;
+                std::ostringstream out1(std::ios::binary);
+                captain::write_match_save(out1, *runtime, pack_id);
+                std::istringstream in1(out1.str(), std::ios::binary);
+                *restored = captain::load_match_save(in1, pack_id);
+                std::ostringstream out2(std::ios::binary);
+                captain::write_match_save(out2, *restored, pack_id);
+                const unsigned cmjmatch_ok = (out1.str() == out2.str() &&
+                    restored->session.current.field.roster[static_cast<std::size_t>(v[7])].type == sub2.incoming_type &&
+                    restored->session.current.field.roster[static_cast<std::size_t>(v[5])].type == swap_a_type) ? 1u : 0u;
+
+                *slots = captain::agy::CampaignSaveSlots{};
+                captain::agy::CampaignSaveRecord rec{};
+                rec.campaign.current_stage = static_cast<std::uint8_t>(v[0]);
+                rec.campaign.total_matches_played = static_cast<std::uint16_t>(v[0] + 1u);
+                rec.label = "Stage " + std::to_string(v[0] + 1u);
+                const std::size_t sidx = static_cast<std::size_t>(v[0] % 8u);
+                if (slots->write_slot(sidx, rec) != captain::agy::SaveSlotsError::ok) return 1;
+                const auto bin = slots->serialize_binary();
+                captain::agy::CampaignSaveSlots slots_back;
+                unsigned cmjslots_ok = 0u;
+                if (captain::agy::CampaignSaveSlots::parse_binary(bin, slots_back) == captain::agy::SaveSlotsError::ok) {
+                    captain::agy::CampaignSaveRecord rec_back{};
+                    if (slots_back.read_slot(sidx, rec_back) == captain::agy::SaveSlotsError::ok && rec_back == rec) {
+                        cmjslots_ok = 1u;
+                    }
+                }
+                const auto post_m44d = captain::apply_classic_post_match_misugi_fatigue(
+                    restored->session.current.field.roster, *bench, static_cast<std::uint8_t>(v[2]));
+                std::cout << bench7_stam << ' '
+                          << static_cast<unsigned>(sub1.incoming_type) << ' '
+                          << swap_a_type << ' '
+                          << swap_b_type << ' '
+                          << static_cast<unsigned>(sub2.incoming_type) << ' '
+                          << static_cast<unsigned>(bench->substitutions_used) << ' '
+                          << coords_ok << ' '
+                          << cmjmatch_ok << ' '
+                          << cmjslots_ok << ' '
+                          << static_cast<unsigned>(post_m44d) << '\n';
+            } else if (cmd == "restartclock") {
+                std::array<std::uint32_t, 13> v{};
+                if (!read_fields(stream, v, v.size())) return 1;
+                *session = captain::PhaseSessionState{};
+                session->phase = captain::FieldSessionPhase::boundary_restart;
+                session->action = captain::ActionContext{};
+                session->control = captain::ControlContext{};
+                session->control->controlled_player = 1u;
+                session->scheduling = captain::SchedulingContext{};
+                session->experience = captain::ExperienceState{};
+                session->recovery = captain::RecoveryContext{};
+                session->recovery->ball_variant = static_cast<std::uint8_t>(v[3]);
+                session->current.clock = {
+                    static_cast<std::uint16_t>(v[5]), static_cast<std::uint8_t>(v[6]), 0u, 0u, 0u};
+                auto& f = session->current.field;
+                f.side = static_cast<std::uint8_t>(v[0]);
+                f.ball_x = static_cast<std::uint8_t>(v[1]);
+                f.ball_y = static_cast<std::uint8_t>(v[2]);
+                f.ball_cell = 100u;
+                for (std::uint8_t s = 0u; s < 22u; ++s) {
+                    f.roster[s] = {static_cast<std::uint8_t>((s % 10u) + 1u), 5u, 400u};
+                }
+                for (std::size_t i = 0u; i < f.motion.size(); ++i) {
+                    f.motion[i].x = static_cast<std::uint16_t>((100u << 8u) | 1u);
+                    f.motion[i].y = static_cast<std::uint16_t>((120u << 8u) | 1u);
+                }
+                f.keepers[0] = {0u, 0u, 2u, static_cast<std::uint8_t>(v[9])};
+                f.keepers[1] = {0u, 0u, 2u, static_cast<std::uint8_t>(v[10])};
+                f.motion[0].status = 3u;
+                f.motion[19].status = 5u;
+
+                captain::BoundaryRestartObservation obs{};
+                obs.caller_mode = static_cast<std::uint8_t>(v[4]);
+                if (v[12] == 3u) {
+                    obs.buttons = std::array<std::uint8_t, 2>{0u, 128u};
+                    (void)captain::poll_prepared_restart_options(*session, 0u, 128u);
+                }
+                auto adv = captain::begin_boundary_restart(*session, obs, content);
+                const unsigned kind = adv.boundary ? static_cast<unsigned>(*adv.boundary) : 255u;
+                const unsigned caller_id = static_cast<unsigned>(adv.state.boundary_restart->caller);
+                const unsigned kclr = (adv.keeper_y_low_cleared &&
+                    adv.state.current.field.keepers[0].stun == 0u && adv.state.current.field.keepers[0].penalty == 0u &&
+                    adv.state.current.field.keepers[1].stun == 0u && adv.state.current.field.keepers[1].penalty == 0u) ? 1u : 0u;
+
+                *session = std::move(adv.state);
+                for (unsigned step = 0u; step < 24u && session->phase != captain::FieldSessionPhase::restart_clock_ready; ++step) {
+                    if (session->phase == captain::FieldSessionPhase::restart_options) {
+                        *session = captain::poll_prepared_restart_options(*session, 128u, 128u).state;
+                        adv.presentation.clear();
+                        continue;
+                    }
+                    captain::BoundaryRestartObservation step_obs{};
+                    step_obs.random_values = std::array<std::uint8_t, 2>{
+                        static_cast<std::uint8_t>(v[7]), static_cast<std::uint8_t>(v[8])};
+                    step_obs.home_keeper_y = std::uint8_t{124u};
+                    step_obs.away_keeper_y = std::uint8_t{124u};
+                    if (!adv.presentation.empty()) {
+                        step_obs.presentation = captain::BoundaryRestartPresentation{0u, 0u};
+                    }
+                    if (session->phase == captain::FieldSessionPhase::restart_taker_poll ||
+                        session->phase == captain::FieldSessionPhase::restart_formation_confirm ||
+                        session->phase == captain::FieldSessionPhase::restart_target_poll ||
+                        session->phase == captain::FieldSessionPhase::restart_target_choice) {
+                        step_obs.buttons = std::array<std::uint8_t, 2>{0u, 128u};
+                    } else if (session->phase == captain::FieldSessionPhase::restart_action_poll) {
+                        std::uint8_t btn = 128u;
+                        if (!(session->action->cursor & 128u) && content.action_menu) {
+                            btn = 1u;
+                            for (std::uint8_t d = 0u; d < 4u; ++d) {
+                                if (content.action_menu->directions[4][d] == 1u) {
+                                    btn = static_cast<std::uint8_t>(1u << d);
+                                    break;
+                                }
+                            }
+                        }
+                        step_obs.buttons = std::array<std::uint8_t, 2>{0u, btn};
+                    }
+                    adv = captain::advance_boundary_restart(*session, step_obs, content);
+                    *session = std::move(adv.state);
+                }
+                if (session->phase != captain::FieldSessionPhase::restart_clock_ready) return 1;
+                const unsigned norm_side = session->current.field.side;
+                const unsigned norm_owner = session->current.field.ball_owner;
+                const unsigned norm_x = session->current.field.ball_x;
+                const unsigned norm_y = session->current.field.ball_y;
+
+                captain::BoundaryRestartObservation clk_obs{};
+                if (v[12] != 2u) {
+                    clk_obs.random_values = std::array<std::uint8_t, 2>{
+                        static_cast<std::uint8_t>(v[7]), static_cast<std::uint8_t>(v[8])};
+                }
+                const auto clk_adv = captain::advance_boundary_restart(*session, clk_obs, content);
+                std::cout << kind << ' '
+                          << caller_id << ' '
+                          << norm_side << ' '
+                          << norm_owner << ' '
+                          << norm_x << ' '
+                          << norm_y << ' '
+                          << kclr << ' '
+                          << clk_adv.state.current.clock.remaining << ' '
+                          << static_cast<unsigned>(clk_adv.state.current.clock.extra_time) << ' '
+                          << static_cast<unsigned>(clk_adv.state.current.field.elapsed) << ' '
+                          << static_cast<unsigned>(clk_adv.clock) << ' '
+                          << static_cast<unsigned>(clk_adv.state.phase) << '\n';
+            } else {
+                return 1;
+            }
+        } catch (const std::invalid_argument&) {
+            std::cout << "reject\n";
+        } catch (const std::out_of_range&) {
+            std::cout << "reject\n";
+        }
+    }
+    return std::cin.bad() ? 1 : 0;
+}
+
 int run_foul_and_clock_pack_batch(const char* mode, const char* pack_path) {
     if (!mode || !pack_path) return 2;
     const std::string mode_str(mode);
@@ -4653,6 +4959,7 @@ int run_foul_and_clock_pack_batch(const char* mode, const char* pack_path) {
     if (mode_str == "aimovementstats") return run_ai_movement_stats_batch(*content);
     if (mode_str == "keepercombo") return run_keeper_combo_batch(*content);
     if (mode_str == "aerialwallcaptain") return run_aerial_wall_captain_batch(*content);
+    if (mode_str == "etsubsrestart") return run_et_subs_restart_batch(*content, pack_path);
     return 2;
 }
 }
