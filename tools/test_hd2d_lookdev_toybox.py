@@ -1380,6 +1380,173 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
             win.close()
             app.processEvents()
 
+    def test_depth_map_mode_and_pick_focus_uv_cli_and_fallback(self) -> None:
+        self.assertIn("depth_map", toybox.COMPARE_MODES)
+
+        def_look = toybox.make_default_look()
+        d_sky = toybox.pick_focus_depth_at_uv(None, def_look, u=0.50, v=0.05)
+        d_striker = toybox.pick_focus_depth_at_uv(None, def_look, u=0.46, v=0.59)
+        d_defender = toybox.pick_focus_depth_at_uv(None, def_look, u=0.67, v=0.45)
+        d_ball = toybox.pick_focus_depth_at_uv(None, def_look, u=0.56, v=0.67)
+        self.assertTrue(d_sky["ok"] and d_sky["fallback"])
+        self.assertGreaterEqual(d_sky["depth"], 0.90)
+        self.assertAlmostEqual(d_striker["depth"], 0.49, places=2)
+        self.assertAlmostEqual(d_defender["depth"], 0.62, places=2)
+        self.assertAlmostEqual(d_ball["depth"], 0.48, places=2)
+
+        low_tilt = dict(def_look, tilt_deg=4.0, camera_height=2.6)
+        high_tilt = dict(def_look, tilt_deg=42.0, camera_height=0.65)
+        d_low = toybox.pick_focus_depth_at_uv(None, low_tilt, u=0.50, v=0.32)["depth"]
+        d_high = toybox.pick_focus_depth_at_uv(None, high_tilt, u=0.50, v=0.32)["depth"]
+        self.assertLess(d_low, d_high)
+
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_dof_fb_") as tmp:
+            troot = Path(tmp)
+            fb_depth_bmp = troot / "fb_depth.bmp"
+            st_fb = toybox.render_toybox_bmp(
+                None,
+                def_look,
+                def_look,
+                compare_mode="depth_map",
+                width=160,
+                height=90,
+                out_bmp=fb_depth_bmp,
+            )
+            self.assertTrue(st_fb["ok"])
+            self.assertEqual(fb_depth_bmp.read_bytes()[:2], b"BM")
+
+        exe = toybox.find_toybox_binary()
+        if exe is None:
+            return
+
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_dof_cli_") as tmp:
+            troot = Path(tmp)
+            bmp_slot_a = troot / "slot_a.bmp"
+            bmp_depth = troot / "depth_map.bmp"
+            st_a = toybox.render_toybox_bmp(
+                exe,
+                def_look,
+                def_look,
+                compare_mode="slot_a",
+                width=240,
+                height=135,
+                out_bmp=bmp_slot_a,
+            )
+            st_dm = toybox.render_toybox_bmp(
+                exe,
+                def_look,
+                def_look,
+                compare_mode="depth_map",
+                width=240,
+                height=135,
+                out_bmp=bmp_depth,
+            )
+            self.assertTrue(st_dm["ok"])
+            self.assertNotEqual(st_dm["frame_hash"], st_a["frame_hash"])
+            self.assertEqual(bmp_depth.read_bytes()[:2], b"BM")
+
+            cli_striker = toybox.pick_focus_depth_at_uv(exe, def_look, u=0.46, v=0.59, width=240, height=135)
+            cli_sky = toybox.pick_focus_depth_at_uv(exe, def_look, u=0.50, v=0.05, width=240, height=135)
+            cli_near = toybox.pick_focus_depth_at_uv(exe, def_look, u=0.50, v=0.95, width=240, height=135)
+            self.assertTrue(cli_striker["ok"])
+            self.assertAlmostEqual(cli_striker["depth"], 0.49, delta=0.02)
+            self.assertGreaterEqual(cli_sky["depth"], 0.90)
+            self.assertLess(cli_near["depth"], 0.35)
+
+            cli_low = toybox.pick_focus_depth_at_uv(exe, low_tilt, u=0.50, v=0.32, width=240, height=135)
+            cli_high = toybox.pick_focus_depth_at_uv(exe, high_tilt, u=0.50, v=0.32, width=240, height=135)
+            self.assertLess(cli_low["depth"], cli_high["depth"])
+
+            bad_uv = subprocess.run(
+                [str(exe), "--pick-focus-uv", "not_a_float", "0.5"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=20,
+            )
+            self.assertNotEqual(bad_uv.returncode, 0)
+
+    def test_pyside6_phase13_depth_map_and_focus_picker_ui(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PySide6.QtCore import QEvent, QPointF, Qt  # type: ignore[import-not-found]
+            from PySide6.QtGui import QMouseEvent  # type: ignore[import-not-found]
+            from PySide6.QtTest import QTest  # type: ignore[import-not-found]
+            from PySide6.QtWidgets import QApplication  # type: ignore[import-not-found]
+        except Exception:
+            self.skipTest("PySide6 not installed in active interpreter")
+
+        app = QApplication.instance() or QApplication([])
+        win = toybox.launch_toybox_ui()
+        try:
+            combo_items = [win.compare_combo.itemText(i) for i in range(win.compare_combo.count())]
+            self.assertEqual(combo_items, list(toybox.COMPARE_MODES))
+            self.assertIn("depth_map", combo_items)
+
+            # Shortcut '5' activates depth_map view cleanly
+            win.preview_label.setFocus()
+            QTest.keyClick(win, Qt.Key.Key_5)
+            app.processEvents()
+            self.assertEqual(win.compare_mode, "depth_map")
+            self.assertEqual(win.compare_combo.currentText(), "depth_map")
+            win.preview_label.repaint()
+
+            # Shift+Left-Click on sky (far depth >= 0.90) snaps focal_distance with Undo/Redo
+            base_focal = float(win.look_a["focal_distance"])
+            rect = win.preview_label.image_rect()
+            sky_x = rect.left() + rect.width() * 0.50
+            sky_y = rect.top() + rect.height() * 0.05
+            shift_click = QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                QPointF(sky_x, sky_y),
+                QPointF(sky_x, sky_y),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.ShiftModifier,
+            )
+            win.preview_label.mousePressEvent(shift_click)
+            app.processEvents()
+            self.assertGreaterEqual(float(win.look_a["focal_distance"]), 0.88)
+            self.assertAlmostEqual(
+                win._spin_controls["focal_distance"].value(),
+                float(win.look_a["focal_distance"]),
+                delta=0.002,
+            )
+            self.assertIsNotNone(win.last_picked_uv)
+            self.assertIn("depth", win.dof_inspector_label.text())
+
+            # Toggleable "Pick Focus on Click" mode allows plain Left-Click focus snap onto striker (~0.49)
+            self.assertEqual(win.pick_focus_chk.text(), "Pick Focus on Click")
+            win.pick_focus_chk.setChecked(True)
+            self.assertTrue(win.pick_focus_mode)
+            striker_x = rect.left() + rect.width() * 0.46
+            striker_y = rect.top() + rect.height() * 0.59
+            plain_click = QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                QPointF(striker_x, striker_y),
+                QPointF(striker_x, striker_y),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            win.preview_label.mousePressEvent(plain_click)
+            app.processEvents()
+            picked_striker_focal = float(win.look_a["focal_distance"])
+            self.assertAlmostEqual(picked_striker_focal, 0.49, delta=0.03)
+
+            # Undo restores sky focus; Redo restores striker focus
+            win.undo_look()
+            self.assertGreaterEqual(float(win.look_a["focal_distance"]), 0.88)
+            win.redo_look()
+            self.assertAlmostEqual(float(win.look_a["focal_distance"]), picked_striker_focal, places=4)
+            win.undo_look()
+            win.undo_look()
+            self.assertAlmostEqual(float(win.look_a["focal_distance"]), base_focal, places=4)
+        finally:
+            win.close()
+            app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

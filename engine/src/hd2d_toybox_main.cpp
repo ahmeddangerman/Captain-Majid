@@ -2,6 +2,9 @@
 #include "captain/hd2d_gl_postprocess.hpp"
 #include "captain/hd2d_toybox_session.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -64,13 +67,26 @@ bool read_raw_bytes(const std::string& path_utf8, std::vector<std::uint8_t>& out
     return true;
 }
 
+bool parse_strict_float(const char* raw, float& out) noexcept {
+    if (raw == nullptr || *raw == '\0') {
+        return false;
+    }
+    char* end = nullptr;
+    const float parsed = std::strtof(raw, &end);
+    if (end == raw || end == nullptr || *end != '\0' || !std::isfinite(parsed)) {
+        return false;
+    }
+    out = parsed;
+    return true;
+}
+
 void print_usage() {
     std::cout
         << "captain-hd2d-toybox [--self-check | --print-default-json |\n"
         << "  --render-bmp OUT.bmp [--look A.json] [--look-b B.json] [--lut FILE.cube]\n"
-        << "  [--custom-glsl FILE.frag] [--compare slot_a|slot_b|classic_original|split_wipe]\n"
+        << "  [--custom-glsl FILE.frag] [--compare slot_a|slot_b|classic_original|split_wipe|depth_map]\n"
         << "  [--split-ratio 0.5] [--backend auto|cpu|gl33] [--trigger-burst dust|spark|rain]\n"
-        << "  [--pixel-grid] [--frame N] [--width 640] [--height 360]\n"
+        << "  [--pick-focus-uv U V] [--pixel-grid] [--frame N] [--width 640] [--height 360]\n"
         << "  [--sprite-rgba SLOT W H RAW_BIN]]\n";
 }
 
@@ -85,6 +101,9 @@ int main(int argc, char** argv) {
         bool self_check = false;
         bool print_default_json = false;
         bool force_pixel_grid = false;
+        bool pick_focus = false;
+        float pick_u = 0.5f;
+        float pick_v = 0.5f;
         std::string render_bmp_path;
         std::string look_a_path;
         std::string look_b_path;
@@ -144,6 +163,17 @@ int main(int argc, char** argv) {
                 height = static_cast<std::uint32_t>(std::strtoul(argv[i++], nullptr, 10));
             } else if (opt == "--pixel-grid") {
                 force_pixel_grid = true;
+            } else if (opt == "--pick-focus-uv" && i + 1 < argc) {
+                float u_val = 0.0f;
+                float v_val = 0.0f;
+                if (!parse_strict_float(argv[i], u_val) || !parse_strict_float(argv[i + 1], v_val)) {
+                    std::cerr << "Invalid --pick-focus-uv coordinates\n";
+                    return 2;
+                }
+                i += 2;
+                pick_focus = true;
+                pick_u = std::clamp(u_val, 0.0f, 1.0f);
+                pick_v = std::clamp(v_val, 0.0f, 1.0f);
             } else if (opt == "--trigger-burst" && i < argc) {
                 captain::Hd2dToyboxBurstKind b{};
                 if (!captain::parse_hd2d_toybox_burst_kind(argv[i++], b)) {
@@ -234,7 +264,8 @@ int main(int argc, char** argv) {
         if (active_glsl_path.empty()) {
             if (compare_mode == captain::Hd2dToyboxCompareMode::slot_b) {
                 active_glsl_path = look_b.custom_glsl_path;
-            } else if (compare_mode != captain::Hd2dToyboxCompareMode::classic_original) {
+            } else if (compare_mode != captain::Hd2dToyboxCompareMode::classic_original &&
+                       compare_mode != captain::Hd2dToyboxCompareMode::depth_map) {
                 active_glsl_path = look_a.custom_glsl_path;
             }
         }
@@ -278,6 +309,27 @@ int main(int argc, char** argv) {
         }
 
         const auto st = renderer->last_stats();
+        if (pick_focus) {
+            const float picked_depth = renderer->sample_scene_depth_at_uv(pick_u, pick_v);
+            char uv_buf[192]{};
+            std::snprintf(
+                uv_buf,
+                sizeof(uv_buf),
+                "{\"ok\":true,\"u\":%.6f,\"v\":%.6f,\"depth\":%.6f,\"focal_distance\":%.6f",
+                static_cast<double>(pick_u),
+                static_cast<double>(pick_v),
+                static_cast<double>(picked_depth),
+                static_cast<double>(picked_depth));
+            std::cout
+                << uv_buf
+                << ",\"width\":" << st.width
+                << ",\"height\":" << st.height
+                << ",\"compare_mode\":\"" << captain::to_string(compare_mode) << "\""
+                << ",\"requested_backend\":\"" << captain::to_string(renderer->requested_backend()) << "\""
+                << ",\"active_backend\":\"" << captain::to_string(st.active_backend) << "\""
+                << ",\"frame_hash\":" << st.frame_hash_fnv1a << "}\n";
+            return 0;
+        }
         std::cout
             << "{\"ok\":true,\"width\":" << st.width
             << ",\"height\":" << st.height

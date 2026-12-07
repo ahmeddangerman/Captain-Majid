@@ -146,7 +146,7 @@ int main() {
     CHECK(st_lut.lut_applied);
     CHECK(st_lut.frame_hash_fnv1a != st_default.frame_hash_fnv1a);
 
-    // Classic original comparison & split-wipe reveal differ cleanly.
+    // Classic original comparison, split-wipe reveal, & Optical DoF depth_map heatmap differ cleanly.
     renderer->set_compare_mode(Hd2dToyboxCompareMode::classic_original);
     CHECK(renderer->render_sandbox_frame());
     const auto st_orig = renderer->last_stats();
@@ -157,6 +157,101 @@ int main() {
     CHECK(st_orig.frame_hash_fnv1a != st_lut.frame_hash_fnv1a);
     CHECK(st_split.frame_hash_fnv1a != st_orig.frame_hash_fnv1a);
     CHECK(st_split.frame_hash_fnv1a != st_lut.frame_hash_fnv1a);
+
+    {
+        Hd2dToyboxCompareMode parsed_dm = Hd2dToyboxCompareMode::slot_a;
+        CHECK(parse_hd2d_toybox_compare_mode("depth_map", parsed_dm) && parsed_dm == Hd2dToyboxCompareMode::depth_map);
+        CHECK(parse_hd2d_toybox_compare_mode("depth", parsed_dm) && parsed_dm == Hd2dToyboxCompareMode::depth_map);
+        CHECK(to_string(Hd2dToyboxCompareMode::depth_map) == "depth_map");
+    }
+
+    renderer->set_look_a(def);
+    renderer->set_compare_mode(Hd2dToyboxCompareMode::depth_map);
+    CHECK(renderer->render_sandbox_frame());
+    const auto st_depth_mid = renderer->last_stats();
+    CHECK(st_depth_mid.frame_hash_fnv1a != st_default.frame_hash_fnv1a);
+    CHECK(st_depth_mid.frame_hash_fnv1a != st_orig.frame_hash_fnv1a);
+    CHECK(st_depth_mid.frame_hash_fnv1a != st_split.frame_hash_fnv1a);
+
+    // Verify depth_map color bands: sky (far -> cool blue), near pitch (near -> warm amber-red), striker (in-focus -> emerald).
+    {
+        const auto* px = renderer->rgba_data();
+        const std::uint32_t rw = renderer->width();
+        const std::uint32_t rh = renderer->height();
+        CHECK(px != nullptr && rw == 240u && rh == 135u);
+        auto sample_px = [&](float u, float v, std::uint8_t& r, std::uint8_t& g, std::uint8_t& b) {
+            const std::size_t sx = static_cast<std::size_t>(std::lround(u * static_cast<float>(rw - 1u)));
+            const std::size_t sy = static_cast<std::size_t>(std::lround(v * static_cast<float>(rh - 1u)));
+            const std::size_t off = (sy * rw + sx) * 4u;
+            r = px[off + 0u];
+            g = px[off + 1u];
+            b = px[off + 2u];
+        };
+        std::uint8_t r = 0u, g = 0u, b = 0u;
+        sample_px(0.50f, 0.05f, r, g, b); // sky: depth ~0.92 > focal 0.52 -> cool blue
+        CHECK(b > r + 40u);
+        sample_px(0.46f, 0.59f, r, g, b); // striker torso: depth 0.49 near focal 0.52 -> emerald band
+        CHECK(g > r + 20u && g > b + 15u);
+        sample_px(0.50f, 0.96f, r, g, b); // bottom pitch: depth ~0.25 < focal 0.52 -> warm amber-red
+        CHECK(r > b + 40u);
+    }
+
+    auto shifted_focus = def;
+    shifted_focus.focal_distance = 0.85f;
+    renderer->set_look_a(shifted_focus);
+    CHECK(renderer->render_sandbox_frame());
+    CHECK(renderer->last_stats().frame_hash_fnv1a != st_depth_mid.frame_hash_fnv1a);
+
+    // Zero-alloc check specifically for depth_map rendering & sample_scene_depth_at_uv().
+    {
+        ZeroAllocScope depth_guard;
+        for (std::uint32_t f = 1u; f <= 6u; ++f) {
+            renderer->step_frame(f);
+            CHECK(renderer->render_sandbox_frame());
+            const float d_samp = renderer->sample_scene_depth_at_uv(0.46f, 0.62f);
+            CHECK(d_samp >= 0.0f && d_samp <= 1.0f);
+        }
+        CHECK(depth_guard.count() == 0u);
+    }
+
+    // Scene depth sampling across sky, pitch, striker, defender, ball, and camera tilts.
+    {
+        renderer->set_look_a(def);
+        renderer->set_compare_mode(Hd2dToyboxCompareMode::slot_a);
+        renderer->step_frame(1u);
+        CHECK(renderer->render_sandbox_frame());
+        const float d_sky = renderer->sample_scene_depth_at_uv(0.50f, 0.05f);
+        const float d_far_pitch = renderer->sample_scene_depth_at_uv(0.50f, 0.36f);
+        const float d_near_pitch = renderer->sample_scene_depth_at_uv(0.50f, 0.94f);
+        const float d_striker = renderer->sample_scene_depth_at_uv(0.46f, 0.59f);
+        const float d_defender = renderer->sample_scene_depth_at_uv(0.67f, 0.45f);
+        const float d_ball = renderer->sample_scene_depth_at_uv(0.56f, 0.67f);
+        CHECK(d_sky >= 0.90f && d_sky <= 1.0f);
+        CHECK(d_far_pitch > d_near_pitch);
+        CHECK(std::fabs(d_striker - 0.49f) < 0.02f);
+        CHECK(std::fabs(d_defender - 0.62f) < 0.02f);
+        CHECK(std::fabs(d_ball - 0.48f) < 0.02f);
+
+        // Camera tilt / height / FOV changes horizon and therefore ground depth at fixed UV (0.50, 0.32).
+        auto low_tilt = def;
+        low_tilt.tilt_deg = 4.0f;
+        low_tilt.camera_height = 2.6f;
+        auto high_tilt = def;
+        high_tilt.tilt_deg = 42.0f;
+        high_tilt.camera_height = 0.65f;
+        const float d_low_tilt = sample_hd2d_toybox_scene_depth_at_uv(low_tilt, 0.50f, 0.32f, 1u, false);
+        const float d_high_tilt = sample_hd2d_toybox_scene_depth_at_uv(high_tilt, 0.50f, 0.32f, 1u, false);
+        CHECK(d_low_tilt < d_high_tilt);
+
+        renderer->set_look_a(low_tilt);
+        CHECK(renderer->render_sandbox_frame());
+        const float r_low = renderer->sample_scene_depth_at_uv(0.50f, 0.32f);
+        renderer->set_look_a(high_tilt);
+        CHECK(renderer->render_sandbox_frame());
+        const float r_high = renderer->sample_scene_depth_at_uv(0.50f, 0.32f);
+        CHECK(r_low < r_high);
+        renderer->set_look_a(def);
+    }
 
     // Custom 2x sprite override & BMP export check.
     std::vector<std::uint8_t> custom_2x(24u * 32u * 4u, 255u);
@@ -248,11 +343,12 @@ int main() {
         r_ptr->step_frame(7u);
     }
 
-    const std::array<Hd2dToyboxCompareMode, 4> modes = {{
+    const std::array<Hd2dToyboxCompareMode, 5> modes = {{
         Hd2dToyboxCompareMode::slot_a,
         Hd2dToyboxCompareMode::slot_b,
         Hd2dToyboxCompareMode::classic_original,
-        Hd2dToyboxCompareMode::split_wipe
+        Hd2dToyboxCompareMode::split_wipe,
+        Hd2dToyboxCompareMode::depth_map
     }};
 
     for (const auto mode : modes) {

@@ -38,7 +38,8 @@ enum class Hd2dToyboxCompareMode : std::uint8_t {
     slot_a = 0u,
     slot_b = 1u,
     classic_original = 2u,
-    split_wipe = 3u
+    split_wipe = 3u,
+    depth_map = 4u
 };
 
 enum class Hd2dToyboxBurstKind : std::uint8_t {
@@ -168,10 +169,16 @@ public:
     const Hd2dToyboxLookSpec& look_a() const noexcept { return look_a_; }
     const Hd2dToyboxLookSpec& look_b() const noexcept { return look_b_; }
 
-    void set_compare_mode(Hd2dToyboxCompareMode mode) noexcept { compare_mode_ = mode; }
+    void set_compare_mode(Hd2dToyboxCompareMode mode) noexcept {
+        compare_mode_ = mode;
+        depth_dirty_ = true;
+    }
     Hd2dToyboxCompareMode compare_mode() const noexcept { return compare_mode_; }
     void set_split_ratio(float ratio) noexcept;
     float split_ratio() const noexcept { return split_ratio_; }
+
+    // Deterministic normalized [0.0, 1.0] scene depth sampler at UV coordinates (u, v).
+    float sample_scene_depth_at_uv(float u, float v) const noexcept;
 
     // Set external LUT for slot A or B (empty/invalid clears LUT cleanly).
     void set_lut_a(const Hd2dCubeLut3D* lut);
@@ -258,6 +265,7 @@ private:
 
     bool has_lut_a_ = false;
     bool has_lut_b_ = false;
+    bool depth_dirty_ = true;
     bool gl_lut_dirty_a_ = false;
     bool gl_lut_dirty_b_ = false;
     bool cpu_lut_dirty_a_ = false;
@@ -281,6 +289,14 @@ private:
     std::unique_ptr<Hd2dGlPostprocessPass> gl_pass_{};
     std::unique_ptr<Hd2dGlPostprocessPass> cpu_pass_{};
 };
+
+// Analytic deterministic normalized [0.0, 1.0] scene depth evaluator for a look preset.
+float sample_hd2d_toybox_scene_depth_at_uv(
+    const Hd2dToyboxLookSpec& spec,
+    float u,
+    float v,
+    std::uint32_t frame_index = 1u,
+    bool classic_flat = false) noexcept;
 
 // Writes RGBA8 top-down framebuffer as standard 24-bit uncompressed BMP outside Git.
 bool write_hd2d_toybox_bmp_file(

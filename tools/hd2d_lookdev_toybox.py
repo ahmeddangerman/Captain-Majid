@@ -44,6 +44,13 @@ from tools import classic_mod_validator as validator  # noqa: E402
 
 LOOK_SCHEMA = "captain.hd2d.toybox_look.v1"
 DEFAULT_SANDBOX_PACK_DIR = REPO_ROOT.parent / "Captain-Majid-analysis" / "hd2d_sandbox_packs"
+COMPARE_MODES: tuple[str, ...] = (
+    "split_wipe",
+    "slot_a",
+    "slot_b",
+    "classic_original",
+    "depth_map",
+)
 MOOD_CONTACT_SHEET_ORDER: tuple[str, ...] = (
     "clear_day",
     "golden_sunset",
@@ -768,7 +775,14 @@ def _apply_fallback_look_to_bgr(bgr: tuple[int, int, int], look: dict[str, Any] 
     return (_clamp_u8(b * 255.0), _clamp_u8(g * 255.0), _clamp_u8(r * 255.0))
 
 
-def _write_rgb24_bmp(path: Path, width: int, height: int, look: dict[str, Any] | None = None) -> None:
+def _write_rgb24_bmp(
+    path: Path,
+    width: int,
+    height: int,
+    look: dict[str, Any] | None = None,
+    *,
+    compare_mode: str = "slot_a",
+) -> None:
     """Write an uncompressed 24-bit BMP placeholder frame using stdlib only."""
     w = max(1, int(width))
     h = max(1, int(height))
@@ -789,22 +803,52 @@ def _write_rgb24_bmp(path: Path, width: int, height: int, look: dict[str, Any] |
     buf = bytearray(pixel_size)
     sky_start_from_bottom = h - (h // 3)
     cx = w // 2
-    # Bottom-up BGR rows: pitch green, top-third sky blue, white center line, optional rain streaks.
-    for row_idx in range(h):
-        row_off = row_idx * row_stride
-        is_sky = row_idx >= sky_start_from_bottom
-        base_bgr = sky_bgr if is_sky else turf_bgr
-        for x in range(w):
-            px = row_off + x * 3
-            if rain_density > 0.15 and ((x * 7 + row_idx * 3) % 29 == 0) and (row_idx % 5 < 3):
-                bgr = rain_bgr
-            elif not is_sky and abs(x - cx) <= 1:
-                bgr = line_bgr
+    if compare_mode == "depth_map":
+        focal = _clamp_float(float((look or {}).get("focal_distance", 0.52)), 0.0, 1.0)
+        near_fall = max(0.02, _clamp_float(float((look or {}).get("near_falloff", 0.22)), 0.02, 1.0))
+        far_fall = max(0.02, _clamp_float(float((look or {}).get("far_falloff", 0.24)), 0.02, 1.0))
+        deadzone = max(0.032, min(0.060, 0.032 + 0.045 * min(near_fall, far_fall)))
+        for row_idx in range(h):
+            row_off = row_idx * row_stride
+            v = float(h - 1 - row_idx) / float(max(1, h - 1))
+            d = sample_scene_depth_fallback_at_uv(look or {}, 0.5, v)
+            dist = d - focal
+            abs_dist = abs(dist)
+            if abs_dist <= deadzone:
+                heat = (118, 226, 28)  # BGR emerald
+            elif dist < 0.0:
+                t = min(1.0, (-dist - deadzone) / near_fall)
+                heat = (_clamp_u8(32), _clamp_u8((0.68 - 0.50 * t) * 240.0), 242)  # BGR amber-red
             else:
-                bgr = base_bgr
-            buf[px] = bgr[0]
-            buf[px + 1] = bgr[1]
-            buf[px + 2] = bgr[2]
+                t = min(1.0, (dist - deadzone) / far_fall)
+                heat = (242, _clamp_u8((0.82 - 0.50 * t) * 240.0), 28)  # BGR cyan-blue
+            for x in range(w):
+                px = row_off + x * 3
+                if abs(x - cx) <= 1 and v >= 0.28:
+                    buf[px] = min(255, heat[0] + 45)
+                    buf[px + 1] = min(255, heat[1] + 45)
+                    buf[px + 2] = min(255, heat[2] + 45)
+                else:
+                    buf[px] = heat[0]
+                    buf[px + 1] = heat[1]
+                    buf[px + 2] = heat[2]
+    else:
+        # Bottom-up BGR rows: pitch green, top-third sky blue, white center line, optional rain streaks.
+        for row_idx in range(h):
+            row_off = row_idx * row_stride
+            is_sky = row_idx >= sky_start_from_bottom
+            base_bgr = sky_bgr if is_sky else turf_bgr
+            for x in range(w):
+                px = row_off + x * 3
+                if rain_density > 0.15 and ((x * 7 + row_idx * 3) % 29 == 0) and (row_idx % 5 < 3):
+                    bgr = rain_bgr
+                elif not is_sky and abs(x - cx) <= 1:
+                    bgr = line_bgr
+                else:
+                    bgr = base_bgr
+                buf[px] = bgr[0]
+                buf[px + 1] = bgr[1]
+                buf[px + 2] = bgr[2]
 
     file_header = struct.pack("<2sIHHI", b"BM", file_size, 0, 0, 54)
     info_header = struct.pack("<IIIHHIIIIII", 40, w, h, 1, 24, 0, pixel_size, 2835, 2835, 0, 0)
@@ -1764,7 +1808,9 @@ def render_toybox_bmp(
                 cmd.extend(["--lut", eff_lut])
             frag_source_look = look_b if compare_mode == "slot_b" else look_a
             eff_frag = custom_glsl_override or (
-                "" if compare_mode == "classic_original" else str(frag_source_look.get("custom_glsl_path") or "")
+                ""
+                if compare_mode in ("classic_original", "depth_map")
+                else str(frag_source_look.get("custom_glsl_path") or "")
             )
             if eff_frag and Path(eff_frag).is_file():
                 cmd.extend(["--custom-glsl", eff_frag])
@@ -1796,7 +1842,7 @@ def render_toybox_bmp(
             raise RuntimeError("OpenGL 3.3 backend requires compiled captain-hd2d-toybox binary")
 
         # Pure-Python stdlib fallback frame when running offline without compiled binary.
-        _write_rgb24_bmp(out_bmp, int(width), int(height), look=look_a)
+        _write_rgb24_bmp(out_bmp, int(width), int(height), look=look_a, compare_mode=compare_mode)
         return {
             "ok": True,
             "width": int(width),
@@ -1805,6 +1851,159 @@ def render_toybox_bmp(
             "requested_backend": backend_arg,
             "active_backend": "cpu",
         }
+
+
+def sample_scene_depth_fallback_at_uv(
+    look: dict[str, Any],
+    u: float,
+    v: float,
+    *,
+    frame_num: int = 1,
+    classic_flat: bool = False,
+) -> float:
+    """Pure-Python deterministic normalized [0.0, 1.0] depth fallback matching C++ scene geometry."""
+    uc = _clamp_float(u, 0.0, 1.0)
+    vc = _clamp_float(v, 0.0, 1.0)
+    tilt_deg = _clamp_float(float(look.get("tilt_deg", 24.0)), 0.0, 45.0)
+    fov_deg = _clamp_float(float(look.get("fov_deg", 42.0)), 25.0, 75.0)
+    cam_h = _clamp_float(float(look.get("camera_height", 1.25)), 0.5, 3.0)
+    zoom = _clamp_float(float(look.get("zoom", 1.0)), 0.5, 2.0)
+
+    tilt_norm = 0.0 if classic_flat else _clamp_float(tilt_deg / 45.0, 0.0, 1.0)
+    horizon_frac = (
+        0.28
+        if classic_flat
+        else _clamp_float(0.18 + tilt_norm * 0.16 - (cam_h - 1.25) * 0.06, 0.12, 0.42)
+    )
+    eff_zoom = 1.0 if classic_flat else zoom * (42.0 / fov_deg)
+    anim_phase = float(max(0, int(frame_num)) % 180) / 180.0
+    run_bob = math.sin(anim_phase * 2.0 * math.pi) * 0.008
+
+    if not classic_flat and bool(look.get("show_cutin_overlay", False)):
+        if (1.0 / 36.0) <= uc <= (1.0 / 36.0 + 0.25) and (1.0 / 24.0) <= vc <= (1.0 / 24.0 + 0.20):
+            return _clamp_float(float(look.get("focal_distance", 0.52)), 0.0, 1.0)
+
+    actors = (
+        (0.56, 0.70, 0.48, 2.2 * eff_zoom, 8, 8),
+        (0.46, 0.69 + run_bob, 0.49, 3.1 * eff_zoom, 12, 16),
+        (0.67, 0.53, 0.62, 2.5 * eff_zoom, 12, 16),
+    )
+    for cx, foot_y, depth, scale, spr_w, spr_h in actors:
+        px_scale = scale * (360.0 / 270.0)
+        box_w = (spr_w * px_scale) / 640.0
+        box_h = (spr_h * px_scale) / 360.0
+        x0 = cx - box_w * 0.5
+        y0 = foot_y - box_h
+        if x0 <= uc <= x0 + box_w and y0 <= vc <= foot_y:
+            return depth
+
+    if vc < horizon_frac:
+        return 0.92
+
+    ground_v = _clamp_float((vc - horizon_frac) / max(0.001, 1.0 - horizon_frac), 0.0, 1.0)
+    proj_div = 1.0 if classic_flat else (0.35 + ground_v * 0.95) / eff_zoom
+    world_x = (uc - 0.5) / max(0.20, proj_div) + 0.5
+    if ground_v < 0.065 and 0.04 <= world_x <= 0.96:
+        return 0.89
+    return _clamp_float(1.0 - ground_v * 0.78, 0.15, 0.90)
+
+
+def pick_focus_depth_at_uv(
+    toybox_exe: Path | None,
+    look_a: dict[str, Any],
+    look_b: dict[str, Any] | None = None,
+    *,
+    u: float,
+    v: float,
+    compare_mode: str = "slot_a",
+    frame_num: int = 1,
+    width: int = 640,
+    height: int = 360,
+    backend: str = "cpu",
+    sprite_folder: str = "",
+) -> dict[str, Any]:
+    """Query exact normalized [0.0, 1.0] scene depth at (u, v) via C++ binary or offline fallback."""
+    uc = _clamp_float(u, 0.0, 1.0)
+    vc = _clamp_float(v, 0.0, 1.0)
+    backend_arg = normalize_toybox_backend(backend)
+    merged_a = make_default_look()
+    merged_a.update(look_a)
+    merged_b = make_default_look()
+    merged_b.update(look_b if look_b is not None else merged_a)
+
+    if toybox_exe is not None and toybox_exe.is_file():
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_pick_") as tmp:
+            tdir = Path(tmp)
+            path_a = tdir / "look_a.json"
+            path_b = tdir / "look_b.json"
+            path_a.write_text(json.dumps(merged_a), encoding="utf-8")
+            path_b.write_text(json.dumps(merged_b), encoding="utf-8")
+            cmd = [
+                str(toybox_exe),
+                "--pick-focus-uv",
+                f"{uc:.6f}",
+                f"{vc:.6f}",
+                "--look",
+                str(path_a),
+                "--look-b",
+                str(path_b),
+                "--compare",
+                compare_mode,
+                "--backend",
+                backend_arg,
+                "--frame",
+                str(max(1, int(frame_num))),
+                "--width",
+                str(max(16, int(width))),
+                "--height",
+                str(max(16, int(height))),
+            ]
+            if sprite_folder:
+                for slot, sw, sh, raw_p in scan_sprite_folder_overrides(Path(sprite_folder), tdir):
+                    cmd.extend(["--sprite-rgba", str(slot), str(sw), str(sh), str(raw_p)])
+            startupinfo = None
+            if os.name == "nt":
+                startupinfo = subprocess.STARTUPINFO()
+                startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                startupinfo.wShowWindow = 0
+            proc = subprocess.run(
+                cmd,
+                cwd=str(REPO_ROOT),
+                startupinfo=startupinfo,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError((proc.stderr or proc.stdout).strip() or "captain-hd2d-toybox --pick-focus-uv failed")
+            doc = json.loads(proc.stdout.strip().splitlines()[-1])
+            doc["depth"] = _clamp_float(float(doc.get("depth", 0.52)), 0.0, 1.0)
+            doc["focal_distance"] = doc["depth"]
+            return doc
+
+    active = merged_b if compare_mode == "slot_b" else merged_a
+    depth = sample_scene_depth_fallback_at_uv(
+        active,
+        uc,
+        vc,
+        frame_num=frame_num,
+        classic_flat=(compare_mode == "classic_original"),
+    )
+    return {
+        "ok": True,
+        "u": round(uc, 6),
+        "v": round(vc, 6),
+        "depth": round(depth, 4),
+        "focal_distance": round(depth, 4),
+        "width": int(width),
+        "height": int(height),
+        "compare_mode": compare_mode,
+        "fallback": True,
+        "requested_backend": backend_arg,
+        "active_backend": "cpu",
+    }
 
 
 def _recv_jsonrpc_line(sock: socket.socket, *, max_bytes: int = 65536) -> str:
@@ -2120,6 +2319,7 @@ def launch_toybox_ui(
         QColor,
         QFont,
         QIcon,
+        QImage,
         QKeySequence,
         QPainter,
         QPen,
@@ -2380,8 +2580,16 @@ def launch_toybox_ui(
             ratio = (pos_x - rect.left()) / max(1.0, rect.width())
             return max(0.0, min(1.0, ratio))
 
+        def _uv_from_pos(self, pos_x: float, pos_y: float) -> tuple[float, float]:
+            rect = self.image_rect()
+            u = (pos_x - rect.left()) / max(1.0, rect.width())
+            v = (pos_y - rect.top()) / max(1.0, rect.height())
+            return max(0.0, min(1.0, u)), max(0.0, min(1.0, v))
+
         def mousePressEvent(self, event: Any) -> None:  # noqa: N802
-            alt_held = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
+            mods = event.modifiers()
+            alt_held = bool(mods & Qt.KeyboardModifier.AltModifier)
+            shift_held = bool(mods & Qt.KeyboardModifier.ShiftModifier)
             if event.button() == Qt.MouseButton.RightButton or (
                 event.button() == Qt.MouseButton.LeftButton and alt_held
             ):
@@ -2389,6 +2597,11 @@ def launch_toybox_ui(
                 self._cam_drag_last = QPointF(float(event.position().x()), float(event.position().y()))
                 self._owner.begin_gesture_edit()
                 self.setCursor(Qt.CursorShape.ClosedHandCursor)
+                event.accept()
+                return
+            if event.button() == Qt.MouseButton.LeftButton and (shift_held or self._owner.pick_focus_mode):
+                u, v = self._uv_from_pos(float(event.position().x()), float(event.position().y()))
+                self._owner.pick_focus_at_uv(u, v)
                 event.accept()
                 return
             if event.button() == Qt.MouseButton.LeftButton and self._owner.compare_mode == "split_wipe":
@@ -2411,7 +2624,9 @@ def launch_toybox_ui(
                 self._owner.nudge_camera_from_drag(dx, dy, height_only=height_only)
                 event.accept()
                 return
-            if self._owner.compare_mode == "split_wipe":
+            if self._owner.pick_focus_mode or (event.modifiers() & Qt.KeyboardModifier.ShiftModifier):
+                self.setCursor(Qt.CursorShape.CrossCursor)
+            elif self._owner.compare_mode == "split_wipe":
                 self.setCursor(Qt.CursorShape.SplitHCursor)
                 if self._dragging_split and (event.buttons() & Qt.MouseButton.LeftButton):
                     self._owner.set_split_ratio(self._ratio_from_pos_x(float(event.position().x())), refresh=True)
@@ -2478,12 +2693,46 @@ def launch_toybox_ui(
 
         def paintEvent(self, event: Any) -> None:  # noqa: N802
             super().paintEvent(event)
-            if self._owner.compare_mode != "split_wipe":
-                return
             pm = self.pixmap()
             if pm is None or pm.isNull():
                 return
             rect = self.image_rect()
+            if self._owner.compare_mode == "depth_map":
+                painter = QPainter(self)
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                focal = float(self._owner._active_look().get("focal_distance", 0.52))
+                legend = QRectF(rect.left() + 8.0, rect.top() + 8.0, min(rect.width() - 16.0, 360.0), 22.0)
+                painter.setPen(QPen(QColor(46, 58, 78, 220), 1.0))
+                painter.setBrush(QColor(12, 16, 24, 200))
+                painter.drawRoundedRect(legend, 4.0, 4.0)
+                lfont = QFont()
+                lfont.setPointSize(8)
+                lfont.setBold(True)
+                painter.setFont(lfont)
+                painter.setPen(QColor(246, 130, 62))
+                painter.drawText(QRectF(legend.left() + 8.0, legend.top(), 84.0, legend.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, "NEAR: AMBER")
+                painter.setPen(QColor(68, 236, 146))
+                painter.drawText(QRectF(legend.left() + 94.0, legend.top(), 96.0, legend.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, "FOCUS: EMERALD")
+                painter.setPen(QColor(72, 204, 248))
+                painter.drawText(QRectF(legend.left() + 194.0, legend.top(), 72.0, legend.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, "FAR: BLUE")
+                painter.setPen(QColor(235, 244, 255))
+                painter.drawText(QRectF(legend.left() + 266.0, legend.top(), 86.0, legend.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, f"F={focal:.3f}")
+                picked = self._owner.last_picked_uv
+                if picked is not None:
+                    px = rect.left() + picked[0] * rect.width()
+                    py = rect.top() + picked[1] * rect.height()
+                    painter.setPen(QPen(QColor(12, 16, 24, 220), 3.0))
+                    painter.drawEllipse(QPointF(px, py), 7.0, 7.0)
+                    painter.setPen(QPen(QColor(96, 255, 168, 245), 1.5))
+                    painter.drawEllipse(QPointF(px, py), 7.0, 7.0)
+                    painter.drawLine(int(round(px - 11.0)), int(round(py)), int(round(px - 3.0)), int(round(py)))
+                    painter.drawLine(int(round(px + 3.0)), int(round(py)), int(round(px + 11.0)), int(round(py)))
+                    painter.drawLine(int(round(px)), int(round(py - 11.0)), int(round(px)), int(round(py - 3.0)))
+                    painter.drawLine(int(round(px)), int(round(py + 3.0)), int(round(px)), int(round(py + 11.0)))
+                painter.end()
+                return
+            if self._owner.compare_mode != "split_wipe":
+                return
             split_x = rect.left() + self._owner.split_ratio * rect.width()
             painter = QPainter(self)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -2535,6 +2784,8 @@ def launch_toybox_ui(
             self.zoom_mode = "Fit"
             self.backend_mode = "auto"
             self.active_backend = "cpu"
+            self.pick_focus_mode = False
+            self.last_picked_uv: tuple[float, float] | None = None
             self.last_render_stats: dict[str, Any] = {}
             self.frame_num = 1
             self.pending_bursts: list[str] = []
@@ -2562,7 +2813,7 @@ def launch_toybox_ui(
             left_col = QVBoxLayout()
             compare_bar = QHBoxLayout()
             self.compare_combo = QComboBox()
-            self.compare_combo.addItems(["split_wipe", "slot_a", "slot_b", "classic_original"])
+            self.compare_combo.addItems(list(COMPARE_MODES))
             self.compare_combo.currentTextChanged.connect(self._on_compare_changed)
 
             self.split_slider = QSlider(Qt.Orientation.Horizontal)
@@ -2667,7 +2918,7 @@ def launch_toybox_ui(
             status_bar = QHBoxLayout()
             self.status_label = QLabel(
                 f"Backend: {self.toybox_exe.name if self.toybox_exe else 'Python fallback'} | "
-                "Space: Play | 1-4: View | Ctrl+Z/Y: Undo/Redo | R/Alt-Drag: Tilt | Wheel: DoF"
+                "Space: Play | 1-5: View | Shift+Click: Pick Focus | Ctrl+Z/Y: Undo/Redo"
             )
             self.backend_status_label = QLabel("CPU Reference")
             self.backend_status_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -2718,10 +2969,18 @@ def launch_toybox_ui(
             dof_grp = QGroupBox("Optical Depth of Field (DoF)")
             dof_form = QFormLayout(dof_grp)
             add_chk(dof_form, "dof_enabled", "Enable Optical DoF")
-            add_spin(dof_form, "focal_distance", "Focal Distance", 0.0, 1.0, 0.02)
+            focal_spin = add_spin(dof_form, "focal_distance", "Focal Distance", 0.0, 1.0, 0.02)
+            focal_spin.setDecimals(3)
             add_spin(dof_form, "aperture_blur", "Aperture Blur", 0.0, 1.0, 0.02)
             add_spin(dof_form, "near_falloff", "Near Falloff", 0.02, 1.0, 0.02)
             add_spin(dof_form, "far_falloff", "Far Falloff", 0.02, 1.0, 0.02)
+            self.pick_focus_chk = QCheckBox("Pick Focus on Click")
+            self.pick_focus_chk.setToolTip("When checked, Left-Click on preview snaps Focal Distance to clicked depth (or hold Shift+Click anytime)")
+            self.pick_focus_chk.toggled.connect(self.set_pick_focus_mode)
+            dof_form.addRow(self.pick_focus_chk)
+            self.dof_inspector_label = QLabel("Shift+Click preview to pick focus depth")
+            self.dof_inspector_label.setStyleSheet("color: #7ef2be;")
+            dof_form.addRow(self.dof_inspector_label)
             deck_layout.addWidget(dof_grp)
 
             sh_grp = QGroupBox("Grounded Directional Shadows")
@@ -2898,6 +3157,10 @@ def launch_toybox_ui(
             self.split_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
             self.split_shortcut.activated.connect(lambda: self.set_compare_mode("split_wipe"))
 
+            self.depth_map_shortcut = QShortcut(QKeySequence("5"), self)
+            self.depth_map_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+            self.depth_map_shortcut.activated.connect(lambda: self.set_compare_mode("depth_map"))
+
             self._anim_timer = QTimer(self)
             self._anim_timer.setInterval(80)
             self._anim_timer.timeout.connect(self._on_anim_tick)
@@ -2985,12 +3248,60 @@ def launch_toybox_ui(
             return slot, dict(restored)
 
         def set_compare_mode(self, mode: str) -> None:
-            if mode not in ("split_wipe", "slot_a", "slot_b", "classic_original"):
+            if mode not in COMPARE_MODES:
                 return
             if self.compare_combo.currentText() != mode:
                 self.compare_combo.setCurrentText(mode)
             else:
                 self._on_compare_changed(mode)
+
+        def set_pick_focus_mode(self, enabled: bool) -> None:
+            self.pick_focus_mode = bool(enabled)
+            if self.pick_focus_chk.isChecked() != self.pick_focus_mode:
+                self.pick_focus_chk.blockSignals(True)
+                self.pick_focus_chk.setChecked(self.pick_focus_mode)
+                self.pick_focus_chk.blockSignals(False)
+            self.preview_label.setCursor(
+                Qt.CursorShape.CrossCursor
+                if self.pick_focus_mode
+                else (
+                    Qt.CursorShape.SplitHCursor
+                    if self.compare_mode == "split_wipe"
+                    else Qt.CursorShape.ArrowCursor
+                )
+            )
+            self.status_label.setText(
+                "Pick Focus on Click enabled (Left-Click preview to snap Focal Distance)"
+                if self.pick_focus_mode
+                else "Pick Focus on Click disabled (Shift+Left-Click still picks focus)"
+            )
+
+        def pick_focus_at_uv(self, u: float, v: float) -> dict[str, Any]:
+            uc = _clamp_float(u, 0.0, 1.0)
+            vc = _clamp_float(v, 0.0, 1.0)
+            active = self._active_look()
+            res = pick_focus_depth_at_uv(
+                self.toybox_exe,
+                self.look_a,
+                self.look_b,
+                u=uc,
+                v=vc,
+                compare_mode=self.compare_mode,
+                frame_num=self.frame_num,
+                width=640,
+                height=360,
+                backend="cpu",
+                sprite_folder=str(active.get("sprite_folder_override") or ""),
+            )
+            depth = _clamp_float(float(res["depth"]), 0.0, 1.0)
+            active["focal_distance"] = round(depth, 4)
+            self.last_picked_uv = (uc, vc)
+            self._sync_controls_from_look()
+            self._record_history()
+            self.dof_inspector_label.setText(f"Picked UV ({uc:.2f}, {vc:.2f}) -> depth {depth:.3f}")
+            self.status_label.setText(f"Picked DoF Focus at UV ({uc:.2f}, {vc:.2f}) -> depth {depth:.3f}")
+            self.refresh_preview()
+            return res
 
         def toggle_animate(self) -> bool:
             next_state = not self.play_anim_chk.isChecked()
@@ -3018,6 +3329,7 @@ def launch_toybox_ui(
                     Qt.Key.Key_2: "slot_b",
                     Qt.Key.Key_3: "classic_original",
                     Qt.Key.Key_4: "split_wipe",
+                    Qt.Key.Key_5: "depth_map",
                 }
                 if key in mode_map:
                     self.set_compare_mode(mode_map[key])
@@ -3145,7 +3457,7 @@ def launch_toybox_ui(
             label = format_active_backend_label(stats if stats is not None else self.last_render_stats)
             self.status_label.setText(
                 f"Backend: {label} | "
-                "Space: Play | 1-4: View | Ctrl+Z/Y: Undo/Redo | R/Alt-Drag: Tilt | Wheel: DoF"
+                "Space: Play | 1-5: View | Shift+Click: Pick Focus | Ctrl+Z/Y: Undo/Redo"
             )
 
         def _update_backend_badge(self, stats: dict[str, Any] | None, *, error_text: str = "") -> None:
@@ -3802,7 +4114,8 @@ def launch_toybox_ui(
             self.last_render_stats = dict(stats)
             self._update_backend_badge(stats)
 
-            pm = QPixmap(str(self._preview_bmp))
+            img = QImage(str(self._preview_bmp))
+            pm = QPixmap.fromImage(img) if not img.isNull() else QPixmap()
             if not pm.isNull():
                 self._last_pixmap = pm
                 self._apply_preview_pixmap()

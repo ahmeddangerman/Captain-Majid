@@ -549,6 +549,108 @@ void draw_corner_flag(
     }
 }
 
+struct CameraMetrics {
+    float tilt_norm = 0.0f;
+    float horizon_frac = 0.28f;
+    float eff_zoom = 1.0f;
+    float anim_phase = 0.0f;
+    float run_bob = 0.0f;
+};
+
+CameraMetrics compute_camera_metrics(
+    const Hd2dToyboxLookSpec& spec,
+    std::uint32_t frame_index,
+    bool classic_flat) noexcept {
+    CameraMetrics m{};
+    m.tilt_norm = classic_flat ? 0.0f : clampf(spec.tilt_deg / 45.0f, 0.0f, 1.0f);
+    m.horizon_frac = classic_flat
+        ? 0.28f
+        : clampf(0.18f + m.tilt_norm * 0.16f - (spec.camera_height - 1.25f) * 0.06f, 0.12f, 0.42f);
+    const float fov_scale = classic_flat ? 1.0f : (42.0f / clampf(spec.fov_deg, 25.0f, 75.0f));
+    m.eff_zoom = classic_flat ? 1.0f : clampf(spec.zoom, 0.5f, 2.0f) * fov_scale;
+    m.anim_phase = static_cast<float>(frame_index % 180u) / 180.0f;
+    m.run_bob = std::sin(m.anim_phase * 2.0f * kPi) * 0.008f;
+    return m;
+}
+
+void apply_depth_heatmap_overlay(
+    const Hd2dToyboxLookSpec& spec,
+    std::size_t w,
+    std::size_t h,
+    const std::vector<float>& depth_buf,
+    std::vector<std::uint8_t>& rgba) noexcept {
+    if (w == 0u || h == 0u || depth_buf.size() < w * h || rgba.size() < w * h * 4u) {
+        return;
+    }
+    const float focal = clampf(spec.focal_distance, 0.0f, 1.0f);
+    const float near_fall = std::max(0.02f, spec.near_falloff);
+    const float far_fall = std::max(0.02f, spec.far_falloff);
+    const float deadzone = clampf(0.032f + 0.045f * std::min(near_fall, far_fall), 0.032f, 0.060f);
+    const float aperture_vis = 0.65f + 0.35f * clampf(spec.aperture_blur, 0.0f, 1.0f);
+    const float dof_dim = spec.dof_enabled ? 1.0f : 0.72f;
+
+    for (std::size_t y = 0u; y < h; ++y) {
+        const bool grid_y = spec.show_pixel_grid && ((y % 3u) == 0u);
+        for (std::size_t x = 0u; x < w; ++x) {
+            const std::size_t di = y * w + x;
+            const std::size_t pi = di * 4u;
+            const float sr = static_cast<float>(rgba[pi + 0u]) / 255.0f;
+            const float sg = static_cast<float>(rgba[pi + 1u]) / 255.0f;
+            const float sb = static_cast<float>(rgba[pi + 2u]) / 255.0f;
+            const float lum = clampf(0.2126f * sr + 0.7152f * sg + 0.0722f * sb, 0.0f, 1.0f);
+            const float base_lum = 0.14f + lum * 0.74f;
+
+            const float depth = clampf(depth_buf[di], 0.0f, 1.0f);
+            const float dist = depth - focal;
+            const float abs_dist = std::fabs(dist);
+
+            float heat_r = 0.0f;
+            float heat_g = 0.0f;
+            float heat_b = 0.0f;
+            float alpha = 0.60f;
+            if (abs_dist <= deadzone) {
+                const float band_edge = 1.0f - (abs_dist / deadzone);
+                const float center_boost = (abs_dist <= 0.008f) ? 0.14f : 0.0f;
+                heat_r = 0.08f + center_boost;
+                heat_g = 0.88f + 0.12f * band_edge;
+                heat_b = 0.46f + 0.16f * band_edge;
+                alpha = spec.dof_enabled ? 0.66f : 0.48f;
+            } else if (dist < 0.0f) {
+                const float t = clampf((-dist - deadzone) / near_fall, 0.0f, 1.0f);
+                heat_r = 0.96f;
+                heat_g = 0.68f - 0.50f * t;
+                heat_b = 0.12f + 0.04f * (1.0f - t);
+                alpha = (0.56f + 0.20f * t) * aperture_vis * dof_dim;
+            } else {
+                const float t = clampf((dist - deadzone) / far_fall, 0.0f, 1.0f);
+                heat_r = 0.12f - 0.04f * t;
+                heat_g = 0.82f - 0.50f * t;
+                heat_b = 0.96f - 0.06f * t;
+                alpha = (0.56f + 0.20f * t) * aperture_vis * dof_dim;
+            }
+
+            float out_r = base_lum * (1.0f - alpha) + heat_r * alpha;
+            float out_g = base_lum * (1.0f - alpha) + heat_g * alpha;
+            float out_b = base_lum * (1.0f - alpha) + heat_b * alpha;
+
+            if (spec.show_pixel_grid) {
+                const bool grid_x = (x % 3u) == 0u;
+                if (grid_x || grid_y) {
+                    const float atten = (grid_x && grid_y) ? 0.80f : 0.88f;
+                    out_r *= atten;
+                    out_g *= atten;
+                    out_b *= atten;
+                }
+            }
+
+            rgba[pi + 0u] = float_to_u8(out_r);
+            rgba[pi + 1u] = float_to_u8(out_g);
+            rgba[pi + 2u] = float_to_u8(out_b);
+            rgba[pi + 3u] = 255u;
+        }
+    }
+}
+
 } // namespace
 
 std::string_view to_string(Hd2dToyboxWeatherMood mood) noexcept {
@@ -576,6 +678,7 @@ std::string_view to_string(Hd2dToyboxCompareMode mode) noexcept {
     case Hd2dToyboxCompareMode::slot_b: return "slot_b";
     case Hd2dToyboxCompareMode::classic_original: return "classic_original";
     case Hd2dToyboxCompareMode::split_wipe: return "split_wipe";
+    case Hd2dToyboxCompareMode::depth_map: return "depth_map";
     default: return "slot_a";
     }
 }
@@ -618,6 +721,7 @@ bool parse_hd2d_toybox_compare_mode(std::string_view name, Hd2dToyboxCompareMode
     if (name == "slot_b" || name == "b") { out = Hd2dToyboxCompareMode::slot_b; return true; }
     if (name == "classic_original" || name == "original") { out = Hd2dToyboxCompareMode::classic_original; return true; }
     if (name == "split_wipe" || name == "split") { out = Hd2dToyboxCompareMode::split_wipe; return true; }
+    if (name == "depth_map" || name == "depth") { out = Hd2dToyboxCompareMode::depth_map; return true; }
     return false;
 }
 
@@ -1180,17 +1284,20 @@ bool Hd2dToyboxRenderer::resize(std::uint32_t width, std::uint32_t height) {
     rgba_scene_tmp_.assign(px_count * 4u, 0u);
     depth_buf_.assign(px_count, 1.0f);
     blur_tmp_.assign(px_count * 4u, 0u);
+    depth_dirty_ = true;
     return set_backend(requested_backend_, nullptr);
 }
 
 void Hd2dToyboxRenderer::set_look_a(const Hd2dToyboxLookSpec& spec) {
     look_a_ = spec;
     clamp_hd2d_toybox_look(look_a_);
+    depth_dirty_ = true;
 }
 
 void Hd2dToyboxRenderer::set_look_b(const Hd2dToyboxLookSpec& spec) {
     look_b_ = spec;
     clamp_hd2d_toybox_look(look_b_);
+    depth_dirty_ = true;
 }
 
 void Hd2dToyboxRenderer::set_split_ratio(float ratio) noexcept {
@@ -1291,6 +1398,7 @@ bool Hd2dToyboxRenderer::set_custom_sprite_rgba(
     custom_sprites_[slot_index].w = w;
     custom_sprites_[slot_index].h = h;
     custom_sprites_[slot_index].rgba.assign(rgba, rgba + expected);
+    depth_dirty_ = true;
     return true;
 }
 
@@ -1300,6 +1408,7 @@ void Hd2dToyboxRenderer::clear_custom_sprites() noexcept {
         s.h = 0u;
         s.rgba.clear();
     }
+    depth_dirty_ = true;
 }
 
 void Hd2dToyboxRenderer::reset_particles() noexcept {
@@ -1355,6 +1464,7 @@ void Hd2dToyboxRenderer::trigger_particle_burst(Hd2dToyboxBurstKind kind, float 
 
 void Hd2dToyboxRenderer::step_frame(std::uint32_t frame_index) noexcept {
     frame_counter_ = frame_index;
+    depth_dirty_ = true;
     const float rain_d = (compare_mode_ == Hd2dToyboxCompareMode::slot_b)
         ? look_b_.rain_density : look_a_.rain_density;
     if (rain_d > 0.08f && (frame_index % 2u) == 0u) {
@@ -1390,16 +1500,13 @@ void Hd2dToyboxRenderer::render_view_into(
         return;
     }
 
-    const float tilt_norm = classic_flat ? 0.0f : clampf(spec.tilt_deg / 45.0f, 0.0f, 1.0f);
-    const float horizon_frac = classic_flat
-        ? 0.28f
-        : clampf(0.18f + tilt_norm * 0.16f - (spec.camera_height - 1.25f) * 0.06f, 0.12f, 0.42f);
-    const std::size_t horizon_y = static_cast<std::size_t>(std::lround(horizon_frac * static_cast<float>(h)));
-    const float fov_scale = classic_flat ? 1.0f : (42.0f / clampf(spec.fov_deg, 25.0f, 75.0f));
-    const float eff_zoom = classic_flat ? 1.0f : spec.zoom * fov_scale;
-
-    const float anim_phase = static_cast<float>(frame_counter_ % 180u) / 180.0f;
-    const float run_bob = std::sin(anim_phase * 2.0f * kPi) * 0.008f;
+    const CameraMetrics cam = compute_camera_metrics(spec, frame_counter_, classic_flat);
+    const float tilt_norm = cam.tilt_norm;
+    const std::size_t horizon_y = static_cast<std::size_t>(std::lround(cam.horizon_frac * static_cast<float>(h)));
+    const float eff_zoom = cam.eff_zoom;
+    const float horizon_frac = cam.horizon_frac;
+    const float anim_phase = cam.anim_phase;
+    const float run_bob = cam.run_bob;
     const PitchProj proj{w, h, horizon_y, eff_zoom, classic_flat};
 
     // 1. Background sky + distant stadium stands + perimeter ad-boards + perspective mowed grass pitch + depth buffer
@@ -1756,6 +1863,7 @@ void Hd2dToyboxRenderer::render_view_into(
     }
 
     // 2. Reactive particles (turf dust, kick sparks, rain streaks).
+    depth_dirty_ = false;
     if (!classic_flat) {
         for (const Particle& p : particles_) {
             if (!p.active) {
@@ -1935,9 +2043,17 @@ bool Hd2dToyboxRenderer::render_sandbox_frame() noexcept {
     const Hd2dToyboxLookSpec* active_spec = &look_a_;
     const Hd2dCubeLut3D* active_lut = nullptr;
     std::uint8_t needed_lut_slot = 0u;
+    Hd2dToyboxCompareMode pass_compare_mode = compare_mode_;
 
     if (compare_mode_ == Hd2dToyboxCompareMode::classic_original) {
         render_view_into(look_a_, nullptr, true, true, rgba_scene_tmp_);
+    } else if (compare_mode_ == Hd2dToyboxCompareMode::depth_map) {
+        render_view_into(look_a_, nullptr, false, true, rgba_scene_tmp_);
+        apply_depth_heatmap_overlay(look_a_, width_, height_, depth_buf_, rgba_scene_tmp_);
+        next_stats.lut_applied = false;
+        next_stats.shadows_drawn = look_a_.shadows_enabled;
+        next_stats.dof_applied = false;
+        pass_compare_mode = Hd2dToyboxCompareMode::classic_original;
     } else if (compare_mode_ == Hd2dToyboxCompareMode::slot_b) {
         active_spec = &look_b_;
         if (has_lut_b_) {
@@ -1991,7 +2107,7 @@ bool Hd2dToyboxRenderer::render_sandbox_frame() noexcept {
                 ok = gl_pass_->execute(
                     rgba_scene_tmp_.data(), rgba_scene_tmp_.size(),
                     depth_buf_.data(), depth_buf_.size(),
-                    *active_spec, compare_mode_, split_ratio_,
+                    *active_spec, pass_compare_mode, split_ratio_,
                     rgba_out_.data(), rgba_out_.size(),
                     nullptr);
             } catch (...) {
@@ -1999,7 +2115,10 @@ bool Hd2dToyboxRenderer::render_sandbox_frame() noexcept {
             }
         }
         if (ok) {
-            next_stats.custom_shader_active = gl_pass_->status().using_custom_shader;
+            next_stats.custom_shader_active =
+                (compare_mode_ != Hd2dToyboxCompareMode::classic_original &&
+                 compare_mode_ != Hd2dToyboxCompareMode::depth_map) &&
+                gl_pass_->status().using_custom_shader;
         } else {
             if (requested_backend_ == Hd2dToyboxBackend::gl33) {
                 return false;
@@ -2027,7 +2146,7 @@ bool Hd2dToyboxRenderer::render_sandbox_frame() noexcept {
             ok = cpu_pass_->execute_cpu_reference(
                 rgba_scene_tmp_.data(), rgba_scene_tmp_.size(),
                 depth_buf_.data(), depth_buf_.size(),
-                *active_spec, compare_mode_, split_ratio_,
+                *active_spec, pass_compare_mode, split_ratio_,
                 rgba_out_.data(), rgba_out_.size(),
                 nullptr);
         } catch (...) {
@@ -2041,6 +2160,81 @@ bool Hd2dToyboxRenderer::render_sandbox_frame() noexcept {
     next_stats.frame_hash_fnv1a = fnv_bytes(kFnvOffset, rgba_out_.data(), rgba_out_.size());
     last_stats_ = next_stats;
     return true;
+}
+
+float Hd2dToyboxRenderer::sample_scene_depth_at_uv(float u, float v) const noexcept {
+    const float uc = clampf(u, 0.0f, 1.0f);
+    const float vc = clampf(v, 0.0f, 1.0f);
+    if (!depth_dirty_ && width_ > 0u && height_ > 0u &&
+        depth_buf_.size() >= static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_)) {
+        const std::size_t px = std::min<std::size_t>(
+            width_ - 1u,
+            static_cast<std::size_t>(std::lround(uc * static_cast<float>(width_ - 1u))));
+        const std::size_t py = std::min<std::size_t>(
+            height_ - 1u,
+            static_cast<std::size_t>(std::lround(vc * static_cast<float>(height_ - 1u))));
+        return clampf(depth_buf_[py * width_ + px], 0.0f, 1.0f);
+    }
+    const Hd2dToyboxLookSpec& active = (compare_mode_ == Hd2dToyboxCompareMode::slot_b) ? look_b_ : look_a_;
+    const bool classic_flat = (compare_mode_ == Hd2dToyboxCompareMode::classic_original);
+    return sample_hd2d_toybox_scene_depth_at_uv(active, uc, vc, frame_counter_, classic_flat);
+}
+
+float sample_hd2d_toybox_scene_depth_at_uv(
+    const Hd2dToyboxLookSpec& spec,
+    float u,
+    float v,
+    std::uint32_t frame_index,
+    bool classic_flat) noexcept {
+    Hd2dToyboxLookSpec clamped = spec;
+    clamp_hd2d_toybox_look(clamped);
+    const float uc = clampf(u, 0.0f, 1.0f);
+    const float vc = clampf(v, 0.0f, 1.0f);
+    const CameraMetrics cam = compute_camera_metrics(clamped, frame_index, classic_flat);
+
+    if (!classic_flat && clamped.show_cutin_overlay &&
+        uc >= (1.0f / 36.0f) && uc <= (1.0f / 36.0f + 0.25f) &&
+        vc >= (1.0f / 24.0f) && vc <= (1.0f / 24.0f + 0.20f)) {
+        return clamped.focal_distance;
+    }
+
+    struct ActorBox {
+        float cx;
+        float foot_y;
+        float depth;
+        float scale;
+        std::uint32_t spr_w;
+        std::uint32_t spr_h;
+    };
+    const std::array<ActorBox, 3> actors = {{
+        {0.56f, 0.70f, 0.48f, 2.2f * cam.eff_zoom, kSynBallW, kSynBallH},
+        {0.46f, 0.69f + cam.run_bob, 0.49f, 3.1f * cam.eff_zoom, kSynStrikerW, kSynStrikerH},
+        {0.67f, 0.53f, 0.62f, 2.5f * cam.eff_zoom, kSynStrikerW, kSynStrikerH}
+    }};
+    for (const ActorBox& act : actors) {
+        const float px_scale = act.scale * (360.0f / 270.0f);
+        const float box_w = (static_cast<float>(act.spr_w) * px_scale) / 640.0f;
+        const float box_h = (static_cast<float>(act.spr_h) * px_scale) / 360.0f;
+        const float x0 = act.cx - box_w * 0.5f;
+        const float y0 = act.foot_y - box_h;
+        if (uc >= x0 && uc <= x0 + box_w && vc >= y0 && vc <= act.foot_y) {
+            return act.depth;
+        }
+    }
+
+    if (vc < cam.horizon_frac) {
+        return 0.92f;
+    }
+    const float ground_v = clampf(
+        (vc - cam.horizon_frac) / std::max(0.001f, 1.0f - cam.horizon_frac),
+        0.0f,
+        1.0f);
+    const float proj_div = classic_flat ? 1.0f : (0.35f + ground_v * 0.95f) / cam.eff_zoom;
+    const float world_x = (uc - 0.5f) / std::max(0.20f, proj_div) + 0.5f;
+    if (ground_v < 0.065f && world_x >= 0.04f && world_x <= 0.96f) {
+        return 0.89f;
+    }
+    return clampf(1.0f - ground_v * 0.78f, 0.15f, 0.90f);
 }
 
 bool write_hd2d_toybox_bmp_file(
