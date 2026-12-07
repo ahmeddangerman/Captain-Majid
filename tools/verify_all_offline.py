@@ -637,12 +637,14 @@ def run_hd2d_lookdev_toybox_gate(
     editor_python: pathlib.Path | None = None,
 ) -> str:
     lut_exe = build_dir / ("hd2d-cube-lut-tests.exe" if os.name == "nt" else "hd2d-cube-lut-tests")
+    gl_exe = build_dir / ("hd2d-gl-postprocess-tests.exe" if os.name == "nt" else "hd2d-gl-postprocess-tests")
     toy_test_exe = build_dir / ("hd2d-toybox-session-tests.exe" if os.name == "nt" else "hd2d-toybox-session-tests")
     toy_cli_exe = build_dir / ("captain-hd2d-toybox.exe" if os.name == "nt" else "captain-hd2d-toybox")
-    for req_exe in (lut_exe, toy_test_exe, toy_cli_exe):
+    for req_exe in (lut_exe, gl_exe, toy_test_exe, toy_cli_exe):
         if not req_exe.is_file():
             raise RuntimeError(f"Missing HD-2D Toybox binary: {req_exe}")
     run_step([str(lut_exe)], cwd=repo_root, timeout=30)
+    run_step([str(gl_exe)], cwd=repo_root, timeout=30)
     run_step([str(toy_test_exe)], cwd=repo_root, timeout=30)
     sc_proc = run_step([str(toy_cli_exe), "--self-check"], cwd=repo_root, timeout=30)
     sc_doc = json.loads(sc_proc.stdout.strip() or "{}")
@@ -653,7 +655,7 @@ def run_hd2d_lookdev_toybox_gate(
     env_py["QT_QPA_PLATFORM"] = "offscreen"
     env_py["CAPTAIN_BUILD_DIR"] = str(build_dir)
     run_step([str(py_exe), repo_root / "tools" / "test_hd2d_lookdev_toybox.py"], cwd=repo_root, env=env_py, timeout=60)
-    return f"lut+toybox C++ tests PASS | self-check digest={sc_doc.get('digest')}"
+    return f"lut+gl33+toybox C++ tests PASS | self-check digest={sc_doc.get('digest')}"
 
 
 def run_pc_single_player_e2e_soak_gate(repo_root: pathlib.Path, build_dir: pathlib.Path) -> str:
