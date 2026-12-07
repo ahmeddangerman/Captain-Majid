@@ -699,6 +699,18 @@ def run_opponent_area_keeper_event_special_menu_and_shot_sequence_differential_i
     return _run_optional_6502_script(repo_root, build_dir, "check_opponent_area_keeper_event_special_menu_and_shot_sequence_original.py")
 
 
+def run_opponent_area_shot_prefix_clock_and_flight_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_opponent_area_shot_prefix_clock_and_flight_original.py")
+
+
+def run_boundary_restart_session_and_flight_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_boundary_restart_session_and_flight_original.py")
+
+
+def run_period_interval_reset_and_penalty_launch_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_period_interval_reset_and_penalty_launch_original.py")
+
+
 def run_area_pass_flight_and_blocked_recovery_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
     return _run_optional_6502_script(repo_root, build_dir, "check_area_pass_flight_and_blocked_recovery_original.py")
 
@@ -1407,6 +1419,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ("106. Home Area Shot Prefix & Deflect 6502", run_home_area_shot_prefix_clock_and_deflection_differential_if_available),
         ("107. Away Area Menu & Home GK Ctrl 6502", run_away_area_menu_home_keeper_control_and_ai_keeper_differential_if_available),
         ("108. Opponent Keeper Ev & Spec Seq 6502", run_opponent_area_keeper_event_special_menu_and_shot_sequence_differential_if_available),
+        ("109. Opponent Area Lifecycle & Flt 6502", run_opponent_area_shot_prefix_clock_and_flight_differential_if_available),
+        ("110. Boundary Restart Session & Flt 6502", run_boundary_restart_session_and_flight_differential_if_available),
+        ("111. Period Reset & PK Launch 6502", run_period_interval_reset_and_penalty_launch_differential_if_available),
     ):
         t0 = time.monotonic()
         try:
