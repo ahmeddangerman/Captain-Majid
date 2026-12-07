@@ -53,7 +53,7 @@ int oracle(int argc,char** argv) {
   in.current_keeper_y=static_cast<std::uint8_t>(y);in.stunned_thresholds=std::array<std::uint8_t,2>{16,0};
   in.goal_presentation=KeeperGoalAcknowledgement{static_cast<std::uint8_t>(facing),static_cast<std::uint8_t>(motion),static_cast<std::uint8_t>(flags),0};
   if(use_runtime) {
-   MatchContent match{};match.data=content;match.ball_velocity=velocity;match.area_shot_clearance=clearance;match.area_shot_observation=in;
+   MatchContent match{};match.data=content;match.ball_velocity=velocity;if(!content.capture_clearance)match.area_shot_clearance=clearance;match.area_shot_observation=in;
    const auto stepped=step_match(runtime,{ack?MatchInputKind::presentation_complete:MatchInputKind::tick,runtime.last_sequence+1},match);
    if(stepped.unsupported)throw std::invalid_argument("Strict runtime pipeline rejected: "+stepped.diagnostic);
    runtime=stepped.state;state=runtime.session;
