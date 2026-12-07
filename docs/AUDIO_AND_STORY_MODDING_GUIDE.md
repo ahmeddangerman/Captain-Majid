@@ -67,6 +67,40 @@ Standalone JSON self-checks (verified on both hosts, exit code 0, `all_checks_pa
 
 These four take **no other arguments** (they only run when they are the sole option). `--sprite-pack-self-check`, `--audio-pack-self-check`, `--mod-pack-self-check` and `--story-self-check` need a normal launch (`PACK --first-match ... --audio-pack DIR --audio-pack-self-check`) because they inspect the loaded pack.
 
+### 1.1 Scaffold a new zero-ROM mod pack (`tools/create_classic_mod_kit.py`)
+
+Create a deterministic, zero-ROM starter mod folder (validated by both `tools/classic_mod_validator.py` and `tools/audit_mod_kit_readiness.py`):
+
+```powershell
+# Classic 2D starter with starter audio cues
+.\.venv\Scripts\python.exe -B tools\create_classic_mod_kit.py `
+  --output-dir "$env:TEMP\my_classic_mod" `
+  --pack-id custom.classic.starter `
+  --profile classic --include-starter-audio --verify
+
+# Rebirth starter (includes hd2d_look_bundle.json + grade_template.cdl)
+.\.venv\Scripts\python.exe -B tools\create_classic_mod_kit.py `
+  --output-dir "$env:TEMP\my_rebirth_mod" `
+  --pack-id custom.rebirth.starter `
+  --profile rebirth --hd2d-preset tsubasa_hd2d_night_floodlight --include-starter-audio --verify --json
+```
+
+Exact CLI flags for `tools/create_classic_mod_kit.py`:
+
+| Flag | Meaning |
+| --- | --- |
+| `--output-dir PATH` | Required destination directory (refuses symlinks/reparse points, private trees, and protected repo paths) |
+| `--pack-id ID` | Pack identifier in `manifest.json` (default `custom.<profile>.starter`) |
+| `--title-en`, `--title-ar`, `--title-ja` | Optional trilingual pack title overrides (Arabic stored in logical RTL order) |
+| `--profile classic\|rebirth` | `classic` (default; `rules.json` preset `original`) or `rebirth` (`story` preset + multi-preset shader + HD-2D look bundle) |
+| `--hd2d-preset NAME` | Optional HD-2D look bundle preset (`classic_flat`, `tsubasa_hd2d_noon`, `tsubasa_hd2d_night_floodlight`, `tsubasa_hd2d_rain_derby`); `rebirth` defaults to `tsubasa_hd2d_night_floodlight` |
+| `--include-starter-audio` | Generate `audio_pack/audio_pack.json` and deterministic 16-bit mono PCM starter WAV cues using verified engine cue ids |
+| `--force` | Allow writing into an existing non-empty directory (still rejects symlinks/reparse points) |
+| `--verify` | Run `classic_mod_validator` and `audit_mod_kit_readiness` on the scaffolded folder and exit non-zero if not `READY` |
+| `--json` | Emit deterministic JSON summary on stdout |
+
+Generated files: `manifest.json`, `story_pack.json` (using verified cues such as `home_possession_bgm` and `victory_result_bgm`), `triggers.json`, `roster_override.json`, `localization.json`, `dub_lines.csv`, `rules.json`, `shader_preset.json`, `README.md`, optional `hd2d_look_bundle.json` + `grade_template.cdl`, and optional `audio_pack/`.
+
 ---
 
 ## 2. Audio packs: per-cue `.wav` overrides
@@ -269,6 +303,32 @@ Typical loop:
 
 Classic Mode at Original difficulty keeps the faithful 2D presentation; look-dev results belong to the optional enhancement layer.
 
+### Exporting HD-2D CDL/CC grade packs (`tools/export_resolve_hd2d_grade_pack.py`)
+
+To export DaVinci Resolve ASC CDL (`.cdl`), ColorCorrection (`.cc`), and optional Look-Dev JSON files for the engine's built-in HD-2D look presets outside the Git checkout:
+
+```powershell
+.\.venv\Scripts\python.exe -B tools\export_resolve_hd2d_grade_pack.py `
+  --output-dir "..\Captain-Majid-analysis\resolve_hd2d_grades" `
+  --include-lookdev --verify-roundtrip
+```
+
+Exact CLI flags for `tools/export_resolve_hd2d_grade_pack.py`:
+
+| Flag | Meaning |
+| --- | --- |
+| `--output-dir PATH` | Destination outside the Git checkout (default `..\Captain-Majid-analysis\resolve_hd2d_grades`) |
+| `--preset NAME` | Export a specific preset (`classic_flat`, `tsubasa_hd2d_noon`, `tsubasa_hd2d_night_floodlight`, `tsubasa_hd2d_rain_derby`); repeatable; defaults to all named presets |
+| `--include-lookdev` | Also write `<preset>.lookdev.json` alongside `<preset>.cdl`, `<preset>.cc`, and `README_RESOLVE_IMPORT.txt` |
+| `--verify-roundtrip` | Re-import every generated `.cdl`/`.cc` through `tools/resolve_hd2d_look_bridge.py` and verify lossless colour-grade round-trip |
+| `--force` | Overwrite existing files in `--output-dir` |
+
+Re-importing a graded CDL back into an engine `hd2d_look_bundle`:
+
+```powershell
+.\.venv\Scripts\python.exe -m tools.resolve_hd2d_look_bridge from-resolve "..\Captain-Majid-analysis\resolve_hd2d_grades\tsubasa_hd2d_noon.cdl" --name my_look --output "$env:TEMP\my_look.json"
+```
+
 ---
 
 ## 7. Checks to run before sharing a mod
@@ -276,6 +336,7 @@ Classic Mode at Original difficulty keeps the faithful 2D presentation; look-dev
 | Check | Command |
 | --- | --- |
 | Whole-pack validator and privacy gate | `.\.venv\Scripts\python.exe -B tools\classic_mod_validator.py examples\classic_mod_kit` (exit 0 valid, 1 invalid, 2 usage error; optional `--report FILE` outside the pack) |
+| Full mod-kit readiness audit | `.\.venv\Scripts\python.exe -B tools\audit_mod_kit_readiness.py --mod-dir examples\classic_mod_kit` (flags: `--json`, `--verbose`, `--skip-release-gate`) |
 | Audio pack + docs integrity | `.\.venv\Scripts\python.exe -B -m unittest tools.test_repo_docs_and_audio_integrity -v` |
 | Built-in checks | `captain-match-window.exe --self-check-all` |
 | Story catalog audit | `tools\audit_campaign_story_34_stages.py` (§4.2) |
