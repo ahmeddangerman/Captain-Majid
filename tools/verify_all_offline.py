@@ -675,6 +675,18 @@ def run_ordinary_free_pass_contest_rewarded_contact_and_world_round_differential
     return _run_optional_6502_script(repo_root, build_dir, "check_ordinary_free_pass_contest_rewarded_contact_and_world_round_original.py")
 
 
+def run_observed_nmi_clock_poll_world_and_pass_movement_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_observed_nmi_clock_poll_world_and_pass_movement_original.py")
+
+
+def run_keeper_event_tail_recovery_and_control_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_keeper_event_tail_recovery_and_control_original.py")
+
+
+def run_direct_keeper_menu_area_dribble_and_special_flight_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_direct_keeper_menu_area_dribble_and_special_flight_original.py")
+
+
 def run_area_pass_flight_and_blocked_recovery_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
     return _run_optional_6502_script(repo_root, build_dir, "check_area_pass_flight_and_blocked_recovery_original.py")
 
@@ -1377,6 +1389,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ("100. Direct Keeper Res & Area Prompt 6502", run_direct_keeper_result_and_area_prompt_differential_if_available),
         ("101. Flight Cell, Loose & Prep Keeper 6502", run_flight_cell_loose_recovery_and_prepared_keeper_differential_if_available),
         ("102. Free-Pass Contest & World Round 6502", run_ordinary_free_pass_contest_rewarded_contact_and_world_round_differential_if_available),
+        ("103. Observed NMI Clock, Poll & World 6502", run_observed_nmi_clock_poll_world_and_pass_movement_differential_if_available),
+        ("104. Keeper Event Tail & Control 6502", run_keeper_event_tail_recovery_and_control_differential_if_available),
+        ("105. Direct Keeper Menu & Spec Flight 6502", run_direct_keeper_menu_area_dribble_and_special_flight_differential_if_available),
     ):
         t0 = time.monotonic()
         try:
