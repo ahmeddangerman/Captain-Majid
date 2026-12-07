@@ -1774,6 +1774,125 @@ void test_sprint18_wave_d_named_look_bundle_presets_and_lockout() {
         "Sprint 18 D Classic Original sync restores bit-identical classic_flat identity");
 }
 
+void test_sprint19_wave_a_camera_track_player_seek_beats_and_lockout() {
+    static_assert(std::is_trivially_copyable<RenderCameraTrackKeyframe>::value &&
+                      sizeof(RenderCameraTrackKeyframe) <= 32u,
+        "RenderCameraTrackKeyframe must be <= 32B");
+    static_assert(std::is_trivially_copyable<RenderCameraTrackSpec>::value &&
+                      sizeof(RenderCameraTrackSpec) <= 192u,
+        "RenderCameraTrackSpec must be <= 192B");
+    static_assert(std::is_trivially_copyable<Hd2dCameraTrackPlayer>::value &&
+                      sizeof(Hd2dCameraTrackPlayer) <= 128u,
+        "Hd2dCameraTrackPlayer must be <= 128B");
+
+    auto ecs_step = std::make_unique<PresentationEcsWorld>();
+    auto ecs_seek = std::make_unique<PresentationEcsWorld>();
+    const std::uint64_t baseline_digest = ecs_step->compute_fx_scene_digest();
+
+    // 1. All 4 beats parse, evaluate deterministically forward vs instant seek, and settle cleanly.
+    const Hd2dCameraTrackBeatId beats[4] = {
+        Hd2dCameraTrackBeatId::kickoff_sweep,
+        Hd2dCameraTrackBeatId::shot_dramatic_push,
+        Hd2dCameraTrackBeatId::goal_orbit_celebration,
+        Hd2dCameraTrackBeatId::halftime_crane
+    };
+    for (const Hd2dCameraTrackBeatId beat_id : beats) {
+        Hd2dCameraTrackBeatId parsed = Hd2dCameraTrackBeatId::none;
+        check(parse_hd2d_camera_track_beat(hd2d_camera_track_beat_name(beat_id), parsed) &&
+              parsed == beat_id,
+            "Sprint 19 A beat name round-trips cleanly");
+        ecs_step->set_camera_track_beat(beat_id, true, false);
+        ecs_seek->set_camera_track_beat(beat_id, true, false);
+        check(ecs_step->camera_track_player().active &&
+              ecs_step->camera_track_player().current_frame == 0u &&
+              ecs_step->compute_fx_scene_digest() == ecs_seek->compute_fx_scene_digest() &&
+              ecs_step->compute_fx_scene_digest() != baseline_digest,
+            "Sprint 19 A beat starts active at frame 0 with non-baseline FX digest");
+
+        const std::uint32_t total = ecs_step->camera_track().total_frames;
+        const std::uint32_t sample_frames[] = {1u, total / 3u, total / 2u, total - 1u, total};
+        std::size_t si = 0u;
+        for (std::uint32_t f = 1u; f <= total; ++f) {
+            ecs_step->step_presentation(1.0f / 60.0f);
+            if (si < 5u && f == sample_frames[si]) {
+                ecs_seek->seek_camera_track_frame(f, true);
+                const RenderPerspectiveCameraSpec& cs = ecs_step->hd2d_camera();
+                const RenderPerspectiveCameraSpec& ck = ecs_seek->hd2d_camera();
+                check(ecs_step->camera_track_player().current_frame == ecs_seek->camera_track_player().current_frame &&
+                      ecs_step->camera_track_player().active == ecs_seek->camera_track_player().active &&
+                      ecs_step->camera_track_player().finished == ecs_seek->camera_track_player().finished &&
+                      ecs_step->compute_fx_scene_digest() == ecs_seek->compute_fx_scene_digest() &&
+                      std::abs(cs.pitch_tilt_deg - ck.pitch_tilt_deg) < 1e-5f &&
+                      std::abs(cs.fov_deg - ck.fov_deg) < 1e-5f &&
+                      std::abs(cs.camera_height - ck.camera_height) < 1e-5f &&
+                      std::abs(cs.dof_strength - ck.dof_strength) < 1e-5f,
+                    "Sprint 19 A forward 60Hz step matches instant seek bit-for-bit across all beat frames");
+                ++si;
+            }
+        }
+        check(!ecs_step->camera_track_player().active &&
+              ecs_step->camera_track_player().finished &&
+              ecs_step->camera_track_player().current_frame == total,
+            "Sprint 19 A non-looping beat settles cleanly at total_frames");
+    }
+
+    // 2. Looping track + custom 6-keyframe track wraps modulo total_frames deterministically.
+    RenderCameraTrackSpec custom_track{};
+    custom_track.beat_id = Hd2dCameraTrackBeatId::none;
+    custom_track.custom = true;
+    custom_track.loop = true;
+    custom_track.keyframe_count = 6u;
+    custom_track.total_frames = 60u;
+    for (std::size_t i = 0u; i < 6u; ++i) {
+        const std::uint32_t f = static_cast<std::uint32_t>(i * 12u);
+        custom_track.keyframes[i] = make_camera_track_keyframe(
+            f,
+            RenderPerspectiveCameraSpec{
+                14.0f + static_cast<float>(i) * 4.0f,
+                50.0f - static_cast<float>(i) * 3.0f,
+                280.0f - static_cast<float>(i) * 20.0f,
+                190.0f,
+                0.30f + static_cast<float>(i) * 0.10f,
+                0.20f + static_cast<float>(i) * 0.05f,
+                0.40f,
+                0.50f,
+                1.10f});
+    }
+    ecs_step->set_camera_track(custom_track, true);
+    ecs_seek->set_camera_track(custom_track, true);
+    for (std::uint32_t f = 1u; f <= 135u; ++f) {
+        ecs_step->step_presentation(1.0f / 60.0f);
+    }
+    ecs_seek->seek_camera_track_frame(135u, true);
+    check(ecs_step->camera_track_player().active &&
+          ecs_step->camera_track_player().current_frame == 15u &&
+          ecs_seek->camera_track_player().current_frame == 15u &&
+          ecs_step->compute_fx_scene_digest() == ecs_seek->compute_fx_scene_digest(),
+        "Sprint 19 A looping 6-keyframe custom camera track maintains exact modulo step/seek parity");
+
+    // 3. !allow_rebirth_fx no-op, classic_flat reset, and Classic Original sync restore baseline identity.
+    const std::uint64_t loop_dig = ecs_step->compute_fx_scene_digest();
+    ecs_step->set_camera_track_beat(Hd2dCameraTrackBeatId::halftime_crane, false);
+    ecs_step->seek_camera_track_frame(5u, false);
+    check(ecs_step->compute_fx_scene_digest() == loop_dig,
+        "Sprint 19 A !allow_rebirth_fx camera track calls are strict no-ops");
+
+    ecs_step->set_hd2d_look_bundle_preset(Hd2dLookBundlePresetId::classic_flat, true);
+    check(!ecs_step->camera_track_player().active &&
+          ecs_step->camera_track().keyframe_count == 0u &&
+          !is_hd2d_camera_active(ecs_step->hd2d_camera()) &&
+          ecs_step->compute_fx_scene_digest() == baseline_digest,
+        "Sprint 19 A classic_flat resets camera track and restores baseline FX digest");
+
+    MatchRuntimeState st{};
+    ecs_seek->sync_from_simulation(st, {}, 1.0f / 60.0f, false);
+    check(!ecs_seek->camera_track_player().active &&
+          ecs_seek->camera_track().keyframe_count == 0u &&
+          !is_hd2d_camera_active(ecs_seek->hd2d_camera()) &&
+          ecs_seek->compute_fx_scene_digest() == baseline_digest,
+        "Sprint 19 A Classic Original sync resets camera track cleanly");
+}
+
 } // namespace
 
 int main() {
@@ -1805,6 +1924,7 @@ int main() {
         test_sprint18_wave_b_color_grade_pod_morph_and_lockout();
         test_sprint18_wave_c_atmosphere_pod_morph_and_lockout();
         test_sprint18_wave_d_named_look_bundle_presets_and_lockout();
+        test_sprint19_wave_a_camera_track_player_seek_beats_and_lockout();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

@@ -1387,6 +1387,10 @@ struct BossEventPackSceneSummary {
     RenderAtmosphereSpec atmosphere{};
     bool has_look_bundle = false;
     std::string look_bundle_name{};
+    bool has_camera_track = false;
+    RenderCameraTrackSpec camera_track{};
+    bool has_camera_track_seek = false;
+    std::uint32_t camera_track_seek_frame = 0u;
 };
 
 namespace scene_detail {
@@ -2168,6 +2172,306 @@ inline bool parse_environment_lighting_fields(
     return true;
 }
 
+inline bool parse_camera_track_json_value(
+    const ClassicJsonValue& val,
+    RenderCameraTrackSpec& out_track,
+    bool& out_has_seek,
+    std::uint32_t& out_seek_frame,
+    std::string& out_error,
+    std::string_view context = "boss_events.json camera_track",
+    const RenderCameraTrackSpec* opt_existing = nullptr) {
+    out_has_seek = false;
+    out_seek_frame = 0u;
+    if (val.type == ClassicJsonType::string) {
+        Hd2dCameraTrackBeatId beat_id = Hd2dCameraTrackBeatId::none;
+        if (!parse_hd2d_camera_track_beat(val.string_value, beat_id)) {
+            out_error = std::string(context) + " unknown beat: " + val.string_value;
+            return false;
+        }
+        out_track = make_hd2d_camera_track_beat(beat_id, false);
+        return true;
+    }
+    if (val.type != ClassicJsonType::object || val.object_value.empty()) {
+        out_error = std::string(context) + " must be beat string or non-empty object";
+        return false;
+    }
+    for (const auto& kv : val.object_value) {
+        if (kv.first != "beat" &&
+            kv.first != "loop" &&
+            kv.first != "total_frames" &&
+            kv.first != "keyframes" &&
+            kv.first != "seek_frame" &&
+            kv.first != "current_frame" &&
+            kv.first != "active" &&
+            kv.first != "custom" &&
+            kv.first != "keyframe_count") {
+            out_error = std::string("Unknown field in ") + std::string(context) + ": " + kv.first;
+            return false;
+        }
+    }
+
+    bool has_beat = false;
+    Hd2dCameraTrackBeatId beat_id = Hd2dCameraTrackBeatId::none;
+    if (const ClassicJsonValue* bv = val.find("beat")) {
+        if (bv->type != ClassicJsonType::string ||
+            !parse_hd2d_camera_track_beat(bv->string_value, beat_id)) {
+            out_error = std::string(context) + " invalid beat string";
+            return false;
+        }
+        has_beat = true;
+    }
+
+    bool has_loop = false;
+    bool loop_flag = false;
+    if (const ClassicJsonValue* lv = val.find("loop")) {
+        if (lv->type != ClassicJsonType::boolean) {
+            out_error = std::string(context) + " loop must be boolean";
+            return false;
+        }
+        has_loop = true;
+        loop_flag = lv->bool_value;
+    }
+
+    if (const ClassicJsonValue* av = val.find("active")) {
+        if (av->type != ClassicJsonType::boolean) {
+            out_error = std::string(context) + " active must be boolean";
+            return false;
+        }
+    }
+    bool explicit_custom_flag = false;
+    bool has_custom_flag = false;
+    if (const ClassicJsonValue* cv = val.find("custom")) {
+        if (cv->type != ClassicJsonType::boolean) {
+            out_error = std::string(context) + " custom must be boolean";
+            return false;
+        }
+        has_custom_flag = true;
+        explicit_custom_flag = cv->bool_value;
+    }
+
+    bool has_keyframes = false;
+    const ClassicJsonValue* kf_arr = val.find("keyframes");
+    if (kf_arr != nullptr) {
+        if (kf_arr->type != ClassicJsonType::array) {
+            out_error = std::string(context) + " keyframes must be an array";
+            return false;
+        }
+        has_keyframes = true;
+    }
+
+    bool has_kf_count = false;
+    std::uint32_t expected_kf_count = 0u;
+    if (const ClassicJsonValue* kcv = val.find("keyframe_count")) {
+        if (kcv->type != ClassicJsonType::number || !kcv->is_integer ||
+            kcv->int_value < 0 ||
+            kcv->int_value > static_cast<std::int64_t>(kMaxCameraTrackKeyframes)) {
+            out_error = std::string(context) + " keyframe_count must be integer in 0..6";
+            return false;
+        }
+        has_kf_count = true;
+        expected_kf_count = static_cast<std::uint32_t>(kcv->int_value);
+        if (has_keyframes && expected_kf_count != kf_arr->array_value.size()) {
+            out_error = std::string(context) + " keyframe_count mismatches keyframes array size";
+            return false;
+        }
+    }
+
+    bool has_total_frames = false;
+    std::uint32_t explicit_total_frames = 0u;
+    if (const ClassicJsonValue* tfv = val.find("total_frames")) {
+        if (tfv->type != ClassicJsonType::number || !tfv->is_integer ||
+            tfv->int_value < 0 ||
+            tfv->int_value > static_cast<std::int64_t>(kMaxCameraTrackFrame)) {
+            out_error = std::string(context) + " total_frames must be integer in 0..1800";
+            return false;
+        }
+        has_total_frames = true;
+        explicit_total_frames = static_cast<std::uint32_t>(tfv->int_value);
+    }
+
+    bool has_seek_opt = false;
+    std::uint32_t seek_opt_v = 0u;
+    if (const ClassicJsonValue* sv = val.find("seek_frame")) {
+        if (sv->type != ClassicJsonType::number || !sv->is_integer ||
+            sv->int_value < 0 ||
+            sv->int_value > static_cast<std::int64_t>(kMaxCameraTrackFrame)) {
+            out_error = std::string(context) + " seek_frame must be integer in 0..1800";
+            return false;
+        }
+        has_seek_opt = true;
+        seek_opt_v = static_cast<std::uint32_t>(sv->int_value);
+    }
+
+    bool has_cur_opt = false;
+    std::uint32_t cur_opt_v = 0u;
+    if (const ClassicJsonValue* cfv = val.find("current_frame")) {
+        if (cfv->type != ClassicJsonType::number || !cfv->is_integer ||
+            cfv->int_value < 0 ||
+            cfv->int_value > static_cast<std::int64_t>(kMaxCameraTrackFrame)) {
+            out_error = std::string(context) + " current_frame must be integer in 0..1800";
+            return false;
+        }
+        has_cur_opt = true;
+        cur_opt_v = static_cast<std::uint32_t>(cfv->int_value);
+    }
+    if (has_seek_opt && has_cur_opt && seek_opt_v != cur_opt_v) {
+        out_error = std::string(context) + " conflicting seek_frame and current_frame";
+        return false;
+    }
+
+    const bool has_named_beat = has_beat && beat_id != Hd2dCameraTrackBeatId::none;
+    RenderCameraTrackSpec track{};
+    if (has_named_beat) {
+        track = make_hd2d_camera_track_beat(beat_id, has_loop ? loop_flag : false);
+    } else if (has_keyframes) {
+        if (kf_arr->array_value.empty()) {
+            out_error = std::string(context) + " keyframes must contain 1..6 entries";
+            return false;
+        }
+        if (has_custom_flag && !explicit_custom_flag) {
+            out_error = std::string(context) + " custom keyframe track cannot set custom=false";
+            return false;
+        }
+        track.custom = true;
+    } else if (has_beat) {
+        if ((has_seek_opt && seek_opt_v > 0u) || (has_cur_opt && cur_opt_v > 0u)) {
+            out_error = std::string(context) + " beat 'none' cannot seek past frame 0";
+            return false;
+        }
+        out_track = RenderCameraTrackSpec{};
+        return true;
+    } else if (opt_existing != nullptr && opt_existing->keyframe_count > 0u) {
+        track = *opt_existing;
+        if (has_loop) {
+            track.loop = loop_flag;
+        }
+    } else {
+        out_error = std::string(context) + " requires beat or non-empty keyframes";
+        return false;
+    }
+
+    if (has_keyframes && !kf_arr->array_value.empty()) {
+        if (kf_arr->array_value.size() > kMaxCameraTrackKeyframes) {
+            out_error = std::string(context) + " keyframes exceeds maximum of 6";
+            return false;
+        }
+        RenderCameraTrackSpec parsed_track{};
+        parsed_track.beat_id = has_beat ? beat_id : Hd2dCameraTrackBeatId::none;
+        parsed_track.custom = has_custom_flag ? explicit_custom_flag : (!has_named_beat);
+        parsed_track.loop = has_loop ? loop_flag : track.loop;
+        parsed_track.keyframe_count = static_cast<std::uint8_t>(kf_arr->array_value.size());
+
+        std::uint32_t prev_f = 0u;
+        for (std::size_t i = 0u; i < kf_arr->array_value.size(); ++i) {
+            const ClassicJsonValue& ko = kf_arr->array_value[i];
+            if (ko.type != ClassicJsonType::object || ko.object_value.empty()) {
+                out_error = std::string(context) + " keyframe entry must be non-empty object";
+                return false;
+            }
+            for (const auto& kkv : ko.object_value) {
+                if (kkv.first != "frame" &&
+                    kkv.first != "pitch_tilt_deg" &&
+                    kkv.first != "fov_deg" &&
+                    kkv.first != "camera_height" &&
+                    kkv.first != "dof_focal_distance" &&
+                    kkv.first != "dof_strength" &&
+                    kkv.first != "horizon_fog_density" &&
+                    kkv.first != "ground_shadow_strength" &&
+                    kkv.first != "shadow_softness" &&
+                    kkv.first != "ambient_contrast" &&
+                    kkv.first != "hold_flags") {
+                    out_error = std::string(context) + " unknown keyframe field: " + kkv.first;
+                    return false;
+                }
+            }
+            const ClassicJsonValue* fv = ko.find("frame");
+            if (fv == nullptr || fv->type != ClassicJsonType::number || !fv->is_integer ||
+                fv->int_value < 0 ||
+                fv->int_value > static_cast<std::int64_t>(kMaxCameraTrackFrame)) {
+                out_error = std::string(context) + " keyframe requires integer frame in 0..1800";
+                return false;
+            }
+            const std::uint32_t kf_frame = static_cast<std::uint32_t>(fv->int_value);
+            if (i > 0u && kf_frame <= prev_f) {
+                out_error = std::string(context) + " keyframe frames must be strictly increasing";
+                return false;
+            }
+            prev_f = kf_frame;
+
+            RenderPerspectiveCameraSpec cam{};
+            const std::string ctx_str(context);
+            if (!read_scene_float_opt(ko, "pitch_tilt_deg", kHd2dMinPitchTiltDeg, kHd2dMaxPitchTiltDeg, cam.pitch_tilt_deg, out_error, ctx_str.c_str()) ||
+                !read_scene_float_opt(ko, "fov_deg", kHd2dMinFovDeg, kHd2dMaxFovDeg, cam.fov_deg, out_error, ctx_str.c_str()) ||
+                !read_scene_float_opt(ko, "camera_height", kHd2dMinCameraHeight, kHd2dMaxCameraHeight, cam.camera_height, out_error, ctx_str.c_str()) ||
+                !read_scene_float_opt(ko, "dof_focal_distance", kHd2dMinDofFocalDistance, kHd2dMaxDofFocalDistance, cam.dof_focal_distance, out_error, ctx_str.c_str()) ||
+                !read_scene_float_opt(ko, "dof_strength", kHd2dMinDofStrength, kHd2dMaxDofStrength, cam.dof_strength, out_error, ctx_str.c_str()) ||
+                !read_scene_float_opt(ko, "horizon_fog_density", kHd2dMinHorizonFogDensity, kHd2dMaxHorizonFogDensity, cam.horizon_fog_density, out_error, ctx_str.c_str()) ||
+                !read_scene_float_opt(ko, "ground_shadow_strength", kHd2dMinGroundShadowStrength, kHd2dMaxGroundShadowStrength, cam.ground_shadow_strength, out_error, ctx_str.c_str()) ||
+                !read_scene_float_opt(ko, "shadow_softness", kHd2dMinShadowSoftness, kHd2dMaxShadowSoftness, cam.shadow_softness, out_error, ctx_str.c_str()) ||
+                !read_scene_float_opt(ko, "ambient_contrast", kHd2dMinAmbientContrast, kHd2dMaxAmbientContrast, cam.ambient_contrast, out_error, ctx_str.c_str())) {
+                return false;
+            }
+            std::uint16_t hold_flags = 0u;
+            if (const ClassicJsonValue* hf = ko.find("hold_flags")) {
+                if (hf->type != ClassicJsonType::number || !hf->is_integer ||
+                    hf->int_value < 0 || hf->int_value > 65535) {
+                    out_error = std::string(context) + " keyframe hold_flags must be integer in 0..65535";
+                    return false;
+                }
+                hold_flags = static_cast<std::uint16_t>(hf->int_value);
+            }
+            parsed_track.keyframes[i] = make_camera_track_keyframe(kf_frame, cam, hold_flags);
+        }
+        const std::uint32_t last_f = parsed_track.keyframes[parsed_track.keyframe_count - 1u].frame;
+        if (has_total_frames && explicit_total_frames < last_f) {
+            out_error = std::string(context) + " total_frames cannot be less than last keyframe frame";
+            return false;
+        }
+        parsed_track.total_frames = has_total_frames ? explicit_total_frames : last_f;
+        if (has_named_beat) {
+            const RenderCameraTrackSpec beat_def = make_hd2d_camera_track_beat(beat_id, parsed_track.loop);
+            if (!camera_tracks_equal(parsed_track, beat_def)) {
+                parsed_track.custom = has_custom_flag ? explicit_custom_flag : true;
+            }
+        }
+        track = parsed_track;
+    } else {
+        if (has_total_frames && track.keyframe_count > 0u) {
+            const std::uint32_t last_f = track.keyframes[track.keyframe_count - 1u].frame;
+            if (explicit_total_frames < last_f) {
+                out_error = std::string(context) + " total_frames cannot be less than last keyframe frame";
+                return false;
+            }
+            track.total_frames = explicit_total_frames;
+        }
+        if (has_custom_flag) {
+            track.custom = explicit_custom_flag;
+        }
+        if (has_kf_count && expected_kf_count != track.keyframe_count) {
+            out_error = std::string(context) + " keyframe_count mismatches beat keyframes";
+            return false;
+        }
+    }
+
+    if (has_seek_opt) {
+        if (!track.loop && track.total_frames > 0u && seek_opt_v > track.total_frames) {
+            out_error = std::string(context) + " seek_frame exceeds track total_frames";
+            return false;
+        }
+        out_has_seek = true;
+        out_seek_frame = seek_opt_v;
+    } else if (has_cur_opt) {
+        if (!track.loop && track.total_frames > 0u && cur_opt_v > track.total_frames) {
+            out_error = std::string(context) + " current_frame exceeds track total_frames";
+            return false;
+        }
+        out_has_seek = true;
+        out_seek_frame = cur_opt_v;
+    }
+    out_track = sanitize_render_camera_track(track);
+    return true;
+}
+
 inline bool parse_scene_hd2d_look_bundle(
     const ClassicJsonValue& val,
     BossEventPackSceneSummary& out_summary,
@@ -2186,6 +2490,7 @@ inline bool parse_scene_hd2d_look_bundle(
             kv.first != "color_grade" &&
             kv.first != "atmosphere" &&
             kv.first != "sprite_rim" &&
+            kv.first != "camera_track" &&
             kv.first != "env_lighting" &&
             kv.first != "ambient_rig") {
             out_error = "Unknown field in boss_events.json hd2d_look_bundle: " + kv.first;
@@ -2616,6 +2921,28 @@ inline bool parse_scene_hd2d_look_bundle(
         }
     }
     out_summary.has_look_bundle = true;
+    if (const ClassicJsonValue* ct_val = val.find("camera_track")) {
+        if (ct_val->type != ClassicJsonType::null_value) {
+            RenderCameraTrackSpec b_ct{};
+            bool b_has_seek = false;
+            std::uint32_t b_seek = 0u;
+            if (!parse_camera_track_json_value(
+                    *ct_val, b_ct, b_has_seek, b_seek, out_error, "boss_events.json hd2d_look_bundle.camera_track")) {
+                return false;
+            }
+            if (out_summary.has_camera_track &&
+                (!camera_tracks_equal(out_summary.camera_track, b_ct) ||
+                 out_summary.has_camera_track_seek != b_has_seek ||
+                 out_summary.camera_track_seek_frame != b_seek)) {
+                out_error = "boss_events.json conflicting top-level and hd2d_look_bundle.camera_track";
+                return false;
+            }
+            out_summary.has_camera_track = true;
+            out_summary.camera_track = b_ct;
+            out_summary.has_camera_track_seek = b_has_seek;
+            out_summary.camera_track_seek_frame = b_seek;
+        }
+    }
     return true;
 }
 
@@ -3018,6 +3345,7 @@ inline bool parse_boss_event_rules_json(
             kv.first != "color_grade" &&
             kv.first != "atmosphere" &&
             kv.first != "sprite_rim" &&
+            kv.first != "camera_track" &&
             kv.first != "hd2d_look_bundle") {
             out_error = "Unknown top-level key in boss_events.json: " + kv.first;
             return false;
@@ -3266,6 +3594,20 @@ inline bool parse_boss_event_rules_json(
             }
             staged_summary.has_atmosphere = true;
             staged_summary.atmosphere = at;
+        }
+    }
+    if (const ClassicJsonValue* ct_val = parsed.root.find("camera_track")) {
+        if (ct_val->type != ClassicJsonType::null_value) {
+            if (!scene_detail::parse_camera_track_json_value(
+                    *ct_val,
+                    staged_summary.camera_track,
+                    staged_summary.has_camera_track_seek,
+                    staged_summary.camera_track_seek_frame,
+                    out_error,
+                    "boss_events.json camera_track")) {
+                return false;
+            }
+            staged_summary.has_camera_track = true;
         }
     }
     if (const ClassicJsonValue* l_val = parsed.root.find("lights")) {
@@ -4305,7 +4647,59 @@ inline void append_hd2d_look_bundle_json(
     out += "}";
 }
 
+inline void append_camera_track_json(
+    std::string& out,
+    const RenderCameraTrackSpec& track,
+    const Hd2dCameraTrackPlayer* opt_player = nullptr) {
+    const bool is_active = opt_player != nullptr ? opt_player->active : (track.keyframe_count > 0u);
+    const std::uint32_t cur_frame = opt_player != nullptr ? opt_player->current_frame : 0u;
+    out += ",\"camera_track\":{\"active\":";
+    out += (is_active ? "true" : "false");
+    out += ",\"beat\":";
+    out += escape_boss_pack_json_string(hd2d_camera_track_beat_name(track.beat_id));
+    out += ",\"custom\":";
+    out += (track.custom ? "true" : "false");
+    out += ",\"loop\":";
+    out += (track.loop ? "true" : "false");
+    out += ",\"current_frame\":" + std::to_string(cur_frame);
+    out += ",\"total_frames\":" + std::to_string(track.total_frames);
+    out += ",\"keyframe_count\":" + std::to_string(static_cast<unsigned>(track.keyframe_count));
+    out += ",\"keyframes\":[";
+    const std::size_t n = std::min<std::size_t>(track.keyframe_count, kMaxCameraTrackKeyframes);
+    for (std::size_t i = 0u; i < n; ++i) {
+        if (i > 0u) {
+            out.push_back(',');
+        }
+        const RenderCameraTrackKeyframe& kf = track.keyframes[i];
+        const RenderPerspectiveCameraSpec cam = camera_track_keyframe_spec(kf);
+        out += "{\"frame\":" + std::to_string(kf.frame);
+        out += ",\"pitch_tilt_deg\":" + format_boss_pack_float(cam.pitch_tilt_deg);
+        out += ",\"fov_deg\":" + format_boss_pack_float(cam.fov_deg);
+        out += ",\"camera_height\":" + format_boss_pack_float(cam.camera_height);
+        out += ",\"dof_focal_distance\":" + format_boss_pack_float(cam.dof_focal_distance);
+        out += ",\"dof_strength\":" + format_boss_pack_float(cam.dof_strength);
+        out += ",\"horizon_fog_density\":" + format_boss_pack_float(cam.horizon_fog_density);
+        out += ",\"ground_shadow_strength\":" + format_boss_pack_float(cam.ground_shadow_strength);
+        out += ",\"shadow_softness\":" + format_boss_pack_float(cam.shadow_softness);
+        out += ",\"ambient_contrast\":" + format_boss_pack_float(cam.ambient_contrast);
+        out += "}";
+    }
+    out += "]}";
+}
+
 } // namespace detail
+
+inline bool parse_camera_track_json_value(
+    const ClassicJsonValue& val,
+    RenderCameraTrackSpec& out_track,
+    bool& out_has_seek,
+    std::uint32_t& out_seek_frame,
+    std::string& out_error,
+    std::string_view context = "camera_track",
+    const RenderCameraTrackSpec* opt_existing = nullptr) {
+    return scene_detail::parse_camera_track_json_value(
+        val, out_track, out_has_seek, out_seek_frame, out_error, context, opt_existing);
+}
 
 // Serializes the live BossEventRuleDispatcher + optional LightingSchedule,
 // ParticleEmitterProfileTable, PitchTriggerZoneTable, and active weather /
@@ -4327,7 +4721,9 @@ inline std::string serialize_boss_event_pack_json(
     std::string_view look_bundle_name = {},
     const RenderDofBloomSpec* dof_bloom = nullptr,
     const RenderColorGradeSpec* color_grade = nullptr,
-    const RenderAtmosphereSpec* atmosphere = nullptr) {
+    const RenderAtmosphereSpec* atmosphere = nullptr,
+    const RenderCameraTrackSpec* camera_track = nullptr,
+    const Hd2dCameraTrackPlayer* camera_track_player = nullptr) {
     const ParticleEmitterProfileTable& emitters =
         (emitter_profiles_override != nullptr && emitter_profiles_override->count > 0u)
             ? *emitter_profiles_override
@@ -4588,6 +4984,9 @@ inline std::string serialize_boss_event_pack_json(
     if (atmosphere != nullptr) {
         detail::append_atmosphere_json(out, *atmosphere);
     }
+    if (camera_track != nullptr && camera_track->keyframe_count > 0u) {
+        detail::append_camera_track_json(out, *camera_track, camera_track_player);
+    }
     if (hd2d_camera != nullptr || sprite_rim != nullptr || dof_bloom != nullptr || color_grade != nullptr || atmosphere != nullptr) {
         const RenderPerspectiveCameraSpec b_cam =
             hd2d_camera != nullptr ? *hd2d_camera : RenderPerspectiveCameraSpec{};
@@ -4635,6 +5034,8 @@ inline std::string serialize_boss_event_pack_json(
     const RenderDofBloomSpec& dof_bloom = ecs.dof_bloom();
     const RenderColorGradeSpec& color_grade = ecs.color_grade();
     const RenderAtmosphereSpec& atmosphere = ecs.atmosphere();
+    const RenderCameraTrackSpec& camera_track = ecs.camera_track();
+    const Hd2dCameraTrackPlayer& camera_track_player = ecs.camera_track_player();
     return serialize_boss_event_pack_json(
         dispatcher,
         sched.enabled ? &sched : nullptr,
@@ -4651,7 +5052,9 @@ inline std::string serialize_boss_event_pack_json(
         ecs.effective_look_bundle_name(),
         &dof_bloom,
         &color_grade,
-        &atmosphere);
+        &atmosphere,
+        &camera_track,
+        &camera_track_player);
 }
 
 } // namespace captain::agy

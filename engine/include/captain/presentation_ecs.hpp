@@ -316,6 +316,18 @@ enum class Hd2dLookBundlePresetId : std::uint8_t {
 
 inline constexpr std::size_t kHd2dLookBundlePresetCount = 4u;
 
+enum class Hd2dCameraTrackBeatId : std::uint8_t {
+    none = 0u,
+    kickoff_sweep = 1u,
+    shot_dramatic_push = 2u,
+    goal_orbit_celebration = 3u,
+    halftime_crane = 4u
+};
+
+inline constexpr std::size_t kHd2dCameraTrackBeatCount = 5u;
+inline constexpr std::size_t kMaxCameraTrackKeyframes = 6u;
+inline constexpr std::uint32_t kMaxCameraTrackFrame = 1800u;
+
 inline bool is_hd2d_camera_active(const RenderPerspectiveCameraSpec& spec) noexcept {
     return spec.pitch_tilt_deg > 0.0001f ||
            spec.dof_strength > 0.0001f ||
@@ -694,6 +706,63 @@ inline RenderPerspectiveCameraSpec unpack_hd2d_camera(const PackedHd2dCameraSpec
     out.ambient_contrast = static_cast<float>(p.ambient_contrast_q10k) / 10000.0f;
     return sanitize_render_perspective_camera(out);
 }
+
+// Compact POD HD-2D camera track keyframe (24B <= 32B) & 6-keyframe track spec (152B <= 192B).
+struct RenderCameraTrackKeyframe {
+    std::uint32_t frame = 0u;
+    PackedHd2dCameraSpec packed_camera{};
+    std::uint16_t hold_flags = 0u;
+};
+
+inline RenderCameraTrackKeyframe make_camera_track_keyframe(
+    std::uint32_t frame,
+    const RenderPerspectiveCameraSpec& camera,
+    std::uint16_t hold_flags = 0u) noexcept {
+    RenderCameraTrackKeyframe kf{};
+    kf.frame = (frame > kMaxCameraTrackFrame) ? kMaxCameraTrackFrame : frame;
+    kf.packed_camera = pack_hd2d_camera(camera);
+    kf.hold_flags = hold_flags;
+    return kf;
+}
+
+inline RenderPerspectiveCameraSpec camera_track_keyframe_spec(
+    const RenderCameraTrackKeyframe& kf) noexcept {
+    return unpack_hd2d_camera(kf.packed_camera);
+}
+
+struct RenderCameraTrackSpec {
+    std::array<RenderCameraTrackKeyframe, kMaxCameraTrackKeyframes> keyframes{};
+    std::uint32_t total_frames = 0u;
+    std::uint8_t keyframe_count = 0u;
+    Hd2dCameraTrackBeatId beat_id = Hd2dCameraTrackBeatId::none;
+    bool loop = false;
+    bool custom = false;
+};
+
+// Fixed-60Hz zero-alloc deterministic HD-2D camera track player cursor (<= 128B).
+struct Hd2dCameraTrackPlayer {
+    float tick_accum_sec = 0.0f;
+    std::uint32_t current_frame = 0u;
+    std::uint32_t total_frames = 0u;
+    PackedHd2dCameraSpec current_packed{};
+    Hd2dCameraTrackBeatId beat_id = Hd2dCameraTrackBeatId::none;
+    std::uint8_t keyframe_count = 0u;
+    bool active = false;
+    bool finished = false;
+    bool loop = false;
+    bool custom = false;
+};
+
+std::string_view hd2d_camera_track_beat_name(Hd2dCameraTrackBeatId id) noexcept;
+bool parse_hd2d_camera_track_beat(std::string_view name, Hd2dCameraTrackBeatId& out_id) noexcept;
+RenderCameraTrackSpec make_hd2d_camera_track_beat(Hd2dCameraTrackBeatId id, bool loop = false) noexcept;
+RenderCameraTrackSpec sanitize_render_camera_track(const RenderCameraTrackSpec& raw) noexcept;
+RenderPerspectiveCameraSpec evaluate_camera_track_at_frame(
+    const RenderCameraTrackSpec& track,
+    std::uint32_t frame) noexcept;
+bool camera_tracks_equal(
+    const RenderCameraTrackSpec& a,
+    const RenderCameraTrackSpec& b) noexcept;
 
 struct RenderLayerMask {
     bool lights = true;
@@ -1359,6 +1428,7 @@ public:
         hd2d_camera_ = RenderPerspectiveCameraSpec{};
         hd2d_camera_preset_ = Hd2dCameraPresetId::classic_flat;
         hd2d_camera_preset_custom_ = false;
+        reset_camera_track();
         hd2d_camera_morph_.morph_camera = false;
         hd2d_camera_morph_.start_camera = PackedHd2dCameraSpec{};
         hd2d_camera_morph_.target_camera = PackedHd2dCameraSpec{};
@@ -1433,6 +1503,24 @@ public:
         atmosphere_ = RenderAtmosphereSpec{};
         atmosphere_morph_ = Hd2dAtmosphereMorphState{};
     }
+    void set_camera_track(
+        const RenderCameraTrackSpec& spec,
+        bool allow_rebirth_fx,
+        std::uint32_t initial_frame = 0u) noexcept;
+    void set_camera_track_beat(
+        Hd2dCameraTrackBeatId beat_id,
+        bool allow_rebirth_fx,
+        bool loop = false,
+        std::uint32_t initial_frame = 0u) noexcept;
+    void seek_camera_track_frame(
+        std::uint32_t frame,
+        bool allow_rebirth_fx = true) noexcept;
+    void reset_camera_track() noexcept {
+        camera_track_ = RenderCameraTrackSpec{};
+        camera_track_player_ = Hd2dCameraTrackPlayer{};
+    }
+    const RenderCameraTrackSpec& camera_track() const noexcept { return camera_track_; }
+    const Hd2dCameraTrackPlayer& camera_track_player() const noexcept { return camera_track_player_; }
     const RenderSpriteRimSpec& sprite_rim() const noexcept { return sprite_rim_; }
     const RenderDofBloomSpec& dof_bloom() const noexcept { return dof_bloom_; }
     const RenderColorGradeSpec& color_grade() const noexcept { return color_grade_; }
@@ -1565,6 +1653,7 @@ public:
         std::uint64_t custom_shader_hash = 0u) const noexcept;
 
 private:
+    void apply_camera_track_at_frame(std::uint32_t raw_frame) noexcept;
     void append_particle_bounded(
         float x,
         float y,
@@ -1605,6 +1694,8 @@ private:
     RenderColorGradeSpec color_grade_{};
     RenderAtmosphereSpec atmosphere_{};
     Hd2dAtmosphereMorphState atmosphere_morph_{};
+    RenderCameraTrackSpec camera_track_{};
+    Hd2dCameraTrackPlayer camera_track_player_{};
     std::array<char, 48> custom_look_bundle_name_{};
     RenderLayerMask render_layers_{};
     ShaderUniformTuning shader_tuning_{};
@@ -1703,5 +1794,14 @@ static_assert(std::is_trivially_copyable<PackedAtmosphereSpec>::value &&
 static_assert(std::is_trivially_copyable<Hd2dAtmosphereMorphState>::value &&
                   sizeof(Hd2dAtmosphereMorphState) <= 48u,
     "Hd2dAtmosphereMorphState must remain trivially copyable and <= 48B");
+static_assert(std::is_trivially_copyable<RenderCameraTrackKeyframe>::value &&
+                  sizeof(RenderCameraTrackKeyframe) <= 32u,
+    "RenderCameraTrackKeyframe must remain trivially copyable and <= 32B");
+static_assert(std::is_trivially_copyable<RenderCameraTrackSpec>::value &&
+                  sizeof(RenderCameraTrackSpec) <= 192u,
+    "RenderCameraTrackSpec must remain trivially copyable and <= 192B");
+static_assert(std::is_trivially_copyable<Hd2dCameraTrackPlayer>::value &&
+                  sizeof(Hd2dCameraTrackPlayer) <= 128u,
+    "Hd2dCameraTrackPlayer must remain trivially copyable and <= 128B");
 
 } // namespace captain

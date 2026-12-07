@@ -5940,6 +5940,165 @@ void test_sprint18_wave_d_look_bundle_presets_rpc_dual_backend_diff_and_lockout(
     bridge.stop();
 }
 
+void test_sprint19_wave_a_camera_track_rpc_diff_telemetry_and_lockout() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto disp = std::make_unique<agy::BossEventRuleDispatcher>();
+    auto backend = std::make_unique<SoftwareRenderBackend>();
+    check(backend->initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "Sprint 19 A backend initializes cleanly");
+    ClassicShaderPreset shader{};
+
+    SupervisoryBridge bridge(static_cast<std::uint16_t>(0u), false);
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(disp.get());
+
+    // 1. Atomic -32602 validation for malformed/conflicting camera_track & seek requests.
+    const char* bad_rpcs[] = {
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"set_hd2d_camera\",\"params\":{\"camera_track\":\"bad_beat\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"set_hd2d_camera\",\"params\":{\"camera_track\":{}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"set_hd2d_camera\",\"params\":{\"camera_track_seek_frame\":10}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"set_hd2d_camera\",\"params\":{\"camera_track\":\"shot_dramatic_push\",\"camera_track_seek_frame\":60}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"set_hd2d_camera\",\"params\":{\"camera_track\":{\"beat\":\"kickoff_sweep\",\"seek_frame\":12},\"camera_track_seek_frame\":24}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"set_hd2d_camera\",\"params\":{\"camera_track\":{\"keyframes\":[{\"frame\":10,\"pitch_tilt_deg\":20.0},{\"frame\":5,\"pitch_tilt_deg\":25.0}]}}}"
+    };
+    for (const char* req : bad_rpcs) {
+        const ClassicJsonParseResult p_bad = parse_classic_json(bridge.process_json_rpc_line(req));
+        check(p_bad.ok && p_bad.root.find("error")->find("code")->int_value == kJsonRpcInvalidParams,
+            "Sprint 19 A rejects malformed/out-of-range/conflicting camera_track RPC with -32602");
+    }
+
+    // 2. dry_run validates camera_track without mutating ECS.
+    const ClassicJsonParseResult p_dry = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"set_hd2d_camera\","
+        "\"params\":{\"dry_run\":true,\"camera_track\":{\"beat\":\"kickoff_sweep\",\"seek_frame\":30}}}"));
+    check(p_dry.ok && p_dry.root.find("result")->find("dry_run")->bool_value == true &&
+          p_dry.root.find("result")->find("camera_track")->find("beat")->string_value == "kickoff_sweep" &&
+          p_dry.root.find("result")->find("camera_track")->find("current_frame")->int_value == 30 &&
+          ecs->camera_track().keyframe_count == 0u &&
+          bridge.drain_commands().empty(),
+        "Sprint 19 A dry_run validates camera_track without mutating ECS");
+
+    // 3. Start kickoff_sweep beat via set_hd2d_camera, step 30 frames, verify get_telemetry & get_ecs_entity_summary & diff_fx_scene.
+    const ClassicJsonParseResult p_start = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"set_hd2d_camera\",\"params\":{\"camera_track\":\"kickoff_sweep\"}}"));
+    check(p_start.ok && p_start.root.find("result")->find("accepted")->bool_value == true,
+        "Sprint 19 A accepts set_hd2d_camera camera_track beat");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "Sprint 19 A camera_track command applies cleanly");
+    }
+    for (int f = 0; f < 30; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    check(ecs->camera_track_player().active &&
+          ecs->camera_track_player().current_frame == 30u,
+        "Sprint 19 A ECS advances camera_track accurately to frame 30");
+
+    auto st = std::make_unique<MatchRuntimeState>();
+    FrameScratchArena scratch(64u * 1024u);
+    auto persistent = std::make_unique<MatchPersistentArena>(128u * 1024u);
+    const SupervisoryTelemetrySnapshot snap = make_supervisory_telemetry_snapshot(
+        *st, scratch, *persistent, *ecs, backend.get(), shader, 60.0, false);
+    bridge.update_telemetry(snap);
+
+    const ClassicJsonParseResult p_tel = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"get_telemetry\",\"params\":{}}"));
+    const ClassicJsonValue* tel_ct = p_tel.ok && p_tel.root.find("result") != nullptr
+        ? p_tel.root.find("result")->find("camera_track")
+        : nullptr;
+    check(tel_ct != nullptr &&
+          tel_ct->find("active")->bool_value == true &&
+          tel_ct->find("beat")->string_value == "kickoff_sweep" &&
+          tel_ct->find("current_frame")->int_value == 30,
+        "Sprint 19 A get_telemetry exposes live camera_track player telemetry");
+
+    const ClassicJsonParseResult p_sum = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"get_ecs_entity_summary\",\"params\":{}}"));
+    const ClassicJsonValue* sum_ct = p_sum.ok && p_sum.root.find("result") != nullptr
+        ? p_sum.root.find("result")->find("camera_track")
+        : nullptr;
+    check(sum_ct != nullptr &&
+          sum_ct->find("active")->bool_value == true &&
+          sum_ct->find("beat")->string_value == "kickoff_sweep" &&
+          sum_ct->find("current_frame")->int_value == 30,
+        "Sprint 19 A get_ecs_entity_summary reports active camera_track state");
+
+    const ClassicJsonParseResult p_exp = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"export_fx_scene_json\",\"params\":{}}"));
+    const ClassicJsonValue* exp_res = p_exp.ok ? p_exp.root.find("result") : nullptr;
+    check(exp_res != nullptr && exp_res->find("camera_track") != nullptr &&
+          exp_res->find("camera_track")->find("current_frame")->int_value == 30,
+        "Sprint 19 A export_fx_scene_json exports active camera_track state");
+
+    const std::string esc_same = agy::detail::escape_boss_pack_json_string(
+        exp_res->find("json")->string_value);
+    const ClassicJsonParseResult p_diff_same = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":" + esc_same + "}}"));
+    const ClassicJsonParseResult p_diff_chg = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":16,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":"
+        "\"{\\\"schema_version\\\":1,\\\"rules\\\":[],\\\"camera_track\\\":{\\\"beat\\\":\\\"goal_orbit_celebration\\\",\\\"seek_frame\\\":45}}\"}}"));
+    check(p_diff_same.ok &&
+          p_diff_same.root.find("result")->find("camera_track_changed")->bool_value == false &&
+          p_diff_chg.ok &&
+          p_diff_chg.root.find("result")->find("camera_track_changed")->bool_value == true &&
+          p_diff_chg.root.find("result")->find("look_bundle_changed")->bool_value == true,
+        "Sprint 19 A diff_fx_scene detects camera_track_changed accurately");
+
+    // 4. Instant seek RPC & import_fx_scene_json & reset_fx_scene.
+    const ClassicJsonParseResult p_seek = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":17,\"method\":\"set_hd2d_camera\",\"params\":{\"camera_track_seek_frame\":65}}"));
+    check(p_seek.ok && p_seek.root.find("result")->find("accepted")->bool_value == true,
+        "Sprint 19 A camera_track_seek_frame RPC accepted");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "Sprint 19 A seek command applies cleanly");
+    }
+    check(ecs->camera_track_player().current_frame == 65u,
+        "Sprint 19 A seek moves track cursor cleanly to frame 65");
+
+    const ClassicJsonParseResult p_reset = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":18,\"method\":\"reset_fx_scene\",\"params\":{}}"));
+    check(p_reset.ok, "Sprint 19 A reset_fx_scene accepted");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "Sprint 19 A reset_fx_scene applies cleanly");
+    }
+    check(!ecs->camera_track_player().active && ecs->camera_track().keyframe_count == 0u,
+        "Sprint 19 A reset_fx_scene clears active camera_track cleanly");
+
+    const ClassicJsonParseResult p_imp = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":19,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":"
+        "\"{\\\"schema_version\\\":1,\\\"rules\\\":[],\\\"camera_track\\\":{\\\"beat\\\":\\\"halftime_crane\\\",\\\"seek_frame\\\":60}}\"}}"));
+    check(p_imp.ok && p_imp.root.find("result")->find("accepted")->bool_value == true,
+        "Sprint 19 A import_fx_scene_json accepts camera_track cleanly");
+    for (const auto& cmd : bridge.drain_commands()) {
+        check(apply_supervisory_command(cmd, *ecs, backend.get(), shader, false, disp.get()),
+            "Sprint 19 A imported camera_track applies cleanly");
+    }
+    check(ecs->camera_track_player().beat_id == Hd2dCameraTrackBeatId::halftime_crane &&
+          ecs->camera_track_player().current_frame == 60u,
+        "Sprint 19 A imported camera_track initializes at requested seek_frame");
+
+    // 5. Classic Original lockout returns -32001 and masks telemetry/export camera_track cleanly.
+    bridge.set_original_rules_locked(true);
+    const ClassicJsonParseResult p_lock_rpc = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"set_hd2d_camera\",\"params\":{\"camera_track\":\"shot_dramatic_push\"}}"));
+    const ClassicJsonParseResult p_lock_tel = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"get_telemetry\",\"params\":{}}"));
+    const ClassicJsonParseResult p_lock_exp = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":22,\"method\":\"export_fx_scene_json\",\"params\":{}}"));
+    check(p_lock_rpc.ok && p_lock_rpc.root.find("error")->find("code")->int_value == kJsonRpcOriginalLockedOut &&
+          p_lock_tel.ok &&
+          p_lock_tel.root.find("result")->find("camera_track")->find("active")->bool_value == false &&
+          p_lock_tel.root.find("result")->find("camera_track")->find("beat")->string_value == "none" &&
+          p_lock_exp.ok &&
+          p_lock_exp.root.find("result")->find("camera_track")->find("active")->bool_value == false &&
+          p_lock_exp.root.find("result")->find("camera_track")->find("beat")->string_value == "none",
+        "Sprint 19 A Classic Original locks out camera_track (-32001) and masks telemetry/export cleanly");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -5997,6 +6156,7 @@ int main() {
         test_sprint18_wave_b_color_grade_rpc_morph_diff_and_lockout();
         test_sprint18_wave_c_atmosphere_rpc_morph_diff_and_lockout();
         test_sprint18_wave_d_look_bundle_presets_rpc_dual_backend_diff_and_lockout();
+        test_sprint19_wave_a_camera_track_rpc_diff_telemetry_and_lockout();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

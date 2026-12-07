@@ -2558,6 +2558,87 @@ void test_sprint18_wave_d_named_look_bundle_pack_parsing_and_roundtrip() {
     }
 }
 
+void test_sprint19_wave_a_camera_track_pack_parsing_and_roundtrip() {
+    auto rules = std::make_unique<std::array<BossEventRule, kMaxBossEventRules>>();
+    std::size_t rcount = 0u;
+    auto sched = std::make_unique<LightingSchedule>();
+    auto emitters = std::make_unique<ParticleEmitterProfileTable>();
+    auto zones = std::make_unique<PitchTriggerZoneTable>();
+    auto scene = std::make_unique<BossEventPackSceneSummary>();
+    std::string err;
+
+    // 1. Shorthand beat string & custom 3-keyframe camera_track with seek_frame + loop.
+    check(parse_boss_event_rules_json(
+              "{\"schema_version\":1,\"rules\":[],\"camera_track\":\"shot_dramatic_push\"}",
+              *rules, rcount, sched.get(), emitters.get(), zones.get(), scene.get(), err) &&
+          err.empty() &&
+          scene->has_camera_track &&
+          scene->camera_track.beat_id == Hd2dCameraTrackBeatId::shot_dramatic_push &&
+          scene->camera_track.keyframe_count == 3u &&
+          scene->camera_track.total_frames == 48u &&
+          !scene->has_camera_track_seek,
+        "Sprint 19 A parses shorthand camera_track beat string cleanly");
+
+    const std::string custom_pack = R"({
+        "schema_version": 1,
+        "rules": [],
+        "camera_track": {
+            "loop": true,
+            "seek_frame": 25,
+            "keyframes": [
+                {"frame": 0, "pitch_tilt_deg": 18.0, "fov_deg": 48.0, "camera_height": 260.0, "dof_strength": 0.35},
+                {"frame": 20, "pitch_tilt_deg": 32.0, "fov_deg": 34.0, "camera_height": 150.0, "dof_strength": 0.80, "shadow_softness": 0.72, "ambient_contrast": 1.22},
+                {"frame": 50, "pitch_tilt_deg": 24.0, "fov_deg": 40.0, "camera_height": 210.0, "dof_strength": 0.55}
+            ]
+        }
+    })";
+    *scene = BossEventPackSceneSummary{};
+    check(parse_boss_event_rules_json(
+              custom_pack, *rules, rcount, sched.get(), emitters.get(), zones.get(), scene.get(), err) &&
+          err.empty() &&
+          scene->has_camera_track &&
+          scene->camera_track.custom &&
+          scene->camera_track.loop &&
+          scene->camera_track.keyframe_count == 3u &&
+          scene->camera_track.total_frames == 50u &&
+          scene->has_camera_track_seek &&
+          scene->camera_track_seek_frame == 25u,
+        "Sprint 19 A parses custom camera_track keyframes with loop and seek_frame cleanly");
+
+    // 2. Serialize -> re-parse round-trip preserves active camera track & seek position.
+    auto disp = std::make_unique<BossEventRuleDispatcher>();
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    ecs->set_camera_track(scene->camera_track, true, scene->camera_track_seek_frame);
+    const std::string ser = serialize_boss_event_pack_json(*disp, *ecs);
+    auto scene_rt = std::make_unique<BossEventPackSceneSummary>();
+    check(parse_boss_event_rules_json(
+              ser, *rules, rcount, sched.get(), emitters.get(), zones.get(), scene_rt.get(), err) &&
+          scene_rt->has_camera_track &&
+          camera_tracks_equal(scene_rt->camera_track, ecs->camera_track()) &&
+          scene_rt->has_camera_track_seek &&
+          scene_rt->camera_track_seek_frame == 25u,
+        "Sprint 19 A serialize -> parse round-trips custom camera_track losslessly");
+
+    // 3. Invalid camera_track payloads fail atomically without corrupting scene_rt.
+    const char* bad_packs[] = {
+        "{\"schema_version\":1,\"camera_track\":\"unknown_beat\",\"rules\":[]}",
+        "{\"schema_version\":1,\"camera_track\":{},\"rules\":[]}",
+        "{\"schema_version\":1,\"camera_track\":{\"beat\":\"kickoff_sweep\",\"seek_frame\":95},\"rules\":[]}",
+        "{\"schema_version\":1,\"camera_track\":{\"keyframes\":[{\"frame\":10,\"pitch_tilt_deg\":20.0},{\"frame\":10,\"pitch_tilt_deg\":25.0}]},\"rules\":[]}",
+        "{\"schema_version\":1,\"camera_track\":{\"keyframes\":[{\"frame\":0,\"pitch_tilt_deg\":65.0}]},\"rules\":[]}",
+        "{\"schema_version\":1,\"camera_track\":{\"keyframes\":[{\"frame\":0},{\"frame\":1},{\"frame\":2},{\"frame\":3},{\"frame\":4},{\"frame\":5},{\"frame\":6}]},\"rules\":[]}",
+        "{\"schema_version\":1,\"camera_track\":\"kickoff_sweep\",\"hd2d_look_bundle\":{\"camera_track\":\"halftime_crane\"},\"rules\":[]}"
+    };
+    for (const char* bad : bad_packs) {
+        std::string berr;
+        check(!parse_boss_event_rules_json(
+                  bad, *rules, rcount, sched.get(), emitters.get(), zones.get(), scene_rt.get(), berr) &&
+              !berr.empty() &&
+              camera_tracks_equal(scene_rt->camera_track, ecs->camera_track()),
+            "Sprint 19 A rejects invalid/conflicting camera_track JSON atomically");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2591,6 +2672,7 @@ int main() {
         test_sprint18_wave_b_color_grade_look_bundle_roundtrip();
         test_sprint18_wave_c_atmosphere_look_bundle_roundtrip();
         test_sprint18_wave_d_named_look_bundle_pack_parsing_and_roundtrip();
+        test_sprint19_wave_a_camera_track_pack_parsing_and_roundtrip();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

@@ -8463,6 +8463,258 @@ void test_sprint18_wave_d_combined_30k_signoff() {
               << "\n";
 }
 
+void test_sprint19_wave_a_camera_track_30k_benchmark() {
+    struct Sprint19AOutcome {
+        std::size_t allocs = 0u;
+        long long elapsed_us = 0;
+        std::uint64_t track_steps = 0u;
+        std::uint64_t seeks = 0u;
+        std::uint64_t shadow_total = 0u;
+        std::uint64_t kf_total = 0u;
+        std::uint64_t track_checksum = 0u;
+        std::array<char, 17> digest_hex{};
+        bool seek_step_parity_ok = false;
+        bool dual_roundtrip_ok = false;
+    };
+
+    auto run_s19a_30k = [&]() -> Sprint19AOutcome {
+        ClassicFoundationHostConfig cfg{};
+        cfg.renderer_mode = ClassicFoundationRendererMode::sw;
+        cfg.original_rules_locked = false;
+        cfg.supervisory_port.reset();
+        cfg.auto_poll_hot_reload_on_end_frame = false;
+
+        auto rt = std::make_unique<ClassicHostFoundationRuntime>();
+        check(rt->initialize(cfg), "Sprint 19 A runtime initializes cleanly");
+
+        auto sw_be = std::make_unique<SoftwareRenderBackend>();
+        auto gl_fb = std::make_unique<OpenGl33RenderBackend>();
+        check(sw_be->initialize(128, 128, ClassicPixelFormat::rgba8888) &&
+              gl_fb->initialize(128, 128, ClassicPixelFormat::rgba8888),
+            "Sprint 19 A dual backends initialize cleanly");
+
+        for (std::uint32_t s = 0u; s < 24u; ++s) {
+            const EntityId eid = 3700u + s;
+            (void)rt->ecs().transforms().upsert(eid, Transform2D{
+                18.0f + static_cast<float>(s % 6u) * 18.0f,
+                22.0f + static_cast<float>(s / 6u) * 24.0f,
+                1.0f, 1.0f, 0.0f, 0u});
+            (void)rt->ecs().sprites().upsert(eid, SpriteQuad{
+                100u + s, 10.0f, 12.0f, 5.0f, 6.0f, 0xFFFFFFFFu, 0u, false, false, true});
+        }
+        (void)rt->ecs().transforms().upsert(kBallEntityId, Transform2D{64.0f, 64.0f, 1.0f, 1.0f, 0.0f, 0u});
+        (void)rt->ecs().sprites().upsert(kBallEntityId, SpriteQuad{
+            99u, 8.0f, 8.0f, 4.0f, 4.0f, 0xFFFFFFFFu, 0u, false, false, true});
+
+        const std::string pack = R"({
+            "schema_version": 1,
+            "hd2d_look_bundle": {"preset": "tsubasa_hd2d_night_floodlight"},
+            "camera_track": "kickoff_sweep",
+            "rules": [
+                {
+                    "id": "s19a_shot",
+                    "event_kind": "special_shot_launch",
+                    "cooldown_frames": 24,
+                    "priority": 40,
+                    "archetype": "overdrive_aura"
+                }
+            ]
+        })";
+        auto rules = std::make_unique<std::array<agy::BossEventRule, agy::kMaxBossEventRules>>();
+        std::size_t rcount = 0u;
+        auto zones = std::make_unique<agy::PitchTriggerZoneTable>();
+        auto scene = std::make_unique<agy::BossEventPackSceneSummary>();
+        std::string perr;
+        check(agy::parse_boss_event_rules_json(pack, *rules, rcount, nullptr, nullptr, zones.get(), scene.get(), perr),
+            "Sprint 19 A pack with camera_track parses cleanly");
+        (void)rt->boss_event_dispatcher().set_rules(rules->data(), rcount);
+        apply_boss_scene_summary_to_ecs(*scene, rt->ecs(), true);
+
+        auto st = std::make_unique<MatchRuntimeState>();
+        st->session.phase = FieldSessionPhase::field;
+        st->session.current.clock.remaining = 60u;
+        MatchStepResult step{};
+        SpecialMoveSessionContext sm{};
+        sm.move_cost43f = static_cast<std::uint16_t>(220u);
+
+        std::array<RenderBillboardShadowSpec, kMaxGpuBillboardShadows> shadows{};
+        std::size_t shadow_cnt = 0u;
+        const Hd2dCameraTrackBeatId beats[4] = {
+            Hd2dCameraTrackBeatId::kickoff_sweep,
+            Hd2dCameraTrackBeatId::shot_dramatic_push,
+            Hd2dCameraTrackBeatId::goal_orbit_celebration,
+            Hd2dCameraTrackBeatId::halftime_crane
+        };
+
+        for (std::uint64_t w = 1u; w <= 240u; ++w) {
+            st->last_sequence = w;
+            const std::uint64_t slot = (w - 1u) % 60u;
+            if (slot == 0u) {
+                rt->ecs().set_camera_track_beat(beats[(w / 60u) % 4u], true, true);
+            }
+            if (slot == 35u) {
+                rt->ecs().seek_camera_track_frame(12u, true);
+            }
+            st->session.phase =
+                (slot < 10u) ? FieldSessionPhase::shot_flight_pending : FieldSessionPhase::field;
+            if (slot < 10u) {
+                st->session.special_move_context = sm;
+            } else {
+                st->session.special_move_context.reset();
+            }
+            rt->begin_frame();
+            RenderCommandList cmds(rt->frame_scratch());
+            populate_render_commands(rt->ecs(), cmds, 128, 128);
+            (void)sw_be->execute_base_geometry_sorted_hd2d(
+                cmds, rt->ecs().hd2d_camera(), shadows.data(), shadows.size(), shadow_cnt, true, true);
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+            rt->end_frame(60.0);
+        }
+        st->session.phase = FieldSessionPhase::field;
+        st->session.special_move_context.reset();
+        rt->boss_event_dispatcher().reset();
+
+        std::uint64_t track_steps = 0u;
+        std::uint64_t seeks = 0u;
+        std::uint64_t shadow_total = 0u;
+        std::uint64_t track_checksum = 14695981039346656037ull;
+        bool seek_step_ok = true;
+        g_tracked_heap_allocs.store(0u, std::memory_order_relaxed);
+        g_track_thread_heap_allocs = true;
+        const auto t0 = std::chrono::steady_clock::now();
+
+        for (std::uint64_t f = 1u; f <= 30600u; ++f) {
+            st->last_sequence = 600u + f;
+            const std::uint64_t slot = (f - 1u) % 60u;
+            if (slot == 0u) {
+                st->session.phase = FieldSessionPhase::shot_flight_pending;
+                st->session.special_move_context = sm;
+                rt->ecs().set_camera_track_beat(beats[(f / 60u) % 4u], true, true);
+            } else {
+                st->session.phase = FieldSessionPhase::field;
+                st->session.special_move_context.reset();
+            }
+            if (slot == 35u) {
+                const std::uint32_t seek_f = static_cast<std::uint32_t>((f / 60u) % 40u);
+                const std::uint64_t expected_dig = [&]() noexcept {
+                    const RenderPerspectiveCameraSpec ev =
+                        evaluate_camera_track_at_frame(rt->ecs().camera_track(), seek_f);
+                    return static_cast<std::uint64_t>(std::lround(ev.pitch_tilt_deg * 100.0f)) ^
+                           static_cast<std::uint64_t>(std::lround(ev.fov_deg * 100.0f));
+                }();
+                rt->ecs().seek_camera_track_frame(seek_f, true);
+                const RenderPerspectiveCameraSpec& post_cam = rt->ecs().hd2d_camera();
+                const std::uint64_t got_dig =
+                    static_cast<std::uint64_t>(std::lround(post_cam.pitch_tilt_deg * 100.0f)) ^
+                    static_cast<std::uint64_t>(std::lround(post_cam.fov_deg * 100.0f));
+                if (got_dig != expected_dig) {
+                    seek_step_ok = false;
+                }
+                ++seeks;
+            }
+
+            rt->begin_frame();
+            RenderCommandList cmds(rt->frame_scratch());
+            populate_render_commands(rt->ecs(), cmds, 128, 128);
+            if ((slot % 30u) == 5u) {
+                (void)sw_be->execute_base_geometry_sorted_hd2d(
+                    cmds, rt->ecs().hd2d_camera(), shadows.data(), shadows.size(), shadow_cnt, true, true);
+                shadow_total += shadow_cnt;
+            }
+            if (rt->ecs().camera_track_player().active) {
+                ++track_steps;
+            }
+            const RenderPerspectiveCameraSpec& cam = rt->ecs().hd2d_camera();
+            const std::uint64_t q =
+                (static_cast<std::uint64_t>(rt->ecs().camera_track_player().current_frame) << 48u) ^
+                (static_cast<std::uint64_t>(std::lround(cam.pitch_tilt_deg * 100.0f)) << 32u) ^
+                (static_cast<std::uint64_t>(std::lround(cam.fov_deg * 100.0f)) << 16u) ^
+                static_cast<std::uint64_t>(std::lround(cam.camera_height * 10.0f));
+            track_checksum = (track_checksum ^ q) * 1099511628211ull;
+
+            rt->consume_match_step(*st, step, nullptr, true, 1.0f / 60.0f, false);
+            rt->end_frame(60.0);
+        }
+
+        const auto t1 = std::chrono::steady_clock::now();
+        g_track_thread_heap_allocs = false;
+
+        rt->begin_frame();
+        RenderCommandList c_sw(rt->frame_scratch());
+        RenderCommandList c_gl(rt->frame_scratch());
+        populate_render_commands(rt->ecs(), c_sw, 128, 128);
+        populate_render_commands(rt->ecs(), c_gl, 128, 128);
+        const bool dual_ok = sw_be->execute(c_sw) && gl_fb->execute(c_gl) &&
+                             sw_be->present_surface()->pixels == gl_fb->present_surface()->pixels;
+        rt->end_frame(60.0);
+
+        const agy::BossScriptHooksTelemetry hook_tel = rt->boss_event_dispatcher().telemetry();
+        auto snap = std::make_unique<SupervisoryTelemetrySnapshot>(make_supervisory_telemetry_snapshot(
+            *st, rt->frame_scratch(), rt->persistent_arena(), rt->ecs(), sw_be.get(),
+            rt->active_shader(), 60.0, false,
+            nullptr, nullptr, nullptr, nullptr, &hook_tel));
+        auto bridge = std::make_unique<SupervisoryBridge>(static_cast<std::uint16_t>(0u), false);
+        bridge->set_presentation_ecs(&rt->ecs());
+        bridge->set_boss_event_dispatcher(&rt->boss_event_dispatcher());
+        bridge->update_telemetry(*snap);
+        const ClassicJsonParseResult p_exp = parse_classic_json(bridge->process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"export_fx_scene_json\",\"params\":{}}"));
+        const ClassicJsonValue* exp_res = p_exp.ok ? p_exp.root.find("result") : nullptr;
+        const std::string esc_same = (exp_res != nullptr && exp_res->find("json") != nullptr)
+            ? agy::detail::escape_boss_pack_json_string(exp_res->find("json")->string_value)
+            : std::string{};
+        const ClassicJsonParseResult p_diff = parse_classic_json(bridge->process_json_rpc_line(
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":" + esc_same + "}}"));
+
+        Sprint19AOutcome out{};
+        out.allocs = g_tracked_heap_allocs.load(std::memory_order_relaxed);
+        out.elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+        out.track_steps = track_steps;
+        out.seeks = seeks;
+        out.shadow_total = shadow_total;
+        out.kf_total = rt->replay_fx_recorder().total_recorded();
+        out.track_checksum = track_checksum;
+        out.digest_hex = snap->arena_telemetry.fx_scene_digest;
+        out.seek_step_parity_ok = seek_step_ok;
+        out.dual_roundtrip_ok =
+            dual_ok &&
+            exp_res != nullptr &&
+            exp_res->find("camera_track") != nullptr &&
+            exp_res->find("camera_track")->find("active")->bool_value == true &&
+            p_diff.ok &&
+            p_diff.root.find("result") != nullptr &&
+            p_diff.root.find("result")->find("camera_track_changed")->bool_value == false;
+
+        rt->shutdown();
+        return out;
+    };
+
+    const Sprint19AOutcome a1 = run_s19a_30k();
+    const Sprint19AOutcome a2 = run_s19a_30k();
+    check(a1.allocs == 0u && a2.allocs == 0u,
+        "Sprint 19 Wave A 30.6k camera track soak executes strictly 0 heap allocations");
+    check(a1.seek_step_parity_ok && a2.seek_step_parity_ok &&
+          a1.dual_roundtrip_ok && a2.dual_roundtrip_ok &&
+          a1.track_steps > 0u && a1.track_steps == a2.track_steps &&
+          a1.seeks > 0u && a1.seeks == a2.seeks &&
+          a1.shadow_total > 0u && a1.shadow_total == a2.shadow_total &&
+          a1.kf_total > 0u && a1.kf_total == a2.kf_total &&
+          a1.track_checksum == a2.track_checksum &&
+          a1.digest_hex == a2.digest_hex,
+        "Sprint 19 Wave A 30.6k camera track soak produces bit-identical checksums, seeks, shadows, keyframes, and digest");
+
+    std::cout << "[BENCH_SPRINT19_A_30K] run1_us=" << a1.elapsed_us
+              << " run2_us=" << a2.elapsed_us
+              << " allocs=" << a1.allocs
+              << " track_steps=" << a1.track_steps
+              << " seeks=" << a1.seeks
+              << " shadows=" << a1.shadow_total
+              << " kf_total=" << a1.kf_total
+              << " track_hash=" << std::hex << a1.track_checksum << std::dec
+              << " digest=" << a1.digest_hex.data()
+              << "\n";
+}
+
 } // namespace
 
 int main() {
@@ -8510,6 +8762,7 @@ int main() {
         test_sprint18_wave_b_color_grade_signoff_30k();
         test_sprint18_wave_c_atmosphere_signoff_30k();
         test_sprint18_wave_d_combined_30k_signoff();
+        test_sprint19_wave_a_camera_track_30k_benchmark();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

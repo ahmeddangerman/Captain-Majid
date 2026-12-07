@@ -1231,6 +1231,207 @@ bool infer_hd2d_look_bundle_preset(
     return false;
 }
 
+std::string_view hd2d_camera_track_beat_name(Hd2dCameraTrackBeatId id) noexcept {
+    switch (id) {
+        case Hd2dCameraTrackBeatId::none: return "none";
+        case Hd2dCameraTrackBeatId::kickoff_sweep: return "kickoff_sweep";
+        case Hd2dCameraTrackBeatId::shot_dramatic_push: return "shot_dramatic_push";
+        case Hd2dCameraTrackBeatId::goal_orbit_celebration: return "goal_orbit_celebration";
+        case Hd2dCameraTrackBeatId::halftime_crane: return "halftime_crane";
+    }
+    return "none";
+}
+
+bool parse_hd2d_camera_track_beat(std::string_view name, Hd2dCameraTrackBeatId& out_id) noexcept {
+    if (name == "none") {
+        out_id = Hd2dCameraTrackBeatId::none;
+        return true;
+    }
+    if (name == "kickoff_sweep") {
+        out_id = Hd2dCameraTrackBeatId::kickoff_sweep;
+        return true;
+    }
+    if (name == "shot_dramatic_push") {
+        out_id = Hd2dCameraTrackBeatId::shot_dramatic_push;
+        return true;
+    }
+    if (name == "goal_orbit_celebration") {
+        out_id = Hd2dCameraTrackBeatId::goal_orbit_celebration;
+        return true;
+    }
+    if (name == "halftime_crane") {
+        out_id = Hd2dCameraTrackBeatId::halftime_crane;
+        return true;
+    }
+    return false;
+}
+
+RenderCameraTrackSpec make_hd2d_camera_track_beat(Hd2dCameraTrackBeatId id, bool loop) noexcept {
+    RenderCameraTrackSpec spec{};
+    spec.beat_id = id;
+    spec.custom = false;
+    spec.loop = (id != Hd2dCameraTrackBeatId::none) ? loop : false;
+    switch (id) {
+        case Hd2dCameraTrackBeatId::none:
+            return RenderCameraTrackSpec{};
+        case Hd2dCameraTrackBeatId::kickoff_sweep:
+            spec.keyframe_count = 4u;
+            spec.total_frames = 90u;
+            spec.keyframes[0] = make_camera_track_keyframe(
+                0u, RenderPerspectiveCameraSpec{12.0f, 52.0f, 310.0f, 240.0f, 0.20f, 0.34f, 0.32f, 0.35f, 1.04f});
+            spec.keyframes[1] = make_camera_track_keyframe(
+                30u, RenderPerspectiveCameraSpec{24.0f, 44.0f, 250.0f, 200.0f, 0.50f, 0.28f, 0.44f, 0.35f, 1.08f});
+            spec.keyframes[2] = make_camera_track_keyframe(
+                65u, RenderPerspectiveCameraSpec{29.0f, 39.0f, 215.0f, 182.0f, 0.72f, 0.24f, 0.48f, 0.38f, 1.10f});
+            spec.keyframes[3] = make_camera_track_keyframe(
+                90u, RenderPerspectiveCameraSpec{28.0f, 38.0f, 220.0f, 185.0f, 0.65f, 0.25f, 0.45f, 0.35f, 1.08f});
+            return spec;
+        case Hd2dCameraTrackBeatId::shot_dramatic_push:
+            spec.keyframe_count = 3u;
+            spec.total_frames = 48u;
+            spec.keyframes[0] = make_camera_track_keyframe(
+                0u, RenderPerspectiveCameraSpec{20.0f, 44.0f, 230.0f, 200.0f, 0.38f, 0.24f, 0.45f, 0.55f, 1.08f});
+            spec.keyframes[1] = make_camera_track_keyframe(
+                20u, RenderPerspectiveCameraSpec{34.0f, 31.0f, 140.0f, 145.0f, 0.86f, 0.16f, 0.72f, 0.78f, 1.24f});
+            spec.keyframes[2] = make_camera_track_keyframe(
+                48u, RenderPerspectiveCameraSpec{36.0f, 28.0f, 125.0f, 130.0f, 0.90f, 0.15f, 0.78f, 0.82f, 1.28f});
+            return spec;
+        case Hd2dCameraTrackBeatId::goal_orbit_celebration:
+            spec.keyframe_count = 5u;
+            spec.total_frames = 120u;
+            spec.keyframes[0] = make_camera_track_keyframe(
+                0u, RenderPerspectiveCameraSpec{26.0f, 38.0f, 190.0f, 175.0f, 0.65f, 0.25f, 0.55f, 0.50f, 1.14f});
+            spec.keyframes[1] = make_camera_track_keyframe(
+                30u, RenderPerspectiveCameraSpec{38.0f, 30.0f, 130.0f, 140.0f, 0.88f, 0.42f, 0.70f, 0.65f, 1.22f});
+            spec.keyframes[2] = make_camera_track_keyframe(
+                60u, RenderPerspectiveCameraSpec{32.0f, 35.0f, 160.0f, 160.0f, 0.74f, 0.30f, 0.60f, 0.58f, 1.18f});
+            spec.keyframes[3] = make_camera_track_keyframe(
+                90u, RenderPerspectiveCameraSpec{40.0f, 29.0f, 120.0f, 135.0f, 0.92f, 0.45f, 0.75f, 0.72f, 1.26f});
+            spec.keyframes[4] = make_camera_track_keyframe(
+                120u, RenderPerspectiveCameraSpec{28.0f, 40.0f, 210.0f, 185.0f, 0.60f, 0.25f, 0.50f, 0.45f, 1.10f});
+            return spec;
+        case Hd2dCameraTrackBeatId::halftime_crane:
+            spec.keyframe_count = 3u;
+            spec.total_frames = 120u;
+            spec.keyframes[0] = make_camera_track_keyframe(
+                0u, RenderPerspectiveCameraSpec{24.0f, 42.0f, 210.0f, 185.0f, 0.55f, 0.30f, 0.42f, 0.40f, 1.06f});
+            spec.keyframes[1] = make_camera_track_keyframe(
+                60u, RenderPerspectiveCameraSpec{16.0f, 50.0f, 300.0f, 250.0f, 0.35f, 0.55f, 0.28f, 0.50f, 1.02f});
+            spec.keyframes[2] = make_camera_track_keyframe(
+                120u, RenderPerspectiveCameraSpec{10.0f, 58.0f, 375.0f, 310.0f, 0.22f, 0.68f, 0.18f, 0.60f, 0.98f});
+            return spec;
+    }
+    return RenderCameraTrackSpec{};
+}
+
+RenderCameraTrackSpec sanitize_render_camera_track(const RenderCameraTrackSpec& raw) noexcept {
+    RenderCameraTrackSpec clean{};
+    const std::size_t n = std::min<std::size_t>(raw.keyframe_count, kMaxCameraTrackKeyframes);
+    if (n == 0u) {
+        return RenderCameraTrackSpec{};
+    }
+    clean.beat_id = raw.beat_id;
+    clean.custom = raw.custom;
+    clean.loop = raw.loop;
+    clean.keyframe_count = static_cast<std::uint8_t>(n);
+    std::uint32_t prev_f = 0u;
+    for (std::size_t i = 0u; i < n; ++i) {
+        std::uint32_t f = std::min(raw.keyframes[i].frame, kMaxCameraTrackFrame);
+        if (i > 0u && f < prev_f) {
+            f = prev_f;
+        }
+        prev_f = f;
+        clean.keyframes[i] = make_camera_track_keyframe(
+            f, camera_track_keyframe_spec(raw.keyframes[i]), raw.keyframes[i].hold_flags);
+    }
+    const std::uint32_t last_kf_frame = clean.keyframes[n - 1u].frame;
+    clean.total_frames = std::clamp(
+        std::max(raw.total_frames, last_kf_frame),
+        last_kf_frame,
+        kMaxCameraTrackFrame);
+    return clean;
+}
+
+RenderPerspectiveCameraSpec evaluate_camera_track_at_frame(
+    const RenderCameraTrackSpec& track,
+    std::uint32_t frame) noexcept {
+    const RenderCameraTrackSpec clean = sanitize_render_camera_track(track);
+    if (clean.keyframe_count == 0u) {
+        return RenderPerspectiveCameraSpec{};
+    }
+    std::size_t n = clean.keyframe_count;
+    if (n > kMaxCameraTrackKeyframes) {
+        n = kMaxCameraTrackKeyframes;
+    }
+    if (n <= 1u || frame <= clean.keyframes[0].frame) {
+        return camera_track_keyframe_spec(clean.keyframes[0]);
+    }
+    if (frame >= clean.keyframes[n - 1u].frame) {
+        return camera_track_keyframe_spec(clean.keyframes[n - 1u]);
+    }
+    std::size_t seg = 0u;
+    while (seg + 2u < n && frame > clean.keyframes[seg + 1u].frame) {
+        ++seg;
+    }
+    if (seg + 1u >= kMaxCameraTrackKeyframes) {
+        return camera_track_keyframe_spec(clean.keyframes[kMaxCameraTrackKeyframes - 1u]);
+    }
+    const RenderCameraTrackKeyframe& a = clean.keyframes[seg];
+    const RenderCameraTrackKeyframe& b = clean.keyframes[seg + 1u];
+    const RenderPerspectiveCameraSpec ca = camera_track_keyframe_spec(a);
+    const RenderPerspectiveCameraSpec cb = camera_track_keyframe_spec(b);
+    if (b.frame <= a.frame) {
+        return cb;
+    }
+    const float t = static_cast<float>(frame - a.frame) / static_cast<float>(b.frame - a.frame);
+    const float s = t * t * (3.0f - 2.0f * t);
+    auto lerp_f = [s](float va, float vb) noexcept {
+        return va + (vb - va) * s;
+    };
+    RenderPerspectiveCameraSpec out{};
+    out.pitch_tilt_deg = lerp_f(ca.pitch_tilt_deg, cb.pitch_tilt_deg);
+    out.fov_deg = lerp_f(ca.fov_deg, cb.fov_deg);
+    out.camera_height = lerp_f(ca.camera_height, cb.camera_height);
+    out.dof_focal_distance = lerp_f(ca.dof_focal_distance, cb.dof_focal_distance);
+    out.dof_strength = lerp_f(ca.dof_strength, cb.dof_strength);
+    out.horizon_fog_density = lerp_f(ca.horizon_fog_density, cb.horizon_fog_density);
+    out.ground_shadow_strength = lerp_f(ca.ground_shadow_strength, cb.ground_shadow_strength);
+    out.shadow_softness = lerp_f(ca.shadow_softness, cb.shadow_softness);
+    out.ambient_contrast = lerp_f(ca.ambient_contrast, cb.ambient_contrast);
+    return sanitize_render_perspective_camera(out);
+}
+
+bool camera_tracks_equal(
+    const RenderCameraTrackSpec& a,
+    const RenderCameraTrackSpec& b) noexcept {
+    if (a.keyframe_count != b.keyframe_count ||
+        a.total_frames != b.total_frames ||
+        a.beat_id != b.beat_id ||
+        a.loop != b.loop ||
+        a.custom != b.custom) {
+        return false;
+    }
+    const std::size_t n = std::min<std::size_t>(a.keyframe_count, kMaxCameraTrackKeyframes);
+    for (std::size_t i = 0u; i < n; ++i) {
+        const RenderCameraTrackKeyframe& ka = a.keyframes[i];
+        const RenderCameraTrackKeyframe& kb = b.keyframes[i];
+        if (ka.frame != kb.frame ||
+            ka.hold_flags != kb.hold_flags ||
+            ka.packed_camera.pitch_tilt_cdeg != kb.packed_camera.pitch_tilt_cdeg ||
+            ka.packed_camera.fov_offset_mdeg != kb.packed_camera.fov_offset_mdeg ||
+            ka.packed_camera.camera_height_q100 != kb.packed_camera.camera_height_q100 ||
+            ka.packed_camera.dof_focal_distance_q100 != kb.packed_camera.dof_focal_distance_q100 ||
+            ka.packed_camera.dof_strength_q10k != kb.packed_camera.dof_strength_q10k ||
+            ka.packed_camera.horizon_fog_density_q10k != kb.packed_camera.horizon_fog_density_q10k ||
+            ka.packed_camera.ground_shadow_strength_q10k != kb.packed_camera.ground_shadow_strength_q10k ||
+            ka.packed_camera.shadow_softness_q10k != kb.packed_camera.shadow_softness_q10k ||
+            ka.packed_camera.ambient_contrast_q10k != kb.packed_camera.ambient_contrast_q10k) {
+            return false;
+        }
+    }
+    return true;
+}
+
 AmbientLightRigPreset interpolate_ambient_light_rig(
     const AmbientLightRigPreset& from,
     const AmbientLightRigPreset& to,
@@ -1672,6 +1873,8 @@ void PresentationEcsWorld::reset() noexcept {
     color_grade_ = RenderColorGradeSpec{};
     atmosphere_ = RenderAtmosphereSpec{};
     atmosphere_morph_ = Hd2dAtmosphereMorphState{};
+    camera_track_ = RenderCameraTrackSpec{};
+    camera_track_player_ = Hd2dCameraTrackPlayer{};
     custom_look_bundle_name_.fill('\0');
     render_layers_ = RenderLayerMask{};
     shader_tuning_ = ShaderUniformTuning{};
@@ -1926,6 +2129,8 @@ void PresentationEcsWorld::sync_from_simulation(
         color_grade_ = RenderColorGradeSpec{};
         atmosphere_ = RenderAtmosphereSpec{};
         atmosphere_morph_ = Hd2dAtmosphereMorphState{};
+        camera_track_ = RenderCameraTrackSpec{};
+        camera_track_player_ = Hd2dCameraTrackPlayer{};
         custom_look_bundle_name_.fill('\0');
         active_ambient_rig_ = make_ambient_light_rig_preset(AmbientLightRigPresetId::daylight);
         start_ambient_rig_ = active_ambient_rig_;
@@ -2854,6 +3059,20 @@ void PresentationEcsWorld::step_presentation(float dt_sec) {
             atmosphere_ = sanitize_render_atmosphere(cur_at);
         }
     }
+    if (camera_track_player_.active && camera_track_.keyframe_count > 0u) {
+        constexpr float kFixedStep60HzSec = 1.0f / 60.0f;
+        constexpr float kTickEps = 1e-5f;
+        camera_track_player_.tick_accum_sec += dt_sec;
+        while (camera_track_player_.active &&
+               (camera_track_player_.tick_accum_sec + kTickEps) >= kFixedStep60HzSec) {
+            camera_track_player_.tick_accum_sec =
+                std::max(0.0f, camera_track_player_.tick_accum_sec - kFixedStep60HzSec);
+            if (camera_track_player_.tick_accum_sec < 1e-6f) {
+                camera_track_player_.tick_accum_sec = 0.0f;
+            }
+            apply_camera_track_at_frame(camera_track_player_.current_frame + 1u);
+        }
+    }
 
     // 6. Advance BossMomentAura phase and decay intensity.
     for (std::size_t i = 0u; i < boss_auras_.size(); ++i) {
@@ -3301,6 +3520,8 @@ void PresentationEcsWorld::set_hd2d_camera_and_sprite_rim(
     RenderPerspectiveCameraSpec clean_cam{};
     if (opt_camera != nullptr) {
         clean_cam = sanitize_render_perspective_camera(*opt_camera);
+        camera_track_ = RenderCameraTrackSpec{};
+        camera_track_player_ = Hd2dCameraTrackPlayer{};
         Hd2dCameraPresetId inferred = Hd2dCameraPresetId::classic_flat;
         if (infer_hd2d_camera_preset(clean_cam, inferred)) {
             hd2d_camera_preset_ = inferred;
@@ -3510,6 +3731,102 @@ void PresentationEcsWorld::set_atmosphere(
     bool allow_rebirth_fx,
     std::uint32_t morph_frames) noexcept {
     set_hd2d_camera_and_sprite_rim(nullptr, nullptr, allow_rebirth_fx, morph_frames, nullptr, nullptr, &spec);
+}
+
+void PresentationEcsWorld::apply_camera_track_at_frame(std::uint32_t raw_frame) noexcept {
+    if (camera_track_.keyframe_count == 0u ||
+        (camera_track_.beat_id == Hd2dCameraTrackBeatId::none && !camera_track_.custom)) {
+        camera_track_ = RenderCameraTrackSpec{};
+        camera_track_player_ = Hd2dCameraTrackPlayer{};
+        return;
+    }
+    const std::uint32_t max_f = camera_track_.total_frames;
+    std::uint32_t norm_frame = 0u;
+    bool next_active = false;
+    bool next_finished = false;
+    if (camera_track_.loop && max_f > 0u) {
+        norm_frame = raw_frame % max_f;
+        next_active = true;
+        next_finished = false;
+    } else {
+        norm_frame = (raw_frame >= max_f) ? max_f : raw_frame;
+        next_finished = (raw_frame >= max_f);
+        next_active = !next_finished;
+    }
+    const RenderPerspectiveCameraSpec eval_cam =
+        evaluate_camera_track_at_frame(camera_track_, norm_frame);
+    hd2d_camera_ = eval_cam;
+    hd2d_camera_morph_.morph_camera = false;
+    hd2d_camera_morph_.start_camera = PackedHd2dCameraSpec{};
+    hd2d_camera_morph_.target_camera = PackedHd2dCameraSpec{};
+    if (!hd2d_camera_morph_.morph_rim &&
+        !hd2d_camera_morph_.morph_dof_bloom &&
+        !hd2d_camera_morph_.morph_color_grade) {
+        hd2d_camera_morph_ = Hd2dCameraMorphState{};
+    }
+    Hd2dCameraPresetId inferred = Hd2dCameraPresetId::classic_flat;
+    if (infer_hd2d_camera_preset(hd2d_camera_, inferred)) {
+        hd2d_camera_preset_ = inferred;
+        hd2d_camera_preset_custom_ = false;
+    } else {
+        hd2d_camera_preset_ = Hd2dCameraPresetId::classic_flat;
+        hd2d_camera_preset_custom_ = true;
+    }
+    camera_track_player_.current_frame = norm_frame;
+    camera_track_player_.total_frames = max_f;
+    camera_track_player_.keyframe_count = camera_track_.keyframe_count;
+    camera_track_player_.beat_id = camera_track_.beat_id;
+    camera_track_player_.loop = camera_track_.loop;
+    camera_track_player_.custom = camera_track_.custom;
+    camera_track_player_.current_packed = pack_hd2d_camera(eval_cam);
+    camera_track_player_.active = next_active;
+    camera_track_player_.finished = next_finished;
+}
+
+void PresentationEcsWorld::set_camera_track(
+    const RenderCameraTrackSpec& spec,
+    bool allow_rebirth_fx,
+    std::uint32_t initial_frame) noexcept {
+    if (!allow_rebirth_fx) {
+        return;
+    }
+    if (spec.beat_id == Hd2dCameraTrackBeatId::none && !spec.custom) {
+        reset_camera_track();
+        return;
+    }
+    const RenderCameraTrackSpec clean = sanitize_render_camera_track(spec);
+    if (clean.keyframe_count == 0u) {
+        reset_camera_track();
+        return;
+    }
+    camera_track_ = clean;
+    camera_track_player_ = Hd2dCameraTrackPlayer{};
+    apply_camera_track_at_frame(initial_frame);
+}
+
+void PresentationEcsWorld::set_camera_track_beat(
+    Hd2dCameraTrackBeatId beat_id,
+    bool allow_rebirth_fx,
+    bool loop,
+    std::uint32_t initial_frame) noexcept {
+    if (!allow_rebirth_fx) {
+        return;
+    }
+    if (beat_id == Hd2dCameraTrackBeatId::none) {
+        reset_camera_track();
+        return;
+    }
+    set_camera_track(make_hd2d_camera_track_beat(beat_id, loop), true, initial_frame);
+}
+
+void PresentationEcsWorld::seek_camera_track_frame(
+    std::uint32_t frame,
+    bool allow_rebirth_fx) noexcept {
+    if (!allow_rebirth_fx || camera_track_.keyframe_count == 0u) {
+        return;
+    }
+    camera_track_player_.tick_accum_sec = 0.0f;
+    apply_camera_track_at_frame(frame);
 }
 
 std::size_t PresentationEcsWorld::active_hd2d_shadow_count() const noexcept {
@@ -3800,7 +4117,9 @@ std::uint64_t compute_fx_scene_digest_from_fields(
     const RenderSpriteRimSpec& sprite_rim = RenderSpriteRimSpec{},
     const RenderDofBloomSpec& dof_bloom = RenderDofBloomSpec{},
     const RenderColorGradeSpec& color_grade = RenderColorGradeSpec{},
-    const RenderAtmosphereSpec& atmosphere = RenderAtmosphereSpec{}) noexcept {
+    const RenderAtmosphereSpec& atmosphere = RenderAtmosphereSpec{},
+    const RenderCameraTrackSpec* opt_track = nullptr,
+    const Hd2dCameraTrackPlayer* opt_player = nullptr) noexcept {
     std::uint64_t h = kFnv1a64Offset;
     fnv1a_byte(h, 1u); // digest schema version
 
@@ -3883,6 +4202,35 @@ std::uint64_t compute_fx_scene_digest_from_fields(
         fnv1a_q1000(h, atmosphere.sun_shaft_intensity);
         fnv1a_q1000(h, atmosphere.sun_azimuth_deg);
         fnv1a_q1000(h, atmosphere.weather_sheen);
+    }
+    if (opt_track != nullptr &&
+        (opt_track->keyframe_count > 0u || (opt_player != nullptr && opt_player->active))) {
+        fnv1a_byte(h, 0x54u);
+        fnv1a_byte(h, static_cast<std::uint8_t>(opt_track->beat_id));
+        fnv1a_byte(h, opt_track->loop ? 1u : 0u);
+        fnv1a_byte(h, opt_track->custom ? 1u : 0u);
+        fnv1a_u32(h, opt_track->total_frames);
+        fnv1a_byte(h, opt_track->keyframe_count);
+        const std::size_t n = std::min<std::size_t>(opt_track->keyframe_count, kMaxCameraTrackKeyframes);
+        for (std::size_t i = 0u; i < n; ++i) {
+            const RenderCameraTrackKeyframe& kf = opt_track->keyframes[i];
+            fnv1a_u32(h, kf.frame);
+            fnv1a_u32(h, (static_cast<std::uint32_t>(kf.packed_camera.pitch_tilt_cdeg) << 16u) |
+                             static_cast<std::uint32_t>(kf.packed_camera.fov_offset_mdeg));
+            fnv1a_u32(h, (static_cast<std::uint32_t>(kf.packed_camera.camera_height_q100) << 16u) |
+                             static_cast<std::uint32_t>(kf.packed_camera.dof_focal_distance_q100));
+            fnv1a_u32(h, (static_cast<std::uint32_t>(kf.packed_camera.dof_strength_q10k) << 16u) |
+                             static_cast<std::uint32_t>(kf.packed_camera.horizon_fog_density_q10k));
+            fnv1a_u32(h, (static_cast<std::uint32_t>(kf.packed_camera.ground_shadow_strength_q10k) << 16u) |
+                             static_cast<std::uint32_t>(kf.packed_camera.shadow_softness_q10k));
+            fnv1a_u32(h, (static_cast<std::uint32_t>(kf.packed_camera.ambient_contrast_q10k) << 16u) |
+                             static_cast<std::uint32_t>(kf.hold_flags));
+        }
+        if (opt_player != nullptr) {
+            fnv1a_u32(h, opt_player->current_frame);
+            fnv1a_byte(h, opt_player->active ? 1u : 0u);
+            fnv1a_byte(h, opt_player->finished ? 1u : 0u);
+        }
     }
     return h;
 }
@@ -4096,7 +4444,9 @@ std::uint64_t PresentationEcsWorld::compute_fx_scene_digest(
         sprite_rim_,
         dof_bloom_,
         color_grade_,
-        atmosphere_);
+        atmosphere_,
+        &camera_track_,
+        &camera_track_player_);
 }
 
 PresentationEcsEntitySummary PresentationEcsWorld::entity_summary(

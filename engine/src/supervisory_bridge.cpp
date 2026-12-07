@@ -747,6 +747,13 @@ std::string serialize_telemetry_snapshot_json(
         ? RenderAtmosphereSpec{}
         : ((external_ecs != nullptr) ? external_ecs->atmosphere() : s.atmosphere);
     snap += ",\"atmosphere\":" + serialize_atmosphere_spec(at, original_rules_locked);
+    const RenderCameraTrackSpec ct = original_rules_locked
+        ? RenderCameraTrackSpec{}
+        : ((external_ecs != nullptr) ? external_ecs->camera_track() : s.camera_track);
+    const Hd2dCameraTrackPlayer ctp = original_rules_locked
+        ? Hd2dCameraTrackPlayer{}
+        : ((external_ecs != nullptr) ? external_ecs->camera_track_player() : s.camera_track_player);
+    agy::detail::append_camera_track_json(snap, ct, &ctp);
     snap += "}";
     return snap;
 }
@@ -1093,7 +1100,9 @@ std::string format_get_ecs_entity_summary_result(
     const RenderSpriteRimSpec& latest_sprite_rim,
     const RenderDofBloomSpec& latest_dof_bloom,
     const RenderColorGradeSpec& latest_color_grade,
-    const RenderAtmosphereSpec& latest_atmosphere) {
+    const RenderAtmosphereSpec& latest_atmosphere,
+    const RenderCameraTrackSpec& latest_camera_track,
+    const Hd2dCameraTrackPlayer& latest_camera_track_player) {
     PresentationEcsEntitySummary summary{};
     std::array<char, 17> digest_hex{};
     if (!original_rules_locked && external_ecs != nullptr) {
@@ -1265,6 +1274,13 @@ std::string format_get_ecs_entity_summary_result(
         ? RenderAtmosphereSpec{}
         : ((external_ecs != nullptr) ? external_ecs->atmosphere() : latest_atmosphere);
     res += ",\"atmosphere\":" + serialize_atmosphere_spec(at_summary, original_rules_locked);
+    const RenderCameraTrackSpec ct_summary = original_rules_locked
+        ? RenderCameraTrackSpec{}
+        : ((external_ecs != nullptr) ? external_ecs->camera_track() : latest_camera_track);
+    const Hd2dCameraTrackPlayer ctp_summary = original_rules_locked
+        ? Hd2dCameraTrackPlayer{}
+        : ((external_ecs != nullptr) ? external_ecs->camera_track_player() : latest_camera_track_player);
+    agy::detail::append_camera_track_json(res, ct_summary, &ctp_summary);
     const agy::BossScriptHooksTelemetry sh_summary = original_rules_locked
         ? agy::BossScriptHooksTelemetry{}
         : ((external_dispatcher != nullptr) ? external_dispatcher->telemetry() : latest_script_hooks);
@@ -1590,6 +1606,8 @@ std::string handle_import_fx_scene_json_rpc(
     RenderDofBloomSpec& latest_dof_bloom,
     RenderColorGradeSpec& latest_color_grade,
     RenderAtmosphereSpec& latest_atmosphere,
+    RenderCameraTrackSpec& latest_camera_track,
+    Hd2dCameraTrackPlayer& latest_camera_track_player,
     std::string& latest_look_bundle_name,
     std::vector<SupervisoryCommand>& pending_commands,
     std::uint64_t& dry_run_passed_count,
@@ -1730,6 +1748,35 @@ std::string handle_import_fx_scene_json_rpc(
         latest_look_bundle_name = payload->summary.look_bundle_name;
     } else {
         latest_look_bundle_name.clear();
+    }
+    if (payload->summary.has_camera_track) {
+        latest_camera_track = payload->summary.camera_track;
+        latest_camera_track_player = Hd2dCameraTrackPlayer{};
+        const std::uint32_t sf = payload->summary.has_camera_track_seek
+            ? payload->summary.camera_track_seek_frame
+            : 0u;
+        const std::uint32_t max_f = latest_camera_track.total_frames;
+        const std::uint32_t nf = (latest_camera_track.loop && max_f > 0u)
+            ? (sf % max_f)
+            : (sf >= max_f ? max_f : sf);
+        latest_camera_track_player.beat_id = latest_camera_track.beat_id;
+        latest_camera_track_player.custom = latest_camera_track.custom;
+        latest_camera_track_player.loop = latest_camera_track.loop;
+        latest_camera_track_player.keyframe_count = latest_camera_track.keyframe_count;
+        latest_camera_track_player.total_frames = max_f;
+        latest_camera_track_player.current_frame = nf;
+        latest_camera_track_player.finished = (!latest_camera_track.loop && sf >= max_f && latest_camera_track.keyframe_count > 0u);
+        latest_camera_track_player.active = (latest_camera_track.keyframe_count > 0u && !latest_camera_track_player.finished);
+        if (latest_camera_track.keyframe_count > 0u) {
+            latest_hd2d_camera = evaluate_camera_track_at_frame(latest_camera_track, nf);
+            latest_hd2d_camera_preset_custom =
+                !infer_hd2d_camera_preset(latest_hd2d_camera, latest_hd2d_camera_preset);
+        }
+    } else if (payload->summary.has_hd2d_camera ||
+               payload->summary.has_hd2d_camera_preset ||
+               payload->summary.has_look_bundle) {
+        latest_camera_track = RenderCameraTrackSpec{};
+        latest_camera_track_player = Hd2dCameraTrackPlayer{};
     }
 
     SupervisoryCommand cmd;
@@ -2444,6 +2491,8 @@ std::string handle_set_hd2d_camera_rpc(
     RenderDofBloomSpec& latest_dof_bloom,
     RenderColorGradeSpec& latest_color_grade,
     RenderAtmosphereSpec& latest_atmosphere,
+    RenderCameraTrackSpec& latest_camera_track,
+    Hd2dCameraTrackPlayer& latest_camera_track_player,
     std::string& latest_look_bundle_name,
     std::uint64_t& dry_run_passed_count,
     std::uint64_t& dry_run_rejected_count) {
@@ -2469,6 +2518,8 @@ std::string handle_set_hd2d_camera_rpc(
     bool has_atmosphere_obj = false;
     bool has_atmosphere_flat = false;
     bool has_bundle_name_param = false;
+    bool has_camera_track_param = false;
+    bool has_camera_track_seek_param = false;
     for (const auto& kv : params.object_value) {
         if (kv.first == "preset" ||
             kv.first == "pitch_tilt_deg" ||
@@ -2509,6 +2560,10 @@ std::string handle_set_hd2d_camera_rpc(
             has_sprite_rim_param = true;
         } else if (kv.first == "look_bundle_name") {
             has_bundle_name_param = true;
+        } else if (kv.first == "camera_track") {
+            has_camera_track_param = true;
+        } else if (kv.first == "camera_track_seek_frame") {
+            has_camera_track_seek_param = true;
         } else if (kv.first != "dry_run" && kv.first != "morph_frames") {
             return fail_hd2d("Unknown set_hd2d_camera parameter: " + kv.first);
         }
@@ -2521,9 +2576,11 @@ std::string handle_set_hd2d_camera_rpc(
         !has_dof_bloom_param &&
         !has_color_grade_param &&
         !has_atmosphere_param &&
-        !has_bundle_name_param) {
+        !has_bundle_name_param &&
+        !has_camera_track_param &&
+        !has_camera_track_seek_param) {
         return fail_hd2d(
-            "set_hd2d_camera requires preset, sprite_rim, dof_bloom, color_grade, atmosphere, look_bundle_name, or camera parameter");
+            "set_hd2d_camera requires preset, sprite_rim, dof_bloom, color_grade, atmosphere, look_bundle_name, camera_track, or camera parameter");
     }
 
     std::string next_bundle_name;
@@ -2881,11 +2938,75 @@ std::string handle_set_hd2d_camera_rpc(
     }
     const std::uint32_t morph_frames = static_cast<std::uint32_t>(morph_frames_u64);
 
+    RenderCameraTrackSpec next_track =
+        (external_ecs != nullptr) ? external_ecs->camera_track() : latest_camera_track;
+    Hd2dCameraTrackPlayer next_track_player =
+        (external_ecs != nullptr) ? external_ecs->camera_track_player() : latest_camera_track_player;
+    bool next_track_has_seek = false;
+    std::uint32_t next_track_seek_frame = 0u;
+    if (has_camera_track_param) {
+        const ClassicJsonValue* ct_val = params.find("camera_track");
+        std::string ct_err;
+        if (ct_val == nullptr ||
+            !agy::parse_camera_track_json_value(
+                *ct_val,
+                next_track,
+                next_track_has_seek,
+                next_track_seek_frame,
+                ct_err,
+                "set_hd2d_camera camera_track",
+                &next_track)) {
+            return fail_hd2d(ct_err.empty() ? "Invalid set_hd2d_camera camera_track" : ct_err);
+        }
+    }
+    if (has_camera_track_seek_param) {
+        std::uint64_t seek_u64 = 0u;
+        if (!read_u64_opt(params, "camera_track_seek_frame", 0u, kMaxCameraTrackFrame, seek_u64)) {
+            return fail_hd2d("Invalid set_hd2d_camera camera_track_seek_frame (expected integer in 0..1800)");
+        }
+        const std::uint32_t flat_seek = static_cast<std::uint32_t>(seek_u64);
+        if (next_track_has_seek && next_track_seek_frame != flat_seek) {
+            return fail_hd2d("Conflicting camera_track.seek_frame and camera_track_seek_frame in set_hd2d_camera");
+        }
+        if (next_track.keyframe_count == 0u) {
+            return fail_hd2d("camera_track_seek_frame requires an active or provided camera_track");
+        }
+        if (!next_track.loop && next_track.total_frames > 0u && flat_seek > next_track.total_frames) {
+            return fail_hd2d("set_hd2d_camera camera_track_seek_frame exceeds track total_frames");
+        }
+        next_track_has_seek = true;
+        next_track_seek_frame = flat_seek;
+    }
+    if ((has_camera_track_param || has_camera_track_seek_param) && next_track.keyframe_count > 0u) {
+        const std::uint32_t sf = next_track_has_seek ? next_track_seek_frame : 0u;
+        const std::uint32_t max_f = next_track.total_frames;
+        const std::uint32_t nf = (next_track.loop && max_f > 0u)
+            ? (sf % max_f)
+            : (sf >= max_f ? max_f : sf);
+        next_track_player = Hd2dCameraTrackPlayer{};
+        next_track_player.beat_id = next_track.beat_id;
+        next_track_player.custom = next_track.custom;
+        next_track_player.loop = next_track.loop;
+        next_track_player.keyframe_count = next_track.keyframe_count;
+        next_track_player.total_frames = max_f;
+        next_track_player.current_frame = nf;
+        next_track_player.finished = (!next_track.loop && sf >= max_f);
+        next_track_player.active = !next_track_player.finished;
+        if (!has_hd2d_field) {
+            next = evaluate_camera_track_at_frame(next_track, nf);
+        }
+    } else if (has_camera_track_param && next_track.keyframe_count == 0u) {
+        next_track = RenderCameraTrackSpec{};
+        next_track_player = Hd2dCameraTrackPlayer{};
+    }
+
     const std::string cam_json = serialize_hd2d_camera_spec(next, false);
     const std::string rim_json = serialize_sprite_rim_spec(next_rim, false);
     const std::string db_json = serialize_dof_bloom_spec(next_dof_bloom, false);
     const std::string cg_json = serialize_color_grade_spec(next_color_grade, false);
     const std::string at_json = serialize_atmosphere_spec(next_atmosphere, false);
+    std::string ct_field_json;
+    agy::detail::append_camera_track_json(ct_field_json, next_track, &next_track_player);
     const std::string preset_suffix = has_preset
         ? (",\"preset\":" + json_escape(req_preset_label.empty() ? hd2d_camera_preset_name(preset_id) : req_preset_label))
         : std::string{};
@@ -2904,13 +3025,14 @@ std::string handle_set_hd2d_camera_rpc(
                 ",\"dof_bloom\":" + db_json +
                 ",\"color_grade\":" + cg_json +
                 ",\"atmosphere\":" + at_json +
+                ct_field_json +
                 ",\"morph_frames\":" + std::to_string(morph_frames) + preset_suffix + bundle_suffix + "}");
     }
 
     Hd2dCameraPresetId resolved_preset = Hd2dCameraPresetId::classic_flat;
     const bool resolved_custom = !infer_hd2d_camera_preset(next, resolved_preset);
     if (morph_frames == 0u) {
-        if (has_hd2d_field) {
+        if (has_hd2d_field || has_camera_track_param || has_camera_track_seek_param) {
             latest_hd2d_camera = next;
             latest_hd2d_camera_preset = resolved_preset;
             latest_hd2d_camera_preset_custom = resolved_custom;
@@ -2934,6 +3056,13 @@ std::string handle_set_hd2d_camera_rpc(
         latest_hd2d_camera_morph.total_frames = static_cast<std::uint16_t>(morph_frames);
         latest_hd2d_camera_morph.progress_pct = 0.0f;
     }
+    if (has_camera_track_param || has_camera_track_seek_param) {
+        latest_camera_track = next_track;
+        latest_camera_track_player = next_track_player;
+    } else if (has_hd2d_field) {
+        latest_camera_track = RenderCameraTrackSpec{};
+        latest_camera_track_player = Hd2dCameraTrackPlayer{};
+    }
     if (has_bundle_name_param) {
         latest_look_bundle_name = next_bundle_name;
     } else if (has_preset) {
@@ -2954,6 +3083,10 @@ std::string handle_set_hd2d_camera_rpc(
     cmd.color_grade = next_color_grade;
     cmd.has_atmosphere = has_atmosphere_param;
     cmd.atmosphere = next_atmosphere;
+    cmd.has_camera_track = has_camera_track_param;
+    cmd.camera_track = next_track;
+    cmd.has_camera_track_seek = next_track_has_seek;
+    cmd.camera_track_seek_frame = next_track_seek_frame;
     cmd.has_look_bundle_name = has_bundle_name_param || has_preset;
     if (has_bundle_name_param) {
         const std::size_t n = (next_bundle_name.size() < cmd.look_bundle_name.size())
@@ -2974,6 +3107,7 @@ std::string handle_set_hd2d_camera_rpc(
             ",\"dof_bloom\":" + db_json +
             ",\"color_grade\":" + cg_json +
             ",\"atmosphere\":" + at_json +
+            ct_field_json +
             ",\"morph_frames\":" + std::to_string(morph_frames) + preset_suffix + bundle_suffix + "}");
 }
 
@@ -3250,6 +3384,12 @@ SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
     snap.atmosphere = original_rules_locked
         ? RenderAtmosphereSpec{}
         : sanitize_render_atmosphere(ecs.atmosphere());
+    snap.camera_track = original_rules_locked
+        ? RenderCameraTrackSpec{}
+        : ecs.camera_track();
+    snap.camera_track_player = original_rules_locked
+        ? Hd2dCameraTrackPlayer{}
+        : ecs.camera_track_player();
     return snap;
 }
 
@@ -3345,6 +3485,12 @@ void apply_boss_scene_summary_to_ecs(
         ecs.set_look_bundle_name(summary.look_bundle_name, true);
     } else {
         ecs.set_look_bundle_name({}, true);
+    }
+    if (summary.has_camera_track) {
+        ecs.set_camera_track(
+            summary.camera_track,
+            true,
+            summary.has_camera_track_seek ? summary.camera_track_seek_frame : 0u);
     }
     if (summary.has_lights) {
         ecs.point_lights().clear();
@@ -3472,6 +3618,12 @@ std::string handle_diff_fx_scene_rpc(
             &live_ecs.dof_bloom(),
             &live_ecs.color_grade(),
             &live_ecs.atmosphere());
+        if (live_ecs.camera_track().keyframe_count > 0u) {
+            cand_ecs->set_camera_track(
+                live_ecs.camera_track(),
+                true,
+                live_ecs.camera_track_player().current_frame);
+        }
         if (const auto env_opt = live_ecs.environment_lights().read(kEnvironmentEntityId)) {
             cand_ecs->environment_lights().upsert(kEnvironmentEntityId, *env_opt);
         }
@@ -3652,12 +3804,17 @@ std::string handle_diff_fx_scene_rpc(
         live_ecs.color_grade(), cand_ecs->color_grade());
     const bool atmosphere_changed = atmospheres_differ(
         live_ecs.atmosphere(), cand_ecs->atmosphere());
+    const bool camera_track_changed =
+        !camera_tracks_equal(live_ecs.camera_track(), cand_ecs->camera_track()) ||
+        live_ecs.camera_track_player().active != cand_ecs->camera_track_player().active ||
+        live_ecs.camera_track_player().current_frame != cand_ecs->camera_track_player().current_frame;
     const bool look_bundle_name_changed =
         (live_ecs.effective_look_bundle_name() != cand_ecs->effective_look_bundle_name());
     const bool look_bundle_changed =
         look_bundle_name_changed ||
         hd2d_camera_changed ||
         hd2d_camera_preset_changed ||
+        camera_track_changed ||
         sprite_rim_changed ||
         dof_bloom_changed ||
         color_grade_changed ||
@@ -3694,6 +3851,7 @@ std::string handle_diff_fx_scene_rpc(
     res += ",\"dof_bloom_changed\":" + std::string(dof_bloom_changed ? "true" : "false");
     res += ",\"color_grade_changed\":" + std::string(color_grade_changed ? "true" : "false");
     res += ",\"atmosphere_changed\":" + std::string(atmosphere_changed ? "true" : "false");
+    res += ",\"camera_track_changed\":" + std::string(camera_track_changed ? "true" : "false");
     res += ",\"look_bundle_changed\":" + std::string(look_bundle_changed ? "true" : "false");
     res += ",\"look_bundle_name_changed\":" + std::string(look_bundle_name_changed ? "true" : "false");
     res += ",\"candidate_rules_count\":" + std::to_string(payload->rule_count);
@@ -3759,11 +3917,17 @@ std::string handle_export_fx_scene_json_rpc(
         const RenderAtmosphereSpec at = original_rules_locked
             ? RenderAtmosphereSpec{}
             : latest_telemetry.atmosphere;
+        const RenderCameraTrackSpec ct = original_rules_locked
+            ? RenderCameraTrackSpec{}
+            : latest_telemetry.camera_track;
+        const Hd2dCameraTrackPlayer ctp = original_rules_locked
+            ? Hd2dCameraTrackPlayer{}
+            : latest_telemetry.camera_track_player;
         const std::string_view bn = original_rules_locked
             ? std::string_view("classic_flat")
             : (latest_look_bundle_name.empty() ? hp : std::string_view(latest_look_bundle_name));
         return agy::serialize_boss_event_pack_json(
-            disp, nullptr, nullptr, &w, &env, &su, &ar, &sm, &hc, &hm, hp, &sr, bn, &db, &cg, &at);
+            disp, nullptr, nullptr, &w, &env, &su, &ar, &sm, &hc, &hm, hp, &sr, bn, &db, &cg, &at, &ct, &ctp);
     };
     const std::string exported = build_export();
     std::array<char, 17> digest_hex{};
@@ -3834,6 +3998,18 @@ std::string handle_export_fx_scene_json_rpc(
             : (original_rules_locked
                    ? RenderAtmosphereSpec{}
                    : latest_telemetry.atmosphere);
+    const RenderCameraTrackSpec exp_ct =
+        (!original_rules_locked && external_ecs != nullptr)
+            ? external_ecs->camera_track()
+            : (original_rules_locked
+                   ? RenderCameraTrackSpec{}
+                   : latest_telemetry.camera_track);
+    const Hd2dCameraTrackPlayer exp_ctp =
+        (!original_rules_locked && external_ecs != nullptr)
+            ? external_ecs->camera_track_player()
+            : (original_rules_locked
+                   ? Hd2dCameraTrackPlayer{}
+                   : latest_telemetry.camera_track_player);
     const std::string_view exp_bundle_name = original_rules_locked
         ? std::string_view("classic_flat")
         : ((external_ecs != nullptr)
@@ -3859,6 +4035,7 @@ std::string handle_export_fx_scene_json_rpc(
     res += ",\"dof_bloom\":" + serialize_dof_bloom_spec(exp_db, original_rules_locked);
     res += ",\"color_grade\":" + serialize_color_grade_spec(exp_cg, original_rules_locked);
     res += ",\"atmosphere\":" + serialize_atmosphere_spec(exp_at, original_rules_locked);
+    agy::detail::append_camera_track_json(res, exp_ct, &exp_ctp);
     res += ",\"hd2d_look_bundle\":{\"name\":" + json_escape(exp_bundle_name);
     res += ",\"hd2d_camera_preset\":" + json_escape(exp_hd2d_preset);
     res += ",\"hd2d_camera\":" + serialize_hd2d_camera_spec(exp_hd2d, original_rules_locked);
@@ -4341,6 +4518,14 @@ bool apply_supervisory_command(
             if (cmd.has_look_bundle_name) {
                 ecs.set_look_bundle_name(std::string_view(cmd.look_bundle_name.data()), true);
             }
+            if (cmd.has_camera_track) {
+                ecs.set_camera_track(
+                    cmd.camera_track,
+                    true,
+                    cmd.has_camera_track_seek ? cmd.camera_track_seek_frame : 0u);
+            } else if (cmd.has_camera_track_seek) {
+                ecs.seek_camera_track_frame(cmd.camera_track_seek_frame, true);
+            }
             return true;
         }
         case SupervisoryCommandKind::reset_fx_scene: {
@@ -4480,6 +4665,410 @@ bool apply_supervisory_command(
     }
     return false;
 }
+
+#if defined(_MSC_VER)
+#define CAPTAIN_MSVC_NOINLINE __declspec(noinline)
+#else
+#define CAPTAIN_MSVC_NOINLINE
+#endif
+
+CAPTAIN_MSVC_NOINLINE std::string handle_reload_mod_pack_rpc(
+    const ClassicJsonValue* id_val,
+    const ClassicJsonValue& params,
+    bool original_rules_locked,
+    HotReloadWatcher* watcher,
+    SupervisoryTelemetrySnapshot& latest_telemetry,
+    std::vector<SupervisoryCommand>& pending_commands) {
+    for (const auto& kv : params.object_value) {
+        if (kv.first != "path" && kv.first != "force" && kv.first != "dry_run") {
+            return make_jsonrpc_error(
+                id_val, kJsonRpcInvalidParams, "Unknown reload_mod_pack parameter: " + kv.first);
+        }
+    }
+    std::optional<std::filesystem::path> path_override;
+    const ClassicJsonValue* path_val = params.find("path");
+    if (path_val != nullptr && path_val->type != ClassicJsonType::null_value) {
+        if (path_val->type != ClassicJsonType::string ||
+            path_val->string_value.empty() ||
+            contains_control_chars(path_val->string_value)) {
+            return make_jsonrpc_error(
+                id_val, kJsonRpcInvalidParams, "reload_mod_pack path must be a non-empty UTF-8 string");
+        }
+        path_override = std::filesystem::u8path(path_val->string_value);
+    }
+    bool force = false;
+    if (!read_bool_opt(params, "force", force)) {
+        return make_jsonrpc_error(
+            id_val, kJsonRpcInvalidParams, "reload_mod_pack force must be a boolean");
+    }
+    bool dry_run = false;
+    if (!read_bool_opt(params, "dry_run", dry_run)) {
+        return make_jsonrpc_error(
+            id_val, kJsonRpcInvalidParams, "reload_mod_pack dry_run must be a boolean");
+    }
+
+    if (dry_run) {
+        const HotReloadResult hr =
+            watcher->validate_pack_dry_run(path_override, original_rules_locked);
+        if (hr.locked_out) {
+            return make_jsonrpc_error(
+                id_val,
+                kJsonRpcOriginalLockedOut,
+                hr.error.empty()
+                    ? "Mod reload affects gameplay rules and is locked out in Classic Original mode"
+                    : hr.error);
+        }
+        if (!hr.ok) {
+            return make_jsonrpc_error(
+                id_val,
+                kJsonRpcInvalidParams,
+                hr.error.empty() ? "Mod pack validation failed" : hr.error);
+        }
+        return id_val != nullptr
+            ? make_jsonrpc_result(id_val, serialize_hot_reload_result_json(hr, true))
+            : std::string{};
+    }
+    const HotReloadResult hr = watcher->reload_now(
+        path_override, force, original_rules_locked, HotReloadWatcher::steady_clock_ms());
+
+    const HotReloadStatus st = watcher->status();
+    latest_telemetry.hot_reload.attached = st.attached;
+    latest_telemetry.hot_reload.pack_id = st.pack_id;
+    latest_telemetry.hot_reload.generation = st.generation;
+    latest_telemetry.hot_reload.rollback_count = st.rollback_count;
+    latest_telemetry.hot_reload.last_error = st.last_error;
+
+    if (hr.locked_out) {
+        return make_jsonrpc_error(
+            id_val,
+            kJsonRpcOriginalLockedOut,
+            hr.error.empty()
+                ? "Mod reload affects gameplay rules and is locked out in Classic Original mode"
+                : hr.error);
+    }
+
+    if (hr.ok && hr.reloaded && watcher->active_snapshot()) {
+        SupervisoryCommand cmd;
+        cmd.kind = SupervisoryCommandKind::reload_mod_pack;
+        cmd.mod_reload.snapshot = watcher->active_snapshot();
+        cmd.mod_reload.generation = hr.generation;
+        cmd.mod_reload.affects_rules = hr.affects_rules;
+        pending_commands.push_back(std::move(cmd));
+    }
+
+    return id_val != nullptr
+        ? make_jsonrpc_result(id_val, serialize_hot_reload_result_json(hr))
+        : std::string{};
+}
+
+CAPTAIN_MSVC_NOINLINE std::string handle_set_environment_lighting_rpc(
+    const ClassicJsonValue* id_val,
+    const ClassicJsonValue& params,
+    SupervisoryTelemetrySnapshot& latest_telemetry,
+    std::vector<SupervisoryCommand>& pending_commands,
+    std::uint64_t& dry_run_passed_count,
+    std::uint64_t& dry_run_rejected_count) {
+    bool dry_run = false;
+    if (!read_bool_opt(params, "dry_run", dry_run)) {
+        ++dry_run_rejected_count;
+        return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "set_environment_lighting dry_run must be a boolean");
+    }
+    auto fail_env = [&](const std::string& msg) {
+        if (dry_run || params.find("dry_run") != nullptr) {
+            ++dry_run_rejected_count;
+        }
+        return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, msg);
+    };
+    for (const auto& kv : params.object_value) {
+        if (kv.first != "dry_run" &&
+            kv.first != "ambient_rig" &&
+            kv.first != "morph_frames" &&
+            kv.first != "ambient_r" &&
+            kv.first != "ambient_g" &&
+            kv.first != "ambient_b" &&
+            kv.first != "ambient_intensity" &&
+            kv.first != "flash_alpha" &&
+            kv.first != "flash_r" &&
+            kv.first != "flash_g" &&
+            kv.first != "flash_b" &&
+            kv.first != "vignette_boost" &&
+            kv.first != "desaturate" &&
+            kv.first != "chromatic_pulse" &&
+            kv.first != "contrast_boost") {
+            return fail_env("Unknown set_environment_lighting parameter: " + kv.first);
+        }
+    }
+    bool has_ambient_rig = false;
+    AmbientLightRigPresetId rig_id = AmbientLightRigPresetId::daylight;
+    EnvironmentLightingState env{};
+    if (const ClassicJsonValue* rig_val = params.find("ambient_rig")) {
+        if (rig_val->type != ClassicJsonType::string ||
+            !parse_ambient_light_rig_preset(rig_val->string_value, rig_id)) {
+            return fail_env(
+                "Invalid set_environment_lighting ambient_rig (expected daylight|floodlight_night|sunset_amber|overcast_fog)");
+        }
+        has_ambient_rig = true;
+        const AmbientLightRigPreset preset = make_ambient_light_rig_preset(rig_id);
+        env.ambient_r = preset.ambient_r;
+        env.ambient_g = preset.ambient_g;
+        env.ambient_b = preset.ambient_b;
+        env.ambient_intensity = preset.ambient_intensity;
+        env.desaturate = preset.desaturate;
+        env.vignette_boost = preset.vignette_boost;
+    }
+    std::uint64_t morph_frames_u64 = 0u;
+    if (!read_u64_opt(params, "morph_frames", 0u, kMaxShaderUniformMorphFrames, morph_frames_u64)) {
+        return fail_env(
+            "Invalid set_environment_lighting morph_frames (expected integer in 0..300)");
+    }
+    const std::uint32_t morph_frames = static_cast<std::uint32_t>(morph_frames_u64);
+    if (!read_float_opt(params, "ambient_r", 0.0f, 4.0f, env.ambient_r) ||
+        !read_float_opt(params, "ambient_g", 0.0f, 4.0f, env.ambient_g) ||
+        !read_float_opt(params, "ambient_b", 0.0f, 4.0f, env.ambient_b) ||
+        !read_float_opt(params, "ambient_intensity", 0.0f, 4.0f, env.ambient_intensity) ||
+        !read_float_opt(params, "flash_alpha", 0.0f, 1.0f, env.flash_alpha) ||
+        !read_float_opt(params, "flash_r", 0.0f, 1.0f, env.flash_r) ||
+        !read_float_opt(params, "flash_g", 0.0f, 1.0f, env.flash_g) ||
+        !read_float_opt(params, "flash_b", 0.0f, 1.0f, env.flash_b) ||
+        !read_float_opt(params, "vignette_boost", 0.0f, 1.0f, env.vignette_boost) ||
+        !read_float_opt(params, "desaturate", 0.0f, 1.0f, env.desaturate) ||
+        !read_float_opt(params, "chromatic_pulse", 0.0f, 1.0f, env.chromatic_pulse) ||
+        !read_float_opt(params, "contrast_boost", 0.0f, 1.0f, env.contrast_boost)) {
+        return fail_env("Invalid EnvironmentLightingState parameters");
+    }
+    if (dry_run) {
+        ++dry_run_passed_count;
+        if (id_val == nullptr) {
+            return std::string{};
+        }
+        std::string res = "{\"ok\":true,\"accepted\":false,\"dry_run\":true";
+        if (has_ambient_rig) {
+            res += ",\"ambient_rig\":" + json_escape(ambient_light_rig_preset_name(rig_id));
+        }
+        res += ",\"morph_frames\":" + std::to_string(morph_frames);
+        res += "}";
+        return make_jsonrpc_result(id_val, res);
+    }
+    if (has_ambient_rig && morph_frames == 0u) {
+        latest_telemetry.ambient_rig = make_ambient_light_rig_preset(rig_id);
+    }
+    SupervisoryCommand cmd;
+    cmd.kind = SupervisoryCommandKind::set_environment_lighting;
+    cmd.lighting = env;
+    cmd.has_ambient_rig = has_ambient_rig;
+    cmd.ambient_rig_id = rig_id;
+    cmd.lighting_morph_frames = morph_frames;
+    pending_commands.push_back(std::move(cmd));
+    if (id_val == nullptr) {
+        return std::string{};
+    }
+    std::string res = "{\"accepted\":true";
+    if (has_ambient_rig) {
+        res += ",\"ambient_rig\":" + json_escape(ambient_light_rig_preset_name(rig_id));
+    }
+    res += ",\"morph_frames\":" + std::to_string(morph_frames);
+    res += "}";
+    return make_jsonrpc_result(id_val, res);
+}
+
+CAPTAIN_MSVC_NOINLINE std::string handle_spawn_point_light_rpc(
+    const ClassicJsonValue* id_val,
+    const ClassicJsonValue& params,
+    std::vector<SupervisoryCommand>& pending_commands,
+    std::uint64_t& dry_run_passed_count,
+    std::uint64_t& dry_run_rejected_count) {
+    bool dry_run = false;
+    if (!read_bool_opt(params, "dry_run", dry_run)) {
+        ++dry_run_rejected_count;
+        return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "spawn_point_light dry_run must be a boolean");
+    }
+    SupervisoryPointLightCommand pl{};
+    std::uint32_t entity_id = kDynamicFxEntityBase;
+    if (!read_u32_opt(params, "entity_id", 1u, 0x7FFFFFFFu, entity_id) ||
+        !read_float_opt(params, "x", -4096.0f, 4096.0f, pl.x) ||
+        !read_float_opt(params, "y", -4096.0f, 4096.0f, pl.y) ||
+        !read_float_opt(params, "radius", 1.0f, 1024.0f, pl.light.radius) ||
+        !read_float_opt(params, "intensity", 0.0f, 8.0f, pl.light.intensity) ||
+        !read_float_opt(params, "r", 0.0f, 4.0f, pl.light.r) ||
+        !read_float_opt(params, "g", 0.0f, 4.0f, pl.light.g) ||
+        !read_float_opt(params, "b", 0.0f, 4.0f, pl.light.b) ||
+        !read_bool_opt(params, "active", pl.light.active)) {
+        if (dry_run || params.find("dry_run") != nullptr) {
+            ++dry_run_rejected_count;
+        }
+        return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "Invalid PointLight2D parameters");
+    }
+    if (dry_run) {
+        ++dry_run_passed_count;
+        return id_val != nullptr
+            ? make_jsonrpc_result(id_val, "{\"ok\":true,\"accepted\":false,\"dry_run\":true}")
+            : std::string{};
+    }
+    pl.entity_id = entity_id;
+    SupervisoryCommand cmd;
+    cmd.kind = SupervisoryCommandKind::spawn_point_light;
+    cmd.point_light = pl;
+    pending_commands.push_back(std::move(cmd));
+    return id_val != nullptr ? make_jsonrpc_result(id_val, "{\"accepted\":true}") : std::string{};
+}
+
+CAPTAIN_MSVC_NOINLINE std::string handle_trigger_particle_burst_rpc(
+    const ClassicJsonValue* id_val,
+    const ClassicJsonValue& params,
+    std::vector<SupervisoryCommand>& pending_commands,
+    std::uint64_t& dry_run_passed_count,
+    std::uint64_t& dry_run_rejected_count) {
+    bool dry_run = false;
+    if (!read_bool_opt(params, "dry_run", dry_run)) {
+        ++dry_run_rejected_count;
+        return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "trigger_particle_burst dry_run must be a boolean");
+    }
+    SupervisoryParticleBurstCommand pb{};
+    std::uint32_t color_start = pb.spec.color_start_rgba;
+    std::uint32_t color_end = pb.spec.color_end_rgba;
+    if (!read_float_opt(params, "x", -4096.0f, 4096.0f, pb.origin_x) ||
+        !read_float_opt(params, "y", -4096.0f, 4096.0f, pb.origin_y) ||
+        !read_u32_opt(params, "count", 1u, 256u, pb.count) ||
+        !read_float_opt(params, "lifetime_sec", 0.05f, 10.0f, pb.spec.lifetime_sec) ||
+        !read_float_opt(params, "speed_min", 0.0f, 1000.0f, pb.spec.speed_min) ||
+        !read_float_opt(params, "speed_max", 0.0f, 1000.0f, pb.spec.speed_max) ||
+        !read_float_opt(params, "size_px", 1.0f, 32.0f, pb.spec.size_px) ||
+        !read_u32_opt(params, "color_start_rgba", 0u, 0xFFFFFFFFu, color_start) ||
+        !read_u32_opt(params, "color_end_rgba", 0u, 0xFFFFFFFFu, color_end) ||
+        !read_bool_opt(params, "additive", pb.spec.additive)) {
+        if (dry_run || params.find("dry_run") != nullptr) {
+            ++dry_run_rejected_count;
+        }
+        return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "Invalid particle burst parameters");
+    }
+    if (dry_run) {
+        ++dry_run_passed_count;
+        return id_val != nullptr
+            ? make_jsonrpc_result(id_val, "{\"ok\":true,\"accepted\":false,\"dry_run\":true}")
+            : std::string{};
+    }
+    pb.spec.color_start_rgba = color_start;
+    pb.spec.color_end_rgba = color_end;
+    SupervisoryCommand cmd;
+    cmd.kind = SupervisoryCommandKind::trigger_particle_burst;
+    cmd.particle_burst = pb;
+    pending_commands.push_back(std::move(cmd));
+    return id_val != nullptr ? make_jsonrpc_result(id_val, "{\"accepted\":true}") : std::string{};
+}
+
+CAPTAIN_MSVC_NOINLINE std::string handle_set_shader_preset_rpc(
+    const ClassicJsonValue* id_val,
+    const ClassicJsonValue& params,
+    std::vector<SupervisoryCommand>& pending_commands,
+    std::uint64_t& dry_run_passed_count,
+    std::uint64_t& dry_run_rejected_count) {
+    bool dry_run = false;
+    if (!read_bool_opt(params, "dry_run", dry_run)) {
+        ++dry_run_rejected_count;
+        return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "set_shader_preset dry_run must be a boolean");
+    }
+    auto fail_preset = [&](const std::string& msg) {
+        if (dry_run || params.find("dry_run") != nullptr) {
+            ++dry_run_rejected_count;
+        }
+        return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, msg);
+    };
+    const ClassicJsonValue* preset_val = params.find("preset");
+    if (preset_val == nullptr || preset_val->type != ClassicJsonType::string) {
+        return fail_preset("Missing preset string");
+    }
+    const auto preset_id = parse_classic_shader_preset_id(preset_val->string_value);
+    if (!preset_id.has_value() || *preset_id == ClassicShaderPresetId::custom_external) {
+        return fail_preset("Unsupported shader preset id");
+    }
+    ClassicShaderPreset preset = builtin_classic_shader_preset(*preset_id);
+    if (!read_float_opt(params, "scanline_strength", 0.0f, 1.0f, preset.scanline_strength) ||
+        !read_float_opt(params, "mask_strength", 0.0f, 1.0f, preset.mask_strength) ||
+        !read_float_opt(params, "curvature", 0.0f, 0.5f, preset.curvature) ||
+        !read_float_opt(params, "bloom_strength", 0.0f, 1.0f, preset.bloom_strength) ||
+        !read_float_opt(params, "gamma", 1.0f, 3.2f, preset.gamma) ||
+        !read_float_opt(params, "saturation", 0.0f, 2.0f, preset.saturation) ||
+        !read_float_opt(params, "warmth", -1.0f, 1.0f, preset.warmth) ||
+        !read_float_opt(params, "vignette_strength", 0.0f, 1.0f, preset.vignette_strength)) {
+        return fail_preset("Shader preset parameter out of range");
+    }
+    if (dry_run) {
+        ++dry_run_passed_count;
+        return id_val != nullptr
+            ? make_jsonrpc_result(id_val, "{\"ok\":true,\"accepted\":false,\"dry_run\":true}")
+            : std::string{};
+    }
+    SupervisoryCommand cmd;
+    cmd.kind = SupervisoryCommandKind::set_shader_preset;
+    cmd.shader_preset = std::move(preset);
+    pending_commands.push_back(std::move(cmd));
+    return id_val != nullptr ? make_jsonrpc_result(id_val, "{\"accepted\":true}") : std::string{};
+}
+
+CAPTAIN_MSVC_NOINLINE std::string handle_trigger_boss_moment_rpc(
+    const ClassicJsonValue* id_val,
+    const ClassicJsonValue& params,
+    std::vector<SupervisoryCommand>& pending_commands,
+    std::uint64_t& dry_run_passed_count,
+    std::uint64_t& dry_run_rejected_count) {
+    bool dry_run = false;
+    if (!read_bool_opt(params, "dry_run", dry_run)) {
+        ++dry_run_rejected_count;
+        return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "trigger_boss_moment dry_run must be a boolean");
+    }
+    auto fail_boss = [&](const std::string& msg) {
+        if (dry_run || params.find("dry_run") != nullptr) {
+            ++dry_run_rejected_count;
+        }
+        return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, msg);
+    };
+    const ClassicJsonValue* arch_val = params.find("archetype");
+    if (arch_val == nullptr || arch_val->type != ClassicJsonType::string) {
+        return fail_boss("Missing archetype string");
+    }
+    agy::BossMomentArchetype archetype = agy::BossMomentArchetype::overdrive_aura;
+    if (!agy::parse_boss_moment_archetype(arch_val->string_value, archetype)) {
+        return fail_boss(
+            "Unsupported archetype (expected overdrive_aura|floodlight_surge|keeper_iron_wall|stadium_rain|stadium_snow|dusk_sunset|night_championship)");
+    }
+    std::uint32_t entity_id = kBallEntityId;
+    if (!read_u32_opt(params, "entity_id", 1u, 0x7FFFFFFFu, entity_id)) {
+        return fail_boss("Invalid entity_id parameter");
+    }
+    const agy::BossMomentArchetypePreset preset = agy::builtin_boss_moment_archetype(archetype);
+    if (dry_run) {
+        ++dry_run_passed_count;
+        return id_val != nullptr
+            ? make_jsonrpc_result(
+                  id_val,
+                  "{\"ok\":true,\"accepted\":false,\"dry_run\":true,\"archetype\":" +
+                      json_escape(preset.id) + "}")
+            : std::string{};
+    }
+
+    SupervisoryCommand cmd;
+    cmd.kind = SupervisoryCommandKind::trigger_boss_moment;
+    cmd.boss_moment = SupervisoryBossMomentCommand{archetype, entity_id};
+    pending_commands.push_back(std::move(cmd));
+
+    if (id_val == nullptr) {
+        return std::string{};
+    }
+    std::string res = "{\"accepted\":true,\"archetype\":";
+    res += json_escape(preset.id);
+    res += ",\"banner\":{\"en\":";
+    res += json_escape(preset.banner.en);
+    res += ",\"ar\":";
+    res += json_escape(preset.banner.ar);
+    res += ",\"ja\":";
+    res += json_escape(preset.banner.ja);
+    res += ",\"ar_is_rtl\":";
+    res += (preset.banner.ar_is_rtl ? "true" : "false");
+    res += "}}";
+    return make_jsonrpc_result(id_val, res);
+}
+
+#undef CAPTAIN_MSVC_NOINLINE
 
 struct SupervisoryBridge::Impl {
     WinsockSession net_session{};
@@ -4970,7 +5559,9 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             latest_telemetry.sprite_rim,
             latest_telemetry.dof_bloom,
             latest_telemetry.color_grade,
-            latest_telemetry.atmosphere);
+            latest_telemetry.atmosphere,
+            latest_telemetry.camera_track,
+            latest_telemetry.camera_track_player);
         return id_val != nullptr ? make_jsonrpc_result(id_val, res) : std::string{};
     }
 
@@ -5161,87 +5752,13 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
     }
 
     if (method == "reload_mod_pack") {
-        for (const auto& kv : params->object_value) {
-            if (kv.first != "path" && kv.first != "force" && kv.first != "dry_run") {
-                return make_jsonrpc_error(
-                    id_val, kJsonRpcInvalidParams, "Unknown reload_mod_pack parameter: " + kv.first);
-            }
-        }
-        std::optional<std::filesystem::path> path_override;
-        const ClassicJsonValue* path_val = params->find("path");
-        if (path_val != nullptr && path_val->type != ClassicJsonType::null_value) {
-            if (path_val->type != ClassicJsonType::string ||
-                path_val->string_value.empty() ||
-                contains_control_chars(path_val->string_value)) {
-                return make_jsonrpc_error(
-                    id_val, kJsonRpcInvalidParams, "reload_mod_pack path must be a non-empty UTF-8 string");
-            }
-            path_override = std::filesystem::u8path(path_val->string_value);
-        }
-        bool force = false;
-        if (!read_bool_opt(*params, "force", force)) {
-            return make_jsonrpc_error(
-                id_val, kJsonRpcInvalidParams, "reload_mod_pack force must be a boolean");
-        }
-        bool dry_run = false;
-        if (!read_bool_opt(*params, "dry_run", dry_run)) {
-            return make_jsonrpc_error(
-                id_val, kJsonRpcInvalidParams, "reload_mod_pack dry_run must be a boolean");
-        }
-
-        HotReloadWatcher* watcher = active_watcher();
-        if (dry_run) {
-            const HotReloadResult hr =
-                watcher->validate_pack_dry_run(path_override, original_rules_locked);
-            if (hr.locked_out) {
-                return make_jsonrpc_error(
-                    id_val,
-                    kJsonRpcOriginalLockedOut,
-                    hr.error.empty()
-                        ? "Mod reload affects gameplay rules and is locked out in Classic Original mode"
-                        : hr.error);
-            }
-            if (!hr.ok) {
-                return make_jsonrpc_error(
-                    id_val,
-                    kJsonRpcInvalidParams,
-                    hr.error.empty() ? "Mod pack validation failed" : hr.error);
-            }
-            return id_val != nullptr
-                ? make_jsonrpc_result(id_val, serialize_hot_reload_result_json(hr, true))
-                : std::string{};
-        }
-        const HotReloadResult hr = watcher->reload_now(
-            path_override, force, original_rules_locked, HotReloadWatcher::steady_clock_ms());
-
-        const HotReloadStatus st = watcher->status();
-        latest_telemetry.hot_reload.attached = st.attached;
-        latest_telemetry.hot_reload.pack_id = st.pack_id;
-        latest_telemetry.hot_reload.generation = st.generation;
-        latest_telemetry.hot_reload.rollback_count = st.rollback_count;
-        latest_telemetry.hot_reload.last_error = st.last_error;
-
-        if (hr.locked_out) {
-            return make_jsonrpc_error(
-                id_val,
-                kJsonRpcOriginalLockedOut,
-                hr.error.empty()
-                    ? "Mod reload affects gameplay rules and is locked out in Classic Original mode"
-                    : hr.error);
-        }
-
-        if (hr.ok && hr.reloaded && watcher->active_snapshot()) {
-            SupervisoryCommand cmd;
-            cmd.kind = SupervisoryCommandKind::reload_mod_pack;
-            cmd.mod_reload.snapshot = watcher->active_snapshot();
-            cmd.mod_reload.generation = hr.generation;
-            cmd.mod_reload.affects_rules = hr.affects_rules;
-            pending_commands.push_back(std::move(cmd));
-        }
-
-        return id_val != nullptr
-            ? make_jsonrpc_result(id_val, serialize_hot_reload_result_json(hr))
-            : std::string{};
+        return handle_reload_mod_pack_rpc(
+            id_val,
+            *params,
+            original_rules_locked,
+            active_watcher(),
+            latest_telemetry,
+            pending_commands);
     }
 
     if (method == "subscribe_telemetry") {
@@ -5311,143 +5828,22 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
     }
 
     if (method == "set_environment_lighting") {
-        bool dry_run = false;
-        if (!read_bool_opt(*params, "dry_run", dry_run)) {
-            ++bridge_dry_run_rejected_count_;
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "set_environment_lighting dry_run must be a boolean");
-        }
-        auto fail_env = [&](const std::string& msg) {
-            if (dry_run || params->find("dry_run") != nullptr) {
-                ++bridge_dry_run_rejected_count_;
-            }
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, msg);
-        };
-        for (const auto& kv : params->object_value) {
-            if (kv.first != "dry_run" &&
-                kv.first != "ambient_rig" &&
-                kv.first != "morph_frames" &&
-                kv.first != "ambient_r" &&
-                kv.first != "ambient_g" &&
-                kv.first != "ambient_b" &&
-                kv.first != "ambient_intensity" &&
-                kv.first != "flash_alpha" &&
-                kv.first != "flash_r" &&
-                kv.first != "flash_g" &&
-                kv.first != "flash_b" &&
-                kv.first != "vignette_boost" &&
-                kv.first != "desaturate" &&
-                kv.first != "chromatic_pulse" &&
-                kv.first != "contrast_boost") {
-                return fail_env("Unknown set_environment_lighting parameter: " + kv.first);
-            }
-        }
-        bool has_ambient_rig = false;
-        AmbientLightRigPresetId rig_id = AmbientLightRigPresetId::daylight;
-        EnvironmentLightingState env{};
-        if (const ClassicJsonValue* rig_val = params->find("ambient_rig")) {
-            if (rig_val->type != ClassicJsonType::string ||
-                !parse_ambient_light_rig_preset(rig_val->string_value, rig_id)) {
-                return fail_env(
-                    "Invalid set_environment_lighting ambient_rig (expected daylight|floodlight_night|sunset_amber|overcast_fog)");
-            }
-            has_ambient_rig = true;
-            const AmbientLightRigPreset preset = make_ambient_light_rig_preset(rig_id);
-            env.ambient_r = preset.ambient_r;
-            env.ambient_g = preset.ambient_g;
-            env.ambient_b = preset.ambient_b;
-            env.ambient_intensity = preset.ambient_intensity;
-            env.desaturate = preset.desaturate;
-            env.vignette_boost = preset.vignette_boost;
-        }
-        std::uint64_t morph_frames_u64 = 0u;
-        if (!read_u64_opt(*params, "morph_frames", 0u, kMaxShaderUniformMorphFrames, morph_frames_u64)) {
-            return fail_env(
-                "Invalid set_environment_lighting morph_frames (expected integer in 0..300)");
-        }
-        const std::uint32_t morph_frames = static_cast<std::uint32_t>(morph_frames_u64);
-        if (!read_float_opt(*params, "ambient_r", 0.0f, 4.0f, env.ambient_r) ||
-            !read_float_opt(*params, "ambient_g", 0.0f, 4.0f, env.ambient_g) ||
-            !read_float_opt(*params, "ambient_b", 0.0f, 4.0f, env.ambient_b) ||
-            !read_float_opt(*params, "ambient_intensity", 0.0f, 4.0f, env.ambient_intensity) ||
-            !read_float_opt(*params, "flash_alpha", 0.0f, 1.0f, env.flash_alpha) ||
-            !read_float_opt(*params, "flash_r", 0.0f, 1.0f, env.flash_r) ||
-            !read_float_opt(*params, "flash_g", 0.0f, 1.0f, env.flash_g) ||
-            !read_float_opt(*params, "flash_b", 0.0f, 1.0f, env.flash_b) ||
-            !read_float_opt(*params, "vignette_boost", 0.0f, 1.0f, env.vignette_boost) ||
-            !read_float_opt(*params, "desaturate", 0.0f, 1.0f, env.desaturate) ||
-            !read_float_opt(*params, "chromatic_pulse", 0.0f, 1.0f, env.chromatic_pulse) ||
-            !read_float_opt(*params, "contrast_boost", 0.0f, 1.0f, env.contrast_boost)) {
-            return fail_env("Invalid EnvironmentLightingState parameters");
-        }
-        if (dry_run) {
-            ++bridge_dry_run_passed_count_;
-            if (id_val == nullptr) {
-                return std::string{};
-            }
-            std::string res = "{\"ok\":true,\"accepted\":false,\"dry_run\":true";
-            if (has_ambient_rig) {
-                res += ",\"ambient_rig\":" + json_escape(ambient_light_rig_preset_name(rig_id));
-            }
-            res += ",\"morph_frames\":" + std::to_string(morph_frames);
-            res += "}";
-            return make_jsonrpc_result(id_val, res);
-        }
-        if (has_ambient_rig && morph_frames == 0u) {
-            latest_telemetry.ambient_rig = make_ambient_light_rig_preset(rig_id);
-        }
-        SupervisoryCommand cmd;
-        cmd.kind = SupervisoryCommandKind::set_environment_lighting;
-        cmd.lighting = env;
-        cmd.has_ambient_rig = has_ambient_rig;
-        cmd.ambient_rig_id = rig_id;
-        cmd.lighting_morph_frames = morph_frames;
-        pending_commands.push_back(std::move(cmd));
-        if (id_val == nullptr) {
-            return std::string{};
-        }
-        std::string res = "{\"accepted\":true";
-        if (has_ambient_rig) {
-            res += ",\"ambient_rig\":" + json_escape(ambient_light_rig_preset_name(rig_id));
-        }
-        res += ",\"morph_frames\":" + std::to_string(morph_frames);
-        res += "}";
-        return make_jsonrpc_result(id_val, res);
+        return handle_set_environment_lighting_rpc(
+            id_val,
+            *params,
+            latest_telemetry,
+            pending_commands,
+            bridge_dry_run_passed_count_,
+            bridge_dry_run_rejected_count_);
     }
 
     if (method == "spawn_point_light") {
-        bool dry_run = false;
-        if (!read_bool_opt(*params, "dry_run", dry_run)) {
-            ++bridge_dry_run_rejected_count_;
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "spawn_point_light dry_run must be a boolean");
-        }
-        SupervisoryPointLightCommand pl{};
-        std::uint32_t entity_id = kDynamicFxEntityBase;
-        if (!read_u32_opt(*params, "entity_id", 1u, 0x7FFFFFFFu, entity_id) ||
-            !read_float_opt(*params, "x", -4096.0f, 4096.0f, pl.x) ||
-            !read_float_opt(*params, "y", -4096.0f, 4096.0f, pl.y) ||
-            !read_float_opt(*params, "radius", 1.0f, 1024.0f, pl.light.radius) ||
-            !read_float_opt(*params, "intensity", 0.0f, 8.0f, pl.light.intensity) ||
-            !read_float_opt(*params, "r", 0.0f, 4.0f, pl.light.r) ||
-            !read_float_opt(*params, "g", 0.0f, 4.0f, pl.light.g) ||
-            !read_float_opt(*params, "b", 0.0f, 4.0f, pl.light.b) ||
-            !read_bool_opt(*params, "active", pl.light.active)) {
-            if (dry_run || params->find("dry_run") != nullptr) {
-                ++bridge_dry_run_rejected_count_;
-            }
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "Invalid PointLight2D parameters");
-        }
-        if (dry_run) {
-            ++bridge_dry_run_passed_count_;
-            return id_val != nullptr
-                ? make_jsonrpc_result(id_val, "{\"ok\":true,\"accepted\":false,\"dry_run\":true}")
-                : std::string{};
-        }
-        pl.entity_id = entity_id;
-        SupervisoryCommand cmd;
-        cmd.kind = SupervisoryCommandKind::spawn_point_light;
-        cmd.point_light = pl;
-        pending_commands.push_back(std::move(cmd));
-        return id_val != nullptr ? make_jsonrpc_result(id_val, "{\"accepted\":true}") : std::string{};
+        return handle_spawn_point_light_rpc(
+            id_val,
+            *params,
+            pending_commands,
+            bridge_dry_run_passed_count_,
+            bridge_dry_run_rejected_count_);
     }
 
     if (method == "clear_point_lights") {
@@ -5462,9 +5858,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         if (dry_handled) {
             return dry_reply;
         }
-        SupervisoryCommand cmd;
-        cmd.kind = SupervisoryCommandKind::clear_point_lights;
-        pending_commands.push_back(std::move(cmd));
+        pending_commands.emplace_back().kind = SupervisoryCommandKind::clear_point_lights;
         return id_val != nullptr ? make_jsonrpc_result(id_val, "{\"accepted\":true}") : std::string{};
     }
 
@@ -5490,9 +5884,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         if (dry_handled) {
             return dry_reply;
         }
-        SupervisoryCommand cmd;
-        cmd.kind = SupervisoryCommandKind::clear_spot_lights;
-        pending_commands.push_back(std::move(cmd));
+        pending_commands.emplace_back().kind = SupervisoryCommandKind::clear_spot_lights;
         return id_val != nullptr ? make_jsonrpc_result(id_val, "{\"accepted\":true}") : std::string{};
     }
 
@@ -5507,86 +5899,21 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
     }
 
     if (method == "trigger_particle_burst") {
-        bool dry_run = false;
-        if (!read_bool_opt(*params, "dry_run", dry_run)) {
-            ++bridge_dry_run_rejected_count_;
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "trigger_particle_burst dry_run must be a boolean");
-        }
-        SupervisoryParticleBurstCommand pb{};
-        std::uint32_t color_start = pb.spec.color_start_rgba;
-        std::uint32_t color_end = pb.spec.color_end_rgba;
-        if (!read_float_opt(*params, "x", -4096.0f, 4096.0f, pb.origin_x) ||
-            !read_float_opt(*params, "y", -4096.0f, 4096.0f, pb.origin_y) ||
-            !read_u32_opt(*params, "count", 1u, 256u, pb.count) ||
-            !read_float_opt(*params, "lifetime_sec", 0.05f, 10.0f, pb.spec.lifetime_sec) ||
-            !read_float_opt(*params, "speed_min", 0.0f, 1000.0f, pb.spec.speed_min) ||
-            !read_float_opt(*params, "speed_max", 0.0f, 1000.0f, pb.spec.speed_max) ||
-            !read_float_opt(*params, "size_px", 1.0f, 32.0f, pb.spec.size_px) ||
-            !read_u32_opt(*params, "color_start_rgba", 0u, 0xFFFFFFFFu, color_start) ||
-            !read_u32_opt(*params, "color_end_rgba", 0u, 0xFFFFFFFFu, color_end) ||
-            !read_bool_opt(*params, "additive", pb.spec.additive)) {
-            if (dry_run || params->find("dry_run") != nullptr) {
-                ++bridge_dry_run_rejected_count_;
-            }
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "Invalid particle burst parameters");
-        }
-        if (dry_run) {
-            ++bridge_dry_run_passed_count_;
-            return id_val != nullptr
-                ? make_jsonrpc_result(id_val, "{\"ok\":true,\"accepted\":false,\"dry_run\":true}")
-                : std::string{};
-        }
-        pb.spec.color_start_rgba = color_start;
-        pb.spec.color_end_rgba = color_end;
-        SupervisoryCommand cmd;
-        cmd.kind = SupervisoryCommandKind::trigger_particle_burst;
-        cmd.particle_burst = pb;
-        pending_commands.push_back(std::move(cmd));
-        return id_val != nullptr ? make_jsonrpc_result(id_val, "{\"accepted\":true}") : std::string{};
+        return handle_trigger_particle_burst_rpc(
+            id_val,
+            *params,
+            pending_commands,
+            bridge_dry_run_passed_count_,
+            bridge_dry_run_rejected_count_);
     }
 
     if (method == "set_shader_preset") {
-        bool dry_run = false;
-        if (!read_bool_opt(*params, "dry_run", dry_run)) {
-            ++bridge_dry_run_rejected_count_;
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "set_shader_preset dry_run must be a boolean");
-        }
-        auto fail_preset = [&](const std::string& msg) {
-            if (dry_run || params->find("dry_run") != nullptr) {
-                ++bridge_dry_run_rejected_count_;
-            }
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, msg);
-        };
-        const ClassicJsonValue* preset_val = params->find("preset");
-        if (preset_val == nullptr || preset_val->type != ClassicJsonType::string) {
-            return fail_preset("Missing preset string");
-        }
-        const auto preset_id = parse_classic_shader_preset_id(preset_val->string_value);
-        if (!preset_id.has_value() || *preset_id == ClassicShaderPresetId::custom_external) {
-            return fail_preset("Unsupported shader preset id");
-        }
-        ClassicShaderPreset preset = builtin_classic_shader_preset(*preset_id);
-        if (!read_float_opt(*params, "scanline_strength", 0.0f, 1.0f, preset.scanline_strength) ||
-            !read_float_opt(*params, "mask_strength", 0.0f, 1.0f, preset.mask_strength) ||
-            !read_float_opt(*params, "curvature", 0.0f, 0.5f, preset.curvature) ||
-            !read_float_opt(*params, "bloom_strength", 0.0f, 1.0f, preset.bloom_strength) ||
-            !read_float_opt(*params, "gamma", 1.0f, 3.2f, preset.gamma) ||
-            !read_float_opt(*params, "saturation", 0.0f, 2.0f, preset.saturation) ||
-            !read_float_opt(*params, "warmth", -1.0f, 1.0f, preset.warmth) ||
-            !read_float_opt(*params, "vignette_strength", 0.0f, 1.0f, preset.vignette_strength)) {
-            return fail_preset("Shader preset parameter out of range");
-        }
-        if (dry_run) {
-            ++bridge_dry_run_passed_count_;
-            return id_val != nullptr
-                ? make_jsonrpc_result(id_val, "{\"ok\":true,\"accepted\":false,\"dry_run\":true}")
-                : std::string{};
-        }
-        SupervisoryCommand cmd;
-        cmd.kind = SupervisoryCommandKind::set_shader_preset;
-        cmd.shader_preset = std::move(preset);
-        pending_commands.push_back(std::move(cmd));
-        return id_val != nullptr ? make_jsonrpc_result(id_val, "{\"accepted\":true}") : std::string{};
+        return handle_set_shader_preset_rpc(
+            id_val,
+            *params,
+            pending_commands,
+            bridge_dry_run_passed_count_,
+            bridge_dry_run_rejected_count_);
     }
 
     if (method == "set_custom_shader") {
@@ -5618,70 +5945,19 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         latest_telemetry.custom_shader.validation_ok = true;
         latest_telemetry.custom_shader.last_error.clear();
 
-        SupervisoryCommand cmd;
-        cmd.kind = SupervisoryCommandKind::clear_custom_shader;
-        pending_commands.push_back(std::move(cmd));
+        pending_commands.emplace_back().kind = SupervisoryCommandKind::clear_custom_shader;
         return id_val != nullptr
             ? make_jsonrpc_result(id_val, "{\"accepted\":true,\"cleared\":true}")
             : std::string{};
     }
 
     if (method == "trigger_boss_moment") {
-        bool dry_run = false;
-        if (!read_bool_opt(*params, "dry_run", dry_run)) {
-            ++bridge_dry_run_rejected_count_;
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, "trigger_boss_moment dry_run must be a boolean");
-        }
-        auto fail_boss = [&](const std::string& msg) {
-            if (dry_run || params->find("dry_run") != nullptr) {
-                ++bridge_dry_run_rejected_count_;
-            }
-            return make_jsonrpc_error(id_val, kJsonRpcInvalidParams, msg);
-        };
-        const ClassicJsonValue* arch_val = params->find("archetype");
-        if (arch_val == nullptr || arch_val->type != ClassicJsonType::string) {
-            return fail_boss("Missing archetype string");
-        }
-        agy::BossMomentArchetype archetype = agy::BossMomentArchetype::overdrive_aura;
-        if (!agy::parse_boss_moment_archetype(arch_val->string_value, archetype)) {
-            return fail_boss(
-                "Unsupported archetype (expected overdrive_aura|floodlight_surge|keeper_iron_wall|stadium_rain|stadium_snow|dusk_sunset|night_championship)");
-        }
-        std::uint32_t entity_id = kBallEntityId;
-        if (!read_u32_opt(*params, "entity_id", 1u, 0x7FFFFFFFu, entity_id)) {
-            return fail_boss("Invalid entity_id parameter");
-        }
-        const agy::BossMomentArchetypePreset preset = agy::builtin_boss_moment_archetype(archetype);
-        if (dry_run) {
-            ++bridge_dry_run_passed_count_;
-            return id_val != nullptr
-                ? make_jsonrpc_result(
-                      id_val,
-                      "{\"ok\":true,\"accepted\":false,\"dry_run\":true,\"archetype\":" +
-                          json_escape(preset.id) + "}")
-                : std::string{};
-        }
-
-        SupervisoryCommand cmd;
-        cmd.kind = SupervisoryCommandKind::trigger_boss_moment;
-        cmd.boss_moment = SupervisoryBossMomentCommand{archetype, entity_id};
-        pending_commands.push_back(std::move(cmd));
-
-        if (id_val == nullptr) {
-            return std::string{};
-        }
-        std::string res = "{\"accepted\":true,\"archetype\":";
-        res += json_escape(preset.id);
-        res += ",\"banner\":{\"en\":";
-        res += json_escape(preset.banner.en);
-        res += ",\"ar\":";
-        res += json_escape(preset.banner.ar);
-        res += ",\"ja\":";
-        res += json_escape(preset.banner.ja);
-        res += ",\"ar_is_rtl\":";
-        res += (preset.banner.ar_is_rtl ? "true" : "false");
-        res += "}}";
-        return make_jsonrpc_result(id_val, res);
+        return handle_trigger_boss_moment_rpc(
+            id_val,
+            *params,
+            pending_commands,
+            bridge_dry_run_passed_count_,
+            bridge_dry_run_rejected_count_);
     }
 
     if (method == "set_camera_override" || method == "set_camera_director") {
@@ -5708,6 +5984,8 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             latest_telemetry.dof_bloom,
             latest_telemetry.color_grade,
             latest_telemetry.atmosphere,
+            latest_telemetry.camera_track,
+            latest_telemetry.camera_track_player,
             latest_look_bundle_name_,
             bridge_dry_run_passed_count_,
             bridge_dry_run_rejected_count_);
@@ -5725,9 +6003,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         if (dry_handled) {
             return dry_reply;
         }
-        SupervisoryCommand cmd;
-        cmd.kind = SupervisoryCommandKind::clear_camera_override;
-        pending_commands.push_back(std::move(cmd));
+        pending_commands.emplace_back().kind = SupervisoryCommandKind::clear_camera_override;
         return id_val != nullptr
             ? make_jsonrpc_result(id_val, "{\"accepted\":true,\"cleared\":true}")
             : std::string{};
@@ -5763,11 +6039,11 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         latest_telemetry.dof_bloom = RenderDofBloomSpec{};
         latest_telemetry.color_grade = RenderColorGradeSpec{};
         latest_telemetry.atmosphere = RenderAtmosphereSpec{};
+        latest_telemetry.camera_track = RenderCameraTrackSpec{};
+        latest_telemetry.camera_track_player = Hd2dCameraTrackPlayer{};
         latest_look_bundle_name_.clear();
 
-        SupervisoryCommand cmd;
-        cmd.kind = SupervisoryCommandKind::reset_fx_scene;
-        pending_commands.push_back(std::move(cmd));
+        pending_commands.emplace_back().kind = SupervisoryCommandKind::reset_fx_scene;
         return id_val != nullptr
             ? make_jsonrpc_result(id_val, "{\"accepted\":true,\"reset\":true}")
             : std::string{};
@@ -5831,9 +6107,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         if (dry_handled) {
             return dry_reply;
         }
-        SupervisoryCommand cmd;
-        cmd.kind = SupervisoryCommandKind::clear_pitch_zones;
-        pending_commands.push_back(std::move(cmd));
+        pending_commands.emplace_back().kind = SupervisoryCommandKind::clear_pitch_zones;
         return id_val != nullptr
             ? make_jsonrpc_result(id_val, "{\"accepted\":true,\"cleared\":true}")
             : std::string{};
@@ -5854,6 +6128,8 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
             latest_telemetry.dof_bloom,
             latest_telemetry.color_grade,
             latest_telemetry.atmosphere,
+            latest_telemetry.camera_track,
+            latest_telemetry.camera_track_player,
             latest_look_bundle_name_,
             pending_commands,
             bridge_dry_run_passed_count_,
@@ -5885,9 +6161,7 @@ std::string SupervisoryBridge::Impl::handle_line_for_client(
         latest_telemetry.arena_telemetry.peak_auras = 0u;
         latest_telemetry.arena_telemetry.total_events_dispatched = 0u;
 
-        SupervisoryCommand cmd;
-        cmd.kind = SupervisoryCommandKind::reset_profiler_metrics;
-        pending_commands.push_back(std::move(cmd));
+        pending_commands.emplace_back().kind = SupervisoryCommandKind::reset_profiler_metrics;
         return id_val != nullptr
             ? make_jsonrpc_result(id_val, "{\"accepted\":true,\"reset\":true}")
             : std::string{};

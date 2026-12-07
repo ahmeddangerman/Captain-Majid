@@ -1945,6 +1945,47 @@ void test_real_hardware_gpu_opengl33_if_available() {
                       night != rain,
                     "real GPU produces deterministic pairwise-distinct deltas for all 3 HD-2D Look-Dev bundles and bit-exact classic_flat");
             }
+
+            // Sprint 19 Wave A: Live GL 3.3 Core camera-track forward step vs seek determinism & classic_flat restore.
+            {
+                auto ecs_step = std::make_unique<PresentationEcsWorld>();
+                auto ecs_seek = std::make_unique<PresentationEcsWorld>();
+                for (int idx = 0; idx < 4; ++idx) {
+                    const EntityId eid = kFieldPlayerEntityBase + static_cast<EntityId>(idx + 1);
+                    (void)ecs_step->transforms().upsert(eid, Transform2D{32.0f + idx * 44.0f, 44.0f + idx * 32.0f, 1.0f, 1.0f, 0.0f, 0u});
+                    (void)ecs_step->sprites().upsert(eid, SpriteQuad{static_cast<std::uint32_t>(30 + idx), 16.0f, 18.0f, 8.0f, 9.0f, 0xDCE8F8FFu, static_cast<std::uint8_t>(idx & 1), false, false, true});
+                    (void)ecs_seek->transforms().upsert(eid, Transform2D{32.0f + idx * 44.0f, 44.0f + idx * 32.0f, 1.0f, 1.0f, 0.0f, 0u});
+                    (void)ecs_seek->sprites().upsert(eid, SpriteQuad{static_cast<std::uint32_t>(30 + idx), 16.0f, 18.0f, 8.0f, 9.0f, 0xDCE8F8FFu, static_cast<std::uint8_t>(idx & 1), false, false, true});
+                }
+
+                auto render_ecs_gpu = [&](const PresentationEcsWorld& w) {
+                    scratch.begin_frame();
+                    RenderCommandList c(scratch);
+                    populate_render_commands(w, c, 128, 128);
+                    check(gpu.execute(c) && gpu.last_gl_error() == 0u && gpu.present_surface() != nullptr,
+                        "real GPU executes Sprint 19 A camera track frame cleanly");
+                    std::vector<std::uint8_t> px = gpu.present_surface()->pixels;
+                    scratch.end_frame();
+                    return px;
+                };
+
+                const std::vector<std::uint8_t> gpu_flat = render_ecs_gpu(*ecs_step);
+                ecs_step->set_camera_track_beat(Hd2dCameraTrackBeatId::shot_dramatic_push, true);
+                ecs_seek->set_camera_track_beat(Hd2dCameraTrackBeatId::shot_dramatic_push, true);
+                for (int f = 0; f < 24; ++f) {
+                    ecs_step->step_presentation(1.0f / 60.0f);
+                }
+                ecs_seek->seek_camera_track_frame(24u, true);
+                const std::vector<std::uint8_t> gpu_step24 = render_ecs_gpu(*ecs_step);
+                const std::vector<std::uint8_t> gpu_seek24 = render_ecs_gpu(*ecs_seek);
+
+                ecs_step->set_hd2d_look_bundle_preset(Hd2dLookBundlePresetId::classic_flat, true);
+                const std::vector<std::uint8_t> gpu_restore = render_ecs_gpu(*ecs_step);
+                check(gpu_step24 == gpu_seek24 &&
+                      gpu_step24 != gpu_flat &&
+                      gpu_restore == gpu_flat,
+                    "real GPU produces bit-identical camera-track step vs seek frames and exact classic_flat restore");
+            }
         }
 
         std::cout << "[GPU_GL33_PASS] " << gpu.capabilities().diagnostic << "\n";
@@ -3064,6 +3105,61 @@ void test_sprint18_wave_d_named_bundle_dual_backend_diff_matrix() {
     }
 }
 
+void test_sprint19_wave_a_camera_track_dual_backend_seek_parity() {
+    auto sw = std::make_unique<SoftwareRenderBackend>();
+    auto gl_fallback = std::make_unique<OpenGl33RenderBackend>();
+    check(sw->initialize(128, 128, ClassicPixelFormat::rgba8888) &&
+          gl_fallback->initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "Sprint 19 A dual backends initialize cleanly for camera track seek parity");
+
+    auto ecs_step = std::make_unique<PresentationEcsWorld>();
+    auto ecs_seek = std::make_unique<PresentationEcsWorld>();
+    for (int idx = 0; idx < 4; ++idx) {
+        const EntityId eid = kFieldPlayerEntityBase + static_cast<EntityId>(idx + 1);
+        const Transform2D tx{28.0f + idx * 48.0f, 40.0f + idx * 36.0f, 1.0f, 1.0f, 0.0f, 0u};
+        const SpriteQuad sq{static_cast<std::uint32_t>(30 + idx), 16.0f, 18.0f, 8.0f, 9.0f, 0xDCE8F8FFu, static_cast<std::uint8_t>(idx & 1), false, false, true};
+        (void)ecs_step->transforms().upsert(eid, tx);
+        (void)ecs_step->sprites().upsert(eid, sq);
+        (void)ecs_seek->transforms().upsert(eid, tx);
+        (void)ecs_seek->sprites().upsert(eid, sq);
+    }
+
+    FrameScratchArena scratch(64u * 1024u);
+    auto render_pair = [&](const PresentationEcsWorld& w) {
+        scratch.begin_frame();
+        RenderCommandList c_sw(scratch);
+        RenderCommandList c_gl(scratch);
+        populate_render_commands(w, c_sw, 128, 128);
+        populate_render_commands(w, c_gl, 128, 128);
+        check(sw->execute(c_sw) && gl_fallback->execute(c_gl) &&
+              sw->present_surface()->pixels == gl_fallback->present_surface()->pixels,
+            "Sprint 19 A SW and GL33 fallback render camera track frame bit-identically");
+        std::vector<std::uint8_t> px = sw->present_surface()->pixels;
+        scratch.end_frame();
+        return px;
+    };
+
+    const std::vector<std::uint8_t> px_flat = render_pair(*ecs_step);
+    ecs_step->set_camera_track_beat(Hd2dCameraTrackBeatId::goal_orbit_celebration, true);
+    ecs_seek->set_camera_track_beat(Hd2dCameraTrackBeatId::goal_orbit_celebration, true);
+    const std::vector<std::uint8_t> px_f0 = render_pair(*ecs_step);
+    for (int f = 0; f < 30; ++f) {
+        ecs_step->step_presentation(1.0f / 60.0f);
+    }
+    ecs_seek->seek_camera_track_frame(30u, true);
+    const std::vector<std::uint8_t> px_step30 = render_pair(*ecs_step);
+    const std::vector<std::uint8_t> px_seek30 = render_pair(*ecs_seek);
+
+    ecs_step->reset_camera_track();
+    ecs_step->reset_hd2d_camera();
+    const std::vector<std::uint8_t> px_restore = render_pair(*ecs_step);
+    check(px_step30 == px_seek30 &&
+          px_step30 != px_f0 &&
+          px_step30 != px_flat &&
+          px_restore == px_flat,
+        "Sprint 19 A camera track step vs seek produces bit-exact SW/GL33 fallback parity and exact 2D restore");
+}
+
 } // namespace
 
 int main() {
@@ -3087,6 +3183,7 @@ int main() {
         test_sprint18_wave_b_color_grade_dual_backend_parity();
         test_sprint18_wave_c_atmosphere_dual_backend_parity();
         test_sprint18_wave_d_named_bundle_dual_backend_diff_matrix();
+        test_sprint19_wave_a_camera_track_dual_backend_seek_parity();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

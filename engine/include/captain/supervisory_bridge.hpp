@@ -170,6 +170,8 @@ struct SupervisoryTelemetrySnapshot {
     RenderDofBloomSpec dof_bloom{};
     RenderColorGradeSpec color_grade{};
     RenderAtmosphereSpec atmosphere{};
+    RenderCameraTrackSpec camera_track{};
+    Hd2dCameraTrackPlayer camera_track_player{};
 };
 
 SupervisoryTelemetrySnapshot make_supervisory_telemetry_snapshot(
@@ -318,6 +320,10 @@ struct SupervisoryCommand {
     RenderAtmosphereSpec atmosphere{};
     bool has_look_bundle_name = false;
     std::array<char, 48> look_bundle_name{};
+    bool has_camera_track = false;
+    RenderCameraTrackSpec camera_track{};
+    bool has_camera_track_seek = false;
+    std::uint32_t camera_track_seek_frame = 0u;
 };
 
 // Applies validated BossEventPackSceneSummary overrides (weather, environment,
