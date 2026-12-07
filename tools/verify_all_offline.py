@@ -13,6 +13,13 @@ Runs (using pure Python stdlib orchestration):
      when ../Captain-Majid-analysis and py65 are locally present (cleanly skipped otherwise).
   6. Optional Halftime/XP/Penalty 6502 parity (tools/check_halftime_and_penalty_original.py)
      when ../Captain-Majid-analysis and py65 are locally present (cleanly skipped otherwise).
+  7. Specialist Offline Content & Resolve Bridge Suite (Gate 56):
+     - tools/audit_campaign_story_34_stages.py
+     - tools/test_audit_campaign_story_34_stages.py
+     - tools/test_classic_chiptune_sequencer.py
+     - tools/test_classic_cinematic_choreography.py
+     - tools/test_resolve_hd2d_look_bridge.py
+     - tools/test_audit_mod_kit_readiness.py
 """
 
 from __future__ import annotations
@@ -30,7 +37,20 @@ import time
 from typing import Dict, List, Optional, Sequence, Tuple
 
 
-ALLOWED_STAGED_NATIVE = {"captain-match-window.exe", "captain-classic-sdl.exe", "SDL2.dll"}
+ALLOWED_STAGED_NATIVE = {
+    "captain-match-window.exe",
+    "captain-classic-sdl.exe",
+    "captain-online-relay.exe",
+    "SDL2.dll",
+}
+SPECIALIST_OFFLINE_SUITE_SCRIPTS = (
+    "audit_campaign_story_34_stages.py",
+    "test_audit_campaign_story_34_stages.py",
+    "test_classic_chiptune_sequencer.py",
+    "test_classic_cinematic_choreography.py",
+    "test_resolve_hd2d_look_bridge.py",
+    "test_audit_mod_kit_readiness.py",
+)
 FORBIDDEN_STAGED_EXTS = {
     ".nes",
     ".fds",
@@ -508,6 +528,34 @@ def run_aerial_wall_captain_morale_differential_if_available(repo_root: pathlib.
 
 def run_extra_time_subs_fatigue_restart_clock_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
     return _run_optional_6502_script(repo_root, build_dir, "check_extra_time_substitution_fatigue_and_restart_clock_original.py")
+
+
+def run_pk_shootout_order_dive_sudden_death_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_pk_shootout_order_dive_and_sudden_death_original.py")
+
+
+def run_throwin_corner_goalkick_replay_parity_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_throwin_corner_goalkick_and_replay_parity_original.py")
+
+
+def run_specialist_content_resolve_suite(repo_root: pathlib.Path, build_dir: pathlib.Path) -> str:
+    env_py = dict(os.environ)
+    existing_pp = env_py.get("PYTHONPATH", "")
+    env_py["PYTHONPATH"] = os.pathsep.join([str(repo_root)] + ([existing_pp] if existing_pp else []))
+    story_exe = build_dir / (
+        "classic-campaign-story-catalog-tests.exe" if os.name == "nt" else "classic-campaign-story-catalog-tests"
+    )
+    summaries: List[str] = []
+    for script_name in SPECIALIST_OFFLINE_SUITE_SCRIPTS:
+        cmd: List[object] = [sys.executable, repo_root / "tools" / script_name]
+        if script_name == "audit_campaign_story_34_stages.py" and story_exe.is_file():
+            cmd.extend(["--exe", story_exe])
+        proc = run_step(cmd, cwd=repo_root, env=env_py, timeout=180)
+        combined_lines = [ln.strip() for ln in f"{proc.stdout}\n{proc.stderr}".splitlines() if ln.strip()]
+        ran_line = next((ln for ln in reversed(combined_lines) if ln.startswith("Ran ")), "")
+        pass_line = next((ln for ln in reversed(combined_lines) if ln.startswith("PASS:")), "")
+        summaries.append(ran_line or pass_line or "OK")
+    return f"{len(SPECIALIST_OFFLINE_SUITE_SCRIPTS)}/{len(SPECIALIST_OFFLINE_SUITE_SCRIPTS)} specialist offline checks OK ({'; '.join(summaries)})"
 
 
 def _resolve_editor_python(repo_root: pathlib.Path, explicit: Optional[pathlib.Path] = None) -> Optional[pathlib.Path]:
@@ -999,6 +1047,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ("51. Keeper Divergence & Combo Shots 6502", run_keeper_divergence_combo_shots_differential_if_available),
         ("52. Aerial Shots, Foul-Wall & Morale 6502", run_aerial_wall_captain_morale_differential_if_available),
         ("53. ET Recovery, 34-Stage Subs & Restart 6502", run_extra_time_subs_fatigue_restart_clock_differential_if_available),
+        ("54. PK Shootout Order, Dive/Save & Sudden-Death 6502", run_pk_shootout_order_dive_sudden_death_differential_if_available),
+        ("55. Throw-In, Corner, Goal-Kick & Replay 6502", run_throwin_corner_goalkick_replay_parity_differential_if_available),
     ):
         t0 = time.monotonic()
         try:
@@ -1009,6 +1059,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             overall_ok = False
             summary_rows.append((gate_title, "FAIL", time.monotonic() - t0, str(exc).splitlines()[0]))
             print(f"ERROR in {gate_title}: {exc}", file=sys.stderr)
+
+    # 56. Specialist Offline Content & Resolve Bridge Suite
+    def gate_specialist_content_resolve() -> str:
+        detail = run_specialist_content_resolve_suite(repo_root, build_dir)
+        print(f"  [specialist] {detail}")
+        return detail
+
+    record("56. Specialist Content & Resolve Bridge", gate_specialist_content_resolve)
 
     elapsed = time.monotonic() - started
     print("\n--- Offline QA Summary ---")

@@ -15503,6 +15503,209 @@ SUPERVISORY_BOSS_ARCHETYPE_BANNERS: dict[str, dict[str, Any]] = {
     },
 }
 
+# Sprint 19A/B: deterministic HD-2D Camera Track Player beats & boss-event auto camera-track
+# triggering. Names, ranges and rule fields mirror engine/include/captain/boss_moment_bindings.hpp
+# (parse_camera_track_json_value / parse_rule_camera_track_fields) and SupervisoryBridge
+# set_hd2d_camera(camera_track, camera_track_seek_frame). The engine owns validation (-32602) and
+# the Classic Original lockout (-32001); these helpers only pre-validate to fail fast offline.
+SUPERVISORY_HD2D_CAMERA_TRACK_BEATS = (
+    "kickoff_sweep",
+    "shot_dramatic_push",
+    "goal_orbit_celebration",
+    "halftime_crane",
+)
+SUPERVISORY_HD2D_CAMERA_TRACK_BEAT_LABELS: dict[str, dict[str, Any]] = {
+    "kickoff_sweep": {"en": "Kickoff Sweep", "ar": "مسح ضربة البداية", "ja": "キックオフ・スイープ", "ar_is_rtl": True},
+    "shot_dramatic_push": {"en": "Dramatic Shot Push", "ar": "اندفاع التسديدة الدرامي", "ja": "シュート・ドラマチックプッシュ", "ar_is_rtl": True},
+    "goal_orbit_celebration": {"en": "Goal Orbit Celebration", "ar": "دوران احتفال الهدف", "ja": "ゴール・オービット祝福", "ar_is_rtl": True},
+    "halftime_crane": {"en": "Halftime Crane", "ar": "رافعة نهاية الشوط", "ja": "ハーフタイム・クレーン", "ar_is_rtl": True},
+}
+SUPERVISORY_CAMERA_TRACK_MAX_FRAME = 1800
+SUPERVISORY_CAMERA_TRACK_MAX_BLEND_FRAMES = 300
+SUPERVISORY_CAMERA_TRACK_PRIORITY_MIN = -1000
+SUPERVISORY_CAMERA_TRACK_PRIORITY_MAX = 1000
+SUPERVISORY_BOSS_RULE_MAX_COUNT = 16
+SUPERVISORY_BOSS_RULE_MAX_COOLDOWN_FRAMES = 6000
+# Canonical SimPresentationEventKind names accepted by boss_events.json rules.
+SUPERVISORY_BOSS_AUTO_TRIGGER_EVENT_KINDS = (
+    "goal_scored",
+    "special_shot_launch",
+    "halftime_or_fulltime_whistle",
+    "ball_kick",
+    "pk_shot_launch",
+)
+SUPERVISORY_BOSS_AUTO_TRIGGER_DEFAULT_BEATS: dict[str, str] = {
+    "goal_scored": "goal_orbit_celebration",
+    "special_shot_launch": "shot_dramatic_push",
+    "halftime_or_fulltime_whistle": "halftime_crane",
+    "ball_kick": "kickoff_sweep",
+    "pk_shot_launch": "shot_dramatic_push",
+}
+SUPERVISORY_BOSS_AUTO_TRIGGER_RULE_PREFIX = "studio_autocam_"
+
+
+def _require_int_in_range(value: Any, lo: int, hi: int, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer in {lo}..{hi}")
+    if not (lo <= int(value) <= hi):
+        raise ValueError(f"{name} must be an integer in {lo}..{hi}")
+    return int(value)
+
+
+def build_camera_track_beat_payload(
+    beat: str,
+    *,
+    loop: bool = False,
+    seek_frame: int | None = None,
+) -> dict[str, Any]:
+    """Return a validated set_hd2d_camera ``camera_track`` object for a named Sprint 19A beat.
+
+    ``beat="none"`` clears the active track (stop). ``seek_frame`` (0..1800) starts the track at a
+    deterministic frame (bit-identical to stepping forward in the engine's fixed-60Hz player).
+    """
+    beat_name = str(beat or "").strip()
+    if beat_name != "none" and beat_name not in SUPERVISORY_HD2D_CAMERA_TRACK_BEATS:
+        raise ValueError(
+            "camera_track beat must be none|" + "|".join(SUPERVISORY_HD2D_CAMERA_TRACK_BEATS)
+        )
+    if not isinstance(loop, bool):
+        raise ValueError("camera_track loop must be boolean")
+    payload: dict[str, Any] = {"beat": beat_name}
+    if beat_name == "none":
+        if seek_frame not in (None, 0):
+            raise ValueError("camera_track beat 'none' cannot seek past frame 0")
+        return payload
+    payload["loop"] = bool(loop)
+    if seek_frame is not None:
+        payload["seek_frame"] = _require_int_in_range(
+            seek_frame, 0, SUPERVISORY_CAMERA_TRACK_MAX_FRAME, "camera_track seek_frame"
+        )
+    return payload
+
+
+def build_boss_auto_trigger_rule(
+    event_kind: str,
+    beat: str | None = None,
+    *,
+    rule_id: str | None = None,
+    archetype: str = "overdrive_aura",
+    blend_frames: int = 0,
+    loop: bool = False,
+    priority: int = 0,
+    cooldown_frames: int = 0,
+    once_per_half: bool = False,
+) -> dict[str, Any]:
+    """Return a validated boss_events.json rule binding a match event to a Sprint 19B camera-track beat."""
+    ev = str(event_kind or "").strip()
+    if ev not in SUPERVISORY_BOSS_AUTO_TRIGGER_EVENT_KINDS:
+        raise ValueError(
+            "boss auto-trigger event_kind must be " + "|".join(SUPERVISORY_BOSS_AUTO_TRIGGER_EVENT_KINDS)
+        )
+    beat_name = str(beat or SUPERVISORY_BOSS_AUTO_TRIGGER_DEFAULT_BEATS[ev]).strip()
+    if beat_name not in SUPERVISORY_HD2D_CAMERA_TRACK_BEATS:
+        raise ValueError(
+            "boss_events.json rule camera_track_beat must be " + "|".join(SUPERVISORY_HD2D_CAMERA_TRACK_BEATS)
+        )
+    arch = str(archetype or "").strip()
+    if arch not in SUPERVISORY_BOSS_ARCHETYPES:
+        raise ValueError("boss auto-trigger archetype must be " + "|".join(SUPERVISORY_BOSS_ARCHETYPES))
+    if not isinstance(loop, bool) or not isinstance(once_per_half, bool):
+        raise ValueError("boss auto-trigger loop/once_per_half must be boolean")
+    rid = str(rule_id).strip() if rule_id is not None else f"{SUPERVISORY_BOSS_AUTO_TRIGGER_RULE_PREFIX}{ev}"
+    if not (1 <= len(rid) <= 47) or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in rid):
+        raise ValueError("boss_events.json rule id must be a printable string of 1..47 chars")
+    return {
+        "id": rid,
+        "event_kind": ev,
+        "archetype": arch,
+        "cooldown_frames": _require_int_in_range(
+            cooldown_frames, 0, SUPERVISORY_BOSS_RULE_MAX_COOLDOWN_FRAMES, "cooldown_frames"
+        ),
+        "once_per_half": bool(once_per_half),
+        "camera_track_beat": beat_name,
+        "camera_track_loop": bool(loop),
+        "camera_track_blend_frames": _require_int_in_range(
+            blend_frames, 0, SUPERVISORY_CAMERA_TRACK_MAX_BLEND_FRAMES, "camera_track_blend_frames"
+        ),
+        "camera_track_priority": _require_int_in_range(
+            priority, SUPERVISORY_CAMERA_TRACK_PRIORITY_MIN, SUPERVISORY_CAMERA_TRACK_PRIORITY_MAX, "camera_track_priority"
+        ),
+    }
+
+
+def is_studio_boss_auto_trigger_rule(rule: Any) -> bool:
+    return isinstance(rule, dict) and str(rule.get("id") or "").startswith(SUPERVISORY_BOSS_AUTO_TRIGGER_RULE_PREFIX)
+
+
+def merge_boss_auto_trigger_rules(
+    scene_doc: dict[str, Any] | None,
+    rules: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+    *,
+    remove_event_kinds: list[str] | tuple[str, ...] | None = None,
+) -> dict[str, Any]:
+    """Return a new boss_events/fx_scene document with Studio auto camera-track rules upserted.
+
+    Non-Studio rules are preserved in order; Studio rules (``studio_autocam_`` ids) with the same id
+    are replaced. ``remove_event_kinds`` drops Studio rules for those events (``[]``/None = keep).
+    Pass ``remove_event_kinds=SUPERVISORY_BOSS_AUTO_TRIGGER_EVENT_KINDS`` to disarm every Studio rule.
+    The engine caps a scene at 16 rules (kMaxBossEventRules); exceeding it raises ValueError.
+    """
+    doc: dict[str, Any] = copy.deepcopy(scene_doc) if isinstance(scene_doc, dict) else {}
+    doc["schema_version"] = 1
+    existing = doc.get("rules") if isinstance(doc.get("rules"), list) else []
+    drop_events = {str(e) for e in (remove_event_kinds or ())}
+    new_ids = {str(r.get("id")) for r in rules if isinstance(r, dict)}
+    kept: list[Any] = []
+    for rule in existing:
+        if is_studio_boss_auto_trigger_rule(rule):
+            if str(rule.get("id")) in new_ids or str(rule.get("event_kind") or "") in drop_events:
+                continue
+        kept.append(copy.deepcopy(rule))
+    merged = kept + [copy.deepcopy(dict(r)) for r in rules]
+    if len(merged) > SUPERVISORY_BOSS_RULE_MAX_COUNT:
+        raise ValueError(
+            f"boss_events.json exceeds kMaxBossEventRules ({SUPERVISORY_BOSS_RULE_MAX_COUNT}) limit"
+        )
+    doc["rules"] = merged
+    return doc
+
+
+def summarize_camera_track_telemetry(
+    camera_track: dict[str, Any] | None,
+    rule_diagnostics: dict[str, Any] | None = None,
+) -> str:
+    """Format live camera_track + rule_diagnostics telemetry into a single dock label line."""
+    if not isinstance(camera_track, dict):
+        base = "Camera Track: - (legacy host)"
+    else:
+        beat = str(camera_track.get("beat") or "none")
+        if bool(camera_track.get("custom", False)) and beat == "none":
+            beat = "custom"
+        active = bool(camera_track.get("active", False))
+        cur = int(camera_track.get("current_frame", 0) or 0)
+        tot = int(camera_track.get("total_frames", 0) or 0)
+        kfs = int(camera_track.get("keyframe_count", 0) or 0)
+        loop_txt = " loop" if bool(camera_track.get("loop", False)) else ""
+        base = (
+            f"Camera Track: {beat} active={'true' if active else 'false'}{loop_txt} | "
+            f"frame {cur}/{tot} | kf={kfs}"
+        )
+        b_tot = int(camera_track.get("blend_frames_total", 0) or 0)
+        if b_tot > 0:
+            base += f" | blend {int(camera_track.get('blend_frames_remaining', 0) or 0)}/{b_tot}"
+        if bool(camera_track.get("triggered_by_boss", False)):
+            base += (
+                f" | boss_rule={str(camera_track.get('triggered_rule_id') or '-')}"
+                f"(p={int(camera_track.get('priority', 0) or 0)})"
+            )
+    if isinstance(rule_diagnostics, dict) and "camera_track_triggers" in rule_diagnostics:
+        base += (
+            f" | auto_trig={int(rule_diagnostics.get('camera_track_triggers', 0) or 0)}"
+            f" skips={int(rule_diagnostics.get('camera_track_priority_skips', 0) or 0)}"
+            f" last={str(rule_diagnostics.get('last_camera_track_beat') or 'none')}"
+        )
+    return base
+
 
 class SupervisoryTelemetryRingBuffer:
     """Bounded rolling history of live frame-time profiler & arena memory watermarks."""
@@ -16322,6 +16525,8 @@ class LiveEngineSupervisorClient:
         sprite_rim: dict[str, Any] | None = None,
         look_bundle_name: str | None = None,
         morph_frames: int | None = None,
+        camera_track: dict[str, Any] | str | None = None,
+        camera_track_seek_frame: int | None = None,
         dry_run: bool | None = None,
         timeout: float = 1.5,
     ) -> dict[str, Any]:
@@ -16369,7 +16574,39 @@ class LiveEngineSupervisorClient:
             params["look_bundle_name"] = str(look_bundle_name).strip()
         if morph_frames is not None:
             params["morph_frames"] = int(morph_frames)
+        if camera_track is not None:
+            params["camera_track"] = dict(camera_track) if isinstance(camera_track, dict) else str(camera_track)
+        if camera_track_seek_frame is not None:
+            params["camera_track_seek_frame"] = int(camera_track_seek_frame)
         return self._call_mutation_rpc("set_hd2d_camera", params, dry_run=dry_run, timeout=timeout)
+
+    def play_camera_track(
+        self,
+        beat: str,
+        *,
+        loop: bool = False,
+        seek_frame: int | None = None,
+        dry_run: bool | None = None,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        """Sprint 19A: start a named deterministic HD-2D camera-track beat (optionally at a seek frame)."""
+        payload = build_camera_track_beat_payload(beat, loop=loop, seek_frame=seek_frame)
+        return self.set_hd2d_camera(camera_track=payload, dry_run=dry_run, timeout=timeout)
+
+    def seek_camera_track(
+        self,
+        frame: int,
+        *,
+        dry_run: bool | None = None,
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        """Sprint 19A: instant bit-identical seek of the active camera track (0..1800 frames)."""
+        seek = _require_int_in_range(frame, 0, SUPERVISORY_CAMERA_TRACK_MAX_FRAME, "camera_track_seek_frame")
+        return self.set_hd2d_camera(camera_track_seek_frame=seek, dry_run=dry_run, timeout=timeout)
+
+    def stop_camera_track(self, *, dry_run: bool | None = None, timeout: float = 1.5) -> dict[str, Any]:
+        """Sprint 19A: clear the active camera track (identity reset of the track player)."""
+        return self.set_hd2d_camera(camera_track={"beat": "none"}, dry_run=dry_run, timeout=timeout)
 
     def reset_fx_scene(self, *, dry_run: bool | None = None, timeout: float = 1.5) -> dict[str, Any]:
         return self._call_mutation_rpc("reset_fx_scene", {}, dry_run=dry_run, timeout=timeout)
@@ -25156,6 +25393,10 @@ def _qt_types():
             self.hd2d_camera_label = QLabel("HD2D Camera: -")
             self.hd2d_camera_label.setWordWrap(True)
             telem_layout.addWidget(self.hd2d_camera_label)
+            self.camera_track_label = QLabel("Camera Track: -")
+            self.camera_track_label.setObjectName("CameraTrackTelemetryLabel")
+            self.camera_track_label.setWordWrap(True)
+            telem_layout.addWidget(self.camera_track_label)
 
             self.pitch_zones_label = QLabel("PitchZones: -")
             self.pitch_zones_label.setWordWrap(True)
@@ -25627,6 +25868,109 @@ def _qt_types():
             cam_grid.addLayout(cam_look_row, 17, 1, 1, 3)
             ctrl_layout.addWidget(cam_box)
 
+            # Sprint 19A/B: Camera Track Player & Boss Auto-Trigger (Rebirth only; -32001 in Classic Original)
+            track_box = QGroupBox("HD-2D Camera Track Player & Boss Auto-Trigger (Sprint 19)")
+            track_box.setObjectName("CameraTrackPlayerBox")
+            track_grid = QGridLayout(track_box)
+            self.camera_track_beat_combo = QComboBox()
+            for beat_name in SUPERVISORY_HD2D_CAMERA_TRACK_BEATS:
+                meta = SUPERVISORY_HD2D_CAMERA_TRACK_BEAT_LABELS[beat_name]
+                self.camera_track_beat_combo.addItem(beat_name, beat_name)
+                self.camera_track_beat_combo.setItemData(
+                    self.camera_track_beat_combo.count() - 1,
+                    f"{meta['en']} | {meta['ar']} | {meta['ja']}",
+                    Qt.ToolTipRole,
+                )
+            self.camera_track_beat_combo.setToolTip(
+                "Deterministic fixed-60Hz HD-2D camera beat (kickoff_sweep | shot_dramatic_push | "
+                "goal_orbit_celebration | halftime_crane)"
+            )
+            self.camera_track_loop_check = QCheckBox("Loop")
+            self.camera_track_loop_check.setToolTip("Loop the camera track (wraps seek frames modulo total_frames)")
+            self.camera_track_seek_spin = QSpinBox()
+            self.camera_track_seek_spin.setRange(0, SUPERVISORY_CAMERA_TRACK_MAX_FRAME)
+            self.camera_track_seek_spin.setValue(0)
+            self.camera_track_seek_spin.setSuffix(" f")
+            self.camera_track_seek_spin.setToolTip(
+                "Camera track seek frame (0..1800 @60Hz; bit-identical to stepping forward)"
+            )
+            self.play_camera_track_button = QPushButton("Play Track")
+            self.play_camera_track_button.setToolTip("Play the selected camera beat from the seek frame")
+            self.play_camera_track_button.clicked.connect(lambda: self.play_camera_track())
+            self.seek_camera_track_button = QPushButton("Seek")
+            self.seek_camera_track_button.setToolTip("Instantly seek the active camera track to the seek frame")
+            self.seek_camera_track_button.clicked.connect(lambda: self.seek_camera_track())
+            self.stop_camera_track_button = QPushButton("Stop Track")
+            self.stop_camera_track_button.setToolTip("Clear the active camera track (identity reset)")
+            self.stop_camera_track_button.clicked.connect(lambda: self.stop_camera_track())
+            self.dry_run_camera_track_button = QPushButton("Dry-Run Track")
+            self.dry_run_camera_track_button.setToolTip("Validate the camera track with dry_run=true (no live mutation)")
+            self.dry_run_camera_track_button.clicked.connect(lambda: self.play_camera_track(dry_run=True))
+            track_grid.addWidget(QLabel("Track Beat / Seek"), 0, 0)
+            track_grid.addWidget(self.camera_track_beat_combo, 0, 1)
+            track_grid.addWidget(self.camera_track_seek_spin, 0, 2)
+            track_grid.addWidget(self.camera_track_loop_check, 0, 3)
+            track_btns = QHBoxLayout()
+            track_btns.addWidget(self.play_camera_track_button)
+            track_btns.addWidget(self.seek_camera_track_button)
+            track_btns.addWidget(self.stop_camera_track_button)
+            track_btns.addWidget(self.dry_run_camera_track_button)
+            track_grid.addLayout(track_btns, 1, 0, 1, 4)
+
+            self.boss_auto_event_combo = QComboBox()
+            for ev_name in SUPERVISORY_BOSS_AUTO_TRIGGER_EVENT_KINDS:
+                self.boss_auto_event_combo.addItem(ev_name, ev_name)
+            self.boss_auto_event_combo.setToolTip("Match event that auto-triggers the camera beat (boss_events.json rule)")
+            self.boss_auto_event_combo.currentIndexChanged.connect(self._on_boss_auto_event_changed)
+            self.boss_auto_beat_combo = QComboBox()
+            for beat_name in SUPERVISORY_HD2D_CAMERA_TRACK_BEATS:
+                self.boss_auto_beat_combo.addItem(beat_name, beat_name)
+            self.boss_auto_beat_combo.setToolTip("camera_track_beat bound to the selected match event")
+            self.boss_auto_priority_spin = QSpinBox()
+            self.boss_auto_priority_spin.setRange(SUPERVISORY_CAMERA_TRACK_PRIORITY_MIN, SUPERVISORY_CAMERA_TRACK_PRIORITY_MAX)
+            self.boss_auto_priority_spin.setValue(0)
+            self.boss_auto_priority_spin.setToolTip("camera_track_priority (-1000..1000; higher preempts lower)")
+            self.boss_auto_blend_spin = QSpinBox()
+            self.boss_auto_blend_spin.setRange(0, SUPERVISORY_CAMERA_TRACK_MAX_BLEND_FRAMES)
+            self.boss_auto_blend_spin.setValue(0)
+            self.boss_auto_blend_spin.setSuffix(" f")
+            self.boss_auto_blend_spin.setToolTip("camera_track_blend_frames smoothstep blend-in (0..300 @60Hz)")
+            self.boss_auto_loop_check = QCheckBox("Loop")
+            self.boss_auto_loop_check.setToolTip("camera_track_loop for the auto-triggered beat")
+            self.arm_boss_auto_button = QPushButton("Arm Auto-Trigger")
+            self.arm_boss_auto_button.setToolTip(
+                "Upsert a Studio boss_events rule (studio_autocam_<event>) into the live FX scene"
+            )
+            self.arm_boss_auto_button.clicked.connect(lambda: self.arm_boss_auto_trigger())
+            self.disarm_boss_auto_button = QPushButton("Disarm")
+            self.disarm_boss_auto_button.setToolTip("Remove the Studio auto-trigger rule for the selected event")
+            self.disarm_boss_auto_button.clicked.connect(lambda: self.disarm_boss_auto_trigger())
+            self.disarm_all_boss_auto_button = QPushButton("Disarm All")
+            self.disarm_all_boss_auto_button.setToolTip("Remove every Studio auto-trigger rule (keeps mod-pack rules)")
+            self.disarm_all_boss_auto_button.clicked.connect(lambda: self.disarm_boss_auto_trigger(all_events=True))
+            self.dry_run_boss_auto_button = QPushButton("Dry-Run Arm")
+            self.dry_run_boss_auto_button.setToolTip("Validate the auto-trigger rule with import_fx_scene_json dry_run=true")
+            self.dry_run_boss_auto_button.clicked.connect(lambda: self.arm_boss_auto_trigger(dry_run=True))
+            track_grid.addWidget(QLabel("Auto Event / Beat"), 2, 0)
+            track_grid.addWidget(self.boss_auto_event_combo, 2, 1)
+            track_grid.addWidget(self.boss_auto_beat_combo, 2, 2)
+            track_grid.addWidget(self.boss_auto_loop_check, 2, 3)
+            track_grid.addWidget(QLabel("Priority / Blend"), 3, 0)
+            track_grid.addWidget(self.boss_auto_priority_spin, 3, 1)
+            track_grid.addWidget(self.boss_auto_blend_spin, 3, 2)
+            auto_btns = QHBoxLayout()
+            auto_btns.addWidget(self.arm_boss_auto_button)
+            auto_btns.addWidget(self.disarm_boss_auto_button)
+            auto_btns.addWidget(self.disarm_all_boss_auto_button)
+            auto_btns.addWidget(self.dry_run_boss_auto_button)
+            track_grid.addLayout(auto_btns, 4, 0, 1, 4)
+            self.boss_auto_trigger_label = QLabel("Boss Auto-Trigger: -")
+            self.boss_auto_trigger_label.setObjectName("BossAutoTriggerStatusLabel")
+            self.boss_auto_trigger_label.setWordWrap(True)
+            track_grid.addWidget(self.boss_auto_trigger_label, 5, 0, 1, 4)
+            self._on_boss_auto_event_changed(0)
+            ctrl_layout.addWidget(track_box)
+
             zones_box = QGroupBox("Pitch Trigger Zones (NES 0..255)")
             zones_grid = QGridLayout(zones_box)
             self.zone_id_edit = QLineEdit("custom_box_zone")
@@ -26068,6 +26412,7 @@ def _qt_types():
             self.hd2d_morph_frames_spin.setValue(0)
             self.zone_attach_hd2d_check.setChecked(False)
             self.zone_hd2d_preset_combo.setCurrentIndex(0)
+            self._reset_camera_track_controls()
             self.connect_button.setText("Connect")
             self.status_label.setText("Disconnected")
             self._sync_controls_lock_state(connected=False, locked=True)
@@ -26238,6 +26583,10 @@ def _qt_types():
                 snap.get("dof_bloom") if isinstance(snap.get("dof_bloom"), dict) else None,
                 snap.get("color_grade") if isinstance(snap.get("color_grade"), dict) else None,
                 snap.get("atmosphere") if isinstance(snap.get("atmosphere"), dict) else None,
+            )
+            self._apply_camera_track_label(
+                snap.get("camera_track") if isinstance(snap.get("camera_track"), dict) else None,
+                snap.get("rule_diagnostics") if isinstance(snap.get("rule_diagnostics"), dict) else None,
             )
             prof_summary = self.sparkline_widget.push_telemetry(snap)
             if prof_summary["has_profiler"]:
@@ -29525,6 +29874,7 @@ def _qt_types():
                 self.zone_attach_hd2d_check.setChecked(False)
                 self.zone_hd2d_preset_combo.setCurrentIndex(0)
                 self._set_render_layer_inputs(None)
+                self._reset_camera_track_controls()
                 self.refresh_telemetry()
                 self.boss_banner_label.setText("FX Scene Reset: clean Rebirth baseline.")
                 self.boss_banner_label.setStyleSheet(
@@ -29891,6 +30241,258 @@ def _qt_types():
         def trigger_boss_moment(self) -> dict[str, Any] | None:
             archetype = str(self.boss_archetype_combo.currentData() or "overdrive_aura")
             return self.trigger_boss_preset(archetype)
+
+        # ---- Sprint 19A/B: Camera Track Player & Boss Auto-Trigger -------------------------
+        def _on_boss_auto_event_changed(self, _index: int) -> None:
+            ev = str(self.boss_auto_event_combo.currentData() or "")
+            default_beat = SUPERVISORY_BOSS_AUTO_TRIGGER_DEFAULT_BEATS.get(ev)
+            if default_beat:
+                idx = self.boss_auto_beat_combo.findData(default_beat)
+                if idx >= 0:
+                    self.boss_auto_beat_combo.setCurrentIndex(idx)
+
+        def _apply_camera_track_label(
+            self,
+            camera_track: dict[str, Any] | None,
+            rule_diagnostics: dict[str, Any] | None = None,
+        ) -> str:
+            text = summarize_camera_track_telemetry(camera_track, rule_diagnostics)
+            self.camera_track_label.setText(text)
+            return text
+
+        def _reset_camera_track_controls(self) -> None:
+            self.camera_track_beat_combo.setCurrentIndex(0)
+            self.camera_track_loop_check.setChecked(False)
+            self.camera_track_seek_spin.setValue(0)
+            self.boss_auto_event_combo.setCurrentIndex(0)
+            self._on_boss_auto_event_changed(0)
+            self.boss_auto_priority_spin.setValue(0)
+            self.boss_auto_blend_spin.setValue(0)
+            self.boss_auto_loop_check.setChecked(False)
+            self.camera_track_label.setText("Camera Track: -")
+            self.boss_auto_trigger_label.setText("Boss Auto-Trigger: -")
+
+        def play_camera_track(
+            self,
+            beat: str | None = None,
+            *,
+            loop: bool | None = None,
+            seek_frame: int | None = None,
+            dry_run: bool | None = None,
+        ) -> dict[str, Any] | None:
+            eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
+            eff_beat = str(self.camera_track_beat_combo.currentData() or "kickoff_sweep") if beat is None else str(beat)
+            eff_loop = self.camera_track_loop_check.isChecked() if loop is None else bool(loop)
+            eff_seek = int(self.camera_track_seek_spin.value()) if seek_frame is None else int(seek_frame)
+            try:
+                payload = build_camera_track_beat_payload(
+                    eff_beat, loop=eff_loop, seek_frame=eff_seek if eff_seek > 0 else None
+                )
+            except ValueError as exc:
+                self.last_error_text = str(exc)
+                self.status_label.setText(f"Camera Track invalid: {exc}")
+                return None
+            res = self._run_mutation(
+                "set_hd2d_camera(camera_track)",
+                lambda: self.client.set_hd2d_camera(camera_track=payload, dry_run=True if eff_dry else None),
+            )
+            if eff_dry:
+                self._record_universal_dry_run_result("CameraTrack", res)
+                return res
+            if res is not None:
+                if beat is not None:
+                    idx = self.camera_track_beat_combo.findData(eff_beat)
+                    if idx >= 0:
+                        self.camera_track_beat_combo.setCurrentIndex(idx)
+                if isinstance(res.get("camera_track"), dict):
+                    self._apply_camera_track_label(res["camera_track"])
+                self.refresh_telemetry()
+            return res
+
+        def seek_camera_track(
+            self,
+            frame: int | None = None,
+            *,
+            dry_run: bool | None = None,
+        ) -> dict[str, Any] | None:
+            eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
+            eff_frame = int(self.camera_track_seek_spin.value()) if frame is None else frame
+            try:
+                seek = _require_int_in_range(eff_frame, 0, SUPERVISORY_CAMERA_TRACK_MAX_FRAME, "camera_track_seek_frame")
+            except ValueError as exc:
+                self.last_error_text = str(exc)
+                self.status_label.setText(f"Camera Track seek invalid: {exc}")
+                return None
+            res = self._run_mutation(
+                "set_hd2d_camera(camera_track_seek_frame)",
+                lambda: self.client.set_hd2d_camera(camera_track_seek_frame=seek, dry_run=True if eff_dry else None),
+            )
+            if eff_dry:
+                self._record_universal_dry_run_result("CameraTrackSeek", res)
+                return res
+            if res is not None:
+                if frame is not None:
+                    self.camera_track_seek_spin.setValue(seek)
+                if isinstance(res.get("camera_track"), dict):
+                    self._apply_camera_track_label(res["camera_track"])
+                self.refresh_telemetry()
+            return res
+
+        def stop_camera_track(self, *, dry_run: bool | None = None) -> dict[str, Any] | None:
+            eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
+            res = self._run_mutation(
+                "set_hd2d_camera(camera_track=none)",
+                lambda: self.client.stop_camera_track(dry_run=True if eff_dry else None),
+            )
+            if eff_dry:
+                self._record_universal_dry_run_result("CameraTrackStop", res)
+                return res
+            if res is not None:
+                if isinstance(res.get("camera_track"), dict):
+                    self._apply_camera_track_label(res["camera_track"])
+                self.refresh_telemetry()
+            return res
+
+        def _current_boss_auto_trigger_rule(
+            self,
+            event_kind: str | None = None,
+            beat: str | None = None,
+            *,
+            priority: int | None = None,
+            blend_frames: int | None = None,
+            loop: bool | None = None,
+            archetype: str | None = None,
+        ) -> dict[str, Any]:
+            ev = str(self.boss_auto_event_combo.currentData() or "") if event_kind is None else str(event_kind)
+            bt = str(self.boss_auto_beat_combo.currentData() or "") if beat is None else str(beat)
+            return build_boss_auto_trigger_rule(
+                ev,
+                bt or None,
+                archetype=str(self.boss_archetype_combo.currentData() or "overdrive_aura") if archetype is None else str(archetype),
+                blend_frames=int(self.boss_auto_blend_spin.value()) if blend_frames is None else blend_frames,
+                loop=self.boss_auto_loop_check.isChecked() if loop is None else loop,
+                priority=int(self.boss_auto_priority_spin.value()) if priority is None else priority,
+            )
+
+        def _apply_boss_auto_trigger_scene(
+            self,
+            label: str,
+            build_doc: Callable[[dict[str, Any]], dict[str, Any]],
+            *,
+            dry_run: bool,
+        ) -> dict[str, Any]:
+            if not self.client.connected:
+                msg = f"{label}: not connected"
+                self.status_label.setText(msg)
+                self.boss_auto_trigger_label.setText(f"Boss Auto-Trigger: {msg}")
+                return {"ok": False, "error": msg, "dry_run": bool(dry_run)}
+            try:
+                exported = self.client.export_fx_scene_json()
+                raw = str((exported or {}).get("json") or "").strip()
+                base_doc = json.loads(raw) if raw else {"schema_version": 1, "rules": []}
+                if not isinstance(base_doc, dict):
+                    raise ValueError("exported FX scene is not a JSON object")
+                doc = build_doc(base_doc)
+                scene_text = json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
+                res = self.client.import_fx_scene_json(scene_text, dry_run=True if dry_run else None)
+            except SupervisoryRpcError as exc:
+                self.last_error_text = str(exc)
+                self.status_label.setText(str(exc))
+                self.boss_auto_trigger_label.setText(f"Boss Auto-Trigger FAIL ({exc.code}): {exc}")
+                if dry_run:
+                    self.dry_run_status_label.setText(f"Dry-Run {label} FAIL ({exc.code}): {exc}")
+                if exc.is_original_locked_out:
+                    self._sync_controls_lock_state(connected=True, locked=True)
+                return {"ok": False, "error": str(exc), "code": exc.code, "dry_run": bool(dry_run)}
+            except Exception as exc:
+                self.last_error_text = str(exc)
+                msg = f"{label} failed: {exc}"
+                self.status_label.setText(msg)
+                self.boss_auto_trigger_label.setText(f"Boss Auto-Trigger FAIL: {exc}")
+                if dry_run:
+                    self.dry_run_status_label.setText(f"Dry-Run {label} FAIL: {exc}")
+                return {"ok": False, "error": str(exc), "dry_run": bool(dry_run)}
+            studio_rules = [r for r in doc.get("rules", []) if is_studio_boss_auto_trigger_rule(r)]
+            armed_txt = ", ".join(
+                f"{r.get('event_kind')}->{r.get('camera_track_beat')}(p={int(r.get('camera_track_priority', 0) or 0)})"
+                for r in studio_rules
+            ) or "none"
+            rules_cnt = int((res or {}).get("rules_count", len(doc.get("rules", []))) or 0)
+            if dry_run:
+                badge = f"Dry-Run {label} PASS (rules={rules_cnt}, studio=[{armed_txt}], no live state mutated)"
+                self.dry_run_status_label.setText(badge)
+                self.status_label.setText(badge)
+                self.boss_auto_trigger_label.setText(f"Boss Auto-Trigger (dry-run): [{armed_txt}]")
+            else:
+                self.status_label.setText(f"{label}: OK (rules={rules_cnt}, studio=[{armed_txt}])")
+                self.boss_auto_trigger_label.setText(f"Boss Auto-Trigger: armed=[{armed_txt}] | rules={rules_cnt}")
+                self.refresh_telemetry()
+            return {
+                "ok": True,
+                "dry_run": bool(dry_run),
+                "rules_count": rules_cnt,
+                "studio_rules": studio_rules,
+                "scene": doc,
+                "result": res,
+            }
+
+        def arm_boss_auto_trigger(
+            self,
+            event_kind: str | None = None,
+            beat: str | None = None,
+            *,
+            priority: int | None = None,
+            blend_frames: int | None = None,
+            loop: bool | None = None,
+            archetype: str | None = None,
+            dry_run: bool | None = None,
+        ) -> dict[str, Any]:
+            eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
+            try:
+                rule = self._current_boss_auto_trigger_rule(
+                    event_kind,
+                    beat,
+                    priority=priority,
+                    blend_frames=blend_frames,
+                    loop=loop,
+                    archetype=archetype,
+                )
+            except ValueError as exc:
+                self.last_error_text = str(exc)
+                self.status_label.setText(f"Boss Auto-Trigger invalid: {exc}")
+                self.boss_auto_trigger_label.setText(f"Boss Auto-Trigger invalid: {exc}")
+                return {"ok": False, "error": str(exc), "dry_run": eff_dry}
+            out = self._apply_boss_auto_trigger_scene(
+                "ArmBossAutoTrigger",
+                lambda base: merge_boss_auto_trigger_rules(base, [rule]),
+                dry_run=eff_dry,
+            )
+            out["rule"] = rule
+            return out
+
+        def disarm_boss_auto_trigger(
+            self,
+            event_kind: str | None = None,
+            *,
+            all_events: bool = False,
+            dry_run: bool | None = None,
+        ) -> dict[str, Any]:
+            eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
+            if all_events:
+                kinds: tuple[str, ...] = tuple(SUPERVISORY_BOSS_AUTO_TRIGGER_EVENT_KINDS)
+            else:
+                ev = str(self.boss_auto_event_combo.currentData() or "") if event_kind is None else str(event_kind)
+                if ev not in SUPERVISORY_BOSS_AUTO_TRIGGER_EVENT_KINDS:
+                    msg = "boss auto-trigger event_kind must be " + "|".join(SUPERVISORY_BOSS_AUTO_TRIGGER_EVENT_KINDS)
+                    self.last_error_text = msg
+                    self.status_label.setText(f"Boss Auto-Trigger invalid: {msg}")
+                    return {"ok": False, "error": msg, "dry_run": eff_dry}
+                kinds = (ev,)
+            return self._apply_boss_auto_trigger_scene(
+                "DisarmBossAutoTrigger",
+                lambda base: merge_boss_auto_trigger_rules(base, [], remove_event_kinds=kinds),
+                dry_run=eff_dry,
+            )
 
         def _prepare_hot_reload_pack(self, mod_pack_dir: str | Path | None = None) -> tuple[Path, dict[str, Any]]:
             repo_root = Path(__file__).resolve().parent.parent

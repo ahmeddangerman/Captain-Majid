@@ -4268,6 +4268,28 @@ class _MockSupervisoryRpcServer:
         }
         self.hd2d_camera_morph = {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
         self.look_bundle_name = ""
+        self.camera_track = {
+            "active": False,
+            "beat": "none",
+            "custom": False,
+            "loop": False,
+            "current_frame": 0,
+            "total_frames": 0,
+            "keyframe_count": 0,
+            "keyframes": [],
+            "triggered_by_boss": False,
+            "triggered_rule_id": "",
+            "priority": 0,
+            "blend_frames_total": 0,
+            "blend_frames_remaining": 0,
+        }
+        self.boss_rules: list[dict] = []
+        self.camera_track_triggers = 0
+        self.camera_track_priority_skips = 0
+        self.last_camera_track_beat = "none"
+        self.last_camera_track_rule_id = "none"
+        self.last_camera_track_priority = 0
+        self.last_camera_track_blend_frames = 0
         self.replay_fx_hd2d_kfs: list[dict] = []
         self.ambient_rig_transitions = 2
         self.shader_morph_triggers = 4
@@ -4310,6 +4332,8 @@ class _MockSupervisoryRpcServer:
                 "color_grade": self.color_grade,
                 "atmosphere": self.atmosphere,
                 "hd2d_preset": self._current_hd2d_preset_label(),
+                "camera_track": self.camera_track,
+                "boss_rules": self.boss_rules,
             },
             sort_keys=True,
         )
@@ -4552,6 +4576,12 @@ class _MockSupervisoryRpcServer:
                 "ambient_rig_transitions": 0 if self.original_rules_locked else self.ambient_rig_transitions,
                 "shader_morph_triggers": 0 if self.original_rules_locked else self.shader_morph_triggers,
                 "hd2d_camera_triggers": 0 if self.original_rules_locked else self.hd2d_camera_triggers,
+                "camera_track_triggers": 0 if self.original_rules_locked else self.camera_track_triggers,
+                "camera_track_priority_skips": 0 if self.original_rules_locked else self.camera_track_priority_skips,
+                "last_camera_track_beat": "none" if self.original_rules_locked else self.last_camera_track_beat,
+                "last_camera_track_rule_id": "none" if self.original_rules_locked else self.last_camera_track_rule_id,
+                "last_camera_track_priority": 0 if self.original_rules_locked else self.last_camera_track_priority,
+                "last_camera_track_blend_frames": 0 if self.original_rules_locked else self.last_camera_track_blend_frames,
             }
             snap["weather_blend_pct"] = 0.0 if self.original_rules_locked else 85.0
             snap["tension_scalar"] = 1.0 if self.original_rules_locked else 1.24
@@ -4599,7 +4629,27 @@ class _MockSupervisoryRpcServer:
                 if self.original_rules_locked
                 else dict(self.hd2d_camera_morph)
             )
+            snap["camera_track"] = self._current_camera_track_payload()
         return snap
+
+    def _current_camera_track_payload(self) -> dict:
+        if self.original_rules_locked:
+            return {
+                "active": False,
+                "beat": "none",
+                "custom": False,
+                "loop": False,
+                "current_frame": 0,
+                "total_frames": 0,
+                "keyframe_count": 0,
+                "keyframes": [],
+                "triggered_by_boss": False,
+                "triggered_rule_id": "",
+                "priority": 0,
+                "blend_frames_total": 0,
+                "blend_frames_remaining": 0,
+            }
+        return copy.deepcopy(self.camera_track)
 
     def _current_ambient_rig(self) -> dict:
         if not self.original_rules_locked and self.ambient_rig_override:
@@ -4911,6 +4961,7 @@ class _MockSupervisoryRpcServer:
                                             if self.original_rules_locked
                                             else dict(self.hd2d_camera_morph)
                                         ),
+                                        "camera_track": self._current_camera_track_payload(),
                                         "stage_cache": dict(self.stage_cache),
                                         "hot_reload": {
                                             "attached": True,
@@ -4935,6 +4986,12 @@ class _MockSupervisoryRpcServer:
                                             "ambient_rig_transitions": 0 if self.original_rules_locked else self.ambient_rig_transitions,
                                             "shader_morph_triggers": 0 if self.original_rules_locked else self.shader_morph_triggers,
                                             "hd2d_camera_triggers": 0 if self.original_rules_locked else self.hd2d_camera_triggers,
+                                            "camera_track_triggers": 0 if self.original_rules_locked else self.camera_track_triggers,
+                                            "camera_track_priority_skips": 0 if self.original_rules_locked else self.camera_track_priority_skips,
+                                            "last_camera_track_beat": "none" if self.original_rules_locked else self.last_camera_track_beat,
+                                            "last_camera_track_rule_id": "none" if self.original_rules_locked else self.last_camera_track_rule_id,
+                                            "last_camera_track_priority": 0 if self.original_rules_locked else self.last_camera_track_priority,
+                                            "last_camera_track_blend_frames": 0 if self.original_rules_locked else self.last_camera_track_blend_frames,
                                         },
                                     } if self.include_wave_d else {}),
                                 }}
@@ -5097,9 +5154,11 @@ class _MockSupervisoryRpcServer:
                                         "ambient_b": 1.0,
                                     },
                                 }
+                                cur_ct = self._current_camera_track_payload()
+                                cur_rules = [] if self.original_rules_locked else copy.deepcopy(self.boss_rules)
                                 payload = json.dumps({
                                     "schema_version": 1,
-                                    "rules": [],
+                                    "rules": cur_rules,
                                     "lighting_schedule": [],
                                     "particle_emitters": list(self.emitter_profiles),
                                     "pitch_zones": list(self.pitch_zones),
@@ -5115,6 +5174,7 @@ class _MockSupervisoryRpcServer:
                                     "dof_bloom": cur_db,
                                     "color_grade": cur_cg,
                                     "atmosphere": cur_at,
+                                    "camera_track": cur_ct,
                                     "hd2d_look_bundle": cur_look_bundle,
                                 })
                                 resp = {"jsonrpc": "2.0", "id": rid, "result": {
@@ -5130,6 +5190,7 @@ class _MockSupervisoryRpcServer:
                                     "dof_bloom": cur_db,
                                     "color_grade": cur_cg,
                                     "atmosphere": cur_at,
+                                    "camera_track": cur_ct,
                                     "hd2d_look_bundle": cur_look_bundle,
                                     "json": payload,
                                 }}
@@ -5271,6 +5332,26 @@ class _MockSupervisoryRpcServer:
                                         if list_key in doc and not isinstance(doc.get(list_key), list):
                                             invalid_reason = f"'{list_key}' must be an array"
                                             break
+                                if not invalid_reason and isinstance(doc.get("rules"), list):
+                                    if len(doc["rules"]) > studio.SUPERVISORY_BOSS_RULE_MAX_COUNT:
+                                        invalid_reason = f"boss_events.json exceeds kMaxBossEventRules ({studio.SUPERVISORY_BOSS_RULE_MAX_COUNT}) limit"
+                                    else:
+                                        for r_entry in doc["rules"]:
+                                            if not isinstance(r_entry, dict):
+                                                invalid_reason = "boss_events.json rule entry must be an object"
+                                                break
+                                            ctb = r_entry.get("camera_track_beat")
+                                            if ctb is not None and ctb not in studio.SUPERVISORY_HD2D_CAMERA_TRACK_BEATS:
+                                                invalid_reason = "boss_events.json rule camera_track_beat invalid"
+                                                break
+                                            ctp = r_entry.get("camera_track_priority")
+                                            if ctp is not None and (isinstance(ctp, bool) or not isinstance(ctp, int) or not (-1000 <= ctp <= 1000)):
+                                                invalid_reason = "boss_events.json rule camera_track_priority must be integer in -1000..1000"
+                                                break
+                                            ctbl = r_entry.get("camera_track_blend_frames")
+                                            if ctbl is not None and (isinstance(ctbl, bool) or not isinstance(ctbl, int) or not (0 <= ctbl <= 300)):
+                                                invalid_reason = "boss_events.json rule camera_track_blend_frames must be integer in 0..300"
+                                                break
                                 imp_preset_hd = None
                                 imp_bundle_spec = None
                                 imp_bundle_name_override = None
@@ -5333,6 +5414,8 @@ class _MockSupervisoryRpcServer:
                                         "shader_valid": True,
                                     }}
                                 else:
+                                    if isinstance(doc.get("rules"), list):
+                                        self.boss_rules = [copy.deepcopy(r) for r in doc["rules"] if isinstance(r, dict)]
                                     if isinstance(doc.get("pitch_zones"), list):
                                         self.pitch_zones = [dict(z) for z in doc["pitch_zones"] if isinstance(z, dict)]
                                     if isinstance(doc.get("particle_emitters"), list):
@@ -6207,13 +6290,13 @@ class _MockSupervisoryRpcServer:
                                         "sun_azimuth_deg": (0.00, 360.0),
                                         "weather_sheen": (0.00, 1.00),
                                     }
-                                    unknown_hd = set(params.keys()) - (set(hd_bounds.keys()) | set(db_bounds.keys()) | set(cg_bounds.keys()) | set(at_bounds.keys()) | {"shadow_tint_rgb", "dry_run", "morph_frames", "preset", "sprite_rim", "dof_bloom", "color_grade", "atmosphere", "look_bundle_name"})
-                                    provided_hd = [k for k in (set(hd_bounds.keys()) | set(db_bounds.keys()) | set(cg_bounds.keys()) | set(at_bounds.keys()) | {"shadow_tint_rgb", "preset", "sprite_rim", "dof_bloom", "color_grade", "atmosphere", "look_bundle_name"}) if k in params]
+                                    unknown_hd = set(params.keys()) - (set(hd_bounds.keys()) | set(db_bounds.keys()) | set(cg_bounds.keys()) | set(at_bounds.keys()) | {"shadow_tint_rgb", "dry_run", "morph_frames", "preset", "sprite_rim", "dof_bloom", "color_grade", "atmosphere", "look_bundle_name", "camera_track", "camera_track_seek_frame"})
+                                    provided_hd = [k for k in (set(hd_bounds.keys()) | set(db_bounds.keys()) | set(cg_bounds.keys()) | set(at_bounds.keys()) | {"shadow_tint_rgb", "preset", "sprite_rim", "dof_bloom", "color_grade", "atmosphere", "look_bundle_name", "camera_track", "camera_track_seek_frame"}) if k in params]
                                     hd_err = ""
                                     if unknown_hd:
                                         hd_err = f"Unknown set_hd2d_camera parameter: {sorted(unknown_hd)[0]}"
                                     elif not provided_hd:
-                                        hd_err = "set_hd2d_camera requires preset, sprite_rim, dof_bloom, color_grade, atmosphere, look_bundle_name, or camera parameter"
+                                        hd_err = "set_hd2d_camera requires preset, sprite_rim, dof_bloom, color_grade, atmosphere, look_bundle_name, camera_track, or camera parameter"
                                     has_bundle_name = False
                                     next_bundle_name = ""
                                     if not hd_err and "look_bundle_name" in params:
@@ -6402,6 +6485,95 @@ class _MockSupervisoryRpcServer:
                                             hd_err = "Invalid set_hd2d_camera morph_frames (expected integer in 0..300)"
                                         else:
                                             eff_hd2d_morph = int(mf_hd)
+                                    next_ct = copy.deepcopy(self.camera_track)
+                                    beat_total_frames = {
+                                        "kickoff_sweep": 90,
+                                        "shot_dramatic_push": 60,
+                                        "goal_orbit_celebration": 120,
+                                        "halftime_crane": 150,
+                                    }
+                                    has_ct_param = "camera_track" in params
+                                    has_ct_seek_param = "camera_track_seek_frame" in params
+                                    ct_has_seek = False
+                                    ct_seek_frame = 0
+                                    if not hd_err and has_ct_param:
+                                        ct_val = params["camera_track"]
+                                        if isinstance(ct_val, str):
+                                            ct_val = {"beat": ct_val}
+                                        if not isinstance(ct_val, dict) or not ct_val:
+                                            hd_err = "set_hd2d_camera camera_track must be beat string or non-empty object"
+                                        else:
+                                            ct_beat = ct_val.get("beat", next_ct.get("beat", "none"))
+                                            ct_loop = ct_val.get("loop", False)
+                                            if not isinstance(ct_beat, str) or (ct_beat != "none" and ct_beat not in beat_total_frames):
+                                                hd_err = f"set_hd2d_camera camera_track unknown beat: {ct_beat}"
+                                            elif not isinstance(ct_loop, bool):
+                                                hd_err = "set_hd2d_camera camera_track loop must be boolean"
+                                            elif ct_beat == "none":
+                                                sf_inner = ct_val.get("seek_frame", 0)
+                                                if isinstance(sf_inner, bool) or not isinstance(sf_inner, int) or sf_inner != 0:
+                                                    hd_err = "set_hd2d_camera camera_track beat 'none' cannot seek past frame 0"
+                                                else:
+                                                    next_ct = {
+                                                        "active": False,
+                                                        "beat": "none",
+                                                        "custom": False,
+                                                        "loop": False,
+                                                        "current_frame": 0,
+                                                        "total_frames": 0,
+                                                        "keyframe_count": 0,
+                                                        "keyframes": [],
+                                                        "triggered_by_boss": False,
+                                                        "triggered_rule_id": "",
+                                                        "priority": 0,
+                                                        "blend_frames_total": 0,
+                                                        "blend_frames_remaining": 0,
+                                                    }
+                                            else:
+                                                tot_f = beat_total_frames[ct_beat]
+                                                next_ct = {
+                                                    "active": True,
+                                                    "beat": ct_beat,
+                                                    "custom": False,
+                                                    "loop": bool(ct_loop),
+                                                    "current_frame": 0,
+                                                    "total_frames": tot_f,
+                                                    "keyframe_count": 3,
+                                                    "keyframes": [],
+                                                    "triggered_by_boss": False,
+                                                    "triggered_rule_id": "",
+                                                    "priority": 0,
+                                                    "blend_frames_total": 0,
+                                                    "blend_frames_remaining": 0,
+                                                }
+                                                if "seek_frame" in ct_val:
+                                                    sf_inner = ct_val["seek_frame"]
+                                                    if isinstance(sf_inner, bool) or not isinstance(sf_inner, int) or not (0 <= sf_inner <= 1800):
+                                                        hd_err = "set_hd2d_camera camera_track seek_frame must be integer in 0..1800"
+                                                    elif not next_ct["loop"] and sf_inner > tot_f:
+                                                        hd_err = "set_hd2d_camera camera_track seek_frame exceeds track total_frames"
+                                                    else:
+                                                        ct_has_seek = True
+                                                        ct_seek_frame = int(sf_inner)
+                                    if not hd_err and has_ct_seek_param:
+                                        sf_flat = params["camera_track_seek_frame"]
+                                        if isinstance(sf_flat, bool) or not isinstance(sf_flat, int) or not (0 <= sf_flat <= 1800):
+                                            hd_err = "Invalid set_hd2d_camera camera_track_seek_frame (expected integer in 0..1800)"
+                                        elif ct_has_seek and ct_seek_frame != sf_flat:
+                                            hd_err = "Conflicting camera_track.seek_frame and camera_track_seek_frame in set_hd2d_camera"
+                                        elif int(next_ct.get("keyframe_count", 0) or 0) == 0:
+                                            hd_err = "camera_track_seek_frame requires an active or provided camera_track"
+                                        elif not next_ct.get("loop") and int(next_ct.get("total_frames", 0) or 0) > 0 and sf_flat > int(next_ct["total_frames"]):
+                                            hd_err = "set_hd2d_camera camera_track_seek_frame exceeds track total_frames"
+                                        else:
+                                            ct_has_seek = True
+                                            ct_seek_frame = int(sf_flat)
+                                    if not hd_err and (has_ct_param or has_ct_seek_param) and int(next_ct.get("keyframe_count", 0) or 0) > 0:
+                                        max_f = int(next_ct["total_frames"])
+                                        sf = ct_seek_frame if ct_has_seek else 0
+                                        nf = (sf % max_f) if (next_ct["loop"] and max_f > 0) else min(sf, max_f)
+                                        next_ct["current_frame"] = nf
+                                        next_ct["active"] = bool(next_ct["loop"] or sf < max_f)
                                     if hd_err:
                                         if is_dry_run or "dry_run" in params:
                                             self.dry_run_rejected_count += 1
@@ -6424,6 +6596,7 @@ class _MockSupervisoryRpcServer:
                                                 "dof_bloom": self._serialize_dof_bloom(next_db),
                                                 "color_grade": self._serialize_color_grade(next_cg),
                                                 "atmosphere": self._serialize_atmosphere(next_at),
+                                                "camera_track": next_ct,
                                                 "morph_frames": eff_hd2d_morph,
                                             }
                                             if has_hd_preset:
@@ -6436,6 +6609,7 @@ class _MockSupervisoryRpcServer:
                                             self.dof_bloom = next_db
                                             self.color_grade = next_cg
                                             self.atmosphere = next_at
+                                            self.camera_track = next_ct
                                             if has_bundle_name:
                                                 self.look_bundle_name = next_bundle_name
                                             elif has_hd_preset:
@@ -6457,6 +6631,7 @@ class _MockSupervisoryRpcServer:
                                                 "dof_bloom": self._serialize_dof_bloom(next_db),
                                                 "color_grade": self._serialize_color_grade(next_cg),
                                                 "atmosphere": self._serialize_atmosphere(next_at),
+                                                "camera_track": next_ct,
                                                 "morph_frames": eff_hd2d_morph,
                                             }
                                             if has_hd_preset:
@@ -6573,6 +6748,22 @@ class _MockSupervisoryRpcServer:
                                     }
                                     self.hd2d_camera_morph = {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
                                     self.look_bundle_name = ""
+                                    self.camera_track = {
+                                        "active": False,
+                                        "beat": "none",
+                                        "custom": False,
+                                        "loop": False,
+                                        "current_frame": 0,
+                                        "total_frames": 0,
+                                        "keyframe_count": 0,
+                                        "keyframes": [],
+                                        "triggered_by_boss": False,
+                                        "triggered_rule_id": "",
+                                        "priority": 0,
+                                        "blend_frames_total": 0,
+                                        "blend_frames_remaining": 0,
+                                    }
+                                    self.boss_rules = []
                                     self.ambient_rig_override = None
                                     self.active_weather = "clear"
                                     self.render_layers = {
@@ -6969,6 +7160,7 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
             client.disconnect()
             srv.close()
 
+
     def test_supervisory_launch_command_builder_and_managed_process_teardown(self):
         port = studio.reserve_supervisory_loopback_port()
         self.assertGreaterEqual(port, 1)
@@ -7100,6 +7292,7 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
             client.disconnect()
             srv.close()
 
+
     def test_wave_c_weather_and_spotlight_rpc_and_lockout(self):
         srv = _MockSupervisoryRpcServer(original_rules_locked=True)
         client = studio.LiveEngineSupervisorClient()
@@ -7137,6 +7330,7 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
             client.disconnect()
             srv.close()
 
+
     def test_wave_d_custom_shader_rpc_and_lockout(self):
         srv = _MockSupervisoryRpcServer(original_rules_locked=True)
         client = studio.LiveEngineSupervisorClient()
@@ -7163,6 +7357,7 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
         finally:
             client.disconnect()
             srv.close()
+
 
     def test_sprint3_wave_a_event_trace_rpc_and_fallback(self):
         # Legacy host (-32601) falls back cleanly to {}
@@ -7191,6 +7386,7 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
         finally:
             client.disconnect()
             srv.close()
+
 
     def test_sprint3_wave_b_camera_ecs_manifest_and_reset_rpc(self):
         # Legacy host (-32601) returns {} for read-only Wave B/C/D discovery RPCs
@@ -7260,6 +7456,7 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
             client.disconnect()
             srv.close()
 
+
     def test_sprint3_wave_c_shader_uniforms_and_fallback(self):
         # Legacy host (-32601) returns {}
         srv_legacy = _MockSupervisoryRpcServer(
@@ -7297,6 +7494,7 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
         finally:
             client.disconnect()
             srv.close()
+
 
     def test_sprint3_wave_d_emitter_profiles_and_trigger_rpc(self):
         srv_legacy = _MockSupervisoryRpcServer(
@@ -7338,6 +7536,7 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
         finally:
             client.disconnect()
             srv.close()
+
 
     def test_sprint4_wave_a_pitch_zones_rpc_and_fallback(self):
         srv_legacy = _MockSupervisoryRpcServer(
@@ -7392,6 +7591,7 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
             client.disconnect()
             srv.close()
 
+
     def test_sprint4_wave_b_export_fx_scene_json_and_fallback(self):
         srv_legacy = _MockSupervisoryRpcServer(
             original_rules_locked=True,
@@ -7423,6 +7623,7 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
         finally:
             client.disconnect()
             srv.close()
+
 
     def test_sprint4_wave_c_verify_all_offline_wires_new_6502_gates(self):
         import importlib.util
@@ -7507,6 +7708,7 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
             client.disconnect()
             srv.close()
 
+
     def test_sprint5_wave_b_set_render_layers_rpc_lockout_and_validation(self):
         srv_locked = _MockSupervisoryRpcServer(
             original_rules_locked=True,
@@ -7560,6 +7762,7 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
         finally:
             client.disconnect()
             srv.close()
+
 
     def test_sprint5_wave_c_export_replay_fx_json_and_render_layer_presets(self):
         srv_legacy = _MockSupervisoryRpcServer(
@@ -7629,6 +7832,7 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
             client.disconnect()
             srv.close()
 
+
     def test_sprint5_wave_d_list_mod_shaders_atomic_swap_and_reset_profiler(self):
         srv_legacy = _MockSupervisoryRpcServer(
             original_rules_locked=True,
@@ -7696,6 +7900,7 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
         finally:
             client.disconnect()
             srv.close()
+
 
     def test_sprint6_wave_a_ecs_summary_digest_and_manifest_presets(self):
         srv_legacy = _MockSupervisoryRpcServer(
@@ -7771,6 +7976,7 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
         finally:
             client.disconnect()
             srv.close()
+
 
     def test_sprint6_wave_c_dry_run_incremental_replay_fx_and_manifest_contract(self):
         srv_orig = _MockSupervisoryRpcServer(
@@ -7862,6 +8068,129 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
             hr_after = client.get_telemetry()["hot_reload"]
             self.assertGreaterEqual(hr_after["dry_run_passed_count"], 3)
             self.assertGreaterEqual(hr_after["dry_run_rejected_count"], 1)
+        finally:
+            client.disconnect()
+            srv.close()
+
+
+
+    def test_sprint19_camera_track_player_and_auto_trigger_rpc(self):
+        # Pure offline builders + bounds validation
+        self.assertEqual(
+            studio.build_camera_track_beat_payload("kickoff_sweep", loop=True, seek_frame=24),
+            {"beat": "kickoff_sweep", "loop": True, "seek_frame": 24},
+        )
+        self.assertEqual(studio.build_camera_track_beat_payload("none"), {"beat": "none"})
+        with self.assertRaises(ValueError):
+            studio.build_camera_track_beat_payload("unknown_beat")
+        with self.assertRaises(ValueError):
+            studio.build_camera_track_beat_payload("none", seek_frame=5)
+        with self.assertRaises(ValueError):
+            studio.build_camera_track_beat_payload("shot_dramatic_push", seek_frame=1801)
+
+        rule = studio.build_boss_auto_trigger_rule(
+            "goal_scored",
+            "goal_orbit_celebration",
+            blend_frames=24,
+            loop=False,
+            priority=250,
+            cooldown_frames=120,
+            once_per_half=True,
+        )
+        self.assertEqual(rule["id"], "studio_autocam_goal_scored")
+        self.assertEqual(rule["camera_track_beat"], "goal_orbit_celebration")
+        self.assertEqual(rule["camera_track_blend_frames"], 24)
+        self.assertEqual(rule["camera_track_priority"], 250)
+        self.assertEqual(rule["cooldown_frames"], 120)
+        self.assertTrue(rule["once_per_half"])
+        with self.assertRaises(ValueError):
+            studio.build_boss_auto_trigger_rule("bad_event")
+        with self.assertRaises(ValueError):
+            studio.build_boss_auto_trigger_rule("goal_scored", priority=1001)
+        with self.assertRaises(ValueError):
+            studio.build_boss_auto_trigger_rule("goal_scored", blend_frames=301)
+
+        mod_rule = {"id": "mod_pack_rule", "event_kind": "ball_kick", "archetype": "floodlight_surge"}
+        merged = studio.merge_boss_auto_trigger_rules({"schema_version": 1, "rules": [mod_rule]}, [rule])
+        self.assertEqual([r["id"] for r in merged["rules"]], ["mod_pack_rule", "studio_autocam_goal_scored"])
+        rule_v2 = studio.build_boss_auto_trigger_rule("goal_scored", "shot_dramatic_push", priority=500)
+        merged2 = studio.merge_boss_auto_trigger_rules(merged, [rule_v2])
+        self.assertEqual([r["id"] for r in merged2["rules"]], ["mod_pack_rule", "studio_autocam_goal_scored"])
+        self.assertEqual(merged2["rules"][1]["camera_track_priority"], 500)
+        disarmed = studio.merge_boss_auto_trigger_rules(merged2, [], remove_event_kinds=["goal_scored"])
+        self.assertEqual(disarmed["rules"], [mod_rule])
+        full_scene = {"schema_version": 1, "rules": [{"id": f"r{i}", "event_kind": "ball_kick", "archetype": "overdrive_aura"} for i in range(16)]}
+        with self.assertRaises(ValueError):
+            studio.merge_boss_auto_trigger_rules(full_scene, [rule])
+
+        line = studio.summarize_camera_track_telemetry(
+            {
+                "active": True,
+                "beat": "goal_orbit_celebration",
+                "loop": False,
+                "current_frame": 30,
+                "total_frames": 120,
+                "keyframe_count": 3,
+                "blend_frames_total": 20,
+                "blend_frames_remaining": 10,
+                "triggered_by_boss": True,
+                "triggered_rule_id": "studio_autocam_goal_scored",
+                "priority": 250,
+            },
+            {"camera_track_triggers": 2, "camera_track_priority_skips": 1, "last_camera_track_beat": "goal_orbit_celebration"},
+        )
+        self.assertIn("goal_orbit_celebration", line)
+        self.assertIn("frame 30/120", line)
+        self.assertIn("blend 10/20", line)
+        self.assertIn("boss_rule=studio_autocam_goal_scored(p=250)", line)
+        self.assertIn("auto_trig=2 skips=1", line)
+
+        # Classic Original mode lockout (-32001) + Rebirth RPC lifecycle
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            for fn in (
+                lambda: client.play_camera_track("kickoff_sweep"),
+                lambda: client.seek_camera_track(10),
+                lambda: client.stop_camera_track(),
+                lambda: client.import_fx_scene_json(json.dumps(merged2)),
+            ):
+                with self.assertRaises(studio.SupervisoryRpcError) as ctx:
+                    fn()
+                self.assertEqual(ctx.exception.code, -32001)
+
+            srv.original_rules_locked = False
+            dr = client.play_camera_track("shot_dramatic_push", loop=True, seek_frame=15, dry_run=True)
+            self.assertTrue(dr["dry_run"])
+            self.assertFalse(dr["accepted"])
+            self.assertEqual(dr["camera_track"]["beat"], "shot_dramatic_push")
+            self.assertFalse(srv.camera_track["active"])
+
+            play_res = client.play_camera_track("shot_dramatic_push", loop=True, seek_frame=15)
+            self.assertTrue(play_res["accepted"])
+            self.assertEqual(play_res["camera_track"]["current_frame"], 15)
+            self.assertTrue(client.get_telemetry()["camera_track"]["active"])
+            self.assertEqual(client.get_ecs_entity_summary()["camera_track"]["beat"], "shot_dramatic_push")
+
+            seek_res = client.seek_camera_track(75)
+            self.assertEqual(seek_res["camera_track"]["current_frame"], 15)  # 75 % 60 when looping
+
+            with self.assertRaises(studio.SupervisoryRpcError) as bad_seek:
+                client.play_camera_track("shot_dramatic_push", loop=False, seek_frame=61)
+            self.assertEqual(bad_seek.exception.code, -32602)
+
+            stop_res = client.stop_camera_track()
+            self.assertTrue(stop_res["accepted"])
+            self.assertFalse(stop_res["camera_track"]["active"])
+            self.assertEqual(stop_res["camera_track"]["beat"], "none")
         finally:
             client.disconnect()
             srv.close()
@@ -13501,6 +13830,144 @@ class QtSmokeTests(unittest.TestCase):
         finally:
             sw.disconnect_client()
             self.assertEqual(sw.hd2d_look_bundle_preset_combo.currentData(), "classic_flat")
+            srv_orig.close()
+            srv.close()
+
+    def test_qt_sprint19_camera_track_player_and_boss_auto_trigger_ui(self):
+        srv_orig = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        srv.boss_rules = [
+            {
+                "id": "mod_pack_keeper_rule",
+                "event_kind": "special_shot_launch",
+                "archetype": "keeper_iron_wall",
+                "cooldown_frames": 60,
+            }
+        ]
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+        try:
+            self.assertEqual(
+                [sw.camera_track_beat_combo.itemData(i) for i in range(sw.camera_track_beat_combo.count())],
+                list(studio.SUPERVISORY_HD2D_CAMERA_TRACK_BEATS),
+            )
+            self.assertEqual(
+                [sw.boss_auto_event_combo.itemData(i) for i in range(sw.boss_auto_event_combo.count())],
+                list(studio.SUPERVISORY_BOSS_AUTO_TRIGGER_EVENT_KINDS),
+            )
+
+            # Classic Original locks out controls and enforces -32001
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv_orig.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertFalse(sw.controls_group.isEnabled())
+            with self.assertRaises(studio.SupervisoryRpcError) as lock_ct:
+                sw.client.play_camera_track("kickoff_sweep")
+            self.assertEqual(lock_ct.exception.code, -32001)
+            arm_locked = sw.arm_boss_auto_trigger("goal_scored", "goal_orbit_celebration")
+            self.assertFalse(arm_locked["ok"])
+            self.assertEqual(arm_locked.get("code"), -32001)
+            sw.disconnect_client()
+
+            # Rebirth unlocked: Camera Track Player controls
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertTrue(sw.controls_group.isEnabled())
+
+            idx_push = sw.camera_track_beat_combo.findData("shot_dramatic_push")
+            self.assertGreaterEqual(idx_push, 0)
+            sw.camera_track_beat_combo.setCurrentIndex(idx_push)
+            sw.camera_track_loop_check.setChecked(False)
+            sw.camera_track_seek_spin.setValue(18)
+
+            dr_track = sw.play_camera_track(dry_run=True)
+            self.assertIsNotNone(dr_track)
+            self.assertTrue(dr_track["dry_run"])
+            self.assertFalse(srv.camera_track["active"])
+
+            play_res = sw.play_camera_track()
+            self.assertIsNotNone(play_res)
+            self.assertTrue(play_res["accepted"])
+            self.assertTrue(srv.camera_track["active"])
+            self.assertEqual(srv.camera_track["beat"], "shot_dramatic_push")
+            self.assertEqual(srv.camera_track["current_frame"], 18)
+            self.assertIn("shot_dramatic_push", sw.camera_track_label.text())
+            self.assertIn("frame 18/60", sw.camera_track_label.text())
+
+            sw.camera_track_seek_spin.setValue(42)
+            seek_res = sw.seek_camera_track()
+            self.assertIsNotNone(seek_res)
+            self.assertEqual(srv.camera_track["current_frame"], 42)
+            self.assertIn("frame 42/60", sw.camera_track_label.text())
+
+            stop_res = sw.stop_camera_track()
+            self.assertIsNotNone(stop_res)
+            self.assertFalse(srv.camera_track["active"])
+            self.assertEqual(srv.camera_track["beat"], "none")
+
+            # Boss Auto-Trigger controls preserve existing non-Studio rules
+            idx_goal = sw.boss_auto_event_combo.findData("goal_scored")
+            sw.boss_auto_event_combo.setCurrentIndex(idx_goal)
+            self.app.processEvents()
+            self.assertEqual(sw.boss_auto_beat_combo.currentData(), "goal_orbit_celebration")
+            sw.boss_auto_priority_spin.setValue(300)
+            sw.boss_auto_blend_spin.setValue(18)
+            sw.boss_auto_loop_check.setChecked(True)
+
+            dr_arm = sw.arm_boss_auto_trigger(dry_run=True)
+            self.assertTrue(dr_arm["ok"])
+            self.assertTrue(dr_arm["dry_run"])
+            self.assertEqual(len(srv.boss_rules), 1)
+
+            arm_res = sw.arm_boss_auto_trigger()
+            self.assertTrue(arm_res["ok"])
+            self.assertEqual(len(srv.boss_rules), 2)
+            self.assertEqual(srv.boss_rules[0]["id"], "mod_pack_keeper_rule")
+            self.assertEqual(srv.boss_rules[1]["id"], "studio_autocam_goal_scored")
+            self.assertEqual(srv.boss_rules[1]["camera_track_priority"], 300)
+            self.assertEqual(srv.boss_rules[1]["camera_track_blend_frames"], 18)
+            self.assertTrue(srv.boss_rules[1]["camera_track_loop"])
+            self.assertIn("goal_scored->goal_orbit_celebration", sw.boss_auto_trigger_label.text())
+
+            arm_kick = sw.arm_boss_auto_trigger("ball_kick", "kickoff_sweep", priority=50, blend_frames=10)
+            self.assertTrue(arm_kick["ok"])
+            self.assertEqual(len(srv.boss_rules), 3)
+
+            disarm_one = sw.disarm_boss_auto_trigger("goal_scored")
+            self.assertTrue(disarm_one["ok"])
+            self.assertEqual([r["id"] for r in srv.boss_rules], ["mod_pack_keeper_rule", "studio_autocam_ball_kick"])
+
+            disarm_all = sw.disarm_boss_auto_trigger(all_events=True)
+            self.assertTrue(disarm_all["ok"])
+            self.assertEqual([r["id"] for r in srv.boss_rules], ["mod_pack_keeper_rule"])
+
+            sw.reset_fx_scene()
+            self.assertEqual(srv.boss_rules, [])
+            self.assertEqual(sw.camera_track_seek_spin.value(), 0)
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            self.assertEqual(sw.camera_track_beat_combo.currentData(), "kickoff_sweep")
+            self.assertEqual(sw.camera_track_seek_spin.value(), 0)
             srv_orig.close()
             srv.close()
 

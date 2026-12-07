@@ -3667,6 +3667,84 @@ with tempfile.TemporaryDirectory(prefix="captain_cleanup_sub_") as tmp:
         ):
             self.assertIn(needle, studio_src)
 
+    def test_sprint19_camera_track_auto_trigger_and_gates54_56_contract(self):
+        import importlib.util
+        repo_root = Path(__file__).resolve().parent.parent
+        vao_path = repo_root / "tools" / "verify_all_offline.py"
+        spec_vao = importlib.util.spec_from_file_location("verify_all_offline", vao_path)
+        vao = importlib.util.module_from_spec(spec_vao)
+        assert spec_vao.loader is not None
+        spec_vao.loader.exec_module(vao)
+
+        self.assertIn("captain-online-relay.exe", vao.ALLOWED_STAGED_NATIVE)
+        vao_src = vao_path.read_text(encoding="utf-8")
+        self.assertIn("54. PK Shootout Order, Dive/Save & Sudden-Death 6502", vao_src)
+        self.assertIn("55. Throw-In, Corner, Goal-Kick & Replay 6502", vao_src)
+        self.assertIn("56. Specialist Content & Resolve Bridge", vao_src)
+        self.assertIn("timeout=2400", vao_src)
+        self.assertIn("timeout=960", vao_src)
+        self.assertNotIn("fuzz_classic_human_play", vao_src)
+
+        self.assertEqual(
+            vao.SPECIALIST_OFFLINE_SUITE_SCRIPTS,
+            (
+                "audit_campaign_story_34_stages.py",
+                "test_audit_campaign_story_34_stages.py",
+                "test_classic_chiptune_sequencer.py",
+                "test_classic_cinematic_choreography.py",
+                "test_resolve_hd2d_look_bridge.py",
+                "test_audit_mod_kit_readiness.py",
+            ),
+        )
+
+        for runner_name, script_name in (
+            ("run_pk_shootout_order_dive_sudden_death_differential_if_available", "check_pk_shootout_order_dive_and_sudden_death_original.py"),
+            ("run_throwin_corner_goalkick_replay_parity_differential_if_available", "check_throwin_corner_goalkick_and_replay_parity_original.py"),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                fake_repo = Path(tmp) / "repo"
+                fake_repo.mkdir()
+                fake_build = Path(tmp) / "build"
+                fake_build.mkdir()
+                missing_rom = Path(tmp) / "missing_rom.nes"
+                status, detail = getattr(vao, runner_name)(fake_repo, fake_build)
+                self.assertEqual(status, "SKIPPED")
+                self.assertTrue("SKIPPED" in detail or "Captain-Majid-analysis" in detail)
+
+                proc = subprocess.run(
+                    [sys.executable, str(repo_root / "tools" / script_name), "--rom", str(missing_rom)],
+                    cwd=repo_root,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertEqual(proc.returncode, 0, msg=f"{script_name}: {proc.stdout}\n{proc.stderr}")
+                self.assertIn("SKIPPED:", proc.stdout)
+
+        studio_src = (repo_root / "tools" / "classic_creator_studio.py").read_text(encoding="utf-8")
+        for needle in (
+            "SUPERVISORY_HD2D_CAMERA_TRACK_BEATS",
+            "SUPERVISORY_BOSS_AUTO_TRIGGER_EVENT_KINDS",
+            "build_camera_track_beat_payload",
+            "build_boss_auto_trigger_rule",
+            "merge_boss_auto_trigger_rules",
+            "summarize_camera_track_telemetry",
+            "play_camera_track",
+            "seek_camera_track",
+            "stop_camera_track",
+            "arm_boss_auto_trigger",
+            "disarm_boss_auto_trigger",
+        ):
+            self.assertIn(needle, studio_src)
+
+        self.assertEqual(
+            studio.build_camera_track_beat_payload("kickoff_sweep", loop=False, seek_frame=12),
+            {"beat": "kickoff_sweep", "loop": False, "seek_frame": 12},
+        )
+        rule = studio.build_boss_auto_trigger_rule("special_shot_launch", "shot_dramatic_push", blend_frames=15, priority=100)
+        self.assertEqual(rule["id"], "studio_autocam_special_shot_launch")
+        self.assertEqual(rule["camera_track_beat"], "shot_dramatic_push")
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT

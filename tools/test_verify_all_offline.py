@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""Unit and offline integration tests for tools/verify_all_offline.py (Gates 54-56 & staging)."""
+
+from __future__ import annotations
+
+import ast
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+TOOLS_DIR = pathlib.Path(__file__).resolve().parent
+REPO_ROOT = TOOLS_DIR.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from tools import verify_all_offline as vao  # noqa: E402
+
+
+class VerifyAllOfflineTests(unittest.TestCase):
+    def test_allowed_staged_native_includes_online_relay_and_rejects_forbidden(self) -> None:
+        self.assertIn("captain-online-relay.exe", vao.ALLOWED_STAGED_NATIVE)
+        self.assertIn("captain-classic-sdl.exe", vao.ALLOWED_STAGED_NATIVE)
+        self.assertIn("captain-match-window.exe", vao.ALLOWED_STAGED_NATIVE)
+        self.assertIn("SDL2.dll", vao.ALLOWED_STAGED_NATIVE)
+
+        with tempfile.TemporaryDirectory(prefix="captain_vao_stage_") as tmp:
+            staged = pathlib.Path(tmp) / "portable"
+            staged.mkdir()
+            for name in ("captain-classic-sdl.exe", "captain-match-window.exe", "captain-online-relay.exe", "SDL2.dll"):
+                (staged / name).write_bytes(b"stub")
+            (staged / "Play Classic SDL (Arabic).cmd").write_text("@echo off\r\n", encoding="ascii")
+            self.assertEqual(vao.audit_staged_tree(staged), 5)
+
+            rogue = staged / "unexpected_tool.exe"
+            rogue.write_bytes(b"bad")
+            with self.assertRaisesRegex(RuntimeError, "Unexpected native binary"):
+                vao.audit_staged_tree(staged)
+            rogue.unlink()
+
+            rom = staged / "leaked.nes"
+            rom.write_bytes(b"NES\x1a")
+            with self.assertRaisesRegex(RuntimeError, "Forbidden ROM"):
+                vao.audit_staged_tree(staged)
+
+    def test_gate22_and_gate26_timeouts_and_boundaries_preserved(self) -> None:
+        vao_path = TOOLS_DIR / "verify_all_offline.py"
+        src = vao_path.read_text(encoding="utf-8")
+        tree = ast.parse(src, filename=str(vao_path))
+
+        self.assertNotIn("fuzz_classic_human_play", src)
+
+        found_g26 = False
+        found_g22 = False
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name == "run_subs_fouls_xp_differential_if_available":
+                for call in ast.walk(node):
+                    if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "_run_optional_6502_script":
+                        for kw in call.keywords:
+                            if kw.arg == "timeout" and isinstance(kw.value, ast.Constant) and kw.value.value == 960:
+                                found_g26 = True
+            elif isinstance(node, ast.FunctionDef) and node.name == "gate_studio_integrity":
+                for call in ast.walk(node):
+                    if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "_run_unittest_gate":
+                        for kw in call.keywords:
+                            if kw.arg == "timeout" and isinstance(kw.value, ast.Constant) and kw.value.value == 2400:
+                                found_g22 = True
+
+        self.assertTrue(found_g26, "Gate 26 timeout=960 must be strictly preserved")
+        self.assertTrue(found_g22, "Gate 22 timeout=2400 must be strictly preserved")
+
+    def test_gates_54_and_55_wired_offline_skipped_safe_with_600s_timeout(self) -> None:
+        src = (TOOLS_DIR / "verify_all_offline.py").read_text(encoding="utf-8")
+        self.assertIn("54. PK Shootout Order, Dive/Save & Sudden-Death 6502", src)
+        self.assertIn("55. Throw-In, Corner, Goal-Kick & Replay 6502", src)
+
+        gates = (
+            (
+                vao.run_pk_shootout_order_dive_sudden_death_differential_if_available,
+                "check_pk_shootout_order_dive_and_sudden_death_original.py",
+            ),
+            (
+                vao.run_throwin_corner_goalkick_replay_parity_differential_if_available,
+                "check_throwin_corner_goalkick_and_replay_parity_original.py",
+            ),
+        )
+        for runner, script_name in gates:
+            with self.subTest(script=script_name), tempfile.TemporaryDirectory(prefix="captain_vao_diff_") as tmp:
+                fake_repo = pathlib.Path(tmp) / "repo"
+                fake_repo.mkdir()
+                fake_build = pathlib.Path(tmp) / "build"
+                fake_build.mkdir()
+                missing_rom = pathlib.Path(tmp) / "missing.nes"
+
+                status, detail = runner(fake_repo, fake_build)
+                self.assertEqual(status, "SKIPPED")
+                self.assertIn("Captain-Majid-analysis", detail)
+
+                proc = subprocess.run(
+                    [sys.executable, str(TOOLS_DIR / script_name), "--rom", str(missing_rom)],
+                    cwd=str(REPO_ROOT),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=30,
+                )
+                self.assertEqual(proc.returncode, 0, msg=f"{script_name}: {proc.stdout}\n{proc.stderr}")
+                self.assertIn("SKIPPED:", proc.stdout)
+
+                analysis = pathlib.Path(tmp) / "Captain-Majid-analysis"
+                analysis.mkdir(exist_ok=True)
+                (analysis / "Japanese-base-md5-77012436.nes").write_bytes(b"rom")
+                (analysis / "field-ai-pipe-20261204.cmjpack").write_bytes(b"pack")
+
+                fake_ok = subprocess.CompletedProcess(
+                    args=[],
+                    returncode=0,
+                    stdout="SKIPPED: Build directory not present.\n",
+                    stderr="",
+                )
+                with (
+                    mock.patch.object(
+                        vao.subprocess,
+                        "run",
+                        return_value=subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr=""),
+                    ),
+                    mock.patch.object(vao, "run_step", return_value=fake_ok) as mocked_step,
+                ):
+                    s2, d2 = runner(fake_repo, fake_build)
+                self.assertEqual(s2, "SKIPPED")
+                self.assertTrue(d2.startswith("SKIPPED:"))
+                self.assertEqual(mocked_step.call_args.kwargs.get("timeout"), 600)
+                self.assertEqual(mocked_step.call_args.args[0][1], fake_repo / "tools" / script_name)
+
+    def test_gate_56_specialist_suite_contract_and_pythonpath(self) -> None:
+        expected_scripts = (
+            "audit_campaign_story_34_stages.py",
+            "test_audit_campaign_story_34_stages.py",
+            "test_classic_chiptune_sequencer.py",
+            "test_classic_cinematic_choreography.py",
+            "test_resolve_hd2d_look_bridge.py",
+            "test_audit_mod_kit_readiness.py",
+        )
+        self.assertEqual(vao.SPECIALIST_OFFLINE_SUITE_SCRIPTS, expected_scripts)
+        src = (TOOLS_DIR / "verify_all_offline.py").read_text(encoding="utf-8")
+        self.assertIn("56. Specialist Content & Resolve Bridge", src)
+
+        with tempfile.TemporaryDirectory(prefix="captain_vao_g56_") as tmp:
+            fake_build = pathlib.Path(tmp) / "build"
+            fake_build.mkdir()
+            story_bin = fake_build / (
+                "classic-campaign-story-catalog-tests.exe" if os.name == "nt" else "classic-campaign-story-catalog-tests"
+            )
+            story_bin.write_bytes(b"stub")
+
+            seen_cmds: list[list[str]] = []
+            seen_envs: list[dict[str, str]] = []
+
+            def fake_run_step(cmd, *, cwd, env=None, timeout=300):
+                seen_cmds.append([str(c) for c in cmd])
+                seen_envs.append(dict(env or {}))
+                return subprocess.CompletedProcess(
+                    args=cmd,
+                    returncode=0,
+                    stdout="PASS: ok\n" if "audit_campaign_story_34_stages.py" in str(cmd[1]) else "",
+                    stderr="Ran 5 tests in 0.1s\nOK\n",
+                )
+
+            with mock.patch.object(vao, "run_step", side_effect=fake_run_step):
+                summary = vao.run_specialist_content_resolve_suite(REPO_ROOT, fake_build)
+
+        self.assertIn("6/6 specialist offline checks OK", summary)
+        self.assertEqual(len(seen_cmds), 6)
+        self.assertIn("--exe", seen_cmds[0])
+        self.assertEqual(seen_cmds[0][-1], str(story_bin))
+        for script_name, cmd, env in zip(expected_scripts, seen_cmds, seen_envs):
+            self.assertEqual(pathlib.Path(cmd[1]).name, script_name)
+            self.assertIn(str(REPO_ROOT), env.get("PYTHONPATH", "").split(os.pathsep))
+
+    def test_gate_56_specialist_suite_executes_cleanly_offline(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="captain_vao_g56_live_") as tmp:
+            fake_build = pathlib.Path(tmp) / "build"
+            fake_build.mkdir()
+            summary = vao.run_specialist_content_resolve_suite(REPO_ROOT, fake_build)
+        self.assertIn("6/6 specialist offline checks OK", summary)
+        self.assertIn("PASS: 34/34 stages", summary)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
