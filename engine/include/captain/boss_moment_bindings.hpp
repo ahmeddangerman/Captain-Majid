@@ -2178,6 +2178,8 @@ inline bool parse_scene_hd2d_look_bundle(
     }
     for (const auto& kv : val.object_value) {
         if (kv.first != "name" &&
+            kv.first != "preset" &&
+            kv.first != "morph_frames" &&
             kv.first != "hd2d_camera_preset" &&
             kv.first != "hd2d_camera" &&
             kv.first != "dof_bloom" &&
@@ -2190,6 +2192,29 @@ inline bool parse_scene_hd2d_look_bundle(
             return false;
         }
     }
+    if (const ClassicJsonValue* mf_val = val.find("morph_frames")) {
+        if (mf_val->type != ClassicJsonType::null_value) {
+            if (mf_val->type != ClassicJsonType::number || !mf_val->is_integer ||
+                mf_val->int_value < 0 ||
+                mf_val->int_value > static_cast<std::int64_t>(kMaxHd2dCameraMorphFrames)) {
+                out_error = "boss_events.json hd2d_look_bundle morph_frames must be integer in 0..300";
+                return false;
+            }
+            const std::uint32_t mf = static_cast<std::uint32_t>(mf_val->int_value);
+            if (mf > 0u) {
+                if (out_summary.hd2d_camera_morph_frames > 0u &&
+                    out_summary.hd2d_camera_morph_frames != mf) {
+                    out_error = "boss_events.json conflicting morph_frames with hd2d_look_bundle";
+                    return false;
+                }
+                out_summary.hd2d_camera_morph_frames = mf;
+            }
+        }
+    }
+    bool has_name_str = false;
+    std::string bundle_name_str{};
+    bool name_is_builtin_bundle = false;
+    Hd2dLookBundlePresetId name_bundle_id = Hd2dLookBundlePresetId::classic_flat;
     if (const ClassicJsonValue* name_val = val.find("name")) {
         if (name_val->type != ClassicJsonType::string ||
             name_val->string_value.empty() ||
@@ -2198,8 +2223,64 @@ inline bool parse_scene_hd2d_look_bundle(
             out_error = "boss_events.json hd2d_look_bundle.name must be printable string (1..47 chars)";
             return false;
         }
-        out_summary.look_bundle_name = name_val->string_value;
+        has_name_str = true;
+        bundle_name_str = name_val->string_value;
+        name_is_builtin_bundle = parse_hd2d_look_bundle_preset(bundle_name_str, name_bundle_id);
+        if (out_summary.has_look_bundle && !out_summary.look_bundle_name.empty() &&
+            out_summary.look_bundle_name != bundle_name_str) {
+            out_error = "boss_events.json conflicting top-level look_bundle_name and hd2d_look_bundle.name";
+            return false;
+        }
+        out_summary.look_bundle_name = bundle_name_str;
     }
+
+    bool preset_is_bundle = false;
+    bool preset_is_camera = false;
+    Hd2dLookBundlePresetId preset_bundle_id = Hd2dLookBundlePresetId::classic_flat;
+    Hd2dCameraPresetId preset_cam_id = Hd2dCameraPresetId::classic_flat;
+    if (const ClassicJsonValue* p_val = val.find("preset")) {
+        if (p_val->type != ClassicJsonType::null_value) {
+            if (p_val->type != ClassicJsonType::string) {
+                out_error = "boss_events.json hd2d_look_bundle.preset must be a string";
+                return false;
+            }
+            if (parse_hd2d_look_bundle_preset(p_val->string_value, preset_bundle_id)) {
+                preset_is_bundle = true;
+                if (p_val->string_value == "classic_flat") {
+                    preset_is_camera = true;
+                    preset_cam_id = Hd2dCameraPresetId::classic_flat;
+                }
+            } else if (parse_hd2d_camera_preset(p_val->string_value, preset_cam_id)) {
+                preset_is_camera = true;
+            } else {
+                out_error = "boss_events.json hd2d_look_bundle unknown preset: " + p_val->string_value;
+                return false;
+            }
+            if (name_is_builtin_bundle && preset_is_bundle && name_bundle_id != preset_bundle_id) {
+                out_error = "boss_events.json conflicting hd2d_look_bundle.name and hd2d_look_bundle.preset";
+                return false;
+            }
+            if (name_is_builtin_bundle && !preset_is_bundle && preset_is_camera) {
+                out_error = "boss_events.json conflicting hd2d_look_bundle.name and camera preset";
+                return false;
+            }
+            if (!has_name_str) {
+                if (out_summary.has_look_bundle && !out_summary.look_bundle_name.empty() &&
+                    out_summary.look_bundle_name != p_val->string_value) {
+                    out_error = "boss_events.json conflicting top-level look_bundle_name and hd2d_look_bundle.preset";
+                    return false;
+                }
+                out_summary.look_bundle_name = p_val->string_value;
+            }
+        }
+    }
+
+    const bool use_builtin_bundle = preset_is_bundle || name_is_builtin_bundle;
+    const Hd2dLookBundlePresetId builtin_bundle_id =
+        preset_is_bundle ? preset_bundle_id : name_bundle_id;
+    const Hd2dLookDevBundlePreset builtin_bundle = use_builtin_bundle
+        ? make_hd2d_look_bundle_preset(builtin_bundle_id)
+        : Hd2dLookDevBundlePreset{};
 
     auto diff_f = [](float a, float b) noexcept {
         return std::fabs(a - b) > 0.001f;
@@ -2217,6 +2298,18 @@ inline bool parse_scene_hd2d_look_bundle(
     bool bundle_has_preset = false;
     bool bundle_preset_custom = false;
     Hd2dCameraPresetId bundle_preset = Hd2dCameraPresetId::classic_flat;
+    if (use_builtin_bundle) {
+        bundle_cam = builtin_bundle.camera;
+        bundle_has_cam = true;
+        bundle_has_preset = true;
+        bundle_preset_custom = !infer_hd2d_camera_preset(bundle_cam, bundle_preset);
+    } else if (preset_is_camera) {
+        bundle_cam = make_hd2d_camera_preset(preset_cam_id);
+        bundle_has_cam = true;
+        bundle_has_preset = true;
+        bundle_preset_custom = false;
+        bundle_preset = preset_cam_id;
+    }
 
     if (const ClassicJsonValue* bp_val = val.find("hd2d_camera_preset")) {
         if (bp_val->type != ClassicJsonType::null_value) {
@@ -2313,9 +2406,11 @@ inline bool parse_scene_hd2d_look_bundle(
         out_summary.hd2d_camera_preset_custom = bundle_preset_custom;
     }
 
+    bool bundle_has_rim = false;
+    RenderSpriteRimSpec seeded_rim = use_builtin_bundle ? builtin_bundle.sprite_rim : RenderSpriteRimSpec{};
     if (const ClassicJsonValue* rim_val = val.find("sprite_rim")) {
         if (rim_val->type != ClassicJsonType::null_value) {
-            RenderSpriteRimSpec b_rim{};
+            RenderSpriteRimSpec b_rim = seeded_rim;
             std::uint16_t b_mf = 0u;
             bool has_b_mf = false;
             if (!parse_sprite_rim_object(
@@ -2342,12 +2437,19 @@ inline bool parse_scene_hd2d_look_bundle(
             }
             out_summary.has_sprite_rim = true;
             out_summary.sprite_rim = b_rim;
+            bundle_has_rim = true;
         }
     }
+    if (!bundle_has_rim && use_builtin_bundle && !out_summary.has_sprite_rim) {
+        out_summary.has_sprite_rim = true;
+        out_summary.sprite_rim = seeded_rim;
+    }
 
+    bool bundle_has_db = false;
+    RenderDofBloomSpec seeded_db = use_builtin_bundle ? builtin_bundle.dof_bloom : RenderDofBloomSpec{};
     if (const ClassicJsonValue* db_val = val.find("dof_bloom")) {
         if (db_val->type != ClassicJsonType::null_value) {
-            RenderDofBloomSpec b_db{};
+            RenderDofBloomSpec b_db = seeded_db;
             std::uint16_t b_mf = 0u;
             bool has_b_mf = false;
             if (!parse_dof_bloom_object(
@@ -2372,12 +2474,19 @@ inline bool parse_scene_hd2d_look_bundle(
             }
             out_summary.has_dof_bloom = true;
             out_summary.dof_bloom = b_db;
+            bundle_has_db = true;
         }
     }
+    if (!bundle_has_db && use_builtin_bundle && !out_summary.has_dof_bloom) {
+        out_summary.has_dof_bloom = true;
+        out_summary.dof_bloom = seeded_db;
+    }
 
+    bool bundle_has_cg = false;
+    RenderColorGradeSpec seeded_cg = use_builtin_bundle ? builtin_bundle.color_grade : RenderColorGradeSpec{};
     if (const ClassicJsonValue* cg_val = val.find("color_grade")) {
         if (cg_val->type != ClassicJsonType::null_value) {
-            RenderColorGradeSpec b_cg{};
+            RenderColorGradeSpec b_cg = seeded_cg;
             std::uint16_t b_mf = 0u;
             bool has_b_mf = false;
             if (!parse_color_grade_object(
@@ -2404,12 +2513,19 @@ inline bool parse_scene_hd2d_look_bundle(
             }
             out_summary.has_color_grade = true;
             out_summary.color_grade = b_cg;
+            bundle_has_cg = true;
         }
     }
+    if (!bundle_has_cg && use_builtin_bundle && !out_summary.has_color_grade) {
+        out_summary.has_color_grade = true;
+        out_summary.color_grade = seeded_cg;
+    }
 
+    bool bundle_has_at = false;
+    RenderAtmosphereSpec seeded_at = use_builtin_bundle ? builtin_bundle.atmosphere : RenderAtmosphereSpec{};
     if (const ClassicJsonValue* at_val = val.find("atmosphere")) {
         if (at_val->type != ClassicJsonType::null_value) {
-            RenderAtmosphereSpec b_at{};
+            RenderAtmosphereSpec b_at = seeded_at;
             std::uint16_t b_mf = 0u;
             bool has_b_mf = false;
             if (!parse_atmosphere_object(
@@ -2434,7 +2550,12 @@ inline bool parse_scene_hd2d_look_bundle(
             }
             out_summary.has_atmosphere = true;
             out_summary.atmosphere = b_at;
+            bundle_has_at = true;
         }
+    }
+    if (!bundle_has_at && use_builtin_bundle && !out_summary.has_atmosphere) {
+        out_summary.has_atmosphere = true;
+        out_summary.atmosphere = seeded_at;
     }
 
     if (const ClassicJsonValue* rig_v = val.find("ambient_rig")) {
@@ -2891,6 +3012,8 @@ inline bool parse_boss_event_rules_json(
             kv.first != "hd2d_camera" &&
             kv.first != "hd2d_camera_morph" &&
             kv.first != "hd2d_camera_preset" &&
+            kv.first != "preset" &&
+            kv.first != "look_bundle_name" &&
             kv.first != "dof_bloom" &&
             kv.first != "color_grade" &&
             kv.first != "atmosphere" &&
@@ -2914,6 +3037,85 @@ inline bool parse_boss_event_rules_json(
             return false;
         }
     }
+    if (const ClassicJsonValue* bn_val = parsed.root.find("look_bundle_name")) {
+        if (bn_val->type != ClassicJsonType::null_value) {
+            if (bn_val->type != ClassicJsonType::string ||
+                bn_val->string_value.empty() ||
+                bn_val->string_value.size() >= 48u ||
+                scene_detail::contains_scene_control_chars(bn_val->string_value)) {
+                out_error = "boss_events.json look_bundle_name must be printable string (1..47 chars)";
+                return false;
+            }
+            staged_summary.has_look_bundle = true;
+            staged_summary.look_bundle_name = bn_val->string_value;
+            Hd2dLookBundlePresetId bn_id = Hd2dLookBundlePresetId::classic_flat;
+            if (parse_hd2d_look_bundle_preset(bn_val->string_value, bn_id)) {
+                const Hd2dLookDevBundlePreset b = make_hd2d_look_bundle_preset(bn_id);
+                staged_summary.has_hd2d_camera = true;
+                staged_summary.hd2d_camera = b.camera;
+                staged_summary.has_hd2d_camera_preset = true;
+                staged_summary.hd2d_camera_preset_custom =
+                    !infer_hd2d_camera_preset(b.camera, staged_summary.hd2d_camera_preset);
+                staged_summary.has_sprite_rim = true;
+                staged_summary.sprite_rim = b.sprite_rim;
+                staged_summary.has_dof_bloom = true;
+                staged_summary.dof_bloom = b.dof_bloom;
+                staged_summary.has_color_grade = true;
+                staged_summary.color_grade = b.color_grade;
+                staged_summary.has_atmosphere = true;
+                staged_summary.atmosphere = b.atmosphere;
+            }
+        }
+    }
+    if (const ClassicJsonValue* pr_val = parsed.root.find("preset")) {
+        if (pr_val->type != ClassicJsonType::null_value) {
+            if (pr_val->type != ClassicJsonType::string) {
+                out_error = "boss_events.json preset must be a preset string";
+                return false;
+            }
+            Hd2dLookBundlePresetId bp_id = Hd2dLookBundlePresetId::classic_flat;
+            Hd2dCameraPresetId cp_id = Hd2dCameraPresetId::classic_flat;
+            if (parse_hd2d_look_bundle_preset(pr_val->string_value, bp_id)) {
+                if (staged_summary.has_look_bundle &&
+                    staged_summary.look_bundle_name != pr_val->string_value) {
+                    out_error = "boss_events.json conflicting look_bundle_name and preset values";
+                    return false;
+                }
+                const Hd2dLookDevBundlePreset b = make_hd2d_look_bundle_preset(bp_id);
+                staged_summary.has_look_bundle = true;
+                staged_summary.look_bundle_name = pr_val->string_value;
+                staged_summary.has_hd2d_camera = true;
+                staged_summary.hd2d_camera = b.camera;
+                staged_summary.has_hd2d_camera_preset = true;
+                staged_summary.hd2d_camera_preset_custom =
+                    !infer_hd2d_camera_preset(b.camera, staged_summary.hd2d_camera_preset);
+                staged_summary.has_sprite_rim = true;
+                staged_summary.sprite_rim = b.sprite_rim;
+                staged_summary.has_dof_bloom = true;
+                staged_summary.dof_bloom = b.dof_bloom;
+                staged_summary.has_color_grade = true;
+                staged_summary.color_grade = b.color_grade;
+                staged_summary.has_atmosphere = true;
+                staged_summary.atmosphere = b.atmosphere;
+            } else if (parse_hd2d_camera_preset(pr_val->string_value, cp_id)) {
+                Hd2dLookBundlePresetId existing_bn = Hd2dLookBundlePresetId::classic_flat;
+                if (staged_summary.has_look_bundle &&
+                    parse_hd2d_look_bundle_preset(staged_summary.look_bundle_name, existing_bn) &&
+                    existing_bn != Hd2dLookBundlePresetId::classic_flat) {
+                    out_error = "boss_events.json conflicting look_bundle_name and camera preset";
+                    return false;
+                }
+                staged_summary.has_hd2d_camera_preset = true;
+                staged_summary.hd2d_camera_preset_custom = false;
+                staged_summary.hd2d_camera_preset = cp_id;
+                staged_summary.has_hd2d_camera = true;
+                staged_summary.hd2d_camera = make_hd2d_camera_preset(cp_id);
+            } else {
+                out_error = "boss_events.json unknown preset: " + pr_val->string_value;
+                return false;
+            }
+        }
+    }
     if (const ClassicJsonValue* hp_val = parsed.root.find("hd2d_camera_preset")) {
         if (hp_val->type != ClassicJsonType::null_value) {
             if (hp_val->type != ClassicJsonType::string) {
@@ -2925,16 +3127,46 @@ inline bool parse_boss_event_rules_json(
                 staged_summary.hd2d_camera_preset_custom = true;
             } else {
                 Hd2dCameraPresetId preset_id = Hd2dCameraPresetId::classic_flat;
-                if (!parse_hd2d_camera_preset(hp_val->string_value, preset_id)) {
+                Hd2dLookBundlePresetId bundle_id = Hd2dLookBundlePresetId::classic_flat;
+                if (parse_hd2d_camera_preset(hp_val->string_value, preset_id)) {
+                    if (staged_summary.has_hd2d_camera_preset &&
+                        !staged_summary.hd2d_camera_preset_custom &&
+                        staged_summary.hd2d_camera_preset != preset_id) {
+                        out_error = "boss_events.json conflicting preset and hd2d_camera_preset values";
+                        return false;
+                    }
+                    staged_summary.has_hd2d_camera_preset = true;
+                    staged_summary.hd2d_camera_preset_custom = false;
+                    staged_summary.hd2d_camera_preset = preset_id;
+                    staged_summary.has_hd2d_camera = true;
+                    staged_summary.hd2d_camera = make_hd2d_camera_preset(preset_id);
+                } else if (parse_hd2d_look_bundle_preset(hp_val->string_value, bundle_id)) {
+                    if (staged_summary.has_look_bundle &&
+                        staged_summary.look_bundle_name != hp_val->string_value) {
+                        out_error = "boss_events.json conflicting look_bundle_name and hd2d_camera_preset";
+                        return false;
+                    }
+                    const Hd2dLookDevBundlePreset b = make_hd2d_look_bundle_preset(bundle_id);
+                    staged_summary.has_look_bundle = true;
+                    staged_summary.look_bundle_name = hp_val->string_value;
+                    staged_summary.has_hd2d_camera = true;
+                    staged_summary.hd2d_camera = b.camera;
+                    staged_summary.has_hd2d_camera_preset = true;
+                    staged_summary.hd2d_camera_preset_custom =
+                        !infer_hd2d_camera_preset(b.camera, staged_summary.hd2d_camera_preset);
+                    staged_summary.has_sprite_rim = true;
+                    staged_summary.sprite_rim = b.sprite_rim;
+                    staged_summary.has_dof_bloom = true;
+                    staged_summary.dof_bloom = b.dof_bloom;
+                    staged_summary.has_color_grade = true;
+                    staged_summary.color_grade = b.color_grade;
+                    staged_summary.has_atmosphere = true;
+                    staged_summary.atmosphere = b.atmosphere;
+                } else {
                     out_error =
                         "boss_events.json unknown hd2d_camera_preset: " + hp_val->string_value;
                     return false;
                 }
-                staged_summary.has_hd2d_camera_preset = true;
-                staged_summary.hd2d_camera_preset_custom = false;
-                staged_summary.hd2d_camera_preset = preset_id;
-                staged_summary.has_hd2d_camera = true;
-                staged_summary.hd2d_camera = make_hd2d_camera_preset(preset_id);
             }
         }
     }
@@ -2946,7 +3178,9 @@ inline bool parse_boss_event_rules_json(
     }
     if (const ClassicJsonValue* rim_val = parsed.root.find("sprite_rim")) {
         if (rim_val->type != ClassicJsonType::null_value) {
-            RenderSpriteRimSpec rim{};
+            RenderSpriteRimSpec rim = staged_summary.has_sprite_rim
+                ? staged_summary.sprite_rim
+                : RenderSpriteRimSpec{};
             std::uint16_t rim_mf = 0u;
             bool has_rim_mf = false;
             if (!scene_detail::parse_sprite_rim_object(
@@ -2967,7 +3201,9 @@ inline bool parse_boss_event_rules_json(
     }
     if (const ClassicJsonValue* db_val = parsed.root.find("dof_bloom")) {
         if (db_val->type != ClassicJsonType::null_value) {
-            RenderDofBloomSpec db{};
+            RenderDofBloomSpec db = staged_summary.has_dof_bloom
+                ? staged_summary.dof_bloom
+                : RenderDofBloomSpec{};
             std::uint16_t db_mf = 0u;
             bool has_db_mf = false;
             if (!scene_detail::parse_dof_bloom_object(
@@ -2988,7 +3224,9 @@ inline bool parse_boss_event_rules_json(
     }
     if (const ClassicJsonValue* cg_val = parsed.root.find("color_grade")) {
         if (cg_val->type != ClassicJsonType::null_value) {
-            RenderColorGradeSpec cg{};
+            RenderColorGradeSpec cg = staged_summary.has_color_grade
+                ? staged_summary.color_grade
+                : RenderColorGradeSpec{};
             std::uint16_t cg_mf = 0u;
             bool has_cg_mf = false;
             if (!scene_detail::parse_color_grade_object(
@@ -3009,7 +3247,9 @@ inline bool parse_boss_event_rules_json(
     }
     if (const ClassicJsonValue* at_val = parsed.root.find("atmosphere")) {
         if (at_val->type != ClassicJsonType::null_value) {
-            RenderAtmosphereSpec at{};
+            RenderAtmosphereSpec at = staged_summary.has_atmosphere
+                ? staged_summary.atmosphere
+                : RenderAtmosphereSpec{};
             std::uint16_t at_mf = 0u;
             bool has_at_mf = false;
             if (!scene_detail::parse_atmosphere_object(

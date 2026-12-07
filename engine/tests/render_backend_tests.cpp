@@ -1888,6 +1888,63 @@ void test_real_hardware_gpu_opengl33_if_available() {
                       a_sheen.top_horizon.b == a_flat.top_horizon.b,
                     "real GPU enforces uHd2dAtmosSkyMix, directional uHd2dAtmosSunShaft/SunAzimuthDeg, and uHd2dAtmosWeatherSheen cleanly");
             }
+
+            // Sprint 18 Wave D: Live GL 3.3 Core named HD-2D Look-Dev Bundle preset matrix & classic_flat bit-identity.
+            {
+                auto run_named_bundle_gpu = [&](bool push_bundle, Hd2dLookBundlePresetId id) {
+                    scratch.begin_frame();
+                    RenderCommandList c(scratch);
+                    c.push_clear(ClassicRgbaColor{34u, 114u, 52u, 255u});
+                    if (push_bundle) {
+                        const Hd2dLookDevBundlePreset b = make_hd2d_look_bundle_preset(id);
+                        c.push_perspective_camera(b.camera);
+                        c.push_sprite_rim(b.sprite_rim);
+                        c.push_dof_bloom(b.dof_bloom);
+                        c.push_color_grade(b.color_grade);
+                        c.push_atmosphere(b.atmosphere);
+                    }
+                    for (int idx = 0; idx < 4; ++idx) {
+                        c.push_sprite_quad(RenderSpriteQuadPayload{
+                            24.0f + static_cast<float>(idx) * 24.0f,
+                            36.0f + static_cast<float>(idx) * 18.0f,
+                            16.0f, 18.0f, 8.0f, 9.0f,
+                            static_cast<std::uint32_t>(20 + idx),
+                            ClassicRgbaColor{150u, 170u, 210u, 255u},
+                            static_cast<std::uint8_t>(idx & 1), false, false}, 2u);
+                    }
+                    check(gpu.execute(c) && gpu.last_gl_error() == 0u && gpu.present_surface() != nullptr,
+                        "real GPU executes Sprint 18 D named Look-Dev bundle snapshot");
+                    std::vector<std::uint8_t> px = gpu.present_surface()->pixels;
+                    scratch.end_frame();
+                    return px;
+                };
+
+                const std::vector<std::uint8_t> pure2d =
+                    run_named_bundle_gpu(false, Hd2dLookBundlePresetId::classic_flat);
+                const std::vector<std::uint8_t> flat =
+                    run_named_bundle_gpu(true, Hd2dLookBundlePresetId::classic_flat);
+                const std::vector<std::uint8_t> noon1 =
+                    run_named_bundle_gpu(true, Hd2dLookBundlePresetId::tsubasa_hd2d_noon);
+                const std::vector<std::uint8_t> noon2 =
+                    run_named_bundle_gpu(true, Hd2dLookBundlePresetId::tsubasa_hd2d_noon);
+                const std::vector<std::uint8_t> night =
+                    run_named_bundle_gpu(true, Hd2dLookBundlePresetId::tsubasa_hd2d_night_floodlight);
+                const std::vector<std::uint8_t> rain =
+                    run_named_bundle_gpu(true, Hd2dLookBundlePresetId::tsubasa_hd2d_rain_derby);
+                const std::vector<std::uint8_t> restore =
+                    run_named_bundle_gpu(true, Hd2dLookBundlePresetId::classic_flat);
+
+                check(flat == pure2d &&
+                      restore == pure2d &&
+                      noon1 == noon2 &&
+                      noon1 != pure2d &&
+                      night != pure2d &&
+                      rain != pure2d &&
+                      noon1 != night &&
+                      noon1 != rain &&
+                      night != rain,
+                    "real GPU produces deterministic pairwise-distinct deltas for all 3 HD-2D Look-Dev bundles and bit-exact classic_flat");
+            }
         }
 
         std::cout << "[GPU_GL33_PASS] " << gpu.capabilities().diagnostic << "\n";
@@ -2911,6 +2968,102 @@ void test_sprint18_wave_c_atmosphere_dual_backend_parity() {
     }
 }
 
+void test_sprint18_wave_d_named_bundle_dual_backend_diff_matrix() {
+    auto sw = std::make_unique<SoftwareRenderBackend>();
+    auto gl_fallback = std::make_unique<OpenGl33RenderBackend>();
+    check(sw->initialize(128, 128, ClassicPixelFormat::rgba8888) &&
+          gl_fallback->initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "Sprint 18 D backends initialize cleanly for Look-Dev bundle diff matrix");
+
+    auto pixel_delta_count = [](const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b) {
+        std::size_t diffs = 0u;
+        for (std::size_t i = 0u; i + 3u < a.size() && i + 3u < b.size(); i += 4u) {
+            if (a[i] != b[i] || a[i + 1u] != b[i + 1u] || a[i + 2u] != b[i + 2u] || a[i + 3u] != b[i + 3u]) {
+                ++diffs;
+            }
+        }
+        return diffs;
+    };
+
+    FrameScratchArena scratch(64u * 1024u);
+    IRenderBackend* backends[2] = {sw.get(), gl_fallback.get()};
+    for (IRenderBackend* be : backends) {
+        auto render_bundle = [&](bool push_bundle, Hd2dLookBundlePresetId id) {
+            scratch.begin_frame();
+            RenderCommandList c(scratch);
+            c.push_clear(ClassicRgbaColor{34u, 114u, 52u, 255u});
+            if (push_bundle) {
+                const Hd2dLookDevBundlePreset b = make_hd2d_look_bundle_preset(id);
+                c.push_perspective_camera(b.camera);
+                c.push_sprite_rim(b.sprite_rim);
+                c.push_dof_bloom(b.dof_bloom);
+                c.push_color_grade(b.color_grade);
+                c.push_atmosphere(b.atmosphere);
+            }
+            for (int idx = 0; idx < 4; ++idx) {
+                c.push_sprite_quad(RenderSpriteQuadPayload{
+                    24.0f + static_cast<float>(idx) * 24.0f,
+                    36.0f + static_cast<float>(idx) * 18.0f,
+                    16.0f, 18.0f, 8.0f, 9.0f,
+                    static_cast<std::uint32_t>(20 + idx),
+                    ClassicRgbaColor{150u, 170u, 210u, 255u},
+                    static_cast<std::uint8_t>(idx & 1), false, false}, 2u);
+            }
+            check(be->execute(c) && be->present_surface() != nullptr,
+                "Sprint 18 D backend executes Look-Dev bundle snapshot");
+            std::vector<std::uint8_t> px = be->present_surface()->pixels;
+            scratch.end_frame();
+            return px;
+        };
+
+        const std::vector<std::uint8_t> pure2d =
+            render_bundle(false, Hd2dLookBundlePresetId::classic_flat);
+        const std::vector<std::uint8_t> flat =
+            render_bundle(true, Hd2dLookBundlePresetId::classic_flat);
+        const std::vector<std::uint8_t> noon1 =
+            render_bundle(true, Hd2dLookBundlePresetId::tsubasa_hd2d_noon);
+        const std::vector<std::uint8_t> noon2 =
+            render_bundle(true, Hd2dLookBundlePresetId::tsubasa_hd2d_noon);
+        const std::vector<std::uint8_t> night =
+            render_bundle(true, Hd2dLookBundlePresetId::tsubasa_hd2d_night_floodlight);
+        const std::vector<std::uint8_t> rain =
+            render_bundle(true, Hd2dLookBundlePresetId::tsubasa_hd2d_rain_derby);
+        const std::vector<std::uint8_t> restore =
+            render_bundle(true, Hd2dLookBundlePresetId::classic_flat);
+
+        check(flat == pure2d &&
+              restore == pure2d &&
+              noon1 == noon2 &&
+              pixel_delta_count(noon1, pure2d) > 1000u &&
+              pixel_delta_count(night, pure2d) > 1000u &&
+              pixel_delta_count(rain, pure2d) > 1000u &&
+              noon1 != night &&
+              noon1 != rain &&
+              night != rain &&
+              !is_atmosphere_active(be->last_atmosphere()),
+            "Sprint 18 D SW and GL33 fallback produce deterministic non-zero diff matrix across named HD-2D bundles and bit-exact classic_flat");
+    }
+
+    // Verify SW and GL33-software-fallback remain pixel-identical for all 4 presets.
+    for (std::size_t bi = 0u; bi < kHd2dLookBundlePresetCount; ++bi) {
+        const Hd2dLookBundlePresetId id = static_cast<Hd2dLookBundlePresetId>(bi);
+        auto ecs = std::make_unique<PresentationEcsWorld>();
+        (void)ecs->sprites().upsert(kBallEntityId, SpriteQuad{1u, 16.0f, 16.0f, 8.0f, 8.0f, 0xFFFFFFFFu, 0u, false, false, true});
+        (void)ecs->transforms().upsert(kBallEntityId, Transform2D{64.0f, 64.0f, 1.0f, 1.0f, 0.0f, 0u});
+        ecs->set_hd2d_look_bundle_preset(id, true);
+
+        scratch.begin_frame();
+        RenderCommandList c_sw(scratch);
+        RenderCommandList c_gl(scratch);
+        populate_render_commands(*ecs, c_sw, 128, 128);
+        populate_render_commands(*ecs, c_gl, 128, 128);
+        check(sw->execute(c_sw) && gl_fallback->execute(c_gl) &&
+              sw->present_surface()->pixels == gl_fallback->present_surface()->pixels,
+            "Sprint 18 D SW and GL33 fallback execute populate_render_commands bit-identically across all 4 presets");
+        scratch.end_frame();
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2933,6 +3086,7 @@ int main() {
         test_sprint18_wave_a_dof_bloom_dual_backend_parity();
         test_sprint18_wave_b_color_grade_dual_backend_parity();
         test_sprint18_wave_c_atmosphere_dual_backend_parity();
+        test_sprint18_wave_d_named_bundle_dual_backend_diff_matrix();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

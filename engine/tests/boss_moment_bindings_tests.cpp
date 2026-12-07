@@ -2468,6 +2468,96 @@ void test_sprint18_wave_c_atmosphere_look_bundle_roundtrip() {
     }
 }
 
+void test_sprint18_wave_d_named_look_bundle_pack_parsing_and_roundtrip() {
+    auto rules = std::make_unique<std::array<BossEventRule, kMaxBossEventRules>>();
+    std::size_t rcount = 0u;
+    auto sched = std::make_unique<LightingSchedule>();
+    auto emitters = std::make_unique<ParticleEmitterProfileTable>();
+    auto zones = std::make_unique<PitchTriggerZoneTable>();
+    auto scene = std::make_unique<BossEventPackSceneSummary>();
+    std::string err;
+
+    const Hd2dLookDevBundlePreset noon_b = make_hd2d_look_bundle_preset(Hd2dLookBundlePresetId::tsubasa_hd2d_noon);
+    const Hd2dLookDevBundlePreset night_b = make_hd2d_look_bundle_preset(Hd2dLookBundlePresetId::tsubasa_hd2d_night_floodlight);
+
+    struct CaseSpec {
+        const char* json;
+        float expected_sheen;
+    };
+    const CaseSpec cases[] = {
+        {
+            "{\"schema_version\":1,\"rules\":[],\"hd2d_look_bundle\":{\"name\":\"tsubasa_hd2d_noon\"}}",
+            noon_b.atmosphere.weather_sheen
+        },
+        {
+            "{\"schema_version\":1,\"rules\":[],\"hd2d_look_bundle\":{\"preset\":\"tsubasa_hd2d_night_floodlight\"}}",
+            night_b.atmosphere.weather_sheen
+        },
+        {
+            "{\"schema_version\":1,\"rules\":[],\"look_bundle_name\":\"tsubasa_hd2d_rain_derby\",\"atmosphere\":{\"weather_sheen\":0.91}}",
+            0.91f
+        },
+        {
+            "{\"schema_version\":1,\"rules\":[],\"preset\":\"tsubasa_hd2d_noon\"}",
+            noon_b.atmosphere.weather_sheen
+        }
+    };
+    for (const CaseSpec& cs : cases) {
+        *scene = BossEventPackSceneSummary{};
+        err.clear();
+        check(parse_boss_event_rules_json(
+                  cs.json, *rules, rcount, sched.get(), emitters.get(), zones.get(), scene.get(), err) &&
+              err.empty() &&
+              scene->has_hd2d_camera &&
+              scene->has_sprite_rim &&
+              scene->has_dof_bloom &&
+              scene->has_color_grade &&
+              scene->has_atmosphere &&
+              scene->has_look_bundle &&
+              std::abs(scene->atmosphere.weather_sheen - cs.expected_sheen) < 1e-4f,
+            "Sprint 18 D boss_events.json selects named Look-Dev bundle preset cleanly");
+    }
+    check(std::abs(scene->hd2d_camera.shadow_softness - noon_b.camera.shadow_softness) < 1e-4f &&
+          std::abs(scene->sprite_rim.intensity - noon_b.sprite_rim.intensity) < 1e-4f &&
+          std::abs(scene->dof_bloom.bloom_threshold - noon_b.dof_bloom.bloom_threshold) < 1e-4f &&
+          std::abs(scene->color_grade.contrast - noon_b.color_grade.contrast) < 1e-4f &&
+          std::abs(scene->atmosphere.sun_shaft_intensity - noon_b.atmosphere.sun_shaft_intensity) < 1e-4f,
+        "Sprint 18 D Look-Dev bundle preset populates all 5 components accurately");
+
+    auto disp = std::make_unique<BossEventRuleDispatcher>();
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    ecs->set_hd2d_look_bundle_preset(Hd2dLookBundlePresetId::tsubasa_hd2d_night_floodlight, true);
+    const std::string ser = serialize_boss_event_pack_json(*disp, *ecs);
+    auto scene_rt = std::make_unique<BossEventPackSceneSummary>();
+    check(parse_boss_event_rules_json(
+              ser, *rules, rcount, sched.get(), emitters.get(), zones.get(), scene_rt.get(), err) &&
+          scene_rt->has_look_bundle &&
+          scene_rt->look_bundle_name == "tsubasa_hd2d_night_floodlight" &&
+          std::abs(scene_rt->hd2d_camera.shadow_softness - night_b.camera.shadow_softness) < 1e-3f &&
+          std::abs(scene_rt->sprite_rim.intensity - night_b.sprite_rim.intensity) < 1e-3f &&
+          std::abs(scene_rt->dof_bloom.bloom_knee - night_b.dof_bloom.bloom_knee) < 1e-3f &&
+          std::abs(scene_rt->color_grade.vignette_strength - night_b.color_grade.vignette_strength) < 1e-3f &&
+          std::abs(scene_rt->atmosphere.sun_azimuth_deg - night_b.atmosphere.sun_azimuth_deg) < 0.2f,
+        "Sprint 18 D serialize -> parse round-trips built-in Look-Dev bundle losslessly");
+
+    const char* bad_packs[] = {
+        "{\"schema_version\":1,\"preset\":\"nonexistent_hd2d_bundle\",\"rules\":[]}",
+        "{\"schema_version\":1,\"look_bundle_name\":\"\",\"rules\":[]}",
+        "{\"schema_version\":1,\"look_bundle_name\":\"tsubasa_hd2d_noon\",\"preset\":\"tsubasa_hd2d_rain_derby\",\"rules\":[]}",
+        "{\"schema_version\":1,\"hd2d_look_bundle\":{\"name\":\"tsubasa_hd2d_noon\",\"preset\":\"tsubasa_hd2d_rain_derby\"},\"rules\":[]}",
+        "{\"schema_version\":1,\"hd2d_look_bundle\":{\"preset\":\"unknown_bundle\"},\"rules\":[]}",
+        "{\"schema_version\":1,\"hd2d_look_bundle\":{\"preset\":\"tsubasa_hd2d_noon\",\"atmosphere\":{\"weather_sheen\":1.4}},\"rules\":[]}"
+    };
+    for (const char* bad : bad_packs) {
+        std::string berr;
+        check(!parse_boss_event_rules_json(
+                  bad, *rules, rcount, sched.get(), emitters.get(), zones.get(), scene_rt.get(), berr) &&
+              !berr.empty() &&
+              scene_rt->look_bundle_name == "tsubasa_hd2d_night_floodlight",
+            "Sprint 18 D rejects bad/conflicting Look-Dev bundle payloads atomically");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2500,6 +2590,7 @@ int main() {
         test_sprint18_wave_a_dof_bloom_look_bundle_roundtrip();
         test_sprint18_wave_b_color_grade_look_bundle_roundtrip();
         test_sprint18_wave_c_atmosphere_look_bundle_roundtrip();
+        test_sprint18_wave_d_named_look_bundle_pack_parsing_and_roundtrip();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

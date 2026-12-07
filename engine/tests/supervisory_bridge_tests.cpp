@@ -5805,6 +5805,141 @@ void test_sprint18_wave_c_atmosphere_rpc_morph_diff_and_lockout() {
     bridge.stop();
 }
 
+void test_sprint18_wave_d_look_bundle_presets_rpc_dual_backend_diff_and_lockout() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    auto disp = std::make_unique<agy::BossEventRuleDispatcher>();
+    auto sw = std::make_unique<SoftwareRenderBackend>();
+    auto gl_fallback = std::make_unique<OpenGl33RenderBackend>();
+    check(sw->initialize(128, 128, ClassicPixelFormat::rgba8888) &&
+          gl_fallback->initialize(128, 128, ClassicPixelFormat::rgba8888),
+        "Sprint 18 D dual backends initialize cleanly");
+    (void)ecs->sprites().upsert(
+        kBallEntityId, SpriteQuad{1u, 18.0f, 18.0f, 9.0f, 9.0f, 0xFFFFFFFFu, 0u, false, false, true});
+    (void)ecs->transforms().upsert(kBallEntityId, Transform2D{64.0f, 64.0f, 1.0f, 1.0f, 0.0f, 0u});
+    ClassicShaderPreset shader{};
+
+    SupervisoryBridge bridge(static_cast<std::uint16_t>(0u), false);
+    bridge.set_presentation_ecs(ecs.get());
+    bridge.set_boss_event_dispatcher(disp.get());
+
+    // 1. -32602 validation for bad preset names, conflicts, control chars, and out-of-range overrides.
+    const char* bad_rpcs[] = {
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"set_hd2d_camera\",\"params\":{\"preset\":\"tsubasa_hd2d_unknown\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"set_hd2d_camera\",\"params\":{\"preset\":\"tsubasa_hd2d_noon\",\"look_bundle_name\":\"tsubasa_hd2d_rain_derby\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"set_hd2d_camera\",\"params\":{\"preset\":\"hd2d_broadcast\",\"look_bundle_name\":\"tsubasa_hd2d_noon\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"set_hd2d_camera\",\"params\":{\"look_bundle_name\":\"tsubasa_hd2d_noon\",\"weather_sheen\":1.8}}"
+    };
+    for (const char* req : bad_rpcs) {
+        const ClassicJsonParseResult p_bad = parse_classic_json(bridge.process_json_rpc_line(req));
+        check(p_bad.ok && p_bad.root.find("error")->find("code")->int_value == kJsonRpcInvalidParams,
+            "Sprint 18 D rejects invalid/conflicting Look-Dev bundle preset RPC with -32602");
+    }
+
+    const ClassicJsonParseResult p_bad_imp = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":"
+        "\"{\\\"schema_version\\\":1,\\\"rules\\\":[],\\\"hd2d_look_bundle\\\":{\\\"preset\\\":\\\"bad_bundle\\\"}}\"}}"));
+    check(p_bad_imp.ok && p_bad_imp.root.find("error")->find("code")->int_value == kJsonRpcInvalidParams,
+        "Sprint 18 D rejects unknown bundle preset inside import_fx_scene_json with -32602");
+
+    // 2. Snapshot pure 2D Classic baseline on both backends, then cycle named bundles via RPC & import.
+    FrameScratchArena scratch(64u * 1024u);
+    auto render_current_ecs = [&](IRenderBackend& be) -> std::vector<std::uint8_t> {
+        scratch.begin_frame();
+        RenderCommandList cmds(scratch);
+        populate_render_commands(*ecs, cmds, 128, 128);
+        check(be.execute(cmds) && be.present_surface() != nullptr,
+            "Sprint 18 D executes populate_render_commands from RPC state");
+        std::vector<std::uint8_t> px = be.present_surface()->pixels;
+        scratch.end_frame();
+        return px;
+    };
+
+    const std::vector<std::uint8_t> sw_pure = render_current_ecs(*sw);
+    const std::vector<std::uint8_t> gl_pure = render_current_ecs(*gl_fallback);
+    check(sw_pure == gl_pure, "Sprint 18 D SW and GL33 fallback match on pure 2D Classic baseline");
+
+    const ClassicJsonParseResult p_dry = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"set_hd2d_camera\","
+        "\"params\":{\"dry_run\":true,\"preset\":\"tsubasa_hd2d_noon\"}}"));
+    check(p_dry.ok && p_dry.root.find("result")->find("dry_run")->bool_value == true &&
+          p_dry.root.find("result")->find("look_bundle_name")->string_value == "tsubasa_hd2d_noon" &&
+          !is_hd2d_camera_active(ecs->hd2d_camera()) &&
+          bridge.drain_commands().empty(),
+        "Sprint 18 D dry_run validates built-in Look-Dev bundle preset without mutating ECS");
+
+    auto apply_and_capture = [&](const char* req_json, std::string_view expected_name) {
+        const ClassicJsonParseResult p = parse_classic_json(bridge.process_json_rpc_line(req_json));
+        check(p.ok && p.root.find("result") != nullptr &&
+              p.root.find("result")->find("accepted")->bool_value == true,
+            "Sprint 18 D applies named Look-Dev bundle RPC cleanly");
+        for (const auto& cmd : bridge.drain_commands()) {
+            check(apply_supervisory_command(cmd, *ecs, sw.get(), shader, false, disp.get()),
+                "Sprint 18 D supervisory command applies onto ECS");
+        }
+        check(ecs->effective_look_bundle_name() == expected_name,
+            "Sprint 18 D ECS effective_look_bundle_name matches selected preset");
+        const std::vector<std::uint8_t> sw_px = render_current_ecs(*sw);
+        const std::vector<std::uint8_t> gl_px = render_current_ecs(*gl_fallback);
+        check(sw_px == gl_px, "Sprint 18 D SW and GL33 fallback produce identical snapshot for named preset");
+        return sw_px;
+    };
+
+    const std::vector<std::uint8_t> px_noon = apply_and_capture(
+        "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"set_hd2d_camera\",\"params\":{\"preset\":\"tsubasa_hd2d_noon\"}}",
+        "tsubasa_hd2d_noon");
+    const std::vector<std::uint8_t> px_night = apply_and_capture(
+        "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"set_hd2d_camera\",\"params\":{\"look_bundle_name\":\"tsubasa_hd2d_night_floodlight\"}}",
+        "tsubasa_hd2d_night_floodlight");
+    const std::vector<std::uint8_t> px_rain = apply_and_capture(
+        "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":"
+        "\"{\\\"schema_version\\\":1,\\\"rules\\\":[],\\\"hd2d_look_bundle\\\":{\\\"name\\\":\\\"tsubasa_hd2d_rain_derby\\\"}}\"}}",
+        "tsubasa_hd2d_rain_derby");
+
+    check(px_noon != sw_pure &&
+          px_night != sw_pure &&
+          px_rain != sw_pure &&
+          px_noon != px_night &&
+          px_noon != px_rain &&
+          px_night != px_rain,
+        "Sprint 18 D all 3 named Look-Dev bundle presets yield deterministic non-zero distinct visual deltas");
+
+    // 3. export_fx_scene_json + diff_fx_scene round-trip, then restore classic_flat bit-for-bit.
+    const ClassicJsonParseResult p_exp = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"export_fx_scene_json\",\"params\":{}}"));
+    const std::string esc_rain = agy::detail::escape_boss_pack_json_string(
+        p_exp.root.find("result")->find("json")->string_value);
+    const ClassicJsonParseResult p_diff_same = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":" + esc_rain + "}}"));
+    const ClassicJsonParseResult p_diff_noon = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":16,\"method\":\"diff_fx_scene\",\"params\":{\"scene_json\":"
+        "\"{\\\"schema_version\\\":1,\\\"rules\\\":[],\\\"hd2d_look_bundle\\\":{\\\"name\\\":\\\"tsubasa_hd2d_noon\\\"}}\"}}"));
+    check(p_diff_same.ok &&
+          p_diff_same.root.find("result")->find("look_bundle_changed")->bool_value == false &&
+          p_diff_noon.ok &&
+          p_diff_noon.root.find("result")->find("look_bundle_changed")->bool_value == true &&
+          p_diff_noon.root.find("result")->find("atmosphere_changed")->bool_value == true &&
+          p_diff_noon.root.find("result")->find("color_grade_changed")->bool_value == true,
+        "Sprint 18 D diff_fx_scene compares full Look-Dev bundle presets accurately");
+
+    const std::vector<std::uint8_t> px_restore = apply_and_capture(
+        "{\"jsonrpc\":\"2.0\",\"id\":17,\"method\":\"set_hd2d_camera\",\"params\":{\"look_bundle_name\":\"classic_flat\"}}",
+        "classic_flat");
+    check(px_restore == sw_pure,
+        "Sprint 18 D look_bundle_name=classic_flat restores bit-exact 2D Classic output");
+
+    // 4. Classic Original -32001 lockout blocks both set_hd2d_camera & import_fx_scene_json for bundles.
+    bridge.set_original_rules_locked(true);
+    const ClassicJsonParseResult p_lock_set = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":18,\"method\":\"set_hd2d_camera\",\"params\":{\"preset\":\"tsubasa_hd2d_noon\"}}"));
+    const ClassicJsonParseResult p_lock_imp = parse_classic_json(bridge.process_json_rpc_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":19,\"method\":\"import_fx_scene_json\",\"params\":{\"json\":" + esc_rain + "}}"));
+    check(p_lock_set.ok && p_lock_set.root.find("error")->find("code")->int_value == kJsonRpcOriginalLockedOut &&
+          p_lock_imp.ok && p_lock_imp.root.find("error")->find("code")->int_value == kJsonRpcOriginalLockedOut,
+        "Sprint 18 D Classic Original locks out Look-Dev bundle preset RPCs and scene imports with -32001");
+
+    bridge.stop();
+}
+
 } // namespace
 
 int main() {
@@ -5861,6 +5996,7 @@ int main() {
         test_sprint18_wave_a_dof_bloom_rpc_morph_diff_and_lockout();
         test_sprint18_wave_b_color_grade_rpc_morph_diff_and_lockout();
         test_sprint18_wave_c_atmosphere_rpc_morph_diff_and_lockout();
+        test_sprint18_wave_d_look_bundle_presets_rpc_dual_backend_diff_and_lockout();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

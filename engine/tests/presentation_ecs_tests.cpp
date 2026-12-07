@@ -1676,6 +1676,104 @@ void test_sprint18_wave_c_atmosphere_pod_morph_and_lockout() {
         "Sprint 18 C Classic Original lockout resets RenderAtmosphereSpec to neutral defaults");
 }
 
+void test_sprint18_wave_d_named_look_bundle_presets_and_lockout() {
+    auto ecs = std::make_unique<PresentationEcsWorld>();
+    const std::uint64_t baseline_digest = ecs->compute_fx_scene_digest();
+
+    Hd2dLookBundlePresetId bad_id = Hd2dLookBundlePresetId::classic_flat;
+    check(!parse_hd2d_look_bundle_preset("unknown_bundle", bad_id) &&
+          !parse_hd2d_look_bundle_preset("", bad_id),
+        "Sprint 18 D rejects unknown Look-Dev bundle preset names");
+
+    // 1. classic_flat preserves zero-override 2D Classic identity bit-for-bit.
+    const Hd2dLookDevBundlePreset flat_b =
+        make_hd2d_look_bundle_preset(Hd2dLookBundlePresetId::classic_flat);
+    check(flat_b.name == "classic_flat" &&
+          !is_hd2d_camera_active(flat_b.camera) &&
+          !is_sprite_rim_active(flat_b.sprite_rim) &&
+          !is_dof_bloom_active(flat_b.dof_bloom) &&
+          !is_color_grade_active(flat_b.color_grade) &&
+          !is_atmosphere_active(flat_b.atmosphere),
+        "Sprint 18 D classic_flat Look-Dev bundle preset is zero-override 2D Classic identity");
+
+    ecs->set_hd2d_look_bundle_preset(Hd2dLookBundlePresetId::classic_flat, true);
+    check(ecs->effective_look_bundle_name() == "classic_flat" &&
+          ecs->compute_fx_scene_digest() == baseline_digest,
+        "Sprint 18 D applying classic_flat bundle keeps baseline FX digest bit-identical");
+
+    // 2. Each of the 3 named HD-2D bundles activates all 5 Look-Dev subsystems & distinct digests.
+    const Hd2dLookBundlePresetId active_ids[] = {
+        Hd2dLookBundlePresetId::tsubasa_hd2d_noon,
+        Hd2dLookBundlePresetId::tsubasa_hd2d_night_floodlight,
+        Hd2dLookBundlePresetId::tsubasa_hd2d_rain_derby
+    };
+    std::uint64_t digests[3]{};
+    for (std::size_t i = 0u; i < 3u; ++i) {
+        const Hd2dLookBundlePresetId id = active_ids[i];
+        Hd2dLookBundlePresetId parsed = Hd2dLookBundlePresetId::classic_flat;
+        check(parse_hd2d_look_bundle_preset(hd2d_look_bundle_preset_name(id), parsed) && parsed == id,
+            "Sprint 18 D look-dev bundle name round-trips through parse_hd2d_look_bundle_preset");
+        ecs->set_hd2d_look_bundle_preset(id, true);
+        Hd2dLookBundlePresetId inferred = Hd2dLookBundlePresetId::classic_flat;
+        check(is_hd2d_camera_active(ecs->hd2d_camera()) &&
+              is_sprite_rim_active(ecs->sprite_rim()) &&
+              is_dof_bloom_active(ecs->dof_bloom()) &&
+              is_color_grade_active(ecs->color_grade()) &&
+              is_atmosphere_active(ecs->atmosphere()) &&
+              ecs->effective_look_bundle_name() == hd2d_look_bundle_preset_name(id) &&
+              infer_hd2d_look_bundle_preset(
+                  ecs->hd2d_camera(),
+                  ecs->sprite_rim(),
+                  ecs->dof_bloom(),
+                  ecs->color_grade(),
+                  ecs->atmosphere(),
+                  inferred) &&
+              inferred == id,
+            "Sprint 18 D named Look-Dev bundle activates all 5 subsystems and infers back accurately");
+        digests[i] = ecs->compute_fx_scene_digest();
+        check(digests[i] != baseline_digest,
+            "Sprint 18 D active Look-Dev bundle yields distinct FX digest vs classic_flat");
+    }
+    check(digests[0] != digests[1] && digests[0] != digests[2] && digests[1] != digests[2],
+        "Sprint 18 D all 3 named HD-2D Look-Dev bundles produce distinct FX digests");
+
+    // 3. Timed smoothstep morph between tsubasa_hd2d_noon -> tsubasa_hd2d_rain_derby settles cleanly.
+    ecs->set_hd2d_look_bundle_preset(Hd2dLookBundlePresetId::tsubasa_hd2d_noon, true);
+    ecs->set_hd2d_look_bundle_preset(Hd2dLookBundlePresetId::tsubasa_hd2d_rain_derby, true, 12u);
+    check(ecs->hd2d_camera_morph_summary().active &&
+          ecs->atmosphere_morph().active,
+        "Sprint 18 D timed bundle preset switch arms both core and atmosphere smoothstep morphs");
+    for (int f = 0; f < 12; ++f) {
+        ecs->step_presentation(1.0f / 60.0f);
+    }
+    Hd2dLookBundlePresetId settled = Hd2dLookBundlePresetId::classic_flat;
+    check(!ecs->hd2d_camera_morph_summary().active &&
+          !ecs->atmosphere_morph().active &&
+          ecs->effective_look_bundle_name() == "tsubasa_hd2d_rain_derby" &&
+          infer_hd2d_look_bundle_preset(
+              ecs->hd2d_camera(),
+              ecs->sprite_rim(),
+              ecs->dof_bloom(),
+              ecs->color_grade(),
+              ecs->atmosphere(),
+              settled) &&
+          settled == Hd2dLookBundlePresetId::tsubasa_hd2d_rain_derby,
+        "Sprint 18 D timed Look-Dev bundle morph settles onto exact target preset");
+
+    // 4. !allow_rebirth_fx is strict no-op, and Classic sync resets to classic_flat identity.
+    ecs->set_hd2d_look_bundle_preset(Hd2dLookBundlePresetId::classic_flat, false);
+    check(ecs->effective_look_bundle_name() == "tsubasa_hd2d_rain_derby" &&
+          ecs->compute_fx_scene_digest() == digests[2],
+        "Sprint 18 D set_hd2d_look_bundle_preset(!allow_rebirth_fx) is strict no-op");
+    MatchRuntimeState st{};
+    ecs->sync_from_simulation(st, {}, 1.0f / 60.0f, false);
+    check(ecs->effective_look_bundle_name() == "classic_flat" &&
+          ecs->compute_fx_scene_digest() == baseline_digest &&
+          !is_hd2d_camera_active(ecs->hd2d_camera()) &&
+          !is_atmosphere_active(ecs->atmosphere()),
+        "Sprint 18 D Classic Original sync restores bit-identical classic_flat identity");
+}
+
 } // namespace
 
 int main() {
@@ -1706,6 +1804,7 @@ int main() {
         test_sprint18_wave_a_dof_bloom_pod_morph_and_lockout();
         test_sprint18_wave_b_color_grade_pod_morph_and_lockout();
         test_sprint18_wave_c_atmosphere_pod_morph_and_lockout();
+        test_sprint18_wave_d_named_look_bundle_presets_and_lockout();
         return g_checks > 0u ? 0 : 1;
     } catch (const std::exception& ex) {
         std::cerr << "FAIL: " << ex.what() << "\n";

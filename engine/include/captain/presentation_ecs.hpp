@@ -307,6 +307,15 @@ RenderPerspectiveCameraSpec make_hd2d_camera_preset(Hd2dCameraPresetId id) noexc
 bool infer_hd2d_camera_preset(const RenderPerspectiveCameraSpec& spec, Hd2dCameraPresetId& out_id) noexcept;
 std::string_view infer_hd2d_camera_preset_label(const RenderPerspectiveCameraSpec& spec) noexcept;
 
+enum class Hd2dLookBundlePresetId : std::uint8_t {
+    classic_flat = 0u,
+    tsubasa_hd2d_noon = 1u,
+    tsubasa_hd2d_night_floodlight = 2u,
+    tsubasa_hd2d_rain_derby = 3u
+};
+
+inline constexpr std::size_t kHd2dLookBundlePresetCount = 4u;
+
 inline bool is_hd2d_camera_active(const RenderPerspectiveCameraSpec& spec) noexcept {
     return spec.pitch_tilt_deg > 0.0001f ||
            spec.dof_strength > 0.0001f ||
@@ -627,6 +636,31 @@ struct Hd2dAtmosphereMorphState {
     std::uint16_t morph_frames_remaining = 0u;
     bool active = false;
 };
+
+// Built-in HD-2D full look-dev bundle preset combining camera (incl. shadow_softness &
+// ambient_contrast), sprite_rim, dof_bloom, color_grade, and atmosphere.
+// classic_flat preserves zero-override 2D Classic identity bit-for-bit.
+struct Hd2dLookDevBundlePreset {
+    Hd2dLookBundlePresetId id = Hd2dLookBundlePresetId::classic_flat;
+    std::string_view name{};
+    Hd2dCameraPresetId camera_preset = Hd2dCameraPresetId::classic_flat;
+    RenderPerspectiveCameraSpec camera{};
+    RenderSpriteRimSpec sprite_rim{};
+    RenderDofBloomSpec dof_bloom{};
+    RenderColorGradeSpec color_grade{};
+    RenderAtmosphereSpec atmosphere{};
+};
+
+std::string_view hd2d_look_bundle_preset_name(Hd2dLookBundlePresetId id) noexcept;
+bool parse_hd2d_look_bundle_preset(std::string_view name, Hd2dLookBundlePresetId& out_id) noexcept;
+Hd2dLookDevBundlePreset make_hd2d_look_bundle_preset(Hd2dLookBundlePresetId id) noexcept;
+bool infer_hd2d_look_bundle_preset(
+    const RenderPerspectiveCameraSpec& camera,
+    const RenderSpriteRimSpec& sprite_rim,
+    const RenderDofBloomSpec& dof_bloom,
+    const RenderColorGradeSpec& color_grade,
+    const RenderAtmosphereSpec& atmosphere,
+    Hd2dLookBundlePresetId& out_id) noexcept;
 
 inline PackedHd2dCameraSpec pack_hd2d_camera(const RenderPerspectiveCameraSpec& raw) noexcept {
     const RenderPerspectiveCameraSpec clean = sanitize_render_perspective_camera(raw);
@@ -1314,6 +1348,10 @@ public:
         std::uint32_t morph_frames) noexcept;
     void set_hd2d_camera_preset(
         Hd2dCameraPresetId preset_id,
+        bool allow_rebirth_fx,
+        std::uint32_t morph_frames = 0u) noexcept;
+    void set_hd2d_look_bundle_preset(
+        Hd2dLookBundlePresetId preset_id,
         bool allow_rebirth_fx,
         std::uint32_t morph_frames = 0u) noexcept;
     std::size_t active_hd2d_shadow_count() const noexcept;

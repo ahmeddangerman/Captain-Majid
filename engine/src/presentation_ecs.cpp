@@ -1094,6 +1094,143 @@ std::string_view infer_hd2d_camera_preset_label(const RenderPerspectiveCameraSpe
     return "custom";
 }
 
+std::string_view hd2d_look_bundle_preset_name(Hd2dLookBundlePresetId id) noexcept {
+    switch (id) {
+        case Hd2dLookBundlePresetId::classic_flat: return "classic_flat";
+        case Hd2dLookBundlePresetId::tsubasa_hd2d_noon: return "tsubasa_hd2d_noon";
+        case Hd2dLookBundlePresetId::tsubasa_hd2d_night_floodlight: return "tsubasa_hd2d_night_floodlight";
+        case Hd2dLookBundlePresetId::tsubasa_hd2d_rain_derby: return "tsubasa_hd2d_rain_derby";
+    }
+    return "classic_flat";
+}
+
+bool parse_hd2d_look_bundle_preset(std::string_view name, Hd2dLookBundlePresetId& out_id) noexcept {
+    if (name == "classic_flat") {
+        out_id = Hd2dLookBundlePresetId::classic_flat;
+        return true;
+    }
+    if (name == "tsubasa_hd2d_noon") {
+        out_id = Hd2dLookBundlePresetId::tsubasa_hd2d_noon;
+        return true;
+    }
+    if (name == "tsubasa_hd2d_night_floodlight") {
+        out_id = Hd2dLookBundlePresetId::tsubasa_hd2d_night_floodlight;
+        return true;
+    }
+    if (name == "tsubasa_hd2d_rain_derby") {
+        out_id = Hd2dLookBundlePresetId::tsubasa_hd2d_rain_derby;
+        return true;
+    }
+    return false;
+}
+
+Hd2dLookDevBundlePreset make_hd2d_look_bundle_preset(Hd2dLookBundlePresetId id) noexcept {
+    Hd2dLookDevBundlePreset out{};
+    out.id = id;
+    out.name = hd2d_look_bundle_preset_name(id);
+    switch (id) {
+        case Hd2dLookBundlePresetId::classic_flat:
+            out.camera_preset = Hd2dCameraPresetId::classic_flat;
+            return out;
+        case Hd2dLookBundlePresetId::tsubasa_hd2d_noon:
+            out.camera_preset = Hd2dCameraPresetId::hd2d_diorama;
+            out.camera = RenderPerspectiveCameraSpec{
+                28.0f, 38.0f, 220.0f, 185.0f, 0.58f, 0.22f, 0.55f, 0.42f, 1.12f};
+            out.sprite_rim = RenderSpriteRimSpec{0.55f, 2.0f, 1.0f, 0.94f, 0.72f, 40.0f};
+            out.dof_bloom = RenderDofBloomSpec{0.48f, 0.34f, 0.72f, 0.20f};
+            out.color_grade = RenderColorGradeSpec{0.14f, 0.92f, 0.98f, 1.0f, 1.14f, 1.08f};
+            out.atmosphere = RenderAtmosphereSpec{0.46f, 0.58f, 38.0f, 0.08f};
+            return out;
+        case Hd2dLookBundlePresetId::tsubasa_hd2d_night_floodlight:
+            out.camera_preset = Hd2dCameraPresetId::hd2d_diorama;
+            out.camera = RenderPerspectiveCameraSpec{
+                26.0f, 40.0f, 215.0f, 190.0f, 0.64f, 0.48f, 0.68f, 0.68f, 1.22f};
+            out.sprite_rim = RenderSpriteRimSpec{0.82f, 2.5f, 0.80f, 0.92f, 1.0f, 125.0f};
+            out.dof_bloom = RenderDofBloomSpec{0.50f, 0.26f, 0.52f, 0.34f};
+            out.color_grade = RenderColorGradeSpec{0.44f, 0.70f, 0.82f, 1.0f, 1.18f, 1.18f};
+            out.atmosphere = RenderAtmosphereSpec{0.32f, 0.82f, 132.0f, 0.28f};
+            return out;
+        case Hd2dLookBundlePresetId::tsubasa_hd2d_rain_derby:
+            out.camera_preset = Hd2dCameraPresetId::hd2d_night_rain;
+            out.camera = RenderPerspectiveCameraSpec{
+                24.0f, 40.0f, 210.0f, 190.0f, 0.60f, 0.78f, 0.60f, 0.74f, 1.16f};
+            out.sprite_rim = RenderSpriteRimSpec{0.68f, 2.25f, 0.66f, 0.84f, 1.0f, 155.0f};
+            out.dof_bloom = RenderDofBloomSpec{0.46f, 0.28f, 0.58f, 0.30f};
+            out.color_grade = RenderColorGradeSpec{0.38f, 0.64f, 0.78f, 0.98f, 0.88f, 1.15f};
+            out.atmosphere = RenderAtmosphereSpec{0.68f, 0.36f, 158.0f, 0.82f};
+            return out;
+    }
+    return out;
+}
+
+bool infer_hd2d_look_bundle_preset(
+    const RenderPerspectiveCameraSpec& camera,
+    const RenderSpriteRimSpec& sprite_rim,
+    const RenderDofBloomSpec& dof_bloom,
+    const RenderColorGradeSpec& color_grade,
+    const RenderAtmosphereSpec& atmosphere,
+    Hd2dLookBundlePresetId& out_id) noexcept {
+    const RenderPerspectiveCameraSpec c_cam = sanitize_render_perspective_camera(camera);
+    const RenderSpriteRimSpec c_rim = sanitize_render_sprite_rim(sprite_rim);
+    const RenderDofBloomSpec c_db = sanitize_render_dof_bloom(dof_bloom);
+    const RenderColorGradeSpec c_cg = sanitize_render_color_grade(color_grade);
+    const RenderAtmosphereSpec c_at = sanitize_render_atmosphere(atmosphere);
+
+    if (!is_hd2d_camera_active(c_cam) &&
+        !is_sprite_rim_active(c_rim) &&
+        !is_dof_bloom_active(c_db) &&
+        !is_color_grade_active(c_cg) &&
+        !is_atmosphere_active(c_at)) {
+        out_id = Hd2dLookBundlePresetId::classic_flat;
+        return true;
+    }
+
+    auto eq_f = [](float a, float b) noexcept {
+        return std::fabs(a - b) < 1e-3f;
+    };
+    const Hd2dLookBundlePresetId kCandidates[] = {
+        Hd2dLookBundlePresetId::tsubasa_hd2d_noon,
+        Hd2dLookBundlePresetId::tsubasa_hd2d_night_floodlight,
+        Hd2dLookBundlePresetId::tsubasa_hd2d_rain_derby
+    };
+    for (const Hd2dLookBundlePresetId id : kCandidates) {
+        const Hd2dLookDevBundlePreset p = make_hd2d_look_bundle_preset(id);
+        if (eq_f(c_cam.pitch_tilt_deg, p.camera.pitch_tilt_deg) &&
+            eq_f(c_cam.fov_deg, p.camera.fov_deg) &&
+            eq_f(c_cam.camera_height, p.camera.camera_height) &&
+            eq_f(c_cam.dof_focal_distance, p.camera.dof_focal_distance) &&
+            eq_f(c_cam.dof_strength, p.camera.dof_strength) &&
+            eq_f(c_cam.horizon_fog_density, p.camera.horizon_fog_density) &&
+            eq_f(c_cam.ground_shadow_strength, p.camera.ground_shadow_strength) &&
+            eq_f(c_cam.shadow_softness, p.camera.shadow_softness) &&
+            eq_f(c_cam.ambient_contrast, p.camera.ambient_contrast) &&
+            eq_f(c_rim.intensity, p.sprite_rim.intensity) &&
+            eq_f(c_rim.thickness_px, p.sprite_rim.thickness_px) &&
+            eq_f(c_rim.r, p.sprite_rim.r) &&
+            eq_f(c_rim.g, p.sprite_rim.g) &&
+            eq_f(c_rim.b, p.sprite_rim.b) &&
+            eq_f(c_rim.angle_deg, p.sprite_rim.angle_deg) &&
+            eq_f(c_db.focal_y, p.dof_bloom.focal_y) &&
+            eq_f(c_db.focal_band, p.dof_bloom.focal_band) &&
+            eq_f(c_db.bloom_threshold, p.dof_bloom.bloom_threshold) &&
+            eq_f(c_db.bloom_knee, p.dof_bloom.bloom_knee) &&
+            eq_f(c_cg.vignette_strength, p.color_grade.vignette_strength) &&
+            eq_f(c_cg.shadow_tint_r, p.color_grade.shadow_tint_r) &&
+            eq_f(c_cg.shadow_tint_g, p.color_grade.shadow_tint_g) &&
+            eq_f(c_cg.shadow_tint_b, p.color_grade.shadow_tint_b) &&
+            eq_f(c_cg.saturation, p.color_grade.saturation) &&
+            eq_f(c_cg.contrast, p.color_grade.contrast) &&
+            eq_f(c_at.sky_horizon_mix, p.atmosphere.sky_horizon_mix) &&
+            eq_f(c_at.sun_shaft_intensity, p.atmosphere.sun_shaft_intensity) &&
+            eq_f(c_at.sun_azimuth_deg, p.atmosphere.sun_azimuth_deg) &&
+            eq_f(c_at.weather_sheen, p.atmosphere.weather_sheen)) {
+            out_id = id;
+            return true;
+        }
+    }
+    return false;
+}
+
 AmbientLightRigPreset interpolate_ambient_light_rig(
     const AmbientLightRigPreset& from,
     const AmbientLightRigPreset& to,
@@ -3300,6 +3437,27 @@ void PresentationEcsWorld::set_hd2d_camera_preset(
         return;
     }
     set_hd2d_camera(make_hd2d_camera_preset(preset_id), true, morph_frames);
+}
+
+void PresentationEcsWorld::set_hd2d_look_bundle_preset(
+    Hd2dLookBundlePresetId preset_id,
+    bool allow_rebirth_fx,
+    std::uint32_t morph_frames) noexcept {
+    if (!allow_rebirth_fx) {
+        return;
+    }
+    const Hd2dLookDevBundlePreset bundle = make_hd2d_look_bundle_preset(preset_id);
+    set_hd2d_camera_and_sprite_rim(
+        &bundle.camera,
+        &bundle.sprite_rim,
+        true,
+        morph_frames,
+        &bundle.dof_bloom,
+        &bundle.color_grade,
+        &bundle.atmosphere);
+    set_look_bundle_name(
+        (preset_id == Hd2dLookBundlePresetId::classic_flat) ? std::string_view{} : bundle.name,
+        true);
 }
 
 void PresentationEcsWorld::set_sprite_rim(
