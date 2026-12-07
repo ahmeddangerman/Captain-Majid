@@ -56,7 +56,8 @@ class SinglePlayerWishlistSelfChecksTests(unittest.TestCase):
             root = Path(tmp) / "repo"
             shutil.copytree(REPO_ROOT / "examples", root / "examples")
             asia_dir = root / "examples" / "asia-cup-story-pack"
-            asia_dir.mkdir(parents=True)
+            shutil.rmtree(asia_dir, ignore_errors=True)
+            asia_dir.mkdir(parents=True, exist_ok=True)
             (asia_dir / "manifest.json").write_text(
                 json.dumps({
                     "schema_version": 1,

@@ -48,6 +48,7 @@ WISHLIST_CPP_TEST_STEMS = (
     "classic-sp-menu-polish-tests",
     "classic-agy-achievements-tests",
     "classic-sp-campaign-flow-tests",
+    "classic-match-weather-cycle-tests",
 )
 
 
@@ -114,7 +115,15 @@ def check_host_self_check_parity(
 
     sdl_env = dict(os.environ, SDL_VIDEODRIVER="dummy")
     digests: dict[str, str] = {}
-    for flag in ("--self-check-all", "--chiptune-self-check"):
+    for flag in (
+        "--self-check-all",
+        "--chiptune-self-check",
+        "--sp-campaign-self-check",
+        "--tutorial-self-check",
+        "--achievements-self-check",
+        "--sp-menu-self-check",
+        "--weather-self-check",
+    ):
         sdl_proc = _run_hidden([str(sdl_exe), flag], cwd=repo_root, env=sdl_env, timeout=30)
         win_proc = _run_hidden([str(win_exe), flag], cwd=repo_root, env=None, timeout=30)
         if sdl_proc.returncode != 0 or win_proc.returncode != 0:
@@ -139,14 +148,17 @@ def check_host_self_check_parity(
                 "status": "fail",
                 "message": f"{flag} reported all_checks_passed=false",
             }
-        digests[flag] = str(payload.get("unified_digest") or payload.get("pcm_digest") or "")
+        digests[flag] = str(
+            payload.get("unified_digest") or payload.get("pcm_digest") or payload.get("digest") or ""
+        )
 
     return {
         "id": "host_self_check_parity",
         "status": "pass",
         "message": (
             f"SDL2/Win32 byte-identical parity PASS "
-            f"(all={digests.get('--self-check-all')}, chiptune={digests.get('--chiptune-self-check')})"
+            f"(all={digests.get('--self-check-all')}, chiptune={digests.get('--chiptune-self-check')}, "
+            f"weather={digests.get('--weather-self-check')})"
         ),
         "digests": digests,
     }

@@ -207,6 +207,26 @@ class VerifyAllOfflineTests(unittest.TestCase):
                 self.assertEqual(status, "SKIPPED")
                 self.assertIn("Captain-Majid-analysis", detail)
 
+    def test_gates_60_to_65_wired_and_offline_skipped_safe(self) -> None:
+        src = (TOOLS_DIR / "verify_all_offline.py").read_text(encoding="utf-8")
+        self.assertIn("60. SP Wishlist, Weather & Asia Cup Self-Checks", src)
+        for gate_title, runner, script_name in (
+            ("61. Special Shot Chains & Deflections 6502 Parity", vao.run_special_shot_chains_and_deflections_differential_if_available, "check_special_shot_chains_and_deflections_original.py"),
+            ("62. AI Defender & Duel Branching 6502 Parity", vao.run_ai_defender_and_duel_branching_differential_if_available, "check_ai_defender_and_duel_branching_original.py"),
+            ("63. Late Campaign Boss AI & Subs 6502 Parity", vao.run_late_campaign_boss_ai_and_subs_differential_if_available, "check_late_campaign_boss_ai_and_subs_original.py"),
+            ("64. Password Roundtrip & Roster XP 6502 Parity", vao.run_password_roundtrip_and_roster_xp_differential_if_available, "check_password_roundtrip_and_roster_xp_original.py"),
+            ("65. Replay & Checkpoint Determinism 6502 Parity", vao.run_replay_checkpoint_determinism_differential_if_available, "check_replay_checkpoint_determinism_original.py"),
+        ):
+            self.assertIn(gate_title, src)
+            with self.subTest(script=script_name), tempfile.TemporaryDirectory(prefix="captain_vao_g61_") as tmp:
+                fake_repo = pathlib.Path(tmp) / "repo"
+                fake_repo.mkdir()
+                fake_build = pathlib.Path(tmp) / "build"
+                fake_build.mkdir()
+                status, detail = runner(fake_repo, fake_build)
+                self.assertEqual(status, "SKIPPED")
+                self.assertIn("Captain-Majid-analysis", detail)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

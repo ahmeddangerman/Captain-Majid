@@ -546,6 +546,48 @@ def run_special_matchups_and_keeper_edges_differential_if_available(repo_root: p
     return _run_optional_6502_script(repo_root, build_dir, "check_special_matchups_and_keeper_edges_original.py")
 
 
+def run_special_shot_chains_and_deflections_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_special_shot_chains_and_deflections_original.py")
+
+
+def run_ai_defender_and_duel_branching_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_ai_defender_and_duel_branching_original.py")
+
+
+def run_late_campaign_boss_ai_and_subs_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_late_campaign_boss_ai_and_subs_original.py")
+
+
+def run_password_roundtrip_and_roster_xp_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_password_roundtrip_and_roster_xp_original.py")
+
+
+def run_replay_checkpoint_determinism_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_replay_checkpoint_determinism_original.py")
+
+
+def run_sp_wishlist_self_checks_gate(repo_root: pathlib.Path, build_dir: pathlib.Path) -> str:
+    proc = run_step(
+        [
+            sys.executable,
+            repo_root / "tools" / "check_single_player_wishlist_self_checks.py",
+            "--build-dir",
+            build_dir,
+            "--require-wishlist-binaries",
+            "--require-asia-cup",
+            "--require-live-hosts",
+            "--json",
+        ],
+        cwd=repo_root,
+        timeout=180,
+    )
+    last = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else "{}"
+    payload = json.loads(last)
+    if not payload.get("ok"):
+        raise RuntimeError(f"check_single_player_wishlist_self_checks failed: {payload}")
+    return f"pass={payload.get('passed')} skip={payload.get('skipped')} fail={payload.get('failed')}"
+
+
 def run_classic_online_e2e_gate(repo_root: pathlib.Path, build_dir: pathlib.Path) -> str:
     proc = run_step(
         [
@@ -1082,6 +1124,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ("55. Throw-In, Corner, Goal-Kick & Replay 6502", run_throwin_corner_goalkick_replay_parity_differential_if_available),
         ("58. Campaign Full Loop 6502 Parity", run_campaign_full_loop_parity_differential_if_available),
         ("59. Special Matchups & Keeper Edges 6502 Parity", run_special_matchups_and_keeper_edges_differential_if_available),
+        ("61. Special Shot Chains & Deflections 6502 Parity", run_special_shot_chains_and_deflections_differential_if_available),
+        ("62. AI Defender & Duel Branching 6502 Parity", run_ai_defender_and_duel_branching_differential_if_available),
+        ("63. Late Campaign Boss AI & Subs 6502 Parity", run_late_campaign_boss_ai_and_subs_differential_if_available),
+        ("64. Password Roundtrip & Roster XP 6502 Parity", run_password_roundtrip_and_roster_xp_differential_if_available),
+        ("65. Replay & Checkpoint Determinism 6502 Parity", run_replay_checkpoint_determinism_differential_if_available),
     ):
         t0 = time.monotonic()
         try:
@@ -1108,6 +1155,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return detail
 
     record("57. Classic Online Relay & Dual-Host E2E", gate_classic_online_e2e)
+
+    # 60. SP Wishlist, Weather & Asia Cup Self-Checks
+    def gate_sp_wishlist_self_checks() -> str:
+        detail = run_sp_wishlist_self_checks_gate(repo_root, build_dir)
+        print(f"  [sp-wishlist] {detail}")
+        return detail
+
+    record("60. SP Wishlist, Weather & Asia Cup Self-Checks", gate_sp_wishlist_self_checks)
 
     elapsed = time.monotonic() - started
     print("\n--- Offline QA Summary ---")
