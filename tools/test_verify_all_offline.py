@@ -422,6 +422,23 @@ class VerifyAllOfflineTests(unittest.TestCase):
                 self.assertEqual(status, "SKIPPED")
                 self.assertIn("Captain-Majid-analysis", detail)
 
+    def test_gates_100_to_102_wired_and_offline_skipped_safe(self) -> None:
+        src = (TOOLS_DIR / "verify_all_offline.py").read_text(encoding="utf-8")
+        for gate_title, runner, script_name in (
+            ("100. Direct Keeper Res & Area Prompt 6502", vao.run_direct_keeper_result_and_area_prompt_differential_if_available, "check_direct_keeper_result_and_area_prompt_original.py"),
+            ("101. Flight Cell, Loose & Prep Keeper 6502", vao.run_flight_cell_loose_recovery_and_prepared_keeper_differential_if_available, "check_flight_cell_loose_recovery_and_prepared_keeper_original.py"),
+            ("102. Free-Pass Contest & World Round 6502", vao.run_ordinary_free_pass_contest_rewarded_contact_and_world_round_differential_if_available, "check_ordinary_free_pass_contest_rewarded_contact_and_world_round_original.py"),
+        ):
+            self.assertIn(gate_title, src)
+            with self.subTest(script=script_name), tempfile.TemporaryDirectory(prefix="captain_vao_g100_") as tmp:
+                fake_repo = pathlib.Path(tmp) / "repo"
+                fake_repo.mkdir()
+                fake_build = pathlib.Path(tmp) / "build"
+                fake_build.mkdir()
+                status, detail = runner(fake_repo, fake_build)
+                self.assertEqual(status, "SKIPPED")
+                self.assertIn("Captain-Majid-analysis", detail)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

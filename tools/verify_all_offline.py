@@ -663,6 +663,18 @@ def run_ordinary_pass_flight_reception_and_keeper_event_differential_if_availabl
     return _run_optional_6502_script(repo_root, build_dir, "check_ordinary_pass_flight_reception_and_keeper_event_original.py")
 
 
+def run_direct_keeper_result_and_area_prompt_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_direct_keeper_result_and_area_prompt_original.py")
+
+
+def run_flight_cell_loose_recovery_and_prepared_keeper_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_flight_cell_loose_recovery_and_prepared_keeper_original.py")
+
+
+def run_ordinary_free_pass_contest_rewarded_contact_and_world_round_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_ordinary_free_pass_contest_rewarded_contact_and_world_round_original.py")
+
+
 def run_area_pass_flight_and_blocked_recovery_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
     return _run_optional_6502_script(repo_root, build_dir, "check_area_pass_flight_and_blocked_recovery_original.py")
 
@@ -1362,6 +1374,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ("97. Area Action4 Keeper & Restart 6502", run_area_action4_keeper_result_and_restart_differential_if_available),
         ("98. Ordinary Return Shot & Goal Area 6502", run_ordinary_return_shot_blocked_recovery_and_goal_area_differential_if_available),
         ("99. Ordinary Pass Flight & Keeper Ev 6502", run_ordinary_pass_flight_reception_and_keeper_event_differential_if_available),
+        ("100. Direct Keeper Res & Area Prompt 6502", run_direct_keeper_result_and_area_prompt_differential_if_available),
+        ("101. Flight Cell, Loose & Prep Keeper 6502", run_flight_cell_loose_recovery_and_prepared_keeper_differential_if_available),
+        ("102. Free-Pass Contest & World Round 6502", run_ordinary_free_pass_contest_rewarded_contact_and_world_round_differential_if_available),
     ):
         t0 = time.monotonic()
         try:
