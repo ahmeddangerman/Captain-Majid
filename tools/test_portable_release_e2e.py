@@ -365,6 +365,57 @@ class PortableReleaseE2ETests(unittest.TestCase):
             tw, th, tn = offline.verify_bmp(toybox_bmp)
             self.assertEqual((tw, th), (320, 180))
             self.assertGreater(tn, 10_000)
+            split_json = json.loads(render_proc.stdout.strip().splitlines()[-1])
+            self.assertTrue(split_json.get("ok"), split_json)
+
+            depth_bmp = self.scratch_dir / "portable_toybox_depth_map.bmp"
+            depth_proc = subprocess.run(
+                [
+                    str(staged_toybox),
+                    "--render-bmp",
+                    str(depth_bmp),
+                    "--compare",
+                    "depth_map",
+                    "--pick-focus-uv",
+                    "0.5",
+                    "0.6",
+                    "--backend",
+                    "auto",
+                    "--width",
+                    "320",
+                    "--height",
+                    "180",
+                    "--frame",
+                    "1",
+                ],
+                cwd=str(self.packaged_dir),
+                env=iso_env,
+                startupinfo=_win32_hidden_startupinfo(),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+            )
+            self.assertEqual(
+                depth_proc.returncode,
+                0,
+                f"Packaged toybox depth_map --pick-focus-uv failed:\n{depth_proc.stdout}\n{depth_proc.stderr}",
+            )
+            dw, dh, dn = offline.verify_bmp(depth_bmp)
+            self.assertEqual((dw, dh), (320, 180))
+            self.assertGreater(dn, 10_000)
+            depth_json = json.loads(depth_proc.stdout.strip().splitlines()[-1])
+            self.assertTrue(depth_json.get("ok"), depth_json)
+            self.assertEqual(depth_json.get("compare_mode"), "depth_map")
+            self.assertEqual(depth_json.get("requested_backend"), "auto")
+            self.assertIn(depth_json.get("active_backend"), ("cpu", "gl33"))
+            self.assertAlmostEqual(float(depth_json["u"]), 0.5, places=4)
+            self.assertAlmostEqual(float(depth_json["v"]), 0.6, places=4)
+            self.assertGreaterEqual(float(depth_json["depth"]), 0.0)
+            self.assertLessEqual(float(depth_json["depth"]), 1.0)
+            self.assertAlmostEqual(float(depth_json["focal_distance"]), float(depth_json["depth"]), places=4)
+            self.assertNotEqual(depth_json.get("frame_hash"), split_json.get("frame_hash"))
 
             py_probe_bmp = self.scratch_dir / "portable_toybox_py_probe.bmp"
             py_env = _isolated_env({"PYTHONDONTWRITEBYTECODE": "1"})
@@ -425,6 +476,9 @@ class PortableReleaseE2ETests(unittest.TestCase):
             for p in self.packaged_dir.rglob("*")
         )
         self.assertEqual(post_staged_tree, pre_staged_tree)
+        post_bundle_report = packager.validate_staged_bundle(self.packaged_dir)
+        self.assertTrue(post_bundle_report.get("valid"), f"Post-run validate_staged_bundle failed: {post_bundle_report}")
+        self.assertEqual(post_bundle_report.get("errors"), [])
         _audit_staged_tree(self.packaged_dir)
 
 
