@@ -687,6 +687,18 @@ def run_direct_keeper_menu_area_dribble_and_special_flight_differential_if_avail
     return _run_optional_6502_script(repo_root, build_dir, "check_direct_keeper_menu_area_dribble_and_special_flight_original.py")
 
 
+def run_home_area_shot_prefix_clock_and_deflection_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_home_area_shot_prefix_clock_and_deflection_original.py")
+
+
+def run_away_area_menu_home_keeper_control_and_ai_keeper_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_away_area_menu_home_keeper_control_and_ai_keeper_original.py")
+
+
+def run_opponent_area_keeper_event_special_menu_and_shot_sequence_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_opponent_area_keeper_event_special_menu_and_shot_sequence_original.py")
+
+
 def run_area_pass_flight_and_blocked_recovery_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
     return _run_optional_6502_script(repo_root, build_dir, "check_area_pass_flight_and_blocked_recovery_original.py")
 
@@ -1392,6 +1404,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ("103. Observed NMI Clock, Poll & World 6502", run_observed_nmi_clock_poll_world_and_pass_movement_differential_if_available),
         ("104. Keeper Event Tail & Control 6502", run_keeper_event_tail_recovery_and_control_differential_if_available),
         ("105. Direct Keeper Menu & Spec Flight 6502", run_direct_keeper_menu_area_dribble_and_special_flight_differential_if_available),
+        ("106. Home Area Shot Prefix & Deflect 6502", run_home_area_shot_prefix_clock_and_deflection_differential_if_available),
+        ("107. Away Area Menu & Home GK Ctrl 6502", run_away_area_menu_home_keeper_control_and_ai_keeper_differential_if_available),
+        ("108. Opponent Keeper Ev & Spec Seq 6502", run_opponent_area_keeper_event_special_menu_and_shot_sequence_differential_if_available),
     ):
         t0 = time.monotonic()
         try:
