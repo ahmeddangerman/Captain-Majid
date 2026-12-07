@@ -3211,7 +3211,7 @@ inline std::vector<ClassicReplayFxPin> build_classic_replay_fx_pins(
     std::uint64_t min_seq = buffer[0].step_sequence;
     std::uint64_t max_seq = buffer[0].step_sequence;
     for (std::size_t i = 0u; i < count; ++i) {
-        max_pct = std::max(max_pct, buffer[i].period_progress_pct);
+        max_pct = std::max(max_pct, buffer[i].period_progress_pct());
         min_seq = std::min(min_seq, buffer[i].step_sequence);
         max_seq = std::max(max_seq, buffer[i].step_sequence);
     }
@@ -3227,7 +3227,7 @@ inline std::vector<ClassicReplayFxPin> build_classic_replay_fx_pins(
         }
         double ratio = 0.0;
         if (max_pct > 0.001f) {
-            ratio = std::clamp(static_cast<double>(kf.period_progress_pct) / 100.0, 0.0, 1.0);
+            ratio = std::clamp(static_cast<double>(kf.period_progress_pct()) / 100.0, 0.0, 1.0);
         } else if (max_seq > min_seq) {
             ratio = std::clamp(
                 static_cast<double>(kf.step_sequence - min_seq) / static_cast<double>(max_seq - min_seq),

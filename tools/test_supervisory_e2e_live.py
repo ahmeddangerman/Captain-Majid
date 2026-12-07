@@ -490,6 +490,7 @@ def verify_live_host(
             ("pitch_zone_hd2d_morph_original_lockout", lambda: client.set_pitch_zone("orig_hd2d_morph_zone", 60, 120, 60, 140, hd2d_camera={"pitch_tilt_deg": 18.0, "horizon_fog_density": 0.3}, hd2d_morph_frames=30, dry_run=True)),
             ("pitch_zone_rim_morph_original_lockout", lambda: client.set_pitch_zone("orig_rim_morph_zone", 60, 120, 60, 140, sprite_rim={"intensity": 0.65, "thickness_px": 2.5, "angle_deg": 120.0}, hd2d_morph_frames=24, dry_run=True)),
             ("look_bundle_name_original_lockout", lambda: client.set_hd2d_camera(look_bundle_name="orig_bundle", dry_run=True)),
+            ("dof_bloom_original_lockout", lambda: client.set_hd2d_camera(dof_bloom={"focal_y": 0.24, "focal_band": 0.18, "bloom_threshold": 0.42, "bloom_knee": 0.36}, dry_run=True)),
             ("camera_director_original_lockout", lambda: client.set_camera_director(camera_zoom=1.2, pan_x=8.0)),
             ("camera_director_dry_run_original_lockout", lambda: client.set_camera_director(camera_zoom=1.2, pan_x=8.0, dry_run=True)),
             ("add_pitch_zone_original_lockout", lambda: client.add_pitch_zone("orig_prio", 40, 100, 60, 140, priority=200)),
@@ -2304,6 +2305,117 @@ def verify_live_host(
             _validate_mod_pack_self_check_doc(mod_sc_doc, exe_path.name)
             results["mod_pack_self_check_json"] = mod_sc_line
             results["sprint11_wave_b_verified"] = True
+
+            # Sprint 11 Wave C (18A + 15D): dof_bloom focal-band/HDR bloom controls, Replay FX/bundle diff & --story-self-check parity
+            for bad_db_name, bad_db_fn in (
+                ("focal_y_over_max", lambda: client_sc.set_hd2d_camera(focal_y=0.95, dry_run=True)),
+                ("focal_band_under_min", lambda: client_sc.set_hd2d_camera(focal_band=0.05, dry_run=True)),
+                ("bloom_threshold_under_min", lambda: client_sc.set_hd2d_camera(bloom_threshold=0.20, dry_run=True)),
+                ("bloom_knee_over_max", lambda: client_sc.set_hd2d_camera(bloom_knee=0.60, dry_run=True)),
+                ("empty_dof_bloom", lambda: client_sc.set_hd2d_camera(dof_bloom={}, dry_run=True)),
+                ("conflict_dof_bloom", lambda: client_sc.set_hd2d_camera(dof_bloom={"focal_y": 0.25}, focal_y=0.75, dry_run=True)),
+            ):
+                try:
+                    bad_db_fn()
+                except studio.SupervisoryRpcError as exc:
+                    if exc.code != -32602:
+                        raise AssertionError(f"{exe_path.name} {bad_db_name} expected -32602, got {exc}") from exc
+                else:
+                    raise AssertionError(f"{exe_path.name} accepted invalid {bad_db_name}")
+
+            db_dr = client_sc.set_hd2d_camera(
+                dof_bloom={"focal_y": 0.24, "focal_band": 0.18, "bloom_threshold": 0.42, "bloom_knee": 0.36},
+                morph_frames=24,
+                dry_run=True,
+            )
+            if not db_dr.get("dry_run") or abs(float((db_dr.get("dof_bloom") or {}).get("focal_y", -1.0)) - 0.24) > 0.01:
+                raise AssertionError(f"{exe_path.name} dry_run dof_bloom failed: {db_dr}")
+            if abs(float((client_sc.get_telemetry().get("dof_bloom") or {}).get("focal_y", -1.0)) - 0.50) > 0.01:
+                raise AssertionError(f"{exe_path.name} dry_run dof_bloom mutated live telemetry")
+
+            db_morph = client_sc.set_hd2d_camera(
+                dof_bloom={"focal_y": 0.24, "focal_band": 0.18, "bloom_threshold": 0.42, "bloom_knee": 0.36},
+                morph_frames=24,
+            )
+            if not db_morph.get("accepted") or int(db_morph.get("morph_frames", -1)) != 24:
+                raise AssertionError(f"{exe_path.name} live dof_bloom morph failed: {db_morph}")
+            db_live = client_sc.set_hd2d_camera(
+                dof_bloom={"focal_y": 0.24, "focal_band": 0.18, "bloom_threshold": 0.42, "bloom_knee": 0.36},
+            )
+            if not db_live.get("accepted"):
+                raise AssertionError(f"{exe_path.name} immediate dof_bloom apply failed: {db_live}")
+            time.sleep(0.06)
+            tel_db = client_sc.get_telemetry().get("dof_bloom") or {}
+            sum_db = client_sc.get_ecs_entity_summary().get("dof_bloom") or {}
+            if (
+                not tel_db.get("active")
+                or abs(float(tel_db.get("focal_y", -1.0)) - 0.24) > 0.01
+                or abs(float(tel_db.get("focal_band", -1.0)) - 0.18) > 0.01
+                or abs(float(tel_db.get("bloom_threshold", -1.0)) - 0.42) > 0.01
+                or abs(float(tel_db.get("bloom_knee", -1.0)) - 0.36) > 0.01
+                or abs(float(sum_db.get("focal_y", -1.0)) - 0.24) > 0.01
+            ):
+                raise AssertionError(f"{exe_path.name} Sprint 18A dof_bloom telemetry/summary mismatch: tel={tel_db} sum={sum_db}")
+
+            rfx_18a = client_sc.get_replay_fx_keyframes()
+            kfs_18a = rfx_18a.get("keyframes") if isinstance(rfx_18a, dict) and isinstance(rfx_18a.get("keyframes"), list) else []
+            if not kfs_18a or not any(
+                isinstance(kf, dict)
+                and abs(float(kf.get("hd2d_focal_y", -1.0)) - 0.24) < 0.02
+                and abs(float(kf.get("hd2d_focal_band", -1.0)) - 0.18) < 0.02
+                and abs(float(kf.get("bloom_threshold", -1.0)) - 0.42) < 0.02
+                and abs(float(kf.get("bloom_knee", -1.0)) - 0.36) < 0.02
+                for kf in kfs_18a
+            ):
+                raise AssertionError(f"{exe_path.name} Replay FX keyframes missing Sprint 18A dof_bloom fields: {kfs_18a[-2:] if kfs_18a else []}")
+
+            exp_18a = client_sc.export_fx_scene_json()
+            exp_db = exp_18a.get("dof_bloom") if isinstance(exp_18a, dict) else None
+            exp_bundle_db = ((exp_18a.get("hd2d_look_bundle") or {}).get("dof_bloom")) if isinstance(exp_18a, dict) else None
+            if (
+                not isinstance(exp_db, dict)
+                or abs(float(exp_db.get("focal_y", -1.0)) - 0.24) > 0.01
+                or not isinstance(exp_bundle_db, dict)
+                or abs(float(exp_bundle_db.get("bloom_knee", -1.0)) - 0.36) > 0.01
+            ):
+                raise AssertionError(f"{exe_path.name} export_fx_scene_json missing dof_bloom / hd2d_look_bundle.dof_bloom: {exp_18a}")
+            if not client_sc.diff_fx_scene(exp_18a["json"]).get("digest_match"):
+                raise AssertionError(f"{exe_path.name} Sprint 18A export->diff roundtrip mismatch")
+            cand_18a = json.loads(str(exp_18a.get("json") or "{}"))
+            cand_18a.pop("hd2d_look_bundle", None)
+            cand_18a.setdefault("dof_bloom", {})["focal_y"] = 0.75
+            diff_18a = client_sc.diff_fx_scene(json.dumps(cand_18a))
+            if not diff_18a.get("dof_bloom_changed") or not diff_18a.get("look_bundle_changed"):
+                raise AssertionError(f"{exe_path.name} diff_fx_scene did not report dof_bloom_changed/look_bundle_changed: {diff_18a}")
+
+            client_sc.reset_fx_scene()
+            time.sleep(0.05)
+            tel_db_rst = client_sc.get_telemetry().get("dof_bloom") or {}
+            if tel_db_rst.get("active") or abs(float(tel_db_rst.get("focal_y", -1.0)) - 0.50) > 0.01:
+                raise AssertionError(f"{exe_path.name} reset_fx_scene did not restore neutral dof_bloom: {tel_db_rst}")
+
+            story_sc_proc = subprocess.run(
+                [
+                    str(exe_path),
+                    str(pack_path),
+                    "--resume",
+                    str(save_path),
+                    "--no-audio",
+                    "--story-self-check",
+                ],
+                cwd=build_dir,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if story_sc_proc.returncode != 0:
+                raise AssertionError(f"{exe_path.name} --story-self-check failed ({story_sc_proc.returncode}): {story_sc_proc.stderr}")
+            story_sc_line = story_sc_proc.stdout.strip().splitlines()[-1]
+            story_sc_doc = json.loads(story_sc_line)
+            _validate_story_self_check_doc(story_sc_doc, exe_path.name)
+            results["story_self_check_json"] = story_sc_line
+            results["sprint11_wave_c_verified"] = True
             results["universal_dry_run_and_emitter_overrides_verified"] = True
             results["dry_run_counters_verified"] = True
             results["dry_run_validation_supported"] = True
@@ -2382,6 +2494,43 @@ def _validate_mod_pack_self_check_doc(doc: Any, label: str = "host") -> None:
         raise AssertionError(f"{label} --mod-pack-self-check invalid shader_inventory_digest: {s_dig!r}")
 
 
+def _validate_story_self_check_doc(doc: Any, label: str = "host") -> None:
+    if not isinstance(doc, dict):
+        raise AssertionError(f"{label} --story-self-check output not a JSON object: {doc}")
+    for req_key in (
+        "all_checks_passed",
+        "script_valid",
+        "stage_count",
+        "covered_stage_count",
+        "halftime_cutscene_stage_count",
+        "scene_count",
+        "total_line_count",
+        "canonical_expressions",
+        "invalid_expression_count",
+        "missing_en_count",
+        "missing_ar_count",
+        "missing_ja_count",
+        "story_digest",
+    ):
+        if req_key not in doc:
+            raise AssertionError(f"{label} --story-self-check missing '{req_key}': {doc}")
+    if not doc.get("all_checks_passed") or not doc.get("script_valid"):
+        raise AssertionError(f"{label} --story-self-check failed flags: {doc}")
+    if int(doc["stage_count"]) != 34 or int(doc["covered_stage_count"]) != 34:
+        raise AssertionError(f"{label} --story-self-check expected 34/34 stages covered: {doc}")
+    if int(doc["invalid_expression_count"]) != 0:
+        raise AssertionError(f"{label} --story-self-check invalid_expression_count != 0: {doc}")
+    for mkey in ("missing_en_count", "missing_ar_count", "missing_ja_count"):
+        if int(doc[mkey]) != 0:
+            raise AssertionError(f"{label} --story-self-check {mkey} != 0: {doc}")
+    exprs = doc["canonical_expressions"]
+    if not isinstance(exprs, list) or len(exprs) < 4:
+        raise AssertionError(f"{label} --story-self-check canonical_expressions invalid: {exprs}")
+    s_dig = str(doc["story_digest"] or "")
+    if len(s_dig) != 16 or any(ch not in "0123456789abcdef" for ch in s_dig):
+        raise AssertionError(f"{label} --story-self-check invalid story_digest: {s_dig!r}")
+
+
 def run_supervisory_e2e(
     build_dir: pathlib.Path,
     *,
@@ -2450,6 +2599,12 @@ def run_supervisory_e2e(
                 raise AssertionError(f"Cross-host --mod-pack-self-check parity mismatch:\n{mod_sc_jsons[0]}\nvs\n{mod_sc_jsons[1]}")
             for r in live_results:
                 r["mod_pack_self_check_parity"] = True
+        story_sc_jsons = [str(r.pop("story_self_check_json", "") or "") for r in live_results]
+        if len([s for s in story_sc_jsons if s]) == 2:
+            if story_sc_jsons[0] != story_sc_jsons[1]:
+                raise AssertionError(f"Cross-host --story-self-check parity mismatch:\n{story_sc_jsons[0]}\nvs\n{story_sc_jsons[1]}")
+            for r in live_results:
+                r["story_self_check_parity"] = True
 
     return {
         "ok": True,
@@ -2842,6 +2997,7 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
             "check_one_two_interceptions_and_halftime_flow_original.py",
             "check_campaign_password_edges_and_late_whistle_original.py",
             "check_cpu_ai_movement_and_match_stats_original.py",
+            "check_keeper_divergence_and_combo_shots_original.py",
         ):
             proc = subprocess.run(
                 [sys.executable, str(REPO_ROOT / "tools" / script_name), "--rom", str(missing_rom)],
@@ -4168,6 +4324,111 @@ class SupervisoryE2ESelfTests(unittest.TestCase):
         _validate_mod_pack_self_check_doc(sample_mod_sc, "self_test")
         with self.assertRaises(AssertionError):
             _validate_mod_pack_self_check_doc({**sample_mod_sc, "all_checks_passed": False}, "bad_mod")
+
+    def test_sprint11_wave_c_gate51_dof_bloom_and_story_self_check_contract(self):
+        import test_classic_creator_studio as tcs
+
+        srv_orig = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        c_orig = studio.LiveEngineSupervisorClient()
+        try:
+            c_orig.connect("127.0.0.1", srv_orig.port)
+            with self.assertRaises(studio.SupervisoryRpcError) as lock_ctx:
+                c_orig.set_hd2d_camera(
+                    dof_bloom={"focal_y": 0.24, "focal_band": 0.18, "bloom_threshold": 0.42, "bloom_knee": 0.36},
+                    dry_run=True,
+                )
+            self.assertEqual(lock_ctx.exception.code, -32001)
+        finally:
+            c_orig.disconnect()
+            srv_orig.close()
+
+        srv = tcs._MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        client = studio.LiveEngineSupervisorClient()
+        try:
+            client.connect("127.0.0.1", srv.port)
+            for bad_kwargs in (
+                {"focal_y": 0.95},
+                {"focal_band": 0.05},
+                {"bloom_threshold": 0.20},
+                {"bloom_knee": 0.60},
+                {"dof_bloom": {}},
+                {"dof_bloom": {"focal_y": 0.25}, "focal_y": 0.75},
+            ):
+                with self.assertRaises(studio.SupervisoryRpcError) as bad_ctx:
+                    client.set_hd2d_camera(**bad_kwargs, dry_run=True)
+                self.assertEqual(bad_ctx.exception.code, -32602)
+
+            dr = client.set_hd2d_camera(
+                dof_bloom={"focal_y": 0.24, "focal_band": 0.18, "bloom_threshold": 0.42, "bloom_knee": 0.36},
+                morph_frames=24,
+                dry_run=True,
+            )
+            self.assertTrue(dr["dry_run"])
+            self.assertAlmostEqual(float((dr.get("dof_bloom") or {}).get("focal_y", -1.0)), 0.24, places=2)
+            self.assertAlmostEqual(float((client.get_telemetry().get("dof_bloom") or {}).get("focal_y", -1.0)), 0.50, places=2)
+
+            res = client.set_hd2d_camera(
+                dof_bloom={"focal_y": 0.24, "focal_band": 0.18, "bloom_threshold": 0.42, "bloom_knee": 0.36},
+                morph_frames=24,
+            )
+            self.assertTrue(res["accepted"])
+            kfs = client.get_replay_fx_keyframes()["keyframes"]
+            latest_hd = [k for k in kfs if "hd2d_camera_change" in (k.get("reasons") or [])][-1]
+            self.assertAlmostEqual(float(latest_hd["hd2d_focal_y"]), 0.24, places=2)
+            self.assertAlmostEqual(float(latest_hd["hd2d_focal_band"]), 0.18, places=2)
+            self.assertAlmostEqual(float(latest_hd["bloom_threshold"]), 0.42, places=2)
+            self.assertAlmostEqual(float(latest_hd["bloom_knee"]), 0.36, places=2)
+
+            exp = client.export_fx_scene_json()
+            self.assertAlmostEqual(float(((exp.get("hd2d_look_bundle") or {}).get("dof_bloom") or {}).get("focal_y", -1.0)), 0.24, places=2)
+            cand = json.loads(exp["json"])
+            cand.pop("dof_bloom", None)
+            cand.setdefault("hd2d_look_bundle", {}).setdefault("dof_bloom", {})["focal_y"] = 0.75
+            diff = client.diff_fx_scene(json.dumps(cand))
+            self.assertTrue(diff["dof_bloom_changed"])
+            self.assertTrue(diff["look_bundle_changed"])
+        finally:
+            client.disconnect()
+            srv.close()
+
+        sample_story = {
+            "all_checks_passed": True,
+            "script_valid": True,
+            "script_id": "builtin.classic.34stage",
+            "entry_scene_id": "stage01_pre",
+            "stage_count": 34,
+            "covered_stage_count": 34,
+            "halftime_cutscene_stage_count": 34,
+            "scene_count": 68,
+            "total_line_count": 204,
+            "choice_count": 34,
+            "branch_target_count": 34,
+            "canonical_expressions": ["determined", "focused", "confident", "shocked"],
+            "invalid_expression_count": 0,
+            "missing_en_count": 0,
+            "missing_ar_count": 0,
+            "missing_ja_count": 0,
+            "story_digest": "0123456789abcdef",
+        }
+        _validate_story_self_check_doc(sample_story, "self_test")
+        with self.assertRaises(AssertionError):
+            _validate_story_self_check_doc({**sample_story, "covered_stage_count": 33}, "bad_stages")
+        with self.assertRaises(AssertionError):
+            _validate_story_self_check_doc({**sample_story, "invalid_expression_count": 1}, "bad_expr")
 
 
 def main(argv: list[str] | None = None) -> int:

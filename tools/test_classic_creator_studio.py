@@ -4246,6 +4246,12 @@ class _MockSupervisoryRpcServer:
             "b": 0.72,
             "angle_deg": 45.0,
         }
+        self.dof_bloom = {
+            "focal_y": 0.50,
+            "focal_band": 1.00,
+            "bloom_threshold": 0.78,
+            "bloom_knee": 0.15,
+        }
         self.hd2d_camera_morph = {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
         self.look_bundle_name = ""
         self.replay_fx_hd2d_kfs: list[dict] = []
@@ -4286,6 +4292,7 @@ class _MockSupervisoryRpcServer:
                 "ambient_rig": self._current_ambient_rig()["id"],
                 "hd2d": self.hd2d_camera,
                 "sprite_rim": self.sprite_rim,
+                "dof_bloom": self.dof_bloom,
                 "hd2d_preset": self._current_hd2d_preset_label(),
             },
             sort_keys=True,
@@ -4323,6 +4330,27 @@ class _MockSupervisoryRpcServer:
         if float(self.hd2d_camera.get("ground_shadow_strength", 0.0) or 0.0) <= 0.0001:
             return 0
         return 23
+
+    @staticmethod
+    def _serialize_dof_bloom(db: dict | None) -> dict:
+        src = db if isinstance(db, dict) else {}
+        fy = float(src.get("focal_y", 0.50) if "focal_y" in src else 0.50)
+        fb = float(src.get("focal_band", 1.00) if "focal_band" in src else 1.00)
+        bt = float(src.get("bloom_threshold", 0.78) if "bloom_threshold" in src else 0.78)
+        bk = float(src.get("bloom_knee", 0.15) if "bloom_knee" in src else 0.15)
+        active = (
+            abs(fy - 0.50) > 1e-4
+            or abs(fb - 1.00) > 1e-4
+            or abs(bt - 0.78) > 1e-4
+            or abs(bk - 0.15) > 1e-4
+        )
+        return {
+            "active": active,
+            "focal_y": fy,
+            "focal_band": fb,
+            "bloom_threshold": bt,
+            "bloom_knee": bk,
+        }
 
     def _snapshot(self) -> dict:
         snap = {
@@ -4499,6 +4527,7 @@ class _MockSupervisoryRpcServer:
                 if self.original_rules_locked
                 else dict(self.sprite_rim)
             )
+            snap["dof_bloom"] = self._serialize_dof_bloom(None if self.original_rules_locked else self.dof_bloom)
             snap["hd2d_camera_morph"] = (
                 {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
                 if self.original_rules_locked
@@ -4808,6 +4837,7 @@ class _MockSupervisoryRpcServer:
                                             if self.original_rules_locked
                                             else dict(self.sprite_rim)
                                         ),
+                                        "dof_bloom": self._serialize_dof_bloom(None if self.original_rules_locked else self.dof_bloom),
                                         "hd2d_camera_morph": (
                                             {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
                                             if self.original_rules_locked
@@ -4980,11 +5010,13 @@ class _MockSupervisoryRpcServer:
                                     if self.original_rules_locked
                                     else dict(self.sprite_rim)
                                 )
+                                cur_db = self._serialize_dof_bloom(None if self.original_rules_locked else self.dof_bloom)
                                 cur_bundle_name = "classic_flat" if self.original_rules_locked else (self.look_bundle_name or cur_hd2d_preset)
                                 cur_look_bundle = {
                                     "name": cur_bundle_name,
                                     "hd2d_camera_preset": cur_hd2d_preset,
                                     "hd2d_camera": cur_hd2d,
+                                    "dof_bloom": cur_db,
                                     "sprite_rim": cur_rim,
                                     "env_lighting": {
                                         "ambient_rig": str(cur_rig.get("id") or "daylight"),
@@ -5008,6 +5040,7 @@ class _MockSupervisoryRpcServer:
                                     "hd2d_camera_preset": cur_hd2d_preset,
                                     "hd2d_camera_morph": cur_hd2d_morph,
                                     "sprite_rim": cur_rim,
+                                    "dof_bloom": cur_db,
                                     "hd2d_look_bundle": cur_look_bundle,
                                 })
                                 resp = {"jsonrpc": "2.0", "id": rid, "result": {
@@ -5020,6 +5053,7 @@ class _MockSupervisoryRpcServer:
                                     "hd2d_camera_preset": cur_hd2d_preset,
                                     "hd2d_camera_morph": cur_hd2d_morph,
                                     "sprite_rim": cur_rim,
+                                    "dof_bloom": cur_db,
                                     "hd2d_look_bundle": cur_look_bundle,
                                     "json": payload,
                                 }}
@@ -5218,6 +5252,21 @@ class _MockSupervisoryRpcServer:
                                         }
                                     else:
                                         self.sprite_rim = {"intensity": 0.0, "thickness_px": 1.5, "r": 1.0, "g": 0.92, "b": 0.72, "angle_deg": 45.0}
+                                    imp_db = doc.get("dof_bloom") if isinstance(doc.get("dof_bloom"), dict) else (
+                                        (doc.get("hd2d_look_bundle") or {}).get("dof_bloom")
+                                        if isinstance(doc.get("hd2d_look_bundle"), dict)
+                                        and isinstance((doc.get("hd2d_look_bundle") or {}).get("dof_bloom"), dict)
+                                        else None
+                                    )
+                                    if isinstance(imp_db, dict):
+                                        self.dof_bloom = {
+                                            "focal_y": float(imp_db.get("focal_y", 0.50)),
+                                            "focal_band": float(imp_db.get("focal_band", 1.00)),
+                                            "bloom_threshold": float(imp_db.get("bloom_threshold", 0.78)),
+                                            "bloom_knee": float(imp_db.get("bloom_knee", 0.15)),
+                                        }
+                                    else:
+                                        self.dof_bloom = {"focal_y": 0.50, "focal_band": 1.00, "bloom_threshold": 0.78, "bloom_knee": 0.15}
                                     resp = {"jsonrpc": "2.0", "id": rid, "result": {
                                         "accepted": True,
                                         "rules_count": len(doc.get("rules") or []),
@@ -5440,6 +5489,21 @@ class _MockSupervisoryRpcServer:
                                                 "b": float(sr_sc.get("b", 0.72)),
                                                 "angle_deg": float(sr_sc.get("angle_deg", 45.0)),
                                             }
+                                        live_db = self._serialize_dof_bloom(None if self.original_rules_locked else self.dof_bloom)
+                                        cand_db = dict(live_db)
+                                        db_src = doc_sc.get("dof_bloom") if isinstance(doc_sc.get("dof_bloom"), dict) else (
+                                            (doc_sc.get("hd2d_look_bundle") or {}).get("dof_bloom")
+                                            if isinstance(doc_sc.get("hd2d_look_bundle"), dict)
+                                            and isinstance((doc_sc.get("hd2d_look_bundle") or {}).get("dof_bloom"), dict)
+                                            else None
+                                        )
+                                        if isinstance(db_src, dict):
+                                            cand_db = self._serialize_dof_bloom({
+                                                "focal_y": float(db_src.get("focal_y", 0.50)),
+                                                "focal_band": float(db_src.get("focal_band", 1.00)),
+                                                "bloom_threshold": float(db_src.get("bloom_threshold", 0.78)),
+                                                "bloom_knee": float(db_src.get("bloom_knee", 0.15)),
+                                            })
                                         cand_mat = json.dumps({
                                             "weather": cand_weather,
                                             "render_layers": cand_rl,
@@ -5450,6 +5514,7 @@ class _MockSupervisoryRpcServer:
                                             "ambient_rig": cand_rig["id"],
                                             "hd2d": cand_hd2d,
                                             "sprite_rim": cand_rim,
+                                            "dof_bloom": cand_db,
                                             "hd2d_morph": cand_hd2d_morph,
                                             "zones": cand_zones,
                                             "rules": cand_rules,
@@ -5483,13 +5548,17 @@ class _MockSupervisoryRpcServer:
                                             abs(float(cand_rim[k]) - float(live_rim[k])) > 1e-4
                                             for k in ("intensity", "thickness_px", "r", "g", "b", "angle_deg")
                                         )
+                                        dof_bloom_ch = any(
+                                            abs(float(cand_db[k]) - float(live_db[k])) > 1e-4
+                                            for k in ("focal_y", "focal_band", "bloom_threshold", "bloom_knee")
+                                        )
                                         live_bundle_name = "classic_flat" if self.original_rules_locked else (self.look_bundle_name or live_hd2d_preset)
                                         cand_bundle_name = live_bundle_name
                                         if isinstance(doc_sc.get("hd2d_look_bundle"), dict) and isinstance(doc_sc["hd2d_look_bundle"].get("name"), str):
                                             cand_bundle_name = str(doc_sc["hd2d_look_bundle"]["name"])
                                         look_bundle_name_ch = (cand_bundle_name != live_bundle_name)
-                                        look_bundle_ch = look_bundle_name_ch or hd2d_ch or hd2d_preset_ch or sprite_rim_ch or rig_ch
-                                        any_ch = w_ch or z_ch or e_ch or r_ch or rl_ch or su_ch or rig_ch or morph_ch or hd2d_ch or hd2d_preset_ch or hd2d_morph_ch or sprite_rim_ch or look_bundle_ch
+                                        look_bundle_ch = look_bundle_name_ch or hd2d_ch or hd2d_preset_ch or sprite_rim_ch or dof_bloom_ch or rig_ch
+                                        any_ch = w_ch or z_ch or e_ch or r_ch or rl_ch or su_ch or rig_ch or morph_ch or hd2d_ch or hd2d_preset_ch or hd2d_morph_ch or sprite_rim_ch or dof_bloom_ch or look_bundle_ch
                                         cand_d = live_d if not any_ch else hashlib.sha1(cand_mat.encode("utf-8")).hexdigest()[:16]
                                         resp = {"jsonrpc": "2.0", "id": rid, "result": {
                                             "schema_version": 1,
@@ -5514,6 +5583,7 @@ class _MockSupervisoryRpcServer:
                                             "hd2d_camera_preset_changed": hd2d_preset_ch,
                                             "hd2d_camera_morph_changed": hd2d_morph_ch,
                                             "sprite_rim_changed": sprite_rim_ch,
+                                            "dof_bloom_changed": dof_bloom_ch,
                                             "look_bundle_changed": look_bundle_ch,
                                             "look_bundle_name_changed": look_bundle_name_ch,
                                         }}
@@ -5911,13 +5981,19 @@ class _MockSupervisoryRpcServer:
                                         "shadow_softness": (0.0, 1.0),
                                         "ambient_contrast": (0.5, 1.5),
                                     }
-                                    unknown_hd = set(params.keys()) - (set(hd_bounds.keys()) | {"dry_run", "morph_frames", "preset", "sprite_rim", "look_bundle_name"})
-                                    provided_hd = [k for k in (set(hd_bounds.keys()) | {"preset", "sprite_rim", "look_bundle_name"}) if k in params]
+                                    db_bounds = {
+                                        "focal_y": (0.15, 0.85),
+                                        "focal_band": (0.10, 1.00),
+                                        "bloom_threshold": (0.35, 1.00),
+                                        "bloom_knee": (0.00, 0.50),
+                                    }
+                                    unknown_hd = set(params.keys()) - (set(hd_bounds.keys()) | set(db_bounds.keys()) | {"dry_run", "morph_frames", "preset", "sprite_rim", "dof_bloom", "look_bundle_name"})
+                                    provided_hd = [k for k in (set(hd_bounds.keys()) | set(db_bounds.keys()) | {"preset", "sprite_rim", "dof_bloom", "look_bundle_name"}) if k in params]
                                     hd_err = ""
                                     if unknown_hd:
                                         hd_err = f"Unknown set_hd2d_camera parameter: {sorted(unknown_hd)[0]}"
                                     elif not provided_hd:
-                                        hd_err = "set_hd2d_camera requires preset, sprite_rim, look_bundle_name, or camera parameter"
+                                        hd_err = "set_hd2d_camera requires preset, sprite_rim, dof_bloom, look_bundle_name, or camera parameter"
                                     has_bundle_name = False
                                     next_bundle_name = ""
                                     if not hd_err and "look_bundle_name" in params:
@@ -5931,6 +6007,7 @@ class _MockSupervisoryRpcServer:
                                     preset_str = "classic_flat"
                                     next_hd = dict(self.hd2d_camera)
                                     next_rim = dict(self.sprite_rim)
+                                    next_db = dict(self.dof_bloom)
                                     if not hd_err and "preset" in params:
                                         pv = params["preset"]
                                         if not isinstance(pv, str) or pv not in studio.SUPERVISORY_HD2D_CAMERA_PRESETS:
@@ -5970,6 +6047,35 @@ class _MockSupervisoryRpcServer:
                                                         hd_err = f"Invalid sprite_rim parameter {rk}"
                                                         break
                                                     next_rim[rk] = float(val)
+                                    has_db_obj = "dof_bloom" in params
+                                    has_db_flat = any(dk in params for dk in db_bounds)
+                                    if not hd_err and has_db_obj:
+                                        dv = params["dof_bloom"]
+                                        if not isinstance(dv, dict) or not dv:
+                                            hd_err = "Invalid set_hd2d_camera dof_bloom (expected non-empty object)"
+                                        elif set(dv.keys()) - set(db_bounds.keys()):
+                                            hd_err = f"Unknown dof_bloom parameter: {sorted(set(dv.keys()) - set(db_bounds.keys()))[0]}"
+                                        else:
+                                            for dk, (dlo, dhi) in db_bounds.items():
+                                                if dk in dv:
+                                                    dval = dv[dk]
+                                                    if isinstance(dval, bool) or not isinstance(dval, (int, float)) or not math.isfinite(float(dval)) or not (dlo <= float(dval) <= dhi):
+                                                        hd_err = f"Invalid dof_bloom parameter {dk}"
+                                                        break
+                                                    next_db[dk] = float(dval)
+                                    if not hd_err and has_db_flat:
+                                        flat_db = dict(next_db)
+                                        for dk, (dlo, dhi) in db_bounds.items():
+                                            if dk in params:
+                                                dval = params[dk]
+                                                if isinstance(dval, bool) or not isinstance(dval, (int, float)) or not math.isfinite(float(dval)) or not (dlo <= float(dval) <= dhi):
+                                                    hd_err = f"Invalid set_hd2d_camera dof_bloom parameter {dk}"
+                                                    break
+                                                flat_db[dk] = float(dval)
+                                        if not hd_err and has_db_obj and any(abs(next_db[dk] - flat_db[dk]) > 1e-4 for dk in db_bounds):
+                                            hd_err = "Conflicting top-level and nested dof_bloom values in set_hd2d_camera"
+                                        elif not hd_err:
+                                            next_db = flat_db
                                     eff_hd2d_morph = 0
                                     if not hd_err and "morph_frames" in params:
                                         mf_hd = params["morph_frames"]
@@ -5996,6 +6102,7 @@ class _MockSupervisoryRpcServer:
                                                 "dry_run": True,
                                                 "hd2d_camera": next_hd,
                                                 "sprite_rim": next_rim,
+                                                "dof_bloom": self._serialize_dof_bloom(next_db),
                                                 "morph_frames": eff_hd2d_morph,
                                             }
                                             if has_hd_preset:
@@ -6005,6 +6112,7 @@ class _MockSupervisoryRpcServer:
                                             resp = {"jsonrpc": "2.0", "id": rid, "result": dr_res}
                                         else:
                                             self.sprite_rim = next_rim
+                                            self.dof_bloom = next_db
                                             if has_bundle_name:
                                                 self.look_bundle_name = next_bundle_name
                                             elif has_hd_preset:
@@ -6023,6 +6131,7 @@ class _MockSupervisoryRpcServer:
                                                 "accepted": True,
                                                 "hd2d_camera": next_hd,
                                                 "sprite_rim": next_rim,
+                                                "dof_bloom": self._serialize_dof_bloom(next_db),
                                                 "morph_frames": eff_hd2d_morph,
                                             }
                                             if has_hd_preset:
@@ -6046,6 +6155,10 @@ class _MockSupervisoryRpcServer:
                                                 "sprite_rim_intensity": float(next_rim["intensity"]),
                                                 "sprite_rim_thickness_px": float(next_rim["thickness_px"]),
                                                 "sprite_rim_angle_deg": float(next_rim["angle_deg"]),
+                                                "hd2d_focal_y": float(next_db["focal_y"]),
+                                                "hd2d_focal_band": float(next_db["focal_band"]),
+                                                "bloom_threshold": float(next_db["bloom_threshold"]),
+                                                "bloom_knee": float(next_db["bloom_knee"]),
                                                 "reasons": ["hd2d_camera_change"],
                                             })
                                             resp = {"jsonrpc": "2.0", "id": rid, "result": ok_res}
@@ -6100,6 +6213,12 @@ class _MockSupervisoryRpcServer:
                                         "g": 0.92,
                                         "b": 0.72,
                                         "angle_deg": 45.0,
+                                    }
+                                    self.dof_bloom = {
+                                        "focal_y": 0.50,
+                                        "focal_band": 1.00,
+                                        "bloom_threshold": 0.78,
+                                        "bloom_knee": 0.15,
                                     }
                                     self.hd2d_camera_morph = {"active": False, "remaining_frames": 0, "total_frames": 0, "progress_pct": 0.0}
                                     self.look_bundle_name = ""
@@ -12566,6 +12685,156 @@ class QtSmokeTests(unittest.TestCase):
             self.assertEqual(window.tabs.count(), 7)
         finally:
             sw.disconnect_client()
+            srv_orig.close()
+            srv.close()
+
+    def test_qt_sprint11_wave_c_dof_bloom_controls_replay_and_look_bundle_ui(self):
+        srv_orig = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        srv = _MockSupervisoryRpcServer(
+            original_rules_locked=False,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        window.open_live_supervisor(show=True)
+        self.app.processEvents()
+        try:
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv_orig.port)
+            sw.connect_client()
+            with self.assertRaises(studio.SupervisoryRpcError) as lock_ctx:
+                sw.client.set_hd2d_camera(
+                    dof_bloom={"focal_y": 0.24, "focal_band": 0.18, "bloom_threshold": 0.42, "bloom_knee": 0.36},
+                    dry_run=True,
+                )
+            self.assertEqual(lock_ctx.exception.code, -32001)
+            sw.disconnect_client()
+
+            sw.port_spin.setValue(srv.port)
+            sw.connect_client()
+            self.app.processEvents()
+
+            # Atomic -32602 validation leaves spins & mock state untouched
+            for bad_json in (
+                '{"schema_version": 1, "dof_bloom": {"focal_y": 0.95}}',
+                '{"schema_version": 1, "dof_bloom": {"focal_band": 0.05}}',
+                '{"schema_version": 1, "dof_bloom": {"bloom_threshold": 0.20}}',
+                '{"schema_version": 1, "dof_bloom": {"bloom_knee": 0.60}}',
+                '{"schema_version": 1, "dof_bloom": {}}',
+                '{"schema_version": 1, "dof_bloom": {"focal_y": 0.24}, "hd2d_look_bundle": {"dof_bloom": {"focal_y": 0.72}}}',
+            ):
+                bad_res = sw.import_hd2d_look_json(bad_json)
+                self.assertFalse(bad_res["ok"])
+                self.assertEqual(bad_res.get("code"), -32602)
+            with self.assertRaises(studio.SupervisoryRpcError) as conf_ctx:
+                sw.client.set_hd2d_camera(dof_bloom={"focal_y": 0.25}, focal_y=0.75, dry_run=True)
+            self.assertEqual(conf_ctx.exception.code, -32602)
+            self.assertAlmostEqual(sw.hd2d_focal_y_spin.value(), 0.50, places=2)
+            self.assertAlmostEqual(srv.dof_bloom["focal_y"], 0.50, places=2)
+
+            sw._set_hd2d_preset_combo("hd2d_diorama", sync_spins=True)
+            sw.hd2d_focal_y_spin.setValue(0.24)
+            sw.hd2d_focal_band_spin.setValue(0.18)
+            sw.hd2d_bloom_threshold_spin.setValue(0.42)
+            sw.hd2d_bloom_knee_spin.setValue(0.36)
+            sw.hd2d_look_bundle_name_edit.setText("twilight_tilt_bloom")
+            sw.hd2d_morph_frames_spin.setValue(24)
+
+            dr_res = sw.apply_hd2d_camera(dry_run=True)
+            self.assertIsNotNone(dr_res)
+            self.assertTrue(dr_res.get("dry_run"))
+            self.assertAlmostEqual((dr_res.get("dof_bloom") or {}).get("focal_y", -1.0), 0.24, places=2)
+            self.assertAlmostEqual(srv.dof_bloom["focal_y"], 0.50, places=2)
+
+            res = sw.apply_hd2d_camera(morph_frames=0)
+            self.assertIsNotNone(res)
+            self.assertTrue(res.get("accepted"))
+            self.assertAlmostEqual(srv.dof_bloom["focal_y"], 0.24, places=2)
+            self.assertAlmostEqual(srv.dof_bloom["focal_band"], 0.18, places=2)
+            self.assertAlmostEqual(srv.dof_bloom["bloom_threshold"], 0.42, places=2)
+            self.assertAlmostEqual(srv.dof_bloom["bloom_knee"], 0.36, places=2)
+            self.assertIn("fy=0.24 band=0.18 thr=0.42 knee=0.36", sw.hd2d_camera_label.text())
+            self.assertIn("dof_bloom:", sw.ecs_inspector_label.toolTip())
+
+            delta = sw.pull_replay_fx_delta()
+            self.assertTrue(delta["ok"])
+            self.assertAlmostEqual(delta["latest_hd2d_focal_y"], 0.24, places=2)
+            self.assertAlmostEqual(delta["latest_hd2d_focal_band"], 0.18, places=2)
+            self.assertAlmostEqual(delta["latest_bloom_threshold"], 0.42, places=2)
+            self.assertAlmostEqual(delta["latest_bloom_knee"], 0.36, places=2)
+            self.assertIn("fy=0.24,band=0.18,thr=0.42,knee=0.36", sw.ecs_inspector_label.text())
+
+            with tempfile.TemporaryDirectory() as tmp:
+                tp = Path(tmp)
+                rfx_exp = sw.export_replay_fx_to_path(tp / "replay_18a.json")
+                self.assertTrue(rfx_exp["ok"])
+                self.assertAlmostEqual(rfx_exp["latest_hd2d_focal_y"], 0.24, places=2)
+                self.assertAlmostEqual(rfx_exp["latest_bloom_knee"], 0.36, places=2)
+
+                fx_exp = sw.export_fx_scene_to_path(tp / "fx_18a.json")
+                self.assertTrue(fx_exp["ok"])
+                self.assertAlmostEqual((fx_exp.get("dof_bloom") or {}).get("focal_y", -1.0), 0.24, places=2)
+                self.assertAlmostEqual(((fx_exp.get("hd2d_look_bundle") or {}).get("dof_bloom") or {}).get("bloom_knee", -1.0), 0.36, places=2)
+
+                cand = json.loads((tp / "fx_18a.json").read_text(encoding="utf-8"))
+                cand.pop("dof_bloom", None)
+                cand.setdefault("hd2d_look_bundle", {}).setdefault("dof_bloom", {})["focal_y"] = 0.75
+                diff_res = sw.diff_fx_scene(json_text=json.dumps(cand))
+                self.assertTrue(diff_res["ok"])
+                self.assertTrue(diff_res["dof_bloom_changed"])
+                self.assertTrue(diff_res["look_bundle_changed"])
+                self.assertIn("dof_bloom_changed", sw.diff_fx_scene_label.text())
+
+                look_p = tp / "look_18a_dof_bloom.json"
+                sw.save_hd2d_look_json_to_path(look_p)
+                sw.reset_fx_scene()
+                self.app.processEvents()
+                self.assertAlmostEqual(sw.hd2d_focal_y_spin.value(), 0.50, places=2)
+                self.assertAlmostEqual(sw.hd2d_focal_band_spin.value(), 1.00, places=2)
+                self.assertAlmostEqual(sw.hd2d_bloom_threshold_spin.value(), 0.78, places=2)
+                self.assertAlmostEqual(sw.hd2d_bloom_knee_spin.value(), 0.15, places=2)
+                self.assertAlmostEqual(srv.dof_bloom["focal_y"], 0.50, places=2)
+
+                imp = sw.import_hd2d_look_json(look_p)
+                self.assertTrue(imp["ok"])
+                self.assertAlmostEqual(sw.hd2d_focal_y_spin.value(), 0.24, places=2)
+                self.assertAlmostEqual(sw.hd2d_focal_band_spin.value(), 0.18, places=2)
+                self.assertAlmostEqual(sw.hd2d_bloom_threshold_spin.value(), 0.42, places=2)
+                self.assertAlmostEqual(sw.hd2d_bloom_knee_spin.value(), 0.36, places=2)
+                self.assertAlmostEqual(srv.dof_bloom["focal_y"], 0.24, places=2)
+
+                # Also verify nested hd2d_look_bundle.dof_bloom import roundtrip
+                sw.reset_fx_scene()
+                self.app.processEvents()
+                bundle_imp = sw.import_hd2d_look_json({
+                    "schema_version": 1,
+                    "hd2d_look_bundle": {
+                        "name": "nested_bundle_18a",
+                        "hd2d_camera_preset": "hd2d_night_rain",
+                        "dof_bloom": {"focal_y": 0.30, "focal_band": 0.22, "bloom_threshold": 0.48, "bloom_knee": 0.28},
+                    },
+                })
+                self.assertTrue(bundle_imp["ok"])
+                self.assertEqual(sw.hd2d_look_bundle_name_edit.text(), "nested_bundle_18a")
+                self.assertAlmostEqual(sw.hd2d_focal_y_spin.value(), 0.30, places=2)
+                self.assertAlmostEqual(sw.hd2d_bloom_knee_spin.value(), 0.28, places=2)
+
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            self.assertAlmostEqual(sw.hd2d_focal_y_spin.value(), 0.50, places=2)
             srv_orig.close()
             srv.close()
 

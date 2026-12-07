@@ -16225,6 +16225,11 @@ class LiveEngineSupervisorClient:
         ground_shadow_strength: float | None = None,
         shadow_softness: float | None = None,
         ambient_contrast: float | None = None,
+        dof_bloom: dict[str, Any] | None = None,
+        focal_y: float | None = None,
+        focal_band: float | None = None,
+        bloom_threshold: float | None = None,
+        bloom_knee: float | None = None,
         sprite_rim: dict[str, Any] | None = None,
         look_bundle_name: str | None = None,
         morph_frames: int | None = None,
@@ -16244,9 +16249,15 @@ class LiveEngineSupervisorClient:
             ("ground_shadow_strength", ground_shadow_strength),
             ("shadow_softness", shadow_softness),
             ("ambient_contrast", ambient_contrast),
+            ("focal_y", focal_y),
+            ("focal_band", focal_band),
+            ("bloom_threshold", bloom_threshold),
+            ("bloom_knee", bloom_knee),
         ):
             if v is not None:
                 params[k] = float(v)
+        if dof_bloom is not None:
+            params["dof_bloom"] = dict(dof_bloom)
         if sprite_rim is not None:
             params["sprite_rim"] = dict(sprite_rim)
         if look_bundle_name is not None and str(look_bundle_name).strip():
@@ -25388,6 +25399,14 @@ def _qt_types():
             self.rim_g_spin.setToolTip("Sprite rim-light green channel (0..1)")
             self.rim_b_spin = self._make_float_spin(0.0, 1.0, 0.72, 0.05)
             self.rim_b_spin.setToolTip("Sprite rim-light blue channel (0..1)")
+            self.hd2d_focal_y_spin = self._make_float_spin(0.15, 0.85, 0.50, 0.05)
+            self.hd2d_focal_y_spin.setToolTip("HD-2D tilt-shift focal plane Y center (0.15..0.85; default 0.50)")
+            self.hd2d_focal_band_spin = self._make_float_spin(0.10, 1.00, 1.00, 0.05)
+            self.hd2d_focal_band_spin.setToolTip("HD-2D tilt-shift focal half-band (0.10..1.00; 1.00 = off)")
+            self.hd2d_bloom_threshold_spin = self._make_float_spin(0.35, 1.00, 0.78, 0.02)
+            self.hd2d_bloom_threshold_spin.setToolTip("Soft-threshold HDR bloom luminance cutoff (0.35..1.00; default 0.78)")
+            self.hd2d_bloom_knee_spin = self._make_float_spin(0.00, 0.50, 0.15, 0.02)
+            self.hd2d_bloom_knee_spin.setToolTip("Soft-threshold HDR bloom knee softness (0.00..0.50; default 0.15)")
             self.hd2d_morph_frames_spin = QSpinBox()
             self.hd2d_morph_frames_spin.setRange(0, 300)
             self.hd2d_morph_frames_spin.setValue(0)
@@ -25439,15 +25458,21 @@ def _qt_types():
             cam_grid.addWidget(self.rim_r_spin, 8, 1)
             cam_grid.addWidget(self.rim_g_spin, 8, 2)
             cam_grid.addWidget(self.rim_b_spin, 8, 3)
-            cam_grid.addWidget(QLabel("HD2D Preset / Bundle"), 9, 0)
-            cam_grid.addWidget(self.hd2d_preset_combo, 9, 1, 1, 2)
-            cam_grid.addWidget(self.hd2d_look_bundle_name_edit, 9, 3)
+            cam_grid.addWidget(QLabel("Tilt Focal Y/Band"), 9, 0)
+            cam_grid.addWidget(self.hd2d_focal_y_spin, 9, 1)
+            cam_grid.addWidget(self.hd2d_focal_band_spin, 9, 2)
+            cam_grid.addWidget(QLabel("HDR Bloom Thr/Knee"), 10, 0)
+            cam_grid.addWidget(self.hd2d_bloom_threshold_spin, 10, 1)
+            cam_grid.addWidget(self.hd2d_bloom_knee_spin, 10, 2)
+            cam_grid.addWidget(QLabel("HD2D Preset / Bundle"), 11, 0)
+            cam_grid.addWidget(self.hd2d_preset_combo, 11, 1, 1, 2)
+            cam_grid.addWidget(self.hd2d_look_bundle_name_edit, 11, 3)
             cam_look_row = QHBoxLayout()
             cam_look_row.addWidget(self.copy_hd2d_look_button)
             cam_look_row.addWidget(self.save_hd2d_look_button)
             cam_look_row.addWidget(self.import_hd2d_look_button)
-            cam_grid.addWidget(QLabel("Look Preset JSON"), 10, 0)
-            cam_grid.addLayout(cam_look_row, 10, 1, 1, 3)
+            cam_grid.addWidget(QLabel("Look Preset JSON"), 12, 0)
+            cam_grid.addLayout(cam_look_row, 12, 1, 1, 3)
             ctrl_layout.addWidget(cam_box)
 
             zones_box = QGroupBox("Pitch Trigger Zones (NES 0..255)")
@@ -25883,6 +25908,7 @@ def _qt_types():
             self._set_camera_inputs(1.0, 0.0, 0.0)
             self._set_hd2d_preset_combo("classic_flat", sync_spins=True)
             self._set_sprite_rim_inputs(None)
+            self._set_dof_bloom_inputs(None)
             self.hd2d_look_bundle_name_edit.clear()
             self.hd2d_morph_frames_spin.setValue(0)
             self.zone_attach_hd2d_check.setChecked(False)
@@ -26054,6 +26080,7 @@ def _qt_types():
                 snap.get("hd2d_shadow_count") if isinstance(snap.get("hd2d_shadow_count"), (int, float)) and not isinstance(snap.get("hd2d_shadow_count"), bool) else None,
                 snap.get("sprite_rim") if isinstance(snap.get("sprite_rim"), dict) else None,
                 snap.get("look_bundle_name") if isinstance(snap.get("look_bundle_name"), str) else None,
+                snap.get("dof_bloom") if isinstance(snap.get("dof_bloom"), dict) else None,
             )
             prof_summary = self.sparkline_widget.push_telemetry(snap)
             if prof_summary["has_profiler"]:
@@ -26346,6 +26373,37 @@ def _qt_types():
                 and abs(self.rim_b_spin.value() - 0.72) <= 1e-3
             )
 
+        def _set_dof_bloom_inputs(self, dof_bloom: dict[str, Any] | None) -> None:
+            src = dof_bloom if isinstance(dof_bloom, dict) else {}
+            vals = (
+                (self.hd2d_focal_y_spin, float(src.get("focal_y", 0.50) if "focal_y" in src else 0.50)),
+                (self.hd2d_focal_band_spin, float(src.get("focal_band", 1.00) if "focal_band" in src else 1.00)),
+                (self.hd2d_bloom_threshold_spin, float(src.get("bloom_threshold", 0.78) if "bloom_threshold" in src else 0.78)),
+                (self.hd2d_bloom_knee_spin, float(src.get("bloom_knee", 0.15) if "bloom_knee" in src else 0.15)),
+            )
+            for spin, val in vals:
+                spin.blockSignals(True)
+                try:
+                    spin.setValue(val)
+                finally:
+                    spin.blockSignals(False)
+
+        def _dof_bloom_from_spins(self) -> dict[str, float]:
+            return {
+                "focal_y": round(float(self.hd2d_focal_y_spin.value()), 4),
+                "focal_band": round(float(self.hd2d_focal_band_spin.value()), 4),
+                "bloom_threshold": round(float(self.hd2d_bloom_threshold_spin.value()), 4),
+                "bloom_knee": round(float(self.hd2d_bloom_knee_spin.value()), 4),
+            }
+
+        def _dof_bloom_spins_are_default(self) -> bool:
+            return (
+                abs(self.hd2d_focal_y_spin.value() - 0.50) <= 1e-3
+                and abs(self.hd2d_focal_band_spin.value() - 1.00) <= 1e-3
+                and abs(self.hd2d_bloom_threshold_spin.value() - 0.78) <= 1e-3
+                and abs(self.hd2d_bloom_knee_spin.value() - 0.15) <= 1e-3
+            )
+
         def _on_zoom_slider_changed(self, value: int) -> None:
             target = round(float(value) / 100.0, 2)
             if abs(self.camera_zoom_spin.value() - target) >= 0.005:
@@ -26625,6 +26683,16 @@ def _qt_types():
                     else None
                 )
             )
+            dof_bloom_src = (
+                ecs_sum.get("dof_bloom")
+                if isinstance(ecs_sum, dict) and isinstance(ecs_sum.get("dof_bloom"), dict)
+                else (
+                    self._last_telemetry_snap.get("dof_bloom")
+                    if isinstance(self._last_telemetry_snap, dict)
+                    and isinstance(self._last_telemetry_snap.get("dof_bloom"), dict)
+                    else None
+                )
+            )
             if hd2d_src is not None:
                 hd_active = bool(hd2d_src.get("active", False))
                 hd_preset_seg = (
@@ -26648,17 +26716,27 @@ def _qt_types():
                     if isinstance(rim_src, dict)
                     else ""
                 )
+                hd_db_seg = (
+                    f" fy={float(dof_bloom_src.get('focal_y', 0.50) or 0.50):.2f}"
+                    f" band={float(dof_bloom_src.get('focal_band', 1.00) or 1.00):.2f}"
+                    f" thr={float(dof_bloom_src.get('bloom_threshold', 0.78) or 0.78):.2f}"
+                    f" knee={float(dof_bloom_src.get('bloom_knee', 0.15) or 0.15):.2f}"
+                    if isinstance(dof_bloom_src, dict)
+                    else ""
+                )
                 parts.append(
                     f"HD2D: active={'true' if hd_active else 'false'}"
                     f" tilt={float(hd2d_src.get('pitch_tilt_deg', 0.0) or 0.0):.1f}"
                     f" dof={float(hd2d_src.get('dof_strength', 0.0) or 0.0):.2f}"
                     f" fog={float(hd2d_src.get('horizon_fog_density', 0.0) or 0.0):.2f}"
                     f" shadow={float(hd2d_src.get('ground_shadow_strength', 0.0) or 0.0):.2f}"
-                    f"{hd_lookdev_seg}{hd_rim_seg}{hd_preset_seg}{hd_bundle_seg}{hd_shadow_seg}"
+                    f"{hd_lookdev_seg}{hd_rim_seg}{hd_db_seg}{hd_preset_seg}{hd_bundle_seg}{hd_shadow_seg}"
                 )
                 tooltip_parts.append(f"hd2d_camera: {json.dumps(hd2d_src, sort_keys=True)}")
             if isinstance(rim_src, dict):
                 tooltip_parts.append(f"sprite_rim: {json.dumps(rim_src, sort_keys=True)}")
+            if isinstance(dof_bloom_src, dict):
+                tooltip_parts.append(f"dof_bloom: {json.dumps(dof_bloom_src, sort_keys=True)}")
             if isinstance(hd2d_preset_src, str) and hd2d_preset_src.strip():
                 tooltip_parts.append(f"hd2d_camera_preset: {hd2d_preset_src.strip()}")
             if isinstance(bundle_name_src, str) and bundle_name_src.strip():
@@ -26706,15 +26784,23 @@ def _qt_types():
                         else ""
                     )
                     r_parts.append(f"rim={float(r_rim):.2f}{r_px_txt}{r_ang_txt}")
+                r_fy = latest_r.get("hd2d_focal_y")
+                r_fb = latest_r.get("hd2d_focal_band")
+                r_bt = latest_r.get("bloom_threshold")
+                r_bk = latest_r.get("bloom_knee")
+                if isinstance(r_fy, (int, float)) and not isinstance(r_fy, bool) and isinstance(r_fb, (int, float)) and not isinstance(r_fb, bool):
+                    r_parts.append(f"fy={float(r_fy):.2f},band={float(r_fb):.2f}")
+                if isinstance(r_bt, (int, float)) and not isinstance(r_bt, bool) and isinstance(r_bk, (int, float)) and not isinstance(r_bk, bool):
+                    r_parts.append(f"thr={float(r_bt):.2f},knee={float(r_bk):.2f}")
                 if r_parts:
                     r_seg += "(" + ",".join(r_parts) + ")"
                 parts.append(r_seg.strip())
                 tooltip_parts.append(
                     f"replay_hd2d_changes: {hd_chg} | latest_replay_hd2d: {json.dumps(latest_r, sort_keys=True)}"
                 )
-            if hd2d_src is not None or hd2d_morph_src is not None or hd2d_preset_src is not None or hd2d_shadow_src is not None or rim_src is not None or bundle_name_src is not None:
-                self._apply_hd2d_camera_label(hd2d_src, hd2d_morph_src, hd2d_preset_src, hd2d_shadow_src, rim_src, bundle_name_src)
-            if ar_src is not None or sm_src is not None or hd2d_morph_src is not None or hd2d_preset_src is not None or hd2d_shadow_src is not None or rim_src is not None or bundle_name_src is not None:
+            if hd2d_src is not None or hd2d_morph_src is not None or hd2d_preset_src is not None or hd2d_shadow_src is not None or rim_src is not None or bundle_name_src is not None or dof_bloom_src is not None:
+                self._apply_hd2d_camera_label(hd2d_src, hd2d_morph_src, hd2d_preset_src, hd2d_shadow_src, rim_src, bundle_name_src, dof_bloom_src)
+            if ar_src is not None or sm_src is not None or hd2d_morph_src is not None or hd2d_preset_src is not None or hd2d_shadow_src is not None or rim_src is not None or bundle_name_src is not None or dof_bloom_src is not None:
                 exp_tips: list[str] = []
                 if isinstance(ar_src, dict):
                     exp_tips.append(f"ambient_rig={ar_src.get('id', 'daylight')}")
@@ -26731,6 +26817,13 @@ def _qt_types():
                     exp_tips.append(f"Shadows={hd2d_shadow_src}")
                 if isinstance(rim_src, dict):
                     exp_tips.append(f"rim={float(rim_src.get('intensity', 0.0) or 0.0):.2f}@{float(rim_src.get('angle_deg', 45.0) or 45.0):.0f}")
+                if isinstance(dof_bloom_src, dict):
+                    exp_tips.append(
+                        f"fy={float(dof_bloom_src.get('focal_y', 0.50) or 0.50):.2f},"
+                        f"band={float(dof_bloom_src.get('focal_band', 1.00) or 1.00):.2f},"
+                        f"thr={float(dof_bloom_src.get('bloom_threshold', 0.78) or 0.78):.2f},"
+                        f"knee={float(dof_bloom_src.get('bloom_knee', 0.15) or 0.15):.2f}"
+                    )
                 if isinstance(hd2d_morph_src, dict):
                     exp_tips.append(
                         f"hd2d_camera_morph=active:{bool(hd2d_morph_src.get('active', False))}"
@@ -26786,6 +26879,7 @@ def _qt_types():
             hd_shadow_count: int | None = None,
             sprite_rim: dict[str, Any] | None = None,
             look_bundle_name: str | None = None,
+            dof_bloom: dict[str, Any] | None = None,
         ) -> None:
             preset_suffix = (
                 f" | preset={hd_preset.strip()}"
@@ -26809,6 +26903,14 @@ def _qt_types():
                 if isinstance(sprite_rim, dict)
                 else ""
             )
+            db_suffix = (
+                f" | fy={float(dof_bloom.get('focal_y', 0.50) or 0.50):.2f}"
+                f" band={float(dof_bloom.get('focal_band', 1.00) or 1.00):.2f}"
+                f" thr={float(dof_bloom.get('bloom_threshold', 0.78) or 0.78):.2f}"
+                f" knee={float(dof_bloom.get('bloom_knee', 0.15) or 0.15):.2f}"
+                if isinstance(dof_bloom, dict)
+                else ""
+            )
             if not isinstance(hd, dict):
                 if isinstance(hd_morph, dict):
                     m_active = bool(hd_morph.get("active", False))
@@ -26816,11 +26918,11 @@ def _qt_types():
                     m_tot = int(hd_morph.get("total_frames", 0) or 0)
                     m_pct = float(hd_morph.get("progress_pct", 0.0) or 0.0)
                     self.hd2d_camera_label.setText(
-                        f"HD2D Camera: -{rim_suffix}{preset_suffix} | morph=active:{'true' if m_active else 'false'} "
+                        f"HD2D Camera: -{rim_suffix}{db_suffix}{preset_suffix} | morph=active:{'true' if m_active else 'false'} "
                         f"{m_rem}/{m_tot} ({m_pct:.1f}%){shadow_suffix}"
                     )
                 else:
-                    self.hd2d_camera_label.setText(f"HD2D Camera: - (legacy telemetry){rim_suffix}{shadow_suffix}")
+                    self.hd2d_camera_label.setText(f"HD2D Camera: - (legacy telemetry){rim_suffix}{db_suffix}{shadow_suffix}")
                 return
             active = bool(hd.get("active", False))
             tilt = float(hd.get("pitch_tilt_deg", 0.0) or 0.0)
@@ -26850,7 +26952,7 @@ def _qt_types():
                 f"HD2D Camera: active={'true' if active else 'false'} | "
                 f"tilt={tilt:.1f}deg | fov={fov:.1f} | h={h:.0f} | "
                 f"dof_dist={dist:.0f} | dof={strength:.2f} | fog={fog:.2f} | shadow={shadow:.2f}"
-                f"{lookdev_suffix}{rim_suffix}{preset_suffix}{bundle_suffix}{morph_suffix}{shadow_suffix}"
+                f"{lookdev_suffix}{rim_suffix}{db_suffix}{preset_suffix}{bundle_suffix}{morph_suffix}{shadow_suffix}"
             )
 
         def _update_shader_uniforms_label(self) -> None:
@@ -27544,6 +27646,10 @@ def _qt_types():
                         "sprite_rim_intensity",
                         "sprite_rim_thickness_px",
                         "sprite_rim_angle_deg",
+                        "hd2d_focal_y",
+                        "hd2d_focal_band",
+                        "bloom_threshold",
+                        "bloom_knee",
                     )
                     if isinstance(latest_r.get(rk), (int, float)) and not isinstance(latest_r.get(rk), bool)
                 },
@@ -27639,6 +27745,11 @@ def _qt_types():
             ground_shadow_strength: float | None = None,
             shadow_softness: float | None = None,
             ambient_contrast: float | None = None,
+            dof_bloom: dict[str, Any] | None = None,
+            focal_y: float | None = None,
+            focal_band: float | None = None,
+            bloom_threshold: float | None = None,
+            bloom_knee: float | None = None,
             sprite_rim: dict[str, Any] | None = None,
             look_bundle_name: str | None = None,
             morph_frames: int | None = None,
@@ -27647,6 +27758,18 @@ def _qt_types():
             eff_dry = self.dry_run_fx_toggle.isChecked() if dry_run is None else bool(dry_run)
             eff_morph = self.hd2d_morph_frames_spin.value() if morph_frames is None else int(morph_frames)
             eff_rim: dict[str, Any] | None = dict(sprite_rim) if isinstance(sprite_rim, dict) else None
+            eff_dof_bloom: dict[str, Any] | None = dict(dof_bloom) if isinstance(dof_bloom, dict) else None
+            if any(v is not None for v in (focal_y, focal_band, bloom_threshold, bloom_knee)):
+                merged_db = dict(eff_dof_bloom) if eff_dof_bloom is not None else self._dof_bloom_from_spins()
+                for k, v in (
+                    ("focal_y", focal_y),
+                    ("focal_band", focal_band),
+                    ("bloom_threshold", bloom_threshold),
+                    ("bloom_knee", bloom_knee),
+                ):
+                    if v is not None:
+                        merged_db[k] = float(v)
+                eff_dof_bloom = merged_db
             eff_bundle_name = (
                 str(look_bundle_name).strip()
                 if look_bundle_name is not None
@@ -27703,6 +27826,8 @@ def _qt_types():
                     eff_con = self.hd2d_ambient_contrast_spin.value() if ambient_contrast is None else float(ambient_contrast)
             if eff_rim is None and not self._sprite_rim_spins_are_default():
                 eff_rim = self._sprite_rim_from_spins()
+            if eff_dof_bloom is None and not self._dof_bloom_spins_are_default():
+                eff_dof_bloom = self._dof_bloom_from_spins()
             res = self._run_mutation(
                 "set_hd2d_camera",
                 lambda: self.client.set_hd2d_camera(
@@ -27716,6 +27841,7 @@ def _qt_types():
                     ground_shadow_strength=eff_shd,
                     shadow_softness=eff_soft,
                     ambient_contrast=eff_con,
+                    dof_bloom=eff_dof_bloom,
                     sprite_rim=eff_rim,
                     look_bundle_name=eff_bundle_name,
                     morph_frames=eff_morph if (eff_morph != 0 or morph_frames is not None) else None,
@@ -27789,6 +27915,7 @@ def _qt_types():
                 "ground_shadow_strength": round(float(self.hd2d_ground_shadow_spin.value()), 4),
                 "shadow_softness": round(float(self.hd2d_shadow_softness_spin.value()), 4),
                 "ambient_contrast": round(float(self.hd2d_ambient_contrast_spin.value()), 4),
+                "dof_bloom": self._dof_bloom_from_spins(),
                 "sprite_rim": self._sprite_rim_from_spins(),
                 "morph_frames": int(self.hd2d_morph_frames_spin.value()),
             }
@@ -27843,7 +27970,7 @@ def _qt_types():
                 "shadow_softness": (0.0, 1.0),
                 "ambient_contrast": (0.5, 1.5),
             }
-            allowed_keys = set(bounds.keys()) | {"schema_version", "preset", "morph_frames", "sprite_rim", "look_bundle_name"}
+            allowed_keys = set(bounds.keys()) | {"schema_version", "preset", "morph_frames", "sprite_rim", "dof_bloom", "look_bundle_name", "hd2d_look_bundle"}
             unknown = sorted(set(raw_obj.keys()) - allowed_keys)
             if unknown:
                 return None, f"Unknown HD-2D Look JSON key(s): {', '.join(unknown)}"
@@ -27873,7 +28000,8 @@ def _qt_types():
                         return None, f"HD-2D Look JSON '{k}'={fval} out of bounds ({lo}..{hi})"
                     parsed[k] = fval
                     has_numeric = True
-            if not has_numeric and not (isinstance(preset, str) and preset in SUPERVISORY_HD2D_CAMERA_PRESETS) and "sprite_rim" not in raw_obj:
+            has_bundle_obj = isinstance(raw_obj.get("hd2d_look_bundle"), dict) and bool(raw_obj.get("hd2d_look_bundle"))
+            if not has_numeric and not (isinstance(preset, str) and preset in SUPERVISORY_HD2D_CAMERA_PRESETS) and "sprite_rim" not in raw_obj and "dof_bloom" not in raw_obj and not has_bundle_obj:
                 return None, "HD-2D Look JSON requires a named preset or camera parameter fields"
             rim_bounds: dict[str, tuple[float, float]] = {
                 "intensity": (0.0, 1.0),
@@ -27908,6 +28036,139 @@ def _qt_types():
                             return None, f"HD-2D Look JSON sprite_rim '{rk}'={fr} out of bounds ({rlo}..{rhi})"
                         rim_parsed[rk] = fr
             parsed["sprite_rim"] = rim_parsed
+            db_bounds: dict[str, tuple[float, float]] = {
+                "focal_y": (0.15, 0.85),
+                "focal_band": (0.10, 1.00),
+                "bloom_threshold": (0.35, 1.00),
+                "bloom_knee": (0.00, 0.50),
+            }
+            db_parsed: dict[str, float] = {
+                "focal_y": 0.50,
+                "focal_band": 1.00,
+                "bloom_threshold": 0.78,
+                "bloom_knee": 0.15,
+            }
+            if "dof_bloom" in raw_obj and raw_obj["dof_bloom"] is not None:
+                dv = raw_obj["dof_bloom"]
+                if not isinstance(dv, dict) or not dv:
+                    return None, "HD-2D Look JSON 'dof_bloom' must be a non-empty object"
+                bad_db = sorted(set(dv.keys()) - set(db_bounds.keys()))
+                if bad_db:
+                    return None, f"Unknown HD-2D Look JSON dof_bloom key(s): {', '.join(bad_db)}"
+                for dk, (dlo, dhi) in db_bounds.items():
+                    if dk in dv:
+                        dval = dv[dk]
+                        if isinstance(dval, bool) or not isinstance(dval, (int, float)) or not math.isfinite(float(dval)):
+                            return None, f"HD-2D Look JSON dof_bloom '{dk}' must be a finite number"
+                        fd = float(dval)
+                        if not (dlo <= fd <= dhi):
+                            return None, f"HD-2D Look JSON dof_bloom '{dk}'={fd} out of bounds ({dlo}..{dhi})"
+                        db_parsed[dk] = fd
+            if "hd2d_look_bundle" in raw_obj and raw_obj["hd2d_look_bundle"] is not None:
+                lb = raw_obj["hd2d_look_bundle"]
+                if not isinstance(lb, dict) or not lb:
+                    return None, "HD-2D Look JSON 'hd2d_look_bundle' must be a non-empty object"
+                allowed_lb = {"name", "hd2d_camera_preset", "hd2d_camera", "dof_bloom", "sprite_rim", "env_lighting"}
+                bad_lb = sorted(set(lb.keys()) - allowed_lb)
+                if bad_lb:
+                    return None, f"Unknown HD-2D Look JSON hd2d_look_bundle key(s): {', '.join(bad_lb)}"
+                if "name" in lb and lb["name"] is not None:
+                    lbn = lb["name"]
+                    if (
+                        not isinstance(lbn, str)
+                        or not lbn
+                        or len(lbn) >= 48
+                        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in lbn)
+                    ):
+                        return None, "HD-2D Look JSON 'hd2d_look_bundle.name' must be printable string (1..47 chars)"
+                    if "look_bundle_name" in raw_obj and raw_obj["look_bundle_name"] is not None and raw_obj["look_bundle_name"] != lbn:
+                        return None, "Conflicting look_bundle_name and hd2d_look_bundle.name"
+                    parsed["look_bundle_name"] = lbn
+                if "hd2d_camera_preset" in lb and lb["hd2d_camera_preset"] is not None:
+                    lbp = lb["hd2d_camera_preset"]
+                    if not isinstance(lbp, str) or (lbp != "custom" and lbp not in SUPERVISORY_HD2D_CAMERA_PRESETS):
+                        return None, f"Unsupported HD-2D Look hd2d_look_bundle.hd2d_camera_preset: {lbp!r}"
+                    if "preset" not in raw_obj and lbp in SUPERVISORY_HD2D_CAMERA_PRESETS:
+                        parsed.update(SUPERVISORY_HD2D_CAMERA_PRESET_SPECS[lbp])
+                        parsed["preset"] = lbp
+                if "hd2d_camera" in lb and lb["hd2d_camera"] is not None:
+                    lbc = lb["hd2d_camera"]
+                    if not isinstance(lbc, dict) or not lbc:
+                        return None, "HD-2D Look JSON 'hd2d_look_bundle.hd2d_camera' must be a non-empty object"
+                    bad_lbc = sorted(set(lbc.keys()) - (set(bounds.keys()) | {"active"}))
+                    if bad_lbc:
+                        return None, f"Unknown HD-2D Look JSON hd2d_look_bundle.hd2d_camera key(s): {', '.join(bad_lbc)}"
+                    for k, (lo, hi) in bounds.items():
+                        if k in lbc:
+                            val = lbc[k]
+                            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+                                return None, f"HD-2D Look JSON hd2d_look_bundle.hd2d_camera '{k}' must be a finite number"
+                            fval = float(val)
+                            if not (lo <= fval <= hi):
+                                return None, f"HD-2D Look JSON hd2d_look_bundle.hd2d_camera '{k}'={fval} out of bounds ({lo}..{hi})"
+                            if k in raw_obj and abs(parsed[k] - fval) > 1e-4:
+                                return None, f"Conflicting top-level and hd2d_look_bundle.hd2d_camera '{k}'"
+                            parsed[k] = fval
+                if "sprite_rim" in lb and lb["sprite_rim"] is not None:
+                    lbr = lb["sprite_rim"]
+                    if not isinstance(lbr, dict) or not lbr:
+                        return None, "HD-2D Look JSON 'hd2d_look_bundle.sprite_rim' must be a non-empty object"
+                    bad_lbr = sorted(set(lbr.keys()) - set(rim_bounds.keys()))
+                    if bad_lbr:
+                        return None, f"Unknown HD-2D Look JSON hd2d_look_bundle.sprite_rim key(s): {', '.join(bad_lbr)}"
+                    bundle_rim = {
+                        "intensity": 0.0,
+                        "thickness_px": 1.5,
+                        "r": 1.0,
+                        "g": 0.92,
+                        "b": 0.72,
+                        "angle_deg": 45.0,
+                    }
+                    for rk, (rlo, rhi) in rim_bounds.items():
+                        if rk in lbr:
+                            rval = lbr[rk]
+                            if isinstance(rval, bool) or not isinstance(rval, (int, float)) or not math.isfinite(float(rval)):
+                                return None, f"HD-2D Look JSON hd2d_look_bundle.sprite_rim '{rk}' must be a finite number"
+                            fr = float(rval)
+                            if not (rlo <= fr <= rhi):
+                                return None, f"HD-2D Look JSON hd2d_look_bundle.sprite_rim '{rk}'={fr} out of bounds ({rlo}..{rhi})"
+                            bundle_rim[rk] = fr
+                    if "sprite_rim" in raw_obj and raw_obj["sprite_rim"] is not None:
+                        if any(abs(rim_parsed[rk] - bundle_rim[rk]) > 1e-4 for rk in rim_bounds):
+                            return None, "Conflicting top-level and hd2d_look_bundle.sprite_rim"
+                    else:
+                        rim_parsed = bundle_rim
+                if "dof_bloom" in lb and lb["dof_bloom"] is not None:
+                    lbd = lb["dof_bloom"]
+                    if not isinstance(lbd, dict) or not lbd:
+                        return None, "HD-2D Look JSON 'hd2d_look_bundle.dof_bloom' must be a non-empty object"
+                    bad_lbd = sorted(set(lbd.keys()) - (set(db_bounds.keys()) | {"active"}))
+                    if bad_lbd:
+                        return None, f"Unknown HD-2D Look JSON hd2d_look_bundle.dof_bloom key(s): {', '.join(bad_lbd)}"
+                    if "active" in lbd and not isinstance(lbd["active"], bool):
+                        return None, "HD-2D Look JSON hd2d_look_bundle.dof_bloom 'active' must be a boolean"
+                    bundle_db = {
+                        "focal_y": 0.50,
+                        "focal_band": 1.00,
+                        "bloom_threshold": 0.78,
+                        "bloom_knee": 0.15,
+                    }
+                    for dk, (dlo, dhi) in db_bounds.items():
+                        if dk in lbd:
+                            dval = lbd[dk]
+                            if isinstance(dval, bool) or not isinstance(dval, (int, float)) or not math.isfinite(float(dval)):
+                                return None, f"HD-2D Look JSON hd2d_look_bundle.dof_bloom '{dk}' must be a finite number"
+                            fd = float(dval)
+                            if not (dlo <= fd <= dhi):
+                                return None, f"HD-2D Look JSON hd2d_look_bundle.dof_bloom '{dk}'={fd} out of bounds ({dlo}..{dhi})"
+                            bundle_db[dk] = fd
+                    if "dof_bloom" in raw_obj and raw_obj["dof_bloom"] is not None:
+                        if any(abs(db_parsed[dk] - bundle_db[dk]) > 1e-4 for dk in db_bounds):
+                            return None, "Conflicting top-level and hd2d_look_bundle.dof_bloom"
+                    else:
+                        db_parsed = bundle_db
+            parsed["sprite_rim"] = rim_parsed
+            parsed["dof_bloom"] = db_parsed
             mf = raw_obj.get("morph_frames", 0)
             if isinstance(mf, bool) or not isinstance(mf, int) or not (0 <= mf <= 300):
                 return None, "HD-2D Look JSON 'morph_frames' must be an integer in 0..300"
@@ -27977,6 +28238,7 @@ def _qt_types():
                 ground_shadow_strength=float(parsed["ground_shadow_strength"]),
                 shadow_softness=float(parsed["shadow_softness"]),
                 ambient_contrast=float(parsed["ambient_contrast"]),
+                dof_bloom=dict(parsed["dof_bloom"]),
                 sprite_rim=dict(parsed["sprite_rim"]),
                 look_bundle_name=parsed.get("look_bundle_name"),
                 morph_frames=int(parsed["morph_frames"]),
@@ -28006,6 +28268,7 @@ def _qt_types():
                 finally:
                     spin.blockSignals(False)
             self._set_sprite_rim_inputs(parsed["sprite_rim"])
+            self._set_dof_bloom_inputs(parsed["dof_bloom"])
             self.hd2d_look_bundle_name_edit.setText(str(parsed.get("look_bundle_name") or ""))
             self.hd2d_morph_frames_spin.setValue(int(parsed["morph_frames"]))
             self.status_label.setText(
@@ -28156,6 +28419,11 @@ def _qt_types():
             exp_look_bundle = res.get("hd2d_look_bundle") if isinstance(res.get("hd2d_look_bundle"), dict) else (
                 parsed.get("hd2d_look_bundle") if isinstance(parsed.get("hd2d_look_bundle"), dict) else None
             )
+            exp_dof_bloom = res.get("dof_bloom") if isinstance(res.get("dof_bloom"), dict) else (
+                parsed.get("dof_bloom") if isinstance(parsed.get("dof_bloom"), dict) else (
+                    exp_look_bundle.get("dof_bloom") if isinstance(exp_look_bundle, dict) and isinstance(exp_look_bundle.get("dof_bloom"), dict) else None
+                )
+            )
             rule_hd2d_ids = [
                 str(r.get("id") or "rule")
                 for r in (parsed.get("rules") or [])
@@ -28199,6 +28467,8 @@ def _qt_types():
                 tip_parts.append(f"hd2d_camera_morph: {json.dumps(exp_hd2d_morph, sort_keys=True)}")
             if exp_rim is not None:
                 tip_parts.append(f"sprite_rim: {json.dumps(exp_rim, sort_keys=True)}")
+            if exp_dof_bloom is not None:
+                tip_parts.append(f"dof_bloom: {json.dumps(exp_dof_bloom, sort_keys=True)}")
             if exp_look_bundle is not None:
                 tip_parts.append(f"hd2d_look_bundle: {json.dumps(exp_look_bundle, sort_keys=True)}")
             if rule_hd2d_ids or zone_hd2d_ids:
@@ -28220,6 +28490,7 @@ def _qt_types():
                 **({"hd2d_camera_preset": exp_hd2d_preset} if exp_hd2d_preset is not None else {}),
                 **({"hd2d_camera_morph": exp_hd2d_morph} if exp_hd2d_morph is not None else {}),
                 **({"sprite_rim": exp_rim} if exp_rim is not None else {}),
+                **({"dof_bloom": exp_dof_bloom} if exp_dof_bloom is not None else {}),
                 **({"hd2d_look_bundle": exp_look_bundle} if exp_look_bundle is not None else {}),
                 **({"look_bundle_name": str(exp_look_bundle.get("name"))} if isinstance(exp_look_bundle, dict) and exp_look_bundle.get("name") else {}),
                 "rule_hd2d_count": len(rule_hd2d_ids),
@@ -28308,6 +28579,7 @@ def _qt_types():
                     "hd2d_camera_preset_changed",
                     "hd2d_camera_morph_changed",
                     "sprite_rim_changed",
+                    "dof_bloom_changed",
                     "look_bundle_changed",
                     "look_bundle_name_changed",
                 )
@@ -28328,6 +28600,8 @@ def _qt_types():
                 f"hd2d_camera_changed={bool(res.get('hd2d_camera_changed', False))} | "
                 f"hd2d_camera_preset_changed={bool(res.get('hd2d_camera_preset_changed', False))} | "
                 f"hd2d_camera_morph_changed={bool(res.get('hd2d_camera_morph_changed', False))} | "
+                f"sprite_rim_changed={bool(res.get('sprite_rim_changed', False))} | "
+                f"dof_bloom_changed={bool(res.get('dof_bloom_changed', False))} | "
                 f"look_bundle_changed={bool(res.get('look_bundle_changed', False))} | "
                 f"look_bundle_name_changed={bool(res.get('look_bundle_name_changed', False))}\n"
                 f"changed_flags=[{flags_txt}]"
@@ -28512,6 +28786,7 @@ def _qt_types():
                 self._set_camera_inputs(1.0, 0.0, 0.0)
                 self._set_hd2d_preset_combo("classic_flat", sync_spins=True)
                 self._set_sprite_rim_inputs(None)
+                self._set_dof_bloom_inputs(None)
                 self.hd2d_look_bundle_name_edit.clear()
                 self.hd2d_morph_frames_spin.setValue(0)
                 self.zone_attach_hd2d_check.setChecked(False)
@@ -28682,6 +28957,26 @@ def _qt_types():
                 **(
                     {"latest_sprite_rim_angle_deg": float(latest_r["sprite_rim_angle_deg"])}
                     if isinstance(latest_r, dict) and isinstance(latest_r.get("sprite_rim_angle_deg"), (int, float))
+                    else {}
+                ),
+                **(
+                    {"latest_hd2d_focal_y": float(latest_r["hd2d_focal_y"])}
+                    if isinstance(latest_r, dict) and isinstance(latest_r.get("hd2d_focal_y"), (int, float))
+                    else {}
+                ),
+                **(
+                    {"latest_hd2d_focal_band": float(latest_r["hd2d_focal_band"])}
+                    if isinstance(latest_r, dict) and isinstance(latest_r.get("hd2d_focal_band"), (int, float))
+                    else {}
+                ),
+                **(
+                    {"latest_bloom_threshold": float(latest_r["bloom_threshold"])}
+                    if isinstance(latest_r, dict) and isinstance(latest_r.get("bloom_threshold"), (int, float))
+                    else {}
+                ),
+                **(
+                    {"latest_bloom_knee": float(latest_r["bloom_knee"])}
+                    if isinstance(latest_r, dict) and isinstance(latest_r.get("bloom_knee"), (int, float))
                     else {}
                 ),
                 "schema_version": int(res.get("schema_version", parsed.get("schema_version", 1)) or 1),

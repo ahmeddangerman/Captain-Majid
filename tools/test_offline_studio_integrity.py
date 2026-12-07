@@ -3473,6 +3473,79 @@ with tempfile.TemporaryDirectory(prefix="captain_cleanup_sub_") as tmp:
         with self.assertRaises(AssertionError):
             e2e_mod._validate_mod_pack_self_check_doc({**sample_mod_sc, "all_checks_passed": False}, "bad_mod")
 
+    def test_sprint11_wave_c_gate51_and_story_self_check_contract(self):
+        import importlib.util
+        repo_root = Path(__file__).resolve().parent.parent
+        vao_path = repo_root / "tools" / "verify_all_offline.py"
+        spec_vao = importlib.util.spec_from_file_location("verify_all_offline", vao_path)
+        vao = importlib.util.module_from_spec(spec_vao)
+        assert spec_vao.loader is not None
+        spec_vao.loader.exec_module(vao)
+
+        vao_src = vao_path.read_text(encoding="utf-8")
+        self.assertIn("51. Keeper Divergence & Combo Shots 6502", vao_src)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_repo = Path(tmp) / "repo"
+            fake_repo.mkdir()
+            fake_build = Path(tmp) / "build"
+            fake_build.mkdir()
+            missing_rom = Path(tmp) / "missing_rom.nes"
+            runner_name = "run_keeper_divergence_combo_shots_differential_if_available"
+            script_name = "check_keeper_divergence_and_combo_shots_original.py"
+            status, detail = getattr(vao, runner_name)(fake_repo, fake_build)
+            self.assertEqual(status, "SKIPPED")
+            self.assertTrue("SKIPPED" in detail or "Captain-Majid-analysis" in detail)
+
+            proc = subprocess.run(
+                [sys.executable, str(repo_root / "tools" / script_name), "--rom", str(missing_rom)],
+                cwd=repo_root,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f"{script_name}: {proc.stdout}\n{proc.stderr}")
+            self.assertIn("SKIPPED:", proc.stdout)
+
+        e2e_path = repo_root / "tools" / "test_supervisory_e2e_live.py"
+        e2e_src = e2e_path.read_text(encoding="utf-8")
+        for needle in (
+            "sprint11_wave_c_verified",
+            "story_self_check_parity",
+            "--story-self-check",
+            "dof_bloom_changed",
+        ):
+            self.assertIn(needle, e2e_src)
+
+        spec_e2e = importlib.util.spec_from_file_location("test_supervisory_e2e_live", e2e_path)
+        e2e_mod = importlib.util.module_from_spec(spec_e2e)
+        assert spec_e2e.loader is not None
+        spec_e2e.loader.exec_module(e2e_mod)
+        sample_story = {
+            "all_checks_passed": True,
+            "script_valid": True,
+            "script_id": "builtin.classic.34stage",
+            "entry_scene_id": "stage01_pre",
+            "stage_count": 34,
+            "covered_stage_count": 34,
+            "halftime_cutscene_stage_count": 34,
+            "scene_count": 68,
+            "total_line_count": 204,
+            "choice_count": 34,
+            "branch_target_count": 34,
+            "canonical_expressions": ["determined", "focused", "confident", "shocked"],
+            "invalid_expression_count": 0,
+            "missing_en_count": 0,
+            "missing_ar_count": 0,
+            "missing_ja_count": 0,
+            "story_digest": "0123456789abcdef",
+        }
+        e2e_mod._validate_story_self_check_doc(sample_story, "integrity_test")
+        with self.assertRaises(AssertionError):
+            e2e_mod._validate_story_self_check_doc({**sample_story, "covered_stage_count": 33}, "bad_stages")
+        with self.assertRaises(AssertionError):
+            e2e_mod._validate_story_self_check_doc({**sample_story, "invalid_expression_count": 1}, "bad_expr")
+
 
 def main(argv: list[str] | None = None) -> int:
     global SKIP_QT
