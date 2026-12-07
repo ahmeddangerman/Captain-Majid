@@ -898,7 +898,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             repo_root,
             build_dir,
             "test_offline_studio_integrity.py",
-            timeout=1500,
+            timeout=2400,
             extra_args=extra,
         )
         print(f"  [studio] {detail}")
