@@ -1,5 +1,10 @@
 #include "classic_host_offline_extras.hpp"
 
+#include "captain/classic_agy_achievements.hpp"
+#include "captain/classic_agy_tutorial.hpp"
+#include "captain/classic_sp_campaign_flow.hpp"
+#include "captain/classic_sp_menu_polish.hpp"
+
 namespace captain {
 namespace detail {
 
@@ -1935,6 +1940,778 @@ ClassicAllSelfChecksReport build_classic_all_self_checks_report(
     out.json += (is_classic_json_object_balanced(ui_layout_json) ? ui_layout_json : "{}");
     out.json += "}";
     return out;
+}
+
+// ---------------------------------------------------------------------------
+// Shift-3 Single-Player Self-Checks & PIMPL Host Runtime
+// ---------------------------------------------------------------------------
+
+std::string run_classic_host_sp_campaign_self_check_json() {
+    return run_classic_sp_campaign_self_check_json();
+}
+
+std::string run_classic_host_tutorial_self_check_json() {
+    return run_classic_tutorial_self_check_json();
+}
+
+std::string run_classic_host_achievements_self_check_json() {
+    return run_classic_achievements_self_check_json();
+}
+
+std::string run_classic_host_sp_menu_polish_self_check_json() {
+    return run_classic_sp_menu_polish_self_check_json();
+}
+
+namespace {
+
+std::wstring sp_pick_wide(
+    ClassicLanguage lang,
+    const wchar_t* en,
+    const wchar_t* ar,
+    const wchar_t* ja) {
+    return std::wstring(ClassicHostOfflineExtras::extras_pick(lang, en, ar, ja));
+}
+
+std::wstring sp_logical_trilingual(const ClassicTrilingualText& txt, ClassicLanguage lang) {
+    return classic_story_utf8_to_wide(text_for_language(txt, lang, false));
+}
+
+std::wstring classic_ltr(std::wstring_view text, bool rtl) {
+    if (!rtl || text.empty()) {
+        return std::wstring(text);
+    }
+    return L"\u200e" + std::wstring(text) + L"\u200e";
+}
+
+std::wstring sp_ltr_num(std::int64_t val, bool rtl) {
+    return classic_ltr(std::to_wstring(val), rtl);
+}
+
+std::wstring sp_highlight_kind_label(ClassicHighlightKind kind, ClassicLanguage lang) {
+    switch (kind) {
+    case ClassicHighlightKind::goal:
+        return sp_pick_wide(lang, L"GOAL", L"\u0647\u062F\u0641", L"\u30B4\u30FC\u30EB");
+    case ClassicHighlightKind::special_shot:
+        return sp_pick_wide(lang, L"SPECIAL SHOT", L"\u062A\u0633\u062F\u064A\u062F\u0629 \u062E\u0627\u0635\u0629", L"\u5FC5\u6BBA\u30B7\u30E5\u30FC\u30C8");
+    case ClassicHighlightKind::keeper_save:
+        return sp_pick_wide(lang, L"KEEPER SAVE", L"\u062A\u0635\u062F\u064A \u0627\u0644\u062D\u0627\u0631\u0633", L"GK\u30BB\u30FC\u30D6");
+    case ClassicHighlightKind::duel:
+    default:
+        return sp_pick_wide(lang, L"DUEL", L"\u0645\u0648\u0627\u062C\u0647\u0629", L"\u30C7\u30E5\u30A8\u30EB");
+    }
+}
+
+bool contains_case_insensitive(std::string_view haystack, std::string_view needle) noexcept {
+    if (needle.empty() || haystack.size() < needle.size()) {
+        return false;
+    }
+    for (std::size_t i = 0u; i + needle.size() <= haystack.size(); ++i) {
+        bool match = true;
+        for (std::size_t j = 0u; j < needle.size(); ++j) {
+            const char a = haystack[i + j];
+            const char b = needle[j];
+            const char la = (a >= 'A' && a <= 'Z') ? static_cast<char>(a + ('a' - 'A')) : a;
+            const char lb = (b >= 'A' && b <= 'Z') ? static_cast<char>(b + ('a' - 'A')) : b;
+            if (la != lb) {
+                match = false;
+                break;
+            }
+        }
+        if (match) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+struct ClassicHostSpRuntime::Impl {
+    ClassicLevelProgressionContent level_curve{make_default_classic_level_curve()};
+    ClassicPlayerLevelSidePanel level_panel{};
+    ClassicHighlightReplayTracker highlights{};
+    ClassicTutorialState tutorial{make_optional_classic_tutorial_state()};
+    ClassicAchievementTracker achievements{};
+    ClassicSpModBrowserModel mod_browser{};
+    ClassicSpBackNavStateMachine back_nav{ClassicSpNavScreen::title};
+
+    std::optional<std::filesystem::path> save_dir{};
+    ClassicLanguage language = ClassicLanguage::english;
+    agy::DifficultyProfileId difficulty = agy::DifficultyProfileId::original;
+
+    bool level_panel_pinned = false;
+    bool achievements_gallery_open = false;
+    std::size_t achievements_scroll_offset = 0u;
+    bool asian_cup_active = false;
+    bool trailed_before_winning = false;
+    bool post_match_evaluated = false;
+
+    std::uint16_t tutorial_toast_ttl_frames = 0u;
+    std::uint16_t achievement_toast_ttl_frames = 0u;
+    static constexpr std::uint16_t kToastDurationFrames = 240u;
+
+    void save_achievements_if_configured() const {
+        if (!save_dir) {
+            return;
+        }
+        std::error_code ec;
+        std::filesystem::create_directories(*save_dir, ec);
+        (void)achievements.save_with_crc_sidecar(*save_dir / "achievements.cmjachv");
+    }
+
+    void save_tutorial_if_configured() const {
+        if (!save_dir) {
+            return;
+        }
+        std::error_code ec;
+        std::filesystem::create_directories(*save_dir, ec);
+        const auto target = *save_dir / "tutorial_state.json";
+        const auto tmp = *save_dir / "tutorial_state.json.tmp";
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            return;
+        }
+        const std::string payload = serialize_classic_tutorial_state_json(tutorial);
+        out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+        out.close();
+        if (!out) {
+            std::filesystem::remove(tmp, ec);
+            return;
+        }
+        std::filesystem::rename(tmp, target, ec);
+        if (ec) {
+            std::filesystem::remove(tmp, ec);
+        }
+    }
+
+    void update_level_panel_from_state(const MatchRuntimeState& state, ClassicLanguage lang) {
+        language = lang;
+        level_panel.set_language(lang);
+        const auto& field = state.session.current.field;
+        const std::uint8_t slot = field.ball_owner < 22u
+            ? field.ball_owner
+            : (field.side == 0u ? std::uint8_t{10u} : std::uint8_t{20u});
+        const auto& p = field.roster[slot];
+        const bool is_gk = (slot == 0u || slot == 11u);
+        const std::uint8_t jersey = static_cast<std::uint8_t>((slot % 11u) + 1u);
+        const std::uint8_t ptype = p.type > 0u ? p.type : std::uint8_t{1u};
+        const std::uint8_t lv_after = p.level > 0u ? p.level : std::uint8_t{1u};
+        const std::uint16_t xp_after = (state.session.experience && slot < 11u)
+            ? state.session.experience->totals[slot]
+            : 0u;
+        const std::uint16_t award_delta = (state.session.campaign && state.session.campaign->last_result)
+            ? state.session.campaign->last_result->awarded_base.value_or(0u)
+            : 0u;
+        const std::uint16_t xp_before = (xp_after > award_delta)
+            ? static_cast<std::uint16_t>(xp_after - award_delta)
+            : 0u;
+        bool leveled_in_last = false;
+        if (state.session.campaign && state.session.campaign->last_result && lv_after > 1u) {
+            for (const auto ct : state.session.campaign->last_result->changed_types) {
+                if (ct == ptype) {
+                    leveled_in_last = true;
+                    break;
+                }
+            }
+        }
+        const std::uint8_t lv_before = leveled_in_last
+            ? static_cast<std::uint8_t>(lv_after - 1u)
+            : lv_after;
+
+        (void)level_panel.update_from_classic_campaign(
+            ptype, jersey, is_gk, lv_before, xp_before, xp_after, level_curve);
+    }
+};
+
+ClassicHostSpRuntime::ClassicHostSpRuntime() : impl_(std::make_unique<Impl>()) {}
+ClassicHostSpRuntime::~ClassicHostSpRuntime() = default;
+ClassicHostSpRuntime::ClassicHostSpRuntime(ClassicHostSpRuntime&&) noexcept = default;
+ClassicHostSpRuntime& ClassicHostSpRuntime::operator=(ClassicHostSpRuntime&&) noexcept = default;
+
+void ClassicHostSpRuntime::initialize(
+    const std::optional<std::filesystem::path>& save_dir,
+    const std::filesystem::path& workspace_root,
+    ClassicLanguage lang,
+    agy::DifficultyProfileId diff) {
+    impl_->save_dir = save_dir;
+    impl_->language = lang;
+    impl_->difficulty = diff;
+    impl_->level_panel.set_language(lang);
+    impl_->highlights.reset(90u, 60u);
+    impl_->highlights.set_language(lang);
+    impl_->mod_browser.load_builtin_catalog();
+    impl_->mod_browser.scan_workspace_packs(workspace_root);
+
+    if (save_dir) {
+        std::error_code ec;
+        const auto achv_path = *save_dir / "achievements.cmjachv";
+        if (std::filesystem::exists(achv_path, ec)) {
+            (void)impl_->achievements.load_with_crc_sidecar(achv_path, true);
+        }
+        const auto tut_path = *save_dir / "tutorial_state.json";
+        if (std::filesystem::exists(tut_path, ec)) {
+            std::ifstream in(tut_path, std::ios::binary);
+            if (in) {
+                std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                ClassicTutorialState loaded{};
+                if (parse_classic_tutorial_state_json(raw, loaded) == ClassicTutorialError::ok) {
+                    // Keep Classic optional tutorial OFF at startup unless user toggles it on.
+                    loaded.enabled = false;
+                    impl_->tutorial = loaded;
+                }
+            }
+        }
+    }
+}
+
+void ClassicHostSpRuntime::set_language(ClassicLanguage lang) {
+    impl_->language = lang;
+    impl_->level_panel.set_language(lang);
+    impl_->highlights.set_language(lang);
+}
+
+void ClassicHostSpRuntime::set_difficulty(agy::DifficultyProfileId diff) {
+    impl_->difficulty = diff;
+}
+
+void ClassicHostSpRuntime::set_active_mod_pack(
+    std::string_view pack_id,
+    const std::filesystem::path& pack_dir) {
+    const std::string dir_str = pack_dir.u8string();
+    impl_->asian_cup_active =
+        contains_case_insensitive(pack_id, "asia-cup") ||
+        contains_case_insensitive(dir_str, "asia-cup");
+    if (!pack_id.empty()) {
+        (void)impl_->mod_browser.select_by_id(pack_id);
+        (void)impl_->mod_browser.set_pack_enabled(pack_id, true);
+    }
+    if (!pack_dir.empty()) {
+        std::error_code ec;
+        for (const char* tut_name : {"tutorial_overrides.json", "tutorial_state.json"}) {
+            const auto p = pack_dir / tut_name;
+            if (std::filesystem::is_regular_file(p, ec)) {
+                std::ifstream in(p, std::ios::binary);
+                if (in) {
+                    std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                    ClassicTutorialState override_tut{};
+                    if (parse_classic_tutorial_state_json(raw, override_tut) == ClassicTutorialError::ok) {
+                        override_tut.enabled = impl_->tutorial.enabled;
+                        impl_->tutorial = override_tut;
+                        break;
+                    }
+                }
+            }
+        }
+        const auto achv_bin = pack_dir / "achievements.cmjachv";
+        if (std::filesystem::is_regular_file(achv_bin, ec)) {
+            ClassicAchievementTracker override_ach{};
+            if (override_ach.load_with_crc_sidecar(achv_bin, true) == ClassicAchievementsError::ok) {
+                impl_->achievements = std::move(override_ach);
+            }
+        } else {
+            for (const char* ach_name : {"achievements_overrides.json", "achievements.json"}) {
+                const auto p = pack_dir / ach_name;
+                if (std::filesystem::is_regular_file(p, ec)) {
+                    std::ifstream in(p, std::ios::binary);
+                    if (in) {
+                        std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                        ClassicAchievementTracker override_ach{};
+                        if (ClassicAchievementTracker::parse_json(raw, override_ach) == ClassicAchievementsError::ok) {
+                            impl_->achievements = std::move(override_ach);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+void ClassicHostSpRuntime::on_match_started(const MatchRuntimeState& state, ClassicLanguage lang) {
+    impl_->highlights.reset(90u, 60u);
+    impl_->highlights.set_language(lang);
+    impl_->trailed_before_winning = false;
+    impl_->post_match_evaluated = false;
+    impl_->update_level_panel_from_state(state, lang);
+}
+
+void ClassicHostSpRuntime::observe_live_tick(
+    const MatchRuntimeState& prev_state,
+    const MatchRuntimeState& next_state,
+    const ClassicMatchStats& prev_stats,
+    const ClassicMatchStats& next_stats,
+    const ClassicMatchFlowState& prev_flow,
+    const ClassicMatchFlowState& next_flow,
+    const ClassicBenchState& prev_bench,
+    const ClassicBenchState& next_bench,
+    ClassicLanguage lang,
+    std::uint32_t frame_index,
+    bool& out_tutorial_completed_step,
+    bool& out_achievement_unlocked) {
+    out_tutorial_completed_step = false;
+    out_achievement_unlocked = false;
+
+    impl_->language = lang;
+    impl_->highlights.observe_tick(&prev_state, next_state, frame_index);
+    impl_->update_level_panel_from_state(next_state, lang);
+
+    const std::uint8_t hg = next_state.session.score ? next_state.session.score->left_goals : 0u;
+    const std::uint8_t ag = next_state.session.score ? next_state.session.score->right_goals : 0u;
+    if (ag > hg) {
+        impl_->trailed_before_winning = true;
+    }
+
+    if (impl_->tutorial.enabled && !impl_->tutorial.paused) {
+        if (observe_classic_tutorial_match_step(
+                impl_->tutorial,
+                prev_state, next_state,
+                &prev_stats, &next_stats,
+                &prev_flow, &next_flow,
+                &prev_bench, &next_bench)) {
+            out_tutorial_completed_step = true;
+            impl_->tutorial_toast_ttl_frames = Impl::kToastDurationFrames;
+            if (impl_->tutorial.all_completed()) {
+                const auto now_sec = static_cast<std::uint64_t>(
+                    std::chrono::duration_cast<std::chrono::seconds>(
+                        std::chrono::system_clock::now().time_since_epoch()).count());
+                if (impl_->achievements.record_progress(
+                        ClassicAchievementId::tutorial_graduate, 1u, now_sec)) {
+                    out_achievement_unlocked = true;
+                    impl_->achievement_toast_ttl_frames = Impl::kToastDurationFrames;
+                    impl_->save_achievements_if_configured();
+                }
+            }
+            impl_->save_tutorial_if_configured();
+        }
+    }
+}
+
+void ClassicHostSpRuntime::observe_post_match(
+    const MatchRuntimeState& state,
+    const ClassicMatchFlowState& flow,
+    const ClassicMatchStats& stats,
+    const ClassicBenchState* bench,
+    ClassicLanguage lang,
+    bool& out_achievement_unlocked) {
+    out_achievement_unlocked = false;
+    impl_->language = lang;
+    impl_->update_level_panel_from_state(state, lang);
+
+    const bool finished = (flow.stage == ClassicMatchFlowStage::finished ||
+                           state.session.phase == FieldSessionPhase::match_result_pending);
+    if (!finished || impl_->post_match_evaluated) {
+        return;
+    }
+    impl_->post_match_evaluated = true;
+
+    ClassicCampaignState camp{};
+    if (state.session.lifecycle) {
+        camp.current_stage = flow.original.stage < 34u ? flow.original.stage : 0u;
+        camp.completed = (state.session.lifecycle->stage == ClassicMatchLifecycleStage::ending);
+    } else if (flow.original.stage < 34u) {
+        camp.current_stage = flow.original.stage;
+    }
+    const bool hard_diff = (impl_->difficulty == agy::DifficultyProfileId::hard);
+    const bool won_match = flow.summary
+        ? (flow.summary->outcome == ClassicMatchOutcome::home_win)
+        : (flow.home_goals > flow.away_goals);
+    const bool asia_final = impl_->asian_cup_active && won_match && camp.current_stage >= 20u;
+    const auto now_sec = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
+
+    const auto snap = build_achievement_snapshot_from_match(
+        flow, stats, bench, &camp, &impl_->tutorial,
+        impl_->trailed_before_winning, hard_diff,
+        impl_->asian_cup_active, asia_final, now_sec);
+    const auto unlocked = impl_->achievements.evaluate_snapshot(snap);
+    if (!unlocked.empty()) {
+        out_achievement_unlocked = true;
+        impl_->achievement_toast_ttl_frames = Impl::kToastDurationFrames;
+        impl_->save_achievements_if_configured();
+    }
+}
+
+void ClassicHostSpRuntime::tick_toasts() {
+    if (impl_->tutorial_toast_ttl_frames > 0u) {
+        --impl_->tutorial_toast_ttl_frames;
+        if (impl_->tutorial_toast_ttl_frames == 0u) {
+            clear_classic_tutorial_toast(impl_->tutorial);
+        }
+    }
+    if (impl_->achievement_toast_ttl_frames > 0u) {
+        --impl_->achievement_toast_ttl_frames;
+        if (impl_->achievement_toast_ttl_frames == 0u) {
+            (void)impl_->achievements.dismiss_toast();
+            if (impl_->achievements.pending_toast_count() > 0u) {
+                impl_->achievement_toast_ttl_frames = Impl::kToastDurationFrames;
+            }
+        }
+    }
+}
+
+void ClassicHostSpRuntime::toggle_level_panel() {
+    impl_->level_panel_pinned = !impl_->level_panel_pinned;
+}
+
+void ClassicHostSpRuntime::set_level_panel_pinned(bool pinned) {
+    impl_->level_panel_pinned = pinned;
+}
+
+bool ClassicHostSpRuntime::level_panel_pinned() const noexcept {
+    return impl_->level_panel_pinned;
+}
+
+ClassicSpLevelPanelHostView ClassicHostSpRuntime::build_level_panel_view(
+    const MatchRuntimeState& state,
+    ClassicLanguage lang,
+    bool force_visible) const {
+    ClassicSpLevelPanelHostView out{};
+    if (!force_visible && !impl_->level_panel_pinned) {
+        return out;
+    }
+    impl_->update_level_panel_from_state(state, lang);
+    const auto pv = impl_->level_panel.current_view();
+    if (!pv.visible) {
+        return out;
+    }
+    const bool rtl = pv.right_to_left;
+    out.active = true;
+    out.right_to_left = rtl;
+    out.leveled_up = pv.leveled_up;
+    out.is_max_level = pv.is_max_level;
+    out.xp_progress_permille = pv.xp_progress_permille;
+    out.title = classic_story_utf8_to_wide(pv.panel_title);
+    out.player_line = classic_story_utf8_to_wide(pv.player_name) + L"  " +
+        classic_ltr(L"#" + std::to_wstring(pv.jersey_number), rtl);
+    if (pv.leveled_up) {
+        out.level_badge = classic_story_utf8_to_wide(pv.level_label) + L" " +
+            sp_ltr_num(pv.level_before, rtl) + L"\u2192" + sp_ltr_num(pv.level_after, rtl);
+    } else {
+        out.level_badge = classic_story_utf8_to_wide(pv.level_label) + L" " +
+            sp_ltr_num(pv.level_after, rtl);
+    }
+    out.xp_line = classic_story_utf8_to_wide(pv.xp_label) + L" " + sp_ltr_num(pv.xp_total, rtl);
+    out.next_level_line = pv.is_max_level
+        ? classic_story_utf8_to_wide(pv.max_level_label)
+        : (classic_story_utf8_to_wide(pv.next_level_label) + L" " + sp_ltr_num(pv.xp_to_next_level, rtl));
+
+    const std::size_t row_cap = std::min<std::size_t>(pv.stat_row_count, 4u);
+    out.rows.reserve(row_cap);
+    for (std::size_t i = 0u; i < row_cap; ++i) {
+        const auto& r = pv.stat_rows[i];
+        ClassicSpLevelStatHostRow hr{};
+        hr.label = classic_story_utf8_to_wide(r.label);
+        hr.delta = r.delta;
+        hr.highlighted = r.highlighted;
+        std::wstring val = std::to_wstring(r.after_value);
+        if (r.delta > 0) {
+            val += L" (+" + std::to_wstring(r.delta) + L")";
+        }
+        hr.value_text = classic_ltr(val, rtl);
+        out.rows.push_back(std::move(hr));
+    }
+    return out;
+}
+
+bool ClassicHostSpRuntime::trigger_or_cycle_highlights(
+    std::uint32_t total_frames,
+    ClassicLanguage lang,
+    std::uint32_t& out_target_frame) {
+    impl_->highlights.set_language(lang);
+    if (impl_->highlights.bookmark_count() == 0u) {
+        return false;
+    }
+    if (!impl_->highlights.is_playback_active()) {
+        if (!impl_->highlights.trigger_instant_playback(total_frames, lang)) {
+            return false;
+        }
+    } else {
+        (void)impl_->highlights.next_highlight();
+    }
+    out_target_frame = impl_->highlights.current_frame();
+    return true;
+}
+
+void ClassicHostSpRuntime::stop_highlight_playback() {
+    impl_->highlights.stop_playback();
+}
+
+ClassicSpHighlightBannerHostView ClassicHostSpRuntime::build_highlight_banner_view(
+    ClassicLanguage lang) const {
+    ClassicSpHighlightBannerHostView out{};
+    const std::size_t count = impl_->highlights.bookmark_count();
+    out.has_bookmarks = (count > 0u);
+    out.playback_active = impl_->highlights.is_playback_active();
+    out.right_to_left = is_classic_rtl(lang);
+    out.bookmark_count = count;
+    if (!out.has_bookmarks) {
+        return out;
+    }
+    out.bookmark_index = impl_->highlights.current_bookmark_index();
+    out.target_frame = impl_->highlights.current_frame();
+    const std::wstring count_str = classic_ltr(std::to_wstring(count), out.right_to_left);
+    out.badge_text = sp_pick_wide(
+        lang,
+        L"[H] Highlights (",
+        L"[\u202AH\u202C] \u0623\u0628\u0631\u0632 \u0627\u0644\u0644\u0642\u0637\u0627\u062A (",
+        L"[H] \u30CF\u30A4\u30E9\u30A4\u30C8 (") + count_str + L")";
+
+    if (const auto* bm = impl_->highlights.bookmark_at(out.bookmark_index)) {
+        const std::wstring idx_str = classic_ltr(
+            std::to_wstring(out.bookmark_index + 1u) + L"/" + std::to_wstring(count),
+            out.right_to_left);
+        out.detail_text = sp_highlight_kind_label(bm->kind, lang) + L" \u00B7 " + idx_str;
+    }
+    return out;
+}
+
+void ClassicHostSpRuntime::toggle_tutorial() {
+    if (!impl_->tutorial.enabled) {
+        if (impl_->tutorial.all_resolved()) {
+            reset_classic_tutorial(impl_->tutorial);
+        }
+        start_classic_tutorial(impl_->tutorial, impl_->tutorial.active_lesson);
+    } else {
+        impl_->tutorial.enabled = false;
+        pause_classic_tutorial(impl_->tutorial);
+    }
+    impl_->save_tutorial_if_configured();
+}
+
+void ClassicHostSpRuntime::set_tutorial_enabled(bool enabled) {
+    if (enabled && !impl_->tutorial.enabled) {
+        start_classic_tutorial(impl_->tutorial, impl_->tutorial.active_lesson);
+    } else if (!enabled) {
+        impl_->tutorial.enabled = false;
+    }
+    impl_->save_tutorial_if_configured();
+}
+
+bool ClassicHostSpRuntime::tutorial_enabled() const noexcept {
+    return impl_->tutorial.enabled;
+}
+
+bool ClassicHostSpRuntime::skip_current_tutorial_lesson() {
+    if (!impl_->tutorial.enabled) {
+        return false;
+    }
+    const bool ok = skip_current_classic_tutorial_lesson(impl_->tutorial);
+    impl_->save_tutorial_if_configured();
+    return ok;
+}
+
+ClassicSpTutorialHostView ClassicHostSpRuntime::build_tutorial_view(ClassicLanguage lang) const {
+    ClassicSpTutorialHostView out{};
+    if (!impl_->tutorial.enabled) {
+        return out;
+    }
+    const auto tv = build_classic_tutorial_view(impl_->tutorial, lang);
+    const auto& spec = classic_tutorial_lesson_spec(impl_->tutorial.active_lesson);
+    const bool rtl = is_classic_rtl(lang);
+    out.visible = tv.visible;
+    out.paused = tv.paused;
+    out.right_to_left = rtl;
+    out.completed_all = tv.completed_all;
+    out.completion_percent = tv.completion_percent;
+    out.optional_badge = sp_pick_wide(
+        lang,
+        L"OPTIONAL TUTORIAL",
+        L"\u062A\u062F\u0631\u064A\u0628 \u0627\u062E\u062A\u064A\u0627\u0631\u064A",
+        L"\u4EFB\u610F\u30C1\u30E5\u30FC\u30C8\u30EA\u30A2\u30EB");
+    out.progress_label = classic_ltr(
+        std::to_wstring(tv.lesson_index + 1u) + L"/" + std::to_wstring(tv.total_lessons), rtl) +
+        L" (" + classic_ltr(std::to_wstring(tv.completion_percent) + L"%", rtl) + L")";
+    out.title = sp_logical_trilingual(spec.title, lang);
+    out.objective = sp_logical_trilingual(spec.objective, lang);
+    out.controls_hint = sp_logical_trilingual(spec.controls_hint, lang);
+    out.action_hints = sp_pick_wide(
+        lang,
+        L"Shift+F4 Hide \u00B7 K Skip",
+        L"\u202AShift+F4\u202C \u0625\u062E\u0641\u0627\u0621 \u00B7 \u202AK\u202C \u062A\u062E\u0637\u064A",
+        L"Shift+F4 \u975E\u8868\u793A \u00B7 K \u30B9\u30AD\u30C3\u30D7");
+    if (impl_->tutorial.last_completed_toast.has_value()) {
+        const auto& done_spec = classic_tutorial_lesson_spec(*impl_->tutorial.last_completed_toast);
+        out.toast_text = sp_logical_trilingual(done_spec.success_toast, lang);
+    }
+    return out;
+}
+
+void ClassicHostSpRuntime::toggle_achievements_gallery() {
+    impl_->achievements_gallery_open = !impl_->achievements_gallery_open;
+    if (impl_->achievements_gallery_open) {
+        impl_->achievements_scroll_offset = 0u;
+    }
+}
+
+void ClassicHostSpRuntime::close_achievements_gallery() {
+    impl_->achievements_gallery_open = false;
+}
+
+bool ClassicHostSpRuntime::achievements_gallery_active() const noexcept {
+    return impl_->achievements_gallery_open;
+}
+
+void ClassicHostSpRuntime::scroll_achievements_gallery(int delta) {
+    constexpr std::size_t kPageRows = 5u;
+    constexpr std::size_t max_off = kClassicAchievementCount > kPageRows
+        ? (kClassicAchievementCount - kPageRows)
+        : 0u;
+    const int next = std::clamp(
+        static_cast<int>(impl_->achievements_scroll_offset) + delta,
+        0,
+        static_cast<int>(max_off));
+    impl_->achievements_scroll_offset = static_cast<std::size_t>(next);
+}
+
+ClassicSpAchievementToastHostView ClassicHostSpRuntime::build_achievement_toast_view(
+    ClassicLanguage lang) const {
+    ClassicSpAchievementToastHostView out{};
+    if (impl_->achievements.pending_toast_count() == 0u || impl_->achievement_toast_ttl_frames == 0u) {
+        return out;
+    }
+    const auto tv = impl_->achievements.peek_toast(lang);
+    if (!tv.visible) {
+        return out;
+    }
+    const auto& spec = classic_achievement_spec(tv.id);
+    out.visible = true;
+    out.right_to_left = is_classic_rtl(lang);
+    out.badge_label = sp_pick_wide(
+        lang,
+        L"ACHIEVEMENT",
+        L"\u0625\u0646\u062C\u0627\u0632 \u062C\u062F\u064A\u062F",
+        L"\u5B9F\u7E3E\u89E3\u9664");
+    out.title = sp_logical_trilingual(spec.title, lang);
+    out.description = sp_logical_trilingual(spec.description, lang);
+    return out;
+}
+
+ClassicSpAchievementGalleryHostView ClassicHostSpRuntime::build_achievements_gallery_view(
+    ClassicLanguage lang) const {
+    ClassicSpAchievementGalleryHostView out{};
+    if (!impl_->achievements_gallery_open) {
+        return out;
+    }
+    const bool rtl = is_classic_rtl(lang);
+    constexpr std::size_t kPageRows = 5u;
+    constexpr std::size_t kMaxOff = kClassicAchievementCount > kPageRows
+        ? (kClassicAchievementCount - kPageRows)
+        : 0u;
+    out.active = true;
+    out.right_to_left = rtl;
+    out.scroll_offset = impl_->achievements_scroll_offset;
+    out.max_scroll_offset = kMaxOff;
+    out.unlocked_count = impl_->achievements.unlocked_count();
+    out.total_count = kClassicAchievementCount;
+    out.header_title = sp_pick_wide(
+        lang,
+        L"SINGLE-PLAYER ACHIEVEMENTS",
+        L"\u0625\u0646\u062C\u0627\u0632\u0627\u062A \u0627\u0644\u0644\u0639\u0628 \u0627\u0644\u0641\u0631\u062F\u064A",
+        L"\u30B7\u30F3\u30B0\u30EB\u30D7\u30EC\u30A4\u5B9F\u7E3E");
+    out.summary_line = classic_ltr(
+        std::to_wstring(out.unlocked_count) + L"/" + std::to_wstring(out.total_count) +
+        L" (" + std::to_wstring(impl_->achievements.completion_percent()) + L"%)", rtl);
+    out.controls_hint = sp_pick_wide(
+        lang,
+        L"\u2191/\u2193 Scroll \u00B7 Y/Esc/Back Close",
+        L"\u2191/\u2193 \u062A\u0645\u0631\u064A\u0631 \u00B7 \u202AY/Esc\u202C \u0625\u063A\u0644\u0627\u0642",
+        L"\u2191/\u2193 \u30B9\u30AF\u30ED\u30FC\u30EB \u00B7 Y/Esc \u9589\u3058\u308B");
+    out.items.reserve(kClassicAchievementCount);
+    for (std::size_t i = 0u; i < kClassicAchievementCount; ++i) {
+        const auto id = static_cast<ClassicAchievementId>(i);
+        const auto& spec = classic_achievement_spec(id);
+        const auto& ent = impl_->achievements.entry(id);
+        ClassicSpAchievementGalleryHostItem item{};
+        item.unlocked = ent.unlocked;
+        item.title = sp_logical_trilingual(spec.title, lang);
+        item.description = sp_logical_trilingual(spec.description, lang);
+        item.status_badge = ent.unlocked
+            ? sp_pick_wide(lang, L"UNLOCKED", L"\u0645\u0641\u062A\u0648\u062D", L"\u89E3\u9664\u6E08")
+            : sp_pick_wide(lang, L"LOCKED", L"\u0645\u063A\u0644\u0642", L"\u672A\u89E3\u9664");
+        item.progress_text = classic_ltr(
+            std::to_wstring(ent.progress_value) + L"/" + std::to_wstring(ent.target_value), rtl);
+        out.items.push_back(std::move(item));
+    }
+    return out;
+}
+
+ClassicSpModPackHostBadge ClassicHostSpRuntime::describe_mod_pack(
+    std::string_view pack_id,
+    std::string_view folder_name,
+    ClassicLanguage lang) const {
+    ClassicSpModPackHostBadge out{};
+    out.right_to_left = is_classic_rtl(lang);
+    const bool is_asia =
+        contains_case_insensitive(pack_id, "asia-cup") ||
+        contains_case_insensitive(folder_name, "asia-cup");
+    if (const auto* item = impl_->mod_browser.find_pack(pack_id)) {
+        out.is_expansion = item->is_expansion || is_asia;
+        out.description = sp_logical_trilingual(item->description, lang);
+        if (item->kind == ClassicSpPackKind::story_expansion) {
+            out.badge_label = sp_pick_wide(lang, L"ASIAN CUP", L"\u0643\u0623\u0633 \u0622\u0633\u064A\u0627", L"\u30A2\u30B8\u30A2\u676F");
+        } else if (item->kind == ClassicSpPackKind::showcase_kit) {
+            out.badge_label = sp_pick_wide(lang, L"SHOWCASE", L"\u0627\u0633\u062A\u0639\u0631\u0627\u0636", L"\u30B7\u30E7\u30FC");
+        } else {
+            out.badge_label = sp_pick_wide(lang, L"MOD KIT", L"\u062D\u0632\u0645\u0629 \u062A\u0639\u062F\u064A\u0644", L"MOD");
+        }
+        return out;
+    }
+    if (is_asia) {
+        out.is_expansion = true;
+        out.badge_label = sp_pick_wide(lang, L"ASIAN CUP", L"\u0643\u0623\u0633 \u0622\u0633\u064A\u0627", L"\u30A2\u30B8\u30A2\u676F");
+    }
+    return out;
+}
+
+std::wstring ClassicHostSpRuntime::build_mod_browser_sp_subtitle(ClassicLanguage lang) const {
+    const auto view = impl_->mod_browser.build_view(lang);
+    const std::wstring cnt = classic_ltr(std::to_wstring(view.total_count), is_classic_rtl(lang));
+    return sp_pick_wide(
+        lang,
+        L"Single-Player Packs & Asian Cup Expansion (",
+        L"\u062D\u0632\u0645 \u0627\u0644\u0644\u0639\u0628 \u0627\u0644\u0641\u0631\u062F\u064A \u0648\u062A\u0648\u0633\u0639\u0629 \u0643\u0623\u0633 \u0622\u0633\u064A\u0627 (",
+        L"\u30B7\u30F3\u30B0\u30EBMOD\u30FB\u30A2\u30B8\u30A2\u30AB\u30C3\u30D7\u62E1\u5F35 (") + cnt + L")";
+}
+
+void ClassicHostSpRuntime::nav_enter_settings(bool from_pause) {
+    impl_->back_nav.reset(from_pause ? ClassicSpNavScreen::pause_menu : ClassicSpNavScreen::title);
+    (void)impl_->back_nav.dispatch(ClassicSpNavCommand::open_settings);
+}
+
+void ClassicHostSpRuntime::nav_enter_mods(bool from_pause) {
+    impl_->back_nav.reset(from_pause ? ClassicSpNavScreen::pause_menu : ClassicSpNavScreen::title);
+    (void)impl_->back_nav.dispatch(ClassicSpNavCommand::open_mod_browser);
+}
+
+void ClassicHostSpRuntime::nav_apply_settings() {
+    (void)impl_->back_nav.dispatch(ClassicSpNavCommand::apply_settings);
+}
+
+void ClassicHostSpRuntime::nav_apply_mods() {
+    (void)impl_->back_nav.dispatch(ClassicSpNavCommand::apply_mods);
+}
+
+bool ClassicHostSpRuntime::nav_back(bool& out_return_to_pause) {
+    const auto res = impl_->back_nav.dispatch(ClassicSpNavCommand::back);
+    out_return_to_pause = (res.screen == ClassicSpNavScreen::pause_menu);
+    return res.back_progressed || res.screen == ClassicSpNavScreen::title || out_return_to_pause;
+}
+
+void ClassicHostSpRuntime::nav_reset_to_title() {
+    impl_->back_nav.reset(ClassicSpNavScreen::title);
+}
+
+void ClassicHostSpRuntime::nav_sync_match_play() {
+    impl_->back_nav.reset(ClassicSpNavScreen::match_play);
+}
+
+std::wstring ClassicHostSpRuntime::nav_back_hint(ClassicLanguage lang) const {
+    return sp_pick_wide(
+        lang,
+        L"Esc/Back/X Back \u00B7 Del Clear Mod",
+        L"\u202AEsc/Back/X\u202C \u0631\u062C\u0648\u0639 \u00B7 \u202ADel\u202C \u0625\u0644\u063A\u0627\u0621",
+        L"Esc/Back/X \u623B\u308B \u00B7 Del \u89E3\u9664");
 }
 
 } // namespace captain

@@ -387,6 +387,8 @@ def find_trilingual_spans(cleaned: str) -> List[Tuple[int, int]]:
 
 _NON_UI_WIDE_EXACT = {
     "Segoe UI",
+    "Yu Gothic UI",
+    "Meiryo",
     "wbx",
     "CaptainMajidMatchWindow",
     "Captain Majid development window",
@@ -890,7 +892,9 @@ def audit_sdl_and_win32_hosts(
         )
 
     # 2. Check Windows GDI font-linking / charset note in classic_window_sdl.cpp
-    if 'L"Segoe UI"' in sdl_src:
+    if 'L"Segoe UI"' in sdl_src and (
+        'L"Yu Gothic UI"' not in sdl_src or 'L"Meiryo"' not in sdl_src or 'SHIFTJIS_CHARSET' not in sdl_src
+    ):
         advisories.append(
             "[P3 - POSIX/GDI Font] engine/src/classic_window_sdl.cpp: Windows GDI CreateFontW hardcodes L\"Segoe UI\" "
             "(Segoe UI covers Latin+Arabic natively; Japanese relies on Windows GDI font-linking to Yu Gothic/Meiryo)"

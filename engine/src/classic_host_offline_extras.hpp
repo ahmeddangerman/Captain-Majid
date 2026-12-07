@@ -5893,7 +5893,8 @@ public:
             }
         }
         const std::uint8_t home_cap_type = field.roster[10].type != 0u ? field.roster[10].type : std::uint8_t{1u};
-        const std::uint8_t rival_ace_type = field.roster[ace_slot].type != 0u ? field.roster[ace_slot].type : std::uint8_t{10u};
+        const std::uint8_t rival_ace_type =
+            (ace_slot < 22u && field.roster[ace_slot].type != 0u) ? field.roster[ace_slot].type : std::uint8_t{10u};
 
         out.home_xi.reserve(11u);
         out.rival_xi.reserve(11u);
@@ -11594,5 +11595,189 @@ ClassicAllSelfChecksReport build_classic_all_self_checks_report(
 inline const std::string& format_classic_all_self_checks_json(const ClassicAllSelfChecksReport& report) noexcept {
     return report.json;
 }
+
+// ---------------------------------------------------------------------------
+// Shift-3 Single-Player Self-Checks & PIMPL Host Runtime (Out-of-line in
+// classic_host_self_checks.cpp to keep host Debug COFF sections < 65279).
+// ---------------------------------------------------------------------------
+
+std::string run_classic_host_sp_campaign_self_check_json();
+std::string run_classic_host_tutorial_self_check_json();
+std::string run_classic_host_achievements_self_check_json();
+std::string run_classic_host_sp_menu_polish_self_check_json();
+
+struct ClassicSpLevelStatHostRow {
+    std::wstring label{};
+    std::wstring value_text{};
+    std::int32_t delta = 0;
+    bool highlighted = false;
+};
+
+struct ClassicSpLevelPanelHostView {
+    bool active = false;
+    bool right_to_left = false;
+    bool leveled_up = false;
+    bool is_max_level = false;
+    std::uint16_t xp_progress_permille = 0u;
+    std::wstring title{};
+    std::wstring player_line{};
+    std::wstring level_badge{};
+    std::wstring xp_line{};
+    std::wstring next_level_line{};
+    std::vector<ClassicSpLevelStatHostRow> rows{};
+};
+
+struct ClassicSpHighlightBannerHostView {
+    bool has_bookmarks = false;
+    bool playback_active = false;
+    bool right_to_left = false;
+    std::size_t bookmark_index = 0u;
+    std::size_t bookmark_count = 0u;
+    std::uint32_t target_frame = 0u;
+    std::wstring badge_text{};
+    std::wstring detail_text{};
+};
+
+struct ClassicSpTutorialHostView {
+    bool visible = false;
+    bool paused = false;
+    bool right_to_left = false;
+    bool completed_all = false;
+    std::uint8_t completion_percent = 0u;
+    std::wstring optional_badge{};
+    std::wstring progress_label{};
+    std::wstring title{};
+    std::wstring objective{};
+    std::wstring controls_hint{};
+    std::wstring action_hints{};
+    std::wstring toast_text{};
+};
+
+struct ClassicSpAchievementToastHostView {
+    bool visible = false;
+    bool right_to_left = false;
+    std::wstring badge_label{};
+    std::wstring title{};
+    std::wstring description{};
+};
+
+struct ClassicSpAchievementGalleryHostItem {
+    bool unlocked = false;
+    std::wstring title{};
+    std::wstring description{};
+    std::wstring status_badge{};
+    std::wstring progress_text{};
+};
+
+struct ClassicSpAchievementGalleryHostView {
+    bool active = false;
+    bool right_to_left = false;
+    std::size_t scroll_offset = 0u;
+    std::size_t max_scroll_offset = 0u;
+    std::size_t unlocked_count = 0u;
+    std::size_t total_count = 20u;
+    std::wstring header_title{};
+    std::wstring summary_line{};
+    std::wstring controls_hint{};
+    std::vector<ClassicSpAchievementGalleryHostItem> items{};
+};
+
+struct ClassicSpModPackHostBadge {
+    bool is_expansion = false;
+    bool right_to_left = false;
+    std::wstring badge_label{};
+    std::wstring description{};
+};
+
+class ClassicHostSpRuntime {
+public:
+    ClassicHostSpRuntime();
+    ~ClassicHostSpRuntime();
+    ClassicHostSpRuntime(const ClassicHostSpRuntime&) = delete;
+    ClassicHostSpRuntime& operator=(const ClassicHostSpRuntime&) = delete;
+    ClassicHostSpRuntime(ClassicHostSpRuntime&&) noexcept;
+    ClassicHostSpRuntime& operator=(ClassicHostSpRuntime&&) noexcept;
+
+    void initialize(
+        const std::optional<std::filesystem::path>& save_dir,
+        const std::filesystem::path& workspace_root,
+        ClassicLanguage lang,
+        agy::DifficultyProfileId diff);
+    void set_language(ClassicLanguage lang);
+    void set_difficulty(agy::DifficultyProfileId diff);
+    void set_active_mod_pack(std::string_view pack_id, const std::filesystem::path& pack_dir);
+    void on_match_started(const MatchRuntimeState& state, ClassicLanguage lang);
+
+    void observe_live_tick(
+        const MatchRuntimeState& prev_state,
+        const MatchRuntimeState& next_state,
+        const ClassicMatchStats& prev_stats,
+        const ClassicMatchStats& next_stats,
+        const ClassicMatchFlowState& prev_flow,
+        const ClassicMatchFlowState& next_flow,
+        const ClassicBenchState& prev_bench,
+        const ClassicBenchState& next_bench,
+        ClassicLanguage lang,
+        std::uint32_t frame_index,
+        bool& out_tutorial_completed_step,
+        bool& out_achievement_unlocked);
+
+    void observe_post_match(
+        const MatchRuntimeState& state,
+        const ClassicMatchFlowState& flow,
+        const ClassicMatchStats& stats,
+        const ClassicBenchState* bench,
+        ClassicLanguage lang,
+        bool& out_achievement_unlocked);
+
+    void tick_toasts();
+
+    void toggle_level_panel();
+    void set_level_panel_pinned(bool pinned);
+    bool level_panel_pinned() const noexcept;
+    ClassicSpLevelPanelHostView build_level_panel_view(
+        const MatchRuntimeState& state,
+        ClassicLanguage lang,
+        bool force_visible) const;
+
+    bool trigger_or_cycle_highlights(
+        std::uint32_t total_frames,
+        ClassicLanguage lang,
+        std::uint32_t& out_target_frame);
+    void stop_highlight_playback();
+    ClassicSpHighlightBannerHostView build_highlight_banner_view(ClassicLanguage lang) const;
+
+    void toggle_tutorial();
+    void set_tutorial_enabled(bool enabled);
+    bool tutorial_enabled() const noexcept;
+    bool skip_current_tutorial_lesson();
+    ClassicSpTutorialHostView build_tutorial_view(ClassicLanguage lang) const;
+
+    void toggle_achievements_gallery();
+    void close_achievements_gallery();
+    bool achievements_gallery_active() const noexcept;
+    void scroll_achievements_gallery(int delta);
+    ClassicSpAchievementToastHostView build_achievement_toast_view(ClassicLanguage lang) const;
+    ClassicSpAchievementGalleryHostView build_achievements_gallery_view(ClassicLanguage lang) const;
+
+    ClassicSpModPackHostBadge describe_mod_pack(
+        std::string_view pack_id,
+        std::string_view folder_name,
+        ClassicLanguage lang) const;
+    std::wstring build_mod_browser_sp_subtitle(ClassicLanguage lang) const;
+
+    void nav_enter_settings(bool from_pause);
+    void nav_enter_mods(bool from_pause);
+    void nav_apply_settings();
+    void nav_apply_mods();
+    bool nav_back(bool& out_return_to_pause);
+    void nav_reset_to_title();
+    void nav_sync_match_play();
+    std::wstring nav_back_hint(ClassicLanguage lang) const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 } // namespace captain

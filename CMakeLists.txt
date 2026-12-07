@@ -123,7 +123,11 @@ target_sources(captain_core PRIVATE
     engine/src/classic_online_transport.cpp
     engine/src/classic_online_match_bridge.cpp
     engine/src/classic_host_online_runtime.cpp
-    engine/src/classic_host_self_checks.cpp)
+    engine/src/classic_host_self_checks.cpp
+    engine/src/classic_sp_campaign_flow.cpp
+    engine/src/classic_agy_tutorial.cpp
+    engine/src/classic_sp_menu_polish.cpp
+    engine/src/classic_agy_achievements.cpp)
 if(MSVC)
     set_property(SOURCE
         engine/src/memory_arena.cpp
@@ -144,6 +148,10 @@ if(MSVC)
         engine/src/classic_online_transport.cpp
         engine/src/classic_online_match_bridge.cpp
         engine/src/classic_host_online_runtime.cpp
+        engine/src/classic_sp_campaign_flow.cpp
+        engine/src/classic_agy_tutorial.cpp
+        engine/src/classic_sp_menu_polish.cpp
+        engine/src/classic_agy_achievements.cpp
         APPEND PROPERTY COMPILE_OPTIONS /W4 /WX /permissive- /utf-8)
 endif()
 if(WIN32)
@@ -398,7 +406,7 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME ${task010_integration} COMMAND ${task010_target}-tests)
     endforeach()
-    foreach(foundation_test IN ITEMS memory_arena presentation_ecs render_backend supervisory_bridge hot_reload_watcher sim_presentation_events boss_moment_bindings classic_host_foundation_runtime foundation_benchmark classic_chiptune_sequencer classic_chiptune_host_bridge classic_cinematic_choreography classic_choreo_host_bridge classic_campaign_story_catalog classic_story_flow_bridge classic_online_protocol classic_online_transport classic_online_match_bridge classic_host_audio_chiptune classic_host_online)
+    foreach(foundation_test IN ITEMS memory_arena presentation_ecs render_backend supervisory_bridge hot_reload_watcher sim_presentation_events boss_moment_bindings classic_host_foundation_runtime foundation_benchmark classic_chiptune_sequencer classic_chiptune_host_bridge classic_cinematic_choreography classic_choreo_host_bridge classic_campaign_story_catalog classic_story_flow_bridge classic_online_protocol classic_online_transport classic_online_match_bridge classic_host_audio_chiptune classic_host_online classic_sp_campaign_flow classic_agy_tutorial classic_sp_menu_polish classic_agy_achievements)
         string(REPLACE "_" "-" foundation_target ${foundation_test})
         add_executable(${foundation_target}-tests engine/tests/${foundation_test}_tests.cpp)
         target_include_directories(${foundation_target}-tests PRIVATE engine/src)
