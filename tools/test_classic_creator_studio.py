@@ -8196,6 +8196,179 @@ class LiveEngineSupervisorClientTests(unittest.TestCase):
             srv.close()
 
 
+@unittest.skipIf(studio is None, "Studio module not created yet")
+class Wave1StudioToolingTests(unittest.TestCase):
+    def test_chiptune_and_mod_audio_override_tester_12_themes(self):
+        self.assertEqual(len(studio.CLASSIC_CHIPTUNE_PREVIEW_THEMES), 12)
+        self.assertEqual(len(studio.CLASSIC_CHIPTUNE_PREVIEW_STINGERS), 6)
+        repo_root = Path(__file__).resolve().parent.parent
+        mod_kit = repo_root / "examples" / "classic_mod_kit"
+        res = studio.test_chiptune_and_mod_audio_overrides(mod_kit, theme_id="world_youth_match")
+        self.assertTrue(res["ok"], res["formatted_report"])
+        self.assertEqual(res["theme_count"], 12)
+        self.assertEqual(res["stinger_count"], 6)
+        self.assertEqual(res["selected_theme"], "world_youth_match")
+        self.assertIn("text_typewriter_blip", res["override_cues"])
+        self.assertIn("referee_whistle_short", res["override_cues"])
+        self.assertIn("title_theme", res["builtin_cues"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            scaff = studio.scaffold_zero_rom_mod_pack(
+                Path(tmp) / "audio_scaff",
+                pack_id="test.wave1.audio",
+                profile="classic",
+                include_starter_audio=True,
+                verify=True,
+            )
+            res2 = studio.test_chiptune_and_mod_audio_overrides(
+                scaff["output_dir"],
+                audio_routes={"ball_kick_shot": {"mode": "synth", "preset": "ball_kick_shot"}},
+                theme_id="penalty_shootout",
+            )
+            self.assertTrue(res2["ok"], res2["formatted_report"])
+            self.assertIn("ball_kick_shot", res2["override_cues"])
+            self.assertIn("referee_whistle_short", res2["override_cues"])
+
+            # Corrupt WAV override must fail validation cleanly
+            bad_dir = Path(tmp) / "bad_audio"
+            bad_dir.mkdir()
+            (bad_dir / "bad.wav").write_bytes(b"NOT_A_WAV")
+            (bad_dir / "audio_manifest.json").write_text(
+                json.dumps({"format_version": 1, "pack_name": "Bad", "track_overrides": {"menu_confirm": {"path": "bad.wav"}}}),
+                encoding="utf-8",
+            )
+            bad_res = studio.test_chiptune_and_mod_audio_overrides(bad_dir)
+            self.assertFalse(bad_res["ok"])
+            self.assertGreater(len(bad_res["errors"]), 0)
+
+    def test_export_chiptune_preview_wavs_rejects_repo_and_exports_18_wavs(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        with self.assertRaises(studio.ValidationError):
+            studio.export_chiptune_preview_wavs_to_dir(repo_root / "forbidden_chiptune_out", repo_root=repo_root)
+        self.assertFalse((repo_root / "forbidden_chiptune_out").exists())
+
+        with tempfile.TemporaryDirectory(prefix="studio-chiptune-wav-") as out_dir:
+            res = studio.export_chiptune_preview_wavs_to_dir(out_dir, repo_root=repo_root)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["status"], "PASS")
+            self.assertEqual(res["manifest_theme_count"], 12)
+            self.assertEqual(res["exported_file_count"], 18)
+            self.assertEqual(res["unique_digest_count"], 18)
+
+    def test_scaffold_zero_rom_mod_pack_classic_and_rebirth(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        with self.assertRaises(studio.ValidationError):
+            studio.scaffold_zero_rom_mod_pack(repo_root / "tools" / "forbidden_mod")
+        self.assertFalse((repo_root / "tools" / "forbidden_mod").exists())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            classic_res = studio.scaffold_zero_rom_mod_pack(
+                Path(tmp) / "classic_mod",
+                pack_id="wave1.classic.mod",
+                profile="classic",
+                include_starter_audio=True,
+                verify=True,
+            )
+            self.assertTrue(classic_res["ok"])
+            self.assertTrue(classic_res["ready"])
+            self.assertEqual(classic_res["profile"], "classic")
+
+            rebirth_res = studio.scaffold_zero_rom_mod_pack(
+                Path(tmp) / "rebirth_mod",
+                pack_id="wave1.rebirth.mod",
+                profile="rebirth",
+                hd2d_preset="tsubasa_hd2d_night_floodlight",
+                include_starter_audio=True,
+                verify=True,
+            )
+            self.assertTrue(rebirth_res["ok"])
+            self.assertTrue(rebirth_res["ready"])
+            self.assertEqual(rebirth_res["hd2d_preset"], "tsubasa_hd2d_night_floodlight")
+            self.assertTrue((Path(tmp) / "rebirth_mod" / "hd2d_look_bundle.json").is_file())
+            self.assertTrue((Path(tmp) / "rebirth_mod" / "grade_template.cdl").is_file())
+
+    def test_export_resolve_hd2d_grade_pack_outside_repo(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        with self.assertRaises(studio.ValidationError):
+            studio.export_resolve_hd2d_grade_pack_to_dir(repo_root / "forbidden_resolve_grades", repo_root=repo_root)
+        self.assertFalse((repo_root / "forbidden_resolve_grades").exists())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "resolve_grades"
+            res = studio.export_resolve_hd2d_grade_pack_to_dir(
+                out_dir,
+                include_lookdev=True,
+                verify=True,
+                repo_root=repo_root,
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(len(res["presets"]), 4)
+            self.assertTrue((out_dir / "README_RESOLVE_IMPORT.txt").is_file())
+            self.assertTrue((out_dir / "tsubasa_hd2d_night_floodlight.cdl").is_file())
+            self.assertTrue((out_dir / "tsubasa_hd2d_night_floodlight.cc").is_file())
+            self.assertTrue((out_dir / "tsubasa_hd2d_night_floodlight.lookdev.json").is_file())
+            for row in res["roundtrip"]:
+                self.assertLessEqual(row["max_error"], 1e-4)
+
+    def test_validate_expansion_story_pack_valid_and_broken_cases(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        for kit_name in ("classic_mod_kit", "rebirth_showcase_kit"):
+            res = studio.validate_expansion_story_pack(repo_root / "examples" / kit_name)
+            self.assertTrue(res["ok"], res["formatted_report"])
+            self.assertGreaterEqual(res["scene_count"], 2)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            asia_dir = Path(tmp) / "asia_cup_story"
+            asia_dir.mkdir()
+            valid_story = {
+                "format_version": 1,
+                "script_id": "asia_cup_expansion",
+                "entry_scene_id": "qatar_opener",
+                "scenes": [
+                    {
+                        "scene_id": "qatar_opener",
+                        "default_bgm_cue": "world_youth_match",
+                        "lines": [
+                            {
+                                "speaker": {"en": "Tsubasa", "ar": "تسوباسا", "ja": "翼"},
+                                "body": {"en": "Asian Cup begins!", "ar": "تبدأ بطولة آسيا!", "ja": "アジア杯開幕！"},
+                                "choices": [
+                                    {"choice_id": "kickoff", "label": {"en": "Kickoff", "ar": "ضربة البداية", "ja": "キックオフ"},
+                                     "next_scene_id": "final_whistle"}
+                                ],
+                            }
+                        ],
+                    },
+                    {
+                        "scene_id": "final_whistle",
+                        "default_bgm_cue": "victory_fanfare",
+                        "lines": [
+                            {
+                                "speaker": {"en": "Misaki", "ar": "ميساكي", "ja": "岬"},
+                                "body": {"en": "Victory in Asia!", "ar": "انتصار في آسيا!", "ja": "アジア制覇！"},
+                            }
+                        ],
+                    },
+                ],
+            }
+            (asia_dir / "story_pack.json").write_text(json.dumps(valid_story, ensure_ascii=False, indent=2), encoding="utf-8")
+            ok_res = studio.validate_expansion_story_pack(asia_dir)
+            self.assertTrue(ok_res["ok"], ok_res["formatted_report"])
+            self.assertEqual(ok_res["scene_count"], 2)
+
+            bad_story = copy.deepcopy(valid_story)
+            bad_story["scenes"][0]["default_bgm_cue"] = "unknown_cue_999"
+            bad_story["scenes"][0]["lines"][0]["body"]["ar"] = "\u202eتبدأ بطولة آسيا!"
+            bad_story["scenes"][0]["lines"][0]["choices"][0]["next_scene_id"] = "missing_scene"
+            (asia_dir / "story_pack.json").write_text(json.dumps(bad_story, ensure_ascii=False, indent=2), encoding="utf-8")
+            bad_res = studio.validate_expansion_story_pack(asia_dir)
+            self.assertFalse(bad_res["ok"])
+            codes = {f["code"] for f in bad_res["findings"]}
+            self.assertIn("STORY_BROKEN_TARGET", codes)
+            self.assertIn("STORY_UNKNOWN_AUDIO_CUE", codes)
+            self.assertIn("STORY_AR_BIDI_OVERRIDE", codes)
+
+
 QT_AVAILABLE = studio is not None and importlib.util.find_spec("PySide6") is not None
 
 
@@ -13970,6 +14143,78 @@ class QtSmokeTests(unittest.TestCase):
             self.assertEqual(sw.camera_track_seek_spin.value(), 0)
             srv_orig.close()
             srv.close()
+
+    def test_qt_wave1_chiptune_scaffolder_resolve_grade_pack_and_story_validator_ui(self):
+        srv_orig = _MockSupervisoryRpcServer(
+            original_rules_locked=True,
+            include_profiler=True,
+            include_hot_reload=True,
+            include_wave_d=True,
+            supports_event_trace=True,
+            supports_sprint3_wave_b=True,
+        )
+        window = self.window
+        self.assertEqual(window.tabs.count(), 7)
+        sw = window.supervisor_widget
+        ap = window.audio_pack_tab.editor_widget
+        exp = window.exporter_tab
+        repo_root = Path(__file__).resolve().parent.parent
+        try:
+            # 12-theme chiptune selector + mod audio override tester
+            self.assertEqual(ap.chiptune_theme_combo.count(), 12)
+            audio_res = window.audio_pack_tab.run_mod_audio_override_test(
+                repo_root / "examples" / "classic_mod_kit",
+                theme_id="brazil_final_match",
+            )
+            self.assertTrue(audio_res["ok"])
+            self.assertIn("brazil_final_match", ap.preview_label.text())
+
+            with tempfile.TemporaryDirectory(prefix="qt-wave1-") as tmp:
+                tp = Path(tmp)
+                wav_out = tp / "chiptune_wavs"
+                wav_res = window.export_chiptune_preview_wavs(wav_out)
+                self.assertTrue(wav_res["ok"])
+                self.assertEqual(wav_res["exported_file_count"], 18)
+
+                # One-click zero-ROM mod pack scaffolder + Asian-Cup/Expansion story validator
+                mod_out = tp / "wave1_asia_mod"
+                scaff_res = exp.scaffold_zero_rom_mod_pack(
+                    mod_out,
+                    pack_id="qt.wave1.asia",
+                    profile="rebirth",
+                    hd2d_preset="tsubasa_hd2d_noon",
+                    include_starter_audio=True,
+                    load_into_studio=True,
+                )
+                self.assertTrue(scaff_res["ok"])
+                self.assertTrue(scaff_res["ready"])
+                self.assertEqual(exp.last_exported_pack, mod_out)
+
+                story_res = exp.validate_expansion_story_pack(mod_out)
+                self.assertTrue(story_res["ok"])
+                self.assertIn("PASS", exp.report.toPlainText())
+
+                # DaVinci Resolve HD-2D Grade Pack export button + outside-repo safety
+                grades_out = tp / "resolve_grades"
+                grade_res = sw.export_resolve_hd2d_grade_pack(grades_out, include_lookdev=True, verify=True)
+                self.assertTrue(grade_res["ok"])
+                self.assertTrue((grades_out / "tsubasa_hd2d_noon.cdl").is_file())
+                bad_grade = sw.export_resolve_hd2d_grade_pack(repo_root / "tools" / "bad_grades")
+                self.assertFalse(bad_grade["ok"])
+
+            # Classic Original -32001 lockout strictly preserved
+            sw.host_edit.setText("127.0.0.1")
+            sw.port_spin.setValue(srv_orig.port)
+            sw.connect_client()
+            self.app.processEvents()
+            self.assertFalse(sw.controls_group.isEnabled())
+            with self.assertRaises(studio.SupervisoryRpcError) as lock_ctx:
+                sw.client.set_hd2d_camera(preset="tsubasa_hd2d_noon", dry_run=True)
+            self.assertEqual(lock_ctx.exception.code, -32001)
+            self.assertEqual(window.tabs.count(), 7)
+        finally:
+            sw.disconnect_client()
+            srv_orig.close()
 
 
 if __name__ == "__main__":

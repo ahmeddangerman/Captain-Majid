@@ -1,0 +1,8 @@
+# Local toolchain settings and generated outputs are not scaffold sources.
+/local.properties
+/.gradle/
+/.cxx/
+/build/
+/.host-verify-*/
+__pycache__/
+*.pyc

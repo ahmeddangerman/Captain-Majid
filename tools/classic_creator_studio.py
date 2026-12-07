@@ -3086,10 +3086,16 @@ def _resolve_audio_manifest_target(path: str | os.PathLike, *, for_write: bool =
     _reject_links(target)
     if target.suffix.lower() == ".json" or target.is_file():
         return target.parent, target
-    if (target / "audio_manifest.json").is_file() or target.name == "audio_pack":
+    if (target / "audio_manifest.json").is_file():
+        return target, target / "audio_manifest.json"
+    if not for_write and (target / "audio_pack.json").is_file():
+        return target, target / "audio_pack.json"
+    if target.name == "audio_pack":
         return target, target / "audio_manifest.json"
     if (target / "audio_pack" / "audio_manifest.json").is_file():
         return target / "audio_pack", target / "audio_pack" / "audio_manifest.json"
+    if not for_write and (target / "audio_pack" / "audio_pack.json").is_file():
+        return target / "audio_pack", target / "audio_pack" / "audio_pack.json"
     if for_write and ((target / "pack.json").is_file() or (target / "audio_pack").is_dir()):
         return target / "audio_pack", target / "audio_pack" / "audio_manifest.json"
     return target, target / "audio_manifest.json"
@@ -3451,6 +3457,374 @@ def summarize_audio_pack_details(
         "total_duration_ms": total_ms,
         "slots": slots,
         "invalid_tracks": invalid_tracks,
+        "summary": summary,
+        "formatted_report": "\n".join(lines),
+    }
+
+
+CLASSIC_CHIPTUNE_PREVIEW_THEMES: tuple[str, ...] = (
+    "title_theme",
+    "password_menu",
+    "sao_paulo_match",
+    "japan_youth_match",
+    "world_youth_match",
+    "brazil_final_match",
+    "rival_duel_tension",
+    "special_shot_climax",
+    "halftime_tactics",
+    "victory_fanfare",
+    "defeat_reflect",
+    "penalty_shootout",
+)
+CLASSIC_CHIPTUNE_PREVIEW_STINGERS: tuple[str, ...] = (
+    "goal_sting",
+    "whistle_break",
+    "level_up_jingle",
+    "stage_clear_chime",
+    "password_valid_chime",
+    "rival_intro_sting",
+)
+
+
+def _locate_chiptune_sequencer_binary(repo_root: Path | None = None) -> Path | None:
+    root = Path(repo_root) if repo_root is not None else Path(__file__).resolve().parent.parent
+    exe_names = (
+        ("classic-chiptune-sequencer-tests.exe", "classic_chiptune_sequencer_tests.exe")
+        if os.name == "nt"
+        else ("classic-chiptune-sequencer-tests", "classic_chiptune_sequencer_tests")
+    )
+    for rel_dir in (
+        Path("build") / "task013-msvc-final",
+        Path("build") / "task013-debug-final",
+        Path("build"),
+    ):
+        for exe_name in exe_names:
+            cand = root / rel_dir / exe_name
+            if cand.is_file():
+                _reject_links(cand)
+                return cand
+    return None
+
+
+def export_chiptune_preview_wavs_to_dir(
+    out_dir: str | os.PathLike,
+    *,
+    binary_path: str | os.PathLike | None = None,
+    repo_root: str | os.PathLike | None = None,
+) -> dict[str, Any]:
+    """Export & audit the 12 chiptune themes + 6 stingers as 44.1 kHz PCM16 mono WAVs outside Git."""
+    exporter = _import_tool_sibling("export_chiptune_preview_wavs")
+    eff_root = Path(repo_root) if repo_root is not None else Path(__file__).resolve().parent.parent
+    try:
+        validated_dir = exporter.validate_out_dir(str(out_dir), repo_root=eff_root)
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from exc
+    resolved_bin: Path | None = Path(binary_path) if binary_path is not None else _locate_chiptune_sequencer_binary(eff_root)
+    if resolved_bin is not None:
+        _reject_links(resolved_bin)
+        _require(resolved_bin.is_file(), f"Chiptune sequencer test binary not found: {resolved_bin}")
+    try:
+        report = exporter.export_and_audit(str(validated_dir), binary_path=resolved_bin)
+    except (ValueError, RuntimeError, FileNotFoundError, OSError, subprocess.SubprocessError) as exc:
+        raise ValidationError(f"Chiptune preview export failed: {exc}") from exc
+    return {"ok": True, **report}
+
+
+def test_chiptune_and_mod_audio_overrides(
+    pack_or_audio_dir: str | os.PathLike | None = None,
+    *,
+    audio_routes: dict[str, Any] | None = None,
+    theme_id: str | None = None,
+) -> dict[str, Any]:
+    """Audit 12-theme chiptune coverage alongside mod audio_pack/ and Studio cue overrides."""
+    exporter = _import_tool_sibling("export_chiptune_preview_wavs")
+    themes = tuple(getattr(exporter, "EXPECTED_THEMES", CLASSIC_CHIPTUNE_PREVIEW_THEMES))
+    stingers = tuple(getattr(exporter, "EXPECTED_STINGERS", CLASSIC_CHIPTUNE_PREVIEW_STINGERS))
+    selected_theme = str(theme_id or themes[0]).strip()
+    _require(selected_theme in themes, f"Unknown chiptune preview theme: {selected_theme!r}")
+
+    errors: list[dict[str, str]] = []
+    manifest_overrides: dict[str, dict[str, Any]] = {}
+    pack_name = ""
+    audio_dir = ""
+
+    if pack_or_audio_dir is not None and str(pack_or_audio_dir).strip():
+        raw_target = Path(pack_or_audio_dir)
+        _reject_links(raw_target)
+        if not raw_target.exists():
+            errors.append({"path": str(raw_target), "message": f"Audio pack folder does not exist: {raw_target}"})
+        else:
+            has_manifest = (
+                raw_target.is_file()
+                or (raw_target / "audio_manifest.json").is_file()
+                or (raw_target / "audio_pack.json").is_file()
+                or (raw_target / "audio_pack" / "audio_manifest.json").is_file()
+                or (raw_target / "audio_pack" / "audio_pack.json").is_file()
+            )
+            if has_manifest:
+                val = validate_audio_pack_files(raw_target)
+                pack_name = str(val.get("pack_name") or "")
+                audio_dir = str(val.get("audio_dir") or "")
+                manifest_overrides = dict(val.get("tracks") or {})
+                for err in val.get("errors") or ():
+                    errors.append({"path": str(err.get("path", "")), "message": str(err.get("message", ""))})
+
+    route_overrides: dict[str, dict[str, Any]] = {}
+    if audio_routes:
+        try:
+            norm_routes = normalize_audio_cue_routes(audio_routes)
+            for cid, spec in norm_routes.items():
+                route_overrides[cid] = dict(spec)
+        except ValidationError as exc:
+            errors.append({"path": "audio_routes", "message": str(exc)})
+
+    try:
+        details = summarize_audio_pack_details(
+            pack_or_audio_dir if (pack_or_audio_dir is not None and Path(pack_or_audio_dir).exists()) else None,
+            audio_routes=audio_routes,
+        )
+        for inv in details.get("invalid_tracks") or ():
+            errors.append({"path": str(inv.get("path", "")), "message": str(inv.get("message", ""))})
+    except ValidationError as exc:
+        msg = str(exc)
+        errors.append({"path": str(pack_or_audio_dir or "audio_pack"), "message": msg})
+        details = {"ok": False, "slots": [], "invalid_tracks": [{"cue_id": "audio_pack", "message": msg}],
+                   "total_wav_bytes": 0, "total_duration_ms": 0.0, "summary": msg, "formatted_report": msg}
+
+    override_cues = sorted(set(manifest_overrides.keys()) | set(route_overrides.keys()))
+    builtin_cues = sorted(cue for cue in CLASSIC_AUDIO_CUES if cue not in set(override_cues))
+    ok = len(errors) == 0
+    summary = (
+        f"Chiptune + Mod Audio Override Test [{'PASS' if ok else 'FAIL'}]: "
+        f"{len(themes)} themes / {len(stingers)} stingers ready · "
+        f"{len(override_cues)} override cue(s), {len(builtin_cues)} built-in chiptune cue(s), {len(errors)} error(s)"
+    )
+    lines = [
+        summary,
+        f"Selected theme: {selected_theme} ({themes.index(selected_theme) + 1}/{len(themes)})",
+        f"Override cues: {', '.join(override_cues) if override_cues else '(none — pure 4-channel NES chiptune)'}",
+    ]
+    if pack_name:
+        lines.append(f"Audio pack: {pack_name} ({audio_dir})")
+    for sl in details.get("slots") or ():
+        lines.append(
+            f"[OVERRIDE] {sl['cue_id']} ({sl['path']}) · {sl['channels']}ch {sl['sample_rate']} Hz "
+            f"PCM{sl['bits_per_sample']} · {sl['duration_ms']:.1f} ms"
+        )
+    for err in errors:
+        lines.append(f"[ERROR] {err['path']}: {err['message']}")
+
+    return {
+        "ok": ok,
+        "valid": ok,
+        "selected_theme": selected_theme,
+        "chiptune_themes": list(themes),
+        "chiptune_stingers": list(stingers),
+        "theme_count": len(themes),
+        "stinger_count": len(stingers),
+        "override_cues": override_cues,
+        "builtin_cues": builtin_cues,
+        "override_count": len(override_cues),
+        "pack_name": pack_name,
+        "audio_dir": audio_dir,
+        "errors": errors,
+        "details": details,
+        "summary": summary,
+        "formatted_report": "\n".join(lines),
+    }
+
+
+def scaffold_zero_rom_mod_pack(
+    output_dir: str | os.PathLike,
+    *,
+    pack_id: str | None = None,
+    title_en: str | None = None,
+    title_ar: str | None = None,
+    title_ja: str | None = None,
+    profile: str = "classic",
+    hd2d_preset: str | None = None,
+    include_starter_audio: bool = False,
+    force: bool = False,
+    verify: bool = True,
+) -> dict[str, Any]:
+    """One-click wrapper around tools/create_classic_mod_kit.py for zero-ROM Classic/Rebirth packs."""
+    scaffolder = _import_tool_sibling("create_classic_mod_kit")
+    try:
+        res = scaffolder.create_mod_kit(
+            output_dir=Path(output_dir),
+            pack_id=pack_id,
+            title_en=title_en,
+            title_ar=title_ar,
+            title_ja=title_ja,
+            profile=profile,
+            hd2d_preset=hd2d_preset,
+            include_starter_audio=include_starter_audio,
+            force=force,
+            verify=verify,
+        )
+    except Exception as exc:
+        raise ValidationError(f"Zero-ROM mod scaffold failed: {exc}") from exc
+    if verify and not res.get("ready", False):
+        raise ValidationError(f"Scaffolded mod kit failed readiness verification: {res.get('readiness')}")
+    return {"ok": True, **res}
+
+
+def export_resolve_hd2d_grade_pack_to_dir(
+    output_dir: str | os.PathLike | None = None,
+    *,
+    presets: list[str] | tuple[str, ...] | None = None,
+    include_lookdev: bool = True,
+    force: bool = False,
+    verify: bool = True,
+    repo_root: str | os.PathLike | None = None,
+) -> dict[str, Any]:
+    """Export DaVinci Resolve HD-2D CDL/CC/Look-Dev grade pack strictly outside the Git repo."""
+    exporter = _import_tool_sibling("export_resolve_hd2d_grade_pack")
+    eff_root = Path(repo_root) if repo_root is not None else Path(__file__).resolve().parent.parent
+    eff_out = Path(output_dir) if output_dir is not None else (eff_root.parent / "Captain-Majid-analysis" / "resolve_hd2d_grades")
+    try:
+        res = exporter.export_grade_pack(
+            eff_out,
+            presets=presets,
+            include_lookdev=include_lookdev,
+            force=force,
+            verify=verify,
+            repo_root=eff_root,
+        )
+    except Exception as exc:
+        raise ValidationError(f"Resolve HD-2D grade pack export failed: {exc}") from exc
+    return {"ok": True, **res}
+
+
+def validate_expansion_story_pack(
+    target: StudioProject | dict[str, Any] | str | os.PathLike | None,
+    *,
+    strict_orphans: bool = False,
+    require_trilingual: bool = True,
+) -> dict[str, Any]:
+    """Validate an Expansion / Asian-Cup story_pack.json (or full mod pack directory) offline."""
+    findings: list[dict[str, str]] = []
+
+    def add_finding(severity: str, code: str, path_label: str, message: str) -> None:
+        findings.append({
+            "severity": severity,
+            "code": code,
+            "path": path_label,
+            "message": message,
+        })
+
+    pack_validation: dict[str, Any] | None = None
+    readiness_report: dict[str, Any] | None = None
+    pack_kind = "project"
+    target_label = "studio_project"
+    story_source: Any = target
+
+    if isinstance(target, (str, os.PathLike)):
+        p = Path(target)
+        _reject_links(p)
+        _require(p.exists(), f"Expansion story pack target does not exist: {p}")
+        target_label = str(p)
+        if p.is_dir():
+            pack_kind = "directory"
+            story_file = p / "story_pack.json"
+            _reject_links(story_file)
+            _require(story_file.is_file(), f"Expansion story pack missing story_pack.json: {p}")
+            story_source = story_file
+            if (p / "manifest.json").is_file():
+                pack_kind = "mod_pack"
+                mod_val = _import_tool_sibling("classic_mod_validator")
+                pack_validation = mod_val.validate_pack(str(p))
+                for err in pack_validation.get("errors") or ():
+                    add_finding("error", f"PACK_{str(err.get('code', 'ERROR')).upper()}",
+                                str(err.get("path", ".")), str(err.get("message", "")))
+                readiness_mod = _import_tool_sibling("audit_mod_kit_readiness")
+                readiness_report = readiness_mod.audit_mod_kit(p, run_release_gate=False)
+                for chk in readiness_report.get("checks") or ():
+                    if chk.get("status") == "fail":
+                        for msg in chk.get("messages") or ():
+                            add_finding("error", f"READINESS_{str(chk.get('id', 'CHECK')).upper()}",
+                                        str(chk.get("id", ".")), str(msg))
+                    elif chk.get("status") == "warn":
+                        for msg in chk.get("messages") or ():
+                            add_finding("warning", f"READINESS_{str(chk.get('id', 'CHECK')).upper()}",
+                                        str(chk.get("id", ".")), str(msg))
+        else:
+            pack_kind = "story_json"
+            story_source = p
+    elif isinstance(target, dict):
+        pack_kind = "story_dict"
+        target_label = str(target.get("script_id") or target.get("id") or "story_dict")
+    elif target is None:
+        raise ValidationError("Provide an expansion story pack folder, story_pack.json path, or StudioProject")
+
+    graph = analyze_story_branch_graph(story_source, strict_orphans=strict_orphans)
+    for gf in graph.get("findings") or ():
+        sev = str(gf.get("severity", "error"))
+        if not require_trilingual and gf.get("code") == "STORY_MISSING_TRILINGUAL_TEXT":
+            continue
+        add_finding(sev, str(gf.get("code", "STORY")), str(gf.get("scene_id", "")), str(gf.get("message", "")))
+
+    allowed_cues = set(CLASSIC_AUDIO_CUES) | set(CLASSIC_CHIPTUNE_PREVIEW_THEMES) | set(CLASSIC_CHIPTUNE_PREVIEW_STINGERS) | {
+        "home_possession", "away_possession", "goal_fanfare"
+    }
+    raw_story_obj: dict[str, Any] | None = None
+    if isinstance(story_source, Path) and story_source.is_file():
+        raw_story_obj = strict_json_loads(story_source.read_bytes(), allow_floats=True)
+    elif isinstance(story_source, dict):
+        raw_story_obj = story_source
+
+    if isinstance(raw_story_obj, dict):
+        raw_nodes = raw_story_obj.get("scenes") if isinstance(raw_story_obj.get("scenes"), list) else raw_story_obj.get("nodes")
+        if isinstance(raw_nodes, list):
+            for idx, node in enumerate(raw_nodes):
+                if not isinstance(node, dict):
+                    continue
+                sid = str(node.get("scene_id") or node.get("id") or f"scene_{idx}")
+                for cue_key in ("default_bgm_cue", "bgm_theme", "sfx_cue"):
+                    cue_val = node.get(cue_key)
+                    if isinstance(cue_val, str) and cue_val.strip() and cue_val.strip() not in allowed_cues:
+                        add_finding("error", "STORY_UNKNOWN_AUDIO_CUE", sid,
+                                    f"Scene '{sid}' {cue_key} references unknown cue {cue_val!r}")
+                for lidx, line in enumerate(node.get("lines") or ()):
+                    if not isinstance(line, dict):
+                        continue
+                    for fld in ("speaker", "body", "text"):
+                        mapping = line.get(fld)
+                        if isinstance(mapping, dict) and isinstance(mapping.get("ar"), str):
+                            ar_txt = mapping["ar"]
+                            if any(ch in ar_txt for ch in ("\u202D", "\u202E")):
+                                add_finding("error", "STORY_AR_BIDI_OVERRIDE", sid,
+                                            f"Scene '{sid}' line[{lidx}].{fld}.ar contains forbidden bidi override")
+                            if sum(ar_txt.count(c) for c in ("\u2066", "\u2067", "\u2068")) != ar_txt.count("\u2069"):
+                                add_finding("error", "STORY_AR_UNBALANCED_ISOLATE", sid,
+                                            f"Scene '{sid}' line[{lidx}].{fld}.ar has unbalanced bidi isolate")
+
+    errors = sum(1 for f in findings if f["severity"] == "error")
+    warnings = sum(1 for f in findings if f["severity"] == "warning")
+    ok = errors == 0
+    scene_count = int(graph.get("node_count", 0))
+    edge_count = int(graph.get("edge_count", 0))
+    summary = (
+        f"Expansion Story Pack [{'PASS' if ok else 'FAIL'}]: {scene_count} scene(s), {edge_count} edge(s), "
+        f"{errors} error(s), {warnings} warning(s) ({pack_kind})"
+    )
+    lines = [summary, f"Target: {target_label}", graph.get("ascii_flowchart", "")]
+    for f in findings:
+        lines.append(f"[{f['severity'].upper()}] {f['code']} ({f['path']}): {f['message']}")
+    return {
+        "ok": ok,
+        "valid": ok,
+        "target": target_label,
+        "pack_kind": pack_kind,
+        "entry_scene_id": graph.get("entry_scene_id", ""),
+        "scene_count": scene_count,
+        "edge_count": edge_count,
+        "errors": errors,
+        "warnings": warnings,
+        "findings": findings,
+        "story_graph": graph,
+        "pack_validation": pack_validation,
+        "readiness": readiness_report,
         "summary": summary,
         "formatted_report": "\n".join(lines),
     }
@@ -19166,6 +19540,12 @@ def _qt_types():
             self.self_audit_button = self.button("Run Studio Self-Audit", self.run_self_audit, buttons)
             self.preflight_button = self.button("Preflight Checklist…", self.open_preflight_dashboard, buttons)
             self.clone_workspace_button = self.button("Clone Starter Kit…", self.clone_starter_workspace, buttons)
+            self.scaffold_profile_combo = QComboBox()
+            self.scaffold_profile_combo.addItem("classic", "classic")
+            self.scaffold_profile_combo.addItem("rebirth", "rebirth")
+            buttons.addWidget(self.scaffold_profile_combo)
+            self.scaffold_mod_kit_button = self.button("One-Click Scaffold Zero-ROM Mod…", self.scaffold_zero_rom_mod_pack, buttons)
+            self.validate_expansion_story_button = self.button("Validate Expansion Story Pack…", self.validate_expansion_story_pack, buttons)
             self.export_audit_report_button = self.button("Export Audit Report…", self.export_audit_report, buttons)
             self.inspect_pack_button = self.button("Inspect Exported Pack…", self.inspect_exported_pack, buttons)
             self.diff_baseline_button = self.button("Compare vs Baseline Pack…", self.compare_vs_baseline, buttons)
@@ -20172,6 +20552,90 @@ def _qt_types():
             if dry_run:
                 return do_import()
             return self.run(do_import, refresh=False)
+
+        def scaffold_zero_rom_mod_pack(self,
+                                       output_dir=None,
+                                       *,
+                                       pack_id: str | None = None,
+                                       profile: str | None = None,
+                                       hd2d_preset: str | None = None,
+                                       include_starter_audio: bool = True,
+                                       title_en: str | None = None,
+                                       title_ar: str | None = None,
+                                       title_ja: str | None = None,
+                                       force: bool = False,
+                                       verify: bool = True,
+                                       load_into_studio: bool = True):
+            eff_profile = profile if isinstance(profile, str) and profile else (self.scaffold_profile_combo.currentData() or "classic")
+            eff_out = output_dir
+            if eff_out is None or isinstance(eff_out, bool):
+                chosen = QFileDialog.getExistingDirectory(
+                    self, "Choose parent folder for Zero-ROM Mod Pack", str(self.window.asset_root)
+                )
+                if not chosen:
+                    return None
+                eff_id = pack_id or f"custom.{eff_profile}.starter"
+                eff_out = str(Path(chosen) / eff_id.replace(".", "_"))
+
+            def do_scaffold():
+                res = scaffold_zero_rom_mod_pack(
+                    eff_out,
+                    pack_id=pack_id,
+                    title_en=title_en,
+                    title_ar=title_ar,
+                    title_ja=title_ja,
+                    profile=eff_profile,
+                    hd2d_preset=hd2d_preset,
+                    include_starter_audio=include_starter_audio,
+                    force=force,
+                    verify=verify,
+                )
+                if load_into_studio:
+                    bundle = load_exported_mod_pack_into_project(res["output_dir"])
+                    self.window.load_mod_bundle(bundle)
+                    self.last_exported_pack = Path(res["output_dir"])
+                    self.output_field.setText(str(res["output_dir"]))
+                self.report.setPlainText(
+                    f"PASS · Scaffolded {res['profile']} zero-ROM mod pack '{res['pack_id']}' "
+                    f"({len(res['files'])} files, ready={res['ready']}) -> {res['output_dir']}"
+                )
+                self.window.statusBar().showMessage(f"Scaffolded zero-ROM mod pack: {res['pack_id']}")
+                return res
+
+            if output_dir is not None and not isinstance(output_dir, bool):
+                return do_scaffold()
+            return self.run(do_scaffold, refresh=False)
+
+        def validate_expansion_story_pack(self, target=None, *, strict_orphans: bool = False):
+            eff_target = target
+            if eff_target is None or isinstance(eff_target, bool):
+                chosen = QFileDialog.getExistingDirectory(
+                    self, "Choose Expansion / Asian-Cup Story Pack folder", str(self.window.asset_root)
+                )
+                if not chosen:
+                    return None
+                eff_target = chosen
+
+            def do_validate():
+                res = validate_expansion_story_pack(eff_target, strict_orphans=strict_orphans)
+                self.pack_issues_tree.clear()
+                if res["findings"]:
+                    for f in res["findings"]:
+                        row = QTreeWidgetItem(
+                            self.pack_issues_tree,
+                            [f"[{f['severity'].upper()}] {f['code']}", f["path"] or "story_pack.json", f["message"]],
+                        )
+                        row.setData(0, Qt.UserRole, "Scene Builder")
+                else:
+                    row = QTreeWidgetItem(self.pack_issues_tree, ["PASS", "story_pack.json", res["summary"]])
+                    row.setData(0, Qt.UserRole, "Mod Pack Exporter")
+                self.report.setPlainText(res["formatted_report"])
+                self.window.statusBar().showMessage(res["summary"])
+                return res
+
+            if target is not None and not isinstance(target, bool):
+                return do_validate()
+            return self.run(do_validate, refresh=False)
 
     class ArabicMovesReviewWidget(QWidget):
         """Side-by-side EN / JA / Arabic Draft / Approved Arabic Dub CSV editor (UTF-8-BOM)."""
@@ -21957,6 +22421,20 @@ def _qt_types():
                 btn_row.addWidget(btn)
             layout.addLayout(btn_row)
 
+            chiptune_row = QHBoxLayout()
+            chiptune_row.addWidget(QLabel("12-Theme Chiptune"))
+            self.chiptune_theme_combo = QComboBox()
+            for theme_name in CLASSIC_CHIPTUNE_PREVIEW_THEMES:
+                self.chiptune_theme_combo.addItem(theme_name, theme_name)
+            self.export_chiptune_wavs_button = QPushButton("Export 12-Theme Chiptune WAVs…")
+            self.export_chiptune_wavs_button.clicked.connect(lambda: self.export_chiptune_preview_wavs())
+            self.test_audio_overrides_button = QPushButton("Test Mod Audio Overrides")
+            self.test_audio_overrides_button.clicked.connect(lambda: self.run_mod_audio_override_test())
+            chiptune_row.addWidget(self.chiptune_theme_combo, 1)
+            chiptune_row.addWidget(self.export_chiptune_wavs_button)
+            chiptune_row.addWidget(self.test_audio_overrides_button)
+            layout.addLayout(chiptune_row)
+
             self.preview_label = QLabel("Select a ClassicAudioCue slot to inspect WAV duration/rate or preview synth audio.")
             self.preview_label.setWordWrap(True)
             self.preview_label.setStyleSheet("padding: 6px; border: 1px solid #385366; background: #0e1c29;")
@@ -22402,6 +22880,45 @@ def _qt_types():
             self.status_label.setText(res["summary"])
             return res
 
+        def export_chiptune_preview_wavs(self, out_dir=None, *, binary_path=None) -> dict[str, Any] | None:
+            target = out_dir
+            if target is None or isinstance(target, bool):
+                chosen = QFileDialog.getExistingDirectory(
+                    self, "Choose output folder OUTSIDE Git repo for 12-theme chiptune WAVs"
+                )
+                if not chosen:
+                    return None
+                target = chosen
+            res = export_chiptune_preview_wavs_to_dir(target, binary_path=binary_path)
+            self.last_preview = res
+            self.preview_label.setText(
+                f"CHIPTUNE EXPORT [PASS] · {res['exported_file_count']} WAVs "
+                f"({res['manifest_theme_count']} themes, {res['unique_digest_count']} unique digests) -> {res['out_dir']}"
+            )
+            self._update_status_summary(
+                f"PASS · Exported {res['exported_file_count']} chiptune preview WAVs outside Git."
+            )
+            return res
+
+        def run_mod_audio_override_test(self,
+                                        pack_or_audio_dir=None,
+                                        *,
+                                        theme_id: str | None = None) -> dict[str, Any]:
+            eff_dir = pack_or_audio_dir
+            if eff_dir is None or isinstance(eff_dir, bool):
+                cand = self.audio_dir_edit.text().strip()
+                eff_dir = cand if (cand and Path(cand).exists()) else None
+            eff_theme = theme_id or str(self.chiptune_theme_combo.currentData() or CLASSIC_CHIPTUNE_PREVIEW_THEMES[0])
+            res = test_chiptune_and_mod_audio_overrides(
+                eff_dir,
+                audio_routes=self.exportable_routes(),
+                theme_id=eff_theme,
+            )
+            self.last_preview = res
+            self.preview_label.setText(res["formatted_report"])
+            self._update_status_summary(res["summary"])
+            return res
+
     class AudioPackTab(Page):
         """Dedicated Classic Creator Studio tab for Audio Pack editing & SFX/BGM WAV routing."""
 
@@ -22448,6 +22965,25 @@ def _qt_types():
                 )
                 eff_dir = cand
             res = self.editor_widget.refresh_audio_diagnostics_card(eff_dir)
+            self.window.statusBar().showMessage(res["summary"])
+            return res
+
+        def export_chiptune_preview_wavs(self, out_dir=None, *, binary_path=None) -> dict[str, Any] | None:
+            res = self.editor_widget.export_chiptune_preview_wavs(out_dir=out_dir, binary_path=binary_path)
+            if res is not None:
+                self.window.statusBar().showMessage(
+                    f"Exported {res['exported_file_count']} chiptune WAVs -> {res['out_dir']}"
+                )
+            return res
+
+        def run_mod_audio_override_test(self, pack_or_audio_dir=None, *, theme_id: str | None = None) -> dict[str, Any]:
+            eff_dir = pack_or_audio_dir
+            if eff_dir is None or isinstance(eff_dir, bool):
+                cand = self.window.exporter_tab.last_exported_pack or (
+                    self.window.asset_root if (self.window.asset_root / "audio_pack").is_dir() else None
+                )
+                eff_dir = cand
+            res = self.editor_widget.run_mod_audio_override_test(eff_dir, theme_id=theme_id)
             self.window.statusBar().showMessage(res["summary"])
             return res
 
@@ -25811,6 +26347,11 @@ def _qt_types():
             self.import_hd2d_look_button = QPushButton("Import HD-2D Look JSON...")
             self.import_hd2d_look_button.setToolTip("Import portable HD-2D Look Preset JSON and apply to live host")
             self.import_hd2d_look_button.clicked.connect(self._on_import_hd2d_look_clicked)
+            self.export_resolve_grade_pack_button = QPushButton("Export Resolve Grade Pack...")
+            self.export_resolve_grade_pack_button.setToolTip(
+                "Batch-export DaVinci Resolve ASC CDL / CC / Look-Dev files outside the Git repo"
+            )
+            self.export_resolve_grade_pack_button.clicked.connect(self._on_export_resolve_grade_pack_clicked)
             cam_grid.addWidget(QLabel("HD2D Tilt/FOV/H"), 3, 0)
             cam_grid.addWidget(self.hd2d_pitch_tilt_spin, 3, 1)
             cam_grid.addWidget(self.hd2d_fov_spin, 3, 2)
@@ -25864,6 +26405,7 @@ def _qt_types():
             cam_look_row.addWidget(self.copy_hd2d_look_button)
             cam_look_row.addWidget(self.save_hd2d_look_button)
             cam_look_row.addWidget(self.import_hd2d_look_button)
+            cam_look_row.addWidget(self.export_resolve_grade_pack_button)
             cam_grid.addWidget(QLabel("Look Preset JSON"), 17, 0)
             cam_grid.addLayout(cam_look_row, 17, 1, 1, 3)
             ctrl_layout.addWidget(cam_box)
@@ -28811,6 +29353,44 @@ def _qt_types():
             if chosen:
                 self.save_hd2d_look_json_to_path(chosen)
 
+        def export_resolve_hd2d_grade_pack(
+            self,
+            output_dir: str | Path | None = None,
+            *,
+            presets: list[str] | tuple[str, ...] | None = None,
+            include_lookdev: bool = True,
+            force: bool = False,
+            verify: bool = True,
+        ) -> dict[str, Any] | None:
+            target = output_dir
+            if target is None:
+                chosen = QFileDialog.getExistingDirectory(
+                    self,
+                    "Choose DaVinci Resolve HD-2D Grade Pack folder (OUTSIDE Git repo)",
+                )
+                if not chosen:
+                    return None
+                target = chosen
+            try:
+                res = export_resolve_hd2d_grade_pack_to_dir(
+                    target,
+                    presets=presets,
+                    include_lookdev=include_lookdev,
+                    force=force,
+                    verify=verify,
+                )
+            except ValidationError as exc:
+                self.last_error_text = str(exc)
+                self.status_label.setText(str(exc))
+                return {"ok": False, "error": str(exc)}
+            self.status_label.setText(
+                f"Exported Resolve HD-2D Grade Pack ({len(res['presets'])} presets, {len(res['written'])} files) -> {res['output_dir']}"
+            )
+            return res
+
+        def _on_export_resolve_grade_pack_clicked(self) -> None:
+            self.export_resolve_hd2d_grade_pack()
+
         @staticmethod
         def _validate_hd2d_look_payload(raw_obj: Any) -> tuple[dict[str, Any] | None, str]:
             if not isinstance(raw_obj, dict):
@@ -30741,6 +31321,10 @@ def _qt_types():
                                             ("Restore Opt-In Draft Snapshot…", "", self.restore_draft_snapshot),
                                             ("New Mod from Starter Kit…", "", self.new_mod_from_starter_kit),
                                             ("Clone Starter Kit to Workspace…", "", self.clone_starter_workspace),
+                                            ("One-Click Zero-ROM Mod Scaffolder…", "", self.scaffold_zero_rom_mod_pack),
+                                            ("Validate Expansion / Asian-Cup Story Pack…", "", self.validate_expansion_story_pack),
+                                            ("Export 12-Theme Chiptune Preview WAVs…", "", self.export_chiptune_preview_wavs),
+                                            ("Export DaVinci Resolve HD-2D Grade Pack…", "", self.export_resolve_hd2d_grade_pack),
                                             ("Export Audit Report…", "", self.export_audit_report),
                                             ("Export Verification Audit Bundle…", "", self.export_audit_bundle),
                                             ("Export Portable Mod .zip…", "", self.export_mod_zip),
@@ -31034,6 +31618,18 @@ def _qt_types():
 
         def verify_mod_zip(self, zip_path=None):
             return self.exporter_tab.verify_mod_zip(zip_path=zip_path)
+
+        def scaffold_zero_rom_mod_pack(self, *args, **kwargs):
+            return self.exporter_tab.scaffold_zero_rom_mod_pack(*args, **kwargs)
+
+        def validate_expansion_story_pack(self, *args, **kwargs):
+            return self.exporter_tab.validate_expansion_story_pack(*args, **kwargs)
+
+        def export_chiptune_preview_wavs(self, *args, **kwargs):
+            return self.audio_pack_tab.export_chiptune_preview_wavs(*args, **kwargs)
+
+        def export_resolve_hd2d_grade_pack(self, *args, **kwargs):
+            return self.supervisor_widget.export_resolve_hd2d_grade_pack(*args, **kwargs)
 
         def _jump_from_preflight(self, chk: dict[str, Any]):
             tab_target = chk.get("tab_target", "")
