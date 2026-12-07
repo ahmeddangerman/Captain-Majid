@@ -9,6 +9,7 @@
 #include "captain/classic_agy_tactics.hpp"
 #include "captain/classic_campaign.hpp"
 #include "captain/classic_host_foundation_runtime.hpp"
+#include "captain/classic_host_online_runtime.hpp"
 #include "captain/classic_localization.hpp"
 #include "captain/classic_original_password.hpp"
 #include "captain/match_client.hpp"
@@ -138,17 +139,20 @@ struct Options {
     bool kickoff_preview=false;
     bool sprite_pack_self_check=false;
     bool audio_pack_self_check=false;
+    bool chiptune_self_check=false;
     bool mod_pack_self_check=false;
     bool story_self_check=false;
     bool campaign_self_check=false;
     bool dub_self_check=false;
     bool ui_layout_self_check=false;
+    bool online_self_check=false;
     bool self_check_all=false;
     bool ct2_cinematic=false;
     ClassicCt2SceneKind ct2_preview_scene=ClassicCt2SceneKind::none;
     std::optional<StadiumWeatherKind> weather_preview{};
     std::optional<std::string> weather_preset_preview{};
     ClassicFoundationHostConfig foundation{};
+    ClassicHostOnlineRuntimeConfig online_cfg{};
 };
 
 Options parse(int argc,char** argv) {
@@ -157,7 +161,8 @@ Options parse(int argc,char** argv) {
         "       captain-classic-sdl PACK --resume SAVE [--distance FILE] [--velocity FILE]\n"
         "       captain-classic-sdl PACK --watch DIRECTORY [--at-sequence N] [--distance FILE] [--velocity FILE]\n"
         "       Optional: --aspect 4:3|16:9 --lang en|ar|ja --password-content FILE --record NEW_DIRECTORY --restart-provider PACK\n"
-        "                 --sprite-pack JSON --chr-rom FILE --camera fit|follow --socd --audio-pack PATH --no-audio");
+        "                 --sprite-pack JSON --chr-rom FILE --camera fit|follow --socd --audio-pack PATH --no-audio\n"
+        "                 --online-host PORT | --online-join HOST:PORT --online-room CODE | --online-relay HOST:PORT");
     Options result;
     result.pack=fs::u8path(argv[1]);
     int i=3;
@@ -167,6 +172,18 @@ Options parse(int argc,char** argv) {
     else if(mode!="--first-match")throw std::invalid_argument("Choose --first-match, --resume SAVE or --watch DIRECTORY");
     bool have_seed=false,have_aspect=false,have_language=false,have_camera=false;
     while(i<argc) {
+        {
+            bool online_consumed=false;
+            std::string online_err;
+            if(!classic_host_online_runtime_consume_arg(
+                   result.online_cfg,argc,argv,i,online_consumed,online_err)) {
+                throw std::invalid_argument(online_err);
+            }
+            if(online_consumed) {
+                ++i;
+                continue;
+            }
+        }
         const std::string option=argv[i++];
         if(option=="--socd" && !result.socd) {
             result.socd=true;
@@ -383,6 +400,10 @@ Options parse(int argc,char** argv) {
             result.audio_pack_self_check=true;
             continue;
         }
+        if(option=="--chiptune-self-check" && !result.chiptune_self_check) {
+            result.chiptune_self_check=true;
+            continue;
+        }
         if(option=="--mod-pack-self-check" && !result.mod_pack_self_check) {
             result.mod_pack_self_check=true;
             continue;
@@ -401,6 +422,10 @@ Options parse(int argc,char** argv) {
         }
         if(option=="--ui-layout-self-check" && !result.ui_layout_self_check) {
             result.ui_layout_self_check=true;
+            continue;
+        }
+        if(option=="--online-self-check" && !result.online_self_check) {
+            result.online_self_check=true;
             continue;
         }
         if(option=="--self-check-all" && !result.self_check_all) {
@@ -510,6 +535,12 @@ Options parse(int argc,char** argv) {
         throw std::invalid_argument("First-match kickoff requires distance and velocity tables");
     if(result.record && result.render)throw std::invalid_argument("Choose a recording or a render check");
     if(result.watch && result.record)throw std::invalid_argument("Classic replay uses the existing recording directory");
+    {
+        std::string online_err;
+        if(!classic_host_online_runtime_finalize(result.online_cfg,online_err)) {
+            throw std::invalid_argument(online_err);
+        }
+    }
     return result;
 }
 
@@ -611,6 +642,7 @@ struct Match {
     ClassicAudioMixer audio_mixer{};
     ClassicHostAudioEngine host_audio{};
     ClassicAudioEventRouter audio_router{};
+    std::unique_ptr<ClassicHostOnlineRuntime> online_runtime{};
     bool no_audio=false;
 
     const MatchRuntimeState& view_state() const { return playback ? playback->state() : state; }
@@ -862,6 +894,12 @@ void load_classic_sdl_slot_cmsf(Match& match,std::size_t slot) {
 void sync_classic_sdl_choreo_replay_theater(Match& match) {
     const auto& rt=match.extras.replay_theater();
     if(rt.active()) {
+        match.host_audio.set_live_paused(!rt.is_playing());
+        match.host_audio.set_live_scrub_mode(
+            !rt.is_playing() ? ClassicReplayScrubMode::pause_scrub
+                : (rt.speed()<agy::ReplayPlaybackSpeed::normal_1x
+                    ? ClassicReplayScrubMode::slow_mo
+                    : ClassicReplayScrubMode::normal));
         const auto cur=rt.current_frame();
         const auto& br=match.duel_cutin.choreo_bridge();
         if(br.latest_tick()>0u && cur>=br.anchor_tick() && cur<=br.latest_tick()) {
@@ -873,6 +911,8 @@ void sync_classic_sdl_choreo_replay_theater(Match& match) {
         }
         return;
     }
+    match.host_audio.set_live_paused(false);
+    match.host_audio.set_live_scrub_mode(ClassicReplayScrubMode::normal);
     match.duel_cutin.sync_choreo_from_state(match.state,match.language);
 }
 
@@ -893,6 +933,7 @@ void load(Match& match,const Options& options) {
     validate_classic_input_map(match.input_map);
     match.no_audio=options.no_audio || options.render.has_value();
     match.audio_mixer.set_headless_silent(match.no_audio);
+    match.host_audio.set_live_chiptune_enabled(!match.no_audio);
     match.host_audio.synth().set_sample_rate(match.audio_mixer.sample_rate());
     if(options.audio_pack) {
         if(fs::is_directory(*options.audio_pack))match.audio_mixer.load_audio_pack_from_directory(*options.audio_pack);
@@ -1238,6 +1279,19 @@ void init_classic_sdl_foundation(Match& match,const Options& options) {
             match.foundation,*options.mod_pack,*options.mod_shader,match.language);
         if(mres.switched) {
             match.extras.trigger_action_toast(ClassicEventToastKind::shader_switched,mres.toast_label);
+        }
+    }
+    if(options.online_cfg.enabled() && !options.render && !options.watch) {
+        auto cfg=options.online_cfg;
+        cfg.stage_id=static_cast<std::uint8_t>(std::min<unsigned>(
+            std::max<unsigned>(1u,match.extras.selected_campaign_stage()+1u),34u));
+        cfg.rebirth_fx=(match.extras.difficulty().id!=agy::DifficultyProfileId::original);
+        cfg.rng_seed=options.seed;
+        match.online_runtime=std::make_unique<ClassicHostOnlineRuntime>();
+        std::string online_err;
+        if(!match.online_runtime->start(cfg,online_err)) {
+            match.online_runtime.reset();
+            throw std::runtime_error(online_err);
         }
     }
 }
@@ -7934,6 +7988,19 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
                              cx+2,r.y+4,cw-4,r.h-8,9,SDL_Color{187,228,236,255},true,rtl,true,false);
         }
     }
+    if(match.online_runtime && match.online_runtime->active()) {
+        const auto oh=match.online_runtime->hud(match.language);
+        if(oh.visible && !oh.compact_line.empty()) {
+            const int ow=std::min(440,pitch.w-24),oh_h=20;
+            const int ox=oh.badge_side==ClassicUiSide::right ? (pitch.x+pitch.w-ow-10) : (pitch.x+10);
+            const int oy=pitch.y+pitch.h-oh_h-8;
+            const SDL_Color obd=oh.desynced ? SDL_Color{242,102,96,255} : SDL_Color{110,235,168,255};
+            fill(renderer,ox,oy,ow,oh_h,SDL_Color{14,32,46,255});
+            outline(renderer,{ox,oy,ow,oh_h},obd);
+            cache.draw_label(renderer,oh.compact_line,ascii_text(oh.compact_line),
+                             ox+6,oy+2,ow-12,oh_h-4,10,paper,true,oh.right_to_left,true,false);
+        }
+    }
     const bool live_pause_modal=paused &&
         ((message.empty() &&
           (match.extras.focus_loss_paused() || match.preview_pause_menu || !match.extras.render_check_active())) ||
@@ -9742,6 +9809,10 @@ int play(const Options& options,Match& match) {
             match.extras.gamepad_nav().reset();
         }
         const auto paced=nmi_timing.advance(ClassicNmiFrameAccumulator::Clock::now());
+        if(match.online_runtime && match.online_runtime->active() && paced.logic_steps>0u) {
+            match.online_runtime->pump(match.kb_combined_held,0u);
+            redraw=true;
+        }
         const bool rebirth_fx=match.extras.difficulty().id!=agy::DifficultyProfileId::original;
         match.foundation.set_original_rules_locked(!rebirth_fx);
         match.foundation.begin_frame();
@@ -9938,6 +10009,9 @@ int play(const Options& options,Match& match) {
     }
     gl_ctx.reset();
     ui_cache.reset();
+    if(match.online_runtime) {
+        match.online_runtime->stop();
+    }
     if(recording)recording->save("end.cmjmatch",match.state);
     return 0;
 }
@@ -9980,6 +10054,15 @@ int main(int argc,char** argv) {
                 run_classic_ui_layout_self_check())<<'\n';
             return 0;
         }
+        if(argc==2 && std::string_view(argv[1])=="--chiptune-self-check") {
+            std::cout<<format_classic_chiptune_self_check_json(
+                run_classic_chiptune_self_check())<<'\n';
+            return 0;
+        }
+        if(argc==2 && std::string_view(argv[1])=="--online-self-check") {
+            std::cout<<run_classic_host_online_runtime_self_check_json()<<'\n';
+            return 0;
+        }
         if(argc==2 && std::string_view(argv[1])=="--self-check-all") {
             const ClassicAudioMixer mixer{};
             const ClassicStoryScript story=build_default_classic_story_script();
@@ -10005,6 +10088,15 @@ int main(int argc,char** argv) {
         if(options.audio_pack_self_check) {
             std::cout<<format_classic_audio_pack_self_check_json(
                 run_classic_audio_pack_self_check(match->audio_mixer))<<'\n';
+            return 0;
+        }
+        if(options.chiptune_self_check) {
+            std::cout<<format_classic_chiptune_self_check_json(
+                run_classic_chiptune_self_check())<<'\n';
+            return 0;
+        }
+        if(options.online_self_check) {
+            std::cout<<run_classic_host_online_runtime_self_check_json()<<'\n';
             return 0;
         }
         if(options.mod_pack_self_check) {

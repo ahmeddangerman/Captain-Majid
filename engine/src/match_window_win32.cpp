@@ -11,6 +11,7 @@
 #include "captain/classic_fixture_content.hpp"
 #include "captain/classic_fixture_roster.hpp"
 #include "captain/classic_host_foundation_runtime.hpp"
+#include "captain/classic_host_online_runtime.hpp"
 #include "captain/classic_localization.hpp"
 #include "captain/classic_original_password.hpp"
 #include "captain/classic_result.hpp"
@@ -418,6 +419,8 @@ struct App {
  ClassicHostAudioEngine host_audio{};
  ClassicAudioEventRouter audio_router{};
  Win32WaveOutPlayer wave_out{};
+ std::unique_ptr<ClassicHostOnlineRuntime> online_runtime{};
+ ClassicHostOnlineRuntimeConfig online_cfg{};
  bool no_audio=false;
  PracticeWin32Input practice_input{};
  XInputLibrary xinput{};
@@ -807,6 +810,12 @@ void load_win32_slot_cmsf(App& app,std::size_t slot) {
 void sync_win32_choreo_replay_theater(App& app) {
  const auto& rt=app.extras.replay_theater();
  if(rt.active()) {
+  app.host_audio.set_live_paused(!rt.is_playing());
+  app.host_audio.set_live_scrub_mode(
+   !rt.is_playing() ? ClassicReplayScrubMode::pause_scrub
+    : (rt.speed()<agy::ReplayPlaybackSpeed::normal_1x
+     ? ClassicReplayScrubMode::slow_mo
+     : ClassicReplayScrubMode::normal));
   const auto cur=rt.current_frame();
   const auto& br=app.duel_cutin.choreo_bridge();
   if(br.latest_tick()>0u && cur>=br.anchor_tick() && cur<=br.latest_tick()) {
@@ -818,6 +827,8 @@ void sync_win32_choreo_replay_theater(App& app) {
   }
   return;
  }
+ app.host_audio.set_live_paused(false);
+ app.host_audio.set_live_scrub_mode(ClassicReplayScrubMode::normal);
  app.duel_cutin.sync_choreo_from_state(app.state,app.classic_language);
 }
 std::optional<std::string> build_current_original_password_string(const App& app,const MatchRuntimeState& runtime);
@@ -7211,6 +7222,19 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
    label(dc,ph.context_badge,cx+2,r.y+5,cw-4,r.h-10,10,RGB(187,228,236),true,centered,true);
   }
  }
+ if(app.online_runtime && app.online_runtime->active()) {
+  const auto oh=app.online_runtime->hud(language);
+  if(oh.visible && !oh.compact_line.empty()) {
+   const int ow=std::min(440,pitch_w-24),oh_h=20;
+   const int ox=oh.badge_side==ClassicUiSide::right ? (pitch_left+pitch_w-ow-10) : (pitch_left+10);
+   const int oy=pitch_y+pitch_h-oh_h-8;
+   const UINT oread=oh.right_to_left ? DT_RTLREADING : 0;
+   const UINT oalign=DT_TOP|DT_SINGLELINE|DT_VCENTER|oread|(oh.right_to_left ? DT_RIGHT : DT_LEFT);
+   fill(dc,ox,oy,ow,oh_h,RGB(14,32,46));
+   outline(dc,ox,oy,ow,oh_h,oh.desynced ? RGB(242,102,96) : RGB(110,235,168),1);
+   label(dc,oh.compact_line,ox+6,oy+2,ow-12,oh_h-4,10,paper,true,oalign,true);
+  }
+ }
  render_pass_notice(dc,app,classic_pass_notice_language(language));
 }
 void render(HDC dc,const App& app) {
@@ -9454,6 +9478,10 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
       }
      } else {
       const auto paced=app->classic_timing.advance(ClassicNmiFrameAccumulator::Clock::now());
+      if(app->online_runtime && app->online_runtime->active() && paced.logic_steps>0u) {
+       app->online_runtime->pump(app->classic_combined_held,0u);
+       foundation_ticked=true;
+      }
       const bool rebirth_fx=app->extras.difficulty().id!=agy::DifficultyProfileId::original;
       if(paced.nmi_frames>0u && rebirth_fx && classic_foundation_has_active_fx(app->foundation)) {
        app->foundation.ecs().step_presentation(static_cast<float>(paced.nmi_frames)/60.0f);
@@ -9612,7 +9640,7 @@ LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM wparam,LPARAM lpara
   if(update)DeleteObject(update);
   return 0;
  }
- case WM_DESTROY:KillTimer(window,1);app->wave_out.close();PostQuitMessage(app->completion_status);return 0;
+ case WM_DESTROY:KillTimer(window,1);app->wave_out.close();if(app->online_runtime)app->online_runtime->stop();PostQuitMessage(app->completion_status);return 0;
  default:return DefWindowProcW(window,message,wparam,lparam);
  }
 }
@@ -9854,6 +9882,17 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    LocalFree(argv);
    return 0;
   }
+  if(argc==2 && std::wstring_view(argv[1])==L"--chiptune-self-check") {
+   std::cout<<format_classic_chiptune_self_check_json(
+       run_classic_chiptune_self_check())<<'\n';
+   LocalFree(argv);
+   return 0;
+  }
+  if(argc==2 && std::wstring_view(argv[1])==L"--online-self-check") {
+   std::cout<<run_classic_host_online_runtime_self_check_json()<<'\n';
+   LocalFree(argv);
+   return 0;
+  }
   if(argc==2 && std::wstring_view(argv[1])==L"--self-check-all") {
    const ClassicAudioMixer mixer{};
    const ClassicStoryScript story=build_default_classic_story_script();
@@ -9877,7 +9916,8 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    "       Use --language en|ar|ja to set the Classic display language.\n"
    "       Add --manual-ticks for externally scheduled native-window QA.\n"
    "       Add --restart-provider PACK for explicit old-content restart compatibility.\n"
-   "       Add --record NEW_DIRECTORY to record Classic inputs and checkpoints.");
+   "       Add --record NEW_DIRECTORY to record Classic inputs and checkpoints.\n"
+   "       Online: --online-host PORT | --online-join HOST:PORT --online-room CODE | --online-relay HOST:PORT");
   const std::wstring_view launch=argv[2];
   const bool first_match=launch==L"--first-match",resume=launch==L"--resume",watch=launch==L"--watch";
   const bool saved_start=resume || watch;
@@ -9912,14 +9952,22 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
   bool launch_muted_preview=false,launch_stats_compare_preview=false,launch_keybinds_preview=false;
   bool launch_save_browser_preview=false,launch_mod_browser_preview=false,launch_frontend_preview=false,launch_campaign_bracket_preview=false,launch_codex_preview=false,launch_password_preview=false;
-  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_special_picker_preview=false,launch_pause_menu_preview=false,launch_pk_shootout_preview=false,launch_penalty_scoreboard_preview=false,launch_story_cutscene_preview=false,launch_result_xp_preview=false,launch_perf_hud_preview=false,launch_debug_overlay_preview=false,sprite_pack_self_check=false,audio_pack_self_check=false,mod_pack_self_check=false,story_self_check=false,campaign_self_check=false,dub_self_check=false,ui_layout_self_check=false,self_check_all=false;
+  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_special_picker_preview=false,launch_pause_menu_preview=false,launch_pk_shootout_preview=false,launch_penalty_scoreboard_preview=false,launch_story_cutscene_preview=false,launch_result_xp_preview=false,launch_perf_hud_preview=false,launch_debug_overlay_preview=false,sprite_pack_self_check=false,audio_pack_self_check=false,chiptune_self_check=false,mod_pack_self_check=false,story_self_check=false,campaign_self_check=false,dub_self_check=false,ui_layout_self_check=false,online_self_check=false,self_check_all=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
   std::optional<ClassicLanguage> language;
   std::optional<ClassicCameraMode> camera_mode;
   bool have_seed=false,have_score=false;
-  for(int i=saved_start ? 4 : 3;i<argc;){const std::wstring option=argv[i++];
+  for(int i=saved_start ? 4 : 3;i<argc;){
+   {
+    bool online_consumed=false;
+    std::string online_err;
+    if(!classic_host_online_runtime_consume_arg_wide(app->online_cfg,argc,argv,i,online_consumed,online_err))
+     throw std::invalid_argument(online_err);
+    if(online_consumed){++i;continue;}
+   }
+   const std::wstring option=argv[i++];
    if(option==L"--distance" && i<argc && !distance_path)distance_path=argv[i++];
    else if(option==L"--restart-provider" && i<argc && !restart_provider_path)restart_provider_path=argv[i++];
    else if(option==L"--password-provider" && i<argc && !password_provider_path)password_provider_path=argv[i++];
@@ -10080,18 +10128,26 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--render-check" && i<argc && !render_output)render_output=std::filesystem::path(argv[i++]);
    else if(option==L"--sprite-pack-self-check" && !sprite_pack_self_check)sprite_pack_self_check=true;
    else if(option==L"--audio-pack-self-check" && !audio_pack_self_check)audio_pack_self_check=true;
+   else if(option==L"--chiptune-self-check" && !chiptune_self_check)chiptune_self_check=true;
    else if(option==L"--mod-pack-self-check" && !mod_pack_self_check)mod_pack_self_check=true;
    else if(option==L"--story-self-check" && !story_self_check)story_self_check=true;
    else if(option==L"--campaign-self-check" && !campaign_self_check)campaign_self_check=true;
    else if(option==L"--dub-self-check" && !dub_self_check)dub_self_check=true;
    else if(option==L"--ui-layout-self-check" && !ui_layout_self_check)ui_layout_self_check=true;
+   else if(option==L"--online-self-check" && !online_self_check)online_self_check=true;
    else if(option==L"--self-check-all" && !self_check_all)self_check_all=true;
    else throw std::invalid_argument("Invalid, incomplete or repeated option");
+  }
+  {
+   std::string online_err;
+   if(!classic_host_online_runtime_finalize(app->online_cfg,online_err))
+    throw std::invalid_argument(online_err);
   }
   app->classic_language=language.value_or(ClassicLanguage::english);
   app->camera_mode=camera_mode.value_or(ClassicCameraMode::fit_pitch);
   app->classic_input_map=classic_win32_default_input_map(app->classic_socd);
   app->audio_mixer.set_headless_silent(app->no_audio || render_output.has_value());
+  app->host_audio.set_live_chiptune_enabled(!app->no_audio && !render_output.has_value());
   app->host_audio.synth().set_sample_rate(app->audio_mixer.sample_rate());
   app->extras.set_render_check_active(render_output.has_value());
   if(audio_pack_path) {
@@ -10393,6 +10449,17 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    LocalFree(argv);
    return 0;
   }
+  if(chiptune_self_check) {
+   std::cout<<format_classic_chiptune_self_check_json(
+       run_classic_chiptune_self_check())<<'\n';
+   LocalFree(argv);
+   return 0;
+  }
+  if(online_self_check) {
+   std::cout<<run_classic_host_online_runtime_self_check_json()<<'\n';
+   LocalFree(argv);
+   return 0;
+  }
   if(mod_pack_self_check) {
    ClassicModPackSelfCheckManifestInfo minfo{};
    minfo.has_mod=app->mod_manager.has_mod();
@@ -10460,6 +10527,19 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    std::cout<<format_classic_all_self_checks_json(rep)<<'\n';
    LocalFree(argv);
    return 0;
+  }
+  if(app->online_cfg.enabled() && !watch && !render_output) {
+   auto cfg=app->online_cfg;
+   cfg.stage_id=static_cast<std::uint8_t>(std::min<unsigned>(
+    std::max<unsigned>(1u,app->extras.selected_campaign_stage()+1u),34u));
+   cfg.rebirth_fx=(app->extras.difficulty().id!=agy::DifficultyProfileId::original);
+   cfg.rng_seed=config.seed;
+   app->online_runtime=std::make_unique<ClassicHostOnlineRuntime>();
+   std::string online_err;
+   if(!app->online_runtime->start(cfg,online_err)) {
+    app->online_runtime.reset();
+    throw std::runtime_error(online_err);
+   }
   }
   }
   if(render_output){app->paused=app->extras.focus_loss_paused();render_check(*app,*render_output);LocalFree(argv);return 0;}

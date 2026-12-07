@@ -189,6 +189,24 @@ class VerifyAllOfflineTests(unittest.TestCase):
         self.assertIn("6/6 specialist offline checks OK", summary)
         self.assertIn("PASS: 34/34 stages", summary)
 
+    def test_gates_57_58_59_wired_and_offline_skipped_safe(self) -> None:
+        src = (TOOLS_DIR / "verify_all_offline.py").read_text(encoding="utf-8")
+        self.assertIn("57. Classic Online Relay & Dual-Host E2E", src)
+        self.assertIn("58. Campaign Full Loop 6502 Parity", src)
+        self.assertIn("59. Special Matchups & Keeper Edges 6502 Parity", src)
+        for runner, script_name in (
+            (vao.run_campaign_full_loop_parity_differential_if_available, "check_campaign_full_loop_parity_original.py"),
+            (vao.run_special_matchups_and_keeper_edges_differential_if_available, "check_special_matchups_and_keeper_edges_original.py"),
+        ):
+            with self.subTest(script=script_name), tempfile.TemporaryDirectory(prefix="captain_vao_g58_") as tmp:
+                fake_repo = pathlib.Path(tmp) / "repo"
+                fake_repo.mkdir()
+                fake_build = pathlib.Path(tmp) / "build"
+                fake_build.mkdir()
+                status, detail = runner(fake_repo, fake_build)
+                self.assertEqual(status, "SKIPPED")
+                self.assertIn("Captain-Majid-analysis", detail)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

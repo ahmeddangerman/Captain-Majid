@@ -538,6 +538,37 @@ def run_throwin_corner_goalkick_replay_parity_differential_if_available(repo_roo
     return _run_optional_6502_script(repo_root, build_dir, "check_throwin_corner_goalkick_and_replay_parity_original.py")
 
 
+def run_campaign_full_loop_parity_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_campaign_full_loop_parity_original.py")
+
+
+def run_special_matchups_and_keeper_edges_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_special_matchups_and_keeper_edges_original.py")
+
+
+def run_classic_online_e2e_gate(repo_root: pathlib.Path, build_dir: pathlib.Path) -> str:
+    proc = run_step(
+        [
+            sys.executable,
+            repo_root / "tools" / "check_classic_online_e2e.py",
+            "--build-dir",
+            build_dir,
+            "--repo-root",
+            repo_root,
+            "--require-live-hosts",
+            "--json",
+        ],
+        cwd=repo_root,
+        timeout=180,
+    )
+    last = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else "{}"
+    payload = json.loads(last)
+    if not payload.get("ok"):
+        raise RuntimeError(f"check_classic_online_e2e failed: {payload}")
+    checks = payload.get("checks", [])
+    return f"host_cli={payload.get('host_cli')} checks={len(checks)}/{len(checks)}"
+
+
 def run_specialist_content_resolve_suite(repo_root: pathlib.Path, build_dir: pathlib.Path) -> str:
     env_py = dict(os.environ)
     existing_pp = env_py.get("PYTHONPATH", "")
@@ -1049,6 +1080,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ("53. ET Recovery, 34-Stage Subs & Restart 6502", run_extra_time_subs_fatigue_restart_clock_differential_if_available),
         ("54. PK Shootout Order, Dive/Save & Sudden-Death 6502", run_pk_shootout_order_dive_sudden_death_differential_if_available),
         ("55. Throw-In, Corner, Goal-Kick & Replay 6502", run_throwin_corner_goalkick_replay_parity_differential_if_available),
+        ("58. Campaign Full Loop 6502 Parity", run_campaign_full_loop_parity_differential_if_available),
+        ("59. Special Matchups & Keeper Edges 6502 Parity", run_special_matchups_and_keeper_edges_differential_if_available),
     ):
         t0 = time.monotonic()
         try:
@@ -1067,6 +1100,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return detail
 
     record("56. Specialist Content & Resolve Bridge", gate_specialist_content_resolve)
+
+    # 57. Classic Online Relay & Dual-Host E2E
+    def gate_classic_online_e2e() -> str:
+        detail = run_classic_online_e2e_gate(repo_root, build_dir)
+        print(f"  [online] {detail}")
+        return detail
+
+    record("57. Classic Online Relay & Dual-Host E2E", gate_classic_online_e2e)
 
     elapsed = time.monotonic() - started
     print("\n--- Offline QA Summary ---")
