@@ -147,6 +147,11 @@ void print_usage() {
         << "  [--scene dribble|duel_clash|special_shot|keeper_save|goal_celebration]\n"
         << "  [--weather-mood afternoon|sunset|night|rain|snow]\n"
         << "  [--export-look-pack DIR] [--import-look-pack DIR]\n"
+        << "  [--export-camera-sweep DIR] [--sweep-frames 1..60] [--sweep-fps 24]\n"
+        << "  [--sweep-start-tilt DEG] [--sweep-end-tilt DEG] [--sweep-start-fov DEG] [--sweep-end-fov DEG]\n"
+        << "  [--sweep-start-focal D] [--sweep-end-focal D] [--sweep-start-dof S] [--sweep-end-dof S]\n"
+        << "  [--sweep-start-bloom B] [--sweep-end-bloom B]\n"
+        << "  [--export-mood-matrix DIR]\n"
         << "  [--synth-lut-preset classic_neutral|stadium_golden_hour|championship_night|cool_drizzle|retro_crt_warm]\n"
         << "  [--synth-lut-size 17|33] [--synth-lut-title TITLE] [--synth-lut-apply]\n"
         << "  [--synth-lut-lift R G B] [--synth-lut-gamma R G B] [--synth-lut-gain R G B]\n"
@@ -184,9 +189,44 @@ int main(int argc, char** argv) {
         std::string export_cube_path;
         std::string export_look_pack_dir;
         std::string import_look_pack_dir;
+        std::string export_camera_sweep_dir;
+        std::string export_mood_matrix_dir;
         std::string repo_root_override;
         bool weather_mood_requested = false;
         captain::Hd2dToyboxWeatherMood requested_weather_mood = captain::Hd2dToyboxWeatherMood::clear_day;
+
+        bool sweep_has_frames = false;
+        std::uint32_t sweep_frames = 24u;
+        bool sweep_has_fps = false;
+        float sweep_fps = 24.0f;
+        bool sweep_has_start_tilt = false;
+        float sweep_start_tilt = 24.0f;
+        bool sweep_has_end_tilt = false;
+        float sweep_end_tilt = 24.0f;
+        bool sweep_has_start_fov = false;
+        float sweep_start_fov = 42.0f;
+        bool sweep_has_end_fov = false;
+        float sweep_end_fov = 42.0f;
+        bool sweep_has_start_height = false;
+        float sweep_start_height = 1.25f;
+        bool sweep_has_end_height = false;
+        float sweep_end_height = 1.25f;
+        bool sweep_has_start_zoom = false;
+        float sweep_start_zoom = 1.0f;
+        bool sweep_has_end_zoom = false;
+        float sweep_end_zoom = 1.0f;
+        bool sweep_has_start_focal = false;
+        float sweep_start_focal = 0.52f;
+        bool sweep_has_end_focal = false;
+        float sweep_end_focal = 0.52f;
+        bool sweep_has_start_dof = false;
+        float sweep_start_dof = 0.42f;
+        bool sweep_has_end_dof = false;
+        float sweep_end_dof = 0.42f;
+        bool sweep_has_start_bloom = false;
+        float sweep_start_bloom = 0.32f;
+        bool sweep_has_end_bloom = false;
+        float sweep_end_bloom = 0.32f;
 
         bool synth_requested = false;
         bool synth_apply_requested = false;
@@ -260,6 +300,66 @@ int main(int argc, char** argv) {
                 export_look_pack_dir = argv[i++];
             } else if (opt == "--import-look-pack" && i < argc) {
                 import_look_pack_dir = argv[i++];
+            } else if (opt == "--export-camera-sweep" && i < argc) {
+                export_camera_sweep_dir = argv[i++];
+            } else if (opt == "--export-mood-matrix" && i < argc) {
+                export_mood_matrix_dir = argv[i++];
+            } else if (opt == "--sweep-frames" && i < argc) {
+                if (!parse_strict_u32(argv[i++], sweep_frames) ||
+                    sweep_frames == 0u ||
+                    sweep_frames > captain::kHd2dToyboxMaxSweepFrames) {
+                    std::cerr << "Invalid --sweep-frames value (expected 1..60)\n";
+                    return 2;
+                }
+                sweep_has_frames = true;
+            } else if (opt == "--sweep-fps" && i < argc) {
+                if (!parse_strict_float(argv[i++], sweep_fps) || sweep_fps <= 0.0f) {
+                    std::cerr << "Invalid --sweep-fps value\n";
+                    return 2;
+                }
+                sweep_has_fps = true;
+            } else if (opt == "--sweep-start-tilt" && i < argc) {
+                if (!parse_strict_float(argv[i++], sweep_start_tilt)) { std::cerr << "Invalid --sweep-start-tilt\n"; return 2; }
+                sweep_has_start_tilt = true;
+            } else if (opt == "--sweep-end-tilt" && i < argc) {
+                if (!parse_strict_float(argv[i++], sweep_end_tilt)) { std::cerr << "Invalid --sweep-end-tilt\n"; return 2; }
+                sweep_has_end_tilt = true;
+            } else if (opt == "--sweep-start-fov" && i < argc) {
+                if (!parse_strict_float(argv[i++], sweep_start_fov)) { std::cerr << "Invalid --sweep-start-fov\n"; return 2; }
+                sweep_has_start_fov = true;
+            } else if (opt == "--sweep-end-fov" && i < argc) {
+                if (!parse_strict_float(argv[i++], sweep_end_fov)) { std::cerr << "Invalid --sweep-end-fov\n"; return 2; }
+                sweep_has_end_fov = true;
+            } else if (opt == "--sweep-start-height" && i < argc) {
+                if (!parse_strict_float(argv[i++], sweep_start_height)) { std::cerr << "Invalid --sweep-start-height\n"; return 2; }
+                sweep_has_start_height = true;
+            } else if (opt == "--sweep-end-height" && i < argc) {
+                if (!parse_strict_float(argv[i++], sweep_end_height)) { std::cerr << "Invalid --sweep-end-height\n"; return 2; }
+                sweep_has_end_height = true;
+            } else if (opt == "--sweep-start-zoom" && i < argc) {
+                if (!parse_strict_float(argv[i++], sweep_start_zoom)) { std::cerr << "Invalid --sweep-start-zoom\n"; return 2; }
+                sweep_has_start_zoom = true;
+            } else if (opt == "--sweep-end-zoom" && i < argc) {
+                if (!parse_strict_float(argv[i++], sweep_end_zoom)) { std::cerr << "Invalid --sweep-end-zoom\n"; return 2; }
+                sweep_has_end_zoom = true;
+            } else if (opt == "--sweep-start-focal" && i < argc) {
+                if (!parse_strict_float(argv[i++], sweep_start_focal)) { std::cerr << "Invalid --sweep-start-focal\n"; return 2; }
+                sweep_has_start_focal = true;
+            } else if (opt == "--sweep-end-focal" && i < argc) {
+                if (!parse_strict_float(argv[i++], sweep_end_focal)) { std::cerr << "Invalid --sweep-end-focal\n"; return 2; }
+                sweep_has_end_focal = true;
+            } else if (opt == "--sweep-start-dof" && i < argc) {
+                if (!parse_strict_float(argv[i++], sweep_start_dof)) { std::cerr << "Invalid --sweep-start-dof\n"; return 2; }
+                sweep_has_start_dof = true;
+            } else if (opt == "--sweep-end-dof" && i < argc) {
+                if (!parse_strict_float(argv[i++], sweep_end_dof)) { std::cerr << "Invalid --sweep-end-dof\n"; return 2; }
+                sweep_has_end_dof = true;
+            } else if (opt == "--sweep-start-bloom" && i < argc) {
+                if (!parse_strict_float(argv[i++], sweep_start_bloom)) { std::cerr << "Invalid --sweep-start-bloom\n"; return 2; }
+                sweep_has_start_bloom = true;
+            } else if (opt == "--sweep-end-bloom" && i < argc) {
+                if (!parse_strict_float(argv[i++], sweep_end_bloom)) { std::cerr << "Invalid --sweep-end-bloom\n"; return 2; }
+                sweep_has_end_bloom = true;
             } else if (opt == "--weather-mood" && i < argc) {
                 if (!captain::parse_hd2d_toybox_weather_mood(argv[i++], requested_weather_mood)) {
                     std::cerr << "Invalid --weather-mood value (expected afternoon|sunset|night|rain|snow)\n";
@@ -629,6 +729,100 @@ int main(int argc, char** argv) {
         for (const auto b : bursts) {
             renderer->trigger_particle_burst(b, 1.0f);
         }
+
+        if (!export_camera_sweep_dir.empty()) {
+            const auto& base_for_sweep =
+                (compare_mode == captain::Hd2dToyboxCompareMode::slot_b) ? renderer->look_b() : renderer->look_a();
+            captain::Hd2dToyboxCameraSweepSpec sweep_spec =
+                captain::make_default_hd2d_toybox_camera_sweep(base_for_sweep);
+            if (sweep_has_frames) { sweep_spec.frame_count = sweep_frames; }
+            sweep_spec.start_frame_num = std::max(1u, frame_num);
+            if (sweep_has_fps) { sweep_spec.fps = sweep_fps; }
+            if (sweep_has_start_tilt) { sweep_spec.start.tilt_deg = sweep_start_tilt; }
+            if (sweep_has_end_tilt) { sweep_spec.end.tilt_deg = sweep_end_tilt; }
+            if (sweep_has_start_fov) { sweep_spec.start.fov_deg = sweep_start_fov; }
+            if (sweep_has_end_fov) { sweep_spec.end.fov_deg = sweep_end_fov; }
+            if (sweep_has_start_height) { sweep_spec.start.camera_height = sweep_start_height; }
+            if (sweep_has_end_height) { sweep_spec.end.camera_height = sweep_end_height; }
+            if (sweep_has_start_zoom) { sweep_spec.start.zoom = sweep_start_zoom; }
+            if (sweep_has_end_zoom) { sweep_spec.end.zoom = sweep_end_zoom; }
+            if (sweep_has_start_focal) { sweep_spec.start.focal_distance = sweep_start_focal; }
+            if (sweep_has_end_focal) { sweep_spec.end.focal_distance = sweep_end_focal; }
+            if (sweep_has_start_dof) { sweep_spec.start.aperture_blur = sweep_start_dof; }
+            if (sweep_has_end_dof) { sweep_spec.end.aperture_blur = sweep_end_dof; }
+            if (sweep_has_start_bloom) { sweep_spec.start.bloom_intensity = sweep_start_bloom; }
+            if (sweep_has_end_bloom) { sweep_spec.end.bloom_intensity = sweep_end_bloom; }
+            captain::clamp_hd2d_toybox_camera_sweep_spec(sweep_spec);
+
+            captain::Hd2dToyboxCameraSweepResult sweep_res{};
+            if (!renderer->export_camera_sweep(
+                    export_camera_sweep_dir,
+                    sweep_spec,
+                    &sweep_res,
+                    &err,
+                    repo_root_override)) {
+                std::cerr << "Error exporting camera sweep: " << err << '\n';
+                return 1;
+            }
+            if (render_bmp_path.empty() && !pick_focus && export_mood_matrix_dir.empty()) {
+                const std::uint64_t h0 = sweep_res.frames.empty() ? 0u : sweep_res.frames.front().frame_hash_fnv1a;
+                const std::uint64_t h1 = sweep_res.frames.empty() ? 0u : sweep_res.frames.back().frame_hash_fnv1a;
+                std::cout
+                    << "{\"ok\":true,\"action\":\"export_camera_sweep\""
+                    << ",\"output_dir\":" << json_escape_str(sweep_res.output_dir)
+                    << ",\"manifest_path\":" << json_escape_str(sweep_res.manifest_path)
+                    << ",\"frame_count\":" << sweep_res.frame_count
+                    << ",\"width\":" << sweep_res.width
+                    << ",\"height\":" << sweep_res.height
+                    << ",\"showcase_scene\":\"" << captain::to_string(sweep_res.showcase_scene) << "\""
+                    << ",\"weather_mood\":\"" << captain::to_string(sweep_res.weather_mood) << "\""
+                    << ",\"weather_tod\":\"" << captain::to_weather_tod_string(sweep_res.weather_mood) << "\""
+                    << ",\"active_backend\":\"" << captain::to_string(sweep_res.active_backend) << "\""
+                    << ",\"first_frame_hash\":" << h0
+                    << ",\"last_frame_hash\":" << h1
+                    << "}\n";
+                return 0;
+            }
+        }
+
+        if (!export_mood_matrix_dir.empty()) {
+            captain::Hd2dToyboxMoodMatrixResult matrix_res{};
+            if (!renderer->export_mood_matrix(
+                    export_mood_matrix_dir,
+                    std::max(1u, frame_num),
+                    &matrix_res,
+                    &err,
+                    repo_root_override)) {
+                std::cerr << "Error exporting 5-mood matrix: " << err << '\n';
+                return 1;
+            }
+            if (render_bmp_path.empty() && !pick_focus) {
+                std::cout
+                    << "{\"ok\":true,\"action\":\"export_mood_matrix\""
+                    << ",\"output_dir\":" << json_escape_str(matrix_res.output_dir)
+                    << ",\"manifest_path\":" << json_escape_str(matrix_res.manifest_path)
+                    << ",\"mood_count\":" << matrix_res.entries.size()
+                    << ",\"width\":" << matrix_res.width
+                    << ",\"height\":" << matrix_res.height
+                    << ",\"showcase_scene\":\"" << captain::to_string(matrix_res.showcase_scene) << "\""
+                    << ",\"active_backend\":\"" << captain::to_string(matrix_res.active_backend) << "\""
+                    << ",\"moods\":[";
+                for (std::size_t mi = 0u; mi < matrix_res.entries.size(); ++mi) {
+                    if (mi > 0u) {
+                        std::cout << ',';
+                    }
+                    const auto& me = matrix_res.entries[mi];
+                    std::cout
+                        << "{\"weather_tod\":\"" << me.weather_tod << "\""
+                        << ",\"weather_mood\":\"" << captain::to_string(me.weather_mood) << "\""
+                        << ",\"frame_hash\":" << me.frame_hash_fnv1a
+                        << ",\"lut_digest\":\"" << hex_u64(me.lut_digest_fnv1a) << "\"}";
+                }
+                std::cout << "]}\n";
+                return 0;
+            }
+        }
+
         renderer->step_frame(frame_num);
         if (!renderer->render_sandbox_frame()) {
             std::cerr << "Toybox frame render failed\n";

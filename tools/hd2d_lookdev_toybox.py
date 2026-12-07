@@ -1438,7 +1438,8 @@ def _apply_fallback_look_to_bgr(bgr: tuple[int, int, int], look: dict[str, Any] 
     warmth = float(look.get("warmth", 0.0))
     flood = float(look.get("floodlight_intensity", 0.35))
 
-    gain = 0.88 + min(0.45, max(0.0, flood) * 0.14)
+    bloom = float(look.get("bloom_intensity", 0.32))
+    gain = 0.88 + min(0.45, max(0.0, flood) * 0.14) + (bloom - 0.32) * 0.05
     r = ((bgr[2] / 255.0) * amb_r * gain - 0.5) * contrast + 0.5
     g = ((bgr[1] / 255.0) * amb_g * gain - 0.5) * contrast + 0.5
     b = ((bgr[0] / 255.0) * amb_b * gain - 0.5) * contrast + 0.5
@@ -1505,7 +1506,10 @@ def _write_rgb24_bmp(
     snow_bgr = (255, 244, 236)
 
     buf = bytearray(pixel_size)
-    sky_start_from_bottom = h - (h // 3)
+    tilt_deg = _clamp_float(float((look or {}).get("tilt_deg", 24.0)), 0.0, 45.0)
+    fov_deg = _clamp_float(float((look or {}).get("fov_deg", 42.0)), 25.0, 75.0)
+    tilt_shift = 0 if compare_mode == "classic_original" else int(round((24.0 - tilt_deg) * (h / 360.0) * 0.55))
+    sky_start_from_bottom = max(h // 4, min(h - max(4, h // 6), h - (h // 3) + tilt_shift))
     cx = w // 2
     scene_line_shift = {
         "dribble": 0,
@@ -1514,7 +1518,8 @@ def _write_rgb24_bmp(
         "keeper_save": -int(round(w * 0.24)),
         "goal_celebration": -int(round(w * 0.20)),
     }[scene_arg]
-    scene_cx = max(2, min(w - 3, cx + scene_line_shift))
+    fov_shift = 0 if compare_mode == "classic_original" else int(round((fov_deg - 42.0) * (w / 640.0) * 0.25))
+    scene_cx = max(2, min(w - 3, cx + scene_line_shift + fov_shift))
     if compare_mode == "depth_map":
         focal = _clamp_float(float((look or {}).get("focal_distance", 0.52)), 0.0, 1.0)
         near_fall = max(0.02, _clamp_float(float((look or {}).get("near_falloff", 0.22)), 0.02, 1.0))
@@ -2344,6 +2349,454 @@ def export_toybox_sequence_outside_repo(
         "fps": fps_val,
         "showcase_scene": scene_arg,
         "frames": [str(p) for p in written_frames],
+        "manifest": manifest,
+    }
+
+
+CAMERA_SWEEP_SCHEMA = "captain.hd2d.toybox_camera_sweep.v1"
+MOOD_MATRIX_SCHEMA = "captain.hd2d.toybox_mood_matrix.v1"
+
+
+def smoothstep(t: float) -> float:
+    """Deterministic cubic Hermite smoothstep in [0.0, 1.0]."""
+    try:
+        val = float(t)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(val):
+        return 0.0
+    u = max(0.0, min(1.0, val))
+    return u * u * (3.0 - 2.0 * u)
+
+
+def clamp_camera_keyframe(kf: dict[str, Any]) -> dict[str, float]:
+    return {
+        "tilt_deg": round(_clamp_finite(kf.get("tilt_deg", 24.0), 0.0, 45.0, 24.0), 4),
+        "fov_deg": round(_clamp_finite(kf.get("fov_deg", 42.0), 25.0, 75.0, 42.0), 4),
+        "camera_height": round(_clamp_finite(kf.get("camera_height", 1.25), 0.5, 3.0, 1.25), 4),
+        "zoom": round(_clamp_finite(kf.get("zoom", 1.0), 0.5, 2.0, 1.0), 4),
+        "focal_distance": round(_clamp_finite(kf.get("focal_distance", 0.52), 0.0, 1.0, 0.52), 4),
+        "aperture_blur": round(_clamp_finite(kf.get("aperture_blur", 0.42), 0.0, 1.0, 0.42), 4),
+        "bloom_intensity": round(_clamp_finite(kf.get("bloom_intensity", 0.32), 0.0, 2.0, 0.32), 4),
+    }
+
+
+def make_default_camera_sweep_keyframes(base_look: dict[str, Any]) -> tuple[dict[str, float], dict[str, float]]:
+    base = clamp_camera_keyframe(base_look)
+    start_kf = clamp_camera_keyframe(
+        {
+            **base,
+            "tilt_deg": base["tilt_deg"] - 6.0,
+            "fov_deg": base["fov_deg"] - 4.0,
+            "focal_distance": base["focal_distance"] - 0.08,
+        }
+    )
+    end_kf = clamp_camera_keyframe(
+        {
+            **base,
+            "tilt_deg": base["tilt_deg"] + 8.0,
+            "fov_deg": base["fov_deg"] + 6.0,
+            "focal_distance": base["focal_distance"] + 0.08,
+            "aperture_blur": base["aperture_blur"] + 0.12,
+            "bloom_intensity": base["bloom_intensity"] + 0.14,
+        }
+    )
+    return start_kf, end_kf
+
+
+def interpolate_camera_keyframe(
+    start_kf: dict[str, Any],
+    end_kf: dict[str, Any],
+    t: float,
+) -> dict[str, float]:
+    a = clamp_camera_keyframe(start_kf)
+    b = clamp_camera_keyframe(end_kf)
+    s = smoothstep(t)
+    return clamp_camera_keyframe({key: a[key] + (b[key] - a[key]) * s for key in a})
+
+
+def apply_camera_keyframe_to_look(kf: dict[str, Any], look: dict[str, Any]) -> dict[str, Any]:
+    out = make_default_look()
+    out.update(look)
+    out.update(clamp_camera_keyframe(kf))
+    return out
+
+
+def export_camera_sweep_outside_repo(
+    out_dir: Path,
+    look_a: dict[str, Any],
+    look_b: dict[str, Any] | None = None,
+    *,
+    start_keyframe: dict[str, Any] | None = None,
+    end_keyframe: dict[str, Any] | None = None,
+    toybox_exe: Path | None = None,
+    compare_mode: str = "slot_a",
+    showcase_scene: str = "dribble",
+    split_ratio: float = 0.5,
+    start_frame: int = 1,
+    frame_count: int = 24,
+    width: int = 640,
+    height: int = 360,
+    fps: float = 24.0,
+    backend: str = "auto",
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, Any]:
+    """Export an interpolated smoothstep camera-sweep BMP sequence + camera_sweep.json strictly outside Git."""
+    scene_arg = normalize_showcase_scene(showcase_scene)
+    backend_arg = normalize_toybox_backend(backend)
+    target_dir = check_safe_sandbox_output_path(Path(out_dir), repo_root=repo_root)
+    if target_dir.is_file():
+        raise ValueError(f"Camera sweep target path is an existing file: {target_dir}")
+
+    count = max(1, min(60, int(frame_count)))
+    f_start = max(1, int(start_frame))
+    sw = max(64, min(1920, int(width)))
+    sh = max(36, min(1080, int(height)))
+    fps_val = max(1.0, min(120.0, float(fps)))
+
+    merged_a = make_default_look()
+    merged_a.update(look_a)
+    merged_b = make_default_look()
+    merged_b.update(look_b if look_b is not None else merged_a)
+    active_base = merged_b if compare_mode == "slot_b" else merged_a
+    def_start, def_end = make_default_camera_sweep_keyframes(active_base)
+    kf_start = clamp_camera_keyframe(start_keyframe) if start_keyframe is not None else def_start
+    kf_end = clamp_camera_keyframe(end_keyframe) if end_keyframe is not None else def_end
+
+    manifest_path = check_safe_sandbox_output_path(target_dir / "camera_sweep.json", repo_root=repo_root)
+    if toybox_exe is not None and Path(toybox_exe).is_file():
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_sweep_") as tmp:
+            tdir = Path(tmp)
+            path_a = tdir / "look_a.json"
+            path_b = tdir / "look_b.json"
+            path_a.write_text(json.dumps(merged_a), encoding="utf-8")
+            path_b.write_text(json.dumps(merged_b), encoding="utf-8")
+            cmd = [
+                str(toybox_exe),
+                "--export-camera-sweep",
+                str(target_dir),
+                "--look",
+                str(path_a),
+                "--look-b",
+                str(path_b),
+                "--compare",
+                compare_mode,
+                "--scene",
+                scene_arg,
+                "--split-ratio",
+                f"{split_ratio:.4f}",
+                "--backend",
+                backend_arg,
+                "--frame",
+                str(f_start),
+                "--width",
+                str(sw),
+                "--height",
+                str(sh),
+                "--sweep-frames",
+                str(count),
+                "--sweep-fps",
+                f"{fps_val:.4f}",
+                "--sweep-start-tilt",
+                f"{kf_start['tilt_deg']:.4f}",
+                "--sweep-end-tilt",
+                f"{kf_end['tilt_deg']:.4f}",
+                "--sweep-start-fov",
+                f"{kf_start['fov_deg']:.4f}",
+                "--sweep-end-fov",
+                f"{kf_end['fov_deg']:.4f}",
+                "--sweep-start-height",
+                f"{kf_start['camera_height']:.4f}",
+                "--sweep-end-height",
+                f"{kf_end['camera_height']:.4f}",
+                "--sweep-start-zoom",
+                f"{kf_start['zoom']:.4f}",
+                "--sweep-end-zoom",
+                f"{kf_end['zoom']:.4f}",
+                "--sweep-start-focal",
+                f"{kf_start['focal_distance']:.4f}",
+                "--sweep-end-focal",
+                f"{kf_end['focal_distance']:.4f}",
+                "--sweep-start-dof",
+                f"{kf_start['aperture_blur']:.4f}",
+                "--sweep-end-dof",
+                f"{kf_end['aperture_blur']:.4f}",
+                "--sweep-start-bloom",
+                f"{kf_start['bloom_intensity']:.4f}",
+                "--sweep-end-bloom",
+                f"{kf_end['bloom_intensity']:.4f}",
+                "--repo-root",
+                str(repo_root),
+            ]
+            eff_lut = str(active_base.get("lut_cube_path") or "").strip()
+            if eff_lut and Path(eff_lut).is_file():
+                cmd.extend(["--lut", eff_lut])
+            eff_frag = (
+                ""
+                if compare_mode in ("classic_original", "depth_map")
+                else str(active_base.get("custom_glsl_path") or "").strip()
+            )
+            if eff_frag and Path(eff_frag).is_file():
+                cmd.extend(["--custom-glsl", eff_frag])
+            eff_spr = str(active_base.get("sprite_folder_override") or "").strip()
+            if eff_spr:
+                for slot, spr_w, spr_h, raw_p in scan_sprite_folder_overrides(Path(eff_spr), tdir):
+                    cmd.extend(["--sprite-rgba", str(slot), str(spr_w), str(spr_h), str(raw_p)])
+            startupinfo = None
+            if os.name == "nt":
+                startupinfo = subprocess.STARTUPINFO()
+                startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                startupinfo.wShowWindow = 0
+            proc = subprocess.run(
+                cmd,
+                cwd=str(repo_root),
+                startupinfo=startupinfo,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError((proc.stderr or proc.stdout).strip() or "captain-hd2d-toybox --export-camera-sweep failed")
+            doc = json.loads(proc.stdout.strip().splitlines()[-1])
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            frames_written = [str(target_dir / str(f["file"])) for f in manifest.get("frames", ())]
+            return {
+                **doc,
+                "backend": "native_cli",
+                "frames": frames_written,
+                "manifest": manifest,
+            }
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    written_frames: list[Path] = []
+    frame_entries: list[dict[str, Any]] = []
+    for idx in range(count):
+        t = 0.0 if count <= 1 else float(idx) / float(count - 1)
+        s_t = smoothstep(t)
+        kf = interpolate_camera_keyframe(kf_start, kf_end, t)
+        frame_look_a = apply_camera_keyframe_to_look(kf, merged_a)
+        frame_look_b = apply_camera_keyframe_to_look(kf, merged_b) if compare_mode == "slot_b" else merged_b
+        f_num = f_start + idx
+        fname = f"sweep_{idx + 1:04d}.bmp"
+        fpath = check_safe_sandbox_output_path(target_dir / fname, repo_root=repo_root)
+        tmp_bmp = fpath.with_suffix(".bmp.tmp")
+        _write_rgb24_bmp(
+            tmp_bmp,
+            sw,
+            sh,
+            look=frame_look_b if compare_mode == "slot_b" else frame_look_a,
+            compare_mode=compare_mode,
+            showcase_scene=scene_arg,
+        )
+        os.replace(tmp_bmp, fpath)
+        written_frames.append(fpath)
+        frame_hash = zlib.crc32(fpath.read_bytes()) & 0xFFFFFFFF
+        frame_entries.append(
+            {
+                "index": idx + 1,
+                "file": fname,
+                "frame_num": f_num,
+                "t": round(t, 6),
+                "smooth_t": round(s_t, 6),
+                "frame_hash": frame_hash,
+                "keyframe": kf,
+            }
+        )
+
+    active_mood = str(active_base.get("weather_mood") or "clear_day")
+    manifest = {
+        "schema": CAMERA_SWEEP_SCHEMA,
+        "format_version": 1,
+        "sequence_pattern": "sweep_%04d.bmp",
+        "interpolation": "smoothstep",
+        "frame_count": count,
+        "start_frame_num": f_start,
+        "fps": fps_val,
+        "width": sw,
+        "height": sh,
+        "compare_mode": compare_mode,
+        "showcase_scene": scene_arg,
+        "weather_mood": active_mood,
+        "weather_tod": weather_mood_to_tod(active_mood),
+        "active_backend": "cpu",
+        "start_keyframe": kf_start,
+        "end_keyframe": kf_end,
+        "frames": frame_entries,
+    }
+    tmp_manifest = manifest_path.with_suffix(".json.tmp")
+    tmp_manifest.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp_manifest, manifest_path)
+    return {
+        "ok": True,
+        "action": "export_camera_sweep",
+        "backend": "python_fallback",
+        "output_dir": str(target_dir),
+        "manifest_path": str(manifest_path),
+        "frame_count": count,
+        "width": sw,
+        "height": sh,
+        "showcase_scene": scene_arg,
+        "weather_mood": active_mood,
+        "weather_tod": weather_mood_to_tod(active_mood),
+        "active_backend": "cpu",
+        "frames": [str(p) for p in written_frames],
+        "manifest": manifest,
+    }
+
+
+def export_mood_matrix_outside_repo(
+    out_dir: Path,
+    look: dict[str, Any],
+    *,
+    toybox_exe: Path | None = None,
+    showcase_scene: str = "dribble",
+    frame_num: int = 1,
+    width: int = 640,
+    height: int = 360,
+    backend: str = "auto",
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, Any]:
+    """Batch-export all 5 weather moods (BMP stills + Look Packs + matrix_manifest.json) strictly outside Git."""
+    scene_arg = normalize_showcase_scene(showcase_scene)
+    backend_arg = normalize_toybox_backend(backend)
+    target_dir = check_safe_sandbox_output_path(Path(out_dir), repo_root=repo_root)
+    if target_dir.is_file():
+        raise ValueError(f"Mood matrix target path is an existing file: {target_dir}")
+
+    sw = max(64, min(1920, int(width)))
+    sh = max(36, min(1080, int(height)))
+    f_num = max(1, int(frame_num))
+    merged_look = make_default_look()
+    merged_look.update(look)
+
+    manifest_path = check_safe_sandbox_output_path(target_dir / "matrix_manifest.json", repo_root=repo_root)
+    if toybox_exe is not None and Path(toybox_exe).is_file():
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_matrix_") as tmp:
+            tdir = Path(tmp)
+            look_p = tdir / "look_in.json"
+            look_p.write_text(json.dumps(merged_look), encoding="utf-8")
+            cmd = [
+                str(toybox_exe),
+                "--export-mood-matrix",
+                str(target_dir),
+                "--look",
+                str(look_p),
+                "--scene",
+                scene_arg,
+                "--backend",
+                backend_arg,
+                "--frame",
+                str(f_num),
+                "--width",
+                str(sw),
+                "--height",
+                str(sh),
+                "--repo-root",
+                str(repo_root),
+            ]
+            eff_frag = str(merged_look.get("custom_glsl_path") or "").strip()
+            if eff_frag and Path(eff_frag).is_file():
+                cmd.extend(["--custom-glsl", eff_frag])
+            eff_spr = str(merged_look.get("sprite_folder_override") or "").strip()
+            if eff_spr:
+                for slot, spr_w, spr_h, raw_p in scan_sprite_folder_overrides(Path(eff_spr), tdir):
+                    cmd.extend(["--sprite-rgba", str(slot), str(spr_w), str(spr_h), str(raw_p)])
+            startupinfo = None
+            if os.name == "nt":
+                startupinfo = subprocess.STARTUPINFO()
+                startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                startupinfo.wShowWindow = 0
+            proc = subprocess.run(
+                cmd,
+                cwd=str(repo_root),
+                startupinfo=startupinfo,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError((proc.stderr or proc.stdout).strip() or "captain-hd2d-toybox --export-mood-matrix failed")
+            doc = json.loads(proc.stdout.strip().splitlines()[-1])
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            return {
+                **doc,
+                "backend": "native_cli",
+                "manifest": manifest,
+            }
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    entries: list[dict[str, Any]] = []
+    for idx, tod in enumerate(WEATHER_TOD_PRESETS):
+        variant = build_mood_variant_look(merged_look, tod)
+        variant["lut_cube_path"] = ""
+        internal_mood = str(variant["weather_mood"])
+        bmp_name = f"{tod}.bmp"
+        bmp_path = check_safe_sandbox_output_path(target_dir / bmp_name, repo_root=repo_root)
+        tmp_bmp = bmp_path.with_suffix(".bmp.tmp")
+        _write_rgb24_bmp(
+            tmp_bmp,
+            sw,
+            sh,
+            look=variant,
+            compare_mode="slot_a",
+            showcase_scene=scene_arg,
+        )
+        os.replace(tmp_bmp, bmp_path)
+        pack_dir = target_dir / tod
+        pack_res = export_look_pack_outside_repo(
+            pack_dir,
+            variant,
+            toybox_exe=None,
+            lut_size=17,
+            repo_root=repo_root,
+        )
+        frame_hash = zlib.crc32(bmp_path.read_bytes()) & 0xFFFFFFFF
+        entries.append(
+            {
+                "index": idx,
+                "weather_tod": tod,
+                "weather_mood": internal_mood,
+                "label": MOOD_DISPLAY_LABELS.get(internal_mood, tod.upper()),
+                "bmp": bmp_name,
+                "pack_dir": tod,
+                "look_preset": f"{tod}/look_preset.json",
+                "cube": f"{tod}/grade.cube",
+                "cdl": f"{tod}/grade.cdl",
+                "lut_size": int(pack_res["lut_size"]),
+                "frame_hash": frame_hash,
+            }
+        )
+
+    manifest = {
+        "schema": MOOD_MATRIX_SCHEMA,
+        "format_version": 1,
+        "mood_count": len(entries),
+        "width": sw,
+        "height": sh,
+        "frame_num": f_num,
+        "showcase_scene": scene_arg,
+        "active_backend": "cpu",
+        "moods": entries,
+    }
+    tmp_manifest = manifest_path.with_suffix(".json.tmp")
+    tmp_manifest.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp_manifest, manifest_path)
+    return {
+        "ok": True,
+        "action": "export_mood_matrix",
+        "backend": "python_fallback",
+        "output_dir": str(target_dir),
+        "manifest_path": str(manifest_path),
+        "mood_count": len(entries),
+        "width": sw,
+        "height": sh,
+        "showcase_scene": scene_arg,
+        "active_backend": "cpu",
+        "moods": entries,
         "manifest": manifest,
     }
 
@@ -3971,7 +4424,7 @@ def launch_toybox_ui(
             seed_look_a: dict[str, Any] | None = None,
         ) -> None:
             super().__init__(parent)
-            self.setWindowTitle("Captain Tsubasa II — HD-2D Look-Dev Toybox (Phase 1.8)")
+            self.setWindowTitle("Captain Tsubasa II — HD-2D Look-Dev Toybox (Phase 1.9)")
             self.resize(1380, 900)
             self.toybox_exe = find_toybox_binary(bdir)
             self.look_a = make_default_look()
@@ -4477,6 +4930,69 @@ def launch_toybox_ui(
             phase08_row.addWidget(self.seq_frames_spin)
             phase08_row.addWidget(self.export_sequence_btn, 1)
             deck_layout.addLayout(phase08_row)
+
+            sweep_grp = QGroupBox("Camera Sweep Turntable & 5-Mood Matrix (Phase 1.9)")
+            sweep_form = QFormLayout(sweep_grp)
+            def_s_kf, def_e_kf = make_default_camera_sweep_keyframes(self.look_a)
+
+            def add_sweep_pair(
+                key: str,
+                label: str,
+                lo: float,
+                hi: float,
+                step: float,
+                decimals: int = 2,
+            ) -> tuple[_WheelSafeSpinBox, _WheelSafeSpinBox]:
+                row_w = QWidget()
+                row_h = QHBoxLayout(row_w)
+                row_h.setContentsMargins(0, 0, 0, 0)
+                s_sp = _WheelSafeSpinBox()
+                s_sp.setRange(lo, hi)
+                s_sp.setSingleStep(step)
+                s_sp.setDecimals(decimals)
+                s_sp.setValue(float(def_s_kf[key]))
+                e_sp = _WheelSafeSpinBox()
+                e_sp.setRange(lo, hi)
+                e_sp.setSingleStep(step)
+                e_sp.setDecimals(decimals)
+                e_sp.setValue(float(def_e_kf[key]))
+                row_h.addWidget(QLabel("Start:"))
+                row_h.addWidget(s_sp, 1)
+                row_h.addWidget(QLabel("End:"))
+                row_h.addWidget(e_sp, 1)
+                sweep_form.addRow(label, row_w)
+                return s_sp, e_sp
+
+            self.sweep_start_tilt_spin, self.sweep_end_tilt_spin = add_sweep_pair("tilt_deg", "Sweep Tilt (deg)", 0.0, 45.0, 1.0)
+            self.sweep_start_fov_spin, self.sweep_end_fov_spin = add_sweep_pair("fov_deg", "Sweep FOV (deg)", 25.0, 75.0, 1.0)
+            self.sweep_start_focal_spin, self.sweep_end_focal_spin = add_sweep_pair("focal_distance", "Sweep Focal Dist", 0.0, 1.0, 0.02, 3)
+            self.sweep_start_dof_spin, self.sweep_end_dof_spin = add_sweep_pair("aperture_blur", "Sweep DoF Blur", 0.0, 1.0, 0.02)
+            self.sweep_start_bloom_spin, self.sweep_end_bloom_spin = add_sweep_pair("bloom_intensity", "Sweep Bloom", 0.0, 2.0, 0.05)
+
+            sweep_ctrl_row = QHBoxLayout()
+            sweep_ctrl_row.addWidget(QLabel("Sweep Frames:"))
+            self.sweep_frames_spin = _WheelSafeIntSpinBox()
+            self.sweep_frames_spin.setRange(1, 60)
+            self.sweep_frames_spin.setValue(12)
+            self.sweep_frames_spin.setMinimumWidth(68)
+            self.seed_sweep_from_look_btn = QPushButton("Seed from Look")
+            self.seed_sweep_from_look_btn.setToolTip("Initialize smoothstep camera sweep start/end around the active look")
+            self.seed_sweep_from_look_btn.clicked.connect(self.seed_camera_sweep_from_active_look)
+            sweep_ctrl_row.addWidget(self.sweep_frames_spin)
+            sweep_ctrl_row.addWidget(self.seed_sweep_from_look_btn, 1)
+            sweep_form.addRow(sweep_ctrl_row)
+
+            sweep_btn_row = QHBoxLayout()
+            self.export_camera_sweep_btn = QPushButton("Camera Sweep Export")
+            self.export_camera_sweep_btn.setToolTip("Export smoothstep interpolated camera-sweep BMP sequence + camera_sweep.json outside Git")
+            self.export_camera_sweep_btn.clicked.connect(self._on_export_camera_sweep)
+            self.export_mood_matrix_btn = QPushButton("Export 5-Mood Matrix Outside Repo")
+            self.export_mood_matrix_btn.setToolTip("Batch-export all 5 weather moods (BMP + Look Packs + matrix_manifest.json) strictly outside Git")
+            self.export_mood_matrix_btn.clicked.connect(self._on_export_mood_matrix)
+            sweep_btn_row.addWidget(self.export_camera_sweep_btn)
+            sweep_btn_row.addWidget(self.export_mood_matrix_btn)
+            sweep_form.addRow(sweep_btn_row)
+            deck_layout.addWidget(sweep_grp)
             deck_layout.addStretch(1)
 
             scroll.setWidget(deck_widget)
@@ -4928,6 +5444,154 @@ def launch_toybox_ui(
                     self.import_look_pack_dir(Path(chosen))
                 except Exception as exc:
                     self.status_label.setText(f"Look Pack import rejected (rolled back): {exc}")
+
+        def current_camera_sweep_config(self) -> dict[str, Any]:
+            active = self._active_look()
+            start_kf = clamp_camera_keyframe(
+                {
+                    "tilt_deg": self.sweep_start_tilt_spin.value(),
+                    "fov_deg": self.sweep_start_fov_spin.value(),
+                    "camera_height": active.get("camera_height", 1.25),
+                    "zoom": active.get("zoom", 1.0),
+                    "focal_distance": self.sweep_start_focal_spin.value(),
+                    "aperture_blur": self.sweep_start_dof_spin.value(),
+                    "bloom_intensity": self.sweep_start_bloom_spin.value(),
+                }
+            )
+            end_kf = clamp_camera_keyframe(
+                {
+                    "tilt_deg": self.sweep_end_tilt_spin.value(),
+                    "fov_deg": self.sweep_end_fov_spin.value(),
+                    "camera_height": active.get("camera_height", 1.25),
+                    "zoom": active.get("zoom", 1.0),
+                    "focal_distance": self.sweep_end_focal_spin.value(),
+                    "aperture_blur": self.sweep_end_dof_spin.value(),
+                    "bloom_intensity": self.sweep_end_bloom_spin.value(),
+                }
+            )
+            return {
+                "start": start_kf,
+                "end": end_kf,
+                "frame_count": int(self.sweep_frames_spin.value()),
+            }
+
+        def seed_camera_sweep_from_active_look(self) -> tuple[dict[str, float], dict[str, float]]:
+            s_kf, e_kf = make_default_camera_sweep_keyframes(self._active_look())
+            self.sweep_start_tilt_spin.setValue(float(s_kf["tilt_deg"]))
+            self.sweep_end_tilt_spin.setValue(float(e_kf["tilt_deg"]))
+            self.sweep_start_fov_spin.setValue(float(s_kf["fov_deg"]))
+            self.sweep_end_fov_spin.setValue(float(e_kf["fov_deg"]))
+            self.sweep_start_focal_spin.setValue(float(s_kf["focal_distance"]))
+            self.sweep_end_focal_spin.setValue(float(e_kf["focal_distance"]))
+            self.sweep_start_dof_spin.setValue(float(s_kf["aperture_blur"]))
+            self.sweep_end_dof_spin.setValue(float(e_kf["aperture_blur"]))
+            self.sweep_start_bloom_spin.setValue(float(s_kf["bloom_intensity"]))
+            self.sweep_end_bloom_spin.setValue(float(e_kf["bloom_intensity"]))
+            self.status_label.setText("Seeded Camera Sweep keyframes from active look")
+            return s_kf, e_kf
+
+        def export_camera_sweep(
+            self,
+            out_dir: Path | str,
+            *,
+            frame_count: int | None = None,
+            width: int | None = None,
+            height: int | None = None,
+            start_frame: int | None = None,
+            fps: float = 24.0,
+            repo_root: Path = REPO_ROOT,
+        ) -> dict[str, Any]:
+            cfg = self.current_camera_sweep_config()
+            count = int(cfg["frame_count"]) if frame_count is None else int(frame_count)
+            sel_w, sel_h = self.selected_export_resolution()
+            sw = sel_w if width is None else int(width)
+            sh = sel_h if height is None else int(height)
+            f_start = self.frame_num if start_frame is None else int(start_frame)
+            res = export_camera_sweep_outside_repo(
+                Path(out_dir),
+                self.look_a,
+                self.look_b,
+                start_keyframe=cfg["start"],
+                end_keyframe=cfg["end"],
+                toybox_exe=self.toybox_exe,
+                compare_mode=self.compare_mode,
+                showcase_scene=self.showcase_scene,
+                split_ratio=self.split_ratio,
+                start_frame=f_start,
+                frame_count=count,
+                width=sw,
+                height=sh,
+                fps=fps,
+                backend=self.backend_mode,
+                repo_root=repo_root,
+            )
+            self.status_label.setText(
+                f"Exported {res['frame_count']}-frame Camera Sweep ({sw}x{sh}) -> {res['output_dir']}"
+            )
+            return res
+
+        def _on_export_camera_sweep(self) -> None:
+            DEFAULT_SANDBOX_PACK_DIR.mkdir(parents=True, exist_ok=True)
+            chosen = QFileDialog.getExistingDirectory(
+                self,
+                "Choose Camera Sweep Output Folder (OUTSIDE Git repo)",
+                str(DEFAULT_SANDBOX_PACK_DIR),
+            )
+            if chosen:
+                try:
+                    chosen_path = Path(chosen)
+                    if chosen_path.resolve() == DEFAULT_SANDBOX_PACK_DIR.resolve():
+                        slug = re.sub(r"[^A-Za-z0-9_-]+", "_", str(self._active_look().get("look_name") or "my_look")).strip("_") or "my_look"
+                        chosen_path = chosen_path / f"{slug}_camera_sweep"
+                    self.export_camera_sweep(chosen_path)
+                except Exception as exc:
+                    self.status_label.setText(f"Camera Sweep export rejected: {exc}")
+
+        def export_mood_matrix(
+            self,
+            out_dir: Path | str,
+            *,
+            width: int | None = None,
+            height: int | None = None,
+            frame_num: int | None = None,
+            repo_root: Path = REPO_ROOT,
+        ) -> dict[str, Any]:
+            sel_w, sel_h = self.selected_export_resolution()
+            sw = sel_w if width is None else int(width)
+            sh = sel_h if height is None else int(height)
+            f_num = self.frame_num if frame_num is None else int(frame_num)
+            res = export_mood_matrix_outside_repo(
+                Path(out_dir),
+                self._active_look(),
+                toybox_exe=self.toybox_exe,
+                showcase_scene=self.showcase_scene,
+                frame_num=f_num,
+                width=sw,
+                height=sh,
+                backend=self.backend_mode,
+                repo_root=repo_root,
+            )
+            self.status_label.setText(
+                f"Exported 5-Mood Matrix ({sw}x{sh}) -> {res['output_dir']}"
+            )
+            return res
+
+        def _on_export_mood_matrix(self) -> None:
+            DEFAULT_SANDBOX_PACK_DIR.mkdir(parents=True, exist_ok=True)
+            chosen = QFileDialog.getExistingDirectory(
+                self,
+                "Choose 5-Mood Matrix Output Folder (OUTSIDE Git repo)",
+                str(DEFAULT_SANDBOX_PACK_DIR),
+            )
+            if chosen:
+                try:
+                    chosen_path = Path(chosen)
+                    if chosen_path.resolve() == DEFAULT_SANDBOX_PACK_DIR.resolve():
+                        slug = re.sub(r"[^A-Za-z0-9_-]+", "_", str(self._active_look().get("look_name") or "my_look")).strip("_") or "my_look"
+                        chosen_path = chosen_path / f"{slug}_mood_matrix"
+                    self.export_mood_matrix(chosen_path)
+                except Exception as exc:
+                    self.status_label.setText(f"5-Mood Matrix export rejected: {exc}")
 
         def copy_a_to_b(self) -> None:
             self.look_b = dict(self.look_a)

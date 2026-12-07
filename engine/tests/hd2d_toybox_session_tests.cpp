@@ -357,6 +357,7 @@ int main() {
     CHECK(sc.find("\"synth_lut_ok\":true") != std::string::npos);
     CHECK(sc.find("\"scenes_ok\":true") != std::string::npos);
     CHECK(sc.find("\"weather_moods_ok\":true") != std::string::npos);
+    CHECK(sc.find("\"camera_sweep_ok\":true") != std::string::npos);
 
     // Phase 1.6 Procedural 3D .cube LUT synthesis into runtime slots + zero-alloc hot grading + safe export.
     {
@@ -912,6 +913,179 @@ int main() {
         CHECK(cpu_r->active_backend() == Hd2dToyboxBackend::cpu);
         CHECK(!auto_r->set_custom_fragment_shader_source(valid_custom_frag_a, &err) && !err.empty());
         CHECK(!auto_r->using_custom_shader());
+    }
+
+    // Phase 1.9 Camera-Sweep Smoothstep Keyframe Interpolation, ZeroAllocScope Parity, Sweep Export & 5-Mood Matrix Batch Export.
+    {
+        CHECK(std::fabs(hd2d_toybox_smoothstep(-0.5f) - 0.0f) < 1e-6f);
+        CHECK(std::fabs(hd2d_toybox_smoothstep(0.0f) - 0.0f) < 1e-6f);
+        CHECK(std::fabs(hd2d_toybox_smoothstep(0.25f) - 0.15625f) < 1e-5f);
+        CHECK(std::fabs(hd2d_toybox_smoothstep(0.5f) - 0.5f) < 1e-6f);
+        CHECK(std::fabs(hd2d_toybox_smoothstep(1.0f) - 1.0f) < 1e-6f);
+        CHECK(std::fabs(hd2d_toybox_smoothstep(2.0f) - 1.0f) < 1e-6f);
+
+        CameraKeyframe kf_start{};
+        kf_start.tilt_deg = 12.0f;
+        kf_start.fov_deg = 34.0f;
+        kf_start.camera_height = 0.90f;
+        kf_start.zoom = 0.85f;
+        kf_start.focal_distance = 0.35f;
+        kf_start.aperture_blur = 0.25f;
+        kf_start.bloom_intensity = 0.20f;
+
+        CameraKeyframe kf_end{};
+        kf_end.tilt_deg = 36.0f;
+        kf_end.fov_deg = 58.0f;
+        kf_end.camera_height = 1.90f;
+        kf_end.zoom = 1.25f;
+        kf_end.focal_distance = 0.75f;
+        kf_end.aperture_blur = 0.85f;
+        kf_end.bloom_intensity = 0.92f;
+
+        const CameraKeyframe kf_0 = interpolate_hd2d_toybox_camera_keyframe(kf_start, kf_end, 0.0f);
+        const CameraKeyframe kf_q = interpolate_hd2d_toybox_camera_keyframe(kf_start, kf_end, 0.25f);
+        const CameraKeyframe kf_m = interpolate_hd2d_toybox_camera_keyframe(kf_start, kf_end, 0.5f);
+        const CameraKeyframe kf_1 = interpolate_hd2d_toybox_camera_keyframe(kf_start, kf_end, 1.0f);
+        CHECK(std::fabs(kf_0.tilt_deg - 12.0f) < 1e-4f && std::fabs(kf_1.tilt_deg - 36.0f) < 1e-4f);
+        CHECK(std::fabs(kf_m.tilt_deg - 24.0f) < 1e-4f && std::fabs(kf_m.focal_distance - 0.55f) < 1e-4f);
+        CHECK(std::fabs(kf_q.tilt_deg - (12.0f + 24.0f * 0.15625f)) < 1e-3f);
+        CHECK(std::fabs(kf_q.fov_deg - (34.0f + 24.0f * 0.15625f)) < 1e-3f);
+        CHECK(std::fabs(kf_q.aperture_blur - (0.25f + 0.60f * 0.15625f)) < 1e-4f);
+        CHECK(std::fabs(kf_q.bloom_intensity - (0.20f + 0.72f * 0.15625f)) < 1e-4f);
+
+        // ZeroAllocScope + CPU vs GL33 parity during live interpolated camera sweep.
+        for (Hd2dToyboxRenderer* r_ptr : {cpu_r.get(), auto_r.get()}) {
+            CHECK(r_ptr->set_weather_mood_by_name("sunset", true, &err));
+            r_ptr->set_showcase_scene(Hd2dToyboxShowcaseScene::special_shot);
+            r_ptr->set_compare_mode(Hd2dToyboxCompareMode::slot_a);
+            r_ptr->reset_particles();
+            r_ptr->step_frame(1u);
+            CHECK(r_ptr->render_sandbox_frame());
+        }
+        {
+            ZeroAllocScope cpu_sweep_guard;
+            for (std::uint32_t sf = 0u; sf < 5u; ++sf) {
+                const float t = static_cast<float>(sf) / 4.0f;
+                const CameraKeyframe kf = interpolate_hd2d_toybox_camera_keyframe(kf_start, kf_end, t);
+                cpu_r->apply_camera_keyframe_a(kf);
+                cpu_r->step_frame(1u + sf);
+                CHECK(cpu_r->render_sandbox_frame());
+            }
+            CHECK(cpu_sweep_guard.count() == 0u);
+        }
+        {
+            ZeroAllocScope auto_sweep_guard;
+            for (std::uint32_t sf = 0u; sf < 5u; ++sf) {
+                const float t = static_cast<float>(sf) / 4.0f;
+                const CameraKeyframe kf = interpolate_hd2d_toybox_camera_keyframe(kf_start, kf_end, t);
+                auto_r->apply_camera_keyframe_a(kf);
+                auto_r->step_frame(1u + sf);
+                CHECK(auto_r->render_sandbox_frame());
+            }
+            CHECK(auto_sweep_guard.count() == 0u);
+        }
+        {
+            const auto* c_px = cpu_r->rgba_data();
+            const auto* a_px = auto_r->rgba_data();
+            const std::size_t nbytes = cpu_r->rgba_size_bytes();
+            int sweep_max_d = 0;
+            for (std::size_t i = 0u; i < nbytes; ++i) {
+                const int d = std::abs(static_cast<int>(c_px[i]) - static_cast<int>(a_px[i]));
+                if (d > sweep_max_d) {
+                    sweep_max_d = d;
+                }
+            }
+            CHECK(sweep_max_d <= 2);
+        }
+
+        // Strict outside-Git rejection for both --export-camera-sweep and --export-mood-matrix paths.
+        const auto fake_repo = std::filesystem::temp_directory_path(ec) / "captain_toybox_phase19_fake_repo";
+        std::filesystem::create_directories(fake_repo / ".git", ec);
+        Hd2dToyboxCameraSweepSpec sweep_spec{};
+        sweep_spec.start = kf_start;
+        sweep_spec.end = kf_end;
+        sweep_spec.frame_count = 4u;
+        sweep_spec.start_frame_num = 1u;
+        sweep_spec.fps = 24.0f;
+        CHECK(!auto_r->export_camera_sweep((fake_repo / "illegal_sweep").u8string(), sweep_spec, nullptr, &err, fake_repo.u8string()));
+        CHECK(!err.empty());
+        CHECK(!std::filesystem::exists(fake_repo / "illegal_sweep", ec));
+
+        CHECK(!auto_r->export_mood_matrix((fake_repo / "illegal_matrix").u8string(), 1u, nullptr, &err, fake_repo.u8string()));
+        CHECK(!err.empty());
+        CHECK(!std::filesystem::exists(fake_repo / "illegal_matrix", ec));
+        std::filesystem::remove_all(fake_repo, ec);
+
+        // Camera sweep batch export outside Git (4 BMP frames + camera_sweep.json + preserved renderer state).
+        const auto sweep_dir = std::filesystem::temp_directory_path(ec) / "captain_toybox_phase19_sweep";
+        std::filesystem::remove_all(sweep_dir, ec);
+        const float pre_tilt = auto_r->look_a().tilt_deg;
+        Hd2dToyboxCameraSweepResult sweep_res{};
+        CHECK(auto_r->export_camera_sweep(sweep_dir.u8string(), sweep_spec, &sweep_res, &err) && err.empty());
+        CHECK(sweep_res.frame_count == 4u && sweep_res.frames.size() == 4u);
+        CHECK(std::fabs(auto_r->look_a().tilt_deg - pre_tilt) < 1e-4f);
+        CHECK(std::filesystem::is_regular_file(sweep_dir / "camera_sweep.json", ec));
+        for (std::size_t si = 0u; si < sweep_res.frames.size(); ++si) {
+            const auto fp = sweep_dir / sweep_res.frames[si].file;
+            CHECK(std::filesystem::is_regular_file(fp, ec));
+            CHECK(std::filesystem::file_size(fp, ec) > 54u);
+            for (std::size_t sj = 0u; sj < si; ++sj) {
+                CHECK(sweep_res.frames[si].frame_hash_fnv1a != sweep_res.frames[sj].frame_hash_fnv1a);
+            }
+        }
+        {
+            std::ifstream min_s(sweep_dir / "camera_sweep.json", std::ios::binary);
+            std::string mtxt((std::istreambuf_iterator<char>(min_s)), std::istreambuf_iterator<char>());
+            CHECK(mtxt.find("captain.hd2d.toybox_camera_sweep.v1") != std::string::npos);
+            CHECK(mtxt.find("\"interpolation\":\"smoothstep\"") != std::string::npos);
+            CHECK(mtxt.find("sweep_0001.bmp") != std::string::npos);
+            CHECK(mtxt.find("sweep_0004.bmp") != std::string::npos);
+        }
+
+        // Clamp check: frame_count=0 -> 1, frame_count=99 -> 60
+        {
+            Hd2dToyboxCameraSweepSpec clamp_s = sweep_spec;
+            clamp_s.frame_count = 0u;
+            clamp_hd2d_toybox_camera_sweep_spec(clamp_s);
+            CHECK(clamp_s.frame_count == 1u);
+            clamp_s.frame_count = 99u;
+            clamp_hd2d_toybox_camera_sweep_spec(clamp_s);
+            CHECK(clamp_s.frame_count == 60u);
+        }
+
+        // 5-Mood Matrix batch export outside Git (5 BMPs + 5 Look Packs + matrix_manifest.json).
+        const auto matrix_dir = std::filesystem::temp_directory_path(ec) / "captain_toybox_phase19_matrix";
+        std::filesystem::remove_all(matrix_dir, ec);
+        Hd2dToyboxMoodMatrixResult matrix_res{};
+        CHECK(auto_r->export_mood_matrix(matrix_dir.u8string(), 14u, &matrix_res, &err) && err.empty());
+        CHECK(matrix_res.entries.size() == 5u);
+        CHECK(std::filesystem::is_regular_file(matrix_dir / "matrix_manifest.json", ec));
+        const std::array<const char*, 5> exp_tods = {{"afternoon", "sunset", "night", "rain", "snow"}};
+        for (std::size_t mi = 0u; mi < 5u; ++mi) {
+            CHECK(matrix_res.entries[mi].weather_tod == exp_tods[mi]);
+            CHECK(std::filesystem::is_regular_file(matrix_dir / (std::string(exp_tods[mi]) + ".bmp"), ec));
+            CHECK(std::filesystem::is_regular_file(matrix_dir / exp_tods[mi] / "look_preset.json", ec));
+            CHECK(std::filesystem::is_regular_file(matrix_dir / exp_tods[mi] / "grade.cube", ec));
+            CHECK(std::filesystem::is_regular_file(matrix_dir / exp_tods[mi] / "grade.cdl", ec));
+            for (std::size_t mj = 0u; mj < mi; ++mj) {
+                CHECK(matrix_res.entries[mi].frame_hash_fnv1a != matrix_res.entries[mj].frame_hash_fnv1a);
+            }
+        }
+        {
+            std::ifstream mtx_s(matrix_dir / "matrix_manifest.json", std::ios::binary);
+            std::string mtx_txt((std::istreambuf_iterator<char>(mtx_s)), std::istreambuf_iterator<char>());
+            CHECK(mtx_txt.find("captain.hd2d.toybox_mood_matrix.v1") != std::string::npos);
+            for (const char* tod : exp_tods) {
+                CHECK(mtx_txt.find(tod) != std::string::npos);
+            }
+        }
+        // Verify each mood subdir in matrix is a valid importable Look Pack.
+        Hd2dToyboxLookPackResult imp_snow{};
+        CHECK(import_hd2d_toybox_look_pack((matrix_dir / "snow").u8string(), imp_snow, &err) && err.empty());
+        CHECK(imp_snow.look.weather_mood == Hd2dToyboxWeatherMood::snow);
+
+        std::filesystem::remove_all(sweep_dir, ec);
+        std::filesystem::remove_all(matrix_dir, ec);
     }
 
     std::cout << "hd2d_toybox_session_tests: assertions=" << g_assertions << " failures=" << g_failures << '\n';

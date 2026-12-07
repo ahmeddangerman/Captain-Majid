@@ -82,6 +82,9 @@ bool parse_hd2d_toybox_showcase_scene(std::string_view name, Hd2dToyboxShowcaseS
 
 inline constexpr std::string_view kHd2dToyboxScenesSchema = "captain.hd2d.toybox_scenes.v1";
 inline constexpr std::string_view kHd2dToyboxWeatherMoodsSchema = "captain.hd2d.toybox_weather_moods.v1";
+inline constexpr std::string_view kHd2dToyboxCameraSweepSchema = "captain.hd2d.toybox_camera_sweep.v1";
+inline constexpr std::string_view kHd2dToyboxMoodMatrixSchema = "captain.hd2d.toybox_mood_matrix.v1";
+inline constexpr std::uint32_t kHd2dToyboxMaxSweepFrames = 60u;
 std::string serialize_hd2d_toybox_scenes_json();
 std::string serialize_hd2d_toybox_weather_moods_json();
 
@@ -166,6 +169,88 @@ struct Hd2dToyboxLookPackResult {
     Hd2dToyboxAscCdl cdl{};
 };
 
+// Phase 1.9 Camera-Sweep Turntable Keyframe (zero-alloc POD floats).
+struct Hd2dToyboxCameraKeyframe {
+    float tilt_deg = 24.0f;
+    float fov_deg = 42.0f;
+    float camera_height = 1.25f;
+    float zoom = 1.0f;
+    float focal_distance = 0.52f;
+    float aperture_blur = 0.42f;
+    float bloom_intensity = 0.32f;
+};
+using CameraKeyframe = Hd2dToyboxCameraKeyframe;
+
+struct Hd2dToyboxCameraSweepSpec {
+    CameraKeyframe start{};
+    CameraKeyframe end{};
+    std::uint32_t frame_count = 24u;
+    std::uint32_t start_frame_num = 1u;
+    float fps = 24.0f;
+};
+
+struct Hd2dToyboxCameraSweepFrameInfo {
+    std::uint32_t index = 0u;
+    std::uint32_t frame_num = 1u;
+    float t = 0.0f;
+    float smooth_t = 0.0f;
+    CameraKeyframe keyframe{};
+    std::uint64_t frame_hash_fnv1a = 0u;
+    std::string file{};
+};
+
+struct Hd2dToyboxCameraSweepResult {
+    std::string output_dir{};
+    std::string manifest_path{};
+    std::uint32_t width = 0u;
+    std::uint32_t height = 0u;
+    std::uint32_t frame_count = 0u;
+    Hd2dToyboxShowcaseScene showcase_scene = Hd2dToyboxShowcaseScene::dribble;
+    Hd2dToyboxWeatherMood weather_mood = Hd2dToyboxWeatherMood::clear_day;
+    Hd2dToyboxBackend active_backend = Hd2dToyboxBackend::cpu;
+    Hd2dToyboxCameraSweepSpec spec{};
+    std::vector<Hd2dToyboxCameraSweepFrameInfo> frames{};
+};
+
+struct Hd2dToyboxMoodMatrixEntry {
+    Hd2dToyboxWeatherMood weather_mood = Hd2dToyboxWeatherMood::clear_day;
+    std::string weather_tod{};
+    std::string label{};
+    std::string bmp_path{};
+    std::string pack_dir{};
+    std::string look_preset_path{};
+    std::string cube_path{};
+    std::string cdl_path{};
+    std::uint32_t lut_size = 0u;
+    std::uint64_t lut_digest_fnv1a = 0u;
+    std::uint64_t frame_hash_fnv1a = 0u;
+};
+
+struct Hd2dToyboxMoodMatrixResult {
+    std::string output_dir{};
+    std::string manifest_path{};
+    std::uint32_t width = 0u;
+    std::uint32_t height = 0u;
+    std::uint32_t frame_num = 1u;
+    Hd2dToyboxShowcaseScene showcase_scene = Hd2dToyboxShowcaseScene::dribble;
+    Hd2dToyboxBackend active_backend = Hd2dToyboxBackend::cpu;
+    std::vector<Hd2dToyboxMoodMatrixEntry> entries{};
+};
+
+float hd2d_toybox_smoothstep(float t) noexcept;
+CameraKeyframe make_hd2d_toybox_camera_keyframe(const Hd2dToyboxLookSpec& spec) noexcept;
+void clamp_hd2d_toybox_camera_keyframe(CameraKeyframe& kf) noexcept;
+CameraKeyframe interpolate_hd2d_toybox_camera_keyframe(
+    const CameraKeyframe& start_kf,
+    const CameraKeyframe& end_kf,
+    float t) noexcept;
+void apply_hd2d_toybox_camera_keyframe_in_place(
+    const CameraKeyframe& kf,
+    Hd2dToyboxLookSpec& spec) noexcept;
+Hd2dToyboxCameraSweepSpec make_default_hd2d_toybox_camera_sweep(
+    const Hd2dToyboxLookSpec& base_spec) noexcept;
+void clamp_hd2d_toybox_camera_sweep_spec(Hd2dToyboxCameraSweepSpec& spec) noexcept;
+
 Hd2dToyboxAscCdl make_hd2d_toybox_asc_cdl(const Hd2dToyboxLookSpec& spec) noexcept;
 std::string serialize_hd2d_toybox_cdl_xml(const Hd2dToyboxLookSpec& spec);
 bool parse_hd2d_toybox_cdl_xml(
@@ -238,8 +323,24 @@ public:
 
     void set_look_a(const Hd2dToyboxLookSpec& spec);
     void set_look_b(const Hd2dToyboxLookSpec& spec);
+    void apply_camera_keyframe_a(const CameraKeyframe& kf) noexcept;
+    void apply_camera_keyframe_b(const CameraKeyframe& kf) noexcept;
     const Hd2dToyboxLookSpec& look_a() const noexcept { return look_a_; }
     const Hd2dToyboxLookSpec& look_b() const noexcept { return look_b_; }
+
+    bool export_camera_sweep(
+        const std::string& dir_utf8,
+        const Hd2dToyboxCameraSweepSpec& sweep_spec,
+        Hd2dToyboxCameraSweepResult* result_out = nullptr,
+        std::string* error_out = nullptr,
+        const std::string& repo_root_utf8 = {});
+
+    bool export_mood_matrix(
+        const std::string& dir_utf8,
+        std::uint32_t frame_num = 1u,
+        Hd2dToyboxMoodMatrixResult* result_out = nullptr,
+        std::string* error_out = nullptr,
+        const std::string& repo_root_utf8 = {});
 
     bool set_weather_mood_preset(
         Hd2dToyboxWeatherMood mood,

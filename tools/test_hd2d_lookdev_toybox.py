@@ -2517,6 +2517,264 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
                 win.close()
                 app.processEvents()
 
+    def test_phase19_camera_sweep_smoothstep_and_mood_matrix_cli_and_fallback(self) -> None:
+        self.assertAlmostEqual(toybox.smoothstep(-0.5), 0.0, places=6)
+        self.assertAlmostEqual(toybox.smoothstep(0.0), 0.0, places=6)
+        self.assertAlmostEqual(toybox.smoothstep(0.25), 0.15625, places=6)
+        self.assertAlmostEqual(toybox.smoothstep(0.5), 0.5, places=6)
+        self.assertAlmostEqual(toybox.smoothstep(1.0), 1.0, places=6)
+        self.assertAlmostEqual(toybox.smoothstep(2.0), 1.0, places=6)
+
+        kf_start = {
+            "tilt_deg": 10.0,
+            "fov_deg": 32.0,
+            "camera_height": 0.90,
+            "zoom": 0.85,
+            "focal_distance": 0.30,
+            "aperture_blur": 0.20,
+            "bloom_intensity": 0.20,
+        }
+        kf_end = {
+            "tilt_deg": 38.0,
+            "fov_deg": 60.0,
+            "camera_height": 1.90,
+            "zoom": 1.35,
+            "focal_distance": 0.78,
+            "aperture_blur": 0.84,
+            "bloom_intensity": 1.00,
+        }
+        kf_q = toybox.interpolate_camera_keyframe(kf_start, kf_end, 0.25)
+        self.assertAlmostEqual(kf_q["tilt_deg"], 10.0 + 28.0 * 0.15625, places=3)
+        self.assertAlmostEqual(kf_q["fov_deg"], 32.0 + 28.0 * 0.15625, places=3)
+        self.assertAlmostEqual(kf_q["focal_distance"], 0.30 + 0.48 * 0.15625, places=3)
+        self.assertAlmostEqual(kf_q["aperture_blur"], 0.20 + 0.64 * 0.15625, places=3)
+        self.assertAlmostEqual(kf_q["bloom_intensity"], 0.20 + 0.80 * 0.15625, places=3)
+
+        base_look = toybox.make_default_look()
+        base_look.update(toybox.MOOD_STARTERS["golden_sunset"])
+
+        illegal_sweep = REPO_ROOT / "build" / "illegal_phase19_sweep"
+        illegal_matrix = REPO_ROOT / "build" / "illegal_phase19_matrix"
+        with self.assertRaisesRegex(ValueError, "inside Git repo"):
+            toybox.export_camera_sweep_outside_repo(illegal_sweep, base_look, toybox_exe=None, repo_root=REPO_ROOT)
+        with self.assertRaisesRegex(ValueError, "inside Git repo"):
+            toybox.export_mood_matrix_outside_repo(illegal_matrix, base_look, toybox_exe=None, repo_root=REPO_ROOT)
+        self.assertFalse(illegal_sweep.exists())
+        self.assertFalse(illegal_matrix.exists())
+
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_p19_fb_") as tmp:
+            troot = Path(tmp)
+            with mock.patch.dict(sys.modules, {"PIL": None, "PIL.Image": None}):
+                # Clamp check frame_count=0 -> 1
+                sweep_min = toybox.export_camera_sweep_outside_repo(
+                    troot / "fb_sweep_min",
+                    base_look,
+                    start_keyframe=kf_start,
+                    end_keyframe=kf_end,
+                    toybox_exe=None,
+                    frame_count=0,
+                    width=160,
+                    height=90,
+                    repo_root=REPO_ROOT,
+                )
+                self.assertEqual(sweep_min["frame_count"], 1)
+                self.assertTrue((troot / "fb_sweep_min" / "sweep_0001.bmp").is_file())
+
+                fb_sweep_dir = troot / "fb_sweep"
+                fb_sweep = toybox.export_camera_sweep_outside_repo(
+                    fb_sweep_dir,
+                    base_look,
+                    start_keyframe=kf_start,
+                    end_keyframe=kf_end,
+                    toybox_exe=None,
+                    showcase_scene="special_shot",
+                    frame_count=4,
+                    width=192,
+                    height=108,
+                    repo_root=REPO_ROOT,
+                )
+                self.assertTrue(fb_sweep["ok"])
+                self.assertEqual(fb_sweep["backend"], "python_fallback")
+                self.assertEqual(fb_sweep["frame_count"], 4)
+                manifest = json.loads((fb_sweep_dir / "camera_sweep.json").read_text(encoding="utf-8"))
+                self.assertEqual(manifest["schema"], toybox.CAMERA_SWEEP_SCHEMA)
+                self.assertEqual(manifest["interpolation"], "smoothstep")
+                self.assertEqual(len(manifest["frames"]), 4)
+                fb_frames = [
+                    (fb_sweep_dir / f"sweep_{idx:04d}.bmp").read_bytes() for idx in range(1, 5)
+                ]
+                for fbytes in fb_frames:
+                    self.assertEqual(fbytes[:2], b"BM")
+                self.assertEqual(len(set(fb_frames)), 4, "Fallback sweep frames must differ across keyframes")
+
+                fb_matrix_dir = troot / "fb_matrix"
+                fb_matrix = toybox.export_mood_matrix_outside_repo(
+                    fb_matrix_dir,
+                    base_look,
+                    toybox_exe=None,
+                    showcase_scene="special_shot",
+                    width=192,
+                    height=108,
+                    repo_root=REPO_ROOT,
+                )
+                self.assertTrue(fb_matrix["ok"])
+                self.assertEqual(fb_matrix["mood_count"], 5)
+                mtx_manifest = json.loads((fb_matrix_dir / "matrix_manifest.json").read_text(encoding="utf-8"))
+                self.assertEqual(mtx_manifest["schema"], toybox.MOOD_MATRIX_SCHEMA)
+                self.assertEqual(len(mtx_manifest["moods"]), 5)
+                fb_mood_bytes = []
+                for tod in toybox.WEATHER_TOD_PRESETS:
+                    bmp_p = fb_matrix_dir / f"{tod}.bmp"
+                    self.assertTrue(bmp_p.is_file())
+                    self.assertTrue((fb_matrix_dir / tod / "look_preset.json").is_file())
+                    self.assertTrue((fb_matrix_dir / tod / "grade.cube").is_file())
+                    self.assertTrue((fb_matrix_dir / tod / "grade.cdl").is_file())
+                    fb_mood_bytes.append(bmp_p.read_bytes())
+                self.assertEqual(len(set(fb_mood_bytes)), 5)
+
+        exe = toybox.find_toybox_binary()
+        if exe is None:
+            return
+
+        # Reject CLI sweep / mood matrix inside Git repo and out-of-range sweep-frames.
+        for bad_args in (
+            ["--export-camera-sweep", str(illegal_sweep), "--repo-root", str(REPO_ROOT)],
+            ["--export-mood-matrix", str(illegal_matrix), "--repo-root", str(REPO_ROOT)],
+            ["--sweep-frames", "0"],
+            ["--sweep-frames", "61"],
+        ):
+            bad_proc = subprocess.run(
+                [str(exe), *bad_args],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=20,
+            )
+            self.assertNotEqual(bad_proc.returncode, 0)
+        self.assertFalse(illegal_sweep.exists())
+        self.assertFalse(illegal_matrix.exists())
+
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_p19_cli_") as tmp:
+            troot = Path(tmp)
+            cli_sweep_a = troot / "cli_sweep_a"
+            cli_sweep_b = troot / "cli_sweep_b"
+            res_a = toybox.export_camera_sweep_outside_repo(
+                cli_sweep_a,
+                base_look,
+                start_keyframe=kf_start,
+                end_keyframe=kf_end,
+                toybox_exe=exe,
+                showcase_scene="special_shot",
+                frame_count=4,
+                width=240,
+                height=135,
+                repo_root=REPO_ROOT,
+            )
+            res_b = toybox.export_camera_sweep_outside_repo(
+                cli_sweep_b,
+                base_look,
+                start_keyframe=kf_start,
+                end_keyframe=kf_end,
+                toybox_exe=exe,
+                showcase_scene="special_shot",
+                frame_count=4,
+                width=240,
+                height=135,
+                repo_root=REPO_ROOT,
+            )
+            self.assertTrue(res_a["ok"] and res_a["backend"] == "native_cli")
+            self.assertEqual(res_a["frame_count"], 4)
+            self.assertEqual(res_a["showcase_scene"], "special_shot")
+            hashes_a = [f["frame_hash"] for f in res_a["manifest"]["frames"]]
+            self.assertEqual(len(set(hashes_a)), 4)
+            for idx in range(1, 5):
+                fa = cli_sweep_a / f"sweep_{idx:04d}.bmp"
+                fb = cli_sweep_b / f"sweep_{idx:04d}.bmp"
+                self.assertTrue(fa.is_file())
+                self.assertEqual(fa.read_bytes(), fb.read_bytes(), f"Non-deterministic sweep frame {idx}")
+
+            cli_matrix_dir = troot / "cli_matrix"
+            mtx_res = toybox.export_mood_matrix_outside_repo(
+                cli_matrix_dir,
+                base_look,
+                toybox_exe=exe,
+                showcase_scene="keeper_save",
+                frame_num=14,
+                width=240,
+                height=135,
+                repo_root=REPO_ROOT,
+            )
+            self.assertTrue(mtx_res["ok"] and mtx_res["backend"] == "native_cli")
+            self.assertEqual(mtx_res["mood_count"], 5)
+            self.assertEqual(mtx_res["showcase_scene"], "keeper_save")
+            mtx_hashes = [m["frame_hash"] for m in mtx_res["manifest"]["moods"]]
+            self.assertEqual(len(set(mtx_hashes)), 5)
+            for tod in toybox.WEATHER_TOD_PRESETS:
+                self.assertTrue((cli_matrix_dir / f"{tod}.bmp").is_file())
+                self.assertTrue((cli_matrix_dir / tod / "look_preset.json").is_file())
+                self.assertTrue((cli_matrix_dir / tod / "grade.cube").is_file())
+                self.assertTrue((cli_matrix_dir / tod / "grade.cdl").is_file())
+            imp_snow = toybox.import_look_pack(cli_matrix_dir / "snow", toybox_exe=exe, repo_root=REPO_ROOT)
+            self.assertTrue(imp_snow["ok"])
+            self.assertEqual(imp_snow["weather_tod"], "snow")
+
+    def test_pyside6_phase19_camera_sweep_and_mood_matrix_ui(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PySide6.QtWidgets import QApplication  # type: ignore[import-not-found]
+        except Exception:
+            self.skipTest("PySide6 not installed in active interpreter")
+
+        app = QApplication.instance() or QApplication([])
+        with mock.patch.dict(sys.modules, {"PIL": None, "PIL.Image": None}):
+            win = toybox.launch_toybox_ui()
+            try:
+                self.assertEqual(win.export_camera_sweep_btn.text(), "Camera Sweep Export")
+                self.assertEqual(win.export_mood_matrix_btn.text(), "Export 5-Mood Matrix Outside Repo")
+                self.assertEqual(win.sweep_frames_spin.minimum(), 1)
+                self.assertEqual(win.sweep_frames_spin.maximum(), 60)
+
+                win.set_showcase_scene("special_shot")
+                win._spin_controls["tilt_deg"].setValue(20.0)
+                win._spin_controls["fov_deg"].setValue(44.0)
+                win._spin_controls["focal_distance"].setValue(0.45)
+                win._spin_controls["aperture_blur"].setValue(0.50)
+                win._spin_controls["bloom_intensity"].setValue(0.40)
+                s_kf, e_kf = win.seed_camera_sweep_from_active_look()
+                self.assertLess(s_kf["tilt_deg"], e_kf["tilt_deg"])
+                self.assertLess(s_kf["fov_deg"], e_kf["fov_deg"])
+                self.assertLess(s_kf["focal_distance"], e_kf["focal_distance"])
+
+                with self.assertRaisesRegex(ValueError, "inside Git repo"):
+                    win.export_camera_sweep(REPO_ROOT / "build" / "illegal_ui_sweep")
+                with self.assertRaisesRegex(ValueError, "inside Git repo"):
+                    win.export_mood_matrix(REPO_ROOT / "build" / "illegal_ui_matrix")
+
+                with tempfile.TemporaryDirectory(prefix="captain_toybox_p19_ui_") as tmp:
+                    troot = Path(tmp)
+                    sweep_dir = troot / "ui_sweep"
+                    sw_res = win.export_camera_sweep(sweep_dir, frame_count=3, width=240, height=135)
+                    self.assertTrue(sw_res["ok"])
+                    self.assertEqual(sw_res["frame_count"], 3)
+                    self.assertTrue((sweep_dir / "camera_sweep.json").is_file())
+                    for idx in range(1, 4):
+                        self.assertTrue((sweep_dir / f"sweep_{idx:04d}.bmp").is_file())
+                    self.assertIn("Camera Sweep", win.status_label.text())
+
+                    matrix_dir = troot / "ui_matrix"
+                    mx_res = win.export_mood_matrix(matrix_dir, width=240, height=135)
+                    self.assertTrue(mx_res["ok"])
+                    self.assertEqual(mx_res["mood_count"], 5)
+                    self.assertTrue((matrix_dir / "matrix_manifest.json").is_file())
+                    for tod in toybox.WEATHER_TOD_PRESETS:
+                        self.assertTrue((matrix_dir / f"{tod}.bmp").is_file())
+                        self.assertTrue((matrix_dir / tod / "look_preset.json").is_file())
+                    self.assertIn("5-Mood Matrix", win.status_label.text())
+            finally:
+                win.close()
+                app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

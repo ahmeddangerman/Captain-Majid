@@ -23,11 +23,11 @@ The **HD-2D Look-Dev Toybox** (`tools/hd2d_lookdev_toybox.py` + `captain-hd2d-to
   .\build\rebirth-editor-python\Scripts\python.exe -B tools\hd2d_lookdev_toybox.py --build-dir build\task013-msvc-final --headless-smoke
   ```
 - **Native CLI (`captain-hd2d-toybox.exe`):**
-  Supports `--self-check`, `--print-default-json`, `--print-synth-presets`, `--print-scenes`, and `--render-bmp OUT.bmp` with `--look`, `--look-b`, `--lut`, `--synth-lut-preset` / `--synth-lut-size` / `--synth-lut-lift|gamma|gain|contrast|saturation|warmth|rolloff` / `--synth-lut-apply` / `--export-cube`, `--custom-glsl`, `--compare`, `--scene`, `--split-ratio`, `--backend`, `--pick-focus-uv U V`, `--trigger-burst`, `--pixel-grid`, `--frame`, `--width`, `--height`, and `--sprite-rgba`.
+  Supports `--self-check`, `--print-default-json`, `--print-synth-presets`, `--print-scenes`, `--print-weather-moods`, and `--render-bmp OUT.bmp` with `--look`, `--look-b`, `--lut`, `--synth-lut-preset` / `--synth-lut-size` / `--synth-lut-lift|gamma|gain|contrast|saturation|warmth|rolloff` / `--synth-lut-apply` / `--export-cube`, `--weather-mood afternoon|sunset|night|rain|snow`, `--export-look-pack DIR`, `--import-look-pack DIR`, `--export-camera-sweep DIR` (`--sweep-frames 1..60`, `--sweep-fps`, `--sweep-start-*` / `--sweep-end-*`), `--export-mood-matrix DIR`, `--custom-glsl`, `--compare`, `--scene`, `--split-ratio`, `--backend`, `--pick-focus-uv U V`, `--trigger-burst`, `--pixel-grid`, `--frame`, `--width`, `--height`, and `--sprite-rgba`.
 
 ---
 
-## 2. Viewport, Shortcuts & Controls (Phases 0–1.7)
+## 2. Viewport, Shortcuts & Controls (Phases 0–1.9)
 
 - **View Modes & Shortcuts:**
   - `1`: `slot_a` (Look A)
@@ -62,6 +62,13 @@ The **HD-2D Look-Dev Toybox** (`tools/hd2d_lookdev_toybox.py` + `captain-hd2d-to
 - **Procedural 3D `.cube` LUT Studio (Phase 1.6):**
   - In the **`3D LUT Synth`** deck panel, pick a starter preset (**`classic_neutral`**, **`stadium_golden_hour`**, **`championship_night`**, **`cool_drizzle`**, **`retro_crt_warm`**) and cube resolution (**`17x17x17`** or **`33x33x33`**), then sculpt **Lift R/G/B**, **Gamma R/G/B**, **Gain R/G/B**, **LUT Contrast**, **LUT Saturation**, **LUT Warmth**, and **Highlight Rolloff**.
   - Click **`Apply to Live Toybox`** to synthesize and apply the 3D LUT immediately to the active look slot, or **`Export .cube Outside Repo`** to write a standard DaVinci Resolve `.cube` file strictly outside Git (or via CLI `--synth-lut-preset ... --export-cube OUT.cube`).
+- **Weather / Time-of-Day Presets & Look Packs (Phase 1.8):**
+  - Pick **`Weather / Time-of-Day`** (**`afternoon`**, **`sunset`**, **`night`**, **`rain`**, **`snow`**) or pass `--weather-mood <name>` (`--print-weather-moods` outputs JSON metadata) to switch lighting, **`Horizon Haze`**, **`Rain Density`**, **`Snow Density`** (+ **`Snow Flakes`** burst), and the matched synthesized `.cube` LUT while preserving your camera/DoF framing.
+  - Click **`Export Look Pack Outside Repo`** or **`Import Look Pack`** (CLI `--export-look-pack DIR` / `--import-look-pack DIR`) to save/load self-contained `look_preset.json` + `grade.cube` + `grade.cdl` folders strictly outside Git with atomic rollback on malformed files.
+- **Camera-Sweep Turntable & 5-Mood Matrix Batch Export (Phase 1.9):**
+  - In **`Camera Sweep Turntable & 5-Mood Matrix (Phase 1.9)`**, configure start/end keyframes (**Sweep Tilt**, **Sweep FOV**, **Sweep Focal Dist**, **Sweep DoF Blur**, **Sweep Bloom**) and **`Sweep Frames`** (`1..60`), or click **`Seed from Look`** to bracket the active look.
+  - Click **`Camera Sweep Export`** (or CLI `--export-camera-sweep DIR`) to render deterministic smoothstep-interpolated `sweep_0001.bmp`..`sweep_NNNN.bmp` frames plus `camera_sweep.json` (`captain.hd2d.toybox_camera_sweep.v1`) strictly outside Git.
+  - Click **`Export 5-Mood Matrix Outside Repo`** (or CLI `--export-mood-matrix DIR`) to batch-export all 5 weather moods (`afternoon`, `sunset`, `night`, `rain`, `snow`) as BMP stills + importable Look Packs + `matrix_manifest.json` (`captain.hd2d.toybox_mood_matrix.v1`) strictly outside Git.
 - **Scopes, Snapshots, Camera, Shadows, Moods & Sprites:**
   - Toggle **`Scopes`** for real-time **`RGB Parade`** and **`Luma Hist`** (`Avg`, `Shad`, `Hi` clipping readouts).
   - Use **`Look Snapshot Shelf`** (`Save Snap 1..4`, **`Recall -> Look A / Look B`**) and **`Copy A -> B`**.
@@ -104,6 +111,8 @@ The **HD-2D Look-Dev Toybox** (`tools/hd2d_lookdev_toybox.py` + `captain-hd2d-to
   - **المرحلة 1.2 (مظلّلات GLSL `.frag`):** استخدم **`Export Starter .frag...`** و**`Load Custom .frag...`** (أو `--custom-glsl`) مع **`Auto Hot-Reload`** لتحديث الصور و`.cube` و`.frag` تلقائياً.
   - **المرحلة 1.3 (خريطة العمق والتحديد بالنقر):** استخدم وضع **`depth_map`** (`5`) مع **`Shift+Click`** أو خيار **`Pick Focus on Click`** (أو `--compare depth_map --pick-focus-uv 0.5 0.6` عبر سطر الأوامر) لضبط `Focal Distance` بدقة.
   - **المرحلة 1.6 (مُولِّد جداول `.cube` ثلاثية الأبعاد):** من قسم **`3D LUT Synth`** اختر أحد الإعدادات الجاهزة الخمسة (`classic_neutral`..`retro_crt_warm`) والحجم (`17x17x17` أو `33x33x33`) وعدّل **Lift / Gamma / Gain / Contrast / Saturation / Warmth / Highlight Rolloff** ثم اضغط **`Apply to Live Toybox`** أو **`Export .cube Outside Repo`** (خارج مستودع Git).
+  - **المرحلة 1.8 (أجواء الطقس والوقت وحزم المظهر):** اختر من **`Weather / Time-of-Day`** (`afternoon`, `sunset`, `night`, `rain`, `snow`) مع **`Horizon Haze`** و**`Snow Density`** وزر **`Snow Flakes`**، واستخدم **`Export Look Pack Outside Repo`** و**`Import Look Pack`** لحفظ واستيراد مجلدات `look_preset.json` + `grade.cube` + `grade.cdl` خارج Git.
+  - **المرحلة 1.9 (مسح الكاميرا الدوّار ومصفوفة الأجواء الخمسة):** اضبط مفاتيح البداية والنهاية (الميلان وFOV ومسافة التركيز وضبابية DoF والتوهج) وعدد الإطارات (`1..60`) ثم اضغط **`Camera Sweep Export`** (`--export-camera-sweep`) لتصدير تسلسل BMP مع `camera_sweep.json`، أو اضغط **`Export 5-Mood Matrix Outside Repo`** (`--export-mood-matrix`) لتصدير الأجواء الخمسة مع `matrix_manifest.json` خارج مستودع Git.
 - **التصدير بدقة 1080p/HD ومؤشر قياس الأداء (المرحلة 1.4):**
   1. اختر الدقة من **`Export Res:`** (`640x360` أو `1280x720 (HD)` أو `1920x1080 (Full HD)`).
   2. اضغط **`Export Still (BMP/PNG)...`** لتصدير لقطة ثابتة (BMP يعمل بدون اعتماديات إضافية، وPNG عبر `QImage` أو `Pillow`)، أو **`Export 4-Mood Sheet...`** لورقة مقارنة 2x2 للأجواء الأربعة.

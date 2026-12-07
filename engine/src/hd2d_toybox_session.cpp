@@ -594,6 +594,72 @@ void set_err(std::string* err, std::string_view msg) {
     }
 }
 
+bool write_bmp_atomic_file(
+    const std::filesystem::path& target,
+    std::uint32_t width,
+    std::uint32_t height,
+    const std::uint8_t* rgba,
+    std::string* error_out) {
+    std::error_code ec;
+    std::filesystem::path tmp = target;
+    tmp += ".tmp";
+    if (!write_hd2d_toybox_bmp_file(tmp.u8string(), width, height, rgba, error_out)) {
+        std::filesystem::remove(tmp, ec);
+        return false;
+    }
+    std::filesystem::rename(tmp, target, ec);
+    if (ec) {
+        std::error_code rm_ec;
+        std::filesystem::remove(target, rm_ec);
+        std::filesystem::rename(tmp, target, ec);
+        if (ec) {
+            std::filesystem::remove(tmp, rm_ec);
+            set_err(error_out, "Failed committing atomic BMP file: " + target.u8string());
+            return false;
+        }
+    }
+    return true;
+}
+
+const char* weather_mood_display_label(Hd2dToyboxWeatherMood mood) noexcept {
+    switch (mood) {
+    case Hd2dToyboxWeatherMood::clear_day: return "Afternoon Stadium";
+    case Hd2dToyboxWeatherMood::golden_sunset: return "Golden Sunset";
+    case Hd2dToyboxWeatherMood::night_floodlight: return "Championship Night";
+    case Hd2dToyboxWeatherMood::rain_derby: return "Rain Derby";
+    case Hd2dToyboxWeatherMood::snow: return "Winter Snow";
+    default: return "Afternoon Stadium";
+    }
+}
+
+std::string hex_u64_local(std::uint64_t v) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string s = "0x";
+    for (int b = 15; b >= 0; --b) {
+        s.push_back(kHex[(v >> (b * 4)) & 0xFu]);
+    }
+    return s;
+}
+
+void append_keyframe_json(std::string& out, const CameraKeyframe& kf) {
+    char buf[280]{};
+    const int n = std::snprintf(
+        buf,
+        sizeof(buf),
+        "{\"tilt_deg\":%.4f,\"fov_deg\":%.4f,\"camera_height\":%.4f,\"zoom\":%.4f,"
+        "\"focal_distance\":%.4f,\"aperture_blur\":%.4f,\"bloom_intensity\":%.4f}",
+        static_cast<double>(kf.tilt_deg),
+        static_cast<double>(kf.fov_deg),
+        static_cast<double>(kf.camera_height),
+        static_cast<double>(kf.zoom),
+        static_cast<double>(kf.focal_distance),
+        static_cast<double>(kf.aperture_blur),
+        static_cast<double>(kf.bloom_intensity));
+    if (n > 0 && static_cast<std::size_t>(n) < sizeof(buf)) {
+        out.append(buf, static_cast<std::size_t>(n));
+    }
+}
+
 struct PitchProj {
     std::size_t stride_w = 0u;
     std::size_t vp_x0 = 0u;
@@ -1285,6 +1351,106 @@ std::string serialize_hd2d_toybox_weather_moods_json() {
     }
     out += "]}";
     return out;
+}
+
+float hd2d_toybox_smoothstep(float t) noexcept {
+    const float u = clampf(t, 0.0f, 1.0f);
+    return u * u * (3.0f - 2.0f * u);
+}
+
+CameraKeyframe make_hd2d_toybox_camera_keyframe(const Hd2dToyboxLookSpec& spec) noexcept {
+    CameraKeyframe kf{};
+    kf.tilt_deg = spec.tilt_deg;
+    kf.fov_deg = spec.fov_deg;
+    kf.camera_height = spec.camera_height;
+    kf.zoom = spec.zoom;
+    kf.focal_distance = spec.focal_distance;
+    kf.aperture_blur = spec.aperture_blur;
+    kf.bloom_intensity = spec.bloom_intensity;
+    clamp_hd2d_toybox_camera_keyframe(kf);
+    return kf;
+}
+
+void clamp_hd2d_toybox_camera_keyframe(CameraKeyframe& kf) noexcept {
+    kf.tilt_deg = clampf(kf.tilt_deg, 0.0f, 45.0f);
+    kf.fov_deg = clampf(kf.fov_deg, 25.0f, 75.0f);
+    kf.camera_height = clampf(kf.camera_height, 0.5f, 3.0f);
+    kf.zoom = clampf(kf.zoom, 0.5f, 2.0f);
+    kf.focal_distance = clampf(kf.focal_distance, 0.0f, 1.0f);
+    kf.aperture_blur = clampf(kf.aperture_blur, 0.0f, 1.0f);
+    kf.bloom_intensity = clampf(kf.bloom_intensity, 0.0f, 2.0f);
+}
+
+CameraKeyframe interpolate_hd2d_toybox_camera_keyframe(
+    const CameraKeyframe& start_kf,
+    const CameraKeyframe& end_kf,
+    float t) noexcept {
+    CameraKeyframe a = start_kf;
+    CameraKeyframe b = end_kf;
+    clamp_hd2d_toybox_camera_keyframe(a);
+    clamp_hd2d_toybox_camera_keyframe(b);
+    const float s = hd2d_toybox_smoothstep(t);
+    auto lerp_f = [s](float va, float vb) noexcept -> float {
+        return va + (vb - va) * s;
+    };
+    CameraKeyframe out{};
+    out.tilt_deg = lerp_f(a.tilt_deg, b.tilt_deg);
+    out.fov_deg = lerp_f(a.fov_deg, b.fov_deg);
+    out.camera_height = lerp_f(a.camera_height, b.camera_height);
+    out.zoom = lerp_f(a.zoom, b.zoom);
+    out.focal_distance = lerp_f(a.focal_distance, b.focal_distance);
+    out.aperture_blur = lerp_f(a.aperture_blur, b.aperture_blur);
+    out.bloom_intensity = lerp_f(a.bloom_intensity, b.bloom_intensity);
+    clamp_hd2d_toybox_camera_keyframe(out);
+    return out;
+}
+
+void apply_hd2d_toybox_camera_keyframe_in_place(
+    const CameraKeyframe& kf,
+    Hd2dToyboxLookSpec& spec) noexcept {
+    CameraKeyframe clamped = kf;
+    clamp_hd2d_toybox_camera_keyframe(clamped);
+    spec.tilt_deg = clamped.tilt_deg;
+    spec.fov_deg = clamped.fov_deg;
+    spec.camera_height = clamped.camera_height;
+    spec.zoom = clamped.zoom;
+    spec.focal_distance = clamped.focal_distance;
+    spec.aperture_blur = clamped.aperture_blur;
+    spec.bloom_intensity = clamped.bloom_intensity;
+    clamp_hd2d_toybox_look(spec);
+}
+
+Hd2dToyboxCameraSweepSpec make_default_hd2d_toybox_camera_sweep(
+    const Hd2dToyboxLookSpec& base_spec) noexcept {
+    const CameraKeyframe base = make_hd2d_toybox_camera_keyframe(base_spec);
+    Hd2dToyboxCameraSweepSpec sweep{};
+    sweep.start = base;
+    sweep.start.tilt_deg = clampf(base.tilt_deg - 6.0f, 0.0f, 45.0f);
+    sweep.start.fov_deg = clampf(base.fov_deg - 4.0f, 25.0f, 75.0f);
+    sweep.start.focal_distance = clampf(base.focal_distance - 0.08f, 0.0f, 1.0f);
+
+    sweep.end = base;
+    sweep.end.tilt_deg = clampf(base.tilt_deg + 8.0f, 0.0f, 45.0f);
+    sweep.end.fov_deg = clampf(base.fov_deg + 6.0f, 25.0f, 75.0f);
+    sweep.end.focal_distance = clampf(base.focal_distance + 0.08f, 0.0f, 1.0f);
+    sweep.end.aperture_blur = clampf(base.aperture_blur + 0.12f, 0.0f, 1.0f);
+    sweep.end.bloom_intensity = clampf(base.bloom_intensity + 0.14f, 0.0f, 2.0f);
+
+    sweep.frame_count = 24u;
+    sweep.start_frame_num = 1u;
+    sweep.fps = 24.0f;
+    clamp_hd2d_toybox_camera_sweep_spec(sweep);
+    return sweep;
+}
+
+void clamp_hd2d_toybox_camera_sweep_spec(Hd2dToyboxCameraSweepSpec& spec) noexcept {
+    clamp_hd2d_toybox_camera_keyframe(spec.start);
+    clamp_hd2d_toybox_camera_keyframe(spec.end);
+    spec.frame_count = std::clamp(spec.frame_count, 1u, kHd2dToyboxMaxSweepFrames);
+    if (spec.start_frame_num == 0u) {
+        spec.start_frame_num = 1u;
+    }
+    spec.fps = clampf(spec.fps, 1.0f, 120.0f);
 }
 
 Hd2dCubeLutSynthParams make_weather_mood_lut_synth_params(
@@ -2372,6 +2538,16 @@ void Hd2dToyboxRenderer::set_look_b(const Hd2dToyboxLookSpec& spec) {
     depth_dirty_ = true;
 }
 
+void Hd2dToyboxRenderer::apply_camera_keyframe_a(const CameraKeyframe& kf) noexcept {
+    apply_hd2d_toybox_camera_keyframe_in_place(kf, look_a_);
+    depth_dirty_ = true;
+}
+
+void Hd2dToyboxRenderer::apply_camera_keyframe_b(const CameraKeyframe& kf) noexcept {
+    apply_hd2d_toybox_camera_keyframe_in_place(kf, look_b_);
+    depth_dirty_ = true;
+}
+
 void Hd2dToyboxRenderer::set_split_ratio(float ratio) noexcept {
     split_ratio_ = clampf(ratio, 0.0f, 1.0f);
 }
@@ -2578,6 +2754,428 @@ bool Hd2dToyboxRenderer::import_look_pack(
     last_error_.clear();
     if (result_out != nullptr) {
         *result_out = std::move(loaded);
+    }
+    return true;
+}
+
+bool Hd2dToyboxRenderer::export_camera_sweep(
+    const std::string& dir_utf8,
+    const Hd2dToyboxCameraSweepSpec& sweep_spec,
+    Hd2dToyboxCameraSweepResult* result_out,
+    std::string* error_out,
+    const std::string& repo_root_utf8) {
+    if (!validate_hd2d_toybox_pack_dir_outside_repo(dir_utf8, error_out, repo_root_utf8)) {
+        return false;
+    }
+    if (width_ == 0u || height_ == 0u || rgba_out_.empty()) {
+        set_err(error_out, "Renderer dimensions must be initialized before exporting camera sweep");
+        return false;
+    }
+
+    std::error_code ec;
+    const std::filesystem::path target_dir =
+        std::filesystem::absolute(std::filesystem::u8path(dir_utf8), ec).lexically_normal();
+    if (ec || target_dir.empty()) {
+        set_err(error_out, "Failed normalizing camera sweep output directory");
+        return false;
+    }
+
+    Hd2dToyboxCameraSweepSpec spec = sweep_spec;
+    clamp_hd2d_toybox_camera_sweep_spec(spec);
+
+    struct SavedSweepState {
+        Hd2dToyboxLookSpec look_a{};
+        Hd2dToyboxLookSpec look_b{};
+        std::uint32_t frame_counter = 0u;
+        std::uint32_t rng_state = 0x2468ACE1u;
+        std::array<Particle, kHd2dToyboxMaxParticles> particles{};
+        Hd2dToyboxRenderStats stats{};
+        bool depth_dirty = true;
+    };
+    auto saved = std::make_unique<SavedSweepState>();
+    saved->look_a = look_a_;
+    saved->look_b = look_b_;
+    saved->frame_counter = frame_counter_;
+    saved->rng_state = rng_state_;
+    saved->particles = particles_;
+    saved->stats = last_stats_;
+    saved->depth_dirty = depth_dirty_;
+
+    auto restore_state = [&]() {
+        look_a_ = saved->look_a;
+        look_b_ = saved->look_b;
+        frame_counter_ = saved->frame_counter;
+        rng_state_ = saved->rng_state;
+        particles_ = saved->particles;
+        last_stats_ = saved->stats;
+        depth_dirty_ = saved->depth_dirty;
+    };
+
+    const bool dir_existed = std::filesystem::exists(target_dir, ec);
+    if (!dir_existed) {
+        std::filesystem::create_directories(target_dir, ec);
+        if (ec) {
+            set_err(error_out, "Failed creating camera sweep output directory");
+            return false;
+        }
+    }
+
+    auto rollback_partial = [&]() {
+        std::error_code r_ec;
+        std::filesystem::remove(target_dir / "camera_sweep.json.tmp", r_ec);
+        for (std::uint32_t idx = 1u; idx <= spec.frame_count; ++idx) {
+            char tmp_name[48]{};
+            std::snprintf(tmp_name, sizeof(tmp_name), "sweep_%04u.bmp.tmp", static_cast<unsigned>(idx));
+            std::filesystem::remove(target_dir / tmp_name, r_ec);
+        }
+        if (!dir_existed) {
+            std::filesystem::remove_all(target_dir, r_ec);
+        }
+        restore_state();
+    };
+
+    Hd2dToyboxCameraSweepResult res{};
+    res.output_dir = target_dir.u8string();
+    res.manifest_path = (target_dir / "camera_sweep.json").u8string();
+    res.width = width_;
+    res.height = height_;
+    res.frame_count = spec.frame_count;
+    res.showcase_scene = showcase_scene_;
+    res.weather_mood = (compare_mode_ == Hd2dToyboxCompareMode::slot_b) ? look_b_.weather_mood : look_a_.weather_mood;
+    res.active_backend = active_backend_;
+    res.spec = spec;
+    res.frames.reserve(spec.frame_count);
+
+    reset_particles();
+    for (std::uint32_t i = 0u; i < spec.frame_count; ++i) {
+        const float t = (spec.frame_count <= 1u)
+            ? 0.0f
+            : static_cast<float>(i) / static_cast<float>(spec.frame_count - 1u);
+        const float smooth_t = hd2d_toybox_smoothstep(t);
+        const CameraKeyframe kf = interpolate_hd2d_toybox_camera_keyframe(spec.start, spec.end, t);
+        apply_camera_keyframe_a(kf);
+        if (compare_mode_ == Hd2dToyboxCompareMode::slot_b) {
+            apply_camera_keyframe_b(kf);
+        }
+        const std::uint32_t f_num = spec.start_frame_num + i;
+        step_frame(f_num);
+        if (!render_sandbox_frame()) {
+            set_err(error_out, "Camera sweep frame render failed");
+            rollback_partial();
+            return false;
+        }
+        char fname[32]{};
+        std::snprintf(fname, sizeof(fname), "sweep_%04u.bmp", static_cast<unsigned>(i + 1u));
+        const std::filesystem::path bmp_path = target_dir / fname;
+        if (!write_bmp_atomic_file(bmp_path, width_, height_, rgba_data(), error_out)) {
+            rollback_partial();
+            return false;
+        }
+        Hd2dToyboxCameraSweepFrameInfo fi{};
+        fi.index = i + 1u;
+        fi.frame_num = f_num;
+        fi.t = t;
+        fi.smooth_t = smooth_t;
+        fi.keyframe = kf;
+        fi.frame_hash_fnv1a = last_stats_.frame_hash_fnv1a;
+        fi.file = fname;
+        res.frames.push_back(std::move(fi));
+    }
+
+    std::string json;
+    json.reserve(1024u + spec.frame_count * 260u);
+    json += "{\"schema\":";
+    append_json_escaped(json, kHd2dToyboxCameraSweepSchema);
+    json += ",\"format_version\":1,\"sequence_pattern\":\"sweep_%04d.bmp\"";
+    json += ",\"interpolation\":\"smoothstep\"";
+    {
+        char hdr[320]{};
+        std::snprintf(
+            hdr,
+            sizeof(hdr),
+            ",\"frame_count\":%u,\"start_frame_num\":%u,\"fps\":%.2f,\"width\":%u,\"height\":%u",
+            static_cast<unsigned>(spec.frame_count),
+            static_cast<unsigned>(spec.start_frame_num),
+            static_cast<double>(spec.fps),
+            static_cast<unsigned>(width_),
+            static_cast<unsigned>(height_));
+        json += hdr;
+    }
+    json += ",\"compare_mode\":";
+    append_json_escaped(json, to_string(compare_mode_));
+    json += ",\"showcase_scene\":";
+    append_json_escaped(json, to_string(showcase_scene_));
+    json += ",\"weather_mood\":";
+    append_json_escaped(json, to_string(res.weather_mood));
+    json += ",\"weather_tod\":";
+    append_json_escaped(json, to_weather_tod_string(res.weather_mood));
+    json += ",\"active_backend\":";
+    append_json_escaped(json, to_string(res.active_backend));
+    json += ",\"start_keyframe\":";
+    append_keyframe_json(json, spec.start);
+    json += ",\"end_keyframe\":";
+    append_keyframe_json(json, spec.end);
+    json += ",\"frames\":[";
+    for (std::size_t i = 0u; i < res.frames.size(); ++i) {
+        if (i > 0u) {
+            json.push_back(',');
+        }
+        const auto& fi = res.frames[i];
+        char fbuf[360]{};
+        std::snprintf(
+            fbuf,
+            sizeof(fbuf),
+            "{\"index\":%u,\"file\":\"%s\",\"frame_num\":%u,\"t\":%.6f,\"smooth_t\":%.6f,"
+            "\"frame_hash\":%llu,\"keyframe\":",
+            static_cast<unsigned>(fi.index),
+            fi.file.c_str(),
+            static_cast<unsigned>(fi.frame_num),
+            static_cast<double>(fi.t),
+            static_cast<double>(fi.smooth_t),
+            static_cast<unsigned long long>(fi.frame_hash_fnv1a));
+        json += fbuf;
+        append_keyframe_json(json, fi.keyframe);
+        json.push_back('}');
+    }
+    json += "]}\n";
+
+    if (!write_bytes_atomic_file(target_dir / "camera_sweep.json", json, error_out)) {
+        rollback_partial();
+        return false;
+    }
+
+    restore_state();
+    if (result_out != nullptr) {
+        *result_out = std::move(res);
+    }
+    last_error_.clear();
+    if (error_out != nullptr) {
+        error_out->clear();
+    }
+    return true;
+}
+
+bool Hd2dToyboxRenderer::export_mood_matrix(
+    const std::string& dir_utf8,
+    std::uint32_t frame_num,
+    Hd2dToyboxMoodMatrixResult* result_out,
+    std::string* error_out,
+    const std::string& repo_root_utf8) {
+    if (!validate_hd2d_toybox_pack_dir_outside_repo(dir_utf8, error_out, repo_root_utf8)) {
+        return false;
+    }
+    if (width_ == 0u || height_ == 0u || rgba_out_.empty()) {
+        set_err(error_out, "Renderer dimensions must be initialized before exporting 5-mood matrix");
+        return false;
+    }
+
+    std::error_code ec;
+    const std::filesystem::path target_dir =
+        std::filesystem::absolute(std::filesystem::u8path(dir_utf8), ec).lexically_normal();
+    if (ec || target_dir.empty()) {
+        set_err(error_out, "Failed normalizing mood matrix output directory");
+        return false;
+    }
+
+    struct SavedMatrixState {
+        Hd2dToyboxLookSpec look_a{};
+        Hd2dToyboxLookSpec look_b{};
+        Hd2dCubeLut3D lut_a{};
+        bool has_lut_a = false;
+        bool lut_a_synthesized = false;
+        Hd2dToyboxCompareMode compare_mode = Hd2dToyboxCompareMode::slot_a;
+        std::uint32_t frame_counter = 0u;
+        std::uint32_t rng_state = 0x2468ACE1u;
+        std::array<Particle, kHd2dToyboxMaxParticles> particles{};
+        Hd2dToyboxRenderStats stats{};
+        bool depth_dirty = true;
+    };
+    auto saved = std::make_unique<SavedMatrixState>();
+    saved->look_a = look_a_;
+    saved->look_b = look_b_;
+    saved->lut_a = lut_a_;
+    saved->has_lut_a = has_lut_a_;
+    saved->lut_a_synthesized = lut_a_synthesized_;
+    saved->compare_mode = compare_mode_;
+    saved->frame_counter = frame_counter_;
+    saved->rng_state = rng_state_;
+    saved->particles = particles_;
+    saved->stats = last_stats_;
+    saved->depth_dirty = depth_dirty_;
+
+    auto restore_state = [&]() {
+        look_a_ = saved->look_a;
+        look_b_ = saved->look_b;
+        lut_a_ = saved->lut_a;
+        has_lut_a_ = saved->has_lut_a;
+        lut_a_synthesized_ = saved->lut_a_synthesized;
+        gl_lut_dirty_a_ = true;
+        cpu_lut_dirty_a_ = true;
+        compare_mode_ = saved->compare_mode;
+        frame_counter_ = saved->frame_counter;
+        rng_state_ = saved->rng_state;
+        particles_ = saved->particles;
+        last_stats_ = saved->stats;
+        depth_dirty_ = saved->depth_dirty;
+    };
+
+    const bool dir_existed = std::filesystem::exists(target_dir, ec);
+    if (!dir_existed) {
+        std::filesystem::create_directories(target_dir, ec);
+        if (ec) {
+            set_err(error_out, "Failed creating mood matrix output directory");
+            return false;
+        }
+    }
+
+    static constexpr std::array<Hd2dToyboxWeatherMood, 5> kMatrixMoods = {{
+        Hd2dToyboxWeatherMood::clear_day,
+        Hd2dToyboxWeatherMood::golden_sunset,
+        Hd2dToyboxWeatherMood::night_floodlight,
+        Hd2dToyboxWeatherMood::rain_derby,
+        Hd2dToyboxWeatherMood::snow
+    }};
+
+    auto rollback_partial = [&]() {
+        std::error_code r_ec;
+        std::filesystem::remove(target_dir / "matrix_manifest.json.tmp", r_ec);
+        for (const auto mood : kMatrixMoods) {
+            const std::string tod(to_weather_tod_string(mood));
+            std::filesystem::remove(target_dir / (tod + ".bmp.tmp"), r_ec);
+        }
+        if (!dir_existed) {
+            std::filesystem::remove_all(target_dir, r_ec);
+        }
+        restore_state();
+    };
+
+    const std::uint32_t eff_frame = std::max(1u, frame_num);
+    Hd2dToyboxMoodMatrixResult res{};
+    res.output_dir = target_dir.u8string();
+    res.manifest_path = (target_dir / "matrix_manifest.json").u8string();
+    res.width = width_;
+    res.height = height_;
+    res.frame_num = eff_frame;
+    res.showcase_scene = showcase_scene_;
+    res.active_backend = active_backend_;
+    res.entries.reserve(kMatrixMoods.size());
+
+    for (std::size_t mi = 0u; mi < kMatrixMoods.size(); ++mi) {
+        const auto mood = kMatrixMoods[mi];
+        const std::string tod(to_weather_tod_string(mood));
+        look_a_ = saved->look_a;
+        if (!set_weather_mood_preset(mood, true, error_out)) {
+            rollback_partial();
+            return false;
+        }
+        set_compare_mode(Hd2dToyboxCompareMode::slot_a);
+        reset_particles();
+        step_frame(eff_frame);
+        if (!render_sandbox_frame()) {
+            set_err(error_out, "Mood matrix frame render failed");
+            rollback_partial();
+            return false;
+        }
+
+        const std::string bmp_rel = tod + ".bmp";
+        const std::filesystem::path bmp_abs = target_dir / bmp_rel;
+        if (!write_bmp_atomic_file(bmp_abs, width_, height_, rgba_data(), error_out)) {
+            rollback_partial();
+            return false;
+        }
+
+        const std::filesystem::path pack_abs = target_dir / tod;
+        Hd2dToyboxLookPackResult pack_res{};
+        if (!export_look_pack(0u, pack_abs.u8string(), error_out, repo_root_utf8, &pack_res)) {
+            rollback_partial();
+            return false;
+        }
+
+        const std::uint64_t lut_digest = pack_res.lut.entries.empty()
+            ? kFnvOffset
+            : fnv_bytes(kFnvOffset, pack_res.lut.entries.data(), pack_res.lut.entries.size() * sizeof(Hd2dCubeLutRgb));
+
+        Hd2dToyboxMoodMatrixEntry entry{};
+        entry.weather_mood = mood;
+        entry.weather_tod = tod;
+        entry.label = weather_mood_display_label(mood);
+        entry.bmp_path = bmp_abs.u8string();
+        entry.pack_dir = pack_abs.u8string();
+        entry.look_preset_path = pack_res.look_preset_path;
+        entry.cube_path = pack_res.cube_path;
+        entry.cdl_path = pack_res.cdl_path;
+        entry.lut_size = pack_res.lut.size;
+        entry.lut_digest_fnv1a = lut_digest;
+        entry.frame_hash_fnv1a = last_stats_.frame_hash_fnv1a;
+        res.entries.push_back(std::move(entry));
+    }
+
+    std::string json;
+    json.reserve(2048u);
+    json += "{\"schema\":";
+    append_json_escaped(json, kHd2dToyboxMoodMatrixSchema);
+    json += ",\"format_version\":1,\"mood_count\":5";
+    {
+        char hdr[160]{};
+        std::snprintf(
+            hdr,
+            sizeof(hdr),
+            ",\"width\":%u,\"height\":%u,\"frame_num\":%u",
+            static_cast<unsigned>(width_),
+            static_cast<unsigned>(height_),
+            static_cast<unsigned>(eff_frame));
+        json += hdr;
+    }
+    json += ",\"showcase_scene\":";
+    append_json_escaped(json, to_string(showcase_scene_));
+    json += ",\"active_backend\":";
+    append_json_escaped(json, to_string(active_backend_));
+    json += ",\"moods\":[";
+    for (std::size_t mi = 0u; mi < res.entries.size(); ++mi) {
+        if (mi > 0u) {
+            json.push_back(',');
+        }
+        const auto& e = res.entries[mi];
+        json += "{\"index\":";
+        json += std::to_string(mi);
+        json += ",\"weather_tod\":";
+        append_json_escaped(json, e.weather_tod);
+        json += ",\"weather_mood\":";
+        append_json_escaped(json, to_string(e.weather_mood));
+        json += ",\"label\":";
+        append_json_escaped(json, e.label);
+        json += ",\"bmp\":";
+        append_json_escaped(json, e.weather_tod + ".bmp");
+        json += ",\"pack_dir\":";
+        append_json_escaped(json, e.weather_tod);
+        json += ",\"look_preset\":";
+        append_json_escaped(json, e.weather_tod + "/look_preset.json");
+        json += ",\"cube\":";
+        append_json_escaped(json, e.weather_tod + "/grade.cube");
+        json += ",\"cdl\":";
+        append_json_escaped(json, e.weather_tod + "/grade.cdl");
+        json += ",\"lut_size\":";
+        json += std::to_string(e.lut_size);
+        json += ",\"lut_digest\":";
+        append_json_escaped(json, hex_u64_local(e.lut_digest_fnv1a));
+        json += ",\"frame_hash\":";
+        json += std::to_string(static_cast<unsigned long long>(e.frame_hash_fnv1a));
+        json.push_back('}');
+    }
+    json += "]}\n";
+
+    if (!write_bytes_atomic_file(target_dir / "matrix_manifest.json", json, error_out)) {
+        rollback_partial();
+        return false;
+    }
+
+    restore_state();
+    if (result_out != nullptr) {
+        *result_out = std::move(res);
+    }
+    last_error_.clear();
+    if (error_out != nullptr) {
+        error_out->clear();
     }
     return true;
 }
@@ -3939,6 +4537,36 @@ std::string run_hd2d_toybox_self_check_json() {
         weather_moods_ok = false;
     }
 
+    // Phase 1.9 Camera-Sweep smoothstep keyframe interpolation + distinct render check.
+    bool camera_sweep_ok = true;
+    std::uint64_t sweep_mix = 0u;
+    {
+        r->set_weather_mood_by_name("afternoon", true, &err);
+        r->set_showcase_scene(Hd2dToyboxShowcaseScene::special_shot);
+        r->set_compare_mode(Hd2dToyboxCompareMode::slot_a);
+        const auto sweep_spec = make_default_hd2d_toybox_camera_sweep(r->look_a());
+        const float s25 = hd2d_toybox_smoothstep(0.25f);
+        if (std::fabs(s25 - 0.15625f) > 0.0005f) {
+            camera_sweep_ok = false;
+        }
+        std::array<std::uint64_t, 3> sweep_hashes{};
+        const std::array<float, 3> ts = {{0.0f, 0.5f, 1.0f}};
+        for (std::size_t ki = 0u; ki < ts.size(); ++ki) {
+            const CameraKeyframe kf = interpolate_hd2d_toybox_camera_keyframe(sweep_spec.start, sweep_spec.end, ts[ki]);
+            r->apply_camera_keyframe_a(kf);
+            r->step_frame(1u + static_cast<std::uint32_t>(ki));
+            const bool ok_sw = r->render_sandbox_frame();
+            render_ok = render_ok && ok_sw;
+            sweep_hashes[ki] = r->last_stats().frame_hash_fnv1a;
+            sweep_mix ^= sweep_hashes[ki] * (1315423911ULL + ki * 2654435761ULL);
+            for (std::size_t kj = 0u; kj < ki; ++kj) {
+                if (sweep_hashes[ki] == sweep_hashes[kj]) {
+                    camera_sweep_ok = false;
+                }
+            }
+        }
+    }
+
     const bool distinct_ok =
         st_a.lut_applied && st_a.shadows_drawn && st_a.dof_applied &&
         st_a.active_particles > 0u &&
@@ -3950,7 +4578,8 @@ std::string run_hd2d_toybox_self_check_json() {
         st_sbs.frame_hash_fnv1a != st_split.frame_hash_fnv1a &&
         synth_ok &&
         scenes_ok &&
-        weather_moods_ok;
+        weather_moods_ok &&
+        camera_sweep_ok;
 
     const std::uint64_t digest =
         st_a.frame_hash_fnv1a ^
@@ -3958,7 +4587,8 @@ std::string run_hd2d_toybox_self_check_json() {
         st_split.frame_hash_fnv1a ^
         (st_sbs.frame_hash_fnv1a * 2654435761ULL) ^
         scenes_mix ^
-        moods_mix;
+        moods_mix ^
+        sweep_mix;
     static constexpr char kHex[] = "0123456789abcdef";
     std::string hex = "0x";
     for (int b = 15; b >= 0; --b) {
@@ -3966,7 +4596,7 @@ std::string run_hd2d_toybox_self_check_json() {
     }
     const bool all_ok = json_ok && reject_ok && render_ok && distinct_ok;
     std::string out;
-    out.reserve(416u);
+    out.reserve(460u);
     out += "{\"schema\":\"captain.hd2d.toybox_self_check.v1\",\"all_checks_passed\":";
     out += (all_ok ? "true" : "false");
     out += ",\"json_ok\":";
@@ -3983,6 +4613,8 @@ std::string run_hd2d_toybox_self_check_json() {
     out += (scenes_ok ? "true" : "false");
     out += ",\"weather_moods_ok\":";
     out += (weather_moods_ok ? "true" : "false");
+    out += ",\"camera_sweep_ok\":";
+    out += (camera_sweep_ok ? "true" : "false");
     out += ",\"digest\":\"";
     out += hex;
     out += "\"}";
