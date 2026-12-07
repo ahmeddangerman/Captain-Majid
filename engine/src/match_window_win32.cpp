@@ -410,7 +410,7 @@ struct App {
  ClassicHostModManager mod_manager{};
  ClassicFoundationHostConfig foundation_config{};
  mutable ClassicHostFoundationRuntime foundation{};
- bool foundation_boss_preview=false;bool perf_hud_visible=false;bool preview_special_picker=false;bool preview_pause_menu=false;bool preview_result_xp=false;bool preview_kickoff=false;bool preview_penalty_scoreboard=false;bool ct2_cinematic_enabled=false;ClassicCt2SceneKind ct2_preview_scene=ClassicCt2SceneKind::none;std::string preview_weather_id{};bool codex_open=false;std::uint8_t pause_menu_cursor=0u;ClassicSetPieceSelectorKind preview_restart_kind=ClassicSetPieceSelectorKind::none;
+ bool foundation_boss_preview=false;bool perf_hud_visible=false;bool preview_special_picker=false;bool preview_pause_menu=false;bool preview_result_xp=false;bool preview_kickoff=false;bool preview_weather_report=false;bool preview_penalty_scoreboard=false;bool ct2_cinematic_enabled=false;ClassicCt2SceneKind ct2_preview_scene=ClassicCt2SceneKind::none;std::string preview_weather_id{};bool codex_open=false;std::uint8_t pause_menu_cursor=0u;ClassicSetPieceSelectorKind preview_restart_kind=ClassicSetPieceSelectorKind::none;
  std::optional<StadiumWeatherKind> foundation_weather_preview{};std::optional<std::filesystem::path> foundation_mod_pack_path{};
  std::chrono::steady_clock::time_point last_foundation_frame_ts{};std::uint64_t pending_render_us=0u;
  std::optional<ClassicModHookResult> mod_hook_banner{};
@@ -7069,6 +7069,16 @@ void render_layers(HDC dc,const App& app,ClassicWin32RenderLayer layer) {
    outline(dc,pr_x,bot_y+9,pr_w,28,gold,1);
    fill(dc,kview.active_edge_on_right ? (pr_x+pr_w-3) : pr_x,bot_y+9,3,28,gold);
    label(dc,kview.prompt_pill,pr_x+4,bot_y+13,pr_w-8,20,12,gold,true,centered,true);
+   if(!app.extras.render_check_active() || app.preview_weather_report) {
+    const auto wr=app.sp_runtime.build_weather_report_view(language);
+    if(wr.visible) {
+     const int wy=top_y+top_h+8,wh=42;
+     fill(dc,kx,wy,kw,wh,RGB(14,34,48));
+     outline(dc,kx,wy,kw,wh,RGB(96,178,214),1);
+     label(dc,wr.header_line,kx+10,wy+4,kw-20,16,10,RGB(188,236,252),true,centered,true);
+     label(dc,wr.weather_pitch_line,kx+10,wy+22,kw-20,16,10,paper,false,centered,true);
+    }
+   }
   }
  }
  if(app.extras.settings_card().active())render_classic_settings_card_overlay(dc,app,language,pitch_left);
@@ -7627,6 +7637,13 @@ void advance_classic(App& app) {
      *previous,app.state,sp_prev_stats,app.classic_stats,
      sp_prev_flow,app.classic_flow,sp_prev_bench,app.classic_bench,
      app.classic_language,app.live_frame_index,tut_step,ach_unlocked);
+    const bool allow_fx=(app.extras.difficulty().id!=agy::DifficultyProfileId::original) || app.mod_manager.has_mod();
+    app.sp_runtime.sync_weather_cycle(
+     app.state,
+     app.classic_language,
+     app.foundation.is_initialized() ? &app.foundation.ecs() : nullptr,
+     allow_fx,
+     app.extras.render_check_active() || app.foundation_weather_preview.has_value());
     if((app.classic_flow.stage==ClassicMatchFlowStage::finished &&
         sp_prev_flow.stage!=ClassicMatchFlowStage::finished) ||
        (app.state.session.phase==FieldSessionPhase::match_result_pending &&
@@ -10202,6 +10219,11 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    LocalFree(argv);
    return 0;
   }
+  if(argc==2 && std::wstring_view(argv[1])==L"--weather-self-check") {
+   std::cout<<run_classic_host_weather_cycle_self_check_json()<<'\n';
+   LocalFree(argv);
+   return 0;
+  }
   if(argc==2 && std::wstring_view(argv[1])==L"--self-check-all") {
    const ClassicAudioMixer mixer{};
    const ClassicStoryScript story=build_default_classic_story_script();
@@ -10261,7 +10283,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   bool launch_period_banner_preview=false,launch_urgent_clock_preview=false,launch_goal_flash_preview=false;
   bool launch_muted_preview=false,launch_stats_compare_preview=false,launch_keybinds_preview=false;
   bool launch_save_browser_preview=false,launch_mod_browser_preview=false,launch_frontend_preview=false,launch_campaign_bracket_preview=false,launch_codex_preview=false,launch_password_preview=false;
-  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_special_picker_preview=false,launch_pause_menu_preview=false,launch_pk_shootout_preview=false,launch_penalty_scoreboard_preview=false,launch_story_cutscene_preview=false,launch_result_xp_preview=false,launch_perf_hud_preview=false,launch_debug_overlay_preview=false,sprite_pack_self_check=false,audio_pack_self_check=false,chiptune_self_check=false,mod_pack_self_check=false,story_self_check=false,campaign_self_check=false,dub_self_check=false,ui_layout_self_check=false,online_self_check=false,self_check_all=false,sp_campaign_self_check=false,tutorial_self_check=false,achievements_self_check=false,sp_menu_self_check=false,preview_sp_level_panel=false,tutorial_flag=false,achievements_flag=false;
+  bool launch_set_piece_preview=false,launch_special_banner_preview=false,launch_xp_card_preview=false,launch_match_stats_preview=false,launch_subs_preview=false,launch_tactics_card_preview=false,launch_lineup_preview=false,launch_action_menu_preview=false,launch_special_picker_preview=false,launch_pause_menu_preview=false,launch_pk_shootout_preview=false,launch_penalty_scoreboard_preview=false,launch_story_cutscene_preview=false,launch_result_xp_preview=false,launch_perf_hud_preview=false,launch_debug_overlay_preview=false,sprite_pack_self_check=false,audio_pack_self_check=false,chiptune_self_check=false,mod_pack_self_check=false,story_self_check=false,campaign_self_check=false,dub_self_check=false,ui_layout_self_check=false,online_self_check=false,self_check_all=false,sp_campaign_self_check=false,tutorial_self_check=false,achievements_self_check=false,sp_menu_self_check=false,weather_self_check=false,preview_sp_level_panel=false,preview_weather_report=false,weather_physics_flag=false,tutorial_flag=false,achievements_flag=false;
   std::optional<std::wstring> original_password_arg;
   std::optional<std::filesystem::path> record_directory;
   std::optional<std::uint64_t> replay_sequence;
@@ -10449,6 +10471,9 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
    else if(option==L"--tutorial-self-check" && !tutorial_self_check)tutorial_self_check=true;
    else if(option==L"--achievements-self-check" && !achievements_self_check)achievements_self_check=true;
    else if(option==L"--sp-menu-self-check" && !sp_menu_self_check)sp_menu_self_check=true;
+   else if(option==L"--weather-self-check" && !weather_self_check)weather_self_check=true;
+   else if(option==L"--preview-weather-report" && !preview_weather_report)preview_weather_report=true;
+   else if(option==L"--weather-physics" && !weather_physics_flag)weather_physics_flag=true;
    else if(option==L"--preview-sp-level-panel" && !preview_sp_level_panel)preview_sp_level_panel=true;
    else if(option==L"--tutorial" && !tutorial_flag)tutorial_flag=true;
    else if(option==L"--achievements" && !achievements_flag)achievements_flag=true;
@@ -10588,6 +10613,8 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   if(app->foundation_mod_pack_path && app->mod_manager.has_mod()) {
    app->sp_runtime.set_active_mod_pack(app->mod_manager.manifest().pack_id,*app->foundation_mod_pack_path);
   }
+  app->sp_runtime.set_weather_physics_enabled(weather_physics_flag);
+  app->preview_weather_report=preview_weather_report;
   app->sp_runtime.on_match_started(app->state,app->classic_language);
   if(preview_sp_level_panel)app->sp_runtime.set_level_panel_pinned(true);
   if(tutorial_flag)app->sp_runtime.set_tutorial_enabled(true);
@@ -10807,6 +10834,11 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int show) {
   }
   if(sp_menu_self_check) {
    std::cout<<run_classic_host_sp_menu_polish_self_check_json()<<'\n';
+   LocalFree(argv);
+   return 0;
+  }
+  if(weather_self_check) {
+   std::cout<<run_classic_host_weather_cycle_self_check_json()<<'\n';
    LocalFree(argv);
    return 0;
   }

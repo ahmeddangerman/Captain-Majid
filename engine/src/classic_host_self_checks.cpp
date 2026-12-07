@@ -2,8 +2,10 @@
 
 #include "captain/classic_agy_achievements.hpp"
 #include "captain/classic_agy_tutorial.hpp"
+#include "captain/classic_match_weather_cycle.hpp"
 #include "captain/classic_sp_campaign_flow.hpp"
 #include "captain/classic_sp_menu_polish.hpp"
+#include "captain/presentation_ecs.hpp"
 
 namespace captain {
 namespace detail {
@@ -1962,6 +1964,10 @@ std::string run_classic_host_sp_menu_polish_self_check_json() {
     return run_classic_sp_menu_polish_self_check_json();
 }
 
+std::string run_classic_host_weather_cycle_self_check_json() {
+    return run_classic_weather_cycle_self_check_json();
+}
+
 namespace {
 
 std::wstring sp_pick_wide(
@@ -2034,6 +2040,9 @@ struct ClassicHostSpRuntime::Impl {
     ClassicAchievementTracker achievements{};
     ClassicSpModBrowserModel mod_browser{};
     ClassicSpBackNavStateMachine back_nav{ClassicSpNavScreen::title};
+    ClassicWeatherModPackConfig weather_mod_config{};
+    ClassicMatchWeatherForecast weather_forecast{};
+    ClassicWeatherCycleSample weather_sample{};
 
     std::optional<std::filesystem::path> save_dir{};
     ClassicLanguage language = ClassicLanguage::english;
@@ -2043,6 +2052,8 @@ struct ClassicHostSpRuntime::Impl {
     bool achievements_gallery_open = false;
     std::size_t achievements_scroll_offset = 0u;
     bool asian_cup_active = false;
+    bool has_weather_mod = false;
+    bool weather_physics_enabled = false;
     bool trailed_before_winning = false;
     bool post_match_evaluated = false;
 
@@ -2224,6 +2235,23 @@ void ClassicHostSpRuntime::set_active_mod_pack(
                 }
             }
         }
+        impl_->has_weather_mod = false;
+        impl_->weather_mod_config = ClassicWeatherModPackConfig{};
+        for (const char* wname : {"weather_overrides.json", "weather_mod.json", "weather.json"}) {
+            const auto wp = pack_dir / wname;
+            if (std::filesystem::is_regular_file(wp, ec)) {
+                std::ifstream win(wp, std::ios::binary);
+                if (win) {
+                    std::string raw((std::istreambuf_iterator<char>(win)), std::istreambuf_iterator<char>());
+                    ClassicWeatherModPackConfig parsed_w{};
+                    if (parse_classic_weather_mod_json(raw, parsed_w)) {
+                        impl_->weather_mod_config = std::move(parsed_w);
+                        impl_->has_weather_mod = true;
+                        break;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -2233,6 +2261,25 @@ void ClassicHostSpRuntime::on_match_started(const MatchRuntimeState& state, Clas
     impl_->trailed_before_winning = false;
     impl_->post_match_evaluated = false;
     impl_->update_level_panel_from_state(state, lang);
+    std::uint8_t stg1 = 1u;
+    if (state.session.experience && state.session.experience->opponent_stage < 34u) {
+        stg1 = static_cast<std::uint8_t>(state.session.experience->opponent_stage + 1u);
+    }
+    impl_->weather_forecast = build_classic_match_weather_forecast(
+        stg1,
+        0u,
+        WeatherPresetOverride::none,
+        impl_->has_weather_mod ? &impl_->weather_mod_config : nullptr);
+    const std::uint8_t p27 = (state.session.lifecycle && state.session.lifecycle->period27)
+        ? *state.session.lifecycle->period27
+        : 0u;
+    const ClassicMatchPeriod per = p27 <= 3u
+        ? static_cast<ClassicMatchPeriod>(p27)
+        : ClassicMatchPeriod::first_half;
+    impl_->weather_sample = evaluate_weather_cycle(
+        impl_->weather_forecast,
+        to_weather_cycle_period(per),
+        0.0f);
 }
 
 void ClassicHostSpRuntime::observe_live_tick(
@@ -2712,6 +2759,65 @@ std::wstring ClassicHostSpRuntime::nav_back_hint(ClassicLanguage lang) const {
         L"Esc/Back/X Back \u00B7 Del Clear Mod",
         L"\u202AEsc/Back/X\u202C \u0631\u062C\u0648\u0639 \u00B7 \u202ADel\u202C \u0625\u0644\u063A\u0627\u0621",
         L"Esc/Back/X \u623B\u308B \u00B7 Del \u89E3\u9664");
+}
+
+void ClassicHostSpRuntime::set_weather_physics_enabled(bool enabled) {
+    impl_->weather_physics_enabled = enabled;
+}
+
+bool ClassicHostSpRuntime::weather_physics_enabled() const noexcept {
+    return impl_->weather_physics_enabled;
+}
+
+void ClassicHostSpRuntime::sync_weather_cycle(
+    const MatchRuntimeState& state,
+    ClassicLanguage lang,
+    PresentationEcsWorld* ecs,
+    bool allow_rebirth_fx,
+    bool suppress_ecs_mutation) {
+    impl_->language = lang;
+    const std::uint8_t p27 = (state.session.lifecycle && state.session.lifecycle->period27)
+        ? *state.session.lifecycle->period27
+        : 0u;
+    const ClassicMatchPeriod per = p27 <= 3u
+        ? static_cast<ClassicMatchPeriod>(p27)
+        : ClassicMatchPeriod::first_half;
+    const float rem = static_cast<float>(state.session.current.clock.remaining);
+    const float denom = rem > 180.0f ? 210.0f : 180.0f;
+    const float progress = std::clamp((denom - rem) / denom, 0.0f, 1.0f);
+    impl_->weather_sample = evaluate_weather_cycle(
+        impl_->weather_forecast,
+        to_weather_cycle_period(per),
+        progress);
+    if (ecs != nullptr && !suppress_ecs_mutation) {
+        apply_weather_cycle_to_ecs(*ecs, impl_->weather_sample, allow_rebirth_fx);
+    }
+}
+
+ClassicSpWeatherReportHostView ClassicHostSpRuntime::build_weather_report_view(ClassicLanguage lang) const {
+    ClassicSpWeatherReportHostView out{};
+    ClassicWeatherPhysicsConfig pcfg{};
+    pcfg.classic_original = (impl_->difficulty == agy::DifficultyProfileId::original);
+    pcfg.enable_weather_physics = impl_->weather_physics_enabled;
+    const auto card = build_classic_weather_report_card(
+        impl_->weather_forecast,
+        lang,
+        pcfg,
+        impl_->has_weather_mod ? &impl_->weather_mod_config : nullptr);
+    out.visible = true;
+    out.right_to_left = card.right_to_left;
+    out.wet_physics_active = card.wet_physics_active;
+    out.has_transition = card.has_mid_match_transition;
+    out.header_line = classic_story_utf8_to_wide(card.header_title) + L" \u00B7 " +
+        classic_story_utf8_to_wide(card.stadium_stage_line);
+    out.weather_pitch_line =
+        classic_story_utf8_to_wide(card.kickoff_time_label) + L" \u00B7 " +
+        classic_story_utf8_to_wide(card.weather_label) + L" \u00B7 " +
+        classic_story_utf8_to_wide(card.pitch_label) + L" \u00B7 " +
+        classic_story_utf8_to_wide(card.wind_label);
+    out.transition_line = classic_story_utf8_to_wide(card.transition_forecast) + L" \u00B7 " +
+        classic_story_utf8_to_wide(card.physics_badge);
+    return out;
 }
 
 } // namespace captain

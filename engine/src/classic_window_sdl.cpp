@@ -151,7 +151,10 @@ struct Options {
     bool tutorial_self_check=false;
     bool achievements_self_check=false;
     bool sp_menu_self_check=false;
+    bool weather_self_check=false;
     bool preview_sp_level_panel=false;
+    bool preview_weather_report=false;
+    bool weather_physics_flag=false;
     bool tutorial_flag=false;
     bool achievements_flag=false;
     bool ct2_cinematic=false;
@@ -455,6 +458,18 @@ Options parse(int argc,char** argv) {
             result.sp_menu_self_check=true;
             continue;
         }
+        if(option=="--weather-self-check" && !result.weather_self_check) {
+            result.weather_self_check=true;
+            continue;
+        }
+        if(option=="--preview-weather-report" && !result.preview_weather_report) {
+            result.preview_weather_report=true;
+            continue;
+        }
+        if(option=="--weather-physics" && !result.weather_physics_flag) {
+            result.weather_physics_flag=true;
+            continue;
+        }
         if(option=="--preview-sp-level-panel" && !result.preview_sp_level_panel) {
             result.preview_sp_level_panel=true;
             continue;
@@ -681,6 +696,8 @@ struct Match {
     ClassicHostSpRuntime sp_runtime{};
     std::uint32_t live_frame_index=0u;
     bool no_audio=false;
+    bool weather_preview_active=false;
+    bool preview_weather_report=false;
 
     const MatchRuntimeState& view_state() const { return playback ? playback->state() : state; }
 };
@@ -1078,6 +1095,9 @@ void load(Match& match,const Options& options) {
     if(options.mod_pack && match.mod_manager.has_mod()) {
         match.sp_runtime.set_active_mod_pack(match.mod_manager.manifest().pack_id,*options.mod_pack);
     }
+    match.sp_runtime.set_weather_physics_enabled(options.weather_physics_flag);
+    match.weather_preview_active=options.weather_preview.has_value();
+    match.preview_weather_report=options.preview_weather_report;
     match.sp_runtime.on_match_started(match.view_state(),match.language);
     if(options.preview_sp_level_panel)match.sp_runtime.set_level_panel_pinned(true);
     if(options.tutorial_flag)match.sp_runtime.set_tutorial_enabled(true);
@@ -7835,6 +7855,18 @@ void draw(SDL_Renderer* renderer,int width,const Match& match,bool paused,const 
             fill(renderer,kview.active_edge_on_right ? (pr_x+pr_w-3) : pr_x,bot_y+8,3,24,gold);
             cache.draw_label(renderer,kview.prompt_pill,ascii_text(kview.prompt_pill),
                              pr_x+4,bot_y+11,pr_w-8,18,10,gold,true,rtl,true,false);
+            if(!match.extras.render_check_active() || match.preview_weather_report) {
+                const auto wr=match.sp_runtime.build_weather_report_view(match.language);
+                if(wr.visible) {
+                    const int wy=top_y+top_h+6,wh=38;
+                    fill(renderer,kx,wy,kw,wh,SDL_Color{14,34,48,255});
+                    outline(renderer,{kx,wy,kw,wh},SDL_Color{96,178,214,255});
+                    cache.draw_label(renderer,wr.header_line,ascii_text(wr.header_line),
+                                     kx+8,wy+3,kw-16,16,9,SDL_Color{188,236,252,255},true,rtl,true,false);
+                    cache.draw_label(renderer,wr.weather_pitch_line,ascii_text(wr.weather_pitch_line),
+                                     kx+8,wy+19,kw-16,16,9,paper,false,rtl,true,false);
+                }
+            }
         }
     }
     if((paused && !match.story.active() && !match.extras.frontend_active() &&
@@ -10304,6 +10336,12 @@ int play(const Options& options,Match& match) {
                                         *sp_prev_state,match.state,sp_prev_stats,match.stats,
                                         sp_prev_flow,match.flow,sp_prev_bench,match.bench,
                                         match.language,match.live_frame_index,tut_step,ach_unlocked);
+                                    match.sp_runtime.sync_weather_cycle(
+                                        match.state,
+                                        match.language,
+                                        match.foundation.is_initialized() ? &match.foundation.ecs() : nullptr,
+                                        rebirth_fx || match.mod_manager.has_mod(),
+                                        match.extras.render_check_active() || match.weather_preview_active);
                                     if((match.flow.stage==ClassicMatchFlowStage::finished &&
                                         sp_prev_flow.stage!=ClassicMatchFlowStage::finished) ||
                                        (match.state.session.phase==FieldSessionPhase::match_result_pending &&
@@ -10457,6 +10495,10 @@ int main(int argc,char** argv) {
             std::cout<<run_classic_host_sp_menu_polish_self_check_json()<<'\n';
             return 0;
         }
+        if(argc==2 && std::string_view(argv[1])=="--weather-self-check") {
+            std::cout<<run_classic_host_weather_cycle_self_check_json()<<'\n';
+            return 0;
+        }
         if(argc==2 && std::string_view(argv[1])=="--self-check-all") {
             const ClassicAudioMixer mixer{};
             const ClassicStoryScript story=build_default_classic_story_script();
@@ -10507,6 +10549,10 @@ int main(int argc,char** argv) {
         }
         if(options.sp_menu_self_check) {
             std::cout<<run_classic_host_sp_menu_polish_self_check_json()<<'\n';
+            return 0;
+        }
+        if(options.weather_self_check) {
+            std::cout<<run_classic_host_weather_cycle_self_check_json()<<'\n';
             return 0;
         }
         if(options.mod_pack_self_check) {

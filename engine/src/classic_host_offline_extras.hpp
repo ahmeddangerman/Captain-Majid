@@ -11605,6 +11605,19 @@ std::string run_classic_host_sp_campaign_self_check_json();
 std::string run_classic_host_tutorial_self_check_json();
 std::string run_classic_host_achievements_self_check_json();
 std::string run_classic_host_sp_menu_polish_self_check_json();
+std::string run_classic_host_weather_cycle_self_check_json();
+
+class PresentationEcsWorld;
+
+struct ClassicSpWeatherReportHostView {
+    bool visible = false;
+    bool right_to_left = false;
+    bool wet_physics_active = false;
+    bool has_transition = false;
+    std::wstring header_line{};
+    std::wstring weather_pitch_line{};
+    std::wstring transition_line{};
+};
 
 struct ClassicSpLevelStatHostRow {
     std::wstring label{};
@@ -11774,6 +11787,16 @@ public:
     void nav_reset_to_title();
     void nav_sync_match_play();
     std::wstring nav_back_hint(ClassicLanguage lang) const;
+
+    void set_weather_physics_enabled(bool enabled);
+    bool weather_physics_enabled() const noexcept;
+    void sync_weather_cycle(
+        const MatchRuntimeState& state,
+        ClassicLanguage lang,
+        PresentationEcsWorld* ecs,
+        bool allow_rebirth_fx,
+        bool suppress_ecs_mutation);
+    ClassicSpWeatherReportHostView build_weather_report_view(ClassicLanguage lang) const;
 
 private:
     struct Impl;
