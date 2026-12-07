@@ -1574,7 +1574,7 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
             # BMP export MUST succeed with zero dependencies, while PNG must fail cleanly.
             with mock.patch.dict(
                 sys.modules,
-                {"PySide6": None, "PySide6.QtGui": None, "PIL": None, "PIL.Image": None},
+                {"PySide6.QtGui": None, "PIL": None, "PIL.Image": None},
             ):
                 bmp_1080 = troot / "still_1080_nodeps.bmp"
                 res_bmp = toybox.export_rendered_still_outside_repo(
@@ -3012,6 +3012,330 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
                     self.assertTrue(win2.is_synth_preset_favorite("championship_night"))
                 finally:
                     win2.close()
+                    app.processEvents()
+
+    def test_zero_pil_sprite_decode_and_bmp_decoder_edge_cases(self) -> None:
+        has_qimage = True
+        try:
+            from PySide6.QtGui import QImage  # type: ignore[import-not-found]  # noqa: F401
+        except Exception:
+            has_qimage = False
+
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_nopil_bmp_") as tmp:
+            troot = Path(tmp)
+            spr_dir = troot / "sprites"
+            spr_dir.mkdir()
+            _write_solid_rgba_png(spr_dir / "striker.png", 16, 20, (220, 40, 20, 255))
+            _write_solid_rgba_png(spr_dir / "oversized.png", 257, 8, (10, 20, 30, 255))
+            (spr_dir / "corrupt.png").write_bytes(b"NOT_A_PNG_FILE")
+
+            scratch_qt = troot / "scratch_qt"
+            scratch_qt.mkdir()
+            with mock.patch.dict(sys.modules, {"PIL": None, "PIL.Image": None}):
+                decoded = toybox.scan_sprite_folder_overrides(spr_dir, scratch_qt)
+                if has_qimage:
+                    self.assertEqual(len(decoded), 1)
+                    self.assertEqual((decoded[0][0], decoded[0][1], decoded[0][2]), (0, 16, 20))
+                    self.assertEqual(len(decoded[0][3].read_bytes()), 16 * 20 * 4)
+                else:
+                    self.assertEqual(decoded, [])
+
+                # Odd width (5px -> 16-byte stride) 24bpp BMP & top-down 32bpp BI_BITFIELDS BMP
+                odd_bmp = troot / "odd5.bmp"
+                _write_test_bmp(odd_bmp, 5, 4, lambda x, y: (x * 40, y * 60, 128), bpp=24)
+                w_odd, h_odd, bgr_odd = toybox._read_bmp_top_down_bgr24(odd_bmp)
+                self.assertEqual((w_odd, h_odd), (5, 4))
+                self.assertEqual(len(bgr_odd), 5 * 4 * 3)
+                # Top row (y=0) in top-down buffer corresponds to bottom-up row y=0 -> (0, 0, 128) or top row (0, 180, 128)
+                metrics_odd = toybox.compute_bmp_scope_metrics(odd_bmp, bins=2)
+                self.assertEqual(metrics_odd["pixel_count"], 20)
+                self.assertEqual(len(metrics_odd["luma_hist"]), 2)
+                metrics_256 = toybox.compute_bmp_scope_metrics(odd_bmp, bins=256)
+                self.assertEqual(sum(metrics_256["r_hist"]), 20)
+
+                td_bmp = troot / "topdown_32.bmp"
+                td_w, td_h = 4, 3
+                td_stride = td_w * 4
+                td_px = bytearray(td_stride * td_h)
+                for y in range(td_h):
+                    for x in range(td_w):
+                        off = y * td_stride + x * 4
+                        td_px[off : off + 4] = bytes((10 + y * 50, 20 + x * 40, 200, 255))
+                td_fh = struct.pack("<2sIHHI", b"BM", 54 + len(td_px), 0, 0, 54)
+                td_ih = struct.pack("<IiiHHIIIIII", 40, td_w, -td_h, 1, 32, 3, len(td_px), 2835, 2835, 0, 0)
+                td_bmp.write_bytes(td_fh + td_ih + bytes(td_px))
+                rw, rh, rbgr = toybox._read_bmp_top_down_bgr24(td_bmp)
+                self.assertEqual((rw, rh), (4, 3))
+                self.assertEqual(tuple(rbgr[:3]), (10, 20, 200))
+                self.assertEqual(tuple(rbgr[(2 * 4 + 3) * 3 : (2 * 4 + 3) * 3 + 3]), (110, 140, 200))
+
+                with self.assertRaises(ValueError):
+                    toybox.compute_bmp_scope_metrics(odd_bmp, bins=1)
+                with self.assertRaises(ValueError):
+                    toybox.compute_bmp_scope_metrics(odd_bmp, bins=257)
+
+                trunc_bmp = troot / "truncated.bmp"
+                trunc_bmp.write_bytes(td_fh + td_ih + bytes(td_px[:10]))
+                with self.assertRaisesRegex(ValueError, "Truncated BMP"):
+                    toybox._read_bmp_top_down_bgr24(trunc_bmp)
+
+                bpp8_bmp = troot / "bpp8.bmp"
+                bpp8_fh = struct.pack("<2sIHHI", b"BM", 54 + 16, 0, 0, 54)
+                bpp8_ih = struct.pack("<IIIHHIIIIII", 40, 4, 4, 1, 8, 0, 16, 2835, 2835, 0, 0)
+                bpp8_bmp.write_bytes(bpp8_fh + bpp8_ih + b"\x00" * 16)
+                with self.assertRaisesRegex(ValueError, "Unsupported BMP format"):
+                    toybox._read_bmp_top_down_bgr24(bpp8_bmp)
+
+            # With neither PIL nor PySide6.QtGui, sprite decode degrades gracefully without raising.
+            scratch_none = troot / "scratch_none"
+            scratch_none.mkdir()
+            with mock.patch.dict(
+                sys.modules,
+                {"PySide6.QtGui": None, "PIL": None, "PIL.Image": None},
+            ):
+                self.assertEqual(toybox.scan_sprite_folder_overrides(spr_dir, scratch_none), [])
+
+    def test_zero_pil_contact_sheet_qimage_png_and_no_deps_fallback(self) -> None:
+        has_qimage = True
+        try:
+            from PySide6.QtGui import QImage  # type: ignore[import-not-found]  # noqa: F401
+        except Exception:
+            has_qimage = False
+
+        look = toybox.make_default_look()
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_nopil_sheet_") as tmp:
+            troot = Path(tmp)
+            with mock.patch.dict(sys.modules, {"PIL": None, "PIL.Image": None}):
+                if has_qimage:
+                    sheet_png = troot / "qimage_sheet.png"
+                    res_qt = toybox.export_mood_contact_sheet_outside_repo(
+                        sheet_png,
+                        look,
+                        toybox_exe=None,
+                        tile_width=120,
+                        tile_height=68,
+                        gap=4,
+                        also_png=True,
+                        repo_root=REPO_ROOT,
+                    )
+                    self.assertTrue(res_qt["ok"])
+                    self.assertTrue(sheet_png.is_file())
+                    raw_png = sheet_png.read_bytes()
+                    self.assertEqual(raw_png[:8], b"\x89PNG\r\n\x1a\n")
+                    self.assertEqual(struct.unpack(">II", raw_png[16:24]), (res_qt["width"], res_qt["height"]))
+
+            with mock.patch.dict(
+                sys.modules,
+                {"PySide6.QtGui": None, "PIL": None, "PIL.Image": None},
+            ):
+                self.assertFalse(toybox._has_png_encoder())
+                sheet_bmp = troot / "nodeps_sheet.bmp"
+                res_bmp = toybox.export_mood_contact_sheet_outside_repo(
+                    sheet_bmp,
+                    look,
+                    toybox_exe=None,
+                    tile_width=120,
+                    tile_height=68,
+                    gap=4,
+                    also_png=True,
+                    repo_root=REPO_ROOT,
+                )
+                self.assertTrue(res_bmp["ok"])
+                self.assertTrue(sheet_bmp.is_file())
+                self.assertIsNone(res_bmp["png_path"])
+
+                blocked_png = troot / "nodeps_sheet_blocked.png"
+                with self.assertRaisesRegex(RuntimeError, "PySide6.QtGui.QImage or Pillow"):
+                    toybox.export_mood_contact_sheet_outside_repo(
+                        blocked_png,
+                        look,
+                        toybox_exe=None,
+                        tile_width=120,
+                        tile_height=68,
+                        gap=4,
+                        also_png=True,
+                        repo_root=REPO_ROOT,
+                    )
+                self.assertFalse(blocked_png.exists())
+
+    def test_phase20_zero_pil_favorites_filter_and_resolve_bundle_edge_cases(self) -> None:
+        with self.assertRaisesRegex(ValueError, "Unsupported favorite preset kind"):
+            toybox.preset_favorite_id("mood", "golden_sunset")
+        with self.assertRaisesRegex(ValueError, "cannot be empty"):
+            toybox.preset_favorite_id("synth", "   ")
+
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_p20_edge_") as tmp:
+            troot = Path(tmp)
+            with mock.patch.dict(
+                sys.modules,
+                {"PySide6.QtGui": None, "PIL": None, "PIL.Image": None},
+            ):
+                missing_fav = troot / "does_not_exist.json"
+                self.assertEqual(toybox.load_favorites_outside_repo(missing_fav, repo_root=REPO_ROOT), [])
+
+                with self.assertRaisesRegex(ValueError, "inside Git repo"):
+                    toybox.load_favorites_outside_repo(REPO_ROOT / "build" / "illegal_fav.json", repo_root=REPO_ROOT)
+
+                bad_schema = troot / "bad_schema_fav.json"
+                bad_schema.write_text(json.dumps({"schema": "wrong.v1", "favorites": []}), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "schema"):
+                    toybox.load_favorites_outside_repo(bad_schema, repo_root=REPO_ROOT)
+
+                bad_list = troot / "bad_list_fav.json"
+                bad_list.write_text(json.dumps({"schema": toybox.FAVORITES_SCHEMA, "favorites": "nope"}), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "favorites list"):
+                    toybox.load_favorites_outside_repo(bad_list, repo_root=REPO_ROOT)
+
+                dedup_fav = troot / "dedup_fav.json"
+                toybox.save_favorites_outside_repo(
+                    dedup_fav,
+                    [" synth:retro_crt_warm ", "synth:retro_crt_warm", "", "external:b.cdl"],
+                    repo_root=REPO_ROOT,
+                )
+                self.assertEqual(
+                    toybox.load_favorites_outside_repo(dedup_fav, repo_root=REPO_ROOT),
+                    ["external:b.cdl", "synth:retro_crt_warm"],
+                )
+
+                # Filter edge cases: case-insensitive query, kind matching, and empty favorites intersection
+                sample_entries = [
+                    {"kind": "cube", "name": "WarmGrade", "label": "[CUBE] grades/WarmGrade.cube", "rel_path": "grades/WarmGrade.cube"},
+                    {"kind": "cdl", "name": "StadiumSunset", "label": "[CDL] resolve/StadiumSunset.cdl", "rel_path": "resolve/StadiumSunset.cdl"},
+                    {"kind": "json", "name": "NightLook", "label": "[JSON] NightLook.json", "rel_path": "NightLook.json"},
+                ]
+                self.assertEqual(
+                    [e["name"] for e in toybox.filter_external_preset_entries(sample_entries, search_text="CDL")],
+                    ["StadiumSunset"],
+                )
+                self.assertEqual(
+                    toybox.filter_external_preset_entries(sample_entries, favorites=set(), favorites_only=True),
+                    [],
+                )
+                self.assertEqual(
+                    [
+                        e["name"]
+                        for e in toybox.filter_external_preset_entries(
+                            sample_entries,
+                            search_text="stadium",
+                            favorites={"external:resolve/StadiumSunset.cdl", "external:NightLook.json"},
+                            favorites_only=True,
+                        )
+                    ],
+                    ["StadiumSunset"],
+                )
+                self.assertEqual(
+                    toybox.filter_synth_preset_names(
+                        list(toybox.LUT_SYNTH_PRESETS.keys()),
+                        search_text="GOLDEN",
+                    ),
+                    ["stadium_golden_hour"],
+                )
+                self.assertEqual(
+                    toybox.filter_synth_preset_names(
+                        list(toybox.LUT_SYNTH_PRESETS.keys()),
+                        favorites={"synth:classic_neutral"},
+                        favorites_only=True,
+                    ),
+                    ["classic_neutral"],
+                )
+
+                # Existing file target rejected cleanly by Resolve bundle, sweep, and mood matrix exporters
+                existing_file = troot / "not_a_dir.txt"
+                existing_file.write_text("occupied", encoding="utf-8")
+                look = toybox.make_default_look()
+                with self.assertRaisesRegex(ValueError, "existing file"):
+                    toybox.export_resolve_reference_bundle_outside_repo(
+                        existing_file, look, toybox_exe=None, repo_root=REPO_ROOT
+                    )
+                with self.assertRaisesRegex(ValueError, "existing file"):
+                    toybox.export_camera_sweep_outside_repo(
+                        existing_file, look, toybox_exe=None, repo_root=REPO_ROOT
+                    )
+                with self.assertRaisesRegex(ValueError, "existing file"):
+                    toybox.export_mood_matrix_outside_repo(
+                        existing_file, look, toybox_exe=None, repo_root=REPO_ROOT
+                    )
+
+                # Zero-PIL, zero-PySide6 fallback Resolve Reference Bundle writes all 8 files without .tmp leftovers
+                nodeps_bundle = troot / "nodeps_resolve_bundle"
+                res_nd = toybox.export_resolve_reference_bundle_outside_repo(
+                    nodeps_bundle,
+                    look,
+                    toybox_exe=None,
+                    width=160,
+                    height=90,
+                    lut_size=4,
+                    showcase_scene="keeper_save",
+                    repo_root=REPO_ROOT,
+                )
+                self.assertTrue(res_nd["ok"])
+                self.assertEqual(res_nd["backend"], "python_fallback")
+                self.assertEqual(len({res_nd["classic_frame_hash"], res_nd["hd2d_frame_hash"], res_nd["depth_frame_hash"]}), 3)
+                self.assertEqual([p.name for p in nodeps_bundle.glob("*.tmp")], [])
+
+    def test_pyside6_phase20_zero_pil_search_favorites_and_shortcut_edge_cases_ui(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PySide6.QtCore import Qt  # type: ignore[import-not-found]
+            from PySide6.QtTest import QTest  # type: ignore[import-not-found]
+            from PySide6.QtWidgets import QApplication  # type: ignore[import-not-found]
+        except Exception:
+            self.skipTest("PySide6 not installed in active interpreter")
+
+        app = QApplication.instance() or QApplication([])
+        with mock.patch.dict(sys.modules, {"PIL": None, "PIL.Image": None}):
+            with self.assertRaisesRegex(ValueError, "inside Git repo"):
+                toybox.launch_toybox_ui(favorites_path=REPO_ROOT / "build" / "illegal_ui_favs.json")
+
+            with tempfile.TemporaryDirectory(prefix="captain_toybox_p20_uiedge_") as tmp:
+                troot = Path(tmp)
+                lib_dir = troot / "ext_lib"
+                lib_dir.mkdir()
+                sunset = toybox.make_default_look()
+                sunset.update(toybox.MOOD_STARTERS["golden_sunset"])
+                sunset["look_name"] = "sunset_stadium"
+                toybox.save_look_json_outside_repo(lib_dir / "sunset_stadium.json", sunset, repo_root=REPO_ROOT)
+                fav_file = troot / "ui_edge_favorites.json"
+
+                win = toybox.launch_toybox_ui(favorites_path=fav_file)
+                try:
+                    win.set_external_library_folder(lib_dir)
+
+                    # Typing shortcut digits/space inside preset_search_edit preserves query and does not change view/anim
+                    win.set_compare_mode("slot_a")
+                    win.preset_search_edit.setFocus()
+                    QTest.keyClick(win.preset_search_edit, Qt.Key.Key_1)
+                    QTest.keyClick(win.preset_search_edit, Qt.Key.Key_6)
+                    QTest.keyClick(win.preset_search_edit, Qt.Key.Key_Space)
+                    app.processEvents()
+                    self.assertEqual(win.preset_search_edit.text(), "16 ")
+                    self.assertEqual(win.compare_mode, "slot_a")
+                    self.assertFalse(win.play_anim_chk.isChecked())
+
+                    # Empty search matches show safe placeholder items; library favorite toggle returns False cleanly
+                    win.preset_search_edit.setText("zzzz_nonexistent_preset")
+                    app.processEvents()
+                    self.assertEqual(win.lut_synth_preset_combo.count(), 1)
+                    self.assertIsNone(win.lut_synth_preset_combo.itemData(0))
+                    self.assertIn("No matching", win.lut_synth_preset_combo.itemText(0))
+                    self.assertEqual(win.library_combo.count(), 1)
+                    self.assertIsNone(win.library_combo.itemData(0))
+                    self.assertFalse(win.toggle_favorite_current_library_entry())
+                    self.assertEqual(win.favorite_presets, set())
+
+                    # Star then unstar synth preset & external entry updates ★ labels and persisted JSON cleanly
+                    win.preset_search_edit.clear()
+                    app.processEvents()
+                    idx_night = win.lut_synth_preset_combo.findData("championship_night")
+                    self.assertGreaterEqual(idx_night, 0)
+                    win.lut_synth_preset_combo.setCurrentIndex(idx_night)
+                    self.assertTrue(win.toggle_favorite_current_synth_preset())
+                    self.assertTrue(win.is_synth_preset_favorite("championship_night"))
+                    self.assertFalse(win.toggle_favorite_current_synth_preset())
+                    self.assertFalse(win.is_synth_preset_favorite("championship_night"))
+                    self.assertEqual(toybox.load_favorites_outside_repo(fav_file, repo_root=REPO_ROOT), [])
+                finally:
+                    win.close()
                     app.processEvents()
 
 

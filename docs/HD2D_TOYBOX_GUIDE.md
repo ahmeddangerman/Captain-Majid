@@ -2,7 +2,7 @@
 
 The **HD-2D Look-Dev Toybox** (`tools/hd2d_lookdev_toybox.py` + `captain-hd2d-toybox.exe`) is an isolated, zero-ROM sandbox for tuning camera framing, optical depth of field, grounded shadows, lighting moods, custom GLSL 3.30 shaders, and DaVinci Resolve color grades without modifying Classic simulation state.
 
-> **Repo & Privacy Boundary:** Save all look JSON presets, `.cube` LUTs, `.cdl` files, `.frag` shaders, stills, Resolve bundles, contact sheets, and image sequences **outside** the Git repository. Never store ROMs, `.cmjpack`, `.cmjpdist`, or `.cmjball` files inside the portable release or repository.
+> **Repo & Privacy Boundary:** Save all look JSON presets, `.cube` LUTs, `.cdl` files, `.frag` shaders, stills, Look Packs, Resolve bundles, contact sheets, and image sequences **outside** the Git repository. Never store ROMs, `.cmjpack`, `.cmjpdist`, or `.cmjball` files inside the portable release or repository.
 
 ---
 
@@ -18,16 +18,21 @@ The **HD-2D Look-Dev Toybox** (`tools/hd2d_lookdev_toybox.py` + `captain-hd2d-to
   ```powershell
   .\build\rebirth-editor-python\Scripts\python.exe -B tools\hd2d_lookdev_toybox.py --build-dir build\task013-msvc-final
   ```
-  Headless smoke check:
+  Optional Python launcher flags: `--scene dribble|duel_clash|special_shot|keeper_save|goal_celebration`, `--headless-smoke`:
   ```powershell
-  .\build\rebirth-editor-python\Scripts\python.exe -B tools\hd2d_lookdev_toybox.py --build-dir build\task013-msvc-final --headless-smoke
+  .\build\rebirth-editor-python\Scripts\python.exe -B tools\hd2d_lookdev_toybox.py --build-dir build\task013-msvc-final --scene special_shot --headless-smoke
   ```
 - **Native CLI (`captain-hd2d-toybox.exe`):**
-  Supports `--self-check`, `--print-default-json`, `--print-synth-presets`, `--print-scenes`, `--print-weather-moods`, and `--render-bmp OUT.bmp` with `--look`, `--look-b`, `--lut`, `--synth-lut-preset` / `--synth-lut-size` / `--synth-lut-lift|gamma|gain|contrast|saturation|warmth|rolloff` / `--synth-lut-apply` / `--export-cube`, `--weather-mood afternoon|sunset|night|rain|snow`, `--export-look-pack DIR`, `--import-look-pack DIR`, `--export-camera-sweep DIR` (`--sweep-frames 1..60`, `--sweep-fps`, `--sweep-start-*` / `--sweep-end-*`), `--export-mood-matrix DIR`, `--custom-glsl`, `--compare`, `--scene`, `--split-ratio`, `--backend`, `--pick-focus-uv U V`, `--trigger-burst`, `--pixel-grid`, `--frame`, `--width`, `--height`, and `--sprite-rgba`.
+  - **Inspection & Self-Check:** `--self-check` (includes `resolve_bundle_ok`), `--print-default-json`, `--print-synth-presets`, `--print-scenes`, `--print-weather-moods`, `--print-synth-lut-json`, `--help`.
+  - **Render & Scene Controls:** `--render-bmp OUT.bmp`, `--look A.json`, `--look-b B.json`, `--lut FILE.cube`, `--custom-glsl FILE.frag`, `--compare slot_a|slot_b|classic_original|split_wipe|depth_map|side_by_side`, `--scene dribble|duel_clash|special_shot|keeper_save|goal_celebration`, `--split-ratio 0.5`, `--backend auto|cpu|gl33`, `--pick-focus-uv U V`, `--trigger-burst dust|spark|rain|snow`, `--pixel-grid`, `--frame N`, `--width W`, `--height H`, `--sprite-rgba SLOT W H RAW_BIN`, `--repo-root DIR`.
+  - **Phase 1.6 3D `.cube` LUT Synth:** `--synth-lut-preset classic_neutral|stadium_golden_hour|championship_night|cool_drizzle|retro_crt_warm`, `--synth-lut-size 17|33`, `--synth-lut-title TITLE`, `--synth-lut-lift R G B`, `--synth-lut-gamma R G B`, `--synth-lut-gain R G B`, `--synth-lut-contrast C`, `--synth-lut-saturation S`, `--synth-lut-warmth W`, `--synth-lut-rolloff R`, `--synth-lut-apply`, `--export-cube OUT.cube`.
+  - **Phase 1.8 Weather / Time-of-Day & Look Packs:** `--weather-mood afternoon|sunset|night|rain|snow`, `--export-look-pack DIR`, `--import-look-pack DIR`.
+  - **Phase 1.9 Camera Sweep & 5-Mood Matrix:** `--export-camera-sweep DIR` (`--sweep-frames 1..60`, `--sweep-fps FPS`, `--sweep-start-tilt` / `--sweep-end-tilt`, `--sweep-start-fov` / `--sweep-end-fov`, `--sweep-start-height` / `--sweep-end-height`, `--sweep-start-zoom` / `--sweep-end-zoom`, `--sweep-start-focal` / `--sweep-end-focal`, `--sweep-start-dof` / `--sweep-end-dof`, `--sweep-start-bloom` / `--sweep-end-bloom`), `--export-mood-matrix DIR`.
+  - **Phase 2.0 DaVinci Resolve Reference Bundle:** `--export-resolve-bundle DIR` (exports `classic_ref.bmp`, `hd2d_ref.bmp`, `depth_ref.bmp`, `look.cube`, `look.cdl`, `camera_sweep.json`, `resolve_import_guide.txt`, `resolve_bundle.json` strictly outside Git).
 
 ---
 
-## 2. Viewport, Shortcuts & Controls (Phases 0–1.9)
+## 2. Viewport, Shortcuts & Controls (Phases 0–2.0)
 
 - **View Modes & Shortcuts:**
   - `1`: `slot_a` (Look A)
@@ -64,11 +69,15 @@ The **HD-2D Look-Dev Toybox** (`tools/hd2d_lookdev_toybox.py` + `captain-hd2d-to
   - Click **`Apply to Live Toybox`** to synthesize and apply the 3D LUT immediately to the active look slot, or **`Export .cube Outside Repo`** to write a standard DaVinci Resolve `.cube` file strictly outside Git (or via CLI `--synth-lut-preset ... --export-cube OUT.cube`).
 - **Weather / Time-of-Day Presets & Look Packs (Phase 1.8):**
   - Pick **`Weather / Time-of-Day`** (**`afternoon`**, **`sunset`**, **`night`**, **`rain`**, **`snow`**) or pass `--weather-mood <name>` (`--print-weather-moods` outputs JSON metadata) to switch lighting, **`Horizon Haze`**, **`Rain Density`**, **`Snow Density`** (+ **`Snow Flakes`** burst), and the matched synthesized `.cube` LUT while preserving your camera/DoF framing.
-  - Click **`Export Look Pack Outside Repo`** or **`Import Look Pack`** (CLI `--export-look-pack DIR` / `--import-look-pack DIR`) to save/load self-contained `look_preset.json` + `grade.cube` + `grade.cdl` folders strictly outside Git with atomic rollback on malformed files.
+  - Click **`Export Look Pack Outside Repo`** or **`Import Look Pack`** (CLI `--export-look-pack DIR` / `--import-look-pack DIR`) to save/load self-contained `look_preset.json` + `grade.cube` + `grade.cdl` folders strictly outside Git with atomic validation and rollback on malformed files.
 - **Camera-Sweep Turntable & 5-Mood Matrix Batch Export (Phase 1.9):**
   - In **`Camera Sweep Turntable & 5-Mood Matrix (Phase 1.9)`**, configure start/end keyframes (**Sweep Tilt**, **Sweep FOV**, **Sweep Focal Dist**, **Sweep DoF Blur**, **Sweep Bloom**) and **`Sweep Frames`** (`1..60`), or click **`Seed from Look`** to bracket the active look.
   - Click **`Camera Sweep Export`** (or CLI `--export-camera-sweep DIR`) to render deterministic smoothstep-interpolated `sweep_0001.bmp`..`sweep_NNNN.bmp` frames plus `camera_sweep.json` (`captain.hd2d.toybox_camera_sweep.v1`) strictly outside Git.
   - Click **`Export 5-Mood Matrix Outside Repo`** (or CLI `--export-mood-matrix DIR`) to batch-export all 5 weather moods (`afternoon`, `sunset`, `night`, `rain`, `snow`) as BMP stills + importable Look Packs + `matrix_manifest.json` (`captain.hd2d.toybox_mood_matrix.v1`) strictly outside Git.
+- **Preset Search/Filter & Favorites (`★`) (Phase 2.0):**
+  - In **`Preset Search & Favorites (★)`**, type into **`Search external / synth presets...`** to live-filter both the **`Synth Preset`** list (`3D LUT Synth`) and the **`External LUT / Preset Library (Outside Git)`** dropdown by name, title, path, or file type (typing digits/space inside the search box preserves text input without triggering viewport hotkeys).
+  - Click the **`☆` / `★`** star button next to **`Synth Preset`** or the external library dropdown to mark/unmark Favorites (`★ <name>`), and toggle **`★`** (`Favorites Only`) next to the search field to show only starred presets.
+  - When a `favorites_path` JSON (`captain.hd2d.toybox_favorites.v1`) is provided outside Git, favorites persist safely across sessions.
 - **Scopes, Snapshots, Camera, Shadows, Moods & Sprites:**
   - Toggle **`Scopes`** for real-time **`RGB Parade`** and **`Luma Hist`** (`Avg`, `Shad`, `Hi` clipping readouts).
   - Use **`Look Snapshot Shelf`** (`Save Snap 1..4`, **`Recall -> Look A / Look B`**) and **`Copy A -> B`**.
@@ -76,17 +85,30 @@ The **HD-2D Look-Dev Toybox** (`tools/hd2d_lookdev_toybox.py` + `captain-hd2d-to
 
 ---
 
-## 3. Exports, DaVinci Resolve Workflow & Benchmark HUD (Phase 1.4)
+## 3. Exports, DaVinci Resolve Workflow & Benchmark HUD (Phases 1.4 & 2.0)
 
 1. **Select Export Resolution (`Export Res:`):**
-   Choose **`640x360`**, **`1280x720 (HD)`**, or **`1920x1080 (Full HD)`**. This resolution applies to **Export Still (BMP/PNG)...**, **Export Sequence...**, **Export Resolve Bundle...** (`toybox_still.bmp`), and **Bench GL33 vs CPU**.
+   Choose **`640x360`**, **`1280x720 (HD)`**, or **`1920x1080 (Full HD)`**. This resolution applies to **Export Still (BMP/PNG)...**, **Export Sequence...**, **Export Resolve Bundle...**, **Export Resolve Bundle Outside Repo**, and **Bench GL33 vs CPU**.
 2. **Export Stills & 4-Mood Contact Sheet (Outside Git):**
    - Click **`Export Still (BMP/PNG)...`** to render the active view at the selected resolution. **BMP** works with zero extra Python packages; **PNG** uses `PySide6.QtGui.QImage` or `Pillow` when installed.
    - Click **`Export 4-Mood Sheet...`** to render a 2x2 comparison grid across `clear_day`, `golden_sunset`, `night_floodlight`, and `rain_derby` as BMP (and optional PNG).
-3. **DaVinci Resolve Round-Trip (Outside Git):**
-   - Click **`Export Resolve Bundle...`** to write `toybox_still.bmp` (at the selected `Export Res`), `grade.cube` (17x17x17 3D LUT), `grade.cdl` (ASC-CDL v1.01 XML), `look_spec.json`, and `README_RESOLVE.txt`.
-   - Grade in DaVinci Resolve, export a `.cube` LUT or `.cdl` XML outside the repository, then use **`Load .cube LUT...`** (with **`Auto Hot-Reload`**), **`Import .cdl XML...`**, or **`External LUT / Preset Library (Outside Git)`** (**`Library Folder...`**, **`Reload`**, **`Apply`**).
-   - Set **`Seq Frames`** (`1..60`) and click **`Export Sequence...`** to export `seq_0001.bmp`..`seq_NNNN.bmp` + `sequence_manifest.json` at the selected `Export Res` for Sequence import in Resolve.
+3. **DaVinci Resolve Round-Trip & Reference Bundle (Outside Git):**
+   - **Phase 2.0 Full Reference Bundle (`Export Resolve Bundle Outside Repo` / CLI `--export-resolve-bundle DIR`):**
+     Writes an atomic 8-file Resolve kit at the selected `Export Res` and active scene/mood strictly outside Git:
+     - `classic_ref.bmp` — ungraded Classic reference still
+     - `hd2d_ref.bmp` — active HD-2D graded target still
+     - `depth_ref.bmp` — optical DoF depth heatmap matte guide
+     - `look.cube` — 3D LUT (`.cube`)
+     - `look.cdl` — ASC-CDL v1.01 XML grade
+     - `camera_sweep.json` — smoothstep camera turntable schedule (`captain.hd2d.toybox_camera_sweep.v1`)
+     - `resolve_import_guide.txt` — step-by-step Resolve Media Pool & Color page checklist
+     - `resolve_bundle.json` — bundle manifest (`captain.hd2d.toybox_resolve_bundle.v1`) with FNV-1a frame hashes & look parameters
+   - **Quick Single-Still Resolve Bundle (`Export Resolve Bundle...`):**
+     Writes `toybox_still.bmp`, `grade.cube`, `grade.cdl`, `look_spec.json`, and `README_RESOLVE.txt`.
+   - **Round-Trip Back into Toybox:**
+     Grade in DaVinci Resolve, export a `.cube` LUT or `.cdl` XML outside the repository, then use **`Load .cube LUT...`** (with **`Auto Hot-Reload`**), **`Import .cdl XML...`**, or **`External LUT / Preset Library (Outside Git)`** (**`Library Folder...`**, **`Reload`**, **`Apply`**).
+   - **Image Sequence:**
+     Set **`Seq Frames`** (`1..60`) and click **`Export Sequence...`** to export `seq_0001.bmp`..`seq_NNNN.bmp` + `sequence_manifest.json` at the selected `Export Res` for Sequence import in Resolve.
 4. **Live Timing & `Bench GL33 vs CPU` HUD:**
    - The status bar displays live frame render latency (`Frame (GL33|CPU): ...ms`).
    - Click **`Bench GL33 vs CPU`** to run deterministic `cpu` vs `gl33` comparisons at the active look and selected `Export Res`, reporting average latency and speedup (`GL33 ...ms vs CPU ...ms (...x) @ WxH`).
@@ -102,7 +124,7 @@ The **HD-2D Look-Dev Toybox** (`tools/hd2d_lookdev_toybox.py` + `captain-hd2d-to
 - **التشغيل والربط مع Creator Studio:**
   - افتح **`Open HD-2D Look-Dev Toybox.cmd`** من الحزمة المحمولة (يبحث تلقائياً عن بيئة Python تحتوي على `PySide6`، وإذا لم تتوفر يطبع رسالة إرشادية ويشغّل الفحص الذاتي `captain-hd2d-toybox.exe --self-check`).
   - من داخل **`Open Creator Studio.cmd`**، اضغط **`Open HD-2D Look-Dev Toybox...`** لفتح الأداة بالإعداد الحالي، ثم استخدم **`Import Toybox Look...`** لاستعادة ملف `.json` المعدّل إلى Creator Studio.
-  - للتشغيل المباشر من الطرفية: `tools/hd2d_lookdev_toybox.py --build-dir <مسار البناء>` (مع خيار `--headless-smoke` للفحص بدون واجهة).
+  - للتشغيل من الطرفية: `tools/hd2d_lookdev_toybox.py --build-dir <مسار البناء>` (مع دعم `--scene` و`--headless-smoke`).
 - **المعاينة والاختصارات والمشاهد والواجهة الخلفية GPU:**
   - **أوضاع العرض (`1`–`6`):** `1` (`slot_a`)، `2` (`slot_b`)، `3` (`classic_original`)، `4` (`split_wipe` بالسحب بالزر الأيسر والنقر المزدوج لإعادة الضبط)، `5` (`depth_map`)، و`6` (`side_by_side` المرحلة 1.5 لمقارنة **CLASSIC | HD-2D** جنباً إلى جنب).
   - **مشاهد العرض الخمسة (`F1`–`F5`، المرحلة 1.7):** اختر من قائمة **`Scene:`** أو اضغط `F1` (`dribble`)، `F2` (`duel_clash`)، `F3` (`special_shot`)، `F4` (`keeper_save`)، أو `F5` (`goal_celebration`) (أو عبر سطر الأوامر `--scene <name>` و`--print-scenes`) لمعاينة عمق الميدان والأضواء الكاشفة والظلال وجداول LUT عبر مواقف المباراة المختلفة.
@@ -110,13 +132,14 @@ The **HD-2D Look-Dev Toybox** (`tools/hd2d_lookdev_toybox.py` + `captain-hd2d-to
   - **المرحلة 1.1 (`OpenGL 3.3`):** اختر **`Backend`** (`auto` / `gpu gl33` / `cpu`) أو مرّر `--backend auto|gl33|cpu` لتظهر حالة التشغيل **`GPU: OpenGL 3.3`** أو **`CPU Reference`**.
   - **المرحلة 1.2 (مظلّلات GLSL `.frag`):** استخدم **`Export Starter .frag...`** و**`Load Custom .frag...`** (أو `--custom-glsl`) مع **`Auto Hot-Reload`** لتحديث الصور و`.cube` و`.frag` تلقائياً.
   - **المرحلة 1.3 (خريطة العمق والتحديد بالنقر):** استخدم وضع **`depth_map`** (`5`) مع **`Shift+Click`** أو خيار **`Pick Focus on Click`** (أو `--compare depth_map --pick-focus-uv 0.5 0.6` عبر سطر الأوامر) لضبط `Focal Distance` بدقة.
-  - **المرحلة 1.6 (مُولِّد جداول `.cube` ثلاثية الأبعاد):** من قسم **`3D LUT Synth`** اختر أحد الإعدادات الجاهزة الخمسة (`classic_neutral`..`retro_crt_warm`) والحجم (`17x17x17` أو `33x33x33`) وعدّل **Lift / Gamma / Gain / Contrast / Saturation / Warmth / Highlight Rolloff** ثم اضغط **`Apply to Live Toybox`** أو **`Export .cube Outside Repo`** (خارج مستودع Git).
-  - **المرحلة 1.8 (أجواء الطقس والوقت وحزم المظهر):** اختر من **`Weather / Time-of-Day`** (`afternoon`, `sunset`, `night`, `rain`, `snow`) مع **`Horizon Haze`** و**`Snow Density`** وزر **`Snow Flakes`**، واستخدم **`Export Look Pack Outside Repo`** و**`Import Look Pack`** لحفظ واستيراد مجلدات `look_preset.json` + `grade.cube` + `grade.cdl` خارج Git.
-  - **المرحلة 1.9 (مسح الكاميرا الدوّار ومصفوفة الأجواء الخمسة):** اضبط مفاتيح البداية والنهاية (الميلان وFOV ومسافة التركيز وضبابية DoF والتوهج) وعدد الإطارات (`1..60`) ثم اضغط **`Camera Sweep Export`** (`--export-camera-sweep`) لتصدير تسلسل BMP مع `camera_sweep.json`، أو اضغط **`Export 5-Mood Matrix Outside Repo`** (`--export-mood-matrix`) لتصدير الأجواء الخمسة مع `matrix_manifest.json` خارج مستودع Git.
-- **التصدير بدقة 1080p/HD ومؤشر قياس الأداء (المرحلة 1.4):**
+  - **المرحلة 1.6 (مُولِّد جداول `.cube` ثلاثية الأبعاد):** من قسم **`3D LUT Synth`** اختر أحد الإعدادات الجاهزة الخمسة (`classic_neutral`..`retro_crt_warm`) والحجم (`17x17x17` أو `33x33x33`) وعدّل **Lift / Gamma / Gain / Contrast / Saturation / Warmth / Highlight Rolloff** ثم اضغط **`Apply to Live Toybox`** أو **`Export .cube Outside Repo`** (خارج مستودع Git، أو عبر `--synth-lut-preset` و`--export-cube`).
+  - **المرحلة 1.8 (أجواء الطقس والوقت وحزم المظهر):** اختر من **`Weather / Time-of-Day`** (`afternoon`, `sunset`, `night`, `rain`, `snow`) مع **`Horizon Haze`** و**`Snow Density`** وزر **`Snow Flakes`** (أو `--weather-mood` و`--print-weather-moods`)، واستخدم **`Export Look Pack Outside Repo`** و**`Import Look Pack`** (`--export-look-pack` / `--import-look-pack`) لحفظ واستيراد مجلدات `look_preset.json` + `grade.cube` + `grade.cdl` خارج Git مع تراجع ذري عند الملفات التالفة.
+  - **المرحلة 1.9 (مسح الكاميرا الدوّار ومصفوفة الأجواء الخمسة):** اضبط مفاتيح البداية والنهاية (الميلان وFOV ومسافة التركيز وضبابية DoF والتوهج) وعدد الإطارات (`1..60`) أو اضغط **`Seed from Look`**، ثم اضغط **`Camera Sweep Export`** (`--export-camera-sweep` مع خيارات `--sweep-frames` و`--sweep-fps` و`--sweep-start-*` / `--sweep-end-*`) لتصدير تسلسل `sweep_0001.bmp`..`sweep_NNNN.bmp` مع `camera_sweep.json`، أو اضغط **`Export 5-Mood Matrix Outside Repo`** (`--export-mood-matrix`) لتصدير الأجواء الخمسة مع حزمها و`matrix_manifest.json` خارج مستودع Git.
+  - **المرحلة 2.0 (البحث والتصفية والمفضلة `★`):** في قسم **`Preset Search & Favorites (★)`** اكتب في حقل البحث **`Search external / synth presets...`** لتصفية قوائم **`Synth Preset`** ومكتبة **`External LUT / Preset Library`** مباشرة، واضغط زر النجمة **`☆` / `★`** بجانب أي قائمة لتمييز الإعدادات المفضلة، وفعّل زر **`★`** (`Favorites Only`) لعرض المفضلة فقط.
+- **التصدير وحزمة DaVinci Resolve ومؤشر الأداء (المرحلتان 1.4 و2.0):**
   1. اختر الدقة من **`Export Res:`** (`640x360` أو `1280x720 (HD)` أو `1920x1080 (Full HD)`).
   2. اضغط **`Export Still (BMP/PNG)...`** لتصدير لقطة ثابتة (BMP يعمل بدون اعتماديات إضافية، وPNG عبر `QImage` أو `Pillow`)، أو **`Export 4-Mood Sheet...`** لورقة مقارنة 2x2 للأجواء الأربعة.
-  3. اضغط **`Export Resolve Bundle...`** لتصدير `toybox_still.bmp` و`grade.cube` و`grade.cdl` و`look_spec.json` و`README_RESOLVE.txt` في مجلد خارجي، أو **`Export Sequence...`** لتصدير تسلسل `seq_0001.bmp`..`seq_NNNN.bmp` مع `sequence_manifest.json`.
+  3. **حزمة DaVinci Resolve المرجعية الكاملة (المرحلة 2.0):** اضغط **`Export Resolve Bundle Outside Repo`** (أو عبر سطر الأوامر `captain-hd2d-toybox.exe --export-resolve-bundle DIR`) لتصدير 8 ملفات متكاملة خارج Git: `classic_ref.bmp`، `hd2d_ref.bmp`، `depth_ref.bmp`، `look.cube`، `look.cdl`، `camera_sweep.json`، `resolve_import_guide.txt`، و`resolve_bundle.json` (كما يتوفر زر **`Export Resolve Bundle...`** السريع لتصدير `toybox_still.bmp` وملفات الدليل والدرجة، وزر **`Export Sequence...`** لتصدير تسلسل `seq_0001.bmp`..`seq_NNNN.bmp` مع `sequence_manifest.json`).
   4. اضغط **`Bench GL33 vs CPU`** لمقارنة زمن الرندر بين GPU وCPU عند الدقة المختارة وعرض النتيجة في شريط الحالة.
 
 </div>
