@@ -194,6 +194,9 @@ void validate_saved_classic_direct_keeper(const PhaseSessionState& s) {
     // predecessor operation or reinterpret unread601/HDC as new input.
     auto predecessor=s;predecessor.phase=Phase::goal_area_action;
     predecessor.current.field.selected_defenders=0;
+    // After selector2 (or menu action confirmation), 043B owns the new action
+    // choice, while unrefreshed 05FE from an action2 predecessor remains intact.
+    if(!before_choice)predecessor.action->action=2;
     // After selector2, an explicitly checked target belongs to the current
     // field choice rather than to the predecessor's inactive low-control view.
     predecessor.area_ai_target.reset();

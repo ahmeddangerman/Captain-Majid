@@ -1073,6 +1073,17 @@ void story_prelude_and_named_route3_keeper_checks() {
     const auto gk=choose_classic_direct_keeper_ai(*home,*kc);
     require(gk.keeper_menu_action && (*gk.keeper_menu_action==5 || *gk.keeper_menu_action==6),
         "Named route3 keeper did not support AI action5/6");
+    // Unrefreshed 05FE from an action2 goal_area_action predecessor remains valid after selector2 overwrites 043B.
+    {
+        auto src=fixture(11,10,52,136);
+        src.action->action=2;
+        src.current.field.ball_cell=5; // unrefreshed cell (field_cell_at(52,136) == 7)
+        const auto entered=begin_checked(src);
+        const auto c=std::make_unique<ShotContent>(chooser_content(0));
+        const auto next=choose_classic_direct_keeper_ai(entered,*c);
+        require(next.phase==Phase::direct_keeper_menu_pending && next.action->action==0 && next.current.field.ball_cell==5,
+            "Direct keeper AI selector2 rejected overwritten action with unrefreshed action2 ball_cell");
+    }
 }
 }
 int main() {
