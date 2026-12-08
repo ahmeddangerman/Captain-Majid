@@ -45,6 +45,18 @@
 #include "captain/period_runtime.hpp"
 #include "captain/classic_penalty_launch.hpp"
 #include "captain/classic_lifecycle.hpp"
+#include "captain/classic_original_penalty_session.hpp"
+#include "captain/classic_match_completion.hpp"
+#include "captain/completion_runtime.hpp"
+#include "captain/classic_campaign_cleanup.hpp"
+#include "captain/general_pass_session.hpp"
+#include "captain/classic_special_moves.hpp"
+#include "captain/classic_field_attack_choice.hpp"
+#include "captain/field_encounter_session.hpp"
+#include "captain/classic_field_pass_session.hpp"
+#include "captain/classic_home_pass_target_session.hpp"
+#include "captain/classic_control_history.hpp"
+#include "captain/classic_wait_scheduler.hpp"
 #include "captain/match_save.hpp"
 #include "captain/special_move_selection.hpp"
 #include "captain/special_move_session.hpp"
@@ -3541,6 +3553,1009 @@ CAPTAIN_LAB_NOINLINE int run_period_pk_launch_batch(const std::string& pack_path
     return 0;
 }
 
+struct PenaltyCompletionOutput {
+    std::unique_ptr<captain::PhaseSessionState> state{std::make_unique<captain::PhaseSessionState>()};
+    std::vector<captain::ControlPresentationRequest> presentation{};
+    bool needs_ack{false};
+    bool needs_buttons{false};
+    bool pk_complete{false};
+    bool keeper_alias_written{false};
+    std::optional<captain::ClassicOriginalMatchRewards> rewards{};
+    std::optional<captain::UnsupportedCapability> unsupported{};
+    std::string diagnostic{};
+    std::string runtime_hex{};
+    std::unique_ptr<captain::MatchRuntimeState> runtime{};
+};
+
+CAPTAIN_LAB_NOINLINE void apply_campaign_json(const JsonObject& obj, captain::PhaseSessionState& s) {
+    const auto cit = obj.find("campaign");
+    if (cit == obj.end() || std::holds_alternative<std::nullptr_t>(cit->second.data)) return;
+    const auto& co = require_object(cit->second, "campaign");
+    reject_unknown_keys(co, {"reserves", "misugi44d", "last_result"}, "campaign");
+    if (!s.campaign) s.campaign = captain::ClassicCampaignSessionContext{};
+    if (const auto it = co.find("reserves");
+        it != co.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+        const auto& arr = require_array(it->second, "campaign.reserves");
+        if (arr.size() != 10u) throw std::invalid_argument("campaign.reserves requires 10 entries");
+        std::array<captain::FieldPlayerState, 10> res{};
+        for (std::size_t i = 0; i < 10u; ++i) {
+            const auto& row = require_array(arr[i], "campaign.reserves[i]");
+            if (row.size() != 3u) throw std::invalid_argument("campaign.reserves[i] requires [type,level,stamina]");
+            res[i] = captain::FieldPlayerState{
+                require_uint8(row[0], "res.type"),
+                require_uint8(row[1], "res.level"),
+                require_uint16(row[2], "res.stamina")};
+        }
+        s.campaign->reserves = res;
+    }
+    if (const auto it = co.find("misugi44d");
+        it != co.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+        s.campaign->misugi44d = require_uint8(it->second, "campaign.misugi44d");
+    }
+    if (const auto it = co.find("last_result");
+        it != co.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+        const auto& lo = require_object(it->second, "campaign.last_result");
+        reject_unknown_keys(
+            lo, {"stage", "finished_stage26", "finished_period27", "goals", "route",
+                 "awarded_base", "resumed_stage26"},
+            "last_result");
+        captain::ClassicCompletedMatchRecord rec{};
+        const auto& st = require_string(lo.at("stage"), "last_result.stage");
+        if (st == "summary") rec.stage = captain::ClassicCompletedMatchStage::summary;
+        else if (st == "continued") rec.stage = captain::ClassicCompletedMatchStage::continued;
+        else if (st == "ending") rec.stage = captain::ClassicCompletedMatchStage::ending;
+        else throw std::invalid_argument("Unsupported last_result.stage");
+        rec.finished_stage26 = require_uint8(lo.at("finished_stage26"), "last_result.finished_stage26");
+        rec.finished_period27 = require_uint8(lo.at("finished_period27"), "last_result.finished_period27");
+        const auto& g = require_array(lo.at("goals"), "last_result.goals");
+        if (g.size() != 2u) throw std::invalid_argument("last_result.goals requires 2 bytes");
+        rec.goals = {require_uint8(g[0], "g[0]"), require_uint8(g[1], "g[1]")};
+        const auto& rt_str = require_string(lo.at("route"), "last_result.route");
+        using R = captain::ClassicResultRoute;
+        if (rt_str == "home_win_scene") rec.route = R::home_win_scene;
+        else if (rt_str == "loss_scene") rec.route = R::loss_scene;
+        else if (rt_str == "replay_after_draw") rec.route = R::replay_after_draw;
+        else if (rt_str == "advance_after_draw") rec.route = R::advance_after_draw;
+        else throw std::invalid_argument("Unsupported last_result.route");
+        if (const auto ai = lo.find("awarded_base"); ai != lo.end() && !std::holds_alternative<std::nullptr_t>(ai->second.data)) {
+            rec.awarded_base = require_uint16(ai->second, "last_result.awarded_base");
+        }
+        if (const auto ri = lo.find("resumed_stage26"); ri != lo.end() && !std::holds_alternative<std::nullptr_t>(ri->second.data)) {
+            rec.resumed_stage26 = require_uint8(ri->second, "last_result.resumed_stage26");
+        }
+        s.campaign->last_result = std::move(rec);
+    }
+}
+
+captain::ClassicOriginalPenaltyEntry parse_pk_entry_json(const JsonObject& obj) {
+    const auto& eo = require_object(obj.at("entry"), "entry");
+    reject_unknown_keys(
+        eo, {"actual_goals610", "count430", "cursor624", "first_side619",
+             "retained_distance62b", "order431", "order_known_mask"},
+        "pk_entry");
+    captain::ClassicOriginalPenaltyEntry entry{};
+    if (const auto it = eo.find("actual_goals610");
+        it != eo.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+        const auto& arr = require_array(it->second, "actual_goals610");
+        if (arr.size() != 2u) throw std::invalid_argument("actual_goals610 requires 2 bytes");
+        entry.actual_goals610 = std::array<std::uint8_t, 2>{
+            require_uint8(arr[0], "g[0]"), require_uint8(arr[1], "g[1]")};
+    }
+    auto opt_u8 = [&](std::string_view k) -> std::optional<std::uint8_t> {
+        const auto it = eo.find(std::string(k));
+        if (it == eo.end() || std::holds_alternative<std::nullptr_t>(it->second.data)) return std::nullopt;
+        return require_uint8(it->second, k);
+    };
+    entry.count430 = opt_u8("count430");
+    entry.cursor624 = opt_u8("cursor624");
+    entry.first_side619 = opt_u8("first_side619");
+    entry.retained_distance62b = opt_u8("retained_distance62b");
+    if (const auto it = eo.find("order431"); it != eo.end()) {
+        const auto& arr = require_array(it->second, "order431");
+        if (arr.size() != 10u) throw std::invalid_argument("order431 requires 10 bytes");
+        for (std::size_t i = 0; i < 10u; ++i) entry.order431[i] = require_uint8(arr[i], "order431[i]");
+    }
+    if (const auto it = eo.find("order_known_mask"); it != eo.end()) {
+        entry.order_known_mask = require_uint16(it->second, "order_known_mask");
+    }
+    return entry;
+}
+
+captain::ClassicOriginalPenaltyInput parse_pk_input_json(const JsonObject& obj) {
+    captain::ClassicOriginalPenaltyInput in{};
+    const auto& ev_str = require_string(obj.at("event"), "event");
+    if (ev_str == "tick") in.event = captain::ClassicOriginalPenaltyEvent::tick;
+    else if (ev_str == "buttons") in.event = captain::ClassicOriginalPenaltyEvent::buttons;
+    else if (ev_str == "presentation_complete") in.event = captain::ClassicOriginalPenaltyEvent::presentation_complete;
+    else throw std::invalid_argument("Unsupported PK event");
+    if (const auto it = obj.find("held"); it != obj.end()) in.held = require_uint8(it->second, "held");
+    if (const auto it = obj.find("pressed"); it != obj.end()) in.pressed = require_uint8(it->second, "pressed");
+    if (const auto oit = obj.find("observed");
+        oit != obj.end() && !std::holds_alternative<std::nullptr_t>(oit->second.data)) {
+        const auto& oo = require_object(oit->second, "observed");
+        reject_unknown_keys(
+            oo, {"opening_e2", "selector_random", "attack_random", "comparison_random", "presentation"},
+            "pk_observed");
+        if (const auto it = oo.find("opening_e2");
+            it != oo.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+            in.observed.opening_e2 = require_uint8(it->second, "opening_e2");
+        }
+        auto opt_pair = [&](std::string_view k) -> std::optional<std::array<std::uint8_t, 2>> {
+            const auto it = oo.find(std::string(k));
+            if (it == oo.end() || std::holds_alternative<std::nullptr_t>(it->second.data)) return std::nullopt;
+            const auto& arr = require_array(it->second, k);
+            if (arr.size() != 2u) throw std::invalid_argument(std::string(k) + " requires 2 bytes");
+            return std::array<std::uint8_t, 2>{require_uint8(arr[0], "p[0]"), require_uint8(arr[1], "p[1]")};
+        };
+        in.observed.selector_random = opt_pair("selector_random");
+        in.observed.attack_random = opt_pair("attack_random");
+        in.observed.comparison_random = opt_pair("comparison_random");
+        in.observed.presentation = parse_optional_presentation(oo);
+    }
+    return in;
+}
+
+CAPTAIN_LAB_NOINLINE std::unique_ptr<PenaltyCompletionOutput> execute_pkc_request(
+    const JsonObject& obj, const captain::PhaseSessionState& input, const captain::ShotContent& content) {
+    reject_unknown_keys(
+        obj, {"version", "op", "session_hex", "ram_hex", "entry_phase", "ram_options",
+              "lifecycle", "campaign", "entry", "event", "held", "pressed", "observed",
+              "runtime_hex", "last_sequence", "input_kind", "input_sequence",
+              "action", "target", "demo_mode", "random_values_known", "e4",
+              "period_observation", "score"},
+        "pkc_request");
+    const auto& op = require_string(obj.at("op"), "op");
+    auto out = std::make_unique<PenaltyCompletionOutput>();
+    if (op == "pk_begin") {
+        *out->state = captain::begin_classic_original_penalty_session(input, parse_pk_entry_json(obj));
+    } else if (op == "pk_advance") {
+        const captain::ClassicOriginalPenaltyContent pc{
+            &content.field_players,
+            &content.goalkeepers,
+            &content.attack.strength_curve,
+            content.goal_foul ? &*content.goal_foul : nullptr,
+            content.action_menu ? &*content.action_menu : nullptr,
+            content.goal_foul_menu ? &*content.goal_foul_menu : nullptr};
+        auto adv = captain::advance_classic_original_penalty_session(input, parse_pk_input_json(obj), pc);
+        *out->state = std::move(adv.state);
+        out->presentation = std::move(adv.presentation);
+        out->keeper_alias_written = adv.keeper_position_alias_written;
+        out->pk_complete = adv.complete;
+    } else if (op == "match_summary") {
+        *out->state = captain::prepare_classic_original_match_summary(input);
+    } else if (op == "match_rewards") {
+        if (!content.classic_result_routes || !content.experience) {
+            throw std::invalid_argument("Pack missing classic_result_routes or experience");
+        }
+        const captain::ClassicOriginalCampaignRemapContent unused{};
+        out->rewards = captain::resolve_classic_original_match_rewards(
+            input, *content.classic_result_routes, *content.experience,
+            content.classic_progression ? content.classic_progression->xp_remaps : unused);
+        *out->state = input;
+    } else if (op == "runtime_completion") {
+        auto rt = std::make_unique<captain::MatchRuntimeState>();
+        const auto id = captain::match_content_identity("pkc-batch", {}, {});
+        if (const auto rit = obj.find("runtime_hex");
+            rit != obj.end() && !std::holds_alternative<std::nullptr_t>(rit->second.data)) {
+            const auto bytes = decode_hex(require_string(rit->second, "runtime_hex"), "runtime_hex");
+            std::string raw(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+            std::istringstream in(std::move(raw), std::ios::in | std::ios::binary);
+            *rt = captain::load_match_save(in, id);
+        } else {
+            rt->session = input;
+            rt->retained_defense_action = input.keeper_menu_action;
+            if (const auto it = obj.find("last_sequence"); it != obj.end()) {
+                rt->last_sequence = require_uint16(it->second, "last_sequence");
+            }
+            if (const auto it = obj.find("demo_mode"); it != obj.end() && require_bool(it->second, "demo_mode")) {
+                rt->mode = captain::MatchTimingMode::provisional_demo;
+                rt->demo_rng = 1u;
+            }
+            if (const auto it = obj.find("random_values_known"); it != obj.end()) {
+                rt->random_values_known = require_bool(it->second, "random_values_known");
+            }
+            if (const auto it = obj.find("e4"); it != obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+                rt->random_memory.known[0xe4] = true;
+                rt->random_memory.bytes[0xe4] = require_uint8(it->second, "e4");
+            }
+        }
+        auto mc = std::make_unique<captain::MatchContent>();
+        mc->data = content;
+        if (const auto it = obj.find("period_observation");
+            it != obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+            const auto& po = require_object(it->second, "period_observation");
+            reject_unknown_keys(po, {"kickoff_display_travel"}, "po");
+            captain::ClassicLifecyclePeriodObservation obs{};
+            if (const auto k = po.find("kickoff_display_travel"); k != po.end() && !std::holds_alternative<std::nullptr_t>(k->second.data)) {
+                obs.kickoff_display_travel = require_uint16(k->second, "po.kdt");
+            }
+            mc->period_observation = obs;
+        }
+        const auto& kind_str = require_string(obj.at("input_kind"), "input_kind");
+        captain::MatchInputKind mk = captain::MatchInputKind::tick;
+        if (kind_str == "presentation_complete") mk = captain::MatchInputKind::presentation_complete;
+        else if (kind_str == "action") mk = captain::MatchInputKind::action;
+        else if (kind_str != "tick") throw std::invalid_argument("Unsupported MatchInputKind");
+        const auto seq = require_uint16(obj.at("input_sequence"), "input_sequence");
+        const auto held = obj.find("held") != obj.end() ? require_uint8(obj.at("held"), "held") : std::uint8_t{0};
+        const auto pressed = obj.find("pressed") != obj.end() ? require_uint8(obj.at("pressed"), "pressed") : std::uint8_t{0};
+        captain::MatchAction ma = captain::MatchAction::none;
+        if (const auto it = obj.find("action"); it != obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+            const auto& as = require_string(it->second, "action");
+            if (as == "pass") ma = captain::MatchAction::pass;
+            else if (as == "shot") ma = captain::MatchAction::shot;
+            else if (as != "none") throw std::invalid_argument("Unsupported MatchAction");
+        }
+        std::optional<std::uint8_t> target{};
+        if (const auto it = obj.find("target"); it != obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+            target = require_uint8(it->second, "target");
+        }
+        const captain::MatchInput mi{mk, seq, held, pressed, ma, target};
+        auto step_res = std::make_unique<captain::MatchStepResult>(captain::step_classic_completion_runtime(*rt, mi, *mc));
+        *out->state = step_res->state.session;
+        for (const auto& ev : step_res->events) out->presentation.push_back(ev.presentation);
+        out->unsupported = step_res->unsupported;
+        out->diagnostic = step_res->diagnostic;
+        std::ostringstream saved(std::ios::out | std::ios::binary);
+        captain::write_match_save(saved, step_res->state, id);
+        const auto& s_str = saved.str();
+        out->runtime_hex.reserve(s_str.size() * 2u);
+        constexpr char hex[] = "0123456789abcdef";
+        for (const unsigned char b : s_str) {
+            out->runtime_hex.push_back(hex[b >> 4u]);
+            out->runtime_hex.push_back(hex[b & 15u]);
+        }
+        out->runtime = std::make_unique<captain::MatchRuntimeState>(std::move(step_res->state));
+    } else {
+        throw std::invalid_argument(std::string("Unsupported CMJPKC1 op: ") + op);
+    }
+    out->needs_ack = captain::classic_original_penalty_needs_acknowledgement(*out->state);
+    out->needs_buttons = captain::classic_original_penalty_needs_buttons(*out->state);
+    return out;
+}
+
+CAPTAIN_LAB_NOINLINE void emit_pkc_success(std::ostream& out, const PenaltyCompletionOutput& res) {
+    const auto& s = *res.state;
+    const auto& f = s.current.field;
+    emit_common_batch_header(out, s, res.presentation);
+    out << ",\"needs_ack\":" << (res.needs_ack ? "true" : "false")
+        << ",\"needs_buttons\":" << (res.needs_buttons ? "true" : "false")
+        << ",\"pk_complete\":" << (res.pk_complete ? "true" : "false")
+        << ",\"keeper_alias_written\":" << (res.keeper_alias_written ? "true" : "false")
+        << ",\"last_carrier_cell\":" << unsigned(s.control ? s.control->last_carrier_cell : 0u)
+        << ",\"power\":" << unsigned(s.action ? s.action->power : 0u)
+        << ",\"move_cost43f\":";
+    if (s.special_move_context && s.special_move_context->move_cost43f) out << unsigned(*s.special_move_context->move_cost43f);
+    else out << "null";
+    out << ",\"prepared_strength32\":";
+    if (s.special_move_context && s.special_move_context->prepared_strength32) out << unsigned(*s.special_move_context->prepared_strength32);
+    else out << "null";
+    out << ",\"defense_effect445\":";
+    if (s.special_move_context && s.special_move_context->defense_effect445) out << unsigned(*s.special_move_context->defense_effect445);
+    else out << "null";
+    out << ",\"defense_subtype43e\":";
+    if (s.special_move_context && s.special_move_context->defense_subtype43e) out << unsigned(*s.special_move_context->defense_subtype43e);
+    else out << "null";
+    out << ",\"keeper_menu_action\":";
+    if (s.keeper_menu_action) out << unsigned(*s.keeper_menu_action); else out << "null";
+    out << ",\"physical_ball_distance62b\":";
+    if (s.physical_ball_distance62b) out << unsigned(*s.physical_ball_distance62b); else out << "null";
+    out << ",\"opponent_stage\":" << unsigned(s.experience ? s.experience->opponent_stage : 0u)
+        << ",\"xp_words\":[";
+    for (std::size_t i = 0; i < 11u; ++i) {
+        if (i != 0u) out << ',';
+        out << (s.experience ? unsigned(s.experience->totals[i]) : 0u);
+    }
+    out << "],\"lifecycle_stage\":" << (s.lifecycle ? static_cast<int>(s.lifecycle->stage) : -1)
+        << ",\"period27\":";
+    if (s.lifecycle && s.lifecycle->period27) out << unsigned(*s.lifecycle->period27); else out << "null";
+    out << ",\"misugi44d\":";
+    if (s.campaign && s.campaign->misugi44d) out << unsigned(*s.campaign->misugi44d); else out << "null";
+    out << ",\"original_penalty\":";
+    if (s.original_penalty) {
+        const auto& p = *s.original_penalty;
+        out << "{\"stage\":" << static_cast<unsigned>(p.stage)
+            << ",\"goals610\":[" << unsigned(p.goals610[0]) << ',' << unsigned(p.goals610[1]) << ']'
+            << ",\"reg_goals\":[" << unsigned(p.regulation_goals[0]) << ',' << unsigned(p.regulation_goals[1]) << ']'
+            << ",\"count430\":";
+        if (p.count430) out << unsigned(*p.count430); else out << "null";
+        out << ",\"cursor624\":";
+        if (p.cursor624) out << unsigned(*p.cursor624); else out << "null";
+        out << ",\"first_side619\":";
+        if (p.first_side619) out << unsigned(*p.first_side619); else out << "null";
+        out << ",\"order_known_mask\":" << unsigned(p.order_known_mask)
+            << ",\"order431\":[";
+        for (std::size_t i = 0; i < 10u; ++i) {
+            if (i != 0u) out << ',';
+            out << unsigned(p.order431[i]);
+        }
+        out << "]}";
+    } else out << "null";
+    out << ",\"last_result\":";
+    if (s.campaign && s.campaign->last_result) {
+        const auto& r = *s.campaign->last_result;
+        out << "{\"stage\":" << static_cast<unsigned>(r.stage)
+            << ",\"finished_stage26\":" << unsigned(r.finished_stage26)
+            << ",\"finished_period27\":" << unsigned(r.finished_period27)
+            << ",\"goals\":[" << unsigned(r.goals[0]) << ',' << unsigned(r.goals[1]) << ']'
+            << ",\"route\":" << static_cast<unsigned>(r.route)
+            << ",\"awarded_base\":";
+        if (r.awarded_base) out << unsigned(*r.awarded_base); else out << "null";
+        out << ",\"resumed_stage26\":";
+        if (r.resumed_stage26) out << unsigned(*r.resumed_stage26); else out << "null";
+        out << ",\"has_penalties\":" << (r.penalties ? "true" : "false")
+            << ",\"changed_types_count\":" << r.changed_types.size() << '}';
+    } else out << "null";
+    out << ",\"rewards\":";
+    if (res.rewards) {
+        const auto& rw = *res.rewards;
+        out << "{\"ending\":" << (rw.plan.ending ? "true" : "false")
+            << ",\"run_c578\":" << (rw.plan.run_c578 ? "true" : "false")
+            << ",\"run_b050\":" << (rw.plan.run_b050 ? "true" : "false")
+            << ",\"stage26_written\":";
+        if (rw.plan.stage26_written) out << unsigned(*rw.plan.stage26_written); else out << "null";
+        out << ",\"awarded_base\":";
+        if (rw.awarded_base) out << unsigned(*rw.awarded_base); else out << "null";
+        out << ",\"misugi44d\":";
+        if (rw.misugi44d) out << unsigned(*rw.misugi44d); else out << "null";
+        out << ",\"opponent_stage\":" << unsigned(rw.experience.opponent_stage)
+            << ",\"xp_words\":[";
+        for (std::size_t i = 0; i < 11u; ++i) {
+            if (i != 0u) out << ',';
+            out << unsigned(rw.experience.totals[i]);
+        }
+        out << "]}";
+    } else out << "null";
+    out << ",\"unsupported\":";
+    if (res.unsupported) write_json_string(out, captain::capability_name(*res.unsupported)); else out << "null";
+    out << ",\"diagnostic\":";
+    write_json_string(out, res.diagnostic);
+    out << ",\"runtime_hex\":";
+    write_json_string(out, res.runtime_hex);
+    out << ",\"last_sequence\":" << (res.runtime ? res.runtime->last_sequence : 0u)
+        << ",\"game_mode\":" << unsigned(s.recovery ? s.recovery->game_mode : 0u)
+        << ",\"clock_remaining\":" << unsigned(s.current.clock.remaining)
+        << ",\"owner_stamina\":" << unsigned(f.roster[f.ball_owner].stamina) << "}\n";
+}
+
+CAPTAIN_LAB_NOINLINE int run_penalty_completion_batch(const std::string& pack_path) {
+    std::unique_ptr<captain::ShotContent> content;
+    try {
+        content = load_shot_content_unique(pack_path);
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        bool blank = true;
+        for (const unsigned char ch : line) {
+            if (!std::isspace(ch)) { blank = false; break; }
+        }
+        if (blank) continue;
+
+        std::unique_ptr<captain::PhaseSessionState> decoded_state{};
+        std::string pre_session_hex;
+        try {
+            const auto parsed = JsonParser(line).parse();
+            const auto& obj = require_object(parsed, "request");
+            const auto ver_it = obj.find("version");
+            if (ver_it == obj.end() || require_string(ver_it->second, "version") != "CMJPKC1") {
+                throw std::invalid_argument("Expected CMJPKC1 request version");
+            }
+            std::unique_ptr<captain::PhaseSessionState> input{};
+            if (obj.find("runtime_hex") != obj.end()) {
+                input = std::make_unique<captain::PhaseSessionState>();
+            } else {
+                input = decode_batch_session(obj, decoded_state, pre_session_hex, false);
+                if (obj.find("ram_hex") != obj.end()) {
+                    apply_lifecycle_json(obj, *input);
+                    apply_campaign_json(obj, *input);
+                    if (const auto it = obj.find("score");
+                        it != obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+                        const auto& arr = require_array(it->second, "score");
+                        if (arr.size() != 3u) throw std::invalid_argument("score requires 3 bytes");
+                        input->score = captain::MatchScoreContext{
+                            require_uint8(arr[0], "s[0]"), require_uint8(arr[1], "s[1]"), require_uint8(arr[2], "s[2]")};
+                    }
+                    pre_session_hex = serialize_session_hex(*input);
+                    decoded_state = std::make_unique<captain::PhaseSessionState>(*input);
+                }
+            }
+            const auto out = execute_pkc_request(obj, *input, *content);
+            emit_pkc_success(std::cout, *out);
+        } catch (const std::exception& e) {
+            emit_batch_error(std::cout, e.what(), decoded_state, pre_session_hex);
+        }
+    }
+    std::cout.flush();
+    return 0;
+}
+
+struct SpecialStoryFlightOutput {
+    std::unique_ptr<captain::PhaseSessionState> state{std::make_unique<captain::PhaseSessionState>()};
+    std::vector<captain::ControlPresentationRequest> presentation{};
+    captain::ClockContinuation clock{captain::ClockContinuation::ready};
+    std::optional<captain::GeneralPassContactRoute> route{};
+    std::optional<captain::GeneralPassComparison> comparison{};
+    std::vector<captain::SpecialMoveEntry> moves{};
+};
+
+captain::GeneralPassComparison compute_or_parse_general_flight_cmp(
+    const JsonObject& obj, const captain::PhaseSessionState& input, const captain::ShotContent& content) {
+    const auto def_id = require_uint8(obj.at("defender"), "defender");
+    const auto flag = obj.find("flag") != obj.end() ? require_uint8(obj.at("flag"), "flag") : std::uint8_t{0};
+    auto cmp = captain::compare_general_flight_defender(input, def_id, flag, content);
+    if (const auto it = obj.find("defense_action_override");
+        it != obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+        cmp.defense_action = require_uint8(it->second, "defense_action_override");
+    }
+    return cmp;
+}
+
+CAPTAIN_LAB_NOINLINE std::unique_ptr<SpecialStoryFlightOutput> execute_ssf_request(
+    const JsonObject& obj, const captain::PhaseSessionState& input, const captain::ShotContent& content) {
+    reject_unknown_keys(
+        obj, {"version", "op", "session_hex", "ram_hex", "entry_phase", "ram_options",
+              "actor", "namespace_id", "action", "pressed", "baseline",
+              "defender", "flag", "defense_action", "defense_action_override",
+              "effect_random_first", "ball_variant", "is_defense", "rules"},
+        "ssf_request");
+    const auto& op = require_string(obj.at("op"), "op");
+    auto out = std::make_unique<SpecialStoryFlightOutput>();
+    if (op == "sm_begin") {
+        const auto actor = require_uint8(obj.at("actor"), "actor");
+        const auto ns = static_cast<captain::SpecialMoveNamespace>(require_uint8(obj.at("namespace_id"), "namespace_id"));
+        const auto action = require_uint8(obj.at("action"), "action");
+        *out->state = captain::begin_session_special_move_menu(input, actor, ns, action, content);
+    } else if (op == "sm_poll") {
+        *out->state = captain::poll_session_special_move_menu(input, require_uint8(obj.at("pressed"), "pressed"));
+    } else if (op == "sm_inspect") {
+        *out->state = captain::inspect_session_special_move_menu(input, content);
+    } else if (op == "sm_normalize") {
+        *out->state = captain::normalize_session_special_move_attack(input);
+    } else if (op == "collect_moves") {
+        const auto actor = require_uint8(obj.at("actor"), "actor");
+        const auto action = require_uint8(obj.at("action"), "action");
+        const auto bv = require_uint8(obj.at("ball_variant"), "ball_variant");
+        const auto is_def = require_bool(obj.at("is_defense"), "is_defense");
+        captain::SpecialMoveCatalog cat{};
+        if (const auto rit = obj.find("rules");
+            rit != obj.end() && !std::holds_alternative<std::nullptr_t>(rit->second.data)) {
+            for (const auto& rv : require_array(rit->second, "rules")) {
+                const auto& ro = require_object(rv, "rule");
+                reject_unknown_keys(ro, {"player_type", "action", "subtype", "ball_context", "required_teammate", "require_unstunned"}, "rule");
+                captain::SpecialMoveRule r{};
+                r.player_type = require_uint8(ro.at("player_type"), "r.player_type");
+                r.action = require_uint8(ro.at("action"), "r.action");
+                r.subtype = require_uint8(ro.at("subtype"), "r.subtype");
+                if (const auto bc = ro.find("ball_context"); bc != ro.end()) {
+                    r.ball_context = static_cast<captain::SpecialMoveBallContext>(require_uint8(bc->second, "r.ball_context"));
+                }
+                if (const auto rt = ro.find("required_teammate");
+                    rt != ro.end() && !std::holds_alternative<std::nullptr_t>(rt->second.data)) {
+                    r.required_teammate_type = require_uint8(rt->second, "r.required_teammate");
+                }
+                if (const auto ru = ro.find("require_unstunned"); ru != ro.end()) {
+                    r.require_unstunned_teammate = require_bool(ru->second, "r.require_unstunned");
+                }
+                cat.rules.push_back(r);
+            }
+        }
+        const auto& moves_table = is_def ? content.defense.moves : content.attack.moves;
+        if (action >= moves_table.size()) throw std::invalid_argument("Action exceeds move table");
+        out->moves = captain::collect_available_moves(input.current.field, actor, action, bv, is_def, moves_table[action], cat);
+        *out->state = input;
+    } else if (op == "story_normalize") {
+        auto step = captain::normalize_session_special_shot(input);
+        *out->state = std::move(step.state);
+        out->presentation = std::move(step.presentation);
+    } else if (op == "story_prepare") {
+        auto step = captain::prepare_session_scripted_shot(input, content);
+        *out->state = std::move(step.state);
+        out->presentation = std::move(step.presentation);
+    } else if (op == "story_goal") {
+        const auto& arr = require_array(obj.at("baseline"), "baseline");
+        if (arr.size() != 3u) throw std::invalid_argument("baseline requires 3 bytes");
+        const captain::MatchScoreContext base{
+            require_uint8(arr[0], "b[0]"), require_uint8(arr[1], "b[1]"), require_uint8(arr[2], "b[2]")};
+        auto step = captain::register_session_scripted_goal(input, base, content);
+        *out->state = std::move(step.state);
+        out->presentation = std::move(step.presentation);
+    } else if (op == "flight_compare_general") {
+        out->comparison = compute_or_parse_general_flight_cmp(obj, input, content);
+        *out->state = input;
+    } else if (op == "flight_tail_general") {
+        const auto cmp = compute_or_parse_general_flight_cmp(obj, input, content);
+        const auto da = require_uint8(obj.at("defense_action"), "defense_action");
+        auto tail = captain::apply_general_flight_result_tail(input, cmp, da, content);
+        *out->state = std::move(tail.state);
+        out->clock = tail.clock;
+        out->comparison = cmp;
+    } else if (op == "flight_ack_general") {
+        const auto flag = require_uint8(obj.at("flag"), "flag");
+        const auto cmp = compute_or_parse_general_flight_cmp(obj, input, content);
+        std::optional<std::uint8_t> sample{};
+        if (const auto it = obj.find("effect_random_first");
+            it != obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+            sample = require_uint8(it->second, "effect_random_first");
+        }
+        auto adv = captain::acknowledge_general_flight_contact(input, cmp, flag, content, sample);
+        *out->state = std::move(adv.state);
+        out->clock = adv.clock;
+        out->route = adv.route;
+        out->comparison = cmp;
+    } else if (op == "flight_resume_general") {
+        const auto flag = require_uint8(obj.at("flag"), "flag");
+        auto adv = captain::resume_general_flight_contact_after_clock(input, flag, content);
+        *out->state = std::move(adv.state);
+        out->clock = adv.clock;
+        out->route = adv.route;
+    } else if (op == "flight_resume_special") {
+        auto adv = captain::resume_special_flight_contact_after_clock(input, content);
+        if (adv.route == captain::GeneralPassContactRoute::next_defender) {
+            adv.state.phase = captain::FieldSessionPhase::flight_contact_pending;
+        } else if (adv.route == captain::GeneralPassContactRoute::blocked_ball) {
+            adv.state.phase = captain::FieldSessionPhase::ball_recovery;
+        } else if (adv.route == captain::GeneralPassContactRoute::intercepted) {
+            adv.state.phase = captain::FieldSessionPhase::player_control;
+        }
+        *out->state = std::move(adv.state);
+        out->clock = adv.clock;
+        out->route = adv.route;
+    } else {
+        throw std::invalid_argument(std::string("Unsupported CMJSSF1 op: ") + op);
+    }
+    return out;
+}
+
+CAPTAIN_LAB_NOINLINE void emit_ssf_success(std::ostream& out, const SpecialStoryFlightOutput& res) {
+    const auto& s = *res.state;
+    const auto& f = s.current.field;
+    emit_common_batch_header(out, s, res.presentation);
+    out << ",\"clock\":";
+    write_json_string(out, clock_continuation_token(res.clock));
+    out << ",\"route\":";
+    if (res.route) write_json_string(out, general_pass_route_token(*res.route)); else out << "null";
+    out << ",\"power\":" << unsigned(s.action ? s.action->power : 0u)
+        << ",\"move_effect\":" << unsigned(s.action ? s.action->move_effect : 0u)
+        << ",\"move_flags\":" << unsigned(s.action ? s.action->move_flags : 0u)
+        << ",\"clock_ball_mode\":" << unsigned(s.current.clock.ball_mode)
+        << ",\"clock_script_flags\":" << unsigned(s.current.clock.script_flags)
+        << ",\"shared_recovery_flags\":" << unsigned(s.current.shared_recovery_flags)
+        << ",\"shared_recovery_timer\":" << unsigned(s.current.shared_recovery_timer)
+        << ",\"travel_accumulator\":" << unsigned(s.control ? s.control->travel_accumulator : 0u)
+        << ",\"display_parameter\":" << unsigned(s.control ? s.control->display_parameter : 0u)
+        << ",\"motion_requested\":" << unsigned(s.control ? s.control->motion_requested : 0u)
+        << ",\"owner_stamina\":" << unsigned(f.roster[f.ball_owner].stamina)
+        << ",\"opp_stamina\":" << unsigned(s.recovery && s.recovery->opposing_player < 22u ? f.roster[s.recovery->opposing_player].stamina : 0u)
+        << ",\"flags448\":";
+    if (s.special_move_context && s.special_move_context->flags448) out << unsigned(*s.special_move_context->flags448);
+    else out << "null";
+    out << ",\"move_cost43f\":";
+    if (s.special_move_context && s.special_move_context->move_cost43f) out << unsigned(*s.special_move_context->move_cost43f);
+    else out << "null";
+    out << ",\"prepared_strength32\":";
+    if (s.special_move_context && s.special_move_context->prepared_strength32) out << unsigned(*s.special_move_context->prepared_strength32);
+    else out << "null";
+    out << ",\"xp_words\":[";
+    for (std::size_t i = 0; i < 11u; ++i) {
+        if (i != 0u) out << ',';
+        out << (s.experience ? unsigned(s.experience->totals[i]) : 0u);
+    }
+    out << "],\"scored_goal\":" << (s.boundary_restart && s.boundary_restart->scored_goal ? "true" : "false")
+        << ",\"sm_menu\":";
+    if (s.special_move_context && s.special_move_context->menu) {
+        const auto& m = *s.special_move_context->menu;
+        out << "{\"stage\":" << static_cast<unsigned>(m.stage)
+            << ",\"uses_chooser\":" << (m.uses_chooser ? "true" : "false")
+            << ",\"cursor\":" << unsigned(m.chooser.cursor)
+            << ",\"raw_result\":";
+        if (m.chooser.result) out << unsigned(*m.chooser.result); else out << "null";
+        out << ",\"selected_raw\":";
+        if (m.selected_raw_subtype) out << unsigned(*m.selected_raw_subtype); else out << "null";
+        out << ",\"normalized\":";
+        if (m.normalized_subtype) out << unsigned(*m.normalized_subtype); else out << "null";
+        out << ",\"inspection\":";
+        if (m.inspection) {
+            out << "{\"raw_cost\":" << m.inspection->raw_cost
+                << ",\"effect\":" << unsigned(m.inspection->effect)
+                << ",\"flags\":" << unsigned(m.inspection->flags)
+                << ",\"affordable\":" << (m.inspection->affordable ? "true" : "false") << '}';
+        } else out << "null";
+        out << '}';
+    } else out << "null";
+    out << ",\"comparison\":";
+    if (res.comparison) {
+        const auto& c = *res.comparison;
+        out << "{\"defender\":" << unsigned(c.defender)
+            << ",\"defense_action\":" << unsigned(c.defense_action)
+            << ",\"defender_power\":" << unsigned(c.contact.defender_power)
+            << ",\"result_code\":" << unsigned(c.contact.result_code)
+            << ",\"loss\":" << unsigned(c.contact.loss)
+            << ",\"score\":" << unsigned(c.contact.score) << '}';
+    } else out << "null";
+    out << ",\"moves\":[";
+    for (std::size_t i = 0; i < res.moves.size(); ++i) {
+        if (i != 0u) out << ',';
+        const auto& mv = res.moves[i];
+        out << "{\"subtype\":" << unsigned(mv.subtype)
+            << ",\"raw_cost\":" << mv.raw_cost
+            << ",\"effective_cost\":" << mv.effective_cost
+            << ",\"effect\":" << unsigned(mv.move_effect)
+            << ",\"affordable\":" << (mv.affordable ? "true" : "false") << '}';
+    }
+    out << "]}\n";
+}
+
+CAPTAIN_LAB_NOINLINE int run_special_story_flight_batch(const std::string& pack_path) {
+    std::unique_ptr<captain::ShotContent> content;
+    try {
+        content = load_shot_content_unique(pack_path);
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        bool blank = true;
+        for (const unsigned char ch : line) {
+            if (!std::isspace(ch)) { blank = false; break; }
+        }
+        if (blank) continue;
+
+        std::unique_ptr<captain::PhaseSessionState> decoded_state{};
+        std::string pre_session_hex;
+        try {
+            const auto parsed = JsonParser(line).parse();
+            const auto& obj = require_object(parsed, "request");
+            const auto ver_it = obj.find("version");
+            if (ver_it == obj.end() || require_string(ver_it->second, "version") != "CMJSSF1") {
+                throw std::invalid_argument("Expected CMJSSF1 request version");
+            }
+            const auto input = decode_batch_session(obj, decoded_state, pre_session_hex);
+            const auto out = execute_ssf_request(obj, *input, *content);
+            emit_ssf_success(std::cout, *out);
+        } catch (const std::exception& e) {
+            emit_batch_error(std::cout, e.what(), decoded_state, pre_session_hex);
+        }
+    }
+    std::cout.flush();
+    return 0;
+}
+
+struct FieldChoicePassWaitOutput {
+    std::unique_ptr<captain::PhaseSessionState> state{std::make_unique<captain::PhaseSessionState>()};
+    std::vector<captain::ControlPresentationRequest> presentation{};
+    std::optional<captain::ClassicFieldAttackChoice> choice{};
+    std::optional<std::uint8_t> prelude_script{};
+    std::optional<std::uint8_t> repeat_script{};
+    std::vector<std::uint8_t> partners{};
+    bool validator_ok{false};
+    bool predicate_val{false};
+    std::optional<captain::ClassicWaitQueue> wait_queue{};
+    std::optional<captain::ObservedAnnouncementWaitCursor> wait_cursor{};
+    std::optional<std::uint32_t> demo_rng{};
+    bool random_values_known{false};
+};
+
+captain::ClassicWaitQueue parse_wait_queue_json(const JsonObject& obj) {
+    std::vector<captain::ControlPresentationRequest> reqs;
+    for (const auto& rv : require_array(obj.at("requests"), "requests")) {
+        const auto& ro = require_object(rv, "request");
+        reject_unknown_keys(ro, {"kind", "id", "slot"}, "wait_req");
+        const auto& ks = require_string(ro.at("kind"), "kind");
+        captain::ControlPresentationKind k = captain::ControlPresentationKind::wait_frames;
+        if (ks == "display") k = captain::ControlPresentationKind::display;
+        else if (ks == "script") k = captain::ControlPresentationKind::script;
+        else if (ks == "wait_frames") k = captain::ControlPresentationKind::wait_frames;
+        else throw std::invalid_argument("Unsupported ControlPresentationKind");
+        const auto id = require_uint8(ro.at("id"), "id");
+        const auto slot = ro.find("slot") != ro.end() ? require_uint8(ro.at("slot"), "slot") : std::uint8_t{0};
+        reqs.push_back(captain::ControlPresentationRequest{k, id, slot});
+    }
+    const bool gate = obj.find("gate_scripts") != obj.end() && require_bool(obj.at("gate_scripts"), "gate_scripts");
+    auto q = captain::build_classic_wait_queue(reqs, gate);
+    const auto acks = obj.find("ack_count") != obj.end() ? require_uint8(obj.at("ack_count"), "ack_count") : std::uint8_t{0};
+    for (unsigned i = 0; i < acks; ++i) {
+        q = captain::acknowledge_classic_wait_presentation(q);
+    }
+    return q;
+}
+
+CAPTAIN_LAB_NOINLINE void apply_fcpw_pass_target_json(const JsonObject& obj, captain::PhaseSessionState& s) {
+    if (const auto it = obj.find("candidates");
+        it != obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+        const auto& co = require_object(it->second, "candidates");
+        captain::OrdinaryPassCandidateContext c{};
+        c.candidates.count = require_uint8(co.at("count"), "c.count");
+        c.candidates.allied_count = require_uint8(co.at("allied_count"), "c.allied_count");
+        const auto& arr = require_array(co.at("ids"), "c.ids");
+        if (arr.size() != 4u) throw std::invalid_argument("c.ids requires 4 bytes");
+        for (std::size_t i = 0; i < 4u; ++i) c.candidates.ids[i] = require_uint8(arr[i], "c.ids[i]");
+        c.scanned = require_bool(co.at("scanned"), "c.scanned");
+        s.ordinary_pass_candidates = c;
+    }
+    if (const auto it = obj.find("recipient");
+        it != obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+        s.ordinary_pass_recipient = require_uint8(it->second, "recipient");
+    }
+    if (const auto it = obj.find("human_pass_cursor");
+        it != obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+        s.human_pass_cursor = require_uint8(it->second, "human_pass_cursor");
+    }
+}
+
+CAPTAIN_LAB_NOINLINE std::unique_ptr<FieldChoicePassWaitOutput> execute_fcpw_request(
+    const JsonObject& obj, const captain::PhaseSessionState& input, const captain::ShotContent& content) {
+    reject_unknown_keys(
+        obj, {"version", "op", "session_hex", "ram_hex", "entry_phase", "ram_options",
+              "lifecycle", "omit_special_moves", "apply_prelude", "repeat_prelude",
+              "flight_pos", "distance", "quarter_wave", "requests", "gate_scripts",
+              "ack_count", "observations", "steps", "demo_rng", "random_values_known",
+              "initial_index", "first_observation", "candidates", "recipient", "human_pass_cursor"},
+        "fcpw_request");
+    const auto& op = require_string(obj.at("op"), "op");
+    auto out = std::make_unique<FieldChoicePassWaitOutput>();
+    *out->state = input;
+
+    if (op == "field_attack_choice") {
+        auto mod_content = std::make_unique<captain::ShotContent>(content);
+        if (obj.find("omit_special_moves") != obj.end() && require_bool(obj.at("omit_special_moves"), "omit_special_moves")) {
+            mod_content->special_moves.reset();
+        }
+        out->choice = captain::choose_classic_field_attack(input, *mod_content);
+        if (obj.find("apply_prelude") != obj.end() && require_bool(obj.at("apply_prelude"), "apply_prelude")) {
+            out->prelude_script = captain::apply_classic_field_ai_story_prelude(*out->state, out->choice->story_candidate);
+            if (obj.find("repeat_prelude") != obj.end() && require_bool(obj.at("repeat_prelude"), "repeat_prelude")) {
+                out->repeat_script = captain::apply_classic_field_ai_story_prelude(*out->state, out->choice->story_candidate);
+            }
+        }
+    } else if (op == "one_two_partners") {
+        out->partners = captain::field_one_two_partners(input.current.field);
+    } else if (op == "pass_target_prep") {
+        if (!content.ai_pass_defense) throw std::invalid_argument("Pack missing ai_pass_defense");
+        *out->state = captain::prepare_field_encounter_pass_target(input, *content.ai_pass_defense);
+    } else if (op == "pass_flight_begin") {
+        if (!content.movement) throw std::invalid_argument("Pack missing movement");
+        auto vel = parse_optional_velocity_qwave(obj);
+        if (!vel) throw std::invalid_argument("pass_flight_begin requires quarter_wave");
+        const auto pos = parse_flight_pos_array(obj);
+        const auto dist = require_uint8(obj.at("distance"), "distance");
+        *out->state = captain::begin_field_encounter_pass_flight(input, pos, dist, content.movement->geometry, *vel);
+    } else if (op == "pass_one_two_return") {
+        if (!content.movement) throw std::invalid_argument("Pack missing movement");
+        auto vel = parse_optional_velocity_qwave(obj);
+        if (!vel) throw std::invalid_argument("pass_one_two_return requires quarter_wave");
+        *out->state = captain::begin_field_encounter_one_two_return(input, content.movement->geometry, *vel);
+    } else if (op == "validate_saved_control") {
+        out->predicate_val = captain::is_saved_classic_control(input);
+        captain::validate_saved_classic_control(input);
+        out->validator_ok = true;
+    } else if (op == "validate_saved_field_pass") {
+        out->predicate_val = captain::is_saved_classic_field_pass(input);
+        captain::validate_saved_classic_field_pass(input);
+        out->validator_ok = true;
+    } else if (op == "validate_saved_home_pass_target") {
+        apply_fcpw_pass_target_json(obj, *out->state);
+        out->predicate_val = captain::is_saved_classic_home_pass_target(*out->state);
+        captain::validate_saved_classic_home_pass_target(*out->state);
+        out->validator_ok = true;
+    } else if (op == "wait_queue_observed") {
+        auto q = parse_wait_queue_json(obj);
+        const auto* cur_step = q.current();
+        if (!cur_step) throw std::invalid_argument("wait_queue_observed needs an active wait step");
+        captain::RuntimeRandomProvenance init_prov{};
+        if (const auto it = obj.find("initial_index");
+            it != obj.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+            init_prov.index = require_uint8(it->second, "initial_index");
+        }
+        init_prov.values_known = obj.find("random_values_known") != obj.end() &&
+            require_bool(obj.at("random_values_known"), "random_values_known");
+        const auto first_obs = obj.find("first_observation") != obj.end()
+            ? static_cast<std::uint64_t>(require_uint16(obj.at("first_observation"), "first_observation"))
+            : std::uint64_t{0};
+        auto cursor = std::make_unique<captain::ObservedAnnouncementWaitCursor>(
+            captain::begin_observed_announcement_wait(input.current.field, init_prov, cur_step->remaining_frames, first_obs));
+        for (const auto& ov : require_array(obj.at("observations"), "observations")) {
+            const auto& oo = require_object(ov, "obs");
+            reject_unknown_keys(
+                oo, {"observation", "random_index", "values_known", "carry",
+                     "models_single_random_update", "sound_bytes"},
+                "wait_obs");
+            auto obs = std::make_unique<captain::ObservedAnnouncementWaitFrame>();
+            obs->observation = require_uint16(oo.at("observation"), "obs.observation");
+            if (const auto it = oo.find("random_index");
+                it != oo.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+                obs->provenance.index = require_uint8(it->second, "obs.random_index");
+            }
+            obs->provenance.values_known = oo.find("values_known") != oo.end() &&
+                require_bool(oo.at("values_known"), "obs.values_known");
+            if (const auto it = oo.find("carry");
+                it != oo.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+                obs->incoming_carry = require_bool(it->second, "obs.carry");
+            }
+            obs->models_single_random_update = oo.find("models_single_random_update") != oo.end() &&
+                require_bool(oo.at("models_single_random_update"), "obs.models_single_random_update");
+            obs->field = cursor->field;
+            captain::project_field_random_memory(*obs->field, obs->memory);
+            if (cursor->provenance.index) {
+                obs->memory.known[0xe1] = true;
+                obs->memory.bytes[0xe1] = *cursor->provenance.index;
+            }
+            obs->memory.known[0xe2] = true;
+            obs->memory.bytes[0xe2] = cursor->field.random_first;
+            obs->memory.known[0xe3] = true;
+            obs->memory.bytes[0xe3] = cursor->field.random_second;
+            if (const auto it = oo.find("sound_bytes");
+                it != oo.end() && !std::holds_alternative<std::nullptr_t>(it->second.data)) {
+                const auto& arr = require_array(it->second, "obs.sound_bytes");
+                if (arr.size() != 256u) throw std::invalid_argument("obs.sound_bytes requires 256 ints");
+                for (std::size_t i = 0; i < 256u; ++i) {
+                    obs->memory.bytes[0x700u + i] = require_uint8(arr[i], "obs.sound_bytes[i]");
+                    obs->memory.known[0x700u + i] = true;
+                }
+            }
+            auto res = captain::step_classic_wait_queue_observed(q, *cursor, *obs);
+            q = std::move(res.queue);
+            *cursor = std::move(res.wait_cursor);
+        }
+        out->state->current.field = cursor->field;
+        out->wait_queue = std::move(q);
+        out->wait_cursor = std::move(*cursor);
+    } else if (op == "wait_queue_provisional") {
+        auto q = parse_wait_queue_json(obj);
+        auto field = input.current.field;
+        auto rng = static_cast<std::uint32_t>(require_uint16(obj.at("demo_rng"), "demo_rng"));
+        auto mem = std::make_unique<captain::RuntimeRandomMemory>();
+        mem->known.fill(true);
+        std::optional<std::uint8_t> ridx = require_uint8(obj.at("initial_index"), "initial_index");
+        bool rknown = require_bool(obj.at("random_values_known"), "random_values_known");
+        const auto steps = require_uint8(obj.at("steps"), "steps");
+        for (unsigned i = 0; i < steps; ++i) {
+            auto res = captain::step_classic_wait_queue_provisional(q, field, rng, *mem, ridx, rknown);
+            q = std::move(res.queue);
+            field = res.field;
+            rng = res.demo_rng;
+            *mem = res.random_memory;
+            ridx = res.random_index;
+            rknown = res.random_values_known;
+        }
+        out->state->current.field = field;
+        out->wait_queue = std::move(q);
+        out->demo_rng = rng;
+        out->random_values_known = rknown;
+    } else {
+        throw std::invalid_argument(std::string("Unsupported CMJFCPW1 op: ") + op);
+    }
+    return out;
+}
+
+CAPTAIN_LAB_NOINLINE void emit_fcpw_success(std::ostream& out, const FieldChoicePassWaitOutput& res) {
+    const auto& s = *res.state;
+    const auto& f = s.current.field;
+    emit_common_batch_header(out, s, res.presentation);
+    out << ",\"validator_ok\":" << (res.validator_ok ? "true" : "false")
+        << ",\"predicate_val\":" << (res.predicate_val ? "true" : "false")
+        << ",\"random_first\":" << unsigned(f.random_first)
+        << ",\"random_second\":" << unsigned(f.random_second)
+        << ",\"auxiliary\":" << unsigned(s.action ? s.action->auxiliary : 0u)
+        << ",\"x_jitter_control\":" << unsigned(s.recovery ? s.recovery->x_jitter_control : 0u)
+        << ",\"special_flags\":" << unsigned(s.scheduling ? s.scheduling->special_flags : 0u)
+        << ",\"special_owner_flags\":" << unsigned(s.recovery ? s.recovery->special_owner_flags : 0u)
+        << ",\"script_flags\":" << unsigned(s.current.clock.script_flags)
+        << ",\"roster12_stamina\":" << unsigned(f.roster[12].stamina)
+        << ",\"roster20_stamina\":" << unsigned(f.roster[20].stamina)
+        << ",\"choice\":";
+    if (res.choice) {
+        const auto& c = *res.choice;
+        out << "{\"action\":" << unsigned(c.action)
+            << ",\"raw_subtype\":" << unsigned(c.raw_subtype)
+            << ",\"random_first\":" << unsigned(c.random_first)
+            << ",\"recipient\":";
+        if (c.recipient) out << unsigned(*c.recipient); else out << "null";
+        out << ",\"cell\":";
+        if (c.cell) out << unsigned(*c.cell); else out << "null";
+        out << ",\"story_candidate\":";
+        if (c.story_candidate) out << unsigned(*c.story_candidate); else out << "null";
+        out << '}';
+    } else out << "null";
+    out << ",\"prelude_script\":";
+    if (res.prelude_script) out << unsigned(*res.prelude_script); else out << "null";
+    out << ",\"repeat_script\":";
+    if (res.repeat_script) out << unsigned(*res.repeat_script); else out << "null";
+    out << ",\"partners\":[";
+    for (std::size_t i = 0; i < res.partners.size(); ++i) {
+        if (i != 0u) out << ',';
+        out << unsigned(res.partners[i]);
+    }
+    out << "],\"area_ai_target\":";
+    if (s.area_ai_target) {
+        out << "{\"recipient\":" << unsigned(s.area_ai_target->recipient)
+            << ",\"cell\":" << unsigned(s.area_ai_target->cell) << '}';
+    } else out << "null";
+    out << ",\"shot_flight\":";
+    if (s.shot_flight) {
+        out << "{\"distance\":" << unsigned(s.shot_flight->distance)
+            << ",\"destination\":" << unsigned(s.shot_flight->destination)
+            << ",\"counter\":" << unsigned(s.shot_flight->counter)
+            << ",\"loose_ball\":" << (s.shot_flight->loose_ball ? "true" : "false") << '}';
+    } else out << "null";
+    out << ",\"ball_trajectory\":";
+    if (s.ball_trajectory) {
+        out << "{\"x\":" << s.ball_trajectory->x << ",\"y\":" << s.ball_trajectory->y
+            << ",\"vx\":" << s.ball_trajectory->vx << ",\"vy\":" << s.ball_trajectory->vy
+            << ",\"dir\":" << unsigned(s.ball_trajectory->direction)
+            << ",\"flags\":" << unsigned(s.ball_trajectory->flags) << '}';
+    } else out << "null";
+    out << ",\"wait_queue\":";
+    if (res.wait_queue) {
+        const auto& q = *res.wait_queue;
+        out << "{\"cursor\":" << q.cursor
+            << ",\"complete\":" << (q.complete() ? "true" : "false")
+            << ",\"remaining_frames\":" << (q.current() ? q.current()->remaining_frames : 0u) << '}';
+    } else out << "null";
+    out << ",\"wait_cursor_remaining\":" << (res.wait_cursor ? unsigned(res.wait_cursor->remaining_frames) : 0u)
+        << ",\"wait_cursor_index\":";
+    if (res.wait_cursor && res.wait_cursor->provenance.index) out << unsigned(*res.wait_cursor->provenance.index);
+    else out << "null";
+    out << ",\"wait_cursor_values_known\":" << (res.wait_cursor && res.wait_cursor->provenance.values_known ? "true" : "false")
+        << ",\"demo_rng\":";
+    if (res.demo_rng) out << *res.demo_rng; else out << "null";
+    out << ",\"random_values_known\":" << (res.random_values_known ? "true" : "false")
+        << "}\n";
+}
+
+CAPTAIN_LAB_NOINLINE int run_field_choice_pass_wait_batch(const std::string& pack_path) {
+    std::unique_ptr<captain::ShotContent> content;
+    try {
+        content = load_shot_content_unique(pack_path);
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        bool blank = true;
+        for (const unsigned char ch : line) {
+            if (!std::isspace(ch)) { blank = false; break; }
+        }
+        if (blank) continue;
+
+        std::unique_ptr<captain::PhaseSessionState> decoded_state{};
+        std::string pre_session_hex;
+        try {
+            const auto parsed = JsonParser(line).parse();
+            const auto& obj = require_object(parsed, "request");
+            const auto ver_it = obj.find("version");
+            if (ver_it == obj.end() || require_string(ver_it->second, "version") != "CMJFCPW1") {
+                throw std::invalid_argument("Expected CMJFCPW1 request version");
+            }
+            std::unique_ptr<captain::PhaseSessionState> input{};
+            if (obj.find("session_hex") != obj.end() || obj.find("ram_hex") != obj.end()) {
+                input = decode_batch_session(obj, decoded_state, pre_session_hex, false);
+                if (obj.find("ram_hex") != obj.end()) {
+                    apply_lifecycle_json(obj, *input);
+                    apply_fcpw_pass_target_json(obj, *input);
+                    pre_session_hex = serialize_session_hex(*input);
+                    decoded_state = std::make_unique<captain::PhaseSessionState>(*input);
+                }
+            } else {
+                input = std::make_unique<captain::PhaseSessionState>();
+            }
+            const auto out = execute_fcpw_request(obj, *input, *content);
+            emit_fcpw_success(std::cout, *out);
+        } catch (const std::exception& e) {
+            emit_batch_error(std::cout, e.what(), decoded_state, pre_session_hex);
+        }
+    }
+    std::cout.flush();
+    return 0;
+}
+
 struct DmdfBatchOutput {
     std::unique_ptr<captain::PhaseSessionState> state{std::make_unique<captain::PhaseSessionState>()};
     std::vector<captain::ControlPresentationRequest> presentation{};
@@ -5071,6 +6086,27 @@ int main(int argc, char** argv) {
             return 2;
         }
         return run_period_pk_launch_batch(argv[2]);
+    }
+    if (argc >= 2 && std::string_view(argv[1]) == "--penalty-completion-batch") {
+        if (argc != 3) {
+            std::cerr << "Usage: captain-phase-session --penalty-completion-batch PACK\n";
+            return 2;
+        }
+        return run_penalty_completion_batch(argv[2]);
+    }
+    if (argc >= 2 && std::string_view(argv[1]) == "--special-story-flight-batch") {
+        if (argc != 3) {
+            std::cerr << "Usage: captain-phase-session --special-story-flight-batch PACK\n";
+            return 2;
+        }
+        return run_special_story_flight_batch(argv[2]);
+    }
+    if (argc >= 2 && std::string_view(argv[1]) == "--field-choice-pass-wait-batch") {
+        if (argc != 3) {
+            std::cerr << "Usage: captain-phase-session --field-choice-pass-wait-batch PACK\n";
+            return 2;
+        }
+        return run_field_choice_pass_wait_batch(argv[2]);
     }
     if (argc < 3) {
         std::cerr << "Usage: captain-phase-session PACK STATE [--contact CODE | --rewarded-contact CODE] --defender ID; "
