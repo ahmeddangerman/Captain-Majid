@@ -4704,6 +4704,260 @@ def pick_focus_depth_at_uv(
     }
 
 
+class _WorkerUnsupportedError(RuntimeError):
+    """Raised when the Toybox binary does not support persistent --stdio-server mode."""
+
+
+class _ToyboxWorkerClient:
+    """Persistent stdio client keeping a warm captain-hd2d-toybox GL33/CPU session."""
+
+    def __init__(self, toybox_exe: Path, work_dir: Path) -> None:
+        self.toybox_exe = Path(toybox_exe)
+        self.work_dir = Path(work_dir)
+        self.work_dir.mkdir(parents=True, exist_ok=True)
+        self._look_a_path = self.work_dir / "worker_look_a.json"
+        self._look_b_path = self.work_dir / "worker_look_b.json"
+        self._sprite_dir = self.work_dir / "worker_sprites"
+        self._sprite_dir.mkdir(parents=True, exist_ok=True)
+        self._proc: subprocess.Popen[str] | None = None
+        self._unsupported = False
+        self._last_a_text: str | None = None
+        self._last_b_text: str | None = None
+
+    def _start(self) -> subprocess.Popen[str]:
+        if self._unsupported:
+            raise _WorkerUnsupportedError("--stdio-server unsupported")
+        if self._proc is not None and self._proc.poll() is None:
+            return self._proc
+        startupinfo = None
+        if os.name == "nt":
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = 0
+        self._proc = subprocess.Popen(
+            [str(self.toybox_exe), "--stdio-server", "--backend", "auto"],
+            cwd=str(REPO_ROOT),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            startupinfo=startupinfo,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+        return self._proc
+
+    @staticmethod
+    def _close_pipes(proc: subprocess.Popen[str]) -> None:
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+
+    def _kill_proc(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=1.5)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        self._close_pipes(proc)
+
+    def close(self) -> None:
+        proc = self._proc
+        if proc is not None and proc.poll() is None and proc.stdin is not None:
+            try:
+                proc.stdin.write('{"cmd":"quit"}\n')
+                proc.stdin.flush()
+                proc.wait(timeout=1.5)
+                self._close_pipes(proc)
+                self._proc = None
+                return
+            except Exception:
+                pass
+        self._kill_proc()
+
+    def _request(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self._unsupported:
+            raise _WorkerUnsupportedError("--stdio-server unsupported")
+        line_in = json.dumps(payload) + "\n"
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            proc = self._start()
+            try:
+                assert proc.stdin is not None and proc.stdout is not None
+                proc.stdin.write(line_in)
+                proc.stdin.flush()
+                resp_line = proc.stdout.readline()
+                if not resp_line:
+                    rc = proc.poll()
+                    err_txt = ""
+                    if proc.stderr is not None:
+                        try:
+                            err_txt = proc.stderr.read().strip()
+                        except Exception:
+                            err_txt = ""
+                    self._kill_proc()
+                    if rc == 2 or "Unknown or incomplete option" in err_txt:
+                        self._unsupported = True
+                        raise _WorkerUnsupportedError(err_txt or "--stdio-server unsupported")
+                    raise RuntimeError(err_txt or "Toybox worker exited unexpectedly")
+                doc = json.loads(resp_line)
+                if not isinstance(doc, dict):
+                    raise RuntimeError("Invalid JSON response from Toybox worker")
+                if not doc.get("ok"):
+                    raise RuntimeError(str(doc.get("error") or "Toybox worker request failed"))
+                return doc
+            except _WorkerUnsupportedError:
+                raise
+            except Exception as exc:
+                last_exc = exc
+                self._kill_proc()
+                if attempt == 0 and isinstance(exc, (BrokenPipeError, OSError)):
+                    continue
+                raise
+        raise RuntimeError(str(last_exc or "Toybox worker failed"))
+
+    def _sync_looks(self, look_a: dict[str, Any], look_b: dict[str, Any]) -> None:
+        a_text = json.dumps(_native_cli_look_payload(look_a))
+        b_text = json.dumps(_native_cli_look_payload(look_b))
+        if a_text != self._last_a_text or not self._look_a_path.is_file():
+            self._look_a_path.write_text(a_text, encoding="utf-8")
+            self._last_a_text = a_text
+        if b_text != self._last_b_text or not self._look_b_path.is_file():
+            self._look_b_path.write_text(b_text, encoding="utf-8")
+            self._last_b_text = b_text
+
+    def _build_sprite_rgba_payload(self, sprite_folder: str) -> list[dict[str, Any]]:
+        if not sprite_folder:
+            return []
+        out: list[dict[str, Any]] = []
+        for slot, sw, sh, raw_p in scan_sprite_folder_overrides(Path(sprite_folder), self._sprite_dir):
+            out.append({"slot": int(slot), "w": int(sw), "h": int(sh), "path": str(raw_p)})
+        return out
+
+    def render(
+        self,
+        look_a: dict[str, Any],
+        look_b: dict[str, Any] | None = None,
+        *,
+        compare_mode: str = "slot_a",
+        showcase_scene: str = "dribble",
+        split_ratio: float = 0.5,
+        frame_num: int = 1,
+        width: int = 640,
+        height: int = 360,
+        backend: str = "auto",
+        bursts: Sequence[str] = (),
+        lut_override: str = "",
+        custom_glsl_override: str = "",
+        sprite_folder: str = "",
+        stage: int | None = None,
+        chr_rom: str = "",
+        sprite_pack: str = "",
+        live_scene_snapshot: str = "",
+        out_bmp: Path,
+        include_scopes: bool = False,
+        include_delta: bool = False,
+    ) -> dict[str, Any]:
+        if compare_mode not in COMPARE_MODES:
+            raise ValueError(f"Unsupported compare_mode: {compare_mode!r}")
+        scene_arg = normalize_showcase_scene(showcase_scene)
+        backend_arg = normalize_toybox_backend(backend)
+        if stage is not None and not (1 <= int(stage) <= 34):
+            raise ValueError(f"stage must be in 1..34 (got {stage!r})")
+        merged_b = copy.deepcopy(look_a if look_b is None else look_b)
+        self._sync_looks(look_a, merged_b)
+        eff_lut = lut_override or str(look_a.get("lut_cube_path") or "")
+        frag_source_look = merged_b if compare_mode == "slot_b" else look_a
+        eff_frag = custom_glsl_override or (
+            ""
+            if compare_mode in ("classic_original", "depth_map")
+            else str(frag_source_look.get("custom_glsl_path") or "")
+        )
+        req: dict[str, Any] = {
+            "cmd": "render",
+            "out_bmp": str(out_bmp),
+            "look_a_path": str(self._look_a_path),
+            "look_b_path": str(self._look_b_path),
+            "compare": compare_mode,
+            "scene": scene_arg,
+            "camera_view": normalize_camera_view(str((frag_source_look if compare_mode == "slot_b" else look_a).get("camera_view") or "ct2_eye_level")),
+            "split_ratio": float(split_ratio),
+            "frame": max(1, int(frame_num)),
+            "width": int(width),
+            "height": int(height),
+            "backend": backend_arg,
+            "stage": int(stage) if stage is not None else 1,
+            "chr_rom": str(chr_rom or ""),
+            "sprite_pack": str(sprite_pack or ""),
+            "live_scene_snapshot": str(live_scene_snapshot or ""),
+            "lut": eff_lut if (eff_lut and Path(eff_lut).is_file()) else "",
+            "custom_glsl": eff_frag if (eff_frag and Path(eff_frag).is_file()) else "",
+            "bursts": [str(b) for b in bursts],
+            "sprite_rgba": self._build_sprite_rgba_payload(sprite_folder),
+            "include_scopes": bool(include_scopes),
+            "include_delta": bool(include_delta),
+        }
+        t0 = time.perf_counter()
+        stats = self._request(req)
+        stats["render_ms"] = round(max(0.0, (time.perf_counter() - t0) * 1000.0), 3)
+        return stats
+
+    def pick_focus_uv(
+        self,
+        look_a: dict[str, Any],
+        look_b: dict[str, Any] | None = None,
+        *,
+        u: float = 0.5,
+        v: float = 0.5,
+        compare_mode: str = "slot_a",
+        showcase_scene: str = "dribble",
+        frame_num: int = 1,
+        width: int = 640,
+        height: int = 360,
+        backend: str = "auto",
+        sprite_folder: str = "",
+    ) -> dict[str, Any]:
+        uc = _clamp_float(u, 0.0, 1.0)
+        vc = _clamp_float(v, 0.0, 1.0)
+        scene_arg = normalize_showcase_scene(showcase_scene)
+        backend_arg = normalize_toybox_backend(backend)
+        merged_a = copy.deepcopy(make_default_look())
+        merged_a.update(copy.deepcopy(look_a))
+        merged_b = copy.deepcopy(make_default_look())
+        merged_b.update(copy.deepcopy(look_a if look_b is None else look_b))
+        self._sync_looks(merged_a, merged_b)
+        req: dict[str, Any] = {
+            "cmd": "pick_focus_uv",
+            "u": float(uc),
+            "v": float(vc),
+            "look_a_path": str(self._look_a_path),
+            "look_b_path": str(self._look_b_path),
+            "compare": compare_mode,
+            "scene": scene_arg,
+            "frame": max(1, int(frame_num)),
+            "width": max(16, int(width)),
+            "height": max(16, int(height)),
+            "backend": backend_arg,
+            "sprite_rgba": self._build_sprite_rgba_payload(sprite_folder),
+        }
+        doc = self._request(req)
+        doc["depth"] = _clamp_float(float(doc.get("depth", 0.52)), 0.0, 1.0)
+        doc["focal_distance"] = doc["depth"]
+        return doc
+
+
 def _recv_jsonrpc_line(sock: socket.socket, *, max_bytes: int = 65536) -> str:
     chunks: list[bytes] = []
     total = 0
@@ -5286,6 +5540,9 @@ def launch_toybox_ui(
             self._metrics: dict[str, Any] | None = None
             self._delta_metrics: dict[str, Any] | None = None
             self._snapshot_delta_metrics: dict[str, Any] | None = None
+            self._metrics_seq: int = 0
+            self._scope_cache_pm: QPixmap | None = None
+            self._scope_cache_key: tuple[Any, ...] | None = None
             self.setMinimumHeight(164)
             self.setMaximumHeight(196)
             self.setMinimumWidth(520)
@@ -5323,6 +5580,8 @@ def launch_toybox_ui(
 
         def set_metrics(self, metrics: dict[str, Any] | None) -> None:
             self._metrics = metrics
+            self._metrics_seq += 1
+            self._scope_cache_pm = None
             self._refresh_telemetry_label()
             self.update()
 
@@ -5335,11 +5594,8 @@ def launch_toybox_ui(
             self._snapshot_delta_metrics = delta_metrics
             self._refresh_telemetry_label()
 
-        def paintEvent(self, event: Any) -> None:  # noqa: N802
-            painter = QPainter(self)
+        def _render_scopes_to_painter(self, painter: QPainter, w: float, h: float, footer_h: float) -> None:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-            w = float(self.width())
-            h = float(self.height())
             painter.fillRect(QRectF(0.0, 0.0, w, h), QColor(14, 17, 24))
             painter.setPen(QPen(QColor(43, 51, 68), 1.0))
             painter.drawRect(QRectF(0.5, 0.5, max(1.0, w - 1.0), max(1.0, h - 1.0)))
@@ -5353,7 +5609,6 @@ def launch_toybox_ui(
             if not metrics:
                 painter.setPen(QColor(150, 165, 190))
                 painter.drawText(QRectF(8.0, 4.0, w - 16.0, max(20.0, h - 26.0)), Qt.AlignmentFlag.AlignCenter, "Scopes awaiting render...")
-                painter.end()
                 return
 
             avg_pct = float(metrics.get("avg_luma", 0.0)) * 100.0
@@ -5384,7 +5639,6 @@ def launch_toybox_ui(
             )
 
             pad_x = 8.0
-            footer_h = float(max(18, self.telemetry_label.height() + 4)) if self.telemetry_label.isVisible() else 0.0
             pad_bot = 6.0 + footer_h
             gap = 10.0
             scope_top = header_h + 2.0
@@ -5419,6 +5673,8 @@ def launch_toybox_ui(
                 n_cols = max(1, len(parade))
                 col_w = max(1.0, (sub_w - 2.0) / n_cols)
                 bin_h = max(1.0, scope_h / n_bins)
+                rect_w = max(1.0, col_w)
+                rect_h = max(1.2, bin_h)
                 for cx_i, col_bins in enumerate(parade):
                     col_max = max(col_bins) if col_bins else 0
                     if col_max <= 0:
@@ -5432,7 +5688,7 @@ def launch_toybox_ui(
                         alpha = min(250, max(55, int(round(55.0 + norm * 195.0))))
                         col = QColor(base_col.red(), base_col.green(), base_col.blue(), alpha)
                         py = scope_top + scope_h - ((b_i + 1) / n_bins) * scope_h
-                        painter.fillRect(QRectF(px, py, max(1.0, col_w), max(1.2, bin_h)), col)
+                        painter.fillRect(QRectF(px, py, rect_w, rect_h), col)
                 painter.setPen(QColor(base_col.red(), base_col.green(), base_col.blue(), 220))
                 painter.drawText(QRectF(sx + 4.0, scope_top + 2.0, 18.0, 14.0), Qt.AlignmentFlag.AlignLeft, label)
 
@@ -5462,6 +5718,22 @@ def launch_toybox_ui(
                     painter.fillRect(QRectF(bx, by, max(1.0, bar_w - 0.5), bh), bar_col)
             painter.setPen(QColor(180, 195, 218, 210))
             painter.drawText(QRectF(hist_x + 5.0, scope_top + 2.0, hist_w - 10.0, 14.0), Qt.AlignmentFlag.AlignLeft, "LUMA")
+
+        def paintEvent(self, event: Any) -> None:  # noqa: N802
+            iw = max(1, int(self.width()))
+            ih = max(1, int(self.height()))
+            footer_h = float(max(18, self.telemetry_label.height() + 4)) if self.telemetry_label.isVisible() else 0.0
+            cache_key = (self._metrics_seq, iw, ih, int(round(footer_h)))
+            if self._scope_cache_pm is None or self._scope_cache_key != cache_key:
+                pm = QPixmap(iw, ih)
+                pm.fill(QColor(14, 17, 24))
+                p = QPainter(pm)
+                self._render_scopes_to_painter(p, float(iw), float(ih), footer_h)
+                p.end()
+                self._scope_cache_pm = pm
+                self._scope_cache_key = cache_key
+            painter = QPainter(self)
+            painter.drawPixmap(0, 0, self._scope_cache_pm)
             painter.end()
 
     class ToyboxPreviewLabel(QLabel):
@@ -5535,7 +5807,7 @@ def launch_toybox_ui(
                 dy = pos.y() - self._cam_drag_last.y()
                 self._cam_drag_last = pos
                 height_only = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
-                self._owner.nudge_camera_from_drag(dx, dy, height_only=height_only)
+                self._owner.nudge_camera_from_drag(dx, dy, height_only=height_only, debounce=True)
                 event.accept()
                 return
             if self._owner.pick_focus_mode or (event.modifiers() & Qt.KeyboardModifier.ShiftModifier):
@@ -5543,7 +5815,8 @@ def launch_toybox_ui(
             elif self._owner.compare_mode == "split_wipe":
                 self.setCursor(Qt.CursorShape.SplitHCursor)
                 if self._dragging_split and (event.buttons() & Qt.MouseButton.LeftButton):
-                    self._owner.set_split_ratio(self._ratio_from_pos_x(float(event.position().x())), refresh=True)
+                    self._owner.set_split_ratio(self._ratio_from_pos_x(float(event.position().x())), refresh=False)
+                    self._owner.request_preview_refresh()
                     event.accept()
                     return
             else:
@@ -5591,7 +5864,7 @@ def launch_toybox_ui(
                 step_size = 0.02
             else:
                 step_size = 0.04
-            self._owner.scrub_dof_focal_distance(steps * step_size)
+            self._owner.scrub_dof_focal_distance(steps * step_size, debounce=True)
             event.accept()
 
         def mouseDoubleClickEvent(self, event: Any) -> None:  # noqa: N802
@@ -5780,6 +6053,8 @@ def launch_toybox_ui(
             self._tmp_dir = tempfile.TemporaryDirectory(prefix="captain_toybox_ui_")
             self._preview_bmp = Path(self._tmp_dir.name) / "preview.bmp"
             self._captured_snapshot_tmp_json = Path(self._tmp_dir.name) / "captured_live_snapshot.json"
+            self._worker_client: _ToyboxWorkerClient | None = None
+            self._render_in_flight = False
             self._last_pixmap: QPixmap | None = None
             self._updating_controls = False
 
@@ -6554,8 +6829,13 @@ def launch_toybox_ui(
                 self.scene_shortcuts[sc_name] = sc_key
 
             self._anim_timer = QTimer(self)
-            self._anim_timer.setInterval(80)
+            self._anim_timer.setInterval(33)
             self._anim_timer.timeout.connect(self._on_anim_tick)
+
+            self._debounce_timer = QTimer(self)
+            self._debounce_timer.setSingleShot(True)
+            self._debounce_timer.setInterval(16)
+            self._debounce_timer.timeout.connect(self._on_debounced_refresh)
 
             self._watch_timer = QTimer(self)
             self._watch_timer.setInterval(400)
@@ -6845,24 +7125,63 @@ def launch_toybox_ui(
                 else "Pick Focus on Click disabled (Shift+Left-Click still picks focus)"
             )
 
+        def _get_worker_client(self) -> _ToyboxWorkerClient | None:
+            if self.toybox_exe is None or not self.toybox_exe.is_file():
+                return None
+            if self._worker_client is None or self._worker_client.toybox_exe != self.toybox_exe:
+                if self._worker_client is not None:
+                    self._worker_client.close()
+                self._worker_client = _ToyboxWorkerClient(self.toybox_exe, Path(self._tmp_dir.name))
+            return self._worker_client
+
+        def request_preview_refresh(self) -> None:
+            self._debounce_timer.start()
+
+        def _on_debounced_refresh(self) -> None:
+            if not self._render_in_flight:
+                self.refresh_preview()
+
         def pick_focus_at_uv(self, u: float, v: float) -> dict[str, Any]:
             uc = _clamp_float(u, 0.0, 1.0)
             vc = _clamp_float(v, 0.0, 1.0)
             active = self._active_look()
-            res = pick_focus_depth_at_uv(
-                self.toybox_exe,
-                self.look_a,
-                self.look_b,
-                u=uc,
-                v=vc,
-                compare_mode=self.compare_mode,
-                showcase_scene=self.showcase_scene,
-                frame_num=self.frame_num,
-                width=640,
-                height=360,
-                backend="cpu",
-                sprite_folder=str(active.get("sprite_folder_override") or ""),
-            )
+            sprite_folder = str(active.get("sprite_folder_override") or "")
+            res: dict[str, Any] | None = None
+            worker = self._get_worker_client()
+            if worker is not None:
+                try:
+                    res = worker.pick_focus_uv(
+                        self.look_a,
+                        self.look_b,
+                        u=uc,
+                        v=vc,
+                        compare_mode=self.compare_mode,
+                        showcase_scene=self.showcase_scene,
+                        frame_num=self.frame_num,
+                        width=640,
+                        height=360,
+                        backend="cpu",
+                        sprite_folder=sprite_folder,
+                    )
+                except _WorkerUnsupportedError:
+                    res = None
+                except Exception:
+                    res = None
+            if res is None:
+                res = pick_focus_depth_at_uv(
+                    self.toybox_exe,
+                    self.look_a,
+                    self.look_b,
+                    u=uc,
+                    v=vc,
+                    compare_mode=self.compare_mode,
+                    showcase_scene=self.showcase_scene,
+                    frame_num=self.frame_num,
+                    width=640,
+                    height=360,
+                    backend="cpu",
+                    sprite_folder=sprite_folder,
+                )
             depth = _clamp_float(float(res["depth"]), 0.0, 1.0)
             active["focal_distance"] = round(depth, 4)
             self.last_picked_uv = (uc, vc)
@@ -7421,7 +7740,10 @@ def launch_toybox_ui(
             self.split_ratio = float(val) / 100.0
             self.preview_label.update()
             if self.compare_mode == "split_wipe":
-                self.refresh_preview()
+                if self.split_slider.isSliderDown():
+                    self.request_preview_refresh()
+                else:
+                    self.refresh_preview()
 
         def _set_idle_backend_status(self, stats: dict[str, Any] | None = None) -> None:
             label = format_active_backend_label(stats if stats is not None else self.last_render_stats)
@@ -7530,7 +7852,14 @@ def launch_toybox_ui(
                 else "Clipping Overlay disabled"
             )
 
-        def nudge_camera_from_drag(self, dx: float, dy: float, *, height_only: bool = False) -> None:
+        def nudge_camera_from_drag(
+            self,
+            dx: float,
+            dy: float,
+            *,
+            height_only: bool = False,
+            debounce: bool = False,
+        ) -> None:
             active = self._active_look()
             if not height_only:
                 tilt = max(0.0, min(45.0, float(active.get("tilt_deg", 24.0)) - float(dy) * 0.22))
@@ -7544,16 +7873,22 @@ def launch_toybox_ui(
             self.status_label.setText(
                 f"Camera Tilt: {float(active['tilt_deg']):.1f} deg | Height: {float(active['camera_height']):.2f}"
             )
-            self.refresh_preview()
+            if debounce:
+                self.request_preview_refresh()
+            else:
+                self.refresh_preview()
 
-        def scrub_dof_focal_distance(self, delta: float) -> None:
+        def scrub_dof_focal_distance(self, delta: float, *, debounce: bool = False) -> None:
             active = self._active_look()
             focal = max(0.0, min(1.0, float(active.get("focal_distance", 0.52)) + float(delta)))
             active["focal_distance"] = round(focal, 4)
             self._sync_controls_from_look()
             self._record_history()
             self.status_label.setText(f"DoF Focal Distance: {focal:.2f}")
-            self.refresh_preview()
+            if debounce:
+                self.request_preview_refresh()
+            else:
+                self.refresh_preview()
 
         def save_snapshot(self, slot_index: int) -> dict[str, Any]:
             if slot_index < 0 or slot_index >= len(self.snapshots):
@@ -7781,6 +8116,8 @@ def launch_toybox_ui(
                 self._anim_timer.stop()
 
         def _on_anim_tick(self) -> None:
+            if self._render_in_flight:
+                return
             self.frame_num += 1
             self.refresh_preview()
 
@@ -8797,31 +9134,64 @@ def launch_toybox_ui(
             self.scopes_widget.set_delta_metrics(delta_metrics)
 
         def refresh_preview(self) -> dict[str, Any]:
+            if self._debounce_timer.isActive():
+                self._debounce_timer.stop()
             bursts = list(self.pending_bursts)
             self.pending_bursts.clear()
             active = self._active_look()
+            want_scopes = bool(self.scopes_chk.isChecked())
+            self._render_in_flight = True
+            stats: dict[str, Any] | None = None
             try:
-                stats = render_toybox_bmp(
-                    self.toybox_exe,
-                    self.look_a,
-                    self.look_b,
-                    compare_mode=self.compare_mode,
-                    showcase_scene=self.showcase_scene,
-                    split_ratio=self.split_ratio,
-                    frame_num=self.frame_num,
-                    width=640,
-                    height=360,
-                    backend=self.backend_mode,
-                    bursts=bursts,
-                    lut_override=str(active.get("lut_cube_path") or ""),
-                    sprite_folder=str(active.get("sprite_folder_override") or ""),
-                    stage=self.stage,
-                    chr_rom=self.chr_rom_path,
-                    sprite_pack=self.sprite_pack_path,
-                    live_scene_snapshot=self.live_snapshot_path,
-                    out_bmp=self._preview_bmp,
-                )
+                worker = self._get_worker_client()
+                if worker is not None:
+                    try:
+                        stats = worker.render(
+                            self.look_a,
+                            self.look_b,
+                            compare_mode=self.compare_mode,
+                            showcase_scene=self.showcase_scene,
+                            split_ratio=self.split_ratio,
+                            frame_num=self.frame_num,
+                            width=640,
+                            height=360,
+                            backend=self.backend_mode,
+                            bursts=bursts,
+                            lut_override=str(active.get("lut_cube_path") or ""),
+                            sprite_folder=str(active.get("sprite_folder_override") or ""),
+                            stage=self.stage,
+                            chr_rom=self.chr_rom_path,
+                            sprite_pack=self.sprite_pack_path,
+                            live_scene_snapshot=self.live_snapshot_path,
+                            out_bmp=self._preview_bmp,
+                            include_scopes=want_scopes,
+                            include_delta=want_scopes,
+                        )
+                    except _WorkerUnsupportedError:
+                        stats = None
+                if stats is None:
+                    stats = render_toybox_bmp(
+                        self.toybox_exe,
+                        self.look_a,
+                        self.look_b,
+                        compare_mode=self.compare_mode,
+                        showcase_scene=self.showcase_scene,
+                        split_ratio=self.split_ratio,
+                        frame_num=self.frame_num,
+                        width=640,
+                        height=360,
+                        backend=self.backend_mode,
+                        bursts=bursts,
+                        lut_override=str(active.get("lut_cube_path") or ""),
+                        sprite_folder=str(active.get("sprite_folder_override") or ""),
+                        stage=self.stage,
+                        chr_rom=self.chr_rom_path,
+                        sprite_pack=self.sprite_pack_path,
+                        live_scene_snapshot=self.live_snapshot_path,
+                        out_bmp=self._preview_bmp,
+                    )
             except Exception as exc:
+                self._render_in_flight = False
                 self._update_backend_badge(None, error_text=str(exc))
                 self.status_label.setText(f"Render error ({self.backend_mode}): {exc}")
                 return {"ok": False, "error": str(exc), "active_backend": self.active_backend}
@@ -8844,14 +9214,27 @@ def launch_toybox_ui(
             if not pm.isNull():
                 self._last_pixmap = pm
                 self._apply_preview_pixmap()
-            if self.scopes_chk.isChecked():
-                self._update_scopes_from_preview()
+            if want_scopes:
+                worker_scopes = stats.get("scope_metrics")
+                if isinstance(worker_scopes, dict):
+                    self.last_scope_metrics = worker_scopes
+                    self.scopes_widget.set_metrics(worker_scopes)
+                    worker_delta = stats.get("delta_metrics")
+                    self.last_delta_metrics = worker_delta if isinstance(worker_delta, dict) else None
+                    self.scopes_widget.set_delta_metrics(self.last_delta_metrics)
+                else:
+                    self._update_scopes_from_preview()
             self._refresh_snapshot_delta_if_ready()
+            self._render_in_flight = False
             return stats
 
         def closeEvent(self, event: Any) -> None:  # noqa: N802
             self._anim_timer.stop()
             self._watch_timer.stop()
+            self._debounce_timer.stop()
+            if self._worker_client is not None:
+                self._worker_client.close()
+                self._worker_client = None
             if self._shortcuts_dialog is not None:
                 self._shortcuts_dialog.close()
                 self._shortcuts_dialog = None

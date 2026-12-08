@@ -4041,6 +4041,69 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
             win.close()
             app.processEvents()
 
+    def test_persistent_stdio_server_parity_and_scopes(self) -> None:
+        exe = toybox.find_toybox_binary()
+        if exe is None:
+            self.skipTest("captain-hd2d-toybox binary not compiled in active build directory")
+
+        look_a = toybox.make_default_look()
+        look_b = dict(toybox.make_default_look(), **toybox.MOOD_STARTERS["night_floodlight"])
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_worker_test_") as tmp:
+            troot = Path(tmp)
+            worker = toybox._ToyboxWorkerClient(exe, troot)
+            try:
+                pong = worker._request({"cmd": "ping"})
+                self.assertTrue(pong.get("ok"))
+                self.assertTrue(pong.get("pong"))
+
+                out_bmp = troot / "frame1.bmp"
+                st = worker.render(
+                    look_a,
+                    look_b,
+                    compare_mode="split_wipe",
+                    showcase_scene="dribble",
+                    split_ratio=0.45,
+                    frame_num=1,
+                    width=320,
+                    height=180,
+                    backend="auto",
+                    out_bmp=out_bmp,
+                    include_scopes=True,
+                    include_delta=True,
+                )
+                self.assertTrue(st.get("ok"))
+                self.assertTrue(out_bmp.is_file())
+                cpp_scopes = st.get("scope_metrics")
+                cpp_delta = st.get("delta_metrics")
+                self.assertIsInstance(cpp_scopes, dict)
+                self.assertIsInstance(cpp_delta, dict)
+
+                py_scopes = toybox.compute_bmp_scope_metrics(out_bmp.read_bytes(), bins=64)
+                self.assertEqual(cpp_scopes["r_hist"], py_scopes["r_hist"])
+                self.assertEqual(cpp_scopes["g_hist"], py_scopes["g_hist"])
+                self.assertEqual(cpp_scopes["b_hist"], py_scopes["b_hist"])
+                self.assertEqual(cpp_scopes["luma_hist"], py_scopes["luma_hist"])
+                self.assertEqual(cpp_scopes["r_parade"], py_scopes["r_parade"])
+                self.assertAlmostEqual(cpp_scopes["avg_luma"], py_scopes["avg_luma"], places=5)
+                self.assertAlmostEqual(cpp_scopes["shadow_crush_pct"], py_scopes["shadow_crush_pct"], places=3)
+                self.assertAlmostEqual(cpp_scopes["highlight_clip_pct"], py_scopes["highlight_clip_pct"], places=3)
+
+                classic_bmp = troot / "classic_ref.bmp"
+                hd2d_bmp = troot / "hd2d_ref.bmp"
+                toybox.render_toybox_bmp(exe, look_a, look_b, compare_mode="classic_original", showcase_scene="dribble", frame_num=1, width=320, height=180, out_bmp=classic_bmp)
+                toybox.render_toybox_bmp(exe, look_a, look_b, compare_mode="slot_a", showcase_scene="dribble", frame_num=1, width=320, height=180, out_bmp=hd2d_bmp)
+                py_delta = toybox.compute_classic_vs_hd2d_delta_metrics(classic_bmp.read_bytes(), hd2d_bmp.read_bytes())
+                self.assertAlmostEqual(cpp_delta["rms_color_diff"], py_delta["rms_color_diff"], places=4)
+                self.assertAlmostEqual(cpp_delta["mean_luma_delta"], py_delta["mean_luma_delta"], places=4)
+                self.assertEqual(cpp_delta["max_channel_delta_u8"], py_delta["max_channel_delta_u8"])
+
+                uv_res = worker.pick_focus_uv(look_a, look_b, u=0.50, v=0.68, compare_mode="slot_a", showcase_scene="dribble", backend="cpu")
+                self.assertTrue(uv_res.get("ok"))
+                self.assertGreaterEqual(uv_res["depth"], 0.0)
+                self.assertLessEqual(uv_res["depth"], 1.0)
+            finally:
+                worker.close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

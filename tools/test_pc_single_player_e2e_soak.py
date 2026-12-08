@@ -239,6 +239,9 @@ def _compute_config_crc32(payload_obj: dict[str, Any]) -> str:
         "first_run_completed",
     )
     canonical = {k: payload_obj[k] for k in ordered_keys}
+    for opt_key in ("chr_rom_path", "texture_pack_path", "ct2_split_view_default"):
+        if opt_key in payload_obj:
+            canonical[opt_key] = payload_obj[opt_key]
     raw = json.dumps(canonical, separators=(",", ":"), ensure_ascii=False)
     return f"{zlib.crc32(raw.encode('utf-8')) & 0xFFFFFFFF:08x}"
 

@@ -9,8 +9,11 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
+#include <map>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -140,6 +143,1032 @@ std::string hex_u64(std::uint64_t v) {
     return s;
 }
 
+std::int64_t file_mtime_token(const std::string& path_utf8) {
+    if (path_utf8.empty()) {
+        return -1;
+    }
+    std::error_code ec;
+    const auto p = std::filesystem::u8path(path_utf8);
+    if (!std::filesystem::is_regular_file(p, ec)) {
+        return -1;
+    }
+    const auto ft = std::filesystem::last_write_time(p, ec);
+    if (ec) {
+        return -1;
+    }
+    const auto sz = std::filesystem::file_size(p, ec);
+    const auto ns = ft.time_since_epoch().count();
+    return static_cast<std::int64_t>(ns ^ (static_cast<std::uint64_t>(sz) * 1315423911ULL));
+}
+
+struct MiniJsonValue {
+    enum class Kind { null_v, bool_v, num_v, str_v, arr_v, obj_v };
+    Kind kind = Kind::null_v;
+    bool bval = false;
+    double nval = 0.0;
+    std::string sval{};
+    std::vector<MiniJsonValue> arr{};
+    std::map<std::string, MiniJsonValue> obj{};
+
+    const MiniJsonValue* find(std::string_view key) const {
+        if (kind != Kind::obj_v) {
+            return nullptr;
+        }
+        for (const auto& kv : obj) {
+            if (kv.first == key) {
+                return &kv.second;
+            }
+        }
+        return nullptr;
+    }
+
+    std::string get_str(std::string_view key, std::string def = {}) const {
+        const auto* v = find(key);
+        return (v != nullptr && v->kind == Kind::str_v) ? v->sval : def;
+    }
+
+    bool get_bool(std::string_view key, bool def = false) const {
+        const auto* v = find(key);
+        return (v != nullptr && v->kind == Kind::bool_v) ? v->bval : def;
+    }
+
+    double get_num(std::string_view key, double def = 0.0) const {
+        const auto* v = find(key);
+        return (v != nullptr && v->kind == Kind::num_v) ? v->nval : def;
+    }
+
+    bool has_key(std::string_view key) const {
+        return find(key) != nullptr;
+    }
+};
+
+class MiniJsonParser {
+public:
+    explicit MiniJsonParser(std::string_view src) noexcept : src_(src) {}
+
+    bool parse(MiniJsonValue& out, std::string& err) {
+        skip_ws();
+        if (!parse_value(out, err, 0)) {
+            return false;
+        }
+        skip_ws();
+        if (pos_ != src_.size()) {
+            err = "Trailing characters after JSON value";
+            return false;
+        }
+        return true;
+    }
+
+private:
+    std::string_view src_;
+    std::size_t pos_ = 0u;
+
+    void skip_ws() noexcept {
+        while (pos_ < src_.size()) {
+            const char c = src_[pos_];
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+                ++pos_;
+            } else {
+                break;
+            }
+        }
+    }
+
+    bool parse_string(std::string& out, std::string& err) {
+        if (pos_ >= src_.size() || src_[pos_] != '"') {
+            err = "Expected string quote";
+            return false;
+        }
+        ++pos_;
+        out.clear();
+        while (pos_ < src_.size()) {
+            const char c = src_[pos_++];
+            if (c == '"') {
+                return true;
+            }
+            if (c == '\\') {
+                if (pos_ >= src_.size()) {
+                    err = "Unterminated escape in JSON string";
+                    return false;
+                }
+                const char esc = src_[pos_++];
+                switch (esc) {
+                case '"': out.push_back('"'); break;
+                case '\\': out.push_back('\\'); break;
+                case '/': out.push_back('/'); break;
+                case 'b': out.push_back('\b'); break;
+                case 'f': out.push_back('\f'); break;
+                case 'n': out.push_back('\n'); break;
+                case 'r': out.push_back('\r'); break;
+                case 't': out.push_back('\t'); break;
+                case 'u': {
+                    if (pos_ + 4u > src_.size()) {
+                        err = "Incomplete \\u escape in JSON string";
+                        return false;
+                    }
+                    std::uint32_t cp = 0u;
+                    for (int k = 0; k < 4; ++k) {
+                        const char hc = src_[pos_++];
+                        cp <<= 4;
+                        if (hc >= '0' && hc <= '9') cp |= static_cast<std::uint32_t>(hc - '0');
+                        else if (hc >= 'a' && hc <= 'f') cp |= static_cast<std::uint32_t>(hc - 'a' + 10);
+                        else if (hc >= 'A' && hc <= 'F') cp |= static_cast<std::uint32_t>(hc - 'A' + 10);
+                        else {
+                            err = "Invalid hex digit in \\u escape";
+                            return false;
+                        }
+                    }
+                    if (cp < 0x80u) {
+                        out.push_back(static_cast<char>(cp));
+                    } else if (cp < 0x800u) {
+                        out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+                        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+                    } else {
+                        out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+                        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+                        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+                    }
+                    break;
+                }
+                default:
+                    err = "Invalid JSON string escape";
+                    return false;
+                }
+            } else {
+                out.push_back(c);
+            }
+        }
+        err = "Unterminated JSON string";
+        return false;
+    }
+
+    bool parse_value(MiniJsonValue& out, std::string& err, int depth) {
+        if (depth > 16) {
+            err = "JSON nesting too deep";
+            return false;
+        }
+        skip_ws();
+        if (pos_ >= src_.size()) {
+            err = "Unexpected end of JSON";
+            return false;
+        }
+        const char c = src_[pos_];
+        if (c == '"') {
+            out = MiniJsonValue{};
+            out.kind = MiniJsonValue::Kind::str_v;
+            return parse_string(out.sval, err);
+        }
+        if (c == '{') {
+            out = MiniJsonValue{};
+            out.kind = MiniJsonValue::Kind::obj_v;
+            ++pos_;
+            skip_ws();
+            if (pos_ < src_.size() && src_[pos_] == '}') {
+                ++pos_;
+                return true;
+            }
+            while (pos_ < src_.size()) {
+                skip_ws();
+                std::string k;
+                if (!parse_string(k, err)) {
+                    return false;
+                }
+                skip_ws();
+                if (pos_ >= src_.size() || src_[pos_] != ':') {
+                    err = "Expected ':' in JSON object";
+                    return false;
+                }
+                ++pos_;
+                MiniJsonValue v;
+                if (!parse_value(v, err, depth + 1)) {
+                    return false;
+                }
+                out.obj[std::move(k)] = std::move(v);
+                skip_ws();
+                if (pos_ < src_.size() && src_[pos_] == ',') {
+                    ++pos_;
+                    continue;
+                }
+                if (pos_ < src_.size() && src_[pos_] == '}') {
+                    ++pos_;
+                    return true;
+                }
+                err = "Expected ',' or '}' in JSON object";
+                return false;
+            }
+            err = "Unterminated JSON object";
+            return false;
+        }
+        if (c == '[') {
+            out = MiniJsonValue{};
+            out.kind = MiniJsonValue::Kind::arr_v;
+            ++pos_;
+            skip_ws();
+            if (pos_ < src_.size() && src_[pos_] == ']') {
+                ++pos_;
+                return true;
+            }
+            while (pos_ < src_.size()) {
+                MiniJsonValue elem;
+                if (!parse_value(elem, err, depth + 1)) {
+                    return false;
+                }
+                out.arr.push_back(std::move(elem));
+                skip_ws();
+                if (pos_ < src_.size() && src_[pos_] == ',') {
+                    ++pos_;
+                    continue;
+                }
+                if (pos_ < src_.size() && src_[pos_] == ']') {
+                    ++pos_;
+                    return true;
+                }
+                err = "Expected ',' or ']' in JSON array";
+                return false;
+            }
+            err = "Unterminated JSON array";
+            return false;
+        }
+        if (src_.substr(pos_, 4u) == "true") {
+            pos_ += 4u;
+            out = MiniJsonValue{};
+            out.kind = MiniJsonValue::Kind::bool_v;
+            out.bval = true;
+            return true;
+        }
+        if (src_.substr(pos_, 5u) == "false") {
+            pos_ += 5u;
+            out = MiniJsonValue{};
+            out.kind = MiniJsonValue::Kind::bool_v;
+            out.bval = false;
+            return true;
+        }
+        if (src_.substr(pos_, 4u) == "null") {
+            pos_ += 4u;
+            out = MiniJsonValue{};
+            out.kind = MiniJsonValue::Kind::null_v;
+            return true;
+        }
+        if (c == '-' || (c >= '0' && c <= '9')) {
+            const std::size_t start = pos_;
+            while (pos_ < src_.size()) {
+                const char nc = src_[pos_];
+                if ((nc >= '0' && nc <= '9') || nc == '-' || nc == '+' || nc == '.' || nc == 'e' || nc == 'E') {
+                    ++pos_;
+                } else {
+                    break;
+                }
+            }
+            std::string tmp(src_.substr(start, pos_ - start));
+            char* end_p = nullptr;
+            const double val = std::strtod(tmp.c_str(), &end_p);
+            if (end_p == tmp.c_str() || end_p == nullptr || *end_p != '\0' || !std::isfinite(val)) {
+                err = "Invalid JSON number";
+                return false;
+            }
+            out = MiniJsonValue{};
+            out.kind = MiniJsonValue::Kind::num_v;
+            out.nval = val;
+            return true;
+        }
+        err = "Unexpected token in JSON";
+        return false;
+    }
+};
+
+void append_u32_array(std::ostringstream& os, const std::vector<std::uint32_t>& vec) {
+    os << '[';
+    for (std::size_t i = 0u; i < vec.size(); ++i) {
+        if (i > 0u) os << ',';
+        os << vec[i];
+    }
+    os << ']';
+}
+
+void append_u32_2d_array(
+    std::ostringstream& os,
+    const std::vector<std::uint32_t>& flat,
+    std::size_t cols,
+    std::size_t bins) {
+    os << '[';
+    for (std::size_t c = 0u; c < cols; ++c) {
+        if (c > 0u) os << ',';
+        os << '[';
+        const std::size_t base = c * bins;
+        for (std::size_t b = 0u; b < bins; ++b) {
+            if (b > 0u) os << ',';
+            os << flat[base + b];
+        }
+        os << ']';
+    }
+    os << ']';
+}
+
+double round_to(double v, double scale) noexcept {
+    return std::round(v * scale) / scale;
+}
+
+void append_scope_metrics_json(
+    std::ostringstream& os,
+    const std::uint8_t* rgba,
+    std::uint32_t width,
+    std::uint32_t height,
+    std::uint32_t n_bins = 64u) {
+    const std::size_t wf_cols = std::min<std::size_t>(64u, width);
+    std::vector<std::uint32_t> r_hist(n_bins, 0u);
+    std::vector<std::uint32_t> g_hist(n_bins, 0u);
+    std::vector<std::uint32_t> b_hist(n_bins, 0u);
+    std::vector<std::uint32_t> luma_hist(n_bins, 0u);
+    std::vector<std::uint32_t> luma_wf(wf_cols * n_bins, 0u);
+    std::vector<std::uint32_t> r_parade(wf_cols * n_bins, 0u);
+    std::vector<std::uint32_t> g_parade(wf_cols * n_bins, 0u);
+    std::vector<std::uint32_t> b_parade(wf_cols * n_bins, 0u);
+
+    std::uint32_t bin_map[256]{};
+    for (std::uint32_t v = 0u; v < 256u; ++v) {
+        const std::uint32_t mapped = (v * n_bins) >> 8u;
+        bin_map[v] = (mapped < n_bins) ? mapped : (n_bins - 1u);
+    }
+    std::vector<std::size_t> col_map(width, 0u);
+    for (std::uint32_t x = 0u; x < width; ++x) {
+        col_map[x] = (static_cast<std::size_t>(x) * wf_cols) / width;
+    }
+
+    std::uint64_t luma_sum = 0u;
+    std::uint64_t r_sum = 0u;
+    std::uint64_t g_sum = 0u;
+    std::uint64_t b_sum = 0u;
+    std::uint32_t min_luma_u8 = 255u;
+    std::uint32_t max_luma_u8 = 0u;
+    std::uint64_t shadow_clip = 0u;
+    std::uint64_t highlight_clip = 0u;
+    std::uint64_t ch_shadow_crush = 0u;
+    std::uint64_t ch_highlight_clip = 0u;
+
+    for (std::uint32_t y = 0u; y < height; ++y) {
+        const std::size_t row_base = static_cast<std::size_t>(y) * width * 4u;
+        for (std::uint32_t x = 0u; x < width; ++x) {
+            const std::size_t off = row_base + static_cast<std::size_t>(x) * 4u;
+            const std::uint32_t rv = rgba[off];
+            const std::uint32_t gv = rgba[off + 1u];
+            const std::uint32_t bv = rgba[off + 2u];
+
+            const std::uint32_t rb = bin_map[rv];
+            const std::uint32_t gb = bin_map[gv];
+            const std::uint32_t bb = bin_map[bv];
+            r_hist[rb] += 1u;
+            g_hist[gb] += 1u;
+            b_hist[bb] += 1u;
+
+            const std::uint32_t luma_u8 = (218u * rv + 732u * gv + 74u * bv + 512u) >> 10u;
+            const std::uint32_t lb = bin_map[luma_u8];
+            luma_hist[lb] += 1u;
+
+            const std::size_t col_base = col_map[x] * n_bins;
+            luma_wf[col_base + lb] += 1u;
+            r_parade[col_base + rb] += 1u;
+            g_parade[col_base + gb] += 1u;
+            b_parade[col_base + bb] += 1u;
+
+            luma_sum += luma_u8;
+            r_sum += rv;
+            g_sum += gv;
+            b_sum += bv;
+            if (luma_u8 < min_luma_u8) min_luma_u8 = luma_u8;
+            if (luma_u8 > max_luma_u8) max_luma_u8 = luma_u8;
+            if (luma_u8 <= 4u) {
+                shadow_clip += 1u;
+            } else if (luma_u8 >= 251u) {
+                highlight_clip += 1u;
+            }
+            if (rv <= 4u || gv <= 4u || bv <= 4u) {
+                ch_shadow_crush += 1u;
+            }
+            if (rv >= 251u || gv >= 251u || bv >= 251u) {
+                ch_highlight_clip += 1u;
+            }
+        }
+    }
+
+    const std::uint64_t px_count = static_cast<std::uint64_t>(width) * height;
+    const double px_d = static_cast<double>(px_count > 0u ? px_count : 1u);
+    const double sh_pct = round_to(100.0 * static_cast<double>(shadow_clip) / px_d, 10000.0);
+    const double hi_pct = round_to(100.0 * static_cast<double>(highlight_clip) / px_d, 10000.0);
+
+    os << "{\"width\":" << width
+       << ",\"height\":" << height
+       << ",\"bins\":" << n_bins
+       << ",\"pixel_count\":" << px_count
+       << ",\"waveform_cols\":" << wf_cols
+       << ",\"r_hist\":"; append_u32_array(os, r_hist);
+    os << ",\"g_hist\":"; append_u32_array(os, g_hist);
+    os << ",\"b_hist\":"; append_u32_array(os, b_hist);
+    os << ",\"luma_hist\":"; append_u32_array(os, luma_hist);
+    os << ",\"luma_waveform\":"; append_u32_2d_array(os, luma_wf, wf_cols, n_bins);
+    os << ",\"r_parade\":"; append_u32_2d_array(os, r_parade, wf_cols, n_bins);
+    os << ",\"g_parade\":"; append_u32_2d_array(os, g_parade, wf_cols, n_bins);
+    os << ",\"b_parade\":"; append_u32_2d_array(os, b_parade, wf_cols, n_bins);
+    os << std::setprecision(10)
+       << ",\"avg_luma\":" << round_to(static_cast<double>(luma_sum) / (255.0 * px_d), 1000000.0)
+       << ",\"shadow_clip_pct\":" << sh_pct
+       << ",\"highlight_clip_pct\":" << hi_pct
+       << ",\"shadow_crush_pct\":" << sh_pct
+       << ",\"channel_shadow_crush_pct\":" << round_to(100.0 * static_cast<double>(ch_shadow_crush) / px_d, 10000.0)
+       << ",\"channel_highlight_clip_pct\":" << round_to(100.0 * static_cast<double>(ch_highlight_clip) / px_d, 10000.0)
+       << ",\"min_luma\":" << round_to(static_cast<double>(min_luma_u8) / 255.0, 1000000.0)
+       << ",\"max_luma\":" << round_to(static_cast<double>(max_luma_u8) / 255.0, 1000000.0)
+       << ",\"mean_rgb\":["
+       << round_to(static_cast<double>(r_sum) / (255.0 * px_d), 1000000.0) << ','
+       << round_to(static_cast<double>(g_sum) / (255.0 * px_d), 1000000.0) << ','
+       << round_to(static_cast<double>(b_sum) / (255.0 * px_d), 1000000.0) << ']'
+       << '}';
+}
+
+void append_delta_metrics_json(
+    std::ostringstream& os,
+    const std::uint8_t* classic_rgba,
+    const std::uint8_t* hd2d_rgba,
+    std::uint32_t width,
+    std::uint32_t height) {
+    const std::size_t px_count = static_cast<std::size_t>(width) * height;
+    std::uint64_t c_luma_sum = 0u;
+    std::uint64_t h_luma_sum = 0u;
+    std::uint64_t classic_hi_clip = 0u;
+    std::uint64_t classic_sh_crush = 0u;
+    std::uint64_t hd2d_hi_clip = 0u;
+    std::uint64_t hd2d_sh_crush = 0u;
+    std::uint64_t hd2d_ch_hi_clip = 0u;
+    std::uint64_t hd2d_ch_sh_crush = 0u;
+    std::uint64_t sq_diff_sum = 0u;
+    std::int32_t max_ch_delta_u8 = 0;
+    std::uint64_t changed_pixels = 0u;
+
+    for (std::size_t p = 0u; p < px_count; ++p) {
+        const std::size_t off = p * 4u;
+        const std::int32_t cr = classic_rgba[off];
+        const std::int32_t cg = classic_rgba[off + 1u];
+        const std::int32_t cb = classic_rgba[off + 2u];
+        const std::int32_t hr = hd2d_rgba[off];
+        const std::int32_t hg = hd2d_rgba[off + 1u];
+        const std::int32_t hb = hd2d_rgba[off + 2u];
+
+        const std::int32_t c_luma = (218 * cr + 732 * cg + 74 * cb + 512) >> 10;
+        const std::int32_t h_luma = (218 * hr + 732 * hg + 74 * hb + 512) >> 10;
+        c_luma_sum += static_cast<std::uint64_t>(c_luma);
+        h_luma_sum += static_cast<std::uint64_t>(h_luma);
+
+        if (c_luma >= 251) classic_hi_clip += 1u;
+        else if (c_luma <= 4) classic_sh_crush += 1u;
+
+        if (h_luma >= 251) hd2d_hi_clip += 1u;
+        else if (h_luma <= 4) hd2d_sh_crush += 1u;
+
+        if (hr >= 251 || hg >= 251 || hb >= 251) hd2d_ch_hi_clip += 1u;
+        if (hr <= 4 || hg <= 4 || hb <= 4) hd2d_ch_sh_crush += 1u;
+
+        const std::int32_t dr = hr - cr;
+        const std::int32_t dg = hg - cg;
+        const std::int32_t db = hb - cb;
+        sq_diff_sum += static_cast<std::uint64_t>(dr * dr + dg * dg + db * db);
+        const std::int32_t adr = (dr < 0) ? -dr : dr;
+        const std::int32_t adg = (dg < 0) ? -dg : dg;
+        const std::int32_t adb = (db < 0) ? -db : db;
+        const std::int32_t px_max = std::max(adr, std::max(adg, adb));
+        if (px_max > max_ch_delta_u8) max_ch_delta_u8 = px_max;
+        if (px_max > 0) changed_pixels += 1u;
+    }
+
+    const double px_d = static_cast<double>(px_count > 0u ? px_count : 1u);
+    const double rms_u8 = std::sqrt(static_cast<double>(sq_diff_sum) / (3.0 * px_d));
+    const double luma_delta_u8 = (static_cast<double>(h_luma_sum) - static_cast<double>(c_luma_sum)) / px_d;
+
+    os << std::setprecision(10)
+       << "{\"width\":" << width
+       << ",\"height\":" << height
+       << ",\"pixel_count\":" << px_count
+       << ",\"highlight_clip_pct\":" << round_to(100.0 * static_cast<double>(hd2d_hi_clip) / px_d, 10000.0)
+       << ",\"shadow_crush_pct\":" << round_to(100.0 * static_cast<double>(hd2d_sh_crush) / px_d, 10000.0)
+       << ",\"classic_highlight_clip_pct\":" << round_to(100.0 * static_cast<double>(classic_hi_clip) / px_d, 10000.0)
+       << ",\"classic_shadow_crush_pct\":" << round_to(100.0 * static_cast<double>(classic_sh_crush) / px_d, 10000.0)
+       << ",\"highlight_clip_delta_pct\":" << round_to(100.0 * (static_cast<double>(hd2d_hi_clip) - static_cast<double>(classic_hi_clip)) / px_d, 10000.0)
+       << ",\"shadow_crush_delta_pct\":" << round_to(100.0 * (static_cast<double>(hd2d_sh_crush) - static_cast<double>(classic_sh_crush)) / px_d, 10000.0)
+       << ",\"channel_highlight_clip_pct\":" << round_to(100.0 * static_cast<double>(hd2d_ch_hi_clip) / px_d, 10000.0)
+       << ",\"channel_shadow_crush_pct\":" << round_to(100.0 * static_cast<double>(hd2d_ch_sh_crush) / px_d, 10000.0)
+       << ",\"classic_avg_luma\":" << round_to(static_cast<double>(c_luma_sum) / (255.0 * px_d), 1000000.0)
+       << ",\"hd2d_avg_luma\":" << round_to(static_cast<double>(h_luma_sum) / (255.0 * px_d), 1000000.0)
+       << ",\"mean_luma_delta\":" << round_to(luma_delta_u8 / 255.0, 1000000.0)
+       << ",\"mean_luma_delta_pct\":" << round_to(100.0 * luma_delta_u8 / 255.0, 10000.0)
+       << ",\"rms_color_diff\":" << round_to(rms_u8 / 255.0, 1000000.0)
+       << ",\"rms_color_diff_u8\":" << round_to(rms_u8, 10000.0)
+       << ",\"max_channel_delta\":" << round_to(static_cast<double>(max_ch_delta_u8) / 255.0, 1000000.0)
+       << ",\"max_channel_delta_u8\":" << max_ch_delta_u8
+       << ",\"changed_pixel_pct\":" << round_to(100.0 * static_cast<double>(changed_pixels) / px_d, 10000.0)
+       << '}';
+}
+
+int run_stdio_server_loop(
+    captain::Hd2dToyboxBackend initial_backend,
+    std::uint32_t initial_width,
+    std::uint32_t initial_height,
+    bool default_no_auto_discover) {
+    auto renderer = std::make_unique<captain::Hd2dToyboxRenderer>();
+    std::string init_err;
+    if (!renderer->set_backend(initial_backend, &init_err)) {
+        std::cout << "{\"ok\":false,\"error\":" << json_escape_str(init_err) << "}\n" << std::flush;
+        return 1;
+    }
+    if (!renderer->resize(initial_width, initial_height)) {
+        std::cout << "{\"ok\":false,\"error\":\"Invalid initial Toybox dimensions\"}\n" << std::flush;
+        return 1;
+    }
+
+    captain::Hd2dToyboxBackend active_req_backend = initial_backend;
+    std::uint32_t cur_w = initial_width;
+    std::uint32_t cur_h = initial_height;
+    std::uint8_t cur_stage = 0u;
+    bool graphics_loaded = false;
+    bool cur_no_auto = default_no_auto_discover;
+    std::string cur_chr_rom;
+    std::string cur_sprite_pack;
+    std::string cur_live_snap;
+    std::int64_t cur_live_snap_mtime = -1;
+    std::string cur_lut_a;
+    std::int64_t cur_lut_a_mtime = -1;
+    std::string cur_lut_b;
+    std::int64_t cur_lut_b_mtime = -1;
+    std::string cur_glsl_path;
+    std::int64_t cur_glsl_mtime = -1;
+    std::string cur_sprite_sig;
+
+    std::string cached_classic_key;
+    std::vector<std::uint8_t> cached_classic_rgba;
+    std::string cached_hd2d_key;
+    std::vector<std::uint8_t> cached_hd2d_rgba;
+    std::vector<std::uint8_t> requested_rgba_tmp;
+
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        if (line.empty()) {
+            continue;
+        }
+        MiniJsonValue req;
+        std::string err;
+        MiniJsonParser parser(line);
+        if (!parser.parse(req, err) || req.kind != MiniJsonValue::Kind::obj_v) {
+            std::cout << "{\"ok\":false,\"error\":" << json_escape_str("Invalid JSON request: " + err) << "}\n" << std::flush;
+            continue;
+        }
+        const std::string cmd = req.get_str("cmd");
+        if (cmd == "ping") {
+            std::cout << "{\"ok\":true,\"pong\":true}\n" << std::flush;
+            continue;
+        }
+        if (cmd == "quit") {
+            std::cout << "{\"ok\":true,\"quit\":true}\n" << std::flush;
+            return 0;
+        }
+        if (cmd != "render" && cmd != "pick_focus_uv") {
+            std::cout << "{\"ok\":false,\"error\":" << json_escape_str("Unknown stdio command: " + cmd) << "}\n" << std::flush;
+            continue;
+        }
+
+        // Parse request parameters
+        captain::Hd2dToyboxBackend req_backend = active_req_backend;
+        if (req.has_key("backend")) {
+            if (!captain::parse_hd2d_toybox_backend(req.get_str("backend"), req_backend)) {
+                std::cout << "{\"ok\":false,\"error\":\"Invalid backend value\"}\n" << std::flush;
+                continue;
+            }
+        }
+        const std::uint32_t req_w = req.has_key("width")
+            ? static_cast<std::uint32_t>(std::max(1.0, req.get_num("width", static_cast<double>(cur_w))))
+            : cur_w;
+        const std::uint32_t req_h = req.has_key("height")
+            ? static_cast<std::uint32_t>(std::max(1.0, req.get_num("height", static_cast<double>(cur_h))))
+            : cur_h;
+
+        if (req_w != cur_w || req_h != cur_h) {
+            if (!renderer->resize(req_w, req_h)) {
+                std::cout << "{\"ok\":false,\"error\":\"Invalid Toybox dimensions\"}\n" << std::flush;
+                continue;
+            }
+            cur_w = req_w;
+            cur_h = req_h;
+            active_req_backend = renderer->requested_backend();
+            cached_classic_key.clear();
+            cached_hd2d_key.clear();
+        }
+        if (req_backend != active_req_backend) {
+            if (!renderer->set_backend(req_backend, &err)) {
+                std::cout << "{\"ok\":false,\"error\":" << json_escape_str(err) << "}\n" << std::flush;
+                continue;
+            }
+            active_req_backend = req_backend;
+            cached_classic_key.clear();
+            cached_hd2d_key.clear();
+        }
+
+        captain::Hd2dToyboxCompareMode compare_mode = captain::Hd2dToyboxCompareMode::slot_a;
+        if (req.has_key("compare") &&
+            !captain::parse_hd2d_toybox_compare_mode(req.get_str("compare"), compare_mode)) {
+            std::cout << "{\"ok\":false,\"error\":\"Invalid compare mode\"}\n" << std::flush;
+            continue;
+        }
+        captain::Hd2dToyboxShowcaseScene showcase_scene = captain::Hd2dToyboxShowcaseScene::dribble;
+        const bool scene_explicit = req.has_key("scene");
+        if (scene_explicit &&
+            !captain::parse_hd2d_toybox_showcase_scene(req.get_str("scene"), showcase_scene)) {
+            std::cout << "{\"ok\":false,\"error\":\"Invalid showcase scene\"}\n" << std::flush;
+            continue;
+        }
+        const float split_ratio = static_cast<float>(req.get_num("split_ratio", 0.5));
+        const std::uint32_t frame_num = static_cast<std::uint32_t>(std::max(1.0, req.get_num("frame", 1.0)));
+
+        const std::string look_a_path = req.get_str("look_a_path");
+        const std::string look_b_path = req.get_str("look_b_path");
+        std::string look_a_raw;
+        std::string look_b_raw;
+        captain::Hd2dToyboxLookSpec look_a = captain::make_default_hd2d_toybox_look();
+        if (!look_a_path.empty()) {
+            if (!read_text_file(look_a_path, look_a_raw, err) ||
+                !captain::parse_hd2d_toybox_look_json(look_a_raw, look_a, &err)) {
+                std::cout << "{\"ok\":false,\"error\":" << json_escape_str("Error loading look_a: " + err) << "}\n" << std::flush;
+                continue;
+            }
+        }
+        captain::Hd2dToyboxLookSpec look_b = captain::make_preset_hd2d_toybox_look(
+            captain::Hd2dToyboxWeatherMood::golden_sunset);
+        if (!look_b_path.empty()) {
+            if (!read_text_file(look_b_path, look_b_raw, err) ||
+                !captain::parse_hd2d_toybox_look_json(look_b_raw, look_b, &err)) {
+                std::cout << "{\"ok\":false,\"error\":" << json_escape_str("Error loading look_b: " + err) << "}\n" << std::flush;
+                continue;
+            }
+        }
+        if (req.get_bool("pixel_grid", false)) {
+            look_a.show_pixel_grid = true;
+            look_b.show_pixel_grid = true;
+        }
+        if (req.get_bool("cutin_overlay", false)) {
+            look_a.show_cutin_overlay = true;
+            look_b.show_cutin_overlay = true;
+        }
+        if (req.has_key("camera_view")) {
+            captain::Hd2dToyboxCameraView cv{};
+            if (!captain::parse_hd2d_toybox_camera_view(req.get_str("camera_view"), cv)) {
+                std::cout << "{\"ok\":false,\"error\":\"Invalid camera_view\"}\n" << std::flush;
+                continue;
+            }
+            look_a.camera_view = cv;
+            look_b.camera_view = cv;
+        }
+
+        renderer->set_look_a(look_a);
+        renderer->set_look_b(look_b);
+        renderer->set_compare_mode(compare_mode);
+        renderer->set_showcase_scene(showcase_scene);
+        renderer->set_split_ratio(split_ratio);
+
+        const std::uint8_t req_stage = static_cast<std::uint8_t>(
+            std::clamp<int>(static_cast<int>(std::lround(req.get_num("stage", 1.0))), 1, 34));
+        if (req_stage != cur_stage) {
+            if (!renderer->set_stage(req_stage, &err)) {
+                std::cout << "{\"ok\":false,\"error\":" << json_escape_str(err) << "}\n" << std::flush;
+                continue;
+            }
+            cur_stage = req_stage;
+            cached_classic_key.clear();
+            cached_hd2d_key.clear();
+        }
+
+        const bool req_no_auto = req.has_key("no_auto_discover") ? req.get_bool("no_auto_discover") : default_no_auto_discover;
+        const std::string req_chr = req.get_str("chr_rom");
+        const std::string req_pack = req.get_str("sprite_pack");
+        if (!graphics_loaded || req_no_auto != cur_no_auto || req_chr != cur_chr_rom || req_pack != cur_sprite_pack) {
+            if (req_no_auto) {
+                renderer->clear_classic_graphics();
+                if (!req_chr.empty() && !renderer->load_chr_rom_file(req_chr, &err)) {
+                    std::cout << "{\"ok\":false,\"error\":" << json_escape_str(err) << "}\n" << std::flush;
+                    continue;
+                }
+                if (!req_pack.empty() && !renderer->load_sprite_pack_path(req_pack, &err)) {
+                    std::cout << "{\"ok\":false,\"error\":" << json_escape_str(err) << "}\n" << std::flush;
+                    continue;
+                }
+            } else {
+                if (!renderer->discover_and_load_local_graphics(req_chr, req_pack, &err)) {
+                    std::cout << "{\"ok\":false,\"error\":" << json_escape_str(err) << "}\n" << std::flush;
+                    continue;
+                }
+            }
+            graphics_loaded = true;
+            cur_no_auto = req_no_auto;
+            cur_chr_rom = req_chr;
+            cur_sprite_pack = req_pack;
+            cached_classic_key.clear();
+            cached_hd2d_key.clear();
+        }
+
+        const std::string req_snap = req.get_str("live_scene_snapshot");
+        const std::int64_t req_snap_mtime = file_mtime_token(req_snap);
+        if (req_snap != cur_live_snap || req_snap_mtime != cur_live_snap_mtime) {
+            if (req_snap.empty()) {
+                renderer->clear_live_scene_snapshot();
+            } else {
+                if (!renderer->load_live_scene_snapshot_file(req_snap, &err)) {
+                    std::cout << "{\"ok\":false,\"error\":" << json_escape_str(err) << "}\n" << std::flush;
+                    continue;
+                }
+                if (scene_explicit) {
+                    renderer->set_showcase_scene(showcase_scene);
+                }
+                if (req.has_key("stage")) {
+                    (void)renderer->set_stage(req_stage, nullptr);
+                }
+                if (!look_a_path.empty()) {
+                    renderer->set_look_a(look_a);
+                }
+            }
+            cur_live_snap = req_snap;
+            cur_live_snap_mtime = req_snap_mtime;
+            cached_classic_key.clear();
+            cached_hd2d_key.clear();
+        }
+
+        const std::string lut_override = req.get_str("lut");
+        const std::string eff_lut_a = !lut_override.empty() ? lut_override : look_a.lut_cube_path;
+        const std::int64_t lut_a_mtime = file_mtime_token(eff_lut_a);
+        if (eff_lut_a != cur_lut_a || lut_a_mtime != cur_lut_a_mtime) {
+            if (eff_lut_a.empty()) {
+                renderer->set_lut_a(nullptr);
+            } else {
+                captain::Hd2dCubeLut3D lut;
+                if (!captain::load_hd2d_cube_lut_file(eff_lut_a, lut, &err)) {
+                    std::cout << "{\"ok\":false,\"error\":" << json_escape_str("Error loading LUT: " + err) << "}\n" << std::flush;
+                    continue;
+                }
+                renderer->set_lut_a(&lut);
+            }
+            cur_lut_a = eff_lut_a;
+            cur_lut_a_mtime = lut_a_mtime;
+            cached_hd2d_key.clear();
+        }
+
+        const std::string eff_lut_b = look_b.lut_cube_path;
+        const std::int64_t lut_b_mtime = file_mtime_token(eff_lut_b);
+        if (eff_lut_b != cur_lut_b || lut_b_mtime != cur_lut_b_mtime) {
+            if (eff_lut_b.empty()) {
+                renderer->set_lut_b(nullptr);
+            } else {
+                captain::Hd2dCubeLut3D lut_b;
+                if (!captain::load_hd2d_cube_lut_file(eff_lut_b, lut_b, &err)) {
+                    std::cout << "{\"ok\":false,\"error\":" << json_escape_str("Error loading LUT B: " + err) << "}\n" << std::flush;
+                    continue;
+                }
+                renderer->set_lut_b(&lut_b);
+            }
+            cur_lut_b = eff_lut_b;
+            cur_lut_b_mtime = lut_b_mtime;
+            cached_hd2d_key.clear();
+        }
+
+        std::string active_glsl_path = req.get_str("custom_glsl");
+        if (active_glsl_path.empty()) {
+            if (compare_mode == captain::Hd2dToyboxCompareMode::slot_b) {
+                active_glsl_path = look_b.custom_glsl_path;
+            } else if (compare_mode != captain::Hd2dToyboxCompareMode::classic_original &&
+                       compare_mode != captain::Hd2dToyboxCompareMode::depth_map) {
+                active_glsl_path = look_a.custom_glsl_path;
+            }
+        }
+        const std::int64_t glsl_mtime = file_mtime_token(active_glsl_path);
+        if (active_glsl_path != cur_glsl_path || glsl_mtime != cur_glsl_mtime) {
+            if (active_glsl_path.empty()) {
+                renderer->clear_custom_fragment_shader();
+            } else {
+                std::string frag_src;
+                if (!read_text_file(active_glsl_path, frag_src, err, captain::kHd2dGlMaxShaderBytes) ||
+                    !renderer->set_custom_fragment_shader_source(frag_src, &err)) {
+                    std::cout << "{\"ok\":false,\"error\":" << json_escape_str("Error loading custom GLSL shader: " + err) << "}\n" << std::flush;
+                    continue;
+                }
+            }
+            cur_glsl_path = active_glsl_path;
+            cur_glsl_mtime = glsl_mtime;
+            cached_hd2d_key.clear();
+        }
+
+        // Custom sprite overrides: expect array of {"slot":0,"w":W,"h":H,"path":"..."}
+        std::string next_sprite_sig;
+        const MiniJsonValue* sprite_arr = req.find("sprite_rgba");
+        if (sprite_arr != nullptr && sprite_arr->kind == MiniJsonValue::Kind::arr_v) {
+            for (const auto& item : sprite_arr->arr) {
+                const auto slot = static_cast<std::size_t>(std::max(0.0, item.get_num("slot", 0.0)));
+                const auto sw = static_cast<std::uint32_t>(std::max(0.0, item.get_num("w", 0.0)));
+                const auto sh = static_cast<std::uint32_t>(std::max(0.0, item.get_num("h", 0.0)));
+                const std::string spath = item.get_str("path");
+                next_sprite_sig += std::to_string(slot) + ":" + std::to_string(sw) + "x" +
+                    std::to_string(sh) + ":" + spath + ":" + std::to_string(file_mtime_token(spath)) + ";";
+            }
+        }
+        if (next_sprite_sig != cur_sprite_sig) {
+            renderer->clear_custom_sprites();
+            bool sprite_ok = true;
+            if (sprite_arr != nullptr && sprite_arr->kind == MiniJsonValue::Kind::arr_v) {
+                for (const auto& item : sprite_arr->arr) {
+                    const auto slot = static_cast<std::size_t>(std::max(0.0, item.get_num("slot", 0.0)));
+                    const auto sw = static_cast<std::uint32_t>(std::max(0.0, item.get_num("w", 0.0)));
+                    const auto sh = static_cast<std::uint32_t>(std::max(0.0, item.get_num("h", 0.0)));
+                    const std::string spath = item.get_str("path");
+                    std::vector<std::uint8_t> raw;
+                    if (!read_raw_bytes(spath, raw, err) ||
+                        !renderer->set_custom_sprite_rgba(slot, sw, sh, raw.data(), raw.size())) {
+                        std::cout << "{\"ok\":false,\"error\":" << json_escape_str("Error loading sprite override: " + err) << "}\n" << std::flush;
+                        sprite_ok = false;
+                        break;
+                    }
+                }
+            }
+            if (!sprite_ok) {
+                cur_sprite_sig.clear();
+                continue;
+            }
+            cur_sprite_sig = next_sprite_sig;
+            cached_classic_key.clear();
+            cached_hd2d_key.clear();
+        }
+
+        const MiniJsonValue* bursts_arr = req.find("bursts");
+        if (bursts_arr != nullptr && bursts_arr->kind == MiniJsonValue::Kind::arr_v) {
+            for (const auto& b_item : bursts_arr->arr) {
+                if (b_item.kind == MiniJsonValue::Kind::str_v) {
+                    captain::Hd2dToyboxBurstKind bk{};
+                    if (captain::parse_hd2d_toybox_burst_kind(b_item.sval, bk)) {
+                        renderer->trigger_particle_burst(bk, 1.0f);
+                    }
+                }
+            }
+        }
+
+        renderer->step_frame(frame_num);
+
+        if (cmd == "pick_focus_uv") {
+            const float pick_u = std::clamp(static_cast<float>(req.get_num("u", 0.5)), 0.0f, 1.0f);
+            const float pick_v = std::clamp(static_cast<float>(req.get_num("v", 0.5)), 0.0f, 1.0f);
+            if (!renderer->render_sandbox_frame()) {
+                std::cout << "{\"ok\":false,\"error\":\"Toybox frame render failed\"}\n" << std::flush;
+                continue;
+            }
+            const float picked_depth = renderer->sample_scene_depth_at_uv(pick_u, pick_v);
+            const auto st = renderer->last_stats();
+            char uv_buf[192]{};
+            std::snprintf(
+                uv_buf,
+                sizeof(uv_buf),
+                "{\"ok\":true,\"u\":%.6f,\"v\":%.6f,\"depth\":%.6f,\"focal_distance\":%.6f",
+                static_cast<double>(pick_u),
+                static_cast<double>(pick_v),
+                static_cast<double>(picked_depth),
+                static_cast<double>(picked_depth));
+            std::cout
+                << uv_buf
+                << ",\"width\":" << st.width
+                << ",\"height\":" << st.height
+                << ",\"compare_mode\":\"" << captain::to_string(compare_mode) << "\""
+                << ",\"showcase_scene\":\"" << captain::to_string(st.showcase_scene) << "\""
+                << ",\"camera_view\":\"" << captain::to_string(st.camera_view) << "\""
+                << ",\"stage\":" << static_cast<unsigned>(st.stage)
+                << ",\"texture_source\":\"" << captain::to_string(st.texture_source) << "\""
+                << ",\"chr_tile_count\":" << st.chr_tile_count
+                << ",\"pack_sprite_count\":" << st.pack_sprite_count
+                << ",\"live_snapshot_active\":" << (st.live_snapshot_active ? "true" : "false")
+                << ",\"requested_backend\":\"" << captain::to_string(renderer->requested_backend()) << "\""
+                << ",\"active_backend\":\"" << captain::to_string(st.active_backend) << "\""
+                << ",\"frame_hash\":" << st.frame_hash_fnv1a << "}\n" << std::flush;
+            continue;
+        }
+
+        if (!renderer->render_sandbox_frame()) {
+            std::cout << "{\"ok\":false,\"error\":\"Toybox frame render failed\"}\n" << std::flush;
+            continue;
+        }
+        const auto st = renderer->last_stats();
+        const std::string out_bmp = req.get_str("out_bmp");
+        if (!out_bmp.empty()) {
+            if (!captain::write_hd2d_toybox_bmp_file(
+                    out_bmp,
+                    renderer->width(),
+                    renderer->height(),
+                    renderer->rgba_data(),
+                    &err)) {
+                std::cout << "{\"ok\":false,\"error\":" << json_escape_str("BMP write failed: " + err) << "}\n" << std::flush;
+                continue;
+            }
+        }
+
+        const bool include_scopes = req.get_bool("include_scopes", false);
+        const bool include_delta = req.get_bool("include_delta", false);
+
+        std::ostringstream out_json;
+        out_json
+            << "{\"ok\":true,\"width\":" << st.width
+            << ",\"height\":" << st.height
+            << ",\"active_particles\":" << st.active_particles
+            << ",\"lut_applied\":" << (st.lut_applied ? "true" : "false")
+            << ",\"lut_size\":" << st.lut_size
+            << ",\"lut_synthesized\":" << (st.lut_synthesized ? "true" : "false")
+            << ",\"shadows_drawn\":" << (st.shadows_drawn ? "true" : "false")
+            << ",\"dof_applied\":" << (st.dof_applied ? "true" : "false")
+            << ",\"custom_sprite_active\":" << (st.custom_sprite_active ? "true" : "false")
+            << ",\"custom_shader_active\":" << (st.custom_shader_active ? "true" : "false")
+            << ",\"stage\":" << static_cast<unsigned>(st.stage)
+            << ",\"texture_source\":\"" << captain::to_string(st.texture_source) << "\""
+            << ",\"chr_tile_count\":" << st.chr_tile_count
+            << ",\"pack_sprite_count\":" << st.pack_sprite_count
+            << ",\"live_snapshot_active\":" << (st.live_snapshot_active ? "true" : "false")
+            << ",\"requested_backend\":\"" << captain::to_string(renderer->requested_backend()) << "\""
+            << ",\"active_backend\":\"" << captain::to_string(st.active_backend) << "\""
+            << ",\"showcase_scene\":\"" << captain::to_string(st.showcase_scene) << "\""
+            << ",\"camera_view\":\"" << captain::to_string(st.camera_view) << "\""
+            << ",\"weather_mood\":\"" << captain::to_string(st.weather_mood) << "\""
+            << ",\"weather_tod\":\"" << captain::to_weather_tod_string(st.weather_mood) << "\""
+            << ",\"frame_hash\":" << st.frame_hash_fnv1a;
+
+        const std::uint8_t* rgba_ptr = renderer->rgba_data();
+        const std::size_t rgba_bytes = renderer->rgba_size_bytes();
+        if (include_scopes && rgba_ptr != nullptr && rgba_bytes >= static_cast<std::size_t>(st.width) * st.height * 4u) {
+            out_json << ",\"scope_metrics\":";
+            append_scope_metrics_json(out_json, rgba_ptr, st.width, st.height, 64u);
+        }
+
+        if (include_delta && rgba_ptr != nullptr && rgba_bytes >= static_cast<std::size_t>(st.width) * st.height * 4u) {
+            requested_rgba_tmp.assign(rgba_ptr, rgba_ptr + rgba_bytes);
+            const std::string classic_key =
+                std::to_string(static_cast<unsigned>(st.stage)) + "|" +
+                std::to_string(static_cast<unsigned>(showcase_scene)) + "|" +
+                std::to_string(static_cast<unsigned>(look_a.camera_view)) + "|" +
+                std::to_string(frame_num) + "|" +
+                std::to_string(st.width) + "x" + std::to_string(st.height) + "|" +
+                cur_chr_rom + "|" + cur_sprite_pack + "|" +
+                cur_live_snap + ":" + std::to_string(cur_live_snap_mtime) + "|" + cur_sprite_sig;
+
+            if (compare_mode == captain::Hd2dToyboxCompareMode::classic_original) {
+                cached_classic_key = classic_key;
+                cached_classic_rgba = requested_rgba_tmp;
+            } else if (cached_classic_key != classic_key || cached_classic_rgba.size() != rgba_bytes) {
+                renderer->set_compare_mode(captain::Hd2dToyboxCompareMode::classic_original);
+                if (renderer->render_sandbox_frame() && renderer->rgba_data() != nullptr) {
+                    const std::uint8_t* cr = renderer->rgba_data();
+                    cached_classic_rgba.assign(cr, cr + rgba_bytes);
+                    cached_classic_key = classic_key;
+                }
+            }
+
+            const bool is_slot_b = (compare_mode == captain::Hd2dToyboxCompareMode::slot_b);
+            const captain::Hd2dToyboxCompareMode hd2d_mode = is_slot_b
+                ? captain::Hd2dToyboxCompareMode::slot_b
+                : captain::Hd2dToyboxCompareMode::slot_a;
+            const std::string& active_look_raw = is_slot_b ? look_b_raw : look_a_raw;
+            const std::string hd2d_key =
+                classic_key + "|" + (is_slot_b ? "B" : "A") + "|" + active_look_raw + "|" +
+                cur_lut_a + ":" + std::to_string(cur_lut_a_mtime) + "|" +
+                cur_lut_b + ":" + std::to_string(cur_lut_b_mtime) + "|" +
+                cur_glsl_path + ":" + std::to_string(cur_glsl_mtime);
+
+            if (compare_mode == captain::Hd2dToyboxCompareMode::slot_a ||
+                compare_mode == captain::Hd2dToyboxCompareMode::slot_b) {
+                cached_hd2d_key = hd2d_key;
+                cached_hd2d_rgba = requested_rgba_tmp;
+            } else if (cached_hd2d_key != hd2d_key || cached_hd2d_rgba.size() != rgba_bytes) {
+                renderer->set_compare_mode(hd2d_mode);
+                if (renderer->render_sandbox_frame() && renderer->rgba_data() != nullptr) {
+                    const std::uint8_t* hr = renderer->rgba_data();
+                    cached_hd2d_rgba.assign(hr, hr + rgba_bytes);
+                    cached_hd2d_key = hd2d_key;
+                }
+            }
+            renderer->set_compare_mode(compare_mode);
+
+            if (cached_classic_rgba.size() == rgba_bytes && cached_hd2d_rgba.size() == rgba_bytes) {
+                out_json << ",\"delta_metrics\":";
+                append_delta_metrics_json(
+                    out_json,
+                    cached_classic_rgba.data(),
+                    cached_hd2d_rgba.data(),
+                    st.width,
+                    st.height);
+            }
+        }
+
+        out_json << "}\n";
+        std::cout << out_json.str() << std::flush;
+    }
+    return 0;
+}
+
 void print_usage() {
     std::cout
         << "captain-hd2d-toybox [--self-check | --print-default-json | --print-synth-presets | --print-scenes | --print-weather-moods |\n"
@@ -163,7 +1192,7 @@ void print_usage() {
         << "  [--custom-glsl FILE.frag] [--compare slot_a|slot_b|classic_original|split_wipe|depth_map|side_by_side]\n"
         << "  [--split-ratio 0.5] [--backend auto|cpu|gl33] [--trigger-burst dust|spark|rain|snow]\n"
         << "  [--pick-focus-uv U V] [--pixel-grid] [--frame N] [--width 640] [--height 360]\n"
-        << "  [--sprite-rgba SLOT W H RAW_BIN]]\n";
+        << "  [--sprite-rgba SLOT W H RAW_BIN] [--stdio-server]]\n";
 }
 
 } // namespace
@@ -175,6 +1204,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         bool self_check = false;
+        bool stdio_server = false;
         bool print_default_json = false;
         bool print_synth_presets = false;
         bool print_scenes = false;
@@ -283,6 +1313,8 @@ int main(int argc, char** argv) {
             const std::string_view opt = argv[i++];
             if (opt == "--self-check") {
                 self_check = true;
+            } else if (opt == "--stdio-server") {
+                stdio_server = true;
             } else if (opt == "--print-default-json") {
                 print_default_json = true;
             } else if (opt == "--print-synth-presets") {
@@ -548,6 +1580,9 @@ int main(int argc, char** argv) {
         if (self_check) {
             std::cout << captain::run_hd2d_toybox_self_check_json() << '\n';
             return 0;
+        }
+        if (stdio_server) {
+            return run_stdio_server_loop(backend, width, height, no_auto_discover);
         }
         if (print_default_json) {
             std::cout << captain::serialize_hd2d_toybox_look_json(captain::make_default_hd2d_toybox_look()) << '\n';

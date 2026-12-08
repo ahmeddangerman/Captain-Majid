@@ -388,7 +388,16 @@ class PortableReleaseE2ETests(unittest.TestCase):
             self.assertEqual(scenes_list_json.get("schema"), "captain.hd2d.toybox_scenes.v1")
             self.assertEqual(
                 [s.get("scene") for s in scenes_list_json.get("scenes", [])],
-                ["dribble", "duel_clash", "special_shot", "keeper_save", "goal_celebration"],
+                [
+                    "dribble",
+                    "duel_clash",
+                    "special_shot",
+                    "ball_flight",
+                    "keeper_save",
+                    "goal_celebration",
+                    "penalty_kick",
+                    "story_cutscene",
+                ],
             )
 
             moods_list_proc = subprocess.run(

@@ -192,6 +192,9 @@ def _compute_config_crc32(payload_without_crc: dict[str, Any]) -> str:
         "last_mod_pack": payload_without_crc["last_mod_pack"],
         "first_run_completed": payload_without_crc["first_run_completed"],
     }
+    for opt_key in ("chr_rom_path", "texture_pack_path", "ct2_split_view_default"):
+        if opt_key in payload_without_crc:
+            ordered[opt_key] = payload_without_crc[opt_key]
     encoded = json.dumps(ordered, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     return f"{binascii.crc32(encoded) & 0xFFFFFFFF:08x}"
 
