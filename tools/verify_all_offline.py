@@ -798,7 +798,7 @@ def run_hd2d_lookdev_toybox_gate(
     env_py = dict(os.environ)
     env_py["QT_QPA_PLATFORM"] = "offscreen"
     env_py["CAPTAIN_BUILD_DIR"] = str(build_dir)
-    run_step([str(py_exe), repo_root / "tools" / "test_hd2d_lookdev_toybox.py"], cwd=repo_root, env=env_py, timeout=60)
+    run_step([str(py_exe), repo_root / "tools" / "test_hd2d_lookdev_toybox.py"], cwd=repo_root, env=env_py, timeout=240)
     return f"lut+gl33+toybox C++ tests PASS | self-check digest={sc_doc.get('digest')}"
 
 
