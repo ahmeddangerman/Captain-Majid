@@ -3570,6 +3570,195 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
                 win.close()
                 app.processEvents()
 
+    def test_phase23_zero_pil_snapshot_pair_delta_and_shortcuts_guide_helpers(self) -> None:
+        with mock.patch.dict(sys.modules, {"PIL": None, "PIL.Image": None}):
+            guide_md = toybox.format_toybox_shortcuts_guide(format="markdown")
+            self.assertTrue(guide_md["ok"])
+            self.assertEqual(guide_md["count"], len(toybox.TOYBOX_SHORTCUTS))
+            for token in ("1", "6", "F1 .. F5", "Ctrl+Z / Ctrl+Y", "[ / ]", "Ctrl+S", "Shift+Left-Click", "?"):
+                self.assertIn(token, guide_md["markdown"])
+
+            guide_txt = toybox.format_toybox_shortcuts_guide(format="text")
+            self.assertIn("HD-2D Look-Dev Toybox", guide_txt["text"])
+            with self.assertRaises(ValueError):
+                toybox.format_toybox_shortcuts_guide(format="html")
+
+            base_look = toybox.make_default_look()
+            same_delta = toybox.compute_look_pair_delta_metrics(
+                None,
+                base_look,
+                dict(base_look),
+                showcase_scene="dribble",
+                width=160,
+                height=90,
+                backend="cpu",
+                ref_label="Snap 1",
+                cmp_label="Snap 1",
+            )
+            self.assertTrue(same_delta["ok"])
+            self.assertAlmostEqual(same_delta["rms_color_diff"], 0.0, places=6)
+            self.assertAlmostEqual(same_delta["mean_luma_delta"], 0.0, places=6)
+            self.assertEqual(same_delta["max_channel_delta_u8"], 0)
+            self.assertAlmostEqual(same_delta["changed_pixel_pct"], 0.0, places=4)
+
+            sunset_look = toybox.make_default_look()
+            sunset_look.update(toybox.MOOD_STARTERS["golden_sunset"])
+            sunset_look["contrast"] = 1.45
+            pair_delta = toybox.compute_look_pair_delta_metrics(
+                None,
+                base_look,
+                sunset_look,
+                showcase_scene="duel_clash",
+                width=160,
+                height=90,
+                backend="cpu",
+                ref_label="Snap 1",
+                cmp_label="Snap 2",
+            )
+            self.assertTrue(pair_delta["ok"])
+            self.assertGreater(pair_delta["rms_color_diff"], 0.0)
+            self.assertGreater(pair_delta["max_channel_delta_u8"], 0)
+            self.assertGreater(pair_delta["changed_pixel_pct"], 0.0)
+            summary = toybox.format_snapshot_delta_summary(pair_delta)
+            self.assertIn("Snap 1 vs Snap 2", summary)
+            self.assertIn("RMS ", summary)
+            self.assertIn("dLuma ", summary)
+            self.assertIn("Peak ", summary)
+            self.assertIn("Changed ", summary)
+            self.assertIn("Snap Delta: --", toybox.format_snapshot_delta_summary(None))
+
+            with self.assertRaises(ValueError):
+                toybox.compute_look_pair_delta_metrics(None, None, sunset_look)  # type: ignore[arg-type]
+
+    def test_pyside6_phase23_zero_pil_snapshot_delta_and_shortcuts_dialog_ui(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PySide6.QtCore import Qt  # type: ignore[import-not-found]
+            from PySide6.QtTest import QTest  # type: ignore[import-not-found]
+            from PySide6.QtWidgets import QApplication, QFileDialog  # type: ignore[import-not-found]
+        except Exception:
+            self.skipTest("PySide6 not installed in active interpreter")
+
+        app = QApplication.instance() or QApplication([])
+        with mock.patch.dict(sys.modules, {"PIL": None, "PIL.Image": None}):
+            win = toybox.launch_toybox_ui()
+            try:
+                app.processEvents()
+
+                # 1. Empty snapshot slot compare degrades cleanly
+                self.assertIsNone(win.compare_snapshot_slots("snap:0", "current"))
+                self.assertIn("empty", win.snap_delta_label.text().lower())
+
+                # 2. Save Snap 1 (clear_day) & Snap 2 (night_floodlight + contrast), then compare A vs B
+                win.apply_mood_starter("clear_day")
+                win.save_snapshot(0)
+                app.processEvents()
+                self.assertIsNotNone(win.last_snapshot_delta_metrics)
+                self.assertAlmostEqual(win.last_snapshot_delta_metrics["rms_color_diff"], 0.0, places=6)
+
+                win.apply_mood_starter("night_floodlight")
+                win._spin_controls["contrast"].setValue(1.55)
+                win.save_snapshot(1)
+                app.processEvents()
+
+                # Live Snap 1 vs Current updated automatically on mood/contrast change
+                self.assertIn("Snap 1 vs Current", win.snap_delta_label.text())
+                self.assertGreater(win.last_snapshot_delta_metrics["rms_color_diff"], 0.0)
+
+                # Compare Snap 1 vs Snap 2 via combo + Compare button
+                win.snap_compare_a_combo.setCurrentIndex(win.snap_compare_a_combo.findData("snap:0"))
+                win.snap_compare_b_combo.setCurrentIndex(win.snap_compare_b_combo.findData("snap:1"))
+                win.snap_compare_btn.click()
+                app.processEvents()
+                snap_pair = win.last_snapshot_delta_metrics
+                self.assertIsNotNone(snap_pair)
+                self.assertEqual(snap_pair["ref_label"], "Snap 1")
+                self.assertEqual(snap_pair["cmp_label"], "Snap 2")
+                self.assertGreater(snap_pair["rms_color_diff"], 0.0)
+                self.assertGreater(snap_pair["max_channel_delta_u8"], 0)
+                self.assertGreater(snap_pair["changed_pixel_pct"], 0.0)
+                self.assertIn("Snap 1 vs Snap 2", win.snap_delta_label.text())
+                self.assertIn("RMS ", win.snap_delta_label.text())
+                self.assertIn("dLuma ", win.snap_delta_label.text())
+                self.assertIn("Peak ", win.snap_delta_label.text())
+                self.assertIn("Changed ", win.snap_delta_label.text())
+                self.assertEqual(win.scopes_widget._snapshot_delta_metrics, snap_pair)
+
+                # Look A vs Look B works directly without requiring saved snapshots
+                win.recall_snapshot(0, "slot_b")
+                ab_delta = win.compare_snapshot_slots("slot_a", "slot_b")
+                self.assertIsNotNone(ab_delta)
+                self.assertEqual(ab_delta["ref_label"], "Look A")
+                self.assertEqual(ab_delta["cmp_label"], "Look B")
+                self.assertGreater(ab_delta["rms_color_diff"], 0.0)
+                self.assertIn("Look A vs Look B", win.snap_delta_label.text())
+
+                # 3. Shortcuts / Quick Guide modal dialog via '?' button, '?' hotkey (with/without Shift), and Esc close
+                self.assertEqual(win.shortcuts_btn.text(), "?")
+                win.shortcuts_btn.click()
+                app.processEvents()
+                dlg = win._shortcuts_dialog
+                self.assertIsNotNone(dlg)
+                self.assertTrue(dlg.isModal())
+                self.assertTrue(dlg.isVisible())
+                self.assertEqual(dlg.shortcuts_table.rowCount(), len(toybox.TOYBOX_SHORTCUTS))
+                shortcuts_listed = [
+                    dlg.shortcuts_table.item(r, 0).text() for r in range(dlg.shortcuts_table.rowCount())
+                ]
+                for expected_key in ("1", "6", "F1 .. F5", "Ctrl+Z / Ctrl+Y", "[ / ]", "Ctrl+S", "Shift+Left-Click", "?"):
+                    self.assertIn(expected_key, shortcuts_listed)
+                QTest.keyClick(dlg, Qt.Key.Key_Escape)
+                app.processEvents()
+                self.assertIsNone(win._shortcuts_dialog)
+
+                win.preview_label.setFocus()
+                QTest.keyClick(win, Qt.Key.Key_Question, Qt.KeyboardModifier.ShiftModifier)
+                app.processEvents()
+                self.assertIsNotNone(win._shortcuts_dialog)
+                self.assertTrue(win._shortcuts_dialog.isVisible())
+                win._shortcuts_dialog.close()
+                app.processEvents()
+
+                # 4. '[' / ']' frame stepping and Ctrl+S save shortcut
+                win.preview_label.setFocus()
+                f0 = win.frame_num
+                QTest.keyClick(win, Qt.Key.Key_BracketRight)
+                app.processEvents()
+                self.assertEqual(win.frame_num, f0 + 1)
+                QTest.keyClick(win, Qt.Key.Key_BracketLeft)
+                app.processEvents()
+                self.assertEqual(win.frame_num, f0)
+
+                with tempfile.TemporaryDirectory(prefix="captain_toybox_p23_save_") as tmp:
+                    out_json = Path(tmp) / "ctrl_s_look.json"
+                    with mock.patch.object(QFileDialog, "getSaveFileName", return_value=(str(out_json), "JSON (*.json)")):
+                        QTest.keyClick(win, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
+                        app.processEvents()
+                    self.assertTrue(out_json.is_file())
+                    loaded = toybox.load_look_json(out_json)
+                    self.assertEqual(loaded["weather_mood"], "night_floodlight")
+
+                # 5. Search box focus does NOT steal digits, '?', '[', ']', or Space
+                win.set_compare_mode("slot_a")
+                frame_before = win.frame_num
+                win.preset_search_edit.clear()
+                win.preset_search_edit.setFocus()
+                QTest.keyClick(win.preset_search_edit, Qt.Key.Key_1)
+                QTest.keyClick(win.preset_search_edit, Qt.Key.Key_6)
+                QTest.keyClick(win.preset_search_edit, Qt.Key.Key_Question)
+                QTest.keyClick(win.preset_search_edit, Qt.Key.Key_BracketLeft)
+                QTest.keyClick(win.preset_search_edit, Qt.Key.Key_BracketRight)
+                QTest.keyClick(win.preset_search_edit, Qt.Key.Key_Space)
+                app.processEvents()
+                self.assertEqual(win.preset_search_edit.text(), "16?[] ")
+                self.assertEqual(win.compare_mode, "slot_a")
+                self.assertEqual(win.frame_num, frame_before)
+                self.assertFalse(win.play_anim_chk.isChecked())
+                self.assertIsNone(win._shortcuts_dialog)
+            finally:
+                win.close()
+                app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

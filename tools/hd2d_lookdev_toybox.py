@@ -3821,6 +3821,164 @@ def format_scope_telemetry_summary(
     return " | ".join(parts)
 
 
+TOYBOX_SHORTCUTS: tuple[dict[str, str], ...] = (
+    {"shortcut": "1", "scope": "View Mode", "action": "Switch preview to Look A (slot_a)"},
+    {"shortcut": "2", "scope": "View Mode", "action": "Switch preview to Look B (slot_b)"},
+    {"shortcut": "3", "scope": "View Mode", "action": "Switch preview to Classic Original (classic_original)"},
+    {"shortcut": "4", "scope": "View Mode", "action": "Switch preview to Split Wipe (split_wipe)"},
+    {"shortcut": "5", "scope": "View Mode", "action": "Switch preview to Depth Map heatmap (depth_map)"},
+    {"shortcut": "6", "scope": "View Mode", "action": "Switch preview to Side-by-Side Classic | HD-2D (side_by_side)"},
+    {"shortcut": "F1 .. F5", "scope": "Showcase Scene", "action": "Switch camera scene (dribble, duel_clash, special_shot, keeper_save, goal_celebration)"},
+    {"shortcut": "Space", "scope": "Playback", "action": "Play / Pause frame animation"},
+    {"shortcut": "[ / ]", "scope": "Playback", "action": "Step animation frame backward (-1) / forward (+1)"},
+    {"shortcut": "Ctrl+Z / Ctrl+Y", "scope": "History", "action": "Undo / Redo look edit (32-step history stack)"},
+    {"shortcut": "Ctrl+S", "scope": "File", "action": "Save active Look JSON preset outside Git repository"},
+    {"shortcut": "Shift+Left-Click", "scope": "Optical DoF", "action": "Pick DoF Focal Distance from sampled depth at cursor UV"},
+    {"shortcut": "Left-Drag", "scope": "Viewport", "action": "Drag Split Wipe curtain left / right (in split_wipe mode)"},
+    {"shortcut": "Right-Drag / Alt+Left-Drag", "scope": "Viewport", "action": "Adjust camera Tilt & Height (hold Shift for Height only)"},
+    {"shortcut": "Mouse Wheel", "scope": "Optical DoF", "action": "Scrub DoF Focal Distance (Shift coarse, Ctrl fine)"},
+    {"shortcut": "Double-Click", "scope": "Viewport", "action": "Reset preview Zoom (Fit) and Split Wipe (50%)"},
+    {"shortcut": "?", "scope": "Help", "action": "Open Shortcuts / Quick Guide dialog"},
+)
+
+
+def format_toybox_shortcuts_guide(*, format: str = "markdown") -> dict[str, Any]:
+    """Build deterministic pure-Python Shortcuts / Quick Guide reference for the HD-2D Toybox."""
+    fmt = str(format or "markdown").strip().lower()
+    if fmt not in ("markdown", "text"):
+        raise ValueError(f"Unsupported shortcut guide format {format!r}; expected 'markdown' or 'text'")
+
+    md_lines = [
+        "# HD-2D Look-Dev Toybox — Shortcuts & Quick Guide",
+        "",
+        "| Shortcut | Scope | Action |",
+        "|---|---|---|",
+    ]
+    txt_lines = ["HD-2D Look-Dev Toybox — Shortcuts & Quick Guide"]
+    for item in TOYBOX_SHORTCUTS:
+        md_lines.append(f"| `{item['shortcut']}` | {item['scope']} | {item['action']} |")
+        txt_lines.append(f"[{item['scope']}] {item['shortcut']}: {item['action']}")
+    markdown_text = "\n".join(md_lines)
+    plain_text = "\n".join(txt_lines)
+    return {
+        "ok": True,
+        "count": len(TOYBOX_SHORTCUTS),
+        "shortcuts": [dict(x) for x in TOYBOX_SHORTCUTS],
+        "markdown": markdown_text,
+        "text": plain_text,
+        "formatted_text": plain_text if fmt == "text" else markdown_text,
+        "summary": f"HD-2D Look-Dev Toybox Shortcuts ({len(TOYBOX_SHORTCUTS)} bindings).",
+    }
+
+
+def compute_look_pair_delta_metrics(
+    toybox_exe: Path | None,
+    look_ref: dict[str, Any],
+    look_cmp: dict[str, Any],
+    *,
+    showcase_scene: str = "dribble",
+    frame_num: int = 1,
+    width: int = 320,
+    height: int = 180,
+    backend: str = "auto",
+    ref_label: str = "Look A",
+    cmp_label: str = "Look B",
+) -> dict[str, Any]:
+    """Render two Looks under identical scene/frame settings and compute pure-Python delta metrics."""
+    if not isinstance(look_ref, dict) or not isinstance(look_cmp, dict):
+        raise ValueError("Both reference and comparison looks must be valid look dictionaries")
+    norm_scene = normalize_showcase_scene(showcase_scene)
+    norm_backend = normalize_toybox_backend(backend)
+    w = max(64, int(width))
+    h = max(36, int(height))
+    f_num = max(1, int(frame_num))
+
+    with tempfile.TemporaryDirectory(prefix="captain_toybox_pair_delta_") as tmp:
+        troot = Path(tmp)
+        ref_bmp = troot / "ref_look.bmp"
+        cmp_bmp = troot / "cmp_look.bmp"
+        render_toybox_bmp(
+            toybox_exe,
+            look_ref,
+            look_ref,
+            compare_mode="slot_a",
+            showcase_scene=norm_scene,
+            split_ratio=0.5,
+            frame_num=f_num,
+            width=w,
+            height=h,
+            backend=norm_backend,
+            lut_override=str(look_ref.get("lut_cube_path") or ""),
+            sprite_folder=str(look_ref.get("sprite_folder_override") or ""),
+            out_bmp=ref_bmp,
+        )
+        render_toybox_bmp(
+            toybox_exe,
+            look_cmp,
+            look_cmp,
+            compare_mode="slot_a",
+            showcase_scene=norm_scene,
+            split_ratio=0.5,
+            frame_num=f_num,
+            width=w,
+            height=h,
+            backend=norm_backend,
+            lut_override=str(look_cmp.get("lut_cube_path") or ""),
+            sprite_folder=str(look_cmp.get("sprite_folder_override") or ""),
+            out_bmp=cmp_bmp,
+        )
+        raw = compute_classic_vs_hd2d_delta_metrics(ref_bmp.read_bytes(), cmp_bmp.read_bytes())
+
+    out = dict(raw)
+    out.update(
+        {
+            "ok": True,
+            "ref_label": str(ref_label or "Ref"),
+            "cmp_label": str(cmp_label or "Cmp"),
+            "ref_look_name": str(look_ref.get("look_name") or ref_label or "Ref"),
+            "cmp_look_name": str(look_cmp.get("look_name") or cmp_label or "Cmp"),
+            "showcase_scene": norm_scene,
+            "frame_num": f_num,
+            "ref_avg_luma": raw["classic_avg_luma"],
+            "cmp_avg_luma": raw["hd2d_avg_luma"],
+            "ref_highlight_clip_pct": raw["classic_highlight_clip_pct"],
+            "cmp_highlight_clip_pct": raw["highlight_clip_pct"],
+            "ref_shadow_crush_pct": raw["classic_shadow_crush_pct"],
+            "cmp_shadow_crush_pct": raw["shadow_crush_pct"],
+        }
+    )
+    return out
+
+
+def format_snapshot_delta_summary(
+    delta_metrics: dict[str, Any] | None,
+    *,
+    ref_label: str = "",
+    cmp_label: str = "",
+) -> str:
+    """Format concise A-vs-B snapshot delta readout (RMS / Luma / Peak / Changed%)."""
+    if not delta_metrics:
+        return "Snap Delta: -- (save a Snapshot slot or choose Look A vs Look B)"
+    lhs = str(ref_label or delta_metrics.get("ref_label") or "Ref")
+    rhs = str(cmp_label or delta_metrics.get("cmp_label") or "Cmp")
+    rms_n = float(delta_metrics.get("rms_color_diff", 0.0))
+    rms_u8 = float(delta_metrics.get("rms_color_diff_u8", rms_n * 255.0))
+    dl_pct = float(
+        delta_metrics.get("mean_luma_delta_pct", float(delta_metrics.get("mean_luma_delta", 0.0)) * 100.0)
+    )
+    peak_u8 = int(
+        delta_metrics.get(
+            "max_channel_delta_u8",
+            round(float(delta_metrics.get("max_channel_delta", 0.0)) * 255.0),
+        )
+    )
+    changed_pct = float(delta_metrics.get("changed_pixel_pct", 0.0))
+    return (
+        f"{lhs} vs {rhs} | RMS {rms_n:.4f} ({rms_u8:.1f}) | "
+        f"dLuma {dl_pct:+.2f}% | Peak {peak_u8}/255 | Changed {changed_pct:.1f}%"
+    )
+
+
 def scan_sprite_folder_overrides(folder: Path, scratch_dir: Path) -> list[tuple[int, int, int, Path]]:
     """Decode optional striker/defender/ball PNG overrides into raw RGBA scratch files for C++."""
     if not folder.is_dir():
@@ -4735,11 +4893,14 @@ def launch_toybox_ui(
         QApplication,
         QCheckBox,
         QComboBox,
+        QDialog,
+        QDialogButtonBox,
         QDoubleSpinBox,
         QFileDialog,
         QFormLayout,
         QGroupBox,
         QHBoxLayout,
+        QHeaderView,
         QLabel,
         QLineEdit,
         QMainWindow,
@@ -4748,6 +4909,8 @@ def launch_toybox_ui(
         QSizePolicy,
         QSlider,
         QSpinBox,
+        QTableWidget,
+        QTableWidgetItem,
         QVBoxLayout,
         QWidget,
     )
@@ -4820,6 +4983,7 @@ def launch_toybox_ui(
             super().__init__(parent)
             self._metrics: dict[str, Any] | None = None
             self._delta_metrics: dict[str, Any] | None = None
+            self._snapshot_delta_metrics: dict[str, Any] | None = None
             self.setMinimumHeight(164)
             self.setMaximumHeight(196)
             self.setMinimumWidth(520)
@@ -4838,9 +5002,10 @@ def launch_toybox_ui(
         def _refresh_telemetry_label(self) -> None:
             summary = format_scope_telemetry_summary(self._metrics, self._delta_metrics)
             self.telemetry_label.setText(summary)
+            tip_parts: list[str] = []
             if self._delta_metrics:
                 d = self._delta_metrics
-                self.telemetry_label.setToolTip(
+                tip_parts.append(
                     f"Classic vs HD-2D: Classic Luma={float(d.get('classic_avg_luma', 0.0)) * 100.0:.2f}%, "
                     f"HD-2D Luma={float(d.get('hd2d_avg_luma', 0.0)) * 100.0:.2f}%, "
                     f"Mean Luma Delta={float(d.get('mean_luma_delta', 0.0)):+.6f} "
@@ -4850,8 +5015,9 @@ def launch_toybox_ui(
                     f"Max Channel Delta={int(d.get('max_channel_delta_u8', 0))}/255, "
                     f"Changed Pixels={float(d.get('changed_pixel_pct', 0.0)):.2f}%"
                 )
-            else:
-                self.telemetry_label.setToolTip("")
+            if self._snapshot_delta_metrics:
+                tip_parts.append(format_snapshot_delta_summary(self._snapshot_delta_metrics))
+            self.telemetry_label.setToolTip("\n".join(tip_parts))
 
         def set_metrics(self, metrics: dict[str, Any] | None) -> None:
             self._metrics = metrics
@@ -4862,6 +5028,10 @@ def launch_toybox_ui(
             self._delta_metrics = delta_metrics
             self._refresh_telemetry_label()
             self.update()
+
+        def set_snapshot_delta_metrics(self, delta_metrics: dict[str, Any] | None) -> None:
+            self._snapshot_delta_metrics = delta_metrics
+            self._refresh_telemetry_label()
 
         def paintEvent(self, event: Any) -> None:  # noqa: N802
             painter = QPainter(self)
@@ -5269,9 +5439,12 @@ def launch_toybox_ui(
             self.hot_reload_count = 0
             self.last_scope_metrics: dict[str, Any] | None = None
             self.last_delta_metrics: dict[str, Any] | None = None
+            self.last_snapshot_delta_metrics: dict[str, Any] | None = None
             self.highlight_clip_overlay = False
             self._classic_bmp_cache: tuple[tuple[Any, ...], bytes] | None = None
             self._hd2d_bmp_cache: tuple[tuple[Any, ...], bytes] | None = None
+            self._snap_bmp_cache: dict[str, tuple[tuple[Any, ...], bytes]] = {}
+            self._shortcuts_dialog: QDialog | None = None
             self.snapshots: list[dict[str, Any] | None] = [None, None, None, None]
             self.history = LookHistoryStack(
                 max_steps=32,
@@ -5367,6 +5540,10 @@ def launch_toybox_ui(
                 "Overlay clipped highlights (amber-red, luma >= 251) and crushed shadows (cyan, luma <= 4) on preview"
             )
             self.clip_overlay_chk.toggled.connect(self.set_highlight_clip_overlay)
+            self.shortcuts_btn = QPushButton("?")
+            self.shortcuts_btn.setFixedWidth(28)
+            self.shortcuts_btn.setToolTip("Shortcuts / Quick Guide (?)")
+            self.shortcuts_btn.clicked.connect(lambda _checked=False: self.show_shortcuts_dialog())
 
             compare_bar.addWidget(QLabel("View:"))
             compare_bar.addWidget(self.compare_combo)
@@ -5384,6 +5561,7 @@ def launch_toybox_ui(
             compare_bar.addWidget(self.play_anim_chk)
             compare_bar.addWidget(self.scopes_chk)
             compare_bar.addWidget(self.clip_overlay_chk)
+            compare_bar.addWidget(self.shortcuts_btn)
             left_col.addLayout(compare_bar)
 
             self.preview_label = ToyboxPreviewLabel(self)
@@ -5400,8 +5578,10 @@ def launch_toybox_ui(
             left_col.addWidget(self.scopes_widget)
 
             snap_grp = QGroupBox("Look Snapshot Shelf (Click Thumbnail to Recall)")
-            snap_row = QHBoxLayout(snap_grp)
-            snap_row.setContentsMargins(6, 4, 6, 4)
+            snap_vbox = QVBoxLayout(snap_grp)
+            snap_vbox.setContentsMargins(6, 4, 6, 4)
+            snap_vbox.setSpacing(4)
+            snap_row = QHBoxLayout()
             snap_ctrl = QVBoxLayout()
             snap_ctrl.addWidget(QLabel("Recall ->"))
             self.snap_target_combo = QComboBox()
@@ -5434,6 +5614,61 @@ def launch_toybox_ui(
                 self.snap_thumb_btns.append(thumb_btn)
                 self.snap_save_btns.append(save_btn)
             snap_row.addStretch(1)
+            snap_vbox.addLayout(snap_row)
+
+            snap_delta_row = QHBoxLayout()
+            snap_delta_row.setSpacing(6)
+            snap_delta_row.addWidget(QLabel("Delta Compare:"))
+            self.snap_compare_a_combo = QComboBox()
+            for lbl, spec in (
+                ("Snap 1", "snap:0"),
+                ("Snap 2", "snap:1"),
+                ("Snap 3", "snap:2"),
+                ("Snap 4", "snap:3"),
+                ("Look A", "slot_a"),
+                ("Look B", "slot_b"),
+                ("Current", "current"),
+            ):
+                self.snap_compare_a_combo.addItem(lbl, spec)
+            self.snap_compare_a_combo.setCurrentIndex(0)
+            self.snap_compare_a_combo.setToolTip("Reference source (A) for Snapshot Delta comparison")
+
+            self.snap_compare_b_combo = QComboBox()
+            for lbl, spec in (
+                ("Current", "current"),
+                ("Snap 1", "snap:0"),
+                ("Snap 2", "snap:1"),
+                ("Snap 3", "snap:2"),
+                ("Snap 4", "snap:3"),
+                ("Look A", "slot_a"),
+                ("Look B", "slot_b"),
+            ):
+                self.snap_compare_b_combo.addItem(lbl, spec)
+            self.snap_compare_b_combo.setCurrentIndex(0)
+            self.snap_compare_b_combo.setToolTip("Comparison target (B) for Snapshot Delta comparison")
+
+            self.snap_compare_btn = QPushButton("Compare")
+            self.snap_compare_btn.setToolTip(
+                "Compare two Look Snapshots (or Snapshot vs Current) in pure Python (RMS / Luma / Peak / Changed%)"
+            )
+            self.snap_compare_a_combo.currentIndexChanged.connect(lambda _idx: self.compare_snapshot_slots())
+            self.snap_compare_b_combo.currentIndexChanged.connect(lambda _idx: self.compare_snapshot_slots())
+            self.snap_compare_btn.clicked.connect(lambda _checked=False: self.compare_snapshot_slots())
+
+            snap_delta_row.addWidget(self.snap_compare_a_combo)
+            snap_delta_row.addWidget(QLabel("vs"))
+            snap_delta_row.addWidget(self.snap_compare_b_combo)
+            snap_delta_row.addWidget(self.snap_compare_btn)
+            snap_delta_row.addStretch(1)
+            snap_vbox.addLayout(snap_delta_row)
+
+            self.snap_delta_label = QLabel(format_snapshot_delta_summary(None))
+            self.snap_delta_label.setStyleSheet(
+                "QLabel { color: #9cd6ff; background-color: #111620; border: 1px solid #263146; "
+                "border-radius: 3px; font-size: 11px; padding: 2px 6px; }"
+            )
+            self.snap_delta_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            snap_vbox.addWidget(self.snap_delta_label)
             left_col.addWidget(snap_grp)
 
             export_bar = QHBoxLayout()
@@ -5461,7 +5696,7 @@ def launch_toybox_ui(
             status_bar = QHBoxLayout()
             self.status_label = QLabel(
                 f"Backend: {self.toybox_exe.name if self.toybox_exe else 'Python fallback'} | "
-                "Space: Play | 1-6: View | F1-F5: Scene | Shift+Click: Pick Focus | Ctrl+Z/Y: Undo/Redo"
+                "Space: Play | [: ] Frame | 1-6: View | F1-F5: Scene | Ctrl+Z/Y: Undo/Redo | Ctrl+S: Save | ?: Guide"
             )
             self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             self.status_label.setMinimumWidth(140)
@@ -5895,33 +6130,63 @@ def launch_toybox_ui(
             self.redo_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
             self.redo_shortcut.activated.connect(self.redo_look)
 
+            self.save_shortcut = QShortcut(QKeySequence("Ctrl+S"), self)
+            self.save_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+            self.save_shortcut.activated.connect(self._on_save_look)
+
             self.play_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Space), self)
             self.play_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
-            self.play_shortcut.activated.connect(self.toggle_animate)
+            self.play_shortcut.activated.connect(lambda: self._run_if_not_text_focused(self.toggle_animate))
+
+            self.prev_frame_shortcut = QShortcut(QKeySequence("["), self)
+            self.prev_frame_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+            self.prev_frame_shortcut.activated.connect(lambda: self._run_if_not_text_focused(lambda: self.step_frame(-1)))
+
+            self.next_frame_shortcut = QShortcut(QKeySequence("]"), self)
+            self.next_frame_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+            self.next_frame_shortcut.activated.connect(lambda: self._run_if_not_text_focused(lambda: self.step_frame(1)))
+
+            self.shortcuts_help_shortcut = QShortcut(QKeySequence("?"), self)
+            self.shortcuts_help_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+            self.shortcuts_help_shortcut.activated.connect(
+                lambda: self._run_if_not_text_focused(self.show_shortcuts_dialog)
+            )
 
             self.slot_a_shortcut = QShortcut(QKeySequence("1"), self)
             self.slot_a_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
-            self.slot_a_shortcut.activated.connect(lambda: self.set_compare_mode("slot_a"))
+            self.slot_a_shortcut.activated.connect(
+                lambda: self._run_if_not_text_focused(lambda: self.set_compare_mode("slot_a"))
+            )
 
             self.slot_b_shortcut = QShortcut(QKeySequence("2"), self)
             self.slot_b_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
-            self.slot_b_shortcut.activated.connect(lambda: self.set_compare_mode("slot_b"))
+            self.slot_b_shortcut.activated.connect(
+                lambda: self._run_if_not_text_focused(lambda: self.set_compare_mode("slot_b"))
+            )
 
             self.classic_shortcut = QShortcut(QKeySequence("3"), self)
             self.classic_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
-            self.classic_shortcut.activated.connect(lambda: self.set_compare_mode("classic_original"))
+            self.classic_shortcut.activated.connect(
+                lambda: self._run_if_not_text_focused(lambda: self.set_compare_mode("classic_original"))
+            )
 
             self.split_shortcut = QShortcut(QKeySequence("4"), self)
             self.split_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
-            self.split_shortcut.activated.connect(lambda: self.set_compare_mode("split_wipe"))
+            self.split_shortcut.activated.connect(
+                lambda: self._run_if_not_text_focused(lambda: self.set_compare_mode("split_wipe"))
+            )
 
             self.depth_map_shortcut = QShortcut(QKeySequence("5"), self)
             self.depth_map_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
-            self.depth_map_shortcut.activated.connect(lambda: self.set_compare_mode("depth_map"))
+            self.depth_map_shortcut.activated.connect(
+                lambda: self._run_if_not_text_focused(lambda: self.set_compare_mode("depth_map"))
+            )
 
             self.side_by_side_shortcut = QShortcut(QKeySequence("6"), self)
             self.side_by_side_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
-            self.side_by_side_shortcut.activated.connect(lambda: self.set_compare_mode("side_by_side"))
+            self.side_by_side_shortcut.activated.connect(
+                lambda: self._run_if_not_text_focused(lambda: self.set_compare_mode("side_by_side"))
+            )
 
             self.scene_shortcuts: dict[str, QShortcut] = {}
             for sc_idx, sc_name in enumerate(SHOWCASE_SCENES):
@@ -6096,6 +6361,95 @@ def launch_toybox_ui(
             self.refresh_preview()
             return res
 
+        def _is_text_input_focused(self) -> bool:
+            focused = QApplication.focusWidget()
+            return isinstance(focused, (QAbstractSpinBox, QLineEdit))
+
+        def _run_if_not_text_focused(self, fn: Callable[[], Any]) -> None:
+            if not self._is_text_input_focused():
+                fn()
+
+        def step_frame(self, delta: int = 1) -> int:
+            self.frame_num = max(1, int(self.frame_num) + int(delta))
+            self.refresh_preview()
+            self.status_label.setText(f"Frame: {self.frame_num}")
+            return self.frame_num
+
+        def show_shortcuts_dialog(self) -> QDialog:
+            existing = self._shortcuts_dialog
+            if existing is not None:
+                existing.show()
+                existing.raise_()
+                existing.activateWindow()
+                return existing
+
+            guide = format_toybox_shortcuts_guide(format="markdown")
+            dlg = QDialog(self)
+            dlg.setWindowTitle("HD-2D Look-Dev Toybox — Shortcuts & Quick Guide")
+            dlg.setModal(True)
+            dlg.resize(640, 480)
+            dlg.setStyleSheet(
+                "QDialog { background-color: #141923; color: #e2eaf6; }"
+                "QLabel { color: #c7d6ec; }"
+                "QTableWidget { background-color: #0e131b; color: #e6eef8; gridline-color: #283347; "
+                "border: 1px solid #2d3950; selection-background-color: #214063; }"
+                "QHeaderView::section { background-color: #1a2230; color: #9cd6ff; font-weight: bold; "
+                "border: 1px solid #283347; padding: 4px; }"
+                "QPushButton { background-color: #1f2b3d; color: #e6eef8; border: 1px solid #354764; "
+                "border-radius: 3px; padding: 5px 14px; }"
+                "QPushButton:hover { border-color: #5ea8e8; }"
+            )
+
+            vbox = QVBoxLayout(dlg)
+            vbox.setContentsMargins(12, 12, 12, 12)
+            vbox.setSpacing(8)
+
+            hdr = QLabel("Keyboard Shortcuts & Viewport Controls", dlg)
+            hdr.setStyleSheet("font-size: 14px; font-weight: bold; color: #9cd6ff;")
+            vbox.addWidget(hdr)
+
+            table = QTableWidget(len(TOYBOX_SHORTCUTS), 3, dlg)
+            table.setHorizontalHeaderLabels(["Shortcut", "Scope", "Action"])
+            table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+            table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+            table.setAlternatingRowColors(False)
+            table.verticalHeader().setVisible(False)
+            header = table.horizontalHeader()
+            header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+            header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+            header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+            for r_idx, row in enumerate(TOYBOX_SHORTCUTS):
+                sc_item = QTableWidgetItem(row["shortcut"])
+                sc_font = sc_item.font()
+                sc_font.setBold(True)
+                sc_item.setFont(sc_font)
+                table.setItem(r_idx, 0, sc_item)
+                table.setItem(r_idx, 1, QTableWidgetItem(row["scope"]))
+                table.setItem(r_idx, 2, QTableWidgetItem(row["action"]))
+            vbox.addWidget(table, 1)
+
+            guide_note = QLabel(
+                "Quick Guide: Save presets/LUTs/stills strictly outside Git (Ctrl+S). "
+                "Use Look Snapshot Shelf Delta Compare to measure pure-Python RMS, Luma, Peak, "
+                "and Changed% between any two saved snapshots or Slot A vs Current Look.",
+                dlg,
+            )
+            guide_note.setWordWrap(True)
+            guide_note.setStyleSheet("color: #9cb0cc; font-size: 11px;")
+            vbox.addWidget(guide_note)
+
+            btn_box = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, dlg)
+            btn_box.rejected.connect(dlg.close)
+            btn_box.accepted.connect(dlg.close)
+            vbox.addWidget(btn_box)
+
+            dlg.shortcuts_table = table  # type: ignore[attr-defined]
+            dlg.guide_markdown = guide["markdown"]  # type: ignore[attr-defined]
+            dlg.finished.connect(lambda _res=0: setattr(self, "_shortcuts_dialog", None))
+            self._shortcuts_dialog = dlg
+            dlg.open()
+            return dlg
+
         def toggle_animate(self) -> bool:
             next_state = not self.play_anim_chk.isChecked()
             self.play_anim_chk.setChecked(next_state)
@@ -6114,6 +6468,10 @@ def launch_toybox_ui(
                     self.redo_look()
                     event.accept()
                     return
+                if key == Qt.Key.Key_S:
+                    self._on_save_look()
+                    event.accept()
+                    return
             if not (mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)):
                 scene_key_map = {
                     Qt.Key.Key_F1: SHOWCASE_SCENES[0],
@@ -6126,8 +6484,7 @@ def launch_toybox_ui(
                     self.set_showcase_scene(scene_key_map[key])
                     event.accept()
                     return
-            focused = QApplication.focusWidget()
-            in_text = isinstance(focused, (QAbstractSpinBox, QLineEdit))
+            in_text = self._is_text_input_focused()
             if not in_text and not (mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)):
                 mode_map = {
                     Qt.Key.Key_1: "slot_a",
@@ -6143,6 +6500,18 @@ def launch_toybox_ui(
                     return
                 if key == Qt.Key.Key_Space:
                     self.toggle_animate()
+                    event.accept()
+                    return
+                if key == Qt.Key.Key_BracketLeft:
+                    self.step_frame(-1)
+                    event.accept()
+                    return
+                if key == Qt.Key.Key_BracketRight:
+                    self.step_frame(1)
+                    event.accept()
+                    return
+                if key == Qt.Key.Key_Question:
+                    self.show_shortcuts_dialog()
                     event.accept()
                     return
             super().keyPressEvent(event)
@@ -6534,7 +6903,7 @@ def launch_toybox_ui(
             label = format_active_backend_label(stats if stats is not None else self.last_render_stats)
             self.status_label.setText(
                 f"Backend: {label} | Scene: {self.showcase_scene} | "
-                "Space: Play | 1-6: View | F1-F5: Scene | Shift+Click: Pick Focus | Ctrl+Z/Y: Undo/Redo"
+                "Space: Play | [: ] Frame | 1-6: View | F1-F5: Scene | Ctrl+Z/Y: Undo/Redo | Ctrl+S: Save | ?: Guide"
             )
 
         def _update_timing_hud(self, stats: dict[str, Any] | None = None) -> None:
@@ -6698,7 +7067,163 @@ def launch_toybox_ui(
                 btn.setText(f"Snap {slot_index + 1}\n{name[:12]}")
             btn.setToolTip(f"Snap {slot_index + 1}: {name} ({mood}) — Click to recall")
             self.status_label.setText(f"Saved Look Snapshot {slot_index + 1} ({name})")
+            self._refresh_snapshot_delta_if_ready()
             return dict(snap_look)
+
+        def _normalize_snapshot_source_spec(self, source_spec: str | int) -> str:
+            if isinstance(source_spec, int):
+                if 0 <= source_spec < len(self.snapshots):
+                    return f"snap:{source_spec}"
+                raise IndexError(f"Snapshot slot out of range: {source_spec}")
+            raw = str(source_spec or "").strip().lower()
+            if raw in ("0", "1", "2", "3"):
+                return f"snap:{int(raw)}"
+            if raw.startswith("snap:") and len(raw) == 6 and raw[5] in "0123":
+                return raw
+            if raw.startswith("snap") and raw.replace(" ", "") in ("snap1", "snap2", "snap3", "snap4"):
+                return f"snap:{int(raw.replace(' ', '')[-1]) - 1}"
+            if raw in ("current", "active"):
+                return "current"
+            if raw in ("slot_a", "look a", "look_a", "a"):
+                return "slot_a"
+            if raw in ("slot_b", "look b", "look_b", "b"):
+                return "slot_b"
+            raise ValueError(f"Unsupported snapshot compare source: {source_spec!r}")
+
+        def _resolve_snapshot_source(self, source_spec: str | int) -> tuple[str, dict[str, Any] | None]:
+            norm = self._normalize_snapshot_source_spec(source_spec)
+            if norm.startswith("snap:"):
+                idx = int(norm.split(":", 1)[1])
+                entry = self.snapshots[idx]
+                lbl = f"Snap {idx + 1}"
+                return lbl, (copy.deepcopy(entry["look"]) if entry is not None else None)
+            if norm == "slot_a":
+                return "Look A", copy.deepcopy(self.look_a)
+            if norm == "slot_b":
+                return "Look B", copy.deepcopy(self.look_b)
+            return "Current", copy.deepcopy(self._active_look())
+
+        def _render_cached_look_bmp_bytes(
+            self,
+            cache_slot: str,
+            look: dict[str, Any],
+            *,
+            width: int = 320,
+            height: int = 180,
+        ) -> bytes:
+            lut_override = str(look.get("lut_cube_path") or "")
+            sprite_folder = str(look.get("sprite_folder_override") or "")
+            cache_key = (
+                json.dumps(_native_cli_look_payload(look), sort_keys=True),
+                str(self.toybox_exe or ""),
+                self.showcase_scene,
+                int(self.frame_num),
+                int(width),
+                int(height),
+                self.backend_mode,
+                lut_override,
+                sprite_folder,
+            )
+            cached = self._snap_bmp_cache.get(cache_slot)
+            if cached is not None and cached[0] == cache_key:
+                return cached[1]
+            tmp_bmp = Path(self._tmp_dir.name) / f"snap_cmp_{re.sub(r'[^A-Za-z0-9_]+', '_', cache_slot)}.bmp"
+            render_toybox_bmp(
+                self.toybox_exe,
+                look,
+                look,
+                compare_mode="slot_a",
+                showcase_scene=self.showcase_scene,
+                split_ratio=0.5,
+                frame_num=self.frame_num,
+                width=int(width),
+                height=int(height),
+                backend=self.backend_mode,
+                lut_override=lut_override,
+                sprite_folder=sprite_folder,
+                out_bmp=tmp_bmp,
+            )
+            raw_bytes = tmp_bmp.read_bytes()
+            self._snap_bmp_cache[cache_slot] = (cache_key, raw_bytes)
+            return raw_bytes
+
+        def compare_snapshot_slots(
+            self,
+            source_a: str | int | None = None,
+            source_b: str | int | None = None,
+        ) -> dict[str, Any] | None:
+            if source_a is not None:
+                norm_a = self._normalize_snapshot_source_spec(source_a)
+                idx_a = self.snap_compare_a_combo.findData(norm_a)
+                if idx_a >= 0 and self.snap_compare_a_combo.currentIndex() != idx_a:
+                    self.snap_compare_a_combo.blockSignals(True)
+                    self.snap_compare_a_combo.setCurrentIndex(idx_a)
+                    self.snap_compare_a_combo.blockSignals(False)
+            else:
+                norm_a = str(self.snap_compare_a_combo.currentData() or "snap:0")
+
+            if source_b is not None:
+                norm_b = self._normalize_snapshot_source_spec(source_b)
+                idx_b = self.snap_compare_b_combo.findData(norm_b)
+                if idx_b >= 0 and self.snap_compare_b_combo.currentIndex() != idx_b:
+                    self.snap_compare_b_combo.blockSignals(True)
+                    self.snap_compare_b_combo.setCurrentIndex(idx_b)
+                    self.snap_compare_b_combo.blockSignals(False)
+            else:
+                norm_b = str(self.snap_compare_b_combo.currentData() or "current")
+
+            label_a, look_a = self._resolve_snapshot_source(norm_a)
+            label_b, look_b = self._resolve_snapshot_source(norm_b)
+            if look_a is None or look_b is None:
+                missing = [lbl for lbl, lk in ((label_a, look_a), (label_b, look_b)) if lk is None]
+                self.last_snapshot_delta_metrics = None
+                self.snap_delta_label.setText(f"Snap Delta: {' & '.join(missing)} empty (save snapshot first)")
+                self.snap_delta_label.setToolTip("")
+                self.scopes_widget.set_snapshot_delta_metrics(None)
+                return None
+
+            bytes_a = self._render_cached_look_bmp_bytes(f"a_{norm_a}", look_a, width=320, height=180)
+            bytes_b = self._render_cached_look_bmp_bytes(f"b_{norm_b}", look_b, width=320, height=180)
+            raw = compute_classic_vs_hd2d_delta_metrics(bytes_a, bytes_b)
+            delta = dict(raw)
+            delta.update(
+                {
+                    "ok": True,
+                    "ref_label": label_a,
+                    "cmp_label": label_b,
+                    "ref_source": norm_a,
+                    "cmp_source": norm_b,
+                    "ref_look_name": str(look_a.get("look_name") or label_a),
+                    "cmp_look_name": str(look_b.get("look_name") or label_b),
+                    "showcase_scene": self.showcase_scene,
+                    "frame_num": int(self.frame_num),
+                    "ref_avg_luma": raw["classic_avg_luma"],
+                    "cmp_avg_luma": raw["hd2d_avg_luma"],
+                    "ref_highlight_clip_pct": raw["classic_highlight_clip_pct"],
+                    "cmp_highlight_clip_pct": raw["highlight_clip_pct"],
+                    "ref_shadow_crush_pct": raw["classic_shadow_crush_pct"],
+                    "cmp_shadow_crush_pct": raw["shadow_crush_pct"],
+                }
+            )
+            self.last_snapshot_delta_metrics = delta
+            self.snap_delta_label.setText(format_snapshot_delta_summary(delta, ref_label=label_a, cmp_label=label_b))
+            self.snap_delta_label.setToolTip(
+                f"{label_a} ({delta['ref_look_name']}) vs {label_b} ({delta['cmp_look_name']}): "
+                f"Avg Luma {float(delta['ref_avg_luma']) * 100.0:.2f}% -> {float(delta['cmp_avg_luma']) * 100.0:.2f}%, "
+                f"Mean Luma Delta={float(delta['mean_luma_delta']):+.6f} ({float(delta['mean_luma_delta_pct']):+.2f}%), "
+                f"RMS={float(delta['rms_color_diff']):.6f} ({float(delta['rms_color_diff_u8']):.2f}/255), "
+                f"Peak={int(delta['max_channel_delta_u8'])}/255, Changed={float(delta['changed_pixel_pct']):.2f}%"
+            )
+            self.scopes_widget.set_snapshot_delta_metrics(delta)
+            return delta
+
+        def _refresh_snapshot_delta_if_ready(self) -> None:
+            norm_a = str(self.snap_compare_a_combo.currentData() or "snap:0")
+            norm_b = str(self.snap_compare_b_combo.currentData() or "current")
+            _la, look_a = self._resolve_snapshot_source(norm_a)
+            _lb, look_b = self._resolve_snapshot_source(norm_b)
+            if look_a is not None and look_b is not None:
+                self.compare_snapshot_slots()
 
         def recall_snapshot(self, slot_index: int, target: str = "slot_a") -> dict[str, Any] | None:
             if slot_index < 0 or slot_index >= len(self.snapshots):
@@ -7785,11 +8310,15 @@ def launch_toybox_ui(
                 self._apply_preview_pixmap()
             if self.scopes_chk.isChecked():
                 self._update_scopes_from_preview()
+            self._refresh_snapshot_delta_if_ready()
             return stats
 
         def closeEvent(self, event: Any) -> None:  # noqa: N802
             self._anim_timer.stop()
             self._watch_timer.stop()
+            if self._shortcuts_dialog is not None:
+                self._shortcuts_dialog.close()
+                self._shortcuts_dialog = None
             self._tmp_dir.cleanup()
             super().closeEvent(event)
 
