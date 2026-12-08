@@ -52,7 +52,8 @@ enum class ClassicContentSourceKind : std::uint8_t {
     executable_dir = 2u,
     sibling_analysis_dir = 3u,
     examples_dir = 4u,
-    user_config_override = 5u
+    user_config_override = 5u,
+    cli_override = 6u
 };
 
 enum class ClassicStartupLaunchMode : std::uint8_t {
@@ -83,6 +84,9 @@ struct ClassicUserConfig {
     std::string save_dir{};
     std::string last_mod_pack{};
     bool first_run_completed = false;
+    std::optional<std::string> chr_rom_path{};
+    std::optional<std::string> texture_pack_path{};
+    bool ct2_split_view_default = true;
 
     bool operator==(const ClassicUserConfig& other) const noexcept;
     bool operator!=(const ClassicUserConfig& other) const noexcept;
@@ -166,6 +170,22 @@ struct ClassicContentDiscoveryResult {
     bool fallback_minimal_mode = true;
 };
 
+struct ClassicGraphicsSourceOverrides {
+    std::optional<std::filesystem::path> chr_rom_path{};
+    std::optional<std::filesystem::path> texture_pack_path{};
+};
+
+struct ClassicLocalGraphicsSources {
+    std::filesystem::path chr_rom_path{};
+    std::filesystem::path texture_pack_dir{};
+    std::filesystem::path texture_pack_manifest_path{};
+    ClassicContentSourceKind chr_rom_source = ClassicContentSourceKind::none;
+    ClassicContentSourceKind texture_pack_source = ClassicContentSourceKind::none;
+
+    bool has_chr_rom() const noexcept { return !chr_rom_path.empty(); }
+    bool has_texture_pack() const noexcept { return !texture_pack_dir.empty(); }
+};
+
 struct ClassicFirstRunPromptView {
     ClassicLanguage language = ClassicLanguage::english;
     bool right_to_left = false;
@@ -193,6 +213,7 @@ struct ClassicPcFirstRunStartupPlan {
     ClassicUserConfigLoadResult config_load{};
     ClassicUserConfig effective_config{};
     ClassicContentDiscoveryResult discovery{};
+    ClassicLocalGraphicsSources graphics_sources{};
     ClassicFirstRunPromptView first_run_prompt{};
     std::vector<std::string> warnings{};
 };
@@ -307,6 +328,11 @@ ClassicContentDiscoveryResult discover_classic_content_and_save_roots(
     const ClassicPcDiscoveryEnvironment& env,
     const ClassicConfigStorageResolution& storage,
     const ClassicUserConfig* active_config = nullptr);
+
+ClassicLocalGraphicsSources discover_local_classic_graphics_sources(
+    const ClassicPcDiscoveryEnvironment& env,
+    const ClassicUserConfig* active_config = nullptr,
+    const ClassicGraphicsSourceOverrides& cli_overrides = {});
 
 // Trilingual First-Run UI state helpers (minimal foundation labels, AR RTL isolated).
 ClassicFirstRunPromptView build_classic_first_run_prompt_view(

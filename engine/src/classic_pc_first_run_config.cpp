@@ -425,6 +425,50 @@ enum class JsonBoolParseStatus : std::uint8_t {
     invalid = 2u
 };
 
+enum class JsonNullableStringStatus : std::uint8_t {
+    ok = 0u,
+    syntax_error = 1u,
+    invalid_value = 2u
+};
+
+JsonNullableStringStatus parse_json_nullable_string_strict(
+    std::string_view s,
+    std::size_t& pos,
+    std::optional<std::string>& out) {
+    skip_ws(s, pos);
+    if (pos >= s.size()) {
+        return JsonNullableStringStatus::syntax_error;
+    }
+    if (s[pos] == '"') {
+        std::string tmp;
+        if (!parse_json_string(s, pos, tmp)) {
+            return JsonNullableStringStatus::syntax_error;
+        }
+        out = std::move(tmp);
+        return JsonNullableStringStatus::ok;
+    }
+    const std::string_view rem = s.substr(pos);
+    if (rem.rfind("null", 0u) == 0u) {
+        pos += 4u;
+        out.reset();
+        return JsonNullableStringStatus::ok;
+    }
+    if (rem.size() < 4u && std::string_view("null").rfind(rem, 0u) == 0u) {
+        return JsonNullableStringStatus::syntax_error;
+    }
+    return JsonNullableStringStatus::invalid_value;
+}
+
+bool is_valid_optional_user_path(const std::optional<std::string>& path_opt) noexcept {
+    if (!path_opt.has_value()) {
+        return true;
+    }
+    return !path_opt->empty() &&
+           path_opt->size() <= 1024u &&
+           is_valid_utf8(*path_opt) &&
+           !has_ascii_control_chars(*path_opt);
+}
+
 JsonBoolParseStatus parse_json_bool_strict(std::string_view s, std::size_t& pos, bool& out) noexcept {
     skip_ws(s, pos);
     if (pos >= s.size()) {
@@ -794,6 +838,66 @@ bool inspect_pack_directory(
     return true;
 }
 
+bool resolve_sprite_pack_candidate(
+    const std::filesystem::path& candidate,
+    std::filesystem::path& out_dir,
+    std::filesystem::path& out_manifest) {
+    if (candidate.empty()) {
+        return false;
+    }
+    if (is_directory_safe(candidate)) {
+        const auto norm_dir = normalize_candidate_path(candidate);
+        const auto sprite_manifest = norm_dir / "sprite_pack.json";
+        if (is_regular_file_safe(sprite_manifest)) {
+            out_dir = norm_dir;
+            out_manifest = sprite_manifest;
+            return true;
+        }
+        const auto generic_manifest = norm_dir / "manifest.json";
+        if (is_regular_file_safe(generic_manifest)) {
+            out_dir = norm_dir;
+            out_manifest = generic_manifest;
+            return true;
+        }
+        return false;
+    }
+    if (is_regular_file_safe(candidate) && has_extension_ci(candidate, ".json")) {
+        const auto norm_file = normalize_candidate_path(candidate);
+        out_manifest = norm_file;
+        out_dir = norm_file.has_parent_path() ? norm_file.parent_path() : std::filesystem::path(".");
+        return true;
+    }
+    return false;
+}
+
+std::filesystem::path find_nes_rom_in_dir(const std::filesystem::path& dir) {
+    if (!is_directory_safe(dir)) {
+        return {};
+    }
+    const auto preferred = dir / "Japanese-base-md5-77012436.nes";
+    if (is_regular_file_safe(preferred)) {
+        return normalize_candidate_path(preferred);
+    }
+    std::vector<std::filesystem::path> nes_files;
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+        if (ec) {
+            break;
+        }
+        if (entry.is_regular_file(ec) && has_extension_ci(entry.path(), ".nes")) {
+            nes_files.push_back(entry.path());
+        }
+    }
+    if (nes_files.empty()) {
+        return {};
+    }
+    std::sort(nes_files.begin(), nes_files.end(),
+              [](const std::filesystem::path& a, const std::filesystem::path& b) {
+                  return a.filename().u8string() < b.filename().u8string();
+              });
+    return normalize_candidate_path(nes_files.front());
+}
+
 std::string wrap_ltr_isolate(std::string_view text) {
     // U+2066 LEFT-TO-RIGHT ISOLATE ... U+2069 POP DIRECTIONAL ISOLATE
     std::string out;
@@ -971,6 +1075,8 @@ std::string_view to_string(ClassicContentSourceKind source) noexcept {
             return "examples_dir";
         case ClassicContentSourceKind::user_config_override:
             return "user_config_override";
+        case ClassicContentSourceKind::cli_override:
+            return "cli_override";
     }
     return "none";
 }
@@ -1001,7 +1107,10 @@ bool ClassicUserConfig::operator==(const ClassicUserConfig& other) const noexcep
            weather_physics_opt_in == other.weather_physics_opt_in &&
            save_dir == other.save_dir &&
            last_mod_pack == other.last_mod_pack &&
-           first_run_completed == other.first_run_completed;
+           first_run_completed == other.first_run_completed &&
+           chr_rom_path == other.chr_rom_path &&
+           texture_pack_path == other.texture_pack_path &&
+           ct2_split_view_default == other.ct2_split_view_default;
 }
 
 bool ClassicUserConfig::operator!=(const ClassicUserConfig& other) const noexcept {
@@ -1061,6 +1170,12 @@ void clamp_classic_user_config(ClassicUserConfig& config) noexcept {
         has_ascii_control_chars(config.last_mod_pack) ||
         contains_parent_traversal(config.last_mod_pack)) {
         config.last_mod_pack.clear();
+    }
+    if (!is_valid_optional_user_path(config.chr_rom_path)) {
+        config.chr_rom_path.reset();
+    }
+    if (!is_valid_optional_user_path(config.texture_pack_path)) {
+        config.texture_pack_path.reset();
     }
 }
 
@@ -1254,6 +1369,16 @@ ClassicUserConfigError validate_classic_user_config(
                          "last_mod_pack must be valid UTF-8 without control characters or '..'",
                          error_out);
     }
+    if (!is_valid_optional_user_path(config.chr_rom_path)) {
+        return set_error(ClassicUserConfigError::invalid_value,
+                         "chr_rom_path must be a non-empty valid UTF-8 path without control characters",
+                         error_out);
+    }
+    if (!is_valid_optional_user_path(config.texture_pack_path)) {
+        return set_error(ClassicUserConfigError::invalid_value,
+                         "texture_pack_path must be a non-empty valid UTF-8 path without control characters",
+                         error_out);
+    }
     return ClassicUserConfigError::ok;
 }
 
@@ -1268,12 +1393,18 @@ std::uint32_t classic_user_config_crc32(std::string_view bytes) noexcept {
     return crc ^ 0xFFFFFFFFu;
 }
 
-std::string serialize_classic_user_config_payload_json(const ClassicUserConfig& config) {
+namespace {
+
+std::string serialize_classic_user_config_payload_json_with_mask(
+    const ClassicUserConfig& config,
+    bool include_chr_rom_path,
+    bool include_texture_pack_path,
+    bool include_ct2_split_view_default) {
     if (validate_classic_user_config(config) != ClassicUserConfigError::ok) {
         return {};
     }
     std::string out;
-    out.reserve(512u);
+    out.reserve(640u);
     out += "{\"schema\":";
     append_json_escaped(out, kClassicUserConfigSchema);
     out += ",\"format_version\":";
@@ -1304,30 +1435,35 @@ std::string serialize_classic_user_config_payload_json(const ClassicUserConfig& 
     append_json_escaped(out, config.last_mod_pack);
     out += ",\"first_run_completed\":";
     out += config.first_run_completed ? "true" : "false";
+    if (include_chr_rom_path) {
+        out += ",\"chr_rom_path\":";
+        if (config.chr_rom_path.has_value()) {
+            append_json_escaped(out, *config.chr_rom_path);
+        } else {
+            out += "null";
+        }
+    }
+    if (include_texture_pack_path) {
+        out += ",\"texture_pack_path\":";
+        if (config.texture_pack_path.has_value()) {
+            append_json_escaped(out, *config.texture_pack_path);
+        } else {
+            out += "null";
+        }
+    }
+    if (include_ct2_split_view_default) {
+        out += ",\"ct2_split_view_default\":";
+        out += config.ct2_split_view_default ? "true" : "false";
+    }
     out.push_back('}');
     return out;
 }
 
-std::string serialize_classic_user_config_json(const ClassicUserConfig& config) {
-    const std::string payload = serialize_classic_user_config_payload_json(config);
-    if (payload.empty()) {
-        return {};
-    }
-    const std::uint32_t crc = classic_user_config_crc32(payload);
-    std::string out;
-    out.reserve(payload.size() + 32u);
-    // Insert `"crc32":"xxxxxxxx"` right before the closing brace.
-    out.append(payload, 0u, payload.size() - 1u);
-    out += ",\"crc32\":\"";
-    out += format_hex_u32(crc);
-    out += "\"}\n";
-    return out;
-}
-
-ClassicUserConfigError parse_classic_user_config_json(
+ClassicUserConfigError parse_classic_user_config_json_impl(
     std::string_view json_utf8,
     ClassicUserConfig& out_config,
     bool require_crc32,
+    std::uint32_t* out_verified_crc32,
     std::string* error_out) {
     if (json_utf8.empty()) {
         return set_error(ClassicUserConfigError::empty_input, "Empty config JSON", error_out);
@@ -1365,6 +1501,9 @@ ClassicUserConfigError parse_classic_user_config_json(
     bool seen_save_dir = false;
     bool seen_last_mod_pack = false;
     bool seen_first_run_completed = false;
+    bool seen_chr_rom_path = false;
+    bool seen_texture_pack_path = false;
+    bool seen_ct2_split_view_default = false;
     bool seen_crc32 = false;
     std::uint32_t parsed_crc32 = 0u;
 
@@ -1553,6 +1692,48 @@ ClassicUserConfigError parse_classic_user_config_json(
                 return set_error(ClassicUserConfigError::invalid_value,
                                  "Invalid boolean for first_run_completed", error_out);
             }
+        } else if (key == "chr_rom_path") {
+            if (!mark_seen(seen_chr_rom_path)) {
+                return set_error(ClassicUserConfigError::duplicate_key,
+                                 "Duplicate key: chr_rom_path", error_out);
+            }
+            const auto nst = parse_json_nullable_string_strict(json_utf8, pos, candidate.chr_rom_path);
+            if (nst == JsonNullableStringStatus::syntax_error) {
+                return set_error(ClassicUserConfigError::syntax_error,
+                                 "Invalid value syntax for chr_rom_path", error_out);
+            }
+            if (nst != JsonNullableStringStatus::ok) {
+                return set_error(ClassicUserConfigError::invalid_value,
+                                 "Invalid value type for chr_rom_path", error_out);
+            }
+        } else if (key == "texture_pack_path") {
+            if (!mark_seen(seen_texture_pack_path)) {
+                return set_error(ClassicUserConfigError::duplicate_key,
+                                 "Duplicate key: texture_pack_path", error_out);
+            }
+            const auto nst = parse_json_nullable_string_strict(json_utf8, pos, candidate.texture_pack_path);
+            if (nst == JsonNullableStringStatus::syntax_error) {
+                return set_error(ClassicUserConfigError::syntax_error,
+                                 "Invalid value syntax for texture_pack_path", error_out);
+            }
+            if (nst != JsonNullableStringStatus::ok) {
+                return set_error(ClassicUserConfigError::invalid_value,
+                                 "Invalid value type for texture_pack_path", error_out);
+            }
+        } else if (key == "ct2_split_view_default") {
+            if (!mark_seen(seen_ct2_split_view_default)) {
+                return set_error(ClassicUserConfigError::duplicate_key,
+                                 "Duplicate key: ct2_split_view_default", error_out);
+            }
+            const auto bst = parse_json_bool_strict(json_utf8, pos, candidate.ct2_split_view_default);
+            if (bst == JsonBoolParseStatus::truncated) {
+                return set_error(ClassicUserConfigError::syntax_error,
+                                 "Truncated boolean for ct2_split_view_default", error_out);
+            }
+            if (bst != JsonBoolParseStatus::ok) {
+                return set_error(ClassicUserConfigError::invalid_value,
+                                 "Invalid boolean for ct2_split_view_default", error_out);
+            }
         } else if (key == "crc32") {
             if (!mark_seen(seen_crc32)) {
                 return set_error(ClassicUserConfigError::duplicate_key, "Duplicate key: crc32", error_out);
@@ -1602,30 +1783,63 @@ ClassicUserConfigError parse_classic_user_config_json(
         return set_error(val_code, val_err, error_out);
     }
 
+    const std::string canonical_payload = serialize_classic_user_config_payload_json_with_mask(
+        candidate, seen_chr_rom_path, seen_texture_pack_path, seen_ct2_split_view_default);
+    const std::uint32_t expected_crc = classic_user_config_crc32(canonical_payload);
+
     if (require_crc32) {
         if (!seen_crc32) {
             return set_error(ClassicUserConfigError::crc_missing, "Missing crc32 integrity field", error_out);
         }
-        const std::string canonical_payload = serialize_classic_user_config_payload_json(candidate);
-        const std::uint32_t expected_crc = classic_user_config_crc32(canonical_payload);
         if (parsed_crc32 != expected_crc) {
             return set_error(ClassicUserConfigError::crc_mismatch,
                              "CRC32 checksum mismatch in classic_user_config.json", error_out);
         }
     } else if (seen_crc32) {
-        const std::string canonical_payload = serialize_classic_user_config_payload_json(candidate);
-        const std::uint32_t expected_crc = classic_user_config_crc32(canonical_payload);
         if (parsed_crc32 != expected_crc) {
             return set_error(ClassicUserConfigError::crc_mismatch,
                              "CRC32 checksum mismatch in classic_user_config.json", error_out);
         }
     }
 
+    if (out_verified_crc32 != nullptr) {
+        *out_verified_crc32 = expected_crc;
+    }
     out_config = std::move(candidate);
     if (error_out != nullptr) {
         error_out->clear();
     }
     return ClassicUserConfigError::ok;
+}
+
+} // namespace
+
+std::string serialize_classic_user_config_payload_json(const ClassicUserConfig& config) {
+    return serialize_classic_user_config_payload_json_with_mask(config, true, true, true);
+}
+
+std::string serialize_classic_user_config_json(const ClassicUserConfig& config) {
+    const std::string payload = serialize_classic_user_config_payload_json(config);
+    if (payload.empty()) {
+        return {};
+    }
+    const std::uint32_t crc = classic_user_config_crc32(payload);
+    std::string out;
+    out.reserve(payload.size() + 32u);
+    // Insert `"crc32":"xxxxxxxx"` right before the closing brace.
+    out.append(payload, 0u, payload.size() - 1u);
+    out += ",\"crc32\":\"";
+    out += format_hex_u32(crc);
+    out += "\"}\n";
+    return out;
+}
+
+ClassicUserConfigError parse_classic_user_config_json(
+    std::string_view json_utf8,
+    ClassicUserConfig& out_config,
+    bool require_crc32,
+    std::string* error_out) {
+    return parse_classic_user_config_json_impl(json_utf8, out_config, require_crc32, nullptr, error_out);
 }
 
 ClassicUserConfigError save_classic_user_config_atomic(
@@ -1687,13 +1901,14 @@ ClassicUserConfigError load_classic_user_config_strict(
 
         ClassicUserConfig parsed = make_default_classic_user_config();
         std::string parse_err;
-        const auto err = parse_classic_user_config_json(raw, parsed, true, &parse_err);
+        std::uint32_t verified_crc = 0u;
+        const auto err = parse_classic_user_config_json_impl(raw, parsed, true, &verified_crc, &parse_err);
         if (err != ClassicUserConfigError::ok) {
             return set_error(err, parse_err, error_out);
         }
 
         if (out_crc32 != nullptr) {
-            *out_crc32 = classic_user_config_crc32(serialize_classic_user_config_payload_json(parsed));
+            *out_crc32 = verified_crc;
         }
         out_config = std::move(parsed);
         if (error_out != nullptr) {
@@ -2029,6 +2244,135 @@ ClassicContentDiscoveryResult discover_classic_content_and_save_roots(
     return res;
 }
 
+ClassicLocalGraphicsSources discover_local_classic_graphics_sources(
+    const ClassicPcDiscoveryEnvironment& env,
+    const ClassicUserConfig* active_config,
+    const ClassicGraphicsSourceOverrides& cli_overrides) {
+    ClassicLocalGraphicsSources out{};
+    std::filesystem::path tex_dir{};
+    std::filesystem::path tex_manifest{};
+
+    // 1. Explicit CLI overrides
+    if (cli_overrides.chr_rom_path && !cli_overrides.chr_rom_path->empty() &&
+        is_regular_file_safe(*cli_overrides.chr_rom_path)) {
+        out.chr_rom_path = normalize_candidate_path(*cli_overrides.chr_rom_path);
+        out.chr_rom_source = ClassicContentSourceKind::cli_override;
+    }
+    if (cli_overrides.texture_pack_path && !cli_overrides.texture_pack_path->empty() &&
+        resolve_sprite_pack_candidate(*cli_overrides.texture_pack_path, tex_dir, tex_manifest)) {
+        out.texture_pack_dir = std::move(tex_dir);
+        out.texture_pack_manifest_path = std::move(tex_manifest);
+        out.texture_pack_source = ClassicContentSourceKind::cli_override;
+    }
+
+    // 2. Saved ClassicUserConfig paths
+    if (active_config != nullptr) {
+        if (out.chr_rom_path.empty() && active_config->chr_rom_path &&
+            !active_config->chr_rom_path->empty()) {
+            const auto saved_rom = std::filesystem::u8path(*active_config->chr_rom_path);
+            if (is_regular_file_safe(saved_rom)) {
+                out.chr_rom_path = normalize_candidate_path(saved_rom);
+                out.chr_rom_source = ClassicContentSourceKind::user_config_override;
+            }
+        }
+        if (out.texture_pack_dir.empty() && active_config->texture_pack_path &&
+            !active_config->texture_pack_path->empty()) {
+            const auto saved_tex = std::filesystem::u8path(*active_config->texture_pack_path);
+            if (resolve_sprite_pack_candidate(saved_tex, tex_dir, tex_manifest)) {
+                out.texture_pack_dir = std::move(tex_dir);
+                out.texture_pack_manifest_path = std::move(tex_manifest);
+                out.texture_pack_source = ClassicContentSourceKind::user_config_override;
+            }
+        }
+    }
+
+    // 3. CAPTAIN_CONTENT_DIR environment variable
+    if (env.captain_content_dir_env && !env.captain_content_dir_env->empty()) {
+        const auto content_dir =
+            normalize_candidate_path(std::filesystem::u8path(*env.captain_content_dir_env));
+        if (is_directory_safe(content_dir)) {
+            if (out.chr_rom_path.empty()) {
+                auto rom = find_nes_rom_in_dir(content_dir);
+                if (!rom.empty()) {
+                    out.chr_rom_path = std::move(rom);
+                    out.chr_rom_source = ClassicContentSourceKind::captain_content_dir;
+                }
+            }
+            if (out.texture_pack_dir.empty() &&
+                resolve_sprite_pack_candidate(
+                    content_dir / "local_ct2_texture_pack", tex_dir, tex_manifest)) {
+                out.texture_pack_dir = std::move(tex_dir);
+                out.texture_pack_manifest_path = std::move(tex_manifest);
+                out.texture_pack_source = ClassicContentSourceKind::captain_content_dir;
+            }
+        }
+    }
+
+    // 4. Executable sibling local_ct2_texture_pack / *.nes
+    if (!env.executable_dir.empty()) {
+        const auto exe_dir = normalize_candidate_path(env.executable_dir);
+        if (is_directory_safe(exe_dir)) {
+            if (out.chr_rom_path.empty()) {
+                auto rom = find_nes_rom_in_dir(exe_dir);
+                if (!rom.empty()) {
+                    out.chr_rom_path = std::move(rom);
+                    out.chr_rom_source = ClassicContentSourceKind::executable_dir;
+                }
+            }
+            if (out.texture_pack_dir.empty() &&
+                resolve_sprite_pack_candidate(
+                    exe_dir / "local_ct2_texture_pack", tex_dir, tex_manifest)) {
+                out.texture_pack_dir = std::move(tex_dir);
+                out.texture_pack_manifest_path = std::move(tex_manifest);
+                out.texture_pack_source = ClassicContentSourceKind::executable_dir;
+            }
+        }
+    }
+
+    // 5. Outside-Git sibling ../Captain-Majid-analysis/local_ct2_texture_pack &
+    //    ../Captain-Majid-analysis/Japanese-base-md5-77012436.nes
+    std::vector<std::filesystem::path> analysis_dirs;
+    auto push_analysis = [&](const std::filesystem::path& base) {
+        if (base.empty()) {
+            return;
+        }
+        const auto cand = normalize_candidate_path(base / ".." / "Captain-Majid-analysis");
+        for (const auto& existing : analysis_dirs) {
+            if (existing == cand) {
+                return;
+            }
+        }
+        analysis_dirs.push_back(cand);
+    };
+    push_analysis(env.executable_dir);
+    push_analysis(env.current_working_dir);
+
+    for (const auto& analysis_dir : analysis_dirs) {
+        if (!is_directory_safe(analysis_dir)) {
+            continue;
+        }
+        if (out.chr_rom_path.empty()) {
+            const auto rom = analysis_dir / "Japanese-base-md5-77012436.nes";
+            if (is_regular_file_safe(rom)) {
+                out.chr_rom_path = normalize_candidate_path(rom);
+                out.chr_rom_source = ClassicContentSourceKind::sibling_analysis_dir;
+            }
+        }
+        if (out.texture_pack_dir.empty() &&
+            resolve_sprite_pack_candidate(
+                analysis_dir / "local_ct2_texture_pack", tex_dir, tex_manifest)) {
+            out.texture_pack_dir = std::move(tex_dir);
+            out.texture_pack_manifest_path = std::move(tex_manifest);
+            out.texture_pack_source = ClassicContentSourceKind::sibling_analysis_dir;
+        }
+        if (!out.chr_rom_path.empty() && !out.texture_pack_dir.empty()) {
+            break;
+        }
+    }
+
+    return out;
+}
+
 ClassicFirstRunPromptView build_classic_first_run_prompt_view(
     const ClassicUserConfig& config,
     const ClassicContentDiscoveryResult& discovery,
@@ -2115,9 +2459,13 @@ ClassicPcFirstRunStartupPlan resolve_classic_first_run_startup(
     std::optional<std::string> cli_shader{};
     std::optional<std::string> cli_save_dir{};
     std::optional<std::string> cli_mod_pack{};
+    std::optional<std::string> cli_chr_rom{};
+    std::optional<std::string> cli_texture_pack{};
+    std::optional<std::string> cli_sprite_pack{};
     std::optional<int> cli_scale{};
     std::optional<bool> cli_fullscreen{};
     std::optional<bool> cli_muted{};
+    std::optional<bool> cli_ct2_split_view{};
     bool cli_weather_physics = false;
 
     const std::size_t argc = args.size();
@@ -2176,6 +2524,16 @@ ClassicPcFirstRunStartupPlan resolve_classic_first_run_startup(
             cli_save_dir = args[++i];
         } else if (arg == "--mod-pack" && i + 1u < argc) {
             cli_mod_pack = args[++i];
+        } else if (arg == "--chr-rom" && i + 1u < argc) {
+            cli_chr_rom = args[++i];
+        } else if (arg == "--texture-pack" && i + 1u < argc) {
+            cli_texture_pack = args[++i];
+        } else if (arg == "--sprite-pack" && i + 1u < argc) {
+            cli_sprite_pack = args[++i];
+        } else if (arg == "--ct2-split-view") {
+            cli_ct2_split_view = true;
+        } else if (arg == "--no-ct2-split-view") {
+            cli_ct2_split_view = false;
         }
     }
 
@@ -2227,10 +2585,31 @@ ClassicPcFirstRunStartupPlan resolve_classic_first_run_startup(
     if (cli_weather_physics) {
         plan.effective_config.weather_physics_opt_in = true;
     }
+    if (cli_chr_rom && !cli_chr_rom->empty()) {
+        plan.effective_config.chr_rom_path = *cli_chr_rom;
+    }
+    if (cli_texture_pack && !cli_texture_pack->empty()) {
+        plan.effective_config.texture_pack_path = *cli_texture_pack;
+    }
+    if (cli_ct2_split_view.has_value()) {
+        plan.effective_config.ct2_split_view_default = *cli_ct2_split_view;
+    }
     clamp_classic_user_config(plan.effective_config);
 
     plan.discovery = discover_classic_content_and_save_roots(
         effective_env, plan.storage, &plan.effective_config);
+
+    ClassicGraphicsSourceOverrides cli_gfx_overrides{};
+    if (cli_chr_rom && !cli_chr_rom->empty()) {
+        cli_gfx_overrides.chr_rom_path = std::filesystem::u8path(*cli_chr_rom);
+    }
+    if (cli_texture_pack && !cli_texture_pack->empty()) {
+        cli_gfx_overrides.texture_pack_path = std::filesystem::u8path(*cli_texture_pack);
+    } else if (cli_sprite_pack && !cli_sprite_pack->empty()) {
+        cli_gfx_overrides.texture_pack_path = std::filesystem::u8path(*cli_sprite_pack);
+    }
+    plan.graphics_sources = discover_local_classic_graphics_sources(
+        effective_env, &plan.config_load.config, cli_gfx_overrides);
 
     plan.enter_frontend_menu =
         !plan.has_headless_flag && !plan.has_legacy_positional_pack_cli &&
@@ -2278,7 +2657,10 @@ ClassicPcFirstRunSelfCheckReport run_classic_pc_first_run_self_check() {
         !def.weather_physics_opt_in &&
         def.save_dir.empty() &&
         def.last_mod_pack.empty() &&
-        !def.first_run_completed;
+        !def.first_run_completed &&
+        !def.chr_rom_path.has_value() &&
+        !def.texture_pack_path.has_value() &&
+        def.ct2_split_view_default;
 
     ClassicUserConfig custom = def;
     custom.language = ClassicLanguage::arabic;
@@ -2294,6 +2676,9 @@ ClassicPcFirstRunSelfCheckReport run_classic_pc_first_run_self_check() {
     custom.save_dir = "saves/slot_ar";
     custom.last_mod_pack = "classic_mod_kit";
     custom.first_run_completed = true;
+    custom.chr_rom_path = "../Captain-Majid-analysis/Japanese-base-md5-77012436.nes";
+    custom.texture_pack_path = "../Captain-Majid-analysis/local_ct2_texture_pack";
+    custom.ct2_split_view_default = false;
 
     const std::string json_text = serialize_classic_user_config_json(custom);
     ClassicUserConfig parsed{};

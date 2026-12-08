@@ -75,6 +75,9 @@ void test_defaults_and_validation() {
     CHECK(def.save_dir.empty());
     CHECK(def.last_mod_pack.empty());
     CHECK(!def.first_run_completed);
+    CHECK(!def.chr_rom_path.has_value());
+    CHECK(!def.texture_pack_path.has_value());
+    CHECK(def.ct2_split_view_default);
     CHECK(validate_classic_user_config(def) == ClassicUserConfigError::ok);
 
     ClassicUserConfig bad = def;
@@ -98,6 +101,29 @@ void test_defaults_and_validation() {
     bad = def;
     bad.last_mod_pack = "../escape";
     CHECK(validate_classic_user_config(bad) == ClassicUserConfigError::invalid_value);
+
+    bad = def;
+    bad.chr_rom_path = "";
+    CHECK(validate_classic_user_config(bad) == ClassicUserConfigError::invalid_value);
+
+    bad = def;
+    bad.chr_rom_path = "bad\nrom.nes";
+    CHECK(validate_classic_user_config(bad) == ClassicUserConfigError::invalid_value);
+
+    bad = def;
+    bad.texture_pack_path = "";
+    CHECK(validate_classic_user_config(bad) == ClassicUserConfigError::invalid_value);
+
+    bad = def;
+    bad.texture_pack_path = std::string(1025u, 'a');
+    CHECK(validate_classic_user_config(bad) == ClassicUserConfigError::invalid_value);
+
+    // Relative ../Captain-Majid-analysis paths are allowed in chr_rom_path & texture_pack_path.
+    ClassicUserConfig rel_ok = def;
+    rel_ok.chr_rom_path = "../Captain-Majid-analysis/Japanese-base-md5-77012436.nes";
+    rel_ok.texture_pack_path = "../Captain-Majid-analysis/local_ct2_texture_pack";
+    rel_ok.ct2_split_view_default = false;
+    CHECK(validate_classic_user_config(rel_ok) == ClassicUserConfigError::ok);
 
     bad = def;
     bad.format_version = 99u;
@@ -126,6 +152,8 @@ void test_defaults_and_validation() {
     dirty.shader_preset = ".";
     dirty.save_dir = "bad\x01dir";
     dirty.last_mod_pack = "mods/../../secret";
+    dirty.chr_rom_path = "";
+    dirty.texture_pack_path = "bad\x02pack";
     clamp_classic_user_config(dirty);
     CHECK(dirty.format_version == kClassicUserConfigFormatVersion);
     CHECK(dirty.language == ClassicLanguage::english);
@@ -134,6 +162,8 @@ void test_defaults_and_validation() {
     CHECK(dirty.shader_preset == "crisp_pixel");
     CHECK(dirty.save_dir.empty());
     CHECK(dirty.last_mod_pack.empty());
+    CHECK(!dirty.chr_rom_path.has_value());
+    CHECK(!dirty.texture_pack_path.has_value());
     CHECK(validate_classic_user_config(dirty) == ClassicUserConfigError::ok);
 
     CHECK(!is_valid_classic_shader_preset_id(""));
@@ -163,14 +193,32 @@ void test_json_crc_roundtrip_and_atomicity() {
     cfg.save_dir = "C:\\Users\\Majid\\\xD8\xAD\xD9\x81\xD8\xB8\\saves";
     cfg.last_mod_pack = "asia-cup-story-pack";
     cfg.first_run_completed = true;
+    cfg.chr_rom_path = "../Captain-Majid-analysis/Japanese-base-md5-77012436.nes";
+    cfg.texture_pack_path = "C:\\Games\\CT2\\\xD8\xAD\xD8\xB2\xD9\x85\\local_ct2_texture_pack";
+    cfg.ct2_split_view_default = false;
 
     const std::string json = serialize_classic_user_config_json(cfg);
     CHECK(!json.empty());
     CHECK(json.find("\"crc32\":\"") != std::string::npos);
+    CHECK(json.find("\"chr_rom_path\":") != std::string::npos);
+    CHECK(json.find("\"texture_pack_path\":") != std::string::npos);
+    CHECK(json.find("\"ct2_split_view_default\":false") != std::string::npos);
 
     ClassicUserConfig parsed{};
     CHECK(parse_classic_user_config_json(json, parsed) == ClassicUserConfigError::ok);
     CHECK(parsed == cfg);
+
+    // Null optional fields round-trip cleanly.
+    ClassicUserConfig null_opt_cfg = make_default_classic_user_config();
+    const std::string null_opt_json = serialize_classic_user_config_json(null_opt_cfg);
+    CHECK(null_opt_json.find("\"chr_rom_path\":null") != std::string::npos);
+    CHECK(null_opt_json.find("\"texture_pack_path\":null") != std::string::npos);
+    CHECK(null_opt_json.find("\"ct2_split_view_default\":true") != std::string::npos);
+    ClassicUserConfig null_opt_parsed{};
+    null_opt_parsed.ct2_split_view_default = false;
+    null_opt_parsed.chr_rom_path = "stale.nes";
+    CHECK(parse_classic_user_config_json(null_opt_json, null_opt_parsed) == ClassicUserConfigError::ok);
+    CHECK(null_opt_parsed == null_opt_cfg);
 
     // Sentinel must remain completely unchanged on all rejection cases.
     ClassicUserConfig sentinel = cfg;
@@ -231,6 +279,113 @@ void test_json_crc_roundtrip_and_atomicity() {
     CHECK(parse_classic_user_config_json(unk, sentinel, false) ==
           ClassicUserConfigError::unknown_key);
     CHECK(sentinel == cfg);
+
+    // Invalid types / duplicate keys for new fields must fail atomically.
+    std::string bad_split = payload_only;
+    const auto split_idx = bad_split.find("\"ct2_split_view_default\":false");
+    CHECK(split_idx != std::string::npos);
+    bad_split.replace(split_idx, 30u, "\"ct2_split_view_default\":123");
+    CHECK(parse_classic_user_config_json(bad_split, sentinel, false) ==
+          ClassicUserConfigError::invalid_value);
+    CHECK(sentinel == cfg);
+
+    std::string dup_chr = payload_only;
+    dup_chr.pop_back();
+    dup_chr += ",\"chr_rom_path\":null}";
+    CHECK(parse_classic_user_config_json(dup_chr, sentinel, false) ==
+          ClassicUserConfigError::duplicate_key);
+    CHECK(sentinel == cfg);
+}
+
+std::string format_crc_hex_for_test(std::uint32_t value) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out(8u, '0');
+    for (int i = 7; i >= 0; --i) {
+        out[static_cast<std::size_t>(i)] = kHex[value & 0xFu];
+        value >>= 4u;
+    }
+    return out;
+}
+
+void test_legacy_v1_backward_compat_and_recovery() {
+    using namespace captain;
+    ScopedTempDir tmp("legacy_v1");
+    const auto cfg_path = tmp.dir / "classic_user_config.json";
+
+    // Authentic old 15-field v1 JSON payload (no chr_rom_path, texture_pack_path, or ct2_split_view_default).
+    const std::string legacy_payload =
+        "{\"schema\":\"captain.classic.user_config.v1\","
+        "\"format_version\":1,"
+        "\"language\":\"ja\","
+        "\"fullscreen\":false,"
+        "\"window_scale\":2,"
+        "\"aspect_mode\":\"16:9\","
+        "\"master_volume\":70,"
+        "\"bgm_volume\":65,"
+        "\"sfx_volume\":80,"
+        "\"muted\":false,"
+        "\"shader_preset\":\"crt_scanlines\","
+        "\"weather_physics_opt_in\":true,"
+        "\"save_dir\":\"legacy/saves\","
+        "\"last_mod_pack\":\"legacy_pack\","
+        "\"first_run_completed\":true}";
+    const std::uint32_t legacy_crc = classic_user_config_crc32(legacy_payload);
+    std::string legacy_with_crc = legacy_payload;
+    legacy_with_crc.pop_back();
+    legacy_with_crc += ",\"crc32\":\"" + format_crc_hex_for_test(legacy_crc) + "\"}\n";
+
+    ClassicUserConfig parsed{};
+    parsed.chr_rom_path = "should_be_cleared.nes";
+    parsed.texture_pack_path = "should_be_cleared_dir";
+    parsed.ct2_split_view_default = false;
+    CHECK(parse_classic_user_config_json(legacy_with_crc, parsed, true) == ClassicUserConfigError::ok);
+    CHECK(parsed.language == ClassicLanguage::japanese);
+    CHECK(parsed.window_scale == 2);
+    CHECK(parsed.aspect_mode == ClassicAspectMode::aspect_16_9);
+    CHECK(parsed.master_volume == 70u);
+    CHECK(parsed.shader_preset == "crt_scanlines");
+    CHECK(parsed.weather_physics_opt_in);
+    CHECK(parsed.save_dir == "legacy/saves");
+    CHECK(parsed.last_mod_pack == "legacy_pack");
+    CHECK(parsed.first_run_completed);
+    CHECK(!parsed.chr_rom_path.has_value());
+    CHECK(!parsed.texture_pack_path.has_value());
+    CHECK(parsed.ct2_split_view_default);
+
+    // Also accepts old v1 payload without crc32 when require_crc32=false.
+    ClassicUserConfig parsed_no_crc{};
+    CHECK(parse_classic_user_config_json(legacy_payload, parsed_no_crc, false) == ClassicUserConfigError::ok);
+    CHECK(parsed_no_crc == parsed);
+
+    // On-disk strict & fallback loads must succeed cleanly with zero `.bak` created.
+    write_text_file(cfg_path, legacy_with_crc);
+    ClassicUserConfig disk_strict{};
+    std::uint32_t loaded_crc = 0u;
+    CHECK(load_classic_user_config_strict(cfg_path, disk_strict, &loaded_crc) == ClassicUserConfigError::ok);
+    CHECK(disk_strict == parsed);
+    CHECK(loaded_crc == legacy_crc);
+
+    const auto disk_fb = load_classic_user_config_with_fallback(cfg_path);
+    CHECK(disk_fb.status == ClassicUserConfigError::ok);
+    CHECK(disk_fb.loaded_from_disk);
+    CHECK(!disk_fb.used_fallback_defaults);
+    CHECK(!disk_fb.corrupt_backup_created);
+    CHECK(disk_fb.verified_crc32 == legacy_crc);
+    CHECK(disk_fb.config == parsed);
+    CHECK(!std::filesystem::exists(classic_user_config_backup_path(cfg_path)));
+
+    // Tampered legacy v1 JSON must still trigger crc_mismatch + `.bak` recovery.
+    std::string tampered_legacy = legacy_with_crc;
+    const auto mpos = tampered_legacy.find("\"muted\":false");
+    CHECK(mpos != std::string::npos);
+    tampered_legacy.replace(mpos, 13u, "\"muted\":true");
+    write_text_file(cfg_path, tampered_legacy);
+    const auto bad_fb = load_classic_user_config_with_fallback(cfg_path);
+    CHECK(bad_fb.status == ClassicUserConfigError::crc_mismatch);
+    CHECK(bad_fb.used_fallback_defaults);
+    CHECK(bad_fb.corrupt_backup_created);
+    CHECK(read_text_file(bad_fb.backup_path) == tampered_legacy);
+    CHECK(bad_fb.config == make_default_classic_user_config());
 }
 
 void test_atomic_disk_persistence_and_fallback() {
@@ -355,6 +510,9 @@ void test_display_scale_and_audio_persistence_helpers() {
     base.language = ClassicLanguage::arabic;
     base.save_dir = "saves/ar_slot";
     base.first_run_completed = true;
+    base.chr_rom_path = "roms/ct2.nes";
+    base.texture_pack_path = "packs/local_ct2_texture_pack";
+    base.ct2_split_view_default = false;
     CHECK(save_classic_user_config_atomic(cfg_path, base) == ClassicUserConfigError::ok);
 
     // Invalid shader preset must fail atomically without altering disk file.
@@ -377,6 +535,9 @@ void test_display_scale_and_audio_persistence_helpers() {
     CHECK(after_disp.window_scale == 4);
     CHECK(after_disp.fullscreen);
     CHECK(after_disp.shader_preset == "ntsc_warm");
+    CHECK(after_disp.chr_rom_path == std::optional<std::string>("roms/ct2.nes"));
+    CHECK(after_disp.texture_pack_path == std::optional<std::string>("packs/local_ct2_texture_pack"));
+    CHECK(!after_disp.ct2_split_view_default);
 
     // Step helpers & overflow safety.
     step_classic_window_scale(after_disp, std::numeric_limits<int>::min());
@@ -398,6 +559,9 @@ void test_display_scale_and_audio_persistence_helpers() {
     CHECK(after_audio.bgm_volume == 80u);
     CHECK(after_audio.sfx_volume == 40u);
     CHECK(!after_audio.muted);
+    CHECK(after_audio.chr_rom_path == std::optional<std::string>("roms/ct2.nes"));
+    CHECK(after_audio.texture_pack_path == std::optional<std::string>("packs/local_ct2_texture_pack"));
+    CHECK(!after_audio.ct2_split_view_default);
 
     const auto eff_on = compute_classic_effective_audio_levels(after_audio);
     CHECK(eff_on.effective_bgm_volume == 40u);
@@ -609,6 +773,168 @@ void test_zero_cli_startup_and_trilingual_first_run() {
     CHECK(!ja_view.subtitle.empty());
 }
 
+void test_local_classic_graphics_source_autodiscovery() {
+    using namespace captain;
+    ScopedTempDir tmp("gfx_disc");
+
+    const auto cli_dir = tmp.dir / "cli_sources";
+    const auto cfg_dir = tmp.dir / "cfg_sources";
+    const auto env_dir = tmp.dir / "env_content";
+    const auto exe_dir = tmp.dir / "app_bin";
+    const auto analysis_dir = tmp.dir / "Captain-Majid-analysis";
+
+    const auto cli_rom = cli_dir / "cli_custom.nes";
+    const auto cli_tex_dir = cli_dir / "cli_pack";
+    const auto cli_tex_manifest = cli_tex_dir / "manifest.json";
+
+    const auto cfg_rom = cfg_dir / "saved_custom.nes";
+    const auto cfg_tex_dir = cfg_dir / "saved_pack";
+    const auto cfg_tex_manifest = cfg_tex_dir / "sprite_pack.json";
+
+    const auto env_rom = env_dir / "env_game.nes";
+    const auto env_tex_dir = env_dir / "local_ct2_texture_pack";
+    const auto env_tex_manifest = env_tex_dir / "manifest.json";
+
+    const auto exe_rom_a = exe_dir / "alpha.nes";
+    const auto exe_rom_b = exe_dir / "zeta.nes";
+    const auto exe_tex_dir = exe_dir / "local_ct2_texture_pack";
+    const auto exe_tex_manifest = exe_tex_dir / "sprite_pack.json";
+
+    const auto sib_rom = analysis_dir / "Japanese-base-md5-77012436.nes";
+    const auto sib_other_rom = analysis_dir / "other_variant.nes";
+    const auto sib_tex_dir = analysis_dir / "local_ct2_texture_pack";
+    const auto sib_tex_manifest = sib_tex_dir / "manifest.json";
+
+    write_text_file(cli_rom, "NES\x1a");
+    write_text_file(cli_tex_manifest, "{}");
+    write_text_file(cfg_rom, "NES\x1a");
+    write_text_file(cfg_tex_manifest, "{}");
+    write_text_file(env_rom, "NES\x1a");
+    write_text_file(env_tex_manifest, "{}");
+    write_text_file(exe_rom_a, "NES\x1a");
+    write_text_file(exe_rom_b, "NES\x1a");
+    write_text_file(exe_tex_manifest, "{}");
+    write_text_file(sib_rom, "NES\x1a");
+    write_text_file(sib_other_rom, "NES\x1a");
+    write_text_file(sib_tex_manifest, "{}");
+
+    ClassicPcDiscoveryEnvironment env{};
+    env.executable_dir = exe_dir;
+    env.current_working_dir = exe_dir;
+    env.captain_content_dir_env = env_dir.u8string();
+    env.appdata_env = (tmp.dir / "appdata").u8string();
+
+    ClassicUserConfig saved_cfg = make_default_classic_user_config();
+    saved_cfg.chr_rom_path = cfg_rom.u8string();
+    saved_cfg.texture_pack_path = cfg_tex_dir.u8string();
+
+    ClassicGraphicsSourceOverrides cli_ov{};
+    cli_ov.chr_rom_path = cli_rom;
+    cli_ov.texture_pack_path = cli_tex_dir;
+
+    // 1. CLI override wins over everything.
+    const auto g1 = discover_local_classic_graphics_sources(env, &saved_cfg, cli_ov);
+    CHECK(g1.has_chr_rom());
+    CHECK(g1.has_texture_pack());
+    CHECK(g1.chr_rom_source == ClassicContentSourceKind::cli_override);
+    CHECK(g1.texture_pack_source == ClassicContentSourceKind::cli_override);
+    CHECK(g1.chr_rom_path == std::filesystem::weakly_canonical(cli_rom));
+    CHECK(g1.texture_pack_dir == std::filesystem::weakly_canonical(cli_tex_dir));
+    CHECK(g1.texture_pack_manifest_path == std::filesystem::weakly_canonical(cli_tex_manifest));
+
+    // Also supports explicit manifest JSON file path as CLI override.
+    ClassicGraphicsSourceOverrides cli_manifest_ov{};
+    cli_manifest_ov.texture_pack_path = cli_tex_manifest;
+    const auto g1b = discover_local_classic_graphics_sources(env, &saved_cfg, cli_manifest_ov);
+    CHECK(g1b.texture_pack_source == ClassicContentSourceKind::cli_override);
+    CHECK(g1b.texture_pack_dir == std::filesystem::weakly_canonical(cli_tex_dir));
+    CHECK(g1b.chr_rom_source == ClassicContentSourceKind::user_config_override);
+    CHECK(g1b.chr_rom_path == std::filesystem::weakly_canonical(cfg_rom));
+
+    // 2. Without CLI overrides, saved ClassicUserConfig wins.
+    const auto g2 = discover_local_classic_graphics_sources(env, &saved_cfg);
+    CHECK(g2.chr_rom_source == ClassicContentSourceKind::user_config_override);
+    CHECK(g2.texture_pack_source == ClassicContentSourceKind::user_config_override);
+    CHECK(g2.chr_rom_path == std::filesystem::weakly_canonical(cfg_rom));
+    CHECK(g2.texture_pack_dir == std::filesystem::weakly_canonical(cfg_tex_dir));
+    CHECK(g2.texture_pack_manifest_path == std::filesystem::weakly_canonical(cfg_tex_manifest));
+
+    // 3. Stale/empty saved config falls through to CAPTAIN_CONTENT_DIR.
+    ClassicUserConfig stale_cfg = make_default_classic_user_config();
+    stale_cfg.chr_rom_path = (tmp.dir / "does_not_exist.nes").u8string();
+    stale_cfg.texture_pack_path = (tmp.dir / "does_not_exist_pack").u8string();
+    const auto g3 = discover_local_classic_graphics_sources(env, &stale_cfg);
+    CHECK(g3.chr_rom_source == ClassicContentSourceKind::captain_content_dir);
+    CHECK(g3.texture_pack_source == ClassicContentSourceKind::captain_content_dir);
+    CHECK(g3.chr_rom_path == std::filesystem::weakly_canonical(env_rom));
+    CHECK(g3.texture_pack_dir == std::filesystem::weakly_canonical(env_tex_dir));
+
+    // 4. Without CAPTAIN_CONTENT_DIR, exe sibling wins (lexicographically first *.nes).
+    env.captain_content_dir_env.reset();
+    const auto g4 = discover_local_classic_graphics_sources(env);
+    CHECK(g4.chr_rom_source == ClassicContentSourceKind::executable_dir);
+    CHECK(g4.texture_pack_source == ClassicContentSourceKind::executable_dir);
+    CHECK(g4.chr_rom_path == std::filesystem::weakly_canonical(exe_rom_a));
+    CHECK(g4.texture_pack_dir == std::filesystem::weakly_canonical(exe_tex_dir));
+    CHECK(g4.texture_pack_manifest_path == std::filesystem::weakly_canonical(exe_tex_manifest));
+
+    // 5. Without exe sibling assets, ../Captain-Majid-analysis wins.
+    std::error_code ec;
+    std::filesystem::remove(exe_rom_a, ec);
+    std::filesystem::remove(exe_rom_b, ec);
+    std::filesystem::remove_all(exe_tex_dir, ec);
+    const auto g5 = discover_local_classic_graphics_sources(env);
+    CHECK(g5.chr_rom_source == ClassicContentSourceKind::sibling_analysis_dir);
+    CHECK(g5.texture_pack_source == ClassicContentSourceKind::sibling_analysis_dir);
+    CHECK(g5.chr_rom_path == std::filesystem::weakly_canonical(sib_rom));
+    CHECK(g5.texture_pack_dir == std::filesystem::weakly_canonical(sib_tex_dir));
+
+    // In ../Captain-Majid-analysis, only canonical Japanese-base-md5-77012436.nes is picked.
+    std::filesystem::remove(sib_rom, ec);
+    const auto g5_no_canon = discover_local_classic_graphics_sources(env);
+    CHECK(!g5_no_canon.has_chr_rom());
+    CHECK(g5_no_canon.chr_rom_source == ClassicContentSourceKind::none);
+    CHECK(g5_no_canon.has_texture_pack());
+
+    // 6. Clean zero-ROM fallback when nothing local exists (isolated + empty env).
+    ClassicPcDiscoveryEnvironment absent_env{};
+    absent_env.executable_dir = tmp.dir / "isolated" / "no_exe";
+    absent_env.current_working_dir = tmp.dir / "isolated" / "no_cwd";
+    const auto g_absent = discover_local_classic_graphics_sources(absent_env);
+    CHECK(!g_absent.has_chr_rom());
+    CHECK(!g_absent.has_texture_pack());
+    CHECK(g_absent.chr_rom_path.empty());
+    CHECK(g_absent.texture_pack_dir.empty());
+    CHECK(g_absent.texture_pack_manifest_path.empty());
+    CHECK(g_absent.chr_rom_source == ClassicContentSourceKind::none);
+    CHECK(g_absent.texture_pack_source == ClassicContentSourceKind::none);
+
+    const auto g_empty = discover_local_classic_graphics_sources(ClassicPcDiscoveryEnvironment{});
+    CHECK(!g_empty.has_chr_rom());
+    CHECK(!g_empty.has_texture_pack());
+
+    // 7. Startup plan integration with --chr-rom, --texture-pack, --no-ct2-split-view.
+    const auto startup_cli = resolve_classic_first_run_startup(
+        {"captain-classic-sdl.exe",
+         "--chr-rom", cli_rom.u8string(),
+         "--texture-pack", cli_tex_dir.u8string(),
+         "--no-ct2-split-view"},
+        absent_env);
+    CHECK(startup_cli.effective_config.chr_rom_path == std::optional<std::string>(cli_rom.u8string()));
+    CHECK(startup_cli.effective_config.texture_pack_path == std::optional<std::string>(cli_tex_dir.u8string()));
+    CHECK(!startup_cli.effective_config.ct2_split_view_default);
+    CHECK(startup_cli.graphics_sources.chr_rom_source == ClassicContentSourceKind::cli_override);
+    CHECK(startup_cli.graphics_sources.texture_pack_source == ClassicContentSourceKind::cli_override);
+    CHECK(startup_cli.graphics_sources.chr_rom_path == std::filesystem::weakly_canonical(cli_rom));
+    CHECK(startup_cli.graphics_sources.texture_pack_dir == std::filesystem::weakly_canonical(cli_tex_dir));
+
+    // Startup plan with nothing present safely keeps zero-ROM fallback & ct2_split_view_default=true.
+    const auto startup_zero = resolve_classic_first_run_startup({"captain-classic-sdl.exe"}, absent_env);
+    CHECK(startup_zero.effective_config.ct2_split_view_default);
+    CHECK(!startup_zero.graphics_sources.has_chr_rom());
+    CHECK(!startup_zero.graphics_sources.has_texture_pack());
+}
+
 void test_self_check_json_determinism() {
     using namespace captain;
     const std::string j1 = run_classic_pc_first_run_self_check_json();
@@ -626,10 +952,12 @@ void test_self_check_json_determinism() {
 int main() {
     test_defaults_and_validation();
     test_json_crc_roundtrip_and_atomicity();
+    test_legacy_v1_backward_compat_and_recovery();
     test_atomic_disk_persistence_and_fallback();
     test_display_scale_and_audio_persistence_helpers();
     test_storage_modes_and_discovery_order();
     test_zero_cli_startup_and_trilingual_first_run();
+    test_local_classic_graphics_source_autodiscovery();
     test_self_check_json_determinism();
 
     if (g_failures != 0) {
