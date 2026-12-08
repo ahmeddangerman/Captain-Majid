@@ -2,6 +2,7 @@
 
 #include "captain/classic_agy_character_assets.hpp"
 #include "captain/classic_agy_mod_roster.hpp"
+#include "captain/classic_chr_catalog.hpp"
 #include "captain/match_client.hpp"
 
 #include <algorithm>
@@ -3659,8 +3660,24 @@ void ClassicSpritePackRenderer::load_chr_bytes(const std::uint8_t* bytes, std::s
 
 void ClassicSpritePackRenderer::load_ines_chr_rom(const std::uint8_t* rom_bytes, std::size_t rom_size) {
     const InesChrRom extracted = extract_ines_chr_rom(rom_bytes, rom_size);
-    chr_tiles_ = decode_chr_tiles(extracted.chr_bytes.data(), extracted.chr_bytes.size());
-    refresh_manifest_cache_flags();
+    std::vector<ChrTile> decoded_tiles = decode_chr_tiles(extracted.chr_bytes.data(), extracted.chr_bytes.size());
+
+    // Keep ROM replacement atomic: snapshot prior CHR state until catalog registration completes.
+    auto prev_tiles = std::move(chr_tiles_);
+    auto prev_sprites = std::move(chr_sprites_);
+    const auto prev_palettes = chr_palettes_;
+    try {
+        chr_tiles_ = std::move(decoded_tiles);
+        chr_sprites_.clear();
+        register_default_ct2_chr_catalog(*this, false);
+        refresh_manifest_cache_flags();
+    } catch (...) {
+        chr_tiles_ = std::move(prev_tiles);
+        chr_sprites_ = std::move(prev_sprites);
+        chr_palettes_ = prev_palettes;
+        refresh_manifest_cache_flags();
+        throw;
+    }
 }
 
 void ClassicSpritePackRenderer::register_chr_sprite(std::string key, ClassicChrSprite sprite) {

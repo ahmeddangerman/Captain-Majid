@@ -83,7 +83,7 @@ set(CAPTAIN_TASK010_MODULES
     classic_direct_keeper_result
     classic_penalty_launch
     classic_agy_audio_mixer classic_agy_event_triggers classic_agy_logic_rules
-    classic_agy_mod_roster classic_agy_shader_presets classic_agy_sprite_pack
+    classic_agy_mod_roster classic_agy_shader_presets classic_chr_catalog classic_agy_sprite_pack
     classic_agy_story_dialogue classic_agy_net_session classic_agy_difficulty_profiles
     classic_agy_frontend_shell classic_agy_replay_theater classic_agy_save_slots
     classic_agy_coop_participants classic_agy_touch_controls classic_agy_mod_manifest
