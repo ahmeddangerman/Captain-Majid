@@ -524,6 +524,41 @@ class VerifyAllOfflineTests(unittest.TestCase):
                 self.assertEqual(status, "SKIPPED")
                 self.assertIn("Captain-Majid-analysis", detail)
 
+    def test_gate_118_vanilla_34_stage_campaign_e2e_wired_and_offline_safe(self) -> None:
+        src = (TOOLS_DIR / "verify_all_offline.py").read_text(encoding="utf-8")
+        self.assertIn("118. Vanilla 34-Stage Campaign E2E", src)
+        self.assertTrue(hasattr(vao, "run_vanilla_34_stage_campaign_e2e_gate"))
+
+        with tempfile.TemporaryDirectory(prefix="captain_vao_g118_") as tmp:
+            fake_build = pathlib.Path(tmp) / "build"
+            fake_build.mkdir()
+            fake_ok = subprocess.CompletedProcess(
+                args=[],
+                returncode=0,
+                stdout="PASS: vanilla_34_stage_campaign_e2e (tests=4, stages=1..34, 8_scenes=OK, sw_original_parity=OK, toybox=OK)\n",
+                stderr="Ran 4 tests in 1.0s\nOK\n",
+            )
+            with mock.patch.object(vao, "run_step", return_value=fake_ok) as mocked_step:
+                summary = vao.run_vanilla_34_stage_campaign_e2e_gate(REPO_ROOT, fake_build)
+
+        self.assertIn("PASS: vanilla_34_stage_campaign_e2e", summary)
+        self.assertEqual(mocked_step.call_args.kwargs.get("timeout"), 300)
+        self.assertEqual(mocked_step.call_args.args[0][1], REPO_ROOT / "tools" / "test_vanilla_34_stage_campaign_e2e.py")
+        self.assertIn(str(fake_build), [str(x) for x in mocked_step.call_args.args[0]])
+        self.assertIn(str(REPO_ROOT), mocked_step.call_args.kwargs["env"].get("PYTHONPATH", "").split(os.pathsep))
+
+        proc_offline = subprocess.run(
+            [sys.executable, str(TOOLS_DIR / "test_vanilla_34_stage_campaign_e2e.py"), "--offline"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+        self.assertEqual(proc_offline.returncode, 0, msg=f"{proc_offline.stdout}\n{proc_offline.stderr}")
+        self.assertIn("SKIPPED:", proc_offline.stdout)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

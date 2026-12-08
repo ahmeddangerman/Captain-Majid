@@ -844,6 +844,20 @@ def run_pc_audio_chiptune_and_fx_soak_gate(repo_root: pathlib.Path, build_dir: p
     return last
 
 
+def run_vanilla_34_stage_campaign_e2e_gate(repo_root: pathlib.Path, build_dir: pathlib.Path) -> str:
+    env_py = dict(os.environ)
+    existing_pp = env_py.get("PYTHONPATH", "")
+    env_py["PYTHONPATH"] = os.pathsep.join([str(repo_root)] + ([existing_pp] if existing_pp else []))
+    proc = run_step(
+        [sys.executable, repo_root / "tools" / "test_vanilla_34_stage_campaign_e2e.py", "--build-dir", build_dir],
+        cwd=repo_root,
+        env=env_py,
+        timeout=300,
+    )
+    last = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else "OK"
+    return last
+
+
 def run_sp_wishlist_self_checks_gate(repo_root: pathlib.Path, build_dir: pathlib.Path) -> str:
     proc = run_step(
         [
@@ -1546,6 +1560,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     record(
         "87. PC Audio, Chiptune & FX Soak",
         lambda: run_pc_audio_chiptune_and_fx_soak_gate(repo_root, build_dir),
+    )
+
+    # 118. Vanilla 34-Stage Campaign, Zero-ROM Config & CT2/Toybox 8-Scene E2E
+    record(
+        "118. Vanilla 34-Stage Campaign E2E",
+        lambda: run_vanilla_34_stage_campaign_e2e_gate(repo_root, build_dir),
     )
 
     elapsed = time.monotonic() - started
