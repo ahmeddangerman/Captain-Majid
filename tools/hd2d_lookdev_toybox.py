@@ -82,6 +82,29 @@ def normalize_showcase_scene(scene: str) -> str:
     if norm not in SHOWCASE_SCENES:
         raise ValueError(f"Invalid showcase_scene {scene!r}; expected one of {SHOWCASE_SCENES}")
     return norm
+
+
+CAMERA_VIEWS: tuple[str, ...] = ("ct2_eye_level", "diorama_3d")
+CAMERA_VIEW_LABELS: dict[str, str] = {
+    "ct2_eye_level": "CT2 Eye-Level Action Camera",
+    "diorama_3d": "HD-2D Tilt-Shift Diorama 3D",
+}
+
+
+def normalize_camera_view(view: str) -> str:
+    norm = str(view or "").strip().lower()
+    aliases = {
+        "ct2_eye_level": "ct2_eye_level",
+        "eye_level": "ct2_eye_level",
+        "eye": "ct2_eye_level",
+        "classic_eye_level": "ct2_eye_level",
+        "diorama_3d": "diorama_3d",
+        "diorama": "diorama_3d",
+        "tilt_shift": "diorama_3d",
+    }
+    if norm not in aliases:
+        raise ValueError(f"Invalid camera_view {view!r}; expected one of {CAMERA_VIEWS}")
+    return aliases[norm]
 EXPORT_RESOLUTIONS: dict[str, tuple[int, int]] = {
     "640x360": (640, 360),
     "1280x720 (HD)": (1280, 720),
@@ -260,6 +283,7 @@ def make_default_look() -> dict[str, Any]:
         "schema": LOOK_SCHEMA,
         "format_version": 1,
         "look_name": "sandbox_look",
+        "camera_view": "ct2_eye_level",
         "tilt_deg": 24.0,
         "fov_deg": 42.0,
         "camera_height": 1.25,
@@ -338,6 +362,7 @@ def save_look_json_outside_repo(path: Path, look: dict[str, Any], *, repo_root: 
     payload["format_version"] = 1
     payload["weather_mood"] = normalize_weather_mood(str(payload.get("weather_mood") or "clear_day"))
     payload["showcase_scene"] = normalize_showcase_scene(str(payload.get("showcase_scene") or "dribble"))
+    payload["camera_view"] = normalize_camera_view(str(payload.get("camera_view") or "ct2_eye_level"))
     payload["synth_lut"] = _extract_synth_lut_from_payload(payload)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_suffix(target.suffix + ".tmp")
@@ -356,6 +381,8 @@ def load_look_json(path: Path) -> dict[str, Any]:
         merged["weather_mood"] = normalize_weather_mood(str(raw["weather_mood"]))
     if "showcase_scene" in raw:
         merged["showcase_scene"] = normalize_showcase_scene(str(raw["showcase_scene"]))
+    if "camera_view" in raw:
+        merged["camera_view"] = normalize_camera_view(str(raw["camera_view"]))
     if has_explicit_synth_lut_fields(raw):
         merged["synth_lut"] = _extract_synth_lut_from_payload(raw)
     else:
@@ -1637,10 +1664,13 @@ def _write_rgb24_bmp(
     snow_bgr = (255, 244, 236)
 
     buf = bytearray(pixel_size)
+    cam_view = normalize_camera_view(str((look or {}).get("camera_view") or "ct2_eye_level"))
+    is_eye_level = cam_view == "ct2_eye_level"
     tilt_deg = _clamp_float(float((look or {}).get("tilt_deg", 24.0)), 0.0, 45.0)
     fov_deg = _clamp_float(float((look or {}).get("fov_deg", 42.0)), 25.0, 75.0)
-    tilt_shift = 0 if compare_mode == "classic_original" else int(round((24.0 - tilt_deg) * (h / 360.0) * 0.55))
-    sky_start_from_bottom = max(h // 4, min(h - max(4, h // 6), h - (h // 3) + tilt_shift))
+    tilt_shift = 0 if compare_mode == "classic_original" else int(round((24.0 - tilt_deg) * (h / 360.0) * (0.25 if is_eye_level else 0.55)))
+    base_sky_bottom = (h - int(round(h * 0.48))) if is_eye_level else (h - (h // 3))
+    sky_start_from_bottom = max(h // 4, min(h - max(4, h // 6), base_sky_bottom + tilt_shift))
     cx = w // 2
     scene_line_shift = {
         "dribble": 0,
@@ -1716,11 +1746,21 @@ def _write_rgb24_bmp(
                 buf[px + 1] = bgr[1]
                 buf[px + 2] = bgr[2]
     else:
-        # Bottom-up BGR rows: pitch green, top-third sky blue, scene-shifted pitch line, optional rain streaks.
+        # Bottom-up BGR rows: pitch green, sky + stadium horizon, perspective stripes / pitch line, optional rain streaks.
         for row_idx in range(h):
             row_off = row_idx * row_stride
             is_sky = row_idx >= sky_start_from_bottom
-            base_bgr = sky_bgr if is_sky else turf_bgr
+            if is_eye_level and not is_sky:
+                ground_v = float(sky_start_from_bottom - 1 - row_idx) / float(max(1, sky_start_from_bottom))
+                band = int(1.15 / max(0.08, 0.10 + ground_v * 0.90)) & 1
+                row_turf = (
+                    turf_bgr
+                    if band == 0
+                    else (max(0, turf_bgr[0] - 8), max(0, turf_bgr[1] - 18), max(0, turf_bgr[2] - 6))
+                )
+                base_bgr = row_turf
+            else:
+                base_bgr = sky_bgr if is_sky else turf_bgr
             for x in range(w):
                 px = row_off + x * 3
                 if snow_density > 0.15 and ((x * 11 + row_idx * 5) % 41 == 0) and ((row_idx + x) % 4 < 2):
@@ -1736,49 +1776,94 @@ def _write_rgb24_bmp(
                 buf[px + 2] = bgr[2]
 
         # Distinct deterministic scene marker silhouette in fallback mode so all 8 scenes render uniquely.
-        scene_markers: dict[str, tuple[tuple[float, float, float, float, tuple[int, int, int]], ...]] = {
-            "dribble": (
-                (0.46, 0.56, 0.04, 0.13, (236, 124, 32)),
-                (0.56, 0.65, 0.03, 0.05, (245, 245, 245)),
-                (0.67, 0.43, 0.03, 0.10, (52, 48, 216)),
-            ),
-            "duel_clash": (
-                (0.39, 0.57, 0.05, 0.14, (236, 124, 32)),
-                (0.59, 0.54, 0.05, 0.14, (52, 48, 216)),
-                (0.49, 0.56, 0.04, 0.06, (118, 220, 252)),
-            ),
-            "special_shot": (
-                (0.30, 0.57, 0.04, 0.14, (236, 124, 32)),
-                (0.54, 0.46, 0.03, 0.11, (52, 48, 216)),
-                (0.66, 0.44, 0.05, 0.07, (72, 186, 252)),
-            ),
-            "ball_flight": (
-                (0.24, 0.61, 0.04, 0.13, (236, 124, 32)),
-                (0.50, 0.36, 0.03, 0.06, (245, 245, 245)),
-                (0.62, 0.48, 0.03, 0.10, (52, 48, 216)),
-            ),
-            "keeper_save": (
-                (0.68, 0.43, 0.05, 0.13, (36, 184, 240)),
-                (0.56, 0.39, 0.03, 0.05, (255, 224, 136)),
-                (0.25, 0.63, 0.05, 0.15, (236, 124, 32)),
-            ),
-            "goal_celebration": (
-                (0.43, 0.50, 0.05, 0.14, (236, 124, 32)),
-                (0.80, 0.46, 0.03, 0.05, (245, 245, 245)),
-                (0.59, 0.43, 0.03, 0.11, (52, 48, 216)),
-            ),
-            "penalty_kick": (
-                (0.38, 0.58, 0.04, 0.14, (236, 124, 32)),
-                (0.54, 0.61, 0.03, 0.05, (245, 245, 245)),
-                (0.78, 0.44, 0.04, 0.12, (36, 184, 240)),
-            ),
-            "story_cutscene": (
-                (0.35, 0.56, 0.05, 0.15, (236, 124, 32)),
-                (0.65, 0.54, 0.05, 0.15, (52, 48, 216)),
-                (0.50, 0.69, 0.03, 0.05, (245, 245, 245)),
-            ),
-        }
-        for mx, my_top, mw, mh, mbgr in scene_markers[scene_arg]:
+        scene_markers_source: dict[str, tuple[tuple[float, float, float, float, tuple[int, int, int]], ...]] = (
+            {
+                "dribble": (
+                    (0.50, 0.45, 0.14, 0.45, (236, 124, 32)),
+                    (0.60, 0.80, 0.08, 0.11, (245, 245, 245)),
+                    (0.82, 0.46, 0.08, 0.19, (52, 48, 216)),
+                ),
+                "duel_clash": (
+                    (0.38, 0.45, 0.14, 0.45, (236, 124, 32)),
+                    (0.64, 0.46, 0.14, 0.43, (52, 48, 216)),
+                    (0.51, 0.72, 0.09, 0.11, (118, 220, 252)),
+                ),
+                "special_shot": (
+                    (0.34, 0.44, 0.15, 0.46, (236, 124, 32)),
+                    (0.66, 0.56, 0.10, 0.14, (72, 186, 252)),
+                ),
+                "ball_flight": (
+                    (0.27, 0.48, 0.14, 0.43, (236, 124, 32)),
+                    (0.56, 0.42, 0.09, 0.12, (245, 245, 245)),
+                    (0.74, 0.46, 0.10, 0.26, (52, 48, 216)),
+                ),
+                "keeper_save": (
+                    (0.62, 0.42, 0.15, 0.36, (36, 184, 240)),
+                    (0.46, 0.58, 0.09, 0.12, (255, 224, 136)),
+                    (0.22, 0.58, 0.12, 0.35, (236, 124, 32)),
+                ),
+                "goal_celebration": (
+                    (0.41, 0.43, 0.14, 0.44, (236, 124, 32)),
+                    (0.79, 0.62, 0.08, 0.10, (245, 245, 245)),
+                    (0.68, 0.48, 0.10, 0.28, (36, 184, 240)),
+                ),
+                "penalty_kick": (
+                    (0.29, 0.47, 0.14, 0.44, (236, 124, 32)),
+                    (0.47, 0.76, 0.09, 0.12, (245, 245, 245)),
+                    (0.68, 0.44, 0.12, 0.31, (36, 184, 240)),
+                ),
+                "story_cutscene": (
+                    (0.35, 0.46, 0.14, 0.44, (236, 124, 32)),
+                    (0.67, 0.46, 0.14, 0.43, (52, 48, 216)),
+                    (0.51, 0.80, 0.08, 0.11, (245, 245, 245)),
+                ),
+            }
+            if is_eye_level
+            else {
+                "dribble": (
+                    (0.46, 0.56, 0.04, 0.13, (236, 124, 32)),
+                    (0.56, 0.65, 0.03, 0.05, (245, 245, 245)),
+                    (0.67, 0.43, 0.03, 0.10, (52, 48, 216)),
+                ),
+                "duel_clash": (
+                    (0.39, 0.57, 0.05, 0.14, (236, 124, 32)),
+                    (0.59, 0.54, 0.05, 0.14, (52, 48, 216)),
+                    (0.49, 0.56, 0.04, 0.06, (118, 220, 252)),
+                ),
+                "special_shot": (
+                    (0.30, 0.57, 0.04, 0.14, (236, 124, 32)),
+                    (0.54, 0.46, 0.03, 0.11, (52, 48, 216)),
+                    (0.66, 0.44, 0.05, 0.07, (72, 186, 252)),
+                ),
+                "ball_flight": (
+                    (0.24, 0.61, 0.04, 0.13, (236, 124, 32)),
+                    (0.50, 0.36, 0.03, 0.06, (245, 245, 245)),
+                    (0.62, 0.48, 0.03, 0.10, (52, 48, 216)),
+                ),
+                "keeper_save": (
+                    (0.68, 0.43, 0.05, 0.13, (36, 184, 240)),
+                    (0.56, 0.39, 0.03, 0.05, (255, 224, 136)),
+                    (0.25, 0.63, 0.05, 0.15, (236, 124, 32)),
+                ),
+                "goal_celebration": (
+                    (0.43, 0.50, 0.05, 0.14, (236, 124, 32)),
+                    (0.80, 0.46, 0.03, 0.05, (245, 245, 245)),
+                    (0.59, 0.43, 0.03, 0.11, (52, 48, 216)),
+                ),
+                "penalty_kick": (
+                    (0.38, 0.58, 0.04, 0.14, (236, 124, 32)),
+                    (0.54, 0.61, 0.03, 0.05, (245, 245, 245)),
+                    (0.78, 0.44, 0.04, 0.12, (36, 184, 240)),
+                ),
+                "story_cutscene": (
+                    (0.35, 0.56, 0.05, 0.15, (236, 124, 32)),
+                    (0.65, 0.54, 0.05, 0.15, (52, 48, 216)),
+                    (0.50, 0.69, 0.03, 0.05, (245, 245, 245)),
+                ),
+            }
+        )
+        for mx, my_top, mw, mh, raw_mbgr in scene_markers_source[scene_arg]:
+            mbgr = raw_mbgr if is_classic_flat else _apply_fallback_look_to_bgr(raw_mbgr, eff_look)
             x0 = max(0, int(round((mx - mw * 0.5) * w)))
             x1 = min(w, max(x0 + 2, int(round((mx + mw * 0.5) * w))))
             # top-down y -> bottom-up row_idx = h - 1 - y
@@ -4345,13 +4430,22 @@ def sample_scene_depth_fallback_at_uv(
         "story_cutscene": (0.06, 1.28, 0.04),
     }[scene_arg]
     pan_x, pitch_zoom, horizon_bias = scene_cam
+    cam_view = normalize_camera_view(str(look.get("camera_view") or "ct2_eye_level"))
+    eye_level = cam_view == "ct2_eye_level"
 
     tilt_norm = 0.0 if classic_flat else _clamp_float(tilt_deg / 45.0, 0.0, 1.0)
-    horizon_frac = (
-        0.28
-        if classic_flat
-        else _clamp_float(0.18 + tilt_norm * 0.16 - (cam_h - 1.25) * 0.06 + horizon_bias, 0.12, 0.42)
-    )
+    if eye_level:
+        horizon_frac = (
+            0.48
+            if classic_flat
+            else _clamp_float(0.47 + (tilt_norm - 0.49) * 0.14 - (cam_h - 1.25) * 0.06 + horizon_bias * 0.35, 0.36, 0.56)
+        )
+    else:
+        horizon_frac = (
+            0.28
+            if classic_flat
+            else _clamp_float(0.18 + tilt_norm * 0.16 - (cam_h - 1.25) * 0.06 + horizon_bias, 0.12, 0.42)
+        )
     eff_zoom = 1.0 if classic_flat else zoom * (42.0 / fov_deg)
     anim_phase = float(max(0, int(frame_num)) % 180) / 180.0
     wave = math.sin(anim_phase * 2.0 * math.pi)
@@ -4364,7 +4458,55 @@ def sample_scene_depth_fallback_at_uv(
         if scene_arg == "story_cutscene" and (1.0 - 1.0 / 36.0 - 0.25) <= uc <= (1.0 - 1.0 / 36.0) and (1.0 / 24.0) <= vc <= (1.0 / 24.0 + 0.20):
             return _clamp_float(float(look.get("focal_distance", 0.52)), 0.0, 1.0)
 
-    if scene_arg == "dribble":
+    if eye_level:
+        if scene_arg == "dribble":
+            actors = (
+                (0.60, 0.91, 0.0, 0.49, 4.0 * eff_zoom, 8, 8),
+                (0.48, 0.90 + run_bob * 0.6, 0.0, 0.50, 7.6 * eff_zoom, 12, 16),
+                (0.82, 0.65, 0.0, 0.72, 3.6 * eff_zoom, 12, 16),
+            )
+        elif scene_arg == "duel_clash":
+            actors = (
+                (0.51, 0.86, 10.0 + abs_wave * 2.5, 0.46, 4.2 * eff_zoom, 8, 8),
+                (0.38, 0.90 + run_bob * 0.5, 0.0, 0.48, 7.6 * eff_zoom, 12, 16),
+                (0.64, 0.89, 0.0, 0.49, 7.2 * eff_zoom, 12, 16),
+            )
+        elif scene_arg == "special_shot":
+            actors = (
+                (0.66, 0.76, 18.0 + wave * 3.0, 0.45, 4.8 * eff_zoom, 8, 8),
+                (0.34, 0.90 + run_bob * 0.35, 0.0, 0.49, 7.8 * eff_zoom, 12, 16),
+            )
+        elif scene_arg == "ball_flight":
+            actors = (
+                (0.27, 0.91 + run_bob * 0.4, 0.0, 0.47, 7.2 * eff_zoom, 12, 16),
+                (0.56, 0.66, 46.0 + wave * 4.5, 0.48, 4.6 * eff_zoom, 8, 8),
+                (0.74, 0.72, 0.0, 0.64, 4.8 * eff_zoom, 12, 16),
+            )
+        elif scene_arg == "keeper_save":
+            actors = (
+                (0.22, 0.93, 0.0, 0.39, 5.8 * eff_zoom, 12, 16),
+                (0.46, 0.76, 22.0, 0.48, 4.4 * eff_zoom, 8, 8),
+                (0.62, 0.84, 14.0 + abs_wave * 4.5, 0.51, 7.0 * eff_zoom, 12, 16),
+            )
+        elif scene_arg == "penalty_kick":
+            actors = (
+                (0.29, 0.91 + run_bob * 0.4, 0.0, 0.47, 7.4 * eff_zoom, 12, 16),
+                (0.47, 0.88, 0.0, 0.49, 4.4 * eff_zoom, 8, 8),
+                (0.68, 0.75, 0.0, 0.59, 5.8 * eff_zoom, 12, 16),
+            )
+        elif scene_arg == "story_cutscene":
+            actors = (
+                (0.51, 0.91, 0.0, 0.47, 4.0 * eff_zoom, 8, 8),
+                (0.35, 0.90, 0.0, 0.48, 7.4 * eff_zoom, 12, 16),
+                (0.67, 0.89, 0.0, 0.49, 7.2 * eff_zoom, 12, 16),
+            )
+        else:  # goal_celebration
+            actors = (
+                (0.41, 0.90, 12.0 * abs_wave, 0.47, 7.6 * eff_zoom, 12, 16),
+                (0.79, 0.74, 6.0 + abs_wave * 2.0, 0.58, 3.8 * eff_zoom, 8, 8),
+                (0.68, 0.76, 0.0, 0.60, 5.2 * eff_zoom, 12, 16),
+            )
+    elif scene_arg == "dribble":
         actors = (
             (0.56, 0.70, 0.0, 0.48, 2.2 * eff_zoom, 8, 8),
             (0.46, 0.69 + run_bob, 0.0, 0.49, 3.1 * eff_zoom, 12, 16),
@@ -4427,6 +4569,13 @@ def sample_scene_depth_fallback_at_uv(
                 best_actor_depth = depth
     if best_actor_depth is not None:
         return best_actor_depth
+
+    if eye_level:
+        if vc < horizon_frac:
+            stand_top = max(0.16, horizon_frac - 0.23)
+            return 0.86 if vc >= stand_top else 0.94
+        ground_v = _clamp_float((vc - horizon_frac) / max(0.001, 1.0 - horizon_frac), 0.0, 1.0)
+        return _clamp_float(0.84 - ground_v * 0.60, 0.20, 0.86)
 
     if vc < horizon_frac:
         return 0.92
@@ -5907,6 +6056,11 @@ def launch_toybox_ui(
 
             cam_grp = QGroupBox("Camera")
             cam_form = QFormLayout(cam_grp)
+            self.camera_view_combo = QComboBox()
+            self.camera_view_combo.addItems(list(CAMERA_VIEWS))
+            self.camera_view_combo.setToolTip("ct2_eye_level: authentic CT2 horizon cinema pitch; diorama_3d: elevated HD-2D tilt-shift stadium")
+            self.camera_view_combo.currentTextChanged.connect(self._on_camera_view_changed)
+            cam_form.addRow("Camera View", self.camera_view_combo)
             add_spin(cam_form, "tilt_deg", "Tilt (deg)", 0.0, 45.0, 1.0)
             add_spin(cam_form, "fov_deg", "FOV (deg)", 25.0, 75.0, 1.0)
             add_spin(cam_form, "camera_height", "Height", 0.5, 3.0, 0.05)
@@ -6419,6 +6573,7 @@ def launch_toybox_ui(
             merged["format_version"] = 1
             merged["weather_mood"] = normalize_weather_mood(str(merged.get("weather_mood") or "clear_day"))
             merged["showcase_scene"] = normalize_showcase_scene(str(merged.get("showcase_scene") or "dribble"))
+            merged["camera_view"] = normalize_camera_view(str(merged.get("camera_view") or "ct2_eye_level"))
             merged["synth_lut"] = _extract_synth_lut_from_payload(merged)
             self.look_a = merged
             self._sync_controls_from_look()
@@ -6515,6 +6670,28 @@ def launch_toybox_ui(
         def _on_scene_changed(self, scene: str) -> None:
             if scene in SHOWCASE_SCENES:
                 self.set_showcase_scene(scene)
+
+        def set_camera_view(self, view: str) -> dict[str, Any]:
+            norm = normalize_camera_view(view)
+            self.look_a["camera_view"] = norm
+            self.look_b["camera_view"] = norm
+            if hasattr(self, "camera_view_combo") and self.camera_view_combo.currentText() != norm:
+                self.camera_view_combo.blockSignals(True)
+                self.camera_view_combo.setCurrentText(norm)
+                self.camera_view_combo.blockSignals(False)
+            self._record_history()
+            stats = self.refresh_preview()
+            if stats.get("ok"):
+                self.status_label.setText(
+                    f"Camera View: {norm} ({CAMERA_VIEW_LABELS.get(norm, norm)})"
+                )
+            return stats
+
+        def _on_camera_view_changed(self, view: str) -> None:
+            if self._updating_controls:
+                return
+            if view in CAMERA_VIEWS:
+                self.set_camera_view(view)
 
         def set_stage(self, stage: int) -> dict[str, Any]:
             clamped = max(1, min(34, int(stage)))
@@ -6934,6 +7111,15 @@ def launch_toybox_ui(
                 if has_explicit_synth_lut_fields(active):
                     self.lut_synth_params = _extract_synth_lut_from_payload(active)
                     self._sync_lut_synth_controls()
+                raw_view = str(active.get("camera_view") or "ct2_eye_level")
+                try:
+                    norm_view = normalize_camera_view(raw_view)
+                except ValueError:
+                    norm_view = "ct2_eye_level"
+                if hasattr(self, "camera_view_combo"):
+                    self.camera_view_combo.blockSignals(True)
+                    self.camera_view_combo.setCurrentText(norm_view)
+                    self.camera_view_combo.blockSignals(False)
                 self.tier_combo.setCurrentText(str(active.get("texture_tier", "classic_1x")))
                 self._sync_custom_frag_label()
             finally:
@@ -8686,6 +8872,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=None)
     parser.add_argument("--scene", type=str, default="dribble", choices=SHOWCASE_SCENES)
+    parser.add_argument("--camera-view", type=str, default=None, choices=CAMERA_VIEWS)
     parser.add_argument("--stage", type=int, default=1)
     parser.add_argument("--chr-rom", type=str, default="")
     parser.add_argument("--sprite-pack", type=str, default="")
@@ -8713,6 +8900,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         win.load_live_scene_snapshot_path(args.live_scene_snapshot)
     if args.scene and args.scene != "dribble":
         win.set_showcase_scene(args.scene)
+    if args.camera_view:
+        win.set_camera_view(args.camera_view)
     if args.headless_smoke:
         stats = win.refresh_preview()
         win.close()

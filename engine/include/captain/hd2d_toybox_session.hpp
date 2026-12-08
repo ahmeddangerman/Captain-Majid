@@ -79,6 +79,11 @@ enum class Hd2dToyboxTextureSource : std::uint8_t {
     sprite_pack_and_chr = 3u
 };
 
+enum class Hd2dToyboxCameraView : std::uint8_t {
+    ct2_eye_level = 0u,
+    diorama_3d = 1u
+};
+
 std::string_view to_string(Hd2dToyboxWeatherMood mood) noexcept;
 std::string_view to_weather_tod_string(Hd2dToyboxWeatherMood mood) noexcept;
 std::string_view to_string(Hd2dToyboxTextureTier tier) noexcept;
@@ -87,6 +92,7 @@ std::string_view to_string(Hd2dToyboxBurstKind kind) noexcept;
 std::string_view to_string(Hd2dToyboxBackend backend) noexcept;
 std::string_view to_string(Hd2dToyboxShowcaseScene scene) noexcept;
 std::string_view to_string(Hd2dToyboxTextureSource source) noexcept;
+std::string_view to_string(Hd2dToyboxCameraView view) noexcept;
 
 bool parse_hd2d_toybox_weather_mood(std::string_view name, Hd2dToyboxWeatherMood& out) noexcept;
 bool parse_hd2d_toybox_texture_tier(std::string_view name, Hd2dToyboxTextureTier& out) noexcept;
@@ -94,6 +100,7 @@ bool parse_hd2d_toybox_compare_mode(std::string_view name, Hd2dToyboxCompareMode
 bool parse_hd2d_toybox_burst_kind(std::string_view name, Hd2dToyboxBurstKind& out) noexcept;
 bool parse_hd2d_toybox_backend(std::string_view name, Hd2dToyboxBackend& out) noexcept;
 bool parse_hd2d_toybox_showcase_scene(std::string_view name, Hd2dToyboxShowcaseScene& out) noexcept;
+bool parse_hd2d_toybox_camera_view(std::string_view name, Hd2dToyboxCameraView& out) noexcept;
 
 inline constexpr std::string_view kHd2dToyboxScenesSchema = "captain.hd2d.toybox_scenes.v1";
 inline constexpr std::string_view kHd2dToyboxWeatherMoodsSchema = "captain.hd2d.toybox_weather_moods.v1";
@@ -152,6 +159,7 @@ struct Hd2dToyboxLookSpec {
     std::string look_name{"sandbox_look"};
 
     // Camera
+    Hd2dToyboxCameraView camera_view = Hd2dToyboxCameraView::ct2_eye_level;
     float tilt_deg = 24.0f;
     float fov_deg = 42.0f;
     float camera_height = 1.25f;
@@ -376,6 +384,7 @@ struct Hd2dToyboxRenderStats {
     Hd2dToyboxBackend active_backend = Hd2dToyboxBackend::cpu;
     Hd2dToyboxShowcaseScene showcase_scene = Hd2dToyboxShowcaseScene::dribble;
     Hd2dToyboxWeatherMood weather_mood = Hd2dToyboxWeatherMood::clear_day;
+    Hd2dToyboxCameraView camera_view = Hd2dToyboxCameraView::ct2_eye_level;
     std::uint64_t frame_hash_fnv1a = 0u;
     std::uint32_t lut_size = 0u;
     bool lut_synthesized = false;
@@ -467,6 +476,15 @@ public:
     }
     bool set_showcase_scene_by_name(std::string_view name, std::string* error_out = nullptr);
     Hd2dToyboxShowcaseScene showcase_scene() const noexcept { return showcase_scene_; }
+    void set_camera_view(Hd2dToyboxCameraView view) noexcept {
+        look_a_.camera_view = view;
+        look_b_.camera_view = view;
+        depth_dirty_ = true;
+    }
+    bool set_camera_view_by_name(std::string_view name, std::string* error_out = nullptr);
+    Hd2dToyboxCameraView camera_view() const noexcept {
+        return (compare_mode_ == Hd2dToyboxCompareMode::slot_b) ? look_b_.camera_view : look_a_.camera_view;
+    }
     void set_split_ratio(float ratio) noexcept;
     float split_ratio() const noexcept { return split_ratio_; }
 
@@ -577,6 +595,7 @@ private:
         std::array<BakedSpriteBuffer, 2> keeper_1x{};
         std::array<BakedSpriteBuffer, 2> keeper_2x{};
         std::array<BakedSpriteBuffer, 2> ball{};
+        std::array<BakedSpriteBuffer, 2> eye_ball{};
         std::array<BakedSpriteBuffer, 2> fx{};
         BakedSpriteBuffer backdrop{};
         BakedSpriteBuffer portrait_hero{};
@@ -653,6 +672,11 @@ private:
     Hd2dToyboxLiveSceneSnapshot live_snapshot_{};
     std::array<BakedSceneBuffers, kHd2dToyboxShowcaseSceneCount> scene_baked_{};
     BakedSpriteBuffer env_crowd_strip_{};
+    BakedSpriteBuffer env_sky_clouds_{};
+    BakedSpriteBuffer env_stadium_stands_{};
+    BakedSpriteBuffer env_defenders_sil_{};
+    BakedSpriteBuffer env_goal_net_left_{};
+    BakedSpriteBuffer env_goal_net_right_{};
     BakedSpriteBuffer env_turf_light_{};
     BakedSpriteBuffer env_turf_dark_{};
     BakedSpriteBuffer env_turf_line_{};

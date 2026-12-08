@@ -77,6 +77,68 @@ struct ZeroAllocScope {
     std::size_t count() const noexcept { return g_allocs; }
 };
 
+void run_ct2_eye_level_camera_tests() {
+    // CT2 Eye-Level Action Camera view preset, JSON roundtrip, horizon/DoF profile & zero steady allocs.
+    const Hd2dToyboxLookSpec def_look = make_default_hd2d_toybox_look();
+    CHECK(def_look.camera_view == Hd2dToyboxCameraView::ct2_eye_level);
+    CHECK(to_string(Hd2dToyboxCameraView::ct2_eye_level) == "ct2_eye_level");
+    CHECK(to_string(Hd2dToyboxCameraView::diorama_3d) == "diorama_3d");
+
+    Hd2dToyboxCameraView parsed_cv = Hd2dToyboxCameraView::diorama_3d;
+    CHECK(parse_hd2d_toybox_camera_view("ct2_eye_level", parsed_cv) && parsed_cv == Hd2dToyboxCameraView::ct2_eye_level);
+    CHECK(parse_hd2d_toybox_camera_view("eye_level", parsed_cv) && parsed_cv == Hd2dToyboxCameraView::ct2_eye_level);
+    CHECK(parse_hd2d_toybox_camera_view("diorama_3d", parsed_cv) && parsed_cv == Hd2dToyboxCameraView::diorama_3d);
+    CHECK(!parse_hd2d_toybox_camera_view("overhead_bad", parsed_cv) && parsed_cv == Hd2dToyboxCameraView::diorama_3d);
+
+    auto eye_r = std::make_unique<Hd2dToyboxRenderer>();
+    std::string eye_err;
+    CHECK(eye_r->set_backend(Hd2dToyboxBackend::cpu, &eye_err));
+    CHECK(eye_r->resize(320u, 180u));
+    CHECK(eye_r->camera_view() == Hd2dToyboxCameraView::ct2_eye_level);
+    CHECK(!eye_r->set_camera_view_by_name("invalid_view", &eye_err) && !eye_err.empty());
+    CHECK(eye_r->camera_view() == Hd2dToyboxCameraView::ct2_eye_level);
+
+    eye_r->set_showcase_scene(Hd2dToyboxShowcaseScene::dribble);
+    eye_r->set_compare_mode(Hd2dToyboxCompareMode::slot_a);
+    eye_r->step_frame(1u);
+    CHECK(eye_r->render_sandbox_frame());
+    const auto st_eye = eye_r->last_stats();
+    CHECK(st_eye.camera_view == Hd2dToyboxCameraView::ct2_eye_level);
+
+    // Verify eye-level DoF depth layout: sky (~0.94), stands (~0.86), striker (~0.50), cut-in box (focal_distance).
+    CHECK(eye_r->sample_scene_depth_at_uv(0.50f, 0.08f) >= 0.90f);
+    CHECK(std::fabs(eye_r->sample_scene_depth_at_uv(0.50f, 0.36f) - 0.86f) < 0.03f);
+    CHECK(std::fabs(eye_r->sample_scene_depth_at_uv(0.48f, 0.70f) - 0.50f) < 0.03f);
+
+    auto cutin_look = std::make_unique<Hd2dToyboxLookSpec>(def_look);
+    cutin_look->show_cutin_overlay = true;
+    cutin_look->focal_distance = 0.33f;
+    eye_r->set_look_a(*cutin_look);
+    CHECK(eye_r->render_sandbox_frame());
+    CHECK(std::fabs(eye_r->sample_scene_depth_at_uv(0.10f, 0.10f) - 0.33f) < 0.01f);
+
+    CHECK(eye_r->set_camera_view_by_name("diorama_3d", &eye_err));
+    CHECK(eye_r->render_sandbox_frame());
+    const auto st_dio = eye_r->last_stats();
+    CHECK(st_dio.camera_view == Hd2dToyboxCameraView::diorama_3d);
+    CHECK(st_dio.frame_hash_fnv1a != st_eye.frame_hash_fnv1a);
+
+    // ZeroAllocScope on ct2_eye_level across dribble / special_shot / keeper_save / penalty_kick.
+    CHECK(eye_r->set_camera_view_by_name("ct2_eye_level", &eye_err));
+    CHECK(eye_r->render_sandbox_frame());
+    ZeroAllocScope eye_guard;
+    for (const auto sc_item : {
+             Hd2dToyboxShowcaseScene::dribble,
+             Hd2dToyboxShowcaseScene::special_shot,
+             Hd2dToyboxShowcaseScene::keeper_save,
+             Hd2dToyboxShowcaseScene::penalty_kick}) {
+        eye_r->set_showcase_scene(sc_item);
+        eye_r->step_frame(3u);
+        CHECK(eye_r->render_sandbox_frame());
+    }
+    CHECK(eye_guard.count() == 0u);
+}
+
 } // namespace
 
 int main() {
@@ -165,157 +227,165 @@ int main() {
         CHECK(to_string(Hd2dToyboxCompareMode::depth_map) == "depth_map");
     }
 
-    renderer->set_look_a(def);
-    renderer->set_compare_mode(Hd2dToyboxCompareMode::depth_map);
-    CHECK(renderer->render_sandbox_frame());
-    const auto st_depth_mid = renderer->last_stats();
-    CHECK(st_depth_mid.frame_hash_fnv1a != st_default.frame_hash_fnv1a);
-    CHECK(st_depth_mid.frame_hash_fnv1a != st_orig.frame_hash_fnv1a);
-    CHECK(st_depth_mid.frame_hash_fnv1a != st_split.frame_hash_fnv1a);
-
-    // Verify depth_map color bands: sky (far -> cool blue), near pitch (near -> warm amber-red), striker (in-focus -> emerald).
     {
-        const auto* px = renderer->rgba_data();
-        const std::uint32_t rw = renderer->width();
-        const std::uint32_t rh = renderer->height();
-        CHECK(px != nullptr && rw == 240u && rh == 135u);
-        auto sample_px = [&](float u, float v, std::uint8_t& r, std::uint8_t& g, std::uint8_t& b) {
-            const std::size_t sx = static_cast<std::size_t>(std::lround(u * static_cast<float>(rw - 1u)));
-            const std::size_t sy = static_cast<std::size_t>(std::lround(v * static_cast<float>(rh - 1u)));
-            const std::size_t off = (sy * rw + sx) * 4u;
-            r = px[off + 0u];
-            g = px[off + 1u];
-            b = px[off + 2u];
-        };
-        std::uint8_t r = 0u, g = 0u, b = 0u;
-        sample_px(0.50f, 0.05f, r, g, b); // sky: depth ~0.92 > focal 0.52 -> cool blue
-        CHECK(b > r + 40u);
-        sample_px(0.46f, 0.59f, r, g, b); // striker torso: depth 0.49 near focal 0.52 -> emerald band
-        CHECK(g > r + 20u && g > b + 15u);
-        sample_px(0.50f, 0.96f, r, g, b); // bottom pitch: depth ~0.25 < focal 0.52 -> warm amber-red
-        CHECK(r > b + 40u);
-    }
-
-    auto shifted_focus = def;
-    shifted_focus.focal_distance = 0.85f;
-    renderer->set_look_a(shifted_focus);
-    CHECK(renderer->render_sandbox_frame());
-    CHECK(renderer->last_stats().frame_hash_fnv1a != st_depth_mid.frame_hash_fnv1a);
-
-    // Side-by-Side (side_by_side / sbs) parsing, full-pitch left/right halves, 2px neutral divider, distinct hash & zero allocs.
-    {
-        Hd2dToyboxCompareMode parsed_sbs = Hd2dToyboxCompareMode::slot_a;
-        CHECK(static_cast<std::uint8_t>(Hd2dToyboxCompareMode::side_by_side) == 5u);
-        CHECK(parse_hd2d_toybox_compare_mode("side_by_side", parsed_sbs) && parsed_sbs == Hd2dToyboxCompareMode::side_by_side);
-        CHECK(parse_hd2d_toybox_compare_mode("sbs", parsed_sbs) && parsed_sbs == Hd2dToyboxCompareMode::side_by_side);
-        CHECK(to_string(Hd2dToyboxCompareMode::side_by_side) == "side_by_side");
-
-        renderer->set_look_a(night);
-        renderer->set_lut_a(nullptr);
-        renderer->set_compare_mode(Hd2dToyboxCompareMode::slot_a);
+        auto diorama_def = std::make_unique<Hd2dToyboxLookSpec>(def);
+        diorama_def->camera_view = Hd2dToyboxCameraView::diorama_3d;
+        auto diorama_night = std::make_unique<Hd2dToyboxLookSpec>(night);
+        diorama_night->camera_view = Hd2dToyboxCameraView::diorama_3d;
+        renderer->set_look_a(*diorama_def);
+        renderer->set_compare_mode(Hd2dToyboxCompareMode::depth_map);
         CHECK(renderer->render_sandbox_frame());
-        const auto st_night_a = renderer->last_stats();
+        const auto st_depth_mid = renderer->last_stats();
+        CHECK(st_depth_mid.frame_hash_fnv1a != st_default.frame_hash_fnv1a);
+        CHECK(st_depth_mid.frame_hash_fnv1a != st_orig.frame_hash_fnv1a);
+        CHECK(st_depth_mid.frame_hash_fnv1a != st_split.frame_hash_fnv1a);
 
-        renderer->set_compare_mode(Hd2dToyboxCompareMode::split_wipe);
-        renderer->set_split_ratio(0.5f);
-        CHECK(renderer->render_sandbox_frame());
-        const auto st_night_split = renderer->last_stats();
-
-        renderer->set_compare_mode(Hd2dToyboxCompareMode::side_by_side);
-        CHECK(renderer->render_sandbox_frame());
-        const auto st_sbs = renderer->last_stats();
-        CHECK(st_sbs.frame_hash_fnv1a != st_night_a.frame_hash_fnv1a);
-        CHECK(st_sbs.frame_hash_fnv1a != st_night_split.frame_hash_fnv1a);
-        CHECK(st_sbs.frame_hash_fnv1a != st_orig.frame_hash_fnv1a);
-        CHECK(st_sbs.frame_hash_fnv1a != st_depth_mid.frame_hash_fnv1a);
-
-        // Verify left half (Classic Original sky) vs right half (HD-2D night sky), centered halfway lines, and 2px neutral divider.
-        const auto* px = renderer->rgba_data();
-        const std::uint32_t rw = renderer->width();
-        const std::uint32_t rh = renderer->height();
-        CHECK(px != nullptr && rw == 240u && rh == 135u);
-        auto px_at = [&](std::uint32_t x, std::uint32_t y) -> std::array<std::uint8_t, 4> {
-            const std::size_t off = (static_cast<std::size_t>(y) * rw + x) * 4u;
-            return {{px[off + 0u], px[off + 1u], px[off + 2u], px[off + 3u]}};
-        };
-        const auto left_sky = px_at(rw / 4u, 6u);
-        const auto right_sky = px_at((rw * 3u) / 4u, 6u);
-        CHECK(left_sky[2] > 200u && left_sky[0] < 100u); // Classic bright blue sky
-        CHECK(right_sky[2] < left_sky[2] - 80u);           // Night floodlight HD-2D dark sky
-
-        // Both left & right halves render a centered full-pitch halfway white line near x = rw/4 and x = 3*rw/4.
-        const auto left_mid_pitch = px_at(rw / 4u, (rh * 2u) / 3u);
-        const auto right_mid_pitch = px_at((rw * 3u) / 4u, (rh * 2u) / 3u);
-        CHECK(left_mid_pitch[0] > 200u && left_mid_pitch[1] > 200u && left_mid_pitch[2] > 200u);
-        CHECK(right_mid_pitch[1] > 120u || right_mid_pitch[2] > 120u);
-
-        // Crisp 2px neutral divider at x = rw/2 - 1 and x = rw/2.
-        const auto div0 = px_at(rw / 2u - 1u, rh / 2u);
-        const auto div1 = px_at(rw / 2u, rh / 2u);
-        CHECK(div0[0] == 228u && div0[1] == 232u && div0[2] == 238u);
-        CHECK(div1[0] == 228u && div1[1] == 232u && div1[2] == 238u);
-
-        ZeroAllocScope sbs_guard;
-        for (std::uint32_t f = 1u; f <= 6u; ++f) {
-            renderer->step_frame(f);
-            CHECK(renderer->render_sandbox_frame());
-            const float dl = renderer->sample_scene_depth_at_uv(0.25f, 0.50f);
-            const float dr = renderer->sample_scene_depth_at_uv(0.75f, 0.50f);
-            CHECK(dl >= 0.0f && dl <= 1.0f && dr >= 0.0f && dr <= 1.0f);
+        // Verify depth_map color bands: sky (far -> cool blue), near pitch (near -> warm amber-red), striker (in-focus -> emerald).
+        {
+            const auto* px = renderer->rgba_data();
+            const std::uint32_t rw = renderer->width();
+            const std::uint32_t rh = renderer->height();
+            CHECK(px != nullptr && rw == 240u && rh == 135u);
+            auto sample_px = [&](float u, float v, std::uint8_t& r, std::uint8_t& g, std::uint8_t& b) {
+                const std::size_t sx = static_cast<std::size_t>(std::lround(u * static_cast<float>(rw - 1u)));
+                const std::size_t sy = static_cast<std::size_t>(std::lround(v * static_cast<float>(rh - 1u)));
+                const std::size_t off = (sy * rw + sx) * 4u;
+                r = px[off + 0u];
+                g = px[off + 1u];
+                b = px[off + 2u];
+            };
+            std::uint8_t r = 0u, g = 0u, b = 0u;
+            sample_px(0.50f, 0.05f, r, g, b); // sky: depth ~0.92 > focal 0.52 -> cool blue
+            CHECK(b > r + 40u);
+            sample_px(0.46f, 0.59f, r, g, b); // striker torso: depth 0.49 near focal 0.52 -> emerald band
+            CHECK(g > r + 20u && g > b + 15u);
+            sample_px(0.50f, 0.96f, r, g, b); // bottom pitch: depth ~0.25 < focal 0.52 -> warm amber-red
+            CHECK(r > b + 40u);
         }
-        CHECK(sbs_guard.count() == 0u);
-        renderer->set_look_a(def);
-    }
 
-    // Zero-alloc check specifically for depth_map rendering & sample_scene_depth_at_uv().
-    {
-        ZeroAllocScope depth_guard;
-        for (std::uint32_t f = 1u; f <= 6u; ++f) {
-            renderer->step_frame(f);
+        {
+            auto shifted_focus = std::make_unique<Hd2dToyboxLookSpec>(*diorama_def);
+            shifted_focus->focal_distance = 0.85f;
+            renderer->set_look_a(*shifted_focus);
             CHECK(renderer->render_sandbox_frame());
-            const float d_samp = renderer->sample_scene_depth_at_uv(0.46f, 0.62f);
-            CHECK(d_samp >= 0.0f && d_samp <= 1.0f);
+            CHECK(renderer->last_stats().frame_hash_fnv1a != st_depth_mid.frame_hash_fnv1a);
         }
-        CHECK(depth_guard.count() == 0u);
-    }
 
-    // Scene depth sampling across sky, pitch, striker, defender, ball, and camera tilts.
-    {
-        renderer->set_look_a(def);
-        renderer->set_compare_mode(Hd2dToyboxCompareMode::slot_a);
-        renderer->step_frame(1u);
-        CHECK(renderer->render_sandbox_frame());
-        const float d_sky = renderer->sample_scene_depth_at_uv(0.50f, 0.05f);
-        const float d_far_pitch = renderer->sample_scene_depth_at_uv(0.50f, 0.36f);
-        const float d_near_pitch = renderer->sample_scene_depth_at_uv(0.50f, 0.94f);
-        const float d_striker = renderer->sample_scene_depth_at_uv(0.46f, 0.59f);
-        const float d_defender = renderer->sample_scene_depth_at_uv(0.67f, 0.45f);
-        const float d_ball = renderer->sample_scene_depth_at_uv(0.56f, 0.67f);
-        CHECK(d_sky >= 0.90f && d_sky <= 1.0f);
-        CHECK(d_far_pitch > d_near_pitch);
-        CHECK(std::fabs(d_striker - 0.49f) < 0.02f);
-        CHECK(std::fabs(d_defender - 0.62f) < 0.02f);
-        CHECK(std::fabs(d_ball - 0.48f) < 0.02f);
+        // Side-by-Side (side_by_side / sbs) parsing, full-pitch left/right halves, 2px neutral divider, distinct hash & zero allocs.
+        {
+            Hd2dToyboxCompareMode parsed_sbs = Hd2dToyboxCompareMode::slot_a;
+            CHECK(static_cast<std::uint8_t>(Hd2dToyboxCompareMode::side_by_side) == 5u);
+            CHECK(parse_hd2d_toybox_compare_mode("side_by_side", parsed_sbs) && parsed_sbs == Hd2dToyboxCompareMode::side_by_side);
+            CHECK(parse_hd2d_toybox_compare_mode("sbs", parsed_sbs) && parsed_sbs == Hd2dToyboxCompareMode::side_by_side);
+            CHECK(to_string(Hd2dToyboxCompareMode::side_by_side) == "side_by_side");
 
-        // Camera tilt / height / FOV changes horizon and therefore ground depth at fixed UV (0.50, 0.32).
-        auto low_tilt = def;
-        low_tilt.tilt_deg = 4.0f;
-        low_tilt.camera_height = 2.6f;
-        auto high_tilt = def;
-        high_tilt.tilt_deg = 42.0f;
-        high_tilt.camera_height = 0.65f;
-        const float d_low_tilt = sample_hd2d_toybox_scene_depth_at_uv(low_tilt, 0.50f, 0.32f, 1u, false);
-        const float d_high_tilt = sample_hd2d_toybox_scene_depth_at_uv(high_tilt, 0.50f, 0.32f, 1u, false);
-        CHECK(d_low_tilt < d_high_tilt);
+            renderer->set_look_a(*diorama_night);
+            renderer->set_lut_a(nullptr);
+            renderer->set_compare_mode(Hd2dToyboxCompareMode::slot_a);
+            CHECK(renderer->render_sandbox_frame());
+            const auto st_night_a = renderer->last_stats();
 
-        renderer->set_look_a(low_tilt);
-        CHECK(renderer->render_sandbox_frame());
-        const float r_low = renderer->sample_scene_depth_at_uv(0.50f, 0.32f);
-        renderer->set_look_a(high_tilt);
-        CHECK(renderer->render_sandbox_frame());
-        const float r_high = renderer->sample_scene_depth_at_uv(0.50f, 0.32f);
-        CHECK(r_low < r_high);
-        renderer->set_look_a(def);
+            renderer->set_compare_mode(Hd2dToyboxCompareMode::split_wipe);
+            renderer->set_split_ratio(0.5f);
+            CHECK(renderer->render_sandbox_frame());
+            const auto st_night_split = renderer->last_stats();
+
+            renderer->set_compare_mode(Hd2dToyboxCompareMode::side_by_side);
+            CHECK(renderer->render_sandbox_frame());
+            const auto st_sbs = renderer->last_stats();
+            CHECK(st_sbs.frame_hash_fnv1a != st_night_a.frame_hash_fnv1a);
+            CHECK(st_sbs.frame_hash_fnv1a != st_night_split.frame_hash_fnv1a);
+            CHECK(st_sbs.frame_hash_fnv1a != st_orig.frame_hash_fnv1a);
+            CHECK(st_sbs.frame_hash_fnv1a != st_depth_mid.frame_hash_fnv1a);
+
+            // Verify left half (Classic Original sky) vs right half (HD-2D night sky), centered halfway lines, and 2px neutral divider.
+            const auto* px = renderer->rgba_data();
+            const std::uint32_t rw = renderer->width();
+            const std::uint32_t rh = renderer->height();
+            CHECK(px != nullptr && rw == 240u && rh == 135u);
+            auto px_at = [&](std::uint32_t x, std::uint32_t y) -> std::array<std::uint8_t, 4> {
+                const std::size_t off = (static_cast<std::size_t>(y) * rw + x) * 4u;
+                return {{px[off + 0u], px[off + 1u], px[off + 2u], px[off + 3u]}};
+            };
+            const auto left_sky = px_at(rw / 4u, 6u);
+            const auto right_sky = px_at((rw * 3u) / 4u, 6u);
+            CHECK(left_sky[2] > 200u && left_sky[0] < 100u); // Classic bright blue sky
+            CHECK(right_sky[2] < left_sky[2] - 80u);           // Night floodlight HD-2D dark sky
+
+            // Both left & right halves render a centered full-pitch halfway white line near x = rw/4 and x = 3*rw/4.
+            const auto left_mid_pitch = px_at(rw / 4u, (rh * 2u) / 3u);
+            const auto right_mid_pitch = px_at((rw * 3u) / 4u, (rh * 2u) / 3u);
+            CHECK(left_mid_pitch[0] > 200u && left_mid_pitch[1] > 200u && left_mid_pitch[2] > 200u);
+            CHECK(right_mid_pitch[1] > 120u || right_mid_pitch[2] > 120u);
+
+            // Crisp 2px neutral divider at x = rw/2 - 1 and x = rw/2.
+            const auto div0 = px_at(rw / 2u - 1u, rh / 2u);
+            const auto div1 = px_at(rw / 2u, rh / 2u);
+            CHECK(div0[0] == 228u && div0[1] == 232u && div0[2] == 238u);
+            CHECK(div1[0] == 228u && div1[1] == 232u && div1[2] == 238u);
+
+            ZeroAllocScope sbs_guard;
+            for (std::uint32_t f = 1u; f <= 6u; ++f) {
+                renderer->step_frame(f);
+                CHECK(renderer->render_sandbox_frame());
+                const float dl = renderer->sample_scene_depth_at_uv(0.25f, 0.50f);
+                const float dr = renderer->sample_scene_depth_at_uv(0.75f, 0.50f);
+                CHECK(dl >= 0.0f && dl <= 1.0f && dr >= 0.0f && dr <= 1.0f);
+            }
+            CHECK(sbs_guard.count() == 0u);
+            renderer->set_look_a(def);
+        }
+
+        // Zero-alloc check specifically for depth_map rendering & sample_scene_depth_at_uv().
+        {
+            ZeroAllocScope depth_guard;
+            for (std::uint32_t f = 1u; f <= 6u; ++f) {
+                renderer->step_frame(f);
+                CHECK(renderer->render_sandbox_frame());
+                const float d_samp = renderer->sample_scene_depth_at_uv(0.46f, 0.62f);
+                CHECK(d_samp >= 0.0f && d_samp <= 1.0f);
+            }
+            CHECK(depth_guard.count() == 0u);
+        }
+
+        // Scene depth sampling across sky, pitch, striker, defender, ball, and camera tilts.
+        {
+            renderer->set_look_a(*diorama_def);
+            renderer->set_compare_mode(Hd2dToyboxCompareMode::slot_a);
+            renderer->step_frame(1u);
+            CHECK(renderer->render_sandbox_frame());
+            const float d_sky = renderer->sample_scene_depth_at_uv(0.50f, 0.05f);
+            const float d_far_pitch = renderer->sample_scene_depth_at_uv(0.50f, 0.36f);
+            const float d_near_pitch = renderer->sample_scene_depth_at_uv(0.50f, 0.94f);
+            const float d_striker = renderer->sample_scene_depth_at_uv(0.46f, 0.59f);
+            const float d_defender = renderer->sample_scene_depth_at_uv(0.67f, 0.45f);
+            const float d_ball = renderer->sample_scene_depth_at_uv(0.56f, 0.67f);
+            CHECK(d_sky >= 0.90f && d_sky <= 1.0f);
+            CHECK(d_far_pitch > d_near_pitch);
+            CHECK(std::fabs(d_striker - 0.49f) < 0.02f);
+            CHECK(std::fabs(d_defender - 0.62f) < 0.02f);
+            CHECK(std::fabs(d_ball - 0.48f) < 0.02f);
+
+            // Camera tilt / height / FOV changes horizon and therefore ground depth at fixed UV (0.50, 0.32).
+            auto low_tilt = std::make_unique<Hd2dToyboxLookSpec>(*diorama_def);
+            low_tilt->tilt_deg = 4.0f;
+            low_tilt->camera_height = 2.6f;
+            auto high_tilt = std::make_unique<Hd2dToyboxLookSpec>(*diorama_def);
+            high_tilt->tilt_deg = 42.0f;
+            high_tilt->camera_height = 0.65f;
+            const float d_low_tilt = sample_hd2d_toybox_scene_depth_at_uv(*low_tilt, 0.50f, 0.32f, 1u, false);
+            const float d_high_tilt = sample_hd2d_toybox_scene_depth_at_uv(*high_tilt, 0.50f, 0.32f, 1u, false);
+            CHECK(d_low_tilt < d_high_tilt);
+
+            renderer->set_look_a(*low_tilt);
+            CHECK(renderer->render_sandbox_frame());
+            const float r_low = renderer->sample_scene_depth_at_uv(0.50f, 0.32f);
+            renderer->set_look_a(*high_tilt);
+            CHECK(renderer->render_sandbox_frame());
+            const float r_high = renderer->sample_scene_depth_at_uv(0.50f, 0.32f);
+            CHECK(r_low < r_high);
+            renderer->set_look_a(def);
+        }
     }
 
     // Custom 2x sprite override & BMP export check.
@@ -478,7 +548,8 @@ int main() {
             }
         }
 
-        // Scene-aware depth sampling: keeper_save diving keeper at (0.68, 0.44) vs special_shot ball at (0.66, 0.46)
+        // Scene-aware depth sampling in diorama_3d: keeper_save diving keeper at (0.68, 0.44) vs special_shot ball at (0.66, 0.46)
+        renderer->set_camera_view(Hd2dToyboxCameraView::diorama_3d);
         renderer->set_compare_mode(Hd2dToyboxCompareMode::slot_a);
         renderer->set_showcase_scene(Hd2dToyboxShowcaseScene::keeper_save);
         renderer->step_frame(1u);
@@ -491,6 +562,7 @@ int main() {
         CHECK(renderer->render_sandbox_frame());
         const float d_shot_ball = renderer->sample_scene_depth_at_uv(0.66f, 0.46f);
         CHECK(std::fabs(d_shot_ball - 0.40f) < 0.03f);
+        renderer->set_camera_view(Hd2dToyboxCameraView::ct2_eye_level);
 
         // Zero-alloc loop cycling across all 5 showcase scenes
         {
@@ -1359,12 +1431,31 @@ int main() {
                 CHECK(live_r->render_sandbox_frame());
             }
             CHECK(pack_guard.count() == 0u);
+
+            // Verify alpha-keying eliminated opaque black corner boxes on sprite_pack balls (diorama_3d & ct2_eye_level).
+            live_r->set_showcase_scene(Hd2dToyboxShowcaseScene::dribble);
+            live_r->set_compare_mode(Hd2dToyboxCompareMode::classic_original);
+            live_r->set_camera_view(Hd2dToyboxCameraView::diorama_3d);
+            live_r->step_frame(1u);
+            CHECK(live_r->render_sandbox_frame());
+            {
+                const auto* px = live_r->rgba_data();
+                const std::uint32_t rw = live_r->width();
+                const std::uint32_t rh = live_r->height();
+                // Sample corner pixel of ball bounding box around (0.56, 0.70): in green turf, NOT opaque (0,0,0) square!
+                const std::uint32_t bx = static_cast<std::uint32_t>(std::lround(0.56f * static_cast<float>(rw))) - 10u;
+                const std::uint32_t by = static_cast<std::uint32_t>(std::lround(0.70f * static_cast<float>(rh))) - 20u;
+                const std::size_t off = (static_cast<std::size_t>(by) * rw + bx) * 4u;
+                CHECK(px[off + 1u] > px[off + 0u] + 30u); // green turf visible around ball circle
+            }
         }
 #endif
 
         std::filesystem::remove(tmp_nes, ec);
         std::filesystem::remove(bad_nes, ec);
     }
+
+    run_ct2_eye_level_camera_tests();
 
     std::cout << "hd2d_toybox_session_tests: assertions=" << g_assertions << " failures=" << g_failures << '\n';
     return (g_failures == 0) ? 0 : 1;

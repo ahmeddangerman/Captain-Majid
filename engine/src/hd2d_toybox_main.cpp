@@ -145,6 +145,7 @@ void print_usage() {
         << "captain-hd2d-toybox [--self-check | --print-default-json | --print-synth-presets | --print-scenes | --print-weather-moods |\n"
         << "  --render-bmp OUT.bmp [--look A.json] [--look-b B.json] [--lut FILE.cube]\n"
         << "  [--scene dribble|duel_clash|special_shot|ball_flight|keeper_save|goal_celebration|penalty_kick|story_cutscene]\n"
+        << "  [--camera-view ct2_eye_level|diorama_3d] [--cutin-overlay]\n"
         << "  [--stage 1..34] [--chr-rom FILE.nes] [--sprite-pack DIR|sprite_pack.json]\n"
         << "  [--live-scene-snapshot SNAPSHOT.json] [--no-auto-discover]\n"
         << "  [--weather-mood afternoon|sunset|night|rain|snow]\n"
@@ -180,7 +181,10 @@ int main(int argc, char** argv) {
         bool print_weather_moods = false;
         bool print_synth_lut_json = false;
         bool force_pixel_grid = false;
+        bool force_cutin_overlay = false;
         bool pick_focus = false;
+        bool has_camera_view = false;
+        captain::Hd2dToyboxCameraView requested_camera_view = captain::Hd2dToyboxCameraView::ct2_eye_level;
         float pick_u = 0.5f;
         float pick_v = 0.5f;
         std::string render_bmp_path;
@@ -469,6 +473,14 @@ int main(int argc, char** argv) {
                     return 2;
                 }
                 scene_explicit = true;
+            } else if (opt == "--camera-view" && i < argc) {
+                if (!captain::parse_hd2d_toybox_camera_view(argv[i++], requested_camera_view)) {
+                    std::cerr << "Invalid --camera-view value (expected ct2_eye_level|diorama_3d)\n";
+                    return 2;
+                }
+                has_camera_view = true;
+            } else if (opt == "--cutin-overlay") {
+                force_cutin_overlay = true;
             } else if (opt == "--stage" && i < argc) {
                 std::uint32_t st_val = 0u;
                 if (!parse_strict_u32(argv[i++], st_val) ||
@@ -649,6 +661,14 @@ int main(int argc, char** argv) {
             look_a.show_pixel_grid = true;
             look_b.show_pixel_grid = true;
         }
+        if (force_cutin_overlay) {
+            look_a.show_cutin_overlay = true;
+            look_b.show_cutin_overlay = true;
+        }
+        if (has_camera_view) {
+            look_a.camera_view = requested_camera_view;
+            look_b.camera_view = requested_camera_view;
+        }
         renderer->set_look_a(look_a);
         renderer->set_look_b(look_b);
         renderer->set_compare_mode(compare_mode);
@@ -734,6 +754,17 @@ int main(int argc, char** argv) {
             }
             look_a = renderer->look_a();
             has_imported_pack = true;
+        }
+        if (has_camera_view) {
+            renderer->set_camera_view(requested_camera_view);
+            look_a = renderer->look_a();
+            look_b = renderer->look_b();
+        }
+        if (force_cutin_overlay) {
+            look_a.show_cutin_overlay = true;
+            look_b.show_cutin_overlay = true;
+            renderer->set_look_a(look_a);
+            renderer->set_look_b(look_b);
         }
 
         bool has_exported_pack = false;
@@ -969,6 +1000,7 @@ int main(int argc, char** argv) {
                 << ",\"height\":" << st.height
                 << ",\"compare_mode\":\"" << captain::to_string(compare_mode) << "\""
                 << ",\"showcase_scene\":\"" << captain::to_string(st.showcase_scene) << "\""
+                << ",\"camera_view\":\"" << captain::to_string(st.camera_view) << "\""
                 << ",\"stage\":" << static_cast<unsigned>(st.stage)
                 << ",\"texture_source\":\"" << captain::to_string(st.texture_source) << "\""
                 << ",\"chr_tile_count\":" << st.chr_tile_count
@@ -998,6 +1030,7 @@ int main(int argc, char** argv) {
             << ",\"requested_backend\":\"" << captain::to_string(renderer->requested_backend()) << "\""
             << ",\"active_backend\":\"" << captain::to_string(st.active_backend) << "\""
             << ",\"showcase_scene\":\"" << captain::to_string(st.showcase_scene) << "\""
+            << ",\"camera_view\":\"" << captain::to_string(st.camera_view) << "\""
             << ",\"weather_mood\":\"" << captain::to_string(st.weather_mood) << "\""
             << ",\"weather_tod\":\"" << captain::to_weather_tod_string(st.weather_mood) << "\""
             << ",\"frame_hash\":" << st.frame_hash_fnv1a;

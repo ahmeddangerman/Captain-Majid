@@ -1087,6 +1087,10 @@ struct SceneStage {
     float fx_depth = 0.42f;
     float fx_scale = 2.4f;
     bool show_story_portraits = false;
+    bool use_eye_ball = false;
+    bool draw_eye_goal_net = false;
+    bool draw_eye_goal_right = false;
+    bool draw_eye_defenders_sil = false;
 };
 
 SceneCameraView get_scene_camera_view(Hd2dToyboxShowcaseScene scene) noexcept {
@@ -1117,126 +1121,216 @@ SceneStage build_scene_stage(
     float eff_zoom,
     float anim_phase,
     float run_bob,
-    const Hd2dToyboxLiveSceneSnapshot* live = nullptr) noexcept {
+    const Hd2dToyboxLiveSceneSnapshot* live = nullptr,
+    Hd2dToyboxCameraView camera_view = Hd2dToyboxCameraView::diorama_3d) noexcept {
     SceneStage st{};
     st.cam = get_scene_camera_view(scene);
     const float wave = std::sin(anim_phase * 2.0f * kPi);
     const float abs_wave = std::fabs(wave);
 
-    switch (scene) {
-    case Hd2dToyboxShowcaseScene::dribble:
-        st.actors = {{
-            {1u, ActorRole::defender, 0.67f, 0.53f, 0.0f, 0.62f, 2.5f * eff_zoom, 1u, false, true,  true},
-            {0u, ActorRole::striker,  0.46f, 0.69f + run_bob, 0.0f, 0.49f, 3.1f * eff_zoom, 0u, false, false, true},
-            {2u, ActorRole::ball,     0.56f, 0.70f, 0.0f, 0.48f, 2.2f * eff_zoom, 0u, true,  false, true},
-            {0u, ActorRole::striker,  0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
-        }};
-        break;
-    case Hd2dToyboxShowcaseScene::duel_clash:
-        st.actors = {{
-            {1u, ActorRole::defender, 0.74f, 0.48f, 0.0f, 0.70f, 2.1f * eff_zoom, 1u, false, true,  true},
-            {1u, ActorRole::defender, 0.59f, 0.68f, 0.0f, 0.45f, 3.4f * eff_zoom, 1u, false, true,  true},
-            {0u, ActorRole::striker,  0.39f, 0.71f + run_bob * 0.6f, 0.0f, 0.42f, 3.5f * eff_zoom, 0u, false, false, true},
-            {2u, ActorRole::ball,     0.49f, 0.64f, 6.0f + abs_wave * 2.5f, 0.41f, 2.4f * eff_zoom, 0u, true,  false, true}
-        }};
-        st.draw_clash_aura = true;
-        st.has_fx = true;
-        st.fx_cx = 0.49f;
-        st.fx_foot_y = 0.58f;
-        st.fx_height_px = 6.0f;
-        st.fx_depth = 0.40f;
-        st.fx_scale = 2.1f * eff_zoom;
-        break;
-    case Hd2dToyboxShowcaseScene::special_shot:
-        st.actors = {{
-            {1u, ActorRole::defender, 0.54f, 0.57f, 0.0f, 0.56f, 2.6f * eff_zoom, 1u, false, true,  true},
-            {0u, ActorRole::striker,  0.30f, 0.71f + run_bob * 0.4f, 0.0f, 0.46f, 3.3f * eff_zoom, 0u, false, false, true},
-            {2u, ActorRole::ball,     0.66f, 0.56f, 18.0f + wave * 3.5f, 0.40f, 2.5f * eff_zoom, 0u, true,  false, true},
-            {0u, ActorRole::striker,  0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
-        }};
-        st.draw_ball_trail = true;
-        st.trail_dx = -0.14f;
-        st.trail_dy = 0.05f;
-        st.has_fx = true;
-        st.fx_cx = 0.58f;
-        st.fx_foot_y = 0.55f;
-        st.fx_height_px = 14.0f;
-        st.fx_depth = 0.41f;
-        st.fx_scale = 2.6f * eff_zoom;
-        break;
-    case Hd2dToyboxShowcaseScene::ball_flight:
-        st.actors = {{
-            {1u, ActorRole::defender, 0.62f, 0.58f, 0.0f, 0.55f, 2.7f * eff_zoom, 1u, false, true,  true},
-            {0u, ActorRole::striker,  0.24f, 0.74f + run_bob * 0.5f, 0.0f, 0.39f, 3.2f * eff_zoom, 0u, false, false, true},
-            {2u, ActorRole::ball,     0.50f, 0.55f, 34.0f + wave * 4.5f, 0.44f, 2.5f * eff_zoom, 0u, true,  false, true},
-            {0u, ActorRole::striker,  0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
-        }};
-        st.draw_ball_trail = true;
-        st.trail_dx = -0.15f;
-        st.trail_dy = 0.06f;
-        st.has_fx = true;
-        st.fx_cx = 0.43f;
-        st.fx_foot_y = 0.54f;
-        st.fx_height_px = 26.0f;
-        st.fx_depth = 0.45f;
-        st.fx_scale = 2.2f * eff_zoom;
-        break;
-    case Hd2dToyboxShowcaseScene::keeper_save:
-        st.actors = {{
-            {1u, ActorRole::keeper,  0.68f, 0.58f, 11.0f + abs_wave * 5.0f, 0.54f, 3.1f * eff_zoom, 2u, false, true,  true},
-            {2u, ActorRole::ball,    0.56f, 0.52f, 23.0f, 0.45f, 2.4f * eff_zoom, 0u, true,  false, true},
-            {0u, ActorRole::striker, 0.25f, 0.78f, 0.0f, 0.34f, 3.4f * eff_zoom, 0u, false, false, true},
-            {0u, ActorRole::striker, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
-        }};
-        st.draw_ball_trail = true;
-        st.trail_dx = -0.12f;
-        st.trail_dy = 0.08f;
-        st.has_fx = true;
-        st.fx_cx = 0.62f;
-        st.fx_foot_y = 0.54f;
-        st.fx_height_px = 18.0f;
-        st.fx_depth = 0.48f;
-        st.fx_scale = 2.2f * eff_zoom;
-        break;
-    case Hd2dToyboxShowcaseScene::goal_celebration:
-        st.actors = {{
-            {1u, ActorRole::defender, 0.59f, 0.54f, 0.0f, 0.64f, 2.4f * eff_zoom, 1u, false, true,  true},
-            {2u, ActorRole::ball,     0.80f, 0.53f, 4.0f + abs_wave * 2.0f, 0.60f, 2.1f * eff_zoom, 0u, true,  false, true},
-            {0u, ActorRole::striker,  0.43f, 0.67f, 12.0f * abs_wave, 0.43f, 3.4f * eff_zoom, 0u, false, false, true},
-            {0u, ActorRole::striker,  0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
-        }};
-        st.draw_goal_net_ripple = true;
-        st.draw_celebration_confetti = true;
-        st.has_fx = true;
-        st.fx_cx = 0.43f;
-        st.fx_foot_y = 0.63f;
-        st.fx_height_px = 18.0f;
-        st.fx_depth = 0.44f;
-        st.fx_scale = 2.5f * eff_zoom;
-        break;
-    case Hd2dToyboxShowcaseScene::penalty_kick:
-        st.actors = {{
-            {1u, ActorRole::keeper,  0.78f, 0.54f, 0.0f, 0.63f, 2.6f * eff_zoom, 2u, false, true,  true},
-            {0u, ActorRole::striker, 0.38f, 0.72f + run_bob * 0.4f, 0.0f, 0.42f, 3.4f * eff_zoom, 0u, false, false, true},
-            {2u, ActorRole::ball,    0.54f, 0.66f, 0.0f, 0.48f, 2.3f * eff_zoom, 0u, true,  false, true},
-            {0u, ActorRole::striker, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
-        }};
-        st.has_fx = true;
-        st.fx_cx = 0.50f;
-        st.fx_foot_y = 0.64f;
-        st.fx_height_px = 6.0f;
-        st.fx_depth = 0.46f;
-        st.fx_scale = 2.0f * eff_zoom;
-        break;
-    case Hd2dToyboxShowcaseScene::story_cutscene:
-        st.actors = {{
-            {1u, ActorRole::defender, 0.65f, 0.69f, 0.0f, 0.47f, 3.4f * eff_zoom, 1u, false, true,  true},
-            {0u, ActorRole::striker,  0.35f, 0.71f, 0.0f, 0.44f, 3.5f * eff_zoom, 0u, false, false, true},
-            {2u, ActorRole::ball,     0.50f, 0.75f, 0.0f, 0.40f, 2.1f * eff_zoom, 0u, true,  false, true},
-            {0u, ActorRole::striker,  0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
-        }};
-        st.show_story_portraits = true;
-        break;
+    if (camera_view == Hd2dToyboxCameraView::ct2_eye_level) {
+        st.use_eye_ball = true;
+        switch (scene) {
+        case Hd2dToyboxShowcaseScene::dribble:
+            st.actors = {{
+                {1u, ActorRole::defender, 0.82f, 0.65f, 0.0f, 0.72f, 3.6f * eff_zoom, 1u, false, true,  true},
+                {0u, ActorRole::striker,  0.48f, 0.90f + run_bob * 0.6f, 0.0f, 0.50f, 7.6f * eff_zoom, 0u, false, false, true},
+                {2u, ActorRole::ball,     0.60f, 0.91f, 0.0f, 0.49f, 4.0f * eff_zoom, 0u, true,  false, true},
+                {0u, ActorRole::striker,  0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
+            }};
+            break;
+        case Hd2dToyboxShowcaseScene::duel_clash:
+            st.actors = {{
+                {1u, ActorRole::defender, 0.64f, 0.89f, 0.0f, 0.49f, 7.2f * eff_zoom, 1u, false, true,  true},
+                {0u, ActorRole::striker,  0.38f, 0.90f + run_bob * 0.5f, 0.0f, 0.48f, 7.6f * eff_zoom, 0u, false, false, true},
+                {2u, ActorRole::ball,     0.51f, 0.86f, 10.0f + abs_wave * 2.5f, 0.46f, 4.2f * eff_zoom, 0u, true,  false, true},
+                {0u, ActorRole::striker,  0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
+            }};
+            st.draw_eye_defenders_sil = true;
+            st.draw_clash_aura = true;
+            break;
+        case Hd2dToyboxShowcaseScene::special_shot:
+            st.actors = {{
+                {0u, ActorRole::striker,  0.34f, 0.90f + run_bob * 0.35f, 0.0f, 0.49f, 7.8f * eff_zoom, 0u, false, false, true},
+                {2u, ActorRole::ball,     0.66f, 0.76f, 18.0f + wave * 3.0f, 0.45f, 4.8f * eff_zoom, 0u, true,  false, true},
+                {0u, ActorRole::striker,  0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false},
+                {0u, ActorRole::striker,  0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
+            }};
+            st.draw_eye_defenders_sil = true;
+            st.draw_ball_trail = true;
+            st.trail_dx = -0.15f;
+            st.trail_dy = 0.05f;
+            break;
+        case Hd2dToyboxShowcaseScene::ball_flight:
+            st.actors = {{
+                {1u, ActorRole::defender, 0.74f, 0.72f, 0.0f, 0.64f, 4.8f * eff_zoom, 1u, false, true,  true},
+                {0u, ActorRole::striker,  0.27f, 0.91f + run_bob * 0.4f, 0.0f, 0.47f, 7.2f * eff_zoom, 0u, false, false, true},
+                {2u, ActorRole::ball,     0.56f, 0.66f, 46.0f + wave * 4.5f, 0.48f, 4.6f * eff_zoom, 0u, true,  false, true},
+                {0u, ActorRole::striker,  0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
+            }};
+            st.draw_ball_trail = true;
+            st.trail_dx = -0.16f;
+            st.trail_dy = 0.06f;
+            break;
+        case Hd2dToyboxShowcaseScene::keeper_save:
+            st.actors = {{
+                {1u, ActorRole::keeper,   0.62f, 0.84f, 14.0f + abs_wave * 4.5f, 0.51f, 7.0f * eff_zoom, 2u, false, true,  true},
+                {2u, ActorRole::ball,     0.46f, 0.76f, 22.0f, 0.48f, 4.4f * eff_zoom, 0u, true,  false, true},
+                {0u, ActorRole::striker,  0.22f, 0.93f, 0.0f, 0.39f, 5.8f * eff_zoom, 0u, false, false, true},
+                {0u, ActorRole::striker,  0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
+            }};
+            st.draw_eye_goal_net = true;
+            st.draw_ball_trail = true;
+            st.trail_dx = -0.12f;
+            st.trail_dy = 0.06f;
+            break;
+        case Hd2dToyboxShowcaseScene::goal_celebration:
+            st.actors = {{
+                {1u, ActorRole::keeper,   0.68f, 0.76f, 0.0f, 0.60f, 5.2f * eff_zoom, 2u, false, true,  true},
+                {2u, ActorRole::ball,     0.79f, 0.74f, 6.0f + abs_wave * 2.0f, 0.58f, 3.8f * eff_zoom, 0u, true,  false, true},
+                {0u, ActorRole::striker,  0.41f, 0.90f, 12.0f * abs_wave, 0.47f, 7.6f * eff_zoom, 0u, false, false, true},
+                {0u, ActorRole::striker,  0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
+            }};
+            st.draw_eye_goal_net = true;
+            st.draw_goal_net_ripple = true;
+            st.draw_celebration_confetti = true;
+            break;
+        case Hd2dToyboxShowcaseScene::penalty_kick:
+            st.actors = {{
+                {1u, ActorRole::keeper,   0.68f, 0.75f, 0.0f, 0.59f, 5.8f * eff_zoom, 2u, false, true,  true},
+                {0u, ActorRole::striker,  0.29f, 0.91f + run_bob * 0.4f, 0.0f, 0.47f, 7.4f * eff_zoom, 0u, false, false, true},
+                {2u, ActorRole::ball,     0.47f, 0.88f, 0.0f, 0.49f, 4.4f * eff_zoom, 0u, true,  false, true},
+                {0u, ActorRole::striker,  0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
+            }};
+            st.draw_eye_goal_net = true;
+            st.draw_eye_goal_right = true;
+            break;
+        case Hd2dToyboxShowcaseScene::story_cutscene:
+            st.actors = {{
+                {1u, ActorRole::defender, 0.67f, 0.89f, 0.0f, 0.49f, 7.2f * eff_zoom, 1u, false, true,  true},
+                {0u, ActorRole::striker,  0.35f, 0.90f, 0.0f, 0.48f, 7.4f * eff_zoom, 0u, false, false, true},
+                {2u, ActorRole::ball,     0.51f, 0.91f, 0.0f, 0.47f, 4.0f * eff_zoom, 0u, true,  false, true},
+                {0u, ActorRole::striker,  0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
+            }};
+            st.show_story_portraits = true;
+            break;
+        }
+    } else {
+        switch (scene) {
+        case Hd2dToyboxShowcaseScene::dribble:
+            st.actors = {{
+                {1u, ActorRole::defender, 0.67f, 0.53f, 0.0f, 0.62f, 2.5f * eff_zoom, 1u, false, true,  true},
+                {0u, ActorRole::striker,  0.46f, 0.69f + run_bob, 0.0f, 0.49f, 3.1f * eff_zoom, 0u, false, false, true},
+                {2u, ActorRole::ball,     0.56f, 0.70f, 0.0f, 0.48f, 2.2f * eff_zoom, 0u, true,  false, true},
+                {0u, ActorRole::striker,  0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
+            }};
+            break;
+        case Hd2dToyboxShowcaseScene::duel_clash:
+            st.actors = {{
+                {1u, ActorRole::defender, 0.74f, 0.48f, 0.0f, 0.70f, 2.1f * eff_zoom, 1u, false, true,  true},
+                {1u, ActorRole::defender, 0.59f, 0.68f, 0.0f, 0.45f, 3.4f * eff_zoom, 1u, false, true,  true},
+                {0u, ActorRole::striker,  0.39f, 0.71f + run_bob * 0.6f, 0.0f, 0.42f, 3.5f * eff_zoom, 0u, false, false, true},
+                {2u, ActorRole::ball,     0.49f, 0.64f, 6.0f + abs_wave * 2.5f, 0.41f, 2.4f * eff_zoom, 0u, true,  false, true}
+            }};
+            st.draw_clash_aura = true;
+            st.has_fx = true;
+            st.fx_cx = 0.49f;
+            st.fx_foot_y = 0.58f;
+            st.fx_height_px = 6.0f;
+            st.fx_depth = 0.40f;
+            st.fx_scale = 2.1f * eff_zoom;
+            break;
+        case Hd2dToyboxShowcaseScene::special_shot:
+            st.actors = {{
+                {1u, ActorRole::defender, 0.54f, 0.57f, 0.0f, 0.56f, 2.6f * eff_zoom, 1u, false, true,  true},
+                {0u, ActorRole::striker,  0.30f, 0.71f + run_bob * 0.4f, 0.0f, 0.46f, 3.3f * eff_zoom, 0u, false, false, true},
+                {2u, ActorRole::ball,     0.66f, 0.56f, 18.0f + wave * 3.5f, 0.40f, 2.5f * eff_zoom, 0u, true,  false, true},
+                {0u, ActorRole::striker,  0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
+            }};
+            st.draw_ball_trail = true;
+            st.trail_dx = -0.14f;
+            st.trail_dy = 0.05f;
+            st.has_fx = true;
+            st.fx_cx = 0.58f;
+            st.fx_foot_y = 0.55f;
+            st.fx_height_px = 14.0f;
+            st.fx_depth = 0.41f;
+            st.fx_scale = 2.6f * eff_zoom;
+            break;
+        case Hd2dToyboxShowcaseScene::ball_flight:
+            st.actors = {{
+                {1u, ActorRole::defender, 0.62f, 0.58f, 0.0f, 0.55f, 2.7f * eff_zoom, 1u, false, true,  true},
+                {0u, ActorRole::striker,  0.24f, 0.74f + run_bob * 0.5f, 0.0f, 0.39f, 3.2f * eff_zoom, 0u, false, false, true},
+                {2u, ActorRole::ball,     0.50f, 0.55f, 34.0f + wave * 4.5f, 0.44f, 2.5f * eff_zoom, 0u, true,  false, true},
+                {0u, ActorRole::striker,  0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
+            }};
+            st.draw_ball_trail = true;
+            st.trail_dx = -0.15f;
+            st.trail_dy = 0.06f;
+            st.has_fx = true;
+            st.fx_cx = 0.43f;
+            st.fx_foot_y = 0.54f;
+            st.fx_height_px = 26.0f;
+            st.fx_depth = 0.45f;
+            st.fx_scale = 2.2f * eff_zoom;
+            break;
+        case Hd2dToyboxShowcaseScene::keeper_save:
+            st.actors = {{
+                {1u, ActorRole::keeper,  0.68f, 0.58f, 11.0f + abs_wave * 5.0f, 0.54f, 3.1f * eff_zoom, 2u, false, true,  true},
+                {2u, ActorRole::ball,    0.56f, 0.52f, 23.0f, 0.45f, 2.4f * eff_zoom, 0u, true,  false, true},
+                {0u, ActorRole::striker, 0.25f, 0.78f, 0.0f, 0.34f, 3.4f * eff_zoom, 0u, false, false, true},
+                {0u, ActorRole::striker, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
+            }};
+            st.draw_ball_trail = true;
+            st.trail_dx = -0.12f;
+            st.trail_dy = 0.08f;
+            st.has_fx = true;
+            st.fx_cx = 0.62f;
+            st.fx_foot_y = 0.54f;
+            st.fx_height_px = 18.0f;
+            st.fx_depth = 0.48f;
+            st.fx_scale = 2.2f * eff_zoom;
+            break;
+        case Hd2dToyboxShowcaseScene::goal_celebration:
+            st.actors = {{
+                {1u, ActorRole::defender, 0.59f, 0.54f, 0.0f, 0.64f, 2.4f * eff_zoom, 1u, false, true,  true},
+                {2u, ActorRole::ball,     0.80f, 0.53f, 4.0f + abs_wave * 2.0f, 0.60f, 2.1f * eff_zoom, 0u, true,  false, true},
+                {0u, ActorRole::striker,  0.43f, 0.67f, 12.0f * abs_wave, 0.43f, 3.4f * eff_zoom, 0u, false, false, true},
+                {0u, ActorRole::striker,  0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
+            }};
+            st.draw_goal_net_ripple = true;
+            st.draw_celebration_confetti = true;
+            st.has_fx = true;
+            st.fx_cx = 0.43f;
+            st.fx_foot_y = 0.63f;
+            st.fx_height_px = 18.0f;
+            st.fx_depth = 0.44f;
+            st.fx_scale = 2.5f * eff_zoom;
+            break;
+        case Hd2dToyboxShowcaseScene::penalty_kick:
+            st.actors = {{
+                {1u, ActorRole::keeper,  0.78f, 0.54f, 0.0f, 0.63f, 2.6f * eff_zoom, 2u, false, true,  true},
+                {0u, ActorRole::striker, 0.38f, 0.72f + run_bob * 0.4f, 0.0f, 0.42f, 3.4f * eff_zoom, 0u, false, false, true},
+                {2u, ActorRole::ball,    0.54f, 0.66f, 0.0f, 0.48f, 2.3f * eff_zoom, 0u, true,  false, true},
+                {0u, ActorRole::striker, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
+            }};
+            st.has_fx = true;
+            st.fx_cx = 0.50f;
+            st.fx_foot_y = 0.64f;
+            st.fx_height_px = 6.0f;
+            st.fx_depth = 0.46f;
+            st.fx_scale = 2.0f * eff_zoom;
+            break;
+        case Hd2dToyboxShowcaseScene::story_cutscene:
+            st.actors = {{
+                {1u, ActorRole::defender, 0.65f, 0.69f, 0.0f, 0.47f, 3.4f * eff_zoom, 1u, false, true,  true},
+                {0u, ActorRole::striker,  0.35f, 0.71f, 0.0f, 0.44f, 3.5f * eff_zoom, 0u, false, false, true},
+                {2u, ActorRole::ball,     0.50f, 0.75f, 0.0f, 0.40f, 2.1f * eff_zoom, 0u, true,  false, true},
+                {0u, ActorRole::striker,  0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
+            }};
+            st.show_story_portraits = true;
+            break;
+        }
     }
 
     if (live != nullptr && live->valid && live->scene == scene) {
@@ -1287,9 +1381,15 @@ CameraMetrics compute_camera_metrics(
     const SceneCameraView cv = get_scene_camera_view(scene);
     CameraMetrics m{};
     m.tilt_norm = classic_flat ? 0.0f : clampf(spec.tilt_deg / 45.0f, 0.0f, 1.0f);
-    m.horizon_frac = classic_flat
-        ? 0.28f
-        : clampf(0.18f + m.tilt_norm * 0.16f - (spec.camera_height - 1.25f) * 0.06f + cv.horizon_bias, 0.12f, 0.42f);
+    if (spec.camera_view == Hd2dToyboxCameraView::ct2_eye_level) {
+        m.horizon_frac = classic_flat
+            ? 0.48f
+            : clampf(0.47f + (m.tilt_norm - 0.49f) * 0.14f - (spec.camera_height - 1.25f) * 0.06f + cv.horizon_bias * 0.35f, 0.36f, 0.56f);
+    } else {
+        m.horizon_frac = classic_flat
+            ? 0.28f
+            : clampf(0.18f + m.tilt_norm * 0.16f - (spec.camera_height - 1.25f) * 0.06f + cv.horizon_bias, 0.12f, 0.42f);
+    }
     const float fov_scale = classic_flat ? 1.0f : (42.0f / clampf(spec.fov_deg, 25.0f, 75.0f));
     m.eff_zoom = classic_flat ? 1.0f : clampf(spec.zoom, 0.5f, 2.0f) * fov_scale;
     m.anim_phase = static_cast<float>(frame_index % 180u) / 180.0f;
@@ -1453,6 +1553,14 @@ std::string_view to_string(Hd2dToyboxShowcaseScene scene) noexcept {
     }
 }
 
+std::string_view to_string(Hd2dToyboxCameraView view) noexcept {
+    switch (view) {
+    case Hd2dToyboxCameraView::diorama_3d: return "diorama_3d";
+    case Hd2dToyboxCameraView::ct2_eye_level:
+    default: return "ct2_eye_level";
+    }
+}
+
 std::string_view to_string(Hd2dToyboxTextureSource source) noexcept {
     switch (source) {
     case Hd2dToyboxTextureSource::chr_rom: return "chr_rom";
@@ -1461,6 +1569,18 @@ std::string_view to_string(Hd2dToyboxTextureSource source) noexcept {
     case Hd2dToyboxTextureSource::synthetic_fallback:
     default: return "synthetic_fallback";
     }
+}
+
+bool parse_hd2d_toybox_camera_view(std::string_view name, Hd2dToyboxCameraView& out) noexcept {
+    if (name == "ct2_eye_level" || name == "eye_level" || name == "eye" || name == "classic_eye_level") {
+        out = Hd2dToyboxCameraView::ct2_eye_level;
+        return true;
+    }
+    if (name == "diorama_3d" || name == "diorama" || name == "tilt_shift") {
+        out = Hd2dToyboxCameraView::diorama_3d;
+        return true;
+    }
+    return false;
 }
 
 bool parse_hd2d_toybox_weather_mood(std::string_view name, Hd2dToyboxWeatherMood& out) noexcept {
@@ -1962,6 +2082,12 @@ bool parse_hd2d_toybox_look_json(
                 set_err(error_out, "Invalid weather_mood value");
                 return false;
             }
+        } else if (key == "camera_view") {
+            std::string val;
+            if (!parse_json_string(c, val) || !parse_hd2d_toybox_camera_view(val, candidate.camera_view)) {
+                set_err(error_out, "Invalid camera_view value");
+                return false;
+            }
         } else if (key == "texture_tier") {
             std::string val;
             if (!parse_json_string(c, val) || !parse_hd2d_toybox_texture_tier(val, candidate.texture_tier)) {
@@ -2061,6 +2187,8 @@ std::string serialize_hd2d_toybox_look_json(const Hd2dToyboxLookSpec& raw) {
     append_json_escaped(out, kHd2dToyboxLookSchema);
     out += ",\"format_version\":1,\"look_name\":";
     append_json_escaped(out, s.look_name);
+    out += ",\"camera_view\":";
+    append_json_escaped(out, to_string(s.camera_view));
     out.push_back(',');
     append_json_float(out, "tilt_deg", s.tilt_deg, true);
     append_json_float(out, "fov_deg", s.fov_deg, true);
@@ -3275,6 +3403,21 @@ bool Hd2dToyboxRenderer::set_showcase_scene_by_name(std::string_view name, std::
     return true;
 }
 
+bool Hd2dToyboxRenderer::set_camera_view_by_name(std::string_view name, std::string* error_out) {
+    Hd2dToyboxCameraView parsed = look_a_.camera_view;
+    if (!parse_hd2d_toybox_camera_view(name, parsed)) {
+        set_err(error_out, "Invalid camera view (expected ct2_eye_level|diorama_3d)");
+        last_error_ = (error_out != nullptr) ? *error_out : std::string("Invalid camera view");
+        return false;
+    }
+    set_camera_view(parsed);
+    last_error_.clear();
+    if (error_out != nullptr) {
+        error_out->clear();
+    }
+    return true;
+}
+
 void Hd2dToyboxRenderer::update_texture_source_flags() noexcept {
     if (!sprite_pack_) {
         texture_source_ = Hd2dToyboxTextureSource::synthetic_fallback;
@@ -3510,6 +3653,7 @@ void Hd2dToyboxRenderer::rebake_sprite_cache() {
             for (auto& s : scb.keeper_1x) { clear_buf(s); }
             for (auto& s : scb.keeper_2x) { clear_buf(s); }
             for (auto& s : scb.ball) { clear_buf(s); }
+            for (auto& s : scb.eye_ball) { clear_buf(s); }
             for (auto& s : scb.fx) { clear_buf(s); }
             clear_buf(scb.backdrop);
             clear_buf(scb.portrait_hero);
@@ -3521,6 +3665,11 @@ void Hd2dToyboxRenderer::rebake_sprite_cache() {
         clear_buf(env_turf_line_);
         clear_buf(env_goal_net_);
         clear_buf(env_goal_post_);
+        clear_buf(env_sky_clouds_);
+        clear_buf(env_stadium_stands_);
+        clear_buf(env_defenders_sil_);
+        clear_buf(env_goal_net_left_);
+        clear_buf(env_goal_net_right_);
     };
 
     if (!sprite_pack_ || texture_source_ == Hd2dToyboxTextureSource::synthetic_fallback) {
@@ -3531,6 +3680,140 @@ void Hd2dToyboxRenderer::rebake_sprite_cache() {
     const std::uint8_t team_id = static_cast<std::uint8_t>(stage_ - 1u);
     ClassicRgbaSurface scratch = ClassicRgbaSurface::create(640u, 480u, ClassicPixelFormat::rgba8888);
 
+    auto key_uniform_border_bg = [&](BakedSpriteBuffer& buf, bool retrim_transparent, bool allow_chroma_interior) {
+        const std::uint32_t bw = buf.w;
+        const std::uint32_t bh = buf.h;
+        if (bw < 4u || bh < 4u || buf.rgba.size() < static_cast<std::size_t>(bw) * bh * 4u) {
+            return;
+        }
+        auto px_at = [&](std::uint32_t qx, std::uint32_t qy) noexcept -> const std::uint8_t* {
+            return &buf.rgba[(static_cast<std::size_t>(qy) * bw + qx) * 4u];
+        };
+        // If the outer perimeter already has transparency (e.g. keeper_idle_0 / hero_dribble_0), preserve all alpha/colors intact.
+        for (std::uint32_t x = 0u; x < bw; ++x) {
+            if (px_at(x, 0u)[3] < 32u || px_at(x, bh - 1u)[3] < 32u) {
+                return;
+            }
+        }
+        for (std::uint32_t y = 0u; y < bh; ++y) {
+            if (px_at(0u, y)[3] < 32u || px_at(bw - 1u, y)[3] < 32u) {
+                return;
+            }
+        }
+
+        const std::uint8_t* c0 = px_at(0u, 0u);
+        const std::uint8_t* c1 = px_at(bw - 1u, 0u);
+        const std::uint8_t* c2 = px_at(0u, bh - 1u);
+        const std::uint8_t* c3 = px_at(bw - 1u, bh - 1u);
+        auto close_rgb = [](const std::uint8_t* p, const std::uint8_t* q) noexcept {
+            return std::abs(static_cast<int>(p[0]) - static_cast<int>(q[0])) <= 24 &&
+                   std::abs(static_cast<int>(p[1]) - static_cast<int>(q[1])) <= 24 &&
+                   std::abs(static_cast<int>(p[2]) - static_cast<int>(q[2])) <= 24;
+        };
+        auto is_chroma_sky_or_green = [](const std::uint8_t* p) noexcept {
+            const bool sky = std::abs(static_cast<int>(p[0]) - 100) <= 30 &&
+                             std::abs(static_cast<int>(p[1]) - 176) <= 30 &&
+                             std::abs(static_cast<int>(p[2]) - 255) <= 24;
+            const bool green = std::abs(static_cast<int>(p[0]) - 12) <= 24 &&
+                               std::abs(static_cast<int>(p[1]) - 147) <= 24 &&
+                               std::abs(static_cast<int>(p[2]) - 0) <= 24;
+            return sky || green;
+        };
+        const bool all_4_match =
+            c0[3] >= 200u && c1[3] >= 200u && c2[3] >= 200u && c3[3] >= 200u &&
+            close_rgb(c0, c1) && close_rgb(c0, c2) && close_rgb(c0, c3);
+        const bool top_chroma_match =
+            allow_chroma_interior &&
+            c0[3] >= 200u && c1[3] >= 200u && close_rgb(c0, c1) &&
+            is_chroma_sky_or_green(c0);
+        if (!all_4_match && !top_chroma_match) {
+            return;
+        }
+
+        const std::uint8_t bg_r = c0[0], bg_g = c0[1], bg_b = c0[2];
+        auto matches_bg = [&](std::size_t off) noexcept {
+            return buf.rgba[off + 3u] >= 128u &&
+                   std::abs(static_cast<int>(buf.rgba[off + 0u]) - static_cast<int>(bg_r)) <= 24 &&
+                   std::abs(static_cast<int>(buf.rgba[off + 1u]) - static_cast<int>(bg_g)) <= 24 &&
+                   std::abs(static_cast<int>(buf.rgba[off + 2u]) - static_cast<int>(bg_b)) <= 24;
+        };
+
+        if (allow_chroma_interior && is_chroma_sky_or_green(c0)) {
+            for (std::size_t i = 0u; i + 3u < buf.rgba.size(); i += 4u) {
+                if (matches_bg(i)) {
+                    buf.rgba[i + 0u] = 0u;
+                    buf.rgba[i + 1u] = 0u;
+                    buf.rgba[i + 2u] = 0u;
+                    buf.rgba[i + 3u] = 0u;
+                }
+            }
+        } else {
+            // 4-connected BFS flood fill from the outer perimeter so enclosed interior pixels (like black soccer ball pentagons) stay opaque!
+            const std::size_t px_count = static_cast<std::size_t>(bw) * static_cast<std::size_t>(bh);
+            std::vector<std::uint8_t> visited(px_count, 0u);
+            std::vector<std::uint32_t> queue;
+            queue.reserve(px_count / 2u);
+            auto try_seed = [&](std::uint32_t sx, std::uint32_t sy) {
+                const std::uint32_t idx = sy * bw + sx;
+                if (visited[idx] == 0u && matches_bg(static_cast<std::size_t>(idx) * 4u)) {
+                    visited[idx] = 1u;
+                    queue.push_back(idx);
+                }
+            };
+            for (std::uint32_t x = 0u; x < bw; ++x) {
+                try_seed(x, 0u);
+                try_seed(x, bh - 1u);
+            }
+            for (std::uint32_t y = 0u; y < bh; ++y) {
+                try_seed(0u, y);
+                try_seed(bw - 1u, y);
+            }
+            for (std::size_t head = 0u; head < queue.size(); ++head) {
+                const std::uint32_t idx = queue[head];
+                const std::size_t off = static_cast<std::size_t>(idx) * 4u;
+                buf.rgba[off + 0u] = 0u;
+                buf.rgba[off + 1u] = 0u;
+                buf.rgba[off + 2u] = 0u;
+                buf.rgba[off + 3u] = 0u;
+                const std::uint32_t cx = idx % bw;
+                const std::uint32_t cy = idx / bw;
+                if (cx > 0u) { try_seed(cx - 1u, cy); }
+                if (cx + 1u < bw) { try_seed(cx + 1u, cy); }
+                if (cy > 0u) { try_seed(cx, cy - 1u); }
+                if (cy + 1u < bh) { try_seed(cx, cy + 1u); }
+            }
+        }
+
+        if (retrim_transparent) {
+            std::uint32_t t_min_x = bw, t_min_y = bh, t_max_x = 0u, t_max_y = 0u;
+            bool any_vis = false;
+            for (std::uint32_t y = 0u; y < bh; ++y) {
+                for (std::uint32_t x = 0u; x < bw; ++x) {
+                    if (px_at(x, y)[3] >= 8u) {
+                        t_min_x = std::min(t_min_x, x);
+                        t_min_y = std::min(t_min_y, y);
+                        t_max_x = std::max(t_max_x, x);
+                        t_max_y = std::max(t_max_y, y);
+                        any_vis = true;
+                    }
+                }
+            }
+            if (any_vis && (t_min_x > 0u || t_min_y > 0u || t_max_x + 1u < bw || t_max_y + 1u < bh)) {
+                const std::uint32_t nw = t_max_x - t_min_x + 1u;
+                const std::uint32_t nh = t_max_y - t_min_y + 1u;
+                std::vector<std::uint8_t> trimmed(static_cast<std::size_t>(nw) * nh * 4u, 0u);
+                for (std::uint32_t y = 0u; y < nh; ++y) {
+                    const std::size_t s_off = (static_cast<std::size_t>(t_min_y + y) * bw + t_min_x) * 4u;
+                    const std::size_t d_off = static_cast<std::size_t>(y) * nw * 4u;
+                    std::memcpy(trimmed.data() + d_off, buf.rgba.data() + s_off, static_cast<std::size_t>(nw) * 4u);
+                }
+                buf.w = nw;
+                buf.h = nh;
+                buf.rgba = std::move(trimmed);
+            }
+        }
+    };
+
     auto bake_candidates = [&](
         const char* const* keys,
         std::size_t key_count,
@@ -3539,7 +3822,8 @@ void Hd2dToyboxRenderer::rebake_sprite_cache() {
         float target_world_h,
         bool trim_transparent,
         BakedSpriteBuffer& out_buf,
-        bool key_uniform_bg = false) -> bool {
+        bool key_uniform_bg = false,
+        bool allow_chroma_interior = false) -> bool {
         clear_buf(out_buf);
         out_buf.target_world_h = target_world_h;
         for (std::size_t ki = 0u; ki < key_count; ++ki) {
@@ -3592,30 +3876,8 @@ void Hd2dToyboxRenderer::rebake_sprite_cache() {
                 const std::size_t dst_off = static_cast<std::size_t>(y) * bw * 4u;
                 std::memcpy(out_buf.rgba.data() + dst_off, scratch.pixels.data() + src_off, static_cast<std::size_t>(bw) * 4u);
             }
-            if (key_uniform_bg && bw >= 4u && bh >= 4u) {
-                auto px_at = [&](std::uint32_t qx, std::uint32_t qy) noexcept {
-                    return &out_buf.rgba[(static_cast<std::size_t>(qy) * bw + qx) * 4u];
-                };
-                const std::uint8_t* c0 = px_at(0u, 0u);
-                const std::uint8_t* c1 = px_at(bw - 1u, 0u);
-                const std::uint8_t* c2 = px_at(0u, bh - 1u);
-                const std::uint8_t* c3 = px_at(bw - 1u, bh - 1u);
-                auto close_rgb = [](const std::uint8_t* p, const std::uint8_t* q) noexcept {
-                    return std::abs(static_cast<int>(p[0]) - static_cast<int>(q[0])) <= 24 &&
-                           std::abs(static_cast<int>(p[1]) - static_cast<int>(q[1])) <= 24 &&
-                           std::abs(static_cast<int>(p[2]) - static_cast<int>(q[2])) <= 24;
-                };
-                if (c0[3] >= 200u && c1[3] >= 200u && c2[3] >= 200u && c3[3] >= 200u &&
-                    close_rgb(c0, c1) && close_rgb(c0, c2) && close_rgb(c0, c3)) {
-                    const std::uint8_t bg_r = c0[0], bg_g = c0[1], bg_b = c0[2];
-                    for (std::size_t i = 0u; i < out_buf.rgba.size(); i += 4u) {
-                        if (std::abs(static_cast<int>(out_buf.rgba[i + 0u]) - static_cast<int>(bg_r)) <= 24 &&
-                            std::abs(static_cast<int>(out_buf.rgba[i + 1u]) - static_cast<int>(bg_g)) <= 24 &&
-                            std::abs(static_cast<int>(out_buf.rgba[i + 2u]) - static_cast<int>(bg_b)) <= 24) {
-                            out_buf.rgba[i + 3u] = 0u;
-                        }
-                    }
-                }
+            if (key_uniform_bg) {
+                key_uniform_border_bg(out_buf, trim_transparent, allow_chroma_interior);
             }
             return true;
         }
@@ -3630,12 +3892,22 @@ void Hd2dToyboxRenderer::rebake_sprite_cache() {
         static const char* kTurfLineKeys[] = {"pitch_tile_line"};
         static const char* kGoalNetKeys[] = {"pitch_tile_goal_net", "bg_goal_net_frame"};
         static const char* kGoalPostKeys[] = {"pitch_tile_goal_post"};
+        static const char* kSkyCloudsKeys[] = {"backdrop_sky_clouds", "sky_clouds"};
+        static const char* kStandsKeys[] = {"backdrop_stadium_stands", "backdrop_crowd_band", "pitch_tile_crowd"};
+        static const char* kDefendersSilKeys[] = {"backdrop_surrounded_defenders"};
+        static const char* kEyeGoalLeftKeys[] = {"backdrop_goal_net_left", "backdrop_goal_net_closeup", "pitch_tile_goal_net", "bg_goal_net_frame"};
+        static const char* kEyeGoalRightKeys[] = {"backdrop_goal_net_right", "backdrop_goal_net_left", "pitch_tile_goal_net", "bg_goal_net_frame"};
         bake_candidates(kCrowdKeys, 4u, false, false, 64.0f, true, env_crowd_strip_);
         bake_candidates(kTurfLightKeys, 2u, false, false, 16.0f, false, env_turf_light_);
         bake_candidates(kTurfDarkKeys, 2u, false, false, 16.0f, false, env_turf_dark_);
         bake_candidates(kTurfLineKeys, 1u, false, false, 16.0f, false, env_turf_line_);
         bake_candidates(kGoalNetKeys, 2u, false, false, 16.0f, true, env_goal_net_);
         bake_candidates(kGoalPostKeys, 1u, false, false, 16.0f, true, env_goal_post_);
+        bake_candidates(kSkyCloudsKeys, 2u, false, false, 24.0f, false, env_sky_clouds_);
+        bake_candidates(kStandsKeys, 3u, false, false, 64.0f, false, env_stadium_stands_);
+        bake_candidates(kDefendersSilKeys, 1u, false, false, 44.0f, false, env_defenders_sil_, true, true);
+        bake_candidates(kEyeGoalLeftKeys, 4u, false, false, 112.0f, false, env_goal_net_left_, true, true);
+        bake_candidates(kEyeGoalRightKeys, 4u, false, false, 112.0f, false, env_goal_net_right_, true, true);
     }
 
     // Rival portrait key indexed by stage 1..34 (mirrors classic campaign rivals where available)
@@ -3682,6 +3954,8 @@ void Hd2dToyboxRenderer::rebake_sprite_cache() {
         const char* fxa[3];
         const char* fxb[3];
         const char* bg[4];
+        const char* eb_a[3];
+        const char* eb_b[3];
     };
 
     static const std::array<SceneKeyTable, kHd2dToyboxShowcaseSceneCount> kTables = {{
@@ -3694,7 +3968,8 @@ void Hd2dToyboxRenderer::rebake_sprite_cache() {
          {"keeper_idle_0", "keeper_idle", nullptr}, {"keeper_idle_1", "keeper_idle", nullptr},
          {"ball_spin_0", "ball_spin_1", nullptr}, {"ball_spin_1", "ball_spin_2", nullptr},
          {nullptr, nullptr, nullptr}, {nullptr, nullptr, nullptr},
-         {"backdrop_stadium_stands", "backdrop_crowd_band", "pitch_tile_crowd", "bg_stadium_crowd_strip"}},
+         {"backdrop_stadium_stands", "backdrop_crowd_band", "pitch_tile_crowd", "bg_stadium_crowd_strip"},
+         {"ball_penalty", "ball_closeup_16x16", "ball_spin_0"}, {"ball_penalty", "ball_closeup_16x16", "ball_spin_1"}},
         // 1: duel_clash
         {{"player_dribble_0", "player_tackle", "player_run_0"}, {"player_dribble_2", "player_run_2", "player_tackle"},
          {"hero_tackle_0", "player_dribble_0", "player_tackle"}, {"hero_tackle_1", "player_dribble_2", "player_run_2"},
@@ -3704,7 +3979,8 @@ void Hd2dToyboxRenderer::rebake_sprite_cache() {
          {"keeper_idle_0", "keeper_idle", nullptr}, {"keeper_idle_1", "keeper_idle", nullptr},
          {"ball_spin_0", "ball_spin_2", nullptr}, {"ball_spin_3", "ball_spin_1", nullptr},
          {"special_fx_face_block", "fx_shot_spark", "action_card_tackle"}, {"fx_shot_spark", "special_fx_face_block", "action_card_dribble"},
-         {"backdrop_surrounded_defenders", "backdrop_stadium_stands", "bg_duel_closeup_backdrop", nullptr}},
+         {"backdrop_surrounded_defenders", "backdrop_stadium_stands", "bg_duel_closeup_backdrop", nullptr},
+         {"ball_penalty", "ball_closeup_16x16", "ball_spin_0"}, {"ball_penalty", "ball_closeup_16x16", "ball_spin_1"}},
         // 2: special_shot
         {{"player_shot_0", "player_shot", "player_run_0"}, {"player_shot_1", "player_shot", "player_run_1"},
          {"hero_shot_0", "player_shot_0", "player_shot"}, {"hero_shot_1", "player_shot_1", "player_shot"},
@@ -3714,7 +3990,8 @@ void Hd2dToyboxRenderer::rebake_sprite_cache() {
          {"keeper_idle_0", "keeper_idle", nullptr}, {"keeper_idle_1", "keeper_idle", nullptr},
          {"ball_burst_0", "ball_shot_medium", "ball_spin_0"}, {"ball_burst_1", "ball_shot_medium", "ball_spin_1"},
          {"special_fx_super_shot_0", "fx_shot_aura", "special_fx_cyclone"}, {"special_fx_super_shot_1", "fx_shot_spark", "special_fx_razor"},
-         {"backdrop_stadium_stands", "backdrop_crowd_band", "backdrop_speedlines", "bg_shot_speedlines_backdrop"}},
+         {"backdrop_stadium_stands", "backdrop_crowd_band", "backdrop_speedlines", "bg_shot_speedlines_backdrop"},
+         {"ball_burst_0", "ball_penalty", "ball_spin_0"}, {"ball_burst_1", "ball_penalty", "ball_spin_1"}},
         // 3: keeper_save
         {{"player_shot_0", "player_shot", "player_run_0"}, {"player_shot_1", "player_shot", "player_run_1"},
          {"hero_shot_1", "player_shot_0", "player_shot"}, {"hero_shot_0", "player_shot_1", "player_shot"},
@@ -3724,7 +4001,8 @@ void Hd2dToyboxRenderer::rebake_sprite_cache() {
          {"keeper_catch_0", "keeper_dive_0", "keeper_closeup_dive"}, {"keeper_catch_1", "keeper_dive_1", "keeper_closeup_dive"},
          {"ball_stretched_0", "ball_shot_medium", "ball_spin_0"}, {"ball_stretched_1", "ball_shot_medium", "ball_spin_1"},
          {"special_fx_sggk", "fx_shot_spark", "action_card_catch"}, {"special_fx_dive_0", "fx_shot_spark", "action_card_punch"},
-         {"backdrop_goal_net_closeup", "backdrop_goal_net_left", "backdrop_stadium_stands", "bg_goal_net_frame"}},
+         {"backdrop_goal_net_closeup", "backdrop_goal_net_left", "backdrop_stadium_stands", "bg_goal_net_frame"},
+         {"ball_stretched_0", "ball_penalty", "ball_spin_0"}, {"ball_stretched_1", "ball_penalty", "ball_spin_1"}},
         // 4: goal_celebration
         {{"player_celebrate_0", "player_run_0", "player_idle_0"}, {"player_celebrate_1", "player_run_1", "player_idle_1"},
          {"hero_celebrate_0", "player_celebrate_0", "player_run_0"}, {"hero_celebrate_1", "player_celebrate_1", "player_run_1"},
@@ -3734,7 +4012,8 @@ void Hd2dToyboxRenderer::rebake_sprite_cache() {
          {"keeper_hurt", "keeper_idle_0", "keeper_idle"}, {"keeper_hurt", "keeper_idle_1", "keeper_idle"},
          {"ball_burst_0", "ball_spin_0", nullptr}, {"ball_burst_1", "ball_spin_2", nullptr},
          {"special_fx_rising_dragon", "fx_shot_aura", nullptr}, {"special_fx_cyclone", "fx_shot_spark", nullptr},
-         {"backdrop_goal_net_left", "backdrop_stadium_stands", "bg_goal_net_frame", nullptr}},
+         {"backdrop_goal_net_left", "backdrop_stadium_stands", "bg_goal_net_frame", nullptr},
+         {"ball_burst_0", "ball_penalty", "ball_spin_0"}, {"ball_burst_1", "ball_penalty", "ball_spin_1"}},
         // 5: ball_flight
         {{"player_pass_0", "player_shot", "player_run_0"}, {"player_pass_1", "player_shot", "player_run_1"},
          {"player_pass_0", "hero_shot_0", "player_run_0"}, {"player_pass_1", "hero_shot_1", "player_run_1"},
@@ -3744,7 +4023,8 @@ void Hd2dToyboxRenderer::rebake_sprite_cache() {
          {"keeper_idle_0", "keeper_idle", nullptr}, {"keeper_idle_1", "keeper_idle", nullptr},
          {"ball_flight_0", "ball_spin_2", "ball_spin_0"}, {"ball_flight_1", "ball_spin_3", "ball_spin_1"},
          {"special_fx_triangle_jump_0", "fx_speedline_h", nullptr}, {"special_fx_triangle_jump_1", "fx_speedline_h", nullptr},
-         {"backdrop_sky_clouds", "backdrop_stadium_stands", "backdrop_crowd_band", "bg_stadium_crowd_strip"}},
+         {"backdrop_sky_clouds", "backdrop_stadium_stands", "backdrop_crowd_band", "bg_stadium_crowd_strip"},
+         {"ball_flight_0", "ball_penalty", "ball_spin_0"}, {"ball_flight_1", "ball_penalty", "ball_spin_1"}},
         // 6: penalty_kick
         {{"player_shot_0", "player_shot", "player_run_0"}, {"player_shot_1", "player_shot", "player_run_1"},
          {"hero_shot_0", "player_shot_0", "player_shot"}, {"hero_shot_1", "player_shot_1", "player_shot"},
@@ -3754,7 +4034,8 @@ void Hd2dToyboxRenderer::rebake_sprite_cache() {
          {"keeper_jump_low", "keeper_idle_0", "keeper_closeup_stance"}, {"keeper_jump_high", "keeper_idle_1", "keeper_closeup_stance"},
          {"ball_penalty", "ball_spin_0", "ball_closeup_16x16"}, {"ball_penalty", "ball_spin_1", "ball_closeup_16x16"},
          {"special_fx_normal_kick", "fx_shot_aura", nullptr}, {"special_fx_razor", "fx_shot_spark", nullptr},
-         {"backdrop_goal_net_right", "backdrop_stadium_stands", "bg_goal_net_frame", nullptr}},
+         {"backdrop_goal_net_right", "backdrop_stadium_stands", "bg_goal_net_frame", nullptr},
+         {"ball_penalty", "ball_closeup_16x16", "ball_spin_0"}, {"ball_penalty", "ball_closeup_16x16", "ball_spin_1"}},
         // 7: story_cutscene
         {{"player_idle_0", "player_run_0", nullptr}, {"player_idle_1", "player_run_1", nullptr},
          {"hero_dribble_0", "player_idle_0", "player_run_0"}, {"hero_dribble_1", "player_idle_1", "player_run_1"},
@@ -3764,26 +4045,29 @@ void Hd2dToyboxRenderer::rebake_sprite_cache() {
          {"keeper_idle_0", "keeper_idle", nullptr}, {"keeper_idle_1", "keeper_idle", nullptr},
          {"ball_closeup_16x16", "ball_spin_0", nullptr}, {"ball_closeup_16x16", "ball_spin_1", nullptr},
          {nullptr, nullptr, nullptr}, {nullptr, nullptr, nullptr},
-         {"locker_room", "backdrop_stadium_tunnel", "backdrop_surrounded_defenders", "bg_duel_closeup_backdrop"}},
+         {"locker_room", "backdrop_stadium_tunnel", "backdrop_surrounded_defenders", "bg_duel_closeup_backdrop"},
+         {"ball_penalty", "ball_closeup_16x16", "ball_spin_0"}, {"ball_penalty", "ball_closeup_16x16", "ball_spin_1"}},
     }};
 
     for (std::size_t si = 0u; si < kHd2dToyboxShowcaseSceneCount; ++si) {
         const SceneKeyTable& tbl = kTables[si];
         BakedSceneBuffers& out = scene_baked_[si];
-        bake_candidates(tbl.s1a, 3u, false, false, 16.0f, true, out.striker_1x[0]);
-        bake_candidates(tbl.s1b, 3u, false, false, 16.0f, true, out.striker_1x[1]);
-        bake_candidates(tbl.s2a, 3u, false, false, 16.5f, true, out.striker_2x[0]);
-        bake_candidates(tbl.s2b, 3u, false, false, 16.5f, true, out.striker_2x[1]);
-        bake_candidates(tbl.d1a, 3u, true,  false, 16.0f, true, out.defender_1x[0]);
-        bake_candidates(tbl.d1b, 3u, true,  false, 16.0f, true, out.defender_1x[1]);
-        bake_candidates(tbl.d2a, 3u, true,  false, 16.0f, true, out.defender_2x[0]);
-        bake_candidates(tbl.d2b, 3u, true,  false, 16.0f, true, out.defender_2x[1]);
-        bake_candidates(tbl.k1a, 3u, true,  true,  16.5f, true, out.keeper_1x[0]);
-        bake_candidates(tbl.k1b, 3u, true,  true,  16.5f, true, out.keeper_1x[1]);
-        bake_candidates(tbl.k2a, 3u, true,  true,  17.0f, true, out.keeper_2x[0]);
-        bake_candidates(tbl.k2b, 3u, true,  true,  17.0f, true, out.keeper_2x[1]);
-        bake_candidates(tbl.ba,  3u, false, false,  8.0f, true, out.ball[0]);
-        bake_candidates(tbl.bb,  3u, false, false,  8.0f, true, out.ball[1]);
+        bake_candidates(tbl.s1a, 3u, false, false, 16.0f, true, out.striker_1x[0], true);
+        bake_candidates(tbl.s1b, 3u, false, false, 16.0f, true, out.striker_1x[1], true);
+        bake_candidates(tbl.s2a, 3u, false, false, 16.5f, true, out.striker_2x[0], true);
+        bake_candidates(tbl.s2b, 3u, false, false, 16.5f, true, out.striker_2x[1], true);
+        bake_candidates(tbl.d1a, 3u, true,  false, 16.0f, true, out.defender_1x[0], true);
+        bake_candidates(tbl.d1b, 3u, true,  false, 16.0f, true, out.defender_1x[1], true);
+        bake_candidates(tbl.d2a, 3u, true,  false, 16.5f, true, out.defender_2x[0], true);
+        bake_candidates(tbl.d2b, 3u, true,  false, 16.5f, true, out.defender_2x[1], true);
+        bake_candidates(tbl.k1a, 3u, true,  true,  16.5f, true, out.keeper_1x[0], true);
+        bake_candidates(tbl.k1b, 3u, true,  true,  16.5f, true, out.keeper_1x[1], true);
+        bake_candidates(tbl.k2a, 3u, true,  true,  17.0f, true, out.keeper_2x[0], true);
+        bake_candidates(tbl.k2b, 3u, true,  true,  17.0f, true, out.keeper_2x[1], true);
+        bake_candidates(tbl.ba,  3u, false, false,  8.0f, true, out.ball[0], true);
+        bake_candidates(tbl.bb,  3u, false, false,  8.0f, true, out.ball[1], true);
+        bake_candidates(tbl.eb_a, 3u, false, false,  8.0f, true, out.eye_ball[0], true);
+        bake_candidates(tbl.eb_b, 3u, false, false,  8.0f, true, out.eye_ball[1], true);
         bake_candidates(tbl.fxa, 3u, false, false, 18.0f, true, out.fx[0], true);
         bake_candidates(tbl.fxb, 3u, false, false, 18.0f, true, out.fx[1], true);
         bake_candidates(tbl.bg,  4u, false, false, 72.0f, false, out.backdrop);
@@ -3957,6 +4241,7 @@ bool Hd2dToyboxRenderer::set_weather_mood_preset(
     bool apply_lut,
     std::string* error_out) {
     Hd2dToyboxLookSpec next_look = make_preset_hd2d_toybox_look(mood);
+    next_look.camera_view = look_a_.camera_view;
     next_look.tilt_deg = look_a_.tilt_deg;
     next_look.fov_deg = look_a_.fov_deg;
     next_look.camera_height = look_a_.camera_height;
@@ -5030,6 +5315,7 @@ void Hd2dToyboxRenderer::render_view_into(
         return;
     }
 
+    const bool eye_level = (spec.camera_view == Hd2dToyboxCameraView::ct2_eye_level);
     const CameraMetrics cam = compute_camera_metrics(spec, frame_counter_, classic_flat, showcase_scene_);
     const float tilt_norm = cam.tilt_norm;
     const std::size_t horizon_y = static_cast<std::size_t>(std::lround(cam.horizon_frac * static_cast<float>(h)));
@@ -5042,7 +5328,8 @@ void Hd2dToyboxRenderer::render_view_into(
         eff_zoom,
         anim_phase,
         run_bob,
-        live_snapshot_.valid ? &live_snapshot_ : nullptr);
+        live_snapshot_.valid ? &live_snapshot_ : nullptr,
+        spec.camera_view);
     const std::size_t sc_idx =
         static_cast<std::size_t>(showcase_scene_) < kHd2dToyboxShowcaseSceneCount
             ? static_cast<std::size_t>(showcase_scene_)
@@ -5050,6 +5337,8 @@ void Hd2dToyboxRenderer::render_view_into(
     const BakedSceneBuffers& scb = scene_baked_[sc_idx];
     const BakedSpriteBuffer& bg_tex = !scb.backdrop.rgba.empty() ? scb.backdrop : env_crowd_strip_;
     const bool has_bg_tex = !bg_tex.rgba.empty() && bg_tex.w > 0u && bg_tex.h > 0u;
+    const bool has_sky_tex = !env_sky_clouds_.rgba.empty() && env_sky_clouds_.w > 0u && env_sky_clouds_.h > 0u;
+    const bool has_stands_tex = !env_stadium_stands_.rgba.empty() && env_stadium_stands_.w > 0u && env_stadium_stands_.h > 0u;
     const bool has_turf_tex =
         !env_turf_light_.rgba.empty() && env_turf_light_.w > 0u && env_turf_light_.h > 0u &&
         !env_turf_dark_.rgba.empty() && env_turf_dark_.w > 0u && env_turf_dark_.h > 0u;
@@ -5058,6 +5347,7 @@ void Hd2dToyboxRenderer::render_view_into(
     const bool use_2x_sprites =
         (spec.texture_tier == Hd2dToyboxTextureTier::detailed_2x ||
          spec.texture_tier == Hd2dToyboxTextureTier::hybrid);
+    const bool use_cinema_sprites = use_2x_sprites || eye_level;
     const float scale_basis = (sub_w < stride_w)
         ? std::min(static_cast<float>(sub_w) / 640.0f, static_cast<float>(h) / 360.0f)
         : (static_cast<float>(h) / 360.0f);
@@ -5086,7 +5376,180 @@ void Hd2dToyboxRenderer::render_view_into(
             float r = 0.0f, g = 0.0f, b = 0.0f;
             float depth = 0.95f;
 
-            if (y < horizon_y) {
+            if (eye_level) {
+                if (y < horizon_y) {
+                    const float sky_t = static_cast<float>(y) / static_cast<float>(std::max<std::size_t>(1u, horizon_y));
+                    if (classic_flat) {
+                        r = 0.34f + 0.06f * sky_t;
+                        g = 0.64f + 0.06f * sky_t;
+                        b = 0.98f;
+                    } else if (spec.weather_mood == Hd2dToyboxWeatherMood::night_floodlight ||
+                               spec.weather_mood == Hd2dToyboxWeatherMood::rain_derby) {
+                        r = 0.05f + 0.09f * sky_t;
+                        g = 0.10f + 0.14f * sky_t;
+                        b = 0.22f + 0.20f * sky_t;
+                    } else if (spec.weather_mood == Hd2dToyboxWeatherMood::golden_sunset) {
+                        r = 0.48f + 0.46f * sky_t;
+                        g = 0.26f + 0.36f * sky_t;
+                        b = 0.34f + 0.14f * sky_t;
+                    } else if (spec.weather_mood == Hd2dToyboxWeatherMood::snow) {
+                        r = 0.48f + 0.24f * sky_t;
+                        g = 0.56f + 0.24f * sky_t;
+                        b = 0.70f + 0.20f * sky_t;
+                    } else {
+                        r = 0.24f + 0.20f * sky_t;
+                        g = 0.58f + 0.16f * sky_t;
+                        b = 0.96f;
+                    }
+                    depth = 0.94f;
+
+                    // Pixelated CT2 sky + clouds band across upper horizon.
+                    const float stand_top = std::max(0.16f, horizon_frac - 0.23f);
+                    if (vy <= stand_top + 0.06f) {
+                        if (has_sky_tex) {
+                            const float raw_cu = vx * 3.0f + stage.cam.pan_x * 0.25f + anim_phase * 0.06f;
+                            const float cu = raw_cu - std::floor(raw_cu);
+                            const float cv_y = clampf(vy / std::max(0.01f, stand_top + 0.06f), 0.0f, 0.9999f);
+                            const std::uint32_t tx = std::min<std::uint32_t>(env_sky_clouds_.w - 1u, static_cast<std::uint32_t>(cu * static_cast<float>(env_sky_clouds_.w)));
+                            const std::uint32_t ty = std::min<std::uint32_t>(env_sky_clouds_.h - 1u, static_cast<std::uint32_t>(cv_y * static_cast<float>(env_sky_clouds_.h)));
+                            const std::size_t ti = (static_cast<std::size_t>(ty) * env_sky_clouds_.w + tx) * 4u;
+                            const std::uint8_t cr = env_sky_clouds_.rgba[ti + 0u];
+                            const std::uint8_t cg = env_sky_clouds_.rgba[ti + 1u];
+                            const std::uint8_t cb = env_sky_clouds_.rgba[ti + 2u];
+                            const bool is_ct2_sky = std::abs(static_cast<int>(cr) - 100) <= 20 &&
+                                                    std::abs(static_cast<int>(cg) - 176) <= 20 &&
+                                                    std::abs(static_cast<int>(cb) - 255) <= 18;
+                            if (!is_ct2_sky && env_sky_clouds_.rgba[ti + 3u] >= 24u) {
+                                const float tr = static_cast<float>(cr) / 255.0f;
+                                const float tg = static_cast<float>(cg) / 255.0f;
+                                const float tb = static_cast<float>(cb) / 255.0f;
+                                if (classic_flat || spec.weather_mood == Hd2dToyboxWeatherMood::clear_day) {
+                                    r = tr; g = tg; b = tb;
+                                } else {
+                                    r = r * 0.35f + tr * 0.65f;
+                                    g = g * 0.35f + tg * 0.65f;
+                                    b = b * 0.35f + tb * 0.65f;
+                                }
+                            }
+                        } else {
+                            // Crisp synthetic pixelated cumulus cloud silhouettes
+                            const std::size_t cell_x = (local_x + static_cast<std::size_t>(frame_counter_ / 4u)) / 6u;
+                            const std::size_t cell_y = y / 4u;
+                            const bool cloud_px =
+                                (vy >= 0.06f && vy <= 0.22f) &&
+                                (((cell_x % 17u) < 9u && (cell_y % 5u) < 3u) ||
+                                 (((cell_x + 5u) % 23u) < 7u && vy >= 0.10f && vy <= 0.21f));
+                            if (cloud_px) {
+                                r = std::min(1.0f, r + 0.52f);
+                                g = std::min(1.0f, g + 0.42f);
+                                b = std::min(1.0f, b + 0.24f);
+                            }
+                        }
+                    }
+
+                    // Stadium stands + scoreboard + flags + horizon railing
+                    if (vy >= stand_top) {
+                        if (has_stands_tex) {
+                            const float raw_su = vx * 3.4f + stage.cam.pan_x * 0.35f;
+                            const float bu = raw_su - std::floor(raw_su);
+                            const float bv = clampf((vy - stand_top) / std::max(0.01f, horizon_frac - stand_top), 0.0f, 0.9999f);
+                            const std::uint32_t tx = std::min<std::uint32_t>(env_stadium_stands_.w - 1u, static_cast<std::uint32_t>(bu * static_cast<float>(env_stadium_stands_.w)));
+                            const std::uint32_t ty = std::min<std::uint32_t>(env_stadium_stands_.h - 1u, static_cast<std::uint32_t>(bv * static_cast<float>(env_stadium_stands_.h)));
+                            const std::size_t ti = (static_cast<std::size_t>(ty) * env_stadium_stands_.w + tx) * 4u;
+                            const std::uint8_t sr = env_stadium_stands_.rgba[ti + 0u];
+                            const std::uint8_t sg = env_stadium_stands_.rgba[ti + 1u];
+                            const std::uint8_t sb = env_stadium_stands_.rgba[ti + 2u];
+                            const bool is_ct2_sky = std::abs(static_cast<int>(sr) - 100) <= 18 &&
+                                                    std::abs(static_cast<int>(sg) - 176) <= 18 &&
+                                                    std::abs(static_cast<int>(sb) - 255) <= 16;
+                            if (!is_ct2_sky && env_stadium_stands_.rgba[ti + 3u] >= 24u) {
+                                r = static_cast<float>(sr) / 255.0f;
+                                g = static_cast<float>(sg) / 255.0f;
+                                b = static_cast<float>(sb) / 255.0f;
+                                if (!classic_flat && (spec.weather_mood == Hd2dToyboxWeatherMood::night_floodlight ||
+                                                      spec.weather_mood == Hd2dToyboxWeatherMood::rain_derby)) {
+                                    r *= 0.65f; g *= 0.72f; b *= 0.88f;
+                                } else if (!classic_flat && spec.weather_mood == Hd2dToyboxWeatherMood::golden_sunset) {
+                                    r = std::min(1.0f, r * 1.10f); g *= 0.92f; b *= 0.76f;
+                                }
+                                depth = 0.86f;
+                            }
+                        } else {
+                            const float bv = clampf((vy - stand_top) / std::max(0.01f, horizon_frac - stand_top), 0.0f, 1.0f);
+                            if (bv > 0.88f) {
+                                const bool rail_stripe = ((local_x / 12u) & 1u) != 0u;
+                                r = rail_stripe ? 0.92f : 0.14f;
+                                g = rail_stripe ? 0.94f : 0.34f;
+                                b = rail_stripe ? 0.96f : 0.74f;
+                            } else if (bv > 0.56f && bv <= 0.64f) {
+                                r = 0.88f; g = 0.90f; b = 0.94f;
+                            } else {
+                                const bool seat_dot = (((local_x / 5u) * 13u + (y / 3u) * 7u) % 11u) < 4u;
+                                r = seat_dot ? 0.66f : 0.24f;
+                                g = seat_dot ? 0.68f : 0.28f;
+                                b = seat_dot ? 0.74f : 0.40f;
+                            }
+                            depth = 0.86f;
+                        }
+                    }
+                } else {
+                    const float ground_v = static_cast<float>(y - horizon_y) /
+                                           static_cast<float>(std::max<std::size_t>(1u, h - horizon_y));
+                    depth = clampf(0.84f - ground_v * 0.60f, 0.20f, 0.86f);
+                    const float world_z_eye = 1.0f / std::max(0.08f, 0.10f + ground_v * 0.90f);
+                    const float persp_u = (vx - 0.5f) / std::max(0.18f, (0.28f + ground_v * 0.95f) / eff_zoom) + 0.5f - stage.cam.pan_x * 0.55f;
+                    const int stripe = static_cast<int>(std::floor(world_z_eye * 1.15f)) & 1;
+                    if (classic_flat) {
+                        r = (stripe != 0) ? 0.08f : 0.16f;
+                        g = (stripe != 0) ? 0.62f : 0.74f;
+                        b = (stripe != 0) ? 0.14f : 0.20f;
+                    } else {
+                        const float detail_boost = use_2x_sprites
+                            ? 0.025f * std::sin(persp_u * 80.0f) * std::cos(world_z_eye * 4.0f)
+                            : 0.0f;
+                        const float frost = (spec.weather_mood == Hd2dToyboxWeatherMood::snow)
+                            ? std::max(0.25f, spec.snow_density)
+                            : (spec.snow_density * 0.75f);
+                        const float base_r = ((stripe != 0) ? 0.07f : 0.13f) + detail_boost + frost * 0.18f;
+                        const float base_g = ((stripe != 0) ? 0.54f : 0.68f) + detail_boost * 1.4f + frost * 0.14f;
+                        const float base_b = ((stripe != 0) ? 0.13f : 0.18f) + frost * 0.26f;
+                        if (has_turf_tex) {
+                            const BakedSpriteBuffer& turf_tile = (stripe != 0) ? env_turf_dark_ : env_turf_light_;
+                            const float su = persp_u * 10.0f;
+                            const float sv = world_z_eye * 1.8f;
+                            const float fu = clampf(su - std::floor(su), 0.0f, 0.9999f);
+                            const float fv = clampf(sv - std::floor(sv), 0.0f, 0.9999f);
+                            const std::uint32_t tx = std::min<std::uint32_t>(turf_tile.w - 1u, static_cast<std::uint32_t>(fu * static_cast<float>(turf_tile.w)));
+                            const std::uint32_t ty = std::min<std::uint32_t>(turf_tile.h - 1u, static_cast<std::uint32_t>(fv * static_cast<float>(turf_tile.h)));
+                            const std::size_t ti = (static_cast<std::size_t>(ty) * turf_tile.w + tx) * 4u;
+                            const float stripe_mul = (stripe != 0) ? 0.90f : 1.05f;
+                            const float tr = std::max(0.05f, static_cast<float>(turf_tile.rgba[ti + 0u]) / 255.0f) * stripe_mul;
+                            const float tg = std::max(0.32f, static_cast<float>(turf_tile.rgba[ti + 1u]) / 255.0f) * stripe_mul;
+                            const float tb = std::max(0.08f, static_cast<float>(turf_tile.rgba[ti + 2u]) / 255.0f) * stripe_mul;
+                            r = base_r * 0.55f + tr * 0.45f + frost * 0.14f;
+                            g = base_g * 0.55f + tg * 0.45f + frost * 0.12f;
+                            b = base_b * 0.55f + tb * 0.45f + frost * 0.20f;
+                        } else {
+                            r = base_r; g = base_g; b = base_b;
+                        }
+                    }
+
+                    // Crisp white perspective touchline + pitch markings
+                    const bool on_far_touch = (ground_v >= 0.016f && ground_v <= 0.036f);
+                    const bool is_goal_scene = stage.draw_eye_goal_net || (showcase_scene_ == Hd2dToyboxShowcaseScene::special_shot);
+                    const bool on_persp_line = is_goal_scene
+                        ? (ground_v >= 0.03f && ground_v <= 0.72f &&
+                           (std::fabs(persp_u - 0.18f) < 0.008f || std::fabs(persp_u - 0.82f) < 0.008f ||
+                            (ground_v >= 0.50f && ground_v <= 0.525f && persp_u >= 0.18f && persp_u <= 0.82f) ||
+                            std::hypot((persp_u - 0.47f) * 1.15f, ground_v - 0.76f) < 0.012f))
+                        : (ground_v >= 0.03f &&
+                           (std::fabs(persp_u - 0.50f) < 0.007f ||
+                            std::fabs(std::hypot((persp_u - 0.50f) * 1.10f, (ground_v - 0.54f) * 0.85f) - 0.20f) < 0.011f));
+                    if (on_far_touch || on_persp_line) {
+                        r = 0.94f; g = 0.96f; b = 0.95f;
+                    }
+                }
+            } else if (y < horizon_y) {
                 const float sky_t = static_cast<float>(y) / static_cast<float>(std::max<std::size_t>(1u, horizon_y));
                 if (classic_flat) {
                     r = 0.26f;
@@ -5363,19 +5826,115 @@ void Hd2dToyboxRenderer::render_view_into(
         }
     }
 
-    // 1b. 2.5D Stadium goalposts + net mesh lines + animated corner flags.
-    const float right_back_x = (stage.draw_goal_net_ripple && !classic_flat)
-        ? (0.942f + 0.010f * std::sin(anim_phase * 6.0f * kPi))
-        : 0.942f;
-    const std::uint8_t* net_tex_ptr = (!classic_flat && !env_goal_net_.rgba.empty() && env_goal_net_.w > 0u && env_goal_net_.h > 0u)
-        ? env_goal_net_.rgba.data()
-        : nullptr;
-    draw_stadium_goal(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.110f, 0.058f, net_tex_ptr, env_goal_net_.w, env_goal_net_.h);
-    draw_stadium_goal(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.890f, right_back_x, net_tex_ptr, env_goal_net_.w, env_goal_net_.h);
-    draw_corner_flag(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.110f, 0.085f, anim_phase, 0, false);
-    draw_corner_flag(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.890f, 0.085f, anim_phase, 1, true);
-    draw_corner_flag(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.110f, 0.900f, anim_phase, 2, false);
-    draw_corner_flag(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.890f, 0.900f, anim_phase, 3, true);
+    // 1b. Diorama goalposts + corner flags OR Eye-level goal net & defender silhouettes (zero heap allocation).
+    if (!eye_level) {
+        const float right_back_x = (stage.draw_goal_net_ripple && !classic_flat)
+            ? (0.942f + 0.010f * std::sin(anim_phase * 6.0f * kPi))
+            : 0.942f;
+        const std::uint8_t* net_tex_ptr = (!classic_flat && !env_goal_net_.rgba.empty() && env_goal_net_.w > 0u && env_goal_net_.h > 0u)
+            ? env_goal_net_.rgba.data()
+            : nullptr;
+        draw_stadium_goal(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.110f, 0.058f, net_tex_ptr, env_goal_net_.w, env_goal_net_.h);
+        draw_stadium_goal(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.890f, right_back_x, net_tex_ptr, env_goal_net_.w, env_goal_net_.h);
+        draw_corner_flag(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.110f, 0.085f, anim_phase, 0, false);
+        draw_corner_flag(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.890f, 0.085f, anim_phase, 1, true);
+        draw_corner_flag(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.110f, 0.900f, anim_phase, 2, false);
+        draw_corner_flag(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.890f, 0.900f, anim_phase, 3, true);
+    } else {
+        if (stage.draw_eye_defenders_sil) {
+            const int sil_y0 = static_cast<int>(horizon_y) - static_cast<int>(std::lround(static_cast<float>(h) * 0.01f));
+            const int sil_h = std::max(12, static_cast<int>(std::lround(static_cast<float>(h) * 0.18f)));
+            const int sil_x0 = static_cast<int>(sub_x0) + static_cast<int>(std::lround(static_cast<float>(sub_w) * 0.06f));
+            const int sil_w = std::max(24, static_cast<int>(std::lround(static_cast<float>(sub_w) * 0.88f)));
+            if (!env_defenders_sil_.rgba.empty() && env_defenders_sil_.w > 0u && env_defenders_sil_.h > 0u) {
+                for (int dy = 0; dy < sil_h; ++dy) {
+                    const int py = sil_y0 + dy;
+                    if (py < 0 || py >= static_cast<int>(h)) { continue; }
+                    const std::uint32_t sy = std::min<std::uint32_t>(env_defenders_sil_.h - 1u, static_cast<std::uint32_t>((dy * static_cast<int>(env_defenders_sil_.h)) / sil_h));
+                    for (int dx = 0; dx < sil_w; ++dx) {
+                        const int px = sil_x0 + dx;
+                        if (px < static_cast<int>(sub_x0) || px >= static_cast<int>(sub_x0 + sub_w)) { continue; }
+                        const std::uint32_t sx = std::min<std::uint32_t>(env_defenders_sil_.w - 1u, static_cast<std::uint32_t>((dx * static_cast<int>(env_defenders_sil_.w)) / sil_w));
+                        const std::size_t si = (static_cast<std::size_t>(sy) * env_defenders_sil_.w + sx) * 4u;
+                        if (env_defenders_sil_.rgba[si + 3u] >= 24u) {
+                            const std::size_t di = static_cast<std::size_t>(py) * stride_w + static_cast<std::size_t>(px);
+                            depth_buf_[di] = 0.64f;
+                            const std::size_t pi = di * 4u;
+                            target_rgba[pi + 0u] = env_defenders_sil_.rgba[si + 0u];
+                            target_rgba[pi + 1u] = env_defenders_sil_.rgba[si + 1u];
+                            target_rgba[pi + 2u] = env_defenders_sil_.rgba[si + 2u];
+                            target_rgba[pi + 3u] = 255u;
+                        }
+                    }
+                }
+            } else {
+                for (int di_sil = 0; di_sil < 5; ++di_sil) {
+                    const int sx_c = sil_x0 + (sil_w * (di_sil + 1)) / 6;
+                    const int sw = std::max(8, sil_h / 2);
+                    for (int dy = 0; dy < sil_h; ++dy) {
+                        const int py = sil_y0 + dy;
+                        if (py < 0 || py >= static_cast<int>(h)) { continue; }
+                        const bool head = dy < (sil_h / 4);
+                        const int half_span = head ? std::max(2, sw / 4) : (sw / 2);
+                        for (int ox = -half_span; ox <= half_span; ++ox) {
+                            const int px = sx_c + ox;
+                            if (px < static_cast<int>(sub_x0) || px >= static_cast<int>(sub_x0 + sub_w)) { continue; }
+                            const std::size_t di = static_cast<std::size_t>(py) * stride_w + static_cast<std::size_t>(px);
+                            depth_buf_[di] = 0.64f;
+                            const std::size_t pi = di * 4u;
+                            target_rgba[pi + 0u] = 14u; target_rgba[pi + 1u] = 16u; target_rgba[pi + 2u] = 22u;
+                        }
+                    }
+                }
+            }
+        }
+        if (stage.draw_eye_goal_net) {
+            const BakedSpriteBuffer& net_buf =
+                (stage.draw_eye_goal_right && !env_goal_net_right_.rgba.empty())
+                    ? env_goal_net_right_
+                    : env_goal_net_left_;
+            const int gx0 = static_cast<int>(sub_x0) + static_cast<int>(std::lround(static_cast<float>(sub_w) * (stage.draw_eye_goal_right ? 0.36f : 0.42f)));
+            const int gx1 = static_cast<int>(sub_x0) + static_cast<int>(std::lround(static_cast<float>(sub_w) * 0.96f));
+            const int gy0 = std::max(0, static_cast<int>(horizon_y) - static_cast<int>(std::lround(static_cast<float>(h) * 0.25f)));
+            const int gy1 = std::min(static_cast<int>(h) - 1, static_cast<int>(horizon_y) + static_cast<int>(std::lround(static_cast<float>(h) * 0.28f)));
+            const int gw = std::max(16, gx1 - gx0);
+            const int gh = std::max(16, gy1 - gy0);
+            if (!net_buf.rgba.empty() && net_buf.w > 0u && net_buf.h > 0u) {
+                for (int dy = 0; dy < gh; ++dy) {
+                    const int py = gy0 + dy;
+                    if (py < 0 || py >= static_cast<int>(h)) { continue; }
+                    const std::uint32_t sy = std::min<std::uint32_t>(net_buf.h - 1u, static_cast<std::uint32_t>((dy * static_cast<int>(net_buf.h)) / gh));
+                    for (int dx = 0; dx < gw; ++dx) {
+                        const int px = gx0 + dx;
+                        if (px < static_cast<int>(sub_x0) || px >= static_cast<int>(sub_x0 + sub_w)) { continue; }
+                        const std::uint32_t sx = std::min<std::uint32_t>(net_buf.w - 1u, static_cast<std::uint32_t>((dx * static_cast<int>(net_buf.w)) / gw));
+                        const std::size_t si = (static_cast<std::size_t>(sy) * net_buf.w + sx) * 4u;
+                        if (net_buf.rgba[si + 3u] >= 24u) {
+                            const std::size_t di = static_cast<std::size_t>(py) * stride_w + static_cast<std::size_t>(px);
+                            depth_buf_[di] = 0.62f;
+                            const std::size_t pi = di * 4u;
+                            target_rgba[pi + 0u] = net_buf.rgba[si + 0u];
+                            target_rgba[pi + 1u] = net_buf.rgba[si + 1u];
+                            target_rgba[pi + 2u] = net_buf.rgba[si + 2u];
+                            target_rgba[pi + 3u] = 255u;
+                        }
+                    }
+                }
+            } else {
+                draw_line_depth(target_rgba, depth_buf_, proj, gx0, gy0, gx1, gy0, 0.62f, 0.62f, 245u, 248u, 252u, 0.98f, 2);
+                draw_line_depth(target_rgba, depth_buf_, proj, gx0, gy0, gx0, gy1, 0.62f, 0.62f, 245u, 248u, 252u, 0.98f, 2);
+                draw_line_depth(target_rgba, depth_buf_, proj, gx1, gy0, gx1, gy1, 0.62f, 0.62f, 245u, 248u, 252u, 0.98f, 2);
+                for (int gi = 1; gi < 9; ++gi) {
+                    const int nx = gx0 + (gw * gi) / 9;
+                    draw_line_depth(target_rgba, depth_buf_, proj, nx, gy0, nx, gy1, 0.62f, 0.62f, 224u, 232u, 242u, 0.72f, 0);
+                }
+                for (int gj = 1; gj < 7; ++gj) {
+                    const int ny = gy0 + (gh * gj) / 7;
+                    draw_line_depth(target_rgba, depth_buf_, proj, gx0, ny, gx1, ny, 0.62f, 0.62f, 224u, 232u, 242u, 0.72f, 0);
+                }
+            }
+        }
+    }
 
     // 1c. Scene-specific energy trails & clash shock rays (HD-2D only, zero heap allocation).
     if (!classic_flat && stage.draw_clash_aura) {
@@ -5461,15 +6020,20 @@ void Hd2dToyboxRenderer::render_view_into(
                 return nullptr;
             };
             if (act.role == ActorRole::ball) {
-                baked = pick_pair(scb.ball);
+                if (stage.use_eye_ball) {
+                    baked = pick_pair(scb.eye_ball);
+                }
+                if (baked == nullptr) {
+                    baked = pick_pair(scb.ball);
+                }
             } else if (act.role == ActorRole::keeper) {
-                baked = use_2x_sprites ? pick_pair(scb.keeper_2x) : nullptr;
+                baked = use_cinema_sprites ? pick_pair(scb.keeper_2x) : nullptr;
                 if (baked == nullptr) { baked = pick_pair(scb.keeper_1x); }
             } else if (act.role == ActorRole::defender) {
-                baked = use_2x_sprites ? pick_pair(scb.defender_2x) : nullptr;
+                baked = use_cinema_sprites ? pick_pair(scb.defender_2x) : nullptr;
                 if (baked == nullptr) { baked = pick_pair(scb.defender_1x); }
             } else {
-                baked = use_2x_sprites ? pick_pair(scb.striker_2x) : nullptr;
+                baked = use_cinema_sprites ? pick_pair(scb.striker_2x) : nullptr;
                 if (baked == nullptr) { baked = pick_pair(scb.striker_1x); }
             }
         }
@@ -5499,7 +6063,8 @@ void Hd2dToyboxRenderer::render_view_into(
 
         // Grounded directional shadow silhouette (stays on turf even when ball/keeper is airborne).
         if (!classic_flat && spec.shadows_enabled && spec.shadow_opacity > 0.01f) {
-            const int sh_h = std::max(3, static_cast<int>(std::lround(static_cast<float>(draw_h) * 0.42f)));
+            const int sh_h_raw = std::max(3, static_cast<int>(std::lround(static_cast<float>(draw_h) * 0.42f)));
+            const int sh_h = eye_level ? std::min(sh_h_raw, std::max(8, static_cast<int>(h) / 5)) : sh_h_raw;
             const int lift_sh_x = static_cast<int>(std::lround(static_cast<float>(lift_px) * sh_dx * 0.35f));
             const int lift_sh_y = static_cast<int>(std::lround(static_cast<float>(lift_px) * sh_dy * 0.20f));
             const float eff_shadow_op = clampf(
@@ -5922,6 +6487,7 @@ bool Hd2dToyboxRenderer::render_sandbox_frame() noexcept {
     next_stats.height = height_;
     next_stats.active_backend = active_backend_;
     next_stats.showcase_scene = showcase_scene_;
+    next_stats.camera_view = look_a_.camera_view;
     next_stats.stage = stage_;
     next_stats.texture_source = texture_source_;
     next_stats.live_snapshot_active = live_snapshot_.valid;
@@ -6045,6 +6611,7 @@ bool Hd2dToyboxRenderer::render_sandbox_frame() noexcept {
         next_stats.lut_synthesized = (needed_lut_slot == 2u) ? lut_b_synthesized_ : lut_a_synthesized_;
     }
     next_stats.weather_mood = active_spec->weather_mood;
+    next_stats.camera_view = active_spec->camera_view;
     if (active_backend_ == Hd2dToyboxBackend::gl33 && gl_pass_) {
         if (sync_pass_lut(*gl_pass_, needed_lut_slot, active_lut, uploaded_gl_lut_slot_, gl_lut_dirty_a_, gl_lut_dirty_b_)) {
             try {
@@ -6182,11 +6749,12 @@ float sample_hd2d_toybox_scene_depth_at_uv(
 
     const float uc = clampf(u, 0.0f, 1.0f);
     const float vc = clampf(v, 0.0f, 1.0f);
+    const bool eye_level = (spec.camera_view == Hd2dToyboxCameraView::ct2_eye_level);
     const SceneCameraView cv = get_scene_camera_view(scene);
     const float tilt_norm = classic_flat ? 0.0f : clampf(tilt_deg / 45.0f, 0.0f, 1.0f);
-    const float horizon_frac = classic_flat
-        ? 0.28f
-        : clampf(0.18f + tilt_norm * 0.16f - (camera_height - 1.25f) * 0.06f + cv.horizon_bias, 0.12f, 0.42f);
+    const float horizon_frac = eye_level
+        ? (classic_flat ? 0.48f : clampf(0.47f + (tilt_norm - 0.49f) * 0.14f - (camera_height - 1.25f) * 0.06f + cv.horizon_bias * 0.35f, 0.36f, 0.56f))
+        : (classic_flat ? 0.28f : clampf(0.18f + tilt_norm * 0.16f - (camera_height - 1.25f) * 0.06f + cv.horizon_bias, 0.12f, 0.42f));
     const float fov_scale = classic_flat ? 1.0f : (42.0f / clampf(fov_deg, 25.0f, 75.0f));
     const float eff_zoom = classic_flat ? 1.0f : clampf(zoom, 0.5f, 2.0f) * fov_scale;
     const float anim_phase = static_cast<float>(frame_index % 180u) / 180.0f;
@@ -6198,7 +6766,7 @@ float sample_hd2d_toybox_scene_depth_at_uv(
         return focal_distance;
     }
 
-    const SceneStage stage = build_scene_stage(scene, eff_zoom, anim_phase, run_bob);
+    const SceneStage stage = build_scene_stage(scene, eff_zoom, anim_phase, run_bob, nullptr, spec.camera_view);
     bool hit_actor = false;
     float best_actor_depth = 1.0f;
     for (const SceneActorSpec& act : stage.actors) {
@@ -6223,6 +6791,18 @@ float sample_hd2d_toybox_scene_depth_at_uv(
     }
     if (hit_actor) {
         return best_actor_depth;
+    }
+
+    if (eye_level) {
+        if (vc < horizon_frac) {
+            const float stand_top = std::max(0.16f, horizon_frac - 0.23f);
+            return (vc >= stand_top) ? 0.86f : 0.94f;
+        }
+        const float ground_v = clampf(
+            (vc - horizon_frac) / std::max(0.001f, 1.0f - horizon_frac),
+            0.0f,
+            1.0f);
+        return clampf(0.84f - ground_v * 0.60f, 0.20f, 0.86f);
     }
 
     if (vc < horizon_frac) {

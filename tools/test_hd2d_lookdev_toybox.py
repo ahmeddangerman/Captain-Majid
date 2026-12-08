@@ -1386,18 +1386,20 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
         self.assertIn("depth_map", toybox.COMPARE_MODES)
 
         def_look = toybox.make_default_look()
-        d_sky = toybox.pick_focus_depth_at_uv(None, def_look, u=0.50, v=0.05)
-        d_striker = toybox.pick_focus_depth_at_uv(None, def_look, u=0.46, v=0.59)
-        d_defender = toybox.pick_focus_depth_at_uv(None, def_look, u=0.67, v=0.45)
-        d_ball = toybox.pick_focus_depth_at_uv(None, def_look, u=0.56, v=0.67)
+        self.assertEqual(def_look["camera_view"], "ct2_eye_level")
+        diorama_look = dict(def_look, camera_view="diorama_3d")
+        d_sky = toybox.pick_focus_depth_at_uv(None, diorama_look, u=0.50, v=0.05)
+        d_striker = toybox.pick_focus_depth_at_uv(None, diorama_look, u=0.46, v=0.59)
+        d_defender = toybox.pick_focus_depth_at_uv(None, diorama_look, u=0.67, v=0.45)
+        d_ball = toybox.pick_focus_depth_at_uv(None, diorama_look, u=0.56, v=0.67)
         self.assertTrue(d_sky["ok"] and d_sky["fallback"])
         self.assertGreaterEqual(d_sky["depth"], 0.90)
         self.assertAlmostEqual(d_striker["depth"], 0.49, places=2)
         self.assertAlmostEqual(d_defender["depth"], 0.62, places=2)
         self.assertAlmostEqual(d_ball["depth"], 0.48, places=2)
 
-        low_tilt = dict(def_look, tilt_deg=4.0, camera_height=2.6)
-        high_tilt = dict(def_look, tilt_deg=42.0, camera_height=0.65)
+        low_tilt = dict(diorama_look, tilt_deg=4.0, camera_height=2.6)
+        high_tilt = dict(diorama_look, tilt_deg=42.0, camera_height=0.65)
         d_low = toybox.pick_focus_depth_at_uv(None, low_tilt, u=0.50, v=0.32)["depth"]
         d_high = toybox.pick_focus_depth_at_uv(None, high_tilt, u=0.50, v=0.32)["depth"]
         self.assertLess(d_low, d_high)
@@ -1407,8 +1409,8 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
             fb_depth_bmp = troot / "fb_depth.bmp"
             st_fb = toybox.render_toybox_bmp(
                 None,
-                def_look,
-                def_look,
+                diorama_look,
+                diorama_look,
                 compare_mode="depth_map",
                 width=160,
                 height=90,
@@ -1427,8 +1429,8 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
             bmp_depth = troot / "depth_map.bmp"
             st_a = toybox.render_toybox_bmp(
                 exe,
-                def_look,
-                def_look,
+                diorama_look,
+                diorama_look,
                 compare_mode="slot_a",
                 width=240,
                 height=135,
@@ -1436,8 +1438,8 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
             )
             st_dm = toybox.render_toybox_bmp(
                 exe,
-                def_look,
-                def_look,
+                diorama_look,
+                diorama_look,
                 compare_mode="depth_map",
                 width=240,
                 height=135,
@@ -1447,9 +1449,9 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
             self.assertNotEqual(st_dm["frame_hash"], st_a["frame_hash"])
             self.assertEqual(bmp_depth.read_bytes()[:2], b"BM")
 
-            cli_striker = toybox.pick_focus_depth_at_uv(exe, def_look, u=0.46, v=0.59, width=240, height=135)
-            cli_sky = toybox.pick_focus_depth_at_uv(exe, def_look, u=0.50, v=0.05, width=240, height=135)
-            cli_near = toybox.pick_focus_depth_at_uv(exe, def_look, u=0.50, v=0.95, width=240, height=135)
+            cli_striker = toybox.pick_focus_depth_at_uv(exe, diorama_look, u=0.46, v=0.59, width=240, height=135)
+            cli_sky = toybox.pick_focus_depth_at_uv(exe, diorama_look, u=0.50, v=0.05, width=240, height=135)
+            cli_near = toybox.pick_focus_depth_at_uv(exe, diorama_look, u=0.50, v=0.95, width=240, height=135)
             self.assertTrue(cli_striker["ok"])
             self.assertAlmostEqual(cli_striker["depth"], 0.49, delta=0.02)
             self.assertGreaterEqual(cli_sky["depth"], 0.90)
@@ -2150,11 +2152,12 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
                     fb_hashes.append(bmp_p.read_bytes())
                 self.assertEqual(len(set(fb_hashes)), 8, "Fallback BMPs must differ across all 8 showcase scenes")
 
+                diorama_a = dict(look_a, camera_view="diorama_3d")
                 d_keeper = toybox.pick_focus_depth_at_uv(
-                    None, look_a, u=0.68, v=0.44, showcase_scene="keeper_save"
+                    None, diorama_a, u=0.68, v=0.44, showcase_scene="keeper_save"
                 )
                 d_shot = toybox.pick_focus_depth_at_uv(
-                    None, look_a, u=0.66, v=0.46, showcase_scene="special_shot"
+                    None, diorama_a, u=0.66, v=0.46, showcase_scene="special_shot"
                 )
                 self.assertEqual(d_keeper["showcase_scene"], "keeper_save")
                 self.assertAlmostEqual(float(d_keeper["depth"]), 0.54, delta=0.03)
@@ -3949,6 +3952,91 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
 
             win.clear_live_scene_snapshot()
             self.assertEqual(win.live_snapshot_path, "")
+        finally:
+            win.close()
+            app.processEvents()
+
+    def test_ct2_eye_level_camera_view_default_cli_and_ui(self) -> None:
+        self.assertEqual(toybox.CAMERA_VIEWS, ("ct2_eye_level", "diorama_3d"))
+        self.assertEqual(toybox.normalize_camera_view("eye_level"), "ct2_eye_level")
+        self.assertEqual(toybox.normalize_camera_view("diorama"), "diorama_3d")
+        with self.assertRaises(ValueError):
+            toybox.normalize_camera_view("overhead_invalid")
+
+        def_look = toybox.make_default_look()
+        self.assertEqual(def_look["camera_view"], "ct2_eye_level")
+        diorama_look = dict(def_look, camera_view="diorama_3d")
+
+        # Fallback depth samples match ct2_eye_level geometry (sky ~0.94, stands ~0.86, hero ~0.50).
+        self.assertGreaterEqual(toybox.pick_focus_depth_at_uv(None, def_look, u=0.50, v=0.08)["depth"], 0.90)
+        self.assertAlmostEqual(toybox.pick_focus_depth_at_uv(None, def_look, u=0.50, v=0.36)["depth"], 0.86, places=2)
+        self.assertAlmostEqual(toybox.pick_focus_depth_at_uv(None, def_look, u=0.48, v=0.70)["depth"], 0.50, places=2)
+
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_eyecam_fb_") as tmp:
+            troot = Path(tmp)
+            fb_eye = troot / "eye.bmp"
+            fb_dio = troot / "dio.bmp"
+            toybox.render_toybox_bmp(None, def_look, def_look, compare_mode="slot_a", width=240, height=135, out_bmp=fb_eye)
+            toybox.render_toybox_bmp(None, diorama_look, diorama_look, compare_mode="slot_a", width=240, height=135, out_bmp=fb_dio)
+            self.assertNotEqual(fb_eye.read_bytes(), fb_dio.read_bytes())
+
+        exe = toybox.find_toybox_binary()
+        if exe is not None:
+            with tempfile.TemporaryDirectory(prefix="captain_toybox_eyecam_cli_") as tmp:
+                troot = Path(tmp)
+                eye_bmp = troot / "cli_eye.bmp"
+                dio_bmp = troot / "cli_dio.bmp"
+                p_eye = subprocess.run(
+                    [str(exe), "--backend", "cpu", "--camera-view", "ct2_eye_level", "--cutin-overlay", "--render-bmp", str(eye_bmp)],
+                    cwd=str(REPO_ROOT),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=30,
+                    check=True,
+                )
+                p_dio = subprocess.run(
+                    [str(exe), "--backend", "cpu", "--camera-view", "diorama_3d", "--render-bmp", str(dio_bmp)],
+                    cwd=str(REPO_ROOT),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=30,
+                    check=True,
+                )
+                st_eye = json.loads(p_eye.stdout.strip().splitlines()[-1])
+                st_dio = json.loads(p_dio.stdout.strip().splitlines()[-1])
+                self.assertEqual(st_eye["camera_view"], "ct2_eye_level")
+                self.assertEqual(st_dio["camera_view"], "diorama_3d")
+                self.assertNotEqual(st_eye["frame_hash"], st_dio["frame_hash"])
+
+                bad_cv = subprocess.run(
+                    [str(exe), "--camera-view", "bad_view"],
+                    cwd=str(REPO_ROOT),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=20,
+                )
+                self.assertNotEqual(bad_cv.returncode, 0)
+
+        try:
+            from PySide6.QtWidgets import QApplication  # type: ignore[import-not-found]
+        except Exception:
+            return
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        app = QApplication.instance() or QApplication([])
+        win = toybox.launch_toybox_ui()
+        try:
+            self.assertEqual(win.camera_view_combo.currentText(), "ct2_eye_level")
+            self.assertEqual(win.look_a["camera_view"], "ct2_eye_level")
+            win.set_camera_view("diorama_3d")
+            app.processEvents()
+            self.assertEqual(win.camera_view_combo.currentText(), "diorama_3d")
+            self.assertEqual(win.look_a["camera_view"], "diorama_3d")
+            win.set_camera_view("ct2_eye_level")
+            app.processEvents()
+            self.assertEqual(win.camera_view_combo.currentText(), "ct2_eye_level")
         finally:
             win.close()
             app.processEvents()
