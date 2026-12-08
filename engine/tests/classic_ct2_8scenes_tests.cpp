@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -185,8 +186,8 @@ void test_8scene_enum_and_clean_phase_mapping() {
         require(classic_ct2_beat_duration_frames(s) >= 14u, "Beat duration must be >= 14 frames");
     }
 
-    require(ClassicCt2SceneKind::shot_keeper == ClassicCt2SceneKind::keeper_save,
-            "shot_keeper backward alias must equal keeper_save");
+    static_assert(ClassicCt2SceneKind::shot_keeper == ClassicCt2SceneKind::keeper_save,
+                  "shot_keeper backward alias must equal keeper_save");
 
     MatchRuntimeState st{};
     st.session.phase = FieldSessionPhase::field;
@@ -440,6 +441,130 @@ void test_live_scene_snapshot_json_export() {
     require(body.find("\"right_to_left\": true") != std::string::npos, "Missing RTL flag in camera");
 }
 
+void test_visual_regression_guards() {
+    ScratchDir tmp("captain_ct2_visual_guards_test");
+    const fs::path pack2_dir = tmp.path / "visual_pack";
+    fs::create_directories(pack2_dir);
+
+    // 128x48 flat sky-blue portrait with an interior face block to verify border-BFS keying & clipping.
+    {
+        std::vector<std::uint8_t> raw;
+        const int w = 128, h = 48;
+        raw.reserve(static_cast<std::size_t>(h) * (1u + static_cast<std::size_t>(w) * 4u));
+        for (int y = 0; y < h; ++y) {
+            raw.push_back(0u);
+            for (int x = 0; x < w; ++x) {
+                const bool face = (x >= 44 && x < 84 && y >= 10 && y < 44);
+                raw.push_back(face ? 240u : 100u);
+                raw.push_back(face ? 196u : 176u);
+                raw.push_back(face ? 160u : 255u);
+                raw.push_back(255u);
+            }
+        }
+        std::vector<std::uint8_t> zlib{0x78u, 0x01u, 0x01u};
+        const std::uint16_t len = static_cast<std::uint16_t>(raw.size());
+        const std::uint16_t nlen = static_cast<std::uint16_t>(~len);
+        zlib.push_back(static_cast<std::uint8_t>(len & 0xFFu));
+        zlib.push_back(static_cast<std::uint8_t>((len >> 8u) & 0xFFu));
+        zlib.push_back(static_cast<std::uint8_t>(nlen & 0xFFu));
+        zlib.push_back(static_cast<std::uint8_t>((nlen >> 8u) & 0xFFu));
+        zlib.insert(zlib.end(), raw.begin(), raw.end());
+        push_be32(zlib, adler32_bytes(raw.data(), raw.size()));
+        std::vector<std::uint8_t> png{0x89u, 'P', 'N', 'G', '\r', '\n', 0x1Au, '\n'};
+        std::vector<std::uint8_t> ihdr(13u, 0u);
+        ihdr[3] = 128u; ihdr[7] = 48u; ihdr[8] = 8u; ihdr[9] = 6u;
+        push_png_chunk(png, "IHDR", ihdr);
+        push_png_chunk(png, "IDAT", zlib);
+        push_png_chunk(png, "IEND", {});
+        std::ofstream pf(pack2_dir / "portrait128.png", std::ios::binary | std::ios::trunc);
+        require(bool(pf), "Failed writing synthetic 128x48 portrait PNG");
+        pf.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+    }
+    write_uncompressed_rgba_png(pack2_dir / "green_rect.png", 64, 40, 12u, 147u, 0u, 255u);
+    write_uncompressed_rgba_png(pack2_dir / "hero_big.png", 48, 76, 220u, 220u, 220u, 255u);
+    {
+        std::ofstream mf(pack2_dir / "sprite_pack.json", std::ios::binary | std::ios::trunc);
+        mf << "{\n"
+           << "  \"format_version\": 1,\n"
+           << "  \"pack_name\": \"visual_guards\",\n"
+           << "  \"sheets\": {\n"
+           << "    \"p\": {\"image\": \"portrait128.png\", \"format\": \"png\"},\n"
+           << "    \"g\": {\"image\": \"green_rect.png\", \"format\": \"png\"},\n"
+           << "    \"h\": {\"image\": \"hero_big.png\", \"format\": \"png\"}\n"
+           << "  },\n"
+           << "  \"sprites\": {\n"
+           << "    \"portrait_actor_0\": {\"sheet\": \"p\", \"x\": 0, \"y\": 0, \"w\": 128, \"h\": 48, \"anchor_x\": 0, \"anchor_y\": 0},\n"
+           << "    \"scene_dribble_backdrop\": {\"sheet\": \"g\", \"x\": 0, \"y\": 0, \"w\": 64, \"h\": 40, \"anchor_x\": 0, \"anchor_y\": 0},\n"
+           << "    \"scene_special_shot_backdrop\": {\"sheet\": \"g\", \"x\": 0, \"y\": 0, \"w\": 64, \"h\": 40, \"anchor_x\": 0, \"anchor_y\": 0},\n"
+           << "    \"scene_pass_flight_backdrop\": {\"sheet\": \"g\", \"x\": 0, \"y\": 0, \"w\": 64, \"h\": 40, \"anchor_x\": 0, \"anchor_y\": 0},\n"
+           << "    \"special_fx_super_shot_0\": {\"sheet\": \"g\", \"x\": 0, \"y\": 0, \"w\": 64, \"h\": 40, \"anchor_x\": 32, \"anchor_y\": 20},\n"
+           << "    \"backdrop_surrounded_defenders\": {\"sheet\": \"g\", \"x\": 0, \"y\": 0, \"w\": 64, \"h\": 40, \"anchor_x\": 0, \"anchor_y\": 0},\n"
+           << "    \"hero_dribble_0\": {\"sheet\": \"h\", \"x\": 0, \"y\": 0, \"w\": 48, \"h\": 76, \"anchor_x\": 24, \"anchor_y\": 63},\n"
+           << "    \"hero_shot_0\": {\"sheet\": \"h\", \"x\": 0, \"y\": 0, \"w\": 48, \"h\": 76, \"anchor_x\": 24, \"anchor_y\": 63},\n"
+           << "    \"player_run_0\": {\"sheet\": \"h\", \"x\": 0, \"y\": 0, \"w\": 20, \"h\": 28, \"anchor_x\": 10, \"anchor_y\": 23}\n"
+           << "  }\n"
+           << "}\n";
+    }
+    auto vpack = std::make_unique<ClassicSpritePackRenderer>();
+    std::string perr;
+    require(vpack->try_reload_manifest_file_atomic(pack2_dir / "sprite_pack.json", &perr),
+            "Failed loading visual_guards sprite pack: " + perr);
+
+    // Load synthetic iNES CHR tiles into vpack to verify upper-right sky corner has no stray player_run_0 sprite.
+    std::vector<std::uint8_t> nes(16u + 16384u + 8192u, 0u);
+    nes[0] = 'N'; nes[1] = 'E'; nes[2] = 'S'; nes[3] = 0x1Au; nes[4] = 1u; nes[5] = 1u;
+    for (std::size_t i = 16u + 16384u; i < nes.size(); ++i) nes[i] = 0x55u;
+    vpack->load_ines_chr_rom(nes.data(), nes.size());
+
+    ClassicCt2StageInput drib_chr_in{};
+    drib_chr_in.scene = ClassicCt2SceneKind::dribble;
+    drib_chr_in.sprite_pack = vpack.get();
+    drib_chr_in.chr_overlay_enabled = true;
+    const auto drib_chr = render_classic_ct2_cinematic_stage(drib_chr_in);
+    ClassicCt2StageInput drib_nochr_in = drib_chr_in;
+    drib_nochr_in.chr_overlay_enabled = false;
+    const auto drib_nochr = render_classic_ct2_cinematic_stage(drib_nochr_in);
+    require(hash_surface_pixels(drib_chr) == hash_surface_pixels(drib_nochr),
+            "Upper-right sky corner must not draw stray player_run_0 sprite");
+
+    // Dribble, shot_charge, and ball_flight must ignore legacy opaque green/blue backdrop banners.
+    for (const auto sc : {ClassicCt2SceneKind::dribble, ClassicCt2SceneKind::shot_charge, ClassicCt2SceneKind::ball_flight}) {
+        ClassicCt2StageInput g_in{};
+        g_in.scene = sc;
+        g_in.sprite_pack = vpack.get();
+        g_in.anim_tick = 4u;
+        const auto gs = render_classic_ct2_cinematic_stage(g_in);
+        for (int y = 0; y < 40; ++y) {
+            for (int x = 32; x < 240; ++x) {
+                const auto px = gs.get_pixel(x, y);
+                require(!(px.r == 12u && px.g == 147u && px.b == 0u),
+                        "Legacy opaque green backdrop leaked into sky of " + std::string(to_string(sc)));
+            }
+        }
+    }
+
+    // Story cutscene portrait (128x48) must strip sky-blue border & stay strictly inside gold frame [20, 156) in LTR.
+    ClassicCt2StageInput st_in{};
+    st_in.scene = ClassicCt2SceneKind::story_cutscene;
+    st_in.sprite_pack = vpack.get();
+    st_in.actor_id = 0u;
+    const auto st_ltr = render_classic_ct2_cinematic_stage(st_in);
+    bool saw_face = false;
+    for (int y = 24; y < 120; ++y) {
+        for (int x = 22; x < 154; ++x) {
+            const auto px = st_ltr.get_pixel(x, y);
+            require(!(px.r == 100u && px.g == 176u && px.b == 255u),
+                    "Portrait sky-blue backdrop was not border-keyed out");
+            if (px.r == 240u && px.g == 196u && px.b == 160u) saw_face = true;
+        }
+    }
+    require(saw_face, "Story cutscene must render keyed interior portrait pixels");
+    const auto outside = st_ltr.get_pixel(158, 80);
+    require(!(outside.r == 240u && outside.g == 196u && outside.b == 160u) &&
+            !(outside.r == 100u && outside.g == 176u && outside.b == 255u),
+            "128px portrait overflowed past gold portrait frame");
+}
+
 } // namespace
 
 int main() {
@@ -447,6 +572,7 @@ int main() {
         test_8scene_enum_and_clean_phase_mapping();
         test_zero_rom_and_pack_rendering_and_bottom_panels();
         test_local_graphics_discovery_loading_and_config_roundtrip();
+        test_visual_regression_guards();
         test_live_scene_snapshot_json_export();
         std::cout << "classic-ct2-8scenes-tests: PASS\n";
         return 0;
