@@ -501,20 +501,19 @@ Hd2dCubeLutRgb evaluate_hd2d_cube_lut_synth_rgb(
     float r_in,
     float g_in,
     float b_in) noexcept {
-    Hd2dCubeLutSynthParams p{};
-    p.lift.r = clamp_range(raw_params.lift.r, -0.5f, 0.5f, 0.0f);
-    p.lift.g = clamp_range(raw_params.lift.g, -0.5f, 0.5f, 0.0f);
-    p.lift.b = clamp_range(raw_params.lift.b, -0.5f, 0.5f, 0.0f);
-    p.gamma.r = clamp_range(raw_params.gamma.r, 0.25f, 3.0f, 1.0f);
-    p.gamma.g = clamp_range(raw_params.gamma.g, 0.25f, 3.0f, 1.0f);
-    p.gamma.b = clamp_range(raw_params.gamma.b, 0.25f, 3.0f, 1.0f);
-    p.gain.r = clamp_range(raw_params.gain.r, 0.25f, 2.5f, 1.0f);
-    p.gain.g = clamp_range(raw_params.gain.g, 0.25f, 2.5f, 1.0f);
-    p.gain.b = clamp_range(raw_params.gain.b, 0.25f, 2.5f, 1.0f);
-    p.contrast = clamp_range(raw_params.contrast, 0.5f, 1.8f, 1.0f);
-    p.saturation = clamp_range(raw_params.saturation, 0.0f, 2.0f, 1.0f);
-    p.warmth = clamp_range(raw_params.warmth, -1.0f, 1.0f, 0.0f);
-    p.highlight_rolloff = clamp_range(raw_params.highlight_rolloff, 0.0f, 1.0f, 0.0f);
+    const float lift_r = clamp_range(raw_params.lift.r, -0.5f, 0.5f, 0.0f);
+    const float lift_g = clamp_range(raw_params.lift.g, -0.5f, 0.5f, 0.0f);
+    const float lift_b = clamp_range(raw_params.lift.b, -0.5f, 0.5f, 0.0f);
+    const float gamma_r = clamp_range(raw_params.gamma.r, 0.25f, 3.0f, 1.0f);
+    const float gamma_g = clamp_range(raw_params.gamma.g, 0.25f, 3.0f, 1.0f);
+    const float gamma_b = clamp_range(raw_params.gamma.b, 0.25f, 3.0f, 1.0f);
+    const float gain_r = clamp_range(raw_params.gain.r, 0.25f, 2.5f, 1.0f);
+    const float gain_g = clamp_range(raw_params.gain.g, 0.25f, 2.5f, 1.0f);
+    const float gain_b = clamp_range(raw_params.gain.b, 0.25f, 2.5f, 1.0f);
+    const float contrast = clamp_range(raw_params.contrast, 0.5f, 1.8f, 1.0f);
+    const float saturation = clamp_range(raw_params.saturation, 0.0f, 2.0f, 1.0f);
+    const float warmth = clamp_range(raw_params.warmth, -1.0f, 1.0f, 0.0f);
+    const float highlight_rolloff = clamp_range(raw_params.highlight_rolloff, 0.0f, 1.0f, 0.0f);
 
     const float sr = clamp01(r_in);
     const float sg = clamp01(g_in);
@@ -528,23 +527,23 @@ Hd2dCubeLutRgb evaluate_hd2d_cube_lut_synth_rgb(
         return std::pow(lg, 1.0f / gamma_v);
     };
 
-    float r = lgg_channel(sr, p.lift.r, p.gamma.r, p.gain.r);
-    float g = lgg_channel(sg, p.lift.g, p.gamma.g, p.gain.g);
-    float b = lgg_channel(sb, p.lift.b, p.gamma.b, p.gain.b);
+    float r = lgg_channel(sr, lift_r, gamma_r, gain_r);
+    float g = lgg_channel(sg, lift_g, gamma_g, gain_g);
+    float b = lgg_channel(sb, lift_b, gamma_b, gain_b);
 
-    r = (r - 0.5f) * p.contrast + 0.5f;
-    g = (g - 0.5f) * p.contrast + 0.5f;
-    b = (b - 0.5f) * p.contrast + 0.5f;
+    r = (r - 0.5f) * contrast + 0.5f;
+    g = (g - 0.5f) * contrast + 0.5f;
+    b = (b - 0.5f) * contrast + 0.5f;
 
     const float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-    r = lum + (r - lum) * p.saturation + p.warmth * 0.08f;
-    g = lum + (g - lum) * p.saturation + p.warmth * 0.02f;
-    b = lum + (b - lum) * p.saturation - p.warmth * 0.08f;
+    r = lum + (r - lum) * saturation + warmth * 0.08f;
+    g = lum + (g - lum) * saturation + warmth * 0.02f;
+    b = lum + (b - lum) * saturation - warmth * 0.08f;
 
     return Hd2dCubeLutRgb{
-        apply_highlight_rolloff(r, p.highlight_rolloff),
-        apply_highlight_rolloff(g, p.highlight_rolloff),
-        apply_highlight_rolloff(b, p.highlight_rolloff)
+        apply_highlight_rolloff(r, highlight_rolloff),
+        apply_highlight_rolloff(g, highlight_rolloff),
+        apply_highlight_rolloff(b, highlight_rolloff)
     };
 }
 
