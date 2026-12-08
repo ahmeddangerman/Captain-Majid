@@ -144,7 +144,9 @@ void print_usage() {
     std::cout
         << "captain-hd2d-toybox [--self-check | --print-default-json | --print-synth-presets | --print-scenes | --print-weather-moods |\n"
         << "  --render-bmp OUT.bmp [--look A.json] [--look-b B.json] [--lut FILE.cube]\n"
-        << "  [--scene dribble|duel_clash|special_shot|keeper_save|goal_celebration]\n"
+        << "  [--scene dribble|duel_clash|special_shot|ball_flight|keeper_save|goal_celebration|penalty_kick|story_cutscene]\n"
+        << "  [--stage 1..34] [--chr-rom FILE.nes] [--sprite-pack DIR|sprite_pack.json]\n"
+        << "  [--live-scene-snapshot SNAPSHOT.json] [--no-auto-discover]\n"
         << "  [--weather-mood afternoon|sunset|night|rain|snow]\n"
         << "  [--export-look-pack DIR] [--import-look-pack DIR]\n"
         << "  [--export-camera-sweep DIR] [--sweep-frames 1..60] [--sweep-fps 24]\n"
@@ -193,6 +195,13 @@ int main(int argc, char** argv) {
         std::string export_mood_matrix_dir;
         std::string export_resolve_bundle_dir;
         std::string repo_root_override;
+        std::string chr_rom_path;
+        std::string sprite_pack_path;
+        std::string live_snapshot_path;
+        bool no_auto_discover = false;
+        bool has_stage = false;
+        std::uint8_t stage_num = 1u;
+        bool scene_explicit = false;
         bool weather_mood_requested = false;
         captain::Hd2dToyboxWeatherMood requested_weather_mood = captain::Hd2dToyboxWeatherMood::clear_day;
 
@@ -456,9 +465,28 @@ int main(int argc, char** argv) {
                 }
             } else if (opt == "--scene" && i < argc) {
                 if (!captain::parse_hd2d_toybox_showcase_scene(argv[i++], showcase_scene)) {
-                    std::cerr << "Invalid --scene value (expected dribble|duel_clash|special_shot|keeper_save|goal_celebration)\n";
+                    std::cerr << "Invalid --scene value (expected dribble|duel_clash|special_shot|ball_flight|keeper_save|goal_celebration|penalty_kick|story_cutscene)\n";
                     return 2;
                 }
+                scene_explicit = true;
+            } else if (opt == "--stage" && i < argc) {
+                std::uint32_t st_val = 0u;
+                if (!parse_strict_u32(argv[i++], st_val) ||
+                    st_val < captain::kHd2dToyboxMinStage ||
+                    st_val > captain::kHd2dToyboxMaxStage) {
+                    std::cerr << "Invalid --stage value (expected 1..34)\n";
+                    return 2;
+                }
+                stage_num = static_cast<std::uint8_t>(st_val);
+                has_stage = true;
+            } else if (opt == "--chr-rom" && i < argc) {
+                chr_rom_path = argv[i++];
+            } else if (opt == "--sprite-pack" && i < argc) {
+                sprite_pack_path = argv[i++];
+            } else if (opt == "--live-scene-snapshot" && i < argc) {
+                live_snapshot_path = argv[i++];
+            } else if (opt == "--no-auto-discover") {
+                no_auto_discover = true;
             } else if (opt == "--backend" && i < argc) {
                 if (!captain::parse_hd2d_toybox_backend(argv[i++], backend)) {
                     std::cerr << "Invalid --backend value (expected auto|cpu|gl33)\n";
@@ -626,6 +654,42 @@ int main(int argc, char** argv) {
         renderer->set_compare_mode(compare_mode);
         renderer->set_showcase_scene(showcase_scene);
         renderer->set_split_ratio(split_ratio);
+
+        if (has_stage && !renderer->set_stage(stage_num, &err)) {
+            std::cerr << "Error setting --stage: " << err << '\n';
+            return 1;
+        }
+        if (no_auto_discover) {
+            if (!chr_rom_path.empty() && !renderer->load_chr_rom_file(chr_rom_path, &err)) {
+                std::cerr << "Error loading --chr-rom: " << err << '\n';
+                return 1;
+            }
+            if (!sprite_pack_path.empty() && !renderer->load_sprite_pack_path(sprite_pack_path, &err)) {
+                std::cerr << "Error loading --sprite-pack: " << err << '\n';
+                return 1;
+            }
+        } else {
+            if (!renderer->discover_and_load_local_graphics(chr_rom_path, sprite_pack_path, &err)) {
+                std::cerr << "Error loading classic graphics sources: " << err << '\n';
+                return 1;
+            }
+        }
+        if (!live_snapshot_path.empty()) {
+            if (!renderer->load_live_scene_snapshot_file(live_snapshot_path, &err)) {
+                std::cerr << "Error loading --live-scene-snapshot: " << err << '\n';
+                return 1;
+            }
+            if (scene_explicit) {
+                renderer->set_showcase_scene(showcase_scene);
+            }
+            if (has_stage && !renderer->set_stage(stage_num, &err)) {
+                std::cerr << "Error setting --stage: " << err << '\n';
+                return 1;
+            }
+            if (!look_a_path.empty()) {
+                renderer->set_look_a(look_a);
+            }
+        }
 
         if (weather_mood_requested) {
             const bool apply_mood_lut = !synth_requested && lut_override_path.empty() && look_a.lut_cube_path.empty();
@@ -905,6 +969,11 @@ int main(int argc, char** argv) {
                 << ",\"height\":" << st.height
                 << ",\"compare_mode\":\"" << captain::to_string(compare_mode) << "\""
                 << ",\"showcase_scene\":\"" << captain::to_string(st.showcase_scene) << "\""
+                << ",\"stage\":" << static_cast<unsigned>(st.stage)
+                << ",\"texture_source\":\"" << captain::to_string(st.texture_source) << "\""
+                << ",\"chr_tile_count\":" << st.chr_tile_count
+                << ",\"pack_sprite_count\":" << st.pack_sprite_count
+                << ",\"live_snapshot_active\":" << (st.live_snapshot_active ? "true" : "false")
                 << ",\"requested_backend\":\"" << captain::to_string(renderer->requested_backend()) << "\""
                 << ",\"active_backend\":\"" << captain::to_string(st.active_backend) << "\""
                 << ",\"frame_hash\":" << st.frame_hash_fnv1a << "}\n";
@@ -921,6 +990,11 @@ int main(int argc, char** argv) {
             << ",\"dof_applied\":" << (st.dof_applied ? "true" : "false")
             << ",\"custom_sprite_active\":" << (st.custom_sprite_active ? "true" : "false")
             << ",\"custom_shader_active\":" << (st.custom_shader_active ? "true" : "false")
+            << ",\"stage\":" << static_cast<unsigned>(st.stage)
+            << ",\"texture_source\":\"" << captain::to_string(st.texture_source) << "\""
+            << ",\"chr_tile_count\":" << st.chr_tile_count
+            << ",\"pack_sprite_count\":" << st.pack_sprite_count
+            << ",\"live_snapshot_active\":" << (st.live_snapshot_active ? "true" : "false")
             << ",\"requested_backend\":\"" << captain::to_string(renderer->requested_backend()) << "\""
             << ",\"active_backend\":\"" << captain::to_string(st.active_backend) << "\""
             << ",\"showcase_scene\":\"" << captain::to_string(st.showcase_scene) << "\""

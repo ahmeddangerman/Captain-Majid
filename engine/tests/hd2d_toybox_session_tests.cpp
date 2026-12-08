@@ -429,7 +429,15 @@ int main() {
 
         const std::string scenes_json = serialize_hd2d_toybox_scenes_json();
         CHECK(scenes_json.find("captain.hd2d.toybox_scenes.v1") != std::string::npos);
-        for (const char* nm : {"dribble", "duel_clash", "special_shot", "keeper_save", "goal_celebration"}) {
+        for (const char* nm : {
+                 "dribble",
+                 "duel_clash",
+                 "special_shot",
+                 "ball_flight",
+                 "keeper_save",
+                 "goal_celebration",
+                 "penalty_kick",
+                 "story_cutscene"}) {
             CHECK(scenes_json.find(nm) != std::string::npos);
         }
 
@@ -441,19 +449,22 @@ int main() {
         CHECK(renderer->set_showcase_scene_by_name("special_shot", &err) && err.empty());
         CHECK(renderer->showcase_scene() == Hd2dToyboxShowcaseScene::special_shot);
 
-        const std::array<Hd2dToyboxShowcaseScene, 5> all_scenes = {{
+        const std::array<Hd2dToyboxShowcaseScene, kHd2dToyboxShowcaseSceneCount> all_scenes = {{
             Hd2dToyboxShowcaseScene::dribble,
             Hd2dToyboxShowcaseScene::duel_clash,
             Hd2dToyboxShowcaseScene::special_shot,
+            Hd2dToyboxShowcaseScene::ball_flight,
             Hd2dToyboxShowcaseScene::keeper_save,
-            Hd2dToyboxShowcaseScene::goal_celebration
+            Hd2dToyboxShowcaseScene::goal_celebration,
+            Hd2dToyboxShowcaseScene::penalty_kick,
+            Hd2dToyboxShowcaseScene::story_cutscene
         }};
         for (const auto mode : {
                  Hd2dToyboxCompareMode::slot_a,
                  Hd2dToyboxCompareMode::side_by_side,
                  Hd2dToyboxCompareMode::depth_map}) {
             renderer->set_compare_mode(mode);
-            std::array<std::uint64_t, 5> mode_hashes{};
+            std::array<std::uint64_t, kHd2dToyboxShowcaseSceneCount> mode_hashes{};
             for (std::size_t si = 0u; si < all_scenes.size(); ++si) {
                 renderer->set_showcase_scene(all_scenes[si]);
                 renderer->step_frame(5u);
@@ -749,14 +760,17 @@ int main() {
         CHECK(worst_diff <= 2);
     }
 
-    // CPU vs GL33 parity and ZeroAllocScope across all 5 showcase scenes.
+    // CPU vs GL33 parity and ZeroAllocScope across all 8 showcase scenes.
     {
-        const std::array<Hd2dToyboxShowcaseScene, 5> all_scenes = {{
+        const std::array<Hd2dToyboxShowcaseScene, kHd2dToyboxShowcaseSceneCount> all_scenes = {{
             Hd2dToyboxShowcaseScene::dribble,
             Hd2dToyboxShowcaseScene::duel_clash,
             Hd2dToyboxShowcaseScene::special_shot,
+            Hd2dToyboxShowcaseScene::ball_flight,
             Hd2dToyboxShowcaseScene::keeper_save,
-            Hd2dToyboxShowcaseScene::goal_celebration
+            Hd2dToyboxShowcaseScene::goal_celebration,
+            Hd2dToyboxShowcaseScene::penalty_kick,
+            Hd2dToyboxShowcaseScene::story_cutscene
         }};
         cpu_r->set_compare_mode(Hd2dToyboxCompareMode::slot_a);
         auto_r->set_compare_mode(Hd2dToyboxCompareMode::slot_a);
@@ -1210,6 +1224,146 @@ int main() {
         CHECK(sc_json.find("\"resolve_bundle_ok\":true") != std::string::npos);
 
         std::filesystem::remove_all(bundle_dir, ec);
+    }
+
+    // Authentic CT2 Stage 1..34 kits, CHR-ROM & sprite pack baking, live scene snapshot, and ZeroAllocScope.
+    {
+        auto live_r = std::make_unique<Hd2dToyboxRenderer>();
+        CHECK(live_r->set_backend(Hd2dToyboxBackend::cpu, &err) && err.empty());
+        CHECK(live_r->resize(320u, 180u));
+        CHECK(live_r->texture_source() == Hd2dToyboxTextureSource::synthetic_fallback);
+        CHECK(live_r->stage() == 1u);
+
+        // Atomic Stage 1..34 bounds check
+        CHECK(!live_r->set_stage(0u, &err) && !err.empty() && live_r->stage() == 1u);
+        CHECK(!live_r->set_stage(35u, &err) && !err.empty() && live_r->stage() == 1u);
+        CHECK(live_r->set_stage(1u, &err) && err.empty() && live_r->render_sandbox_frame());
+        const std::uint64_t st1_hash = live_r->last_stats().frame_hash_fnv1a;
+        CHECK(live_r->set_stage(7u, &err) && err.empty() && live_r->render_sandbox_frame());
+        const std::uint64_t st7_hash = live_r->last_stats().frame_hash_fnv1a;
+        CHECK(live_r->set_stage(15u, &err) && err.empty() && live_r->render_sandbox_frame());
+        const std::uint64_t st15_hash = live_r->last_stats().frame_hash_fnv1a;
+        CHECK(st1_hash != st7_hash && st7_hash != st15_hash && st1_hash != st15_hash);
+        CHECK(live_r->last_stats().stage == 15u);
+
+        // Synthetic minimal iNES ROM (16-byte header + 16KB PRG + 8KB CHR)
+        const auto tmp_nes = std::filesystem::temp_directory_path(ec) / "captain_toybox_test_chr.nes";
+        const auto bad_nes = std::filesystem::temp_directory_path(ec) / "captain_toybox_bad_chr.nes";
+        {
+            std::vector<std::uint8_t> rom(16u + 16384u + 8192u, 0u);
+            rom[0] = 'N';
+            rom[1] = 'E';
+            rom[2] = 'S';
+            rom[3] = 0x1Au;
+            rom[4] = 1u; // 1x16KB PRG
+            rom[5] = 1u; // 1x8KB CHR
+            for (std::size_t k = 0u; k < 8192u; ++k) {
+                rom[16u + 16384u + k] = static_cast<std::uint8_t>((k * 13u + 5u) & 0xFFu);
+            }
+            std::ofstream ns(tmp_nes, std::ios::binary | std::ios::trunc);
+            ns.write(reinterpret_cast<const char*>(rom.data()), static_cast<std::streamsize>(rom.size()));
+            std::ofstream bs(bad_nes, std::ios::binary | std::ios::trunc);
+            bs.write("BAD!", 4);
+        }
+        CHECK(live_r->load_chr_rom_file(tmp_nes.u8string(), &err) && err.empty());
+        CHECK(live_r->texture_source() == Hd2dToyboxTextureSource::chr_rom);
+        CHECK(live_r->loaded_chr_tile_count() == 512u);
+        CHECK(live_r->render_sandbox_frame());
+        CHECK(live_r->last_stats().texture_source == Hd2dToyboxTextureSource::chr_rom);
+        CHECK(live_r->last_stats().chr_tile_count == 512u);
+
+        // Atomic rejection on corrupt CHR ROM or missing explicit override
+        CHECK(!live_r->load_chr_rom_file(bad_nes.u8string(), &err) && !err.empty());
+        CHECK(live_r->texture_source() == Hd2dToyboxTextureSource::chr_rom);
+        CHECK(live_r->loaded_chr_tile_count() == 512u);
+        CHECK(!live_r->discover_and_load_local_graphics(bad_nes.u8string(), "", &err) && !err.empty());
+        CHECK(live_r->texture_source() == Hd2dToyboxTextureSource::chr_rom);
+
+        // Live scene snapshot JSON roundtrip & telemetry fallback + atomic rejection
+        const std::string bad_snap = "{\"schema\":\"wrong\",\"stage\":99}";
+        CHECK(!live_r->load_live_scene_snapshot_json(bad_snap, &err) && !err.empty());
+        CHECK(!live_r->has_live_scene_snapshot());
+
+        const std::string snap_json =
+            "{\"schema\":\"captain.hd2d.toybox_live_snapshot.v1\","
+            "\"scene\":\"penalty_kick\",\"stage\":12,\"frame_index\":42,"
+            "\"match_clock\":\"34:10\",\"score_home\":2,\"score_away\":1,"
+            "\"camera\":{\"tilt_deg\":28.0,\"fov_deg\":40.0,\"camera_height\":1.15,\"zoom\":1.18,\"focal_distance\":0.47},"
+            "\"actors\":["
+            "{\"x\":0.40,\"y\":0.70,\"height_px\":0.0,\"depth\":0.44,\"scale\":3.2,\"away_team\":false,\"is_keeper\":false,\"flip_x\":false},"
+            "{\"x\":0.76,\"y\":0.54,\"height_px\":2.0,\"depth\":0.62,\"scale\":2.7,\"away_team\":true,\"is_keeper\":true,\"flip_x\":true}],"
+            "\"ball\":{\"x\":0.53,\"y\":0.65,\"height_px\":0.0,\"depth\":0.47,\"scale\":2.2}}";
+        CHECK(live_r->load_live_scene_snapshot_json(snap_json, &err) && err.empty());
+        CHECK(live_r->has_live_scene_snapshot());
+        CHECK(live_r->showcase_scene() == Hd2dToyboxShowcaseScene::penalty_kick);
+        CHECK(live_r->stage() == 12u);
+        CHECK(live_r->render_sandbox_frame());
+        CHECK(live_r->last_stats().live_snapshot_active);
+        CHECK(live_r->last_stats().stage == 12u);
+
+        // Telemetry fallback JSON parsing
+        Hd2dToyboxLiveSceneSnapshot telem_snap{};
+        const std::string telem_json =
+            "{\"ok\":true,\"match_phase\":\"shot_resolution\",\"match_clock\":\"18:30\","
+            "\"home_goals\":1,\"away_goals\":0,\"frame_index\":120,"
+            "\"hd2d_camera\":{\"tilt_deg\":21.0,\"fov_deg\":44.0}}";
+        CHECK(parse_hd2d_toybox_live_scene_snapshot_json(telem_json, telem_snap, &err) && err.empty());
+        CHECK(telem_snap.valid && telem_snap.scene == Hd2dToyboxShowcaseScene::special_shot && telem_snap.has_camera);
+
+        // ZeroAllocScope across all 8 scenes with CHR ROM + live snapshot active
+        CHECK(live_r->render_sandbox_frame());
+        {
+            ZeroAllocScope chr_guard;
+            for (const auto sc_item : {
+                     Hd2dToyboxShowcaseScene::dribble,
+                     Hd2dToyboxShowcaseScene::duel_clash,
+                     Hd2dToyboxShowcaseScene::special_shot,
+                     Hd2dToyboxShowcaseScene::ball_flight,
+                     Hd2dToyboxShowcaseScene::keeper_save,
+                     Hd2dToyboxShowcaseScene::goal_celebration,
+                     Hd2dToyboxShowcaseScene::penalty_kick,
+                     Hd2dToyboxShowcaseScene::story_cutscene}) {
+                live_r->set_showcase_scene(sc_item);
+                live_r->step_frame(15u);
+                CHECK(live_r->render_sandbox_frame());
+                const float sd = live_r->sample_scene_depth_at_uv(0.50f, 0.55f);
+                CHECK(sd >= 0.0f && sd <= 1.0f);
+            }
+            CHECK(chr_guard.count() == 0u);
+        }
+
+        live_r->clear_live_scene_snapshot();
+        CHECK(!live_r->has_live_scene_snapshot());
+        live_r->clear_classic_graphics();
+        CHECK(live_r->texture_source() == Hd2dToyboxTextureSource::synthetic_fallback);
+
+#ifdef _WIN32
+        // Optional host check if local_ct2_texture_pack is present on developer workstation.
+        const std::filesystem::path dev_pack("F:/Captain-Majid-analysis/local_ct2_texture_pack/sprite_pack.json");
+        if (std::filesystem::is_regular_file(dev_pack, ec)) {
+            CHECK(live_r->load_sprite_pack_path(dev_pack.parent_path().u8string(), &err) && err.empty());
+            CHECK(live_r->loaded_pack_sprite_count() > 50u);
+            CHECK(live_r->render_sandbox_frame());
+            ZeroAllocScope pack_guard;
+            for (const auto sc_item : {
+                     Hd2dToyboxShowcaseScene::dribble,
+                     Hd2dToyboxShowcaseScene::duel_clash,
+                     Hd2dToyboxShowcaseScene::special_shot,
+                     Hd2dToyboxShowcaseScene::ball_flight,
+                     Hd2dToyboxShowcaseScene::keeper_save,
+                     Hd2dToyboxShowcaseScene::goal_celebration,
+                     Hd2dToyboxShowcaseScene::penalty_kick,
+                     Hd2dToyboxShowcaseScene::story_cutscene}) {
+                live_r->set_showcase_scene(sc_item);
+                live_r->step_frame(17u);
+                CHECK(live_r->render_sandbox_frame());
+            }
+            CHECK(pack_guard.count() == 0u);
+        }
+#endif
+
+        std::filesystem::remove(tmp_nes, ec);
+        std::filesystem::remove(bad_nes, ec);
     }
 
     std::cout << "hd2d_toybox_session_tests: assertions=" << g_assertions << " failures=" << g_failures << '\n';

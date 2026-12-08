@@ -59,15 +59,21 @@ SHOWCASE_SCENES: tuple[str, ...] = (
     "dribble",
     "duel_clash",
     "special_shot",
+    "ball_flight",
     "keeper_save",
     "goal_celebration",
+    "penalty_kick",
+    "story_cutscene",
 )
 SHOWCASE_SCENE_LABELS: dict[str, str] = {
     "dribble": "Midfield Dribble",
     "duel_clash": "Midfield Duel Clash",
     "special_shot": "Special Shot Wind-Up",
+    "ball_flight": "Ball Flight Arc",
     "keeper_save": "Keeper Save Dive",
     "goal_celebration": "Goal Net Celebration",
+    "penalty_kick": "Penalty Kick Standoff",
+    "story_cutscene": "Story Cutscene Portraits",
 }
 
 
@@ -1498,6 +1504,10 @@ def find_toybox_binary(build_dir: Path | None = None) -> Path | None:
     if env_dir:
         candidates.append(Path(env_dir) / exe_name)
     candidates.extend([
+        REPO_ROOT / "build" / "w" / "rel" / exe_name,
+        REPO_ROOT / "build" / "w" / "dbg" / exe_name,
+        REPO_ROOT / "build" / "rel" / exe_name,
+        REPO_ROOT / "build" / "dbg" / exe_name,
         REPO_ROOT / "build" / "task013-msvc-final" / exe_name,
         REPO_ROOT / "build" / "task013-debug-final" / exe_name,
         REPO_ROOT / "build" / exe_name,
@@ -1510,23 +1520,7 @@ def find_toybox_binary(build_dir: Path | None = None) -> Path | None:
 
 
 def _decode_png_rgba(path: Path) -> tuple[int, int, bytes] | None:
-    """Decode a small sprite PNG (<=256x256) to packed RGBA8888 using PIL or QImage."""
-    try:
-        from PIL import Image  # type: ignore[import-not-found]
-    except ImportError:
-        Image = None
-
-    if Image is not None:
-        try:
-            with Image.open(path) as im:
-                rgba = im.convert("RGBA")
-                w, h = rgba.size
-                if 0 < w <= 256 and 0 < h <= 256:
-                    return w, h, rgba.tobytes()
-        except Exception:
-            return None
-        return None
-
+    """Decode a small sprite PNG (<=256x256) to packed RGBA8888 using PySide6.QtGui.QImage."""
     try:
         from PySide6.QtGui import QImage  # type: ignore[import-not-found]
     except Exception:
@@ -1652,8 +1646,11 @@ def _write_rgb24_bmp(
         "dribble": 0,
         "duel_clash": int(round(w * 0.02)),
         "special_shot": -int(round(w * 0.16)),
+        "ball_flight": -int(round(w * 0.09)),
         "keeper_save": -int(round(w * 0.24)),
         "goal_celebration": -int(round(w * 0.20)),
+        "penalty_kick": -int(round(w * 0.22)),
+        "story_cutscene": int(round(w * 0.05)),
     }[scene_arg]
     fov_shift = 0 if compare_mode == "classic_original" else int(round((fov_deg - 42.0) * (w / 640.0) * 0.25))
     scene_cx = max(2, min(w - 3, cx + scene_line_shift + fov_shift))
@@ -1738,7 +1735,7 @@ def _write_rgb24_bmp(
                 buf[px + 1] = bgr[1]
                 buf[px + 2] = bgr[2]
 
-        # Distinct deterministic scene marker silhouette in fallback mode so all 5 scenes render uniquely.
+        # Distinct deterministic scene marker silhouette in fallback mode so all 8 scenes render uniquely.
         scene_markers: dict[str, tuple[tuple[float, float, float, float, tuple[int, int, int]], ...]] = {
             "dribble": (
                 (0.46, 0.56, 0.04, 0.13, (236, 124, 32)),
@@ -1755,6 +1752,11 @@ def _write_rgb24_bmp(
                 (0.54, 0.46, 0.03, 0.11, (52, 48, 216)),
                 (0.66, 0.44, 0.05, 0.07, (72, 186, 252)),
             ),
+            "ball_flight": (
+                (0.24, 0.61, 0.04, 0.13, (236, 124, 32)),
+                (0.50, 0.36, 0.03, 0.06, (245, 245, 245)),
+                (0.62, 0.48, 0.03, 0.10, (52, 48, 216)),
+            ),
             "keeper_save": (
                 (0.68, 0.43, 0.05, 0.13, (36, 184, 240)),
                 (0.56, 0.39, 0.03, 0.05, (255, 224, 136)),
@@ -1764,6 +1766,16 @@ def _write_rgb24_bmp(
                 (0.43, 0.50, 0.05, 0.14, (236, 124, 32)),
                 (0.80, 0.46, 0.03, 0.05, (245, 245, 245)),
                 (0.59, 0.43, 0.03, 0.11, (52, 48, 216)),
+            ),
+            "penalty_kick": (
+                (0.38, 0.58, 0.04, 0.14, (236, 124, 32)),
+                (0.54, 0.61, 0.03, 0.05, (245, 245, 245)),
+                (0.78, 0.44, 0.04, 0.12, (36, 184, 240)),
+            ),
+            "story_cutscene": (
+                (0.35, 0.56, 0.05, 0.15, (236, 124, 32)),
+                (0.65, 0.54, 0.05, 0.15, (52, 48, 216)),
+                (0.50, 0.69, 0.03, 0.05, (245, 245, 245)),
             ),
         }
         for mx, my_top, mw, mh, mbgr in scene_markers[scene_arg]:
@@ -1970,50 +1982,30 @@ def _draw_text_5x7_bgr24(
 
 
 def _has_png_encoder() -> bool:
-    """Return True if either PySide6.QtGui.QImage or Pillow Image is importable."""
+    """Return True if PySide6.QtGui.QImage is importable."""
     try:
         from PySide6.QtGui import QImage  # type: ignore[import-not-found]  # noqa: F401
-        return True
-    except Exception:
-        pass
-    try:
-        from PIL import Image  # type: ignore[import-not-found]  # noqa: F401
         return True
     except Exception:
         return False
 
 
 def _save_bmp_as_png_optional(bmp_path: Path, png_path: Path) -> Path | None:
-    """Convert an existing BMP to PNG using PySide6.QtGui.QImage or Pillow if installed."""
+    """Convert an existing BMP to PNG using PySide6.QtGui.QImage if installed."""
     png_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_png = png_path.with_name(png_path.stem + ".tmp" + png_path.suffix)
     try:
         from PySide6.QtGui import QImage  # type: ignore[import-not-found]
     except Exception:
-        QImage = None  # type: ignore[assignment]
-
-    if QImage is not None:
-        qimg = QImage(str(bmp_path))
-        if not qimg.isNull() and qimg.save(str(tmp_png), "PNG"):
-            os.replace(tmp_png, png_path)
-            return png_path
-        if tmp_png.exists():
-            tmp_png.unlink(missing_ok=True)
-
-    try:
-        from PIL import Image  # type: ignore[import-not-found]
-    except Exception:
         return None
 
-    try:
-        with Image.open(bmp_path) as im:
-            im.save(tmp_png, format="PNG")
+    qimg = QImage(str(bmp_path))
+    if not qimg.isNull() and qimg.save(str(tmp_png), "PNG"):
         os.replace(tmp_png, png_path)
         return png_path
-    except Exception:
-        if tmp_png.exists():
-            tmp_png.unlink(missing_ok=True)
-        return None
+    if tmp_png.exists():
+        tmp_png.unlink(missing_ok=True)
+    return None
 
 
 def build_mood_variant_look(base_look: dict[str, Any], mood: str) -> dict[str, Any]:
@@ -2130,7 +2122,7 @@ def export_mood_contact_sheet_outside_repo(
     if png_target is not None:
         png_written = _save_bmp_as_png_optional(bmp_target, png_target)
         if is_png_target and png_written is None:
-            raise RuntimeError("PNG contact sheet export requires PySide6.QtGui.QImage or Pillow")
+            raise RuntimeError("PNG contact sheet export requires PySide6.QtGui.QImage")
 
     return {
         "ok": True,
@@ -2302,7 +2294,7 @@ def export_rendered_still_outside_repo(
     sh = max(36, min(1080, int(height)))
     is_png = ext == ".png"
     if is_png and not _has_png_encoder():
-        raise RuntimeError("PNG still export requires PySide6.QtGui.QImage or Pillow")
+        raise RuntimeError("PNG still export requires PySide6.QtGui.QImage")
 
     merged_a = make_default_look()
     merged_a.update(look_a)
@@ -2334,7 +2326,7 @@ def export_rendered_still_outside_repo(
             )
             png_written = _save_bmp_as_png_optional(tmp_bmp, target)
             if png_written is None:
-                raise RuntimeError("PNG still export requires PySide6.QtGui.QImage or Pillow")
+                raise RuntimeError("PNG still export requires PySide6.QtGui.QImage")
     else:
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp_bmp = target.with_name(target.stem + ".tmp.bmp")
@@ -3828,7 +3820,14 @@ TOYBOX_SHORTCUTS: tuple[dict[str, str], ...] = (
     {"shortcut": "4", "scope": "View Mode", "action": "Switch preview to Split Wipe (split_wipe)"},
     {"shortcut": "5", "scope": "View Mode", "action": "Switch preview to Depth Map heatmap (depth_map)"},
     {"shortcut": "6", "scope": "View Mode", "action": "Switch preview to Side-by-Side Classic | HD-2D (side_by_side)"},
-    {"shortcut": "F1 .. F5", "scope": "Showcase Scene", "action": "Switch camera scene (dribble, duel_clash, special_shot, keeper_save, goal_celebration)"},
+    {
+        "shortcut": "F1 .. F8",
+        "scope": "Showcase Scene",
+        "action": (
+            "Switch camera scene (dribble, duel_clash, special_shot, ball_flight, "
+            "keeper_save, goal_celebration, penalty_kick, story_cutscene)"
+        ),
+    },
     {"shortcut": "Space", "scope": "Playback", "action": "Play / Pause frame animation"},
     {"shortcut": "[ / ]", "scope": "Playback", "action": "Step animation frame backward (-1) / forward (+1)"},
     {"shortcut": "Ctrl+Z / Ctrl+Y", "scope": "History", "action": "Undo / Redo look edit (32-step history stack)"},
@@ -4055,10 +4054,16 @@ def render_toybox_bmp(
     lut_override: str = "",
     custom_glsl_override: str = "",
     sprite_folder: str = "",
+    stage: int | None = None,
+    chr_rom: str = "",
+    sprite_pack: str = "",
+    live_scene_snapshot: str = "",
     out_bmp: Path,
 ) -> dict[str, Any]:
     backend_arg = normalize_toybox_backend(backend)
     scene_arg = normalize_showcase_scene(showcase_scene)
+    if stage is not None and not (1 <= int(stage) <= 34):
+        raise ValueError(f"stage must be in 1..34 (got {stage!r})")
     with tempfile.TemporaryDirectory(prefix="captain_toybox_run_") as tmp:
         tdir = Path(tmp)
         path_a = tdir / "look_a.json"
@@ -4090,6 +4095,14 @@ def render_toybox_bmp(
                 "--height",
                 str(int(height)),
             ]
+            if stage is not None:
+                cmd.extend(["--stage", str(int(stage))])
+            if chr_rom:
+                cmd.extend(["--chr-rom", str(chr_rom)])
+            if sprite_pack:
+                cmd.extend(["--sprite-pack", str(sprite_pack)])
+            if live_scene_snapshot:
+                cmd.extend(["--live-scene-snapshot", str(live_scene_snapshot)])
             eff_lut = lut_override or str(look_a.get("lut_cube_path") or "")
             if eff_lut and Path(eff_lut).is_file():
                 cmd.extend(["--lut", eff_lut])
@@ -4325,8 +4338,11 @@ def sample_scene_depth_fallback_at_uv(
         "dribble": (0.0, 1.0, 0.0),
         "duel_clash": (0.02, 1.18, -0.02),
         "special_shot": (-0.22, 1.14, -0.015),
+        "ball_flight": (-0.12, 1.12, 0.03),
         "keeper_save": (-0.34, 1.26, 0.02),
         "goal_celebration": (-0.28, 1.16, -0.03),
+        "penalty_kick": (-0.30, 1.22, -0.01),
+        "story_cutscene": (0.06, 1.28, 0.04),
     }[scene_arg]
     pan_x, pitch_zoom, horizon_bias = scene_cam
 
@@ -4342,8 +4358,10 @@ def sample_scene_depth_fallback_at_uv(
     abs_wave = abs(wave)
     run_bob = wave * 0.008
 
-    if not classic_flat and bool(look.get("show_cutin_overlay", False)):
+    if not classic_flat and (bool(look.get("show_cutin_overlay", False)) or scene_arg == "story_cutscene"):
         if (1.0 / 36.0) <= uc <= (1.0 / 36.0 + 0.25) and (1.0 / 24.0) <= vc <= (1.0 / 24.0 + 0.20):
+            return _clamp_float(float(look.get("focal_distance", 0.52)), 0.0, 1.0)
+        if scene_arg == "story_cutscene" and (1.0 - 1.0 / 36.0 - 0.25) <= uc <= (1.0 - 1.0 / 36.0) and (1.0 / 24.0) <= vc <= (1.0 / 24.0 + 0.20):
             return _clamp_float(float(look.get("focal_distance", 0.52)), 0.0, 1.0)
 
     if scene_arg == "dribble":
@@ -4365,11 +4383,29 @@ def sample_scene_depth_fallback_at_uv(
             (0.30, 0.71 + run_bob * 0.4, 0.0, 0.46, 3.3 * eff_zoom, 12, 16),
             (0.54, 0.57, 0.0, 0.56, 2.6 * eff_zoom, 12, 16),
         )
+    elif scene_arg == "ball_flight":
+        actors = (
+            (0.24, 0.74 + run_bob * 0.5, 0.0, 0.39, 3.2 * eff_zoom, 12, 16),
+            (0.50, 0.55, 34.0 + wave * 4.5, 0.44, 2.5 * eff_zoom, 8, 8),
+            (0.62, 0.58, 0.0, 0.55, 2.7 * eff_zoom, 12, 16),
+        )
     elif scene_arg == "keeper_save":
         actors = (
             (0.25, 0.78, 0.0, 0.34, 3.4 * eff_zoom, 12, 16),
             (0.56, 0.52, 23.0, 0.45, 2.4 * eff_zoom, 8, 8),
             (0.68, 0.58, 11.0 + abs_wave * 5.0, 0.54, 3.1 * eff_zoom, 12, 16),
+        )
+    elif scene_arg == "penalty_kick":
+        actors = (
+            (0.38, 0.72 + run_bob * 0.4, 0.0, 0.42, 3.4 * eff_zoom, 12, 16),
+            (0.54, 0.66, 0.0, 0.48, 2.3 * eff_zoom, 8, 8),
+            (0.78, 0.54, 0.0, 0.63, 2.6 * eff_zoom, 12, 16),
+        )
+    elif scene_arg == "story_cutscene":
+        actors = (
+            (0.50, 0.75, 0.0, 0.40, 2.1 * eff_zoom, 8, 8),
+            (0.35, 0.71, 0.0, 0.44, 3.5 * eff_zoom, 12, 16),
+            (0.65, 0.69, 0.0, 0.47, 3.4 * eff_zoom, 12, 16),
         )
     else:  # goal_celebration
         actors = (
@@ -4578,6 +4614,123 @@ def push_look_to_live_host_rpc(look: dict[str, Any], *, port: int = 47820) -> di
         if "result" not in resp:
             return {"ok": False, "error": "JSON-RPC response missing 'result'"}
         return {"ok": True, "response": resp}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _normalize_live_snapshot_dict(raw: dict[str, Any]) -> dict[str, Any]:
+    """Normalize either a captain.hd2d.toybox_live_snapshot.v1 dict or supervisory telemetry into a snapshot payload."""
+    if not isinstance(raw, dict):
+        raise ValueError("Live snapshot payload must be a JSON object")
+    schema = raw.get("schema")
+    if schema is not None and str(schema) != "captain.hd2d.toybox_live_snapshot.v1":
+        raise ValueError(f"Unsupported live snapshot schema: {schema!r}")
+
+    # Direct scene or mapped from supervisory match_phase
+    scene_raw = str(raw.get("scene") or raw.get("showcase_scene") or "").strip().lower()
+    if scene_raw in SHOWCASE_SCENES:
+        scene = scene_raw
+    else:
+        phase = str(raw.get("match_phase") or "").strip().lower()
+        if "penalty" in phase:
+            scene = "penalty_kick"
+        elif "celebrat" in phase or "goal_scored" in phase:
+            scene = "goal_celebration"
+        elif "keeper" in phase or "save" in phase or "catch" in phase:
+            scene = "keeper_save"
+        elif "flight" in phase or "pass" in phase:
+            scene = "ball_flight"
+        elif "shot" in phase:
+            scene = "special_shot"
+        elif "duel" in phase or "contact" in phase or "tackle" in phase or "menu" in phase:
+            scene = "duel_clash"
+        elif "story" in phase or "cutscene" in phase or "halftime" in phase:
+            scene = "story_cutscene"
+        else:
+            scene = "dribble"
+
+    stage_raw = raw.get("stage", raw.get("stage1"))
+    if stage_raw is None and raw.get("stage0") is not None:
+        stage_val = int(raw["stage0"]) + 1
+    elif stage_raw is not None:
+        stage_val = int(stage_raw)
+    else:
+        stage_val = 1
+    if not (1 <= stage_val <= 34):
+        raise ValueError(f"stage must be in 1..34 (got {stage_val!r})")
+
+    snap: dict[str, Any] = {
+        "schema": "captain.hd2d.toybox_live_snapshot.v1",
+        "scene": scene,
+        "stage": stage_val,
+        "frame_num": max(1, int(raw.get("frame_num", raw.get("frame_index", raw.get("frame", 1))) or 1)),
+        "home_goals": max(0, int(raw.get("home_goals", raw.get("score_home", 0)) or 0)),
+        "away_goals": max(0, int(raw.get("away_goals", raw.get("score_away", 0)) or 0)),
+    }
+    if isinstance(raw.get("camera"), dict) or isinstance(raw.get("hd2d_camera"), dict):
+        cam_src = raw.get("camera") if isinstance(raw.get("camera"), dict) else raw["hd2d_camera"]
+        cam_out: dict[str, float] = {}
+        tilt = cam_src.get("tilt_deg", cam_src.get("pitch_tilt_deg"))
+        if tilt is not None:
+            cam_out["tilt_deg"] = _clamp_float(float(tilt), 0.0, 45.0)
+        if cam_src.get("fov_deg") is not None:
+            cam_out["fov_deg"] = _clamp_float(float(cam_src["fov_deg"]), 25.0, 75.0)
+        if cam_src.get("camera_height") is not None:
+            hv = float(cam_src["camera_height"])
+            cam_out["camera_height"] = (
+                _clamp_float(0.5 + ((_clamp_float(hv, 60.0, 400.0) - 60.0) / 340.0) * 2.5, 0.5, 3.0)
+                if hv > 10.0
+                else _clamp_float(hv, 0.5, 3.0)
+            )
+        if cam_src.get("zoom") is not None:
+            cam_out["zoom"] = _clamp_float(float(cam_src["zoom"]), 0.5, 2.0)
+        focal = cam_src.get("focal_distance", cam_src.get("dof_focal_distance"))
+        if focal is not None:
+            fv = float(focal)
+            cam_out["focal_distance"] = (
+                _clamp_float((_clamp_float(fv, 50.0, 500.0) - 50.0) / 450.0, 0.0, 1.0)
+                if fv > 2.0
+                else _clamp_float(fv, 0.0, 1.0)
+            )
+        if cam_out:
+            snap["camera"] = cam_out
+    if isinstance(raw.get("actors"), list):
+        snap["actors"] = raw["actors"]
+    if isinstance(raw.get("ball"), dict):
+        snap["ball"] = raw["ball"]
+    return snap
+
+
+def capture_live_frame_from_host_or_file(
+    *,
+    snapshot_path: Path | None = None,
+    port: int = 47820,
+    timeout: float = 0.45,
+) -> dict[str, Any]:
+    """Capture live telemetry from a running host (port 47820) or load/normalize a snapshot/recording JSON."""
+    if snapshot_path is not None:
+        p = Path(snapshot_path)
+        if validator.has_link_component(p) or not p.is_file():
+            return {"ok": False, "error": f"Snapshot file not found or invalid: {p}"}
+        try:
+            raw_obj = json.loads(p.read_text(encoding="utf-8"))
+            snap = _normalize_live_snapshot_dict(raw_obj)
+            return {"ok": True, "source": "snapshot_file", "path": str(p), "snapshot": snap}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "get_telemetry", "params": {}}) + "\n"
+    try:
+        with socket.create_connection(("127.0.0.1", int(port)), timeout=timeout) as sock:
+            sock.sendall(req.encode("utf-8"))
+            raw = _recv_jsonrpc_line(sock)
+        if not raw:
+            return {"ok": False, "error": "Empty telemetry response from live host"}
+        resp = json.loads(raw.splitlines()[0].strip())
+        if not isinstance(resp, dict) or "error" in resp or "result" not in resp:
+            return {"ok": False, "error": f"Invalid telemetry response: {resp!r}"}
+        snap = _normalize_live_snapshot_dict(resp["result"])
+        return {"ok": True, "source": "live_rpc", "snapshot": snap}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 
@@ -5426,6 +5579,10 @@ def launch_toybox_ui(
             self.look_b.update(MOOD_STARTERS["golden_sunset"])
             self.compare_mode = "split_wipe"
             self.showcase_scene = normalize_showcase_scene(str(self.look_a.get("showcase_scene") or "dribble"))
+            self.stage = max(1, min(34, int(self.look_a.get("stage", 1) or 1)))
+            self.chr_rom_path = ""
+            self.sprite_pack_path = ""
+            self.live_snapshot_path = ""
             self.split_ratio = 0.50
             self.zoom_mode = "Fit"
             self.backend_mode = "auto"
@@ -5473,6 +5630,7 @@ def launch_toybox_ui(
             self._updating_lut_synth = False
             self._tmp_dir = tempfile.TemporaryDirectory(prefix="captain_toybox_ui_")
             self._preview_bmp = Path(self._tmp_dir.name) / "preview.bmp"
+            self._captured_snapshot_tmp_json = Path(self._tmp_dir.name) / "captured_live_snapshot.json"
             self._last_pixmap: QPixmap | None = None
             self._updating_controls = False
 
@@ -5496,7 +5654,8 @@ def launch_toybox_ui(
                     Qt.ItemDataRole.ToolTipRole,
                 )
             self.scene_combo.setToolTip(
-                "Showcase Match Camera Scene (F1: dribble, F2: duel_clash, F3: special_shot, F4: keeper_save, F5: goal_celebration)"
+                "Showcase Match Camera Scene (F1..F8: dribble, duel_clash, special_shot, ball_flight, "
+                "keeper_save, goal_celebration, penalty_kick, story_cutscene)"
             )
             self.scene_combo.setCurrentText(self.showcase_scene)
             self.scene_combo.currentTextChanged.connect(self._on_scene_changed)
@@ -5696,7 +5855,7 @@ def launch_toybox_ui(
             status_bar = QHBoxLayout()
             self.status_label = QLabel(
                 f"Backend: {self.toybox_exe.name if self.toybox_exe else 'Python fallback'} | "
-                "Space: Play | [: ] Frame | 1-6: View | F1-F5: Scene | Ctrl+Z/Y: Undo/Redo | Ctrl+S: Save | ?: Guide"
+                "Space: Play | [: ] Frame | 1-6: View | F1-F8: Scene | Ctrl+Z/Y: Undo/Redo | Ctrl+S: Save | ?: Guide"
             )
             self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             self.status_label.setMinimumWidth(140)
@@ -5987,6 +6146,51 @@ def launch_toybox_ui(
             burst_row.addWidget(self.snow_btn)
             sp_form.addRow(burst_row)
             deck_layout.addWidget(sp_grp)
+
+            ct2_grp = QGroupBox("Authentic CT2 Graphics, Stage Kit (1..34) & Live Snapshot")
+            ct2_form = QFormLayout(ct2_grp)
+            self.stage_spin = _WheelSafeIntSpinBox()
+            self.stage_spin.setRange(1, 34)
+            self.stage_spin.setValue(self.stage)
+            self.stage_spin.setToolTip("Select Stage 1..34 team & opponent kit palette")
+            self.stage_spin.valueChanged.connect(self.set_stage)
+            ct2_form.addRow("Stage Kit (1..34)", self.stage_spin)
+
+            tex_btn_row = QHBoxLayout()
+            self.chr_rom_btn = QPushButton("Load CHR ROM (.nes)...")
+            self.chr_rom_btn.setToolTip("Load 2bpp iNES CHR ROM (.nes) tiles via ClassicSpritePackRenderer")
+            self.chr_rom_btn.clicked.connect(self._on_browse_chr_rom)
+            self.sprite_pack_btn = QPushButton("Load Sprite Pack...")
+            self.sprite_pack_btn.setToolTip("Load CT2 sprite_pack.json / manifest directory (e.g. local_ct2_texture_pack)")
+            self.sprite_pack_btn.clicked.connect(self._on_browse_sprite_pack)
+            self.clear_classic_tex_btn = QPushButton("Auto-Discover Local")
+            self.clear_classic_tex_btn.setToolTip("Clear explicit overrides and auto-discover local texture pack / CHR ROM")
+            self.clear_classic_tex_btn.clicked.connect(self.clear_classic_texture_overrides)
+            tex_btn_row.addWidget(self.chr_rom_btn)
+            tex_btn_row.addWidget(self.sprite_pack_btn)
+            tex_btn_row.addWidget(self.clear_classic_tex_btn)
+            ct2_form.addRow(tex_btn_row)
+
+            self.texture_source_label = QLabel("Source: auto-discover | Stage 1")
+            self.texture_source_label.setStyleSheet(
+                "QLabel { color: #9cd6ff; background-color: #111620; border: 1px solid #263146; "
+                "border-radius: 3px; font-size: 11px; padding: 2px 6px; }"
+            )
+            ct2_form.addRow("Active Source", self.texture_source_label)
+
+            live_row = QHBoxLayout()
+            self.capture_live_btn = QPushButton("Capture Live Frame from Game / Recording")
+            self.capture_live_btn.setToolTip(
+                "Query running host (127.0.0.1:47820) telemetry or load a saved live scene snapshot/recording JSON"
+            )
+            self.capture_live_btn.clicked.connect(self._on_capture_live_frame)
+            self.clear_live_snapshot_btn = QPushButton("Clear Live Snapshot")
+            self.clear_live_snapshot_btn.setToolTip("Return from live-captured scene snapshot to showcase defaults")
+            self.clear_live_snapshot_btn.clicked.connect(self.clear_live_scene_snapshot)
+            live_row.addWidget(self.capture_live_btn, 1)
+            live_row.addWidget(self.clear_live_snapshot_btn)
+            ct2_form.addRow(live_row)
+            deck_layout.addWidget(ct2_grp)
 
             io_row = QHBoxLayout()
             self.save_btn = QPushButton("Save Look JSON...")
@@ -6312,6 +6516,137 @@ def launch_toybox_ui(
             if scene in SHOWCASE_SCENES:
                 self.set_showcase_scene(scene)
 
+        def set_stage(self, stage: int) -> dict[str, Any]:
+            clamped = max(1, min(34, int(stage)))
+            self.stage = clamped
+            if hasattr(self, "stage_spin") and self.stage_spin.value() != clamped:
+                self.stage_spin.blockSignals(True)
+                self.stage_spin.setValue(clamped)
+                self.stage_spin.blockSignals(False)
+            stats = self.refresh_preview()
+            if stats.get("ok"):
+                self.status_label.setText(f"Stage Kit {clamped}/34 applied")
+            return stats
+
+        def set_chr_rom_path(self, path: str | Path) -> dict[str, Any]:
+            self.chr_rom_path = str(path or "").strip()
+            stats = self.refresh_preview()
+            if stats.get("ok"):
+                self.status_label.setText(f"Loaded CHR ROM: {Path(self.chr_rom_path).name if self.chr_rom_path else 'auto'}")
+            return stats
+
+        def set_sprite_pack_path(self, path: str | Path) -> dict[str, Any]:
+            self.sprite_pack_path = str(path or "").strip()
+            stats = self.refresh_preview()
+            if stats.get("ok"):
+                self.status_label.setText(f"Loaded Sprite Pack: {Path(self.sprite_pack_path).name if self.sprite_pack_path else 'auto'}")
+            return stats
+
+        def clear_classic_texture_overrides(self) -> dict[str, Any]:
+            self.chr_rom_path = ""
+            self.sprite_pack_path = ""
+            stats = self.refresh_preview()
+            if stats.get("ok"):
+                self.status_label.setText("Reset classic texture overrides to local auto-discovery")
+            return stats
+
+        def load_live_scene_snapshot_path(self, snapshot_path: str | Path) -> dict[str, Any]:
+            res = capture_live_frame_from_host_or_file(snapshot_path=Path(snapshot_path))
+            if not res.get("ok"):
+                self.status_label.setText(f"Live snapshot rejected: {res.get('error')}")
+                return res
+            return self._apply_captured_snapshot_result(res)
+
+        def _apply_captured_snapshot_result(self, res: dict[str, Any]) -> dict[str, Any]:
+            snap = dict(res.get("snapshot") or {})
+            self._captured_snapshot_tmp_json.write_text(json.dumps(snap, indent=2), encoding="utf-8")
+            self.live_snapshot_path = str(self._captured_snapshot_tmp_json)
+            if snap.get("scene") in SHOWCASE_SCENES:
+                self.showcase_scene = str(snap["scene"])
+                self.look_a["showcase_scene"] = self.showcase_scene
+                self.look_b["showcase_scene"] = self.showcase_scene
+                if self.scene_combo.currentText() != self.showcase_scene:
+                    self.scene_combo.blockSignals(True)
+                    self.scene_combo.setCurrentText(self.showcase_scene)
+                    self.scene_combo.blockSignals(False)
+            if snap.get("stage") is not None:
+                self.stage = max(1, min(34, int(snap["stage"])))
+                if hasattr(self, "stage_spin") and self.stage_spin.value() != self.stage:
+                    self.stage_spin.blockSignals(True)
+                    self.stage_spin.setValue(self.stage)
+                    self.stage_spin.blockSignals(False)
+            cam = snap.get("camera")
+            if isinstance(cam, dict):
+                for ck in ("tilt_deg", "fov_deg", "camera_height", "zoom", "focal_distance"):
+                    if ck in cam:
+                        self.look_a[ck] = float(cam[ck])
+                self._sync_controls_from_look()
+            stats = self.refresh_preview()
+            return {"ok": bool(stats.get("ok")), "source": res.get("source"), "snapshot": snap, "stats": stats}
+
+        def capture_live_frame_from_game_or_recording(
+            self,
+            snapshot_path: Path | None = None,
+            *,
+            port: int = 47820,
+        ) -> dict[str, Any]:
+            res = capture_live_frame_from_host_or_file(snapshot_path=snapshot_path, port=port)
+            if not res.get("ok"):
+                self.status_label.setText(f"Live capture unavailable: {res.get('error')}")
+                return res
+            out = self._apply_captured_snapshot_result(res)
+            if out.get("ok"):
+                src = str(res.get("source") or "live")
+                self.status_label.setText(
+                    f"Captured live frame ({src}): scene={self.showcase_scene}, stage={self.stage}"
+                )
+            return out
+
+        def clear_live_scene_snapshot(self) -> dict[str, Any]:
+            self.live_snapshot_path = ""
+            stats = self.refresh_preview()
+            if stats.get("ok"):
+                self.status_label.setText("Cleared live scene snapshot; showing showcase stage")
+            return stats
+
+        def _on_browse_chr_rom(self) -> None:
+            chosen, _ = QFileDialog.getOpenFileName(
+                self, "Load iNES CHR ROM (.nes)", str(REPO_ROOT.parent / "Captain-Majid-analysis"), "NES ROM (*.nes *.chr)"
+            )
+            if chosen:
+                self.set_chr_rom_path(chosen)
+
+        def _on_browse_sprite_pack(self) -> None:
+            chosen, _ = QFileDialog.getOpenFileName(
+                self,
+                "Load CT2 Sprite Pack Manifest (sprite_pack.json)",
+                str(REPO_ROOT.parent / "Captain-Majid-analysis" / "local_ct2_texture_pack"),
+                "Sprite Pack Manifest (*.json)",
+            )
+            if chosen:
+                self.set_sprite_pack_path(chosen)
+
+        def _on_capture_live_frame(self) -> None:
+            res = capture_live_frame_from_host_or_file(port=47820)
+            if res.get("ok"):
+                self._apply_captured_snapshot_result(res)
+                self.status_label.setText(
+                    f"Captured live frame from running host: scene={self.showcase_scene}, stage={self.stage}"
+                )
+                return
+            chosen, _ = QFileDialog.getOpenFileName(
+                self,
+                "Open Live Scene Snapshot or Recording JSON",
+                str(REPO_ROOT.parent / "Captain-Majid-analysis"),
+                "JSON (*.json)",
+            )
+            if chosen:
+                self.capture_live_frame_from_game_or_recording(snapshot_path=Path(chosen))
+            else:
+                self.status_label.setText(
+                    f"No live game host on 127.0.0.1:47820 ({res.get('error')}) and no snapshot selected"
+                )
+
         def set_pick_focus_mode(self, enabled: bool) -> None:
             self.pick_focus_mode = bool(enabled)
             if self.pick_focus_chk.isChecked() != self.pick_focus_mode:
@@ -6479,6 +6814,9 @@ def launch_toybox_ui(
                     Qt.Key.Key_F3: SHOWCASE_SCENES[2],
                     Qt.Key.Key_F4: SHOWCASE_SCENES[3],
                     Qt.Key.Key_F5: SHOWCASE_SCENES[4],
+                    Qt.Key.Key_F6: SHOWCASE_SCENES[5],
+                    Qt.Key.Key_F7: SHOWCASE_SCENES[6],
+                    Qt.Key.Key_F8: SHOWCASE_SCENES[7],
                 }
                 if key in scene_key_map:
                     self.set_showcase_scene(scene_key_map[key])
@@ -6902,8 +7240,8 @@ def launch_toybox_ui(
         def _set_idle_backend_status(self, stats: dict[str, Any] | None = None) -> None:
             label = format_active_backend_label(stats if stats is not None else self.last_render_stats)
             self.status_label.setText(
-                f"Backend: {label} | Scene: {self.showcase_scene} | "
-                "Space: Play | [: ] Frame | 1-6: View | F1-F5: Scene | Ctrl+Z/Y: Undo/Redo | Ctrl+S: Save | ?: Guide"
+                f"Backend: {label} | Scene: {self.showcase_scene} | Stage {self.stage} | "
+                "Space: Play | [: ] Frame | 1-6: View | F1-F8: Scene | Ctrl+Z/Y: Undo/Redo | Ctrl+S: Save | ?: Guide"
             )
 
         def _update_timing_hud(self, stats: dict[str, Any] | None = None) -> None:
@@ -8291,6 +8629,10 @@ def launch_toybox_ui(
                     bursts=bursts,
                     lut_override=str(active.get("lut_cube_path") or ""),
                     sprite_folder=str(active.get("sprite_folder_override") or ""),
+                    stage=self.stage,
+                    chr_rom=self.chr_rom_path,
+                    sprite_pack=self.sprite_pack_path,
+                    live_scene_snapshot=self.live_snapshot_path,
                     out_bmp=self._preview_bmp,
                 )
             except Exception as exc:
@@ -8302,6 +8644,14 @@ def launch_toybox_ui(
             self.last_render_stats = dict(stats)
             self._update_backend_badge(stats)
             self._update_timing_hud(stats)
+            if hasattr(self, "texture_source_label"):
+                tex_src = str(stats.get("texture_source") or "synthetic_fallback")
+                sp_cnt = int(stats.get("pack_sprite_count", 0) or 0)
+                chr_cnt = int(stats.get("chr_tile_count", 0) or 0)
+                live_tag = " | LIVE" if stats.get("live_snapshot_active") else ""
+                self.texture_source_label.setText(
+                    f"{tex_src} ({sp_cnt} sprites, {chr_cnt} CHR tiles) | Stage {self.stage}{live_tag}"
+                )
 
             img = QImage(str(self._preview_bmp))
             pm = QPixmap.fromImage(img) if not img.isNull() else QPixmap()
@@ -8336,6 +8686,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=None)
     parser.add_argument("--scene", type=str, default="dribble", choices=SHOWCASE_SCENES)
+    parser.add_argument("--stage", type=int, default=1)
+    parser.add_argument("--chr-rom", type=str, default="")
+    parser.add_argument("--sprite-pack", type=str, default="")
+    parser.add_argument("--live-scene-snapshot", type=str, default="")
     parser.add_argument("--headless-smoke", action="store_true")
     args = parser.parse_args(argv)
 
@@ -8346,6 +8700,17 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     app = QApplication.instance() or QApplication(sys.argv[:1])
     win = launch_toybox_ui(build_dir=args.build_dir)
+    if args.chr_rom:
+        win.chr_rom_path = str(args.chr_rom)
+    if args.sprite_pack:
+        win.sprite_pack_path = str(args.sprite_pack)
+    if args.stage and int(args.stage) != 1:
+        win.stage = max(1, min(34, int(args.stage)))
+        win.stage_spin.blockSignals(True)
+        win.stage_spin.setValue(win.stage)
+        win.stage_spin.blockSignals(False)
+    if args.live_scene_snapshot:
+        win.load_live_scene_snapshot_path(args.live_scene_snapshot)
     if args.scene and args.scene != "dribble":
         win.set_showcase_scene(args.scene)
     if args.headless_smoke:

@@ -1596,7 +1596,7 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
                 self.assertEqual((bw, abs(bh)), (1920, 1080))
 
                 png_blocked = troot / "still_no_encoder.png"
-                with self.assertRaisesRegex(RuntimeError, "PySide6.QtGui.QImage or Pillow"):
+                with self.assertRaisesRegex(RuntimeError, "PySide6.QtGui.QImage"):
                     toybox.export_rendered_still_outside_repo(
                         png_blocked,
                         look,
@@ -2111,7 +2111,16 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
     def test_phase17_showcase_scenes_fallback_no_pil_and_cli(self) -> None:
         self.assertEqual(
             toybox.SHOWCASE_SCENES,
-            ("dribble", "duel_clash", "special_shot", "keeper_save", "goal_celebration"),
+            (
+                "dribble",
+                "duel_clash",
+                "special_shot",
+                "ball_flight",
+                "keeper_save",
+                "goal_celebration",
+                "penalty_kick",
+                "story_cutscene",
+            ),
         )
         with self.assertRaises(ValueError):
             toybox.normalize_showcase_scene("unknown_scene")
@@ -2139,7 +2148,7 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
                     self.assertTrue(st["ok"])
                     self.assertEqual(st["showcase_scene"], sc)
                     fb_hashes.append(bmp_p.read_bytes())
-                self.assertEqual(len(set(fb_hashes)), 5, "Fallback BMPs must differ across all 5 showcase scenes")
+                self.assertEqual(len(set(fb_hashes)), 8, "Fallback BMPs must differ across all 8 showcase scenes")
 
                 d_keeper = toybox.pick_focus_depth_at_uv(
                     None, look_a, u=0.68, v=0.44, showcase_scene="keeper_save"
@@ -2198,7 +2207,7 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
                     self.assertEqual(st["showcase_scene"], sc)
                     self.assertEqual(bmp_p.read_bytes()[:2], b"BM")
                     hashes.append(int(st["frame_hash"]))
-                self.assertEqual(len(set(hashes)), 5, f"Expected 5 distinct scene hashes for {mode}: {hashes}")
+                self.assertEqual(len(set(hashes)), 8, f"Expected 8 distinct scene hashes for {mode}: {hashes}")
 
             seq_dir = troot / "seq_shot"
             seq_res = toybox.export_toybox_sequence_outside_repo(
@@ -2232,7 +2241,7 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
             try:
                 combo_scenes = [win.scene_combo.itemText(i) for i in range(win.scene_combo.count())]
                 self.assertEqual(combo_scenes, list(toybox.SHOWCASE_SCENES))
-                self.assertIn("F1-F5: Scene", win.status_label.text())
+                self.assertIn("F1-F8: Scene", win.status_label.text())
 
                 # Atomic rejection of invalid scene keeps current scene intact
                 with self.assertRaises(ValueError):
@@ -2246,13 +2255,16 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
                 self.assertTrue(win.last_render_stats.get("ok"))
                 self.assertEqual(win.last_render_stats.get("showcase_scene"), "special_shot")
 
-                # Quick hotkeys F1..F5 cycle all 5 showcase scenes cleanly
+                # Quick hotkeys F1..F8 cycle all 8 showcase scenes cleanly
                 win.preview_label.setFocus()
                 hotkey_pairs = (
                     (Qt.Key.Key_F2, "duel_clash"),
                     (Qt.Key.Key_F3, "special_shot"),
-                    (Qt.Key.Key_F4, "keeper_save"),
-                    (Qt.Key.Key_F5, "goal_celebration"),
+                    (Qt.Key.Key_F4, "ball_flight"),
+                    (Qt.Key.Key_F5, "keeper_save"),
+                    (Qt.Key.Key_F6, "goal_celebration"),
+                    (Qt.Key.Key_F7, "penalty_kick"),
+                    (Qt.Key.Key_F8, "story_cutscene"),
                     (Qt.Key.Key_F1, "dribble"),
                 )
                 for qkey, expected_scene in hotkey_pairs:
@@ -3146,7 +3158,7 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
                 self.assertIsNone(res_bmp["png_path"])
 
                 blocked_png = troot / "nodeps_sheet_blocked.png"
-                with self.assertRaisesRegex(RuntimeError, "PySide6.QtGui.QImage or Pillow"):
+                with self.assertRaisesRegex(RuntimeError, "PySide6.QtGui.QImage"):
                     toybox.export_mood_contact_sheet_outside_repo(
                         blocked_png,
                         look,
@@ -3575,7 +3587,7 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
             guide_md = toybox.format_toybox_shortcuts_guide(format="markdown")
             self.assertTrue(guide_md["ok"])
             self.assertEqual(guide_md["count"], len(toybox.TOYBOX_SHORTCUTS))
-            for token in ("1", "6", "F1 .. F5", "Ctrl+Z / Ctrl+Y", "[ / ]", "Ctrl+S", "Shift+Left-Click", "?"):
+            for token in ("1", "6", "F1 .. F8", "Ctrl+Z / Ctrl+Y", "[ / ]", "Ctrl+S", "Shift+Left-Click", "?"):
                 self.assertIn(token, guide_md["markdown"])
 
             guide_txt = toybox.format_toybox_shortcuts_guide(format="text")
@@ -3705,7 +3717,7 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
                 shortcuts_listed = [
                     dlg.shortcuts_table.item(r, 0).text() for r in range(dlg.shortcuts_table.rowCount())
                 ]
-                for expected_key in ("1", "6", "F1 .. F5", "Ctrl+Z / Ctrl+Y", "[ / ]", "Ctrl+S", "Shift+Left-Click", "?"):
+                for expected_key in ("1", "6", "F1 .. F8", "Ctrl+Z / Ctrl+Y", "[ / ]", "Ctrl+S", "Shift+Left-Click", "?"):
                     self.assertIn(expected_key, shortcuts_listed)
                 QTest.keyClick(dlg, Qt.Key.Key_Escape)
                 app.processEvents()
@@ -3758,6 +3770,188 @@ class Hd2dLookDevToyboxTests(unittest.TestCase):
             finally:
                 win.close()
                 app.processEvents()
+
+    def test_zero_pil_or_pillow_imports_in_toybox_modules(self) -> None:
+        import ast
+
+        for py_path in (
+            Path(__file__).resolve().parent / "hd2d_lookdev_toybox.py",
+            Path(__file__).resolve(),
+        ):
+            tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        top = alias.name.split(".")[0].lower()
+                        self.assertNotIn(top, ("pil", "pillow"), f"Forbidden Pillow import in {py_path}: {alias.name}")
+                elif isinstance(node, ast.ImportFrom):
+                    mod = (node.module or "").split(".")[0].lower()
+                    self.assertNotIn(mod, ("pil", "pillow"), f"Forbidden Pillow import in {py_path}: {node.module}")
+
+    def test_cli_stage_chr_rom_sprite_pack_and_live_snapshot_roundtrip(self) -> None:
+        exe = toybox.find_toybox_binary()
+        if exe is None:
+            self.skipTest("captain-hd2d-toybox binary not compiled in active build directory")
+
+        look_a = toybox.make_default_look()
+        look_b = toybox.make_default_look()
+        with tempfile.TemporaryDirectory(prefix="captain_toybox_stage_chr_") as tmp:
+            troot = Path(tmp)
+            nes_path = troot / "synthetic.nes"
+            nes_bytes = bytearray(16 + 16384 + 8192)
+            nes_bytes[0:4] = b"NES\x1a"
+            nes_bytes[4] = 1
+            nes_bytes[5] = 1
+            for k in range(8192):
+                nes_bytes[16 + 16384 + k] = (k * 17 + 3) & 0xFF
+            nes_path.write_bytes(bytes(nes_bytes))
+
+            snap_path = troot / "live_snap.json"
+            snap_path.write_text(
+                json.dumps(
+                    {
+                        "schema": "captain.hd2d.toybox_live_snapshot.v1",
+                        "scene": "penalty_kick",
+                        "stage": 12,
+                        "frame_num": 19,
+                        "camera": {"tilt_deg": 28.0, "fov_deg": 41.0, "zoom": 1.12, "focal_distance": 0.48},
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            st_chr = toybox.render_toybox_bmp(
+                exe,
+                look_a,
+                look_b,
+                compare_mode="slot_a",
+                showcase_scene="dribble",
+                stage=7,
+                chr_rom=str(nes_path),
+                width=240,
+                height=135,
+                out_bmp=troot / "chr_st7.bmp",
+            )
+            self.assertTrue(st_chr["ok"])
+            self.assertEqual(st_chr["stage"], 7)
+            self.assertGreaterEqual(int(st_chr["chr_tile_count"]), 512)
+
+            st_snap = toybox.render_toybox_bmp(
+                exe,
+                look_a,
+                look_b,
+                compare_mode="slot_a",
+                showcase_scene="penalty_kick",
+                stage=12,
+                live_scene_snapshot=str(snap_path),
+                width=240,
+                height=135,
+                out_bmp=troot / "snap_st12.bmp",
+            )
+            self.assertTrue(st_snap["ok"])
+            self.assertEqual(st_snap["stage"], 12)
+            self.assertEqual(st_snap["showcase_scene"], "penalty_kick")
+            self.assertTrue(st_snap["live_snapshot_active"])
+
+            # Invalid stage bounds must raise ValueError cleanly before launching subprocess.
+            with self.assertRaises(ValueError):
+                toybox.render_toybox_bmp(exe, look_a, look_b, stage=99, out_bmp=troot / "bad.bmp")
+
+            local_pack = REPO_ROOT.parent / "Captain-Majid-analysis" / "local_ct2_texture_pack" / "sprite_pack.json"
+            if not local_pack.is_file():
+                alt_pack = Path(r"F:\Captain-Majid-analysis\local_ct2_texture_pack\sprite_pack.json")
+                if alt_pack.is_file():
+                    local_pack = alt_pack
+            if local_pack.is_file():
+                st_pack = toybox.render_toybox_bmp(
+                    exe,
+                    look_a,
+                    look_b,
+                    compare_mode="slot_a",
+                    showcase_scene="story_cutscene",
+                    stage=15,
+                    sprite_pack=str(local_pack),
+                    width=320,
+                    height=180,
+                    out_bmp=troot / "pack_story.bmp",
+                )
+                self.assertTrue(st_pack["ok"])
+                self.assertEqual(st_pack["stage"], 15)
+                self.assertGreater(int(st_pack["pack_sprite_count"]), 50)
+
+    def test_pyside6_live_capture_stage_kit_and_texture_ui(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PySide6.QtWidgets import QApplication  # type: ignore[import-not-found]
+        except Exception:
+            self.skipTest("PySide6 not installed in active interpreter")
+
+        import socketserver
+        import threading
+
+        class _MockTelemetryHandler(socketserver.StreamRequestHandler):
+            def handle(self) -> None:
+                _ = self.rfile.readline()
+                payload = {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {
+                        "ok": True,
+                        "match_phase": "shot_resolution",
+                        "stage": 14,
+                        "frame_index": 88,
+                        "home_goals": 2,
+                        "away_goals": 1,
+                        "hd2d_camera": {"pitch_tilt_deg": 26.0, "fov_deg": 40.0, "zoom": 1.15},
+                    },
+                }
+                self.wfile.write((json.dumps(payload) + "\n").encode("utf-8"))
+
+        app = QApplication.instance() or QApplication([])
+        win = toybox.launch_toybox_ui()
+        try:
+            self.assertEqual(win.stage_spin.minimum(), 1)
+            self.assertEqual(win.stage_spin.maximum(), 34)
+            win.set_stage(7)
+            app.processEvents()
+            self.assertEqual(win.stage, 7)
+            self.assertEqual(win.stage_spin.value(), 7)
+
+            with socketserver.TCPServer(("127.0.0.1", 0), _MockTelemetryHandler) as srv:
+                port = srv.server_address[1]
+                thr = threading.Thread(target=srv.handle_request, daemon=True)
+                thr.start()
+                cap_res = win.capture_live_frame_from_game_or_recording(port=port)
+                thr.join(timeout=2.0)
+            self.assertTrue(cap_res.get("ok"))
+            self.assertEqual(cap_res.get("source"), "live_rpc")
+            self.assertEqual(win.showcase_scene, "special_shot")
+            self.assertEqual(win.stage, 14)
+
+            with tempfile.TemporaryDirectory(prefix="captain_toybox_live_cap_") as tmp:
+                snap_json = Path(tmp) / "rec_frame.json"
+                snap_json.write_text(
+                    json.dumps(
+                        {
+                            "schema": "captain.hd2d.toybox_live_snapshot.v1",
+                            "scene": "ball_flight",
+                            "stage": 9,
+                            "frame_num": 31,
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                file_res = win.capture_live_frame_from_game_or_recording(snapshot_path=snap_json)
+                self.assertTrue(file_res.get("ok"))
+                self.assertEqual(file_res.get("source"), "snapshot_file")
+                self.assertEqual(win.showcase_scene, "ball_flight")
+                self.assertEqual(win.stage, 9)
+
+            win.clear_live_scene_snapshot()
+            self.assertEqual(win.live_snapshot_path, "")
+        finally:
+            win.close()
+            app.processEvents()
 
 
 if __name__ == "__main__":

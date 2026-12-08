@@ -1,5 +1,6 @@
 #pragma once
 
+#include "captain/classic_agy_sprite_pack.hpp"
 #include "captain/hd2d_cube_lut.hpp"
 
 #include <array>
@@ -20,6 +21,9 @@ inline constexpr std::uint32_t kHd2dToyboxLookFormatVersion = 1u;
 inline constexpr std::size_t kHd2dToyboxMaxJsonBytes = 65536u;
 inline constexpr std::size_t kHd2dToyboxMaxParticles = 160u;
 inline constexpr std::size_t kHd2dToyboxCustomSpriteSlots = 3u;
+inline constexpr std::size_t kHd2dToyboxShowcaseSceneCount = 8u;
+inline constexpr std::uint8_t kHd2dToyboxMinStage = 1u;
+inline constexpr std::uint8_t kHd2dToyboxMaxStage = 34u;
 
 enum class Hd2dToyboxWeatherMood : std::uint8_t {
     clear_day = 0u,
@@ -62,7 +66,17 @@ enum class Hd2dToyboxShowcaseScene : std::uint8_t {
     duel_clash = 1u,
     special_shot = 2u,
     keeper_save = 3u,
-    goal_celebration = 4u
+    goal_celebration = 4u,
+    ball_flight = 5u,
+    penalty_kick = 6u,
+    story_cutscene = 7u
+};
+
+enum class Hd2dToyboxTextureSource : std::uint8_t {
+    synthetic_fallback = 0u,
+    chr_rom = 1u,
+    sprite_pack = 2u,
+    sprite_pack_and_chr = 3u
 };
 
 std::string_view to_string(Hd2dToyboxWeatherMood mood) noexcept;
@@ -72,6 +86,7 @@ std::string_view to_string(Hd2dToyboxCompareMode mode) noexcept;
 std::string_view to_string(Hd2dToyboxBurstKind kind) noexcept;
 std::string_view to_string(Hd2dToyboxBackend backend) noexcept;
 std::string_view to_string(Hd2dToyboxShowcaseScene scene) noexcept;
+std::string_view to_string(Hd2dToyboxTextureSource source) noexcept;
 
 bool parse_hd2d_toybox_weather_mood(std::string_view name, Hd2dToyboxWeatherMood& out) noexcept;
 bool parse_hd2d_toybox_texture_tier(std::string_view name, Hd2dToyboxTextureTier& out) noexcept;
@@ -85,9 +100,51 @@ inline constexpr std::string_view kHd2dToyboxWeatherMoodsSchema = "captain.hd2d.
 inline constexpr std::string_view kHd2dToyboxCameraSweepSchema = "captain.hd2d.toybox_camera_sweep.v1";
 inline constexpr std::string_view kHd2dToyboxMoodMatrixSchema = "captain.hd2d.toybox_mood_matrix.v1";
 inline constexpr std::string_view kHd2dToyboxResolveBundleSchema = "captain.hd2d.toybox_resolve_bundle.v1";
+inline constexpr std::string_view kHd2dToyboxLiveSnapshotSchema = "captain.hd2d.toybox_live_snapshot.v1";
 inline constexpr std::uint32_t kHd2dToyboxMaxSweepFrames = 60u;
 std::string serialize_hd2d_toybox_scenes_json();
 std::string serialize_hd2d_toybox_weather_moods_json();
+
+// Live gameplay scene snapshot captured from Classic host / recording (--dump-live-scene-json or supervisory telemetry).
+struct Hd2dToyboxLiveActorSnapshot {
+    bool active = false;
+    bool is_ball = false;
+    bool is_keeper = false;
+    bool away_team = false;
+    bool flip_x = false;
+    std::uint8_t actor_id = 0u;
+    float x = 0.5f;
+    float y = 0.65f;
+    float height_px = 0.0f;
+    float depth = 0.5f;
+    float scale = 3.0f;
+};
+
+struct Hd2dToyboxLiveSceneSnapshot {
+    bool valid = false;
+    Hd2dToyboxShowcaseScene scene = Hd2dToyboxShowcaseScene::dribble;
+    std::uint8_t stage = 1u;
+    std::uint8_t home_team_id = 0u;
+    std::uint8_t away_team_id = 3u;
+    std::uint8_t home_goals = 0u;
+    std::uint8_t away_goals = 0u;
+    std::uint32_t clock_ticks = 0u;
+    std::uint32_t frame_num = 1u;
+    bool has_camera = false;
+    float tilt_deg = 24.0f;
+    float fov_deg = 42.0f;
+    float camera_height = 1.25f;
+    float zoom = 1.0f;
+    float focal_distance = 0.52f;
+    std::array<Hd2dToyboxLiveActorSnapshot, 4> actors{};
+    Hd2dToyboxLiveActorSnapshot ball{};
+};
+
+// Strictly atomic live-scene snapshot JSON parser (on error, out_snapshot stays unchanged).
+bool parse_hd2d_toybox_live_scene_snapshot_json(
+    std::string_view json_utf8,
+    Hd2dToyboxLiveSceneSnapshot& out_snapshot,
+    std::string* error_out = nullptr);
 
 // External JSON look-development preset for the Phase 0 Toybox workbench.
 struct Hd2dToyboxLookSpec {
@@ -322,6 +379,11 @@ struct Hd2dToyboxRenderStats {
     std::uint64_t frame_hash_fnv1a = 0u;
     std::uint32_t lut_size = 0u;
     bool lut_synthesized = false;
+    std::uint8_t stage = 1u;
+    Hd2dToyboxTextureSource texture_source = Hd2dToyboxTextureSource::synthetic_fallback;
+    bool live_snapshot_active = false;
+    std::uint32_t chr_tile_count = 0u;
+    std::uint32_t pack_sprite_count = 0u;
 };
 
 // Lightweight 2.5D Look-Dev Sandbox Renderer (zero steady heap allocations).
@@ -435,7 +497,7 @@ public:
     bool using_custom_shader() const noexcept;
 
     // Hot-reload custom pixel sprite sheet override (slot 0=striker, 1=defender, 2=ball).
-    // Empty rgba clears custom override back to built-in minimal test pixels.
+    // Empty rgba clears custom override back to built-in minimal test pixels or loaded pack/CHR.
     bool set_custom_sprite_rgba(
         std::size_t slot_index,
         std::uint32_t w,
@@ -443,6 +505,31 @@ public:
         const std::uint8_t* rgba,
         std::size_t rgba_size);
     void clear_custom_sprites() noexcept;
+
+    // Classic authentic graphics integration (ClassicSpritePackRenderer + classic_chr_catalog + local discovery).
+    // Note: Loading/rebaking allocates during configuration; render_sandbox_frame() remains strictly zero-alloc.
+    bool set_stage(std::uint8_t stage_1_to_34, std::string* error_out = nullptr);
+    std::uint8_t stage() const noexcept { return stage_; }
+    bool load_chr_rom_file(const std::string& path_utf8, std::string* error_out = nullptr);
+    bool load_sprite_pack_path(const std::string& dir_or_manifest_utf8, std::string* error_out = nullptr);
+    bool discover_and_load_local_graphics(
+        const std::string& chr_rom_override_utf8 = {},
+        const std::string& sprite_pack_override_utf8 = {},
+        std::string* error_out = nullptr);
+    void clear_classic_graphics();
+    Hd2dToyboxTextureSource texture_source() const noexcept { return texture_source_; }
+    std::uint32_t loaded_chr_tile_count() const noexcept;
+    std::uint32_t loaded_pack_sprite_count() const noexcept;
+    const std::string& loaded_chr_rom_path() const noexcept { return loaded_chr_rom_path_; }
+    const std::string& loaded_sprite_pack_path() const noexcept { return loaded_sprite_pack_path_; }
+
+    // Live scene snapshot state (captured from game/recording; zero-alloc during render).
+    bool set_live_scene_snapshot(const Hd2dToyboxLiveSceneSnapshot& snapshot, std::string* error_out = nullptr);
+    bool load_live_scene_snapshot_json(std::string_view json_utf8, std::string* error_out = nullptr);
+    bool load_live_scene_snapshot_file(const std::string& path_utf8, std::string* error_out = nullptr);
+    void clear_live_scene_snapshot() noexcept;
+    bool has_live_scene_snapshot() const noexcept { return live_snapshot_.valid; }
+    const Hd2dToyboxLiveSceneSnapshot& live_scene_snapshot() const noexcept { return live_snapshot_; }
 
     // Zero-alloc particle simulation & rendering hot path.
     void reset_particles() noexcept;
@@ -474,6 +561,30 @@ private:
         std::uint32_t h = 0u;
         std::vector<std::uint8_t> rgba{};
     };
+
+    struct BakedSpriteBuffer {
+        std::uint32_t w = 0u;
+        std::uint32_t h = 0u;
+        float target_world_h = 16.0f;
+        std::vector<std::uint8_t> rgba{};
+    };
+
+    struct BakedSceneBuffers {
+        std::array<BakedSpriteBuffer, 2> striker_1x{};
+        std::array<BakedSpriteBuffer, 2> striker_2x{};
+        std::array<BakedSpriteBuffer, 2> defender_1x{};
+        std::array<BakedSpriteBuffer, 2> defender_2x{};
+        std::array<BakedSpriteBuffer, 2> keeper_1x{};
+        std::array<BakedSpriteBuffer, 2> keeper_2x{};
+        std::array<BakedSpriteBuffer, 2> ball{};
+        std::array<BakedSpriteBuffer, 2> fx{};
+        BakedSpriteBuffer backdrop{};
+        BakedSpriteBuffer portrait_hero{};
+        BakedSpriteBuffer portrait_rival{};
+    };
+
+    void rebake_sprite_cache();
+    void update_texture_source_flags() noexcept;
 
     void render_view_into(
         const Hd2dToyboxLookSpec& spec,
@@ -533,6 +644,20 @@ private:
 
     std::array<CustomSpriteBuffer, kHd2dToyboxCustomSpriteSlots> custom_sprites_{};
     std::array<Particle, kHd2dToyboxMaxParticles> particles_{};
+
+    std::unique_ptr<ClassicSpritePackRenderer> sprite_pack_{};
+    std::uint8_t stage_ = 1u;
+    Hd2dToyboxTextureSource texture_source_ = Hd2dToyboxTextureSource::synthetic_fallback;
+    std::string loaded_chr_rom_path_{};
+    std::string loaded_sprite_pack_path_{};
+    Hd2dToyboxLiveSceneSnapshot live_snapshot_{};
+    std::array<BakedSceneBuffers, kHd2dToyboxShowcaseSceneCount> scene_baked_{};
+    BakedSpriteBuffer env_crowd_strip_{};
+    BakedSpriteBuffer env_turf_light_{};
+    BakedSpriteBuffer env_turf_dark_{};
+    BakedSpriteBuffer env_turf_line_{};
+    BakedSpriteBuffer env_goal_net_{};
+    BakedSpriteBuffer env_goal_post_{};
 
     std::vector<std::uint8_t> rgba_out_{};
     std::vector<std::uint8_t> rgba_left_tmp_{};

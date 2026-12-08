@@ -1,5 +1,7 @@
 #include "captain/hd2d_toybox_session.hpp"
 
+#include "captain/classic_chr_catalog.hpp"
+#include "captain/classic_pc_first_run_config.hpp"
 #include "captain/hd2d_gl_postprocess.hpp"
 
 #include <algorithm>
@@ -104,7 +106,8 @@ void synthetic_palette_rgba(
     std::uint8_t idx,
     std::uint8_t kit_variant,
     bool classic_flat,
-    std::uint8_t out_rgba[4]) noexcept {
+    std::uint8_t out_rgba[4],
+    std::uint8_t stage_1_to_34 = 1u) noexcept {
     if (idx == 0u) {
         out_rgba[0] = 0u;
         out_rgba[1] = 0u;
@@ -114,6 +117,50 @@ void synthetic_palette_rgba(
     }
     const bool defender_variant = (kit_variant == 1u);
     const bool keeper_variant = (kit_variant == 2u);
+    if (stage_1_to_34 > 1u && stage_1_to_34 <= kHd2dToyboxMaxStage) {
+        const std::uint8_t tid = static_cast<std::uint8_t>(stage_1_to_34 - 1u);
+        const Ct2TeamKitPaletteSpec& tk = ct2_gameplay_palette_count() > 0u
+            ? [&]() noexcept -> const Ct2TeamKitPaletteSpec& {
+                  const Ct2TeamKitPaletteSpec* ptr = find_ct2_team_kit_palette(tid);
+                  return ptr != nullptr ? *ptr : *find_ct2_team_kit_palette(0u);
+              }()
+            : *find_ct2_team_kit_palette(0u);
+        const auto& nes_pal = nes_master_palette();
+        const ClassicNesSubpaletteIndices& sub =
+            keeper_variant ? tk.away_keeper_subpalette : (defender_variant ? tk.away_field_subpalette : tk.home_field_subpalette);
+        const ClassicRgbaColor prim = nes_pal[sub[1] & 0x3Fu];
+        const ClassicRgbaColor sec = nes_pal[sub[2] & 0x3Fu];
+        const ClassicRgbaColor skin_c = nes_pal[sub[3] & 0x3Fu];
+        switch (idx) {
+        case 1u:
+            out_rgba[0] = keeper_variant ? 22u : (defender_variant ? 40u : 56u);
+            out_rgba[1] = keeper_variant ? 48u : (defender_variant ? 36u : 32u);
+            out_rgba[2] = keeper_variant ? 64u : (defender_variant ? 44u : 24u);
+            break;
+        case 2u:
+            out_rgba[0] = skin_c.r;
+            out_rgba[1] = skin_c.g;
+            out_rgba[2] = skin_c.b;
+            break;
+        case 3u:
+            out_rgba[0] = prim.r;
+            out_rgba[1] = prim.g;
+            out_rgba[2] = prim.b;
+            break;
+        case 4u:
+            out_rgba[0] = sec.r;
+            out_rgba[1] = sec.g;
+            out_rgba[2] = sec.b;
+            break;
+        default:
+            out_rgba[0] = keeper_variant ? 244u : 24u;
+            out_rgba[1] = keeper_variant ? 248u : 28u;
+            out_rgba[2] = keeper_variant ? 252u : 38u;
+            break;
+        }
+        out_rgba[3] = 255u;
+        return;
+    }
     switch (idx) {
     case 1u: // Hair / cap
         out_rgba[0] = keeper_variant ? 22u : (defender_variant ? 40u : 56u);
@@ -588,6 +635,36 @@ bool read_utf8_file_bounded(
     return true;
 }
 
+bool read_binary_file_bounded(
+    const std::filesystem::path& p,
+    std::size_t max_bytes,
+    std::vector<std::uint8_t>& out_bytes,
+    std::string* error_out) {
+    std::error_code ec;
+    const std::filesystem::file_status st = std::filesystem::symlink_status(p, ec);
+    if (ec || std::filesystem::is_symlink(st) || !std::filesystem::is_regular_file(p, ec)) {
+        if (error_out != nullptr) { *error_out = "Missing or non-regular binary file: " + p.u8string(); }
+        return false;
+    }
+    const auto sz = std::filesystem::file_size(p, ec);
+    if (ec || sz == 0u || sz > max_bytes) {
+        if (error_out != nullptr) { *error_out = "Invalid binary file size: " + p.u8string(); }
+        return false;
+    }
+    std::ifstream in(p, std::ios::binary);
+    if (!in) {
+        if (error_out != nullptr) { *error_out = "Unable to open binary file: " + p.u8string(); }
+        return false;
+    }
+    std::vector<std::uint8_t> tmp(static_cast<std::size_t>(sz));
+    if (!in.read(reinterpret_cast<char*>(tmp.data()), static_cast<std::streamsize>(sz))) {
+        if (error_out != nullptr) { *error_out = "Failed reading binary file: " + p.u8string(); }
+        return false;
+    }
+    out_bytes = std::move(tmp);
+    return true;
+}
+
 void set_err(std::string* err, std::string_view msg) {
     if (err != nullptr) {
         *err = std::string(msg);
@@ -766,7 +843,10 @@ void draw_stadium_goal(
     std::vector<std::uint8_t>& rgba,
     std::vector<float>& depth_buf,
     float goal_x,
-    float back_x) noexcept {
+    float back_x,
+    const std::uint8_t* net_tex_rgba = nullptr,
+    std::uint32_t net_tex_w = 0u,
+    std::uint32_t net_tex_h = 0u) noexcept {
     const float v_far = 0.34f;
     const float v_near = 0.68f;
     const float goal_h = 44.0f;
@@ -809,6 +889,33 @@ void draw_stadium_goal(
     const std::uint8_t net_g = (proj.classic_flat || skip_postprocess) ? 220u : float_to_u8(0.88f * spec.ambient_g);
     const std::uint8_t net_b = (proj.classic_flat || skip_postprocess) ? 230u : float_to_u8(0.92f * spec.ambient_b);
     const float net_a = proj.classic_flat ? 0.42f : 0.52f;
+
+    // Optional real CT2 goal-net texture projected onto the 3D back net quad.
+    if (!proj.classic_flat && net_tex_rgba != nullptr && net_tex_w > 0u && net_tex_h > 0u) {
+        const int steps_u = std::max(8, std::abs(by1 - by0) / 2);
+        const int steps_v = std::max(8, static_cast<int>(std::lround(back_h * proj.scale_at_v(v_near))));
+        for (int iu = 0; iu <= steps_u; ++iu) {
+            const float fu = static_cast<float>(iu) / static_cast<float>(steps_u);
+            const float v = v_far + (v_near - v_far) * fu;
+            const float dv = proj.ground_depth(v);
+            const std::uint32_t tx = static_cast<std::uint32_t>(fu * 3.0f * static_cast<float>(net_tex_w)) % net_tex_w;
+            for (int iv = 0; iv <= steps_v; ++iv) {
+                const float fv = static_cast<float>(iv) / static_cast<float>(steps_v);
+                const std::uint32_t ty = static_cast<std::uint32_t>(fv * 2.0f * static_cast<float>(net_tex_h)) % net_tex_h;
+                const std::size_t ti = (static_cast<std::size_t>(ty) * net_tex_w + tx) * 4u;
+                const std::uint8_t ta = net_tex_rgba[ti + 3u];
+                if (ta < 32u) {
+                    continue;
+                }
+                int px = 0, py = 0;
+                proj.project(back_x, v, back_h * (1.0f - fv), px, py);
+                const std::uint8_t tr = skip_postprocess ? net_tex_rgba[ti + 0u] : float_to_u8((static_cast<float>(net_tex_rgba[ti + 0u]) / 255.0f) * spec.ambient_r);
+                const std::uint8_t tg = skip_postprocess ? net_tex_rgba[ti + 1u] : float_to_u8((static_cast<float>(net_tex_rgba[ti + 1u]) / 255.0f) * spec.ambient_g);
+                const std::uint8_t tb = skip_postprocess ? net_tex_rgba[ti + 2u] : float_to_u8((static_cast<float>(net_tex_rgba[ti + 2u]) / 255.0f) * spec.ambient_b);
+                blend_pixel_depth(rgba, depth_buf, proj, px, py, dv, tr, tg, tb, (static_cast<float>(ta) / 255.0f) * 0.55f);
+            }
+        }
+    }
 
     // Horizontal & vertical mesh on back wall
     for (int row = 1; row <= 4; ++row) {
@@ -943,8 +1050,16 @@ struct SceneCameraView {
     float spotlight_gain = 0.0f;
 };
 
+enum class ActorRole : std::uint8_t {
+    striker = 0u,
+    defender = 1u,
+    keeper = 2u,
+    ball = 3u
+};
+
 struct SceneActorSpec {
     std::size_t slot = 0u;
+    ActorRole role = ActorRole::striker;
     float cx = 0.5f;
     float foot_y = 0.65f;
     float height_px = 0.0f;
@@ -965,6 +1080,13 @@ struct SceneStage {
     float trail_dy = 0.05f;
     bool draw_goal_net_ripple = false;
     bool draw_celebration_confetti = false;
+    bool has_fx = false;
+    float fx_cx = 0.50f;
+    float fx_foot_y = 0.56f;
+    float fx_height_px = 12.0f;
+    float fx_depth = 0.42f;
+    float fx_scale = 2.4f;
+    bool show_story_portraits = false;
 };
 
 SceneCameraView get_scene_camera_view(Hd2dToyboxShowcaseScene scene) noexcept {
@@ -975,10 +1097,16 @@ SceneCameraView get_scene_camera_view(Hd2dToyboxShowcaseScene scene) noexcept {
         return {0.02f, 1.18f, -0.02f, 1.12f, 1.15f, 0.49f, 0.63f, 0.16f};
     case Hd2dToyboxShowcaseScene::special_shot:
         return {-0.22f, 1.14f, -0.015f, 1.18f, 1.32f, 0.58f, 0.54f, 0.24f};
+    case Hd2dToyboxShowcaseScene::ball_flight:
+        return {-0.10f, 1.08f, -0.025f, 1.08f, 1.18f, 0.50f, 0.44f, 0.18f};
     case Hd2dToyboxShowcaseScene::keeper_save:
         return {-0.34f, 1.26f, 0.02f, 1.15f, 1.25f, 0.62f, 0.50f, 0.22f};
     case Hd2dToyboxShowcaseScene::goal_celebration:
         return {-0.28f, 1.16f, -0.03f, 1.08f, 1.40f, 0.46f, 0.56f, 0.26f};
+    case Hd2dToyboxShowcaseScene::penalty_kick:
+        return {-0.30f, 1.22f, 0.01f, 1.16f, 1.28f, 0.54f, 0.56f, 0.22f};
+    case Hd2dToyboxShowcaseScene::story_cutscene:
+        return {0.0f, 1.12f, 0.05f, 1.04f, 1.10f, 0.50f, 0.52f, 0.20f};
     default:
         return {0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.50f, 0.66f, 0.0f};
     }
@@ -988,7 +1116,8 @@ SceneStage build_scene_stage(
     Hd2dToyboxShowcaseScene scene,
     float eff_zoom,
     float anim_phase,
-    float run_bob) noexcept {
+    float run_bob,
+    const Hd2dToyboxLiveSceneSnapshot* live = nullptr) noexcept {
     SceneStage st{};
     st.cam = get_scene_camera_view(scene);
     const float wave = std::sin(anim_phase * 2.0f * kPi);
@@ -997,54 +1126,156 @@ SceneStage build_scene_stage(
     switch (scene) {
     case Hd2dToyboxShowcaseScene::dribble:
         st.actors = {{
-            {1u, 0.67f, 0.53f, 0.0f, 0.62f, 2.5f * eff_zoom, 1u, false, true,  true},
-            {0u, 0.46f, 0.69f + run_bob, 0.0f, 0.49f, 3.1f * eff_zoom, 0u, false, false, true},
-            {2u, 0.56f, 0.70f, 0.0f, 0.48f, 2.2f * eff_zoom, 0u, true,  false, true},
-            {0u, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
+            {1u, ActorRole::defender, 0.67f, 0.53f, 0.0f, 0.62f, 2.5f * eff_zoom, 1u, false, true,  true},
+            {0u, ActorRole::striker,  0.46f, 0.69f + run_bob, 0.0f, 0.49f, 3.1f * eff_zoom, 0u, false, false, true},
+            {2u, ActorRole::ball,     0.56f, 0.70f, 0.0f, 0.48f, 2.2f * eff_zoom, 0u, true,  false, true},
+            {0u, ActorRole::striker,  0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
         }};
         break;
     case Hd2dToyboxShowcaseScene::duel_clash:
         st.actors = {{
-            {1u, 0.74f, 0.48f, 0.0f, 0.70f, 2.1f * eff_zoom, 1u, false, true,  true},
-            {1u, 0.59f, 0.68f, 0.0f, 0.45f, 3.4f * eff_zoom, 1u, false, true,  true},
-            {0u, 0.39f, 0.71f + run_bob * 0.6f, 0.0f, 0.42f, 3.5f * eff_zoom, 0u, false, false, true},
-            {2u, 0.49f, 0.64f, 6.0f + abs_wave * 2.5f, 0.41f, 2.4f * eff_zoom, 0u, true,  false, true}
+            {1u, ActorRole::defender, 0.74f, 0.48f, 0.0f, 0.70f, 2.1f * eff_zoom, 1u, false, true,  true},
+            {1u, ActorRole::defender, 0.59f, 0.68f, 0.0f, 0.45f, 3.4f * eff_zoom, 1u, false, true,  true},
+            {0u, ActorRole::striker,  0.39f, 0.71f + run_bob * 0.6f, 0.0f, 0.42f, 3.5f * eff_zoom, 0u, false, false, true},
+            {2u, ActorRole::ball,     0.49f, 0.64f, 6.0f + abs_wave * 2.5f, 0.41f, 2.4f * eff_zoom, 0u, true,  false, true}
         }};
         st.draw_clash_aura = true;
+        st.has_fx = true;
+        st.fx_cx = 0.49f;
+        st.fx_foot_y = 0.58f;
+        st.fx_height_px = 6.0f;
+        st.fx_depth = 0.40f;
+        st.fx_scale = 2.1f * eff_zoom;
         break;
     case Hd2dToyboxShowcaseScene::special_shot:
         st.actors = {{
-            {1u, 0.54f, 0.57f, 0.0f, 0.56f, 2.6f * eff_zoom, 1u, false, true,  true},
-            {0u, 0.30f, 0.71f + run_bob * 0.4f, 0.0f, 0.46f, 3.3f * eff_zoom, 0u, false, false, true},
-            {2u, 0.66f, 0.56f, 18.0f + wave * 3.5f, 0.40f, 2.5f * eff_zoom, 0u, true,  false, true},
-            {0u, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
+            {1u, ActorRole::defender, 0.54f, 0.57f, 0.0f, 0.56f, 2.6f * eff_zoom, 1u, false, true,  true},
+            {0u, ActorRole::striker,  0.30f, 0.71f + run_bob * 0.4f, 0.0f, 0.46f, 3.3f * eff_zoom, 0u, false, false, true},
+            {2u, ActorRole::ball,     0.66f, 0.56f, 18.0f + wave * 3.5f, 0.40f, 2.5f * eff_zoom, 0u, true,  false, true},
+            {0u, ActorRole::striker,  0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
         }};
         st.draw_ball_trail = true;
         st.trail_dx = -0.14f;
         st.trail_dy = 0.05f;
+        st.has_fx = true;
+        st.fx_cx = 0.58f;
+        st.fx_foot_y = 0.55f;
+        st.fx_height_px = 14.0f;
+        st.fx_depth = 0.41f;
+        st.fx_scale = 2.6f * eff_zoom;
+        break;
+    case Hd2dToyboxShowcaseScene::ball_flight:
+        st.actors = {{
+            {1u, ActorRole::defender, 0.62f, 0.58f, 0.0f, 0.55f, 2.7f * eff_zoom, 1u, false, true,  true},
+            {0u, ActorRole::striker,  0.24f, 0.74f + run_bob * 0.5f, 0.0f, 0.39f, 3.2f * eff_zoom, 0u, false, false, true},
+            {2u, ActorRole::ball,     0.50f, 0.55f, 34.0f + wave * 4.5f, 0.44f, 2.5f * eff_zoom, 0u, true,  false, true},
+            {0u, ActorRole::striker,  0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
+        }};
+        st.draw_ball_trail = true;
+        st.trail_dx = -0.15f;
+        st.trail_dy = 0.06f;
+        st.has_fx = true;
+        st.fx_cx = 0.43f;
+        st.fx_foot_y = 0.54f;
+        st.fx_height_px = 26.0f;
+        st.fx_depth = 0.45f;
+        st.fx_scale = 2.2f * eff_zoom;
         break;
     case Hd2dToyboxShowcaseScene::keeper_save:
         st.actors = {{
-            {1u, 0.68f, 0.58f, 11.0f + abs_wave * 5.0f, 0.54f, 3.1f * eff_zoom, 2u, false, true,  true},
-            {2u, 0.56f, 0.52f, 23.0f, 0.45f, 2.4f * eff_zoom, 0u, true,  false, true},
-            {0u, 0.25f, 0.78f, 0.0f, 0.34f, 3.4f * eff_zoom, 0u, false, false, true},
-            {0u, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
+            {1u, ActorRole::keeper,  0.68f, 0.58f, 11.0f + abs_wave * 5.0f, 0.54f, 3.1f * eff_zoom, 2u, false, true,  true},
+            {2u, ActorRole::ball,    0.56f, 0.52f, 23.0f, 0.45f, 2.4f * eff_zoom, 0u, true,  false, true},
+            {0u, ActorRole::striker, 0.25f, 0.78f, 0.0f, 0.34f, 3.4f * eff_zoom, 0u, false, false, true},
+            {0u, ActorRole::striker, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
         }};
         st.draw_ball_trail = true;
         st.trail_dx = -0.12f;
         st.trail_dy = 0.08f;
+        st.has_fx = true;
+        st.fx_cx = 0.62f;
+        st.fx_foot_y = 0.54f;
+        st.fx_height_px = 18.0f;
+        st.fx_depth = 0.48f;
+        st.fx_scale = 2.2f * eff_zoom;
         break;
     case Hd2dToyboxShowcaseScene::goal_celebration:
         st.actors = {{
-            {1u, 0.59f, 0.54f, 0.0f, 0.64f, 2.4f * eff_zoom, 1u, false, true,  true},
-            {2u, 0.80f, 0.53f, 4.0f + abs_wave * 2.0f, 0.60f, 2.1f * eff_zoom, 0u, true,  false, true},
-            {0u, 0.43f, 0.67f, 12.0f * abs_wave, 0.43f, 3.4f * eff_zoom, 0u, false, false, true},
-            {0u, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
+            {1u, ActorRole::defender, 0.59f, 0.54f, 0.0f, 0.64f, 2.4f * eff_zoom, 1u, false, true,  true},
+            {2u, ActorRole::ball,     0.80f, 0.53f, 4.0f + abs_wave * 2.0f, 0.60f, 2.1f * eff_zoom, 0u, true,  false, true},
+            {0u, ActorRole::striker,  0.43f, 0.67f, 12.0f * abs_wave, 0.43f, 3.4f * eff_zoom, 0u, false, false, true},
+            {0u, ActorRole::striker,  0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
         }};
         st.draw_goal_net_ripple = true;
         st.draw_celebration_confetti = true;
+        st.has_fx = true;
+        st.fx_cx = 0.43f;
+        st.fx_foot_y = 0.63f;
+        st.fx_height_px = 18.0f;
+        st.fx_depth = 0.44f;
+        st.fx_scale = 2.5f * eff_zoom;
+        break;
+    case Hd2dToyboxShowcaseScene::penalty_kick:
+        st.actors = {{
+            {1u, ActorRole::keeper,  0.78f, 0.54f, 0.0f, 0.63f, 2.6f * eff_zoom, 2u, false, true,  true},
+            {0u, ActorRole::striker, 0.38f, 0.72f + run_bob * 0.4f, 0.0f, 0.42f, 3.4f * eff_zoom, 0u, false, false, true},
+            {2u, ActorRole::ball,    0.54f, 0.66f, 0.0f, 0.48f, 2.3f * eff_zoom, 0u, true,  false, true},
+            {0u, ActorRole::striker, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
+        }};
+        st.has_fx = true;
+        st.fx_cx = 0.50f;
+        st.fx_foot_y = 0.64f;
+        st.fx_height_px = 6.0f;
+        st.fx_depth = 0.46f;
+        st.fx_scale = 2.0f * eff_zoom;
+        break;
+    case Hd2dToyboxShowcaseScene::story_cutscene:
+        st.actors = {{
+            {1u, ActorRole::defender, 0.65f, 0.69f, 0.0f, 0.47f, 3.4f * eff_zoom, 1u, false, true,  true},
+            {0u, ActorRole::striker,  0.35f, 0.71f, 0.0f, 0.44f, 3.5f * eff_zoom, 0u, false, false, true},
+            {2u, ActorRole::ball,     0.50f, 0.75f, 0.0f, 0.40f, 2.1f * eff_zoom, 0u, true,  false, true},
+            {0u, ActorRole::striker,  0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0u, false, false, false}
+        }};
+        st.show_story_portraits = true;
         break;
     }
+
+    if (live != nullptr && live->valid && live->scene == scene) {
+        std::size_t live_actor_idx = 0u;
+        for (SceneActorSpec& act : st.actors) {
+            if (act.is_ball && live->ball.active) {
+                act.cx = clampf(live->ball.x, 0.05f, 0.95f);
+                act.foot_y = clampf(live->ball.y, 0.30f, 0.94f);
+                act.height_px = clampf(live->ball.height_px, 0.0f, 96.0f);
+                act.depth = clampf(live->ball.depth, 0.15f, 0.88f);
+                act.scale = clampf(live->ball.scale, 1.0f, 5.0f) * eff_zoom;
+                act.flip_x = live->ball.flip_x;
+                act.active = true;
+            } else if (!act.is_ball && live_actor_idx < live->actors.size() && live->actors[live_actor_idx].active) {
+                const Hd2dToyboxLiveActorSnapshot& la = live->actors[live_actor_idx++];
+                act.cx = clampf(la.x, 0.05f, 0.95f);
+                act.foot_y = clampf(la.y, 0.30f, 0.94f);
+                act.height_px = clampf(la.height_px, 0.0f, 96.0f);
+                act.depth = clampf(la.depth, 0.15f, 0.88f);
+                act.scale = clampf(la.scale, 1.0f, 5.0f) * eff_zoom;
+                act.flip_x = la.flip_x;
+                if (la.is_keeper) {
+                    act.role = ActorRole::keeper;
+                    act.kit_variant = 2u;
+                    act.slot = 1u;
+                } else if (la.away_team) {
+                    act.role = ActorRole::defender;
+                    act.kit_variant = 1u;
+                    act.slot = 1u;
+                } else {
+                    act.role = ActorRole::striker;
+                    act.kit_variant = 0u;
+                    act.slot = 0u;
+                }
+                act.active = true;
+            }
+        }
+    }
+
     return st;
 }
 
@@ -1213,9 +1444,22 @@ std::string_view to_string(Hd2dToyboxShowcaseScene scene) noexcept {
     case Hd2dToyboxShowcaseScene::dribble: return "dribble";
     case Hd2dToyboxShowcaseScene::duel_clash: return "duel_clash";
     case Hd2dToyboxShowcaseScene::special_shot: return "special_shot";
+    case Hd2dToyboxShowcaseScene::ball_flight: return "ball_flight";
     case Hd2dToyboxShowcaseScene::keeper_save: return "keeper_save";
     case Hd2dToyboxShowcaseScene::goal_celebration: return "goal_celebration";
+    case Hd2dToyboxShowcaseScene::penalty_kick: return "penalty_kick";
+    case Hd2dToyboxShowcaseScene::story_cutscene: return "story_cutscene";
     default: return "dribble";
+    }
+}
+
+std::string_view to_string(Hd2dToyboxTextureSource source) noexcept {
+    switch (source) {
+    case Hd2dToyboxTextureSource::chr_rom: return "chr_rom";
+    case Hd2dToyboxTextureSource::sprite_pack: return "sprite_pack";
+    case Hd2dToyboxTextureSource::sprite_pack_and_chr: return "sprite_pack_and_chr";
+    case Hd2dToyboxTextureSource::synthetic_fallback:
+    default: return "synthetic_fallback";
     }
 }
 
@@ -1262,10 +1506,13 @@ bool parse_hd2d_toybox_backend(std::string_view name, Hd2dToyboxBackend& out) no
 
 bool parse_hd2d_toybox_showcase_scene(std::string_view name, Hd2dToyboxShowcaseScene& out) noexcept {
     if (name == "dribble") { out = Hd2dToyboxShowcaseScene::dribble; return true; }
-    if (name == "duel_clash") { out = Hd2dToyboxShowcaseScene::duel_clash; return true; }
-    if (name == "special_shot") { out = Hd2dToyboxShowcaseScene::special_shot; return true; }
-    if (name == "keeper_save") { out = Hd2dToyboxShowcaseScene::keeper_save; return true; }
+    if (name == "duel_clash" || name == "duel") { out = Hd2dToyboxShowcaseScene::duel_clash; return true; }
+    if (name == "special_shot" || name == "shot_charge") { out = Hd2dToyboxShowcaseScene::special_shot; return true; }
+    if (name == "ball_flight" || name == "pass_flight") { out = Hd2dToyboxShowcaseScene::ball_flight; return true; }
+    if (name == "keeper_save" || name == "shot_keeper") { out = Hd2dToyboxShowcaseScene::keeper_save; return true; }
     if (name == "goal_celebration") { out = Hd2dToyboxShowcaseScene::goal_celebration; return true; }
+    if (name == "penalty_kick") { out = Hd2dToyboxShowcaseScene::penalty_kick; return true; }
+    if (name == "story_cutscene" || name == "cutscene" || name == "kickoff") { out = Hd2dToyboxShowcaseScene::story_cutscene; return true; }
     return false;
 }
 
@@ -1276,15 +1523,18 @@ std::string serialize_hd2d_toybox_scenes_json() {
         const char* pitch_zone;
         float recommended_focal;
     };
-    static constexpr std::array<SceneMeta, 5> kMeta = {{
+    static constexpr std::array<SceneMeta, 8> kMeta = {{
         {Hd2dToyboxShowcaseScene::dribble, "Midfield Dribble", "midfield", 0.49f},
         {Hd2dToyboxShowcaseScene::duel_clash, "Midfield Duel Clash", "center_circle", 0.42f},
         {Hd2dToyboxShowcaseScene::special_shot, "Special Shot Wind-Up", "penalty_arc", 0.44f},
+        {Hd2dToyboxShowcaseScene::ball_flight, "Long Ball Flight", "wing_to_box", 0.45f},
         {Hd2dToyboxShowcaseScene::keeper_save, "Keeper Save Dive", "goal_mouth", 0.54f},
         {Hd2dToyboxShowcaseScene::goal_celebration, "Goal Net Celebration", "corner_net", 0.44f},
+        {Hd2dToyboxShowcaseScene::penalty_kick, "Penalty Kick Showdown", "penalty_spot", 0.48f},
+        {Hd2dToyboxShowcaseScene::story_cutscene, "Story Cutscene / Locker Room", "locker_room", 0.46f},
     }};
     std::string out;
-    out.reserve(640u);
+    out.reserve(1024u);
     out += "{\"schema\":\"";
     out += kHd2dToyboxScenesSchema;
     out += "\",\"scenes\":[";
@@ -2308,7 +2558,8 @@ bool import_hd2d_toybox_look_pack(
     return true;
 }
 
-Hd2dToyboxRenderer::Hd2dToyboxRenderer() = default;
+Hd2dToyboxRenderer::Hd2dToyboxRenderer()
+    : sprite_pack_(std::make_unique<ClassicSpritePackRenderer>()) {}
 
 Hd2dToyboxRenderer::~Hd2dToyboxRenderer() {
     if (gl_pass_) {
@@ -2323,6 +2574,463 @@ Hd2dToyboxRenderer::~Hd2dToyboxRenderer() {
         cpu_pass_->shutdown();
         cpu_pass_.reset();
     }
+}
+
+namespace {
+
+bool skip_json_value(JsonCursor& c, int depth = 0) noexcept {
+    if (depth > 32) {
+        return false;
+    }
+    c.skip_ws();
+    if (c.eof()) {
+        return false;
+    }
+    const char ch = c.peek();
+    if (ch == '"') {
+        std::string tmp;
+        return parse_json_string(c, tmp);
+    }
+    if (ch == 't' || ch == 'f') {
+        bool b = false;
+        return parse_json_bool(c, b);
+    }
+    if (ch == 'n') {
+        if (c.src.substr(c.pos).rfind("null", 0u) == 0u) {
+            c.pos += 4u;
+            return true;
+        }
+        return false;
+    }
+    if (ch == '{') {
+        ++c.pos;
+        c.skip_ws();
+        if (c.peek() == '}') {
+            ++c.pos;
+            return true;
+        }
+        while (true) {
+            std::string k;
+            if (!parse_json_string(c, k) || !c.consume(':') || !skip_json_value(c, depth + 1)) {
+                return false;
+            }
+            c.skip_ws();
+            if (c.peek() == '}') {
+                ++c.pos;
+                return true;
+            }
+            if (!c.consume(',')) {
+                return false;
+            }
+        }
+    }
+    if (ch == '[') {
+        ++c.pos;
+        c.skip_ws();
+        if (c.peek() == ']') {
+            ++c.pos;
+            return true;
+        }
+        while (true) {
+            if (!skip_json_value(c, depth + 1)) {
+                return false;
+            }
+            c.skip_ws();
+            if (c.peek() == ']') {
+                ++c.pos;
+                return true;
+            }
+            if (!c.consume(',')) {
+                return false;
+            }
+        }
+    }
+    float fv = 0.0f;
+    return parse_json_float(c, fv);
+}
+
+bool map_match_phase_to_scene(std::string_view phase, Hd2dToyboxShowcaseScene& out) noexcept {
+    if (parse_hd2d_toybox_showcase_scene(phase, out)) {
+        return true;
+    }
+    if (contains_ci_substr(phase, "penalty")) {
+        out = Hd2dToyboxShowcaseScene::penalty_kick;
+        return true;
+    }
+    if (contains_ci_substr(phase, "celebrat") || contains_ci_substr(phase, "goal_scored")) {
+        out = Hd2dToyboxShowcaseScene::goal_celebration;
+        return true;
+    }
+    if (contains_ci_substr(phase, "keeper") || contains_ci_substr(phase, "save") || contains_ci_substr(phase, "catch")) {
+        out = Hd2dToyboxShowcaseScene::keeper_save;
+        return true;
+    }
+    if (contains_ci_substr(phase, "flight") || contains_ci_substr(phase, "pass")) {
+        out = Hd2dToyboxShowcaseScene::ball_flight;
+        return true;
+    }
+    if (contains_ci_substr(phase, "shot")) {
+        out = Hd2dToyboxShowcaseScene::special_shot;
+        return true;
+    }
+    if (contains_ci_substr(phase, "duel") || contains_ci_substr(phase, "contact") ||
+        contains_ci_substr(phase, "menu") || contains_ci_substr(phase, "tackle")) {
+        out = Hd2dToyboxShowcaseScene::duel_clash;
+        return true;
+    }
+    if (contains_ci_substr(phase, "story") || contains_ci_substr(phase, "cutscene") || contains_ci_substr(phase, "halftime")) {
+        out = Hd2dToyboxShowcaseScene::story_cutscene;
+        return true;
+    }
+    if (contains_ci_substr(phase, "dribble") || contains_ci_substr(phase, "control") || contains_ci_substr(phase, "field")) {
+        out = Hd2dToyboxShowcaseScene::dribble;
+        return true;
+    }
+    return false;
+}
+
+float normalize_snapshot_coord(float v) noexcept {
+    if (!std::isfinite(v)) {
+        return 0.5f;
+    }
+    if (v > 1.5f) {
+        return clampf(v / 255.0f, 0.05f, 0.95f);
+    }
+    return clampf(v, 0.05f, 0.95f);
+}
+
+bool parse_live_actor_obj(JsonCursor& c, Hd2dToyboxLiveActorSnapshot& out, std::string* error_out) {
+    if (!c.consume('{')) {
+        set_err(error_out, "Expected '{' for actor object in live snapshot");
+        return false;
+    }
+    Hd2dToyboxLiveActorSnapshot act{};
+    act.active = true;
+    bool first = true;
+    while (true) {
+        c.skip_ws();
+        if (c.peek() == '}') {
+            ++c.pos;
+            break;
+        }
+        if (!first && !c.consume(',')) {
+            set_err(error_out, "Malformed actor object in live snapshot");
+            return false;
+        }
+        first = false;
+        std::string key;
+        if (!parse_json_string(c, key) || !c.consume(':')) {
+            set_err(error_out, "Invalid actor key in live snapshot");
+            return false;
+        }
+        if (key == "x") {
+            float v = 0.5f;
+            if (!parse_json_float(c, v)) { return false; }
+            act.x = normalize_snapshot_coord(v);
+        } else if (key == "y" || key == "foot_y") {
+            float v = 0.65f;
+            if (!parse_json_float(c, v)) { return false; }
+            act.y = clampf(v > 1.5f ? (0.38f + (v / 255.0f) * 0.50f) : v, 0.30f, 0.94f);
+        } else if (key == "height_px" || key == "height" || key == "z") {
+            float v = 0.0f;
+            if (!parse_json_float(c, v)) { return false; }
+            act.height_px = clampf(v, 0.0f, 96.0f);
+        } else if (key == "depth") {
+            float v = 0.5f;
+            if (!parse_json_float(c, v)) { return false; }
+            act.depth = clampf(v, 0.15f, 0.88f);
+        } else if (key == "scale") {
+            float v = 3.0f;
+            if (!parse_json_float(c, v)) { return false; }
+            act.scale = clampf(v, 1.0f, 5.0f);
+        } else if (key == "actor_id" || key == "id") {
+            float v = 0.0f;
+            if (!parse_json_float(c, v)) { return false; }
+            act.actor_id = static_cast<std::uint8_t>(std::clamp<int>(static_cast<int>(std::lround(v)), 0, 255));
+        } else if (key == "is_keeper" || key == "keeper") {
+            if (!parse_json_bool(c, act.is_keeper)) { return false; }
+        } else if (key == "is_ball" || key == "ball") {
+            if (!parse_json_bool(c, act.is_ball)) { return false; }
+        } else if (key == "away_team" || key == "away") {
+            if (!parse_json_bool(c, act.away_team)) { return false; }
+        } else if (key == "flip_x") {
+            if (!parse_json_bool(c, act.flip_x)) { return false; }
+        } else if (key == "team") {
+            std::string tv;
+            c.skip_ws();
+            if (c.peek() == '"') {
+                if (!parse_json_string(c, tv)) { return false; }
+                act.away_team = (tv == "away" || tv == "opponent" || tv == "rival");
+            } else {
+                float v = 0.0f;
+                if (!parse_json_float(c, v)) { return false; }
+                act.away_team = (static_cast<int>(std::lround(v)) != 0);
+            }
+        } else if (key == "role") {
+            std::string rv;
+            if (!parse_json_string(c, rv)) { return false; }
+            if (rv == "keeper" || rv == "gk") { act.is_keeper = true; act.away_team = true; }
+            else if (rv == "defender") { act.away_team = true; }
+            else if (rv == "ball") { act.is_ball = true; }
+        } else {
+            if (!skip_json_value(c)) { return false; }
+        }
+    }
+    out = act;
+    return true;
+}
+
+} // namespace
+
+bool parse_hd2d_toybox_live_scene_snapshot_json(
+    std::string_view json_utf8,
+    Hd2dToyboxLiveSceneSnapshot& out_snapshot,
+    std::string* error_out) {
+    if (json_utf8.empty() || json_utf8.size() > 262144u) {
+        set_err(error_out, "Empty or oversized live scene snapshot JSON");
+        return false;
+    }
+    JsonCursor c{json_utf8, 0u};
+    if (!c.consume('{')) {
+        set_err(error_out, "Expected '{' at start of live scene snapshot JSON");
+        return false;
+    }
+
+    Hd2dToyboxLiveSceneSnapshot cand{};
+    cand.valid = true;
+    std::size_t actor_count = 0u;
+    bool saw_scene_or_phase = false;
+    bool first = true;
+    while (true) {
+        c.skip_ws();
+        if (c.peek() == '}') {
+            ++c.pos;
+            break;
+        }
+        if (!first && !c.consume(',')) {
+            set_err(error_out, "Expected ',' or '}' in live scene snapshot JSON");
+            return false;
+        }
+        first = false;
+        std::string key;
+        if (!parse_json_string(c, key) || !c.consume(':')) {
+            set_err(error_out, "Expected field key in live scene snapshot JSON");
+            return false;
+        }
+
+        if (key == "schema") {
+            std::string val;
+            if (!parse_json_string(c, val) || val != kHd2dToyboxLiveSnapshotSchema) {
+                set_err(error_out, "Invalid schema in live scene snapshot JSON");
+                return false;
+            }
+        } else if (key == "scene" || key == "showcase_scene") {
+            std::string val;
+            if (!parse_json_string(c, val) || !parse_hd2d_toybox_showcase_scene(val, cand.scene)) {
+                set_err(error_out, "Invalid scene in live scene snapshot JSON");
+                return false;
+            }
+            saw_scene_or_phase = true;
+        } else if (key == "match_phase") {
+            std::string val;
+            if (!parse_json_string(c, val)) {
+                set_err(error_out, "Invalid match_phase in live scene snapshot JSON");
+                return false;
+            }
+            if (!saw_scene_or_phase) {
+                (void)map_match_phase_to_scene(val, cand.scene);
+            }
+            saw_scene_or_phase = true;
+        } else if (key == "stage") {
+            float v = 1.0f;
+            if (!parse_json_float(c, v)) { set_err(error_out, "Invalid stage"); return false; }
+            const int sv = static_cast<int>(std::lround(v));
+            if (sv < static_cast<int>(kHd2dToyboxMinStage) || sv > static_cast<int>(kHd2dToyboxMaxStage)) {
+                set_err(error_out, "Stage out of range (expected 1..34)");
+                return false;
+            }
+            cand.stage = static_cast<std::uint8_t>(sv);
+        } else if (key == "stage0") {
+            float v = 0.0f;
+            if (!parse_json_float(c, v)) { set_err(error_out, "Invalid stage0"); return false; }
+            cand.stage = static_cast<std::uint8_t>(std::clamp<int>(static_cast<int>(std::lround(v)) + 1, 1, 34));
+        } else if (key == "stage1") {
+            float v = 1.0f;
+            if (!parse_json_float(c, v)) { set_err(error_out, "Invalid stage1"); return false; }
+            cand.stage = static_cast<std::uint8_t>(std::clamp<int>(static_cast<int>(std::lround(v)), 1, 34));
+        } else if (key == "home_team_id") {
+            float v = 0.0f;
+            if (!parse_json_float(c, v)) { set_err(error_out, "Invalid home_team_id"); return false; }
+            cand.home_team_id = static_cast<std::uint8_t>(std::clamp<int>(static_cast<int>(std::lround(v)), 0, 33));
+        } else if (key == "away_team_id") {
+            float v = 0.0f;
+            if (!parse_json_float(c, v)) { set_err(error_out, "Invalid away_team_id"); return false; }
+            cand.away_team_id = static_cast<std::uint8_t>(std::clamp<int>(static_cast<int>(std::lround(v)), 0, 33));
+        } else if (key == "home_goals" || key == "score_home") {
+            float v = 0.0f;
+            if (!parse_json_float(c, v)) { set_err(error_out, "Invalid home_goals"); return false; }
+            cand.home_goals = static_cast<std::uint8_t>(std::clamp<int>(static_cast<int>(std::lround(v)), 0, 99));
+        } else if (key == "away_goals" || key == "score_away") {
+            float v = 0.0f;
+            if (!parse_json_float(c, v)) { set_err(error_out, "Invalid away_goals"); return false; }
+            cand.away_goals = static_cast<std::uint8_t>(std::clamp<int>(static_cast<int>(std::lround(v)), 0, 99));
+        } else if (key == "clock" || key == "match_clock") {
+            c.skip_ws();
+            if (c.peek() == '"') {
+                std::string clk_str;
+                if (!parse_json_string(c, clk_str)) { set_err(error_out, "Invalid match_clock string"); return false; }
+                std::uint32_t mins = 0u, secs = 0u;
+                const auto colon = clk_str.find(':');
+                if (colon != std::string::npos) {
+                    mins = static_cast<std::uint32_t>(std::max(0L, std::strtol(clk_str.substr(0u, colon).c_str(), nullptr, 10)));
+                    secs = static_cast<std::uint32_t>(std::max(0L, std::strtol(clk_str.substr(colon + 1u).c_str(), nullptr, 10)));
+                    cand.clock_ticks = mins * 60u + secs;
+                } else {
+                    cand.clock_ticks = static_cast<std::uint32_t>(std::max(0L, std::strtol(clk_str.c_str(), nullptr, 10)));
+                }
+            } else {
+                float v = 0.0f;
+                if (!parse_json_float(c, v)) { set_err(error_out, "Invalid clock"); return false; }
+                cand.clock_ticks = static_cast<std::uint32_t>(std::max(0, static_cast<int>(std::lround(v))));
+            }
+        } else if (key == "frame" || key == "frame_num" || key == "frame_index") {
+            float v = 1.0f;
+            if (!parse_json_float(c, v)) { set_err(error_out, "Invalid frame_num"); return false; }
+            cand.frame_num = static_cast<std::uint32_t>(std::max(1, static_cast<int>(std::lround(v))));
+        } else if (key == "teams") {
+            if (!c.consume('{')) { set_err(error_out, "Invalid teams object"); return false; }
+            bool tfirst = true;
+            while (true) {
+                c.skip_ws();
+                if (c.peek() == '}') { ++c.pos; break; }
+                if (!tfirst && !c.consume(',')) { return false; }
+                tfirst = false;
+                std::string tk;
+                if (!parse_json_string(c, tk) || !c.consume(':')) { return false; }
+                if (tk == "home" || tk == "home_team_id") {
+                    float v = 0.0f;
+                    if (!parse_json_float(c, v)) { return false; }
+                    cand.home_team_id = static_cast<std::uint8_t>(std::clamp<int>(static_cast<int>(std::lround(v)), 0, 33));
+                } else if (tk == "away" || tk == "away_team_id") {
+                    float v = 0.0f;
+                    if (!parse_json_float(c, v)) { return false; }
+                    cand.away_team_id = static_cast<std::uint8_t>(std::clamp<int>(static_cast<int>(std::lround(v)), 0, 33));
+                } else if (!skip_json_value(c)) {
+                    return false;
+                }
+            }
+        } else if (key == "score") {
+            if (!c.consume('{')) { set_err(error_out, "Invalid score object"); return false; }
+            bool sfirst = true;
+            while (true) {
+                c.skip_ws();
+                if (c.peek() == '}') { ++c.pos; break; }
+                if (!sfirst && !c.consume(',')) { return false; }
+                sfirst = false;
+                std::string sk;
+                if (!parse_json_string(c, sk) || !c.consume(':')) { return false; }
+                if (sk == "home" || sk == "home_goals") {
+                    float v = 0.0f;
+                    if (!parse_json_float(c, v)) { return false; }
+                    cand.home_goals = static_cast<std::uint8_t>(std::clamp<int>(static_cast<int>(std::lround(v)), 0, 99));
+                } else if (sk == "away" || sk == "away_goals") {
+                    float v = 0.0f;
+                    if (!parse_json_float(c, v)) { return false; }
+                    cand.away_goals = static_cast<std::uint8_t>(std::clamp<int>(static_cast<int>(std::lround(v)), 0, 99));
+                } else if (!skip_json_value(c)) {
+                    return false;
+                }
+            }
+        } else if (key == "camera" || key == "hd2d_camera") {
+            if (!c.consume('{')) { set_err(error_out, "Invalid camera object"); return false; }
+            cand.has_camera = true;
+            bool cfirst = true;
+            while (true) {
+                c.skip_ws();
+                if (c.peek() == '}') { ++c.pos; break; }
+                if (!cfirst && !c.consume(',')) { return false; }
+                cfirst = false;
+                std::string ck;
+                if (!parse_json_string(c, ck) || !c.consume(':')) { return false; }
+                if (ck == "tilt_deg" || ck == "pitch_tilt_deg") {
+                    if (!parse_json_float(c, cand.tilt_deg)) { return false; }
+                    cand.tilt_deg = clampf(cand.tilt_deg, 0.0f, 45.0f);
+                } else if (ck == "fov_deg") {
+                    if (!parse_json_float(c, cand.fov_deg)) { return false; }
+                    cand.fov_deg = clampf(cand.fov_deg, 25.0f, 75.0f);
+                } else if (ck == "camera_height") {
+                    float hv = 1.25f;
+                    if (!parse_json_float(c, hv)) { return false; }
+                    cand.camera_height = (hv > 10.0f)
+                        ? clampf(0.5f + ((clampf(hv, 60.0f, 400.0f) - 60.0f) / 340.0f) * 2.5f, 0.5f, 3.0f)
+                        : clampf(hv, 0.5f, 3.0f);
+                } else if (ck == "zoom") {
+                    if (!parse_json_float(c, cand.zoom)) { return false; }
+                    cand.zoom = clampf(cand.zoom, 0.5f, 2.0f);
+                } else if (ck == "focal_distance" || ck == "dof_focal_distance") {
+                    float fv = 0.52f;
+                    if (!parse_json_float(c, fv)) { return false; }
+                    cand.focal_distance = (fv > 2.0f)
+                        ? clampf((clampf(fv, 50.0f, 500.0f) - 50.0f) / 450.0f, 0.0f, 1.0f)
+                        : clampf(fv, 0.0f, 1.0f);
+                } else if (!skip_json_value(c)) {
+                    return false;
+                }
+            }
+        } else if (key == "ball") {
+            Hd2dToyboxLiveActorSnapshot b{};
+            if (!parse_live_actor_obj(c, b, error_out)) {
+                return false;
+            }
+            b.is_ball = true;
+            b.scale = (b.scale == 3.0f) ? 2.3f : b.scale;
+            cand.ball = b;
+        } else if (key == "actors") {
+            if (!c.consume('[')) { set_err(error_out, "Invalid actors array"); return false; }
+            c.skip_ws();
+            if (c.peek() == ']') {
+                ++c.pos;
+            } else {
+                while (true) {
+                    Hd2dToyboxLiveActorSnapshot act{};
+                    if (!parse_live_actor_obj(c, act, error_out)) {
+                        return false;
+                    }
+                    if (act.is_ball) {
+                        cand.ball = act;
+                    } else if (actor_count < cand.actors.size()) {
+                        cand.actors[actor_count++] = act;
+                    }
+                    c.skip_ws();
+                    if (c.peek() == ']') {
+                        ++c.pos;
+                        break;
+                    }
+                    if (!c.consume(',')) {
+                        set_err(error_out, "Malformed actors array in live snapshot");
+                        return false;
+                    }
+                }
+            }
+        } else {
+            if (!skip_json_value(c)) {
+                set_err(error_out, "Malformed value in live scene snapshot JSON");
+                return false;
+            }
+        }
+    }
+
+    c.skip_ws();
+    if (!c.eof()) {
+        set_err(error_out, "Trailing data after live scene snapshot JSON");
+        return false;
+    }
+
+    out_snapshot = cand;
+    if (error_out != nullptr) {
+        error_out->clear();
+    }
+    return true;
 }
 
 bool Hd2dToyboxRenderer::ensure_gl_pass_ready(std::string* error_out) {
@@ -2555,7 +3263,7 @@ void Hd2dToyboxRenderer::set_split_ratio(float ratio) noexcept {
 bool Hd2dToyboxRenderer::set_showcase_scene_by_name(std::string_view name, std::string* error_out) {
     Hd2dToyboxShowcaseScene parsed = showcase_scene_;
     if (!parse_hd2d_toybox_showcase_scene(name, parsed)) {
-        set_err(error_out, "Invalid showcase scene (expected dribble|duel_clash|special_shot|keeper_save|goal_celebration)");
+        set_err(error_out, "Invalid showcase scene (expected dribble|duel_clash|special_shot|ball_flight|keeper_save|goal_celebration|penalty_kick|story_cutscene)");
         last_error_ = (error_out != nullptr) ? *error_out : std::string("Invalid showcase scene");
         return false;
     }
@@ -2565,6 +3273,586 @@ bool Hd2dToyboxRenderer::set_showcase_scene_by_name(std::string_view name, std::
         error_out->clear();
     }
     return true;
+}
+
+void Hd2dToyboxRenderer::update_texture_source_flags() noexcept {
+    if (!sprite_pack_) {
+        texture_source_ = Hd2dToyboxTextureSource::synthetic_fallback;
+        return;
+    }
+    const bool has_pack = sprite_pack_->external_sprite_count() > 0u;
+    const bool has_chr = sprite_pack_->chr_tile_count() > 0u;
+    if (has_pack && has_chr) {
+        texture_source_ = Hd2dToyboxTextureSource::sprite_pack_and_chr;
+    } else if (has_pack) {
+        texture_source_ = Hd2dToyboxTextureSource::sprite_pack;
+    } else if (has_chr) {
+        texture_source_ = Hd2dToyboxTextureSource::chr_rom;
+    } else {
+        texture_source_ = Hd2dToyboxTextureSource::synthetic_fallback;
+    }
+}
+
+std::uint32_t Hd2dToyboxRenderer::loaded_chr_tile_count() const noexcept {
+    return sprite_pack_ ? static_cast<std::uint32_t>(sprite_pack_->chr_tile_count()) : 0u;
+}
+
+std::uint32_t Hd2dToyboxRenderer::loaded_pack_sprite_count() const noexcept {
+    return sprite_pack_ ? static_cast<std::uint32_t>(sprite_pack_->external_sprite_count()) : 0u;
+}
+
+void Hd2dToyboxRenderer::clear_classic_graphics() {
+    sprite_pack_ = std::make_unique<ClassicSpritePackRenderer>();
+    loaded_chr_rom_path_.clear();
+    loaded_sprite_pack_path_.clear();
+    update_texture_source_flags();
+    rebake_sprite_cache();
+}
+
+bool Hd2dToyboxRenderer::set_stage(std::uint8_t stage_1_to_34, std::string* error_out) {
+    if (stage_1_to_34 < kHd2dToyboxMinStage || stage_1_to_34 > kHd2dToyboxMaxStage) {
+        set_err(error_out, "Stage must be between 1 and 34");
+        last_error_ = (error_out != nullptr) ? *error_out : std::string("Stage must be between 1 and 34");
+        return false;
+    }
+    stage_ = stage_1_to_34;
+    if (sprite_pack_) {
+        const std::uint8_t team_id = static_cast<std::uint8_t>(stage_ - 1u);
+        sprite_pack_->set_team_kits(team_id, team_id, true);
+    }
+    rebake_sprite_cache();
+    last_error_.clear();
+    if (error_out != nullptr) {
+        error_out->clear();
+    }
+    return true;
+}
+
+bool Hd2dToyboxRenderer::load_chr_rom_file(const std::string& path_utf8, std::string* error_out) {
+    if (path_utf8.empty()) {
+        set_err(error_out, "CHR ROM path is empty");
+        last_error_ = (error_out != nullptr) ? *error_out : std::string("CHR ROM path is empty");
+        return false;
+    }
+    const std::filesystem::path p = std::filesystem::u8path(path_utf8);
+    std::vector<std::uint8_t> bytes;
+    if (!read_binary_file_bounded(p, 4u * 1024u * 1024u, bytes, error_out)) {
+        if (error_out != nullptr) {
+            last_error_ = *error_out;
+        }
+        return false;
+    }
+    if (!sprite_pack_) {
+        sprite_pack_ = std::make_unique<ClassicSpritePackRenderer>();
+    }
+    try {
+        sprite_pack_->load_ines_chr_rom(bytes.data(), bytes.size());
+        const std::uint8_t team_id = static_cast<std::uint8_t>(stage_ - 1u);
+        sprite_pack_->set_team_kits(team_id, team_id, true);
+    } catch (const std::exception& ex) {
+        set_err(error_out, ex.what());
+        last_error_ = (error_out != nullptr) ? *error_out : std::string(ex.what());
+        return false;
+    } catch (...) {
+        set_err(error_out, "Failed decoding iNES CHR ROM");
+        last_error_ = (error_out != nullptr) ? *error_out : std::string("Failed decoding iNES CHR ROM");
+        return false;
+    }
+    loaded_chr_rom_path_ = p.lexically_normal().u8string();
+    update_texture_source_flags();
+    rebake_sprite_cache();
+    last_error_.clear();
+    if (error_out != nullptr) {
+        error_out->clear();
+    }
+    return true;
+}
+
+bool Hd2dToyboxRenderer::load_sprite_pack_path(const std::string& dir_or_manifest_utf8, std::string* error_out) {
+    if (dir_or_manifest_utf8.empty()) {
+        set_err(error_out, "Sprite pack path is empty");
+        last_error_ = (error_out != nullptr) ? *error_out : std::string("Sprite pack path is empty");
+        return false;
+    }
+    const std::filesystem::path p = std::filesystem::u8path(dir_or_manifest_utf8);
+    std::error_code ec;
+    const std::filesystem::file_status st = std::filesystem::symlink_status(p, ec);
+    if (ec || std::filesystem::is_symlink(st)) {
+        set_err(error_out, "Sprite pack path missing or symlink: " + p.u8string());
+        last_error_ = (error_out != nullptr) ? *error_out : std::string("Sprite pack path missing or symlink");
+        return false;
+    }
+    std::filesystem::path manifest = p;
+    if (std::filesystem::is_directory(p, ec)) {
+        const std::filesystem::path sp = p / "sprite_pack.json";
+        const std::filesystem::path mp = p / "manifest.json";
+        if (std::filesystem::is_regular_file(sp, ec)) {
+            manifest = sp;
+        } else if (std::filesystem::is_regular_file(mp, ec)) {
+            manifest = mp;
+        } else {
+            set_err(error_out, "Directory has neither sprite_pack.json nor manifest.json: " + p.u8string());
+            last_error_ = (error_out != nullptr) ? *error_out : std::string("Missing sprite_pack.json");
+            return false;
+        }
+    }
+    const std::filesystem::file_status mst = std::filesystem::symlink_status(manifest, ec);
+    if (ec || std::filesystem::is_symlink(mst) || !std::filesystem::is_regular_file(manifest, ec)) {
+        set_err(error_out, "Missing or non-regular sprite pack manifest: " + manifest.u8string());
+        last_error_ = (error_out != nullptr) ? *error_out : std::string("Missing sprite pack manifest");
+        return false;
+    }
+    if (!sprite_pack_) {
+        sprite_pack_ = std::make_unique<ClassicSpritePackRenderer>();
+    }
+    std::string reload_err;
+    if (!sprite_pack_->try_reload_manifest_file_atomic(manifest, &reload_err)) {
+        set_err(error_out, reload_err.empty() ? std::string("Failed loading sprite pack manifest") : reload_err);
+        last_error_ = (error_out != nullptr) ? *error_out : reload_err;
+        return false;
+    }
+    const std::uint8_t team_id = static_cast<std::uint8_t>(stage_ - 1u);
+    sprite_pack_->set_team_kits(team_id, team_id, true);
+    loaded_sprite_pack_path_ = manifest.lexically_normal().u8string();
+    update_texture_source_flags();
+    rebake_sprite_cache();
+    last_error_.clear();
+    if (error_out != nullptr) {
+        error_out->clear();
+    }
+    return true;
+}
+
+bool Hd2dToyboxRenderer::discover_and_load_local_graphics(
+    const std::string& chr_rom_override_utf8,
+    const std::string& sprite_pack_override_utf8,
+    std::string* error_out) {
+    // Validate explicit overrides strictly and atomically first.
+    if (!chr_rom_override_utf8.empty()) {
+        std::string err;
+        if (!load_chr_rom_file(chr_rom_override_utf8, &err)) {
+            set_err(error_out, err);
+            return false;
+        }
+    }
+    if (!sprite_pack_override_utf8.empty()) {
+        std::string err;
+        if (!load_sprite_pack_path(sprite_pack_override_utf8, &err)) {
+            set_err(error_out, err);
+            return false;
+        }
+    }
+
+    ClassicPcDiscoveryEnvironment env = capture_host_pc_discovery_environment();
+    ClassicGraphicsSourceOverrides ov{};
+    ov.chr_rom_path = chr_rom_override_utf8;
+    ov.texture_pack_path = sprite_pack_override_utf8;
+    const ClassicLocalGraphicsSources found = discover_local_classic_graphics_sources(env, nullptr, ov);
+
+    std::error_code ec;
+    if (chr_rom_override_utf8.empty()) {
+        std::filesystem::path auto_chr = found.chr_rom_path;
+#ifdef _WIN32
+        if (auto_chr.empty()) {
+            const std::filesystem::path win_chr =
+                std::filesystem::u8path("F:/Captain-Majid-analysis/Japanese-base-md5-77012436.nes");
+            const auto st = std::filesystem::symlink_status(win_chr, ec);
+            if (!ec && !std::filesystem::is_symlink(st) && std::filesystem::is_regular_file(win_chr, ec)) {
+                auto_chr = win_chr;
+            }
+        }
+#endif
+        if (!auto_chr.empty()) {
+            std::string ignore_err;
+            (void)load_chr_rom_file(auto_chr.u8string(), &ignore_err);
+        }
+    }
+
+    if (sprite_pack_override_utf8.empty()) {
+        std::filesystem::path auto_pack = !found.texture_pack_manifest_path.empty()
+            ? found.texture_pack_manifest_path
+            : found.texture_pack_dir;
+#ifdef _WIN32
+        if (auto_pack.empty()) {
+            const std::filesystem::path win_pack =
+                std::filesystem::u8path("F:/Captain-Majid-analysis/local_ct2_texture_pack/sprite_pack.json");
+            const auto st = std::filesystem::symlink_status(win_pack, ec);
+            if (!ec && !std::filesystem::is_symlink(st) && std::filesystem::is_regular_file(win_pack, ec)) {
+                auto_pack = win_pack;
+            }
+        }
+#endif
+        if (!auto_pack.empty()) {
+            std::string ignore_err;
+            (void)load_sprite_pack_path(auto_pack.u8string(), &ignore_err);
+        }
+    }
+
+    last_error_.clear();
+    if (error_out != nullptr) {
+        error_out->clear();
+    }
+    return true;
+}
+
+void Hd2dToyboxRenderer::rebake_sprite_cache() {
+    auto clear_buf = [](BakedSpriteBuffer& b) {
+        b.w = 0u;
+        b.h = 0u;
+        b.rgba.clear();
+    };
+    auto clear_all = [&]() {
+        for (auto& scb : scene_baked_) {
+            for (auto& s : scb.striker_1x) { clear_buf(s); }
+            for (auto& s : scb.striker_2x) { clear_buf(s); }
+            for (auto& s : scb.defender_1x) { clear_buf(s); }
+            for (auto& s : scb.defender_2x) { clear_buf(s); }
+            for (auto& s : scb.keeper_1x) { clear_buf(s); }
+            for (auto& s : scb.keeper_2x) { clear_buf(s); }
+            for (auto& s : scb.ball) { clear_buf(s); }
+            for (auto& s : scb.fx) { clear_buf(s); }
+            clear_buf(scb.backdrop);
+            clear_buf(scb.portrait_hero);
+            clear_buf(scb.portrait_rival);
+        }
+        clear_buf(env_crowd_strip_);
+        clear_buf(env_turf_light_);
+        clear_buf(env_turf_dark_);
+        clear_buf(env_turf_line_);
+        clear_buf(env_goal_net_);
+        clear_buf(env_goal_post_);
+    };
+
+    if (!sprite_pack_ || texture_source_ == Hd2dToyboxTextureSource::synthetic_fallback) {
+        clear_all();
+        return;
+    }
+
+    const std::uint8_t team_id = static_cast<std::uint8_t>(stage_ - 1u);
+    ClassicRgbaSurface scratch = ClassicRgbaSurface::create(640u, 480u, ClassicPixelFormat::rgba8888);
+
+    auto bake_candidates = [&](
+        const char* const* keys,
+        std::size_t key_count,
+        bool away_kit,
+        bool is_keeper,
+        float target_world_h,
+        bool trim_transparent,
+        BakedSpriteBuffer& out_buf,
+        bool key_uniform_bg = false) -> bool {
+        clear_buf(out_buf);
+        out_buf.target_world_h = target_world_h;
+        for (std::size_t ki = 0u; ki < key_count; ++ki) {
+            const char* k = keys[ki];
+            if (k == nullptr || k[0] == '\0') {
+                continue;
+            }
+            if (!sprite_pack_->has_external_sprite(k) && !sprite_pack_->has_chr_sprite(k)) {
+                continue;
+            }
+            std::fill(scratch.pixels.begin(), scratch.pixels.end(), static_cast<std::uint8_t>(0u));
+            try {
+                sprite_pack_->draw_sprite(scratch, k, 320, 240, false, false, 1, team_id, away_kit, is_keeper, nullptr);
+            } catch (...) {
+                continue;
+            }
+            const std::uint32_t sw = static_cast<std::uint32_t>(std::max(0, scratch.width));
+            const std::uint32_t sh = static_cast<std::uint32_t>(std::max(0, scratch.height));
+            std::uint32_t min_x = sw;
+            std::uint32_t min_y = sh;
+            std::uint32_t max_x = 0u;
+            std::uint32_t max_y = 0u;
+            bool any_px = false;
+            for (std::uint32_t y = 0u; y < sh; ++y) {
+                for (std::uint32_t x = 0u; x < sw; ++x) {
+                    const std::size_t pi = (static_cast<std::size_t>(y) * sw + x) * 4u;
+                    const std::uint8_t a = scratch.pixels[pi + 3u];
+                    const bool hit = trim_transparent
+                        ? (a >= 8u)
+                        : (a > 0u || scratch.pixels[pi + 0u] > 0u || scratch.pixels[pi + 1u] > 0u || scratch.pixels[pi + 2u] > 0u);
+                    if (hit) {
+                        min_x = std::min(min_x, x);
+                        min_y = std::min(min_y, y);
+                        max_x = std::max(max_x, x);
+                        max_y = std::max(max_y, y);
+                        any_px = true;
+                    }
+                }
+            }
+            if (!any_px || max_x < min_x || max_y < min_y) {
+                continue;
+            }
+            const std::uint32_t bw = max_x - min_x + 1u;
+            const std::uint32_t bh = max_y - min_y + 1u;
+            out_buf.w = bw;
+            out_buf.h = bh;
+            out_buf.rgba.resize(static_cast<std::size_t>(bw) * bh * 4u);
+            for (std::uint32_t y = 0u; y < bh; ++y) {
+                const std::size_t src_off = (static_cast<std::size_t>(min_y + y) * scratch.width + min_x) * 4u;
+                const std::size_t dst_off = static_cast<std::size_t>(y) * bw * 4u;
+                std::memcpy(out_buf.rgba.data() + dst_off, scratch.pixels.data() + src_off, static_cast<std::size_t>(bw) * 4u);
+            }
+            if (key_uniform_bg && bw >= 4u && bh >= 4u) {
+                auto px_at = [&](std::uint32_t qx, std::uint32_t qy) noexcept {
+                    return &out_buf.rgba[(static_cast<std::size_t>(qy) * bw + qx) * 4u];
+                };
+                const std::uint8_t* c0 = px_at(0u, 0u);
+                const std::uint8_t* c1 = px_at(bw - 1u, 0u);
+                const std::uint8_t* c2 = px_at(0u, bh - 1u);
+                const std::uint8_t* c3 = px_at(bw - 1u, bh - 1u);
+                auto close_rgb = [](const std::uint8_t* p, const std::uint8_t* q) noexcept {
+                    return std::abs(static_cast<int>(p[0]) - static_cast<int>(q[0])) <= 24 &&
+                           std::abs(static_cast<int>(p[1]) - static_cast<int>(q[1])) <= 24 &&
+                           std::abs(static_cast<int>(p[2]) - static_cast<int>(q[2])) <= 24;
+                };
+                if (c0[3] >= 200u && c1[3] >= 200u && c2[3] >= 200u && c3[3] >= 200u &&
+                    close_rgb(c0, c1) && close_rgb(c0, c2) && close_rgb(c0, c3)) {
+                    const std::uint8_t bg_r = c0[0], bg_g = c0[1], bg_b = c0[2];
+                    for (std::size_t i = 0u; i < out_buf.rgba.size(); i += 4u) {
+                        if (std::abs(static_cast<int>(out_buf.rgba[i + 0u]) - static_cast<int>(bg_r)) <= 24 &&
+                            std::abs(static_cast<int>(out_buf.rgba[i + 1u]) - static_cast<int>(bg_g)) <= 24 &&
+                            std::abs(static_cast<int>(out_buf.rgba[i + 2u]) - static_cast<int>(bg_b)) <= 24) {
+                            out_buf.rgba[i + 3u] = 0u;
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+        return false;
+    };
+
+    // Environment tiles
+    {
+        static const char* kCrowdKeys[] = {"backdrop_stadium_stands", "backdrop_crowd_band", "pitch_tile_crowd", "bg_stadium_crowd_strip"};
+        static const char* kTurfLightKeys[] = {"pitch_tile_grass_light", "bg_turf_field_lines"};
+        static const char* kTurfDarkKeys[] = {"pitch_tile_grass_dark", "pitch_tile_grass_light"};
+        static const char* kTurfLineKeys[] = {"pitch_tile_line"};
+        static const char* kGoalNetKeys[] = {"pitch_tile_goal_net", "bg_goal_net_frame"};
+        static const char* kGoalPostKeys[] = {"pitch_tile_goal_post"};
+        bake_candidates(kCrowdKeys, 4u, false, false, 64.0f, true, env_crowd_strip_);
+        bake_candidates(kTurfLightKeys, 2u, false, false, 16.0f, false, env_turf_light_);
+        bake_candidates(kTurfDarkKeys, 2u, false, false, 16.0f, false, env_turf_dark_);
+        bake_candidates(kTurfLineKeys, 1u, false, false, 16.0f, false, env_turf_line_);
+        bake_candidates(kGoalNetKeys, 2u, false, false, 16.0f, true, env_goal_net_);
+        bake_candidates(kGoalPostKeys, 1u, false, false, 16.0f, true, env_goal_post_);
+    }
+
+    // Rival portrait key indexed by stage 1..34 (mirrors classic campaign rivals where available)
+    const char* rival_portrait_by_stage = "portrait_hyuga";
+    switch (stage_) {
+    case 1u: rival_portrait_by_stage = "portrait_nitta"; break;
+    case 2u: rival_portrait_by_stage = "portrait_souda"; break;
+    case 3u: rival_portrait_by_stage = "portrait_tachibana"; break;
+    case 4u: rival_portrait_by_stage = "portrait_jitou"; break;
+    case 5u: rival_portrait_by_stage = "portrait_matsuyama"; break;
+    case 6u: rival_portrait_by_stage = "portrait_misugi"; break;
+    case 7u: rival_portrait_by_stage = "portrait_hyuga"; break;
+    case 8u: rival_portrait_by_stage = "portrait_pierre"; break;
+    case 9u: rival_portrait_by_stage = "portrait_napoleon"; break;
+    case 10u: rival_portrait_by_stage = "portrait_diaz"; break;
+    case 11u: rival_portrait_by_stage = "portrait_pascal"; break;
+    case 12u: rival_portrait_by_stage = "portrait_schneider"; break;
+    case 13u: rival_portrait_by_stage = "portrait_kaltz"; break;
+    case 14u: rival_portrait_by_stage = "portrait_carlos"; break;
+    case 15u: rival_portrait_by_stage = "portrait_coimbra"; break;
+    default: rival_portrait_by_stage = "portrait_hyuga"; break;
+    }
+
+    char stage_actor_alt[32]{};
+    std::snprintf(stage_actor_alt, sizeof(stage_actor_alt), "portrait_actor_%u", static_cast<unsigned>(1u + ((stage_ - 1u) % 21u)));
+    const char* hero_port_keys[3] = {"portrait_tsubasa", "portrait_actor_0", "portrait_misaki"};
+    const char* rival_port_keys[3] = {rival_portrait_by_stage, stage_actor_alt, "portrait_actor_1"};
+
+    struct SceneKeyTable {
+        const char* s1a[3];
+        const char* s1b[3];
+        const char* s2a[3];
+        const char* s2b[3];
+        const char* d1a[3];
+        const char* d1b[3];
+        const char* d2a[3];
+        const char* d2b[3];
+        const char* k1a[3];
+        const char* k1b[3];
+        const char* k2a[3];
+        const char* k2b[3];
+        const char* ba[3];
+        const char* bb[3];
+        const char* fxa[3];
+        const char* fxb[3];
+        const char* bg[4];
+    };
+
+    static const std::array<SceneKeyTable, kHd2dToyboxShowcaseSceneCount> kTables = {{
+        // 0: dribble
+        {{"player_dribble_0", "player_run_0", "player_run_1"}, {"player_dribble_1", "player_run_1", "player_run_2"},
+         {"hero_dribble_0", "player_dribble_0", "player_run_0"}, {"hero_dribble_1", "player_dribble_1", "player_run_1"},
+         {"player_tackle_0", "player_run_2", "player_tackle"}, {"player_tackle_1", "player_run_3", "player_tackle"},
+         {"player_tackle_0", "player_run_2", "player_tackle"}, {"player_tackle_1", "player_run_3", "player_tackle"},
+         {"keeper_idle_0", "keeper_idle", nullptr}, {"keeper_idle_1", "keeper_idle", nullptr},
+         {"keeper_idle_0", "keeper_idle", nullptr}, {"keeper_idle_1", "keeper_idle", nullptr},
+         {"ball_spin_0", "ball_spin_1", nullptr}, {"ball_spin_1", "ball_spin_2", nullptr},
+         {nullptr, nullptr, nullptr}, {nullptr, nullptr, nullptr},
+         {"backdrop_stadium_stands", "backdrop_crowd_band", "pitch_tile_crowd", "bg_stadium_crowd_strip"}},
+        // 1: duel_clash
+        {{"player_dribble_0", "player_tackle", "player_run_0"}, {"player_dribble_2", "player_run_2", "player_tackle"},
+         {"hero_tackle_0", "player_dribble_0", "player_tackle"}, {"hero_tackle_1", "player_dribble_2", "player_run_2"},
+         {"player_block_0", "player_tackle_0", "player_tackle"}, {"player_block_1", "player_tackle_1", "player_run_2"},
+         {"player_block_0", "player_tackle_0", "player_tackle"}, {"player_block_1", "player_tackle_1", "player_run_2"},
+         {"keeper_idle_0", "keeper_idle", nullptr}, {"keeper_idle_1", "keeper_idle", nullptr},
+         {"keeper_idle_0", "keeper_idle", nullptr}, {"keeper_idle_1", "keeper_idle", nullptr},
+         {"ball_spin_0", "ball_spin_2", nullptr}, {"ball_spin_3", "ball_spin_1", nullptr},
+         {"special_fx_face_block", "fx_shot_spark", "action_card_tackle"}, {"fx_shot_spark", "special_fx_face_block", "action_card_dribble"},
+         {"backdrop_surrounded_defenders", "backdrop_stadium_stands", "bg_duel_closeup_backdrop", nullptr}},
+        // 2: special_shot
+        {{"player_shot_0", "player_shot", "player_run_0"}, {"player_shot_1", "player_shot", "player_run_1"},
+         {"hero_shot_0", "player_shot_0", "player_shot"}, {"hero_shot_1", "player_shot_1", "player_shot"},
+         {"player_block_0", "player_tackle", "player_run_2"}, {"player_block_2", "player_tackle", "player_run_3"},
+         {"player_block_0", "player_tackle", "player_run_2"}, {"player_block_2", "player_tackle", "player_run_3"},
+         {"keeper_idle_0", "keeper_idle", nullptr}, {"keeper_idle_1", "keeper_idle", nullptr},
+         {"keeper_idle_0", "keeper_idle", nullptr}, {"keeper_idle_1", "keeper_idle", nullptr},
+         {"ball_burst_0", "ball_shot_medium", "ball_spin_0"}, {"ball_burst_1", "ball_shot_medium", "ball_spin_1"},
+         {"special_fx_super_shot_0", "fx_shot_aura", "special_fx_cyclone"}, {"special_fx_super_shot_1", "fx_shot_spark", "special_fx_razor"},
+         {"backdrop_stadium_stands", "backdrop_crowd_band", "backdrop_speedlines", "bg_shot_speedlines_backdrop"}},
+        // 3: keeper_save
+        {{"player_shot_0", "player_shot", "player_run_0"}, {"player_shot_1", "player_shot", "player_run_1"},
+         {"hero_shot_1", "player_shot_0", "player_shot"}, {"hero_shot_0", "player_shot_1", "player_shot"},
+         {"player_block_0", "player_tackle", nullptr}, {"player_block_1", "player_tackle", nullptr},
+         {"player_block_0", "player_tackle", nullptr}, {"player_block_1", "player_tackle", nullptr},
+         {"keeper_dive_0", "keeper_dive", "keeper_closeup_dive"}, {"keeper_dive_1", "keeper_dive", "keeper_closeup_dive"},
+         {"keeper_catch_0", "keeper_dive_0", "keeper_closeup_dive"}, {"keeper_catch_1", "keeper_dive_1", "keeper_closeup_dive"},
+         {"ball_stretched_0", "ball_shot_medium", "ball_spin_0"}, {"ball_stretched_1", "ball_shot_medium", "ball_spin_1"},
+         {"special_fx_sggk", "fx_shot_spark", "action_card_catch"}, {"special_fx_dive_0", "fx_shot_spark", "action_card_punch"},
+         {"backdrop_goal_net_closeup", "backdrop_goal_net_left", "backdrop_stadium_stands", "bg_goal_net_frame"}},
+        // 4: goal_celebration
+        {{"player_celebrate_0", "player_run_0", "player_idle_0"}, {"player_celebrate_1", "player_run_1", "player_idle_1"},
+         {"hero_celebrate_0", "player_celebrate_0", "player_run_0"}, {"hero_celebrate_1", "player_celebrate_1", "player_run_1"},
+         {"player_stunned_0", "keeper_hurt", "player_tackle"}, {"player_stunned_1", "keeper_hurt", "player_tackle"},
+         {"player_stunned_0", "keeper_hurt", "player_tackle"}, {"player_stunned_1", "keeper_hurt", "player_tackle"},
+         {"keeper_hurt", "keeper_idle_0", "keeper_idle"}, {"keeper_hurt", "keeper_idle_1", "keeper_idle"},
+         {"keeper_hurt", "keeper_idle_0", "keeper_idle"}, {"keeper_hurt", "keeper_idle_1", "keeper_idle"},
+         {"ball_burst_0", "ball_spin_0", nullptr}, {"ball_burst_1", "ball_spin_2", nullptr},
+         {"special_fx_rising_dragon", "fx_shot_aura", nullptr}, {"special_fx_cyclone", "fx_shot_spark", nullptr},
+         {"backdrop_goal_net_left", "backdrop_stadium_stands", "bg_goal_net_frame", nullptr}},
+        // 5: ball_flight
+        {{"player_pass_0", "player_shot", "player_run_0"}, {"player_pass_1", "player_shot", "player_run_1"},
+         {"player_pass_0", "hero_shot_0", "player_run_0"}, {"player_pass_1", "hero_shot_1", "player_run_1"},
+         {"player_intercept_0", "player_run_2", "player_tackle"}, {"player_intercept_1", "player_run_3", "player_tackle"},
+         {"player_intercept_0", "player_run_2", "player_tackle"}, {"player_intercept_1", "player_run_3", "player_tackle"},
+         {"keeper_idle_0", "keeper_idle", nullptr}, {"keeper_idle_1", "keeper_idle", nullptr},
+         {"keeper_idle_0", "keeper_idle", nullptr}, {"keeper_idle_1", "keeper_idle", nullptr},
+         {"ball_flight_0", "ball_spin_2", "ball_spin_0"}, {"ball_flight_1", "ball_spin_3", "ball_spin_1"},
+         {"special_fx_triangle_jump_0", "fx_speedline_h", nullptr}, {"special_fx_triangle_jump_1", "fx_speedline_h", nullptr},
+         {"backdrop_sky_clouds", "backdrop_stadium_stands", "backdrop_crowd_band", "bg_stadium_crowd_strip"}},
+        // 6: penalty_kick
+        {{"player_shot_0", "player_shot", "player_run_0"}, {"player_shot_1", "player_shot", "player_run_1"},
+         {"hero_shot_0", "player_shot_0", "player_shot"}, {"hero_shot_1", "player_shot_1", "player_shot"},
+         {"player_idle_0", "player_run_2", nullptr}, {"player_idle_1", "player_run_3", nullptr},
+         {"player_idle_0", "player_run_2", nullptr}, {"player_idle_1", "player_run_3", nullptr},
+         {"keeper_idle_0", "keeper_closeup_stance", "keeper_idle"}, {"keeper_idle_1", "keeper_closeup_stance", "keeper_idle"},
+         {"keeper_jump_low", "keeper_idle_0", "keeper_closeup_stance"}, {"keeper_jump_high", "keeper_idle_1", "keeper_closeup_stance"},
+         {"ball_penalty", "ball_spin_0", "ball_closeup_16x16"}, {"ball_penalty", "ball_spin_1", "ball_closeup_16x16"},
+         {"special_fx_normal_kick", "fx_shot_aura", nullptr}, {"special_fx_razor", "fx_shot_spark", nullptr},
+         {"backdrop_goal_net_right", "backdrop_stadium_stands", "bg_goal_net_frame", nullptr}},
+        // 7: story_cutscene
+        {{"player_idle_0", "player_run_0", nullptr}, {"player_idle_1", "player_run_1", nullptr},
+         {"hero_dribble_0", "player_idle_0", "player_run_0"}, {"hero_dribble_1", "player_idle_1", "player_run_1"},
+         {"player_idle_1", "player_run_2", nullptr}, {"player_idle_0", "player_run_3", nullptr},
+         {"player_idle_1", "player_run_2", nullptr}, {"player_idle_0", "player_run_3", nullptr},
+         {"keeper_idle_0", "keeper_idle", nullptr}, {"keeper_idle_1", "keeper_idle", nullptr},
+         {"keeper_idle_0", "keeper_idle", nullptr}, {"keeper_idle_1", "keeper_idle", nullptr},
+         {"ball_closeup_16x16", "ball_spin_0", nullptr}, {"ball_closeup_16x16", "ball_spin_1", nullptr},
+         {nullptr, nullptr, nullptr}, {nullptr, nullptr, nullptr},
+         {"locker_room", "backdrop_stadium_tunnel", "backdrop_surrounded_defenders", "bg_duel_closeup_backdrop"}},
+    }};
+
+    for (std::size_t si = 0u; si < kHd2dToyboxShowcaseSceneCount; ++si) {
+        const SceneKeyTable& tbl = kTables[si];
+        BakedSceneBuffers& out = scene_baked_[si];
+        bake_candidates(tbl.s1a, 3u, false, false, 16.0f, true, out.striker_1x[0]);
+        bake_candidates(tbl.s1b, 3u, false, false, 16.0f, true, out.striker_1x[1]);
+        bake_candidates(tbl.s2a, 3u, false, false, 16.5f, true, out.striker_2x[0]);
+        bake_candidates(tbl.s2b, 3u, false, false, 16.5f, true, out.striker_2x[1]);
+        bake_candidates(tbl.d1a, 3u, true,  false, 16.0f, true, out.defender_1x[0]);
+        bake_candidates(tbl.d1b, 3u, true,  false, 16.0f, true, out.defender_1x[1]);
+        bake_candidates(tbl.d2a, 3u, true,  false, 16.0f, true, out.defender_2x[0]);
+        bake_candidates(tbl.d2b, 3u, true,  false, 16.0f, true, out.defender_2x[1]);
+        bake_candidates(tbl.k1a, 3u, true,  true,  16.5f, true, out.keeper_1x[0]);
+        bake_candidates(tbl.k1b, 3u, true,  true,  16.5f, true, out.keeper_1x[1]);
+        bake_candidates(tbl.k2a, 3u, true,  true,  17.0f, true, out.keeper_2x[0]);
+        bake_candidates(tbl.k2b, 3u, true,  true,  17.0f, true, out.keeper_2x[1]);
+        bake_candidates(tbl.ba,  3u, false, false,  8.0f, true, out.ball[0]);
+        bake_candidates(tbl.bb,  3u, false, false,  8.0f, true, out.ball[1]);
+        bake_candidates(tbl.fxa, 3u, false, false, 18.0f, true, out.fx[0], true);
+        bake_candidates(tbl.fxb, 3u, false, false, 18.0f, true, out.fx[1], true);
+        bake_candidates(tbl.bg,  4u, false, false, 72.0f, false, out.backdrop);
+        bake_candidates(hero_port_keys,  3u, false, false, 32.0f, false, out.portrait_hero);
+        bake_candidates(rival_port_keys, 3u, true,  false, 32.0f, false, out.portrait_rival);
+    }
+}
+
+bool Hd2dToyboxRenderer::set_live_scene_snapshot(const Hd2dToyboxLiveSceneSnapshot& snapshot, std::string* error_out) {
+    if (!snapshot.valid) {
+        set_err(error_out, "Live scene snapshot is not marked valid");
+        last_error_ = (error_out != nullptr) ? *error_out : std::string("Invalid live scene snapshot");
+        return false;
+    }
+    if (snapshot.stage < kHd2dToyboxMinStage || snapshot.stage > kHd2dToyboxMaxStage) {
+        set_err(error_out, "Live scene snapshot stage must be in 1..34");
+        last_error_ = (error_out != nullptr) ? *error_out : std::string("Invalid stage in live scene snapshot");
+        return false;
+    }
+    live_snapshot_ = snapshot;
+    set_showcase_scene(snapshot.scene);
+    if (snapshot.stage != stage_) {
+        (void)set_stage(snapshot.stage, nullptr);
+    }
+    if (snapshot.has_camera) {
+        look_a_.tilt_deg = clampf(snapshot.tilt_deg, 0.0f, 45.0f);
+        look_a_.fov_deg = clampf(snapshot.fov_deg, 25.0f, 75.0f);
+        look_a_.camera_height = clampf(snapshot.camera_height, 0.5f, 3.0f);
+        look_a_.zoom = clampf(snapshot.zoom, 0.5f, 2.0f);
+        look_a_.focal_distance = clampf(snapshot.focal_distance, 0.0f, 1.0f);
+        clamp_hd2d_toybox_look(look_a_);
+        depth_dirty_ = true;
+    }
+    last_error_.clear();
+    if (error_out != nullptr) {
+        error_out->clear();
+    }
+    return true;
+}
+
+bool Hd2dToyboxRenderer::load_live_scene_snapshot_json(std::string_view json_utf8, std::string* error_out) {
+    Hd2dToyboxLiveSceneSnapshot parsed{};
+    if (!parse_hd2d_toybox_live_scene_snapshot_json(json_utf8, parsed, error_out)) {
+        if (error_out != nullptr) {
+            last_error_ = *error_out;
+        }
+        return false;
+    }
+    return set_live_scene_snapshot(parsed, error_out);
+}
+
+bool Hd2dToyboxRenderer::load_live_scene_snapshot_file(const std::string& path_utf8, std::string* error_out) {
+    if (path_utf8.empty()) {
+        set_err(error_out, "Live scene snapshot path is empty");
+        last_error_ = (error_out != nullptr) ? *error_out : std::string("Live scene snapshot path is empty");
+        return false;
+    }
+    std::string raw;
+    if (!read_utf8_file_bounded(std::filesystem::u8path(path_utf8), 1024u * 1024u, raw, error_out)) {
+        if (error_out != nullptr) {
+            last_error_ = *error_out;
+        }
+        return false;
+    }
+    return load_live_scene_snapshot_json(raw, error_out);
+}
+
+void Hd2dToyboxRenderer::clear_live_scene_snapshot() noexcept {
+    live_snapshot_ = Hd2dToyboxLiveSceneSnapshot{};
 }
 
 void Hd2dToyboxRenderer::set_lut_a(const Hd2dCubeLut3D* lut) {
@@ -3749,7 +5037,27 @@ void Hd2dToyboxRenderer::render_view_into(
     const float horizon_frac = cam.horizon_frac;
     const float anim_phase = cam.anim_phase;
     const float run_bob = cam.run_bob;
-    const SceneStage stage = build_scene_stage(showcase_scene_, eff_zoom, anim_phase, run_bob);
+    const SceneStage stage = build_scene_stage(
+        showcase_scene_,
+        eff_zoom,
+        anim_phase,
+        run_bob,
+        live_snapshot_.valid ? &live_snapshot_ : nullptr);
+    const std::size_t sc_idx =
+        static_cast<std::size_t>(showcase_scene_) < kHd2dToyboxShowcaseSceneCount
+            ? static_cast<std::size_t>(showcase_scene_)
+            : 0u;
+    const BakedSceneBuffers& scb = scene_baked_[sc_idx];
+    const BakedSpriteBuffer& bg_tex = !scb.backdrop.rgba.empty() ? scb.backdrop : env_crowd_strip_;
+    const bool has_bg_tex = !bg_tex.rgba.empty() && bg_tex.w > 0u && bg_tex.h > 0u;
+    const bool has_turf_tex =
+        !env_turf_light_.rgba.empty() && env_turf_light_.w > 0u && env_turf_light_.h > 0u &&
+        !env_turf_dark_.rgba.empty() && env_turf_dark_.w > 0u && env_turf_dark_.h > 0u;
+    const bool has_line_tex = !env_turf_line_.rgba.empty() && env_turf_line_.w > 0u && env_turf_line_.h > 0u;
+    const std::uint8_t anim_frame = static_cast<std::uint8_t>((frame_counter_ / 10u) & 1u);
+    const bool use_2x_sprites =
+        (spec.texture_tier == Hd2dToyboxTextureTier::detailed_2x ||
+         spec.texture_tier == Hd2dToyboxTextureTier::hybrid);
     const float scale_basis = (sub_w < stride_w)
         ? std::min(static_cast<float>(sub_w) / 640.0f, static_cast<float>(h) / 360.0f)
         : (static_cast<float>(h) / 360.0f);
@@ -3824,13 +5132,36 @@ void Hd2dToyboxRenderer::render_view_into(
                         g = 0.16f;
                         b = 0.22f;
                     }
-                    // Stadium stands silhouette band + crowd flecks
-                    const float stand_top = horizon_frac - 0.09f;
+                    // Stadium stands silhouette band + real CT2 backdrop texture when loaded
+                    const float stand_top = stage.show_story_portraits
+                        ? std::min(horizon_frac * 0.45f, std::max(0.08f, horizon_frac - 0.16f))
+                        : std::max(0.08f, horizon_frac - 0.12f);
                     if (vy >= stand_top) {
-                        const bool seat_dot = (((local_x / 5u) * 13u + (y / 3u) * 7u) % 11u) < 4u;
-                        r = seat_dot ? 0.62f : 0.22f;
-                        g = seat_dot ? 0.64f : 0.25f;
-                        b = seat_dot ? 0.72f : 0.34f;
+                        if (has_bg_tex) {
+                            const float bu = clampf(vx + stage.cam.pan_x * 0.25f, 0.0f, 1.0f);
+                            const float bv = clampf((vy - stand_top) / std::max(0.01f, horizon_frac - stand_top), 0.0f, 1.0f);
+                            const std::uint32_t tx = std::min<std::uint32_t>(
+                                bg_tex.w - 1u,
+                                static_cast<std::uint32_t>(bu * static_cast<float>(bg_tex.w - 1u)));
+                            const std::uint32_t ty = std::min<std::uint32_t>(
+                                bg_tex.h - 1u,
+                                static_cast<std::uint32_t>(bv * static_cast<float>(bg_tex.h - 1u)));
+                            const std::size_t ti = (static_cast<std::size_t>(ty) * bg_tex.w + tx) * 4u;
+                            const float ta = static_cast<float>(bg_tex.rgba[ti + 3u]) / 255.0f;
+                            if (ta >= 0.08f) {
+                                const float tr = static_cast<float>(bg_tex.rgba[ti + 0u]) / 255.0f;
+                                const float tg = static_cast<float>(bg_tex.rgba[ti + 1u]) / 255.0f;
+                                const float tb = static_cast<float>(bg_tex.rgba[ti + 2u]) / 255.0f;
+                                r = r * (1.0f - ta) + tr * ta;
+                                g = g * (1.0f - ta) + tg * ta;
+                                b = b * (1.0f - ta) + tb * ta;
+                            }
+                        } else {
+                            const bool seat_dot = (((local_x / 5u) * 13u + (y / 3u) * 7u) % 11u) < 4u;
+                            r = seat_dot ? 0.62f : 0.22f;
+                            g = seat_dot ? 0.64f : 0.25f;
+                            b = seat_dot ? 0.72f : 0.34f;
+                        }
                     }
                 }
                 depth = 0.92f;
@@ -3861,9 +5192,34 @@ void Hd2dToyboxRenderer::render_view_into(
                     const float frost = (spec.weather_mood == Hd2dToyboxWeatherMood::snow)
                         ? std::max(0.25f, spec.snow_density)
                         : (spec.snow_density * 0.75f);
-                    r = ((stripe != 0) ? 0.07f : 0.12f) + detail_boost + frost * 0.18f;
-                    g = ((stripe != 0) ? 0.56f : 0.66f) + detail_boost * 1.4f + frost * 0.14f;
-                    b = ((stripe != 0) ? 0.14f : 0.18f) + frost * 0.26f;
+                    const float base_r = ((stripe != 0) ? 0.07f : 0.12f) + detail_boost + frost * 0.18f;
+                    const float base_g = ((stripe != 0) ? 0.56f : 0.66f) + detail_boost * 1.4f + frost * 0.14f;
+                    const float base_b = ((stripe != 0) ? 0.14f : 0.18f) + frost * 0.26f;
+                    if (has_turf_tex) {
+                        const BakedSpriteBuffer& turf_tile = (stripe != 0) ? env_turf_dark_ : env_turf_light_;
+                        const float su = world_x * 11.0f;
+                        const float sv = world_z * 1.4f;
+                        const float fu = clampf(su - std::floor(su), 0.0f, 0.9999f);
+                        const float fv = clampf(sv - std::floor(sv), 0.0f, 0.9999f);
+                        const std::uint32_t tx = std::min<std::uint32_t>(
+                            turf_tile.w - 1u,
+                            static_cast<std::uint32_t>(fu * static_cast<float>(turf_tile.w)));
+                        const std::uint32_t ty = std::min<std::uint32_t>(
+                            turf_tile.h - 1u,
+                            static_cast<std::uint32_t>(fv * static_cast<float>(turf_tile.h)));
+                        const std::size_t ti = (static_cast<std::size_t>(ty) * turf_tile.w + tx) * 4u;
+                        const float stripe_mul = (stripe != 0) ? 0.92f : 1.03f;
+                        const float tr = std::max(0.05f, static_cast<float>(turf_tile.rgba[ti + 0u]) / 255.0f) * stripe_mul;
+                        const float tg = std::max(0.32f, static_cast<float>(turf_tile.rgba[ti + 1u]) / 255.0f) * stripe_mul;
+                        const float tb = std::max(0.08f, static_cast<float>(turf_tile.rgba[ti + 2u]) / 255.0f) * stripe_mul;
+                        r = base_r * 0.55f + tr * 0.45f + detail_boost + frost * 0.16f;
+                        g = base_g * 0.55f + tg * 0.45f + detail_boost * 1.4f + frost * 0.14f;
+                        b = base_b * 0.55f + tb * 0.45f + frost * 0.22f;
+                    } else {
+                        r = base_r;
+                        g = base_g;
+                        b = base_b;
+                    }
                 }
 
                 // Perimeter ad-boards along far touchline (ground_v in [0.00, 0.065]).
@@ -3924,9 +5280,23 @@ void Hd2dToyboxRenderer::render_view_into(
                         (std::hypot((world_x - 0.805f) * 1.1f, ground_v - 0.51f) < 0.014f) ||
                         (std::hypot((world_x - 0.50f) * 1.1f, ground_v - 0.50f) < 0.014f);
                     if (on_half || on_touch || on_goal_line || on_box_top_bot || on_box_edge || on_mid_arc || on_pen_spot) {
-                        r = 0.93f;
-                        g = 0.95f;
-                        b = 0.94f;
+                        if (!classic_flat && has_line_tex) {
+                            const float su = world_x * 18.0f;
+                            const float sv = world_z * 2.5f;
+                            const std::uint32_t lx = static_cast<std::uint32_t>(std::floor((su - std::floor(su)) * static_cast<float>(env_turf_line_.w))) % env_turf_line_.w;
+                            const std::uint32_t ly = static_cast<std::uint32_t>(std::floor((sv - std::floor(sv)) * static_cast<float>(env_turf_line_.h))) % env_turf_line_.h;
+                            const std::size_t li = (static_cast<std::size_t>(ly) * env_turf_line_.w + lx) * 4u;
+                            const float lr = static_cast<float>(env_turf_line_.rgba[li + 0u]) / 255.0f;
+                            const float lg = static_cast<float>(env_turf_line_.rgba[li + 1u]) / 255.0f;
+                            const float lb = static_cast<float>(env_turf_line_.rgba[li + 2u]) / 255.0f;
+                            r = std::max(0.86f, lr * 0.4f + 0.60f);
+                            g = std::max(0.88f, lg * 0.4f + 0.60f);
+                            b = std::max(0.88f, lb * 0.4f + 0.60f);
+                        } else {
+                            r = 0.93f;
+                            g = 0.95f;
+                            b = 0.94f;
+                        }
                     }
                 }
             }
@@ -3997,8 +5367,11 @@ void Hd2dToyboxRenderer::render_view_into(
     const float right_back_x = (stage.draw_goal_net_ripple && !classic_flat)
         ? (0.942f + 0.010f * std::sin(anim_phase * 6.0f * kPi))
         : 0.942f;
-    draw_stadium_goal(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.110f, 0.058f);
-    draw_stadium_goal(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.890f, right_back_x);
+    const std::uint8_t* net_tex_ptr = (!classic_flat && !env_goal_net_.rgba.empty() && env_goal_net_.w > 0u && env_goal_net_.h > 0u)
+        ? env_goal_net_.rgba.data()
+        : nullptr;
+    draw_stadium_goal(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.110f, 0.058f, net_tex_ptr, env_goal_net_.w, env_goal_net_.h);
+    draw_stadium_goal(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.890f, right_back_x, net_tex_ptr, env_goal_net_.w, env_goal_net_.h);
     draw_corner_flag(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.110f, 0.085f, anim_phase, 0, false);
     draw_corner_flag(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.890f, 0.085f, anim_phase, 1, true);
     draw_corner_flag(proj, spec, skip_postprocess, target_rgba, depth_buf_, 0.110f, 0.900f, anim_phase, 2, false);
@@ -4076,13 +5449,47 @@ void Hd2dToyboxRenderer::render_view_into(
         }
         const CustomSpriteBuffer& custom = custom_sprites_[act.slot];
         const bool has_custom = !custom.rgba.empty() && custom.w > 0u && custom.h > 0u;
-        const std::uint32_t spr_w = has_custom ? custom.w : (act.is_ball ? kSynBallW : kSynStrikerW);
-        const std::uint32_t spr_h = has_custom ? custom.h : (act.is_ball ? kSynBallH : kSynStrikerH);
+        const BakedSpriteBuffer* baked = nullptr;
+        if (!has_custom && texture_source_ != Hd2dToyboxTextureSource::synthetic_fallback) {
+            auto pick_pair = [&](const std::array<BakedSpriteBuffer, 2>& pair) noexcept -> const BakedSpriteBuffer* {
+                if (!pair[anim_frame].rgba.empty() && pair[anim_frame].w > 0u && pair[anim_frame].h > 0u) {
+                    return &pair[anim_frame];
+                }
+                if (!pair[0].rgba.empty() && pair[0].w > 0u && pair[0].h > 0u) {
+                    return &pair[0];
+                }
+                return nullptr;
+            };
+            if (act.role == ActorRole::ball) {
+                baked = pick_pair(scb.ball);
+            } else if (act.role == ActorRole::keeper) {
+                baked = use_2x_sprites ? pick_pair(scb.keeper_2x) : nullptr;
+                if (baked == nullptr) { baked = pick_pair(scb.keeper_1x); }
+            } else if (act.role == ActorRole::defender) {
+                baked = use_2x_sprites ? pick_pair(scb.defender_2x) : nullptr;
+                if (baked == nullptr) { baked = pick_pair(scb.defender_1x); }
+            } else {
+                baked = use_2x_sprites ? pick_pair(scb.striker_2x) : nullptr;
+                if (baked == nullptr) { baked = pick_pair(scb.striker_1x); }
+            }
+        }
+        const bool has_baked = (baked != nullptr && !baked->rgba.empty() && baked->w > 0u && baked->h > 0u);
+        const std::uint32_t spr_w = has_custom ? custom.w : (has_baked ? baked->w : (act.is_ball ? kSynBallW : kSynStrikerW));
+        const std::uint32_t spr_h = has_custom ? custom.h : (has_baked ? baked->h : (act.is_ball ? kSynBallH : kSynStrikerH));
 
-        const float tier_mult = (spec.texture_tier == Hd2dToyboxTextureTier::detailed_2x) ? 1.0f : 1.0f;
-        const float px_scale = std::max(1.0f, act.scale * tier_mult * sprite_scale_basis);
-        const int draw_w = std::max(4, static_cast<int>(std::lround(static_cast<float>(spr_w) * px_scale)));
-        const int draw_h = std::max(4, static_cast<int>(std::lround(static_cast<float>(spr_h) * px_scale)));
+        const float px_scale = std::max(1.0f, act.scale * sprite_scale_basis);
+        int draw_w = 4;
+        int draw_h = 4;
+        if (has_custom) {
+            draw_w = std::max(4, static_cast<int>(std::lround(static_cast<float>(spr_w) * px_scale)));
+            draw_h = std::max(4, static_cast<int>(std::lround(static_cast<float>(spr_h) * px_scale)));
+        } else if (has_baked) {
+            draw_h = std::max(6, static_cast<int>(std::lround(baked->target_world_h * px_scale)));
+            draw_w = std::max(4, static_cast<int>(std::lround(static_cast<float>(draw_h) * static_cast<float>(spr_w) / static_cast<float>(spr_h))));
+        } else {
+            draw_w = std::max(4, static_cast<int>(std::lround(static_cast<float>(spr_w) * px_scale)));
+            draw_h = std::max(4, static_cast<int>(std::lround(static_cast<float>(spr_h) * px_scale)));
+        }
         const int ground_foot_px = static_cast<int>(std::lround(act.foot_y * static_cast<float>(h)));
         const int lift_px = static_cast<int>(std::lround(act.height_px * scale_basis * eff_zoom));
         const int foot_px = ground_foot_px - lift_px;
@@ -4107,7 +5514,30 @@ void Hd2dToyboxRenderer::render_view_into(
                 }
                 const int skew_x = static_cast<int>(std::lround(t * static_cast<float>(draw_w) * sh_dx));
                 const int soft_pad = static_cast<int>(std::lround(spec.shadow_softness * 3.0f));
+                const std::uint32_t sh_src_y = std::min<std::uint32_t>(
+                    spr_h - 1u,
+                    (spr_h - 1u) - static_cast<std::uint32_t>((sy * static_cast<int>(spr_h)) / std::max(1, sh_h)));
                 for (int sx = -soft_pad; sx < draw_w + soft_pad; ++sx) {
+                    const int clamped_sx = std::clamp(sx, 0, draw_w - 1);
+                    std::uint32_t sh_src_x = std::min<std::uint32_t>(
+                        spr_w - 1u,
+                        static_cast<std::uint32_t>((clamped_sx * static_cast<int>(spr_w)) / std::max(1, draw_w)));
+                    if (act.flip_x) {
+                        sh_src_x = (spr_w - 1u) - sh_src_x;
+                    }
+                    bool has_silhouette = true;
+                    if (has_custom) {
+                        const std::size_t ssi = (static_cast<std::size_t>(sh_src_y) * spr_w + sh_src_x) * 4u;
+                        has_silhouette = custom.rgba[ssi + 3u] >= 16u;
+                    } else if (has_baked) {
+                        const std::size_t ssi = (static_cast<std::size_t>(sh_src_y) * spr_w + sh_src_x) * 4u;
+                        has_silhouette = baked->rgba[ssi + 3u] >= 16u;
+                    } else if (act.is_ball) {
+                        has_silhouette = kSynBallRows[static_cast<std::size_t>(sh_src_y) * spr_w + sh_src_x] != 0u;
+                    }
+                    if (!has_silhouette) {
+                        continue;
+                    }
                     const float edge = (sx < 0)
                         ? 1.0f - static_cast<float>(-sx) / static_cast<float>(std::max(1, soft_pad + 1))
                         : ((sx >= draw_w)
@@ -4156,12 +5586,18 @@ void Hd2dToyboxRenderer::render_view_into(
                     rgba_px[1] = custom.rgba[si + 1u];
                     rgba_px[2] = custom.rgba[si + 2u];
                     rgba_px[3] = custom.rgba[si + 3u];
+                } else if (has_baked) {
+                    const std::size_t si = (static_cast<std::size_t>(src_y) * spr_w + src_x) * 4u;
+                    rgba_px[0] = baked->rgba[si + 0u];
+                    rgba_px[1] = baked->rgba[si + 1u];
+                    rgba_px[2] = baked->rgba[si + 2u];
+                    rgba_px[3] = baked->rgba[si + 3u];
                 } else if (act.is_ball) {
                     const std::uint8_t pal = kSynBallRows[static_cast<std::size_t>(src_y) * spr_w + src_x];
-                    synthetic_palette_rgba(pal, 0u, classic_flat, rgba_px);
+                    synthetic_palette_rgba(pal, 0u, classic_flat, rgba_px, stage_);
                 } else {
                     const std::uint8_t pal = kSynStrikerRows[static_cast<std::size_t>(src_y) * spr_w + src_x];
-                    synthetic_palette_rgba(pal, act.kit_variant, classic_flat, rgba_px);
+                    synthetic_palette_rgba(pal, act.kit_variant, classic_flat, rgba_px, stage_);
                 }
                 if (rgba_px[3] < 16u) {
                     continue;
@@ -4211,29 +5647,98 @@ void Hd2dToyboxRenderer::render_view_into(
         }
     }
 
-    // Optional cut-in inset card (resembling CT2_HD2D_PoC_1080p1.mp4 top-left box).
-    if (!classic_flat && spec.show_cutin_overlay) {
-        const std::size_t cw = std::max<std::size_t>(20u, sub_w / 4u);
-        const std::size_t ch = std::max<std::size_t>(20u, h / 5u);
-        const std::size_t cx0 = sub_x0 + std::max<std::size_t>(4u, sub_w / 36u);
-        const std::size_t cy0 = std::max<std::size_t>(6u, h / 24u);
-        for (std::size_t dy = 0u; dy < ch && (cy0 + dy) < h; ++dy) {
-            for (std::size_t dx = 0u; dx < cw && (cx0 + dx) < (sub_x0 + sub_w); ++dx) {
-                const bool border = (dx < 2u || dy < 2u || dx + 2u >= cw || dy + 2u >= ch);
-                const std::size_t di = (cy0 + dy) * stride_w + (cx0 + dx);
-                depth_buf_[di] = spec.focal_distance; // keep cut-in tack sharp under DoF!
-                const std::size_t pi = di * 4u;
-                if (border) {
-                    target_rgba[pi + 0u] = 248u;
-                    target_rgba[pi + 1u] = 248u;
-                    target_rgba[pi + 2u] = 248u;
-                } else {
-                    const bool stripe_line = ((dy * 3u + frame_counter_) % 7u) < 2u;
-                    target_rgba[pi + 0u] = stripe_line ? 46u : 18u;
-                    target_rgba[pi + 1u] = stripe_line ? 96u : 44u;
-                    target_rgba[pi + 2u] = stripe_line ? 196u : 112u;
+    // Optional special-shot / action FX billboard (sprite pack or CHR catalog FX).
+    if (!classic_flat && stage.has_fx) {
+        const BakedSpriteBuffer* fx_buf =
+            (!scb.fx[anim_frame].rgba.empty() && scb.fx[anim_frame].w > 0u && scb.fx[anim_frame].h > 0u)
+                ? &scb.fx[anim_frame]
+                : ((!scb.fx[0].rgba.empty() && scb.fx[0].w > 0u && scb.fx[0].h > 0u) ? &scb.fx[0] : nullptr);
+        if (fx_buf != nullptr) {
+            const float fx_px_scale = std::max(1.0f, stage.fx_scale * sprite_scale_basis);
+            const int fx_h = std::max(6, static_cast<int>(std::lround(fx_buf->target_world_h * fx_px_scale)));
+            const int fx_w = std::max(6, static_cast<int>(std::lround(static_cast<float>(fx_h) * static_cast<float>(fx_buf->w) / static_cast<float>(fx_buf->h))));
+            const int fx_lift = static_cast<int>(std::lround(stage.fx_height_px * scale_basis * eff_zoom));
+            const int fx_cx_px = static_cast<int>(sub_x0) + static_cast<int>(std::lround(stage.fx_cx * static_cast<float>(sub_w)));
+            const int fx_foot_px = static_cast<int>(std::lround(stage.fx_foot_y * static_cast<float>(h))) - fx_lift;
+            const int fx_x0 = fx_cx_px - fx_w / 2;
+            const int fx_y0 = fx_foot_px - fx_h;
+            for (int dy = 0; dy < fx_h; ++dy) {
+                const int py = fx_y0 + dy;
+                if (py < 0 || py >= static_cast<int>(h)) {
+                    continue;
+                }
+                const std::uint32_t sy = std::min<std::uint32_t>(fx_buf->h - 1u, static_cast<std::uint32_t>((dy * static_cast<int>(fx_buf->h)) / fx_h));
+                for (int dx = 0; dx < fx_w; ++dx) {
+                    const int px = fx_x0 + dx;
+                    if (px < static_cast<int>(sub_x0) || px >= static_cast<int>(sub_x0 + sub_w)) {
+                        continue;
+                    }
+                    const std::uint32_t sx = std::min<std::uint32_t>(fx_buf->w - 1u, static_cast<std::uint32_t>((dx * static_cast<int>(fx_buf->w)) / fx_w));
+                    const std::size_t si = (static_cast<std::size_t>(sy) * fx_buf->w + sx) * 4u;
+                    const std::uint8_t fa = fx_buf->rgba[si + 3u];
+                    if (fa < 24u) {
+                        continue;
+                    }
+                    blend_pixel_depth(
+                        target_rgba,
+                        depth_buf_,
+                        proj,
+                        px,
+                        py,
+                        stage.fx_depth,
+                        fx_buf->rgba[si + 0u],
+                        fx_buf->rgba[si + 1u],
+                        fx_buf->rgba[si + 2u],
+                        clampf(static_cast<float>(fa) / 255.0f * 0.88f, 0.0f, 1.0f));
                 }
             }
+        }
+    }
+
+    // Optional cut-in / story portrait overlay (DoF-exempt foreground HUD plane).
+    if (!classic_flat && (spec.show_cutin_overlay || stage.show_story_portraits)) {
+        auto draw_portrait_card = [&](std::size_t card_x0, std::size_t card_y0, std::size_t cw, std::size_t ch, const BakedSpriteBuffer& portrait, bool rival_tint) {
+            const bool has_p = !portrait.rgba.empty() && portrait.w > 0u && portrait.h > 0u;
+            for (std::size_t dy = 0u; dy < ch && (card_y0 + dy) < h; ++dy) {
+                for (std::size_t dx = 0u; dx < cw && (card_x0 + dx) < (sub_x0 + sub_w); ++dx) {
+                    const bool border = (dx < 2u || dy < 2u || dx + 2u >= cw || dy + 2u >= ch);
+                    const std::size_t di = (card_y0 + dy) * stride_w + (card_x0 + dx);
+                    depth_buf_[di] = spec.focal_distance; // keep cut-in / HUD tack sharp under DoF!
+                    const std::size_t pi = di * 4u;
+                    if (border) {
+                        target_rgba[pi + 0u] = 248u;
+                        target_rgba[pi + 1u] = 248u;
+                        target_rgba[pi + 2u] = 248u;
+                    } else {
+                        const bool stripe_line = ((dy * 3u + frame_counter_) % 7u) < 2u;
+                        target_rgba[pi + 0u] = rival_tint ? (stripe_line ? 156u : 84u) : (stripe_line ? 46u : 18u);
+                        target_rgba[pi + 1u] = rival_tint ? (stripe_line ? 46u : 20u) : (stripe_line ? 96u : 44u);
+                        target_rgba[pi + 2u] = rival_tint ? (stripe_line ? 56u : 28u) : (stripe_line ? 196u : 112u);
+                        if (has_p) {
+                            const std::uint32_t px = std::min<std::uint32_t>(
+                                portrait.w - 1u,
+                                static_cast<std::uint32_t>((dx * portrait.w) / std::max<std::size_t>(1u, cw)));
+                            const std::uint32_t py = std::min<std::uint32_t>(
+                                portrait.h - 1u,
+                                static_cast<std::uint32_t>((dy * portrait.h) / std::max<std::size_t>(1u, ch)));
+                            const std::size_t si = (static_cast<std::size_t>(py) * portrait.w + px) * 4u;
+                            if (portrait.rgba[si + 3u] >= 24u) {
+                                target_rgba[pi + 0u] = portrait.rgba[si + 0u];
+                                target_rgba[pi + 1u] = portrait.rgba[si + 1u];
+                                target_rgba[pi + 2u] = portrait.rgba[si + 2u];
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        const std::size_t cw = std::max<std::size_t>(20u, sub_w / 4u);
+        const std::size_t ch = std::max<std::size_t>(20u, h / 5u);
+        const std::size_t margin_x = std::max<std::size_t>(4u, sub_w / 36u);
+        const std::size_t cy0 = std::max<std::size_t>(6u, h / 24u);
+        draw_portrait_card(sub_x0 + margin_x, cy0, cw, ch, scb.portrait_hero, false);
+        if (stage.show_story_portraits && (sub_x0 + sub_w) > (cw + margin_x * 2u)) {
+            draw_portrait_card(sub_x0 + sub_w - margin_x - cw, cy0, cw, ch, scb.portrait_rival, true);
         }
     }
 
@@ -4417,6 +5922,11 @@ bool Hd2dToyboxRenderer::render_sandbox_frame() noexcept {
     next_stats.height = height_;
     next_stats.active_backend = active_backend_;
     next_stats.showcase_scene = showcase_scene_;
+    next_stats.stage = stage_;
+    next_stats.texture_source = texture_source_;
+    next_stats.live_snapshot_active = live_snapshot_.valid;
+    next_stats.chr_tile_count = loaded_chr_tile_count();
+    next_stats.pack_sprite_count = loaded_pack_sprite_count();
     for (const Particle& p : particles_) {
         if (p.active) {
             ++next_stats.active_particles;
@@ -4850,15 +6360,18 @@ std::string run_hd2d_toybox_self_check_json() {
         st_synth.lut_size == 17u &&
         st_synth.frame_hash_fnv1a != st_a.frame_hash_fnv1a;
 
-    // Phase 1.7 Showcase Scenes distinct digest + atomic rejection check.
-    const std::array<Hd2dToyboxShowcaseScene, 5> all_scenes = {{
+    // Phase 1.7 Showcase Scenes distinct digest + atomic rejection check (all 8 gameplay scenes).
+    const std::array<Hd2dToyboxShowcaseScene, kHd2dToyboxShowcaseSceneCount> all_scenes = {{
         Hd2dToyboxShowcaseScene::dribble,
         Hd2dToyboxShowcaseScene::duel_clash,
         Hd2dToyboxShowcaseScene::special_shot,
         Hd2dToyboxShowcaseScene::keeper_save,
-        Hd2dToyboxShowcaseScene::goal_celebration
+        Hd2dToyboxShowcaseScene::goal_celebration,
+        Hd2dToyboxShowcaseScene::ball_flight,
+        Hd2dToyboxShowcaseScene::penalty_kick,
+        Hd2dToyboxShowcaseScene::story_cutscene
     }};
-    std::array<std::uint64_t, 5> scene_hashes{};
+    std::array<std::uint64_t, kHd2dToyboxShowcaseSceneCount> scene_hashes{};
     bool scenes_ok = !r->set_showcase_scene_by_name("invalid_scene_name", &err) &&
                      r->showcase_scene() == Hd2dToyboxShowcaseScene::dribble;
     std::uint64_t scenes_mix = 0u;

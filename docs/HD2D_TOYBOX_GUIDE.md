@@ -18,13 +18,13 @@ The **HD-2D Look-Dev Toybox** (`tools/hd2d_lookdev_toybox.py` + `captain-hd2d-to
   ```powershell
   .\build\rebirth-editor-python\Scripts\python.exe -B tools\hd2d_lookdev_toybox.py --build-dir build\task013-msvc-final
   ```
-  Optional Python launcher flags: `--scene dribble|duel_clash|special_shot|keeper_save|goal_celebration`, `--headless-smoke`:
+  Optional Python launcher flags: `--scene dribble|duel_clash|special_shot|ball_flight|keeper_save|goal_celebration|penalty_kick|story_cutscene`, `--stage 1..34`, `--chr-rom FILE.nes`, `--sprite-pack DIR|sprite_pack.json`, `--live-scene-snapshot SNAP.json`, `--headless-smoke`:
   ```powershell
-  .\build\rebirth-editor-python\Scripts\python.exe -B tools\hd2d_lookdev_toybox.py --build-dir build\task013-msvc-final --scene special_shot --headless-smoke
+  .\build\rebirth-editor-python\Scripts\python.exe -B tools\hd2d_lookdev_toybox.py --build-dir build\w\rel --scene special_shot --stage 7 --headless-smoke
   ```
 - **Native CLI (`captain-hd2d-toybox.exe`):**
   - **Inspection & Self-Check:** `--self-check` (includes `resolve_bundle_ok`), `--print-default-json`, `--print-synth-presets`, `--print-scenes`, `--print-weather-moods`, `--print-synth-lut-json`, `--help`.
-  - **Render & Scene Controls:** `--render-bmp OUT.bmp`, `--look A.json`, `--look-b B.json`, `--lut FILE.cube`, `--custom-glsl FILE.frag`, `--compare slot_a|slot_b|classic_original|split_wipe|depth_map|side_by_side`, `--scene dribble|duel_clash|special_shot|keeper_save|goal_celebration`, `--split-ratio 0.5`, `--backend auto|cpu|gl33`, `--pick-focus-uv U V`, `--trigger-burst dust|spark|rain|snow`, `--pixel-grid`, `--frame N`, `--width W`, `--height H`, `--sprite-rgba SLOT W H RAW_BIN`, `--repo-root DIR`.
+  - **Render & Scene Controls:** `--render-bmp OUT.bmp`, `--look A.json`, `--look-b B.json`, `--lut FILE.cube`, `--custom-glsl FILE.frag`, `--compare slot_a|slot_b|classic_original|split_wipe|depth_map|side_by_side`, `--scene dribble|duel_clash|special_shot|ball_flight|keeper_save|goal_celebration|penalty_kick|story_cutscene`, `--stage 1..34`, `--chr-rom FILE.nes`, `--sprite-pack DIR|sprite_pack.json`, `--live-scene-snapshot SNAP.json`, `--no-auto-discover`, `--split-ratio 0.5`, `--backend auto|cpu|gl33`, `--pick-focus-uv U V`, `--trigger-burst dust|spark|rain|snow`, `--pixel-grid`, `--frame N`, `--width W`, `--height H`, `--sprite-rgba SLOT W H RAW_BIN`, `--repo-root DIR`.
   - **Phase 1.6 3D `.cube` LUT Synth:** `--synth-lut-preset classic_neutral|stadium_golden_hour|championship_night|cool_drizzle|retro_crt_warm`, `--synth-lut-size 17|33`, `--synth-lut-title TITLE`, `--synth-lut-lift R G B`, `--synth-lut-gamma R G B`, `--synth-lut-gain R G B`, `--synth-lut-contrast C`, `--synth-lut-saturation S`, `--synth-lut-warmth W`, `--synth-lut-rolloff R`, `--synth-lut-apply`, `--export-cube OUT.cube`.
   - **Phase 1.8 Weather / Time-of-Day & Look Packs:** `--weather-mood afternoon|sunset|night|rain|snow`, `--export-look-pack DIR`, `--import-look-pack DIR`.
   - **Phase 1.9 Camera Sweep & 5-Mood Matrix:** `--export-camera-sweep DIR` (`--sweep-frames 1..60`, `--sweep-fps FPS`, `--sweep-start-tilt` / `--sweep-end-tilt`, `--sweep-start-fov` / `--sweep-end-fov`, `--sweep-start-height` / `--sweep-end-height`, `--sweep-start-zoom` / `--sweep-end-zoom`, `--sweep-start-focal` / `--sweep-end-focal`, `--sweep-start-dof` / `--sweep-end-dof`, `--sweep-start-bloom` / `--sweep-end-bloom`), `--export-mood-matrix DIR`.
@@ -43,13 +43,21 @@ The **HD-2D Look-Dev Toybox** (`tools/hd2d_lookdev_toybox.py` + `captain-hd2d-to
   - `6`: `side_by_side` (Phase 1.5 **Classic | HD-2D** side-by-side comparison viewport with centered half-pitch framing and 2px divider)
   - `Space`: Play / Pause frame animation (`Animate`)
   - `Ctrl+Z` / `Ctrl+Y`: **Undo / Redo** (32-step look history stack)
-- **5 Match / Cut-In Showcase Camera Scenes (Phase 1.7):**
-  - Use the **`Scene:`** selector in the top toolbar, quick hotkeys **`F1`–`F5`**, or CLI `--scene <name>` (`--print-scenes` lists all metadata as JSON) to inspect how DoF, floodlights, directional shadows, `.cube` LUTs, `side_by_side`, and `depth_map` respond across 5 authentic match situations:
+- **8 Match & Cutscene Showcase Camera Scenes (`F1`–`F8`):**
+  - Use the **`Scene:`** selector in the top toolbar, quick hotkeys **`F1`–`F8`**, or CLI `--scene <name>` (`--print-scenes` lists all metadata as JSON) to inspect how 2D billboarded sprites inside the 3D perspective environment, DoF, floodlights, grounded shadows, `.cube` LUTs, `side_by_side`, and `depth_map` respond across 8 authentic CT2 situations:
     - `F1` — **`dribble`** (*Midfield Dribble*): Broadcast midfield camera with striker, trailing ball, and closing defender.
     - `F2` — **`duel_clash`** (*Midfield Duel Clash*): Tight low-angle 1v1 confrontation with radial clash energy rays and a deep sweeper silhouette for DoF contrast.
-    - `F3` — **`special_shot`** (*Special Shot Wind-Up*): Penalty-arc shot framing with elevated blazing ball + multi-node energy trail toward the right goal.
-    - `F4` — **`keeper_save`** (*Keeper Save Dive*): Goal-mouth framing with diving gold-kit goalkeeper, high incoming shot ball + turf shadow separation, and near-foreground striker silhouette.
-    - `F5` — **`goal_celebration`** (*Goal Net Celebration*): Rippling goal net, leaping striker celebration, and stadium floodlight confetti sweep.
+    - `F3` — **`special_shot`** (*Special Shot Wind-Up*): Penalty-arc shot framing with elevated blazing ball + special-shot FX + multi-node trail toward the right goal.
+    - `F4` — **`ball_flight`** (*Ball Flight Arc*): High-arcing aerial pass / lofted shot across the pitch with airborne elevation and ground shadow separation.
+    - `F5` — **`keeper_save`** (*Keeper Save Dive*): Goal-mouth framing with diving goalkeeper, incoming shot ball + turf shadow separation, and near-foreground striker silhouette.
+    - `F6` — **`goal_celebration`** (*Goal Net Celebration*): Rippling goal net, leaping striker celebration, stunned opponent, and stadium floodlight confetti sweep.
+    - `F7` — **`penalty_kick`** (*Penalty Kick Standoff*): Tense spot standoff facing goalkeeper and 3D goal net.
+    - `F8` — **`story_cutscene`** (*Story Cutscene Portraits*): Dramatic face-off framing with dual foreground DoF-exempt hero & rival portraits.
+- **Authentic CT2 Graphics, Stage 1..34 Kits & Live Scene Capture:**
+  - The Toybox integrates `ClassicSpritePackRenderer`, `classic_chr_catalog`, and `discover_local_classic_graphics_sources(...)` to bake authentic CT2 sprites, tiles, crowd/cutscene backdrops, and special-shot FX while preserving a zero-ROM deterministic fallback for offline CI and strict zero-heap-allocation rendering.
+  - Pick **Stage Kit (`1..34`)** (or pass `--stage 1..34`) to apply authentic team & rival palette kits and rival story portraits.
+  - Load explicit `.nes` CHR ROMs (`Load CHR ROM (.nes)...` / `--chr-rom`) or `sprite_pack.json` packs (`Load Sprite Pack...` / `--sprite-pack`), or click **`Auto-Discover Local`** to inspect local `Captain-Majid-analysis` assets automatically.
+  - Click **`Capture Live Frame from Game / Recording`** (or pass `--live-scene-snapshot <json>`) to pull live telemetry from a running host (`127.0.0.1:47820` `get_telemetry`) or open a snapshot/recording JSON (`captain.hd2d.toybox_live_snapshot.v1`), applying its scene, stage, camera, and actor coordinates into the Toybox preview.
 - **Viewport Mouse Controls:**
   - **Split-Wipe Drag:** Left-drag directly across the preview viewport (or move `Split Wipe`) when in `split_wipe` mode. Double-click the viewport to reset `Zoom` (`Fit`) and `Split Wipe` (`50%`).
   - **Camera Drag:** Right-drag (or `Alt + Left-drag`) adjusts camera `Tilt (deg)` and `Height` (`Shift` locks height-only).
@@ -90,7 +98,7 @@ The **HD-2D Look-Dev Toybox** (`tools/hd2d_lookdev_toybox.py` + `captain-hd2d-to
 1. **Select Export Resolution (`Export Res:`):**
    Choose **`640x360`**, **`1280x720 (HD)`**, or **`1920x1080 (Full HD)`**. This resolution applies to **Export Still (BMP/PNG)...**, **Export Sequence...**, **Export Resolve Bundle...**, **Export Resolve Bundle Outside Repo**, and **Bench GL33 vs CPU**.
 2. **Export Stills & 4-Mood Contact Sheet (Outside Git):**
-   - Click **`Export Still (BMP/PNG)...`** to render the active view at the selected resolution. **BMP** works with zero extra Python packages; **PNG** uses `PySide6.QtGui.QImage` or `Pillow` when installed.
+   - Click **`Export Still (BMP/PNG)...`** to render the active view at the selected resolution. **BMP** works with zero extra Python packages; **PNG** uses `PySide6.QtGui.QImage` (zero Pillow/PIL dependencies).
    - Click **`Export 4-Mood Sheet...`** to render a 2x2 comparison grid across `clear_day`, `golden_sunset`, `night_floodlight`, and `rain_derby` as BMP (and optional PNG).
 3. **DaVinci Resolve Round-Trip & Reference Bundle (Outside Git):**
    - **Phase 2.0 Full Reference Bundle (`Export Resolve Bundle Outside Repo` / CLI `--export-resolve-bundle DIR`):**
@@ -124,10 +132,11 @@ The **HD-2D Look-Dev Toybox** (`tools/hd2d_lookdev_toybox.py` + `captain-hd2d-to
 - **التشغيل والربط مع Creator Studio:**
   - افتح **`Open HD-2D Look-Dev Toybox.cmd`** من الحزمة المحمولة (يبحث تلقائياً عن بيئة Python تحتوي على `PySide6`، وإذا لم تتوفر يطبع رسالة إرشادية ويشغّل الفحص الذاتي `captain-hd2d-toybox.exe --self-check`).
   - من داخل **`Open Creator Studio.cmd`**، اضغط **`Open HD-2D Look-Dev Toybox...`** لفتح الأداة بالإعداد الحالي، ثم استخدم **`Import Toybox Look...`** لاستعادة ملف `.json` المعدّل إلى Creator Studio.
-  - للتشغيل من الطرفية: `tools/hd2d_lookdev_toybox.py --build-dir <مسار البناء>` (مع دعم `--scene` و`--headless-smoke`).
+  - للتشغيل من الطرفية: `tools/hd2d_lookdev_toybox.py --build-dir <مسار البناء>` (مع دعم `--scene` و`--stage 1..34` و`--chr-rom` و`--sprite-pack` و`--live-scene-snapshot` و`--headless-smoke`).
 - **المعاينة والاختصارات والمشاهد والواجهة الخلفية GPU:**
   - **أوضاع العرض (`1`–`6`):** `1` (`slot_a`)، `2` (`slot_b`)، `3` (`classic_original`)، `4` (`split_wipe` بالسحب بالزر الأيسر والنقر المزدوج لإعادة الضبط)، `5` (`depth_map`)، و`6` (`side_by_side` المرحلة 1.5 لمقارنة **CLASSIC | HD-2D** جنباً إلى جنب).
-  - **مشاهد العرض الخمسة (`F1`–`F5`، المرحلة 1.7):** اختر من قائمة **`Scene:`** أو اضغط `F1` (`dribble`)، `F2` (`duel_clash`)، `F3` (`special_shot`)، `F4` (`keeper_save`)، أو `F5` (`goal_celebration`) (أو عبر سطر الأوامر `--scene <name>` و`--print-scenes`) لمعاينة عمق الميدان والأضواء الكاشفة والظلال وجداول LUT عبر مواقف المباراة المختلفة.
+  - **مشاهد العرض الثمانية (`F1`–`F8`):** اختر من قائمة **`Scene:`** أو اضغط `F1` (`dribble`)، `F2` (`duel_clash`)، `F3` (`special_shot`)، `F4` (`ball_flight`)، `F5` (`keeper_save`)، `F6` (`goal_celebration`)، `F7` (`penalty_kick`)، أو `F8` (`story_cutscene`) (أو عبر سطر الأوامر `--scene <name>` و`--print-scenes`) لمعاينة الشخصيات المسطحة داخل البيئة ثلاثية الأبعاد وعمق الميدان والظلال والأضواء الكاشفة.
+  - **الرسوميات الكلاسيكية وأطقم المراحل (`1..34`) والتقاط اللقطات الحية:** يدعم المحرك تحميل حزم الرسوميات (`--sprite-pack`) وملفات `.nes` (`--chr-rom`) والاكتشاف التلقائي المحلي مع اختيار طقم المرحلة **`Stage Kit (1..34)`** وزر **`Capture Live Frame from Game / Recording`** لاستيراد مشهد حي من اللعبة أو من ملف تسجيل JSON.
   - **التحكم والاختصارات:** السحب بالزر الأيمن (أو `Alt + Left-drag`) لتعديل الميلان والارتفاع (`Shift` للارتفاع فقط)، وعجلة الفأرة لضبط `Focal Distance` (`Shift` خشن / `Ctrl` دقيق)، و`Space` للتشغيل/الإيقاف، و**`Ctrl+Z` / `Ctrl+Y`** للتراجع والإعادة (32 خطوة).
   - **المرحلة 1.1 (`OpenGL 3.3`):** اختر **`Backend`** (`auto` / `gpu gl33` / `cpu`) أو مرّر `--backend auto|gl33|cpu` لتظهر حالة التشغيل **`GPU: OpenGL 3.3`** أو **`CPU Reference`**.
   - **المرحلة 1.2 (مظلّلات GLSL `.frag`):** استخدم **`Export Starter .frag...`** و**`Load Custom .frag...`** (أو `--custom-glsl`) مع **`Auto Hot-Reload`** لتحديث الصور و`.cube` و`.frag` تلقائياً.
@@ -138,7 +147,7 @@ The **HD-2D Look-Dev Toybox** (`tools/hd2d_lookdev_toybox.py` + `captain-hd2d-to
   - **المرحلة 2.0 (البحث والتصفية والمفضلة `★`):** في قسم **`Preset Search & Favorites (★)`** اكتب في حقل البحث **`Search external / synth presets...`** لتصفية قوائم **`Synth Preset`** ومكتبة **`External LUT / Preset Library`** مباشرة، واضغط زر النجمة **`☆` / `★`** بجانب أي قائمة لتمييز الإعدادات المفضلة، وفعّل زر **`★`** (`Favorites Only`) لعرض المفضلة فقط.
 - **التصدير وحزمة DaVinci Resolve ومؤشر الأداء (المرحلتان 1.4 و2.0):**
   1. اختر الدقة من **`Export Res:`** (`640x360` أو `1280x720 (HD)` أو `1920x1080 (Full HD)`).
-  2. اضغط **`Export Still (BMP/PNG)...`** لتصدير لقطة ثابتة (BMP يعمل بدون اعتماديات إضافية، وPNG عبر `QImage` أو `Pillow`)، أو **`Export 4-Mood Sheet...`** لورقة مقارنة 2x2 للأجواء الأربعة.
+  2. اضغط **`Export Still (BMP/PNG)...`** لتصدير لقطة ثابتة (BMP يعمل بدون اعتماديات إضافية، وPNG عبر `PySide6.QtGui.QImage` بدون أي اعتماد على Pillow)، أو **`Export 4-Mood Sheet...`** لورقة مقارنة 2x2 للأجواء الأربعة.
   3. **حزمة DaVinci Resolve المرجعية الكاملة (المرحلة 2.0):** اضغط **`Export Resolve Bundle Outside Repo`** (أو عبر سطر الأوامر `captain-hd2d-toybox.exe --export-resolve-bundle DIR`) لتصدير 8 ملفات متكاملة خارج Git: `classic_ref.bmp`، `hd2d_ref.bmp`، `depth_ref.bmp`، `look.cube`، `look.cdl`، `camera_sweep.json`، `resolve_import_guide.txt`، و`resolve_bundle.json` (كما يتوفر زر **`Export Resolve Bundle...`** السريع لتصدير `toybox_still.bmp` وملفات الدليل والدرجة، وزر **`Export Sequence...`** لتصدير تسلسل `seq_0001.bmp`..`seq_NNNN.bmp` مع `sequence_manifest.json`).
   4. اضغط **`Bench GL33 vs CPU`** لمقارنة زمن الرندر بين GPU وCPU عند الدقة المختارة وعرض النتيجة في شريط الحالة.
 
