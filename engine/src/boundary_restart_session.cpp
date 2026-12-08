@@ -487,9 +487,8 @@ BoundaryRestartAdvance advance_boundary_restart(const PhaseSessionState& input,c
   const auto dx=static_cast<unsigned>(target_x>=f.ball_x?target_x-f.ball_x:f.ball_x-target_x);
   const auto dy=static_cast<unsigned>(target_y>=f.ball_y?target_y-f.ball_y:f.ball_y-target_y);
   const auto band=(std::max)(dx,dy)/8u;
-  const auto computed=(s.lifecycle && (f.ball_x<48 || f.ball_x>=208) && f.ball_y>=80 && f.ball_y<176 &&
-   band>=distance->values.size())
-   ? distance->values.back()
+  const auto computed=(s.lifecycle && (f.ball_x<48 || f.ball_x>=208) && f.ball_y>=80 && f.ball_y<176)
+   ? distance->values[(std::min<std::size_t>)(band,distance->values.size()-1u)]
    : calculate_keeper_outlet_distance(f.ball_x,f.ball_y,receiver.cell,*distance);
   s.area_ai_target=PhaseSessionState::AreaAiTarget{recipient,receiver.cell,0};
   retire_session_area_counter_history(s);s.shot_flight=ShotFlightContext{computed,receiver.cell,26,false};

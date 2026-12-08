@@ -1062,7 +1062,10 @@ void validate_pending_pass_clock(const PhaseSessionState& s) {
  if(s.pending || s.shot_progress || s.clearance_flight || s.clearance_race || s.restart_options ||
     s.sampled_field_pass || ((!s.lifecycle || !numeric) && s.human_defense_choices) || s.human_pass_steps || s.keeper_decision ||
     s.keeper_menu_action || s.kickoff_receiver || s.keeper_area || s.area_defense ||
-    s.area_special_option || s.area_special_cursor>8 || s.area_special_pressed || s.area_special_decision ||
+    s.area_special_option ||
+    (s.lifecycle ? (s.area_special_cursor>8 && s.area_special_cursor!=64 && s.area_special_cursor!=65)
+                 : s.area_special_cursor>8) ||
+    s.area_special_pressed || s.area_special_decision ||
     s.area_contact || s.area_action4_restart || s.area_action4_restart_power ||
     s.area_action4_restart_pass_counter || s.area_pass_contact)
   throw std::invalid_argument("Pending pass has unrelated active contexts");
@@ -1496,6 +1499,7 @@ void validate_phase_session(const PhaseSessionState& state) {
     if(state.boundary_restart && state.boundary_restart->caller!=BoundaryRestartCaller::goal_foul &&
        state.area_ai_target && state.area_ai_target->recipient==255 && state.shot_flight && state.ball_trajectory &&
        state.saved_ball_flight_flag==1 && state.ball_trajectory->flags==1 &&
+       !(state.area_contact && state.area_contact->result==2 && state.area_sequence_result==2) &&
        state.shot_flight->counter==(state.boundary_restart->caller==BoundaryRestartCaller::throw_in?0:
         state.boundary_restart->caller==BoundaryRestartCaller::corner?77:255) &&
        (state.phase==FieldSessionPhase::restart_free_timeout_pending || state.phase==FieldSessionPhase::restart_free_recovery_entry ||

@@ -299,7 +299,7 @@ void validate_opponent_area_shot_session_continuation(const PhaseSessionState& s
     const bool pre_step_cell_cache=s.lifecycle && (p==P::keeper_area_attack_continuation ||
         p==P::attack_clock_added_time || p==P::shot_approach_ready || p==P::shot_flight_pending ||
         p==P::ball_advance_ready || p==P::ball_already_arrived || p==P::stunned_keeper_pending ||
-        p==P::stunned_keeper_decided || p==P::period_end || p==P::ball_recovery ||
+        p==P::stunned_keeper_decided || p==P::keeper_outlet_entry || p==P::period_end || p==P::ball_recovery ||
         p==P::selected_defense_animation || p==P::player_control ||
         (p==P::keeper_possession && s.area_contact) || p==P::field_restart_pending);
     const bool keeper_outlet_position=s.lifecycle && p==P::keeper_possession && !f.side && !f.ball_owner &&
