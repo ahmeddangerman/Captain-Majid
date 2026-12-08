@@ -24,7 +24,34 @@ constexpr std::array<MatchAudioEventKind, kMatchAudioEventCount> kAllMatchAudioE
     MatchAudioEventKind::keeper_punch,
     MatchAudioEventKind::post_hit,
     MatchAudioEventKind::crowd_swell,
-    MatchAudioEventKind::goal_roar
+    MatchAudioEventKind::goal_roar,
+    MatchAudioEventKind::dribble_beat,
+    MatchAudioEventKind::duel_tension_sting,
+    MatchAudioEventKind::special_shot_charge,
+    MatchAudioEventKind::special_shot_launch,
+    MatchAudioEventKind::keeper_dive,
+    MatchAudioEventKind::goal_fanfare,
+    MatchAudioEventKind::halftime_jingle,
+    MatchAudioEventKind::victory_sting,
+    MatchAudioEventKind::defeat_sting
+};
+
+constexpr std::array<MatchAudioBgmState, kMatchAudioBgmStateCount> kAllMatchAudioBgmStates = {
+    MatchAudioBgmState::none,
+    MatchAudioBgmState::title,
+    MatchAudioBgmState::password_menu,
+    MatchAudioBgmState::sao_paulo_match,
+    MatchAudioBgmState::japan_youth_match,
+    MatchAudioBgmState::world_youth_match,
+    MatchAudioBgmState::brazil_final_match,
+    MatchAudioBgmState::rival_duel,
+    MatchAudioBgmState::special_shot_climax,
+    MatchAudioBgmState::halftime,
+    MatchAudioBgmState::extra_time,
+    MatchAudioBgmState::penalty_shootout,
+    MatchAudioBgmState::victory,
+    MatchAudioBgmState::defeat,
+    MatchAudioBgmState::stage34_world_final_ending
 };
 
 constexpr std::array<WeatherAmbientSfxCue, kWeatherAmbientSfxCueCount> kAllWeatherAmbientCues = {
@@ -62,19 +89,28 @@ struct DefaultEventSeed {
 };
 
 constexpr std::array<DefaultEventSeed, kMatchAudioEventCount> kDefaultEventSeeds = {{
-    {MatchAudioEventKind::kickoff_whistle,    "default_kickoff_whistle",    210u, 3686u, 2458u, 400u,  5u, 280u,  95u, 2640u,  380u,   0},
-    {MatchAudioEventKind::halftime_whistle,   "default_halftime_whistle",   220u, 3686u, 2253u, 500u,  5u, 380u, 115u, 2480u,  500u,   0},
-    {MatchAudioEventKind::full_time_whistle,  "default_full_time_whistle",  230u, 3840u, 2048u, 600u,  5u, 520u, 155u, 2640u,  680u,   0},
-    {MatchAudioEventKind::pass_kick,          "default_pass_kick",           70u, 2867u, 4096u,  60u,  2u,  30u,  58u,  260u,   90u,   0},
-    {MatchAudioEventKind::shot_kick,          "default_shot_kick",          120u, 3482u, 3482u,  80u,  2u,  60u,  98u,  190u,  160u,   0},
-    {MatchAudioEventKind::special_shot_sting, "default_special_shot_sting", 240u, 4096u, 2048u, 300u,  8u, 320u, 220u,  880u,  548u,   0},
-    {MatchAudioEventKind::tackle_impact,      "default_tackle_impact",      110u, 3277u, 3686u,  90u,  2u,  45u,  83u,  140u,  130u,   0},
-    {MatchAudioEventKind::block_deflect,      "default_block_deflect",      105u, 3072u, 3686u,  90u,  2u,  40u,  78u,  440u,  120u,   0},
-    {MatchAudioEventKind::keeper_save,        "default_keeper_save",        160u, 3482u, 2867u, 180u,  4u, 110u, 126u,  320u,  240u,   0},
-    {MatchAudioEventKind::keeper_punch,       "default_keeper_punch",       155u, 3482u, 3072u, 150u,  2u,  80u, 118u,  220u,  200u,   0},
-    {MatchAudioEventKind::post_hit,           "default_post_hit",           175u, 3686u, 2867u, 200u,  1u,  90u, 259u, 1320u,  350u,   0},
-    {MatchAudioEventKind::crowd_swell,        "default_crowd_swell",        140u, 2867u, 3277u, 350u, 60u, 350u, 390u,  180u,  800u,   0},
-    {MatchAudioEventKind::goal_roar,          "default_goal_roar",          255u, 4096u, 1638u, 500u, 25u, 650u, 525u,  523u, 1200u,   0}
+    {MatchAudioEventKind::kickoff_whistle,     "default_kickoff_whistle",     210u, 3686u, 2458u, 400u,  5u, 280u,  95u, 2640u,  380u,   0},
+    {MatchAudioEventKind::halftime_whistle,    "default_halftime_whistle",    220u, 3686u, 2253u, 500u,  5u, 380u, 115u, 2480u,  500u,   0},
+    {MatchAudioEventKind::full_time_whistle,   "default_full_time_whistle",   230u, 3840u, 2048u, 600u,  5u, 520u, 155u, 2640u,  680u,   0},
+    {MatchAudioEventKind::pass_kick,           "default_pass_kick",            70u, 2867u, 4096u,  60u,  2u,  30u,  58u,  260u,   90u,   0},
+    {MatchAudioEventKind::shot_kick,           "default_shot_kick",           120u, 3482u, 3482u,  80u,  2u,  60u,  98u,  190u,  160u,   0},
+    {MatchAudioEventKind::special_shot_sting,  "default_special_shot_sting",  240u, 4096u, 2048u, 300u,  8u, 320u, 220u,  880u,  548u,   0},
+    {MatchAudioEventKind::tackle_impact,       "default_tackle_impact",       110u, 3277u, 3686u,  90u,  2u,  45u,  83u,  140u,  130u,   0},
+    {MatchAudioEventKind::block_deflect,       "default_block_deflect",       105u, 3072u, 3686u,  90u,  2u,  40u,  78u,  440u,  120u,   0},
+    {MatchAudioEventKind::keeper_save,         "default_keeper_save",         160u, 3482u, 2867u, 180u,  4u, 110u, 126u,  320u,  240u,   0},
+    {MatchAudioEventKind::keeper_punch,        "default_keeper_punch",        155u, 3482u, 3072u, 150u,  2u,  80u, 118u,  220u,  200u,   0},
+    {MatchAudioEventKind::post_hit,            "default_post_hit",            175u, 3686u, 2867u, 200u,  1u,  90u, 259u, 1320u,  350u,   0},
+    {MatchAudioEventKind::crowd_swell,         "default_crowd_swell",         140u, 2867u, 3277u, 350u, 60u, 350u, 390u,  180u,  800u,   0},
+    {MatchAudioEventKind::goal_roar,           "default_goal_roar",           255u, 4096u, 1638u, 500u, 25u, 650u, 525u,  523u, 1200u,   0},
+    {MatchAudioEventKind::dribble_beat,        "default_dribble_beat",         65u, 2662u, 4096u,  45u,  1u,  24u,  45u,  220u,   70u,   0},
+    {MatchAudioEventKind::duel_tension_sting,  "default_duel_tension_sting",  215u, 3840u, 2048u, 250u,  4u, 300u, 180u,  370u,  484u,   0},
+    {MatchAudioEventKind::special_shot_charge, "default_special_shot_charge", 235u, 3891u, 1843u, 220u,  8u, 340u, 140u,  220u,  488u,   0},
+    {MatchAudioEventKind::special_shot_launch, "default_special_shot_launch", 242u, 4096u, 1843u, 180u,  2u, 180u, 140u,  620u,  322u,   0},
+    {MatchAudioEventKind::keeper_dive,         "default_keeper_dive",         150u, 3277u, 3072u, 140u,  4u, 140u, 120u,  480u,  264u,   0},
+    {MatchAudioEventKind::goal_fanfare,        "default_goal_fanfare",        254u, 4096u, 1434u, 500u, 10u, 680u, 320u,  392u, 1010u,   0},
+    {MatchAudioEventKind::halftime_jingle,     "default_halftime_jingle",     225u, 3686u, 1843u, 400u,  6u, 460u, 240u,  349u,  706u,   0},
+    {MatchAudioEventKind::victory_sting,       "default_victory_sting",       252u, 4096u, 1434u, 500u,  6u, 720u, 300u,  523u, 1026u,   0},
+    {MatchAudioEventKind::defeat_sting,        "default_defeat_sting",        248u, 3686u, 1638u, 500u, 12u, 640u, 360u,  294u, 1012u,   0}
 }};
 
 struct DefaultWeatherSeed {
@@ -112,6 +148,333 @@ std::uint16_t step_lfsr15(std::uint16_t& state) noexcept {
     const std::uint16_t bit = static_cast<std::uint16_t>(((state >> 0u) ^ (state >> 2u) ^ (state >> 3u) ^ (state >> 5u)) & 1u);
     state = static_cast<std::uint16_t>((state >> 1u) | (bit << 15u));
     return state;
+}
+
+// ----------------------------------------------------------------------------
+// 4-Channel NES APU Chiptune Tables & Pattern Data (RODATA, Zero-Alloc)
+// ----------------------------------------------------------------------------
+inline constexpr std::array<std::array<std::int8_t, 8>, 4> kNesPulseBipolar = {{
+    {-1,  7, -1, -1, -1, -1, -1, -1}, // 12.5%
+    {-2,  6,  6, -2, -2, -2, -2, -2}, // 25%
+    {-4,  4,  4,  4,  4, -4, -4, -4}, // 50%
+    { 2, -6, -6,  2,  2,  2,  2,  2}  // 75%
+}};
+
+inline constexpr std::array<std::uint16_t, 16> kNesNoisePeriods = {
+    4u, 8u, 16u, 32u, 64u, 96u, 128u, 160u,
+    202u, 254u, 380u, 508u, 762u, 1016u, 2034u, 4068u
+};
+
+inline constexpr std::array<std::uint16_t, 65> kEqPowerSinQ12 = {
+    0u,    101u,  201u,  301u,  401u,  501u,  601u,  700u,
+    799u,  897u,  995u,  1092u, 1189u, 1285u, 1380u, 1474u,
+    1567u, 1660u, 1751u, 1842u, 1931u, 2019u, 2106u, 2191u,
+    2276u, 2359u, 2440u, 2520u, 2598u, 2675u, 2751u, 2824u,
+    2896u, 2967u, 3035u, 3102u, 3166u, 3229u, 3290u, 3349u,
+    3406u, 3461u, 3513u, 3564u, 3612u, 3659u, 3703u, 3745u,
+    3784u, 3822u, 3857u, 3889u, 3920u, 3948u, 3973u, 3996u,
+    4017u, 4036u, 4052u, 4065u, 4076u, 4085u, 4091u, 4095u,
+    4096u
+};
+
+inline constexpr std::array<std::uint32_t, 84> kNesMidiHzQ4 = {
+    523u,   554u,   587u,   622u,   659u,   698u,   740u,   784u,   831u,   880u,   932u,   988u,
+    1047u,  1109u,  1175u,  1245u,  1319u,  1397u,  1480u,  1568u,  1661u,  1760u,  1865u,  1976u,
+    2093u,  2217u,  2349u,  2489u,  2637u,  2794u,  2960u,  3136u,  3322u,  3520u,  3729u,  3951u,
+    4186u,  4435u,  4699u,  4978u,  5274u,  5588u,  5920u,  6272u,  6645u,  7040u,  7459u,  7902u,
+    8372u,  8870u,  9397u,  9956u,  10548u, 11175u, 11840u, 12544u, 13290u, 14080u, 14917u, 15804u,
+    16744u, 17740u, 18795u, 19912u, 21096u, 22351u, 23680u, 25088u, 26580u, 28160u, 29834u, 31609u,
+    33488u, 35479u, 37589u, 39824u, 42192u, 44701u, 47359u, 50175u, 53159u, 56320u, 59669u, 63217u
+};
+
+constexpr std::uint32_t nes_hz_q4_to_phase_inc(std::uint32_t hz_q4, std::uint32_t sample_rate) noexcept {
+    if (hz_q4 == 0u || sample_rate == 0u) {
+        return 0u;
+    }
+    return static_cast<std::uint32_t>(
+        (static_cast<std::uint64_t>(hz_q4) << 28u) / static_cast<std::uint64_t>(sample_rate));
+}
+
+constexpr std::uint32_t nes_hz_to_phase_inc(std::uint32_t hz, std::uint32_t sample_rate) noexcept {
+    return nes_hz_q4_to_phase_inc(hz << 4u, sample_rate);
+}
+
+constexpr std::uint32_t nes_midi_to_hz_q4(std::uint8_t midi) noexcept {
+    if (midi < 24u || midi > 107u) {
+        return 0u;
+    }
+    return kNesMidiHzQ4[static_cast<std::size_t>(midi - 24u)];
+}
+
+std::int32_t sample_nes_pulse(std::uint32_t& phase, std::uint32_t inc, std::uint8_t duty, std::uint8_t vol_q4) noexcept {
+    if (inc == 0u || vol_q4 == 0u) {
+        return 0;
+    }
+    phase += inc;
+    const std::size_t d = static_cast<std::size_t>(duty & 3u);
+    const std::size_t s = static_cast<std::size_t>(phase >> 29u) & 7u;
+    return static_cast<std::int32_t>(kNesPulseBipolar[d][s]) * static_cast<std::int32_t>(vol_q4);
+}
+
+std::int32_t sample_nes_triangle(std::uint32_t& phase, std::uint32_t inc) noexcept {
+    if (inc == 0u) {
+        return 0;
+    }
+    phase += inc;
+    const std::uint32_t idx = (phase >> 27u) & 31u;
+    return (idx < 16u) ? (static_cast<std::int32_t>(idx) * 2 - 15)
+                       : (static_cast<std::int32_t>(31u - idx) * 2 - 15);
+}
+
+std::int32_t sample_nes_noise(
+    std::uint16_t& lfsr,
+    std::uint32_t& accum,
+    std::uint8_t period_idx,
+    bool short_mode,
+    std::uint32_t sample_rate,
+    std::uint8_t vol_q4) noexcept {
+    if (vol_q4 == 0u || sample_rate == 0u) {
+        return 0;
+    }
+    if (lfsr == 0u) {
+        lfsr = 1u;
+    }
+    const std::uint32_t period = static_cast<std::uint32_t>(kNesNoisePeriods[period_idx & 15u]);
+    const std::uint32_t threshold = sample_rate * period;
+    accum += 1789773u;
+    std::uint32_t clocks = 0u;
+    while (accum >= threshold && clocks < 16u) {
+        accum -= threshold;
+        ++clocks;
+        const std::uint16_t tap = short_mode
+            ? static_cast<std::uint16_t>((lfsr >> 6u) & 1u)
+            : static_cast<std::uint16_t>((lfsr >> 1u) & 1u);
+        const std::uint16_t fb = static_cast<std::uint16_t>((lfsr & 1u) ^ tap);
+        lfsr = static_cast<std::uint16_t>((lfsr >> 1u) | (fb << 14u));
+        if (lfsr == 0u) {
+            lfsr = 1u;
+        }
+    }
+    if (accum >= threshold) {
+        accum %= threshold;
+    }
+    return ((lfsr & 1u) == 0u ? 1 : -1) * static_cast<std::int32_t>(vol_q4);
+}
+
+std::uint16_t eq_power_gain_q12(std::uint32_t pos, std::uint32_t total) noexcept {
+    if (total == 0u || pos >= total) {
+        return kAudioDirectorUnityQ12;
+    }
+    const std::uint64_t scaled = (static_cast<std::uint64_t>(pos) * 64ULL) << 16u;
+    const std::uint64_t q16 = scaled / static_cast<std::uint64_t>(total);
+    const std::size_t idx = static_cast<std::size_t>(q16 >> 16u);
+    if (idx >= 64u) {
+        return kEqPowerSinQ12[64u];
+    }
+    const std::uint32_t frac = static_cast<std::uint32_t>(q16 & 0xFFFFu);
+    const std::uint32_t a = kEqPowerSinQ12[idx];
+    const std::uint32_t b = kEqPowerSinQ12[idx + 1u];
+    return static_cast<std::uint16_t>(a + (((b - a) * frac) >> 16u));
+}
+
+namespace bgm_notes {
+inline constexpr std::uint8_t R_ = 0u;
+inline constexpr std::uint8_t T_ = 1u;
+inline constexpr std::uint8_t C2 = 36u, Cs2 = 37u, D2 = 38u, Ds2 = 39u, E2 = 40u, F2 = 41u;
+inline constexpr std::uint8_t Fs2 = 42u, G2 = 43u, Gs2 = 44u, A2 = 45u, As2 = 46u, B2 = 47u;
+inline constexpr std::uint8_t C3 = 48u, Cs3 = 49u, D3 = 50u, Ds3 = 51u, E3 = 52u, F3 = 53u;
+inline constexpr std::uint8_t Fs3 = 54u, G3 = 55u, Gs3 = 56u, A3 = 57u, As3 = 58u, B3 = 59u;
+inline constexpr std::uint8_t C4 = 60u, Cs4 = 61u, D4 = 62u, Ds4 = 63u, E4 = 64u, F4 = 65u;
+inline constexpr std::uint8_t Fs4 = 66u, G4 = 67u, Gs4 = 68u, A4 = 69u, As4 = 70u, B4 = 71u;
+inline constexpr std::uint8_t C5 = 72u, Cs5 = 73u, D5 = 74u, Ds5 = 75u, E5 = 76u, F5 = 77u;
+inline constexpr std::uint8_t Fs5 = 78u, G5 = 79u, Gs5 = 80u, A5 = 81u, As5 = 82u, B5 = 83u;
+inline constexpr std::uint8_t C6 = 84u, Cs6 = 85u, D6 = 86u, Ds6 = 87u, E6 = 88u;
+inline constexpr std::uint8_t D0 = 0u, KK = 1u, SN = 2u, HC = 3u, HO = 4u, CR = 5u, RM = 6u, MB = 7u;
+} // namespace bgm_notes
+
+struct BgmPatternStep {
+    std::uint8_t p1;
+    std::uint8_t p2;
+    std::uint8_t tri;
+    std::uint8_t drum;
+};
+
+struct BgmPatternSpec {
+    MatchAudioBgmState state;
+    std::uint32_t samples_per_step_44100;
+    std::uint16_t loop_start_step;
+    std::uint8_t p1_duty;
+    std::uint8_t p1_vol;
+    std::uint8_t p1_sustain;
+    std::uint8_t p2_duty;
+    std::uint8_t p2_vol;
+    std::uint8_t p2_sustain;
+    std::array<BgmPatternStep, 32> steps;
+};
+
+constexpr std::array<BgmPatternStep, 32> make_bgm32(
+    const std::array<std::uint8_t, 32>& p1,
+    const std::array<std::uint8_t, 32>& p2,
+    const std::array<std::uint8_t, 32>& tri,
+    const std::array<std::uint8_t, 32>& drm) noexcept {
+    std::array<BgmPatternStep, 32> out{};
+    for (std::size_t i = 0u; i < 32u; ++i) {
+        out[i] = BgmPatternStep{p1[i], p2[i], tri[i], drm[i]};
+    }
+    return out;
+}
+
+using namespace bgm_notes;
+
+inline constexpr std::array<BgmPatternSpec, kMatchAudioBgmStateCount - 1u> kBgmPatternSpecs = {{
+    // 1. title
+    {MatchAudioBgmState::title, 4593u, 8u, 2u, 12u, 5u, 1u, 9u, 3u, make_bgm32(
+        {E4, G4, B4, E5, Fs5, G5, B5, R_, E5, T_, B4, D5, E5, T_, Fs5, G5,
+         Fs5, T_, D5, B4, C5, T_, D5, E5, G5, T_, Fs5, E5, D5, T_, B4, R_},
+        {B3, E4, G4, B4, D5, E5, G5, R_, G4, B4, E5, B4, G4, B4, E5, B4,
+         Fs4, A4, D5, A4, E4, G4, C5, G4, B4, E5, G5, E5, B4, Ds5, Fs5, Ds5},
+        {E3, R_, G3, R_, B3, R_, E3, B2, E3, E3, E4, E3, E3, E3, G3, B3,
+         D3, D3, D4, D3, C3, C3, C4, C3, E3, E3, E4, E3, B2, B2, Fs3, B2},
+        {CR, D0, HC, D0, SN, D0, HC, SN, KK, HC, HC, HC, SN, HC, HO, HC,
+         KK, HC, HC, HC, SN, HC, HO, HC, CR, HC, SN, HC, SN, HC, SN, CR})},
+    // 2. password_menu
+    {MatchAudioBgmState::password_menu, 6125u, 0u, 1u, 10u, 4u, 0u, 7u, 2u, make_bgm32(
+        {E5, R_, G5, R_, A5, T_, G5, E5, D5, R_, E5, R_, C5, T_, A4, R_,
+         F5, R_, E5, R_, D5, T_, C5, B4, C5, T_, E5, D5, C5, T_, R_, R_},
+        {C4, E4, G4, E4, C4, E4, A4, E4, B3, D4, G4, D4, A3, C4, E4, C4,
+         A3, D4, F4, D4, G3, B3, D4, B3, C4, E4, G4, E4, C4, E4, G4, E4},
+        {C3, R_, G2, R_, A2, R_, E2, R_, G2, R_, B2, R_, A2, R_, E2, R_,
+         F2, R_, C3, R_, G2, R_, D3, R_, C3, R_, G2, R_, C3, R_, G2, R_},
+        {RM, D0, HC, D0, RM, D0, HC, D0, RM, D0, HC, D0, RM, D0, HC, RM,
+         RM, D0, HC, D0, RM, D0, HC, D0, RM, D0, HC, RM, RM, D0, HC, D0})},
+    // 3. sao_paulo_match (Stages 1..6)
+    {MatchAudioBgmState::sao_paulo_match, 4295u, 0u, 2u, 12u, 5u, 1u, 9u, 3u, make_bgm32(
+        {D5, F5, A5, R_, G5, F5, E5, D5, C5, E5, G5, R_, F5, E5, D5, C5,
+         As4, D5, F5, R_, E5, D5, C5, As4, A4, Cs5, E5, G5, F5, E5, D5, R_},
+        {A4, D5, F5, D5, A4, D5, E5, A4, G4, C5, E5, C5, G4, C5, D5, G4,
+         F4, As4, D5, As4, F4, As4, C5, G4, E4, A4, Cs5, A4, F4, A4, D5, A4},
+        {D3, D3, D4, D3, A2, A2, A3, A2, C3, C3, C4, C3, G2, G2, G3, G2,
+         As2, As2, As3, As2, C3, C3, C4, C3, A2, A2, A3, E2, D3, D3, A2, D3},
+        {KK, HC, SN, HC, KK, SN, HC, KK, KK, HC, SN, HC, KK, SN, HO, HC,
+         KK, HC, SN, HC, KK, SN, HC, KK, SN, HC, SN, HC, CR, HC, SN, HC})},
+    // 4. japan_youth_match (Stages 7..15)
+    {MatchAudioBgmState::japan_youth_match, 4134u, 0u, 2u, 12u, 5u, 0u, 9u, 3u, make_bgm32(
+        {A4, C5, E5, A5, G5, E5, D5, E5, F5, T_, E5, D5, C5, T_, B4, R_,
+         A5, T_, G5, F5, E5, T_, C5, A4, F5, G5, A5, B5, C6, T_, A5, R_},
+        {E4, A4, C5, A4, E4, G4, B4, G4, D4, F4, A4, F4, E4, A4, Gs4, E4,
+         C5, E5, A5, E5, C5, E5, A4, E4, A4, D5, F5, D5, E4, Gs4, B4, E4},
+        {A2, A3, A2, A3, G2, G3, G2, G3, F2, F3, F2, F3, E2, E3, E2, Gs2,
+         A2, A3, G2, G3, C3, C4, A2, A3, F2, F3, D2, D3, E2, E3, A2, E2},
+        {CR, HC, SN, HC, KK, HC, SN, HC, KK, HC, SN, HO, SN, HC, SN, HC,
+         KK, HC, SN, HC, KK, HC, SN, HC, KK, HC, SN, HC, SN, SN, CR, HC})},
+    // 5. world_youth_match (Stages 16..33)
+    {MatchAudioBgmState::world_youth_match, 3845u, 0u, 0u, 13u, 4u, 1u, 9u, 3u, make_bgm32(
+        {Cs5, Cs5, Gs5, Cs5, D5, D5, A5, D5, Cs5, Cs5, Gs5, E5, Ds5, D5, Cs5, B4,
+         Fs5, T_, E5, Ds5, Cs5, T_, Gs4, Cs5, E5, Fs5, Gs5, A5, B5, T_, Cs5, R_},
+        {Gs4, E4, Cs5, E4, A4, Fs4, D5, Fs4, Gs4, E4, Cs5, Gs4, Fs4, A4, Gs4, Fs4,
+         A4, Cs5, Fs5, Cs5, Gs4, Cs5, E5, Cs5, Gs4, B4, E5, B4, A4, Cs5, E5, Cs5},
+        {Cs3, Cs3, Cs4, Cs3, D3, D3, D4, D3, Cs3, Cs3, Cs4, Cs3, B2, A2, Gs2, Fs2,
+         Fs2, Fs3, Fs2, Fs3, Cs3, Cs4, Cs3, Cs4, E2, E3, E2, E3, Gs2, Gs3, Cs3, Gs2},
+        {KK, SN, HC, SN, KK, SN, HO, SN, KK, SN, HC, SN, SN, SN, SN, CR,
+         KK, SN, HC, SN, KK, SN, HO, SN, KK, HC, SN, HC, CR, HC, SN, SN})},
+    // 6. brazil_final_match (Stage 34 World Final)
+    {MatchAudioBgmState::brazil_final_match, 3595u, 0u, 2u, 13u, 5u, 1u, 10u, 3u, make_bgm32(
+        {B4, D5, Fs5, B5, As5, B5, D6, R_, Cs6, B5, A5, G5, Fs5, G5, A5, Fs5,
+         B5, T_, A5, G5, Fs5, T_, D5, B4, G5, A5, B5, Cs6, D6, T_, B5, R_},
+        {Fs4, B4, D5, Fs5, E5, Fs5, B5, R_, A5, G5, Fs5, E5, D5, E5, Fs5, D5,
+         D5, Fs5, B5, Fs5, D5, Fs5, B4, Fs4, E4, G4, B4, G4, Fs4, As4, Cs5, Fs4},
+        {B2, B3, B2, B3, G2, G3, G2, G3, A2, A3, A2, A3, D3, D4, D3, A2,
+         B2, B3, B2, B3, D3, D4, B2, Fs2, E2, E3, G2, E2, Fs2, Fs3, B2, Fs2},
+        {CR, SN, MB, SN, CR, SN, MB, CR, KK, SN, MB, SN, CR, SN, SN, CR,
+         KK, HC, SN, MB, KK, HC, SN, HC, CR, HC, SN, MB, CR, SN, SN, CR})},
+    // 7. rival_duel
+    {MatchAudioBgmState::rival_duel, 3937u, 0u, 0u, 12u, 4u, 3u, 9u, 2u, make_bgm32(
+        {Fs4, R_, Fs4, G4, Fs4, R_, A4, Fs4, G4, R_, Fs4, E4, Fs4, R_, Cs5, R_,
+         Fs5, R_, E5, D5, Cs5, R_, B4, A4, B4, Cs5, D5, Cs5, Fs4, T_, R_, R_},
+        {Cs4, Fs4, A4, Fs4, Cs4, Fs4, A4, Fs4, D4, G4, B4, G4, Cs4, Fs4, A4, Fs4,
+         Fs4, A4, Cs5, A4, E4, A4, Cs5, A4, D4, G4, B4, G4, Cs4, Fs4, A4, Fs4},
+        {Fs2, Fs2, Fs3, Fs2, Fs2, Fs2, Fs3, Fs2, G2, G2, G3, G2, Fs2, Fs2, Cs3, Fs2,
+         Fs2, Fs3, E2, E3, A2, A3, A2, A3, G2, G3, G2, G3, Fs2, Cs2, Fs2, Cs2},
+        {KK, RM, SN, RM, KK, RM, SN, HC, KK, RM, SN, RM, SN, SN, CR, HC,
+         KK, RM, SN, RM, KK, RM, SN, HC, SN, SN, SN, RM, CR, HC, SN, RM})},
+    // 8. special_shot_climax
+    {MatchAudioBgmState::special_shot_climax, 3375u, 0u, 2u, 14u, 5u, 1u, 10u, 3u, make_bgm32(
+        {G4, As4, D5, G5, A5, As5, D6, R_, C6, As5, A5, G5, Fs5, G5, A5, D5,
+         As5, C6, D6, C6, As5, A5, G5, Fs5, G5, As5, D6, C6, As5, A5, G5, R_},
+        {D4, G4, As4, D5, F5, G5, As5, R_, G5, F5, Ds5, D5, Cs5, D5, Fs5, A4,
+         G4, As4, D5, As4, A4, D5, Fs5, D5, G4, As4, D5, G5, D5, Fs5, G5, D5},
+        {G2, G2, As2, As2, D3, D3, G3, G2, Ds3, Ds3, D3, D3, C3, C3, D3, A2,
+         G2, G3, As2, G2, D3, D2, A2, D3, G2, G3, D3, As2, G2, D2, G2, D2},
+        {CR, SN, MB, SN, CR, SN, MB, CR, KK, SN, MB, SN, CR, SN, SN, CR,
+         CR, SN, MB, SN, CR, SN, MB, SN, CR, SN, SN, MB, CR, SN, SN, CR})},
+    // 9. halftime
+    {MatchAudioBgmState::halftime, 5802u, 0u, 2u, 10u, 5u, 1u, 7u, 2u, make_bgm32(
+        {F4, T_, A4, T_, C5, T_, A4, R_, A4, T_, G4, F4, G4, T_, A4, R_,
+         G4, T_, A4, As4, C5, T_, A4, F4, F4, G4, A4, G4, F4, T_, R_, R_},
+        {C4, F4, A4, F4, C4, F4, A4, F4, C4, F4, A4, F4, C4, E4, G4, E4,
+         E4, G4, C5, G4, F4, A4, C5, A4, C4, E4, G4, E4, A3, C4, F4, C4},
+        {F3, R_, C3, R_, F3, R_, A3, R_, F3, R_, C3, R_, C3, R_, G2, R_,
+         C3, R_, G2, R_, F3, R_, C3, R_, C3, R_, G2, R_, F3, R_, C3, R_},
+        {RM, D0, HC, D0, RM, D0, HC, D0, KK, D0, HC, D0, RM, D0, HC, D0,
+         KK, D0, HC, D0, RM, D0, HC, D0, SN, D0, RM, HC, KK, D0, HC, D0})},
+    // 10. extra_time
+    {MatchAudioBgmState::extra_time, 3700u, 0u, 1u, 13u, 4u, 2u, 9u, 2u, make_bgm32(
+        {E5, R_, G5, E5, Fs5, R_, A5, Fs5, G5, R_, B5, G5, A5, G5, Fs5, E5,
+         E5, Fs5, G5, A5, B5, T_, A5, G5, Fs5, G5, A5, B5, E5, T_, R_, R_},
+        {B4, E5, B4, E5, A4, D5, A4, D5, G4, B4, E5, B4, C5, E5, Ds5, B4,
+         G4, B4, E5, B4, E5, G5, E5, B4, D5, Fs5, B4, Ds5, G4, B4, E5, B4},
+        {E3, E2, E3, E2, D3, D2, D3, D2, C3, C2, C3, C2, A2, A2, B2, B2,
+         E3, E2, E3, E2, G3, G2, G3, G2, D3, D2, B2, Fs2, E3, B2, E2, B2},
+        {KK, HC, SN, HC, KK, HC, SN, HO, KK, HC, SN, HC, SN, SN, CR, HC,
+         KK, HC, SN, HC, KK, HC, SN, MB, SN, SN, CR, HC, SN, HC, CR, SN})},
+    // 11. penalty_shootout
+    {MatchAudioBgmState::penalty_shootout, 5011u, 0u, 1u, 11u, 4u, 0u, 7u, 2u, make_bgm32(
+        {E4, R_, R_, E4, R_, R_, G4, R_, E4, R_, G4, R_, Fs4, R_, B4, R_,
+         C5, R_, B4, A4, B4, T_, Ds5, R_, E5, R_, R_, D5, R_, R_, E5, R_},
+        {B3, R_, R_, B3, R_, R_, E4, R_, B3, E4, B3, E4, B3, Ds4, B3, Ds4,
+         C4, E4, C4, E4, B3, Ds4, Fs4, Ds4, B3, E4, G4, E4, B3, R_, E4, R_},
+        {E2, R_, E2, R_, E2, R_, B2, R_, E2, E2, E3, E2, B2, B2, B3, B2,
+         C3, C3, C4, C3, B2, B2, Fs2, B2, E2, R_, E2, R_, B2, R_, E2, R_},
+        {KK, D0, D0, KK, D0, D0, SN, D0, KK, HC, KK, HC, SN, HC, KK, HC,
+         KK, HC, KK, HC, SN, HC, CR, RM, KK, D0, D0, KK, D0, D0, SN, D0})},
+    // 12. victory
+    {MatchAudioBgmState::victory, 4469u, 8u, 2u, 13u, 5u, 1u, 10u, 3u, make_bgm32(
+        {G4, T_, B4, T_, D5, T_, G5, T_, G5, T_, Fs5, E5, D5, T_, B4, D5,
+         E5, T_, Fs5, G5, Fs5, T_, D5, R_, C5, D5, E5, Fs5, G5, T_, D5, R_},
+        {D4, T_, G4, T_, B4, T_, D5, T_, B4, D5, G5, D5, B4, D5, G5, D5,
+         C5, E5, G5, E5, A4, D5, Fs5, D5, G4, C5, E5, D5, B4, D5, G5, D5},
+        {G2, G2, D3, T_, G2, G2, B2, T_, G3, R_, G3, D3, G3, R_, B2, D3,
+         C3, R_, C3, G2, D3, R_, D3, A2, C3, D3, E3, D3, G3, D3, G2, D3},
+        {CR, D0, HC, D0, CR, D0, HC, D0, CR, HC, HC, HC, SN, HC, HO, HC,
+         KK, HC, HC, HC, SN, HC, SN, HC, SN, SN, SN, HC, CR, HC, SN, CR})},
+    // 13. defeat
+    {MatchAudioBgmState::defeat, 6890u, 0u, 2u, 9u, 4u, 0u, 6u, 2u, make_bgm32(
+        {A4, T_, G4, T_, F4, T_, E4, R_, F4, T_, E4, D4, E4, T_, C4, R_,
+         As4, T_, A4, G4, A4, T_, F4, R_, E4, T_, F4, G4, D4, T_, R_, R_},
+        {D4, T_, C4, T_, D4, T_, Cs4, R_, A3, D4, F4, D4, G3, C4, E4, C4,
+         D4, F4, As4, F4, C4, F4, A4, F4, G3, C4, E4, Cs4, F3, A3, D4, A3},
+        {D3, R_, C3, R_, As2, R_, A2, R_, D3, R_, A2, R_, C3, R_, G2, R_,
+         G2, R_, D3, R_, F2, R_, C3, R_, C3, R_, A2, R_, D2, R_, A2, R_},
+        {RM, D0, D0, D0, RM, D0, SN, D0, RM, D0, D0, D0, RM, D0, D0, D0,
+         RM, D0, D0, D0, RM, D0, HC, D0, RM, D0, SN, D0, RM, D0, HC, D0})},
+    // 14. stage34_world_final_ending (Stage 34 World Final Championship Ending Theme)
+    {MatchAudioBgmState::stage34_world_final_ending, 5250u, 8u, 2u, 13u, 6u, 1u, 9u, 3u, make_bgm32(
+        {C5, E5, G5, C6, B5, G5, A5, R_, G5, T_, E5, C5, D5, T_, G5, R_,
+         A5, T_, B5, C6, D6, T_, C6, B5, A5, T_, G5, F5, C6, T_, R_, R_},
+        {G4, C5, E5, G5, G5, D5, E5, R_, E5, G4, C5, G4, B4, D5, G5, D5,
+         F4, A4, C5, A4, G4, B4, D5, B4, F4, A4, G4, B4, E4, G4, C5, G4},
+        {C3, R_, G2, R_, G3, R_, A2, R_, C3, R_, G2, R_, G2, R_, B2, R_,
+         F2, R_, C3, R_, G2, R_, D3, R_, F2, R_, G2, B2, C3, R_, G2, R_},
+        {CR, D0, HC, D0, CR, D0, SN, HC, KK, D0, HC, D0, SN, HC, CR, HC,
+         KK, D0, HC, D0, SN, HC, HO, HC, KK, D0, SN, HC, CR, D0, HC, D0})}
+}};
+
+const BgmPatternSpec* bgm_spec_for(MatchAudioBgmState st) noexcept {
+    const std::size_t idx = static_cast<std::size_t>(st);
+    if (idx == 0u || idx > kBgmPatternSpecs.size()) {
+        return nullptr;
+    }
+    return &kBgmPatternSpecs[idx - 1u];
 }
 
 bool is_valid_utf8_and_no_ctrl(std::string_view s) noexcept {
@@ -710,6 +1073,15 @@ std::string_view to_string(MatchAudioEventKind event) noexcept {
         case MatchAudioEventKind::post_hit: return "post_hit";
         case MatchAudioEventKind::crowd_swell: return "crowd_swell";
         case MatchAudioEventKind::goal_roar: return "goal_roar";
+        case MatchAudioEventKind::dribble_beat: return "dribble_beat";
+        case MatchAudioEventKind::duel_tension_sting: return "duel_tension_sting";
+        case MatchAudioEventKind::special_shot_charge: return "special_shot_charge";
+        case MatchAudioEventKind::special_shot_launch: return "special_shot_launch";
+        case MatchAudioEventKind::keeper_dive: return "keeper_dive";
+        case MatchAudioEventKind::goal_fanfare: return "goal_fanfare";
+        case MatchAudioEventKind::halftime_jingle: return "halftime_jingle";
+        case MatchAudioEventKind::victory_sting: return "victory_sting";
+        case MatchAudioEventKind::defeat_sting: return "defeat_sting";
     }
     return "kickoff_whistle";
 }
@@ -726,6 +1098,80 @@ bool parse_match_audio_event_kind(std::string_view name, MatchAudioEventKind& ou
 
 const std::array<MatchAudioEventKind, kMatchAudioEventCount>& all_match_audio_events() noexcept {
     return kAllMatchAudioEvents;
+}
+
+std::string_view to_string(MatchAudioBgmState state) noexcept {
+    switch (state) {
+        case MatchAudioBgmState::none: return "none";
+        case MatchAudioBgmState::title: return "title";
+        case MatchAudioBgmState::password_menu: return "password_menu";
+        case MatchAudioBgmState::sao_paulo_match: return "sao_paulo_match";
+        case MatchAudioBgmState::japan_youth_match: return "japan_youth_match";
+        case MatchAudioBgmState::world_youth_match: return "world_youth_match";
+        case MatchAudioBgmState::brazil_final_match: return "brazil_final_match";
+        case MatchAudioBgmState::rival_duel: return "rival_duel";
+        case MatchAudioBgmState::special_shot_climax: return "special_shot_climax";
+        case MatchAudioBgmState::halftime: return "halftime";
+        case MatchAudioBgmState::extra_time: return "extra_time";
+        case MatchAudioBgmState::penalty_shootout: return "penalty_shootout";
+        case MatchAudioBgmState::victory: return "victory";
+        case MatchAudioBgmState::defeat: return "defeat";
+        case MatchAudioBgmState::stage34_world_final_ending: return "stage34_world_final_ending";
+    }
+    return "none";
+}
+
+bool parse_match_audio_bgm_state(std::string_view name, MatchAudioBgmState& out_state) noexcept {
+    for (const auto st : kAllMatchAudioBgmStates) {
+        if (to_string(st) == name) {
+            out_state = st;
+            return true;
+        }
+    }
+    return false;
+}
+
+const std::array<MatchAudioBgmState, kMatchAudioBgmStateCount>& all_match_audio_bgm_states() noexcept {
+    return kAllMatchAudioBgmStates;
+}
+
+MatchAudioBgmState resolve_match_audio_bgm_state(const MatchAudioCampaignContext& ctx) noexcept {
+    if (ctx.campaign_ending || (ctx.is_match_finished && ctx.home_won && ctx.stage_number >= 34u)) {
+        return MatchAudioBgmState::stage34_world_final_ending;
+    }
+    if (ctx.phase != MatchAudioBgmState::none) {
+        return ctx.phase;
+    }
+    if (ctx.is_match_finished) {
+        return ctx.home_won ? MatchAudioBgmState::victory : MatchAudioBgmState::defeat;
+    }
+    if (ctx.is_special_shot) {
+        return MatchAudioBgmState::special_shot_climax;
+    }
+    if (ctx.is_duel) {
+        return MatchAudioBgmState::rival_duel;
+    }
+    if (ctx.is_halftime) {
+        return MatchAudioBgmState::halftime;
+    }
+    if (ctx.is_penalty_shootout) {
+        return MatchAudioBgmState::penalty_shootout;
+    }
+    if (ctx.is_extra_time) {
+        return (ctx.stage_number >= 34u)
+            ? MatchAudioBgmState::brazil_final_match
+            : MatchAudioBgmState::extra_time;
+    }
+    if (ctx.stage_number >= 34u) {
+        return MatchAudioBgmState::brazil_final_match;
+    }
+    if (ctx.stage_number >= 16u) {
+        return MatchAudioBgmState::world_youth_match;
+    }
+    if (ctx.stage_number >= 7u) {
+        return MatchAudioBgmState::japan_youth_match;
+    }
+    return MatchAudioBgmState::sao_paulo_match;
 }
 
 std::string_view to_string(AudioDeviceState state) noexcept {
@@ -894,6 +1340,11 @@ bool parse_classic_audio_director_mod_json(
                 std::int64_t v = 0;
                 if (!parse_bounded_int(cur, 0, 4096, key, v, err)) return fail(err);
                 tmp.bgm_duck_floor_q12 = static_cast<std::uint16_t>(v);
+            } else if (key == "bgm_bus_gain_q12") {
+                if (!mark_root_seen(1u << 8u)) return fail(err);
+                std::int64_t v = 0;
+                if (!parse_bounded_int(cur, 0, 4096, key, v, err)) return fail(err);
+                tmp.bgm_bus_gain_q12 = static_cast<std::uint16_t>(v);
             } else if (key == "event_overrides") {
                 if (!mark_root_seen(1u << 6u)) return fail(err);
                 if (!cur.consume('[')) {
@@ -992,6 +1443,10 @@ std::string serialize_classic_audio_director_mod_json(
     if (config.bgm_duck_floor_q12.has_value()) {
         out += ",\"bgm_duck_floor_q12\":";
         append_u64_str(out, *config.bgm_duck_floor_q12);
+    }
+    if (config.bgm_bus_gain_q12.has_value()) {
+        out += ",\"bgm_bus_gain_q12\":";
+        append_u64_str(out, *config.bgm_bus_gain_q12);
     }
     out += ",\"event_overrides\":[";
     for (std::size_t i = 0u; i < config.event_overrides.size(); ++i) {
@@ -1163,6 +1618,23 @@ void ClassicMatchAudioDirector::reset() noexcept {
     device_fade_pos_samples_ = 0u;
     device_fade_total_samples_ = 0u;
 
+    bgm_active_deck_ = BgmDeckState{};
+    bgm_fading_deck_ = BgmDeckState{};
+    bgm_crossfade_pos_samples_ = 0u;
+    bgm_crossfade_total_samples_ = 0u;
+    bgm_tempo_scale_q12_ = kAudioDirectorUnityQ12;
+
+    master_ramp_ = GainRamper{master_gain_q12_, master_gain_q12_, master_gain_q12_, 16u, 0u, 0u};
+    sfx_bus_ramp_ = GainRamper{sfx_bus_gain_q12_, sfx_bus_gain_q12_, sfx_bus_gain_q12_, 16u, 0u, 0u};
+    ambience_bus_ramp_ = GainRamper{ambience_bus_gain_q12_, ambience_bus_gain_q12_, ambience_bus_gain_q12_, 16u, 0u, 0u};
+    bgm_bus_ramp_ = GainRamper{bgm_bus_gain_q12_, bgm_bus_gain_q12_, bgm_bus_gain_q12_, 16u, 0u, 0u};
+    mute_fade_gain_q12_ = muted_ ? 0u : static_cast<std::uint16_t>(kAudioDirectorUnityQ12);
+    mute_fade_start_q12_ = mute_fade_gain_q12_;
+    mute_fade_target_q12_ = mute_fade_gain_q12_;
+    mute_fade_pos_samples_ = 0u;
+    mute_fade_total_samples_ = 0u;
+    mute_pending_ = false;
+
     next_sequence_id_ = 1u;
     triggered_count_ = 0u;
     stolen_slot_count_ = 0u;
@@ -1176,7 +1648,24 @@ bool ClassicMatchAudioDirector::set_sample_rate(std::uint32_t sample_rate) noexc
     if (sample_rate != 44100u && sample_rate != 48000u) {
         return false;
     }
-    sample_rate_ = sample_rate;
+    if (sample_rate_ != sample_rate) {
+        sample_rate_ = sample_rate;
+        auto rescale_deck = [&](BgmDeckState& d) noexcept {
+            if (!d.active) {
+                return;
+            }
+            if (const auto* spec = bgm_spec_for(d.state)) {
+                const std::uint64_t base = (static_cast<std::uint64_t>(spec->samples_per_step_44100) * sample_rate_) /
+                                           static_cast<std::uint64_t>(kAudioDirectorDefaultSampleRate);
+                const std::uint64_t scaled = (base * kAudioDirectorUnityQ12) /
+                                             std::max<std::uint16_t>(bgm_tempo_scale_q12_, 2048u);
+                d.samples_per_step = static_cast<std::uint32_t>(std::max<std::uint64_t>(1ULL, scaled));
+                trigger_bgm_deck_step(d);
+            }
+        };
+        rescale_deck(bgm_active_deck_);
+        rescale_deck(bgm_fading_deck_);
+    }
     return true;
 }
 
@@ -1184,7 +1673,12 @@ void ClassicMatchAudioDirector::clear_mod_config() noexcept {
     master_gain_q12_ = kAudioDirectorUnityQ12;
     sfx_bus_gain_q12_ = kAudioDirectorUnityQ12;
     ambience_bus_gain_q12_ = kAudioDirectorUnityQ12;
+    bgm_bus_gain_q12_ = kAudioDirectorUnityQ12;
     bgm_duck_floor_q12_ = 1638u;
+    master_ramp_ = GainRamper{master_gain_q12_, master_gain_q12_, master_gain_q12_, 16u, 0u, 0u};
+    sfx_bus_ramp_ = GainRamper{sfx_bus_gain_q12_, sfx_bus_gain_q12_, sfx_bus_gain_q12_, 16u, 0u, 0u};
+    ambience_bus_ramp_ = GainRamper{ambience_bus_gain_q12_, ambience_bus_gain_q12_, ambience_bus_gain_q12_, 16u, 0u, 0u};
+    bgm_bus_ramp_ = GainRamper{bgm_bus_gain_q12_, bgm_bus_gain_q12_, bgm_bus_gain_q12_, 16u, 0u, 0u};
     load_default_configs();
 }
 
@@ -1202,6 +1696,13 @@ void ClassicMatchAudioDirector::apply_mod_config(const ClassicAudioDirectorModCo
     if (config.bgm_duck_floor_q12.has_value()) {
         bgm_duck_floor_q12_ = std::min<std::uint16_t>(*config.bgm_duck_floor_q12, 4096u);
     }
+    if (config.bgm_bus_gain_q12.has_value()) {
+        bgm_bus_gain_q12_ = std::min<std::uint16_t>(*config.bgm_bus_gain_q12, 4096u);
+    }
+    master_ramp_ = GainRamper{master_gain_q12_, master_gain_q12_, master_gain_q12_, 16u, 0u, 0u};
+    sfx_bus_ramp_ = GainRamper{sfx_bus_gain_q12_, sfx_bus_gain_q12_, sfx_bus_gain_q12_, 16u, 0u, 0u};
+    ambience_bus_ramp_ = GainRamper{ambience_bus_gain_q12_, ambience_bus_gain_q12_, ambience_bus_gain_q12_, 16u, 0u, 0u};
+    bgm_bus_ramp_ = GainRamper{bgm_bus_gain_q12_, bgm_bus_gain_q12_, bgm_bus_gain_q12_, 16u, 0u, 0u};
 
     for (const auto& ov : config.event_overrides) {
         const std::size_t idx = static_cast<std::size_t>(ov.event);
@@ -1276,18 +1777,184 @@ void ClassicMatchAudioDirector::apply_mod_config(const ClassicAudioDirectorModCo
 
 void ClassicMatchAudioDirector::set_master_gain_q12(std::uint16_t gain_q12) noexcept {
     master_gain_q12_ = std::min<std::uint16_t>(gain_q12, 4096u);
+    master_ramp_.target_q12 = master_gain_q12_;
+    master_ramp_.pos_samples = 0u;
+    master_ramp_.total_samples = 0u;
 }
 
 void ClassicMatchAudioDirector::set_sfx_bus_gain_q12(std::uint16_t gain_q12) noexcept {
     sfx_bus_gain_q12_ = std::min<std::uint16_t>(gain_q12, 4096u);
+    sfx_bus_ramp_.target_q12 = sfx_bus_gain_q12_;
+    sfx_bus_ramp_.pos_samples = 0u;
+    sfx_bus_ramp_.total_samples = 0u;
 }
 
 void ClassicMatchAudioDirector::set_ambience_bus_gain_q12(std::uint16_t gain_q12) noexcept {
     ambience_bus_gain_q12_ = std::min<std::uint16_t>(gain_q12, 4096u);
+    ambience_bus_ramp_.target_q12 = ambience_bus_gain_q12_;
+    ambience_bus_ramp_.pos_samples = 0u;
+    ambience_bus_ramp_.total_samples = 0u;
+}
+
+void ClassicMatchAudioDirector::set_bgm_bus_gain_q12(std::uint16_t gain_q12) noexcept {
+    bgm_bus_gain_q12_ = std::min<std::uint16_t>(gain_q12, 4096u);
+    bgm_bus_ramp_.target_q12 = bgm_bus_gain_q12_;
+    bgm_bus_ramp_.pos_samples = 0u;
+    bgm_bus_ramp_.total_samples = 0u;
 }
 
 void ClassicMatchAudioDirector::set_bgm_duck_floor_q12(std::uint16_t floor_q12) noexcept {
     bgm_duck_floor_q12_ = std::min<std::uint16_t>(floor_q12, 4096u);
+}
+
+void ClassicMatchAudioDirector::set_master_gain_smooth_q12(std::uint16_t gain_q12, std::uint32_t ramp_ms) noexcept {
+    master_gain_q12_ = std::min<std::uint16_t>(gain_q12, 4096u);
+    master_ramp_.start_q12 = master_ramp_.current_q12;
+    master_ramp_.target_q12 = master_gain_q12_;
+    master_ramp_.pos_samples = 0u;
+    master_ramp_.total_samples = ms_to_samples(std::min<std::uint32_t>(ramp_ms, 10000u));
+    if (master_ramp_.total_samples == 0u) {
+        master_ramp_.current_q12 = master_gain_q12_;
+    }
+}
+
+void ClassicMatchAudioDirector::set_sfx_bus_gain_smooth_q12(std::uint16_t gain_q12, std::uint32_t ramp_ms) noexcept {
+    sfx_bus_gain_q12_ = std::min<std::uint16_t>(gain_q12, 4096u);
+    sfx_bus_ramp_.start_q12 = sfx_bus_ramp_.current_q12;
+    sfx_bus_ramp_.target_q12 = sfx_bus_gain_q12_;
+    sfx_bus_ramp_.pos_samples = 0u;
+    sfx_bus_ramp_.total_samples = ms_to_samples(std::min<std::uint32_t>(ramp_ms, 10000u));
+    if (sfx_bus_ramp_.total_samples == 0u) {
+        sfx_bus_ramp_.current_q12 = sfx_bus_gain_q12_;
+    }
+}
+
+void ClassicMatchAudioDirector::set_ambience_bus_gain_smooth_q12(std::uint16_t gain_q12, std::uint32_t ramp_ms) noexcept {
+    ambience_bus_gain_q12_ = std::min<std::uint16_t>(gain_q12, 4096u);
+    ambience_bus_ramp_.start_q12 = ambience_bus_ramp_.current_q12;
+    ambience_bus_ramp_.target_q12 = ambience_bus_gain_q12_;
+    ambience_bus_ramp_.pos_samples = 0u;
+    ambience_bus_ramp_.total_samples = ms_to_samples(std::min<std::uint32_t>(ramp_ms, 10000u));
+    if (ambience_bus_ramp_.total_samples == 0u) {
+        ambience_bus_ramp_.current_q12 = ambience_bus_gain_q12_;
+    }
+}
+
+void ClassicMatchAudioDirector::set_bgm_bus_gain_smooth_q12(std::uint16_t gain_q12, std::uint32_t ramp_ms) noexcept {
+    bgm_bus_gain_q12_ = std::min<std::uint16_t>(gain_q12, 4096u);
+    bgm_bus_ramp_.start_q12 = bgm_bus_ramp_.current_q12;
+    bgm_bus_ramp_.target_q12 = bgm_bus_gain_q12_;
+    bgm_bus_ramp_.pos_samples = 0u;
+    bgm_bus_ramp_.total_samples = ms_to_samples(std::min<std::uint32_t>(ramp_ms, 10000u));
+    if (bgm_bus_ramp_.total_samples == 0u) {
+        bgm_bus_ramp_.current_q12 = bgm_bus_gain_q12_;
+    }
+}
+
+void ClassicMatchAudioDirector::set_muted(bool muted) noexcept {
+    muted_ = muted;
+    mute_pending_ = false;
+    mute_fade_pos_samples_ = 0u;
+    mute_fade_total_samples_ = 0u;
+    mute_fade_gain_q12_ = muted ? 0u : static_cast<std::uint16_t>(kAudioDirectorUnityQ12);
+    mute_fade_start_q12_ = mute_fade_gain_q12_;
+    mute_fade_target_q12_ = mute_fade_gain_q12_;
+}
+
+void ClassicMatchAudioDirector::set_muted_with_fade(bool muted, std::uint32_t fade_ms) noexcept {
+    const std::uint32_t total = ms_to_samples(std::min<std::uint32_t>(fade_ms, 5000u));
+    if (total == 0u) {
+        set_muted(muted);
+        return;
+    }
+    if (muted) {
+        if (muted_ && !mute_pending_) {
+            return;
+        }
+        muted_ = false;
+        mute_pending_ = true;
+        mute_fade_start_q12_ = mute_fade_gain_q12_;
+        mute_fade_target_q12_ = 0u;
+        mute_fade_pos_samples_ = 0u;
+        mute_fade_total_samples_ = total;
+    } else {
+        muted_ = false;
+        mute_pending_ = false;
+        mute_fade_start_q12_ = mute_fade_gain_q12_;
+        mute_fade_target_q12_ = kAudioDirectorUnityQ12;
+        mute_fade_pos_samples_ = 0u;
+        mute_fade_total_samples_ = total;
+    }
+}
+
+void ClassicMatchAudioDirector::set_bgm_state(MatchAudioBgmState state, std::uint32_t crossfade_ms) noexcept {
+    if (state == MatchAudioBgmState::none) {
+        stop_bgm(crossfade_ms);
+        return;
+    }
+    if (bgm_active_deck_.active && bgm_active_deck_.state == state && !is_bgm_crossfading()) {
+        return;
+    }
+    if (crossfade_ms == 0u || !bgm_active_deck_.active) {
+        bgm_fading_deck_ = BgmDeckState{};
+        bgm_crossfade_pos_samples_ = 0u;
+        bgm_crossfade_total_samples_ = 0u;
+        init_bgm_deck(bgm_active_deck_, state);
+        return;
+    }
+    bgm_fading_deck_ = bgm_active_deck_;
+    init_bgm_deck(bgm_active_deck_, state);
+    bgm_crossfade_pos_samples_ = 0u;
+    bgm_crossfade_total_samples_ = std::max<std::uint32_t>(
+        1u, ms_to_samples(std::min<std::uint32_t>(crossfade_ms, 10000u)));
+}
+
+MatchAudioBgmState ClassicMatchAudioDirector::sync_campaign_state(
+    const MatchAudioCampaignContext& ctx,
+    std::uint32_t crossfade_ms) noexcept {
+    const MatchAudioBgmState resolved = resolve_match_audio_bgm_state(ctx);
+    const std::uint16_t target_tempo = (ctx.is_extra_time && !ctx.is_match_finished)
+        ? 4352u
+        : (ctx.is_second_half && !ctx.is_halftime && !ctx.is_match_finished ? 4260u : kAudioDirectorUnityQ12);
+    set_bgm_tempo_scale_q12(target_tempo);
+    set_bgm_state(resolved, crossfade_ms);
+    return resolved;
+}
+
+void ClassicMatchAudioDirector::stop_bgm(std::uint32_t fade_out_ms) noexcept {
+    if (fade_out_ms == 0u || !bgm_active_deck_.active) {
+        bgm_active_deck_ = BgmDeckState{};
+        bgm_fading_deck_ = BgmDeckState{};
+        bgm_crossfade_pos_samples_ = 0u;
+        bgm_crossfade_total_samples_ = 0u;
+        return;
+    }
+    bgm_fading_deck_ = bgm_active_deck_;
+    bgm_active_deck_ = BgmDeckState{};
+    bgm_crossfade_pos_samples_ = 0u;
+    bgm_crossfade_total_samples_ = std::max<std::uint32_t>(
+        1u, ms_to_samples(std::min<std::uint32_t>(fade_out_ms, 10000u)));
+}
+
+void ClassicMatchAudioDirector::set_bgm_tempo_scale_q12(std::uint16_t tempo_q12) noexcept {
+    const std::uint16_t clamped = std::clamp<std::uint16_t>(tempo_q12, 2048u, 8192u);
+    if (bgm_tempo_scale_q12_ == clamped) {
+        return;
+    }
+    bgm_tempo_scale_q12_ = clamped;
+    auto update_sps = [&](BgmDeckState& d) noexcept {
+        if (!d.active) {
+            return;
+        }
+        if (const auto* spec = bgm_spec_for(d.state)) {
+            const std::uint64_t base = (static_cast<std::uint64_t>(spec->samples_per_step_44100) * sample_rate_) /
+                                       static_cast<std::uint64_t>(kAudioDirectorDefaultSampleRate);
+            const std::uint64_t scaled = (base * kAudioDirectorUnityQ12) / bgm_tempo_scale_q12_;
+            d.samples_per_step = static_cast<std::uint32_t>(std::max<std::uint64_t>(1ULL, scaled));
+        }
+    };
+    update_sps(bgm_active_deck_);
+    update_sps(bgm_fading_deck_);
 }
 
 void ClassicMatchAudioDirector::set_recovery_config(const AudioDeviceRecoveryConfig& cfg) noexcept {
@@ -1577,12 +2244,456 @@ void ClassicMatchAudioDirector::sync_weather_ambience(
     sync_weather_ambience(sample.ambient_sfx_cue, intensity_q12);
 }
 
+std::uint16_t ClassicMatchAudioDirector::step_gain_ramper(GainRamper& r) noexcept {
+    if (r.total_samples > 0u && r.pos_samples < r.total_samples) {
+        ++r.pos_samples;
+        const std::int64_t delta = static_cast<std::int64_t>(r.target_q12) -
+                                   static_cast<std::int64_t>(r.start_q12);
+        const std::int64_t v = static_cast<std::int64_t>(r.start_q12) +
+                               (delta * static_cast<std::int64_t>(r.pos_samples)) /
+                                   static_cast<std::int64_t>(r.total_samples);
+        r.current_q12 = static_cast<std::uint16_t>(std::clamp<std::int64_t>(v, 0, 4096));
+        if (r.pos_samples >= r.total_samples) {
+            r.current_q12 = r.target_q12;
+            r.pos_samples = 0u;
+            r.total_samples = 0u;
+        }
+        return r.current_q12;
+    }
+    if (r.current_q12 < r.target_q12) {
+        const std::uint16_t diff = static_cast<std::uint16_t>(r.target_q12 - r.current_q12);
+        r.current_q12 = static_cast<std::uint16_t>(r.current_q12 + std::min(diff, r.slew_step_q12));
+    } else if (r.current_q12 > r.target_q12) {
+        const std::uint16_t diff = static_cast<std::uint16_t>(r.current_q12 - r.target_q12);
+        r.current_q12 = static_cast<std::uint16_t>(r.current_q12 - std::min(diff, r.slew_step_q12));
+    }
+    return r.current_q12;
+}
+
+void ClassicMatchAudioDirector::init_bgm_deck(BgmDeckState& deck, MatchAudioBgmState state) noexcept {
+    deck = BgmDeckState{};
+    const auto* spec = bgm_spec_for(state);
+    if (spec == nullptr) {
+        return;
+    }
+    deck.active = true;
+    deck.state = state;
+    deck.step_count = static_cast<std::uint16_t>(spec->steps.size());
+    deck.loop_start_step = std::min<std::uint16_t>(spec->loop_start_step,
+                                                   deck.step_count > 0u ? static_cast<std::uint16_t>(deck.step_count - 1u) : 0u);
+    const std::uint64_t base = (static_cast<std::uint64_t>(spec->samples_per_step_44100) * sample_rate_) /
+                               static_cast<std::uint64_t>(kAudioDirectorDefaultSampleRate);
+    const std::uint64_t scaled = (base * kAudioDirectorUnityQ12) / std::max<std::uint16_t>(bgm_tempo_scale_q12_, 2048u);
+    deck.samples_per_step = static_cast<std::uint32_t>(std::max<std::uint64_t>(1ULL, scaled));
+    deck.p1_duty = spec->p1_duty;
+    deck.p2_duty = spec->p2_duty;
+    deck.p1_sustain = spec->p1_sustain;
+    deck.p2_sustain = spec->p2_sustain;
+    deck.lfsr = 1u;
+    trigger_bgm_deck_step(deck);
+}
+
+void ClassicMatchAudioDirector::trigger_bgm_deck_step(BgmDeckState& deck) noexcept {
+    const auto* spec = bgm_spec_for(deck.state);
+    if (spec == nullptr || deck.step_index >= spec->steps.size()) {
+        return;
+    }
+    const BgmPatternStep& st = spec->steps[deck.step_index];
+
+    if (st.p1 == bgm_notes::R_) {
+        deck.p1_vol_q4 = 0u;
+        deck.p1_inc = 0u;
+    } else if (st.p1 != bgm_notes::T_) {
+        const std::uint32_t hz_q4 = nes_midi_to_hz_q4(st.p1);
+        deck.p1_inc = nes_hz_q4_to_phase_inc(hz_q4, sample_rate_);
+        deck.p1_vol_q4 = std::min<std::uint8_t>(spec->p1_vol, 15u);
+    }
+
+    if (st.p2 == bgm_notes::R_) {
+        deck.p2_vol_q4 = 0u;
+        deck.p2_inc = 0u;
+    } else if (st.p2 != bgm_notes::T_) {
+        const std::uint32_t hz_q4 = nes_midi_to_hz_q4(st.p2);
+        deck.p2_inc = nes_hz_q4_to_phase_inc(hz_q4, sample_rate_);
+        deck.p2_vol_q4 = std::min<std::uint8_t>(spec->p2_vol, 15u);
+    }
+
+    if (st.tri == bgm_notes::R_) {
+        deck.tri_gated = false;
+    } else if (st.tri != bgm_notes::T_) {
+        const std::uint32_t hz_q4 = nes_midi_to_hz_q4(st.tri);
+        deck.tri_gated = (hz_q4 > 0u);
+        deck.tri_inc = nes_hz_q4_to_phase_inc(hz_q4, sample_rate_);
+    }
+
+    switch (st.drum) {
+        case bgm_notes::KK: deck.noise_short = false; deck.noise_period = 11u; deck.noise_vol_q4 = 10u << 4u; break;
+        case bgm_notes::SN: deck.noise_short = false; deck.noise_period = 7u;  deck.noise_vol_q4 = 11u << 4u; break;
+        case bgm_notes::HC: deck.noise_short = false; deck.noise_period = 3u;  deck.noise_vol_q4 = 6u << 4u;  break;
+        case bgm_notes::HO: deck.noise_short = false; deck.noise_period = 4u;  deck.noise_vol_q4 = 8u << 4u;  break;
+        case bgm_notes::CR: deck.noise_short = false; deck.noise_period = 6u;  deck.noise_vol_q4 = 12u << 4u; break;
+        case bgm_notes::RM: deck.noise_short = true;  deck.noise_period = 5u;  deck.noise_vol_q4 = 7u << 4u;  break;
+        case bgm_notes::MB: deck.noise_short = true;  deck.noise_period = 4u;  deck.noise_vol_q4 = 9u << 4u;  break;
+        default: break;
+    }
+}
+
+std::int32_t ClassicMatchAudioDirector::step_bgm_deck_sample(BgmDeckState& deck) noexcept {
+    if (!deck.active || deck.step_count == 0u || deck.samples_per_step == 0u) {
+        return 0;
+    }
+    if (deck.sample_in_step >= deck.samples_per_step) {
+        deck.sample_in_step = 0u;
+        ++deck.step_index;
+        if (deck.step_index >= deck.step_count) {
+            deck.step_index = deck.loop_start_step;
+        }
+        trigger_bgm_deck_step(deck);
+    }
+
+    deck.tick_accum += 240u;
+    while (deck.tick_accum >= sample_rate_) {
+        deck.tick_accum -= sample_rate_;
+        ++deck.vib_phase;
+        if ((deck.vib_phase & 3u) == 0u) {
+            if (deck.p1_vol_q4 > deck.p1_sustain) {
+                --deck.p1_vol_q4;
+            }
+            if (deck.p2_vol_q4 > deck.p2_sustain) {
+                --deck.p2_vol_q4;
+            }
+        }
+        if (deck.noise_vol_q4 > 12u) {
+            deck.noise_vol_q4 = static_cast<std::uint16_t>(deck.noise_vol_q4 - 12u);
+        } else {
+            deck.noise_vol_q4 = 0u;
+        }
+    }
+
+    if (deck.tri_gated && deck.tri_inc > 0u) {
+        deck.tri_declick_q8 = static_cast<std::uint16_t>(std::min<std::uint16_t>(256u, deck.tri_declick_q8 + 8u));
+    } else if (deck.tri_declick_q8 > 0u) {
+        deck.tri_declick_q8 = static_cast<std::uint16_t>(deck.tri_declick_q8 >= 8u ? deck.tri_declick_q8 - 8u : 0u);
+    }
+
+    const std::int32_t p1 = sample_nes_pulse(deck.p1_phase, deck.p1_inc, deck.p1_duty, deck.p1_vol_q4) * 34;
+    const std::int32_t p2 = sample_nes_pulse(deck.p2_phase, deck.p2_inc, deck.p2_duty, deck.p2_vol_q4) * 32;
+    const std::int32_t tri_raw = (deck.tri_declick_q8 > 0u) ? sample_nes_triangle(deck.tri_phase, deck.tri_inc) : 0;
+    const std::int32_t tri = (tri_raw * static_cast<std::int32_t>(deck.tri_declick_q8) * 260) >> 8;
+    const std::uint8_t n_vol = static_cast<std::uint8_t>(std::min<std::uint16_t>(15u, deck.noise_vol_q4 >> 4u));
+    const std::int32_t noi = sample_nes_noise(
+        deck.lfsr, deck.noise_accum, deck.noise_period, deck.noise_short, sample_rate_, n_vol) * 165;
+
+    ++deck.sample_in_step;
+    return p1 + p2 + tri + noi;
+}
+
+std::int32_t ClassicMatchAudioDirector::step_bgm_mixed_sample() noexcept {
+    if (!bgm_active_deck_.active && !bgm_fading_deck_.active) {
+        return 0;
+    }
+    const std::int32_t active_s = bgm_active_deck_.active ? step_bgm_deck_sample(bgm_active_deck_) : 0;
+    if (bgm_crossfade_total_samples_ == 0u || bgm_crossfade_pos_samples_ >= bgm_crossfade_total_samples_) {
+        return active_s;
+    }
+    const std::int32_t fade_s = bgm_fading_deck_.active ? step_bgm_deck_sample(bgm_fading_deck_) : 0;
+    const std::uint32_t pos = bgm_crossfade_pos_samples_;
+    const std::uint32_t total = bgm_crossfade_total_samples_;
+    const std::uint16_t g_in = bgm_active_deck_.active ? eq_power_gain_q12(pos, total) : 0u;
+    const std::uint16_t g_out = bgm_fading_deck_.active ? eq_power_gain_q12(total - pos, total) : 0u;
+
+    const std::int32_t mixed = static_cast<std::int32_t>(
+        (static_cast<std::int64_t>(active_s) * static_cast<std::int64_t>(g_in) +
+         static_cast<std::int64_t>(fade_s) * static_cast<std::int64_t>(g_out)) >> 12);
+
+    ++bgm_crossfade_pos_samples_;
+    if (bgm_crossfade_pos_samples_ >= bgm_crossfade_total_samples_) {
+        bgm_fading_deck_ = BgmDeckState{};
+        bgm_crossfade_pos_samples_ = 0u;
+        bgm_crossfade_total_samples_ = 0u;
+    }
+    return mixed;
+}
+
+std::int32_t ClassicMatchAudioDirector::synthesize_sfx_slot_4ch(SfxMixerSlot& slot) noexcept {
+    const std::uint32_t ms_pos = static_cast<std::uint32_t>(
+        (static_cast<std::uint64_t>(slot.stage_sample_pos) * 1000ULL) /
+        std::max<std::uint32_t>(1u, sample_rate_));
+    const std::uint32_t f_base = std::max<std::uint32_t>(60u, slot.synth_freq_hz);
+
+    std::uint32_t p1_hz = 0u;
+    std::uint8_t p1_duty = 2u;
+    std::uint8_t p1_vol = 0u;
+    std::uint32_t p2_hz = 0u;
+    std::uint8_t p2_duty = 1u;
+    std::uint8_t p2_vol = 0u;
+    std::uint32_t tri_hz = 0u;
+    bool noise_short = false;
+    std::uint8_t noise_period = 5u;
+    std::uint8_t noise_vol = 0u;
+
+    switch (slot.event) {
+        case MatchAudioEventKind::kickoff_whistle: {
+            const bool alt = ((ms_pos / 32u) & 1u) != 0u;
+            p1_hz = alt ? (f_base + 180u) : f_base;
+            p1_duty = 2u; p1_vol = 12u;
+            p2_hz = p1_hz - 35u;
+            p2_duty = 1u; p2_vol = 6u;
+            noise_period = 1u; noise_vol = 4u;
+            break;
+        }
+        case MatchAudioEventKind::halftime_whistle: {
+            const bool gap = (ms_pos >= 180u && ms_pos < 230u);
+            if (!gap) {
+                const bool alt = ((ms_pos / 30u) & 1u) != 0u;
+                p1_hz = alt ? (f_base + 190u) : f_base;
+                p1_duty = 2u; p1_vol = 12u;
+                p2_hz = p1_hz + 38u;
+                p2_duty = 1u; p2_vol = 6u;
+                noise_period = 2u; noise_vol = 4u;
+            }
+            break;
+        }
+        case MatchAudioEventKind::full_time_whistle: {
+            const bool gap = (ms_pos >= 120u && ms_pos < 165u) || (ms_pos >= 285u && ms_pos < 335u);
+            if (!gap) {
+                const bool alt = ((ms_pos / 28u) & 1u) != 0u;
+                p1_hz = alt ? (f_base + 200u) : f_base;
+                p1_duty = 2u; p1_vol = 12u;
+                p2_hz = p1_hz + 42u;
+                p2_duty = 1u; p2_vol = 7u;
+                noise_period = 2u; noise_vol = 4u;
+            }
+            break;
+        }
+        case MatchAudioEventKind::dribble_beat: {
+            tri_hz = (f_base > ms_pos * 2u) ? std::max<std::uint32_t>(75u, f_base - ms_pos * 2u) : 75u;
+            noise_short = true; noise_period = 8u; noise_vol = (ms_pos < 45u) ? 9u : 2u;
+            break;
+        }
+        case MatchAudioEventKind::pass_kick: {
+            p1_hz = f_base + std::min<std::uint32_t>(320u, ms_pos * 5u);
+            p1_duty = (ms_pos < 35u) ? 1u : 0u;
+            p1_vol = 11u;
+            tri_hz = std::max<std::uint32_t>(80u, f_base - std::min<std::uint32_t>(140u, ms_pos * 2u));
+            noise_period = 9u; noise_vol = 4u;
+            break;
+        }
+        case MatchAudioEventKind::shot_kick: {
+            p1_hz = std::max<std::uint32_t>(90u, f_base + 190u - std::min<std::uint32_t>(220u, ms_pos * 2u));
+            p1_duty = 1u; p1_vol = 12u;
+            tri_hz = std::max<std::uint32_t>(65u, f_base + 80u - std::min<std::uint32_t>(190u, ms_pos * 2u));
+            noise_period = (ms_pos < 60u) ? 8u : 12u;
+            noise_vol = 12u;
+            break;
+        }
+        case MatchAudioEventKind::special_shot_sting: {
+            static constexpr std::array<std::uint16_t, 4> kMul = {100u, 125u, 150u, 200u};
+            const std::size_t step = std::min<std::size_t>(3u, ms_pos / 85u);
+            p1_hz = (f_base * kMul[step]) / 100u;
+            p1_duty = 2u; p1_vol = 13u;
+            p2_hz = (p1_hz * 3u) / 4u;
+            p2_duty = 1u; p2_vol = 10u;
+            tri_hz = f_base / 4u;
+            noise_short = true; noise_period = 4u; noise_vol = 7u;
+            break;
+        }
+        case MatchAudioEventKind::special_shot_charge: {
+            const std::uint32_t rise = ms_pos * 2u;
+            p1_hz = f_base + rise;
+            p1_duty = 0u; p1_vol = 12u;
+            p2_hz = (f_base * 3u) / 2u + rise * 2u;
+            p2_duty = 1u; p2_vol = 10u;
+            tri_hz = (f_base / 2u) + ms_pos;
+            noise_short = true;
+            noise_period = static_cast<std::uint8_t>(std::max<std::uint32_t>(2u, 10u - std::min<std::uint32_t>(8u, ms_pos / 50u)));
+            noise_vol = static_cast<std::uint8_t>(std::min<std::uint32_t>(12u, 4u + ms_pos / 40u));
+            break;
+        }
+        case MatchAudioEventKind::special_shot_launch: {
+            const std::uint32_t drop = std::min<std::uint32_t>(f_base - 80u, ms_pos * 3u);
+            p1_hz = std::max<std::uint32_t>(80u, f_base - drop);
+            p1_duty = 1u; p1_vol = 14u;
+            p2_hz = std::max<std::uint32_t>(70u, (f_base * 2u) / 3u - drop / 2u);
+            p2_duty = 0u; p2_vol = 12u;
+            tri_hz = std::max<std::uint32_t>(60u, f_base / 2u - std::min<std::uint32_t>(f_base / 2u - 60u, ms_pos * 2u));
+            noise_period = static_cast<std::uint8_t>(std::min<std::uint32_t>(14u, 7u + ms_pos / 35u));
+            noise_vol = 14u;
+            break;
+        }
+        case MatchAudioEventKind::tackle_impact: {
+            p1_hz = std::max<std::uint32_t>(70u, f_base + 45u - std::min<std::uint32_t>(100u, ms_pos));
+            p1_duty = 0u; p1_vol = 12u;
+            tri_hz = std::max<std::uint32_t>(65u, f_base + 60u - std::min<std::uint32_t>(110u, ms_pos));
+            noise_short = (ms_pos < 35u);
+            noise_period = static_cast<std::uint8_t>(std::min<std::uint32_t>(13u, 6u + ms_pos / 25u));
+            noise_vol = 13u;
+            break;
+        }
+        case MatchAudioEventKind::block_deflect: {
+            p1_hz = f_base + (ms_pos < 40u ? 180u : 0u);
+            p1_duty = 0u; p1_vol = 12u;
+            p2_hz = (f_base * 5u) / 4u;
+            p2_duty = 1u; p2_vol = 9u;
+            tri_hz = f_base / 2u;
+            noise_short = true; noise_period = 5u; noise_vol = 9u;
+            break;
+        }
+        case MatchAudioEventKind::keeper_dive: {
+            p2_hz = std::max<std::uint32_t>(90u, f_base - std::min<std::uint32_t>(f_base - 90u, ms_pos * 2u));
+            p2_duty = 0u; p2_vol = 9u;
+            noise_period = (ms_pos < 100u)
+                ? static_cast<std::uint8_t>(std::max<std::uint32_t>(4u, 10u - ms_pos / 18u))
+                : static_cast<std::uint8_t>(std::min<std::uint32_t>(12u, 4u + (ms_pos - 100u) / 20u));
+            noise_vol = 12u;
+            break;
+        }
+        case MatchAudioEventKind::keeper_save: {
+            p1_hz = (ms_pos < 50u) ? (f_base * 2u) : 0u;
+            p1_duty = 2u; p1_vol = 8u;
+            tri_hz = std::max<std::uint32_t>(70u, (f_base / 2u) + 30u - std::min<std::uint32_t>(90u, ms_pos));
+            noise_period = static_cast<std::uint8_t>(std::min<std::uint32_t>(12u, 8u + ms_pos / 30u));
+            noise_vol = 11u;
+            break;
+        }
+        case MatchAudioEventKind::keeper_punch: {
+            p1_hz = std::max<std::uint32_t>(85u, f_base + 120u - std::min<std::uint32_t>(180u, ms_pos));
+            p1_duty = 1u; p1_vol = 12u;
+            tri_hz = std::max<std::uint32_t>(70u, f_base - std::min<std::uint32_t>(110u, ms_pos));
+            noise_short = (ms_pos < 40u);
+            noise_period = 7u; noise_vol = 13u;
+            break;
+        }
+        case MatchAudioEventKind::post_hit: {
+            p1_hz = (f_base * 68u) / 100u; // ~897 Hz at default 1320
+            p1_duty = 0u; p1_vol = 13u;
+            p2_hz = f_base;                  // ~1320 Hz inharmonic clang
+            p2_duty = 1u; p2_vol = 13u;
+            noise_short = true; noise_period = 3u; noise_vol = 7u;
+            break;
+        }
+        case MatchAudioEventKind::crowd_swell: {
+            tri_hz = f_base / 2u;
+            noise_period = static_cast<std::uint8_t>(((ms_pos / 45u) & 1u) ? 5u : 6u);
+            noise_vol = 13u;
+            break;
+        }
+        case MatchAudioEventKind::goal_roar: {
+            static constexpr std::array<std::uint16_t, 4> kGoalArp = {100u, 126u, 150u, 200u};
+            const std::size_t idx = std::min<std::size_t>(3u, ms_pos / 110u);
+            p1_hz = (f_base * kGoalArp[idx]) / 100u;
+            p1_duty = 2u; p1_vol = 11u;
+            p2_hz = (p1_hz * 3u) / 2u;
+            p2_duty = 1u; p2_vol = 6u;
+            tri_hz = f_base / 4u;
+            noise_period = static_cast<std::uint8_t>(((ms_pos / 50u) % 3u == 0u) ? 5u : 6u);
+            noise_vol = 14u;
+            break;
+        }
+        case MatchAudioEventKind::goal_fanfare: {
+            static constexpr std::array<std::uint16_t, 5> kFanP1 = {100u, 125u, 150u, 200u, 250u};
+            static constexpr std::array<std::uint16_t, 5> kFanP2 = {75u,  100u, 125u, 150u, 200u};
+            const std::size_t idx = std::min<std::size_t>(4u, ms_pos / 130u);
+            p1_hz = (f_base * kFanP1[idx]) / 100u;
+            p1_duty = 2u; p1_vol = 13u;
+            p2_hz = (f_base * kFanP2[idx]) / 100u;
+            p2_duty = 1u; p2_vol = 10u;
+            tri_hz = (idx >= 3u) ? (f_base / 2u) : (f_base / 4u);
+            noise_period = (idx == 4u) ? 6u : 4u;
+            noise_vol = (ms_pos < 50u || (idx >= 3u && ms_pos < 650u)) ? 10u : 4u;
+            break;
+        }
+        case MatchAudioEventKind::halftime_jingle: {
+            static constexpr std::array<std::uint16_t, 4> kHalfP1 = {100u, 125u, 150u, 125u};
+            const std::size_t idx = std::min<std::size_t>(3u, ms_pos / 140u);
+            p1_hz = (f_base * kHalfP1[idx]) / 100u;
+            p1_duty = 2u; p1_vol = 11u;
+            p2_hz = (f_base * 75u) / 100u;
+            p2_duty = 1u; p2_vol = 8u;
+            tri_hz = f_base / 2u;
+            noise_short = true; noise_period = 5u; noise_vol = 5u;
+            break;
+        }
+        case MatchAudioEventKind::duel_tension_sting: {
+            static constexpr std::array<std::uint16_t, 4> kDuelP1 = {100u, 106u, 119u, 141u};
+            const std::size_t idx = std::min<std::size_t>(3u, ms_pos / 95u);
+            p1_hz = (f_base * kDuelP1[idx]) / 100u;
+            p1_duty = 0u; p1_vol = 13u;
+            p2_hz = (p1_hz * 3u) / 2u;
+            p2_duty = 3u; p2_vol = 10u;
+            tri_hz = f_base / 2u;
+            noise_short = true; noise_period = 4u; noise_vol = 8u;
+            break;
+        }
+        case MatchAudioEventKind::victory_sting: {
+            static constexpr std::array<std::uint16_t, 5> kVicP1 = {100u, 125u, 150u, 200u, 200u};
+            static constexpr std::array<std::uint16_t, 5> kVicP2 = {75u,  100u, 125u, 150u, 150u};
+            const std::size_t idx = std::min<std::size_t>(4u, ms_pos / 140u);
+            p1_hz = (f_base * kVicP1[idx]) / 100u;
+            p1_duty = 2u; p1_vol = 13u;
+            p2_hz = (f_base * kVicP2[idx]) / 100u;
+            p2_duty = 1u; p2_vol = 10u;
+            tri_hz = (idx >= 3u) ? (f_base / 2u) : (f_base / 4u);
+            noise_period = 6u; noise_vol = (idx == 0u || idx == 3u) ? 10u : 4u;
+            break;
+        }
+        case MatchAudioEventKind::defeat_sting: {
+            static constexpr std::array<std::uint16_t, 4> kDefP1 = {150u, 134u, 119u, 100u};
+            const std::size_t idx = std::min<std::size_t>(3u, ms_pos / 180u);
+            p1_hz = (f_base * kDefP1[idx]) / 100u;
+            p1_duty = 2u; p1_vol = 10u;
+            p2_hz = (p1_hz * 75u) / 100u;
+            p2_duty = 0u; p2_vol = 7u;
+            tri_hz = f_base / 2u;
+            noise_short = true; noise_period = 7u; noise_vol = 3u;
+            break;
+        }
+        default:
+            p1_hz = f_base; p1_duty = 2u; p1_vol = 11u;
+            break;
+    }
+
+    const std::int32_t p1 = sample_nes_pulse(slot.osc_phase, nes_hz_to_phase_inc(p1_hz, sample_rate_), p1_duty, p1_vol) * 32;
+    const std::int32_t p2 = sample_nes_pulse(slot.osc2_phase, nes_hz_to_phase_inc(p2_hz, sample_rate_), p2_duty, p2_vol) * 28;
+    const std::int32_t tri = sample_nes_triangle(slot.tri_phase, nes_hz_to_phase_inc(tri_hz, sample_rate_)) * 210;
+    const std::int32_t noi = sample_nes_noise(
+        slot.lfsr, slot.noise_accum, noise_period, noise_short, sample_rate_, noise_vol) * 190;
+    return p1 + p2 + tri + noi;
+}
+
 void ClassicMatchAudioDirector::step_envelopes_and_ducking_one_sample(
     std::int32_t& out_l,
     std::int32_t& out_r,
     bool synthesize_audio) noexcept {
     out_l = 0;
     out_r = 0;
+
+    // 0. Advance smooth bus/master gain rampers & mute transition envelope.
+    const std::uint16_t eff_master_q12 = step_gain_ramper(master_ramp_);
+    const std::uint16_t eff_sfx_bus_q12 = step_gain_ramper(sfx_bus_ramp_);
+    const std::uint16_t eff_amb_bus_q12 = step_gain_ramper(ambience_bus_ramp_);
+    const std::uint16_t eff_bgm_bus_q12 = step_gain_ramper(bgm_bus_ramp_);
+
+    if (mute_fade_total_samples_ > 0u && mute_fade_pos_samples_ < mute_fade_total_samples_) {
+        ++mute_fade_pos_samples_;
+        const std::int64_t delta = static_cast<std::int64_t>(mute_fade_target_q12_) -
+                                   static_cast<std::int64_t>(mute_fade_start_q12_);
+        const std::int64_t val = static_cast<std::int64_t>(mute_fade_start_q12_) +
+                                 (delta * static_cast<std::int64_t>(mute_fade_pos_samples_)) /
+                                     static_cast<std::int64_t>(mute_fade_total_samples_);
+        mute_fade_gain_q12_ = static_cast<std::uint16_t>(std::clamp<std::int64_t>(val, 0, 4096));
+        if (mute_fade_pos_samples_ >= mute_fade_total_samples_) {
+            mute_fade_gain_q12_ = mute_fade_target_q12_;
+            mute_fade_pos_samples_ = 0u;
+            mute_fade_total_samples_ = 0u;
+            if (mute_pending_) {
+                muted_ = true;
+                mute_pending_ = false;
+            }
+        }
+    } else if (muted_) {
+        mute_fade_gain_q12_ = 0u;
+    }
 
     // 1. Advance SFX slot Q12 envelopes and discover active ducking priority.
     std::uint8_t max_duck_priority = 0u;
@@ -1715,33 +2826,7 @@ void ClassicMatchAudioDirector::step_envelopes_and_ducking_one_sample(
             continue;
         }
 
-        // Minimal deterministic fixed-point synth tone + LFSR texture.
-        const std::uint32_t phase_inc = static_cast<std::uint32_t>(
-            (static_cast<std::uint64_t>(slot.synth_freq_hz) << 32u) / sample_rate_);
-        slot.osc_phase += phase_inc;
-        const std::int32_t tri_idx = static_cast<std::int32_t>((slot.osc_phase >> 27u) & 31u);
-        const std::int32_t tri_raw = (tri_idx < 16) ? (tri_idx * 2 - 15) : ((31 - tri_idx) * 2 - 15);
-        const std::uint16_t n_val = step_lfsr15(slot.lfsr);
-        const std::int32_t noise_raw = ((n_val & 1u) == 0u) ? 10 : -10;
-
-        std::int32_t raw_sample = 0;
-        switch (slot.event) {
-            case MatchAudioEventKind::crowd_swell:
-            case MatchAudioEventKind::goal_roar:
-                raw_sample = (tri_raw * 180) + (noise_raw * 340);
-                break;
-            case MatchAudioEventKind::tackle_impact:
-            case MatchAudioEventKind::block_deflect:
-            case MatchAudioEventKind::pass_kick:
-            case MatchAudioEventKind::shot_kick:
-            case MatchAudioEventKind::keeper_punch:
-                raw_sample = (tri_raw * 280) + (noise_raw * 220);
-                break;
-            default:
-                raw_sample = (tri_raw * 360) + (noise_raw * 60);
-                break;
-        }
-
+        const std::int32_t raw_sample = synthesize_sfx_slot_4ch(slot);
         const std::int32_t scaled = apply_audio_q12_gain(raw_sample, slot.last_ducked_gain_q12);
         const std::int32_t pan_l = (slot.pan_q8 > 0) ? (256 - slot.pan_q8) : 256;
         const std::int32_t pan_r = (slot.pan_q8 < 0) ? (256 + slot.pan_q8) : 256;
@@ -1749,7 +2834,10 @@ void ClassicMatchAudioDirector::step_envelopes_and_ducking_one_sample(
         sfx_mix_r += (scaled * pan_r) >> 8;
     }
 
-    // 5. Advance weather ambience channels.
+    // 5. Advance 4-channel NES BGM deck & smooth ducking mix.
+    const std::int32_t bgm_raw = synthesize_audio ? step_bgm_mixed_sample() : 0;
+
+    // 6. Advance weather ambience channels.
     std::int32_t amb_mix = 0;
     for (std::size_t i = 0u; i < kAudioDirectorMaxAmbienceChannels; ++i) {
         auto& ch = ambience_channels_[i];
@@ -1809,19 +2897,23 @@ void ClassicMatchAudioDirector::step_envelopes_and_ducking_one_sample(
         return;
     }
 
-    // 6. Bus mixing with master gain & device anti-pop envelope.
-    const std::int32_t sfx_bus_l = apply_audio_q12_gain(sfx_mix_l, sfx_bus_gain_q12_);
-    const std::int32_t sfx_bus_r = apply_audio_q12_gain(sfx_mix_r, sfx_bus_gain_q12_);
+    // 7. Bus mixing with smooth master gain, mute fade, & device anti-pop envelope.
+    const std::int32_t sfx_bus_l = apply_audio_q12_gain(sfx_mix_l, eff_sfx_bus_q12);
+    const std::int32_t sfx_bus_r = apply_audio_q12_gain(sfx_mix_r, eff_sfx_bus_q12);
     const std::int32_t amb_ducked = apply_audio_q12_gain(amb_mix, ambience_duck_q12_);
-    const std::int32_t amb_bus = apply_audio_q12_gain(amb_ducked, ambience_bus_gain_q12_);
+    const std::int32_t amb_bus = apply_audio_q12_gain(amb_ducked, eff_amb_bus_q12);
+    const std::int32_t bgm_ducked = apply_audio_q12_gain(bgm_raw, bgm_duck_q12_);
+    const std::int32_t bgm_bus = apply_audio_q12_gain(bgm_ducked, eff_bgm_bus_q12);
 
-    const std::int32_t combined_l = sfx_bus_l + amb_bus;
-    const std::int32_t combined_r = sfx_bus_r + amb_bus;
-    const std::int32_t mastered_l = apply_audio_q12_gain(combined_l, master_gain_q12_);
-    const std::int32_t mastered_r = apply_audio_q12_gain(combined_r, master_gain_q12_);
+    const std::int32_t combined_l = sfx_bus_l + amb_bus + bgm_bus;
+    const std::int32_t combined_r = sfx_bus_r + amb_bus + bgm_bus;
+    const std::int32_t mastered_l = apply_audio_q12_gain(combined_l, eff_master_q12);
+    const std::int32_t mastered_r = apply_audio_q12_gain(combined_r, eff_master_q12);
+    const std::int32_t mute_scaled_l = apply_audio_q12_gain(mastered_l, mute_fade_gain_q12_);
+    const std::int32_t mute_scaled_r = apply_audio_q12_gain(mastered_r, mute_fade_gain_q12_);
 
-    out_l = apply_audio_q12_gain(mastered_l, device_output_gain_q12_);
-    out_r = apply_audio_q12_gain(mastered_r, device_output_gain_q12_);
+    out_l = apply_audio_q12_gain(mute_scaled_l, device_output_gain_q12_);
+    out_r = apply_audio_q12_gain(mute_scaled_r, device_output_gain_q12_);
 }
 
 void ClassicMatchAudioDirector::render_mix_frame(
@@ -1830,15 +2922,15 @@ void ClassicMatchAudioDirector::render_mix_frame(
     if (frame_count == 0u) {
         return;
     }
-    const bool emit_audio =
-        (interleaved_stereo_out != nullptr) &&
-        (device_state_ == AudioDeviceState::ready) &&
-        !muted_ &&
-        !headless_silent_;
 
     advance_cooldowns_samples(static_cast<std::uint32_t>(std::min<std::size_t>(frame_count, UINT32_MAX)));
 
     for (std::size_t i = 0u; i < frame_count; ++i) {
+        const bool emit_audio =
+            (interleaved_stereo_out != nullptr) &&
+            (device_state_ == AudioDeviceState::ready) &&
+            !muted_ &&
+            !headless_silent_;
         std::int32_t l = 0;
         std::int32_t r = 0;
         step_envelopes_and_ducking_one_sample(l, r, emit_audio);
@@ -1928,6 +3020,14 @@ AudioDirectorSnapshot ClassicMatchAudioDirector::snapshot() const noexcept {
     snap.rejected_priority_count = rejected_priority_count_;
     snap.frames_rendered = frames_rendered_;
     snap.ticks_elapsed = ticks_elapsed_;
+    snap.active_bgm_state = bgm_active_deck_.state;
+    snap.bgm_playing = is_bgm_playing();
+    snap.bgm_crossfading = is_bgm_crossfading();
+    snap.mute_fading = is_mute_fading();
+    snap.bgm_bus_gain_q12 = bgm_bus_gain_q12_;
+    snap.effective_master_gain_q12 = master_ramp_.current_q12;
+    snap.mute_fade_gain_q12 = mute_fade_gain_q12_;
+    snap.bgm_tempo_scale_q12 = bgm_tempo_scale_q12_;
     return snap;
 }
 
@@ -1941,12 +3041,14 @@ std::string run_classic_audio_director_self_check_json() {
     bool cooldown_ok = true;
     bool hotplug_ok = true;
     bool json_mod_ok = true;
+    bool campaign_bgm_ok = true;
 
     std::uint64_t digest = 14695981039346656037ULL;
     digest = fnv1a_step(digest, "captain.classic.audio_director_self_check.v1");
 
     // 1. Trigger every event and render a frame, checking bounded non-zero output.
     for (const auto ev : all_match_audio_events()) {
+        director->reset();
         const auto st = director->trigger_event(ev);
         if (st != AudioTriggerStatus::triggered && st != AudioTriggerStatus::stole_lower_priority_slot) {
             events_ok = false;
@@ -2052,7 +3154,27 @@ std::string run_classic_audio_director_self_check_json() {
         }
     }
 
-    const bool all_ok = events_ok && weather_ok && ducking_ok && cooldown_ok && hotplug_ok && json_mod_ok;
+    // 6. Check campaign BGM state transitions including Stage 34 World Final ending & smooth mute fade.
+    director->reset();
+    MatchAudioCampaignContext cctx{};
+    cctx.stage_number = 34u;
+    cctx.is_match_finished = true;
+    cctx.home_won = true;
+    cctx.campaign_ending = true;
+    const MatchAudioBgmState ending_st = director->sync_campaign_state(cctx, 60u);
+    if (ending_st != MatchAudioBgmState::stage34_world_final_ending || !director->is_bgm_playing()) {
+        campaign_bgm_ok = false;
+    }
+    director->render_mix_frame(pcm.data(), 735u);
+    digest = fnv1a_pcm_i16(digest, pcm.data(), pcm.size());
+    director->set_muted_with_fade(true, 10u);
+    director->render_mix_frame(pcm.data(), 735u);
+    if (!director->is_muted()) {
+        campaign_bgm_ok = false;
+    }
+
+    const bool all_ok = events_ok && weather_ok && ducking_ok && cooldown_ok &&
+                        hotplug_ok && json_mod_ok && campaign_bgm_ok;
     static constexpr char kHex[] = "0123456789abcdef";
     std::string digest_hex = "0x";
     for (int b = 15; b >= 0; --b) {
@@ -2063,7 +3185,9 @@ std::string run_classic_audio_director_self_check_json() {
     out.reserve(512u);
     out += "{\"schema\":\"captain.classic.audio_director_self_check.v1\",\"all_checks_passed\":";
     out += (all_ok ? "true" : "false");
-    out += ",\"events_checked\":13,\"weather_cues_checked\":5,\"events_ok\":";
+    out += ",\"events_checked\":";
+    append_u64_str(out, kMatchAudioEventCount);
+    out += ",\"weather_cues_checked\":5,\"events_ok\":";
     out += (events_ok ? "true" : "false");
     out += ",\"weather_ok\":";
     out += (weather_ok ? "true" : "false");
@@ -2075,6 +3199,8 @@ std::string run_classic_audio_director_self_check_json() {
     out += (hotplug_ok ? "true" : "false");
     out += ",\"json_mod_ok\":";
     out += (json_mod_ok ? "true" : "false");
+    out += ",\"campaign_bgm_ok\":";
+    out += (campaign_bgm_ok ? "true" : "false");
     out += ",\"digest\":";
     append_json_escaped(out, digest_hex);
     out += "}";

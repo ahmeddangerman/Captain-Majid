@@ -1,11 +1,13 @@
 #include "captain/classic_match_audio_director.hpp"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
 #include <memory>
 #include <new>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -219,16 +221,33 @@ void test_enums_and_all_cues_render() {
 
     auto director = std::make_unique<ClassicMatchAudioDirector>(44100u);
     std::vector<std::int16_t> pcm(735u * 2u, 0);
+    std::set<std::uint64_t> cue_digests;
 
     for (const auto ev : all_match_audio_events()) {
         director->reset();
         const auto st = director->trigger_event(ev);
         CHECK(st == AudioTriggerStatus::triggered);
         CHECK(director->active_sfx_count() == 1u);
-        director->render_mix_frame(pcm.data(), 735u);
-        const std::int32_t peak = max_abs_pcm(pcm.data(), pcm.size());
-        CHECK(peak > 0 && peak <= 32767);
+        std::uint64_t cue_hash = 14695981039346656037ULL;
+        std::int32_t max_peak = 0;
+        for (int f = 0; f < 6; ++f) {
+            director->render_mix_frame(pcm.data(), 735u);
+            const std::int32_t peak = max_abs_pcm(pcm.data(), pcm.size());
+            if (peak > max_peak) {
+                max_peak = peak;
+            }
+            for (const std::int16_t s : pcm) {
+                const std::uint16_t u = static_cast<std::uint16_t>(s);
+                cue_hash ^= static_cast<std::uint8_t>(u & 0xFFu);
+                cue_hash *= 1099511628211ULL;
+                cue_hash ^= static_cast<std::uint8_t>((u >> 8u) & 0xFFu);
+                cue_hash *= 1099511628211ULL;
+            }
+        }
+        CHECK(max_peak > 200 && max_peak <= 32767);
+        CHECK(cue_digests.insert(cue_hash).second);
     }
+    CHECK(cue_digests.size() == kMatchAudioEventCount);
 
     // Check ClassicWeatherCycleSample sync across all weather cues.
     director->reset();
@@ -588,6 +607,199 @@ void test_zero_alloc_hot_loop() {
               << " checksum=" << pcm_checksum << '\n';
 }
 
+void test_4ch_bgm_campaign_states_and_stage34_ending() {
+    for (const auto st : all_match_audio_bgm_states()) {
+        MatchAudioBgmState parsed{};
+        CHECK(parse_match_audio_bgm_state(to_string(st), parsed));
+        CHECK(parsed == st);
+    }
+    MatchAudioBgmState bad_bgm = MatchAudioBgmState::none;
+    CHECK(!parse_match_audio_bgm_state("invalid_bgm", bad_bgm));
+    CHECK(bad_bgm == MatchAudioBgmState::none);
+
+    // Verify 34-stage campaign resolution including Stage 34 World Final & ending theme.
+    {
+        MatchAudioCampaignContext ctx{};
+        ctx.stage_number = 1u;
+        CHECK(resolve_match_audio_bgm_state(ctx) == MatchAudioBgmState::sao_paulo_match);
+        ctx.stage_number = 6u;
+        CHECK(resolve_match_audio_bgm_state(ctx) == MatchAudioBgmState::sao_paulo_match);
+        ctx.stage_number = 7u;
+        CHECK(resolve_match_audio_bgm_state(ctx) == MatchAudioBgmState::japan_youth_match);
+        ctx.stage_number = 15u;
+        CHECK(resolve_match_audio_bgm_state(ctx) == MatchAudioBgmState::japan_youth_match);
+        ctx.stage_number = 16u;
+        CHECK(resolve_match_audio_bgm_state(ctx) == MatchAudioBgmState::world_youth_match);
+        ctx.stage_number = 33u;
+        CHECK(resolve_match_audio_bgm_state(ctx) == MatchAudioBgmState::world_youth_match);
+        ctx.stage_number = 34u;
+        CHECK(resolve_match_audio_bgm_state(ctx) == MatchAudioBgmState::brazil_final_match);
+
+        ctx.is_duel = true;
+        CHECK(resolve_match_audio_bgm_state(ctx) == MatchAudioBgmState::rival_duel);
+        ctx.is_special_shot = true;
+        CHECK(resolve_match_audio_bgm_state(ctx) == MatchAudioBgmState::special_shot_climax);
+        ctx.is_duel = false;
+        ctx.is_special_shot = false;
+        ctx.is_halftime = true;
+        CHECK(resolve_match_audio_bgm_state(ctx) == MatchAudioBgmState::halftime);
+        ctx.is_halftime = false;
+        ctx.is_penalty_shootout = true;
+        CHECK(resolve_match_audio_bgm_state(ctx) == MatchAudioBgmState::penalty_shootout);
+        ctx.is_penalty_shootout = false;
+        ctx.stage_number = 20u;
+        ctx.is_match_finished = true;
+        ctx.home_won = true;
+        CHECK(resolve_match_audio_bgm_state(ctx) == MatchAudioBgmState::victory);
+        ctx.home_won = false;
+        CHECK(resolve_match_audio_bgm_state(ctx) == MatchAudioBgmState::defeat);
+
+        // Stage 34 World Final victory triggers Stage 34 World Final ending theme.
+        ctx.stage_number = 34u;
+        ctx.home_won = true;
+        ctx.campaign_ending = true;
+        CHECK(resolve_match_audio_bgm_state(ctx) == MatchAudioBgmState::stage34_world_final_ending);
+    }
+
+    // Render every active BGM state zero-alloc and verify unique digests + healthy peak.
+    auto director = std::make_unique<ClassicMatchAudioDirector>(44100u);
+    std::vector<std::int16_t> pcm(4410u * 2u, 0);
+    std::set<std::uint64_t> bgm_digests;
+    std::array<std::uint64_t, kMatchAudioBgmStateCount> hashes{};
+    std::size_t hash_count = 0u;
+    std::size_t allocs = 0u;
+
+    {
+        ZeroAllocGuard guard;
+        for (const auto st : all_match_audio_bgm_states()) {
+            if (st == MatchAudioBgmState::none) {
+                continue;
+            }
+            director->reset();
+            director->set_bgm_state(st, 0u);
+            CHECK(director->is_bgm_playing());
+            CHECK(director->active_bgm_state() == st);
+            director->render_mix_frame(pcm.data(), 4410u);
+            const std::int32_t peak = max_abs_pcm(pcm.data(), pcm.size());
+            CHECK(peak > 1000 && peak <= 32767);
+            std::uint64_t h = 14695981039346656037ULL;
+            for (const std::int16_t s : pcm) {
+                const std::uint16_t u = static_cast<std::uint16_t>(s);
+                h ^= static_cast<std::uint8_t>(u & 0xFFu);
+                h *= 1099511628211ULL;
+                h ^= static_cast<std::uint8_t>((u >> 8u) & 0xFFu);
+                h *= 1099511628211ULL;
+            }
+            if (hash_count < hashes.size()) {
+                hashes[hash_count++] = h;
+            }
+        }
+
+        // Crossfade from Stage 34 World Final match to Stage 34 World Final ending theme.
+        director->reset();
+        MatchAudioCampaignContext cctx{};
+        cctx.stage_number = 34u;
+        CHECK(director->sync_campaign_state(cctx, 0u) == MatchAudioBgmState::brazil_final_match);
+        director->render_mix_frame(pcm.data(), 2205u);
+        cctx.is_match_finished = true;
+        cctx.home_won = true;
+        cctx.campaign_ending = true;
+        CHECK(director->sync_campaign_state(cctx, 120u) == MatchAudioBgmState::stage34_world_final_ending);
+        CHECK(director->is_bgm_crossfading());
+        director->render_mix_frame(pcm.data(), 4410u);
+        director->render_mix_frame(pcm.data(), 4410u);
+        CHECK(!director->is_bgm_crossfading());
+        CHECK(director->snapshot().active_bgm_state == MatchAudioBgmState::stage34_world_final_ending);
+
+        // Verify BGM ducks under high-priority gameplay cue and recovers cleanly.
+        CHECK(director->trigger_event(MatchAudioEventKind::special_shot_charge) == AudioTriggerStatus::triggered);
+        director->render_mix_frame(pcm.data(), 735u);
+        CHECK(director->bgm_duck_gain_q12() < 4096u);
+        for (int f = 0; f < 160; ++f) {
+            director->render_mix_frame(pcm.data(), 735u);
+        }
+        CHECK(director->bgm_duck_gain_q12() == 4096u);
+
+        // Fade-out stop_bgm returns to silence cleanly.
+        director->stop_bgm(50u);
+        CHECK(director->is_bgm_crossfading());
+        director->render_mix_frame(pcm.data(), 4410u);
+        CHECK(!director->is_bgm_playing());
+        director->render_mix_frame(pcm.data(), 735u);
+        CHECK(all_zero_pcm(pcm.data(), 735u * 2u));
+
+        allocs = guard.count();
+    }
+    CHECK(allocs == 0u);
+    for (std::size_t i = 0u; i < hash_count; ++i) {
+        CHECK(bgm_digests.insert(hashes[i]).second);
+    }
+    CHECK(bgm_digests.size() == kMatchAudioBgmStateCount - 1u);
+}
+
+void test_smooth_volume_and_mute_transitions() {
+    auto director = std::make_unique<ClassicMatchAudioDirector>(44100u);
+    std::vector<std::int16_t> pcm(441u * 2u, 0); // 10 ms at 44100 Hz
+    std::size_t allocs = 0u;
+
+    {
+        ZeroAllocGuard guard;
+        director->set_bgm_state(MatchAudioBgmState::sao_paulo_match, 0u);
+        director->render_mix_frame(pcm.data(), 441u);
+        CHECK(max_abs_pcm(pcm.data(), pcm.size()) > 1000);
+
+        // Smooth master gain ramp down over 20 ms (882 samples).
+        director->set_master_gain_smooth_q12(1024u, 20u);
+        CHECK(director->snapshot().master_gain_q12 == 1024u);
+        director->render_mix_frame(pcm.data(), 441u); // halfway (10 ms)
+        const std::uint16_t mid_gain = director->snapshot().effective_master_gain_q12;
+        CHECK(mid_gain > 1024u && mid_gain < 4096u);
+        director->render_mix_frame(pcm.data(), 441u); // complete
+        CHECK(director->snapshot().effective_master_gain_q12 == 1024u);
+
+        // Smooth bus gain ramps (BGM, SFX, Ambience).
+        director->set_bgm_bus_gain_smooth_q12(2048u, 15u);
+        director->set_sfx_bus_gain_smooth_q12(3072u, 15u);
+        director->set_ambience_bus_gain_smooth_q12(1536u, 15u);
+        director->render_mix_frame(pcm.data(), 441u);
+        CHECK(director->snapshot().bgm_bus_gain_q12 == 2048u);
+
+        // Smooth mute fade-out over 20 ms -> silent once complete.
+        director->set_muted_with_fade(true, 20u);
+        CHECK(!director->is_muted());
+        CHECK(director->is_mute_fading());
+        director->render_mix_frame(pcm.data(), 441u); // mid-fade: still fading & audible
+        CHECK(director->is_mute_fading());
+        CHECK(director->mute_fade_gain_q12() > 0u && director->mute_fade_gain_q12() < 4096u);
+        director->render_mix_frame(pcm.data(), 441u); // completes at 20 ms
+        CHECK(!director->is_mute_fading());
+        CHECK(director->is_muted());
+        CHECK(director->mute_fade_gain_q12() == 0u);
+        director->render_mix_frame(pcm.data(), 441u);
+        CHECK(all_zero_pcm(pcm.data(), pcm.size()));
+
+        // Smooth unmute fade-in over 20 ms.
+        director->set_muted_with_fade(false, 20u);
+        CHECK(!director->is_muted());
+        CHECK(director->is_mute_fading());
+        director->render_mix_frame(pcm.data(), 441u);
+        CHECK(director->mute_fade_gain_q12() > 0u && director->mute_fade_gain_q12() < 4096u);
+        director->render_mix_frame(pcm.data(), 441u);
+        CHECK(!director->is_mute_fading());
+        CHECK(director->mute_fade_gain_q12() == 4096u);
+        CHECK(max_abs_pcm(pcm.data(), pcm.size()) > 100);
+
+        // Immediate set_muted(true) still silences instantaneously.
+        director->set_muted(true);
+        CHECK(director->is_muted());
+        director->render_mix_frame(pcm.data(), 441u);
+        CHECK(all_zero_pcm(pcm.data(), pcm.size()));
+
+        allocs = guard.count();
+    }
+    CHECK(allocs == 0u);
+}
+
 void test_self_check_json() {
     const std::string j1 = run_classic_audio_director_self_check_json();
     const std::string j2 = run_classic_audio_director_self_check_json();
@@ -595,6 +807,7 @@ void test_self_check_json() {
     CHECK(j1 == j2);
     CHECK(j1.find("\"schema\":\"captain.classic.audio_director_self_check.v1\"") != std::string::npos);
     CHECK(j1.find("\"all_checks_passed\":true") != std::string::npos);
+    CHECK(j1.find("\"campaign_bgm_ok\":true") != std::string::npos);
     CHECK(j1.find("\"digest\":\"0x") != std::string::npos);
     std::cout << "self_check_json: " << j1 << '\n';
 }
@@ -608,6 +821,8 @@ int main() {
     test_device_hotplug_state_machine();
     test_json_mod_parser_serializer_and_atomic_errors();
     test_zero_alloc_hot_loop();
+    test_4ch_bgm_campaign_states_and_stage34_ending();
+    test_smooth_volume_and_mute_transitions();
     test_self_check_json();
 
     if (g_failures != 0) {

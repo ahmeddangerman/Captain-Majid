@@ -33,11 +33,55 @@ enum class MatchAudioEventKind : std::uint8_t {
     keeper_punch = 9u,
     post_hit = 10u,
     crowd_swell = 11u,
-    goal_roar = 12u
+    goal_roar = 12u,
+    dribble_beat = 13u,
+    duel_tension_sting = 14u,
+    special_shot_charge = 15u,
+    special_shot_launch = 16u,
+    keeper_dive = 17u,
+    goal_fanfare = 18u,
+    halftime_jingle = 19u,
+    victory_sting = 20u,
+    defeat_sting = 21u
 };
 
-inline constexpr std::size_t kMatchAudioEventCount = 13u;
+inline constexpr std::size_t kMatchAudioEventCount = 22u;
 inline constexpr std::size_t kWeatherAmbientSfxCueCount = 5u;
+
+// 4-channel NES chiptune BGM states covering match phases & all 34 campaign stages.
+enum class MatchAudioBgmState : std::uint8_t {
+    none = 0u,
+    title = 1u,
+    password_menu = 2u,
+    sao_paulo_match = 3u,
+    japan_youth_match = 4u,
+    world_youth_match = 5u,
+    brazil_final_match = 6u,
+    rival_duel = 7u,
+    special_shot_climax = 8u,
+    halftime = 9u,
+    extra_time = 10u,
+    penalty_shootout = 11u,
+    victory = 12u,
+    defeat = 13u,
+    stage34_world_final_ending = 14u
+};
+
+inline constexpr std::size_t kMatchAudioBgmStateCount = 15u;
+
+struct MatchAudioCampaignContext {
+    std::uint8_t stage_number = 1u; // 1..34
+    MatchAudioBgmState phase = MatchAudioBgmState::none;
+    bool is_second_half = false;
+    bool is_extra_time = false;
+    bool is_penalty_shootout = false;
+    bool is_duel = false;
+    bool is_special_shot = false;
+    bool is_halftime = false;
+    bool is_match_finished = false;
+    bool home_won = false;
+    bool campaign_ending = false; // true after Stage 34 World Final victory
+};
 
 // Audio output device hot-plug / disconnect-and-reopen state machine.
 enum class AudioDeviceState : std::uint8_t {
@@ -65,6 +109,11 @@ enum class AudioEnvelopeStage : std::uint8_t {
 std::string_view to_string(MatchAudioEventKind event) noexcept;
 bool parse_match_audio_event_kind(std::string_view name, MatchAudioEventKind& out_event) noexcept;
 const std::array<MatchAudioEventKind, kMatchAudioEventCount>& all_match_audio_events() noexcept;
+
+std::string_view to_string(MatchAudioBgmState state) noexcept;
+bool parse_match_audio_bgm_state(std::string_view name, MatchAudioBgmState& out_state) noexcept;
+const std::array<MatchAudioBgmState, kMatchAudioBgmStateCount>& all_match_audio_bgm_states() noexcept;
+MatchAudioBgmState resolve_match_audio_bgm_state(const MatchAudioCampaignContext& ctx) noexcept;
 
 std::string_view to_string(AudioDeviceState state) noexcept;
 bool parse_audio_device_state(std::string_view name, AudioDeviceState& out_state) noexcept;
@@ -110,6 +159,7 @@ struct ClassicAudioDirectorModConfig {
     std::optional<std::uint16_t> sfx_bus_gain_q12{};
     std::optional<std::uint16_t> ambience_bus_gain_q12{};
     std::optional<std::uint16_t> bgm_duck_floor_q12{};
+    std::optional<std::uint16_t> bgm_bus_gain_q12{};
     std::vector<ClassicAudioEventCueOverride> event_overrides{};
     std::vector<ClassicWeatherAmbienceOverride> weather_overrides{};
 };
@@ -199,6 +249,14 @@ struct AudioDirectorSnapshot {
     std::uint64_t rejected_priority_count = 0u;
     std::uint64_t frames_rendered = 0u;
     std::uint64_t ticks_elapsed = 0u;
+    MatchAudioBgmState active_bgm_state = MatchAudioBgmState::none;
+    bool bgm_playing = false;
+    bool bgm_crossfading = false;
+    bool mute_fading = false;
+    std::uint16_t bgm_bus_gain_q12 = 4096u;
+    std::uint16_t effective_master_gain_q12 = 4096u;
+    std::uint16_t mute_fade_gain_q12 = 4096u;
+    std::uint16_t bgm_tempo_scale_q12 = 4096u;
 };
 
 // Fixed-capacity, zero-heap-allocation in-match SFX & dynamic weather ambience cue router.
@@ -220,12 +278,35 @@ public:
     void set_master_gain_q12(std::uint16_t gain_q12) noexcept;
     void set_sfx_bus_gain_q12(std::uint16_t gain_q12) noexcept;
     void set_ambience_bus_gain_q12(std::uint16_t gain_q12) noexcept;
+    void set_bgm_bus_gain_q12(std::uint16_t gain_q12) noexcept;
     void set_bgm_duck_floor_q12(std::uint16_t floor_q12) noexcept;
-    void set_muted(bool muted) noexcept { muted_ = muted; }
+    void set_master_gain_smooth_q12(std::uint16_t gain_q12, std::uint32_t ramp_ms = 12u) noexcept;
+    void set_sfx_bus_gain_smooth_q12(std::uint16_t gain_q12, std::uint32_t ramp_ms = 12u) noexcept;
+    void set_ambience_bus_gain_smooth_q12(std::uint16_t gain_q12, std::uint32_t ramp_ms = 12u) noexcept;
+    void set_bgm_bus_gain_smooth_q12(std::uint16_t gain_q12, std::uint32_t ramp_ms = 12u) noexcept;
+    void set_muted(bool muted) noexcept;
+    void set_muted_with_fade(bool muted, std::uint32_t fade_ms = 15u) noexcept;
     void set_headless_silent(bool headless_silent) noexcept { headless_silent_ = headless_silent; }
 
     bool is_muted() const noexcept { return muted_; }
+    bool is_mute_fading() const noexcept {
+        return mute_fade_total_samples_ > 0u && mute_fade_pos_samples_ < mute_fade_total_samples_;
+    }
+    std::uint16_t mute_fade_gain_q12() const noexcept { return mute_fade_gain_q12_; }
     bool is_headless_silent() const noexcept { return headless_silent_; }
+
+    // 4-channel NES chiptune BGM & campaign state transitions (zero-alloc).
+    void set_bgm_state(MatchAudioBgmState state, std::uint32_t crossfade_ms = 180u) noexcept;
+    MatchAudioBgmState sync_campaign_state(
+        const MatchAudioCampaignContext& ctx,
+        std::uint32_t crossfade_ms = 180u) noexcept;
+    void stop_bgm(std::uint32_t fade_out_ms = 120u) noexcept;
+    void set_bgm_tempo_scale_q12(std::uint16_t tempo_q12) noexcept;
+    MatchAudioBgmState active_bgm_state() const noexcept { return bgm_active_deck_.state; }
+    bool is_bgm_playing() const noexcept { return bgm_active_deck_.active || bgm_fading_deck_.active; }
+    bool is_bgm_crossfading() const noexcept {
+        return bgm_crossfade_total_samples_ > 0u && bgm_crossfade_pos_samples_ < bgm_crossfade_total_samples_;
+    }
 
     // Audio-device hot-plug / disconnect-and-reopen state machine (zero-alloc).
     void set_recovery_config(const AudioDeviceRecoveryConfig& cfg) noexcept;
@@ -279,12 +360,56 @@ private:
         std::uint16_t synth_freq_hz = 440u;
         std::int16_t pan_q8 = 0;
         std::uint16_t lfsr = 0xACE1u;
+        std::uint16_t reserved = 0u;
         std::uint32_t sequence_id = 0u;
         std::uint32_t osc_phase = 0u;
+        std::uint32_t osc2_phase = 0u;
+        std::uint32_t tri_phase = 0u;
+        std::uint32_t noise_accum = 0u;
         std::uint32_t attack_samples = 0u;
         std::uint32_t hold_samples = 0u;
         std::uint32_t release_samples = 0u;
         std::uint32_t stage_sample_pos = 0u;
+    };
+
+    struct BgmDeckState {
+        bool active = false;
+        MatchAudioBgmState state = MatchAudioBgmState::none;
+        std::uint8_t p1_vol_q4 = 0u;
+        std::uint8_t p2_vol_q4 = 0u;
+        std::uint16_t step_index = 0u;
+        std::uint16_t step_count = 64u;
+        std::uint16_t loop_start_step = 0u;
+        std::uint16_t lfsr = 1u;
+        std::uint16_t noise_vol_q4 = 0u;
+        std::uint16_t tri_declick_q8 = 0u;
+        std::uint32_t p1_phase = 0u;
+        std::uint32_t p1_inc = 0u;
+        std::uint32_t p2_phase = 0u;
+        std::uint32_t p2_inc = 0u;
+        std::uint32_t tri_phase = 0u;
+        std::uint32_t tri_inc = 0u;
+        std::uint32_t noise_accum = 0u;
+        std::uint32_t sample_in_step = 0u;
+        std::uint32_t samples_per_step = 0u;
+        std::uint32_t tick_accum = 0u;
+        std::uint8_t p1_duty = 2u;
+        std::uint8_t p2_duty = 1u;
+        std::uint8_t p1_sustain = 4u;
+        std::uint8_t p2_sustain = 2u;
+        std::uint8_t noise_period = 4u;
+        bool noise_short = false;
+        bool tri_gated = false;
+        std::uint8_t vib_phase = 0u;
+    };
+
+    struct GainRamper {
+        std::uint16_t current_q12 = kAudioDirectorUnityQ12;
+        std::uint16_t start_q12 = kAudioDirectorUnityQ12;
+        std::uint16_t target_q12 = kAudioDirectorUnityQ12;
+        std::uint16_t slew_step_q12 = 16u;
+        std::uint32_t pos_samples = 0u;
+        std::uint32_t total_samples = 0u;
     };
 
     struct AmbienceChannel {
@@ -311,6 +436,13 @@ private:
         bool synthesize_audio) noexcept;
     void step_device_state_machine(std::uint32_t elapsed_ms) noexcept;
 
+    std::int32_t synthesize_sfx_slot_4ch(SfxMixerSlot& slot) noexcept;
+    void init_bgm_deck(BgmDeckState& deck, MatchAudioBgmState state) noexcept;
+    void trigger_bgm_deck_step(BgmDeckState& deck) noexcept;
+    std::int32_t step_bgm_deck_sample(BgmDeckState& deck) noexcept;
+    std::int32_t step_bgm_mixed_sample() noexcept;
+    static std::uint16_t step_gain_ramper(GainRamper& r) noexcept;
+
     std::uint32_t sample_rate_ = kAudioDirectorDefaultSampleRate;
     std::array<ResolvedEventCueConfig, kMatchAudioEventCount> event_configs_{};
     std::array<ResolvedWeatherAmbienceConfig, kWeatherAmbientSfxCueCount> weather_configs_{};
@@ -318,6 +450,11 @@ private:
     std::array<AmbienceChannel, kAudioDirectorMaxAmbienceChannels> ambience_channels_{};
     std::array<std::uint32_t, kMatchAudioEventCount> cooldown_remaining_samples_{};
     std::array<std::uint32_t, kMatchAudioEventCount> cooldown_tick_credit_samples_{};
+    BgmDeckState bgm_active_deck_{};
+    BgmDeckState bgm_fading_deck_{};
+    std::uint32_t bgm_crossfade_pos_samples_ = 0u;
+    std::uint32_t bgm_crossfade_total_samples_ = 0u;
+    std::uint16_t bgm_tempo_scale_q12_ = kAudioDirectorUnityQ12;
 
     AudioDeviceRecoveryConfig recovery_cfg_{};
     AudioDeviceReopenCallback reopen_cb_ = nullptr;
@@ -333,12 +470,23 @@ private:
     std::uint16_t master_gain_q12_ = kAudioDirectorUnityQ12;
     std::uint16_t sfx_bus_gain_q12_ = kAudioDirectorUnityQ12;
     std::uint16_t ambience_bus_gain_q12_ = kAudioDirectorUnityQ12;
+    std::uint16_t bgm_bus_gain_q12_ = kAudioDirectorUnityQ12;
     std::uint16_t bgm_duck_floor_q12_ = 1638u;
     std::uint16_t ambience_duck_q12_ = kAudioDirectorUnityQ12;
     std::uint16_t bgm_duck_q12_ = kAudioDirectorUnityQ12;
     std::uint16_t device_output_gain_q12_ = kAudioDirectorUnityQ12;
     std::uint32_t device_fade_pos_samples_ = 0u;
     std::uint32_t device_fade_total_samples_ = 0u;
+    GainRamper master_ramp_{};
+    GainRamper sfx_bus_ramp_{};
+    GainRamper ambience_bus_ramp_{};
+    GainRamper bgm_bus_ramp_{};
+    std::uint16_t mute_fade_gain_q12_ = kAudioDirectorUnityQ12;
+    std::uint16_t mute_fade_start_q12_ = kAudioDirectorUnityQ12;
+    std::uint16_t mute_fade_target_q12_ = kAudioDirectorUnityQ12;
+    std::uint32_t mute_fade_pos_samples_ = 0u;
+    std::uint32_t mute_fade_total_samples_ = 0u;
+    bool mute_pending_ = false;
     bool muted_ = false;
     bool headless_silent_ = false;
 

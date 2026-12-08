@@ -1284,12 +1284,12 @@ struct StingerSpec {
 };
 
 inline constexpr std::array<StingerSpec, kClassicChiptuneStingerCount> kStingerSpecs = {{
-    {ClassicChiptuneStinger::goal_sting,           "goal_sting",           3087u, 15u, 1024u, 260u, kStingerGoalSting.data()},
-    {ClassicChiptuneStinger::whistle_break,        "whistle_break",        2940u, 10u, 1433u, 220u, kStingerWhistleBreak.data()},
-    {ClassicChiptuneStinger::level_up_jingle,      "level_up_jingle",      3087u, 14u, 1228u, 240u, kStingerLevelUpJingle.data()},
-    {ClassicChiptuneStinger::stage_clear_chime,    "stage_clear_chime",    3307u, 15u, 1024u, 280u, kStingerStageClearChime.data()},
-    {ClassicChiptuneStinger::password_valid_chime, "password_valid_chime", 2646u,  8u, 1638u, 180u, kStingerPasswordValidChime.data()},
-    {ClassicChiptuneStinger::rival_intro_sting,    "rival_intro_sting",    2940u, 14u, 1024u, 240u, kStingerRivalIntroSting.data()}
+    {ClassicChiptuneStinger::goal_sting,           "goal_sting",           3087u, 16u, 1024u, 260u, kStingerGoalSting.data()},
+    {ClassicChiptuneStinger::whistle_break,        "whistle_break",        2940u, 11u, 1433u, 220u, kStingerWhistleBreak.data()},
+    {ClassicChiptuneStinger::level_up_jingle,      "level_up_jingle",      3087u, 15u, 1228u, 240u, kStingerLevelUpJingle.data()},
+    {ClassicChiptuneStinger::stage_clear_chime,    "stage_clear_chime",    3307u, 16u, 1024u, 280u, kStingerStageClearChime.data()},
+    {ClassicChiptuneStinger::password_valid_chime, "password_valid_chime", 2646u,  9u, 1638u, 180u, kStingerPasswordValidChime.data()},
+    {ClassicChiptuneStinger::rival_intro_sting,    "rival_intro_sting",    2940u, 15u, 1024u, 240u, kStingerRivalIntroSting.data()}
 }};
 
 inline constexpr std::array<ClassicChiptuneStinger, kClassicChiptuneStingerCount> kAllStingers = {{
@@ -1780,11 +1780,17 @@ bool ClassicChiptuneSequencer::set_sample_rate(std::uint32_t sample_rate) noexce
             const auto& spec = spec_for(active_deck_.theme);
             active_deck_.samples_per_step =
                 effective_samples_per_step(spec.samples_per_step_44100, sample_rate_, tempo_scale_q12_);
+            if (active_deck_.tri.gated && active_deck_.tri.freq_q4 > 0u) {
+                active_deck_.tri.phase_inc = hz_q4_to_phase_inc(active_deck_.tri.freq_q4, sample_rate_);
+            }
         }
         if (fading_deck_.active) {
             const auto& spec = spec_for(fading_deck_.theme);
             fading_deck_.samples_per_step =
                 effective_samples_per_step(spec.samples_per_step_44100, sample_rate_, tempo_scale_q12_);
+            if (fading_deck_.tri.gated && fading_deck_.tri.freq_q4 > 0u) {
+                fading_deck_.tri.phase_inc = hz_q4_to_phase_inc(fading_deck_.tri.freq_q4, sample_rate_);
+            }
         }
     }
     return true;
