@@ -735,6 +735,18 @@ def run_field_attack_choice_pass_flight_and_wait_scheduler_differential_if_avail
     return _run_optional_6502_script(repo_root, build_dir, "check_field_attack_choice_pass_flight_and_wait_scheduler_original.py")
 
 
+def run_goal_foul_wall_and_scored_goal_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_goal_foul_wall_and_scored_goal_original.py")
+
+
+def run_approach_keeper_save_and_prepared_field_shot_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_approach_keeper_save_and_prepared_field_shot_original.py")
+
+
+def run_original_campaign_roster_and_fixture_progression_differential_if_available(repo_root: pathlib.Path, build_dir: pathlib.Path) -> Tuple[str, str]:
+    return _run_optional_6502_script(repo_root, build_dir, "check_original_campaign_roster_and_fixture_progression_original.py")
+
+
 def run_pc_foundation_gate(
     repo_root: pathlib.Path,
     build_dir: pathlib.Path,
@@ -1437,6 +1449,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ("112. Original PK Session & Comp 6502", run_original_penalty_session_and_completion_runtime_differential_if_available),
         ("113. Story Shot & Special Flight 6502", run_special_shot_story_and_ordinary_move_menu_differential_if_available),
         ("114. Field AI, Pass & Wait Sched 6502", run_field_attack_choice_pass_flight_and_wait_scheduler_differential_if_available),
+        ("115. Goal Foul, Wall & Scored Goal 6502", run_goal_foul_wall_and_scored_goal_differential_if_available),
+        ("116. Approach, GK Save & Prep Shot 6502", run_approach_keeper_save_and_prepared_field_shot_differential_if_available),
+        ("117. Campaign XP, Roster & Fixture 6502", run_original_campaign_roster_and_fixture_progression_differential_if_available),
     ):
         t0 = time.monotonic()
         try:
